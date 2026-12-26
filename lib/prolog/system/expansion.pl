@@ -5,6 +5,7 @@
 ]).
 :- autoload(library(error)).
 :- autoload(library(sha)).
+:- autoload(library(lists)).
 :- meta_predicate call_dcg(//, ?, ?).
 
 /* What a text says is rewritten before it is compiled. A sentence passes the
@@ -238,7 +239,8 @@ goal(Module:Goal0, Place0, Module:Goal, Place, in(_, _, Takes), Done, Seen, New)
     atom(Module), !,
     '$goal_hooks'(Module, Hooks),
     within(Place0, [PlaceM,PlaceG0], [PlaceM,PlaceG], Place),
-    goal(Goal0, PlaceG0, Goal, PlaceG, in(Module, Hooks, Takes), Done, Seen, New).
+    In = in(Module, Hooks, Takes),
+    of_module(Hooks, Module, goal(Goal0, PlaceG0, Goal, PlaceG, In, Done, Seen, New)).
 goal(Goal0, Place0, Goal, Place, In, Done, Seen, New) :-
     In = in(_, Hooks, _), Hooks = [_|_],
     \+ same_member(Goal0, Done),
@@ -281,6 +283,14 @@ goal(Goal0, Place0, Goal, Place, In, Done, Seen, Goal1) :-
     ),
     (   Values == true -> values(Goal1, Goal) ; Goal = Goal1   ).
 
+/* A hook that asks for the module of the text gets the one that qualifies the goal. */
+of_module([], _, Rewriting) :- !, call(Rewriting).
+of_module(_, Module, Rewriting) :-
+    '$current_source_module'(Before),
+    (   Before == Module -> call(Rewriting)
+    ;   setup_call_cleanup('$set_source_module'(Module), once(Rewriting), '$set_source_module'(Before))
+    ).
+
 goal_hook([h(Module, 4)|_], Goal0, Place0, Goal, Place) :-
     Module:goal_expansion(Goal0, Place0, Goal, Place), Goal \== Goal0, !.
 goal_hook([h(Module, 2)|_], Goal0, Place, Goal, Place) :-
@@ -313,16 +323,15 @@ argument(N, Goal0, _, Goal, _, in(Module, Hooks, _), Done, Seen) :-
     ;   auxiliary(Goal0, Extra, Full, Module, Goal)
     ).
 
-/* A variable that comes from the rewriting is no answer of the goal. */
+/* A variable that comes from the rewriting is no answer of the goal. In X^Module:Goal the text has
+ * (X^Module):Goal, and the hooks are those of the module around it. */
 quantified(Goal, Place, Goal, Place, _, _, _) :- var(Goal), !.
 quantified(X^Goal0, Place0, X^Goal, Place, In, Done, Seen) :- !,
     within(Place0, [PlaceX,PlaceG0], [PlaceX,PlaceG], Place),
     quantified(Goal0, PlaceG0, Goal, PlaceG, In, Done, Seen).
-quantified(Module:Goal0, Place0, Module:Goal, Place, in(_, _, Takes), Done, Seen) :-
-    atom(Module), !,
-    '$goal_hooks'(Module, Hooks),
+quantified(Module:Goal0, Place0, Module:Goal, Place, In, Done, Seen) :- !,
     within(Place0, [PlaceM,PlaceG0], [PlaceM,PlaceG], Place),
-    quantified(Goal0, PlaceG0, Goal, PlaceG, in(Module, Hooks, Takes), Done, Seen).
+    quantified(Goal0, PlaceG0, Goal, PlaceG, In, Done, Seen).
 quantified(Goal0, Place0, Goal, Place, In, Done, Seen) :-
     goal(Goal0, Place0, Goal1, Place, In, Done, Seen, _),
     (   Goal1 == Goal0
@@ -544,7 +553,7 @@ prolog_load_context(directory, Directory) :-
     (   '$load_context'(directory, Directory0) -> Directory = Directory0
     ;   nb_current('$reading', File:_), file_directory_name(File, Directory)
     ).
-prolog_load_context(dialect, swi).
+prolog_load_context(dialect, Dialect) :- current_prolog_flag(emulated_dialect, Dialect).
 prolog_load_context(term_position, Position) :-
     (   nb_current('$reading', Place), Place \== []
     ->  Place = _:Line, Position = '$stream_position'(0, Line, 0, 0)

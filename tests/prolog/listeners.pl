@@ -118,5 +118,23 @@ law(prolog_unlisten(no_event, a), x, raises(domain_error(event, no_event))).
 law(prolog_unlisten(p/1, _), x, raises(instantiation_error)).
 law(prolog_unlisten(p/1, 1), x, raises(type_error(callable, 1))).
 
+% The clauses that a text adds, also if one of them assigns to terms.
+loaded(Name, Lines) :-
+    atomics_to_string(Lines, Text),
+    setup_call_cleanup(open_string(Text, S), load_files(user:Name, [stream(S), silent(true)]),
+                       close(S)).
+law(seen([q1/1-a], loaded(plain_text, ["q1(1). ", "q1(X) :- X > 1. ", "q1(3)."]), S), S,
+    [[a-assertz-(q1(1)-true), a-assertz-(q1(A)-(A>1)), a-assertz-(q1(3)-true)]]).
+law(seen([q2/1-a, q3/1-b], loaded(assigning_text, ["assigns(T, X) :- setarg(1, T, X). ", "q2(1). ",
+    "q3(1). ", "q2(f(X), X) :- true. ", "q2(X) :- assigns(f(a), X)."]), S), S,
+    [[a-assertz-(q2(1)-true), b-assertz-(q3(1)-true), a-assertz-(q2(A)-assigns(f(a), A))]]).
+law((loaded(assigning_program, [":- dynamic q4/1. ",
+     "adds(X) :- T = f(a), setarg(1, T, X), assertz(q4(T)). ", "takes(T) :- retract(q4(T))."]),
+     seen([q4/1-a], ( adds(1), adds(Y), takes(f(1)), assertz(q4(Y)) ), S)), S,
+    [[a-assertz-(q4(f(1))-true), a-assertz-(q4(f(_))-true), a-retract-(q4(f(1))-true),
+     a-assertz-(q4(_)-true)]]).
+law((T = f(a, b), seen([p/1-a], ( setarg(1, T, c), assertz(p(T)), setarg(2, T, d), assertz(p(T)),
+     retract(p(f(_, d))) ), S)), S,
+    [[a-assertz-(p(f(c, b))-true), a-assertz-(p(f(c, d))-true), a-retract-(p(f(c, d))-true)]]).
 
 :- initialization(( check_laws(listeners), halt )).

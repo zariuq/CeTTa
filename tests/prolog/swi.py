@@ -425,7 +425,7 @@ def main():
               r"error(existence_error(procedure,setup_call_cleanup/3),_),true),"
               r"catch((nb_setval(k,1),fail),error(existence_error(procedure,nb_setval/2),_),true)",
               profile=profile)
-    check(r"assertz((item(X):-X=rain),R),clause(H,B,R),H=item(Y),B=(Z=rain),Y==Z,"
+    check(r"assertz((item(X):-atom(X),X=rain),R),clause(H,B,R),H=item(Y),B=(atom(W),Z=rain),Y==Z,W==Z,"
           r"copy_term(R,C),C==R,atomic(R),\+atom(R),assertz(tag(R)),"
           r"findall(A,tag(A),[R]),erase(C),\+clause(_,_,R),\+erase(R),"
           r"asserta(item(again),Fresh),Fresh\==R,\+erase(R),item(again)")

@@ -808,7 +808,8 @@ Atom *pl_indicator_atom(Pl *p, Name name, unsigned arity) {
 }
 Atom *pl_owner_atom(Pl *p, const Pred *pred) {
     Atom *id = pl_indicator_atom(p, pred->name, pred->arity);
-    return pred->module ? pl_term(p, ":", pl_symbol_atom(p, pred->module), id) : id;
+    bool named = pred->module && !pred->protected && !pl_is_system(p, pred->module);
+    return named ? pl_term(p, ":", pl_symbol_atom(p, pred->module), id) : id;
 }
 bool pl_construct(Pl *p, Atom *x, Atom *name, uint64_t n, Atom *items) {
     Scan *s = p->run.scan;
@@ -983,19 +984,19 @@ static bool supply_locals(Pl *p, const Code *code, PlFrame *f) {
     switch (code->supply.kind) {
     case PL_SUPPLY_LEFT:
     case PL_SUPPLY_RIGHT:
-        *out = pl_input(p, code, f, code->supply.kind == PL_SUPPLY_LEFT);
+        *out = pl_input(p, code->term, f, code->supply.kind == PL_SUPPLY_LEFT);
         return true;
     case PL_SUPPLY_ORDER:
-        *out = pl_order_symbol(p, pl_input(p, code, f, 1), pl_input(p, code, f, 2));
+        *out = pl_order_symbol(p, pl_input(p, code->term, f, 1), pl_input(p, code->term, f, 2));
         return true;
     case PL_SUPPLY_FIELD: {
-        Atom *i = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code, f, 0)));
-        Atom *x = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code, f, 1)));
+        Atom *i = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code->term, f, 0)));
+        Atom *x = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code->term, f, 1)));
         return argument(p, i, x, out);
     }
     case PL_SUPPLY_FUNCTOR:
     case PL_SUPPLY_PARTS: {
-        Atom *x = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code, f, 0)));
+        Atom *x = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code->term, f, 0)));
         if (x->kind == ATOM_VAR)
             return pl_instantiation(p);
         if (nullary(s, x))
@@ -1029,19 +1030,19 @@ bool pl_run_primitive(Pl *p, const Code *code, PlFrame *f) {
     if (code->op == IDENTICAL || code->op == DISTINCT) {
         p->context = pl_name(t);
         p->context_arity = 2;
-        Atom *x = pl_input(p, code, f, 0), *y = pl_input(p, code, f, 1);
+        Atom *x = pl_input(p, code->term, f, 0), *y = pl_input(p, code->term, f, 1);
         return pl_identical(p, x, y) == (code->op == IDENTICAL);
     }
     if (code->supply.kind == PL_SUPPLY_TEST) {
         Scan *s = p->run.scan;
-        Atom *v = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code, f, 0)));
+        Atom *v = pl_open_term(s, pl_scan_resolve(p, pl_input(p, code->term, f, 0)));
         return (code->supply.accepted & (1u << pl_constructor_category(s, v))) != 0;
     }
     if (code->supply.kind > PL_SUPPLY_STANDARD && !f->slots[code->supply.first])
         return supply_locals(p, code, f);
     Atom *args[PL_CALL_ARITY];
     for (unsigned i = 0; i < pl_arity(t); ++i)
-        args[i] = pl_input(p, code, f, i);
+        args[i] = pl_input(p, code->term, f, i);
     if (code->supply.kind == PL_SUPPLY_STANDARD && code->signature)
         return pl_holds(p, &(PlCall){.signature = code->signature, .args = args});
     return pl_apply_term(p, pl_name(t), pl_arity(t), code->op, args);

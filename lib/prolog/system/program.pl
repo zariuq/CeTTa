@@ -1,9 +1,10 @@
 :- module(system_program, [(@)/2, strip_module/3, (dynamic)/2, compile_predicates/1,
-                           (initialization)/2, source_location/2, catch_with_backtrace/3,
+                           (initialization)/2, (thread_initialization)/1, source_location/2,
+                           catch_with_backtrace/3,
                            '$missing'/2, '$own_directive'/1]).
 :- autoload(library(error)).
-:- meta_predicate @(:, +), strip_module(:, -, -), dynamic(:, +), compile_predicates(:),
-                  initialization(0, +), catch_with_backtrace(0, ?, 0).
+:- meta_predicate @(0, +), strip_module(:, -, -), dynamic(:, +), compile_predicates(:),
+                  initialization(0, +), thread_initialization(0), catch_with_backtrace(0, ?, 0).
 
 /* The goal finds its predicates in the module of the call. What depends on
  * the context in which it runs belongs to Module. */
@@ -32,12 +33,19 @@ strip(Term, M, Module, Plain) :-
  * neither. It may have come from another sentence. */
 '$own_directive'(Goal) :- '$load_context'(directive, Goal).
 
+/* What every thread is to begin with. The only one there is has begun. */
+thread_initialization(Goal) :- once(Goal).
+
 /* dynamic/2 takes a list and what else the predicates are. */
 dynamic(Spec, Options) :-
     strip_module(Spec, M, List),
     must_be(list, List), must_be(list, Options),
+    (   memberchk(thread(Thread), Options) -> must_be(oneof([local, shared]), Thread) ; true   ),
+    (   memberchk(incremental(Follows), Options) -> must_be(boolean, Follows) ; true   ),
     dynamic(M:List),
-    (   memberchk(thread(Thread), Options), Thread == local -> thread_local(M:List) ; true   ),
+    (   Follows == true -> dynamic(M:(List as incremental)) ; true   ),
+    (   memberchk(abstract(0), Options) -> dynamic(M:(List as abstract(0))) ; true   ),
+    (   Thread == local -> thread_local(M:List) ; true   ),
     (   memberchk(multifile(Multi), Options), Multi == true -> multifile(M:List) ; true   ),
     (   memberchk(discontiguous(Dis), Options), Dis == true -> discontiguous(M:List) ; true   ).
 
@@ -59,13 +67,7 @@ compile_predicate(M, PI) :-
     '$indicated'(M:PI, Module, Name, Arity, compile_predicates/1),
     (   Name \== [], functor(Head, Name, Arity), '$c_current_predicate'(_, Module:Head)
     ->  (   '$get_predicate_attribute'(Module:Head, (dynamic), 1)
-        ->  predicate_property(Module:Head, implementation_module(Home)), Predicate = Home:Name/Arity,
-            findall((Head :- Body), clause(Home:Head, Body), Clauses),
-            findall(Mark, ( member(Mark, [(multifile), (discontiguous), (public)]),
-                            predicate_property(Home:Head, Mark) ), Marks),
-            abolish(Predicate),
-            ( Clauses == [] -> true ; '$static_clauses'(Predicate, Clauses) ),
-            forall(member(Mark, Marks), call(Mark, Predicate))
+        ->  '$static'(Module:Name/Arity)
         ;   true
         )
     ;   uncompiled(existence_error(procedure, M:PI))
@@ -101,10 +103,15 @@ initialization(Goal, When) :-
 catch_with_backtrace(Goal, Ball, Recovery) :- catch(Goal, Ball, Recovery).
 
 /* '$missing'(+Kind, +What): the hook exception/3 of the program is asked for what a
- * call did not find. The call is made again after that, or fails if this fails. */
+ * call did not find. The call is made again after that, or fails if this fails. If the
+ * hook has seen to a predicate, no library is looked for. */
 '$missing'(Kind, What) :-
     (   user:exception(Kind, What, Action)
-    ->  (   Kind == undefined_predicate -> true
+    ->  (   Kind == undefined_predicate
+        ->  (   Action == retry -> true
+            ;   ( What = _:Indicator -> true ; Indicator = What ),
+                throw(error(existence_error(procedure, What), context(Indicator, _)))
+            )
         ;   var(Action) -> instantiation_error(Action)
         ;   Action \== fail
         )

@@ -509,6 +509,7 @@ tests/test_mork_handle_errors_syntax.metta	he	metta	extended	mork	pathmap	test-b
 tests/test_mork_kiss_examples.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_mork_lib_syntax.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_mork_long_string_syntax.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
+tests/test_mork_long_symbols.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_mork_mm2_metta_showcase.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_mork_native_handle_fresh_id_regression.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_mork_nil_parity_regression.metta	he	metta	extended	pathmap	pathmap	probe-pathmap-lane	probe	MORK nil parity diagnostic
@@ -546,6 +547,7 @@ tests/test_pathmap_backend_primary_growth_regression.metta	he	metta	extended	pat
 tests/test_pathmap_chain_prefix_join.metta	he	metta	extended	runtime-stats	pathmap	test-pathmap-runtime-stats-lane	golden	PathMap conjunction bridge initialization and indexed-hit regression
 tests/test_pathmap_contextual_var_projection_remove.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
 tests/test_pathmap_counted_space_syntax.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
+tests/test_pathmap_deep_terms.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
 tests/test_pathmap_direct_store_runtime_stats.metta	he	metta	extended	runtime-stats	native	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_pathmap_direct_transfer_runtime_stats.metta	he	metta	extended	runtime-stats	pathmap	test-pathmap-runtime-stats-lane	golden	PathMap conjunction bridge initialization and indexed-hit regression
 tests/test_pathmap_fc_depth3_count_regression.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression

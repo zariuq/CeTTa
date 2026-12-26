@@ -1,6 +1,6 @@
 use crate::{
     CountedEntry, CountedGeneralQueryCursor, counted_entries, counted_exact_entry,
-    stable_bridge_expr_bytes, stable_bridge_expr_packet_bytes,
+    expr_span_bytes, stable_bridge_expr_packet_bytes,
 };
 use mork::space::Space;
 use mork_expr::{Expr, ExprEnv};
@@ -388,7 +388,6 @@ impl FlatCountedQueryIndex {
     }
 
     fn classify_entry(
-        space: &Space,
         expr_bytes: &[u8],
         count: u32,
     ) -> Result<(CatalogEntryClass, Option<FlatFactRow>), String> {
@@ -416,7 +415,7 @@ impl FlatCountedQueryIndex {
             ));
         }
         let relation = RelationKey {
-            head: stable_bridge_expr_packet_bytes(space, head.subsexpr())?,
+            head: stable_bridge_expr_packet_bytes(head.subsexpr())?,
             arity,
         };
         if !expr.is_ground() {
@@ -430,12 +429,12 @@ impl FlatCountedQueryIndex {
 
         let columns = args[1..]
             .iter()
-            .map(|arg| stable_bridge_expr_packet_bytes(space, arg.subsexpr()))
+            .map(|arg| stable_bridge_expr_packet_bytes(arg.subsexpr()))
             .collect::<Result<Vec<_>, _>>()?;
         let row = FlatFactRow {
             columns: columns.clone(),
             expr_bytes: expr_bytes.to_vec(),
-            expr_packet: stable_bridge_expr_packet_bytes(space, expr)?,
+            expr_packet: stable_bridge_expr_packet_bytes(expr)?,
             count,
         };
         Ok((
@@ -454,7 +453,7 @@ impl FlatCountedQueryIndex {
         let entries = counted_entries(space)?;
         let mut catalog = FlatCatalog::default();
         for entry in entries {
-            let (class, row) = Self::classify_entry(space, &entry.atom_expr_bytes, entry.count)?;
+            let (class, row) = Self::classify_entry(&entry.atom_expr_bytes, entry.count)?;
             catalog.add_class(entry.atom_expr_bytes, class, row, entry.count);
             self.stats.catalog_rows_scanned = self.stats.catalog_rows_scanned.saturating_add(1);
         }
@@ -471,7 +470,7 @@ impl FlatCountedQueryIndex {
             catalog.remove_class(expr_bytes, previous);
         }
         if let Some(entry) = counted_exact_entry(space, expr_bytes)? {
-            let (class, row) = Self::classify_entry(space, &entry.atom_expr_bytes, entry.count)?;
+            let (class, row) = Self::classify_entry(&entry.atom_expr_bytes, entry.count)?;
             catalog.add_class(entry.atom_expr_bytes, class, row, entry.count);
         }
         self.plans.clear();
@@ -494,7 +493,7 @@ impl FlatCountedQueryIndex {
         Ok(())
     }
 
-    fn parse_query_factor(space: &Space, factor: ExprEnv) -> Result<QueryFactor, String> {
+    fn parse_query_factor(factor: ExprEnv) -> Result<QueryFactor, String> {
         if factor.var_opt().is_some() || factor.subsexpr().arity().is_none() {
             return Err("flat indexed query factors must be compound expressions".to_string());
         }
@@ -508,7 +507,7 @@ impl FlatCountedQueryIndex {
             return Err("flat indexed query relation heads must be ground".to_string());
         }
         let relation = RelationKey {
-            head: stable_bridge_expr_packet_bytes(space, head.subsexpr())?,
+            head: stable_bridge_expr_packet_bytes(head.subsexpr())?,
             arity: args.len() - 1,
         };
         let mut constants = BTreeMap::new();
@@ -525,7 +524,7 @@ impl FlatCountedQueryIndex {
             } else if arg.subsexpr().is_ground() {
                 constants.insert(
                     column,
-                    stable_bridge_expr_packet_bytes(space, arg.subsexpr())?,
+                    stable_bridge_expr_packet_bytes(arg.subsexpr())?,
                 );
             } else {
                 return Err(
@@ -630,7 +629,7 @@ impl FlatCountedQueryIndex {
         ExprEnv::new(0, pattern_expr).args(&mut args);
         let mut factors = Vec::with_capacity(factor_count as usize);
         for factor in &args[1..] {
-            match Self::parse_query_factor(space, *factor) {
+            match Self::parse_query_factor(*factor) {
                 Ok(factor) => factors.push(factor),
                 Err(reason) => {
                     return Ok(FlatCountedQueryAdmission::Unsupported { reason });
@@ -638,7 +637,7 @@ impl FlatCountedQueryIndex {
             }
         }
 
-        let key = stable_bridge_expr_bytes(space, pattern_expr)?;
+        let key = expr_span_bytes(pattern_expr).to_vec();
         let catalog = self
             .catalog
             .as_ref()
@@ -1239,8 +1238,8 @@ mod tests {
     use crate::{bridge_parse_single_expr, counted_insert_expr, counted_remove_one_expr};
     use std::time::Instant;
 
-    fn parse(space: &mut Space, text: &str) -> Vec<u8> {
-        bridge_parse_single_expr(space, text.as_bytes()).expect("test expression should parse")
+    fn parse(text: &str) -> Vec<u8> {
+        bridge_parse_single_expr(text.as_bytes()).expect("test expression should parse")
     }
 
     fn prepared_key(admission: FlatCountedQueryAdmission) -> Vec<u8> {
@@ -1298,15 +1297,15 @@ mod tests {
     #[test]
     fn flat_join_preserves_shared_variables_and_factor_multiplicity() {
         let mut space = Space::new();
-        let ab = parse(&mut space, "(edge a b)");
-        let bc = parse(&mut space, "(edge b c)");
+        let ab = parse("(edge a b)");
+        let bc = parse("(edge b c)");
         counted_insert_expr(&mut space, &ab).unwrap();
         counted_insert_expr(&mut space, &ab).unwrap();
         counted_insert_expr(&mut space, &bc).unwrap();
         counted_insert_expr(&mut space, &bc).unwrap();
         counted_insert_expr(&mut space, &bc).unwrap();
 
-        let query = parse(&mut space, "(, (edge $x $y) (edge $y $z))");
+        let query = parse("(, (edge $x $y) (edge $y $z))");
         let mut index = FlatCountedQueryIndex::default();
         let key = prepared_key(index.prepare(&space, &query).unwrap());
         let mut cursor = FlatCountedQueryCursor::new(Arc::new(index), &key).unwrap();
@@ -1327,10 +1326,10 @@ mod tests {
     fn flat_join_enforces_repeated_variables() {
         let mut space = Space::new();
         for fact in ["(pair a a)", "(pair a b)", "(pair b b)"] {
-            let expr = parse(&mut space, fact);
+            let expr = parse(fact);
             counted_insert_expr(&mut space, &expr).unwrap();
         }
-        let query = parse(&mut space, "(, (pair $x $x))");
+        let query = parse("(, (pair $x $x))");
         let mut index = FlatCountedQueryIndex::default();
         let key = prepared_key(index.prepare(&space, &query).unwrap());
         let mut cursor = FlatCountedQueryCursor::new(Arc::new(index), &key).unwrap();
@@ -1345,12 +1344,12 @@ mod tests {
     fn flat_join_avoids_cartesian_candidate_enumeration() {
         let mut space = Space::new();
         for idx in 0..200 {
-            let left = parse(&mut space, &format!("(left l{idx} k{idx})"));
-            let right = parse(&mut space, &format!("(right k{idx} r{idx})"));
+            let left = parse(&format!("(left l{idx} k{idx})"));
+            let right = parse(&format!("(right k{idx} r{idx})"));
             counted_insert_expr(&mut space, &left).unwrap();
             counted_insert_expr(&mut space, &right).unwrap();
         }
-        let query = parse(&mut space, "(, (left $x $k) (right $k $y))");
+        let query = parse("(, (left $x $k) (right $k $y))");
         let mut index = FlatCountedQueryIndex::default();
         let key = prepared_key(index.prepare(&space, &query).unwrap());
         let mut cursor = FlatCountedQueryCursor::new(Arc::new(index), &key).unwrap();
@@ -1372,10 +1371,10 @@ mod tests {
         fn measure(row_count: usize) -> (FlatCountedCursorStats, u128) {
             let mut space = Space::new();
             for idx in 0..row_count {
-                let fact = parse(&mut space, &format!("(item value{idx})"));
+                let fact = parse(&format!("(item value{idx})"));
                 counted_insert_expr(&mut space, &fact).unwrap();
             }
-            let query = parse(&mut space, "(, (item $value))");
+            let query = parse("(, (item $value))");
             let mut index = FlatCountedQueryIndex::default();
             let key = prepared_key(index.prepare(&space, &query).unwrap());
             let index = Arc::new(index);
@@ -1413,17 +1412,17 @@ mod tests {
     fn flat_join_count_pushdown_preserves_bag_multiplicity_without_rows() {
         let mut space = Space::new();
         for _ in 0..2 {
-            let left = parse(&mut space, "(left a k)");
+            let left = parse("(left a k)");
             counted_insert_expr(&mut space, &left).unwrap();
         }
         for _ in 0..3 {
-            let right = parse(&mut space, "(right k b)");
+            let right = parse("(right k b)");
             counted_insert_expr(&mut space, &right).unwrap();
         }
-        let unmatched = parse(&mut space, "(right other c)");
+        let unmatched = parse("(right other c)");
         counted_insert_expr(&mut space, &unmatched).unwrap();
 
-        let query = parse(&mut space, "(, (left $x $k) (right $k $y))");
+        let query = parse("(, (left $x $k) (right $k $y))");
         let mut index = FlatCountedQueryIndex::default();
         let key = prepared_key(index.prepare(&space, &query).unwrap());
         let mut cursor = FlatCountedQueryCursor::new(Arc::new(index), &key).unwrap();
@@ -1444,12 +1443,12 @@ mod tests {
         let mut delta = Space::new();
         let mut known = Space::new();
         for fact in ["(edge a b)", "(edge b c)"] {
-            let expr = parse(&mut delta, fact);
+            let expr = parse(fact);
             counted_insert_expr(&mut delta, &expr).unwrap();
-            let expr = parse(&mut known, fact);
+            let expr = parse(fact);
             counted_insert_expr(&mut known, &expr).unwrap();
         }
-        let query = parse(&mut known, "(, (edge $x $y) (edge $y $z))");
+        let query = parse("(, (edge $x $y) (edge $y $z))");
         let mut known_index = FlatCountedQueryIndex::default();
         let key = prepared_key(known_index.prepare(&known, &query).unwrap());
         let mut old_index = Arc::new(FlatCountedQueryIndex::default());
@@ -1475,20 +1474,20 @@ mod tests {
         assert!(cursor.next_packet_row().unwrap().is_none());
         assert_eq!(cursor.stats().rows_emitted, 1);
 
-        let old_ab = parse(&mut old, "(edge a b)");
-        let old_bc = parse(&mut old, "(edge b c)");
+        let old_ab = parse("(edge a b)");
+        let old_bc = parse("(edge b c)");
         counted_insert_expr(&mut old, &old_ab).unwrap();
         counted_insert_expr(&mut old, &old_bc).unwrap();
-        let delta_cd = parse(&mut delta, "(edge c d)");
+        let delta_cd = parse("(edge c d)");
         counted_insert_expr(&mut delta, &delta_cd).unwrap();
-        let known_cd = parse(&mut known, "(edge c d)");
+        let known_cd = parse("(edge c d)");
         counted_insert_expr(&mut known, &known_cd).unwrap();
 
         let mut known_index = FlatCountedQueryIndex::default();
         let key = prepared_key(known_index.prepare(&known, &query).unwrap());
         let mut old_index = Arc::new(FlatCountedQueryIndex::default());
         let mut delta_only = Space::new();
-        let delta_only_cd = parse(&mut delta_only, "(edge c d)");
+        let delta_only_cd = parse("(edge c d)");
         counted_insert_expr(&mut delta_only, &delta_only_cd).unwrap();
         let mut delta_index = Arc::new(FlatCountedQueryIndex::default());
         let mut cursor = FlatSemiNaiveQueryCursor::new(
@@ -1516,13 +1515,13 @@ mod tests {
         let mut old = Space::new();
         for node in 0..NODE_COUNT - 1 {
             let text = format!("(edge n{node} n{})", node + 1);
-            let known_edge = parse(&mut known, &text);
+            let known_edge = parse(&text);
             counted_insert_expr(&mut known, &known_edge).unwrap();
-            let old_edge = parse(&mut old, &text);
+            let old_edge = parse(&text);
             counted_insert_expr(&mut old, &old_edge).unwrap();
         }
 
-        let query = parse(&mut known, "(, (reach $x $y) (edge $y $z))");
+        let query = parse("(, (reach $x $y) (edge $y $z))");
         let mut known_index = Arc::new(FlatCountedQueryIndex::default());
         let mut old_index = Arc::new(FlatCountedQueryIndex::default());
         let mut frontier = (0..NODE_COUNT - 1)
@@ -1540,12 +1539,12 @@ mod tests {
             for &(from, to) in &frontier {
                 assert!(reached.insert((from, to)));
                 let text = format!("(reach n{from} n{to})");
-                let known_reach = parse(&mut known, &text);
+                let known_reach = parse(&text);
                 counted_insert_expr(&mut known, &known_reach).unwrap();
                 Arc::make_mut(&mut known_index)
                     .observe_expr(&known, &known_reach)
                     .unwrap();
-                let delta_reach = parse(&mut delta, &text);
+                let delta_reach = parse(&text);
                 counted_insert_expr(&mut delta, &delta_reach).unwrap();
             }
 
@@ -1598,7 +1597,7 @@ mod tests {
 
             for &(from, to) in &frontier {
                 let text = format!("(reach n{from} n{to})");
-                let old_reach = parse(&mut old, &text);
+                let old_reach = parse(&text);
                 counted_insert_expr(&mut old, &old_reach).unwrap();
                 Arc::make_mut(&mut old_index)
                     .observe_expr(&old, &old_reach)
@@ -1635,10 +1634,10 @@ mod tests {
     #[test]
     fn index_updates_incrementally_and_cursor_keeps_snapshot() {
         let mut space = Space::new();
-        let a = parse(&mut space, "(item a)");
-        let b = parse(&mut space, "(item b)");
+        let a = parse("(item a)");
+        let b = parse("(item b)");
         counted_insert_expr(&mut space, &a).unwrap();
-        let query = parse(&mut space, "(, (item $x))");
+        let query = parse("(, (item $x))");
 
         let mut index = Arc::new(FlatCountedQueryIndex::default());
         let key = {
@@ -1687,10 +1686,10 @@ mod tests {
     #[test]
     fn renamed_query_variables_share_the_alpha_canonical_plan_key() {
         let mut space = Space::new();
-        let fact = parse(&mut space, "(edge a b)");
+        let fact = parse("(edge a b)");
         counted_insert_expr(&mut space, &fact).unwrap();
-        let query_x = parse(&mut space, "(, (edge $x $y))");
-        let query_named = parse(&mut space, "(, (edge $left $right))");
+        let query_x = parse("(, (edge $x $y))");
+        let query_named = parse("(, (edge $left $right))");
         let mut index = FlatCountedQueryIndex::default();
 
         let x_key = prepared_key(index.prepare(&space, &query_x).unwrap());
@@ -1704,9 +1703,9 @@ mod tests {
     #[test]
     fn nested_query_variables_decline_but_non_ground_facts_form_a_residual_partition() {
         let mut space = Space::new();
-        let ground = parse(&mut space, "(typed f (arrow a b))");
+        let ground = parse("(typed f (arrow a b))");
         counted_insert_expr(&mut space, &ground).unwrap();
-        let nested = parse(&mut space, "(, (typed $f (arrow $a $b)))");
+        let nested = parse("(, (typed $f (arrow $a $b)))");
         let mut index = FlatCountedQueryIndex::default();
         let admission = index.prepare(&space, &nested).unwrap();
         assert!(matches!(
@@ -1714,9 +1713,9 @@ mod tests {
             FlatCountedQueryAdmission::Unsupported { .. }
         ));
 
-        let nonground = parse(&mut space, "(typed $f any)");
+        let nonground = parse("(typed $f any)");
         counted_insert_expr(&mut space, &nonground).unwrap();
-        let query = parse(&mut space, "(, (typed $x any))");
+        let query = parse("(, (typed $x any))");
         let mut index = FlatCountedQueryIndex::default();
         let admission = index.prepare(&space, &query).unwrap();
         assert!(matches!(
@@ -1732,22 +1731,22 @@ mod tests {
             .residual_cursor(&space, &query, &key)
             .unwrap()
             .expect("matching non-ground rows require a residual cursor");
-        assert!(residual.next_packet_row(&space).unwrap().is_some());
-        assert!(residual.next_packet_row(&space).unwrap().is_none());
+        assert!(residual.next_packet_row().unwrap().is_some());
+        assert!(residual.next_packet_row().unwrap().is_none());
     }
 
     #[test]
     fn exact_and_residual_partitions_are_disjoint_and_preserve_counts() {
         let mut space = Space::new();
         for _ in 0..2 {
-            let exact = parse(&mut space, "(edge a ground)");
+            let exact = parse("(edge a ground)");
             counted_insert_expr(&mut space, &exact).unwrap();
         }
         for _ in 0..3 {
-            let residual = parse(&mut space, "(edge $x residual)");
+            let residual = parse("(edge $x residual)");
             counted_insert_expr(&mut space, &residual).unwrap();
         }
-        let query = parse(&mut space, "(, (edge a $value))");
+        let query = parse("(, (edge a $value))");
         let mut index = FlatCountedQueryIndex::default();
         let admission = index.prepare(&space, &query).unwrap();
         assert!(matches!(
@@ -1774,18 +1773,18 @@ mod tests {
     fn residual_conjunction_includes_mixed_products_without_replaying_all_ground_products() {
         let mut space = Space::new();
         for _ in 0..2 {
-            let exact_left = parse(&mut space, "(left a k)");
+            let exact_left = parse("(left a k)");
             counted_insert_expr(&mut space, &exact_left).unwrap();
         }
         for _ in 0..3 {
-            let residual_left = parse(&mut space, "(left $x k)");
+            let residual_left = parse("(left $x k)");
             counted_insert_expr(&mut space, &residual_left).unwrap();
         }
         for _ in 0..5 {
-            let right = parse(&mut space, "(right k b)");
+            let right = parse("(right k b)");
             counted_insert_expr(&mut space, &right).unwrap();
         }
-        let query = parse(&mut space, "(, (left $x $key) (right $key $value))");
+        let query = parse("(, (left $x $key) (right $key $value))");
         let mut index = FlatCountedQueryIndex::default();
         let admission = index.prepare(&space, &query).unwrap();
         let key = prepared_key(admission);
@@ -1802,11 +1801,11 @@ mod tests {
     #[test]
     fn variable_head_rows_enter_the_residual_partition() {
         let mut space = Space::new();
-        let exact = parse(&mut space, "(edge a ground)");
-        let wildcard = parse(&mut space, "($relation a residual)");
+        let exact = parse("(edge a ground)");
+        let wildcard = parse("($relation a residual)");
         counted_insert_expr(&mut space, &exact).unwrap();
         counted_insert_expr(&mut space, &wildcard).unwrap();
-        let query = parse(&mut space, "(, (edge a $value))");
+        let query = parse("(, (edge a $value))");
         let mut index = FlatCountedQueryIndex::default();
         let admission = index.prepare(&space, &query).unwrap();
         let key = prepared_key(admission);
@@ -1815,7 +1814,7 @@ mod tests {
             .unwrap()
             .expect("variable-headed rows require a residual cursor");
 
-        assert!(residual.next_packet_row(&space).unwrap().is_some());
-        assert!(residual.next_packet_row(&space).unwrap().is_none());
+        assert!(residual.next_packet_row().unwrap().is_some());
+        assert!(residual.next_packet_row().unwrap().is_none());
     }
 }

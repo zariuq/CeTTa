@@ -1,4 +1,5 @@
-% Locales, the numbers that format/2 writes with them, counting, and flags.
+% Locales, the numbers that format/2 writes with them, counting, flags, and the errors
+% of arithmetic.
 :- use_module(laws).
 :- discontiguous law/3.
 
@@ -172,5 +173,124 @@ law((flag(kept, _, 3), catch(flag(kept, _, 2**70), error(E, _), true), flag(kept
     [representation_error(int64_t(1180591620717411303424))-3]).
 law(flag(_, _, 1), x, raises(instantiation_error)).
 law(flag("key", _, 1), x, raises(type_error(key, "key"))).
+
+% An error in what a function was given names the function, and one in the expression or
+% in its result names the goal that evaluates.
+failing(Expression, Error/Where) :-
+    catch(( _ is Expression, Error = none ), error(Error, context(Where, _)), true).
+law((member(T, [1/0, 1.0/0, 0/0, 1//0, 1 mod 0, 1 rem 0, 1 div 0, 1 rdiv 0, 0** -1, 0.0** -1, 2** -1,
+     0^(-1), 2^(-1)]), failing(T, R)), T-R,
+    [1/0-evaluation_error(zero_divisor)/((/)/2), 1.0/0-evaluation_error(zero_divisor)/((/)/2),
+     0/0-evaluation_error(zero_divisor)/((/)/2), 1//0-evaluation_error(zero_divisor)/((//)/2),
+     1 mod 0-evaluation_error(zero_divisor)/((mod)/2), 1 rem 0-evaluation_error(zero_divisor)/((rem)/2),
+     1 div 0-evaluation_error(zero_divisor)/((div)/2), 1 rdiv 0-evaluation_error(zero_divisor)/((/)/2),
+     0** -1-evaluation_error(zero_divisor)/((**)/2), 0.0** -1-evaluation_error(zero_divisor)/((**)/2),
+     2** -1-none/_, 0^ -1-evaluation_error(zero_divisor)/((**)/2), 2^ -1-none/_]).
+law((member(T, [1.5 mod 2, 1 mod 1.5, 1.5//2, 1.5>>1, 1<<1.5, 1.5/\1, 1\/1.5, 1 xor 1.5, \ 1.5,
+     gcd(1.5, 2), msb(1.5), msb(-1), msb(0), lsb(0), popcount(-1), popcount(1.5), getbit(1.5, 1),
+     getbit(5, -1), numerator(1.5), denominator(1.5), powm(2, 3, 0), powm(2.0, 3, 5), cmpflags,
+     random(0), random(1.5)]), failing(T, R)), T-R,
+    [1.5 mod 2-type_error(integer, 1.5)/((mod)/2), 1 mod 1.5-type_error(integer, 1.5)/((mod)/2),
+     1.5//2-type_error(integer, 1.5)/((//)/2), 1.5>>1-type_error(integer, 1.5)/((>>)/2),
+     1<<1.5-type_error(integer, 1.5)/((<<)/2), 1.5/\1-type_error(integer, 1.5)/((/\)/2),
+     1\/1.5-type_error(integer, 1.5)/((\/)/2), 1 xor 1.5-type_error(integer, 1.5)/((xor)/2),
+     \1.5-type_error(integer, 1.5)/((\)/1), gcd(1.5, 2)-type_error(integer, 1.5)/(gcd/2),
+     msb(1.5)-type_error(integer, 1.5)/(msb/1), msb(-1)-domain_error(not_less_than_one, -1)/(msb/1),
+     msb(0)-domain_error(not_less_than_one, 0)/(msb/1),
+     lsb(0)-domain_error(not_less_than_one, 0)/(lsb/1),
+     popcount(-1)-domain_error(not_less_than_zero, -1)/(popcount/1),
+     popcount(1.5)-type_error(integer, 1.5)/(popcount/1),
+     getbit(1.5, 1)-type_error(integer, 1.5)/(bit/2),
+     getbit(5, -1)-domain_error(not_less_than_zero, -1)/(bit/2),
+     numerator(1.5)-type_error(rational, 1.5)/(numerator/1),
+     denominator(1.5)-type_error(rational, 1.5)/(denominator/1),
+     powm(2, 3, 0)-domain_error(not_less_than_one, 0)/(powm/3),
+     powm(2.0, 3, 5)-type_error(integer, 2.0)/(powm/3),
+     cmpflags-type_error(evaluable, cmpflags/0)/(system:(is)/2),
+     random(0)-domain_error(not_less_than_one, 0)/(random/1),
+     random(1.5)-type_error(integer, 1.5)/(random/1)]).
+law((member(T, [sqrt(-1), log(0), log(-1), log(0.0), log2(-1), acos(2), asin(-2), acosh(0.5), atanh(1),
+     atanh(2), 1.0e200*1.0e200, 2.0**5000, exp(1000), integer(inf), integer(nan), inf-inf, 0.0/0,
+     atan2(0, 0), atan(0, 0), lgamma(0), nexttoward(1, a)]), failing(T, R)), T-R,
+    [sqrt(-1)-evaluation_error(undefined)/(system:(is)/2),
+     log(0)-evaluation_error(float_overflow)/(system:(is)/2),
+     log(-1)-evaluation_error(undefined)/(system:(is)/2),
+     log(0.0)-evaluation_error(float_overflow)/(system:(is)/2),
+     log2(-1)-type_error(evaluable, log2/1)/(system:(is)/2),
+     acos(2)-evaluation_error(undefined)/(system:(is)/2),
+     asin(-2)-evaluation_error(undefined)/(system:(is)/2),
+     acosh(0.5)-evaluation_error(undefined)/(system:(is)/2),
+     atanh(1)-evaluation_error(float_overflow)/(system:(is)/2),
+     atanh(2)-evaluation_error(undefined)/(system:(is)/2),
+     1.0e+200*1.0e+200-evaluation_error(float_overflow)/(system:(is)/2),
+     2.0**5000-evaluation_error(float_overflow)/(system:(is)/2),
+     exp(1000)-evaluation_error(float_overflow)/(system:(is)/2), integer(inf)-none/_,
+     integer(nan)-none/_, inf-inf-evaluation_error(undefined)/(system:(is)/2),
+     0.0/0-evaluation_error(undefined)/(system:(is)/2), atan2(0, 0)-none/_, atan(0, 0)-none/_,
+     lgamma(0)-evaluation_error(float_overflow)/(system:(is)/2),
+     nexttoward(1, a)-type_error(evaluable, a/0)/(system:(is)/2)]).
+law((member(T, [_, _+1, foo, foo+1, foo(1), foo(1, 2), "ab", "ab"+1, [], [1, 2], [_], [a], 1+(2/0),
+     sqrt(1/0), max(1, a), min(_, 1), abs(b), "", 'a', [1|2]]), failing(T, R)), T-R,
+    [_-instantiation_error/(system:(is)/2), _+1-instantiation_error/(system:(is)/2),
+     foo-type_error(evaluable, foo/0)/(system:(is)/2),
+     foo+1-type_error(evaluable, foo/0)/(system:(is)/2),
+     foo(1)-type_error(evaluable, foo/1)/(system:(is)/2),
+     foo(1, 2)-type_error(evaluable, foo/2)/(system:(is)/2),
+     "ab"-type_error(character, "ab")/(system:(is)/2),
+     "ab"+1-type_error(character, "ab")/(system:(is)/2), []-type_error(evaluable, [])/(system:(is)/2),
+     [1, 2]-type_error(character, [1, 2])/(system:(is)/2), [_]-instantiation_error/(system:(is)/2),
+     [a]-none/_, 1+2/0-evaluation_error(zero_divisor)/((/)/2),
+     sqrt(1/0)-evaluation_error(zero_divisor)/((/)/2),
+     max(1, a)-type_error(evaluable, a/0)/(system:(is)/2),
+     min(_, 1)-instantiation_error/(system:(is)/2), abs(b)-type_error(evaluable, b/0)/(system:(is)/2),
+     ""-type_error(character, "")/(system:(is)/2), a-type_error(evaluable, a/0)/(system:(is)/2),
+     [1|2]-type_error(character, [1|2])/(system:(is)/2)]).
+law((member(G, [1 =:= 1/0, 1 < foo, 1 > _, 1 =< 1 mod 0, 1 >= "ab", 1 =\= 1.5//2, succ(X, 0),
+     succ(a, X), succ(-1, X), succ(X, _), plus(1, a, X), plus(1, X, _)]),
+     catch(( G, E = none ), error(E, context(C, _)), true)), G-E/C,
+    [(1=:=1/0)-evaluation_error(zero_divisor)/((/)/2),
+     (1<foo)-type_error(evaluable, foo/0)/(system:(<)/2), (1>_)-instantiation_error/(system:(>)/2),
+     (1=<1 mod 0)-evaluation_error(zero_divisor)/((mod)/2),
+     (1>="ab")-type_error(character, "ab")/(system:(>=)/2),
+     (1=\=1.5//2)-type_error(integer, 1.5)/((//)/2), succ(a, _)-type_error(integer, a)/(system:succ/2),
+     succ(-1, _)-domain_error(not_less_than_zero, -1)/(system:succ/2),
+     succ(_, _)-instantiation_error/(system:succ/2),
+     plus(1, a, _)-type_error(integer, a)/(system:plus/3),
+     plus(1, _, _)-instantiation_error/(system:plus/3)]).
+
+% What becomes of a number that is too large for a float, or too small.
+reading(Overflow, Goal, R) :-
+    current_prolog_flag(float_overflow, Old),
+    setup_call_cleanup(set_prolog_flag(float_overflow, Overflow),
+                       catch(( Goal -> R = Goal ; R = no ), error(R, _), true),
+                       set_prolog_flag(float_overflow, Old)).
+large(atom_number('1e400', _)).
+large(atom_number('-1e400', _)).
+large(term_to_atom(_, '1e400')).
+large(term_to_atom(_, '- 1e400')).
+large(number_codes(_, "1e400")).
+large(atom_to_term('f(1.0e999)', _, _)).
+large(term_string(_, "1.0Inf")).
+large(number_string(_, "1e400")).
+large(atom_number('1e-400', _)).
+large(term_to_atom(_, '1e-400')).
+large(atom_number('1.5NaN', _)).
+large(atom_number(inf, _)).
+large(_ is 1e300*1e300).
+large(two_terms(_, _)).
+two_terms(X, Y) :-
+    open_string("f(1e400). behind. ", S), catch(read(S, X), error(syntax_error(_), _), X = refused),
+    read(S, Y), close(S).
+law((large(G), reading(error, G, R)), R,
+    [no, no, syntax_error(float_overflow), syntax_error(float_overflow), syntax_error(float_overflow),
+     syntax_error(float_overflow), term_string(1.0Inf, "1.0Inf"), no, atom_number('1e-400', 0.0),
+     term_to_atom(0.0, '1e-400'), atom_number('1.5NaN', 1.5NaN), no, evaluation_error(float_overflow),
+     two_terms(refused, behind)]).
+law((large(G), reading(infinity, G, R)), R,
+    [atom_number('1e400', 1.0Inf), atom_number('-1e400', -1.0Inf), term_to_atom(1.0Inf, '1e400'),
+     term_to_atom(- 1.0Inf, '- 1e400'), number_codes(1.0Inf, "1e400"),
+     atom_to_term('f(1.0e999)', f(1.0Inf), []), term_string(1.0Inf, "1.0Inf"),
+     number_string(1.0Inf, "1e400"), atom_number('1e-400', 0.0), term_to_atom(0.0, '1e-400'),
+     atom_number('1.5NaN', 1.5NaN), no, 1.0Inf is 1.0e+300*1.0e+300, two_terms(f(1.0Inf), behind)]).
 
 :- initialization(( check_laws(numbers), halt )).

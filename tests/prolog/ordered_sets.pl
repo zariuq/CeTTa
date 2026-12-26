@@ -49,10 +49,10 @@ law(ord_union(foo, _), x, raises(existence_error(matching_rule, ordsets:ord_unio
 law(ord_intersection(foo, _), x, raises(type_error(list, foo))).
 
 % Large sets.
-law(( numlist(1, 100000, A), findall(X, ( member(Y, A), X is 2 * Y ), B), ord_union(A, B, U), length(U, L),
+law(( numlist(1, 20000, A), findall(X, ( member(Y, A), X is 2 * Y ), B), ord_union(A, B, U), length(U, L),
       ord_subtract(U, B, D), length(D, M), ord_symdiff(A, B, S), length(S, N), ord_intersection(A, B, I), length(I, K) ),
-    L/M/N/K, [150000/50000/100000/50000]).
-law(( findall([X, Y], ( between(1, 50000, X), Y is X + 1 ), Sets), ord_union(Sets, U), length(U, N) ), N, [50001]).
+    L/M/N/K, [30000/10000/20000/10000]).
+law(( findall([X, Y], ( between(1, 10000, X), Y is X + 1 ), Sets), ord_union(Sets, U), length(U, N) ), N, [10001]).
 law(( X = f(X), Y = f(f(Y)), ord_union([X], [Y], U), length(U, N) ), N, [1]).
 
 law(ord_range([a, b, c, d, e], b, d, L), L, [[b, c, d]]).

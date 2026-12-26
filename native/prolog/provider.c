@@ -18,11 +18,12 @@ typedef struct ImportEntry {
     SymbolId head;
     unsigned arity;
 } ImportEntry;
+enum { IMPORT_BUCKETS = 1024 };
 typedef struct {
     Pl *p;
     CettaLibPrologRuntime *owner;
     pthread_mutex_t lock;
-    _Atomic(ImportEntry *) imports[PL_PRED_BUCKETS];
+    _Atomic(ImportEntry *) imports[IMPORT_BUCKETS];
     const PettaLibplDelay *delay;
     Arena *answers;
 } Provider;
@@ -72,7 +73,7 @@ static Provider *acquire(CettaLibPrologRuntime *runtime) {
         return NULL;
     }
     r->owner = runtime;
-    for (size_t i = 0; i < PL_PRED_BUCKETS; ++i)
+    for (size_t i = 0; i < IMPORT_BUCKETS; ++i)
         atomic_init(&r->imports[i], NULL);
     Provider *empty = NULL;
     if (atomic_compare_exchange_strong(&runtime->state, &empty, r))
@@ -88,7 +89,7 @@ void cetta_lib_prolog_runtime_free(CettaLibPrologRuntime *runtime) {
     if (r) {
         cetta_prolog_free(r->p);
         pthread_mutex_destroy(&r->lock);
-        for (size_t i = 0; i < PL_PRED_BUCKETS; ++i) {
+        for (size_t i = 0; i < IMPORT_BUCKETS; ++i) {
             ImportEntry *e = r->imports[i];
             while (e) {
                 ImportEntry *next = e->next;
@@ -133,7 +134,7 @@ void petta_libpl_record_live_table_read(void) {
  * monotone, so readers can borrow an immutable prefix until session close.
  * Only the writer holds the engine lock. */
 static bool register_arity(Provider *r, SymbolId id, unsigned arity) {
-    _Atomic(ImportEntry *) *bucket = &r->imports[id % PL_PRED_BUCKETS];
+    _Atomic(ImportEntry *) *bucket = &r->imports[id % IMPORT_BUCKETS];
     ImportEntry *first = atomic_load_explicit(bucket, memory_order_relaxed);
     for (ImportEntry *e = first; e; e = e->next)
         if (e->head == id && e->arity == arity)
@@ -150,7 +151,7 @@ static bool register_arity(Provider *r, SymbolId id, unsigned arity) {
 }
 static PeTTaNamedArity arities(Provider *r, SymbolId id, CettaExprLen supplied) {
     PeTTaNamedArity result = {0};
-    ImportEntry *e = atomic_load_explicit(&r->imports[id % PL_PRED_BUCKETS],
+    ImportEntry *e = atomic_load_explicit(&r->imports[id % IMPORT_BUCKETS],
                                           memory_order_acquire);
     for (; e; e = e->next) {
         if (e->head != id)
@@ -348,10 +349,9 @@ static bool register_predicates(Provider *r, SymbolId id, Name name) {
         return false;
     }
     all.operator = pl_is_operator(p, NULL, name);
-    for (size_t i = 0; i < PL_PRED_BUCKETS; i++)
-        for (const Pred *pred = p->preds[i]; pred; pred = pred->next)
-            if (pred->defined && !pred->module)
-                register_predicate(&all, pred->name, pred->arity);
+    for (const Pred *pred = p->predicates.first; pred; pred = pred->later)
+        if (pred->defined && !pred->module)
+            register_predicate(&all, pred->name, pred->arity);
     Name operation;
     unsigned arity;
     for (uint32_t at = 0; pl_next_builtin(p, &at, &operation, &arity);)

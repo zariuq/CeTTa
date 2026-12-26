@@ -43,6 +43,7 @@ typedef struct PlNameSymbol {
     SymbolId symbol;
     Term *constant;
     struct PlOperator *operators;
+    struct PlModule *module;
 } PlNameSymbol;
 /* A name is interned for the life of the session: it is the spelling of
  * a symbol in the session's table, or an escaped spelling kept in the
@@ -260,9 +261,9 @@ static inline bool pl_binary_term_op(Op op) {
     return op >= UNIFY && op <= COPY_TERM;
 }
 typedef enum {
-    PL_SUPPLY_NONE, PL_SUPPLY_PROCEDURE, PL_SUPPLY_QUALIFIED, PL_SUPPLY_COMMAND, PL_SUPPLY_ANSWERS,
-    PL_SUPPLY_TEST, PL_SUPPLY_STANDARD, PL_SUPPLY_ORDER, PL_SUPPLY_FIELD, PL_SUPPLY_FUNCTOR,
-    PL_SUPPLY_PARTS, PL_SUPPLY_LEFT, PL_SUPPLY_RIGHT
+    PL_SUPPLY_NONE, PL_SUPPLY_PROCEDURE, PL_SUPPLY_QUALIFIED, PL_SUPPLY_TEST, PL_SUPPLY_STANDARD,
+    PL_SUPPLY_ORDER, PL_SUPPLY_FIELD, PL_SUPPLY_FUNCTOR, PL_SUPPLY_PARTS, PL_SUPPLY_LEFT,
+    PL_SUPPLY_RIGHT
 } PlSupplier;
 typedef struct Code {
     Op op;
@@ -271,12 +272,12 @@ typedef struct Code {
         struct { uint16_t output, pattern; };
         /* Upper bound on transitions of a read-only condition and its commit. */
         uint32_t guard_steps;
-        /* Commands still require predicate lookup. What is protected runs at
-         * once, in place if it has no more than one answer. A term operation
-         * can supply a private slot directly. */
+        /* What is protected and has no more than one answer runs in place. A term
+         * operation can supply a private slot directly. */
         struct {
             uint16_t kind;
-            union { uint16_t first, accepted; };
+            /* CALLED: a procedure that is the argument of call/1 or catch/3. */
+            union { uint16_t first, accepted, called; };
         } supply;
     };
     Term *term;
@@ -285,7 +286,7 @@ typedef struct Code {
             struct Code *left, *right;
         };
         Pred *declaration;
-        const PlSignature *signature; /* of a command, or of what is protected */
+        const PlSignature *signature; /* of what is protected */
     };
 } Code;
 /* A call whose procedure is declared. A qualified one names the module too. */
@@ -371,6 +372,18 @@ enum {
     PL_HIDDEN = 64,     /* from the tracer */
     PL_NOT_UNDONE = 128 /* changes in a transaction */
 };
+/* What it says of a predicate's tables, or of a dynamic predicate that tables read. The
+ * answers of a table that is CURRENT always agree with such facts. */
+enum {
+    PL_INCREMENTAL = 1,
+    PL_MONOTONIC = 2,
+    PL_CURRENT = PL_INCREMENTAL | PL_MONOTONIC,
+    PL_UNFOLLOWED = 4, /* tables take no notice of its changes */
+    PL_LAZY = 8,
+    PL_SUBSUMPTIVE = 16,
+    PL_SHARED = 32,
+    PL_ABSTRACT = 64
+};
 /* Calls of a predicate that is wrapped run BY in its place. NAMES are the names
  * of its wrappers. */
 typedef struct {
@@ -379,19 +392,29 @@ typedef struct {
     Arena store;
 } PlWrapping;
 struct PlPredicate {
-    Pred *next, *imported;
+    Pred *next, *later; /* in the same place of the table, and of all of them */
+    Pred *imported;
     Name name, module;
     unsigned arity;
     /* A protected predicate is a built-in that no user file can define.
      * A weak import, made by use_module/1, gives way to a local definition. */
     bool dynamic, defined, multifile, sourced, protected, exported, weak, tabled;
-    bool enclosed; /* a call goes through its wrapper, its table or a check of its answers */
-    bool promised; /* autoload/2 gives the name of a built-in to a file */
+    /* What a call runs while nobody defines the predicate. If that is PLAIN, it asks for
+     * no more of the calling module than the name. */
+    bool plain;
+    const PlSignature *builtin;
+    uint64_t missed; /* the session had so many definitions when nobody had this one */
+    bool apart; /* the module replaces what the system has, so its goals do not bind that */
+    bool movable; /* its clauses are in the store that is built anew from time to time */
+    /* A call goes through its wrapper, its table or a check of its answers, or the table
+     * that is computed has to know of it. */
+    bool enclosed;
+    bool promised; /* autoload/2 gives the name to a file */
     bool watched;  /* goals of the program are told of its changes */
     bool nonterminal; /* defined by the rules of a grammar */
     bool matches; /* its clauses are rules with =>, all or none */
     bool discontiguous;
-    unsigned char marks;
+    unsigned char marks, kept;
     /* Largest number of edges in a complete shape posting. */
     uint32_t deep_bound;
     struct PlTableJoin *join;
@@ -406,6 +429,12 @@ struct PlPredicate {
     size_t rules;
     Postings index;
     struct PlProjection *projection;
+    /* Its calls that run as functions, one for each choice of results. A call that
+     * did not work out lets the next ones PAUSE, longer from one REFUSAL to the next. */
+    struct PlFunction *functions;
+    uint32_t warmth;
+    uint16_t pause;
+    uint8_t refusals, changes;
 };
 typedef struct {
     Link *exact, *wild;
@@ -529,7 +558,10 @@ struct PlGoal {
     bool fixed;
     /* The program was asked for what this call did not find, or a library was
      * loaded that should have it. */
-    bool asked, loaded;
+    bool asked : 1, loaded : 1;
+    bool otherwise : 1; /* the end of a condition that has an "else" */
+    /* A goal of a body or of a control construct, not the argument of a call. */
+    bool inside : 1;
     /* The image of the call that a built-in reads. Or a MATCH_ATOMS goal is
      * the first call of a clause, and gives this compiled call its outputs. */
     Term *term;
@@ -597,13 +629,14 @@ struct PlGoal {
 typedef struct {
     Mark mark;
     Goal *resume;
+    uint64_t number; /* no other choice of the session has it */
 } Choice;
 
 /* The initial unrolling of the ordered comparison is observable on
  * cycles whose first arguments never differ. */
 enum { PL_ORDER_PREFIX = 16, PL_INPUT_LIMIT = 32 };
+#define PL_STACK_LIMIT ((size_t)1 << 30)
 #define PL_MAX_ARITY 65535u
-#define PL_PRED_BUCKETS 1024
 typedef struct PlConversion {
     int from, to;
     struct PlConversion *next;
@@ -645,6 +678,9 @@ typedef struct {
      * cells that receive an answer. */
     Mark floor;
     uint64_t steps;
+    int64_t lent;  /* what calls that run as functions have cost besides, see functions.c */
+    bool counted;  /* whoever runs the query allows it only so many steps */
+    bool determined; /* a goal of it had to leave no alternatives */
     bool yielded, finished, failed;
     /* The entry asked for its first answer only. The machine commits
      * when the goal first succeeds, before reporting the answer. */
@@ -736,6 +772,8 @@ typedef struct {
 typedef struct {
     bool optimise, no_debug_info, xref;
 } PlTextFlags;
+/* Many times as many as there are built-ins. */
+enum { PL_BUILTIN_PLACES = 1 << 11 };
 struct PlSession {
     CettaTermDomain *domain;
     CettaNativeMemory *recovery;
@@ -753,12 +791,19 @@ struct PlSession {
     struct PlHeadIndex *heads;
     bool owns_domain;
     Code fact;
-    size_t live_dynamic, retired_clauses, retired_bytes;
+    size_t live_movable, retired_clauses, retired_bytes;
     Clause *added;        /* by the last call of pl_add */
     bool watches_records; /* the program is told of records that are erased */
     uint64_t serial, generation, borrowed_epoch;
+    /* Raised when a predicate gets defined or promised, and when a module gets other
+     * bases: a name that was sought in vain can be found now. */
+    uint64_t definitions;
     int64_t next_snapshot;
-    Pred *preds[PL_PRED_BUCKETS];
+    /* The predicates in the order in which they came, and the table that finds them. */
+    struct {
+        Pred *first, *last, **table;
+        size_t count, room;
+    } predicates;
     Operator *ops;
     CettaTermConstructors lists;
     Name list_cons, list_nil;
@@ -783,6 +828,11 @@ struct PlSession {
     /* The output operation just called has to run goals, which a library
      * predicate does. This is 1 more than the column where it stopped. */
     uint64_t handed_on;
+    uint64_t choices_made;
+    Goal dead_end; /* of alternatives that others have decided about */
+    bool looks_ahead;
+    uint32_t *directives; /* the characters after ~ that programs define for format/2 */
+    size_t n_directives, directive_cap;
     FILE *err, *opening;
     FILE *nowhere; /* where errors go when user_error is a stream without a file */
     int exit_code;
@@ -791,7 +841,8 @@ struct PlSession {
     Term *error, *memory_error;
     ClauseStore *building;
     CettaU64Index reader_names;
-    CettaU64Index kinds;     /* how a call of a built-in name runs */
+    uint32_t builtins[PL_BUILTIN_PLACES]; /* the same by the spelling of a name */
+    CettaU64Index kinds;     /* what the profile has under a name, by its address */
     CettaU64Index functions; /* what a name means in arithmetic */
     /* The symbol of each name converted so far, by its address. */
     struct PlNameSymbol *name_symbols;
@@ -813,6 +864,7 @@ struct PlSession {
     } names;
     Mark load_mark;
     size_t collect_after;
+    size_t stack_limit; /* the flag of this name, or SIZE_MAX */
     Name context;
     unsigned context_arity;
     Collector *collections;
@@ -844,7 +896,7 @@ struct PlSession {
     struct PlAutoload *autoload, *catalog, *indexed;
     Arena index;
     bool index_read;
-    struct PlModule *modules;
+    struct PlModule *modules, *user_module;
     Name system; /* the module of the built-ins, which every other one sees */
     bool user_inherits; /* maybe a definition: from system or a base it was given */
     bool limits_programs;
@@ -880,6 +932,7 @@ struct PlSession {
     bool short_escapes; /* write control characters as \x1\, not \u0001 */
     PlSyntax syntax;
     struct PlFlag *flags_of_program;
+    struct PlFunction *compiled_calls; /* the functions of all predicates */
     /* What statistics/2 reports: the session's start, its collections with the
      * bytes that they freed and that the last one left, and the readings each
      * "since last" value is measured from. */
@@ -1146,6 +1199,7 @@ void pl_operators(Pl *);
 void pl_op(Pl *, Name module, int priority, Name spec, Name);
 /* Where the operators of that name begin, or NULL if it has never been one. */
 Operator **pl_operators_of(const Pl *, Name);
+struct PlModule **pl_module_of(const Pl *, Name);
 /* What a name is in a module, which inherits operators as it does predicates. */
 const Operator *pl_operator(const Pl *, Name module, Name, int kind);
 bool pl_is_operator(const Pl *, Name module, Name);
@@ -1254,10 +1308,23 @@ Term *pl_map_goals(Pl *, Term *, PlGoalMap *, void *, bool flat);
 Term *pl_goal_term(Pl *, Term *);
 void pl_prepare(Pl *);
 Pred *pl_by_indicator(Pl *, Term *, bool);
+/* What an entry stands for. Only a predicate that imports nothing itself gets imported,
+ * so this ends. */
 static inline Pred *pl_effective_pred(Pred *entry) {
-    return entry && entry->imported ? entry->imported : entry;
+    while (entry && entry->imported)
+        entry = entry->imported;
+    return entry;
 }
 /* Does this entry say what a call runs, whatever other modules have? */
+static inline void pl_define(Pl *p, Pred *pred) {
+    p->definitions += !pred->defined;
+    pred->defined = true;
+}
+static inline void pl_drop_import(Pl *p, Pred *pred) {
+    pred->imported = NULL;
+    pred->defined = pred->weak = false;
+    ++p->generation; /* goals mean something else now */
+}
 static inline bool pl_settles(const Pred *entry) {
     return entry && (entry->defined || entry->promised);
 }
@@ -1295,6 +1362,7 @@ void pl_begin_reload(Pl *, Name);
 void pl_finish_reload(Pl *);
 void pl_release_reload(struct PlReload *);
 void pl_unload_clauses(Pl *, Name unit);
+void pl_unload_source(Pl *, struct PlSource *);
 void pl_publish_retirement(Pl *, Clause *);
 void pl_flush_retired(Pl *);
 void pl_host_retire(Pl *, Clause *);
@@ -1323,7 +1391,7 @@ void pl_retire(Pl *, Clause *, uint64_t);
 /* Removed clauses are freed once they are as many as those that are left, or
  * hold half of the store. */
 static inline bool pl_reclaim_due(const Pl *p) {
-    bool many = p->retired_clauses >= 256 && p->retired_clauses >= p->live_dynamic;
+    bool many = p->retired_clauses >= 256 && p->retired_clauses >= p->live_movable;
     bool large = p->retired_bytes >= (1u << 20) &&
                  p->retired_bytes >= p->clauses->arena.live_bytes / 2;
     return (many || large) && !p->journal.depth;
@@ -1341,7 +1409,7 @@ bool pl_inspect_step(Pl *, Goal *);
 void pl_trim_retired(Chain *);
 /* The clauses at the current revision, in order. */
 static inline Cursor pl_open_rows(Pl *p, Pred *pred) {
-    if (pred->dynamic)
+    if (pred->movable)
         p->borrowed_epoch = p->clauses->epoch;
     if (p->retired_clauses)
         pl_trim_retired(&pred->all);
@@ -1366,7 +1434,7 @@ bool pl_unique_constructor(Clause *);
 static inline Goal *pl_goal(Pl *p, Op op, Goal *rest, Handler *handler, size_t cut) {
     Goal *g = pl_raw(p->heap, sizeof(*g));
     g->op = op;
-    g->conditional = g->fixed = g->asked = g->loaded = false;
+    g->conditional = g->fixed = g->asked = g->loaded = g->inside = g->otherwise = false;
     g->term = NULL;
     g->next = rest;
     g->handler = handler;
@@ -1377,6 +1445,7 @@ static inline Goal *pl_goal(Pl *p, Op op, Goal *rest, Handler *handler, size_t c
 static inline Goal *pl_goal_inside(Pl *p, const Goal *g, Atom *value, Goal *rest, size_t cut) {
     Goal *inner = pl_syntax_goal(p, value, rest, cut);
     inner->fixed = g->fixed;
+    inner->inside = true;
     return inner;
 }
 void pl_choice(Pl *, Goal *);
@@ -1386,6 +1455,7 @@ void pl_retry(Goal *, uint64_t);
 Term *pl_list_tail(Term *, size_t *, bool);
 bool pl_items(Pl *, Term *, bool, Term ***, size_t *);
 void pl_free_flags(Pl *);
+void pl_free_functions(Pl *);
 void pl_free_sources(Pl *);
 int pl_type_test(Name, Tag, bool);
 bool pl_type_test_name(Name);
@@ -1439,6 +1509,7 @@ bool pl_length(Pl *, const PlCall *);
 bool pl_memberchk(Pl *, const PlCall *);
 bool pl_end(Pl *, const PlCall *);
 bool pl_inherits(const Pl *, Name module, Name from);
+size_t pl_bases(const Pl *, Name module, const Name **);
 bool pl_compound_arguments(Pl *, const PlCall *);
 bool pl_compound_arity(Pl *, const PlCall *);
 bool pl_number_variables(Pl *, const PlCall *);
@@ -1496,8 +1567,9 @@ extern const PlSignature pl_file_operations[], pl_time_operations[], pl_host_ope
     pl_signal_operations[];
 const PlSignature *pl_swi_signature(uint32_t number);
 const PlSignature *pl_swi_next(uint32_t *number);
-uint32_t pl_swi_number(Name, unsigned);
-bool pl_known(Name, unsigned);
+const PlSignature *pl_swi_flagged(uint32_t *number);
+void pl_enter_builtins(Pl *);
+bool pl_known(Pl *, Name, unsigned);
 bool pl_next_builtin(Pl *, uint32_t *at, Name *, unsigned *arity);
 bool pl_load_next(Pl *, Term *, Term *);
 bool pl_load_outcome(Pl *, Term *, Term *);
@@ -1531,11 +1603,11 @@ bool pl_find_library(Pl *, const PlCall *);
 bool pl_library_builtin(Pl *, Name, unsigned);
 void pl_each_library_predicate(Pl *, bool every, void (*)(void *, Name, unsigned), void *);
 void pl_end_load(Pl *, ArenaMark);
-bool pl_auto_declared(Pl *, Name, Name, unsigned);
-static inline bool pl_reserved(const Pl *p, Name name, unsigned arity) {
-    return pl_known(name, arity) || (pl_swi(p) && pl_swi_number(name, arity));
+void pl_forget_declared(Pl *, Name file);
+static inline bool pl_reserved(Pl *p, Name name, unsigned arity) {
+    return pl_signature(p, name, arity);
 }
-bool pl_swi_iso(Name, unsigned);
+bool pl_fixed_name(Pl *, Name, unsigned);
 bool pl_redefined(Pl *, Name, unsigned);
 /* The built-ins that no user file can define. In the ISO profiles every
  * built-in predicate and control construct is a static procedure
@@ -1544,8 +1616,7 @@ bool pl_redefined(Pl *, Name, unsigned);
  * as ISO. Another of its built-ins can be defined, and that definition
  * then answers calls from user code. */
 static inline bool pl_protected(Pl *p, Name name, unsigned arity) {
-    return pl_swi(p) ? pl_swi_iso(name, arity) && !(p->redefines && pl_redefined(p, name, arity))
-                     : pl_known(name, arity);
+    return pl_fixed_name(p, name, arity) && !(p->redefines && pl_redefined(p, name, arity));
 }
 /* The predicate that MODULE is about to define, or NULL after an error. */
 Pred *pl_definition(Pl *, Name module, Name, unsigned);
@@ -1561,8 +1632,8 @@ void pl_module_class(Pl *, Name, Name);
 /* A library module resolves built-ins in the system, never in user. */
 bool pl_library_module(const Pl *, Name);
 bool pl_system_module(const Pl *, Name);
+bool pl_is_system(const Pl *, Name);
 bool pl_share_operators(Pl *, Name into, Name module, Atom *selection, bool except, bool again);
-Pred *pl_inherited(Pl *, Name, Name, unsigned, Pred *);
 typedef struct {
     Name *items;
     size_t count, room;
@@ -1609,6 +1680,12 @@ static inline bool pl_assigns(const Pl *p) {
 }
 bool pl_assigned(const Pl *, Name, uint64_t arity);
 /* The constructors only become more. KNOWN tells how many there were. */
+/* The most that the terms and goals of a query may hold. They can need several times the
+ * space here that they need in SWI-Prolog, and the flag means what it means there. */
+static inline size_t pl_most_held(const Pl *p) {
+    enum { TIMES = 8 };
+    return p->stack_limit > SIZE_MAX / TIMES ? SIZE_MAX : TIMES * p->stack_limit;
+}
 static inline size_t pl_assigned_by_now(const Pl *p) {
     return p->assigned.all ? SIZE_MAX : p->assigned.count;
 }
@@ -1656,6 +1733,8 @@ bool pl_host_answers(Pl *, Goal *, Arena *, PlHostOperation);
 Pred *pl_pred_in(Pl *, Name, Name, unsigned, bool);
 Pred *pl_own_pred(Pl *, Name module, Name, unsigned arity);
 Pred *pl_lookup_procedure(Pl *, Name, Name, unsigned);
+Pred *pl_bound_procedure(Pl *, Name module, Name, unsigned arity);
+Pred *pl_sought_procedure(Pl *, Pred *entry, bool binds);
 Term *pl_strip_module(Pl *, Term *, Name *);
 Term *pl_strip_module_as(Pl *, Term *, Name *, const char *);
 Term *pl_module_body(Pl *, Name, Term *);
@@ -1671,6 +1750,7 @@ static inline bool pl_uses_module(PlModuleUse use) {
     return use.goals || use.named || use.caller;
 }
 PlModuleUse pl_module_use(Pl *, Name, unsigned);
+Name pl_argument_uses(Pl *, const Pred *, Name, unsigned);
 bool pl_unknown(Pl *, Name module, Name, unsigned);
 Name pl_unknown_flag(const Pl *, Name module);
 void pl_set_unknown_flag(Pl *, Name module, Name);
@@ -1682,15 +1762,21 @@ bool pl_table_call(Pl *, Goal *, Pred *);
 bool pl_table_step(Pl *, Goal *);
 bool pl_table_declare(Pl *, Atom *, Name module, bool);
 bool pl_table(Pl *, const PlCall *);
+bool pl_table_list(Pl *, const PlCall *);
+bool pl_look_ahead(Pl *, const PlCall *);
+bool pl_table_abolish(Pl *, const PlCall *);
 bool pl_tables_clear(Pl *);
 void pl_tables_free(Pl *);
 size_t pl_tables_bytes(const struct PlTables *);
 void pl_tables_prune(Pl *, size_t);
 void pl_table_forget(Pl *, Pred *);
 static inline void pl_enclose(Pred *pred) {
-    pred->enclosed = pred->wrapping || pred->tabled || (pred->marks & PL_DET);
+    pred->enclosed = pred->wrapping || pred->tabled || (pred->marks & PL_DET) ||
+                     (pred->dynamic && pred->kept & PL_CURRENT);
 }
+void pl_table_reads(Pl *, Pred *);
 bool pl_redirect(Pl *, const PlCall *);
+bool pl_make_static(Pl *, const PlCall *);
 void pl_unwrap(Pred *);
 bool pl_watch(Pl *, const PlCall *);
 bool pl_own_clauses(Pl *, const PlCall *);

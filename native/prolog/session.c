@@ -77,6 +77,7 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     p->profile = profile;
     if (pl_swi(p))
         p->extension = pl_swi_builtin;
+    pl_enter_builtins(p);
     p->strict = profile == CETTA_PROFILE_PROLOG_ISO_STRICT;
     p->lists.nil_is_term = pl_swi(p);
     p->lists.cell = symbol_try_intern_cstr(p->symbols, pl_swi(p) ? "[|]" : ".");
@@ -99,6 +100,7 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     p->type_check = intern(p, "loose");
     p->cycles = CETTA_CYCLE_CLOSE;
     p->budget = -1;
+    p->stack_limit = pl_swi(p) ? PL_STACK_LIMIT : SIZE_MAX;
     cetta_wall_time(&p->statistics.started);
     p->autoloads = PL_DECLARED_FILES | PL_USER_LIBRARIES | PL_LIBRARIES;
     p->style = 22;
@@ -152,17 +154,19 @@ void cetta_prolog_free(Pl *p) {
     if (p->random_state)
         cetta_petta_runtime_state_free(p->random_state);
     pl_free_flags(p);
+    pl_free_functions(p);
     pl_free_sources(p);
     free(p->assigned.items);
+    free(p->directives);
     cetta_u64_index_free(&p->kinds);
     cetta_u64_index_free(&p->functions);
     pl_space_free(p);
     pl_release_older(p, 0);
     arena_free(&p->clauses->arena);
     free(p->clauses);
-    for (size_t i = 0; i < PL_PRED_BUCKETS; ++i)
-        for (Pred *pred = p->preds[i]; pred; pred = pred->next)
-            pl_unwrap(pred);
+    for (Pred *pred = p->predicates.first; pred; pred = pred->later)
+        pl_unwrap(pred);
+    free(p->predicates.table);
     arena_free(&p->index);
     arena_free(&p->db);
     arena_free(&p->scratch);
@@ -352,6 +356,8 @@ typedef struct {
      * that stand for built-ins, which no program can change. */
     bool library, builtin;
     bool is_module, must_be_module;
+    Term *named;   /* the module of the text gets this name instead of its own */
+    bool replaces; /* and takes the place of one that another text has made */
 } Unit;
 
 static uint8_t *local_flags(Unit *u, Pred *pred) {
@@ -392,15 +398,20 @@ static const Declaration *declares_predicates(const Pl *p, Name name) {
 static const Declaration *declaring(const Pl *p, Term *d) {
     return pl_tag(d) == FUNCTOR && pl_arity(d) == 1 ? declares_predicates(p, pl_name(d)) : NULL;
 }
-static PlDeclared *declared(Pl *p, Atom *part, Name module, bool listed, PlDeclared *next) {
+/* AROUND is what PART stands in. */
+static PlDeclared *declared(Pl *p, Atom *part, const PlDeclared *around, bool listed,
+                            PlDeclared *next) {
     PlDeclared *d = pl_raw(&p->scratch, sizeof(*d));
-    *d = (PlDeclared){next, part, module, listed};
+    *d = *around;
+    d->next = next;
+    d->part = part;
+    d->listed = listed;
     return d;
 }
 PlDeclared *pl_declared(Pl *p, Atom *x, Name module) {
     x = pl_ordered_image(p, x);
     if (!pl_is_cyclic(x))
-        return declared(p, x, module, false, NULL);
+        return declared(p, x, &(PlDeclared){.module = module}, false, NULL);
     pl_atom_type(p, "acyclic_term", x);
     return NULL;
 }
@@ -417,7 +428,7 @@ bool pl_next_declared(Pl *p, PlDeclared **open) {
         Atom *x = d->part, *item;
         if (pl_has(x, ",", 2) || (pl_swi(p) && pl_has(x, "[|]", 2))) {
             d->part = pl_part(p, x, 0);
-            d->next = declared(p, pl_part(p, x, 1), d->module, false, d->next);
+            d->next = declared(p, pl_part(p, x, 1), d, false, d->next);
             continue;
         }
         if (pl_swi(p)) {
@@ -432,7 +443,7 @@ bool pl_next_declared(Pl *p, PlDeclared **open) {
             return true;
         PlDeclared **end = open;
         for (; part == PL_ITEM; part = pl_next_item(p, &walk, &item)) {
-            *end = declared(p, item, d->module, true, NULL);
+            *end = declared(p, item, d, true, NULL);
             end = &(*end)->next;
         }
         if (part != PL_LIST_END)
@@ -441,15 +452,77 @@ bool pl_next_declared(Pl *p, PlDeclared **open) {
     }
     return false;
 }
-/* U is NULL for a goal that runs while no text is loaded. */
-static bool declare_predicate(Pl *p, Unit *u, Name module, Atom *x, const Declaration *what) {
-    unsigned kind = what->kind;
+/* Of options that exclude each other the last one counts. An option with an argument has
+ * no effect on the answers. */
+static bool declared_option(Pl *p, PlDeclared *d, Atom *x, bool table) {
+    enum { TABLES = 1, OTHERS = 2, BOTH_KINDS = 3 };
+    static const struct {
+        Name name;
+        unsigned char sets, clears, use;
+    } options[] = {{"incremental", PL_INCREMENTAL, PL_UNFOLLOWED, BOTH_KINDS},
+                   {"monotonic", PL_MONOTONIC, PL_UNFOLLOWED, BOTH_KINDS},
+                   {"opaque", PL_UNFOLLOWED, PL_CURRENT, BOTH_KINDS},
+                   {"lazy", PL_LAZY, 0, BOTH_KINDS},
+                   {"shared", PL_SHARED, 0, BOTH_KINDS},
+                   {"private", 0, PL_SHARED, TABLES},
+                   {"subsumptive", PL_SUBSUMPTIVE, 0, TABLES},
+                   {"variant", 0, PL_SUBSUMPTIVE, TABLES}};
+    static const struct {
+        Name name, stands_for;
+        unsigned char use;
+    } others[] = {{"dynamic", "dynamic", TABLES},
+                  {"local", "thread_local", OTHERS},
+                  {"multifile", "multifile", OTHERS},
+                  {"discontiguous", "discontiguous", OTHERS},
+                  {"volatile", "volatile", OTHERS}};
+    unsigned use = table ? TABLES : OTHERS;
     if (x->kind == ATOM_VAR)
         return pl_instantiation(p);
-    Pred *pred = pl_indicated(p, module, x, true);
+    for (size_t i = 0; i < sizeof(options) / sizeof(*options); ++i)
+        if (options[i].use & use && pl_has(x, options[i].name, 0)) {
+            d->kept = (d->kept & ~options[i].clears) | options[i].sets;
+            return true;
+        }
+    for (size_t i = 0; i < sizeof(others) / sizeof(*others); ++i)
+        if (others[i].use & use && pl_has(x, others[i].name, 0)) {
+            d->also |= 1u << (declares_predicates(p, others[i].stands_for) - declarations);
+            return true;
+        }
+    if (pl_has(x, table ? "subgoal_abstract" : "abstract", 1)) {
+        Atom *n = pl_part(p, x, 0);
+        if (!(pl_is_int64(n) && n->ground.ival >= 0) && !(table && pl_has(n, "false", 0)))
+            return pl_atom_domain(p, "nonneg_or_false", n);
+        d->kept |= table ? 0 : PL_ABSTRACT;
+        return true;
+    }
+    return pl_atom_domain(p, table ? "table_option" : "predicate_option", x);
+}
+bool pl_declared_options(Pl *p, PlDeclared *d, bool table) {
+    PlDeclared *open = declared(p, pl_part(p, d->part, 1), d, false, NULL);
+    d->part = pl_part(p, d->part, 0);
+    while (open) {
+        Atom *x = pl_value(p, open->part);
+        open = open->next;
+        if (pl_has(x, ",", 2)) {
+            open = declared(p, pl_part(p, x, 1), d, false, open);
+            open = declared(p, pl_part(p, x, 0), d, false, open);
+        } else if (!declared_option(p, d, x, table))
+            return false;
+    }
+    return true;
+}
+/* U is NULL for a goal that runs while no text is loaded. */
+static bool declare_predicate(Pl *p, Unit *u, const PlDeclared *open, const Declaration *what) {
+    unsigned kind = what->kind;
+    Atom *x = open->part;
+    if (x->kind == ATOM_VAR)
+        return pl_instantiation(p);
+    Pred *pred = pl_indicated(p, open->module, x, true);
     if (!pred)
         return false;
     pred->marks |= what->marks;
+    if (open->kept)
+        pred->kept = (pred->kept & (open->kept & PL_UNFOLLOWED ? ~PL_CURRENT : ~PL_UNFOLLOWED)) | open->kept;
     pl_enclose(pred);
     if (!kind)
         return true;
@@ -464,9 +537,10 @@ static bool declare_predicate(Pl *p, Unit *u, Name module, Atom *x, const Declar
         *flags |= kind;
     } else if (pl_swi(p) && u)
         *local_flags(u, pred) |= pred->defined ? kind : kind | INTRODUCED;
-    pred->defined = true;
+    pl_define(p, pred);
     if (kind == DYNAMIC)
         pl_dynamic(p, pred);
+    pl_enclose(pred);
     if (pl_swi(p) && kind == MULTIFILE)
         pred->multifile = true;
     if (kind == DISCONTIGUOUS)
@@ -476,13 +550,16 @@ static bool declare_predicate(Pl *p, Unit *u, Name module, Atom *x, const Declar
 static bool declaration(Pl *p, Unit *u, Name module, Atom *x, const Declaration *what) {
     PlDeclared *open = pl_declared(p, x, module);
     while (pl_next_declared(p, &open)) {
-        /* The options concern tables that follow their predicates. */
         if (pl_swi(p) && pl_has(open->part, "as", 2)) {
-            open->part = pl_part(p, open->part, 0);
+            if (!pl_declared_options(p, open, false))
+                return false;
             continue;
         }
-        if (!declare_predicate(p, u, open->module, open->part, what))
+        if (!declare_predicate(p, u, open, what))
             return false;
+        for (unsigned i = 0; open->also >> i; ++i)
+            if (open->also >> i & 1 && !declare_predicate(p, u, open, &declarations[i]))
+                return false;
         open = open->next;
     }
     return !p->error;
@@ -602,14 +679,20 @@ static int source_goal(Pl *p, Term *goal, bool query) {
     }
     return rc;
 }
-/* meta_predicate/1. Of every argument one character is kept, a slash for
- * the body of a grammar. */
+/* Of every argument one character is kept, a slash for the body of a grammar. */
+static void note_uses(Pred *pred, Name uses) {
+    pred->uses = uses;
+    pred->meta_arguments = 0;
+    for (unsigned i = 0; i < pred->arity && i < 64; ++i)
+        if (strchr("0123456789:^/", uses[i]))
+            pred->meta_arguments |= UINT64_C(1) << i;
+}
+/* meta_predicate/1 */
 static bool declare_uses(Pl *p, Name module, Atom *d) {
     unsigned arity;
     Name name = pl_called(p, d, &arity);
     if (!name)
         return pl_atom_type(p, "callable", d);
-    uint64_t mask = 0;
     char *uses = pl_raw(&p->scratch, arity + 1);
     uses[arity] = 0;
     for (unsigned i = 0; i < arity; i++) {
@@ -621,15 +704,13 @@ static bool declare_uses(Pl *p, Name module, Atom *d) {
         if (!goal && strcmp(use, "//") && (strlen(use) != 1 || !strchr("?+-@*:^", *use)))
             return pl_atom_domain(p, "meta_argument_specifier", a);
         uses[i] = goal ? (char)('0' + a->ground.ival) : *use;
-        if (!goal && !strchr(":^/", *use))
-            continue;
-        if (i >= 64)
+        if (i >= 64 && (goal || strchr(":^/", *use)))
             return pl_error(p, "representation_error", "max_arity", NULL);
-        mask |= UINT64_C(1) << i;
     }
     Pred *pred = pl_pred_in(p, module, name, arity, true);
-    pred->meta_arguments = mask;
-    pred->uses = intern(p, uses);
+    if ((pred->imported || pred->promised) && !(pred = pl_definition(p, module, name, arity)))
+        return false;
+    note_uses(pred, intern(p, uses));
     return true;
 }
 static bool meta_declaration(Pl *p, Name module, Atom *x) {
@@ -639,16 +720,39 @@ static bool meta_declaration(Pl *p, Name module, Atom *x) {
             return false;
     return !p->error;
 }
+/* What the engine has itself gets another NAME by a rule. It passes the arguments
+ * on, with the module of the call where that counts. */
+static bool rename_builtin(Pl *p, Name into, Name module, const Pred *pred, Name name) {
+    unsigned arity = pred->arity;
+    Pred *alias = pl_definition(p, into, name, arity);
+    if (!alias || alias->defined)
+        return alias;
+    Term *head = functor(p, name, arity), *goal = functor(p, pred->name, arity);
+    for (unsigned i = 0; i < arity; ++i)
+        *pl_arg_slot(head, i) = *pl_arg_slot(goal, i) = variable(p);
+    Name uses = pl_argument_uses(p, NULL, pred->name, arity);
+    if (uses)
+        note_uses(alias, intern(p, uses));
+    Term *rule = binary(p, ":-", head, binary(p, ":", atom(p, module ? module : "user"), goal));
+    return pl_add(p, binary(p, ":", atom(p, into ? into : "user"), rule), false, PL_SOURCE);
+}
 /* PRED of MODULE is called NAME in INTO, too. */
 bool pl_import_predicate(Pl *p, Name into, Name module, Pred *pred, Name name, bool selected) {
-    Pred *definition = pred->imported ? pred->imported : pred;
-    /* What the system defines is seen everywhere. MODULE only names it. */
-    if (!definition->defined && pl_library_builtin(p, definition->name, definition->arity))
+    Pred *definition = pl_effective_pred(pred);
+    bool library = pl_library_builtin(p, definition->name, definition->arity);
+    if (!definition->defined &&
+        (library || pl_reserved(p, definition->name, definition->arity))) {
+        if (name != definition->name)
+            return rename_builtin(p, into, module, definition, name);
+        /* What the system defines is seen everywhere. MODULE only names it. */
+        if (library || definition->protected)
+            return true;
+    }
+    Pred *alias = pl_pred_in(p, into, name, pred->arity, true), *present = pl_effective_pred(alias);
+    if (alias == definition)
         return true;
-    Pred *alias = pl_pred_in(p, into, name, pred->arity, true);
     /* The import of a predicate that does not exist, or no longer, gives way. */
-    bool taken = alias->imported ? alias->imported->defined : alias->defined;
-    if (taken && alias->imported != definition) {
+    if (present->defined && present != definition) {
         /* As in SWI-Prolog, use_module/1 imports weakly: an existing
          * local definition stays. A selected import is a name clash. */
         Name target = into ? into : "user";
@@ -662,16 +766,16 @@ bool pl_import_predicate(Pl *p, Name into, Name module, Pred *pred, Name name, b
                            module ? binary(p, ":", atom(p, module), is) : is);
         if (!alias->imported)
             return pl_because(p, "name clash");
-        Name from = alias->imported->module;
+        Name from = present->module;
         return pl_due_to(p, unary(p, "already_from", atom(p, from ? from : "user")));
     }
-    if (alias->imported != definition) {
+    if (present != definition) {
         alias->weak = !selected;
         ++p->generation; /* goals mean something else now */
     } else if (selected)
         alias->weak = false;
     alias->imported = definition;
-    alias->defined = true;
+    pl_define(p, alias);
     return true;
 }
 static void import_exported(Pl *p, Name into, Name module, Pred *pred, Name name, bool selected,
@@ -681,7 +785,7 @@ static void import_exported(Pl *p, Name into, Name module, Pred *pred, Name name
         return;
     }
     Pred *alias = again ? pl_pred_in(p, into, name, pred->arity, true) : NULL;
-    if (alias && (alias->imported || pl_library_builtin(p, name, pred->arity)))
+    if (alias && (alias->imported || name != pred->name || pl_library_builtin(p, name, pred->arity)))
         alias->exported = true;
 }
 /* SELECTION is NULL for everything MODULE exports, a list, or except(List).
@@ -733,24 +837,23 @@ static bool import_module(Pl *p, Name into, Name module, Term *selection, bool a
             }
             item = pl_indicator(p, pl_name(item), pl_arity(item));
         }
-        Term *key = binary(p, ":", atom(p, module), item);
-        Pred *pred = pl_by_indicator(p, key, false);
-        if (!pred && p->error) {
+        Name from = module, base;
+        unsigned arity;
+        if (!pl_read_indicator(p, pl_capture_term(p, item, p->heap), &from, &base, &arity)) {
             if (except)
                 return false;
             report(p, at);
             continue;
         }
-        if (!pred || !pred->exported) {
+        const Pred *known = pl_pred_in(p, from, base, arity, false);
+        if (!pl_protected(p, base, arity) && !(known && known->exported)) {
             fprintf(p->err, "warning: %s does not export ", module);
             report_term(p, item);
             fputc('\n', p->err);
             if (except)
                 continue;
-            if (!pred && !(pred = pl_by_indicator(p, key, true)))
-                return false;
         }
-        selected[n++] = (Item){pred, name};
+        selected[n++] = (Item){pl_effective_pred(pl_pred_in(p, from, base, arity, true)), name};
     }
     /* Resolve one predicate identity in both modules. In particular
      * importing a dynamic relation does not copy its occurrences. */
@@ -762,17 +865,16 @@ static bool import_module(Pl *p, Name into, Name module, Term *selection, bool a
         }
         return true;
     }
-    for (size_t i = 0; i < PL_PRED_BUCKETS; ++i)
-        for (Pred *pred = p->preds[i]; pred; pred = pred->next) {
-            if (pred->module != module || !pred->exported)
-                continue;
-            Name name = pred->name;
-            for (size_t k = 0; name && k < n; ++k)
-                if (selected[k].pred == pred)
-                    name = selected[k].name;
-            if (name)
-                import_exported(p, into, module, pred, name, except, again, at);
-        }
+    for (Pred *pred = p->predicates.first; pred; pred = pred->later) {
+        if (pred->module != module || !pred->exported)
+            continue;
+        Name name = pred->name;
+        for (size_t k = 0; name && k < n; ++k)
+            if (selected[k].pred == pred)
+                name = selected[k].name;
+        if (name)
+            import_exported(p, into, module, pred, name, except, again, at);
+    }
     return true;
 }
 
@@ -881,6 +983,8 @@ typedef struct {
     unsigned line;  /* on this line, */
     Term *options;  /* as load_files/2 would */
     bool declares;  /* it is loaded when one of its predicates is needed */
+    Term *named;    /* the name for its module, */
+    bool replaces;  /* also if another text has a module of this name */
 } Loading;
 static bool load_options(Pl *p, Term *list, Loading *asked) {
     Term **items;
@@ -909,6 +1013,10 @@ static bool load_options(Pl *p, Term *list, Loading *asked) {
                 return false;
         } else if (!strcmp(key, "must_be_module"))
             asked->module = has(value, "true", 0);
+        else if (!strcmp(key, "module"))
+            asked->named = value;
+        else if (!strcmp(key, "redefine_module"))
+            asked->replaces = has(value, "true", 0);
         else if (!strcmp(key, "reexport"))
             asked->again = has(value, "true", 0);
     }
@@ -1226,12 +1334,13 @@ static void declare_hooks(Pl *p) {
     find_hooks(p, NULL, p->hooks, true);
     find_hooks(p, intern(p, "system"), p->hooks + HOOKS, true);
     for (unsigned i = 0; i < 2 * HOOKS; i++) {
-        p->hooks[i]->defined = p->hooks[i]->multifile = true;
+        pl_define(p, p->hooks[i]);
+        p->hooks[i]->multifile = true;
         pl_dynamic(p, p->hooks[i]);
     }
     for (size_t i = 0; i < sizeof(others) / sizeof(*others); i++) {
         Pred *known = pl_pred(p, intern(p, others[i].name), others[i].arity, true);
-        known->defined = true;
+        pl_define(p, known);
         known->multifile = others[i].multifile;
         if (others[i].dynamic)
             pl_dynamic(p, known);
@@ -1436,6 +1545,8 @@ static Step request_files(Pl *p, uint64_t request, Name into, Name origin, Term 
     l->files = pl_copy(p, &l->kept, files, false);
     if (asked->imports)
         asked->imports = pl_copy(p, &l->kept, asked->imports, false);
+    if (asked->named)
+        asked->named = pl_copy(p, &l->kept, asked->named, false);
     asked->text = p->source_origin;
     asked->line = p->source_line;
     asked->options = nil(p);
@@ -1451,9 +1562,9 @@ static Step request_files(Pl *p, uint64_t request, Name into, Name origin, Term 
     return GOES_ON;
 }
 
-/* The first line of a script can be for the shell. */
+/* The first line of a script can be for the shell, or for another program. */
 static void skip_script_line(Input *in) {
-    if (pl_peek(in, 0) == '#' && pl_peek(in, 1) == '!')
+    if (pl_peek(in, 0) == '#')
         for (int c = 0; c != EOF && c != '\n'; c = pl_peek(in, 0))
             pl_get(in);
 }
@@ -1503,7 +1614,7 @@ static void begin_text(Pl *p, Load *l, Name name, Unit *unit, Name module) {
         return;
     }
     l->at[1] = 1;
-    if (!unit && l->stream != p->user[PL_USER_INPUT])
+    if (l->stream != p->user[PL_USER_INPUT])
         skip_script_line(l->in);
     if (!file)
         l->in->origin = name;
@@ -1538,9 +1649,10 @@ static void begin_text(Pl *p, Load *l, Name name, Unit *unit, Name module) {
     l->source = file ? pl_source_of(p, file) : NULL;
     if (!l->source && (file || !l->owns_stream))
         l->source = pl_source_named(p, origin);
-    if (l->source)
+    if (l->source) {
         pl_begin_reload(p, l->source->origin);
-    else
+        pl_forget_declared(p, l->source->origin);
+    } else
         l->source = pl_new_source(p);
     pl_source_begins(p, l->source, file, origin, unit != NULL);
     /* The files that are asked for stand between a text and what it includes. */
@@ -1590,8 +1702,24 @@ static const Autoload *explicit_declaration(Pl *p, Name module, Name name, unsig
         a = a->next;
     return a;
 }
-bool pl_auto_declared(Pl *p, Name module, Name name, unsigned arity) {
-    return explicit_declaration(p, module, name, arity) != NULL;
+/* The text FILE is read again, or it is gone, and so is what it has declared. */
+void pl_forget_declared(Pl *p, Name file) {
+    for (Autoload **at = &p->autoload, *a; (a = *at);) {
+        if (a->origin != file) {
+            at = &a->next;
+            continue;
+        }
+        for (Term *list = a->explicit ? a->exports : nil(p); pl_is_cell(p, list); list = arg(list, 1)) {
+            Name module = a->module, name;
+            unsigned arity;
+            Atom *item = pl_capture_term(p, arg(list, 0), p->heap);
+            Pred *pred = pl_read_indicator(p, item, &module, &name, &arity)
+                             ? pl_own_pred(p, a->module, name, arity) : NULL;
+            if (pred)
+                pred->promised = false;
+        }
+        *at = a->next;
+    }
 }
 
 static Autoload *declare(Pl *p, Autoload **list, Name module, Name origin, Term *spec,
@@ -1732,6 +1860,8 @@ static Step next_file(Pl *p, Load *l) {
         text->own.library = lib;
         text->own.builtin = lib && !strncmp(path + strlen(p->library_root), "system/", 7);
         text->own.must_be_module = asked->module;
+        text->own.named = asked->named ? pl_copy(p, &text->kept, asked->named, false) : NULL;
+        text->own.replaces = asked->replaces;
     }
     if (stream && !asked->stream) {
         /* What is typed has another name each time. */
@@ -1765,7 +1895,15 @@ static Step module_header(Pl *p, Load *l, Term *d) {
     Unit *u = l->unit;
     Term *name = arg(d, 0), *exports = arg(d, 1), **items;
     size_t n;
-    if (pl_tag(name) == VARIABLE) {
+    if (u->named) {
+        name = u->named;
+        if (pl_tag(name) == VARIABLE) {
+            pl_instantiation(p);
+            return IN_TEXT;
+        }
+        if (has(name, "user", 0))
+            return GOES_ON;
+    } else if (pl_tag(name) == VARIABLE) {
         /* The file gives its name to the module. */
         Name file = strrchr(l->in->origin, '/');
         file = file ? file + 1 : l->in->origin;
@@ -1780,10 +1918,13 @@ static Step module_header(Pl *p, Load *l, Term *d) {
         pl_type(p, "atom", name);
         return IN_TEXT;
     }
-    for (const PlSource *s = p->files; s; s = s->next)
+    for (PlSource *s = p->files; s; s = s->next)
         if (s != l->source && s->module == pl_name(name) && !s->partial) {
-            pl_permission(p, "redefine", "module", name);
-            return IN_TEXT;
+            if (!u->replaces) {
+                pl_permission(p, "redefine", "module", name);
+                return IN_TEXT;
+            }
+            pl_unload_source(p, s);
         }
     if (has(name, "user", 0)) {
         pl_permission(p, "redefine", "module", name);
@@ -1821,7 +1962,7 @@ static void check_exports(Pl *p, const Unit *u) {
         if (arity < 0 || arity > PL_MAX_ARITY)
             continue;
         Pred *pred = pl_pred_in(p, u->module, name, (unsigned)arity, false);
-        if ((pred && pred->defined) || pl_auto_declared(p, u->module, name, (unsigned)arity) ||
+        if (pl_settles(pred) ||
             pl_reserved(p, name, (unsigned)arity) ||
             pl_library_builtin(p, name, (unsigned)arity))
             continue;
@@ -1859,8 +2000,13 @@ static Step autoload_declaration(Pl *p, uint64_t request, Name module, Name orig
         if (known && pl_compare(p, known->spec, spec))
             return pl_permission(p, "redefine", "imported_procedure", items[i]) ? GOES_ON
                                                                                 : IN_SENTENCE;
-        if (!library && builtin(p, name, arity) && !pl_protected(p, name, arity))
-            promised[promises++] = pl_pred_in(p, module, name, arity, true);
+        Pred *pred = pl_pred_in(p, module, name, arity, true);
+        if (pred->defined)
+            continue;
+        if (!builtin(p, name, arity))
+            pred->promised = true;
+        else if (!library && !pl_protected(p, name, arity))
+            promised[promises++] = pred;
         if (p->error)
             return IN_SENTENCE;
     }
@@ -1882,6 +2028,7 @@ static Step autoload_declaration(Pl *p, uint64_t request, Name module, Name orig
         while (promises)
             promised[--promises]->promised = !lent;
     }
+    ++p->definitions;
     return GOES_ON;
 }
 
@@ -2063,12 +2210,14 @@ static Step finish_text(Pl *p, Load *l) {
                ? GOES_ON
                : IN_TEXT;
 }
-static Autoload *provider(Pl *, Name module, Name name, unsigned arity);
+static Autoload *provider(Pl *, Name *module, Name *name, unsigned arity);
 static Term *autoload_request(Pl *, Autoload *, Name name, unsigned arity);
+static Name importer(Pl *, const Autoload *, Name module);
 /* A directive can need a library that is not loaded yet. This loads before the hooks
  * see the directive, as it can bring some for it. The goals that GOAL joins are
- * looked at from left to right, those behind the first *DONE. */
-static Autoload *missing_library(Pl *p, Name module, Term *goal, unsigned *done, Name *name,
+ * looked at from left to right, those behind the first *DONE. The library is for
+ * *MODULE in the end. */
+static Autoload *missing_library(Pl *p, Name *module, Term *goal, unsigned *done, Name *name,
                                  unsigned *arity, bool *unknown) {
     Term **todo = NULL;
     size_t n = 0, cap = 0;
@@ -2083,12 +2232,15 @@ static Autoload *missing_library(Pl *p, Name module, Term *goal, unsigned *done,
         } else if (seen++ >= *done && pl_tag(t) == FUNCTOR && !has(t, ":", 2) &&
                    !has(t, "module", 2) && !has(t, "encoding", 1) && !has(t, "include", 1) &&
                    !has(t, "initialization", 2)) {
-            const Pred *pred = pl_lookup_procedure(p, module, pl_name(t), pl_arity(t));
+            const Pred *pred = pl_lookup_procedure(p, *module, pl_name(t), pl_arity(t));
+            Name home = *module;
             *name = pl_name(t);
             *arity = pl_arity(t);
             if (!(pred && pred->defined) && !pl_reserved(p, *name, *arity)) {
-                a = provider(p, module, *name, *arity);
+                a = provider(p, &home, name, *arity);
                 *unknown |= !a;
+                if (a)
+                    *module = home;
             }
         }
     }
@@ -2103,11 +2255,11 @@ static Step sentence(Pl *p, Load *l, Term *t, const Vars *vars, Term *place) {
     Step step = GOES_ON;
     if ((swi && conditional(p, l, t, &step)) || skipping(l))
         return step;
-    Name name;
+    Name module = u->module, name;
     unsigned arity;
     bool unknown = false;
     Autoload *a = swi && p->library_root && has(t, ":-", 1)
-                      ? missing_library(p, u->module, arg(t, 0), &l->provided, &name, &arity,
+                      ? missing_library(p, &module, arg(t, 0), &l->provided, &name, &arity,
                                         &unknown) : NULL;
     if (p->error)
         return IN_SENTENCE;
@@ -2121,7 +2273,7 @@ static Step sentence(Pl *p, Load *l, Term *t, const Vars *vars, Term *place) {
         l->sentence = arg(l->postponed, 0);
         l->fresh = false;
         if (a)
-            return request_files(p, l->request, u->module, a->origin,
+            return request_files(p, l->request, importer(p, a, module), a->origin,
                                  autoload_request(p, a, name, arity));
         l->provided = 0;
         await(p, l, AN_INDEX, atom(p, "reload_library_index"));
@@ -2708,16 +2860,28 @@ static Autoload *catalog(Pl *p) {
 static Autoload *defining(Pl *p, Name name, unsigned arity) {
     return providing(p, catalog(p), NULL, name, arity, false);
 }
-/* A module's own declarations come first, then those of user, which load into
- * every module, and the library's list last. But a built-in comes before what the
- * program declares, unless it names this predicate. A call can also name the
- * module of a library that is not loaded yet. */
-static Autoload *provider(Pl *p, Name module, Name name, unsigned arity) {
-    bool declared = p->autoloads & PL_DECLARED_FILES;
+/* What is declared for MODULE, or else for the first of its bases that has it. */
+static Autoload *declared_for(Pl *p, Name module, Name name, unsigned arity, bool any) {
+    Autoload *a = providing(p, p->autoload, module, name, arity, any);
+    const Name *items;
+    for (size_t i = 0, n = pl_bases(p, module, &items); !a && !p->error && i < n; i++)
+        a = declared_for(p, items[i], name, arity, any);
+    return a;
+}
+/* What loads for a call of the predicate, which can be defined under another name in
+ * the module that it is imported from, or that has promised it. What this module and
+ * its bases declare comes first, and the library's list last. But a built-in comes
+ * before what the program declares, unless it names this predicate. A call can also
+ * name the module of a library that is not loaded yet. */
+static Autoload *provider(Pl *p, Name *module_in, Name *name_in, unsigned arity) {
+    const Pred *pred = pl_lookup_procedure(p, *module_in, *name_in, arity);
+    if (pred && !pred->defined) {
+        *module_in = pred->module;
+        *name_in = pred->name;
+    }
+    Name module = *module_in, name = *name_in;
     bool any = p->autoloads & (module ? PL_LIBRARIES : PL_USER_LIBRARIES);
-    Autoload *a = providing(p, p->autoload, module, name, arity, declared);
-    if (!a && module && !p->error)
-        a = providing(p, p->autoload, NULL, name, arity, declared);
+    Autoload *a = declared_for(p, module, name, arity, p->autoloads & PL_DECLARED_FILES);
     const Pred *entry = a ? pl_own_pred(p, a->module, name, arity) : NULL;
     if (a && !always_loads(p, a) && !(entry && entry->promised)) {
         Autoload *own = defining(p, name, arity);
@@ -2740,9 +2904,8 @@ static Autoload *provider(Pl *p, Name module, Name name, unsigned arity) {
 /* clause/2,3 load a predicate only where a declaration names it. A library
  * that would provide it to a call does not make its clauses visible. */
 bool pl_auto_clauses(Pl *p, Name module, Name name, unsigned arity) {
-    return !pl_reserved(p, name, arity) &&
-           (pl_auto_declared(p, module, name, arity) ||
-            (module && pl_auto_declared(p, NULL, name, arity)));
+    const Pred *pred = pl_lookup_procedure(p, module, name, arity);
+    return pred && pred->promised && !pred->defined && !pl_reserved(p, name, arity);
 }
 /* Is it a built-in that a library defines, loaded or not? */
 bool pl_library_builtin(Pl *p, Name name, unsigned arity) {
@@ -2922,12 +3085,12 @@ void pl_each_library_predicate(Pl *p, bool every, void (*visit)(void *, Name, un
 }
 /* The file, without its extension, that a call of the predicate loads. */
 Name pl_autoload_file(Pl *p, Name module, Name name, unsigned arity) {
-    const Autoload *a = provider(p, module, name, arity);
+    const Autoload *a = provider(p, &module, &name, arity);
     return a ? library_file(p, a) : NULL;
 }
 /* The module that will define it, as far as that is known without loading it. */
 Name pl_autoload_module(Pl *p, Name module, Name name, unsigned arity) {
-    const Autoload *a = provider(p, module, name, arity);
+    const Autoload *a = provider(p, &module, &name, arity);
     return a ? a->defines : NULL;
 }
 static Term *autoload_request(Pl *p, Autoload *a, Name name, unsigned arity) {
@@ -2935,6 +3098,11 @@ static Term *autoload_request(Pl *p, Autoload *a, Name name, unsigned arity) {
     if (declares(p, a->exports, name, arity))
         list = cons(p, pl_indicator(p, name, arity), list);
     return binary(p, "use_module", a->spec, list);
+}
+/* The module that the library of A is loaded into when MODULE needs it. A built-in
+ * is the system's, where every module finds it. */
+static Name importer(Pl *p, const Autoload *a, Name module) {
+    return !a->module && always_loads(p, a) ? p->system : module;
 }
 static bool provided(Pl *p, Name module, Name name, unsigned arity) {
     Pred *pred = pl_pred_in(p, module, name, arity, false);
@@ -2949,9 +3117,10 @@ int pl_begin_autoload(Pl *p, Name module, Name name, unsigned arity, Term ***goa
     *mark = arena_mark(p->saved);
     *goals = NULL;
     *n = 0;
-    Autoload *a = provider(p, module, name, arity);
+    Autoload *a = provider(p, &module, &name, arity);
     if (!a)
         return p->error ? -1 : 0;
+    module = importer(p, a, module);
     *goals = pl_raw(p->saved, sizeof(**goals));
     if (!begin_load(p, module, a->origin, autoload_request(p, a, name, arity), *goals))
         return -1;

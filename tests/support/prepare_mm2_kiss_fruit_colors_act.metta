@@ -7,4 +7,4 @@
 !(mork:add-atom &colors (color grape purple))
 !(mork:add-atom &colors (color lemon yellow))
 !(mork:add-atom &colors (color strawberry red))
-!(mork:dump! &colors "/dev/shm/cetta_mm2_fruit_colors.act")
+!(mork:dump! &colors "cetta_mm2_fruit_colors.act")

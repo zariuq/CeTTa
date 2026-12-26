@@ -109,6 +109,11 @@ static size_t following(Text t, size_t at) {
     return (unsigned char)t.bytes[at] < 128 ? at + 1 : cetta_utf8_advance(t.bytes, t.len, at, 1);
 }
 /* A text that grows in the scratch space. */
+/* An empty text has no place. */
+static void copy_bytes(char *to, const char *from, size_t n) {
+    if (n)
+        memcpy(to, from, n);
+}
 typedef struct {
     char *bytes;
     size_t len, room;
@@ -118,11 +123,10 @@ static void append(Pl *p, Growing *g, const char *bytes, size_t n) {
         size_t room = g->room < 32 ? 64 : 2 * g->room;
         g->room = n > room - g->len ? g->len + n : room;
         char *more = pl_raw(&p->scratch, g->room);
-        if (g->len)
-            memcpy(more, g->bytes, g->len);
+        copy_bytes(more, g->bytes, g->len);
         g->bytes = more;
     }
-    memcpy(g->bytes + g->len, bytes, n);
+    copy_bytes(g->bytes + g->len, bytes, n);
     g->len += n;
 }
 static void append_code(Pl *p, Growing *g, uint32_t c) {
@@ -184,7 +188,7 @@ Name pl_system_text(Pl *p, Atom *x, unsigned allow, Name type) {
     }
     char *text = pl_raw(&p->scratch, t.len + 1);
     if (t.len)
-        memcpy(text, t.bytes, t.len);
+        copy_bytes(text, t.bytes, t.len);
     text[t.len] = 0;
     return text;
 }
@@ -276,7 +280,7 @@ static Atom *number_in(Pl *p, Text t, bool just) {
     ArenaMark before = arena_mark(p->heap);
     /* No number has a zero byte in it. */
     char *text = pl_raw(p->heap, t.len + 1);
-    memcpy(text, t.bytes, t.len);
+    copy_bytes(text, t.bytes, t.len);
     text[t.len && memchr(t.bytes, 0, t.len) ? 0 : t.len] = 0;
     Term *value = pl_read_number(p, text);
     Atom *number = value ? pl_capture_term(p, value, &p->run.scan->terms) : NULL;
@@ -488,8 +492,8 @@ bool pl_text_concat(Pl *p, const PlCall *call) {
             return all.len == n && !memcmp(all.bytes, left.bytes, left.len) &&
                    !memcmp(all.bytes + left.len, right.bytes, right.len);
         char *bytes = pl_raw(&p->scratch, n + 1);
-        memcpy(bytes, left.bytes, left.len);
-        memcpy(bytes + left.len, right.bytes, right.len);
+        copy_bytes(bytes, left.bytes, left.len);
+        copy_bytes(bytes + left.len, right.bytes, right.len);
         return gives_text(p, args[2], string, span(bytes, n));
     }
     if (!known[2] || call->signature->variant & PL_JOINS)

@@ -2358,6 +2358,9 @@ bool space_match_candidates_expression_coordinates64(
 
 uint32_t space_match_candidates(Space *s, Atom *pattern, uint32_t **out);
 Atom *space_match_candidate_at64(const Space *s, CettaIndex idx);
+/* The candidate's id.  space_get_atom_id_at64 reads the public order, which
+ * is another numbering in a space whose engine keeps its own. */
+AtomId space_match_candidate_atom_id_at64(const Space *s, CettaIndex idx);
 /* Native flat-match aggregations; false leaves the caller on ordinary search.
  * A visitor may see a prefix before a later occurrence declines, so its state must
  * be local and discarded on failure. Overlays and other backends decline

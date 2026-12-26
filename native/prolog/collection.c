@@ -14,6 +14,14 @@ typedef struct {
 } PlWaiting;
 /* Bound the pairwise distinctness and repeated-variable checks. */
 enum { PROJECTION_ARITY = 8 };
+/* What the answers come to: how many they are, a sum, the greatest or least value, or
+ * that with a witness. */
+typedef enum {
+    NO_FOLD, COUNT, SUM, GREATEST, LEAST, GREATEST_OF, LEAST_OF
+} Fold;
+static const char *const folds[] = {[COUNT] = "count",       [SUM] = "sum",
+                                    [GREATEST] = "max",      [LEAST] = "min",
+                                    [GREATEST_OF] = "max_of", [LEAST_OF] = "min_of"};
 struct PlCollector {
     Collector *parent, *next;
     Arena saved;
@@ -29,7 +37,7 @@ struct PlCollector {
     };
     CettaFrameIdentity identity;
     Goal *retry;
-    Atom *row;
+    Atom *fact;
     Atom *const *inputs;
     Vector records, representatives;
     /* What waits for the variables of some records, as a PlWaiting. In the
@@ -37,6 +45,12 @@ struct PlCollector {
     Vector waiting;
     Atom **lists;
     bool findall, set;
+    /* A fold has only the value so far: WHOLE if that is a machine integer, and else
+     * TOTAL, in SAVED. SOME: there is one. */
+    Fold fold;
+    bool some, whole;
+    int64_t number;
+    Atom *total;
 };
 static Collector *open_collection(Pl *p) {
     Collector **slot = p->run.collecting ? &p->run.collecting->next : &p->collections;
@@ -52,10 +66,12 @@ static Collector *open_collection(Pl *p) {
     c->destination = c->rest = NULL;
     c->key = NULL;
     c->retry = NULL;
-    c->row = NULL;
+    c->fact = NULL;
     c->depth = p->run.depth + 1;
     c->records = c->representatives = c->waiting = (Vector){0};
     c->lists = NULL;
+    c->fold = NO_FOLD;
+    c->total = NULL;
     return c;
 }
 
@@ -344,10 +360,110 @@ static Atom *free_key(Pl *p, Atom *generator, Atom *hidden) {
     return key;
 }
 
+static void capture(Pl *p, Collector *c, Atom *pattern);
+static bool fold(Pl *p, Collector *c, Atom *x);
+/* What the collector's FACT gives for X, which is a variable of the call or closed. */
+static Atom *in_fact(const Collector *c, Atom *x) {
+    for (CettaExprIndex i = 1; c->fact && x->kind == ATOM_VAR && i < c->fact->expr.len; ++i)
+        if (var_id_eq(x->var_id, c->inputs[i - 1]->var_id))
+            return c->fact->expr.elems[i];
+    return x;
+}
+/* If GOAL calls a predicate that has only facts, all of them closed, and each argument is
+ * closed or a variable of its own, its answers are the facts that the index leaves for it
+ * and that have the closed arguments. They need no search. False if the goal is another
+ * one; what was collected then is dropped. */
+static bool each_fact(Pl *p, Collector *c, Atom *goal, Atom *pattern) {
+    PlQualified q = pl_qualified(goal);
+    Name module = NULL;
+    for (Atom *m; (m = pl_next_module(p, &q));) {
+        if (m->kind != ATOM_SYMBOL)
+            return false;
+        module = pl_module_name(p, m);
+    }
+    goal = pl_value(p, q.value);
+    if (goal->kind != ATOM_EXPR || goal->expr.elems[0]->kind != ATOM_SYMBOL ||
+        goal->expr.len < 2 || goal->expr.len > PROJECTION_ARITY + 1 ||
+        atom_is_rational_value(goal) || pl_waits(p) || p->run.counted || p->budget >= 0)
+        return false;
+    unsigned n = goal->expr.len - 1;
+    Name name = pl_symbol_spelling(p, goal->expr.elems[0]->sym_id);
+    Pred *pred = pl_lookup_procedure(p, module, name, n);
+    if (!pred || !pred->defined || pred->rules || pred->matches || pred->enclosed || pred->tabled ||
+        pred->wrapping || pred->meta_arguments)
+        return false;
+    Atom **args = pl_raw(&p->scratch, n * sizeof(*args));
+    uint32_t closed = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        Atom *a = args[i] = pl_value(p, goal->expr.elems[i + 1]);
+        if (a->kind != ATOM_VAR) {
+            if (atom_has_vars(a) || atom_structural_has_rational(a))
+                return false;
+            closed |= pl_column(i);
+        } else if (pl_is_awaited(p, a))
+            return false;
+        for (unsigned j = 0; a->kind == ATOM_VAR && j < i; ++j)
+            if (args[j]->kind == ATOM_VAR && var_id_eq(a->var_id, args[j]->var_id))
+                return false;
+    }
+    if (c->fold >= GREATEST_OF)
+        return false;
+    pattern = c->fold ? pl_value(p, pattern) : pl_ordered_image(p, pattern);
+    if (c->fold > COUNT ? pattern->kind != ATOM_VAR && !pl_is_int64(pattern)
+                        : atom_structural_has_rational(pattern))
+        return false;
+    c->inputs = args;
+    Cursor facts;
+    pl_atom_inputs(p, pred, args, &facts);
+    uint64_t seen = 0;
+    for (Clause *k; (k = pl_take(&facts));) {
+        ArenaMark before = arena_mark(&p->scratch);
+        Atom *fact = k->slots ? NULL : pl_kept_atom(k->head);
+        if (!fact && !k->slots) {
+            pl_clause_head(p, k, &p->scratch);
+            fact = pl_kept_atom(k->head);
+            arena_reset(&p->scratch, before);
+        }
+        bool fits = fact != NULL;
+        for (unsigned i = 0; fits && i < n; ++i)
+            fits = !(closed & pl_column(i)) || pl_identical(p, args[i], fact->expr.elems[i + 1]);
+        if (!fact || (!(++seen & 1023) && pl_waiting_signals(p))) {
+            c->records.len = 0;
+            c->some = c->whole = c->fold == COUNT || c->fold == SUM;
+            c->number = 0;
+            return false;
+        }
+        if (!fits)
+            continue;
+        c->fact = fact;
+        if (!c->fold)
+            capture(p, c, pattern);
+        else {
+            Atom *x = in_fact(c, pattern);
+            c->fact = NULL;
+            if (!fold(p, c, x))
+                break;
+        }
+    }
+    p->run.steps += seen;
+    return true;
+}
+static bool over_facts(Pl *p, Collector *c, Atom *goal, Atom *pattern) {
+    ArenaMark before = arena_mark(&p->scratch);
+    bool all = each_fact(p, c, goal, pattern);
+    c->inputs = NULL;
+    arena_reset(&p->scratch, before);
+    return all;
+}
+
 Goal *pl_collect_shared(Pl *p, Goal *g, Name name, unsigned arity, Atom *const *args,
                         Atom *generator, Atom *hidden) {
     Atom *pattern = args[0], *output = args[2];
-    if (!pl_list_output(p, output))
+    Fold fold = NO_FOLD;
+    if (*name == '$')
+        for (fold = COUNT; !atom_is_symbol(pl_value(p, args[3]), folds[fold]);)
+            ++fold;
+    else if (!pl_list_output(p, output))
         return pl_goal(p, FAIL, NULL, g->handler, g->cut);
     Atom *key = hidden ? free_key(p, generator, hidden) : NULL;
     if (hidden && !key)
@@ -357,7 +473,10 @@ Goal *pl_collect_shared(Pl *p, Goal *g, Name name, unsigned arity, Atom *const *
     if (!c->answers)
         pl_exhausted();
     c->destination = output;
-    c->rest = arity == 4 ? args[3] : NULL;
+    c->rest = arity == 4 && !fold ? args[3] : NULL;
+    c->fold = fold;
+    c->some = c->whole = fold == COUNT || fold == SUM;
+    c->number = 0;
     c->findall = !hidden;
     c->set = !strcmp(name, "setof");
     /* With no free variables there is at most one group. There is
@@ -368,6 +487,13 @@ Goal *pl_collect_shared(Pl *p, Goal *g, Name name, unsigned arity, Atom *const *
         Atom *dot = atom_symbol_id(&s->terms, s->constructors.cell);
         if (!dot || !(pattern = atom_expr3(&s->terms, dot, c->key, pattern)))
             pl_exhausted();
+    }
+    if (!c->key && over_facts(p, c, generator, pattern)) {
+        if (p->error)
+            return pl_goal(p, FAIL, NULL, g->handler, g->cut);
+        Goal *done = pl_goal(p, FINISH_BAG, g->next, g->handler, g->cut);
+        done->collector = c;
+        return done;
     }
     Goal *save = save_point(p, g, c);
     save->capture = pattern;
@@ -388,6 +514,8 @@ bool pl_project_fact(Pl *p, Goal *g, Atom *const *args, Clause *clause, bool mor
         return false;
     Collector *c = save->collector;
     unsigned n = clause->owner->arity;
+    if (c->fold > COUNT && (c->fold >= GREATEST_OF || save->capture->kind != ATOM_VAR))
+        return false;
     if (c->key || p->run.delays.service || n > PROJECTION_ARITY || !n ||
         atom_structural_has_rational(save->capture) ||
         !bindings_logically_empty(&p->run.scan->search.bindings.current))
@@ -406,7 +534,7 @@ bool pl_project_fact(Pl *p, Goal *g, Atom *const *args, Clause *clause, bool mor
         if (!pl_kept_atom(clause->head))
             return false;
     }
-    c->row = pl_kept_atom(clause->head);
+    c->fact = pl_kept_atom(clause->head);
     c->inputs = args;
     c->retry = more ? g : NULL;
     return true;
@@ -430,10 +558,10 @@ static Atom *project_leaf(Arena *pool, Atom *a, void *ctx) {
     Collector *c = copy->collector;
     if (a->kind != ATOM_VAR)
         return atom_deep_copy(pool, a);
-    if (c->row)
-        for (unsigned i = 1; i < c->row->expr.len; ++i)
+    if (c->fact)
+        for (unsigned i = 1; i < c->fact->expr.len; ++i)
             if (var_id_eq(a->var_id, c->inputs[i - 1]->var_id))
-                return atom_deep_copy(pool, c->row->expr.elems[i]);
+                return atom_deep_copy(pool, c->fact->expr.elems[i]);
     return cetta_var_map_get_or_add(&copy->variables, pool, a, fresh_answer, c);
 }
 
@@ -458,10 +586,10 @@ static Atom *flat_record(Collector *c, Atom *pattern) {
             args[i] = args[j];
             continue;
         }
-        for (j = 1; j < c->row->expr.len; j++)
+        for (j = 1; j < c->fact->expr.len; j++)
             if (var_id_eq(v[i]->var_id, c->inputs[j - 1]->var_id))
                 break;
-        args[i] = j < c->row->expr.len ? atom_deep_copy(pool, c->row->expr.elems[j])
+        args[i] = j < c->fact->expr.len ? atom_deep_copy(pool, c->fact->expr.elems[j])
                                        : fresh_answer(pool, v[i], 0, c);
         if (!args[i])
             pl_exhausted();
@@ -477,11 +605,14 @@ static Atom *flat_record(Collector *c, Atom *pattern) {
  * the same map, so a key can share an unbound variable with the answer. */
 static Atom *copy_record(Pl *p, Collector *c, Atom *pattern) {
     Arena *pool = &c->answers->arena;
-    if (c->row && pattern->kind == ATOM_EXPR && pattern->expr.len <= PROJECTION_ARITY + 1) {
+    if (c->fact && pattern->kind == ATOM_EXPR && pattern->expr.len <= PROJECTION_ARITY + 1) {
         Atom *flat = flat_record(c, pattern);
         if (flat)
             return flat;
     }
+    const Atom *supplied = in_fact(c, pattern);
+    if (supplied != pattern)
+        return atom_deep_copy(pool, (Atom *)supplied);
     if (!c->key && !atom_has_vars(pattern))
         return atom_deep_copy(pool, pattern);
     PlFrame *keys = NULL, *values = NULL;
@@ -550,17 +681,17 @@ static Atom *without_goals(Pl *p, Collector *c, Atom *value) {
     return keyed ? atom_expr3(pool, keyed->expr.elems[0], keyed->expr.elems[1], w->record)
                  : w->record;
 }
-static void capture(Pl *p, Goal *g, Collector *c) {
+static void capture(Pl *p, Collector *c, Atom *pattern) {
     cetta_answer_storage_prepare(c->answers);
     Atom *value;
-    if (c->row) {
-        value = copy_record(p, c, g->capture);
-        c->row = NULL;
+    if (c->fact) {
+        value = copy_record(p, c, pattern);
+        c->fact = NULL;
     } else {
         PlTemporary temporary = pl_temporary(p->run.scan);
-        Atom *goals = pl_waiting_for(p, g->capture);
-        value = copy_record(p, c, goals ? with_goals(p, c, g->capture, goals)
-                                        : pl_ordered_image(p, g->capture));
+        Atom *goals = pl_waiting_for(p, pattern);
+        value = copy_record(p, c, goals ? with_goals(p, c, pattern, goals)
+                                        : pl_ordered_image(p, pattern));
         if (goals)
             value = without_goals(p, c, value);
         pl_release_temporary(p->run.scan, temporary);
@@ -568,6 +699,72 @@ static void capture(Pl *p, Goal *g, Collector *c) {
     if (!value)
         pl_exhausted();
     append(c, &c->records, value);
+}
+static Atom *total(Pl *p, const Collector *c) {
+    return c->whole ? pl_integer_atom(p, c->number) : c->total;
+}
+static void keep_total(Collector *c, const Atom *x) {
+    c->some = true;
+    c->whole = pl_is_int64(x);
+    if (c->whole)
+        c->number = x->ground.ival;
+    else {
+        if (c->fold < GREATEST_OF)
+            arena_reset(&c->saved, (ArenaMark){0});
+        if (!(c->total = atom_deep_copy(&c->saved, (Atom *)x)))
+            pl_exhausted();
+    }
+}
+/* One answer more, whose value is X. Of several greatest or least ones the first is the
+ * witness, and only that is copied. */
+static bool fold(Pl *p, Collector *c, Atom *x) {
+    if (c->fold == COUNT)
+        return ++c->number;
+    bool least = c->fold == LEAST || c->fold == LEAST_OF;
+    p->context = "is";
+    p->context_arity = 2;
+    if (c->fold >= GREATEST_OF) {
+        Atom *pair = pl_open_term(p->run.scan, pl_scan_resolve(p, x));
+        Atom *value = pl_evaluated(p, pair->expr.elems[1]);
+        if (!value)
+            return false;
+        Atom *both[] = {value, c->some ? total(p, c) : NULL};
+        if (c->some && pl_atom_arithmetic(p, least ? ">=" : "=<", both))
+            return true;
+        if (p->error)
+            return false;
+        keep_total(c, value);
+        cetta_answer_storage_release(c->answers);
+        if (!(c->answers = cetta_answer_storage_new(&p->run.scan->answers)))
+            pl_exhausted();
+        c->records.len = c->waiting.len = 0;
+        capture(p, c, pl_term(p, "-", value, pair->expr.elems[2]));
+        return true;
+    }
+    x = pl_scan_resolve(p, x);
+    int64_t sum;
+    if (c->some && c->whole && pl_is_int64(x) &&
+        !(c->fold == SUM && __builtin_add_overflow(c->number, x->ground.ival, &sum))) {
+        if (c->fold == SUM)
+            c->number = sum;
+        else if (least ? x->ground.ival < c->number : x->ground.ival > c->number)
+            c->number = x->ground.ival;
+        return true;
+    }
+    const char *function = c->fold == SUM ? "+" : least ? "min" : "max";
+    x = pl_evaluated(p, c->some ? pl_term(p, function, total(p, c), x) : x);
+    if (x)
+        keep_total(c, x);
+    return x != NULL;
+}
+static bool folded(Pl *p, const Collector *c) {
+    if (!c->some)
+        return false;
+    Atom *result = c->whole ? pl_integer_atom(p, c->number)
+                            : atom_deep_copy(&p->run.scan->terms, c->total);
+    if (!result)
+        pl_exhausted();
+    return meet(p, c->destination, result);
 }
 static void order_waiting(Pl *p, Collector *c) {
     ArenaMark before = arena_mark(&p->scratch);
@@ -690,12 +887,26 @@ static bool emit(Pl *p, Goal *g, Collector *c, size_t first) {
 bool pl_collection(Pl *p, Goal *g) {
     Collector *c = g->op == TRY_BAG ? g->retry.data : g->collector;
     if (g->op == SAVE_SOLUTION) {
-        capture(p, g, c);
+        bool ok = true;
+        if (c->fold) {
+            Atom *x = in_fact(c, g->capture), *fact = c->fact;
+            c->fact = NULL;
+            ok = fold(p, c, x);
+            if (!ok && p->run.interrupted) {
+                p->run.interrupted = false;
+                c->fact = fact;
+                p->run.todo = g;
+                return true;
+            }
+        } else
+            capture(p, c, g->capture);
         p->run.todo = c->retry;
         c->retry = NULL;
-        return p->run.todo != NULL;
+        return ok && p->run.todo != NULL;
     }
-    bool success = emit(p, g, c, g->op == TRY_BAG ? g->retry.pos : 0);
+    bool success = c->fold && c->fold < GREATEST_OF
+                       ? folded(p, c)
+                       : emit(p, g, c, g->op == TRY_BAG ? g->retry.pos : 0);
     if (p->run.depth < c->depth)
         pl_prune(p, p->run.depth);
     return success;

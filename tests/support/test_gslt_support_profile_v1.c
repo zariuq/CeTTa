@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
     CHECK(p.physical_profile_packet_size == cetta_mm2_gslt_profile_v1.physical_profile_packet_size &&
           !memcmp(p.physical_profile_packet, cetta_mm2_gslt_profile_v1.physical_profile_packet,
                   p.physical_profile_packet_size), "source decoding equals independent retained CSTP");
-    CHECK(p.source_declaration_count == 3 && p.sink_declaration_count == 6,
+    CHECK(p.source_declaration_count == 3 && p.sink_declaration_count == 8,
           "core and declared extension entries are retained");
     const char commented[] = ";前\n(root name; comment\r\n \"a;\\\"b\") ; final comment";
     CettaOpLangV1Document document;

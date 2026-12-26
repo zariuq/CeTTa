@@ -8,6 +8,7 @@
 :- use_module(library(sha)).
 :- use_module(library(heaps)).
 :- use_module(library(listing)).
+:- use_module(library(aggregate)).
 :- discontiguous case/1.
 :- dynamic((fact/1, fact/2, kept/1, made/1, made/2, gone/1, m1:body/1, loaded/1, text_file/1, promised_file/1, heard/1)).
 
@@ -45,6 +46,18 @@ case(rule_added) :-
 case(rule_read) :- findall(H-B, ( H = pick(5, _), clause(H, B) ), L), length(L, 2).
 case(rule_removed) :- clean(gone), assertz((gone(1) => true)), retract((gone(1) => _)), \+ clause(gone(_), _).
 case(rule_listed) :- with_output_to(string(S), listing(part/2)), sub_string(S, _, _, _, "=>").
+
+% calls that can run as compiled functions: on numbers, on lists with parts that they only hand on, and
+% one with a result whose parts are shared
+sum_to(0, 0) :- !.
+sum_to(N, S) :- M is N-1, sum_to(M, T), S is T+N.
+joined([], Ys, Ys).
+joined([X|Xs], Ys, [X|Zs]) :- joined(Xs, Ys, Zs).
+doubled(0, T, T) :- !.
+doubled(N, T, R) :- M is N-1, doubled(M, h(T, T), R).
+case(called_numbers) :- sum_to(300, S), S == 45150.
+case(called_lists) :- items(200, L), joined([_|L], [V, 1.5], R), length(R, 203), last(R, X), X == 1.5, V = 1.
+case(called_shared) :- doubled(60, f(_), T), T = h(A, B), same_term(A, B).
 
 % clauses: nested conjunctions, a body from another module, closed parts
 case(body) :-
@@ -106,6 +119,19 @@ case(declared) :-
     dynamic([(declared1/1, declared2/2), declared3/0]), predicate_property(declared2(_, _), dynamic), discontiguous(declared4/1),
     multifile((m5:declared5/0, declared6//1)).
 case(tabled) :- table(tabled_path/2), abolish(tabled_path/2).
+% a table that follows its facts, is taken away and computed again
+:- dynamic([followed/2], [incremental(true)]).
+:- table reached/2 as incremental.
+followed(1, 2). followed(2, 3). followed(3, 4).
+reached(X, Y) :- followed(X, Y).
+reached(X, Y) :- reached(X, Z), followed(Z, Y).
+case(followed) :-
+    retractall(followed(4, _)), aggregate_all(count, reached(1, _), 3), assertz(followed(4, 5)),
+    aggregate_all(count, reached(1, _), 4), abolish_table_subgoals(reached(1, _)), aggregate_all(count, reached(_, _), 10).
+% what is left of a goal, through a condition, a handler and a cut
+asks_twice(X) :- shift(ask(A)), ( shift(ask(B)), B > A -> X = A-B ; X = none ), catch(( shift(ask(_)), throw(end) ), end, true), !.
+answered(G, N) :- reset(G, ask(N), C), ( C == 0 -> true ; M is N+1, answered(C, M) ).
+case(continued) :- answered(asks_twice(X), 1), X == 1-2.
 case(import_ended) :-
     m6:assertz(here(1)), m6:export(here/1), m7:import(m6:here/1), findall(A, m7:current_predicate(here/A), L), L == [1],
     abolish(m7:here/1), \+ m7:current_predicate(here/_).

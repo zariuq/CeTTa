@@ -263,8 +263,8 @@ struct PlVariableOrder *pl_variable_order(Pl *);
 uint32_t pl_variable_age(struct PlVariableOrder *, VarId);
 uint64_t pl_variable_label(Pl *, struct PlVariableOrder *, VarId, uint32_t *);
 int pl_compare_active(Pl *, Atom *, Atom *);
-static inline Atom *pl_input(Pl *p, const Code *code, PlFrame *f, unsigned i) {
-    Term *t = raw_arg(code->term, i);
+static inline Atom *pl_input(Pl *p, Term *goal, PlFrame *f, unsigned i) {
+    Term *t = raw_arg(goal, i);
     return pl_tag(t) == VARIABLE ? pl_settle(p, f->slots[pl_variable_id(t)])
                                 : pl_frame_atom(p, &p->run.scan->terms, t, f);
 }
@@ -274,6 +274,11 @@ static inline bool pl_run_direct(Pl *p, const Code *code, PlFrame *f) {
     return code->op == ARITHMETIC ? pl_frame_arithmetic(p, code->term, f)
                                   : pl_run_primitive(p, code, f);
 }
+/* Runs a call as a function: 1 if it has succeeded, 0 if it fails, and -1 if the search
+ * has to run it. */
+int pl_run_function(Pl *, Pred *, Atom *const *args);
+bool pl_alternatives_show(const Pl *);
+bool pl_can_wake(Pl *, Atom *const *inputs, unsigned arity);
 bool pl_identical(Pl *, Atom *, Atom *);
 size_t pl_sort_active(Pl *, Atom **, size_t, size_t width, bool, bool);
 Goal *pl_invoke_clauses(Pl *, Pred *, Atom *, Goal *);
@@ -345,8 +350,11 @@ Atom *pl_residual_goals(Pl *, Atom *);
 bool pl_tries_unification(Name, unsigned);
 Goal *pl_each_argument(Pl *, Goal *, const Code *, Goal *rest);
 bool pl_waits_for(Pl *, const Atom *);
+Goal *pl_shift_goal(Pl *, Goal *, Atom *ball);
+Goal *pl_later_commit(Pl *, Goal *, Atom *call);
 Goal *pl_suspension_goal(Pl *, Goal *, Atom *);
 void pl_fresh_slots(Scan *, PlFrame *, uint32_t);
+void pl_complete_slots(Scan *, PlFrame *);
 /* Variables that an operation makes one at a time. It can make a few, or
  * thousands. */
 typedef struct {
@@ -416,7 +424,11 @@ typedef struct PlDeclared {
     Atom *part;
     Name module; /* of the qualifiers around it */
     bool listed;
+    unsigned char kept; /* of the options that it has been given */
+    unsigned short also; /* the declarations that these stand for */
 } PlDeclared;
+/* Reads the options of `Part as Options`, and leaves Part to be declared. */
+bool pl_declared_options(Pl *, PlDeclared *, bool table);
 PlDeclared *pl_declared(Pl *, Atom *, Name);
 bool pl_next_declared(Pl *, PlDeclared **);
 /* NULL stands for the module user. */

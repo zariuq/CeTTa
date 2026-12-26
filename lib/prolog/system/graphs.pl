@@ -374,22 +374,28 @@ numbers([C|Cs], Classes, Next0, Next, [Number|Numbers], Leaves0, Leaves) :-
 
 /* A term without repeated parts, and what they are. */
 term_factorized(Term, Skeleton, Substitution) :-
-    term_factorized(Term, Skeleton, Substitution, []).
+    factorized(Term, true, true, Skeleton, Substitution).
 term_factorized(Term, Skeleton, Substitution, Options) :-
     '$option_values'(Options, [minimal-bool, dollar_var-bool], [Minimal0,Variables0], term_factorized/4),
     default(Minimal0, true, Minimal), default(Variables0, true, Variables),
-    '$term_graph'(Term, States0),
-    (   Minimal == true -> minimal(States0, States, _) ; States = States0   ),
-    array(States, Array), same_length(States, Unseen), array(Unseen, Parts),
-    factors([part(1,Term,Skeleton0)], Variables, Array, Parts, Found),
-    equations(Found, Equations),
-    Skeleton-Substitution = Skeleton0-Equations.
+    factorized(Term, Minimal, Variables, Skeleton, Substitution).
 
 % Only what is one and the same part of Term, not what is equal.
 '$factorize_term'(Term, Skeleton, Substitution) :-
-    term_factorized(Term, Skeleton, Substitution, [minimal(false),dollar_var(false)]).
+    factorized(Term, false, false, Skeleton, Substitution).
 
 default(Given, Default, Value) :- ( var(Given) -> Value = Default ; Value = Given ).
+
+factorized(Term, Minimal, Variables, Skeleton, Substitution) :-
+    (   compound(Term)
+    ->  '$term_graph'(Term, States0),
+        (   Minimal == true -> minimal(States0, States, _) ; States = States0   ),
+        array(States, Array), same_length(States, Unseen), array(Unseen, Parts),
+        factors([part(1,Term,Skeleton0)], Variables, Array, Parts, Found),
+        equations(Found, Equations)
+    ;   Skeleton0 = Term, Equations = []
+    ),
+    Skeleton-Substitution = Skeleton0-Equations.
 
 /* part(State, Term, Image) is still to be done. A state keeps the image of the
  * term that it stands for, what this image is, and whether it is met again. */

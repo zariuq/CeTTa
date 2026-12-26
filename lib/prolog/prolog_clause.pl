@@ -1,11 +1,12 @@
 /* Where a clause stands in its file, how its parts are laid out there, and
  * what the text calls its variables. */
 :- module(prolog_clause, [clause_info/4, clause_info/5, initialization_layout/4,
-                          predicate_name/2, clause_name/2]).
+                          predicate_name/2, clause_name/2, '$stored_form'/4]).
 :- autoload(library(error)).
 :- autoload(library(lists)).
 :- autoload(library(apply)).
 :- autoload(library(option)).
+:- autoload(library(occurs), [occurrences_of_var/3]).
 
 :- multifile unify_goal/5, open_source/2, make_varnames_hook/5.
 :- dynamic unify_goal/5, open_source/2, make_varnames_hook/5.
@@ -29,7 +30,8 @@ clause_info(Clause, File, Layout, Slots, Options) :-
     functor(Head, Name, Arity),
     clause(Module:Head, Body, Clause), !,
     read_at(File, Line, Source, Read, Place, Names),
-    (   ( Stored = Read, Place1 = Place ; expanded(Read, Place, Source, Stored, Place1) ),
+    (   ( Text = Read, Place0 = Place ; expanded(Read, Place, Source, Text, Place0) ),
+        ( Stored = Text, Place1 = Place0 ; '$stored_form'(Text, Place0, Stored, Place1) ),
         clause_layout(Stored, Head, Body, Module, Source, Place1, Layout)
     ->  true
     ),
@@ -67,6 +69,45 @@ expanded(Read, Place, Module, Clause, Place1) :-
         ( ( Terms = [_] ; Terms = [(:- _), _] ) -> Place1 = Places ; true )
     ;   Clause = Terms, Place1 = Places
     ).
+
+/* '$stored_form'(+Text, +Place, -Stored, -Places): a clause of a program text as it is stored,
+ * with the places of its parts. The head takes over what the first goals unify with the variables
+ * that stand in it and nowhere else. These variables are then bound in Text, too. */
+'$stored_form'((Head :- Body0), Place, (Head :- Body), Places) :-
+    current_prolog_flag(optimise_unify, true),
+    ( parts(Place, [HeadPlace, BodyPlace0], [HeadPlace, BodyPlace], Places) -> true ; true ),
+    left(Body0, BodyPlace0, Head-Body0, Left, LeftPlace, Moved, [], first, _),
+    Left-Moved \== Body0-[],
+    ( Left == moved -> Body = true, BodyPlace = BodyPlace0 ; Body = Left, BodyPlace = LeftPlace ),
+    maplist(call, Moved).
+
+/* What is left of a goal, and MOVED if nothing is. After a goal of another kind the later ones are
+ * no longer the first ones of the body. */
+left(Goal, Place, Clause, Left, LeftPlace, Moved0, Moved, State0, State) :-
+    inside(Place, Inner, LeftPlace, InnerPlace), !,
+    left(Goal, Inner, Clause, Left, InnerPlace, Moved0, Moved, State0, State).
+left(Goal, Place, _, Goal, Place, Moved, Moved, _, later) :- var(Goal), !.
+left((A0, B0), Place, Clause, Left, LeftPlace, Moved0, Moved, State0, State) :- !,
+    ( parts(Place, [PlaceA0, PlaceB0], [PlaceA, PlaceB], Both) -> true ; true ),
+    left(A0, PlaceA0, Clause, A, PlaceA, Moved0, Moved1, State0, State1),
+    (   State1 == first -> left(B0, PlaceB0, Clause, B, PlaceB, Moved1, Moved, first, State)
+    ;   B = B0, PlaceB = PlaceB0, Moved = Moved1, State = State1
+    ),
+    (   A == moved -> Left = B, LeftPlace = PlaceB
+    ;   B == moved -> Left = A, LeftPlace = PlaceA
+    ;   Left = (A, B), LeftPlace = Both
+    ).
+left(true, Place, _, true, Place, Moved, Moved, State, State) :- !.
+left(X = Y, Place, Clause, Left, Place, Moved0, Moved, State, State) :- !,
+    (   ( moves(X, Y, Clause) ; moves(Y, X, Clause) ) -> Left = moved, Moved0 = [X = Y|Moved]
+    ;   Moved = Moved0,
+        ( ( X == Y ; comes(X, Clause, 1) ; comes(Y, Clause, 1) ) -> Left = true ; Left = (X = Y) )
+    ).
+left(Goal, Place, _, Goal, Place, Moved, Moved, _, later).
+
+moves(V, Term, Head-Body) :-
+    var(V), nonvar(Term), Head =.. [_|Args], same_member(V, Args), comes(V, Head-Body, 2).
+comes(V, Clause, N) :- var(V), occurrences_of_var(V, Clause, N).
 
 clause_layout(Clause, Head, Body, Module, Source, Place, Layout) :-
     inside(Place, Inner, Layout, InnerLayout), !,

@@ -64,7 +64,7 @@ enum {
     PPN_FRAME_OWED = 24,
     PPN_STATE_PC = 0, PPN_STATE_FRAME = 8, PPN_STATE_TOP = 16,
     PPN_STATE_VALUE = 24, PPN_STATE_SCRATCH = 32, PPN_STATE_HEAP_TOP = 40,
-    PPN_STATE_COUNT = 48, PPN_STATE_CHOSEN = 56, PPN_STATE_ARGS = 64,
+    PPN_STATE_COUNT = 48, PPN_STATE_CHOSEN = 56, PPN_STATE_MARK = 64, PPN_STATE_ARGS = 72,
     PPN_STATE_MATCH = PPN_STATE_ARGS + 8 * PPN_MAX_ARITY,
     PPN_STATE_BYTES = PPN_STATE_MATCH + 8 * PPN_MATCH_REGISTERS,
     PPN_SLICE = 1u << 20,
@@ -73,7 +73,7 @@ enum {
 
 /* The run's codes, in ret_val. */
 enum { PPN_CODE_ANSWER = 0, PPN_CODE_EMPTY, PPN_CODE_DECLINE, PPN_CODE_ROOM,
-       PPN_CODE_YIELD, PPN_CODE_HEAP };
+       PPN_CODE_YIELD, PPN_CODE_HEAP, PPN_CODE_OPEN };
 
 /* t-ISA registers. */
 enum { R1 = 1, R2, R3, R4, R_PC, R_GO, R_I, R_N, R_FRAME, R_STATE, R_FRAMES };
@@ -99,17 +99,22 @@ struct PpnImage {
     size_t state_len;
     PpnHeap heap;
     size_t constant_words; /* the heap's prefix of the program's constants */
+    PpnOpen *open;
+    size_t most_bytes, most_heap, most_frames; /* 0: no limit of its own */
     /* What the collector reads: each body's register types, the body of
-     * each code index, and the most heap words one block builds. */
+     * each code index, the registers that are still read from there on, as
+     * a set of live_words words, and the most heap words one block builds. */
     PpnType *body_types;
     uint32_t *body_of;
-    uint32_t width;
+    uint64_t *live;
+    uint32_t width, live_words;
 #ifdef CETTA_PREPARED_TERM_LOANS
     bool transports_expressions;
 #endif
     size_t code_len;
     size_t block_words;
     const char *declined;  /* why the last run declined */
+    uint64_t turns;        /* of the last run */
 };
 
 static bool heap_reserve(PpnHeap *heap, size_t words);
@@ -348,6 +353,15 @@ static PpnType *reg_type(Types *t, uint32_t body, uint32_t reg) {
 
 static bool op_is_comparison(uint8_t op) { return op >= PPN_EQ; }
 
+static bool falls_through(const PpnCode *code) {
+    return !code->returns && code->kind != PPN_JUMP && code->kind != PPN_TAIL_CALL &&
+        code->kind != PPN_RETURN && code->kind != PPN_FAIL && code->kind != PPN_DECLINE;
+}
+static bool can_jump(const PpnCode *code) {
+    return code->kind == PPN_BRANCH || code->kind == PPN_BRANCH_BINARY ||
+        code->kind == PPN_JUMP || (code->kind == PPN_MATCH && code->target != PPN_NO_TARGET);
+}
+
 /* The body a code index belongs to: reached from a body's first code by
  * falling through, branching and jumping, not across calls' callees. */
 static bool assign_bodies(const PpnView *v, uint32_t *body_of) {
@@ -383,19 +397,69 @@ static bool assign_bodies(const PpnView *v, uint32_t *body_of) {
             }
             body_of[c] = (uint32_t)body;
             const PpnCode *code = &v->code[c];
-            bool falls = !code->returns && code->kind != PPN_JUMP &&
-                code->kind != PPN_TAIL_CALL && code->kind != PPN_RETURN &&
-                code->kind != PPN_FAIL && code->kind != PPN_DECLINE;
-            if (falls)
+            if (falls_through(code))
                 stack[top++] = c + 1u;
-            if (code->kind == PPN_BRANCH || code->kind == PPN_BRANCH_BINARY ||
-                code->kind == PPN_JUMP ||
-                (code->kind == PPN_MATCH && code->target != PPN_NO_TARGET))
+            if (can_jump(code))
                 stack[top++] = code->target;
         }
     }
     free(stack);
     return ok;
+}
+
+static void live_operand(uint64_t *live, uint32_t width, PpnOperand o) {
+    if (!o.literal && o.reg < width)
+        live[o.reg / 64u] |= UINT64_C(1) << o.reg % 64u;
+}
+static void dead_register(uint64_t *live, uint32_t width, uint32_t reg) {
+    if (reg < width)
+        live[reg / 64u] &= ~(UINT64_C(1) << reg % 64u);
+}
+
+/* For each code index of a body the registers that the code from there on
+ * reads before it writes them, `words` words each.  A pass goes backwards;
+ * where a jump goes back there is one more until nothing changes.  The last
+ * set is for the work. */
+static void find_live(const PpnView *v, const uint32_t *body_of, uint32_t width,
+                      uint64_t *live, uint32_t words) {
+    uint64_t *now = live + v->code_len * words;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t c = v->code_len; c-- > 0u;) {
+            if (body_of[c] == UINT32_MAX)
+                continue;
+            const PpnCode *code = &v->code[c];
+            if (falls_through(code))
+                memcpy(now, live + (c + 1u) * words, words * sizeof(*now));
+            else
+                memset(now, 0, words * sizeof(*now));
+            const PpnMatchOp *ops = &v->match_ops[code->first_op];
+            uint32_t op_count = code->kind == PPN_MATCH ? code->op_count : 0u;
+            if (code->kind == PPN_MOVE || code->kind == PPN_BINARY || code->kind == PPN_BUILD ||
+                code->kind == PPN_CALL)
+                dead_register(now, width, code->dst);
+            for (uint32_t k = 0u; k < op_count; k++)
+                if (ops[k].kind == PPN_MATCH_BIND)
+                    dead_register(now, width, ops[k].operand);
+            for (uint32_t w = 0u; can_jump(code) && w < words; w++)
+                now[w] |= live[(size_t)code->target * words + w];
+            for (uint32_t k = 0u; k < op_count; k++)
+                if (ops[k].kind == PPN_MATCH_SAME)
+                    live_operand(now, width, (PpnOperand){.reg = ops[k].operand});
+            if (code->kind == PPN_BUILD || code->kind == PPN_CALL || code->kind == PPN_TAIL_CALL) {
+                for (uint32_t i = 0u; i < code->argc; i++)
+                    live_operand(now, width, v->args[code->first_arg + i]);
+            } else if (code->kind != PPN_JUMP && code->kind != PPN_FAIL &&
+                       code->kind != PPN_DECLINE && code->kind != PPN_MARK)
+                live_operand(now, width, code->a);
+            if (code->kind == PPN_BINARY || code->kind == PPN_BRANCH_BINARY)
+                live_operand(now, width, code->b);
+            if (memcmp(now, live + c * words, words * sizeof(*now))) {
+                memcpy(live + c * words, now, words * sizeof(*now));
+                changed = true;
+            }
+        }
+    }
 }
 
 /* The types a match program gives the locals it binds, its registers typed
@@ -606,6 +670,7 @@ typedef struct {
     bool *leader;
     uint32_t frame_bytes;
     uint32_t body;        /* the body being lowered */
+    uint32_t restart;     /* where the block that is lowered begins */
     uint32_t width;       /* registers per frame */
     bool owes;            /* some typed head owes a class at return */
     bool in_self_tail;    /* lowering inside an admitted self-tail loop */
@@ -745,6 +810,12 @@ static const TcIsaStmt *set_register(Gen *g, uint32_t reg, uint8_t src,
                store(g->b, PPN_REGION_FRAMES, R4, reg_disp(reg), src));
 }
 
+/* Uses R3. */
+static const TcIsaStmt *set_mark(Gen *g) {
+    return seq(g->b, imm(g->b, R3, 1u),
+               store(g->b, PPN_REGION_STATE, R_STATE, PPN_STATE_MARK, R3));
+}
+
 static const TcIsaStmt *set_pc(Gen *g, uint64_t pc) {
     return imm(g->b, R_PC, pc);
 }
@@ -823,6 +894,32 @@ static const TcIsaStmt *modulo(Gen *g, uint8_t op, PpnOperand a, int64_t d) {
                      pick(b, R3, R1, R_PC, R3)));
 }
 
+/* If x holds a loan, x := the expression that it stands for.  Unless it is
+ * open already, the host opens it, and the block begins again.  Uses flag
+ * and at. */
+static const TcIsaStmt *reveal(Gen *g, uint8_t x, uint8_t flag, uint8_t at) {
+    Builder *b = g->b;
+    if (!g->v->open)
+        return NULL;
+    /* in a self-tail loop the state has the frame already */
+    const TcIsaStmt *ask =
+        seq(b, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_SCRATCH, x),
+        seq(b, imm(b, flag, g->restart),
+        seq(b, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_PC, flag),
+        seq(b, g->in_self_tail ? NULL : store(b, PPN_REGION_STATE, R_STATE,
+                                              PPN_STATE_FRAME, R_FRAME),
+            leave(b, PPN_CODE_OPEN)))));
+    const TcIsaStmt *read =
+        seq(b, imm(b, flag, PPN_WORD_LOAN),
+        seq(b, bin(b, TISA_BIN_SUB, TISA_TYPE_U64, flag, x, flag),
+        seq(b, base(b, at, PPN_REGION_HEAP),
+        seq(b, addr(b, PPN_REGION_HEAP, at, at, flag, 0),
+        seq(b, load(b, PPN_REGION_HEAP, flag, at, 8),
+        seq(b, cmp_imm(b, TISA_CMP_EQ, at, flag, 0u),
+            when(b, at, ask, mov(b, x, flag))))))));
+    return seq(b, has_tag(b, flag, x, PPN_WORD_LOAN), when(b, flag, read, NULL));
+}
+
 /* R3 := whether the words in R1 and R2 are the same term; two distinct
  * expressions decline (their structures are not compared here).  Uses R_PC. */
 static const TcIsaStmt *same_term(Gen *g) {
@@ -830,6 +927,9 @@ static const TcIsaStmt *same_term(Gen *g) {
     const TcIsaStmt *both = seq(b, has_tag(b, R_PC, R1, PPN_WORD_EXPRESSION),
         when(b, R_PC, seq(b, has_tag(b, R_PC, R2, PPN_WORD_EXPRESSION),
                           when(b, R_PC, decline(g), NULL)), NULL));
+    if (g->v->open)
+        both = seq(b, seq(b, reveal(g, R1, R3, R_PC), reveal(g, R2, R3, R_PC)),
+                   seq(b, imm_bool(b, R3, false), both));
     return seq(b, cmp(b, TISA_CMP_EQ, R3, R1, R2), when(b, R3, NULL, both));
 }
 
@@ -845,6 +945,31 @@ static const TcIsaStmt *binary(Gen *g, uint8_t op, PpnOperand a, PpnOperand b2,
         const TcIsaStmt *s = seq(b, value(g, R1, a, as, R_PC), value(g, R2, b2, as, R_PC));
         s = seq(b, s, as == PPN_TYPE_TERM ? same_term(g)
                                           : cmp(b, TISA_CMP_EQ, R3, R1, R2));
+        return as_bool ? s : seq(b, s, word_of_bool(b, R3, R3, R1, R2));
+    }
+    if (op == PPN_KIND_IN) {
+        PpnType type = operand_type(g->t, g->body, a);
+        const uint64_t kinds = (uint64_t)b2.value;
+        if (!b2.literal || b2.literal_type != PPN_TYPE_INT) {
+            b->failed = true;
+            return NULL;
+        }
+        const TcIsaStmt *s;
+        if (type != PPN_TYPE_TERM)
+            s = imm_bool(b, R3, kinds & (type == PPN_TYPE_INT ? PPN_KIND_INT : PPN_KIND_BOOL));
+        else {
+            static const struct { uint8_t kind, tag; } marked[] = {
+                {PPN_KIND_SYMBOL, PPN_WORD_SYMBOL}, {PPN_KIND_EXPRESSION, PPN_WORD_EXPRESSION},
+                {PPN_KIND_BOOL, PPN_WORD_BOOL}};
+            s = seq(b, seq(b, value(g, R1, a, PPN_TYPE_TERM, R_PC), reveal(g, R1, R2, R3)),
+                    kinds & PPN_KIND_INT ? seq(b, shl(b, R3, R1, 63u),
+                                               cmp_imm(b, TISA_CMP_EQ, R3, R3, 0u))
+                                         : imm_bool(b, R3, false));
+            for (size_t i = 0u; i < sizeof(marked) / sizeof(*marked); i++)
+                if (kinds & marked[i].kind)
+                    s = seq(b, s, seq(b, has_tag(b, R2, R1, marked[i].tag),
+                                      bin(b, TISA_BIN_OR, TISA_TYPE_BOOL, R3, R3, R2)));
+        }
         return as_bool ? s : seq(b, s, word_of_bool(b, R3, R3, R1, R2));
     }
     if (op == PPN_REM || op == PPN_FMOD) {
@@ -1012,6 +1137,8 @@ static const TcIsaStmt *match_from(Gen *g, const PpnMatchOp *ops, uint32_t i,
     const PpnMatchOp *op = &ops[i];
     PpnType have = regs[op->source];
     const TcIsaStmt *source = load(b, PPN_REGION_STATE, R1, R_STATE, match_disp(op->source));
+    if (have == PPN_TYPE_TERM && (op->kind == PPN_MATCH_ATOM || op->kind == PPN_MATCH_EXPR))
+        source = seq(b, source, reveal(g, R1, R2, R3));
     switch (op->kind) {
     case PPN_MATCH_BIND: {
         PpnType want = operand_type(g->t, g->body, (PpnOperand){.reg = op->operand});
@@ -1020,8 +1147,9 @@ static const TcIsaStmt *match_from(Gen *g, const PpnMatchOp *ops, uint32_t i,
                    match_from(g, ops, i + 1u, count, regs, matched, mismatched));
     }
     case PPN_MATCH_ATOM: {
-        /* the literal in the register's representation; none that the
-         * register can hold never matches */
+        /* the literal in the register's representation; one that the
+         * register cannot hold never matches, but a loan can stand for it,
+         * and the look at that loan declines */
         PpnOperand lit = op->literal;
         uint64_t word = (uint64_t)lit.value;
         bool possible = true;
@@ -1034,7 +1162,7 @@ static const TcIsaStmt *match_from(Gen *g, const PpnMatchOp *ops, uint32_t i,
             possible = lit.literal_type == have;
         }
         if (!possible)
-            return mismatched;
+            return g->v->open && have == PPN_TYPE_TERM ? seq(b, source, mismatched) : mismatched;
         return seq(b, seq(b, source, seq(b, imm(b, R2, word), cmp(b, TISA_CMP_EQ, R3, R1, R2))),
                    when(b, R3, match_from(g, ops, i + 1u, count, regs, matched, mismatched),
                         mismatched));
@@ -1143,6 +1271,7 @@ static const TcIsaStmt *block(Gen *g, uint32_t c) {
     Builder *b = g->b;
     const PpnView *v = g->v;
     g->body = g->t->body_of[c];
+    g->restart = c;
     const TcIsaStmt *s = NULL;
     uint64_t heap_bytes = block_heap_bytes(g, c);
     if (heap_bytes > 0u)
@@ -1238,6 +1367,9 @@ static const TcIsaStmt *block(Gen *g, uint32_t c) {
             return seq(b, s, leave(b, PPN_CODE_EMPTY));
         case PPN_DECLINE:
             return seq(b, s, decline(g));
+        case PPN_MARK:
+            s = seq(b, s, set_mark(g));
+            break;
         default:
             b->failed = true;
             return NULL;
@@ -1606,6 +1738,8 @@ static bool self_tail_walk(const PpnView *v, const Types *t, uint32_t e,
         case PPN_FAIL:
         case PPN_DECLINE:
             return true;
+        case PPN_MARK:
+            break;
         case PPN_BUILD:
         case PPN_CALL:
         default:
@@ -1782,6 +1916,9 @@ static const TcIsaStmt *self_tail_lower(Gen *g, const SelfTailInfo *info,
             return seq(b, s, leave(b, PPN_CODE_EMPTY));
         case PPN_DECLINE:
             return seq(b, s, decline(g));
+        case PPN_MARK:
+            s = seq(b, s, set_mark(g));
+            break;
         default:
             b->failed = true;
             return NULL;
@@ -1794,6 +1931,7 @@ static const TcIsaStmt *self_tail_arm(Gen *g, uint32_t e,
     Builder *b = g->b;
     const PpnEquation *eq = &g->v->equations[e];
     g->body = e;
+    g->restart = eq->first_code;
     g->in_self_tail = true;
     const TcIsaStmt *body = self_tail_lower(g, info, eq->first_code);
     if (info->clobbers_r4)
@@ -2023,9 +2161,16 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
         return NULL;
     }
     uint32_t width = v->root_registers;
-    for (size_t e = 0u; e < v->equation_len; e++)
-        if (v->equations[e].registers > width)
-            width = v->equations[e].registers;
+    for (size_t e = 0u; e < v->equation_len; e++) {
+        const PpnEquation *eq = &v->equations[e];
+        if (eq->registers > width)
+            width = eq->registers;
+        for (uint32_t i = 0u; v->open && i < eq->op_count; i++)
+            if (eq->guarded || v->match_ops[eq->first_op + i].kind != PPN_MATCH_BIND) {
+                snprintf(why, why_size, "a head that looks at a loan");
+                return NULL;
+            }
+    }
     for (size_t h = 0u; h < v->head_len; h++)
         if (v->heads[h].arity > PPN_MAX_ARITY) {
             snprintf(why, why_size, "a head of more than %u arguments", PPN_MAX_ARITY);
@@ -2047,11 +2192,17 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
         .head_of = calloc(v->equation_len + 1u, sizeof(uint32_t)),
     };
     PpnImage *im = calloc(1u, sizeof(*im));
-    bool ok = im && t.params && t.results && t.regs && t.body_of && t.head_of;
+    if (im) {
+        im->live_words = (width + 63u) / 64u;
+        im->live = calloc((v->code_len + 1u) * im->live_words, sizeof(*im->live));
+    }
+    bool ok = im && im->live && t.params && t.results && t.regs && t.body_of && t.head_of;
     if (!ok)
         snprintf(why, why_size, "out of memory");
     if (ok && !(ok = assign_bodies(v, t.body_of)))
         snprintf(why, why_size, "code shared by two bodies, or out of range");
+    if (ok)
+        find_live(v, t.body_of, width, im->live, im->live_words);
     if (ok)
         assign_heads(v, t.head_of);
     if (ok && !(ok = infer(&t)))
@@ -2072,6 +2223,8 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
         if (ok && v->constants.len > 0u)
             memcpy(im->heap.words, v->constants.words, 8u * v->constants.len);
         im->heap.len = im->constant_words = v->constants.len;
+        im->open = v->open;
+        im->most_bytes = v->most_bytes;
         ok = ok && generate(im, v, &t, width, why, why_size);
         if (ok) {
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
@@ -2120,12 +2273,39 @@ void ppn_free(PpnImage *im) {
     ppn_heap_free(&im->heap);
     free(im->body_types);
     free(im->body_of);
+    free(im->live);
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
     free(im->tail_arities);
     free(im->tail_parameters);
     free(im->tail_results);
 #endif
     free(im);
+}
+
+void ppn_rest(PpnImage *im) {
+    enum { MOST = 1u << 18, LEAST_WORDS = 512u };
+    if (im->frames_len > MOST) {
+        free(im->frames);
+        im->frames = NULL;
+        im->frames_len = 0u;
+    }
+    if (8u * im->heap.cap > MOST && im->constant_words + LEAST_WORDS < im->heap.cap / 2u) {
+        size_t cap = im->constant_words + LEAST_WORDS;
+        uint64_t *words = realloc(im->heap.words, 8u * cap);
+        if (words) {
+            im->heap.words = words;
+            im->heap.cap = cap;
+        }
+        im->heap.len = im->constant_words;
+    }
+}
+
+uint64_t ppn_turns(const PpnImage *im) {
+    return im ? im->turns : 0u;
+}
+
+bool ppn_marked(const PpnImage *im) {
+    return im && im->state && ((const uint64_t *)im->state)[PPN_STATE_MARK / 8u];
 }
 
 const char *ppn_declined(const PpnImage *im) {
@@ -2203,6 +2383,22 @@ bool ppn_heap_read(const PpnHeap *heap, uint64_t word, uint32_t *len_out,
     return true;
 }
 
+bool ppn_heap_loan(PpnHeap *heap, uint64_t number, uint64_t *word_out) {
+    const uint64_t record[2] = {0u, number << 1u};
+    if (!ppn_heap_expression(heap, 2u, record, word_out))
+        return false;
+    *word_out |= PPN_WORD_LOAN;
+    return true;
+}
+
+uint64_t ppn_heap_lent(const PpnHeap *heap, uint64_t word) {
+    return heap->words[word / 8u + 2u] >> 1u;
+}
+
+void ppn_heap_open(PpnHeap *heap, uint64_t loan, uint64_t expression) {
+    heap->words[loan / 8u + 1u] = expression;
+}
+
 void ppn_heap_free(PpnHeap *heap) {
     if (!heap)
         return;
@@ -2210,9 +2406,15 @@ void ppn_heap_free(PpnHeap *heap) {
     memset(heap, 0, sizeof(*heap));
 }
 
+void ppn_limit(PpnImage *im, size_t heap, size_t frames) {
+    im->most_heap = heap;
+    im->most_frames = frames;
+}
+
 PpnHeap *ppn_begin(PpnImage *im) {
     if (!im)
         return NULL;
+    ppn_limit(im, 0u, 0u);
     im->heap.len = im->constant_words;
     return &im->heap;
 }
@@ -2221,33 +2423,36 @@ PpnHeap *ppn_begin(PpnImage *im) {
 
 #define PPN_FORWARDED (UINT64_C(1) << 63)
 
-/* *slot's expression, moved from `from` to `to` once (its old header then
+/* *slot's record, moved from `from` to `to` once (its old header then
  * names where); constants stay. */
-static void forward(uint64_t *slot, PpnHeap *from, PpnHeap *to, size_t constants) {
-    uint64_t word = *slot;
-    if (!ppn_word_is_expression(word))
+static void forward(uint64_t *slot, PpnHeap *from, PpnHeap *to, size_t constants, bool lends) {
+    uint64_t word = *slot, tag = word & 7u;
+    if (tag != PPN_WORD_EXPRESSION && !(lends && tag == PPN_WORD_LOAN))
         return;
-    size_t at = (size_t)((word - PPN_WORD_EXPRESSION) / 8u);
+    size_t at = (size_t)(word / 8u);
     if (at < constants)
         return;
     uint64_t header = from->words[at];
     if (header & PPN_FORWARDED) {
-        *slot = 8u * (header & ~PPN_FORWARDED) | PPN_WORD_EXPRESSION;
+        *slot = 8u * (header & ~PPN_FORWARDED) | tag;
         return;
     }
     size_t moved = to->len;
     memcpy(to->words + moved, from->words + at, 8u * (size_t)(header + 1u));
     to->len += (size_t)header + 1u;
     from->words[at] = PPN_FORWARDED | moved;
-    *slot = 8u * moved | PPN_WORD_EXPRESSION;
+    *slot = 8u * moved | tag;
 }
 
 /* A copying collection of the heap at a block's start, where every value a
  * run still needs is in a frame's register: the frames from the current
  * one back to the root, each read as the body it runs (the current one
  * from the code index, a caller from the code its callee returns to) and
- * its term registers forwarded; then the copied records' elements.  The
- * heap then has room for twice what survived and one block's records. */
+ * those of its term registers forwarded that the code from there on reads,
+ * but not the one that the callee's answer goes to; then the copied
+ * records' elements.  The heap then has room for twice what survived and
+ * one block's records, and more the more frames there are, since the next
+ * collection looks at all of them again. */
 static bool collect(PpnImage *im) {
     uint64_t *state = (uint64_t *)im->state;
     PpnHeap to = {0};
@@ -2261,31 +2466,38 @@ static bool collect(PpnImage *im) {
         free(to.words);
         return false;
     }
-    uint32_t body = im->body_of[pc];
+    uint64_t answered = UINT64_MAX;
     for (;;) {
+        uint32_t body = im->body_of[pc];
         uint64_t *registers = (uint64_t *)(im->frames + frame);
         if (body == UINT32_MAX || frame + im->frame_bytes > im->frames_len) {
             free(to.words);
             return false;
         }
-        for (uint32_t r = 0u; r < im->width; r++)
-            if (im->body_types[(size_t)body * im->width + r] == PPN_TYPE_TERM)
-                forward(&registers[PPN_FRAME_HEADER + r], &im->heap, &to,
-                        im->constant_words);
-        uint64_t returns_to = registers[0];
-        if (returns_to == PPN_ROOT_RETURN)
+        for (uint32_t w = 0u; w < im->live_words; w++)
+            for (uint64_t live = im->live[pc * im->live_words + w]; live; live &= live - 1u) {
+                uint32_t r = 64u * w + (uint32_t)__builtin_ctzll(live);
+                if (r != answered && im->body_types[(size_t)body * im->width + r] == PPN_TYPE_TERM)
+                    forward(&registers[PPN_FRAME_HEADER + r], &im->heap, &to,
+                            im->constant_words, im->open != NULL);
+            }
+        pc = registers[0];
+        if (pc == PPN_ROOT_RETURN)
             break;
-        if (returns_to >= im->code_len) {
+        if (pc >= im->code_len) {
             free(to.words);
             return false;
         }
-        body = im->body_of[returns_to];
+        answered = registers[1];
         frame = registers[2];
     }
     for (size_t at = im->constant_words; at < to.len; at += (size_t)to.words[at] + 1u)
         for (uint64_t k = 0u; k < to.words[at]; k++)
-            forward(&to.words[at + 1u + k], &im->heap, &to, im->constant_words);
-    if (!heap_reserve(&to, 2u * to.len + im->block_words + 512u)) {
+            forward(&to.words[at + 1u + k], &im->heap, &to, im->constant_words, im->open != NULL);
+    size_t room = 2u * to.len + im->block_words + 512u;
+    if ((im->most_bytes && 8u * room > im->most_bytes) ||
+        (im->most_heap && 8u * room > im->most_heap) ||
+        !heap_reserve(&to, room + (size_t)state[PPN_STATE_TOP / 8u] / 32u)) {
         free(to.words);
         return false;
     }
@@ -2319,6 +2531,7 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
     uint32_t root_registers = im->root_registers;
 #endif
     im->declined = NULL;
+    im->turns = 0u;
     size_t root_bytes = (size_t)8u * (PPN_FRAME_HEADER + root_registers);
     size_t want = im->frame_bytes * 64u;
     if (want < root_bytes)
@@ -2359,13 +2572,14 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
         state[PPN_STATE_PC / 8u] = im->root_code;
     }
     state[PPN_STATE_FRAME / 8u] = 0u;
+    state[PPN_STATE_MARK / 8u] = 0u;
     state[PPN_STATE_TOP / 8u] = im->frame_bytes > root_bytes ? im->frame_bytes : root_bytes;
     state[PPN_STATE_HEAP_TOP / 8u] = 8u * im->heap.len;
     /* A cancellation already pending wins, as before the register code's
      * first step. */
     if (poll && poll(poll_context))
         return PPN_RUN_INTERRUPTED;
-    for (;;) {
+    for (bool asked = false;;) {
         TcIsaRuntimeFrame f;
         uint64_t regs[TISA_NUM_VREGS] = {0};
         memset(&f, 0, sizeof f);
@@ -2379,6 +2593,7 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
         regs[0] = (uint64_t)(uintptr_t)&f;
         TcIsaOutcome outcome = tisa_x86_run(&im->program, &im->code, &f, regs);
         im->heap.len = (size_t)(state[PPN_STATE_HEAP_TOP / 8u] / 8u);
+        im->turns += f.fuel_used;
         if (outcome == TISA_OUTCOME_OVERFLOW) {
             im->declined = "signed arithmetic overflowed 64-bit word";
             return PPN_RUN_DECLINED;
@@ -2399,7 +2614,9 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
         case PPN_CODE_EMPTY:
             return PPN_RUN_EMPTY;
         case PPN_CODE_ROOM: {
-            if (im->frames_len > ((size_t)1u << 30))
+            if ((im->most_bytes ? 2u * im->frames_len > im->most_bytes
+                                : im->frames_len > ((size_t)1u << 30)) ||
+                (im->most_frames && 2u * im->frames_len > im->most_frames))
                 return PPN_RUN_DECLINED;
             uint8_t *frames = realloc(im->frames, im->frames_len * 2u);
             if (!frames)
@@ -2418,6 +2635,25 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
             if (poll && poll(poll_context))
                 return PPN_RUN_INTERRUPTED;
             break;
+        case PPN_CODE_OPEN: {
+            /* The host fills the heap.  When there is little room left, a
+             * collection comes first, and the block asks once more. */
+            asked = !asked && im->heap.len > im->heap.cap - im->heap.cap / 8u;
+            if (asked) {
+                if (collect(im))
+                    break;
+                im->declined = "the heap could not be collected";
+                return PPN_RUN_DECLINED;
+            }
+            uint64_t loan = state[PPN_STATE_SCRATCH / 8u], word = 0u;
+            if (!im->open(poll_context, &im->heap, ppn_heap_lent(&im->heap, loan), &word)) {
+                im->declined = "the code looks at a term that the host keeps to itself";
+                return PPN_RUN_DECLINED;
+            }
+            ppn_heap_open(&im->heap, loan, word);
+            state[PPN_STATE_HEAP_TOP / 8u] = 8u * im->heap.len;
+            break;
+        }
         case PPN_CODE_DECLINE:
             im->declined = "the program declined (as the register code would, or a value left the fragment)";
             return PPN_RUN_DECLINED;

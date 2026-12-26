@@ -16,8 +16,18 @@ typedef struct {
     Tuple *items;
     uint32_t count, capacity;
 } Relation;
+/* The dynamic predicates that answers come from, and what each was then. */
+typedef struct {
+    Pred *predicate;
+    uint64_t revision;
+} Source;
+typedef struct {
+    Source *items;
+    uint32_t count, capacity;
+} Sources;
 struct PlTable {
     Pred *predicate;
+    Sources sources; /* if its answers have to agree with these, as long as they are used */
     uint32_t slot;
     Relation answers;
     CettaAnswerIndex *latest;
@@ -30,6 +40,7 @@ struct PlTable {
 typedef struct PlTables {
     CettaAnswerStorage *storage;
     Relation calls;
+    Sources read; /* by the tables that are not complete yet */
     CettaProducerDependencies dependencies;
     Table *pending;
     uint32_t first, abandoned;
@@ -47,7 +58,8 @@ typedef struct PlProducer {
 size_t pl_tables_bytes(const Tables *s) {
     if (!s)
         return 0;
-    size_t bytes = sizeof(*s) + cetta_gslt_u32_index_bytes_v1(&s->calls.index) +
+    size_t bytes = sizeof(*s) + s->read.capacity * sizeof(*s->read.items) +
+                   cetta_gslt_u32_index_bytes_v1(&s->calls.index) +
                    cetta_producer_dependencies_bytes(&s->dependencies);
     if (s->storage) {
         CettaAnswerStorageUsage usage;
@@ -68,6 +80,7 @@ static void release_tables(Tables *s) {
     cetta_gslt_u32_index_free_v1(&s->calls.index);
     cetta_producer_dependencies_free(&s->dependencies);
     cetta_answer_storage_release(s->storage);
+    free(s->read.items);
     free(s);
 }
 
@@ -119,6 +132,48 @@ static void abandon(Tables *s, Table *e) {
         s->abandoned++;
         cetta_gslt_u32_index_free_v1(&e->answers.index);
     }
+}
+
+/* A complete table is a function of the clauses that it was computed from. If it has to
+ * stay CURRENT, it is good as long as none of the predicates that it has read, itself or
+ * through another such table, has been changed. All tables that are completed together
+ * share what they have read. */
+static bool is_current(const Table *e) {
+    return e->predicate->kept & PL_CURRENT;
+}
+static void add_source(Tables *s, Source source) {
+    Sources *read = &s->read;
+    for (uint32_t i = 0; i < read->count; ++i)
+        if (read->items[i].predicate == source.predicate &&
+            read->items[i].revision == source.revision)
+            return;
+    if (read->count == read->capacity) {
+        uint32_t capacity = read->capacity ? 2 * read->capacity : 8;
+        Source *items = realloc(read->items, capacity * sizeof(*items));
+        if (!items)
+            pl_exhausted();
+        read->items = items;
+        read->capacity = capacity;
+    }
+    read->items[read->count++] = source;
+}
+/* The table that is computed now calls PRED. */
+void pl_table_reads(Pl *p, Pred *pred) {
+    if (is_current(p->run.producer->current))
+        add_source(p->tables, (Source){pred, pred->revision});
+}
+static void keep_sources(Tables *s, Table *e, const Sources *read) {
+    if (!read->count || !is_current(e))
+        return;
+    e->sources.items = pl_raw(&s->storage->arena, read->count * sizeof(*read->items));
+    memcpy(e->sources.items, read->items, read->count * sizeof(*read->items));
+    e->sources.count = read->count;
+}
+static bool out_of_date(const Table *e) {
+    for (uint32_t i = 0; i < e->sources.count; ++i)
+        if (e->sources.items[i].predicate->revision != e->sources.items[i].revision)
+            return true;
+    return false;
 }
 
 void pl_table_forget(Pl *p, Pred *pred) {
@@ -179,9 +234,11 @@ static bool output_mode(Pl *p, Atom *spec, Name module, Join *join) {
     return true;
 }
 
-static bool declare(Pl *p, Atom *spec, Name module, bool enabled) {
+static bool declare(Pl *p, const PlDeclared *open, bool enabled) {
     Join join = {0};
     unsigned arity = 0;
+    Atom *spec = open->part;
+    Name module = open->module;
     Name name = enabled ? pl_called(p, spec, &arity) : NULL;
     if (name && arity && !pl_has(spec, "/", 2) && !pl_has(spec, "//", 2)) {
         if (!output_mode(p, spec, module, &join))
@@ -197,7 +254,12 @@ static bool declare(Pl *p, Atom *spec, Name module, bool enabled) {
     if (selected) *selected = join;
     if (pred->tabled)
         pl_table_forget(p, pred);
+    if (open->also) {
+        pl_define(p, pred);
+        pl_dynamic(p, pred);
+    }
     pred->tabled = enabled;
+    pred->kept = open->kept;
     pl_enclose(pred);
     pred->join = selected;
     return true;
@@ -205,11 +267,12 @@ static bool declare(Pl *p, Atom *spec, Name module, bool enabled) {
 bool pl_table_declare(Pl *p, Atom *spec, Name module, bool enabled) {
     PlDeclared *open = pl_declared(p, spec, module);
     while (pl_next_declared(p, &open)) {
-        if (pl_has(open->part, "as", 2) && pl_has(pl_part(p, open->part, 1), "variant", 0)) {
-            open->part = pl_part(p, open->part, 0);
+        if (pl_has(open->part, "as", 2)) {
+            if (!pl_declared_options(p, open, true))
+                return false;
             continue;
         }
-        if (!declare(p, open->part, open->module, enabled))
+        if (!declare(p, open, enabled))
             return false;
         open = open->next;
     }
@@ -220,6 +283,37 @@ bool pl_table_declare(Pl *p, Atom *spec, Name module, bool enabled) {
 bool pl_table(Pl *p, const PlCall *call) {
     return call->signature->arity ? pl_table_declare(p, call->args[0], NULL, call->signature->variant)
                                   : pl_tables_clear(p);
+}
+
+/* '$tables'(?Name, ?Arity, -Tables) has Place-(Module:Goal) for each complete table of such a
+ * predicate. '$abolish_table'(+Place) takes one away; who reads its answers goes on. */
+bool pl_table_list(Pl *p, const PlCall *call) {
+    const Tables *s = p->tables;
+    const Atom *name = pl_value(p, call->args[0]), *arity = pl_value(p, call->args[1]);
+    uint32_t end = !s ? 0 : p->run.producer ? s->first : s->calls.count;
+    Atom **items = NULL;
+    size_t n = 0, room = 0;
+    for (uint32_t i = 0; i < end; ++i) {
+        const Pred *pred = s->calls.items[i].table->predicate;
+        if (s->calls.items[i].table->abandoned ||
+            (name->kind == ATOM_SYMBOL && pl_symbol_spelling(p, name->sym_id) != pred->name) ||
+            (pl_is_int64(arity) && arity->ground.ival != pred->arity))
+            continue;
+        Atom *goal = pl_term(p, ":", pl_module_atom(p, pred->module),
+                             pl_fresh_image(p, s->calls.items[i].tuple));
+        PUSH_TEMP(items, n, room, pl_term(p, "-", pl_integer_atom(p, i), goal));
+    }
+    Atom *list = pl_atom_list(p, items, n, NULL);
+    pl_drop(items);
+    return meet(p, call->args[2], list);
+}
+bool pl_table_abolish(Pl *p, const PlCall *call) {
+    Tables *s = p->tables;
+    const Atom *place = pl_value(p, call->args[0]);
+    uint32_t end = !s ? 0 : p->run.producer ? s->first : s->calls.count;
+    if (pl_is_int64(place) && place->ground.ival >= 0 && (uint64_t)place->ground.ival < end)
+        abandon(s, s->calls.items[place->ground.ival].table);
+    return true;
 }
 
 static Tuple *append(Arena *a, Relation *set, Atom *image, Pred *pred) {
@@ -291,6 +385,7 @@ static Tables *repack(Pl *p, Tables *old) {
             first = UINT32_MAX;
         Table *fresh = publish(a, &s->calls, call, row.table->predicate, hash, first)->table;
         fresh->storage = s->storage;
+        keep_sources(s, fresh, &row.table->sources);
         for (uint32_t j = 0; j < row.table->answers.count; ++j) {
             Atom *value = atom_deep_copy(a, row.table->answers.items[j].tuple);
             if (!value) pl_exhausted();
@@ -499,6 +594,9 @@ static bool consume(Pl *p, Goal *g, Table *e) {
         !cetta_producer_dependencies_link(&s->dependencies, reader->current->slot - s->first,
                                          e->slot - s->first))
         pl_exhausted();
+    if (reader && is_current(reader->current))
+        for (uint32_t i = 0; i < e->sources.count; ++i)
+            add_source(s, e->sources.items[i]);
     return replay(p, g, e, 0, e->answers.count);
 }
 
@@ -534,6 +632,10 @@ bool pl_table_call(Pl *p, Goal *g, Pred *pred) {
     Producer *f = pl_raw(p->heap, sizeof(*f));
     bool fresh;
     Table *e = insert(p, s, &s->calls, pred, g, &fresh)->table;
+    if (!fresh && out_of_date(e)) {
+        abandon(s, e);
+        e = insert(p, s, &s->calls, pred, g, &fresh)->table;
+    }
     if (!fresh)
         return consume(p, g, e);
     *f = (Producer){p->run.producer, e, e, p->run.depth + 1};
@@ -560,8 +662,11 @@ bool pl_table_step(Pl *p, Goal *g) {
         }
         /* The least fixed point for these positive variant calls has
          * been reached. Calls from later goals reuse it until abolished. */
-        for (uint32_t i = s->first; i < s->calls.count; ++i)
+        for (uint32_t i = s->first; i < s->calls.count; ++i) {
             settle(s->calls.items[i].table);
+            keep_sources(s, s->calls.items[i].table, &s->read);
+        }
+        s->read.count = 0;
         s->first = s->calls.count;
         s->frontier = s->storage->arena.live_bytes;
         cetta_producer_dependencies_free(&s->dependencies);
@@ -595,6 +700,7 @@ void pl_tables_prune(Pl *p, size_t depth) {
     if (!p->run.producer) {
         s->dropped += s->storage->arena.live_bytes - s->frontier;
         s->pending = NULL;
+        s->read.count = 0;
         s->first = s->calls.count;
         s->frontier = s->storage->arena.live_bytes;
         cetta_producer_dependencies_free(&s->dependencies);

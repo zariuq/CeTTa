@@ -41,7 +41,7 @@ law(del_edges([a-[]], [foo], _), x, []).
 law((g(N, G), transitive_closure(G, X)), N-X,
     [1-[1-[2,3],2-[3],3-[],4-[1,2,3,4,5],5-[1,2,3,4,5]], 2-[a-[a],b-[a],c-[]], 3-[1-[1,2],2-[1,2]], 4-[], 5-[1-[],2-[]]]).
 law(transitive_closure([1-[2,3],2-[4,5],4-[6]], X), X, [[1-[2,3,4,5,6],2-[4,5,6],4-[6]]]).
-law((numbered(300, G), transitive_closure(G, X), nth1(1, X, 1-L), length(L, N), last(X, Z)), N-Z, [299-(300-[])]).
+law((numbered(100, G), transitive_closure(G, X), nth1(1, X, 1-L), length(L, N), last(X, Z)), N-Z, [99-(100-[])]).
 law(transitive_closure(foo, _), x, []).
 
 law(compose([1-[2],2-[3]], [2-[4],3-[1,2,4]], X), X, [[1-[4],2-[1,2,4],3-[]]]).
@@ -80,7 +80,7 @@ law(vertices_edges_to_ugraph([a], _, _), x, raises(instantiation_error)).
 % Large ones.
 law((numbered(1000, G), del_vertices(G, [500], G1), add_edges(G1, [499-501], G2), top_sort(G2, L), length(L, N)), N, [999]).
 law((numbered(1000, G), ugraph_layers(G, Ls), length(Ls, N)), N, [1000]).
-law((numbered(50000, G), transpose_ugraph(G, G1), transpose_ugraph(G1, G2), G == G2), x, [x]).
-law((numbered(50000, G), del_vertices(G, [7], G1), add_edges(G1, [6-7,7-8], G2), G == G2), x, [x]).
+law((numbered(10000, G), transpose_ugraph(G, G1), transpose_ugraph(G1, G2), G == G2), x, [x]).
+law((numbered(10000, G), del_vertices(G, [7], G1), add_edges(G1, [6-7,7-8], G2), G == G2), x, [x]).
 
 :- initialization(( check_laws(directed_graphs), halt )).

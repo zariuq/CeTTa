@@ -674,10 +674,9 @@ static uint64_t number_of(Pl *p, int what) {
     case MODULES: return pl_module_count(p);
     case PREDICATES:
     case CLAUSES:
-        for (size_t i = 0; i < PL_PRED_BUCKETS; ++i)
-            for (const Pred *pred = p->preds[i]; pred; pred = pred->next)
-                if (!pred->imported)
-                    n += what == CLAUSES ? pred->all.count : pred->defined;
+        for (const Pred *pred = p->predicates.first; pred; pred = pred->later)
+            if (!pred->imported)
+                n += what == CLAUSES ? pred->all.count : pred->defined;
         return n;
     case TERMS: return pl_scan_bytes(p->run.scan);
     case GOALS: return arena_accounted_live_bytes(p->heap);

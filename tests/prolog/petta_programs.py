@@ -66,8 +66,10 @@ def upstream_units(root, args):
             cmd.extend(["--", "--silent"])
         proc = subprocess.run(cmd, cwd=root, stdin=subprocess.DEVNULL,
                               text=True, capture_output=True, timeout=120)
-        if (not count or proc.returncode or proc.stderr or
-                proc.stdout.strip() != f"{count} passed, 0 failed"):
+        # Every test has its line on the error stream, and nothing else is there.
+        passed = re.findall(rf"^% \[\d+/{count}\] .* passed \(.*\)$", proc.stderr, re.MULTILINE)
+        if (not count or proc.returncode or proc.stdout or len(passed) != count or
+                len(proc.stderr.splitlines()) != count):
             raise SystemExit(f"{unit} failed ({proc.returncode})\n{proc.stdout}{proc.stderr}")
         results[unit] = count
         print(f"{unit} PASS {count}", flush=True)

@@ -4,6 +4,12 @@
 :- discontiguous law/3.
 :- dynamic one:p/1, two:p/1, one:q/1, three:only/1, one:alone/1.
 :- meta_predicate one:run(0), one:each(?, :), one:plain(?).
+:- multifile user:message_hook/3.
+:- dynamic user:message_hook/3, heard/1.
+
+% The warnings of import/1 are collected. That module/1 makes a module is not shown.
+user:message_hook(import_private(M, P), warning, _) :- assertz(heard(M-P)).
+user:message_hook(no_current_module(_), warning, _).
 
 one:p(1).
 two:p(2).
@@ -260,5 +266,113 @@ law(two:maplist(p, [2, 2]), x, [x]).
 law((one:catch(p(X), _, true)), X, [1]).
 law((one:(p(X) -> true ; X = none)), X, [1]).
 law((one:(\+ p(2))), x, [x]).
+
+% import/1 gives also what its module does not export, with a warning: the module that
+% imports and the predicate, which has no module if it is one of user.
+outcome(Goal, R) :-
+    catch(( Goal -> R = yes ; R = no ), error(E, C),
+          ( C = context(_, Why), nonvar(Why) -> R = E/Why ; R = E )).
+heard(Goal, R, Ms) :- retractall(heard(_)), outcome(Goal, R), findall(M, retract(heard(M)), Ms).
+law((assertz(pra:a(1)), assertz(pra:b(1)), pra:export(pra:b/1), member(G, [prb:import(pra:a/1),
+     prb:import(pra:a/1), prb:import(pra:b/1), prb:import(user:p/1), import(pra:a/1),
+     prc:import(prb:a/1), prc:import(pra:none/1), prc:import(user:none/1), prc:import(prc:a/1),
+     prc:import(a/1)]), heard(G, R, Ms)), G-R-Ms,
+    [(prb:import(pra:a/1))-yes-[prb-(pra:a/1)], (prb:import(pra:a/1))-yes-[],
+     (prb:import(pra:b/1))-yes-[], (prb:import(user:p/1))-yes-[prb-p/1],
+     import(pra:a/1)-yes-[user-(pra:a/1)], (prc:import(prb:a/1))-yes-[prc-(pra:a/1)],
+     (prc:import(pra:none/1))-yes-[prc-(pra:none/1)], (prc:import(user:none/1))-yes-[],
+     (prc:import(prc:a/1))-yes-[], (prc:import(a/1))-yes-[]]).
+law((member(G, [prf:import(pra:b(_)), prf:import(pra:a(_)), prf:import(pra:c)]),
+     heard(G, R, Ms)), G-R-Ms,
+    [(prf:import(pra:b(_)))-yes-[], (prf:import(pra:a(_)))-yes-[prf-(pra:a/1)],
+     (prf:import(pra:c))-yes-[prf-(pra:c/0)]]).
+law((assertz(prg:k(1)), assertz(prh:k(2)), assertz(pri:k(3)), member(G, [pri:import(prg:k/1),
+     prj:import(prg:k/1), prj:import(prh:k/1), prj:import(prj:k/1), pri:import(pri:k/1), prj:k(X),
+     pri:k(X)]), heard(G, R, Ms)), G-R-Ms,
+    [(pri:import(prg:k/1))-permission_error(import_into(pri), procedure, prg:k/1)/'name clash'-[],
+     (prj:import(prg:k/1))-yes-[prj-(prg:k/1)],
+     (prj:import(prh:k/1))-permission_error(import_into(prj), procedure, prh:k/1)/already_from(prg)-[],
+     (prj:import(prj:k/1))-yes-[], (pri:import(pri:k/1))-yes-[], (prj:k(1))-yes-[], (pri:k(3))-yes-[]]).
+law((member(G, [prk:import(lists:append/3), prk:import(system:append/3), prk:import(lists:no_list/7)]),
+     heard(G, R, Ms)), G-R-Ms,
+    [(prk:import(lists:append/3))-yes-[],
+     (prk:import(system:append/3))-permission_error(import_into(prk), procedure, system:append/3)/already_from(lists)-[],
+     (prk:import(lists:no_list/7))-yes-[prk-(lists:no_list/7)]]).
+law((member(G, [prl:import(_), prl:import(one:p/_), prl:import(one:1), prl:import(one:p/x),
+     prl:import(one:"p"/1), prl:import(one:p//0)]), outcome(G, R)), G-R,
+    [(prl:import(_))-instantiation_error, (prl:import(one:p/_))-instantiation_error,
+     (prl:import(one:1))-type_error(predicate_indicator, 1),
+     (prl:import(one:p/x))-type_error(integer, x), (prl:import(one:"p"/1))-type_error(atom, "p"),
+     (prl:import(one:p//0))-yes]).
+
+% A module whose name begins with $ belongs to the system.
+about(M, Class, Bases) :- module_property(M, class(Class)), findall(B, import_module(M, B), Bases).
+law((assertz('$mod_a':x(1)), about('$mod_a', C, Bs)), C-Bs, [system-[system]]).
+law((assertz('$mod_b':x(1)), '$mod_b':assertz(y(1)), '$mod_b':y(X), about('$mod_b', C, Bs)), X-C-Bs,
+    [1-system-[system]]).
+law((dynamic('$mod_c':x/1), about('$mod_c', C, Bs)), C-Bs, [system-[system]]).
+law((assertz(mod_d:x(1)), about(mod_d, C, Bs)), C-Bs, [user-[user]]).
+law((add_import_module('$mod_e', one, start), about('$mod_e', C, Bs)), C-Bs, [system-[one, system]]).
+law((set_module('$mod_f':class(user)), about('$mod_f', C, Bs)), C-Bs, [user-[system]]).
+law((assertz(user:only_here(1)), assertz('$mod_g':x(1)), outcome('$mod_g':only_here(_), R)), R,
+    [existence_error(procedure, '$mod_g':only_here/1)]).
+law((member(M, ['$', '$$', '$1', 'a$', ' $', '']), assertz(M:x(1)), about(M, C, Bs)), M-C-Bs,
+    [($)-system-[system], $$ - system-[system], '$1'-system-[system], 'a$'-user-[user],
+     ' $'-user-[user], ''-user-[user]]).
+
+% Lists of declarations: what is before a wrong end is declared.
+declared(Goal, R, Ds) :-
+    outcome(Goal, R),
+    findall(N/A, ( member(N/A, [dl1/1, dl2/2, dl3/3]), functor(H, N, A), predicate_property(H, dynamic) ), Ds),
+    forall(member(D, Ds), abolish(D)).
+law((member(G, [dynamic([dl1/1|x]), dynamic([dl1/1, dl2/2|dl3/3]), dynamic([dl1/1, foo, dl2/2]),
+     dynamic((dl1/1, dl2/2, foo)), dynamic([]), dynamic([dl1/1, [dl2/2, dl3/3]]),
+     dynamic([(dl1/1, dl2/2), dl3/3]), dynamic(([dl1/1, dl2/2], dl3/3)), dynamic([user:dl1/1]),
+     dynamic(user:[dl1/1, dl2/2|x]), dynamic(dl1/x), dynamic(dl1/(-1)), dynamic(1/1), dynamic(dl1/_),
+     dynamic(_/1), dynamic(1), dynamic(foo), dynamic("ab"), dynamic(dl1//1)]),
+     declared(G, R, Ds)), G-R-Ds,
+    [(dynamic[dl1/1|x])-type_error(predicate_indicator, x)-[dl1/1],
+     (dynamic[dl1/1, dl2/2|dl3/3])-yes-[dl1/1, dl2/2, dl3/3],
+     (dynamic[dl1/1, foo, dl2/2])-type_error(predicate_indicator, foo)-[dl1/1],
+     (dynamic dl1/1, dl2/2, foo)-type_error(predicate_indicator, foo)-[dl1/1, dl2/2],
+     (dynamic[])-yes-[], (dynamic[dl1/1, [dl2/2, dl3/3]])-yes-[dl1/1, dl2/2, dl3/3],
+     (dynamic[(dl1/1, dl2/2), dl3/3])-yes-[dl1/1, dl2/2, dl3/3],
+     (dynamic[dl1/1, dl2/2], dl3/3)-yes-[dl1/1, dl2/2, dl3/3], (dynamic[user:dl1/1])-yes-[dl1/1],
+     (dynamic user:[dl1/1, dl2/2|x])-type_error(predicate_indicator, x)-[dl1/1, dl2/2],
+     (dynamic dl1/x)-type_error(integer, x)-[],
+     (dynamic dl1/ -1)-domain_error(not_less_than_zero, -1)-[], (dynamic 1/1)-type_error(atom, 1)-[],
+     (dynamic dl1/_)-instantiation_error-[], (dynamic _/1)-instantiation_error-[],
+     (dynamic 1)-type_error(predicate_indicator, 1)-[],
+     (dynamic foo)-type_error(predicate_indicator, foo)-[],
+     (dynamic"ab")-type_error(predicate_indicator, "ab")-[], (dynamic dl1//1)-yes-[]]).
+law((member(G, [discontiguous([dl1/1|x]), multifile([dl1/1|x]), public([dl1/1|x]), volatile([dl1/1|x]),
+     module_transparent([dl1/1|x]), export([dl1/1|x]), thread_local([dl4/1|x]),
+     non_terminal([dl1/1|x])]), declared(G, R, _)), G-R,
+    [(discontiguous[dl1/1|x])-type_error(predicate_indicator, x),
+     (multifile[dl1/1|x])-type_error(predicate_indicator, x),
+     (public[dl1/1|x])-type_error(predicate_indicator, x),
+     (volatile[dl1/1|x])-type_error(predicate_indicator, x),
+     (module_transparent[dl1/1|x])-type_error(predicate_indicator, x),
+     export([dl1/1|x])-type_error(predicate_indicator, [dl1/1|x]),
+     (thread_local[dl4/1|x])-type_error(predicate_indicator, x),
+     non_terminal([dl1/1|x])-type_error(predicate_indicator, x)]).
+law((member(G, [dynamic([dl1/1, dl2/2], []), dynamic([dl1/1, foo], []), dynamic([dl1/1], foo),
+     dynamic([dl1/1], [foo(1)]), dynamic([dl1/1], _), dynamic(_, [])]), declared(G, R, Ds)), G-R-Ds,
+    [dynamic([dl1/1, dl2/2], [])-yes-[dl1/1, dl2/2],
+     dynamic([dl1/1, foo], [])-type_error(predicate_indicator, foo)-[dl1/1],
+     dynamic([dl1/1], foo)-type_error(list, foo)-[], dynamic([dl1/1], [foo(1)])-yes-[dl1/1],
+     dynamic([dl1/1], _)-instantiation_error-[], dynamic(_, [])-instantiation_error-[]]).
+
+% The module of the prompt. One that does not exist is made, with a warning.
+prompt_module(M) :- '$current_typein_module'(M).
+law((module(never_heard_of), prompt_module(M), module(user), prompt_module(N),
+     about(M, C, Bs)), M-N-C-Bs, [never_heard_of-user-user-[user]]).
+law((member(M, [_, 1, f(x), "ab", '']), outcome(module(M), R), prompt_module(N), module(user)), M-R-N,
+    [_-instantiation_error-user, 1-type_error(atom, 1)-user, f(x)-type_error(atom, f(x))-user,
+     "ab"-type_error(atom, "ab")-user, ''-yes-'']).
+law((member(M, [_, 1, f(x), "ab"]), outcome('$set_typein_module'(M), R), prompt_module(N),
+     module(user)), M-R-N,
+    [_-instantiation_error-user, 1-type_error(atom, 1)-user, f(x)-type_error(atom, f(x))-user,
+     "ab"-type_error(atom, "ab")-user]).
 
 :- initialization(( check_laws(modules), halt )).

@@ -66,6 +66,6 @@ law((set_prolog_flag(access_level, system), findall(P, dwim_predicate('$hidden_o
 law(dwim_predicate(my_perd(_), my_pred(_)), x, []).
 law(dwim_predicate(xyzzy(_), P), P, []).
 law((member(G, [1, "my_pred", _:my_onw(_)]), dwim_predicate(G, P)), P, []).
-law(dwim_predicate(_:my_pred(_), P), P, [names_b:my_pred(_)]).
+law(dwim_predicate(_:my_pred(_), _:P), P, [my_pred(_)]).
 
 :- initialization(( check_laws(names), halt )).

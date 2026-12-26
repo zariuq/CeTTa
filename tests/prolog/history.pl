@@ -23,6 +23,7 @@ law(reads("a(X, Y, X).\n", [variable_names(N)], T, S), T-N-S, [a(Ax, Bx, Ax)-['X
 law(reads("", T, S), T-S, [end_of_file-[]]).
 law(reads("X = \"s\", Y = 0'a, Z = 'q r'.\n", T, S), T-S, [(_="s", _=97, _='q r')-[]]).
 law(reads("a.\n", [prompt('~! ?- '), no_save([a]), foo(bar)], T, S), T-S, [a-[]]).
+law(( open_string("a(X). ", S), read_term_with_history(T, _{input:S, variable_names:N}), close(S) ), T-N, [a(X)-['X'=X]]).
 
 % Several terms of one stream.
 both(Text, A-B) :- setup_call_cleanup(open_string(Text, S), ( read_term_with_history(A, [input(S)]), read_term_with_history(B, [input(S)]) ), close(S)).
@@ -70,5 +71,8 @@ law((reads("a ===> b.\n", [module(history_test)], T, S), T =.. L), L-S, [[===>, 
 law(read_term_with_history(_, foo), x, raises(type_error(list, foo))).
 law(read_term_with_history(_, [prompt(p(_))]), x, raises(type_error(atom, p(_)))).
 
+% Options that are no list
+law(( member(O, [foo, [prompt(p)|x]]), catch(read_term_with_history(_, O), error(E, _), true) ), E,
+    [type_error(list, foo), type_error(list, x)]).
 
 :- initialization(( check_laws(history), halt )).

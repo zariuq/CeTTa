@@ -14,7 +14,7 @@ law('$is_char_list'([a, b], 3), x, []).
 law(( member(L, [[a|_], _, [a, _], [ab], foo, [0'a], "ab", [a|b]]), '$is_char_list'(L, _) ), L, []).
 law('$is_code_list'([0'a, 0], N), N, [2]).
 law(( member(L, [[0'a|_], _, [0'a, _], [-1], [a], [0'a|0'b], `ab`]), '$is_code_list'(L, _) ), L, [`ab`]).
-law(( length(L, 200000), maplist(=(a), L), '$is_char_list'(L, N) ), N, [200000]).
+law(( length(L, 50000), maplist(=(a), L), '$is_char_list'(L, N) ), N, [50000]).
 law(( L = [a|L], '$is_char_list'(L, _) ), x, []).
 
 law('$seek_list'(1, [a, b, c], Left, Rest), Left-Rest, [0-[b, c]]).

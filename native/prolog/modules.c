@@ -2,8 +2,9 @@
 
 /* A predicate names its module itself. A record keeps what else is known of
  * a module: its class, where its text is, the operators that it exports, and
- * the modules whose definitions it inherits where it has none of its own. A
- * module without a record is one of the program's and inherits from user.
+ * the modules whose definitions it inherits where it has none of its own. The
+ * first goal or predicate that names a module makes its record. Until then a
+ * module is one that the program could have, and inherits from user.
  * user, the modules of the libraries, and those without a text whose name
  * begins with a dollar sign inherit only the built-ins. */
 typedef struct PlExported {
@@ -32,10 +33,8 @@ static bool systems(const Pl *p, Name module) {
     return module == p->system || (module && *module == '$');
 }
 static PlModule *known(const Pl *p, Name name) {
-    PlModule *m = p->modules;
-    while (m && m->name != name)
-        m = m->next;
-    return m;
+    PlModule **m = name ? pl_module_of(p, name) : NULL;
+    return m ? *m : name ? NULL : p->user_module;
 }
 static void set_bases(Pl *p, PlModule *m, const Name *names, size_t n) {
     Name *items = pl_raw(&p->db, (n + 1) * sizeof(*items));
@@ -45,10 +44,11 @@ static void set_bases(Pl *p, PlModule *m, const Name *names, size_t n) {
     m->bases.count = n;
     if (!m->name && (n != 1 || names[0] != p->system))
         p->user_inherits = true;
+    ++p->definitions;
 }
 /* What MODULE inherits from. As long as nothing else is said, that is system
  * for user, user for a module of the program, and nothing for system. */
-static size_t bases(const Pl *p, Name module, const Name **items) {
+size_t pl_bases(const Pl *p, Name module, const Name **items) {
     static const Name user = NULL;
     const PlModule *m = module || p->user_inherits ? known(p, module) : NULL;
     if (m) {
@@ -64,7 +64,7 @@ Name pl_unknown_flag(const Pl *p, Name module) {
     const PlModule *m;
     const Name *items;
     while (!((m = known(p, module)) && m->unknown)) {
-        if (!bases(p, module, &items))
+        if (!pl_bases(p, module, &items))
             return "error";
         module = *items;
     }
@@ -86,20 +86,31 @@ PlModule *pl_module(Pl *p, Name name) {
     if (name != p->system)
         pl_module(p, p->system);
     const Name *items;
-    size_t count = bases(p, name, &items);
+    size_t count = pl_bases(p, name, &items);
     m = pl_alloc(&p->db, sizeof(*m));
     *m = (PlModule){.name = name, .class = systems(p, name) ? "system" : "user"};
     set_bases(p, m, items, count);
+    if (name)
+        pl_name_symbol(p, name);
+    PlModule **at = name ? pl_module_of(p, name) : &p->user_module;
+    if (!at)
+        pl_exhausted();
     m->next = p->modules;
-    p->modules = m;
-    return m;
+    return *at = p->modules = m;
 }
-/* The text of a module begins. */
+static void exports_nothing(Pl *p, PlModule *m) {
+    m->operators = NULL;
+    for (Pred *pred = p->predicates.first; pred; pred = pred->later)
+        pred->exported &= pred->module != m->name;
+}
+/* The text of a module begins. It says what the module exports from now on. */
 void pl_module_text(Pl *p, Name name, Name file, unsigned line, bool library) {
+    bool present = pl_module_exists(p, name);
     PlModule *m = pl_module(p, name);
     m->file = file;
     m->line = line;
-    m->operators = NULL;
+    if (present)
+        exports_nothing(p, m);
     if (library && !m->library) {
         m->library = true;
         m->class = strncmp(name, "system_", 7) && *name != '$' ? "library" : "system";
@@ -109,12 +120,6 @@ void pl_module_text(Pl *p, Name name, Name file, unsigned line, bool library) {
         m->class = "user";
         set_bases(p, m, &user, 1);
     }
-}
-static void exports_nothing(Pl *p, PlModule *m) {
-    m->operators = NULL;
-    for (size_t b = 0; b < PL_PRED_BUCKETS; b++)
-        for (Pred *pred = p->preds[b]; pred; pred = pred->next)
-            pred->exported &= pred->module != m->name;
 }
 /* The text that made the module is gone. */
 void pl_module_unloaded(Pl *p, Name name) {
@@ -137,17 +142,14 @@ bool pl_empty_module(Pl *p, const PlCall *call) {
     for (Operator *op = p->ops; op; op = op->next)
         if (op->module == m->name)
             op->priority = -1;
-    for (size_t b = 0; b < PL_PRED_BUCKETS; b++)
-        for (Pred *pred = p->preds[b]; pred; pred = pred->next) {
-            if (pred->module != m->name)
-                continue;
-            if (pred->imported) {
-                pred->imported = NULL;
-                pred->defined = pred->weak = false;
-                ++p->generation;
-            } else if (!(pred->marks & PL_THREAD_LOCAL))
-                pl_abolish(p, pred);
-        }
+    for (Pred *pred = p->predicates.first; pred; pred = pred->later) {
+        if (pred->module != m->name)
+            continue;
+        if (pred->imported) {
+            pl_drop_import(p, pred);
+        } else if (!(pred->marks & PL_THREAD_LOCAL))
+            pl_abolish(p, pred);
+    }
     return true;
 }
 void pl_export_operator(Pl *p, Name module, Atom *operator) {
@@ -170,6 +172,10 @@ bool pl_library_module(const Pl *p, Name module) {
 bool pl_system_module(const Pl *p, Name module) {
     const PlModule *m = known(p, module);
     return m && m->library && !strcmp(m->class, "system");
+}
+/* Whether MODULE is one of these, or the module of the built-ins itself. */
+bool pl_is_system(const Pl *p, Name module) {
+    return module == p->system || pl_system_module(p, module);
 }
 static bool selects(Pl *p, Atom *selection, const Atom *operator) {
     PlListWalk walk = pl_walk_list(selection);
@@ -205,7 +211,7 @@ static const Operator *inherited(const Pl *p, const Operator *all, Name module, 
             return op;
     const Name *items;
     const Operator *op = NULL;
-    for (size_t i = 0, n = bases(p, module, &items); !op && i < n; i++)
+    for (size_t i = 0, n = pl_bases(p, module, &items); !op && i < n; i++)
         op = inherited(p, all, items[i], kind);
     return op;
 }
@@ -222,20 +228,56 @@ bool pl_is_operator(const Pl *p, Name module, Name name) {
            pl_operator(p, module, name, PL_POSTFIX);
 }
 
-/* A module that defines no such predicate gets the definition of the first
- * of its bases that has or gets one. Otherwise the entry of an undefined
- * procedure answers, if there is one. */
-Pred *pl_inherited(Pl *p, Name module, Name name, unsigned arity, Pred *own) {
+/* A module that defines no such predicate gets the definition of the first of its
+ * bases that has or gets one. If a goal of a clause or of a control construct BINDS
+ * the name, the module keeps what is found as if it had imported it, and so do the
+ * bases on the way there. Such a goal does not see what user has in place of a
+ * predicate at the core of the system. */
+static bool in_core(Pl *p, Name name, unsigned arity) {
+    return p->redefines && pl_fixed_name(p, name, arity);
+}
+static Pred *found_in_bases(Pl *p, Name module, Name name, unsigned arity, bool binds) {
     const Name *items;
-    for (size_t i = 0, n = bases(p, module, &items); i < n; i++) {
-        Pred *pred = pl_pred_in(p, items[i], name, arity, false);
-        if (!pl_settles(pred))
-            pred = pl_inherited(p, items[i], name, arity, pred);
-        if (pl_settles(pred))
-            return pred;
-        own = own ? own : pred;
+    size_t n = module || p->user_inherits ? pl_bases(p, module, &items) : 0;
+    for (size_t i = 0; i < n; i++) {
+        bool hidden = binds && !items[i] && in_core(p, name, arity);
+        Pred *pred = hidden ? NULL : pl_pred_in(p, items[i], name, arity, false);
+        if (!pl_settles(pred) && !(pred = found_in_bases(p, items[i], name, arity, binds)))
+            continue;
+        Pred *entry = binds && pred->defined ? pl_pred_in(p, module, name, arity, true) : NULL;
+        if (entry && !entry->imported && !entry->apart) {
+            entry->imported = pred;
+            pl_define(p, entry);
+            entry->weak = false;
+        }
+        return pred;
     }
-    return own;
+    return NULL;
+}
+/* What the module of ENTRY has under its name. An import that nobody defines is sought
+ * from the module on that should have it, and from there only in bases, which form no
+ * cycle. If nobody defines it at all, the entry of the undefined predicate answers. */
+Pred *pl_sought_procedure(Pl *p, Pred *entry, bool binds) {
+    Pred *pred = pl_effective_pred(entry);
+    if (pl_settles(pred) || entry->missed == p->definitions)
+        return pred;
+    binds &= !entry->apart;
+    Pred *found = found_in_bases(p, pred->module, pred->name, pred->arity, binds);
+    if (!found && !(binds && in_core(p, pred->name, pred->arity)))
+        entry->missed = p->definitions;
+    return found ? found : pred;
+}
+static Pred *procedure(Pl *p, Name module, Name name, unsigned arity, bool binds) {
+    Pred *entry = pl_own_pred(p, module, name, arity);
+    return entry ? pl_sought_procedure(p, entry, binds) : found_in_bases(p, module, name, arity, binds);
+}
+/* A module's own definitions and imports precede inheritance. A library
+ * module does not inherit the application's overrides of built-ins. */
+Pred *pl_lookup_procedure(Pl *p, Name module, Name name, unsigned arity) {
+    return procedure(p, module, name, arity, false);
+}
+Pred *pl_bound_procedure(Pl *p, Name module, Name name, unsigned arity) {
+    return procedure(p, module, name, arity, true);
 }
 bool pl_among(const PlModules *all, Name module) {
     for (size_t i = 0; i < all->count; i++)
@@ -250,14 +292,14 @@ void pl_modules_in_view(Pl *p, Name module, PlModules *all) {
         return;
     PUSH_TEMP(all->items, all->count, all->room, module);
     const Name *items;
-    for (size_t i = 0, n = bases(p, module, &items); i < n; i++)
+    for (size_t i = 0, n = pl_bases(p, module, &items); i < n; i++)
         pl_modules_in_view(p, items[i], all);
 }
 bool pl_inherits(const Pl *p, Name module, Name from) {
     if (module == from)
         return true;
     const Name *items;
-    for (size_t i = 0, n = bases(p, module, &items); i < n; i++)
+    for (size_t i = 0, n = pl_bases(p, module, &items); i < n; i++)
         if (pl_inherits(p, items[i], from))
             return true;
     return false;
@@ -266,15 +308,14 @@ bool pl_inherits(const Pl *p, Name module, Name from) {
 /* The space of a module's program: its predicates and their clauses. */
 static size_t program_size(const Pl *p, Name module) {
     size_t bytes = 0;
-    for (size_t b = 0; b < PL_PRED_BUCKETS; b++)
-        for (const Pred *pred = p->preds[b]; pred; pred = pred->next) {
-            if (pred->module != module || pred->imported || !pred->defined)
-                continue;
-            bytes += sizeof(*pred);
-            for (const Link *l = pred->all.first; l; l = l->next)
-                if (l->clause->died == UINT64_MAX)
-                    bytes += sizeof(*l) + sizeof(*l->clause) + l->clause->bytes;
-        }
+    for (const Pred *pred = p->predicates.first; pred; pred = pred->later) {
+        if (pred->module != module || pred->imported || !pred->defined)
+            continue;
+        bytes += sizeof(*pred);
+        for (const Link *l = pred->all.first; l; l = l->next)
+            if (l->clause->died == UINT64_MAX)
+                bytes += sizeof(*l) + sizeof(*l->clause) + l->clause->bytes;
+    }
     return bytes;
 }
 static bool within(Pl *p, PlModule *m, size_t more) {
@@ -303,23 +344,8 @@ static bool module_name(Pl *p, const Atom *x, Name *name) {
     *name = pl_module_name(p, module);
     return true;
 }
-/* The modules there are. One that has a predicate gets a record now. */
-static const PlModule *all_modules(Pl *p) {
-    pl_module(p, NULL);
-    for (size_t b = 0; b < PL_PRED_BUCKETS; b++)
-        for (const Pred *pred = p->preds[b]; pred; pred = pred->next)
-            if (pred->module && pred->defined)
-                pl_module(p, pred->module);
-    return p->modules;
-}
 bool pl_module_exists(const Pl *p, Name name) {
-    if (!name || !strcmp(name, "system") || known(p, name))
-        return true;
-    for (size_t b = 0; b < PL_PRED_BUCKETS; b++)
-        for (const Pred *pred = p->preds[b]; pred; pred = pred->next)
-            if (pred->module == name && pred->defined)
-                return true;
-    return false;
+    return !name || name == p->system || known(p, name);
 }
 
 bool pl_current_module(Pl *p, const PlCall *call) {
@@ -327,7 +353,8 @@ bool pl_current_module(Pl *p, const PlCall *call) {
     if (x->kind != ATOM_VAR)
         return x->kind == ATOM_SYMBOL && pl_module_exists(p, pl_module_name(p, x));
     PlAnswers found = {0};
-    for (const PlModule *m = all_modules(p); m; m = m->next)
+    pl_module(p, NULL);
+    for (const PlModule *m = p->modules; m; m = m->next)
         pl_answer(p, call, &found, pl_module_atom(p, m->name), NULL, NULL);
     return pl_answers(p, call, &found);
 }
@@ -348,10 +375,9 @@ static Atom *exports(Pl *p, const PlModule *m, bool operators) {
         for (const Exported *e = m->operators; e; e = e->next)
             PUSH_TEMP(items, n, room, pl_own_image(p, e->operator));
     else
-        for (size_t b = 0; b < PL_PRED_BUCKETS; b++)
-            for (const Pred *pred = p->preds[b]; pred; pred = pred->next)
-                if (pred->module == m->name && pred->exported)
-                    PUSH_TEMP(items, n, room, pl_indicator_atom(p, pred->name, pred->arity));
+        for (const Pred *pred = p->predicates.first; pred; pred = pred->later)
+            if (pred->module == m->name && pred->exported)
+                PUSH_TEMP(items, n, room, pl_indicator_atom(p, pred->name, pred->arity));
     Atom *list = pl_atom_list(p, items, n, NULL);
     pl_drop(items);
     return list;
@@ -373,10 +399,9 @@ static Atom *module_property(Pl *p, const PlModule *m, unsigned i) {
     case PROGRAM_SPACE: value = m->limit ? pl_integer_atom(p, (int64_t)m->limit) : NULL; break;
     case GENERATION: {
         uint64_t last = 0;
-        for (size_t b = 0; b < PL_PRED_BUCKETS; b++)
-            for (const Pred *pred = p->preds[b]; pred; pred = pred->next)
-                if (pred->module == m->name && !pred->imported && pred->revision > last)
-                    last = pred->revision;
+        for (const Pred *pred = p->predicates.first; pred; pred = pred->later)
+            if (pred->module == m->name && !pred->imported && pred->revision > last)
+                last = pred->revision;
         value = pl_integer_atom(p, (int64_t)last);
         break;
     }
@@ -400,7 +425,8 @@ bool pl_module_property(Pl *p, const PlCall *call) {
     if (!each && !pl_module_exists(p, name))
         return false;
     PlAnswers found = {0};
-    for (const PlModule *m = each ? all_modules(p) : pl_module(p, name); m; m = each ? m->next : NULL)
+    const PlModule *first_one = pl_module(p, name);
+    for (const PlModule *m = each ? p->modules : first_one; m; m = each ? m->next : NULL)
         for (unsigned i = first; i < end; i++) {
             Atom *value = module_property(p, m, i);
             if (value)
@@ -525,8 +551,11 @@ static bool import_predicate(Pl *p, Name into, Name module, Atom *x, Atom **told
         return false;
     if (module == into || pl_protected(p, name, arity))
         return true;
-    Pred *pred = pl_pred_in(p, module, name, arity, true);
-    const Pred *before = pl_own_pred(p, into, name, arity);
+    Pred *pred = pl_pred_in(p, module, name, arity, true), *before = pl_own_pred(p, into, name, arity);
+    if (before && pl_effective_pred(before) == pl_effective_pred(pred)) {
+        before->weak = false;
+        return true;
+    }
     bool tell = !pred->exported && !(before && before->imported);
     if (!pred->defined) {
         Pred *seen = pl_lookup_procedure(p, module, name, arity);
@@ -535,7 +564,7 @@ static bool import_predicate(Pl *p, Name into, Name module, Atom *x, Atom **told
     if (!pl_import_predicate(p, into, module, pred, name, true))
         return false;
     if (tell) {
-        const Pred *is = pred->imported ? pred->imported : pred;
+        const Pred *is = pl_effective_pred(pred);
         Atom *what = pl_indicator_atom(p, is->name, is->arity);
         if (is->module)
             what = pl_term(p, ":", pl_module_atom(p, is->module), what);

@@ -1,5 +1,6 @@
 /* The messages of the prompt. */
 :- module(system_prompt_messages, ['$prompt_message'//1]).
+:- autoload(library(lists)).
 
 /* '$prompt_message'(+Term): the lines of a message of the prompt; fails for
  * other terms. */

@@ -10,7 +10,7 @@
 :- autoload(library(lists)).
 
 :- meta_predicate(rb_apply(+, +, 2, -)).
-:- meta_predicate(rb_map(+, 1)).
+:- meta_predicate(rb_map(?, 1)).
 :- meta_predicate(rb_map(+, 2, -)).
 :- meta_predicate(rb_partial_map(+, +, 2, -)).
 :- meta_predicate(rb_fold(3, +, +, -)).

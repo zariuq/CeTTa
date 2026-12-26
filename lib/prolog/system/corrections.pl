@@ -14,9 +14,13 @@
 /* corrected(+Goal, +Module, +Typed, +Names, -Goal1): Typed is the module of the
  * whole query. */
 corrected(Goal, _, _, _, Goal) :- var(Goal), !.
-corrected(Module:Goal, _, Typed, Names, Goal2) :- atom(Module), !,
-    corrected(Goal, Module, Typed, Names, Goal1),
-    (   nonvar(Goal1), Goal1 = _:_ -> Goal2 = Goal1 ; Goal2 = Module:Goal1   ).
+corrected(Module:Goal, _, Typed, Names, Goal2) :- !,
+    (   var(Module) -> Goal2 = Module:Goal
+    ;   atom(Module)
+    ->  corrected(Goal, Module, Typed, Names, Goal1),
+        (   nonvar(Goal1), Goal1 = _:_ -> Goal2 = Goal1 ; Goal2 = Module:Goal1   )
+    ;   throw(error(type_error(module, Module), _))
+    ).
 corrected(Goal, _, _, _, Goal) :- \+ callable(Goal), !.
 corrected(Variables^Goal, Module, Typed, Names, Variables^Goal1) :- !,
     corrected(Goal, Module, Typed, Names, Goal1).

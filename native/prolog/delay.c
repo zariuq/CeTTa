@@ -1177,6 +1177,10 @@ Goal *pl_suspension_goal(Pl *p, Goal *g, Atom *call) {
     }
     bool ok = true;
     Goal *next = g->next;
+    if (!strncmp(name, "shift", 5))
+        return pl_shift_goal(p, g, field(call, 0));
+    if (!strcmp(name, "$commit"))
+        return pl_later_commit(p, g, call);
     if (!strcmp(name, "freeze")) {
         Atom *v = (Atom *)pl_scan_resolve(p, field(call, 0)), *body = field(call, 1);
         if (v->kind != ATOM_VAR) {

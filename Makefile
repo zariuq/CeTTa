@@ -353,7 +353,6 @@ PATHMAP_MANIFEST ?= $(PATHMAP_REPO_DIR)/Cargo.toml
 MORK_KERNEL_MANIFEST ?= $(MORK_REPO_DIR)/kernel/Cargo.toml
 MORK_EXPR_MANIFEST ?= $(MORK_REPO_DIR)/expr/Cargo.toml
 MORK_FRONTEND_MANIFEST ?= $(MORK_REPO_DIR)/frontend/Cargo.toml
-MORK_INTERNING_MANIFEST ?= $(MORK_REPO_DIR)/interning/Cargo.toml
 MORK_BRIDGE_WORKSPACE_MEMBERS := cetta-space cetta-space-bridge cetta-pathmap-adapter cetta-mork-adapter
 MORK_BRIDGE_UPSTREAM_SOURCE_DEPS = $(shell find "$(PATHMAP_REPO_DIR)" "$(MORK_REPO_DIR)" -name target -prune -o -name .git -prune -o -type f \( -name '*.rs' -o -name Cargo.toml -o -name Cargo.lock \) -print 2>/dev/null)
 MORK_BRIDGE_LOCAL_SOURCE_DEPS = $(shell find $(CETTA_RUST_DIR) -path '$(CETTA_RUST_DIR)/target' -prune -o -type f \( -name '*.rs' -o -name Cargo.toml -o -name Cargo.lock -o -name '*.h' \) -print)
@@ -361,8 +360,7 @@ PATHMAP_DEP_DIR := $(abspath $(dir $(PATHMAP_MANIFEST)))
 MORK_KERNEL_DIR := $(abspath $(dir $(MORK_KERNEL_MANIFEST)))
 MORK_EXPR_DIR := $(abspath $(dir $(MORK_EXPR_MANIFEST)))
 MORK_FRONTEND_DIR := $(abspath $(dir $(MORK_FRONTEND_MANIFEST)))
-MORK_INTERNING_DIR := $(abspath $(dir $(MORK_INTERNING_MANIFEST)))
-MORK_BRIDGE_PATH_TAG := $(strip $(shell printf '%s\n%s\n%s\n%s\n%s\n' '$(PATHMAP_DEP_DIR)' '$(MORK_KERNEL_DIR)' '$(MORK_EXPR_DIR)' '$(MORK_FRONTEND_DIR)' '$(MORK_INTERNING_DIR)' | sha1sum | cut -c1-12))
+MORK_BRIDGE_PATH_TAG := $(strip $(shell printf '%s\n%s\n%s\n%s\n' '$(PATHMAP_DEP_DIR)' '$(MORK_KERNEL_DIR)' '$(MORK_EXPR_DIR)' '$(MORK_FRONTEND_DIR)' | sha1sum | cut -c1-12))
 MORK_BRIDGE_WORKSPACE_DIR ?= $(abspath $(BOOTSTRAP_TMPDIR))/bridge-workspace.$(MORK_BRIDGE_PATH_TAG)
 MORK_BRIDGE_WORKSPACE_MANIFEST ?= $(MORK_BRIDGE_WORKSPACE_DIR)/Cargo.toml
 MORK_BRIDGE_BUILD_LOCK ?= $(abspath $(BOOTSTRAP_TMPDIR))/mork-bridge.$(MORK_BRIDGE_PATH_TAG).lock
@@ -370,8 +368,7 @@ MORK_BRIDGE_REQUIRED_MANIFESTS := \
 	$(PATHMAP_MANIFEST) \
 	$(MORK_KERNEL_MANIFEST) \
 	$(MORK_EXPR_MANIFEST) \
-	$(MORK_FRONTEND_MANIFEST) \
-	$(MORK_INTERNING_MANIFEST)
+	$(MORK_FRONTEND_MANIFEST)
 MORK_BRIDGE_MISSING_MANIFESTS := $(strip $(foreach manifest,$(MORK_BRIDGE_REQUIRED_MANIFESTS),$(if $(wildcard $(manifest)),,$(manifest))))
 ifeq ($(MORK_BRIDGE_MISSING_MANIFESTS),)
 MORK_BRIDGE_DEPS_READY := 1
@@ -417,7 +414,6 @@ $(MORK_BRIDGE_WORKSPACE_MANIFEST): $(MORK_BRIDGE_LOCAL_SOURCE_DEPS) $(MORK_BRIDG
 		-e "s|path = \"../../MORK/kernel\"|path = \"$(MORK_KERNEL_DIR)\"|" \
 		-e "s|path = \"../../MORK/expr\"|path = \"$(MORK_EXPR_DIR)\"|" \
 		-e "s|path = \"../../MORK/frontend\"|path = \"$(MORK_FRONTEND_DIR)\"|" \
-		-e "s|path = \"../../MORK/interning\"|path = \"$(MORK_INTERNING_DIR)\"|" \
 		"$(CETTA_RUST_DIR)/Cargo.toml" > "$$tmp"; \
 	if [ -f "$@" ] && cmp -s "$$tmp" "$@"; then \
 		rm -f "$$tmp"; \
@@ -3790,6 +3786,7 @@ PATHMAP_REQUIRED_TESTS = \
 	tests/test_pathmap_scientific_float_roundtrip_regression.metta \
 	tests/test_pathmap_indexed_query_work.metta \
 	tests/test_pathmap_indexed_opening_identity_regression.metta \
+	tests/test_pathmap_deep_terms.metta \
 	tests/test_pathmap_scoped_queries.metta \
 	tests/test_space_batch_copy_optimizer_guards.metta \
 	tests/test_pathmap_backend_primary_growth_regression.metta \
@@ -3887,6 +3884,7 @@ BACKEND_DEDICATED_TESTS = \
 	tests/test_mork_kiss_examples.metta \
 	tests/test_mork_lib_syntax.metta \
 	tests/test_mork_long_string_syntax.metta \
+	tests/test_mork_long_symbols.metta \
 	tests/test_mork_native_handle_fresh_id_regression.metta \
 	tests/test_mork_add_atoms_runtime_stats.metta \
 	tests/test_mork_atoms_added_to_relations.metta \
@@ -7482,6 +7480,8 @@ endif
 
 # This mutant changes the reference evaluator's chain-flatten route. Run both
 # sides through that route; the canonical evaluator has separate progress gates.
+# The steps before the last join give fewer results than one mark stands for, so
+# a mark means that the last join gives its results while it runs.
 test-pathmap-streaming-d4-mutation: $(BIN)
 ifeq ($(ENABLE_PATHMAP_SPACE),1)
 ifeq ($(ENABLE_SANITIZERS),1)
@@ -7497,10 +7497,12 @@ else
 		"$$mutation_dir/eval.o" -o "$$mutation_dir/cetta-no-stream" \
 		$(LDFLAGS) || exit 1; \
 	env CETTA_HE_CANONICAL_EXECUTION=0 $(CETTA_GSLT_MATCH_CHAIN_TRACE_ENV)=1 \
+		$(CETTA_GSLT_MATCH_CHAIN_TRACE_INTERVAL_ENV)=10000 \
 		python3 scripts/bench_d4_progress.py "$(CETTA_SCRIPT_BIN)" \
 		tests/nil_pc_fc_d4.metta --backends pathmap --duration 3.5 \
 		--output "$$mutation_dir/baseline.json" >/dev/null || exit 1; \
 	if env CETTA_HE_CANONICAL_EXECUTION=0 $(CETTA_GSLT_MATCH_CHAIN_TRACE_ENV)=1 \
+		$(CETTA_GSLT_MATCH_CHAIN_TRACE_INTERVAL_ENV)=10000 \
 		python3 scripts/bench_d4_progress.py \
 		"$$mutation_dir/cetta-no-stream" tests/nil_pc_fc_d4.metta \
 		--backends pathmap --duration 3.5 \
@@ -36289,7 +36291,21 @@ test-mork-lane-core-body: $(BIN)
 	@$(MAKE) -s BUILD=$(BUILD_CANON) test-mm2-var-scope-across-exprs
 	@$(MAKE) -s BUILD=$(BUILD_CANON) test-mm2-conformance-lean-suite
 	@$(MAKE) -s BUILD=$(BUILD_CANON) test-mm2-kiss-suite
+	@$(MAKE) -s BUILD=$(BUILD_CANON) test-mm2-to-metta
 	@$(MAKE) -s BUILD=$(BUILD_CANON) test-mork-basic-pathmap-guard
+
+.PHONY: test-mm2-to-metta
+# MM2 programs translated to MeTTa answer as MORK does, in each hosting
+# language and on both space engines.
+ifeq ($(ENABLE_PATHMAP_SPACE),1)
+test-mm2-to-metta: $(BIN)
+	@MORK_REPO_DIR="$(MORK_REPO_DIR)" CETTA_BIN=./$(BIN) \
+		python3 -m unittest tests.test_mm2_to_metta
+	@echo "PASS: MM2 translated to MeTTa answers as MORK does"
+else
+test-mm2-to-metta:
+	$(call reexec_pathmap_bridge_or_skip,MM2 translated to MeTTa,$@)
+endif
 
 .PHONY: test-petta-mork-space
 # PeTTa's &mork is the MORK space, as in SWI-PeTTa's mork_ffi: lib_mm2's
@@ -36825,7 +36841,8 @@ test-prepared-held-syntax: $(BIN)
 
 .PHONY: test-prepared-constructor-matching
 test-prepared-constructor-matching: $(BIN)
-	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/test_prepared_constructor_matching.py ./$(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/test_prepared_constructor_matching.py ./$(BIN) \
+		$(if $(filter 1,$(LIB_PROLOG_ENABLED)),,--without-prolog)
 
 .PHONY: test-prepared-pure-call-machine
 .PHONY: test-prepared-pure-dispatch-authority
@@ -37352,23 +37369,25 @@ test-petta-pathmap-match-snapshot: $(BIN)
 	engines="native"; \
 	if [ "$(ENABLE_PATHMAP_SPACE)" = 1 ]; then engines="native pathmap"; fi; \
 	for engine in $$engines; do \
-		for profile in extended; do \
+		for fixture in pathmap_match_snapshot match_after_growth; do \
 			for index in '' 0 1; do \
 				actual=$$(CETTA_PATHMAP_QUERY_INDEX="$$index" \
-					$(CETTA_BIN_INVOKE) --lang petta --profile "$$profile" \
+					$(CETTA_BIN_INVOKE) --lang petta --profile extended \
 					--space-engine "$$engine" \
-					tests/petta/pathmap_match_snapshot.metta 2>&1); \
-				if [ "$$actual" != "$$(cat tests/petta/pathmap_match_snapshot.expected)" ]; then \
-					echo "FAIL: PeTTa match snapshot ($$engine/$$profile/index=$$index)"; \
-					diff -u tests/petta/pathmap_match_snapshot.expected \
+					tests/petta/$$fixture.metta 2>&1); \
+				if [ "$$actual" != "$$(cat tests/petta/$$fixture.expected)" ]; then \
+					echo "FAIL: PeTTa $$fixture ($$engine/index=$$index)"; \
+					diff -u tests/petta/$$fixture.expected \
 						<(printf '%s\n' "$$actual") | head -40; \
 					exit 1; \
 				fi; \
 			done; \
 		done; \
 	done; \
-	echo "PASS: PeTTa binding snapshots preserve duplicates, failure, and logical-update alternatives"
+	echo "PASS: PeTTa matches keep duplicates, failure, logical updates and atoms added after the first lookup"
 
+# A plan reads the atoms of each pattern, and then its join reads them once
+# more. Comparing each atom with every other would read 512 candidates here.
 test-pathmap-program-shadow-sync-work: $(BIN)
 	@set -e; \
 	result=$$(CETTA_PATHMAP_QUERY_INDEX=1 $(CETTA_BIN_INVOKE) \
@@ -37413,8 +37432,8 @@ test-pathmap-program-shadow-sync-work: $(BIN)
 	petta_candidates=$$(stat_from "$$petta_result" match-native-candidates) || exit 1; \
 	petta_indexed=$$(stat_from "$$petta_result" pathmap-indexed-query) || exit 1; \
 	if [ "$$petta_projection" -ne 0 ] || [ "$$petta_materializations" -ne 0 ] || \
-	   [ "$$petta_lookups" -gt 17 ] || [ "$$petta_candidates" -gt 32 ]; then \
-		echo "FAIL: PathMap PeTTa dependency-composed snapshot expected projection/materialization 0/0 and at most 17 lookups/32 candidates for the 16-atom chain, got $$petta_projection/$$petta_materializations/$$petta_lookups/$$petta_candidates"; \
+	   [ "$$petta_lookups" -gt 34 ] || [ "$$petta_candidates" -gt 64 ]; then \
+		echo "FAIL: PathMap PeTTa dependency-composed snapshot expected projection/materialization 0/0 and at most 34 lookups/64 candidates for the chain of 16 pairs, got $$petta_projection/$$petta_materializations/$$petta_lookups/$$petta_candidates"; \
 		exit 1; \
 	fi; \
 	owned_actual=$$(printf '%s\n' "$$owned_result" | grep -v '^runtime-' || true); \
@@ -37539,6 +37558,8 @@ test-mm2-gslt-cli-v1: $(BIN)
 		mm2_gslt_generated_exec \
 		mm2_gslt_explicit_sources \
 		mm2_kiss_count_groupby \
+		mm2_sink_order \
+		mm2_open_atoms \
 		mm2_gslt_scheduler_tie \
 		mm2_gslt_unsupported_inert; do \
 		actual=$$($(CETTA_BIN_INVOKE) --lang mm2 --profile gslt \
@@ -37620,6 +37641,8 @@ ifeq ($(MORK_BRIDGE_ACTIVE),1)
 		tests/mm2_kiss_priority.mm2 \
 		tests/mm2_kiss_fractal_priority.mm2 \
 		tests/mm2_kiss_count_groupby.mm2 \
+		tests/mm2_sink_order.mm2 \
+		tests/mm2_open_atoms.mm2 \
 		tests/mm2_gslt_explicit_sources.mm2 \
 		tests/mm2_gslt_scheduler_tie.mm2 \
 		tests/support/mork_mm2/test3_var_binding.mm2 \
@@ -37647,7 +37670,7 @@ ifeq ($(MORK_BRIDGE_ACTIVE),1)
 			exit 1; \
 		fi; \
 	done; \
-	echo 'PASS: upstream MM2 (Rust/MORK via C ABI) and authored GSLT agree exactly on 22 admitted programs'; \
+	echo 'PASS: upstream MM2 (Rust/MORK via C ABI) and authored GSLT agree exactly on 24 admitted programs'; \
 	MORK_REPO_DIR="$(MORK_REPO_DIR)" CETTA_BIN=./$(BIN) python3 -m unittest \
 		tests.test_mm2_to_metta.TranslatorGate.test_gslt_support_transform_v1_matches_native_corpus
 else
@@ -37682,10 +37705,13 @@ test-mm2-kiss-suite: $(BIN)
 ifeq ($(MORK_BRIDGE_ACTIVE),1)
 	@ \
 	pass=0; fail=0; \
-	for stem in mm2_kiss_add_remove mm2_kiss_priority mm2_kiss_fractal_priority mm2_kiss_count_groupby mm2_kiss_act_join; do \
+	for stem in mm2_kiss_add_remove mm2_kiss_priority mm2_kiss_fractal_priority mm2_kiss_count_groupby mm2_kiss_act_join mm2_act_long_symbols; do \
 		status=0; \
 		if [ "$$stem" = "mm2_kiss_act_join" ]; then \
 			result=$$(python3 scripts/test_mm2_kiss_act_fixture.py -- $(call cetta_exec,$(abspath $(BIN))) 2>&1) || status=$$?; \
+		elif [ "$$stem" = "mm2_act_long_symbols" ]; then \
+			result=$$(python3 scripts/test_mm2_kiss_act_fixture.py --writer tests/support/prepare_mm2_act_long_symbols.metta \
+				--program tests/mm2_act_long_symbols.mm2 -- $(call cetta_exec,$(abspath $(BIN))) 2>&1) || status=$$?; \
 		else \
 			result=$$($(CETTA_BIN_INVOKE) --lang mm2 "tests/$$stem.mm2" 2>&1) || status=$$?; \
 		fi; \
@@ -37750,6 +37776,11 @@ test-mork-syntax-suite: $(BIN)
 ifeq ($(MORK_BRIDGE_ACTIVE),1)
 	@pass=0; fail=0; \
 	for stem in \
+		test_mm2_kiss_add_remove \
+		test_mm2_kiss_fractal_priority \
+		test_mm2_kiss_inline_basic \
+		test_mm2_kiss_priority \
+		test_mm2_match_order_is_unordered \
 		test_mork_counterexample_loom_syntax \
 		test_mork_algebra_syntax \
 		test_mork_atoms_added_to_relations \
@@ -37759,6 +37790,8 @@ ifeq ($(MORK_BRIDGE_ACTIVE),1)
 		test_mork_handle_errors_syntax \
 		test_mork_kiss_examples \
 		test_mork_lib_syntax \
+		test_mork_long_string_syntax \
+		test_mork_long_symbols \
 		test_mork_mm2_metta_showcase \
 		test_mork_native_handle_fresh_id_regression \
 		test_mork_open_act_syntax \
@@ -37911,7 +37944,8 @@ ifeq ($(MORK_BRIDGE_ACTIVE),1)
 		"$(MORK_MM2_SINK_REMOVE_SIMPLE):tests/mm2_sink_remove_simple.expected" \
 		"$(MORK_MM2_SINK_BULK_REMOVE):tests/mm2_sink_bulk_remove.expected" \
 		"$(MORK_MM2_SINK_COUNT_SIMPLE):tests/mm2_sink_count_simple.expected" \
-		"$(MORK_MM2_SINK_HEAD_LIMIT):tests/mm2_sink_head_limit.expected"; do \
+		"$(MORK_MM2_SINK_HEAD_LIMIT):tests/mm2_sink_head_limit.expected" \
+		"tests/mm2_sink_order.mm2:tests/mm2_sink_order.expected"; do \
 		file=$${case%%:*}; expected=$${case#*:}; \
 		result=$$($(CETTA_BIN_INVOKE) --lang mm2 "$$file" 2>&1); \
 		if [ "$$result" = "$$(cat "$$expected")" ]; then \

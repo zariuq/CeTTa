@@ -50,4 +50,21 @@ law(require(foo), x, raises(type_error(predicate_indicator, foo))).
 law(require([own/1, foo]), x, raises(type_error(predicate_indicator, foo))).
 
 finish :- forall(member(N, ['pa.pl', 'pb.pl', 'INDEX.pl']), ( path(N, P), delete_file(P) )), place(D), delete_directory(D).
+
+% A program can name a library whose predicates are built in.
+from_library(Module, Library, Goal, A) :- Module:use_module(library(Library)), at(Module:Goal, A).
+law(from_library(built1, dif, ( dif(X, a), \+ X = a, X = b ), A), A-X, [yes-b]).
+law(( built2:use_module(library(dif), [dif/2]), at(built2:( dif(X, a), X = a ), A) ), A, [no]).
+law(from_library(built3, streams, with_output_to(string(T), write(a), []), A), A-T, [yes-"a"]).
+law(( write_file(few, "ab"), path(few, F), from_library(built4, pio, phrase_from_file([X, Y], F), A),
+     delete_file(F) ), A-X-Y, [yes-97-98]).
+law(( member(L, [dif, streams]), module_property(L, exports(P)) ), L-P,
+    [dif-[dif/2], streams-[with_output_to/3]]).
+law(( use_module(library(pure_input)), module_property(pio, exports(P)),
+     module_property(pure_input, exports(Q)), msort(P, S), msort(Q, S), length(S, N) ), N, [10]).
+law(( retractall(said(_)),
+     setup_call_cleanup(asserta((user:message_hook(T, warning, _) :- assertz(said(T))), Ref),
+     use_module(library(tabling)), erase(Ref)), findall(T, retract(said(T)), L) ), L,
+    [[tabling(deprecated_library)]]).
+
 :- initialization(( check_laws(library_places), finish, halt )).

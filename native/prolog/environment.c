@@ -92,6 +92,7 @@ struct PlFlag {
     Name name;
     FlagType type;
     bool fixed;
+    bool truth;    /* asked about, it understands on, off, 0 and 1 as well */
     Atom *choices; /* the values of the type oneof(List) */
     Atom *value;
     Arena store; /* of the value, once it has been set again */
@@ -99,12 +100,13 @@ struct PlFlag {
 /* A value is an atom, or else a number. */
 static const struct {
     Name name, atom;
-    bool fixed;
+    bool fixed, truth;
     int64_t integer;
     double real;
 } initial_flags[] = {
     {"access_level", "user"},
     {"address_bits", .fixed = true, .integer = 64},
+    {"agc_margin", .integer = 10000},
 #if defined(__x86_64__) && defined(__linux__)
     {"arch", "x86_64-linux", true},
 #elif defined(__aarch64__) && defined(__linux__)
@@ -115,21 +117,25 @@ static const struct {
     {"arch", "x86_64-darwin", true},
 #endif
     {"colon_sets_calling_context", "true", true},
-    {"debug_on_error", "true"},
+    {"debug_on_error", "true", .truth = true},
+    {"debugger_show_context", "false"},
     {"determinism_error", "error"},
     {"dir_sep", "/", true},
     {"editor", "default"},
+    {"emacs_inferior_process", "false"},
     {"emulated_dialect", "swi"},
+    {"epilog", "false"},
     {"file_name_case_handling", "case_sensitive"},
-    {"file_name_variables", "false"},
-    {"fileerrors", "true"},
+    {"file_name_variables", "false", .truth = true},
+    {"fileerrors", "true", .truth = true},
     {"float_max", .fixed = true, .real = DBL_MAX},
     {"float_min", .fixed = true, .real = DBL_MIN},
     {"float_max_integer", .fixed = true, .real = 9007199254740992.0},
     {"float_min_integer", .fixed = true, .real = -9007199254740992.0},
-    {"gc", "true"},
+    {"gc", "true", .truth = true},
+    {"gc_thread", "false"},
     {"large_files", "true", true},
-    {"last_call_optimisation", "true"},
+    {"last_call_optimisation", "true", .truth = true},
     {"max_char_code", .fixed = true, .integer = 0x10ffff},
     {"max_procedure_arity", .fixed = true, .integer = PL_MAX_ARITY},
     {"max_tagged_integer", .fixed = true, .integer = INT64_MAX},
@@ -141,17 +147,29 @@ static const struct {
 #endif
     {"on_error", "print"},
     {"on_warning", "print"},
+    {"optimise_unify", "true", .truth = true},
+    {"packs", "true"},
     {"path_max", .fixed = true, .integer = PATH_MAX},
     {"path_sep", ":", true},
     {"pipe", "true", true},
     {"posix_shell", "/bin/sh"},
     {"prompt_alternatives_on", "determinism"},
-    {"protect_static_code", "false", true},
+    {"protect_static_code", "false", true, true},
     {"rationals", "true", true},
-    {"report_error", "true"},
+    {"report_error", "true", .truth = true},
     {"sandboxed_load", "false"},
-    {"signals", "true", true},
+#if defined(__APPLE__)
+    {"shared_object_extension", "dylib", true},
+    {"shared_object_search_path", "DYLD_LIBRARY_PATH", true},
+#else
+    {"shared_object_extension", "so", true},
+    {"shared_object_search_path", "LD_LIBRARY_PATH", true},
+#endif
+    {"shared_table_space", .integer = PL_STACK_LIMIT},
+    {"signals", "true", true, true},
     {"source_search_working_directory", "true"},
+    {"stack_limit", .integer = PL_STACK_LIMIT},
+    {"table_space", .integer = PL_STACK_LIMIT},
     {"theme", "default"},
     {"threads", "false", true},
     {"toplevel_extra_white_line", "true"},
@@ -162,8 +180,9 @@ static const struct {
     {"toplevel_prompt", "~m~d~l~! ?- "},
     {"toplevel_residue_vars", "false"},
     {"toplevel_var_size", .integer = 1000},
+    {"trace_gc", "false"},
     {"traditional", "false", true},
-    {"tty_control", "false"},
+    {"tty_control", "false", .truth = true},
     {"unix", "true", true},
     {"user_flags", "silent", true},
     {"verbose", "silent"},
@@ -172,7 +191,8 @@ static const struct {
     {"verbose_load", "silent"},
     {"version", .fixed = true, .integer = 100121},
     {"warn_autoload", "false"},
-    {"warn_override_implicit_import", "true"},
+    {"warn_override_implicit_import", "true", .truth = true},
+    {"xdg", "true", true},
 };
 static Atom *truth_value(Pl *p, bool value) {
     if (pl_swi(p))
@@ -248,6 +268,7 @@ static struct PlFlag *program_flags(Pl *p) {
                                                    : made(atom_int(pool, initial_flags[i].integer));
         flags = new_flag(p, flags, intern(p, initial_flags[i].name), value);
         flags->fixed = initial_flags[i].fixed;
+        flags->truth = initial_flags[i].truth;
     }
     Atom *dot = made(atom_symbol_id(pool, p->lists.cell)), *none = made(cetta_term_nil(pool, p->lists));
     Atom *version[] = {pl_symbol_atom(p, "swi"), made(atom_int(pool, 10)), made(atom_int(pool, 1)),
@@ -262,6 +283,7 @@ static struct PlFlag *program_flags(Pl *p) {
     flags = term_flag(p, flags, "answer_write_options", write_options(p, answers, 4), false);
     flags = term_flag(p, flags, "print_write_options", write_options(p, printed, 3), false);
     flags = term_flag(p, flags, "toplevel_goal", pl_symbol_atom(p, p->prompts ? "default" : "halt"), false);
+    flags = term_flag(p, flags, "qcompile", pl_symbol_atom(p, "false"), false);
     flags = term_flag(p, flags, "argv", arguments(p, p->first_arg), false);
     flags = term_flag(p, flags, "os_argv", arguments(p, 0), false);
     char program[PATH_MAX];
@@ -433,6 +455,20 @@ static bool set_flag(Pl *p, const PlCall *call, struct PlFlag *f, Atom *flag) {
         return false;
     if (!call->goal->asked && !strcmp(f->name, "theme") && pl_compare_active(p, f->value, value))
         return pl_run_before(p, call, pl_term(p, "$theme", value));
+    if (!strcmp(f->name, "stack_limit")) {
+        if (pl_compare_active(p, value, pl_integer_atom(p, 0)) < 0)
+            return pl_atom_domain(p, "not_less_than_zero", value);
+        if (!pl_is_int64(value))
+            return pl_fault(p, unary(p, "representation_error",
+                                     unary(p, "int64_t", pl_fault_culprit(p, value))));
+        enum { LEAST = 1 << 14 };
+        if (value->ground.ival < LEAST)
+            return pl_atom_permission(p, "limit", "stacks", value);
+        /* A collection tells whether the query keeps to it. */
+        p->stack_limit = (size_t)value->ground.ival;
+        if (p->run.scan)
+            pl_ask_collection(p);
+    }
     store_flag(f, value);
     return true;
 }
@@ -658,6 +694,14 @@ static bool has_flag(const Pl *p, unsigned k) {
     return k < (pl_swi(p) ? ENGINE_FLAGS : BACK_QUOTES) &&
            !(pl_swi(p) && (k == MAX_INTEGER || k == MIN_INTEGER));
 }
+/* Whether FLAG IS what VALUE says, which is not a variable. */
+static bool says(Pl *p, Atom *value, const Atom *is) {
+    int truth = pl_truth(pl_scan_resolve(p, value));
+    return truth < 0 ? pl_atom_type(p, "bool", value) : truth == pl_truth(is);
+}
+static bool truth_flag(unsigned k) {
+    return engine_flags[k].values == truth_values && k != XREF && k != VAR_PREFIX;
+}
 /* current_prolog_flag(?Name, ?Value) */
 bool pl_current_flags(Pl *p, const PlCall *call) {
     Name module;
@@ -672,13 +716,15 @@ bool pl_current_flags(Pl *p, const PlCall *call) {
         unsigned k = engine_flag(p, name);
         if (has_flag(p, k)) {
             Atom *is = engine_value(p, k, module);
-            if (!pl_swi(p) || given->kind == ATOM_VAR || engine_flags[k].values != truth_values)
+            if (!pl_swi(p) || given->kind == ATOM_VAR || !truth_flag(k))
                 return meet(p, value, is);
-            return truth < 0 ? pl_atom_type(p, "bool", value) : truth == pl_truth(is);
+            return says(p, value, is);
         }
         if (!pl_swi(p))
             return pl_atom_domain(p, "prolog_flag", flag);
         const struct PlFlag *f = program_flag(p, name);
+        if (f && f->truth && given->kind != ATOM_VAR)
+            return says(p, value, f->value);
         return f && meet(p, value, pl_own_image(p, f->value));
     }
     PlCall behind = *call;
@@ -688,12 +734,15 @@ bool pl_current_flags(Pl *p, const PlCall *call) {
     for (unsigned k = 0; k < ENGINE_FLAGS; k++)
         if (has_flag(p, k)) {
             Atom *is = engine_value(p, k, module);
-            if (truth >= 0 && engine_flags[k].values == truth_values && truth == pl_truth(is))
+            if (truth >= 0 && truth_flag(k) && truth == pl_truth(is))
                 is = NULL;
             pl_answer(p, &behind, &found, pl_symbol_atom(p, engine_flags[k].name), is, NULL);
         }
-    for (struct PlFlag *f = pl_swi(p) ? program_flags(p) : NULL; f; f = f->next)
-        pl_answer(p, &behind, &found, pl_symbol_atom(p, f->name), pl_own_image(p, f->value), NULL);
+    for (struct PlFlag *f = pl_swi(p) ? program_flags(p) : NULL; f; f = f->next) {
+        bool same = f->truth && truth >= 0 && truth == pl_truth(f->value);
+        pl_answer(p, &behind, &found, pl_symbol_atom(p, f->name),
+                  same ? NULL : pl_own_image(p, f->value), NULL);
+    }
     return pl_answers(p, &behind, &found);
 }
 /* The predicates that a question is about: of this name and with so many
@@ -766,22 +815,20 @@ bool pl_current_predicates(Pl *p, const PlCall *call) {
     if (module && !all.any && !pl_module_exists(p, from))
         return false;
     if (known && !all.any) {
-        const Pred *pred = pl_lookup_procedure(p, from, all.name, arity),
-                   *entry = pl_own_pred(p, from, all.name, arity);
+        Pred *pred = pl_lookup_procedure(p, from, all.name, arity),
+             *entry = pl_own_pred(p, from, all.name, arity);
         return (pred && pred->defined) ||
                (pl_swi(p) && (pl_reserved(p, all.name, arity) ||
                               pl_library_builtin(p, all.name, arity))) ||
-               (p->autoload && !(entry && entry->imported) &&
-                pl_auto_declared(p, from, all.name, arity));
+               (entry && pl_effective_pred(entry)->promised);
     }
     if (module)
         PUSH_TEMP(all.modules.items, all.modules.count, all.modules.room, from);
     else
         pl_modules_in_view(p, from, &all.modules);
-    for (size_t i = 0; i < PL_PRED_BUCKETS; i++)
-        for (const Pred *pred = p->preds[i]; pred; pred = pred->next)
-            if (pred->defined && (all.any || pl_among(&all.modules, pred->module)))
-                add_indicator(&all, pred->module, pred->name, pred->arity);
+    for (Pred *pred = p->predicates.first; pred; pred = pred->later)
+        if (pl_effective_pred(pred)->defined && (all.any || pl_among(&all.modules, pred->module)))
+            add_indicator(&all, pred->module, pred->name, pred->arity);
     if (pl_swi(p) && (all.any || pl_among(&all.modules, p->system))) {
         Name name;
         for (uint32_t at = 0; pl_next_builtin(p, &at, &name, &arity);)

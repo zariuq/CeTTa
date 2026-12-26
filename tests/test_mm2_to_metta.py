@@ -58,6 +58,8 @@ EXPECTED_GSLT_SUPPORT_TRANSFORM_V1 = {
     "mm2_kiss_count_groupby.mm2",
     "mm2_kiss_fractal_priority.mm2",
     "mm2_kiss_priority.mm2",
+    "mm2_open_atoms.mm2",
+    "mm2_sink_order.mm2",
     "odd_even_sort.mm2",
     "revise_proofs_symbolic.mm2",
     "std.mm2",
@@ -145,7 +147,7 @@ def hosted_result_atoms(
 class TranslatorGate(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.cetta = Path(os.environ.get("CETTA_BIN", ROOT / "cetta"))
+        cls.cetta = Path(os.environ.get("CETTA_BIN", ROOT / "cetta")).resolve()
         # A dynamically loaded bridge is available in other build profiles too.
         # Check execution, rather than inferring capability from the build name.
         probe = subprocess.run(
@@ -157,6 +159,11 @@ class TranslatorGate(unittest.TestCase):
                 translator.canonical_mm2_support(translator.parse(expected))):
             raise RuntimeError(
                 "translator differential gate requires working MM2 bridge execution")
+        prime = subprocess.run(
+            [str(cls.cetta), "--lang", "prime", os.devnull],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        cls.lanes = ("he", "petta") + (
+            ("prime",) if prime.returncode == 0 else ())
 
     def corpus_rows(self):
         roots = {
@@ -248,7 +255,7 @@ class TranslatorGate(unittest.TestCase):
 
             generated = translator.render_program(program, include_engine=True)
             for backend in ("native", "pathmap"):
-                for lane in ("he", "prime", "petta"):
+                for lane in self.lanes:
                     with self.subTest(program=name, backend=backend, lane=lane):
                         hosted = subprocess.run(
                             [str(self.cetta), "--space-engine", backend,
@@ -295,6 +302,21 @@ class TranslatorGate(unittest.TestCase):
                       (, (seed $value))
                       (O (- (x a)) (+ (x $value))))
             """,
+            "the later of two sinks decides": """
+                (seed a)
+                (seed b)
+                (exec (0 mixed)
+                      (, (seed $value))
+                      (O (+ (x $value)) (- (x a))))
+            """,
+            "four sinks in turn": """
+                (seed a)
+                (seed b)
+                (x c)
+                (exec (0 mixed)
+                      (, (seed $value))
+                      (O (- (x c)) (+ (x $value)) (- (x b)) (+ (done $value))))
+            """,
             "grouped distinct count": """
                 (item red a)
                 (item red a)
@@ -330,7 +352,7 @@ class TranslatorGate(unittest.TestCase):
 
             generated = translator.render_program(program, include_engine=True)
             for backend in ("native", "pathmap"):
-                for lane in ("he", "prime", "petta"):
+                for lane in self.lanes:
                     with self.subTest(
                             case=label, backend=backend, lane=lane):
                         hosted = subprocess.run(

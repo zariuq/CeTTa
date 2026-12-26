@@ -22,6 +22,17 @@ work(nest, N) :- nest(N, p(_, _)).
 nest(0, _) :- !.
 nest(N, T) :- wrap(T, T1), N1 is N-1, nest(N1, T1).
 wrap(T, f(T)).
+% a goal waits at every level, below a term that nobody reads any more
+work(levels, N) :- levels(N, N).
+levels(0, 0) :- !.
+levels(N, S) :- M is N-1, first(t(M, N, N), X), levels(M, S1), S is S1 + N - X.
+first(t(X, _, _), X).
+% walks by the first of two parts that are the same
+work(twins, N) :- M is N // 8, twins(M, T), depth(T, M), depth(T, M).
+twins(0, leaf) :- !.
+twins(N, node(T, N, T)) :- M is N-1, twins(M, T).
+depth(leaf, 0) :- !.
+depth(node(T, _, _), N) :- depth(T, M), N is M+1.
 % the holes of one structure filled with a long one, from either end, also
 % with an open part in between
 work(fill, N) :- length(H, N), build(N, L), K = k(H), none(K), fills(H, L), none(K).

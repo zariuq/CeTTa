@@ -614,12 +614,15 @@ static bool escape(Reader *r, bool mapped) {
     int c = literal_peek(r, mapped);
     const char *keys = "abfnrtv\\'\"";
     const char *found = c > 0 && c < 128 ? strchr(keys, c) : NULL;
-    if (found || c == 96 || c == '\n') {
+    bool line = c == '\n' || (pl_swi(r->p) && c == '\r');
+    if (found || c == 96 || line) {
         literal_take(r, mapped);
-        while (c == '\n' && pl_swi(r->p) &&
+        if (c == '\r' && literal_peek(r, mapped) == '\n')
+            literal_take(r, mapped);
+        while (line && pl_swi(r->p) &&
                (literal_peek(r, mapped) == ' ' || literal_peek(r, mapped) == '\t'))
             literal_take(r, mapped);
-        if (c != '\n')
+        if (!line)
             put(r, found ? "\a\b\f\n\r\t\v\\'\""[found - keys] : c);
         return true;
     }

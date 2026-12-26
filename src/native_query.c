@@ -1027,7 +1027,8 @@ static CettaIndex native_query_leg_candidates(NativeQueryLoops *loops,
     for (CettaIndex r = 0u; !open && count != NATIVE_QUERY_NO_COUNT &&
          r < count && r < 16u; r++) {
         const CettaTermHdr *hdr = tu_hdr(
-            loops->universe, space_get_atom_id_at64(leg->space, atom_indices[r]));
+            loops->universe,
+            space_match_candidate_atom_id_at64(leg->space, atom_indices[r]));
         open = !hdr || (hdr->aux32 & CETTA_TERM_HDR_HAS_VARS) != 0u;
     }
     free(atom_indices);
@@ -1546,7 +1547,8 @@ static bool native_query_loops_leg(NativeQueryLoops *loops, size_t depth) {
     native_query_facts_free(&facts);
     size_t fresh[NATIVE_QUERY_VARIABLES];
     for (CettaIndex r = 0u; ok && r < atom_count; r++) {
-        AtomId id = space_get_atom_id_at64(leg->space, atom_indices[r]);
+        AtomId id =
+            space_match_candidate_atom_id_at64(leg->space, atom_indices[r]);
         if (!tu_hdr(loops->universe, id) ||
             tu_kind(loops->universe, id) == ATOM_VAR) {
             loops->declined = true;
@@ -2691,7 +2693,8 @@ static bool native_query_stream_exact(const CettaNativeQuery *query,
         space_dense_reading_end();
         bool exact = true;
         for (CettaIndex atom_index = 0u; exact && atom_index < count; atom_index++) {
-            AtomId id = space_get_atom_id_at64(leg->space, atom_indices[atom_index]);
+            AtomId id = space_match_candidate_atom_id_at64(
+                leg->space, atom_indices[atom_index]);
             const CettaTermHdr *hdr = tu_hdr(loops->universe, id);
             if (!hdr || hdr->tag == ATOM_VAR) {
                 exact = false;

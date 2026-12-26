@@ -4,6 +4,7 @@
 :- autoload(library(error)).
 :- autoload(library(lists)).
 :- autoload(library(option)).
+:- autoload(library(prolog_clause), ['$stored_form'/4]).
 
 :- module_transparent listing/0.
 :- meta_predicate listing(:), listing(:, +), portray_clause(+, +, :).
@@ -254,13 +255,15 @@ read_as(Terms, Module, Home:Head, Ref, Names, Rest) :-
             [Names]), !.
 
 bind_to_names([]).
-bind_to_names([Name=Name|Names]) :- bind_to_names(Names).
+bind_to_names([Name=V|Names]) :- ( var(V) -> V = Name ; true ), bind_to_names(Names).
 
 /* same_clause(+Read, +Module, +Head, +Body): what was read is this clause, as
- * it stands, or as a grammar rule, or with its goals expanded in Module. */
+ * it stands, or as a grammar rule, or with its goals expanded in Module, or with
+ * the first unifications of its body in the head. */
 same_clause(Read0, Module, Head, Body) :-
     bare(Read0, Read),
-    ( Read = (_ --> _) -> catch(dcg_translate_rule(Read, Clause), _, fail) ; Clause = Read ),
+    ( Read = (_ --> _) -> catch(dcg_translate_rule(Read, Text), _, fail) ; Text = Read ),
+    ( Clause = Text ; '$stored_form'(Text, _, Clause, _) ),
     parts(Clause, Head0, Body0), bare(Head0, Head1),
     (   Head1-Body0 =@= Head-Body -> Head1-Body0 = Head-Body
     ;   functor(Head, Name, Arity), functor(Head1, Name, Arity),

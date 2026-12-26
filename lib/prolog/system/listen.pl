@@ -4,6 +4,7 @@
     prolog_listen/2, prolog_listen/3, prolog_unlisten/2,
     '$event'/2, '$added'/3, '$removed'/2, '$emptied'/2, '$erased'/1
 ]).
+:- autoload(library(lists)).
 :- meta_predicate prolog_listen(:, :), prolog_listen(:, :, +), prolog_unlisten(:, :).
 
 /* A channel is an event of the engine (an atom) or a predicate Module:Name/Arity.

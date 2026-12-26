@@ -4,7 +4,7 @@
 :- autoload(library(error)).
 :- autoload(library(lists)).
 :- autoload(library(option)).
-:- meta_predicate limit(?,0), offset(?,0), distinct(0), distinct(?,0), reduced(0),
+:- meta_predicate limit(+,0), offset(+,0), distinct(0), distinct(?,0), reduced(0),
                   reduced(?,0,+), order_by(+,0), group_by(?,?,0,-),
                   call_nth(0,?), findnsols(?,?,0,?), findnsols(?,?,0,?,?).
 

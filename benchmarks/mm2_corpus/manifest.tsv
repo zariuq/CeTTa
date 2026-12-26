@@ -13,6 +13,8 @@ mm2_kiss_add_remove.mm2	cetta-tests	$CETTA_ROOT/tests/mm2_kiss_add_remove.mm2	ru
 mm2_kiss_count_groupby.mm2	cetta-tests	$CETTA_ROOT/tests/mm2_kiss_count_groupby.mm2	runs	9
 mm2_kiss_fractal_priority.mm2	cetta-tests	$CETTA_ROOT/tests/mm2_kiss_fractal_priority.mm2	runs	5
 mm2_kiss_priority.mm2	cetta-tests	$CETTA_ROOT/tests/mm2_kiss_priority.mm2	runs	1
+mm2_open_atoms.mm2	cetta-tests	$CETTA_ROOT/tests/mm2_open_atoms.mm2	runs	11
+mm2_sink_order.mm2	cetta-tests	$CETTA_ROOT/tests/mm2_sink_order.mm2	runs	16
 test10_conjunctive_wq.mm2	cetta-conformance	$CETTA_ROOT/tests/support/mork_mm2/test10_conjunctive_wq.mm2	runs	1
 test3_var_binding.mm2	cetta-conformance	$CETTA_ROOT/tests/support/mork_mm2/test3_var_binding.mm2	runs	1
 test4_conjunctive.mm2	cetta-conformance	$CETTA_ROOT/tests/support/mork_mm2/test4_conjunctive.mm2	runs	1

@@ -17,6 +17,8 @@ pub enum SupportProviderKind {
     NotEqual,
     Add,
     Remove,
+    AddInPlace,
+    RemoveInPlace,
     Head,
     Tail,
     GroupCardinality,
@@ -82,6 +84,18 @@ impl PhysicalProviderRegistry {
                 "support.remove.v1",
                 SupportProviderKind::Remove,
                 "-",
+                1,
+            ),
+            (
+                "support.add-in-place.v1",
+                SupportProviderKind::AddInPlace,
+                "+I",
+                1,
+            ),
+            (
+                "support.remove-in-place.v1",
+                SupportProviderKind::RemoveInPlace,
+                "-I",
                 1,
             ),
             (
@@ -403,7 +417,7 @@ impl SupportTransformExecutor {
             let directive = Expr {
                 ptr: owned_directive.as_mut_ptr(),
             };
-            if let Err(error) = cetta_space::with_mork_access(|| space.interpret(directive)) {
+            if let Err(error) = cetta_space::run_in_space(space, |space| space.interpret(directive))? {
                 space.btm.insert(&directive_bytes, ());
                 self.queue.insert(key.clone(), directive_bytes.clone());
                 self.queued_by_expr.insert(directive_bytes, key);
@@ -471,7 +485,7 @@ impl SupportTransformExecutor {
         if self.queued_by_expr.contains_key(&raw) {
             return Ok(());
         }
-        let Some((view, plan_key)) = self.directive_view_and_plan_key(space, &raw)? else {
+        let Some((view, plan_key)) = self.directive_view_and_plan_key(&raw)? else {
             return Ok(());
         };
         let admission = if let Some(cached) = self.plan_cache.get(&plan_key) {
@@ -499,7 +513,6 @@ impl SupportTransformExecutor {
 
     fn directive_view_and_plan_key(
         &self,
-        space: &Space,
         raw: &[u8],
     ) -> Result<Option<(DirectiveView, Vec<u8>)>, String> {
         let directive = Expr {
@@ -507,7 +520,7 @@ impl SupportTransformExecutor {
         };
         let arguments = expr_arguments(directive);
         if arguments.len() != usize::from(self.profile.work_arity) + 1
-            || symbol_text(space, arguments[0].subsexpr())? != self.profile.work_symbol
+            || symbol_text(arguments[0].subsexpr())? != self.profile.work_symbol
         {
             return Ok(None);
         }
@@ -517,8 +530,8 @@ impl SupportTransformExecutor {
         }
         let input = arguments[usize::from(self.profile.input_position) + 1].subsexpr();
         let output = arguments[usize::from(self.profile.output_position) + 1].subsexpr();
-        let input_key = stable_bridge_expr_packet_bytes(space, input)?;
-        let output_key = stable_bridge_expr_packet_bytes(space, output)?;
+        let input_key = stable_bridge_expr_packet_bytes(input)?;
+        let output_key = stable_bridge_expr_packet_bytes(output)?;
         let mut plan_key = Vec::with_capacity(input_key.len() + output_key.len() + 8);
         let input_len = u32::try_from(input_key.len())
             .map_err(|_| "support-transform input key exceeds u32".to_string())?;
@@ -537,8 +550,8 @@ impl SupportTransformExecutor {
         if input.is_empty() || output.is_empty() {
             return Err(());
         }
-        let input_head = symbol_text(space, input[0].subsexpr()).map_err(|_| ())?;
-        let output_head = symbol_text(space, output[0].subsexpr()).map_err(|_| ())?;
+        let input_head = symbol_text(input[0].subsexpr()).map_err(|_| ())?;
+        let output_head = symbol_text(output[0].subsexpr()).map_err(|_| ())?;
         let compatible_input = input_head == self.profile.compatible_input_symbol;
         let compatible_output = output_head == self.profile.compatible_output_symbol;
         if !compatible_input && input_head != self.profile.explicit_input_symbol {
@@ -552,19 +565,19 @@ impl SupportTransformExecutor {
         }
         if !compatible_input {
             for factor in &input[1..] {
-                self.validate_declared_form(space, factor.subsexpr(), true)?;
+                self.validate_declared_form(factor.subsexpr(), true)?;
             }
         }
         if !compatible_output {
             for sink in &output[1..] {
-                let provider = self.validate_declared_form(space, sink.subsexpr(), false)?;
+                let provider = self.validate_declared_form(sink.subsexpr(), false)?;
                 if matches!(provider.kind, SupportProviderKind::Head | SupportProviderKind::Tail)
-                    && !head_tail_limit_is_positive(space, sink.subsexpr())
+                    && !head_tail_limit_is_positive(sink.subsexpr())
                 {
                     return Err(());
                 }
                 if provider.kind == SupportProviderKind::GroupCardinality
-                    && !cardinality_guard_is_supported(space, sink.subsexpr())
+                    && !cardinality_guard_is_supported(sink.subsexpr())
                 {
                     return Err(());
                 }
@@ -583,7 +596,6 @@ impl SupportTransformExecutor {
 
     fn validate_declared_form<'a>(
         &'a self,
-        space: &Space,
         form: Expr,
         source: bool,
     ) -> Result<&'a NativeSupportProvider, ()> {
@@ -591,7 +603,7 @@ impl SupportTransformExecutor {
         if arguments.is_empty() {
             return Err(());
         }
-        let head = symbol_text(space, arguments[0].subsexpr()).map_err(|_| ())?;
+        let head = symbol_text(arguments[0].subsexpr()).map_err(|_| ())?;
         let declarations = if source {
             &self.profile.sources
         } else {
@@ -622,6 +634,8 @@ impl SupportTransformExecutor {
                 provider.kind,
                 SupportProviderKind::Add
                     | SupportProviderKind::Remove
+                    | SupportProviderKind::AddInPlace
+                    | SupportProviderKind::RemoveInPlace
                     | SupportProviderKind::Head
                     | SupportProviderKind::Tail
                     | SupportProviderKind::GroupCardinality
@@ -650,11 +664,11 @@ fn expr_arguments(expr: Expr) -> Vec<ExprEnv> {
     arguments
 }
 
-fn symbol_text(space: &Space, expr: Expr) -> Result<String, String> {
+fn symbol_text(expr: Expr) -> Result<String, String> {
     if expr.symbol().is_none() {
         return Err("support-transform expected a symbol".to_string());
     }
-    let packet = stable_bridge_expr_packet_bytes(space, expr)?;
+    let packet = stable_bridge_expr_packet_bytes(expr)?;
     if packet.first().copied() != Some(1) || packet.len() < 5 {
         return Err("support-transform symbol packet is malformed".to_string());
     }
@@ -674,18 +688,18 @@ fn symbol_text(space: &Space, expr: Expr) -> Result<String, String> {
         .map_err(|error| format!("support-transform symbol is not UTF-8: {error}"))
 }
 
-fn head_tail_limit_is_positive(space: &Space, form: Expr) -> bool {
+fn head_tail_limit_is_positive(form: Expr) -> bool {
     let arguments = expr_arguments(form);
     if arguments.len() != 3 || arguments[1].subsexpr().variables() != 0 {
         return false;
     }
-    let Ok(text) = symbol_text(space, arguments[1].subsexpr()) else {
+    let Ok(text) = symbol_text(arguments[1].subsexpr()) else {
         return false;
     };
     text.parse::<usize>().is_ok_and(|value| value > 0)
 }
 
-fn cardinality_guard_is_supported(space: &Space, form: Expr) -> bool {
+fn cardinality_guard_is_supported(form: Expr) -> bool {
     let arguments = expr_arguments(form);
     if arguments.len() != 4 {
         return false;
@@ -697,7 +711,7 @@ fn cardinality_guard_is_supported(space: &Space, form: Expr) -> bool {
     if counter.variables() != 0 {
         return false;
     }
-    let Ok(text) = symbol_text(space, counter) else {
+    let Ok(text) = symbol_text(counter) else {
         return false;
     };
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
@@ -717,7 +731,7 @@ fn pure_f64_type(space: &Space, term: Expr) -> Option<PureF64Type> {
     if arguments.is_empty() {
         return None;
     }
-    let head = symbol_text(space, arguments[0].subsexpr()).ok()?;
+    let head = symbol_text(arguments[0].subsexpr()).ok()?;
     let argument_types = arguments[1..]
         .iter()
         .map(|argument| pure_f64_type(space, argument.subsexpr()))

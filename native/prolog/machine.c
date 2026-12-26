@@ -19,6 +19,7 @@ static void push_choice(Pl *p, Goal *resume) {
     Choice *next = &p->run.choices[p->run.depth++];
     next->mark = mark(p);
     next->resume = resume;
+    next->number = ++p->choices_made;
 }
 void pl_choice(Pl *p, Goal *resume) {
     resume = pl_scan_save(p, resume);
@@ -676,6 +677,7 @@ static bool branch(Pl *p, Goal *g, Goal *otherwise) {
     Goal *then = child(p, g, true, g->next, g->cut);
     Goal *commit = pl_goal(p, COMMIT, then, g->handler, before);
     commit->conditional = true;
+    commit->otherwise = otherwise != NULL;
     p->run.todo = child(p, g, false, commit, p->run.depth);
     return true;
 }
@@ -775,6 +777,7 @@ static bool direct_prefix(Pl *p, Goal *g, int64_t *budget) {
  * left others. If it is the last thing in another of its kind, those of the
  * other do for both. */
 static Goal *determined(Pl *p, const Goal *g, Pred *pred, Atom *call, Name declared, Goal *next) {
+    p->run.determined = true;
     if (next && next->op == DETERMINED && p->run.depth == next->cut + 1)
         return next;
     Goal *both[2];
@@ -971,7 +974,7 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
         size_t depth = p->run.depth;
         pl_choice(p, g->next);
         Goal *no = pl_goal(p, REJECT, g->next, g->handler, depth);
-        no->conditional = true;
+        no->conditional = no->otherwise = true;
         p->run.todo = called(p, g, no);
         p->run.todo->conditional = true;
         return true;
@@ -1011,8 +1014,9 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
         h->depth = p->run.depth;
         h->mark = mark(p);
         h->scope = g;
+        /* What the head has woken can come back to before this goal. */
         Code *code = g->compiled.code;
-        if (code && code->output)
+        if (code && code->output && !p->run.delays.service)
             h->original = g->compiled.frame->slots[code->output - 1];
         h->checkpoint = pl_scan_save(p, NULL);
         p->run.todo = protected_call(p, h, false);
@@ -1131,6 +1135,7 @@ static PlStatus advance(Pl *p, int64_t budget) {
         p->run.failed = true;
     }
     Goal stop = {.op = COMMIT};
+    p->run.counted = budget >= 0;
     for (;;) {
         bool resumed = p->run.failed;
         if (p->run.closing && !p->run.finishing) {

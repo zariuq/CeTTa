@@ -116,6 +116,27 @@ law(( compile_predicates([marked/1]), marks(marked(_), Ms) ), Ms, [[static, (mul
 law(( compile_predicates([there/1]), marks(compiled_m:there(_), Ms), findall(X, there(X), Xs) ), Ms-Xs, [[static]-[1]]).
 law(( compile_predicates([empty/0]), empty ), x, raises(existence_error(procedure, empty/0))).
 law(( assertz(later(1)), compile_predicates([later/1]), assertz(later(2)) ), x, raises(permission_error(modify, static_procedure, later/1))).
+% Its clauses stay what they are, and a search that is running through them goes on. Others
+% come and go meanwhile, often enough that their store is built anew.
+:- dynamic moved/1, running/1, churned/1.
+moved(1).
+moved(X) :- X = 2.
+moved(3).
+running(1).
+running(2).
+running(3).
+places(H, L) :-
+    findall(R-F-N, ( clause(H, _, R), clause_property(R, file(F)), clause_property(R, line_count(N)) ), L).
+churn :- forall(between(1, 3000, N), ( assertz(churned(N)), retract(churned(N)) )).
+law(( places(moved(_), L1), compile_predicates([moved/1]), churn, places(moved(_), L2), length(L1, N),
+      ( L1 == L2 -> Same = yes ; Same = no ), findall(X, moved(X), Xs) ), N-Same-Xs, [3-yes-[1, 2, 3]]).
+law(( findall(X, ( running(X), ( X =:= 1 -> compile_predicates([running/1]) ; true ), churn ), Xs), churn,
+      findall(X, running(X), Ys) ), Xs-Ys, [[1, 2, 3]-[1, 2, 3]]).
+law(( assertz((kept(X) :- atom(X), X \== b)), clause(kept(_), _, R), compile_predicates([kept/1]), churn, clause(H, B, R),
+      catch(erase(R), error(permission_error(A, T, R2), _), true), R2 == R ), (H :- B)-A-T,
+    [(kept(Y) :- atom(Y), Y \== b)-clause-erase]).
+law(( assertz(removed(1)), compile_predicates([removed/1]), abolish(removed/1), churn, assertz(removed(2)), churn,
+      findall(X, removed(X), Xs) ), Xs, [[2]]).
 law(( compile_predicates([own_static/1]), own_static(X) ), X, [1]).
 own_static(1).
 law(compile_predicates([compiled_m:shared_one/1]), x, raises(existence_error(procedure, user:compiled_m:shared_one/1))).

@@ -88,6 +88,22 @@ law(own_call_text, (G33 = sub_atom(ab,B33,1,_,S33), findall(B33-S33,(G33,nb_seta
     L33, is([0-a,1-b])).
 law(own_call_listed, (G34 = current_op(P34,_,-), findall(P34,(G34,nb_setarg(3,G34,+)),L34), msort(L34,M34)),
     M34, is([200,500])).
+% A walk that copies its input into its output, in a program that assigns arguments: each cell of the
+% output is new, its elements are those of the input, and what is assigned later concerns one of them.
+law(walk_copies_cells, (K40 = [a,b,c], walked(K40,[d],L40), setarg(1,L40,x), L40 = [_|M40], setarg(2,M40,[e])),
+    [K40,L40], is([[a,b,c],[x,b,e]])).
+law(walk_shares_elements, (K41 = [count(0),count(1)], walked(K41,[],L41), K41 = [C41|_], nb_setarg(1,C41,7)),
+    [K41,L41], is([[count(7),count(1)],[count(7),count(1)]])).
+law(walk_undone, (( walked([1,2],[3],L42), setarg(1,L42,x), fail ; walked([1,2],[3],L42) )),
+    L42, is([1,2,3])).
+law(walk_of_rest, (walked([1,2],R43,L43), R43 = [9], L43 = [_,_|T43], setarg(1,T43,y)),
+    [R43,L43], is([[y],[1,2,y]])).
+law(walk_into_variable, (V44 = v(L44), walked([1,2],[],L44), setarg(1,V44,z)),
+    [V44,L44], is([v(z),z])).
+law(walk_in_place, (V45 = v(_), arg(1,V45,L45), walked([1,2],[],L45), V45 = v(W45), setarg(1,W45,q)),
+    [V45,L45,W45], is([v([q,2]),[q,2],[q,2]])).
+law(walk_other_constructor, (grown(s(s(z)),N46), setarg(1,N46,t), grown(s(s(z)),M46)),
+    [N46,M46], is([s(t),s(s(z))])).
 
 :- dynamic(fact/1).
 fact(1). fact(f(X,X)). fact(g(_,b)).
@@ -192,6 +208,10 @@ after(kept_more) :- still_linked, ( nb_current(more,M), nb_current(same,S) -> sa
 after(kept_waiting) :- nb_getval(waits,w(X,Y)), var(X), var(Y), \+ X = 0, \+ ( X = 2, Y \== 2 ).
 linked :- nb_setval(left,f(box(0),_)), nb_getval(left,f(B,V)), nb_linkval(part,B), nb_linkval(free,V).
 still_linked :- nb_getval(left,f(B,V)), nb_getval(part,P), nb_getval(free,F), var(V), V == F, same_term(B,P).
+walked([], Ys, Ys).
+walked([X|Xs], Ys, [X|Zs]) :- walked(Xs, Ys, Zs).
+grown(z, z).
+grown(s(N), s(M)) :- grown(N, M).
 named([], [], _).
 named([N|Ns], [V|Vs], E) :- memberchk(N-W, E), !, V = W, named(Ns, Vs, E).
 named([N|Ns], [V|Vs], E) :- named(Ns, Vs, [N-V|E]).

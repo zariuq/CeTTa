@@ -69,6 +69,16 @@ law(on(q4/0, stop, N, ( \+ current_predicate(q4/0), \+ clause(q4, _), \+ retract
 law(on(partition/4, defined([partition(_, _, own, own)]), N, partition(true, [1, 2], A, B)), A-B-N, [own-own-yes]).
 law(on(pairs_keys/2, nothing, N, pairs_keys([a-1], L)), L-N, [[a]-yes]).
 law(on(pairs_values/2, stop, N, error_of(pairs_values([a-1], _), E)), E-N, [ball(stopped)-yes]).
+% Only if it does not answer is the library searched.
+law(on(max_assoc/3, say(error), N, error_of(max_assoc(t, _, _), E)), E-N, [existence_error(procedure, max_assoc/3)-yes]).
+law(on(min_assoc/3, say(fail), N, error_of(min_assoc(t, _, _), E)), E-N, [existence_error(procedure, min_assoc/3)-yes]).
+law(on(empty_assoc/1, say(other), N, error_of(empty_assoc(_), E)), E-N, [existence_error(procedure, empty_assoc/1)-yes]).
+law(on(assoc_to_list/2, keep, N, error_of(assoc_to_list(t, _), E)), E-N,
+    [existence_error(procedure, assoc_to_list/2)-yes]).
+law(on(assoc_to_keys/2, nothing, N, error_of(assoc_to_keys(t, []), E)), E-N, [none-yes]).
+% It is asked for the predicate where it should be defined.
+law(( giver:export(giver:u1/1), taker:import(giver:u1/1), on(giver:u1/1, say(error), N, error_of(taker:u1(_), E)) ), E-N,
+    [existence_error(procedure, giver:u1/1)-yes]).
 % The hook has one answer, and can need the hook itself.
 one_by_one(_, retry) :- member(X, [1, 2]), assertz(r1(X)).
 law(on(r1/1, one_by_one, N, findall(X, r1(X), L)), L-N, [[1]-yes]).

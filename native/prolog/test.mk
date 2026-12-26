@@ -42,7 +42,23 @@ test-prolog-terms: $(BIN)
 # whose messages are not shown.
 PROLOG_LAWS := determinism goals modules records terms loading grammars messages dicts \
 	tries numbers dates text files libraries programs occurs_check listing questions \
-	rule_choice signals operators program_operators
+	rule_choice signals operators program_operators inherited promised unknown_names \
+	clauses abolished assoc attribute_goals basics calls caught colours command_line \
+	counters debug_topics directed_graphs flags folds found_predicates functions \
+	generated_atoms goals_in_formats graphs history in_use interrupts lambdas \
+	lazy_iterators library_helpers library_index library_places library_support licenses \
+	listeners marks matching_rules module_programs names old_names ordered_sets packs \
+	phrases predicate_options prompt prompt_text random_choices random_clauses \
+	random_functions reading resources source_terms sources streams styles syntax \
+	term_graphs terminal themes trees unit_tests uris whole_programs woken wrapped writing \
+	json_texts settings broadcasts code_terms named_fields base64_texts addresses \
+	former_names character_kinds code_lists shell_commands option_tables csv_tables \
+	quintus_names concurrent_goals dialects often_called often_called_changing \
+	measurements numbered_terms old_formats printed_text unique_identifiers \
+	first_unifications older_sets pushed_operators base32_texts temporary_modules \
+	arithmetic_functions coinductive_goals read_sentences exception_kinds identifier_parts \
+	current_tables directives continuations continuations_changing random_effects \
+	persistent_facts macro_terms code_walks halting
 ifeq ($(ENABLE_CPYTHON),1)
 PROLOG_LAWS += python
 endif
@@ -54,12 +70,25 @@ test-prolog-laws: $(BIN)
 			2>/dev/null || exit 1; \
 	done
 
+# Calls that run as compiled functions give what the search gives.
+.PHONY: test-prolog-compiled-calls
+test-prolog: test-prolog-compiled-calls
+test-prolog-compiled-calls: $(BIN)
+	@python3 tests/prolog/compiled_calls.py ./$(BIN)
+
 # A program sees the same whether memory is collected or not.
 .PHONY: test-prolog-collection
 test-prolog: test-prolog-collection
 test-prolog-collection: $(BIN)
 	@$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/collection.pl
 	@$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/collection_changes.pl
+
+# Programs as processes of their own, and at a terminal.
+.PHONY: test-prolog-processes
+test-prolog: test-prolog-processes
+test-prolog-processes: $(BIN)
+	@python3 tests/prolog/processes.py ./$(BIN)
+	@python3 tests/prolog/terminal.py ./$(BIN)
 
 # What later queries of a session see of the terms of earlier ones.
 .PHONY: test-prolog-queries
@@ -75,6 +104,8 @@ test-prolog-refusal: $(PROLOG_REFUSAL_TEST)
 	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/assignment.pl .
 	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/assignment_late.pl .
 	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/refused.pl .
+	@CETTA_PREPARED_PURE_NATIVE=eager $(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) \
+		tests/prolog/refused.pl . "case(called_numbers)." "case(called_lists)." "case(called_shared)."
 $(PROLOG_REFUSAL_TEST): tests/prolog/refusal.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) \
 		$(LDFLAGS) -rdynamic -Wl,--wrap=arena_try_reserve,--wrap=malloc,--wrap=calloc,--wrap=realloc

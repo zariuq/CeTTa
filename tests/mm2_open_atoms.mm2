@@ -1,0 +1,23 @@
+; An atom with variables is an atom like others: transforms write it, count it and take it away. The
+; names of its variables don't count.
+(seed a)
+(seed b)
+
+; A transform that writes a transform.
+(exec (0 pairs) (, (seed $x)) (, (exec (1 pairs) (, (seed $y)) (, (pair $x $y)))))
+
+; Two laws, one of them under two spellings.
+(law $x $y $x)
+(law $p $q $p)
+(law $p $q $q)
+(exec (2 count) (, (law $u $v $w)) (O (count (laws $n) $n (law $u $v $w))))
+
+; Counting under a template that has variables.
+(exec (3 count) (, (law $u $v $w) (seed $x)) (O (count (uses $u $v $w $n) $n $x)))
+(exec (4 use) (, (uses 1 2 $w $n)) (, (used $w $n)))
+
+(exec (5 write) (, (seed $x)) (, (free $x $y $z $y)))
+(exec (6 use) (, (free $x 1 2 $w)) (, (free-in $x $w)))
+
+(exec (7 remove) (, (law $u $v $w)) (O (- (law $u $v $w)) (- (uses $u $v $w 2))))
+(exec (8 remove) (, (seed $x)) (O (- (free $x $r $s $r))))

@@ -27,6 +27,8 @@
   (output-explicit O
     (sink + 1 support.add.v1)
     (sink - 1 support.remove.v1)
+    (sink +I 1 support.add-in-place.v1)
+    (sink -I 1 support.remove-in-place.v1)
     (sink head 2 support.head.v1)
     (sink tail 2 support.tail.v1)
     (sink count 3 support.group-cardinality.v1)

@@ -72,10 +72,10 @@ mod tests {
     fn queries_stop_delivery_and_preserve_later_queries_and_callback_panics() {
         let mut space = Space::new();
         for text in [b"(pair a a)".as_slice(), b"(pair a b)", b"(pair b b)"] {
-            let fact = bridge_parse_single_expr(&mut space, text).unwrap();
+            let fact = bridge_parse_single_expr(text).unwrap();
             space.btm.insert(&fact, ());
         }
-        let pattern = bridge_parse_single_expr(&mut space, b"(, (pair $x $x))").unwrap();
+        let pattern = bridge_parse_single_expr(b"(, (pair $x $x))").unwrap();
         let query = Expr { ptr: pattern.as_ptr().cast_mut() };
         for stop_at in [1, 2, 3] {
             let mut seen = 0;
@@ -94,10 +94,10 @@ mod tests {
             }), 2);
             assert_eq!(after, 2);
         }
-        let empty = bridge_parse_single_expr(&mut space, b"(, (missing $x))").unwrap();
+        let empty = bridge_parse_single_expr(b"(, (missing $x))").unwrap();
         assert_eq!(bridge_query_multi(&space.btm, Expr { ptr: empty.as_ptr().cast_mut() },
                                      |_, _| panic!("empty query must not call the effect")), 0);
-        let unit = bridge_parse_single_expr(&mut space, b"(,)").unwrap();
+        let unit = bridge_parse_single_expr(b"(,)").unwrap();
         assert_eq!(bridge_query_multi(&space.btm, Expr { ptr: unit.as_ptr().cast_mut() },
                                      |_, _| false), 1);
 

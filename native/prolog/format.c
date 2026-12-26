@@ -277,6 +277,20 @@ static bool count(Format *f, Name *text, int64_t *n) {
         *n = -1;
     return true;
 }
+static bool defined_directive(const Pl *p, int c) {
+    for (size_t i = 0; i < p->n_directives; ++i)
+        if (p->directives[i] == (uint32_t)c)
+            return true;
+    return false;
+}
+/* '$format_predicate'(+Code): the library runs a goal for ~Code. */
+static bool format_predicate(Pl *p, const PlCall *call) {
+    const Atom *code = pl_value(p, call->args[0]);
+    if (!pl_is_int64(code) || defined_directive(p, (int)code->ground.ival))
+        return pl_is_int64(code);
+    PUSH(p->directives, p->n_directives, p->directive_cap, (uint32_t)code->ground.ival);
+    return true;
+}
 /* A COLON asks for the numbers of the stream's locale. */
 static bool directive(Format *f, int c, int64_t n, bool colon, uint64_t *handed_on) {
     static const PlStyle plain = {.numbervars = true, .priority = 1200},
@@ -287,6 +301,21 @@ static bool directive(Format *f, int c, int64_t n, bool colon, uint64_t *handed_
                                     .priority = 1200};
     Pl *p = f->p;
     PlText *out = f->out;
+    if (p->n_directives && c > 0) {
+        /* what such a goal has written, not meant for a definition of ~a */
+        if (c == 'a' && f->used < f->n_args && has(f->args[f->used], "$portrayed", 1)) {
+            Name text = pl_text_of(p, arg(f->args[f->used++], 0), 0, NULL);
+            if (text)
+                pl_put_text(out, text, strlen(text));
+            return text != NULL;
+        }
+        if (defined_directive(p, c)) {
+            if (!handed_on)
+                return unknown(p, c);
+            *handed_on = here(f).column + 1;
+            return false;
+        }
+    }
     switch (c) {
     case '~': pl_put(out, "~", 1); return true;
     case 'n':
@@ -641,6 +670,7 @@ static bool locale_create(Pl *p, const PlCall *call) {
     return meet(p, call->args[2], pl_locale_atom(p, &locale));
 }
 const PlSignature pl_locale_operations[] = {
+    {"$format_predicate", 1, PL_COMMAND, .holds = format_predicate},
     {"current_locale", 1, PL_COMMAND, .holds = current_locale},
     {"set_locale", 1, PL_COMMAND, .holds = set_locale},
     {"locale_destroy", 1, PL_COMMAND, .holds = locale_destroy},

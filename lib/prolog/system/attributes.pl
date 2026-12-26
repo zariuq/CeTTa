@@ -2,6 +2,7 @@
     get_attrs/2, put_attrs/2, copy_term/4, copy_term_nat/4, call_residue_vars/2,
     '$described_copy'/3, '$described_goal'/2
 ]).
+:- autoload(library(lists)).
 
 /* The attributes of a variable as att(Module, Value, Others), the first one
  * put on it first. */

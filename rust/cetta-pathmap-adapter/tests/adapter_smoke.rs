@@ -1,6 +1,6 @@
-use cetta_pathmap_adapter::{OverlayZipper, ZipperSnapshotExt};
+use cetta_pathmap_adapter::ZipperSnapshotExt;
 use pathmap::PathMap;
-use pathmap::zipper::{Zipper, ZipperMoving, ZipperPath, ZipperValuesAt};
+use pathmap::zipper::{OverlayZipper, Zipper, ZipperMoving, ZipperPath, ZipperValuesAt};
 
 #[test]
 fn snapshot_extension_roots_focus_value() {
@@ -14,8 +14,8 @@ fn snapshot_extension_roots_focus_value() {
         .try_make_snapshot_map_ext()
         .expect("focus should expose a concrete subtrie");
 
-    assert!(snapshot.get_val_at([]).is_some());
-    assert!(snapshot.get_val_at(b"b").is_some());
+    assert!(snapshot.get([]).is_some());
+    assert!(snapshot.get(b"b").is_some());
     assert!(snapshot.path_exists_at(b"c"));
 }
 

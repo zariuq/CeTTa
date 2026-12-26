@@ -6,7 +6,7 @@
 :- autoload(library(apply)).
 :- autoload(library(assoc)).
 :- meta_predicate mapargs(2,?,?), mapsubterms(2,?,?), mapsubterms_var(2,?,?),
-                  foldsubterms(3,?,?,?), foldsubterms(4,?,?,?,?).
+                  foldsubterms(3,+,+,-), foldsubterms(4,+,?,+,-).
 
 variant(X, Y) :- X =@= Y.
 subsumes_chk(General, Special) :- subsumes_term(General, Special).

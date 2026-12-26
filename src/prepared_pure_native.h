@@ -34,10 +34,12 @@ typedef enum {
  * truth value (b << 3 | 5), or an expression, the byte offset of its record
  * in the heap (a multiple of 8) | 3.  A record is its length n, then its n
  * elements' words.  An image that only carries expressions may also return
- * a borrowed argument (its invocation-local index << 3 | 7). */
+ * a borrowed argument (its invocation-local index << 3 | 7).  Where the view
+ * can open loans, the tag 7 marks a loan, the byte offset of its record | 7:
+ * a term that the host keeps, see ppn_heap_loan. */
 enum {
     PPN_WORD_SYMBOL = 1u, PPN_WORD_EXPRESSION = 3u, PPN_WORD_BOOL = 5u,
-    PPN_WORD_BORROWED_ARGUMENT = 7u,
+    PPN_WORD_BORROWED_ARGUMENT = 7u, PPN_WORD_LOAN = 7u,
 };
 #define PPN_INT_WORD_MIN (-(INT64_C(1) << 62))
 #define PPN_INT_WORD_MAX ((INT64_C(1) << 62) - 1)
@@ -66,6 +68,7 @@ static inline bool ppn_word_is_borrowed_argument(uint64_t word) {
 }
 static inline uint64_t ppn_word_argument_index(uint64_t word) { return word >> 3u; }
 #endif
+static inline bool ppn_word_is_loan(uint64_t word) { return (word & 7u) == PPN_WORD_LOAN; }
 static inline int64_t ppn_word_int(uint64_t word) { return (int64_t)word >> 1; }
 static inline uint32_t ppn_word_symbol(uint64_t word) { return (uint32_t)(word >> 3); }
 static inline bool ppn_word_bool(uint64_t word) { return (word >> 3) != 0u; }
@@ -94,6 +97,7 @@ typedef enum {
     PPN_RETURN,       /* answer a */
     PPN_FAIL,         /* no answer */
     PPN_DECLINE,      /* the register code declines */
+    PPN_MARK,         /* the run has been here: ppn_marked says so */
 } PpnKind;
 #define PPN_NO_TARGET UINT32_MAX
 
@@ -102,11 +106,14 @@ typedef enum {
  * declines.  EQ and the orders compare integers; SAME compares any two
  * values as atoms (two distinct expressions decline); SAME_TYPED is HE's
  * equality, which also checks that both values have one type: it is lowered
- * only over two integers or two truth values. */
+ * only over two integers or two truth values.  KIND asks whether a is of one
+ * of the kinds in b, an integer literal. */
 typedef enum {
     PPN_ADD = 0, PPN_SUB, PPN_MUL, PPN_REM, PPN_FMOD,
     PPN_EQ, PPN_SAME, PPN_SAME_TYPED, PPN_LT, PPN_GT, PPN_LE, PPN_GE,
+    PPN_KIND_IN,
 } PpnOp;
+enum { PPN_KIND_INT = 1, PPN_KIND_SYMBOL = 2, PPN_KIND_EXPRESSION = 4, PPN_KIND_BOOL = 8 };
 
 typedef struct {
     uint8_t kind;   /* PpnKind */
@@ -214,6 +221,17 @@ bool ppn_heap_read(const PpnHeap *heap, uint64_t word, uint32_t *length_out,
                    const uint64_t **elements_out);
 void ppn_heap_free(PpnHeap *heap);
 
+/* A term of the host by its NUMBER there, instead of a copy; its word.  The
+ * record has two elements: the word of the opened term, 0 at first, and the
+ * number as an integer. */
+bool ppn_heap_loan(PpnHeap *heap, uint64_t number, uint64_t *word_out);
+uint64_t ppn_heap_lent(const PpnHeap *heap, uint64_t word);
+void ppn_heap_open(PpnHeap *heap, uint64_t loan, uint64_t expression);
+/* The code looks at the loan NUMBER for the first time: its expression, whose
+ * elements can be loans again.  False if the code must not see what it is:
+ * then the run declines.  CONTEXT is that of the run's poll. */
+typedef bool PpnOpen(void *context, PpnHeap *heap, uint64_t number, uint64_t *word_out);
+
 typedef struct {
     PpnCode *code;
     size_t code_len;
@@ -236,6 +254,14 @@ typedef struct {
     /* The records of the program's literal expressions, whose words its
      * operands hold: every run's heap begins with them. */
     PpnHeap constants;
+    /* If the entry arguments can have loans.  The run carries them along and
+     * opens one when it first looks at it.  Then the block that looks begins
+     * again, so none may read a register that it has written over.  Each head
+     * has one equation, which binds its arguments. */
+    PpnOpen *open;
+    /* The most that the frames of a run may take, and its heap: with more it
+     * declines.  0: a limit of this module. */
+    size_t most_bytes;
 } PpnView;
 
 typedef struct PpnImage PpnImage;
@@ -260,6 +286,22 @@ bool ppn_borrow_argument(const PpnImage *image, uint32_t head, uint32_t i, uint6
  * expressions there; ppn_run runs the root; the answer's expressions are
  * read from the heap until the next ppn_begin. */
 PpnHeap *ppn_begin(PpnImage *image);
+
+/* The most bytes that the heap and the frames of the run just begun may take,
+ * where that is less than what the view allows: with more it declines.  0: no
+ * limit but the view's. */
+void ppn_limit(PpnImage *image, size_t heap, size_t frames);
+
+/* An image keeps the memory of a run for the next one, but after this no more
+ * than most runs need. */
+void ppn_rest(PpnImage *image);
+
+/* How many calls and jumps the image's last run made, so that a host can weigh a
+ * run that declined against the work of its own engine. */
+uint64_t ppn_turns(const PpnImage *image);
+
+/* Whether the image's last run came to a MARK. */
+bool ppn_marked(const PpnImage *image);
 
 /* Why the image's last run declined, for debugging. */
 const char *ppn_declined(const PpnImage *image);

@@ -8,6 +8,7 @@
 :- autoload(library(error)).
 :- autoload(library(lists)).
 :- autoload(library(apply)).
+:- autoload(library(pairs)).
 :- meta_predicate require(:), autoload_call(0).
 :- multifile prolog:message//1.
 prolog:message(make(library_index(Directory))) --> [ 'Updating index for library ~w'-[Directory] ].

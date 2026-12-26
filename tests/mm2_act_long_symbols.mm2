@@ -1,0 +1,10 @@
+(likes Alice a-symbol-of-more-than-sixty-three-letters-that-ends-in-another-way-two)
+(likes Bob cherry)
+
+(exec (0 all)
+  (I (ACT mm2_act_long_symbols (color $fruit $c)))
+  (O (+ (has $c $fruit))))
+(exec (1 join)
+  (I (BTM (likes $person $fruit))
+     (ACT mm2_act_long_symbols (color $fruit $c)))
+  (O (+ (prefers $person $c))))

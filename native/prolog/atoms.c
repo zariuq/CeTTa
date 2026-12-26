@@ -161,12 +161,21 @@ SymbolId pl_name_symbol(Pl *p, Name name) {
     return id;
 }
 
-Operator **pl_operators_of(const Pl *p, Name name) {
+/* What else a name leads to. NULL if the table does not have it. */
+static PlNameSymbol *name_entry(const Pl *p, Name name) {
     if (!p->name_capacity)
         return NULL;
     PlNameSymbol *known =
         p->name_symbols + name_slot(p->name_symbols, p->name_capacity - 1, name);
-    return known->name ? &known->operators : NULL;
+    return known->name ? known : NULL;
+}
+Operator **pl_operators_of(const Pl *p, Name name) {
+    PlNameSymbol *known = name_entry(p, name);
+    return known ? &known->operators : NULL;
+}
+struct PlModule **pl_module_of(const Pl *p, Name name) {
+    PlNameSymbol *known = name_entry(p, name);
+    return known ? &known->module : NULL;
 }
 
 /* A symbol has no mutable fields. Its session spelling and its constant
@@ -261,22 +270,20 @@ static void visit_program(NameView *v) {
     for (Operator *op = p->ops; op; op = op->next)
         if (op->priority > 0)
             visit_name(v, op->name);
-    for (size_t i = 0; i < PL_PRED_BUCKETS; ++i) {
-        for (Pred *pred = p->preds[i]; pred; pred = pred->next) {
-            if (!pred->defined) continue;
-            visit_functor(v, pred->name, pred->arity);
-            visit_name(v, pred->module);
-            for (Link *link = pred->all.first; link; link = link->next) {
-                Clause *c = link->clause;
-                if (c->died == UINT64_MAX || c->held) {
-                    if (c->source) {
-                        visit_name(v, c->source->file);
-                        visit_name(v, c->source->unit);
-                    }
-                    visit_term_names(v, c->head);
-                    visit_term_names(v, pl_pattern(c));
-                    visit_term_names(v, c->code->term);
+    for (Pred *pred = p->predicates.first; pred; pred = pred->later) {
+        if (!pred->defined) continue;
+        visit_functor(v, pred->name, pred->arity);
+        visit_name(v, pred->module);
+        for (Link *link = pred->all.first; link; link = link->next) {
+            Clause *c = link->clause;
+            if (c->died == UINT64_MAX || c->held) {
+                if (c->source) {
+                    visit_name(v, c->source->file);
+                    visit_name(v, c->source->unit);
                 }
+                visit_term_names(v, c->head);
+                visit_term_names(v, pl_pattern(c));
+                visit_term_names(v, c->code->term);
             }
         }
     }

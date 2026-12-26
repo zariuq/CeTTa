@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "native/prolog/internal.h"
 #include "native/prolog/atoms.h"
 #include "native/prolog/continuation.h"
 #include "term_unify.h"
@@ -217,8 +218,8 @@ static void check_tabled_resume(void) {
 
 static void check_concurrent_resume(void) {
     PlSession *p = cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
-    assert(p && !cetta_prolog_load(p, NULL,
-        ":- use_module('lib/prolog/thread.pl'). :- dynamic seen/1. "
+    assert(p && !pl_swi_libraries(p, ".") && !cetta_prolog_load(p, NULL,
+        ":- use_module(library(thread)). :- dynamic seen/1. "
         "gen(a). gen(b). spin:-spin. "
         "task(a):-setup_call_cleanup(assertz(seen(start)),spin,assertz(seen(stop))). "
         "task(b)."));
@@ -282,8 +283,10 @@ static void check_memory(PlSession *p) {
 
 /* Refuse each successive growth up to the first uninterrupted run.
  * Drive updates past a clause-store rebuild and retry a bag with duplicates.
- * A handler answer is distinguishable from ordinary exhaustion. */
+ * A handler answer is distinguishable from ordinary exhaustion. Where the
+ * search can do without what is refused, it goes on. */
 static size_t check_growth_recovery(const char *query) {
+    size_t raised = 0;
     for (size_t request = 1;; ++request) {
         PlSession *p = cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_PROLOG_ISO);
         assert(
@@ -298,13 +301,16 @@ static size_t check_growth_recovery(const char *query) {
         PlStatus state = cetta_prolog_next(p, -1);
         bool refused = !refuse_at;
         refuse_at = 0;
-        assert(state == (refused ? PL_ANSWER : PL_DONE));
+        assert(state == PL_DONE || (refused && state == PL_ANSWER));
+        raised += state == PL_ANSWER;
         cetta_prolog_close(p);
         one_answer(p, "current_prolog_flag(char_conversion,on),"
                       "findall(t,k(kept),[t]),asserta(k(yes)),retract(k(yes)).");
         cetta_prolog_free(p);
-        if (!refused)
+        if (!refused) {
+            assert(raised);
             return request - 1;
+        }
     }
 }
 

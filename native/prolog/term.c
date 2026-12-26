@@ -549,7 +549,7 @@ void pl_visit_slots(Pl *p, Term *term, void (*visit)(void *, uint32_t), void *co
         if (t->tag == VARIABLE)
             visit(context, (uint32_t)t->id);
         else if (t->arity && pl_template_use(t) != PL_TEMPLATE_GROUND &&
-                 (t->id != PL_TEMPLATE_SHARED || pl_first_visit(p, &shared, t, NULL)))
+                 (pl_template_use(t) != PL_TEMPLATE_SHARED || pl_first_visit(p, &shared, t, NULL)))
             for (unsigned i = t->arity; i > 0; --i)
                 PUSH_TEMP(todo, n, cap, t->args[i - 1]);
         if (!n)
@@ -568,7 +568,7 @@ Term *pl_indicator(Pl *p, Name name, unsigned n) {
 }
 /* SWI-Prolog names these two for calls of others: a goal run by
  * setup_call_cleanup/3, and numbervars/1 and numbervars/3. */
-static bool names_system(const Pl *p) {
+static bool names_system(Pl *p) {
     return pl_reserved(p, p->context, p->context_arity) || !strcmp(p->context, "sig_atomic") ||
            (!strcmp(p->context, "numbervars") && p->context_arity == 4);
 }

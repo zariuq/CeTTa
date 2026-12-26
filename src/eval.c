@@ -53942,7 +53942,7 @@ static int he_instance_atom(HeInstanceJoin *join, const Atom *conjunct,
     size_t mark = join->bound;
     AtomPairMemory matches = {0};
     int matched = he_instance_term(join, conjunct,
-        space_get_atom_id_at64(join->space, atom_index), &matches);
+        space_match_candidate_atom_id_at64(join->space, atom_index), &matches);
     atom_pair_memory_end(&matches);
     if (matched <= 0)
         join->bound = mark;

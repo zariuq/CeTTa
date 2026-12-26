@@ -284,4 +284,142 @@ law(coloured([nosuch], "x", [], T), T, raises(domain_error(sgr_code, nosuch))).
 law(coloured([fg(nosuch)], "x", [], T), T, raises(domain_error(sgr_code, fg(nosuch)))).
 law(with_output_to(string(T), ansi_format([bold], "x", [])), T, ["x"]).
 
+% Which error a goal about a file gives. With the flag fileerrors set to false, the
+% system's refusal makes the goal fail, and a wrong argument is still an error.
+in_place(Goal) :- place(D), working_directory(Old, D), call_cleanup(Goal, working_directory(_, Old)).
+refused(Flag, Goal, R) :-
+    current_prolog_flag(fileerrors, Old),
+    setup_call_cleanup(set_prolog_flag(fileerrors, Flag),
+                       in_place(catch(( Goal -> R = yes ; R = no ), error(R, _), true)),
+                       set_prolog_flag(fileerrors, Old)).
+:- put_file(plain, "text"), put_file(letters, "xyz"), at(full, P), make_directory(P), put_file('full/one', "1").
+missing(rename_file(nosuch, x)).
+missing(read_link(nosuch, _, _)).
+missing(chmod(nosuch, +x)).
+missing(set_time_file(nosuch, _, [])).
+missing(set_time_file(nosuch, _, [modified(now)])).
+missing(time_file(nosuch, _)).
+missing(size_file(nosuch, _)).
+missing(delete_file(nosuch)).
+missing(delete_file(full)).
+missing(delete_directory(nosuch)).
+missing(delete_directory(plain)).
+missing(delete_directory(full)).
+missing(make_directory(full)).
+missing(make_directory(plain)).
+missing(make_directory('nosuch/x')).
+missing(directory_files(nosuch, _)).
+missing(chdir(nosuch)).
+missing(working_directory(_, plain)).
+missing(same_file(nosuch, nosuch2)).
+missing(open(nosuch, read, _)).
+missing(open('plain/x', read, _)).
+missing(open(full, write, _)).
+missing(open('nosuch/x', append, _)).
+missing(see(nosuch)).
+missing(tell('nosuch/x')).
+missing(append('nosuch/x')).
+missing(copy_file(nosuch, x)).
+missing(consult(nosuch)).
+missing(ensure_loaded(library(nosuch))).
+missing(set_time_file(plain, _, [modified(a)])).
+missing(open(_, read, _)).
+missing(open(plain, foo, _)).
+missing(delete_file(_)).
+missing(size_file(_, _)).
+missing(open('nul\000\x', read, _)).
+missing(access_file(nosuch, foo)).
+missing(read_term_from_atom('a b', _, [])).
+law((missing(G), refused(true, G, R)), G-R,
+    [rename_file(nosuch, x)-existence_error(file, nosuch), read_link(nosuch, _, _)-no,
+     chmod(nosuch, +x)-existence_error(file, nosuch),
+     set_time_file(nosuch, _, [])-existence_error(file, nosuch),
+     set_time_file(nosuch, _, [modified(now)])-existence_error(file, nosuch),
+     time_file(nosuch, _)-existence_error(file, nosuch),
+     size_file(nosuch, _)-existence_error(file, nosuch),
+     delete_file(nosuch)-existence_error(file, nosuch),
+     delete_file(full)-permission_error(delete, file, full),
+     delete_directory(nosuch)-existence_error(directory, nosuch),
+     delete_directory(plain)-existence_error(directory, plain),
+     delete_directory(full)-permission_error(delete, directory, full),
+     make_directory(full)-existence_error(directory, full),
+     make_directory(plain)-existence_error(directory, plain),
+     make_directory('nosuch/x')-existence_error(directory, 'nosuch/x'),
+     directory_files(nosuch, _)-existence_error(file, nosuch),
+     chdir(nosuch)-existence_error(directory, nosuch),
+     working_directory(_, plain)-existence_error(directory, plain), same_file(nosuch, nosuch2)-no,
+     open(nosuch, read, _)-existence_error(source_sink, nosuch),
+     open('plain/x', read, _)-existence_error(source_sink, 'plain/x'),
+     open(full, write, _)-existence_error(source_sink, full),
+     open('nosuch/x', append, _)-existence_error(source_sink, 'nosuch/x'),
+     see(nosuch)-existence_error(source_sink, nosuch),
+     tell('nosuch/x')-existence_error(source_sink, 'nosuch/x'),
+     append('nosuch/x')-existence_error(source_sink, 'nosuch/x'),
+     copy_file(nosuch, x)-existence_error(source_sink, nosuch),
+     consult(nosuch)-existence_error(source_sink, nosuch),
+     ensure_loaded(library(nosuch))-existence_error(source_sink, library(nosuch)),
+     set_time_file(plain, _, [modified(a)])-type_error(time, a), open(_, read, _)-instantiation_error,
+     open(plain, foo, _)-domain_error(io_mode, foo), delete_file(_)-instantiation_error,
+     size_file(_, _)-instantiation_error,
+     open('nul\0\x', read, _)-representation_error(nul_terminated_string('nul\0\x')),
+     access_file(nosuch, foo)-domain_error(io_mode, foo),
+     read_term_from_atom('a b', _, [])-syntax_error(operator_expected)]).
+law((missing(G), refused(false, G, R)), G-R,
+    [rename_file(nosuch, x)-no, read_link(nosuch, _, _)-no,
+     chmod(nosuch, +x)-existence_error(file, nosuch),
+     set_time_file(nosuch, _, [])-existence_error(file, nosuch),
+     set_time_file(nosuch, _, [modified(now)])-existence_error(file, nosuch), time_file(nosuch, _)-no,
+     size_file(nosuch, _)-no, delete_file(nosuch)-no, delete_file(full)-no, delete_directory(nosuch)-no,
+     delete_directory(plain)-no, delete_directory(full)-no, make_directory(full)-no,
+     make_directory(plain)-no, make_directory('nosuch/x')-no,
+     directory_files(nosuch, _)-existence_error(file, nosuch), chdir(nosuch)-no,
+     working_directory(_, plain)-no, same_file(nosuch, nosuch2)-no, open(nosuch, read, _)-no,
+     open('plain/x', read, _)-no, open(full, write, _)-no, open('nosuch/x', append, _)-no,
+     see(nosuch)-no, tell('nosuch/x')-no, append('nosuch/x')-no, copy_file(nosuch, x)-no,
+     consult(nosuch)-existence_error(source_sink, nosuch),
+     ensure_loaded(library(nosuch))-existence_error(source_sink, library(nosuch)),
+     set_time_file(plain, _, [modified(a)])-type_error(time, a), open(_, read, _)-instantiation_error,
+     open(plain, foo, _)-domain_error(io_mode, foo), delete_file(_)-instantiation_error,
+     size_file(_, _)-instantiation_error,
+     open('nul\0\x', read, _)-representation_error(nul_terminated_string('nul\0\x')),
+     access_file(nosuch, foo)-domain_error(io_mode, foo),
+     read_term_from_atom('a b', _, [])-syntax_error(operator_expected)]).
+
+% The names that see/1, tell/1 and append/1 take.
+law((member(P, [see, tell, append]), member(X, [[], "plain", plain, 1, 1.5, f(x), library(lists), [a],
+     [0'a], _, user, a+b, "", '', '[]', full]), G =.. [P, X], refused(true, G, R), seen, told), G-R,
+    [see([])-existence_error(source_sink, []), see("plain")-type_error(atom, "plain"), see(plain)-yes,
+     see(1)-type_error(atom, 1), see(1.5)-type_error(atom, 1.5), see(f(x))-type_error(atom, f(x)),
+     see(library(lists))-type_error(atom, library(lists)), see([a])-type_error(atom, [a]),
+     see([97])-type_error(atom, [97]), see(_)-instantiation_error, see(user)-yes,
+     see(a+b)-type_error(atom, a+b), see("")-type_error(atom, ""),
+     see('')-existence_error(source_sink, ''), see('[]')-existence_error(source_sink, '[]'),
+     see(full)-yes, tell([])-existence_error(source_sink, []), tell("plain")-type_error(atom, "plain"),
+     tell(plain)-yes, tell(1)-type_error(atom, 1), tell(1.5)-type_error(atom, 1.5),
+     tell(f(x))-type_error(atom, f(x)), tell(library(lists))-type_error(atom, library(lists)),
+     tell([a])-type_error(atom, [a]), tell([97])-type_error(atom, [97]), tell(_)-instantiation_error,
+     tell(user)-yes, tell(a+b)-type_error(atom, a+b), tell("")-type_error(atom, ""),
+     tell('')-existence_error(source_sink, ''), tell('[]')-yes,
+     tell(full)-existence_error(source_sink, full), append([])-existence_error(source_sink, []),
+     append("plain")-type_error(atom, "plain"), append(plain)-yes, append(1)-type_error(atom, 1),
+     append(1.5)-type_error(atom, 1.5), append(f(x))-type_error(atom, f(x)),
+     append(library(lists))-type_error(atom, library(lists)), append([a])-type_error(atom, [a]),
+     append([97])-type_error(atom, [97]), append(_)-instantiation_error, append(user)-yes,
+     append(a+b)-type_error(atom, a+b), append("")-type_error(atom, ""),
+     append('')-existence_error(source_sink, ''), append('[]')-yes,
+     append(full)-existence_error(source_sink, full)]).
+law((member(X, [[], [a], "", 1]), refused(true, open(X, read, _), R)), X-R,
+    [[]-existence_error(source_sink, []), [a]-existence_error(source_sink, [a]),
+     ""-existence_error(source_sink, ""), 1-type_error(string, 1)]).
+% A file stays open until seen/0 or told/0 closes it: whoever comes back goes on.
+law(in_place(( see(letters), get_char(A), see('full/one'), get_char(B), see(letters), get_char(C), seen,
+    see(letters), get_char(D), seen, see('full/one'), get_char(E), seen )), [A, B, C, D, E],
+    [[x, '1', y, x, end_of_file]]).
+law((in_place(( tell(first), write(a), tell(second), write(b), tell(first), write(c), told,
+     tell(second), write(d), told, append(first), write(e), told )), text_of(first, F),
+     text_of(second, S)), F-S, ["ace"-"bd"]).
+law((in_place(( see(plain), seeing(S), stream_property(S, file_name(N)), seen, tell(third), telling(T),
+     stream_property(T, mode(M)), told )), seeing(S0), telling(T0), ( S0 == S -> A = same ; A = other ),
+     ( T0 == T -> B = same ; B = other )), [N, M, A, B], [[plain, write, other, other]]).
+
 :- initialization(( check_laws(files), place(D), delete_directory_and_contents(D), halt )).

@@ -228,6 +228,25 @@ initializers and after_load run at the end of their source. The CLI
 runs any command-line query before the program initializers and the
 last main initializer. A halt ends this sequence.
 
+In a script :- initialization(main, main) hands the arguments to main/1, and
+the outcome decides the exit status. argv_options/3 of library(main) takes the
+options out of the arguments, as the program declares them:
+
+    :- initialization(main, main).
+    opt_type(depth, depth, nonneg).
+    opt_type(d, depth, nonneg).
+    opt_help(depth, "Search at most this deep").
+    main(Arguments) :-
+        argv_options(Arguments, Files, Options),
+        print(Files-Options), nl.
+
+    cetta --lang prolog --profile swi search.pl -- -d 3 one two
+
+prints [one,two]-[depth(3)]. An argument that does not fit ends the script with
+a message and status 1. --help shows the options with the texts of opt_help/2.
+A program without opt_type/3 gets every --name=value as name(value). main/1 is
+looked for in the module user, so a script that is a module must export it.
+
 Double quotes produce length-delimited strings. The list [] and the atom
 '[]' are distinct. At the CeTTa boundary a list cell has head [|] and the
 terminator is the nullary expression ([]). In the ISO profiles the head
@@ -294,25 +313,61 @@ gives 'http://b/x?p=2'. uri_file_name(X,File) makes the file name absolute first
 uri_resolve/3 and the normal forms with a base keep the name of a URN such as
 urn:isbn:0451450523, of which SWI-Prolog 10.1.21 leaves urn: only.
 
-These libraries export at least the predicates that they export in
-SWI-Prolog: aggregate, apply, apply_macros, assoc, date, dcg/basics,
-dcg/high_order, debug, dicts, error, fastrw, filesex, gensym, hashtable,
-heaps, intercept, listing, lists, nb_rbtrees, nb_set, occurs, option, ordsets,
-pairs, plunit, predicate_options, process, prolog_clause, prolog_evaluable,
-prolog_source, prolog_versions, pure_input, random, rbtrees, readutil,
-solution_sequences, sort, terms, ugraphs, uri, utf8, when and yall. The other
-supplied libraries, among them ansi_term, clpfd, janus, lazy_lists, pcre, sha,
-strings and thread, export a part.
+library(json), also under the name http/json, reads and writes JSON as terms or,
+with json_read_dict/2,3 and json_write_dict/2,3, as dicts. A dict can have up to
+32,767 keys. The quasi quotation json is not there yet.
+
+library(csv) reads and writes tables in text. If the file t.csv has the lines
+
+    tea,"green, loose",2.5
+    milk,,1
+
+then csv_read_file('t.csv',Rows) gives [row(tea,'green, loose',2.5),row(milk,'',1)].
+csv_read_row/3 and csv_read_file_row/3 read one record after the other by the same
+rules. In SWI-Prolog 10.1.21 these two go on to the next quote where a field without
+quotes has one in the middle.
+
+library(optparse) reads the arguments of a program by a table of options, and makes
+the text of help from it. library(settings) declares the settings of a program, with
+types and defaults, saves and loads them. library(record) makes predicates for terms
+with named fields. In library(shell), pushd/0 changes places with the top of the
+stack of directories and dirs/0 shows the stack.
+
+library(persistency) keeps facts in a file. A program with
+
+    :- persistent role(name:atom, role:oneof([user,admin])).
+
+calls db_attach('roles.db',[]) to load them. assert_role/2, retract_role/2 and
+retractall_role/2 then change the file as well, which has the form that SWI-Prolog
+writes. In library(macros), #define(width,100) makes #width stand for 100 in the text
+below. library(arithmetic) lets predicates be functions in arithmetic, and
+library(exceptions) gives names to kinds of errors for catch/4.
+library(prolog_codewalk) reports each call that the clauses of a program make.
+
+These libraries export at least the predicates that they export in SWI-Prolog:
+aggregate, ansi_term, apply, apply_macros, arithmetic, assoc, atom, base32, base64,
+broadcast, charsio, codesio, coinduction, csv, ctypes, date, dcg/basics,
+dcg/high_order, debug, dialect, dicts, dif, edinburgh, error, exceptions, fastrw,
+filesex, gensym, hashtable, heaps, intercept, listing, lists, macros, main, modules,
+nb_rbtrees, nb_set, occurs, operators, option, optparse, ordsets, oset, pairs,
+persistency, pio, plunit, portray_text, predicate_options, process, prolog_clause,
+prolog_code, prolog_codewalk, prolog_evaluable, prolog_metainference, prolog_source,
+prolog_versions, prolog_wrap, pure_input, quintus, random, rbtrees, readln, readutil,
+record, settings, shell, solution_sequences, sort, statistics, streams, tabling,
+terms, thread, ugraphs, uri, url, utf8, uuid, varnumbers, when, writef and yall. The
+other supplied libraries, among them backcomp, clpfd, janus, json, lazy_lists, pcre,
+sha and strings, export a part. The identifiers of library(uuid) are random ones, of
+version 4.
 
 Most other library files of SWI-Prolog run as they are. A program names their
 directory as one more place of the library:
 
     :- multifile user:file_search_path/2.
     user:file_search_path(library, '/usr/lib/swi-prolog/library').
-    :- use_module(library(csv)).
+    :- use_module(library(prolog_xref)).
 
 A file of the same name that is supplied here comes first. Files that need
-threads, tabling control or compiled extensions do not load yet.
+threads, engines or compiled extensions do not load yet.
 
 Installed packs are found in the directories where SWI-Prolog keeps them, or in
 those that the environment variable SWIPL_PACK_PATH lists. attach_packs/1,2 and
@@ -353,6 +408,18 @@ prolog_read_source_term/4 gives each sentence as it stands and as it is after
 the expansion. rule/2,3 gives the clauses of a predicate as clause/2 does, but
 those with => as Head => Body.
 
+As in SWI-Prolog the head of a clause takes over what the first goals of
+its body unify with the variables that stand in it. For example,
+
+    area(S, A) :- S = square(L), A is L*L.
+
+is stored as area(square(L), A) :- A is L*L. A call with a circle then
+does not try it, and a terminal of a grammar tells its clause from the
+others. This is for a variable that comes nowhere else in the clause. The
+clauses of a predicate that is dynamic already stay as they are written.
+clause/2 shows the stored form, listing/1 with the names in the text. With
+set_prolog_flag(optimise_unify, false) nothing moves.
+
 A predicate can declare the options that it takes:
 
     :- predicate_options(send/3, 3, [copy(atom), pass_to(system:open/4, 4)]).
@@ -381,6 +448,11 @@ earlier answer. On a terminal !! and !N repeat earlier queries. Answers show sha
 and cyclic parts as equations, and the goals that still wait. prolog/0 and break/0
 start a prompt within a program, and protocol/1 writes down what is said there.
 
+Ctrl-C while a query runs makes the program wait for a key: c goes on, a gives the
+query up, b starts a prompt within it, e ends the program and h lists the keys. After
+on_signal(usr1, _, debug) a program asks the same when that signal comes, whether it
+has a prompt or not.
+
 On a terminal messages and answers have colors, by their class. A text can choose
 others:
 
@@ -403,6 +475,8 @@ The SWI reader accepts quoted operators as literal names in indicators
 such as '+'/2. Ordinary file lookup also tries the .pl suffix when a
 directory occupies the unsuffixed name. open_string/2 supplies a text
 input stream. load_files/2 accepts a stream option for loading from it.
+With module(M) the module of a file gets the name M instead of its own, and
+with redefine_module(true) it takes the place of another one of that name.
 current_arithmetic_function/1 enumerates CeTTa's evaluable signatures.
 
 A user file can define a predicate of the profile's built-ins or libraries,
@@ -648,7 +722,9 @@ Python language evaluator have separate roles.
 library(thread) runs concurrent_and and concurrent_forall cooperatively.
 The generator and outstanding tests take turns on the thread advancing
 the session. The threads option bounds the work in flight. A nested call
-uses its current worker. Thread-local predicates are session-local.
+uses its current worker. The goals of concurrent/3, concurrent_maplist/2,3,4
+and first_solution/3 run one after the other, so a solver that does not end
+keeps the next ones from running. Thread-local predicates are session-local.
 library(process) supports process_id/1, process_create/3 and process_wait/2.
 The session owns its children. The supported options cover process/1,
 cwd/1 and redirection of standard streams.
@@ -657,8 +733,52 @@ Positive variant tabling uses the shared dependency scheduler and answer
 storage. A recursive call consumes the currently known answers. New
 answers reschedule dependents until the component stabilizes. Use table/1,
 untable/1 and abolish_all_tables/0 to control reuse. This implementation
-does not provide well-founded negation or incremental maintenance. Ordinary
-untabled predicates keep their depth-first order and duplicate proofs.
+does not provide well-founded negation. Ordinary untabled predicates keep
+their depth-first order and duplicate proofs.
+
+A table keeps its answers when the program changes. One that is incremental
+or monotonic follows the dynamic predicates that are declared so:
+
+    :- dynamic([edge/2], [incremental(true)]).
+    :- table path/2 as incremental.
+    path(X, Y) :- edge(X, Y).
+    path(X, Y) :- path(X, Z), edge(Z, Y).
+
+After assertz(edge(3,4)) the next call of path/2 computes its table again. So
+does every such table that has read edge/2, itself or through another one,
+and no other. This includes changes that a transaction takes back.
+current_table/2 lists the goals of the tables, and abolish_table_subgoals/1
+takes away those whose goal unifies with the given one. The options
+opaque, shared, private, subsumptive, variant, lazy and subgoal_abstract(N)
+do not change the answers. max_answers(N) and answer_abstract(N) would, and
+are not supported.
+
+reset(Goal, Ball, C) runs Goal. If that calls shift(B) and B unifies with
+Ball, reset/3 succeeds at once, and C is what was left to do in Goal, for
+call/1. Otherwise C is 0 when Goal ends. A generator can be written so:
+
+    each(tree(L,X,R)) :- !, each(L), shift(yield(X)), each(R).
+    each(nil).
+    list(G, Xs) :- reset(G, yield(X), C),
+                   ( C == 0 -> Xs = [] ; Xs = [X|Ys], list(C, Ys) ).
+
+C is a term, call_continuation(Goals), with the goals in it. It can be called
+more than once and be copied. Handlers of catch/3 and other resets on the way
+are part of it. A cut in it concerns what was called since. The end of a
+condition also takes away the alternatives that the condition had before, and
+those that a handler has left for it, as in member(X, Xs), call(C), up to the
+innermost collection or cleanup around the call. Whatever runs around it
+stays: the end of a collection, a cleanup, a handler of errors, a condition.
+Inside findall/3 and other collections, or a cleanup, shift/1 finds no reset/3
+outside of them.
+
+A program can define a directive of format/2. After
+
+    :- format_predicate(m, money(_, _)).
+    money(default, Cents) :- format("~2d EUR", [Cents]).
+
+format("~m~t~20|~w", [1250, x]) writes 12.50 EUR, blanks up to column 20 and
+x. The first argument is the number before the letter, or default.
 
 portray_clause/1,2,3 write a clause in the layout of SWI-Prolog. Each goal
 has a line of its own, the branches of a condition stand below each other,
@@ -910,6 +1030,43 @@ clauses return the same number, the ordinary cursor enumerates both
 proofs. Before a retry or a storage move, the unfinished results get
 fresh variables shared with the callers waiting for them.
 
+A call whose inputs are known and whose other arguments are distinct
+unbound variables can run as a function. Its clauses are then compiled
+by the generator of native code that the other dialects use for their
+equations. The clauses are tried in order. Before the body of one goes
+on without a cut, the later ones are refuted by their heads and first
+tests, so its answer is the only one. A goal in a condition or before a
+cut is asked for its first answer. Whatever the code cannot decide ends
+the run without a trace, and the search runs the call from the start: an
+error, a number that is no machine word, a goal with an effect, a second
+answer. For example, with
+
+    fib(0, 0). fib(1, 1).
+    fib(N, F) :- N > 1, A is N-1, B is N-2,
+        fib(A, X), fib(B, Y), F is X+Y.
+
+the call fib(24, F) runs as a function, and fib(N, 5) does not. Dynamic
+predicates take part. After a change their clauses are compiled again.
+
+Compound inputs are lent to the code, which opens a part when it first
+looks at it. A lookup in a large tree costs what it looks at, and a part
+that comes out again is the same term. Free variables, strings, floats
+and terms whose arguments the program assigns are handed on. A look at
+one of them ends the run.
+
+A result of some thousand elements that the clauses put together on
+their way back is left to the search, which can drop the parts that
+nobody reads while it is made.
+
+Cleanups, checks of determinism and the prompt see whether a call has
+left alternatives. For them the run also tells whether the search would
+have left one. A choice that fails then stands in its place.
+
+A predicate is compiled when it has been called often. Compiling and
+runs that came to nothing take a small share of the work so far, plus a
+constant. CETTA_PREPARED_PURE_NATIVE=0 turns this off, and the value
+eager compiles each call at its first use, which is meant for tests.
+
 A condition made only of protected type tests, term identity tests
 and arithmetic comparisons can select a branch without saving a
 choice. For example, (number(X), X>0 -> P ; Q) cannot leave a binding
@@ -1074,6 +1231,10 @@ cursor remains pinned between matching and capture. A repeated argument
 must first pass unification. A closed term test immediately before
 capture can reuse its first success across retries. The test still
 costs a step on each proof.
+
+aggregate_all/3 counts, adds and compares while its goal runs. It keeps
+no answer but, for max(X,W) and min(X,W), the witness of the best one so
+far. With another template it collects the answers first.
 
 Nested collections own separate answers. An outer findall can keep the
 current group while an inner bagof prepares the next one. Rollback, cut,
@@ -1244,6 +1405,12 @@ standard allows alternatives. They do not constitute certification.
             levels in an expression of library(clpfd) or in a value
             passed to or from Python, and include_depth for more than 128
             nested sources. Exhausted file descriptors give open_streams.
+
+            In the SWI profile the flag stack_limit bounds the terms and
+            goals of a query, by default at 1 GB. The number means what
+            it means in SWI-Prolog, whose terms are smaller, so more
+            than that is used here. A query that goes beyond it gets
+            resource_error(stack) at the next collection.
 
             When Prolog cannot grow a term arena, vector or symbol
             table, it raises error(resource_error(memory),'$query'/0).

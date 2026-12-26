@@ -246,9 +246,9 @@ Atom *pl_clause_head(Pl *p, Clause *c, Arena *dst) {
     Atom *head = pl_kept_atom(c->head);
     if (head)
         return head;
-    if (c->owner->dynamic && p->borrowed_epoch != p->clauses->epoch)
+    if (c->owner->movable && p->borrowed_epoch != p->clauses->epoch)
         return pl_frame_atom(p, dst, c->head, &(PlFrame){0});
-    Arena *home = c->owner->dynamic ? &p->clauses->arena : &p->db;
+    Arena *home = c->owner->movable ? &p->clauses->arena : &p->db;
     size_t before = home->live_bytes;
     head = pl_closed_atom(p, home, c->head);
     size_t grown = home->live_bytes - before;
@@ -522,7 +522,7 @@ Clause *pl_referenced(Pl *p, const Atom *reference) {
     Clause *c = pl_live(p, ref->id);
     if (c && c->died != UINT64_MAX)
         return NULL;
-    if (c && c->owner->dynamic)
+    if (c && c->owner->movable)
         p->borrowed_epoch = p->clauses->epoch;
     return c;
 }
@@ -571,9 +571,8 @@ bool pl_clause_property(Pl *p, const PlCall *call) {
             break;
         }
         case PREDICATE:
-            value = pl_owner_atom(p, r->owner);
-            if (!r->owner->module)
-                value = pl_term(p, ":", pl_symbol_atom(p, "user"), value);
+            value = pl_term(p, ":", pl_module_atom(p, r->owner->module),
+                            pl_indicator_atom(p, r->owner->name, r->owner->arity));
             break;
         case MODULE: value = pl_symbol_atom(p, r->context ? r->context : "user"); break;
         }

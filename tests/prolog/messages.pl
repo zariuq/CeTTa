@@ -159,4 +159,85 @@ law(caught(print_message([], greeting(1)), L), L, [[[]-greeting(1)]]).
 law(print_message([a], greeting(1)), x, raises(type_error(atom, [a]))).
 law((shown(kind([]), [a, nl], S), shown([], [a, nl], T)), S-T, ["a\n"-"a\n"]).
 
+% Every mistake that reading finds has its own words.
+mistake(cannot_start_term).
+mistake(end_of_clause).
+mistake(end_of_clause_expected).
+mistake(end_of_file).
+mistake(end_of_file_in_block_comment).
+mistake(end_of_file_in_quoted('\'')).
+mistake(end_of_file_in_quoted('"')).
+mistake(end_of_file_in_quoted('`')).
+mistake(end_of_file_in_quasi_quotation).
+mistake(end_of_string).
+mistake(illegal_number).
+mistake(operator_clash).
+mistake(operator_expected).
+mistake(operator_balance).
+mistake(quoted_punctuation).
+mistake(list_rest).
+mistake(punct(',', '.')).
+mistake(punct(';', ')')).
+mistake(undefined_char_escape(q)).
+mistake(undefined_char_escape('\\')).
+mistake(long_atom).
+mistake(long_string).
+mistake(float_overflow).
+mistake(a_word_of_the_program).
+mistake(own(1)).
+law((mistake(M), lines(error(syntax_error(M), _), S)), M-S,
+    [cannot_start_term-"P Syntax error: Illegal start of term\n",
+     end_of_clause-"P Syntax error: Unexpected end of clause\n",
+     end_of_clause_expected-"P Syntax error: End of clause expected\n",
+     end_of_file-"P Syntax error: Unexpected end of file\n",
+     end_of_file_in_block_comment-"P Syntax error: End of file in /* ... */ comment\n",
+     end_of_file_in_quoted('\'')-"P Syntax error: End of file in quoted atom\n",
+     end_of_file_in_quoted('"')-"P Syntax error: End of file in quoted string\n",
+     end_of_file_in_quoted('`')-"P Syntax error: End of file in quoted codes\n",
+     end_of_file_in_quasi_quotation-"P Syntax error: end_of_file_in_quasi_quotation\n",
+     end_of_string-"P Syntax error: end_of_string\n", illegal_number-"P Syntax error: Illegal number\n",
+     operator_clash-"P Syntax error: Operator priority clash\n",
+     operator_expected-"P Syntax error: Operator expected\n",
+     operator_balance-"P Syntax error: Unbalanced operator\n",
+     quoted_punctuation-"P Syntax error: Operand expected, unquoted comma or bar found\n",
+     list_rest-"P Syntax error: Unexpected comma or bar in rest of list\n",
+     punct(',', '.')-"P Syntax error: Unexpected `,' before `.'\n",
+     punct(;, ')')-"P Syntax error: Unexpected `;' before `)'\n",
+     undefined_char_escape(q)-"P Syntax error: Unknown character escape in quoted atom or string: `\\q'\n",
+     undefined_char_escape(\)-"P Syntax error: Unknown character escape in quoted atom or string: `\\\\'\n",
+     long_atom-"P Syntax error: Atom too long (see style_check/1)\n",
+     long_string-"P Syntax error: String too long (see style_check/1)\n",
+     float_overflow-"P Syntax error: float_overflow\n",
+     a_word_of_the_program-"P Syntax error: a_word_of_the_program\n",
+     own(1)-"P Syntax error: own expected, found \"1\"\n"]).
+law((member(C, [file(f, 1, 2, 3), string("abc def", 3), string("abc def. ", 0), string("ab\ncd ef.", 4),
+     stream(s, 1, 2, 3), _]), lines(error(syntax_error(operator_expected), C), S)), C-S,
+    [file(f, 1, 2, 3)-"P f:1:3: Syntax error: Operator expected\n",
+     string("abc def", 3)-"P Syntax error: Operator expected\nP abc\nP ** here **\nP  def\n",
+     string("abc def. ", 0)-"P Syntax error: Operator expected\nP \nP ** here **\nP abc def. \n",
+     string("ab\ncd ef.", 4)-"P Syntax error: Operator expected\nP ab\nc\nP ** here **\nP d ef.\n",
+     stream(s, 1, 2, 3)-"P Stream s:1:3 Syntax error: Operator expected\n",
+     _-"P Syntax error: Operator expected\n"]).
+
+% What a name that only a file can have a meaning for says to who calls it.
+law((member(P, [(:-)/2, (:-)/1, (?-)/1, (=>)/2, (-->)/2, (^)/2, (:-)/3, m:(:-)/2, m:(?-)/1, ('|')/2,
+     []/0]), lines(error(existence_error(procedure, P), _), S), split_string(S, "\n", " P", Ls)), P-Ls,
+    [(:-)/2-["Unknown procedure: (:-)/2", "Rules must be loaded from a file",
+     "See FAQ at https://www.swi-prolog.org/FAQ/ToplevelMode.html", ""],
+     (:-)/1-["Unknown procedure: (:-)/1", "Directives must be loaded from a file",
+     "See FAQ at https://www.swi-prolog.org/FAQ/ToplevelMode.html", ""],
+     (?-)/1-["Unknown procedure: (?-)/1", "?- is the Prolog prompt",
+     "See FAQ at https://www.swi-prolog.org/FAQ/ToplevelMode.html", ""],
+     (=>)/2-["Unknown procedure: (=>)/2", "Rules must be loaded from a file",
+     "See FAQ at https://www.swi-prolog.org/FAQ/ToplevelMode.html", ""],
+     (-->)/2-["Unknown procedure: (-->)/2", "However, there are definitions for:", "(*->)/2 [built-in]",
+     ""], (^)/2-["Unknown procedure: (^)/2",
+     "^/2 can only appear as the 2nd argument of setof/3 and bagof/3", ""],
+     (:-)/3-["Unknown procedure: (:-)/3", ""], (m:(:-)/2)-["Unknown procedure: m:(:-)/2", ""],
+     (m:(?-)/1)-["Unknown procedure: m:(?-)/1", ""], ('|')/2-["Unknown procedure: ('|')/2", ""],
+     []/0-["Unknown procedure: []/0", ""]]).
+law(lines(no_current_module(messages_nowhere), S), S,
+    ["P messages_nowhere is not a current module (created)\n"]).
+law(lines(discontiguous((a/1, b/2)), S), S, ["P Unknown message: discontiguous a/1,b/2\n"]).
+
 :- initialization(( check_laws(messages), halt )).

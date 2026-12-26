@@ -1,7 +1,5 @@
-use mork::space::Space;
 use mork_expr::{Bindings, Expr, ExprEnv, ExprZipper, Tag, item_byte, maybe_byte_item};
 use mork_frontend::bytestring_parser::{Context, Parser, ParserError};
-use mork_interning::WritePermit;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -23,17 +21,22 @@ pub fn bindings_in_key_order(bindings: &Bindings) -> impl Iterator<Item = ((u8, 
 }
 
 mod counted_pathmap;
+mod long_symbols;
 mod mork_access;
+mod value_items;
+pub use value_items::{ValueCycle, ValueItem, ValueItems};
+pub use long_symbols::{read_act, run_in_space, write_act};
+use long_symbols::{SymbolNumber, symbol_number, symbol_text};
 pub use mork_access::{bridge_query_multi, bridge_unify, with_mork_access};
 #[cfg(feature = "pathmap-space")]
 mod counted_query_index;
 
 pub use counted_pathmap::{
-    CountedDetailedPacketRows, CountedDetailedRow, CountedEntry, CountedGeneralQueryCursor,
+    CountedDetailedPacketRows, CountedEntry, CountedGeneralQueryCursor,
     counted_contains_expr, counted_entries, counted_exact_count, counted_exact_entry, counted_expr_row_packet,
     counted_factor_candidates, counted_insert_expr, counted_insert_expr_batch,
     counted_insert_expr_batch_cached, counted_insert_expr_cached, counted_insert_expr_count_cached,
-    counted_logical_size, counted_query_only_packet_rows, counted_query_rows_detailed,
+    counted_logical_size, counted_query_only_packet_rows,
     counted_query_rows_detailed_packet_rows, counted_remove_expr_batch,
     counted_remove_expr_batch_cached, counted_remove_one_expr, counted_remove_one_expr_cached,
     counted_sexpr_text, counted_sync_cached_logical_size, counted_unique_size,
@@ -48,16 +51,15 @@ pub use counted_query_index::{
     FlatCountedQueryCursor, FlatCountedQueryIndex, FlatSemiNaiveQueryCursor,
 };
 
-struct BridgeExprParser<'a> {
+struct BridgeExprParser {
     small_buf: [u8; 64],
-    large_buf: [u8; 8],
-    write_permit: WritePermit<'a>,
+    large_buf: SymbolNumber,
 }
 
-impl Parser for BridgeExprParser<'_> {
+impl Parser for BridgeExprParser {
     fn tokenizer<'r>(&mut self, s: &[u8]) -> &'r [u8] {
         if s.len() > 63 {
-            self.large_buf = self.write_permit.get_sym_or_insert(s);
+            self.large_buf = symbol_number(s);
             return unsafe { std::mem::transmute(&self.large_buf[..]) };
         }
         self.small_buf[..s.len()].copy_from_slice(s);
@@ -65,17 +67,12 @@ impl Parser for BridgeExprParser<'_> {
     }
 }
 
-impl<'a> BridgeExprParser<'a> {
-    fn new(space: &'a Space) -> Result<Self, String> {
-        let write_permit = space
-            .sm
-            .try_aquire_permission()
-            .map_err(|_| "failed to acquire bridge symbol-table write permission".to_string())?;
-        Ok(Self {
+impl BridgeExprParser {
+    fn new() -> Self {
+        Self {
             small_buf: [0; 64],
-            large_buf: [0; 8],
-            write_permit,
-        })
+            large_buf: Default::default(),
+        }
     }
 }
 
@@ -92,7 +89,7 @@ impl<'a> BridgeExprParser<'a> {
 /// through it, so the invariant cannot be lost by adding another caller. Clearing on entry
 /// rather than exit also covers the first expression and survives any future early return.
 fn parse_one_expr(
-    parser: &mut BridgeExprParser<'_>,
+    parser: &mut BridgeExprParser,
     context: &mut Context<'_>,
     capacity: usize,
     what: &str,
@@ -117,9 +114,9 @@ fn encoded_text_capacity(input_bytes: usize) -> usize {
     input_bytes.saturating_mul(2).max(1)
 }
 
-pub fn bridge_parse_single_expr(space: &mut Space, input: &[u8]) -> Result<Vec<u8>, String> {
+pub fn bridge_parse_single_expr(input: &[u8]) -> Result<Vec<u8>, String> {
     let capacity = encoded_text_capacity(input.len());
-    let mut parser = BridgeExprParser::new(space)?;
+    let mut parser = BridgeExprParser::new();
     let mut context = Context::new(input);
 
     let parse_buffer = parse_one_expr(&mut parser, &mut context, capacity, "pattern")?;
@@ -132,8 +129,8 @@ pub fn bridge_parse_single_expr(space: &mut Space, input: &[u8]) -> Result<Vec<u
     Ok(parse_buffer)
 }
 
-pub fn bridge_parse_expr_chunk(space: &mut Space, input: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-    let mut parser = BridgeExprParser::new(space)?;
+pub fn bridge_parse_expr_chunk(input: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    let mut parser = BridgeExprParser::new();
     let mut context = Context::new(input);
     let mut out = Vec::new();
 
@@ -153,8 +150,8 @@ pub fn bridge_parse_expr_chunk(space: &mut Space, input: &[u8]) -> Result<Vec<Ve
 }
 
 #[cfg(test)]
-fn parse_single_expr(space: &mut Space, input: &[u8]) -> Result<Vec<u8>, String> {
-    bridge_parse_single_expr(space, input)
+fn parse_single_expr(input: &[u8]) -> Result<Vec<u8>, String> {
+    bridge_parse_single_expr(input)
 }
 
 #[cfg(test)]
@@ -293,19 +290,14 @@ fn read_bridge_packet_u32(input: &[u8], offset: &mut usize) -> Result<u32, Strin
 }
 
 /// Normalize the length-delimited bridge expression wire format into the
-/// compact expression representation owned by `space`.
+/// compact expression representation.
 ///
-/// Symbols longer than the compact format's 63-byte inline limit are interned
-/// in the target space and represented by their eight-byte symbol handle.
-/// The input remains independent of any particular MORK symbol table.
-pub fn bridge_expr_packet_to_bytes(space: &Space, input: &[u8]) -> Result<Vec<u8>, String> {
+/// Symbols longer than the compact format's 63-byte inline limit are
+/// represented by their number.
+pub fn bridge_expr_packet_to_bytes(input: &[u8]) -> Result<Vec<u8>, String> {
     if input.is_empty() {
         return Err("bridge expr packet must not be empty".to_string());
     }
-    let write_permit = space
-        .sm
-        .try_aquire_permission()
-        .map_err(|_| "failed to acquire bridge symbol-table write permission".to_string())?;
     let mut offset = 0usize;
     let mut pending = 1usize;
     let mut introduced_vars = 0usize;
@@ -348,9 +340,9 @@ pub fn bridge_expr_packet_to_bytes(space: &Space, input: &[u8]) -> Result<Vec<u8
                     compact.push(item_byte(Tag::SymbolSize(symbol_len as u8)));
                     compact.extend_from_slice(symbol);
                 } else {
-                    let handle = write_permit.get_sym_or_insert(symbol);
-                    compact.push(item_byte(Tag::SymbolSize(handle.len() as u8)));
-                    compact.extend_from_slice(&handle);
+                    let number = symbol_number(symbol);
+                    compact.push(item_byte(Tag::SymbolSize(number.len() as u8)));
+                    compact.extend_from_slice(&number);
                 }
             }
             BRIDGE_VALUE_TAG_NEWVAR => {
@@ -391,59 +383,19 @@ pub fn bridge_expr_packet_to_bytes(space: &Space, input: &[u8]) -> Result<Vec<u8
     Ok(compact)
 }
 
-pub fn stable_bridge_expr_bytes(space: &Space, expr: Expr) -> Result<Vec<u8>, String> {
-    let sym_table = space.sym_table();
+pub fn stable_bridge_expr_packet_bytes(expr: Expr) -> Result<Vec<u8>, String> {
     let mut encoded = Vec::new();
-    let mut ez = ExprZipper::new(expr);
-
-    loop {
-        match ez.item() {
-            Ok(Tag::NewVar) => encoded.push(item_byte(Tag::NewVar)),
-            Ok(Tag::VarRef(index)) => encoded.push(item_byte(Tag::VarRef(index))),
-            Ok(Tag::Arity(arity)) => encoded.push(item_byte(Tag::Arity(arity))),
-            Ok(Tag::SymbolSize(_)) => unreachable!("ExprZipper::item returns Err for symbol bytes"),
-            Err(symbol) => {
-                let bridge_symbol = if symbol.len() == 8 {
-                    let mut handle = [0u8; 8];
-                    handle.copy_from_slice(symbol);
-                    sym_table.get_bytes(handle).unwrap_or(symbol)
-                } else {
-                    symbol
-                };
-                if bridge_symbol.is_empty() || bridge_symbol.len() >= 64 {
-                    return Err(format!(
-                        "stable bridge expr symbol must be 1..63 bytes, got {}",
-                        bridge_symbol.len()
-                    ));
-                }
-                encoded.push(item_byte(Tag::SymbolSize(bridge_symbol.len() as u8)));
-                encoded.extend_from_slice(bridge_symbol);
-            }
-        }
-        if !ez.next() {
-            break;
-        }
-    }
-
-    validate_expr_bytes(&encoded)?;
-    Ok(encoded)
-}
-
-pub fn stable_bridge_expr_packet_bytes(space: &Space, expr: Expr) -> Result<Vec<u8>, String> {
-    let mut encoded = Vec::new();
-    append_stable_bridge_expr_packet_bytes(space, expr, &mut encoded)?;
+    append_stable_bridge_expr_packet_bytes(expr, &mut encoded)?;
     Ok(encoded)
 }
 
 /// Append the packet encoding without an intermediate value buffer.
 /// On an encoding error, leave the caller's existing bytes unchanged.
 pub fn append_stable_bridge_expr_packet_bytes(
-    space: &Space,
     expr: Expr,
     encoded: &mut Vec<u8>,
 ) -> Result<(), String> {
     let start = encoded.len();
-    let sym_table = space.sym_table();
     let mut ez = ExprZipper::new(expr);
 
     loop {
@@ -459,17 +411,13 @@ pub fn append_stable_bridge_expr_packet_bytes(
             }
             Ok(Tag::SymbolSize(_)) => unreachable!("ExprZipper::item returns Err for symbol bytes"),
             Err(symbol) => {
-                let bridge_symbol = if symbol.len() == 8 {
-                    let mut handle = [0u8; 8];
-                    handle.copy_from_slice(symbol);
-                    sym_table.get_bytes(handle).unwrap_or(symbol)
-                } else {
-                    symbol
+                let bridge_symbol = match symbol_text(symbol) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        encoded.truncate(start);
+                        return Err(error);
+                    }
                 };
-                if bridge_symbol.is_empty() {
-                    encoded.truncate(start);
-                    return Err("stable bridge expr packet symbol must not be empty".to_string());
-                }
                 encoded.push(BRIDGE_VALUE_TAG_SYMBOL);
                 append_u32_be(encoded, bridge_symbol.len() as u32);
                 encoded.extend_from_slice(bridge_symbol);
@@ -483,32 +431,28 @@ pub fn append_stable_bridge_expr_packet_bytes(
     Ok(())
 }
 
-pub fn bridge_expr_text(space: &Space, expr: Expr) -> Result<Vec<u8>, String> {
-    let sym_table = space.sym_table();
+fn expr_text(
+    expr: Expr,
+    variable: impl Fn(u8, bool) -> &'static str,
+) -> Result<Vec<u8>, String> {
     let error = RefCell::new(None::<String>);
     let mut out = Vec::new();
     expr.serialize2(
         &mut out,
         |s| {
-            let resolved = if s.len() == 8 {
-                let mut handle = [0u8; 8];
-                handle.copy_from_slice(s);
-                sym_table.get_bytes(handle).unwrap_or(s)
-            } else {
-                s
-            };
-            match std::str::from_utf8(resolved) {
+            let text = symbol_text(s).and_then(|text| {
+                std::str::from_utf8(text)
+                    .map_err(|err| format!("bridge expr symbol was not valid utf8: {err}"))
+            });
+            match text {
                 Ok(text) => unsafe { std::mem::transmute(text) },
                 Err(err) => {
-                    *error.borrow_mut() =
-                        Some(format!("bridge expr symbol was not valid utf8: {err}"));
+                    *error.borrow_mut() = Some(err);
                     ""
                 }
             }
         },
-        |index, is_new| {
-            if is_new { "$" } else { bridge_ref_name(index) }
-        },
+        variable,
     );
     if let Some(err) = error.into_inner() {
         return Err(err);
@@ -516,35 +460,21 @@ pub fn bridge_expr_text(space: &Space, expr: Expr) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-pub fn bridge_expr_env_text(space: &Space, expr_env: ExprEnv) -> Result<Vec<u8>, String> {
-    let sym_table = space.sym_table();
-    let error = RefCell::new(None::<String>);
-    let mut out = Vec::new();
-    expr_env.subsexpr().serialize2(
-        &mut out,
-        |s| {
-            let resolved = if s.len() == 8 {
-                let mut handle = [0u8; 8];
-                handle.copy_from_slice(s);
-                sym_table.get_bytes(handle).unwrap_or(s)
-            } else {
-                s
-            };
-            match std::str::from_utf8(resolved) {
-                Ok(text) => unsafe { std::mem::transmute(text) },
-                Err(err) => {
-                    *error.borrow_mut() =
-                        Some(format!("bridge env symbol was not valid utf8: {err}"));
-                    ""
-                }
-            }
-        },
-        |index, _is_new| bridge_env_var_name(expr_env.n, index),
-    );
-    if let Some(err) = error.into_inner() {
-        return Err(err);
-    }
-    Ok(out)
+pub fn bridge_expr_text(expr: Expr) -> Result<Vec<u8>, String> {
+    expr_text(expr, |index, is_new| {
+        if is_new { "$" } else { bridge_ref_name(index) }
+    })
+}
+
+/// The text of an expression with its variables named as MORK prints them: `$a`, `$b`, ...
+pub fn named_expr_text(expr: Expr) -> Result<Vec<u8>, String> {
+    expr_text(expr, |index, _is_new| Expr::VARNAMES[index as usize])
+}
+
+pub fn bridge_expr_env_text(expr_env: ExprEnv) -> Result<Vec<u8>, String> {
+    expr_text(expr_env.subsexpr(), |index, _is_new| {
+        bridge_env_var_name(expr_env.n, index)
+    })
 }
 
 #[cfg(test)]
@@ -588,12 +518,11 @@ mod bridge_packet_tests {
         }
         cases.push(format!("({})", vec!["x"; 30].join(" ")).into_bytes());
         for input in cases {
-            let space = Space::new();
             let capacity = encoded_text_capacity(input.len());
             let parse = |capacity, guarded| {
                 let mut bytes = vec![0u8; capacity + if guarded { 64 } else { 0 }];
                 if guarded { bytes[capacity..].fill(0xa5); }
-                let mut parser = BridgeExprParser::new(&space).unwrap();
+                let mut parser = BridgeExprParser::new();
                 let mut context = Context::new(&input);
                 let mut target = ExprZipper::new(Expr { ptr: bytes.as_mut_ptr() });
                 let outcome = parser.sexpr(&mut context, &mut target);
@@ -657,58 +586,53 @@ mod bridge_packet_tests {
 
     #[test]
     fn length_delimited_packet_interns_and_roundtrips_long_symbols() {
-        let space = Space::new();
         let long = vec![b'x'; 256];
         let mut packet = vec![BRIDGE_VALUE_TAG_ARITY];
         packet.extend_from_slice(&2u32.to_be_bytes());
         push_symbol(&mut packet, b"doc");
         push_symbol(&mut packet, &long);
 
-        let compact = bridge_expr_packet_to_bytes(&space, &packet).unwrap();
+        let compact = bridge_expr_packet_to_bytes(&packet).unwrap();
         let expr = Expr {
             ptr: compact.as_ptr().cast_mut(),
         };
         assert_eq!(
-            stable_bridge_expr_packet_bytes(&space, expr).unwrap(),
+            stable_bridge_expr_packet_bytes(expr).unwrap(),
             packet
         );
     }
 
     #[test]
     fn packet_append_preserves_prefix_and_wide_value_bytes() {
-        let space = Space::new();
         let mut packet = vec![BRIDGE_VALUE_TAG_ARITY];
         packet.extend_from_slice(&3u32.to_be_bytes());
         push_symbol(&mut packet, b"row");
         push_symbol(&mut packet, &vec![b'x'; 256]);
         packet.extend_from_slice(&[BRIDGE_VALUE_TAG_NEWVAR]);
-        let compact = bridge_expr_packet_to_bytes(&space, &packet).unwrap();
+        let compact = bridge_expr_packet_to_bytes(&packet).unwrap();
         let expr = Expr { ptr: compact.as_ptr().cast_mut() };
         let mut out = vec![0xa5, 0x5a];
-        append_stable_bridge_expr_packet_bytes(&space, expr, &mut out).unwrap();
+        append_stable_bridge_expr_packet_bytes(expr, &mut out).unwrap();
         assert_eq!(&out[..2], &[0xa5, 0x5a]);
         assert_eq!(&out[2..], packet);
     }
 
     #[test]
-    fn packet_append_rolls_back_partial_value_on_empty_symbol_error() {
-        let space = Space::new();
-        let empty_symbol = space.sm.try_aquire_permission().unwrap().get_sym_or_insert(b"");
+    fn packet_append_rolls_back_partial_value_on_unknown_long_symbol() {
         let mut compact = vec![item_byte(Tag::Arity(2)), item_byte(Tag::SymbolSize(1)), b'a',
-                               item_byte(Tag::SymbolSize(8))];
-        compact.extend_from_slice(&empty_symbol);
+                               item_byte(Tag::SymbolSize(17))];
+        compact.extend_from_slice(&[0xff; 17]);
         let expr = Expr { ptr: compact.as_ptr().cast_mut() };
         let mut out = vec![0xa5, 0x5a];
-        assert!(append_stable_bridge_expr_packet_bytes(&space, expr, &mut out)
-            .unwrap_err().contains("must not be empty"));
+        assert!(append_stable_bridge_expr_packet_bytes(expr, &mut out)
+            .unwrap_err().contains("is not known"));
         assert_eq!(out, vec![0xa5, 0x5a]);
     }
 
     #[test]
     fn length_delimited_packet_rejects_unintroduced_variable_references() {
-        let space = Space::new();
         let packet = [BRIDGE_VALUE_TAG_VARREF, 0];
-        let err = bridge_expr_packet_to_bytes(&space, &packet).unwrap_err();
+        let err = bridge_expr_packet_to_bytes(&packet).unwrap_err();
         assert!(err.contains("before introduction"));
     }
 }

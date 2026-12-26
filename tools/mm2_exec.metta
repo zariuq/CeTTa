@@ -10,9 +10,10 @@
 ;
 ; A step follows native MM2's important ordering: collect every instantiated
 ; output before performing any write, consume the queue item, finalize the
-; outputs, then continue.  Reflective exec queries are rejected by the basic
-; translator, so omitting exec atoms from the data space is unobservable in
-; the supported subset.
+; outputs, then continue.  The sinks of a template finish in its order: each
+; with the outputs of every match, before the next one begins.  Reflective exec
+; queries are rejected by the basic translator, so omitting exec atoms from the
+; data space is unobservable in the supported subset.
 ; Every stored datum is wrapped in mm2-data, so removal also works for bare
 ; symbols and empty expressions under each dialect's data rules.
 
@@ -49,12 +50,20 @@
 (= (mm2-ops $space $ops)
    (foldl-atom $ops () $acc $op (mm2-op $space $op)))
 
-(= (mm2-apply $space (mm2ops $ops))
-   (mm2-ops $space $ops))
+; An instance is (mm2ops OPERATION...), one operation for each sink.
+(= (mm2-finish $space $instances)
+   (if (== $instances ())
+       ()
+       (mm2-finish-sinks $space
+         (map-atom $instances $instance (cdr-atom $instance)))))
 
-(= (mm2-apply-all $space $instances)
-   (foldl-atom $instances () $acc $instance
-     (mm2-apply $space $instance)))
+(= (mm2-finish-sinks $space $outputs)
+   (if (== (car-atom $outputs) ())
+       ()
+       (let* (($sink (map-atom $outputs $ops (car-atom $ops)))
+              ($done (mm2-ops $space $sink))
+              ($rest (map-atom $outputs $ops (cdr-atom $ops))))
+         (mm2-finish-sinks $space $rest))))
 
 (= (mm2-fill-count $term $value)
    (if (== $term MM2_COUNT_SLOT)
@@ -105,7 +114,7 @@
 
 (= (mm2-step $space (mm2write $query $template))
    (let* (($instances (collapse (match $space $query $template)))
-          ($done (mm2-apply-all $space $instances)))
+          ($done (mm2-finish $space $instances)))
      ()))
 
 (= (mm2-step $space (mm2count $query $out $counted))

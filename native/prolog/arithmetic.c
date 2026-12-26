@@ -1096,10 +1096,10 @@ static Term *observed(Evaluation *state, Expression t) {
     Pl *p = state->p;
     if (t.kind == LIVE)
         return deref(t.cell);
-    if (t.kind == TEMPLATE_SLOT)
-        t.atom = pl_tag(t.cell) == VARIABLE
-                     ? state->frame->slots[pl_variable_id(t.cell)]
-                     : pl_frame_atom(p, &p->run.scan->terms, t.cell, state->frame);
+    if (t.kind == TEMPLATE_SLOT) {
+        pl_complete_slots(p->run.scan, state->frame);
+        t.atom = pl_frame_atom(p, &p->run.scan->terms, t.cell, state->frame);
+    }
     return t.atom ? pl_observe_term(p, p->run.scan->projection, t.atom) : variable(p);
 }
 static bool no_character(Pl *p, Term *x) {

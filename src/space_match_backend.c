@@ -40,10 +40,10 @@
 #define IMPORTED_MORK_MULTI_REF_V3_FLAG_MULTI_REF_GROUPS 0x0004u
 #define IMPORTED_MORK_MULTI_REF_V3_FLAG_DIRECT_MULTIPLICITIES 0x0008u
 #define IMPORTED_MORK_QUERY_ONLY_V2_FLAG_WIDE_TOKENS 0x0010u
-#define IMPORTED_MORK_TAG_VARREF_MASK 0xC0u
-#define IMPORTED_MORK_TAG_VARREF_PREFIX 0x80u
-#define IMPORTED_MORK_TAG_SYMBOL_PREFIX 0xC0u
-#define IMPORTED_MORK_TAG_NEWVAR 0xC0u
+#define IMPORTED_MORK_VALUE_PACKET_FLAGS                \
+    (IMPORTED_MORK_QUERY_ONLY_V2_FLAG_QUERY_KEYS_ONLY | \
+     IMPORTED_MORK_QUERY_ONLY_V2_FLAG_RAW_EXPR_BYTES |  \
+     IMPORTED_MORK_QUERY_ONLY_V2_FLAG_WIDE_TOKENS)
 #define IMPORTED_MORK_WIDE_TAG_ARITY 0x00u
 #define IMPORTED_MORK_WIDE_TAG_SYMBOL 0x01u
 #define IMPORTED_MORK_WIDE_TAG_NEWVAR 0x02u
@@ -2648,7 +2648,6 @@ static __thread const ImportedOpeningScope *g_imported_opening_scope = NULL;
 typedef enum {
     IMPORTED_BRIDGE_EXPR_DECODE_ERROR = 0,
     IMPORTED_BRIDGE_EXPR_DECODE_OK = 1,
-    IMPORTED_BRIDGE_EXPR_DECODE_NEEDS_TEXT_FALLBACK = 2,
 } ImportedBridgeExprDecodeResult;
 
 typedef struct {
@@ -2717,22 +2716,14 @@ static bool imported_bridge_read_u64(const uint8_t *packet, size_t len, size_t *
                                      uint64_t *out);
 static bool imported_bridge_read_var_id(const uint8_t *packet, size_t len,
                                         size_t *off, VarId *out);
-static Atom *imported_bridge_parse_token_bytes(Arena *a,
-                                               const uint8_t *bytes,
-                                               uint32_t len,
-                                               bool exact_len_reliable,
-                                               bool *ok);
-static bool imported_bridge_parse_integer_token_id(TermUniverse *universe,
-                                                   const char *tok,
-                                                   AtomId *out_id);
+/* What the variable of a value stands for that has this INDEX: its new variables
+ * are numbered in the order in which they come. NULL if there is none. */
+typedef Atom *(*ImportedBridgeVariable)(void *context, Arena *a, uint32_t index);
+static Atom *imported_bridge_read_value(Arena *a, const uint8_t *expr, size_t len,
+                                        ImportedBridgeVariable variable,
+                                        void *context);
 static Atom *imported_bridge_parse_integer_token_atom(Arena *a,
                                                       const char *tok);
-static ImportedBridgeExprDecodeResult imported_bridge_expr_to_atom_id(
-    TermUniverse *universe,
-    Arena *scratch,
-    const uint8_t *expr,
-    size_t expr_len,
-    AtomId *out_id);
 static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id(
     TermUniverse *universe,
     Arena *scratch,
@@ -2745,7 +2736,6 @@ static Atom *imported_bridge_parse_value_raw_query_only_v2(
     uint32_t expr_len,
     uint8_t value_env,
     uint8_t value_flags,
-    bool wide_tokens,
     bool *value_ok);
 static void imported_bridge_value_varmap_init(ImportedBridgeValueVarMap *map);
 static void imported_bridge_value_varmap_free(ImportedBridgeValueVarMap *map);
@@ -2755,20 +2745,12 @@ static Atom *imported_bridge_parse_value_raw_multi_ref_v3(
     uint32_t expr_len,
     uint8_t value_env,
     uint8_t value_flags,
-    bool wide_tokens,
     ImportedBridgeValueVarMap *vars,
     bool *value_ok);
 static char *imported_bridge_build_conjunction_text(Arena *a, Atom **patterns,
                                                     CettaExprLen npatterns);
 static void imported_bridge_expr_memo_init(ImportedBridgeExprMemo *memo);
 static void imported_bridge_expr_memo_free(ImportedBridgeExprMemo *memo);
-static ImportedBridgeExprDecodeResult imported_bridge_expr_to_atom_id_cached(
-    TermUniverse *universe,
-    Arena *scratch,
-    ImportedBridgeExprMemo *memo,
-    const uint8_t *expr,
-    size_t expr_len,
-    AtomId *out_id);
 static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id_cached(
     TermUniverse *universe,
     Arena *scratch,
@@ -3291,39 +3273,6 @@ static bool imported_bridge_expr_memo_store(ImportedBridgeExprMemo *memo,
     return true;
 }
 
-static ImportedBridgeExprDecodeResult imported_bridge_expr_to_atom_id_cached(
-    TermUniverse *universe,
-    Arena *scratch,
-    ImportedBridgeExprMemo *memo,
-    const uint8_t *expr,
-    size_t expr_len,
-    AtomId *out_id) {
-    ImportedBridgeExprDecodeResult result = IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    AtomId atom_id = CETTA_ATOM_ID_NONE;
-
-    if (memo && imported_bridge_expr_memo_lookup(memo, expr, expr_len,
-                                                 &atom_id, &result)) {
-        if (out_id)
-            *out_id = atom_id;
-        return result;
-    }
-
-    result = imported_bridge_expr_to_atom_id(universe, scratch, expr, expr_len,
-                                             &atom_id);
-    if (memo && (result == IMPORTED_BRIDGE_EXPR_DECODE_OK ||
-                 result == IMPORTED_BRIDGE_EXPR_DECODE_NEEDS_TEXT_FALLBACK)) {
-        if (!imported_bridge_expr_memo_store(memo, expr, expr_len,
-                                             atom_id, result)) {
-            if (out_id)
-                *out_id = CETTA_ATOM_ID_NONE;
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        }
-    }
-    if (out_id)
-        *out_id = atom_id;
-    return result;
-}
-
 static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id_cached(
     TermUniverse *universe,
     Arena *scratch,
@@ -3356,25 +3305,6 @@ static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id_cac
     return result;
 }
 
-static bool imported_bridge_parse_integer_token_id(TermUniverse *universe,
-                                                   const char *tok,
-                                                   AtomId *out_id) {
-    if (!universe || !tok || !out_id)
-        return false;
-
-    char *canonical = cetta_bigint_canonicalize_owned(tok);
-    if (!canonical)
-        return false;
-
-    int64_t small = 0;
-    if (cetta_bigint_text_fits_i64(canonical, &small))
-        *out_id = tu_intern_int(universe, small);
-    else
-        *out_id = tu_intern_bigint(universe, canonical);
-    free(canonical);
-    return *out_id != CETTA_ATOM_ID_NONE;
-}
-
 static Atom *imported_bridge_parse_integer_token_atom(Arena *a,
                                                       const char *tok) {
     if (!a || !tok)
@@ -3392,105 +3322,11 @@ static Atom *imported_bridge_parse_integer_token_atom(Arena *a,
     return out;
 }
 
-static bool imported_bridge_parse_rational_token_id(TermUniverse *universe,
-                                                    const char *tok,
-                                                    AtomId *out_id) {
-    if (!universe || !tok || !out_id)
-        return false;
-    AtomId id = tu_intern_rational(universe, tok);
-    if (id == CETTA_ATOM_ID_NONE)
-        return false;
-    *out_id = id;
-    return true;
-}
-
 static Atom *imported_bridge_parse_rational_token_atom(Arena *a,
                                                        const char *tok) {
     if (!a || !tok)
         return NULL;
     return atom_rational(a, tok);
-}
-
-static ImportedBridgeExprDecodeResult imported_bridge_token_to_atom_id(
-    TermUniverse *universe,
-    Arena *scratch,
-    const uint8_t *bytes,
-    uint32_t len,
-    AtomId *out_id) {
-    if (!universe || !scratch || !bytes || !out_id || len == 0)
-        return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-
-    *out_id = CETTA_ATOM_ID_NONE;
-
-    /* Bridge tokens use 6-bit lengths. A 63-byte token is a semantic boundary:
-       the transport does not distinguish "exactly 63 bytes" from a longer token
-       that had to be truncated upstream, so the structural importer must defer
-       to the text path there. */
-    if (len == 63)
-        return IMPORTED_BRIDGE_EXPR_DECODE_NEEDS_TEXT_FALLBACK;
-
-    char *tok = arena_alloc(scratch, (size_t)len + 1u);
-    memcpy(tok, bytes, len);
-    tok[len] = '\0';
-
-    if (tok[0] == '"' && len >= 2 && tok[len - 1] == '"') {
-        size_t pos = 0;
-        AtomId parsed = parse_sexpr_to_id(universe, tok, &pos);
-        if (parsed == CETTA_ATOM_ID_NONE || pos != len)
-            return IMPORTED_BRIDGE_EXPR_DECODE_NEEDS_TEXT_FALLBACK;
-        *out_id = parsed;
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-    }
-
-    if (strcmp(tok, "True") == 0) {
-        *out_id = tu_intern_bool(universe, true);
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-    }
-    if (strcmp(tok, "False") == 0) {
-        *out_id = tu_intern_bool(universe, false);
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-    }
-    if (strcmp(tok, "PI") == 0) {
-        *out_id = tu_intern_float(universe, 3.14159265358979323846);
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-    }
-    if (strcmp(tok, "EXP") == 0) {
-        *out_id = tu_intern_float(universe, 2.71828182845904523536);
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-    }
-    if (strcmp(tok, "NaN") == 0) {
-        *out_id = tu_intern_float(universe, NAN);
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-    }
-    if (strcmp(tok, "inf") == 0) {
-        *out_id = tu_intern_float(universe, INFINITY);
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-    }
-    if (strcmp(tok, "-inf") == 0) {
-        *out_id = tu_intern_float(universe, -INFINITY);
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-    }
-
-    if (imported_bridge_parse_integer_token_id(universe, tok, out_id))
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-
-    if (strchr(tok, '/') &&
-        imported_bridge_parse_rational_token_id(universe, tok, out_id))
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-
-    if (strpbrk(tok, ".eE")) {
-        char *fendp = NULL;
-        /* Past the float range: the nearest float, as the parser reads it. */
-        double fval = strtod(tok, &fendp);
-        if (*fendp == '\0') {
-            *out_id = tu_intern_float(universe, fval);
-            return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-        }
-    }
-
-    const char *canonical = parser_canonicalize_namespace_token(scratch, tok);
-    *out_id = tu_intern_symbol(universe, symbol_intern_cstr(g_symbols, canonical));
-    return IMPORTED_BRIDGE_EXPR_DECODE_OK;
 }
 
 static ImportedBridgeExprVarSlot *imported_bridge_expr_varmap_get_or_add(
@@ -3518,171 +3354,10 @@ static ImportedBridgeExprVarSlot *imported_bridge_expr_varmap_get_or_add(
     return &vars->items[vars->len++];
 }
 
-static ImportedBridgeExprDecodeResult imported_bridge_expr_to_atom_id_rec(
-    TermUniverse *universe,
-    Arena *scratch,
-    const uint8_t *expr,
-    size_t expr_len,
-    size_t *off,
-    ImportedBridgeExprVarMap *vars,
-    uint8_t *introduced_vars,
-    AtomId *out_id) {
-    if (!universe || !scratch || !expr || !off || !out_id ||
-        !vars || !introduced_vars || *off >= expr_len)
-        return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    *out_id = CETTA_ATOM_ID_NONE;
-
-    uint8_t tag = expr[*off];
-    if (tag == IMPORTED_MORK_TAG_NEWVAR) {
-        ImportedBridgeExprVarSlot *slot =
-            imported_bridge_expr_varmap_get_or_add(vars, *introduced_vars);
-        if (!slot)
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        (*introduced_vars)++;
-        (*off)++;
-        *out_id = tu_intern_var(universe, slot->spelling, slot->var_id);
-        return *out_id != CETTA_ATOM_ID_NONE ? IMPORTED_BRIDGE_EXPR_DECODE_OK
-                                             : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    }
-    if ((tag & IMPORTED_MORK_TAG_VARREF_MASK) == IMPORTED_MORK_TAG_VARREF_PREFIX) {
-        uint8_t ref = (uint8_t)(tag & 0x3Fu);
-        ImportedBridgeExprVarSlot *slot =
-            imported_bridge_expr_varmap_get_or_add(vars, ref);
-        if (!slot)
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        (*off)++;
-        *out_id = tu_intern_var(universe, slot->spelling, slot->var_id);
-        return *out_id != CETTA_ATOM_ID_NONE ? IMPORTED_BRIDGE_EXPR_DECODE_OK
-                                             : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    }
-
-    if ((tag & IMPORTED_MORK_TAG_VARREF_MASK) == IMPORTED_MORK_TAG_SYMBOL_PREFIX) {
-        uint32_t sym_len = (uint32_t)(tag & 0x3Fu);
-        if (sym_len == 0 || *off + 1u + sym_len > expr_len)
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        ImportedBridgeExprDecodeResult result =
-            imported_bridge_token_to_atom_id(universe, scratch, expr + *off + 1u,
-                                             sym_len, out_id);
-        if (result != IMPORTED_BRIDGE_EXPR_DECODE_OK)
-            return result;
-        *off += 1u + sym_len;
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-    }
-
-    uint32_t arity = (uint32_t)(tag & 0x3Fu);
-    (*off)++;
-    AtomId *children = arity ? cetta_malloc(sizeof(AtomId) * arity) : NULL;
-    for (uint32_t i = 0; i < arity; i++) {
-        ImportedBridgeExprDecodeResult child_result =
-            imported_bridge_expr_to_atom_id_rec(universe, scratch, expr, expr_len,
-                                                off, vars, introduced_vars,
-                                                &children[i]);
-        if (child_result != IMPORTED_BRIDGE_EXPR_DECODE_OK) {
-            free(children);
-            return child_result;
-        }
-    }
-    *out_id = tu_expr_from_ids(universe, children, arity);
-    free(children);
-    return *out_id != CETTA_ATOM_ID_NONE ? IMPORTED_BRIDGE_EXPR_DECODE_OK
-                                         : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-}
-
-static ImportedBridgeExprDecodeResult imported_bridge_expr_to_atom_id(
-    TermUniverse *universe,
-    Arena *scratch,
-    const uint8_t *expr,
-    size_t expr_len,
-    AtomId *out_id) {
-    size_t off = 0;
-    uint8_t introduced_vars = 0;
-    ImportedBridgeExprVarMap vars;
-    imported_bridge_expr_varmap_init(&vars);
-    ImportedBridgeExprDecodeResult result =
-        imported_bridge_expr_to_atom_id_rec(universe, scratch, expr, expr_len,
-                                            &off, &vars, &introduced_vars, out_id);
-    if (result != IMPORTED_BRIDGE_EXPR_DECODE_OK) {
-        imported_bridge_expr_varmap_free(&vars);
-        return result;
-    }
-    if (off != expr_len) {
-        imported_bridge_expr_varmap_free(&vars);
-        return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    }
-    imported_bridge_expr_varmap_free(&vars);
-    return *out_id != CETTA_ATOM_ID_NONE
-        ? IMPORTED_BRIDGE_EXPR_DECODE_OK
-        : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-}
-
-static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id_rec(
-    Arena *scratch,
-    const uint8_t *expr,
-    size_t expr_len,
-    size_t *off,
-    ImportedBridgeExprVarMap *vars,
-    uint8_t *introduced_vars,
-    Atom **out_atom) {
-    if (!scratch || !expr || !off || !out_atom ||
-        !vars || !introduced_vars || *off >= expr_len)
-        return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-
-    uint8_t tag = expr[(*off)++];
-    switch (tag) {
-    case IMPORTED_MORK_WIDE_TAG_NEWVAR: {
-        ImportedBridgeExprVarSlot *slot =
-            imported_bridge_expr_varmap_get_or_add(vars, *introduced_vars);
-        if (!slot)
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        (*introduced_vars)++;
-        *out_atom = atom_var_with_spelling(scratch, slot->spelling, slot->var_id);
-        return *out_atom ? IMPORTED_BRIDGE_EXPR_DECODE_OK
-                         : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    }
-    case IMPORTED_MORK_WIDE_TAG_VARREF: {
-        if (*off >= expr_len)
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        ImportedBridgeExprVarSlot *slot =
-            imported_bridge_expr_varmap_get_or_add(vars, expr[(*off)++]);
-        if (!slot)
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        *out_atom = atom_var_with_spelling(scratch, slot->spelling, slot->var_id);
-        return *out_atom ? IMPORTED_BRIDGE_EXPR_DECODE_OK
-                         : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    }
-    case IMPORTED_MORK_WIDE_TAG_SYMBOL: {
-        uint32_t sym_len = 0;
-        bool ok = true;
-        if (!imported_bridge_read_u32(expr, expr_len, off, &sym_len) ||
-            sym_len == 0 || *off + sym_len > expr_len)
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        *out_atom = imported_bridge_parse_token_bytes(
-            scratch, expr + *off, sym_len, true, &ok);
-        if (!ok || !*out_atom)
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        *off += sym_len;
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-    }
-    case IMPORTED_MORK_WIDE_TAG_ARITY: {
-        uint32_t arity = 0;
-        if (!imported_bridge_read_u32(expr, expr_len, off, &arity))
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        Atom **children = arity ? arena_alloc(scratch, sizeof(Atom *) * arity) : NULL;
-        for (uint32_t i = 0; i < arity; i++) {
-            ImportedBridgeExprDecodeResult child_result =
-                imported_bridge_packet_expr_to_atom_id_rec(
-                    scratch, expr, expr_len, off, vars, introduced_vars,
-                    &children[i]);
-            if (child_result != IMPORTED_BRIDGE_EXPR_DECODE_OK)
-                return child_result;
-        }
-        *out_atom = atom_expr(scratch, children, arity);
-        return *out_atom ? IMPORTED_BRIDGE_EXPR_DECODE_OK
-                         : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    }
-    default:
-        return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    }
+static Atom *imported_bridge_own_variable(void *context, Arena *a, uint32_t index) {
+    ImportedBridgeExprVarSlot *slot =
+        imported_bridge_expr_varmap_get_or_add(context, (uint8_t)index);
+    return slot ? atom_var_with_spelling(a, slot->spelling, slot->var_id) : NULL;
 }
 
 static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id(
@@ -3694,24 +3369,14 @@ static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id(
     if (!universe || !scratch || !expr || !out_id || expr_len == 0)
         return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
 
-    size_t off = 0;
-    uint8_t introduced_vars = 0;
-    Atom *atom = NULL;
     ImportedBridgeExprVarMap vars;
     imported_bridge_expr_varmap_init(&vars);
-    ImportedBridgeExprDecodeResult result =
-        imported_bridge_packet_expr_to_atom_id_rec(
-            scratch, expr, expr_len, &off, &vars, &introduced_vars, &atom);
-    if (result != IMPORTED_BRIDGE_EXPR_DECODE_OK) {
-        imported_bridge_expr_varmap_free(&vars);
-        return result;
-    }
-    if (off != expr_len) {
-        imported_bridge_expr_varmap_free(&vars);
-        return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    }
-    *out_id = term_universe_store_atom_id(universe, NULL, atom);
+    Atom *atom = imported_bridge_read_value(scratch, expr, expr_len,
+                                            imported_bridge_own_variable, &vars);
     imported_bridge_expr_varmap_free(&vars);
+    if (!atom)
+        return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
+    *out_id = term_universe_store_atom_id(universe, NULL, atom);
     return *out_id != CETTA_ATOM_ID_NONE
         ? IMPORTED_BRIDGE_EXPR_DECODE_OK
         : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
@@ -4188,75 +3853,11 @@ fail:
     return false;
 }
 
-static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id_exact_rec(
-    Arena *scratch,
-    const uint8_t *expr,
-    size_t expr_len,
-    size_t *off,
-    ImportedOpeningContext *context,
-    uint16_t *introduced_vars,
-    Atom **out_atom) {
-    if (!scratch || !expr || !off || !out_atom || !introduced_vars ||
-        *off >= expr_len)
-        return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-
-    uint8_t tag = expr[(*off)++];
-    switch (tag) {
-    case IMPORTED_MORK_WIDE_TAG_NEWVAR: {
-        ImportedOpeningExactEntry *entry =
-            imported_opening_context_slot(context, *introduced_vars);
-        (*introduced_vars)++;
-        if (!entry || entry->kind != IMPORTED_MORK_OPEN_REF_EXACT)
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        *out_atom = atom_var_with_spelling(scratch, entry->spelling, entry->var_id);
-        return *out_atom ? IMPORTED_BRIDGE_EXPR_DECODE_OK
-                         : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    }
-    case IMPORTED_MORK_WIDE_TAG_VARREF: {
-        uint8_t slot = 0;
-        if (!imported_bridge_read_u8(expr, expr_len, off, &slot))
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        ImportedOpeningExactEntry *entry =
-            imported_opening_context_slot(context, slot);
-        if (!entry || entry->kind != IMPORTED_MORK_OPEN_REF_EXACT)
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        *out_atom = atom_var_with_spelling(scratch, entry->spelling, entry->var_id);
-        return *out_atom ? IMPORTED_BRIDGE_EXPR_DECODE_OK
-                         : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    }
-    case IMPORTED_MORK_WIDE_TAG_SYMBOL: {
-        uint32_t sym_len = 0;
-        bool ok = true;
-        if (!imported_bridge_read_u32(expr, expr_len, off, &sym_len) ||
-            sym_len == 0 || *off + sym_len > expr_len)
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        *out_atom = imported_bridge_parse_token_bytes(
-            scratch, expr + *off, sym_len, true, &ok);
-        if (!ok || !*out_atom)
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        *off += sym_len;
-        return IMPORTED_BRIDGE_EXPR_DECODE_OK;
-    }
-    case IMPORTED_MORK_WIDE_TAG_ARITY: {
-        uint32_t arity = 0;
-        if (!imported_bridge_read_u32(expr, expr_len, off, &arity))
-            return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-        Atom **children = arity ? arena_alloc(scratch, sizeof(Atom *) * arity) : NULL;
-        for (uint32_t i = 0; i < arity; i++) {
-            ImportedBridgeExprDecodeResult child_result =
-                imported_bridge_packet_expr_to_atom_id_exact_rec(
-                    scratch, expr, expr_len, off, context, introduced_vars,
-                    &children[i]);
-            if (child_result != IMPORTED_BRIDGE_EXPR_DECODE_OK)
-                return child_result;
-        }
-        *out_atom = atom_expr(scratch, children, arity);
-        return *out_atom ? IMPORTED_BRIDGE_EXPR_DECODE_OK
-                         : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    }
-    default:
-        return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    }
+static Atom *imported_bridge_exact_variable(void *context, Arena *a, uint32_t index) {
+    ImportedOpeningExactEntry *entry =
+        imported_opening_context_slot(context, (uint16_t)index);
+    return entry && entry->kind == IMPORTED_MORK_OPEN_REF_EXACT
+        ? atom_var_with_spelling(a, entry->spelling, entry->var_id) : NULL;
 }
 
 static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id_exact(
@@ -4269,13 +3870,9 @@ static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id_exa
     if (!universe || !scratch || !expr || !out_id || expr_len == 0)
         return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
 
-    size_t off = 0;
-    uint16_t introduced_vars = 0;
-    Atom *atom = NULL;
-    ImportedBridgeExprDecodeResult result =
-        imported_bridge_packet_expr_to_atom_id_exact_rec(
-            scratch, expr, expr_len, &off, context, &introduced_vars, &atom);
-    if (result != IMPORTED_BRIDGE_EXPR_DECODE_OK || off != expr_len)
+    Atom *atom = imported_bridge_read_value(
+        scratch, expr, expr_len, imported_bridge_exact_variable, context);
+    if (!atom)
         return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
     *out_id = term_universe_store_atom_id(universe, NULL, atom);
     return *out_id != CETTA_ATOM_ID_NONE
@@ -4283,156 +3880,38 @@ static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id_exa
         : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
 }
 
-static Atom *imported_bridge_parse_value_contextual_rec(
-    Arena *a,
-    const uint8_t *expr,
-    size_t len,
-    size_t *off,
-    ImportedOpeningContext *context,
-    ImportedBridgeVarMap *query_vars,
-    ImportedOpeningVarMap *atom_openings,
-    ImportedOpeningVarMap *cursor_openings,
-    uint16_t *introduced_vars,
-    bool *ok) {
-    if (!a || !expr || !off || !context || !query_vars || !atom_openings ||
-        !introduced_vars || !ok || !*ok || *off >= len) {
-        if (ok) *ok = false;
-        return NULL;
-    }
+typedef struct {
+    ImportedOpeningContext *context;
+    ImportedBridgeVarMap *query_vars;
+    ImportedOpeningVarMap *atom_openings, *cursor_openings;
+} ImportedBridgeOpened;
 
-    uint8_t tag = expr[(*off)++];
-    switch (tag) {
-    case IMPORTED_MORK_WIDE_TAG_NEWVAR: {
-        ImportedOpeningExactEntry *entry =
-            imported_opening_context_slot(context, *introduced_vars);
-        (*introduced_vars)++;
-        if (!entry) {
-            *ok = false;
-            return NULL;
-        }
-        if (entry->kind == IMPORTED_MORK_OPEN_REF_EXACT) {
-            return atom_var_with_spelling(a, entry->spelling, entry->var_id);
-        }
-        if (entry->kind == IMPORTED_MORK_OPEN_REF_QUERY_SLOT) {
-            ImportedBridgeVarSlot *slot =
-                imported_bridge_varmap_lookup(query_vars, entry->query_slot);
-            if (!slot) {
-                *ok = false;
-                return NULL;
-            }
-            return atom_var_with_spelling(a, slot->spelling, slot->var_id);
-        }
-        if (entry->kind == IMPORTED_MORK_OPEN_REF_MATCHED_EXACT) {
-            VarId opened_var_id = VAR_ID_NONE;
-            if (!imported_opening_var_map_get(
-                    atom_openings, entry->source_env,
-                    var_id_mix(entry->var_id), entry->var_id,
-                    &opened_var_id)) {
-                *ok = false;
-                return NULL;
-            }
-            return atom_var_with_spelling(
-                a, entry->spelling, opened_var_id);
-        }
-        if (entry->kind == IMPORTED_MORK_OPEN_REF_MATCHED_INSTANCE) {
-            VarId opened_var_id = VAR_ID_NONE;
-            if (!imported_opening_var_map_get(
-                    cursor_openings, entry->opening_instance,
-                    (uint64_t)entry->source_slot, entry->var_id,
-                    &opened_var_id)) {
-                *ok = false;
-                return NULL;
-            }
-            return atom_var_with_spelling(
-                a, entry->spelling, opened_var_id);
-        }
-        *ok = false;
+static Atom *imported_bridge_opened_variable(void *context, Arena *a, uint32_t index) {
+    const ImportedBridgeOpened *opened = context;
+    ImportedOpeningExactEntry *entry =
+        imported_opening_context_slot(opened->context, (uint16_t)index);
+    VarId var_id = VAR_ID_NONE;
+    if (!entry)
         return NULL;
+    switch (entry->kind) {
+    case IMPORTED_MORK_OPEN_REF_EXACT:
+        return atom_var_with_spelling(a, entry->spelling, entry->var_id);
+    case IMPORTED_MORK_OPEN_REF_QUERY_SLOT: {
+        ImportedBridgeVarSlot *slot =
+            imported_bridge_varmap_lookup(opened->query_vars, entry->query_slot);
+        return slot ? atom_var_with_spelling(a, slot->spelling, slot->var_id) : NULL;
     }
-    case IMPORTED_MORK_WIDE_TAG_VARREF: {
-        uint8_t slot_idx = 0;
-        if (!imported_bridge_read_u8(expr, len, off, &slot_idx)) {
-            *ok = false;
-            return NULL;
-        }
-        ImportedOpeningExactEntry *entry =
-            imported_opening_context_slot(context, slot_idx);
-        if (!entry) {
-            *ok = false;
-            return NULL;
-        }
-        if (entry->kind == IMPORTED_MORK_OPEN_REF_EXACT) {
-            return atom_var_with_spelling(a, entry->spelling, entry->var_id);
-        }
-        if (entry->kind == IMPORTED_MORK_OPEN_REF_QUERY_SLOT) {
-            ImportedBridgeVarSlot *slot =
-                imported_bridge_varmap_lookup(query_vars, entry->query_slot);
-            if (!slot) {
-                *ok = false;
-                return NULL;
-            }
-            return atom_var_with_spelling(a, slot->spelling, slot->var_id);
-        }
-        if (entry->kind == IMPORTED_MORK_OPEN_REF_MATCHED_EXACT) {
-            VarId opened_var_id = VAR_ID_NONE;
-            if (!imported_opening_var_map_get(
-                    atom_openings, entry->source_env,
-                    var_id_mix(entry->var_id), entry->var_id,
-                    &opened_var_id)) {
-                *ok = false;
-                return NULL;
-            }
-            return atom_var_with_spelling(
-                a, entry->spelling, opened_var_id);
-        }
-        if (entry->kind == IMPORTED_MORK_OPEN_REF_MATCHED_INSTANCE) {
-            VarId opened_var_id = VAR_ID_NONE;
-            if (!imported_opening_var_map_get(
-                    cursor_openings, entry->opening_instance,
-                    (uint64_t)entry->source_slot, entry->var_id,
-                    &opened_var_id)) {
-                *ok = false;
-                return NULL;
-            }
-            return atom_var_with_spelling(
-                a, entry->spelling, opened_var_id);
-        }
-        *ok = false;
-        return NULL;
-    }
-    case IMPORTED_MORK_WIDE_TAG_SYMBOL: {
-        uint32_t sym_len = 0;
-        if (!imported_bridge_read_u32(expr, len, off, &sym_len) ||
-            sym_len == 0 || *off + sym_len > len) {
-            *ok = false;
-            return NULL;
-        }
-        Atom *atom = imported_bridge_parse_token_bytes(
-            a, expr + *off, sym_len, true, ok);
-        if (!*ok)
-            return NULL;
-        *off += sym_len;
-        return atom;
-    }
-    case IMPORTED_MORK_WIDE_TAG_ARITY: {
-        uint32_t arity = 0;
-        if (!imported_bridge_read_u32(expr, len, off, &arity)) {
-            *ok = false;
-            return NULL;
-        }
-        Atom **elems = arity ? arena_alloc(a, sizeof(Atom *) * arity) : NULL;
-        for (uint32_t i = 0; i < arity; i++) {
-            elems[i] = imported_bridge_parse_value_contextual_rec(
-                a, expr, len, off, context, query_vars, atom_openings,
-                cursor_openings,
-                introduced_vars, ok);
-            if (!*ok)
-                return NULL;
-        }
-        return atom_expr(a, elems, arity);
-    }
+    case IMPORTED_MORK_OPEN_REF_MATCHED_EXACT:
+        return imported_opening_var_map_get(
+                   opened->atom_openings, entry->source_env,
+                   var_id_mix(entry->var_id), entry->var_id, &var_id)
+            ? atom_var_with_spelling(a, entry->spelling, var_id) : NULL;
+    case IMPORTED_MORK_OPEN_REF_MATCHED_INSTANCE:
+        return imported_opening_var_map_get(
+                   opened->cursor_openings, entry->opening_instance,
+                   (uint64_t)entry->source_slot, entry->var_id, &var_id)
+            ? atom_var_with_spelling(a, entry->spelling, var_id) : NULL;
     default:
-        *ok = false;
         return NULL;
     }
 }
@@ -4447,21 +3926,15 @@ static Atom *imported_bridge_parse_value_contextual(
     ImportedOpeningVarMap *atom_openings,
     ImportedOpeningVarMap *cursor_openings,
     bool *ok) {
-    size_t off = 0;
-    uint16_t introduced_vars = 0;
     if (!ok || !*ok || !expr || expr_len == 0 || !context || !query_vars ||
         !atom_openings || value_flags != 0) {
         if (ok) *ok = false;
         return NULL;
     }
-    Atom *value = imported_bridge_parse_value_contextual_rec(
-        a, expr, expr_len, &off, context, query_vars, atom_openings,
-        cursor_openings,
-        &introduced_vars, ok);
-    if (!*ok || off != expr_len) {
-        *ok = false;
-        return NULL;
-    }
+    ImportedBridgeOpened opened = {context, query_vars, atom_openings, cursor_openings};
+    Atom *value = imported_bridge_read_value(
+        a, expr, expr_len, imported_bridge_opened_variable, &opened);
+    *ok = value != NULL;
     return value;
 }
 
@@ -5128,87 +4601,39 @@ SpaceBridgeImportResult space_match_backend_import_bridge_space(
     space_settle_marks(dst);
     Arena scratch;
     ImportedBridgeExprMemo memo;
-    CettaMorkCursorHandle *cursor = NULL;
     /* The atoms decoded, in the bridge's order, which DST takes once every
      * one is decoded.  They wait as their ids: a space holding them would
      * keep their facts in relations, apart from the occurrences its storage
      * lists.  Collection waits with them, since no space holds them. */
     AtomId *items = NULL;
     CettaCount items_len = 0;
-    CettaCount items_cap = 0;
-    TermUniverse *universe = NULL;
-    SpaceBridgeImportResult outcome = SPACE_BRIDGE_IMPORT_ERROR;
 
     if (out_loaded)
         *out_loaded = 0;
     if (!dst || !bridge)
         return SPACE_BRIDGE_IMPORT_ERROR;
-    if (!dst->native.universe)
+    TermUniverse *universe = dst->native.universe;
+    if (!universe)
         return SPACE_BRIDGE_IMPORT_NEEDS_TEXT_FALLBACK;
-    universe = dst->native.universe;
 
     arena_init(&scratch);
     imported_bridge_expr_memo_init(&memo);
     term_universe_collection_inhibit_enter(universe);
-    cursor = cetta_mork_bridge_cursor_new(bridge);
-    if (!cursor) {
-        if (!imported_bridge_decode_expr_atoms_from_dump(
-                universe, &scratch, &memo, bridge, &items, &items_len)) {
-            goto done;
-        }
-        goto commit;
-    }
-
-    for (;;) {
-        ArenaMark scratch_mark = arena_mark(&scratch);
-        bool moved = false;
-        uint8_t *bytes = NULL;
-        size_t len = 0;
-        AtomId atom_id = CETTA_ATOM_ID_NONE;
-
-        if (!cetta_mork_bridge_cursor_next_val(cursor, &moved))
-            goto done;
-        if (!moved)
-            break;
-        if (!cetta_mork_bridge_cursor_path_bytes(cursor, &bytes, &len)) {
-            cetta_mork_bridge_bytes_free(bytes, len);
-            goto done;
-        }
-
-        ImportedBridgeExprDecodeResult result =
-            imported_bridge_expr_to_atom_id_cached(universe, &scratch, &memo,
-                                                   bytes, len, &atom_id);
-        cetta_mork_bridge_bytes_free(bytes, len);
-        if (result == IMPORTED_BRIDGE_EXPR_DECODE_NEEDS_TEXT_FALLBACK) {
-            arena_reset(&scratch, scratch_mark);
-            outcome = SPACE_BRIDGE_IMPORT_NEEDS_TEXT_FALLBACK;
-            goto done;
-        }
-        if (result != IMPORTED_BRIDGE_EXPR_DECODE_OK ||
-            atom_id == CETTA_ATOM_ID_NONE ||
-            !imported_bridge_contextual_exact_atoms_append_atom(
-                &items, &items_len, &items_cap, atom_id, 1)) {
-            arena_reset(&scratch, scratch_mark);
-            goto done;
-        }
-        arena_reset(&scratch, scratch_mark);
-    }
-
-commit:
-    for (CettaCount i = 0; i < items_len; i++)
+    bool decoded = imported_bridge_decode_expr_atoms_from_cursor(
+                       universe, &scratch, &memo, bridge, &items, &items_len) ||
+                   imported_bridge_decode_expr_atoms_from_dump(
+                       universe, &scratch, &memo, bridge, &items, &items_len);
+    for (CettaCount i = 0; decoded && i < items_len; i++)
         space_add_atom_id(dst, items[i]);
-    outcome = SPACE_BRIDGE_IMPORT_OK;
-
-done:
     term_universe_collection_inhibit_leave(universe);
-    if (cursor)
-        cetta_mork_bridge_cursor_free(cursor);
     free(items);
     imported_bridge_expr_memo_free(&memo);
     arena_free(&scratch);
-    if (outcome == SPACE_BRIDGE_IMPORT_OK && out_loaded)
+    if (!decoded)
+        return SPACE_BRIDGE_IMPORT_NEEDS_TEXT_FALLBACK;
+    if (out_loaded)
         *out_loaded = items_len;
-    return outcome;
+    return SPACE_BRIDGE_IMPORT_OK;
 }
 
 static bool imported_materialize_bridge_space(Space *dst,
@@ -5729,7 +5154,6 @@ static bool imported_bridge_visit_query_only_v2_packet(
     uint16_t version = 0;
     uint16_t flags = 0;
     uint64_t parsed_atoms = 0;
-    bool wide_tokens = false;
 
     if (!a || !packet || !query_vars || !visitor)
         return false;
@@ -5744,17 +5168,8 @@ static bool imported_bridge_visit_query_only_v2_packet(
         parsed_atoms != atom_count) {
         return false;
     }
-    wide_tokens =
-        (flags & IMPORTED_MORK_QUERY_ONLY_V2_FLAG_WIDE_TOKENS) != 0;
-    if ((flags & ~(IMPORTED_MORK_QUERY_ONLY_V2_FLAG_QUERY_KEYS_ONLY |
-                   IMPORTED_MORK_QUERY_ONLY_V2_FLAG_RAW_EXPR_BYTES |
-                   IMPORTED_MORK_QUERY_ONLY_V2_FLAG_WIDE_TOKENS)) != 0 ||
-        (flags & (IMPORTED_MORK_QUERY_ONLY_V2_FLAG_QUERY_KEYS_ONLY |
-                  IMPORTED_MORK_QUERY_ONLY_V2_FLAG_RAW_EXPR_BYTES)) !=
-            (IMPORTED_MORK_QUERY_ONLY_V2_FLAG_QUERY_KEYS_ONLY |
-             IMPORTED_MORK_QUERY_ONLY_V2_FLAG_RAW_EXPR_BYTES)) {
+    if (flags != IMPORTED_MORK_VALUE_PACKET_FLAGS)
         return false;
-    }
 
     for (uint64_t atom_index = 0; atom_index < parsed_atoms; atom_index++) {
         uint32_t ref_count = 0;
@@ -5809,7 +5224,7 @@ static bool imported_bridge_visit_query_only_v2_packet(
             bool value_ok = true;
             Atom *value = imported_bridge_parse_value_raw_query_only_v2(
                 a, packet + off, expr_len, value_env, value_flags,
-                wide_tokens, &value_ok);
+                &value_ok);
             off += expr_len;
             if (!value_ok ||
                 !bindings_add_id(&atom_bindings, key_slot->var_id,
@@ -6126,7 +5541,6 @@ static bool imported_bridge_visit_multi_ref_v3_packet(
     uint64_t parsed_atoms = 0;
     bool multi_ref_groups = false;
     bool direct_multiplicities = false;
-    bool wide_tokens = false;
 
     if (!a || !packet || !query_vars || !visitor)
         return false;
@@ -6145,17 +5559,9 @@ static bool imported_bridge_visit_multi_ref_v3_packet(
         (flags & IMPORTED_MORK_MULTI_REF_V3_FLAG_MULTI_REF_GROUPS) != 0;
     direct_multiplicities =
         (flags & IMPORTED_MORK_MULTI_REF_V3_FLAG_DIRECT_MULTIPLICITIES) != 0;
-    wide_tokens =
-        (flags & IMPORTED_MORK_QUERY_ONLY_V2_FLAG_WIDE_TOKENS) != 0;
-    if ((flags & (IMPORTED_MORK_QUERY_ONLY_V2_FLAG_QUERY_KEYS_ONLY |
-                  IMPORTED_MORK_QUERY_ONLY_V2_FLAG_RAW_EXPR_BYTES)) !=
-            (IMPORTED_MORK_QUERY_ONLY_V2_FLAG_QUERY_KEYS_ONLY |
-             IMPORTED_MORK_QUERY_ONLY_V2_FLAG_RAW_EXPR_BYTES) ||
-        (flags & ~(IMPORTED_MORK_QUERY_ONLY_V2_FLAG_QUERY_KEYS_ONLY |
-                   IMPORTED_MORK_QUERY_ONLY_V2_FLAG_RAW_EXPR_BYTES |
-                   IMPORTED_MORK_MULTI_REF_V3_FLAG_MULTI_REF_GROUPS |
-                   IMPORTED_MORK_MULTI_REF_V3_FLAG_DIRECT_MULTIPLICITIES |
-                   IMPORTED_MORK_QUERY_ONLY_V2_FLAG_WIDE_TOKENS)) != 0 ||
+    if ((flags & ~(IMPORTED_MORK_MULTI_REF_V3_FLAG_MULTI_REF_GROUPS |
+                   IMPORTED_MORK_MULTI_REF_V3_FLAG_DIRECT_MULTIPLICITIES)) !=
+            IMPORTED_MORK_VALUE_PACKET_FLAGS ||
         multi_ref_groups == direct_multiplicities ||
         factor_count != expected_factor_count ||
         parsed_atoms != atom_count) {
@@ -6259,7 +5665,7 @@ static bool imported_bridge_visit_multi_ref_v3_packet(
             bool value_ok = true;
             Atom *value = imported_bridge_parse_value_raw_multi_ref_v3(
                 a, packet + off, expr_len, value_env, value_flags,
-                wide_tokens, &value_vars, &value_ok);
+                &value_vars, &value_ok);
             off += expr_len;
             if (!value_ok ||
                 !bindings_add_id(&merged, slot->var_id, slot->spelling, value)) {
@@ -7294,26 +6700,10 @@ static bool imported_bridge_read_var_id(const uint8_t *packet, size_t len,
 
 static Atom *imported_bridge_parse_token_bytes(Arena *a,
                                                const uint8_t *bytes,
-                                               uint32_t len,
-                                               bool exact_len_reliable,
-                                               bool *ok) {
-    if (!ok || !*ok) {
-        if (ok)
-            *ok = false;
-        return NULL;
-    }
+                                               uint32_t len) {
     char *tok = arena_alloc(a, (size_t)len + 1);
     memcpy(tok, bytes, len);
     tok[len] = '\0';
-
-    /* Raw bridge expr bytes encode token lengths in 6 bits. Once a token hits
-       63 bytes, CeTTa cannot distinguish "exactly 63 bytes" from "truncated
-       longer token", so the imported fast path must refuse it and fall back.
-       Wide packet atoms carry an explicit u32 length and can accept the token. */
-    if (!exact_len_reliable && len == 63) {
-        *ok = false;
-        return NULL;
-    }
 
     if (len > 0 && (tok[0] == '"' || tok[len - 1] == '"')) {
         size_t pos = 0;
@@ -7322,7 +6712,6 @@ static Atom *imported_bridge_parse_token_bytes(Arena *a,
             parsed->kind == ATOM_GROUNDED &&
             parsed->ground.gkind == GV_STRING)
             return parsed;
-        *ok = false;
         return NULL;
     }
 
@@ -7353,110 +6742,78 @@ static Atom *imported_bridge_parse_token_bytes(Arena *a,
     return atom_symbol_id(a, symbol_intern_cstr(g_symbols, canonical));
 }
 
-static Atom *imported_bridge_parse_value_raw_query_only_v2_rec(
-    Arena *a,
-    const uint8_t *expr,
-    size_t len,
-    size_t *off,
-    bool *ok
-) {
-    if (!expr || !off || !ok || !*ok || *off >= len) {
-        if (ok) *ok = false;
-        return NULL;
-    }
+/* An expression with parts that are still to come. */
+typedef struct {
+    Atom **parts;
+    uint32_t next, count;
+} ImportedBridgeOpenExpr;
 
-    uint8_t tag = expr[*off];
-    if (tag == IMPORTED_MORK_TAG_NEWVAR ||
-        (tag & IMPORTED_MORK_TAG_VARREF_MASK) == IMPORTED_MORK_TAG_VARREF_PREFIX) {
-        *ok = false;
-        (*off)++;
-        return NULL;
-    }
-
-    if ((tag & IMPORTED_MORK_TAG_VARREF_MASK) == IMPORTED_MORK_TAG_SYMBOL_PREFIX) {
-        uint32_t sym_len = (uint32_t)(tag & 0x3Fu);
-        if (sym_len == 0 || *off + 1u + sym_len > len) {
-            *ok = false;
-            return NULL;
+/* The bridge writes a value in the order in which a term is written: a tag for
+ * each item, the length of a symbol, the number of an expression's parts. A
+ * term may be of any depth. NULL if the bytes are no value. */
+static Atom *imported_bridge_read_value(Arena *a, const uint8_t *expr, size_t len,
+                                        ImportedBridgeVariable variable,
+                                        void *context) {
+    ImportedBridgeOpenExpr few[16], *open = few;
+    size_t depth = 0u, room = sizeof(few) / sizeof(*few), off = 0u;
+    uint32_t introduced = 0u;
+    Atom *value = NULL;
+    while (off < len) {
+        uint32_t n = 0u;
+        uint8_t index = 0u;
+        value = NULL;
+        switch (expr[off++]) {
+        case IMPORTED_MORK_WIDE_TAG_NEWVAR:
+            value = variable(context, a, introduced++);
+            break;
+        case IMPORTED_MORK_WIDE_TAG_VARREF:
+            if (imported_bridge_read_u8(expr, len, &off, &index))
+                value = variable(context, a, index);
+            break;
+        case IMPORTED_MORK_WIDE_TAG_SYMBOL:
+            if (imported_bridge_read_u32(expr, len, &off, &n) && n && n <= len - off) {
+                value = imported_bridge_parse_token_bytes(a, expr + off, n);
+                off += n;
+            }
+            break;
+        case IMPORTED_MORK_WIDE_TAG_ARITY:
+            /* Each part takes a byte at least. */
+            if (!imported_bridge_read_u32(expr, len, &off, &n) || n > len - off)
+                break;
+            if (!n) {
+                value = atom_expr(a, NULL, 0u);
+                break;
+            }
+            if (depth == room) {
+                ImportedBridgeOpenExpr *more =
+                    cetta_malloc(2u * room * sizeof(*more));
+                memcpy(more, open, depth * sizeof(*more));
+                if (open != few)
+                    free(open);
+                open = more;
+                room *= 2u;
+            }
+            open[depth++] = (ImportedBridgeOpenExpr){
+                arena_alloc(a, sizeof(Atom *) * n), 0u, n};
+            continue;
+        default:
+            break;
         }
-        Atom *atom = imported_bridge_parse_token_bytes(
-            a, expr + *off + 1u, sym_len, false, ok);
-        if (!*ok)
-            return NULL;
-        *off += 1u + sym_len;
-        return atom;
-    }
-
-    uint32_t arity = (uint32_t)(tag & 0x3Fu);
-    (*off)++;
-    Atom **elems = arity ? arena_alloc(a, sizeof(Atom *) * arity) : NULL;
-    for (uint32_t i = 0; i < arity; i++) {
-        elems[i] = imported_bridge_parse_value_raw_query_only_v2_rec(
-            a, expr, len, off, ok);
-        if (!*ok)
-            return NULL;
-    }
-    return atom_expr(a, elems, arity);
-}
-
-static Atom *imported_bridge_parse_value_wide_query_only_v2_rec(
-    Arena *a,
-    const uint8_t *expr,
-    size_t len,
-    size_t *off,
-    bool *ok
-) {
-    if (!expr || !off || !ok || !*ok || *off >= len) {
-        if (ok) *ok = false;
-        return NULL;
-    }
-
-    uint8_t tag = expr[(*off)++];
-    switch (tag) {
-    case IMPORTED_MORK_WIDE_TAG_NEWVAR:
-        *ok = false;
-        return NULL;
-    case IMPORTED_MORK_WIDE_TAG_VARREF:
-        if (*off >= len) {
-            *ok = false;
-            return NULL;
+        /* An expression that has all its parts is a part itself. */
+        while (value && depth) {
+            ImportedBridgeOpenExpr *in = &open[depth - 1u];
+            in->parts[in->next++] = value;
+            if (in->next < in->count)
+                break;
+            value = atom_expr(a, in->parts, in->count);
+            --depth;
         }
-        (*off)++;
-        *ok = false;
-        return NULL;
-    case IMPORTED_MORK_WIDE_TAG_SYMBOL: {
-        uint32_t sym_len = 0;
-        if (!imported_bridge_read_u32(expr, len, off, &sym_len) ||
-            sym_len == 0 || *off + sym_len > len) {
-            *ok = false;
-            return NULL;
-        }
-        Atom *atom = imported_bridge_parse_token_bytes(
-            a, expr + *off, sym_len, true, ok);
-        if (!*ok)
-            return NULL;
-        *off += sym_len;
-        return atom;
+        if (!value || !depth)
+            break;
     }
-    case IMPORTED_MORK_WIDE_TAG_ARITY: {
-        uint32_t arity = 0;
-        if (!imported_bridge_read_u32(expr, len, off, &arity)) {
-            *ok = false;
-            return NULL;
-        }
-        Atom **elems = arity ? arena_alloc(a, sizeof(Atom *) * arity) : NULL;
-        for (uint32_t i = 0; i < arity; i++) {
-            elems[i] = imported_bridge_parse_value_wide_query_only_v2_rec(
-                a, expr, len, off, ok);
-            if (!*ok)
-                return NULL;
-        }
-        return atom_expr(a, elems, arity);
-    }
-    default:
-        *ok = false;
-        return NULL;
-    }
+    if (open != few)
+        free(open);
+    return depth || off != len ? NULL : value;
 }
 
 static void imported_bridge_value_varmap_init(ImportedBridgeValueVarMap *map) {
@@ -7507,143 +6864,23 @@ imported_bridge_value_varmap_get_or_add(ImportedBridgeValueVarMap *map,
     return &map->items[map->len++];
 }
 
-static Atom *imported_bridge_parse_value_raw_multi_ref_v3_rec(
-    Arena *a,
-    const uint8_t *expr,
-    size_t len,
-    size_t *off,
-    uint8_t value_env,
-    ImportedBridgeValueVarMap *vars,
-    uint8_t *introduced_vars,
-    bool *ok
-) {
-    if (!expr || !off || !ok || !*ok || *off >= len) {
-        if (ok) *ok = false;
-        return NULL;
-    }
+typedef struct {
+    ImportedBridgeValueVarMap *vars;
+    uint8_t value_env;
+} ImportedBridgeValueSide;
 
-    uint8_t tag = expr[*off];
-    if (tag == IMPORTED_MORK_TAG_NEWVAR) {
-        ImportedBridgeValueVar *slot = imported_bridge_value_varmap_get_or_add(
-            vars, value_env, *introduced_vars);
-        (*introduced_vars)++;
-        (*off)++;
-        if (!slot) {
-            *ok = false;
-            return NULL;
-        }
-        return atom_var_with_spelling(a, slot->spelling, slot->var_id);
-    }
-    if ((tag & IMPORTED_MORK_TAG_VARREF_MASK) == IMPORTED_MORK_TAG_VARREF_PREFIX) {
-        ImportedBridgeValueVar *slot = imported_bridge_value_varmap_get_or_add(
-            vars, value_env, (uint8_t)(tag & 0x3Fu));
-        (*off)++;
-        if (!slot) {
-            *ok = false;
-            return NULL;
-        }
-        return atom_var_with_spelling(a, slot->spelling, slot->var_id);
-    }
-
-    if ((tag & IMPORTED_MORK_TAG_VARREF_MASK) == IMPORTED_MORK_TAG_SYMBOL_PREFIX) {
-        uint32_t sym_len = (uint32_t)(tag & 0x3Fu);
-        if (sym_len == 0 || *off + 1u + sym_len > len) {
-            *ok = false;
-            return NULL;
-        }
-        Atom *atom = imported_bridge_parse_token_bytes(
-            a, expr + *off + 1u, sym_len, false, ok);
-        if (!*ok)
-            return NULL;
-        *off += 1u + sym_len;
-        return atom;
-    }
-
-    uint32_t arity = (uint32_t)(tag & 0x3Fu);
-    (*off)++;
-    Atom **elems = arity ? arena_alloc(a, sizeof(Atom *) * arity) : NULL;
-    for (uint32_t i = 0; i < arity; i++) {
-        elems[i] = imported_bridge_parse_value_raw_multi_ref_v3_rec(
-            a, expr, len, off, value_env, vars, introduced_vars, ok);
-        if (!*ok)
-            return NULL;
-    }
-    return atom_expr(a, elems, arity);
+static Atom *imported_bridge_side_variable(void *context, Arena *a, uint32_t index) {
+    const ImportedBridgeValueSide *side = context;
+    ImportedBridgeValueVar *slot = imported_bridge_value_varmap_get_or_add(
+        side->vars, side->value_env, (uint8_t)index);
+    return slot ? atom_var_with_spelling(a, slot->spelling, slot->var_id) : NULL;
 }
 
-static Atom *imported_bridge_parse_value_wide_multi_ref_v3_rec(
-    Arena *a,
-    const uint8_t *expr,
-    size_t len,
-    size_t *off,
-    uint8_t value_env,
-    ImportedBridgeValueVarMap *vars,
-    uint8_t *introduced_vars,
-    bool *ok
-) {
-    if (!expr || !off || !ok || !*ok || *off >= len) {
-        if (ok) *ok = false;
-        return NULL;
-    }
-
-    uint8_t tag = expr[(*off)++];
-    switch (tag) {
-    case IMPORTED_MORK_WIDE_TAG_NEWVAR: {
-        ImportedBridgeValueVar *slot = imported_bridge_value_varmap_get_or_add(
-            vars, value_env, *introduced_vars);
-        (*introduced_vars)++;
-        if (!slot) {
-            *ok = false;
-            return NULL;
-        }
-        return atom_var_with_spelling(a, slot->spelling, slot->var_id);
-    }
-    case IMPORTED_MORK_WIDE_TAG_VARREF: {
-        if (*off >= len) {
-            *ok = false;
-            return NULL;
-        }
-        ImportedBridgeValueVar *slot = imported_bridge_value_varmap_get_or_add(
-            vars, value_env, expr[(*off)++]);
-        if (!slot) {
-            *ok = false;
-            return NULL;
-        }
-        return atom_var_with_spelling(a, slot->spelling, slot->var_id);
-    }
-    case IMPORTED_MORK_WIDE_TAG_SYMBOL: {
-        uint32_t sym_len = 0;
-        if (!imported_bridge_read_u32(expr, len, off, &sym_len) ||
-            sym_len == 0 || *off + sym_len > len) {
-            *ok = false;
-            return NULL;
-        }
-        Atom *atom = imported_bridge_parse_token_bytes(
-            a, expr + *off, sym_len, true, ok);
-        if (!*ok)
-            return NULL;
-        *off += sym_len;
-        return atom;
-    }
-    case IMPORTED_MORK_WIDE_TAG_ARITY: {
-        uint32_t arity = 0;
-        if (!imported_bridge_read_u32(expr, len, off, &arity)) {
-            *ok = false;
-            return NULL;
-        }
-        Atom **elems = arity ? arena_alloc(a, sizeof(Atom *) * arity) : NULL;
-        for (uint32_t i = 0; i < arity; i++) {
-            elems[i] = imported_bridge_parse_value_wide_multi_ref_v3_rec(
-                a, expr, len, off, value_env, vars, introduced_vars, ok);
-            if (!*ok)
-                return NULL;
-        }
-        return atom_expr(a, elems, arity);
-    }
-    default:
-        *ok = false;
-        return NULL;
-    }
+static Atom *imported_bridge_no_variable(void *context, Arena *a, uint32_t index) {
+    (void)context;
+    (void)a;
+    (void)index;
+    return NULL;
 }
 
 /* Query-only v2 currently omits ExprEnv.v for query-env subexpressions, so CeTTa
@@ -7657,29 +6894,18 @@ static Atom *imported_bridge_parse_value_raw_query_only_v2(
     uint32_t expr_len,
     uint8_t value_env,
     uint8_t value_flags,
-    bool wide_tokens,
     bool *ok
 ) {
     if (!ok || !*ok || !expr || expr_len == 0) {
         if (ok) *ok = false;
         return NULL;
     }
-    if (!(value_flags & 0x01u)) {
-        *ok = false;
-        return NULL;
-    }
     (void)value_env;
-
-    size_t off = 0;
-    Atom *value = wide_tokens
-        ? imported_bridge_parse_value_wide_query_only_v2_rec(
-              a, expr, expr_len, &off, ok)
-        : imported_bridge_parse_value_raw_query_only_v2_rec(
-              a, expr, expr_len, &off, ok);
-    if (!*ok || off != expr_len) {
-        *ok = false;
-        return NULL;
-    }
+    Atom *value = value_flags & 0x01u
+        ? imported_bridge_read_value(a, expr, expr_len,
+                                     imported_bridge_no_variable, NULL)
+        : NULL;
+    *ok = value != NULL;
     return value;
 }
 
@@ -7689,26 +6915,18 @@ static Atom *imported_bridge_parse_value_raw_multi_ref_v3(
     uint32_t expr_len,
     uint8_t value_env,
     uint8_t value_flags,
-    bool wide_tokens,
     ImportedBridgeValueVarMap *vars,
     bool *ok
 ) {
-    size_t off = 0;
-    uint8_t introduced_vars = 0;
     if (!ok || !*ok || !expr || expr_len == 0 || !vars) {
         if (ok) *ok = false;
         return NULL;
     }
     (void)value_flags;
-    Atom *value = wide_tokens
-        ? imported_bridge_parse_value_wide_multi_ref_v3_rec(
-              a, expr, expr_len, &off, value_env, vars, &introduced_vars, ok)
-        : imported_bridge_parse_value_raw_multi_ref_v3_rec(
-              a, expr, expr_len, &off, value_env, vars, &introduced_vars, ok);
-    if (!*ok || off != expr_len) {
-        *ok = false;
-        return NULL;
-    }
+    ImportedBridgeValueSide side = {vars, value_env};
+    Atom *value = imported_bridge_read_value(a, expr, expr_len,
+                                             imported_bridge_side_variable, &side);
+    *ok = value != NULL;
     return value;
 }
 
@@ -12015,6 +11233,10 @@ bool space_match_candidates_ids64(Space *s, const TermUniverse *universe,
 
 uint32_t space_match_candidates(Space *s, Atom *pattern, uint32_t **out) {
     return space_match_backend_candidates(s, pattern, out);
+}
+
+AtomId space_match_candidate_atom_id_at64(const Space *s, CettaIndex idx) {
+    return space_match_backend_candidate_atom_id_at64(s, idx);
 }
 
 Atom *space_match_candidate_at64(const Space *s, CettaIndex idx) {

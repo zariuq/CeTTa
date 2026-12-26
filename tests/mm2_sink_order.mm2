@@ -1,0 +1,27 @@
+; Sinks write after all matches, in the order of the template. The sinks +I and -I write at each
+; match, before the others.
+(in a)
+(in b)
+(kept a)
+(kept b)
+
+(exec (0 order) (, (in $x))
+  (O (- (first $x)) (+ (first $x))
+     (+ (last $x)) (- (last $x))
+     (-I (staged $x)) (+ (staged $x))
+     (+I (gone $x)) (- (gone $x))
+     (+I (added $x)) (-I (kept $x))))
+
+; One match after the other moves the token to the end.
+(edge 1 2)
+(edge 2 3)
+(token 1)
+(exec (1 move) (, (edge $x $y)) (O (-I (token $x)) (+I (token $y))))
+(exec (2 all) (, (edge $x $y)) (O (- (all-at-once $x)) (+ (all-at-once $y))))
+
+; An exec that writes itself back runs again.
+(next 0 1)
+(next 1 2)
+(count 0)
+(exec (3 again) (, (exec (3 again) $p $t) (count $x) (next $x $y))
+  (O (+I (exec (3 again) $p $t)) (-I (count $x)) (+I (count $y))))

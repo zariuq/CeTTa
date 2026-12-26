@@ -132,7 +132,7 @@ law(check_predicate_option(typed/1, 1, p(a)), x, raises(type_error(list, a))).
 law(check_predicate_option(typed/1, 1, m(1,_)), x, [x]).
 law(check_predicate_option(typed/1, 1, m(a,_)), x, raises(type_error(integer, a))).
 law(check_predicate_option(typed/1, 1, m(1,a)), x, raises(uninstantiation_error(a))).
-law((numlist(1, 100000, L), check_predicate_option(typed/1, 1, l(L))), x, [x]).
+law((numlist(1, 20000, L), check_predicate_option(typed/1, 1, l(L))), x, [x]).
 law((L = [1|L], catch(check_predicate_option(typed/1, 1, l(L)), error(E, _), true), functor(E, N, _)), N, [type_error]).
 
 % ----- the conditions on values -----

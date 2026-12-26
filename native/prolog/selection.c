@@ -661,6 +661,8 @@ static Atom *goal_form(Pl *p, Atom *a) {
     return a->expr.len == 1 ? a->expr.elems[0] : a;
 }
 static bool named_pair(Atom *, Name);
+static void complete_frame(Pl *, Goal *);
+static Atom *module_goal(Pl *, Atom *module, Atom *);
 /* Where a control expression that holds one goal has it, or 0. The goals of
  * these belong to the body around them in SWI-Prolog. */
 static unsigned only_goal(Pl *p, Atom *a, Op op) {
@@ -1046,9 +1048,9 @@ static Goal *selected_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor curs
  * the ordinary cursor, even when both bodies would yield the same value. */
 static Goal *integer_call(Pl *p, Pred *pred, Atom *const *args, Goal *rest,
                           uint32_t delivery) {
-    if (pred->all.count > PL_INPUT_LIMIT || pred->dynamic || pred->module || pred->enclosed ||
-        pred->meta_arguments || !p->exclusive_writer || p->run.cleanup || p->run.finishing ||
-        p->run.delays.service)
+    if (pred->all.count > PL_INPUT_LIMIT || pred->movable || pred->module || pred->enclosed ||
+        pred->meta_arguments || !p->exclusive_writer || p->run.finishing ||
+        p->run.delays.service || pl_alternatives_show(p))
         return NULL;
     uint32_t n = pred->arity;
     assert(n >= 2 && n <= PL_INPUT_LIMIT);
@@ -1087,7 +1089,13 @@ static Goal *integer_call(Pl *p, Pred *pred, Atom *const *args, Goal *rest,
     return pl_goal(p, SUCCEED, body, p->run.step_handler, p->run.depth);
 }
 
+static inline int function_call(Pl *p, Pred *pred, Atom *const *inputs) {
+    return pred->rules && !p->run.finishing ? pl_run_function(p, pred, inputs) : -1;
+}
 static Goal *invoke_inputs(Pl *p, Pred *pred, Atom *const *inputs, Goal *rest) {
+    int how = function_call(p, pred, inputs);
+    if (how >= 0)
+        return pl_goal(p, how ? SUCCEED : FAIL, rest, p->run.step_handler, p->run.depth);
     if (pred->all.first && pred->all.first->clause->integer_rule) {
         Goal *selected = integer_call(p, pred, inputs, rest, 1);
         if (selected)
@@ -1662,11 +1670,19 @@ static Atom *callable(Pl *p, Atom *value, Atom *const *extra, unsigned n, bool i
 static Atom *meta_head(Pl *, Atom *, uint64_t, Atom *);
 static Goal *enclosed_goal(Pl *, Pred *, const Goal *, Atom *);
 static Goal *checked_goal(Pl *, Pred *, const Goal *, Atom *);
+/* Whether a call of PRED is more than one of its clauses. */
+static bool surrounded(Pl *p, Pred *pred) {
+    if (!pred->enclosed)
+        return false;
+    if (p->run.producer && pred->dynamic && pred->kept & PL_CURRENT)
+        pl_table_reads(p, pred);
+    return pred->wrapping || pred->tabled || (pred->marks & PL_DET);
+}
 /* The call VALUE of PRED. What follows it is added when it starts. */
 static Goal *own_call(Pl *p, Pred *pred, Atom *value) {
     if (pred->meta_arguments)
         value = meta_head(p, value, pred->meta_arguments, NULL);
-    if (pred->enclosed)
+    if (surrounded(p, pred))
         return enclosed_goal(p, pred, &(Goal){.handler = p->run.step_handler}, value);
     Atom **inputs = NULL;
     if (pred->arity) {
@@ -1683,6 +1699,7 @@ static Goal *ready_target(Pl *p, Op op, Atom *value, Goal *rest, size_t cut) {
     Goal *ready = pl_goal(p, op, rest, p->run.step_handler, cut);
     ready->target = pl_syntax_goal(p, value, NULL, 0);
     ready->target->fixed = pl_swi(p);
+    ready->target->inside = op == NEGATE;
     return ready;
 }
 static Goal *meta_target(Pl *p, Op op, Atom *value, Atom *const *extra, unsigned n, Goal *rest,
@@ -1840,7 +1857,7 @@ static bool starts_locals(Code *code, uint32_t given, uint32_t count) {
         code = code->left;
     if (code->op != CALL)
         return false;
-    Term *call = code->supply.kind == PL_SUPPLY_QUALIFIED ? raw_arg(code->term, 1) : code->term;
+    Term *call = pl_plain_goal(code);
     if (pl_arity(call) > PL_INPUT_LIMIT)
         return false;
     uint32_t next = given;
@@ -1872,6 +1889,12 @@ static void fresh_range(Scan *s, PlFrame *f, uint32_t start, uint32_t end) {
 }
 void pl_fresh_slots(Scan *s, PlFrame *f, uint32_t start) {
     fresh_range(s, f, start, f->count);
+}
+/* What the clause was to compute itself becomes a variable. */
+void pl_complete_slots(Scan *s, PlFrame *f) {
+    for (uint32_t i = 0; i < f->count; ++i)
+        if (!f->slots[i])
+            fresh_range(s, f, i, i + 1);
 }
 Atom *pl_new_variable(Pl *p, Arena *pool, PlMade *made) {
     Scan *s = p->run.scan;
@@ -2088,12 +2111,15 @@ static int first_inputs(Pl *p, Pred *pred, Goal *g, Term *call, PlFrame *f, uint
     return supply_locals(p, c, call, f, args);
 }
 
-/* The other slots of a clause that goes on with CODE. */
-static void body_slots(Scan *s, Clause *c, Code *code, PlFrame *frame) {
+/* The other slots of a clause that goes on with CODE. What the first goals
+ * compute goes straight into its slot, because no choice returns to them. One
+ * does if a waiting goal, which the head or such a result has woken, has
+ * another answer: then they need variables. */
+static void body_slots(Pl *p, Scan *s, Clause *c, Code *code, PlFrame *frame) {
     frame->count = c->slots;
     size_t given = c->head_slots, n = c->slots;
     if (n > given) {
-        if (c->computed_from < n) {
+        if (c->computed_from < n && !pl_waits(p)) {
             fresh_range(s, frame, given, c->computed_from);
             memset(frame->slots + c->computed_from, 0,
                    (c->computed_to - c->computed_from) * sizeof(*frame->slots));
@@ -2116,7 +2142,7 @@ static Goal *open_body(Pl *p, Scan *s, Clause *c, Atom *const *inputs, Goal *res
     s->frames = frame;
     if (c->head_slots)
         memcpy(frame->slots, inputs, c->head_slots * sizeof(Atom *));
-    body_slots(s, c, c->code, frame);
+    body_slots(p, s, c, c->code, frame);
     return pl_shared_code(p, c->code, frame, rest, cut);
 }
 static bool enter_rule(Pl *, Scan *, Goal *, Clause *, Atom *const *);
@@ -2172,11 +2198,7 @@ Goal *pl_each_argument(Pl *p, Goal *g, const Code *code, Goal *rest) {
     PlFrame *f = g->compiled.frame;
     if (f->delivery)
         expose_locals(p, g);
-    uint32_t i = 0;
-    while (i < f->count && f->slots[i])
-        ++i;
-    if (i < f->count) /* the clause was to compute the others itself */
-        pl_fresh_slots(p->run.scan, f, i);
+    pl_complete_slots(p->run.scan, f);
     return each_argument(p, g, pl_frame_atom(p, &p->run.scan->terms, code->term, f), rest);
 }
 
@@ -2202,6 +2224,9 @@ static Goal *frame_call(Pl *p, Pred *pred, Goal *g, Term *term, Goal *outcome) {
     Atom *local[PL_INPUT_LIMIT];
     Atom **args = n <= PL_INPUT_LIMIT ? local : pl_raw(&s->terms, (size_t)n * sizeof(*args));
     frame_inputs(p, g->compiled.frame, term, args);
+    int how = g->compiled.frame->delivery ? -1 : function_call(p, pred, args);
+    if (how >= 0)
+        return completed(outcome, g, how);
     if (pred->all.first && pred->all.first->clause->integer_rule) {
         PlFrame *f = g->compiled.frame;
         uint32_t link = 1;
@@ -2279,7 +2304,7 @@ bool pl_never_returns(Pl *p, const Goal *g) {
  * frame. */
 static Goal *collection_goal(Pl *p, Goal *g, Name name, unsigned arity, Atom *const *args) {
     Atom *hidden = NULL, *value = args[1];
-    if (strcmp(name, "findall")) {
+    if (!strcmp(name, "bagof") || !strcmp(name, "setof")) {
         hidden = args[0];
         Atom *dot = NULL, *slow = NULL;
         for (size_t depth = 0;; ++depth) {
@@ -2462,7 +2487,7 @@ void pl_further(Pl *p, const PlCall *call, uint64_t position) {
         if (!atom || (arity && pl_assigns(p) && !is_listed(call))) {
             Atom *parts[PL_CALL_ARITY + 1];
             parts[0] = atom ? atom->expr.elems[0]
-                            : atom_symbol_id(pool, pl_name_symbol(p, pl_name(g->compiled.code->term)));
+                            : atom_symbol_id(pool, pl_name_symbol(p, pl_name(pl_plain_goal(g->compiled.code))));
             own_arguments(p, call, parts + 1);
             atom = arity && parts[0] ? atom_expr(pool, parts, arity + 1) : parts[0];
         }
@@ -2529,7 +2554,7 @@ static Goal *command_goal(Pl *p, Goal *g, Atom *call) {
         (*name != '$' && pl_swi(p) && pl_global_name(name, arity))) {
         Atom *local[3], *const *args = call ? call->expr.elems + 1 : local;
         for (unsigned i = 0; !call && i < arity; ++i)
-            local[i] = pl_input(p, g->compiled.code, g->compiled.frame, i);
+            local[i] = pl_input(p, g->compiled.code->term, g->compiled.frame, i);
         PlValueUse use = kind == PL_ASSIGNS ? pl_assign(p, name, args)
                                             : pl_global_operation(p, name, arity, args);
         if (use == PL_VALUE_AGAIN)
@@ -2881,7 +2906,7 @@ static Goal *database_goal(Pl *p, Goal *g, Name caller, Atom *call, Name name, u
     if (!n)
         head = symbol;
     if (!body) {
-        pred->defined = true;
+        pl_define(p, pred);
         pl_dynamic(p, pred);
         if (pred->watched)
             return replaced(p, g, pl_syntax_goal(p, pl_term(p, "$emptied", channel_of(p, pred),
@@ -3228,6 +3253,10 @@ static Goal *promised_goal(Pl *p, Pred *pred, const Goal *g) {
     pred->promised = p->error != NULL;
     return loaded ? loaded : replaced(p, g, again);
 }
+/* Whether a call goes through more than the clauses of PRED, which nobody defines. */
+static bool pledged(Pl *p, const Pred *pred) {
+    return pred->wrapping || (pred->promised && pl_reserved(p, pred->name, pred->arity));
+}
 static Goal *enclosed_goal(Pl *p, Pred *pred, const Goal *g, Atom *call) {
     return pred->wrapping                       ? wrapped_goal(p, pred->wrapping->by, g, call)
            : pred->promised && !pred->defined ? promised_goal(p, pred, g)
@@ -3297,10 +3326,10 @@ bool pl_run_first(Pl *p, const PlCall *call, Name goal) {
 static Goal *unknown_goal(Pl *p, Goal *g, Name module, Name name, unsigned arity) {
     if (!p->error && pl_looks_for_indexes(p))
         return after(p, pl_term(p, "ignore", pl_symbol_atom(p, "reload_library_index")), g, g->asked);
-    const Pred *entry = pl_own_pred(p, module, name, arity);
-    if (entry && entry->imported) {
-        module = entry->imported->module;
-        name = entry->imported->name;
+    const Pred *wanted = pl_pred_in(p, module, name, arity, false);
+    if (wanted) {
+        module = wanted->module;
+        name = wanted->name;
     }
     p->context = name;
     p->context_arity = arity;
@@ -3311,11 +3340,13 @@ static Goal *unknown_goal(Pl *p, Goal *g, Name module, Name name, unsigned arity
 /* The program itself has no clauses for the call G. It is asked for some, before a
  * library is looked for. */
 static Goal *unanswered(Pl *p, Goal *g, Name module, Name name, unsigned arity) {
-    if (asks_program(p, g) && !pl_library_builtin(p, name, arity) &&
+    if (asks_program(p, g) && !pl_library_builtin(p, name, arity) && !pl_is_system(p, module) &&
         strcmp(pl_unknown_flag(p, module), "fail")) {
-        Atom *culprit = pl_indicator_atom(p, name, arity);
-        if (module)
-            culprit = pl_term(p, ":", pl_symbol_atom(p, module), culprit);
+        const Pred *pred = pl_lookup_procedure(p, module, name, arity);
+        Name home = pred ? pred->module : module;
+        Atom *culprit = pl_indicator_atom(p, pred ? pred->name : name, arity);
+        if (home)
+            culprit = pl_term(p, ":", pl_symbol_atom(p, home), culprit);
         return missing(p, g, "undefined_predicate", culprit);
     }
     Goal *loaded = lazy(p, name, arity) ? autoload_goal(p, g, module, name, arity) : NULL;
@@ -3369,16 +3400,20 @@ static Goal *enter_syntax(Pl *p, Goal *g, Atom *goal) {
     if (named && context && atom_is_symbol(context, "user"))
         context = NULL;
     Name module = named && context ? pl_symbol_spelling(p, context->sym_id) : NULL;
+    if (module)
+        pl_module(p, module); /* a call in it makes the module */
     Op control = pl_control_opcode(p, name, arity);
-    Pred *pred = control == CALL ? pl_lookup_procedure(p, module, name, arity) : NULL;
+    Pred *pred = control != CALL ? NULL
+                 : g->inside     ? pl_bound_procedure(p, module, name, arity)
+                                 : pl_lookup_procedure(p, module, name, arity);
     if (pred && pred->defined) {
         if (pred->meta_arguments)
             goal = meta_head(p, goal, pred->meta_arguments, context);
-        if (pred->enclosed)
+        if (surrounded(p, pred))
             return enclosed_goal(p, pred, g, goal);
         return pl_invoke_clauses(p, pred, goal, g->next);
     }
-    if (pred && (pred->wrapping || pred->promised))
+    if (pred && pledged(p, pred))
         return enclosed_goal(p, pred, g, goal);
     bool guards = false; /* these goals belong to the body around them */
     if (!fixed && pl_branch(control)) {
@@ -3414,7 +3449,7 @@ static Goal *enter_syntax(Pl *p, Goal *g, Atom *goal) {
          * on every retry of the producer. Remember success only after
          * running it. The instruction still costs its own step. */
         if (ok && g->next && g->next->op == SAVE_SOLUTION && !atom_has_vars(goal) &&
-            pl_known(name, arity)) {
+            pl_known(p, name, arity)) {
             g->op = SUCCEED;
             return g;
         }
@@ -4098,7 +4133,7 @@ static size_t move_goals(Collection *c, Goal *g, Handler *entered) {
             break;
         last = at;
         const Rest *body = c->waiting[at].body;
-        if (body ? body->fails : pl_never_returns(p, g))
+        if (!p->looks_ahead && (body ? body->fails : pl_never_returns(p, g)))
             break;
     }
     for (size_t i = c->count; i-- > start;) {
@@ -5910,8 +5945,25 @@ static Goal *reclaim(Pl *p, Goal *g) {
     p->collect_after = cetta_gc_budget_add(
         cetta_gc_budget_product(held, waiting ? 3 : 2),
         cetta_gc_budget_add(extra < most ? extra : most, 1u << 20));
+    /* A query that goes beyond the limit does not do so for long. */
+    size_t limit = pl_most_held(p), soon = held + held / 4 + (1u << 20);
+    if (p->collect_after > limit)
+        p->collect_after = limit > soon ? limit : soon;
     s->budget = 0;
     return g;
+}
+/* A collection before G. If a full one leaves more than the flag stack_limit allows,
+ * that is an error. */
+static bool collected(Pl *p, Goal **g) {
+    *g = reclaim(p, *g);
+    if (p->statistics.left > pl_most_held(p) && p->run.scan->last_full != p->run.scan->retained) {
+        p->run.scan->last_full = 0;
+        *g = reclaim(p, *g);
+    }
+    if (p->statistics.left <= pl_most_held(p))
+        return true;
+    p->error = binary(p, "error", unary(p, "resource_error", atom(p, "stack")), variable(p));
+    return false;
 }
 
 /* Whether V is none of the variables with a number up to the LAST one. */
@@ -6078,8 +6130,10 @@ static inline bool scan_pressure(Pl *p, Scan *s, Goal *rest) {
     return p->run.depth ? over >= (1u << 20) : !rest || over >= (1u << 18);
 }
 
+/* The next goal collects everything, also what earlier collections have kept. */
 bool pl_ask_collection(Pl *p) {
     p->run.scan->due = true;
+    p->run.scan->last_full = 0;
     return true;
 }
 
@@ -6112,8 +6166,8 @@ Goal *pl_scan_prepare(Pl *p, Goal *g, Goal *outcome) {
     }
     Code *code = g->compiled.code;
     if (!code) {
-        if (scan_pressure(p, s, g->next))
-            g = reclaim(p, g);
+        if (scan_pressure(p, s, g->next) && !collected(p, &g))
+            return completed(outcome, g, false);
         return enter_syntax(p, g, g->compiled.syntax);
     }
     Term *t = code->term;
@@ -6136,16 +6190,21 @@ Goal *pl_scan_prepare(Pl *p, Goal *g, Goal *outcome) {
         return completed(outcome, g, ok);
     }
     Pred *pred = NULL;
+    const Pred *entry = NULL;
     if (code->op == CALL) {
-        pred = pl_names_procedure(code) ? pl_effective_pred(code->declaration)
-                                        : pl_pred(p, pl_name(t), pl_arity(t), false);
+        if (pl_names_procedure(code)) {
+            entry = code->declaration;
+            pred = pl_effective_pred(code->declaration);
+            if (!pl_settles(pred))
+                pred = pl_sought_procedure(p, code->declaration, !code->supply.called);
+        }
         if (code->supply.kind == PL_SUPPLY_QUALIFIED) {
-            if (pred && pred->defined && !pred->meta_arguments && !pred->enclosed)
+            if (pl_settles(pred) ? pred->defined && !pred->meta_arguments && !pred->enclosed
+                                 : entry->plain && !pred->wrapping)
                 t = raw_arg(t, 1);
             else
                 pred = NULL;
-        } else if (p->user_inherits && !pl_settles(pred))
-            pred = pl_inherited(p, NULL, pl_name(t), pl_arity(t), pred);
+        }
     }
     if (f->pending) {
         uint32_t given = f->count - f->pending;
@@ -6161,7 +6220,8 @@ Goal *pl_scan_prepare(Pl *p, Goal *g, Goal *outcome) {
     }
     if (scan_pressure(p, s, g->next)) {
         complete_frame(p, g);
-        g = reclaim(p, g);
+        if (!collected(p, &g))
+            return completed(outcome, g, false);
         s = p->run.scan;
         f = g->compiled.frame;
     }
@@ -6170,21 +6230,21 @@ Goal *pl_scan_prepare(Pl *p, Goal *g, Goal *outcome) {
         (has(t, ":", 2) || (pred && pred->defined && pred->meta_arguments)))
         return enter_syntax(p, g, pl_frame_atom(p, &s->terms, t, f));
     if (pred && pred->defined) {
-        if (pred->enclosed)
+        if (surrounded(p, pred))
             return enclosed_goal(p, pred, g, pl_frame_atom(p, &s->terms, t, f));
         return frame_call(p, pred, g, t, outcome);
-    } else if (pred && (pred->wrapping || pred->promised))
+    } else if (pred && pledged(p, pred))
         return enclosed_goal(p, pred, g, pl_frame_atom(p, &s->terms, t, f));
     else if (code->op == CALL || pl_binary_term_op(code->op)) {
-        bool known = code->supply.kind == PL_SUPPLY_COMMAND || code->supply.kind == PL_SUPPLY_ANSWERS;
-        const PlSignature *signature = code->op != CALL ? NULL
-                                       : known ? code->signature
-                                               : pl_signature(p, pl_name(t), pl_arity(t));
+        const PlSignature *signature = entry ? entry->builtin
+                                       : code->supply.kind == PL_SUPPLY_STANDARD ? code->signature
+                                                                                 : NULL;
         if (signature && signature->holds) {
             Atom *args[PL_CALL_ARITY];
             for (unsigned i = 0; i < pl_arity(t); i++)
-                args[i] = pl_input(p, code, f, i);
-            bool ok = pl_holds(p, &(PlCall){.signature = signature, .args = args, .goal = g});
+                args[i] = pl_input(p, t, f, i);
+            bool ok = pl_holds(p, &(PlCall){.signature = signature, .args = args, .goal = g,
+                                            .module = entry ? entry->module : NULL});
             return p->run.asked ? asked_first(p) : completed(outcome, g, ok);
         }
         if (code->op == CALL && ((signature && signature->kind) ||
@@ -6198,7 +6258,7 @@ Goal *pl_scan_prepare(Pl *p, Goal *g, Goal *outcome) {
         if (direct_term(p, pl_name(t), pl_arity(t), code->op)) {
             Atom *args[3];
             for (unsigned i = 0; i < pl_arity(t); i++)
-                args[i] = pl_input(p, code, f, i);
+                args[i] = pl_input(p, t, f, i);
             bool ok = pl_apply_term(p, pl_name(t), pl_arity(t), code->op, args);
             if (s->open_position)
                 return pl_each_argument(p, g, code, rest);
@@ -6304,6 +6364,19 @@ static void head_slots(HeadMatch *m, uint32_t end) {
     fresh_range(m->scan, m->frame, m->filled, end);
     m->filled = end;
 }
+/* The symbol of a name or constructor in a clause. */
+static inline SymbolId name_symbol(Pl *p, Term *t) {
+    enum { USES = 2 };
+    if (!(t->id & PL_TEMPLATE_KEEPS) && t->id >> USES)
+        return (SymbolId)(t->id >> USES);
+    const Atom *kept = pl_kept_atom(t);
+    if (kept)
+        return kept->kind == ATOM_SYMBOL ? kept->sym_id : kept->expr.elems[0]->sym_id;
+    SymbolId id = pl_name_symbol(p, pl_name(t));
+    if (t->id == PL_TEMPLATE_OPEN || t->id == PL_TEMPLATE_SHARED)
+        t->id |= (uint64_t)id << USES;
+    return id;
+}
 static inline int scalar_head(Pl *p, Term *field, const Atom *a) {
     if (a->kind == ATOM_VAR || atom_is_rational_value(a))
         return -1;
@@ -6313,7 +6386,7 @@ static inline int scalar_head(Pl *p, Term *field, const Atom *a) {
     if (pl_is_nil(p, field))
         return cetta_term_is_nil(a, p->run.scan->constructors);
     if (is_atom(field))
-        return a->kind == ATOM_SYMBOL && a->sym_id == pl_name_symbol(p, pl_name(field));
+        return a->kind == ATOM_SYMBOL && a->sym_id == name_symbol(p, field);
     return -1;
 }
 static bool head_argument(HeadMatch *m, Term *pattern, Atom *arg) {
@@ -6342,7 +6415,7 @@ static bool head_argument(HeadMatch *m, Term *pattern, Atom *arg) {
                 return false;
             SymbolId name = value->expr.elems[0]->sym_id;
             if (name == p->lists.cell ? pl_name(pattern) != p->list_cons
-                                      : name != pl_name_symbol(p, pl_name(pattern)))
+                                      : name != name_symbol(p, pattern))
                 return false;
             --m->remaining;
             for (unsigned i = 0; i < arity; ++i)
@@ -6357,8 +6430,9 @@ static bool head_argument(HeadMatch *m, Term *pattern, Atom *arg) {
 }
 
 /* Whether the forms of PATTERN, a part of a head, and of VALUE, that part of the
- * call, exclude already that they unify. *WORK bounds how much is looked at. Where a
- * program changes terms in place, only what it cannot change counts. */
+ * call, exclude already that they unify. *WORK bounds how much is looked at. The
+ * arguments of a constructor that the program assigns do not count: they can have
+ * changed for good when the clause's turn comes. */
 static bool refuted(Pl *p, Term *pattern, const Atom *value, unsigned *work) {
     if (!*work || !value || pl_tag(pattern) == VARIABLE)
         return false;
@@ -6368,6 +6442,11 @@ static bool refuted(Pl *p, Term *pattern, const Atom *value, unsigned *work) {
     if (value->kind == ATOM_VAR || atom_is_rational_value(value))
         return false;
     unsigned arity = pl_arity(pattern);
+    if (pl_tag(pattern) == REAL) {
+        bool real = value->kind == ATOM_GROUNDED && value->ground.gkind == GV_FLOAT;
+        double x = pl_f64(pattern);
+        return !real || x < value->ground.fval || x > value->ground.fval;
+    }
     if (!arity)
         return pl_held_leaf(pl_tag(pattern))
                    ? !p->run.scan->equal(pl_leaf_atom(pattern), (Atom *)value)
@@ -6376,23 +6455,34 @@ static bool refuted(Pl *p, Term *pattern, const Atom *value, unsigned *work) {
         return true;
     SymbolId name = value->expr.elems[0]->sym_id;
     if (name == p->lists.cell ? pl_name(pattern) != p->list_cons
-                              : name != pl_name_symbol(p, pl_name(pattern)))
+                              : name != name_symbol(p, pattern))
         return true;
-    if (!pl_assigns(p))
+    if (!pl_assigns(p) || !pl_assigned(p, pl_name(pattern), arity))
         for (unsigned i = 0; i < arity; ++i)
             if (refuted(p, raw_arg(pattern, i), value->expr.elems[i + 1], work))
                 return true;
     return false;
 }
-/* The type test that comes first in the body of C refuses the call. A goal that waits
- * could have its say before the test. */
+/* Whether a call with these arguments could wake a goal, as far as a look at them tells. */
+bool pl_can_wake(Pl *p, Atom *const *inputs, unsigned arity) {
+    if (pl_waits(p))
+        for (unsigned i = 0; i < arity; ++i) {
+            const Atom *a = inputs[i] ? pl_scan_resolve(p, inputs[i]) : NULL;
+            if (a && (a->kind == ATOM_VAR ? pl_is_awaited(p, a) : atom_has_vars(a)))
+                return true;
+        }
+    return false;
+}
+/* The type test that comes first in the body of C refuses the call. A goal that the head
+ * wakes has its say before the test. */
 static bool test_refuses(Pl *p, const Clause *c, Atom *const *inputs) {
-    if (!c->tested_argument || p->run.delays.service)
+    if (!c->tested_argument)
         return false;
     const Atom *v = inputs[c->tested_argument - 1];
     v = v ? pl_scan_resolve(p, v) : v;
     return v && v->kind != ATOM_VAR && !atom_is_rational_value(v) &&
-           !(c->accepted & (1u << pl_constructor_category(p->run.scan, (Atom *)v)));
+           !(c->accepted & (1u << pl_constructor_category(p->run.scan, (Atom *)v))) &&
+           !pl_can_wake(p, inputs, c->owner->arity);
 }
 /* The arguments in which the index left something to see of C. */
 static inline uint32_t to_see(const Cursor *rows, const Clause *c) {
@@ -6447,6 +6537,194 @@ bool pl_try_catcher(Pl *p, const Goal *scope, Atom *ball) {
     pl_scan_restore(p, before);
     return matches;
 }
+/* ---- continuations ----
+ *
+ * What is left to do after a goal is a list of goals. shift/1 makes a term of those up to
+ * the end of a reset/3 whose ball fits, and goes on behind that end. The alternatives that
+ * were left on the way stay where they are.
+ *
+ * Whoever calls the term later has other alternatives. So a cut and the end of a condition
+ * concern what was called since then: they enclose all that comes before them in the term.
+ * The end of a condition decides about its older alternatives, too.
+ * What was to be done under a handler is called under one like it. */
+
+static Atom *body_atom(Pl *p, const Code *, PlFrame *, unsigned nested);
+/* The goal of catch/3, or its recovery, of which PART is the code if it has been compiled. */
+static Atom *caught_part(Pl *p, const Code *code, const Code *part, unsigned i, PlFrame *f,
+                         unsigned nested) {
+    return part ? body_atom(p, part, f, nested)
+                : pl_frame_atom(p, &p->run.scan->terms, raw_arg(code->term, i), f);
+}
+/* CODE as a goal that means the same in any module. */
+static Atom *body_atom(Pl *p, const Code *code, PlFrame *f, unsigned nested) {
+    if (!nested) {
+        pl_error(p, "resource_error", "goal_depth", NULL);
+        return NULL;
+    }
+    Atom **before = NULL, *t = NULL;
+    size_t n = 0, room = 0;
+    bool ok = true;
+    for (; ok && code->op == BOTH; code = code->right) {
+        PUSH_TEMP(before, n, room, body_atom(p, code->left, f, nested - 1));
+        ok = before[n - 1] != NULL;
+    }
+    if (ok && code->op == CATCH_GOAL) {
+        Atom *goal = caught_part(p, code, code->left, 0, f, nested - 1);
+        Atom *recovery = goal ? caught_part(p, code, code->right, 2, f, nested - 1) : NULL;
+        Atom *ball = pl_frame_atom(p, &p->run.scan->terms, raw_arg(code->term, 1), f);
+        t = recovery ? pl_term(p, "catch", goal, ball, recovery) : NULL;
+    } else if (ok && pl_branch(code->op)) {
+        Atom *left = body_atom(p, code->left, f, nested - 1);
+        Atom *right = left ? body_atom(p, code->right, f, nested - 1) : NULL;
+        if (right)
+            t = control_atom(p, code->op == EITHER ? ";" : code->op == IF ? "->" : "*->", left, right);
+    } else if (ok && (code->op == NEGATE || code->op == META) && code->left) {
+        Atom *inner = body_atom(p, code->left, f, nested - 1);
+        t = inner ? control_atom(p, code->op == NEGATE ? "\\+" : "call", inner, NULL) : NULL;
+    } else if (ok) {
+        t = pl_frame_atom(p, &p->run.scan->terms, code->term, f);
+        if (pl_names_procedure(code) && code->supply.kind != PL_SUPPLY_QUALIFIED &&
+            code->declaration->module)
+            t = module_goal(p, pl_symbol_atom(p, code->declaration->module), t);
+    }
+    while (t && n)
+        t = control_atom(p, ",", before[--n], t);
+    pl_drop(before);
+    return t;
+}
+/* A goal of the program that has not started, as a term. NULL if G is another one. */
+static Atom *goal_left(Pl *p, Goal *g) {
+    enum { NESTED = 10000 };
+    if (!pl_branch(g->op) && g->op != ARITHMETIC && g->op != ENTER_ATOMS)
+        return NULL;
+    if (!g->compiled.code)
+        return g->compiled.syntax;
+    complete_frame(p, g);
+    return body_atom(p, g->compiled.code, g->compiled.frame, NESTED);
+}
+/* '$commit'(From, To): what the end of a condition does later. Its alternatives have the
+ * numbers FROM to TO now, and later ones greater numbers. For *-> TO is -1, and only the
+ * "else" goes. */
+static Atom *commit_atom(Pl *p, size_t place, bool one) {
+    uint64_t made = p->choices_made, from = place < p->run.depth ? p->run.choices[place].number : made + 1;
+    return control_atom(p, "$commit", pl_integer_atom(p, (int64_t)from),
+                        pl_integer_atom(p, one ? -1 : (int64_t)made));
+}
+/* The place of the alternative that a goal waiting for the end of a condition decides about. */
+static size_t undecided(const Goal *g) {
+    return g->op == PRUNE_ELSE                       ? g->cut - 1
+           : g->op == COMMIT || g->op == REJECT ? (g->otherwise ? g->cut : SIZE_MAX) : SIZE_MAX;
+}
+/* What is tried when a construct ends that is still running. */
+static bool ends_construct(const Goal *g) {
+    return g->op == FINISH_BAG || g->op == TABLE_FINISH || g->op == SCOPE_FAIL ||
+           g->op == CLEANUP_FAIL || g->op == CLEANUP_DONE || g->op == UNDETERMINED ||
+           g->op == WORK_STEP;
+}
+/* The condition's own alternatives go, and those that a handler has left for it since then,
+ * up to the innermost construct that runs around this call, but for the "else" of a condition
+ * that is not decided yet. They fail in their places, on which others count. */
+Goal *pl_later_commit(Pl *p, Goal *g, Atom *call) {
+    const Atom *a = pl_value(p, call->expr.elems[1]), *b = pl_value(p, call->expr.elems[2]);
+    bool known = pl_is_int64(a) && pl_is_int64(b), within = false;
+    bool one = known && b->ground.ival < 0;
+    uint64_t from = known ? (uint64_t)a->ground.ival : UINT64_MAX, to = known && !one ? (uint64_t)b->ground.ival : 0;
+    const Goal *x = g->next;
+    for (size_t i = p->run.depth; i-- && p->run.choices[i].number >= from;) {
+        Choice *c = &p->run.choices[i];
+        bool saved = c->resume->op == RESTORE_ATOMS, own = c->number <= to || (one && c->number == from);
+        const Goal *next = saved ? c->resume->next : c->resume;
+        while (x && !(undecided(x) <= i))
+            x = x->next;
+        bool runs = ends_construct(next);
+        within |= runs;
+        if (runs || (!own && (one || within || (x && undecided(x) == i))))
+            continue;
+        /* The alternative can be older than all that is made now, and outlive it. */
+        p->dead_end = (Goal){.op = FAIL};
+        if (saved)
+            c->resume->next = &p->dead_end;
+        else
+            c->resume = &p->dead_end;
+    }
+    return pl_goal(p, SUCCEED, g->next, g->handler, g->cut);
+}
+static bool may_unify(Pl *p, Atom *a, Atom *b) {
+    Goal *before = save_scan(p, p->run.scan, NULL, false);
+    bool matches = meet(p, a, b);
+    pl_scan_restore(p, before);
+    return matches;
+}
+/* '$looks_ahead': from now on a shift/1 can come, and looks for its reset/3 also behind a
+ * goal that never returns. */
+bool pl_look_ahead(Pl *p, const PlCall *call) {
+    (void)call;
+    return p->looks_ahead = true;
+}
+Goal *pl_shift_goal(Pl *p, Goal *g, Atom *ball) {
+    Atom *yes = control_atom(p, "true", NULL, NULL), *done = NULL;
+    Handler *h = g->handler;
+    for (Goal *x = g->next; x; x = x->next) {
+        for (; h != x->handler; h = h->outer) {
+            if (!h || h->finalizer != CATCH_EXCEPTION || h->scope->op != CATCH_GOAL)
+                goto none;
+            const Code *code = h->scope->compiled.code;
+            if (code)
+                complete_frame(p, h->scope);
+            Atom *recovery = code ? caught_part(p, code, code->right, 2, h->scope->compiled.frame, 1000)
+                                  : h->scope->compiled.syntax->expr.elems[3];
+            if (!recovery)
+                goto failed;
+            done = pl_term(p, "catch", done ? done : yes, catcher(p, h->scope), recovery);
+        }
+        switch (x->op) {
+        case SUCCEED: continue;
+        case PRUNE_ELSE:
+            done = control_atom(p, ",", done ? done : yes, commit_atom(p, x->cut - 1, true));
+            continue;
+        case CUT:
+            if (done)
+                done = control_atom(p, "call", control_atom(p, ",", done, control_atom(p, "!", NULL, NULL)), NULL);
+            continue;
+        case COMMIT: done = control_atom(p, "->", done ? done : yes, commit_atom(p, x->cut, false)); continue;
+        case REJECT:
+            done = control_atom(p, "->", done ? done : yes, commit_atom(p, x->cut, false)); /* fall through */
+        case FAIL:
+            done = control_atom(p, ",", done ? done : yes, control_atom(p, "fail", NULL, NULL));
+            continue;
+        default: break;
+        }
+        const Code *code = x->op == ENTER_ATOMS ? x->compiled.code : NULL;
+        if (code && has(pl_plain_goal(code), "$reset_end", 2)) {
+            complete_frame(p, x);
+            Term *end = pl_plain_goal(code);
+            Atom *wanted = pl_input(p, end, x->compiled.frame, 0);
+            Atom *rest = pl_input(p, end, x->compiled.frame, 1);
+            if (!may_unify(p, ball, wanted)) {
+                done = pl_term(p, "reset", done ? done : yes, wanted, rest);
+                continue;
+            }
+            Atom *goals = pl_atom_list(p, &done, done != NULL, NULL);
+            bool ok = meet(p, ball, wanted) &&
+                      meet(p, rest, control_atom(p, "call_continuation", goals, NULL));
+            return pl_goal(p, ok ? SUCCEED : FAIL, x->next, x->handler, x->cut);
+        }
+        Atom *t = goal_left(p, x);
+        if (!t && p->error)
+            goto failed;
+        if (!t)
+            goto none;
+        if (done)
+            t = control_atom(p, ",", done, t);
+        /* A cut in it concerns all before it, and nothing after it. */
+        done = pl_branch(x->op) ? control_atom(p, "call", t, NULL) : t;
+    }
+none:
+    pl_atom_existence(p, "reset", ball);
+failed:
+    return pl_goal(p, FAIL, NULL, g->handler, g->cut);
+}
+
 bool pl_match_catcher(Pl *p, Goal *scope, Atom *ball) {
     Scan *s = p->run.scan;
     Code *code = scope->compiled.code;
@@ -6476,11 +6754,12 @@ static bool enter_rule(Pl *p, Scan *s, Goal *g, Clause *c, Atom *const *args) {
         p->run.todo = open_body(p, s, c, args, g->next, g->cut);
         return true;
     }
-    if (fact && !n && !pl_assigns(p)) {
+    bool assigns = pl_assigns(p);
+    if (fact && !n && (c->datalog || !assigns)) {
         /* Consuming equal scalar fields never needs a constructor or
          * a binding. Only materialize the unexamined suffix. */
         unsigned i = 0;
-        if (!pl_kept_atom(c->head)) {
+        if (assigns || !pl_kept_atom(c->head)) {
             for (; i < c->owner->arity; ++i) {
                 Atom *a = args[i];
                 Term *field = raw_arg(c->head, i);
@@ -6493,15 +6772,16 @@ static bool enter_rule(Pl *p, Scan *s, Goal *g, Clause *c, Atom *const *args) {
             if (i == c->owner->arity)
                 return true;
         }
-        Atom *head = pl_clause_head(p, c, &s->terms);
+        Atom *head = assigns ? NULL : pl_clause_head(p, c, &s->terms);
         for (; i < c->owner->arity; ++i)
-            if (!meet(p, args[i], head->expr.elems[i + 1]))
+            if (!meet(p, args[i], head ? head->expr.elems[i + 1]
+                                       : pl_frame_atom(p, &s->terms, raw_arg(c->head, i), NULL)))
                 return false;
         return true;
     }
     PlFrame *frame = pl_raw(&s->terms, sizeof(*frame) + n * sizeof(Atom *));
     *frame = (PlFrame){.count = c->head_slots, .inherited = c->head_slots, .parent = s->frames};
-    HeadMatch m = {p, s, frame, 0, 32, pl_assigns(p)};
+    HeadMatch m = {p, s, frame, 0, 32, assigns};
     if (m.unordered) {
         /* A variable that is first met as an argument of the head itself is
          * that of the call, which is older than what the head builds. One
@@ -6521,7 +6801,7 @@ static bool enter_rule(Pl *p, Scan *s, Goal *g, Clause *c, Atom *const *args) {
         if (!head_argument(&m, raw_arg(c->head, i), args[i]))
             return false;
     head_slots(&m, frame->count);
-    body_slots(s, c, c->code, frame);
+    body_slots(p, s, c, c->code, frame);
     s->frames = frame;
     p->run.todo = pl_shared_code(p, c->code, frame, g->next, g->cut);
     return true;
@@ -6584,7 +6864,7 @@ static bool instance(Pl *p, PlFrame *f, Term *pattern, Atom *value) {
             same = v->kind == ATOM_EXPR && v->expr.len == arity + 1u;
             SymbolId name = same ? v->expr.elems[0]->sym_id : SYMBOL_ID_NONE;
             same = same && (name == p->lists.cell ? pl_name(t) == p->list_cons
-                                                  : name == pl_name_symbol(p, pl_name(t)));
+                                                  : name == name_symbol(p, t));
             for (unsigned i = same ? arity : 0; i; --i) {
                 if (n == cap)
                     todo = pl_spill(todo, local, &cap, sizeof(*todo));
@@ -6655,7 +6935,7 @@ static bool rule_step(Pl *p, Scan *s, Goal *g) {
                 f = matched(p, c, call->inputs);
         }
         if (f) {
-            body_slots(s, c, code, f);
+            body_slots(p, s, c, code, f);
             s->frames = f;
             p->run.todo = pl_shared_code(p, code, f, g->next, g->cut);
             return true;
@@ -6772,8 +7052,8 @@ bool pl_build_step(Pl *p, Goal *g, int64_t *budget) {
     *f = (PlFrame){.parent = s->frames, .count = 1};
     pl_fresh_slots(s, f, 0);
     s->frames = f;
-    b->args[last] = f->slots[0];
-    if (!meet(p, b->destination, fill_output(p, b, f->slots[0])))
+    Atom *hole = b->args[last] = pl_settle(p, f->slots[0]);
+    if (!meet(p, b->destination, fill_output(p, b, hole)))
         return false;
     return pl_scan_step(p, selected_inputs(p, pred, b->args, cursor, g->next));
 }
@@ -6781,10 +7061,11 @@ bool pl_build_step(Pl *p, Goal *g, int64_t *budget) {
 static bool start_output(Pl *p, Goal *g, Clause *c, Atom *const *args) {
     unsigned n = c->owner->arity;
     Atom *inputs[PL_INPUT_LIMIT];
-    if (n > PL_INPUT_LIMIT || pl_assigns(p) || !pl_unique_constructor(c))
+    if (n > PL_INPUT_LIMIT || !pl_unique_constructor(c))
         return false;
     Atom *output = args[n - 1];
-    if (output->kind != ATOM_VAR || pl_scan_resolve(p, output)->kind != ATOM_VAR)
+    const Atom *open = pl_scan_resolve(p, output);
+    if (output->kind != ATOM_VAR || open->kind != ATOM_VAR || pl_is_awaited(p, open))
         return false;
     for (unsigned i = 0; i + 1 < n; i++) {
         Atom *a = args[i];
@@ -6796,6 +7077,10 @@ static bool start_output(Pl *p, Goal *g, Clause *c, Atom *const *args) {
     }
     Atom *source = inputs[c->input];
     Term *pattern = raw_arg(c->head, c->input);
+    /* The output has the constructor of the input. If the program assigns its
+     * arguments, each one needs a place. */
+    if (pl_assigned(p, pl_name(pattern), pl_arity(pattern)))
+        return false;
     if (source->kind != ATOM_EXPR || source->expr.len != pl_arity(pattern) + 1 ||
         pl_symbol_spelling(p, source->expr.elems[0]->sym_id) != pl_name(pattern))
         return false;

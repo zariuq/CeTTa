@@ -4,6 +4,8 @@
 :- module('$messages', [print_message/2, print_message_lines/3, message_to_string/2,
                         translate_message//1, '$definition'//1, (version)/0, (version)/1]).
 :- autoload(library(error)).
+:- autoload(library(lists)).
+:- autoload(library(apply)).
 :- multifile prolog:message//1, prolog:error_message//1, prolog:message_context//1,
              prolog:message_location//1, prolog:message_action/2,
              prolog:message_prefix_hook/2, prolog:message_line_element/2.

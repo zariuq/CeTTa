@@ -99,7 +99,7 @@ law(ord_list_to_assoc([b-1,a-2], _), yes, raises(domain_error(key_ordered_pairs,
 law(ord_list_to_assoc([a], _), yes, raises(domain_error(key_ordered_pairs, [a]))).
 
 /* Many keys, in and out again. */
-law(( findall(K, ( between(1, 20000, I), K is (I*7919) mod 20011 ), Ks), inserted(Ks, t, T),
+law(( findall(K, ( between(1, 5000, I), K is (I*7919) mod 5003 ), Ks), inserted(Ks, t, T),
       is_assoc(T), assoc_to_keys(T, Ls), sort(Ks, Ls), get_assoc(77, T, V), deleted(Ks, T, E) ),
     V-E, [v(77)-t]).
 

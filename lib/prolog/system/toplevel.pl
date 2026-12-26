@@ -61,6 +61,7 @@ may_end(Status) :- ( current_module(system_halting) -> '$run_at_halt'(Status) ; 
 enter(Level) :-
     set_input(user_input), set_output(user_output),
     create_prolog_flag(break_level, Level, [type(integer)]),
+    (   current_prolog_flag(signals, false) -> true ; on_signal(int, _, debug)   ),
     (   Level > 0 -> print_message(informational, break(begin, Level)) ; true   ).
 
 leave(Level, In, Out) :-
