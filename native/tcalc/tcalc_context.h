@@ -147,6 +147,8 @@ typedef struct TcConditions {
 bool tc_state_conditions(TcConditions *conditions, struct TcJudgments *declarations, TcProgram *program,
                          TcInterpretation *how, bool *commands);
 
+void tc_reset_step_conditions(TcConditions *conditions);
+
 const TcContextSelector *tc_move_place(const TcContextMoves *moves, TcContextMove move);
 bool tc_record_move(TcContextMoves **sequence, TcContextMove move, const TcContextSelector *place);
 typedef struct TcPremiseTable TcPremiseTable;

@@ -84,6 +84,12 @@ int cetta_tcalc_run_file_with(const char *path, const char *profile,
  * (stepped (successors K) (finished B)).  Exit status as above. */
 int tcalc_step_text(const char *program, size_t length, const char *state, size_t state_length,
                     const char *profile, FILE *out, FILE *err);
+/* As above with one exclusively owned slot, initially NULL. A call may
+ * keep the parsed theory for another state with the same source and profile. */
+typedef struct TcalcStepProgram TcalcStepProgram;
+int tcalc_step_reuse(TcalcStepProgram **slot, const char *program, size_t length, const char *state,
+                     size_t state_length, const char *profile, FILE *out, FILE *err);
+void tcalc_step_free(TcalcStepProgram *step);
 /* The atoms a read of `pattern` (a term in the canonical form, its $x the
  * read's own unknowns) can select in each outcome: for each interpretation, a
  * line (answers (outcome ATOM ...) ATOM ...) per outcome and the explored

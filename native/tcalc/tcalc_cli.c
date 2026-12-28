@@ -2,6 +2,7 @@
 #include "tcalc_cli.h"
 #include "tcalc_context.h"
 #include "tcalc_core.h"
+#include "tcalc_formation.h"
 #include "tcalc_binder.h"
 #include "tcalc_memory.h"
 #include "tcalc_notation.h"
@@ -748,22 +749,92 @@ static bool step_action(Run *run, void *env, FILE *out) {
     return ok;
 }
 
+static int step_state(Run *run, const char *state, size_t length, FILE *out, FILE *err) {
+    if (run->commands) {
+        fputs("error: a premised program uses query and fire commands\n", err);
+        return 2;
+    }
+    int status;
+    TcProgram *atoms = read_state(run, state, length, err, &status);
+    if (atoms) {
+        status = each_step(run, step_action, atoms, out);
+        tc_program_free(atoms);
+    }
+    return status;
+}
+
 int tcalc_step_text(const char *program, size_t length, const char *state, size_t state_length,
                     const char *profile, FILE *out, FILE *err) {
     Run run;
     int status = run_open(&run, program, length, "tcalc", profile, err);
     if (status) return status;
-    if (run.commands) {
-        fputs("error: a premised program uses query and fire commands\n", err);
-        run_close(&run);
-        return 2;
-    }
-    TcProgram *atoms = read_state(&run, state, state_length, err, &status);
-    if (atoms) {
-        status = each_step(&run, step_action, atoms, out);
-        tc_program_free(atoms);
-    }
+    status = step_state(&run, state, state_length, out, err);
     run_close(&run);
+    return status;
+}
+
+/* Repeated contextual steps share the declarations, never a search or its
+ * answers. Keep Run in place: its interpretation points into its conditions. */
+struct TcalcStepProgram {
+    Run run;
+    size_t length;
+    char key[]; /* the exact source followed by the profile */
+};
+
+void tcalc_step_free(TcalcStepProgram *step) {
+    if (!step) return;
+    run_close(&step->run);
+    free(step);
+}
+
+int tcalc_step_reuse(TcalcStepProgram **slot, const char *program, size_t length, const char *state,
+                     size_t state_length, const char *profile, FILE *out, FILE *err) {
+    TcalcStepProgram *step = *slot;
+    if (!profile) profile = "";
+    size_t room = session_room(), extra = strlen(profile) + 1;
+    if (length > room || extra > room - length || extra > SIZE_MAX - sizeof *step ||
+        length > SIZE_MAX - sizeof *step - extra ||
+        CETTA_CHECK_ACTIVE(CETTA_CHECK_TCALC_SHORTCUTS))
+        return tcalc_step_text(program, length, state, state_length, profile, out, err);
+    if (!step || step->length != length || memcmp(step->key, program, length) ||
+        strcmp(step->key + length, profile)) {
+        tcalc_step_free(step);
+        *slot = NULL;
+        step = malloc(sizeof *step + length + extra);
+        if (!step) return tcalc_step_text(program, length, state, state_length, profile, out, err);
+        step->length = length;
+        memcpy(step->key, program, length);
+        memcpy(step->key + length, profile, extra);
+        int status = run_open(&step->run, step->key, length, "tcalc", step->key + length, err);
+        if (status) { free(step); return status; }
+        *slot = step;
+    }
+    Run *run = &step->run;
+    TcTerms *terms = run->terms;
+    size_t pinned = tc_terms_extent(terms), labels = terms->labels_len;
+    bool pristine = !terms->formed;
+    bool binding = terms->has_binding, inverse = terms->inverse_patterns, clauses = terms->clause_patterns;
+    int status = step_state(run, state, state_length, out, err);
+    if (status || !pristine || run->every_step || run->how.step != TC_STEP_ONE || run->how.backend != TC_BACKEND_C ||
+        !tc_program_has_contexts(run->program) || terms->digits || tc_memory_short() ||
+        tc_terms_size(terms) > room || terms->labels_len > room / sizeof *terms->labels ||
+        !tc_terms_collect(terms, pinned, NULL, 0)) {
+        tcalc_step_free(step);
+        *slot = NULL;
+    } else {
+        /* A caller may give even a term in the theory its first printed
+         * binder name. That spelling belongs only to this call. */
+        for (size_t i = 1; i < pinned && i < terms->spelling_cap; ++i)
+            if (terms->spelling[i] >= labels) terms->spelling[i] = 0;
+        /* A collection refunds work for a session that continues. This
+         * call ended. Its credit cannot be used by a different question. */
+        tc_formation_clear(terms);
+        terms->labels_len = labels;
+        terms->has_binding = binding;
+        terms->inverse_patterns = inverse;
+        terms->clause_patterns = clauses;
+        tc_reset_step_conditions(&run->conditions);
+    }
     return status;
 }
 

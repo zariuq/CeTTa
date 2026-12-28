@@ -5296,6 +5296,12 @@ static bool judgment_first_order_inference(const TcJudgments *program, const TcT
     return true;
 }
 
+static void initial_inference_checks(TcJudgments *program, const TcTerms *terms) {
+    for (size_t i = 0; i < program->nrules; ++i)
+        program->rule_info[i].sorts = program->first_order && judgment_first_order_inference(program, terms, i)
+            ? SORTS_NOT_USED : SORTS_CHECKED;
+}
+
 /* Which inferences are of the class that the theorem of judgment_text_keeps_sorts is about. All others are checked at
  * each step. It is decided here for all of them, when the program is read. */
 static void judgment_find_first_order(TcJudgments *program, const TcTerms *terms, const ProgramView *formation) {
@@ -5307,8 +5313,7 @@ static void judgment_find_first_order(TcJudgments *program, const TcTerms *terms
         all = all && (!mode->telescope || tc_first_order_telescope(terms, mode->telescope));
     }
     program->first_order = all;
-    for (size_t i = 0; i < program->nrules; ++i)
-        program->rule_info[i].sorts = all && judgment_first_order_inference(program, terms, i) ? SORTS_NOT_USED : SORTS_CHECKED;
+    initial_inference_checks(program, terms);
 }
 
 /* Whether the text of an inference shows that it keeps the sorts. Its unknowns get names. With their declared sorts,
@@ -7100,6 +7105,13 @@ static bool state_reads(const TcJudgments *program, uint32_t *agenda, size_t cou
         }
     }
     return false;
+}
+
+/* A second use can justify omitting a sort check in the same search.
+ * Independent steps must each pay for their first use. */
+void tc_reset_step_conditions(TcConditions *conditions) {
+    if (conditions->declarations && conditions->declarations->first_order)
+        initial_inference_checks(conditions->declarations, tc_program_terms(conditions->program));
 }
 
 bool tc_state_conditions(TcConditions *conditions, TcJudgments *declarations, TcProgram *program,

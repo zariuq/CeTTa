@@ -827,6 +827,7 @@ typedef struct {
 
 typedef struct {
     pthread_mutex_t lock;
+    _Atomic(TcalcStepProgram *) step;
     TcalcSpaceCacheEntry *entries;
     size_t len;
     size_t cap;
@@ -924,6 +925,7 @@ static void tcalc_space_cache_free(void *raw) {
     for (size_t i = 0u; i < cache->len; i++)
         tcalc_space_entry_release_compiled(&cache->entries[i]);
     free(cache->entries);
+    tcalc_step_free(cache->step);
     pthread_mutex_destroy(&cache->lock);
     free(cache);
 }
@@ -935,6 +937,7 @@ static TcalcSpaceCache *tcalc_space_cache_get(CettaLibraryContext *ctx) {
     /* Of two branches that make one, the first one's stays. */
     TcalcSpaceCache *cache = calloc(1u, sizeof(*cache));
     if (!cache) return NULL;
+    atomic_init(&cache->step, NULL);
     pthread_mutex_init(&cache->lock, NULL);
     if (!__atomic_compare_exchange_n(&ctx->tcalc_space_cache, &shared, cache,
             false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
@@ -5345,9 +5348,18 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     if (program && result && error && (op == OP_OUTCOMES || third)) {
         if (op == OP_OUTCOMES)
             status = tcalc_run_text(program, program_length, "tcalc", profile, result, error);
-        else if (op == OP_STEP)
-            status = tcalc_step_text(program, program_length, third, third_length, profile, result, error);
-        else
+        else if (op == OP_STEP) {
+            /* Take the slot, not the cache lock. Overlapping callers have
+             * independent term pools and never wait for another search. */
+            TcalcSpaceCache *cache = program_text ? tcalc_space_cache_get(ctx) : NULL;
+            if (cache) {
+                TcalcStepProgram *step = atomic_exchange(&cache->step, NULL);
+                status = tcalc_step_reuse(&step, program, program_length, third, third_length, profile, result, error);
+                if (step) tcalc_step_free(atomic_exchange(&cache->step, step));
+            } else {
+                status = tcalc_step_text(program, program_length, third, third_length, profile, result, error);
+            }
+        } else
             status = tcalc_query_text(program, program_length, third, third_length, profile, result, error);
     }
     bool whole = result && tc_text_close(result);
