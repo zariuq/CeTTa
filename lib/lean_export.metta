@@ -70,7 +70,7 @@
 ; of its variables, innermost first, and the names of its universe parameters.
 (= (lean:reads $ref)
    (case $ref
-     (((Index $n) (Reads ($n) ()))
+     (((Index $n) (Reads (indices:one $n) ()))
       ((LevelRef $u) (Reads () (lean:level-reads $u)))
       ((Citation $_name $ls $_marks) (Reads () (lean:levels-read $ls)))
       ((Ref $_i $reads $_marks) $reads))))
@@ -93,23 +93,14 @@
        (if (== $a ()) $b (unique-atom (msort (append $a $b))))))
 
 (= (lean:union (Reads $is $xs) (Reads $js $ys))
-   (Reads (lean:merge $is $js) (lean:merge $xs $ys)))
+   (Reads (indices:union $is $js) (lean:merge $xs $ys)))
 
 ; Leave a binder. The variable it binds is the innermost one.
 (= (lean:outside (Reads $is $xs))
-   (let $outer (if (lean:bound (Reads $is $xs)) (cdr-atom $is) $is)
-     (Reads (lean:shifted -1 $outer) $xs)))
+   (Reads (indices:outside $is) $xs))
 
-(= (lean:shifted $by $is)
-   (if (== $is ()) ()
-       (let* ((($i $others) (decons-atom $is)) ($j (+ $i $by)) ($rest (lean:shifted $by $others)))
-         (cons-atom $j $rest))))
-
-(= (lean:bound (Reads $is $_xs)) (if (== $is ()) false (== (car-atom $is) 0)))
-
-; Inside a binder the new variable is the innermost read, whether it is
-; used or not.
-(= (lean:inside (Reads $is $xs)) (Reads (cons-atom 0 (lean:shifted 1 $is)) $xs))
+(= (lean:bound (Reads $is $_xs)) (indices:uses-binder $is))
+(= (lean:inside (Reads $is $xs)) (Reads (indices:inside $is) $xs))
 
 ; A let is read as its body with the value in place. The value counts only
 ; where the body uses it.
@@ -129,24 +120,15 @@
 ; Often a part reads exactly what the whole does.
 (= (lean:place (Reads $is $xs) $ref)
    (case $ref
-     (((Index $n) (Slot (proof:index $is $n)))
+     (((Index $n) (Slot (indices:rank $is $n)))
       ((LevelRef $u) (SortAt (lean:place-level $is $xs $u)))
       ((Citation $name $ls $_marks)
        (CitationAt $name (lean:each (|-> ($l) (lean:place-level $is $xs $l)) $ls)))
       ((Ref $i (Reads $js $ys) $_marks)
-       (if (and (== $is $js) (== $xs $ys)) (Part $i All)
-           (Part $i (lean:positions 0 (append $is $xs) (append $js $ys))))))))
+       (Part $i (indices:projection $is $xs $js $ys))))))
 
 (= (lean:place-level $is $xs $l)
-   (lean:map-level (|-> ($name) (Slot (+ (size-atom $is) (proof:index $xs $name)))) $l))
-
-; Both lists are in one order, so a single walk finds every position.
-(= (lean:positions $at $reads $uses)
-   (if (== $uses ()) ()
-       (let* ((($read $others) (decons-atom $reads)) ($next (+ $at 1)))
-         (if (== $read (car-atom $uses))
-             (cons-atom $at (lean:positions $next $others (cdr-atom $uses)))
-             (lean:positions $next $others $uses)))))
+   (lean:map-level (|-> ($name) (Slot (+ (indices:count $is) (proof:index $xs $name)))) $l))
 
 (= (lean:placed $reads $node)
    (case $node
@@ -250,14 +232,7 @@
       ((LevelRef $u) (Sort (car-atom (lean:at-parameters $us ($u)))))
       ((Citation $name $ls $_marks) (lean:constant $name (lean:at-parameters $us $ls)))
       ((Ref $i (Reads $is $xs) $_marks)
-       (lean:suspend $i (append (lean:select $env $is) (lean:at-parameters $us $xs)))))))
-
-; This is not lean:each, whose function would carry the whole environment to every slot.
-(= (lean:select $env $slots)
-   (if (== $slots ()) ()
-       (let* ((($i $others) (decons-atom $slots)) ($value (index-atom $env $i))
-              ($rest (lean:select $env $others)))
-         (cons-atom $value $rest))))
+       (lean:suspend $i (append (indices:select $env $is) (lean:at-parameters $us $xs)))))))
 
 (= (lean:constant $name $ls) (lean:suspend (Constant $name) $ls))
 
@@ -265,7 +240,7 @@
 (= (lean:part $env $part)
    (case $part
      (((Slot $i) (index-atom $env $i))
-      ((Part $i $slots) (lean:suspend $i (if (== $slots All) $env (lean:select $env $slots))))
+      ((Part $i $slots) (lean:suspend $i (indices:select $env $slots)))
       ((CitationAt $name $ls)
        (lean:constant $name (lean:each (|-> ($l) (lean:level-at $env $l)) $ls)))
       ((SortAt $u) (Sort (lean:level-at $env $u)))
@@ -320,12 +295,12 @@
 ; before any term of this declaration is written: the numbers of the old ones are given
 ; out again.
 (= (lean:begin $budget)
-   (let $_ (if (> (get-state &lean:next) 600000) (lean:new-proof) true)
+   (let $_ (if (> (get-state &lean:next) 600000) (lean:reset-proof) true)
      (lean:allow $budget "no-evidence")))
 
 ; Each question has the whole allowance.
 (= (lean:allow $budget $phase)
-   (let* (($_phase (change-state! &lean:phase $phase)) ($_refused (lean:renew (&lean:refused))))
+   (let* (($_phase (change-state! &lean:phase $phase)) ($_refused (lean:recycle (&lean:refused))))
      (change-state! &lean:left $budget)))
 
 (= (lean:prove $budget $phase $v $t)
@@ -357,7 +332,7 @@
                (lean:retry-proof $tries $kind $us $type $value $claims $budget))))))
 
 (= (lean:retry-proof (cons $way $more) $kind $us $type $value $claims $budget)
-   (let* (($_new (lean:new-proof)) ($_select (change-state! &lean:proofs $way))
+   (let* (($_new (lean:reset-proof)) ($_select (change-state! &lean:proofs $way))
           ($found (collapse (lean:proofs-once $kind $us $type $value $claims $budget))))
      (case $found
        (((cons $result ()) $result)

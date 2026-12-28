@@ -1203,6 +1203,40 @@ static CettaPreparedPurePatternViewState pair_pattern_view(
     return CETTA_PREPARED_PURE_PATTERN_VIEW_DECOMPOSE;
 }
 
+/* A ground source pattern can still require the dialect view. Its
+ * refusal must reach the caller even below an ordinary constructor,
+ * before a later case arm or equation can supply an answer. */
+static void test_ground_pattern_view(void) {
+    const char *equations[] = {
+        "(= (ground-select $value) (case $value "
+        "(((Outer (Pair a b)) Hit) ($_otherwise Miss))))",
+        "(= (ground-equation (Outer (Pair a b))) Hit)",
+        "(= (ground-equation $otherwise) Miss)",
+    };
+    const char *calls[] = {
+        "(ground-select (Outer (Pair a b)))",
+        "(ground-select (Outer (Pair b a)))",
+        "(ground-select (Outer (Opaque a b)))",
+        "(ground-equation (Outer (Opaque a b)))",
+    };
+    for (unsigned i = 0u; i < 4u; ++i) {
+        Fixture fixture;
+        init_with_views(&fixture, equations, 3u, calls[i],
+                        case_view, pair_pattern_view, atom_bool);
+        pair_pattern_trials = 0u;
+        if (i < 2u)
+            fixture.expected[0] = i ? "Miss" : "Hit";
+        uint64_t tails = 0u;
+        CettaPreparedPureAnswersResult result = run(&fixture, &tails);
+        assert(result == (i < 2u ? CETTA_PREPARED_PURE_ANSWERS_COMPLETE
+                                 : CETTA_PREPARED_PURE_ANSWERS_DECLINED));
+        assert(fixture.answers == (i < 2u ? 1u : 0u));
+        assert(pair_pattern_trials == 1u);
+        destroy(&fixture);
+    }
+    puts("prepared ground patterns: nested views, matches, mismatch and refusal passed");
+}
+
 static void test_case_match_once(void) {
     const char *equations[] = {
         "(= (two $a $b) (First $a $b))",
@@ -2426,6 +2460,7 @@ int main(void) {
     test_cursor_collection_keeps_transition_limit();
     test_cursor_limit_keeps_frontier();
     test_case_match_once();
+    test_ground_pattern_view();
     test_continuation_permutations();
     test_continuation_detach();
     test_continuation_unmatched_call_rules();

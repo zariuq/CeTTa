@@ -5,16 +5,19 @@
 ; Inference returns (Typed type proof). A proof is the address of a step, and steps are
 ; data: nothing is written here. A writer gives them to a reader, lean_search.metta to the
 ; kernel of lean_kernel.metta and lean_packets.metta to one that reads packets. Nothing
-; counts before the reader has checked it. A writer defines four functions:
+; counts before the reader has checked it. A writer supplies the following operations:
+;   (writer:substitute LAW INPUTS)       a specialization of an open equation
 ;   (writer:line SCOPE PREMISE)          the number of the line for a premise in a scope,
 ;                                        which is printed if there is none yet
 ;   (writer:tables)                      its tables about terms and steps
+;   (writer:joint-projections)          whether it can check a guard on two open levels
 ;   (writer:formation T BUDGET)          the proof that it wants that T is a type, or ()
 ;   (writer:lets US REFS CLAIMS BUDGET)  the proofs about the lets in the expressions REFS,
 ;                                        where CLAIMS is what it knows about them
 !(import! &self "lean_arithmetic.metta")
 !(import! &self "proof/Levels.metta")
-!(import! &self "proof/Environment.metta")
+!(import! &self "lean_sequences.metta")
+!(import! &self "proof/BinderReads.metta")
 
 ; ---- Lists. Apply a function to every element, first to last.
 (= (lean:each $f $xs)
@@ -26,15 +29,23 @@
    (if (== $xs ()) true
        (let* ((($x $others) (decons-atom $xs)) (true ($f $x))) (lean:every $f $others))))
 
-; ---- Tables. A table is a space with one atom (Entry KEY DATA) for each key. The state
-; with the name of the table holds that space, so a table is started afresh by giving its
-; name a new space. Each table has a space of its own: a change in one leaves the
-; index of every other alone.
+; ---- Tables. Each proof table has its own space. The numeric column
+; gives the host an index into compound keys. A match always uses the
+; complete key, including every argument and the binding context.
+; Readings are bidirectional: their key is an address already, so the
+; extra index is on the value for reverse lookup.
 (= (lean:get $table $key)
-   (let $space (get-state $table) (match $space (Entry $key $data) $data)))
+   (let $space (get-state $table)
+     (if (== $table &lean:readings)
+         (match $space (Entry $_slot $key $data) $data)
+         (let $slot (term_hash $key) (match $space (Entry $slot $key $data) $data)))))
 
 (= (lean:add $table $key $data)
-   (let $space (get-state $table) (add-atom $space (Entry $key $data))))
+   (let* (($space (get-state $table)) ($slot (term_hash (if (== $table &lean:readings) $data $key))))
+     (add-atom $space (Entry $slot $key $data))))
+
+(= (lean:drop $table $key $data)
+   (let $space (get-state $table) (remove-atom $space (Entry $_slot $key $data))))
 
 ; Write a key that has no entry yet.
 (= (lean:put $table $key $data)
@@ -57,13 +68,33 @@
 ; those where the writer keeps something about a term or a step. A fact outlives its
 ; declaration, since constants are never withdrawn and a step names everything it
 ; depends on.
+(= (lean:proof-tables)
+   (&lean:readings &lean:forms &lean:replaced &lean:addresses
+    &lean:steps &lean:answers &lean:refused &lean:examples &lean:instances
+    &lean:signatures &lean:values &lean:uses &lean:enumerations &lean:readbacks
+    &lean:sequences &lean:has-slots &lean:samples &lean:operators &lean:short-steps &lean:numerals))
+
+; These are private scratch tables. A fresh space gives the next proof a
+; new address, but rows of the old one may outlive that address. Release
+; them only when the writer has finished translating all its references.
+(= (lean:release-tables $tables)
+   (if (== $tables ()) true
+       (let* ((($table $others) (decons-atom $tables)) ($space (get-state $table))
+              ($_ (remove-atom $space (Entry $_slot $_key $_value))))
+         (lean:release-tables $others))))
+
+(= (lean:recycle $tables)
+   (let $_ (lean:release-tables $tables) (lean:renew $tables)))
+
+(= (lean:reset-proof)
+   (let* (($_terms (lean:release-tables (lean:proof-tables)))
+          ($_writer (lean:release-tables (writer:tables))))
+     (lean:new-proof)))
+
 (= (lean:new-proof)
-   (let $_ (lean:renew (&lean:readings &lean:forms &lean:replaced &lean:addresses
-                        &lean:steps &lean:answers &lean:refused &lean:examples &lean:instances
-                        &lean:signatures &lean:values &lean:uses &lean:enumerations &lean:readbacks
-                        &lean:sequences &lean:has-slots &lean:samples &lean:operators &lean:short-steps &lean:numerals))
-     (let* (($_writer (lean:renew (writer:tables))) ($_observe (change-state! &lean:observing false))
-            ($_group (change-state! &lean:grouping false))) (change-state! &lean:next 0))))
+   (let* (($_core (lean:renew (lean:proof-tables))) ($_writer (lean:renew (writer:tables)))
+          ($_observe (change-state! &lean:observing false)) ($_group (change-state! &lean:grouping false)))
+     (change-state! &lean:next 0)))
 
 ; One supply of numbers serves the terms and the steps.
 (= (lean:number)
@@ -83,9 +114,10 @@
 ; The same reading supplies both its code at an address and its
 ; address given the code and all the inputs.
 (= (lean:reading-number $space $value)
-   (case (collapse (match $space (Entry $key $value) $key))
-     ((($known) $known)
-      (() (let* (($id (lean:number)) ($_ (add-atom $space (Entry $id $value)))) $id)))))
+   (let $slot (term_hash $value)
+     (case (collapse (match $space (Entry $slot $key $value) $key))
+       ((($known) $known)
+        (() (let* (($id (lean:number)) ($_ (add-atom $space (Entry $slot $id $value)))) $id))))))
 
 ; What a term looks like. Each is opened once.
 (= (lean:force $e)
@@ -220,6 +252,7 @@
 ;   ("Symm") ("Trans")    the equation, or both
 ;   ("Conv")              the equation between the types, what has the first of them
 ;   ("Betas")             the body of a function below all its binders, its arguments
+;   ("Substitute")        an open equation and its actual arguments in the direct format
 ;   ("Eta")               the function
 ;   ("ProofIrrel")        the proposition, its two proofs
 ;   ("ProjEq" I)          the type of the structure, the structure, the types of those
@@ -299,8 +332,12 @@
       ((Unfold $a $b) (lean:unfold $a $b))
       ((Together $a $b) (lean:together $a $b))
       ((Offsets $a $b) (lean:offsets $a $b))
+      ((Aligned $op $a $b) (lean:aligned $op $a $b))
       ((LookupLaws $fn $cons) (lean:lookup-laws $fn $cons))
       ((DataRoot $e $t) (lean:data-root $e $t))
+      ((DataAt $e $vars $inputs $t $_mode)
+       (let $plan (lean:ask (DataPlan $e $vars $t))
+         (lean:data-run $plan $vars $inputs $t)))
       ((InspectPair $f $c $p $q $t) (lean:head-plan $f $c $p $q $t))
       ((FunctionEta $f $vars $t) (lean:function-eta (lean:infer $f) $vars $t))
       ((PrefixRule $f $open $n) (lean:combine-prefixes $f $open $n))
@@ -326,6 +363,15 @@
       ((Unary $size) (lean:unary $size))
       ((Interval $fn $m $pred $dec) (lean:interval $fn $m $pred $dec))
       ((Lookup $fn $xs $index $laws) (lean:lookup $fn $xs $index $laws))
+      ((ListLength $f $ls $a) (lean:length-laws $f $ls $a))
+      ((ListConcat $f $ls $a) (lean:concat-laws $f $ls $a))
+      ((ExtendColumn $laws $xs $value) (lean:extend-column $laws $xs $value))
+      ((RepeatedCell $laws $xs $y) (lean:repeated-cell $laws $xs $y))
+      ((ListUpdate $f $ls $a) (lean:update-laws $f $ls $a))
+      ((ListIndex $f $ls $a) (lean:index-laws $f $ls $a))
+      ((FiniteJump $laws $xs $d $add) (lean:index-jump $laws $xs $d $add))
+      ((FiniteRead $laws $xs $index) (lean:finite-read $laws $xs $index))
+      ((FiniteBound $fn $cons $len) (lean:index-bound $fn $cons $len))
       ((LookupAt $fn $xs $j $laws) (lean:lookup-at $fn $xs $j $laws))
       ((JumpBy $fn $xs $distance $laws) (lean:jump $fn $xs $distance $laws))
       ((Double $family $distance) (lean:double $family $distance))
@@ -372,7 +418,7 @@
              ($_ None)))))))
 
 (= (lean:forget $question)
-   (let* (($refused (get-state &lean:refused)) ($_ (remove-atom $refused (Entry $question ()))))
+   (let $_ (lean:drop &lean:refused $question ())
      (empty)))
 
 ; The same with a share of the allowance. If that runs out, the question is
@@ -705,8 +751,26 @@
 (= (lean:apply-equation $typed $args)
    (if (== $args ()) $typed
        (let* ((($x $others) (decons-atom $args))
-              ((Typed (Pi $a $b) $p) (lean:head $typed)) ((Typed $_a $q) (lean:check $x $a)))
-         (lean:apply-equation (Typed ($b $x) (lean:save ("App") ($p $q))) $others))))
+              ((Typed (Pi $a $b) $p) (lean:head $typed)))
+         (case (collapse (lean:independent $a $b $x $others))
+           (((cons (Second $y $d $e) ())
+             (let* (((Typed $_d $r) (lean:check $y $d))
+                    ((Typed $_a $q) (lean:check $x $a))
+                    ($f (lean:save ("App") ($p $q))))
+               (Typed ($e $y) (lean:save ("App") ($f $r)))))
+            (() (let (Typed $_a $q) (lean:check $x $a)
+                  (lean:apply-equation (Typed ($b $x) (lean:save ("App") ($p $q))) $others))))))))
+
+; A pair of independently typed abstractions can be checked in either
+; order. Try the second one before normalizing through the first and
+; still issue both applications in their original order.
+(= (lean:independent $a $b $x $others)
+   (let* (((cons $y ()) $others)
+          ((Lam $_dom $_body) (lean:force $x))
+          ((Lam $_dom2 $_body2) (lean:force $y))
+          (false (lean:uses-variable $a $b))
+          ((Pi $d $e) (lean:force ($b $x))))
+     (Second $y $d $e)))
 
 ; Alternating abstractions and applications. Keep the redexes in their
 ; original scopes, and type the inner body once. All arguments are read
@@ -1172,9 +1236,14 @@
                 (let* (((Split $first $given) (lean:split 2 $kept)) ($type (index-atom $first 1)))
                   (lean:field-type (index-atom $first 0) $type $type 0 $j $given))))))))))
 
-; ---- Projections. The type of a field is found along the constructor's type. For a
-; structure that might live in Prop, the field and all earlier fields used by the
-; rest of that type must be propositions.
+; ---- Projections. A guard relates the field universe to that of
+; the receiver. A packet requiring an unconditional proof retains
+; the stricter check and its original premise.
+(= (lean:field-allowed $l $m)
+   (if (writer:joint-projections)
+       (lean:level-eq (lean:imax $m $l) (lean:max $m $l))
+       (lean:level-eq $m (lean:zero))))
+
 (= (lean:field-eq $tn $i $s $comparison)
    (let* (((Structure $ctor $np $ni $nf $_eta) (lean:get &lean:structures $tn)) (true (< $i $nf))
           ((Typed $t $r) (lean:exposed $comparison))
@@ -1183,22 +1252,26 @@
           ((Typed $_sort $p) (lean:check $t (Sort $l))) ($guard (if (lean:features) false (not (lean:positive $l))))
           ((Split $params $_indices) (lean:split $np $args))
           ($fields (lean:at (lean:declared-type $ctor $ls) $params))
-          ((Earlier $a $ps) (lean:earlier-fields $guard $tn $s 0 $i $fields))
+          ((Earlier $a $ps) (lean:earlier-fields $guard $l $tn $s 0 $i $fields))
           ((Typed (Sort $k) $q) (lean:head (lean:infer $a)))
-          (true (or (not $guard) (lean:level-eq $k (lean:zero)))))
+          (true (if $guard (lean:field-allowed $l $k) true)))
      (Typed $a (lean:save ("ProjEq" $i) (append ($p $r) (append $ps ($q)))))))
 
-; The type of field I, and the proofs that the earlier fields it needs are proofs.
-(= (lean:earlier-fields $guard $tn $s $j $i $rest)
+; The type of field I and the sort evidence for its dependencies.
+(= (lean:earlier-fields $guard $l $tn $s $j $i $rest)
    (let (Binder $a $b) (lean:binder $rest)
      (if (== $j $i) (Earlier $a ())
-         (let* (($ps (if (and $guard (lean:uses-variable $a $b)) (lean:proposition $a) ()))
+         (let* (($ps (if (and $guard (lean:uses-variable $a $b)) (lean:guarded-domain $l $a) ()))
                 ($next (+ $j 1)) ($later ($b (Proj $tn $j $s)))
-                ((Earlier $type $qs) (lean:earlier-fields $guard $tn $s $next $i $later)))
+                ((Earlier $type $qs) (lean:earlier-fields $guard $l $tn $s $next $i $later)))
            (Earlier $type (append $ps $qs))))))
 
-(= (lean:proposition $a)
-   (let (Typed $_t $p) (lean:check $a (Sort (lean:zero))) ($p)))
+(= (lean:guarded-domain $l $a)
+   (if (writer:joint-projections)
+       (let* (((Typed (Sort $m) $p) (lean:head (lean:infer $a)))
+              (true (lean:field-allowed $l $m)))
+         ($p))
+       (let (Typed $_t $p) (lean:check $a (Sort (lean:zero))) ($p))))
 
 ; Whether a body mentions its variable: its support rises when it is opened at a
 ; stand-in on the first level that is free. The reader checks the occurrence too.
@@ -1211,7 +1284,11 @@
           ((Spine $_f $head $args) (lean:spine $s ())))
      (case $head
        (((ByteValue $xs) (let 0 $i (lean:byte-view $xs $s)))
-        ((StrValue $text) (let 0 $i (lean:text-view $text $s)))
+        ((StrValue $text)
+         (if (lean:features) (let 0 $i (lean:text-view $text $s))
+             (let* (((Reduced $written $t $p) (lean:expand-string $text))
+                    ((Typed $a $q) (lean:field-eq $tn $i $s (Typed $t $p))))
+               (Reduced (Proj $tn $i $written) $a $q))))
         ((Global $ctor $_us $ctype $_role)
          (let* ((true (== (size-atom $args) (+ $np $nf)))
                 ((Typed $t $p) (lean:infer (Proj $tn $i $s))) ($v (index-atom $args (+ $np $i)))
@@ -1457,7 +1534,7 @@
          (case $head
            (((Global $ctor $_us $_t $_role) (lean:at-once))
             ((ByteValue $_xs) (if (== $_i 0) (lean:at-once) Stuck))
-            ((StrValue $_text) (if (and (lean:features) (== $_i 0)) (lean:at-once) Stuck))
+            ((StrValue $_text) (if (or (not (lean:features)) (== $_i 0)) (lean:at-once) Stuck))
             ($_ (case (lean:motion-within $s)
                   (((Moves $_h) (lean:at-once))
                    ($motion $motion))))))))
@@ -1543,6 +1620,48 @@
 ; can expose the same operation as a direct call. Give this route a
 ; bounded share before attempting the arguments without a limit.
 (= (lean:after-congruence $a $b)
+   (case (collapse (lean:try-aligned $a $b))
+     (((cons (Some $p) ()) (Some $p))
+      ($_ (lean:alternate $a $b)))))
+
+; Equal left-associated calls can follow the same operator for a long
+; run. Seek one typed congruence for the whole run before considering
+; a separate evaluation strategy at each prefix.
+(= (lean:try-aligned $a $b)
+   (let* (($left (get-state &lean:left)) (true (> $left 512))
+          ((App $f $_x) (lean:force $a)) ((App $op $m) (lean:force $f))
+          ((App $g $_y) (lean:force $b)) ((App $op $n) (lean:force $g))
+          (false (== $m $n))
+          (true (lean:continues $op $m $n)))
+     (lean:attempt (integer:shift-right $left 1) (Aligned $op $a $b))))
+
+(= (lean:continues $op $m $n)
+   (case (Pair (lean:force $m) (lean:force $n))
+     (((Pair (App $f $_x) (App $g $_y))
+       (case (Pair (lean:force $f) (lean:force $g))
+         (((Pair (App $op $_a) (App $op $_b)) true)
+          ($_ false))))
+      ($_ false))))
+
+(= (lean:aligned $op $m $n)
+   (let* (($_work (lean:charge 1))
+          ((App $f $x) (lean:force $m)) ((App $op $a) (lean:force $f))
+          ((App $g $y) (lean:force $n)) ((App $op $b) (lean:force $g))
+          ((Typed (Pi $c $d) $p) (lean:head (lean:infer $op)))
+          ($inner (if (== $a $b) (lean:infer $a)
+                      (if (lean:continues $op $a $b) (lean:aligned $op $a $b)
+                          (lean:compare $a $b))))
+          ((Typed $_c $q) (lean:fit $inner $c))
+          ((Typed (Pi $h $k) $r) (lean:head (Typed ($d $a) (lean:save ("App") ($p $q)))))
+          ($tail (if (== $x $y) (lean:infer $x)
+                     (if (lean:same-definition $x $y)
+                         (case (lean:attempt 96 (Together $x $y))
+                           (((Some $eq) $eq) ($_ (lean:compare $x $y))))
+                         (lean:compare $x $y))))
+          ((Typed $_h $s) (lean:fit $tail $h)))
+     (Typed ($k $x) (lean:save ("App") ($r $s)))))
+
+(= (lean:alternate $a $b)
    (case (lean:spine $a ())
      (((Spine $_f (Global ("Nat" "add") () $_t $_r) ($m $_y))
        (let (Spine $_h $_head ($n $_z)) (lean:spine $b ())
@@ -1575,18 +1694,8 @@
           ((Lam $_a $body) (lean:method ($body (car-atom $args)) (cdr-atom $args)))
           ($_ false)))))
 
-; Specialize an equation proved at variables. Abstract both sides with the
-; same binders, apply congruence, then contract the two redexes. Inputs are
-; typing lines in application order, variables innermost first. Each
-; beta body must be a reflexive typing, even when obtained from an
-; equation with different endpoints.
-(= (lean:specialize $law $inputs)
-   (let* (((OpenLaw $l $r $g) (lean:the &lean:operators $law))
-          ($left (lean:save ("Betas") (cons-atom $l $inputs)))
-          ($right (lean:save ("Betas") (cons-atom $r $inputs)))
-          ($applied (lean:apply-law $g $inputs))
-          ($back (lean:save ("Symm") ($left))) ($to (lean:save ("Trans") ($applied $right))))
-     (lean:save ("Trans") ($back $to))))
+; Inputs come in application order, the bound variables innermost first.
+(= (lean:specialize $law $inputs) (writer:substitute $law $inputs))
 
 ; Each specialization uses the same abstractions and the same two
 ; reflexive bodies. Keep them with the equation they are derived from.
@@ -1672,7 +1781,7 @@
 
 ; A table is used through two equations, proved for an arbitrary
 ; head, tail and index. The head of the call need not be a primitive.
-(= (lean:table-call $f $type $args)
+(= (lean:table-or-definition $f $type $args)
    (case (collapse (let* (($request (lean:lookup-shape $f $args))
                           ((Request $_fn $_xs $idx $_cons) $request) (0 (lean:support $idx))) $request))
      ((((Request $fn $xs $index $cons))
@@ -2316,12 +2425,14 @@
               ($p (lean:use-prefix $prefix $vars $inputs)))
          (DataResult $v (if (== $q $v) $p (lean:save ("Trans") ($p $q)))))))
 
+; A plan depends only on the open term. Reusing its answer also
+; requires the same typed inputs, in order, and the same treatment
+; of residual tails. A failed evaluation never fills the table.
 (= (lean:data-enter $e $vars $inputs $t)
    (case (lean:force $e)
      (((Local $i $_step) (let $p (index-atom $inputs $i) (DataResult $p $p)))
       ($_ (if (== (lean:support $e) 0) (lean:ask (DataRoot $e $t))
-              (let $plan (lean:ask (DataPlan $e $vars $t))
-                (lean:data-run $plan $vars $inputs $t)))))))
+              (lean:ask (DataAt $e $vars $inputs $t (get-state &lean:grouping))))))))
 
 (= (lean:data-root $e $t)
    (let $plan (lean:ask (DataPlan $e () $t))
@@ -2342,7 +2453,7 @@
 (= (lean:data-do $code $vars $inputs $t)
    (case $code
      (((ReadValue $i) (let $q (index-atom $inputs $i) (DataResult $q $q)))
-      ((ViewAt $w $new $slots) (lean:data-enter $w $new (lean:select $inputs $slots) $t))
+      ((ViewAt $w $new $slots) (lean:data-enter $w $new (indices:select $inputs $slots) $t))
       ((ReadNumber $k) (let $p (lean:number-value $k) (DataResult $p $p)))
       ((BuildData $ctor $f $types $args)
        (let (Values $vs $ps $eqs) (lean:data-args $types $args $vars $inputs)
@@ -2968,8 +3079,7 @@
       (((UseRule $rule)) $rule)
       ((SkipRule) (empty))
       (($n)
-       (let* (($table (get-state &lean:samples))
-              ($_drop (remove-atom $table (Entry $key $n))))
+       (let $_drop (lean:drop &lean:samples $key $n)
          (if (< $n 6)
              (let $_next (lean:add &lean:samples $key (+ $n 1)) (empty))
              (case (lean:attempt 18000 $key)

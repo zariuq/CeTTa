@@ -42,7 +42,8 @@ const LeanVersion *lean_export_version(const char *format, const char *release) 
         return build_of(release, "4.37.0-rc1") || build_of(release, "4.37.0") ||
                build_of(release, "4.37.1") ? &intermediate : NULL;
     if (release && !strncmp(release, "4.38.", 5))
-        return build_of(release, "4.38.0-rc1") || build_of(release, "4.38.0") ? &declared : NULL;
+        return build_of(release, "4.38.0-rc1") || build_of(release, "4.38.0-rc2") ||
+               build_of(release, "4.38.0") ? &declared : NULL;
     return &historical;
 }
 
@@ -73,9 +74,14 @@ bool lean_tick_slow(LeanKernel *k, uintptr_t here, bool ticked) {
     size_t depth = here < k->stack_anchor ? k->stack_anchor - here : here - k->stack_anchor;
     if (depth > k->stack_budget) return lean_give_up(k, LEAN_TOO_LARGE, "stack");
     if (ticked) {
-        if (!(k->work & 4095u) &&
-            (k->call ? cetta_deep_call_interrupted(k->call) : eval_native_interrupted()))
-            return lean_fail(k, LEAN_RESOURCE, "interrupted");
+        if (!(k->work & 4095u)) {
+            if (__builtin_expect(k->wave_cancel != NULL, 0) && lean_wave_cancelled(k)) {
+                k->wave_aborted = true;
+                return lean_fail(k, LEAN_RESOURCE, "interrupted");
+            }
+            if (k->call ? cetta_deep_call_interrupted(k->call) : eval_native_interrupted())
+                return lean_fail(k, LEAN_RESOURCE, "interrupted");
+        }
         return true;
     }
     return lean_give_up(k, LEAN_SPENT, "work");
@@ -139,6 +145,7 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, TcTerms *term
     tc_memory_reserve();
     k->borrowed_terms = terms != NULL;
     k->terms = terms ? terms : tc_terms_new();
+    if (k->terms && !terms) (void)tc_terms_enable_inline_small(k->terms);
     if (!k->terms || !(k->binder = tc_binder_new(k->terms)))
         return lean_fail(k, LEAN_RESOURCE, "term store");
     for (unsigned i = 1; i < L_TAGS; ++i) {
@@ -265,6 +272,10 @@ static void reset_graph(LeanKernel *k, LeanTerm parameters) {
     clear(&k->graph.reusable);
 }
 
+void lean_reset_graph(LeanKernel *k, LeanTerm parameters) {
+    reset_graph(k, parameters);
+}
+
 void lean_begin(LeanKernel *k, LeanTerm parameters) {
     struct LeanPausedGraphs *p = k->paused;
     if (p && p->owner == k) memset(p->valid, 0, sizeof p->valid);
@@ -348,7 +359,8 @@ void lean_start_value(LeanKernel *k, const LeanDecl *next) {
     if (!g->history && eligible) g->history = calloc(1, sizeof *g->history);
     LeanPositiveHistory *h = g->history;
     bool current = eligible && admissible_prefix(k, g, k->parameters) &&
-        h->declarations == k->count && h->checked == k->checked;
+        (k->wave_worker ? (h->declarations <= k->count && h->checked <= k->checked)
+                        : (h->declarations == k->count && h->checked == k->checked));
     bool retain = current && k->parameters == next->params;
     bool switched = current && !retain && change_parameters(k, next->params, &retain);
     if (!retain && !switched && eligible && k->paused && k->paused->owner == k) {
@@ -439,6 +451,32 @@ static void clear_decl_cache(LeanKernel *k) {
     k->decl_cache_gen = k->terms ? k->terms->collections : 0;
 }
 
+static void clear_wave_memo(TcTermMemo *memo) {
+    if (!memo->slots) return;
+    if (memo->capacity > 65536u) {
+        free(memo->slots);
+        *memo = (TcTermMemo){0};
+        return;
+    }
+    if (memo->used) {
+        memset(memo->slots, 0, sizeof(*memo->slots) * memo->capacity);
+        memo->used = 0;
+    }
+}
+
+/* Lightweight wave-boundary reset for worker kernels: clears overlay-dependent
+ * scratch tables and resets graph/paused validity in place without freeing or
+ * reallocating arenas (avoiding cross-thread allocator/munmap contention). */
+void lean_reset_wave_scratch(LeanKernel *k, bool clear_decl) {
+    if (clear_decl) clear_decl_cache(k);
+    else if (k->decl_cache && k->terms) k->decl_cache_gen = k->terms->collections;
+    TcTermMemo *tables[] = {&k->levels, &k->instances, &k->valid, &k->head_cache, &k->positions,
+                            &k->extents};
+    for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) clear_wave_memo(tables[i]);
+    lean_begin(k, k->nil);
+    k->param_mask_for = 0;
+}
+
 void lean_release_scratch(LeanKernel *k) {
     if (k->decl_cache) clear_decl_cache(k);
     lean_end_evaluation(k);
@@ -496,13 +534,35 @@ bool lean_install(LeanKernel *k, const LeanDecl *decl) {
 }
 
 LeanTerm lean_lookup(LeanKernel *k, LeanTerm ctx, uint32_t i, bool value) {
+    const TcTerms *t = k->terms;
+    const size_t extent = tc_total_nodes(t);
+    const LeanTerm nil = k->nil;
     uint32_t n = i;
-    while (n && ctx != k->nil) {
-        ctx = first(k, ctx);
+    while (n && ctx != nil) {
+        if (__builtin_expect(!ctx || ctx >= extent, 0)) return 0;
+        const TcNode *node = tc_node_fast(t, ctx);
+        if (__builtin_expect(node->kind != TC_EXPRESSION || node->length < 2 ||
+                             (node->ground & TC_NODE_NUMBER), 0)) {
+            ctx = first(k, ctx);
+        } else if (node->head & TC_INLINE_FLAG) {
+            ctx = node->start & ~TC_INLINE_HEAD_SYM;
+        } else {
+            ctx = tc_owner(t, ctx)->item[node->start + 1];
+        }
         --n;
     }
-    if (!ctx || ctx == k->nil) return 0;
-    LeanTerm item = value ? third(k, ctx) : second(k, ctx);
+    if (!ctx || ctx == nil || ctx >= extent) return 0;
+    const TcNode *node = tc_node_fast(t, ctx);
+    LeanTerm item;
+    if (__builtin_expect(node->kind == TC_EXPRESSION && !(node->ground & TC_NODE_NUMBER), 1)) {
+        uint32_t idx = value ? 3u : 2u;
+        if (node->head & TC_INLINE_FLAG)
+            item = (!value && node->length > 2) ? (node->head & ~TC_INLINE_FLAG) : 0;
+        else
+            item = idx < node->length ? tc_owner(t, ctx)->item[node->start + idx] : 0;
+    } else {
+        item = value ? third(k, ctx) : second(k, ctx);
+    }
     return item ? lift(k, item, i + 1) : 0;
 }
 
@@ -553,7 +613,7 @@ static inline uint8_t substitution_changed_mask(const LeanKernel *k, LeanTerm pa
 }
 
 static LeanTerm instantiate(LeanKernel *k, LeanTerm t, LevelSubstitution *map) {
-    if (!(tc_node_param_mask(k->terms, t) & map->changed_mask)) return t;
+    if (!(tc_node_param_mask_fast(k->terms, t) & map->changed_mask)) return t;
     TcChildren children = tc_children(k->terms, t);
     if (!children.count) return t;
     LeanTag op = tag(k, t);
@@ -644,7 +704,7 @@ static LeanTerm instantiate_root(LeanKernel *k, LeanTerm t, LeanTerm params, Lea
 
 LeanTerm lean_instantiate(LeanKernel *k, LeanTerm t, LeanTerm params, LeanTerm levels) {
     if (width(k, params) != width(k, levels)) return 0;
-    uint8_t tmask = tc_node_param_mask(k->terms, t);
+    uint8_t tmask = tc_node_param_mask_fast(k->terms, t);
     if (params == k->nil || !tmask) return t;
     LeanPositiveHistory *h = k->graph.history;
     LeanLevelKey *cached = NULL;
@@ -671,7 +731,7 @@ LeanTerm lean_instantiate(LeanKernel *k, LeanTerm t, LeanTerm params, LeanTerm l
 
 LeanTerm lean_container_type(LeanKernel *k, const LeanDecl *decl, LeanTerm levels) {
     if (width(k, decl->params) != width(k, levels)) return 0;
-    uint8_t tmask = tc_node_param_mask(k->terms, decl->type);
+    uint8_t tmask = tc_node_param_mask_fast(k->terms, decl->type);
     if (decl->params == k->nil || !tmask) return decl->type;
     uint8_t cmask = substitution_changed_mask(k, decl->params, levels);
     if (!(tmask & cmask)) return decl->type;
@@ -691,7 +751,7 @@ static inline uint8_t allowed_param_mask(LeanKernel *k) {
 
 bool lean_well_scoped(LeanKernel *k, LeanTerm t) {
     if (!t) return false;
-    uint8_t tmask = tc_node_param_mask(k->terms, t);
+    uint8_t tmask = tc_node_param_mask_fast(k->terms, t);
     if (!tmask || !(tmask & (uint8_t)~allowed_param_mask(k))) return true;
     if (!width(k, t)) return true;
     uint64_t key = lean_key(k->parameters, t);

@@ -4349,7 +4349,7 @@ test-arena-identity-names: $(ARENA_IDENTITY_NAMES_TEST_BIN)
 # block is given back; without growth, fixed blocks.
 ARENA_BLOCK_GROWTH_TEST_BIN = runtime/test_arena_block_growth-$(BUILD_OBJ_TAG)
 
-$(ARENA_BLOCK_GROWTH_TEST_BIN): tests/test_arena_block_growth.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/atom.h $(BUILD_CONFIG_HEADER)
+$(ARENA_BLOCK_GROWTH_TEST_BIN): tests/test_arena_block_growth.c src/answer_index.h src/arena_inline.h $(SYMBOL_STANDALONE_SRC) src/atom.c src/atom.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_NOOP=1 $(CFLAGS) -o $@ tests/test_arena_block_growth.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(LDFLAGS)
 
@@ -6039,7 +6039,7 @@ test-producer-schedule: $(PRODUCER_SCHEDULE_TEST_BIN)
 # exactly the facts a scan selects and no other record, a symbol the
 # dictionary lacks answers nothing without a read, and malformed files are
 # refused when opened.
-$(SPACE_FILE_TEST_BIN): tests/test_space_file.c src/space_file.c src/space_file.h $(BUILD_CONFIG_HEADER)
+$(SPACE_FILE_TEST_BIN): tests/test_space_file.c src/space_file.c src/space_file.h native/mam/cetta_mam_order.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_space_file.c src/space_file.c -o $@ $(LDFLAGS)
 
@@ -26886,7 +26886,7 @@ test-petta-memoization: $(BIN)
 	@for stem in memo_control memo_policy_limits memo_size_admission memo_answers \
 			memo_effect_boundary memo_equation_projection \
 			memo_direct_foreign_inert memo_inert memo_library \
-			memo_nested_replay; do \
+			memo_nested_replay memo_sharing; do \
 		actual=runtime/test-petta-search-machine-$$stem.out; \
 		expected=tests/petta/search_machine_$$stem.expected; \
 		if [ "$(LIB_PROLOG_ENABLED)" != 1 ] && \
@@ -34461,7 +34461,12 @@ test-petta-hyperpose-answers: $(BIN)
 test-petta-semantics: test-petta-hyperpose-first-answer
 test-petta-hyperpose-first-answer: $(BIN) tests/petta/hyperpose_first_answer.metta \
 		tests/petta/hyperpose_first_answer.expected \
-		tests/petta/hyperpose_first_answer.he.expected
+		tests/petta/hyperpose_first_answer.he.expected \
+		tests/petta/hyperpose_first_demand.metta tests/petta/hyperpose_first_demand.expected
+	@set -eu; \
+	actual=$$($(CETTA_BIN_INVOKE) --lang petta --profile extended --num-threads 1 \
+		tests/petta/hyperpose_first_demand.metta 2>&1); \
+	diff -u tests/petta/hyperpose_first_demand.expected <(printf '%s\n' "$$actual")
 	@set -eu; \
 	for threads in 2 4; do \
 		for run in "expected --lang petta" "he.expected --lang he --profile extended"; do \

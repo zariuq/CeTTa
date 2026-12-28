@@ -2,6 +2,7 @@
  * A cache entry is a complete step, including its ordered children. All
  * claims submitted to a caller pass ordinary Transform replay. */
 #include "tcalc_functional.h"
+#include "tcalc_cursor.h"
 #include "tcalc_derivation.h"
 #include "tcalc_formation.h"
 

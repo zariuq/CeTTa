@@ -9,7 +9,9 @@
 #include "tcalc_syntax.h"
 #include "tcalc_x86.h"
 #include "../kernel/kernel.h"
+#include "../mam/cetta_mam_prefix_wave.h"
 #include "../../src/checked.h"
+#include "../../src/deep_call.h"
 #include "../../src/runner.h"
 
 #include <errno.h>
@@ -577,6 +579,323 @@ int tcalc_run_text(const char *text, size_t length, const char *syntax, const ch
     return status;
 }
 
+/* ---- Opt-in parallel-prefix wave execution for judgment-command files ------ */
+
+typedef struct {
+    char  *out_text;
+    size_t out_len;
+    char  *err_text;
+    size_t err_len;
+    int    status;
+} TcalcQueryStaged;
+
+typedef struct {
+    Run                run;
+    TcJudgmentSession *session;
+    FILE              *sink;
+    size_t             synced_barriers;
+    bool               open_ok;
+} TcalcQueryWorker;
+
+typedef struct {
+    const char         *text;
+    size_t              length;
+    const char         *syntax;
+    const char         *profile;
+    const char         *version;
+    Run                *master_run;
+    TcJudgmentSession  *master_session;
+    FILE               *out;
+    FILE               *err;
+    CettaMamPrefixEpoch epoch;
+    size_t             *barriers;
+    size_t              barrier_count;
+    size_t              barrier_cap;
+    bool                serial_refused;
+    bool              (*interrupted)(void);
+} TcalcQueryWaveCtx;
+
+static void tcalc_query_staged_free(TcalcQueryStaged *st) {
+    if (!st) return;
+    free(st->out_text);
+    free(st->err_text);
+    free(st);
+}
+
+static bool tcalc_query_wave_interrupted(void *vctx) {
+    const TcalcQueryWaveCtx *ctx = (const TcalcQueryWaveCtx *)vctx;
+    return ctx && ctx->interrupted && ctx->interrupted();
+}
+
+static bool tcalc_query_worker_init(uint32_t worker_id, void *vctx, void **worker_out) {
+    (void)worker_id;
+    TcalcQueryWaveCtx *ctx = (TcalcQueryWaveCtx *)vctx;
+    TcalcQueryWorker *w = calloc(1u, sizeof *w);
+    if (!w) return false;
+    w->sink = fopen("/dev/null", "wb");
+    if (!w->sink) { free(w); return false; }
+    int st = run_open(&w->run, ctx->text, ctx->length, ctx->syntax, ctx->profile, ctx->version, w->sink);
+    if (st != 0) {
+        fclose(w->sink);
+        free(w);
+        return false;
+    }
+    int ost = 1;
+    w->session = tc_judgments_open_queries(w->run.d.judgments, w->run.program, &w->run.how,
+                                           w->sink, w->sink, &ost);
+    if (!w->session) {
+        run_close(&w->run);
+        fclose(w->sink);
+        free(w);
+        return false;
+    }
+    w->open_ok = true;
+    *worker_out = w;
+    return true;
+}
+
+static void tcalc_query_worker_fini(uint32_t worker_id, void *vctx, void *vworker) {
+    (void)worker_id;
+    (void)vctx;
+    TcalcQueryWorker *w = (TcalcQueryWorker *)vworker;
+    if (!w) return;
+    tc_judgment_session_close(w->session);
+    run_close(&w->run);
+    if (w->sink) fclose(w->sink);
+    free(w);
+}
+
+static CettaMamPrefixEpoch tcalc_query_wave_epoch(const void *vctx) {
+    return ((const TcalcQueryWaveCtx *)vctx)->epoch;
+}
+
+static bool tcalc_query_wave_classify(const void *vctx, size_t idx, CettaMamItemDesc *out_desc,
+                                      CettaMamPrefixReport *out_err) {
+    (void)out_err;
+    const TcalcQueryWaveCtx *ctx = (const TcalcQueryWaveCtx *)vctx;
+    out_desc->kind = tc_judgments_query_is_command(ctx->master_run->d.judgments, idx)
+        ? CETTA_MAM_ITEM_BARRIER : CETTA_MAM_ITEM_INDEPENDENT;
+    out_desc->has_publish_key = false;
+    out_desc->deps = NULL;
+    out_desc->dep_count = 0u;
+    return true;
+}
+
+static void tcalc_query_wave_check(void *vworker, const void *vctx, size_t idx,
+                                   CettaMamPrefixEpoch snap_epoch,
+                                   const CettaMamPrefixCancel *cancel,
+                                   CettaMamPrefixFootprint *footprint,
+                                   void **staged_out, CettaMamPrefixReport *report_out) {
+    (void)snap_epoch;
+    (void)footprint;
+    TcalcQueryWorker *w = (TcalcQueryWorker *)vworker;
+    const TcalcQueryWaveCtx *ctx = (const TcalcQueryWaveCtx *)vctx;
+    if (cetta_mam_prefix_cancelled(cancel)) {
+        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_INTERRUPTED, idx, 0u, 0u, 0u,
+                                                   "interrupted");
+        return;
+    }
+    uint64_t mem_ep = tc_memory_short_epoch();
+    while (w->synced_barriers < ctx->barrier_count) {
+        size_t bidx = ctx->barriers[w->synced_barriers];
+        int bst = tc_judgment_session_run_query(w->session, bidx, w->sink, w->sink);
+        if (bst == 1 || tc_memory_short() || tc_memory_short_epoch() != mem_ep || w->run.terms->failed) {
+            *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, idx, 1u, 0u, 0u,
+                                                       "worker barrier sync memory");
+            return;
+        }
+        if (bst != 0) {
+            *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_FAULT, idx, (uint32_t)bst, 0u, 0u,
+                                                       "worker barrier replay diverged from master");
+            return;
+        }
+        ++w->synced_barriers;
+    }
+    TcalcQueryStaged *st = calloc(1u, sizeof *st);
+    if (!st) {
+        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, idx, 1u, 0u, 0u,
+                                                   "staged alloc");
+        return;
+    }
+    FILE *sout = tc_text_open(&st->out_text, &st->out_len);
+    FILE *serr = tc_text_open(&st->err_text, &st->err_len);
+    if (!sout || !serr) {
+        if (sout) (void)tc_text_close(sout);
+        if (serr) (void)tc_text_close(serr);
+        tcalc_query_staged_free(st);
+        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, idx, 1u, 0u, 0u,
+                                                   "memstream alloc");
+        return;
+    }
+    mem_ep = tc_memory_short_epoch();
+    st->status = tc_judgment_session_run_query(w->session, idx, sout, serr);
+    bool out_ok = tc_text_close(sout);
+    bool err_ok = tc_text_close(serr);
+    if (st->status == 1 || !out_ok || !err_ok || tc_memory_short() ||
+        tc_memory_short_epoch() != mem_ep || w->run.terms->failed) {
+        tcalc_query_staged_free(st);
+        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, idx, 1u, 0u, 0u,
+                                                   "query memory");
+        return;
+    }
+    *staged_out = st;
+    if (st->status != 0) {
+        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_REFUSED, idx, (uint32_t)st->status,
+                                                   0u, 0u, "query status");
+        return;
+    }
+    *report_out = cetta_mam_prefix_report_ok();
+    report_out->item_index = idx;
+}
+
+static void tcalc_query_wave_discard(void *vctx, size_t idx, void *staged) {
+    (void)vctx;
+    (void)idx;
+    tcalc_query_staged_free((TcalcQueryStaged *)staged);
+}
+
+static void tcalc_query_wave_publish(void *vctx, size_t idx, void **staged_inout,
+                                     CettaMamPrefixReport *report_out) {
+    TcalcQueryWaveCtx *ctx = (TcalcQueryWaveCtx *)vctx;
+    TcalcQueryStaged *st = (TcalcQueryStaged *)(*staged_inout);
+    *staged_inout = NULL;
+    bool write_ok = true;
+    if (st->out_len > 0u && fwrite(st->out_text, 1u, st->out_len, ctx->out) != st->out_len)
+        write_ok = false;
+    if (st->err_len > 0u && fwrite(st->err_text, 1u, st->err_len, ctx->err) != st->err_len)
+        write_ok = false;
+    tcalc_query_staged_free(st);
+    if (!write_ok) {
+        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, idx, 1u, 0u, 0u,
+                                                   "output write");
+        return;
+    }
+    ++ctx->epoch.content;
+    *report_out = cetta_mam_prefix_report_ok();
+    report_out->item_index = idx;
+}
+
+static void tcalc_query_wave_serial(void *vctx, size_t idx, CettaMamPrefixReport *report_out) {
+    TcalcQueryWaveCtx *ctx = (TcalcQueryWaveCtx *)vctx;
+    uint64_t mem_ep = tc_memory_short_epoch();
+    int st = tc_judgment_session_run_query(ctx->master_session, idx, ctx->out, ctx->err);
+    if (st == 1 || tc_memory_short() || tc_memory_short_epoch() != mem_ep ||
+        ctx->master_run->terms->failed) {
+        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, idx, 1u, 0u, 0u,
+                                                   "serial memory");
+        return;
+    }
+    if (tc_judgments_query_is_command(ctx->master_run->d.judgments, idx)) {
+        if (ctx->barrier_count == ctx->barrier_cap) {
+            size_t ncap = ctx->barrier_cap ? ctx->barrier_cap * 2u : 32u;
+            size_t *nb = realloc(ctx->barriers, ncap * sizeof *nb);
+            if (!nb) {
+                *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, idx, 1u, 0u, 0u,
+                                                           "barrier log");
+                return;
+            }
+            ctx->barriers = nb;
+            ctx->barrier_cap = ncap;
+        }
+        ctx->barriers[ctx->barrier_count++] = idx;
+        ++ctx->epoch.equations;
+    }
+    ++ctx->epoch.content;
+    if (st != 0) {
+        ctx->serial_refused = true;
+        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_REFUSED, idx, (uint32_t)st,
+                                                   0u, 0u, "serial status");
+        return;
+    }
+    *report_out = cetta_mam_prefix_report_ok();
+    report_out->item_index = idx;
+}
+
+int tcalc_run_text_threads(const char *text, size_t length, const char *syntax, const char *profile_text,
+                           const char *version, uint32_t threads, bool (*interrupted)(void),
+                           FILE *out, FILE *err) {
+    if (threads < 2u) return tcalc_run_text(text, length, syntax, profile_text, version, out, err);
+    if (threads > 64u) threads = 64u;
+    Run run;
+    int status = run_open(&run, text, length, syntax, profile_text, version, err);
+    if (status) return status;
+    if (run.d.goal.sort || run.d.proof_claim) {
+        status = prove_goal(&run, out, err);
+        run_close(&run);
+        return status;
+    }
+    if (!run.commands) {
+        status = each_step(&run, outcomes_action, err, out);
+        run_close(&run);
+        return status;
+    }
+    size_t nqueries = tc_judgments_query_count(run.d.judgments);
+    if (nqueries < 2u) {
+        status = tc_judgments_run(run.d.judgments, run.program, &run.how, out, err);
+        run_close(&run);
+        return status;
+    }
+    TcJudgmentSession *master_sess = tc_judgments_open_queries(run.d.judgments, run.program, &run.how,
+                                                               out, err, &status);
+    if (!master_sess) {
+        if (run.terms->failed) status = 1;
+        if (status == 1 && !ferror(out)) fputs("error: out of memory\n", err);
+        run_close(&run);
+        return status;
+    }
+    TcalcQueryWaveCtx ctx = {
+        .text = text, .length = length, .syntax = syntax, .profile = profile_text, .version = version,
+        .master_run = &run, .master_session = master_sess, .out = out, .err = err,
+        .interrupted = interrupted
+    };
+    CettaMamPrefixOps ops;
+    memset(&ops, 0, sizeof ops);
+    ops.worker_init = tcalc_query_worker_init;
+    ops.worker_fini = tcalc_query_worker_fini;
+    ops.epoch_fn = tcalc_query_wave_epoch;
+    ops.classify_fn = tcalc_query_wave_classify;
+    ops.append_only_immutable_bindings = true;
+    ops.check_fn = tcalc_query_wave_check;
+    ops.publish_fn = tcalc_query_wave_publish;
+    ops.discard_staged_fn = tcalc_query_wave_discard;
+    ops.serial_fn = tcalc_query_wave_serial;
+
+    CettaMamPrefixConfig cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.num_threads = threads;
+    cfg.max_wave = 256u;
+    cfg.worker_stack_bytes = cetta_deep_call_stack();
+    cfg.commit_mode = CETTA_MAM_COMMIT_PREFIX;
+    cfg.allow_serial_fallback = true;
+    cfg.interrupt_fn = interrupted ? tcalc_query_wave_interrupted : NULL;
+    cfg.interrupt_ctx = &ctx;
+
+    CettaMamPrefixReport rep = cetta_mam_prefix_run(&ctx, nqueries, &ops, &cfg, NULL);
+    int final_rc = 0;
+    if (rep.status == CETTA_MAM_PREFIX_REFUSED) {
+        if (!ctx.serial_refused && rep.item_index < nqueries) {
+            final_rc = tc_judgment_session_run_query(master_sess, rep.item_index, out, err);
+        } else {
+            final_rc = (int)(rep.reason_code ? rep.reason_code : 2u);
+        }
+    }
+    free(ctx.barriers);
+    tc_judgment_session_close(master_sess);
+    bool terms_failed = run.terms->failed;
+    run_close(&run);
+    if (terms_failed || rep.status == CETTA_MAM_PREFIX_NO_MEMORY || final_rc == 1) {
+        if (!ferror(out)) fputs("error: out of memory\n", err);
+        return 1;
+    }
+    if (rep.status == CETTA_MAM_PREFIX_INTERRUPTED) {
+        fputs("error: interrupted\n", err);
+        return 1;
+    }
+    if (rep.status == CETTA_MAM_PREFIX_REFUSED) return final_rc ? final_rc : 2;
+    if (rep.status != CETTA_MAM_PREFIX_OK) return 1;
+    return ferror(out) ? 1 : 0;
+}
+
 struct TcalcSession {
     Run run;
     TcJudgmentSession *judgments;
@@ -630,9 +949,19 @@ int tcalc_session_command(TcalcSession *session, const char *text, size_t length
 void tcalc_session_close(TcalcSession *session) {
     if (!session) return;
     const TcTerms *terms = session->run.terms;
-    if (getenv("CETTA_TCALC_POOL_STATS"))
-        fprintf(stderr, "(TransformPool live=%zu bytes=%zu collections=%" PRIu64 ")\n", tc_terms_live(terms),
-                tc_terms_size(terms), tc_terms_collections(terms));
+    if (getenv("CETTA_TCALC_POOL_STATS")) {
+        TcRegionStats rs;
+        tc_session_region_stats(session->judgments, &rs);
+        if (rs.calls)
+            fprintf(stderr, "(TransformPool live=%zu bytes=%zu collections=%" PRIu64
+                    " region_calls=%zu region_resets=%zu region_nodes_dropped=%" PRIu64
+                    " region_peak_nodes=%" PRIu64 " region_fallbacks=%zu)\n",
+                    tc_terms_live(terms), tc_terms_size(terms), tc_terms_collections(terms),
+                    rs.calls, rs.resets, rs.nodes_dropped, rs.peak_nodes, rs.fallbacks);
+        else
+            fprintf(stderr, "(TransformPool live=%zu bytes=%zu collections=%" PRIu64 ")\n", tc_terms_live(terms),
+                    tc_terms_size(terms), tc_terms_collections(terms));
+    }
     tc_judgment_session_close(session->judgments);
     run_close(&session->run);
     free(session);
@@ -873,6 +1202,23 @@ static char *read_file(const char *path, size_t *length, int *status) {
 int cetta_tcalc_run_file(const char *path, const char *profile, const char *version,
                          const char *syntax) {
     return cetta_tcalc_run_file_with(path, profile, version, syntax, NULL);
+}
+
+int cetta_tcalc_run_file_threads(const char *path, const char *profile, const char *version,
+                                 const char *syntax, uint32_t threads, bool (*interrupted)(void)) {
+    if (threads < 2u) return cetta_tcalc_run_file(path, profile, version, syntax);
+    size_t length;
+    int status;
+    tc_out_of_memory_status(1);
+    char *text = read_file(path, &length, &status);
+    if (!text) return status;
+    if (!syntax) syntax = tc_notation_name(tc_notation_of_path(path));
+    status = tcalc_run_text_threads(text, length, syntax, profile, version, threads, interrupted,
+                                    stdout, stderr);
+    free(text);
+    if (!fflush(stdout) && !ferror(stdout)) return status;
+    fputs("error: cannot write the answers\n", stderr);
+    return 1;
 }
 
 int cetta_tcalc_run_file_with(const char *path, const char *profile, const char *version,

@@ -6085,6 +6085,128 @@ static tr_verdict judgment_check_input(TcJudgments *program, TcTerms *terms, con
     return status;
 }
 
+/* Single-worker opt-in TcTerms overlay region-drop wrapper around pure closed
+ * input/statement formation checks. Pre-resolves tr_value_written on base while
+ * base is mutable, then runs tc_infer_formation / tc_telescope_formed /
+ * tc_goal_scope strictly inside a frozen-base scratch overlay so zero temporary
+ * formation/beta terms pollute base. Propagates met_atoms and falls back to base
+ * on OOM or tight-budget interruption. */
+static tr_verdict judgment_check_input_region(TcJudgments *program, TcTerms *terms, TcTerms *overlay,
+                                              const ProgramView *formation, JudgmentQuery query,
+                                              uint64_t *remaining, TcRegionStats *stats) {
+    if (!overlay || terms->digits || terms->base_nodes || program->unavailable_point)
+        return judgment_check_input(program, terms, formation, query, remaining);
+
+    if (judgment_listing(program, query.mode, query.input)) {
+        uint64_t rem = *remaining;
+        tc_terms_overlay_reset(overlay);
+        tc_formation_clear_credit(overlay);
+        TcInferredScope opened = {0};
+        TcDecision status = tc_goal_scope(overlay, formation, program->listing, &opened, &rem);
+        free(opened.entry);
+        size_t dropped = overlay->nodes;
+        bool failed = overlay->failed;
+        if (tc_free_atoms_met(overlay)) tc_note_free_atoms_met(terms);
+        tc_terms_overlay_reset(overlay);
+        if (stats) {
+            ++stats->calls;
+            ++stats->resets;
+            stats->nodes_dropped += dropped;
+            if (dropped > stats->peak_nodes) stats->peak_nodes = dropped;
+        }
+        if (!failed && status != TC_DECIDED_NO_MEMORY && status != TC_DECIDED_INTERRUPTED) {
+            *remaining = rem;
+            return judgment_formed(terms, status, *remaining);
+        }
+        if (stats) ++stats->fallbacks;
+        return judgment_check_input(program, terms, formation, query, remaining);
+    }
+
+    if (!query.open && query.mode < program->nmodes) {
+        const JudgmentMode *mode = &program->modes[query.mode];
+        if (!mode->telescope) {
+            if (!mode->sorts) return TR_ADMITTED;
+            TcTerm in_args = 0, out_args = 0;
+            if (mode->inputs) {
+                in_args = tr_value_written(program->context, query.input);
+                if (!in_args) return TR_NO_VERDICT;
+                if (tc_length(terms, in_args) != (uint64_t)mode->inputs + 1) return TR_REFUSED;
+            }
+            if (query.expected && mode->outputs) {
+                out_args = tr_value_written(program->context, query.expected);
+                if (!out_args) return TR_NO_VERDICT;
+                if (tc_length(terms, out_args) != (uint64_t)mode->outputs + 1) return TR_REFUSED;
+            }
+            uint64_t rem = *remaining;
+            tc_terms_overlay_reset(overlay);
+            tc_formation_clear_credit(overlay);
+            TcDecision status = TC_DECIDED_ADMITTED;
+            for (uint32_t i = 0; status == TC_DECIDED_ADMITTED && i < mode->inputs; ++i)
+                status = tc_infer_formation(overlay, formation, tc_item(overlay, in_args, i + 1),
+                                            tc_item(overlay, mode->sorts, i + 1), NULL, &rem);
+            if (status == TC_DECIDED_ADMITTED && out_args) {
+                for (uint32_t i = 0; status == TC_DECIDED_ADMITTED && i < mode->outputs; ++i)
+                    status = tc_infer_formation(overlay, formation, tc_item(overlay, out_args, i + 1),
+                                                tc_item(overlay, mode->sorts, mode->inputs + i + 1), NULL, &rem);
+            }
+            size_t dropped = overlay->nodes;
+            bool failed = overlay->failed;
+            if (tc_free_atoms_met(overlay)) tc_note_free_atoms_met(terms);
+            tc_terms_overlay_reset(overlay);
+            if (stats) {
+                ++stats->calls;
+                ++stats->resets;
+                stats->nodes_dropped += dropped;
+                if (dropped > stats->peak_nodes) stats->peak_nodes = dropped;
+            }
+            if (!failed && status != TC_DECIDED_NO_MEMORY && status != TC_DECIDED_INTERRUPTED) {
+                *remaining = rem;
+                return judgment_formed(terms, status, *remaining);
+            }
+            if (stats) ++stats->fallbacks;
+            return judgment_check_input(program, terms, formation, query, remaining);
+        }
+
+        TcTerm given = mode->inputs ? tr_value_written(program->context, query.input) : 0;
+        TcTerm returned = query.expected && mode->outputs ? tr_value_written(program->context, query.expected) : 0;
+        if ((mode->inputs && !given) || (query.expected && mode->outputs && !returned)) return TR_NO_VERDICT;
+        if ((given && tc_length(terms, given) != (uint64_t)mode->inputs + 1) ||
+            (returned && tc_length(terms, returned) != (uint64_t)mode->outputs + 1)) return TR_REFUSED;
+        uint32_t count = mode->inputs + mode->outputs;
+        TcTerm small[16];
+        TcTerm *arguments = count <= 16 ? small : judgment_room(terms, count, sizeof(*arguments));
+        if (!arguments) return TR_NO_VERDICT;
+        for (uint32_t i = 0; i < count; ++i) {
+            uint32_t position = judgment_port_position(terms, mode, i);
+            arguments[i] = position < mode->inputs ? tc_item(terms, given, position + 1) :
+                returned ? tc_item(terms, returned, position - mode->inputs + 1) : 0;
+        }
+        uint64_t rem = *remaining;
+        tc_terms_overlay_reset(overlay);
+        tc_formation_clear_credit(overlay);
+        TcDecision status = tc_telescope_formed(overlay, formation, mode->telescope, arguments, count, NULL, &rem);
+        if (arguments != small) free(arguments);
+        size_t dropped = overlay->nodes;
+        bool failed = overlay->failed;
+        if (tc_free_atoms_met(overlay)) tc_note_free_atoms_met(terms);
+        tc_terms_overlay_reset(overlay);
+        if (stats) {
+            ++stats->calls;
+            ++stats->resets;
+            stats->nodes_dropped += dropped;
+            if (dropped > stats->peak_nodes) stats->peak_nodes = dropped;
+        }
+        if (!failed && status != TC_DECIDED_NO_MEMORY && status != TC_DECIDED_INTERRUPTED) {
+            *remaining = rem;
+            return judgment_formed(terms, status, *remaining);
+        }
+        if (stats) ++stats->fallbacks;
+        return judgment_check_input(program, terms, formation, query, remaining);
+    }
+
+    return judgment_check_input(program, terms, formation, query, remaining);
+}
+
 static void judgment_write_refusal(FILE *out, bool command, const char *name, tr_verdict formed) {
     fprintf(out, "(%s %s %s)\n", command ? "fired" : "queried", name, formed == TR_REFUSED ? "refused" :
             formed == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided");
@@ -6569,14 +6691,15 @@ struct TcJudgmentRead {
 /* Both the batch driver and the external cursor enter here. A batch
  * borrows the sites it prepared for the whole program. An independent
  * cursor owns its sites, which remain valid until its last observation. */
-static bool judgment_read_start(TcJudgmentRead *read, JudgmentSites *sites) {
+static bool judgment_read_start(TcJudgmentRead *read, JudgmentSites *sites,
+                                TcTerms *region_overlay, TcRegionStats *region_stats) {
     TcTerms *terms = read->borrow.view.terms;
     if (read->program->display) read->program->display->reads = &read->borrow.view.displays;
     read->over = sites;
     read->formed = sites->declarations;
     if (read->formed == TR_ADMITTED)
-        read->formed = judgment_check_input(read->program, terms, &read->formation,
-                                            read->query, &read->remaining);
+        read->formed = judgment_check_input_region(read->program, terms, region_overlay, &read->formation,
+                                                   read->query, &read->remaining, region_stats);
     if (terms->failed) return false;
     if (read->formed != TR_ADMITTED || read->query.form_only) {
         read->status = TC_JUDGMENT_READ_FINISHED;
@@ -6617,7 +6740,7 @@ static TcJudgmentRead *judgment_open_view(TcJudgments *program, TcProgram *store
     }
     read->formation.proof_suggestions = program->suggestions;
     read->formation.proof_assumptions = program->assumptions;
-    if (!judgment_read_start(read, &read->sites)) {
+    if (!judgment_read_start(read, &read->sites, NULL, NULL)) {
         tc_judgment_read_close(read);
         return NULL;
     }

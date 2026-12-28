@@ -42,21 +42,11 @@ static inline uint16_t cetta_mam_b10_tag64(uint64_t h) {
     return t ? t : 1u;
 }
 
-/* Branchless 10-way SWAR match returning a 10-bit hit mask (bit s set iff
- * s < count && b->tag[s] == want) and writing *count_out = b->count.
- * Precondition: want != 0 and unoccupied slots s >= count hold b->tag[s] == 0.
- * Zero count-dependent branches eliminates bucket-fill branch mispredictions. */
-static inline uint32_t cetta_mam_b10_match_mask10(const CettaMamBucket10 *b, uint16_t want,
-                                                  uint8_t *count_out) {
-    uint8_t n = b->count;
-    *count_out = n;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+/* Shared borrow-free 10-way SWAR comparison over the three loaded tag words.
+ * Precondition: want != 0 and unoccupied slots s >= count hold zero tags. */
+static inline uint32_t cetta_mam_b10_match_words(uint64_t w0, uint64_t w1,
+                                                 uint32_t w2, uint16_t want) {
     uint64_t pat = 0x0001000100010001ULL * (uint64_t)want;
-    uint64_t w0, w1;
-    uint32_t w2;
-    memcpy(&w0, b->tag, sizeof w0);
-    memcpy(&w1, b->tag + 4u, sizeof w1);
-    memcpy(&w2, b->tag + 8u, sizeof w2);
     uint64_t x0 = w0 ^ pat;
     uint64_t h0 = ~((x0 | 0x8000800080008000ULL) - 0x0001000100010001ULL) &
                   ~x0 & 0x8000800080008000ULL;
@@ -69,12 +59,32 @@ static inline uint32_t cetta_mam_b10_match_mask10(const CettaMamBucket10 *b, uin
     uint32_t m1 = (uint32_t)((((h1 >> 15) * 0x0001000200040008ULL) >> 44) & 0xf0u);
     uint32_t m2 = ((h2 >> 7) & 0x100u) | ((h2 >> 22) & 0x200u);
     return m0 | m1 | m2;
-#else
-    uint32_t hits = 0u;
-    for (uint8_t s = 0; s < n; s++)
-        if (b->tag[s] == want) hits |= 1u << s;
-    return hits;
-#endif
+}
+
+/* Branchless 10-way SWAR match returning a 10-bit hit mask (bit s set iff
+ * s < count && b->tag[s] == want) and writing *count_out = b->count.
+ * Precondition: want != 0 and unoccupied slots s >= count hold b->tag[s] == 0.
+ * Zero count-dependent branches eliminates bucket-fill branch mispredictions. */
+static inline uint32_t cetta_mam_b10_match_mask10(const CettaMamBucket10 *b, uint16_t want,
+                                                  uint8_t *count_out) {
+    *count_out = b->count;
+    uint64_t w0 = (uint64_t)b->tag[0] | ((uint64_t)b->tag[1] << 16) |
+                  ((uint64_t)b->tag[2] << 32) | ((uint64_t)b->tag[3] << 48);
+    uint64_t w1 = (uint64_t)b->tag[4] | ((uint64_t)b->tag[5] << 16) |
+                  ((uint64_t)b->tag[6] << 32) | ((uint64_t)b->tag[7] << 48);
+    uint32_t w2 = (uint32_t)b->tag[8] | ((uint32_t)b->tag[9] << 16);
+    return cetta_mam_b10_match_words(w0, w1, w2, want);
+}
+
+static inline uint32_t cetta_mam_b10_match_at(const CettaMamBucket10 *buckets, size_t bi,
+                                              uint16_t want, uint8_t *count_out) {
+    *count_out = buckets[bi].count;
+    uint64_t w0 = (uint64_t)buckets[bi].tag[0] | ((uint64_t)buckets[bi].tag[1] << 16) |
+                  ((uint64_t)buckets[bi].tag[2] << 32) | ((uint64_t)buckets[bi].tag[3] << 48);
+    uint64_t w1 = (uint64_t)buckets[bi].tag[4] | ((uint64_t)buckets[bi].tag[5] << 16) |
+                  ((uint64_t)buckets[bi].tag[6] << 32) | ((uint64_t)buckets[bi].tag[7] << 48);
+    uint32_t w2 = (uint32_t)buckets[bi].tag[8] | ((uint32_t)buckets[bi].tag[9] << 16);
+    return cetta_mam_b10_match_words(w0, w1, w2, want);
 }
 
 /* Matches lanes [0..3] (returns bit 16*s + 15 set on hit) and writes count_out. */
@@ -83,60 +93,36 @@ static inline uint64_t cetta_mam_b10_match0(const CettaMamBucket10 *b, uint16_t 
     uint8_t n = b->count;
     *count_out = n;
     if (n == 0u) return 0ULL;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    uint64_t w;
-    memcpy(&w, b->tag, sizeof w);
+    uint64_t w = (uint64_t)b->tag[0] | ((uint64_t)b->tag[1] << 16) |
+                 ((uint64_t)b->tag[2] << 32) | ((uint64_t)b->tag[3] << 48);
     uint8_t n0 = n < 4u ? n : 4u;
     uint64_t valid = 0x8000800080008000ULL >> ((4u - n0) * 16u);
     uint64_t x = w ^ (0x0001000100010001ULL * (uint64_t)want);
     uint64_t hi = (x | 0x8000800080008000ULL) - 0x0001000100010001ULL;
     return ~hi & ~x & valid;
-#else
-    uint8_t n0 = n < 4u ? n : 4u;
-    uint64_t hits = 0ULL;
-    for (uint8_t s = 0; s < n0; s++)
-        if (b->tag[s] == want) hits |= 1ULL << (s * 16u + 15u);
-    return hits;
-#endif
 }
 
 /* Matches lanes [4..7] (returns bit 16*(s-4) + 15 set on hit). */
 static inline uint64_t cetta_mam_b10_match1(const CettaMamBucket10 *b, uint16_t want, uint8_t n) {
     if (n <= 4u) return 0ULL;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    uint64_t w;
-    memcpy(&w, b->tag + 4u, sizeof w);
+    uint64_t w = (uint64_t)b->tag[4] | ((uint64_t)b->tag[5] << 16) |
+                 ((uint64_t)b->tag[6] << 32) | ((uint64_t)b->tag[7] << 48);
     uint8_t n1 = n < 8u ? (uint8_t)(n - 4u) : 4u;
     uint64_t valid = 0x8000800080008000ULL >> ((4u - n1) * 16u);
     uint64_t x = w ^ (0x0001000100010001ULL * (uint64_t)want);
     uint64_t hi = (x | 0x8000800080008000ULL) - 0x0001000100010001ULL;
     return ~hi & ~x & valid;
-#else
-    uint8_t end = n < 8u ? n : 8u;
-    uint64_t hits = 0ULL;
-    for (uint8_t s = 4u; s < end; s++)
-        if (b->tag[s] == want) hits |= 1ULL << ((s - 4u) * 16u + 15u);
-    return hits;
-#endif
 }
 
 /* Matches lanes [8..9] (returns bit 16*(s-8) + 15 set on hit). */
 static inline uint32_t cetta_mam_b10_match2(const CettaMamBucket10 *b, uint16_t want, uint8_t n) {
     if (n <= 8u) return 0u;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    uint32_t w;
-    memcpy(&w, b->tag + 8u, sizeof w);
+    uint32_t w = (uint32_t)b->tag[8] | ((uint32_t)b->tag[9] << 16);
     uint8_t n2 = (uint8_t)(n - 8u);
     uint32_t valid = 0x80008000u >> ((2u - n2) * 16u);
     uint32_t x = w ^ (0x00010001u * (uint32_t)want);
     uint32_t hi = (x | 0x80008000u) - 0x00010001u;
     return ~hi & ~x & valid;
-#else
-    uint32_t hits = 0u;
-    for (uint8_t s = 8u; s < n; s++)
-        if (b->tag[s] == want) hits |= 1u << ((s - 8u) * 16u + 15u);
-    return hits;
-#endif
 }
 
 #endif /* CETTA_MAM_BUCKET10_H */

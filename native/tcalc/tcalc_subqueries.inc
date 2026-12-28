@@ -282,7 +282,7 @@ static void advance_producer(run *r, work_item item) {
       tc_call_evidence proof = {.rule = item.rule, .input = asked->input, .output = answer.output,
         .context = asked->ctx, .ncontext = asked->nctx, .judgment = asked->judgment, .produced = answer.witness,
         .parents = table.chosen, .nparents = table.count};
-      if (record_answer(r, asked, proof, NULL, NULL, false)) table.chosen = NULL;
+      if (record_answer(r, asked, proof, NULL, NULL, false, 0, false)) table.chosen = NULL;
     }
   }
   free(table.chosen);

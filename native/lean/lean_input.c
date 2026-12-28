@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include "lean_qdag.h"
 #include "lean_mm0.h"
+#include "lean_parallel.h"
 #include "deep_call.h"
 #include "eval.h"
 #include "runtime_names.h"
@@ -17,6 +18,7 @@ typedef struct {
     LeanSource *source;
     LeanReceipts *receipts;
     LeanReadStats *stats;
+    LeanWaveDriver *wave;
     size_t declared;
     uint8_t pending_quot;
     bool header_seen;
@@ -49,7 +51,8 @@ static LeanRef check_entry(void *to, const LeanEntry *e) {
         return constant(k, e->name, e->count ? lean_vector(k, e->levels, e->count) : k->nil);
     case L_VAR: return var(k, e->index);
     case L_SORT: return sort(k, e->left);
-    case L_PROJ: return projection(k, e->name, e->index, e->left);
+    case L_PROJ:
+        return projection(k, e->name, e->index, e->left);
     case L_LET: {
         LeanTerm body = bind_term(k, e->right);
         return body ? LEAN_NODE(k, L_LET, e->left, e->value, body) : 0;
@@ -171,9 +174,11 @@ static bool retain(TcRetainer *r, LeanTerm x) {
 }
 
 static bool retain_law(TcRetainer *r, const LeanGraph *g) {
+    TcRootColumn context = {0}, left = {0}, right = {0};
     for (size_t i = 0; i < g->size; ++i) {
         const LeanStep *s = &g->nodes[i];
-        if (!retain(r, s->context) || !retain(r, s->a) || !retain(r, s->b)) return false;
+        if (!tc_retain_next(r, &context, s->context) || !tc_retain_next(r, &left, s->a) ||
+            !tc_retain_next(r, &right, s->b)) return false;
     }
     /* Both halves of a key are terms. A blocked comparison also
      * records a term as its value, where the others name proofs. */
@@ -269,6 +274,141 @@ static bool collect_stream(Stream *s) {
     return ok || lean_fail(k, LEAN_RESOURCE, "collecting term store");
 }
 
+/* Admit one already-parsed safe singleton declaration on master (used by the
+ * parallel wave driver for n==1 fast paths, stale rechecks, and earliest-error
+ * diagnostic replay). Does not trigger store collection mid-wave. */
+static bool admit_singleton_serial(void *vstream, const LeanDecl *decl, bool mentioned,
+                                   size_t line, LeanTerm attempted, uint64_t remaining) {
+    Stream *s = (Stream *)vstream;
+    LeanHistory *h = s->history;
+    LeanKernel *k = &h->kernel;
+    size_t before = k->count, checked = k->checked;
+    uint8_t quot = k->quot_seen;
+    uint64_t work = k->work, proofs = k->proofs;
+    k->line = line;
+    k->remaining = remaining;
+    s->source->attempted = attempted;
+    LeanDecl copy = *decl;
+    LeanBlock block = {.size = 1, .decls = &copy};
+    if (!lean_admit(k, &block)) lean_malformed(k);
+    else {
+        if (k->count > before) ++k->checked;
+        if (k->checked == checked) return true;
+        if (lean_reserve(k, (void **)&h->roots, &h->capacity, h->size + 1, sizeof(*h->roots))) {
+            h->roots[h->size++] = attempted;
+            if (s->stats) {
+                if (k->work - work > s->stats->max_work) {
+                    s->stats->max_work = k->work - work;
+                    s->stats->max_work_line = line;
+                    s->stats->max_work_name = attempted;
+                }
+                if (k->proofs - proofs > s->stats->max_proofs) {
+                    s->stats->max_proofs = k->proofs - proofs;
+                    s->stats->max_proofs_line = line;
+                }
+            }
+            if (h->per_declaration) k->remaining = h->budget;
+            for (size_t j = before; h->checking && j < k->count; ++j) {
+                LeanDecl *entry = k->decls + j;
+                if (entry->kind == LD_OPAQUE || (entry->kind == LD_THM &&
+                    (!k->version->reveals_theorems || !mentioned)))
+                    entry->value = 0;
+            }
+            return true;
+        }
+    }
+    lean_restore(k, before, quot);
+    k->checked = checked;
+    return lean_fail(k, LEAN_FAULT, "incomplete declaration");
+}
+
+/* Flush any open parallel wave, preserving an earlier wave failure ahead of
+ * any error already recorded on master for a later block or parse record. */
+static bool admit_block_serial(void *vstream, const LeanBlock *block_in,
+                               size_t line, LeanTerm attempted, uint64_t remaining) {
+    Stream *s = (Stream *)vstream;
+    LeanHistory *h = s->history;
+    LeanKernel *k = &h->kernel;
+    size_t before = k->count, checked = k->checked;
+    uint8_t quot = k->quot_seen;
+    uint64_t work = k->work, proofs = k->proofs;
+    k->line = line;
+    k->remaining = remaining;
+    s->source->attempted = attempted;
+    LeanBlock copy = *block_in;
+    copy.decls = calloc(block_in->size, sizeof(*copy.decls));
+    if (!copy.decls) return lean_fail(k, LEAN_RESOURCE, "block");
+    for (uint32_t i = 0; i < block_in->size; ++i) {
+        copy.decls[i] = block_in->decls[i];
+        if (copy.decls[i].rule_count) {
+            size_t nb = copy.decls[i].rule_count * sizeof(*copy.decls[i].rules);
+            copy.decls[i].rules = malloc(nb);
+            if (!copy.decls[i].rules) {
+                for (uint32_t j = 0; j < i; ++j) free(copy.decls[j].rules);
+                free(copy.decls);
+                return lean_fail(k, LEAN_RESOURCE, "block");
+            }
+            memcpy(copy.decls[i].rules, block_in->decls[i].rules, nb);
+        }
+    }
+    bool ok = lean_admit(k, &copy);
+    for (uint32_t i = 0; i < block_in->size; ++i) free(copy.decls[i].rules);
+    free(copy.decls);
+    if (!ok) lean_malformed(k);
+    else {
+        if (k->count > before) ++k->checked;
+        if (k->checked == checked) return true;
+        if (lean_reserve(k, (void **)&h->roots, &h->capacity, h->size + 1, sizeof(*h->roots))) {
+            h->roots[h->size++] = attempted;
+            if (s->stats) {
+                if (k->work - work > s->stats->max_work) {
+                    s->stats->max_work = k->work - work;
+                    s->stats->max_work_line = line;
+                    s->stats->max_work_name = attempted;
+                }
+                if (k->proofs - proofs > s->stats->max_proofs) {
+                    s->stats->max_proofs = k->proofs - proofs;
+                    s->stats->max_proofs_line = line;
+                }
+            }
+            if (h->per_declaration) k->remaining = h->budget;
+            return true;
+        }
+    }
+    lean_restore(k, before, quot);
+    return false;
+}
+
+static bool flush_wave_ahead_of_error(Stream *s, bool *wave_failed) {
+    *wave_failed = false;
+    LeanKernel *k = &s->history->kernel;
+    if (!s->wave || !lean_wave_pending(s->wave) || k->terms->failed) return true;
+    LeanVerdict saved_status = k->status;
+    const char *saved_reason = k->reason;
+    size_t saved_line = k->line;
+    LeanLimit saved_limit = k->limit;
+    LeanTerm saved_conflict = k->conflict;
+    LeanTerm saved_attempted = s->source->attempted;
+    k->status = LEAN_ACCEPT;
+    k->reason = NULL;
+    k->limit = LEAN_NO_LIMIT;
+    k->conflict = 0;
+    LeanTerm wave_att = 0;
+    bool ok = lean_wave_flush(s->wave, &wave_att);
+    if (!ok) {
+        *wave_failed = true;
+        s->source->attempted = wave_att;
+        return false;
+    }
+    k->status = saved_status;
+    k->reason = saved_reason;
+    k->line = saved_line;
+    k->limit = saved_limit;
+    k->conflict = saved_conflict;
+    s->source->attempted = saved_attempted;
+    return true;
+}
+
 /* A declaration becomes visible only when all of it is checked. Retain
  * the earlier prefix if processing this block fails. */
 static bool check_block(void *to, const LeanBlockForm *form) {
@@ -276,6 +416,99 @@ static bool check_block(void *to, const LeanBlockForm *form) {
     LeanHistory *h = s->history;
     LeanKernel *k = &h->kernel;
     LeanTerm attempted = s->source->attempted;
+    if (s->wave) {
+        bool singleton = !k->doubt && form->size == 1 &&
+            form->decls[0].safety == LEAN_SAFE &&
+            (form->decls[0].kind == LD_THM || form->decls[0].kind == LD_DEF ||
+             form->decls[0].kind == LD_OPAQUE || form->decls[0].kind == LD_AXIOM);
+        if (singleton) {
+            LeanDecl d = {0};
+            if (!declaration(k, form, &form->decls[0], &d)) {
+                free(d.rules);
+                s->source->attempted = form->decls[0].name;
+                bool wave_failed = false;
+                (void)flush_wave_ahead_of_error(s, &wave_failed);
+                return false;
+            }
+            size_t cur_line = k->line;
+            uint64_t item_rem = k->remaining;
+            bool wave_ok = true;
+            bool handled = lean_wave_try_queue(s->wave, &d, form->decls[0].mentioned,
+                                               cur_line, attempted, item_rem,
+                                               &s->source->attempted, &wave_ok);
+            free(d.rules);
+            if (handled) {
+                if (!wave_ok) return false;
+                if (h->per_declaration) k->remaining = h->budget;
+                if (!lean_wave_pending(s->wave)) return collect_stream(s);
+                return true;
+            }
+            /* Not wave-eligible (or failed pre-check); earlier wave already flushed cleanly. */
+            k->line = cur_line;
+            k->remaining = item_rem;
+            s->source->attempted = attempted;
+        } else if (!k->doubt && !s->receipts && !k->retain_equations &&
+                   form->families >= 1 && form->recursors == form->families &&
+                   form->decls[0].kind == LD_FAMILY && form->decls[0].safety == LEAN_SAFE) {
+            bool all_safe = true;
+            for (uint32_t i = 0; i < form->size; ++i)
+                if (form->decls[i].safety != LEAN_SAFE) { all_safe = false; break; }
+            if (all_safe) {
+                LeanBlock blk = {.families=form->families, .constructors=form->constructors,
+                                 .recursors=form->recursors, .size=form->size,
+                                 .decls=calloc(form->size, sizeof *blk.decls)};
+                if (blk.decls) {
+                    bool ok_parse = true;
+                    for (uint32_t i = 0; ok_parse && i < form->size; ++i) {
+                        ok_parse = declaration(k, form, &form->decls[i], &blk.decls[i]);
+                        if (!ok_parse) s->source->attempted = form->decls[i].name;
+                    }
+                    if (ok_parse) {
+                        size_t cur_line = k->line;
+                        uint64_t item_rem = k->remaining;
+                        bool wave_ok = true;
+                        bool handled = lean_wave_try_queue_inductive(s->wave, &blk, cur_line, attempted,
+                                                                     item_rem, &s->source->attempted, &wave_ok);
+                        for (uint32_t i = 0; i < blk.size; ++i) free(blk.decls[i].rules);
+                        free(blk.decls);
+                        if (handled) {
+                            if (!wave_ok) return false;
+                            if (h->per_declaration) k->remaining = h->budget;
+                            if (!lean_wave_pending(s->wave)) return collect_stream(s);
+                            return true;
+                        }
+                        k->line = cur_line;
+                        k->remaining = item_rem;
+                        s->source->attempted = attempted;
+                    } else {
+                        for (uint32_t i = 0; i < blk.size; ++i) free(blk.decls[i].rules);
+                        free(blk.decls);
+                        bool wf = false;
+                        (void)flush_wave_ahead_of_error(s, &wf);
+                        return false;
+                    }
+                } else if (lean_wave_pending(s->wave) > 0) {
+                    size_t cur_line = k->line;
+                    LeanTerm cur_att = s->source->attempted;
+                    if (!lean_wave_flush(s->wave, &s->source->attempted)) return false;
+                    k->line = cur_line;
+                    s->source->attempted = cur_att;
+                }
+            } else if (lean_wave_pending(s->wave) > 0) {
+                size_t cur_line = k->line;
+                LeanTerm cur_att = s->source->attempted;
+                if (!lean_wave_flush(s->wave, &s->source->attempted)) return false;
+                k->line = cur_line;
+                s->source->attempted = cur_att;
+            }
+        } else if (lean_wave_pending(s->wave) > 0) {
+            size_t cur_line = k->line;
+            LeanTerm cur_att = s->source->attempted;
+            if (!lean_wave_flush(s->wave, &s->source->attempted)) return false;
+            k->line = cur_line;
+            s->source->attempted = cur_att;
+        }
+    }
     size_t before = k->count, checked = k->checked, line = k->line;
     uint8_t quot = k->quot_seen;
     uint64_t work = k->work, proofs = k->proofs;
@@ -413,11 +646,22 @@ static void read_export(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opt
         }
     }
     if (!k->status) {
+        uint32_t threads = lean_wave_resolve_threads(opts->num_threads);
+        size_t region_batch = threads == 1u ? lean_wave_resolve_region_batch() : 0u;
+        if ((threads >= 2u || region_batch >= 1u) && h->per_declaration &&
+            !opts->emit_mmb && !opts->check_mmb && !k->trace && !opts->emit_leanb) {
+            s.wave = lean_wave_open(h, s.stats, threads, region_batch, opts->explain,
+                                    admit_singleton_serial, admit_block_serial, &s);
+        }
         if (opts->explain) {
             cetta_native_sha256_init(&s.digest);
             s.source->digest = &s.digest;
         }
-        if (!s.source->read(s.source)) h->attempted = s.source->attempted;
+        bool read_ok = s.source->read(s.source);
+        bool wave_failed = false;
+        (void)flush_wave_ahead_of_error(&s, &wave_failed);
+        if (wave_failed) read_ok = false;
+        if (!read_ok) h->attempted = s.source->attempted;
         else if (opts->explain) cetta_native_sha256_finish_hex(&s.digest, h->digest);
     }
     if (!k->status && s.pending_quot) {
@@ -432,6 +676,7 @@ static void read_export(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opt
         if (!k->status) lean_receipts_finish(&receipts, k, opts);
         lean_receipts_close(&receipts);
     }
+    lean_wave_close(s.wave);
     lean_source_close(s.source);
     /* The live term count grows monotonically between collections. */
     if (s.stats && tc_terms_live(k->terms) > s.stats->peak_terms)
@@ -475,11 +720,7 @@ static void convert(LeanKernel *k, FILE *input, const char *path) {
     lean_qdag_convert(k, input, path);
 }
 
-int cetta_lean_fast_check_export(const char *path, const CettaLeanCliOpts *opts);
-
 int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts) {
-    if (!opts->emit_mmb && !opts->check_mmb && !opts->emit_leanb)
-        return cetta_lean_fast_check_export(path, opts);
     SymbolTable symbols;
     SymbolTable *prior_symbols = g_symbols;
     if (!prior_symbols) {

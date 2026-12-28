@@ -218,8 +218,12 @@ static Atom *load(Arena *a, LeanTheory *t, const char *path, const char *data,
     bool checking = mode == LOAD_CHECK || mode == CHECK_OVER;
     LeanVerdict status = checking ? lean_history_check(h, f, mode == LOAD_CHECK, &answer) :
                                     lean_history_read(h, f, &(CettaLeanCliOpts){0});
-    fclose(f);
+    int closed = fclose(f);
     LeanHistoryInfo info = lean_history_info(h);
+    if (closed && status == LEAN_ACCEPT) {
+        lean_observation_free(&answer);
+        return mk_verdict_err(a, LEAN_FAULT, path, "cannot close export");
+    }
     if (status != LEAN_ACCEPT) {
         if (!checking) {
             answer.attempted = lean_history_name(h, info.size);

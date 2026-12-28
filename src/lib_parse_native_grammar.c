@@ -13088,7 +13088,16 @@ bool cetta_lp_native_glr_prepared_import_program(
     table->first = prepared->first;
     table->follow = prepared->follow;
     table->conflict_len = program->summary.conflict_len;
-    memset(prepared, 0, sizeof(*prepared));
+    /* GLR takes the grammar and prediction tables. The temporary GLL
+     * owner keeps its production chains until normal cleanup on either
+     * exit, including a failure to restore an action or a goto. */
+    prepared->productions = NULL;
+    prepared->production_len = 0u;
+    prepared->nonterminals = (CettaLpNativeIdVec){0};
+    prepared->terminals = (CettaLpNativeIdVec){0};
+    prepared->nullable = NULL;
+    prepared->first = NULL;
+    prepared->follow = NULL;
     /* Restore state identities, not LR item-set construction. Item sets are
      * only construction evidence and are never needed by GLR execution. */
     table->states.data = calloc(program->summary.state_len, sizeof(*table->states.data));

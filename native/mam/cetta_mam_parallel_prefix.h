@@ -2,6 +2,8 @@
  *
  * Executes waves of N independent checking/analysis jobs over frozen read-only
  * prefix slabs using persistent POSIX worker threads + the calling thread:
+ *   - Creation succeeds only for the full team and the requested stack size.
+ *     The caller decides whether to retry serially after any setup failure.
  *   - Worker threads stay parked across waves (one thread spawn per session).
  *   - Each worker runs worker_init() on its own OS thread so per-thread stack
  *     boundaries and scratch arenas bind accurately to the worker thread.
@@ -23,6 +25,7 @@
 typedef bool (*CettaMamWorkerInitFn)(uint32_t worker_id, void *shared_ctx, void **out_worker_ctx);
 typedef void (*CettaMamWorkerFiniFn)(uint32_t worker_id, void *shared_ctx, void *worker_ctx);
 typedef bool (*CettaMamWaveJobFn)(void *worker_ctx, void *wave_ctx, size_t job_idx);
+typedef bool (*CettaMamInterruptFn)(void *interrupt_ctx);
 
 typedef struct CettaMamParallelPool CettaMamParallelPool;
 
@@ -54,26 +57,80 @@ struct CettaMamParallelPool {
     size_t                 wave_count;
     void                  *wave_ctx;
     CettaMamWaveJobFn      wave_fn;
+    CettaMamInterruptFn    wave_interrupt;
+    void                  *wave_interrupt_ctx;
+    /* Keep write-hot job claim counter on its own cache line, separate from
+     * read-mostly cancellation flags checked from worker hot loops. */
+    uint8_t                _pad_before_next_job[64];
     _Atomic size_t         next_job;
+    uint8_t                _pad_after_next_job[64];
     _Atomic size_t         first_fail;
+    _Atomic bool           wave_interrupted;
 };
+
+static inline void cetta_mam_parallel_pool_request_stop(CettaMamParallelPool *p) {
+    if (p) atomic_store_explicit(&p->wave_interrupted, true, memory_order_release);
+}
+
+static inline bool cetta_mam_parallel_pool_was_interrupted(const CettaMamParallelPool *p) {
+    return p && atomic_load_explicit(&p->wave_interrupted, memory_order_acquire);
+}
+
+static inline bool cetta_mam_parallel_pool_should_stop(CettaMamParallelPool *p, size_t idx) {
+    if (!p) return false;
+    if (atomic_load_explicit(&p->wave_interrupted, memory_order_acquire)) return true;
+    if (idx >= atomic_load_explicit(&p->first_fail, memory_order_acquire)) return true;
+    if (p->wave_interrupt && p->wave_interrupt(p->wave_interrupt_ctx)) {
+        atomic_store_explicit(&p->wave_interrupted, true, memory_order_release);
+        return true;
+    }
+    return false;
+}
 
 static inline void cetta_mam_parallel_run_loop(CettaMamParallelPool *p, void *wctx) {
     size_t n = p->wave_count;
+    size_t denom = (size_t)p->num_threads * 2u;
     CettaMamWaveJobFn fn = p->wave_fn;
     void *wave_ctx = p->wave_ctx;
+    CettaMamInterruptFn intr = p->wave_interrupt;
+    void *intr_ctx = p->wave_interrupt_ctx;
     for (;;) {
-        size_t stop = atomic_load_explicit(&p->first_fail, memory_order_acquire);
-        size_t idx = atomic_fetch_add_explicit(&p->next_job, 1u, memory_order_relaxed);
-        if (idx >= n || idx >= stop) break;
-        if (!fn(wctx, wave_ctx, idx)) {
-            size_t cur = atomic_load_explicit(&p->first_fail, memory_order_relaxed);
-            while (idx < cur &&
-                   !atomic_compare_exchange_weak_explicit(
-                       &p->first_fail, &cur, idx,
-                       memory_order_release, memory_order_relaxed)) {
-            }
+        if (atomic_load_explicit(&p->wave_interrupted, memory_order_acquire)) break;
+        if (intr && intr(intr_ctx)) {
+            atomic_store_explicit(&p->wave_interrupted, true, memory_order_release);
             break;
+        }
+        size_t stop = atomic_load_explicit(&p->first_fail, memory_order_acquire);
+        size_t limit = stop < n ? stop : n;
+        size_t cur = atomic_load_explicit(&p->next_job, memory_order_relaxed);
+        if (cur >= limit) break;
+        /* Guided self-scheduling: claim small contiguous runs (up to 8) early in
+         * a wave to preserve adjacent-item cache/history locality, tapering smoothly
+         * down to 1 near the wave tail for dynamic straggler load balancing. */
+        size_t chunk = (limit - cur) / denom;
+        if (chunk < 1u) chunk = 1u;
+        else if (chunk > 8u) chunk = 8u;
+        size_t start = atomic_fetch_add_explicit(&p->next_job, chunk, memory_order_relaxed);
+        if (start >= limit) break;
+        size_t end = (limit - start < chunk) ? limit : start + chunk;
+        for (size_t idx = start; idx < end; ++idx) {
+            if (idx > start) {
+                if (atomic_load_explicit(&p->wave_interrupted, memory_order_acquire)) return;
+                if (intr && intr(intr_ctx)) {
+                    atomic_store_explicit(&p->wave_interrupted, true, memory_order_release);
+                    return;
+                }
+                if (idx >= atomic_load_explicit(&p->first_fail, memory_order_acquire)) return;
+            }
+            if (!fn(wctx, wave_ctx, idx)) {
+                size_t fcur = atomic_load_explicit(&p->first_fail, memory_order_relaxed);
+                while (idx < fcur &&
+                       !atomic_compare_exchange_weak_explicit(
+                           &p->first_fail, &fcur, idx,
+                           memory_order_release, memory_order_relaxed)) {
+                }
+                return;
+            }
         }
     }
 }
@@ -123,9 +180,9 @@ static inline CettaMamParallelPool *cetta_mam_parallel_pool_create(
     p->shared_ctx = shared_ctx;
     p->worker_init = worker_init;
     p->worker_fini = worker_fini;
-    pthread_mutex_init(&p->mu, NULL);
-    pthread_cond_init(&p->cv_start, NULL);
-    pthread_cond_init(&p->cv_done, NULL);
+    if (pthread_mutex_init(&p->mu, NULL) != 0) goto free_workers;
+    if (pthread_cond_init(&p->cv_start, NULL) != 0) goto destroy_mutex;
+    if (pthread_cond_init(&p->cv_done, NULL) != 0) goto destroy_start;
 
     /* Initialize worker 0 (calling thread) */
     p->workers[0].pool = p;
@@ -134,25 +191,33 @@ static inline CettaMamParallelPool *cetta_mam_parallel_pool_create(
     if (!p->workers[0].init_ok) goto fail;
 
     pthread_attr_t attr;
-    bool have_attr = (pthread_attr_init(&attr) == 0);
-    if (have_attr && worker_stack_bytes > 0u)
-        (void)pthread_attr_setstacksize(&attr, worker_stack_bytes);
+    pthread_attr_t *settings = NULL;
+    if (worker_stack_bytes) {
+        /* The client may use this size as its recursion budget. */
+        if (pthread_attr_init(&attr) != 0) goto fail;
+        if (pthread_attr_setstacksize(&attr, worker_stack_bytes) != 0) {
+            pthread_attr_destroy(&attr);
+            goto fail;
+        }
+        settings = &attr;
+    }
 
     uint32_t spawned = 0u;
     for (uint32_t i = 1u; i < num_threads; ++i) {
         p->workers[i].pool = p;
         p->workers[i].worker_id = i;
-        if (pthread_create(&p->workers[i].thread, have_attr ? &attr : NULL,
+        if (pthread_create(&p->workers[i].thread, settings,
                            cetta_mam_parallel_worker_main, &p->workers[i]) != 0) {
             break;
         }
         p->workers[i].started = true;
         ++spawned;
     }
-    if (have_attr) pthread_attr_destroy(&attr);
+    if (settings) pthread_attr_destroy(settings);
 
-    if (spawned == 0u) goto fail;
-    p->num_threads = spawned + 1u;
+    /* A partial pool can hold nearly all remaining address space in
+     * stack reservations. Release it before the client tries again. */
+    if (spawned != num_threads - 1u) goto fail;
 
     /* Wait until all spawned background workers finish worker_init */
     pthread_mutex_lock(&p->mu);
@@ -176,8 +241,11 @@ fail:
     if (p->worker_fini && p->workers[0].worker_ctx)
         p->worker_fini(0u, p->shared_ctx, p->workers[0].worker_ctx);
     pthread_cond_destroy(&p->cv_done);
+destroy_start:
     pthread_cond_destroy(&p->cv_start);
+destroy_mutex:
     pthread_mutex_destroy(&p->mu);
+free_workers:
     free(p->workers);
     free(p);
     return NULL;
@@ -215,16 +283,21 @@ static inline const _Atomic size_t *cetta_mam_parallel_pool_fail_ptr(const Cetta
     return p ? &p->first_fail : NULL;
 }
 
-/* Executes jobs 0 .. count-1 across the pool and returns SIZE_MAX if all jobs
- * succeeded, or the exact smallest job index that returned false. */
-static inline size_t cetta_mam_parallel_wave_run(
-        CettaMamParallelPool *p, size_t count, void *wave_ctx, CettaMamWaveJobFn job_fn) {
+/* Executes jobs 0 .. count-1 across the pool with optional cooperative
+ * interruption and returns SIZE_MAX if all claimed jobs succeeded, or the exact
+ * smallest job index that returned false. */
+static inline size_t cetta_mam_parallel_wave_run_ex(
+        CettaMamParallelPool *p, size_t count, void *wave_ctx, CettaMamWaveJobFn job_fn,
+        CettaMamInterruptFn interrupt_fn, void *interrupt_ctx) {
     if (!p || count == 0u) return SIZE_MAX;
     p->wave_count = count;
     p->wave_ctx = wave_ctx;
     p->wave_fn = job_fn;
+    p->wave_interrupt = interrupt_fn;
+    p->wave_interrupt_ctx = interrupt_ctx;
     atomic_store_explicit(&p->next_job, 0u, memory_order_relaxed);
     atomic_store_explicit(&p->first_fail, SIZE_MAX, memory_order_relaxed);
+    atomic_store_explicit(&p->wave_interrupted, false, memory_order_relaxed);
 
     pthread_mutex_lock(&p->mu);
     p->active_bg = p->num_threads - 1u;
@@ -239,6 +312,13 @@ static inline size_t cetta_mam_parallel_wave_run(
     pthread_mutex_unlock(&p->mu);
 
     return atomic_load_explicit(&p->first_fail, memory_order_acquire);
+}
+
+/* Executes jobs 0 .. count-1 across the pool and returns SIZE_MAX if all jobs
+ * succeeded, or the exact smallest job index that returned false. */
+static inline size_t cetta_mam_parallel_wave_run(
+        CettaMamParallelPool *p, size_t count, void *wave_ctx, CettaMamWaveJobFn job_fn) {
+    return cetta_mam_parallel_wave_run_ex(p, count, wave_ctx, job_fn, NULL, NULL);
 }
 
 #endif /* CETTA_MAM_PARALLEL_PREFIX_H */

@@ -32,7 +32,9 @@ struct tc_contexts {
   size_t slots;
   shared_items **arrays;
   size_t narrays, array_cap;
-  TcTermMemo lists;     /* by a set of assumptions: the list of them in the order of their numbers */
+  TcTermMemo lists;     /* canonical list for a set of assumption numbers */
+  CettaMamSpines extensions;
+  uint64_t through;
   /* The assumptions among the first `indexed` lists, by what a question can
    * have in common with them (index_facts). */
   size_t indexed;
@@ -42,6 +44,9 @@ struct tc_contexts {
   TcTripleMemo owned;                     /* the place in `own`, and one more */
   own_context *own;
   size_t nown, own_cap;
+  uint64_t plain_j_mask[4]; /* judgments (j < 256) with at least one interned nameless fact */
+  bool plain_j_high;        /* any judgment >= 256 with an interned nameless fact */
+  uint64_t plain_j_gen;     /* incremented whenever plain_j_mask / plain_j_high grows */
 };
 
 /* Items with others behind them. `array` is the one that has them, or NULL. */
@@ -128,10 +133,32 @@ static const tc_context *add_context(tc_contexts *t, context_node made) {
   *n = made;
   PUSH(t->nodes, t->count, t->capacity, n);
   n->value.number = (uint32_t)t->count;
-  if (!n->value.outer) n->value.further = &n->value;
-  else if (!n->value.last) {
+  if (!n->value.outer) {
+    n->value.further = &n->value;
+    n->value.named_only = n->value.number;
+  } else if (!n->value.last) {
     n->value.last = &n->value;
     n->value.facts = tc_numbers_add(t->numbers, 0, n->value.number);
+    if (n->value.entries->family != TC_CALL_BINDING && !n->value.names) {
+      n->value.plain_facts = n->value.facts;
+      n->value.named_only = empty_context(t)->number;
+      uint32_t j = n->value.entries->judgment;
+      if (j < 256) {
+        uint64_t bit = UINT64_C(1) << (j & 63);
+        if (!(t->plain_j_mask[j >> 6] & bit)) {
+          t->plain_j_mask[j >> 6] |= bit;
+          ++t->plain_j_gen;
+        }
+      } else if (!t->plain_j_high) {
+        t->plain_j_high = true;
+        ++t->plain_j_gen;
+      }
+    } else {
+      n->value.plain_facts = 0;
+      n->value.named_only = n->value.number;
+    }
+  } else if (!n->value.named_only) {
+    n->value.named_only = n->value.number;
   }
   if (t->count <= t->slots / 2) {
     index_context(t, &n->value);
@@ -171,6 +198,7 @@ void tc_contexts_free(tc_contexts *t) {
   TcTermMemo *memos[] = {&t->lists, &t->binding, &t->answering, &t->of_family, &t->ranked,
                          &t->placed, &t->placed_sets};
   for (size_t i = 0; i < sizeof memos / sizeof *memos; ++i) free(memos[i]->slots);
+  free(t->extensions.slots);
   free(t->owned.slots);
   free(t->own);
   tc_names_free(t->names);
@@ -199,6 +227,15 @@ static const tc_context *extended_context(tc_contexts *t, const tc_context *oute
     made.value.facts = tc_numbers_add(t->numbers, outer->facts, last->number);
     made.value.names = tc_numbers_union(t->numbers, outer->names, last->names);
     made.value.input_names = last->input_names;
+    if (last->plain_facts) {
+      made.value.plain_facts = tc_numbers_add(t->numbers, outer->plain_facts, last->number);
+      made.value.named_only = outer->named_only;
+    } else {
+      made.value.plain_facts = outer->plain_facts;
+      made.value.named_only = outer->named_only == outer->number
+                                  ? 0
+                                  : extended_context(t, numbered_context(t, outer->named_only), a)->number;
+    }
   } else {
     made.value.input_names = tc_names_of(t->names, a->input);
     made.value.names = tc_numbers_union(t->numbers, made.value.input_names, tc_names_of(t->names, a->output));
@@ -241,19 +278,132 @@ const tc_context **tc_contexts_of(tc_contexts *t, const tc_call_evidence *nodes,
   return contexts;
 }
 
-/* The context of these assumptions, as the list in the order of their numbers. */
-static const tc_context *context_of_facts(tc_contexts *t, TcNumberSet facts) {
-  uint32_t count = tc_numbers_count(t->numbers, facts), kept = count, known = 0;
-  if (!count) return empty_context(t);
-  /* the longest first part that has been made */
-  for (TcNumberSet part = facts; kept && !(known = tc_memo_get(&t->lists, part));)
-    part = tc_numbers_below(t->numbers, part, tc_numbers_at(t->numbers, part, --kept));
-  const tc_context *context = known ? numbered_context(t, known) : empty_context(t);
-  for (; kept < count; ++kept) {
-    context = extended_context(t, context, numbered_context(t, tc_numbers_at(t->numbers, facts, kept))->entries);
-    remember(&t->lists, context->facts, context->number);
+/* Canonical history-independent order on context facts: bindings (@0 < @1 < ...)
+ * precede non-binding assumptions, ordered structurally by assumption_cmp
+ * rather than by insertion-order fact numbers. */
+static int context_fact_cmp(const tr_ctx *ctx, CettaMamSpines *memo,
+                            const tc_assumption *a, const tc_assumption *b) {
+  bool ba = a->family == TC_CALL_BINDING, bb = b->family == TC_CALL_BINDING;
+  if (ba != bb) return ba ? -1 : 1;
+  return assumption_order(ctx, memo, a, b);
+}
+
+/* Only comparisons of facts already in this table may use this index.
+ * Their terms and all descendants are retained with the contexts
+ * (keep_contexts). Dropping the contexts drops the index. Grow by
+ * width, so many small contexts need no large allocation. A missing
+ * index, including after allocation failure, leaves the order intact. */
+static CettaMamSpines *extension_index(tc_contexts *t, uint32_t width) {
+  if (width > t->through) {
+    t->through = (uint64_t)width * 2;
+    free(t->extensions.slots);
+    t->extensions = (CettaMamSpines){.count = width};
   }
+  return &t->extensions;
+}
+
+/* The context of these assumptions, in canonical history-independent order.
+ * Small contexts (<= 16) use stack insertion sort; larger contexts use
+ * O(n log n) bottom-up merge sort to avoid quadratic blow-up. */
+static const tc_context *context_of_facts(tc_contexts *t, TcNumberSet facts) {
+  uint32_t count = tc_numbers_count(t->numbers, facts);
+  if (!count) return empty_context(t);
+  uint32_t known = tc_memo_get(&t->lists, facts);
+  if (known) return numbered_context(t, known);
+  /* A single addition often extends a known sorted list. Fact numbers
+   * identify the proposed prefix, never its mathematical order. This
+   * is precisely the stable merge with a singleton on the right when
+   * the last entry of the prefix precedes or ties the addition. */
+  if (count > 16) {
+    uint32_t last = tc_numbers_at(t->numbers, facts, count - 1);
+    uint32_t prior = tc_memo_get(&t->lists, tc_numbers_below(t->numbers, facts, last));
+    if (prior) {
+      const tc_context *before = numbered_context(t, prior);
+      const tc_assumption *extra = numbered_context(t, last)->entries;
+      if (context_fact_cmp(t->ctx, extension_index(t, count), &before->entries[before->count - 1], extra) <= 0) {
+        const tc_context *after = extended_context(t, before, extra);
+        remember(&t->lists, facts, after->number);
+        return after;
+      }
+    }
+  }
+  tc_assumption few[16], *sorted = count <= 16 ? few : resize(NULL, count, sizeof *sorted);
+  if (count <= 16) {
+    for (uint32_t i = 0; i < count; ++i) {
+      tc_assumption a = *numbered_context(t, tc_numbers_at(t->numbers, facts, i))->entries;
+      uint32_t at = i;
+      while (at && context_fact_cmp(t->ctx, NULL, &a, &sorted[at - 1]) < 0) {
+        sorted[at] = sorted[at - 1];
+        --at;
+      }
+      sorted[at] = a;
+    }
+  } else {
+    for (uint32_t i = 0; i < count; ++i)
+      sorted[i] = *numbered_context(t, tc_numbers_at(t->numbers, facts, i))->entries;
+    tc_assumption *tmp = resize(NULL, count, sizeof *tmp);
+    CettaMamSpines memo = {.count = count};
+    tc_assumption *src = sorted, *dst = tmp;
+    for (size_t width = 1; width < count; width *= 2) {
+      for (size_t left = 0; left < count; left += 2 * width) {
+        size_t mid = left + width < count ? left + width : count;
+        size_t right = mid + width < count ? mid + width : count;
+        size_t i = left, j = mid, k = left;
+        while (i < mid && j < right)
+          dst[k++] = context_fact_cmp(t->ctx, &memo, &src[i], &src[j]) <= 0 ? src[i++] : src[j++];
+        while (i < mid) dst[k++] = src[i++];
+        while (j < right) dst[k++] = src[j++];
+      }
+      tc_assumption *swap = src;
+      src = dst;
+      dst = swap;
+    }
+    free(memo.slots);
+    if (src != sorted) memcpy(sorted, src, count * sizeof *sorted);
+    free(tmp);
+  }
+  const tc_context *context = tc_context_of(t, NULL, sorted, count);
+  if (sorted != few) free(sorted);
+  remember(&t->lists, facts, context->number);
   return context;
+}
+
+/* Apply scope changes in derivation-introduction order, filtering out reset
+ * families while preserving surviving entry order and appending newly assumed
+ * facts without duplicates or dependence on table insertion numbers. */
+static const tc_context *scoped_context(tc_contexts *t, const tc_context *own,
+                                        const tc_scope *changes, size_t count,
+                                        const tc_assumption *added) {
+  size_t base_n = own ? own->count : 0;
+  size_t cap = base_n + count;
+  if (!cap) return empty_context(t);
+  tc_assumption few[16], *items = cap <= 16 ? few : resize(NULL, cap, sizeof *items);
+  size_t n = 0;
+  if (base_n) {
+    memcpy(items, own->entries, base_n * sizeof *items);
+    n = base_n;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    if (changes[i].kind == TC_SCOPE_WITH) {
+      const tc_assumption *a = added++;
+      bool dup = false;
+      for (size_t j = 0; j < n; ++j)
+        if (same_assumption(&items[j], a)) { dup = true; break; }
+      if (!dup) items[n++] = *a;
+    } else {
+      size_t kept = 0;
+      for (size_t j = 0; j < n; ++j) {
+        bool drop = false;
+        for (size_t k = 0; k < changes[i].nfamilies; ++k)
+          if (items[j].family == changes[i].families[k]) { drop = true; break; }
+        if (!drop) items[kept++] = items[j];
+      }
+      n = kept;
+    }
+  }
+  const tc_context *res = tc_context_of(t, NULL, items, n);
+  if (items != few) free(items);
+  return res;
 }
 
 static void add_to(tc_contexts *t, TcTermMemo *sets, uint64_t key, uint32_t number) {
@@ -442,6 +592,29 @@ static TcNumberSet set_of(TcNumbers *n, uint32_t *number, size_t count) {
   return tc_numbers_of(n, number, count);
 }
 
+/* A stored context already summarizes two tests. Its judgment set
+ * omits bindings. Its names include the inputs AND the outputs of
+ * every assumption. Below the first hole in the input names each
+ * name is present and is its own rank. The same test applies to an
+ * entire set or to its cached prefix and one more fact. */
+static bool visible_unchanged(const TcNumbers *numbers, const tc_context *c, bool whole,
+                              TcNumberSet judgments, uint32_t first_gap) {
+  return tc_numbers_end(numbers, c->names) <= first_gap &&
+         (whole || tc_numbers_within(numbers, c->judgments, judgments));
+}
+
+static bool all_visible(tc_contexts *t, bool whole, TcNumberSet judgments,
+                        TcNumberSet facts, TcNumberSet names, uint32_t count) {
+  if (count <= 16) return false;
+  TcNumbers *n = t->numbers;
+  uint32_t gap = tc_numbers_gap(n, names, 0), known = tc_memo_get(&t->lists, facts);
+  if (known) return visible_unchanged(n, numbered_context(t, known), whole, judgments, gap);
+  uint32_t last = tc_numbers_at(n, facts, count - 1);
+  uint32_t prior = tc_memo_get(&t->lists, tc_numbers_below(n, facts, last));
+  return prior && visible_unchanged(n, numbered_context(t, prior), whole, judgments, gap) &&
+         visible_unchanged(n, numbered_context(t, last), whole, judgments, gap);
+}
+
 /* A question under names of its own. What an inference can find out about it
  * starts from its input: an assumption answers questions about its own input
  * only, and a question that comes from this one has names of it, names that
@@ -462,8 +635,10 @@ static own_context owned_context(tc_contexts *t, bool whole, TcNumberSet judgmen
   if (known) return t->own[known - 1];
   TcNumbers *n = t->numbers;
   /* those with a name first, the others from the end on */
-  uint32_t all = tc_numbers_count(n, facts), count = 0, plain = all, *fact = resize(NULL, (size_t)all + 1, sizeof *fact);
-  for (TcNumbersWalk w = tc_numbers_walk(facts); tc_numbers_step(n, &w);)
+  uint32_t all = tc_numbers_count(n, facts), count = 0, plain = all;
+  bool unchanged = all_visible(t, whole, judgments, facts, names, all);
+  uint32_t *fact = unchanged ? NULL : resize(NULL, (size_t)all + 1, sizeof *fact);
+  for (TcNumbersWalk w = tc_numbers_walk(facts); !unchanged && tc_numbers_step(n, &w);)
     for (; w.bits; w.bits &= w.bits - 1) {
       const tc_context *f = numbered_context(t, w.word * 64 + tc_low_bit(w.bits));
       if (!whole && f->judgments && !tc_numbers_has(n, judgments, f->entries->judgment)) continue;
@@ -479,8 +654,14 @@ static own_context owned_context(tc_contexts *t, bool whole, TcNumberSet judgmen
   /* no memory for the terms of one: the question can always be asked as it stands */
   if (!known_facts) own = (own_context){.context = context_of_facts(t, facts), .count = UNORDERED_NAMES};
   else {
-    memmove(fact + count, fact + plain, (all - plain) * sizeof *fact);
-    own.context = context_of_facts(t, set_of(n, fact, count + (all - plain)));
+    /* When every fact is nameless and selected, the input set is
+     * already the answer, even on a miss of the prefix test. */
+    TcNumberSet selected = facts;
+    if (!unchanged && plain) {
+      memmove(fact + count, fact + plain, (all - plain) * sizeof *fact);
+      selected = set_of(n, fact, count + (all - plain));
+    }
+    own.context = context_of_facts(t, selected);
     PUSH(t->own, t->nown, t->own_cap, own);
     if (t->nown > UINT32_MAX || !tc_triple_put(&t->owned, by, facts, names, (uint32_t)t->nown)) tc_out_of_memory();
   }

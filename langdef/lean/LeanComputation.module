@@ -932,26 +932,23 @@ Module LeanComputation {
 
       -- Projections.  One of a constructor computes, and one of a term that can be opened to a
       -- constructor is opened.
-      TypeOfField . c:Name, k:Place, n:Place, e:Expr, Q:Expr, W:Expr, w:Eta, b:Expr, C:Expr, A:Expr, u:Level |
-        type(e, Q), typehead(Q, W, u), structure(W, c, k, w, b, C), part(c, k, e, n, (First), C, A)
-        |- type((Field c k n e), A);
-      TypeOfProofField . c:Name, k:Place, n:Place, e:Expr, Q:Expr, W:Expr, l:Level, b:Expr, C:Expr, A:Expr, u:Level |
-        type(e, Q), typehead(Q, W, u), earlierRecord(W, c, k, b, C, l), proofPart(c, k, e, n, (First), C, A)
+      TypeOfField . c:Name, k:Place, n:Place, e:Expr, Q:Expr, W:Expr, b:Expr, A:Expr, u:Level |
+        type(e, Q), typehead(Q, W, u), selectField(W, c, k, e, n, b, A)
         |- type((Field c k n e), A);
       ConstructedHere . t:Head, i:Place |- constructed((Const (ConstructorOf t i)));
       ConstructedBefore . f:Expr, a:Expr | constructed(f) |- constructed("lean:app"(f, a));
-      NearPart . c:Name, k:Place, n:Place, e:Expr, A:Expr, w:Expr, P:Expr, Q:Expr, W:Expr, z:Eta, b:Expr,
-          C:Expr, a:Expr, D:Expr, v:Expr, R:Expr, u:Level |
+      NearPart . c:Name, k:Place, n:Place, e:Expr, A:Expr, w:Expr, P:Expr, Q:Expr, W:Expr,
+          b:Expr, a:Expr, D:Expr, v:Expr, R:Expr, u:Level |
         near(e, w, P), constructed(w), type((Field c k n e), A), type(w, Q), agree(P, Q), typehead(Q, W, u),
-        structure(W, c, k, z, b, C), argument(b, w, n, a), part(c, k, w, n, (First), C, D),
+        selectField(W, c, k, w, n, b, D), argument(b, w, n, a),
         agree(D, A), near(a, v, R), agree(R, A)
         |- near((Field c k n e), v, A);
       NearField . c:Name, k:Place, n:Place, e:Expr, A:Expr |
         type((Field c k n e), A) |- near((Field c k n e), (Field c k n e), A);
-      OpenedPart . c:Name, k:Place, n:Place, e:Expr, A:Expr, w:Expr, P:Expr, Q:Expr, W:Expr, z:Eta, b:Expr,
-          C:Expr, a:Expr, D:Expr, R:Expr, u:Level |
+      OpenedPart . c:Name, k:Place, n:Place, e:Expr, A:Expr, w:Expr, P:Expr, Q:Expr, W:Expr,
+          b:Expr, a:Expr, D:Expr, R:Expr, u:Level |
         built(e, w, P), constructed(w), type((Field c k n e), A), type(w, Q), agree(P, Q), typehead(Q, W, u),
-        structure(W, c, k, z, b, C), argument(b, w, n, a), part(c, k, w, n, (First), C, D),
+        selectField(W, c, k, w, n, b, D), argument(b, w, n, a),
         agree(D, A), type(a, R), agree(R, A)
         |- opened((Field c k n e), a, A);
       -- Projections of elements that become equal part by part when one after the other is opened.  Two
@@ -970,10 +967,10 @@ Module LeanComputation {
         rank(e, r), rank(f, r), open(r), stepped(e, c, S), stepped(f, d, T), closer(c, d, v, w, Q),
         agree(Q, S), agree(Q, T) |- closer(e, f, v, w, S);
       NeutralField . c:Name, k:Place, n:Place, e:Expr, f:Expr, v:Expr, w:Expr, d:Expr, P:Expr, R:Expr, Q:Expr,
-          W:Expr, A:Expr, z:Eta, b:Expr, C:Expr, u:Level |
+          W:Expr, A:Expr, b:Expr, u:Level |
         [Expr] e /= f, near(e, v, P), near(f, w, R), closer(v, w, d, d, Q), agree(P, Q), agree(R, Q),
         typehead(Q, W, u),
-        structure(W, c, k, z, b, C), part(c, k, e, n, (First), C, A)
+        selectField(W, c, k, e, n, b, A)
         |- neutral((Field c k n e), (Field c k n f), A);
       RankOfField . c:Name, k:Place, n:Place, e:Expr, a:Expr, A:Expr |
         opened((Field c k n e), a, A) |- rank((Field c k n e), (Foremost));
@@ -1386,14 +1383,14 @@ Module LeanComputation {
       BareBehind . f:Expr, a:Expr, S:Expr, T:Expr, A:Expr, B:Expr -> Expr |
         bare(f, f, S, (Waiting)), applies(f, a, T, A, ^x.?B[x])
         |- bare("lean:app"(f, a), "lean:app"(f, a), ?B[a], (Waiting));
-      BarePart . c:Name, k:Place, n:Place, e:Expr, A:Expr, w:Expr, P:Expr, Q:Expr, W:Expr, z:Eta, b:Expr,
-          C:Expr, a:Expr, D:Expr, v:Expr, R:Expr, u:Level, m:Standing |
+      BarePart . c:Name, k:Place, n:Place, e:Expr, A:Expr, w:Expr, P:Expr, Q:Expr, W:Expr,
+          b:Expr, a:Expr, D:Expr, v:Expr, R:Expr, u:Level, m:Standing |
         exhibits(e, w, P), type((Field c k n e), A), type(w, Q), agree(P, Q), typehead(Q, W, u),
-        structure(W, c, k, z, b, C), argument(b, w, n, a), part(c, k, w, n, (First), C, D),
+        selectField(W, c, k, w, n, b, D), argument(b, w, n, a),
         agree(D, A), bare(a, v, R, m), agree(R, A)
         |- bare((Field c k n e), v, A, m);
-      BareFieldOver . c:Name, k:Place, n:Place, e:Expr, v:Expr, P:Expr, W:Expr, u:Level, w:Eta, b:Expr, C:Expr, A:Expr |
-        bare(e, v, P, (Waiting)), typehead(P, W, u), structure(W, c, k, w, b, C), part(c, k, e, n, (First), C, A)
+      BareFieldOver . c:Name, k:Place, n:Place, e:Expr, v:Expr, P:Expr, W:Expr, u:Level, b:Expr, A:Expr |
+        bare(e, v, P, (Waiting)), typehead(P, W, u), selectField(W, c, k, e, n, b, A)
         |- bare((Field c k n e), (Field c k n v), A, (Waiting));
       BareField . c:Name, k:Place, n:Place, e:Expr, A:Expr |
         type((Field c k n e), A) |- bare((Field c k n e), (Field c k n e), A, (Waiting));
@@ -1792,6 +1789,13 @@ Module LeanComputation {
         runs(f, "lean:pi"(A, ^x."lean:pi"(?B[x], ^y."lean:pi"(?C[x,y], ^z.?D[x,y,z]))),
           (Take ^x.(Take ^y.(Take ^z.?P[x,y,z]))))
         |- runs("lean:app"("lean:app"("lean:app"(f, a), b), c), ?D[a,b,c], ?P[a,b,c]);
+      -- The argument of a type abstraction can expose projections and
+      -- recursors that the abstract type alone could not resolve. Check
+      -- the specialized body once, including its type at this argument.
+      RunsSpecialization . u:Level, g:Expr -> Expr, a:Expr, T:Expr, S:Expr, P:Code |
+        opened("lean:app"("lean:lam"("lean:sort"(u), ^x.?g[x]), a), ?g[a], T),
+        code(?g[a], (NoVariable), S, P), fits(S, T)
+        |- runs("lean:app"("lean:lam"("lean:sort"(u), ^x.?g[x]), a), T, P);
       RunsArgument . f:Expr, a:Expr, A:Expr, B:Expr -> Expr, P:Expr -> Code |
         runs(f, "lean:pi"(A, ^x.?B[x]), (Take ^x.?P[x])) |- runs("lean:app"(f, a), ?B[a], ?P[a]);
       RunsConstant . h:Head, T:Expr, P:Code | code((Const h), (NoVariable), T, P) |- runs((Const h), T, P);
@@ -2238,6 +2242,17 @@ Module LeanComputation {
       AtDefinition . T:Expr, t:Expr | clashes(T, t) |- incompatible((Says T (Defined t)));
       AtLevels . S:Level -> Scheme |
         fresh u:Level with parameter(u) in { incompatible(?S[u]) } |- incompatible((ForLevels ^u.?S[u]));
+      -- The identity in a dependent function can change its displayed
+      -- type only by conversion. Test both fibers at one typed argument.
+      AtInstance . A:Expr, F:Expr, G:Expr, a:Expr, H:Expr, i:Expr, j:Expr, D:Expr,
+          u:Level, v:Level, c:Name, k:Place |
+        type(a, A),
+        typehead("lean:app"(F, a), "lean:app"(H, i), u),
+        typehead("lean:app"("lean:app"(G, a), a), "lean:app"(H, j), u),
+        typeConstant(H, c, k), type(H, "lean:pi"(D, ^z."lean:sort"(v))),
+        comparedAt(D, i, j)
+        |- clashes("lean:pi"(A, ^x."lean:pi"("lean:app"(F, x), ^p."lean:app"("lean:app"(G, a), x))),
+             "lean:lam"(A, ^x."lean:lam"("lean:app"(F, x), ^p.p)));
       UnderParameter . A:Expr, B:Expr -> Expr, b:Expr -> Expr, u:Level |
         sorted(A, u), fresh x:Expr with declared(x, A) in { clashes(?B[x], ?b[x]) }
         |- clashes("lean:pi"(A, ^x.?B[x]), "lean:lam"(A, ^x.?b[x]));

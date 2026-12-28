@@ -6,6 +6,7 @@
  * are refused when opened. */
 #define _POSIX_C_SOURCE 200809L
 #include "space_file.h"
+#include "native/mam/cetta_mam_order.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -383,7 +384,55 @@ static void check_controls(void) {
     free(good);
 }
 
+/* Every small word over the source positions is a possible proposal.
+ * Compare with a count at each position, then cross word boundaries. */
+static void check_orders(void) {
+    CettaMamOrder order;
+    for (unsigned n = 0u; n <= 6u; ++n) {
+        unsigned words = 1u;
+        for (unsigned i = 0u; i < n; ++i) words *= n;
+        for (unsigned word = 0u; word < words; ++word) {
+            unsigned visits[6] = {0};
+            unsigned rest = word;
+            if (!cetta_mam_order_begin(&order, n)) {
+                fail("small order");
+                return;
+            }
+            for (unsigned i = 0u; i < n; ++i) {
+                unsigned next = rest % n;
+                ++visits[next];
+                (void)cetta_mam_order_take(&order, next);
+                rest /= n;
+            }
+            bool valid = true;
+            for (unsigned i = 0u; i < n; ++i)
+                if (visits[i] != 1u) valid = false;
+            if (cetta_mam_order_finish(&order) != valid)
+                fail("order and visit counts");
+        }
+    }
+    const unsigned widths[] = {0, 1, 63, 64, 65, 127, 128, 129, 4097};
+    for (size_t w = 0; w < sizeof(widths) / sizeof(*widths); ++w) {
+        unsigned n = widths[w];
+        for (unsigned mode = 0u; mode != 4u; ++mode) {
+            if (!cetta_mam_order_begin(&order, n)) {
+                fail("order allocation");
+                return;
+            }
+            for (unsigned i = n; i > 0u; --i) {
+                if (mode == 1u && i == n) continue;
+                if (!cetta_mam_order_take(&order, i - 1u)) fail("descending order");
+            }
+            if (mode == 2u && cetta_mam_order_take(&order, n ? n - 1u : n)) fail("repeated position");
+            if (mode == 3u && cetta_mam_order_take(&order, UINT64_MAX)) fail("outside order");
+            bool expected = !mode || (mode == 1u && !n);
+            if (cetta_mam_order_finish(&order) != expected) fail("incomplete order");
+        }
+    }
+}
+
 int main(void) {
+    check_orders();
     make_alphabet();
     for (int round = 0; round < 60; round++)
         check_round(round);

@@ -1,10 +1,24 @@
 ; Quotient witnesses, and compact operands obtained from line endpoints.
 !(import! &self "lean_kernel_writer.metta")
 !(start)
+
+; A type assigned to a word cannot turn it into literal data on a page.
+(: IndexWord Number)
+(: NameWord String)
+!(answers "a declared numerical word has the numerical type" (collapse (get-type IndexWord)) Number)
+!(answers "a declared name has the string type" (collapse (get-type NameWord)) String)
+!(answers "a numerical word cannot supply an integer" (collapse (kernel:do Number IndexWord)) false)
+!(answers "a name cannot supply a literal string" (collapse (kernel:do Text NameWord)) false)
+!(answers "a numeral is not text" (collapse (kernel:do Text 0)) false)
+!(answers "literal text still reads" (collapse (kernel:do Text "NameWord")) true)
 !(answers "a signed integer in a message" (collapse (kernel:do Ground -5)) true)
 !(answers "an integer wider than a word in a message"
   (collapse (kernel:do Ground 18446744073709551616)) true)
 !(answers "a floating-point number in a message" (collapse (kernel:do Ground 1.0)) false)
+!(answers "a truth value is not a parameter index" (collapse (kernel:do Number true)) false)
+!(answers "a signed parameter index" (collapse (kernel:do Number -1)) true)
+!(answers "a fractional parameter index" (collapse (kernel:do Number -1.5)) false)
+!(answers "a floating point index does not name a field" (collapse (kernel:do Natural 0.0)) false)
 
 !(answers "a correct quotient and remainder" (collapse (kernel:checked-quotient 23 5 4 3)) 4)
 !(refused "the quotient must be natural" (collapse (kernel:checked-quotient -2 3 -1 1)))
@@ -62,4 +76,14 @@
   (collapse (kernel:value shiftRight (18446744073709551616 0))) (lit 0))
 !(answers "comparison includes equality" (collapse (kernel:value ble (15 15))) Bool.true)
 !(refused "parameter names are distinct" (collapse (kernel:renamed (7 7) ((Param 0) (Param 1)))))
+!(answers "the last narrow numeral"
+   (collapse (kernel:stored Nat 4294967295 (Nat 4294967295))) (Nat 4294967295))
+!(answers "the first wide numeral"
+   (collapse (kernel:stored Nat 4294967296 (Nat 4294967296))) WideNumeral)
+!(answers "the first variable outside a removed interval"
+   (collapse (kernel:image (Thin 2) (kernel:node (Bound 2)))) (kernel:node (Bound 1)))
+!(refused "the discarded variable has no smaller spelling"
+   (collapse (kernel:image (Thin 2) (kernel:node (Bound 1)))))
+!(answers "the retained binder remains nearest"
+   (collapse (kernel:image (Thin 2) (kernel:node (Bound 0)))) (kernel:node (Bound 0)))
 !(summary numeric-inputs)

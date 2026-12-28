@@ -104,6 +104,7 @@ bool mmb_graph_open(MmbGraph *g, MmbWriter *w, const char *sort) {
     if (!lookup(&w->base->sort_names, sort, &g->dummy_sort))
         return mmb_error(w, MM0_MALFORMED, "unknown dummy sort");
     g->terms = tc_terms_new();
+    if (g->terms) (void)tc_terms_enable_inline_small(g->terms);
     return g->terms || space(w);
 }
 

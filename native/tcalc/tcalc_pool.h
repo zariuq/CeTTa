@@ -19,6 +19,19 @@ bool tc_terms_collect(TcTerms *, size_t pinned, const TcTerm *roots, size_t coun
 typedef struct TcRetainer TcRetainer;
 typedef bool (*TcEnumerateRoots)(TcRetainer *, const void *);
 bool tc_retain_term(TcRetainer *, TcTerm);
+
+/* One cursor per optional root column, initialized to zero inside
+ * a single enumeration. A successful mark survives every later
+ * mark in that enumeration. Zero is an empty field. Never carry
+ * this cursor into the next collection or use it for a count. */
+typedef struct { TcTerm last; } TcRootColumn;
+static inline bool tc_retain_next(TcRetainer *kept, TcRootColumn *column, TcTerm term) {
+    if (!term || term == column->last) return true;
+    if (!tc_retain_term(kept, term)) return false;
+    column->last = term;
+    return true;
+}
+
 /* So many bytes the retained terms take (tc_terms_size). */
 size_t tc_retained_size(const TcRetainer *);
 bool tc_terms_collect_from(TcTerms *, size_t pinned, TcEnumerateRoots, const void *);

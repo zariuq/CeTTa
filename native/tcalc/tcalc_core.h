@@ -41,6 +41,11 @@ static inline bool tc_kind_has_bytes(TcKind kind) {
 typedef struct TcTerms TcTerms;
 
 TcTerms *tc_terms_new(void);
+/* Read-only-prefix overlay over a frozen base table: existing base terms keep
+ * their exact IDs (< base extent) without copying or mutating base; newly
+ * interned scratch terms receive worker-local IDs >= base extent. */
+TcTerms *tc_terms_new_overlay(const TcTerms *base);
+void tc_terms_overlay_reset(TcTerms *overlay);
 void tc_terms_free(TcTerms *terms);
 
 TcTerm tc_symbol(TcTerms *terms, const char *bytes, size_t length);
@@ -161,6 +166,8 @@ typedef struct {
 /* The equation outer(inner(x)) = x on two unary constructors. */
 typedef struct { TcTerm outer, inner; } TcCancellation;
 
+/* Programs borrow a standalone table with external items until tc_program_free.
+ * An incompatible layout or allocation failure returns NULL. */
 TcProgram *tc_program_new(TcTerms *terms);
 void tc_program_free(TcProgram *program);
 /* Copies the rule.  A rule is refused (false) when a term mentions a local

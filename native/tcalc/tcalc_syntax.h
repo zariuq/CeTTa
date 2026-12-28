@@ -126,6 +126,14 @@ void tc_judgments_free(TcJudgments *judgments);
 int tc_judgments_run(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how, FILE *out, FILE *err);
 int tc_judgments_run_on(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how,
                         const TcJudgmentStore *host, FILE *out, FILE *err);
+/* Open a query-file session and execute individual queries by index (used by
+ * opt-in parallel-prefix wave execution for read-only query waves). */
+struct TcJudgmentSession;
+struct TcJudgmentSession *tc_judgments_open_queries(TcJudgments *judgments, TcProgram *program,
+                                                    const TcInterpretation *how, FILE *out, FILE *err, int *status);
+size_t tc_judgments_query_count(const TcJudgments *judgments);
+bool tc_judgments_query_is_command(const TcJudgments *judgments, size_t index);
+int tc_judgment_session_run_query(struct TcJudgmentSession *session, size_t index, FILE *out, FILE *err);
 /* Writes for each inference and each question of a program with sorts whether the steps by it are checked. */
 int tc_judgments_plans(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how, FILE *out, FILE *err);
 
@@ -143,6 +151,17 @@ int tc_judgments_plans(TcJudgments *judgments, TcProgram *program, const TcInter
  * error is in the text and nothing has changed. The verdicts are kept apart
  * from that: a derivation that does not hold is an answer. */
 typedef struct TcJudgmentSession TcJudgmentSession;
+
+typedef struct {
+    size_t   calls;
+    size_t   resets;
+    size_t   fallbacks;
+    uint64_t nodes_dropped;
+    uint64_t peak_nodes;
+} TcRegionStats;
+
+/* Query single-worker TcTerms overlay region-drop stats for a session. */
+void tc_session_region_stats(const struct TcJudgmentSession *session, TcRegionStats *out);
 
 typedef struct {
     const char *bytes;

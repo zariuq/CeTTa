@@ -86,12 +86,12 @@ def check(binary, tools, reader, work):
                LEAN_PATH=os.pathsep.join([str(work), str(tools.parent / "lib/lean")]))
     for occupied, bad, rows in exports(tools, work, env):
         version = rows[0]["meta"]["lean"]["version"]
-        if version not in ("4.36.0", "4.38.0-rc1"):
+        if version not in ("4.36.0", "4.38.0-rc1", "4.38.0-rc2"):
             raise ValueError(f"unqualified version {version}")
         count = occupied + 2
         path = work / (f"{occupied}-wrong.ndjson" if bad else f"{occupied}.ndjson")
         path.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows))
-        stock_reject = bad and version == "4.38.0-rc1"
+        stock_reject = bad and version.startswith("4.38.")
         result = subprocess.run([tools / "leanchecker", "--from-export", path], cwd=work,
                                 capture_output=True, env=env)
         stock = b"Invalid inductive type Tree" if stock_reject else b"accepts the solution"

@@ -128,6 +128,7 @@ struct tr_ctx {
                             as a judgment has it, and as an operand of a proof */
   term_record *read;  /* [capread]: the terms read, each after its arguments; the first is none */
   size_t nread, capread;
+  size_t prefix_read; /* prefix of `read` already committed in an active monotone root prefix */
   TcOldPlaces left;   /* what `read` has left for a reader who looked at the half of a number (half_of) */
   uint64_t recorded;  /* the terms read so far, each with its arguments: an application may have any
                          number of them, so the growth bounds count both */
@@ -641,9 +642,11 @@ static void after_collection(TcTermReader *reader) {
   tr_ctx *c = (tr_ctx *)reader;
   const TcTerms *terms = c->terms;
 #define KEPT(t) ((t) < terms->nodes && terms->node[t].kind != TC_RECYCLED_NODE)
-  size_t kept = 1;
+  size_t start = (terms->last_collect_preserved_prefix && c->prefix_read >= 1 && c->prefix_read <= c->nread)
+      ? c->prefix_read : 1;
+  size_t kept = start;
   tc_memory_forget(&c->left);
-  for (size_t i = 1; i < c->nread; i++) {
+  for (size_t i = start; i < c->nread; i++) {
     term_record r = c->read[i];
     bool stays = KEPT(r.term);
     if (stays && r.node.nargs)
@@ -655,6 +658,7 @@ static void after_collection(TcTermReader *reader) {
     if (stays) c->read[kept++] = r;
   }
   c->nread = kept;
+  c->prefix_read = terms->last_collect_has_prefix ? kept : 1;
   for (uint32_t i = 1; i < c->nsyms; i++)
     if (c->syms[i].head != TR_NIL && !KEPT(c->syms[i].head)) c->syms[i].head = TR_NIL;
   if (!KEPT(c->tuple_name)) c->tuple_name = TR_NONE;
@@ -669,8 +673,9 @@ static void after_collection(TcTermReader *reader) {
 }
 
 static tr_ctx *context_on(TcTerms *terms, bool own_terms, bool by_fields) {
-  tr_ctx *c = xcalloc(1, sizeof *c);
   if (!terms) tc_out_of_memory();
+  if (!tc_has_item_offsets(terms)) return NULL;
+  tr_ctx *c = xcalloc(1, sizeof *c);
   c->reader = (TcTermReader){terms->readers, after_collection};
   terms->readers = &c->reader;
   c->terms = terms;
@@ -684,6 +689,7 @@ static tr_ctx *context_on(TcTerms *terms, bool own_terms, bool by_fields) {
   for (uint32_t k = 0; k < TC_X86_HO_MAX_ARITY + 2; k++) c->apply_syms[k] = TR_NIL;
   if (!reserve_places(c, 1) || !reserve_record(c)) tc_out_of_memory();
   c->read[c->nread++] = (term_record){.node.kind = 0xff};
+  c->prefix_read = 1;
   symbol_entry(c, "", 0, TR_NONE);
   ensure_pairs(c, 256);
   ensure_x86_work(c, 1024);

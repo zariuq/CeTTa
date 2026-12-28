@@ -3,7 +3,12 @@ Checking theorems of HOL Light by the definition of HOL Light's logic
 
   make proof-checkers
   ./cetta --no-results --lang petta tools/check_hol_light.metta \
-        [--budget N] [--reader NAME] PROGRAM FILE...
+        [--budget N] [--retry-budget N] [--reader NAME] PROGRAM FILE...
+
+The default budget is 1,000,000,000 units per question. If the first
+search leaves the question open, the second search may use up to 100,000
+units from the remaining budget. Set --retry-budget N to change this
+limit or use zero to disable the retry. Exhaustion leaves a question open.
 
 make proof-checkers builds ./cetta, the compiled logic in
 runtime/checkers/hol_light.tcalc, and its stored readers beside it.

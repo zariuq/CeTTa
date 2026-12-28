@@ -374,6 +374,63 @@ def check_library(td, closed, axioms, bad, fragment, invalid, reference):
     print("PASS Lean theories and declarations as sealed handles")
 
 
+def check_branch_reuse(td, closed):
+    """Reuse the same proof addresses and names in temporary extensions."""
+    # The two declaration lists differ only in the type of an axiom.
+    # Both include term IDs also used by the base document.
+    bad = BAD_PROOF_NDJSON.replace('"hQ"', '"hP"').replace('"badThm"', '"th"')
+    good = bad.replace('"name":3,"levelParams":[],"type":2', '"name":3,"levelParams":[],"type":1')
+    assert bad != good
+    # Grow both intern tables past their first rehash. The removed
+    # names, levels and integer storage are reused on the next branch.
+    def branch(name, decls):
+        head, rest = decls.split("\n", 1)
+        path = td / f"branch-{name}.ndjson"
+        with path.open("w") as out:
+            print(head, file=out)
+            for i in range(10, 8210):
+                print(json.dumps({"in": i, "str": {"pre": 0, "str": f"{name}{i}"}}), file=out)
+                print(json.dumps({"il": i, "param": i}), file=out)
+            print(json.dumps({"ie": 100, "natVal": str(1 << 256)}), file=out)
+            out.write(rest)
+        return path
+
+    a, b = branch("first", good), branch("second", bad)
+    ref = explain("accepted", a, "--profile", "open")
+    assert set(ref["axioms"]) == {"P", "hP"}
+    assert explain("rejected", b, "--profile", "open")["attempted"] == "th"
+    compact = td / "branch.leanb"
+    encoded = run_cetta(["--lang", "lean", "--emit-leanb", compact, a])
+    assert encoded.returncode == 0, encoded
+    for dialect in ("petta", "he"):
+        program = f"""
+!(import! &self lib_lean)
+!(let $env (lean:environment "{closed}" open)
+   (let* (($id (lean:theorem $env "idProp"))
+          ($ok (lean:check-file "{a}" $env))
+          ($gone (lean:theorem $env "th"))
+          ($bad (lean:check-file "{b}" $env))
+          ($still-gone (lean:theorem $env "th"))
+          ($again (lean:check-file "{compact}" $env))
+          ($before (lean:stats $env))
+          ($extend (lean:add $env "{compact}"))
+          ($now (lean:theorem $env "th")))
+     (Branches $ok $gone $bad $still-gone $again $before $extend
+       (lean:same-declaration $id (lean:theorem $env "idProp"))
+       (lean:hashes $now) (lean:axioms $now) (lean:stats $env))))
+"""
+        out = run_program(dialect, td / "branches.metta", program)
+        hashes = f'(Statement "{ref["root_type_hash"]}") (Proof "{ref["root_proof_hash"]}")'
+        assert out.count(f'(Checked (Root "th") {hashes}') == 2, (dialect, out)
+        assert out.count('(Refused "th" "declaration not found in theory")') == 2, (dialect, out)
+        assert out.count('(Refused "th" ') == 3, (dialect, out)
+        yes = 'True' if dialect == 'he' else 'true'
+        for word in ('(LeanStats (Declarations 1)', '(Added (Declarations 4)', f'{yes} (Hashes {hashes})',
+                     '("P" "hP") (LeanStats (Declarations 5)'):
+            assert word in out, (dialect, out)
+    print("PASS temporary branches reopen names and proof obligations in both formats")
+
+
 def check_empty_export(td):
     """A valid header-only export has zero declarations and is accepted; missing or empty headers are not."""
     fixtures = ROOT / "tests/lean/empty_export"
@@ -437,6 +494,7 @@ def main():
         invalid = document("invalid", INVALID_NDJSON)
         reference = check_command(td, closed, axioms, bad)
         check_empty_export(td)
+        check_branch_reuse(td, closed)
         check_policies(td)
         check_names(td)
         check_refused_family(td)

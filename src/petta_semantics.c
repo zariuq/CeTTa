@@ -2588,8 +2588,9 @@ bool petta_semantics_construct_value_allocation_bound(
      * three-child construction is conservative independently of the tag
      * cache and of the actual head symbol. */
     if (length == 3u) {
-        size_t tag_bytes = (sizeof(Atom) + 7u) & ~(size_t)7u;
-        if (*bytes_out > SIZE_MAX - tag_bytes)
+        size_t tag_bytes;
+        if (!arena_allocation_size(sizeof(Atom), &tag_bytes) ||
+            *bytes_out > SIZE_MAX - tag_bytes)
             return false;
         *bytes_out += tag_bytes;
     }

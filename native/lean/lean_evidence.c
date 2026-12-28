@@ -137,8 +137,14 @@ static uint64_t reads(LeanKernel *k, LeanProof proof) {
         if (r->masks[cur - 1]) { --sp; continue; }
         const LeanStep *s = lean_step(k, cur);
         unsigned limit;
-        const LeanProof *ids = lean_inputs(k, s, &limit);
-        if (!ids) goto fail;
+        const LeanProof *ids;
+        if (__builtin_expect(s->why != LT_SPINE, 1)) {
+            limit = LEAN_PREMISES;
+            ids = s->premise;
+        } else {
+            ids = lean_inputs(k, s, &limit);
+            if (!ids) goto fail;
+        }
         bool pushed = false;
         for (unsigned j = 0; j < limit && ids[j]; ++j) {
             LeanProof ch = ids[j];
@@ -190,28 +196,58 @@ fail:
 
 typedef struct { uint32_t entries, definitions; } Extent;
 
+static inline bool scope_node(const LeanKernel *k, LeanTerm g,
+                              LeanTerm *parent, LeanTerm *ty, LeanTerm *val) {
+    const TcTerms *t = k->terms;
+    if (__builtin_expect(!g || g >= tc_total_nodes(t), 0)) return false;
+    const TcNode *n = tc_node_fast(t, g);
+    if (__builtin_expect(n->kind != TC_EXPRESSION || n->length < 2 ||
+                         (n->ground & TC_NODE_NUMBER), 0))
+        return false;
+    if (__builtin_expect(tc_expression_label(n->value) != k->tags[L_SCOPE], 0))
+        return false;
+    if (n->head & TC_INLINE_FLAG) {
+        *parent = n->start & ~TC_INLINE_HEAD_SYM;
+        if (ty) *ty = n->length > 2 ? (n->head & ~TC_INLINE_FLAG) : 0;
+        if (val) *val = 0;
+        return true;
+    }
+    const TcTerm *items = tc_owner(t, g)->item + n->start;
+    *parent = items[1];
+    if (ty) *ty = n->length > 2 ? items[2] : 0;
+    if (val) *val = n->length > 3 ? items[3] : 0;
+    return true;
+}
+
 /* The size of a context is known for every context it extends once it
- * has been asked for. Without room for the records it is counted anew. */
+ * has been asked for. Without room for the records it is counted anew.
+ * Contexts with <65536 entries and <65535 definitions pack into a single
+ * memo entry `(entries << 16) | (definitions + 1)`. */
 static bool extent(LeanKernel *k, LeanTerm g, Extent *size) {
     LeanTerm outer = g;
     *size = (Extent){0};
-    for (; outer != k->nil; outer = first(k, outer)) {
-        if (tag(k, outer) != L_SCOPE) return false;
-        uint32_t entries = tc_memo_get(&k->extents, lean_key(outer, 0));
-        uint32_t definitions = tc_memo_get(&k->extents, lean_key(outer, 1));
-        if (entries && definitions) {
-            size->entries += entries;
-            size->definitions += definitions - 1;
+    while (outer != k->nil) {
+        LeanTerm parent, val;
+        if (!scope_node(k, outer, &parent, NULL, &val)) return false;
+        uint32_t packed = tc_memo_get(&k->extents, outer);
+        if (packed) {
+            size->entries += packed >> 16;
+            size->definitions += (packed & 0xFFFFu) - 1u;
             break;
         }
         ++size->entries;
-        size->definitions += third(k, outer) != 0;
+        size->definitions += val != 0;
+        outer = parent;
     }
     Extent rest = *size;
-    for (; g != outer; g = first(k, g)) {
-        tc_memo_put(&k->extents, lean_key(g, 0), rest.entries--);
-        tc_memo_put(&k->extents, lean_key(g, 1), rest.definitions + 1);
-        rest.definitions -= third(k, g) != 0;
+    while (g != outer) {
+        LeanTerm parent = 0, val = 0;
+        if (!scope_node(k, g, &parent, NULL, &val)) break;
+        if (rest.entries < 65536u && rest.definitions < 65535u)
+            tc_memo_put(&k->extents, g, (rest.entries << 16) | (rest.definitions + 1u));
+        --rest.entries;
+        rest.definitions -= val != 0;
+        g = parent;
     }
     return true;
 }
@@ -248,21 +284,23 @@ static bool same_inputs(LeanKernel *k, LeanProof proof, LeanTerm a, LeanTerm b, 
         if (a == k->nil) {
             if (next != UINT32_MAX) return false;
             while (b != k->nil) {
-                if (tag(k, b) != L_SCOPE || (fixed && third(k, b))) return false;
-                b = first(k, b);
+                LeanTerm bp, bv;
+                if (!scope_node(k, b, &bp, NULL, &bv) || (fixed && bv)) return false;
+                b = bp;
             }
             return true;
         }
-        if (tag(k, a) != L_SCOPE || tag(k, b) != L_SCOPE ||
-            ((fixed || next == i) && third(k, a) != third(k, b)))
+        LeanTerm ap, at, av, bp, bt, bv;
+        if (!scope_node(k, a, &ap, &at, &av) || !scope_node(k, b, &bp, &bt, &bv) ||
+            ((fixed || next == i) && av != bv))
             return false;
         if (next == i) {
-            if (second(k, a) != second(k, b)) return false;
+            if (at != bt) return false;
             next = next_read(r, &c);
         }
         ++i;
-        a = first(k, a);
-        b = first(k, b);
+        a = ap;
+        b = bp;
     }
     return true;
 }
@@ -314,7 +352,7 @@ static bool application(LeanKernel *k, const LeanStep *s, const LeanProof *ids, 
 
 bool lean_validate(LeanKernel *k, const LeanStep *s) {
     LeanTerm g = s->context, a = s->a, b = s->b;
-    size_t extent = k->terms->nodes;
+    size_t extent = tc_total_nodes(k->terms);
     if (!g || !a || !b || a >= extent || b >= extent || g >= extent ||
         (g != k->nil && tag(k, g) != L_SCOPE)) return false;
     if (s->why == LT_SPINE) {
@@ -476,10 +514,11 @@ static LeanProof record(LeanKernel *k, LeanStep step) {
  * contraction in a delayed environment and returns the endpoint it
  * proved. An external step must replay ordinary contractions. */
 LeanProof lean_suspended_contraction_mode(LeanKernel *k, LeanTerm g, LeanTerm a, bool full) {
-    if (!g || !a || a >= k->terms->nodes || g >= k->terms->nodes ||
+    size_t extent = tc_total_nodes(k->terms);
+    if (!g || !a || a >= extent || g >= extent ||
         (g != k->nil && tag(k, g) != L_SCOPE) || !lean_tick(k)) return 0;
     LeanTerm b = lean_suspended_head(k, a, full);
-    if (!b || b == a || b >= k->terms->nodes || k->status) return 0;
+    if (!b || b == a || b >= tc_total_nodes(k->terms) || k->status) return 0;
     LeanStep step = {LE_SUSPENDED,0,g,a,b,{0}};
 #ifdef LEAN_AUDIT_LCF
     {
@@ -542,13 +581,31 @@ static LeanProof in_context(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     LeanProof id = lean_memo_get(k, &k->graph.reusable, b ? lean_key(a, b) : a);
     const LeanStep *old = lean_step(k, id);
     if (!old || old->context == g) return 0;
-    LeanStep step = {b ? LE_CONTEXT : LT_CONTEXT,0,g,a,b ? b : old->b,{id}};
+    LeanTerm out_b = b ? b : old->b;
+    LeanStep step = {b ? LE_CONTEXT : LT_CONTEXT,0,g,a,out_b,{id}};
     if (!lean_tick(k)) return 0;
+    size_t ext = tc_total_nodes(k->terms);
+    if (!g || !a || !out_b || a >= ext || out_b >= ext || g >= ext ||
+        (g != k->nil && tag(k, g) != L_SCOPE)) return 0;
+    if ((old->why <= LT_LITERAL) != (b == 0) || old->a != a || old->b != out_b) return 0;
     /* Preserve search choices for bounded or separately observed runs.
      * Replay uses the same conversion rule regardless of the producer. */
-    if (b && (!k->retain_history || k->trace) && !same_inputs(k, id, old->context, g, true))
-        return 0;
-    return lean_validate(k, &step) ? record(k, step) : 0;
+    bool fixed = !b || (!k->retain_history || k->trace);
+    if (!same_inputs(k, id, old->context, g, fixed)) return 0;
+#ifdef LEAN_AUDIT_LCF
+    {
+        uint64_t saved_rem = k->remaining, saved_work = k->work;
+        k->remaining = UINT64_MAX;
+        bool ok = lean_validate(k, &step);
+        k->remaining = saved_rem;
+        k->work = saved_work;
+        if (!ok) {
+            lean_fail(k, LEAN_FAULT, "in_context LCF audit mismatch");
+            return 0;
+        }
+    }
+#endif
+    return record(k, step);
 }
 
 LeanProof lean_reuse_typing(LeanKernel *k, LeanTerm g, LeanTerm a) {
@@ -634,11 +691,11 @@ bool lean_replay(LeanKernel *k, const LeanEvidence *e, LeanTerm ctx, LeanTerm so
 }
 
 static inline bool valid_ctx(const LeanKernel *k, LeanTerm g) {
-    return g && g < k->terms->nodes && (g == k->nil || tag(k, g) == L_SCOPE);
+    return g && g < tc_total_nodes(k->terms) && (g == k->nil || tag(k, g) == L_SCOPE);
 }
 
 static inline bool valid_term(const LeanKernel *k, LeanTerm t) {
-    return t && t < k->terms->nodes;
+    return t && t < tc_total_nodes(k->terms);
 }
 
 static inline LeanProof record_lcf(LeanKernel *k, LeanStep step) {
@@ -830,11 +887,14 @@ LeanProof lean_mk_computation(LeanKernel *k, LeanJustification step, LeanTerm g,
 static inline LeanTerm fast_instantiate(LeanKernel *k, LeanTerm body,
                                         const LeanTerm *args, unsigned count) {
     if (!count) return body;
-    const TcNode *node = k->terms->node + body;
+    const TcNode *node = tc_node_fast(k->terms, body);
     unsigned fl = node->binder_flags;
     if ((fl & (8u | 4u)) == 8u && !node->loose) return body; /* INFO_KNOWN && !RANGE_HIGH && closed */
     if ((fl & 224u) == 64u && node->length == 2u) { /* EDIT_INDEX */
-        uint64_t ix = (uint64_t)k->terms->node[k->terms->item[node->start + 1]].value;
+        TcTerm digit = (node->head & TC_INLINE_FLAG)
+            ? (node->start & ~TC_INLINE_HEAD_SYM)
+            : tc_owner(k->terms, body)->item[node->start + 1];
+        uint64_t ix = (uint64_t)tc_node_fast(k->terms, digit)->value;
         if (ix < count) return args[count - 1u - (uint32_t)ix];
     }
     return lean_term(k, tc_binder_instantiate(k->binder, body, args, count));

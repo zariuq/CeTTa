@@ -1,0 +1,23 @@
+; Each saved reference depends on the preceding one. With distinct
+; entries a repeated-root optimization has little opportunity.
+!(import! &self tcalc)
+!(bind! &s (new-state none))
+!(change-state! &s (tcalc:open
+   ((budget 50000) (step one) (native-binder lam)
+    (result-sort "T" "Sort") (result-sort "a" "T")
+    (telescope "f" (Pi ("T") (x. (result ("T")))))
+    (mode base (in 0) (out) (sorts "T"))
+    (infer just-a --- (base ("a")))
+    (mode outer (in 0) (out) (sorts "T"))
+    (infer just-f (($x ("T"))) --- (outer ("f" $x)))) ""))
+(= (append-term $s $i $size)
+   (if (== $i $size)
+       (let* (((asked answered (terms q 1)) (tcalc:ask $s q (base (of items 1))))
+              ((asked answered (terms q 1)) (tcalc:ask $s q (outer (of items $i))))
+              ((asked refused (terms q 1)) (tcalc:ask $s q (base (of items $i)))))
+         (Checked $i))
+       (let* (($next (+ $i 1)) ($end (+ $next 1))
+              ((terms items $end) (tcalc:terms $s items $next ((app "@tuple" "f" (of items $i))))))
+         (append-term $s $next $size))))
+!(println! (let (terms items 2) (tcalc:terms (get-state &s) items 1 ((app "@tuple" "a")))
+             (append-term (get-state &s) 1 4096)))

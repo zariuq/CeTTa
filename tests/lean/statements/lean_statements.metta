@@ -49,8 +49,7 @@
    (terms in 5 ((app "@tuple" "lean:str" 0 "P")))
    (terms ie 7 ((app "@tuple" "lean:sort" (of il 0))))
    (terms made 4 ((app "@tuple" "Says" (of ie 7) (app "@tuple" "Assumed"))))
-   (publish (of in 5) (of made 4))
-   (assumes (of in 5))
+   (assumes (of in 5) (of made 4) () (of ie 7))
    (terms in 6 ((app "@tuple" "lean:num" 5 (integer 7))))
    (terms il 2 ((app "@tuple" "lean:succ" (of il 0))))
    (terms ie 8 ((app "@tuple" "Const" (app "@tuple" "Declared" (of in 5)))
@@ -175,6 +174,9 @@
 ; What it says is compared all the same.
 !(test (let* (($lines (lines "records")) ($older (older-lines $lines))
               ($new (changed $older ((58 "inductive" "types" 0 "isRec" false))))) (said $new Knows)) (Refused 58))
+; Every member reports the same written domains, including the second member.
+!(test (let* (($lines (lines "records")) ($older (older-lines $lines))
+              ($new (changed $older ((58 "inductive" "types" 1 "isReflexive" true))))) (said $new Knows)) (Refused 58))
 ; In this format a recursor into Prop says how it computes, as every other one does: line 204 has the two
 ; rules of Or.rec. One of them alone, or both in another order, are not what belongs to Or. In the newer
 ; format such a recursor has no rules, as the first one in line 58 of the records.
@@ -337,7 +339,8 @@
          (remove-atom &kept (Named $_what $_name))))
       ((terms $table $first $entries) (keep $table $first $entries))
       ((publish $c $s) (add-atom &kept (Published $c $s)))
-      ((assumes $c) (add-atom &kept (Named assumes $c)))
+      ((assumes $c $s $_ps $_t)
+       (let $_issued (add-atom &kept (Published $c $s)) (add-atom &kept (Named assumes $c))))
       ((aside $c) (add-atom &kept (Named aside $c)))
       ($_ ()))))
 (= (keep $table $n $entries)

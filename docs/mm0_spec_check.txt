@@ -3,8 +3,13 @@ Checking that a proof file of Metamath Zero proves its specification
 
   make proof-checkers
   ./cetta --no-results --lang petta tools/check_mm0_spec.metta \
-        [--budget N] [--reader NAME] PROGRAM \
+        [--budget N] [--retry-budget N] [--reader NAME] PROGRAM \
         SPECIFICATION PROOFS [SPECIFICATION PROOFS]...
+
+The default budget is 1,000,000,000 units per question. If the first
+search leaves the question open, the second search may use up to 100,000
+units from the remaining budget. Set --retry-budget N to change this
+limit or use zero to disable the retry. Exhaustion leaves a question open.
 
 make proof-checkers builds ./cetta, the compiled logic in
 runtime/checkers/mm0.tcalc, and the stored readers for .mmu proof files.

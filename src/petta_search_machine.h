@@ -509,12 +509,14 @@ typedef struct {
      * then VALUE with the expression whose answers are the operation's, and
      * `plan` is its plan.  The machine solves it in the operation's place,
      * under the bindings of the one outcome.  `expression` itself is data:
-     * the machine evaluates its elements. */
+     * the machine evaluates its elements. first_answer is the demand
+     * on this operation after its result constraint is accounted for.
+     * It does not impose a limit on its operands. */
     bool (*evaluate_planned)(
         void *context, Space *space, Arena *arena, Atom *expression,
         const PettaPlanNode **plan,
         const Bindings *environment, OutcomeSet *outcomes,
-        CettaCallOutcome *end, const CettaDelayView *delay);
+        CettaCallOutcome *end, const CettaDelayView *delay, bool first_answer);
     /* A strict application whose arguments the machine has computed.  The
      * host applies its operation to those values without evaluating them
      * again, and returns false, adding nothing, when the operation needs

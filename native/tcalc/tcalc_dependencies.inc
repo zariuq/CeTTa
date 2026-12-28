@@ -218,6 +218,15 @@ static void add_dependencies(TcInferenceIndex *x, const tr_ctx *ctx, const tc_ca
     const tc_call_goal *g = &rule->goals[i];
     of.whole |= g->kind == TC_CALL_ABSENT || g->kind == TC_CALL_EMPTY;
     if (asked_judgment(g, &asked)) add_call(x, rule->judgment, asked);
+    const tc_scope *sc = g->kind == TC_CALL_EACH
+                             ? g->as.each.scope
+                             : (g->kind == TC_CALL_PREMISE || g->kind == TC_CALL_ABSENT ? g->as.call.scope : NULL);
+    size_t nsc = g->kind == TC_CALL_EACH
+                     ? g->as.each.nscope
+                     : (g->kind == TC_CALL_PREMISE || g->kind == TC_CALL_ABSENT ? g->as.call.nscope : 0);
+    for (size_t k = 0; sc && k < nsc; ++k)
+      if (sc[k].kind == TC_SCOPE_WITH && sc[k].with.family != TC_CALL_BINDING)
+        dependency_at(x, sc[k].with.judgment)->assumable = true;
   }
   add_dependency(x, rule->judgment, of);
 }

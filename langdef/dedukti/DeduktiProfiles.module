@@ -1,0 +1,285 @@
+import "DeduktiComputation.module" as dk
+
+-- Optional checks on a rewrite pattern. The extra judgments have
+-- no conclusions in the typing or conversion families.
+Module DeduktiProfiles {
+  Theory Diagnostics() {
+    dk.Rules()
+    Types { Trail; Conditions; }
+    Terms {
+      Start . |- "start" : Trail;
+      Visit . x:Expr, p:Trail |- "visit" x p : Trail;
+      ConditionsOf . F:Fact |- "facts" F : Conditions;
+      PatternVariable . ^x.R:[Expr -> Conditions] |- "for" R : Conditions;
+    }
+    Judgments {
+      constraints(Rule) -> (Conditions);
+      incompatible(Conditions);
+      conflict(Fact);
+      disagree(Expr, Expr);
+      inconsistent(Expr, Expr);
+      fixed(Expr);
+      symbol(Expr);                        -- a constant without rewrite rules
+      firm(Expr);
+      parallel(Expr, Expr);
+      assigned(Fact) -> (Expr, Expr);
+      segment(Expr, Expr) -> (Expr, Expr);
+      condition(Fact) -> (Expr, Expr);
+      occursIn(Expr) -> (Expr);
+      edgeOf(Fact) -> (Expr, Expr);
+      unseen(Expr, Trail);
+      connects(Fact, Expr, Expr, Trail);
+
+      required(Expr) -> (Expr);
+      absent(Expr, Expr);
+
+      circular(Rule);
+      dependsOn(Rule, Expr, Expr);
+      dependsIn(Fact, Expr, Expr);
+      mentions(Expr, Expr);
+      guardAt(Expr) -> (Expr, Expr);
+      guardClash(Expr);
+    }
+    Inferences {
+      ConstraintsVariable . R:Expr -> Rule, F:Expr -> Conditions |
+        fresh x:Expr with variable(x) in { constraints(?R[x], ?F[x]) }
+        |- constraints((Variable ^x.?R[x]), (PatternVariable ^x.?F[x]));
+      ConstraintsAnnotation . A:Expr, R:Expr -> Rule, F:Expr -> Conditions |
+        fresh x:Expr with variable(x) in { constraints(?R[x], ?F[x]) }
+        |- constraints((Annotated A ^x.?R[x]), (PatternVariable ^x.?F[x]));
+      ConstraintsGuard . t:Expr, R:Expr -> Rule, F:Expr -> Conditions |
+        fresh x:Expr with variable(x) in { constraints(?R[x], ?F[x]) }
+        |- constraints((Guarded t ^x.?R[x]), (PatternVariable ^x.?F[x]));
+      ConstraintsArrow . l:Expr, r:Expr, p:Expr, A:Expr, F:Fact |
+        pattern(l, p, A, F) |- constraints((Arrow l r), (ConditionsOf F));
+
+      ConflictWithin . F:Expr -> Conditions |
+        fresh x:Expr with variable(x) in { incompatible(?F[x]) } |- incompatible((PatternVariable ^x.?F[x]));
+      ConflictFound . F:Fact | conflict(F) |- incompatible((ConditionsOf F));
+      ConflictLeft . F:Fact, G:Fact | conflict(F) |- conflict((Both F G));
+      ConflictRight . F:Fact, G:Fact | conflict(G) |- conflict((Both F G));
+      ConflictEach . A:Expr, F:Expr -> Fact |
+        fresh x:Expr with bound(x) in { conflict(?F[x]) } |- conflict((Each A ^x.?F[x]));
+      ConflictEquality . a:Expr, b:Expr | disagree(a, b) |- conflict((Are a b));
+
+
+      -- A bound name in a rigid position must survive. A pattern
+      -- variable can depend on it only through a supplied argument.
+      RequiredBound . x:Expr | bound(x) |- required(x, x);
+      RequiredHead . f:Expr, a:Expr, x:Expr |
+        firm(f), required(f, x) |- required((App f a), x);
+      RequiredArgument . f:Expr, a:Expr, x:Expr |
+        firm(f), required(a, x) |- required((App f a), x);
+      AbsentOther . x:Expr, y:Expr | bound(y), [Expr] x /= y |- absent(x, y);
+      AbsentVariable . x:Expr, v:Expr | variable(v) |- absent(x, v);
+      AbsentSymbol . x:Expr, c:Expr | injective(c) |- absent(x, c);
+      AbsentDefinition . x:Expr, c:Expr | definable(c) |- absent(x, c);
+      AbsentSort . x:Expr, s:Universe |- absent(x, (Sort s));
+      AbsentApplication . x:Expr, f:Expr, a:Expr |
+        absent(x, f), absent(x, a) |- absent(x, (App f a));
+      AbsentPi . x:Expr, A:Expr, B:Expr -> Expr |
+        absent(x, A), fresh y:Expr with bound(y) in { absent(x, ?B[y]) }
+        |- absent(x, (Pi A ^y.?B[y]));
+      AbsentLam . x:Expr, A:Expr, b:Expr -> Expr |
+        absent(x, A), fresh y:Expr with bound(y) in { absent(x, ?b[y]) }
+        |- absent(x, (Lam A ^y.?b[y]));
+      MissingLeft . a:Expr, b:Expr, x:Expr |
+        required(b, x), absent(x, a) |- inconsistent(a, b);
+      MissingRight . a:Expr, b:Expr, x:Expr |
+        required(a, x), absent(x, b) |- inconsistent(a, b);
+      FixedSymbol . c:Expr | symbol(c) |- fixed(c);
+      FirmHead . c:Expr | fixed(c) |- firm(c);
+      FirmApp . f:Expr, a:Expr | firm(f) |- firm((App f a));
+      FixedVariable . x:Expr | bound(x) |- fixed(x);
+      -- Injectivity applies only to applications of the same symbol
+      -- at the same arity. Its arguments can still differ.
+      ParallelSymbol . c:Expr | injective(c) |- parallel(c, c);
+      ParallelBound . x:Expr | bound(x) |- parallel(x, x);
+      ParallelApplication . f:Expr, g:Expr, a:Expr, b:Expr |
+        parallel(f, g) |- parallel((App f a), (App g b));
+      Disagree . a:Expr, b:Expr, v:Expr, w:Expr |
+        head(a, v), head(b, w), inconsistent(v, w) |- disagree(a, b);
+      ApartNames . a:Expr, b:Expr | fixed(a), fixed(b), [Expr] a /= b |- inconsistent(a, b);
+      ApartArgument . f:Expr, g:Expr, a:Expr, b:Expr |
+        parallel(f, g), disagree(a, b) |- inconsistent((App f a), (App g b));
+      ApartFunctions . f:Expr, a:Expr, g:Expr, b:Expr |
+        firm(f), firm(g), inconsistent(f, g) |- inconsistent((App f a), (App g b));
+      ApartMore . f:Expr, a:Expr, c:Expr | firm(f), fixed(c) |- inconsistent((App f a), c);
+      ApartFewer . f:Expr, a:Expr, c:Expr | firm(f), fixed(c) |- inconsistent(c, (App f a));
+      ApartBodies . A:Expr, B:Expr, p:Expr -> Expr, q:Expr -> Expr |
+        fresh x:Expr with bound(x) in { disagree(?p[x], ?q[x]) }
+        |- inconsistent((Lam A ^x.?p[x]), (Lam B ^x.?q[x]));
+      ApartDomains . A:Expr, B:Expr, p:Expr -> Expr, q:Expr -> Expr |
+        disagree(A, B) |- inconsistent((Pi A ^x.?p[x]), (Pi B ^x.?q[x]));
+      ApartCodomains . A:Expr, B:Expr, p:Expr -> Expr, q:Expr -> Expr |
+        fresh x:Expr with bound(x) in { disagree(?p[x], ?q[x]) }
+        |- inconsistent((Pi A ^x.?p[x]), (Pi B ^x.?q[x]));
+
+      -- Project equations through an injective spine. Each result
+      -- relates a pattern place to the expression it must equal.
+      SegmentLeft . a:Expr, b:Expr | place(a) |- segment(a, b, a, b);
+      SegmentRight . a:Expr, b:Expr | place(b) |- segment(a, b, b, a);
+      SegmentHead . f:Expr, g:Expr, a:Expr, b:Expr, x:Expr, y:Expr |
+        parallel(f, g), segment(f, g, x, y)
+        |- segment((App f a), (App g b), x, y);
+      SegmentArgument . f:Expr, g:Expr, a:Expr, b:Expr, x:Expr, y:Expr |
+        parallel(f, g), segment(a, b, x, y)
+        |- segment((App f a), (App g b), x, y);
+      Assigned . x:Expr, A:Expr | variable(x) |- assigned((Has x A), x, A);
+      AssignedLeft . F:Fact, G:Fact, x:Expr, A:Expr |
+        assigned(F, x, A) |- assigned((Both F G), x, A);
+      AssignedRight . F:Fact, G:Fact, x:Expr, A:Expr |
+        assigned(G, x, A) |- assigned((Both F G), x, A);
+      ConflictingTypes . F:Fact, G:Fact, x:Expr, A:Expr, B:Expr |
+        assigned(F, x, A), assigned(G, x, B), [Expr] A /= B, disagree(A, B)
+        |- conflict((Both F G));
+      ConditionLeft . F:Fact, G:Fact, x:Expr, t:Expr |
+        condition(F, x, t) |- condition((Both F G), x, t);
+      ConditionRight . F:Fact, G:Fact, x:Expr, t:Expr |
+        condition(G, x, t) |- condition((Both F G), x, t);
+      ConditionAre . a:Expr, b:Expr, x:Expr, t:Expr |
+        segment(a, b, x, t) |- condition((Are a b), x, t);
+
+      -- Along a proper occurrence the size of the normal form
+      -- strictly decreases. This excludes normalizing solutions
+      -- under confluence. An alias alone supplies no decrease.
+      OccurrenceVariable . x:Expr | variable(x) |- occursIn(x, x);
+      OccurrenceHead . f:Expr, a:Expr, x:Expr |
+        firm(f), occursIn(f, x) |- occursIn((App f a), x);
+      OccurrenceArgument . f:Expr, a:Expr, x:Expr |
+        firm(f), occursIn(a, x) |- occursIn((App f a), x);
+      Dependency . F:Fact, x:Expr, y:Expr, t:Expr |
+        condition(F, x, t), variable(x), firm(t), occursIn(t, y) |- edgeOf(F, x, y);
+      Alias . F:Fact, x:Expr, y:Expr, z:Expr, p:Trail |
+        unseen(x, p), condition(F, x, z), variable(z), connects(F, z, y, (Visit x p))
+        |- connects(F, x, y, p);
+      EmptyTrail . x:Expr |- unseen(x, (Start));
+      ShorterTrail . x:Expr, y:Expr, p:Trail |
+        [Expr] x /= y, unseen(x, p) |- unseen(x, (Visit y p));
+      AtDestination . F:Fact, x:Expr, p:Trail |- connects(F, x, x, p);
+      Through . F:Fact, x:Expr, y:Expr, z:Expr, p:Trail |
+        unseen(x, p), edgeOf(F, x, z), connects(F, z, y, (Visit x p))
+        |- connects(F, x, y, p);
+      CyclicCondition . F:Fact, G:Fact, x:Expr, y:Expr |
+        edgeOf((Both F G), x, y), connects((Both F G), y, x, (Start))
+        |- conflict((Both F G));
+      CrossCondition . F:Fact, G:Fact, x:Expr, a:Expr, b:Expr |
+        condition(F, x, a), condition(G, x, b), [Expr] a /= b, disagree(a, b)
+        |- conflict((Both F G));
+
+      -- Two independent arguments of the same domain may be
+      -- instantiated with the same fresh variable. Each occurrence
+      -- of a pattern place must then give the same result.
+      Diagonal . D:Expr, a:Expr -> Expr -> Expr, b:Expr -> Expr -> Expr |
+        fresh x:Expr with bound(x) in { disagree(?a[x, x], ?b[x, x]) }
+        |- inconsistent((Lam D ^x.(Lam D ^y.?a[x, y])), (Lam D ^x.(Lam D ^y.?b[x, y])));
+      ParallelDemands . f:Expr, g:Expr, a:Expr, b:Expr, x:Expr, v:Expr, w:Expr |
+        parallel(f, g), segment(f, g, x, v), segment(a, b, x, w),
+        [Expr] v /= w, disagree(v, w)
+        |- inconsistent((App f a), (App g b));
+      ApartSortLeft . s:Universe, b:Expr | [Expr] (Sort s) /= b |- inconsistent((Sort s), b);
+      ApartSortRight . s:Universe, a:Expr | [Expr] a /= (Sort s) |- inconsistent(a, (Sort s));
+
+      -- A bracket supplies an expression after matching. Locate its
+      -- placeholder in the expected type of a pattern variable before
+      -- reducing that type. The expression can itself use the variable.
+      CircularVariable . R:Expr -> Rule |
+        fresh x:Expr with variable(x) in { circular(?R[x]) } |- circular((Variable ^x.?R[x]));
+      CircularAnnotation . A:Expr, R:Expr -> Rule |
+        fresh x:Expr with variable(x) in { circular(?R[x]) } |- circular((Annotated A ^x.?R[x]));
+      CircularPlace . t:Expr, R:Expr -> Rule |
+        fresh z:Expr with variable(z) in { dependsOn(?R[z], z, t) }
+        |- circular((Guarded t ^z.?R[z]));
+      CircularNext . t:Expr, R:Expr -> Rule |
+        fresh z:Expr with variable(z) in { circular(?R[z]) } |- circular((Guarded t ^z.?R[z]));
+      PastPlace . s:Expr, R:Expr -> Rule, z:Expr, t:Expr |
+        fresh y:Expr with variable(y) in { dependsOn(?R[y], z, t) }
+        |- dependsOn((Guarded s ^y.?R[y]), z, t);
+      HasDependency . l:Expr, r:Expr, p:Expr, A:Expr, F:Fact, z:Expr, t:Expr |
+        pattern(l, p, A, F), dependsIn(F, z, t) |- dependsOn((Arrow l r), z, t);
+      DependencyLeft . F:Fact, G:Fact, z:Expr, t:Expr |
+        dependsIn(F, z, t) |- dependsIn((Both F G), z, t);
+      DependencyRight . F:Fact, G:Fact, z:Expr, t:Expr |
+        dependsIn(G, z, t) |- dependsIn((Both F G), z, t);
+      DependencyWithin . A:Expr, F:Expr -> Fact, z:Expr, t:Expr |
+        fresh y:Expr with bound(y) in { dependsIn(?F[y], z, t) }
+        |- dependsIn((Each A ^y.?F[y]), z, t);
+      DependencyPlace . x:Expr, A:Expr, z:Expr, t:Expr |
+        variable(x), mentions(A, z), mentions(t, x) |- dependsIn((Has x A), z, t);
+      MentionsItself . x:Expr | variable(x) |- mentions(x, x);
+      MentionsFunction . f:Expr, a:Expr, x:Expr |
+        mentions(f, x) |- mentions((App f a), x);
+      MentionsArgument . f:Expr, a:Expr, x:Expr |
+        mentions(a, x) |- mentions((App f a), x);
+      MentionsDomain . A:Expr, B:Expr -> Expr, x:Expr |
+        mentions(A, x) |- mentions((Pi A ^y.?B[y]), x);
+      MentionsRange . A:Expr, B:Expr -> Expr, x:Expr |
+        fresh y:Expr in { mentions(?B[y], x) } |- mentions((Pi A ^y.?B[y]), x);
+      MentionsAnnotation . A:Expr, b:Expr -> Expr, x:Expr |
+        mentions(A, x) |- mentions((Lam A ^y.?b[y]), x);
+      MentionsBody . A:Expr, b:Expr -> Expr, x:Expr |
+        fresh y:Expr in { mentions(?b[y], x) } |- mentions((Lam A ^y.?b[y]), x);
+
+      -- A failed guard is an observation about a requested match.
+      -- It supplies no conversion or typing evidence.
+      GuardClash . e:Expr, a:Expr, b:Expr |
+        guardAt(e, a, b), disagree(a, b) |- guardClash(e);
+    }
+  }
+
+  -- Keep the interpretation of the common judgments outermost.
+  Theory Patterns() { dk.Interpretation(Diagnostics()) }
+
+  -- This profile adds eta contraction of a typed neutral function.
+  Theory Eta() {
+    Diagnostics()
+    Equations {
+      FunctionEta . A:Expr, f:Expr, B:Expr -> Expr |
+        typed(f, (Pi A ^x.?B[x])) |- (Lam A ^x.(App f x)) = f;
+    }
+    Judgments {
+      neutral(Expr);
+      contract(Expr) -> (Expr);
+    }
+    Inferences {
+      NeutralDeclared . c:Expr, A:Expr | declared(c, A) |- neutral(c);
+      NeutralApp . f:Expr, a:Expr | neutral(f) |- neutral((App f a));
+
+      -- The argument must be the bound name itself. The function
+      -- preceding it is outside the binder and cannot mention it.
+      Contract . A:Expr, D:Expr, f:Expr, B:Expr -> Expr |
+        neutral(f), product(f, f, D, ^x.?B[x]), same(A, D)
+        |- contract((Lam A ^x.(App f x)), f);
+      ContractUnder . A:Expr, s:Expr -> Expr, t:Expr -> Expr, f:Expr |
+        fresh x:Expr with declared(x, A) in { contract(?s[x], ?t[x]) },
+        contract((Lam A ^x.?t[x]), f)
+        |- contract((Lam A ^x.?s[x]), f);
+      MeetsEtaLeft . A:Expr, s:Expr -> Expr, f:Expr, g:Expr |
+        neutral(f), contract((Lam A ^x.?s[x]), g), same(g, f)
+        |- meets((Lam A ^x.?s[x]), f);
+      MeetsEtaRight . A:Expr, s:Expr -> Expr, f:Expr, g:Expr |
+        neutral(f), contract((Lam A ^x.?s[x]), g), same(f, g)
+        |- meets(f, (Lam A ^x.?s[x]));
+    }
+  }
+
+  Theory Extensional() { dk.Interpretation(Eta()) }
+
+  Strategy CheckPatterns for Patterns {
+    Given { typed(t, A); }
+    computed: typed;
+    fires: all; required: all; guardAt: all;
+    segment: all; assigned: all; condition: all; occursIn: all; edgeOf: all;
+    among: all; taken: all; divided: all; some: all;
+    *: first;
+  }
+  Strategy CheckExtensional for Extensional {
+    Given { typed(t, A); }
+    computed: typed;
+    fires: all; required: all; guardAt: all;
+    segment: all; assigned: all; condition: all; occursIn: all; edgeOf: all;
+    among: all; taken: all; divided: all; some: all;
+    *: first;
+  }
+  theory Patterns()
+}

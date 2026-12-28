@@ -51,6 +51,8 @@
 (: tcalc:command (-> %Undefined% Atom %Undefined%))
 (= (tcalc:command $session $form) (function (case (__cetta_lib_tcalc_command $session $form) (($result (return $result))))))
 (= (tcalc:facts $session) (function (case (__cetta_lib_tcalc_facts $session) (($result (return $result))))))
+(: tcalc:batch (-> Atom %Undefined% Atom %Undefined% %Undefined%))
+(= (tcalc:batch $program $profile $commands $threads) (function (case (__cetta_lib_tcalc_batch $program $profile $commands $threads) (($result (return $result))))))
 (= (mg:tcalc) (function (case (__cetta_lib_tcalc_guest_open hotg) (($result (return $result))))))
 (= (dk:tcalc) (function (case (__cetta_lib_tcalc_guest_open dedukti) (($result (return $result))))))
 (= (tcalc:view $origin $style) (function (case (__cetta_lib_tcalc_guest_view $origin $style) (($result (return $result))))))

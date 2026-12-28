@@ -14,6 +14,16 @@
 !(answers "a nonfinite number cannot cause a failed arithmetic operation"
   (collapse (catch (kernel:do Ground (check:decoded "{\"ie\":1e1000,\"sort\":0}")))) false)
 
+!(answers "a resource exception is a failed evaluation"
+  (collapse (check:outcome (quote ((Error (resource_error stack) PrivateContext)))))
+  (Failed (Resource stack)))
+!(answers "a host exception keeps its public diagnostic"
+  (collapse (check:outcome (quote ((Error Query BadOperation))))) (Failed BadOperation))
+!(answers "a missing evaluator answer remains a failure"
+  (collapse (check:outcome ())) (Failed Undecided))
+!(answers "an unfinished search retains its declaration"
+  (collapse (check:outcome (quote ((Unproved 3 "def" ("x")))))) (Unproved 3 "def" ("x")))
+
 ; ---- A file with one definition, X : Type := Prop, and its proof.
 (= (meta) "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}")
 (= (with-meta $first) (cons $first (cdr-atom (small-file))))
@@ -47,7 +57,7 @@
 !(decided "and the file once more" (small-file) (proof) (Verified 1))
 ; Something in every space and every cell, and then a start.
 (= (fill)
-   (let* (($_a (add-atom &kernel:pairs (Pair 5 5 5))) ($_b (add-atom &kernel:nodes (Node 5 5)))
+   (let* (($_a (add-atom &kernel:pairs (Pair 5 5 5))) ($_b (add-atom &kernel:nodes (Node Nat 5 0 5)))
           ($_c (add-atom &kernel:terms (Term 5 (Nat 5) (Marks 0 0 false false))))
           ($_d (add-atom &kernel:images (Image 5 0 5 5))) ($_e (add-atom &kernel:lines (Line 5 () 5 5 5)))
           ($_f (add-atom &kernel:constants (Constant 5 () 5)))
@@ -124,9 +134,19 @@
   ((Step (Sort (Succ Zero) (Succ Zero))) (Step (Sort Zero Zero)) (Step (Sort (Succ (Succ Zero)) (Succ (Succ Zero)))) (Step (Var 0 0))
    (Step (Bind Lam 3 0 3)) (Proof 4 1 ())) (Refused 0 (index-atom (with-type-function) 7)))
 
-; ---- Every file has one verdict. A file that declares nothing is refused.
+; ---- A header alone differs from missing data or unfinished records.
 !(decided "no line" () (proof) (Refused 0 End))
-!(decided "only the first line" ((meta)) (proof) (Refused 0 End))
+!(decided "only the first line" ((meta)) (proof) (Verified 0))
+!(decided "only a new header" ("{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}") () (Verified 0))
+!(decided "a malformed first line" ("{}") () (Refused 0 "{}"))
+!(decided "two headers cannot mean zero declarations" ((meta) (meta)) () (Refused 0 (meta)))
+!(decided "unreadable record after a header" ((meta) "{") (proof) (Refused 0 "{"))
+!(answers "a pending goal prevents an empty result"
+  (collapse (let $_set (change-state! &kernel:asked Pending) (check:empty-export))) (Refused 0 End))
+!(answers "an assumption prevents an empty result"
+  (collapse (let* (($_start (kernel:start)) ($_add (add-atom &kernel:assumptions (Assumption 5))))
+              (check:empty-export))) (Refused 0 End))
+!(decided "the next header starts afresh" ((meta)) () (Verified 0))
 !(decided "only names" ((meta) "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"X\"}}") (proof) (Refused 0 End))
 !(decided "an empty line at the end" (append (small-file) ("")) (proof) (Refused 1 ""))
 !(decided "no JSON" (append (small-file) ("{\"in\":")) (proof) (Refused 1 "{\"in\":"))

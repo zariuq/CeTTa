@@ -1,6 +1,7 @@
 #include "relay_type.h"
 #include "tmetta_internal.h"
 #include "eval.h"
+#include "native/mam/cetta_mam_read_memo.h"
 #include <limits.h>
 #include <stdlib.h>
 
@@ -19,6 +20,8 @@ typedef struct Defined {
     struct Defined *older;
 } Defined;
 
+typedef enum { READ_NORMAL, READ_ELABORATE, READ_INFER, READ_CHECK, READ_COUNT } ReadOp;
+
 typedef struct {
     const AbtSignature *signature;
     struct Family *families;
@@ -29,6 +32,8 @@ typedef struct {
     CettaEvalEpisode *episode;
     CettaEvalCStackBoundary stack;
     RelayJudgment result;
+    CettaMamReadClock locals;
+    CettaMamReadMemo *memo;
 } Typing;
 
 static bool is(Atom *x, const char *name) {
@@ -85,8 +90,28 @@ static bool spend(Typing *c) {
         stop(c, CETTA_NIK_OUTCOME_INCOMPLETE, "bounded");
         return false;
     }
-    ++c->result.steps;
+    if (c->result.steps < UINT64_MAX) ++c->result.steps;
     return true;
+}
+
+/* When only a prefix is affordable, running that prefix preserves
+ * both its interruption point and the exact remaining allowance. */
+static bool replay(Typing *c, uint64_t debit) {
+    if (c->result.reason || c->episode->completion != CETTA_EVAL_COMPLETE ||
+        (c->episode->budget_limited && debit > c->episode->budget_remaining) ||
+        eval_native_interrupted() || !cetta_eval_episode_step(c->episode, debit))
+        return false;
+    c->result.steps = c->result.steps > UINT64_MAX - debit ?
+        UINT64_MAX : c->result.steps + debit;
+    return true;
+}
+
+/* A Local lives on a recursive call's stack. Its address can denote two
+ * different binders successively. Every observation of it, including a
+ * test for the empty context, goes through this function. */
+static const Local *read_context(Typing *c, const Local *ctx) {
+    cetta_mam_observe(&c->locals);
+    return ctx;
 }
 
 static int64_t natural(Atom *x) {
@@ -208,7 +233,7 @@ static Atom *weak_head(Typing *c, Atom *x) {
     return NULL;
 }
 
-static Atom *normal(Typing *c, Atom *input) {
+static Atom *normal_body(Typing *c, Atom *input) {
     Atom *x = weak_head(c, input);
     if (!x || x->kind != ATOM_EXPR || !x->expr.len || variable(x) || form(x, "quote", 1))
         return x;
@@ -356,7 +381,7 @@ static Atom *infer_application(Typing *c, const Local *ctx, Atom *term) {
     return result;
 }
 
-static Atom *infer(Typing *c, const Local *ctx, Atom *x) {
+static Atom *infer_body(Typing *c, const Local *ctx, Atom *x) {
     if (!x || !spend(c)) return NULL;
     if (x->kind == ATOM_VAR) return outside(c, "unknown");
     if (x->kind == ATOM_GROUNDED) {
@@ -373,7 +398,7 @@ static Atom *infer(Typing *c, const Local *ctx, Atom *x) {
     if (variable(x)) {
         int64_t i = natural(arg(x, 1));
         if (i < 0 || i == INT64_MAX) return reject(c, "bad-index");
-        const Local *it = ctx;
+        const Local *it = read_context(c, ctx);
         for (int64_t n = 0; n < i && it; ++n) it = it->outer;
         return it ? weaken(c, it->domain, i + 1) : reject(c, "unbound-index");
     }
@@ -412,7 +437,7 @@ static Atom *infer(Typing *c, const Local *ctx, Atom *x) {
         Atom *b = infer(c, ctx, arg(x, 2));
         /* In the empty context a checked type has no outer index
          * to lift. Both fields are checked even for Fst. */
-        return two(c, "Sigma", a, ctx ? weaken(c, b, 1) : b);
+        return two(c, "Sigma", a, read_context(c, ctx) ? weaken(c, b, 1) : b);
     }
     if (form(x, "Fst", 1) || form(x, "Snd", 1)) {
         Atom *sigma = weak_head(c, infer(c, ctx, arg(x, 1)));
@@ -486,7 +511,7 @@ static bool subsumes(Typing *c, const Local *ctx, Atom *actual, Atom *expected) 
 }
 
 /* Check against a type already formed in this context. */
-static bool check(Typing *c, const Local *ctx, Atom *x, Atom *expected) {
+static bool check_body(Typing *c, const Local *ctx, Atom *x, Atom *expected) {
     if (!x || !expected || !spend(c)) return false;
     Atom *t = normal(c, expected);
     if (!t) return false;
@@ -522,7 +547,7 @@ static bool check(Typing *c, const Local *ctx, Atom *x, Atom *expected) {
 /* A reference has a small head in the current, already checked
  * signature. Bare names are never equations. Keep the written syntax
  * of code; check it in the same signature when entering the modality. */
-static Atom *elaborate(Typing *c, Atom *term) {
+static Atom *elaborate_body(Typing *c, Atom *term) {
     if (!term || term->kind != ATOM_EXPR || !term->expr.len || form(term, "quote", 1))
         return term;
     if (!spend(c)) return NULL;
@@ -568,6 +593,51 @@ static Atom *elaborate(Typing *c, Atom *term) {
         if (fields) fields[i] = expanded;
     }
     return fields ? atom_expr(c->arena, fields, term->expr.len) : term;
+}
+
+/* Each table belongs to exactly one operation in one established
+ * theory. A successful check is recorded by its input. A failure still
+ * runs the diagnostic path at the occurrence where it is observed. */
+static inline Atom *read_term(Typing *c, ReadOp op, const Local *ctx,
+                             Atom *input, Atom *parameter) {
+    CettaMamRead *slot = NULL;
+    if (c->memo && atom_is_exact_data(input) && input->kind == ATOM_EXPR &&
+        (!parameter || atom_is_exact_data(parameter))) {
+        slot = cetta_mam_read_slot(&c->memo[op], input, parameter);
+        if (cetta_mam_read_matches(slot, input, parameter) && replay(c, slot->debit))
+            return slot->result;
+    }
+    CettaMamReadClock initial = c->locals;
+    uint64_t steps = c->result.steps;
+    Atom *result;
+    switch (op) {
+    case READ_NORMAL: result = normal_body(c, input); break;
+    case READ_ELABORATE: result = elaborate_body(c, input); break;
+    case READ_INFER: result = infer_body(c, ctx, input); break;
+    case READ_CHECK: result = check_body(c, ctx, input, parameter) ? input : NULL; break;
+    default: return NULL;
+    }
+    if (slot && !c->result.reason && c->episode->completion == CETTA_EVAL_COMPLETE) {
+        uint64_t cost = c->result.steps == UINT64_MAX ? UINT64_MAX : c->result.steps - steps;
+        cetta_mam_read_save(slot, initial, c->locals, input, parameter, result, cost);
+    }
+    return result;
+}
+
+static Atom *normal(Typing *c, Atom *input) {
+    return read_term(c, READ_NORMAL, NULL, input, NULL);
+}
+
+static Atom *elaborate(Typing *c, Atom *term) {
+    return read_term(c, READ_ELABORATE, NULL, term, NULL);
+}
+
+static Atom *infer(Typing *c, const Local *ctx, Atom *term) {
+    return read_term(c, READ_INFER, ctx, term, NULL);
+}
+
+static bool check(Typing *c, const Local *ctx, Atom *term, Atom *expected) {
+    return read_term(c, READ_CHECK, ctx, term, expected) != NULL;
 }
 
 static bool admit_math(Typing *c, const RelayDeclaration *d) {
@@ -629,16 +699,10 @@ void relay_admission_release(struct RelayAdmission *a) {
  * budget cannot cover it, do the original work instead, so the exact
  * interrupted prefix has the same cost and status. */
 static bool resume(Typing *c, const struct RelayAdmission *saved) {
-    if (!saved || eval_native_interrupted()) return false;
-    uint64_t steps = saved->steps - c->result.steps;
-    if (c->episode->budget_limited && c->episode->budget_remaining < steps) return false;
-    if (!cetta_eval_episode_step(c->episode, steps)) {
-        stop(c, CETTA_NIK_OUTCOME_INCOMPLETE, "bounded");
-        return false;
-    }
+    if (!saved || saved->steps < c->result.steps ||
+        !replay(c, saved->steps - c->result.steps)) return false;
     c->families = saved->families;
     c->constants = saved->constants;
-    c->result.steps = saved->steps;
     return true;
 }
 
@@ -740,6 +804,10 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
         }
         return c.result;
     }
+    /* Admission can reset arenas and extend the signature. Only the
+     * following judgment borrows stable syntax and a fixed signature. */
+    CettaMamReadMemo memos[READ_COUNT] = {0};
+    c.memo = memos;
     c.expand = request == RELAY_ELABORATE;
     term = elaborate(&c, term);
     if (!term || (expected && !(expected = elaborate(&c, expected))) ||

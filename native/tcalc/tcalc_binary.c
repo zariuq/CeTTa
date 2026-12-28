@@ -1,5 +1,5 @@
 #include "tcalc_binary.h"
-#include "tcalc_records.h"
+#include "tcalc_cursor.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -109,21 +109,23 @@ static bool admits_shape(const TcTerms *t, const TcWorkEquation *rule, size_t pa
 }
 
 static bool may_interfere(const TcTerms *t, TcTerm pattern, const Roles *r) {
-    const TcNode node = t->node[pattern];
+    const TcNode node = *tc_node_fast(t, pattern);
     if (node.kind == TC_LOCAL || node.kind == TC_UNKNOWN) return true;
     if (node.kind != TC_EXPRESSION || !node.length) return false;
-    if (!node.head) return true;
-    if (node.head == r->symbol[B_MUL] || node.head == r->symbol[B_ADD] ||
-        node.head == r->symbol[B_CARRY]) return node.length == 4;
-    if (node.head == r->symbol[B_MK0] || node.head == r->symbol[B_SUCC]) return node.length == 3;
-    if (node.head != r->symbol[B_RET] || node.length != 3) return false;
-    TcNode inner = t->node[t->item[node.start + 1]];
+    TcTerm nhead = tc_node_head_sym(&node);
+    if (!nhead) return true;
+    if (nhead == r->symbol[B_MUL] || nhead == r->symbol[B_ADD] ||
+        nhead == r->symbol[B_CARRY]) return node.length == 4;
+    if (nhead == r->symbol[B_MK0] || nhead == r->symbol[B_SUCC]) return node.length == 3;
+    if (nhead != r->symbol[B_RET] || node.length != 3) return false;
+    TcNode inner = *tc_node_fast(t, tc_item_at(t, pattern, 1));
     if (inner.kind == TC_LOCAL || inner.kind == TC_UNKNOWN) return true;
     if (inner.kind != TC_EXPRESSION || !inner.length) return false;
-    if (!inner.head) return true;
-    if (inner.head == r->symbol[B_KEEP0] || inner.head == r->symbol[B_KEEP1] ||
-        inner.head == r->symbol[B_TRIM]) return inner.length == 2;
-    return (inner.head == r->symbol[B_MUL1] || inner.head == r->symbol[B_ADD_RIGHT]) && inner.length == 3;
+    TcTerm ihead = tc_node_head_sym(&inner);
+    if (!ihead) return true;
+    if (ihead == r->symbol[B_KEEP0] || ihead == r->symbol[B_KEEP1] ||
+        ihead == r->symbol[B_TRIM]) return inner.length == 2;
+    return (ihead == r->symbol[B_MUL1] || ihead == r->symbol[B_ADD_RIGHT]) && inner.length == 3;
 }
 
 static bool closed_product(const TcTerms *t, const TcWorkEquation *rules, size_t count,
@@ -136,7 +138,7 @@ static bool closed_product(const TcTerms *t, const TcWorkEquation *rules, size_t
         size_t found = count;
         Roles next = *roles;
         for (size_t i = 0; i < count; ++i) {
-            if (used[i] || t->node[rules[i].input].head != head) continue;
+            if (used[i] || tc_node_head_sym(tc_node_fast(t, rules[i].input)) != head) continue;
             Roles trial = *roles;
             if (!admits_shape(t, &rules[i], pattern, &trial)) continue;
             if (found != count) return false;
@@ -176,11 +178,12 @@ size_t tc_binary_plans(const TcTerms *t, const TcWorkEquation *rules, size_t cou
 typedef struct { size_t bits, ones; } Magnitude;
 
 static bool next_digit(const TcTerms *t, const TcBinaryProduct *p, TcTerm *term, unsigned *bit) {
-    TcNode node = t->node[*term];
+    TcNode node = *tc_node_fast(t, *term);
+    TcTerm nhead = tc_node_head_sym(&node);
     if (node.kind != TC_EXPRESSION || node.length != 2 ||
-        (node.head != p->even && node.head != p->odd)) return false;
-    *bit = node.head == p->odd;
-    *term = t->item[node.start + 1];
+        (nhead != p->even && nhead != p->odd)) return false;
+    *bit = nhead == p->odd;
+    *term = tc_item_at(t, *term, 1);
     return true;
 }
 
@@ -205,9 +208,9 @@ static bool measure_number(const TcTerms *t, const TcBinaryProduct *p, TcTerm nu
 
 static void pack_number(const TcTerms *t, const TcBinaryProduct *p, TcTerm number, uint64_t *words) {
     for (size_t i = 0; number != p->zero; ++i) {
-        TcNode node = t->node[number];
-        if (node.head == p->odd) words[i / 64] |= UINT64_C(1) << (i % 64);
-        number = t->item[node.start + 1];
+        TcNode node = *tc_node_fast(t, number);
+        if (tc_node_head_sym(&node) == p->odd) words[i / 64] |= UINT64_C(1) << (i % 64);
+        number = tc_item_at(t, number, 1);
     }
 }
 

@@ -2,7 +2,7 @@
 #include "tcalc_memory.h"
 #include "tcalc_binder.h"
 #include "tcalc_pool.h"
-#include "tcalc_records.h"
+#include "tcalc_cursor.h"
 #include "tcalc_term_memo.h"
 
 #include <stdio.h>
@@ -25,7 +25,7 @@ struct TcNames {
 enum { PAGE_TERMS = 1024 };
 
 static bool stays(const TcTerms *terms, TcTerm term) {
-  return term < terms->nodes && terms->node[term].kind != TC_RECYCLED_NODE;
+  return term < tc_total_nodes(terms) && tc_node_fast(terms, term)->kind != TC_RECYCLED_NODE;
 }
 
 static bool keep_page(const TcTerms *terms, uint32_t *sets, size_t first) {
@@ -122,7 +122,7 @@ static void remember_set(TcNames *n, TcTerm term, uint32_t set) {
 
 /* False for most terms without a name, by what the table knows of them. */
 static bool can_have_name(const TcTerms *terms, TcTerm term) {
-  const TcNode *node = &terms->node[term];
+  const TcNode *node = tc_node_fast(terms, term);
   return (node->binding & TC_NODE_BINDING) &&
          (node->binder_flags & (TC_INFO_KNOWN | TC_INFO_HAS_LOCAL_NAME)) != TC_INFO_KNOWN;
 }

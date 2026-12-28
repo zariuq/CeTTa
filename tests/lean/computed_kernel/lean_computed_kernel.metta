@@ -7,6 +7,7 @@
 ; Conversion.lean, Axioms.lean, Programs.lean, Functions.lean, Universes.lean, Recursors.lean, Casts.lean,
 ; Disproofs.lean and Hidden.lean, and
 ; recursors-older.ndjson, which is what Lean 4.37 exports of Recursors.lean, in the format 3.1.
+; files/fibers.ndjson is the export of Fibers.lean for same, reduced, ignored, proofs and other.
 ; files/arithmetic.ndjson and files/matrix.ndjson are exports of Arithmetic.lean and Matrix.lean in which
 ; the theorems of the library are axioms, so that they need no proofs. The other files are written by hand;
 ; those of ../statements and ../axioms are described there. Lean accepts the right files and refuses the
@@ -124,6 +125,55 @@
 ; it, and one more. Under the name of one of the three nothing else may be said. Lean does not ask
 ; this: it accepts the files with propext, and refuses the other two only for what follows there.
 !(test (let $lines (lines "files/axioms") (said $lines)) (Stated 14))
+; Even one unused parameter changes the interface of the axiom.
+!(test (let $lines (lines "files/axioms") (with $lines ((119 "axiom" "levelParams" (And 17)))))
+       (Refused 119 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((159 "axiom" "levelParams" (And 17)))))
+       (Refused 159 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((248 "axiom" "levelParams" (And 17)))))
+       (Refused 248 kernel))
+; Move the level 1 in front of Eq, and give Eq a parameter it never uses.
+; Its instance at Prop is unchanged.
+!(test (let* (($lines (lines "files/axioms")) ($one (index-atom $lines 110))
+              ($early (with-text (twice $lines 69) 70 $one)) ($moved (without $early 111)))
+         (with $moved ((72 "sort" 3))))
+       (Refused 119 kernel))
+; State choice at a single universe, with the original level binder still present.
+!(test (let* (($lines (lines "files/axioms")) ($choice (index-atom $lines 158))
+              ($later (with-text (twice (without $lines 158) 165) 166 $choice)))
+         (with $later ((166 "axiom" "type" 120))))
+       (Refused 166 kernel))
+; The family and its named constructor are both part of the library interface.
+!(test (let $lines (lines "files/axioms") (with $lines ((8 "str" "str" "other")))) (Refused 119 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((135 "str" "str" "other")))) (Refused 159 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((2 "str" "str" "LikeIff")))) (Refused 119 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((67 "str" "str" "LikeEq")))) (Refused 119 kernel))
+!(test (let $lines (lines "files/axioms") (with $lines ((133 "str" "str" "Inhabited")))) (Refused 159 kernel))
+; Equality needs the reflexivity statement. Its constructor can have another name.
+!(test (let $lines (lines "files/axioms") (with $lines ((75 "str" "str" "other")))) (Stated 14))
+; A declaration is visible in the calculus and in the dependency reader exactly when admitted.
+(= (visibility $profile $changes)
+   (let* ((true (lean-session:use-policy $profile))
+          ($lines (changed (lines "files/axioms") $changes))
+          ((Checked $verdict $_asked $_computed (axioms $names) $_aside)
+           (lean-session:check-by (Axioms Session) (definition) (Lines $lines)))
+          ($s (get-state &checker:session))
+          ((cons $_operation (cons $end $_entry)) (tcalc:ask $s said (issued (of in 22))))
+          ($rests (axioms:of "propext"))
+          (true (lean-session:use-policy "open")))
+     ((in-short $verdict) $names $end $rests)))
+!(test (visibility "standard" ())
+       ((Declined 13 282 (AxiomPolicy "Axioms.one_more")) ("propext" "Classical.choice" "Quot.sound")
+        answered (Rests "propext" ("propext"))))
+!(test (visibility "sealed" ()) ((Declined 2 119 (AxiomPolicy "propext")) () refused (NotDeclared "propext")))
+!(test (visibility "open" ((115 "app" "arg" 9))) ((Refused 119 kernel) () refused (NotDeclared "propext")))
+!(test (visibility "standard" ((119 "axiom" "levelParams" (And 17))))
+       ((Refused 119 kernel) () refused (NotDeclared "propext")))
+; Formation precedes a policy decline.
+!(test (let* ((true (lean-session:use-policy "standard")) ($lines (lines "files/theorems"))
+              ($bad (with-text $lines 3 "{\"bvar\":0,\"ie\":0}")) ($answer (said $bad))
+              (true (lean-session:use-policy "open"))) $answer)
+       (Refused 4 open))
 ; P = P in the place of P = Q.
 !(test (let $lines (lines "files/axioms") (with $lines ((115 "app" "arg" 9)))) (Refused 119 kernel))
 ; The axiom as it is, for an Iff P Q whose second part is Q and not Q -> P: then False = True follows.
@@ -708,6 +758,21 @@
 !(test (let* (($definition (definition)) ($less (without-inferences $definition ("DisproofOfEquation" "OtherTags"))))
          (by-the-definition $less))
        (Undecided 379))
+
+; ---- Returning the hypothesis works for equal indices, for an ignored
+; argument and for indices which are proofs of the same proposition.
+; The last theorem has another proof. Exchanging it for the first proof
+; must fail although both indexed propositions are inhabited.
+(= (other-fiber)
+   (let $lines (lines "files/fibers") (changed $lines ((203 "thm" "value" 53)))))
+!(test (let $lines (lines "files/fibers") (said $lines)) (Stated 15))
+!(test (let $new (other-fiber) (verdicts $new)) (limit (Refused 203 mismatch)))
+!(test (let* (($text (definition)) ($less (without-inferences $text ("AtInstance"))) ($new (other-fiber)))
+         (said-by Session $less $new))
+       (Undecided 203))
+!(test (let* (($text (definition)) ($less (without-inferences $text ("OtherTags"))) ($new (other-fiber)))
+         (said-by Session $less $new))
+       (Undecided 203))
 
 ; ---- A program that takes a text apart. The theorem of the file text says that there are ten bytes in the
 ; text of the file literals. The other statement says nine, and the second search is too long for it.
