@@ -257,7 +257,7 @@
            (JsonPair "status" (JsonString $status))
            (JsonPair "execution_owner" (JsonString "caller"))
            (JsonPair "native" $native)))
-       (llm:v1:validated ($ignored2 $ignored3) $validated-output-3))))
+       (llm:v1:validated ($call-id $call-name $bytes $ignored2 $ignored3) $validated-output-3))))
 (= (llm:v1:blocks $protocol $blocks $status)
    (if (== $blocks ()) ()
      (let* (($head (car-atom $blocks)) ($tail (cdr-atom $blocks))
@@ -364,7 +364,7 @@
          (llm:v1:validated ($ignored9) $validated-output-11)){$validated-output-11}){$call $tail $type $ignored9 $function $id $name $args $part $rest}))
 (= (llm:v1:optional-array $value)
    (if (== $value JsonNull) () (llm:v1:array $value)))
-(= (llm:v1:chat-choice $choice)
+(= (llm:v1:chat-choice $choice $reading)
    (let* (($message (llm:v1:required $choice "message"))
            ($role (llm:v1:required $message "role"))
            ($ignored10
@@ -381,7 +381,8 @@
                    ($bad (llm:v1:failure invalid-content)))){$s $blocks $bad}))
            ($raw (llm:v1:get $choice "finish_reason"))
            ($finish (llm:v1:finish "chat-completions" $raw))
-           ($status (if (== $finish "length") "incomplete" "completed"))
+           ($status (if (== $finish "length") "incomplete"
+                        (if (== $reading llm:v1:chat-proposals) "proposed" "completed")))
            ($raw-calls (llm:v1:get $message "tool_calls"))
            ($calls (llm:v1:optional-array $raw-calls))
            ($tools (llm:v1:chat-calls $calls $status))
@@ -402,13 +403,16 @@
        $validated-output-12
        (llm:v1:with $indexed-item "termination" $termination)
        (llm:v1:validated ($ignored10) $validated-output-12))))
-(= (llm:v1:chat-choices $choices)
+(= (llm:v1:chat-choices $choices $reading)
    (if (== $choices ()) ()
      (let* (($head (car-atom $choices)) ($tail (cdr-atom $choices))
-            ($item (llm:v1:chat-choice $head)) ($rest (llm:v1:chat-choices $tail)))
+            ($item (llm:v1:chat-choice $head $reading)) ($rest (llm:v1:chat-choices $tail $reading)))
        (llm:v1:cons $item $rest)){$head $tail $item $rest}))
-(= (llm:v1:decoded $protocol $wire)
-   (let* (($version (llm:v1:version $protocol))
+; A caller that owns dispatch may read the argument strings as proposals.
+; Their status keeps them out of replay as completed calls.
+(= (llm:v1:decoded $reading $wire)
+   (let* (($protocol (if (== $reading llm:v1:chat-proposals) "chat-completions" $reading))
+          ($version (llm:v1:version $protocol))
            ($ignored11 (if (llm:v1:object? $wire) True (llm:v1:failure expected-object)))
            ($items
              (case
@@ -424,7 +428,7 @@
                  ("chat-completions"
                    (let* (($choices (llm:v1:required $wire "choices"))
                            ($xs-14 (llm:v1:array $choices)))
-                     (llm:v1:chat-choices $xs-14)){$choices $xs-14}))))
+                     (llm:v1:chat-choices $xs-14 $reading)){$choices $xs-14}))))
            ($stop-key (if (== $protocol "anthropic") "stop_reason" "status"))
            ($raw (llm:v1:get $wire $stop-key))
            ($details (llm:v1:get $wire "incomplete_details"))
@@ -1010,8 +1014,9 @@
      (case
        (car-atom $pairs)
        (((JsonPair $key $value) (let* (($present (llm:v1:get $body $key)) ($reserved (llm:v1:member? $key ("model" "messages" "input" "max_tokens" "max_completion_tokens" "max_output_tokens" "stream"))) ($tail (cdr-atom $pairs))) (if (or $reserved (not (== $present JsonNull))) (llm:v1:failure conflicting-extension) (let $next (llm:v1:with $body $key $value) (llm:v1:extensions $tail $next)){$next})){$present $reserved $tail}))){$key $value}))
-(= (llm:v1:wire-value $protocol $request)
-   (let* (($version (llm:v1:version $protocol))
+(= (llm:v1:wire-value $reading $request)
+   (let* (($protocol (if (== $reading llm:v1:chat-proposals) "chat-completions" $reading))
+          ($version (llm:v1:version $protocol))
            ($model (llm:v1:required $request "model"))
            ($checked-request (llm:v1:request-fields $request))
            ($model-name (llm:v1:text $model))
@@ -1029,7 +1034,7 @@
            ($messages-json (llm:v1:required $request "messages"))
            ($messages (llm:v1:array $messages-json)) ($chat-messages (llm:v1:without-phase $messages))
            ($role-policy (llm:v1:get $request "role_policy"))
-           ($valid-messages (llm:v1:validate-messages $protocol $messages))
+           ($valid-messages (llm:v1:validate-messages $reading $messages))
            ($valid-options (llm:v1:validate-options $protocol $request))
            ($tools-json (llm:v1:get $request "tools"))
            ($tools-list (llm:v1:optional-array $tools-json))
@@ -1247,7 +1252,8 @@
                       (and (== $native-content JsonNull) (== $native-items JsonNull))) True
                   (llm:v1:failure invalid-message-role)))
             ($calls-json (llm:v1:get $head "tool_calls")) ($calls (llm:v1:optional-array $calls-json))
-            ($call-check (llm:v1:request-calls "responses" $calls))
+            ($call-check (if (== $protocol llm:v1:chat-proposals)
+                            (llm:v1:chat-calls $calls "proposed") (llm:v1:request-calls "responses" $calls)))
             ($calls-role (if (or (== $role "assistant") (== $calls ())) True
                           (llm:v1:failure invalid-message-role)))
             ($tool-id (if (== $role "tool")
@@ -1434,8 +1440,8 @@
 (: llm:v1:response-item (-> Atom Atom %Undefined%))
 (: llm:v1:chat-calls (-> Atom Atom %Undefined%))
 (: llm:v1:optional-array (-> Atom %Undefined%))
-(: llm:v1:chat-choice (-> Atom %Undefined%))
-(: llm:v1:chat-choices (-> Atom %Undefined%))
+(: llm:v1:chat-choice (-> Atom Atom %Undefined%))
+(: llm:v1:chat-choices (-> Atom Atom %Undefined%))
 (: llm:v1:decoded (-> Atom Atom %Undefined%))
 (: llm:v1:outcome (-> Atom %Undefined%))
 (: llm:v1:decode (-> %Undefined% %Undefined% %Undefined%))

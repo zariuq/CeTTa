@@ -112,6 +112,16 @@ remain visible. Recognized malformed blocks and duplicate keys fail, including
 nested duplicate keys. Native payload preservation is preservation of JSON
 values and embedded strings, not original wire whitespace or key ordering.
 
+For a Chat Completions caller that validates each tool separately, pass
+the symbol `llm:v1:chat-proposals` in the protocol position of `decode`
+and `encode`. The wire protocol stays `chat-completions`. Function calls
+still need an ID, a name and a string of arguments. The caller can return
+that string unchanged alongside a tool error, even for malformed JSON.
+The decoder marks these calls `proposed` (or `incomplete` at the length
+limit). They cannot be replayed as completed calls. Validate the argument
+string before dispatch. Ordinary `chat-completions` requires JSON objects
+for completed calls as before.
+
 `(llm:v1:replay RESULT_JSON CHOICE_POSITION)` creates an assistant message for
 the same protocol/version. Chat selects one choice by its array position;
 Anthropic and Responses use position zero. Anthropic's `native_content` and
