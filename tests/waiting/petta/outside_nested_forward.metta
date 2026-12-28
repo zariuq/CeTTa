@@ -67,3 +67,28 @@
 !(match &said4 (came $id $r)
    (println! (begun-again $r (acted (fs:read-text "STORE_PATH/tries")) (at-the-old (collapse (get-atoms &old4)))
                           (ends-at-the-new (== (io:cancel $id &new4) ())))))
+
+; 5. The outer step has already acted when its read changes. It begins
+; again while the inner transaction still holds the reply for forwarding.
+; Leave time for delivery both during that first try and before the retry
+; can acquire the same hold. The write must happen just once.
+!(bind! &go5 (new-space))
+!(bind! &s5 (new-space))
+!(bind! &old5 (new-space))
+!(bind! &new5 (new-space))
+!(add-atom &s5 (value 1))
+!(whenever (transform &go5 (take (reader $id))
+   (transaction
+     (let* (($first (== (collapse (get-atoms &s5)) ((value 1))))
+            ($_ (fs:append-text "STORE_PATH/acted" "x"))
+            ($_ (if $first done (io:sleep 40))))
+       (transaction (let $_ (io:forward $id &new5)
+                      (if $first (io:sleep 1300) done)))))))
+!(whenever (transform &go5 (take (invalidate))
+   (progn (io:sleep 90) (remove-atom &s5 (value 1)))))
+!(let (io:pending $id) (io:submit (timer:after 250) &old5)
+   (progn (add-atom &go5 (reader $id)) (add-atom &go5 (invalidate))))
+!(io:sleep 285)
+!(println! (outer-retry (at-the-old (collapse (get-atoms &old5)))
+                        (at-the-new (size-atom (collapse (get-atoms &new5))))
+                        (acted (fs:read-text "STORE_PATH/acted"))))

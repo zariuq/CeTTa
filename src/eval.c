@@ -85780,6 +85780,12 @@ static void petta_eval_machine_transaction_rollback(
     if (eval_context->transaction == transaction)
         eval_context->transaction = transaction->context_previous;
     petta_eval_machine_advance_semantic_authority(eval_context);
+    /* A retry of the enclosing step must keep a pending forward until
+     * that step decides. An inner failure alone releases it here. */
+    if (transaction->parent &&
+        petta_eval_step_told(petta_eval_step_outermost(transaction)))
+        cetta_outside_record_take_holds(&transaction->parent->outside,
+                                        &transaction->outside);
     petta_eval_transaction_destroy(transaction);
 }
 
