@@ -787,6 +787,13 @@ void tcalc_step_free(TcalcStepProgram *step) {
     free(step);
 }
 
+/* The answer is already on the stream. No term made by this step escapes. */
+static bool no_step_roots(TcRetainer *r, const void *context) {
+    (void)r;
+    (void)context;
+    return true;
+}
+
 int tcalc_step_reuse(TcalcStepProgram **slot, const char *program, size_t length, const char *state,
                      size_t state_length, const char *profile, FILE *out, FILE *err) {
     TcalcStepProgram *step = *slot;
@@ -811,20 +818,21 @@ int tcalc_step_reuse(TcalcStepProgram **slot, const char *program, size_t length
     }
     Run *run = &step->run;
     TcTerms *terms = run->terms;
-    size_t pinned = tc_terms_extent(terms), labels = terms->labels_len;
+    TcTermsMark mark = tc_terms_mark(terms);
+    size_t labels = terms->labels_len;
     bool pristine = !terms->formed;
     bool binding = terms->has_binding, inverse = terms->inverse_patterns, clauses = terms->clause_patterns;
     int status = step_state(run, state, state_length, out, err);
     if (status || !pristine || run->every_step || run->how.step != TC_STEP_ONE || run->how.backend != TC_BACKEND_C ||
         !tc_program_has_contexts(run->program) || terms->digits || tc_memory_short() ||
         tc_terms_size(terms) > room || terms->labels_len > room / sizeof *terms->labels ||
-        !tc_terms_collect(terms, pinned, NULL, 0)) {
+        mark.recycled || !tc_terms_collect_new(terms, &mark, no_step_roots, NULL)) {
         tcalc_step_free(step);
         *slot = NULL;
     } else {
         /* A caller may give even a term in the theory its first printed
          * binder name. That spelling belongs only to this call. */
-        for (size_t i = 1; i < pinned && i < terms->spelling_cap; ++i)
+        for (size_t i = 1; i < mark.nodes && i < terms->spelling_cap; ++i)
             if (terms->spelling[i] >= labels) terms->spelling[i] = 0;
         /* A collection refunds work for a session that continues. This
          * call ended. Its credit cannot be used by a different question. */
