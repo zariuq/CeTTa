@@ -84,6 +84,7 @@ typedef struct LeanEvaluation {
     uint32_t *marks;
     size_t capacity, mask_count, mask_capacity, place_count, place_capacity;
     size_t call_capacity, call_count;
+    size_t live_numbers;
     uint32_t cells;
     Cell *zero, *neutral;
     ObservationCache *cache;
@@ -97,15 +98,20 @@ static Cell *keep(Cell *v) {
     return v;
 }
 
-/* The heap is acyclic. Use the cells being released as the traversal
- * stack so discarding a long input never recurses on the C stack. */
+/* Reference counting reclaims acyclic cells immediately into o->available
+ * using released cells as the traversal stack so discarding a long input
+ * never recurses on the C stack. Any cyclic suspension graph retained at
+ * teardown has its NUMBER payloads reclaimed before arena_free. */
 static void release(Observation *o, Cell *v) {
     if (!v || --v->refs) return;
     v->link = NULL;
     while (v) {
         Cell *next = v->link;
-        if (v->kind == NUMBER) cetta_big_free(&v->number);
-        else {
+        if (v->kind == NUMBER) {
+            cetta_big_free(&v->number);
+            v->kind = UNKNOWN;
+            --o->live_numbers;
+        } else {
             if (v->arg && !--v->arg->refs) {
                 v->arg->link = next;
                 next = v->arg;
@@ -126,8 +132,8 @@ static inline Cell *cell(Observation *o, Kind kind, LeanTerm term, Cell *arg, Ce
     if (v) o->available = v->link;
     /* Charge growth, not reuse. A suspended recursion can have many
      * live arguments before its first observable constructor. */
-    else if (lean_tick(o->k) && arena_try_reserve(&o->heap, sizeof(*v)))
-        v = arena_alloc(&o->heap, sizeof(*v));
+    else if (lean_tick(o->k))
+        v = arena_try_alloc(&o->heap, sizeof(*v));
     if (!v) {
         lean_fail(o->k, LEAN_RESOURCE, "closure");
         release(o, arg);
@@ -140,7 +146,10 @@ static inline Cell *cell(Observation *o, Kind kind, LeanTerm term, Cell *arg, Ce
 
 static Cell *number(Observation *o) {
     Cell *v = cell(o, NUMBER, 0, NULL, NULL);
-    if (v) cetta_big_init(&v->number);
+    if (v) {
+        cetta_big_init(&v->number);
+        ++o->live_numbers;
+    }
     return v;
 }
 
@@ -176,7 +185,14 @@ static Cell *prepend(Observation *o, Cell *xs, uint32_t n, Cell *ys) {
     return ys;
 }
 
-/* Forcing a theorem or an opaque head always gets stuck, regardless
+/* A theorem always inhabits Prop, so its term arguments are proof-irrelevant
+ * once its type is fixed by the surrounding context. */
+static bool always_proof(LeanKernel *k, LeanTerm t) {
+    const LeanDecl *d = lean_root_decl(k, t);
+    return d && d->kind == LD_THM;
+}
+
+/* Forcing a theorem, opaque constant, or axiom always gets stuck, regardless
  * of its arguments. In particular a suspended constructor proof need
  * not retain the entire recursion that produced its fields. This is
  * local to evaluation. Typing still checks every argument. */
@@ -201,7 +217,7 @@ static uint64_t mentions(Observation *o, LeanTerm t, unsigned depth) {
     if (depth == 64 || !lean_tick(k)) return MANY;
     uint64_t m = MANY;
     if (op == L_APP) {
-        m = always_stuck(k, t) ? 0 : mentions(o, first(k, t), depth+1) | mentions(o, second(k, t), depth+1);
+        m = always_proof(k, t) ? 0 : mentions(o, first(k, t), depth+1) | mentions(o, second(k, t), depth+1);
     } else if (op == L_PROJ) {
         m = mentions(o, third(k, t), depth+1);
     } else if (op == L_LAM || op == L_LET) {
@@ -215,11 +231,14 @@ static uint64_t mentions(Observation *o, LeanTerm t, unsigned depth) {
 }
 
 /* Cells are aligned, so the last two bits tell their addresses from the
- * other keys. Nothing follows from a value that is stuck. */
+ * other keys: tag 1 = small numeral, tag 2 = nullary head, tag 3 = closed
+ * Sort/Pi syntax term. Zero means unkeyable (open neutral or stuck value)
+ * and declines sharing so distinct open terms never alias. */
 static uint64_t identity(Cell *v) {
     int64_t n;
     while (v && v->kind == READY) v = v->arg;
-    if (!v || v->kind == UNKNOWN) return 0;
+    if (!v) return 0;
+    if (v->kind == UNKNOWN) return v->term ? (uint64_t)v->term << 2 | 3 : 0;
     if (v->kind == NUMBER && cetta_big_fits_i64(&v->number, &n) && n >= 0 && n <= INT64_MAX / 4)
         return (uint64_t)n << 2 | 1;
     if (v->kind == HEAD && !v->arg) return (uint64_t)v->term << 2 | 2;
@@ -336,7 +355,11 @@ static Cell *shared(Observation *o, LeanTerm code, Cell *env) {
     if (r->mentions & MANY) return NULL;
     Demand d = {.code=code};
     uint32_t n = 0;
-    for (uint64_t m = r->mentions; m; m &= m - 1) d.key[n++] = identity(get(env, (uint32_t)__builtin_ctzll(m)));
+    for (uint64_t m = r->mentions; m; m &= m - 1) {
+        uint64_t key = identity(get(env, (uint32_t)__builtin_ctzll(m)));
+        if (!key) return NULL;
+        d.key[n++] = key;
+    }
     Place *p = &o->place[r->place-1];
     if (same_demand(&p->last, &d)) return keep(p->last.value);
     bool search = n && p->tries < TRIES;
@@ -390,7 +413,10 @@ static inline Cell *delay(Observation *o, LeanTerm code, Cell *env) {
         Cell *v = get(env, h.index);
         return keep(v ? v : o->neutral);
     }
-    case L_SORT: case L_PI: return keep(o->neutral);
+    case L_SORT: case L_PI:
+        if (tc_locally_closed(o->k->terms, code) == TC_DECIDED_ADMITTED)
+            return cell(o, UNKNOWN, code, NULL, NULL);
+        return keep(o->neutral);
     case L_APP:
         if (o->cache) {
             Cell *v = shared(o, code, env);
@@ -586,12 +612,11 @@ static bool diagonal(Observation *o, const LeanDecl *rec, Cell *args) {
     return proofs || same_data(o, get(args, 1), get(args, 4));
 }
 
-/* A recursor can demand the major at a data instance of a
- * polymorphic family and leave it alone at a proof instance. Preserve
- * the actual levels in every suspended body when that distinction is
- * observable. Substitution of term variables remains delayed. */
+/* Preserve actual universe levels in every suspended body across all Lean
+ * versions so polymorphic lambdas, types, and recursors never alias distinct
+ * universe instantiations. Monomorphic bodies short-circuit in O(1). */
 static LeanTerm body_at(LeanKernel *k, const LeanDecl *d, LeanTerm levels, LeanTerm body) {
-    return k->version->evaluates_proof_major ? body : lean_instantiate(k, body, d->params, levels);
+    return lean_instantiate(k, body, d->params, levels);
 }
 
 /* Replace the recursor redex with the selected admitted equation.
@@ -761,20 +786,45 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
                     code = body;
                     continue;
                 }
-                /* Include actual universes in the key whenever a
-                 * delayed body can observe them. */
-                v = global_value(o, k->version->evaluates_proof_major ? d->name : code, body);
+                /* Always key demanded globals by full instantiated constant
+                 * term so distinct universe levels never share a closure. */
+                v = global_value(o, code, body);
                 break;
             }
             if (d->kind == LD_REC && n > d->num_params+d->motives+d->minors+d->indices) {
                 code = eliminate(o, d, second(k, code), &args);
                 continue;
             }
+            if (d->kind == LD_QUOT && (d->ordinal == 2 || d->ordinal == 3)) {
+                uint32_t arity = d->ordinal == 2 ? 6 : 5;
+                if (n >= arity) {
+                    Cell *major = force(o, get(args, arity - 1));
+                    if (major && major->kind == HEAD && first(k, major->term) == k->quot[1] &&
+                        length(major->arg) == 3) {
+                        Cell *fn = keep(get(args, 3));
+                        Cell *val = keep(get(major->arg, 2));
+                        Cell *tail = keep(skip(args, arity));
+                        release(o, major);
+                        release(o, args);
+                        args = cons(o, val, tail);
+                        if (!args) {
+                            release(o, fn);
+                            goto done;
+                        }
+                        v = force(o, fn);
+                        release(o, fn);
+                        break;
+                    }
+                    release(o, major);
+                    goto done;
+                }
+            }
             if (d->kind == LD_FAMILY && n == d->num_params + d->indices) {
-                if (lean_level_eq(k, d->level, k->zero)) v = cell(o, PROPOSITION, code, NULL, NULL);
+                v = cell(o, lean_level_eq(k, d->level, k->zero) ? PROPOSITION : HEAD, code, args, NULL);
+                args = NULL;
                 goto done;
             }
-            if (d->kind != LD_CTOR && d->kind != LD_REC) goto done;
+            if (d->kind != LD_CTOR && d->kind != LD_REC && d->kind != LD_QUOT) goto done;
             v = cell(o, HEAD, code, args, NULL);
             args = NULL;
             goto done;
@@ -819,6 +869,17 @@ static Observation *evaluation(LeanKernel *k) {
     return NULL;
 }
 
+static bool release_number(void *context, void *storage) {
+    Observation *o = context;
+    Cell *c = storage;
+    if (c->kind == NUMBER) {
+        cetta_big_free(&c->number);
+        c->kind = UNKNOWN;
+        --o->live_numbers;
+    }
+    return o->live_numbers != 0;
+}
+
 void lean_end_evaluation(LeanKernel *k) {
     Observation *o = k->evaluation;
     if (!o) return;
@@ -833,6 +894,12 @@ void lean_end_evaluation(LeanKernel *k) {
     free(o->masks);
     free(o->place);
     free(o->definitions);
+    /* Only cell() allocates in this arena. Suspensions can retain
+     * numbers in a cycle after all external references are gone. */
+    _Static_assert(_Alignof(Cell) <= CETTA_ARENA_ALIGNMENT, "Cell alignment fits the arena");
+    if (o->live_numbers &&
+        (!arena_visit_cells(&o->heap, sizeof(Cell), release_number, o) || o->live_numbers))
+        lean_fail(k, LEAN_FAULT, "observation cell accounting");
     arena_free(&o->heap);
     free(o);
 }
@@ -840,11 +907,15 @@ void lean_end_evaluation(LeanKernel *k) {
 /* The surrounding equality fixes the type, hence the constructor's
  * universe arguments and uniform parameters. Each earlier equal field
  * fixes the type of the next. Omit only fields whose formation proof
- * gives level zero unconditionally. Two suspended neutrals may have
- * the same representation and still denote different variables. */
+ * gives level zero unconditionally. Closed Sort/Pi terms carry their
+ * exact syntax term on UNKNOWN; open neutrals carry 0 and never match. */
 static bool same_data(Observation *o, Cell *a, Cell *b) {
     LeanKernel *k = o->k;
     if (!lean_tick(k)) return false;
+    while (a && a->kind == READY) a = a->arg;
+    while (b && b->kind == READY) b = b->arg;
+    if (a && b && a->kind == UNKNOWN && b->kind == UNKNOWN && a->term && a->term == b->term)
+        return true;
     Cell *x = compact(o, force(o, a)), *y = x ? compact(o, force(o, b)) : NULL;
     bool equal = false;
     if (!x || !y || x->kind != y->kind) goto done;
@@ -852,17 +923,55 @@ static bool same_data(Observation *o, Cell *a, Cell *b) {
         equal = cetta_big_cmp(&x->number, &y->number) == 0;
         goto done;
     }
-    if (x->kind != HEAD || first(k, x->term) != first(k, y->term)) goto done;
-    const LeanDecl *ctor = lean_find(k, first(k, x->term));
-    if (!ctor || ctor->kind != LD_CTOR || length(x->arg) != ctor->num_params + ctor->fields ||
-        length(x->arg) != length(y->arg) || width(k, ctor->field_levels) != ctor->fields ||
-        !lean_data_family(k, lean_find(k, ctor->family))) goto done;
-    Cell *l = skip(x->arg, ctor->num_params), *r = skip(y->arg, ctor->num_params);
-    for (uint32_t i = 0; i < ctor->fields; ++i, l = l->rest, r = r->rest) {
-        if (part(k, ctor->field_levels, i) != k->zero && !same_data(o, l->arg, r->arg))
+    if (x->kind == FUNCTION) {
+        if (x == y) {
+            equal = true;
             goto done;
+        }
+        if (x->term != y->term) goto done;
+        uint64_t m = mentions(o, x->term, 0);
+        if (m & MANY) goto done;
+        for (; m; m &= m - 1) {
+            uint32_t i = (uint32_t)__builtin_ctzll(m);
+            if (!same_data(o, get(x->arg, i), get(y->arg, i))) goto done;
+        }
+        equal = true;
+        goto done;
     }
-    equal = true;
+    if ((x->kind != HEAD && x->kind != PROPOSITION) || first(k, x->term) != first(k, y->term)) goto done;
+    const LeanDecl *head_decl = lean_find(k, first(k, x->term));
+    if (!head_decl || length(x->arg) != length(y->arg)) goto done;
+    if (head_decl->kind == LD_CTOR) {
+        if (length(x->arg) != head_decl->num_params + head_decl->fields ||
+            !lean_data_family(k, lean_find(k, head_decl->family))) goto done;
+        if (width(k, head_decl->field_levels) != head_decl->fields) {
+            if (k->wave_worker && head_decl->fields && !head_decl->field_levels) {
+                k->wave_field_level_miss = true;
+                lean_fail(k, LEAN_REFUSE, "wave field_levels unavailable");
+            }
+            goto done;
+        }
+        Cell *l = skip(x->arg, head_decl->num_params), *r = skip(y->arg, head_decl->num_params);
+        for (uint32_t i = 0; i < head_decl->fields; ++i, l = l->rest, r = r->rest) {
+            if (part(k, head_decl->field_levels, i) != k->zero && !same_data(o, l->arg, r->arg))
+                goto done;
+        }
+        equal = true;
+    } else if (head_decl->kind == LD_QUOT && head_decl->ordinal == 1) {
+        if (length(x->arg) != 3) goto done;
+        equal = same_data(o, get(x->arg, 2), get(y->arg, 2));
+    } else if (head_decl->kind == LD_QUOT && head_decl->ordinal == 0) {
+        if (length(x->arg) != 2 || second(k, x->term) != second(k, y->term)) goto done;
+        equal = same_data(o, get(x->arg, 0), get(y->arg, 0)) &&
+                same_data(o, get(x->arg, 1), get(y->arg, 1));
+    } else if (head_decl->kind == LD_FAMILY) {
+        if (second(k, x->term) != second(k, y->term) ||
+            length(x->arg) != head_decl->num_params + head_decl->indices) goto done;
+        for (Cell *l = x->arg, *r = y->arg; l; l = l->rest, r = r->rest) {
+            if (!same_data(o, l->arg, r->arg)) goto done;
+        }
+        equal = true;
+    }
 done:
     release(o, x);
     release(o, y);

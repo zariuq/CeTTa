@@ -5,6 +5,7 @@
 #include "library.h"
 #include "native_handle.h"
 #include "native_sha256.h"
+#include "scalar_trie.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -64,6 +65,21 @@ static bool valid_digest(const char *file, const char *bytes, size_t n) {
     return !memcmp(digest, file, 64);
 }
 
+/* Read from the beginning without changing a shared file position. The
+ * extra byte distinguishes an exact read from growth during the read. */
+static bool read_exact_file(int fd, char *data, size_t n) {
+    size_t offset = 0;
+    while (offset <= n) {
+        size_t remaining = n + 1 - offset;
+        ssize_t got = pread(fd, data + offset, remaining > 65536 ? 65536 : remaining, (off_t)offset);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) return false;
+        if (!got) return offset == n;
+        offset += (size_t)got;
+    }
+    return false;
+}
+
 static Atom *read_body(Arena *a, int dir, const char *file) {
     int fd = openat(dir, file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return atom_symbol(a, errno == ENOENT ? "missing" : "unreadable");
@@ -76,16 +92,9 @@ static Atom *read_body(Arena *a, int dir, const char *file) {
     size_t n = (size_t)st.st_size;
     char *data = malloc(n + 1);
     if (!data) { close(fd); return NULL; }
-    size_t offset = 0;
-    while (offset <= n) {
-        ssize_t got = read(fd, data + offset, n + 1 - offset);
-        if (got < 0 && errno == EINTR) continue;
-        if (got < 0) { offset = n + 1; break; }
-        if (!got) break;
-        offset += (size_t)got;
-    }
+    bool read_ok = read_exact_file(fd, data, n);
     close(fd);
-    Atom *out = offset == n && valid_digest(file, data, n)
+    Atom *out = read_ok && valid_digest(file, data, n)
         ? atom_string_n(a, data, n) : atom_symbol(a, "corrupt");
     free(data);
     return out;
@@ -163,22 +172,88 @@ static const char relay_document_kind[] = "relay-document";
 typedef struct {
     int fd;
     int64_t size;
+    const uint8_t *text;
     char digest[65];
 } RelayDocument;
 
 static void close_document(void *ptr) {
     RelayDocument *d = ptr;
+#ifdef __linux__
+    if (d->text && d->size) munmap((void *)d->text, (size_t)d->size);
+#endif
     close(d->fd);
     free(d);
 }
 
-Atom *relay_open_document(CettaLibraryContext *ctx, Arena *a, const char *path) {
-#if defined(__linux__) && defined(MFD_ALLOW_SEALING) && defined(F_ADD_SEALS)
+static int open_regular(const char *path, struct stat *st) {
     int in = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (in < 0) return NULL;
+    if (in < 0) return -1;
+    if (fstat(in, st) || !S_ISREG(st->st_mode) || st->st_size < 0 ||
+        (uintmax_t)st->st_size > INT64_MAX) {
+        close(in);
+        return -1;
+    }
+    return in;
+}
+
+/* A file grant follows the open file through a rename. A replacement at
+ * the original name has its own identity and needs a fresh grant. */
+static const char file_kind[] = "relay-file";
+
+static void close_file_grant(void *resource) {
+    close(*(int *)resource);
+    free(resource);
+}
+
+Atom *relay_open_file(CettaLibraryContext *ctx, Arena *a, const char *path) {
     struct stat st;
-    if (fstat(in, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 ||
-        (uintmax_t)st.st_size > INT64_MAX) { close(in); return NULL; }
+    int *fd = malloc(sizeof *fd);
+    if (!fd) return NULL;
+    *fd = open_regular(path, &st);
+    if (*fd < 0) { free(fd); return NULL; }
+    uint64_t id;
+    if (!cetta_native_handle_alloc(ctx, file_kind, fd, close_file_grant, &id)) {
+        close_file_grant(fd);
+        return NULL;
+    }
+    Atom *handle = cetta_native_handle_owned_atom(ctx, a, file_kind, id);
+    if (!handle) cetta_native_handle_close(ctx, file_kind, id);
+    return handle;
+}
+
+Atom *relay_file_read(CettaLibraryContext *ctx, Arena *a, Atom *grant, bool exists,
+                      CettaEvalEpisode *episode) {
+    int *fd = cetta_native_handle_get_owned(ctx, grant, file_kind);
+    if (!fd) return atom_symbol(a, "file-grant-required");
+    struct stat before, after;
+    if (fstat(*fd, &before) || before.st_size < 0 || (uintmax_t)before.st_size >= SIZE_MAX)
+        return atom_symbol(a, "unreadable");
+    if (exists) return atom_bool(a, before.st_nlink != 0);
+    size_t n = (size_t)before.st_size;
+    if (!cetta_eval_episode_step(episode, n)) return NULL;
+    char *data = malloc(n + 1);
+    if (!data) return NULL;
+    Atom *result;
+    if (!read_exact_file(*fd, data, n) || fstat(*fd, &after)) {
+        result = atom_symbol(a, "unreadable");
+    } else if (before.st_size != after.st_size ||
+               before.st_mtim.tv_sec != after.st_mtim.tv_sec ||
+               before.st_mtim.tv_nsec != after.st_mtim.tv_nsec ||
+               before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
+               before.st_ctim.tv_nsec != after.st_ctim.tv_nsec) {
+        result = atom_symbol(a, "changed-during-read");
+    } else if (memchr(data, 0, n) || !cetta_scalar_trie_valid_utf8((const uint8_t *)data, n)) {
+        result = atom_symbol(a, "invalid-text");
+    } else result = atom_string_n(a, data, n);
+    free(data);
+    return result;
+}
+
+Atom *relay_open_document(CettaLibraryContext *ctx, Arena *a, const char *path, bool text) {
+#if defined(__linux__) && defined(MFD_ALLOW_SEALING) && defined(F_ADD_SEALS)
+    struct stat st;
+    int in = open_regular(path, &st);
+    if (in < 0) return NULL;
     RelayDocument *d = calloc(1, sizeof *d);
     if (!d) { close(in); return NULL; }
     d->fd = memfd_create("relay-document", MFD_CLOEXEC | MFD_ALLOW_SEALING);
@@ -205,6 +280,16 @@ Atom *relay_open_document(CettaLibraryContext *ctx, Arena *a, const char *path) 
         fcntl(d->fd, F_ADD_SEALS,
               F_SEAL_WRITE | F_SEAL_SEAL | F_SEAL_GROW | F_SEAL_SHRINK)) goto failed;
     cetta_native_sha256_finish_hex(&hash, d->digest);
+    if (text) {
+        /* Validate exactly the sealed bytes. A nul cannot travel intact
+         * through every downstream source reader. */
+        if ((uintmax_t)d->size >= SIZE_MAX) goto failed;
+        size_t n = (size_t)d->size;
+        void *bytes_view = n ? mmap(NULL, n, PROT_READ, MAP_PRIVATE, d->fd, 0) : (void *)"";
+        if (bytes_view == MAP_FAILED) goto failed;
+        d->text = bytes_view;
+        if (memchr(d->text, 0, n) || !cetta_scalar_trie_valid_utf8(d->text, n)) goto failed;
+    }
     uint64_t id;
     if (!cetta_native_handle_alloc(ctx, relay_document_kind, d, close_document, &id)) goto failed;
     close(in);
@@ -215,9 +300,16 @@ failed:
     close(in);
     close_document(d);
 #else
-    (void)ctx; (void)a; (void)path;
+    (void)ctx; (void)a; (void)path; (void)text;
 #endif
     return NULL;
+}
+
+Atom *relay_document_text(CettaLibraryContext *ctx, Arena *a, Atom *handle, CettaEvalEpisode *episode) {
+    RelayDocument *d = cetta_native_handle_get_owned(ctx, handle, relay_document_kind);
+    if (!d || !d->text) return atom_symbol(a, "text-grant-required");
+    if (!cetta_eval_episode_step(episode, (uint64_t)d->size)) return NULL;
+    return atom_string_n(a, (const char *)d->text, (size_t)d->size);
 }
 
 Atom *relay_document(CettaLibraryContext *ctx, Arena *a, Atom *handle, bool metadata) {

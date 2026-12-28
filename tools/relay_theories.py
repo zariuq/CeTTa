@@ -7,29 +7,40 @@ session. No mathematical statement or rule is supplied by this tool.
 """
 import argparse
 from collections import defaultdict
-from itertools import groupby
+from itertools import chain, groupby
 import json
 from pathlib import Path
 import re
 import subprocess
 
+from gslt2parse_schema_v1 import StringLiteral, Symbol, parse_sexprs, render
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "lib/relay_theories.metta"
 MODULES = {"Material": ["Shared", "Common", "Foundation", "Aczel", "Compact", "HOTG"],
-           "Dependent": ["Core", "CubicalPaths", "SimpleFunctions"]}
+           "Dependent": ["Core", "CubicalPaths", "SimpleFunctions", "ExplicitPaths", "ScopedEquations"]}
+CHECKERS = {"Dependent": "DependentProofs", "ExplicitPaths": "ExplicitPathsProofs"}
 
 
 def compile_entries(binary):
-    return compile_sources(binary, [(name if name != "Core" else module,
-                                     Path("langdef/relay") / f"{module}.module", name)
-                                    for module, names in MODULES.items() for name in names])
+    sources = [(name if name != "Core" else module, Path("langdef/relay") / f"{module}.module", name)
+               for module, names in MODULES.items() for name in names]
+    sources.append(("RequestReplay", Path("langdef/definitions/Relay.module"), "RequestReplay"))
+    sources.append(("Sealed", Path("langdef/relay/Sealed.module"), "Syntax"))
+    images = compile_sources(binary, sources)
+    # Each checker comes from exactly the same declaration as discovery.
+    checks = [(CHECKERS[name], path, entry) for name, path, entry in sources if name in CHECKERS]
+    images.update(compile_sources(binary, checks, proofs=True))
+    return images
 
 
-def compile_sources(binary, sources):
-    driver = ['!(import! &self "lib/tcalc_gslt_transform.metta")']
+def compile_sources(binary, sources, *, proofs=False):
+    library = "tcalc_gslt_proofs" if proofs else "tcalc_gslt_transform"
+    compiler = "gslt:compile-with-proofs" if proofs else "gslt:compile-transform"
+    driver = [f'!(import! &self "lib/{library}.metta")']
     entries = []
     for label, path, entry in sources:
-        driver.append(f'!(gslt:compile-transform {json.dumps(str(path))} {json.dumps(entry)} LNil)')
+        driver.append(f'!({compiler} {json.dumps(str(path))} {json.dumps(entry)} LNil)')
         entries.append(label)
     if len(set(entries)) != len(entries):
         raise ValueError("ambiguous profile names")
@@ -55,6 +66,60 @@ def compile_sources(binary, sources):
     return images
 
 
+def field_sorts(*programs):
+    """Keep the argument sorts already emitted by the binding compiler."""
+    fields = defaultdict(dict)
+    for line in chain.from_iterable(program.splitlines() for program in programs):
+        if not line.startswith("(congruence "):
+            continue
+        record, = parse_sexprs(line)
+        _, name, index, sort, *_ = record
+        if not isinstance(name, StringLiteral):
+            raise ValueError(f"unnamed field in {line}")
+        pos = int(render(index))
+        if fields[name].setdefault(pos, sort) != sort:
+            raise ValueError(f"conflicting field sorts in {line}")
+    for name, slots in fields.items():
+        sorts = tuple(slots[i] for i in range(len(slots)))
+        yield f"(= (theory:ports {render(name)}) (quote {render(sorts)}))"
+
+
+def proof_layout(source, checker):
+    """Project replayed assignments onto the proof constructor's fields.
+
+    The proof compiler chooses which assignments to retain. The remaining
+    fields are premise proofs, possibly under object and hypothesis binders.
+    """
+    def rules(program):
+        return [r for r in parse_sexprs(program) if r[0] == Symbol("infer")]
+
+    def columns(rule):
+        return rule[2] if isinstance(rule[2], tuple) and isinstance(rule[2][0], tuple) else ()
+
+    def binders(ty):
+        scope = []
+        while isinstance(ty, tuple) and ty[0] == Symbol("Arrow"):
+            _, domain, ty = ty
+            scope.append(Symbol("Hyp" if domain == StringLiteral("Proof") else "Var"))
+        if ty != StringLiteral("Proof"):
+            raise ValueError(f"expected premise proof, found {render(ty)}")
+        return tuple(scope)
+
+    result = []
+    for r, p in zip(rules(source), rules(checker), strict=True):
+        original, extended = columns(r), columns(p)
+        if r[1] != p[1] or r[-1][0] != p[-1][0] or extended[:len(original)] != original:
+            raise ValueError(f"unaligned proof rule {render(p[1])}")
+        op, *fields = p[-1][1]
+        data = [x for x, _ in original]
+        slots = tuple(data.index(x) for x in fields if x in data)
+        premises = extended[len(original):]
+        if fields != [data[i] for i in slots] + [x for x, _ in premises]:
+            raise ValueError(f"unexpected proof fields for {render(p[1])}")
+        result.append((op, slots, tuple(binders(t) for _, t in premises)))
+    return tuple(result)
+
+
 def generate(binary):
     images = compile_entries(binary)
     # Keep judgment signatures separate from their rules. A child
@@ -66,7 +131,7 @@ def generate(binary):
         for line in program.splitlines(keepends=True):
             consumers[line].add(name)
     blocks = {}
-    out = ["; Generated by tools/relay_theories.py from langdef/relay/*.module.",
+    out = ["; Generated by tools/relay_theories.py from langdef/relay and langdef/definitions/Relay.module.",
            "; Run the source check before distributing a changed presentation.",
            "(= (theory:names) (" + " ".join(images) + "))"]
     for name, program in images.items():
@@ -86,6 +151,13 @@ def generate(binary):
         if not modes:
             raise ValueError(f"{name}: no judgment declarations")
         out.append(f"(= (theory:modes {name}) {json.dumps(modes, ensure_ascii=False)})")
+    out.append("")
+    # The proof and object fields share one reader. A repeated name
+    # must have the same field sorts in every page using that reader.
+    out.extend(field_sorts(images["ScopedEquations"], *(images[p] for p in CHECKERS.values())))
+    for name, checker in CHECKERS.items():
+        layout = proof_layout(images[name], images[checker])
+        out.append(f"(= (theory:proof-layout {name}) (quote (ProofLayout {checker} {render(layout)})))")
     out.append("")
     for block, number in blocks.items():
         out.append(f"(= (theory:block {number}) {json.dumps(block, ensure_ascii=False)})")

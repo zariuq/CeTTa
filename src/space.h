@@ -276,6 +276,15 @@ bool space_engine_carries(SpaceEngine engine, SpaceKind kind);
 
 #define MATCH_TRIE_THRESHOLD 16
 
+/* An interval in the append-only case, a slot map after moves.
+ * The issued range survives erasures, even when the space empties. */
+typedef struct {
+    uint64_t next, limit;
+    uint64_t first;
+    uint64_t *slots;
+    size_t capacity;
+} SpaceBirths;
+
 typedef struct {
     uint8_t *atom_ids;
     uint8_t atom_id_width_bits;
@@ -336,6 +345,7 @@ typedef struct {
      * evidence, the evidence of each copy held (space.c, "Type evidence
      * beside stored terms"); NULL while there is none. */
     struct SpaceDecorations *decorations;
+    SpaceBirths births;
 } SpaceNativeStorage;
 
 typedef struct Space {
@@ -377,6 +387,7 @@ typedef struct Space {
             CettaIndex mark_occurrences;
             CettaIndex mark_cap;
             struct SpaceDecorations *decorations;
+            SpaceBirths births;
         };
     };
     SpaceKind kind;
@@ -527,6 +538,8 @@ typedef struct Space {
      * spells a name the view gives is refused
      * (cetta_library_import_as_collision). */
     bool links_import_as_views;
+    /* Set only on the private, immutable base of a file-backed overlay. */
+    struct SpaceGroundSource *source;
 } Space;
 
 /* ── Space sections ─────────────────────────────────────────────────────
@@ -641,6 +654,12 @@ void space_init_with_universe(Space *s, TermUniverse *universe);
 /* Failure leaves no registered observer/root or owned payload. */
 bool space_try_init_with_universe(Space *s, TermUniverse *universe);
 void space_init_overlay(Space *s, const Space *base);
+/* Bind two fresh native spaces in the same universe as a local workspace
+ * and its private read-only base. Keep the base alive for the workspace's
+ * lifetime. The backing file must be immutable, as for a mapped document.
+ * On failure both spaces are unchanged and the diagnostic is static. */
+bool space_open_file_overlay(Space *workspace, Space *base, const char *path,
+                             const char **error);
 /* Borrow the module's own occurrences, excluding its imported prefix/dependencies.
  * Mutations reach the original storage. Free this view before its owner, or
  * let owner teardown detach it; the view never owns that owner's storage. */
@@ -685,6 +704,9 @@ bool space_remove_logical_positions(Space *s, const CettaIndex *positions,
 /* Erase one occurrence in the public order, retaining the relative
  * order of the survivors also on stores that cannot mark a position. */
 bool space_erase_position(Space *s, CettaIndex position);
+/* Erase the first copy of a closed fact in an ordinary local bag,
+ * preserving survivor order. Missing is a successful, empty edit. */
+bool space_erase_first_id(Space *s, AtomId id, bool *removed);
 void space_settle_marks_slow(Space *s);
 static inline bool space_has_marks(const Space *s) {
     return s && s->native.marked != 0u;
@@ -789,6 +811,8 @@ bool space_add_alpha_keys_batch(Space *s, const AtomId *keys,
 /* Publish preflighted distinct, absent ground data keys in one append. The
  * caller holds the writer through membership tests and authorization. */
 bool space_publish_fresh_data(Space *s, const AtomId *keys, CettaCount count);
+bool space_prepare_projected_births(Space *s, CettaIndex len);
+void space_publish_projected_births(Space *s, CettaIndex len);
 bool space_admit_atom(Space *s, Arena *fallback, Atom *atom);
 bool space_admit_atom_from_source_arena(
     Space *s, Arena *fallback, const Arena *source_arena, Atom *atom);
@@ -849,6 +873,7 @@ typedef struct {
     AtomId head_id;
     const CettaDenseRelation *bits;
     CettaTupleTable *table;
+    struct SpacePackedRows *rows;
     bool deep;
 } SpaceDenseForm;
 /* The relation of HEAD in *FORM; false when the space keeps none for it
@@ -1565,6 +1590,9 @@ bool space_occurrence_cursor_init(Space *s, Atom *pattern,
  * relation the pattern names gives its facts back to the occurrences first. */
 bool space_occurrence_cursor_init_in_slot_order(Space *s, Atom *pattern,
                                                SpaceOccurrenceCursor *cursor);
+/* An occurrence bag observed last-in first-out for this read only. */
+bool space_occurrence_cursor_init_newest(Space *s, Atom *pattern,
+                                         SpaceOccurrenceCursor *cursor);
 /* A cursor over the occurrences of S at the logical POSITIONS, ascending,
  * which it takes (and frees): read in the order and with the pin a cursor
  * of every occurrence reads them (a stack's newest first), an occurrence removed since
@@ -1616,7 +1644,7 @@ SpaceOccurrenceCursorStep space_occurrence_cursor_next_kept(
     SpaceOccurrenceCursor *cursor, CettaIndex *logical_index_out,
     AtomId *id_out, size_t *kept_out);
 /* The spine and holes of the kept fact KEPT a cursor yielded: the holes
- * stay valid while the cursor lives, the spine while its space does. */
+ * and the spine stay valid until the last reader of the view closes. */
 void space_occurrence_cursor_kept_fact(const SpaceOccurrenceCursor *cursor,
                                        size_t kept,
                                        const CettaSkeleton **skeleton_out,
@@ -1633,6 +1661,9 @@ TermUniverse *space_occurrence_cursor_universe(
  * another fact the same one: a reader that names occurrences by index across
  * cursors cannot read such a cursor. */
 bool space_occurrence_cursor_lends_kept(const SpaceOccurrenceCursor *cursor);
+/* Identity of the most recently delivered occurrence. Zero when no
+ * number is available. The read token separately guards publication. */
+uint64_t space_occurrence_cursor_number(const SpaceOccurrenceCursor *cursor);
 /* At most how many atoms CURSOR lends from its start, counted without reading
  * them; UINT64_MAX where its index does not know (an order, a head's atoms). */
 CettaCount space_occurrence_cursor_offer(const SpaceOccurrenceCursor *cursor);

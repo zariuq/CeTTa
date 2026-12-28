@@ -21,7 +21,7 @@
 (= (lean:publish $root)
    (let* (($_tables (lean:renew (&lean:printed &lean:lines &packet:numbers))) ($_first (change-state! &lean:line 0))
           ($_root (writer:line () $root)) ($lines (get-state &lean:lines))
-          ($all (collapse (match $lines (Entry $n $line) ($n (JsonArray $line)))))
+          ($all (collapse (match $lines (Entry $_slot $n $line) ($n (JsonArray $line)))))
           ($next (+ (get-state &lean:graph) 1)) ($_graph (change-state! &lean:graph $next)))
      (JsonArray (unkey-atom (msort $all)))))
 
@@ -83,6 +83,19 @@
        (let (Cell $x $tail) (lean:get &lean:cells $scope)
          (if (lean:scope-uses $used $x) (Needed $n $scope)
              (lean:needed $tail $used (+ 1 $n))))))
+
+; Specialize an equation proved at variables. Abstract both sides with the
+; same binders, apply congruence, then contract the two redexes. Inputs are
+; typing lines in application order, variables innermost first. Each
+; beta body must be a reflexive typing, even when obtained from an
+; equation with different endpoints.
+(= (writer:substitute $law $inputs)
+   (let* (((OpenLaw $l $r $g) (lean:the &lean:operators $law))
+          ($left (lean:save ("Betas") (cons-atom $l $inputs)))
+          ($right (lean:save ("Betas") (cons-atom $r $inputs)))
+          ($applied (lean:apply-law $g $inputs))
+          ($back (lean:save ("Symm") ($left))) ($to (lean:save ("Trans") ($applied $right))))
+     (lean:save ("Trans") ($back $to))))
 
 ; The address of a premise in print.
 (= (writer:line $scope $premise)
@@ -238,6 +251,13 @@
 
 ; ---- What this reader wants proved. It finds the sort of a type by itself, unless the
 ; type has to be a proposition.
+; Packet operands are named at emission time. Until then keep
+; their ordinary numerical values for both packet encodings.
+(= (writer:register $n $address)
+   (let $_ (collapse (lean:put &lean:numerals $address $n)) $n))
+
+(= (writer:joint-projections) false)
+
 (= (writer:tables) (&lean:scopes &lean:cells &lean:typing &lean:mentions &lean:published &lean:variables))
 (= (writer:formation $_t $_budget) ())
 
@@ -253,7 +273,7 @@
 (= (lean:annotations $budget $us $env $ref)
    (if (lean:marked Let $ref)
        (let* (((Reads $is $xs) (lean:all-reads $ref)) ($e (lean:get &lean:annotated $ref))
-              ($values (append (lean:select $env $is) (lean:at-parameters $us $xs))))
+              ($values (append (indices:select $env $is) (lean:at-parameters $us $xs))))
          (if (lean:new-part (Of $ref $values))
              (lean:annotations-of $budget $us $env $e (lean:supports $values)) ()))
        ()))

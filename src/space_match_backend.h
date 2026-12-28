@@ -579,7 +579,26 @@ typedef enum {
     SPACE_MATCH_PROJECTION_DONE,
     SPACE_MATCH_PROJECTION_DECLINED,
     SPACE_MATCH_PROJECTION_STOPPED,
+    SPACE_MATCH_PROJECTION_ROW,
 } SpaceMatchProjectionStatus;
+
+/* A closed structural join uses the same projection machine, with a
+ * single answer held until the reader consumes it. The caller supplies
+ * patterns resolved under its seed. The reader owns those patterns and
+ * the snapshot, and can be copied at any cut. */
+typedef struct SpaceMatchJoin SpaceMatchJoin;
+typedef bool (*SpaceMatchKeyVisit)(void *context, Atom *resolved);
+SpaceMatchJoin *space_match_join_open(Space *space, Atom *const *patterns,
+    size_t count, bool newest);
+SpaceMatchJoin *space_match_join_clone(const SpaceMatchJoin *reader);
+SpaceMatchProjectionStatus space_match_join_advance(SpaceMatchJoin *reader,
+    uint64_t allowance, uint64_t *used);
+bool space_match_join_bind(const SpaceMatchJoin *reader, const Bindings *seed, Bindings *out);
+void space_match_join_take(SpaceMatchJoin *reader);
+/* Visit the exact resolved keys of the read, including empty legs.
+ * This visits proper prefixes and never enters a result body. */
+bool space_match_join_keys(const SpaceMatchJoin *reader, SpaceMatchKeyVisit visit, void *ctx);
+void space_match_join_free(SpaceMatchJoin *reader);
 
 /* The caller keeps the snapshot, patterns and variable array alive and immutable. The
  * cursor owns its scans and prefix bindings. Work charges scan attempts,

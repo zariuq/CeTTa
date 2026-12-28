@@ -1704,9 +1704,10 @@ cetta_status_t cetta_embed_space_match(cetta_space_t *space, const cetta_atom_t 
     Arena scratch;
     arena_init_detached(&scratch);
     Atom *variables = eval_query_pattern_variables(&scratch, pattern->value);
+    /* A plain read returns data even when the matched head has equations.
+     * An explicit template keeps the language's own evaluation policy. */
     Atom *body = template_value ? template_value->value
-        : engine->language == CETTA_LANGUAGE_RELAY ? pattern->value
-        : engine->language == CETTA_LANGUAGE_PETTA
+        : (engine->language == CETTA_LANGUAGE_RELAY || engine->language == CETTA_LANGUAGE_PETTA)
             ? atom_expr2(&scratch, atom_symbol_id(&scratch, g_builtin_syms.quote), pattern->value)
             : atom_unit(&scratch);
     Atom *source = body ? atom_expr(&scratch, (Atom *[]){

@@ -1,0 +1,73 @@
+; Which places of a map can be reached? A walk shows that one can. That one cannot is shown by a finished search, if only
+; finitely many places can be reached. On an endless road no search finishes. There a region shows it: a predicate that
+; holds at the start, that every road keeps, and that does not hold at the goal. The rules Region and Somewhere have the
+; predicate as an unknown, so a question can also ask for it. In the rule Always a fresh name stands for all numbers. That is
+; sound because the rules for the predicates have no premise with `absent` and do not ask whether two terms are `apart`: what is
+; absent for a name, or apart from it, need not be so for a number.
+(budget 100000)
+(native-binder lam)
+(signature (carrier set set))
+(result-sort "Num" "Sort")
+(result-sort "Place" "Sort")
+(result-sort "Road" "Sort")
+(result-sort "Region" "Sort")
+(telescope "zero" (result "Num"))
+(telescope "next" (Pi "Num" (x. (result "Num"))))
+(telescope "here" (result "Place"))
+(telescope "mill" (result "Place"))
+(telescope "lake" (result "Place"))
+(telescope "sea" (result "Place"))
+(telescope "km" (Pi "Num" (x. (result "Place"))))
+; one road, or one for every number
+(telescope "road" (Pi "Place" (x. (Pi "Place" (y. (result "Road"))))))
+(telescope "roads" (Pi (Arrow "Num" "Place") (f. (Pi (Arrow "Num" "Place") (g. (result "Road"))))))
+(telescope "coast" (Pi "Place" (x. (result "Region"))))
+(telescope "beginning" (Pi "Place" (x. (result "Region"))))
+(object-signature)
+
+(mode leads (in $road $x) (out $y))
+(infer Road --- (leads ("road" $x $y) $x $y))
+(infer Roads --- (leads ("roads" $f $g) (@apply $f $n) (@apply $g $n)))
+(mode reach (in $map $x) (out $y))
+(infer Stay --- (reach $map $x $x))
+(infer Go (reach $map $x $y) (read $road :in $map :carrier set) (leads $road $y $z) --- (reach $map $x $z))
+(mode lost (in $map $x $y))
+(infer Finished (absent (reach $map $x $y)) --- (lost $map $x $y))
+
+(mode holds (in 0) (out) (sorts "Region"))
+(family holds holds)
+(mode kept (in $r $road))
+(infer Kept (($r (Arrow "Place" "Region")) ($x "Place") ($y "Place"))
+  (with (holds (@apply $r $x)) (holds (@apply $r $y)))
+  --- (kept $r ("road" $x $y)))
+(infer Always (($r (Arrow "Place" "Region")) ($f (Arrow "Num" "Place")) ($g (Arrow "Num" "Place")))
+  (fresh ($n "Num") (with (holds (@apply $r (@apply $f $n))) (holds (@apply $r (@apply $g $n)))))
+  --- (kept $r ("roads" $f $g)))
+(mode apart (in $r $map $x $y))
+(infer Region (($r (Arrow "Place" "Region")) ($x "Place") ($y "Place"))
+  (holds (@apply $r $x)) (each $road $map (kept $r $road) :carrier set) (absent (holds (@apply $r $y)))
+  --- (apart $r $map $x $y))
+
+; two predicates: the start and all milestones, or the start and the first milestone
+(infer Start --- (holds ("coast" ("here"))))
+(infer Mile (($n "Num")) --- (holds ("coast" ("km" $n))))
+(infer Start-1 --- (holds ("beginning" ("here"))))
+(infer Mile-1 --- (holds ("beginning" ("km" ("zero")))))
+
+(mode unreachable (in $map $x $y))
+(infer Somewhere (($r (Arrow "Place" "Region"))) (apart $r $map $x $y) --- (unreachable $map $x $y))
+
+; a short road: a finished search
+(query reach (set ("road" ("here") ("mill")) ("road" ("mill") ("lake"))) ("here"))
+(query (lost (set ("road" ("here") ("mill")) ("road" ("mill") ("lake"))) ("here") ("sea")))
+(query (lost (set ("road" ("here") ("mill")) ("road" ("mill") ("lake"))) ("here") ("lake")))
+; an endless road: the search does not finish, which shows nothing
+(query (lost (set ("road" ("here") ("km" ("zero"))) ("roads" (n. ("km" n)) (n. ("km" ("next" n))))) ("here") ("sea")))
+; a region that is too small does not fit, and shows nothing either
+(query (apart (p. ("beginning" p)) (set ("road" ("here") ("km" ("zero"))) ("roads" (n. ("km" n)) (n. ("km" ("next" n))))) ("here") ("sea")))
+(query (apart (p. ("coast" p)) (set ("road" ("here") ("km" ("zero"))) ("roads" (n. ("km" n)) (n. ("km" ("next" n))))) ("here") ("sea")))
+; the same question without a region: one is found
+(derive (unreachable (set ("road" ("here") ("km" ("zero"))) ("roads" (n. ("km" n)) (n. ("km" ("next" n))))) ("here") ("sea")))
+; no region is found for a milestone, and none for the sea once a road leads there
+(query (unreachable (set ("road" ("here") ("km" ("zero"))) ("roads" (n. ("km" n)) (n. ("km" ("next" n))))) ("here") ("km" ("next" ("zero")))))
+(query (unreachable (set ("road" ("here") ("km" ("zero"))) ("roads" (n. ("km" n)) (n. ("km" ("next" n)))) ("road" ("km" ("next" ("next" ("zero")))) ("sea"))) ("here") ("sea")))

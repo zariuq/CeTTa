@@ -28,6 +28,15 @@ static Atom *publish_answers(CettaLibraryContext *context, Arena *output, TmAnsw
     return handle;
 }
 
+/* A quoted lookalike is ordinary data. A real owned handle is opaque,
+ * even if its owner has since closed the resource. */
+bool tm_handle_value(const Atom *value) {
+    return value && value->kind == ATOM_EXPR && value->expr.len == 3 &&
+        atom_is_symbol_id(value->expr.elems[0], g_builtin_syms.native_handle) &&
+        value->expr.elems[2]->kind == ATOM_GROUNDED &&
+        (value->expr.elems[2]->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID);
+}
+
 TmAnswers *tm_answers_get(CettaLibraryContext *context, Atom *value) {
     TmAnswers *answers = cetta_native_handle_get_owned(context, value, "tmetta-answers");
     return answers ? answers : cetta_native_handle_get_owned(context, value, "tmetta-sequence");
@@ -102,13 +111,31 @@ static bool private_variable(const TmAnswers *answers, VarId id) {
     return private_frame(answers, id) != SIZE_MAX;
 }
 
+/* A collector starts with the caller's Need heap. A closed value may
+ * forget that prefix: rejoining it cannot change the caller. A force or
+ * allocation in the collected branch, even one returning a constant,
+ * can extend or fork the heap. It still needs a binding-aware reader. */
+static bool inherited_need_only(const Bindings *saved, const Bindings *caller) {
+    if (bindings_occurrence_token(saved) ||
+        prime_need_branch_state_present(bindings_branch_state_view(saved)))
+        return false;
+#if CETTA_BUILD_WITH_PRIME_CAUSAL_RECEIPTS
+    if (prime_need_receipt_present(bindings_receipt_view(saved))) return false;
+#endif
+    return prime_need_snapshot_is_ancestor(bindings_need_view(saved),
+                                            bindings_need_view(caller));
+}
+
 /* Projection may forget private solutions and closed equations that
  * are already true in the caller. A new constraint on a shared name
  * must remain in the answer and is rejoined by reflect. */
 static int plain_record(Arena *arena, const TmAnswers *answers, const AnswerRecord *record,
                         Bindings *caller, bool closed_observer) {
     if (atom_has_vars(record->result) || record->bindings.eq_len ||
-        bindings_prime_present(&record->bindings) || variant_instance_present(&record->variant))
+        variant_instance_present(&record->variant))
+        return 0;
+    if (bindings_prime_present(&record->bindings) &&
+        (!closed_observer || !inherited_need_only(&record->bindings, caller)))
         return 0;
     BindingsIterator iterator = {.bindings = &record->bindings};
     Binding binding;
@@ -134,6 +161,11 @@ static int plain_record(Arena *arena, const TmAnswers *answers, const AnswerReco
     return 1;
 }
 
+static bool need_reference(const Atom *atom, void *unused) {
+    (void)unused;
+    return atom_prime_need_capability_value(atom) != NULL;
+}
+
 /* An observer of plain values need not (and generally cannot) order all
  * the caller's private resources. Forget assignments only through the
  * same projection test as the ordered, knowledge-preserving observer. */
@@ -149,6 +181,14 @@ int tm_answers_closed_values(Arena *arena, const TmAnswers *answers, Bindings *c
         if (plain < 1) return plain;
         if (atom_has_thread_local_resource(entry->result) ||
             (entry->result->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID)) return 0;
+        /* A Need capability carries the registry flag, not the thread-local
+         * flag. An inert name can have that flag too, so inspect the value. */
+        if (atom_has_registry_refs(entry->result)) {
+            bool complete = false;
+            if (atom_graph_any_checked(entry->result, need_reference, NULL, NULL,
+                                       SIZE_MAX, &complete)) return 0;
+            if (!complete) return -1;
+        }
         items[i] = entry->result;
     }
     Atom *sequence = atom_expr(arena, items, count);
@@ -167,7 +207,13 @@ bool tm_answers_project(CettaLibraryContext *context, Arena *arena, SymbolId hea
     bool cdr = head == g_builtin_syms.cdr_atom;
     if (!tm_is_sequence_operation(head, arity)) return false;
     TmAnswers *answers = tm_answers_get(context, arguments[0]);
-    if (!answers) return false;
+    if (!answers) {
+        if (!tm_handle_value(arguments[0])) return false;
+        Atom *reason = atom_symbol(arena, "ExpectedSequence");
+        Atom *error = reason ? atom_error(arena, source, reason) : NULL;
+        *outcome = error ? cetta_call_raised(error) : cetta_call_interrupted();
+        return true;
+    }
 
     *outcome = cetta_call_interrupted();
     const char *reason = NULL;
@@ -237,7 +283,8 @@ static Atom *order_nested_key(Arena *arena, TmOrderKey *outer, const TmAnswers *
     if (count && !atoms) return NULL;
     for (CettaIndex i = 0; i < count; ++i) {
         TmOrderKey key = {.context = outer->context, .answers = answers,
-            .outer = outer, .unorderable = outer->unorderable, .depth = outer->depth + 1};
+            .outer = outer->answers ? outer : NULL, .unorderable = outer->unorderable,
+            .depth = outer->depth + 1};
         atoms[i] = order_record_key(arena, &key, answer_bank_get(&answers->bank, i));
         if (!atoms[i]) return NULL;
     }
@@ -411,6 +458,92 @@ static Atom *order_record_key(Arena *arena, TmOrderKey *key, const AnswerRecord 
     if (!result) return NULL;
     Atom *knowledge = order_knowledge_key(arena, result->expr.elems[1]);
     return knowledge ? atom_expr2(arena, result->expr.elems[0], knowledge) : NULL;
+}
+
+/* Plain bags are multisets of values. When projection would discard
+ * knowledge, compare the scoped records used by canonical serialization.
+ * A live resource can leave the question undecided. */
+static int answer_sets_equal(CettaLibraryContext *context, Arena *arena, Bindings *caller,
+    const TmAnswers *left, const TmAnswers *right, bool *equal) {
+    *equal = false;
+    if (left->ordered != right->ordered || left->bank.len != right->bank.len) return 1;
+    Atom *a = NULL, *b = NULL;
+    if (!left->ordered) {
+        int plain = tm_answers_closed_values(arena, left, caller, &a);
+        if (plain > 0) plain = tm_answers_closed_values(arena, right, caller, &b);
+        if (plain < 0) return -1;
+        if (plain) {
+            *equal = atom_eq(a, b);
+            return 1;
+        }
+    }
+    bool unknown = false;
+    TmOrderKey root = {.context = context, .unorderable = &unknown};
+    a = order_nested_key(arena, &root, left);
+    if (!a) return unknown ? 0 : -1;
+    b = order_nested_key(arena, &root, right);
+    if (!b) return unknown ? 0 : -1;
+    *equal = atom_eq(a, b);
+    return 1;
+}
+
+static bool may_hold_answer(const Atom *x) {
+    return x->kind == ATOM_EXPR &&
+        (x->structural_facts & (ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID))
+            != ATOM_STRUCTURAL_FACTS_VALID;
+}
+
+/* Equality is congruent through data constructors. Descend only where
+ * an answer value can occur. Real handles of other kinds remain opaque,
+ * and a mismatch on another field can settle an undecided comparison. */
+int tm_answers_equal(CettaLibraryContext *context, Arena *arena, Bindings *caller,
+    Atom *left, Atom *right, bool *equal) {
+    typedef struct Frame {
+        Atom *l, *r;
+        CettaExprIndex next;
+        uint64_t begun;
+        struct Frame *parent;
+    } Frame;
+    AtomPairMemory memory = {0};
+    Frame *stack = NULL;
+    int status = 1;
+    *equal = false;
+    for (;;) {
+        if (left == right || left->kind != ATOM_EXPR || right->kind != ATOM_EXPR ||
+            (!may_hold_answer(left) && !may_hold_answer(right))) {
+            if (!atom_eq(left, right)) goto different;
+        } else if (tm_handle_value(left) || tm_handle_value(right)) {
+            if (!tm_handle_value(left) || !tm_handle_value(right)) goto different;
+            if (!atom_eq(left, right)) {
+                TmAnswers *a = tm_answers_get(context, left), *b = tm_answers_get(context, right);
+                if (!a || !b) goto different;
+                bool same;
+                int decided = answer_sets_equal(context, arena, caller, a, b, &same);
+                if (decided < 0) { status = -1; break; }
+                if (!decided) status = 0;
+                else if (!same) goto different;
+            }
+        } else if (left->expr.len != right->expr.len) {
+            goto different;
+        } else if (left->expr.len && !atom_pair_memory_knows(&memory, atom_pair(left, right))) {
+            Frame *frame = arena_alloc(arena, sizeof *frame);
+            if (!frame) { status = -1; break; }
+            *frame = (Frame){left, right, 0, atom_pair_memory_begin(&memory, left->expr.len), stack};
+            stack = frame;
+        }
+        while (stack && stack->next == stack->l->expr.len) {
+            atom_pair_memory_finish(&memory, atom_pair(stack->l, stack->r), stack->begun);
+            stack = stack->parent;
+        }
+        if (!stack) { *equal = status > 0; break; }
+        left = stack->l->expr.elems[stack->next];
+        right = stack->r->expr.elems[stack->next++];
+    }
+    atom_pair_memory_end(&memory);
+    return status;
+different:
+    atom_pair_memory_end(&memory);
+    return 1;
 }
 
 int tm_answers_canonical_order(CettaLibraryContext *context, Arena *arena,

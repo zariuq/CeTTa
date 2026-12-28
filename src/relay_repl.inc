@@ -4,7 +4,10 @@
 
 static bool relay_show_outcome(void *context, const EvalOutcome *outcome) {
     (void)context;
-    if (outcome->completion == CETTA_EVAL_COMPLETE) {
+    bool waiting = outcome->completion == CETTA_EVAL_INCOMPLETE_SUSPENDED;
+    if (waiting) fprintf(stderr, "relay: suspended (%zu answers so far)\n",
+                         (size_t)outcome->results.len);
+    if (outcome->completion == CETTA_EVAL_COMPLETE || (waiting && !g_count_only)) {
         ResultSet visible = outcome->results;
         write_results(stdout, &visible, CETTA_LANGUAGE_RELAY, NULL);
         fflush(stdout);
@@ -58,7 +61,7 @@ static int relay_repl(CettaRuntimeSession *runtime, Arena *persistent,
             CettaDocumentRunReport report = {0};
             bool ok = cetta_library_run_forms(ctx, &runtime->space, &runtime->registry,
                 ids, n, &input, persistent, relay_show_outcome, NULL, &report);
-            if (!ok) {
+            if (!ok && report.completion != CETTA_EVAL_INCOMPLETE_SUSPENDED) {
                 fputs("error: ", stderr);
                 if (report.detail) atom_print(report.detail, stderr);
                 else fputs(report.completion == CETTA_EVAL_COMPLETE ?

@@ -3,9 +3,11 @@
 #undef NDEBUG
 #endif
 #include "tmetta_internal.h"
+#include "relay_type.h"
 #include "runtime_session.h"
 #include "runtime_names.h"
 #include "parser.h"
+#include "space_match_reader.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +16,10 @@ typedef struct { CettaRuntimeSession runtime; Arena source, output, retained; } 
 
 static bool refuse_answers, answers_refused;
 static unsigned matches_until_refusal;
+static unsigned successful_scan_binds;
+static unsigned consumed_bindings;
+static unsigned consumed_joins;
+static unsigned joined_bindings;
 static Arena *capture_copy_arena;
 static AtomDeepCopySession *capture_copy_session;
 static unsigned capture_copies_until_refusal;
@@ -51,6 +57,40 @@ bool __wrap_match_atoms(Atom *left, Atom *right, Bindings *bindings, Arena *aren
 
 bool __wrap_match_atoms_builder(Atom *left, Atom *right, BindingsBuilder *bindings, Arena *arena) {
     return !refuse_match() && __real_match_atoms_builder(left, right, bindings, arena);
+}
+
+bool __real_match_atoms_atom_id_epoch(Atom *, const TermUniverse *, AtomId,
+    Bindings *, Arena *, CettaFrameIdentity);
+bool __wrap_match_atoms_atom_id_epoch(Atom *left, const TermUniverse *universe, AtomId right,
+    Bindings *bindings, Arena *arena, CettaFrameIdentity epoch) {
+    return !refuse_match() &&
+        __real_match_atoms_atom_id_epoch(left, universe, right, bindings, arena, epoch);
+}
+
+SpaceMatchOccurrenceVerdict __real_space_match_scan_bind(const SpaceMatchScan *,
+    SpaceMatchScanOccurrence, Atom *, const Bindings *, Arena *, Bindings *);
+SpaceMatchOccurrenceVerdict __wrap_space_match_scan_bind(const SpaceMatchScan *scan,
+    SpaceMatchScanOccurrence row, Atom *pattern, const Bindings *seed, Arena *arena, Bindings *out) {
+    SpaceMatchOccurrenceVerdict result =
+        __real_space_match_scan_bind(scan, row, pattern, seed, arena, out);
+    if (result == SPACE_MATCH_OCCURRENCE_MET) ++successful_scan_binds;
+    return result;
+}
+
+bool __real_space_match_join_bind(const SpaceMatchJoin *, const Bindings *, Bindings *);
+bool __wrap_space_match_join_bind(const SpaceMatchJoin *join, const Bindings *seed, Bindings *out) {
+    if (refuse_match()) return false;
+    bool ok = __real_space_match_join_bind(join, seed, out);
+    if (ok) ++joined_bindings;
+    return ok;
+}
+
+void __real_space_match_stream_take(SpaceMatchStream *, Bindings *);
+void __wrap_space_match_stream_take(SpaceMatchStream *stream, Bindings *out) {
+    assert(stream->ready);
+    ++consumed_bindings;
+    if (stream->join) ++consumed_joins;
+    __real_space_match_stream_take(stream, out);
 }
 
 bool __real_cetta_native_handle_alloc(CettaLibraryContext *, const char *,
@@ -167,7 +207,358 @@ static void linked_space(Fixture *fixture) {
 
 /* A paused search goes on beside a space that it links only while that space
  * stays, whatever was added to its own meanwhile. */
+static void relay_shared_terms(Fixture *fixture) {
+    assert(tm_runtime(&fixture->runtime.libraries));
+    TmProgram *program = tm_bare_program(&fixture->runtime.libraries);
+    assert(program);
+    /* Keep the native binding signature. This judgment over primitive
+     * numbers has no dependencies on a release's bundled declarations. */
+    TmProgram arithmetic = {.relay = true, .binders = program->binders};
+    Arena *a = &fixture->source, *work = &fixture->output;
+    Atom *pair = atom_symbol(a, "Pair"), *sigma = atom_symbol(a, "Sigma");
+    Atom *number_type = atom_symbol(a, "Number"), *leaf = atom_int(a, 1);
+    Atom *term = leaf, *type = number_type;
+    for (unsigned n = 0; n <= 18; ++n) {
+        /* Elaboration visits two internal trees. Forming a Sigma,
+         * normalizing its fields and checking the Pair have independent
+         * recurrences. The logical debit is for every occurrence. */
+        int cost = ((14 + 2 * (int)n) << n) - 6;
+        int first = n < 5 ? 0 : cost - 1;
+        for (int fuel = first; fuel <= cost + 1; ++fuel) {
+            CettaEvalEpisode episode = cetta_eval_episode_begin(NULL, fuel);
+            ArenaMark mark = arena_mark(work);
+            RelayJudgment j = relay_judge(&arithmetic, work, &episode, term, type,
+                                          NULL, RELAY_SYNTHESIZE, NULL);
+            assert(j.steps == (uint64_t)(fuel < cost ? fuel : cost));
+            assert(episode.steps_spent == j.steps);
+            assert(episode.budget_remaining + j.steps == (uint64_t)fuel);
+            if (fuel < cost) {
+                assert(episode.completion == CETTA_EVAL_INCOMPLETE_FUEL);
+                assert(j.outcome == CETTA_NIK_OUTCOME_INCOMPLETE);
+            } else {
+                assert(episode.completion == CETTA_EVAL_COMPLETE);
+                assert(j.outcome == CETTA_NIK_OUTCOME_ESTABLISHED);
+                assert(j.type == type);
+            }
+            arena_reset(work, mark);
+        }
+        term = atom_expr3(a, pair, term, term);
+        type = atom_expr3(a, sigma, type, type);
+    }
+
+    /* Both lambdas borrow the very same syntax, including the nested
+     * request to check index zero against Number. Only its binder changes. */
+    Atom *index = parse(fixture, "(idx 0)");
+    Atom *annotated = atom_expr3(a, atom_symbol(a, "Ann"), number_type, index);
+    Atom *lam = atom_expr2(a, atom_symbol(a, "Lam"), annotated);
+    Atom *p = atom_expr3(a, pair, lam, lam);
+    Atom *pi = atom_symbol(a, "Pi"), *boolean = atom_symbol(a, "Bool");
+    Atom *left = atom_expr3(a, pi, number_type, number_type);
+    Atom *right = atom_expr3(a, pi, boolean, number_type);
+    Atom *at[] = { left, right, number_type };
+    for (unsigned i = 0; i < 3; ++i) {
+        CettaEvalEpisode episode = cetta_eval_episode_begin(NULL, -1);
+        Atom *goal = atom_expr3(a, sigma, left, at[i]);
+        Atom *subject = i < 2 ? p : atom_expr3(a, pair, lam, annotated);
+        RelayJudgment j = relay_judge(program, work, &episode, subject, goal, NULL,
+                                      RELAY_SYNTHESIZE, NULL);
+        assert(episode.completion == CETTA_EVAL_COMPLETE);
+        if (!i) {
+            assert(j.outcome == CETTA_NIK_OUTCOME_ESTABLISHED && j.type == goal);
+        } else {
+            assert(j.outcome == CETTA_NIK_OUTCOME_REFUTED && j.reason);
+            assert(!strcmp(j.reason, i == 1 ? "type-mismatch" : "unbound-index"));
+        }
+    }
+
+    /* A different second parameter of the same request is a different key. */
+    Atom *refl = atom_expr2(a, atom_symbol(a, "Refl"), leaf);
+    term = atom_expr3(a, pair, refl, refl);
+    type = parse(fixture, "(Sigma (Id Number 1 1) (Id Number 1 2))");
+    CettaEvalEpisode episode = cetta_eval_episode_begin(NULL, -1);
+    RelayJudgment j = relay_judge(program, work, &episode, term, type, NULL,
+                                  RELAY_SYNTHESIZE, NULL);
+    assert(episode.completion == CETTA_EVAL_COMPLETE);
+    assert(j.outcome == CETTA_NIK_OUTCOME_REFUTED && j.reason && !strcmp(j.reason, "endpoints"));
+}
+
+/* Three logical choices, only the first ready. A count may inspect the
+ * suffix but cannot consume it. Each later delivery prepares at most one
+ * next occurrence, even across a universe collection. */
+static void bounded_reads(Fixture *fixture) {
+    CettaRuntimeSession *s = &fixture->runtime;
+    CettaLibraryContext *ctx = &s->libraries;
+    define(fixture, "(cost a 7)");
+    define(fixture, "(cost b 8)");
+    define(fixture, "(cost a 7)");
+    define(fixture, "(cost a 9)");
+    successful_scan_binds = consumed_bindings = 0;
+    /* Relay looks up &self directly. tMeTTa includes the symbol call. */
+    int select_cost = ctx->session.language_id == CETTA_LANGUAGE_RELAY ? 3 : 4;
+    EvalOutcome result;
+    eval_outcome_init(&result);
+    cetta_tmetta_eval(ctx, &s->space, &s->registry, &fixture->output,
+        parse(fixture, "(match &self (cost a $x) $x)"), select_cost, &result);
+    assert(result.completion == CETTA_EVAL_INCOMPLETE_FUEL && result.steps_spent == (uint64_t)select_cost);
+    assert(!result.results.len && result.frontier);
+    assert(successful_scan_binds == 1 && consumed_bindings == 1);
+    CettaTmettaFrontier info;
+    assert(cetta_tmetta_frontier_info(ctx, result.frontier, &info));
+    assert(info.runnable == 3 && !info.completed && !info.suspended);
+    unsigned first_count = successful_scan_binds;
+    assert(cetta_tmetta_frontier_info(ctx, result.frontier, &info));
+    assert(successful_scan_binds == first_count && consumed_bindings == 1);
+    Atom *handle = atom_deep_copy(&fixture->retained, result.frontier);
+    assert(handle);
+    TermUniverse *u = cetta_library_context_universe(ctx);
+    term_universe_set_collection_mode(u, TERM_UNIVERSE_COLLECTION_RECLAIM);
+    for (unsigned i = 0; i < 3; ++i) {
+        eval_outcome_free(&result);
+        arena_reset(&fixture->output, (ArenaMark){0});
+        assert(term_universe_collect(u, NULL));
+        eval_outcome_init(&result);
+        cetta_tmetta_resume(ctx, &s->space, &s->registry, &fixture->output, handle, 1, &result);
+        unsigned extra = i == 0 ? 1 : 2;
+        assert(result.steps_spent == 1 && successful_scan_binds == first_count + extra);
+        assert(consumed_bindings == 1 + extra);
+        if (i < 2) {
+            assert(result.completion == CETTA_EVAL_INCOMPLETE_FUEL && !result.results.len);
+            assert(cetta_tmetta_frontier_info(ctx, handle, &info));
+            assert(info.runnable == 2 - i && info.completed == i + 1);
+        }
+    }
+    assert(result.completion == CETTA_EVAL_COMPLETE && !result.frontier && result.results.len == 3);
+    number(result.results.items[0], 9);
+    number(result.results.items[1], 7);
+    number(result.results.items[2], 7);
+    assert(!cetta_tmetta_frontier_info(ctx, handle, &info));
+    eval_outcome_free(&result);
+}
+
+/* Interrupt the first advance of an already published read. The index
+ * has lent the row but its environment has not reached the scheduler. */
+static void retry_selection(Fixture *fixture, bool joined) {
+    CettaRuntimeSession *s = &fixture->runtime;
+    CettaLibraryContext *ctx = &s->libraries;
+    CettaNativeMemory *owner = cetta_native_memory_new(UINT64_MAX);
+    CettaNativeMemoryScope memory;
+    assert(owner);
+    cetta_native_memory_enter(&memory, owner);
+    define(fixture, "(phase a 31)");
+    define(fixture, "(phase a 37)");
+    define(fixture, "(phase a 41)");
+    if (joined) define(fixture, "(source inlet a)");
+    EvalOutcome result;
+    eval_outcome_init(&result);
+    consumed_bindings = consumed_joins = 0;
+    const char *query = joined ? "(match &self (, (source inlet $station) (phase $station $x)) $x)"
+                               : "(match &self (phase a $x) $x)";
+    int cost = ctx->session.language_id == CETTA_LANGUAGE_RELAY ? 3 : 4;
+    cetta_tmetta_eval(ctx, &s->space, &s->registry, &fixture->output,
+        parse(fixture, query), cost, &result);
+    assert(result.completion == CETTA_EVAL_INCOMPLETE_FUEL && consumed_bindings == 1);
+    assert(consumed_joins == (joined ? 1u : 0u));
+    Atom *handle = atom_deep_copy(&fixture->retained, result.frontier);
+    assert(handle);
+    eval_outcome_free(&result);
+    matches_until_refusal = 1;
+    eval_outcome_init(&result);
+    cetta_tmetta_resume(ctx, &s->space, &s->registry, &fixture->output, handle, 1, &result);
+    assert(!matches_until_refusal && result.completion == CETTA_EVAL_INCOMPLETE_CAPACITY);
+    assert(!result.results.len && result.frontier && consumed_bindings == 1);
+    eval_outcome_free(&result);
+    cetta_native_memory_clear_failure(owner);
+    CettaTmettaFrontier info;
+    assert(cetta_tmetta_frontier_info(ctx, handle, &info));
+    assert(info.runnable == 3 && !info.completed && consumed_bindings == 1);
+    eval_outcome_init(&result);
+    cetta_tmetta_resume(ctx, &s->space, &s->registry, &fixture->output, handle, -1, &result);
+    assert(result.completion == CETTA_EVAL_COMPLETE && !result.frontier && result.results.len == 3);
+    assert(consumed_bindings == 3);
+    assert(consumed_joins == (joined ? 3u : 0u));
+    number(result.results.items[0], 41);
+    number(result.results.items[1], 37);
+    number(result.results.items[2], 31);
+    eval_outcome_free(&result);
+    cetta_native_memory_leave(&memory);
+    cetta_native_memory_release(owner);
+}
+
+static void retry_stream(Fixture *fixture) { retry_selection(fixture, false); }
+static void retry_join(Fixture *fixture) { retry_selection(fixture, true); }
+
+static void choose_suffix(Fixture *fixture) {
+    /* No branch per ticket even when all tickets have been inspected.
+     * There are also repeated labels and rejected candidates in the pin. */
+    for (unsigned i = 0; i < 80; ++i) {
+        char row[64];
+        snprintf(row, sizeof row, "(sample a %u %u)", i, i);
+        define(fixture, row);
+        if (i % 3 == 0) define(fixture, "(sample a 0 1)");
+    }
+    consumed_bindings = 0;
+    ask(fixture, "(bind! &read (work:live (match &self (sample a $x $x) $x)))");
+    assert(atom_eq(ask(fixture, "(take &read 1 9)"), parse(fixture, "(Page () paused)")));
+    assert(consumed_bindings == 1);
+    number(ask(fixture, "(size-atom (work:choices &read))"), 80);
+    assert(consumed_bindings == 1);
+    assert(tm_named(ask(fixture, "(let (InFlight $ticket $code) "
+        "(index-atom (work:choices &read) 57) (work:select &read $ticket))"), "selected"));
+    assert(consumed_bindings == 3);
+    assert(atom_eq(ask(fixture, "(take &read 2 2)"), parse(fixture, "(Page (22 79) more)")));
+    assert(consumed_bindings == 4);
+    assert(atom_eq(ask(fixture, "(work:view &read)"), parse(fixture, "(Frontier 2 78 0 fifo 11)")));
+    assert(tm_named(ask(fixture, "(work:cancel &read)"), "cancelled"));
+    assert(consumed_bindings == 4);
+}
+
+static void pinned_read_edit(Fixture *fixture) {
+    /* A pending solution can be the last reader of an old structural
+     * value. Observe the suffix after the live record has disappeared. */
+    define(fixture, "(source a (payload left 11))");
+    define(fixture, "(source a (payload right 13))");
+    consumed_bindings = 0;
+    ask(fixture, "(bind! &read (work:live (match &self (source a $x) $x)))");
+    assert(atom_eq(ask(fixture, "(take &read 1 9)"), parse(fixture, "(Page () paused)")));
+    assert(consumed_bindings == 1);
+    ask(fixture, "(remove-atom &self (source a (payload left 11)))");
+    ask(fixture, "(add-atom &self (source a (payload new 17)))");
+    TermUniverse *u = cetta_library_context_universe(&fixture->runtime.libraries);
+    term_universe_set_collection_mode(u, TERM_UNIVERSE_COLLECTION_RECLAIM);
+    assert(term_universe_collect(u, NULL));
+    assert(atom_eq(ask(fixture, "(work:view &read)"), parse(fixture, "(Frontier 0 2 0 fifo 9)")));
+    assert(atom_eq(ask(fixture, "(take &read 2)"),
+                   parse(fixture, "(Page ((payload right 13) (payload left 11)) complete)")));
+    assert(consumed_bindings == 2);
+}
+
+static void check_join_tail(Fixture *fixture, SpaceMatchJoin *reader,
+                            Atom *out, const int *values, size_t count) {
+    size_t i = 0;
+    uint64_t used = 0;
+    for (unsigned attempt = 0; attempt < 100; ++attempt) {
+        SpaceMatchProjectionStatus status = space_match_join_advance(reader, 1, &used);
+        assert(used <= 1);
+        if (status == SPACE_MATCH_PROJECTION_PAUSED) {
+            assert(used == 1);
+            continue;
+        }
+        if (status == SPACE_MATCH_PROJECTION_DONE) {
+            assert(i == count);
+            return;
+        }
+        assert(status == SPACE_MATCH_PROJECTION_ROW && i < count);
+        assert(space_match_join_advance(reader, 1, &used) == status && !used);
+        Bindings row;
+        assert(space_match_join_bind(reader, NULL, &row));
+        number(bindings_apply_graph(&row, &fixture->retained, out), values[i++]);
+        bindings_free(&row);
+        space_match_join_take(reader);
+    }
+    assert(false);
+}
+
+static void joined_read(Fixture *fixture) {
+    define(fixture, "(path a 1)");
+    define(fixture, "(path a 2)");
+    define(fixture, "(sensor 1 11 11)");
+    define(fixture, "(sensor 1 12 12)");
+    define(fixture, "(sensor 2 21 21)");
+    define(fixture, "(sensor 2 22 22)");
+    define(fixture, "(sensor 2 7 9)");
+    Atom *legs = parse(fixture, "((path a $x) (sensor $x $y $y))");
+    Atom *value = legs->expr.elems[1]->expr.elems[2];
+    Space *space = &fixture->runtime.space;
+    SpaceMatchJoin *forward = space_match_join_open(space, legs->expr.elems, 2, false);
+    SpaceMatchJoin *reverse = space_match_join_open(space, legs->expr.elems, 2, true);
+    assert(forward && reverse);
+    uint64_t used = 0;
+    assert(space_match_join_advance(reverse, 0, &used) == SPACE_MATCH_PROJECTION_PAUSED && !used);
+    assert(space_match_join_advance(reverse, 1, &used) == SPACE_MATCH_PROJECTION_PAUSED && used == 1);
+    SpaceMatchJoin *between = space_match_join_clone(reverse);
+    assert(between);
+    assert(space_match_join_advance(reverse, 100, &used) == SPACE_MATCH_PROJECTION_ROW);
+    SpaceMatchJoin *held = space_match_join_clone(reverse);
+    assert(held);
+    space_match_join_take(reverse);
+    consumed_bindings = consumed_joins = 0;
+    ask(fixture, "(bind! &read (work:live (match &self (, (path a $x) (sensor $x $y $y)) $y)))");
+    assert(atom_eq(ask(fixture, "(take &read 1 9)"), parse(fixture, "(Page () paused)")));
+    assert(consumed_bindings == 1 && consumed_joins == 1);
+    ask(fixture, "(remove-atom &self (sensor 1 11 11))");
+    ask(fixture, "(remove-atom &self (sensor 2 21 21))");
+    ask(fixture, "(add-atom &self (sensor 1 99 99))");
+    TermUniverse *u = cetta_library_context_universe(&fixture->runtime.libraries);
+    term_universe_set_collection_mode(u, TERM_UNIVERSE_COLLECTION_RECLAIM);
+    assert(term_universe_collect(u, NULL));
+    const int asc[] = {11, 12, 21, 22}, desc[] = {22, 21, 12, 11};
+    check_join_tail(fixture, reverse, value, desc + 1, 3);
+    space_match_join_free(reverse);
+    check_join_tail(fixture, between, value, desc, 4);
+    check_join_tail(fixture, held, value, desc, 4);
+    check_join_tail(fixture, forward, value, asc, 4);
+    space_match_join_free(held);
+    space_match_join_free(between);
+    space_match_join_free(forward);
+    number(ask(fixture, "(size-atom (work:choices &read))"), 4);
+    assert(consumed_joins == 1);
+    assert(tm_named(ask(fixture, "(let (InFlight $id $next) (index-atom (work:choices &read) 2)"
+                                  " (work:select &read $id))"), "selected"));
+    assert(consumed_joins == 3);
+    assert(atom_eq(ask(fixture, "(take &read 4)"), parse(fixture, "(Page (12 22 21 11) complete)")));
+    assert(consumed_joins == 4);
+}
+
+static void he_scan(Fixture *fixture) {
+    define(fixture, "(cost a 9)");
+    successful_scan_binds = 0;
+    number(ask(fixture, "(match &self (cost a $x) $x)"), 9);
+    assert(successful_scan_binds == 1);
+    define(fixture, "(path harbour a)");
+    joined_bindings = 0;
+    number(ask(fixture, "(match &self (, (path harbour $hub) (cost $hub $x)) $x)"), 9);
+    assert(joined_bindings == 1);
+}
+
+static void join_admission_changes(Fixture *fixture) {
+    Space *space = &fixture->runtime.space;
+    define(fixture, "(path a 1)");
+    define(fixture, "(sensor 1 11)");
+    define(fixture, "(sensor 1 12)");
+    Atom *legs = parse(fixture, "((path a $x) (sensor $x $y))");
+    Atom **patterns = legs->expr.elems;
+    /* A successful traversal can certify slots for the same head and
+     * arity. Appending a structured cell must still decline the join. */
+    SpaceMatchJoin *first = space_match_join_open(space, patterns, 2, true);
+    assert(first);
+    space_match_join_free(first);
+    ask(fixture, "(add-atom &self (sensor 1 (tag 13)))");
+    assert(!space_match_join_open(space, patterns, 2, true));
+    /* An unordered removal moves the last row into a certified slot. */
+    ask(fixture, "(remove-atom &self (sensor 1 11))");
+    assert(!space_match_join_open(space, patterns, 2, false));
+    ask(fixture, "(remove-atom &self (sensor 1 (tag 13)))");
+    ask(fixture, "(add-atom &self (sensor 1 14))");
+    SpaceMatchJoin *late = space_match_join_open(space, patterns, 2, false);
+    assert(late);
+    const int asc[] = {12, 14};
+    check_join_tail(fixture, late, patterns[1]->expr.elems[2], asc, 2);
+    space_match_join_free(late);
+    /* A stored variable can meet a read that used to contain only scalars. */
+    define(fixture, "(sensor 1 $reading)");
+    assert(!space_match_join_open(space, patterns, 2, true));
+
+    define(fixture, "(cost 1 4)");
+    Atom *other = parse(fixture, "((path a $x) (cost $x $y))");
+    SpaceMatchJoin *known = space_match_join_open(space, other->expr.elems, 2, false);
+    assert(known);
+    space_match_join_free(known);
+    define(fixture, "($head 1 6)");
+    assert(!space_match_join_open(space, other->expr.elems, 2, true));
+}
+
 static void paused_beside_linked_space(Fixture *fixture) {
+    relay_shared_terms(fixture);
     Space linked;
     assert(space_try_init_with_universe(&linked,
         cetta_library_context_universe(&fixture->runtime.libraries)));
@@ -1493,6 +1884,16 @@ static void tmetta_checks(Fixture *fixture) {
 
 int main(int argc, char **argv) {
     (void)argc;
+    in_session(CETTA_LANGUAGE_HE, argv[0], he_scan);
+    in_session(CETTA_LANGUAGE_RELAY, argv[0], bounded_reads);
+    in_session(CETTA_LANGUAGE_RELAY, argv[0], retry_stream);
+    in_session(CETTA_LANGUAGE_RELAY, argv[0], retry_join);
+    in_session(CETTA_LANGUAGE_TMETTA, argv[0], retry_join);
+    in_session(CETTA_LANGUAGE_RELAY, argv[0], choose_suffix);
+    in_session(CETTA_LANGUAGE_RELAY, argv[0], pinned_read_edit);
+    in_session(CETTA_LANGUAGE_RELAY, argv[0], joined_read);
+    in_session(CETTA_LANGUAGE_RELAY, argv[0], join_admission_changes);
+    in_session(CETTA_LANGUAGE_TMETTA, argv[0], bounded_reads);
     in_session(CETTA_LANGUAGE_TMETTA, argv[0], tmetta_checks);
     in_session(CETTA_LANGUAGE_RELAY, argv[0], paused_beside_linked_space);
     puts("PASS: tmetta full answers, escaped thunks, resumable frontiers, shared DAGs and atomic publication");

@@ -84,6 +84,17 @@ static void run_case(const char *name, CettaLpNativeGrammar *g,
         cetta_lp_native_glr_prepared_import_program(&restored, &stored, &stored_prediction, error, sizeof(error));
     expect(frozen, "corridor restores existing actions and state-index without table construction");
     if (frozen) {
+        /* Fail after the production and prediction tables have moved.
+         * The imported owner must remain usable for the next parse. */
+        if (stored.goto_len) {
+            void *previous = restored.implementation;
+            uint32_t target = stored.gotos[0];
+            stored.gotos[0] = stored.summary.state_len;
+            expect(!cetta_lp_native_glr_prepared_import_program(&restored, &stored, &stored_prediction,
+                error, sizeof(error)) && restored.implementation == previous,
+                "invalid goto after table transfer preserves the previous parser");
+            stored.gotos[0] = target;
+        }
         cetta_lp_native_glr_prepared_free(&owner);
         expect(cetta_lp_native_glr_prepared_parse_owned_utf8_deterministic_forest(&restored,
             terminals, terminal_len, source, source_len, UINT32_MAX, &outcome, &forest, error, sizeof(error)) &&

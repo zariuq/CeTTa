@@ -33,3 +33,14 @@ no
 (next 2 1 (3))
 other
 first
+ok
+no
+no
+yes
+no
+(ok)
+()
+(yes other)
+(other)
+no
+yes

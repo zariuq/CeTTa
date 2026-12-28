@@ -16,8 +16,7 @@ static _Thread_local TfProcessOptions transform_options;
 extern char **environ;
 
 /* Process options are sampled together on first use. One environment walk
- * avoids repeating two absent-key searches on a cold firing. As with the
- * engine selector, no environment string is retained. */
+ * avoids repeated absent-key searches. No environment string is retained. */
 static void transform_options_init(void) {
     if (transform_options.ready) return;
     TfProcessOptions options = {.receipts = true};

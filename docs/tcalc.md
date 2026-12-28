@@ -316,6 +316,22 @@ and proper rewrites. Its witness contains an ordered list of ordinary
 at their formed endpoints. The empty path proves reflexivity. A scoped
 premise can cite `(prove SORT LEFT ~>* RIGHT)` once it has both endpoints.
 
+An existential search can omit specified states of its outer path:
+
+```lisp
+(prove T (A) ~>* (D) (avoiding (at T (B)) (at T (C))))
+```
+
+Each key is a closed pair of sort and term in the representation used
+by the frontier. Binder names may differ. The comparison is by exact
+term identity, not convertibility. It covers both endpoints and works
+in both directions of equation search. The same option works with
+`=` and `~>`. It does not change the premises of a rule, enter the
+returned proof, or supply a witness to `check-proof`. Replay still
+checks the unmodified claim. A refusal with exclusions is not a
+refutation of the unrestricted claim. The option is for contextual
+proof search, not listings or whole judgment trees.
+
 `(under (premises PREMISE ...) (prove SORT LEFT ~>* RIGHT))` searches
 relative to the supplied typed premises. The premises use the same forms
 as guards on rewrites and equations, including scoped premises. A witness
@@ -2180,6 +2196,8 @@ cycle through a looked-up step (`independent_cycle`).
 | `tiles_2x3` | a sliding puzzle: exploration visits each reachable board once, 6!/2 = 360 of them; the same two rules visit the 9!/2 = 181,440 boards of the 3x3 puzzle |
 | `fresh_unknowns` | a variable only a make mentions is a fresh unknown; an unknown is not a name, so an atom it may equal is no longer known absent |
 | `cycle`, `grows_forever` | an infinite run reported as a cycle; a run that ends the budget |
+| `road_to_the_sea` | which places of a map can be reached: a walk shows that one can, a finished search that one cannot; on an endless road no search finishes, and a region that every road keeps shows the absence; the region is a predicate that the rule has as an unknown, and of the two that are declared the one that fits is found |
+| `absence_for_a_fresh_name` | what is absent for a fresh name can hold for a number, and so can what is `apart` from it; a premise under `fresh` says "for all" only without both |
 | `bag_rules_take_two_copies`, `bag_rules_reads_share`, `bag_rules_take_one_of_two`, `bag_rules_count`, each with a `_set` twin | rules over a multiset of atoms, under both stores: two takes need two distinct occurrences (a conjunctive match in HE or PeTTa succeeds on one copy), two reads may share one, a take leaves the other copy, a count counts occurrences |
 | `beyond_rho_absence`, `beyond_rho_three_way_join`, `beyond_rho_told_equations`, `beyond_rho_counts` | steps rho cannot make: a firing disabled by an atom being added, an atomic three-way join that elects from a symmetric table, an equation told about an unknown that makes an atom known absent, and an exact count |
 | `typed_rules_by_depth`, `typed_rules_from_a_source`, `typed_rules_backward` | chaining over typed rules, a rule read off its type `(-> PREMISE ... CONCLUSION)`: under `every` the n-th state of a run holds the proofs of depth n; chaining from a source is an atom taken and made again along each chain, with every conclusion an outcome; backward, a goal's proof is an unknown that each rule applied tells the shape of, its premises goals that share their unknowns, and the dead ends are outcomes with goals left |

@@ -8,6 +8,14 @@
 !(change-state! &held ())
 !(change-state! &extra 1000000)
 
+; Two parameters precede a group with one public family and two
+; nested families. All three need motives. Only constructors need
+; minor premises, including the constructors of nested families.
+!(answers "motive, minor and field positions"
+   (collapse (kernel:positions 2 3 4)) (Positions 5 8 12))
+!(answers "no methods for a constructorless family"
+   (collapse (kernel:positions 0 1 0)) (Positions 1 2 2))
+
 ; ---- Parts of a message, by the places and keys that lead to them.
 (= (get $x $path)
    (case $path
@@ -243,14 +251,46 @@
      (put $question $path (cons $first $records))))
 (= (after-reading $message $question)
    (case $message
-     (((Types $lines)
-       (refused "extra decoded constructor" (collapse (kernel:block (extra-record $question (2)) $lines))))
+     (((Record (JsonObject ((JsonPair "inductive" $info))))
+       (let* (($owner (get $info ("types" 0))) ($rec (get $info ("recs" 0)))
+              ($_raw (holds "read the historical type" (collapse (let $_ (kernel:do ReadType $owner) true))))
+              ($_r (refused "a numeral in place of isRec"
+                         (collapse (kernel:do ReadType (put $owner ("isRec") 1)))))
+              ($_f (refused "a numeral in place of isReflexive"
+                         (collapse (kernel:do ReadType (put $owner ("isReflexive") 0))))))
+         (refused "an arbitrary K flag" (collapse (kernel:do ReadRecursor (put $rec ("k") Unknown))))))
+      ((Types $lines)
+       (let* (($_owner (refused "the constructor claims another owner"
+                         (collapse (kernel:block (put $question (2 0 5 1) 0) $lines))))
+              ($_index (refused "the constructor claims another position"
+                         (collapse (kernel:block (put $question (2 0 5 2) 1) $lines))))
+              ($_params (refused "the constructor claims more parameters"
+                         (collapse (kernel:block (put $question (2 0 5 3) 2) $lines)))))
+         (refused "extra decoded constructor" (collapse (kernel:block (extra-record $question (2)) $lines)))))
       ((Fields $proofs $containers)
        (let* (($_extra (refused "extra decoded recursor"
                           (collapse (kernel:generated (extra-record $question (3)) $proofs $containers))))
               ($_type (changed-fact "type family" $question (1 0 4 1) () $proofs $containers))
               ($_params (changed-fact "type parameters" $question (1 0 4 2) 2 $proofs $containers))
               ($_nested (changed-fact "type nesting" $question (1 0 4 4) 1 $proofs $containers))
+              ($_idx (changed-fact "the type gained an index" $question (1 0 4 3) 1 $proofs $containers))
+              ($_nf (changed-fact "the constructor gained a field" $question (9 0 3) 1 $proofs $containers))
+              ($_nm (changed-fact "a different minor count" $question (3 0 4 4) 1 $proofs $containers))
+              ($_ni (changed-fact "a different recursor index count" $question (3 0 4 5) 1 $proofs $containers))
+              ($_k (changed-fact "a different recursor K flag" $question (3 0 4 6) true $proofs $containers))
+              ($text (get $question (3 0 2 2))) ((Pi $domain $body) (kernel:form $text))
+              ($prop (kernel:node (Sort Zero)))
+              ($_ty (changed-fact "a different recursor body" $question (3 0 2 2)
+                                (kernel:node (Pi $domain $prop)) $proofs $containers))
+              ($_param (changed-fact "a different recursor parameter cannot add an unchecked claim"
+                         $question (3 0 2 2) (kernel:node (Pi $prop $body)) $proofs $containers))
+              ($other (get $question (3 0 3 1 "ctor")))
+              ($_ctor (changed-fact "an equation for the other constructor" $question
+                                  (3 0 3 0 "ctor") $other $proofs $containers))
+              ($_fields (changed-fact "an equation for another field count" $question
+                                    (3 0 3 0 "nfields") 1 $proofs $containers))
+              ($_body (changed-fact "an equation with another body" $question
+                                  (3 0 3 0 "rhs") (get $question (3 0 3 1 "rhs")) $proofs $containers))
               ($_family (changed-fact "recursor family" $question (3 0 4 1) () $proofs $containers))
               ($_rec (changed-fact "recursor parameters" $question (3 0 4 2) 2 $proofs $containers)))
          (changed-fact "recursor motives" $question (3 0 4 3) 2 $proofs $containers)))

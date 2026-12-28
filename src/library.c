@@ -650,17 +650,20 @@ bool cetta_library_context_try_init_for_language_profile(CettaLibraryContext *ct
      * rules, which compiles them from this program's occurrence plans. */
     bool needs_occurrence_program =
         language_id == CETTA_LANGUAGE_PETTA ||
+        language_id == CETTA_LANGUAGE_RELAY ||
         language_id == CETTA_LANGUAGE_HE ||
         ctx->prime_relational_plan_enabled ||
         portable_relational_control_requested;
     ctx->petta_program = needs_occurrence_program
-        ? petta_program_new_with_rules(CETTA_RULE_SYNTAX_ORDINARY |
+        ? petta_program_new_ordered(CETTA_RULE_SYNTAX_ORDINARY |
             ((profile && (profile->id == CETTA_PROFILE_PETTA_EXTENDED ||
                           profile->id == CETTA_PROFILE_HE_EXTENDED))
                 ? (CETTA_RULE_SYNTAX_DIRECTIONAL |
                    CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) : 0u) |
             (cetta_language_rules_need_named_head(language_id)
-                ? CETTA_RULE_SYNTAX_NAMED_HEAD : 0u)) : NULL;
+                ? CETTA_RULE_SYNTAX_NAMED_HEAD : 0u),
+            language_id == CETTA_LANGUAGE_RELAY ? CETTA_EQUATIONS_NEWEST_FIRST
+                                               : CETTA_EQUATIONS_OLDEST_FIRST) : NULL;
     if (needs_occurrence_program && !ctx->petta_program) return false;
     if (language_id == CETTA_LANGUAGE_PETTA)
         petta_program_set_translator_host(ctx->petta_program, &(PettaTranslatorHost){
@@ -9221,6 +9224,7 @@ typedef struct {
     void *context;
     CettaEvalCompletion completion;
     bool refused;
+    bool relay_waiting;
     AtomId *forms;
     int form_count;
 } CettaDocumentExecution;
@@ -9397,6 +9401,16 @@ static bool cetta_library_petta_execute_listed_document_ids(
                 eval_form, source_plan, &observed);
             ResultSet *results = &observed.results;
             if (execution) {
+                /* The interactive reader observes each directive. An import or
+                 * a text runner still requires a complete document. */
+                bool waiting = execution->forms && execution->observer &&
+                    ctx->session.language_id == CETTA_LANGUAGE_RELAY &&
+                    observed.completion == CETTA_EVAL_INCOMPLETE_SUSPENDED;
+                if (waiting && (!observed.frontier ||
+                        !cetta_relay_preview_pending(ctx, observed.frontier, eval_arena, results))) {
+                    waiting = false;
+                    observed.completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
+                }
                 execution->completion = observed.completion;
                 bool accepted = !execution->observer ||
                     execution->observer(execution->context, &observed);
@@ -9406,7 +9420,10 @@ static bool cetta_library_petta_execute_listed_document_ids(
                     execution->refused = true;
                     return false;
                 }
-                if (execution->completion != CETTA_EVAL_COMPLETE) {
+                if (waiting) {
+                    execution->relay_waiting = true;
+                    execution->completion = CETTA_EVAL_COMPLETE;
+                } else if (execution->completion != CETTA_EVAL_COMPLETE) {
                     if (failure_out)
                         *failure_out = CETTA_PETTA_DOCUMENT_EVAL_FAILED;
                     return false;
@@ -11478,6 +11495,10 @@ static bool cetta_library_run_text_internal(CettaLibraryContext *ctx, Space *spa
     bool ok = cetta_library_petta_execute_document_ids(
         ctx, work, arena, persistent, registry, ids, count,
         NULL, NULL, observer, observer_context, execution, &failure, error_out);
+    if (ok && execution && execution->relay_waiting) {
+        execution->completion = CETTA_EVAL_INCOMPLETE_SUSPENDED;
+        ok = false;
+    }
     if (report) {
         report->completion = execution ? execution->completion : CETTA_EVAL_COMPLETE;
         report->detail = error_out ? *error_out : NULL;

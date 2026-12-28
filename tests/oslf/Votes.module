@@ -1,0 +1,18 @@
+-- Each vote is itself a process and can occur in a parallel composition.
+Module Votes {
+  Theory Votes() {
+    Types { Space; Who; What; }
+    Terms {
+      "Nil" . |- "0" : Space;
+      "Par" . ps:HashBag(Space) |- "{" ps sep("|") "}" : Space ![flatten, unit "Nil"];
+      "Vote" . w:Who, c:What |- : Space;
+      "Ann" . |- : Who; "Ben" . |- : Who; "Cid" . |- : Who;
+      "Yes" . |- : What; "No" . |- : What;
+    }
+    Rewrites {
+      "Change" . w:Who, rest:HashBag(Space) |-
+        {"Vote"(w,"Yes"), ...rest} ~> {"Vote"(w,"No"), ...rest};
+    }
+  }
+  theory Votes()
+}

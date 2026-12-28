@@ -1,0 +1,21 @@
+; The same higher-order rule has an actual choice on north. Each other
+; channel can proceed independently. Everyone reads the same permission.
+(step one)
+(store multiset)
+(observe outcomes)
+(rule communicate
+  (take (send $c $payload)
+        (receive (value. (@apply $k value)) $c))
+  (read (allowed))
+  (make (reply $c (@apply $k $payload))))
+(send east a)
+(receive (eastValue. (delivered eastValue)) east)
+(send north b)
+(receive (northValue. (deliver northValue)) north)
+(send west d)
+(receive (westValue. (deliver westValue)) west)
+(send south c)
+(receive (outer. (inner. (pair outer inner))) south)
+
+(allowed)
+(send north another)

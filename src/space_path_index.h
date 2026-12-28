@@ -311,6 +311,10 @@ bool space_head_index_open_key(Space *space, SymbolId head, CettaExprLen length,
 /* Retain this index only under a pinned occurrence view. No occurrences are lent
  * here; first construction builds the Space's shared head projection. */
 CettaSpaceHeadIndex *space_head_index_prepare(Space *space);
+/* Bit i (1..31) proves every candidate for this head and length
+ * has a signed 32-bit integer at position i. Zero is no certificate.
+ * The guarantee expires at the next insertion or change of view. */
+uint32_t space_head_i32_columns(Space *space, SymbolId head, CettaExprLen length);
 /* Open the head and arity postings at the first slot of a pinned read.
  * The view's marks and ceiling govern which candidates are visible. */
 void space_head_index_open_captured(CettaSpaceHeadIndex *index, SymbolId head,
@@ -329,6 +333,14 @@ bool space_head_index_select_heads_from(const CettaSpaceHeadIndex *index,
 bool space_head_index_next(CettaSpaceHeadCursor *cursor, CettaIndex ceiling,
                            const uint64_t *marks, CettaIndex mark_occurrences,
                            CettaIndex *occurrence_out);
+/* Start at the lower bounds of a captured ceiling. The occurrence reader
+ * checks the marks on its own pin, including those detached by a write. */
+bool space_head_index_previous(CettaSpaceHeadCursor *cursor, CettaIndex *occurrence_out);
+/* Only for a forward scalar validation of an unmarked, complete posting.
+ * The keyed prefix is shared. Open and universal rows are always visited.
+ * Publish only after the remaining rows have all passed the check. */
+void space_head_index_skip_checked_scalars(CettaSpaceHeadCursor *cursor);
+void space_head_index_note_checked_scalars(const CettaSpaceHeadCursor *cursor);
 void space_head_index_note_add(Space *space, AtomId id, CettaIndex slot);
 /* An unordered removal: the occurrence at `removed_occurrence` leaves and the last occurrence, at
  * `moved_from`, takes its place; the index keeps both in slot order, or is

@@ -27,10 +27,10 @@ def main(binary):
         source = Path(work) / "colors.metta"
         source.write_text("\n".join(program) + "\n")
         for dialect in ("he", "petta"):
-            for engine in ("direct", "tcalc"):
+            for carrier in ("host", "terms"):
                 result = subprocess.run(
                     [binary, "--lang", dialect, "--profile", "extended", str(source)],
-                    env=dict(os.environ, CETTA_TRANSFORM_ENGINE=engine),
+                    env=dict(os.environ, CETTA_TRANSFORM_TCALC_CARRIER=carrier),
                     capture_output=True, text=True, check=True)
                 observed = re.findall(r"^\[?\(observed \(([^()]*)\)\)\]?$", result.stdout, re.M)
                 before = "red blue red"
@@ -39,7 +39,7 @@ def main(binary):
                 # strategy can move the last occurrence into the vacated slot.
                 if (observed[:2] != [before, before] or
                         [" ".join(sorted(row.split())) for row in observed[2:]] != after):
-                    raise AssertionError((dialect, engine, result.stdout, result.stderr))
+                    raise AssertionError((dialect, carrier, result.stdout, result.stderr))
     print("PASS: ordered color reads, exact and open removal in HE and PeTTa")
 
 

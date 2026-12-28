@@ -674,7 +674,14 @@ def spelling(source: str, dialect: str) -> str:
     for form in forms:
         if (isinstance(form, list) and len(form) == 3 and
                 isinstance(form[0], Symbol) and form[0] == "="):
-            form[2] = minimal_handoff(form[2])
+            body = minimal_handoff(form[2])
+            # A one-field projection consumes a value in Relay. The
+            # projected slot is already a value, even if it is code.
+            if dialect == "relay" and structural_projection(body):
+                source, branches = body[1][1:]
+                pattern = branches[0][0]
+                body = [Symbol("let"), pattern, source, pattern[1]]
+            form[2] = body
     operations, natives = handoff_heads(forms)
     dropped = operations | natives
     computed = computed_by_natives(forms) if dialect == "petta" else {}

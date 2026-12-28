@@ -619,18 +619,23 @@ bool cetta_tuple_table_trim(CettaTupleTable *table) {
     return true;
 }
 
-bool cetta_tuple_table_contains(const CettaTupleTable *table,
+uint32_t cetta_tuple_table_position(const CettaTupleTable *table,
                                 const CettaDenseId *tuple) {
     if (!table || !tuple || table->count == 0u)
-        return false;
+        return UINT32_MAX;
     uint32_t numbers[CETTA_TUPLE_MAX_ARITY];
     for (uint32_t c = 0u; c < table->arity; c++) {
         numbers[c] = number_find(table, tuple[c]);
         if (numbers[c] == UINT32_MAX)
-            return false;
+            return UINT32_MAX;
     }
     return hash_find(table, numbers, tuple_hash(numbers, table->arity),
-                     NULL) != UINT32_MAX;
+                     NULL);
+}
+
+bool cetta_tuple_table_contains(const CettaTupleTable *table,
+                                const CettaDenseId *tuple) {
+    return cetta_tuple_table_position(table, tuple) != UINT32_MAX;
 }
 
 /* Visit or count the tuples matching FIXED: VISIT NULL counts into *COUNT.

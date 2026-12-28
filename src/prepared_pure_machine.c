@@ -15,6 +15,7 @@
 #include "stats.h"
 #include "symbol.h"
 #include "u64_index.h"
+#include "var_index.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -70,8 +71,6 @@ typedef struct {
     uint32_t first_child;
     uint32_t child_count;
     uint32_t auxiliary;
-    uint32_t first_live_slot;
-    uint32_t live_slot_count;
     bool call_arguments_are_values;
     bool tail_position;
     /* A register over typed structural operands: bit i marks operand i as a
@@ -113,6 +112,8 @@ typedef struct {
     /* An admitted first-order equality pattern, without cons/list views.
      * Closed subtrees compare literally and cannot add bindings. */
     bool first_order;
+    /* Every part of this source pattern is matched structurally. */
+    bool view_free;
     /* Distinct fresh variables only, the head among them: element i binds
      * bind_vars[first_var + i]. */
     bool fresh_tuple;
@@ -202,6 +203,7 @@ typedef struct {
      * match_register_count registers, the first `arity` holding the
      * arguments. */
     bool compiled_match;
+    bool view_free;
     uint32_t first_match_op;
     uint32_t match_op_count;
     uint32_t match_register_count;
@@ -756,6 +758,11 @@ typedef struct {
     size_t aside_cap;
     /* A retirement could not be recorded: no variable binds afresh. */
     bool retire_lost;
+    /* Lean-proved CettaVarIndex tables (VariableIndex.lean) activated past
+     * CETTA_VAR_INDEX_SCAN so deep lexical scopes compile in O(N). */
+    CettaVarIndex binding_index;
+    CettaVarIndex retired_index;
+    bool has_shadow;
 } PreparedPureCompileContext;
 
 typedef struct {
@@ -907,14 +914,13 @@ struct CettaPreparedPureProgram {
     PreparedPureBindVar *bind_vars;
     size_t bind_var_len;
     size_t bind_var_cap;
-    uint32_t *live_slots;
-    size_t live_slot_len;
-    size_t live_slot_cap;
-    /* Where a slot was last put into live_slots, for a slot below the
-     * capacity: a place that holds another slot now, or none, says that it
-     * is not there. */
-    size_t *live_slot_places;
-    size_t live_slot_place_cap;
+    /* Reusable GC-time DFS scratch for on-demand dead-slot trimming: avoids
+     * O(N^2) compile-time live_slots materialization across deep spines. */
+    uint32_t *live_walk_stack;
+    size_t live_walk_stack_cap;
+    uint32_t *live_walk_seen;
+    size_t live_walk_seen_cap;
+    uint32_t live_walk_epoch;
     uint32_t *argument_slots;
     size_t argument_slot_len;
     size_t argument_slot_cap;
@@ -2076,27 +2082,6 @@ static size_t prepared_pure_gc_trigger_bytes(
         arena_mark_accounted_live_bytes(anchor), fresh_threshold);
 }
 
-static bool prepared_pure_mark_node_live_slots(
-    CettaPreparedPureProgram *program, uint32_t node_index,
-    uint32_t local_base) {
-    if (!program || node_index >= program->node_len)
-        return false;
-    const PreparedPureNode *node = &program->nodes[node_index];
-    if (node->first_live_slot > program->live_slot_len ||
-        node->live_slot_count >
-            program->live_slot_len - node->first_live_slot)
-        return false;
-    for (uint32_t i = 0u; i < node->live_slot_count; i++) {
-        uint32_t relative =
-            program->live_slots[node->first_live_slot + i];
-        size_t absolute = (size_t)local_base + relative;
-        if (absolute >= program->slot_len)
-            return false;
-        program->slot_live[absolute] = 1u;
-    }
-    return true;
-}
-
 static bool prepared_pure_mark_bind_prebound_slots(
     CettaPreparedPureProgram *program, const PreparedPureNode *node,
     uint32_t local_base) {
@@ -2121,9 +2106,61 @@ static bool prepared_pure_mark_bind_prebound_slots(
     return true;
 }
 
+static bool prepared_pure_mark_node_live_slots(
+    CettaPreparedPureProgram *program, uint32_t root_index,
+    uint32_t local_base, uint32_t epoch) {
+    if (!program || root_index >= program->node_len)
+        return false;
+    if (program->live_walk_seen[root_index] == epoch)
+        return true;
+    size_t sp = 0u;
+    if (!prepared_pure_reserve(
+            (void **)&program->live_walk_stack,
+            sizeof(*program->live_walk_stack),
+            &program->live_walk_stack_cap, 1u))
+        return false;
+    program->live_walk_seen[root_index] = epoch;
+    program->live_walk_stack[sp++] = root_index;
+    while (sp > 0u) {
+        uint32_t idx = program->live_walk_stack[--sp];
+        const PreparedPureNode *node = &program->nodes[idx];
+        if (node->kind == PREPARED_PURE_SLOT ||
+            node->kind == PREPARED_PURE_EVAL_SLOT) {
+            size_t absolute = (size_t)local_base + node->auxiliary;
+            if (absolute >= program->slot_len)
+                return false;
+            program->slot_live[absolute] = 1u;
+        } else if (node->kind == PREPARED_PURE_BIND) {
+            if (!prepared_pure_mark_bind_prebound_slots(
+                    program, node, local_base))
+                return false;
+        }
+        if (node->child_count == 0u)
+            continue;
+        if (node->first_child > program->child_len ||
+            node->child_count > program->child_len - node->first_child)
+            return false;
+        if (!prepared_pure_reserve(
+                (void **)&program->live_walk_stack,
+                sizeof(*program->live_walk_stack),
+                &program->live_walk_stack_cap, sp + node->child_count))
+            return false;
+        for (uint32_t i = 0u; i < node->child_count; i++) {
+            uint32_t child = program->children[node->first_child + i];
+            if (child >= program->node_len)
+                return false;
+            if (program->live_walk_seen[child] != epoch) {
+                program->live_walk_seen[child] = epoch;
+                program->live_walk_stack[sp++] = child;
+            }
+        }
+    }
+    return true;
+}
+
 static bool prepared_pure_mark_frame_live_slots(
     CettaPreparedPureProgram *program,
-    const PreparedPureFrame *frame) {
+    const PreparedPureFrame *frame, uint32_t epoch) {
     if (!program || !frame)
         return false;
     if (frame->node == PREPARED_PURE_RUNTIME_NODE)
@@ -2140,12 +2177,12 @@ static bool prepared_pure_mark_frame_live_slots(
         node->kind == PREPARED_PURE_EVAL_SLOT) {
         return frame->state != 0u ||
                prepared_pure_mark_node_live_slots(
-                   program, frame->node, frame->local_base);
+                   program, frame->node, frame->local_base, epoch);
     }
     if (node->kind == PREPARED_PURE_BIND) {
         if (frame->state == 0u)
             return prepared_pure_mark_node_live_slots(
-                program, frame->node, frame->local_base);
+                program, frame->node, frame->local_base, epoch);
         if (frame->state == 1u) {
             return prepared_pure_mark_bind_prebound_slots(
                        program, node, frame->local_base) &&
@@ -2153,32 +2190,32 @@ static bool prepared_pure_mark_frame_live_slots(
                    prepared_pure_mark_node_live_slots(
                        program,
                        program->children[node->first_child + 1u],
-                       frame->local_base);
+                       frame->local_base, epoch);
         }
         return true;
     }
     if (node->kind == PREPARED_PURE_IF) {
         if (frame->state == 0u)
             return prepared_pure_mark_node_live_slots(
-                program, frame->node, frame->local_base);
+                program, frame->node, frame->local_base, epoch);
         if (frame->state == 1u) {
             if (node->child_count != 3u)
                 return false;
             return prepared_pure_mark_node_live_slots(
                        program,
                        program->children[node->first_child + 1u],
-                       frame->local_base) &&
+                       frame->local_base, epoch) &&
                    prepared_pure_mark_node_live_slots(
                        program,
                        program->children[node->first_child + 2u],
-                       frame->local_base);
+                       frame->local_base, epoch);
         }
         return true;
     }
 
     if (frame->state == 0u)
         return prepared_pure_mark_node_live_slots(
-            program, frame->node, frame->local_base);
+            program, frame->node, frame->local_base, epoch);
     if (frame->state != 1u)
         return true;
     if (frame->child_index >= node->child_count)
@@ -2187,16 +2224,17 @@ static bool prepared_pure_mark_frame_live_slots(
          i < node->child_count; i++) {
         if (!prepared_pure_mark_node_live_slots(
                 program, program->children[node->first_child + i],
-                frame->local_base))
+                frame->local_base, epoch))
             return false;
     }
     return true;
 }
 
-/* Compile-time node descriptors determine the exact positional environment
- * roots of every active continuation state.  Clearing the complement before
- * evacuation both trims environments and prevents stale from-space pointers
- * from surviving in slots the machine has proved it will never read again. */
+/* On-demand node traversal determines the exact positional environment
+ * roots of every active continuation state.  Sharing one visited epoch per
+ * contiguous local_base keeps deep intra-equation continuation stacks O(N).
+ * Clearing the complement before evacuation both trims environments and
+ * prevents stale from-space pointers from surviving in dead slots. */
 static bool prepared_pure_trim_dead_slots(
     CettaPreparedPureProgram *program) {
     if (!program || !prepared_pure_reserve(
@@ -2205,9 +2243,34 @@ static bool prepared_pure_trim_dead_slots(
         return false;
     if (program->slot_len > 0u)
         memset(program->slot_live, 0, program->slot_len);
+    if (program->node_len > 0u) {
+        size_t old_cap = program->live_walk_seen_cap;
+        if (!prepared_pure_reserve(
+                (void **)&program->live_walk_seen,
+                sizeof(*program->live_walk_seen),
+                &program->live_walk_seen_cap, program->node_len))
+            return false;
+        if (program->live_walk_seen_cap > old_cap)
+            memset(program->live_walk_seen + old_cap, 0,
+                   (program->live_walk_seen_cap - old_cap) *
+                       sizeof(*program->live_walk_seen));
+    }
+    uint32_t active_base = UINT32_MAX;
+    uint32_t epoch = 0u;
     for (size_t i = 0u; i < program->frame_len; i++) {
-        if (!prepared_pure_mark_frame_live_slots(
-                program, &program->frames[i]))
+        const PreparedPureFrame *frame = &program->frames[i];
+        if (frame->node != PREPARED_PURE_RUNTIME_NODE &&
+            (epoch == 0u || active_base != frame->local_base)) {
+            if (++program->live_walk_epoch == 0u) {
+                if (program->node_len > 0u)
+                    memset(program->live_walk_seen, 0,
+                           program->node_len * sizeof(*program->live_walk_seen));
+                program->live_walk_epoch = 1u;
+            }
+            epoch = program->live_walk_epoch;
+            active_base = frame->local_base;
+        }
+        if (!prepared_pure_mark_frame_live_slots(program, frame, epoch))
             return false;
     }
     uint64_t live = 0u;
@@ -2989,11 +3052,41 @@ Atom *cetta_prepared_pure_equation_instance(
     return instance;
 }
 
+static void prepared_pure_context_sync_binding_index(
+    PreparedPureCompileContext *context) {
+    if (context->has_shadow || context->len <= CETTA_VAR_INDEX_SCAN ||
+        context->len > UINT32_MAX) {
+        cetta_var_index_free(&context->binding_index);
+        return;
+    }
+    if (!cetta_var_index_reset(&context->binding_index, context->len)) {
+        cetta_var_index_free(&context->binding_index);
+        return;
+    }
+    for (uint32_t pos = 0u; pos < (uint32_t)context->len; pos++) {
+        VarId id = context->bindings[pos].var;
+        if (!var_id_is_none(id))
+            cetta_var_index_record(&context->binding_index, id, pos);
+    }
+}
+
 static bool prepared_pure_context_lookup(
     const PreparedPureCompileContext *context, VarId var,
     uint32_t *slot_out) {
     if (!context || var_id_is_none(var))
         return false;
+    if (!context->has_shadow &&
+        context->len > CETTA_VAR_INDEX_SCAN &&
+        context->binding_index.slots) {
+        size_t pos = cetta_var_index_find_records(
+            &context->binding_index, context->bindings,
+            sizeof(*context->bindings), context->len, var);
+        if (pos == SIZE_MAX)
+            return false;
+        if (slot_out)
+            *slot_out = context->bindings[pos].slot;
+        return true;
+    }
     for (size_t i = context->len; i > 0u; i--) {
         if (var_id_eq(context->bindings[i - 1u].var, var)) {
             if (slot_out)
@@ -3032,10 +3125,9 @@ static bool prepared_pure_hold_syntax(
 
 static bool prepared_pure_context_retired(
     const PreparedPureCompileContext *context, VarId var) {
-    for (size_t i = 0u; i < context->retired_len; i++)
-        if (var_id_eq(context->retired[i], var))
-            return true;
-    return false;
+    return cetta_var_index_find_records(
+        &context->retired_index, context->retired,
+        sizeof(*context->retired), context->retired_len, var) != SIZE_MAX;
 }
 
 /* Whether something before has given the variable a value. */
@@ -3096,6 +3188,10 @@ static void prepared_pure_context_retire(PreparedPureCompileContext *context,
         return;
     }
     context->retired[context->retired_len++] = var;
+    if (!cetta_var_index_note_records(
+            &context->retired_index, context->retired,
+            sizeof(*context->retired), context->retired_len))
+        cetta_var_index_free(&context->retired_index);
 }
 
 /* The end of the scope a binder opened at `saved`: its variables leave the
@@ -3149,6 +3245,8 @@ static void prepared_pure_context_release(PreparedPureCompileContext *context) {
     free(context->held);
     free(context->retired);
     free(context->aside);
+    cetta_var_index_free(&context->binding_index);
+    cetta_var_index_free(&context->retired_index);
 }
 
 static bool prepared_pure_context_bind(
@@ -3159,8 +3257,8 @@ static bool prepared_pure_context_bind(
         context->retire_lost || prepared_pure_context_retired(context, var))
         return false;
     uint32_t existing = 0u;
-    if (!allow_shadow &&
-        prepared_pure_context_lookup(context, var, &existing))
+    bool shadowed = prepared_pure_context_lookup(context, var, &existing);
+    if (shadowed && !allow_shadow)
         return false;
     if (!prepared_pure_reserve(
             (void **)&context->bindings, sizeof(*context->bindings),
@@ -3171,6 +3269,15 @@ static bool prepared_pure_context_bind(
         .var = var,
         .slot = slot,
     };
+    if (shadowed) {
+        context->has_shadow = true;
+        cetta_var_index_free(&context->binding_index);
+    } else if (!context->has_shadow &&
+               !cetta_var_index_note_records(
+                   &context->binding_index, context->bindings,
+                   sizeof(*context->bindings), context->len)) {
+        cetta_var_index_free(&context->binding_index);
+    }
     if (slot_out)
         *slot_out = slot;
     return true;
@@ -3191,6 +3298,28 @@ static bool prepared_pure_bind_var_index(
         }
     }
     return false;
+}
+
+/* Ground syntax can denote a dialect pattern, including below an
+ * ordinary constructor. The view contract permits probing the pattern
+ * against itself. Check each shared part at most once while preparing
+ * the pattern. Incomplete inspection leaves matching to the view. */
+static bool prepared_pure_uses_view(const Atom *part, void *context) {
+    CettaPreparedPureProgram *program = context;
+    CettaPreparedPurePatternView view = {0};
+    return part->kind != ATOM_VAR &&
+        program->pattern_view(part, part, &view) !=
+            CETTA_PREPARED_PURE_PATTERN_VIEW_NOT_APPLICABLE;
+}
+
+static bool prepared_pure_view_free(
+    CettaPreparedPureProgram *program, const Atom *pattern) {
+    if (!program->pattern_view || pattern->kind != ATOM_EXPR)
+        return true;
+    bool complete = false;
+    bool uses = atom_graph_any_checked(pattern, prepared_pure_uses_view,
+        NULL, program, SIZE_MAX, &complete);
+    return complete && !uses;
 }
 
 /* Compile a binder pattern into positional slot actions.  A variable already
@@ -3327,39 +3456,9 @@ static bool prepared_pure_compile_bind_pattern(
             .first_var = first_var,
             .var_count = (uint32_t)count_size,
             .flat_fresh_fields = flat,
+            .view_free = prepared_pure_view_free(program, pattern),
             .fresh_tuple = fresh_tuple,
         };
-    return true;
-}
-
-static bool prepared_pure_append_node_live_slot(
-    CettaPreparedPureProgram *program, size_t first, uint32_t slot) {
-    if (!program || first > program->live_slot_len)
-        return false;
-    size_t known = program->live_slot_place_cap;
-    if (slot < known) {
-        size_t place = program->live_slot_places[slot];
-        if (place >= first && place < program->live_slot_len &&
-            program->live_slots[place] == slot)
-            return true;
-    } else if (prepared_pure_reserve(
-            (void **)&program->live_slot_places,
-            sizeof(*program->live_slot_places), &program->live_slot_place_cap,
-            (size_t)slot + 1u)) {
-        memset(program->live_slot_places + known, 0,
-               (program->live_slot_place_cap - known) *
-                   sizeof(*program->live_slot_places));
-    } else {
-        return false;
-    }
-    if (program->live_slot_len >= UINT32_MAX ||
-        !prepared_pure_reserve(
-            (void **)&program->live_slots,
-            sizeof(*program->live_slots), &program->live_slot_cap,
-            program->live_slot_len + 1u))
-        return false;
-    program->live_slot_places[slot] = program->live_slot_len;
-    program->live_slots[program->live_slot_len++] = slot;
     return true;
 }
 
@@ -3382,6 +3481,19 @@ static bool prepared_pure_add_node(
                 program, "a literal holds a space, which HE matches by query", node.atom);
         }
     }
+    if (node.kind == PREPARED_PURE_BIND) {
+        if (node.auxiliary >= program->bind_pattern_len)
+            return false;
+        const PreparedPureBindPattern *pattern =
+            &program->bind_patterns[node.auxiliary];
+        if (pattern->first_var > program->bind_var_len ||
+            pattern->var_count > program->bind_var_len - pattern->first_var)
+            return false;
+    }
+    for (uint32_t i = 0u; i < child_count; i++) {
+        if (children[i] >= program->node_len)
+            return false;
+    }
     if (!prepared_pure_reserve(
             (void **)&program->children, sizeof(*program->children),
             &program->child_cap, program->child_len + child_count) ||
@@ -3394,60 +3506,6 @@ static bool prepared_pure_add_node(
             sizeof(*program->node_sources), &program->node_source_cap, program->node_len + 1u))
         return false;
 
-    size_t first_live = program->live_slot_len;
-    bool live_ok = true;
-    if (node.kind == PREPARED_PURE_SLOT ||
-        node.kind == PREPARED_PURE_EVAL_SLOT) {
-        live_ok = prepared_pure_append_node_live_slot(
-            program, first_live, node.auxiliary);
-    } else if (node.kind == PREPARED_PURE_BIND) {
-        if (node.auxiliary >= program->bind_pattern_len) {
-            live_ok = false;
-        } else {
-            const PreparedPureBindPattern *pattern =
-                &program->bind_patterns[node.auxiliary];
-            if (pattern->first_var > program->bind_var_len ||
-                pattern->var_count >
-                    program->bind_var_len - pattern->first_var) {
-                live_ok = false;
-            } else {
-                for (uint32_t i = 0u;
-                     live_ok && i < pattern->var_count; i++) {
-                    const PreparedPureBindVar *binding =
-                        &program->bind_vars[pattern->first_var + i];
-                    if (binding->prebound)
-                        live_ok = prepared_pure_append_node_live_slot(
-                            program, first_live, binding->slot);
-                }
-            }
-        }
-    }
-    for (uint32_t i = 0u; live_ok && i < child_count; i++) {
-        if (children[i] >= program->node_len) {
-            live_ok = false;
-            break;
-        }
-        const PreparedPureNode *child = &program->nodes[children[i]];
-        if (child->first_live_slot > program->live_slot_len ||
-            child->live_slot_count >
-                program->live_slot_len - child->first_live_slot) {
-            live_ok = false;
-            break;
-        }
-        for (uint32_t j = 0u;
-             live_ok && j < child->live_slot_count; j++) {
-            live_ok = prepared_pure_append_node_live_slot(
-                program, first_live,
-                program->live_slots[child->first_live_slot + j]);
-        }
-    }
-    size_t live_count = program->live_slot_len - first_live;
-    if (!live_ok || first_live > UINT32_MAX || live_count > UINT32_MAX) {
-        program->live_slot_len = first_live;
-        return false;
-    }
-    node.first_live_slot = (uint32_t)first_live;
-    node.live_slot_count = (uint32_t)live_count;
     node.first_child = (uint32_t)program->child_len;
     node.child_count = child_count;
     if (child_count > 0u)
@@ -7011,6 +7069,7 @@ static bool prepared_pure_compile_held_read(
     for (size_t i = 0u; i < bindings; i++)
         if (saved_bindings[i].refinement)
             context->bindings[context->len++] = saved_bindings[i];
+    prepared_pure_context_sync_binding_index(context);
     bool ok = code
         ? prepared_pure_compile_held_force(program, context, loan.syntax, depth + 1u, node_out)
         : prepared_pure_compile_syntax(program, context, loan.syntax, depth + 1u, node_out);
@@ -7020,6 +7079,7 @@ static bool prepared_pure_compile_held_read(
         memcpy(context->held + loan.held, saved_held, held * sizeof(*saved_held));
     context->len = old_len;
     context->held_len = old_held;
+    prepared_pure_context_sync_binding_index(context);
     free(saved_bindings); free(saved_held);
     return ok;
 }
@@ -9392,8 +9452,13 @@ static bool prepared_pure_record_argument_slots(
     equation->variable_arguments = false;
     for (uint32_t i = 0u; i < equation->arity; i++) {
         Atom *pattern = equation->lhs->expr.elems[i + 1u];
-        if (!pattern || pattern->kind != ATOM_VAR)
-            return prepared_pure_record_match_program(program, equation);
+        if (!pattern || pattern->kind != ATOM_VAR) {
+            if (!prepared_pure_record_match_program(program, equation))
+                return false;
+            equation->view_free = equation->compiled_match ||
+                prepared_pure_view_free(program, equation->lhs);
+            return true;
+        }
     }
     if (program->argument_slot_len > UINT32_MAX - equation->arity ||
         !prepared_pure_reserve(
@@ -10255,12 +10320,11 @@ static PreparedPureMatchState prepared_pure_match_same_value(
         ? PREPARED_PURE_MATCH_ERROR : PREPARED_PURE_MATCH_MISMATCH;
 }
 
-/* Whether PATTERN and VALUE are both closed first-order data: these meet
- * when they are equal, which is decided once for each pair of parts however
- * often it occurs. */
-static bool prepared_pure_meet_is_equality(const Atom *pattern,
+/* Equality decides a closed structural match. A written view such
+ * as PeTTa's cons can change both success and failure on ground terms. */
+static bool prepared_pure_meet_is_equality(bool view_free, const Atom *pattern,
                                            const Atom *value) {
-    return pattern->kind == ATOM_EXPR &&
+    return view_free && pattern->kind == ATOM_EXPR &&
         prepared_pure_closed_first_order(pattern) &&
         prepared_pure_closed_first_order(value);
 }
@@ -10464,7 +10528,7 @@ prepared_pure_match_into(
         }
         if (pair.argument < 64u &&
             (ready_arguments & (UINT64_C(1) << pair.argument)) != 0u &&
-            prepared_pure_meet_is_equality(pattern, value)) {
+            prepared_pure_meet_is_equality(equation->view_free, pattern, value)) {
             if (!atom_eq(pattern, value))
                 return prepared_pure_count_match(
                     PREPARED_PURE_MATCH_MISMATCH, mismatch);
@@ -10788,7 +10852,7 @@ static PreparedPureMatchState prepared_pure_match_bind_pattern_into(
             continue;
         }
         if ((descriptor->first_order && !atom_has_vars(pattern)) ||
-            prepared_pure_meet_is_equality(pattern, candidate)) {
+            prepared_pure_meet_is_equality(descriptor->view_free, pattern, candidate)) {
             if (!atom_eq(pattern, candidate))
                 return PREPARED_PURE_MATCH_MISMATCH;
             continue;
@@ -24945,8 +25009,8 @@ void cetta_prepared_pure_program_free(
     free(program->pattern_vars);
     free(program->bind_patterns);
     free(program->bind_vars);
-    free(program->live_slots);
-    free(program->live_slot_places);
+    free(program->live_walk_stack);
+    free(program->live_walk_seen);
     free(program->argument_slots);
     free(program->match_ops);
     free(program->steps);

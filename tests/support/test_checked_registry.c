@@ -196,6 +196,8 @@ static void test_counts(const char *path) {
     cetta_check_agree(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_ADMISSION);
     cetta_check_uncovered(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_ADMISSION,
                           CETTA_CHECK_CAUSE_RESOURCE);
+    cetta_check_uncovered(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_CARRIER,
+                          CETTA_CHECK_CAUSE_REPRESENTATION);
     cetta_check_count(CETTA_CHECK_TCALC_SHORTCUTS, CETTA_CHECK_POINT_TCALC_SHORTCUTS_SUCCESSOR,
                       CETTA_CHECK_VERDICT_AGREE, CETTA_CHECK_CAUSE_COUNT, 40u);
     cetta_check_count(CETTA_CHECK_TCALC_SHORTCUTS, CETTA_CHECK_POINT_TCALC_SHORTCUTS_SUCCESSOR,
@@ -214,12 +216,15 @@ static void test_counts(const char *path) {
         "(check transform.tcalc admission agree 2)\n"
         "(check transform.tcalc admission disagree 0)\n"
         "(check transform.tcalc admission not-covered resource 1)\n"
+        "(check transform.tcalc admission not-covered representation 0)\n"
         "(check transform.tcalc query-read agree 0)\n"
         "(check transform.tcalc query-read disagree 0)\n"
         "(check transform.tcalc query-read not-covered resource 0)\n"
+        "(check transform.tcalc query-read not-covered representation 0)\n"
         "(check transform.tcalc carrier agree 0)\n"
         "(check transform.tcalc carrier disagree 0)\n"
         "(check transform.tcalc carrier not-covered resource 0)\n"
+        "(check transform.tcalc carrier not-covered representation 1)\n"
         "(check tcalc.shortcuts successor agree 40)\n"
         "(check tcalc.shortcuts successor disagree 2)\n"
         "(check tcalc.shortcuts successor not-covered resource 0)\n"

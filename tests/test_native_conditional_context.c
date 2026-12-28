@@ -4920,7 +4920,7 @@ static unsigned source_first_success_plans(void) {
         CettaCallOutcome end = {0};
         const PettaPlanNode *handed = &selected;
         assert(host.evaluate_planned(host.context, &space, &arena, carrier, &handed,
-            NULL, &outcomes, &end, NULL));
+            NULL, &outcomes, &end, NULL, false));
         if (outcomes.len != 1u || !atom_eq(outcomes.items[0].atom, expected)) {
             fprintf(stderr, "first host wrapper=%u first=%u count=%" PRIu64 "\n", wrapper, first, (uint64_t)outcomes.len);
             for (CettaCount j = 0u; j < outcomes.len; j++) atom_print(outcomes.items[j].atom, stderr);
@@ -5611,6 +5611,30 @@ static unsigned episode_accounting(void) {
         assert(cetta_eval_episode_step(&unbounded, 1u));
     assert(!unbounded.budget_limited && !unbounded.steps_spent &&
         !unbounded.budget_remaining);
+    /* A retained page can count without lending a fictitious ceiling.
+     * An explicit finite sub-budget is still enforced and charged once. */
+    unbounded.count_steps = true;
+    assert(cetta_eval_episode_step(&unbounded, 3));
+    child = cetta_eval_episode_begin(&unbounded, -1);
+    assert(cetta_eval_episode_allows_unmetered(&child, -1));
+    assert(cetta_eval_episode_step(&child, 2));
+    inner = cetta_eval_episode_begin(&child, 4);
+    assert(!cetta_eval_episode_allows_unmetered(&inner, -1));
+    assert(cetta_eval_episode_step(&inner, 4));
+    assert(!cetta_eval_episode_step(&inner, 1));
+    assert(cetta_eval_episode_end(&inner) == CETTA_EVAL_INCOMPLETE_FUEL);
+    assert(child.steps_spent == 6 && !child.budget_limited);
+    assert(cetta_eval_episode_end(&child) == CETTA_EVAL_INCOMPLETE_FUEL);
+    assert(cetta_eval_episode_end(&child) == CETTA_EVAL_INCOMPLETE_FUEL);
+    assert(unbounded.steps_spent == 9 && !unbounded.budget_remaining);
+    parent = cetta_eval_episode_begin(NULL, 5);
+    parent.count_steps = true;
+    child = cetta_eval_episode_begin(&parent, -1);
+    assert(child.budget_limited && !cetta_eval_episode_allows_unmetered(&child, -1));
+    assert(!cetta_eval_episode_step(&child, 6));
+    assert(cetta_eval_episode_end(&child) == CETTA_EVAL_INCOMPLETE_FUEL);
+    assert(!parent.steps_spent && parent.budget_remaining == 5);
+    checks += 2;
     for (unsigned credit = 0u; credit <= 8u; credit++)
     for (unsigned debit = 0u; debit <= 11u; debit++) {
         CettaEvalEpisode episode = cetta_eval_episode_begin(NULL, (int)credit);

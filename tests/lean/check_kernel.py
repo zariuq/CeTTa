@@ -610,6 +610,68 @@ def metadata_indices():
     yield 'mdata across declaration blocks', encode(mdata_rows), True
 
 
+def local_type_families():
+    """Under A : Type, P : Prop, x y : P and F G : P → Type, check z at a second type."""
+    for left, right, accepts in (
+            ('A', 'Fx', False), ('Fx', 'A', False), ('Fx', 'Gx', False),
+            ('Fx', 'Fy', True), ('A', 'hidden', True), ('Fx', 'alias', True)):
+        b = workloads.NDJSONBuilder()
+        sort = b.sort(b.lsucc(0))
+        prop = b.sort(0)
+        arg = b.bvar
+        typ = b.pi('_', arg(2), sort)
+        binders = [('A', sort), ('P', prop), ('x', arg(0)), ('y', arg(1)),
+                   ('F', typ), ('G', b.pi('_', arg(3), sort))]
+
+        def field(name, depth):
+            # In the body of the last product, z is the nearest binder.
+            a, p, x, y, f, g = (arg(depth + i) for i in range(5, -1, -1))
+            if name == 'A':
+                return a
+            if name == 'hidden':
+                return b.app(b.lam('_', p, arg(depth + 6)), x)
+            if name == 'alias':
+                return b.let_e('H', b.pi('_', p, sort), f, b.app(arg(0), arg(depth + 3)))
+            return b.app(g if name == 'Gx' else f, y if name == 'Fy' else x)
+
+        binders.append(('z', field(left, 0)))
+        result, value = field(right, 1), arg(0)
+        for label, domain in reversed(binders):
+            result = b.pi(label, domain, result)
+            value = b.lam(label, domain, value)
+        b.add_def('Guard.apply', result, value)
+        yield f'local type family {left} against {right}', b.encode(), accepts
+
+
+def local_and_inductive_families():
+    """Only parameters are rigid. Let-bound heads can compute the family itself."""
+    b = blocks
+    function = b.arrow(b.PROP, b.PROP)
+    ne = b.const('Nonempty', b.ZERO)
+
+    def form(kind, p, f):
+        if kind == 'parameter':
+            return p
+        if kind == 'applied':
+            return b.call(f, p)
+        if kind == 'alias':
+            return b.let(b.PROP, b.call(ne, p), lambda local: local)
+        if kind == 'function alias':
+            return b.let(function, ne, lambda local: b.call(local, p))
+        raise AssertionError(kind)
+
+    for name in ('parameter', 'applied', 'alias', 'function alias'):
+        for reverse in (False, True):
+            def side(p, f, output):
+                return form(name, p, f) if output == reverse else b.call(ne, p)
+
+            doc = b.Library().need('Nonempty')
+            args = [b.PROP, function, lambda p, f: side(p, f, False)]
+            doc.theorem('Guard.convert', b.every(*args, body=lambda p, f, _: side(p, f, True)),
+                        b.fun(*args, body=lambda _p, _f, z: z))
+            yield f'local {name} vs inductive, reverse={reverse}', doc.encode(), name.endswith('alias')
+
+
 def indexed_fields():
     """Recover two fields in reverse order under a universe parameter."""
     b = blocks
@@ -707,6 +769,20 @@ def version_cases(*, derivable=False):
     yield from opaque_safety()
     yield from metadata_declarations()
 
+    # With the transitional format only the release tag selects the
+    # declared policy, even before the first inductive block.
+    for fmt in ('3.1.0', '3.2.0'):
+        for suffix in ('', ', commit ' + 'a7' * 20):
+            doc = blocks.Document()
+            doc.opaque('sample', blocks.TYPE, blocks.PROP)
+            rows = list(map(json.loads, doc.lines))
+            tag = '4.38.0-rc2' + suffix
+            rows[0]['meta']['lean']['version'] = tag
+            rows[0]['meta']['format']['version'] = fmt
+            yield f'opaque safety in {tag}, format {fmt}', encode(rows), True
+            del rows[-1]['opaque']['isUnsafe']
+            yield f'opaque safety omission in {tag}, format {fmt}', encode(rows), False
+
 
 def conversion_cases():
     """One use each of proof irrelevance, eta and beta, and the same use where it does not hold."""
@@ -781,11 +857,25 @@ def diagnosis_cases():
     b = workloads.NDJSONBuilder()
     b.add_def('unlicensed', b.sort(0), b.nat_val(1))
     yield 'missing numeral expansion', b.encode(), 'declined', 'value typing'
+    d = blocks.Library()
+    d.axiom('OtherType', blocks.TYPE)
+    d.define('mismatch', blocks.const('OtherType'), blocks.numeral(5))
+    yield 'numeral cannot inhabit an unrelated rigid type', d.encode(), 'rejected', 'numeral at a different declared type'
     b = workloads.NDJSONBuilder()
     b.add_def('P', b.sort(b.lsucc(0)), b.sort(0))
-    for flag in ('unsafe', 'partial', 'future'):
-        yield flag, b.encode().replace(b'"safe"', json.dumps(flag).encode()), 'declined', (
-            'unknown definition safety' if flag == 'future' else 'unsafe or partial declaration')
+    for flag in ('unsafe', 'partial'):
+        yield flag, b.encode().replace(b'"safe"', json.dumps(flag).encode()), 'declined', 'unsafe or partial declaration'
+    # The safety alternatives and the top-level constructor tags of a
+    # supported version are closed. Extra payload fields remain extensible.
+    for flag in ('future', 'Safe', ''):
+        yield f'unknown safety {flag!r}', b.encode().replace(b'"safe"', json.dumps(flag).encode()), 'rejected', 'malformed export'
+    head = json.loads(b.lines[0])
+    for name, row in (('name', {'in': 1, 'anon': 0}), ('level', {'il': 1, 'zero': 0}),
+                      ('expression', {'ie': 0, 'fvar': 1}), ('declaration', {'futureDeclaration': {}})):
+        yield f'unknown {name} constructor', encode([head, row]), 'rejected', 'malformed export'
+    unsupported = {'meta': {'format': {'version': '2.0.0'}}}
+    yield 'unsupported edition', encode([unsupported]), 'declined', 'export version'
+    yield 'second header after unsupported edition', encode([unsupported, head]), 'rejected', 'malformed export'
     rows = [*map(json.loads, b.lines)]
     missing = {**rows[-1], 'def': {k: v for k, v in rows[-1]['def'].items() if k != 'safety'}}
     yield 'missing safety', encode([*rows[:-1], missing]), 'rejected', 'malformed export'
@@ -2485,6 +2575,8 @@ def main():
             q = subprocess.run([*cmd[:-1], compact], capture_output=True, env=env)
             again = json.loads(q.stdout)
             own = {'input_sha256', 'elapsed_ms'}
+            if int(os.environ.get('CETTA_LEAN_THREADS', '1') or '1') > 1:
+                own |= {'work', 'proofs'}
             if q.returncode != p.returncode or any(again.get(x) != row.get(x) for x in (again.keys() | row.keys()) - own):
                 raise AssertionError((label, 'the compact form says something else', row, again))
         count += 1
@@ -2523,7 +2615,11 @@ def main():
             raise AssertionError((label, p.returncode, p.stdout, p.stderr))
         if write_compact(label, data, *place(p.stderr)):
             q = subprocess.run([*verdict_only, compact], capture_output=True, env=env)
-            if (q.returncode, q.stdout, q.stderr) != (p.returncode, p.stdout, p.stderr):
+            par = int(os.environ.get('CETTA_LEAN_THREADS', '1') or '1') > 1
+            same = (q.returncode, q.stdout, q.stderr) == (p.returncode, p.stdout, p.stderr)
+            if not same and par and p.returncode == 0 and q.returncode == 0 and p.stderr == q.stderr:
+                same = p.stdout.split()[:2] == q.stdout.split()[:2]
+            if not same:
                 raise AssertionError((label, 'the compact form says something else', p, q))
         count += 1
 
@@ -2533,9 +2629,17 @@ def main():
     for changed, data in sound_statements():
         for policy in ('standard', 'open', 'sealed'):
             expected = ('rejected' if changed == 'level' else
-                        'declined' if policy == 'sealed' or changed == 'endpoint' else 'accepted')
+                        'declined' if policy == 'sealed' else 'rejected' if changed == 'endpoint' else 'accepted')
             check(f'Quot.sound {changed} under {policy}', data, expected == 'accepted',
                   profile=policy, verdict=expected)
+    for label, data, good in local_type_families():
+        result = check(label, data, good, profile='sealed', verdict='accepted' if good else 'rejected')
+        if not good and result['reason'] != 'conversion: distinct local type families':
+            raise AssertionError((label, result))
+    for label, data, good in local_and_inductive_families():
+        result = check(label, data, good, profile='sealed', verdict='accepted' if good else 'rejected')
+        if not good and result['reason'] != 'conversion: local type family and inductive family':
+            raise AssertionError((label, result))
     for label, data, good in (*version_cases(derivable=True), *indexed_fields()):
         check(label, data, good, verdict='accepted' if good else 'rejected')
     for label, document, good in conversion_cases():
@@ -2727,8 +2831,10 @@ def main():
     for label, data, good in (*changed_shift(), *large_types(60), *large_types(40000)):
         check(label, data, good, verdict='accepted' if good else 'rejected')
     for label, data in forged_axioms():
-        for policy in ('standard', 'sealed'):
-            check(label, data, False, profile=policy, verdict='declined')
+        reserved = label != 'axiom other'
+        check(label, data, False, profile='sealed', verdict='declined')
+        check(label, data, False, profile='standard', verdict='rejected' if reserved else 'declined')
+        check(label, data, not reserved, profile='open', verdict='rejected' if reserved else 'accepted')
     for label, data, good in axioms_by_name():
         check(label, data, good, profile='standard', verdict='accepted' if good else 'declined')
         check(label, data, True)

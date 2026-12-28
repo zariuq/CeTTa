@@ -114,18 +114,22 @@ static int relay_integer_op(Atom *head) {
     return -1;
 }
 
-static const TmEquation *relay_unique_rule(const TmProgram *program, Atom *head,
-                                          uint32_t arity) {
-    if (!arity || arity > PPN_MAX_ARITY || primitive(head) != SYMBOL_ID_NONE ||
+static bool relay_equation_head(Atom *head, uint32_t arity) {
+    if (!head || head->kind != ATOM_SYMBOL || primitive(head) != SYMBOL_ID_NONE ||
         tm_named(head, "App") || tm_named(head, "Lam") || tm_named(head, "Closure") ||
         relay_eliminator(head, arity) || relay_judgment_head(head, arity) ||
         tm_named(head, "Fst") || tm_named(head, "Snd") || tm_named(head, "idx") ||
         tm_named(head, "search") || tm_named(head, "take") || tm_named(head, "preview") ||
-        tm_named(head, "commit") || tm_named(head, "propose")) return NULL;
+        tm_named(head, "commit") || tm_named(head, "propose")) return false;
     /* Namespaced service calls are interpreted at the live boundary.  A
      * module's name, memory::keep, is a program's as any other. */
     const char *name = atom_name_cstr(head), *colon = name ? strchr(name, ':') : NULL;
-    if (!name || name[0] == '&' || name[0] == '?' || (colon && colon[1] != ':')) return NULL;
+    return name && name[0] != '&' && name[0] != '?' && (!colon || colon[1] == ':');
+}
+
+static const TmEquation *relay_unique_rule(const TmProgram *program, Atom *head,
+                                          uint32_t arity) {
+    if (!arity || arity > PPN_MAX_ARITY || !relay_equation_head(head, arity)) return NULL;
     size_t i, end;
     tm_equation_range(program, head->sym_id, &i, &end);
     if (end - i != 1) return NULL;
@@ -670,16 +674,17 @@ static void relay_route_event(const char *event, Atom *head, uint32_t arity) {
 enum { RELAY_WARM_ENTRIES = 32 };
 
 static bool relay_auto_apply(TmMachine *m, TmBranch *b, size_t ordinal, Atom *call,
-                             bool *handled) {
+                             bool *handled, bool *warming) {
     TmProgram *p = m->program;
     const TmEquation *eq = p->equations[ordinal];
     uint32_t *visits = &p->visits[ordinal];
     *handled = false;
+    *warming = false;
     if (!eq->projection || *visits == UINT32_MAX || m->native_declined == p ||
         m->answer_use != TM_VALUES_ONLY || m->read_only || m->transaction || m->retain_reads ||
         m->checkpoint.instance_id || m->collectors || b->collector != &m->root ||
         b->producer || b->census || b->delay || b->residual || b->retry_constraints ||
-        m->pending || m->suspended || m->episode.budget_limited ||
+        m->pending || m->suspended || cetta_eval_episode_counts(&m->episode) ||
         b->code->op != TM_CALL || call->kind != ATOM_EXPR ||
         call->expr.len != eq->left->expr.len || call->expr.len < 2 ||
         call->expr.len > PPN_MAX_ARITY + 1u) return true;
@@ -700,7 +705,12 @@ static bool relay_auto_apply(TmMachine *m, TmBranch *b, size_t ordinal, Atom *ca
     struct RelayImage *entry = p->auto_method;
     Atom *head = call->expr.elems[0];
     if (!entry || entry->entry != eq || !ppn_symbols_agree(&entry->symbols, &symbols)) {
-        if (mode != PPN_AUTO_EAGER && ++*visits < RELAY_WARM_ENTRIES) return true;
+        if (mode != PPN_AUTO_EAGER && ++*visits < RELAY_WARM_ENTRIES) {
+            /* The source evaluator observes each recursive entry. A
+             * whole-call shortcut here would hide the remaining visits. */
+            *warming = true;
+            return true;
+        }
         *visits = 0;
         entry = relay_promote(p, ordinal, head, arity, &symbols);
         if (!entry) {
@@ -733,8 +743,7 @@ static bool relay_method_apply(TmMachine *m, TmBranch *b, RelayMethod *f, Atom *
      * scheduling race or a fuel-limited prefix. */
     if (!f->native) f->reason = f->plan ? "not-emitted" : "general";
     else if (!relay_word(arg)) f->reason = "outside-word";
-    else if (m->pending || m->suspended ||
-             (m->episode.budget_limited && m->episode.budget_initial != UINT64_MAX))
+    else if (m->pending || m->suspended || m->episode.budget_limited)
         f->reason = "observable-steps";
     else if (!relay_method_current(m, f, true)) f->reason = "changed";
     else {

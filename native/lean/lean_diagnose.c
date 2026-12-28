@@ -5,6 +5,7 @@
  * refusal describes the algorithm's residual terms. It makes no claim
  * that every derivation of declarative equality is impossible. */
 #include "lean_operations.h"
+#include "lean_arithmetic.h"
 
 static LeanTerm inferred(const LeanKernel *k, LeanTerm g, LeanTerm e) {
     LeanProof p = tc_memo_get(&k->graph.inferred, lean_key(g, e));
@@ -22,6 +23,24 @@ static LeanTerm exposed(const LeanKernel *k, LeanTerm g, LeanTerm t) {
 
 static bool variable(LeanKernel *k, LeanTerm g, LeanTerm x) {
     return tag(k, x) == L_VAR && !lean_lookup(k, g, index_of(k, first(k, x)), true);
+}
+
+/* A parameter that returns a sort after exactly this many arguments
+ * is a neutral type family. Reject a local definition as a witness to
+ * rigidity, since its value might forget any of those arguments. */
+static bool local_type_family(LeanKernel *k, LeanTerm g, LeanTerm head, uint32_t argc) {
+    if (!variable(k, g, head)) return false;
+    LeanTerm type = lean_lookup(k, g, index_of(k, first(k, head)), false);
+    for (uint32_t i = 0; i < argc; ++i) {
+        if (!type || tag(k, type) != L_PI || !lean_tick(k)) return false;
+        type = body_of(k, type);
+    }
+    return type && tag(k, type) == L_SORT;
+}
+
+static bool applied_family(const LeanDecl *d, uint32_t argc) {
+    return d && d->kind == LD_FAMILY && argc >= d->num_params &&
+           argc - d->num_params == d->indices;
 }
 
 static const char *conflict(LeanKernel *k, LeanTerm rest, const char *why) {
@@ -121,6 +140,10 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     }
     if (l == L_NAT && r == L_NAT) return conflict(k, rest, "conversion: different natural numbers");
     if (l == r && (l == L_STRING || l == L_BYTES)) return conflict(k, rest, "conversion: different literals");
+    if ((l == L_NAT && r == L_APP) || (l == L_APP && r == L_NAT)) {
+        const char *why = l == L_NAT ? lean_blocked_nat(k, b, a) : lean_blocked_nat(k, a, b);
+        if (why) return conflict(k, rest, why);
+    }
     if (lean_power_nonzero(k, a, b) || lean_power_nonzero(k, b, a))
         return conflict(k, rest, "conversion: positive natural power cannot equal zero");
     if ((l == L_NAT) != (r == L_NAT)) {
@@ -169,11 +192,21 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
         return conflict(k, rest, "conversion: different local variables");
     uint32_t m, n;
     LeanTerm f = lean_spine(k, a, &m), h = lean_spine(k, b, &n);
+    if (tag(k, f) == L_VAR && tag(k, h) == L_VAR &&
+        index_of(k, first(k, f)) != index_of(k, first(k, h)) &&
+        local_type_family(k, g, f, m) && local_type_family(k, g, h, n))
+        return conflict(k, rest, "conversion: distinct local type families");
     const LeanDecl *d = tag(k, f) == L_CONST ? lean_find(k, first(k, f)) : NULL;
     const LeanDecl *e = tag(k, h) == L_CONST ? lean_find(k, first(k, h)) : NULL;
     if ((l == L_SORT && e && e->kind == LD_FAMILY) ||
         (r == L_SORT && d && d->kind == LD_FAMILY))
         return conflict(k, rest, "conversion: sort and inductive family");
+    /* Both residuals denote types. A parameter returning a sort cannot
+     * unfold to an inductive head. A local definition can, and a partial
+     * application may still require an extensional comparison. */
+    if ((applied_family(d, m) && local_type_family(k, g, h, n)) ||
+        (applied_family(e, n) && local_type_family(k, g, f, m)))
+        return conflict(k, rest, "conversion: local type family and inductive family");
     if (lean_saturated(d, m) || lean_saturated(e, n))
         return conflict(k, rest, "conversion: recursor blocked on its major premise");
     if ((l == L_NAT && projected_case(k, h)) || (r == L_NAT && projected_case(k, f)))
@@ -254,7 +287,8 @@ static bool foreign_literal_type(LeanKernel *k, LeanTag literal, const LeanDecl 
     if (lean_find(k, k->nat) && !lean_naturals_installed(k)) return true;
     if (literal == L_NAT) return false;
     if (type->params != k->nil || type->type != sort(k, succ(k, k->zero))) return true;
-    if (type->kind != LD_FAMILY) return false;
+    if (type->kind == LD_AXIOM || type->kind == LD_OPAQUE) return false;
+    if (type->kind != LD_FAMILY) return true;
     if (width(k, type->ctors) != 1) return true;
     const LeanDecl *ctor = lean_find(k, part(k, type->ctors, 0));
     return ctor && !ctor->fields;
@@ -278,7 +312,13 @@ static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTer
         LeanTag kind = tag(k, term);
         const LeanDecl *type = lean_find(k, kind == L_NAT ? k->nat : kind == L_STRING ? k->string : k->byte_array);
         if (type) return foreign_literal_type(k, kind, type) ? "literal type declared otherwise than in Lean" : NULL;
-        return k->skipped_literals & (1u << kind) ? "literal type outside the safe prefix" : NULL;
+        if (k->skipped_literals & (1u << kind)) return "literal type outside the safe prefix";
+        if (kind == L_NAT && expected && tag(k, expected) == L_CONST) {
+            const LeanDecl *wanted = lean_find(k, first(k, expected));
+            if (rigid_constant(k, wanted) || (wanted && wanted->kind == LD_FAMILY))
+                return "numeral at a different declared type";
+        }
+        return NULL;
     }
     case L_CONST: {
         const LeanDecl *decl = lean_find(k, a);

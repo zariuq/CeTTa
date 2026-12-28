@@ -95,10 +95,10 @@
 ; The ledger records identities. Its projection forgets neither which
 ; observation was withdrawn nor which derivation was selected.
 (= (ev:assert $space $id $claim)
-   (count (transform $space (, (absent (Live $id $prior))
+   (count (transform:commit-one $space (, (absent (Live $id $prior))
                                (absent (Withdrawn $id $old))) (Live $id $claim))))
 (= (ev:withdraw $space $id)
-   (count (transform $space (take (Live $id $prior)) (Withdrawn $id $prior))))
+   (count (transform:commit-one $space (take (Live $id $prior)) (Withdrawn $id $prior))))
 (= (ev:visible $space) (match $space (Live $id $claim) $id))
 (= (ev:live $space) (answers (quote (ev:visible $space))))
 (= (ev:explain $space $proof)

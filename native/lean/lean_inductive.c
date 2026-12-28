@@ -65,14 +65,18 @@ typedef struct {
     Family *families;
     uint32_t size, fresh;
     bool recursive, reflexive, impredicative, large, singleton;
+    bool wave_mode;
+    bool wave_mismatch;
+    bool hidden_fam;
+    bool hidden_rest;
+    LeanTerm *ctor_field_levels;
+    uint32_t ctor_cap;
 } Inductive;
 
 static void *allocate(Inductive *b, size_t count, size_t size) {
     if (!count) return NULL;
-    void *p = count <= SIZE_MAX / size && arena_try_reserve(&b->storage, count*size)
-        ? arena_alloc(&b->storage, count*size) : NULL;
-    if (p) memset(p, 0, count*size);
-    else lean_fail(b->k, LEAN_RESOURCE, "telescope");
+    void *p = arena_try_calloc(&b->storage, count, size);
+    if (!p) lean_fail(b->k, LEAN_RESOURCE, "telescope");
     return p;
 }
 
@@ -767,7 +771,8 @@ static bool recursors(Inductive *b) {
  * that the recursor gives to the left side. */
 static bool well_typed(Inductive *b) {
     LeanKernel *k = b->k;
-    lean_begin(k, b->families[0].claim->params);
+    if (b->wave_mode) lean_reset_graph(k, b->families[0].claim->params);
+    else lean_begin(k, b->families[0].claim->params);
     for (uint32_t i = 0; i < b->size; ++i) {
         Family *f = b->families+i;
         if (!lean_formation(k, f->claim->type, NULL, NULL)) return false;
@@ -841,8 +846,29 @@ static bool construct(Inductive *b) {
     /* A block is simultaneous. Use its declared family order, followed
      * by each family's constructors and finally the full recursor list.
      * The export can permute all three arrays independently. */
-    for (uint32_t i = 0; i < source->families; ++i)
-        if (!lean_install(k, b->families[i].decl)) return false;
+    if (b->wave_mode) {
+        b->hidden_fam = k->hidden;
+        for (uint32_t i = 0; i < source->families; ++i) {
+            const LeanDecl *want = b->families[i].decl;
+            if (k->count >= k->capacity) { b->wave_mismatch = true; return lean_fail(k, LEAN_REFUSE, "wave inductive family cap"); }
+            const LeanDecl *have = &k->decls[k->count];
+            if (have->kind != LD_FAMILY || want->kind != LD_FAMILY ||
+                have->name != want->name || have->params != want->params ||
+                have->type != want->type || have->members != want->members ||
+                have->ctors != want->ctors || have->level != want->level ||
+                have->num_params != want->num_params || have->indices != want->indices ||
+                have->nested != want->nested || have->features != want->features ||
+                have->recursive != want->recursive || have->reflexive != want->reflexive ||
+                have->singleton != want->singleton) {
+                b->wave_mismatch = true;
+                return lean_fail(k, LEAN_REFUSE, "wave inductive family mismatch");
+            }
+            ++k->count;
+        }
+    } else {
+        for (uint32_t i = 0; i < source->families; ++i)
+            if (!lean_install(k, b->families[i].decl)) return false;
+    }
     /* The worklist grows when a field specializes an installed container. */
     for (uint32_t i = 0; i < b->size; ++i)
         for (uint32_t j = 0; j < b->families[i].count; ++j)
@@ -851,23 +877,96 @@ static bool construct(Inductive *b) {
      * occurrences add count like those of a mutual block. */
     if (b->size > 1 && !k->version->declares_features) b->large = lean_level_positive(k, b->result_level);
     if (!recursors(b)) return false;
-    for (uint32_t i = 0; i < source->families; ++i) {
-        Family *f = b->families+i;
-        for (uint32_t j = 0; j < f->count; ++j)
-            if (!lean_install(k, f->ctors[j].decl)) return false;
+    if (b->wave_mode) {
+        if (b->size != source->families) {
+            b->wave_mismatch = true;
+            return lean_fail(k, LEAN_REFUSE, "wave inductive worklist growth");
+        }
+        b->hidden_rest = k->hidden;
+        uint32_t c_out = 0;
+        for (uint32_t i = 0; i < source->families; ++i) {
+            Family *f = b->families+i;
+            for (uint32_t j = 0; j < f->count; ++j) {
+                const LeanDecl *want = f->ctors[j].decl;
+                if (k->count >= k->capacity) { b->wave_mismatch = true; return lean_fail(k, LEAN_REFUSE, "wave inductive ctor cap"); }
+                const LeanDecl *have = &k->decls[k->count];
+                if (have->kind != LD_CTOR || want->kind != LD_CTOR ||
+                    have->name != want->name || have->params != want->params ||
+                    have->type != want->type || have->family != want->family ||
+                    have->num_params != want->num_params || have->fields != want->fields ||
+                    have->ordinal != want->ordinal || have->field_uses != want->field_uses) {
+                    b->wave_mismatch = true;
+                    return lean_fail(k, LEAN_REFUSE, "wave inductive ctor mismatch");
+                }
+                if (b->ctor_field_levels) {
+                    if (c_out >= b->ctor_cap) { b->wave_mismatch = true; return lean_fail(k, LEAN_REFUSE, "wave inductive ctor cap"); }
+                    b->ctor_field_levels[c_out++] = want->field_levels;
+                }
+                ++k->count;
+            }
+        }
+        for (uint32_t i = 0; i < b->size; ++i) {
+            const LeanDecl *want = b->families[i].claim;
+            if (k->count >= k->capacity) { b->wave_mismatch = true; return lean_fail(k, LEAN_REFUSE, "wave inductive rec cap"); }
+            const LeanDecl *have = &k->decls[k->count];
+            if (have->kind != LD_REC || want->kind != LD_REC ||
+                have->name != want->name || have->params != want->params ||
+                have->type != want->type || have->family != want->family ||
+                have->members != want->members || have->num_params != want->num_params ||
+                have->indices != want->indices || have->motives != want->motives ||
+                have->minors != want->minors || have->singleton != want->singleton ||
+                have->rule_count != want->rule_count) {
+                b->wave_mismatch = true;
+                return lean_fail(k, LEAN_REFUSE, "wave inductive rec mismatch");
+            }
+            for (uint32_t r = 0; r < want->rule_count; ++r) {
+                if (have->rules[r].constructor != want->rules[r].constructor ||
+                    have->rules[r].fields != want->rules[r].fields ||
+                    have->rules[r].value != want->rules[r].value) {
+                    b->wave_mismatch = true;
+                    return lean_fail(k, LEAN_REFUSE, "wave inductive rule mismatch");
+                }
+            }
+            ++k->count;
+        }
+        if (k->count != k->capacity) {
+            b->wave_mismatch = true;
+            return lean_fail(k, LEAN_REFUSE, "wave inductive width mismatch");
+        }
+    } else {
+        for (uint32_t i = 0; i < source->families; ++i) {
+            Family *f = b->families+i;
+            for (uint32_t j = 0; j < f->count; ++j)
+                if (!lean_install(k, f->ctors[j].decl)) return false;
+        }
+        for (uint32_t i = 0; i < b->size; ++i)
+            if (!lean_install(k, b->families[i].claim)) return false;
     }
-    for (uint32_t i = 0; i < b->size; ++i)
-        if (!lean_install(k, b->families[i].claim)) return false;
     return well_typed(b) || lean_fail(k, LEAN_DECLINE, "recursor typing");
 }
 
-bool lean_inductive(LeanKernel *k, LeanBlock *block) {
-    Inductive b = {.k=k, .source=block};
+static bool run_inductive(LeanKernel *k, LeanBlock *block, bool wave_mode,
+                          bool *hidden_fam_out, bool *hidden_rest_out, bool *mismatch_out,
+                          LeanTerm *ctor_field_levels_out, uint32_t ctor_cap) {
+    Inductive b = {.k=k, .source=block, .wave_mode=wave_mode,
+                   .ctor_field_levels=ctor_field_levels_out, .ctor_cap=ctor_cap};
     arena_init(&b.storage);
     bool ok = construct(&b);
+    if (hidden_fam_out) *hidden_fam_out = b.hidden_fam;
+    if (hidden_rest_out) *hidden_rest_out = b.hidden_rest;
+    if (mismatch_out) *mismatch_out = b.wave_mismatch;
     free(b.occurs.slots);
     free(b.marked.slots);
     free(b.ordinary.slots);
     arena_free(&b.storage);
     return ok || lean_fail(k, LEAN_REFUSE, "inductive declaration");
+}
+bool lean_inductive(LeanKernel *k, LeanBlock *block) {
+    return run_inductive(k, block, false, NULL, NULL, NULL, NULL, 0);
+}
+bool lean_inductive_wave(LeanKernel *k, LeanBlock *block, bool *hidden_fam_out,
+                         bool *hidden_rest_out, bool *mismatch_out,
+                         LeanTerm *ctor_field_levels_out, uint32_t ctor_cap) {
+    return run_inductive(k, block, true, hidden_fam_out, hidden_rest_out, mismatch_out,
+                         ctor_field_levels_out, ctor_cap);
 }

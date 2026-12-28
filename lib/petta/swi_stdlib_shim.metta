@@ -10,6 +10,7 @@
 
 !(import_prolog_function swi:mark-stdlib-loaded)
 !(import_prolog_function swi:set-entry-dir)
+!(import_prolog_function swi:foreground-gc)
 !(swi:mark-stdlib-loaded)
 
 !(import_prolog_function integer:and)

@@ -25,6 +25,7 @@ static void forget_kept(TcInferenceIndex *x) {
   free(k->places);
   free(k->inputs);
   free(k->sought.slots);
+  bf_free(&k->bframes);
   for (size_t i = 0; i < x->judgments; ++i) x->of[i].asked = false;
   *k = (kept_answers){.changes = k->changes + 1, .edition = k->edition,
                       .store = k->store, .atoms = k->atoms, .last = k->last, .last_atom = k->last_atom};
@@ -58,7 +59,7 @@ static bool was_asked(const TcInferenceIndex *x, const TcTerms *terms, uint32_t 
 static void meet_inference(TcInferenceIndex *x, const TcTerms *terms, const tc_call_rule *rule) {
   judgment_dependency of = *dependency_at(x, rule->judgment);
   ++x->kept.changes;
-  if (x->kept.places && (!of.concluded || (x->kept.computed && !of.given) ||
+  if ((x->kept.places || x->kept.bframes.slots) && (!of.concluded || (x->kept.computed && !of.given) ||
                          was_asked(x, terms, rule->judgment, rule->input))) forget_kept(x);
 }
 

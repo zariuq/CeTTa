@@ -384,8 +384,8 @@ Module DeduktiComputation {
   }
 
   -- What the results mean.
-  Theory Kernel() {
-    Rules()
+  Theory Interpretation(checking: Rules) {
+    checking
     Equations {
       MeansFires . a:Expr, b:Expr | fires(a, b) |- a = b;
       MeansHead . a:Expr, b:Expr | head(a, b) |- a = b;
@@ -422,6 +422,8 @@ Module DeduktiComputation {
       MeansChecks . t:Expr, u:Expr, A:Expr | checks(t, A, u) |- u ∈ A;
     }
   }
+  Theory Kernel() { Interpretation(Rules()) }
+
   -- A question ends with its first answer, where the inferences are tried as they are written.
   Strategy Answers for Kernel {
     Given { typed(t, A); }

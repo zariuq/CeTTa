@@ -1,5 +1,7 @@
 #include "space_match_scan.h"
+#include "space_source.h"
 
+#include "native_memory.h"
 #include "petta_semantics.h"
 
 #include <stdlib.h>
@@ -37,7 +39,7 @@ void space_match_scan_init_empty(SpaceMatchScan *scan) {
 }
 
 static bool space_match_scan_engine_native(const Space *space) {
-    return space && !space->overlay_base &&
+    return space && !space->source && (!space->overlay_base || space_reads_source(space)) &&
            (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
             space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT);
 }
@@ -48,7 +50,7 @@ bool space_match_scan_admits(const Space *space) {
     uint32_t dependencies = space_dependency_count(space);
     for (uint32_t d = 0u; d < dependencies; d++) {
         const Space *dependency = space_dependency_at(space, d);
-        if (!space_match_scan_engine_native(dependency) ||
+        if (!space_match_scan_engine_native(dependency) || dependency->overlay_base ||
             dependency->native.universe != space->native.universe)
             return false;
     }
@@ -56,7 +58,7 @@ bool space_match_scan_admits(const Space *space) {
 }
 
 bool space_match_scan_reads_as_engine(const Space *space) {
-    return space_match_scan_admits(space) &&
+    return space_match_scan_admits(space) && !space->overlay_base &&
         !space_has_dependencies(space) && space_imported_length(space) == 0u;
 }
 
@@ -97,7 +99,9 @@ SpaceMatchCursorStatus space_match_scan_open(
         if (!module)
             return SPACE_MATCH_CURSOR_FAILED;
     }
-    bool opened = module_order
+    bool opened = order == SPACE_MATCH_SCAN_NEWEST_FIRST
+        ? space_occurrence_cursor_init_newest(space, selector, &scan->cursor)
+        : module_order
         ? space_occurrence_cursor_init_in_slot_order(space, selector,
                                                     &scan->cursor)
         : space_occurrence_cursor_init(space, selector, &scan->cursor);
@@ -298,6 +302,33 @@ SpaceMatchScanStep space_match_scan_next(
         if (arena)
             arena_reset(arena, mark);
     }
+}
+
+SpaceMatchOccurrenceVerdict space_match_scan_bind(
+    const SpaceMatchScan *scan, SpaceMatchScanOccurrence occurrence,
+    Atom *pattern, const Bindings *seed, Arena *arena, Bindings *out) {
+    const TermUniverse *universe = space_match_scan_universe(scan);
+    /* A stored variable belongs to this occurrence alone. A ground
+     * occurrence needs no fresh identity, even when it occurs twice. */
+    CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
+    CettaFrameIdentity epoch = CETTA_FRAME_IDENTITY_NONE;
+    if (occurrence.id == CETTA_ATOM_ID_NONE ||
+        (tu_has_vars(universe, occurrence.id) &&
+         !cetta_frame_identity_scope_try(&frame_identity_scope, &epoch)))
+        return SPACE_MATCH_OCCURRENCE_FAILED;
+    Bindings bindings;
+    bindings_init(&bindings);
+    if (seed && !bindings_try_merge_live(&bindings, seed)) {
+        bindings_free(&bindings);
+        return SPACE_MATCH_OCCURRENCE_FAILED;
+    }
+    if (!match_atoms_atom_id_epoch(pattern, universe, occurrence.id, &bindings, arena, epoch)) {
+        bindings_free(&bindings);
+        return cetta_native_memory_failed && cetta_native_memory_failed()
+            ? SPACE_MATCH_OCCURRENCE_FAILED : SPACE_MATCH_OCCURRENCE_UNMET;
+    }
+    bindings_move(out, &bindings);
+    return SPACE_MATCH_OCCURRENCE_MET;
 }
 
 Atom *space_match_scan_occurrence_view(const SpaceMatchScan *scan, Arena *arena,

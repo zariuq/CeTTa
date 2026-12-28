@@ -69,8 +69,11 @@ typedef struct {
   bool by_inferences : 1, answered : 1, partial : 1, doubt : 1; /* as in a request */
   bool passing : 1;               /* its answers are not kept: it rests on one of the queue, or on a first answer that
                                    * depends on which question was open */
+  bool bf_fail : 1;               /* cannot record an exact context dependency */
   uint32_t units;                 /* it took so many, without those of other questions */
   uint32_t work;                  /* with its terms (BYTES_OF_UNIT), or it stands for so much work of others (keep_sample) */
+  TcNumberSet used_plain;         /* exact plain facts used while solving this question */
+  uint32_t mask;                  /* one-based index of its negative dependencies, zero if empty */
 } stack_question;
 
 /* What an inference cites or reads at a goal: an answer with the names under which it is cited, or an atom. The number of
@@ -81,10 +84,12 @@ typedef union {
 } stack_use;
 
 typedef struct {
-  uint32_t question;
+  uint32_t question : 31;  /* stack question numbers are strictly below BY_STACK */
+  uint32_t has_used : 1;   /* used_plain is an exact positive dependency of this answer */
   tr_term output;
   uint32_t next : 31;      /* the next answer of the question, or zero */
   uint32_t on_absence : 1; /* as in its note */
+  TcNumberSet used_plain;
 } stack_answer;
 
 /* How an answer was found, where its step can be read. */
@@ -111,6 +116,8 @@ typedef struct {
   bool begun;                   /* its assumptions have answered it */
   bool needed;                  /* an inference further up has asked its question, and got no answer */
   bool formed;                  /* the text of the inference shows that it keeps the sorts */
+  TcNumberSet cur_used_plain;   /* plain facts cited by premises of the current rule attempt */
+  bool cur_used_ok;
 } stack_frame;
 
 #define NO_FRAME SIZE_MAX
@@ -131,6 +138,8 @@ typedef struct {
   tr_matches search;
   tr_occ read;
   size_t values, uses;         /* the values before the goal, and how many uses there were */
+  TcNumberSet cur_used_plain;
+  bool cur_used_ok;
 } stack_choice;
 
 /* An inference as the stack reads it, found out once: the numbers of its schemes (tcalc_closed.h), of the input and the
@@ -161,9 +170,20 @@ typedef struct {
   size_t spent; /* units */
 } call_start;
 
+/* Only questions that consult plain assumptions need a mask. Each such
+ * question owns its slot until it leaves the stack or loses eligibility
+ * for exact reuse. Kept answers copy the bits before the slot can move. */
+typedef union {
+  BFrameMask bits;
+  uint32_t next;
+} stack_mask_slot;
+
 typedef struct answer_stack {
   stack_question *questions;
   size_t nquestions, question_cap;
+  stack_mask_slot *masks;
+  size_t nmasks, mask_cap, live_masks;
+  uint32_t free_mask;
   stack_answer *answers;
   size_t nanswers, answer_cap;
   stack_proof *proofs; /* of these answers, if the run keeps steps, and else none */
@@ -196,6 +216,39 @@ typedef struct answer_stack {
   size_t full;   /* with so many bytes the call drops terms while it is open */
   uint64_t kept; /* see kept_for */
 } answer_stack;
+
+static uint32_t next_question_number(const answer_stack *s) {
+  if (s->nquestions >= BY_STACK - 1) tc_out_of_memory();
+  return (uint32_t)s->nquestions + 1;
+}
+
+static BFrameMask *question_mask(answer_stack *s, stack_question *q) {
+  if (q->mask) return &s->masks[q->mask - 1].bits;
+  if (s->free_mask) {
+    q->mask = s->free_mask;
+    s->free_mask = s->masks[q->mask - 1].next;
+    s->masks[q->mask - 1].bits = (BFrameMask){0};
+  } else {
+    /* At most one slot per question. */
+    PUSH(s->masks, s->nmasks, s->mask_cap, (stack_mask_slot){0});
+    q->mask = (uint32_t)s->nmasks;
+  }
+  ++s->live_masks;
+  return &s->masks[q->mask - 1].bits;
+}
+
+static void release_question_mask(answer_stack *s, stack_question *q) {
+  if (!q->mask) return;
+  s->masks[q->mask - 1].next = s->free_mask;
+  s->free_mask = q->mask;
+  q->mask = 0;
+  --s->live_masks;
+}
+
+static void lose_exact_context(answer_stack *s, stack_question *q) {
+  release_question_mask(s, q);
+  q->bf_fail = true;
+}
 
 typedef enum {
   HOLDS,  /* the goal holds, and the inference goes on */
@@ -366,7 +419,7 @@ static bool make_assumptions(run *r, const TcClosedPlace *place, const tc_scope 
 /* The context in which the judgment of a goal has to be absent, with what the inference has just assumed for it. What it
  * has taken back since is not there. */
 static const tc_context *absence_context(run *r, const tc_context *own, const tc_call_goal *g) {
-  return context_of_facts(r->contexts, changed_facts(r->contexts, own->facts, g->as.call.scope, g->as.call.nscope, r->stack->made));
+  return scoped_context(r->contexts, own, g->as.call.scope, g->as.call.nscope, r->stack->made);
 }
 
 /* The next inference whose conclusion agrees with the question of this frame. Its unknowns in the conclusion have their
@@ -379,7 +432,15 @@ static stack_outcome next_agreeing(run *r, stack_frame *f, size_t values) {
   while (f->next < f->ncandidates) {
     f->rule = f->candidates[f->next++];
     const tc_call_rule *rule = &r->rules[f->rule - 1];
-    if (ends_at_once(r, context, rule, q->input)) continue;
+    if (ends_at_once(r, context, rule, q->input)) {
+      uint32_t aj = rule->goals[0].as.call.judgment;
+      if (!q->bf_fail && bfm_may_have_plain(r, aj)) {
+        stack_question *qm = &s->questions[f->question - 1];
+        if (rule->goals[0].as.call.input == rule->input) bfm_add_pair(question_mask(s, qm), aj, q->input);
+        else bfm_add_whole(question_mask(s, qm), aj);
+      }
+      continue;
+    }
     const stack_inference *i = read_for_stack(r, f->rule - 1);
     if (i->state == FOR_QUEUE) {
       if (operations_differ(r, rule->input, read_term(r->contexts, q->input))) continue;
@@ -453,7 +514,22 @@ static stack_outcome keep_answer(run *r, tr_term output, uint32_t by, bool more)
   bool many;
   if (has_output(r, f->question, output, &many)) return MISSES;
   if (s->nuses >= UINT32_MAX) tc_out_of_memory();
-  add_answer(r, q, (stack_answer){.question = f->question, .output = output, .on_absence = absence_on_stack(r, f)},
+  TcNumberSet ans_uplain = 0;
+  bool ans_uok = false;
+  if (by & ASSUMED) {
+    const tc_context *ctx = context_on_stack(r, q);
+    uint32_t fn = fact_number(r->contexts, &ctx->entries[(by & ~ASSUMED) - 1]);
+    ans_uplain = tc_numbers_has(r->contexts->numbers, ctx->plain_facts, fn)
+                     ? tc_numbers_add(r->contexts->numbers, 0, fn) : 0;
+    ans_uok = true;
+    q->used_plain = tc_numbers_union(r->contexts->numbers, q->used_plain, ans_uplain);
+  } else if (by != COMPUTED) {
+    ans_uplain = f->cur_used_plain;
+    ans_uok = f->cur_used_ok;
+    if (ans_uok) q->used_plain = tc_numbers_union(r->contexts->numbers, q->used_plain, ans_uplain);
+  }
+  add_answer(r, q, (stack_answer){.question = f->question & ~BY_STACK, .output = output, .on_absence = absence_on_stack(r, f),
+                                  .has_used = ans_uok, .used_plain = ans_uplain},
              (stack_proof){.by = by, .uses = (uint32_t)s->nuses});
   if (many && !tc_triple_put(&r->outputs, f->question | BY_STACK, output, ANYTHING, (uint32_t)s->nanswers)) tc_out_of_memory();
   for (size_t i = f->uses; r->keeps_steps && i < s->nfound; ++i) PUSH(s->uses, s->nuses, s->use_cap, s->found[i]);
@@ -506,7 +582,8 @@ static stack_outcome compute_on_stack(run *r) {
   }
   bool many;
   if (found != TR_ADMITTED || has_output(r, f->question, output, &many)) return ENDS;
-  add_answer(r, q, (stack_answer){.question = f->question, .output = output}, (stack_proof){.by = COMPUTED});
+  add_answer(r, q, (stack_answer){.question = f->question & ~BY_STACK, .output = output, .has_used = 1, .used_plain = 0},
+             (stack_proof){.by = COMPUTED});
   return ENDS;
 }
 
@@ -514,8 +591,89 @@ static stack_outcome compute_on_stack(run *r) {
  * its own: then the answers are for that one. */
 static bool keeps_answers(const run *r) { return r->stack->kept && r->stack->kept == r->index->kept.changes; }
 
+static void number_question(run *r, uint32_t id);
+
+static void bf_sync_gen(run *r) {
+  uint64_t gen = r->contexts->plain_j_gen;
+  if (r->bframes_gen != gen) {
+    bf_free(&r->run_bframes);
+    if (r->stack) {
+      for (size_t i = 0; i < r->stack->nframes; ++i)
+        lose_exact_context(r->stack, &r->stack->questions[r->stack->frames[i].question - 1]);
+    }
+    r->bframes_gen = gen;
+  }
+  if (keeps_answers(r) && r->index->kept.bframes_gen != gen) {
+    bf_free(&r->index->kept.bframes);
+    r->index->kept.bframes_gen = gen;
+  }
+}
+
+static void bf_record_stack(run *r, const stack_question *q) {
+  if (r->keeps_steps || r->whole || r->candidates.derivations || r->limit || r->cut || r->terms->failed ||
+      judgment_depends_whole(r, q->judgment)) return;
+  bf_sync_gen(r);
+  const tc_context *ctx = context_on_stack(r, q);
+  uint8_t how = kind_of_question(r, q->by_inferences);
+  if (q->first == q->last && !q->bf_fail && !q->doubt && !q->partial) {
+    BFrameEntry e = {.judgment = q->judgment, .input = q->input, .named_only = ctx->named_only,
+                     .output = q->first ? r->stack->answers[q->first - 1].output : TR_NONE,
+                     .used_plain = q->used_plain,
+                     .how = how, .exact = true, .answered = q->answered, .partial = false};
+    if (q->mask) e.asked = r->stack->masks[q->mask - 1].bits;
+    bf_put(&r->run_bframes, 65536, e);
+    if (keeps_answers(r) && !q->passing) bf_put(&r->index->kept.bframes, 16384, e);
+    return;
+  }
+  if (q->answered && q->first && q->first == q->last) {
+    const stack_answer *a = &r->stack->answers[q->first - 1];
+    if (a->has_used && a->output != TR_NONE) {
+      BFrameEntry e = {.judgment = q->judgment, .input = q->input, .named_only = ctx->named_only,
+                       .output = a->output, .used_plain = a->used_plain,
+                       .how = how, .exact = false, .answered = true, .partial = true};
+      bf_put(&r->run_bframes, 65536, e);
+    }
+  }
+}
+
+static uint32_t bf_take(run *r, uint32_t judgment, tr_term input, const tc_context *ctx, uint32_t names,
+                        bool by_inferences, bool wants_first) {
+  if (r->keeps_steps || r->whole || r->candidates.derivations || r->limit ||
+      judgment_depends_whole(r, judgment)) return 0;
+  bf_sync_gen(r);
+  uint8_t how = kind_of_question(r, by_inferences);
+  bool exact = false;
+  bool allow_l2 = wants_first && r->nrequests > 0 && (r->views.again || r->views.allowance);
+  bool allow_nothing_l2 = r->views.nothing != TR_NONE && r->nrequests > 0;
+  tr_term only_out = allow_l2 ? TR_NONE : r->views.nothing;
+  const BFrameEntry *e = bf_find(r->contexts, &r->run_bframes, judgment, input, ctx, how,
+                                 allow_l2 || allow_nothing_l2, only_out, &exact);
+  if (!e && keeps_answers(r)) {
+    e = bf_find(r->contexts, &r->index->kept.bframes, judgment, input, ctx, how, false, TR_NONE, &exact);
+    if (e) r->relies = true;
+  }
+  if (!e) return 0;
+  answer_stack *s = r->stack;
+  bool is_nothing = r->views.nothing && e->output == r->views.nothing;
+  stack_question q = {.judgment = judgment, .input = input, .context = ctx->number, .names = names, .ended = true,
+                      .by_inferences = by_inferences, .wants_first = wants_first,
+                      .answered = exact ? e->answered : true,
+                      .partial = exact ? e->partial : !is_nothing,
+                      .passing = !exact,
+                      .used_plain = e->used_plain,
+                      .bf_fail = !exact};
+  if (exact && bfm_mask_nonempty(&e->asked)) *question_mask(s, &q) = e->asked;
+  uint32_t id = next_question_number(s);
+  if (e->output) add_answer(r, &q, (stack_answer){.question = id & ~BY_STACK, .output = e->output,
+                                                  .has_used = 1, .used_plain = e->used_plain}, (stack_proof){0});
+  PUSH(s->questions, s->nquestions, s->question_cap, q);
+  number_question(r, id);
+  return id;
+}
+
 /* What this question, which has ended, leaves for the next runs. */
 static void leave_answer(run *r, const stack_question *q) {
+  bf_record_stack(r, q);
   if (!keeps_answers(r) || q->passing || q->first != q->last || r->index->of[q->judgment].whole ||
       (q->answered ? q->partial && !r->views.first : q->doubt)) return;
   put_kept(&r->index->kept, (kept_answer){
@@ -533,7 +691,7 @@ static void number_question(run *r, uint32_t id) {
   if (known && !(known & BY_STACK)) {
     q->request = known;
     r->requests[known - 1].on_stack = id;
-  } else if (id >= BY_STACK || !tc_triple_put(&r->known, key, q->input, q->context, id | BY_STACK)) tc_out_of_memory();
+  } else if (!tc_triple_put(&r->known, key, q->input, q->context, id | BY_STACK)) tc_out_of_memory();
 }
 
 /* A question that nobody has asked in this run comes with the answer that is kept for it. Zero if there is none. */
@@ -543,9 +701,9 @@ static uint32_t take_kept(run *r, uint32_t judgment, tr_term input, uint32_t con
   if (!a) return 0;
   r->relies = true;
   stack_question q = {.judgment = judgment, .input = input, .context = context, .names = names, .ended = true,
-                      .by_inferences = by_inferences, .answered = a->answered, .partial = a->partial};
-  uint32_t id = (uint32_t)s->nquestions + 1;
-  if (a->output) add_answer(r, &q, (stack_answer){.question = id, .output = a->output}, (stack_proof){0});
+                      .by_inferences = by_inferences, .answered = a->answered, .partial = a->partial, .bf_fail = true};
+  uint32_t id = next_question_number(s);
+  if (a->output) add_answer(r, &q, (stack_answer){.question = id & ~BY_STACK, .output = a->output}, (stack_proof){0});
   PUSH(s->questions, s->nquestions, s->question_cap, q);
   number_question(r, id);
   return id;
@@ -658,10 +816,11 @@ static stack_outcome end_question(run *r) {
 static uint32_t begin_question(run *r, uint32_t judgment, tr_term input, const tc_context *context, uint32_t names,
                                bool by_inferences) {
   answer_stack *s = r->stack;
+  bf_sync_gen(r);
   stack_question q = {.judgment = judgment, .input = input, .context = context->number, .names = names,
                       .wants_first = r->views.first && r->views.first(r->views.data, judgment), .by_inferences = by_inferences};
+  uint32_t id = next_question_number(s);
   PUSH(s->questions, s->nquestions, s->question_cap, q);
-  uint32_t id = (uint32_t)s->nquestions;
   number_question(r, id);
   if (keeps_answers(r)) note_asked(r->index, judgment, input);
   s->questions[id - 1].place = (uint32_t)s->nframes;
@@ -682,16 +841,16 @@ static uint32_t take_from_queue(run *r, uint32_t known) {
     if (note_of(r, q->answers[i]).asks != r->views.asks_nothing) return 0;
   stack_question made = {.judgment = q->judgment, .input = q->input, .context = q->context->number, .names = q->names,
                          .request = known, .ended = true, .by_inferences = q->by_inferences, .passing = true,
-                         .answered = q->answered, .partial = q->partial, .doubt = q->doubt};
-  uint32_t id = (uint32_t)s->nquestions + 1;
+                         .answered = q->answered, .partial = q->partial, .doubt = q->doubt, .bf_fail = true};
+  uint32_t id = next_question_number(s);
   for (size_t i = 0; i < q->nanswers; ++i) {
     answer_note note = note_of(r, q->answers[i]);
-    add_answer(r, &made, (stack_answer){.question = id, .output = note.output, .on_absence = note.on_absence},
+    add_answer(r, &made, (stack_answer){.question = id & ~BY_STACK, .output = note.output, .on_absence = note.on_absence,
+                                        .has_used = note.has_used, .used_plain = note.used_plain},
                (stack_proof){.step = (uint32_t)q->answers[i]});
   }
   PUSH(s->questions, s->nquestions, s->question_cap, made);
-  if (s->nquestions >= BY_STACK ||
-      !tc_triple_put(&r->known, judgment_key(q->judgment, q->by_inferences), q->input, q->context->number, id | BY_STACK))
+  if (!tc_triple_put(&r->known, judgment_key(q->judgment, q->by_inferences), q->input, q->context->number, id | BY_STACK))
     tc_out_of_memory();
   return id;
 }
@@ -788,8 +947,12 @@ static stack_outcome ask_on_stack(run *r, const tc_call_goal *g, uint32_t scheme
       return MISSES;
     }
     asked_again(r, f->asked);
-  } else if ((f->asked = take_kept(r, g->as.call.judgment, input, own.context->number, own.count, by_inferences))) return HOLDS;
-  if (!goal_formed(r, f, g->as.call.judgment, input, own.context)) return STUCK;
+  } else {
+    bool wf = r->views.first && r->views.first(r->views.data, g->as.call.judgment);
+    if (!goal_formed(r, f, g->as.call.judgment, input, own.context)) return STUCK;
+    if ((f->asked = bf_take(r, g->as.call.judgment, input, own.context, own.count, by_inferences, wf))) return HOLDS;
+    if ((f->asked = take_kept(r, g->as.call.judgment, input, own.context->number, own.count, by_inferences))) return HOLDS;
+  }
   f->asked = (uint32_t)s->nquestions + 1;
   begin_question(r, g->as.call.judgment, input, own.context, own.count, by_inferences);
   return WAITS;
@@ -837,7 +1000,21 @@ static size_t copied_values(answer_stack *s, size_t from, uint32_t count) {
 static stack_outcome hold_with(run *r, const tc_call_goal *g, stack_choice c, uint32_t locals) {
   answer_stack *s = r->stack;
   stack_use use = {.read = c.read};
-  if (g->kind == TC_CALL_PREMISE) use = (stack_use){.cited = {c.answer & ~BY_STACK, s->answers[c.answer - 1].on_absence, c.reached}};
+  if (g->kind == TC_CALL_PREMISE) {
+    const stack_answer *sa = &s->answers[c.answer - 1];
+    use = (stack_use){.cited = {c.answer & ~BY_STACK, sa->on_absence, c.reached}};
+    stack_frame *tf = top_frame(s);
+    if (tf->cur_used_ok) {
+      if (!sa->has_used) tf->cur_used_ok = false;
+      else if (sa->used_plain) {
+        const tc_context *pctx = context_on_stack(r, &s->questions[tf->question - 1]);
+        const tc_context *cctx = context_on_stack(r, &s->questions[sa->question - 1]);
+        TcNumberSet added = tc_numbers_without(r->contexts->numbers, cctx->plain_facts, pctx->plain_facts);
+        TcNumberSet lifted = tc_numbers_without(r->contexts->numbers, sa->used_plain, added);
+        tf->cur_used_plain = tc_numbers_union(r->contexts->numbers, tf->cur_used_plain, lifted);
+      }
+    }
+  }
   PUSH(s->found, s->nfound, s->found_cap, use);
   if (g->kind == TC_CALL_PREMISE && !c.next) {
     s->nvalues = c.values;
@@ -860,6 +1037,8 @@ static stack_outcome choose(run *r, const tc_call_goal *g, stack_choice c) {
   c.goal = f->goal;
   c.uses = s->nfound;
   c.values = only ? s->nvalues : copied_values(s, values, locals);
+  c.cur_used_plain = f->cur_used_plain;
+  c.cur_used_ok = f->cur_used_ok;
   stack_outcome found = next_fitting(r, g, &c, values);
   if (found == HOLDS) return hold_with(r, g, c, locals);
   s->nvalues = c.values;
@@ -878,6 +1057,8 @@ static stack_outcome other_way(run *r) {
   stack_choice c = s->choices[--s->nchoices];
   s->nvalues = c.values + rule->locals;
   s->nfound = c.uses;
+  f->cur_used_plain = c.cur_used_plain;
+  f->cur_used_ok = c.cur_used_ok;
   if (rule->locals) memcpy(s->values + f->values, s->values + c.values, rule->locals * sizeof *s->values);
   f->goal = c.goal + 1;
   size_t values = f->values;
@@ -950,6 +1131,18 @@ static stack_outcome take_goal(run *r, const tc_call_goal *g) {
     stack_choice c = {.scheme = schemes.output, .next = asked->first, .reached = f->reached};
     bool sure = !(asked->answered ? asked->partial : asked->doubt);
     q->passing |= asked->passing;
+    if (asked->bf_fail) lose_exact_context(s, q);
+    else if (!q->bf_fail) {
+      const tc_context *pctx = context_on_stack(r, q), *cctx = context_on_stack(r, asked);
+      TcNumberSet added = tc_numbers_without(r->contexts->numbers, cctx->plain_facts, pctx->plain_facts);
+      TcNumberSet lifted = tc_numbers_without(r->contexts->numbers, asked->used_plain, added);
+      q->used_plain = tc_numbers_union(r->contexts->numbers, q->used_plain, lifted);
+      if (asked->mask) {
+        /* Acquiring the destination can move the array containing the source. */
+        BFrameMask *dst = question_mask(s, q);
+        bfm_merge(dst, &s->masks[asked->mask - 1].bits);
+      }
+    }
     f->asked = 0;
     if (g->kind == TC_CALL_PREMISE) {
       q->doubt |= !sure; /* another answer could have led elsewhere, or one is missing */
@@ -1028,9 +1221,10 @@ static void end_try(answer_stack *s) {
 static stack_outcome enter_on_stack(run *r) {
   answer_stack *s = r->stack;
   stack_frame *f = top_frame(s);
-  const stack_question *q = &s->questions[f->question - 1];
+  stack_question *q = &s->questions[f->question - 1];
   if (!f->begun) {
     f->begun = true;
+    if (!q->bf_fail && bfm_may_have_plain(r, q->judgment)) bfm_add_pair(question_mask(s, q), q->judgment, q->input);
     stack_outcome assumed = context_on_stack(r, q)->count ? take_assumptions(r, q) : MISSES;
     if (assumed != MISSES) return assumed;
     stack_outcome computed = compute_on_stack(r);
@@ -1038,6 +1232,8 @@ static stack_outcome enter_on_stack(run *r) {
   }
   f->goal = 0;
   s->nfound = f->uses;
+  f->cur_used_plain = 0;
+  f->cur_used_ok = true;
   stack_outcome agrees = next_agreeing(r, f, f->values);
   if (agrees != HOLDS) return agrees == MISSES ? ENDS : STUCK;
   if (!pay_here(r)) return STUCK;
@@ -1175,7 +1371,7 @@ static bool clear_stack(run *r) {
     if (now == MISSES) now = other_way(r);
     if (now == ENDS) {
       now = end_question(r);
-      if (now == HOLDS && s->nframes && size_with(s->size, s->nquestions, s->nanswers) >= s->full) drop_inside(r);
+      if (now == HOLDS && s->nframes && size_with(s->size, s) >= s->full) drop_inside(r);
     }
     if (now == STUCK) return false;
   }
@@ -1214,9 +1410,12 @@ static bool stack_takes(run *r, request *q) {
 static uint32_t answer_on_stack(run *r, request *q) {
   if (!stack_takes(r, q)) return 0;
   answer_stack *s = r->stack;
-  if (wasteful(r)) return 0;
+  bool wf = q->first || (r->views.first && r->views.first(r->views.data, q->judgment));
+  uint32_t bfh = bf_take(r, q->judgment, q->input, q->context, q->names, q->by_inferences, wf);
+  if (bfh) return bfh;
   uint32_t kept = take_kept(r, q->judgment, q->input, q->context->number, q->names, q->by_inferences);
   if (kept) return kept;
+  if (wasteful(r)) return 0;
   bool undecided = r->undecided;
   s->begun = r->work;
   s->look = 0;
@@ -1400,7 +1599,8 @@ static size_t number_in_queue(run *r, uint32_t answer) {
 static answer_note note_of(const run *r, size_t answer) {
   if (!(answer & BY_STACK)) return r->answers[answer - 1];
   const stack_answer *a = &r->stack->answers[(answer & ~(size_t)BY_STACK) - 1];
-  return (answer_note){a->output, r->views.asks_nothing, r->stack->questions[a->question - 1].context, a->on_absence};
+  return (answer_note){a->output, r->views.asks_nothing, r->stack->questions[a->question - 1].context, a->on_absence,
+                       a->used_plain, a->has_used};
 }
 
 /* The number of a question on the stack if it has ended there, before or now. Else `known` gets its number in the
@@ -1527,6 +1727,7 @@ static bool try_in_order(run *r, size_t id, size_t units, size_t *used) {
 
 static void free_stack(answer_stack *s) {
   if (!s) return;
+  free(s->masks);
   free(s->questions);
   free(s->answers);
   free(s->proofs);

@@ -3,6 +3,7 @@
 #include "term_universe.h"
 
 #include "space.h"
+#include "space_source.h"
 #include "eval.h"
 #include "fallible_alloc.h"
 #include "lang.h"
@@ -1765,13 +1766,24 @@ static bool native_count_flat_linear(
     if (examined)
         *examined = 0u;
     if (!s || !scratch || !pattern || !count || !examined ||
-        s->overlay_base ||
+        (s->overlay_base && !space_reads_source(s)) ||
         (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
          s->match_backend.kind !=
              SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) ||
         !s->native.universe ||
         !native_pattern_is_flat_linear(pattern)) {
         return false;
+    }
+    uint64_t earlier = 0, visited = 0;
+    if (s->overlay_base) {
+        if (atom_structural_may_have_list_carrier(pattern) ||
+            !space_source_count(s, pattern->expr.elems, pattern->expr.len, &earlier, &visited))
+            return false;
+        if (!s->native.len) {
+            *count = earlier;
+            *examined = visited;
+            return true;
+        }
     }
     /*
      * A cold one-shot aggregate must not build and decode the complete
@@ -1798,13 +1810,13 @@ static bool native_count_flat_linear(
      * reads no order, so the atoms it hands over are counted as they come. */
     bool selected = space_is_priority(s) &&
         space_priority_candidates(s, pattern, &candidates, &candidate_len);
-    if (!selected)
+    if (!s->overlay_base && !selected)
         selected = native_count_suffix_candidates(
             s, pattern, &candidates, &candidate_len);
-    if (!selected && warm && !state->match_trie)
+    if (!s->overlay_base && !selected && warm && !state->match_trie)
         selected = space_path_index_prefix_candidates(
             s, pattern, true, &candidates, &candidate_len);
-    bool indexed = selected || native_count_index_ready(s, rigid);
+    bool indexed = !s->overlay_base && (selected || native_count_index_ready(s, rigid));
     /* The trie holds live atoms only, so its counts and candidates need no
      * contraction; a scan reads atoms by logical position and does. */
     if (!indexed)
@@ -1842,7 +1854,7 @@ static bool native_count_flat_linear(
             break;
         }
         AtomId candidate_id =
-            space_get_atom_id_at64(s, logical_index);
+            space_match_backend_get_atom_id_at64(s, logical_index);
         /* A carrier (cons cells, a list pattern) is counted by no reading
          * of its encoding, and an atom holding one meets a nested expression
          * of the pattern as the list it spells, which only PeTTa's unifier
@@ -1858,7 +1870,8 @@ static bool native_count_flat_linear(
         if (!header) {
             CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
             Atom *candidate =
-                space_get_at64(s, logical_index);
+                s->overlay_base ? space_match_backend_get_at64(s, logical_index)
+                                : space_get_at64(s, logical_index);
             Bindings bindings;
             bindings_init(&bindings);
             bool matched = candidate &&
@@ -1935,8 +1948,9 @@ static bool native_count_flat_linear(
     free(candidates);
     if (!supported)
         return false;
-    *count = matches;
-    *examined = candidate_len;
+    if (matches > UINT64_MAX - earlier || candidate_len > UINT64_MAX - visited) return false;
+    *count = earlier + matches;
+    *examined = visited + candidate_len;
     return true;
 }
 
@@ -2074,7 +2088,7 @@ static bool native_count_flat_linear_view(
     if (examined)
         *examined = 0u;
     if (!s || !scratch || !view || !count || !examined ||
-        s->overlay_base ||
+        (s->overlay_base && !space_reads_source(s)) ||
         (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
          s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) ||
         !s->native.universe) {
@@ -2091,6 +2105,15 @@ static bool native_count_flat_linear_view(
     if (!native_prepare_flat_linear_view(
             view, open_bindings, columns, column_count)) {
         return false;
+    }
+
+    if (s->overlay_base) {
+        /* A sealed prefix reads only the resolved coordinates. A native
+         * tail reuses the ordinary flat matcher for its unsealed values. */
+        if (!s->native.len)
+            return space_source_count(s, columns, column_count, count, examined);
+        Atom *resolved = atom_expr(scratch, columns, column_count);
+        return native_count_flat_linear(s, scratch, resolved, count, examined);
     }
 
     SpaceMatchNativeState *state = &s->match_backend.native;
@@ -7473,6 +7496,10 @@ static bool imported_shadow_refresh_from_projection(Space *s) {
             }
         }
     }
+    if (!space_prepare_projected_births(s, st->projected_len)) {
+        free(next_ids);
+        return false;
+    }
     /* Projection can enumerate the same remaining occurrences in a new
      * order. Index positions belong to the replaced native view; the type
      * evidence beside the copies stays with their terms. */
@@ -7483,6 +7510,7 @@ static bool imported_shadow_refresh_from_projection(Space *s) {
     s->native.atom_ids = next_ids;
     s->native.atom_id_width_bits = next_bits;
     s->native.start = 0;
+    space_publish_projected_births(s, st->projected_len);
     s->native.len = st->projected_len;
     s->native.cap = st->projected_len;
     space_occurrences_hold(s);
@@ -10726,6 +10754,8 @@ bool space_engine_carries(SpaceEngine engine, SpaceKind kind) {
 }
 
 bool space_match_backend_accepts_space(const Space *s, SpaceEngine kind) {
+    if (s && (s->source || space_reads_source(s)))
+        return kind == SPACE_ENGINE_NATIVE || kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT;
     return s && space_engine_carries(kind, s->kind);
 }
 
@@ -11127,6 +11157,7 @@ CettaIndex space_match_candidates64(Space *s, Atom *pattern, CettaIndex **out) {
 CettaIndex space_view_candidates64(Space *s, Atom *pattern, CettaIndex **out) {
     CETTA_SCOPED_SPACE_OBSERVE(view_candidates, s);
     *out = NULL;
+    if (s->source) return space_source_positions(s->source, pattern, out);
     Space *base = (Space *)s->overlay_base;
     CettaIndex *positions = NULL;
     CettaIndex count = 0u, next = 0u, end = space_view_length64(s);
@@ -11540,7 +11571,7 @@ static void overlay_subst_query(Space *s, Arena *a, Atom *query,
     bool base_matches_have_physical_indices =
         base->match_backend.kind == SPACE_ENGINE_NATIVE ||
         base->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT;
-    if (s->overlay_removed_base_len == 0 && !space_is_ordered(s) &&
+    if (!base->source && s->overlay_removed_base_len == 0 && !space_is_ordered(s) &&
         (base_is_fully_visible || base_matches_have_physical_indices)) {
         SubstMatchSet base_matches;
         /* The outer composed query appends dependencies once. This walk
@@ -11878,6 +11909,8 @@ typedef struct {
     SpaceMatchProjectionVisit visit;
     void *context;
     SpaceMatchWitnessVisit witnesses;
+    SpaceMatchKeyVisit keys;
+    bool hold_row, newest;
 } CettaFlatJoinProjection;
 
 static Atom *cetta_flat_bind_value(const CettaFlatJoinBind *binds,
@@ -12008,6 +12041,16 @@ struct SpaceMatchProjectionCursor {
     const VarId *variables;
     size_t width;
     SpaceMatchProjectionStatus status;
+};
+
+struct SpaceMatchJoin {
+    SpaceHeadSnapshot input;
+    CettaFlatJoin join;
+    Atom *patterns[CETTA_FLAT_JOIN_MAX_PATTERNS];
+    Atom *variables[CETTA_FLAT_JOIN_MAX_BINDS];
+    size_t width;
+    SpaceMatchProjectionStatus status;
+    bool newest;
 };
 
 typedef struct {
@@ -12192,20 +12235,39 @@ static CettaFlatJoinProgress cetta_flat_join_advance(
         }
         size_t read_at = cetta_join_read_at(join, read_level);
         bool anchor = read_at == join->owner;
-        bool price = project && indexed && !anchor;
+        bool price = project && indexed && !anchor && !project->hold_row && !project->keys;
         CettaProjectionRent *rent = &join->rents[read_at];
         CettaIndex ceiling = cetta_join_ceiling(join, read_at);
         Atom *pattern = patterns[read_at];
         SpaceMatchScan *scan = &join->scans[level];
         if (!join->open[level]) {
             SpaceMatchCursorStatus status;
+            bool newest = project && project->newest;
+            Atom *resolved = NULL;
+            Arena *scratch = &join->scratch;
+            if (project && project->keys) {
+                arena_reset(scratch, join->scratch_origin);
+                resolved = cetta_flat_join_resolve(scratch, pattern, binds, bind_len);
+                if (!resolved || !project->keys(project->context, resolved))
+                    return (CettaFlatJoinProgress){SPACE_MATCH_PROJECTION_STOPPED, used};
+                /* The last leg's key is visible even if nothing matches it.
+                 * No output occurrence can cause another leg to be opened. */
+                if (level + 1u == join->count) {
+                    if (!level) return (CettaFlatJoinProgress){SPACE_MATCH_PROJECTION_DONE, used};
+                    bind_len = join->bind_marks[--level];
+                    continue;
+                }
+            }
             if (join->snapshot && (anchor || !indexed)) {
                 status = space_match_scan_open_snapshot(scan, join->snapshot, pattern,
-                    anchor ? join->previous_ceiling : 0u);
+                    newest ? join->snapshot->cursor.ceiling : anchor ? join->previous_ceiling : 0u);
+                if (newest && status == SPACE_MATCH_CURSOR_READY)
+                    scan->cursor.descending = true;
             } else {
-                Arena *scratch = &join->scratch;
-                arena_reset(scratch, join->scratch_origin);
-                Atom *resolved = cetta_flat_join_resolve(scratch, pattern, binds, bind_len);
+                if (!resolved) {
+                    arena_reset(scratch, join->scratch_origin);
+                    resolved = cetta_flat_join_resolve(scratch, pattern, binds, bind_len);
+                }
                 if (resolved && price) {
                     cetta_projection_price(join, resolved, rent);
                     if (join->build) {
@@ -12215,6 +12277,7 @@ static CettaFlatJoinProgress cetta_flat_join_advance(
                     }
                 }
                 status = resolved ? space_match_scan_open(scan, space, scratch, resolved,
+                    newest ? SPACE_MATCH_SCAN_NEWEST_FIRST :
                     project ? SPACE_MATCH_SCAN_MODULE_ORDER : SPACE_MATCH_SCAN_INDEX_ORDER,
                     NULL) : SPACE_MATCH_CURSOR_FAILED;
             }
@@ -12287,6 +12350,13 @@ static CettaFlatJoinProgress cetta_flat_join_advance(
         }
         if (project) join->witnesses[read_at] = occurrence.index;
         if (level + 1u == join->count) {
+            if (project && project->hold_row) {
+                /* Keep the complete binding vector until the consumer has
+                 * accepted it. The next scan starts at this prefix mark. */
+                join->level = level;
+                join->bind_len = marked;
+                return (CettaFlatJoinProgress){SPACE_MATCH_PROJECTION_ROW, used};
+            }
             if (project) {
                 if (!join->output_slots_ready) {
                     /* Every successful path first binds the same variables
@@ -12497,6 +12567,174 @@ static bool cetta_flat_snapshot_admits(
         if (!cetta_flat_join_pattern_ok(patterns[i]) ||
             !cetta_flat_projectable(patterns[i], true)) return false;
     return true;
+}
+
+/* Saturation can discard a speculative projection. A suspended reader
+ * can already have delivered effects when it reaches the next row. Admit
+ * the whole fragment before handing out its first solution. Unrelated
+ * heads (for instance the equations in a program) need no scalar test. */
+static bool cetta_join_closed_rows(const SpaceHeadSnapshot *input, Atom *pattern) {
+    SpaceMatchScan scan;
+    if (space_match_scan_open_snapshot(&scan, input, pattern, 0) != SPACE_MATCH_CURSOR_READY)
+        return false;
+    space_head_index_skip_checked_scalars(&scan.cursor.head);
+    SpaceMatchScanOccurrence occurrence;
+    SpaceMatchScanStep step;
+    while ((step = space_match_scan_next_occurrence(&scan, &occurrence)) ==
+            SPACE_MATCH_SCAN_OCCURRENCE) {
+        Atom *row = space_match_scan_occurrence_stored(&scan, occurrence);
+        if (!row || row->kind == ATOM_VAR) break;
+        if (row->kind != ATOM_EXPR || row->expr.len != pattern->expr.len) continue;
+        if (!cetta_flat_projectable(row, false)) break;
+    }
+    if (step == SPACE_MATCH_SCAN_END)
+        space_head_index_note_checked_scalars(&scan.cursor.head);
+    space_match_scan_release(&scan);
+    return step == SPACE_MATCH_SCAN_END;
+}
+
+void space_match_join_free(SpaceMatchJoin *reader) {
+    if (!reader) return;
+    cetta_flat_join_close(&reader->join);
+    space_head_snapshot_release(&reader->input);
+    free(reader);
+}
+
+/* The evaluator can move its input while suspended. Keep the written
+ * slots below the join's scratch mark, including each variable's spelling. */
+static bool cetta_join_copy_patterns(SpaceMatchJoin *reader, Atom *const *patterns) {
+    CettaFlatJoin *join = &reader->join;
+    reader->width = 0;
+    for (size_t i = 0; i < join->count; ++i) {
+        Atom *pattern = atom_deep_copy_single(&join->scratch, patterns[i]);
+        if (!pattern) return false;
+        reader->patterns[i] = pattern;
+        /* First occurrences in written order give the slots of every
+         * successful row, including when a leg binds no new variable. */
+        for (CettaExprIndex j = 1; j < pattern->expr.len; ++j) {
+            Atom *field = pattern->expr.elems[j];
+            if (field->kind != ATOM_VAR) continue;
+            size_t k = 0;
+            while (k < reader->width &&
+                   !var_id_eq(reader->variables[k]->var_id, field->var_id)) ++k;
+            if (k < reader->width) continue;
+            if (k == CETTA_FLAT_JOIN_MAX_BINDS) return false;
+            reader->variables[reader->width++] = field;
+        }
+    }
+    join->scratch_origin = arena_mark(&join->scratch);
+    return true;
+}
+
+SpaceMatchJoin *space_match_join_open(Space *space, Atom *const *patterns,
+                                      size_t count, bool newest) {
+    if (!space || !count || !patterns || count > CETTA_FLAT_JOIN_MAX_PATTERNS ||
+        !space_match_scan_reads_as_engine(space) || !space_plan_plain_bag(space) ||
+        space_dense_facts(space) || space_has_proof_image(space, SYMBOL_ID_NONE) ||
+        !cetta_flat_projection_live(space)) return NULL;
+    CETTA_SCOPED_SPACE_OBSERVE(read, space);
+    SpaceMatchJoin *reader = cetta_fallible_malloc(sizeof *reader);
+    if (!reader) return NULL;
+    if (!space_head_snapshot_init(space, &reader->input)) {
+        free(reader);
+        return NULL;
+    }
+    reader->newest = newest;
+    reader->status = SPACE_MATCH_PROJECTION_PAUSED;
+    cetta_flat_join_init(&reader->join, space, &reader->input, reader->patterns, count);
+    if (!cetta_flat_snapshot_admits(&reader->input, patterns, count, NULL, 0)) goto declined;
+    for (size_t i = 0; i < count; ++i)
+        if (!cetta_join_closed_rows(&reader->input, patterns[i])) goto declined;
+    if (!cetta_join_copy_patterns(reader, patterns)) goto declined;
+    return reader;
+declined:
+    space_match_join_free(reader);
+    return NULL;
+}
+
+SpaceMatchJoin *space_match_join_clone(const SpaceMatchJoin *reader) {
+    if (!reader) return NULL;
+    SpaceMatchJoin *copy = cetta_fallible_malloc(sizeof *copy);
+    if (!copy) return NULL;
+    if (!space_occurrence_cursor_clone(&reader->input.cursor, &copy->input.cursor)) {
+        free(copy);
+        return NULL;
+    }
+    copy->input.heads = reader->input.heads;
+    copy->newest = reader->newest;
+    copy->status = reader->status;
+    const CettaFlatJoin *from = &reader->join;
+    CettaFlatJoin *to = &copy->join;
+    cetta_flat_join_init(to, from->space, &copy->input, copy->patterns, from->count);
+    if (!cetta_join_copy_patterns(copy, from->patterns)) {
+        space_match_join_free(copy);
+        return NULL;
+    }
+    to->level = from->level;
+    to->bind_len = from->bind_len;
+    size_t held = reader->status == SPACE_MATCH_PROJECTION_ROW ? reader->width : from->bind_len;
+    memcpy(to->binds, from->binds, held * sizeof(*to->binds));
+    for (size_t i = 0; i < from->count; ++i) {
+        if (!from->open[i]) continue;
+        if (!space_match_scan_clone(&from->scans[i], &to->scans[i])) {
+            space_match_join_free(copy);
+            return NULL;
+        }
+        to->open[i] = true;
+        to->bind_marks[i] = from->bind_marks[i];
+    }
+    return copy;
+}
+
+SpaceMatchProjectionStatus space_match_join_advance(SpaceMatchJoin *reader,
+        uint64_t allowance, uint64_t *used) {
+    if (used) *used = 0;
+    if (!reader) return SPACE_MATCH_PROJECTION_DECLINED;
+    if (!allowance || reader->status != SPACE_MATCH_PROJECTION_PAUSED)
+        return reader->status;
+    CettaFlatJoin *join = &reader->join;
+    CETTA_SCOPED_SPACE_OBSERVE(read, join->space);
+    CettaFlatJoinProjection request = {.hold_row = true, .newest = reader->newest};
+    bool indexed = space_read_token_matches_live_space(reader->input.cursor.read, join->space);
+    CettaFlatJoinProgress progress =
+        cetta_flat_join_advance(join, &request, indexed, false, allowance);
+    if (used) *used = progress.used;
+    reader->status = progress.status;
+    return reader->status;
+}
+
+bool space_match_join_bind(const SpaceMatchJoin *reader, const Bindings *seed, Bindings *out) {
+    if (!reader || reader->status != SPACE_MATCH_PROJECTION_ROW) return false;
+    bindings_init(out);
+    if (seed && !bindings_try_merge_live(out, seed)) goto failed;
+    for (size_t i = 0; i < reader->width; ++i) {
+        const CettaFlatJoinBind *slot = &reader->join.binds[i];
+        if (!var_id_eq(reader->variables[i]->var_id, slot->id) ||
+            !bindings_add_var_acyclic(out, reader->variables[i], slot->value)) goto failed;
+    }
+    return true;
+failed:
+    bindings_free(out);
+    return false;
+}
+
+void space_match_join_take(SpaceMatchJoin *reader) {
+    if (reader && reader->status == SPACE_MATCH_PROJECTION_ROW)
+        reader->status = SPACE_MATCH_PROJECTION_PAUSED;
+}
+
+bool space_match_join_keys(const SpaceMatchJoin *reader, SpaceMatchKeyVisit visit, void *ctx) {
+    if (!reader || !visit) return false;
+    const CettaFlatJoin *from = &reader->join;
+    CETTA_SCOPED_SPACE_OBSERVE(read, from->space);
+    CettaFlatJoin keys;
+    cetta_flat_join_init(&keys, from->space, &reader->input, from->patterns, from->count);
+    CettaFlatJoinProjection request = {.keys = visit, .context = ctx};
+    bool indexed = space_read_token_matches_live_space(reader->input.cursor.read, from->space);
+    CettaFlatJoinProgress progress =
+        cetta_flat_join_advance(&keys, &request, indexed, false, UINT64_MAX);
+    cetta_flat_join_close(&keys);
+    return progress.status == SPACE_MATCH_PROJECTION_DONE;
 }
 
 static bool cetta_flat_snapshot_indexed(const CettaFlatJoin *join) {

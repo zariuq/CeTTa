@@ -14,13 +14,18 @@ $(LEAN_MM0_INCLUDE): $(JSON_SOURCE_EMBED_TOOL_V1) lib/proof/Lean.mm0 lib/proof/L
 $(foreach variant,o stage0.o runtime-stats.o,native/lean/lean_receipt.$(BUILD_OBJ_TAG).$(variant)): $(LEAN_MM0_INCLUDE)
 SRC += native/lean/lean_cetta_module.c \
        native/lean/lean_expr.c native/lean/lean_level.c native/lean/lean_ndjson.c native/lean/lean_qdag.c \
-       native/lean/lean_input.c native/lean/lean_history.c \
+       native/lean/lean_input.c native/lean/lean_parallel.c native/lean/lean_history.c \
        native/lean/lean_admit.c native/lean/lean_diagnose.c native/lean/lean_inductive.c native/lean/lean_literal.c \
        native/lean/lean_eval.c native/lean/lean_reduce.c native/lean/lean_evidence.c \
-       native/lean/lean_observe.c native/lean/lean_search.c \
-       native/lean/lean_fast_core.c native/lean/lean_fast_check.c native/lean/lean_fast_inductive.c \
+       native/lean/lean_observe.c native/lean/lean_search.c
+
+# The comparison implementation is available only to differential tests.
+LEAN_COMPARISON_SRC := native/lean/lean_fast_core.c native/lean/lean_fast_check.c native/lean/lean_fast_inductive.c \
        native/lean/lean_fast_lit.c native/lean/lean_fast_observe.c native/lean/lean_fast_diagnose.c \
        native/lean/lean_fast_explain.c native/lean/lean_fast_parse.c native/lean/lean_fast_trace.c
+LEAN_COMPARISON_OBJ = $(patsubst %.c,%.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o,$(LEAN_COMPARISON_SRC))
+-include $(LEAN_COMPARISON_OBJ:.o=.d)
+
 SRC += native/lean/lean_receipt.c native/lean/lean_encoding.c native/lean/lean_mm0_world.c \
        native/lean/lean_mm0_proof.c native/lean/lean_mm0_binding.c native/lean/lean_mm0_levels.c \
        native/lean/lean_mm0_projection.c native/lean/lean_mm0_literal.c
@@ -36,7 +41,37 @@ test-lean-kernel: $(BIN) | $(LEAN_BUILD_DIR)
 	python3 tests/lean/check_kernel.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" \
 		--controls "$(abspath $(LEAN_EVIDENCE_CHECK))" \
 		$(if $(LEAN_ARENA_SUITE),--arena "$(LEAN_ARENA_SUITE)")
+	python3 tests/lean/test_parallel_waves.py "$(abspath $(BIN))"
+	python3 tests/lean/test_inductive_order.py "$(abspath $(BIN))"
+	python3 tests/lean/test_ndjson_reader.py "$(abspath $(BIN))"
+	python3 tests/lean/test_observe_cycle_leak.py "$(abspath $(BIN))"
+	python3 tests/lean/test_observe_soundness.py "$(abspath $(BIN))"
 	"$(abspath $(BIN))" --no-results --lang petta tests/lean/check_compact.metta "$(abspath $(BIN))"
+
+LEAN_CHANGE_TEST = $(LEAN_BUILD_DIR)/changing-input.$(BUILD_OBJ_TAG)
+.PHONY: test-lean-changing-input
+test-lean-kernel: test-lean-changing-input
+test-lean-changing-input: $(BIN) tests/lean/test_ndjson_changing_input.c | $(LEAN_BUILD_DIR)
+	@set -e; if printf '%s\n' '#define _GNU_SOURCE' '#include <stdio.h>' \
+		'FILE *test_cookie(void) { cookie_io_functions_t x = {0}; off64_t n = 0;' \
+		'return fopencookie(&n, "r", x); }' | \
+		$(CC) $(CFLAGS) -x c -fsyntax-only - >/dev/null 2>&1; then \
+		$(CC) $(CPPFLAGS) $(CFLAGS) tests/lean/test_ndjson_changing_input.c \
+			$(filter-out src/main.%,$(CONFIG_BIN_OBJ)) $(LDFLAGS) -o $(LEAN_CHANGE_TEST); \
+		$(LEAN_CHANGE_TEST); \
+	else echo 'SKIP changing-input stream fixture requires fopencookie and off64_t'; fi
+
+# Independent test readers. Neither adapter is linked into the CLI.
+.PHONY: test-lean-readers
+LEAN_REPLAY_TEST := $(LEAN_BUILD_DIR)/reader-replay.$(BUILD_OBJ_TAG)
+LEAN_LIBRARY_TEST := $(LEAN_BUILD_DIR)/library-rollback.$(BUILD_OBJ_TAG)
+test-lean-readers: $(BIN) $(LEAN_COMPARISON_OBJ) | $(LEAN_BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Inative/lean tests/lean/test_library_rollback.c tests/lean/lean_library.c \
+		$(filter-out src/main.%,$(CONFIG_BIN_OBJ)) $(LEAN_COMPARISON_OBJ) $(LDFLAGS) -o $(LEAN_LIBRARY_TEST)
+	$(LEAN_LIBRARY_TEST) tests/lean/metta_kernel/data/small.ndjson
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Inative/lean tests/lean/test_fast_replay.c tests/lean/lean_trace_replay.c \
+		$(filter-out src/main.% native/lean/lean_input.%,$(CONFIG_BIN_OBJ)) $(LEAN_COMPARISON_OBJ) $(LDFLAGS) -o $(LEAN_REPLAY_TEST)
+	$(LEAN_REPLAY_TEST) --neg-tests tests/lean/metta_kernel/data/small.ndjson
 
 test-lean-receipts: $(BIN)
 	python3 tests/lean/check_receipt_theory.py "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)"

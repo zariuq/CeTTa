@@ -13,5 +13,5 @@
 !(bind! &jobs (work:live (sp:search &self (order) allow-step)))
 !(work:schedule &jobs dfs)
 !(let (Page ($p) $more) (take &jobs 1) (Checked (sp:verify &self (order) $p) $more))
-!(count (transform &control (take (Use sp:keep)) (Use sp:positive)))
+!(count (transform:commit-one &control (take (Use sp:keep)) (Use sp:positive)))
 !(take &jobs 2)

@@ -1,0 +1,31 @@
+-- The membership relation is a two-sorted transition system.
+-- Every two of the three groups have two different voters in common.
+Module Quorums {
+  Theory Membership() {
+    Types { Group; Voter; }
+  }
+  Theory Family(base: Membership) {
+    base
+    Terms {
+      "East"  . |- : Group;
+      "North" . |- : Group;
+      "West"  . |- : Group;
+      "Ann" . |- : Voter;
+      "Ben" . |- : Voter;
+      "Cid" . |- : Voter;
+      "Dot" . |- : Voter;
+    }
+    Rewrites {
+      EastAnn : "East" ~> "Ann";
+      EastBen : "East" ~> "Ben";
+      EastCid : "East" ~> "Cid";
+      NorthBen : "North" ~> "Ben";
+      NorthCid : "North" ~> "Cid";
+      NorthDot : "North" ~> "Dot";
+      WestAnn : "West" ~> "Ann";
+      WestCid : "West" ~> "Cid";
+      WestDot : "West" ~> "Dot";
+    }
+  }
+  theory Family(Membership())
+}

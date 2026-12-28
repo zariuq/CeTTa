@@ -1,0 +1,15 @@
+; Select one order only for the final bags. Each job supplies its own
+; continuation. The two jobs using route a can both read the same permit.
+(step one)
+(store multiset)
+(observe outcomes)
+(rule evaluate
+  (take (job $route (x. (@apply $k x)) $arg))
+  (read (permit $route))
+  (make (reply $route (@apply $k $arg))))
+(rule deliver (take (reply $route $answer)) (make (sent $route $answer)))
+(job a (value. (send value)) peach)
+(job b (outer. (inner. (pair outer inner))) pear)
+(job a (value. (repeat value value)) plum)
+(permit a)
+(permit b)

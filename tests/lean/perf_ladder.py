@@ -842,6 +842,8 @@ def compare_against_baseline(current: dict, baseline: dict, *, strict_wall: bool
         check_advisory(f"setup.{key}", c, b)
 
     # 2. Tier-1 parameterized families
+    for fam in sorted(baseline["families"].keys() - current["families"].keys()):
+        failures.append(f"{fam}: missing family")
     for fam, cfam in current["families"].items():
         if fam not in baseline["families"]:
             warnings.append(f"{fam}: new family not present in baseline")
@@ -849,6 +851,11 @@ def compare_against_baseline(current: dict, baseline: dict, *, strict_wall: bool
         bfam = baseline["families"][fam]
         b_by_n = {r["n"]: r for r in bfam["rungs"]}
         c_by_n = {r["n"]: r for r in cfam["rungs"]}
+
+        if len(c_by_n) != len(cfam["rungs"]):
+            failures.append(f"{fam}: duplicate rung")
+        for n in sorted(b_by_n.keys() - c_by_n.keys()):
+            failures.append(f"{fam}[n={n}]: missing rung")
 
         # Cut-point regression / improvement check
         c_cut, b_cut = cfam["cut_rung"], bfam["cut_rung"]
@@ -865,6 +872,8 @@ def compare_against_baseline(current: dict, baseline: dict, *, strict_wall: bool
                 continue
             br = b_by_n[n]
             label = f"{fam}[n={n}]"
+            if "input_sha256" in br and cr.get("input_sha256") != br["input_sha256"]:
+                failures.append(f"{label}: input_sha256 mismatch")
             # Semantic soundness: never accept a bad input or refuse a valid input
             if cr["status"] != "declined" and not _verdict_ok(cr["status"], br["expected_verdict"]):
                 failures.append(f"{label}: wrong semantic verdict {cr['status']} ({cr['reason']}), expected {br['expected_verdict']}")
@@ -928,11 +937,18 @@ def compare_against_baseline(current: dict, baseline: dict, *, strict_wall: bool
     if "archive_anchors" in current and "archive_anchors" in baseline:
         c_cases = current["archive_anchors"]["cases"]
         b_cases = baseline["archive_anchors"]["cases"]
+        # A caller may omit the heavy group or supply a repacked archive.
+        # Compare the selected members by their contents, not tar metadata.
+        for name, _, _ in ARCHIVE_PASSING_ANCHORS + ARCHIVE_GROWTH_ANCHORS:
+            if name in b_cases and name not in c_cases:
+                failures.append(f"anchor:{name}: missing case")
         for name, cc in sorted(c_cases.items()):
             if name not in b_cases:
                 continue
             bc = b_cases[name]
             label = f"anchor:{name}"
+            if "input_sha256" in bc and cc.get("input_sha256") != bc["input_sha256"]:
+                failures.append(f"{label}: input_sha256 mismatch")
             if cc["status"] != "declined" and not _verdict_ok(cc["status"], bc["expected_verdict"]):
                 failures.append(f"{label}: wrong semantic verdict {cc['status']} ({cc['reason']})")
                 continue
@@ -948,6 +964,8 @@ def compare_against_baseline(current: dict, baseline: dict, *, strict_wall: bool
                 elif cc["declarations"] > bc["declarations"]:
                     improvements.append(f"{label}: progressed from decl {bc['declarations']} to {cc['declarations']}")
                 continue
+            if "output_sha256" in bc and cc.get("output_sha256") != bc["output_sha256"]:
+                failures.append(f"{label}: output_sha256 mismatch")
             if (cc["declarations"], cc["line"]) != (bc["declarations"], bc["line"]):
                 failures.append(f"{label}: (decls,line)={(cc['declarations'], cc['line'])} != {(bc['declarations'], bc['line'])}")
             check_deterministic_budget(label, cc, bc)
@@ -1040,7 +1058,26 @@ def run_self_test():
     require(not f and len(w) == 1, (f, w))
     f2, _, _ = compare_against_baseline(cur, base, strict_wall=True)
     require(len(f2) == 1, f2)
-    print("Self-test passed (6/6 synthetic regression and improvement checks).", flush=True)
+    # A missing workload or different data is not a speed improvement.
+    name = ARCHIVE_PASSING_ANCHORS[0][0]
+    rung = base["families"]["F_linear"]["rungs"][0]
+    rung["input_sha256"] = "input"
+    base["archive_anchors"] = {"cases": {name: dict(rung, output_sha256="answer")}}
+    require(compare_against_baseline(copy.deepcopy(base), base) == ([], [], []), base)
+    for reason, mutate in (
+        ("missing family", lambda d: d["families"].clear()),
+        ("missing rung", lambda d: d["families"]["F_linear"]["rungs"].pop(0)),
+        ("duplicate rung", lambda d: d["families"]["F_linear"]["rungs"].append(rung)),
+        ("input_sha256 mismatch", lambda d: d["families"]["F_linear"]["rungs"][0].pop("input_sha256")),
+        ("missing case", lambda d: d["archive_anchors"]["cases"].clear()),
+        ("input_sha256 mismatch", lambda d: d["archive_anchors"]["cases"][name].update(input_sha256="other")),
+        ("output_sha256 mismatch", lambda d: d["archive_anchors"]["cases"][name].update(output_sha256="other")),
+    ):
+        cur = copy.deepcopy(base)
+        mutate(cur)
+        f, _, _ = compare_against_baseline(cur, base)
+        require(any(reason in msg for msg in f), (reason, f))
+    print("Self-test passed (regression, improvement and workload identity checks).", flush=True)
 
 
 def print_summary(report: dict):

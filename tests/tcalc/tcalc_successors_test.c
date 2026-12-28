@@ -5,6 +5,9 @@
  * tc_canonical_key: one key for one state written two ways, two keys for
  * states that differ only in how their atoms share an unknown. */
 #include "tcalc_core.h"
+#include "tcalc_records.h"
+#include "tcalc_scoped.h"
+#include "tcalc_solver.h"
 #include "tcalc_syntax.h"
 
 #include <stdio.h>
@@ -45,7 +48,255 @@ static TcInterpretation interpretation(TcStep step, TcStore store) {
                               .backend = TC_BACKEND_C, .observe = TC_OBSERVE_OUTCOMES};
 }
 
+/* Unknowns shared across packed rows and external argument vectors
+ * have one numbering. A local is still not an unknown of the state. */
+static void check_shared_names(TcTerms *t, TcTerm p, TcTerm q, TcTerm before) {
+    TcTerm zero = tc_unknown(t, 0), other = tc_unknown(t, 9);
+    TcTerm p0 = tc_expression(t, (TcTerm[]){p, zero}, 2);
+    TcTerm px = tc_expression(t, (TcTerm[]){p, other}, 2);
+    TcTerm q0 = tc_expression(t, (TcTerm[]){q, p0, zero}, 3);
+    TcTerm qx = tc_expression(t, (TcTerm[]){q, px, other}, 3);
+    TcTerm qy = tc_expression(t, (TcTerm[]){q, px, zero}, 3);
+    TcTerm large = tc_expression(t, (TcTerm[]){p, q, p0, q0}, 4);
+    TcTerm old = tc_expression(t, (TcTerm[]){p, q, px, qx}, 4);
+    size_t n = 0, m = 0;
+    TcTerm *a = tc_canonical_key(t, (TcTerm[]){qx, before, px, old, px}, 5, TC_STORE_SET, &n);
+    TcTerm *b = tc_canonical_key(t, (TcTerm[]){p0, large, before, q0}, 4, TC_STORE_SET, &m);
+    check(a && b && n == 4 && m == n && !memcmp(a, b, n * sizeof *a), "same sharing after renaming");
+    free(a);
+    free(b);
+    a = tc_canonical_key(t, (TcTerm[]){px, qy}, 2, TC_STORE_MULTISET, &n);
+    b = tc_canonical_key(t, (TcTerm[]){p0, q0}, 2, TC_STORE_MULTISET, &m);
+    check(a && b && n == 2 && m == n && memcmp(a, b, n * sizeof *a), "different sharing");
+    free(a);
+    free(b);
+    TcTerm local = tc_local(t, 2);
+    TcTerm open = tc_expression(t, (TcTerm[]){p, local}, 2);
+    a = tc_canonical_key(t, &open, 1, TC_STORE_MULTISET, &n);
+    check(!a, "nested local is no state");
+    free(a);
+}
+
+/* Symbol order is independent of expression allocation order. Test each
+ * direction of borrowing, including two overlapping program lifetimes. */
+static void check_keys(bool compact, bool packed) {
+    TcTerms *terms = tc_terms_new_compact(compact);
+    check(terms != NULL, "term table");
+    if (!terms) return;
+    TcProgram *one = tc_program_new(terms), *two = tc_program_new(terms);
+    check(one && two && !tc_terms_enable_inline_small(terms), "programs retain their layout");
+    tc_program_free(two);
+    check(!tc_terms_enable_inline_small(terms), "first program is still reading");
+    tc_program_free(one);
+    tr_ctx *reader = tr_ctx_on_heads(terms);
+    check(reader && !tc_terms_enable_inline_small(terms), "solver retains its layout");
+    tr_ctx_free(reader);
+    if (packed) {
+        check(tc_terms_enable_inline_small(terms), "empty released table accepts packed children");
+        check(!tc_program_new(terms) && !tr_ctx_on_fields(terms) && !tr_ctx_on_heads(terms),
+              "offset readers require external children");
+    }
+    TcTerm p = tc_symbol(terms, "p", 1), q = tc_symbol(terms, "q", 1);
+    TcTerm second = tc_expression(terms, (TcTerm[]){q, p}, 2);
+    TcTerm first = tc_expression(terms, (TcTerm[]){p, q}, 2);
+    size_t n = 0;
+    TcTerm *key = tc_canonical_key(terms, (TcTerm[]){second, first}, 2, TC_STORE_MULTISET, &n);
+    check(key && n == 2 && key[0] == first && key[1] == second, "canonical key uses the symbolic head");
+    free(key);
+    if (packed) {
+        uint64_t fuel = 100;
+        uint32_t total = 0;
+        TcTerm output = 0;
+        check(tc_scoped_request(terms, TC_SCOPED_NORMALIZE, first, 0, 0, &output, &total, &fuel) ==
+              TC_SCOPED_UNDECIDED && !terms->failed, "no verdict from an unavailable solver layout");
+    }
+    const size_t nodes = terms->nodes, items = terms->items;
+    TcTerms *overlay = tc_terms_new_overlay(terms);
+    check(overlay != NULL, "overlay");
+    if (overlay) {
+        check(!tc_program_new(overlay) && !tr_ctx_on_fields(overlay) && !tr_ctx_on_heads(overlay),
+              "programs and solvers require one node array");
+        check_shared_names(overlay, p, q, first);
+        check(terms->nodes == nodes && terms->items == items, "overlay leaves base untouched");
+        tc_terms_free(overlay);
+    }
+    check_shared_names(terms, p, q, first);
+    tc_terms_free(terms);
+}
+
+/* A complete trace and the optional edits between its states. A
+ * budget can end before any change, and two copies prevent batching. */
+static void check_run_changes(bool copies) {
+    const char *text = copies
+        ? "(rule serve (take (p $x)) (make (q $x)) (make (q $x))) (p a) (p a)"
+        : "(rule serve (take (p $x)) (make (q $x)) (make (q $x))) (p a) (p b)";
+    TcDeclarations d;
+    TcSyntaxError error;
+    TcTerms *terms = tc_terms_new();
+    TcProgram *program = tc_read_program(terms, text, strlen(text), &d, &error);
+    free(d.region);
+    check(program != NULL, "read the run");
+    for (uint64_t budget = 1; program && budget <= 4; ++budget) {
+        TcInterpretation how = interpretation(TC_STEP_ONE, TC_STORE_MULTISET);
+        how.observe = TC_OBSERVE_RUN;
+        how.budget = budget;
+        how.schedule = RUN_SCHEDULE_CANONICAL;
+        how.shortcuts = TC_SHORTCUTS_TAKEN;
+        TcOutcomes *actual = tc_explore(program, &how);
+        how.shortcuts = TC_SHORTCUTS_NONE;
+        TcOutcomes *full = tc_explore(program, &how);
+        check(actual && full && tc_outcomes_complete_memory(actual) &&
+              tc_outcomes_complete_memory(full), "run using complete storage");
+        if (actual && full) {
+            size_t states = tc_outcomes_count(actual), changes = 0;
+            const TcRunEdit *edit = tc_outcome_edits(actual, &changes);
+            check(states == tc_outcomes_count(full) && states == (budget < 3 ? budget : 3) &&
+                  tc_outcomes_finished(actual) == tc_outcomes_finished(full) &&
+                  tc_outcomes_work(actual) == tc_outcomes_work(full), "same stopping point");
+            if (copies || budget == 1) {
+                check(!edit && !changes, "no edits without a scheduled transition");
+                if (budget == 1)
+                    check(tc_outcomes_matches(actual) == tc_outcomes_matches(full) &&
+                          tc_outcomes_atoms_met(actual) == tc_outcomes_atoms_met(full),
+                          "a declined wave keeps its selections");
+            } else {
+                check(edit && changes == 2 * (states - 1), "one edit per distinct key");
+                for (size_t j = 0; j < changes; ++j) {
+                    check(edit[j].outcome == j/2 + 1, "edit order");
+                    int counts[2] = {0, 0};
+                    for (size_t side = 0; side < 2; ++side) {
+                        size_t n;
+                        const TcTerm *at = tc_outcome_atoms(full, j/2 + side, &n);
+                        for (size_t k = 0; k < n; ++k)
+                            if (at[k] == edit[j].atom) ++counts[side];
+                    }
+                    check(counts[1] - counts[0] == edit[j].amount, "signed multiplicity");
+                }
+            }
+            for (size_t i = 0; i < states && i < tc_outcomes_count(full); ++i) {
+                size_t n, m;
+                const TcTerm *a = tc_outcome_atoms(actual, i, &n);
+                const TcTerm *b = tc_outcome_atoms(full, i, &m);
+                check(n == m && !memcmp(a, b, n*sizeof(*a)), "identical physical outcome order");
+            }
+        }
+        tc_outcomes_free(actual);
+        tc_outcomes_free(full);
+    }
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
+/* Compare every successor, including order and duplicates, at both
+ * sides of the accounting cut. The reference builds all partial bags. */
+static void joint_choices(const char *text, TcStep step, uint64_t full_charge,
+                          size_t alternatives) {
+    TcDeclarations d;
+    TcSyntaxError error;
+    TcTerms *terms = tc_terms_new();
+    TcProgram *program = tc_read_program(terms, text, strlen(text), &d, &error);
+    free(d.region);
+    check(program != NULL, "read the joint choice");
+    if (!program) { tc_terms_free(terms); return; }
+    size_t n;
+    const TcTerm *input = tc_program_atoms(program, &n);
+    for (uint64_t budget = 1; budget <= full_charge + 1; ++budget) {
+        TcInterpretation how = interpretation(step, TC_STORE_MULTISET);
+        how.budget = budget;
+        how.shortcuts = TC_SHORTCUTS_NONE;
+        TcOutcomes *baseline = tc_successors(program, &how, input, n);
+        how.shortcuts = TC_SHORTCUTS_TAKEN;
+        TcOutcomes *actual = tc_successors(program, &how, input, n);
+        if (!actual || !baseline) {
+            check(false, "joint expansion");
+        } else {
+            bool complete = budget >= full_charge;
+            check(tc_outcomes_complete_memory(actual) && tc_outcomes_complete_memory(baseline),
+                  "joint expansion uses complete storage");
+            check(tc_outcomes_finished(baseline) == complete &&
+                  tc_outcomes_finished(actual) == complete, "joint cutoff");
+            check(tc_outcomes_work(actual) == (complete ? full_charge : budget) &&
+                  tc_outcomes_work(actual) == tc_outcomes_work(baseline), "joint charge");
+            check(tc_outcomes_count(actual) == (complete ? alternatives : 0) &&
+                  tc_outcomes_count(baseline) == tc_outcomes_count(actual), "all maximal choices");
+            for (size_t i = 0; i < tc_outcomes_count(actual) && i < tc_outcomes_count(baseline); ++i) {
+                size_t a, b;
+                const TcTerm *l = tc_outcome_atoms(actual, i, &a);
+                const TcTerm *r = tc_outcome_atoms(baseline, i, &b);
+                check(a == b && (!a || !memcmp(l, r, a * sizeof(*l))), "same joint updates in order");
+            }
+        }
+        tc_outcomes_free(actual);
+        tc_outcomes_free(baseline);
+    }
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
+static void joint_budget(void) {
+    const char *compete =
+        "(rule r (read (value $x)) (make (read $x))) "
+        "(rule s (read (value $x)) (make (see $x))) "
+        "(rule t (take (value $x)) (make (took $x))) (value k)";
+    joint_choices(compete, TC_STEP_MAXIMAL, 5, 2);
+    joint_choices(compete, TC_STEP_EVERY, 1, 0);
+    const char *two = "(rule pass (take (m $x)) (make (n $x))) (m k) (m k)";
+    joint_choices(two, TC_STEP_MAXIMAL, 4, 1);
+    joint_choices(two, TC_STEP_EVERY, 1, 1);
+    joint_choices("(rule conflict (take (x)) (make (a))) "
+                  "(rule other (take (x)) (make (b))) "
+                  "(rule skip (take (y))) (x) (y)", TC_STEP_MAXIMAL, 6, 2);
+    joint_choices("(rule two (take (p $x) (p $x)) (make (x $x))) "
+                  "(p a) (p a) (p a)", TC_STEP_MAXIMAL, 4, 1);
+    joint_choices("(rule mutual (take (p $x)) (read (p $x)) (make (m $x))) "
+                  "(p a) (p a)", TC_STEP_MAXIMAL, 3, 1);
+    joint_choices("(rule item (take (p $x)) (make (q $x))) (p a) (p b) (p c)",
+                  TC_STEP_MAXIMAL, 8, 1);
+    joint_choices("(rule unused (take (m $x)) (make (q $x))) (p a)",
+                  TC_STEP_MAXIMAL, 1, 0);
+    joint_choices("(rule emit (make (q))) (rule drop (take (p))) (p)",
+                  TC_STEP_MAXIMAL, 4, 1);
+}
+
+/* Full-width accounting. A result at 2^k units includes the initial
+ * state expansion. Larger compatible sets cannot fit at any limit. */
+static void joint_width(void) {
+    char text[8192];
+    for (size_t n = 62; n <= 66; ++n) {
+        size_t used = (size_t)snprintf(text, sizeof text,
+            "(rule forward (take (m $x)) (make (next $x))) ");
+        for (size_t i = 0; i < n; ++i)
+            used += (size_t)snprintf(text + used, sizeof text - used, "(m v%zu) ", i);
+        TcInterpretation how = interpretation(TC_STEP_MAXIMAL, TC_STORE_MULTISET);
+        how.budget = UINT64_MAX;
+        how.shortcuts = TC_SHORTCUTS_TAKEN;
+        TcTerms *terms;
+        TcProgram *program;
+        TcTerm atoms[66];
+        size_t count = 0;
+        TcOutcomes *answer = step_of(text, how, &terms, &program, atoms, &count, 66);
+        check(answer && count == n && tc_outcomes_complete_memory(answer), "large joint selection");
+        if (answer) {
+            check(tc_outcomes_finished(answer) == (n < 64) &&
+                  tc_outcomes_count(answer) == (n < 64 ? 1u : 0u) &&
+                  tc_outcomes_work(answer) == (n < 64 ? UINT64_C(1) << n : UINT64_MAX),
+                  "a cut before maximality yields no subset");
+        }
+        tc_outcomes_free(answer);
+        tc_program_free(program);
+        tc_terms_free(terms);
+    }
+}
+
 int main(void) {
+    joint_budget();
+    joint_width();
+    check_run_changes(true);
+    check_run_changes(false);
+    check_keys(false, false);
+    check_keys(false, true);
+    check_keys(true, false);
+    check_keys(true, true);
     TcTerms *terms;
     TcProgram *program;
     TcTerm atoms[16];
@@ -128,6 +379,6 @@ int main(void) {
 
     if (!failures)
         printf("PASS: tc_successors (one step from a given state): 7; tc_quiescent: 4; "
-               "tc_canonical_key: 3\n");
+               "tc_canonical_key: sharing, multiplicity and order across layouts\n");
     return failures ? 1 : 0;
 }

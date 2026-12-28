@@ -4,7 +4,7 @@
 ; Blocks are printed by indentation where the layout rules allow it, and with
 ; explicit braces where more text follows the block on its line.
 
-(pres:version pystyle "1.1")
+(pres:version pystyle "1.2")
 
 (pres:forms pystyle
   ((Program (cs:arg 0))
@@ -73,7 +73,7 @@
    (ETuple (cs:arg 0))))
 
 (pres:token-forms pystyle
-  ((EVar var) (ESym name) (EQSym quoted) (EInt number) (ENegInt negative)
+  ((EVar var) (EQVar quoted-var) (ESym name) (EQSym quoted) (EInt number) (ENegInt negative)
    (EDouble number) (ENegDouble negative) (EStr string) (ERaw raw)))
 
 ; Roles and looks as in the C style (see MeTTaCStylePresentation.forms.metta).

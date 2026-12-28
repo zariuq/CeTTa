@@ -4,6 +4,7 @@
  * said about one constructor among many does not come to the others. */
 #include "tcalc_conclusions.h"
 #include "tcalc_solver.h"
+#include "tcalc_records.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -178,7 +179,39 @@ static void others_are_left_out(uint32_t constants) {
   tc_conclusions_free(index);
 }
 
+/* Search through a symbolic head and a tuple inside it. Half of the
+ * candidates live in a frozen prefix and half in its local overlay. */
+static void mixed_rows(bool compact) {
+  TcTerms *base = tc_terms_new_compact(compact);
+  REQUIRE(base && tc_terms_enable_inline_small(base));
+  TcTerm h = tc_symbol(base, "item", 4), xs[96];
+  for (size_t i = 0; i < 48; ++i) {
+    TcTerm n = tc_integer(base, i);
+    xs[i] = tc_expression(base, (TcTerm[]){h, tc_expression(base, (TcTerm[]){n, n}, 2)}, 2);
+  }
+  TcTerms *terms = tc_terms_new_overlay(base);
+  REQUIRE(terms);
+  TcConclusions *index = tc_conclusions_new(terms, keeps_places);
+  REQUIRE(index);
+  for (size_t i = 0; i < 96; ++i) {
+    if (i >= 48) {
+      TcTerm n = tc_integer(terms, i);
+      xs[i] = tc_expression(terms, (TcTerm[]){h, tc_expression(terms, (TcTerm[]){n, n}, 2)}, 2);
+    }
+    REQUIRE(xs[i] && tc_conclusions_add(index, 0, xs[i], i + 1));
+  }
+  for (size_t i = 0; i < 96; ++i) {
+    REQUIRE(found(index, 0, xs[i], i + 1));
+    REQUIRE(candidates(index, xs[i]) <= 3);
+  }
+  tc_conclusions_free(index);
+  tc_terms_free(terms);
+  tc_terms_free(base);
+}
+
 int main(void) {
+  mixed_rows(false);
+  mixed_rows(true);
   ctx = tr_ctx_new();
   REQUIRE(ctx);
   instances_are_found();

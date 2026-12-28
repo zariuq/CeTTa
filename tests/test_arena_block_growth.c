@@ -20,6 +20,7 @@
  *     the block after it brings the arena back to a power of two.
  */
 #include "atom.h"
+#include "answer_index.h"
 #include "symbol.h"
 
 #include <stdio.h>
@@ -257,17 +258,169 @@ static void test_pow2_least_and_large(void) {
     arena_free(&b);
 }
 
+/* Every cell has an odd payload size so the traversal has to use
+ * exactly the same padding as the allocator. */
+typedef struct {
+    unsigned char payload[13];
+} OwnedCell;
+
+typedef struct {
+    size_t visited;
+    size_t stop_at;
+    bool seen[200];
+} Inspect;
+
+static bool visit(void *ctx, void *storage) {
+    Inspect *v = ctx;
+    OwnedCell *c = storage;
+    unsigned i = c->payload[0];
+    check(i < 200u && !v->seen[i], "each initialized cell is visited once");
+    if (i < 200u) v->seen[i] = true;
+    ++v->visited;
+    return v->visited < v->stop_at;
+}
+
+static void test_cell_visitation(void) {
+    Arena a;
+    arena_init(&a);
+    arena_set_block_growth(&a, 256u);
+    Inspect v = {.stop_at = 200u};
+    check(arena_visit_cells(&a, sizeof(OwnedCell), visit, &v) && !v.visited,
+          "an initialized empty arena has no cells");
+    ArenaMark keep = arena_mark(&a);
+    for (unsigned i = 0u; i < 200u; ++i) {
+        OwnedCell *cell = arena_try_alloc(&a, sizeof(*cell));
+        check(cell && (uintptr_t)cell % CETTA_ARENA_ALIGNMENT == 0,
+              "fallible allocation respects arena alignment");
+        if (!cell) break;
+        *cell = (OwnedCell){{(unsigned char)i}};
+        if (i == 36u) keep = arena_mark(&a);
+    }
+    check(a.block_count > 1u && a.live_bytes == 200u * 16u,
+          "one padded cell per allocation across several blocks");
+    check(arena_visit_cells(&a, sizeof(OwnedCell), visit, &v) && v.visited == 200u,
+          "the active blocks cover the allocation prefix");
+    arena_reset(&a, keep);
+    v = (Inspect){.stop_at = 200u};
+    check(arena_visit_cells(&a, sizeof(OwnedCell), visit, &v) && v.visited == 37u,
+          "rollback removes released and spare cells from the traversal");
+    for (unsigned i = 0; i < 200u; ++i)
+        check(v.seen[i] == (i < 37u), "the retained identities agree");
+    v = (Inspect){.stop_at = 9u};
+    check(arena_visit_cells(&a, sizeof(OwnedCell), visit, &v) && v.visited == 9u,
+          "a visitor may stop early");
+    v = (Inspect){.stop_at = 200u};
+    check(!arena_visit_cells(&a, 0, visit, &v) &&
+          !arena_visit_cells(&a, SIZE_MAX, visit, &v) && !v.visited,
+          "invalid strides have no effects");
+    /* Leave a partial cell in an older block and a full block above it. */
+    (void)arena_alloc(&a, 1u);
+    (void)arena_alloc(&a, 4096u);
+    check(!arena_visit_cells(&a, sizeof(OwnedCell), visit, &v) && !v.visited,
+          "a partial older block prevents even the first callback");
+    arena_free(&a);
+    check(!arena_visit_cells(&a, sizeof(OwnedCell), visit, &v) && !v.visited,
+          "a released arena cannot be visited");
+}
+
+static void test_fallible_allocation(void) {
+    Arena a;
+    arena_init(&a);
+    size_t bytes = 42u;
+    check(!arena_allocation_size(SIZE_MAX, &bytes) && bytes == 42u &&
+          !arena_allocation_size(8u, NULL), "invalid rounding requests are atomic");
+    check(arena_allocation_size(SIZE_MAX - 7u, &bytes) && bytes == SIZE_MAX - 7u,
+          "the last representable stride is allowed");
+    check(!arena_try_alloc(&a, 0u) && !arena_try_calloc(&a, 0u, 3u) &&
+          !arena_try_calloc(&a, 3u, 0u) && !a.head, "empty requests allocate nothing");
+    for (size_t size = 1u; size <= 257u; ++size) {
+        size_t before = a.live_bytes;
+        check(arena_try_reserve(&a, size) && before == a.live_bytes,
+              "reservation leaves the cursor fixed");
+        void *first = a.head->data + a.head->used;
+        void *next = arena_try_alloc(&a, size);
+        check(next && next == first && a.live_bytes - before == ((size + 7u) / 8u) * 8u,
+              "a reservation and a fallible allocation have the same size");
+    }
+    ArenaMark mark = arena_mark(&a);
+    unsigned char *old = arena_try_alloc(&a, 37u);
+    check(old != NULL, "dirty the region before reuse");
+    if (old) memset(old, 0xac, 37u);
+    arena_reset(&a, mark);
+    unsigned char *fresh = arena_try_calloc(&a, 37u, 1u);
+    check(fresh && old == fresh, "test the zeroing of a reused allocation");
+    if (fresh) {
+        for (size_t i = 0; i < 37u; ++i)
+            check(fresh[i] == 0u, "array payload starts cleared");
+        fresh[0] = 123u;
+    }
+    size_t used = a.live_bytes, capacity = a.reserved_bytes;
+    check(!arena_try_alloc(&a, SIZE_MAX) &&
+          !arena_try_calloc(&a, SIZE_MAX / 4u + 1u, 4u) &&
+          !arena_try_calloc(&a, SIZE_MAX / 3u, 3u) &&
+          a.live_bytes == used && a.reserved_bytes == capacity && fresh && fresh[0] == 123u,
+          "product and alignment overflow preserve the old allocations");
+    arena_free(&a);
+    check(!arena_try_alloc(&a, 1u) && !arena_try_calloc(NULL, 1u, 1u),
+          "fallible requests need an initialized owner");
+}
+
+static uint32_t collision(void *ctx, Atom *key) {
+    (void)ctx;
+    (void)key;
+    return 3u;
+}
+
+static bool same_key(void *ctx, Atom *left, Atom *right) {
+    (void)ctx;
+    return left == right;
+}
+
+static void test_answer_growth(void) {
+    Arena a;
+    arena_init(&a);
+    CettaAnswerIndex index = {0};
+    Atom keys[65] = {0};
+    for (size_t i = 0u; i < 8u; ++i) {
+        CettaAnswerSlot *slot = cetta_answer_index_append(&a, &index, &keys[i], 3u, collision, NULL);
+        check(slot && slot->position == i, "collision retains occurrence order");
+        if (slot) slot->count += i;
+    }
+    CettaAnswerIndex before = index;
+    check(!cetta_answer_index_append(NULL, &index, &keys[8], 3u, collision, NULL) &&
+          index.slots == before.slots && index.capacity == before.capacity &&
+          index.positions == 8u && index.keys == 8u,
+          "failed growth leaves the entire answer index available");
+    for (size_t i = 8u; i < 65u; ++i)
+        check(cetta_answer_index_append(&a, &index, &keys[i], 3u, collision, NULL) != NULL,
+              "growth resumes from the preserved table");
+    for (size_t i = 0u; i < 65u; ++i) {
+        CettaAnswerSlot *slot = cetta_answer_index_find(&index, &keys[i], 3u, same_key, NULL);
+        check(slot && slot->position == i && slot->count == (i < 8u ? 1u + i : 1u),
+              "rehashing preserves both position and multiplicity");
+        CettaAnswerSlot *held = cetta_answer_index_find(&before, &keys[i], 3u, same_key, NULL);
+        check(i < 8u ? held && held->position == i && held->count == 1u + i : held == NULL,
+              "an earlier reader still sees its own table");
+    }
+    arena_free(&a);
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols);
     symbol_table_init_builtins(&symbols, &g_builtin_syms);
     g_symbols = &symbols;
+    test_cell_visitation();
+    test_fallible_allocation();
+    test_answer_growth();
     test_geometric_blocks();
     test_large_allocation();
     test_starts_small_again();
     test_without_growth();
     test_pow2_blocks();
     test_pow2_least_and_large();
+    g_symbols = NULL;
+    symbol_table_free(&symbols);
     if (g_failures) {
         fprintf(stderr, "%d of %d checks failed\n", g_failures, g_checks);
         return 1;

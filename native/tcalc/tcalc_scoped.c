@@ -2,7 +2,7 @@
 #include "tcalc_formation.h"
 #include "tcalc_term_memo.h"
 #include "tcalc_binder.h"
-#include "tcalc_records.h"
+#include "tcalc_cursor.h"
 #include "tcalc_solver.h"
 
 #include <limits.h>
@@ -156,7 +156,7 @@ static bool with_text(TermEdit *edit, TcTerm *term, uint32_t *depth, uint32_t *r
 }
 
 TcTerm tc_scoped_text(TcTerms *terms, TcTerm term, uint32_t closed) {
-    uint8_t flags = terms->node[term].binder_flags;
+    uint8_t flags = tc_node_fast(terms, term)->binder_flags;
     if (!tc_has_binding(terms, term) || (flags & (TC_INFO_KNOWN | TC_INFO_HAS_LOCAL_NAME)) == TC_INFO_KNOWN) return term;
     TermEdit edit = {.terms = terms, .part = with_text, .unknowns = closed};
     term = edited(&edit, term, 0);
@@ -332,6 +332,7 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
     }
     if (terms->failed) return TC_SCOPED_NO_MEMORY;
     tr_ctx *context = step_solver(terms);
+    if (!context) return TC_SCOPED_UNDECIDED;
     TermEdit edit = {.terms = terms, .next = unknowns};
     tr_term small[8] = {0};
     tr_term *instances = unknowns <= 8 ? small : calloc(unknowns, sizeof(*instances));

@@ -1,4 +1,5 @@
 #include "petta_semantics.h"
+#include "petta_places.h"
 #include "eval.h"
 #include "fallible_alloc.h"
 #include "grounded.h"
@@ -2595,8 +2596,9 @@ bool petta_semantics_construct_value_allocation_bound(
      * three-child construction is conservative independently of the tag
      * cache and of the actual head symbol. */
     if (length == 3u) {
-        size_t tag_bytes = (sizeof(Atom) + 7u) & ~(size_t)7u;
-        if (*bytes_out > SIZE_MAX - tag_bytes)
+        size_t tag_bytes;
+        if (!arena_allocation_size(sizeof(Atom), &tag_bytes) ||
+            *bytes_out > SIZE_MAX - tag_bytes)
             return false;
         *bytes_out += tag_bytes;
     }
@@ -6037,6 +6039,8 @@ bool petta_semantics_lambda_arity(
         const Atom *atom, CettaExprLen *arity) {
     if (arity)
         *arity = 0u;
+    if (petta_place_template_view(atom, NULL))
+        return petta_place_template_arity(atom, arity);
     PettaCallableIdentity identity;
     if (!atom_petta_callable_identity(atom, &identity))
         return false;
@@ -6099,6 +6103,17 @@ bool petta_semantics_is_canonical_closure(const Atom *atom) {
 
 bool petta_semantics_closure_remaining(const Atom *atom,
                                        CettaExprLen *remaining) {
+    PettaPlaceClosureView pcv;
+    if (petta_place_closure_view(atom, &pcv)) {
+        PettaPlaceTemplateView tv;
+        if (!petta_place_template_view(pcv.template_atom, &tv))
+            return false;
+        if (tv.params->expr.len < pcv.applied_len)
+            return false;
+        if (remaining)
+            *remaining = tv.params->expr.len - pcv.applied_len;
+        return true;
+    }
     Atom *base = NULL;
     Atom *bound = NULL;
     if (!petta_semantics_partial_view(atom, &base, &bound))

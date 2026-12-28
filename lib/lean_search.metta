@@ -25,9 +25,144 @@
          (let (Assumed $_u $p $lets) (lean:assumption $info $claims $budget)
            (search:say (Proof (By $p) () $lets) $after $budget)))
         ((Value $_kind $_constant $e $claims)
-         (let* (($_hint (collapse (search:let-hint $info $e $claims)))
-                ((Proofs $t $v $lets) (lean:declaration $kind $info $claims $budget)))
-           (search:say (Proof (By $t) (By $v) $lets) $after $budget)))))))
+         (search:value $goal $kind $info $e $claims $after $budget))))))
+
+; If a proof returns its argument, compare the two fibers at a
+; proposed input. A closed argument in the target can supply the
+; sample. Every equation and the choice of input go to the reader.
+(= (search:fibers (Value $_kind (Constant $_name $_ps $type) $v $_claims) $budget)
+   (let* (((Lam $a $inner) (kernel:form $v)) ((Lam $p $body) (kernel:form $inner))
+          ((Bound 0) (kernel:form $body)) ((Pi $a $next) (kernel:form $type))
+          ((Pi $p $r) (kernel:form $next)) ((App $g $last) (kernel:form $r))
+          ((Bound 1) (kernel:form $last)) ((Marks 0 0 $_u $_z) (kernel:marks $g))
+          ((App $_f $sample) (kernel:form $g))
+          ($x (lean:from-kernel $sample))
+          ((Typed $_t $ix) (lean:check $x (lean:from-kernel $a)))
+          ((FiberView $h $c $i) (search:fiber (lean:of-node $p ($x))))
+          ((FiberView $h $d $j) (search:fiber (App (lean:from-kernel $g) $x)))
+          (false (== $c $d)))
+     (search:say (Apart (Fiber ((By $ix)) (By $i)) (Fiber ((By $ix)) (By $j))) Finished $budget)))
+
+(= (search:head-equation $t)
+   (if (== (lean:motion $t) Stuck)
+       (let (Typed $a $i) (lean:infer $t) (Reduced $t $a $i))
+       (lean:ask (Whnf $t))))
+
+(= (search:fiber $t)
+   (let* (($outer (search:head-equation $t))
+          ((Reduced $app $_k $_j) $outer) ((App $h $x) (lean:force $app))
+          ((Global $_c $_us $_type (FamilyOf $_ctors)) (lean:force $h))
+          ($arg (search:head-equation $x))
+          ((Reduced $v $a $_p) $arg) ($_data (lean:data-type $a))
+          ((Spine $_fn (Global $ctor $_ls $_t (ConstructorOf $_family $_np $_nf)) $_args) (lean:spine $v ()))
+          ((Reduced $_w $sort $p) (lean:go-on $outer (lean:change-argument $h $x $arg)))
+          ((Typed (Sort $_l) $i) (lean:head (Typed $sort $p))))
+     (FiberView $h $ctor $i)))
+
+(= (search:value $goal $kind $info $e $claims $after $budget)
+   (case (collapse (search:fibers $goal $budget))
+     (((cons $result ()) $result)
+      (() (let $_restart (lean:allow $budget "no-evidence")
+            (search:ordinary-value $goal $kind $info $e $claims $after $budget))))))
+
+; A reflexivity claim at Nat can have a small separating observation
+; even when ordinary comparison would expand a shared computation.
+; Inspect only matching product and abstraction domains here. The
+; reader checks the actual endpoints, scopes and all proposed lines.
+(= (search:natural-goal (Value "thm" (Constant $_name $_us $type) $term $_claims))
+   (search:natural-body $type $term))
+
+(= (search:natural-body $type $term)
+   (case (kernel:form $type)
+     (((Pi $domain $body)
+       (let (Lam $domain $value) (kernel:form $term)
+         (search:natural-body $body $value)))
+      ; Look at the submitted syntax only. Expanding a definition here
+      ; could allocate nodes in the reader, even on a failed proposal.
+      ((App $f $y)
+       (let* (((App $g $x) (kernel:form $f)) ((App $eq $a) (kernel:form $g))
+              ((Const $e ((Succ Zero))) (kernel:form $eq)) (("Eq") (lean:get &lean:kernel-names $e))
+              ((Const $n ()) (kernel:form $a)) (("Nat") (lean:get &lean:kernel-names $n))
+              ((App $h $point) (kernel:form $term)) ((App $refl $a) (kernel:form $h))
+              ((Const $r ((Succ Zero))) (kernel:form $refl)) (("Eq" "refl") (lean:get &lean:kernel-names $r)))
+         (if (== $point $x) true (== $point $y)))))))
+
+; The short turn is a search policy. If it finds no separating
+; evidence, restart ordinary comparison with the requested allowance.
+(= (search:natural-observation (Value "thm" (Constant $_name $_us $type) $_term $_claims) $work)
+   (let* (($_start (lean:allow $work "work-limit")) ($target (lean:from-kernel $type)))
+     (case (lean:force $target)
+       (((Pi $_domain $_body) (search:open-target $target () $work))
+        ((App $_fn $_arg)
+         (let* (((Spine $_eq $_op ($_a $x $y)) (lean:spine $target ()))
+                ($apart (search:offsets $x $y "work-limit")))
+           (search:say $apart Finished $work)))))))
+
+; A full comparison of two containers can spend its allowance on
+; parts irrelevant to the first observable difference. Give the
+; ordinary proof the first turn. If that turn runs out, try a typed
+; observation before giving the proof its full allowance.
+(= (search:ordinary-value $goal $kind $info $e $claims $after $budget)
+   (let* (($_hint (collapse (search:let-hint $info $e $claims)))
+          ($natural (if (> $budget 4096) (collapse (search:natural-goal $goal)) ()))
+          ($short (if (> $budget 65536) (collapse (search:observable $goal)) ()))
+          ($first (if (== $natural (true)) 4096 (if (== $short (true)) 65536 $budget)))
+          ($found (collapse (lean:declaration $kind $info $claims $first))))
+     (case $found
+       (((cons (Proofs $t $v $lets) ())
+         (search:say (Proof (By $t) (By $v) $lets) $after $budget))
+        (() (let* ((true (< $first $budget)) ("work-limit" (get-state &lean:phase)))
+              (case (if (== $natural (true)) (collapse (search:natural-observation $goal $first))
+                        (search:try-apart $after $goal))
+                (((cons $result ()) $result)
+                 (() (let* (($_again (lean:begin $budget))
+                            ($_reset (collapse (search:let-hint $info $e $claims)))
+                            ((Proofs $t $v $lets) (lean:declaration $kind $info $claims $budget)))
+                       (search:say (Proof (By $t) (By $v) $lets) $after $budget)))))))))))
+
+(= (search:observable (Value "thm" (Constant $_name $_us $type) $_term $_claims))
+   (let $target (lean:from-kernel $type)
+     (case (lean:force $target)
+       (((Pi $_domain $_body) (let (Window $_bits) (search:window $target) true))
+        ((App $_f $_arg)
+         (let (Spine $_eq (Global ("Eq") $_ls $_t $_r) ($a $_x $_y)) (lean:spine $target ())
+           (lean:identical $a (lean:statement () (quote ((at Array (0)) Nat))))))))))
+
+; A finite view of an unbounded natural can lose the high bits.
+; For a comparison of f n w x with f n w y against x == y, try
+; two values differing at bit n*w. These parameters provide a
+; candidate only. No property of f is assumed by the reader.
+(= (search:window $target)
+   (let* (((Pi $a $left) (lean:force $target))
+          ($nat (lean:constant ("Nat") ())) (true (lean:identical $a $nat))
+          ($x (lean:variable 0 $nat)) ((Pi $b $right) (lean:force ($left $x)))
+          (true (lean:identical $b $nat)) ($y (lean:variable 1 $nat))
+          ((Spine $_eq (Global ("Eq") $_ls $_t $_r) ($t $l $r)) (lean:spine ($right $y) ()))
+          (true (lean:identical $t (lean:constant ("Bool") ()))))
+     (search:view-width $x $y $l $r)))
+
+; Strip a common calling context in lockstep. Only the two fresh
+; variables, in order, may stand at the direct comparison.
+(= (search:view-width $x $y $l $r)
+   (let* (($_work (lean:charge 1))
+          ((App $f $u) (lean:force $l)) ((App $g $v) (lean:force $r)))
+     (if (lean:identical $f $g) (search:view-width $x $y $u $v)
+         (let* (((Spine $_h (Global ("Nat" "beq") () $_ty $_role) ($m $n)) (lean:spine $r ()))
+                (true (lean:identical $m $x)) (true (lean:identical $n $y))
+                ((App $_test $arg) (lean:force $f))
+                ((App $p $i) (lean:force $arg)) ((App $q $j) (lean:force $u))
+                (true (lean:identical $i $x)) (true (lean:identical $j $y))
+                (0 (lean:support $p)) (true (lean:identical $p $q))
+                ((App $inner $width) (lean:force $p)) ((App $_fn $count) (lean:force $inner))
+                ((Some (Reduced (NatValue $size) $_t $_p)) (lean:attempt 128 (Evaluate $count)))
+                ((Some (Reduced (NatValue $unit) $_s $_q)) (lean:attempt 128 (Evaluate $width))))
+           (search:bit-window $size $unit)))))
+
+(= (search:bit-window $n $w)
+   (let* (($left (get-state &lean:left))
+          (true (> $n 0)) (true (> $w 0)) (true (<= $n $left)) (true (<= $w $left))
+          ($bits (* $n $w)) (true (<= $bits $left)))
+     (Window $bits)))
 
 ; The repeated binding already has its term in the reader's question.
 ; Reuse it for the search, with a proof based on the seed and the
@@ -37,16 +172,23 @@
        (case $tail
          ((() (Last $n $y)) ($_ (search:pick-iteration $e $tail))))))
 
-(= (search:let-hint $info $e (cons (Claim () $f $t) (cons (Claim () $w $a) $_)))
+(= (search:iteration-hint $e $f $t $w $a)
    (let* (((Last $n $y) (search:pick-iteration $e (kernel:iterations $f $w)))
           ($type (lean:from-kernel $a))
           ((Typed $_a $p) (lean:check (lean:from-kernel $w) $type))
           ((Typed $_t $q) (lean:check (lean:from-kernel $f) (lean:from-kernel $t)))
-          ($step (lean:save ("Repeated" $n) ($p $q)))
-          ($_line (lean:put &lean:answers (TypeOf (lean:from-kernel $y)) (Typed $type $step)))
+          ($step (lean:save ("Repeated" $n) ($p $q))))
+     (lean:put &lean:answers (TypeOf (lean:from-kernel $y)) (Typed $type $step))))
+
+; Repeated closed bindings already have a let-free term at the reader.
+; Reuse its shape for the identical reading of this declaration. The
+; annotation claims and every proof step are still checked separately.
+(= (search:let-hint $info $e (cons (Claim () $f $t) (cons (Claim () $w $a) $_)))
+   (let* (((Marks 0 0 $_levels false) (kernel:marks $e))
           ((Signature $_name $keys $_type) (lean:signature $info))
           ($value (lean:child $info "value")) (true (lean:marked Let $value))
-          ($u (lean:pending (Parameters $keys) () $value)))
+          ($u (lean:pending (Parameters $keys) () $value))
+          (true (if (and (== $f $w) (== $t $a)) true (search:iteration-hint $e $f $t $w $a))))
      (lean:put &lean:forms $u (lean:force (lean:from-kernel $e)))))
 
 ; A failed search is inconclusive. Try to give the reader positive
@@ -54,9 +196,9 @@
 ; equality. If this also fails, preserve the original diagnostic.
 (= (search:try-apart (Search $_line $budget) $goal)
    (let* (($phase (get-state &lean:phase))
-          ($direct (collapse (catch (search:apart $goal $budget $phase))))
+          ($direct (collapse (search:apart $goal $budget $phase)))
           ($attempt (if (and (== $direct ()) (== $phase "value"))
-                        (collapse (catch (search:misfit $goal $budget))) $direct))
+                        (collapse (search:misfit $goal $budget)) $direct))
           ($_restore (change-state! &lean:phase $phase)))
      $attempt))
 (= (search:apart (Value $_kind (Constant $_c $_ps $type) $value $_claims) $budget $phase)
@@ -68,12 +210,64 @@
                 ((Global $d $_ls $_dt $_dr) (lean:force $h)) (false (== $c $d))
                 ((Typed $_s $k) (lean:infer $target)))
            (search:say (Apart (ResultType (By $i) (By $j)) (ClaimedType (By $k))) Finished $budget)))
-        ((Pi $_a $_b) (let "work-limit" $phase (search:open-target $target () $budget)))
+        ((Pi $_a $_b)
+         (case (collapse (search:open-target $target () $budget))
+           (((cons $result ()) $result)
+            (() (let $_restart (lean:allow $budget $phase)
+                  (search:closed-inputs $target $budget))))))
         ($_ (search:apart-numbers $target $budget $phase))))))
+
+; A counterexample at a closed input can be much smaller than a
+; comparison of two open programs. Try zero, false and a predicate
+; that tests the last natural argument for positivity. These are
+; proposals. Every argument and both observations need proof lines.
+(= (search:sample $domain)
+   (case (lean:force $domain)
+     (((Global ("Nat") () $_a $_b) (NatValue 0))
+      ((Global ("Bool") () $_c $_d) (lean:constant ("Bool" "false") ()))
+      ((Pi $_e $_f) (lean:statement () (search:predicate $domain))))))
+
+(= (search:predicate $type)
+   (let* (($_work (lean:charge 1)) ((Pi $a $body) (lean:force $type))
+          (true (lean:identical $a (lean:constant ("Nat") ()))) ($b ($body (NatValue 0))))
+     (case (lean:force $b)
+       (((Global ("Bool") () $_c $_d) (quote (fun x Nat (Nat.ble (lit 1) x))))
+        ((Pi $_e $_f) (let $rest (search:predicate $b) (fun x Nat $rest)))))))
+
+(= (search:closed-inputs $target $budget)
+   (case (collapse (let* (((Window $bits) (search:window $target))
+                          ($_work (lean:charge $bits)) ($high (integer:shift-left 1 $bits)))
+                     (search:at-inputs $target () ((NatValue 0) (NatValue $high)) $budget)))
+     (((cons $result ()) $result)
+      (() (let $_start (lean:allow $budget "no-evidence")
+            (search:at-inputs $target () () $budget))))))
+
+(= (search:at-inputs $t $args $samples $budget)
+   (let $_work (lean:charge 1)
+     (case (lean:force $t)
+       (((Pi $domain $body)
+         (let* (((Pick $x $more) (case $samples
+                                   (((cons $hint $rest) (Pick $hint $rest))
+                                    (() (Pick (search:sample $domain) ())))))
+                ((Typed $_t $i) (lean:check $x $domain)))
+           (search:at-inputs ($body $x) (cons-atom (By $i) $args) $more $budget)))
+        ($_ (let* (((Spine $_eq (Global ("Eq") $_ls $_ty $_r) ($e $l $r)) (lean:spine $t ()))
+                   ($bool (lean:constant ("Bool") ())) (true (lean:identical $e $bool))
+                   ((Reduced $v $a $p) (lean:ask (Whnf $l)))
+                   ((Global ("Bool" $head) () $_u $_w) (lean:force $v))
+                   ($other (case $head (("false" "true") ("true" "false"))))
+                   ((Typed $_s $j) (lean:fit (Typed $a $p) $bool))
+                   ($_next (lean:allow $budget "no-evidence"))
+                   ($w (lean:constant ("Bool" $other) ()))
+                   ((Typed $_b $k) (lean:fit (lean:compare $r $w) $bool))
+                   ($inputs (reverse $args)))
+              (search:say (Apart (AtInputs $inputs (By $j)) (AtInputs $inputs (By $k))) Finished $budget)))))))
 
 ; Follow a failing application. If both operands have types we may
 ; be able to show different inductive heads at the required and actual
 ; domains. The reader recovers the application from the original term.
+; Inspect the argument before resynthesizing a whole partial call.
+; This also keeps an independent late failure cheap on a second pass.
 (= (search:misfit (Value $_kind $_constant $v $_claims) $budget)
    (let* (($_start (lean:allow $budget "value"))
           ($e (lean:from-kernel $v))
@@ -92,12 +286,12 @@
 
 (= (search:misfit-at $e $vars $path)
    (let* (($_work (lean:charge 1)) ((App $f $x) (lean:force $e)))
-     (case (collapse (lean:infer $f))
-       ((() (search:misfit-at $f $vars (cons-atom Fn $path)))
-        ((cons $fn ())
-         (case (collapse (lean:infer $x))
-           ((() (search:misfit-at $x $vars (cons-atom Arg $path)))
-            ((cons (Typed $d $p) ())
+     (case (collapse (lean:infer $x))
+       ((() (search:misfit-at $x $vars (cons-atom Arg $path)))
+        ((cons (Typed $d $p) ())
+         (case (collapse (lean:infer $f))
+           ((() (search:misfit-at $f $vars (cons-atom Fn $path)))
+            ((cons $fn ())
              (let* (((Typed (Pi $a $_) $i) (lean:head $fn))
                     ((Reduced $s $_l $j) (lean:ask (Whnf $a)))
                     ((Reduced $t $_m $q) (lean:ask (Whnf $d)))
@@ -116,9 +310,10 @@
       ($_ (let* (((Spine $_eq (Global ("Eq") $_ls $_t $_r) ($e $l $r)) (lean:spine $t ()))
                  ($nat (lean:constant ("Nat") ())) (true (lean:identical $e $nat))
                  ($scope (lean:each (|-> ($v) (let (Local $_n $p) $v (By $p))) $vars))
-                 ($i (search:open-normal $nat $scope $l))
+                 ((Observation $head1 $arg1 $i) (search:open-normal $nat $scope $l))
                  ($_next (lean:allow $budget "no-evidence"))
-                 ($j (search:open-normal $nat $scope $r)))
+                 ((Observation $head2 $arg2 $j) (search:open-normal $nat $scope $r))
+                 (false (if (== $head1 $head2) (lean:identical $arg1 $arg2) false)))
             (search:say (Apart $i $j) Finished $budget))))))
 
 (= (search:open-normal $a $scope $e)
@@ -128,12 +323,11 @@
           ((Reduced $v $_u $_i) $initial)
           ($result (if (== (lean:motion $v) Stuck) $initial (lean:go-on $initial (lean:ask (Whnf $v)))))
           ((Reduced $w $s $j) $result)
-          ((App $f $arg) (lean:force $w)) ((Proj $_owner $_field $_obj) (lean:force $f))
+          ((App $f $arg) (lean:force $w)) ((Proj $owner $field $_obj) (lean:force $f))
           ((Typed $_a $k) (lean:fit (Typed $s $j) $a))
-          ($at (if (== (lean:motion $arg) Stuck) (lean:infer $arg)
-                   (lean:typed-reduction (lean:ask (Whnf $arg)))))
-          ((Typed $_b $h) (lean:fit $at $a)))
-     (At $scope (By $k) (By $h))))
+          ((Reduced $observed $ty $step) (search:head-equation $arg))
+          ((Typed $_b $h) (lean:fit (Typed $ty $step) $a)))
+     (Observation (Field $owner $field) $observed (At $scope (By $k) (By $h)))))
 
 (= (search:substitute-iteration $e)
    (let $_work (lean:charge 1)
@@ -144,18 +338,40 @@
            (((cons $r ()) (lean:change-argument $f $x $r))
             (() (lean:applied (search:substitute-iteration $f) ($x))))))))))
 (= (search:apart-numbers $target $budget $phase)
-   (let* (((Spine $_f (Global ("Eq") $_ls $_t $_r) ($a $x $y)) (lean:spine $target ()))
-          ((Global $name () $_u $_role) (lean:force $a)))
+   (let (Spine $_f (Global ("Eq") $_ls $_t $_r) ($a $x $y)) (lean:spine $target ())
+     (case (lean:force $a)
+       (((Global $name () $_u $_role) (search:apart-literal $name $x $y $budget $phase))
+        ((App $_f2 $_n) (search:array-view $a $x $y $budget))))))
+
+; A difference at the first natural entry separates the arrays. The
+; observer is just a typed function. A shared default can at most lose
+; a witness when one array is empty.
+(= (search:array-view $a $x $y $budget)
+   (let* (($carrier (quote ((at Array (0)) Nat)))
+          (true (lean:identical $a (lean:statement () $carrier)))
+          ((Typed $_u $i) (lean:check $x $a)) ((Typed $_v $j) (lean:check $y $a))
+          ($head (quote ((at List.rec (1 0)) Nat (fun xs ((at List (0)) Nat) Nat) (lit 0)
+                   (fun h Nat (fun rest ((at List (0)) Nat) (fun ih Nat h))) (proj Array 0 s))))
+          ($f (lean:statement () (quote (fun s $carrier $head))))
+          ($type (lean:statement () (quote (all s $carrier Nat))))
+          ((Typed $_t $p) (lean:check $f $type))
+          ((Result $m $u) (search:numeric-result (App $f $x)))
+          ($_restart (lean:allow $budget "no-evidence"))
+          ((Result $n $v) (search:numeric-result (App $f $y)))
+          (false (== $m $n)))
+     (search:say (Apart (View (By $p) (By $i) (By $u)) (View (By $p) (By $j) (By $v))) Finished $budget)))
+
+(= (search:apart-literal $name $x $y $budget $phase)
      (case $name
        ((("Nat")
-         (let $apart (case (collapse (catch (search:offsets $x $y $phase)))
+         (let $apart (case (collapse (search:offsets $x $y $phase))
                        (((cons $w ()) $w)
                         ($_ (let* (($_restart (lean:allow $budget $phase)) ($left (search:measure $x))
                                    ($_next (lean:allow $budget $phase)) ($right (search:measure $y)))
                               (Apart $left $right)))))
            (search:say $apart Finished $budget)))
         (("ByteArray") (search:view-pair ByteArray s $x $y $budget))
-        (("String") (search:view-pair String (quote (proj String 0 s)) $x $y $budget))))))
+        (("String") (search:view-pair String (quote (proj String 0 s)) $x $y $budget)))))
 
 ; If normalization exhausted its allowance, try exposing just the
 ; additions and evaluating their second arguments. A common prefix
@@ -187,8 +403,10 @@
 ; A common function on two strings or byte arrays can witness different
 ; contents. The projection paths, list eliminator and sentinel are proposals,
 ; and the reader checks the function and each application in the file.
+; Older exports can expose the same representation through definitions
+; even when there are no byte literals or declared projection flags.
 (= (search:view-pair $carrier $bytes $x $y $budget)
-   (let* ((true (lean:features)) ($a (lean:statement () $carrier))
+   (let* (($a (lean:statement () $carrier))
           ((Typed $_u $i) (lean:check $x $a)) ((Typed $_v $j) (lean:check $y $a))
           ($list (quote (proj Array 0 (proj ByteArray 0 $bytes))))
           ($apart (search:view-list $carrier $list $x $y $i $j)))
@@ -310,7 +528,8 @@
    (let* (($pages (get-state &search:queue)) ($page (car-atom $pages))
           ($record (match $page (Entry $i $v) $v))
           ($_drop (if (or (== $i $last) (== (% $i 16384) 16383))
-                      (change-state! &search:queue (cdr-atom $pages)) true)))
+                      (let $_ (remove-atom $page (Entry $_index $_step))
+                        (change-state! &search:queue (cdr-atom $pages))) true)))
      (case $record
        (((Message $answer) $answer)
         ($_ (Step $record))))))
@@ -331,7 +550,8 @@
 ; reads those lines. Keep them through an unfinished inductive block.
 (= (search:retiring $after)
    (case $after
-     (((Search $_line $_budget) (> (get-state &lean:next) 600000))
+     ((Finished (> (get-state &lean:next) 600000))
+      ((Search $_line $_budget) (> (get-state &lean:next) 600000))
       ($_ false))))
 
 ; Issuing the lines uses addresses to look up steps. Once the proof
@@ -339,11 +559,11 @@
 ; A leaf still has its original address, as do all the step records.
 (= (search:prepare $after)
    (if (search:retiring $after)
-       (lean:renew (&lean:addresses &lean:operators &lean:replaced &lean:uses &lean:readbacks))
+       (lean:recycle (&lean:addresses &lean:operators &lean:replaced &lean:uses &lean:readbacks))
        true))
 
 (= (search:retire $after)
-   (if (search:retiring $after) (lean:new-proof) true))
+   (if (search:retiring $after) (lean:reset-proof) true))
 
 (= (search:in-lines $x)
    (case $x
@@ -377,6 +597,7 @@
           ($number (integer:shift-right $i 14))
           ($remaining (if (== $n $number) $pages
                           (let* ((true (== (+ $n 1) $number)) ($after (cdr-atom $pages))
+                                 ($_release (remove-atom (car-atom $pages) (Line $_id $_text)))
                                  ($_advance (change-state! &search:input (InputPage $number $after))))
                             $after)))
           ($page (car-atom $remaining)) ($text (match $page (Line $i $value) $value)))
@@ -391,6 +612,8 @@
      (if (== (collapse (lean:get &lean:kernel-names $n)) ())
          (let $_ (lean:add &lean:kernel-names $n $parts) (lean:add &lean:name-ids $parts $id))
          true)))
+
+(= (writer:substitute $law $inputs) (lean:save ("Substitute") (cons-atom $law $inputs)))
 
 ; ---- The steps of a proof as the kernel hears them. A line holds in every scope that
 ; contains its own, so no scope is said.
@@ -432,7 +655,16 @@
 (= (search:inline $operand)
    (case $operand (((Literal $_n) true) ($_ false))))
 
-(= (search:operand $n)
+; References are resolved through the ordinary proof writer. The
+; producing step is issued first even if another branch needs it.
+(= (writer:register $n $address) (Register $n (AtResult $address)))
+(= (search:operand $value)
+   (case $value
+     (((AtResult $address) (Result (writer:line () $address)))
+      ((BeforeResult $address) (Predecessor (writer:line () $address)))
+      ($_ (search:number-operand $value)))))
+
+(= (search:number-operand $n)
    (if (< $n 4294967296) (Literal $n)
        (case (collapse (lean:get &search:numbers $n))
          ((($i) (Result $i))
@@ -448,6 +680,11 @@
 (= (search:there-and-back $expansion)
    (let* (($p (lean:save $expansion ())) ($q (lean:save ("Symm") ($p))))
      (writer:line () (lean:save ("Trans") ($p $q)))))
+
+(= (search:instantiate $head $premises $is)
+   (let* (((Under $xs $_p) (car-atom $premises)) ($vs (lean:each search:variable $xs))
+          ($i (car-atom $is)) ($js (reverse (cdr-atom $is))))
+     ($head $vs $i $js)))
 
 (= (search:step $rule $premises $is)
    (case $rule
@@ -472,10 +709,8 @@
        (let* (($n (lean:get &lean:name-ids $c)) ($ls (lean:each search:level $us))
               ($at (if (== $k ()) 0 (lean:get &lean:name-ids $k))))
          (Equation $n $at $ls)))
-      (("Betas")
-       (let* (((Under $xs $_p) (car-atom $premises)) ($vs (lean:each search:variable $xs))
-              ($i (car-atom $is)) ($js (reverse (cdr-atom $is))))
-         (Beta $vs $i $js)))
+      (("Betas") (search:instantiate Beta $premises $is))
+      (("Substitute") (search:instantiate Substitute $premises $is))
       (("ProjEq" $f)
        (let* (($i (index-atom $is 0)) ($j (index-atom $is 1))
               ((Split $_ij $rest) (lean:split 2 $is))
@@ -521,22 +756,25 @@
 
 ; ---- What this reader wants proved: that every declared type has a sort, and what it says
 ; itself that the lets claim.
-(= (writer:tables) (&lean:said &lean:node-variables &search:numbers))
+(= (writer:joint-projections) true)
+
+(= (writer:tables) (&lean:said &lean:node-variables &lean:node-scopes &search:numbers))
 (= (writer:formation $t $budget)
    (let $_ (lean:allow $budget "formation") (lean:as-type $t)))
 (= (writer:lets $_us $_refs $claims $budget) (lean:prove-claims $claims $budget))
 
 ; ---- The whole program for the file PATH, with proofs that are found within BUDGET. If it is
 ; ALOUD, then what it says is written down, one thing on each line, and can be replayed.
-(= (search:main $path $budget $aloud)
-   (check:say (collapse (catch (search:run $path $budget $aloud)))))
+(= (search:main $path $budget $aloud) (search:main-with "open" $path $budget $aloud))
+(= (search:main-with $policy $path $budget $aloud)
+   (check:say (collapse (catch (search:run $policy $path $budget $aloud)))))
 
 ; The verdict of the driver. If a proof is not found, the search says before it where it stopped.
-(= (search:run $path $budget $aloud)
+(= (search:run $policy $path $budget $aloud)
    (case (check:file $path)
      (((Lines $lines)
        (let* (($_begin (search:source $lines))
-              ($verdict (check:verdict $lines (Found $aloud (Search 1 $budget)))))
+              ($verdict (check:with-policy $policy $lines (Found $aloud (Search 1 $budget)))))
          (case $verdict
            (((Unproved $n $kind $name)
              (let* (($phase (get-state &lean:phase)) ($_said (println! (Stopped $phase))))
@@ -550,9 +788,11 @@
           ($_none (change-state! &search:input ())))
      (search:load 0 $lines 16384 (new-space) ())))
 
-; What the search says, written down if it is ALOUD. If it fails it has nothing to say.
+; A search with no answer may still find a counterexample. An evaluator
+; exception must reach the file boundary, even during a secondary search.
+; Catching it here would turn a resource failure into a missing witness.
 (= (witness:next (Found $aloud $state) $goal)
-   (let* (($answer (collapse (catch (witness:next $state $goal))))
+   (let* (($answer (collapse (witness:next $state $goal)))
           ((cons (Next $witness $rest) ()) (if (== $answer ()) (search:try-apart $state $goal) $answer))
           ($_said (if $aloud (println! $witness) true)))
      (Next $witness
@@ -562,9 +802,9 @@
 
 ; A detached declaration has no more questions for the finder. Read
 ; exactly one message until the next search state is reached. Keep
-; the same exception and cardinality check on the page lookup.
+; the singleton check on the page lookup.
 (= (witness:next (Published $aloud $i $last $after) $_goal)
-   (let* (((cons $witness ()) (collapse (catch (search:take $i $last))))
+   (let* (((cons $witness ()) (collapse (search:take $i $last)))
           ($_said (if $aloud (println! $witness) true)))
      (Next $witness (if (== $i $last) (Found $aloud $after)
                         (Published $aloud (+ $i 1) $last $after)))))

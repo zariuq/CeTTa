@@ -6,8 +6,7 @@
     check_lean_kernel.py CETTA --broken            check each mutation by a counterexample, a source check or an explicit equivalence control
     check_lean_kernel.py CETTA --model PETTARUN    recorded messages to the kernel, and whole runs of the driver, on the model of
                                                    MeTTa and on CeTTa
-    check_lean_kernel.py CETTA --arena DIR         require verification of good/ and nonacceptance of bad/ after replay
-    add --require-refusal to --arena DIR          require an explicit replayed refusal for every bad/ file
+    check_lean_kernel.py CETTA --arena DIR         require good/ verification, bad/ refusal and either/ decisions after replay
     check_lean_kernel.py CETTA --export FILE ..    exports, decided with the proofs of the search; then what the search said is
                                                    replayed by the kernel and the driver alone, which must give the same verdict
 
@@ -31,12 +30,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 TESTS = HERE.relative_to(ROOT)
 RECORDED = ['small', 'axioms', 'blocks', 'lets', 'nested', 'numbers', 'shapes']
-# changes that change no result: which of two equal numbers is taken, going into a term in vain, and at which of the unused
-# levels the variables for motives and minor premises stand. The type of a word is asked for in the model only under the first
-# condition; the evaluator has an answer without it
+# These changes are equivalent at their unique occurrence.
 SAME_RESULT = {
-    ('kernel:do Number', 'not asked: (== (get-metatype $x) Grounded)'),
-    ('kernel:do Text', 'not asked: (== (get-metatype $x) Grounded)'),
     # The identifier of a ground lookup is already fixed. Both readers
     # repeat it in their match and result templates. Rechecking it in
     # the caller makes no further restriction.
@@ -44,7 +39,6 @@ SAME_RESULT = {
     ('kernel:byte-library', '(kernel:inductive $pack): $pack may be another'),
     ('kernel:byte-library', '(kernel:constant $ctor): $ctor may be another'),
     ('kernel:larger', '(< $a $b): the other comparison'),
-    ('kernel:do AtLeast', '(<= $k $m): the other comparison'),
     # same-joins depends only on the two levels. In a split branch it
     # already returned false on these very arguments. Repeating that
     # question under nonempty signs can only repeat the same answer.
@@ -57,20 +51,12 @@ SAME_RESULT = {
     # At exactly the magnitude length the natural shift already gives zero.
     # Book.Arithmetic.shift_boundary proves the two answers agree.
     ('kernel:value', '(<= (integer:bit-length $m) $n): the other comparison'),
-    ('kernel:generated', '(+ $np $nt): only the first'),
-    ('kernel:generated', '(+ $np $nt): only the second'),
-    ('kernel:generated', '(+ $n $nt): only the first'),
-    ('kernel:generated', '(+ $n $nt): only the second'),
 }
-# In the driver: a number has one name and a line one text, of a text one thing is read, and the kernel hears no end while
-# something is left to be proved
 SAME_RESULT_DRIVER = {
     # check:version matches the original header against the same singleton
     # "meta" pattern before check:header can select a format.
     ('check:header', '$header: "meta" may be another'),
-    ('check:after', 'the end is taken from the source'),
-    ('check:spelled', '(collapse (match &kernel:pairs (Pair $a $b $c) (Pair $a $b))): () may be another'),
-    ('witness:next', '(collapse (match &check:written (Line $i $x) $x)): () may be another'),
+    # A single call to parse yields at most one result.
     ('witness:next', '(collapse (catch (parse $text))): () may be another'),
 }
 
@@ -163,6 +149,27 @@ class Faults:
 
 # Faults of the driver that are no condition left out: what it must not say to the kernel, and what it must not say itself.
 OTHER_FAULTS = [
+    ('lean_kernel', 'kernel:facts Value', 'a revised proof has a delta equation',
+     '(if (== $kind "thm") (kernel:declares) (== $kind "opaque"))', '(== $kind "opaque")'),
+    ('lean_kernel', 'kernel:permission', 'sealed admits library axioms',
+     '("sealed" (Barred $c))', '("sealed" Allow)'),
+    ('lean_kernel', 'kernel:permission', 'standard admits additional axioms',
+     '((cons $_constant (cons (Assumption $c) ())) (Barred $c))',
+     '((cons $_constant (cons (Assumption $c) ())) Allow)'),
+    ('lean_check', 'check:after', 'an untrusted witness widens the policy',
+     '((Proof $_type $_value $_lets) (kernel:hear-with $policy $witness))',
+     '((Proof $_type $_value $_lets) (kernel:hear $witness))'),
+    ('lean_check', 'check:lines', 'decline counted as rejection',
+     '(Declined $n (AxiomPolicy (check:spelled $c)))', '(Refused $n $line)'),
+    ('lean_kernel', 'kernel:derive Substitute', 'use the left side twice',
+     '(kernel:image $put $x) (kernel:image $put $y) (kernel:image $put $t)',
+     '(kernel:image $put $x) (kernel:image $put $x) (kernel:image $put $t)'),
+    ('lean_kernel', 'kernel:derive Substitute', 'keep the result type open',
+     '(kernel:image $put $y) (kernel:image $put $t))))',
+     '(kernel:image $put $y) $t)))'),
+    ('lean_kernel', 'kernel:discharge', 'lose the scope of the inputs',
+     '(InstanceOf $outer $put $xs $es)))',
+     '(InstanceOf $u $put $xs $es)))'),
     ('lean_kernel', 'kernel:do Ground', 'an arbitrary numeral must be zero',
      '(integer:xor $x $x)', '$x'),
     ('lean_kernel', 'kernel:do Ground', 'every numeric token is an integer',
@@ -188,19 +195,25 @@ OTHER_FAULTS = [
      '(kernel:derive (Compute $i $ns))))', '(kernel:derive (Compute 999999999 $ns))))'),
     ('lean_kernel', 'kernel:derive ComputeFrom', 'reverse the selected operands',
      '(kernel:derive (Compute $i $ns))))', '(kernel:derive (Compute $i (reverse $ns)))))'),
-    ('lean_check', 'check:verdict', 'the kernel is not started', '(let $_ (kernel:start)', '(let $_ ()'),
+    ('lean_check', 'check:with-policy', 'the kernel is not started', '(let $_ (kernel:start)', '(let $_ ()'),
     ('lean_check', 'check:header', 'the version is ignored', '(check:version $header)', '"3.1.0"'),
-    ('lean_check', 'check:end', 'a file without a declaration is verified', '(if (== $n 0) (Refused 0 End)', '(if false (Refused 0 End)'),
+    ('lean_check', 'check:with-policy', 'a header skips later records', '(if (== $more ()) (check:empty-export)', '(if true (check:empty-export)'),
+    ('lean_check', 'check:empty-export', 'the empty result skips kernel closure', '(case (collapse (kernel:hear End))\n     (((cons (Assuming ()', '(case ((Assuming ()))\n     (((cons (Assuming ()'),
+    ('lean_check', 'check:empty-export', 'a zero count hides assumptions', '(cons (Assuming ()) ()) (Verified 0)', '(cons (Assuming $_ids) ()) (Verified 0)'),
+    ('lean_check', 'check:end', 'a table with no declaration is verified', '(if (== $n 0) (Refused 0 End)', '(if false (Refused 0 End)'),
     ('lean_check', 'check:end', 'the assumptions are not named', '($_ (Refused $n End))))))', '($_ (Refused $n End))))))\n(= (kernel:hear End) (Assuming ()))'),
-    ('lean_check', 'check:after', 'a record is taken from the source', '((Types $_lines) (kernel:hear', '((Record $_r) (let $_n (kernel:hear $witness) $goal)) ((Types $_lines) (kernel:hear'),
+    ('lean_check', 'check:after', 'a record is taken from the source', '((Types $_lines) (kernel:hear', '((Record $_r) (let $_n (kernel:hear-with $policy $witness) $goal)) ((Types $_lines) (kernel:hear'),
     ('lean_check', 'check:after', 'the end is taken from the source', '((Types $_lines) (kernel:hear', '(End (let $_n (kernel:hear End) $goal)) ((Types $_lines) (kernel:hear'),
-    ('lean_check', 'check:after', 'anything else is passed over', '((Proof $_type $_value $_lets) (kernel:hear $witness))', '((Proof $_type $_value $_lets) (kernel:hear $witness)) ($_else $goal)'),
-    ('lean_check', 'check:after', 'a step need not be answered', '(let $_line (kernel:hear $witness) $goal)', '(let $_line (collapse (kernel:hear $witness)) $goal)'),
+    ('lean_check', 'check:after', 'anything else is passed over', '((Proof $_type $_value $_lets) (kernel:hear-with $policy $witness))', '((Proof $_type $_value $_lets) (kernel:hear-with $policy $witness)) ($_else $goal)'),
+    ('lean_check', 'check:after', 'a step need not be answered', '(let (cons $_line ()) (collapse (kernel:hear-with $policy $witness)) $goal)', '(let $_line (collapse (kernel:hear-with $policy $witness)) $goal)'),
+    ('lean_check', 'check:after', 'an unanswered licence is ignored',
+     '(let (cons $_licence ()) (collapse (kernel:hear-with $policy $witness)) $goal)',
+     '(let $_licence (collapse (kernel:hear-with $policy $witness)) $goal)'),
     ('lean_check', 'check:proof', 'a source may have several answers', '(kernel:only (collapse (witness:next $source $goal)))', '(witness:next $source $goal)'),
-    ('lean_check', 'check:lines', 'an unproved declaration is passed over', '($_ (Unproved $n (check:kind $goal) (check:name $goal)))', '($_ (check:lines $more $n $source))'),
-    ('lean_check', 'check:lines', 'a line that cannot be read is passed over', '($_ (Refused $n $line))))))))', '($_ (check:lines $more $n $source))))))))'),
+    ('lean_check', 'check:lines', 'an unproved declaration is passed over', '($_ (Unproved $n (check:kind $goal) (check:name $goal)))', '($_ (check:lines $policy $more $n $source))'),
+    ('lean_check', 'check:lines', 'a line that cannot be read is passed over', '($_ (Refused $n $line))))))))', '($_ (check:lines $policy $more $n $source))))))))'),
     ('lean_check', 'check:file', 'a file that cannot be read is empty', '(Unread $path $why)', '(Lines ())'),
-    ('lean_check', 'check:replay', 'old witnesses are kept', '($_none (remove-atom &check:written (Line $_i $_text)))', '($_none ())'),
+    ('lean_check', 'check:replay-with', 'old witnesses are kept', '($_none (remove-atom &check:written (Line $_i $_text)))', '($_none ())'),
     ('lean_kernel', 'kernel:quotient', 'a record of the quotient may be said twice', '(() (collapse (kernel:at "quot" $kind)))', '($_twice ())'),
     ('lean_kernel', 'kernel:derive Sort', 'the first level is not looked at', '($_l (kernel:do HasParam $l)) ($_m', '($_m'),
     ('lean_kernel', 'kernel:derive Sort', 'the second level is not looked at', ' ($_m (kernel:do HasParam $m))', ''),
@@ -400,22 +413,31 @@ def fixed_guard(head, body):
 
     A changing accumulator is insufficient if the variables in the
     comparison are passed back unchanged. Restrict this source check to
-    an immediate recursive demand in the branch of a pure comparison.
+    a direct recursive call in the value or tail of a single binding.
     """
     if not (isinstance(head, list) and all(is_variable(x) for x in head[1:])
             and isinstance(body, list) and len(body) == 4 and body[0] == 'if'):
         return False
     guard = body[1]
-    if not (isinstance(guard, list) and len(guard) == 3 and guard[0] in ('<', '<=')
-            and all(is_variable(x) and x in head[1:] for x in guard[1:])):
+    if not (isinstance(guard, list) and len(guard) == 3 and guard[0] in ('<', '<=', '==')
+            and all(isinstance(x, str) and (x in head[1:] or x.isdecimal()) for x in guard[1:])):
+        return False
+    indices = [head.index(x) for x in guard[1:] if x in head[1:]]
+    if not indices:
         return False
     for branch in body[2:]:
         if not (isinstance(branch, list) and len(branch) == 4 and branch[0] == 'let'):
             continue
-        call = branch[2]
-        if (isinstance(call, list) and len(call) == len(head) and call[0] == head[0]
-                and all(call[head.index(x)] == x for x in guard[1:])):
-            return True
+        pattern, value, tail = branch[1:]
+        # A binding can update an unrelated accumulator while retaining
+        # the very same loop counter in the tail call.
+        candidates = [value]
+        if is_variable(pattern) and pattern not in head[1:]:
+            candidates.append(tail)
+        for call in candidates:
+            if (isinstance(call, list) and len(call) == len(head) and call[0] == head[0]
+                    and all(call[i] == head[i] for i in indices)):
+                return True
     return False
 
 
@@ -435,17 +457,18 @@ def unbound_uses(path, source):
 
 
 MINIMUM = {
-    'lean_kernel_bytes': 50, 'lean_kernel_permissions': 63,
-    'lean_kernel_numeric_inputs': 40, 'lean_kernel_parameter_binding': 4,
+    'lean_kernel_enumeration': 29, 'lean_kernel_data_observations': 23,
+    'lean_kernel_headers': 55, 'lean_kernel_bytes': 65, 'lean_kernel_permissions': 67,
+    'lean_kernel_numeric_inputs': 55, 'lean_kernel_parameter_binding': 4,
     'lean_kernel_universe_names': 22, 'lean_kernel_parameter_scope': 10,
-    'lean_kernel_admission': 17, 'lean_kernel_restart': 8, 'lean_check_messages': 35,
-    'lean_kernel_axioms': 1, 'lean_kernel_blocks': 104, 'lean_kernel_declarations': 76, 'lean_kernel_deferred': 22,
-    'lean_kernel_forged': 49, 'lean_kernel_lets': 1, 'lean_kernel_levels': 13,
-    'lean_kernel_library': 84, 'lean_kernel_literals': 271, 'lean_kernel_nested': 1,
-    'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_refutations': 149, 'lean_kernel_rules': 93,
-    'lean_kernel_scopes': 29, 'lean_kernel_small': 1, 'lean_kernel_structures': 68,
-    'lean_kernel_terms': 506, 'lean_kernel_warm': 18, 'lean_check_boundary': 77,
-    'lean_check_reading': 81, 'lean_search_data': 15,
+    'lean_kernel_admission': 17, 'lean_kernel_restart': 8, 'lean_check_messages': 49, 'lean_check_policy': 21,
+    'lean_kernel_axioms': 1, 'lean_kernel_blocks': 123, 'lean_kernel_declarations': 121, 'lean_kernel_deferred': 22,
+    'lean_kernel_forged': 49, 'lean_kernel_lets': 1, 'lean_kernel_levels': 16,
+    'lean_kernel_library': 84, 'lean_kernel_literals': 348, 'lean_kernel_neutral': 37, 'lean_kernel_nested': 1,
+    'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_refutations': 231, 'lean_kernel_rules': 93,
+    'lean_kernel_scopes': 29, 'lean_kernel_small': 1, 'lean_kernel_structures': 88,
+    'lean_kernel_terms': 506, 'lean_kernel_warm': 18, 'lean_check_boundary': 88,
+    'lean_check_reading': 81, 'lean_search_data': 42,
 }
 
 
@@ -509,13 +532,14 @@ def broken(cetta, jobs, only, timeout):
                 (Path(t) / str(k)).mkdir()
                 some_files(Path(t) / str(k))
                 roots.put(Path(t) / str(k))
-            right = {}
+            right, sources = {}, {}
             for start in starts:
                 for p in test_files(Path(t) / '0', start):
                     count, wrong = run_test(cetta, Path(t) / '0', p, timeout)
                     if wrong:
                         raise ValueError(f'{p.name} failed before mutation: {wrong}')
                     right[p.name] = count
+                    sources[p.name] = p.read_text()
 
             def noticed(fault):
                 if recursion_issues(fault[3]):
@@ -530,7 +554,17 @@ def broken(cetta, jobs, only, timeout):
                     # Probe fresh state and isolated messages before a bad
                     # initialization can abort an entire document.
                     first = ('lean_kernel_restart', 'lean_check_messages', 'lean_kernel_numeric_inputs')
-                    suites.sort(key=lambda p: first.index(p.stem) if p.stem in first else len(first))
+                    # Run direct exercises before general proofs. Every remaining
+                    # suite still has to run if no counterexample is found.
+                    fn, _, case = fault[1].partition(' ')
+                    def priority(p):
+                        if p.stem in first:
+                            return first.index(p.stem)
+                        body = sources[p.name]
+                        if case and '(' + case in body:
+                            return len(first)
+                        return len(first) + (1 if '(' + fn + ' ' in body else 2)
+                    suites.sort(key=priority)
                     for p in suites:
                         try:
                             n, wrong = run_test(cetta, root, p, timeout)
@@ -546,6 +580,12 @@ def broken(cetta, jobs, only, timeout):
                     roots.put(root)
 
             faults = conditions + changes
+            # A second check with identical text may occur in a different
+            # context. It needs its own observation before being classified.
+            occurrences = Counter((function, what) for _, function, what, _ in faults)
+            for key in sorted(same_result):
+                if occurrences[key] != 1:
+                    raise ValueError(f'{name} has {occurrences[key]} sites for {key}')
             totals = {}
             with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
                 for fault, (seen, incomplete) in zip(faults, pool.map(noticed, faults)):
@@ -559,6 +599,8 @@ def broken(cetta, jobs, only, timeout):
                             seen = 'same result'
                         else:
                             seen = 'not noticed'
+                    if seen == 'counterexample' and (function, what) in same_result:
+                        raise ValueError(f'{name} line {line}: a test distinguishes {function}: {what}')
                     if seen != 'counterexample':
                         print(f'{seen}: line {line}, {function}: {what}', flush=True)
                     totals[seen] = totals.get(seen, 0) + 1
@@ -636,8 +678,9 @@ def driver_on_the_model(cetta, pettarun):
     return ok
 
 
-def verdict(cetta, program):
-    p = subprocess.run([cetta, '--lang', 'petta', '--no-results', '-e', program], capture_output=True, text=True, errors='replace', cwd=ROOT)
+def verdict(cetta, program, timeout=None):
+    p = subprocess.run([cetta, '--lang', 'petta', '--no-results', '-e', program], capture_output=True,
+                       timeout=timeout, text=True, errors='replace', cwd=ROOT)
     return p.stdout.splitlines() or [p.stderr.strip()[-200:]], p.returncode
 
 
@@ -664,10 +707,15 @@ def release_round_trips(cetta):
         search = f'!(import! &self "lib/lean_search.metta") !(search:main {export} 155000 true)'
         replay = f'!(import! &self "lib/lean_check.metta") !(check:main {export} {witness})'
         for release, fmt in (('4.36.0', '3.1.0'), ('4.37.0', '3.1.0'),
-                             ('4.37.1', '3.1.0'), ('4.38.0-rc1', '3.2.0')):
+                             ('4.37.1', '3.1.0'), ('4.38.0-rc1', '3.2.0'),
+                             ('4.38.0-rc2', '3.1.0'), ('4.38.0-rc2', '3.2.0')):
             header = {"meta": {"format": {"version": fmt}, "lean": {"version": release}}}
             def write(rows):
                 source.write_text(''.join(json.dumps(row) + '\n' for row in [header, *rows]))
+            write([])
+            outcome, message, _ = check_export(cetta, source, None, 155000)
+            if (outcome, message) != ('Verified', '(Verified 0)'):
+                raise ValueError(f'{release}: header-only export failed replay: {message}')
             write(records)
             lines, status = verdict(cetta, search)
             if status != 0 or lines[-1] != expected:
@@ -677,9 +725,115 @@ def release_round_trips(cetta):
                 raise ValueError(f'{release}: correct proof failed replay')
             changed = {"thm": dict(records[-1]["thm"], value=1)}
             write([*records[:-1], changed])
-            if verdict(cetta, replay) != (['(Unproved 2 "thm" ("pCopy"))'], 2):
-                raise ValueError(f'{release}: stale proof did not stop at pCopy')
-            print(f'{release}: exact assumptions and replay, changed theorem unproved', flush=True)
+            refused, code = verdict(cetta, replay)
+            if code != 1 or len(refused) != 1 or not refused[0].startswith('(Refused 2 '):
+                raise ValueError(f'{release}: using the proposition as its proof escaped refusal')
+            lines, status = verdict(cetta, search)
+            if status != 1 or lines[-1:] != refused:
+                raise ValueError(f'{release}: fresh search disagrees on the invalid body')
+            proof.write_text('\n'.join(lines) + '\n')
+            if verdict(cetta, replay) != (refused, 1):
+                raise ValueError(f'{release}: refusal failed replay')
+
+            # Two legitimate authors give different proofs of the same P.
+            # The first author's evidence can only establish the original term.
+            prefix = [*records[:-1],
+                      {"in": 4, "str": {"pre": 0, "str": "q"}},
+                      {"axiom": {"name": 4, "levelParams": [], "type": 1, "isUnsafe": False}},
+                      {"ie": 3, "const": {"name": 4, "us": []}}]
+            both = '(Verified 4 (Assuming (("P") ("p") ("q"))))'
+            for body in (2, 3):
+                write([*prefix, {"thm": dict(records[-1]["thm"], value=body)}])
+                if body == 3 and verdict(cetta, replay) != (['(Unproved 3 "thm" ("pCopy"))'], 2):
+                    raise ValueError(f'{release}: stale evidence misclassified the alternative proof')
+                lines, status = verdict(cetta, search)
+                if status != 0 or lines[-1:] != [both]:
+                    raise ValueError(f'{release}: valid alternative failed at body {body}')
+                proof.write_text('\n'.join(lines) + '\n')
+                if verdict(cetta, replay) != ([both], 0):
+                    raise ValueError(f'{release}: own evidence for body {body} failed replay')
+            print(f'{release}: exact assumptions, wrong body refused, new proof needs its own evidence', flush=True)
+
+
+def observation_round_trips(cetta, timeout):
+    """Use the same exports as the computed checker. Replay in a new reader."""
+    files = HERE.parent / 'computed_kernel' / 'files'
+    with tempfile.TemporaryDirectory() as folder:
+        source, witness = (Path(folder) / f for f in ('input.ndjson', 'steps'))
+        raw, proof = json.dumps(str(source)), json.dumps(str(witness))
+        search = f'!(import! &self "lib/lean_search.metta") !(search:main {raw} 155000 true)'
+        replay = f'!(import! &self "lib/lean_check.metta") !(check:main {raw} {proof})'
+
+        def round_trip(data, status, expected):
+            source.write_text('\n'.join(data) + '\n')
+            lines, code = verdict(cetta, search, timeout)
+            if code != status or not re.fullmatch(expected, lines[-1]):
+                raise ValueError(f'wrong verdict {code}, {lines[-1]}')
+            witness.write_text('\n'.join(lines) + '\n')
+            if verdict(cetta, replay, timeout) != ([lines[-1]], code):
+                raise ValueError('independent replay disagrees')
+            return lines
+
+        fibers = (files / 'fibers.ndjson').read_text().splitlines()
+        round_trip(fibers, 0, r'\(Verified 15\)')
+        terms = [json.loads(row)['thm'] for row in fibers if '"thm"' in row]
+        last = terms[-1]
+        if len(terms) != 5 or last['value'] == terms[0]['value']:
+            raise ValueError('expected a different proof in the final declaration')
+        wrong = {'thm': dict(last, value=terms[0]['value'])}
+        row = json.dumps(wrong, separators=(',', ':'))
+        result = round_trip([*fibers[:-1], row], 1, re.escape(f'(Refused 14 {json.dumps(row)})'))
+        if not result[-2].startswith('(Apart (Fiber '):
+            raise ValueError('missing observation at the proposed argument')
+        source.write_text('\n'.join(fibers) + '\n')
+        if verdict(cetta, replay, timeout) != (['(Unproved 14 "thm" ("Fibers" "other"))'], 2):
+            raise ValueError('the observation must identify the exact proof body')
+        print('fibers: proof, incompatible identity and stale observation distinguished', flush=True)
+
+        # The export supplies the decrease lemma as an assumption and
+        # omits the smaller lemmas on which its usual proof depends.
+        data = (files / 'arithmetic.ndjson').read_text().splitlines()[:2655]
+        if '"div_rec_lemma"' in '\n'.join(data) or 'thm' not in json.loads(data[-1]):
+            raise ValueError('expected the arithmetic prefix through by_remainder_of_power')
+        lines = round_trip(data, 0, r'\(Verified \d+ \(Assuming .*"div_rec_fuel_lemma".*\)\)')
+        for name in ('div', 'modCore', 'modWrap'):
+            [index] = [i for i, line in enumerate(lines) if line.startswith(f'(Laws {name} ')]
+            # Keep the operation and every role except the last equation.
+            broken = lines.copy()
+            broken[index], n = re.subn(r' \d+\)\)$', '))', lines[index])
+            if n != 1:
+                raise ValueError('unexpected arithmetic evidence')
+            witness.write_text('\n'.join(broken) + '\n')
+            reply, status = verdict(cetta, replay, timeout)
+            if status != 2 or len(reply) != 1 or not reply[0].startswith('(Unproved '):
+                raise ValueError(f'{name}: an incomplete family requires a missing-proof verdict')
+        print('arithmetic: division and remainder replayed, three incomplete families declined', flush=True)
+
+
+def evaluator_fault(diagnostics):
+    return re.search(rb'^\s*(?:error:|fatal(?:\s|:)|\[fatal error|segmentation fault|aborted|received fatal signal)',
+                     diagnostics or b'', re.IGNORECASE | re.MULTILINE) is not None
+
+
+def exhausted(status, line):
+    """The host ran out of resources before it produced a decision."""
+    return status == 3 and bool(re.fullmatch(
+        rb'\(Failed (?:\(Resource [a-z_]+\)|\(Evaluator "\(resource_error [a-z_]+\)"\))\)', line))
+
+
+def header_only(path):
+    """A zero count requires one recognized header and no second record."""
+    with path.open('rb') as f:
+        line = f.readline()
+        if f.read(1):
+            return False
+    try:
+        record = json.loads(line.decode('utf-8'))
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(record, dict) and list(record) == ['meta'] and
+            isinstance(record['meta'], dict) and isinstance(record['meta'].get('format'), dict) and
+            record['meta']['format'].get('version') in ('3.1.0', '3.2.0'))
 
 
 def check_export(cetta, path, timeout, work):
@@ -690,13 +844,20 @@ def check_export(cetta, path, timeout, work):
         search = f'!(import! &self "lib/lean_search.metta") !(search:main {source} {work} true)'
         command = [cetta, '--lang', 'petta', '--no-results', '-e']
         with proof.open('wb') as stream:
-            result = subprocess.run([*command, search], cwd=ROOT, timeout=timeout, stdout=stream)
+            result = subprocess.run([*command, search], cwd=ROOT, timeout=timeout, stdout=stream,
+                                    stderr=subprocess.PIPE)
+        if evaluator_fault(result.stderr):
+            return 'Error', 'evaluator fault during search', None
         previous = last = b''
         with proof.open('rb') as stream:
             for line in stream:
                 previous, last = last, line.rstrip(b'\r\n')
         message = last.decode('utf-8', errors='replace')
-        if result.returncode == 0 and re.fullmatch(rb'\(Verified [1-9][0-9]*(?: \(Assuming .+\))?\)', last):
+        if exhausted(result.returncode, last):
+            return 'Resource', message, None
+        if result.returncode == 0 and last == b'(Verified 0)' and header_only(path):
+            outcome = 'Verified'
+        elif result.returncode == 0 and re.fullmatch(rb'\(Verified [1-9][0-9]*(?: \(Assuming .+\))?\)', last):
             outcome = 'Verified'
         elif result.returncode == 1 and re.fullmatch(
                 rb'\(Refused [0-9]+ (?:End|InvalidUtf8|\(InvalidUtf8 [0-9]+\)|".*")\)', last):
@@ -708,8 +869,14 @@ def check_export(cetta, path, timeout, work):
 
         witness = json.dumps(str(proof), ensure_ascii=False)
         replay = f'!(import! &self "lib/lean_check.metta") !(check:main {source} {witness})'
-        checked = subprocess.run([*command, replay], cwd=ROOT, timeout=timeout, stdout=subprocess.PIPE)
-        if checked.returncode != result.returncode or checked.stdout.splitlines() != [last]:
+        checked = subprocess.run([*command, replay], cwd=ROOT, timeout=timeout, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE)
+        if evaluator_fault(checked.stderr):
+            return 'Error', 'evaluator fault during replay', None
+        reply = checked.stdout.splitlines()
+        if len(reply) == 1 and exhausted(checked.returncode, reply[0]):
+            return 'Resource', f'replay failed: {reply[0]!r}', None
+        if checked.returncode != result.returncode or reply != [last]:
             return 'Error', f'replay differed: {message[:200]} vs {checked.stdout[-200:]!r}', None
         # Only the finder reports the phase. It cannot certify a refusal.
         phase = None
@@ -721,9 +888,9 @@ def check_export(cetta, path, timeout, work):
         return outcome, message, phase
 
 
-def exports(cetta, paths, timeout, require_refusal=False, procedural=None, require_procedural=False):
-    counts = {True: Counter(), False: Counter()}
-    phases = {True: Counter(), False: Counter()}
+def exports(cetta, paths, timeout, *, procedural=None, require_procedural=False):
+    counts = {True: Counter(), False: Counter(), None: Counter()}
+    phases = {True: Counter(), False: Counter(), None: Counter()}
     matched = procedure = 0
     for path, expected, work in paths:
         try:
@@ -733,7 +900,8 @@ def exports(cetta, paths, timeout, require_refusal=False, procedural=None, requi
         counts[expected][outcome] += 1
         if phase:
             phases[expected][phase] += 1
-        ok = outcome == ('Verified' if expected else 'Refused')
+        ok = (outcome in ('Verified', 'Refused') if expected is None
+              else outcome == ('Verified' if expected else 'Refused'))
         matched += int(ok)
         if procedural is not None:
             agrees = outcome == ('Verified' if procedural[path] else 'Refused')
@@ -742,10 +910,10 @@ def exports(cetta, paths, timeout, require_refusal=False, procedural=None, requi
                 print(f'PROCEDURE {path.name} expected {"Verified" if procedural[path] else "Refused"}, got {outcome}')
         label = 'OPEN' if outcome == 'Unproved' else ('PASS' if ok else 'FAIL')
         print(f'{label} {path} (work {work}): {message}', flush=True)
-    for expected, category in ((True, 'Positive'), (False, 'Negative')):
+    for expected, category in ((True, 'Positive'), (False, 'Negative'), (None, 'Either')):
         if counts[expected]:
             print(category, ', '.join(f'{name}={counts[expected][name]}'
-                                      for name in ('Verified', 'Refused', 'Unproved', 'Timeout', 'Error')))
+                                      for name in ('Verified', 'Refused', 'Unproved', 'Resource', 'Timeout', 'Error')))
         if phases[expected]:
             print(category, 'search stops', ', '.join(f'{name}={n}' for name, n in sorted(phases[expected].items())))
     print(f'{matched}/{len(paths)} explicit verdicts matched and replayed')
@@ -753,9 +921,6 @@ def exports(cetta, paths, timeout, require_refusal=False, procedural=None, requi
         print(f'{procedure}/{len(paths)} recorded procedural verdicts matched and replayed')
         if require_procedural and procedure != len(paths):
             return False
-    if not require_refusal and counts[False]['Unproved']:
-        print('The nonacceptance check allows open negative cases. Use --require-refusal for explicit decisions.')
-        return matched + counts[False]['Unproved'] == len(paths)
     return matched == len(paths)
 
 
@@ -774,14 +939,32 @@ def arena_cases(folder, work, extra):
     for path in sorted(folder.rglob('*.ndjson')):
         relative = path.relative_to(folder)
         label = relative.parts[0]
-        if label not in ('good', 'bad'):
+        if label not in ('good', 'bad', 'either'):
             raise ValueError(f'unknown Arena category: {path}')
-        cases.append((path, label == 'good', allowances.pop(relative, work)))
+        expected = None if label == 'either' else label == 'good'
+        cases.append((path, expected, allowances.pop(relative, work)))
     if allowances:
         raise ValueError(f'unknown Arena input: {next(iter(allowances))}')
-    if len({expected for _, expected, _ in cases}) != 2:
+    if not {True, False}.issubset(expected for _, expected, _ in cases):
         raise ValueError('expected nonempty good and bad Arena directories')
     return cases
+
+
+def family_round_trips(cetta, timeout):
+    """Use the native checker's local and inductive family controls on both PeTTa hosts."""
+    sys.path.insert(0, str(ROOT / 'tests' / 'lean'))
+    from check_kernel import local_and_inductive_families
+
+    with tempfile.TemporaryDirectory() as folder:
+        paths = []
+        for i, (label, data, good) in enumerate(local_and_inductive_families()):
+            path = Path(folder) / f'family-{i}.ndjson'
+            path.write_bytes(data)
+            print(f'{path.name} {label}')
+            paths.append((path, good, 155000))
+        if len(paths) != 8 or sum(good for _, good, _ in paths) != 4:
+            raise ValueError('incomplete local family controls')
+        return exports(cetta, paths, timeout)
 
 
 def editions(cetta, timeout, work, contract):
@@ -807,7 +990,7 @@ def editions(cetta, timeout, work, contract):
         if {expected for _, expected, _ in paths} != {False, True}:
             raise ValueError('expected positive and negative edition controls')
         print('Checking derivability with independent replay')
-        return exports(cetta, paths, timeout, require_refusal=True, procedural=procedural,
+        return exports(cetta, paths, timeout, procedural=procedural,
                        require_procedural=contract == 'stock')
 
 
@@ -817,12 +1000,12 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--editions', nargs='?', choices=('derivable', 'stock'), const='derivable',
                       help='check derivability and report procedural agreement, requiring both for stock')
-    mode.add_argument('--arena', type=Path, help='directory containing good/ and bad/ export suites')
+    mode.add_argument('--arena', type=Path, help='directory containing good/, bad/ and optional either/ export suites')
     mode.add_argument('--broken', nargs='?', const='', choices=['', 'lean_kernel', 'lean_check'])
     mode.add_argument('--model', type=Path, metavar='PETTARUN')
     mode.add_argument('--export', nargs='+', type=Path, metavar='FILE')
     parser.add_argument('--require-refusal', action='store_true',
-                        help='fail --arena on any Unproved negative, even when replay agrees')
+                        help='explicitly request the mandatory refusal check on bad/ inputs')
     parser.add_argument('--jobs', type=int, default=4)
     parser.add_argument('--timeout', type=float, help='seconds per individual test process')
     parser.add_argument('--work', type=int, help='search allowance per question for --export or --arena (default 155000)')
@@ -852,10 +1035,15 @@ def main():
             cases = arena_cases(args.arena, work, args.work_for)
         except ValueError as exc:
             parser.error(str(exc))
-        return not exports(cetta, cases, args.timeout, args.require_refusal)
+        return not exports(cetta, cases, args.timeout)
     if args.export:
         return not exports(cetta, [(f, True, work) for f in args.export], args.timeout)
+    import check_binder_reads
+    check_binder_reads.verify(cetta)
+    if not family_round_trips(cetta, args.timeout):
+        return 1
     release_round_trips(cetta)
+    observation_round_trips(cetta, args.timeout)
     for name in ('lean_kernel', 'lean_check'):
         repeated = recursion_issues((ROOT / 'lib' / f'{name}.metta').read_text())
         if repeated:

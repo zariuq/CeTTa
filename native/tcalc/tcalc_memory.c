@@ -17,6 +17,7 @@
 /* The memory of a process is one, so its reserve is one for all searches. Untouched, it only takes addresses. */
 static _Atomic(void *) reserve;
 static atomic_bool is_short;
+static _Atomic uint64_t short_epoch;
 static atomic_int status_of_the_end = -1;
 
 /* From a size that holds the arrays of a long step to one that holds those of a short one. */
@@ -31,6 +32,8 @@ bool tc_memory_reserve(void) {
     if (held) {
         void *none = NULL;
         if (!atomic_compare_exchange_strong(&reserve, &none, held)) free(held);
+    } else {
+        atomic_fetch_add_explicit(&short_epoch, 1u, memory_order_acq_rel);
     }
     atomic_store(&is_short, !held);
     return held != NULL;
@@ -38,7 +41,10 @@ bool tc_memory_reserve(void) {
 
 bool tc_memory_short(void) { return atomic_load_explicit(&is_short, memory_order_relaxed); }
 
+uint64_t tc_memory_short_epoch(void) { return atomic_load_explicit(&short_epoch, memory_order_acquire); }
+
 bool tc_memory_refused(void) {
+    atomic_fetch_add_explicit(&short_epoch, 1u, memory_order_acq_rel);
     void *held = atomic_exchange(&reserve, NULL);
     if (held) atomic_store(&is_short, true);
     free(held);

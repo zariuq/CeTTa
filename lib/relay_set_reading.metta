@@ -6,6 +6,57 @@
 !(import! &self relay (reverse))
 !(import-as! &self equations eqs)
 
+; For a carrier of sets V and its small membership relation, a term
+; of A contains its image and evidence for the corresponding edge.
+(: Membership (Definition (Pi V (Sort 1) (Sort 1))
+   (fn V (Pi x V (Pi A V (Sort 0))))))
+(: El (Definition
+   (Pi V (Sort 1) (Pi In (Ref Membership V) (Pi A V (Sort 1))))
+   (fn V (fn In (fn A (Sigma x V (App (App In x) A)))))))
+(: elem (Definition
+   (Pi V (Sort 1) (Pi In (Ref Membership V) (Pi A V (Pi a (Ref El V In A) V))))
+   (fn V (fn In (fn A (fn a (Fst a)))))))
+(: member (Definition
+   (Pi V (Sort 1) (Pi In (Ref Membership V) (Pi A V (Pi a (Ref El V In A)
+      (App (App In (Ref elem V In A a)) A)))))
+   (fn V (fn In (fn A (fn a (Snd a)))))))
+(: the (Definition
+   (Pi V (Sort 1) (Pi In (Ref Membership V) (Pi A V (Pi x V
+      (Pi p (App (App In x) A) (Ref El V In A))))))
+   (fn V (fn In (fn A (fn x (fn p (Pair x p))))))))
+(: elem-the (Definition
+   (Pi V (Sort 1) (Pi In (Ref Membership V) (Pi A V (Pi x V (Pi p (App (App In x) A)
+      (Id V (Ref elem V In A (Ref the V In A x p)) x))))))
+   (fn V (fn In (fn A (fn x (fn p (Refl x))))))))
+(: the-member (Definition
+   (Pi V (Sort 1) (Pi In (Ref Membership V) (Pi A V (Pi a (Ref El V In A)
+      (Id (Ref El V In A)
+          (Ref the V In A (Ref elem V In A a) (Ref member V In A a)) a)))))
+   (fn V (fn In (fn A (fn a (Refl a)))))))
+
+; To return by a different edge, supply a path at this membership
+; proposition. Other proofs and other sets retain their own identities.
+(: Subsingleton (Definition (Pi T (Sort 0) (Sort 0))
+   (fn T (Pi p T (Pi q T (Id T p q))))))
+(: the-elem (Definition
+   (Pi V (Sort 1) (Pi In (Ref Membership V) (Pi A V (Pi a (Ref El V In A)
+     (Pi unique (Ref Subsingleton (App (App In (Fst a)) A))
+       (Pi q (App (App In (Fst a)) A)
+         (Id (Ref El V In A) (Ref the V In A (Ref elem V In A a) q) a)))))))
+   (fn V (fn In (fn A (fn a (fn unique (fn q
+     (J (App (App In (Fst a)) A) (Snd a)
+        (fn r (App (App In (Fst a)) A)
+          (fn h (Id (App (App In (Fst a)) A) (Snd a) r)
+            (Id (Ref El V In A) (Ref the V In A (Fst a) r) a)))
+        (Ref the-member V In A a) q (App (App unique (Snd a)) q))))))))))
+(: the-independent (Definition
+   (Pi V (Sort 1) (Pi In (Ref Membership V) (Pi A V (Pi x V
+      (Pi unique (Ref Subsingleton (App (App In x) A))
+        (Pi p (App (App In x) A) (Pi q (App (App In x) A)
+          (Id (Ref El V In A) (Ref the V In A x p) (Ref the V In A x q)))))))))
+   (fn V (fn In (fn A (fn x (fn unique (fn p (fn q
+      (Ref the-elem V In A (Ref the V In A x q) unique p))))))))))
+
 (= (reading:signature)
    ((Carrier Large) (In (Arrow Carrier (Arrow Carrier Small)))
     (SetInduction Induct)

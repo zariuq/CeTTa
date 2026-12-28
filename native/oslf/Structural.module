@@ -1,0 +1,66 @@
+-- Law schemas for typed parallel presentations. Each equation is matched
+-- separately, in either direction, up to renaming of its sorts, symbols,
+-- formals and binder names. No law follows from the spelling of a guest.
+Module Structural {
+  Theory Laws() {
+    Types { Process; Key; Guard; Capability; }
+    Terms {
+      "Zero" . |- : Process;
+      "Parallel" . ps:HashBag(Process) |- : Process ![flatten, unit "Zero"];
+      "Restrict" . ^p:[Key -> Process] |- : Process;
+      "Repeat" . p:Process |- : Process;
+      "Choice" . gs:HashBag(Guard) |- : Process ![wrapped];
+      "Boundary" . k:Key, p:Process |- : Process;
+      "Act" . m:Capability, p:Process |- : Process;
+      "Identity" . |- : Capability;
+      "Compose" . m:Capability, k:Capability |- : Capability;
+      "Command" . k:Key |- : Capability;
+      "Prefix" . k:Key, p:Process |- : Process;
+    }
+    Equations {
+      "RestrictZero" . |- "Restrict"(^."Zero") = "Zero";
+      "Exchange" . p:Process |-
+        "Restrict"(^i."Restrict"(^j.p)) = "Restrict"(^j."Restrict"(^i.p));
+      "Extrude" . p:Process, r:HashBag(Process) |-
+        {"Restrict"(^i.p), ...r} = "Restrict"(^i.{p, ...r});
+      "CrossBoundary" . k:Key, p:Process |-
+        "Boundary"(k,"Restrict"(^i.p)) = "Restrict"(^i."Boundary"(k,p));
+      "ChoiceZero" . |- "Choice"({}) = "Restrict"(^."Zero");
+      "Unfold" . p:Process |- "Repeat"(p) = {p, "Repeat"(p)};
+      "RepeatZero" . |- "Repeat"("Zero") = "Zero";
+      "RepeatTwice" . p:Process |- "Repeat"("Repeat"(p)) = "Repeat"(p);
+      "Distribute" . p:Process, q:Process |- "Repeat"({p, q}) = {"Repeat"(p), "Repeat"(q)};
+      "Contract" . p:Process |- {"Repeat"(p), "Repeat"(p)} = "Repeat"(p);
+      "ActIdentity" . p:Process |- "Act"("Identity",p) = p;
+      "ActCompose" . m:Capability, k:Capability, p:Process |-
+        "Act"("Compose"(m,k),p) = "Act"(m,"Act"(k,p));
+      "ActPrefix" . k:Key, p:Process |- "Act"("Command"(k),p) = "Prefix"(k,p);
+    }
+  }
+  -- Optional readings. An installation requests an allocator for a
+  -- particular relation, or reflective substitution for a particular rule.
+  Theory Readings() {
+    Types { Process; Key; Supply; State; }
+    Terms {
+      "Zero" . |- : Process;
+      "Parallel" . ps:HashBag(Process) |- : Process ![flatten, unit "Zero"];
+      "Start" . |- : Supply;
+      "Reserve" . w:Supply, n:Key |- : Supply;
+      "Run" . w:Supply, p:Process |- : State;
+      "New" . ^p:[Key -> Process] |- : Process;
+      "Send" . n:Key, q:Process |- : Process;
+      "Get" . n:Key, ^p:[Key -> Process] |- : Process;
+      "Quote" . p:Process |- : Key;
+      "Drop" . n:Key |- : Process;
+    }
+    Rewrites {
+      "Issue" . w:Supply, p:Process, n:Key | "Unused"(w,n) |-
+        "Run"(w,"New"(^.p)) ~> "Run"("Reserve"(w,n),[n/#0]p);
+      "IssueAmong" . w:Supply, p:Process, n:Key, r:HashBag(Process) | "Unused"(w,n) |-
+        "Run"(w,{"New"(^.p),...r}) ~> "Run"("Reserve"(w,n),{[n/#0]p,...r});
+      "Deliver" . n:Key, p:Process, q:Process |-
+        {"Get"(n,^.p),"Send"(n,q),...r} ~> {["Quote"(q)/#0]p,...r};
+    }
+  }
+  theory Laws()
+}

@@ -454,6 +454,13 @@ typedef struct {
      * and whose body has no answers still gives the call no value.  False:
      * such a call fails, as PeTTa's does. */
     bool unmatched_call_is_value;
+    bool newest_match_first;
+    /* A source may keep an unreduced arithmetic call or an error as a
+     * value. Resolve it at the call site, before its continuation runs. */
+    Atom *(*scalar_value)(Arena *arena, Atom *op, Atom *x, Atom *y);
+    /* Cold-path refusal for values the source language leaves undecided.
+     * NULL for PeTTa and HE. */
+    bool (*undecided)(void *context, const Atom *atom);
     /* The host may need declared typings to decide equality or a stored read. */
     bool (*he_equality_needs_check)(Space *space, Atom *left, Atom *right);
     bool (*he_term_reaches_rows)(void *context, Space *space, Atom *term);

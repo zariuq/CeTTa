@@ -1,6 +1,7 @@
 #ifndef CETTA_TMETTA_H
 #define CETTA_TMETTA_H
 
+#include "abt.h"
 #include "eval.h"
 #include "eval_query.h"
 
@@ -17,6 +18,12 @@ void cetta_relay_close(struct TmMachine *);
 /* Whether Relay itself gives a name a meaning, with some number of
  * arguments. A module can define every other name. */
 bool cetta_relay_operation_named(SymbolId name);
+/* Whether Relay attaches any built-in meaning to a name, including default
+ * operations that a program may redefine, judgments, eliminators and binders. */
+bool cetta_relay_word_has_meaning(const AbtSignature *binders, SymbolId name);
+/* Whether a space's stored atoms contain no contextual, notation or internal-tag
+ * entries and the Relay runtime has no active captured-variable world. */
+bool cetta_relay_space_plain_facts(const struct CettaLibraryContext *context, Space *space);
 
 /* A shared execution service; the session selects a language, not an
  * alternate type checker or an implicit retry in another evaluator. */
@@ -46,6 +53,11 @@ typedef struct {
     size_t completed;
     size_t observed_spaces;
 } CettaTmettaFrontier;
+
+/* A snapshot for a suspended Relay directive. Does not advance or consume
+ * the frontier; a subsequent complete observation still returns all answers. */
+bool cetta_relay_preview_pending(struct CettaLibraryContext *, Atom *frontier,
+                                 Arena *output, ResultSet *values);
 
 bool cetta_tmetta_frontier_info(struct CettaLibraryContext *context, Atom *frontier,
     CettaTmettaFrontier *info);

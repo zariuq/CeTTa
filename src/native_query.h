@@ -174,9 +174,9 @@ typedef struct {
      * every read saw the atoms the query began with.  Otherwise it
      * declines, having made none. */
     uint64_t afresh;
-    /* Request the read-only instance of the shared firing protocol. A
-     * ground native world, plain first-order data and no effect/guard/filter
-     * are required; other queries retain the ordinary realization. */
+    /* Request a pure read of ordered occurrences. The join must supply
+     * the complete multiplicity and bind every variable it publishes.
+     * Effects and filters have their own contracts. */
     bool read_protocol;
 } CettaNativeQuery;
 

@@ -45,9 +45,10 @@ typedef struct {
     size_t removed, added;  /* copies */
     size_t prepared, committed, discarded;
     bool prepare;           /* offer the prepared take */
+    bool expect_cut;
     Atom *drop;             /* the atom a let's code removes, or NULL */
     CettaEvalEpisode *episode;
-    unsigned decided;
+    unsigned decided, evaluations, answers;
 } Store;
 
 typedef struct {
@@ -71,7 +72,15 @@ static bool resolve(void *context, Atom *reference, Space **space) {
 
 /* COPIES of ATOM removed from SPACE: false where it holds fewer, which the
  * host refuses, as PeTTa's take of copies the space does not hold. */
+static void expect_publication(const Store *store) {
+    if (store->expect_cut && CETTA_COORDINATION_ACTIVE()) {
+        assert(cetta_guard_held(&store->space->guard, CETTA_GUARD_WRITE));
+        assert(cetta_guard_held(&store->other->guard, CETTA_GUARD_WRITE));
+    }
+}
+
 static bool remove_copies(Store *store, Space *space, Atom *atom, size_t copies) {
+    expect_publication(store);
     for (size_t i = 0u; i < copies; i++) {
         if (!space_remove(space, atom))
             return false;
@@ -98,6 +107,7 @@ static Atom *take(void *context, Atom *reference, Atom *atom, size_t copies) {
 
 static Atom *add(void *context, Atom *reference, Atom *atom) {
     Store *store = context;
+    expect_publication(store);
     store->add_calls++;
     if (store->add_calls == store->add_fail_at ||
         store->add_calls == store->add_fail_again_at)
@@ -130,6 +140,10 @@ static Atom *admit_add_removing_read(void *context, Atom *reference, Atom *atom)
 static Atom *admit_take(void *context, Atom *reference, Atom *atom) {
     (void)reference;
     Store *store = context;
+    if (store->expect_cut && CETTA_COORDINATION_ACTIVE()) {
+        assert(!space_guard_held(store->space));
+        assert(!space_guard_held(store->other));
+    }
     if (store->take_admitted++ == 0u && store->admission_adds)
         space_add(store->admission_space ? store->admission_space : store->space,
                   store->admission_adds);
@@ -214,6 +228,7 @@ static bool let_code(void *context, Arena *arena, Atom *expression,
                      Atom ***results, size_t *count, Atom **error) {
     (void)expression;
     Store *store = context;
+    ++store->evaluations;
     if (store->drop)
         assert(space_remove(store->space, store->drop));
     *error = NULL;
@@ -292,6 +307,7 @@ static size_t commit_trial(CettaTransformDialect dialect, bool prepare, size_t f
         &answer);
     size_t calls = t.store.calls;
     assert(t.store.prepared == t.store.committed + t.store.discarded);
+    if (prepare) assert(t.store.prepared == 1u);
     if (fail_at == 0u) {
         assert(outcome == CETTA_TRANSFORM_FIRED && answer);
         assert(t.store.removed == 4u && t.store.added == 0u);
@@ -787,10 +803,75 @@ static bool debit(void *context, uint64_t units) {
 
 static CettaTransformOutcome decide(void *context, Arena *arena,
         const CettaTransformFiring *firing, Atom **error) {
+    for (size_t i = 0; i < firing->port_count; ++i)
+        if (firing->ports[i].answered) ++((Store *)context)->answers;
     CettaTransformOutcome status = cetta_transform_tcalc_decide(NULL, arena, firing, error);
     if (status == CETTA_TRANSFORM_FIRED)
         ((Store *)context)->decided++;
     return status;
+}
+
+/* A call is made once in the dialect. Selection can check the observed
+ * row again, including its input, without repeating the effect. */
+static void answer_trial(CettaTransformDialect dialect, bool drop) {
+    Trial t;
+    trial_open(&t, dialect, "(lock) (job left)");
+    t.host.decide_firing = decide;
+    if (drop) t.store.drop = parse_one(&t.engine->persistent, "(lock)");
+    Atom *answer = NULL;
+    CettaTransformOutcome outcome = trial_fire(&t,
+        "(tf:fire &self ((read (lock)) (take (job $x)) (let $y (code $x))) (out $x $y))",
+        &answer);
+    assert(t.store.evaluations == 1u);
+    if (drop) {
+        assert(outcome == CETTA_TRANSFORM_NONE && !answer && !t.store.removed);
+        assert(trial_count(&t, "(job left)") == 1u);
+    } else {
+        assert(outcome == CETTA_TRANSFORM_FIRED && answer && t.store.removed == 1u);
+        assert(trial_count(&t, "(job left)") == 0u);
+        assert(t.store.decided == 1u && t.store.answers == 1u);
+    }
+
+    /* Read the same variable through two different call positions.
+     * Altering the answer or trying to consume it cannot be admitted. */
+    Atom *out = parse_one(&t.request, "ok");
+    CettaTransformPort read = {.answered = CETTA_TRANSFORM_CALL, .pattern = parse_one(&t.request, "($x (code $x))"),
+        .receipt = parse_one(&t.request, "(ok (code ok))")};
+    CettaTransformFiring firing = {.dialect = dialect, .ports = &read, .port_count = 1u,
+        .publication = out, .expected = &out, .expected_count = 1u};
+    Atom *error = NULL;
+    assert(cetta_transform_tcalc_decide(NULL, &t.request, &firing, &error) == CETTA_TRANSFORM_FIRED);
+    read.take = true;
+    assert(cetta_transform_tcalc_decide(NULL, &t.request, &firing, &error) == CETTA_TRANSFORM_NONE);
+    read.take = false;
+    read.receipt = parse_one(&t.request, "(ok (code changed))");
+    assert(cetta_transform_tcalc_decide(NULL, &t.request, &firing, &error) == CETTA_TRANSFORM_NONE);
+
+    /* Equality of pattern and receipt is insufficient. Cardinality and
+     * the mode of the region still constrain the admitted read. */
+    Atom *empty = parse_one(&t.request, "()");
+    Atom *single = parse_one(&t.request, "(value)");
+    Atom *twice = parse_one(&t.request, "(value value)");
+    read.space = t.store.space;
+    read.view = space_read_token(read.space);
+    read.answered = CETTA_TRANSFORM_SINGLETON;
+    read.pattern = read.receipt = twice;
+    assert(cetta_transform_tcalc_decide(NULL, &t.request, &firing, &error) == CETTA_TRANSFORM_NONE);
+    read.pattern = read.receipt = empty;
+    assert(cetta_transform_tcalc_decide(NULL, &t.request, &firing, &error) == CETTA_TRANSFORM_NONE);
+    read.pattern = read.receipt = single;
+    assert(cetta_transform_tcalc_decide(NULL, &t.request, &firing, &error) == CETTA_TRANSFORM_FIRED);
+    read.answered = CETTA_TRANSFORM_ABSENCE;
+    assert(cetta_transform_tcalc_decide(NULL, &t.request, &firing, &error) == CETTA_TRANSFORM_NONE);
+    read.pattern = read.receipt = empty;
+    assert(cetta_transform_tcalc_decide(NULL, &t.request, &firing, &error) == CETTA_TRANSFORM_FIRED);
+    read.answered = CETTA_TRANSFORM_COLLECTION;
+    read.pattern = read.receipt = twice;
+    assert(cetta_transform_tcalc_decide(NULL, &t.request, &firing, &error) == CETTA_TRANSFORM_FIRED);
+    read.take = true;
+    assert(cetta_transform_tcalc_decide(NULL, &t.request, &firing, &error) == CETTA_TRANSFORM_NONE);
+    assert(t.store.evaluations == 1u);
+    trial_close(&t);
 }
 
 /* A host pull lends a value under the requested demand. Observing the
@@ -840,7 +921,7 @@ static uint64_t completion_trial(CettaTransformDialect dialect, CettaTransformDe
         assert(status.completion == CETTA_TRANSFORM_EXHAUSTED &&
                status.stop == CETTA_TRANSFORM_NONE && t.store.removed == 3u);
     }
-    if (budget < 0 && cetta_transform_engine() == CETTA_TRANSFORM_ENGINE_TCALC)
+    if (budget < 0)
         assert(t.store.decided > 0u);
     assert(status.demand == demand);
     cetta_transform_run_close(cursor);
@@ -848,9 +929,55 @@ static uint64_t completion_trial(CettaTransformDialect dialect, CettaTransformDe
     return spent;
 }
 
+/* A destination need not occur in a premise. Even then, a change to
+ * it during admission invalidates the selection. A stable firing holds
+ * both guards until the last write, including any restoration. */
+static void publication_trial(CettaTransformDialect dialect, bool concurrent, bool change, bool fail) {
+    Trial t;
+    trial_open(&t, dialect, "(job left)");
+    Space destination;
+    space_init_with_universe(&destination, t.store.space->native.universe);
+    t.store.other = &destination;
+    t.store.expect_cut = true;
+    t.host.admit_take = admit_take;
+    if (change) {
+        t.store.admission_space = &destination;
+        t.store.admission_adds = parse_one(&t.engine->persistent, "(outside)");
+    }
+    if (fail) t.store.add_fail_at = 1u;
+    Atom *answer = NULL;
+    if (concurrent) cetta_shared_transition_scope_enter();
+    CettaTransformOutcome outcome = trial_fire(&t,
+        "(tf:fire-into &self ((take (job $x))) (done $x) &m)", &answer);
+    assert(!space_guard_held(t.store.space) && !space_guard_held(&destination));
+    if (concurrent) cetta_shared_transition_scope_leave();
+    if (change) {
+        assert(outcome == CETTA_TRANSFORM_ERROR && answer && atom_is_error(answer));
+        assert(atom_is_symbol(answer->expr.elems[2], "TransformReadViewInvalidated"));
+        assert(t.store.removed == 0 && t.store.added == 0);
+        assert(stored(&destination, t.store.admission_adds) == 1u);
+    } else if (fail) {
+        assert(outcome == CETTA_TRANSFORM_ERROR && t.store.removed == 1u);
+        assert(!space_length64(&destination));
+    } else {
+        assert(outcome == CETTA_TRANSFORM_FIRED && t.store.removed == 1u && t.store.added == 1u);
+        assert(stored(&destination, parse_one(&t.request, "(done left)")) == 1u);
+    }
+    assert(trial_count(&t, "(job left)") == (change || fail ? 1u : 0u));
+    space_free(&destination);
+    trial_close(&t);
+}
+
 int main(void) {
     for (int d = 0; d < 2; d++) {
         CettaTransformDialect dialect = d ? CETTA_TRANSFORM_DIALECT_PETTA : CETTA_TRANSFORM_DIALECT_HE;
+        for (int concurrent = 0; concurrent < 2; ++concurrent) {
+            publication_trial(dialect, concurrent, false, false);
+            publication_trial(dialect, concurrent, false, true);
+            publication_trial(dialect, concurrent, true, false);
+        }
+        answer_trial(dialect, false);
+        answer_trial(dialect, true);
         (void)completion_trial(dialect, CETTA_TRANSFORM_FIRST_FIRING, -1, false);
         (void)completion_trial(dialect, CETTA_TRANSFORM_COLLECT, -1, false);
         uint64_t debit_first = completion_trial(dialect, CETTA_TRANSFORM_COLLECT, 1024, false);

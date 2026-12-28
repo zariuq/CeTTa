@@ -1,0 +1,464 @@
+-- Relay programs share one frontier for values, failed branches and waits.
+-- A world supplies lookup. A suspended continuation keeps its binders.
+Module Relay {
+  Theory Requests() {
+    Types { Datum; World; Program; Reads; Frontier; }
+    Terms {
+      Return . a:Datum |- "return" a : Program;
+      Fail . |- "fail" : Program;
+      Choose . p:Program, q:Program |- "choose" p q : Program;
+      AskFor . q:Datum, ^x.k:[Datum -> Program] |- "ask" q k : Program;
+      Start . |- "start" : Reads;
+      Read . q:Datum, a:Datum, r:Reads |- "read" q a r : Reads;
+      Answer . a:Datum, r:Reads |- "answer" a r : Frontier;
+      Wait . q:Datum, ^x.k:[Datum -> Program], r:Reads |- "wait" q k r : Frontier;
+      NoneLeft . r:Reads |- "none" r : Frontier;
+      Both . l:Frontier, r:Frontier |- "both" l r : Frontier;
+    }
+    Judgments {
+      lookup(World,Datum) -> (Datum);
+      missing(World,Datum);
+      current(World,Reads);
+      run(World,Reads,Program) -> (Frontier);
+      resume(World,Frontier) -> (Frontier);
+      revisit(World,Program,Frontier,World) -> (Frontier);
+    }
+    Inferences {
+      EmptyReads . w:World |- current(w,"Start");
+      Recheck . w:World, q:Datum, a:Datum, r:Reads |
+        lookup(w,q,a), current(w,r) |- current(w,"Read"(q,a,r));
+      Done . w:World, a:Datum, r:Reads |- run(w,r,"Return"(a),"Answer"(a,r));
+      Failed . w:World, r:Reads |- run(w,r,"Fail","NoneLeft"(r));
+      Fork . w:World, r:Reads, p:Program, q:Program, l:Frontier, h:Frontier |
+        run(w,r,p,l), run(w,r,q,h) |- run(w,r,"Choose"(p,q),"Both"(l,h));
+      Stop . w:World, r:Reads, q:Datum, k:Datum -> Program |
+        missing(w,q) |- run(w,r,"AskFor"(q,^x.?k[x]),"Wait"(q,^x.?k[x],r));
+      Reply . w:World, r:Reads, q:Datum, k:Datum -> Program, a:Datum, f:Frontier |
+        lookup(w,q,a), run(w,"Read"(q,a,r),?k[a],f)
+        |- run(w,r,"AskFor"(q,^x.?k[x]),f);
+      Wake . w:World, r:Reads, q:Datum, k:Datum -> Program, f:Frontier |
+        current(w,r), run(w,r,"AskFor"(q,^x.?k[x]),f)
+        |- resume(w,"Wait"(q,^x.?k[x],r),f);
+      KeepAnswer . w:World, r:Reads, a:Datum | current(w,r)
+        |- resume(w,"Answer"(a,r),"Answer"(a,r));
+      KeepFailure . w:World, r:Reads | current(w,r)
+        |- resume(w,"NoneLeft"(r),"NoneLeft"(r));
+      WakeBoth . w:World, a:Frontier, b:Frontier, c:Frontier, d:Frontier |
+        resume(w,a,c), resume(w,b,d) |- resume(w,"Both"(a,b),"Both"(c,d));
+      -- A self-reported frontier alone cannot attest its own history.
+      Origin . old:World, p:Program, f:Frontier, w:World, g:Frontier |
+        run(old,"Start",p,f), resume(w,f,g) |- revisit(old,p,f,w,g);
+    }
+  }
+
+  -- A partial assignment with a structural proof of a missing key.
+  Theory Tables(base:Requests) {
+    base
+    Terms {
+      Zero . |- "zero" : Datum;
+      Succ . x:Datum |- "succ" x : Datum;
+      EmptyTable . |- "empty" : World;
+      Bind . q:Datum, a:Datum, w:World |- "bind" q a w : World;
+    }
+    Judgments { apart(Datum,Datum); agrees(World,Datum,Datum); }
+    Inferences {
+      -- Keys are scoped syntax. Compare at the declared sort so that
+      -- extending Datum also extends guards and table lookup.
+      Distinct . a:Datum, b:Datum | [Datum] a /= b |- apart(a,b);
+      NoPrior . q:Datum, a:Datum |- agrees("EmptyTable",q,a);
+      Same . w:World, q:Datum, a:Datum |
+        agrees(w,q,a) |- agrees("Bind"(q,a,w),q,a);
+      Other . w:World, q:Datum, a:Datum, i:Datum, b:Datum |
+        apart(i,q), agrees(w,q,a) |- agrees("Bind"(i,b,w),q,a);
+      First . w:World, q:Datum, a:Datum | agrees(w,q,a) |- lookup("Bind"(q,a,w),q,a);
+      Later . w:World, q:Datum, a:Datum, i:Datum, b:Datum |
+        apart(i,q), lookup(w,q,a) |- lookup("Bind"(i,b,w),q,a);
+      EmptyMiss . q:Datum |- missing("EmptyTable",q);
+      Miss . w:World, q:Datum, i:Datum, b:Datum |
+        apart(i,q), missing(w,q) |- missing("Bind"(i,b,w),q);
+    }
+  }
+  Theory RequestTables() { Tables(Requests()) }
+
+  -- A client can end, branch or demand any program. Delivery sees
+  -- the resulting frontier, never the syntax of the operand.
+  Theory Policies(base:RequestTables) {
+    base
+    Types { Policy; Client; }
+    Terms {
+      ByName . |- "name" : Policy;
+      ByNeed . |- "need" : Policy;
+      Eager . |- "eager" : Policy;
+      Pair . a:Datum, b:Datum |- "pair" a b : Datum;
+      Give . a:Datum |- "give" a : Client;
+      Demand . ^x.c:[Datum -> Client] |- "demand" c : Client;
+      Either . c:Client, d:Client |- "either" c d : Client;
+      Use . m:Policy, p:Program, c:Client |- "use" m p c : Program;
+      Force . m:Policy, p:Program, u:Program, c:Client |- "force" m p u c : Program;
+    }
+    Judgments {
+      lazy(Policy);
+      supply(Policy,Program,Datum) -> (Program);
+      deliver(World,Policy,Program,Client,Frontier) -> (Frontier);
+      uses(Client);
+      repeats(Client,Datum);
+    }
+    Inferences {
+      NameLazy . |- lazy("ByName");
+      NeedLazy . |- lazy("ByNeed");
+      -- Witness a second demand on one path after a particular first reply.
+      Demands . k:Datum -> Client |- uses("Demand"(^x.?k[x]));
+      LeftUse . a:Client, b:Client | uses(a) |- uses("Either"(a,b));
+      RightUse . a:Client, b:Client | uses(b) |- uses("Either"(a,b));
+      Again . k:Datum -> Client, v:Datum | uses(?k[v]) |- repeats("Demand"(^x.?k[x]),v);
+      LeftAgain . a:Client, b:Client, v:Datum | repeats(a,v) |- repeats("Either"(a,b),v);
+      RightAgain . a:Client, b:Client, v:Datum | repeats(b,v) |- repeats("Either"(a,b),v);
+      Resample . p:Program, x:Datum |- supply("ByName",p,x,p);
+      Remember . p:Program, x:Datum |- supply("ByNeed",p,x,"Return"(x));
+      Ignore . w:World, r:Reads, m:Policy, p:Program, x:Datum |
+        lazy(m) |- run(w,r,"Use"(m,p,"Give"(x)),"Answer"(x,r));
+      TwoClients . w:World, r:Reads, m:Policy, p:Program, c:Client, d:Client, a:Frontier, b:Frontier |
+        lazy(m), run(w,r,"Use"(m,p,c),a), run(w,r,"Use"(m,p,d),b)
+        |- run(w,r,"Use"(m,p,"Either"(c,d)),"Both"(a,b));
+      OnDemand . w:World, r:Reads, m:Policy, p:Program, c:Datum -> Client, f:Frontier |
+        lazy(m), run(w,r,"Force"(m,p,p,"Demand"(^x.?c[x])),f)
+        |- run(w,r,"Use"(m,p,"Demand"(^x.?c[x])),f);
+      BeforeUse . w:World, r:Reads, p:Program, c:Client, f:Frontier |
+        run(w,r,"Force"("Eager",p,p,c),f) |- run(w,r,"Use"("Eager",p,c),f);
+      Evaluate . w:World, r:Reads, m:Policy, p:Program, u:Program, c:Client, h:Frontier, f:Frontier |
+        run(w,r,u,h), deliver(w,m,p,c,h,f)
+        |- run(w,r,"Force"(m,p,u,c),f);
+      Selected . w:World, r:Reads, p:Program, c:Client, a:Datum, f:Frontier |
+        run(w,r,"Use"("ByNeed","Return"(a),c),f)
+        |- deliver(w,"Eager",p,c,"Answer"(a,r),f);
+      Supplied . w:World, r:Reads, m:Policy, p:Program, u:Program, a:Datum, c:Datum -> Client, f:Frontier |
+        supply(m,p,a,u), run(w,r,"Use"(m,u,?c[a]),f)
+        |- deliver(w,m,p,"Demand"(^x.?c[x]),"Answer"(a,r),f);
+      NoValue . w:World, r:Reads, m:Policy, p:Program, c:Client
+        |- deliver(w,m,p,c,"NoneLeft"(r),"NoneLeft"(r));
+      ForkValue . w:World, m:Policy, p:Program, u:Frontier, v:Frontier, c:Client, a:Frontier, b:Frontier |
+        deliver(w,m,p,c,u,a), deliver(w,m,p,c,v,b)
+        |- deliver(w,m,p,c,"Both"(u,v),"Both"(a,b));
+      AskValue . w:World, r:Reads, m:Policy, p:Program, q:Datum, k:Datum -> Program,
+          c:Client
+        |- deliver(w,m,p,c,"Wait"(q,^x.?k[x],r),"Wait"(q,^x."Force"(m,p,?k[x],c),r));
+    }
+  }
+  Theory DemandPolicies() { Policies(RequestTables()) }
+
+  -- A continuation consumes a produced value, not the next reply.
+  -- In particular, suspend the entire context below the reply binder.
+  Theory Contexts(base:DemandPolicies) {
+    base
+    Types { Continuation; }
+    Terms {
+      Here . |- "here" : Continuation;
+      BindFrame . ^x.k:[Datum -> Program], c:Continuation |- "then" k c : Continuation;
+      Inside . p:Program, c:Continuation |- "inside" p c : Program;
+      Guard . a:Datum, b:Datum, p:Program |- "guard" a b p : Program;
+    }
+    Judgments { follow(World,Continuation,Frontier) -> (Frontier); }
+    Inferences {
+      Enter . w:World, r:Reads, p:Program, c:Continuation, f:Frontier, g:Frontier |
+        run(w,r,p,f), follow(w,c,f,g) |- run(w,r,"Inside"(p,c),g);
+      Arrive . w:World, f:Frontier |- follow(w,"Here",f,f);
+      BindAnswer . w:World, k:Datum -> Program, c:Continuation, a:Datum, r:Reads,
+          f:Frontier, g:Frontier |
+        run(w,r,?k[a],f), follow(w,c,f,g)
+        |- follow(w,"BindFrame"(^x.?k[x],c),"Answer"(a,r),g);
+      BindFail . w:World, k:Datum -> Program, c:Continuation, r:Reads
+        |- follow(w,"BindFrame"(^x.?k[x],c),"NoneLeft"(r),"NoneLeft"(r));
+      BindWait . w:World, k:Datum -> Program, c:Continuation, r:Reads,
+          q:Datum, h:Datum -> Program
+        |- follow(w,"BindFrame"(^x.?k[x],c),"Wait"(q,^y.?h[y],r),
+          "Wait"(q,^y."Inside"(?h[y],"BindFrame"(^x.?k[x],c)),r));
+      BindBoth . w:World, k:Datum -> Program, c:Continuation, a:Frontier, b:Frontier,
+          f:Frontier, g:Frontier |
+        follow(w,"BindFrame"(^x.?k[x],c),a,f), follow(w,"BindFrame"(^x.?k[x],c),b,g)
+        |- follow(w,"BindFrame"(^x.?k[x],c),"Both"(a,b),"Both"(f,g));
+      Satisfied . w:World, r:Reads, a:Datum, p:Program, f:Frontier |
+        run(w,r,p,f) |- run(w,r,"Guard"(a,a,p),f);
+      Refuted . w:World, r:Reads, a:Datum, b:Datum, p:Program |
+        apart(a,b) |- run(w,r,"Guard"(a,b,p),"NoneLeft"(r));
+    }
+  }
+  Theory ContextualPrograms() { Contexts(DemandPolicies()) }
+
+  -- Review a derivation without trying to run the new program.
+  -- Require a consistent table on each side. Absence and replacement
+  -- need positive evidence; a failed search for a proof is neither.
+  Theory ReplayChecks(base:ContextualPrograms) {
+    base
+    Types { Decision; }
+    Terms {
+      Reusable . |- "reusable" : Decision;
+      RedoSource . |- "redo-source" : Decision;
+      RedoConsumer . |- "redo-consumer" : Decision;
+    }
+    Judgments {
+      datum(Datum);
+      table(World);
+      lost(World,Reads);
+      validCut(World,Frontier);
+      staleCut(World,Frontier);
+      assess(World,Frontier,Frontier) -> (Decision);
+      review(World,Program,Continuation,World) -> (Decision);
+    }
+    Inferences {
+      ZeroDatum . |- datum("Zero");
+      SucDatum . a:Datum | datum(a) |- datum("Succ"(a));
+      PairDatum . a:Datum, b:Datum | datum(a), datum(b) |- datum("Pair"(a,b));
+      EmptyWorld . |- table("EmptyTable");
+      ExtendWorld . w:World, q:Datum, a:Datum |
+        table(w), datum(q), datum(a), agrees(w,q,a) |- table("Bind"(q,a,w));
+      MissingRead . w:World, q:Datum, a:Datum, r:Reads |
+        missing(w,q) |- lost(w,"Read"(q,a,r));
+      ChangedRead . w:World, q:Datum, a:Datum, b:Datum, r:Reads |
+        lookup(w,q,b), apart(a,b) |- lost(w,"Read"(q,a,r));
+      OlderRead . w:World, q:Datum, a:Datum, r:Reads |
+        lost(w,r) |- lost(w,"Read"(q,a,r));
+      AnswerOK . w:World, a:Datum, r:Reads | current(w,r) |- validCut(w,"Answer"(a,r));
+      FailureOK . w:World, r:Reads | current(w,r) |- validCut(w,"NoneLeft"(r));
+      WaitOK . w:World, q:Datum, k:Datum -> Program, r:Reads |
+        current(w,r) |- validCut(w,"Wait"(q,^x.?k[x],r));
+      BothOK . w:World, f:Frontier, g:Frontier |
+        validCut(w,f), validCut(w,g) |- validCut(w,"Both"(f,g));
+      AnswerLost . w:World, a:Datum, r:Reads | lost(w,r) |- staleCut(w,"Answer"(a,r));
+      FailureLost . w:World, r:Reads | lost(w,r) |- staleCut(w,"NoneLeft"(r));
+      WaitLost . w:World, q:Datum, k:Datum -> Program, r:Reads |
+        lost(w,r) |- staleCut(w,"Wait"(q,^x.?k[x],r));
+      LeftLost . w:World, f:Frontier, g:Frontier |
+        staleCut(w,f) |- staleCut(w,"Both"(f,g));
+      RightLost . w:World, f:Frontier, g:Frontier |
+        staleCut(w,g) |- staleCut(w,"Both"(f,g));
+      KeepAll . w:World, f:Frontier, g:Frontier |
+        validCut(w,f), validCut(w,g) |- assess(w,f,g,"Reusable");
+      LostInput . w:World, f:Frontier, g:Frontier |
+        staleCut(w,f) |- assess(w,f,g,"RedoSource");
+      LostUse . w:World, f:Frontier, g:Frontier |
+        validCut(w,f), staleCut(w,g) |- assess(w,f,g,"RedoConsumer");
+      DeriveReview . old:World, p:Program, c:Continuation, w:World,
+          f:Frontier, g:Frontier, d:Decision |
+        table(old), table(w), run(old,"Start",p,f), follow(old,c,f,g), assess(w,f,g,d)
+        |- review(old,p,c,w,d);
+    }
+  }
+  Theory RequestReplay() { ReplayChecks(ContextualPrograms()) }
+
+  -- Ordinary expressions use the same result and continuation as requests.
+  -- Each function binds a value. A recursive function also binds itself.
+  Theory Evaluation(base:ContextualPrograms) {
+    base
+    Types { Clause; Outcome; }
+    Terms {
+      Fn . ^x.p:[Datum -> Program] |- "fn" x "." p : Datum;
+      Rec . ^p:[Datum -> Datum -> Program] |- "rec" p : Datum;
+      Yes . |- "true" : Datum;
+      No . |- "false" : Datum;
+      Held . p:Program |- "held" p : Datum;
+      LetValue . v:Program, ^x.p:[Datum -> Program] |- "let" v "in" p : Program;
+      Call . f:Program, a:Program |- "call" f a : Program;
+      ApplyValue . f:Datum, x:Datum |- "apply" f x : Program;
+      Next . p:Program |- "successor" p : Program;
+      Plus . p:Program, q:Program |- "plus" p q : Program;
+      AddValues . a:Datum, b:Datum |- "addValues" a b : Program;
+      Together . p:Program, q:Program |- "pairOf" p q : Program;
+      Select . c:Program, y:Program, n:Program |- "if" c y n : Program;
+      Branch . c:Datum, y:Program, n:Program |- "branch" c y n : Program;
+      MatchNat . p:Program, z:Program, ^k.s:[Datum -> Program] |- "natural" p z s : Program;
+      MatchNatOr . p:Program, z:Program, ^k.s:[Datum -> Program], ^u.m:[Datum -> Program]
+        |- "naturalOr" p z s m : Program;
+      CasesNat . x:Datum, z:Program, ^k.p:[Datum -> Program], ^u.m:[Datum -> Program]
+        |- "cases" x z p m : Program;
+      -- General ordered and multi-route pattern decisions over evaluated values.
+      -- Pattern mismatch produces Missed without conflating it with body Fail.
+      Accept . p:Program |- "accept" p : Clause;
+      OnZero . x:Datum, c:Clause |- "onZero" x c : Clause;
+      OnSucc . x:Datum, ^k.c:[Datum -> Clause] |- "onSucc" x c : Clause;
+      OnTrue . x:Datum, c:Clause |- "onTrue" x c : Clause;
+      OnFalse . x:Datum, c:Clause |- "onFalse" x c : Clause;
+      OnPair . x:Datum, ^c:[Datum -> Datum -> Clause] |- "onPair" x c : Clause;
+      FirstOf . a:Clause, b:Clause |- "firstOf" a b : Clause;
+      AllOf . a:Clause, b:Clause |- "allOf" a b : Clause;
+      Matched . p:Program |- "matched" p : Outcome;
+      Missed . |- "missed" : Outcome;
+      Dispatch . c:Clause, fb:Program |- "dispatch" c fb : Program;
+    }
+    Judgments {
+      plainData(Datum);
+      function(Datum);
+      boolean(Datum);
+      nonNatural(Datum);
+      natural(Datum);
+      sum(Datum,Datum) -> (Datum);
+      notZero(Datum);
+      notSucc(Datum);
+      notTrue(Datum);
+      notFalse(Datum);
+      notPair(Datum);
+      decide(Clause) -> (Outcome);
+      pickFirst(Outcome,Clause) -> (Outcome);
+      joinAll(Outcome,Outcome) -> (Outcome);
+      runOutcome(World,Reads,Outcome,Program) -> (Frontier);
+    }
+    Inferences {
+      PlainZero . |- plainData("Zero");
+      PlainNext . a:Datum |- plainData("Succ"(a));
+      PlainPair . a:Datum,b:Datum |- plainData("Pair"(a,b));
+      PlainHeld . p:Program |- plainData("Held"(p));
+      LambdaValue . k:Datum -> Program |- function("Fn"(^a.?k[a]));
+      RecursiveValue . k:Datum -> Datum -> Program |- function("Rec"(^a.^b.?k[a,b]));
+      TrueBoolean . |- boolean("Yes");
+      FalseBoolean . |- boolean("No");
+      -- Inert code retains the chosen values and the untouched branches.
+      DataCall . w:World,r:Reads,a:Datum,b:Datum | plainData(a)
+        |- run(w,r,"ApplyValue"(a,b),"Answer"("Held"("ApplyValue"(a,b)),r));
+      BooleanCall . w:World,r:Reads,a:Datum,b:Datum | boolean(a)
+        |- run(w,r,"ApplyValue"(a,b),"Answer"("Held"("ApplyValue"(a,b)),r));
+      DataGuard . w:World,r:Reads,a:Datum,y:Program,n:Program | plainData(a)
+        |- run(w,r,"Branch"(a,y,n),"Answer"("Held"("Branch"(a,y,n)),r));
+      FunctionGuard . w:World,r:Reads,a:Datum,y:Program,n:Program | function(a)
+        |- run(w,r,"Branch"(a,y,n),"Answer"("Held"("Branch"(a,y,n)),r));
+      LetResult . w:World,r:Reads,p:Program,k:Datum -> Program,f:Frontier |
+        run(w,r,"Inside"(p,"BindFrame"(^a.?k[a],"Here")),f)
+        |- run(w,r,"LetValue"(p,^a.?k[a]),f);
+      ApplyFunction . w:World,r:Reads,k:Datum -> Program,x:Datum,f:Frontier |
+        run(w,r,?k[x],f) |- run(w,r,"ApplyValue"("Fn"(^a.?k[a]),x),f);
+      ApplyRecursion . w:World,r:Reads,k:Datum -> Datum -> Program,x:Datum,f:Frontier |
+        run(w,r,?k["Rec"(^a.^b.?k[a,b]),x],f)
+        |- run(w,r,"ApplyValue"("Rec"(^a.^b.?k[a,b]),x),f);
+      EvaluatePair . w:World,r:Reads,p:Program,q:Program,f:Frontier |
+        run(w,r,"LetValue"(p,^a."LetValue"(q,^b."Return"("Pair"(a,b)))),f)
+        |- run(w,r,"Together"(p,q),f);
+      EvaluateNext . w:World,r:Reads,p:Program,f:Frontier |
+        run(w,r,"LetValue"(p,^a."Return"("Succ"(a))),f) |- run(w,r,"Next"(p),f);
+      -- Evaluate each operand once for each incoming branch. A request
+      -- can interrupt either operand and keeps the remaining addition.
+      EvaluatePlus . w:World,r:Reads,p:Program,q:Program,f:Frontier |
+        run(w,r,"LetValue"(p,^a."LetValue"(q,^b."AddValues"(a,b))),f)
+        |- run(w,r,"Plus"(p,q),f);
+      NaturalZero . |- natural("Zero");
+      NaturalSucc . a:Datum | natural(a) |- natural("Succ"(a));
+      SumZero . b:Datum | natural(b) |- sum("Zero",b,b);
+      SumSucc . a:Datum,b:Datum,n:Datum | sum(a,b,n) |- sum("Succ"(a),b,"Succ"(n));
+      AddNumbers . w:World,r:Reads,a:Datum,b:Datum,n:Datum |
+        sum(a,b,n) |- run(w,r,"AddValues"(a,b),"Answer"(n,r));
+      Test . w:World,r:Reads,c:Program,y:Program,n:Program,f:Frontier |
+        run(w,r,"LetValue"(c,^a."Branch"(a,y,n)),f) |- run(w,r,"Select"(c,y,n),f);
+      TrueBranch . w:World,r:Reads,y:Program,n:Program,f:Frontier |
+        run(w,r,y,f) |- run(w,r,"Branch"("Yes",y,n),f);
+      FalseBranch . w:World,r:Reads,y:Program,n:Program,f:Frontier |
+        run(w,r,n,f) |- run(w,r,"Branch"("No",y,n),f);
+      InspectNat . w:World,r:Reads,p:Program,z:Program,k:Datum -> Program,f:Frontier |
+        run(w,r,"LetValue"(p,^x."CasesNat"(x,z,^a.?k[a],^u."Fail")),f)
+        |- run(w,r,"MatchNat"(p,z,^a.?k[a]),f);
+      InspectNatOr . w:World,r:Reads,p:Program,z:Program,k:Datum -> Program,m:Datum -> Program,f:Frontier |
+        run(w,r,"LetValue"(p,^x."CasesNat"(x,z,^a.?k[a],^u.?m[u])),f)
+        |- run(w,r,"MatchNatOr"(p,z,^a.?k[a],^u.?m[u]),f);
+      PairSubject . a:Datum,b:Datum |- nonNatural("Pair"(a,b));
+      CodeSubject . p:Program |- nonNatural("Held"(p));
+      BooleanSubject . x:Datum | boolean(x) |- nonNatural(x);
+      FunctionSubject . x:Datum | function(x) |- nonNatural(x);
+      CaseMiss . w:World,r:Reads,x:Datum,z:Program,k:Datum -> Program,m:Datum -> Program,f:Frontier |
+        nonNatural(x), run(w,r,?m[x],f)
+        |- run(w,r,"CasesNat"(x,z,^a.?k[a],^u.?m[u]),f);
+      CaseZero . w:World,r:Reads,z:Program,k:Datum -> Program,m:Datum -> Program,f:Frontier |
+        run(w,r,z,f) |- run(w,r,"CasesNat"("Zero",z,^a.?k[a],^u.?m[u]),f);
+      CaseSucc . w:World,r:Reads,z:Program,k:Datum -> Program,m:Datum -> Program,x:Datum,f:Frontier |
+        run(w,r,?k[x],f) |- run(w,r,"CasesNat"("Succ"(x),z,^a.?k[a],^u.?m[u]),f);
+      NotZeroSucc . a:Datum |- notZero("Succ"(a));
+      NotZeroOther . x:Datum | nonNatural(x) |- notZero(x);
+      NotSuccZero . |- notSucc("Zero");
+      NotSuccOther . x:Datum | nonNatural(x) |- notSucc(x);
+      NotTrueNo . |- notTrue("No");
+      NotTruePlain . x:Datum | plainData(x) |- notTrue(x);
+      NotTrueFn . x:Datum | function(x) |- notTrue(x);
+      NotFalseYes . |- notFalse("Yes");
+      NotFalsePlain . x:Datum | plainData(x) |- notFalse(x);
+      NotFalseFn . x:Datum | function(x) |- notFalse(x);
+      NotPairZero . |- notPair("Zero");
+      NotPairSucc . a:Datum |- notPair("Succ"(a));
+      NotPairHeld . p:Program |- notPair("Held"(p));
+      NotPairBool . x:Datum | boolean(x) |- notPair(x);
+      NotPairFn . x:Datum | function(x) |- notPair(x);
+      DecideAccept . p:Program |- decide("Accept"(p),"Matched"(p));
+      DecideZeroHit . c:Clause,o:Outcome | decide(c,o) |- decide("OnZero"("Zero",c),o);
+      DecideZeroMiss . x:Datum,c:Clause | notZero(x) |- decide("OnZero"(x,c),"Missed");
+      DecideSuccHit . a:Datum,c:Datum -> Clause,o:Outcome | decide(?c[a],o)
+        |- decide("OnSucc"("Succ"(a),^k.?c[k]),o);
+      DecideSuccMiss . x:Datum,k:Datum -> Clause | notSucc(x)
+        |- decide("OnSucc"(x,^a.?k[a]),"Missed");
+      DecideTrueHit . c:Clause,o:Outcome | decide(c,o) |- decide("OnTrue"("Yes",c),o);
+      DecideTrueMiss . x:Datum,c:Clause | notTrue(x) |- decide("OnTrue"(x,c),"Missed");
+      DecideFalseHit . c:Clause,o:Outcome | decide(c,o) |- decide("OnFalse"("No",c),o);
+      DecideFalseMiss . x:Datum,c:Clause | notFalse(x) |- decide("OnFalse"(x,c),"Missed");
+      DecidePairHit . a:Datum,b:Datum,c:Datum -> Datum -> Clause,o:Outcome | decide(?c[a,b],o)
+        |- decide("OnPair"("Pair"(a,b),^x.^y.?c[x,y]),o);
+      DecidePairMiss . u:Datum,c:Datum -> Datum -> Clause | notPair(u)
+        |- decide("OnPair"(u,^x.^y.?c[x,y]),"Missed");
+      DecideFirst . a:Clause,b:Clause,o1:Outcome,o2:Outcome | decide(a,o1), pickFirst(o1,b,o2)
+        |- decide("FirstOf"(a,b),o2);
+      PickHit . p:Program,b:Clause |- pickFirst("Matched"(p),b,"Matched"(p));
+      PickMiss . b:Clause,o:Outcome | decide(b,o) |- pickFirst("Missed",b,o);
+      DecideAll . a:Clause,b:Clause,o1:Outcome,o2:Outcome,o3:Outcome |
+        decide(a,o1), decide(b,o2), joinAll(o1,o2,o3)
+        |- decide("AllOf"(a,b),o3);
+      JoinBoth . p:Program,q:Program
+        |- joinAll("Matched"(p),"Matched"(q),"Matched"("Choose"(p,q)));
+      JoinLeft . p:Program |- joinAll("Matched"(p),"Missed","Matched"(p));
+      JoinRight . q:Program |- joinAll("Missed","Matched"(q),"Matched"(q));
+      JoinNone . |- joinAll("Missed","Missed","Missed");
+      RunDispatch . w:World,r:Reads,c:Clause,fb:Program,o:Outcome,f:Frontier |
+        decide(c,o), runOutcome(w,r,o,fb,f)
+        |- run(w,r,"Dispatch"(c,fb),f);
+      OutcomeMatched . w:World,r:Reads,p:Program,fb:Program,f:Frontier |
+        run(w,r,p,f) |- runOutcome(w,r,"Matched"(p),fb,f);
+      OutcomeMissed . w:World,r:Reads,fb:Program,f:Frontier |
+        run(w,r,fb,f) |- runOutcome(w,r,"Missed",fb,f);
+    }
+  }
+  -- Choose an evaluation order locally. Each alternative inherits the
+  -- same binding, branching, suspension and resumption rules.
+  Theory Ordinary() {
+    Evaluation(ContextualPrograms())
+    Inferences {
+      EvaluateCall . w:World,r:Reads,p:Program,q:Program,f:Frontier |
+        run(w,r,"LetValue"(p,^a."LetValue"(q,^b."ApplyValue"(a,b))),f)
+        |- run(w,r,"Call"(p,q),f);
+    }
+  }
+  Theory ArgumentFirst() {
+    Evaluation(ContextualPrograms())
+    Inferences {
+      ArgumentBeforeFunction . w:World,r:Reads,p:Program,q:Program,f:Frontier |
+        run(w,r,"LetValue"(q,^b."LetValue"(p,^a."ApplyValue"(a,b))),f)
+        |- run(w,r,"Call"(p,q),f);
+    }
+  }
+
+  -- The implicit strategy is a language rule, not a type annotation.
+  -- Explicit uses and the request vocabulary are inherited unchanged.
+  Theory Guest(base:DemandPolicies) {
+    base
+    Terms {
+      Consult . p:Program, c:Client |- "consult" p c : Program;
+    }
+    Judgments { defaultPolicy() -> (Policy); }
+    Inferences {
+      Implicit . w:World, r:Reads, p:Program, c:Client, m:Policy, f:Frontier |
+        defaultPolicy(m), run(w,r,"Use"(m,p,c),f) |- run(w,r,"Consult"(p,c),f);
+    }
+  }
+  Theory Sampling() {
+    Guest(DemandPolicies())
+    Inferences {
+      SelectDefault . |- defaultPolicy("ByName");
+    }
+  }
+  Theory Sharing() {
+    Guest(DemandPolicies())
+    Inferences {
+      SelectDefault . |- defaultPolicy("ByNeed");
+    }
+  }
+}

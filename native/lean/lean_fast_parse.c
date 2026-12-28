@@ -42,6 +42,7 @@ typedef struct {
     FastKernel *k;
     FastIdTable names, levels, exprs;
     bool        meta;
+    bool        unsupported_header;
     bool        explicit_safety;
     bool        outside;
     bool        allow_parallel;
@@ -195,6 +196,7 @@ static bool flush_thm_wave(FastReader *r) {
     const char *saved_rs = k->reason;
     size_t saved_line = k->line;
     FName saved_attempted = k->attempted_name;
+    FExpr saved_dl = k->diag_lhs, saved_dr = k->diag_rhs;
     k->status = LEAN_ACCEPT;
     k->limit = LEAN_NO_LIMIT;
     k->reason = NULL;
@@ -217,7 +219,11 @@ static bool flush_thm_wave(FastReader *r) {
         for (uint32_t i = 0; i < n; ++i) {
             ThmJob job = r->wave_jobs[i];
             uint64_t bw = k->work, bp = fk_proof_steps(k);
-            if (!fk_check_thm_decl(k, &k->decls[job.decl_idx], job.decl_idx, budget)) {
+            k->diag_recording = k->strat.hash_input;
+            k->diag_lhs = k->diag_rhs = FEXPR_NONE;
+            bool ok = fk_check_thm_decl(k, &k->decls[job.decl_idx], job.decl_idx, budget);
+            k->diag_recording = false;
+            if (!ok) {
                 wave_ok = false;
                 fail_st = k->status != LEAN_ACCEPT ? k->status : LEAN_REFUSE;
                 fail_lim = k->limit;
@@ -252,7 +258,11 @@ static bool flush_thm_wave(FastReader *r) {
             uint32_t saved_limit = k->decl_limit;
             for (uint32_t i = 0; i < n; ++i) {
                 ThmJob job = r->wave_jobs[i];
-                if (!fk_check_thm_decl(k, &k->decls[job.decl_idx], job.decl_idx, budget)) {
+                k->diag_recording = k->strat.hash_input;
+                k->diag_lhs = k->diag_rhs = FEXPR_NONE;
+                bool ok = fk_check_thm_decl(k, &k->decls[job.decl_idx], job.decl_idx, budget);
+                k->diag_recording = false;
+                if (!ok) {
                     wave_ok = false;
                     fail_st = k->status != LEAN_ACCEPT ? k->status : LEAN_REFUSE;
                     fail_lim = k->limit;
@@ -349,6 +359,8 @@ static bool flush_thm_wave(FastReader *r) {
         k->reason = saved_rs;
         k->line = saved_line;
         k->attempted_name = saved_attempted;
+        k->diag_lhs = saved_dl;
+        k->diag_rhs = saved_dr;
         return false;
     }
     return true;
@@ -888,7 +900,7 @@ static bool read_decl_atom(FastReader *r, FastDecl *decl, LeanDeclKind kind, Ato
         Atom *safety = field(obj, "safety");
         if (!string(safety)) return bad(r);
         if (is(safety, "unsafe") || is(safety, "partial")) return unchecked(r, decl->name);
-        if (!is(safety, "safe")) return fk_fail(k, LEAN_DECLINE, "unknown definition safety");
+        if (!is(safety, "safe")) return bad(r);
         Atom *hints = field(obj, "hints");
         if (is(hints, "abbrev")) decl->height = LEAN_ABBREVIATION;
         else if (!is(hints, "opaque")) {
@@ -1024,7 +1036,7 @@ static bool read_block_atom(FastReader *r, const char *kind, Atom *value) {
     else if (!strcmp(kind, "axiom")) dk = LD_AXIOM;
     else if (!strcmp(kind, "quot")) dk = LD_QUOT;
     else if (!strcmp(kind, "inductive")) dk = LD_FAMILY;
-    else return fk_fail(r->k, LEAN_DECLINE, "declaration kind");
+    else return bad(r);
 
     if (dk != LD_FAMILY) {
         FastDecl decl;
@@ -1087,12 +1099,20 @@ static bool consume_atom(FastReader *r, Atom *a, size_t line) {
     FastKernel *k = r->k;
     k->line = line;
     Atom *obj = body(a, "JsonObject");
+    if (r->unsupported_header) {
+        if (field(a, "meta")) return bad(r);
+        k->line = 1;
+        return fk_fail(k, LEAN_DECLINE, "export version");
+    }
     if (!obj || !obj->expr.len || obj->expr.len > 2) return bad(r);
     if (!r->meta) {
         if (obj->expr.len != 1 || !field(a, "meta")) return bad(r);
         const char *release = NULL;
         const LeanVersion *v = header_version(field(a, "meta"), &release);
-        if (!v || (k->decl_count && v != k->version))
+        /* Even an unsupported edition has only one header. Preserve its
+         * decline unless the next record contradicts that framing. */
+        if (!v) { r->unsupported_header = true; return true; }
+        if (k->decl_count && v != k->version)
             return fk_fail(k, LEAN_DECLINE, "export version");
         k->version = v;
         r->meta = true;
@@ -1107,23 +1127,23 @@ static bool consume_atom(FastReader *r, Atom *a, size_t line) {
             return bad(r);
         return read_block_atom(r, kind, kv[2]) && !k->status;
     }
+    if (!lean_json_entry(a)) return bad(r);
     uint64_t id;
     if (natural(field(a, "in"), &id)) {
         FName nm = 0;
-        if (!fields_ok(r, a, "in str num") || !read_name_atom(r, a, &nm)) return false;
+        if (!read_name_atom(r, a, &nm)) return false;
         ++k->stats.names_read;
         return fk_id_table_append(k, &r->names, id, nm);
     }
     if (natural(field(a, "il"), &id)) {
         FLevel lv = 0;
-        if (!fields_ok(r, a, "il param succ max imax") || !read_level_atom(r, a, &lv)) return false;
+        if (!read_level_atom(r, a, &lv)) return false;
         ++k->stats.levels_read;
         return fk_id_table_append(k, &r->levels, id, lv);
     }
     if (natural(field(a, "ie"), &id)) {
         FExpr ex = 0;
-        if (!fields_ok(r, a, "ie bvar sort const app lam forallE letE natVal strVal proj byteArrayVal mdata") ||
-            !read_expr_atom(r, a, &ex))
+        if (!read_expr_atom(r, a, &ex))
             return false;
         ++k->stats.exprs_read;
         return fk_id_table_append(k, &r->exprs, id, ex);
@@ -1909,8 +1929,12 @@ static bool process_line(FastReader *r, const uint8_t *raw, size_t len, size_t l
     arena_init(&arena);
     Atom *val = NULL;
     CettaJsonRuntimeV1Status st = CETTA_JSON_RUNTIME_V1_OK;
-    bool ok = cetta_json_direct_v1_parse(&arena, raw, len, true, false, 0, &val, &st, NULL, 0) &&
-              consume_atom(r, val, line_no);
+    bool ok = cetta_json_direct_v1_parse(&arena, raw, len, true, false, 0, &val, &st, NULL, 0);
+    if (ok) ok = consume_atom(r, val, line_no);
+    else if (r->unsupported_header && st != CETTA_JSON_RUNTIME_V1_ALLOCATION_FAILURE) {
+        r->k->line = 1;
+        fk_fail(r->k, LEAN_DECLINE, "export version");
+    }
     arena_free(&arena);
     if (!ok && !r->k->status) {
         r->k->line = line_no;
@@ -2520,7 +2544,7 @@ done:
  * File Driver (Deep Stack + NDJSON / LEANB001 Auto-Dispatch + Wave Flush)
  * ========================================================================= */
 
-static void check_file_inner(FastKernel *k, const char *path) {
+static void check_stream_inner(FastKernel *k, FILE *f) {
     struct timespec t0 = {0}, t1 = {0};
     clock_gettime(CLOCK_MONOTONIC, &t0);
 
@@ -2536,12 +2560,6 @@ static void check_file_inner(FastKernel *k, const char *path) {
         symbol_table_init(&symbols);
         symbol_table_init_builtins(&symbols, &g_builtin_syms);
         g_symbols = &symbols;
-    }
-
-    FILE *f = !strcmp(path, "-") ? stdin : fopen(path, "rb");
-    if (!f) {
-        fk_fail(k, LEAN_FAULT, "cannot open export");
-        goto cleanup_syms;
     }
 
     FastReader r = {.k = k};
@@ -2659,6 +2677,7 @@ stream_break:;
             ok = fk_fail(k, LEAN_DECLINE, r.doubt.reason);
         }
     }
+    if (ok && r.unsupported_header) ok = fk_fail(k, LEAN_DECLINE, "export version");
     if (ok && !r.meta) ok = fk_fail(k, LEAN_DECLINE, "empty export");
     if (ok && k->strat.hash_input) cetta_native_sha256_finish_hex(&sha, k->digest);
 
@@ -2669,8 +2688,6 @@ cleanup_file:
     fk_id_table_free(&r.names);
     fk_id_table_free(&r.levels);
     fk_id_table_free(&r.exprs);
-    if (f != stdin) fclose(f);
-cleanup_syms:
     if (!prior_symbols) {
         g_symbols = NULL;
         symbol_table_free(&symbols);
@@ -2682,20 +2699,31 @@ cleanup_syms:
 
 typedef struct {
     FastKernel *k;
-    const char *path;
+    FILE *input;
 } FastDeepArgs;
 
-static void check_file_deep(CettaDeepCall *call) {
-    FastDeepArgs *a = (FastDeepArgs *)call->context;
-    check_file_inner(a->k, a->path);
+static void check_stream_deep(CettaDeepCall *call) {
+    FastDeepArgs *a = call->context;
+    check_stream_inner(a->k, a->input);
+}
+
+/* The caller owns the stream. Each document has a new export index,
+ * even when a session retains the declarations from earlier documents. */
+bool fk_check_stream(FastKernel *k, FILE *input) {
+    if (!input) return fk_fail(k, LEAN_FAULT, "cannot open export");
+    FastDeepArgs args = {.k = k, .input = input};
+    CettaDeepCall call = {.run = check_stream_deep, .context = &args};
+    if (!cetta_deep_call(&call, eval_native_interrupted))
+        check_stream_inner(k, input);
+    return k->status == LEAN_ACCEPT;
 }
 
 bool fk_check_file(FastKernel *k, const char *path) {
-    FastDeepArgs args = {k, path};
-    CettaDeepCall call = {.run = check_file_deep, .context = &args};
-    if (!cetta_deep_call(&call, eval_native_interrupted))
-        check_file_inner(k, path);
-    return k->status == LEAN_ACCEPT;
+    FILE *input = !strcmp(path, "-") ? stdin : fopen(path, "rb");
+    bool ok = fk_check_stream(k, input);
+    if (input && input != stdin && fclose(input) && ok)
+        return fk_fail(k, LEAN_FAULT, "cannot close export");
+    return ok;
 }
 
 int cetta_lean_fast_check_export(const char *path, const CettaLeanCliOpts *opts) {
@@ -2709,7 +2737,7 @@ int cetta_lean_fast_check_export(const char *path, const CettaLeanCliOpts *opts)
     if (!fk_init(&k, &strat)) {
         if (opts->explain) {
             LeanVerdict st = LEAN_RESOURCE;
-            char *json = fk_explain_json(&k, opts->root_name, &st);
+            char *json = fk_explain_json(&k, opts->root_name, true, &st);
             if (json) { puts(json); free(json); }
             else fprintf(stderr, "(lean:resource \"line 0: explanation\")\n");
         } else {
@@ -2725,7 +2753,7 @@ int cetta_lean_fast_check_export(const char *path, const CettaLeanCliOpts *opts)
     static const char *const verdict[] = {"accepted", "refused", "declined", "error", "resource"};
     LeanVerdict status = k.status;
     if (opts->explain) {
-        char *json = fk_explain_json(&k, opts->root_name, &status);
+        char *json = fk_explain_json(&k, opts->root_name, true, &status);
         if (json) { puts(json); free(json); }
         else fprintf(stderr, "(lean:%s \"line %zu: explanation\")\n", verdict[status], k.line);
     } else if (status) {

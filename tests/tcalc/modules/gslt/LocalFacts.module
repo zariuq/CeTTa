@@ -1,0 +1,67 @@
+Module LocalFacts {
+  Theory PureBinder() {
+    Types { Term; }
+    Terms {
+      Nat . |- "nat" : Term;
+      Bool . |- "bool" : Term;
+      Zero . |- "zero" : Term;
+      Lam . a:Term, ^t:[Term -> Term] |- "fn" a t : Term;
+      Pi . a:Term, ^b:[Term -> Term] |- "pi" a b : Term;
+    }
+    Judgments { has(Term) -> (Term); }
+    Inferences {
+      Abstract . a:Term,t:Term -> Term,b:Term -> Term |
+        fresh x:Term in {with has(x,a) in {has(?t[x],?b[x])}}
+        |- has("Lam"(a,^v.?t[v]),"Pi"(a,^u.?b[u]));
+    }
+  }
+
+  Theory HigherFact() {
+    Types { Term; }
+    Terms {
+      A . |- "a" : Term;
+      Box . a:Term, ^t:[Term -> Term] |- "box" a t : Term;
+    }
+    Judgments { rel(Term) -> (Term -> Term); test(Term) -> (Term); }
+    Inferences {
+      Use . a:Term,k:Term -> Term,r:Term -> Term |
+        with rel(a,^x.?k[x]) in {rel(a,^x.?r[x])}
+        |- test("Box"(a,^v.?k[v]),"Box"(a,^u.?r[u]));
+    }
+  }
+
+  Theory NoAssumption() {
+    Types { T; }
+    Terms { A . |- "a" : T; }
+    Judgments { ok(T); }
+    Inferences { Base . |- ok("A"); }
+  }
+
+  Theory ScopeChoice() {
+    Types { Local_Tag; }
+    Terms {
+      A . |- "a" : Local_Tag;
+      B . |- "b" : Local_Tag;
+      Pair . u:Local_Tag,v:Local_Tag |- "pair" u v : Local_Tag;
+    }
+    Judgments {
+      note(Local_Tag) -> (Local_Tag);
+      copy(Local_Tag) -> (Local_Tag);
+      both(Local_Tag) -> (Local_Tag);
+      leak(Local_Tag) -> (Local_Tag);
+      choice(Local_Tag) -> (Local_Tag);
+    }
+    Inferences {
+      Read . context:Local_Tag,g:Local_Tag | note(context,g) |- copy(context,g);
+      PairOf . a:Local_Tag,x:Local_Tag,y:Local_Tag |
+        with note(a,"A") in {copy(a,x)}, with note(a,"B") in {copy(a,y)}
+        |- both(a,"Pair"(x,y));
+      Bad . a:Local_Tag,x:Local_Tag,y:Local_Tag |
+        with note(a,"A") in {copy(a,x)}, copy(a,y)
+        |- leak(a,"Pair"(x,y));
+      Inner . a:Local_Tag,x:Local_Tag |
+        with note(a,"A") in {with note(a,"B") in {copy(a,x)}} |- choice(a,x);
+    }
+  }
+  theory ScopeChoice()
+}

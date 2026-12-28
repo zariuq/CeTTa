@@ -1,0 +1,1421 @@
+; Keep the original facts in one Space. A second Space holds
+; occurrence identifiers and the metadata on each fact or occurrence.
+; The six channels are listed by metadata:laws. Evidence readout uses
+; disjoint supports. A permission label never issues a grant.
+
+!(import! &self relay (answers sort))
+!(import-as! &self evidence ev)
+!(import-as! &self revision rev)
+!(import-as! &self probability dm)
+
+; ============================================================================
+; 1. Declared channel table & safe structural guards (closure/handle/open-var)
+; ============================================================================
+
+(= (metadata:laws)
+   (quote
+     (ChannelLaws
+       (ChannelLaw evidence    Evidence    SupportTrackedRevision        (CreatesAuthority False))
+       (ChannelLaw cost        Cost        MinExactNonNeg                (CreatesAuthority False))
+       (ChannelLaw provenance  Provenance  SetUnion                      (CreatesAuthority False))
+       (ChannelLaw attention   Attention   ComponentwiseMaxNonNeg        (CreatesAuthority False))
+       (ChannelLaw origin      Origins     OriginSetUnion                (CreatesAuthority False))
+       (ChannelLaw permissions Perm        SetIntersectionNoAuthority    (CreatesAuthority False)))))
+
+(= (metadata:channel-keys)
+   (quote (evidence cost provenance attention origin permissions)))
+
+(= (metadata:scope-vocab)
+   (quote (read share annotate retract)))
+
+(= (metadata:snoc $xs $y)
+   (union-atom $xs (cons-atom $y ())))
+
+(= (metadata:nat-tag $n)
+   (if (<= $n 0) Z
+     (if (== (% $n 2) 0)
+       (B0 (metadata:nat-tag (/ $n 2)))
+       (B1 (metadata:nat-tag (/ (- $n 1) 2))))))
+
+(= (metadata:fresh-tag)
+   (let (Mailbox $tk $ta) (mail:new)
+     (let* (($n (case $ta (((NativeHandle "relay-mail-address" $i) $i) ($o 0))))
+            ($bits (metadata:nat-tag $n))
+            ($text (source:write atoms (quote (Source (Record $bits))))))
+       (case $text
+         (((Unreadable $why) "tag-fallback")
+          ($body (sha256 $body)))))))
+
+(= (metadata:has-var? $x)
+   (if (== (get-metatype $x) Variable)
+     True
+     (if (== (get-metatype $x) Expression)
+       (if (== $x ())
+         False
+         (case $x
+           (((NativeHandle $kind $id)
+             (if (== (get-metatype $kind) Grounded)
+               (if (== (get-metatype $id) Grounded)
+                 False
+                 (metadata:has-var? $id))
+               (if (metadata:has-var? $kind)
+                 True
+                 (metadata:has-var? $id))))
+            ($seq
+              (let $head (car-atom $seq)
+                (if (== $head Lam)
+                  (case (scope:generalize $seq)
+                    (((Contextual 0 $t) False)
+                     ($other True)))
+                  (if (== $head Closure)
+                    (if (== (size-atom $seq) 3)
+                      (if (metadata:has-var? (index-atom $seq 1))
+                        True
+                        (metadata:has-var? (index-atom $seq 2)))
+                      (foldl-atom $seq False $hit $c
+                        (if $hit True (metadata:has-var? $c))))
+                    (foldl-atom $seq False $hit $c
+                      (if $hit True (metadata:has-var? $c))))))))))
+       False)))
+
+(= (metadata:is-closure-val? $seq)
+   (if (== (size-atom $seq) 3)
+     (let $body (index-atom $seq 2)
+       (if (== (get-metatype $body) Expression)
+         (if (== $body ())
+           False
+           (== (car-atom $body) Lam))
+         False))
+     False))
+
+; Closed function values (Lam and well-formed Closure) are opaque functions,
+; not data trees, so beta-equivalent closed functions behave uniformly.
+(= (metadata:collect-unresolved $x)
+   (if (== (get-metatype $x) Expression)
+     (if (== $x ())
+       ()
+       (case $x
+         (((NativeHandle $kind $id)
+           (if (== (get-metatype $kind) Grounded)
+             (if (== (get-metatype $id) Grounded)
+               ()
+               (metadata:collect-unresolved $id))
+             (union-atom (metadata:collect-unresolved $kind)
+                         (metadata:collect-unresolved $id))))
+          ($seq
+            (let $head (car-atom $seq)
+              (if (== $head Unresolved)
+                (cons-atom $seq ())
+                (if (== $head Lam)
+                  ()
+                  (if (== $head Closure)
+                    (if (metadata:is-closure-val? $seq)
+                      ()
+                      (foldl-atom $seq () $acc $child
+                        (union-atom $acc (metadata:collect-unresolved $child))))
+                    (foldl-atom $seq () $acc $child
+                      (union-atom $acc (metadata:collect-unresolved $child)))))))))))
+     ()))
+
+(= (metadata:list? $xs)
+   (if (== (get-metatype $xs) Expression)
+     (if (== $xs ())
+       True
+       (case $xs
+         (((NativeHandle $kind $id) False)
+          ($seq
+            (let $head (car-atom $seq)
+              (if (== $head Lam)
+                False
+                (not (== $head Closure))))))))
+     False))
+
+(= (metadata:space-handle? $x)
+   (if (== (get-metatype $x) Grounded)
+     (case (type:infer $x)
+       (((Residual opaque-value $t) True)
+        ($other False)))
+     False))
+
+(= (metadata:world-handle? $w)
+   (case $w
+     (((NativeHandle "relay-world" $id)
+       (if (== (get-metatype $id) Grounded)
+         (not (== (world:facts $w) unauthorized))
+         False))
+      ($other False))))
+
+(= (metadata:grant-handle? $g)
+   (case $g
+     (((NativeHandle "relay-grant" $id) (== (get-metatype $id) Grounded))
+      ($other False))))
+
+(= (metadata:proposal-handle? $p)
+   (case $p
+     (((NativeHandle "relay-proposal" $id) (== (get-metatype $id) Grounded))
+      ($other False))))
+
+; Closed pure data atom admissible in the bare identity Space (no spaces,
+; native handles, closures, or open variables).
+(= (metadata:data-atom? $x)
+   (let $mt (get-metatype $x)
+     (if (== $mt Symbol)
+       True
+       (if (== $mt Grounded)
+         (not (metadata:space-handle? $x))
+         (if (metadata:list? $x)
+           (foldl-atom $x True $ok $c (if $ok (metadata:data-atom? $c) False))
+           False)))))
+
+(= (metadata:symbols? $xs)
+   (if (metadata:list? $xs)
+     (foldl-atom $xs True $ok $x (if $ok (== (get-metatype $x) Symbol) False))
+     False))
+
+(= (metadata:exact-nonneg? $n)
+   (if (dm:exact $n) (>= $n 0) False))
+
+(= (metadata:exact-pos-int? $n)
+   (if (dm:exact $n)
+     (if (> $n 0) (== (floor-math $n) $n) False)
+     False))
+
+(= (metadata:set-insert $xs $y)
+   (if (ev:has $xs $y) $xs (cons-atom $y $xs)))
+
+(= (metadata:set-union $xs $ys)
+   (sort (foldl-atom $ys (foldl-atom $xs () $a $x (metadata:set-insert $a $x))
+           $acc $y (metadata:set-insert $acc $y))))
+
+(= (metadata:set-inter $xs $ys)
+   (sort (filter-atom $xs $x (ev:has $ys $x))))
+
+; ============================================================================
+; 2. Channel validation, normalization & declared merge laws
+; ============================================================================
+
+(= (metadata:valid-report? $r)
+   (case $r
+     (((Report $name $topic $proof (STV $s $c))
+       (if (== (get-metatype $name) Symbol)
+         (if (metadata:data-atom? $topic)
+           (if (metadata:data-atom? $proof)
+             (if (dm:prob $s)
+               (if (dm:prob $c)
+                 (if (> $c 0)
+                   (if (< $c 1)
+                     (if (ev:formed $proof)
+                       (case (answers (quote (ev:derive $proof)))
+                         ((((Proof $path $base)) True)
+                          ($other False)))
+                       False)
+                     False)
+                   False)
+                 False)
+               False)
+             False)
+           False)
+         False))
+      ($other False))))
+
+; Equal reports contribute once. Keep the entire set when a name has
+; incompatible reports, since a later merge can dispute another name.
+(= (metadata:reports (Evidence $rows)) $rows)
+(= (metadata:reports (Conflict (ReusedNames $ids) (Evidence $rows))) $rows)
+
+(= (metadata:classify $rows)
+   (let (Seen $all $conflicts)
+        (foldl-atom $rows (Seen () ()) (Seen $names $clashes) (Report $id $t $proof $stv)
+          (if (ev:has $names $id)
+            (Seen $names (metadata:set-insert $clashes $id))
+            (Seen (cons-atom $id $names) $clashes)))
+     (if (== $conflicts ())
+       (Evidence $rows)
+       (Conflict (ReusedNames (sort $conflicts)) (Evidence $rows)))))
+
+(= (metadata:normalize-reports $rs)
+   (if (metadata:list? $rs)
+     (if (foldl-atom $rs True $ok $r (if $ok (metadata:valid-report? $r) False))
+       (Ok (metadata:classify (metadata:set-union () $rs)))
+       (InvalidChannel evidence InvalidReport))
+     (InvalidChannel evidence ExpectedList)))
+
+(= (metadata:reports-match-topic? $rs $atom)
+   (foldl-atom $rs True $ok $r
+     (if $ok
+       (case $r
+         (((Report $n $t $p $stv) (== $t $atom))
+          ($b False)))
+       False)))
+
+(= (metadata:valid-origin-item? $o)
+   (case $o
+     (((Origin $agent $source)
+       (if (== (get-metatype $agent) Symbol)
+         (== (get-metatype $source) Symbol)
+         False))
+      ($other False))))
+
+(= (metadata:valid-scope? $sc)
+   (if (== (get-metatype $sc) Symbol)
+     (ev:has (metadata:scope-vocab) $sc)
+     False))
+
+(= (metadata:normalize-channel $key $val)
+   (if (metadata:has-var? $key)
+     (Open (Unresolved channel-key))
+     (if (metadata:has-var? $val)
+       (Open (Unresolved channel-value))
+       (let $unres (union-atom (metadata:collect-unresolved $key) (metadata:collect-unresolved $val))
+         (if (not (== $unres ()))
+           (Open $unres)
+           (if (not (== (get-metatype $key) Symbol))
+             (InvalidChannel $key NonSymbolKey)
+             (case $key
+               ((evidence
+                 (case $val
+                   (((Evidence $rs) (metadata:normalize-reports $rs))
+                    ((Conflict (ReusedNames $ids) (Evidence $rs))
+                     (case (metadata:normalize-reports $rs)
+                       (((Ok $computed) (if (== $val $computed)
+                                           (Ok $computed)
+                                           (InvalidChannel evidence InconsistentConflict)))
+                        ($err $err))))
+                    ($bad (InvalidChannel evidence $bad)))))
+                (cost
+                 (case $val
+                   (((Cost $n)
+                     (if (metadata:exact-nonneg? $n)
+                       (Ok (Cost $n))
+                       (InvalidChannel cost $n)))
+                    ($bad (InvalidChannel cost $bad)))))
+                (provenance
+                 (case $val
+                   (((Provenance $tags)
+                     (if (metadata:symbols? $tags)
+                       (Ok (Provenance (metadata:set-union () $tags)))
+                       (InvalidChannel provenance $tags)))
+                    ($bad (InvalidChannel provenance $bad)))))
+                (attention
+                 (case $val
+                   (((Attention $sti $lti)
+                     (if (metadata:exact-nonneg? $sti)
+                       (if (metadata:exact-nonneg? $lti)
+                         (Ok (Attention $sti $lti))
+                         (InvalidChannel attention $val))
+                       (InvalidChannel attention $val)))
+                    ($bad (InvalidChannel attention $bad)))))
+                (origin
+                 (case $val
+                   (((Origin $agent $source)
+                     (if (metadata:valid-origin-item? $val)
+                       (Ok (Origins (cons-atom $val ())))
+                       (InvalidChannel origin $val)))
+                    ((Origins $xs)
+                     (if (metadata:list? $xs)
+                       (if (not (== $xs ()))
+                         (if (foldl-atom $xs True $ok $o (if $ok (metadata:valid-origin-item? $o) False))
+                           (Ok (Origins (metadata:set-union () $xs)))
+                           (InvalidChannel origin $xs))
+                         (InvalidChannel origin EmptyOrigins))
+                       (InvalidChannel origin $xs)))
+                    ($bad (InvalidChannel origin $bad)))))
+                (permissions
+                 (case $val
+                   (((Perm $scopes)
+                     (if (metadata:list? $scopes)
+                       (if (foldl-atom $scopes True $ok $s (if $ok (metadata:valid-scope? $s) False))
+                         (Ok (Perm (metadata:set-union () $scopes)))
+                         (InvalidChannel permissions $scopes))
+                       (InvalidChannel permissions $scopes)))
+                    ($bad (InvalidChannel permissions $bad)))))
+                ($unknown (InvalidChannel $unknown UnknownChannel))))))))))
+
+; Open-world validity check: unresolved/open inputs remain Open rather than False.
+(= (metadata:valid-channel? $key $val)
+   (case (metadata:normalize-channel $key $val)
+     (((Ok $norm) True)
+      ((Open $u) (Open $u))
+      ($other False))))
+
+(= (metadata:merge-normalized $key $a $b)
+   (case $key
+     ((evidence
+       (Ok (metadata:classify
+             (metadata:set-union (metadata:reports $a) (metadata:reports $b)))))
+      (cost
+       (case ($a $b)
+         ((((Cost $x) (Cost $y)) (Ok (Cost (if (<= $x $y) $x $y))))
+          ($bad (InvalidChannel cost $bad)))))
+      (provenance
+       (case ($a $b)
+         ((((Provenance $x) (Provenance $y)) (Ok (Provenance (metadata:set-union $x $y))))
+          ($bad (InvalidChannel provenance $bad)))))
+      (attention
+       (case ($a $b)
+         ((((Attention $s1 $l1) (Attention $s2 $l2))
+           (Ok (Attention (if (>= $s1 $s2) $s1 $s2) (if (>= $l1 $l2) $l1 $l2))))
+          ($bad (InvalidChannel attention $bad)))))
+      (origin
+       (case ($a $b)
+         ((((Origins $x) (Origins $y)) (Ok (Origins (metadata:set-union $x $y))))
+          ($bad (InvalidChannel origin $bad)))))
+      (permissions
+       (case ($a $b)
+         ((((Perm $x) (Perm $y)) (Ok (Perm (metadata:set-inter $x $y))))
+          ($bad (InvalidChannel permissions $bad)))))
+      ($unknown (InvalidChannel $unknown UnknownChannel)))))
+
+(= (metadata:merge-channel $key $a $b)
+   (if (metadata:has-var? $key)
+     (Open (Unresolved channel-key))
+     (if (metadata:has-var? $a)
+       (Open (Unresolved left-value))
+       (if (metadata:has-var? $b)
+         (Open (Unresolved right-value))
+         (let $u (union-atom (metadata:collect-unresolved $key)
+                   (union-atom (metadata:collect-unresolved $a)
+                               (metadata:collect-unresolved $b)))
+           (if (not (== $u ()))
+             (Open $u)
+             (case (metadata:normalize-channel $key $a)
+               (((Ok $na)
+                 (case (metadata:normalize-channel $key $b)
+                   (((Ok $nb) (metadata:merge-normalized $key $na $nb))
+                    ($err $err))))
+                ($err $err)))))))))
+
+; ============================================================================
+; 3. Store validation, Space access & companion fibre primitives
+; ============================================================================
+
+(= (metadata:q-store-tags $fibres) (match $fibres (StoreTag $t) $t))
+(= (metadata:q-next-occ $fibres) (match $fibres (NextOcc $n) $n))
+(= (metadata:q-all-facts $facts) (get-atoms $facts))
+(= (metadata:q-occ-by-id $fibres $id) (match $fibres (Occ $id $atom $st) (Occ $id $atom $st)))
+(= (metadata:q-occs-for-atom $fibres $atom) (match $fibres (Occ $id $atom $st) (Occ $id $atom $st)))
+(= (metadata:q-all-occs $fibres) (match $fibres (Occ $id $atom $st) (Occ $id $atom $st)))
+(= (metadata:q-occ-ch $fibres $id $key) (match $fibres (OccCh $id $key $val) $val))
+(= (metadata:q-occ-all-ch $fibres $id) (match $fibres (OccCh $id $key $val) (Channel $key $val)))
+(= (metadata:q-atom-ch $fibres $atom $key) (match $fibres (AtomCh $atom $key $val) $val))
+(= (metadata:q-all-atom-ch $fibres) (match $fibres (AtomCh $atom $key $val) (AtomCh $atom $key $val)))
+
+; Validate every row before looking for duplicates. Zero marks an
+; invalid row and cannot occur in a valid list of occurrence numbers.
+(= (metadata:checked-id $row $limit)
+   (case $row
+     (((Occ $id $atom $status)
+       (if (metadata:exact-pos-int? $id)
+         (if (< $id $limit)
+           (if (if (== $status Live) True (== $status Retracted))
+             (if (metadata:data-atom? $atom) $id 0)
+             0)
+           0)
+         0))
+      ($other 0))))
+
+(= (metadata:valid-occ-records? $occs $next-occ)
+   (let* (($ids (map-atom $occs $row (metadata:checked-id $row $next-occ)))
+          ($last (foldl-atom (sort $ids) 0 $prev $id
+                   (if (> $id $prev) $id $next-occ))))
+     (< $last $next-occ)))
+
+(= (metadata:valid-store? $store)
+   (case $store
+     (((MetaStore $facts $fibres $sid)
+       (if (metadata:space-handle? $facts)
+         (if (metadata:space-handle? $fibres)
+           (if (not (== $facts $fibres))
+             (if (== (get-metatype $sid) Grounded)
+               (if (== (type:infer $sid) (Typed String))
+                 (let $tags (answers (quote (metadata:q-store-tags $fibres)))
+                   (if (== $tags (cons-atom $sid ()))
+                     (let $ns (answers (quote (metadata:q-next-occ $fibres)))
+                       (if (== (size-atom $ns) 1)
+                         (let $next-occ (index-atom $ns 0)
+                           (if (metadata:exact-pos-int? $next-occ)
+                             (metadata:valid-occ-records?
+                               (answers (quote (metadata:q-all-occs $fibres)))
+                               $next-occ)
+                             False))
+                         False))
+                     False))
+                 False)
+               False)
+             False)
+           False)
+         False))
+      ($other False))))
+
+(= (metadata:new)
+   (let* (($facts (new-space))
+          ($fibres (new-space))
+          ($sid (metadata:fresh-tag))
+          ($_1 (add-atom $fibres (quote (StoreTag $sid))))
+          ($_2 (add-atom $fibres (quote (NextOcc 1)))))
+     (MetaStore $facts $fibres $sid)))
+
+(= (metadata:space $store)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (let $u (metadata:collect-unresolved $store)
+       (if (not (== $u ()))
+         (Open $u)
+         (if (metadata:valid-store? $store)
+           (case $store (((MetaStore $facts $fibres $sid) $facts) ($o Malformed)))
+           Malformed)))))
+
+(= (metadata:alloc-occ-id $fibres)
+   (let* (($ns (answers (quote (metadata:q-next-occ $fibres))))
+          ($cur (index-atom $ns 0))
+          ($next (+ $cur 1))
+          ($_ (transform:commit-one $fibres (take (NextOcc $cur)) (NextOcc $next))))
+     $cur))
+
+(= (metadata:normalize-channel-list $atom $channels)
+   (if (metadata:list? $channels)
+     (foldl-atom $channels (Ok ()) $acc $entry
+       (case $acc
+         (((Ok $rows)
+           (case $entry
+             ((($key $val)
+               (let $dup (foldl-atom $rows False $hit $r
+                           (if $hit True (== (index-atom $r 0) $key)))
+                 (if $dup
+                   (InvalidChannel $key DuplicateChannelKey)
+                   (case (metadata:normalize-channel $key $val)
+                     (((Ok $norm)
+                       (if (== $key evidence)
+                         (if (metadata:reports-match-topic? (metadata:reports $norm) $atom)
+                           (Ok (metadata:snoc $rows ($key $norm)))
+                           (InvalidChannel evidence TopicMismatch))
+                         (Ok (metadata:snoc $rows ($key $norm)))))
+                      ($err $err))))))
+              ($bad (InvalidChannel $bad ExpectedKeyValPair)))))
+          ($err $err))))
+     (InvalidChannel channels ExpectedList)))
+
+(= (metadata:insert $store $atom $channels)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $atom)
+       (Open (Unresolved atom))
+       (if (metadata:has-var? $channels)
+         (Open (Unresolved channels))
+         (let $u (union-atom (metadata:collect-unresolved $store)
+                   (union-atom (metadata:collect-unresolved $atom)
+                               (metadata:collect-unresolved $channels)))
+           (if (not (== $u ()))
+             (Open $u)
+             (if (not (metadata:valid-store? $store))
+               Malformed
+               (if (not (metadata:data-atom? $atom))
+                 (InvalidAtom $atom)
+                 (case (metadata:normalize-channel-list $atom $channels)
+                   (((Ok $norm-rows)
+                     (case $store
+                       (((MetaStore $facts $fibres $sid)
+                         (let* (($id (metadata:alloc-occ-id $fibres))
+                                ($_f (add-atom $facts $atom))
+                                ($_o (add-atom $fibres (quote (Occ $id $atom Live))))
+                                ($_c (foldl-atom $norm-rows () $a $row
+                                       (let ($k $v) $row
+                                         (add-atom $fibres (quote (OccCh $id $k $v)))))))
+                           (Inserted (OccId $id) $atom)))
+                        ($bad Malformed))))
+                    ($err $err)))))))))))
+
+(= (metadata:occ-id-val $occ-ref)
+   (case $occ-ref
+     (((OccId $id) (if (metadata:exact-pos-int? $id) (Some $id) None))
+      ($other None))))
+
+(= (metadata:set-occ-channel $store $occ-ref $key $val)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $occ-ref)
+       (Open (Unresolved occurrence))
+       (if (metadata:has-var? $key)
+         (Open (Unresolved channel-key))
+         (if (metadata:has-var? $val)
+           (Open (Unresolved channel-value))
+           (let $u (union-atom (metadata:collect-unresolved $store)
+                     (union-atom (metadata:collect-unresolved $occ-ref)
+                       (union-atom (metadata:collect-unresolved $key)
+                                   (metadata:collect-unresolved $val))))
+             (if (not (== $u ()))
+               (Open $u)
+               (if (not (metadata:valid-store? $store))
+                 Malformed
+                 (case (metadata:occ-id-val $occ-ref)
+                   ((None Malformed)
+                    ((Some $id)
+                     (case $store
+                       (((MetaStore $facts $fibres $sid)
+                         (let $hits (answers (quote (metadata:q-occ-by-id $fibres $id)))
+                           (if (== $hits ())
+                             (NotFound (OccId $id))
+                             (case (index-atom $hits 0)
+                               (((Occ $oid $atom Retracted) (RetractedOcc (OccId $id)))
+                                ((Occ $oid $atom Live)
+                                 (case (metadata:normalize-channel $key $val)
+                                   (((Ok $norm)
+                                     (if (if (== $key evidence)
+                                           (not (metadata:reports-match-topic? (metadata:reports $norm) $atom))
+                                           False)
+                                       (InvalidChannel evidence TopicMismatch)
+                                       (let* (($old (answers (quote (metadata:q-occ-ch $fibres $id $key))))
+                                              ($_rm (foldl-atom $old () $a $ov
+                                                      (remove-atom $fibres (quote (OccCh $id $key $ov)))))
+                                              ($_ad (add-atom $fibres (quote (OccCh $id $key $norm)))))
+                                         (UpdatedOcc (OccId $id) $key $norm))))
+                                    ($err $err))))
+                                ($bad Malformed))))))
+                        ($bad Malformed))))))))))))))
+
+(= (metadata:remove-occ-channel $store $occ-ref $key)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $occ-ref)
+       (Open (Unresolved occurrence))
+       (if (metadata:has-var? $key)
+         (Open (Unresolved channel-key))
+         (let $u (union-atom (metadata:collect-unresolved $store)
+                   (union-atom (metadata:collect-unresolved $occ-ref)
+                               (metadata:collect-unresolved $key)))
+           (if (not (== $u ()))
+             (Open $u)
+             (if (not (metadata:valid-store? $store))
+               Malformed
+               (if (not (ev:has (metadata:channel-keys) $key))
+                 (InvalidChannel $key UnknownChannel)
+                 (case (metadata:occ-id-val $occ-ref)
+                   ((None Malformed)
+                    ((Some $id)
+                     (case $store
+                       (((MetaStore $facts $fibres $sid)
+                         (let $hits (answers (quote (metadata:q-occ-by-id $fibres $id)))
+                           (if (== $hits ())
+                             (NotFound (OccId $id))
+                             (case (index-atom $hits 0)
+                               (((Occ $oid $atom Retracted) (RetractedOcc (OccId $id)))
+                                ((Occ $oid $atom Live)
+                                 (let $old (answers (quote (metadata:q-occ-ch $fibres $id $key)))
+                                   (if (== $old ())
+                                     (AbsentChannel (OccId $id) $key)
+                                     (let $_rm (foldl-atom $old () $a $ov
+                                                 (remove-atom $fibres (quote (OccCh $id $key $ov))))
+                                       (RemovedOccChannel (OccId $id) $key)))))
+                                ($bad Malformed))))))
+                        ($bad Malformed))))))))))))))
+
+(= (metadata:retract-occ $store $occ-ref)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $occ-ref)
+       (Open (Unresolved occurrence))
+       (let $u (union-atom (metadata:collect-unresolved $store)
+                           (metadata:collect-unresolved $occ-ref))
+         (if (not (== $u ()))
+           (Open $u)
+           (if (not (metadata:valid-store? $store))
+             Malformed
+             (case (metadata:occ-id-val $occ-ref)
+               ((None Malformed)
+                ((Some $id)
+                 (case $store
+                   (((MetaStore $facts $fibres $sid)
+                     (let $hits (answers (quote (metadata:q-occ-by-id $fibres $id)))
+                       (if (== $hits ())
+                         (NotFound (OccId $id))
+                         (case (index-atom $hits 0)
+                           (((Occ $oid $atom Retracted) (AlreadyRetracted (OccId $id)))
+                            ((Occ $oid $atom Live)
+                             (let* (($_st (transform:commit-one $fibres
+                                            (take (Occ $id $atom Live))
+                                            (Occ $id $atom Retracted)))
+                                    ($_rm (remove-atom $facts $atom)))
+                               (Retracted (OccId $id) $atom)))
+                            ($bad Malformed))))))
+                    ($bad Malformed))))))))))))
+
+(= (metadata:replace-occ $store $occ-ref $new-atom $new-channels)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $occ-ref)
+       (Open (Unresolved occurrence))
+       (if (metadata:has-var? $new-atom)
+         (Open (Unresolved atom))
+         (if (metadata:has-var? $new-channels)
+           (Open (Unresolved channels))
+           (let $u (union-atom (metadata:collect-unresolved $store)
+                     (union-atom (metadata:collect-unresolved $occ-ref)
+                       (union-atom (metadata:collect-unresolved $new-atom)
+                                   (metadata:collect-unresolved $new-channels))))
+             (if (not (== $u ()))
+               (Open $u)
+               (if (not (metadata:valid-store? $store))
+                 Malformed
+                 (if (not (metadata:data-atom? $new-atom))
+                   (InvalidAtom $new-atom)
+                   (case (metadata:occ-id-val $occ-ref)
+                     ((None Malformed)
+                      ((Some $id)
+                       (case (metadata:normalize-channel-list $new-atom $new-channels)
+                         (((Ok $norm-rows)
+                           (case (metadata:retract-occ $store (OccId $id))
+                             (((Retracted $old-ref $old-atom)
+                               (case (metadata:insert $store $new-atom $new-channels)
+                                 (((Inserted $new-ref $ins-atom)
+                                   (Replaced $old-ref $new-ref $old-atom $ins-atom))
+                                  ($err $err))))
+                              ($err $err))))
+                          ($err $err)))))))))))))))
+
+(= (metadata:set-atom-channel $store $atom $key $val)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $atom)
+       (Open (Unresolved atom))
+       (if (metadata:has-var? $key)
+         (Open (Unresolved channel-key))
+         (if (metadata:has-var? $val)
+           (Open (Unresolved channel-value))
+           (let $u (union-atom (metadata:collect-unresolved $store)
+                     (union-atom (metadata:collect-unresolved $atom)
+                       (union-atom (metadata:collect-unresolved $key)
+                                   (metadata:collect-unresolved $val))))
+             (if (not (== $u ()))
+               (Open $u)
+               (if (not (metadata:valid-store? $store))
+                 Malformed
+                 (if (not (metadata:data-atom? $atom))
+                   (InvalidAtom $atom)
+                   (case (metadata:normalize-channel $key $val)
+                     (((Ok $norm)
+                       (if (if (== $key evidence)
+                             (not (metadata:reports-match-topic? (metadata:reports $norm) $atom))
+                             False)
+                         (InvalidChannel evidence TopicMismatch)
+                         (case $store
+                           (((MetaStore $facts $fibres $sid)
+                             (let* (($old (answers (quote (metadata:q-atom-ch $fibres $atom $key))))
+                                    ($_rm (foldl-atom $old () $a $ov
+                                            (remove-atom $fibres (quote (AtomCh $atom $key $ov)))))
+                                    ($_ad (add-atom $fibres (quote (AtomCh $atom $key $norm)))))
+                               (UpdatedAtom $atom $key $norm)))
+                            ($bad Malformed)))))
+                      ($err $err))))))))))))
+
+; ============================================================================
+; 4. Occurrence inspection, merged atom fibres, evidence readout & sync audit
+; ============================================================================
+
+(= (metadata:live-occ-ids-raw $fibres $atom)
+   (let $rows (answers (quote (metadata:q-occs-for-atom $fibres $atom)))
+     (sort
+       (foldl-atom $rows () $acc $r
+         (case $r
+           (((Occ $id $a Live) (cons-atom $id $acc))
+            ($other $acc)))))))
+
+(= (metadata:occurrences $store $atom)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $atom)
+       (Open (Unresolved atom))
+       (let $u (union-atom (metadata:collect-unresolved $store) (metadata:collect-unresolved $atom))
+         (if (not (== $u ()))
+           (Open $u)
+           (if (not (metadata:valid-store? $store))
+             Malformed
+             (if (not (metadata:data-atom? $atom))
+               (InvalidAtom $atom)
+               (case $store
+                 (((MetaStore $facts $fibres $sid)
+                   (map-atom (metadata:live-occ-ids-raw $fibres $atom) $id (OccId $id)))
+                  ($bad Malformed))))))))))
+
+(= (metadata:all-occurrences $store $atom)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $atom)
+       (Open (Unresolved atom))
+       (let $u (union-atom (metadata:collect-unresolved $store) (metadata:collect-unresolved $atom))
+         (if (not (== $u ()))
+           (Open $u)
+           (if (not (metadata:valid-store? $store))
+             Malformed
+             (if (not (metadata:data-atom? $atom))
+               (InvalidAtom $atom)
+               (case $store
+                 (((MetaStore $facts $fibres $sid)
+                   (let $rows (sort (answers (quote (metadata:q-occs-for-atom $fibres $atom))))
+                     (map-atom $rows $r
+                       (case $r (((Occ $id $a $st) (OccRecord (OccId $id) $st)) ($o Malformed))))))
+                  ($bad Malformed))))))))))
+
+(= (metadata:live-count $store $atom)
+   (let $occs (metadata:occurrences $store $atom)
+     (if (metadata:list? $occs)
+       (if (== $occs ())
+         0
+         (if (== (car-atom $occs) Open)
+           $occs
+           (if (== (car-atom $occs) InvalidAtom)
+             $occs
+             (size-atom $occs))))
+       $occs)))
+
+(= (metadata:occ-channel $store $occ-ref $key)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $occ-ref)
+       (Open (Unresolved occurrence))
+       (if (metadata:has-var? $key)
+         (Open (Unresolved channel-key))
+         (let $u (union-atom (metadata:collect-unresolved $store)
+                   (union-atom (metadata:collect-unresolved $occ-ref)
+                               (metadata:collect-unresolved $key)))
+           (if (not (== $u ()))
+             (Open $u)
+             (if (not (metadata:valid-store? $store))
+               Malformed
+               (if (not (ev:has (metadata:channel-keys) $key))
+                 (InvalidChannel $key UnknownChannel)
+                 (case (metadata:occ-id-val $occ-ref)
+                   ((None Malformed)
+                    ((Some $id)
+                     (case $store
+                       (((MetaStore $facts $fibres $sid)
+                         (let $hits (answers (quote (metadata:q-occ-by-id $fibres $id)))
+                           (if (== $hits ())
+                             (NotFound (OccId $id))
+                             (case (index-atom $hits 0)
+                               (((Occ $oid $atom Retracted) (RetractedOcc (OccId $id)))
+                                ((Occ $oid $atom Live)
+                                 (let $vs (answers (quote (metadata:q-occ-ch $fibres $id $key)))
+                                   (if (== $vs ()) None (Some (index-atom $vs 0)))))
+                                ($bad Malformed))))))
+                        ($bad Malformed))))))))))))))
+
+(= (metadata:occ-channels $store $occ-ref)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $occ-ref)
+       (Open (Unresolved occurrence))
+       (let $u (union-atom (metadata:collect-unresolved $store)
+                           (metadata:collect-unresolved $occ-ref))
+         (if (not (== $u ()))
+           (Open $u)
+           (if (not (metadata:valid-store? $store))
+             Malformed
+             (case (metadata:occ-id-val $occ-ref)
+               ((None Malformed)
+                ((Some $id)
+                 (case $store
+                   (((MetaStore $facts $fibres $sid)
+                     (let $hits (answers (quote (metadata:q-occ-by-id $fibres $id)))
+                       (if (== $hits ())
+                         (NotFound (OccId $id))
+                         (case (index-atom $hits 0)
+                           (((Occ $oid $atom $st)
+                             (let $rows
+                               (foldl-atom (metadata:channel-keys) () $acc $k
+                                 (let $vs (answers (quote (metadata:q-occ-ch $fibres $id $k)))
+                                   (if (== $vs ())
+                                     $acc
+                                     (metadata:snoc $acc (Channel $k (index-atom $vs 0))))))
+                               (OccChannels (OccId $id) $atom $st $rows)))
+                            ($bad Malformed))))))
+                    ($bad Malformed))))))))))))
+
+(= (metadata:fold-channel-values $key $vals)
+   (if (== $vals ())
+     None
+     (let ($first $rest) (decons-atom $vals)
+       (case (foldl-atom $rest (Ok $first) $acc $v
+               (case $acc
+                 (((Ok $cur) (metadata:merge-normalized $key $cur $v))
+                  ($err $err))))
+         (((Ok $merged) (Some $merged))
+          ($err $err))))))
+
+(= (metadata:atom-channel $store $atom $key)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $atom)
+       (Open (Unresolved atom))
+       (if (metadata:has-var? $key)
+         (Open (Unresolved channel-key))
+         (let $u (union-atom (metadata:collect-unresolved $store)
+                   (union-atom (metadata:collect-unresolved $atom)
+                               (metadata:collect-unresolved $key)))
+           (if (not (== $u ()))
+             (Open $u)
+             (if (not (metadata:valid-store? $store))
+               Malformed
+               (if (not (metadata:data-atom? $atom))
+                 (InvalidAtom $atom)
+                 (if (not (ev:has (metadata:channel-keys) $key))
+                   (InvalidChannel $key UnknownChannel)
+                   (case $store
+                     (((MetaStore $facts $fibres $sid)
+                       (let* (($direct (answers (quote (metadata:q-atom-ch $fibres $atom $key))))
+                              ($live-ids (metadata:live-occ-ids-raw $fibres $atom))
+                              ($occ-vals
+                                (foldl-atom $live-ids () $acc $id
+                                  (let $vs (answers (quote (metadata:q-occ-ch $fibres $id $key)))
+                                    (if (== $vs ())
+                                      $acc
+                                      (metadata:snoc $acc (index-atom $vs 0))))))
+                              ($all (union-atom $direct $occ-vals)))
+                         (metadata:fold-channel-values $key $all)))
+                      ($bad Malformed))))))))))))
+
+(= (metadata:atom-channels $store $atom)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $atom)
+       (Open (Unresolved atom))
+       (let $u (union-atom (metadata:collect-unresolved $store)
+                           (metadata:collect-unresolved $atom))
+         (if (not (== $u ()))
+           (Open $u)
+           (if (not (metadata:valid-store? $store))
+             Malformed
+             (if (not (metadata:data-atom? $atom))
+               (InvalidAtom $atom)
+               (let* (($cnt (metadata:live-count $store $atom))
+                      ($rows
+                        (foldl-atom (metadata:channel-keys) () $acc $k
+                          (case (metadata:atom-channel $store $atom $k)
+                            ((None $acc)
+                             ((Some $v) (metadata:snoc $acc (Channel $k $v)))
+                             ($other (metadata:snoc $acc (Channel $k $other))))))))
+                 (AtomChannels $atom (LiveCount $cnt) $rows)))))))))
+
+(= (metadata:valid-live-cut? $live)
+   (if (metadata:list? $live)
+     (foldl-atom $live True $ok $x (if $ok (metadata:data-atom? $x) False))
+     False))
+
+(= (metadata:evidence-at $store $atom $scale $live)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $atom)
+       (Open (Unresolved atom))
+       (if (metadata:has-var? $scale)
+         (Open (Unresolved scale))
+         (if (metadata:has-var? $live)
+           (Open (Unresolved live))
+           (let $u (union-atom (metadata:collect-unresolved $store)
+                     (union-atom (metadata:collect-unresolved $atom)
+                       (union-atom (metadata:collect-unresolved $scale)
+                                   (metadata:collect-unresolved $live))))
+             (if (not (== $u ()))
+               (Open $u)
+               (if (not (metadata:valid-store? $store))
+                 Malformed
+                 (if (not (metadata:data-atom? $atom))
+                   (InvalidAtom $atom)
+                   (if (not (if (dm:exact $scale) (> $scale 0) False))
+                     InvalidScale
+                     (if (not (metadata:valid-live-cut? $live))
+                       InvalidLedger
+                       (case (metadata:atom-channel $store $atom evidence)
+                         ((None (NoEvidence $atom))
+                          ((Some (Conflict $w $d)) (Conflict $w $d))
+                          ((Some (Evidence $rs))
+                           (if (== $rs ())
+                             (NoEvidence $atom)
+                             (rev:at (rev:compile $atom $scale $rs) $live)))
+                          ($other $other))))))))))))))
+
+(= (metadata:annotate-matches $store $atoms $key)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $atoms)
+       (Open (Unresolved atoms))
+       (if (metadata:has-var? $key)
+         (Open (Unresolved channel-key))
+         (let $u (union-atom (metadata:collect-unresolved $store)
+                   (union-atom (metadata:collect-unresolved $atoms)
+                               (metadata:collect-unresolved $key)))
+           (if (not (== $u ()))
+             (Open $u)
+             (if (not (metadata:valid-store? $store))
+               Malformed
+               (if (not (metadata:list? $atoms))
+                 Malformed
+                 (if (not (ev:has (metadata:channel-keys) $key))
+                   (InvalidChannel $key UnknownChannel)
+                   (map-atom $atoms $a (MetaHit $a (metadata:atom-channel $store $a $key))))))))))))
+
+(= (metadata:count-in $xs $target)
+   (foldl-atom $xs 0 $n $x (if (== $x $target) (+ $n 1) $n)))
+
+; Cancel equal occurrences in each run. Even if a sort tie splits
+; an atom across runs, unequal totals force an imbalance in some run.
+; Recount just the candidates in the original bags.
+(= (metadata:unbalanced $facts $tracked)
+   (let* (($left (map-atom $facts $a (quote (Entry $a 1))))
+          ($right (map-atom $tracked $a (quote (Entry $a -1))))
+          ($both (sort (union-atom $left $right)))
+          ((Run $last $delta $found)
+            (foldl-atom $both (Run () 0 ()) (Run $prev $sum $xs) (Entry $atom $sign)
+               (if (== $atom $prev)
+                 (Run $prev (+ $sum $sign) $xs)
+                 (Run $atom $sign (if (== $sum 0) $xs (metadata:set-insert $xs $prev)))))))
+     (sort (if (== $delta 0) $found (metadata:set-insert $found $last)))))
+
+(= (metadata:drift $facts $tracked)
+   (let* (($suspects (metadata:unbalanced $facts $tracked))
+          ($drifts (foldl-atom $suspects () $acc $a
+                    (let* (($sc (metadata:count-in $facts $a))
+                           ($lc (metadata:count-in $tracked $a)))
+                      (if (== $sc $lc) $acc
+                        (metadata:snoc $acc (Drift $a (SpaceCount $sc) (TrackedCount $lc))))))))
+     (if (== $drifts ()) InSync (Drifted $drifts))))
+
+(= (metadata:q-live-atoms $fibres)
+   (match $fibres (Occ $id $atom Live) $atom))
+
+(= (metadata:audit-sync $store)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (let $u (metadata:collect-unresolved $store)
+       (if (not (== $u ()))
+         (Open $u)
+         (if (not (metadata:valid-store? $store))
+           Malformed
+           (let* (((MetaStore $facts $fibres $sid) $store)
+                  ($actual (answers (quote (metadata:q-all-facts $facts))))
+                  ($tracked (answers (quote (metadata:q-live-atoms $fibres)))))
+             (if (== (sort $actual) (sort $tracked))
+               InSync
+               (metadata:drift $actual $tracked))))))))
+
+; ============================================================================
+; 5. Multi-mind store merge (equal atoms meet under declared channel laws)
+; ============================================================================
+
+(= (metadata:copy-live-occs $src-fibres $dst)
+   (let $all (sort (answers (quote (metadata:q-all-occs $src-fibres))))
+     (foldl-atom $all () $acc $r
+       (case $r
+         (((Occ $id $atom Live)
+           (let* (($chs (answers (quote (metadata:q-occ-all-ch $src-fibres $id))))
+                  ($pairs (map-atom $chs $c (case $c (((Channel $k $v) ($k $v)) ($o ()))))))
+             (metadata:insert $dst $atom $pairs)))
+          ($other $acc))))))
+
+(= (metadata:merge-atom-ch-into $dst-fibres $atom $key $val)
+   (let $existing (answers (quote (metadata:q-atom-ch $dst-fibres $atom $key)))
+     (if (== $existing ())
+       (add-atom $dst-fibres (quote (AtomCh $atom $key $val)))
+       (let* (($old (index-atom $existing 0))
+              ((Ok $merged) (metadata:merge-normalized $key $old $val))
+              ($_rm (remove-atom $dst-fibres (quote (AtomCh $atom $key $old)))))
+         (add-atom $dst-fibres (quote (AtomCh $atom $key $merged)))))))
+
+(= (metadata:copy-atom-chs $src-fibres $dst-fibres)
+   (let $all (sort (answers (quote (metadata:q-all-atom-ch $src-fibres))))
+     (foldl-atom $all () $acc $row
+       (case $row
+         (((AtomCh $atom $key $val)
+           (metadata:merge-atom-ch-into $dst-fibres $atom $key $val))
+          ($other $acc))))))
+
+(= (metadata:merge-stores $store-a $store-b)
+   (if (metadata:has-var? $store-a)
+     (Open (Unresolved left-store))
+     (if (metadata:has-var? $store-b)
+       (Open (Unresolved right-store))
+       (let $u (union-atom (metadata:collect-unresolved $store-a)
+                           (metadata:collect-unresolved $store-b))
+         (if (not (== $u ()))
+           (Open $u)
+           (if (metadata:valid-store? $store-a)
+             (if (metadata:valid-store? $store-b)
+               (case (metadata:audit-sync $store-a)
+                 (((Drifted $da) (Drifted Left $da))
+                  (InSync
+                   (case (metadata:audit-sync $store-b)
+                     (((Drifted $db) (Drifted Right $db))
+                      (InSync
+                       (case ($store-a $store-b)
+                         ((((MetaStore $fa $fiba $sida) (MetaStore $fb $fibb $sidb))
+                           (let $out (metadata:new)
+                             (case $out
+                               (((MetaStore $fm $fibm $sidm)
+                                 (let* (($_1 (metadata:copy-live-occs $fiba $out))
+                                        ($_2 (metadata:copy-live-occs $fibb $out))
+                                        ($_3 (metadata:copy-atom-chs $fiba $fibm))
+                                        ($_4 (metadata:copy-atom-chs $fibb $fibm)))
+                                   $out))
+                                ($bad Malformed)))))
+                          ($bad Malformed))))
+                      ($err $err))))
+                  ($err $err)))
+               Malformed)
+             Malformed))))))
+
+; ============================================================================
+; 6. Capability-gated access (never creating authority from facts or metadata)
+; ============================================================================
+
+(= (metadata:valid-gate-scopes? $scopes)
+   (if (metadata:list? $scopes)
+     (if (not (== $scopes ()))
+       (if (foldl-atom $scopes True $ok $s (if $ok (metadata:valid-scope? $s) False))
+         (== (size-atom (unique-atom $scopes)) (size-atom $scopes))
+         False)
+       False)
+     False))
+
+(= (metadata:gate-init-facts $store-sid $gate-sid $scopes)
+   (let* (($base (quote ((GateBound $store-sid $gate-sid))))
+          ($with-sc (foldl-atom $scopes $base $acc $sc
+                      (metadata:snoc $acc (quote (GateScope $sc))))))
+     (if (ev:has $scopes share)
+       (metadata:snoc $with-sc (quote (ShareToken $store-sid $gate-sid)))
+       $with-sc)))
+
+(= (metadata:valid-proposed-out? $out $store-sid $gate-sid $scopes)
+   (case $out
+     ((((ReadAllowed $s $g))
+       (if (== $s $store-sid)
+         (if (== $g $gate-sid) (ev:has $scopes read) False)
+         False))
+      (((ShareCommitted $s $g $atom))
+       (if (== $s $store-sid)
+         (if (== $g $gate-sid)
+           (if (ev:has $scopes share) (metadata:data-atom? $atom) False)
+           False)
+         False))
+      ($other False))))
+
+(= (metadata:valid-committed-out? $out $store-sid $gate-sid $scopes)
+   (case $out
+     ((((ShareCommitted $s $g $atom))
+       (if (== $s $store-sid)
+         (if (== $g $gate-sid)
+           (if (ev:has $scopes share) (metadata:data-atom? $atom) False)
+           False)
+         False))
+      ($other False))))
+
+(= (metadata:valid-gate-history? $events $facts $store-sid $gate-sid $scopes)
+   (let $res
+     (foldl-atom $events (Scan 0 True) $acc $ev
+       (case $acc
+         (((Scan $commits $ok)
+           (if $ok
+             (case $ev
+               (((Event 1 () (Initial $init)) (Scan $commits True))
+                ((Event $eid $parents (Granted $kind))
+                 (Scan $commits (== $kind Rule)))
+                ((Event $eid $parents Revoked) (Scan $commits True))
+                ((Event $eid $parents (Proposed $out))
+                 (Scan $commits (metadata:valid-proposed-out? $out $store-sid $gate-sid $scopes)))
+                ((Event $eid $parents (NoProposal $why)) (Scan $commits True))
+                ((Event $eid $parents (Refused $why)) (Scan $commits True))
+                ((Event $eid $parents (Committed $out))
+                 (if (== $commits 0)
+                   (if (metadata:valid-committed-out? $out $store-sid $gate-sid $scopes)
+                     (Scan 1 True)
+                     (Scan $commits False))
+                   (Scan $commits False)))
+                ($other (Scan $commits False))))
+             (Scan $commits False)))
+          ($b $b))))
+     (case $res
+       (((Scan $commits $ok)
+         (if $ok
+           (if (== $commits 0)
+             (if (ev:has $scopes share)
+               (ev:has $facts (quote (ShareToken $store-sid $gate-sid)))
+               True)
+             (not (ev:has $facts (quote (ShareToken $store-sid $gate-sid)))))
+           False))
+        ($b False)))))
+
+(= (metadata:valid-gate? $gate)
+   (case $gate
+     (((MetaGate $store $w $gate-sid $scopes)
+       (if (metadata:valid-store? $store)
+         (if (metadata:world-handle? $w)
+           (if (== (get-metatype $gate-sid) Grounded)
+             (if (== (type:infer $gate-sid) (Typed String))
+               (if (metadata:valid-gate-scopes? $scopes)
+                 (if (== $scopes (metadata:set-union () $scopes))
+                   (case $store
+                     (((MetaStore $f $fib $store-sid)
+                       (let $hist (world:history $w)
+                         (if (metadata:list? $hist)
+                           (if (>= (size-atom $hist) 2)
+                             (if (== (car-atom $hist) History)
+                               (case (index-atom $hist 1)
+                                 (((Event 1 () (Initial $init))
+                                   (if (== $init (metadata:gate-init-facts $store-sid $gate-sid $scopes))
+                                     (metadata:valid-gate-history? (cdr-atom $hist) (world:facts $w) $store-sid $gate-sid $scopes)
+                                     False))
+                                  ($other False)))
+                               False)
+                             False)
+                           False)))
+                      ($b False)))
+                   False)
+                 False)
+               False)
+             False)
+           False)
+         False))
+      ($other False))))
+
+(= (metadata:open-gate $store $scopes)
+   (if (metadata:has-var? $store)
+     (Open (Unresolved store))
+     (if (metadata:has-var? $scopes)
+       (Open (Unresolved scopes))
+       (let $u (union-atom (metadata:collect-unresolved $store)
+                           (metadata:collect-unresolved $scopes))
+         (if (not (== $u ()))
+           (Open $u)
+           (if (not (metadata:valid-store? $store))
+             Malformed
+             (if (not (metadata:valid-gate-scopes? $scopes))
+               (InvalidChannel permissions $scopes)
+               (case $store
+                 (((MetaStore $facts $fibres $store-sid)
+                   (let* (($norm-sc (metadata:set-union () $scopes))
+                          ($gate-sid (metadata:fresh-tag))
+                          ($init (metadata:gate-init-facts $store-sid $gate-sid $norm-sc))
+                          ($w (world:recorded $init)))
+                     (MetaGate $store $w $gate-sid $norm-sc)))
+                  ($bad Malformed))))))))))
+
+(= (metadata:grant-read $gate)
+   (if (metadata:has-var? $gate)
+     (Open (Unresolved gate))
+     (let $u (metadata:collect-unresolved $gate)
+       (if (not (== $u ()))
+         (Open $u)
+         (if (not (metadata:valid-gate? $gate))
+           Malformed
+           (case $gate
+             (((MetaGate (MetaStore $f $fib $store-sid) $w $gate-sid $scopes)
+               (if (ev:has $scopes read)
+                 (let $g (world:grant $w
+                           (quote (Rule (, (read (GateBound $store-sid $gate-sid))
+                                           (read (GateScope read)))
+                                        (ReadAllowed $store-sid $gate-sid))))
+                   (if (metadata:grant-handle? $g)
+                     $g
+                     (if (== $g sealed) (Denied GateSealed) Malformed)))
+                 (Denied ScopeNotInGate)))
+              ($bad Malformed))))))))
+
+(= (metadata:grant-share $gate $atom)
+   (if (metadata:has-var? $gate)
+     (Open (Unresolved gate))
+     (if (metadata:has-var? $atom)
+       (Open (Unresolved atom))
+       (let $u (union-atom (metadata:collect-unresolved $gate)
+                           (metadata:collect-unresolved $atom))
+         (if (not (== $u ()))
+           (Open $u)
+           (if (not (metadata:valid-gate? $gate))
+             Malformed
+             (if (not (metadata:data-atom? $atom))
+               (InvalidAtom $atom)
+               (case $gate
+                 (((MetaGate (MetaStore $f $fib $store-sid) $w $gate-sid $scopes)
+                   (if (ev:has $scopes share)
+                     (let $g (world:grant $w
+                               (quote (Rule (, (read (GateBound $store-sid $gate-sid))
+                                               (read (GateScope share))
+                                               (take (ShareToken $store-sid $gate-sid)))
+                                            (ShareCommitted $store-sid $gate-sid $atom))))
+                       (if (metadata:grant-handle? $g)
+                         $g
+                         (if (== $g sealed) (Denied GateSealed) Malformed)))
+                     (Denied ScopeNotInGate)))
+                  ($bad Malformed))))))))))
+
+; Verify at the runtime world:history level that $grant is an active (unrevoked)
+; grant owned by $w, distinguishing RevokedGrant from Unauthorized.
+(= (metadata:probe-gate-grant $w $grant)
+   (if (metadata:grant-handle? $grant)
+     (let* (($h0 (world:history $w))
+            ($n0 (size-atom $h0))
+            ($p (propose $grant))
+            ($h1 (world:history $w))
+            ($n1 (size-atom $h1)))
+       (if (== $p unauthorized)
+         Unauthorized
+         (if (== $p revoked)
+           (if (== $n1 (+ $n0 1)) RevokedGrant Unauthorized)
+           (if (== $n1 (+ $n0 1))
+             (Owned $p)
+             Unauthorized))))
+     Unauthorized))
+
+(= (metadata:revoke-grant $gate $grant)
+   (if (metadata:has-var? $gate)
+     (Open (Unresolved gate))
+     (if (metadata:has-var? $grant)
+       (Open (Unresolved grant))
+       (let $u (union-atom (metadata:collect-unresolved $gate)
+                           (metadata:collect-unresolved $grant))
+         (if (not (== $u ()))
+           (Open $u)
+           (if (not (metadata:valid-gate? $gate))
+             Malformed
+             (case $gate
+               (((MetaGate $store $w $gate-sid $scopes)
+                 (case (metadata:probe-gate-grant $w $grant)
+                   ((RevokedGrant (Denied AlreadyRevoked))
+                    ((Owned $p)
+                     (let $res (world:revoke $w $grant)
+                       (if (== $res revoked)
+                         Revoked
+                         (if (== $res sealed) (Denied GateSealed) (Denied NoAuthority)))))
+                    ($bad (Denied NoAuthority)))))
+                ($bad Malformed)))))))))
+
+(= (metadata:perm-includes? $store $atom $scope)
+   (case (metadata:atom-channel $store $atom permissions)
+     (((Some (Perm $caps)) (ev:has $caps $scope))
+      ($other False))))
+
+(= (metadata:authorized-read $gate $grant $atom $key)
+   (if (metadata:has-var? $gate)
+     (Open (Unresolved gate))
+     (if (metadata:has-var? $grant)
+       (Open (Unresolved grant))
+       (if (metadata:has-var? $atom)
+         (Open (Unresolved atom))
+         (if (metadata:has-var? $key)
+           (Open (Unresolved channel-key))
+           (let $u (union-atom (metadata:collect-unresolved $gate)
+                     (union-atom (metadata:collect-unresolved $grant)
+                       (union-atom (metadata:collect-unresolved $atom)
+                                   (metadata:collect-unresolved $key))))
+             (if (not (== $u ()))
+               (Open $u)
+               (if (not (metadata:valid-gate? $gate))
+                 Malformed
+                 (if (not (metadata:data-atom? $atom))
+                   (InvalidAtom $atom)
+                   (if (not (ev:has (metadata:channel-keys) $key))
+                     (InvalidChannel $key UnknownChannel)
+                     (case $gate
+                       (((MetaGate $store $w $gate-sid $scopes)
+                         (if (not (ev:has $scopes read))
+                           (Denied ScopeNotInGate)
+                           (case $store
+                             (((MetaStore $f $fib $store-sid)
+                               (case (metadata:probe-gate-grant $w $grant)
+                                 (((Owned $p)
+                                   (if (== $p no-match)
+                                     (Denied NoAuthority)
+                                     (if (== (preview $p) (quote ((ReadAllowed $store-sid $gate-sid))))
+                                       (if (metadata:perm-includes? $store $atom read)
+                                         (Allowed (metadata:atom-channel $store $atom $key))
+                                         (Denied PermissionNarrowed))
+                                       (Denied NoAuthority))))
+                                  ($bad (Denied NoAuthority)))))
+                              ($bad Malformed)))))
+                        ($bad Malformed)))))))))))))
+
+(= (metadata:propose-share $gate $grant $atom)
+   (if (metadata:has-var? $gate)
+     (Open (Unresolved gate))
+     (if (metadata:has-var? $grant)
+       (Open (Unresolved grant))
+       (if (metadata:has-var? $atom)
+         (Open (Unresolved atom))
+         (let $u (union-atom (metadata:collect-unresolved $gate)
+                   (union-atom (metadata:collect-unresolved $grant)
+                               (metadata:collect-unresolved $atom)))
+           (if (not (== $u ()))
+             (Open $u)
+             (if (not (metadata:valid-gate? $gate))
+               Malformed
+               (if (not (metadata:data-atom? $atom))
+                 (InvalidAtom $atom)
+                 (case $gate
+                   (((MetaGate $store $w $gate-sid $scopes)
+                     (if (not (ev:has $scopes share))
+                       (Denied ScopeNotInGate)
+                       (case $store
+                         (((MetaStore $f $fib $store-sid)
+                           (case (metadata:probe-gate-grant $w $grant)
+                             (((Owned $p)
+                               (if (== $p no-match)
+                                 (Denied AlreadySpent)
+                                 (let $pv (preview $p)
+                                   (if (== $pv (quote ((ShareCommitted $store-sid $gate-sid $atom))))
+                                     (if (ev:has (world:facts $w) (quote (ShareToken $store-sid $gate-sid)))
+                                       (if (> (metadata:live-count $store $atom) 0)
+                                         (if (metadata:perm-includes? $store $atom share)
+                                           (ShareProposal $p $atom (Preview $pv))
+                                           (Denied PermissionNarrowed))
+                                         (Denied AtomNotLive))
+                                       (Denied AlreadySpent))
+                                     (Denied NoAuthority)))))
+                              ($bad (Denied NoAuthority)))))
+                          ($bad Malformed)))))
+                    ($bad Malformed)))))))))))
+
+(= (metadata:commit-share $gate $grant $share-prop)
+   (if (metadata:has-var? $gate)
+     (Open (Unresolved gate))
+     (if (metadata:has-var? $grant)
+       (Open (Unresolved grant))
+       (if (metadata:has-var? $share-prop)
+         (Open (Unresolved proposal))
+         (let $u (union-atom (metadata:collect-unresolved $gate)
+                   (union-atom (metadata:collect-unresolved $grant)
+                               (metadata:collect-unresolved $share-prop)))
+           (if (not (== $u ()))
+             (Open $u)
+             (if (not (metadata:valid-gate? $gate))
+               Malformed
+               (case $share-prop
+                 (((ShareProposal $p $atom (Preview $pv))
+                   (if (metadata:proposal-handle? $p)
+                     (if (metadata:data-atom? $atom)
+                       (case $gate
+                         (((MetaGate $store $w $gate-sid $scopes)
+                           (if (not (ev:has $scopes share))
+                             (Denied ScopeNotInGate)
+                             (case $store
+                               (((MetaStore $f $fib $store-sid)
+                                 (let $expected (quote ((ShareCommitted $store-sid $gate-sid $atom)))
+                                   (if (if (== $pv $expected) (== (preview $p) $expected) False)
+                                     (case (metadata:probe-gate-grant $w $grant)
+                                       (((Owned $live-p)
+                                         (if (if (== $live-p no-match)
+                                               True
+                                               (== (preview $live-p) $expected))
+                                           (if (> (metadata:live-count $store $atom) 0)
+                                             (if (metadata:perm-includes? $store $atom share)
+                                               (case (commit $grant $p)
+                                                 (((Committed $out)
+                                                   (if (ev:has (world:facts $w) (quote (ShareToken $store-sid $gate-sid)))
+                                                     (Denied NoAuthority)
+                                                     (Shared $atom (Committed $out))))
+                                                  ($why (Denied $why))))
+                                               (Denied PermissionNarrowed))
+                                             (Denied AtomNotLive))
+                                           (Denied NoAuthority)))
+                                        ($bad (Denied NoAuthority))))
+                                     Malformed)))
+                                ($bad Malformed)))))
+                          ($bad Malformed)))
+                       Malformed)
+                     Malformed))
+                  ($bad Malformed))))))))))

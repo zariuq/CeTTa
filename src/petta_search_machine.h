@@ -260,6 +260,7 @@ typedef struct {
     /* A completed call with no applicable equation may remain syntax. A
      * matched equation with no returns still completes with no returns. */
     bool unmatched_call_is_value;
+    bool newest_match_first;
     bool empty_result_is_failure;
     /* HE's case: a key with no results is switched on Empty, so the first
      * arm whose pattern matches Empty answers, a variable pattern included,
@@ -339,6 +340,13 @@ typedef struct {
      * is neither leaves the call itself, branches unevaluated, as its value.
      * PeTTa takes any other condition value as false. */
     bool if_keeps_undecided_call;
+    /* The same operand policy used by compiled equation cursors. */
+    Atom *(*scalar_value)(Arena *arena, Atom *op, Atom *x, Atom *y);
+    /* Cold-path refusal for values the source language leaves undecided
+     * (non-Boolean `if` conditions, wrong-kind builtin operands, Error
+     * values): the effect-free run declines so the language's own evaluator
+     * answers the whole query. NULL for PeTTa and HE. */
+    bool (*undecided)(void *context, const Atom *atom);
     /* Use the same body projection as the compiled equation entry. */
     CettaEquationBodyView equation_body_view;
     /* Whether a collected tuple would evaluate further where a binder
@@ -509,12 +517,14 @@ typedef struct {
      * then VALUE with the expression whose answers are the operation's, and
      * `plan` is its plan.  The machine solves it in the operation's place,
      * under the bindings of the one outcome.  `expression` itself is data:
-     * the machine evaluates its elements. */
+     * the machine evaluates its elements. first_answer is the demand
+     * on this operation after its result constraint is accounted for.
+     * It does not impose a limit on its operands. */
     bool (*evaluate_planned)(
         void *context, Space *space, Arena *arena, Atom *expression,
         const PettaPlanNode **plan,
         const Bindings *environment, OutcomeSet *outcomes,
-        CettaCallOutcome *end, const CettaDelayView *delay);
+        CettaCallOutcome *end, const CettaDelayView *delay, bool first_answer);
     /* A strict application whose arguments the machine has computed.  The
      * host applies its operation to those values without evaluating them
      * again, and returns false, adding nothing, when the operation needs

@@ -5,6 +5,10 @@
 ()
 true
 ()
+(true)
+()
+(true)
+()
 ($V0)
 true
 ()
@@ -27,6 +31,10 @@ true
 (4)
 true
 ()
+(true)
+()
+(true)
+()
 ($V0)
 (4 5)
 ()
@@ -40,3 +48,8 @@ true
 (-1 5 9)
 (1 1 1)
 ((offer ann) (offer -5) (offer 3) (offer 4) (offer 3) (offer 9) (winner 1) (winner 5) (winner 6))
+(-10 -4)
+(0 2 2)
+(-2 -1 0 1)
+(9223372036854775808)
+"(Error (domain_error clpfd_expression ann) $V0)"

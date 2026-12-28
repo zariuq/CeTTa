@@ -1,0 +1,29 @@
+true
+true
+true
+false
+true
+true
+true
+true
+1.21
+1.21
+1.32
+((cache_miss 2) (cache_hit 1))
+true
+true
+true
+((fork item item) (fork item item))
+((fork item item) (fork item item))
+((cache_hit 1) (cache_miss 1))
+true
+true
+true
+true
+ok
+ok
+((cache_hit 1) (cache_miss 1))
+true
+ok
+ok
+((cache_bypass 2))

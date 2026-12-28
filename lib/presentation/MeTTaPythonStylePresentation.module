@@ -1,4 +1,4 @@
-{- A Python-style presentation of MeTTa atoms, version 1.1: indentation
+{- A Python-style presentation of MeTTa atoms, version 1.2. Indentation
    delimits blocks.  1.1 reads every text of 1.0 and adds the data look
    f{a, b} and the loop over a list's items, for x of [a, b].
 
@@ -50,6 +50,7 @@
      lambda $x, $y: b            (|-> ($x $y) b)
      let p = e in b   let* p = e, q = f in b
      (a, b)  @e  *e  or and == < > <= >= + - * / %  A -> B
+   In 1.2 $`x-1` names a variable while $x-1 still subtracts one.
    Words: $x is a variable; `any symbol` is a symbol; # starts a comment;
    keywords are soft (a name wherever the grammar cannot take the keyword). -}
 Module MeTTaPythonStylePresentation {
@@ -57,6 +58,7 @@ Module MeTTaPythonStylePresentation {
     Empty Terms {
       comment "#" ;
       token PVar '$' (letter | digit | ["_'"] | ('-' letter))* ;
+      token PQuotedVar '$' '`' ((char - ["`\\"]) | ('\\' ["`\\"]))+ '`' ;
       token PName (letter | '_' | '&') (letter | digit | ["_'"] | ('-' letter) | (':' letter))* ["!?"]? ;
       token PQuoted '`' ((char - ["`\\"]) | ('\\' ["`\\"]))* '`' ;
       token PRaw 'r' '#' '"' ((char - ["\""]) | ('"' (char - ["#"])))* '"' '#' ;
@@ -103,6 +105,7 @@ Module MeTTaPythonStylePresentation {
       EData . Exp7 ::= Exp7 "[" [Exp] "]" ;
 
       EVar       . Exp8 ::= PVar ;
+      EQVar      . Exp8 ::= PQuotedVar ;
       ESym       . Exp8 ::= PName ;
       EQSym      . Exp8 ::= PQuoted ;
       EInt       . Exp8 ::= Integer ;

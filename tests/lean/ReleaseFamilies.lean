@@ -35,6 +35,13 @@ inductive PointAt : Nat → Prop where
 theorem canEliminate {i : Nat} (h : PointAt i) : i = i :=
   @PointAt.rec (fun j _ => j = j) (fun n => Eq.refl n) i h
 
+-- The parameter order matters. A call in the other order returns
+-- a type one universe higher at these two arguments.
+-- Both levels occur only in this asymmetric operation on purpose.
+set_option linter.checkUnivs false in
+def asymmetric.{a,b} : Sort ((imax a b) + 1) := Sort (imax a b)
+def smaller : Type := asymmetric.{1,0}
+
 end Edition
 
 -- Reduction of a quotient lift through a lambda and under application.
@@ -56,3 +63,23 @@ theorem underApplication {α : Sort u} {β : Sort u} (f : α → β) (x : α) :
     apply f (Quot.mk (@Eq α) x) = f x := rfl
 
 end ReadQuot
+
+namespace LevelOwners
+
+theorem small : ∀ {α : Type} {P : Nonempty α → Prop},
+    (∀ a, P (Nonempty.intro a)) → ∀ t, P t :=
+  @Nonempty.rec.{1}
+
+theorem large : ∀ {α : Type 1} {P : Option α → Prop},
+    P none → (∀ a, P (some a)) → ∀ t, P t :=
+  @Option.rec.{0, 1}
+
+theorem classes : ∀ {α : Type} {r : α → α → Prop} {β : Prop} (f : α → β),
+    (∀ a b, r a b → f a = f b) → Quot r → β :=
+  @Quot.lift.{1, 0}
+
+theorem casesOnClass : ∀ {α : Type} {r : α → α → Prop} {P : Quot r → Prop},
+    (∀ a, P (Quot.mk r a)) → ∀ q, P q :=
+  @Quot.ind.{1}
+
+end LevelOwners

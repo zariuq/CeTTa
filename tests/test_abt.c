@@ -18,7 +18,7 @@ enum {
     ABT_DEEP_TERM_DEPTH = CETTA_ABT_MUTATION == 0 ? 100000 : 1000,
     MEMORY_USERS = 24,
     /* The mutations change binders, not the use of memory. */
-    ABT_EXPECTED_CHECKS = 117 + 45 + 22 + 6 + 10 + 10 + 15 + 8 + LAWS +
+    ABT_EXPECTED_CHECKS = 117 + 45 + 22 + 6 + 10 + 10 + 15 + 8 + 6 + LAWS +
         (CETTA_ABT_MUTATION == 0 ? 1 + MEMORY_USERS : 0),
 };
 
@@ -640,6 +640,26 @@ static void test_locally_nameless_seams(Arena *arena,
     CHECK(abt_bind(signature, arena, var(arena, 0), x_body) == NULL,
           "bind rejects a loose canonical index as a name");
 
+    Atom *open_key = node1(arena, "G", var(arena, 0));
+    Atom *under = node2(arena, "Lam", open_key,
+        node2(arena, "Pair", open_key, node1(arena, "G", var(arena, 1))));
+    Atom *abstracted = abt_abstract_at(signature, arena, 1, open_key, under);
+    check_atom_eq("the same syntax below a binder can denote a different subterm",
+                  abstracted, node2(arena, "Lam", var(arena, 0),
+                      node2(arena, "Pair", open_key, var(arena, 1))));
+    check_atom_eq("instantiating the lifted occurrence restores the source",
+                  abt_subst(signature, arena, 0, open_key, abstracted), under);
+    check_atom_eq("a variable key cannot capture a local index",
+                  abt_abstract_at(signature, arena, 2, var(arena, 0),
+                      node2(arena, "Lam", var(arena, 1), var(arena, 0))),
+                  node2(arena, "Lam", var(arena, 2), var(arena, 0)));
+    check_atom_eq("abstraction keeps a constructor label in operator position",
+                  abt_abstract_at(signature, arena, 1, atom_symbol(arena, "G"), open_key),
+                  node1(arena, "G", var(arena, 1)));
+    CHECK(!abt_abstract_at(signature, arena, 0, open_key, type) &&
+          !abt_abstract_at(signature, arena, 0, type, open_key),
+          "both operands of abstraction must fit the ambient context");
+
     Atom *mixed = node2(arena, "App", x, var(arena, 0));
     Atom *mixed_closed = node2(arena, "App", var(arena, 0), var(arena, 0));
     check_atom_eq("close distinguishes a free spelling from a bound index",
@@ -1033,6 +1053,11 @@ static void test_shared_terms(Arena *arena, const AbtSignature *signature) {
     Atom *name = node1(arena, "quote", closed);
     CHECK(abt_alpha_eq(abt_close(signature, arena, name, abt_open(signature, arena, name, open)), open),
           "a name with 2^64 paths");
+    Atom *argument = var(arena, 0);
+    Atom *motive = abt_abstract_at(signature, arena, 1, argument, open);
+    CHECK(motive && abt_scope_check(signature, 2, motive) &&
+          abt_alpha_eq(open, abt_subst(signature, arena, 0, argument, motive)),
+          "an open argument at different depths in a shared term");
 }
 
 static Atom *make_deep_lam(Arena *arena, Atom *type) {

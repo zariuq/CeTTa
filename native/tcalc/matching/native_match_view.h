@@ -1,13 +1,14 @@
 #ifndef TCALC_NATIVE_MATCH_VIEW_H
 #define TCALC_NATIVE_MATCH_VIEW_H
 #include "native_match.h"
+#include "../../mam/cetta_mam_place.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* Opaque host syntax and its complete lexical/ownership context, by value. */
-typedef struct { uint64_t syntax, context; } NmHostValue;
+typedef CettaMamPlace NmHostValue;
 typedef enum {
     NM_VIEW_READY, NM_VIEW_DEFER, NM_VIEW_RESOURCE, NM_VIEW_FAULT, NM_VIEW_INTERRUPTED
 } NmViewStatus;

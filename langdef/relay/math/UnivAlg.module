@@ -1,0 +1,122 @@
+-- Universal-algebra tower authored in the full module_v1 GSLT grammar.
+-- Includes the two-monoid pushout FreeRing and the colliding-join control BadSharedRing.
+
+Module UnivAlg {
+
+  Theory EmptySet() {
+    Types {
+      Elem;
+    }
+    Exports {
+      Elem;
+    }
+  }
+
+  Theory Monoid(s: EmptySet) {
+    s
+      Terms {
+        One  . |- "1" : Elem;
+        Mult . x:Elem, y:Elem |- "(" x "*" y ")" : Elem;
+      }
+      Equations {
+        (Mult (Mult x y) z) == (Mult x (Mult y z));
+        (Mult (One) x) == x;
+        (Mult x (One)) == x;
+      }
+  }
+
+  Theory OppositeMonoid(m: Monoid) {
+    m
+      Replacements {
+        Mult => OppMult . y:Elem, x:Elem |- "(" y "*op" x ")" : Elem;
+      }
+  }
+
+  Theory DerivedMonoid(m: Monoid) {
+    m
+      Equations {
+        (Mult (Mult (One) x) (One)) == x;
+      }
+  }
+
+  Theory CollapsingMonoid(m: Monoid) {
+    m
+      Equations {
+        x == y;
+      }
+  }
+
+  Theory CommutativeMonoid(m: Monoid) {
+    m
+      Replacements {
+        One  => Zero . |- "0" : Elem;
+        Mult => Plus . x:Elem, y:Elem |- "(" x "+" y ")" : Elem;
+      }
+      Equations {
+        (Plus x y) == (Plus y x);
+      }
+  }
+
+  Theory Group(m: Monoid) {
+    m
+      Terms {
+        Inv . x:Elem |- "inv" "(" x ")" : Elem;
+      }
+      Equations {
+        (Mult (Inv x) x) == (One);
+        (Mult x (Inv x)) == (One);
+      }
+  }
+
+  Theory AbelianGroup(g: Group, c: CommutativeMonoid) {
+    g
+      Replacements {
+        One  => Zero . |- "0" : Elem;
+        Mult => Plus . x:Elem, y:Elem |- "(" x "+" y ")" : Elem;
+        Inv  => Neg  . x:Elem |- "(" "-" x ")" : Elem;
+      }
+      \/ c
+  }
+
+  Theory Rig(add: CommutativeMonoid, mult: Monoid) {
+    { add \/ mult }
+      Equations {
+        (Mult x (Plus y z)) == (Plus (Mult x y) (Mult x z));
+        (Mult (Plus x y) z) == (Plus (Mult x z) (Mult y z));
+        (Mult x (Zero)) == (Zero);
+        (Mult (Zero) x) == (Zero);
+      }
+  }
+
+  Theory Ring(r: Rig, add: AbelianGroup) {
+    r \/ add
+  }
+
+  Theory StdMonoid() { Monoid(EmptySet()) }
+  Theory StdCommutativeMonoid() { CommutativeMonoid(Monoid(EmptySet())) }
+  Theory StdGroup() { Group(Monoid(EmptySet())) }
+  Theory StdAbelianGroup() {
+    let s = EmptySet() in (
+    let m = Monoid(s) in (
+    AbelianGroup(Group(m), CommutativeMonoid(m))))
+  }
+
+  Theory FreeRing() {
+    let s = EmptySet() in (
+    let madd = Monoid(s) in (
+    let mmult = Monoid(s) in (
+    let cm = CommutativeMonoid(madd) in (
+    let g = Group(madd) in (
+    let ag = AbelianGroup(g, cm) in (
+    let rg = Rig(cm, mmult) in (
+    Ring(rg, ag))))))))
+  }
+
+  Theory BadSharedRing() {
+    let s = EmptySet() in (
+    let m = Monoid(s) in (
+    Rig(CommutativeMonoid(m), m)))
+  }
+
+  theory FreeRing()
+}

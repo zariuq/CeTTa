@@ -9,13 +9,16 @@
 #      agreed on the exact same N and axioms);
 #   1  if every started run refused the export (`(Refused N ...)` with exit 1,
 #      excluding `(Refused 0 (Unread ...))`) and agreed on the exact verdict line
-#      in `both` mode;
-#   2  otherwise (Unproved, Unread, Failed, signals, accidents/mktemp failure,
+#      (both searches and both cross-replays in `both` mode);
+#   2  otherwise (Declined, Unproved, Unread, Failed, signals, mktemp failure,
 #      malformed/missing verdict, invalid CLI arguments, or any disagreement).
 #
 # Usage:
 #   examples/lean_petta_swi/run_lean_petta.sh [--runtime cetta|swi|both] \
-#       [--budget 155000] [--petta-dir PATH] [--witnesses FILE] EXPORT.ndjson
+#       [--budget 155000] [--policy open|standard|sealed] [--petta-dir PATH] \
+#       [--witnesses FILE] EXPORT.ndjson
+# The default is open. Standard permits the three checked library axioms,
+# and sealed excludes every axiom. The same choice governs fresh replay.
 set -u
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
@@ -23,6 +26,8 @@ REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd) || exit 2
 
 RUNTIME=both
 BUDGET=155000
+POLICY=open
+POLICY_SET=no
 PETTA_DIR="${PETTA_DIR:-$REPO_ROOT/../PeTTa}"
 CETTA_BIN="${CETTA_BIN:-$REPO_ROOT/cetta}"
 WITNESSES=""
@@ -39,11 +44,22 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --runtime)   need_arg "$1" $#; RUNTIME="$2"; shift 2 ;;
         --budget)    need_arg "$1" $#; BUDGET="$2"; shift 2 ;;
+        --policy)
+            need_arg "$1" "$#"
+            if [ "$POLICY_SET" = yes ]; then
+                echo "duplicate --policy" >&2
+                exit 2
+            fi
+            case "$2" in
+                open|standard|sealed) POLICY="$2"; POLICY_SET=yes; shift 2 ;;
+                *) echo "unknown policy (expected open, standard, or sealed)" >&2; exit 2 ;;
+            esac
+            ;;
         --petta-dir) need_arg "$1" $#; PETTA_DIR="$2"; shift 2 ;;
         --cetta)     need_arg "$1" $#; CETTA_BIN="$2"; shift 2 ;;
         --witnesses) need_arg "$1" $#; WITNESSES="$2"; shift 2 ;;
         -h|--help)
-            sed -n '2,20p' "$0"
+            sed -n '2,/^set -u/{ /^#/p; }' "$0"
             exit 0
             ;;
         --)
@@ -74,12 +90,12 @@ if [ $# -gt 0 ]; then
 fi
 
 if [ -z "$EXPORT" ]; then
-    echo "usage: $0 [--runtime cetta|swi|both] [--budget N] [--witnesses FILE] EXPORT.ndjson" >&2
+    echo "usage: $0 [--runtime cetta|swi|both] [--budget N] [--policy NAME] [--witnesses FILE] EXPORT.ndjson" >&2
     exit 2
 fi
 
 case "$BUDGET" in
-    ''|0|*[!0-9]*)
+    ''|0*|*[!0-9]*)
         echo "invalid --budget (expected positive integer): $BUDGET" >&2
         exit 2
         ;;
@@ -117,6 +133,7 @@ metta_escape() {
 REPO_ESC=$(metta_escape "$REPO_ROOT") || exit 2
 EXPORT_ESC=$(metta_escape "$EXPORT_ABS") || exit 2
 
+. "$SCRIPT_DIR/proof_process.sh" || exit 2
 WORKDIR=$(mktemp -d) || exit 2
 cleanup() {
     rm -rf "$WORKDIR"
@@ -125,6 +142,16 @@ trap cleanup EXIT
 trap 'cleanup; exit 2' INT TERM HUP
 
 is_verified_verdict() {
+    # The kernel checks the format. A zero count also requires a
+    # single input record and cannot carry an assumption list.
+    if [ "$1" = '(Verified 0)' ]; then
+        [ -f "$EXPORT_ABS" ] && awk 'NR > 1 { exit 1 } END { if (NR != 1 || !NF) exit 1 }' "$EXPORT_ABS"
+        return
+    fi
+    if [ "$POLICY" != open ]; then
+        printf '%s\n' "$1" | grep -Eq '^\(Verified [1-9][0-9]*\)$'
+        return
+    fi
     printf '%s\n' "$1" | grep -Eq '^\(Verified [1-9][0-9]*( \(Assuming .+\))?\)$'
 }
 
@@ -132,7 +159,12 @@ is_refused_verdict() {
     case "$1" in
         '(Refused 0 (Unread '*) return 1 ;;
     esac
-    printf '%s\n' "$1" | grep -Eq '^\(Refused [0-9]+ .+\)$'
+    printf '%s\n' "$1" | grep -Eq '^\(Refused [0-9]+ (End|InvalidUtf8|\(InvalidUtf8 [0-9]+\)|".*")\)$'
+}
+
+is_policy_decline() {
+    [ "$1" -eq 2 ] && [ "$POLICY" != open ] &&
+        printf '%s\n' "$2" | grep -Eq '^\(Declined [0-9]+ \(AxiomPolicy \(.+\)\)\)$'
 }
 
 last_nonempty_line() {
@@ -165,37 +197,39 @@ run_swi_file() {
     body="$1"
     tmp="$WORKDIR/run.metta"
     printf '%s\n' "$body" > "$tmp" || return 2
-    (cd "$REPO_ROOT" && sh "$PETTA_DIR/run.sh" --silent "$tmp")
+    (cd "$REPO_ROOT" && run_proof_engine sh "$PETTA_DIR/run.sh" --silent "$tmp")
 }
 
 run_swi_search() {
     aloud="$1"
     run_swi_file "!(import! &self \"$REPO_ESC/lib/petta/swi_stdlib_shim.metta\")
+!(swi:foreground-gc)
 !(swi:set-entry-dir \"$REPO_ESC\")
 !(import! &self \"lib/lean_search.metta\")
-!(search:main \"$EXPORT_ESC\" $BUDGET $aloud)"
+!(search:main-with \"$POLICY\" \"$EXPORT_ESC\" $BUDGET $aloud)"
 }
 
 run_swi_replay() {
     wfile="$1"
     wfile_esc=$(metta_escape "$wfile") || return 2
     run_swi_file "!(import! &self \"$REPO_ESC/lib/petta/swi_stdlib_shim.metta\")
+!(swi:foreground-gc)
 !(swi:set-entry-dir \"$REPO_ESC\")
 !(import! &self \"lib/lean_check.metta\")
-!(check:main \"$EXPORT_ESC\" \"$wfile_esc\")"
+!(check:main-with \"$POLICY\" \"$EXPORT_ESC\" \"$wfile_esc\")"
 }
 
 run_cetta_search() {
     aloud="$1"
-    (cd "$REPO_ROOT" && "$CETTA_BIN" --lang petta --no-results -e \
-        "!(import! &self \"lib/lean_search.metta\") !(search:main \"$EXPORT_ESC\" $BUDGET $aloud)")
+    (cd "$REPO_ROOT" && run_proof_engine "$CETTA_BIN" --lang petta --no-results -e \
+        "!(import! &self \"lib/lean_search.metta\") !(search:main-with \"$POLICY\" \"$EXPORT_ESC\" $BUDGET $aloud)")
 }
 
 run_cetta_replay() {
     wfile="$1"
     wfile_esc=$(metta_escape "$wfile") || return 2
-    (cd "$REPO_ROOT" && "$CETTA_BIN" --lang petta --no-results -e \
-        "!(import! &self \"lib/lean_check.metta\") !(check:main \"$EXPORT_ESC\" \"$wfile_esc\")")
+    (cd "$REPO_ROOT" && run_proof_engine "$CETTA_BIN" --lang petta --no-results -e \
+        "!(import! &self \"lib/lean_check.metta\") !(check:main-with \"$POLICY\" \"$EXPORT_ESC\" \"$wfile_esc\")")
 }
 
 run_single() {
@@ -281,9 +315,13 @@ case "$RUNTIME" in
             exit 2
         fi
 
-        if [ "$s_swi" -eq 0 ]; then
+        # A refusal can depend on witnesses for the whole accepted prefix
+        # and a checked counterexample at the failing declaration.
+        # A policy decline has a checked prefix and a checked type too.
+        if [ "$s_swi" -eq 0 ] || [ "$s_swi" -eq 1 ] ||
+           { is_policy_decline "$rc_swi" "$v_swi" && is_policy_decline "$rc_cet" "$v_cet"; }; then
             if [ "$v_swi" != "$v_cet" ]; then
-                echo "DISAGREEMENT on Verified verdict between SWI-PeTTa and CeTTa-PeTTa" >&2
+                echo "DISAGREEMENT on verdict between SWI-PeTTa and CeTTa-PeTTa" >&2
                 exit 2
             fi
             sed '$d' "$out_swi" > "$w_swi" || exit 2
@@ -305,19 +343,13 @@ case "$RUNTIME" in
             printf 'Cross-replay CeTTa->SWI (rc=%d): %s\n' "$rc_rs" "$v_rs" || exit 2
             sc_rc=$(classify_run "$rc_rc" "$v_rc" "$n_rc" 1)
             sc_rs=$(classify_run "$rc_rs" "$v_rs" "$n_rs" 1)
-            if [ "$sc_rc" -ne 0 ] || [ "$sc_rs" -ne 0 ] || [ "$v_rc" != "$v_swi" ] || [ "$v_rs" != "$v_cet" ]; then
+            if [ "$n_rc" -ne 1 ] || [ "$n_rs" -ne 1 ] ||
+               [ "$rc_rc" -ne "$rc_swi" ] || [ "$rc_rs" -ne "$rc_cet" ] ||
+               [ "$sc_rc" -ne "$s_swi" ] || [ "$sc_rs" -ne "$s_cet" ] || [ "$v_rc" != "$v_swi" ] || [ "$v_rs" != "$v_cet" ]; then
                 echo "CROSS-REPLAY MISMATCH or FAILURE" >&2
                 exit 2
             fi
-            exit 0
-        fi
-
-        if [ "$s_swi" -eq 1 ]; then
-            if [ "$v_swi" != "$v_cet" ]; then
-                echo "DISAGREEMENT on Refused verdict between SWI-PeTTa and CeTTa-PeTTa" >&2
-                exit 2
-            fi
-            exit 1
+            exit "$s_swi"
         fi
         exit 2
         ;;

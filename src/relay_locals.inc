@@ -25,7 +25,7 @@ static bool relay_plain(TmMachine *m, const Atom *term) {
 static int relay_match_slots(TmMachine *m, TmScope *scope, Atom *pattern, Atom *datum) {
     TmPairs pairs = {0};
     bool open = false;
-    int result = push_pair(&pairs, (TmPair){pattern, datum, 0, false}) ? 1 : -1;
+    int result = push_pair(&pairs, (TmPair){.left = pattern, .right = datum}) ? 1 : -1;
     while (result == 1 && pairs.len) {
         TmPair pair = pairs.items[--pairs.len];
         Atom *left = pair.left, *right = pair.right;
@@ -58,8 +58,9 @@ static int relay_match_slots(TmMachine *m, TmScope *scope, Atom *pattern, Atom *
             abt_signature_lookup(&m->program->binders, right->expr.elems[0]->sym_id,
                                  (uint32_t)(right->expr.len - 1)) : NULL;
         for (CettaExprIndex i = 0; result == 1 && i < left->expr.len; ++i)
-            if (!push_pair(&pairs, (TmPair){left->expr.elems[i], right->expr.elems[i],
-                    pair.depth + (entry && i ? entry->depths[i - 1] : 0), pair.opened})) result = -1;
+            if (!push_pair(&pairs, (TmPair){.left = left->expr.elems[i], .right = right->expr.elems[i],
+                    .depth = pair.depth + (entry && i ? entry->depths[i - 1] : 0),
+                    .opened = pair.opened})) result = -1;
     }
     if (pairs.items != pairs.local) free(pairs.items);
     return result == 1 && open ? 2 : result;
@@ -76,8 +77,19 @@ static int relay_match_slots(TmMachine *m, TmScope *scope, Atom *pattern, Atom *
  * 0 where it has no reading and -1 for a resource failure. */
 static int relay_local_value(TmMachine *m, TmBranch *b, Atom **datum) {
     if (!m->query.relay || m->answer_use == TM_WITH_BINDINGS || m->exports || m->transaction ||
-        b->collector != &m->root || b->retry_constraints || b->bindings.prime_ext ||
+        b->retry_constraints || b->bindings.prime_ext ||
         b->bindings.eq_len || m->program->mixed.in_term_binders || !*datum) return 2;
+    /* A collector publishes substitutions visible to its caller. A
+     * lexical pattern against a closed exact value can assign only its
+     * own slots, so there is no such substitution. Keep every other
+     * kind of nested match with the solver, including syntax awaiting
+     * binder resolution and handles whose printed id is an integer. */
+    if (b->collector != &m->root) {
+        uint32_t facts = (*datum)->structural_facts;
+        if (!(facts & ATOM_STRUCTURAL_FACTS_VALID) || !(facts & ATOM_STRUCTURAL_EXACT) ||
+            (facts & (ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID | ATOM_STRUCTURAL_HAS_RATIONAL)) ||
+            atom_may_mention_binder(*datum) || atom_may_be_contextual(*datum)) return 2;
+    }
     Atom *read = match_syntax(m, *datum);
     if (!read) return tm_capacity_failed() ? -1 : 0;
     int status = 1;

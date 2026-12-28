@@ -79,3 +79,23 @@
    (let $_ (#< $x 3) (case $key ($arm ($z other)))))
 !(delayed-arm (a) (quote ((cons a ()) first)))
 !(delayed-arm (quote (cons a ())) (quote ((cons a ()) first)))
+
+; A closed cons pattern still selects a list, even inside another
+; constructor. Quoted cons in an equality remains ordinary data.
+(= (literal-select $v) (case $v (((cons (F x) ()) ok) ($_ no))))
+(= (literal-embedded $v) (case $v (((Box (cons (F x) ())) yes) ($_ no))))
+(= (literal-bind $v) (let (cons (F x) ()) $v ok))
+(= (literal-head (cons (F x) ())) yes)
+(= (literal-head $v) other)
+(= (literal-meet $v) (if (== (quote (cons (F x) ())) $v) yes no))
+!(literal-select ((F x)))
+!(literal-select ((F z)))
+!(literal-select (quote (cons (F x) ())))
+!(literal-embedded (Box ((F x))))
+!(literal-embedded (Box (quote (cons (F x) ()))))
+!(collapse (literal-bind ((F x))))
+!(collapse (literal-bind (quote (cons (F x) ()))))
+!(collapse (literal-head ((F x))))
+!(collapse (literal-head (quote (cons (F x) ()))))
+!(literal-meet ((F x)))
+!(literal-meet (quote (cons (F x) ())))

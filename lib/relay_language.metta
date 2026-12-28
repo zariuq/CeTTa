@@ -30,6 +30,6 @@
 (= (lang:change (LanguageSpace $name $space) $old $new)
    (let* (((Declared $left) (lang:elaborate $old))
           ((Declared $right) (lang:elaborate $new)))
-         (if (empty? (transform $space (, (take $left) (take (Authored $old $left)))
+         (if (empty? (transform:commit-one $space (, (take $left) (take (Authored $old $left)))
                                   (, $right (Authored $new $right))))
              Unchanged Changed)))

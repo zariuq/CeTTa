@@ -16,10 +16,11 @@ typedef enum {
     TM_DATA, TM_CALL, TM_HOLD, TM_COPY_TERM, TM_RUN, TM_LET, TM_CHOICE, TM_FAIL,
     TM_COLLECT, TM_REFLECT, TM_SERIALIZE, TM_COUNT, TM_EMPTY, TM_MATCH,
     TM_LET_STAR, TM_CASE, TM_EQUAL, TM_TYPE, TM_MAP, TM_FILTER, TM_FOLDL, TM_IF, TM_CHECK, TM_UNIFY, TM_EFFECT, TM_FOLD, TM_DELAY, TM_FORCE, TM_NEW,
-    TM_IN
+    TM_IN, TM_FIRST
 } TmOpcode;
 
 typedef enum { TM_ORDER_CANONICAL, TM_ORDER_ANY, TM_ORDER_INVALID } TmOrder;
+typedef enum { TM_RESULT_VALUES, TM_HELD_TUPLE, TM_ALTERNATIVES } TmScatter;
 typedef enum { TM_DEMAND_DEFAULT, TM_DEMAND_HELD, TM_DEMAND_VALUE } TmDemand;
 
 static inline bool tm_capacity_failed(void) {
@@ -32,7 +33,8 @@ struct TmCode {
     bool compiled;
     bool lexical;
     bool contextual;
-    bool superpose;
+    bool authored;  /* a local equation selected before demanding the operands */
+    TmScatter scatter;
     /* Authored operand positions, starting at one. Zero means no binder. */
     uint8_t binding;
     TmOrder order;
@@ -100,6 +102,7 @@ typedef struct TmStrategy {
     SymbolId head;
     Atom *declaration;
     uint32_t arity, demanded;
+    bool capture;  /* close the other operands as computations */
     uint32_t *order;
     Atom *error;
     struct TmStrategy *next;
@@ -167,6 +170,7 @@ typedef struct TmProgram {
     /* One adaptive entry per theory. Access is serialized by the
      * evaluation runtime, like the mutable register image it owns. */
     struct RelayImage *auto_method;
+    struct RelayPureCache *pure_cache;
     struct RelayAdmission *admission;
     Arena arena;
     TmSignature *signature;
@@ -177,6 +181,7 @@ typedef struct TmProgram {
     uint32_t *visits;
     TmEquationKey *by_head;
     size_t len;
+    CettaU64Index overrides;  /* default Relay operations defined in this space */
     CettaU64Index declaration_index;
     TmDeclaration *declarations;
     uint32_t declaration_count;
@@ -243,6 +248,10 @@ SymbolId tm_equation_head(const Atom *term);
 void tm_equation_range(const TmProgram *program, SymbolId head,
     size_t *begin, size_t *end);
 TmOpcode tm_expression_opcode(const Atom *source, bool relay);
+bool tm_relay_default(TmOpcode op, const Atom *head);
+static inline uint64_t tm_call_key(SymbolId head, uint32_t arity) {
+    return ((uint64_t)arity << 32) | head;
+}
 bool tm_local_pattern(const Atom *pattern);
 TmCode *tm_compile_in(TmText *text, const Space *home, Atom *source);
 /* Whether TEXT calls a word that is no module's name and no operation. */
@@ -256,6 +265,8 @@ void tm_program_release(TmProgram *program);
 struct CettaTmettaRuntime *tm_runtime(CettaLibraryContext *context);
 BindingsFrameSchema *tm_schema(Atom *source);
 void tm_relay_image_drop(struct RelayImage *entry);
+void tm_relay_pure_drop(struct RelayPureCache *cache);
+bool tm_handle_value(const Atom *value);
 TmAnswers *tm_answers_get(CettaLibraryContext *context, Atom *value);
 Atom *tm_answers_publish(CettaLibraryContext *context, Arena *output,
     const AnswerBank *bank, const CettaIndex *order, bool ordered,
@@ -264,6 +275,8 @@ int tm_answers_canonical_order(CettaLibraryContext *context, Arena *arena,
     const TmAnswers *answers, CettaIndex *order);
 int tm_answers_closed_values(Arena *arena, const TmAnswers *answers, Bindings *caller,
                             Atom **values);
+int tm_answers_equal(CettaLibraryContext *context, Arena *arena, Bindings *caller,
+    Atom *left, Atom *right, bool *equal);
 int tm_answer_open(Arena *arena, const AnswerRecord *record, Bindings *caller,
     Atom **value);
 bool tm_is_sequence_operation(SymbolId head, uint32_t arity);

@@ -82,6 +82,7 @@ static Space *relay_bag(TmMachine *m, Atom *facts, CettaExprIndex first) {
 
 static bool relay_tagged(Atom *, const char *);
 #include "relay_history.inc"
+#include "relay_origins.inc"
 
 static Atom *relay_facts(TmMachine *m, Space *space) {
     CettaCount n = space_length64(space);
@@ -107,7 +108,7 @@ static Atom *relay_issue(TmMachine *m, Atom *owner, Atom *rule, RelayHistory *h,
             atom_has_vars(premise) || !relay_data(premise))
             return atom_symbol(a, "invalid-premise");
         RelayJudgment j = relay_judge(m->program, a, &m->episode,
-            premise->expr.elems[1], premise->expr.elems[2], NULL, RELAY_SYNTHESIZE);
+            premise->expr.elems[1], premise->expr.elems[2], NULL, RELAY_SYNTHESIZE, NULL);
         if (m->episode.completion != CETTA_EVAL_COMPLETE) return NULL;
         if (j.declaration || j.outcome != CETTA_NIK_OUTCOME_ESTABLISHED)
             return relay_failed_judgment(a, j, premise);
@@ -165,6 +166,16 @@ static bool relay_stage(RelayProposal *p, TmTransaction *t, const AnswerBank *ma
     if (t->len && t->spaces[0].changed) {
         p->after = t->spaces[0].prepared;
         t->spaces[0].prepared = NULL;
+        CettaCount before = space_length64(t->only), after = space_length64(p->after);
+        p->stable = !t->opaque && before >= t->removed_len && after >= made->len &&
+            before - t->removed_len == after - made->len;
+        if (p->stable && t->removed_len) {
+            size_t bytes = t->removed_len * sizeof *t->removed;
+            p->removed = arena_alloc(&p->arena, bytes);
+            if (!p->removed) return false;
+            memcpy(p->removed, t->removed, bytes);
+            p->removed_len = t->removed_len;
+        }
     }
     return p->made != NULL;
 }
@@ -200,7 +211,7 @@ static bool relay_tagged(Atom *x, const char *tag) {
 }
 
 static bool relay_guest_allowed(TmMachine *m) {
-    if (!m->episode.budget_limited || m->episode.budget_initial == UINT64_MAX) return true;
+    if (!m->episode.budget_limited) return true;
     /* The guest's internal budget is not a debit in this episode. */
     m->episode.completion = CETTA_EVAL_INCOMPLETE_FUEL;
     return false;
@@ -319,23 +330,38 @@ static Atom *relay_successors(TmMachine *m, Space *s, RelayGrant *g, uint64_t id
     return atom_expr(a, offers, count + 1);
 }
 
-static Atom *relay_offer(TmMachine *m, TmBranch *b, Space *s, RelayGrant *g, uint64_t id) {
+static RelayProposal *relay_prepare_rule(TmMachine *m, TmBranch *b, Space *s, uint64_t id,
+                                         Atom *sources, Atom *outputs, Atom *members,
+                                         CettaTransformRoute route) {
     RelayProposal *p = calloc(1, sizeof *p);
     if (!p || !arena_try_init_detached(&p->arena)) { free(p); return NULL; }
     p->before = space_read_token(s);
     p->grant = id;
-    /* Reopen the schema on every attempt. Its variables are not a channel
-     * for exporting bindings to the caller. */
-    Atom *rule = fresh_variant(m, &b->bindings, g->rule, false);
-    if (!rule) { relay_free_proposal(p); return NULL; }
+    p->route = route;
+    p->interpretation = m->program->token;
+    if (members && !(p->members = atom_deep_copy(&p->arena, members))) {
+        relay_free_proposal(p);
+        return NULL;
+    }
     Atom *fields[] = {atom_symbol(&m->arena, "transform"), atom_symbol(&m->arena, "world:here"),
-                      rule->expr.elems[1], rule->expr.elems[2]};
+                      sources, outputs};
     Atom *call = fields[0] && fields[1] ? atom_expr(&m->arena, fields, 4) : NULL;
-    if (!call || !transform(m, b, call, p) || m->active != b ||
+    if (!call || !transform(m, b, call, p, NULL, NULL) || m->active != b ||
         m->episode.completion != CETTA_EVAL_COMPLETE || m->error) {
         relay_free_proposal(p);
         return NULL;
     }
+    return p;
+}
+
+static Atom *relay_offer(TmMachine *m, TmBranch *b, Space *s, RelayGrant *g, uint64_t id) {
+    /* Reopen the schema on every attempt. Its variables are not a channel
+     * for exporting bindings to the caller. */
+    Atom *rule = fresh_variant(m, &b->bindings, g->rule, false);
+    if (!rule) return NULL;
+    RelayProposal *p = relay_prepare_rule(m, b, s, id, rule->expr.elems[1], rule->expr.elems[2],
+                                          NULL, (CettaTransformRoute){0});
+    if (!p) return NULL;
     if (!p->made) { relay_free_proposal(p); return atom_symbol(&m->arena, "no-match"); }
     return relay_publish(m, relay_proposal_kind, p, relay_free_proposal);
 }
@@ -360,22 +386,42 @@ static Atom *relay_refuse(TmMachine *m, RelayWorld *world, RelayProposal *local,
     return answer;
 }
 
+#include "relay_together.inc"
+
+/* Also used by a guarded continuation. Checking is not a history
+ * event, a new selection, or a consumption of the proposal. */
+static const char *relay_denial(TmMachine *m, RelayWorld *world, RelayProposal *p,
+                                RelayGrant **grants, CettaExprLen count, bool recheck,
+                                int64_t *withdrawn) {
+    for (CettaExprIndex i = 0; i < count; ++i)
+        if (grants[i]->revoked) {
+            if (withdrawn) *withdrawn = grants[i]->withdrawn;
+            return "revoked";
+        }
+    if (!p) return "unauthorized";
+    if (p->consumed) return "spent";
+    for (CettaExprIndex i = 0; i < count; ++i)
+        if (!relay_grant_current(m, grants[i])) return "changed-theory";
+    if (!recheck && !space_read_token_matches_live_space(p->before, world->space)) return "stale";
+    return NULL;
+}
+
 static Atom *relay_commit(TmMachine *m, RelayWorld *world, RelayProposal *p, uint64_t grant,
-                          Atom *members, RelayGrant **grants, CettaExprLen count) {
+                          Atom *members, RelayGrant **grants, CettaExprLen count, TmBranch *recheck) {
     Arena *a = &m->arena;
     Space *s = world->space;
-    bool same = p && p->grant == grant && (members ?
-        p->members && atom_eq(members, p->members) : !p->members);
-    for (CettaExprIndex i = 0; i < count; ++i)
-        if (grants[i]->revoked)
-            return relay_refuse(m, world, same ? p : NULL, grants[i]->withdrawn, "revoked");
-    if (!same) return relay_refuse(m, world, NULL, 0, "unauthorized");
-    if (p->consumed) return relay_refuse(m, world, p, 0, "spent");
-    for (CettaExprIndex i = 0; i < count; ++i)
-        if (!relay_grant_current(m, grants[i]))
+    if (p && (p->grant != grant || (members ?
+        !p->members || !atom_eq(members, p->members) : p->members != NULL))) p = NULL;
+    int64_t withdrawn = 0;
+    const char *why = relay_denial(m, world, p, grants, count, recheck != NULL, &withdrawn);
+    if (why) return relay_refuse(m, world, p, withdrawn, why);
+    if (recheck) {
+        if (!space_theory_token_matches_live_space(p->interpretation, m->space))
             return relay_refuse(m, world, p, 0, "changed-theory");
-    if (!space_read_token_matches_live_space(p->before, s))
-        return relay_refuse(m, world, p, 0, "stale");
+        if (space_read_token_matches_live_space(p->before, s))
+            return atom_symbol(a, "current");
+        return relay_together(m, recheck, world, grants, members, p);
+    }
     Atom *out = atom_deep_copy(a, p->made);
     Atom *receipt = out ? atom_expr2(a, atom_symbol(a, "Committed"), out) : NULL;
     if (!receipt) return NULL;
@@ -386,9 +432,15 @@ static Atom *relay_commit(TmMachine *m, RelayWorld *world, RelayProposal *p, uin
         event = relay_prepare_event(h, &h->arena, "Committed", out, parents, 2);
         if (!event) return NULL;
     }
-    if (p->after && !space_publish_native_replacements(&s, &p->after, &p->before, 1))
+    RelayOrigins *next = NULL;
+    if (p->after && world->origins && !(next = relay_advance_origins(world->origins, p)))
+        return NULL;
+    if (p->after && !space_publish_native_replacements(&s, &p->after, &p->before, 1)) {
+        free(next);
         return relay_refuse(m, world, p, 0, "not-published");
+    }
     /* Publish and link without allocating or calling user code. */
+    if (next) { free(world->origins); world->origins = next; }
     if (h) p->published = h->version = relay_link_event(h, event);
     p->consumed = true;
     if (p->after) { relay_free_space(p->after); p->after = NULL; }
@@ -471,8 +523,9 @@ static bool relay_world_call(TmMachine *m, TmBranch *b, Atom *call, bool *handle
     bool offer = n == 2 && tm_named(xs[0], "propose");
     bool view = n == 2 && tm_named(xs[0], "preview");
     bool commit = n == 3 && tm_named(xs[0], "commit");
+    bool recheck = n == 3 && tm_named(xs[0], "world:revalidate");
     if (!create && !inspect && !history && !fork && !issue && !revoke && !offer && !view &&
-        !commit && !mailbox && !address && !unlock && !seal)
+        !commit && !recheck && !mailbox && !address && !unlock && !seal)
         return true;
     *handled = true;
     Arena *a = &m->arena;
@@ -494,9 +547,12 @@ static bool relay_world_call(TmMachine *m, TmBranch *b, Atom *call, bool *handle
     } else if (view) {
         RelayProposal *p = cetta_native_handle_get_owned(m->context, xs[1], relay_proposal_kind);
         answer = p ? atom_deep_copy(a, p->made) : atom_symbol(a, "not-proposed");
-    } else if ((offer || commit) && relay_tagged(xs[1], "Joint")) {
-        answer = relay_joint(m, xs[1], commit ? xs[2] : NULL);
-        if (m->episode.completion != CETTA_EVAL_COMPLETE) return true;
+    } else if (recheck && !relay_tagged(xs[1], "Together")) {
+        answer = atom_symbol(a, "requires-team");
+    } else if ((offer || commit || recheck) &&
+               (relay_tagged(xs[1], "Joint") || relay_tagged(xs[1], "Together"))) {
+        answer = relay_joint(m, b, xs[1], offer ? NULL : xs[2], recheck);
+        if (m->error || m->active != b || m->episode.completion != CETTA_EVAL_COMPLETE) return true;
     } else if (offer || commit) {
         uint64_t id;
         RelayGrant *g = cetta_native_handle_get_owned(m->context, xs[1], relay_grant_kind);
@@ -506,6 +562,8 @@ static bool relay_world_call(TmMachine *m, TmBranch *b, Atom *call, bool *handle
         else if (offer && g->revoked) answer = relay_refuse(m, world, NULL, g->withdrawn, "revoked");
         else if (offer && !relay_grant_current(m, g))
             answer = relay_refuse(m, world, NULL, 0, "changed-theory");
+        else if (relay_tagged(g->rule, "Participant"))
+            answer = relay_refuse(m, world, NULL, 0, "requires-team");
         else if (offer) {
             Space *s = world->space;
             answer = relay_tagged(g->rule, "Transform") ?
@@ -515,7 +573,7 @@ static bool relay_world_call(TmMachine *m, TmBranch *b, Atom *call, bool *handle
             answer = relay_record_offers(m, world->history, &g, 1, answer);
         } else {
             RelayProposal *p = cetta_native_handle_get_owned(m->context, xs[2], relay_proposal_kind);
-            answer = relay_commit(m, world, p, id, NULL, &g, 1);
+            answer = relay_commit(m, world, p, id, NULL, &g, 1, NULL);
         }
     } else {
         RelayWorld *world = relay_world(m, xs[1]);
@@ -544,7 +602,7 @@ static bool relay_world_call(TmMachine *m, TmBranch *b, Atom *call, bool *handle
             bool scoped = relay_tagged(r, "Transform") &&
                 (r->expr.len == 2 || (r->expr.len == 3 && relay_projection(r->expr.elems[2]))) &&
                 r->expr.elems[1]->kind == ATOM_EXPR && relay_portable(r);
-            if (!local && !scoped) {
+            if (!local && !scoped && !relay_participant(r)) {
                 raise_error(m, call, "ExpectedRule");
                 return true;
             }

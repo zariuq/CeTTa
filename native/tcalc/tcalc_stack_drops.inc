@@ -42,7 +42,8 @@
  *   made as many since the last time as were needed then. So as long as they do, no more is done again than is done for
  *   the first time, and after that each question comes again once at most. Nobody can remember all that is gone, so a
  *   sample tells how much of it is done again (keep_sample). A collection takes time for each term of the table, and there
- *   is one only when a call has made more than a small share of them. */
+ *   is one only when a call has made more than a small share of them. A sequence of smaller calls can still fill
+ *   the room with questions. Their local compaction visits only entries made by the call that just ended. */
 
 /* A question stays with its answers. This stands beside its new number, which is smaller. */
 #define WITH_ANSWERS BY_STACK
@@ -60,8 +61,9 @@ typedef struct {
 } call_end;
 
 /* In bytes, with the place of each question in `known`, which is about half empty. */
-static size_t size_with(size_t terms, size_t questions, size_t answers) {
-  return terms + questions * (sizeof(stack_question) + 2 * sizeof(TcTripleEntry)) + answers * sizeof(stack_answer);
+static size_t size_with(size_t terms, const answer_stack *s) {
+  return terms + s->nquestions * (sizeof(stack_question) + 2 * sizeof(TcTripleEntry)) +
+         s->nanswers * sizeof(stack_answer) + s->live_masks * sizeof(stack_mask_slot);
 }
 
 static size_t twice(size_t bytes) { return bytes > SIZE_MAX / 2 ? SIZE_MAX : 2 * bytes; }
@@ -84,7 +86,7 @@ static void set_full(run *r) {
   TcTermRoom *room = r->views.room;
   s->full = SIZE_MAX;
   if (!room || r->keeps_steps) return;
-  size_t size = size_with(s->size, s->nquestions, s->nanswers), more = size > room->behind ? size - room->behind : 0;
+  size_t size = size_with(s->size, s), more = size > room->behind ? size - room->behind : 0;
   if (more < size / SMALL_SHARE_OF_TABLE) more = size / SMALL_SHARE_OF_TABLE;
   more = room->bytes ? twice(twice(room_at_least(room, more / 4))) : 0;
   if (more < SIZE_MAX - size) s->full = size + more;
@@ -95,7 +97,7 @@ static void begin_call(run *r) {
   s->size = tc_terms_size(r->terms);
   s->call = (call_start){.terms = tc_terms_mark(r->terms), .questions = s->nquestions, .answers = s->nanswers,
                          .contexts = r->contexts->count, .spent = units_spent(r),
-                         .size = size_with(s->size, s->nquestions, s->nanswers)};
+                         .size = size_with(s->size, s)};
   set_full(r);
 }
 
@@ -121,6 +123,7 @@ static bool keep_question(call_end *e, size_t at, bool with_answers, TcRetainer 
   const answer_stack *s = e->r->stack;
   const stack_question *q = &s->questions[s->call.questions + at];
   e->number[at] = with_answers ? WITH_ANSWERS : 1;
+  if (!kept) return true; /* only the question table is being compacted */
   if (!keep_term(kept, q->input)) return false;
   for (uint32_t a = with_answers ? q->first : 0; a; a = s->answers[a - 1].next)
     if (!keep_term(kept, s->answers[a - 1].output)) return false;
@@ -162,8 +165,8 @@ static bool keep_sample(call_end *e, TcRetainer *kept) {
   e->share = (room->dropped + e->work) / SHARES + 1;
   e->passed = room->passed;
   if (!room->bytes) return true;
-  size_t most = tc_retained_size(kept) + e->made / SHARES + SMALL_SAMPLE;
-  for (size_t i = 0; i < e->count && tc_retained_size(kept) < most; ++i) {
+  size_t most = kept ? tc_retained_size(kept) + e->made / SHARES + SMALL_SAMPLE : 0;
+  for (size_t i = 0; i < e->count && (!kept || tc_retained_size(kept) < most); ++i) {
     if (e->number[i] || !q[i].ended) continue;
     if (q[i].work < e->share) {
       if ((e->passed += q[i].work) < e->share) continue;
@@ -241,7 +244,7 @@ static void close_gaps(call_end *e) {
       s->questions[s->nquestions++] = q;
       now = (uint32_t)s->nquestions | BY_STACK;
       e->number[i] = (uint32_t)s->nquestions | (e->number[i] & WITH_ANSWERS);
-    }
+    } else release_question_mask(s, &q);
     /* a question that a try has given back can have been asked again: then that one stands there */
     tc_triple_replace(&r->known, judgment, q.input, q.context, before, now);
   }
@@ -319,6 +322,7 @@ static bool drop_terms(run *r, uint32_t answered, size_t made) {
   bool dropped = e.number && e.answer && tc_terms_collect_new(terms, &s->call.terms, keep_for_others, &given);
   if (dropped) {
     close_gaps(&e);
+    bf_free(&r->run_bframes);
     share_contexts(r);
     give_back(r, e.units);
     room->credit -= used;
@@ -335,8 +339,41 @@ static bool drop_terms(run *r, uint32_t answered, size_t made) {
 /* A question has ended while others are open, and the table is full. */
 static void drop_inside(run *r) {
   answer_stack *s = r->stack;
-  drop_terms(r, 0, size_with(s->size, s->nquestions, s->nanswers) - s->call.size);
+  drop_terms(r, 0, size_with(s->size, s) - s->call.size);
   set_full(r);
+}
+
+/* Short calls can leave many more questions than terms. Once the questions alone fill the room, let go of
+ * inexpensive, completed ones in the suffix of each call. There is no traversal of the term table. The first
+ * question supplies the return value. The queue names other questions by their requests. Retain both, with
+ * their answers, and every open or sampled question. The prefix, contexts and all term numbers stay put.
+ * As in drop_terms the sample measures repeated work and the credit bounds the total refund. */
+static void drop_local_questions(run *r, uint32_t answered) {
+  enum { SHORT_WORK = 8 };
+  answer_stack *s = r->stack;
+  TcTermRoom *room = r->views.room;
+  size_t count = s->nquestions - s->call.questions;
+  if (count < 2 || s->nframes || s->nchoices || s->nleaning || !room->credit) return;
+  call_end e = {.r = r, .answered = answered, .count = count};
+  e.number = calloc(count + 1, sizeof *e.number);
+  e.answer = calloc(s->nanswers - s->call.answers + 1, sizeof *e.answer);
+  if (e.number && e.answer) {
+    for (size_t i = 0; i < count; ++i) {
+      size_t at = s->call.questions + i;
+      const stack_question *q = &s->questions[at];
+      if (!q->ended || q->given_back || q->request || at + 1 == answered || q->work > SHORT_WORK)
+        e.number[i] = WITH_ANSWERS;
+    }
+    if (keep_sample(&e, NULL) && e.work && e.units <= room->credit) {
+      close_gaps(&e);
+      give_back(r, e.units);
+      room->credit -= e.units;
+      room->dropped += e.work;
+      room->passed = e.passed;
+    }
+  }
+  free(e.number);
+  free(e.answer);
 }
 
 /* The end of a call. What it leaves without need stays if it takes at most half of the room that is free. If it takes
@@ -347,7 +384,9 @@ static void end_call(run *r, uint32_t answered) {
   TcTermRoom *room = r->views.room;
   if (!room || r->keeps_steps || r->cut) return;
   const answer_stack *s = r->stack;
-  size_t size = size_with(tc_terms_size(r->terms), s->nquestions, s->nanswers), made = size - s->call.size;
+  size_t size = size_with(tc_terms_size(r->terms), s), made = size - s->call.size;
   bool small = room->bytes && made < size / SMALL_SHARE_OF_TABLE, stays = made <= free_room(room, size) / 2 || small;
-  if ((stays || !drop_terms(r, answered, made)) && !small) room->behind += made;
+  if (small) {
+    if (size_with(0, s) > room->bytes) drop_local_questions(r, answered);
+  } else if (stays || !drop_terms(r, answered, made)) room->behind += made;
 }

@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 
-from ask_in_session import Answers, Question, nameless
+from ask_in_session import Answers, Question, nameless, ports, forms as declarations
 from check_sessions import LOGIC, commands_of, derivations
 
 HERE = Path(__file__).resolve().parent
@@ -66,7 +66,8 @@ def without_steps(ask, page, forms):
     Then only the verdicts are the same after others, and the answers in a session that has just begun."""
     if not forms:
         return 0
-    questions, answers = [Question(form) for form in forms], Answers()
+    modes = ports(declarations(page))
+    questions, answers = [Question(form, modes) for form in forms], Answers()
 
     def replies(lines):
         """The answers and the verdict of each question. In which order the answers stand says nothing."""

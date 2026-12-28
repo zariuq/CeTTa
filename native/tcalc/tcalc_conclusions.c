@@ -2,6 +2,7 @@
 #include "tcalc_binder.h"
 #include "tcalc_memory.h"
 #include "tcalc_records.h"
+#include "tcalc_cursor.h"
 #include "tcalc_solver.h"
 #include "tcalc_term_memo.h"
 
@@ -125,13 +126,22 @@ static bool is_closed(const TcNode *n) {
  * not known here. */
 static bool is_value(const TcNode *n) { return is_closed(n) && !(n->binder_flags & TC_INFO_HAS_LOCAL_NAME); }
 
-bool tc_conclusions_value(const TcTerms *terms, TcTerm term) { return is_value(&terms->node[term]); }
+bool tc_conclusions_value(const TcTerms *terms, TcTerm term) { return is_value(tc_node_ro(terms, term)); }
 
 /* What leads on from a place: a term, or an operation with so many arguments. */
 typedef struct {
+  TcTerm term;
+  uint32_t first;
+} argument_list;
+
+static TcTerm argument_at(const TcTerms *terms, argument_list list, uint32_t i) {
+  return tc_item_fast(terms, list.term, list.first + i);
+}
+
+typedef struct {
   bool given;
   uint32_t what, arguments;
-  size_t items; /* the place of these arguments in the table */
+  argument_list items;
 } direction;
 #define WHOLE_TERM UINT32_MAX /* in place of the arguments */
 
@@ -143,24 +153,25 @@ static bool names_tuples(const TcTerms *terms, const TcNode *symbol) {
  * symbol. */
 static direction operation_at(const TcConclusions *s, TcTerm term) {
   const TcTerms *terms = s->terms;
-  const TcNode *n = &terms->node[term];
-  if (n->kind == TC_SYMBOL) return (direction){s->keeps(terms, term), term, 0, 0};
+  const TcNode *n = tc_node_ro(terms, term);
+  if (n->kind == TC_SYMBOL) return (direction){s->keeps(terms, term), term, 0, {0}};
   if (n->kind != TC_EXPRESSION) return (direction){0};
-  if (!n->length) return (direction){true, 0, 0, 0};
-  TcTerm head = terms->item[n->start];
-  const TcNode *first = &terms->node[head];
+  if (!n->length) return (direction){true, 0, 0, {0}};
+  TcTerm head = tc_expression_label(n->value);
+  const TcNode *first = tc_node_ro(terms, head);
   if (first->kind == TC_BINDING) return (direction){0};
-  if (first->kind != TC_SYMBOL) return (direction){true, 0, n->length, n->start};
-  return (direction){s->keeps(terms, head), names_tuples(terms, first) ? 0 : head, n->length - 1, (size_t)n->start + 1};
+  if (first->kind != TC_SYMBOL) return (direction){true, 0, n->length, {term, 0}};
+  return (direction){s->keeps(terms, head), names_tuples(tc_owner(terms, head), first) ? 0 : head,
+                     n->length - 1, {term, 1}};
 }
 
 static direction direction_at(const TcConclusions *s, TcTerm term, bool whole) {
   if (!term) return (direction){0};
-  const TcNode *n = &s->terms->node[term];
+  const TcNode *n = tc_node_ro(s->terms, term);
   if (n->kind == TC_STRING || n->kind == TC_INTEGER || n->kind == TC_BIG_INTEGER ||
       (n->kind == TC_EXPRESSION && tc_binder_tag(s->terms, term) == TC_BINDER_NAME))
-    return (direction){true, term, WHOLE_TERM, 0};
-  return whole ? (direction){is_value(n), term, WHOLE_TERM, 0} : operation_at(s, term);
+    return (direction){true, term, WHOLE_TERM, {0}};
+  return whole ? (direction){is_value(n), term, WHOLE_TERM, {0}} : operation_at(s, term);
 }
 
 static way way_to(const TcConclusions *s, uint32_t at) {
@@ -178,7 +189,7 @@ static way way_to(const TcConclusions *s, uint32_t at) {
 static TcTerm stated_at(const TcConclusions *s, TcTerm input, const TcTerm *terms, place at) {
   if (!at.step) return input;
   direction around = terms[at.step] ? operation_at(s, terms[at.step]) : (direction){0};
-  return around.given && at.argument < around.arguments ? tc_read_item(s->terms, around.items + at.argument) : 0;
+  return around.given && at.argument < around.arguments ? argument_at(s->terms, around.items, at.argument) : 0;
 }
 
 static void stated_on(const TcConclusions *s, const way *w, TcTerm input, TcTerm *terms) {
@@ -355,12 +366,12 @@ const uint32_t *tc_conclusions_for(TcConclusions *s, uint32_t judgment, TcTerm i
   uint32_t at = judgment < s->judgments ? s->roots[judgment] : 0;
   *count = 0;
   if (!at) return NULL;
-  bool closed = input && is_closed(&s->terms->node[input]);
-  size_t items[LONGEST_WAY + 1];
+  bool closed = input && is_closed(tc_node_ro(s->terms, input));
+  argument_list items[LONGEST_WAY + 1];
   for (uint32_t step = 1; input && leads_on(s, at); ++step) {
     if (s->nodes[at - 1].handed < s->nodes[at - 1].numbers.count && !hand_on(s, at)) break;
     const node *n = &s->nodes[at - 1];
-    TcTerm term = n->at.step ? tc_read_item(s->terms, items[n->at.step] + n->at.argument) : input;
+    TcTerm term = n->at.step ? argument_at(s->terms, items[n->at.step], n->at.argument) : input;
     direction d = direction_at(s, term, n->at.whole);
     if (!d.given && !closed) break; /* any term can come to stand there */
     uint32_t next = d.given ? tc_triple_get(&s->behind, at, d.what, d.arguments) : 0;

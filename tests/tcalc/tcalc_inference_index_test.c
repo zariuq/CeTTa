@@ -17,6 +17,9 @@
  * any more while it is still open, and it has the same answers as one that keeps
  * all of them. */
 #include "tcalc_frontier.h"
+#include "tcalc_collection.h"
+#include "tcalc_digits.h"
+#include "tcalc_premises.h"
 #include "tcalc_pool.h"
 #include "tcalc_records.h"
 
@@ -418,7 +421,13 @@ static void check_kept_answer_of_one(void) {
   enum { ASSUMPTIONS = 70000 };
   tr_term elsewhere = arguments(f[0]), input = none;
   tc_assumption *many = malloc(ASSUMPTIONS * sizeof *many);
-  tc_assumption helps[2] = {{3, 3, none, elsewhere}, {3, 3, none, none}}, others[2] = {{3, 3, none, elsewhere}, {3, 3, elsewhere, none}};
+  /* Give both tables their assumptions in reverse canonical order.
+   * Each builds a new sorted context at the same local number. The
+   * first compares outputs, the second compares inputs. With only
+   * one list reversed the numbers differ and mask a stale lookup. */
+  REQUIRE(tc_term_cmp(terms, none, elsewhere) < 0);
+  tc_assumption helps[2] = {{3, 3, none, elsewhere}, {3, 3, none, none}};
+  tc_assumption others[2] = {{3, 3, elsewhere, none}, {3, 3, none, elsewhere}};
   REQUIRE(many);
   for (uint32_t i = 0; i < ASSUMPTIONS; ++i) many[i] = (tc_assumption){3, 3, input = arguments(input), none};
   q.judgment = 2;
@@ -714,7 +723,623 @@ static void check_absence(void) {
   tr_state_free(state);
 }
 
+/* Compare every exposed assumption to the original structural order.
+ * Shared spines can end at another symbol, a binder, or the same
+ * symbol applied to a different number of arguments. */
+static void check_context_order(void) {
+  enum { WIDTH = 81, STRANDS = 3, COUNT = WIDTH * STRANDS };
+  tr_state *state = tr_state_new(terms);
+  REQUIRE(state);
+  uint32_t f = tr_symbol(terms, "wrapper", 1);
+  tr_term a = tr_const(terms, "a"), b = tr_const(terms, "z");
+  tr_term part[] = {b, a};
+  tr_term seed_terms[] = {a, tr_lam(terms, tr_bvar(terms, 0)),
+                          tr_app(terms, tr_symbol(terms, "wrapper", 2), part)};
+  tc_assumption facts[COUNT];
+  tr_term question_term = arguments(b);
+  offered = TR_NONE;
+  rule[0] = (tc_call_rule){.judgment = 0, .input = question_term, .output = arguments(a)};
+  for (uint32_t j = 0; j < WIDTH; ++j) {
+    for (uint32_t i = 0; i < STRANDS; ++i) {
+      tr_term term = seed_terms[i];
+      seed_terms[i] = j % 19u < 12 ? tr_app(terms, f, &term) : tr_lam(terms, term);
+      uint32_t k = ((j * STRANDS + i) * 107u) % COUNT;
+      facts[k] = (tc_assumption){2, 2, arguments(a), arguments(term)};
+    }
+  }
+  tc_call_report report = report_at_end(search(state, 1, 0, question_term, facts, COUNT, 12000,
+                                                (TcInputViews){0}));
+  REQUIRE(report.verdict == TR_ADMITTED && report.nanswers == 1);
+  const tc_call_evidence *proof = &report.evidence[report.answers[0] - 1];
+  REQUIRE(proof->ncontext == COUNT);
+  for (size_t i = 0; i < COUNT; ++i) {
+    const tc_assumption *current = &proof->context[i];
+    REQUIRE(current->family == 2 && current->judgment == 2 && current->input == arguments(a));
+    if (i) REQUIRE(tc_term_cmp(terms, proof->context[i - 1].output, current->output) < 0);
+    size_t j = 0;
+    while (j < COUNT && facts[j].output != current->output) ++j;
+    REQUIRE(j < COUNT);
+  }
+  tc_call_report_free(&report);
+  tr_state_free(state);
+}
+
+/* A new fact has the largest occurrence number. It may belong at
+ * the end, at the beginning, in the middle, or be a duplicate.
+ * Inspect the actual premise, before printing or dropping its scope. */
+static void check_context_extension(void) {
+  enum { N = 24 };
+  tr_state *state = tr_state_new(terms);
+  REQUIRE(state);
+  tr_term value = arguments(tr_const(terms, "ok"));
+  tc_assumption facts[N];
+  for (uint32_t i = 0; i < N; ++i) {
+    char word[8];
+    snprintf(word, sizeof word, "f%02u", 2 * (N - i));
+    facts[i] = (tc_assumption){7, 7, arguments(tr_const(terms, word)), value};
+  }
+  const char *names[] = {"z", "a", "f09", "f12"};
+  for (uint32_t i = 0; i < 4; ++i) {
+    tr_term key = arguments(tr_const(terms, names[i]));
+    tc_scope with = {.kind = TC_SCOPE_WITH, .with = {7, 7, key, value}};
+    tc_call_goal goal = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 1, .input = value,
+                                                             .output = value, .scope = &with, .nscope = 1}};
+    rule[0] = (tc_call_rule){.judgment = 0, .input = value, .output = value, .goals = &goal, .ngoals = 1};
+    rule[1] = (tc_call_rule){.judgment = 1, .input = value, .output = value};
+    tc_call_report report = report_at_end(search(state, 2, 0, value, facts, N, 5000, (TcInputViews){0}));
+    REQUIRE(report.verdict == TR_ADMITTED && report.nanswers == 1 && report.nevidence == 2);
+    const tc_call_evidence *proof = &report.evidence[report.answers[0] - 1];
+    REQUIRE(proof->nparents == 1 && proof->ncontext == N);
+    const tc_call_evidence *premise = &report.evidence[proof->parents[0] - 1];
+    REQUIRE(premise->ncontext == N + (i != 3));
+    size_t matches = 0;
+    for (size_t j = 0; j < premise->ncontext; ++j) {
+      tr_term input = premise->context[j].input;
+      if (j) REQUIRE(tc_term_cmp(terms, premise->context[j - 1].input, input) < 0);
+      matches += input == key;
+    }
+    REQUIRE(matches == 1);
+    tc_call_report_free(&report);
+  }
+  tr_state_free(state);
+}
+
+/* Keep a context with more than a short row and ask for it in
+ * different ways. A change to a name or to an assumption's judgment
+ * must still change what the child can reach. The answer remains
+ * observable in the evidence of the child. */
+static void check_visible_context(void) {
+  enum { LENGTH = 64 };
+  tr_state *state = tr_state_new(terms);
+  REQUIRE(state);
+  tr_term x = arguments(tr_local(terms, 0));
+  tr_term answer = arguments(tr_const(terms, "ok"));
+  tc_call_goal goal = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 1, .input = x, .output = answer}};
+  rule[0] = (tc_call_rule){.judgment = 0, .locals = 1, .input = x, .output = answer, .goals = &goal, .ngoals = 1};
+  rule[1] = (tc_call_rule){.judgment = 1, .locals = 1, .input = x, .output = answer};
+  tc_assumption facts[LENGTH + 2];
+  tr_term term = tr_const(terms, "a");
+  uint32_t f = tr_symbol(terms, "g", 1);
+  for (uint32_t i = 0; i < LENGTH; ++i) {
+    term = tr_app(terms, f, &term);
+    facts[i] = (tc_assumption){1, 1, arguments(term), answer};
+  }
+  TcInferenceIndex *index = tc_inference_index_new();
+  REQUIRE(index);
+  for (uint32_t turn = 0; turn < 3; ++turn) {
+    for (uint32_t i = 0; i < 2; ++i) {
+      tr_term name = tr_name(terms, i ? 3 : 0);
+      facts[LENGTH + i] = (tc_assumption){1, 1, arguments(tr_app(terms, f, &name)), answer};
+    }
+    for (uint32_t probe = 0; probe < 7; ++probe) {
+      tr_term input = probe ? tr_name(terms, probe == 2 ? 3 : 0) : tr_const(terms, "empty");
+      size_t supplied = probe < 4 ? LENGTH + 2 : LENGTH + 1;
+      facts[LENGTH].judgment = probe == 3 || probe == 5 ? 5 : 1;
+      if (probe == 6) {
+        input = tr_name(terms, 3);
+        facts[LENGTH] = facts[LENGTH + 1];
+      }
+      tc_call_report report = report_at_end(search(state, 2, 0, arguments(input), facts, supplied, 5000,
+                                                  (TcInputViews){.own_names = true, .index = index}));
+      REQUIRE(report.verdict == TR_ADMITTED && report.nanswers == 1 && report.nevidence == 2);
+      const tc_call_evidence *proof = &report.evidence[report.answers[0] - 1];
+      REQUIRE(proof->nparents == 1 && proof->ncontext == supplied);
+      const tc_call_evidence *premise = &report.evidence[proof->parents[0] - 1];
+      bool visible = probe == 1 || probe == 2 || probe == 4 || probe == 6;
+      REQUIRE(premise->ncontext == LENGTH + (size_t)visible);
+      tr_term zero = tr_name(terms, 0);
+      if (probe) REQUIRE(premise->input == arguments(zero));
+      size_t named = 0;
+      for (size_t j = 0; j < premise->ncontext; ++j) {
+        REQUIRE(premise->context[j].judgment == 1);
+        named += premise->context[j].input == arguments(tr_app(terms, f, &zero));
+      }
+      REQUIRE(named == visible);
+      tc_call_report_free(&report);
+    }
+  }
+  tc_inference_index_free(index);
+  tr_state_free(state);
+}
+
+/* Every step adds a fact that cannot solve its premise. The sets
+ * grow in sorted order. The proof at the bottom, when supplied, has
+ * exactly the full context. Running without it must give no answer. */
+static void check_growing_assumptions(void) {
+  enum { LENGTH = 1024 };
+  tr_state *state = tr_state_new(terms);
+  REQUIRE(state);
+  uint32_t f = tr_symbol(terms, "f", 1), h = tr_symbol(terms, "h", 1);
+  tr_term x = tr_local(terms, 0), bottom = tr_const(terms, "z");
+  tr_term answer = arguments(tr_const(terms, "endpoint"));
+  tr_term wrapper = tr_app(terms, h, &x);
+  tc_scope change = {.kind = TC_SCOPE_WITH, .with = {0, 0, arguments(wrapper), answer}};
+  tc_call_goal goal = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 0, .input = arguments(x),
+                                                         .output = answer, .scope = &change, .nscope = 1}};
+  rule[0] = (tc_call_rule){.judgment = 0, .locals = 1, .input = arguments(tr_app(terms, f, &x)),
+                          .output = answer, .goals = &goal, .ngoals = 1};
+  rule[1] = (tc_call_rule){.judgment = 0, .input = arguments(bottom), .output = answer};
+  tr_term input = bottom;
+  for (size_t i = 0; i < LENGTH; ++i) input = tr_app(terms, f, &input);
+  for (size_t n = 1; n <= 2; ++n) {
+    tc_call_report report = report_at_end(search(state, n, 0, arguments(input), NULL, 0, 64 * LENGTH,
+                                                (TcInputViews){.own_names = true}));
+    REQUIRE(report.verdict == (n == 1 ? TR_REFUSED : TR_ADMITTED));
+    REQUIRE(report.nanswers == n - 1);
+    if (n == 2) {
+      size_t index = report.answers[0];
+      for (size_t i = 0; i <= LENGTH; ++i) {
+        REQUIRE(index && index <= report.nevidence);
+        const tc_call_evidence *proof = &report.evidence[index - 1];
+        REQUIRE(proof->ncontext == i && proof->output == answer);
+        REQUIRE(proof->nparents == (i < LENGTH));
+        if (i < LENGTH) index = proof->parents[0];
+        else REQUIRE(proof->input == arguments(bottom));
+      }
+    }
+    tc_call_report_free(&report);
+  }
+  tr_state_free(state);
+}
+
+/* The collection view has a different order for packed digits.
+ * Compare to a stable insertion sort over the original comparator. */
+static void check_collection_order(bool compact) {
+  TcTerms *table = tc_terms_new_compact(compact);
+  REQUIRE(table);
+  TcTerm tag = tc_symbol(table, "wrapper", 7);
+  TcTerm zero = tc_symbol(table, "zero", 4), even = tc_symbol(table, "even", 4), odd = tc_symbol(table, "odd", 3);
+  REQUIRE(tc_digits_declare(table, zero, even, odd));
+  enum { SIZE = 768 };
+  TcTerm pool[SIZE], original[SIZE], sorted[SIZE];
+  for (uint32_t i = 0; i < SIZE; ++i) {
+    TcTerm x = i ? pool[i - 1] : zero;
+    switch (i % 80) {
+      case 0: x = tc_integer(table, (int64_t)i - 240); break;
+      case 1: x = tc_unknown(table, i); break;
+      case 2: x = tc_string(table, "wrapper", 7); break;
+      case 3: x = tc_expression(table, (TcTerm[]){tag, zero, even}, 3); break;
+      case 4: case 5: case 6: case 7: {
+        uint64_t word = i * 314159u;
+        x = tc_digits_term(table, &word, 1);
+        break;
+      }
+      default: x = i % 80 < 16 ? tc_expression(table, &x, 1) :
+                   tc_expression(table, (TcTerm[]){tag, x}, 2); break;
+    }
+    REQUIRE(x);
+    pool[i] = x;
+    sorted[(i * 193u) % SIZE] = x;
+  }
+  for (uint32_t i = 0; i < SIZE; ++i) {
+    TcTerm x = sorted[i];
+    uint32_t at = i;
+    while (at && tc_term_order(table, original[at - 1], x) > 0) {
+      original[at] = original[at - 1];
+      --at;
+    }
+    original[at] = x;
+  }
+  REQUIRE(tc_sort_terms(table, sorted, SIZE));
+  for (uint32_t i = 0; i < SIZE; ++i) REQUIRE(sorted[i] == original[i]);
+
+  /* More wrappers than a small batch can index. Reverse the order
+   * of construction, then sort the complete set in a fresh batch. */
+  enum { DEPTH = 70000 };
+  TcTerm *chain = malloc(DEPTH * sizeof *chain), *batch = malloc(DEPTH * sizeof *batch);
+  REQUIRE(chain && batch);
+  TcTerm x = tc_local(table, 0);
+  for (size_t i = 0; i < DEPTH; ++i) {
+    x = tc_expression(table, (TcTerm[]){tag, x}, 2);
+    REQUIRE(x);
+    chain[i] = x;
+    batch[DEPTH - i - 1] = x;
+  }
+  bool ascending = tc_term_order(table, chain[0], chain[1]) < 0;
+  REQUIRE(tc_sort_terms(table, batch, 32));
+  for (size_t i = 0; i < 32; ++i) REQUIRE(batch[i] == chain[ascending ? DEPTH - 32 + i : DEPTH - i - 1]);
+  REQUIRE(tc_sort_terms(table, batch, DEPTH));
+  for (size_t i = 0; i < DEPTH; ++i) REQUIRE(batch[i] == chain[ascending ? i : DEPTH - i - 1]);
+  free(chain);
+  free(batch);
+  tc_terms_free(table);
+}
+
+/* The first query interns an assumption. Its formation is requested
+ * only during the next query, under that same context. The answer
+ * belongs to the new call even though the context predates it. */
+enum { CONTEXT_VALUE = 84729923 };
+typedef struct {
+  TcTerm token;
+  size_t seen;
+} context_demand;
+
+static tr_verdict demand(void *data, const TcFormationStep *step, size_t *work, uint32_t *number) {
+  context_demand *d = data;
+  (void)work;
+  if (step->nstated == 1 && step->stated[0].judgment == 3 && step->stated[0].output) {
+    d->token = tc_integer(tr_ctx_table(terms), CONTEXT_VALUE);
+    REQUIRE(d->token);
+    *number = d->token;
+  } else {
+    if (step->nasked && d->token && step->asked[0] == d->token) {
+      ++d->seen;
+      TcTerms *table = tr_ctx_table(terms);
+      REQUIRE(d->token < tc_total_nodes(table) && tc_kind(table, d->token) == TC_INTEGER);
+      REQUIRE(tc_value(table, d->token) == CONTEXT_VALUE);
+    }
+    *number = ASKS_NOTHING;
+  }
+  return TR_ADMITTED;
+}
+
+static void check_context_demand(void) {
+  TcTerms *table = tr_ctx_table(terms);
+  tr_term a = arguments(tr_const(terms, "a"));
+  tc_scope scope = {.kind = TC_SCOPE_WITH, .with = {3, 3, a, a}};
+  tc_call_goal sub = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 3, .input = a, .output = a, .scope = &scope, .nscope = 1}};
+  tc_call_goal probe[2] = {sub, sub};
+  /* Reuse the same context after the first premise has finished. */
+  probe[1].kind = TC_CALL_ABSENT;
+  probe[1].as.call.input = arguments(tr_const(terms, "b"));
+  probe[1].as.call.output = TR_NONE;
+  rule[0] = (tc_call_rule){.judgment = 1, .input = a, .output = a, .goals = probe, .ngoals = 2};
+  TcInferenceIndex *index = tc_inference_index_new();
+  tr_state *state = tr_state_new(terms);
+  REQUIRE(index && state);
+  TcInputViews views = {.own_names = true, .only_answers = true, .index = index};
+  tc_call_report warm = report_of(state, 1, 1, a, NULL, 0, views);
+  REQUIRE(warm.verdict == TR_ADMITTED);
+  tc_call_report_free(&warm);
+  TcTermRoom room = {.credit = WORK};
+  context_demand d = {0};
+  views.asks = demand;
+  views.asks_nothing = ASKS_NOTHING;
+  views.data = &d;
+  views.room = &room;
+  TcTermsMark before = tc_terms_mark(table);
+  tc_call_report checked = report_of(state, 1, 1, a, NULL, 0, views);
+  REQUIRE(checked.verdict == TR_ADMITTED);
+  REQUIRE(tc_terms_mark(table).collections > before.collections);
+  REQUIRE(d.token && d.seen >= 2);
+  tc_call_report_free(&checked);
+  tc_inference_index_free(index);
+  tr_state_free(state);
+}
+
+static bool wants_j1(void *data, uint32_t judgment) { return (void)data, judgment == 1; }
+static bool wants_j01(void *data, uint32_t judgment) { return (void)data, judgment == 0 || judgment == 1; }
+
+/* Canonical context factorization and dynamic frame reuse (Law 1 exact frame +
+ * Law 2 monotone positive witness): verify positive reuse across irrelevant plain
+ * facts and reject every unsound separating pair (missing used_plain, matching
+ * asked_mask, differing named_only, ends_at_once non-same-input, newly interned
+ * non-assumable plain judgment via plain_j_gen, TC_CALL_ABSENT whole-context, and
+ * non-functional wants_first with again retry). */
+static void check_dynamic_frame_reuse(void) {
+  tr_state *state = tr_state_new(terms);
+  TcInferenceIndex *index = tc_inference_index_new();
+  REQUIRE(state && index);
+  tr_term a = arguments(tr_const(terms, "a"));
+  tr_term b = arguments(tr_const(terms, "b"));
+  tr_term c = arguments(tr_const(terms, "c"));
+  tr_term ok = arguments(tr_const(terms, "ok"));
+  tr_term x = arguments(tr_local(terms, 0));
+  tr_term y = arguments(tr_local(terms, 1));
+  TcInputViews views = {.own_names = true, .only_answers = true, .index = index, .edition = 1};
+
+  /* 1 & 2 & 3: Law 1 exact frame positive + negative + used_plain + asked_mask. */
+  tc_call_goal g0 = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 3, .input = x, .output = y}};
+  rule[0] = (tc_call_rule){.judgment = 0, .locals = 2, .input = x, .output = y, .goals = &g0, .ngoals = 1};
+  tc_assumption irrel = {3, 3, c, ok};
+  tc_assumption hit_a = {3, 3, a, ok};
+  tc_assumption both_ac[2] = {hit_a, irrel};
+  tc_assumption alt_d = {3, 3, arguments(tr_const(terms, "d")), ok};
+  tc_assumption both_ad[2] = {hit_a, alt_d};
+
+  /* Refusal under {} then under {irrel}, then MUST accept under {hit_a} (asked_mask). */
+  tc_call_report r = report_of(state, 1, 0, a, NULL, 0, views);
+  REQUIRE(r.verdict == TR_REFUSED);
+  tc_call_report_free(&r);
+  r = report_of(state, 1, 0, a, &irrel, 1, views);
+  REQUIRE(r.verdict == TR_REFUSED);
+  tc_call_report_free(&r);
+  r = report_of(state, 1, 0, a, &hit_a, 1, views);
+  REQUIRE(r.verdict == TR_ADMITTED && r.nanswers == 1 && r.evidence[r.answers[0] - 1].output == ok);
+  tc_call_report_free(&r);
+
+  /* Acceptance under {hit_a, irrel} reuses under {hit_a, alt_d} (superset of used_plain),
+   * and MUST refuse under {irrel} alone (missing used_plain). */
+  r = report_of(state, 1, 0, a, both_ac, 2, views);
+  REQUIRE(r.verdict == TR_ADMITTED);
+  tc_call_report_free(&r);
+  r = report_of(state, 1, 0, a, both_ad, 2, views);
+  REQUIRE(r.verdict == TR_ADMITTED);
+  tc_call_report_free(&r);
+  r = report_of(state, 1, 0, a, &irrel, 1, views);
+  REQUIRE(r.verdict == TR_REFUSED);
+  tc_call_report_free(&r);
+
+  /* 4: Differing named_only (named assumptions) must never alias. */
+  tr_term n0 = arguments(tr_name(terms, 0));
+  tc_assumption named_a = {3, 3, n0, a};
+  tc_assumption named_b = {3, 3, n0, b};
+  r = report_of(state, 1, 0, n0, &named_a, 1, views);
+  REQUIRE(r.verdict == TR_ADMITTED && r.nanswers == 1 && r.evidence[r.answers[0] - 1].output == a);
+  tc_call_report_free(&r);
+  r = report_of(state, 1, 0, n0, &named_b, 1, views);
+  REQUIRE(r.verdict == TR_ADMITTED && r.nanswers == 1 && r.evidence[r.answers[0] - 1].output == b);
+  tc_call_report_free(&r);
+
+  /* 5: ends_at_once with non-same-input (rule asks 4(b) for input a) must record whole_j[4]. */
+  tc_inference_index_shorten(index, 0, 1);
+  tc_call_goal g_eao = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 4, .input = b, .output = ok}};
+  rule[0] = (tc_call_rule){.judgment = 0, .input = a, .output = ok, .goals = &g_eao, .ngoals = 1};
+  tc_assumption j4_other = {4, 4, c, ok};
+  tc_assumption j4_hit = {4, 4, b, ok};
+  r = report_of(state, 1, 0, a, &irrel, 1, views);
+  REQUIRE(r.verdict == TR_REFUSED);
+  tc_call_report_free(&r);
+  r = report_of(state, 1, 0, a, &j4_other, 1, views);
+  REQUIRE(r.verdict == TR_REFUSED);
+  tc_call_report_free(&r);
+  r = report_of(state, 1, 0, a, &j4_hit, 1, views);
+  REQUIRE(r.verdict == TR_ADMITTED);
+  tc_call_report_free(&r);
+
+  /* 6: Brand-new plain judgment (5, never mentioned in TC_SCOPE_WITH) interned AFTER cached refusal
+   * must bump plain_j_gen and invalidate kept.bframes. */
+  tc_inference_index_shorten(index, 0, 1);
+  tc_call_goal g_newj = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 5, .input = a, .output = ok}};
+  rule[0] = (tc_call_rule){.judgment = 0, .input = a, .output = ok, .goals = &g_newj, .ngoals = 1};
+  r = report_of(state, 1, 0, a, NULL, 0, views);
+  REQUIRE(r.verdict == TR_REFUSED);
+  tc_call_report_free(&r);
+  tc_assumption j5_hit = {5, 5, a, ok};
+  r = report_of(state, 1, 0, a, &j5_hit, 1, views);
+  REQUIRE(r.verdict == TR_ADMITTED);
+  tc_call_report_free(&r);
+
+  /* 7: TC_CALL_ABSENT (whole == true) must never reuse across extra plain facts. */
+  tc_inference_index_shorten(index, 0, 1);
+  tc_call_goal g_abs = {.kind = TC_CALL_ABSENT, .as.call = {.judgment = 3, .input = a, .output = TR_NONE}};
+  rule[0] = (tc_call_rule){.judgment = 0, .input = a, .output = ok, .goals = &g_abs, .ngoals = 1};
+  r = report_of(state, 1, 0, a, NULL, 0, views);
+  REQUIRE(r.verdict == TR_ADMITTED);
+  tc_call_report_free(&r);
+  r = report_of(state, 1, 0, a, &hit_a, 1, views);
+  REQUIRE(r.verdict == TR_REFUSED);
+  tc_call_report_free(&r);
+
+  /* 8: Added earlier answer: Law 1 MUST decline reuse when a new plain fact adds a
+   * distinct answer to an all-answers query OR an earlier answer to a wants_first
+   * query without allowance/again (preserving exact observable first answer). */
+  tc_inference_index_shorten(index, 0, 1);
+  tc_call_goal g_all = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 3, .input = c, .output = y}};
+  rule[0] = (tc_call_rule){.judgment = 0, .locals = 2, .input = c, .output = y, .goals = &g_all, .ngoals = 1};
+  tc_assumption ans_b = {3, 3, c, b};
+  tc_assumption ans_ab[2] = {{3, 3, c, a}, ans_b};
+  r = report_of(state, 1, 0, c, &ans_b, 1, views);
+  REQUIRE(r.verdict == TR_ADMITTED && r.nanswers == 1 && r.evidence[r.answers[0] - 1].output == b);
+  tc_call_report_free(&r);
+  r = report_of(state, 1, 0, c, ans_ab, 2, views);
+  REQUIRE(r.verdict == TR_ADMITTED && r.nanswers == 2);
+  tc_call_report_free(&r);
+  /* Same added earlier answer under wants_first without allowance/again: MUST observe `a`, not stale `b`! */
+  tc_inference_index_shorten(index, 0, 1);
+  tc_call_goal g_f_a = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 3, .input = a, .output = ok}};
+  tc_call_goal g_f_b = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 3, .input = b, .output = ok}};
+  tc_scope add_a = {.kind = TC_SCOPE_WITH, .with = {3, 3, a, ok}};
+  tc_call_goal g_obs_first[2] = {
+      {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 1, .input = c, .output = b}},
+      {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 1, .input = c, .output = x, .scope = &add_a, .nscope = 1}},
+  };
+  rule[0] = (tc_call_rule){.judgment = 1, .input = c, .output = a, .goals = &g_f_a, .ngoals = 1};
+  rule[1] = (tc_call_rule){.judgment = 1, .input = c, .output = b, .goals = &g_f_b, .ngoals = 1};
+  rule[2] = (tc_call_rule){.judgment = 0, .locals = 1, .input = c, .output = x, .goals = g_obs_first, .ngoals = 2};
+  TcInputViews strict_first = views;
+  strict_first.first = wants_j01;
+  tc_assumption hit_b = {3, 3, b, ok};
+  r = report_of(state, 3, 0, c, &hit_b, 1, strict_first);
+  REQUIRE(r.verdict == TR_ADMITTED && r.nanswers == 1 && r.evidence[r.answers[0] - 1].output == a);
+  tc_call_report_free(&r);
+
+  /* 9: Cancelled / budget-cut question MUST NOT poison kept.bframes for subsequent searches. */
+  tc_inference_index_shorten(index, 0, 3);
+  uint32_t f_sym = tr_symbol(terms, "f", 1);
+  tr_term fx = tr_app(terms, f_sym, (tr_term[]){tr_local(terms, 0)});
+  tc_call_goal g_rec = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 0, .input = arguments(tr_local(terms, 0)), .output = ok}};
+  rule[0] = (tc_call_rule){.judgment = 0, .locals = 1, .input = arguments(fx), .output = ok, .goals = &g_rec, .ngoals = 1};
+  rule[1] = (tc_call_rule){.judgment = 0, .input = a, .output = ok};
+  tr_term chain = tr_const(terms, "a");
+  for (int i = 0; i < 8; ++i) chain = tr_app(terms, f_sym, &chain);
+  /* Cancel a paused cursor mid-search, then exhaust a tiny budget, then succeed with enough work. */
+  tc_query_cursor *cancelled = search(state, 2, 0, arguments(chain), &irrel, 1, WORK, views);
+  REQUIRE(tc_query_advance(cancelled, 1, NULL) == TC_QUERY_PAUSED);
+  tc_query_close(cancelled);
+  r = report_at_end(search(state, 2, 0, arguments(chain), &irrel, 1, 3, views));
+  REQUIRE(r.verdict == TR_BUDGET_EXHAUSTED);
+  tc_call_report_free(&r);
+  r = report_of(state, 2, 0, arguments(chain), &alt_d, 1, views);
+  REQUIRE(r.verdict == TR_ADMITTED);
+  tc_call_report_free(&r);
+
+  /* 10: Law 2 monotone positive witness under wants_first + again never falsely refuses,
+   * and an added earlier answer under wants_first + again still finds the needed witness. */
+  tc_inference_index_shorten(index, 0, 2);
+  tc_call_goal g_p = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 3, .input = a, .output = ok}};
+  tc_call_goal g_q = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 3, .input = b, .output = ok}};
+  tc_call_goal g_need_b = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 1, .input = c, .output = b}};
+  tc_scope add_q = {.kind = TC_SCOPE_WITH, .with = {3, 3, b, ok}};
+  tc_call_goal g_both[2] = {
+      {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 1, .input = c, .output = a}},
+      {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 1, .input = c, .output = b, .scope = &add_q, .nscope = 1}},
+  };
+  rule[0] = (tc_call_rule){.judgment = 1, .input = c, .output = a, .goals = &g_p, .ngoals = 1};
+  rule[1] = (tc_call_rule){.judgment = 1, .input = c, .output = b, .goals = &g_q, .ngoals = 1};
+  rule[2] = (tc_call_rule){.judgment = 0, .input = c, .output = ok, .goals = g_both, .ngoals = 2};
+  rule[3] = (tc_call_rule){.judgment = 2, .input = c, .output = ok, .goals = &g_need_b, .ngoals = 1};
+  TcInputViews first_views = views;
+  first_views.first = wants_j1;
+  first_views.again = WORK;
+  r = report_of(state, 4, 0, c, &hit_a, 1, first_views);
+  REQUIRE(r.verdict == TR_ADMITTED);
+  tc_call_report_free(&r);
+  r = report_of(state, 4, 2, c, &hit_a, 1, first_views);
+  REQUIRE(r.verdict == TR_REFUSED);
+  tc_call_report_free(&r);
+
+  /* 11: Reordering the same two nameless facts without changing the set MUST preserve
+   * the canonical first answer; duplicate local facts under a binder preserve order/distinctness. */
+  tc_inference_index_shorten(index, 0, 4);
+  tc_call_goal g_ord = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 3, .input = c, .output = x}};
+  rule[0] = (tc_call_rule){.judgment = 0, .locals = 1, .input = c, .output = x, .goals = &g_ord, .ngoals = 1};
+  tc_assumption ord_ab[2] = {{3, 3, c, a}, {3, 3, c, b}};
+  tc_assumption ord_ba[2] = {{3, 3, c, b}, {3, 3, c, a}};
+  TcInputViews ord_first = views;
+  ord_first.first = wants_j01;
+  tc_call_report r_ab = report_of(state, 1, 0, c, ord_ab, 2, ord_first);
+  tc_call_report r_ba = report_of(state, 1, 0, c, ord_ba, 2, ord_first);
+  REQUIRE(r_ab.verdict == TR_ADMITTED && r_ba.verdict == TR_ADMITTED);
+  REQUIRE(r_ab.nanswers == 1 && r_ba.nanswers == 1);
+  REQUIRE(r_ab.evidence[r_ab.answers[0] - 1].output == r_ba.evidence[r_ba.answers[0] - 1].output);
+  tc_call_report_free(&r_ab);
+  tc_call_report_free(&r_ba);
+  /* Duplicate local facts under a binder alongside differing plain facts. */
+  tc_call_goal g_n = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 3, .input = x, .output = y}};
+  rule[1] = (tc_call_rule){.judgment = 1, .locals = 2, .input = x, .output = y, .goals = &g_n, .ngoals = 1};
+  tc_assumption dup_a[3] = {{3, 3, n0, a}, {3, 3, n0, a}, irrel};
+  tc_assumption dup_b[3] = {{3, 3, n0, b}, {3, 3, n0, b}, irrel};
+  r = report_of(state, 2, 1, n0, dup_a, 3, views);
+  REQUIRE(r.verdict == TR_ADMITTED && r.nanswers == 1 && r.evidence[r.answers[0] - 1].output == a);
+  tc_call_report_free(&r);
+  r = report_of(state, 2, 1, n0, dup_b, 3, views);
+  REQUIRE(r.verdict == TR_ADMITTED && r.nanswers == 1 && r.evidence[r.answers[0] - 1].output == b);
+  tc_call_report_free(&r);
+
+  tc_inference_index_free(index);
+  tr_state_free(state);
+}
+
+/* Every parent gets its first negative dependency from the child
+ * below it. The dependency table grows while the chain unwinds.
+ * A changed fact at the leaf must invalidate a retained root even after
+ * an intervening query that used an unrelated fact. */
+static void check_deep_dependencies(void) {
+  enum { DEPTH = 97, LEAF = 301 };
+  tr_state *state = tr_state_new(terms);
+  REQUIRE(state);
+  tr_term a = arguments(tr_const(terms, "a")), b = arguments(tr_const(terms, "b"));
+  tr_term c = arguments(tr_const(terms, "c")), ok = arguments(tr_const(terms, "ok"));
+  tc_call_goal goals[DEPTH];
+  for (uint32_t i = 0; i < DEPTH; ++i) {
+    goals[i] = (tc_call_goal){.kind = TC_CALL_PREMISE, .as.call = {
+        .judgment = i + 1 == DEPTH ? LEAF : i + 1, .input = a, .output = ok}};
+    rule[i] = (tc_call_rule){.judgment = i, .input = a, .output = ok, .goals = &goals[i], .ngoals = 1};
+  }
+  tc_assumption facts[] = {{LEAF, LEAF, b, ok}, {LEAF, LEAF, c, ok}, {LEAF, LEAF, a, ok}};
+  for (uint32_t mode = 0; mode < 3; ++mode) {
+    TcInferenceIndex *index = tc_inference_index_new();
+    REQUIRE(index);
+    TcTermRoom room = {.bytes = mode == 2 ? 0 : 128};
+    TcInputViews views = {.own_names = true, .only_answers = true, .index = index, .edition = 1,
+                          .room = mode ? &room : NULL};
+    for (size_t trial = 0; trial < 12; ++trial) {
+      size_t count = 1 + trial % 3;
+      room.credit = 32 * WORK;
+      room.behind = 0;
+      tc_call_report answer = report_at_end(search(state, DEPTH, 0, a, facts, count, 32 * WORK, views));
+      if (count < 3) {
+        REQUIRE(answer.verdict == TR_REFUSED && !answer.nanswers);
+      } else {
+        REQUIRE(answer.verdict == TR_ADMITTED && answer.nanswers == 1);
+        REQUIRE(answer.evidence[answer.answers[0] - 1].output == ok);
+      }
+      tc_call_report_free(&answer);
+    }
+    tc_inference_index_free(index);
+  }
+  tr_state_free(state);
+}
+
+static bool wants_j12(void *data, uint32_t j) { (void)data; return j == 1 || j == 2; }
+static size_t allow_rule2_60(void *data, size_t r) { (void)data; return r == 2 ? 60 : 0; }
+
+/* A kept answer can satisfy an inference within its allowance and steer a wants_first
+ * subquestion onto a dead branch, triggering a retry without kept answers (misled).
+ * That retry must preserve the root question's assumptions (root_scope). */
+static void check_misled_keeps_root_scope(void) {
+  tr_state *state = tr_state_new(terms);
+  TcInferenceIndex *index = tc_inference_index_new();
+  REQUIRE(state && index);
+  uint32_t s_sym = tr_symbol(terms, "s", 1);
+  tr_term z = tr_const(terms, "z"), far = z;
+  for (int i = 0; i < 40; ++i) far = tr_app(terms, s_sym, &far);
+  tr_term red = arguments(tr_const(terms, "red")), blue = arguments(tr_const(terms, "blue"));
+  tr_term a = arguments(tr_const(terms, "a")), ok = arguments(tr_const(terms, "ok"));
+  tr_term x = tr_local(terms, 0);
+  tr_term sx = tr_app(terms, s_sym, &x);
+
+  /* Judgments 1=down, 2=colour, 3=way, 4=ok (avoid 0 == default views.computation). */
+  tc_call_goal g_down = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 1, .input = arguments(x), .output = ok}};
+  tc_call_goal g_slow = {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 1, .input = arguments(x), .output = ok}};
+  tc_call_goal g_way[2] = {
+      {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 2, .input = arguments(x), .output = blue}},
+      {.kind = TC_CALL_PREMISE, .as.call = {.judgment = 4, .input = a, .output = ok}},
+  };
+  rule[0] = (tc_call_rule){.judgment = 1, .locals = 1, .input = arguments(sx), .output = ok, .goals = &g_down, .ngoals = 1};
+  rule[1] = (tc_call_rule){.judgment = 1, .input = arguments(z), .output = ok};
+  rule[2] = (tc_call_rule){.judgment = 2, .locals = 1, .input = arguments(x), .output = red, .goals = &g_slow, .ngoals = 1};
+  rule[3] = (tc_call_rule){.judgment = 2, .locals = 1, .input = arguments(x), .output = blue};
+  rule[4] = (tc_call_rule){.judgment = 3, .locals = 1, .input = arguments(x), .output = ok, .goals = g_way, .ngoals = 2};
+
+  TcInputViews views = {.own_names = true, .only_answers = true, .index = index, .edition = 1,
+                        .nothing = ok, .first = wants_j12, .allowance = allow_rule2_60};
+  tc_call_report r = report_at_end(search(state, 5, 1, arguments(far), NULL, 0, 2000, views));
+  REQUIRE(r.verdict == TR_ADMITTED);
+  tc_call_report_free(&r);
+
+  tc_assumption has_ok = {4, 4, a, ok};
+  r = report_at_end(search(state, 5, 3, arguments(far), &has_ok, 1, 2000, views));
+  REQUIRE(r.verdict == TR_ADMITTED);
+  tc_call_report_free(&r);
+
+  r = report_at_end(search(state, 5, 3, arguments(far), NULL, 0, 2000, views));
+  REQUIRE(r.verdict != TR_ADMITTED);
+  tc_call_report_free(&r);
+
+  tc_inference_index_free(index);
+  tr_state_free(state);
+}
+
 int main(void) {
+  terms = tr_ctx_new();
+  REQUIRE(terms);
+  check_context_demand();
+  check_dynamic_frame_reuse();
+  check_deep_dependencies();
+  check_misled_keeps_root_scope();
+  tr_ctx_free(terms);
   terms = tr_ctx_new();
   REQUIRE(terms);
   check_programs();
@@ -727,7 +1352,13 @@ int main(void) {
   check_kept_answer_of_one();
   check_stores_in_turn();
   check_kept_answers();
+  check_context_order();
+  check_context_extension();
+  check_visible_context();
+  check_growing_assumptions();
   tr_ctx_free(terms);
+  check_collection_order(false);
+  check_collection_order(true);
   puts("PASS tcalc_inference_index_test");
   return 0;
 }

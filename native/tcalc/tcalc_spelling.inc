@@ -245,6 +245,7 @@ static void print_under(const TcTerms *terms, TcTerm term, TcSpelling spelling,
         tc_print(terms, term, out);
     } else {
         fputc('(', out);
+        if (tc_tuple_escape(terms, term)) fputs("@tuple ", out);
         for (uint32_t i = 0; i < tc_length(terms, term); ++i) {
             if (i) fputc(' ', out);
             TcTerm child = tc_item(terms, term, i);

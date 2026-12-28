@@ -12,10 +12,11 @@ from relay_theories import compile_sources
 
 IMPORT = "!(import! &self theory)\n"
 QUESTIONS = (ROOT / "tests/relay/theory_cases.metta").read_text()
-CORE = 30
+CORE = 35
 COUNTS = {"Shared": 12, "Common": 16, "Foundation": 17, "Aczel": 19,
-          "Compact": 18, "HOTG": 25, "Dependent": CORE + 6, "CubicalPaths": CORE + 12,
-          "SimpleFunctions": 8}
+          "Compact": 18, "HOTG": 25, "Dependent": CORE + 6 + 10, "CubicalPaths": CORE + 12,
+          "SimpleFunctions": 8, "ExplicitPaths": 6, "ScopedEquations": 10,
+          "RequestReplay": 6, "Sealed": 4, "DependentProofs": 10, "ExplicitPathsProofs": 10}
 
 
 def run(binary, program):
@@ -187,6 +188,14 @@ def controls(binary):
 !(theory:check Common (quote (proves (Restrict (fn x (Some (fn y (Same x y)))) Initial (Witness EmptySet (fn y (Same EmptySet y)) (Reflexive EmptySet))) (In EmptySet (Separate Infinity (fn x (Some (fn y (Same x y)))))))) 1500)
 """, *["(NotDerived Dependent)"] * 3, *["(NotDerived Compact)"] * 2,
               "(NotDerived Common)", "(Checked Common)", "(NotDerived Common)")
+    # A raw contraction cannot certify an ill-typed source. A valid
+    # reduction inside the path cannot certify two steps as one.
+    n += check(binary, IMPORT + """
+!(theory:check Dependent (quote (computes (J Nat zero (fn y (fn p Nat)) zero (succ zero) (Refl zero)) zero Nat)) 60000)
+!(theory:check Dependent (quote (computes (J Nat zero (fn y (fn p Nat)) zero zero (Refl (succ zero))) zero Nat)) 60000)
+!(theory:check Dependent (quote (computes (Ann Nat True) True Nat)) 60000)
+!(theory:check Dependent (quote (computes (J Nat zero (fn y (fn p Nat)) zero zero (Ann (Id Nat zero zero) (Refl zero))) zero Nat)) 60000)
+""", *["(NotDerived Dependent)"] * 4)
     n += check(binary, IMPORT + """
 !(theory:derive Dependent (quote (has (Sort -1) (Sort 0))) 100)
 !(theory:derive Dependent (quote (has Nat (Sort "bad"))) 100)
@@ -289,7 +298,11 @@ def synthesis(binary):
                     (- (size-atom (index-atom $rule 3)) 1) $arity)))
           ($xs (foldl-atom (range-atom 0 $n) (reverse $q) $acc $i (cdr-atom $acc))))
       (case (theory:infer $p (reverse $xs) 60000)
-        (((Inferred $name $r) (== $q $r))
+        (((Inferred $name $r)
+          (case (theory:select $p (reverse $xs) 60000)
+            (((Derived $profile $selected $article)
+              (and (== $q $r) (and (== $profile $p) (== $q $selected))))
+             ($bad $bad))))
          ($other $other)))))
 """
     sizes = {"Shared": 12, "Common": 4, "Foundation": 1, "Aczel": 3,
@@ -307,7 +320,7 @@ def synthesis(binary):
           '"HOTG ⊢ (∀ x, (x ∈ (UnivOf x)))"',
           '"HOTG ⊢ (∀ x, ((Closed x) → (∀ y, ((y ∈ x) → ((Power y) ∈ x)))))"',
           "(NotDerived Dependent)")
-    return sum(sizes.values()) + 4
+    return 2 * sum(sizes.values()) + 4
 
 
 def constructor_readings(binary):
