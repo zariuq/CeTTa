@@ -1,4 +1,5 @@
 #include "space.h"
+#include "registry_spaces.h"
 #include "eval.h"
 #include "library.h"
 #include "term_universe.h"
@@ -17,6 +18,9 @@ bool __real_registry_binding_publication_copy(RegistryBindingPublication *,
 static bool allocation_probe;
 static size_t allocation_count, failure_at = SIZE_MAX;
 static bool fail_transaction_copy, transaction_copy_failed;
+static Registry *destination_names;
+static Atom *local_alias;
+static bool fail_name_bind, name_bind_failed;
 
 static bool fail_allocation(void) {
     return allocation_probe && allocation_count++ == failure_at;
@@ -30,6 +34,29 @@ void *__wrap_calloc(size_t count, size_t width) {
 void *__wrap_realloc(void *pointer, size_t size) {
     return fail_allocation() ? NULL : __real_realloc(pointer, size);
 }
+/* An implicit space now gives its name immediately. An extension can
+ * also add a transaction-local name for the same space. Exercise both
+ * publication paths and refuse an allocation on each in turn. */
+bool __real_registry_bind_symbol(Registry *, const Atom *, Atom *);
+bool __wrap_registry_bind_symbol(Registry *names, const Atom *key, Atom *value) {
+    if (!destination_names) return __real_registry_bind_symbol(names, key, value);
+    if (names != destination_names) {
+        assert(names == eval_current_registry());
+        return __real_registry_bind_symbol(names, key, value) &&
+               __real_registry_bind_symbol(names, local_alias, value);
+    }
+    if (!fail_name_bind) return __real_registry_bind_symbol(names, key, value);
+    fail_name_bind = false;
+    allocation_count = 0u;
+    failure_at = 0u;
+    allocation_probe = true;
+    bool bound = __real_registry_bind_symbol(names, key, value);
+    allocation_probe = false;
+    failure_at = SIZE_MAX;
+    name_bind_failed = !bound && allocation_count > 0u;
+    return bound;
+}
+
 bool __wrap_registry_binding_publication_copy(RegistryBindingPublication *publication,
         const Registry *source, uint32_t index, Atom *value) {
     if (!fail_transaction_copy)
@@ -44,6 +71,42 @@ bool __wrap_registry_binding_publication_copy(RegistryBindingPublication *public
     failure_at = SIZE_MAX;
     transaction_copy_failed = !copied && allocation_count > 0u;
     return copied;
+}
+
+/* Spaces can have several names. Even a partially built index must
+ * give the first position of each space or report that it is absent. */
+static void check_space_owners(Arena *arena) {
+    Registry names;
+    registry_init(&names);
+    Space spaces[4] = {0};
+    for (unsigned i = 0; i < 80; ++i) {
+        char text[32];
+        snprintf(text, sizeof(text), "&owner-%u", i);
+        Atom *value = i % 4u ? atom_space(arena, &spaces[i % 4u]) : atom_int(arena, i);
+        assert(value && registry_bind_symbol(&names, atom_symbol(arena, text), value));
+    }
+    size_t allocations = 0;
+    for (size_t trial = 0; trial <= allocations; ++trial) {
+        RegistrySpaces index;
+        failure_at = trial ? trial - 1u : SIZE_MAX;
+        allocation_count = 0;
+        allocation_probe = true;
+        registry_spaces_init(&index, &names, names.len);
+        allocation_probe = false;
+        failure_at = SIZE_MAX;
+        if (!trial) {
+            allocations = allocation_count;
+            assert(allocations && !index.scan);
+        } else {
+            assert(index.scan == &names);
+        }
+        assert(registry_space_first(&index, &spaces[0]) == UINT32_MAX);
+        for (unsigned i = 1; i < 4; ++i)
+            assert(registry_space_first(&index, &spaces[i]) == i);
+        cetta_u64_index_free(&index.first);
+    }
+    registry_free(&names);
+    puts("PASS: space aliases keep their first owner across allocation failures");
 }
 
 static void check_publication(Arena *arena, unsigned width) {
@@ -197,7 +260,7 @@ static void check_preparation_failures(Arena *arena) {
 }
 
 static void check_transaction_failure(void) {
-    for (unsigned fail = 0u; fail < 2u; fail++) {
+    for (unsigned fail = 0u; fail < 3u; fail++) {
         Arena persistent, answers;
         arena_init(&persistent);
         arena_set_runtime_kind(&persistent, CETTA_ARENA_RUNTIME_KIND_PERSISTENT);
@@ -229,21 +292,29 @@ static void check_transaction_failure(void) {
         Atom *expression = atom_expr2(&persistent, atom_symbol(&persistent, "transaction"), body);
         ResultSet results;
         result_set_init(&results);
-        fail_transaction_copy = fail != 0u;
-        transaction_copy_failed = false;
+        destination_names = &registry;
+        local_alias = atom_symbol_data(&persistent, "&local-publication-alias");
+        fail_transaction_copy = fail == 1u;
+        fail_name_bind = fail == 2u;
+        name_bind_failed = transaction_copy_failed = false;
         CettaEvalCompletion completion = eval_top_with_registry_completion(
             &space, &answers, &persistent, &registry, expression, &results);
-        fail_transaction_copy = false;
+        destination_names = NULL;
+        assert(transaction_copy_failed == (fail == 1u));
+        assert(name_bind_failed == (fail == 2u));
+        Atom *bound = registry_lookup_symbol(&registry, fresh);
+        Atom *alias = registry_lookup_symbol(&registry, local_alias);
         if (fail) {
-            assert(transaction_copy_failed);
             assert(completion == CETTA_EVAL_INCOMPLETE_CAPACITY);
             assert(space_length64(&space) == 0u);
-            assert(!registry_lookup_symbol(&registry, fresh));
+            assert(!alias);
+            if (name_bind_failed) assert(!bound);
+            else assert(bound && space_length64(bound->ground.ptr) == 0u);
         } else {
             assert(completion == CETTA_EVAL_COMPLETE);
             assert(space_length64(&space) == 1u);
-            Atom *bound = registry_lookup_symbol(&registry, fresh);
             assert(bound && bound->kind == ATOM_GROUNDED && bound->ground.gkind == GV_SPACE);
+            assert(alias && atom_eq(bound, alias));
             assert(space_length64(bound->ground.ptr) == 1u);
         }
         result_set_free(&results);
@@ -271,6 +342,7 @@ int main(void) {
     g_var_intern = NULL;
     Arena arena;
     arena_init(&arena);
+    check_space_owners(&arena);
     check_publication(&arena, 1u);
     check_publication(&arena, 80u);
     check_numbered_preparation_failures(&arena);

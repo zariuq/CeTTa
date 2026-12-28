@@ -153,6 +153,13 @@ int main(void) {
     Atom *handle = atom_space(&left->storage, bound);
     registry_bind_id(&left->session.registry, symbol_intern_cstr(g_symbols, "bound"), handle);
     registry_bind_id(&left->session.registry, symbol_intern_cstr(g_symbols, "alias"), handle);
+    /* The same handle survives past the inline table and stays a single owner. */
+    for (unsigned i = 0; i < 32; ++i) {
+        char name[32];
+        snprintf(name, sizeof(name), "later-alias-%u", i);
+        assert(registry_bind_id_checked(&left->session.registry,
+            symbol_intern_cstr(g_symbols, name), handle));
+    }
     Native native = {&left->session, bound};
     uint64_t id;
     assert(cetta_native_handle_alloc(&left->session.libraries, "session-test", &native, native_close, &id));
