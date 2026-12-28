@@ -35,9 +35,8 @@ def compile_entries(binary):
 
 
 def compile_sources(binary, sources, *, proofs=False):
-    library = "tcalc_gslt_proofs"
     project = "article:checker" if proofs else "article:page"
-    driver = [f'!(import! &self "lib/{library}.metta")']
+    driver = ["!(import! &self (library tcalc_gslt_proofs))"]
     entries = []
     for label, path, entry in sources:
         driver.append(f'!(article:load {project} {json.dumps(str(path))} {json.dumps(entry)} LNil)')
