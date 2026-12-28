@@ -76,7 +76,7 @@ int cetta_tcalc_run_file_threads(const char *path, const char *profile, const ch
 /* An exploration done by another store than tcalc's own (tcalc_space.c: the
  * atoms in a native CeTTa space), reported for printing as tc_explore's
  * outcomes are printed.  outcome[i] holds atom_count[i] atoms, terms of the
- * program's table. */
+ * program's table unless the report supplies its own table. */
 typedef struct {
     size_t outcomes;
     const TcTerm *const *outcome;
@@ -84,6 +84,9 @@ typedef struct {
     uint32_t spellings;
     uint64_t states, work;
     bool finished, cyclic, memory_ok;
+    /* A client can keep the result in a separate term table. The
+     * table and its occurrence spellings stay alive until report_free. */
+    const TcTerms *terms;
 } TcalcReport;
 
 typedef struct {
@@ -100,7 +103,25 @@ typedef struct {
     void (*report_free)(void *env, TcalcReport *report);
     void *env;
     bool automatic;
+    /* A client whose evidence concerns one fixed policy must not claim
+     * one component of an all-interpretations request. */
+    bool single_policy;
 } TcalcExplorer;
+
+/* As tcalc_run_text with an optional exploration strategy on the same
+ * source snapshot. A strategy may decline any interpretation. */
+int tcalc_run_text_with(const char *text, size_t length, const char *syntax,
+                        const char *profile, const char *version,
+                        const TcalcExplorer *explorer, FILE *out, FILE *err);
+
+/* Inspect the same elaborated tcalc program and effective policy as the
+ * runner without taking a step. Program and interpretation are borrowed
+ * for the callback. With all_steps, no single step policy is selected.
+ * With query, the caller is requesting a proof or judgment observation. */
+typedef int (*TcalcInspect)(void *env, const TcProgram *program, const TcTerms *terms,
+                            const TcInterpretation *how, bool all_steps, bool query);
+int tcalc_inspect_text(const char *text, size_t length, TcalcInspect visit,
+                       void *env, FILE *err);
 
 /* As cetta_tcalc_run_file, each interpretation explored by EXPLORER. */
 int cetta_tcalc_run_file_with(const char *path, const char *profile, const char *version,

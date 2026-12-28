@@ -328,7 +328,7 @@ static bool run_one_with(const TcalcExplorer *explorer, TcProgram *program,
         return declined ? run_one(program, how, notation, out, err) : no_memory(err);
     }
     print_interpretation(program, how, out);
-    const TcTerms *terms = tc_program_terms(program);
+    const TcTerms *terms = r.terms ? r.terms : tc_program_terms(program);
     size_t n = r.outcomes;
     char **text = calloc(n ? n : 1, sizeof *text);
     bool ok = text != NULL;
@@ -1125,12 +1125,25 @@ void tcalc_session_close(TcalcSession *session) {
     free(session);
 }
 
+int tcalc_inspect_text(const char *text, size_t length, TcalcInspect visit,
+                       void *env, FILE *err) {
+    if (!text || !visit || !err) return 2;
+    Run run;
+    int status = run_open(&run, text, length, "tcalc", NULL, NULL, err);
+    if (status) return status;
+    status = visit(env, run.program, run.terms, &run.how, run.every_step,
+                   run.commands || run.d.goal.sort || run.d.proof_claim);
+    run_close(&run);
+    return status;
+}
+
 /* As tcalc_run_text, each interpretation explored by another store where that
  * store holds its run, and by tcalc's own store otherwise; the lines printed
  * are the same either way. */
-static int tcalc_run_text_with(const char *text, size_t length, const char *syntax,
-                               const char *profile_text, const char *version,
-                               const TcalcExplorer *explorer, FILE *out, FILE *err) {
+int tcalc_run_text_with(const char *text, size_t length, const char *syntax,
+                        const char *profile_text, const char *version,
+                        const TcalcExplorer *explorer, FILE *out, FILE *err) {
+    if (!explorer) return tcalc_run_text(text, length, syntax, profile_text, version, out, err);
     Run run;
     int status = run_open(&run, text, length, syntax, profile_text, version, err);
     if (status) return status;
@@ -1146,8 +1159,9 @@ static int tcalc_run_text_with(const char *text, size_t length, const char *synt
         run_close(&run);
         return status;
     }
-    if (explorer->automatic &&
-        (!tc_program_has_binding(run.program) || run.every_step || !explorer->runs(explorer->env, run.program, &run.how))) {
+    if ((explorer->single_policy && run.every_step) ||
+        (explorer->automatic && (!tc_program_has_binding(run.program) || run.every_step ||
+                                 !explorer->runs(explorer->env, run.program, &run.how)))) {
         status = each_step(&run, outcomes_action, err, out);
         run_close(&run);
         return status;

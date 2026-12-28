@@ -1166,6 +1166,7 @@ define rulec_tracked_module
 	sh tools/generated_artifact.sh record $$g/rulec.identity -- $(sort $^)
 endef
 include native/tcalc/build.mk
+include native/oslf/build.mk
 include native/hol_light/build.mk
 include native/kernel/build.mk
 include native/lean/build.mk

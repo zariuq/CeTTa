@@ -1,4 +1,5 @@
 #include "tcalc_pool.h"
+#include "tcalc_binder.h"
 #include "tcalc_digits.h"
 #include "tcalc_records.h"
 #include "tcalc_term_memo.h"
@@ -12,6 +13,168 @@ size_t tc_terms_size(const TcTerms *t) {
     return t->live * sizeof *t->node + t->items * sizeof *t->item + t->bytes + tc_digits_size(t);
 }
 uint64_t tc_terms_collections(const TcTerms *t) { return t->collections; }
+
+/* The ids of both expression vertices and spelling vertices are local
+ * to a pool. Copy each graph in postorder. Two occurrences of the same
+ * expression can have different spelling vertices. Neither traversal
+ * needs to print a name, open a binder or follow the C stack. */
+typedef struct { uint32_t id, next; } TransferFrame;
+typedef struct {
+    TcTermMemo translated;
+    TransferFrame *stack;
+    size_t capacity;
+    uint32_t *items;
+    size_t width;
+} TransferWalk;
+
+struct TcTransfer {
+    const TcTerms *from;
+    TcTerms *to;
+    uint64_t source_epoch, target_epoch;
+    TransferWalk values, spellings;
+};
+
+TcTransfer *tc_transfer_open(const TcTerms *from, TcTerms *to) {
+    if (!tc_has_item_offsets(from) || !tc_has_item_offsets(to) || from == to ||
+        from->failed || to->failed || from->digits || to->digits ||
+        from->integer_marks || to->integer_marks) return NULL;
+    TcTransfer *copy = calloc(1, sizeof(*copy));
+    if (copy) {
+        copy->from = from;
+        copy->to = to;
+        copy->source_epoch = from->collections;
+        copy->target_epoch = to->collections;
+    }
+    return copy;
+}
+
+static void transfer_walk_free(TransferWalk *walk) {
+    free(walk->translated.slots);
+    free(walk->stack);
+    free(walk->items);
+}
+
+void tc_transfer_close(TcTransfer *copy) {
+    if (!copy) return;
+    transfer_walk_free(&copy->values);
+    transfer_walk_free(&copy->spellings);
+    free(copy);
+}
+
+static bool transfer_push(TransferWalk *walk, size_t depth, uint32_t id) {
+    if (depth == walk->capacity) {
+        if (depth > SIZE_MAX / 2 / sizeof(*walk->stack)) return false;
+        size_t room = depth ? depth * 2 : 16;
+        TransferFrame *stack = realloc(walk->stack, room * sizeof(*stack));
+        if (!stack) return false;
+        walk->stack = stack;
+        walk->capacity = room;
+    }
+    walk->stack[depth] = (TransferFrame){id, 0};
+    return true;
+}
+
+static TcTerm transfer_value(TcTransfer *copy, TcTerm term, const TcTerm *items) {
+    const TcTerms *from = copy->from;
+    TcTerms *to = copy->to;
+    size_t length;
+    const char *bytes;
+    switch (tc_kind(from, term)) {
+    case TC_EXPRESSION: return tc_expression(to, items, tc_length(from, term));
+    case TC_LOCAL: return tc_local(to, tc_index(from, term));
+    case TC_UNKNOWN: return tc_unknown(to, tc_index(from, term));
+    case TC_BINDING: return tc_binding(to, tc_value(from, term));
+    case TC_INTEGER: return tc_integer(to, tc_value(from, term));
+    case TC_SYMBOL:
+        bytes = tc_bytes(from, term, &length);
+        return tc_symbol(to, bytes, length);
+    case TC_STRING:
+        bytes = tc_bytes(from, term, &length);
+        return tc_string(to, bytes, length);
+    case TC_BIG_INTEGER:
+        bytes = tc_bytes(from, term, &length);
+        return tc_number(to, bytes, length);
+    }
+    return 0;
+}
+
+static uint32_t transfer_graph(TcTransfer *copy, uint32_t root, bool spelling) {
+    if (!copy || !root) return 0;
+    const TcTerms *from = copy->from;
+    if (from->collections != copy->source_epoch || copy->to->collections != copy->target_epoch ||
+        from->failed || copy->to->failed) return 0;
+    TransferWalk *walk = spelling ? &copy->spellings : &copy->values;
+    uint32_t known = tc_memo_get(&walk->translated, root);
+    if (known) return known;
+    if (!transfer_push(walk, 0, root)) return 0;
+    size_t depth = 1;
+    while (depth) {
+        TransferFrame *frame = &walk->stack[depth-1];
+        uint32_t id = frame->id;
+        size_t width;
+        const uint32_t *children = NULL;
+        if (spelling) {
+            if (id >= from->labels_len || from->labels_len - id < 2) return 0;
+            width = from->labels[id];
+            if (width > from->labels_len - id - 2) return 0;
+            children = from->labels + id + 2;
+        } else {
+            if (id >= from->nodes || from->node[id].kind == TC_RECYCLED_NODE) return 0;
+            width = tc_length(from, id);
+            if (width) children = from->item + from->node[id].start;
+        }
+        if (frame->next < width) {
+            uint32_t child = children[frame->next++];
+            if (!child && !spelling) return 0;
+            if (spelling && child >= id) return 0;
+            if (child && !tc_memo_get(&walk->translated, child)) {
+                if (!transfer_push(walk, depth, child)) return 0;
+                ++depth;
+            }
+            continue;
+        }
+        if (width > walk->width) {
+            if (width > SIZE_MAX / sizeof(*walk->items)) return 0;
+            uint32_t *items = realloc(walk->items, width * sizeof(*items));
+            if (!items) return 0;
+            walk->width = width;
+            walk->items = items;
+        }
+        for (size_t i = 0; i < width; ++i) {
+            walk->items[i] = tc_memo_get(&walk->translated, children[i]);
+            if (children[i] && !walk->items[i]) return 0;
+        }
+        uint32_t result;
+        if (spelling) {
+            uint32_t name = from->labels[id + 1];
+            if (name >= from->labels_len) return 0;
+            const char *label = name ? (const char *)(from->labels + name) : NULL;
+            result = tc_spell(copy->to, 0, label, name ? strlen(label) : 0,
+                              walk->items, (uint32_t)width);
+        } else {
+            const TcTerm empty = 0;
+            result = transfer_value(copy, id, width ? walk->items : &empty);
+            if (!result || tc_kind(copy->to, result) != tc_kind(from, id)) return 0;
+            TcSpelling original = tc_spelling(from, id);
+            if (original) {
+                TcSpelling mapped = transfer_graph(copy, original, true);
+                if (!mapped) return 0;
+                tc_remember_spelling(copy->to, result, mapped);
+            }
+        }
+        if (!result || copy->to->failed || !tc_memo_put(&walk->translated, id, result)) return 0;
+        --depth;
+    }
+    return tc_memo_get(&walk->translated, root);
+}
+
+TcTerm tc_transfer_term(TcTransfer *copy, TcTerm term) {
+    return transfer_graph(copy, term, false);
+}
+
+TcSpelling tc_transfer_spelling(TcTransfer *copy, TcSpelling tree) {
+    return transfer_graph(copy, tree, true);
+}
 
 /* Each group is built during a single enumeration. A child either
  * refers to a permanently retained handle or to an earlier expression

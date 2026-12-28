@@ -1,0 +1,317 @@
+Executable OSLF evidence
+========================
+
+There are two clients. Transform can use a checked order to enumerate
+final states. Relay can check a proof that a concrete quorum family
+excludes conflicting decisions under explicit hypotheses. Both clients
+take the declarations as input. A claim in the input has no authority
+by itself.
+
+A Transform experiment
+----------------------
+
+Run these commands from the repository root.
+
+    make BUILD=core oslf
+    runtime/oslf --ntt examples/oslf/parallel.tcalc > runtime/parallel.json
+    runtime/oslf --run examples/oslf/parallel.tcalc
+    runtime/oslf --run examples/oslf/parallel.tcalc runtime/parallel.json
+
+The six deliveries can occur in any order. Either client can win the
+single free slot. Both commands enumerate both final states. The first
+visits 192 states. The second visits nine, by finishing the deliveries
+and exploring the race. This is a reduction in search. It requires no
+extra threads.
+
+The same rule can be safe on one channel and competitive on another.
+
+    runtime/oslf --ntt examples/oslf/channels.tcalc > runtime/channels.json
+    runtime/oslf --run examples/oslf/channels.tcalc runtime/channels.json
+
+The generated proof selects east, west and south. North has two senders
+and one receiver. Its two outcomes keep the losing sender. The common
+permission is readable on every channel and remains present once. The
+southern result still contains the authored inner binder.
+
+    runtime/oslf --ntt examples/oslf/counters.tcalc
+    runtime/oslf --ntt examples/oslf/dispatch.tcalc
+    runtime/oslf --ntt tests/oslf/branching.tcalc
+
+For the counters the first field of each counter identifies its scope.
+Two increments in one scope consume two separate occurrences. For the
+dispatcher the input abstraction supplies the continuation applied in
+the reply. The branching example can choose a first answer and can
+observe list order. It retains ordinary search.
+
+Running independent parts at the same time
+-------------------------------------------
+
+    runtime/oslf --ntt examples/oslf/channels.tcalc > runtime/channels.json
+    runtime/oslf --run examples/oslf/channels.tcalc runtime/channels.json threads=4
+
+The order evidence must pass first. In this example a worker can run
+each of east, west and south. North stays in the full search, including
+both ways to receive a value. The checked output keeps the same names
+and losing sends as ordinary exploration. The diagnostic reports three
+independent groups and a team of at most three threads.
+
+The default and threads=1 keep serial execution. A positive thread
+count includes the caller. The MAM pool is bounded by the online CPU
+count and the number of groups with possible work. A team size records
+the available workers. For small inputs one thread can finish several
+jobs before another gets a turn.
+
+The runner checks an additional separation condition before sending
+work to the pool. It never uses mere equality of final states as
+permission to split a store. Three forms of separation are available.
+
+* A component contains every rule connected through a mutable carrier
+  identified by head and arity. A positive read, an absence or a count
+  of a mutable carrier connects its reader to its writers. Read-only
+  inputs can serve multiple components.
+* A preserved key further separates a component. Every mutable operand
+  of a rule must use that same key. A supplied preserved-key proof keeps
+  all occurrences of each selected key together. No part of a residual
+  key enters the selected jobs.
+* A unary multiset rule with immutable reads and tests can act on one
+  occurrence at a time. Every firing consumes exactly one occurrence.
+  The resulting multisets add, including repeated outputs. Sets and
+  joins cannot use this last argument.
+
+The coordinator copies native terms, binder operations, indices and
+occurrence spellings into independent pools. The source stays with the
+coordinator. Each worker uses the ordinary Transform explorer on its
+own program. After a wave completes, the coordinator imports successful
+results in input-group order into a private destination. It checks the
+returning carriers and keys and accounts for the shared read copies.
+The original read-only occurrences enter the combined store once. The
+residual explorer then enumerates all competing outcomes. No worker
+serializes the program or publishes an answer. The transfer requires
+ordinary standalone term pools. Overlay, compact inline and private
+digit representations can decline physical execution.
+
+For G groups and work allowance B, one unit is reserved for the final
+search. The G groups divide B-1 as evenly as possible, giving any
+remainder to the earliest groups. All unspent work reaches the final
+search. The grouping and allowances are independent of team size.
+The states count adds local step counts to the states of the final
+search. Work includes every local exploration, including the initial
+state in each. Consequently the work figure can rise for small jobs,
+or fall when local matching avoids a large unrelated store.
+
+Inapplicable separation, pool setup failure, a failed job or an
+incomplete wave discard the private result. The serial checked path
+then uses the original allowance. It can in turn decline to ordinary
+search. Only the published search is reported. The command can spend
+more in total on discarded attempts. Commands for traces or derivations
+never enter the worker path.
+
+Reading an order proof
+----------------------
+
+The .tcalc input uses this checkout's Transform syntax as described in
+docs/tcalc.md. The image is JSON with format oslf-transform/1. It
+identifies the exact source bytes by SHA-256 and records the effective
+step, store, matching, checks, backend, observation and work allowance.
+The checker reads the same source snapshot as the runner. It checks the
+declarations and ranking obligations again. A digest alone cannot
+authorize an optimization.
+
+The effects object lists the take, read and make patterns in declaration
+order, the checks and the number of tells. A fixed head records whether
+it was a symbol or a string. Every occurrence has a separate position.
+Rule and argument numbers start at zero. An index in reconsider says
+that the firing may change the indicated rule's matches. Removing an
+atom can change a negative or counting test. On sets it can even turn a
+previously unchanged update into a step. The value "all" leaves every
+rule eligible for reconsideration.
+
+The .module logic image includes these effects for its generated
+Transform text. Contextual rules can fire inside another term. Their
+root patterns describe a conservative dependency analysis. They do
+not license a whole-program schedule. An undetermined scope gives no
+dependency guarantee. Store order proofs use explicit .tcalc inputs.
+
+An at_most_one_per_key entry is an invariant for the displayed carrier
+and field in this initial state. The checker verifies distinct initial
+keys and accounts for every made key with a consumed copy in the same
+rule. It uses those invariants to determine other inputs from one
+shared take. The separate at_most_one_firing field is true only with a
+stronger single-occurrence argument. A null value leaves the question
+open. Counting one distinct target does not establish one firing.
+
+An order_proof of null supplies no choice of schedule. Otherwise the
+law tells the client which conditions to check.
+
+* independent-terminal/1 applies to multisets. A shared take must fix
+  the resulting update. Other selected firings preserve each other's
+  positive reads and store tests. Each selected rule has a decreasing
+  driver. An enabled selected step can move ahead of residual steps,
+  and no residual step can wake the selected rules again. A producer
+  may still supply alternatives to an order-sensitive consumer.
+* unary-set-terminal/1 also accounts for merging equal elements. Each
+  selected firing consumes one element under immutable reads. The
+  union of the terminal sets of the individual elements is invariant
+  under a firing. The checker requires separated effects across the
+  residual boundary. Set joins stay under ordinary search. For example,
+  starting with A, B and X, the rules A -> B and B + X -> C can end
+  with C alone or with B and C together.
+* preserved-key/1 identifies a column for each mutable carrier. In
+  each rule its takes, mutable reads, mutable store tests and products
+  must expose exactly the same binder-free key expression. The actual
+  keys come from the closed input. The columns array aligns with the
+  [head, arity] entries of relations. The selected indices name complete
+  groups in keys. The substore contains its own checked order proof.
+  Shared read-only occurrences cross the cut once. No part of a racing
+  key can be selected in isolation.
+
+In the first two laws the drivers array aligns with rules. A null row
+leaves that rule to exhaustive search. A row [take, level, field]
+selects one consumed position and a positive level. Every new occurrence
+that could drive a rule must be lower. Equal levels require a strict
+syntactic subterm in a measured field and a binder-free term table.
+Field zero uses just the level. Positive field numbers count arguments
+from one, omitting the head of the expression. One driver may create
+several lower ones. The checker validates the proposed ranking directly.
+Other correct assignments can also pass.
+
+Scope and failure behaviour
+---------------------------
+
+The client implements single firings of closed spaces on the C backend
+under the final-outcomes observation. It uses native scoped matching.
+Direct pattern variables and applications of a variable to distinct
+bound parameters are supported. The analysis requires determined
+products, fixed carrier heads and no tells, early halt, special region,
+contextual equality or ambient proof search. A failed side condition
+leaves the ordinary explorer in charge. The analysis is sufficient and
+incomplete. It cannot infer every useful invariant or ranking.
+
+The semantic order argument concerns terminal states up to the
+machine's equality, including alpha equivalence. Before publishing a
+chosen run, the client also checks the spellings of observed binding
+atoms. It can decline on a set merge, incompatible spellings, or a
+residual consumer that could change the presentation of newly arrived
+binders. Intermediate states, fairness, relative times and derivation
+multiplicity are outside the order claim. Run observations, derivation
+queries and requests for all step policies use their original paths.
+
+Omit the evidence file to request ordinary exploration. Missing, stale,
+malformed or inapplicable evidence also leaves normal search enabled.
+The checker expects the emitted field order and spelling, and allows
+changes to indentation. No certificate bytes are evaluated as code.
+
+A selected prefix and its residual share a work allowance. An incomplete
+attempt publishes no partial result. In that case the ordinary explorer
+starts with the original allowance, and the reported work is for that
+search. The two attempts can therefore cost more in total than the
+reported search. A completed reduction can settle more within a given
+allowance. Inspect the finished and cycle flags on every result.
+The standalone and hosted OSLF commands use the Transform core store.
+Running --lang tcalc separately can select CeTTa's native space, which
+has its own work costs and choice of representative for equal terms.
+
+A conditional agreement proof in Relay
+--------------------------------------
+
+    make BUILD=core cetta
+    runtime/oslf --quorum examples/oslf/Quorums.module faults=1 > runtime/overlap.json
+    runtime/oslf --quorum-relay examples/oslf/Quorums.module runtime/overlap.json faults=1 |
+        ./cetta --quiet --lang relay /dev/stdin
+    runtime/oslf --quorum-relay examples/oslf/Quorums.module faults=2 |
+        ./cetta --quiet --lang relay /dev/stdin
+
+Expect [Checked] for one fault and [Rejected] for two. Without a JSON
+file the emitter searches for witnesses itself. Its output is ordinary
+Relay source. Only Relay's answer indicates whether that source checked.
+The standalone emitter requires no MeTTa evaluator.
+
+The module must present two finite sorts with nullary constructors and
+at least one direct ground membership step. The source sort of the
+steps enumerates quorums, the target sort voters. Every step must have
+that orientation. The reader rejects conditional membership, equations
+and nonconstant constructors. It counts multiple edges between the same
+two vertices as one member. The fault allowance defaults to zero and
+ranges up to the number of voters.
+
+The oslf-quorum/1 image lists both domains, membership edges and the
+smallest intersection with an attaining pair. Every ordered pair,
+including a quorum paired with itself, requires f+1 different common
+voters. Each cell of witnesses is an increasing list. Its rows give the
+voter index, the two membership edge indices and the gap above the
+next permitted voter index. That lower bound starts at zero and rises
+to one beyond the last voter used.
+
+The emitter reconstructs the family from the actual module. It cannot
+take new constructors from the evidence. Relay checks the supplied
+memberships and gaps. Two eliminations cover every ordered pair.
+Missing rows or out-of-range references can be refused before emission.
+An insufficient list has a smaller length than the requested type.
+The generated symbols q0, v0 and m0 are the first quorum, voter and
+membership proof in the JSON tables. Numbering keeps arbitrary guest
+names separate from Relay syntax.
+
+In native/oslf/quorum.metta, markOverlap turns a checked overlap into
+an increasing list of faulty voters if two conflicting votes are both
+certified. The hypotheses say that signing both votes makes a voter
+faulty and that there is no such list of f+1 faulty voters.
+excludeConflict applies the resulting contradiction to any two
+certifying quorums. This is conditional safety. Delivery, progress and
+a concrete deployment's actual fault behaviour are separate questions.
+A failed intersection check shows that the requested overlap is missing.
+An actual pair of incompatible decisions would require separate evidence.
+
+C interfaces and checks
+-----------------------
+
+native/oslf/evidence.h declares the entry points. Text and evidence
+buffers are borrowed for one call with explicit byte lengths. The
+caller owns the output and diagnostic streams. The output stream is
+flushed before a successful return. Pass NULL and zero for
+absent evidence. cetta_oslf_transform_image inspects a .tcalc program.
+cetta_oslf_transform_run explores it with optional evidence.
+cetta_oslf_transform_run_threads takes the same arguments with a
+positive uint32_t worker count immediately before the output streams.
+Concurrent callers must provide independent streams and keep their
+input buffers unchanged until return.
+cetta_oslf_quorum takes a .module path, fault allowance and output mode.
+A zero status means the requested output was produced, including an
+ordinary fallback or a negative answer. Invalid input and I/O failures
+use nonzero statuses. The host accepts the same arguments after --oslf.
+
+The standalone archive includes the reader and Transform. The C client
+uses two independent higher-order jobs, including a returned abstraction.
+
+    make BUILD=core oslf
+    cc -std=c11 -pthread -Inative/oslf examples/oslf/order_client.c \
+        runtime/liboslf.a -Wl,--gc-sections -o runtime/oslf-example
+    runtime/oslf-example
+
+The client tests refuse one allocation at a time during replay, with
+complete and truncated evidence. They also check buffered and unbuffered
+destinations that cannot hold an entire answer. On a multiprocessor
+host two explorers rendezvous with distinct term tables. The same test
+refuses thread creation and fails a job after an earlier wave finished.
+The evidence-parallel test executable also accepts --overlap to stress
+four simultaneous C callers using shared inputs and private streams.
+
+    make BUILD=core test-oslf-client
+    python3 -B tests/oslf/evidence.py runtime/oslf --relay ./cetta
+    python3 -B tests/oslf/evidence.py runtime/oslf --cases 1000 --key-cases 400 --seed 1094
+    python3 -B tests/oslf/evidence.py runtime/oslf --budget-sweep 300
+    python3 -B tests/oslf/evidence_scale.py runtime/oslf --groups 8 --items 32
+
+The optional scale experiment compares the same checked grouping under
+different team sizes. It checks every sealed payload against a direct
+expectation. Include --include-legacy to measure the serial chosen order
+over the entire store. That comparison also changes the decomposition,
+so any gain cannot be attributed to extra threads alone.
+
+The finite reference model in tests/oslf/order_model.py compares
+terminal states, cycles, rule dependencies and invariants on bounded
+multisets and sets. A second model enumerates every pairing of sends
+and higher-order receivers in several channels, including repeated
+payloads and binders in returned values. The order analysis and
+projections are native code tested against the full explorer. This is
+independent of the mathematical results about commutation and of the
+Relay kernel check.

@@ -6,6 +6,7 @@
 #include "state_cell.h"
 #include "u64_index.h"
 #include "run_cli.h"
+#include "../native/oslf/oslf.h"
 #include "run_guard.h"
 #include "parser.h"
 #include "he_compiled_reader.h"
@@ -1921,6 +1922,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta -e|--expr '<expr>' [-e '<expr>' ...]  # inline expressions (multiple -e concatenate)\n", out);
     fputs("       cetta --repl [--lang petta --profile extended] # multiline source; :cancel / :quit\n", out);
     fputs("       cetta --translate --lang A [--syntax S] --lang B [--syntax T] <file>\n", out);
+    fputs("       cetta --oslf [--ntt] LANGUAGE.module[#Theory] [FORMULA TERM [BUDGET ...]]\n", out);
     fputs("       cetta --lang relay [--syntax metta|pystyle|spoken|sexpr|atoms] [--print-syntax T] <file>\n", out);
     fputs("       cetta --lang relay [--relay-vault DIR | --relay-vault-ro DIR] <file> # bind &vault\n", out);
     fputs("       cetta --lang relay [--relay-input NAME FILE]... <file> # bind &NAME to a document\n", out);
@@ -3075,6 +3077,8 @@ typedef struct { const char *name, *path; bool text, live; } RelayInput;
 static void relay_free_inputs(RelayInput **inputs) { free(*inputs); }
 
 static int cetta_main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--oslf") == 0)
+        return cetta_oslf_main(argc - 1, argv + 1);
     __attribute__((cleanup(main_source_origins_free))) MainSourceOrigins source_origins = {0};
     /* Frame identity diagnostics: a bound on live identities, to reach their
      * exhaustion without holding millions of them, and a refusal point, to

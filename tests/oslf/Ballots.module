@@ -1,0 +1,17 @@
+-- A multiset of votes. The voters are distinct from their messages.
+Module Ballots {
+  Theory Ballots() {
+    Types { Box; Vote; Who; What; }
+    Terms {
+      "Box" . vs:HashBag(Vote) |- "{" vs.*sep(",") "}" : Box;
+      "Vote" . w:Who, c:What |- : Vote;
+      "Ann" . |- : Who; "Ben" . |- : Who; "Cid" . |- : Who;
+      "Yes" . |- : What; "No" . |- : What;
+    }
+    Rewrites {
+      "Change" . w:Who, rest:HashBag(Vote) |-
+        {"Vote"(w,"Yes"), ...rest} ~> {"Vote"(w,"No"), ...rest};
+    }
+  }
+  theory Ballots()
+}
