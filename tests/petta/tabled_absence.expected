@@ -1,0 +1,30 @@
+true
+true
+(yes)
+()
+()
+(yes)
+(Error (wins x) (undecided (wins x) (wins y)))
+(Error (wins y) (undecided (wins y) (wins x)))
+(Error (wins k) (undecided (wins k)))
+(yes)
+true
+(Error (all-wins b) (undecided (all-wins b) (all-wins a)))
+(Error (all-wins a) (undecided (all-wins a) (all-wins b)))
+()
+true
+(Error (count-loop a) (undecided (count-loop a)))
+true
+(Error (self-test a) (undecided (self-test a)))
+()
+(proof)
+()
+true
+(known)
+(Error (derived p) (undecided (derived p)))
+(Error (derived r) (undecided (derived r) (derived p)))
+true
+(raised (evaluation_error zero_divisor))
+(retried (evaluation_error zero_divisor))
+true
+((Error value data))

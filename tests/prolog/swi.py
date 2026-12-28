@@ -32,12 +32,13 @@ def main():
     binary = Path(sys.argv[1]).resolve()
     probes = 0
 
-    def check(goal, source="", profile="swi", output="", error=None, reported=None):
+    def check(goal, source="", profile="swi", output="", error=None, reported=None, show=False):
         """The goal succeeds, or ends with ERROR. What REPORTED names, one thing
         or several in this order, is wrong in the source, which is loaded
         without it."""
         nonlocal probes
-        args = [binary, "--lang", "prolog", "--profile", profile, "--query", goal + ",halt."]
+        args = [binary, "--lang", "prolog", "--profile", profile, "--query",
+                goal + ("." if show else ",halt.")]
         if isinstance(source, Path):
             args.append(source)
         elif source:
@@ -55,6 +56,13 @@ def main():
         if not ok or r.stdout != output:
             raise SystemExit(f"{profile} {goal!r} gave {r.returncode}, {r.stdout!r}, {r.stderr!r}")
         probes += 1
+
+    check("undefined ; true", show=True, output="undefined ;\ntrue ;\nfalse.\n")
+    check("X=f(Y,Y),dif(Y,ban),cloudy(Y),garbage_collect",
+          ":- table cloudy/1. cloudy(X) :- tnot(cloudy(X)).",
+          show=True, output="X = f(Y,Y), dif(Y,ban), cloudy(Y) ;\nfalse.\n")
+    check("dif(X,ban),X=ok", show=True, output="X = ok ;\nfalse.\n")
+    check("dif(_,ban)", show=True, output="true ;\nfalse.\n")
 
     check(r"[] \== '[]', [] \=@= '[]', [] @< '[]', atom('[]'), \+ atom([]), "
           r"atomic([]), \+ callable([]), is_list([]), \+ is_list('[]'),"
@@ -473,6 +481,10 @@ def main():
         check(f"catch(catch({protected},X,Inner=yes),_,Outer=yes),"
               r"X==ball,Inner==yes,var(Outer)")
     data = ":- dynamic p/1. p(a). p(b). p(a)."
+    # A proposal records operation order even for erasures of older rows.
+    check(r"clause(p(a),true,A),clause(p(b),true,B),transaction(("
+          r"assertz(p(last),Z),erase(B),asserta(p(first),F),erase(A),"
+          r"transaction_updates([assertz(Z),erased(B),asserta(F),erased(A)])))", data)
     check(r"findall(X,transaction((asserta(p(z)),(X=a;X=b))),[a]),"
           r"transaction((retract(p(a)),assertz(p(e))),[]),findall(X,p(X),[z,b,a,e])", data)
     check(r"clause(p(a),true,R),(\+transaction((erase(R),assertz(p(a),T),"
@@ -671,6 +683,30 @@ def main():
           r'findall(Y,distinct(member(Y,[b,a,a,b])),[b,a]),'
           r'findall(Y,offset(1,between(1,3,Y)),[2,3]),call_nth(member(A,[a,b,c]),2),A==b',
           ":- use_module(library(solution_sequences)).")
+    # A worker has no source of its own until it starts a load. Its
+    # caller is still in the same directive when the worker returns.
+    loading = (":- use_module(library(thread)).\n"
+               "where(X) :- (prolog_load_context(file,_) -> X=loading ; X=fresh).\n")
+    check("after(yes)", loading + ":- first_solution(X,[X=ok],[]),writeln(X).\nafter(yes).",
+          output="ok\n")
+    check("after(yes)", loading +
+          ":- where(A),first_solution(B,[where(B)],[]),where(C),writeln([A,B,C]).\n"
+          ":- where(A),concurrent_and(B=row,where(C),[threads(2)]),where(D),writeln([A,B,C,D]).\n"
+          ":- concurrent_forall(true,true,[threads(2)]).\nafter(yes).",
+          output="[loading,fresh,loading]\n[loading,row,fresh,loading]\n")
+    check("after(yes)", loading +
+          ":- engine_create(B,where(B),E),engine_next(E,R),engine_destroy(E),"
+          "where(S),writeln([R,S]).\nafter(yes).", output="[fresh,loading]\n")
+    # Start directly at the prompt. Inside a test runner the workers
+    # can reach different boundaries even for the same tagged requests.
+    check("assertz((serve(N) :- engine_fetch(X),"
+          "(X==read -> engine_yield(N) ; M is N+1,engine_yield(X),serve(M)))),"
+          "engine_create(_,serve(0),E),"
+          "findall(T,(between(1,4,I),"
+          "thread_create(forall(between(1,10000,J),engine_post(E,I-J,I-J)),T,[])),Ts),"
+          "findall(S,(member(T,Ts),thread_join(T,S)),Ss),"
+          "engine_post(E,read,N),engine_destroy(E),writeln(Ss),writeln(N)",
+          output="[true,true,true,true]\n40000\n")
     threads = (":- use_module(library(thread)). :- dynamic done/1. "
                "spin:-spin. wait(early):-setup_call_cleanup(true,spin,assertz(done(early))). "
                "wait(late). far(0):-!. far(N):- M is N-1,far(M).")
@@ -689,12 +725,54 @@ def main():
     check(r"assertz(done(0)),concurrent_forall(between(1,8,N),"
           r"with_mutex(k,(retract(done(V)),far(1800),W is V+N,assertz(done(W))))),"
           r"findall(K,done(K),[36])", threads)
+    check(r"once(concurrent_and(member(X,[early,late]),"
+          r"(X==early->setup_call_cleanup(true,sleep(2),assertz(done(first)));true))),"
+          r"X==late,findall(K,done(K),[first]),"
+          r"findall(Y,concurrent_and(member(Y,[a,b]),sleep(0.001)),L),msort(L,[a,b])", threads)
+    check(r"catch(call_with_time_limit(0.02,concurrent_and(true,sleep(2))),E,true),"
+          r"E==time_limit_exceeded,"
+          r"concurrent_and(true,catch(call_with_time_limit(0.02,sleep(2)),F,true)),"
+          r"F==time_limit_exceeded", threads + " :- use_module(library(time)).")
+    check(r"call_with_inference_limit(first_solution(_,[first_solution(_,[catch(spin,_,true)],[])],[]),"
+          r"1000,R),R==inference_limit_exceeded,"
+          r"catch(call_with_time_limit(0.02,first_solution(_,[first_solution(_,[sleep(2)],[])],[])),E,true),"
+          r"E==time_limit_exceeded", threads + " :- use_module(library(time)).")
+    check(r"first_solution(X,[first_solution(_,[spin],[]),X=winner],[]),X==winner,"
+          r"findall(P-Q,concurrent_and(member(P,[a,b]),first_solution(Q,[spin,Q=P],[])),Answers),"
+          r"msort(Answers,[a-a,b-b])", threads)
     check(r'list_to_assoc([4-a,2-b,3-c,5-d,6-e,1-f],D),put_assoc(3,D,x,E),'
           r'get_assoc(3,D,c),get_assoc(3,E,x),\+get_assoc(0,E,_),'
           r'assoc_to_list(E,[1-f,2-b,3-x,4-a,5-d,6-e]),'
           r'sum_list([1,2,3],6),max_list([1,3,2],3),min_list([3,1,2],1)')
     check(r'random_between(7,7,7),random(R),R>=0,R<1,process_id(P),integer(P),P>0',
           ":- use_module(library(random)). :- use_module(library(process)).")
+    # An explicit release followed by a fresh acquisition gives a new
+    # obligation. A finalizer cannot release its replacement, even if
+    # name, owner and depth are the same.
+    check(r"with_mutex(a,(mutex_unlock(a),mutex_lock(a),garbage_collect)),"
+          r"mutex_property(a,status(locked(main,1))),mutex_unlock(a),mutex_destroy(a)")
+    check(r"with_mutex(a,(mutex_unlock(a),mutex_destroy(a),mutex_lock(a))),"
+          r"mutex_property(a,status(locked(main,1))),mutex_unlock(a),mutex_destroy(a)")
+    # Worker cancellation drains nested scopes and spends the original
+    # allowance. A refused slice is delivered outside its worker.
+    check(r"call_with_inference_limit(concurrent(2,[spin,true],[]),2000,R),"
+          r"R==inference_limit_exceeded,\+thread_property(_,class(user))", threads)
+    check(r"first_solution(X,[concurrent(2,[sleep(1),X=late],[]),X=now],[]),"
+          r"X==now,\+thread_property(_,class(user))", threads)
+    # A reply has one producer. Its death cannot strand a caller, even
+    # if it never entered the requested goal. Timeout cleanup is scoped
+    # to the individual request, never just the worker name.
+    waiting = threads + " ready :- thread_send_message(main,ready),thread_get_message(done)."
+    check(r"thread_create(ready,T),thread_get_message(ready),"
+          r"catch(call_in_thread(T,thread_exit(early)),error(E,_),true),"
+          r"E==existence_error(thread,T),thread_join(T,exited(early))", waiting)
+    check(r"thread_create(ready,T),thread_get_message(ready),"
+          r"call_in_thread(T,(thread_self(S),call_in_thread(main,call_in_thread(S,thread_self(A))))),"
+          r"T==A,thread_send_message(T,done),thread_join(T)", waiting)
+    check(r"thread_create(ready,T),thread_get_message(ready),"
+          r"call_in_thread(T,(sleep(1),assertz(done(late))),[timeout(0.01),on_timeout(true)]),"
+          r"call_in_thread(T,thread_self(A)),T==A,thread_send_message(T,done),"
+          r"thread_join(T),\+done(late)", waiting)
     # call/N takes any number of arguments here, and up to eight in ISO.
     many = "last(_,_,_,_,_,_,_,_,_,X,X). run(X) :- call(last,1,2,3,4,5,6,7,8,9,10,X)."
     check("run(10),call(last,1,2,3,4,5,6,7,8,9,10,X),X==10", many)
@@ -715,6 +793,56 @@ def main():
     check(r"findall(V,p(V),Rows),length(Rows,2),member(t(A,B),Rows),A==B,"
           r"member(t(C,D),Rows),C\==D,A\==C",
           ":- table p/1. p(t(X,X)). p(t(Y,Y)). p(t(_,_)).")
+    # A conditional proof can itself carry a rational substitution.
+    check(r"call_delays(late_cycle(A),D),D==user:late_cycle(A),garbage_collect,"
+          r"answer_residual(late_cycle(X),open_cycle(T)),T=g(Y,B),Y==X,B==T",
+          ":- use_module(library(wfs)). :- table open_cycle/1, late_cycle/1. "
+          "open_cycle(X):-tnot(open_cycle(X)). late_cycle(Y):-open_cycle(X),X=g(Y,X).")
+    # The caller already has a restriction. An identity relation must
+    # preserve all and only the permitted bindings.
+    check(r"dif(X,ban),identity(X),garbage_collect,\+ (X=ban),X=ok,"
+          r"dif(Y,a),identity(Y),dif(Y,b),identity(Y),\+ (Y=a),\+ (Y=b),Y=c",
+          ":- table identity/1. identity(_).")
+    # A group can be known to exist while its minimum remains unsettled.
+    # The larger value wins exactly when the smaller one is absent.
+    check(r"call_residual_program(price(X),P), X==4, "
+          r"P==[(price(4):-tnot(price(2))),(price(2):-maybe),(maybe:-tnot(maybe))],"
+          r"\+ tnot(price(_)),abolish_table_subgoals(maybe),\+current_table(price(_),_)",
+          ":- use_module(library(wfs)). :- table price(min), maybe/0. "
+          "price(4). price(2):-maybe. maybe:-tnot(maybe).")
+    check(r"call_residual_program(tnot(part(X)),P),var(X),"
+          r"P==[(part(a):-maybe),(maybe:-tnot(maybe)),(part(b):-maybe)]",
+          ":- use_module(library(wfs)). :- table part/1, maybe/0. "
+          "part(a):-maybe. part(b):-maybe. maybe:-tnot(maybe).")
+    check(r"catch(price(_),error(permission_error(aggregate,conditional_answers,price/1),_),"
+          r"Result=blocked),Result==blocked,\+current_table(price(_),_)",
+          ":- table price(lattice(join/3)), maybe/0. price(4). price(2):-maybe. "
+          "maybe:-tnot(maybe). join(_,_,_) :- throw(unexpected).")
+    # A user operation under an unresolved premise must be pure. Even
+    # an effect following a pure first goal makes the operation unsafe.
+    check(r"catch(price(_),error(permission_error(aggregate,conditional_answers,price/1),_),"
+          r"Result=blocked),Result==blocked,\+seen,\+current_table(price(_),_)",
+          ":- dynamic seen/0. :- table price(lattice(join/3)), maybe/0. "
+          "price(4). price(2):-maybe. maybe:-tnot(maybe). "
+          "join(A,B,C) :- C is min(A,B), assertz(seen).")
+    # Disjoint inputs never invoke their callback, even in a hypothetical branch.
+    check(r"findall(V-D,(price(V),answer_residual(price(V),D)),L),"
+          r"L==[4-maybe,2-tnot(maybe)],\+tnot(price(_))",
+          ":- use_module(library(wfs)). :- table price(lattice(join/3)), maybe/0. "
+          "price(4):-maybe. price(2):-tnot(maybe). maybe:-tnot(maybe). "
+          "join(_,_,_) :- throw(unexpected).")
+    check(r"findall(V-D,(price(V),answer_residual(price(V),D)),L),"
+          r"L==[4-tnot(maybe),pair(4,2)-maybe]",
+          ":- use_module(library(wfs)). :- table price(lattice(join/3)), maybe/0. "
+          "price(4). price(2):-maybe. maybe:-tnot(maybe). join(A,B,pair(A,B)).")
+    check(r"findall(V-D,call_delays(price(V),D),[4-true])",
+          ":- use_module(library(wfs)). :- table price(lattice(join/3)), maybe/0. "
+          "price(4). price(2):-maybe. maybe:-tnot(maybe). join(A,B,C) :- C is max(A,B).")
+    # A recursive caller must not act on a superseded provisional value.
+    check(r"catch(cost(_),error(permission_error(aggregate,conditional_answers,cost/1),_),"
+          r"Result=blocked),Result==blocked,\+current_table(cost(_),_)",
+          ":- table cost(lattice(join/3)), maybe/0. cost(4). cost(2):-maybe. "
+          "cost(V):-cost(V). maybe:-tnot(maybe). join(A,B,C):-C is min(A,B).")
     # The clauses of a table run again for a new answer, also where the call
     # holds a cyclic term.
     check(r"X=f(X),findall(N-Y,walk(X,N,Y),L),msort(L,[1-A,2-B,3-C]),"
@@ -751,6 +879,10 @@ def main():
           r"sha_hash(S,L,[algorithm(sha256)]),"
           r"catch(sha_hash(abc,_,[algorithm(no)]),error(domain_error(algorithm,no),_),Bad=yes),"
           r"Bad==yes", ":- use_module(library(sha)).")
+    # An equal number read from text does not retain the stored term.
+    check(r"'$fast_record'(kept,H),number_codes(H,C),number_codes(N,C),H==N,"
+          r"catch('$fast_recorded'(N,_),error(type_error(address,N),_),Bad=yes),"
+          r"Bad==yes,'$fast_recorded'(H,kept)")
     records = ":- use_module(library(fastrw))."
     # External records from SWI-Prolog. The two variables of g/2 alias.
     check(r"string_codes(D,[98,9,3,1,13,2,11,1,103,1,0,1,0]),"
@@ -884,6 +1016,15 @@ def main():
               r"shades:phrase(color(blue),[c]),shades:phrase(user:color(red),[c]),"
               r"phrase(color(red),[c]),catch(phrase(shades:_,[]),error(instantiation_error,_),true)",
               script)
+        nested = base / "inner.pl"
+        nested.write_text(":- prolog_load_context(file,F), assertz(loaded(F)),"
+                          " first_solution(I,[where(I)],[]),writeln(I).\ninside(yes).\n")
+        script.write_text(loading + ":- dynamic loaded/1.\n"
+                          ":- prolog_load_context(file,P),"
+                          f" first_solution(X,[(consult('{nested}'),where(X))],[]),"
+                          " prolog_load_context(file,P),writeln(X).\nafter(yes).\n")
+        check(f"after(yes),inside(yes),findall(F,loaded(F),['{nested}'])", script,
+              output="fresh\nfresh\n")
         (base / "m λ.txt").write_bytes("aλ\r\n\nb".encode())
         script.write_text(":- use_module(library(readutil)).\n"
                           ":- prolog_load_context(directory,D),assertz(here(D)).\n")

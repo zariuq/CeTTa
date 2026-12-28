@@ -25,6 +25,7 @@
 #include "petta_type_policy.h"
 #include "petta_specializer.h"
 #include "producer_reads.h"
+#include "../native/support/support_v1.h"
 #include "producer_dependencies.h"
 #include "producer_schedule.h"
 #include "shared_transition.h"
@@ -114,6 +115,7 @@ typedef enum {
     PETTA_TABLE_ENTRY_NEW = 0,
     PETTA_TABLE_ENTRY_EVALUATING,
     PETTA_TABLE_ENTRY_COMPLETE,
+    PETTA_TABLE_ENTRY_CANCELLED,
 } PettaTableEntryState;
 
 typedef struct {
@@ -180,8 +182,7 @@ typedef struct {
     struct PettaTableFactor *factor;
     PettaTableEntryState state;
     SymbolId memo_head;
-    size_t tarjan_index;
-    size_t tarjan_lowlink;
+    size_t rank;
     CettaExprLen memo_arity;
     /* Memo entries are derived from the equation projection visible when
      * their generator starts. */
@@ -199,8 +200,13 @@ typedef struct {
     PettaMemoAggregateMode memo_aggregate_mode;
     /* tabled-lattice: min or max; SYMBOL_ID_NONE for a plain table. */
     SymbolId lattice_join;
-    bool tarjan_on_stack;
     bool self_edge;
+    /* At quiescence an unfinished component may still grow through a
+     * postponed default or a read of another unfinished stream. A settled
+     * member keeps its answers while the others are reconsidered. */
+    bool awaiting_absence, reads_stream, settled;
+    bool unrestricted;    /* no one-value bound on further contributions */
+    Atom *pending_value;
     bool memoized;
     bool memo_ground_query;
 } PettaTableEntry;
@@ -213,9 +219,7 @@ struct PettaMachineTable {
     size_t entry_cap;
     size_t *slots;
     size_t slot_cap;
-    size_t *tarjan_stack;
-    size_t tarjan_len;
-    size_t tarjan_cap;
+    CettaProducerStack open;
     PettaProducerRounds *producer_rounds;
     uint16_t *frequency_sketch;
     uint64_t frequency_accesses;
@@ -235,6 +239,8 @@ struct PettaMachineTable {
     bool table_choices_captured;
     PettaTableMutationPolicy mutation_policy;
     bool failed;
+    bool cancelled_entries;
+    bool postponed_defaults;
     bool root_leased;
     bool memo_policy_dirty;
     bool producer_reads_failed;
@@ -1086,6 +1092,7 @@ typedef struct {
             /* A pattern fallback resumes the saved suffix of arms.
              * The key's Empty fallback instead supplies a new goal. */
             bool next_arm;
+            bool open_key, presence_only;
             Atom *expression;
             Atom *expected;
             const PettaPlanNode *plan;
@@ -1210,6 +1217,7 @@ typedef struct {
             bool replay_initial_answers;
             bool aggregate_emitted;
             bool pass_changed;
+            bool observation_failed;
             PettaProducerSchedule *schedule;
         } table;
     } as;
@@ -1621,6 +1629,7 @@ struct PettaMachineImpl {
     /* A nested observer inherits the generator's read dependencies.
      * Only the generator itself publishes answers to that table. */
     bool publishes_table_answers;
+    bool table_case_keys;
     CettaObservationAlgebra observation_algebra;
     PettaBindingReadout binding_readout;
     /* Every answer is taken before anything consumes them. */
@@ -3878,8 +3887,7 @@ static void petta_table_retire_rounds(PettaTableShared *shared,
 
 static PettaProducerRoundState *petta_table_round_state(
     PettaTableShared *shared, const PettaTableEntry *entry, bool create) {
-    if (shared->producer_reads_failed || !entry->tarjan_on_stack ||
-        entry->tarjan_index >= shared->tarjan_len)
+    if (shared->producer_reads_failed || entry->rank >= shared->open.length)
         return NULL;
     if (!shared->producer_rounds) {
         if (!create)
@@ -3890,7 +3898,7 @@ static PettaProducerRoundState *petta_table_round_state(
             return NULL;
         }
     }
-    size_t index = entry->tarjan_index;
+    size_t index = entry->rank;
     if (index >= shared->producer_rounds->capacity) {
         if (!create)
             return NULL;
@@ -3956,7 +3964,7 @@ static void petta_table_shared_free(PettaTableShared *shared) {
     }
     free(shared->entries);
     free(shared->slots);
-    free(shared->tarjan_stack);
+    cetta_producer_stack_free(&shared->open);
     petta_table_retire_rounds(shared, 0u, SIZE_MAX);
     free(shared->frequency_sketch);
     if (g_petta_table_stats_lease.shared == shared)
@@ -3981,7 +3989,7 @@ static void petta_table_shared_reset(PettaTableShared *shared) {
     }
     free(shared->entries);
     free(shared->slots);
-    free(shared->tarjan_stack);
+    cetta_producer_stack_free(&shared->open);
     petta_table_retire_rounds(shared, 0u, SIZE_MAX);
     uint16_t *frequency_sketch = shared->frequency_sketch;
     arena_free(&shared->arena);
@@ -4044,9 +4052,9 @@ bool petta_machine_table_storage(
             retained.arena_reserved_bytes, &storage.arena_reserved_bytes))
         return false;
     const size_t counts[] = {table->entry_cap, table->slot_cap,
-        table->tarjan_cap, table->frequency_sketch ? PETTA_MEMO_FREQUENCY_SKETCH_SIZE : 0u};
+        table->open.capacity, table->frequency_sketch ? PETTA_MEMO_FREQUENCY_SKETCH_SIZE : 0u};
     const size_t widths[] = {sizeof(*table->entries), sizeof(*table->slots),
-        sizeof(*table->tarjan_stack), sizeof(*table->frequency_sketch)};
+        sizeof(*table->open.items), sizeof(*table->frequency_sketch)};
     for (size_t i = 0u; i < sizeof(counts) / sizeof(*counts); i++) {
         size_t bytes = 0u;
         if (__builtin_mul_overflow(counts[i], widths[i], &bytes) ||
@@ -4111,6 +4119,8 @@ bool petta_machine_table_set_mutation_policy(
 static bool petta_table_entry_current(
     const PettaTableShared *shared, const PettaTableEntry *entry,
     const PettaMachineHost *host, Space *space) {
+    if (entry->state == PETTA_TABLE_ENTRY_CANCELLED)
+        return false;
     uint64_t program = space_global_program_epoch();
     if (entry->program_epoch != program &&
         (entry->memoized || entry->lattice_join != SYMBOL_ID_NONE ||
@@ -4129,10 +4139,11 @@ static bool petta_table_entry_current(
  * a sibling that finished before a data write can be stale while a table
  * that made the write is still current. */
 static bool petta_table_shared_complete(const PettaTableShared *shared) {
-    if (!shared || shared->failed || shared->tarjan_len != 0u)
+    if (!shared || shared->failed || shared->open.length != 0u)
         return false;
     for (size_t i = 0u; i < shared->entry_len; i++)
-        if (shared->entries[i].state != PETTA_TABLE_ENTRY_COMPLETE)
+        if (shared->entries[i].state != PETTA_TABLE_ENTRY_COMPLETE &&
+            shared->entries[i].state != PETTA_TABLE_ENTRY_CANCELLED)
             return false;
     return true;
 }
@@ -4244,7 +4255,7 @@ static size_t petta_table_find(
         if (index < shared->entry_len &&
             (shared->equality_fallback || shared->entries[index].hash == hash) &&
             shared->entries[index].memoized == memoized &&
-            (shared->entries[index].state != PETTA_TABLE_ENTRY_COMPLETE ||
+            (shared->entries[index].state == PETTA_TABLE_ENTRY_EVALUATING ||
              petta_table_entry_current(shared, &shared->entries[index], &machine->host, machine->space)) &&
             (!memoized ||
              (shared->entries[index].memo_equations.space ==
@@ -4331,8 +4342,7 @@ static bool petta_table_find_or_insert(
         .memo_aggregate_mode = memo_aggregate_mode,
         .program_epoch = space_global_program_epoch(),
         .state = PETTA_TABLE_ENTRY_NEW,
-        .tarjan_index = PETTA_TABLE_ENTRY_NONE,
-        .tarjan_lowlink = PETTA_TABLE_ENTRY_NONE,
+        .rank = PETTA_TABLE_ENTRY_NONE,
         .memoized = memoized,
         .memo_ground_query = memo_ground_query,
     };
@@ -4343,20 +4353,6 @@ static bool petta_table_find_or_insert(
     shared->slots[slot] = index + 1u;
     *index_out = index;
     *inserted_out = true;
-    return true;
-}
-
-static bool petta_table_tarjan_push(
-    PettaTableShared *shared, size_t entry) {
-    if (!shared ||
-        !petta_machine_reserve(
-            (void **)&shared->tarjan_stack,
-            &shared->tarjan_cap,
-            shared->tarjan_len + 1u,
-            sizeof(*shared->tarjan_stack))) {
-        return false;
-    }
-    shared->tarjan_stack[shared->tarjan_len++] = entry;
     return true;
 }
 
@@ -5153,7 +5149,7 @@ static void petta_table_shared_release_contents(
     }
     free(shared->entries);
     free(shared->slots);
-    free(shared->tarjan_stack);
+    cetta_producer_stack_free(&shared->open);
     petta_table_retire_rounds(shared, 0u, SIZE_MAX);
     free(shared->frequency_sketch);
     arena_free(&shared->arena);
@@ -5320,9 +5316,7 @@ static bool petta_table_shared_copy_selected(
         }
         copied.retained_bytes = retained;
         copied.state = PETTA_TABLE_ENTRY_COMPLETE;
-        copied.tarjan_index = PETTA_TABLE_ENTRY_NONE;
-        copied.tarjan_lowlink = PETTA_TABLE_ENTRY_NONE;
-        copied.tarjan_on_stack = false;
+        copied.rank = PETTA_TABLE_ENTRY_NONE;
         copied.self_edge = false;
         replacement.entries[replacement.entry_len++] = copied;
         if (copied.memoized) {
@@ -5423,14 +5417,14 @@ bool petta_machine_table_maintain(
     }
     for (size_t index = 0u;
          index < shared->entry_len; index++) {
-        keep[index] = true;
+        keep[index] = shared->entries[index].state == PETTA_TABLE_ENTRY_COMPLETE;
     }
 
     size_t candidate_len = 0u;
     for (size_t index = 0u;
          index < shared->entry_len; index++) {
         PettaTableEntry *entry = &shared->entries[index];
-        if (!entry->memoized)
+        if (!keep[index] || !entry->memoized)
             continue;
         uint64_t frequency = shared->frequency_sketch
             ? shared->frequency_sketch[
@@ -14839,6 +14833,9 @@ static bool petta_machine_try_admit_atom(
         head->sym_id != g_builtin_syms.add_atom || !payload ||
         petta_space_expression_is_algebra(call->expr.elems[1]))
         return true;
+    /* The general write sees the branch's active delay service. */
+    if (machine->delay && atom_has_vars(payload))
+        return true;
     Space *target = petta_machine_resolve_space_ref(
         machine, call->expr.elems[1]);
     if (!target)
@@ -19517,7 +19514,7 @@ static uint64_t petta_table_outside_writes(const PettaTableShared *shared,
 static bool petta_table_begin_entry(
     PettaTableShared *shared, size_t entry_index) {
     if (!shared || entry_index >= shared->entry_len ||
-        shared->tarjan_len == SIZE_MAX) {
+        shared->open.length == SIZE_MAX) {
         return false;
     }
     PettaTableEntry *entry = &shared->entries[entry_index];
@@ -19525,7 +19522,11 @@ static bool petta_table_begin_entry(
         return true;
     /* Only active labels enter lowlink comparisons. Dense stack positions
      * preserve their order when a completed suffix is removed and reused. */
-    size_t index = shared->tarjan_len;
+    size_t index = cetta_producer_stack_push(&shared->open, entry_index);
+    if (index == SIZE_MAX)
+        return false;
+    if (index == 0u)
+        shared->postponed_defaults = false;
     if (shared->mutation_policy == PETTA_TABLE_MUTATION_REVISION_GUARDED) {
         if (index == 0u) {
             shared->writes_before_pull = 0u;
@@ -19535,17 +19536,8 @@ static bool petta_table_begin_entry(
             shared, space_global_mutation_epoch());
     }
     entry->state = PETTA_TABLE_ENTRY_EVALUATING;
-    entry->tarjan_index = index;
-    entry->tarjan_lowlink = index;
-    entry->tarjan_on_stack = true;
+    entry->rank = index;
     entry->self_edge = false;
-    if (!petta_table_tarjan_push(shared, entry_index)) {
-        entry->state = PETTA_TABLE_ENTRY_NEW;
-        entry->tarjan_index = PETTA_TABLE_ENTRY_NONE;
-        entry->tarjan_lowlink = PETTA_TABLE_ENTRY_NONE;
-        entry->tarjan_on_stack = false;
-        return false;
-    }
     return true;
 }
 
@@ -19559,15 +19551,12 @@ static void petta_table_record_dependency(
     PettaTableEntry *source = &shared->entries[source_index];
     PettaTableEntry *target = &shared->entries[target_index];
     if (source->state != PETTA_TABLE_ENTRY_EVALUATING ||
-        !source->tarjan_on_stack ||
-        target->state != PETTA_TABLE_ENTRY_EVALUATING ||
-        !target->tarjan_on_stack) {
+        target->state != PETTA_TABLE_ENTRY_EVALUATING) {
         return;
     }
     if (source_index == target_index)
         source->self_edge = true;
-    if (target->tarjan_index < source->tarjan_lowlink)
-        source->tarjan_lowlink = target->tarjan_index;
+    cetta_producer_reach(&shared->open, source->rank, target->rank);
 }
 
 /* A callee which completes before replay contributes immutable data. Only
@@ -19577,10 +19566,10 @@ static void petta_table_record_read(PettaMachineImpl *machine, PettaChoice *choi
     PettaTableShared *shared = machine->table_shared;
     size_t source_index = choice->as.table.parent_entry;
     if (source_index >= shared->entry_len ||
-        target->state != PETTA_TABLE_ENTRY_EVALUATING || !target->tarjan_on_stack)
+        target->state != PETTA_TABLE_ENTRY_EVALUATING)
         return;
     PettaTableEntry *source = &shared->entries[source_index];
-    if (source->state != PETTA_TABLE_ENTRY_EVALUATING || !source->tarjan_on_stack)
+    if (source->state != PETTA_TABLE_ENTRY_EVALUATING)
         return;
     uint64_t epoch = shared->mutation_epoch;
     if (!machine->host.tabled_relation_round_reusable ||
@@ -19608,17 +19597,17 @@ static void petta_table_record_read(PettaMachineImpl *machine, PettaChoice *choi
         if (!same)
             state->reads.coherent = false;
     }
-    PettaProducerSchedule *schedule = petta_table_schedule_for_rank(shared, source->tarjan_index);
+    PettaProducerSchedule *schedule = petta_table_schedule_for_rank(shared, source->rank);
     size_t previous_reads = schedule ? state->reads.length : 0u;
     cetta_producer_reads_observe(&state->reads,
         choice->as.table.requested_entry, petta_table_entry_total(target));
     if (schedule) {
-        if (!state->reads.coherent || target->tarjan_index < schedule->begin ||
-            target->tarjan_index >= schedule->end ||
+        if (!state->reads.coherent || target->rank < schedule->begin ||
+            target->rank >= schedule->end ||
             (state->reads.length != previous_reads &&
              !cetta_producer_dependencies_link(&schedule->dependencies,
-                source->tarjan_index - schedule->begin,
-                target->tarjan_index - schedule->begin)))
+                source->rank - schedule->begin,
+                target->rank - schedule->begin)))
             petta_table_disable_schedule(schedule);
     }
 }
@@ -19633,17 +19622,13 @@ static void petta_table_record_child_completion(
     PettaTableEntry *parent = &shared->entries[parent_index];
     PettaTableEntry *child = &shared->entries[child_index];
     if (parent->state == PETTA_TABLE_ENTRY_EVALUATING &&
-        parent->tarjan_on_stack &&
-        child->state == PETTA_TABLE_ENTRY_EVALUATING &&
-        child->tarjan_on_stack &&
-        child->tarjan_lowlink < parent->tarjan_lowlink) {
-        parent->tarjan_lowlink = child->tarjan_lowlink;
-    }
+        child->state == PETTA_TABLE_ENTRY_EVALUATING)
+        cetta_producer_return(&shared->open, parent->rank, child->rank);
 }
 
 static void petta_table_complete_suffix(
     PettaTableShared *shared, size_t begin) {
-    if (!shared || begin >= shared->tarjan_len)
+    if (!shared || begin >= shared->open.length)
         return;
     /* Publish a whole mutually dependent component at one revision. A
      * foreign write since its first observation makes every member stale
@@ -19651,27 +19636,30 @@ static void petta_table_complete_suffix(
     uint64_t published = 0u;
     if (shared->mutation_policy == PETTA_TABLE_MUTATION_REVISION_GUARDED) {
         uint64_t now = space_global_mutation_epoch();
-        size_t first = shared->tarjan_stack[begin];
+        size_t first = shared->open.items[begin].entry;
         if (first < shared->entry_len &&
             shared->entries[first].mutation_epoch == petta_table_outside_writes(shared, now))
             published = now;
     }
     for (size_t index = begin;
-         index < shared->tarjan_len; index++) {
-        size_t entry_index = shared->tarjan_stack[index];
+         index < shared->open.length; index++) {
+        size_t entry_index = shared->open.items[index].entry;
         if (entry_index >= shared->entry_len)
             continue;
         PettaTableEntry *entry =
             &shared->entries[entry_index];
+        if (entry->state == PETTA_TABLE_ENTRY_CANCELLED)
+            continue;
         if (entry->lattice_join != SYMBOL_ID_NONE &&
             entry->state != PETTA_TABLE_ENTRY_COMPLETE)
             petta_table_lattice_compact(entry);
+        entry->pending_value = NULL;
         entry->mutation_epoch = published;
         entry->state = PETTA_TABLE_ENTRY_COMPLETE;
-        entry->tarjan_on_stack = false;
+        entry->rank = PETTA_TABLE_ENTRY_NONE;
     }
-    petta_table_retire_rounds(shared, begin, shared->tarjan_len);
-    shared->tarjan_len = begin;
+    petta_table_retire_rounds(shared, begin, shared->open.length);
+    shared->open.length = begin;
 }
 
 /* (JOIN BEST VALUE), evaluated by a machine of its own over the same space
@@ -19679,7 +19667,8 @@ static void petta_table_complete_suffix(
  * its one value, copied to OUT, or NULL when it gives none or several.  The
  * machine uses the same host as its generator. */
 static Atom *petta_table_lattice_user_join(PettaMachineImpl *machine, SymbolId join,
-                                           Atom *best, Atom *value, Arena *out) {
+                                           Atom *best, Atom *value, Arena *out,
+                                           Atom **raised) {
     Arena answers;
     arena_init(&answers);
     Atom *items[3] = {atom_symbol_id(&answers, join), best, value};
@@ -19697,6 +19686,11 @@ static Atom *petta_table_lattice_user_join(PettaMachineImpl *machine, SymbolId j
             PettaMachineStep step = petta_machine_next(&nested, &answer, &environment);
             bindings_free(&environment);
             if (step == PETTA_MACHINE_STEP_ANSWER) {
+                if (host.raises_abort_collections && nested.impl->last_answer_is_control_error) {
+                    *raised = atom_deep_copy(out, answer);
+                    result = NULL;
+                    break;
+                }
                 if (count++ == 0u)
                     result = atom_deep_copy(out, answer);
                 if (count > 1u)
@@ -19718,7 +19712,7 @@ static Atom *petta_table_lattice_user_join(PettaMachineImpl *machine, SymbolId j
  * with V, and is dropped when J is that value.  False when the join does
  * not give exactly one value. */
 static bool petta_table_lattice_join_round(PettaMachineImpl *machine, size_t entry_index,
-                                           Atom **answers, size_t *len) {
+                                           Atom **answers, size_t *len, Atom **raised) {
     SymbolId join = machine->table_shared->entries[entry_index].lattice_join;
     CettaAnswerIndex round = {0};
     size_t kept = 0u;
@@ -19743,7 +19737,7 @@ static bool petta_table_lattice_join_round(PettaMachineImpl *machine, size_t ent
             continue;
         }
         Atom *joined = petta_table_lattice_user_join(machine, join, best,
-                                                     record->expr.elems[1], &machine->heap);
+                                                     record->expr.elems[1], &machine->heap, raised);
         if (!joined)
             return false;
         if (atom_eq(joined, best))
@@ -19766,22 +19760,6 @@ static inline void petta_table_choice_complete_component(
     choice->as.table.phase = PETTA_TABLE_CHOICE_REPLAY;
 }
 
-/* The lowest stack position read by a member of the component that starts at
- * `begin`.  Iterating a component can make calls its first round did not: an
- * answer binds an argument, and the call it makes may read an older table
- * still on the stack.  Below `begin`, the component belongs to that table's. */
-static size_t petta_table_component_lowlink(const PettaTableShared *shared,
-                                            size_t begin) {
-    size_t lowest = begin;
-    for (size_t rank = begin; rank < shared->tarjan_len; rank++) {
-        size_t entry_index = shared->tarjan_stack[rank];
-        if (entry_index < shared->entry_len &&
-            shared->entries[entry_index].tarjan_lowlink < lowest)
-            lowest = shared->entries[entry_index].tarjan_lowlink;
-    }
-    return lowest;
-}
-
 /* A fixed point completes the component only while it leads.  A component
  * that has come to read an older table on the stack is joined to that
  * table's: its members stay on the stack, the older leader's iteration runs
@@ -19789,16 +19767,14 @@ static size_t petta_table_component_lowlink(const PettaTableShared *shared,
  * so far, as a member's call does after its first round.  Completing here
  * would freeze answers computed from the older table's partial answers. */
 static inline void petta_table_choice_complete_fixpoint(
-    PettaMachineImpl *machine, PettaChoice *choice) {
+    PettaMachineImpl *machine, PettaChoice *choice, size_t lowest) {
     PettaTableShared *shared = machine->table_shared;
     if (choice->as.table.schedule)
         petta_table_release_schedule(shared, &choice->as.table.schedule);
     size_t begin = choice->as.table.scc_begin;
-    size_t lowest = begin < shared->tarjan_len
-        ? petta_table_component_lowlink(shared, begin) : begin;
     if (lowest < begin) {
-        size_t leader = shared->tarjan_stack[begin];
-        shared->entries[leader].tarjan_lowlink = lowest;
+        size_t leader = shared->open.items[begin].entry;
+        cetta_producer_reach(&shared->open, begin, lowest);
         petta_table_record_child_completion(
             shared, choice->as.table.parent_entry, leader);
         machine->stats.table_scc_merges++;
@@ -20093,11 +20069,11 @@ static bool petta_table_link_captured_read(void *context, size_t producer, size_
     const PettaTableEntry *entry = &build->shared->entries[producer];
     if (entry->state == PETTA_TABLE_ENTRY_COMPLETE)
         return true;
-    if (!entry->tarjan_on_stack || entry->tarjan_index < build->schedule->begin ||
-        entry->tarjan_index >= build->schedule->end)
+    if (entry->rank < build->schedule->begin ||
+        entry->rank >= build->schedule->end)
         return false;
     return cetta_producer_dependencies_link(&build->schedule->dependencies,
-        build->reader, entry->tarjan_index - build->schedule->begin);
+        build->reader, entry->rank - build->schedule->begin);
 }
 
 /* Admission covers every member's complete adaptive read trace. A partial
@@ -20106,11 +20082,11 @@ static PettaProducerSelection petta_table_begin_schedule(
     PettaMachineImpl *machine, PettaChoice *choice) {
     PettaTableShared *shared = machine->table_shared;
     size_t begin = choice->as.table.scc_begin;
-    size_t end = shared->tarjan_len;
+    size_t end = shared->open.length;
     bool dirty = false;
     for (size_t rank = begin; rank < end; rank++) {
         CettaProducerReads *reads = petta_table_current_reads(shared,
-            &shared->entries[shared->tarjan_stack[rank]]);
+            &shared->entries[shared->open.items[rank].entry]);
         if (!reads || !reads->coherent)
             return PETTA_PRODUCER_SCAN;
         dirty = dirty || !cetta_producer_reads_valid(reads, petta_table_answer_revision, shared);
@@ -20131,7 +20107,7 @@ static PettaProducerSelection petta_table_begin_schedule(
     }
     for (size_t rank = begin; rank < end; rank++) {
         CettaProducerReads *reads = petta_table_current_reads(shared,
-            &shared->entries[shared->tarjan_stack[rank]]);
+            &shared->entries[shared->open.items[rank].entry]);
         PettaProducerDependencyBuild build = {shared, schedule, rank - begin};
         if (!cetta_producer_reads_visit(reads, petta_table_link_captured_read, &build)) {
             petta_table_release_schedule(NULL, &schedule);
@@ -20156,7 +20132,7 @@ static PettaProducerSelection petta_table_select_scheduled(
     PettaProducerSchedule *schedule = choice->as.table.schedule;
     if (!schedule || !schedule->active)
         return PETTA_PRODUCER_SCAN;
-    if (shared->producer_reads_failed || shared->tarjan_len != schedule->end ||
+    if (shared->producer_reads_failed || shared->open.length != schedule->end ||
         shared->mutation_epoch != space_global_mutation_epoch()) {
         petta_table_disable_schedule(schedule);
         return PETTA_PRODUCER_SCAN;
@@ -20175,7 +20151,7 @@ static PettaProducerSelection petta_table_select_scheduled(
         machine->stats.table_generator_rounds_reused += rank - previous;
     }
     choice->as.table.scc_cursor = schedule->begin + rank;
-    choice->as.table.iteration_entry = shared->tarjan_stack[choice->as.table.scc_cursor];
+    choice->as.table.iteration_entry = shared->open.items[choice->as.table.scc_cursor].entry;
     return PETTA_PRODUCER_SELECTED;
 }
 
@@ -20183,9 +20159,39 @@ static bool petta_table_wake_reader(void *context, size_t reader) {
     return cetta_producer_schedule_wake(context, reader);
 }
 
+static void petta_table_cancel_entry(PettaTableShared *shared, PettaTableEntry *entry) {
+    entry->state = PETTA_TABLE_ENTRY_CANCELLED;
+    entry->rank = PETTA_TABLE_ENTRY_NONE;
+    shared->cancelled_entries = true;
+}
+
+/* An exception leaves no reusable prefix. Retire only the unfinished
+ * suffix owned by this invocation. Older components and completed sibling
+ * tables survive a catch. Storage stays valid until all readers detach. */
+static bool petta_table_raise(PettaMachineImpl *machine, PettaChoice *choice,
+                              Atom *error, PettaMachineStep *failure) {
+    PettaTableShared *shared = machine->table_shared;
+    size_t begin = shared->entries[choice->as.table.requested_entry].rank;
+    if (choice->as.table.schedule)
+        petta_table_release_schedule(shared, &choice->as.table.schedule);
+    if (begin >= shared->open.length || shared->open.items[begin].entry != choice->as.table.requested_entry) {
+        *failure = PETTA_MACHINE_STEP_HOST_ERROR;
+        return false;
+    }
+    for (size_t rank = begin; rank < shared->open.length; rank++)
+        petta_table_cancel_entry(shared, &shared->entries[shared->open.items[rank].entry]);
+    petta_table_retire_rounds(shared, begin, shared->open.length);
+    shared->open.length = begin;
+    choice->as.table.phase = PETTA_TABLE_CHOICE_REPLAY;
+    if (petta_machine_raise_error(machine, error))
+        return true;
+    *failure = PETTA_MACHINE_STEP_CAPACITY;
+    return false;
+}
+
 static bool petta_table_choice_drive_generator(
     PettaMachineImpl *machine, PettaChoice *choice,
-    bool *changed, PettaMachineStep *failure) {
+    bool *changed, Atom **raised, PettaMachineStep *failure) {
     if (changed)
         *changed = false;
     if (!machine || !choice || !changed || !failure ||
@@ -20200,6 +20206,8 @@ static bool petta_table_choice_drive_generator(
     if (!choice->as.table.generator) {
         PettaTableEntry *current = &machine->table_shared->entries[
             choice->as.table.iteration_entry];
+        if (current->settled)
+            return true;
         CettaProducerReads *reads = choice->as.table.phase == PETTA_TABLE_CHOICE_GENERATE_FIXPOINT
             ? petta_table_current_reads(machine->table_shared, current) : NULL;
         if (reads) {
@@ -20209,14 +20217,17 @@ static bool petta_table_choice_drive_generator(
             }
             cetta_producer_reads_begin(reads);
         }
+        current->awaiting_absence = false;
+        current->reads_stream = false;
+        current->unrestricted = false;
         PettaProducerSchedule *schedule = petta_table_schedule_for_rank(
-            machine->table_shared, current->tarjan_index);
+            machine->table_shared, current->rank);
         if (schedule) {
-            if (!reads || machine->table_shared->tarjan_len != schedule->end)
+            if (!reads || machine->table_shared->open.length != schedule->end)
                 petta_table_disable_schedule(schedule);
             else
                 cetta_producer_dependencies_clear_reads(&schedule->dependencies,
-                    current->tarjan_index - schedule->begin);
+                    current->rank - schedule->begin);
         }
         if (!petta_table_choice_begin_generator(machine, choice)) {
             *failure = PETTA_MACHINE_STEP_CAPACITY;
@@ -20236,6 +20247,12 @@ static bool petta_table_choice_drive_generator(
             return false;
         }
         PettaMachineStep step = pull.step;
+        if (step == PETTA_MACHINE_STEP_ANSWER && machine->host.raises_abort_collections &&
+            choice->as.table.generator->impl->last_answer_is_control_error) {
+            bindings_free(&environment);
+            *raised = answer;
+            return false;
+        }
         PettaTableEntry *generating =
             &machine->table_shared->entries[choice->as.table.iteration_entry];
         if (step == PETTA_MACHINE_STEP_ANSWER && generating->factor &&
@@ -20315,7 +20332,9 @@ static bool petta_table_choice_drive_generator(
     if (entry->lattice_join != SYMBOL_ID_NONE &&
         !petta_table_lattice_native(entry->lattice_join) &&
         !petta_table_lattice_join_round(machine, choice->as.table.iteration_entry,
-            choice->as.table.round_answers, &choice->as.table.round_len)) {
+            choice->as.table.round_answers, &choice->as.table.round_len, raised)) {
+        if (*raised)
+            return false;
         machine->table_shared->failed = true;
         *failure = PETTA_MACHINE_STEP_HOST_ERROR;
         return false;
@@ -20339,9 +20358,17 @@ static bool petta_table_choice_drive_generator(
     }
     if (*changed) {
         PettaProducerSchedule *schedule = petta_table_schedule_for_rank(
-            machine->table_shared, entry->tarjan_index);
+            machine->table_shared, entry->rank);
+        /* Its new result can discharge a postponed alternative of its own. */
+        if (entry->awaiting_absence) {
+            CettaProducerReads *reads = petta_table_current_reads(machine->table_shared, entry);
+            if (reads)
+                reads->coherent = false;
+            petta_table_disable_schedule(schedule);
+            schedule = NULL;
+        }
         if (schedule && !cetta_producer_dependencies_readers(&schedule->dependencies,
-                entry->tarjan_index - schedule->begin, petta_table_wake_reader, &schedule->pending))
+                entry->rank - schedule->begin, petta_table_wake_reader, &schedule->pending))
             petta_table_disable_schedule(schedule);
     }
     return true;
@@ -20473,6 +20500,55 @@ typedef enum {
     PETTA_TABLE_FORWARD_SHARED_CHILD,
 } PettaTableForwardAdmission;
 
+/* A value returned here is exactly the generator's own result. */
+static bool petta_table_direct_result(PettaMachineImpl *machine,
+                                      const PettaChoice *choice, Atom *expected) {
+    if (choice->goal_height != 0u || machine->goal_len != 0u ||
+        !expected || expected->kind != ATOM_VAR ||
+        !machine->answer_variable ||
+        machine->answer_variable->kind != ATOM_VAR ||
+        !var_id_eq(expected->var_id, machine->answer_variable->var_id) ||
+        machine->observation_algebra !=
+            CETTA_OBSERVATION_ALGEBRA_EXACT_OCCURRENCES ||
+        petta_machine_delay_holds(machine))
+        return false;
+    Atom *destination = petta_machine_resolve_root(
+        search_context_bindings(&machine->search), expected);
+    if (!destination || destination->kind != ATOM_VAR)
+        return false;
+    return true;
+}
+
+/* The upper bound of a blocked default returning a literal directly is
+ * that value. A set already containing it cannot grow by that alternative.
+ * Keep a single possible value while every postponed arm agrees, otherwise
+ * retain the unrestricted upper bound. Never run the arm to find out. */
+static bool petta_table_postpone_default(PettaMachineImpl *machine,
+                                         const PettaChoice *choice) {
+    PettaTableShared *s = machine->table_shared;
+    PettaTableEntry *e = &s->entries[machine->table_generator];
+    Atom *value = choice->as.case_default.expression;
+    if (e->lattice_join == SYMBOL_ID_NONE && petta_table_entry_value_keyed(e) &&
+        e->program_epoch == space_global_program_epoch() &&
+        petta_table_direct_result(machine, choice, choice->as.case_default.expected) &&
+        value && petta_table_plain_ground(value) &&
+        petta_machine_planned_value_ready(machine, value, choice->as.case_default.plan)) {
+        if (petta_table_entry_contains(e, value, petta_table_key_hash(value), NULL))
+            return true;
+        if (!e->unrestricted && (!e->pending_value || !atom_eq(e->pending_value, value))) {
+            if (e->awaiting_absence)
+                e->unrestricted = true;
+            else if (!(e->pending_value = atom_deep_copy(&s->arena, value)))
+                return false;
+        }
+    } else {
+        e->unrestricted = true;
+    }
+    e->awaiting_absence = true;
+    s->postponed_defaults = true;
+    return true;
+}
+
 /* A table call in a generator may deliver a whole complete table by an edge
  * when its answers are the generator's own answers unchanged: nothing
  * follows the call, its destination is the generator's unbound answer
@@ -20492,15 +20568,7 @@ static PettaTableForwardAdmission petta_table_forward_admission(
      * call with more work after it. */
     if (requested->state != PETTA_TABLE_ENTRY_COMPLETE)
         return PETTA_TABLE_FORWARD_INCOMPLETE;
-    Atom *expected = choice->as.table.expected;
-    if (choice->goal_height != 0u || machine->goal_len != 0u ||
-        !expected || expected->kind != ATOM_VAR ||
-        !machine->answer_variable ||
-        machine->answer_variable->kind != ATOM_VAR ||
-        !var_id_eq(expected->var_id, machine->answer_variable->var_id) ||
-        machine->observation_algebra !=
-            CETTA_OBSERVATION_ALGEBRA_EXACT_OCCURRENCES ||
-        petta_machine_delay_holds(machine))
+    if (!petta_table_direct_result(machine, choice, choice->as.table.expected))
         return PETTA_TABLE_FORWARD_CONTINUATION;
     const PettaTableEntry *parent = &shared->entries[owner];
     if (choice->as.table.memoized || parent->memoized ||
@@ -20521,10 +20589,6 @@ static PettaTableForwardAdmission petta_table_forward_admission(
     CettaAnswerIndex *child_index = petta_table_entry_index(requested);
     if (child_index && child_index->positions != requested->factor->index_extent)
         return PETTA_TABLE_FORWARD_SHARED_CHILD;
-    Atom *destination = petta_machine_resolve_root(
-        search_context_bindings(&machine->search), expected);
-    if (!destination || destination->kind != ATOM_VAR)
-        return PETTA_TABLE_FORWARD_CONTINUATION;
     return PETTA_TABLE_FORWARD_ADMITTED;
 }
 
@@ -20673,6 +20737,193 @@ static __attribute__((noinline)) bool petta_table_replay_forwarded(
     return true;
 }
 
+/* An open producer supplies a lower bound. Before running a default
+ * remember any such input still upstream of the key. An arm that can
+ * only observe presence has no further positive results to produce
+ * once a witness has disabled its default. */
+static bool petta_table_presence_read(PettaMachineImpl *machine) {
+    if (!machine->table_case_keys)
+        return false;
+    bool presence = false;
+    for (size_t i = machine->goal_len; i; ) {
+        PettaGoal *key = &machine->goals[--i];
+        if (key->ready_branches &&
+            (key->kind == PETTA_GOAL_IF_SELECT || key->kind == PETTA_GOAL_CASE_SELECT ||
+             key->kind == PETTA_GOAL_CASE_MATCH || key->kind == PETTA_GOAL_CASE_COMMIT)) {
+            size_t inactive = (size_t)key->branches.first_len + key->branches.second_len;
+            if (inactive > i)
+                break;
+            i -= inactive;
+            continue;
+        }
+        if (key->kind != PETTA_GOAL_CASE_SELECT || key->choice_index >= machine->choice_len)
+            continue;
+        PettaChoice *arm = &machine->choices[key->choice_index];
+        if (arm->kind != PETTA_CHOICE_CASE_DEFAULT || arm->as.case_default.next_arm)
+            continue;
+        arm->as.case_default.open_key = true;
+        presence |= arm->as.case_default.presence_only;
+    }
+    return presence;
+}
+
+/* Expose the open calls as independent variants. Their canonical slot
+ * numbers are local to the individual tables. */
+static Atom *petta_table_undecided(PettaMachineImpl *machine, size_t begin,
+                                  Atom *observation) {
+    PettaTableShared *shared = machine->table_shared;
+    if (begin >= shared->open.length || shared->open.length - begin >= SIZE_MAX / sizeof(Atom *))
+        return NULL;
+    Atom **parts = arena_alloc(&machine->heap,
+        (shared->open.length - begin + 1u) * sizeof(*parts));
+    if (!parts || !(parts[0] = atom_symbol(&machine->heap, "undecided")))
+        return NULL;
+    size_t n = 1u;
+    for (size_t i = begin; i < shared->open.length; ++i) {
+        PettaTableEntry *e = &shared->entries[shared->open.items[i].entry];
+        if (e->settled)
+            continue;
+        CettaVarMap input, slots;
+        cetta_var_map_init(&input);
+        cetta_var_map_init(&slots);
+        Atom *call = variant_shape_materialize_atom(&machine->heap, e->generator_key,
+                                                    &input, &slots);
+        cetta_var_map_free(&slots);
+        cetta_var_map_free(&input);
+        if (!call)
+            return NULL;
+        parts[n++] = call;
+    }
+    Atom *condition = atom_expr(&machine->heap, parts, n);
+    return condition ? atom_error(&machine->heap, observation, condition) : NULL;
+}
+
+typedef struct {
+    PettaTableShared *shared;
+    SupportGraph *open;
+    size_t begin;
+    uint32_t reader;
+} PettaOpenReads;
+
+static bool petta_table_open_edge(void *ctx, size_t index, size_t revision) {
+    (void)revision;
+    PettaOpenReads *graph = ctx;
+    if (index >= graph->shared->entry_len)
+        return false;
+    PettaTableEntry *e = &graph->shared->entries[index];
+    if (e->settled || e->state == PETTA_TABLE_ENTRY_COMPLETE)
+        return true;
+    if (e->rank == PETTA_TABLE_ENTRY_NONE || e->rank < graph->begin)
+        return false;
+    uint32_t producer = (uint32_t)(e->rank - graph->begin);
+    return support_add(graph->open, graph->reader, &producer, 1) != UINT32_MAX;
+}
+
+/* At positive quiescence, a producer may still grow only through a
+ * postponed default or a positive read of another such producer.
+ * Compute this least closure. Its complement is settled, including
+ * positive cycles with no source. A default itself is never executed
+ * speculatively. Every retry either settles another call or reports
+ * the unresolved component. */
+static bool petta_table_settle_reads(PettaMachineImpl *machine, PettaChoice *choice,
+                                     bool *retry, Atom **undecided) {
+    PettaTableShared *s = machine->table_shared;
+    size_t begin = choice->as.table.scc_begin, n = s->open.length - begin;
+    bool waiting = false, unrestricted = false;
+    Atom *possible = NULL;
+    for (size_t i = begin; i < s->open.length; ++i) {
+        PettaTableEntry *e = &s->entries[s->open.items[i].entry];
+        if (e->settled)
+            continue;
+        unrestricted |= e->unrestricted;
+        if (!e->awaiting_absence)
+            continue;
+        waiting = true;
+        if (!possible)
+            possible = e->pending_value;
+        else if (!e->pending_value || !atom_eq(possible, e->pending_value))
+            unrestricted = true;
+    }
+    if (!waiting)
+        return true;
+    if (n > UINT32_MAX)
+        return false;
+    SupportGraph *open = support_new((uint32_t)n);
+    if (!open)
+        return false;
+    bool ok = true;
+    for (uint32_t i = 0; i < n && ok; ++i) {
+        PettaTableEntry *e = &s->entries[s->open.items[begin + i].entry];
+        if (e->settled)
+            continue;
+        if (!e->awaiting_absence) {
+            if (!e->reads_stream)
+                continue;
+            /* Identity edges preserve a common upper bound. Even a
+             * still-open input cannot add an already present value. */
+            if (!unrestricted && possible &&
+                petta_table_entry_contains(e, possible, petta_table_key_hash(possible), NULL))
+                continue;
+            CettaProducerReads *reads = petta_table_current_reads(s, e);
+            if (reads && reads->coherent) {
+                PettaOpenReads graph = {s, open, begin, i};
+                ok = cetta_producer_reads_visit(reads, petta_table_open_edge, &graph);
+                continue;
+            }
+        }
+        /* An incomplete read trace cannot justify closing a stream. */
+        ok = support_add(open, i, NULL, 0) != UINT32_MAX;
+    }
+    uint32_t *closed = NULL, count = 0;
+    ok = ok && support_recheck(open, NULL, NULL, NULL, &closed, &count);
+    support_free(open);
+    if (!ok)
+        return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        PettaTableEntry *e = &s->entries[s->open.items[begin + closed[i]].entry];
+        *retry |= !e->settled;
+        e->settled = true;
+    }
+    free(closed);
+    PettaTableEntry *leader = &s->entries[choice->as.table.requested_entry];
+    if (leader->settled && !*retry) {
+        /* The caller can observe its entire answer independently of the
+         * remaining uncertainty. Discard only the unresolved calls. */
+        for (size_t i = begin; i < s->open.length; ++i) {
+            PettaTableEntry *e = &s->entries[s->open.items[i].entry];
+            if (!e->settled)
+                petta_table_cancel_entry(s, e);
+        }
+        return true;
+    }
+    if (!*retry && choice->as.table.parent_entry < s->entry_len) {
+        /* A caller may still establish its answer by another proof.
+         * Propagate this open dependency to that caller's component. */
+        PettaTableEntry *parent = &s->entries[choice->as.table.parent_entry];
+        if (parent->rank < begin) {
+            cetta_producer_reach(&s->open, leader->rank, parent->rank);
+            return true;
+        }
+    }
+    if (!*retry) {
+        *undecided = petta_table_undecided(machine, begin, choice->as.table.query);
+        return *undecided != NULL;
+    }
+    /* Closing an empty table is a change even with no new answer. */
+    if (choice->as.table.schedule)
+        petta_table_release_schedule(s, &choice->as.table.schedule);
+    for (size_t i = begin; i < s->open.length; ++i) {
+        PettaTableEntry *e = &s->entries[s->open.items[i].entry];
+        CettaProducerReads *reads = petta_table_current_reads(s, e);
+        if (reads && e->awaiting_absence)
+            reads->coherent = false;
+    }
+    choice->as.table.pass_changed = false;
+    choice->as.table.scc_cursor = begin;
+    choice->as.table.iteration_entry = s->open.items[begin].entry;
+    return true;
+}
+
 static bool petta_machine_resume_table_choice(
     PettaMachineImpl *machine, PettaChoice *choice,
     PettaMachineStep *failure) {
@@ -20698,8 +20949,39 @@ static bool petta_machine_resume_table_choice(
             PettaTableEntry *requested =
                 &shared->entries[
                     choice->as.table.requested_entry];
+            if (choice->as.table.observation_failed ||
+                requested->state == PETTA_TABLE_ENTRY_CANCELLED) {
+                *failure = PETTA_MACHINE_STEP_EXHAUSTED;
+                return false;
+            }
             if (!choice->as.table.forward_checked) {
                 choice->as.table.forward_checked = true;
+                if (requested->state == PETTA_TABLE_ENTRY_EVALUATING && !requested->settled &&
+                    machine->table_generator < shared->entry_len &&
+                    machine->host.raises_abort_collections) {
+                    if (!machine->publishes_table_answers) {
+                        /* A nested full collection cannot publish a growing
+                         * prefix as a finished list, count or fold. */
+                        size_t rank = cetta_producer_lowlink(&shared->open, requested->rank);
+                        Atom *error = petta_table_undecided(machine, rank, choice->as.table.query);
+                        choice->as.table.observation_failed = true;
+                        if (error && petta_machine_raise_error(machine, error))
+                            return true;
+                        *failure = PETTA_MACHINE_STEP_CAPACITY;
+                        return false;
+                    }
+                    if (!petta_table_presence_read(machine)) {
+                        PettaTableEntry *source = &shared->entries[machine->table_generator];
+                        source->reads_stream = true;
+                        if (!source->unrestricted &&
+                            (source->lattice_join != SYMBOL_ID_NONE ||
+                             requested->lattice_join != SYMBOL_ID_NONE ||
+                             !petta_table_entry_value_keyed(source) ||
+                             !petta_table_entry_value_keyed(requested) ||
+                             !petta_table_direct_result(machine, choice, choice->as.table.expected)))
+                            source->unrestricted = true;
+                    }
+                }
                 /* Only a generator's call of a complete table may forward;
                  * the frequent refusal of an incomplete one is counted here. */
                 if (machine->table_generator < shared->entry_len &&
@@ -20882,10 +21164,11 @@ static bool petta_machine_resume_table_choice(
         }
 
         bool changed = false;
+        Atom *raised = NULL;
+        size_t begin, lowest;
         if (!petta_table_choice_drive_generator(
-                machine, choice, &changed, failure)) {
-            return false;
-        }
+                machine, choice, &changed, &raised, failure))
+            return raised && petta_table_raise(machine, choice, raised, failure);
 
         if (choice->as.table.phase ==
             PETTA_TABLE_CHOICE_GENERATE_INITIAL) {
@@ -20896,21 +21179,20 @@ static bool petta_machine_resume_table_choice(
             petta_table_record_child_completion(
                 shared, choice->as.table.parent_entry,
                 entry_index);
-            if (entry->tarjan_lowlink !=
-                entry->tarjan_index) {
+            if (cetta_producer_lowlink(&shared->open, entry->rank) != entry->rank) {
                 choice->as.table.phase =
                     PETTA_TABLE_CHOICE_REPLAY;
                 continue;
             }
 
-            size_t begin = entry->tarjan_index;
-            if (begin >= shared->tarjan_len || shared->tarjan_stack[begin] != entry_index) {
+            begin = entry->rank;
+            if (begin >= shared->open.length || shared->open.items[begin].entry != entry_index) {
                 *failure = PETTA_MACHINE_STEP_CAPACITY;
                 shared->failed = true;
                 return false;
             }
             bool cyclic =
-                shared->tarjan_len > begin + 1u ||
+                shared->open.length > begin + 1u ||
                 entry->self_edge;
             if (!cyclic) {
                 petta_table_choice_complete_component(machine, choice, begin);
@@ -20927,12 +21209,12 @@ static bool petta_machine_resume_table_choice(
             choice->as.table.scc_cursor = begin;
             choice->as.table.pass_changed = false;
             choice->as.table.iteration_entry =
-                shared->tarjan_stack[begin];
+                shared->open.items[begin].entry;
             PettaProducerSelection admitted = petta_table_begin_schedule(machine, choice);
             if (admitted == PETTA_PRODUCER_SELECTED)
                 admitted = petta_table_select_scheduled(machine, choice);
             if (admitted == PETTA_PRODUCER_STABLE)
-                petta_table_choice_complete_fixpoint(machine, choice);
+                goto quiescent;
             continue;
         }
 
@@ -20941,16 +21223,13 @@ static bool petta_machine_resume_table_choice(
         PettaProducerSelection selected = petta_table_select_scheduled(machine, choice);
         if (selected == PETTA_PRODUCER_SELECTED)
             continue;
-        if (selected == PETTA_PRODUCER_STABLE) {
-            petta_table_choice_complete_fixpoint(machine, choice);
-            continue;
-        }
+        if (selected == PETTA_PRODUCER_STABLE)
+            goto quiescent;
         choice->as.table.scc_cursor++;
         if (choice->as.table.scc_cursor <
-            shared->tarjan_len) {
+            shared->open.length) {
             choice->as.table.iteration_entry =
-                shared->tarjan_stack[
-                    choice->as.table.scc_cursor];
+                shared->open.items[choice->as.table.scc_cursor].entry;
             continue;
         }
         if (choice->as.table.pass_changed) {
@@ -20958,12 +21237,27 @@ static bool petta_machine_resume_table_choice(
                 choice->as.table.scc_begin;
             choice->as.table.pass_changed = false;
             choice->as.table.iteration_entry =
-                shared->tarjan_stack[
-                    choice->as.table.scc_cursor];
+                shared->open.items[choice->as.table.scc_cursor].entry;
             continue;
         }
 
-        petta_table_choice_complete_fixpoint(machine, choice);
+quiescent:
+        begin = choice->as.table.scc_begin;
+        lowest = cetta_producer_component_lowlink(&shared->open, begin);
+        if (shared->postponed_defaults && lowest == begin) {
+            bool retry = false;
+            Atom *condition = NULL;
+            if (!petta_table_settle_reads(machine, choice, &retry, &condition)) {
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+                return false;
+            }
+            if (condition)
+                return petta_table_raise(machine, choice, condition, failure);
+            if (retry)
+                continue;
+            lowest = cetta_producer_lowlink(&shared->open, begin);
+        }
+        petta_table_choice_complete_fixpoint(machine, choice, lowest);
     }
 }
 
@@ -22251,6 +22545,12 @@ static bool petta_machine_advance_choice(
         if (choice->as.case_default.saw_answer)
             return false;
         choice->as.case_default.saw_answer = true;
+        if (choice->as.case_default.open_key) {
+            if (!machine->table_shared || machine->table_generator >= machine->table_shared->entry_len ||
+                !petta_table_postpone_default(machine, choice))
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+            return false;
+        }
         if (choice->as.case_default.next_arm)
             return true;
         if (choice->as.case_default.empty_branches) {
@@ -25263,7 +25563,7 @@ static bool petta_machine_translate_goal_needs_evaluation(
 /* A resolved translatePredicate goal: a space view, then a native relation,
  * then a Prolog call; a goal no one defines stays inert. */
 static bool petta_machine_post_constraint(
-    PettaMachineImpl *machine, Atom *goal, PettaMachineStep *failure);
+    PettaMachineImpl *machine, Atom *goal, bool posted, PettaMachineStep *failure);
 
 /*
  * Prolog goals the machine runs itself, in every build: a CLP(FD)
@@ -25296,7 +25596,7 @@ static bool petta_machine_run_native_goal(
             *failure = PETTA_MACHINE_STEP_CAPACITY;
             return false;
         }
-        ok = petta_machine_post_constraint(machine, current, failure);
+        ok = petta_machine_post_constraint(machine, current, false, failure);
     } else {
         CettaCallOutcome out = cetta_call_failure();
         if (!petta_arithmetic_evaluate(&machine->heap, NULL, NULL,
@@ -25994,7 +26294,8 @@ static void petta_memo_record_aggregate_size(
 static void petta_machine_tables_collect(PettaMachineImpl *impl) {
     PettaTableShared *shared = impl ? impl->table_shared : NULL;
     if (!shared ||
-        (shared->collected_program_epoch == space_global_program_epoch() &&
+        (!shared->cancelled_entries &&
+         shared->collected_program_epoch == space_global_program_epoch() &&
          (shared->mutation_policy == PETTA_TABLE_MUTATION_PROGRAM_GUARDED ||
           shared->collected_mutation_epoch == space_global_mutation_epoch())))
         return;
@@ -26004,14 +26305,9 @@ static void petta_machine_tables_collect(PettaMachineImpl *impl) {
         shared->mutation_epoch = shared->collected_mutation_epoch;
         return;
     }
-    if (shared->failed || shared->tarjan_len != 0u ||
-        shared->attached_machines != 1u || shared->table_choices_captured ||
-        impl->table_generator != PETTA_TABLE_ENTRY_NONE)
+    if (shared->attached_machines != 1u || shared->table_choices_captured ||
+        impl->table_generator != PETTA_TABLE_ENTRY_NONE || !petta_table_shared_complete(shared))
         return;
-    for (size_t index = 0u; index < shared->entry_len; index++) {
-        if (shared->entries[index].state != PETTA_TABLE_ENTRY_COMPLETE)
-            return;
-    }
     for (size_t index = 0u; index < impl->choice_len; index++) {
         if (impl->choices[index].kind == PETTA_CHOICE_TABLE)
             return;
@@ -29822,9 +30118,11 @@ static bool petta_machine_suspend_constraint(
  * it fails, raises, holds, binds its one unknown, or waits residual
  * (petta_clpfd.h). */
 static bool petta_machine_post_constraint(
-    PettaMachineImpl *machine, Atom *goal, PettaMachineStep *failure) {
+    PettaMachineImpl *machine, Atom *goal, bool posted, PettaMachineStep *failure) {
     PettaClpfdDecision decision;
-    if (!petta_clpfd_decide(&machine->heap, goal, &decision)) {
+    bool ok = posted ? petta_clpfd_recheck(&machine->heap, goal, &decision)
+                     : petta_clpfd_decide(&machine->heap, goal, &decision, NULL);
+    if (!ok) {
         *failure = PETTA_MACHINE_STEP_CAPACITY;
         return false;
     }
@@ -29878,7 +30176,7 @@ static bool petta_machine_integer_constraint(
             *failure = PETTA_MACHINE_STEP_CAPACITY;
             return false;
         }
-        return petta_machine_post_constraint(machine, goal, failure);
+        return petta_machine_post_constraint(machine, goal, false, failure);
     }
     if (!petta_clpfd_reified(head, &relation))
         return false;
@@ -29889,7 +30187,7 @@ static bool petta_machine_integer_constraint(
     Atom *goal = petta_clpfd_relation_goal(
         &machine->heap, relation, left, right);
     PettaClpfdDecision decision;
-    if (!goal || !petta_clpfd_decide(&machine->heap, goal, &decision)) {
+    if (!goal || !petta_clpfd_decide(&machine->heap, goal, &decision, NULL)) {
         *failure = PETTA_MACHINE_STEP_CAPACITY;
         return false;
     }
@@ -37640,6 +37938,18 @@ static bool petta_machine_push_case(PettaMachineImpl *machine,
                 petta_plan_child(petta_plan_child(plan, branches_child), index))) {
             continue;
         }
+        bool presence_only = machine->publishes_table_answers;
+        if (presence_only) {
+            machine->table_case_keys = true;
+            for (CettaExprIndex i = 0; i < branches->expr.len && presence_only; ++i) {
+                if (i == index)
+                    continue;
+                Atom *other = branches->expr.elems[i];
+                presence_only = other && other->kind == ATOM_EXPR && other->expr.len == 2u &&
+                    other->expr.elems[0]->kind == ATOM_VAR &&
+                    petta_equation_guard_branch_is_empty(other->expr.elems[1], NULL);
+            }
+        }
         Atom *default_body = branch->expr.elems[1];
         if (activation) {
             PettaGoal body_goal = *goal;
@@ -37662,6 +37972,7 @@ static bool petta_machine_push_case(PettaMachineImpl *machine,
             .barrier = goal->barrier,
             .as.case_default = {
                 .saw_answer = false,
+                .presence_only = presence_only,
                 .expression = default_body,
                 .expected = expected,
                 .plan = petta_case_body_plan(
@@ -40441,8 +40752,16 @@ translated:
             CettaOwnedExecution opened = {0};
             bool first_firing = cetta_transform_is_run_call(call) &&
                 petta_machine_firing_observed(machine);
+            /* The call already has the caller's substitution. Its live
+             * restrictions have the same variable identities. */
+            Atom *conditions = NULL;
+            if (machine->delay && !petta_machine_delay_reached(
+                    machine, call, &machine->heap, &conditions)) {
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+                return false;
+            }
             if (services->transform_open(machine->host.context, machine->space,
-                                         &machine->heap, call,
+                                         &machine->heap, call, conditions,
                                          first_firing, &opened)) {
                 CettaOwnedExecution *execution = petta_machine_push_provider(
                     machine, call, goal->second, goal->barrier, failure);
@@ -44955,7 +45274,7 @@ static bool petta_machine_dispatch_goal(
                 *failure = PETTA_MACHINE_STEP_CAPACITY;
                 return false;
             }
-            return petta_machine_post_constraint(machine, current, failure);
+            return petta_machine_post_constraint(machine, current, true, failure);
         }
         /* An opaque callable owns its constraint interpretation. Other
          * client goals retain the Prolog predicate protocol below. */
@@ -47537,7 +47856,8 @@ static bool petta_machine_init_entry(
     if (shared && !shared->root_leased) {
         if (!petta_table_shared_complete(shared))
             petta_table_shared_reset(shared);
-        else if (shared->collected_program_epoch != space_global_program_epoch() ||
+        else if (shared->cancelled_entries ||
+                 shared->collected_program_epoch != space_global_program_epoch() ||
                  (shared->mutation_policy == PETTA_TABLE_MUTATION_REVISION_GUARDED &&
                   shared->collected_mutation_epoch != space_global_mutation_epoch()))
             petta_table_collect_stale(shared, host, space);
@@ -47942,7 +48262,7 @@ PettaMachineStep petta_machine_next(
     PettaMachineImpl *root = machine->impl;
     PettaTableShared *table = root->borrowed_root_table || root->owns_table_shared
         ? root->table_shared : NULL;
-    if (table && table->tarjan_len)
+    if (table && table->open.length)
         table->thread_at_resume = space_thread_mutation_count();
     PettaPullFrame initial[8];
     PettaPullFrame *frames = initial;
@@ -48011,7 +48331,7 @@ PettaMachineStep petta_machine_next(
         if (--length == 0u) {
             *answer = result;
             *environment = bindings;
-            if (table && table->tarjan_len)
+            if (table && table->open.length)
                 table->writes_before_pull +=
                     space_thread_mutation_count() - table->thread_at_resume;
             if (frames != initial)

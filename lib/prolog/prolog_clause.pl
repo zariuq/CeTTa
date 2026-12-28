@@ -221,7 +221,7 @@ alike(X, Y) :-
 
 /* The arguments have the first slots. One that is a variable met before, or
  * no variable, leaves its slot without a name. */
-slots(Read, (Head :- Body), Kind, Names, Slots) :-
+slot_offsets(Head, Body, Variables, Offsets) :-
     Head =.. [_|Args],
     argument_slots(Args, [], Own),
     term_variables(Head-Body, All),
@@ -229,10 +229,13 @@ slots(Read, (Head :- Body), Kind, Names, Slots) :-
     append(Single, Own, Passed),
     others(All, Passed, Others),
     append(Own, Others, Variables),
-    numbered(Variables, 0, Offsets),
+    numbered(Variables, 0, Offsets).
+
+slots(Read, (Head :- Body), Kind, Names, Slots) :-
+    slot_offsets(Head, Body, Variables, Offsets),
     (   make_varnames_hook(Read, (Head :- Body), Offsets, Names, Slots) -> true
     ;   maplist(variable_name(Names), Variables, Found0),
-        (   Kind == grammar, length(Args, Arity), Plain is Arity-2, length(Before, Plain),
+        (   Kind == grammar, functor(Head, _, Arity), Plain is Arity-2, length(Before, Plain),
             append(Before, [_, _|After], Found0)
         ->  append(Before, ['<DCG_list>', '<DCG_tail>'|After], Found)
         ;   Found = Found0

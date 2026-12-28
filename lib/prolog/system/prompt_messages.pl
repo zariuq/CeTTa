@@ -24,11 +24,11 @@
 '$prompt_message'(ansi(no_xterm_get_colour)) -->
     [ 'Terminal claims to be xterm compatible,', nl, 'but does not report colour info' ].
 
-query(yes([], _, []-[])) --> !, [ ansi(truth(true), 'true.', []) ], after_answer.
-query(yes(Bindings, _, Goals-Hidden)) --> answer(Bindings, Goals, Hidden, end), after_answer.
-query(yes(_, Goals-Hidden)) --> answer([], Goals, Hidden, open), after_answer.
-query(more([], _, []-[])) --> !, [ ansi(truth(true), 'true ', []), flush ].
-query(more(Bindings, _, Goals-Hidden)) --> answer(Bindings, Goals, Hidden, open), [ ' '-[], flush ].
+query(yes([], true, []-[])) --> !, [ ansi(truth(true), 'true.', []) ], after_answer.
+query(yes(Bindings, Truth, Goals-Hidden)) --> answer(Bindings, Truth, Goals, Hidden, end), after_answer.
+query(yes(Truth, Goals-Hidden)) --> answer([], Truth, Goals, Hidden, open), after_answer.
+query(more([], true, []-[])) --> !, [ ansi(truth(true), 'true ', []), flush ].
+query(more(Bindings, Truth, Goals-Hidden)) --> answer(Bindings, Truth, Goals, Hidden, open), [ ' '-[], flush ].
 query(no) --> [ ansi(truth(false), 'false.', []) ], after_answer.
 query(done) --> after_answer.
 query(eof) --> [ nl ].
@@ -45,9 +45,10 @@ after_answer --> { current_prolog_flag(toplevel_extra_white_line, false) }, !, [
 after_answer --> [ eol, '~N'-[] ].
 
 /* The answer: bindings, then the goals that are left, one on each line. */
-answer(Bindings, Goals, Hidden, End) -->
+answer(Bindings, Truth, Goals, Hidden, End) -->
     { write_options(Options),
-      append(Bindings, Goals, Parts) },
+      ( Truth == true -> WithTruth = Goals ; append(Goals, [Truth], WithTruth) ),
+      append(Bindings, WithTruth, Parts) },
     parts(Parts, Hidden, [priority(699), partial(true)|Options], [priority(999)|Options], End).
 
 /* Who asks for portray wants the names of variables, too. */

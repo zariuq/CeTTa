@@ -122,6 +122,29 @@ dependencies are uncertain, a program change still invalidates the table.
 Automatic reuse of work between rounds requires separate evidence that
 the computation has no effects.
 
+An unfinished answer set
+------------------------
+
+A recursive call can use answers as they arrive. One witness suffices
+to disable the Empty arm of a case. In the absence of a witness, the
+arm waits until the key can yield no further answers. At a fixed point
+the evaluator checks which tables could still grow through pending arms
+or through the tables they read. A positive cycle with no such source
+can close. Closing an empty table can enable another arm.
+
+A collection that needs its own unfinished contents cannot return a
+prefix as a complete list or count. The read raises a catchable error
+such as (Error (win a) (undecided (win a) (win b))). An unresolved
+case raises the same kind of error when the open calls cannot settle.
+The list names the calls still open in that observation. No partial
+result is cached on error. An ordinary value headed by Error remains
+data. See tests/petta/tabled_absence.metta for both cases.
+
+These checks are conservative for arbitrary computations. For explicit
+finite rules, asp:well-founded returns the settled facts and the open
+rules as data. examples/asp_game.metta shows a cycle before and after
+adding an exit, including how to enumerate the remaining choices.
+
 With lib_tabling imported, injectPrologCode assigns a source identity
 to the text. Reloading the same text replaces that source. Different
 texts can contribute to one multifile relation. A Prolog table declaration
@@ -143,6 +166,35 @@ preserves the application's calls. Each dynamic predicate invocation
 fixes its own generation. A later invocation can therefore see a write
 that an earlier invocation cannot. Only a source that explicitly scopes
 those reads together requests one snapshot from the Prolog runtime.
+
+Restrictions on open terms
+--------------------------
+
+An integer comparison such as (#> $x 3) can wait for $x. A later
+match against 5, ann and 7 succeeds on 5 and 7. The noninteger row
+fails that match and the search continues. Writing (#> ann 3)
+directly still raises a domain error.
+
+An ordinary Space stores syntax. Adding (big $x) while $x has a
+pending restriction would make (big 1) match even when $x must
+exceed 3. Native PeTTa raises representation_error(constrained_term)
+before the write. A batch checks its items before publishing any.
+Unrestricted variables and already checked ground values are valid.
+This differs from storing a clause with assertz/1 in SWI-PeTTa.
+
+The extended profile can store a condition explicitly. For example,
+copy_term/3 supplies a fresh value and a list of goals for dif/2.
+The following query expects exactly one goal and calls it explicitly.
+The symbol given is ordinary data.
+
+    !(let* (($_ (translatePredicate (dif $x a)))
+            ($_ (translatePredicate (copy_term (held $x) $value $goals))))
+       (add-atom &self (given $value $goals)))
+    !(collapse (match &self (given (held a) ($goal)) (translatePredicate (call $goal))))
+    !(collapse (match &self (given (held b) ($goal)) (translatePredicate (call $goal))))
+
+The two observations return () and (true). The reader chooses which
+conditions it can interpret. Only call goals from a trusted source.
 
 String literals
 ---------------

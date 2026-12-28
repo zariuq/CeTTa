@@ -1190,6 +1190,13 @@ inline size_t arena_mark_accounted_live_bytes(ArenaMark mark) {
 }
 
 void  arena_account_external_bytes(Arena *a, size_t size);
+/* Only plain machine integers can round-trip through a bare number.
+ * An identifier has the same arithmetic value but also carries a loan. */
+static inline bool atom_is_plain_integer(const Atom *atom) {
+    return atom && atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_INT &&
+           !(atom->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID);
+}
+
 /* Native handle identifiers retain an external owner without changing their
  * integer equality, hash, or printed representation. Only these identifiers
  * have the extended allocation; ordinary Atom layout is unchanged. */
@@ -1200,6 +1207,11 @@ Atom *atom_native_handle_identifier(Arena *a, int64_t id, void *owner,
  * The callback must not allocate or re-enter that arena. Copies keep it. */
 Atom *atom_native_handle_identifier_tracked(Arena *a, int64_t id, void *owner,
     void (*retain)(void *), void (*release)(void *), size_t (*footprint)(void *));
+/* Borrow an identifier's payload while its arena is live. Both callbacks
+ * identify the owning service. An ordinary integer has no payload. */
+void *atom_native_handle_identifier_owner(const Atom *atom,
+                                           void (*retain)(void *),
+                                           void (*release)(void *));
 /* Compare the retained authority, not just the printed integer. */
 bool atom_native_handle_identifier_matches(const Atom *atom, const void *owner,
                                            void (*retain)(void *),

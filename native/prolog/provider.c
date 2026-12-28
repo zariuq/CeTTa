@@ -212,7 +212,7 @@ bool petta_libpl_dynamic_rows(CettaLibPrologRuntime *runtime, SymbolId id, size_
     bool found = false;
     if (pred && pred->dynamic && !pred->module) {
         Cursor scan = {.exact = pred->all.first, .generation = r->p->generation};
-        found = pl_take(&scan) != NULL;
+        found = pl_take(r->p, &scan) != NULL;
     }
     pthread_mutex_unlock(&r->lock);
     return found;
@@ -339,6 +339,16 @@ static bool initialize(Provider *r) {
     if (pl_swi_libraries(p, ctx->root_dir) ||
         cetta_prolog_load(p, NULL,
             ":- use_module(library(lists)). "
+            /* A predicate can be called with a delayed integer relation
+             * even when its own program mentions no arithmetic. */
+            ":- autoload(library(clpfd),['#='/2,'#\\\\='/2,'#<'/2,'#>'/2,'#=<'/2,'#>='/2]). "
+            /* A fresh port takes the attribute itself. A bound or
+             * already attributed port must meet it by ordinary unification
+             * so the module's hook can check or combine the two values. */
+            "'$restore_attribute'(X,M,D) :- "
+            " ( var(X), \\+ get_attr(X,M,_) -> put_attr(X,M,D)"
+            " ; M==clpfd, nonvar(X), \\+ integer(X) -> fail"
+            " ; put_attr(Y,M,D), Y=X ). "
             "'get-atoms'(Space,Pattern):-current_predicate(Space/N),functor(H,Space,N),"
             "clause(H,true),H=..[Space|Pattern]. "
             "'+'(A,B,C):-C is A+B.")) {
@@ -475,9 +485,13 @@ static bool query(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet 
             if (error && has(cause, "error", 2) && error->kind == ATOM_EXPR &&
                 error->expr.len == 3 && !function) {
                 Term *formal = arg(cause, 0), *pi = arg(cause, 1);
+                if (has(pi, "context", 2))
+                    pi = arg(pi, 0);
                 bool missing = has(formal, "existence_error", 2) &&
                     has(arg(formal, 0), "procedure", 0) && has(pi, "/", 2) &&
-                    has(arg(pi, 0), atom_name_cstr(body->expr.elems[0]), 0);
+                    has(arg(pi, 0), atom_name_cstr(body->expr.elems[0]), 0) &&
+                    pl_tag(arg(pi, 1)) == INTEGER &&
+                    pl_i64(arg(pi, 1)) == (int64_t)(body->expr.len - 1);
                 bool bad_goal = has(formal, "type_error", 2) &&
                     has(arg(formal, 0), "callable", 0) &&
                     atom_is_symbol(body->expr.elems[0], "call");
@@ -503,6 +517,29 @@ static bool query(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet 
         }
         if (state == PL_PENDING)
             continue;
+        /* A delay-aware caller can carry variable restrictions. It
+         * cannot turn an unsettled table premise into a certain proof,
+         * even when the requested projection is already ground. */
+        if (p->run.conditioned || (!r->delay && p->run.delays.service)) {
+            PlAnswerParts parts;
+            PlProjectionStatus status = cetta_prolog_answer_parts(p, a, &parts);
+            if (status == PL_PROJECTION_FAILED) {
+                ok = false;
+                break;
+            }
+            if (status == PL_PROJECTION_OPEN) {
+                Atom *label = atom_symbol(a, "undecided");
+                Atom *why = !label ? NULL : parts.condition && parts.goals
+                    ? atom_expr3(a, label, parts.condition, parts.goals)
+                    : atom_expr2(a, label, parts.condition ? parts.condition : parts.goals);
+                Atom *error = why ? atom_error(a, body, why) : NULL;
+                if (end && error)
+                    *end = cetta_call_raised(error);
+                else
+                    ok = false;
+                break;
+            }
+        }
         Atom *residual = NULL, *delayed = NULL;
         Atom **images = pl_petta_images(p, a, &args, r->delay ? &residual : NULL);
         if (!images || (r->delay && !petta_libpl_delay_packet(r->delay, a, residual, &delayed))) {

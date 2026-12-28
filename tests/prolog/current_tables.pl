@@ -245,4 +245,41 @@ law((T=node_subterm(node_subterm(a,b),node_subterm(b,c)),
      findall(X,tree_parts(T,X),All), sort(All,L)), L,
     [[a,b,c,node_subterm(a,b),node_subterm(b,c),node_subterm(node_subterm(a,b),node_subterm(b,c))]]).
 
+% An overlapping edit becomes visible at a refresh. This holds even
+% for a first subscription made after the public change, or a cached
+% answer already consulted at the latest public generation.
+other_query(G) :-
+    setup_call_cleanup(engine_create(done,G,E),engine_next(E,done),engine_destroy(E)).
+visible_numbers(L) :- all(X,through(X),L).
+law(( facts([],[1]), transaction((other_query(assertz(number_(2))),visible_numbers(A))),
+      visible_numbers(B) ), A-B, [[1]-[1,2]]).
+law(( facts([],[1]), visible_numbers(A),
+      snapshot((other_query((retract(number_(1)),assertz(number_(2)))),visible_numbers(B))),
+      visible_numbers(C) ), A-B-C, [[1]-[1]-[2]]).
+law(( facts([],[1]), visible_numbers(A),
+      transaction((assertz(number_(2)),other_query(assertz(number_(3))),visible_numbers(B)),
+                  (visible_numbers(C),other_query(assertz(number_(4))),visible_numbers(D)),gate),
+      visible_numbers(E) ), [A,B,C,D,E], [[[1],[1,2],[1,2,3],[1,2,3],[1,2,3,4]]]).
+law(( facts([],[]), all(X,from_right(X),A),
+      transaction((other_query(assertz(hidden(2))),all(X,from_right(X),B))),
+      all(X,from_right(X),C) ), A-B-C, [[]-[]-[2]]).
+law(( facts([],[1]), visible_numbers(A),
+      transaction((other_query(assertz(hidden(1))),visible_numbers(B)),visible_numbers(C),gate),
+      visible_numbers(D) ), [A,B,C,D], [[[1],[1],[],[]]]).
+law(( facts([],[1]), visible_numbers(A),
+      transaction((other_query(assertz(number_(2))),visible_numbers(B),
+                   abolish_table_subgoals(through(_)),garbage_collect_clauses,visible_numbers(C))),
+      visible_numbers(D) ), [A,B,C,D], [[[1],[1],[1],[1,2]]]).
+% A local observation cannot be invalidated by an edit that never
+% became visible, a different key or an edit under a different owner.
+:- table by_key/2 as incremental.
+by_key(K,X) :- other(on), edge(K,X).
+kept_answer(Change, L) :-
+    facts([a-1],[]),assertz(other(on)),all(X,by_key(a,X),[1]),
+    retractall(other(_)),call(Change),all(X,by_key(a,X),L).
+law(kept_answer(other_query(snapshot(assertz(edge(a,2)))),L), L, [[1]]).
+law(kept_answer(transaction(other_query(assertz(edge(b,2)))),L), L, [[1]]).
+law(kept_answer(snapshot(other_query((assertz(edge(a,2),R),erase(R)))),L), L, [[1]]).
+law(kept_answer(transaction(other_query(assertz(edge(a,2)))),L), L, [[]]).
+
 :- initialization(( check_laws(current_tables), halt )).

@@ -53,13 +53,13 @@ PROLOG_LAWS := determinism goals modules records terms loading grammars messages
 	term_graphs terminal themes trees unit_tests uris whole_programs woken wrapped writing \
 	json_texts settings broadcasts code_terms named_fields base64_texts addresses \
 	former_names character_kinds code_lists shell_commands option_tables csv_tables \
-	quintus_names concurrent_goals dialects often_called often_called_changing \
+	quintus_names concurrent_goals mailboxes engines threads dialects often_called often_called_changing \
 	measurements numbered_terms old_formats printed_text unique_identifiers \
 	first_unifications older_sets pushed_operators base32_texts temporary_modules \
 	arithmetic_functions coinductive_goals read_sentences exception_kinds identifier_parts \
-	current_tables directives continuations continuations_changing random_effects \
+	current_tables well_founded directives continuations continuations_changing random_effects \
 	persistent_facts macro_terms code_walks halting undo limits increval integer_sets integer_domains \
-	reading_words program_checks changed_files cross_references
+	reading_words program_checks changed_files cross_references source_colours source_sites live_frames
 ifeq ($(ENABLE_CPYTHON),1)
 PROLOG_LAWS += python
 endif
@@ -70,6 +70,7 @@ test-prolog-laws: $(BIN)
 		$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/$$laws.pl \
 			2>/dev/null || exit 1; \
 	done
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/support/check_tabled_absence.py ./$(BIN) --prolog
 
 # Calls that run as compiled functions give what the search gives.
 .PHONY: test-prolog-compiled-calls

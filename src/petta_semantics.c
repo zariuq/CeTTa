@@ -1437,18 +1437,27 @@ bool petta_semantics_parameter_declared_atom(
     return declared;
 }
 
-Atom *petta_semantics_cyclic_term_error(
-    Arena *arena, const char *module, const char *name, int64_t arity) {
+static Atom *petta_representation_error(
+    Arena *arena, const char *reason, const char *module, const char *name, int64_t arity) {
     if (!arena)
         return NULL;
     Atom *representation_error = atom_symbol(arena, "representation_error");
-    Atom *cyclic_term = atom_symbol(arena, "cyclic_term");
-    Atom *formal = representation_error && cyclic_term
-        ? atom_expr2(arena, representation_error, cyclic_term) : NULL;
+    Atom *cause = atom_symbol(arena, reason);
+    Atom *formal = representation_error && cause
+        ? atom_expr2(arena, representation_error, cause) : NULL;
     Atom *context = name
         ? petta_semantics_predicate_context(arena, module, name, arity)
         : petta_error_unbound_context(arena);
     return formal && context ? petta_error_term(arena, formal, context) : NULL;
+}
+
+Atom *petta_semantics_cyclic_term_error(
+    Arena *arena, const char *module, const char *name, int64_t arity) {
+    return petta_representation_error(arena, "cyclic_term", module, name, arity);
+}
+
+Atom *petta_semantics_constrained_term_error(Arena *arena, const char *operation, int64_t arity) {
+    return petta_representation_error(arena, "constrained_term", NULL, operation, arity);
 }
 
 Atom *petta_semantics_type_mismatch_error(Arena *arena, Atom *value,

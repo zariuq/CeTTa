@@ -38,7 +38,7 @@ void pl_ask(Pl *p, Input *in) {
     while (!out->file && out->input.copy)
         out = out->input.copy;
     if (out->file)
-        fflush(out->file);
+        pl_flush(p, out);
 }
 static bool prompt(Pl *p, const PlCall *call) {
     if (!meet(p, call->args[0], pl_name_atom(p, pl_name_symbol(p, p->prompt))))
@@ -119,18 +119,18 @@ static bool patience(Pl *p, Atom *x, double *seconds) {
 }
 /* wait_for_input(+Streams, -Ready, +TimeOut): an integer among the streams is a
  * descriptor of the system. */
-static bool wait_for_input(Pl *p, const PlCall *call) {
+static bool ready_inputs(Pl *p, Atom *list, Atom *result, const PlCall *call, Goal *resume) {
     size_t n = 0, ready = 0;
     Atom *item;
     PlListPart part;
-    PlListWalk walk = pl_walk_list(call->args[0]);
+    PlListWalk walk = pl_walk_list(list);
     while ((part = pl_next_item(p, &walk, &item)) == PL_ITEM)
         n++;
     if (part != PL_LIST_END)
-        return part == PL_LIST_OPEN ? pl_instantiation(p) : pl_atom_type(p, "list", call->args[0]);
+        return part == PL_LIST_OPEN ? pl_instantiation(p) : pl_atom_type(p, "list", list);
     struct pollfd *wanted = pl_alloc(&p->scratch, (n + 1) * sizeof(*wanted));
     Atom **items = pl_alloc(&p->scratch, (n + 1) * sizeof(*items));
-    walk = pl_walk_list(call->args[0]);
+    walk = pl_walk_list(list);
     for (size_t i = 0; pl_next_item(p, &walk, &item) == PL_ITEM; i++) {
         const Atom *v = pl_value(p, item);
         bool there = false;
@@ -149,20 +149,82 @@ static bool wait_for_input(Pl *p, const PlCall *call) {
         items[i] = there ? item : NULL;
         ready += there;
     }
-    double time = 0;
-    if (!ready && !patience(p, call->args[2], &time))
-        return false;
-    double end = pl_seconds() + time;
-    if (pl_wait(p, wanted, n, time) < 0) {
-        Atom *left = isinf(time) ? call->args[2] : pl_float_atom(p, fmax(end - pl_seconds(), 0));
-        return pl_replace_call(p, call, pl_term(p, "wait_for_input", call->args[0], call->args[1], left));
+    double end = pl_seconds();
+    if (!ready) {
+        if (resume)
+            end = resume->work.deadline;
+        else {
+            double time;
+            if (!patience(p, call->args[2], &time))
+                return false;
+            end += time;
+        }
+    }
+    if (pl_wait_io(p, wanted, n, end) < 0) {
+        if (resume)
+            p->run.todo = resume;
+        else {
+            const Goal *g = call->goal;
+            Goal *later = pl_goal(p, WAIT_INPUT, g->next, g->handler, g->cut);
+            later->work.remaining = list;
+            later->work.result = result;
+            later->work.deadline = end;
+            /* The call already registered this wait. Finish its step
+             * before polling again, exactly as for an interrupted read. */
+            p->run.asked = pl_goal(p, SUCCEED, later, g->handler, g->cut);
+        }
+        return true;
     }
     ready = 0;
-    walk = pl_walk_list(call->args[0]);
+    walk = pl_walk_list(list);
     for (size_t i = 0; pl_next_item(p, &walk, &item) == PL_ITEM; i++)
         if (items[i] || (wanted[i].revents & (POLLIN | POLLHUP | POLLERR)))
             items[ready++] = item;
-    return meet(p, call->args[1], pl_atom_list(p, items, ready, NULL));
+    return meet(p, result, pl_atom_list(p, items, ready, NULL));
+}
+
+static bool wait_for_input(Pl *p, const PlCall *call) {
+    return ready_inputs(p, call->args[0], call->args[1], call, NULL);
+}
+
+/* Retain a stream handle and the deadline of the missing bytes. A
+ * signal may have done other work, or even closed this stream. Never
+ * mistake the returned prefix of a partial term for fresh input. */
+Goal *pl_resume_read(Pl *p, const Goal *g, Goal *next) {
+    Stream *s = p->run.interrupted_input;
+    if (!s)
+        return next;
+    p->run.interrupted_input = NULL;
+    Goal *later = pl_goal(p, WAIT_INPUT, next, g->handler, g->cut);
+    later->work.remaining = pl_stream_atom(p, &p->run.scan->terms, s);
+    later->work.result = NULL;
+    later->work.deadline = s->buffer.deadline;
+    return later;
+}
+
+bool pl_input_step(Pl *p, Goal *g) {
+    if (g->work.result) {
+        p->context = "wait_for_input";
+        p->context_arity = 3;
+        ArenaMark before = arena_mark(&p->scratch);
+        bool ok = ready_inputs(p, g->work.remaining, g->work.result, NULL, g);
+        arena_reset(&p->scratch, before);
+        return ok;
+    }
+    Stream *s = pl_select_stream(p, g->work.remaining, true, -1);
+    if (!s)
+        return false;
+    if (s->buffer.ended)
+        return true;
+    struct pollfd read = {.fd = pl_descriptor(s), .events = POLLIN};
+    int ready = pl_wait_io(p, &read, 1, g->work.deadline);
+    if (ready < 0)
+        p->run.todo = g;
+    else if (!ready) {
+        s->buffer.prompted = false;
+        return pl_stream_error(p, s, "read", ETIMEDOUT);
+    }
+    return true;
 }
 
 const PlSignature pl_terminal_operations[] = {

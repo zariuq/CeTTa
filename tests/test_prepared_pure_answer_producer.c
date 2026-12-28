@@ -2090,6 +2090,48 @@ static bool cursor_authority_current(const void *context) {
     return probe->current;
 }
 
+/* Two numerically equal arguments need not carry the same resource.
+ * Matching and returning one must keep exactly the one passed to it. */
+static void test_owned_integer_arguments(void) {
+    const char *equations[] = {
+        "(= (carry $x) $x)",
+        "(= (open-box (Box $x)) $x)",
+    };
+    Fixture f;
+    init(&f, equations, 2u, "(carry 42)");
+    OwnedBytes owner = {.bytes = malloc(16u)};
+    assert(owner.bytes);
+    Atom *id = atom_native_handle_identifier(&f.source, 42, &owner,
+                                              owned_bytes_retain, owned_bytes_release);
+    Atom *number = atom_int(&f.source, 42);
+    assert(id && atom_eq(id, number));
+    for (unsigned box = 0; box < 2; ++box) {
+        Atom *head = atom_symbol(&f.source, box ? "open-box" : "carry");
+        CettaPreparedPureProgram *program = cetta_prepared_pure_program_compile_closed(
+            &f.space, parse(&f.source, box ? "(open-box (Box 42))" : "(carry 42)"),
+            CETTA_GSLT_PURE_CALL_EAGER, atom_bool, atom_expr,
+            cetta_prepared_pure_constructs_expression_always, NULL, NULL, NULL, NULL, NULL,
+            true, true, (CettaMatchDecisionSemanticIdentity){
+                .compiler_identity = cetta_match_decision_compiler_identity()}, NULL);
+        assert(program);
+        for (unsigned i = 0; i < 4; ++i) {
+            Atom *value = i % 2 ? id : number;
+            if (box)
+                value = atom_expr2(&f.source, atom_symbol(&f.source, "Box"), value);
+            Atom *call = atom_expr2(&f.source, head, value);
+            assert(cetta_prepared_pure_program_rebind_closed_entry_call(program, call));
+            Atom *answer = NULL;
+            assert(cetta_prepared_pure_program_execute_closed(program, &f.scratch, 0, &answer));
+            assert(atom_eq(answer, number));
+            assert(atom_native_handle_identifier_matches(answer, &owner,
+                owned_bytes_retain, owned_bytes_release) == (i % 2 != 0));
+        }
+        cetta_prepared_pure_program_free(program);
+    }
+    destroy(&f);
+    assert(!owner.bytes);
+}
+
 static void test_lexical_native_identifier_return(void) {
     for (unsigned managed = 0u; managed < 2u; managed++) {
         const char *equations[] = {"(= (owned-source $x) $x)"};
@@ -2450,6 +2492,7 @@ int main(void) {
     test_owned_cursor_authority();
     test_owned_shared_payload();
     test_lexical_native_identifier_return();
+    test_owned_integer_arguments();
     symbol_table_free(&symbols);
     var_intern_free(&variables);
     g_symbols = NULL;

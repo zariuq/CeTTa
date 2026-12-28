@@ -2,6 +2,8 @@
 #include "streams.h"
 #include "utf8.h"
 #include <errno.h>
+#include <poll.h>
+#include <unistd.h>
 
 /* The characters of streams, one by one and as texts. */
 
@@ -24,11 +26,122 @@ void pl_advance(PlPosition *at, const char *bytes, size_t n) {
         pl_count_character(at, c);
     }
 }
+/* Collect the encoded bytes of one action. They become part of the
+ * suspended continuation before the next action can run. A repeated
+ * block, such as a run of padding, needs only its length and one copy. */
+typedef struct PlEmission {
+    Stream *stream;
+    PlText bytes;
+    size_t total;
+} Emission;
+
+static Pl *producer(const Stream *s) {
+    Pl *p = s->pipe_writer;
+    return p && p->exclusive_writer && (p->workers || p->run.worker) &&
+           p->active && p->run.scan && !p->run.yielded ? p : NULL;
+}
+
+static void emit(Pl *p, Stream *s, const char *bytes, size_t n) {
+    PlControl *r = &p->run;
+    Emission *last = r->emitted ? &r->emissions[r->emitted - 1] : NULL;
+    if (last && last->stream == s && last->bytes.len == n && n &&
+        !memcmp(last->bytes.bytes, bytes, n)) {
+        if (n > SIZE_MAX - last->total)
+            pl_exhausted();
+        last->total += n;
+        return;
+    }
+    if (!last || last->stream != s || last->total != last->bytes.len) {
+        PUSH_TEMP(r->emissions, r->emitted, r->emission_capacity, ((Emission){.stream = s}));
+        last = &r->emissions[r->emitted - 1];
+    }
+    pl_put(&last->bytes, bytes, n);
+    last->total = last->bytes.len;
+}
+
+/* A copy can have a partial read and an outstanding write. The
+ * write comes first. The retained read will recheck its own deadline. */
+void pl_schedule_writes(Pl *p, Handler *handler, bool ok) {
+    PlControl *r = &p->run;
+    if (r->wake_at)
+        pl_defer_io(p);
+    for (size_t i = r->emitted; i; --i) {
+        Emission *part = &r->emissions[i-1];
+        Stream *s = part->stream;
+        if (ok) {
+            PlText *b = &part->bytes;
+            while (b->len && b->len <= PIPE_BUF / 2 && b->len <= part->total / 2) {
+                size_t len = b->len;
+                char *more = pl_extend_text(b, len);
+                memcpy(more, b->bytes, len);
+            }
+            Arena *a = &r->scan->terms;
+            Goal *g = pl_goal(p, WAIT_OUTPUT, r->todo, handler, r->depth);
+            g->work.remaining = pl_stream_atom(p, a, s);
+            g->work.result = pl_require_atom(atom_string_n(a, b->len ? b->bytes : "", b->len));
+            g->work.bytes = part->total;
+            g->work.deadline = s->buffer.limited ? pl_seconds() + s->buffer.patience : INFINITY;
+            r->todo = g;
+        }
+        pl_drop(part->bytes.bytes);
+    }
+    pl_drop(r->emissions);
+    r->emissions = NULL;
+    r->emitted = r->emission_capacity = 0;
+}
+
+/* The session is the only writer on this pipe. Poll before each
+ * atomic-sized write. A yield never repeats the text conversion or
+ * the accepted prefix, and never changes flags on the host descriptor. */
+bool pl_output_step(Pl *p, Goal *g) {
+    Stream *s = pl_select_stream(p, g->work.remaining, false, -1);
+    if (!s)
+        return false;
+    struct pollfd fd = {.fd = pl_descriptor(s), .events = POLLOUT};
+    int ready = pl_wait_io(p, &fd, 1, g->work.deadline);
+    if (ready < 0) {
+        p->run.todo = g;
+        return true;
+    }
+    if (!ready)
+        return pl_stream_error(p, s, "write", ETIMEDOUT);
+    if (fd.revents & (POLLERR | POLLHUP | POLLNVAL))
+        return s->tolerant || pl_stream_error(p, s, "write", EPIPE);
+    if (s->buffered_output) {
+        s->buffered_output = false;
+        if (fflush(s->file)) {
+            int why = errno;
+            clearerr(s->file);
+            return s->tolerant || pl_stream_error(p, s, "write", why);
+        }
+    } else if (g->work.bytes) {
+        const Atom *data = g->work.result;
+        size_t length = atom_string_len(data);
+        size_t part = (g->work.bytes - 1) % length + 1;
+        size_t n = part < PIPE_BUF ? part : PIPE_BUF;
+        ssize_t sent = write(fd.fd, data->ground.sval + length - part, n);
+        if (sent > 0)
+            g->work.bytes -= (size_t)sent;
+        else if (!sent || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK))
+            return s->tolerant || pl_stream_error(p, s, "write", sent ? errno : EIO);
+    }
+    if (g->work.bytes)
+        p->run.todo = g;
+    return true;
+}
+
 /* The system can refuse the bytes. Whoever writes the text is told of it when
  * all is written, and what comes in between is lost. */
 static void put_raw(Stream *s, const char *bytes, size_t n) {
-    if (s->file && fwrite(bytes, 1, n, s->file) < n)
-        s->failed = errno ? errno : EIO;
+    Pl *p = producer(s);
+    if (p)
+        emit(p, s, bytes, n);
+    else if (s->file) {
+        if (fwrite(bytes, 1, n, s->file) < n)
+            s->failed = errno ? errno : EIO;
+        if (s->pipe_writer)
+            s->buffered_output = true;
+    }
     s->input.at.bytes += n;
 }
 static void put_unit(Stream *s, uint32_t unit) {
@@ -142,6 +255,12 @@ bool pl_flush(Pl *p, Stream *s) {
     /* Without a file of its own its text is with the stream that has the copy. */
     while (!s->file && s->input.copy)
         s = s->input.copy;
+    if (producer(s)) {
+        if (s->buffered_output)
+            emit(p, s, NULL, 0);
+        return true;
+    }
+    s->buffered_output = false;
     int why = s->file && fflush(s->file) ? errno : 0;
     if (why)
         clearerr(s->file);
@@ -531,8 +650,19 @@ static bool copy_data(Pl *p, const PlCall *call) {
                 return false;
             p->run.interrupted = false;
             Atom *rest = pl_integer_atom(p, (int64_t)(left - n));
+            Atom *resume = pl_term(p, "copy_stream_data", call->args[0], call->args[1], rest);
+            if (!pl_replace_call(p, call, resume))
+                return false;
+            Goal *step = p->run.asked;
+            step->next = pl_resume_read(p, call->goal, step->next);
+            return true;
+        }
+        /* Let the output drain before accepting another block. */
+        if (end == LIMITED && left > n && p->run.emissions) {
+            if (call->signature->arity == 2)
+                return pl_run_before(p, call, pl_symbol_atom(p, "true"));
             return pl_replace_call(p, call, pl_term(p, "copy_stream_data", call->args[0],
-                                                    call->args[1], rest));
+                                                    call->args[1], pl_integer_atom(p, (int64_t)(left - n))));
         }
     }
     return true;

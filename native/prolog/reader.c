@@ -22,7 +22,8 @@ static size_t looked_at(const Input *in) {
  * stays in the buffer. */
 void pl_note_start(Pl *p, Input *in) {
     PlBuffer *b = in->buffer;
-    b->heeding = p && (p->heeded || pl_wake_deadline(p)) && in->file && in->direct ? p : NULL;
+    b->heeding = p && in->file && in->direct &&
+                 (p->heeded || p->workers || p->run.worker || pl_wake_deadline(p)) ? p : NULL;
     b->began = in->taken - looked_at(in);
     b->from = in->at;
 }
@@ -33,9 +34,9 @@ void pl_give_back(Input *in) {
 }
 bool pl_refill(Input *in) {
     PlBuffer *b = in->buffer;
-    if (b->ended)
+    if (b->ended || b->failed)
         return false;
-    if (b->terminal && (!in->file || in->direct || b->line_ended))
+    if (b->terminal && !b->prompted && (!in->file || in->direct || b->line_ended))
         pl_ask(b->terminal, in);
     if (!in->file) {
         /* The whole text is there. It comes in parts all the same. */
@@ -78,12 +79,15 @@ bool pl_refill(Input *in) {
     int fd = fileno(in->file);
     if (b->limited || b->heeding) {
         struct pollfd input = {.fd = fd, .events = POLLIN};
-        int ready = pl_wait(b->heeding, &input, 1, b->limited ? b->patience : INFINITY);
+        b->deadline = b->limited ? pl_seconds() + b->patience : INFINITY;
+        int ready = pl_wait_io(b->heeding, &input, 1, b->deadline);
         if (ready <= 0) {
+            b->prompted = ready < 0 && b->terminal;
             b->failed = ready ? EINTR : ETIMEDOUT;
             return false;
         }
     }
+    b->prompted = false;
     ssize_t n;
     do
         n = read(fd, b->bytes + b->held, more);
@@ -998,6 +1002,30 @@ static Name word_name(Reader *r) {
     }
     return intern(r->p, r->buf);
 }
+/* The same prefix policy applies to source text and explicit reads.
+ * A graphic prefix alone remains punctuation. */
+bool pl_var_prefix(Pl *p, Atom *x, char *out) {
+    if (x->kind == ATOM_VAR)
+        return pl_instantiation(p);
+    if (x->kind != ATOM_SYMBOL)
+        return pl_atom_type(p, "atom", x);
+    Name name = pl_symbol_spelling(p, x->sym_id);
+    if (!strcmp(name, "false"))
+        *out = 0;
+    else if (!strcmp(name, "true") || !strcmp(name, "_"))
+        *out = '_';
+    else if (pl_graphic(*name) && *name != '.' && !name[1])
+        *out = *name;
+    else
+        return pl_atom_domain(p, "var_prefix", x);
+    return true;
+}
+static bool prefixed(Reader *r, int c, unsigned at) {
+    if (!r->syntax.var_prefix || c != r->syntax.var_prefix)
+        return false;
+    int next = peek(r, at);
+    return next < PL_WRONG && pl_word_class(pl_char_class(r->p, next));
+}
 /* The token that begins here. */
 static void scan(Reader *r) {
     int c = peek(r, 0);
@@ -1051,8 +1079,8 @@ static void scan(Reader *r) {
         return;
     }
     r->kind = NAME;
-    if (pl_small_letter(c) || pl_variable_start(c)) {
-        if (r->syntax.var_prefix ? c == '_' : pl_variable_start(c))
+    if (pl_small_letter(c) || pl_variable_start(c) || prefixed(r, c, 0)) {
+        if (r->syntax.var_prefix ? c == r->syntax.var_prefix : pl_variable_start(c))
             r->kind = VAR_NAME;
         put(r, c);
         while (pl_word_class(ahead(r)))
@@ -1069,7 +1097,7 @@ static void scan(Reader *r) {
         quoted(r, c, 0, mapped_quote);
     } else if (pl_graphic(c)) {
         put(r, c);
-        while (pl_graphic(peek(r, 0)))
+        while (pl_graphic(peek(r, 0)) && !prefixed(r, peek(r, 0), 1))
             put(r, take(r));
     } else if (c == ',' || c == ';' || c == '!')
         put(r, c);
@@ -1494,7 +1522,8 @@ static Term *start(Reader *r, Parser *s) {
         return pl_named(p, pair, 0);
     }
     case VAR_NAME:
-        t = read_var(r, r->text);
+        t = read_var(r, r->syntax.var_prefix && r->syntax.var_prefix != '_' &&
+                        !strcmp(r->text + 1, "_") ? intern(p, "_") : r->text);
         advance(r);
         if (r->kind == '{' && !r->gap && pl_swi(p))
             return tagged(r, s, t);
@@ -1827,12 +1856,13 @@ Term *pl_read_with(Pl *p, Input *in, Vars *vars, PlReading *asked) {
     in->error_line = 0;
     in->assigns = false;
     p->read_text = true;
+    Name module = asked ? asked->module : pl_syntax_module(p);
     Reader reader = {.in = in,
                      .p = p,
                      .vars = vars,
                      .conversions = p->conversion ? p->conversions : NULL,
-                     .syntax = asked ? asked->syntax : p->syntax,
-                     .module = asked ? asked->module : pl_syntax_module(p),
+                     .syntax = asked ? asked->syntax : pl_read_syntax(p, module),
+                     .module = module,
                      .asked = asked,
                      .kind = END,
                      .blank.characters = UINT64_MAX};

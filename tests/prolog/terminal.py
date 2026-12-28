@@ -179,6 +179,9 @@ SESSIONS = {
         "?- ", "member(X, [a,b,c]).\n", "X = a ", Key(" "), ";\nX = b ", Key("\n"), ".\n\n?- ",
         "member(X, [a,b,c]).\n", "X = a ", Key("a"), ".\n\n?- ", "member(X, [a,b,c]).\n", "X = a ",
         Key("c"), ".\n\n?- ", "halt.\n"],
+    "conditions of successive answers": [
+        "?- ", "undefined ; true.\n", "undefined ", Key(";"), ";\ntrue.\n\n?- ",
+        "dif(X,ban), undefined.\n", "dif(X, ban),\nundefined.\n\n?- ", "halt.\n"],
     "what keys an answer has": [
         "?- ", "member(X, [a,b]).\n", "X = a ", Key("z"),
         "\nUnknown action: z (h for help)\nAction? ", Key("."), ".\n\n?- ", "halt.\n"],

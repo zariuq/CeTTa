@@ -14,7 +14,22 @@
  * copied into the caller's arena and survives redo and cursor closure. */
 bool cetta_prolog_query_atoms(PlSession *, const Atom *goal, const Atom *projection);
 /* For a text query the projection is a list of Name=Value pairs in
- * first-occurrence order. Anonymous variables are omitted. */
+ * first-occurrence order. Anonymous variables are omitted.
+ *
+ * A conditional projection preserves variable sharing between all
+ * three parts. Goals is a list of residual constraints and condition
+ * is the conjunction of outstanding table premises. A null field
+ * means no constraint or premise of that kind. These are data. */
+typedef struct {
+    Atom *value, *goals, *condition;
+} PlAnswerParts;
+typedef enum { PL_PROJECTION_FAILED, PL_PROJECTION_PLAIN, PL_PROJECTION_OPEN } PlProjectionStatus;
+PlProjectionStatus cetta_prolog_answer_parts(PlSession *, Arena *, PlAnswerParts *);
+/* A value-only consumer must handle PL_PROJECTION_OPEN explicitly.
+ * Only PL_PROJECTION_PLAIN supplies a non-null value. */
+PlProjectionStatus cetta_prolog_answer_plain(PlSession *, Arena *, Atom **value);
+/* Returns NULL on an open answer or a failed export. The current
+ * answer stays available to cetta_prolog_answer_parts. */
 Atom *cetta_prolog_answer_atom(PlSession *, Arena *);
 Atom *cetta_prolog_exception_atom(PlSession *, Arena *);
 

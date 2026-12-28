@@ -215,6 +215,7 @@ tests/test_cons_atom_tail_type_error.metta	he	metta	extended	main	native	test	go
 tests/test_cons_decons.metta	he	metta	extended	main	native	test	golden	-
 tests/test_context_space.metta	he	metta	extended	main	native	test	golden	-
 tests/test_context_space_arity.metta	he	metta	extended	main	native	test	golden	-
+tests/test_csp_library.metta	he	metta	extended	main	native	test	golden	-
 tests/test_current_env_live_merge_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_deb2var_inline.metta	he	metta	extended	main	native	test	golden	-
 tests/test_decons_atom_errors.metta	he	metta	extended	main	native	test	golden	-

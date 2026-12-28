@@ -1,5 +1,7 @@
 #include "petta_libpl.h"
 #include "ordered_partition.h"
+#include "petta_clpfd.h"
+#include "search_machine.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -9,9 +11,9 @@ typedef struct {
     Atom **items;
     size_t len;
     size_t cap;
-} PettaLibplVarList;
+} PettaLibplItems;
 
-static bool petta_libpl_var_list_add(PettaLibplVarList *list, Atom *var) {
+static bool petta_libpl_add(PettaLibplItems *list, Atom *item) {
     if (list->len == list->cap) {
         size_t next = list->cap ? list->cap * 2u : 8u;
         Atom **grown = cetta_realloc(list->items, sizeof(*grown) * next);
@@ -20,7 +22,7 @@ static bool petta_libpl_var_list_add(PettaLibplVarList *list, Atom *var) {
         list->items = grown;
         list->cap = next;
     }
-    list->items[list->len++] = var;
+    list->items[list->len++] = item;
     return true;
 }
 
@@ -31,7 +33,7 @@ static int petta_libpl_var_compare(const void *left, const void *right) {
 }
 
 /* Each variable of `list` once, ordered by id. */
-static void petta_libpl_var_list_unique(PettaLibplVarList *list) {
+static void petta_libpl_var_list_unique(PettaLibplItems *list) {
     if (list->len < 2u)
         return;
     qsort(list->items, list->len, sizeof(*list->items),
@@ -57,7 +59,7 @@ static int petta_libpl_var_pair_compare(const void *left, const void *right) {
 }
 
 /* The occurrences of variables in `atom`, appended to `list`. */
-static bool petta_libpl_collect_vars(Atom *atom, PettaLibplVarList *list) {
+static bool petta_libpl_collect_vars(Atom *atom, PettaLibplItems *list) {
     Atom *inline_stack[32];
     Atom **stack = inline_stack;
     size_t len = 0u;
@@ -68,7 +70,7 @@ static bool petta_libpl_collect_vars(Atom *atom, PettaLibplVarList *list) {
     while (ok && len > 0u) {
         Atom *at = stack[--len];
         if (at->kind == ATOM_VAR) {
-            ok = petta_libpl_var_list_add(list, at);
+            ok = petta_libpl_add(list, at);
             continue;
         }
         if (at->kind != ATOM_EXPR)
@@ -132,8 +134,8 @@ bool petta_libpl_delay_collect(PettaLibplDelay *delay, Arena *arena,
         return true;
     /* The goals connected to the call's variables, directly or through one
      * another, in the order they were suspended (cetta_delay_reach). */
-    PettaLibplVarList vars = {0};
-    PettaLibplVarList carried = {0};
+    PettaLibplItems vars = {0};
+    PettaLibplItems carried = {0};
     VarId *ids = NULL;
     const CettaDelayGoal **reached = NULL;
     uint32_t reached_len = 0u;
@@ -192,7 +194,7 @@ bool petta_libpl_delay_packet(const PettaLibplDelay *delay, Arena *arena,
      * shared variables found as runs of one id among (variable, goal) pairs
      * ordered by id. */
     uint32_t *parent = cetta_malloc(sizeof(*parent) * (goal_len ? goal_len : 1u));
-    PettaLibplVarList *vars = cetta_malloc(sizeof(*vars) * (goal_len ? goal_len : 1u));
+    PettaLibplItems *vars = cetta_malloc(sizeof(*vars) * (goal_len ? goal_len : 1u));
     PettaLibplVarPair *pairs = NULL;
     size_t pair_len = 0u;
     bool ok = parent && vars;
@@ -249,12 +251,12 @@ bool petta_libpl_delay_packet(const PettaLibplDelay *delay, Arena *arena,
     for (CettaExprLen root = 0u; ok && root < goal_len; root++) {
         if (parent[root] != (uint32_t)root)
             continue;
-        PettaLibplVarList component_vars = {0};
+        PettaLibplItems component_vars = {0};
         size_t member_len = 0u;
         for (uint32_t index = (uint32_t)root; ok && index != UINT32_MAX; index = next[index]) {
             members[member_len++] = goals->expr.elems[index];
             for (size_t x = 0u; ok && x < vars[index].len; x++)
-                ok = petta_libpl_var_list_add(&component_vars,
+                ok = petta_libpl_add(&component_vars,
                                               vars[index].items[x]);
         }
         petta_libpl_var_list_unique(&component_vars);
@@ -287,4 +289,161 @@ bool petta_libpl_delay_packet(const PettaLibplDelay *delay, Arena *arena,
     *payload = carried_atom && component_atom
         ? atom_expr2(arena, carried_atom, component_atom) : NULL;
     return *payload != NULL;
+}
+
+/* The producer issues a balanced conjunction for each connected
+ * component. Keep the components intact for wake and rollback, but
+ * inspect their individual checks for a pure hypothetical observation.
+ * Do not interpret arguments of an opaque goal as further checks. */
+static Atom *body_of(Atom *goal) {
+    Atom *body;
+    return petta_libpl_predicate_body(goal, &body) ? body : goal;
+}
+
+Atom *petta_libpl_delay_checks(Arena *arena, Atom *components) {
+    PettaLibplItems todo = {0}, leaves = {0};
+    bool ok = true;
+    for (CettaExprIndex i = components->expr.len; ok && i; --i) {
+        Atom *component = components->expr.elems[i-1];
+        ok = petta_libpl_add(&todo, component->expr.elems[0]);
+    }
+    while (ok && todo.len) {
+        Atom *item = todo.items[--todo.len];
+        Atom *body = body_of(item);
+        if (body->kind == ATOM_EXPR && body->expr.len == 3 &&
+            atom_is_symbol(body->expr.elems[0], ",")) {
+            ok = petta_libpl_add(&todo, body->expr.elems[2]) &&
+                 petta_libpl_add(&todo, body->expr.elems[1]);
+            continue;
+        }
+        if (body->kind == ATOM_EXPR && body->expr.len == 3 &&
+            atom_is_symbol(body->expr.elems[0], ":") &&
+            atom_is_symbol(body->expr.elems[1], "clpfd") &&
+            petta_clpfd_is_relation_goal(body->expr.elems[2]))
+            item = body->expr.elems[2];
+        ok = petta_libpl_add(&leaves, item);
+    }
+    Atom *goals = ok && leaves.len <= UINT32_MAX ?
+        atom_expr(arena, leaves.items, (CettaExprLen)leaves.len) : NULL;
+    free(todo.items);
+    free(leaves.items);
+    return goals ? atom_deep_copy(arena, goals) : NULL;
+}
+
+static bool integer_value(const Atom *x) {
+    return x->kind == ATOM_GROUNDED &&
+           (x->ground.gkind == GV_INT || x->ground.gkind == GV_BIGINT);
+}
+
+/* The native provider's finite-domain attribute is an ordered list of
+ * disjoint integer intervals. Read endpoints without enumerating values
+ * or replaying a module hook during speculative matching. */
+static int permits_integer(Atom *value, Atom *domain) {
+    if (value->kind == ATOM_VAR)
+        return 2;
+    if (!integer_value(value))
+        return 0;
+    Atom *const *items;
+    CettaExprLen count;
+    if (!atom_sequence_view(domain, &items, &count))
+        return 2;
+    CettaExprIndex lo = 0, hi = count;
+    while (lo < hi) {
+        CettaExprIndex mid = lo + (hi - lo) / 2;
+        Atom *range = body_of(items[mid]);
+        if (range->kind != ATOM_EXPR || range->expr.len != 3 ||
+            !atom_is_symbol(range->expr.elems[0], "-"))
+            return 2;
+        Atom *a = range->expr.elems[1], *b = range->expr.elems[2];
+        int left = -1, right = 1;
+        if ((!atom_is_symbol(a, "inf") &&
+             (!integer_value(a) || !petta_semantics_term_compare(a, value, &left))) ||
+            (!atom_is_symbol(b, "sup") &&
+             (!integer_value(b) || !petta_semantics_term_compare(b, value, &right))))
+            return 2;
+        if (left > 0)
+            hi = mid;
+        else if (right < 0)
+            lo = mid + 1;
+        else
+            return 1;
+    }
+    return 0;
+}
+
+static int pure_test(Atom *goal) {
+    Atom *body = body_of(goal);
+    if (body->kind == ATOM_EXPR && body->expr.len == 3 &&
+        atom_is_symbol(body->expr.elems[0], "dif")) {
+        Atom *x = body->expr.elems[1], *y = body->expr.elems[2];
+        if (atom_eq(x, y))
+            return 0;
+        if (!atom_has_vars(x) && !atom_has_vars(y))
+            return 1;
+    }
+    if (body->kind == ATOM_EXPR && body->expr.len == 4 &&
+        atom_is_symbol(body->expr.elems[0], "$restore_attribute") &&
+        atom_is_symbol(body->expr.elems[2], "clpfd"))
+        return permits_integer(body->expr.elems[1], body->expr.elems[3]);
+    return 2;
+}
+
+/* A check over a local witness of collect, absent or unique may
+ * already have been discharged on each such witness. Its variables
+ * leave scope on return. A check changed by the surviving solution
+ * still matters even for a closed publication such as 'ok'. */
+static bool petta_observes_check(const Bindings *bindings, Arena *arena, Atom *scope,
+                                 bool publication, Atom *original, Atom *current) {
+    if (!scope)
+        return false;
+    if ((publication && !atom_eq(original, current)) ||
+        cetta_observation_atoms_share_variable(original, scope))
+        return true;
+    Atom *now = bindings_apply_if_vars((Bindings *)bindings, arena, scope);
+    return !now || cetta_observation_atoms_share_variable(current, now);
+}
+
+/* Refine only with pure checks. Tentative matches can run more than
+ * once, so a delayed effect does not have permission to run here.
+ * Integer equations can determine another variable. Each such pass
+ * reduces the number of unbound variables in this finite packet. */
+int petta_libpl_delay_refine(Arena *arena, BindingsBuilder *builder, Atom *checks,
+                             Atom *scope, bool publication, Atom **error) {
+    bool changed, pending, required;
+    do {
+        changed = pending = required = false;
+        for (CettaExprIndex i = 0; i < checks->expr.len; ++i) {
+            const Bindings *bindings = bindings_builder_bindings(builder);
+            Atom *original = checks->expr.elems[i];
+            Atom *goal = bindings_apply_if_vars((Bindings *)bindings, arena, original);
+            if (!goal)
+                return -1;
+            if (petta_clpfd_is_relation_goal(goal)) {
+                PettaClpfdDecision d;
+                if (!petta_clpfd_recheck(arena, goal, &d))
+                    return -1;
+                switch (d.kind) {
+                case PETTA_CLPFD_FAILS: return 0;
+                case PETTA_CLPFD_RAISES: *error = d.error; return -1;
+                case PETTA_CLPFD_HOLDS: continue;
+                case PETTA_CLPFD_BINDS:
+                    if (!petta_semantics_match_lowered_head(arena, d.variable, d.value, builder))
+                        return -1;
+                    changed = true;
+                    continue;
+                case PETTA_CLPFD_RESIDUAL: break;
+                }
+            } else {
+                int test = pure_test(goal);
+                if (test == 0)
+                    return 0;
+                if (test == 1)
+                    continue;
+            }
+            pending = true;
+            if (petta_observes_check(bindings, arena, scope, publication, original, goal))
+                required = true;
+        }
+    } while (changed && pending);
+    return required ? 2 : 1;
 }

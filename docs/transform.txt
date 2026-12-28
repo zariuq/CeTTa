@@ -156,6 +156,21 @@ of one variable inside an instance still refer to the same variable. A
 comma template keeps that sharing in the firing packet. Its parts receive
 fresh variables when routed to the caller as separate answers.
 
+When a PeTTa caller has already restricted a source variable, a
+candidate must satisfy that restriction before it can count or fire.
+With (job 1) and (job 5) in &s, the following firing takes only 5.
+
+    !(let True (#> $x 3)
+       (transform &s (take (job $x)) (kept $x) &s))
+
+The candidate's bindings are local to the firing. Integer equations
+can determine further variables, and a ground disequality can exclude
+a candidate. A check that remains open on the published result or
+was changed by the surviving choice cannot be silently discarded.
+When the operation cannot discharge such a check, it raises
+representation_error(constrained_term) before committing that firing.
+Speculative matching does not run arbitrary delayed effects.
+
 The reference implementations also use tf:batch for a candidate footprint
 and its extensions' firings. It is distinct from the entry candidate tf:cand.
 

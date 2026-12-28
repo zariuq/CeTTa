@@ -31,8 +31,9 @@ typedef struct {
 
 /* What an operation without options asks for. */
 static Request plain(Pl *p) {
+    Name module = pl_syntax_module(p);
     return (Request){
-        .reading = {.syntax = p->syntax, .module = pl_syntax_module(p)}, .errors = "error"};
+        .reading = {.syntax = pl_read_syntax(p, module), .module = module}, .errors = "error"};
 }
 /* In SWI the last one of several equal options counts. */
 static void want(Pl *p, Request *q, Part part, Atom *to) {
@@ -73,18 +74,16 @@ static bool swi_options(Pl *p, Atom *list, Request *q) {
     PlSyntax *syntax = &q->reading.syntax;
     Name *fields[CHOICES] = {&syntax->double_quotes, &syntax->back_quotes,
                              &syntax->unicode_atoms, &q->errors, NULL};
-    Atom *chosen[CHOICES] = {0}, *option, *v;
+    Atom *chosen[CHOICES] = {0}, *option, *v, *prefix = NULL, *escapes = NULL;
     PlListWalk walk = pl_walk_list(list);
     Name name;
     while ((v = pl_next_option(p, &walk, &option, &name))) {
-        bool *on = !strcmp(name, "character_escapes") ? &syntax->no_escapes
-                   : !strcmp(name, "var_prefix")      ? &syntax->var_prefix
-                   : !strcmp(name, "cycles")          ? &q->cycles
-                                                      : NULL;
-        if (on && !pl_switch(p, v, on))
+        if (!strcmp(name, "character_escapes"))
+            escapes = v;
+        else if (!strcmp(name, "var_prefix"))
+            prefix = v;
+        else if (!strcmp(name, "cycles") && !pl_switch(p, v, &q->cycles))
             return false;
-        if (on == &syntax->no_escapes)
-            *on = !*on;
         for (Part part = 0; part < PARTS; part++)
             if (!strcmp(name, parts[part])) {
                 if (pl_value(p, option)->kind == ATOM_SYMBOL)
@@ -97,6 +96,24 @@ static bool swi_options(Pl *p, Atom *list, Request *q) {
                     return pl_atom_type(p, "atom", v);
                 chosen[i] = v;
             }
+    }
+    if (p->error)
+        return false;
+    if (chosen[CHOICES-1]) {
+        Name module = pl_module_name(p, chosen[CHOICES-1]);
+        if (pl_module_exists(p, module)) {
+            Name unicode = syntax->unicode_atoms;
+            *syntax = *pl_module_syntax(p, module);
+            syntax->unicode_atoms = unicode;
+        }
+    }
+    if (prefix && !pl_var_prefix(p, prefix, &syntax->var_prefix))
+        return false;
+    if (escapes) {
+        bool on;
+        if (!pl_switch(p, escapes, &on))
+            return false;
+        syntax->no_escapes = !on;
     }
     for (size_t i = 0; !p->error && i < CHOICES; i++) {
         Name word = chosen[i] ? pl_symbol_spelling(p, chosen[i]->sym_id) : NULL;

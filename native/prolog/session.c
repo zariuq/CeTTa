@@ -5,6 +5,7 @@
 #include "binding/frame_schema.h"
 #include "src/library.h"
 #include "u64_index.h"
+#include "parallel_executor.h"
 #include <unistd.h>
 #include <sys/stat.h>
 #include <errno.h>
@@ -40,6 +41,7 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     }
     p->domain = domain;
     p->symbols = cetta_term_domain_symbols(domain);
+    p->last_task = 1; /* the main thread */
     p->clauses = malloc(sizeof(*p->clauses));
     if (!p->clauses) {
         cetta_term_domain_release(p->domain);
@@ -91,7 +93,8 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     p->list_nil = symbol_bytes(p->symbols, p->lists.nil);
     p->fact = (Code){.op = SUCCEED, .term = pl_constant(p, "true")};
     p->conversion = !pl_swi(p); /* SWI-Prolog keeps the table, but does not use it */
-    p->syntax = pl_plain_syntax(p);
+    p->user_syntax = pl_plain_syntax(p);
+    p->unicode_atoms = p->user_syntax.unicode_atoms;
     /* Construct this once, before a query can exhaust its workspace. */
     pl_error(p, "resource_error", "memory", NULL);
     p->memory_error = pl_copy(p, &p->db, p->error, false);
@@ -100,7 +103,7 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     p->type_check = intern(p, "loose");
     p->cycles = CETTA_CYCLE_CLOSE;
     p->budget = -1;
-    p->stack_limit = pl_swi(p) ? PL_STACK_LIMIT : SIZE_MAX;
+    p->requested_stack = p->stack_limit = pl_swi(p) ? PL_STACK_LIMIT : SIZE_MAX;
     cetta_wall_time(&p->statistics.started);
     p->autoloads = PL_DECLARED_FILES | PL_USER_LIBRARIES | PL_LIBRARIES;
     p->style = 22;
@@ -119,8 +122,18 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
 }
 void pl_free_execution(Pl *p) {
     pl_finish_query(p);
+    /* Cancellation can cross a suspended directive in this query. */
+    drop_loads(p, NULL);
     pl_drop_undos(p);
+    pl_drop_conditions(p, 0);
     pl_prune(p, 0);
+    while (p->journal.depth)
+        pl_end_transaction(p, 0, false);
+    free(p->journal.items);
+    p->journal = (PlJournal){0};
+    pl_unlock_all(p);
+    pl_release_local_rows(p);
+    pl_drop_flags(&p->local_flags);
     pl_free_delays(p);
     pl_drop(p->run.vars.items);
     free(p->labels.items);
@@ -131,6 +144,7 @@ void pl_free_execution(Pl *p) {
     }
     free(p->run.choices);
     free(p->run.trail);
+    free(p->run.conditions);
     pl_free_collections(p);
     pl_tables_free(p);
     pl_close_scan(p);
@@ -143,7 +157,15 @@ void cetta_prolog_free(Pl *p) {
         return;
     drop_loads(p, NULL);
     pl_recall(p);
+    if (p->tasks) {
+        pl_finish_query(p);
+        pl_free_tasks(p);
+    }
     pl_free_execution(p);
+    pl_workers_free(p);
+    pl_free_mailboxes(p);
+    pl_free_mutexes(p);
+    cetta_answer_storage_account_release(p->records);
     pl_host_free(p);
     pl_free_streams(p);
     pl_free_reactions(p);
@@ -151,7 +173,6 @@ void cetta_prolog_free(Pl *p) {
     free(p->names.held);
     free(p->names.functors);
     cetta_u64_index_free(&p->names.functors_seen);
-    free(p->journal.items);
     if (p->random_state)
         cetta_petta_runtime_state_free(p->random_state);
     pl_free_flags(p);
@@ -183,6 +204,7 @@ void cetta_prolog_close(Pl *p) {
     pl_recall(p);
     pl_finish_query(p);
     pl_drop_undos(p);
+    pl_drop_conditions(p, 0);
     pl_prune(p, 0);
     p->labels.count = 0;
     /* Accepting an answer keeps its bindings. A failed query has no root
@@ -198,6 +220,10 @@ void cetta_prolog_close(Pl *p) {
     }
     pl_close_scan(p);
     pl_free_delays(p);
+    if (p->caller && !p->run.self)
+        pl_unlock_all(p);
+    if (p->active && !p->caller && (p->tasks || p->mailboxes || p->mutexes))
+        pl_collect_resources(p, true);
     p->run.trailed = p->run.vars.len = 0;
     p->context = NULL;
     p->context_arity = 0;
@@ -522,6 +548,11 @@ static bool declare_predicate(Pl *p, Unit *u, const PlDeclared *open, const Decl
     Pred *pred = pl_indicated(p, open->module, x, true);
     if (!pred)
         return false;
+    if ((what->marks & PL_THREAD_LOCAL) && !(pred->marks & PL_THREAD_LOCAL)) {
+        Cursor cur = pl_open_rows(p, pred);
+        if (pl_take(p, &cur))
+            return pl_atom_permission(p, "modify", "static_procedure", x);
+    }
     pred->marks |= what->marks;
     if (open->kept)
         pred->kept = (pred->kept & (open->kept & PL_UNFOLLOWED ? ~PL_CURRENT : ~PL_UNFOLLOWED)) | open->kept;
@@ -584,7 +615,7 @@ static void replace_others(Pl *p, Unit *u, Pred *pred) {
     bool others = false;
     for (Link *i = pred->all.first; i; i = i->next) {
         const Clause *c = i->clause;
-        if (c->died != UINT64_MAX)
+        if (!pl_present(p, c))
             continue;
         if (c->source && c->source->unit == p->source_unit)
             return;
@@ -1095,7 +1126,7 @@ typedef struct PlLoad {
     struct {
         Name directory, origin, unit;
         unsigned line;
-        PlSyntax syntax;
+        Name unicode_atoms;
         PlTextFlags flags;
         int style;
         struct PlReload *reload;
@@ -1148,7 +1179,7 @@ static void leave_text(Pl *p, Load *l) {
     if (l->unit != &l->own)
         return;
     if (l->own.library || l->own.is_module)
-        p->syntax = l->before.syntax;
+        p->unicode_atoms = l->before.unicode_atoms;
     p->text_flags = l->before.flags;
     p->style = l->before.style;
     if (l->source)
@@ -1596,7 +1627,7 @@ static void begin_text(Pl *p, Load *l, Name name, Unit *unit, Name module) {
     l->before.origin = p->source_origin;
     l->before.unit = p->source_unit;
     l->before.line = p->source_line;
-    l->before.syntax = p->syntax;
+    l->before.unicode_atoms = p->unicode_atoms;
     l->before.flags = p->text_flags;
     l->before.style = p->style;
     l->before.reload = p->reload;
@@ -1610,7 +1641,7 @@ static void begin_text(Pl *p, Load *l, Name name, Unit *unit, Name module) {
         p->text_flags.xref = false;
     }
     if (l->own.library)
-        p->syntax = pl_plain_syntax(p);
+        p->unicode_atoms = "accept";
     FILE *file = l->file ? l->file : l->owns_stream ? l->stream->file : NULL;
     if (!pl_swi(p)) {
         if (file && !(l->source = pl_source_of(p, file)))
@@ -1941,7 +1972,7 @@ static Step module_header(Pl *p, Load *l, Term *d) {
     u->module = pl_name(name);
     u->is_module = true;
     u->exports = pl_copy(p, &l->kept, exports, false);
-    p->syntax = pl_plain_syntax(p);
+    p->unicode_atoms = "accept";
     if (l->source)
         l->source->module = u->module;
     pl_module_text(p, u->module, l->in->origin, l->in->term_line, u->library);
@@ -2337,9 +2368,10 @@ static Step read_text(Pl *p, Load *l) {
         arena_reset(&l->passing, (ArenaMark){0});
     /* The header of a library is read before its module is there. What the program
      * calls an operator is none for a library. */
+    bool header = u->library && !u->is_module;
     PlReading reading = {
-        .syntax = p->syntax,
-        .module = u->library && !u->is_module ? p->system : u->module,
+        .syntax = header ? pl_plain_syntax(p) : pl_read_syntax(p, u->module),
+        .module = header ? p->system : u->module,
         .places = rewrites(p, u, 1, GOALS) || rewrites(p, u, GOALS + 1, HOOKS),
     };
     Input *in = l->in;
@@ -3319,6 +3351,8 @@ int cetta_prolog_cli(int argc, char *const *argv, int first, const char *file, c
     /* Nobody else reads the input of this process. */
     p->user[PL_USER_INPUT]->input.direct = true;
     p->exclusive_writer = true;
+    if (pl_swi(p) && !cetta_parallel_worker_active())
+        p->threading = PL_THREAD_ENABLED;
     pl_set_buffering(p->user[PL_USER_OUTPUT]);
     p->argc = argc;
     p->argv = argv;

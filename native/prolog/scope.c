@@ -1,23 +1,389 @@
 #include "activation.h"
+#include "symbol_index.h"
 #include <assert.h>
 #include <pthread.h>
+#include <search.h>
 
-/* A logical lock belongs to a resumable execution. A pthread mutex cannot
- * itself be held across suspension and release on a different worker.
- * Sessions in the same term domain share the interned name. A registry
- * entry exists only for the lifetime of the protected choice. */
+/* A mutex names an exclusive lease, independent of the OS thread
+ * moving the continuation. Its depth includes both explicit and
+ * protected acquisitions. A finalizer can release only the lease it
+ * acquired, even after an explicit unlock and a later reacquisition. */
+typedef struct PlMutex {
+    PlOpaque is;
+    struct PlMutex *next, **previous;
+    struct PlMutex *older, *newer; /* held by the same execution */
+    CettaTermDomain *domain;
+    SymbolId alias;
+    Atom *label; /* non-text alias accepted at SWI declaration only */
+    PlWaiters readers;
+    PlTask *owner;
+    uint64_t scope, lease, depth;
+    bool retiring;
+} Mutex;
+
+typedef struct PlMutexSet {
+    Mutex *first;
+    CettaSymbolIndex names;
+    Mutex **entries;
+    size_t count, capacity;
+    uint64_t last;
+} MutexSet;
+
+/* Named locks also exclude another session in the same term domain.
+ * A different session advances on its own host, so only live names
+ * need coordination. No suspended heap address enters the registry. */
+static pthread_mutex_t registry = PTHREAD_MUTEX_INITIALIZER;
+static void *active;
+static int lock_order(const void *a, const void *b) {
+    const Mutex *x = a, *y = b;
+    if (x->domain != y->domain)
+        return (uintptr_t)x->domain < (uintptr_t)y->domain ? -1 : 1;
+    return (x->alias > y->alias) - (x->alias < y->alias);
+}
+
+static size_t lock_display(const void *x, char *out, size_t cap) {
+    return (size_t)snprintf(out, cap, "<mutex>(0x%" PRIx64 ")", ((const Mutex *)x)->is.id);
+}
+static Atom *lock_inspect(const void *x, Arena *a) {
+    (void)x;
+    return atom_symbol(a, "PrologMutex");
+}
+static size_t lock_bytes(const void *x) {
+    (void)x;
+    return sizeof(Mutex);
+}
+static const CettaStructuralClass mutex_type = {
+    "PrologMutex", pl_opaque_retain, pl_opaque_release, pl_opaque_equal,
+    pl_opaque_order, pl_opaque_hash, lock_display, lock_inspect, lock_bytes
+};
+bool pl_is_mutex(const Atom *a) {
+    return atom_is_structural(a) && cetta_structural_class(a->ground.ptr) == &mutex_type;
+}
+static bool mutex_handle(Pl *p, const PlCall *call) {
+    return pl_is_mutex(pl_value(p, call->args[0]));
+}
+static Atom *mutex_id(Pl *p, Mutex *m) {
+    if (m->label)
+        return m->label;
+    return m->alias ? pl_require_atom(atom_symbol_canonical(m->alias))
+                    : pl_require_atom(atom_structural(&p->run.scan->terms, m));
+}
+static Mutex *named(Pl *p, SymbolId id) {
+    if (!p->mutexes)
+        return NULL;
+    size_t i = cetta_symbol_index_find(&p->mutexes->names, id);
+    return i == SIZE_MAX ? NULL : p->mutexes->entries[i];
+}
+static Mutex *register_mutex(Pl *p, SymbolId alias) {
+    if (!alias)
+        pl_resource_creation(p);
+    if (!p->mutexes) {
+        p->mutexes = calloc(1, sizeof(MutexSet));
+        if (!p->mutexes)
+            pl_exhausted();
+    }
+    MutexSet *set = p->mutexes;
+    if (set->last == UINT64_MAX)
+        pl_exhausted();
+    Atom *id = pl_opaque_atom(p, &p->scratch, &mutex_type, sizeof(Mutex), ++set->last);
+    Mutex *m = id->ground.ptr;
+    if (alias) {
+        size_t i = cetta_symbol_index_find(&set->names, alias);
+        if (i == SIZE_MAX) {
+            if (set->count == set->capacity)
+                set->entries = pl_grow(set->entries, &set->capacity, sizeof(Mutex *), false);
+            if (!cetta_symbol_index_put(&set->names, alias, set->count))
+                pl_exhausted();
+            i = set->count++;
+        }
+        set->entries[i] = m;
+    }
+    m->domain = p->domain;
+    m->alias = alias;
+    m->next = set->first;
+    m->previous = &set->first;
+    if (m->next)
+        m->next->previous = &m->next;
+    set->first = m;
+    pl_opaque_retain(m);
+    return m;
+}
+static void retire(Pl *p, Mutex *m) {
+    assert(!m->depth);
+    if (m->alias)
+        p->mutexes->entries[cetta_symbol_index_find(&p->mutexes->names, m->alias)] = NULL;
+    *m->previous = m->next;
+    if (m->next)
+        m->next->previous = m->previous;
+    m->previous = NULL;
+    pl_work_notify(&m->readers);
+    pl_opaque_release(m);
+}
+void pl_collect_mutexes(Pl *p) {
+    for (Mutex *m = p->mutexes->first, *next; m; m = next) {
+        next = m->next;
+        if (!m->alias && !m->label && !m->depth &&
+            atomic_load_explicit(&m->is.holds, memory_order_acquire) == 1)
+            retire(p, m);
+        else
+            ++p->resource_credit;
+    }
+}
+void pl_free_mutexes(Pl *p) {
+    MutexSet *set = p->mutexes;
+    if (!set)
+        return;
+    while (set->first)
+        retire(p, set->first);
+    cetta_symbol_index_free(&set->names);
+    free(set->entries);
+    free(set);
+    p->mutexes = NULL;
+}
+static Mutex *mutex(Pl *p, Atom *arg, bool create) {
+    Atom *x = pl_value(p, arg);
+    if (x->kind == ATOM_SYMBOL) {
+        Mutex *m = named(p, x->sym_id);
+        if (m)
+            return m;
+        if (create)
+            return register_mutex(p, x->sym_id);
+    } else if (pl_is_mutex(x)) {
+        Mutex *m = x->ground.ptr;
+        if (m->is.space == pl_space_identity(p) && m->previous)
+            return m;
+    } else {
+        pl_atom_type(p, "mutex", x);
+        return NULL;
+    }
+    pl_atom_existence(p, "mutex", x);
+    return NULL;
+}
+
+/* Resolve identity before any effects of a transaction. If a
+ * contended name is recycled, the suspended call retains its target. */
+Atom *pl_mutex_call(Pl *p, Atom *call, unsigned index) {
+    Mutex *m = mutex(p, call->expr.elems[index], true);
+    if (!m)
+        return NULL;
+    if (!m->alias)
+        return call;
+    Arena *pool = &p->run.scan->terms;
+    Atom *parts[4];
+    unsigned n = call->expr.len;
+    assert(index < n && n <= 4);
+    memcpy(parts, call->expr.elems, n * sizeof(*parts));
+    parts[index] = pl_require_atom(atom_structural(pool, m));
+    return pl_require_atom(atom_expr(pool, parts, n));
+}
+
+static bool take_lock(Pl *p, Mutex *m, bool wait) {
+    if (m->depth) {
+        if (m->scope != p->owned.scope) {
+            if (wait)
+                pl_await_notice(p, &m->readers, INFINITY);
+            return false;
+        }
+        if (m->depth == INT64_MAX)
+            pl_exhausted();
+        ++m->depth;
+        return true;
+    }
+    if (m->lease == UINT64_MAX)
+        pl_exhausted();
+    if (m->alias) {
+        pthread_mutex_lock(&registry);
+        Mutex **entry = tsearch(m, &active, lock_order);
+        bool acquired = entry && *entry == m;
+        pthread_mutex_unlock(&registry);
+        if (!entry)
+            pl_exhausted();
+        if (!acquired)
+            return false;
+    }
+    m->older = p->run.locks;
+    if (m->older)
+        m->older->newer = m;
+    m->newer = NULL;
+    p->run.locks = m;
+    m->owner = p->run.self;
+    m->scope = p->owned.scope;
+    ++m->lease;
+    m->depth = 1;
+    return true;
+}
+
+static void give_lock(Pl *p, Mutex *m) {
+    assert(m->depth && m->scope == p->owned.scope);
+    if (--m->depth)
+        return;
+    if (m->alias) {
+        pthread_mutex_lock(&registry);
+        tdelete(m, &active, lock_order);
+        pthread_mutex_unlock(&registry);
+    }
+    if (m->newer)
+        m->newer->older = m->older;
+    else
+        p->run.locks = m->older;
+    if (m->older)
+        m->older->newer = m->newer;
+    m->newer = m->older = NULL;
+    m->owner = NULL;
+    pl_work_notify(&m->readers);
+    if (m->retiring)
+        retire(p, m);
+}
+
+void pl_unlock_all(Pl *p) {
+    while (p->run.locks) {
+        p->run.locks->depth = 1;
+        give_lock(p, p->run.locks);
+    }
+}
+
+/* An alias may be a non-text atom at declaration. Such an alias
+ * can be enumerated but is not a new lifetime for an old handle. */
+static bool can_name(Pl *p, Atom *x) {
+    return x->kind == ATOM_SYMBOL || cetta_term_is_nil(x, p->lists) || pl_is_opaque(x);
+}
+static bool registered(Pl *p, Atom *name) {
+    if (name->kind == ATOM_SYMBOL)
+        return named(p, name->sym_id) != NULL;
+    if (pl_is_mutex(name)) {
+        const Mutex *m = name->ground.ptr;
+        if (m->is.space == pl_space_identity(p) && m->previous)
+            return true;
+    }
+    for (Mutex *m = p->mutexes ? p->mutexes->first : NULL; m; m = m->next)
+        if (m->label && pl_compare_active(p, name, m->label) == 0)
+            return true;
+    return false;
+}
+static bool create_mutex(Pl *p, const PlCall *call) {
+    Atom *id = pl_value(p, call->args[0]), *alias = NULL;
+    if (call->signature->arity == 2) {
+        PlListWalk options = pl_walk_list(call->args[1]);
+        Atom *opt;
+        Name key;
+        for (Atom *x; (x = pl_next_option(p, &options, &opt, &key));)
+            if (!strcmp(key, "alias")) {
+                if (!can_name(p, x))
+                    return pl_atom_type(p, "atom", x);
+                alias = x;
+            }
+        if (p->error)
+            return false;
+    }
+    if (id->kind != ATOM_VAR) {
+        if (alias && pl_compare_active(p, alias, id) != 0)
+            return pl_uninstantiation(p, pl_fault_culprit(p, id));
+        if (!can_name(p, id))
+            return pl_atom_type(p, "mutex", id);
+        alias = id;
+    }
+    if (alias && registered(p, alias))
+        return pl_atom_permission(p, "create", "mutex", alias);
+    Atom *label = alias && alias->kind != ATOM_SYMBOL
+                      ? pl_require_atom(atom_deep_copy(&p->db, alias)) : NULL;
+    Mutex *m = register_mutex(p, alias && !label ? alias->sym_id : SYMBOL_ID_NONE);
+    m->label = label;
+    return meet(p, id, mutex_id(p, m));
+}
+static bool destroy_mutex(Pl *p, const PlCall *call) {
+    Mutex *m = mutex(p, call->args[0], false);
+    if (!m)
+        return false;
+    if (m->depth)
+        m->retiring = true;
+    else
+        retire(p, m);
+    return true;
+}
+static bool lock_mutex(Pl *p, const PlCall *call) {
+    Mutex *m = mutex(p, call->args[0], true);
+    if (!m || call->signature->variant)
+        return m && take_lock(p, m, false);
+    const Goal *g = call->goal;
+    Goal *later = pl_goal(p, WAIT_MUTEX, g->next, g->handler, g->cut);
+    later->work.remaining = pl_require_atom(atom_structural(&p->run.scan->terms, m));
+    later->work.result = NULL;
+    p->run.asked = later;
+    return true;
+}
+bool pl_mutex_step(Pl *p, Goal *g, int64_t *budget) {
+    Mutex *m = mutex(p, g->work.remaining, false);
+    if (!m)
+        return false;
+    if (!take_lock(p, m, true)) {
+        p->run.todo = g;
+        if (!p->run.wake_at)
+            *budget = 0;
+    }
+    return true;
+}
+static bool unlock_mutex(Pl *p, const PlCall *call) {
+    if (!call->signature->arity) {
+        pl_unlock_all(p);
+        return true;
+    }
+    Mutex *m = mutex(p, call->args[0], false);
+    if (!m)
+        return false;
+    if (!m->depth || m->scope != p->owned.scope)
+        return pl_atom_permission(p, "unlock", "mutex", call->args[0]);
+    give_lock(p, m);
+    return true;
+}
+
+static bool mutex_property(Pl *p, const PlCall *call) {
+    Atom *what = pl_value(p, call->args[1]);
+    bool all = what->kind == ATOM_VAR;
+    bool alias = all || pl_has(what, "alias", 1), status = all || pl_has(what, "status", 1);
+    if (!alias && !status)
+        return what->kind == ATOM_SYMBOL || what->kind == ATOM_EXPR
+            ? pl_atom_domain(p, "mutex_property", what) : pl_atom_type(p, "mutex_property", what);
+    bool every = pl_is_open(p, call->args[0]);
+    Mutex *m = every ? (p->mutexes ? p->mutexes->first : NULL) : mutex(p, call->args[0], false);
+    if (p->error)
+        return false;
+    PlAnswers rows = {0};
+    for (; m; m = every ? m->next : NULL) {
+        Atom *id = mutex_id(p, m);
+        if (alias && (m->alias || m->label))
+            pl_answer(p, call, &rows, id, pl_term(p, "alias", id), NULL);
+        if (status) {
+            Atom *value = m->depth
+                ? pl_term(p, "locked", pl_task_name(p, m->owner), pl_integer_atom(p, (int64_t)m->depth))
+                : pl_symbol_atom(p, "unlocked");
+            pl_answer(p, call, &rows, id, pl_term(p, "status", value), NULL);
+        }
+    }
+    return pl_answers(p, call, &rows);
+}
+
+const PlSignature pl_mutex_operations[] = {
+    {"mutex_create", 1, PL_COMMAND, .holds = create_mutex},
+    {"mutex_create", 2, PL_COMMAND, .holds = create_mutex},
+    {"mutex_destroy", 1, PL_COMMAND, .holds = destroy_mutex},
+    {"mutex_lock", 1, PL_PAUSES, .holds = lock_mutex},
+    {"mutex_trylock", 1, PL_COMMAND, .holds = lock_mutex, .variant = 1},
+    {"mutex_unlock", 1, PL_COMMAND, .holds = unlock_mutex},
+    {"mutex_unlock_all", 0, PL_COMMAND, .holds = unlock_mutex},
+    {"mutex_property", 2, PL_ANSWERS, .holds = mutex_property},
+    {"$mutex_handle", 1, PL_COMMAND, .holds = mutex_handle},
+    {0}};
+
 struct PlScope {
     struct PlScope *next;
-    Pl *owner;
-    Arena *worker;
-    Name lock;
-    size_t start;
+    Mutex *lock;
+    uint64_t lease;
+    uint32_t start, enclosing;
+    bool transaction, pull;
     struct PlOutput *output;
     Atom *call;
     double alarm, earlier;
 };
-static pthread_mutex_t registry = PTHREAD_MUTEX_INITIALIZER;
-static struct PlScope *locks;
 
 static Name scope_name(Pl *p, const Goal *marker) {
     return pl_symbol_spelling(p, marker->cleanup.scope->call->expr.elems[0]->sym_id);
@@ -71,6 +437,33 @@ Atom *pl_expired_alarm(Pl *p) {
     }
     abort();
 }
+static bool acquire(Pl *p, struct PlScope *s, Atom *name) {
+    Mutex *m = mutex(p, name, true);
+    if (!m || !take_lock(p, m, true))
+        return false;
+    pl_opaque_retain(m);
+    s->lock = m;
+    s->lease = m->lease;
+    return true;
+}
+
+/* The first suspension extends the pull beyond the current turn.
+ * Register its release with the ordinary unwind path before parking.
+ * Keep the handle and birth, never a pointer into another execution. */
+void pl_hold_pull(Pl *p, Goal *g) {
+    Goal *marker = pl_goal(p, SCOPE_FAIL, NULL, g->handler, p->run.depth + 1);
+    struct PlScope *s = pl_alloc(p->heap, sizeof(*s));
+    s->pull = true;
+    s->call = g->query.name;
+    s->lease = g->query.id;
+    marker->cleanup.scope = s;
+    marker->cleanup.outer = p->run.cleanup;
+    marker->cleanup.returned = 0;
+    pl_choice(p, marker);
+    p->run.cleanup = marker;
+    g->query.active = true;
+}
+
 bool pl_enter_scope(Pl *p, Goal *marker, Atom *call) {
     struct PlScope *s = pl_alloc(p->heap, sizeof(*s));
     s->call = call;
@@ -87,26 +480,61 @@ bool pl_enter_scope(Pl *p, Goal *marker, Atom *call) {
     }
     pl_choice(p, marker);
     if (*name != 'w') {
-        s->start = p->journal.count;
+        s->transaction = true;
+        s->enclosing = p->journal.start;
+        s->start = p->journal.start = (uint32_t)p->journal.count;
+        if (!p->journal.depth) {
+            pl_pin_sources(p);
+            ++p->transactions;
+        }
         ++p->journal.depth;
         return true;
     }
-    s->owner = p;
-    s->worker = p->local;
-    s->lock = pl_symbol_spelling(p, subject(p, marker)->sym_id);
-    pthread_mutex_lock(&registry);
-    for (struct PlScope *i = locks; i; i = i->next) {
-        if ((i->owner != p || i->worker != p->local) &&
-            i->owner->domain == p->domain && i->lock == s->lock) {
-            pthread_mutex_unlock(&registry);
-            --p->run.depth;
-            return false;
-        }
-    }
-    s->next = locks;
-    locks = s;
-    pthread_mutex_unlock(&registry);
+    if (acquire(p, s, subject(p, marker)))
+        return true;
+    --p->run.depth;
+    return false;
+}
+
+static bool pending_check(const struct PlScope *s) {
+    return s->transaction && !s->lock && s->call->expr.len == 4;
+}
+
+/* Once the goal's alternatives and cleanups are gone, transaction/3
+ * acquires its mutex and checks the proposed edits over the latest
+ * public revision. A nested check stays within its parent's view. */
+bool pl_commit_check(Pl *p, Goal *marker, Atom **check) {
+    struct PlScope *s = marker->cleanup.scope;
+    *check = NULL;
+    if (!pending_check(s))
+        return true;
+    if (!acquire(p, s, pl_value(p, s->call->expr.elems[3])))
+        return false;
+    if (p->journal.depth == 1)
+        pl_refresh_sources(p, true);
+    *check = s->call->expr.elems[2];
     return true;
+}
+
+/* Report surviving edits in assertion order, limited to the innermost
+ * scope. A row asserted and erased at this level has no public effect. */
+bool pl_transaction_updates(Pl *p, const PlCall *call) {
+    const PlJournal *j = &p->journal;
+    if (!j->depth)
+        return false;
+    Atom *list = pl_atom_list(p, NULL, 0, NULL);
+    for (uint32_t i = j->top; i > j->start;) {
+        const PlChange *edit = &j->items[i - 1];
+        const Clause *c = edit->row;
+        i = edit->previous;
+        if (edit->kind == PL_CHANGE_UNDONE || c->died != UINT64_MAX ||
+            (edit->kind == PL_CHANGE_ADDED && edit->retired))
+            continue;
+        Name name = edit->kind == PL_CHANGE_ERASED ? "erased" : c->front ? "asserta" : "assertz";
+        Atom *op = pl_term(p, name, pl_reference_atom(p, &p->run.scan->terms, c));
+        list = pl_atom_list(p, &op, 1, list);
+    }
+    return meet(p, call->args[0], list);
 }
 
 /* Hand over the text that a scope has collected, if it collects any. */
@@ -116,6 +544,12 @@ bool pl_deliver_output(Pl *p, Goal *marker) {
 }
 void pl_leave_scope(Pl *p, Goal *marker, bool success) {
     struct PlScope *s = marker->cleanup.scope;
+    if (s->pull) {
+        PlTask *task = pl_task(p, s->call, false);
+        if (task && task->id == s->lease)
+            pl_release_pull(p, task, success);
+        return;
+    }
     if (s->alarm) {
         p->run.deadline = s->earlier;
         return;
@@ -124,54 +558,42 @@ void pl_leave_scope(Pl *p, Goal *marker, bool success) {
         pl_end_output(p, s->output);
         return;
     }
-    if (!s->lock) {
+    if (s->transaction) {
+        p->journal.start = s->enclosing;
         pl_end_transaction(p, s->start, success && strcmp(scope_name(p, marker), "snapshot"));
-        return;
+        if (!s->lock)
+            return;
     }
-    pthread_mutex_lock(&registry);
-    struct PlScope **link = &locks;
-    while (*link != s) {
-        assert(*link);
-        link = &(*link)->next;
-    }
-    *link = s->next;
-    pthread_mutex_unlock(&registry);
+    Mutex *m = s->lock;
+    if (m->depth && m->lease == s->lease)
+        give_lock(p, m);
+    pl_opaque_release(m);
 }
 
-/* A collection takes a scope along with its MARKER, which has just been
- * copied. The first argument of the call is all that is read again. */
-Atom **pl_move_scope(Goal *marker, Arena *pool) {
+/* The check and mutex remain inputs until the check begins. After
+ * that the executing goal and lock own them, and only the transaction
+ * goal can still be inspected through current_transaction/1. */
+Atom **pl_move_scope(Goal *marker, Arena *pool, bool *whole) {
     struct PlScope *s = pl_raw(pool, sizeof(*s));
     *s = *marker->cleanup.scope;
     marker->cleanup.scope = s;
+    *whole = s->pull || pending_check(s);
     return &s->call;
 }
-/* From now on the scope of TO has the lock of that of FROM. */
-void pl_scope_moved(const Goal *from, const Goal *to) {
-    struct PlScope *old = from->cleanup.scope, *s = to->cleanup.scope;
-    if (!s->lock)
-        return;
-    pthread_mutex_lock(&registry);
-    struct PlScope **link = &locks;
-    while (*link != old)
-        link = &(*link)->next;
-    s->next = old->next;
-    *link = s;
-    pthread_mutex_unlock(&registry);
-}
-
 /* CALL is the call that opened a scope. */
 PlProtected pl_protected_by(const Goal *marker, Atom **call) {
     if (marker->op != SCOPE_FAIL)
         return PL_CLEANUP;
     const struct PlScope *s = marker->cleanup.scope;
     *call = s->call;
-    return s->alarm ? PL_TIMER : s->output ? PL_OUTPUT : s->lock ? PL_MUTEX : PL_TRANSACTION;
+    if (s->pull)
+        return PL_ENGINE;
+    return s->alarm ? PL_TIMER : s->output ? PL_OUTPUT : s->transaction ? PL_TRANSACTION : PL_MUTEX;
 }
 
 /* A flag belongs to an integer, or to the name and the arity of its key. */
-typedef struct PlFlag {
-    struct PlFlag *next; /* the one before it */
+typedef struct PlCounter {
+    struct PlCounter *next; /* the one before it */
     Tag tag; /* of the key */
     SymbolId name;
     int64_t number;

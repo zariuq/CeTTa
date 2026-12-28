@@ -18,6 +18,40 @@ static void release_foreign(void *opaque) {
     ((ForeignProbe *)opaque)->shares--;
 }
 
+/* A long path across accounts and a second owner of its shared leaf.
+ * The leaf must outlive the path and go away with the last reader. */
+static void nested_receivers(void) {
+    CettaAnswerStorageAccount *accounts[2] = {NULL, NULL};
+    CettaAnswerStorage *leaf = cetta_answer_storage_new(&accounts[0]);
+    assert(leaf);
+    Atom *value = atom_int(&leaf->arena, 17);
+    ForeignProbe foreign = {
+        .hold = {.retain = retain_foreign, .release = release_foreign},
+        .shares = 1,
+    };
+    assert(atom_foreign(&leaf->arena, (CettaForeignValue *)&foreign));
+    Arena reader;
+    arena_init_detached(&reader);
+    assert(cetta_answer_storage_retain_into(leaf, &reader));
+    CettaAnswerStorage *top = leaf;
+    for (size_t i = 1; i <= 100000u; ++i) {
+        CettaAnswerStorage *parent = cetta_answer_storage_new(&accounts[i % 2]);
+        assert(parent && cetta_answer_storage_retain_into(top, &parent->arena));
+        if (i % 1024u == 0u)
+            assert(cetta_answer_storage_retain_into(leaf, &parent->arena));
+        cetta_answer_storage_release(top);
+        top = parent;
+    }
+    cetta_answer_storage_account_release(accounts[1]);
+    cetta_answer_storage_release(top);
+    CettaAnswerStorageUsage usage;
+    assert(cetta_answer_storage_account_usage(accounts[0], &usage));
+    assert(usage.collections == 1 && value->ground.ival == 17 && foreign.shares == 2);
+    arena_free(&reader);
+    assert(foreign.shares == 1);
+    cetta_answer_storage_account_release(accounts[0]);
+}
+
 int main(void) {
     SymbolTable symbols;
     VarInternTable variables;
@@ -120,6 +154,8 @@ int main(void) {
     assert(storage->shares == 1u);
     arena_free(&first);
 
+    nested_receivers();
+    puts("PASS: nested answer storage releases deep paths and preserves a shared leaf");
     var_intern_free(&variables);
     symbol_table_free(&symbols);
     puts("PASS: immutable ground answer admission and independent variable freshening");

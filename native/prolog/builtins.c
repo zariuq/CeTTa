@@ -26,6 +26,8 @@ static bool abolish(Pl *p, const PlCall *call) {
         pl_drop_import(p, pred);
         return true;
     }
+    if (pred->marks & PL_THREAD_LOCAL)
+        return pl_atom_permission(p, "modify", "thread_local_procedure", pl_owner_atom(p, pred));
     if (pred->defined && !pred->dynamic && (!pl_swi(p) || p->iso))
         return pl_atom_permission(p, "modify", "static_procedure", pl_owner_atom(p, pred));
     pl_abolish(p, pred);

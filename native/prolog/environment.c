@@ -3,10 +3,26 @@
 #include <limits.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
+#endif
 #include "streams.h"
 #include "src/library.h"
 #include "native/unicode_class_v1.h"
 #include "swi_term_hash.h"
+
+int64_t pl_system_thread_id(void) {
+#if defined(__linux__) && defined(SYS_gettid)
+    return (int64_t)syscall(SYS_gettid);
+#elif defined(__APPLE__)
+    uint64_t id;
+    return pthread_threadid_np(NULL, &id) == 0 ? (int64_t)id : 0;
+#else
+    return 0;
+#endif
+}
 
 /* Flags whose value directs the engine. A flag without a list of values
  * cannot be changed. SWI has the flags after double_quotes as well. */
@@ -44,8 +60,12 @@ enum {
     UNICODE_ATOMS,
     UNICODE_SYNTAX,
     NORMALIZE_HOOK,
+    SYSTEM_THREAD_ID,
+    THREADS,
+    STACK_LIMIT,
     ENGINE_FLAGS
 };
+_Static_assert(ENGINE_FLAGS <= 64, "enumeration of private settings");
 static const char truth_values[] = "true on false off";
 static const struct {
     Name name;
@@ -77,13 +97,16 @@ static const struct {
     [RATIONAL_SYNTAX] = {"rational_syntax", "compatibility natural"},
     [ESCAPES] = {"character_escapes", truth_values},
     [UNICODE_ESCAPES] = {"character_escapes_unicode", truth_values},
-    [VAR_PREFIX] = {"var_prefix", truth_values},
+    [VAR_PREFIX] = {"var_prefix", "atom"},
     [TYPE_CHECK] = {"stream_type_check", "loose true false"},
     [OCCURS_CHECK] = {"occurs_check", "false true error"},
     [MAX_INTEGER_SIZE] = {"max_integer_size", "integer"},
     [UNICODE_ATOMS] = {"unicode_atoms", "accept reject error nfc"},
     [UNICODE_SYNTAX] = {"unicode_syntax_version", ""},
     [NORMALIZE_HOOK] = {"atom_normalize_hook", truth_values},
+    [SYSTEM_THREAD_ID] = {"system_thread_id", ""},
+    [THREADS] = {"threads", truth_values},
+    [STACK_LIMIT] = {"stack_limit", "integer"},
 };
 static const Name autoload_values[] = {
     [0] = "false",
@@ -101,11 +124,12 @@ struct PlFlag {
     struct PlFlag *next;
     Name name;
     FlagType type;
-    bool fixed;
+    size_t shares; /* zero for a program declaration, positive for a local binding */
+    bool fixed, shared;
     bool truth;    /* asked about, it understands on, off, 0 and 1 as well */
     Atom *choices; /* the values of the type oneof(List) */
     Atom *value;
-    Arena store; /* of the value, once it has been set again */
+    CettaAnswerStorage *store; /* the immutable value and any type choices */
 };
 /* A value is an atom, or else a number. */
 static const struct {
@@ -134,6 +158,7 @@ static const struct {
     {"editor", "default"},
     {"emacs_inferior_process", "false"},
     {"emulated_dialect", "swi"},
+    {"engines", "true", .truth = true},
     {"epilog", "false"},
     {"file_name_case_handling", "case_sensitive"},
     {"file_name_variables", "false", .truth = true},
@@ -178,10 +203,8 @@ static const struct {
     {"shared_table_space", .integer = PL_STACK_LIMIT},
     {"signals", "true", true, true},
     {"source_search_working_directory", "true"},
-    {"stack_limit", .integer = PL_STACK_LIMIT},
     {"table_space", .integer = PL_STACK_LIMIT},
     {"theme", "default"},
-    {"threads", "false", true},
     {"toplevel_extra_white_line", "true"},
     {"toplevel_mode", "backtracking"},
     {"toplevel_name_variables", "true"},
@@ -209,11 +232,6 @@ static Atom *truth_value(Pl *p, bool value) {
         return pl_symbol_atom(p, value ? "true" : "false");
     return pl_symbol_atom(p, value ? "on" : "off");
 }
-static Atom *made(Atom *a) {
-    if (!a)
-        pl_exhausted();
-    return a;
-}
 static FlagType type_of(const Pl *p, const Atom *v) {
     if (v->kind == ATOM_SYMBOL || cetta_term_is_nil(v, p->lists))
         return pl_truth(v) < 0 ? ATOM : BOOLEAN;
@@ -224,7 +242,6 @@ static struct PlFlag *new_flag(Pl *p, struct PlFlag *next, Name name, Atom *valu
     struct PlFlag *f = pl_alloc(&p->db, sizeof(*f));
     *f = (struct PlFlag){.next = next, .name = name, .value = value};
     f->type = type_of(p, value);
-    arena_init(&f->store);
     return f;
 }
 /* A flag that takes any term, and that is there from the start. */
@@ -240,32 +257,22 @@ typedef struct {
     int64_t integer;
 } WriteOption;
 static Atom *write_options(Pl *p, const WriteOption *options, size_t n) {
-    Atom *dot = made(atom_symbol_id(&p->db, p->lists.cell)), *list = made(cetta_term_nil(&p->db, p->lists));
+    Atom *dot = pl_require_atom(atom_symbol_canonical(p->lists.cell));
+    Atom *list = pl_require_atom(cetta_term_nil(&p->db, p->lists));
     while (n--) {
         Atom *value = options[n].atom ? pl_symbol_atom(p, options[n].atom)
-                                      : made(atom_int(&p->db, options[n].integer));
-        value = made(atom_expr2(&p->db, pl_symbol_atom(p, options[n].name), value));
-        list = made(atom_expr3(&p->db, dot, value, list));
+                                      : pl_require_atom(atom_int(&p->db, options[n].integer));
+        value = pl_require_atom(atom_expr2(&p->db, pl_symbol_atom(p, options[n].name), value));
+        list = pl_require_atom(atom_expr3(&p->db, dot, value, list));
     }
     return list;
 }
 static Atom *arguments(Pl *p, int first) {
-    Atom *dot = made(atom_symbol_id(&p->db, p->lists.cell)), *list = made(cetta_term_nil(&p->db, p->lists));
+    Atom *dot = pl_require_atom(atom_symbol_canonical(p->lists.cell));
+    Atom *list = pl_require_atom(cetta_term_nil(&p->db, p->lists));
     for (int i = p->argc; i > first; --i)
-        list = made(atom_expr3(&p->db, dot, pl_symbol_atom(p, p->argv[i - 1]), list));
+        list = pl_require_atom(atom_expr3(&p->db, dot, pl_symbol_atom(p, p->argv[i - 1]), list));
     return list;
-}
-static void store_flag(struct PlFlag *f, Atom *value) {
-    Arena store;
-    arena_init(&store);
-    Atom *copy = atom_deep_copy(&store, value);
-    if (!copy) {
-        arena_free(&store);
-        pl_exhausted();
-    }
-    arena_free(&f->store);
-    f->store = store;
-    f->value = copy;
 }
 static struct PlFlag *program_flags(Pl *p) {
     if (p->flags_of_program)
@@ -274,19 +281,21 @@ static struct PlFlag *program_flags(Pl *p) {
     struct PlFlag *flags = NULL;
     for (size_t i = 0; i < sizeof(initial_flags) / sizeof(*initial_flags); i++) {
         Atom *value = initial_flags[i].atom        ? pl_symbol_atom(p, initial_flags[i].atom)
-                      : initial_flags[i].real != 0 ? made(atom_float(pool, initial_flags[i].real))
-                                                   : made(atom_int(pool, initial_flags[i].integer));
+                      : initial_flags[i].real != 0 ? pl_require_atom(atom_float(pool, initial_flags[i].real))
+                                                   : pl_require_atom(atom_int(pool, initial_flags[i].integer));
         flags = new_flag(p, flags, intern(p, initial_flags[i].name), value);
         flags->fixed = initial_flags[i].fixed;
         flags->truth = initial_flags[i].truth;
+        flags->shared = !strcmp(initial_flags[i].name, "theme");
     }
-    Atom *dot = made(atom_symbol_id(pool, p->lists.cell)), *none = made(cetta_term_nil(pool, p->lists));
-    Atom *version[] = {pl_symbol_atom(p, "swi"), made(atom_int(pool, 10)), made(atom_int(pool, 1)),
-                       made(atom_int(pool, 21)), none};
-    flags = new_flag(p, flags, intern(p, "version_data"), made(atom_expr(pool, version, 5)));
+    Atom *dot = pl_require_atom(atom_symbol_canonical(p->lists.cell));
+    Atom *none = pl_require_atom(cetta_term_nil(pool, p->lists));
+    Atom *version[] = {pl_symbol_atom(p, "swi"), pl_require_atom(atom_int(pool, 10)),
+                       pl_require_atom(atom_int(pool, 1)), pl_require_atom(atom_int(pool, 21)), none};
+    flags = new_flag(p, flags, intern(p, "version_data"), pl_require_atom(atom_expr(pool, version, 5)));
     flags->fixed = true;
     flags = new_flag(p, flags, intern(p, "message_context"),
-                     made(atom_expr3(pool, dot, pl_symbol_atom(p, "thread"), none)));
+                     pl_require_atom(atom_expr3(pool, dot, pl_symbol_atom(p, "thread"), none)));
     static const WriteOption answers[] = {{"quoted", "true"}, {"portray", "true"},
                                           {"max_depth", .integer = 10}, {"spacing", "next_argument"}},
                              printed[] = {{"portray", "true"}, {"quoted", "true"}, {"numbervars", "true"}};
@@ -315,7 +324,7 @@ static struct PlFlag *program_flags(Pl *p) {
     struct tm here;
     if (localtime_r(&now, &here)) {
         int64_t west = -(int64_t)here.tm_gmtoff + (here.tm_isdst > 0 ? 3600 : 0);
-        flags = new_flag(p, flags, intern(p, "timezone"), made(atom_int(pool, west)));
+        flags = new_flag(p, flags, intern(p, "timezone"), pl_require_atom(atom_int(pool, west)));
         flags->fixed = true;
     }
     /* A terminal shows colors, and only there the flag exists from the start. */
@@ -328,21 +337,141 @@ static struct PlFlag *program_flags(Pl *p) {
     const char *directory = getenv("TMPDIR");
     flags = new_flag(p, flags, intern(p, "tmp_dir"),
                      pl_symbol_atom(p, directory && *directory ? directory : "/tmp"));
-    flags = new_flag(p, flags, intern(p, "pid"), made(atom_int(pool, getpid())));
+    flags = new_flag(p, flags, intern(p, "pid"), pl_require_atom(atom_int(pool, getpid())));
     flags->fixed = true;
     flags = new_flag(p, flags, intern(p, "cpu_count"),
-                     made(atom_int(pool, sysconf(_SC_NPROCESSORS_ONLN))));
+                     pl_require_atom(atom_int(pool, sysconf(_SC_NPROCESSORS_ONLN))));
     return p->flags_of_program = flags;
+}
+static void release_value(struct PlFlag *f) {
+    if (f->store)
+        cetta_answer_storage_release(f->store);
 }
 void pl_free_flags(Pl *p) {
     for (struct PlFlag *f = p->flags_of_program; f; f = f->next)
-        arena_free(&f->store);
+        release_value(f);
 }
-static struct PlFlag *program_flag(Pl *p, Name name) {
-    struct PlFlag *f = program_flags(p);
+
+/* Fork in constant time. Each local binding owns a share of its tail.
+ * Only an update through a shared prefix needs any path copying, and
+ * the value arenas themselves remain immutable. */
+void pl_retain_flags(struct PlFlag *f) {
+    if (f)
+        ++f->shares;
+}
+void pl_drop_flags(struct PlFlag **slot) {
+    struct PlFlag *f = *slot;
+    *slot = NULL;
+    while (f && !--f->shares) {
+        struct PlFlag *next = f->next;
+        release_value(f);
+        free(f);
+        f = next;
+    }
+}
+void pl_flag_owners(const struct PlFlag *f, ArenaOwnerVisit visit, void *context) {
+    for (; f && f->shares == 1; f = f->next)
+        if (f->store->shares == 1)
+            arena_visit_retained_owners(&f->store->arena, visit, context);
+}
+
+static struct PlFlag *named_flag(struct PlFlag *f, Name name) {
     while (f && f->name != name)
         f = f->next;
     return f;
+}
+static struct PlFlag *program_flag(Pl *p, Name name) {
+    struct PlFlag *local = named_flag(p->local_flags, name);
+    return local ? local : named_flag(program_flags(p), name);
+}
+
+static struct PlFlag **own_binding(Pl *p, Name name) {
+    struct PlFlag **at = &p->local_flags;
+    while (*at) {
+        struct PlFlag *f = *at;
+        if (f->shares > 1) {
+            struct PlFlag *copy = malloc(sizeof(*copy));
+            if (!copy)
+                pl_exhausted();
+            *copy = *f;
+            copy->shares = 1;
+            pl_retain_flags(copy->next);
+            cetta_answer_storage_retain(copy->store);
+            --f->shares;
+            *at = copy;
+        }
+        if (f->name == name)
+            break;
+        at = &(*at)->next;
+    }
+    return at;
+}
+
+typedef enum { UPDATE, DECLARE, LOCAL, SHARED, PUSH } FlagWrite;
+static bool private_write(const Pl *p, FlagWrite how) {
+    return how == LOCAL || how == PUSH ||
+           (how == UPDATE && (p->last_task > 1 || p->groups));
+}
+
+/* The provider is shared. Only the execution that loaded it changes
+ * its flag. A nested reader borrows this execution's settings. */
+void pl_normalizer_installed(Pl *p) {
+    p->normalize_hook = true;
+    if (private_write(p, UPDATE))
+        p->private_settings |= UINT64_C(1) << NORMALIZE_HOOK;
+}
+
+/* A declaration also updates the program default unless explicitly
+ * local. A later assignment normally changes just the current view.
+ * Finish all fallible work before publishing either binding. */
+static void save_flag(Pl *p, struct PlFlag f, FlagWrite how) {
+    bool local = f.shares || (!f.shared && private_write(p, how));
+    bool publish = !local || how == DECLARE || how == SHARED;
+    struct PlFlag *global = publish ? named_flag(p->flags_of_program, f.name) : NULL;
+    struct PlFlag *binding = f.shares ? *own_binding(p, f.name) : NULL;
+    struct PlFlag *decl = global;
+    if (publish && !decl)
+        decl = pl_alloc(&p->db, sizeof(*decl));
+    CettaAnswerStorage *store = cetta_answer_storage_new(&p->records);
+    if (!store)
+        pl_exhausted();
+    bool choices = f.choices != NULL;
+    f.value = atom_deep_copy(&store->arena, f.value);
+    if (choices)
+        f.choices = atom_deep_copy(&store->arena, f.choices);
+    if (!f.value || (choices && !f.choices)) {
+        cetta_answer_storage_release(store);
+        pl_exhausted();
+    }
+    f.store = store;
+    if (local) {
+        if (binding) {
+            f.next = binding->next;
+            release_value(binding);
+        } else {
+            binding = malloc(sizeof(*binding));
+            if (!binding) {
+                cetta_answer_storage_release(store);
+                pl_exhausted();
+            }
+            f.next = p->local_flags;
+            p->local_flags = binding;
+        }
+        f.shares = 1;
+        *binding = f;
+    }
+    if (publish) {
+        if (local)
+            cetta_answer_storage_retain(store);
+        f.shares = 0;
+        f.shared = how == SHARED || (global && global->shared);
+        f.next = global ? global->next : p->flags_of_program;
+        if (global)
+            release_value(global);
+        else
+            p->flags_of_program = decl;
+        *decl = f;
+    }
 }
 /* What the program's flag NAME is, if that is an atom. */
 Name pl_flag_atom(Pl *p, const char *name) {
@@ -460,7 +589,9 @@ static bool declared_type(Pl *p, Atom *x, FlagType *type, Atom **choices) {
 }
 /* set_prolog_flag(+Name, +Value). The type of a flag stays the same. The hooks of
  * themes learn of another theme before the flag names it, and can refuse it. */
-static bool set_flag(Pl *p, const PlCall *call, struct PlFlag *f, Atom *flag) {
+static bool set_flag(Pl *p, const PlCall *call, struct PlFlag *f, Atom *flag, FlagWrite how) {
+    if (how == PUSH && f->shared)
+        return pl_atom_permission(p, "push", "prolog_flag", flag);
     if (f->fixed)
         return pl_atom_permission(p, "modify", "flag", flag);
     Atom *value = typed(p, f->type, f->choices, call->args[1]);
@@ -468,33 +599,27 @@ static bool set_flag(Pl *p, const PlCall *call, struct PlFlag *f, Atom *flag) {
         return false;
     if (!call->goal->asked && !strcmp(f->name, "theme") && pl_compare_active(p, f->value, value))
         return pl_run_before(p, call, pl_term(p, "$theme", value));
-    if (!strcmp(f->name, "stack_limit")) {
-        if (pl_compare_active(p, value, pl_integer_atom(p, 0)) < 0)
-            return pl_atom_domain(p, "not_less_than_zero", value);
-        if (!pl_is_int64(value))
-            return pl_fault(p, unary(p, "representation_error",
-                                     unary(p, "int64_t", pl_fault_culprit(p, value))));
-        enum { LEAST = 1 << 14 };
-        if (value->ground.ival < LEAST)
-            return pl_atom_permission(p, "limit", "stacks", value);
-        /* A collection tells whether the query keeps to it. */
-        p->stack_limit = (size_t)value->ground.ival;
-        if (p->run.scan)
-            pl_ask_collection(p);
-    }
-    store_flag(f, value);
+    struct PlFlag next = *f;
+    next.value = value;
+    save_flag(p, next, how);
     return true;
 }
 static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x);
-/* create_prolog_flag(+Name, +Value, +Options). A flag that exists is set, and
- * of the options only keep(true) counts: its value stays, unless it does not have
- * the type that is declared now. */
+static bool set_option(Pl *p, unsigned k, Name module, Atom *flag, Atom *x, FlagWrite how) {
+    if (!set_engine_flag(p, k, module, flag, x))
+        return false;
+    if (k != MAX_INTEGER_SIZE && k != THREADS && private_write(p, how))
+        p->private_settings |= UINT64_C(1) << k;
+    return true;
+}
+/* create_prolog_flag(+Name, +Value, +Options). keep(true) preserves a
+ * preset value if it can be converted to the declared type. */
 bool pl_create_flag(Pl *p, const PlCall *call) {
     Name module;
     Atom *flag = flag_name(p, call->args[0], false, &module), *x = call->args[1];
     if (!flag)
         return false;
-    bool fixed = false, keep = false, declared = false;
+    bool fixed = false, keep = false, declared = false, local = false, shared = false;
     FlagType type = ANY;
     Atom *choices = NULL, *option;
     PlListWalk walk = pl_walk_list(call->args[2]);
@@ -506,6 +631,12 @@ bool pl_create_flag(Pl *p, const PlCall *call) {
                 return pl_atom_type(p, "atom", v);
             if (!fixed && !pl_has(v, "read_write", 0))
                 return pl_atom_domain(p, "prolog_flag_access", v);
+        } else if (!strcmp(name, "local")) {
+            if (!pl_switch(p, v, &local))
+                return false;
+        } else if (!strcmp(name, "shared")) {
+            if (!pl_switch(p, v, &shared))
+                return false;
         } else if (!strcmp(name, "keep")) {
             if (!pl_switch(p, v, &keep))
                 return false;
@@ -517,13 +648,16 @@ bool pl_create_flag(Pl *p, const PlCall *call) {
     }
     if (p->error)
         return false;
+    if (local && shared)
+        return pl_atom_domain(p, "prolog_flag_option", call->args[2]);
+    FlagWrite how = local ? LOCAL : shared ? SHARED : DECLARE;
     name = pl_symbol_spelling(p, flag->sym_id);
     unsigned k = engine_flag(p, name);
     if (k < ENGINE_FLAGS)
-        return set_engine_flag(p, k, module, flag, x);
+        return set_option(p, k, module, flag, x, how);
     struct PlFlag *f = program_flag(p, name);
     if (f && (!keep || f->fixed))
-        return set_flag(p, call, f, flag);
+        return set_flag(p, call, f, flag, how);
     if (f && !declared)
         return true;
     Atom *value = f ? converted(p, type, f->value) : NULL;
@@ -540,19 +674,11 @@ bool pl_create_flag(Pl *p, const PlCall *call) {
         return false;
     if (atom_has_vars(value))
         return pl_instantiation(p);
-    if (choices)
-        choices = made(atom_deep_copy(&p->db, choices));
     if (!declared)
         value = converted(p, type = type_of(p, value), value);
-    if (f)
-        store_flag(f, value);
-    else {
-        f = new_flag(p, p->flags_of_program, name, made(atom_deep_copy(&p->db, value)));
-        p->flags_of_program = f;
-    }
-    f->type = type;
-    f->choices = choices;
-    f->fixed = fixed;
+    struct PlFlag next = {.name = name, .type = type, .choices = choices, .value = value,
+                          .fixed = fixed, .shares = f ? f->shares : 0, .shared = f && f->shared};
+    save_flag(p, next, how);
     return true;
 }
 /* '$remove_flag'(+Name): the end of a flag that a program has made. */
@@ -567,10 +693,17 @@ bool pl_remove_flag(Pl *p, const PlCall *call) {
         return pl_atom_permission(p, "modify", "flag", flag);
     if (!f)
         return true;
-    while (*at != f)
-        at = &(*at)->next;
+    if (f->shares) {
+        at = own_binding(p, name);
+        f = *at;
+    } else {
+        while (*at != f)
+            at = &(*at)->next;
+    }
     *at = f->next;
-    arena_free(&f->store);
+    release_value(f);
+    if (f->shares)
+        free(f);
     return true;
 }
 static Atom *engine_value(Pl *p, unsigned k, Name module) {
@@ -584,8 +717,8 @@ static Atom *engine_value(Pl *p, unsigned k, Name module) {
     case CHAR_CONVERSION: return truth_value(p, p->conversion);
     case DEBUG: return truth_value(p, p->debug);
     case UNKNOWN: name = pl_unknown_flag(p, module); break;
-    case DOUBLE_QUOTES: name = p->syntax.double_quotes; break;
-    case BACK_QUOTES: name = p->syntax.back_quotes; break;
+    case DOUBLE_QUOTES: name = pl_module_syntax(p, module)->double_quotes; break;
+    case BACK_QUOTES: name = pl_module_syntax(p, module)->back_quotes; break;
     case ENCODING: name = "utf8"; break;
     case DIALECT: name = "swi"; break;
     case OPTIMISE: return truth_value(p, p->text_flags.optimise);
@@ -595,13 +728,19 @@ static Atom *engine_value(Pl *p, unsigned k, Name module) {
     case ISO: return truth_value(p, p->iso);
     case PREFER_RATIONALS: return truth_value(p, p->prefer_rationals);
     case ROUNDING: name = pl_rounding_name(p->rounding); break;
-    case RATIONAL_SYNTAX: name = p->syntax.natural_rationals ? "natural" : "compatibility"; break;
-    case ESCAPES: return truth_value(p, !p->syntax.no_escapes);
+    case RATIONAL_SYNTAX: name = pl_module_syntax(p, module)->natural_rationals ? "natural" : "compatibility"; break;
+    case ESCAPES: return truth_value(p, !pl_module_syntax(p, module)->no_escapes);
     case UNICODE_ESCAPES: return truth_value(p, !p->short_escapes);
-    case VAR_PREFIX: return truth_value(p, p->syntax.var_prefix);
-    case UNICODE_ATOMS: name = p->syntax.unicode_atoms; break;
+    case VAR_PREFIX: {
+        char prefix = pl_module_syntax(p, module)->var_prefix;
+        return pl_symbol_atom(p, prefix ? (char[]){prefix, 0} : "false");
+    }
+    case UNICODE_ATOMS: name = p->unicode_atoms; break;
     case UNICODE_SYNTAX: name = unicode_v1_version(); break;
     case NORMALIZE_HOOK: return truth_value(p, p->normalize_hook);
+    case SYSTEM_THREAD_ID: return pl_integer_atom(p, pl_system_thread_id());
+    case THREADS: return truth_value(p, p->threading == PL_THREAD_ENABLED);
+    case STACK_LIMIT: return pl_integer_atom(p, (int64_t)p->requested_stack);
     case TYPE_CHECK: name = p->type_check; break;
     case OCCURS_CHECK: name = cycle_values[p->cycles]; break;
     case MAX_INTEGER_SIZE: {
@@ -609,7 +748,7 @@ static Atom *engine_value(Pl *p, unsigned k, Name module) {
             return pl_integer_atom(p, (int64_t)p->max_integer_size);
         char digits[3 * sizeof(size_t) + 1];
         snprintf(digits, sizeof(digits), "%zu", p->max_integer_size);
-        return made(atom_bigint(&p->run.scan->terms, digits));
+        return pl_require_atom(atom_bigint(&p->run.scan->terms, digits));
     }
     }
     if (!name) {
@@ -634,6 +773,30 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
     if (!*values)
         return pl_atom_permission(p, "modify", "flag", flag);
     Atom *v = pl_value(p, x);
+    if (k == VAR_PREFIX) {
+        char prefix;
+        if (!pl_var_prefix(p, v, &prefix))
+            return false;
+        pl_module_syntax(p, module)->var_prefix = prefix;
+        return true;
+    }
+    if (k == STACK_LIMIT) {
+        Atom *value = typed(p, INTEGRAL, NULL, x);
+        if (!value)
+            return false;
+        if (pl_compare_active(p, value, pl_integer_atom(p, 0)) < 0)
+            return pl_atom_domain(p, "not_less_than_zero", value);
+        if (!pl_is_int64(value))
+            return pl_fault(p, unary(p, "representation_error",
+                                     unary(p, "int64_t", pl_fault_culprit(p, value))));
+        enum { LEAST = 1 << 14 };
+        if (value->ground.ival < LEAST)
+            return pl_atom_permission(p, "limit", "stacks", value);
+        pl_set_stack_limit(p, (size_t)value->ground.ival);
+        if (p->run.scan)
+            pl_ask_collection(p);
+        return true;
+    }
     if (k == MAX_INTEGER_SIZE) {
         size_t n = SIZE_MAX;
         if (!pl_has(v, "infinite", 0)) {
@@ -660,6 +823,17 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
             pl_swi(p) ? v : pl_term(p, "+", flag, v));
     on = pl_truth(v) == 1;
     switch (k) {
+    case THREADS:
+        if (p->threading == PL_THREAD_HOST)
+            return pl_atom_permission(p, "modify", "flag", flag);
+        if (!on)
+            for (const PlTask *t = p->tasks; t; t = t->next)
+                if (pl_task_live(t)) {
+                    pl_atom_permission(p, "modify", "flag", flag);
+                    return pl_because(p, "Active threads");
+                }
+        p->threading = on ? PL_THREAD_ENABLED : PL_THREAD_DISABLED;
+        break;
     case CHAR_CONVERSION: p->conversion = on; break;
     case DEBUG: p->debug = on; break;
     case UNKNOWN:
@@ -667,8 +841,8 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
             return pl_atom_permission(p, "modify", "flag", flag);
         pl_set_unknown_flag(p, module, name);
         break;
-    case DOUBLE_QUOTES: p->syntax.double_quotes = name; break;
-    case BACK_QUOTES: p->syntax.back_quotes = name; break;
+    case DOUBLE_QUOTES: pl_module_syntax(p, module)->double_quotes = name; break;
+    case BACK_QUOTES: pl_module_syntax(p, module)->back_quotes = name; break;
     case OPTIMISE: p->text_flags.optimise = on; break;
     case DEBUG_INFO: p->text_flags.no_debug_info = !on; break;
     case XREF: p->text_flags.xref = on; break;
@@ -680,14 +854,13 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
     case ISO: p->iso = on; break;
     case PREFER_RATIONALS: p->prefer_rationals = on; break;
     case ROUNDING: p->rounding = pl_rounding_mode(name); break;
-    case RATIONAL_SYNTAX: p->syntax.natural_rationals = pl_has(v, "natural", 0); break;
-    case ESCAPES: p->syntax.no_escapes = !on; break;
+    case RATIONAL_SYNTAX: pl_module_syntax(p, module)->natural_rationals = pl_has(v, "natural", 0); break;
+    case ESCAPES: pl_module_syntax(p, module)->no_escapes = !on; break;
     case UNICODE_ESCAPES: p->short_escapes = !on; break;
-    case VAR_PREFIX: p->syntax.var_prefix = on; break;
     case UNICODE_ATOMS:
         if (!pl_unicode_policy(p, name))
             return false;
-        p->syntax.unicode_atoms = name;
+        p->unicode_atoms = name;
         break;
     case NORMALIZE_HOOK: p->normalize_hook = on; break;
     case TYPE_CHECK: p->type_check = name; break;
@@ -708,7 +881,7 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
     }
     return true;
 }
-bool pl_set_flag(Pl *p, const PlCall *call) {
+static bool assign_flag(Pl *p, const PlCall *call, FlagWrite how) {
     Atom *x = call->args[1];
     if (!pl_swi(p) && pl_scan_resolve(p, x)->kind == ATOM_VAR)
         return pl_instantiation(p);
@@ -725,23 +898,31 @@ bool pl_set_flag(Pl *p, const PlCall *call) {
             return pl_run_first(p, call, "$load_declared");
     }
     if (k < ENGINE_FLAGS)
-        return set_engine_flag(p, k, module, flag, x);
+        return set_option(p, k, module, flag, x, how);
     if (!pl_swi(p))
         return pl_atom_domain(p, "prolog_flag", flag);
     struct PlFlag *f = program_flag(p, name);
     if (f)
-        return set_flag(p, call, f, flag);
+        return set_flag(p, call, f, flag, how);
     Atom *value = pl_ordered_image(p, x);
     if (atom_has_vars(value))
         return pl_instantiation(p);
-    value = made(atom_deep_copy(&p->db, converted(p, type_of(p, value), value)));
-    p->flags_of_program = new_flag(p, p->flags_of_program, name, value);
+    FlagType type = type_of(p, value);
+    struct PlFlag created = {.name = name, .type = type, .value = converted(p, type, value)};
+    save_flag(p, created, how == PUSH ? LOCAL : DECLARE);
     return true;
+}
+bool pl_set_flag(Pl *p, const PlCall *call) {
+    return assign_flag(p, call, UPDATE);
+}
+bool pl_push_flag(Pl *p, const PlCall *call) {
+    return assign_flag(p, call, PUSH);
 }
 /* SWI has no largest and smallest integer. */
 static bool has_flag(const Pl *p, unsigned k) {
     return k < (pl_swi(p) ? ENGINE_FLAGS : BACK_QUOTES) &&
            !(pl_swi(p) && (k == MAX_INTEGER || k == MIN_INTEGER)) &&
+           (k != SYSTEM_THREAD_ID || pl_system_thread_id()) &&
            (k != MAX_INTEGER_SIZE || p->max_integer_size);
 }
 /* Whether FLAG IS what VALUE says, which is not a variable. */
@@ -750,27 +931,29 @@ static bool says(Pl *p, Atom *value, const Atom *is) {
     return truth < 0 ? pl_atom_type(p, "bool", value) : truth == pl_truth(is);
 }
 static bool truth_flag(unsigned k) {
-    return engine_flags[k].values == truth_values && k != XREF && k != VAR_PREFIX;
+    return engine_flags[k].values == truth_values && k != XREF;
 }
 /* A value such as 'false' can be a member of an atom-valued flag.
  * The declaration determines the type independently of the current value. */
 static Atom *flag_type_term(Pl *p, unsigned k, const struct PlFlag *f) {
     if (f)
         return type_term(p, f->type, f->choices);
-    if (k == MAX_INTEGER_SIZE)
+    if (k == MAX_INTEGER_SIZE || k == SYSTEM_THREAD_ID || k == STACK_LIMIT)
         return type_term(p, INTEGRAL, NULL);
-    bool boolean = k == BOUNDED || (engine_flags[k].values == truth_values && k != VAR_PREFIX);
+    bool boolean = k == BOUNDED || engine_flags[k].values == truth_values;
     return type_term(p, boolean ? BOOLEAN : ATOM, NULL);
 }
 static Atom *flag_access(Pl *p, unsigned k, const struct PlFlag *f) {
-    bool fixed = f ? f->fixed : !*engine_flags[k].values;
+    bool fixed = f ? f->fixed : !*engine_flags[k].values ||
+                               (k == THREADS && p->threading == PL_THREAD_HOST);
     return pl_symbol_atom(p, fixed ? "read" : "write");
 }
 static void flag_answer(Pl *p, const PlCall *call, PlAnswers *found, unsigned k,
                         const struct PlFlag *f, Atom *value) {
     Atom *row[5] = {pl_symbol_atom(p, f ? f->name : engine_flags[k].name), value};
     if (call->signature->arity == 5) {
-        row[2] = pl_symbol_atom(p, "global");
+        bool local = f ? f->shares != 0 : (p->private_settings & (UINT64_C(1) << k)) != 0;
+        row[2] = pl_symbol_atom(p, local ? "local" : "global");
         row[3] = flag_access(p, k, f);
         row[4] = flag_type_term(p, k, f);
     }
@@ -817,9 +1000,15 @@ bool pl_current_flags(Pl *p, const PlCall *call) {
                 is = NULL;
             flag_answer(p, &behind, &found, k, NULL, is);
         }
-    for (struct PlFlag *f = pl_swi(p) ? program_flags(p) : NULL; f; f = f->next) {
-        bool same = f->truth && truth >= 0 && truth == pl_truth(f->value);
-        flag_answer(p, &behind, &found, ENGINE_FLAGS, f, same ? NULL : pl_own_image(p, f->value));
+    if (pl_swi(p)) {
+        struct PlFlag *sets[] = {p->local_flags, program_flags(p)};
+        for (size_t i = 0; i < 2; ++i)
+            for (struct PlFlag *f = sets[i]; f; f = f->next) {
+                if (i && named_flag(p->local_flags, f->name))
+                    continue;
+                bool same = f->truth && truth >= 0 && truth == pl_truth(f->value);
+                flag_answer(p, &behind, &found, ENGINE_FLAGS, f, same ? NULL : pl_own_image(p, f->value));
+            }
     }
     return pl_answers(p, &behind, &found);
 }

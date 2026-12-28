@@ -199,6 +199,12 @@ typedef struct {
 typedef struct {
     int (*open_atom)(void *, Arena *, BindingsBuilder *, Atom *, Atom **);
     int (*unify)(void *, Arena *, BindingsBuilder *, Atom *, Atom *);
+    /* The loaned builder is still under the candidate's checkpoint.
+     * Refine before continuing. With a non-NULL scope settle the
+     * conditions for that observation, either a local witness or the
+     * complete publication. ERROR carries a language-level refusal. */
+    int (*refine)(void *, Arena *, BindingsBuilder *, Atom *scope,
+                  bool publication, Atom **error);
     Atom *(*capture)(void *, Arena *, Atom *, const Bindings *);
     /* Borrow each stored read/take occurrence of the selected firing before
      * its effects. SIZE_MAX denotes the common kernel, otherwise the index

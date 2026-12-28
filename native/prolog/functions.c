@@ -196,6 +196,9 @@ static void equal(Lowering *l, PpnOperand a, PpnOperand b, Label *no) {
 /* A name or a number. */
 static bool constant(Lowering *l, Term *t, PpnOperand *out) {
     if (pl_tag(t) == INTEGER) {
+        Atom *held = pl_kept_atom(t);
+        if (held && !atom_is_plain_integer(held))
+            return false;
         *out = whole(pl_i64(t));
         return pl_i64(t) >= PPN_INT_WORD_MIN && pl_i64(t) <= PPN_INT_WORD_MAX;
     }
@@ -546,9 +549,6 @@ static void type_test(Lowering *l, Known *w, const Code *code, Label *no) {
         jump(l, no);
 }
 
-static bool present(const Clause *c) {
-    return c->died == UINT64_MAX;
-}
 /* A predicate whose calls depend on nothing but its clauses. Those of a dynamic one can
  * change, but not while a run goes on. */
 static bool fits(const Pred *pred) {
@@ -602,10 +602,10 @@ static bool in_view(const Clause *c, bool *again) {
     *again = n > c->head_slots;
     return others <= SHORT_LOOK;
 }
-static bool all_in_view(const Pred *pred) {
+static bool all_in_view(const Pl *p, const Pred *pred) {
     bool again;
     for (const Link *link = pred->all.first; link; link = link->next)
-        if (present(link->clause) && !in_view(link->clause, &again))
+        if (pl_present(p, link->clause) && !in_view(link->clause, &again))
             return false;
     return true;
 }
@@ -703,7 +703,7 @@ decline:
 }
 static void call(Lowering *l, Known *w, const Code *code, Label *no, Place at, Term *const *shapes) {
     Pred *pred = procedure(l, code);
-    if (!pred || (at.seen && !all_in_view(pred))) {
+    if (!pred || (at.seen && !all_in_view(l->p, pred))) {
         decline(l);
         return;
     }
@@ -1060,7 +1060,7 @@ static bool apart(const Lowering *l, const Clause *a, const Clause *b) {
     return false;
 }
 static const Link *later(const Lowering *l, const Clause *c, const Link *link) {
-    while (link && (!present(link->clause) || apart(l, c, link->clause)))
+    while (link && (!pl_present(l->p, link->clause) || apart(l, c, link->clause)))
         link = link->next;
     return link;
 }
@@ -1162,7 +1162,7 @@ static void no_clause_fits(Lowering *l, Known *w, const Code *code, Label *no, u
     for (const Link *link = pred->all.first; link && !l->dead; link = link->next) {
         const Clause *c = link->clause;
         unsigned left = MOST_GOALS, parts = MOST_PARTS;
-        if (!present(c))
+        if (!pl_present(l->p, c))
             continue;
         Known own = variables(l, c);
         Label next = {0};
@@ -1285,11 +1285,11 @@ static void lower_version(Lowering *l, uint32_t i, bool typed) {
     Label next = {0};
     for (const Link *link = now->pred->all.first; link; link = link->next) {
         unsigned left = MOST_GOALS;
-        if (present(link->clause) && !modest(link->clause->code, MOST_NESTED, &left))
+        if (pl_present(l->p, link->clause) && !modest(link->clause->code, MOST_NESTED, &left))
             decline(l);
     }
     for (const Link *link = now->pred->all.first; link; link = link->next) {
-        if (!present(link->clause))
+        if (!pl_present(l->p, link->clause))
             continue;
         place(l, &next);
         if (l->dead)
@@ -1380,7 +1380,8 @@ struct PlFunction {
     PpnImage *image;
     uint32_t results, inputs;
     uint32_t wide; /* these inputs are not always integers */
-    bool seen, copies, returns, extends;
+    bool seen, copies, returns, extends, dynamic, scoped;
+    uint64_t base, owner;
     int64_t saved; /* so many turns has it made in runs that worked out, less those of others */
     uint64_t definitions;
     size_t assigned; /* so many constructors could be assigned then */
@@ -1400,7 +1401,16 @@ void pl_free_functions(Pl *p) {
     while (p->compiled_calls)
         forget(p, p->compiled_calls);
 }
+/* The same predicate revision can be read under different snapshots
+ * or by different owners. Record this extra evidence only for calls
+ * whose definitions actually depend on that part of the context. */
+static uint64_t read_base(const Pl *p) {
+    return p->journal.depth ? p->journal.base : UINT64_MAX;
+}
 static bool current(Pl *p, struct PlFunction *f) {
+    if (f->dynamic && (f->base != read_base(p) ||
+                       ((f->scoped || p->journal.depth) && f->owner != p->owned.scope)))
+        return false;
     if (f->assigned != pl_assigned_by_now(p))
         return false;
     bool renamed = f->definitions != p->definitions;
@@ -1443,7 +1453,7 @@ static bool word_of(Loans *l, PpnHeap *heap, Atom *a, uint64_t *word) {
         *word = ppn_word_from_symbol(EMPTY_LIST);
     else if (a->kind == ATOM_SYMBOL)
         *word = ppn_word_from_symbol(a->sym_id);
-    else if (!pl_is_int64(a) || !ppn_word_from_int(a->ground.ival, word)) {
+    else if (!atom_is_plain_integer(a) || !ppn_word_from_int(a->ground.ival, word)) {
         ++l->count;
         return ppn_heap_loan(heap, (uint64_t)(uintptr_t)a >> 1, word);
     }
@@ -1512,7 +1522,7 @@ static bool copies(Pl *p, const Pred *pred, uint32_t results) {
         return false;
     for (const Link *link = pred->all.first; link; link = link->next) {
         Clause *c = link->clause;
-        if (present(c) && c->child) {
+        if (pl_present(p, c) && c->child) {
             const Term *t = raw_arg(c->head, c->input);
             return pl_unique_constructor(c) && !pl_assigned(p, pl_name(t), pl_arity(t));
         }
@@ -1535,7 +1545,7 @@ static struct PlFunction *compiled(Pl *p, Pred *pred, uint32_t results, bool see
     for (uint32_t i = 0; i < inputs; ++i) {
         v->args[v->arg_len++] = in(i);
         v->root_argument_types[i] =
-            pl_is_int64(given[i]) && !(wide & pl_column(i)) ? PPN_TYPE_INT : PPN_TYPE_TERM;
+            atom_is_plain_integer(given[i]) && !(wide & pl_column(i)) ? PPN_TYPE_INT : PPN_TYPE_TERM;
     }
     emit(&l, (PpnCode){.kind = PPN_TAIL_CALL, .argc = inputs});
     v->root_end = (uint32_t)v->code_len;
@@ -1548,7 +1558,7 @@ static struct PlFunction *compiled(Pl *p, Pred *pred, uint32_t results, bool see
     lower(&l);
     v->piece_results = l.extends ? (uint32_t)__builtin_popcount(results) : 0;
     char why[256] = "too large";
-    bool useful = !l.failed && answers(&l) && (!seen || all_in_view(pred));
+    bool useful = !l.failed && answers(&l) && (!seen || all_in_view(p, pred));
     PpnImage *image = useful ? ppn_compile(v, why, sizeof(why)) : NULL;
     p->run.lent += useful ? COMPILATION : COMPILATION / SHARE;
     if (ppn_debug_enabled())
@@ -1566,10 +1576,18 @@ static struct PlFunction *compiled(Pl *p, Pred *pred, uint32_t results, bool see
                              .copies = copies(p, pred, results), .returns = l.returns, .extends = l.extends,
                              .definitions = p->definitions, .assigned = pl_assigned_by_now(p),
                              .count = count};
-    f->reads[0] = (Read){{NULL, pred, false}, pred->revision};
-    for (size_t i = 1; i < count; ++i) {
-        const Pred *meant = l.names[i - 1].meant;
-        f->reads[i] = (Read){l.names[i - 1], meant ? meant->revision : 0};
+    for (size_t i = 0; i < count; ++i) {
+        Meaning name = i ? l.names[i - 1] : (Meaning){NULL, pred, false};
+        const Pred *meant = name.meant;
+        f->reads[i] = (Read){name, meant ? meant->revision : 0};
+        if (meant && meant->dynamic) {
+            f->dynamic = true;
+            f->scoped |= (meant->marks & PL_THREAD_LOCAL) != 0;
+        }
+    }
+    if (f->dynamic) {
+        f->owner = p->owned.scope;
+        f->base = read_base(p);
     }
     pred->functions = p->compiled_calls = f;
     arena_reset(&p->scratch, before);
@@ -1725,7 +1743,7 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
     uint32_t wide = f ? f->wide : 0;
     bool narrow = false;
     for (uint32_t i = 0; f && f->image && i < inputs; ++i)
-        if (ppn_argument_type(f->image, i) == PPN_TYPE_INT && !pl_is_int64(given[i])) {
+        if (ppn_argument_type(f->image, i) == PPN_TYPE_INT && !atom_is_plain_integer(given[i])) {
             narrow = true;
             wide |= pl_column(i);
         }

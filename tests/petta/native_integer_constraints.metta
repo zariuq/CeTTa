@@ -53,3 +53,35 @@
        (let $_ (#< $v (+ $n 2))
          (check-bounds (- $n 1) $v))))
 !(collapse (check-bounds 512 $x))
+
+; A plain Space cannot carry a pending check. Refuse the whole batch
+; before its first item. The error belongs to the branch doing the write.
+!(outcome (catch (let True (#> $x 3) (add-atom &self (large $x)))))
+!(outcome (catch (let True (#> $x 3) (let $alias $x (add-atom &self (large $alias))))))
+!(outcome (catch (let True (#> $x 3) (add-atoms &self ((written first) (large $x))))))
+!(outcome (catch (let True (#> $x 3)
+    (transaction (let $_ (add-atom &self (written prior)) (add-atom &self (large $x)))))))
+!(collapse (match &self (written $which) $which))
+!(collapse (match &self (large 1) forbidden))
+!(collapse (let True (#> $x 3) (let $f add-atom ($f &self (large $x)))))
+!(collapse (match &self (large 1) forbidden))
+
+; A fresh variable is unconstrained, and a checked ground result is safe.
+!(let True (#> $x 3) (add-atom &self (pair $other $other)))
+!(collapse (match &self (pair a b) forbidden))
+!(collapse (match &self (pair a a) equal))
+!(let True (#> $x 3) (let $x 5 (add-atom &self (large $x))))
+!(collapse (match &self (large $y) $y))
+
+; A posted comparison tests each later candidate independently.
+; A malformed comparison written directly still raises.
+(owner 5 no)
+(owner ann yes)
+(owner 7 maybe)
+(owner 1 small)
+(owner 5.0 float)
+!(collapse (let true (#> $x 3) (match &self (owner $x $y) $y)))
+!(collapse (let True (#> $x 3) (let $x (superpose (ann 4 5.0 6)) $x)))
+!(outcome (catch (#> ann 3)))
+!(outcome (catch (let $x ann (#> $x 3))))
+!(collapse (let* (($answer (#+ $x 1)) ($x (superpose (4 ann 7)))) $answer))

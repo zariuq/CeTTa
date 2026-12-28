@@ -55,6 +55,26 @@ with tempfile.TemporaryDirectory() as work:
     for setting in "01":
         check(source, "true\n(true" + " 2" * 20 + ")\n", setting, "1", True)
 
+# An import can transport variable constraints. A ground value whose
+# proof is open must never turn into an unconditional result.
+with tempfile.TemporaryDirectory() as work:
+    rule = Path(work) / "conditions.pl"
+    rule.write_text(":- table uncertain/0.\n"
+                    "uncertain :- tnot(uncertain).\n"
+                    "offered(ok) :- uncertain.\n"
+                    "paired(X,good) :- dif(X,ban).\n")
+    source = Path(work) / "conditions.metta"
+    source.write_text(f"""!(import! &self (library lib_import))
+!(import_prolog_functions_from_file "{rule.as_posix()}" (offered paired))
+!(println! (catch (offered)))
+!(println! (catch (callPredicate (Predicate (uncertain)))))
+!(println! (collapse (let* (($a (paired $x)) ($x ban)) $a)))
+!(println! (collapse (let* (($a (paired $x)) ($x free)) $a)))
+""")
+    for setting in "01":
+        check(source, "(Error (offered) (undecided uncertain))\n"
+              "(Error (uncertain) (undecided uncertain))\n()\n(good)\n", setting, "1", True)
+
 # No consult or import has initialized a predicate database on this path.
 with tempfile.TemporaryDirectory() as work:
     source = Path(work) / "first.metta"

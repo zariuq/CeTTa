@@ -125,20 +125,39 @@ static bool sha_hash(Pl *p, const PlCall *call) {
  * Starting a process is an effect. It goes on after a failure of what comes
  * next and after the end of the session. */
 typedef struct PlProcess {
+    PlOpaque is;
     pid_t pid;
     bool ignored; /* the program does not know its number */
     struct PlProcess *next;
 } PlProcess;
 
+/* The suspended wait holds this particular launch. After one waiter
+ * consumes its result an old request cannot collect a reused pid. */
+static size_t child_display(const void *x, char *out, size_t cap) {
+    return (size_t)snprintf(out, cap, "<process>(%" PRIu64 ")", ((const PlOpaque *)x)->id);
+}
+static Atom *child_inspect(const void *x, Arena *a) {
+    (void)x;
+    return atom_symbol(a, "PrologProcess");
+}
+static size_t child_bytes(const void *x) {
+    (void)x;
+    return sizeof(PlProcess);
+}
+static const CettaStructuralClass process_type = {
+    "PrologProcess", pl_opaque_retain, pl_opaque_release, pl_opaque_equal, pl_opaque_order,
+    pl_opaque_hash, child_display, child_inspect, child_bytes
+};
 static void forget(PlProcess **link) {
     PlProcess *child = *link;
     *link = child->next;
-    free(child);
+    pl_opaque_release(child);
 }
 /* Of those that have ended, the system still remembers how. */
 static void release_ended(Pl *p, bool every) {
     for (PlProcess **link = &p->processes; *link;) {
-        bool ended = (every || (*link)->ignored) && waitpid((*link)->pid, NULL, WNOHANG);
+        bool orphan = (*link)->ignored && atomic_load_explicit(&(*link)->is.holds, memory_order_acquire) == 1;
+        bool ended = (every || orphan) && waitpid((*link)->pid, NULL, WNOHANG);
         if (ended || every)
             forget(link);
         else
@@ -161,10 +180,14 @@ static pid_t await(Pl *p, pid_t pid, double limit, int *status) {
     double end = pl_seconds() + limit;
     for (double pause = 1e-4;; pause = pause < 1e-2 ? 2 * pause : pause) {
         double left = end - pl_seconds();
-        bool interruptible = p && (p->heeded || pl_wake_deadline(p));
+        bool interruptible = p && (p->heeded || pl_wake_deadline(p) || p->run.worker || p->workers);
         pid_t got = waitpid(pid, status, isinf(limit) && !interruptible ? 0 : WNOHANG);
         if (got > 0 || (got < 0 && errno != EINTR) || (!got && left <= 0))
             return got;
+        if (!got && p && pl_work_sleep(p, fmin(end, pl_seconds() + 0.01))) {
+            errno = EINTR;
+            return -1;
+        }
         if (!got && pl_wait(p, NULL, 0, fmin(left, pause)) < 0) {
             errno = EINTR;
             return -1;
@@ -179,6 +202,44 @@ static Atom *outcome(Pl *p, int status) {
 static bool process_number(Pl *p, Atom *x, int64_t *pid) {
     return pl_int_argument(p, x, pid) && (*pid > 0 || pl_atom_domain(p, "not_less_than_one", x));
 }
+/* Only the wait may be retried. Launch, the process identity and the
+ * absolute deadline survive a handoff, collection or interruption. */
+static bool request_result(Pl *p, const PlCall *call, PlProcess *child, Atom *out, double limit) {
+    const Goal *g = call->goal;
+    Goal *wait = pl_goal(p, WAIT_PROCESS, g->next, g->handler, g->cut);
+    wait->work.result = out;
+    wait->work.remaining = pl_require_atom(atom_structural(&p->run.scan->terms, child));
+    wait->work.deadline = pl_seconds() + limit;
+    p->run.asked = wait;
+    return true;
+}
+bool pl_process_step(Pl *p, Goal *g) {
+    PlProcess *child = g->work.remaining->ground.ptr;
+    PlProcess **link = &p->processes;
+    while (*link && *link != child)
+        link = &(*link)->next;
+    p->context = child->ignored ? "$process_create" : "$process_wait";
+    p->context_arity = 3;
+    int status = 0;
+    double left = fmax(0, g->work.deadline - pl_seconds());
+    errno = ECHILD;
+    pid_t got = *link ? await(p, child->pid, left, &status) : -1;
+    if (got < 0 && errno == EINTR) {
+        p->run.todo = g;
+        return true;
+    }
+    if (got < 0)
+        return pl_because(p, strerror(errno));
+    if (!got)
+        return meet(p, g->work.result, pl_symbol_atom(p, "timeout"));
+    bool implicit = child->ignored;
+    forget(link);
+    if (!implicit)
+        return meet(p, g->work.result, outcome(p, status));
+    return !status || pl_error(p, "process_error", pl_symbol_spelling(p, g->work.result->sym_id),
+                               pl_fault_culprit(p, outcome(p, status)));
+}
+
 /* '$process_wait'(+Pid, -Status, +Options): the status is timeout for a process
  * that still runs after so many seconds. */
 static bool process_wait(Pl *p, const PlCall *call) {
@@ -205,22 +266,8 @@ static bool process_wait(Pl *p, const PlCall *call) {
     PlProcess **link = &p->processes;
     while (*link && ((*link)->ignored || (*link)->pid != pid))
         link = &(*link)->next;
-    int status = 0;
-    double end = pl_seconds() + limit;
-    errno = ECHILD;
-    pid_t got = *link ? await(p, (pid_t)pid, limit, &status) : -1;
-    if (got < 0 && errno == EINTR) {
-        Atom *left = pl_term(p, "timeout", isinf(limit) ? pl_symbol_atom(p, "infinite")
-                                                        : pl_float_atom(p, fmax(end - pl_seconds(), 0)));
-        return pl_replace_call(p, call, pl_term(p, "$process_wait", call->args[0], call->args[1],
-                                                pl_atom_list(p, &left, 1, NULL)));
-    }
-    if (got < 0)
-        return pl_because(p, strerror(errno));
-    if (!got)
-        return meet(p, call->args[1], pl_symbol_atom(p, "timeout"));
-    forget(link);
-    return meet(p, call->args[1], outcome(p, status));
+    return *link ? request_result(p, call, *link, call->args[1], limit)
+                 : pl_because(p, strerror(ECHILD));
 }
 
 static bool signal_number(Pl *p, Atom *x, int *number) {
@@ -441,6 +488,8 @@ static bool start_process(Pl *p, const PlCall *call, PlText *words) {
             return pl_because(p, strerror(errno));
         fd[i] = s.io[i] ? fileno(s.io[i]) : -1;
     }
+    if (p->last_process == UINT64_MAX)
+        pl_exhausted();
     PlProcess *child = malloc(sizeof(*child));
     if (!child)
         pl_exhausted();
@@ -471,7 +520,10 @@ static bool start_process(Pl *p, const PlCall *call, PlText *words) {
         pl_error(p, "resource_error", "processes", NULL);
         return pl_because(p, strerror(why));
     }
-    *child = (PlProcess){.pid = pid, .ignored = !s.pid, .next = p->processes};
+    *child = (PlProcess){.is = {.type = &process_type, .space = pl_space_identity(p),
+                                .id = ++p->last_process},
+                         .pid = pid, .ignored = !s.pid, .next = p->processes};
+    atomic_init(&child->is.holds, 1);
     p->processes = child;
     int status = 0;
     if (n) {
@@ -488,10 +540,7 @@ static bool start_process(Pl *p, const PlCall *call, PlText *words) {
         return meet(p, s.pid, pl_integer_atom(p, pid));
     if (s.detached)
         return true;
-    if (await(NULL, pid, INFINITY, &status) < 0)
-        return pl_because(p, strerror(errno));
-    forget(&p->processes);
-    return !status || pl_error(p, "process_error", program, pl_fault_culprit(p, outcome(p, status)));
+    return request_result(p, call, child, pl_symbol_atom(p, program), INFINITY);
 }
 /* '$process_create'(+Program, +Arguments, +Options): the program is the path of a
  * file. Unless an option asks for the number of the process it has to end well. */
@@ -910,7 +959,8 @@ static bool unicode_service(Pl *p, const PlCall *call) {
     if (call->signature->arity)
         return meet(p, call->args[0], pl_symbol_atom(p, unicode_api.version()));
     p->normalizer_module = intern(p, "unicode");
-    p->normalize_hook = true;
+    if (!p->loading_normalizer)
+        pl_normalizer_installed(p);
     return true;
 }
 #else
@@ -956,8 +1006,10 @@ bool pl_unicode_policy(Pl *p, Name mode) {
         p->loading_normalizer = true;
         bool ok = pl_nested_query(p, load_unicode, &request);
         p->loading_normalizer = false;
-        if (ok && p->normalizer_module)
+        if (ok && p->normalizer_module) {
+            pl_normalizer_installed(p);
             return true;
+        }
     }
     return pl_atom_existence(p, "source_sink", file);
 }
@@ -968,7 +1020,7 @@ const PlSignature pl_host_operations[] = {
     {"$unicode_map", 3, PL_COMMAND, .holds = unicode_map},
     {"statistics", 2, PL_COMMAND, .holds = statistics},
     {"$sha_hash", 3, PL_COMMAND, .holds = sha_hash},
-    {"$process_create", 3, PL_COMMAND, .holds = process_create},
+    {"$process_create", 3, PL_PAUSES, .holds = process_create},
     {"$process_wait", 3, PL_PAUSES, .holds = process_wait},
     {"$process_kill", 2, PL_COMMAND, .holds = process_kill},
     {"$process_group_kill", 2, PL_COMMAND, .holds = process_kill, .variant = 1},
