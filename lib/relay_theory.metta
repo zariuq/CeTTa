@@ -111,7 +111,7 @@
        (if (== (get-metatype $label) Symbol)
            (theory:node $profile $n (theory:constructor $label) $tail)
            ; A quoted label is exact, even if its spelling also names a
-           ; binder or a special form of the ordinary mathematical surface.
+           ; binder or a special form of the ordinary mathematical notation.
            (if (== (get-type $label) (Typed String))
                (theory:node $profile $n $label $tail)
                InvalidHead)))

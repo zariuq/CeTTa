@@ -680,6 +680,9 @@ endif
 ifeq ($(ENABLE_PRIME_EVAL_STACK),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).prime-eval-stack
 endif
+# Recursive core tools inherit the same compiler options but omit
+# foreign libraries and the JSON language module.
+CORE_TOOL_TAG := $(patsubst $(BUILD_CANON)%,core%,$(BUILD_OBJ_TAG))
 ifeq ($(LIB_PROLOG_ENABLED),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).lib-prolog
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).swipl-config-$(LIB_PROLOG_CONFIG_ID)
@@ -699,12 +702,15 @@ endif
 # the default build's (with CETTA_TEST_ISOLATED=1 for the binary).
 ifneq ($(strip $(CETTA_DEV_TAG)),)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).dev-$(CETTA_DEV_TAG)
+CORE_TOOL_TAG := $(CORE_TOOL_TAG).dev-$(CETTA_DEV_TAG)
 endif
 ifeq ($(ENABLE_LANGDEF_DIAGNOSTIC_BACKENDS),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).langdef-diagnostics
+CORE_TOOL_TAG := $(CORE_TOOL_TAG).langdef-diagnostics
 endif
 ifeq ($(CETTA_PROC_FORK_SPAWN),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).proc-fork-spawn
+CORE_TOOL_TAG := $(CORE_TOOL_TAG).proc-fork-spawn
 endif
 # Generated source basenames also occupy the filesystem's component budget.
 # Keep long feature combinations distinct without exceeding that budget.
@@ -924,7 +930,7 @@ SRC += src/space_tuples.c
 SRC += src/space_skeleton.c
 SRC += src/term_molecule.c src/native_open_query.c
 SRC += src/space_path_index.c
-SRC += src/space_match_scan.c
+SRC += src/space_match_scan.c src/space_file.c src/space_source.c src/flat_rows.c src/act_trie.c
 SRC += src/producer_reads.c
 SRC += src/producer_dependencies.c src/producer_schedule.c src/condition_graph.c
 SRC += src/fallible_alloc.c
@@ -2272,7 +2278,7 @@ SHARED_TRANSITION_STANDALONE_SRC = src/shared_transition.c
 SPACE_PROOF_STANDALONE_SRC = src/proof_language_region.c src/proof_producer.c src/proof_atom.c src/proof_batches.c src/u64_index.c src/gslt_u32_index_v1.c src/fallible_alloc.c
 # A space gives back its generated name's block when it is freed, so the
 # name supply comes with it; its readers read its atoms through its scan.
-SPACE_STANDALONE_SRC = src/space.c src/space_map.c src/space_dense.c src/space_theory.c src/space_alias.c src/space_tuples.c src/space_skeleton.c src/space_path_index.c src/space_match_scan.c src/binding/rule.c src/fixpoint.c src/name_supply.c $(SPACE_PROOF_STANDALONE_SRC)
+SPACE_STANDALONE_SRC = src/space.c src/space_source.c src/flat_rows.c src/act_trie.c src/space_file.c src/space_map.c src/space_dense.c src/space_theory.c src/space_alias.c src/space_tuples.c src/space_skeleton.c src/space_path_index.c src/space_match_scan.c src/binding/rule.c src/fixpoint.c src/name_supply.c $(SPACE_PROOF_STANDALONE_SRC)
 SPACE_STANDALONE_SRC += native/smt/euf_cc_v1.c
 SPACE_STANDALONE_DEPS = $(SPACE_STANDALONE_SRC) $(wildcard src/*.h src/binding/*.h) Makefile
 SPACE_STANDALONE_DEPS += src/space_alias_proof.inc native/smt/euf_cc_v1.h
@@ -3225,7 +3231,7 @@ METAMATH_SOURCE_RESOLUTION_CONTROL_DIRECT_V1 = $(METAMATH_LANGDEF_GENERATED_DIR_
 # These bootstrap tools deliberately exclude optional runtime libraries.  Keep
 # this tag paired with the explicit recursive-build feature set below: an
 # artifact name and the configuration that produces it are one identity.
-RELATIONAL_STATE_TRANSITION_CORE_TAG_V1 = core
+RELATIONAL_STATE_TRANSITION_CORE_TAG_V1 = $(CORE_TOOL_TAG)
 RELATIONAL_STATE_TRANSITION_CHART_CORE_V1 = runtime/finite_horn_chart_v1-$(RELATIONAL_STATE_TRANSITION_CORE_TAG_V1)
 RELATIONAL_STATE_TRANSITION_LANGDEF_CORE_V1 = runtime/langdef-compile-v1-$(RELATIONAL_STATE_TRANSITION_CORE_TAG_V1)
 RELATIONAL_STATE_TRANSITION_MUTATOR_CORE_V1 = runtime/gslt-rule-mutate-v1-$(RELATIONAL_STATE_TRANSITION_CORE_TAG_V1)
@@ -5900,6 +5906,55 @@ $(SPACE_COMPOSED_CURSOR_TEST_BIN): $(SPACE_COMPOSED_CURSOR_TEST_OBJ) $(FALLBACK_
 	@mkdir -p runtime
 	$(CC) $(CFLAGS) -o $@ $(SPACE_COMPOSED_CURSOR_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
 
+SPACE_SOURCE_TEST = runtime/test_space_source-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+$(SPACE_SOURCE_TEST): tests/test_space_source.c src/space_source.h $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
+
+.PHONY: test-space-source
+test-all: test-space-source
+
+# The same visible Lam data must survive closure capture, invocation and
+# collection. The PeTTa answers were also checked on the Prolog host.
+.PHONY: test-place-data
+test-all test-petta-search-machine test-he-shared-execution: test-place-data
+test-place-data: $(BIN) tests/petta/place_data.metta tests/petta/place_data.expected \
+		tests/he/place_data.metta tests/he/place_data.expected \
+		tests/petta/lambda_places_v1.metta tests/petta/lambda_places_v1.expected \
+		tests/he/mam_places_v1.metta tests/he/mam_places_v1.expected \
+		tests/he/mam_places_v1.compat.expected tests/he/mam_places_v1.extended.expected
+	@set -eu -o pipefail; \
+	for flags in "" "CETTA_PETTA_COLLECT_STRESS=1 CETTA_OEM_COLLECT_STRESS=1" \
+			"CETTA_PREPARED_PURE_REFERENCE=1 CETTA_OPEN_EQUATIONS_REFERENCE=1"; do \
+		for sample in place_data lambda_places_v1; do \
+			env $$flags $(CETTA_BIN_INVOKE) --lang petta tests/petta/$$sample.metta \
+				| diff -u tests/petta/$$sample.expected -; \
+		done; \
+	done; \
+	for profile in he he-compat extended he-dtt; do \
+		for sample in place_data mam_places_v1; do \
+			base=tests/he/$$sample; expected=$$base.expected; \
+			case "$$profile" in \
+				he-compat) [ ! -f $$base.compat.expected ] || expected=$$base.compat.expected;; \
+				extended) [ ! -f $$base.extended.expected ] || expected=$$base.extended.expected;; \
+			esac; \
+			for shared in 0 1; do \
+				CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) --lang he \
+					--profile $$profile $$base.metta | diff -u $$expected -; \
+			done; \
+		done; \
+	done; \
+	echo 'PASS: object-language binders remain data under local bindings and escaped closures'
+
+.PHONY: test-binding-substitution
+test-he-shared-execution test-all: test-binding-substitution
+test-binding-substitution: $(BIN) tests/support/check_binding_substitution.py
+	@python3 tests/support/check_binding_substitution.py ./$(BIN)
+
+test-space-source: $(SPACE_SOURCE_TEST) $(BIN) runtime/cetta-pack-space
+	@python3 tests/support/check_space_source.py ./$(BIN) ./runtime/cetta-pack-space ./$(SPACE_SOURCE_TEST)
+	@python3 tests/support/check_act_space.py ./$(BIN) ./runtime/cetta-pack-space
+
 .PHONY: test-space-composed-cursor
 test-all: test-space-composed-cursor
 test-space-composed-cursor: $(SPACE_COMPOSED_CURSOR_TEST_BIN)
@@ -6049,7 +6104,14 @@ $(CONDITION_GRAPH_TEST_BIN): tests/test_condition_graph.c src/condition_graph.c 
 # exactly the facts a scan selects and no other record, a symbol the
 # dictionary lacks answers nothing without a read, and malformed files are
 # refused when opened.
-$(SPACE_FILE_TEST_BIN): tests/test_space_file.c src/space_file.c src/space_file.h native/mam/cetta_mam_order.h $(BUILD_CONFIG_HEADER)
+runtime/cetta-pack-space: tools/pack_space.c src/flat_rows.h src/flat_rows.c src/act_trie.h src/act_trie.c native/mam/cetta_mam_occurrences.h src/space_file.c src/space_file.h native/mam/cetta_mam_order.h native/mam/cetta_mam_place.h
+	@mkdir -p $(@D)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I. -Isrc tools/pack_space.c src/flat_rows.c src/space_file.c src/act_trie.c -o $@
+
+.PHONY: pack-space
+pack-space: runtime/cetta-pack-space
+
+$(SPACE_FILE_TEST_BIN): tests/test_space_file.c src/space_file.c src/space_file.h native/mam/cetta_mam_order.h native/mam/cetta_mam_place.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_space_file.c src/space_file.c -o $@ $(LDFLAGS)
 
@@ -6091,12 +6153,42 @@ test-act-trie: $(ACT_TRIE_TEST_BIN) $(ACT_FAULTS_TEST_BIN)
 # the C writer makes read back through PathMap, images PathMap makes read
 # back through the C lookups and cursors.
 .PHONY: test-act-trie-pathmap
-test-act-trie-pathmap:
-	@python3 tests/support/check_act_trie.py --pathmap $(PATHMAP_REPO_DIR)
+test-act-trie-pathmap: $(BIN) runtime/cetta-pack-space
+	@python3 tests/support/check_act_trie.py --pathmap $(PATHMAP_REPO_DIR) --space ./$(BIN)
 
 $(SHARED_OCCURRENCE_LOG_TEST_BIN): tests/test_shared_occurrence_log.c src/occurrence_log.c src/occurrence_log.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_shared_occurrence_log.c src/occurrence_log.c -Wl,--wrap=malloc,--wrap=calloc -o $@ $(LDFLAGS)
+
+MAM_JOINT_TEST := runtime/test_mam_joint_choices.$(BUILD_OBJ_TAG)
+$(MAM_JOINT_TEST): tests/test_mam_joint_choices.c native/mam/cetta_mam_joint_choices.h $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
+
+.PHONY: test-mam-joint-choices
+test-all test-tcalc-core: test-mam-joint-choices
+test-mam-joint-choices: $(MAM_JOINT_TEST)
+	@$(MAM_JOINT_TEST)
+
+MAM_OCCURRENCES_TEST := runtime/test_mam_occurrences.$(BUILD_OBJ_TAG)
+$(MAM_OCCURRENCES_TEST): tests/support/test_mam_occurrences.c native/mam/cetta_mam_occurrences.h $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
+
+.PHONY: test-mam-occurrences
+test-all: test-mam-occurrences
+test-mam-occurrences: $(MAM_OCCURRENCES_TEST)
+	@$(MAM_OCCURRENCES_TEST)
+
+MAM_PLACE_ENV_TEST := runtime/test_mam_place_env.$(BUILD_OBJ_TAG)
+$(MAM_PLACE_ENV_TEST): tests/lean/test_place_env.c native/mam/cetta_mam_place.h native/mam/cetta_mam_place_env.h native/mam/cetta_mam_place_head.h $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
+
+.PHONY: test-mam-place-env
+test-all: test-mam-place-env
+test-mam-place-env: $(MAM_PLACE_ENV_TEST)
+	@$(MAM_PLACE_ENV_TEST)
 
 .PHONY: test-shared-occurrence-log
 test-all: test-shared-occurrence-log
@@ -7404,15 +7496,15 @@ $(TERM_EQUALITY_TEST_BIN): $(TERM_EQUALITY_TEST_SRC) $(wildcard src/*.h src/bind
 test-term-equality: $(TERM_EQUALITY_TEST_BIN) $(BIN) tests/he/term_equality.metta tests/he/term_equality.expected \
 		tests/petta/term_equality.metta tests/petta/term_equality.expected
 	@$(call cetta_exec,./$(TERM_EQUALITY_TEST_BIN))
-	@set -eu; for engine in direct tcalc; do for evaluate in 0 always; do \
+	@set -eu; for carrier in host terms; do for evaluate in 0 always; do \
 		for lang in he petta; do \
-			out=runtime/term_equality-$$lang-$$engine-$$evaluate.out; \
-			CETTA_TRANSFORM_ENGINE=$$engine CETTA_TCALC_EVAL=$$evaluate \
+			out=runtime/term_equality-$$lang-$$carrier-$$evaluate.out; \
+			CETTA_TRANSFORM_TCALC_CARRIER=$$carrier CETTA_TCALC_EVAL=$$evaluate \
 				$(call cetta_exec,./$(BIN)) --lang $$lang --profile extended tests/$$lang/term_equality.metta > $$out; \
 			diff -u tests/$$lang/term_equality.expected $$out; \
 		done; \
 	done; done
-	@echo "PASS: HE's and PeTTa's equality in transform's takes and in unique answers, on both engines, the evaluator off and forced"
+	@echo "PASS: HE's and PeTTa's equality in transform's takes and in unique answers, on both carriers, the evaluator off and forced"
 
 # Terms that share their parts, in HE and PeTTa: such a term has far more
 # paths than parts, and is compared, matched, passed to an equation, stored
@@ -12585,7 +12677,7 @@ test-metamath-cogslt-diagnostic-binary-v1:
 .PHONY: build-cogslt-relational-state-transition-core-tools-v1
 build-cogslt-relational-state-transition-core-tools-v1:
 	@$(MAKE) -s --no-print-directory BUILD=core ENABLE_LIB_PROLOG=0 \
-		ENABLE_JSON_GSLT=0 \
+		ENABLE_JSON_GSLT=0 ENABLE_HTTP=0 \
 		$(RELATIONAL_STATE_TRANSITION_CHART_CORE_V1) \
 		$(RELATIONAL_STATE_TRANSITION_LANGDEF_CORE_V1) \
 		$(RELATIONAL_STATE_TRANSITION_MUTATOR_CORE_V1)
@@ -19605,7 +19697,6 @@ test-tptp-official-derivation-artifact-v1: $(BIN) \
 	done; \
 	lanes='PeTTa, extended HE, and HE DTT'; $(PRIME_ONLY) lanes="Prime, $$lanes"; \
 	echo "PASS: admitted official TSTP semantic derivations round-trip as revision-keyed data under $$lanes"
-
 
 %.$(BUILD_OBJ_TAG).o: %.c $(BUILD_CONFIG_HEADER)
 	$(call compile_c_object,$(CPPFLAGS) $(CFLAGS) $(DEPFLAGS))
@@ -29815,7 +29906,8 @@ test-petta-error-value-arguments: $(BIN) tests/petta/error_value_arguments.metta
 	done; \
 	echo 'PASS: an Error value is an ordinary argument, judged by its declared type, in every PeTTa profile'
 test-petta-semantics: test-petta-error-value-arguments
-test-petta-generated-space-names: $(BIN) tests/petta/generated_space_names.metta \
+test-petta-generated-space-names: $(BIN) tests/petta/fixtures/generated_space_codes.metta tests/petta/fixtures/generated_space_codes.expected \
+		tests/petta/generated_space_names.metta \
 		tests/petta/generated_space_names.expected \
 		tests/petta/fixtures/generated_space_module.metta
 	@set -eu; \
@@ -29829,6 +29921,13 @@ test-petta-generated-space-names: $(BIN) tests/petta/generated_space_names.metta
 			echo "FAIL: generated space names ($$supply names, machine $$machine, reference '$$reference', budget '$$budget')"; \
 			diff <(cat tests/petta/generated_space_names.expected) <(printf '%s\n' "$$actual") | head -20; \
 			exit 1; \
+		fi; \
+		if [ "$(LIB_PROLOG_ENABLED)" = 1 ]; then \
+			actual=$$(CETTA_NAME_SUPPLY=$$supply CETTA_NAME_SEED=$(NAME_SUPPLY_TEST_SEED) \
+				CETTA_GC=1 CETTA_GC_BUDGET_MB=$$budget CETTA_PETTA_SEARCH_MACHINE=$$machine \
+				CETTA_OPEN_EQUATIONS_REFERENCE=$$reference timeout 120 ./$(BIN) --lang petta \
+				tests/petta/fixtures/generated_space_codes.metta 2>&1); \
+			diff -u tests/petta/fixtures/generated_space_codes.expected <(printf '%s\n' "$$actual"); \
 		fi; \
 	done; done; done; done; \
 	echo "PASS: a generated space name is the space's identity, not its text, in both name supplies, on every route and collection budget"
@@ -31117,7 +31216,7 @@ test-all: test-petta-space-write-errors
 # array: random and adversarial adds and removals, rank, select, search,
 # renumbering, copy and build, with its links, counts and balance checked
 # after every operation, under the address and undefined-behaviour sanitizers.
-test-space-order: tests/support/check_space_order.c src/space_order.h
+test-space-order: tests/support/check_space_order.c src/space_order.h native/mam/cetta_mam_slot_order.h
 	@mkdir -p runtime
 	@$(CC) -O1 -g -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc \
 		tests/support/check_space_order.c -o runtime/check-space-order
@@ -31157,6 +31256,11 @@ test-all: test-priority-order-laws
 # the engine: a firing removes the stored atoms its takes met, as many copies
 # as it takes, and no atom they only unify with; in each kind of space, with
 # duplicates and with atoms that hold variables.
+.PHONY: test-transform-search
+test-all: test-transform-search
+test-transform-search: $(BIN) tests/support/check_transform_search.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/support/check_transform_search.py "$(CETTA_SCRIPT_BIN)" --carriers
+
 test-transform-take-differential: $(BIN) tests/support/check_transform_take_differential.py tests/support/check_priority_space_differential.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_transform_take_differential.py ./$(BIN) 3
 
@@ -33653,21 +33757,21 @@ test-transform-he: $(BIN) lib/lib_transform.metta tests/reference/lib_transform_
 
 .PHONY: test-transform-set-frontier
 test-transform-set-frontier: $(BIN) tests/transform_set_frontier.metta tests/transform_set_frontier.expected
-	@set -eu; for language in he petta; do for engine in direct tcalc; do for reference in 0 1; do \
-		CETTA_TRANSFORM_ENGINE=$$engine CETTA_EXEC_SATURATION_REFERENCE=$$reference \
+	@set -eu; for language in he petta; do for carrier in host terms; do for reference in 0 1; do \
+		CETTA_TRANSFORM_TCALC_CARRIER=$$carrier CETTA_EXEC_SATURATION_REFERENCE=$$reference \
 			$(call cetta_exec,./$(BIN)) --lang $$language --profile extended --no-results tests/transform_set_frontier.metta \
-			> runtime/transform_set_frontier-$$language-$$engine-$$reference.out; \
-		diff -u tests/transform_set_frontier.expected runtime/transform_set_frontier-$$language-$$engine-$$reference.out; \
+			> runtime/transform_set_frontier-$$language-$$carrier-$$reference.out; \
+		diff -u tests/transform_set_frontier.expected runtime/transform_set_frontier-$$language-$$carrier-$$reference.out; \
 	done; done; done
 	@echo "PASS: set frontier matches authored rounds in both dialects; empty premises retained and unsupported contracts decline"
 
 # Absence follows from a finished closure, for any relation, and from nothing else.
 .PHONY: test-transform-non-perception
 test-transform-non-perception: $(BIN) examples/transform_non_perception.metta examples/transform_non_perception.expected
-	@set -eu; for language in he petta; do for engine in direct tcalc; do \
-		CETTA_TRANSFORM_ENGINE=$$engine $(call cetta_exec,./$(BIN)) --lang $$language --profile extended --no-results \
-			examples/transform_non_perception.metta > runtime/transform_non_perception-$$language-$$engine.out; \
-		diff -u examples/transform_non_perception.expected runtime/transform_non_perception-$$language-$$engine.out; \
+	@set -eu; for language in he petta; do for carrier in host terms; do \
+		CETTA_TRANSFORM_TCALC_CARRIER=$$carrier $(call cetta_exec,./$(BIN)) --lang $$language --profile extended --no-results \
+			examples/transform_non_perception.metta > runtime/transform_non_perception-$$language-$$carrier.out; \
+		diff -u examples/transform_non_perception.expected runtime/transform_non_perception-$$language-$$carrier.out; \
 	done; done
 	@echo "PASS: absence follows from a finished closure only (he, petta)"
 
@@ -33682,12 +33786,12 @@ test-tcalc-r2-scope: $(BIN) tools/tcalc_r2_scoped_rules.metta tools/tcalc_r2_rec
 		tests/tcalc_r2_lookup.metta tests/tcalc_r2_lookup.expected
 	@$(call cetta_exec,./$(BIN)) --lang petta --profile extended --no-results tests/tcalc_r2_scope.metta > runtime/tcalc_r2_scope.out
 	@diff -u tests/tcalc_r2_scope.expected runtime/tcalc_r2_scope.out
-	@set -eu; for engine in direct tcalc; do \
-		CETTA_TRANSFORM_ENGINE=$$engine CETTA_TRANSFORM_TRACE=1 \
+	@set -eu; for carrier in host terms; do \
+		CETTA_CHECK=transform.tcalc=checked CETTA_TRANSFORM_TCALC_CARRIER=$$carrier CETTA_TRANSFORM_TRACE=1 \
 			$(call cetta_exec,./$(BIN)) --lang petta --profile extended --no-results tests/tcalc_r2_lookup.metta \
-			> runtime/tcalc_r2_lookup-$$engine.out 2> runtime/tcalc_r2_lookup-$$engine.trace; \
-		diff -u tests/tcalc_r2_lookup.expected runtime/tcalc_r2_lookup-$$engine.out; \
-		if test "$$engine" = tcalc; then grep -q '(engine tcalc)' runtime/tcalc_r2_lookup-$$engine.trace; fi; \
+			> runtime/tcalc_r2_lookup-$$carrier.out 2> runtime/tcalc_r2_lookup-$$carrier.trace; \
+		diff -u tests/tcalc_r2_lookup.expected runtime/tcalc_r2_lookup-$$carrier.out; \
+		grep -q '(admission tcalc)' runtime/tcalc_r2_lookup-$$carrier.trace; \
 	done
 	@echo "PASS: derived-rule aliases remain in one scope; named store and proof readers execute through the selected protocol"
 
@@ -33702,11 +33806,11 @@ test-tcalc-r2-decide: test-tcalc-r2-scope runtime/tcalc-r2-decide tests/tcalc_r2
 
 .PHONY: test-transform-read-batch
 test-transform-read-batch: $(BIN) tests/petta/transform_read_batch.metta tests/petta/transform_read_batch.expected
-	@set -eu; for engine in direct tcalc; do for mode in fast checked; do \
-		CETTA_TRANSFORM_ENGINE=$$engine CETTA_CHECK=transform.tcalc=$$mode \
+	@set -eu; for carrier in host terms; do for mode in fast checked; do \
+		CETTA_TRANSFORM_TCALC_CARRIER=$$carrier CETTA_CHECK=transform.tcalc=$$mode \
 			$(call cetta_exec,./$(BIN)) --lang petta --profile extended --no-results tests/petta/transform_read_batch.metta \
-			> runtime/transform_read_batch-$$engine-$$mode.out; \
-		diff -u tests/petta/transform_read_batch.expected runtime/transform_read_batch-$$engine-$$mode.out; \
+			> runtime/transform_read_batch-$$carrier-$$mode.out; \
+		diff -u tests/petta/transform_read_batch.expected runtime/transform_read_batch-$$carrier-$$mode.out; \
 	done; done
 	@echo "PASS: read batches retain duplicate witnesses, repeated legs and the empty bag; open, cross-space and effectful contracts keep their realization"
 
@@ -33720,65 +33824,59 @@ test-transform-tcalc: $(BIN) tests/he/transform_tcalc.metta tests/he/transform_t
 		tests/petta/transform_firing_variables.metta tests/petta/transform_firing_variables.expected \
 		tests/he/transform_tcalc_kept_facts.metta tests/he/transform_tcalc_kept_facts.expected
 	@set -eu; for fixture in transform_tcalc transform_tcalc_graph; do \
-	for engine in direct tcalc; do for cache in 0 1; do for reference in 0 1; do \
-		CETTA_TRANSFORM_ENGINE=$$engine CETTA_TRANSFORM_TCALC_CACHE=$$cache CETTA_TRANSFORM_TRACE=1 \
+	for carrier in host terms; do for cache in 0 1; do for reference in 0 1; do \
+		CETTA_TRANSFORM_TCALC_CARRIER=$$carrier CETTA_TRANSFORM_TCALC_CACHE=$$cache CETTA_TRANSFORM_TRACE=1 \
 		CETTA_CHECK=transform.tcalc=checked \
 		CETTA_TRANSFORM_CURSOR_REFERENCE=$$reference CETTA_TRANSFORM_LET_REFERENCE=$$reference \
 			$(call cetta_exec,./$(BIN)) --lang he --profile extended tests/he/$$fixture.metta \
-			> runtime/$$fixture-$$engine-$$cache-$$reference.out 2> runtime/$$fixture-$$engine-$$cache-$$reference.trace; \
-		diff -u tests/he/$$fixture.expected runtime/$$fixture-$$engine-$$cache-$$reference.out; \
-		if test "$$engine" = tcalc; then \
-			grep -q '(engine tcalc)' runtime/$$fixture-$$engine-$$cache-$$reference.trace; \
-		fi; \
+			> runtime/$$fixture-$$carrier-$$cache-$$reference.out 2> runtime/$$fixture-$$carrier-$$cache-$$reference.trace; \
+		diff -u tests/he/$$fixture.expected runtime/$$fixture-$$carrier-$$cache-$$reference.out; \
+		grep -q '(admission tcalc)' runtime/$$fixture-$$carrier-$$cache-$$reference.trace; \
 	done; done; done; done
-	@set -eu; for engine in direct tcalc; do for receipts in 0 1; do \
-		CETTA_TRANSFORM_ENGINE=$$engine CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts \
+	@set -eu; for carrier in host terms; do for receipts in 0 1; do \
+		CETTA_TRANSFORM_TCALC_CARRIER=$$carrier CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts \
 		CETTA_CHECK=transform.tcalc=checked CETTA_TRANSFORM_TRACE=1 \
 			$(call cetta_exec,./$(BIN)) --lang he --profile extended tests/he/transform_tcalc_receipts.metta \
-			> runtime/transform_tcalc_receipts-$$engine-$$receipts.out \
-			2> runtime/transform_tcalc_receipts-$$engine-$$receipts.trace; \
-		diff -u tests/he/transform_tcalc_receipts.expected runtime/transform_tcalc_receipts-$$engine-$$receipts.out; \
-		test "$$engine" = direct || grep -q '(engine tcalc)' runtime/transform_tcalc_receipts-$$engine-$$receipts.trace; \
+			> runtime/transform_tcalc_receipts-$$carrier-$$receipts.out \
+			2> runtime/transform_tcalc_receipts-$$carrier-$$receipts.trace; \
+		diff -u tests/he/transform_tcalc_receipts.expected runtime/transform_tcalc_receipts-$$carrier-$$receipts.out; \
+		grep -q '(admission tcalc)' runtime/transform_tcalc_receipts-$$carrier-$$receipts.trace; \
 	done; done
-	@# Facts a relation keeps are named by each cursor among the facts its
-	@# pattern selects; such firings answer alike on both engines and on
-	@# every carrier.
-	@set -eu; for engine in direct tcalc; do for receipts in 0 1; do for carrier in host terms; do \
-		out=runtime/transform_tcalc_kept_facts-$$engine-$$receipts-$$carrier; \
-		CETTA_SPACE_DENSE=eager CETTA_TRANSFORM_ENGINE=$$engine CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts \
+	@# A packed relation and its unpacked prefix must name the same occurrences.
+	@set -eu; for packed in eager 0; do for receipts in 0 1; do for carrier in host terms; do \
+		out=runtime/transform_tcalc_kept_facts-$$packed-$$receipts-$$carrier; \
+		CETTA_SPACE_DENSE=$$packed CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts \
 		CETTA_TRANSFORM_TCALC_CARRIER=$$carrier CETTA_CHECK=transform.tcalc=checked CETTA_TRANSFORM_TRACE=1 \
 			$(call cetta_exec,./$(BIN)) --lang he --profile extended tests/he/transform_tcalc_kept_facts.metta \
 			> $$out.out 2> $$out.trace; \
 		diff -u tests/he/transform_tcalc_kept_facts.expected $$out.out; \
 		! grep -q '^\[transform\] error' $$out.trace || { echo "FAIL: $$out answered a transform error"; exit 1; }; \
-		test "$$engine" = direct || grep -q '(engine tcalc)' $$out.trace; \
+		grep -q '(admission tcalc)' $$out.trace; \
 	done; done; done
-	@set -eu; for engine in direct tcalc; do \
-		CETTA_TRANSFORM_ENGINE=$$engine CETTA_CHECK=transform.tcalc=checked \
+	@set -eu; for carrier in host terms; do \
+		CETTA_TRANSFORM_TCALC_CARRIER=$$carrier CETTA_CHECK=transform.tcalc=checked \
 			$(call cetta_exec,./$(BIN)) --lang petta --profile extended tests/petta/transform_firing_variables.metta \
-			> runtime/transform_firing_variables-$$engine.out; \
-		diff -u tests/petta/transform_firing_variables.expected runtime/transform_firing_variables-$$engine.out; \
+			> runtime/transform_firing_variables-$$carrier.out; \
+		diff -u tests/petta/transform_firing_variables.expected runtime/transform_firing_variables-$$carrier.out; \
 	done
-	@set -eu; for language in he petta; do for engine in direct tcalc; do \
-		CETTA_TRANSFORM_ENGINE=$$engine CETTA_CHECK=transform.tcalc=checked \
+	@set -eu; for language in he petta; do for carrier in host terms; do \
+		CETTA_TRANSFORM_TCALC_CARRIER=$$carrier CETTA_CHECK=transform.tcalc=checked \
 			$(call cetta_exec,./$(BIN)) --lang $$language --profile extended tests/he/transform_tcalc_wide.metta \
-			> runtime/transform_tcalc_wide-$$language-$$engine.out; \
-		diff -u tests/$$language/transform_tcalc_wide.expected runtime/transform_tcalc_wide-$$language-$$engine.out; \
+			> runtime/transform_tcalc_wide-$$language-$$carrier.out; \
+		diff -u tests/$$language/transform_tcalc_wide.expected runtime/transform_tcalc_wide-$$language-$$carrier.out; \
 	done; done
-	@set -eu; for engine in direct tcalc; do \
-		CETTA_TRANSFORM_ENGINE=$$engine CETTA_CHECK=transform.tcalc=checked CETTA_TRANSFORM_TRACE=1 \
+	@set -eu; for carrier in host terms; do \
+		CETTA_TRANSFORM_TCALC_CARRIER=$$carrier CETTA_CHECK=transform.tcalc=checked CETTA_TRANSFORM_TRACE=1 \
 			$(call cetta_exec,./$(BIN)) --lang he --profile extended tests/he/transform_tcalc_early.metta \
-			> runtime/transform_tcalc_early-$$engine.out 2> runtime/transform_tcalc_early-$$engine.trace; \
-		diff -u tests/he/transform_tcalc_early.expected runtime/transform_tcalc_early-$$engine.out; \
-		test "$$engine" = direct || grep -q '(engine tcalc)' runtime/transform_tcalc_early-$$engine.trace; \
+			> runtime/transform_tcalc_early-$$carrier.out 2> runtime/transform_tcalc_early-$$carrier.trace; \
+		diff -u tests/he/transform_tcalc_early.expected runtime/transform_tcalc_early-$$carrier.out; \
+		grep -q '(admission tcalc)' runtime/transform_tcalc_early-$$carrier.trace; \
 	done
-	@echo "PASS: HE ports, guards, aliases, mutable cells and publications agree on both engines with code reuse enabled and disabled"
+	@echo "PASS: HE ports, guards, aliases, mutable cells and publications agree on both carriers with code reuse enabled and disabled"
 
-# The negative control of the admission check of transform.tcalc (checked
-# execution): a cetta whose protocol answers no firing for a footprint it admits
-# (CETTA_MUTATION_TRANSFORM_TCALC_ANSWERS_NONE).  Checked, the host's validation
-# answers the mismatch error; fast, the firings are lost without one.  Reuses
-# the runtime objects; only the decision unit is compiled again.
+# The comparison carrier is deliberately changed to lose a valid firing.
+# A checked run must detect the disagreement. The normal evaluator must
+# keep its own solution without consulting this carrier.
 TRANSFORM_TCALC_OBJ = src/transform_tcalc.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 TRANSFORM_TCALC_MUTANT_OBJ = runtime/bootstrap/transform_tcalc_answers_none.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 TRANSFORM_TCALC_MUTANT_BIN ?= runtime/cetta-transform-tcalc-answers-none-$(BUILD_OBJ_TAG)
@@ -33794,18 +33892,16 @@ test-all: test-transform-tcalc-admission-mutation
 test-transform-tcalc-admission-mutation: $(TRANSFORM_TCALC_MUTANT_BIN) \
 		tests/he/transform_tcalc_wide.metta tests/he/transform_tcalc_wide.expected
 	@set -eu; out=runtime/transform_tcalc_answers_none; \
-	CETTA_TRANSFORM_ENGINE=tcalc CETTA_CHECK=transform.tcalc=checked \
+	CETTA_CHECK=transform.tcalc=checked \
 		$(call cetta_exec,./$(TRANSFORM_TCALC_MUTANT_BIN)) --lang he --profile extended \
 		tests/he/transform_tcalc_wide.metta > $$out-checked.out 2>&1 || true; \
 	grep -q 'TransformProtocolHostAdmissionMismatch' $$out-checked.out || \
 		{ echo "FAIL: checked, a firing the protocol lost was not named"; cat $$out-checked.out | head -20; exit 1; }; \
-	CETTA_TRANSFORM_ENGINE=tcalc CETTA_CHECK=transform.tcalc=fast \
+	CETTA_CHECK=transform.tcalc=fast \
 		$(call cetta_exec,./$(TRANSFORM_TCALC_MUTANT_BIN)) --lang he --profile extended \
-		tests/he/transform_tcalc_wide.metta > $$out-fast.out 2>&1 || true; \
-	! grep -q 'TransformProtocolHostAdmissionMismatch' $$out-fast.out && \
-		! cmp -s tests/he/transform_tcalc_wide.expected $$out-fast.out || \
-		{ echo "FAIL: fast, the mutant should lose its firings without the check's error"; exit 1; }
-	@echo "PASS: a protocol answering no firing for an admitted footprint is named when transform.tcalc is checked, and passes unnoticed when it is not"
+		tests/he/transform_tcalc_wide.metta > $$out-fast.out 2>&1; \
+	diff -u tests/he/transform_tcalc_wide.expected $$out-fast.out
+	@echo "PASS: checked execution detects a missing firing and ordinary execution is independent of the comparison carrier"
 
 # The authored HE reference runs in plain HE, where native transform is off.
 .PHONY: test-transform-he-boundaries
@@ -35984,13 +36080,16 @@ test-all: test-he-argument-typings
 test-he-argument-typings: $(BIN) tests/support/compare_answers.py \
 		tests/he/argument_as_written.metta tests/he/argument_as_written.expected \
 		tests/he/argument_as_written.compat.expected \
+		tests/he/let_star_places_v1.metta tests/he/let_star_places_v1.expected \
+		tests/he/let_star_places_v1.compat.expected tests/he/let_star_places_v1.extended.expected \
 		tests/he/argument_typings.metta tests/he/argument_typings.expected \
 		tests/he/argument_typings.compat.expected \
 		tests/he/state_operands.metta tests/he/state_operands.expected
 	@set -eu -o pipefail; \
-	for program in argument_as_written argument_typings state_operands; do \
+	for program in argument_as_written argument_typings state_operands let_star_places_v1; do \
 	for profile in he extended he-compat; do \
 	expected=tests/he/$$program.expected; \
+	if [ $$profile = extended ] && [ -f tests/he/$$program.extended.expected ]; then expected=tests/he/$$program.extended.expected; fi; \
 	compat=tests/he/$$program.compat.expected; \
 	if [ $$profile = he-compat ] && [ -f $$compat ]; then expected=$$compat; fi; \
 	for route in "" "CETTA_PREPARED_PURE_NATIVE=eager" "CETTA_PREPARED_PURE_CODE_REFERENCE=1" \
@@ -51531,7 +51630,7 @@ $(TRANSFORM_COPY_FAULT_TEST): tests/support/test_transform_copy_faults.c src/emb
 .PHONY: test-transform-copy-faults
 test-transform-copy-faults: $(TRANSFORM_COPY_FAULT_TEST)
 	@$(call cetta_exec,./$(TRANSFORM_COPY_FAULT_TEST))
-	@CETTA_TRANSFORM_ENGINE=tcalc CETTA_TRANSFORM_TCALC_RECEIPTS=0 \
+	@CETTA_TRANSFORM_TCALC_RECEIPTS=0 \
 		$(call cetta_exec,./$(TRANSFORM_COPY_FAULT_TEST)) --stale
 test-transform-fuel: test-transform-copy-faults
 
@@ -51551,7 +51650,7 @@ test-petta-transform test-all: test-transform-fuel
 # is stored at its commit, every condition it asked (absent, unique,
 # collect) answers there as it did, a prepared take is refused as remove-atom
 # is, and its takes and the atoms it makes in a destination space commit
-# together or not at all.  The fixtures answer alike on both engines, with
+# together or not at all.  The fixtures answer alike on both carriers, with
 # and without match receipts and the reference cursor, PeTTa in both
 # profiles, and with the authored libraries (tests/reference's HE library,
 # lib_transform_swi and lib_transform_specs); a host refusal at each removal
@@ -51569,7 +51668,7 @@ test-petta-transform test-all: test-transform-fuel
 # and in the destination), is refused before the first removal and changes
 # nothing: the store holds the same occurrences in the same positions and
 # the next `once` chooses as before.  Every route answers these fixtures
-# alike: natively on both engines, and the authored libraries, which ask the
+# alike: natively on both carriers, and the authored libraries, which ask the
 # host each write's refusal before the first (__cetta_lib_transform_admit).
 # An undo the host refuses in turn (a copy it does not take back, a made
 # atom it does not give up) is named in the firing's error, with the error
@@ -51612,19 +51711,19 @@ test-transform-commit: $(BIN) $(TRANSFORM_COMMIT_FAULT_TEST) tests/support/check
 		tests/reference/lib_transform_he.metta lib/petta/lib_transform_swi.metta \
 		lib/petta/lib_transform_specs.metta
 	@python3 -B tests/support/check_transform_occurrences.py "$(abspath $(BIN))"
-	@set -eu; for engine in direct tcalc; do \
-		CETTA_TRANSFORM_ENGINE=$$engine $(call cetta_exec,./$(TRANSFORM_COMMIT_FAULT_TEST)); \
+	@set -eu; for carrier in host terms; do \
+		CETTA_TRANSFORM_TCALC_CARRIER=$$carrier $(call cetta_exec,./$(TRANSFORM_COMMIT_FAULT_TEST)); \
 	done
-	@set -eu; for engine in direct tcalc; do for receipts in 0 1; do for reference in 0 1; do \
-		run="CETTA_TRANSFORM_ENGINE=$$engine CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts CETTA_TRANSFORM_CURSOR_REFERENCE=$$reference"; \
+	@set -eu; for carrier in host terms; do for receipts in 0 1; do for reference in 0 1; do \
+		run="CETTA_TRANSFORM_TCALC_CARRIER=$$carrier CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts CETTA_TRANSFORM_CURSOR_REFERENCE=$$reference"; \
 		for fixture in $(TRANSFORM_COMMIT_FIXTURES); do \
-			out=runtime/$$fixture-he-$$engine-$$receipts-$$reference.out; \
+			out=runtime/$$fixture-he-$$carrier-$$receipts-$$reference.out; \
 			env $$run $(CETTA_BIN_INVOKE) --lang he --profile extended tests/he/$$fixture.metta > $$out 2>&1; \
 			diff -u tests/he/$$fixture.expected $$out; \
 			for profile in stable extended; do \
 				if [ $$profile = stable ] && echo " $(TRANSFORM_COMMIT_EXTENDED_FIXTURES) " | grep -q " $$fixture "; then continue; fi; \
 				if [ $$profile = extended ]; then flag="--profile extended"; else flag=; fi; \
-				out=runtime/$$fixture-petta-$$profile-$$engine-$$receipts-$$reference.out; \
+				out=runtime/$$fixture-petta-$$profile-$$carrier-$$receipts-$$reference.out; \
 				env $$run $(CETTA_BIN_INVOKE) --lang petta $$flag tests/petta/$$fixture.metta > $$out 2>&1; \
 				diff -u tests/petta/$$fixture.expected $$out; \
 			done; \
@@ -51677,13 +51776,13 @@ test-transform-commit: $(BIN) $(TRANSFORM_COMMIT_FAULT_TEST) tests/support/check
 	done
 	@$(CETTA_SCRIPT_RUN_ENV) PYTHONDONTWRITEBYTECODE=1 python3 tests/support/check_transform_write_faults.py \
 		--cetta "$(CETTA_SCRIPT_BIN)"
-	@echo "PASS: reads and conditions are checked at the commit, and takes and makes commit together, in HE and PeTTa, on both engines and in the authored libraries; a refused take or make changes nothing, positions and the next once included, on every route, a make a map space refuses for a held key included; an undo the host refuses is named in the firing's error; a write refused after admission, at each write in turn, is undone by what each write before it did on every route, a version a set or a map held already kept and a displaced atom back in its place"
+	@echo "PASS: reads and conditions are checked at the commit, and takes and makes commit together, in HE and PeTTa, on both carriers and in the authored libraries; a refused take or make changes nothing, positions and the next once included, on every route, a make a map space refuses for a held key included; an undo the host refuses is named in the firing's error; a write refused after admission, at each write in turn, is undone by what each write before it did on every route, a version a set or a map held already kept and a displaced atom back in its place"
 test-transform-he test-petta-transform: test-transform-commit
 
 # The module part (lib/part.metta, lib/petta/part.metta): parts of atoms read,
 # replaced, counted and found in a space, a missing path an error value and
 # nothing defined before the import; and transform's reads and takes of
-# (part:match P), in HE and PeTTa, on both engines and every route of
+# (part:match P), in HE and PeTTa, on both carriers and every route of
 # test-transform-commit, and in the transform libraries written in MeTTa,
 # which must not reach the native transform.  The match is one way on every
 # route: a part that holds a variable is not met, nor any part of an atom
@@ -51706,15 +51805,15 @@ test-part-module: test-part-scope $(BIN) lib/part.metta lib/petta/part.metta \
 		tests/petta/part_module_self.metta tests/petta/part_module_self.expected \
 		tests/reference/lib_transform_he.metta lib/petta/lib_transform_swi.metta \
 		lib/petta/lib_transform_specs.metta
-	@set -eu; for engine in direct tcalc; do for receipts in 0 1; do for reference in 0 1; do \
-		run="CETTA_TRANSFORM_ENGINE=$$engine CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts CETTA_TRANSFORM_CURSOR_REFERENCE=$$reference"; \
+	@set -eu; for carrier in host terms; do for receipts in 0 1; do for reference in 0 1; do \
+		run="CETTA_TRANSFORM_TCALC_CARRIER=$$carrier CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts CETTA_TRANSFORM_CURSOR_REFERENCE=$$reference"; \
 		for fixture in part_module part_module_self; do \
-			out=runtime/$$fixture-he-$$engine-$$receipts-$$reference.out; \
+			out=runtime/$$fixture-he-$$carrier-$$receipts-$$reference.out; \
 			env $$run $(CETTA_BIN_INVOKE) --lang he --profile extended tests/he/$$fixture.metta > $$out 2>&1; \
 			diff -u tests/he/$$fixture.expected $$out; \
 			for profile in stable extended; do \
 				if [ $$profile = extended ]; then flag="--profile extended"; else flag=; fi; \
-				out=runtime/$$fixture-petta-$$profile-$$engine-$$receipts-$$reference.out; \
+				out=runtime/$$fixture-petta-$$profile-$$carrier-$$receipts-$$reference.out; \
 				env $$run $(CETTA_BIN_INVOKE) --lang petta $$flag tests/petta/$$fixture.metta > $$out 2>&1; \
 				diff -u tests/petta/$$fixture.expected $$out; \
 			done; \
@@ -51749,7 +51848,7 @@ test-part-module: test-part-scope $(BIN) lib/part.metta lib/petta/part.metta \
 		grep -q '^\[transform\]' runtime/part_module-petta-$$library-native.trace || { \
 			echo "FAIL: control: the $$library program, the native transform admitted, printed no [transform] line" >&2; exit 1; }; \
 	done
-	@echo "PASS: the module part reads, replaces, counts and finds parts, a missing path an error value and its names undefined before the import; transform reads and takes parts one way in HE and PeTTa, on both engines and in the libraries written in MeTTa, never through a stored variable, the program's equations included: one part at two paths and equal but distinct parts by each dialect's equality, (pair seed seed) to (pair blue red) in one firing where it stands, a refused take changing nothing, containment exact after adds, removes and edits, and a diamond of depth 40 counted without enumeration"
+	@echo "PASS: the module part reads, replaces, counts and finds parts, a missing path an error value and its names undefined before the import; transform reads and takes parts one way in HE and PeTTa, on both carriers and in the libraries written in MeTTa, never through a stored variable, the program's equations included: one part at two paths and equal but distinct parts by each dialect's equality, (pair seed seed) to (pair blue red) in one firing where it stands, a refused take changing nothing, containment exact after adds, removes and edits, and a diamond of depth 40 counted without enumeration"
 
 # Reads of parts narrowed by the containment index (transform_core.c,
 # space_parts_candidates): a read or take of (part:match P [A]) whose

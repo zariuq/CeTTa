@@ -173,6 +173,18 @@ typedef enum {
     CETTA_INTERNAL_TAG_HE_DTT_TAKES = 18,
     CETTA_INTERNAL_TAG_HE_DTT_AT_VALUES = 19,
     CETTA_INTERNAL_TAG_HE_DTT_RESULT_AT_VALUES = 20,
+    CETTA_INTERNAL_TAG_TCALC_QUOTE = 21,
+    CETTA_INTERNAL_TAG_TCALC_DROP = 22,
+    /* Compiled lexical-place lambda templates, slot references inside
+     * templates, and machine-local in-flight place closures
+     * (petta_places.h).  Slot references and template descriptors are
+     * immutable structural data inside compiled callables, disjoint from
+     * CETTA_INTERNAL_TAG_PETTA_CALLABLE_IDENTITY so ordinary expressions
+     * such as `(Lam $dom $body)` never collide with callable identity.
+     * In-flight closure markers are machine-local and non-term-stable. */
+    CETTA_INTERNAL_TAG_PETTA_PLACE_SLOT = 23,
+    CETTA_INTERNAL_TAG_PETTA_PLACE_TEMPLATE = 24,
+    CETTA_INTERNAL_TAG_PETTA_PLACE_CLOSURE = 25,
 } CettaInternalTag;
 
 static inline bool cetta_internal_tag_is_list(int64_t tag) {
@@ -187,7 +199,10 @@ static inline bool cetta_internal_tag_is_callable(int64_t tag) {
 }
 
 static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
-    if (tag >= CETTA_INTERNAL_TAG_TCALC_LAMBDA && tag <= CETTA_INTERNAL_TAG_TCALC_APPLY)
+    if ((tag >= CETTA_INTERNAL_TAG_TCALC_LAMBDA && tag <= CETTA_INTERNAL_TAG_TCALC_APPLY) ||
+        tag == CETTA_INTERNAL_TAG_TCALC_QUOTE || tag == CETTA_INTERNAL_TAG_TCALC_DROP ||
+        tag == CETTA_INTERNAL_TAG_PETTA_PLACE_SLOT ||
+        tag == CETTA_INTERNAL_TAG_PETTA_PLACE_TEMPLATE)
         return true;
     return cetta_internal_tag_is_list(tag) ||
            cetta_internal_tag_is_callable(tag);

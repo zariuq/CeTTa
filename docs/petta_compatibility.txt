@@ -190,11 +190,15 @@ The symbol given is ordinary data.
     !(let* (($_ (translatePredicate (dif $x a)))
             ($_ (translatePredicate (copy_term (held $x) $value $goals))))
        (add-atom &self (given $value $goals)))
-    !(collapse (match &self (given (held a) ($goal)) (translatePredicate (call $goal))))
-    !(collapse (match &self (given (held b) ($goal)) (translatePredicate (call $goal))))
+    !(collapse (match &self (given (held a) ($goal)) (callPredicate $goal)))
+    !(collapse (match &self (given (held b) ($goal)) (callPredicate $goal)))
 
-The two observations return () and (true). The reader chooses which
-conditions it can interpret. Only call goals from a trusted source.
+The two observations return () and (true). callPredicate supplies
+the explicit success value. The native predicate provider also returns
+true for a successful translatePredicate call. Embedded SWI leaves its
+result variable free. To observe only success across both providers,
+write (let $_ (translatePredicate (call $goal)) true). The reader chooses
+which conditions it can interpret. Only call goals from a trusted source.
 
 String literals
 ---------------

@@ -14,7 +14,7 @@
 ; parameters automatically shadow equation names via scope:view.
 ; Guard raw user terms before scope:generalize: never open native Lam
 ; binders with car-atom, and reject internal Contextual/lam/idx heads.
-(= (guest:surface-term? $term)
+(= (guest:source-term? $term)
    (case (get-metatype $term)
      ((Variable True)
       (Expression
@@ -26,13 +26,13 @@
                 (if (== $head Lam)
                   True
                   (foldl-atom $term True $ok $child
-                    (and $ok (guest:surface-term? $child)))))
+                    (and $ok (guest:source-term? $child)))))
               (foldl-atom $term True $ok $child
-                (and $ok (guest:surface-term? $child)))))))
+                (and $ok (guest:source-term? $child)))))))
       ($leaf True))))
 
 (= (guest:program $term)
-   (if (not (guest:surface-term? $term))
+   (if (not (guest:source-term? $term))
      (quote (Untranslated $term))
      (case (scope:generalize $term)
        (((Contextual $n $text)
@@ -269,7 +269,7 @@
       ($bad Unsupported))))
 
 (= (guest:parse-clause-raw $row)
-   (if (not (guest:surface-term? $row))
+   (if (not (guest:source-term? $row))
      Unsupported
      (guest:parse-clause-site (scope:generalize $row))))
 
@@ -617,7 +617,7 @@
 
 (= (guest:compile-sccs $w $names $sccs $goal)
    (if (== $sccs ())
-     (if (not (guest:surface-term? $goal)) Unsupported
+     (if (not (guest:source-term? $goal)) Unsupported
        (case (scope:generalize $goal)
          (((Contextual $gn $gtext)
            (let $open (map-atom (range-atom 0 $gn) $i Free)
@@ -664,7 +664,7 @@
 (= (guest:match-equations $space)
    (match $space (= $lhs $rhs)
      (SpaceRow (guest:raw-lhs-head $lhs)
-       (if (guest:surface-term? (quote (= $lhs $rhs)))
+       (if (guest:source-term? (quote (= $lhs $rhs)))
          (scope:generalize (quote (= $lhs $rhs)))
          Unsupported))))
 (= (guest:space-rows $space)

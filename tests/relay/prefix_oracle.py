@@ -18,7 +18,7 @@ PROTECTED_BUILTINS = frozenset({
 
 
 def to_db(expr, ctx=()):
-    """Convert surface or de Bruijn Relay AST into canonical de Bruijn tuples."""
+    """Convert source or de Bruijn Relay AST into canonical de Bruijn tuples."""
     if isinstance(expr, S):
         if expr.text in ctx:
             return ("var", ctx[::-1].index(expr.text))

@@ -236,21 +236,21 @@ def vec_bool_true_sexp(n: int) -> Any:
     return t
 
 
-def nat_surface(n: int) -> str:
+def nat_source(n: int) -> str:
     return "(succ " * n + "zero" + ")" * n
 
 
-def vec_nat_surface(vals: list[int]) -> str:
+def vec_nat_source(vals: list[int]) -> str:
     s = "(Nil Nat)"
     for idx, v in enumerate(reversed(vals)):
-        s = f"(Cons Nat {nat_surface(idx)} {nat_surface(v)} {s})"
+        s = f"(Cons Nat {nat_source(idx)} {nat_source(v)} {s})"
     return s
 
 
-def tuple_nat_surface(vals: list[int]) -> str:
+def tuple_nat_source(vals: list[int]) -> str:
     s = "end"
     for v in reversed(vals):
-        s = f"(Pair {nat_surface(v)} {s})"
+        s = f"(Pair {nat_source(v)} {s})"
     return s
 
 
@@ -1165,7 +1165,7 @@ def verify_parametric_matrix_and_controls(binary: Path) -> None:
 
     # 1. Varying family Vec Nat n and branching observer for n = 0..5.
     for n in range(6):
-        ns = nat_surface(n)
+        ns = nat_source(n)
         lines.append(
             f"!(MatVec {n} (type:normal (Ref countdown-on-q left {ns})) "
             f"(type:normal (Ref countdown-on-q right {ns})) "
@@ -1173,7 +1173,7 @@ def verify_parametric_matrix_and_controls(binary: Path) -> None:
             f"(let (Normal $T $v) (type:normal (Ref countdown-independent {ns})) $v))"
         )
     for n in range(5):
-        ns = nat_surface(n)
+        ns = nat_source(n)
         lines.append(
             f"!(MatBranch {n} (type:normal (App (Fst (Ref descend-branching left)) {ns})) "
             f"(type:normal (App (Fst (Ref descend-branching right)) {ns})) "
@@ -1195,9 +1195,9 @@ def verify_parametric_matrix_and_controls(binary: Path) -> None:
     vec_cases = [[], [2], [2, 1], [1, 2, 1]]
     for idx, vals in enumerate(vec_cases):
         m = len(vals)
-        ms = nat_surface(m)
-        vs = vec_nat_surface(vals)
-        ts = tuple_nat_surface(vals)
+        ms = nat_source(m)
+        vs = vec_nat_source(vals)
+        ts = tuple_nat_source(vals)
         lines.append(
             f"!(MatNonRefl {idx} "
             f"(type:normal (App (Fst (Ref descend-nonrefl {ms} left)) {vs})) "
@@ -1210,10 +1210,10 @@ def verify_parametric_matrix_and_controls(binary: Path) -> None:
     #    plus out-of-region boundaries i = n and i = n + 1 for n = 0..3.
     valid_mem_pairs: list[tuple[int, int]] = []
     for n in range(1, 5):
-        ns = nat_surface(n)
+        ns = nat_source(n)
         for i in range(n):
             valid_mem_pairs.append((n, i))
-            is_ = nat_surface(i)
+            is_ = nat_source(i)
             lines.append(
                 f"!(MatMem {n} {i} "
                 f"(type:normal (App (Fst (Ref descend-membership {ns} left)) (Ref the Nat (Ref InOrd) {ns} {is_} end))) "
@@ -1221,15 +1221,15 @@ def verify_parametric_matrix_and_controls(binary: Path) -> None:
             )
     bad_mem_pairs: list[tuple[int, int]] = []
     for n in range(4):
-        ns = nat_surface(n)
+        ns = nat_source(n)
         for i in (n, n + 1):
             bad_mem_pairs.append((n, i))
-            is_ = nat_surface(i)
+            is_ = nat_source(i)
             lines.append(f"!(MatBadMem {n} {i} (type:infer (Ref the Nat (Ref InOrd) {ns} {is_} end)))")
 
     # 4. Non-subsingleton El family Fin (succ n) for n = 0..4.
     for n in range(5):
-        ns = nat_surface(n)
+        ns = nat_source(n)
         lines.append(
             f"!(MatTopEl {n} "
             f"(let (Normal $T $v) (type:normal (App (Fst (Ref descend-top-el left)) {ns})) $v) "
@@ -1241,7 +1241,7 @@ def verify_parametric_matrix_and_controls(binary: Path) -> None:
     # 4b. Ordinary Quotient + local UIP Nat descent matrix across n = 0..3
     #     (countdown, branching observer, non-Refl add-zero, and top-el).
     for n in range(4):
-        ns = nat_surface(n)
+        ns = nat_source(n)
         lines.append(
             f"!(MatUip {n} "
             f"(type:normal (App (Fst (Ref uip-descend-countdown left)) {ns})) "

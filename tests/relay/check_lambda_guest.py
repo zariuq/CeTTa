@@ -14,7 +14,7 @@ reduction, and cross-checks Relay's hosted GSLT guest across:
      verifying exact determinism (multiplicity 1), WHNF/step/observe/eval
      agreement, proof replay acceptance, and altered-conclusion refusal.
   4. Session equivalence (cold guest:open vs guest:book+Open vs Prepare+Open
-     vs Prepare+Scoped), four-surface syntax round-tripping, and document /
+     vs Prepare+Scoped), four-syntax round-tripping, and document /
      strategy / sort-boundary negative controls.
 """
 from __future__ import annotations
@@ -343,8 +343,8 @@ def has_free_var(term: Term, target: int) -> bool:
 
 
 def term_to_relay(term: Term, env: list[str], *, collide_name: str | None = None) -> str:
-    """Encode a de Bruijn Term into Relay surface syntax with native fn binders.
-    When collide_name is set, innermost Abs binders reuse that surface name
+    """Encode a de Bruijn Term into Relay source syntax with native fn binders.
+    When collide_name is set, innermost Abs binders reuse that binder name
     whenever doing so does not shadow a referenced outer variable, stressing
     capture-avoiding substitution without altering alpha-equivalence."""
     if isinstance(term, Var):
@@ -935,7 +935,7 @@ def verify_randomized_differential(binary: Path, ctx: CounterContext) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Pillar 4: Session Equivalence, Document Controls & Four-Surface Round-Trip
+# Pillar 4: Session Equivalence, Document Controls & Four-Syntax Round-Trip
 # ---------------------------------------------------------------------------
 
 def verify_sessions_and_controls(binary: Path, baseline_lines: list[str], ctx: CounterContext) -> None:
@@ -1000,7 +1000,7 @@ def verify_sessions_and_controls(binary: Path, baseline_lines: list[str], ctx: C
         "document & scoped negative controls",
     )
 
-    # Four-surface syntax round-tripping on lambda_guest.metta
+    # Four-syntax round-tripping on lambda_guest.metta
     with tempfile.TemporaryDirectory() as work:
         wdir = Path(work)
         for syn in ("pystyle", "spoken", "atoms"):
@@ -1008,7 +1008,7 @@ def verify_sessions_and_controls(binary: Path, baseline_lines: list[str], ctx: C
             rt = wdir / f"lambda_guest.{syn}"
             rt.write_text(rendered, encoding="utf-8")
             got = run_relay_with_source(binary, MODULE_FILE.resolve(), rt, cwd=wdir, syntax=syn)
-            ctx.equal(got, baseline_lines, f"four-surface round-trip {syn}")
+            ctx.equal(got, baseline_lines, f"four-syntax round-trip {syn}")
 
 
 def main() -> int:
@@ -1026,7 +1026,7 @@ def main() -> int:
     print(
         f"PASS: lambda_guest verified ({ctx.passed} checks: independent CBN evaluator, "
         "in-root & out-of-root example, 11 targeted combinator/3-var capture cases, "
-        "40 randomized closed/open differential terms, 4 session modes, 4 surfaces, "
+        "40 randomized closed/open differential terms, 4 session modes, 4 syntaxes, "
         "replay & boundary controls)"
     )
     return 0

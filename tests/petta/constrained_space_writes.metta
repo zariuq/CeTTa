@@ -7,12 +7,16 @@
 !(collapse (match &self (both a a) found))
 ; Store a copied term together with its explicit condition. The
 ; constructor given is ordinary data. A query chooses when to call
-; the condition in its own interpretation.
+; the condition in its own interpretation. Test both a predicate
+; value with an explicit success result and a translated goal, whose
+; success we observe independently of its return slot.
 !(let* (($_ (translatePredicate (dif $x a)))
         ($_ (translatePredicate (copy_term (held $x) $value $goals))))
    (add-atom &self (given $value $goals)))
-!(collapse (match &self (given (held a) ($goal)) (translatePredicate (call $goal))))
-!(collapse (match &self (given (held b) ($goal)) (translatePredicate (call $goal))))
+!(collapse (match &self (given (held a) ($goal)) (callPredicate $goal)))
+!(collapse (match &self (given (held b) ($goal)) (callPredicate $goal)))
+!(collapse (match &self (given (held a) ($goal)) (let $_ (translatePredicate (call $goal)) true)))
+!(collapse (match &self (given (held b) ($goal)) (let $_ (translatePredicate (call $goal)) true)))
 
 ; Filtering is part of selecting the firing. It precedes absence,
 ; counts, choice, and every take. Stored duplicates stay distinct.
@@ -52,8 +56,10 @@
 !(let* ((True (#> $x 3))
         ($_ (translatePredicate (copy_term (large $x) $value $goals))))
    (add-atom &self (entry $value $goals)))
-!(collapse (match &self (entry (large 2) ($goal)) (translatePredicate (call $goal))))
-!(collapse (match &self (entry (large 5) ($goal)) (translatePredicate (call $goal))))
+!(collapse (match &self (entry (large 2) ($goal)) (callPredicate $goal)))
+!(collapse (match &self (entry (large 5) ($goal)) (callPredicate $goal)))
+!(collapse (match &self (entry (large 2) ($goal)) (let $_ (translatePredicate (call $goal)) true)))
+!(collapse (match &self (entry (large 5) ($goal)) (let $_ (translatePredicate (call $goal)) true)))
 !(collapse (let* ((True (#> $x 3))
                  (True (#< $y 6))
                  ($_ (translatePredicate (var $x)))
@@ -70,3 +76,17 @@
 !(collapse (let True (#\= $x 1)
              (let $_ (translatePredicate (var $x))
                (transform &handoff (read (offer $x)) (allowed $x)))))
+
+; A posted range rejects a later ill-sorted choice. An explicit fresh
+; predicate keeps its own error contract.
+!(collapse (let True (#< $x -3)
+    (let $_ (translatePredicate (var $x)) (let $x (superpose (ann -10 -4 -3 0)) $x))))
+!(collapse (let True (#\= $x 1)
+    (let $_ (translatePredicate (var $x)) (let $x (superpose (0 1 2 ann 2)) $x))))
+!(collapse (let* ((True (#> $x -3))
+                 (True (#< $x 2))
+                 ($_ (translatePredicate (var $x)))
+                 ($x (superpose (-3 -2 ann -1 0 1 2)))) $x))
+!(collapse (let True (#> $x 9223372036854775807)
+    (let $_ (translatePredicate (var $x)) (let $x (superpose (9223372036854775807 9223372036854775808 ann)) $x))))
+!(repr (catch (#> ann 3)))

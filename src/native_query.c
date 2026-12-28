@@ -1855,6 +1855,7 @@ typedef struct {
     /* Whether any effect has been handed to the dialect. */
     bool made;
     bool protocol_mismatch;
+    uint64_t read_multiplicity;
     /* The slots of the template's variable heads, whose values each
      * solution asks the host about (CettaNativeQuery.inert_heads), and the
      * values last answered, by their ids' low bits. */
@@ -2310,17 +2311,20 @@ static bool native_query_read_data(Atom *atom) {
  * including duplicates. The actual join supplies an already-unified frame;
  * this rule has no additional tells, checks, takes or variable publication. */
 static bool native_query_read_admitted(const CettaNativeQuery *query) {
-    Space *source = query->source;
     if (!query->read_protocol || query->consumer != CETTA_NATIVE_QUERY_COLLECT ||
-        query->count_only || !atom_has_vars(query->template_atom) ||
         query->effect_count || query->guard_space || query->filter_count || query->distinct_key ||
-        query->inert_head_count || query->afresh || query->atoms || query->sources ||
-        source->overlay_base || source->imported_len || source->dep_count ||
-        source->match_backend.kind != SPACE_ENGINE_NATIVE || !space_contains_only_exact_atoms(source) ||
+        query->inert_head_count || query->afresh || query->atoms ||
         !native_query_read_data(query->template_atom))
         return false;
-    for (size_t i = 0u; i < query->pattern_count; i++)
-        if (!native_query_read_data(query->patterns[i])) return false;
+    /* The join, including its open-row interpreter, supplies the
+     * actual matching frame. Unrelated open rows have no bearing on
+     * whether this template is a pure projection of that frame. */
+    for (size_t i = 0u; i < query->pattern_count; i++) {
+        const Space *source = query->sources ? query->sources[i] : query->source;
+        if (!source || source->overlay_base || source->imported_len || source->dep_count ||
+            source->match_backend.kind != SPACE_ENGINE_NATIVE ||
+            !native_query_read_data(query->patterns[i])) return false;
+    }
     return true;
 }
 
@@ -2341,7 +2345,10 @@ static bool tc_fire_admit_loose(Explorer *x) { (void)x; return false; }
 static bool tc_fire_admit(Explorer *x) {
     /* Multiplicity is the number of ordered occurrence tuples represented
      * by this solution. Each emits one complete instance; none is deduped. */
-    return native_query_answer(x->run, x->values, x->multiplicity);
+    if (x->multiplicity > UINT64_MAX - x->run->read_multiplicity ||
+        !native_query_answer(x->run, x->values, x->multiplicity)) return false;
+    x->run->read_multiplicity += x->multiplicity;
+    return true;
 }
 
 #include "../native/tcalc/tcalc_fire.generated.h"
@@ -3227,6 +3234,18 @@ CettaNativeQueryStatus cetta_native_query_run(
     /* A distinct query answered once for each instance of its key it met,
      * whatever the enumeration counted; a solution whose branch answers
      * nothing is no answer. */
+    if (done && read_protocol) {
+        /* A projected count can be computed without visiting individual
+         * frames. Submit that multiplicity as one closed observation. */
+        if (!run.read_multiplicity && answers && (query->count_only || run.answer->ground)) {
+            AtomId none[] = {CETTA_ATOM_ID_NONE};
+            done = visit(&run, none, answers);
+        }
+        if (done && run.read_multiplicity != answers) {
+            run.protocol_mismatch = true;
+            done = false;
+        }
+    }
     if (run.distinct)
         answers = run.met_len;
     answers = run.unanswered <= answers ? answers - run.unanswered : 0u;

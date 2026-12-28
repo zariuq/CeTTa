@@ -311,6 +311,10 @@ bool space_head_index_open_key(Space *space, SymbolId head, CettaExprLen length,
 /* Retain this index only under a pinned occurrence view. No occurrences are lent
  * here; first construction builds the Space's shared head projection. */
 CettaSpaceHeadIndex *space_head_index_prepare(Space *space);
+/* Bit i (1..31) proves every candidate for this head and length
+ * has a signed 32-bit integer at position i. Zero is no certificate.
+ * The guarantee expires at the next insertion or change of view. */
+uint32_t space_head_i32_columns(Space *space, SymbolId head, CettaExprLen length);
 /* Open the head and arity postings at the first slot of a pinned read.
  * The view's marks and ceiling govern which candidates are visible. */
 void space_head_index_open_captured(CettaSpaceHeadIndex *index, SymbolId head,

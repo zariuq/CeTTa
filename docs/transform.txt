@@ -171,11 +171,30 @@ When the operation cannot discharge such a check, it raises
 representation_error(constrained_term) before committing that firing.
 Speculative matching does not run arbitrary delayed effects.
 
+A named data space can also hold a validated file prefix and a mutable
+local suffix. Each take consumes the selected number of occurrences and
+each make appends a local occurrence. See docs/space_files.txt for the
+two formats and a transfer example.
+
 The reference implementations also use tf:batch for a candidate footprint
 and its extensions' firings. It is distinct from the entry candidate tf:cand.
 
-Both dialects use the native transform engine. The full PeTTa implementation
-is lib/petta/lib_transform_swi.metta, for SWI-PeTTa and differential tests.
+PeTTa and HE use the same ordered search cursor as the calculus. A
+selected match carries its substitution, observed conditions, and the
+occurrences needed by the transaction. A read returns its answers.
+Takes reserve the required copies and revalidate them if their view
+changed. A changed condition can require a new observation. A recorded
+call result never licenses rerunning an effect as an admission test.
+
+CETTA_CHECK=transform.tcalc=checked explicitly compares the selection
+with an independent calculus decision where both interpretations apply.
+In HE-DTT a space used as an argument can itself trigger a query when
+matched. Such a comparison cannot replay the captured handle as data.
+CETTA_TRANSFORM_TRACE=1 distinguishes candidate search, comparisons,
+and publication. An empty search need never reach admission.
+
+The full PeTTa implementation is lib/petta/lib_transform_swi.metta, for
+SWI-PeTTa and differential tests.
 The full HE reference is tests/reference/lib_transform_he.metta. User-authored
 definitions remain ordinary MeTTa equations; they are not a second built-in
 transform engine. Old private helpers such as tf:valid and tf:batch belong to
@@ -248,9 +267,9 @@ with the atom's other takes and reads.  At the commit, after the firing's
 takes, each is edited by one batch at its paths, in place in the space's own
 storage; its writes are asked first, with the firing's other writes, as a take
 of the atom and a make of its new version, so a refused one (a sealed head)
-changes nothing.  The tcalc engine's protocol leaves firings of parts to the
-direct route.  absent, unique and collect read (part:match P) as an ordinary
-pattern.
+changes nothing.  The selection records the enclosing atom, projected
+value and address. Space validates the joint edit before publication.  absent, unique and collect read
+(part:match P) as an ordinary pattern.
 
 The module's other operations are values:
 

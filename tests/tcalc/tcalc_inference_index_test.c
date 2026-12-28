@@ -1241,6 +1241,47 @@ static void check_dynamic_frame_reuse(void) {
   tr_state_free(state);
 }
 
+/* Every parent gets its first negative dependency from the child
+ * below it. The dependency table grows while the chain unwinds.
+ * A changed fact at the leaf must invalidate a retained root even after
+ * an intervening query that used an unrelated fact. */
+static void check_deep_dependencies(void) {
+  enum { DEPTH = 97, LEAF = 301 };
+  tr_state *state = tr_state_new(terms);
+  REQUIRE(state);
+  tr_term a = arguments(tr_const(terms, "a")), b = arguments(tr_const(terms, "b"));
+  tr_term c = arguments(tr_const(terms, "c")), ok = arguments(tr_const(terms, "ok"));
+  tc_call_goal goals[DEPTH];
+  for (uint32_t i = 0; i < DEPTH; ++i) {
+    goals[i] = (tc_call_goal){.kind = TC_CALL_PREMISE, .as.call = {
+        .judgment = i + 1 == DEPTH ? LEAF : i + 1, .input = a, .output = ok}};
+    rule[i] = (tc_call_rule){.judgment = i, .input = a, .output = ok, .goals = &goals[i], .ngoals = 1};
+  }
+  tc_assumption facts[] = {{LEAF, LEAF, b, ok}, {LEAF, LEAF, c, ok}, {LEAF, LEAF, a, ok}};
+  for (uint32_t mode = 0; mode < 3; ++mode) {
+    TcInferenceIndex *index = tc_inference_index_new();
+    REQUIRE(index);
+    TcTermRoom room = {.bytes = mode == 2 ? 0 : 128};
+    TcInputViews views = {.own_names = true, .only_answers = true, .index = index, .edition = 1,
+                          .room = mode ? &room : NULL};
+    for (size_t trial = 0; trial < 12; ++trial) {
+      size_t count = 1 + trial % 3;
+      room.credit = 32 * WORK;
+      room.behind = 0;
+      tc_call_report answer = report_at_end(search(state, DEPTH, 0, a, facts, count, 32 * WORK, views));
+      if (count < 3) {
+        REQUIRE(answer.verdict == TR_REFUSED && !answer.nanswers);
+      } else {
+        REQUIRE(answer.verdict == TR_ADMITTED && answer.nanswers == 1);
+        REQUIRE(answer.evidence[answer.answers[0] - 1].output == ok);
+      }
+      tc_call_report_free(&answer);
+    }
+    tc_inference_index_free(index);
+  }
+  tr_state_free(state);
+}
+
 static bool wants_j12(void *data, uint32_t j) { (void)data; return j == 1 || j == 2; }
 static size_t allow_rule2_60(void *data, size_t r) { (void)data; return r == 2 ? 60 : 0; }
 
@@ -1296,6 +1337,7 @@ int main(void) {
   REQUIRE(terms);
   check_context_demand();
   check_dynamic_frame_reuse();
+  check_deep_dependencies();
   check_misled_keeps_root_scope();
   tr_ctx_free(terms);
   terms = tr_ctx_new();

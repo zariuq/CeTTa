@@ -226,7 +226,7 @@ def width_jobs_ref(k):
     return jobs
 
 
-# --- Surface hygiene & verification ---
+# --- Source checks ---
 
 def walk_syms(expr):
     if isinstance(expr, S):
@@ -238,7 +238,7 @@ def walk_syms(expr):
             yield from walk_syms(p)
 
 
-def verify_surface():
+def verify_source():
     text = EXAMPLE.read_text()
     check("; --- SUMMARY ---" in text, "missing summary marker")
     hdr_s, sum_s = text.split("; --- SUMMARY ---", 1)
@@ -421,7 +421,7 @@ def main():
     args = ap.parse_args()
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
-    verify_surface()
+    verify_source()
     verify_example(binary)
     verify_stress_controls_and_widths(binary)
     print("PASS: fair_visits (Fair vs Greedy, paused/waiting/complete/fault, cancel/late-input, tiny-fuel, widths W=4,8,16)")

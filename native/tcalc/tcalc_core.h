@@ -439,6 +439,17 @@ void tc_outcomes_free(TcOutcomes *outcomes);
 
 size_t tc_outcomes_count(const TcOutcomes *outcomes);
 const TcTerm *tc_outcome_atoms(const TcOutcomes *outcomes, size_t i, size_t *atoms);
+/* Optional edits in chronological order for a ground run. All edits for
+ * outcome i take effect together on outcome i-1. Amount is a signed
+ * multiplicity. NULL means use tc_outcome_atoms for the complete lists.
+ * This view borrows the same lifetime as those lists. */
+typedef struct {
+    size_t outcome;
+    TcTerm atom;
+    int32_t amount;
+} TcRunEdit;
+
+const TcRunEdit *tc_outcome_edits(const TcOutcomes *outcomes, size_t *count);
 /* unique: states at which more than one match was admitted; each is listed
  * with the number of matches, and its successors were not explored. */
 size_t tc_outcomes_ambiguous(const TcOutcomes *outcomes);
@@ -666,6 +677,14 @@ TcDecision tc_decide(TcProgram *p, uint32_t rule, const TcInterpretation *how,
  * its cursors. */
 TcDecision tc_find_firing(TcProgram *p, uint32_t rule, const TcInterpretation *how,
                           const TcStoreOps *ops, const TcOccurrence *first);
+
+/* The same search with space for the selected occurrences supplied by
+ * the caller. On entry to commit, SELECTED contains every take followed
+ * by every read in port order. Only that callback and an admitted return
+ * may inspect the selection. The array never owns the store's atoms. */
+TcDecision tc_find_firing_selected(TcProgram *p, uint32_t rule, const TcInterpretation *how,
+                                   const TcStoreOps *ops, const TcOccurrence *first,
+                                   TcOccurrence *selected, size_t count);
 
 /* The optional stream receives the selected take and read occurrences and
  * the solver's local and unknown slots on admission. Writing the witness

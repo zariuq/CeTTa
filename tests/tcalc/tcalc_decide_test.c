@@ -5,6 +5,7 @@
  * answer (its policy refuses, it fails after effects, its view is invalidated,
  * it cancels). Check that refusals before commit leave the store intact. */
 #include "tcalc_core.h"
+#include "tcalc_find.h"
 #include "tcalc_syntax.h"
 
 #include <stdio.h>
@@ -144,7 +145,90 @@ static TcDecision decide(TcProgram *p, uint32_t rule, Store *s, const TcOccurren
     return tc_decide(p, rule, &h, &ops, sel, n, t, &made, nmade);
 }
 
+/* Compare an arbitrary number of yielded continuations with independent
+ * nested loops. Prefixes affect both the row set and the list of solutions
+ * per occurrence. Offers may fail, share values or be empty. */
+enum { LEVELS = 5, SLOTS = 7776 };
+
+static unsigned available(unsigned prefix, unsigned at) {
+    return (prefix / 7u + 5u * at) % 4u;
+}
+
+static unsigned offers(unsigned prefix, unsigned row) {
+    return (prefix / 3u + row) % 3u;
+}
+
+static unsigned extend(unsigned prefix, unsigned row, unsigned choice) {
+    return 17u * prefix + 2u * (row % 2u) + choice;
+}
+
+static bool accepts(unsigned value) { return value % 5u != 0; }
+
+static void reference(unsigned n, unsigned at, unsigned prefix, unsigned *out, size_t *len) {
+    if (at == n) {
+        if (accepts(prefix)) out[(*len)++] = prefix;
+        return;
+    }
+    for (unsigned r = 0; r < available(prefix, at); ++r)
+        for (unsigned j = 0; j < offers(prefix, r); ++j)
+            reference(n, at+1, extend(prefix, r, j), out, len);
+}
+
+static bool choices(void) {
+    unsigned out[SLOTS];
+    size_t answers = 0;
+    for (unsigned seed = 0; seed < 512; ++seed) {
+        for (unsigned n = 0; n <= LEVELS; ++n) {
+            unsigned prefix[LEVELS+1] = {seed};
+            unsigned row[LEVELS] = {0}, choice[LEVELS] = {0};
+            size_t len = 0, emitted = 0, opened = 0;
+            reference(n, 0, seed, out, &len);
+            TcFindCursor c = tc_find_start(n);
+            for (unsigned tick = 0; c.action != TC_FIND_EXHAUSTED; ++tick) {
+                if (tick > 100000 || c.at > n || tc_find_opened(&c) != opened) return false;
+                unsigned i = (unsigned)c.at;
+                if (i == n && c.action != TC_FIND_SELECTED && c.action != TC_FIND_CHECK)
+                    return false;
+                bool yes = false;
+                switch (c.action) {
+                case TC_FIND_OPEN:
+                    if (opened != i) return false;
+                    row[i] = 0;
+                    yes = available(prefix[i], i) > 0;
+                    if (yes) ++opened;
+                    break;
+                case TC_FIND_FETCH:
+                    yes = row[i] < available(prefix[i], i);
+                    choice[i] = 0;
+                    break;
+                case TC_FIND_SOLVE:
+                    if (choice[i] < offers(prefix[i], row[i])) {
+                        prefix[i+1] = extend(prefix[i], row[i], choice[i]++);
+                        yes = true;
+                    }
+                    break;
+                case TC_FIND_RESTORE:
+                    yes = choice[i] < offers(prefix[i], row[i]);
+                    if (!yes) ++row[i];
+                    break;
+                case TC_FIND_CLOSE: --opened; break;
+                case TC_FIND_CHECK: yes = accepts(prefix[i]); break;
+                case TC_FIND_SELECTED:
+                    if (emitted == len || out[emitted++] != prefix[i]) return false;
+                    break;
+                default: return false;
+                }
+                tc_find_reply(&c, yes);
+            }
+            if (opened || emitted != len || tc_find_opened(&c)) return false;
+            answers += emitted;
+        }
+    }
+    return answers > 2048;
+}
+
 int main(void) {
+    check(choices(), "ordered prefix cursor agrees with nested reference on 3072 searches");
     TcTerms *t;
     Store s;
     size_t nmade;
@@ -216,6 +300,35 @@ int main(void) {
         TcOccurrence three[1] = {find(t, &s, "(v 3)")};
         check(decide(p, 0, &s, three, 1, t, &nmade) == TC_DECIDED_ADMITTED && find(t, &s, "(w 3)") != 999,
               "a tell that holds is admitted");
+        tc_program_free(p); tc_terms_free(t);
+    }
+
+    /* A search hands its caller the entire occurrence selection. The
+     * only successful combination needs backtracking at the first port.
+     * Two reads may share a row, but neither may be the taken row. */
+    p = program_of("(p 0) (p 1) (q 1) (rule pair (take (p $x)) (read (q $x))"
+                   " (read (q $x)) (make (pair $x)))", &t, &s);
+    if (p) {
+        TcStoreOps ops = ops_of(&s);
+        TcInterpretation h = how();
+        TcOccurrence take = find(t, &s, "(p 1)"), read = find(t, &s, "(q 1)");
+        TcOccurrence got[] = {999, 999, 999, 999};
+        check(tc_find_firing_selected(p, 0, &h, &ops, NULL, got, 2) == TC_DECIDED_INVALIDATED &&
+              !s.commits && live_count(&s, 3) && got[0] == 999, "short selection buffer rejected before search");
+        check(tc_find_firing_selected(p, 0, &h, &ops, NULL, NULL, 3) == TC_DECIDED_INVALIDATED &&
+              !s.commits && live_count(&s, 3), "missing selection buffer rejected before search");
+        s.budget = 0;
+        check(tc_find_firing_selected(p, 0, &h, &ops, NULL, got, 3) == TC_DECIDED_INTERRUPTED &&
+              !s.commits && live_count(&s, 3), "selection cancellation leaves the store alone");
+        s.budget = -1;
+        s.answer = TC_COMMIT_REFUSED;
+        check(tc_find_firing_selected(p, 0, &h, &ops, NULL, got, 3) == TC_DECIDED_STORE_REFUSED &&
+              !s.commits && live_count(&s, 3), "a refused selection is not a commit");
+        s.answer = TC_COMMIT_DONE;
+        check(tc_find_firing_selected(p, 0, &h, &ops, NULL, got, 3) == TC_DECIDED_ADMITTED &&
+              s.commits == 1 && got[0] == take && got[1] == read && got[2] == read && got[3] == 999 &&
+              !s.live[take] && s.live[read] && find(t, &s, "(pair 1)") != 999,
+              "take and both reads returned in order and the actual publication committed once");
         tc_program_free(p); tc_terms_free(t);
     }
 

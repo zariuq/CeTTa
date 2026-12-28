@@ -65,20 +65,55 @@
       (() (let $_restart (lean:allow $budget "no-evidence")
             (search:ordinary-value $goal $kind $info $e $claims $after $budget))))))
 
+; A reflexivity claim at Nat can have a small separating observation
+; even when ordinary comparison would expand a shared computation.
+; Inspect only matching product and abstraction domains here. The
+; reader checks the actual endpoints, scopes and all proposed lines.
+(= (search:natural-goal (Value "thm" (Constant $_name $_us $type) $term $_claims))
+   (search:natural-body $type $term))
+
+(= (search:natural-body $type $term)
+   (case (kernel:form $type)
+     (((Pi $domain $body)
+       (let (Lam $domain $value) (kernel:form $term)
+         (search:natural-body $body $value)))
+      ; Look at the submitted syntax only. Expanding a definition here
+      ; could allocate nodes in the reader, even on a failed proposal.
+      ((App $f $y)
+       (let* (((App $g $x) (kernel:form $f)) ((App $eq $a) (kernel:form $g))
+              ((Const $e ((Succ Zero))) (kernel:form $eq)) (("Eq") (lean:get &lean:kernel-names $e))
+              ((Const $n ()) (kernel:form $a)) (("Nat") (lean:get &lean:kernel-names $n))
+              ((App $h $point) (kernel:form $term)) ((App $refl $a) (kernel:form $h))
+              ((Const $r ((Succ Zero))) (kernel:form $refl)) (("Eq" "refl") (lean:get &lean:kernel-names $r)))
+         (if (== $point $x) true (== $point $y)))))))
+
+; The short turn is a search policy. If it finds no separating
+; evidence, restart ordinary comparison with the requested allowance.
+(= (search:natural-observation (Value "thm" (Constant $_name $_us $type) $_term $_claims) $work)
+   (let* (($_start (lean:allow $work "work-limit")) ($target (lean:from-kernel $type)))
+     (case (lean:force $target)
+       (((Pi $_domain $_body) (search:open-target $target () $work))
+        ((App $_fn $_arg)
+         (let* (((Spine $_eq $_op ($_a $x $y)) (lean:spine $target ()))
+                ($apart (search:offsets $x $y "work-limit")))
+           (search:say $apart Finished $work)))))))
+
 ; A full comparison of two containers can spend its allowance on
 ; parts irrelevant to the first observable difference. Give the
 ; ordinary proof the first turn. If that turn runs out, try a typed
 ; observation before giving the proof its full allowance.
 (= (search:ordinary-value $goal $kind $info $e $claims $after $budget)
    (let* (($_hint (collapse (search:let-hint $info $e $claims)))
+          ($natural (if (> $budget 4096) (collapse (search:natural-goal $goal)) ()))
           ($short (if (> $budget 65536) (collapse (search:observable $goal)) ()))
-          ($first (if (== $short (true)) 65536 $budget))
+          ($first (if (== $natural (true)) 4096 (if (== $short (true)) 65536 $budget)))
           ($found (collapse (lean:declaration $kind $info $claims $first))))
      (case $found
        (((cons (Proofs $t $v $lets) ())
          (search:say (Proof (By $t) (By $v) $lets) $after $budget))
         (() (let* ((true (< $first $budget)) ("work-limit" (get-state &lean:phase)))
-              (case (search:try-apart $after $goal)
+              (case (if (== $natural (true)) (collapse (search:natural-observation $goal $first))
+                        (search:try-apart $after $goal))
                 (((cons $result ()) $result)
                  (() (let* (($_again (lean:begin $budget))
                             ($_reset (collapse (search:let-hint $info $e $claims)))
@@ -275,9 +310,10 @@
       ($_ (let* (((Spine $_eq (Global ("Eq") $_ls $_t $_r) ($e $l $r)) (lean:spine $t ()))
                  ($nat (lean:constant ("Nat") ())) (true (lean:identical $e $nat))
                  ($scope (lean:each (|-> ($v) (let (Local $_n $p) $v (By $p))) $vars))
-                 ($i (search:open-normal $nat $scope $l))
+                 ((Observation $head1 $arg1 $i) (search:open-normal $nat $scope $l))
                  ($_next (lean:allow $budget "no-evidence"))
-                 ($j (search:open-normal $nat $scope $r)))
+                 ((Observation $head2 $arg2 $j) (search:open-normal $nat $scope $r))
+                 (false (if (== $head1 $head2) (lean:identical $arg1 $arg2) false)))
             (search:say (Apart $i $j) Finished $budget))))))
 
 (= (search:open-normal $a $scope $e)
@@ -287,12 +323,11 @@
           ((Reduced $v $_u $_i) $initial)
           ($result (if (== (lean:motion $v) Stuck) $initial (lean:go-on $initial (lean:ask (Whnf $v)))))
           ((Reduced $w $s $j) $result)
-          ((App $f $arg) (lean:force $w)) ((Proj $_owner $_field $_obj) (lean:force $f))
+          ((App $f $arg) (lean:force $w)) ((Proj $owner $field $_obj) (lean:force $f))
           ((Typed $_a $k) (lean:fit (Typed $s $j) $a))
-          ($at (if (== (lean:motion $arg) Stuck) (lean:infer $arg)
-                   (lean:typed-reduction (lean:ask (Whnf $arg)))))
-          ((Typed $_b $h) (lean:fit $at $a)))
-     (At $scope (By $k) (By $h))))
+          ((Reduced $observed $ty $step) (search:head-equation $arg))
+          ((Typed $_b $h) (lean:fit (Typed $ty $step) $a)))
+     (Observation (Field $owner $field) $observed (At $scope (By $k) (By $h)))))
 
 (= (search:substitute-iteration $e)
    (let $_work (lean:charge 1)

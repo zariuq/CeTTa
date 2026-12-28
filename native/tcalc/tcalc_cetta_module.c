@@ -46,6 +46,7 @@
 
 #include "tcalc_cetta_module.h"
 #include "native/regular_token_compiler_v1.h"
+#include "tcalc_atom_tag.h"
 #include "tcalc_binder.h"
 #include "tcalc_cli.h"
 #include "tcalc_collection.h"
@@ -1326,9 +1327,8 @@ static Atom *tcalc_tc_to_atom(const TcTerms *terms, TcTerm bool_sym,
     case TC_INTEGER:
         return atom_int(a, tc_value(terms, t));
     case TC_BINDING: {
-        int64_t operation = tc_value(terms, t);
-        if (operation <= TC_BINDER_LAMBDA && operation >= TC_BINDER_APPLY)
-            return atom_internal_tag(a, (CettaInternalTag)(CETTA_INTERNAL_TAG_TCALC_LAMBDA - 1 - operation));
+        CettaInternalTag tag;
+        if (tc_atom_tag(tc_value(terms, t), &tag)) return atom_internal_tag(a, tag);
         return NULL;
     }
     case TC_BIG_INTEGER:

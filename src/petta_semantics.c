@@ -1,4 +1,5 @@
 #include "petta_semantics.h"
+#include "petta_places.h"
 #include "eval.h"
 #include "fallible_alloc.h"
 #include "grounded.h"
@@ -6040,6 +6041,8 @@ bool petta_semantics_lambda_arity(
         const Atom *atom, CettaExprLen *arity) {
     if (arity)
         *arity = 0u;
+    if (petta_place_template_view(atom, NULL))
+        return petta_place_template_arity(atom, arity);
     PettaCallableIdentity identity;
     if (!atom_petta_callable_identity(atom, &identity))
         return false;
@@ -6102,6 +6105,17 @@ bool petta_semantics_is_canonical_closure(const Atom *atom) {
 
 bool petta_semantics_closure_remaining(const Atom *atom,
                                        CettaExprLen *remaining) {
+    PettaPlaceClosureView pcv;
+    if (petta_place_closure_view(atom, &pcv)) {
+        PettaPlaceTemplateView tv;
+        if (!petta_place_template_view(pcv.template_atom, &tv))
+            return false;
+        if (tv.params->expr.len < pcv.applied_len)
+            return false;
+        if (remaining)
+            *remaining = tv.params->expr.len - pcv.applied_len;
+        return true;
+    }
     Atom *base = NULL;
     Atom *bound = NULL;
     if (!petta_semantics_partial_view(atom, &base, &bound))

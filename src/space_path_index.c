@@ -3057,6 +3057,7 @@ typedef struct {
     CettaCount len, cap;
     /* Leading occurrences known removed by mark. */
     CettaCount front;
+    uint32_t i32;  /* bit zero marks a computed universal property */
 } HeadPosting;
 
 struct CettaSpaceHeadIndex {
@@ -3248,8 +3249,10 @@ static bool head_index_add_occurrence(CettaSpaceHeadIndex *index, AtomId id,
     case HEAD_OCCURRENCE_KEYED:
     case HEAD_OCCURRENCE_OPEN: {
         /* Finding the posting may grow the postings. */
-        uint32_t id = head_posting_get(index, key);
-        return id != HEAD_NONE && head_posting_append(&index->postings[id], slot);
+        uint32_t posting = head_posting_get(index, key);
+        if (posting == HEAD_NONE) return false;
+        index->postings[posting].i32 = 0;
+        return head_posting_append(&index->postings[posting], slot);
     }
     }
     return false;
@@ -3329,6 +3332,62 @@ CettaSpaceHeadIndex *space_head_index_prepare(Space *space) {
     if (!state->head_index)
         state->head_index = head_index_build(space);
     return state->head_index;
+}
+
+static bool int32_field(const TermUniverse *u, AtomId id) {
+    const CettaTermHdr *h = tu_hdr(u, id);
+    if (!h || h->tag != ATOM_GROUNDED || h->subtag != GV_INT) return false;
+    int64_t value = tu_int(u, id);
+    return value >= INT32_MIN && value <= INT32_MAX;
+}
+
+/* Intersect observations of the indexed rows. Removing any subset
+ * preserves the result, even if a swap changes positions. A new row
+ * invalidates its head, and an open candidate blocks specialization.
+ * Compaction and replacement use the index's usual invalidation law. */
+uint32_t space_head_i32_columns(Space *space, SymbolId head, CettaExprLen length) {
+    if (!space || head == SYMBOL_ID_NONE || length < 2 || length > 32 ||
+        CETTA_COORDINATION_ACTIVE() || space->renamed_view || space->imported_len ||
+        space_has_dependencies(space) || space_has_proof_image(space, SYMBOL_ID_NONE))
+        return 0;
+    CettaSpaceHeadIndex *idx = space_head_index_prepare(space);
+    if (!idx || idx->postings[HEAD_EVERY].len) return 0;
+    uint32_t open = head_posting_find(idx, head_key(SYMBOL_ID_NONE, length));
+    if (open != HEAD_NONE && idx->postings[open].len) return 0;
+    const TermUniverse *u = idx->universe;
+    uint32_t mask = (UINT32_MAX >> (32u - length)) & ~UINT32_C(1);
+    uint32_t pos = head_posting_find(idx, head_key(head, length));
+    if (pos != HEAD_NONE) {
+        HeadPosting *p = &idx->postings[pos];
+        if (!p->i32) {
+            size_t width = cetta_atom_id_storage_width_bytes_from_bits(space->native.atom_id_width_bits);
+            const uint64_t *marks = space->native.marked ? space->native.marks : NULL;
+            for (CettaCount n = p->front; mask && n < p->len; ++n) {
+                CettaIndex at = p->slots[n];
+                if (marks && at < space->native.mark_occurrences &&
+                    ((marks[at >> 6] >> (at & 63u)) & 1u)) continue;
+                AtomId id = cetta_atom_id_storage_load_bits(
+                    space->native.atom_ids + (size_t)at * width, space->native.atom_id_width_bits);
+                const CettaTermHdr *row = tu_hdr(u, id);
+                if (!row || row->tag != ATOM_EXPR || row->sym_or_head != head ||
+                    (row->aux32 & CETTA_TERM_HDR_DATA_MASK) != length) return 0;
+                for (uint32_t k = 1; k < length; ++k)
+                    if ((mask & (1u << k)) && !int32_field(u, tu_child_from_header(u, row, k)))
+                        mask &= ~(1u << k);
+            }
+            p->i32 = mask | 1u;
+        }
+        mask &= p->i32;
+    }
+    if (!mask || !space_dense_facts(space)) return mask;
+    /* Kept facts are disjoint from the ordinary posting. Their shared
+     * dictionary is an over-approximation of every column. */
+    SpaceDenseForm form;
+    if (!space_dense_form(space, head, &form) || form.deep ||
+        form.arity != length - 1 || !form.table) return 0;
+    for (uint32_t i = 0; i < form.table->len; ++i)
+        if (!int32_field(u, form.table->ids[i])) return 0;
+    return mask;
 }
 
 static int head_occurrence_compare(const void *left, const void *right) {

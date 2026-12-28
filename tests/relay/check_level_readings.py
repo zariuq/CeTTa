@@ -44,12 +44,12 @@ class NonSynthesizing(TypeFailure):
 # typed Pi/Sigma eta is intentionally outside this minimal oracle).
 
 def to_core(expr, ctx=()):
-    """Convert surface MeTTa syntax to de Bruijn tuples (resolving innermost shadowed binders)."""
+    """Convert source MeTTa syntax to de Bruijn tuples (resolving innermost shadowed binders)."""
     if isinstance(expr, S):
         if expr.text in ctx:
             return ("var", ctx[::-1].index(expr.text))
         return ("const", expr.text)
-    check(isinstance(expr, tuple) and expr and isinstance(expr[0], S), f"bad surface expr: {expr!r}")
+    check(isinstance(expr, tuple) and expr and isinstance(expr[0], S), f"bad source expr: {expr!r}")
     op = expr[0].text
     if op == "Sort":
         check(len(expr) == 2 and isinstance(expr[1], int) and expr[1] >= 0, f"bad Sort: {expr!r}")
@@ -83,7 +83,7 @@ def to_core(expr, ctx=()):
     if op == "Id":
         check(len(expr) == 4, f"bad Id: {expr!r}")
         return ("Id", to_core(expr[1], ctx), to_core(expr[2], ctx), to_core(expr[3], ctx))
-    raise AssertionError(f"unsupported surface head {op!r} in {expr!r}")
+    raise AssertionError(f"unsupported source head {op!r} in {expr!r}")
 
 
 def shift(term, delta, cutoff=0):
@@ -366,7 +366,7 @@ def self_test_python_oracle():
               f"native checking-mode regression on {name}")
 
 
-# --- Surface hygiene & verification ---
+# --- Source checks ---
 
 def example_parts():
     marker = "; --- SUMMARY ---"
@@ -396,7 +396,7 @@ def check_hygiene(forms, section, allow_eq_heads):
             check(head.text not in PROTECTED_BUILTINS, f"{section} shadows builtin {head.text!r}")
 
 
-def verify_surface():
+def verify_source():
     header_text, summary_text = example_parts()
     header_forms = parse_sexprs(header_text, source=f"{EXAMPLE}:header")
     summary_forms = parse_sexprs(summary_text, source=f"{EXAMPLE}:summary")
@@ -702,7 +702,7 @@ def main():
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
     self_test_python_oracle()
-    verify_surface()
+    verify_source()
     verify_example(binary)
     verify_coupled_oracle(binary)
     print("PASS: level_readings example, coupled bidirectional Python checker (22x2 matrix), native vs Dependent & controls")

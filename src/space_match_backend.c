@@ -3,6 +3,7 @@
 #include "term_universe.h"
 
 #include "space.h"
+#include "space_source.h"
 #include "eval.h"
 #include "fallible_alloc.h"
 #include "lang.h"
@@ -1765,13 +1766,24 @@ static bool native_count_flat_linear(
     if (examined)
         *examined = 0u;
     if (!s || !scratch || !pattern || !count || !examined ||
-        s->overlay_base ||
+        (s->overlay_base && !space_reads_source(s)) ||
         (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
          s->match_backend.kind !=
              SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) ||
         !s->native.universe ||
         !native_pattern_is_flat_linear(pattern)) {
         return false;
+    }
+    uint64_t earlier = 0, visited = 0;
+    if (s->overlay_base) {
+        if (atom_structural_may_have_list_carrier(pattern) ||
+            !space_source_count(s, pattern->expr.elems, pattern->expr.len, &earlier, &visited))
+            return false;
+        if (!s->native.len) {
+            *count = earlier;
+            *examined = visited;
+            return true;
+        }
     }
     /*
      * A cold one-shot aggregate must not build and decode the complete
@@ -1798,13 +1810,13 @@ static bool native_count_flat_linear(
      * reads no order, so the atoms it hands over are counted as they come. */
     bool selected = space_is_priority(s) &&
         space_priority_candidates(s, pattern, &candidates, &candidate_len);
-    if (!selected)
+    if (!s->overlay_base && !selected)
         selected = native_count_suffix_candidates(
             s, pattern, &candidates, &candidate_len);
-    if (!selected && warm && !state->match_trie)
+    if (!s->overlay_base && !selected && warm && !state->match_trie)
         selected = space_path_index_prefix_candidates(
             s, pattern, true, &candidates, &candidate_len);
-    bool indexed = selected || native_count_index_ready(s, rigid);
+    bool indexed = !s->overlay_base && (selected || native_count_index_ready(s, rigid));
     /* The trie holds live atoms only, so its counts and candidates need no
      * contraction; a scan reads atoms by logical position and does. */
     if (!indexed)
@@ -1842,7 +1854,7 @@ static bool native_count_flat_linear(
             break;
         }
         AtomId candidate_id =
-            space_get_atom_id_at64(s, logical_index);
+            space_match_backend_get_atom_id_at64(s, logical_index);
         /* A carrier (cons cells, a list pattern) is counted by no reading
          * of its encoding, and an atom holding one meets a nested expression
          * of the pattern as the list it spells, which only PeTTa's unifier
@@ -1858,7 +1870,8 @@ static bool native_count_flat_linear(
         if (!header) {
             CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
             Atom *candidate =
-                space_get_at64(s, logical_index);
+                s->overlay_base ? space_match_backend_get_at64(s, logical_index)
+                                : space_get_at64(s, logical_index);
             Bindings bindings;
             bindings_init(&bindings);
             bool matched = candidate &&
@@ -1935,8 +1948,9 @@ static bool native_count_flat_linear(
     free(candidates);
     if (!supported)
         return false;
-    *count = matches;
-    *examined = candidate_len;
+    if (matches > UINT64_MAX - earlier || candidate_len > UINT64_MAX - visited) return false;
+    *count = earlier + matches;
+    *examined = visited + candidate_len;
     return true;
 }
 
@@ -2074,7 +2088,7 @@ static bool native_count_flat_linear_view(
     if (examined)
         *examined = 0u;
     if (!s || !scratch || !view || !count || !examined ||
-        s->overlay_base ||
+        (s->overlay_base && !space_reads_source(s)) ||
         (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
          s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) ||
         !s->native.universe) {
@@ -2091,6 +2105,15 @@ static bool native_count_flat_linear_view(
     if (!native_prepare_flat_linear_view(
             view, open_bindings, columns, column_count)) {
         return false;
+    }
+
+    if (s->overlay_base) {
+        /* A sealed prefix reads only the resolved coordinates. A native
+         * tail reuses the ordinary flat matcher for its unsealed values. */
+        if (!s->native.len)
+            return space_source_count(s, columns, column_count, count, examined);
+        Atom *resolved = atom_expr(scratch, columns, column_count);
+        return native_count_flat_linear(s, scratch, resolved, count, examined);
     }
 
     SpaceMatchNativeState *state = &s->match_backend.native;
@@ -7473,6 +7496,10 @@ static bool imported_shadow_refresh_from_projection(Space *s) {
             }
         }
     }
+    if (!space_prepare_projected_births(s, st->projected_len)) {
+        free(next_ids);
+        return false;
+    }
     /* Projection can enumerate the same remaining occurrences in a new
      * order. Index positions belong to the replaced native view; the type
      * evidence beside the copies stays with their terms. */
@@ -7483,6 +7510,7 @@ static bool imported_shadow_refresh_from_projection(Space *s) {
     s->native.atom_ids = next_ids;
     s->native.atom_id_width_bits = next_bits;
     s->native.start = 0;
+    space_publish_projected_births(s, st->projected_len);
     s->native.len = st->projected_len;
     s->native.cap = st->projected_len;
     space_occurrences_hold(s);
@@ -10726,6 +10754,8 @@ bool space_engine_carries(SpaceEngine engine, SpaceKind kind) {
 }
 
 bool space_match_backend_accepts_space(const Space *s, SpaceEngine kind) {
+    if (s && (s->source || space_reads_source(s)))
+        return kind == SPACE_ENGINE_NATIVE || kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT;
     return s && space_engine_carries(kind, s->kind);
 }
 
@@ -11127,6 +11157,7 @@ CettaIndex space_match_candidates64(Space *s, Atom *pattern, CettaIndex **out) {
 CettaIndex space_view_candidates64(Space *s, Atom *pattern, CettaIndex **out) {
     CETTA_SCOPED_SPACE_OBSERVE(view_candidates, s);
     *out = NULL;
+    if (s->source) return space_source_positions(s->source, pattern, out);
     Space *base = (Space *)s->overlay_base;
     CettaIndex *positions = NULL;
     CettaIndex count = 0u, next = 0u, end = space_view_length64(s);
@@ -11540,7 +11571,7 @@ static void overlay_subst_query(Space *s, Arena *a, Atom *query,
     bool base_matches_have_physical_indices =
         base->match_backend.kind == SPACE_ENGINE_NATIVE ||
         base->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT;
-    if (s->overlay_removed_base_len == 0 && !space_is_ordered(s) &&
+    if (!base->source && s->overlay_removed_base_len == 0 && !space_is_ordered(s) &&
         (base_is_fully_visible || base_matches_have_physical_indices)) {
         SubstMatchSet base_matches;
         /* The outer composed query appends dependencies once. This walk

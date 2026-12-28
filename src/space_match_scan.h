@@ -234,7 +234,7 @@ static inline SpaceReadToken space_match_scan_read(const SpaceMatchScan *scan) {
     return scan->cursor.read;
 }
 /* Whether a match of SPACE may be read by a scan: a space of the native
- * engine, read in place (no overlay), whose dependencies are too.  A scan
+ * engine, optionally over a frozen prefix, with native dependencies. A scan
  * may still decline when it opens. */
 bool space_match_scan_admits(const Space *space);
 /* Whether a scan in module order reads SPACE as the native engine's own

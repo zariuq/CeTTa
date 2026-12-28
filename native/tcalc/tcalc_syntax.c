@@ -824,6 +824,17 @@ static TcTerm outside_term(Reader *r, TcTerms *t, const Form *f, Scope *scope) {
     return term;
 }
 
+static bool bound_spelling(const TermReading *around, const Form *f, uint32_t *position) {
+    for (uint32_t i = 0; i < around->binders; ++i) {
+        const Form *b = around->binder[around->binders - 1 - i];
+        if (b && b->length == f->length + 1 && !memcmp(b->text, f->text, f->length)) {
+            if (position) *position = i;
+            return true;
+        }
+    }
+    return false;
+}
+
 /* A form without parts. A lexical binder contributes one de Bruijn position.
  * Rule variables still name unknowns in the enclosing frame, even when used
  * below that binder. */
@@ -831,11 +842,8 @@ static TcTerm single_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
     const TermReading *around = &r->reading;
     switch (f->kind) {
     case F_SYMBOL: {
-        for (uint32_t index = 0; index < around->binders; ++index) {
-            const Form *binder = around->binder[around->binders - 1 - index];
-            if (binder && binder->length == f->length + 1 && !memcmp(binder->text, f->text, f->length))
-                return bound_term(t, index);
-        }
+        uint32_t position;
+        if (bound_spelling(around, f, &position)) return bound_term(t, position);
         bool nominal = scope->receipt_names && f->text[0] == '@';
         if (f->length > 1 && (f->text[0] == '^' || nominal) && isdigit((unsigned char)f->text[1])) {
             uint64_t number = 0;
@@ -945,6 +953,16 @@ static bool open_term(Reader *r, const Form *f, const Scope *scope, bool in_rule
         list.next = 1;
     } else if (head && scope->judgment && head->kind == F_VARIABLE) {
         list.operation = TC_BINDER_APPLY;
+    } else if (head && f->count == 2 && (is_word(r, head, "@") || is_word(r, head, "*")) &&
+               !bound_spelling(reading, head, NULL)) {
+        list.operation = is_word(r, head, "@") ? TC_BINDER_QUOTE : TC_BINDER_DROP;
+        list.next = 1;
+    } else if (head && !scope->judgment && !scope->receipt_names &&
+               is_word(r, head, "@tuple") && !bound_spelling(reading, head, NULL)) {
+        /* In a field store @tuple quotes an ordinary head. The judgment
+         * reader keeps its tuple marker until operator interpretation,
+         * so (@tuple f x) and ((f) x) both differ from (f x). */
+        list.next = 1;
     } else if (head && is_word(r, head, "@apply")) {
         if (f->count < 2) return fail(r, f->line, f->column, "@apply expects a function");
         list.operation = TC_BINDER_APPLY;
@@ -1011,7 +1029,10 @@ static TcTerm close_term(Reader *r, TcTerms *t, Scope *scope) {
     if (syntax && count && tc_kind(t, items[0]) == TC_EXPRESSION && !(items[0] = tc_tagged_head(t, items[0], count, 0)))
         return 0;
     out = syntax ? tc_expression(t, items, count) : tc_binding_form(t, list.operation, items, count);
-    scope->spelling = labels ? tc_spell(t, out, NULL, 0, labels, count + !syntax) : 0;
+    if (tc_inverse_tag(list.operation) && tc_binder_tag(t, items[0]) == tc_inverse_tag(list.operation))
+        scope->spelling = labels ? tc_spell_child(t, labels[1], 1) : 0;
+    else
+        scope->spelling = labels ? tc_spell(t, out, NULL, 0, labels, count + !syntax) : 0;
     if (scope->judgment_value && syntax && count && !t->failed) {
         TcTerm value = collection_value(r, t, f, out, &scope->spelling);
         scope->rearranged |= value != out;

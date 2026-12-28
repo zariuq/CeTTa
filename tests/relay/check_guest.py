@@ -213,7 +213,7 @@ def documents(binary):
 
 
 def exact_labels(binary):
-    # Lam and Sort have special meanings on Relay's ordinary surface.
+    # Lam and Sort have special meanings on Relay's ordinary syntax.
     alias = """Module Alias {
  Theory TermsOf() {
   Types { Expr; }

@@ -250,6 +250,7 @@ static void reset_graph(LeanKernel *k, LeanTerm parameters) {
     lean_end_evaluation(k);
     k->parameters = parameters;
     k->graph.size = k->graph.input_count = 0;
+    k->graph.support_only = false;
     k->graph.reads.count = k->graph.reads.used = 0;
     k->graph.formation = k->graph.witness = 0;
     if (k->graph.history) {
@@ -304,6 +305,7 @@ static bool same_member(const LeanPositiveHistory *h, const LeanDecl *d) {
 static bool admissible_prefix(const LeanKernel *k, const LeanGraph *g, LeanTerm params) {
     const LeanPositiveHistory *h = g->history;
     return h && h->reusable && h->owner == k && h->terms == k->terms &&
+        g->support_only == (k->support_only && !k->checking_equations) &&
         h->collection == k->terms->collections && h->version == k->version &&
         h->policy == k->policy && h->parameters == params &&
         h->declarations && h->declarations <= k->count && h->checked &&
@@ -403,6 +405,9 @@ void lean_start_value(LeanKernel *k, const LeanDecl *next) {
     }
     h = g->history;
     if (h && eligible) {
+        /* Inductive admission and replay inspect individual premises.
+         * Only a graph of ordinary declarations can erase their links. */
+        g->support_only = k->support_only && !k->checking_equations;
         h->active = true;
         h->reusable = false;
         h->owner = k;

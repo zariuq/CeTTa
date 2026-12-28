@@ -196,6 +196,196 @@ static char *atoms_text(const TcTerms *terms, const TcTerm *atoms, size_t n, TcN
     return text;
 }
 
+/* Run traces often display the same atoms at many consecutive steps.
+ * For a dense set of repeated terms, rank the distinct renderings once
+ * and count their occurrences per state. Binder spellings can differ
+ * between copies, so they keep the occurrence-sensitive printer. */
+typedef struct {
+    TcTerm id;
+    char *text;
+    size_t bytes, copies, prefix, live;
+} RunWord;
+
+static int word_order(const void *p, const void *q) {
+    return strcmp(((const RunWord *)p)->text, ((const RunWord *)q)->text);
+}
+
+/* The byte offsets of a sorted rendering form prefix sums by rank.
+ * Keep these sums in a Fenwick tree. Each edit moves one suffix of
+ * the line. It never consults the order used to choose a successor. */
+static void add_width(RunWord *words, size_t n, size_t index, size_t change) {
+    for (; index < n; index |= index + 1) words[index].prefix += change;
+}
+
+static size_t word_offset(const RunWord *words, size_t index) {
+    size_t before = 0;
+    for (; index; index &= index - 1) before += words[index-1].prefix;
+    return before;
+}
+
+static void write_copies(char *at, const RunWord *w, size_t n) {
+    for (; n; --n) {
+        *at++ = ' ';
+        memcpy(at, w->text, w->bytes);
+        at += w->bytes;
+    }
+}
+
+/* Reserve and validate before the first write. The ordinary printer
+ * remains available when this representation would be expensive. */
+static bool edited_run(FILE *out, const TcRunEdit *edit, size_t edits, size_t states,
+                       RunWord *words, size_t used, RunWord *const *by_id) {
+    size_t length = 0;
+    for (size_t j = 0; j < used; ++j) {
+        RunWord *w = &words[j];
+        size_t width = w->bytes + 1;
+        if (w->copies > (SIZE_MAX - length) / width) return false;
+        size_t bytes = width * w->copies;
+        add_width(words, used, j, bytes);
+        length += bytes;
+        w->live = w->copies;
+    }
+    size_t cap = length, after = length;
+    for (size_t k = 0; k < edits; ++k) {
+        RunWord *w = by_id[edit[k].atom];
+        size_t width = w->bytes + 1;
+        int32_t count = edit[k].amount;
+        if (count < 0) {
+            size_t gone = (size_t)-(int64_t)count;
+            if (gone > w->live) return false;
+            w->live -= gone;
+            after -= gone * width;
+        } else {
+            if ((size_t)count > (SIZE_MAX - after) / width) return false;
+            w->live += (size_t)count;
+            after += (size_t)count * width;
+            if (cap < after) cap = after;
+        }
+    }
+    if (cap > SIZE_MAX - 8) return false;
+    char *line = malloc(cap + 8);
+    if (!line) return false;
+    memcpy(line, "(state", 6);
+    char *data = line + 6, *at = data;
+    for (size_t j = 0; j < used; ++j) {
+        write_copies(at, words+j, words[j].copies);
+        at += words[j].copies * (words[j].bytes + 1);
+    }
+    size_t k = 0;
+    for (size_t i = 0; i < states; ++i) {
+        for (; k < edits && edit[k].outcome == i; ++k) {
+            RunWord *w = by_id[edit[k].atom];
+            size_t rank = (size_t)(w - words), pos = word_offset(words, rank);
+            int32_t count = edit[k].amount;
+            size_t remove = count < 0 ? (size_t)-(int64_t)count * (w->bytes + 1) : 0;
+            size_t insert = count > 0 ? (size_t)count * (w->bytes + 1) : 0;
+            memmove(data + pos + insert, data + pos + remove, length - pos - remove);
+            if (insert) write_copies(data + pos, w, (size_t)count);
+            /* The difference is in unsigned arithmetic. Each affected
+             * sum contains at least the bytes being taken out. */
+            add_width(words, used, rank, insert - remove);
+            length += insert - remove;
+        }
+        data[length] = ')';
+        data[length+1] = '\n';
+        fwrite(line, 1, length + 8, out);
+    }
+    free(line);
+    return true;
+}
+
+static bool rank_run_words(const TcTerms *terms, const TcOutcomes *o,
+                           TcNotation notation, size_t n, char **text,
+                           FILE *out, bool *printed) {
+    if (n < 3 || tc_terms_have_binding(terms)) return false;
+    size_t edits = 0;
+    const TcRunEdit *edit = tc_outcome_edits(o, &edits);
+    size_t lists = edit ? 1 : n;
+    size_t total = 0;
+    TcTerm high = 0;
+    for (size_t i = 0; i < lists; ++i) {
+        size_t count;
+        const TcTerm *atoms = tc_outcome_atoms(o, i, &count);
+        if (total > SIZE_MAX - count || tc_listed_spellings(terms, o, i, false)) return false;
+        total += count;
+        for (size_t j = 0; j < count; ++j)
+            if (atoms[j] > high) high = atoms[j];
+    }
+    if (edit) {
+        if (edits > SIZE_MAX - total) return false;
+        total += edits;
+        for (size_t k = 0; k < edits; ++k)
+            if (edit[k].atom > high) high = edit[k].atom;
+    }
+    if (!total || total / lists > SIZE_MAX / 4 || (edit ? high > 4*total : high > total/2))
+        return false;
+    size_t cap = edit ? total : 4 * (total / n);
+    if (!cap || cap > SIZE_MAX / sizeof(RunWord)) return false;
+    RunWord **by_id = calloc((size_t)high + 1u, sizeof(*by_id));
+    RunWord *words = calloc(cap, sizeof(*words));
+    size_t used = 0;
+    bool ok = false;
+    if (!by_id || !words) goto done;
+    for (size_t i = 0; i < lists + (edit != NULL); ++i) {
+        size_t count = edits;
+        const TcTerm *atoms = i < lists ? tc_outcome_atoms(o, i, &count) : NULL;
+        for (size_t j = 0; j < count; ++j) {
+            TcTerm id = atoms ? atoms[j] : edit[j].atom;
+            if (by_id[id]) {
+                if (edit && atoms) ++by_id[id]->copies;
+                continue;
+            }
+            if (used == cap) goto done;
+            RunWord *w = by_id[id] = &words[used++];
+            w->id = id;
+            w->copies = edit && atoms;
+            w->text = term_text(terms, id, notation, tc_spelling(terms, id));
+            if (!w->text) goto done;
+            w->bytes = strlen(w->text);
+        }
+    }
+    qsort(words, used, sizeof(*words), word_order);
+    for (size_t j = 0; j < used; ++j) by_id[words[j].id] = &words[j];
+    if (edit) {
+        *printed = ok = edited_run(out, edit, edits, n, words, used, by_id);
+        goto done;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        size_t count, bytes = 1u;
+        const TcTerm *atoms = tc_outcome_atoms(o, i, &count);
+        for (size_t j = 0; j < count; ++j) {
+            RunWord *w = by_id[atoms[j]];
+            if (w->bytes >= SIZE_MAX - bytes) goto done;
+            bytes += w->bytes + 1u;
+            ++w->copies;
+        }
+        char *at = text[i] = malloc(bytes);
+        if (!at) goto done;
+        for (size_t j = 0; j < used; ++j) {
+            RunWord *w = &words[j];
+            while (w->copies) {
+                *at++ = ' ';
+                memcpy(at, w->text, w->bytes);
+                at += w->bytes;
+                --w->copies;
+            }
+        }
+        *at = 0;
+    }
+    ok = true;
+done:
+    for (size_t i = 0; i < used; ++i) free(words[i].text);
+    free(words);
+    free(by_id);
+    if (!ok) {
+        for (size_t i = 0; i < n; ++i) {
+            free(text[i]);
+            text[i] = NULL;
+        }
+    }
+    return ok;
+}
+
 /* The interpretation line: every choice the run made, including the ones
  * nobody named.  The region is a choice of every and unique, the schedule of
  * a run, and are printed where they are made. */
@@ -279,15 +469,19 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation 
     size_t n = tc_outcomes_count(o);
     char **text = calloc(n ? n : 1, sizeof *text);
     bool ok = text != NULL;
-    for (size_t i = 0; ok && i < n; i++) {
+    bool printed = false;
+    bool ranked = ok && how->observe == TC_OBSERVE_RUN &&
+        how->shortcuts == TC_SHORTCUTS_TAKEN && rank_run_words(terms, o, notation, n, text, out, &printed);
+    for (size_t i = 0; ok && !ranked && i < n; i++) {
         size_t atoms;
         const TcTerm *atom = tc_outcome_atoms(o, i, &atoms);
         ok = (text[i] = atoms_text(terms, atom, atoms, notation, tc_listed_spellings(terms, o, i, false))) != NULL;
     }
     if (ok) {
-        if (how->observe == TC_OBSERVE_RUN)   /* the run's states, in their order */
-            for (size_t i = 0; i < n; i++) fprintf(out, "(state%s)\n", text[i]);
-        else {
+        if (how->observe == TC_OBSERVE_RUN) {   /* the run's states, in their order */
+            if (!printed)
+                for (size_t i = 0; i < n; i++) fprintf(out, "(state%s)\n", text[i]);
+        } else {
             qsort(text, n, sizeof *text, text_order);   /* an order of printing only */
             for (size_t i = 0; i < n; i++) fprintf(out, "(outcome%s)\n", text[i]);
         }

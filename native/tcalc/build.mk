@@ -93,17 +93,17 @@ ifeq ($(ENABLE_JSON_GSLT),0)
 SRC += native/json_direct_v1.c
 endif
 
-TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_functional.h tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_notation.h \
+TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_functional.h tcalc_core.h tcalc_find.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_notation.h \
 	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_digits.h tcalc_natural.h tcalc_binder.h tcalc_spelling.inc tcalc_term_memo.h tcalc_memory.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_numbers.h tcalc_names.h tcalc_conclusions.h tcalc_construct.h tcalc_frontier.h tcalc_judgments.inc tcalc_computed.inc tcalc_sessions.inc tcalc_judgment_names.inc tcalc_relation_calls.inc tcalc_presentations.inc tcalc_pool.h tcalc_cursor.h tcalc_binary.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \
 	native/kernel/kernel.h native/kernel/tcalc_bridge.h native/kernel/batch.h native/open_memstream_v1.h \
-	native/mam/cetta_mam_bucket10.h native/mam/cetta_mam_compact_index.h native/mam/cetta_mam_spine_order.h
+	native/mam/cetta_mam_bucket10.h native/mam/cetta_mam_compact_index.h native/mam/cetta_mam_spine_order.h native/mam/cetta_mam_slot_order.h native/mam/cetta_mam_joint_choices.h
 # The unit's sources: the calculus, the storage (persistent maps of atoms and
 # the stores built on them) and the run by delta it includes, and the adapter
 # of backend x86-flat.
-TCALC_UNIT = native/tcalc/tcalc_core.c native/tcalc/tcalc_store.c native/tcalc/tcalc_trie.c native/tcalc/tcalc_plan.c \
+TCALC_UNIT = native/tcalc/tcalc_core.c native/tcalc/tcalc_schedule.inc native/tcalc/tcalc_store.c native/tcalc/tcalc_trie.c native/tcalc/tcalc_plan.c \
 	native/tcalc/tcalc_delta.c \
 	native/tcalc/tcalc_flat.c native/tcalc/tcalc_kernel.c
 
@@ -117,8 +117,9 @@ TCALC_CORE_INPUTS = native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS)
 $(TCALC_CORE): $(TCALC_CORE_INPUTS) | $(CESTA)
 	@set -eu; \
 	if sh tools/generated_artifact.sh current $@.identity $@ -- $(TCALC_CORE_INPUTS); then exit 0; fi; \
-	($(TCALC_OWNERSHIP) -o tcalc_core.export.c.new $(TCALC_OWNERSHIP_FLAGS)); \
-	sh tools/generated_artifact.sh publish $@.new $@; \
+	work=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$work"' EXIT INT TERM; \
+	($(TCALC_OWNERSHIP) -o "$${work##*/}" $(TCALC_OWNERSHIP_FLAGS)); \
+	sh tools/generated_artifact.sh publish "$$work" $@; \
 	sh tools/generated_artifact.sh record $@.identity -- $(TCALC_CORE_INPUTS)
 endif
 
@@ -159,7 +160,7 @@ test-tcalc-gslt test-tcalc-gslt-strict: $(BIN) test-tcalc-scripts
 TCALC_SCRIPT_PARTS = argument_partitions family_observers formation_alternatives judgment_collections path_lifting \
 	reading_images schema_transport signature_transfers sort_formers
 # - scripts that a target of their own runs, most of them with further programs;
-TCALC_SCRIPT_TARGETED = allowances catalogues changed_pages commands commands_scaling computed_numbers computed_sorts declared_digits derivation_contexts family_rewriting first_answers \
+TCALC_SCRIPT_TARGETED = allowances avoiding catalogues changed_pages commands commands_scaling computed_numbers computed_sorts declared_digits derivation_contexts family_rewriting first_answers \
 	name_sorts nested_observatory opened_names plain_order planted_faults question_sizes question_terms random_circles random_growth relation_scopes scope_replay session_answers \
 	session_commands session_sequents session_terms sessions sort_spellings sorts_of_steps
 # - the corpus of modules and its inventory, which test-tcalc-gslt runs;

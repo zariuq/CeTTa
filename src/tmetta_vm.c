@@ -3206,7 +3206,7 @@ typedef struct {
 static bool relay_stage(RelayProposal *, TmTransaction *, const AnswerBank *);
 static int transaction_indexable(void *, Space *, const Bindings *, Atom *, Atom *);
 
-/* Read the normalized conjuncts, not the surface nesting. There must
+/* Read the normalized conjuncts after removing their original nesting. There must
  * be no evaluator callback between opening a bag and choosing rows. */
 static bool transaction_can_borrow(Atom *list) {
     if (!list || list->kind != ATOM_EXPR || list->expr.len != 2 ||
@@ -3239,7 +3239,7 @@ static CettaTransformHost transform_host(TmTransaction *transaction, const Cetta
         .take_atom = transaction_take, .evaluate = transaction_evaluate,
         .evaluate_bound = transaction_evaluate_bound, .spend = transaction_spend,
         .spend_poll_only = !cetta_eval_episode_counts(&transaction->machine->episode),
-        .decide_firing = transaction_decide};
+        .decide_firing = cetta_transform_decision_requested() ? transaction_decide : NULL};
 }
 
 static void release_transaction(TmTransaction *transaction) {

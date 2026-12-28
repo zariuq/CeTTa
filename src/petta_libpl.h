@@ -51,6 +51,9 @@ bool petta_libpl_delay_packet(const PettaLibplDelay *, Arena *, Atom *, Atom **)
  * A decision is true (1), refuted (0), still open (2) or interrupted
  * (-1). No effectful goal is called while testing a proposal. */
 Atom *petta_libpl_delay_checks(Arena *, Atom *components);
+/* A posted predicate on a new binding. 0 rejects the binding, 1
+ * discharges it, 2 requires the provider, -1 is resource failure. */
+int petta_libpl_check_wake(Arena *, const Bindings *, Atom *);
 int petta_libpl_delay_refine(Arena *, BindingsBuilder *, Atom *checks,
                              Atom *scope, bool publication, Atom **error);
 

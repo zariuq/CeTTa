@@ -5,7 +5,6 @@
 #include "space.h"
 #include "native_query.h"
 #include "symbol.h"
-#include "generated/transform_engine.generated.h"
 
 #include <stddef.h>
 
@@ -91,6 +90,11 @@ typedef enum {
     CETTA_TRANSFORM_DIALECT_HE,
 } CettaTransformDialect;
 
+/* Positive and computed ports in the search and admission interpreters
+ * must use the same matching observation of the dialect. */
+bool cetta_transform_unify_port(CettaTransformDialect dialect, Arena *arena,
+    Atom *left, Atom *right, BindingsBuilder *builder);
+
 typedef enum {
     CETTA_TRANSFORM_DECLINED = 0,
     CETTA_TRANSFORM_FIRED,
@@ -108,23 +112,22 @@ typedef enum {
  * leaves or stays unnamed; a host that raises errors raises this one. */
 bool cetta_transform_error_undo_incomplete(const Atom *error);
 
-CettaTransformEngine cetta_transform_engine(void);
-/* Process configuration, sampled once per thread like the engine setting.
+/* Process configuration, sampled once per thread.
  * Whether the protocol's decisions are checked is the entry transform.tcalc of
  * checked execution (src/checked.h). */
 bool cetta_transform_tcalc_receipts(void);
 bool cetta_transform_tcalc_terms(void);
 
-/* A finite selected interface to a Space, not a materialized store.
- * POSITION names the occurrence among the scan's; KEPT: that scan lends facts a
- * relation kept, whose positions are that scan's own
- * (space_match_scan_lends_kept). */
+/* The occurrence number survives movement between storage forms.
+ * The view guards revalidation. A position is local to the cursor
+ * whenever the scan includes a packed relation. */
 typedef struct {
     Space *space;
     SpaceReadToken view;
     CettaIndex position;
     Atom *opened;
     bool kept;
+    uint64_t number;
 } CettaTransformWitness;
 
 typedef struct {
@@ -135,6 +138,16 @@ typedef struct {
     Atom *receipt;
     bool take;
     bool exact;
+    bool writes; /* the participants of the observed region include takes */
+    /* A read of an already answered location. The immutable row is
+     * scoped to this call. Rechecking it never invokes the producer. */
+    enum {
+        CETTA_TRANSFORM_STORED,
+        CETTA_TRANSFORM_CALL,
+        CETTA_TRANSFORM_ABSENCE,
+        CETTA_TRANSFORM_SINGLETON,
+        CETTA_TRANSFORM_COLLECTION
+    } answered;
     const CettaTransformWitness *witness;
 } CettaTransformPort;
 
@@ -162,7 +175,7 @@ typedef struct {
     size_t check_count;
     Atom *publication;
     Atom *const *expected;
-    size_t expected_count;
+    size_t expected_count; /* zero for the common kernel of an empty extension */
     void *context;
     bool (*spend)(void *, uint64_t);
     /* A synchronous loan from the successful match of these exact witnessed
@@ -396,6 +409,14 @@ typedef struct {
      * DECLINED is a carrier refusal; INTERRUPTED decides no firing. */
     CettaTransformOutcome (*decide_firing)(void *context, Arena *arena,
         const CettaTransformFiring *firing, Atom **error);
+    /* An unselected rule. The search returns the actual occurrences
+     * and its publication in the loan arena. The host still owns the
+     * transaction and must revalidate the read cut before writing. */
+    CettaTransformOutcome (*find_firing)(Arena *arena,
+        const CettaTransformFiring *firing, CettaTransformWitness *selection, Atom **value);
+    /* A call with no effect, error, or suspended answer if both supplied
+     * operands are immediate signed 32-bit integers. Inspect only. */
+    bool (*total_i32)(void *context, Arena *arena, Atom *call, Atom **operands);
 } CettaTransformHost;
 
 /* `call` is (tf:fire SPACE CONJUNCTS TEMPLATE), or (tf:fire-into SPACE

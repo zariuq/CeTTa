@@ -111,7 +111,7 @@ def audit_scrutinee(expr, nat_bound, param_sym, index_sym):
     raise AssertionError(f"disallowed constructor {head!r} in scrutinee: {expr!r}")
 
 
-def verify_surface_contract():
+def verify_source_contract():
     forms = parse_sexprs(EXAMPLE.read_text(), source=str(EXAMPLE))
 
     # 1. Confirm client purity: only Dispatch (Inductive 1 ...) declared, no extra names/imports/Refs.
@@ -450,7 +450,7 @@ def main():
     args = parser.parse_args()
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
-    verify_surface_contract()
+    verify_source_contract()
     verify_example(binary)
     verify_adversarial(binary)
     print("PASS: indexed_dispatch example, inline-IndG contract, reflexivity reduction & negative controls")

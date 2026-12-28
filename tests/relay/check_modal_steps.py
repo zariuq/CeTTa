@@ -466,7 +466,7 @@ def s_to_relay_sexp(t: STerm) -> Any:
     raise CheckFailure(f"unknown STerm: {t!r}")
 
 
-def s_to_relay_surface(t: STerm, depth: int = 0) -> str:
+def s_to_relay_source(t: STerm, depth: int = 0) -> str:
     if isinstance(t, SVar):
         lvl = depth - 1 - t.idx
         if lvl < 0:
@@ -480,15 +480,15 @@ def s_to_relay_surface(t: STerm, depth: int = 0) -> str:
         return f"(Sym {render_lbl(t.label)})"
     if isinstance(t, SAbs):
         v = f"x{depth}"
-        return f"(Abs (fn {v} {s_to_relay_surface(t.body, depth + 1)}))"
+        return f"(Abs (fn {v} {s_to_relay_source(t.body, depth + 1)}))"
     if isinstance(t, SCall):
-        return f"(Call {s_to_relay_surface(t.fn, depth)} {s_to_relay_surface(t.arg, depth)})"
+        return f"(Call {s_to_relay_source(t.fn, depth)} {s_to_relay_source(t.arg, depth)})"
     if isinstance(t, SSeal):
-        return f"(Seal {s_to_relay_surface(t.inner, depth)})"
+        return f"(Seal {s_to_relay_source(t.inner, depth)})"
     if isinstance(t, SLift):
-        return f"(Lift {s_to_relay_surface(t.inner, depth)})"
+        return f"(Lift {s_to_relay_source(t.inner, depth)})"
     if isinstance(t, SDrop):
-        return f"(Drop {s_to_relay_surface(t.inner, depth)})"
+        return f"(Drop {s_to_relay_source(t.inner, depth)})"
     raise CheckFailure(f"unknown STerm: {t!r}")
 
 
@@ -972,7 +972,7 @@ def d_to_relay_sexp(t: DTerm) -> Any:
     raise CheckFailure(f"unknown DTerm: {t!r}")
 
 
-def d_to_relay_surface(t: DTerm, depth: int = 0) -> str:
+def d_to_relay_source(t: DTerm, depth: int = 0) -> str:
     if isinstance(t, DVar):
         lvl = depth - 1 - t.idx
         if lvl < 0:
@@ -981,57 +981,57 @@ def d_to_relay_surface(t: DTerm, depth: int = 0) -> str:
     if isinstance(t, DConst):
         return t.name
     if isinstance(t, DSucc):
-        return f"(succ {d_to_relay_surface(t.inner, depth)})"
+        return f"(succ {d_to_relay_source(t.inner, depth)})"
     if isinstance(t, DLam):
         v = f"x{depth}"
-        return f"(fn {v} {d_to_relay_surface(t.ty, depth)} {d_to_relay_surface(t.body, depth + 1)})"
+        return f"(fn {v} {d_to_relay_source(t.ty, depth)} {d_to_relay_source(t.body, depth + 1)})"
     if isinstance(t, DBareLam):
         v = f"x{depth}"
-        return f"(fn {v} {d_to_relay_surface(t.body, depth + 1)})"
+        return f"(fn {v} {d_to_relay_source(t.body, depth + 1)})"
     if isinstance(t, DApp):
-        return f"(App {d_to_relay_surface(t.fn, depth)} {d_to_relay_surface(t.arg, depth)})"
+        return f"(App {d_to_relay_source(t.fn, depth)} {d_to_relay_source(t.arg, depth)})"
     if isinstance(t, DPair):
-        return f"(Pair {d_to_relay_surface(t.fst, depth)} {d_to_relay_surface(t.snd, depth)})"
+        return f"(Pair {d_to_relay_source(t.fst, depth)} {d_to_relay_source(t.snd, depth)})"
     if isinstance(t, DFst):
-        return f"(Fst {d_to_relay_surface(t.inner, depth)})"
+        return f"(Fst {d_to_relay_source(t.inner, depth)})"
     if isinstance(t, DSnd):
-        return f"(Snd {d_to_relay_surface(t.inner, depth)})"
+        return f"(Snd {d_to_relay_source(t.inner, depth)})"
     if isinstance(t, DAnn):
-        return f"(Ann {d_to_relay_surface(t.ty, depth)} {d_to_relay_surface(t.term, depth)})"
+        return f"(Ann {d_to_relay_source(t.ty, depth)} {d_to_relay_source(t.term, depth)})"
     if isinstance(t, DQuote):
-        return f"(quote {d_to_relay_surface(t.inner, depth)})"
+        return f"(quote {d_to_relay_source(t.inner, depth)})"
     if isinstance(t, DUnquote):
-        return f"(Unquote {d_to_relay_surface(t.inner, depth)})"
+        return f"(Unquote {d_to_relay_source(t.inner, depth)})"
     if isinstance(t, DCodeApp):
-        return f"(CodeApp {d_to_relay_surface(t.fn, depth)} {d_to_relay_surface(t.arg, depth)})"
+        return f"(CodeApp {d_to_relay_source(t.fn, depth)} {d_to_relay_source(t.arg, depth)})"
     if isinstance(t, DId):
-        return f"(Id {d_to_relay_surface(t.ty, depth)} {d_to_relay_surface(t.x, depth)} {d_to_relay_surface(t.y, depth)})"
+        return f"(Id {d_to_relay_source(t.ty, depth)} {d_to_relay_source(t.x, depth)} {d_to_relay_source(t.y, depth)})"
     if isinstance(t, DRefl):
-        return f"(Refl {d_to_relay_surface(t.inner, depth)})"
+        return f"(Refl {d_to_relay_source(t.inner, depth)})"
     if isinstance(t, DJ):
         u = f"x{depth}"
         v = f"x{depth + 1}"
-        motive = f"(fn {u} (fn {v} {d_to_relay_surface(t.motive, depth + 2)}))"
+        motive = f"(fn {u} (fn {v} {d_to_relay_source(t.motive, depth + 2)}))"
         return (
-            f"(J {d_to_relay_surface(t.ty, depth)} {d_to_relay_surface(t.x, depth)} "
-            f"{motive} {d_to_relay_surface(t.d, depth)} "
-            f"{d_to_relay_surface(t.y, depth)} {d_to_relay_surface(t.p, depth)})"
+            f"(J {d_to_relay_source(t.ty, depth)} {d_to_relay_source(t.x, depth)} "
+            f"{motive} {d_to_relay_source(t.d, depth)} "
+            f"{d_to_relay_source(t.y, depth)} {d_to_relay_source(t.p, depth)})"
         )
     if isinstance(t, DWrittenJ):
         return (
-            f"(J {d_to_relay_surface(t.ty, depth)} {d_to_relay_surface(t.x, depth)} "
-            f"{d_to_relay_surface(t.motive, depth)} {d_to_relay_surface(t.d, depth)} "
-            f"{d_to_relay_surface(t.y, depth)} {d_to_relay_surface(t.p, depth)})"
+            f"(J {d_to_relay_source(t.ty, depth)} {d_to_relay_source(t.x, depth)} "
+            f"{d_to_relay_source(t.motive, depth)} {d_to_relay_source(t.d, depth)} "
+            f"{d_to_relay_source(t.y, depth)} {d_to_relay_source(t.p, depth)})"
         )
     if isinstance(t, DIndG):
         mx = f"x{depth}"
         nk = f"x{depth}"
         nr = f"x{depth + 1}"
         return (
-            f"(IndG Nat Params (fn {mx} {d_to_relay_surface(t.motive, depth + 1)}) "
-            f"(Cases (Case zero {d_to_relay_surface(t.zero_case, depth)}) "
-            f"(Case succ (fn {nk} (fn {nr} {d_to_relay_surface(t.next_case, depth + 2)})))) "
-            f"Indices {d_to_relay_surface(t.scrutinee, depth)})"
+            f"(IndG Nat Params (fn {mx} {d_to_relay_source(t.motive, depth + 1)}) "
+            f"(Cases (Case zero {d_to_relay_source(t.zero_case, depth)}) "
+            f"(Case succ (fn {nk} (fn {nr} {d_to_relay_source(t.next_case, depth + 2)})))) "
+            f"Indices {d_to_relay_source(t.scrutinee, depth)})"
         )
     raise CheckFailure(f"unknown DTerm: {t!r}")
 
@@ -1505,7 +1505,7 @@ def verify_sealed_differential_and_exhaustive_galois() -> None:
         "      ($other (QueryFail $other)))))",
     ]
     for name, term in corpus:
-        surf = s_to_relay_surface(term)
+        surf = s_to_relay_source(term)
         lines.append(f"!(Probe {name} (targets Sealed (quote (step {surf}))) (targets Sealed (quote (reduce Home {surf}))))")
 
     rows = run_relay_snippet("\n".join(lines) + "\n", expected_unit_lines=1)
@@ -1666,7 +1666,7 @@ def verify_dependent_vs_explicit_paths() -> None:
         "      ($other (QueryFail $other)))))",
     ]
     for name, term in corpus:
-        surf = d_to_relay_surface(term)
+        surf = d_to_relay_source(term)
         lines.append(
             f"!(RevProbe {name} (targets Dependent (quote (contract {surf}))) "
             f"(targets ExplicitPaths (quote (contract {surf}))))"
@@ -1681,9 +1681,9 @@ def verify_dependent_vs_explicit_paths() -> None:
         "         (let $full (theory:conclusion (quote (contract $t)) $p)",
         "           (theory:replay Dependent $full $p 60000))))",
         "      ($other $other))))",
-        f"!(CrossNumeral (cross-refuse (quote {d_to_relay_surface(DSucc(DAnn(nat, z)))})))",
-        f"!(CrossBare (cross-refuse (quote {d_to_relay_surface(DApp(bare_id, z))})))",
-        f"!(CrossBranch (cross-refuse (quote {d_to_relay_surface(DApp(const_z, DFst(DPair(one, z))))})))",
+        f"!(CrossNumeral (cross-refuse (quote {d_to_relay_source(DSucc(DAnn(nat, z)))})))",
+        f"!(CrossBare (cross-refuse (quote {d_to_relay_source(DApp(bare_id, z))})))",
+        f"!(CrossBranch (cross-refuse (quote {d_to_relay_source(DApp(const_z, DFst(DPair(one, z))))})))",
     ])
 
     rows = run_relay_snippet("\n".join(lines) + "\n", expected_unit_lines=1)

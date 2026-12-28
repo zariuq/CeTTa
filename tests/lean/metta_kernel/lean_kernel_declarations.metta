@@ -54,6 +54,15 @@
 !(hopeless "reserved definition at publication" (pending-def ("Quot") (a)) (Proof (line (A)) (line (a)) ()))
 !(answers "a name that only looks like it" (collapse (assume ("Quot" "other") 0 (A))) Accepted)
 
+; Even with a well-formed goal, its assumption must cite the same name.
+(= (axiom-permission $other)
+   (let* (($id (kernel:name ("P"))) ($goal (Constant $id () (known (Sort Zero)))))
+     (kernel:permission "standard" (Axiom $goal ()) (cons $goal (cons (Assumption $other) ())))))
+!(answers "a policy decline identifies the pending axiom"
+  (collapse (axiom-permission (kernel:name ("P")))) (Barred (kernel:name ("P"))))
+!(refused "a policy decline cannot cite a different assumption"
+  (collapse (axiom-permission (kernel:name ("A")))))
+
 ; ---- Kinds that are not read.
 (= (fields $c $more)
    (let* (($n (name ($c))) ($i (term (A))) ($j (term (a))))

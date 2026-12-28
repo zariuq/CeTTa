@@ -331,6 +331,8 @@
 ; ---- What the sentences mean. One who keeps the entries can say what a number or a text is, and which
 ; constants are cited.
 !(bind! &kept (new-space))
+(= (statement:computed Keeps $question $levels $variables)
+   (statement:computed Knows $question $levels $variables))
 (= (statement:tell Keeps $sentence)
    (case $sentence
      (((begin)
@@ -353,8 +355,9 @@
 
 ; The file literals declares what numbers, texts and arrays of bytes are made of. Its line 213 is the
 ; term 168, a literal.
-(= (literal $line)
-   (let* (($lines (lines "literals")) ($new (with-text $lines 213 $line)) ((Stated 13) (said $new Keeps))
+(= (literal $line) (literal-in (lines "literals") $line))
+(= (literal-in $lines $line)
+   (let* (($new (with-text $lines 213 $line)) ((Stated 13) (said $new Keeps))
           ((app "@tuple" "lean:lit" $literal) (entry (of ie 168))))
      (case $literal
        (((app "@tuple" "Number" $_numbers $digits) (number-of $digits))
@@ -378,6 +381,18 @@
 !(test (literal "{\"ie\":168,\"strVal\":\"\"}") ())
 !(test (literal "{\"ie\":168,\"strVal\":\"aé€😀\"}") (97 195 169 226 130 172 240 159 152 128))
 !(test (literal "{\"ie\":168,\"strVal\":\"\\n\\\"\\u00e9\\ud83d\\ude00\"}") (10 34 195 169 240 159 152 128))
+
+; The same digits can stand for two earlier characters or one newer
+; character. Check both directions so the revision is part of the reading.
+(= (old-literal $version $line)
+   (let* (($legacy (older-lines (lines "literals")))
+          ($prior (changed $legacy ((1 "meta" "lean" "version" $version)))))
+     (literal-in $prior $line)))
+!(test (old-literal "4.36.0" "{\"ie\":168,\"strVal\":\"ž\"}") (382))
+!(test (old-literal "4.37.1" "{\"ie\":168,\"strVal\":\"Å¾\"}") (197 190))
+!(test (old-literal "4.37.0" "{\"ie\":168,\"strVal\":\"aé€😀\"}") (97 233 8364 128512))
+!(test (literal "{\"ie\":168,\"strVal\":\"ž\"}") (197 190))
+!(test (literal "{\"ie\":168,\"strVal\":\"Å¾\"}") (195 133 194 190))
 
 ; A constant is told as what it is, a type, a constructor or another one, also where it is cited
 ; before the declaration that makes it one. In the changed file all declarations stand at the end.

@@ -363,7 +363,7 @@ PY_BRANCH_FN = TLam(
 
 
 # ============================================================================
-# Relay Surface Emitters & Value Parsers
+# Relay Syntax Emitters & Value Parsers
 # ============================================================================
 
 def emit_nat(n: int) -> str:

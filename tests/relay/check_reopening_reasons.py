@@ -93,7 +93,7 @@ def check_hygiene(forms, section):
                 check(head.text not in PROTECTED_BUILTINS, f"{section} shadows builtin {head.text!r}")
 
 
-def verify_surface():
+def verify_source():
     header_text, summary_text = example_parts()
     header_forms = parse_sexprs(header_text, source=f"{EXAMPLE}:header")
     summary_forms = parse_sexprs(summary_text, source=f"{EXAMPLE}:summary")
@@ -556,7 +556,7 @@ def main():
     args = parser.parse_args()
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
-    verify_surface()
+    verify_source()
     verify_example(binary)
     verify_executable_oracle(binary)
     retained(binary)

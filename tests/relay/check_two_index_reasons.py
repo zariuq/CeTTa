@@ -126,7 +126,7 @@ def check_hygiene(forms, section):
                 check(not head.text.startswith(PROTECTED_PREFIXES), f"{section} shadows stdlib {head.text!r}")
 
 
-def extract_surface():
+def extract_source():
     """Verify hygiene across header + summary, real summary calls, and extract exposed ASTs."""
     header_text, summary_text = example_parts()
     header_forms = parse_sexprs(header_text, source=f"{EXAMPLE}:header")
@@ -381,7 +381,7 @@ def verify_executable_oracle(binary, req_idx_ast):
     check(len(rows) == 1 and rows[0][0] == S("Oracle"), f"unexpected Oracle output: {rows!r}")
     data = {kv[0].text: kv[1:] for kv in rows[0][1:]}
 
-    # 1. Surface bindings, higher-order indexed family, and exact definitions across all 4 installed signatures.
+    # 1. Written bindings, higher-order indexed family, and exact definitions across all 4 installed signatures.
     check(data["XMatchesHead"] == (S("True"),), "&x must equal &head applied to &subject")
     check(data["BadBindingsMatch"] == (S("True"),), "&bad-zero and &bad-one must match &head at indices 0 and 1")
     check(data["SameIndAll4"] == (S("True"),), "Gauge induction descriptor must match across all 4 signatures")
@@ -496,7 +496,7 @@ def main():
     args = parser.parse_args()
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
-    req_idx_ast, subject_ast = extract_surface()
+    req_idx_ast, subject_ast = extract_source()
     verify_example(binary, req_idx_ast, subject_ast)
     verify_executable_oracle(binary, req_idx_ast)
     print("PASS: two_index_reasons example, independent Python oracle, selective carry-layer & controls")

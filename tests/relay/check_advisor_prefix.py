@@ -37,7 +37,7 @@ def py_eval_advisor(rule_kind, policy_offset, reading_val):
     return picked, policy(picked)
 
 
-# --- Surface hygiene & verification ---
+# --- Source checks ---
 
 def example_parts():
     marker = "; --- SUMMARY ---"
@@ -48,7 +48,7 @@ def example_parts():
     return before, after.split("; --- ARTICLE ---", 1)[0]
 
 
-def verify_surface():
+def verify_source():
     header_text, summary_text = example_parts()
     header_forms = parse_sexprs(header_text, source=f"{EXAMPLE}:header")
     summary_forms = parse_sexprs(summary_text, source=f"{EXAMPLE}:summary")
@@ -410,7 +410,7 @@ def main():
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
     self_test_peeler()
-    verify_surface()
+    verify_source()
     verify_example(binary)
     verify_coupled_oracle(binary)
     print("PASS: advisor_prefix example, independent Python prefix peeler, declarations, written/inferred types & controls")

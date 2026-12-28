@@ -960,49 +960,44 @@ static void thin_index(TcTerms *t, const TcRetainer *r, size_t first, size_t ext
     t->indexed = indexed;
 }
 
-/* Clear dead weak parents left on surviving anchors (using the self-sentinel so
- * live sibling parents in t->slot[] remain reachable). Retains anchors whose
- * surviving weak parent is still newer than mark in case mark is reused. */
+/* Keep the weak link on an anchor only while its parent lives. An
+ * indexed sibling may survive the parent, so retain the slot hint.
+ * A surviving parent newer than the mark can go at the next collection
+ * under this same mark. Keep that anchor in the change log. */
+static bool weak_parent_new(TcTerms *t, const TcRetainer *r, const TcTermsMark *mark,
+                            size_t extent, TcTerm anchor) {
+    if (!anchor || anchor >= extent || !marked(r, anchor)) return false;
+    TcNode *node = t->node + anchor;
+    if (node->kind != TC_EXPRESSION) return false;
+    TcTerm raw = (TcTerm)node->value;
+    TcTerm parent = raw & ~TC_PARENT_HAS_SLOT;
+    if (!parent || parent == anchor) return false;
+    if (parent < extent && t->node[parent].kind != TC_RECYCLED_NODE && marked(r, parent))
+        return newer(mark, t->node + parent, parent);
+    TcTerm next = (raw & TC_PARENT_HAS_SLOT) ? (anchor | TC_PARENT_HAS_SLOT)
+                    : ((t->extra_indexed || t->digits) ? anchor : 0u);
+    node->value = tc_expression_word(tc_expression_label(node->value), next);
+    return false;
+}
+
 static void clear_dead_anchors_new(TcTerms *t, const TcRetainer *r, const TcTermsMark *mark, size_t extent) {
-    if (!t->dirty_anchor_overflow) {
-        size_t kept = 0;
+    /* An append collection logs changes below its old extent only. A
+     * surviving anchor at or above that limit was never logged, even
+     * when the new mark happens to equal the limit. Cover both ranges.
+     * With incomplete tracking, scan the surviving table once. */
+    size_t first = t->track_new && !t->dirty_anchor_overflow ? t->track_anchor_limit : 0;
+    size_t kept = 0;
+    if (first) {
         for (size_t k = 0; k < t->dirty_anchors; ++k) {
             TcTerm a = t->dirty_anchor[k];
-            if (!a || a >= extent) continue;
-            TcNode *node = t->node + a;
-            if (node->kind != TC_EXPRESSION || !marked(r, a)) continue;
-            TcTerm raw = (TcTerm)node->value;
-            TcTerm parent = raw & ~TC_PARENT_HAS_SLOT;
-            if (!parent || parent == a) continue;
-            if (parent >= extent || t->node[parent].kind == TC_RECYCLED_NODE || !marked(r, parent)) {
-                TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)
-                    ? (a | TC_PARENT_HAS_SLOT)
-                    : ((t->extra_indexed || t->digits) ? a : 0u);
-                node->value = tc_expression_word(tc_expression_label(node->value), next_p);
-            } else if (newer(mark, t->node + parent, parent)) {
-                t->dirty_anchor[kept++] = a;
-            }
+            if (weak_parent_new(t, r, mark, extent, a)) t->dirty_anchor[kept++] = a;
         }
-        t->dirty_anchors = kept;
-        return;
     }
-    t->dirty_anchors = 0;
+    t->dirty_anchors = kept;
     t->dirty_anchor_overflow = false;
-    for (size_t i = 1; i < extent; ++i) {
-        TcNode *node = t->node + i;
-        if (node->kind != TC_EXPRESSION) continue;
-        TcTerm raw = (TcTerm)node->value;
-        TcTerm parent = raw & ~TC_PARENT_HAS_SLOT;
-        if (!parent || parent == (TcTerm)i) continue;
-        if (parent >= extent || t->node[parent].kind == TC_RECYCLED_NODE || !marked(r, parent)) {
-            TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)
-                ? ((TcTerm)i | TC_PARENT_HAS_SLOT)
-                : ((t->extra_indexed || t->digits) ? (TcTerm)i : 0u);
-            node->value = tc_expression_word(tc_expression_label(node->value), next_p);
-        } else if (newer(mark, t->node + parent, parent)) {
+    for (size_t i = first ? first : 1; i < extent; ++i)
+        if (weak_parent_new(t, r, mark, extent, (TcTerm)i))
             tc_terms_note_dirty_anchor(t, (TcTerm)i);
-        }
-    }
 }
 
 bool tc_terms_collect_new(TcTerms *t, TcTermsMark *mark, TcEnumerateRoots enumerate, const void *context) {
@@ -1147,11 +1142,8 @@ bool tc_terms_collect_new(TcTerms *t, TcTermsMark *mark, TcEnumerateRoots enumer
     }
     if (ni) memcpy(t->item + mark->items, items, ni * sizeof *items);
     if (nb) memcpy(t->byte + mark->bytes, bytes, nb);
-    if (!t->track_new || t->track_anchor_limit < mark->nodes) {
-        t->dirty_anchor_overflow = true;
-        t->track_new = true;
-    }
     clear_dead_anchors_new(t, &r, mark, extent);
+    t->track_new = true;
     t->track_anchor_limit = t->dirty_anchor_overflow ? 0u : UINT32_MAX;
     t->track_reused_limit = t->reused_overflow ? 0u : UINT32_MAX;
     if (!fast_unindex) thin_index(t, &r, incremental ? 1 : first, extent);

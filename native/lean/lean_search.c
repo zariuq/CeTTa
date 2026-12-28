@@ -4,10 +4,23 @@
  * decides what an answer costs and never what may be concluded. */
 #include "lean_operations.h"
 
+static LeanEndpoint inspect(LeanKernel *k, LeanTerm term) {
+    uint32_t n;
+    LeanTerm head = lean_spine(k, term, &n);
+    LeanTag op = tag(k, head);
+    const LeanDecl *d = op == L_CONST ? lean_find(k, first(k, head)) : NULL;
+    return (LeanEndpoint){term, head, n, op, d};
+}
+
+static bool alike(const LeanEndpoint *x, const LeanEndpoint *y) {
+    if (!x->arity && !y->arity) return x->op == y->op && x->op != L_PROJ;
+    return x->arity == y->arity && x->decl && x->decl == y->decl && x->decl->kind != LD_REC;
+}
+
 typedef struct {
     LeanKernel *k;
-    LeanTerm context, a, b;
-    const LeanDecl *f, *h;
+    LeanTerm context;
+    LeanEndpoint a, b;
     LeanProof left, right;
     bool initial, similar;
     /* Nobody has asked yet whether the two are proofs. */
@@ -97,7 +110,7 @@ static LeanProof structural(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
  * in order, so that the types come before the terms, and let none of
  * them hold up the others: the allowance grows from round to round. */
 static LeanProof same_call(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, uint32_t n, LeanProof p) {
-    typedef struct { LeanTerm left, right; LeanProof proof; bool open; } Pair;
+    typedef LeanComparedEdge Pair;
     Pair local[16], *spine = n <= 16 ? local : malloc(n * sizeof(*spine));
     if (!spine) { lean_fail(k, LEAN_RESOURCE, "congruence spine"); return 0; }
     uint32_t m = 0, open = 0;
@@ -106,9 +119,12 @@ static LeanProof same_call(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, ui
         spine[m++] = (Pair){a, b, 0, differ};
         open += differ;
     }
-    if (a == b) p = lean_refl(k, g, a);
-    for (uint64_t size = k->attempt; p && open > 1; size *= 4) {
-        for (uint32_t j = m; p && j; --j) {
+    LeanSpineScope scope = lean_spine_scope(k);
+    bool grouped = m && m <= LEAN_SPINE && lean_compact_search(k);
+    if (a == b) p = grouped ? 0 : lean_refl(k, g, a);
+    bool ready = p || (grouped && a == b);
+    for (uint64_t size = k->attempt; ready && open > 1; size *= 4) {
+        for (uint32_t j = m; ready && j; --j) {
             Pair *t = &spine[j-1];
             if (!t->open) continue;
             Attempt try = begin_attempt(k, size);
@@ -118,13 +134,23 @@ static LeanProof same_call(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, ui
                 open = 1;
                 break;
             }
-            if (!q) p = 0;
+            if (!q) ready = false;
             t->proof = q;
             t->open = false;
             --open;
         }
     }
-    while (p && m) {
+    if (!ready) p = 0;
+    else if (grouped) {
+        for (uint32_t j = m; j; --j) {
+            Pair *t = &spine[j-1];
+            if (!t->open) continue;
+            t->proof = lean_compare(k, g, second(k, t->left), second(k, t->right));
+            if (!t->proof) { ready = false; break; }
+            t->open = false;
+        }
+        p = ready ? lean_mk_spine_eq(k, g, scope, p, spine, m) : 0;
+    } else while (p && m) {
         Pair t = spine[--m];
         LeanTerm lx = second(k, t.left), rx = second(k, t.right);
         LeanProof q = t.proof ? t.proof :
@@ -209,7 +235,7 @@ static bool is_proof(Comparison *s, LeanTerm a) {
     LeanTerm g = s->context, type = known_type(k, g, a), sort = known_type(k, g, type);
     if (sort && tag(k, sort) != L_SORT) sort = result(k, lean_whnf(k, g, sort));
     if (!sort || tag(k, sort) != L_SORT || !lean_level_eq(k, first(k, sort), k->zero)) return false;
-    LeanTerm other = known_type(k, g, a == s->a ? s->b : s->a);
+    LeanTerm other = known_type(k, g, a == s->a.term ? s->b.term : s->a.term);
     if (other && k->graph.blocked.used) {
         LeanTerm bg = (g != k->nil && lean_is_closed(k, type) && lean_is_closed(k, other)) ? k->nil : g;
         s->conflict = tc_triple_get(&k->graph.blocked, bg, type, other);
@@ -220,10 +246,9 @@ static bool is_proof(Comparison *s, LeanTerm a) {
 
 /* A visible redex can discard what it is applied to. Make the step first,
  * unless the redex has been typed before. */
-static bool untyped_redex(LeanKernel *k, LeanTerm g, LeanTerm a) {
-    uint32_t n;
-    LeanTag head = tag(k, lean_spine(k, a, &n));
-    if (head != L_LET && (head != L_LAM || !n)) return false;
+static bool untyped_redex(LeanKernel *k, LeanTerm g, const LeanEndpoint *e) {
+    if (e->op != L_LET && (e->op != L_LAM || !e->arity)) return false;
+    LeanTerm a = e->term;
     if (tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED) g = k->nil;
     return !known_type(k, g, a) && !lean_memo_get(k, &k->graph.reusable, a);
 }
@@ -267,30 +292,40 @@ static bool selects(LeanKernel *k, LeanTerm a, LeanTerm b) {
 /* Arguments can decide a comparison early only for two calls of one
  * constant with equally many arguments. Any other head can reduce
  * without a definition, and that step comes first. */
-static bool similar(LeanKernel *k, const LeanDecl *f, LeanTerm a, const LeanDecl *h, LeanTerm b) {
-    if (tag(k, a) != tag(k, b) || tag(k, a) == L_PROJ) return false;
-    if (tag(k, a) != L_APP) return true;
-    if (!f || f != h || f->kind == LD_REC) return false;
-    uint32_t m, n;
-    lean_spine(k, a, &m);
-    lean_spine(k, b, &n);
-    return m == n;
+static bool aligned(LeanKernel *k, LeanTerm term, const LeanEndpoint *other) {
+    LeanEndpoint call = inspect(k, term);
+    return call.decl == other->decl && alike(&call, other);
 }
 
-static LeanProof common(Comparison *s) {
+static LeanProof common(Comparison *s, bool direct) {
     LeanKernel *k = s->k;
-    if (!definition(s->f) || !definition(s->h)) return 0;
-    LeanTerm la = lean_unfold(k, s->a);
-    if (la == s->b) return lean_mk_delta(k, s->context, s->a);
-    LeanTerm rb = lean_unfold(k, s->b);
-    if (rb == s->a) return lean_symm(k, lean_mk_delta(k, s->context, s->b));
+    if (!definition(s->a.decl) || !definition(s->b.decl)) return 0;
+    LeanTerm la = lean_unfold(k, s->a.term);
+    if (la == s->b.term) return lean_mk_delta(k, s->context, s->a.term);
+    LeanTerm rb = lean_unfold(k, s->b.term);
+    if (rb == s->a.term) return lean_symm(k, lean_mk_delta(k, s->context, s->b.term));
     if (la && la == rb) {
-        LeanProof l = lean_mk_delta(k, s->context, s->a);
-        LeanProof r = lean_mk_delta(k, s->context, s->b);
+        LeanProof l = lean_mk_delta(k, s->context, s->a.term);
+        LeanProof r = lean_mk_delta(k, s->context, s->b.term);
         return l && r ? lean_trans(k, l, lean_symm(k, r)) : 0;
     }
-    if (s->similar && s->f == s->h && la && rb && selects(k, la, rb)) s->similar = false;
-    if (s->initial && s->similar && la && rb && tag(k, s->a) == L_APP) {
+    /* A wrapper may present the other operation with its arguments
+     * rearranged. Compare those arguments before either implementation
+     * opens a shared record or a recursive definition. */
+    if (direct && s->a.decl != s->b.decl && la && rb) {
+        bool left = aligned(k, la, &s->b);
+        bool right = !left && aligned(k, rb, &s->a);
+        if (left || right) {
+            Attempt attempt = begin_attempt(k, k->attempt);
+            LeanProof p = structural(k, s->context, left ? la : s->a.term, right ? rb : s->b.term);
+            if (!end_attempt(k, attempt) && p) {
+                LeanProof delta = lean_mk_delta(k, s->context, left ? s->a.term : s->b.term);
+                if (delta) return left ? lean_trans(k, delta, p) : lean_trans(k, p, lean_symm(k, delta));
+            }
+        }
+    }
+    if (s->similar && s->a.decl == s->b.decl && la && rb && selects(k, la, rb)) s->similar = false;
+    if (s->initial && s->similar && la && rb && tag(k, s->a.term) == L_APP) {
         Attempt try = begin_attempt(k, k->attempt);
         LeanTerm x = la, y = rb;
         LeanTerm xs[32], ys[32];
@@ -307,8 +342,8 @@ static LeanProof common(Comparison *s) {
         }
         LeanProof out = 0;
         if (hit && !k->status) {
-            LeanProof l = lean_mk_delta(k, s->context, s->a);
-            LeanProof r = lean_mk_delta(k, s->context, s->b);
+            LeanProof l = lean_mk_delta(k, s->context, s->a.term);
+            LeanProof r = lean_mk_delta(k, s->context, s->b.term);
             for (unsigned i = 0; l && r && i < steps; ++i) {
                 l = extend_path(k, l, lean_mk_delta(k, s->context, xs[i]));
                 r = extend_path(k, r, lean_mk_delta(k, s->context, ys[i]));
@@ -316,8 +351,8 @@ static LeanProof common(Comparison *s) {
             if (l && r && result(k, l) == result(k, r))
                 out = lean_trans(k, l, lean_symm(k, r));
         } else if (steps == 32 && x && y && !k->status) {
-            LeanProof l = lean_mk_delta(k, s->context, s->a);
-            LeanProof r = lean_mk_delta(k, s->context, s->b);
+            LeanProof l = lean_mk_delta(k, s->context, s->a.term);
+            LeanProof r = lean_mk_delta(k, s->context, s->b.term);
             for (unsigned i = 0; l && r && i < steps; ++i) {
                 l = extend_path(k, l, lean_mk_delta(k, s->context, xs[i]));
                 r = extend_path(k, r, lean_mk_delta(k, s->context, ys[i]));
@@ -356,9 +391,10 @@ static LeanProof selection(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     LeanTerm x = third(k, u), y = third(k, v);
     LeanProof l = 0, r = 0;
     while (lean_tick(k)) {
-        const LeanDecl *f = lean_root_decl(k, x), *h = lean_root_decl(k, y);
+        LeanEndpoint a_view = inspect(k, x), b_view = inspect(k, y);
+        const LeanDecl *f = a_view.decl, *h = b_view.decl;
         LeanProof p = 0;
-        if (x == y || (definition(f) && tag(k, x) == L_APP && similar(k, f, x, h, y))) {
+        if (x == y || (definition(f) && a_view.arity && alike(&a_view, &b_view))) {
             Attempt try = begin_attempt(k, brief(f) ? k->attempt / 16 : UINT64_MAX);
             p = structural(k, g, x, y);
             if (end_attempt(k, try)) p = 0;
@@ -491,11 +527,13 @@ static bool data_result(LeanKernel *k, LeanTerm type, uint32_t supplied) {
 /* Inferring both proof terms can force large arguments. Decline
  * this trial when the result type has a visible positive sort. The
  * ordinary conversion rules still decide the two terms. */
-static bool proof_candidate(LeanKernel *k, LeanTerm g, LeanTerm x, const LeanDecl *head) {
-    if (!ordinary(k, x) || tag(k, x) == L_NAT || tag(k, x) == L_STRING || tag(k, x) == L_BYTES) return false;
+static bool proof_candidate(LeanKernel *k, LeanTerm g, const LeanEndpoint *e) {
+    LeanTerm raw = e->head;
+    uint32_t n = e->arity;
+    const LeanDecl *head = e->decl;
+    if (!n && (e->op == L_PI || e->op == L_SORT || e->op == L_NAT ||
+               e->op == L_STRING || e->op == L_BYTES)) return false;
     if (k->retain_history && !k->trace) {
-        uint32_t n;
-        LeanTerm raw = lean_spine(k, x, &n);
         if (head) return !data_result(k, head->type, n);
         if (tag(k, raw) == L_VAR) {
             uint32_t i = index_of(k, first(k, raw));
@@ -597,10 +635,10 @@ static LeanProof by_parts(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, Lea
 /* Does the call wait for arguments with which it would compute? A record's
  * constructor then meets eta, and so does a recursor on a record, or one
  * that needs no constructor. */
-static bool waits(LeanKernel *k, const LeanDecl *d, LeanTerm a) {
+static bool waits(LeanKernel *k, const LeanEndpoint *e) {
+    const LeanDecl *d = e->decl;
     if (!d || (d->kind != LD_CTOR && d->kind != LD_REC)) return false;
-    uint32_t n;
-    lean_spine(k, a, &n);
+    uint32_t n = e->arity;
     const LeanDecl *family = lean_find(k, d->family);
     bool eta = family && (family->features & LEAN_ETA);
     if (d->kind == LD_CTOR) return eta && n < d->num_params + d->fields;
@@ -639,14 +677,14 @@ static bool single_valued(LeanKernel *k, LeanTerm context, LeanTerm type) {
  * two variables of the type, once, and take every other pair as an instance. */
 static LeanProof units(Comparison *s) {
     LeanKernel *k = s->k;
-    LeanTerm g = s->context, a = s->a, b = s->b;
+    LeanTerm g = s->context, a = s->a.term, b = s->b.term;
     if (!ordinary(k, a) || !ordinary(k, b)) return 0;
     if (!k->version->extended_eta) {
         /* Compare partially applied constructors pointwise. This
          * path uses ordinary function and record eta at each step. */
-        if ((constructor(s->f) && waits(k, s->f, a)) || (constructor(s->h) && waits(k, s->h, b)))
+        if ((constructor(s->a.decl) && waits(k, &s->a)) || (constructor(s->b.decl) && waits(k, &s->b)))
             return by_parts(k, g, a, b, LE_ETA);
-        if (constructor(s->f) || constructor(s->h)) return 0;
+        if (constructor(s->a.decl) || constructor(s->b.decl)) return 0;
         LeanProof l = expansion(k, g, a, LE_STRUCT);
         if (!l) return 0;
         const LeanDecl *ctor = lean_root_decl(k, result(k, l));
@@ -655,8 +693,8 @@ static LeanProof units(Comparison *s) {
         if (!r || lean_root_decl(k, result(k, r)) != ctor) return 0;
         return meet(k, l, lean_compare(k, g, result(k, l), result(k, r)), r);
     }
-    if (waits(k, s->f, a) || waits(k, s->h, b)) return by_parts(k, g, a, b, LE_ETA);
-    if (constructor(s->f) || constructor(s->h)) return 0;
+    if (waits(k, &s->a) || waits(k, &s->b)) return by_parts(k, g, a, b, LE_ETA);
+    if (constructor(s->a.decl) || constructor(s->b.decl)) return 0;
     LeanProof p = lean_expose(k, lean_infer(k, g, a), L_NONE);
     if (!p || !single_valued(k, g, result(k, p))) return 0;
     LeanTerm type = result(k, p), outer = first(k, g);
@@ -671,15 +709,42 @@ static LeanProof units(Comparison *s) {
     return q ? PROVE(LE_UNIQUE, g, a, b, p, q, same) : 0;
 }
 
+/* Stop comparing a constructor spine as soon as two rigid fields
+ * visibly disagree. In a proof-valued family distinct constructors need
+ * not be distinct proofs. */
+static bool distinct_data(LeanKernel *k, LeanTerm a, LeanTerm b) {
+    if (a == b) return false;
+    const LeanDecl *x = lean_root_decl(k, a), *y = lean_root_decl(k, b);
+    if (!x || !y || x->kind != LD_CTOR || y->kind != LD_CTOR ||
+        x->family != y->family || x->name == y->name) return false;
+    return lean_data_family(k, lean_find(k, x->family));
+}
+
+static bool clashing_fields(Comparison *s, LeanTerm *conflict) {
+    if (!constructor(s->a.decl) || s->a.decl != s->b.decl) return false;
+    LeanKernel *k = s->k;
+    LeanTerm a = s->a.term, b = s->b.term;
+    for (uint32_t j = 0; j < s->a.arity && j < s->b.arity; ++j) {
+        if (distinct_data(k, second(k, a), second(k, b))) {
+            if (conflict) *conflict = LEAN_TUPLE(k, second(k, a), second(k, b));
+            return true;
+        }
+        a = first(k, a);
+        b = first(k, b);
+    }
+    return false;
+}
+
 static bool stuck(Comparison *s) {
     LeanKernel *k = s->k;
-    LeanTerm g = s->context, x = s->a, y = s->b;
-    if (lean_clash(k, x, y, &s->conflict)) return true;
+    LeanTerm g = s->context, x = s->a.term, y = s->b.term;
+    if (clashing_fields(s, &s->conflict)) return true;
     /* Once comparison of the bases has failed, peeling identical
      * numerals can only repeat that comparison. Leave it undecided. */
-    if (s->similar && lean_is_addition(k, x) && same_offset(k, x, y) &&
+    bool addition = s->a.decl && s->a.decl->arithmetic == ADD && lean_is_addition(k, x);
+    if (s->similar && addition && same_offset(k, x, y) &&
         tag(k, result(k, lean_whnf(k, g, second(k, x)))) == L_NAT) return true;
-    if (lean_is_addition(k, x) && first(k, x) == first(k, y)) {
+    if (addition && first(k, x) == first(k, y)) {
         LeanTerm a = result(k, lean_whnf(k, g, second(k, x)));
         LeanTerm b = result(k, lean_whnf(k, g, second(k, y)));
         if (tag(k, a) == L_NAT && tag(k, b) == L_NAT && a != b) {
@@ -687,7 +752,7 @@ static bool stuck(Comparison *s) {
             return true;
         }
     }
-    return lean_blocked_case(k, g, s->f, x, s->h, y) || lean_blocked_case(k, g, s->h, y, s->f, x);
+    return lean_blocked_case(k, g, s->a.decl, x, s->b.decl, y) || lean_blocked_case(k, g, s->b.decl, y, s->a.decl, x);
 }
 
 /* A call opposite a numeral or a truth value can be evaluated outright. */
@@ -708,13 +773,21 @@ static LeanProof observe(Comparison *s, LeanTerm call, LeanTerm value, const Lea
     return p;
 }
 
+static LeanProof current_structure(Comparison *s) {
+    /* A shared function is reached by peeling off at most this
+     * many arguments. same_call checks that exact common prefix. */
+    if (s->similar && s->a.arity && s->a.head == s->b.head && lean_compact_search(s->k))
+        return same_call(s->k, s->context, s->a.term, s->b.term, s->a.arity, 0);
+    return structural(s->k, s->context, s->a.term, s->b.term);
+}
+
 static LeanProof congruent(Comparison *s) {
     LeanKernel *k = s->k;
-    if (k->status || lean_clash(k, s->a, s->b, NULL)) return 0;
-    if (!s->similar || !definition(s->f)) return structural(k, s->context, s->a, s->b);
+    if (k->status || clashing_fields(s, NULL)) return 0;
+    if (!s->similar || !definition(s->a.decl)) return current_structure(s);
     /* Unfolding is another way, should an argument meet a limit. */
-    Attempt try = begin_attempt(k, brief(s->f) ? k->attempt : UINT64_MAX);
-    LeanProof p = structural(k, s->context, s->a, s->b);
+    Attempt try = begin_attempt(k, brief(s->a.decl) ? k->attempt : UINT64_MAX);
+    LeanProof p = current_structure(s);
     return end_attempt(k, try) ? 0 : p;
 }
 
@@ -722,38 +795,90 @@ static LeanProof congruent(Comparison *s) {
 static bool proof_candidates(Comparison *s) {
     LeanKernel *k = s->k;
     LeanTerm g = s->context;
-    if (k->status || !s->unasked || untyped_redex(k, g, s->a) || untyped_redex(k, g, s->b)) return false;
+    if (k->status || !s->unasked || (!s->a.decl && untyped_redex(k, g, &s->a)) ||
+        (!s->b.decl && untyped_redex(k, g, &s->b))) return false;
     s->unasked = false;
-    return proof_candidate(k, g, s->a, s->f) && proof_candidate(k, g, s->b, s->h);
+    return proof_candidate(k, g, &s->a) && proof_candidate(k, g, &s->b);
 }
 
 /* Unfold the first of two terms if its definition goes before the other's. */
-static LeanProof preferred(Comparison *s, LeanTerm a, const LeanDecl *f, LeanTerm b, const LeanDecl *h) {
+static LeanProof preferred(Comparison *s, const LeanEndpoint *a, const LeanEndpoint *b) {
     LeanKernel *k = s->k;
-    return !k->status && lean_preferred(k, f, a, h, b) ? lean_head_step(k, s->context, a, true, NULL) : 0;
+    return !k->status && lean_preferred(k, a->decl, a->term, b->decl, b->term) ?
+        lean_step_endpoint(k, s->context, a, true) : 0;
 }
 
 typedef enum { OPEN, PROVED, MOVE, STOP } Answer;
+
+/* A saturated data constructor exposes its fields already. Ask for
+ * the other call's checked head once instead of opening the call a
+ * layer at a time. Only a path to this constructor can advance the
+ * comparison. Its arguments still require ordinary congruence. */
+static LeanProof constructor_value(LeanKernel *k, LeanTerm g, const LeanEndpoint *x, const LeanEndpoint *target) {
+    const LeanDecl *ctor = target->decl;
+    if (!constructor(ctor) || !ctor->fields || !target->arity ||
+        target->arity != (uint64_t)ctor->num_params + ctor->fields ||
+        !lean_data_family(k, lean_find(k, ctor->family))) return 0;
+    if (x->decl) {
+        if (!definition(x->decl) || x->decl->arithmetic || !x->arity) return 0;
+    } else if (x->op != L_PROJ && x->op != L_LET && !(x->op == L_LAM && x->arity)) return 0;
+    LeanTerm call = x->term;
+    Attempt trial = begin_attempt(k, k->attempt);
+    LeanProof p = lean_whnf(k, g, call);
+    if (end_attempt(k, trial) || !p) return 0;
+    LeanTerm v = result(k, p);
+    return v && v != call && lean_root_decl(k,v) == ctor ? p : 0;
+}
 
 /* One round. What often settles a question at little cost comes first,
  * then a step at an endpoint. Neither side has a step when a term is
  * expanded. */
 static Answer search(Comparison *s) {
     LeanKernel *k = s->k;
-    LeanTerm g = s->context, a = s->a, b = s->b;
+    LeanTerm g = s->context, a = s->a.term, b = s->b.term;
     LeanProof p = a == b ? lean_refl(k, g, a) : 0;
-    /* At two calls of the same ordinary definition, their arguments
+    bool direct = k->retain_history && !k->trace && !k->checking_equations &&
+                  !k->expanding && k->graph.history && k->graph.history->active;
+    if (!p && direct) {
+        /* Visible beta can decide an open question without inspecting
+         * either argument. Keep literal observations and constructor
+         * demands in the ordinary order. */
+        if (k->graph.support_only && g != k->nil && (!s->a.decl || !s->b.decl)) {
+            if (s->a.op == L_LAM && s->a.arity &&
+                tag(k, b) != L_NAT && !constructor(s->b.decl))
+                s->left = lean_step_endpoint(k, g, &s->a, false);
+            if (s->b.op == L_LAM && s->b.arity &&
+                tag(k, a) != L_NAT && !constructor(s->a.decl))
+                s->right = lean_step_endpoint(k, g, &s->b, false);
+            if (s->left || s->right) return MOVE;
+        }
+        if (s->similar && s->a.decl && s->a.decl == s->b.decl && (s->a.decl->kind == LD_FAMILY ||
+            (constructor(s->a.decl) && lean_data_family(k, lean_find(k, s->a.decl->family))))) {
+            p = congruent(s);
+            if (p) {
+                s->left = p;
+                return PROVED;
+            }
+        } else if ((!s->a.decl || definition(s->a.decl)) && constructor(s->b.decl)) {
+            s->left = constructor_value(k, g, &s->a, &s->b);
+            if (s->left) return MOVE;
+        } else if ((!s->b.decl || definition(s->b.decl)) && constructor(s->a.decl)) {
+            s->right = constructor_value(k, g, &s->b, &s->a);
+            if (s->right) return MOVE;
+        }
+    }
+    /* At two calls of the same definition, even an abbreviation, their arguments
      * can agree before either body is opened. Bound this first attempt,
      * since an unfolding can also discard a difficult argument. */
-    if (!p && k->retain_history && !k->trace && s->similar && definition(s->f) &&
-        !brief(s->f) && tag(k, a) == L_APP) {
+    if (!p && k->retain_history && !k->trace && s->similar && definition(s->a.decl) &&
+        (!brief(s->a.decl) || direct) && tag(k, a) == L_APP) {
         Attempt try = begin_attempt(k, k->attempt);
         p = congruent(s);
         if (end_attempt(k, try)) p = 0;
     }
-    if (!p) p = common(s);
-    if (!p && s->initial) p = observe(s, a, b, s->h);
-    if (!p && s->initial) p = lean_symm(k, observe(s, b, a, s->f));
+    if (!p) p = common(s,direct);
+    if (!p && s->initial) p = observe(s, a, b, s->b.decl);
+    if (!p && s->initial) p = lean_symm(k, observe(s, b, a, s->a.decl));
     if (!p && s->conflict) return STOP;
     if (!p && proof_candidates(s)) {
         if (s->similar) {
@@ -764,32 +889,32 @@ static Answer search(Comparison *s) {
         if (!p) p = lean_proof_equality(k, g, a, b);
     }
     if (!p && !s->unasked && is_proof(s, a)) return STOP;
-    if (!p) p = same_receiver(k, g, a, b);
+    if (!p && !s->a.decl && !s->b.decl) p = same_receiver(k, g, a, b);
     if (!p) p = visible_field(k, g, a, b);
     if (!p) p = lean_symm(k, visible_field(k, g, b, a));
     if (!p && s->similar) p = congruent(s);
     if (!p) {
-        s->left = offset(k, g, a, b);
-        s->right = offset(k, g, b, a);
+        if (s->a.decl && s->a.decl->arithmetic == ADD) s->left = offset(k, g, a, b);
+        if (s->b.decl && s->b.decl->arithmetic == ADD) s->right = offset(k, g, b, a);
         if (s->left || s->right) return MOVE;
         if (stuck(s)) return STOP;
     }
-    if (!p) p = expand(k, g, a, b, EXPAND_STRING, s->h);
-    if (!p) p = lean_symm(k, expand(k, g, b, a, EXPAND_STRING, s->f));
+    if (!p) p = expand(k, g, a, b, EXPAND_STRING, s->b.decl);
+    if (!p) p = lean_symm(k, expand(k, g, b, a, EXPAND_STRING, s->a.decl));
     if (!p) {
-        s->left = lean_head_step(k, g, a, false, NULL);
-        s->right = lean_head_step(k, g, b, false, NULL);
+        s->left = lean_step_endpoint(k, g, &s->a, false);
+        s->right = lean_step_endpoint(k, g, &s->b, false);
         if (s->left || s->right) return MOVE;
-        s->left = preferred(s, a, s->f, b, s->h);
-        s->right = preferred(s, b, s->h, a, s->f);
+        s->left = preferred(s, &s->a, &s->b);
+        s->right = preferred(s, &s->b, &s->a);
         if (s->left || s->right) return MOVE;
         if (!s->similar) p = congruent(s);
     }
-    if (!p) p = expand(k, g, a, b, EXPAND_ETA, s->h);
-    if (!p) p = lean_symm(k, expand(k, g, b, a, EXPAND_ETA, s->f));
+    if (!p) p = expand(k, g, a, b, EXPAND_ETA, s->b.decl);
+    if (!p) p = lean_symm(k, expand(k, g, b, a, EXPAND_ETA, s->a.decl));
     if (!p) p = units(s);
-    if (!p) p = expand(k, g, a, b, EXPAND_NUMBER, s->h);
-    if (!p) p = lean_symm(k, expand(k, g, b, a, EXPAND_NUMBER, s->f));
+    if (!p) p = expand(k, g, a, b, EXPAND_NUMBER, s->b.decl);
+    if (!p) p = lean_symm(k, expand(k, g, b, a, EXPAND_NUMBER, s->a.decl));
     s->left = p;
     return p ? PROVED : OPEN;
 }
@@ -797,10 +922,21 @@ static Answer search(Comparison *s) {
 LeanProof lean_conversion(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, LeanTerm *residual) {
     LeanProof l = 0, r = 0;
     bool unasked = true;
+    LeanEndpoint x = {0}, y = {0};
     while (lean_tick(k)) {
-        const LeanDecl *f = lean_root_decl(k, a), *h = lean_root_decl(k, b);
-        Comparison s = {.k=k, .context=g, .a=a, .b=b, .f=f, .h=h, .initial=!l && !r,
-                        .similar=similar(k, f, a, h, b), .unasked=unasked};
+        /* When the endpoints have met syntactically, compose the
+         * two issued paths. The middle identity reads no local. */
+        if (a == b && (l || r) && lean_compact_search(k) &&
+            (!l || lean_step_in_ctx(k, lean_step(k, l), g)) &&
+            (!r || lean_step_in_ctx(k, lean_step(k, r), g))) {
+            if (!r) return l;
+            LeanProof back = lean_symm(k, r);
+            return l ? lean_trans(k, l, back) : back;
+        }
+        if (a != x.term) x = inspect(k, a);
+        if (b != y.term) y = inspect(k, b);
+        Comparison s = {.k=k, .context=g, .a=x, .b=y, .initial=!l && !r,
+                        .similar=alike(&x, &y), .unasked=unasked};
         Answer answer = search(&s);
         unasked = s.unasked;
         if (answer == PROVED) return meet(k, l, s.left, r);

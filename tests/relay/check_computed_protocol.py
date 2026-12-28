@@ -24,7 +24,7 @@ ALLOWED_HEADER_EQS = frozenset({"make-mod", "apply-late", "verdict", "observe-ap
 # --- Independent Python de Bruijn AST canonicalizer & computed-protocol semantics ---
 
 def to_db(expr, ctx=()):
-    """Convert surface or de Bruijn Relay AST into canonical de Bruijn tuples."""
+    """Convert source or de Bruijn Relay AST into canonical de Bruijn tuples."""
     if isinstance(expr, S):
         if expr.text in ctx:
             return ("var", ctx[::-1].index(expr.text))
@@ -224,7 +224,7 @@ def self_test_oracle():
     check(py_eval_protocol(bad_proto, lambda k: k + 1, sc) == ("Rejected", "domain"), "oracle must reject wrong proto domain")
 
 
-# --- Surface hygiene & verification ---
+# --- Source checks ---
 
 def example_parts():
     marker = "; --- SUMMARY ---"
@@ -256,7 +256,7 @@ def check_hygiene(forms, section, allow_eq_heads):
             check(head.text not in PROTECTED_BUILTINS, f"{section} shadows builtin {head.text!r}")
 
 
-def verify_surface():
+def verify_source():
     header_text, summary_text = example_parts()
     header_forms = parse_sexprs(header_text, source=f"{EXAMPLE}:header")
     summary_forms = parse_sexprs(summary_text, source=f"{EXAMPLE}:summary")
@@ -636,7 +636,7 @@ def main():
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
     self_test_oracle()
-    verify_surface()
+    verify_source()
     verify_example(binary)
     verify_coupled_oracle(binary)
     print("PASS: computed_protocol (Ref & lambda computed Pi, v1/v2 shift, unrelated proofs vs wrong-domain lambdas)")

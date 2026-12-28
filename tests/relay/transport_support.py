@@ -84,7 +84,7 @@ def free_vars(expr):
 
 
 def subst_free(expr, var_name, replacement, repl_fv=None):
-    """Substitute one free variable in surface AST, rejecting variable capture."""
+    """Substitute one free variable in source AST, rejecting variable capture."""
     if repl_fv is None:
         repl_fv = free_vars(replacement)
     if isinstance(expr, S):

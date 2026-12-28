@@ -1424,12 +1424,12 @@ static inline bool bfm_mask_nonempty(const BFrameMask *m) {
 
 static bool bfm_ctx_matches_exact(const tc_contexts *t, const tc_context *ctx, const BFrameEntry *e) {
   if (!tc_numbers_within(t->numbers, e->used_plain, ctx->plain_facts)) return false;
-  if (!bfm_mask_nonempty(&e->asked)) return true;
-  TcNumberSet extra = tc_numbers_without(t->numbers, ctx->plain_facts, e->used_plain);
-  if (!extra) return true;
-  for (TcNumbersWalk w = tc_numbers_walk(extra); tc_numbers_step(t->numbers, &w);) {
+  if (ctx->plain_facts == e->used_plain || !bfm_mask_nonempty(&e->asked)) return true;
+  /* A read of the extra facts need not intern a set in the context table. */
+  for (TcNumbersWalk w = tc_numbers_walk(ctx->plain_facts); tc_numbers_step(t->numbers, &w);) {
     for (; w.bits; w.bits &= w.bits - 1) {
       uint32_t fid = w.word * 64 + tc_low_bit(w.bits);
+      if (e->used_plain && tc_numbers_has(t->numbers, e->used_plain, fid)) continue;
       const tc_assumption *a = numbered_context(t, fid)->entries;
       if (bfm_has_pair(&e->asked, a->judgment, a->input)) return false;
     }

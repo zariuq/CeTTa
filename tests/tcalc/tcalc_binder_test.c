@@ -543,6 +543,70 @@ static TcTerm doubled(TcTerms *t, uint32_t levels, TcTerm first, TcTerm second) 
     return term;
 }
 
+/* A substitution underneath d lambdas inserts its source lifted by d.
+ * Check the proposed target against the same surrounding lambdas. */
+static bool lifted_image(TcTerms *t, TcBinder *b, TcTerm source, uint32_t d, TcTerm target) {
+    TcTerm body = index_at(t, d);
+    for (uint32_t j = 0; j < d; ++j) {
+        body = bind(t, body);
+        target = bind(t, target);
+    }
+    size_t before = tc_terms_extent(t);
+    bool ok = tc_binder_images_agree(b, (TcBinderInstance){body, &source, 1},
+                                    (TcBinderInstance){target, NULL, 0});
+    assert(tc_terms_extent(t) == before);
+    return ok;
+}
+
+static void shift_comparisons(bool compact, bool inline_small) {
+    TcTerms *t = tc_terms_new_compact(compact);
+    assert(t && (!inline_small || tc_terms_enable_inline_small(t)));
+    TcBinder *b = tc_binder_new(t);
+    assert(b);
+    TcTerm f = word(t, "pair"), x = index_at(t, 0), y = index_at(t, 2), z = index_at(t, 5);
+    TcTerm under = bind(t, tc_expression(t, (TcTerm[]){f, x, y}, 3));
+    TcTerm shifted = bind(t, tc_expression(t, (TcTerm[]){f, x, z}, 3));
+    TcTerm captured = bind(t, tc_expression(t, (TcTerm[]){f, index_at(t, 3), z}, 3));
+    assert(lifted_image(t, b, under, 3, shifted) && shifted == lifted(t, under, 3));
+    assert(!lifted_image(t, b, under, 3, captured));
+    assert(!lifted_image(t, b, under, 2, shifted));
+    assert(!lifted_image(t, b, under, 3, 0));
+    assert(!lifted_image(t, b, UINT32_MAX, 3, shifted));
+    TcTerm high = index_at(t, UINT32_MAX);
+    assert(lifted_image(t, b, index_at(t, UINT32_MAX-1u), 1, high));
+    assert(!lifted_image(t, b, high, 1, x));
+    assert(!tc_binder_shift(b, high, UINT32_MAX));
+    /* A private binding head must agree, even when both arguments
+     * lift identically. An integer with the same code is a scalar. */
+    TcTerm q = tc_binding_form(t, TC_BINDER_QUOTE, &y, 1);
+    TcTerm quoted = tc_binding_form(t, TC_BINDER_QUOTE, &z, 1);
+    TcTerm dropped = tc_binding_form(t, TC_BINDER_DROP, &z, 1);
+    TcTerm ordinary = tc_expression(t, (TcTerm[]){tc_integer(t, TC_BINDER_QUOTE), z}, 2);
+    assert(lifted_image(t, b, q, 3, quoted));
+    assert(quoted == lifted(t, q, 3));
+    assert(!lifted_image(t, b, q, 3, dropped));
+    assert(!lifted_image(t, b, q, 3, ordinary));
+    /* The comparison has a finite work list and a finite step count.
+     * A shared closed child takes a single step, whatever its size. */
+    TcTerm shared = doubled(t, 90, f, f);
+    TcTerm left = tc_expression(t, (TcTerm[]){f, shared, y}, 3);
+    TcTerm right = tc_expression(t, (TcTerm[]){f, shared, z}, 3);
+    assert(lifted_image(t, b, left, 3, right));
+    TcTerm wide[34], wider[34];
+    wide[0] = wider[0] = f;
+    for (unsigned j = 1; j < 34; ++j) { wide[j] = y; wider[j] = z; }
+    left = tc_expression(t, wide, 34);
+    right = tc_expression(t, wider, 34);
+    assert(!lifted_image(t, b, left, 3, right));
+    assert(tc_binder_shift(b, left, 3) == right);
+    left = doubled(t, 90, index_at(t, 30), f);
+    right = doubled(t, 90, index_at(t, 33), f);
+    assert(!lifted_image(t, b, left, 3, right));
+    assert(tc_binder_shift(b, left, 3) == right);
+    tc_binder_free(b);
+    tc_terms_free(t);
+}
+
 static void shared_parts(void) {
     enum { LEVELS = 90, BINDERS = 30 };
     TcTerms *t = tc_terms_new();
@@ -579,7 +643,7 @@ static void test_stamped_memo_rollover_and_regrow(void) {
     for (uint32_t i = 1; i <= 100; ++i)
         assert(tc_stamped_memo_put(&m, (uint64_t)i * 31u + 5u, i + 500u));
     assert(m.capacity > cap_before && m.used == 100);
-    /* Keys from epoch 1 must not resurface after growth. */
+    /* Keys from epoch 1 must not reappear after growth. */
     for (uint32_t i = 1; i <= 40; ++i) {
         uint64_t k = (uint64_t)i * 17u + 3u;
         bool collides = false;
@@ -722,6 +786,18 @@ static void exercise_all_binder_tables(TcTerms *t, TcBinder *binder, uint32_t ph
     assert(s1 == lifted(t, open_body, 2));
     TcTerm s2 = tc_binder_shift(binder, s1, 3);
     assert(s2 == lifted(t, open_body, 5));
+    uint32_t amount = 0;
+    assert(tc_binder_shift_origin(binder, t, s1, &amount) == open_body && amount == 2);
+    assert(tc_binder_shift_origin(binder, t, s2, &amount) == open_body && amount == 5);
+    assert(!tc_binder_shift_origin(binder, t, s1, NULL));
+    assert(!tc_binder_shift_origin(NULL, t, s1, &amount));
+    assert(!tc_binder_shift_origin(binder, t, UINT32_MAX, &amount));
+    assert(!tc_binder_shift_origin(binder, t, tag, &amount));
+    /* Protecting #0 changes the meaning of this very same displacement. */
+    TcTerm shifted_under = tc_item(t, tc_binder_shift(binder, bind(t, open_body), 2), 1);
+    assert(shifted_under && shifted_under != open_body && shifted_under != s1);
+    assert(!tc_binder_shift_origin(binder, t, shifted_under, &amount));
+    assert(amount == 5);
     assert(tc_binder_substitute(binder, s2, base_args[0]) == opened(t, s2, &base_args[0], 1));
     assert(tc_binder_shift(binder, open_body, 2) == s1);
 
@@ -815,6 +891,26 @@ static void test_binder_all_tables_invalidation_and_rollover(void) {
     TcTerm body4 = 0;
     exercise_all_binder_tables(t, binder, 4, f, g, app_tag, &body4);
     assert(body4 == body1);
+
+    uint32_t amount = 0;
+    TcTerm old = tc_binder_shift(binder, body4, 17);
+    assert(tc_binder_shift_origin(binder, t, old, &amount) == body4 && amount == 17);
+    tc_binder_set_epoch_for_rollover(binder, UINT32_MAX);
+    assert(!tc_binder_shift_origin(binder, t, old, &amount));
+    assert(tc_binder_shift(binder, body4, 17) == old);
+    assert(tc_binder_shift_origin(binder, t, old, &amount) == body4);
+    tc_binder_forget_recycled(binder);
+    assert(!tc_binder_shift_origin(binder, t, old, &amount));
+    assert(tc_binder_shift(binder, body4, 17) == old);
+    assert(tc_binder_shift_origin(binder, t, old, &amount) == body4);
+    size_t prefix = tc_terms_extent(t);
+    TcTerm later = tc_binder_shift(binder, body4, 23);
+    assert(later >= prefix && tc_binder_shift_origin(binder, t, later, &amount) == body4);
+    assert(tc_terms_collect(t, prefix, NULL, 0));
+    for (size_t j = prefix; j <= later; ++j) assert(tc_integer(t, (int64_t)j + 999999));
+    assert(tc_kind(t, later) == TC_INTEGER);
+    assert(!tc_binder_shift_origin(binder, t, later, &amount));
+    assert(!tc_binder_shift_origin(binder, t, old, &amount));
 
     /* Also exercise WideCache buffer-overflow epoch rollover directly. */
     TcTerm wide_pool[16], wide_args[4096];
@@ -1297,6 +1393,10 @@ static void test_overlay_snapshot_changes_and_id_collision_mode(bool compact, bo
         TcTerm args[2] = {tc_integer(ov, 200000 + r), a};
         assert(tc_binder_instantiate(ob, ov_body1, args, 2) == opened(ov, ov_body1, args, 2));
     }
+    TcTerm shifted = tc_binder_shift(ob, ov_body1, 4);
+    uint32_t amount = 0;
+    assert(tc_binder_shift_origin(ob, ov, shifted, &amount) == ov_body1 && amount == 4);
+    assert(!tc_binder_shift_origin(ob, base, shifted, &amount));
 
     /* Phase 2 (ID collision via base growth + realloc): grow base past ov_sib with DIFFERENT terms
      * and add a second sibling on anc_single in base (flipping TC_PARENT_HAS_SLOT!). */
@@ -1307,9 +1407,11 @@ static void test_overlay_snapshot_changes_and_id_collision_mode(bool compact, bo
         assert(tc_expression(base, (TcTerm[]){h, n, idx0, idx1}, 4));
     }
     assert(base->nodes > ov_sib);
+    assert(!tc_binder_shift_origin(ob, ov, shifted, &amount));
     /* Reset overlay: base_node/base_item/base_nodes MUST resync, and former overlay IDs
      * ov_body0/ov_body1/ov_sib now name DIFFERENT base terms with zero stale cache hits! */
     tc_terms_overlay_reset(ov);
+    assert(!tc_binder_shift_origin(ob, ov, shifted, &amount));
     assert(ov->base_node == base->node && ov->base_item == base->item);
     assert(ov->base_nodes == base->nodes && ov->base_items == base->items);
     assert(tc_expression(ov, (TcTerm[]){f, anc_single, b}, 3) == anc_single_p2);
@@ -1360,6 +1462,10 @@ int main(void) {
     test_shared_open_node_multi_depth_and_shadowing();
     test_failed_cancelled_plans_and_recovery();
     test_overlay_snapshot_changes_and_id_collision();
+    shift_comparisons(false, false);
+    shift_comparisons(false, true);
+    shift_comparisons(true, false);
+    shift_comparisons(true, true);
     shared_parts();
     recycled_record(true);
     recycled_record(false);

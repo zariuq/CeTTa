@@ -43,9 +43,23 @@ test-lean-kernel: $(BIN) | $(LEAN_BUILD_DIR)
 		$(if $(LEAN_ARENA_SUITE),--arena "$(LEAN_ARENA_SUITE)")
 	python3 tests/lean/test_parallel_waves.py "$(abspath $(BIN))"
 	python3 tests/lean/test_inductive_order.py "$(abspath $(BIN))"
+	python3 tests/lean/test_ndjson_reader.py "$(abspath $(BIN))"
 	python3 tests/lean/test_observe_cycle_leak.py "$(abspath $(BIN))"
 	python3 tests/lean/test_observe_soundness.py "$(abspath $(BIN))"
 	"$(abspath $(BIN))" --no-results --lang petta tests/lean/check_compact.metta "$(abspath $(BIN))"
+
+LEAN_CHANGE_TEST = $(LEAN_BUILD_DIR)/changing-input.$(BUILD_OBJ_TAG)
+.PHONY: test-lean-changing-input
+test-lean-kernel: test-lean-changing-input
+test-lean-changing-input: $(BIN) tests/lean/test_ndjson_changing_input.c | $(LEAN_BUILD_DIR)
+	@set -e; if printf '%s\n' '#define _GNU_SOURCE' '#include <stdio.h>' \
+		'FILE *test_cookie(void) { cookie_io_functions_t x = {0}; off64_t n = 0;' \
+		'return fopencookie(&n, "r", x); }' | \
+		$(CC) $(CFLAGS) -x c -fsyntax-only - >/dev/null 2>&1; then \
+		$(CC) $(CPPFLAGS) $(CFLAGS) tests/lean/test_ndjson_changing_input.c \
+			$(filter-out src/main.%,$(CONFIG_BIN_OBJ)) $(LDFLAGS) -o $(LEAN_CHANGE_TEST); \
+		$(LEAN_CHANGE_TEST); \
+	else echo 'SKIP changing-input stream fixture requires fopencookie and off64_t'; fi
 
 # Independent test readers. Neither adapter is linked into the CLI.
 .PHONY: test-lean-readers

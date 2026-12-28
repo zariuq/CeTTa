@@ -1,0 +1,90 @@
+File-backed spaces in PeTTa and HE
+==================================
+
+Bind a named data space when starting the program. For example, from
+the repository root, with CeTTa built, run
+
+    make pack-space
+    printf 'edge\tx\ty\nedge\tx\tz\nedge\tx\ty\n' |
+        runtime/cetta-pack-space paths.sf 0 0,1
+    ./cetta --lang petta --space-file roads paths.sf \
+        -e '!(collapse (match &roads (edge x $to) $to))'
+
+The result is (y z y). The same query in HE gives [(y z y)].
+Each --space-file NAME FILE binds &NAME. Give each space a distinct
+name. The input file stays immutable for the life of each mapping.
+Publish a replacement under a new inode. Editing or truncating a mapped
+file in place violates the reader's lifetime contract.
+
+File records
+------------
+
+The packer accepts a tab-separated sequence of symbol fields, one row
+per line. Each field is a symbol even when its spelling looks like a
+number, string or variable. A row is an expression containing those
+symbols. For example, a symbol with spelling 1 is different from the
+numeric literal 1. No MeTTa source parser runs on the bytes. A record
+whose head and arity declare an equation or type is refused on opening.
+There are two formats.
+
+* CETTASF1 stores the sequence in input order including duplicate rows.
+  Each argument after the path gives a column index or a comma-separated
+  index order. Column 0 is the head. The default order is 0. Indexing
+  0,1 speeds a lookup with both head and first argument known. Other
+  queries may use a shorter prefix or a scan. The cursor orders the
+  results by their original record numbers.
+* A MORK set in PathMap ACTree03 order holds distinct expression keys
+  with value zero. To produce one use
+
+      printf 'edge\tx\ty\nedge\tx\tz\n' |
+          runtime/cetta-pack-space --mork-set paths.act
+
+  This reader accepts flat MORK expressions of up to 63 inline symbol
+  fields, each 1 to 63 bytes. Nonzero values, variables, nested terms,
+  long-symbol dictionary tokens and arbitrary text keys are outside
+  this representation. The packer refuses duplicate keys. The visible
+  order is the byte order of the encoded keys. In particular it need not
+  be the input order. A sparse directory relates prefix searches to
+  positions in this order.
+
+Opening checks the complete file, including the indexes. Once opened,
+a query can read just the relevant postings and lend the matching terms
+to the evaluator. A flat count over distinct unobserved variables can
+use the number of rows in a run. Repeated variables, additional logical
+conditions and expressions with observable effects retain their usual
+meaning. For example the following queries distinguish a repeated
+variable from two independent variables.
+
+    !(collapse (match &roads (edge $x $x) $x))
+    !(let $xs (collapse (match &roads (edge $x $y) yes)) (size-atom $xs))
+
+Local edits
+-----------
+
+The workspace starts as an atom space. Its surviving file rows precede
+its local additions. The file layer is fixed, while ordinary add-atom,
+remove-atom and transform operate on the workspace. PeTTa remove-atom
+removes all rows matching its pattern. A linear take consumes its
+requested number of occurrences. For the three-row example, these forms
+transfer one of the two copies of (edge x y).
+
+    !(import! &self (library lib_transform))
+    !(bind! &taken (new-space))
+    !(transform &roads (once (take (edge x y))) used &taken)
+    !(collapse (match &roads (edge x $to) $to))
+
+The last result is (z y) in PeTTa. A reader opened before a removal
+keeps its own visibility cut. A later addition of an equal row receives
+a fresh occurrence number. Changes are local to this run.
+
+Qualification
+-------------
+
+make test-space-source compares the file and resident representations,
+including duplicate takes, cursor copies across edits and collection,
+and joins with the two dialects. make test-act-trie-pathmap also checks
+the ACT reader and writer against PathMap with a local Rust toolchain.
+benchmarks/tcalc/measure_file_space.py measures packing separately from
+load and query. Each query trial starts a fresh process, validates its
+file and checks its answers. Repeated queries in one process share that
+validation cost.

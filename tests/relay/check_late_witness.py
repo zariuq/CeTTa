@@ -100,7 +100,7 @@ def parse_obs(entry):
     return peano_to_int(entry[1]), peano_to_int(entry[2])
 
 
-# --- Surface hygiene & verification ---
+# --- Source checks ---
 
 def example_parts():
     marker = "; --- SUMMARY ---"
@@ -109,7 +109,7 @@ def example_parts():
     return text.split(marker, 1)
 
 
-def verify_surface():
+def verify_source():
     header_text, summary_text = example_parts()
     header_forms = parse_sexprs(header_text, source=f"{EXAMPLE}:header")
     summary_forms = parse_sexprs(summary_text, source=f"{EXAMPLE}:summary")
@@ -551,7 +551,7 @@ def main():
     binary = args.binary.resolve(strict=True)
     self_test_peeler()
     self_test_oracle()
-    verify_surface()
+    verify_source()
     verify_example(binary)
     verify_coupled_oracle(binary)
     print("PASS: late_witness example, independent Python oracle & peeler (5 late inputs x 3 modules), prefix/carry & controls")

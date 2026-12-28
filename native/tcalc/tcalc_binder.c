@@ -567,7 +567,8 @@ struct TcBinder {
     unsigned plan_requests, tuple_requests;
     WideCache *wide;
     FieldPlan *fields;
-    uint64_t collection;
+    uint64_t collection, base_collection;
+    size_t base_nodes;
     uint32_t epoch, fields_epoch, edit_mask, table_mask;
     IndexTerm indices[INDEX_COUNT];
 };
@@ -577,6 +578,8 @@ static inline TcBinder local_binder(TcTerms *terms) {
     return (TcBinder){
         .terms = terms,
         .collection = terms ? terms->collections : 0,
+        .base_nodes = terms ? terms->base_nodes : 0,
+        .base_collection = overlay ? ((const TcTerms *)terms->base)->collections : 0,
         .epoch = 1,
         .edit_mask = (overlay ? OVERLAY_EDIT_SLOTS : BASE_EDIT_SLOTS) - 1u,
         .table_mask = (overlay ? OVERLAY_TABLE_SLOTS : BASE_TABLE_SLOTS) - 1u,
@@ -698,6 +701,9 @@ void tc_binder_forget_recycled(TcBinder *binder) {
     reset_scratch_memo_on_collect(&binder->shift.overflow);
     reset_scratch_memo_on_collect(&binder->products.done);
     binder->collection = binder->terms->collections;
+    binder->base_nodes = binder->terms->base_nodes;
+    const TcTerms *base = binder->terms->base;
+    binder->base_collection = base ? base->collections : 0;
 }
 
 void tc_binder_set_epoch_for_rollover(TcBinder *binder, uint32_t epoch) {
@@ -761,7 +767,7 @@ TcBinderTag tc_binder_tag(const TcTerms *terms, TcTerm value) {
     const TcNode *head = tc_node_fast(terms, tc_expression_label(node->value));
     if (head->kind != TC_BINDING && (head->kind != TC_INTEGER || !terms->integer_marks)) return TC_SYNTAX;
     int64_t tag = head->value;
-    int64_t last = head->kind == TC_BINDING ? TC_BINDER_TEXT : TC_BINDER_BUILD_FRESH;
+    int64_t last = head->kind == TC_BINDING ? TC_BINDER_DROP : TC_BINDER_BUILD_FRESH;
     return tag <= TC_BINDER_LAMBDA && tag >= last ? (TcBinderTag)tag : TC_SYNTAX;
 }
 
@@ -778,7 +784,8 @@ static TcTerm form_with_head(TcTerms *terms, TcTerm head, const TcTerm *args, ui
 }
 
 TcTerm tc_binder_term(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count) {
-    TcTerm mark = terms->integer_marks ? tc_integer(terms, tag) : tc_binding(terms, tag);
+    TcTerm mark = terms->integer_marks && !tc_inverse_tag(tag)
+        ? tc_integer(terms, tag) : tc_binding(terms, tag);
     return form_with_head(terms, mark, args, count);
 }
 
@@ -1471,6 +1478,32 @@ static inline void remember_shift(TcBinder *binder, LiftEntry entry) {
     uint32_t ridx = entry.result & binder->table_mask;
     stripe_prepare_write(&binder->origins_guard, binder->origins, sizeof *binder->origins, ridx, epoch);
     binder->origins[ridx] = entry;
+}
+
+TcTerm tc_binder_shift_origin(const TcBinder *binder, const TcTerms *terms,
+                              TcTerm result, uint32_t *amount) {
+    if (!binder || !terms || !amount || !result || binder->terms != terms ||
+        binder->collection != terms->collections || !binder->epoch || !binder->origins)
+        return 0;
+    size_t slot = result & binder->table_mask;
+    if (!stripe_live(&binder->origins_guard, slot, binder->epoch)) return 0;
+    const LiftEntry *entry = binder->origins + slot;
+    if (entry->result != result || entry->depth || !entry->amount ||
+        !entry->source || entry->source == result) return 0;
+    /* A worker can discard its view between waves. Never dereference
+     * a node in a prefix whose snapshot has gone out of date. */
+    const TcTerms *base = terms->base;
+    if (terms->base_nodes != binder->base_nodes) return 0;
+    if (terms->base_nodes || base) {
+        if (!base || base->collections != binder->base_collection ||
+            base->nodes != terms->base_nodes || base->items != terms->base_items ||
+            base->node != terms->base_node || base->item != terms->base_item) return 0;
+    }
+    if (result >= tc_total_nodes(terms) || entry->source >= tc_total_nodes(terms) ||
+        tc_node_fast(terms, result)->kind != TC_EXPRESSION ||
+        tc_node_fast(terms, entry->source)->kind != TC_EXPRESSION) return 0;
+    *amount = entry->amount;
+    return entry->source;
 }
 
 /* The three frequent edits share this walk. Specialize at its entry

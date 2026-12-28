@@ -599,14 +599,12 @@ FAULTS = [
        '                        ? ((TcTerm)i | TC_PARENT_HAS_SLOT)\n'
        '                        : ((t->extra_indexed || t->digits) ? (TcTerm)i : 0u);\n',
        '                    TcTerm next_p = 0u;\n'),
-      ('                TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)\n'
-       '                    ? (a | TC_PARENT_HAS_SLOT)\n'
-       '                    : ((t->extra_indexed || t->digits) ? a : 0u);\n',
-       '                TcTerm next_p = 0u;\n'),
-      ('            TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)\n'
-       '                ? ((TcTerm)i | TC_PARENT_HAS_SLOT)\n'
-       '                : ((t->extra_indexed || t->digits) ? (TcTerm)i : 0u);\n',
-       '            TcTerm next_p = 0u;\n')]),
+      ('    TcTerm next = (raw & TC_PARENT_HAS_SLOT) ? (anchor | TC_PARENT_HAS_SLOT)\n'
+       '                    : ((t->extra_indexed || t->digits) ? anchor : 0u);\n',
+       '    TcTerm next = 0u;\n')]),
+    (POOL, 'a surviving anchor in the unlogged suffix still points at a reclaimed parent',
+     [('size_t i = first ? first : 1; i < extent; ++i)',
+       'size_t i = first ? extent : 1; i < extent; ++i)')]),
     (POOL, 'the last term before a question counts as new', [('node->start >= mark->items :', 'node->start + 1 >= mark->items :')]),
     (POOL, 'the first term of a question counts as old', [('node->start >= mark->items :', 'node->start > mark->items :')]),
     (POOL, 'free numbers are not given in their order', [('for (size_t i = extent; i-- > first;) {', 'for (size_t i = first; i < extent; ++i) {')]),

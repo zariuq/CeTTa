@@ -736,7 +736,7 @@ def verify_laws_and_permissions(binary: Path) -> None:
 !(bind! &m-a-bc (metadata:merge-stores &sa (metadata:merge-stores &sb &sc)))
 !(bind! &m-aa   (metadata:merge-stores &sa &sa))
 
-; Direct AtomCh conflict across two stores surfaces cleanly in merged atom-channel and evidence-at!
+; Direct AtomCh conflict across two stores appears in merged atom-channel and evidence-at!
 !(bind! &sca (metadata:new))
 !(bind! &scb (metadata:new))
 !(bind! &ca1 (metadata:set-atom-channel &sca &t evidence (Evidence (quote ((Report dup (claim x) (Given a) (STV 3/4 1/2)))))))

@@ -16,6 +16,7 @@ import time
 
 from lean_test_support import ROOT, Reader, require
 
+POLICY = 'standard'
 STANDARD = {'Classical.choice', 'propext', 'Quot.sound'}
 
 
@@ -50,7 +51,7 @@ def pair(source, good, bad):
 
 
 def native(args, path, digest, line, count, expected):
-    cmd = [args.binary, '--lang', 'lean', '--profile', 'standard', '--explain']
+    cmd = [args.binary, '--lang', 'lean', '--profile', POLICY, '--explain']
     if args.steps:
         cmd.extend(['--steps', str(args.steps)])
     run = subprocess.run([*cmd, path], cwd=ROOT, timeout=args.timeout, capture_output=True)
@@ -68,7 +69,7 @@ def native(args, path, digest, line, count, expected):
 
 
 def derived(args, reader, path, line, count, expected):
-    reply = reader.check_file(path, timeout=args.timeout, work=args.gslt_work, policy='standard')
+    reply = reader.check_file(path, timeout=args.timeout, work=args.gslt_work, policy=POLICY)
     require(reply.status == ('refused' if expected else 'accepted') and
             reply.declarations == count - expected and not reply.aside, reply)
     if expected:
@@ -80,7 +81,8 @@ def derived(args, reader, path, line, count, expected):
 
 def portable(args, path, last, count, expected):
     runner = ROOT / 'examples/lean_petta_swi/run_lean_petta.sh'
-    cmd = [runner, '--runtime', 'both', '--cetta', args.binary, '--budget', str(args.work), path]
+    cmd = [runner, '--runtime', 'both', '--cetta', args.binary, '--policy', POLICY,
+           '--budget', str(args.work), path]
     run = subprocess.run(cmd, cwd=ROOT, timeout=args.timeout, capture_output=True)
     verdict = (f'(Refused {count - 1} {json.dumps(last, ensure_ascii=False)})'
                if expected else f'(Verified {count})')

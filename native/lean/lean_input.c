@@ -733,6 +733,9 @@ int cetta_lean_check_export(const char *path, const CettaLeanCliOpts *opts) {
     if (lean_history_open(&h, opts)) {
         k->receipt_log = stderr;
         h.checking = !opts->explain && !opts->emit_mmb && !opts->check_mmb;
+        /* Only the direct untraced checker consumes conclusions without
+         * exporting their proofs. Library histories retain replay data. */
+        k->support_only = h.checking && h.per_declaration && !opts->emit_leanb && !k->trace;
         FILE *input = !strcmp(path, "-") ? stdin : fopen(path, "rb");
         if (!input) lean_fail(k, LEAN_FAULT, "cannot open export");
         else if (input == stdin && opts->check_mmb && !strcmp(opts->check_mmb, "-"))

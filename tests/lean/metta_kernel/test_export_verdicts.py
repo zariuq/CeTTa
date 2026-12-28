@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -112,6 +113,23 @@ class ProcessBoundary(unittest.TestCase):
                 stopped = both(*invalid)
                 self.assertEqual(stopped.returncode, 2)
                 self.assertFalse(stopped.stdout)
+
+    def test_selected_theorem_uses_standard_policy(self):
+        # A proof with no axioms would pass under either policy. Inspect
+        # the policy of the call even on that path.
+        with patch.object(sys, 'path', [str(kernel.ROOT / 'tests/lean'), *sys.path]):
+            import check_selected
+        args = SimpleNamespace(binary=Path('cetta'), work=123, timeout=None)
+        reply = b'\n'.join((b'SWI-PeTTa   rc=0  (Verified 1)',
+                            b'CeTTa-PeTTa rc=0  (Verified 1)',
+                            b'Witness stream: BYTE-EXACT MATCH (1 lines)',
+                            b'Cross-replay SWI->CeTTa (rc=0): (Verified 1)',
+                            b'Cross-replay CeTTa->SWI (rc=0): (Verified 1)'))
+        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, reply, b'')) as run:
+            check_selected.portable(args, Path('proof.ndjson'), '', 1, 0)
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd.count('--policy'), 1)
+        self.assertEqual(cmd[cmd.index('--policy') + 1], 'standard')
 
     def test_child_diagnostic(self):
         helper = kernel.ROOT / 'examples/lean_petta_swi/proof_process.sh'

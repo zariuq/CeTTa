@@ -27,7 +27,7 @@ def page_bag(page):
     return Counter(page[1])
 
 
-def verify_surface_contract():
+def verify_source_contract():
     header_text, summary_text = example_parts()
     header_forms = parse_sexprs(header_text, source=f"{EXAMPLE}:header")
     summary_forms = parse_sexprs(summary_text, source=f"{EXAMPLE}:summary")
@@ -304,7 +304,7 @@ def main():
     args = parser.parse_args()
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
-    verify_surface_contract()
+    verify_source_contract()
     verify_example(binary)
     verify_exhaustive_and_controls(binary)
     print("PASS: revealed_input example, 10x4 refinement/strict matrix, aliasing, obligations, fallback & controls")

@@ -371,6 +371,97 @@ static int permits_integer(Atom *value, Atom *domain) {
     return 0;
 }
 
+/* A predicate provider can return an integer domain as a qualified
+ * in/2 goal with interval and union constructors. Interpret only that
+ * closed data grammar. Unknown shapes stay with the provider. */
+static int residual_domain(Atom *body) {
+    if (!body || body->kind != ATOM_EXPR || body->expr.len != 3 ||
+        !atom_is_symbol(body->expr.elems[0], ":") ||
+        !atom_is_symbol(body->expr.elems[1], "clpfd"))
+        return 2;
+    Atom *test = body_of(body->expr.elems[2]);
+    if (test->kind != ATOM_EXPR || test->expr.len != 3 ||
+        !atom_is_symbol(test->expr.elems[0], "in"))
+        return 2;
+    Atom *value = test->expr.elems[1];
+    if (value->kind == ATOM_VAR) return 2;
+    bool integer = integer_value(value);
+    int result = 0;
+    PettaLibplItems pending = {0};
+    Atom *item = test->expr.elems[2];
+    for (;;) {
+        Atom *d = body_of(item);
+        if (integer_value(d)) {
+            int order = 0;
+            if (integer && !petta_semantics_term_compare(value, d, &order)) {
+                result = 2;
+                break;
+            }
+            result |= integer && order == 0;
+        } else if (d->kind == ATOM_EXPR && d->expr.len == 3 &&
+                   atom_is_symbol(d->expr.elems[0], "..")) {
+            Atom *lo = d->expr.elems[1], *hi = d->expr.elems[2];
+            int left = -1, right = -1;
+            if ((!atom_is_symbol(lo, "inf") &&
+                 (!integer_value(lo) || (integer && !petta_semantics_term_compare(lo, value, &left)))) ||
+                (!atom_is_symbol(hi, "sup") &&
+                 (!integer_value(hi) || (integer && !petta_semantics_term_compare(value, hi, &right))))) {
+                result = 2;
+                break;
+            }
+            result |= integer && left <= 0 && right <= 0;
+        } else if (d->kind == ATOM_EXPR && d->expr.len == 3 &&
+                   atom_is_symbol(d->expr.elems[0], "\\/")) {
+            if (!petta_libpl_add(&pending, d->expr.elems[2])) { result = -1; break; }
+            item = d->expr.elems[1];
+            continue;
+        } else {
+            result = 2;
+            break;
+        }
+        if (!pending.len) break;
+        item = pending.items[--pending.len];
+    }
+    free(pending.items);
+    return result;
+}
+
+/* Recheck an already-posted domain before re-entering the predicate
+ * provider. Calling in/2 with an incompatible fresh argument would raise
+ * a formation error. Here it is a failed substitution. A component can
+ * also carry other goals. Never step over an opaque call or discard it. */
+int petta_libpl_check_wake(Arena *arena, const Bindings *bindings, Atom *goal) {
+    Atom *item = body_of(goal);
+    if (item->kind != ATOM_EXPR || item->expr.len != 3 ||
+        (!atom_is_symbol(item->expr.elems[0], ":") &&
+         !atom_is_symbol(item->expr.elems[0], ",")))
+        return 2;
+    PettaLibplItems pending = {0};
+    int result = 1;
+    for (;;) {
+        item = body_of(item);
+        if (item->kind == ATOM_EXPR && item->expr.len == 3 &&
+            atom_is_symbol(item->expr.elems[0], ",")) {
+            if (!petta_libpl_add(&pending, item->expr.elems[2])) { result = -1; break; }
+            item = item->expr.elems[1];
+            continue;
+        }
+        Atom *current = bindings_apply_if_vars((Bindings *)bindings, arena, item);
+        int answered = current ? residual_domain(body_of(current)) : -1;
+        if (answered == 2 && item->kind == ATOM_EXPR && item->expr.len == 3 &&
+            atom_is_symbol(item->expr.elems[0], "dif")) {
+            result = 2;  /* pure, but the provider must still check it */
+        } else if (answered != 1) {
+            result = answered;
+            break;
+        }
+        if (!pending.len) break;
+        item = pending.items[--pending.len];
+    }
+    free(pending.items);
+    return result;
+}
+
 static int pure_test(Atom *goal) {
     Atom *body = body_of(goal);
     if (body->kind == ATOM_EXPR && body->expr.len == 3 &&
@@ -385,7 +476,7 @@ static int pure_test(Atom *goal) {
         atom_is_symbol(body->expr.elems[0], "$restore_attribute") &&
         atom_is_symbol(body->expr.elems[2], "clpfd"))
         return permits_integer(body->expr.elems[1], body->expr.elems[3]);
-    return 2;
+    return residual_domain(body);
 }
 
 /* A check over a local witness of collect, absent or unique may
@@ -435,6 +526,7 @@ int petta_libpl_delay_refine(Arena *arena, BindingsBuilder *builder, Atom *check
                 }
             } else {
                 int test = pure_test(goal);
+                if (test < 0) return -1;
                 if (test == 0)
                     return 0;
                 if (test == 1)

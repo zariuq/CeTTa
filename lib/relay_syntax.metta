@@ -208,7 +208,7 @@
 
 (= (syntax:verify $scheme $request)
    (case $request
-     (((For $sort $t $budget) (syntax:verify-term $scheme $sort $t $budget Surface))
+     (((For $sort $t $budget) (syntax:verify-term $scheme $sort $t $budget Written))
       ((Image $sort $t $budget) (syntax:verify-term $scheme $sort $t $budget Native))
       ($bad (Outside request)))))
 
@@ -230,7 +230,7 @@
       ($plain (syntax:choose (Scheme $n $sorts $labels $program) $ty)))))
 
 ; A checked Transform reading is already in the generated grammar.
-; Do not reinterpret its constructor labels as surface notation.
+; Do not reinterpret its constructor labels as source notation.
 (= (syntax:verify-term $scheme $sort $t $budget $notation)
    (case (theory:preflight $t $budget)
      ((Ok

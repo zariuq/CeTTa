@@ -30,7 +30,7 @@ sed '/^(= (install-derived /!s/(install-derived \$id \$name \$nb \$space \$hyps 
 sha256sum "$cetta" "$decide" "$packet/chainer.metta" "$packet/driver.metta" \
  "$repo/tools/tcalc_r2_receipts.metta" "$repo/tools/tcalc_r2_scoped_rules.metta" \
  "$runtime_root/lib/petta/str.metta" > "$work/inputs.sha256"
-printf 'family\tname\tengine\tprotocol_status\ttcalc_firings\tdirect_firings\n' > "$work/results.tsv"
+printf 'family\tname\tcarrier\tprotocol_status\ttcalc_firings\thost_firings\n' > "$work/results.tsv"
 status=0
 while IFS=$'\t' read -r family name theory trace; do
  test -n "$family" || continue
@@ -45,9 +45,9 @@ while IFS=$'\t' read -r family name theory trace; do
  sed 's/^!(t /!(r2-t /' "$trace" > "$work/current.trace.metta"
  sha256sum "$trace" >> "$work/inputs.sha256"
  if test "$theory" != none; then sha256sum "$theory" >> "$work/inputs.sha256"; fi
- for engine in direct tcalc; do
-  stem="$work/$family-$name-$engine"
-  CETTA_TRANSFORM_ENGINE=$engine CETTA_TRANSFORM_TRACE=1 "$cetta" --lang petta --profile extended --no-results \
+ for carrier in host terms; do
+  stem="$work/$family-$name-$carrier"
+  CETTA_TRANSFORM_TCALC_CARRIER=$carrier CETTA_TRANSFORM_TRACE=1 "$cetta" --lang petta --profile extended --no-results \
    "$work/chainer-transform.metta" "$packet/driver.metta" "$repo/tools/tcalc_r2_scoped_rules.metta" "$repo/tools/tcalc_r2_receipts.metta" \
    "$work/load.metta" "$work/current.trace.metta" > "$stem.out" 2> "$stem.trace"
   set +e
@@ -57,17 +57,17 @@ while IFS=$'\t' read -r family name theory trace; do
   grep -E '^\((result|verdict|prefix-result)' "$stem.out" > "$stem.summary" || code=2
   if grep -E '^\((DIFFER|HOLDS-DIFFER|STEP-DIFFER|UNCOMPARED)' "$stem.out" > "$stem.disagreements"; then code=1; fi
   if grep -Eq '\((calls|operations|store)-differ [1-9]' "$stem.summary"; then code=1; fi
-  tc=$(grep -c '(engine tcalc)' "$stem.trace" || true)
-  direct=$(grep -c '(engine direct)' "$stem.trace" || true)
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$family" "$name" "$engine" "$code" "$tc" "$direct" >> "$work/results.tsv"
+  tc=$(grep -c '^\[transform\] fired.* (admission tcalc)' "$stem.trace" || true)
+  host=$(grep -c '^\[transform\] fired.* (admission host)' "$stem.trace" || true)
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$family" "$name" "$carrier" "$code" "$tc" "$host" >> "$work/results.tsv"
   if test "$code" != 0; then status=1; fi
-  if test "$engine" = tcalc; then
-   if ! cmp -s "$stem.out" <(gzip -dc "$work/$family-$name-direct.out.gz"); then
-    printf '(R2EngineDifference %s %s)\n' "$family" "$name" >> "$work/engine-differences.log"; status=1
+  if test "$carrier" = terms; then
+   if ! cmp -s "$stem.out" <(gzip -dc "$work/$family-$name-host.out.gz"); then
+    printf '(R2CarrierDifference %s %s)\n' "$family" "$name" >> "$work/carrier-differences.log"; status=1
    fi
   fi
   gzip -f "$stem.out" "$stem.trace"
-  printf '%s/%s %s: status %s, tcalc firings %s\n' "$family" "$name" "$engine" "$code" "$tc"
+  printf '%s/%s %s: status %s, tcalc firings %s\n' "$family" "$name" "$carrier" "$code" "$tc"
  done
 done < "$manifest"
 sha256sum --check --quiet "$work/inputs.sha256"

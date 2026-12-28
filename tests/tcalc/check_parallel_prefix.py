@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parity and adversarial checks for non-Lean shared parallel-prefix surfaces:
+"""Parity and adversarial checks for non-Lean shared parallel prefixes:
   1. Transform CLI: `cetta --lang tcalc -j N FILE.tcalc` (explicit -j 1/2/4/8)
   2. MeTTa library: `(tcalc:batch PROGRAM PROFILE COMMANDS THREADS)` in PeTTa & HE
 """
@@ -357,7 +357,7 @@ def main():
     test_tcalc_cli_parity(cetta)
     test_metta_tcalc_batch(cetta)
     test_tcalc_single_worker_region(cetta)
-    print("PASS: non-Lean shared parallel-prefix surfaces (--lang tcalc -j 1/2/4/8 + MeTTa tcalc:batch PeTTa/HE 1/2/4/8 + single-worker region)")
+    print("PASS: non-Lean shared parallel prefixes (--lang tcalc -j 1/2/4/8 + MeTTa tcalc:batch PeTTa/HE 1/2/4/8 + single-worker region)")
 
 
 if __name__ == "__main__":

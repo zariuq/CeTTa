@@ -61,8 +61,9 @@ typedef struct {
 } call_end;
 
 /* In bytes, with the place of each question in `known`, which is about half empty. */
-static size_t size_with(size_t terms, size_t questions, size_t answers) {
-  return terms + questions * (sizeof(stack_question) + 2 * sizeof(TcTripleEntry)) + answers * sizeof(stack_answer);
+static size_t size_with(size_t terms, const answer_stack *s) {
+  return terms + s->nquestions * (sizeof(stack_question) + 2 * sizeof(TcTripleEntry)) +
+         s->nanswers * sizeof(stack_answer) + s->live_masks * sizeof(stack_mask_slot);
 }
 
 static size_t twice(size_t bytes) { return bytes > SIZE_MAX / 2 ? SIZE_MAX : 2 * bytes; }
@@ -85,7 +86,7 @@ static void set_full(run *r) {
   TcTermRoom *room = r->views.room;
   s->full = SIZE_MAX;
   if (!room || r->keeps_steps) return;
-  size_t size = size_with(s->size, s->nquestions, s->nanswers), more = size > room->behind ? size - room->behind : 0;
+  size_t size = size_with(s->size, s), more = size > room->behind ? size - room->behind : 0;
   if (more < size / SMALL_SHARE_OF_TABLE) more = size / SMALL_SHARE_OF_TABLE;
   more = room->bytes ? twice(twice(room_at_least(room, more / 4))) : 0;
   if (more < SIZE_MAX - size) s->full = size + more;
@@ -96,7 +97,7 @@ static void begin_call(run *r) {
   s->size = tc_terms_size(r->terms);
   s->call = (call_start){.terms = tc_terms_mark(r->terms), .questions = s->nquestions, .answers = s->nanswers,
                          .contexts = r->contexts->count, .spent = units_spent(r),
-                         .size = size_with(s->size, s->nquestions, s->nanswers)};
+                         .size = size_with(s->size, s)};
   set_full(r);
 }
 
@@ -243,7 +244,7 @@ static void close_gaps(call_end *e) {
       s->questions[s->nquestions++] = q;
       now = (uint32_t)s->nquestions | BY_STACK;
       e->number[i] = (uint32_t)s->nquestions | (e->number[i] & WITH_ANSWERS);
-    }
+    } else release_question_mask(s, &q);
     /* a question that a try has given back can have been asked again: then that one stands there */
     tc_triple_replace(&r->known, judgment, q.input, q.context, before, now);
   }
@@ -338,7 +339,7 @@ static bool drop_terms(run *r, uint32_t answered, size_t made) {
 /* A question has ended while others are open, and the table is full. */
 static void drop_inside(run *r) {
   answer_stack *s = r->stack;
-  drop_terms(r, 0, size_with(s->size, s->nquestions, s->nanswers) - s->call.size);
+  drop_terms(r, 0, size_with(s->size, s) - s->call.size);
   set_full(r);
 }
 
@@ -383,9 +384,9 @@ static void end_call(run *r, uint32_t answered) {
   TcTermRoom *room = r->views.room;
   if (!room || r->keeps_steps || r->cut) return;
   const answer_stack *s = r->stack;
-  size_t size = size_with(tc_terms_size(r->terms), s->nquestions, s->nanswers), made = size - s->call.size;
+  size_t size = size_with(tc_terms_size(r->terms), s), made = size - s->call.size;
   bool small = room->bytes && made < size / SMALL_SHARE_OF_TABLE, stays = made <= free_room(room, size) / 2 || small;
   if (small) {
-    if (size_with(0, s->nquestions, s->nanswers) > room->bytes) drop_local_questions(r, answered);
+    if (size_with(0, s) > room->bytes) drop_local_questions(r, answered);
   } else if (stays || !drop_terms(r, answered, made)) room->behind += made;
 }

@@ -15,7 +15,7 @@ Independently verifies:
      integer and rational regimes), native vs general exact execution, portable
      image round-trips, and rival-world falsification (learn + skill).
   4. Live withdrawal flipping the winning conclusion and re-selecting the
-     learned model, non-monotonic second withdrawal, four-surface syntax
+     learned model, non-monotonic second withdrawal, four-syntax
      round-tripping, randomized differential sweeps (including uncalibrated
      negatives), and total boundary controls.
 """
@@ -948,10 +948,10 @@ def verify_example(binary: Path, ctx: CounterContext) -> tuple[str, list[str], d
 
 
 # ---------------------------------------------------------------------------
-# Pillar 2: Four-surface syntax round-trip verification
+# Pillar 2: Four-syntax round-trip verification
 # ---------------------------------------------------------------------------
 
-def verify_four_surfaces(binary: Path, source: Path, expected_lines: list[str], ctx: CounterContext) -> None:
+def verify_four_syntaxes(binary: Path, source: Path, expected_lines: list[str], ctx: CounterContext) -> None:
     with tempfile.TemporaryDirectory() as work:
         wdir = Path(work)
         for syn in ("pystyle", "spoken", "atoms"):
@@ -1449,19 +1449,19 @@ def main() -> int:
 
     ctx = CounterContext()
     source_text, baseline_lines, state = verify_example(binary, ctx)
-    verify_four_surfaces(binary, EXAMPLE, baseline_lines, ctx)
+    verify_four_syntaxes(binary, EXAMPLE, baseline_lines, ctx)
     # The six transfer examples need no external training corpus.
     verify_transfer_example(binary)
     for name in ("transfer.metta", "forecast_test.metta"):
         source = EXAMPLE.with_name(name)
-        verify_four_surfaces(binary, source, run_relay_file(binary, source, cwd=ROOT), ctx)
+        verify_four_syntaxes(binary, source, run_relay_file(binary, source, cwd=ROOT), ctx)
     verify_all_cuts_and_randomized(binary, state, ctx)
     verify_mutation_controls(binary, source_text, baseline_lines, state, ctx)
     verify_calibration(binary, source_text, ctx)
 
     print(
         f"PASS: scientist_learning verified ({ctx.passed} checks: example oracle, "
-        "out-of-root, 4 surfaces, 8 cuts, transfer, separating observations, randomized science/revision/learning, "
+        "out-of-root, 4 syntaxes, 8 cuts, transfer, separating observations, randomized science/revision/learning, "
         "strict held-out whitelist + 3-regime perturbation invariance, 5 causal "
         "mutations, 36 boundary controls, replicated-ticket calibration)"
     )

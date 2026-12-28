@@ -84,7 +84,7 @@ def walk_syms(expr):
         for p in expr:
             yield from walk_syms(p)
 
-def verify_surface():
+def verify_source():
     hdr_s, sum_s = EXAMPLE.read_text().split("; --- SUMMARY ---", 1)
     hdr, summ = parse_sexprs(hdr_s, source="header"), parse_sexprs(sum_s, source="summary")
     check(not (DISALLOWED & (set(walk_syms(tuple(hdr))) | set(walk_syms(tuple(summ))))), "disallowed symbol")
@@ -160,7 +160,7 @@ def main():
     ap.add_argument("--bench", action="store_true"); ap.add_argument("--runs", type=int, default=3)
     args = ap.parse_args(); check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
-    verify_surface(); verify_example_and_probes(binary)
+    verify_source(); verify_example_and_probes(binary)
     print("PASS: delegated_choices (exact finite enumeration: 12 fixed, 432 memoryless, 1-bit sufficiency, belief replan + probes)")
     if args.bench:
         ex_lines = run(binary, EXAMPLE); txt = EXAMPLE.read_text()

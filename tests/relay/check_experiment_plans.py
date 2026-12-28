@@ -897,7 +897,7 @@ def verify_capture_alpha_and_rewrites(binary: Path) -> None:
      ($fs (quote (Query (Replay $tp) (planType $clash $ty) 60000)))
      ($fs (quote (Query (Replay $rp) (run $clash $val)     60000)))))
 
-; Raw Transform literal-binder shadowing and same-name capture check (bypasses surface lowering).
+; Raw Transform literal-binder shadowing and same-name capture check (bypasses source lowering).
 !(let* (((Compiled $_n $_f $img) (guest:compile (document:text &source) "StrictLab"))
         ($raw-sh-ok  (transform:outcomes (str:concat $img {raw_sh_ok})  "budget=60000"))
         ($raw-sh-bad (transform:outcomes (str:concat $img {raw_sh_bad}) "budget=60000"))

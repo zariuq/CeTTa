@@ -189,7 +189,7 @@ def walk_syms(expr):
             yield from walk_syms(p)
 
 
-def verify_surface():
+def verify_source():
     text = EXAMPLE.read_text()
     check("; --- SUMMARY ---" in text, "missing summary marker")
     hdr_s, sum_s = text.split("; --- SUMMARY ---", 1)
@@ -375,7 +375,7 @@ def main():
     ap.add_argument("--bench", action="store_true"); ap.add_argument("--runs", type=int, default=3)
     args = ap.parse_args(); check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
-    self_test_predictor(); verify_surface(); verify_example_and_oracle(binary)
+    self_test_predictor(); verify_source(); verify_example_and_oracle(binary)
     print("PASS: branch_questions (QTree indexed family, Sort-0 IndG type fold, distinct index-2 subjects & controls)")
     if args.bench:
         ex_lines = run(binary, EXAMPLE); txt = EXAMPLE.read_text()

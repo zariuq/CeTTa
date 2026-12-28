@@ -1320,7 +1320,54 @@ static void test_append_monotone_prefix_and_overlay_fast_paths(bool compact) {
   tc_terms_free(t);
 }
 
+/* An append limit only records edits to older anchors. A marked
+* collection must also visit a new, surviving anchor in the suffix.
+* Exercise both a lost last parent and a sibling in the side index. */
+static void test_new_anchor_after_prefix(void) {
+  for (unsigned compact = 0; compact < 2; ++compact) {
+    for (unsigned sibling = 0; sibling < 2; ++sibling) {
+      TcTerms *t = tc_terms_new_compact(compact != 0);
+      REQUIRE(t);
+      TcTerm names[] = {tc_symbol(t, "a", 1), tc_symbol(t, "b", 1)};
+      wanted initial = {names, 2, true};
+      TcRootPrefix *prefix = NULL;
+      REQUIRE(tc_terms_collect_append(t, 1, keep_list, &initial, &prefix));
+      TcTermsMark mark = tc_terms_mark(t);
+      TcTerm key = tc_expression(t, names, 2);
+      TcTerm first[] = {names[0], key}, second[] = {names[1], key};
+      TcTerm parent = tc_expression(t, first, 2);
+      TcTerm kept[] = {key, sibling ? tc_expression(t, second, 2) : 0};
+      wanted live = {kept, 1u + sibling, true};
+      REQUIRE(key >= t->track_anchor_limit);
+      REQUIRE(tc_expression_parent(tc_node_ro(t, key)->value) == parent);
+      REQUIRE(tc_terms_collect_new(t, &mark, keep_list, &live));
+      REQUIRE(tc_expression_parent(tc_node_ro(t, key)->value) != parent);
+      REQUIRE(key && key < tc_total_nodes(t));
+      REQUIRE(tc_expression_label(tc_node_ro(t, key)->value) == names[0]);
+      TcTerm restored = tc_expression(t, first, 2);
+      REQUIRE(restored && restored < tc_total_nodes(t));
+      REQUIRE(tc_expression_label(tc_node_ro(t, restored)->value) == names[0]);
+      REQUIRE(restored != kept[1]);
+      REQUIRE(tc_expression(t, first, 2) == restored);
+      if (sibling) REQUIRE(tc_expression(t, second, 2) == kept[1]);
+      /* Keep this parent once, then discard it under the same mark. */
+      live = (wanted){&restored, 1, true};
+      REQUIRE(tc_terms_collect_new(t, &mark, keep_list, &live));
+      REQUIRE(tc_expression(t, first, 2) == restored);
+      live = (wanted){&key, 1, true};
+      REQUIRE(tc_terms_collect_new(t, &mark, keep_list, &live));
+      REQUIRE(tc_expression_parent(tc_node_ro(t, key)->value) != restored);
+      TcTerm again = tc_expression(t, first, 2);
+      REQUIRE(again && again < tc_total_nodes(t));
+      REQUIRE(tc_expression_label(tc_node_ro(t, again)->value) == names[0]);
+      tc_root_prefix_free(prefix);
+      tc_terms_free(t);
+    }
+  }
+}
+
 int main(void) {
+  test_new_anchor_after_prefix();
   for (int mode = 0; mode < 4; ++mode) test_root_columns((mode & 1) != 0, mode >= 2);
   test_repin_recycled_parent(false);
   test_repin_recycled_parent(true);

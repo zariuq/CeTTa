@@ -462,7 +462,7 @@ MINIMUM = {
     'lean_kernel_numeric_inputs': 55, 'lean_kernel_parameter_binding': 4,
     'lean_kernel_universe_names': 22, 'lean_kernel_parameter_scope': 10,
     'lean_kernel_admission': 17, 'lean_kernel_restart': 8, 'lean_check_messages': 49, 'lean_check_policy': 21,
-    'lean_kernel_axioms': 1, 'lean_kernel_blocks': 123, 'lean_kernel_declarations': 119, 'lean_kernel_deferred': 22,
+    'lean_kernel_axioms': 1, 'lean_kernel_blocks': 123, 'lean_kernel_declarations': 121, 'lean_kernel_deferred': 22,
     'lean_kernel_forged': 49, 'lean_kernel_lets': 1, 'lean_kernel_levels': 16,
     'lean_kernel_library': 84, 'lean_kernel_literals': 348, 'lean_kernel_neutral': 37, 'lean_kernel_nested': 1,
     'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_refutations': 231, 'lean_kernel_rules': 93,

@@ -21,20 +21,38 @@ LeanProof lean_cast(LeanKernel *k, LeanProof p, LeanProof eq) {
     return formed ? lean_mk_conv(k, p, eq, formed) : 0;
 }
 
-static LeanProof check_lambda(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm expected);
+static LeanProof check_lambda(LeanKernel *, LeanTerm, LeanTerm, LeanTerm, const LeanFilling *, unsigned);
+static LeanProof infer_fresh(LeanKernel *, LeanTerm, LeanTerm, bool);
 
 LeanProof lean_check(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm expected) {
+    return lean_check_domain(k, g, a, expected, NULL, 0);
+}
+
+LeanProof lean_check_domain(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm expected,
+                            const LeanFilling *filling, unsigned depth) {
+    LeanTypingLookup lookup = filling && !depth ? lean_filling_lookup(filling) : (LeanTypingLookup){0};
     if (tag(k, a) == L_LAM && tag(k, expected) == L_PI &&
         domain(k, a) == domain(k, expected) && k->graph.history &&
         k->graph.history->active && !k->expanding && !k->graph.replay) {
-        LeanProof exact = check_lambda(k, g, a, expected);
+        LeanProof exact = check_lambda(k, g, a, expected, filling, depth);
         if (exact || k->status) return exact;
+        /* Checking the lambda may have added a typing to this graph. */
+        lookup.context = 0;
     }
-    LeanProof p = lean_infer(k, g, a);
+    LeanProof p;
+    if (lookup.context) {
+        if (!a || !lean_tick(k)) return 0;
+        p = lookup.answer ? lookup.answer : infer_fresh(k, lookup.context, a, lean_fuse_closed_weaken(k));
+    } else p = lean_infer(k, g, a);
     if (!p || !expected) return 0;
     LeanTerm type = result(k, p);
     if (type == expected) return p;
-    return lean_cast(k, p, lean_compare(k, g, type, expected));
+    LeanProof eq = lean_compare(k, g, type, expected);
+    if (filling && eq && !(lean_step(k, eq)->directions & LE_FORWARD)) {
+        LeanProof cast = lean_filled_cast(k, g, p, eq, filling, depth);
+        if (cast || k->status) return cast;
+    }
+    return lean_cast(k, p, eq);
 }
 
 /* L_NONE means expose the head without demanding a particular form. */
@@ -63,23 +81,7 @@ static LeanProof infer_application(LeanKernel *k, LeanTerm g, LeanTerm a) {
      * the original proof boundaries. Every group uses the same rule. */
     unsigned limit = !k->group_products ? LEAN_ARGUMENTS :
         k->retain_history && !k->trace ? LEAN_SPINE : LEAN_OBSERVED_SPINE;
-    LeanTerm spine[LEAN_SPINE], head = a;
-    unsigned n = 0;
-    do {
-        spine[n++] = head;
-        head = first(k, head);
-    } while (n < limit && tag(k, head) == L_APP &&
-             (g == k->nil || !lean_is_closed(k, head)) &&
-             !lean_memo_get(k, &k->graph.inferred, lean_key(g, head)));
-
-    LeanProof p = lean_infer(k, g, head);
-    while (n && p) {
-        LeanProof f = lean_expose(k, p, L_PI);
-        if (!f) return 0;
-        p = lean_build_application(k, g, spine, &n, f, lean_check, infer_app_fail);
-        if (n && p && !lean_remember_typing(k, g, lean_step(k, p)->a, p)) return 0;
-    }
-    return p;
+    return lean_build_application(k, g, a, limit, lean_check, infer_app_fail);
 }
 
 static LeanProof infer_projection(LeanKernel *k, LeanTerm g, LeanTerm a, LeanProof p, LeanProof q) {
@@ -151,12 +153,13 @@ static LeanProof synthesize(LeanKernel *k, LeanTerm g, LeanTerm a) {
 
 LeanProof lean_infer(LeanKernel *k, LeanTerm g, LeanTerm a) {
     if (!a || !lean_tick(k)) return 0;
-    if (g != k->nil && lean_fuse_closed_weaken(k) && lean_is_closed(k, a))
-        g = k->nil;
-    uint64_t key = lean_key(g, a);
-    LeanProof p = lean_memo_get(k, &k->graph.inferred, key);
-    if (p) return p;
-    if (g != k->nil && lean_is_closed(k, a)) {
+    LeanTypingLookup lookup = lean_lookup_typing(k, g, a);
+    return lookup.answer ? lookup.answer : infer_fresh(k, lookup.context, a, lean_fuse_closed_weaken(k));
+}
+
+static LeanProof infer_fresh(LeanKernel *k, LeanTerm g, LeanTerm a, bool fuse) {
+    LeanProof p = 0;
+    if (g != k->nil && !fuse && lean_is_closed(k, a)) {
         LeanProof root = lean_infer(k, k->nil, a);
         p = root ? lean_mk_weaken(k, g, root, false) : 0;
     } else {
@@ -169,7 +172,8 @@ LeanProof lean_infer(LeanKernel *k, LeanTerm g, LeanTerm a) {
 
 /* For a visible product using exactly the lambda domain, the ordinary
  * abstraction rule can check the body directly in that context. */
-static LeanProof check_lambda(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm expected) {
+static LeanProof check_lambda(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm expected,
+                              const LeanFilling *filling, unsigned depth) {
     LeanProof known = lean_memo_get(k, &k->graph.inferred, lean_key(g, a));
     if (known) return result(k, known) == expected ? known : 0;
     if (g != k->nil && tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED) return 0;
@@ -179,9 +183,10 @@ static LeanProof check_lambda(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm ex
     if (!domain_ok) return 0;
     LeanTerm inner = extend(k, g, dom), body = body_of(k, a);
     if (!inner || !body) return 0;
-    LeanProof value = lean_check(k, inner, body, body_of(k, expected));
+    LeanProof value = lean_check_domain(k, inner, body, body_of(k, expected),
+                                        depth < LEAN_SPINE ? filling : NULL, depth + 1);
     if (!value) return 0;
-    LeanProof out = lean_mk_lam(k, g, a, domain_ok, value);
+    LeanProof out = lean_mk_lam_at(k, g, a, domain_ok, value, expected);
     /* A converted body suffices for checking. Only a synthesized
      * body supplies the usual result of inference for this lambda. */
     LeanTerm body_g = (lean_fuse_closed_weaken(k) && lean_is_closed(k, body)) ? k->nil : inner;
@@ -217,10 +222,16 @@ static LeanTerm sole_constructor(LeanKernel *k, const LeanDecl *rec, LeanTerm le
     return out;
 }
 
+/* A closed operand uses its empty-context witness at every demand
+ * site, including the test before a suspended reduction. */
+static inline uint64_t demand_key(LeanKernel *k, LeanTerm g, LeanTerm t) {
+    if (g != k->nil && lean_fuse_closed_weaken(k) && lean_is_closed(k, t)) g = k->nil;
+    return lean_key(g, t);
+}
+
 static LeanProof demand_head(LeanKernel *k, LeanTerm g, LeanTerm t, LeanTerm *force) {
     if (!force) return lean_whnf(k, g, t);
-    LeanTerm lg = (g != k->nil && lean_fuse_closed_weaken(k) && lean_is_closed(k, t)) ? k->nil : g;
-    LeanProof p = lean_memo_get(k, &k->graph.weak, lean_key(lg, t));
+    LeanProof p = lean_memo_get(k, &k->graph.weak, demand_key(k, g, t));
     if (!p && !*force) *force = t;
     return p;
 }
@@ -309,10 +320,8 @@ static LeanProof operand(LeanKernel *k, LeanTerm g, LeanTerm t, LeanTerm *force)
     return value ? lean_trans(k, p, value) : 0;
 }
 
-static LeanProof numeric_call(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm *force) {
-    uint32_t n;
-    LeanTerm h = lean_spine(k, a, &n);
-    const LeanDecl *d = tag(k, h) == L_CONST ? lean_find(k, first(k, h)) : NULL;
+static LeanProof numeric_call(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm *force,
+                              const LeanDecl *d, uint32_t n) {
     if (!d || !lean_natural_operation(k, d, n)) return 0;
     LeanProof y = n == 2 ? operand(k, g, second(k, a), force) : 0;
     if (n == 2 && !y) return 0;
@@ -330,15 +339,8 @@ static LeanProof numeric_call(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm *f
 /* Reduce one redex on the spine and put back every pending argument.
  * Normalizing a partially applied field first would unfold the operation
  * before its actual arguments become visible, for example HPow.hPow. */
-static LeanProof under_application(LeanKernel *k, LeanTerm g, LeanTerm a, bool unfold, LeanTerm *force) {
-    uint32_t n;
-    LeanTerm h = lean_spine(k, a, &n);
-    if (tag(k, h) == L_LAM && n > 1) return lean_mk_beta(k, g, a);
-    uint32_t arity = tag(k, h) == L_LAM ? 1 : 0;
-    if (tag(k, h) == L_CONST) {
-        arity = eliminator_arity(lean_find(k, first(k, h)));
-        if (!arity) return 0;
-    }
+static LeanProof under_application(LeanKernel *k, LeanTerm g, LeanTerm a, bool unfold,
+                                   LeanTerm *force, uint32_t n, uint32_t arity) {
     if (n <= arity) return 0;
     uint32_t pending = n - arity;
     LeanTerm local[16], *spine = pending <= 16 ? local : malloc(pending * sizeof(*spine));
@@ -358,11 +360,9 @@ static LeanProof under_application(LeanKernel *k, LeanTerm g, LeanTerm a, bool u
     return p;
 }
 
-static bool can_unfold(LeanKernel *k, LeanTerm g, LeanTerm term, bool unfold, LeanTerm *force) {
+static bool can_unfold(LeanKernel *k, LeanTerm g, LeanTerm term, bool unfold, LeanTerm *force,
+                       const LeanDecl *d, uint32_t n) {
     if (!unfold) return false;
-    uint32_t n;
-    LeanTerm h = lean_spine(k, term, &n);
-    const LeanDecl *d = tag(k, h) == L_CONST ? lean_find(k, first(k, h)) : NULL;
     /* A neutral last argument cannot choose a branch, so keep the
      * potentially expensive first argument suspended. */
     if (d && d->arithmetic == BEQ && n == 2) {
@@ -528,7 +528,7 @@ bool lean_record_elimination(LeanKernel *k, const LeanDecl *rec, LeanTerm levels
     return false;
 }
 
-static LeanProof recursor(LeanKernel *k, LeanTerm g, LeanTerm a,
+static LeanProof recursor(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm op,
                            const LeanDecl *d, uint32_t n, LeanTerm *force) {
     bool quot = d->kind == LD_QUOT;
     if (!quot && !lean_recursor_computes(k, d)) return 0;
@@ -537,8 +537,7 @@ static LeanProof recursor(LeanKernel *k, LeanTerm g, LeanTerm a,
     LeanTerm head = lean_spine(k, major, &count);
     const LeanDecl *decl = tag(k, head) == L_CONST ? lean_find(k, first(k, head)) : NULL;
     /* Every proof agrees with the constructor form that the type gives. */
-    uint32_t size;
-    LeanTerm levels = second(k, lean_spine(k, a, &size));
+    LeanTerm levels = second(k, op);
     bool proof_given = !k->version->evaluates_proof_major && lean_eliminates_proof(k, d, levels);
     LeanProof p = decl && decl->kind == LD_CTOR ? lean_refl(k, g, major) :
                   proof_given ? 0 : data_head(k, g, major, force);
@@ -577,21 +576,20 @@ static bool field_application(LeanKernel *k, const LeanDecl *d, uint32_t n) {
 }
 
 static LeanProof head_step(LeanKernel *k, LeanTerm g, LeanTerm a, bool unfold,
-                           LeanTerm *force, bool delayed) {
-    LeanTerm x = first(k, a), y = second(k, a); (void)y;
-    switch (tag(k, a)) {
+                           LeanTerm *force, bool delayed, const LeanEndpoint *view) {
+    LeanTerm x = first(k, a), y = second(k, a);
+    switch (view ? (view->arity ? L_APP : view->op) : tag(k, a)) {
     case L_VAR: return lean_mk_lookup(k, g, a);
     case L_LET: return lean_mk_zeta(k, g, a);
     case L_CONST: {
         if (!unfold) return 0;
-        const LeanDecl *d = lean_find(k, x);
+        const LeanDecl *d = view ? view->decl : lean_find(k, x);
         if (!d || d->kind != LD_DEF) return 0;
         return lean_mk_delta(k, g, a);
     }
     case L_PROJ: {
         LeanTerm obj = third(k, a);
-        LeanTerm og = (g != k->nil && lean_fuse_closed_weaken(k) && lean_is_closed(k, obj)) ? k->nil : g;
-        if (delayed && !lean_memo_get(k, &k->graph.weak, lean_key(og, obj))) {
+        if (delayed && !lean_memo_get(k, &k->graph.weak, demand_key(k, g, obj))) {
             LeanProof path = lean_suspended_contraction_mode(k, g, a, force != NULL);
             if (path || k->status) return path;
         }
@@ -610,26 +608,39 @@ static LeanProof head_step(LeanKernel *k, LeanTerm g, LeanTerm a, bool unfold,
             }
             return lean_mk_beta(k, g, a);
         }
-        uint32_t n;
-        LeanTerm h = lean_spine(k, a, &n);
-        if (tag(k, h) == L_CONST) {
-            const LeanDecl *d = lean_find(k, first(k, h));
-            if (lean_saturated(d, n)) return recursor(k, g, a, d, n, force);
-            if (can_unfold(k, g, a, unfold, force)) {
+        uint32_t n = view ? view->arity : 0;
+        LeanTerm h = view ? view->head : lean_spine(k, a, &n);
+        LeanTag op = view ? view->op : tag(k, h);
+        if (op == L_CONST) {
+            const LeanDecl *d = view ? view->decl : lean_find(k, first(k, h));
+            uint32_t arity = eliminator_arity(d);
+            if (n && n == arity) {
+                unsigned need;
+                if (delayed && force && !k->checking_equations && tag(k, y) == L_PROJ &&
+                    !lean_memo_get(k, &k->graph.weak, demand_key(k, g, y)) &&
+                    lean_strict_recursor(k, d, h, n, &need) && need == n) {
+                    LeanProof p = lean_suspended_contraction(k, g, a);
+                    if (p || k->status) return p;
+                }
+                return recursor(k, g, a, h, d, n, force);
+            }
+            if (can_unfold(k, g, a, unfold, force, d, n)) {
                 if (delayed && d && d->kind == LD_DEF && !d->arithmetic && !d->lookup.arity &&
                     (force || field_application(k, d, n))) {
                     LeanProof path = lean_suspended_contraction_mode(k, g, a, force != NULL);
                     if (path || k->status) return path;
                 }
-                LeanProof p = numeric_call(k, g, a, force);
+                LeanProof p = numeric_call(k, g, a, force, d, n);
                 if (p || (force && *force)) return p;
                 return lean_mk_delta(k, g, a);
             }
-        } else if (delayed && unfold && force && tag(k, h) != L_VAR) {
+            return arity ? under_application(k, g, a, unfold, force, n, arity) : 0;
+        } else if (delayed && unfold && force && op != L_VAR) {
             LeanProof path = lean_suspended_contraction_mode(k, g, a, force != NULL);
             if (path || k->status) return path;
         }
-        return under_application(k, g, a, unfold, force);
+        if (op == L_LAM) return n > 1 ? lean_mk_beta(k, g, a) : 0;
+        return under_application(k, g, a, unfold, force, n, 0);
     }
     default: return 0;
     }
@@ -639,14 +650,15 @@ static LeanProof head_step(LeanKernel *k, LeanTerm g, LeanTerm a, bool unfold,
  * Re-read the complete question from the checked step. A blocked or
  * exhausted search never grants a negative lookup. A proof replay
  * checks each premise directly and cannot use this table. */
-LeanProof lean_head_step(LeanKernel *k, LeanTerm g, LeanTerm a, bool unfold, LeanTerm *force) {
+static LeanProof request_head(LeanKernel *k, LeanTerm g, LeanTerm a, bool unfold,
+                              LeanTerm *force, const LeanEndpoint *view) {
     if (!a || !lean_tick(k)) return 0;
     if (!k->retain_history || !k->group_products || k->graph.replay || k->retain_equations ||
         (force && *force))
-        return head_step(k, g, a, unfold, force, false);
+        return head_step(k, g, a, unfold, force, false, view);
     LeanGraph *graph = &k->graph;
     LeanPositiveHistory *h = graph->history;
-    if (!h) return head_step(k, g, a, unfold, force, false);
+    if (!h) return head_step(k, g, a, unfold, force, false, view);
     uint32_t key = (a ^ (g * 0x9e3779b9u)) & (LEAN_POSITIVE_SLOTS - 1);
     LeanTransition *slot = h->transitions + key;
     if (slot->stamp == graph->stamp && slot->unfold == unfold && slot->forcing == (force != NULL)) {
@@ -656,21 +668,37 @@ LeanProof lean_head_step(LeanKernel *k, LeanTerm g, LeanTerm a, bool unfold, Lea
             return slot->id;
     }
     bool delayed = h->active && !k->expanding && !k->trace;
-    LeanProof p = head_step(k, g, a, unfold, force, delayed);
+    LeanProof p = head_step(k, g, a, unfold, force, delayed, view);
     if (p && !k->status && (!force || !*force))
         *slot = (LeanTransition){graph->stamp, p, unfold, force != NULL, k->hidden};
     return p;
 }
 
+LeanProof lean_head_step(LeanKernel *k, LeanTerm g, LeanTerm a, bool unfold, LeanTerm *force) {
+    return request_head(k, g, a, unfold, force, NULL);
+}
+
+LeanProof lean_step_endpoint(LeanKernel *k, LeanTerm g, const LeanEndpoint *e, bool unfold) {
+    /* Before unfolding only an eliminator can step at a constant
+     * head. Charge the ordinary head question in either case. */
+    if (!unfold && e->op == L_CONST && lean_compact_search(k) &&
+        (!e->decl || (e->decl->kind != LD_REC && e->decl->kind != LD_QUOT))) {
+        lean_tick(k);
+        return 0;
+    }
+    return request_head(k, g, e->term, unfold, NULL, e);
+}
+
 LeanProof lean_whnf(LeanKernel *k, LeanTerm g, LeanTerm a) {
     if (!lean_tick(k)) return 0;
-    if (g != k->nil && lean_fuse_closed_weaken(k) && lean_is_closed(k, a))
+    bool fuse = lean_fuse_closed_weaken(k);
+    if (g != k->nil && fuse && lean_is_closed(k, a))
         g = k->nil;
     uint64_t key = lean_key(g, a);
     LeanProof cached = lean_memo_get(k, &k->graph.weak, key);
     if (cached) return cached;
     LeanProof proof = 0;
-    if (g != k->nil && lean_is_closed(k, a)) {
+    if (g != k->nil && !fuse && lean_is_closed(k, a)) {
         LeanProof p = lean_whnf(k, k->nil, a);
         if (!p) return 0;
         proof = result(k, p) == a ? lean_refl(k, g, a) : lean_mk_weaken(k, g, p, true);
@@ -685,31 +713,6 @@ LeanProof lean_whnf(LeanKernel *k, LeanTerm g, LeanTerm a) {
 
 bool lean_data_family(LeanKernel *k, const LeanDecl *family) {
     return family && family->kind == LD_FAMILY && lean_level_positive(k, family->level);
-}
-
-/* Stop comparing a constructor spine as soon as two rigid fields
- * visibly disagree. In a proof-valued family distinct constructors need
- * not be distinct proofs. */
-static bool distinct_data(LeanKernel *k, LeanTerm a, LeanTerm b) {
-    if (a == b) return false;
-    const LeanDecl *x = lean_root_decl(k, a), *y = lean_root_decl(k, b);
-    if (!x || !y || x->kind != LD_CTOR || y->kind != LD_CTOR ||
-        x->family != y->family || x->name == y->name) return false;
-    return lean_data_family(k, lean_find(k, x->family));
-}
-
-bool lean_clash(LeanKernel *k, LeanTerm a, LeanTerm b, LeanTerm *conflict) {
-    const LeanDecl *d = lean_root_decl(k, a);
-    if (!d || d->kind != LD_CTOR || lean_root_decl(k, b) != d) return false;
-    while (tag(k, a) == L_APP && tag(k, b) == L_APP) {
-        if (distinct_data(k, second(k, a), second(k, b))) {
-            if (conflict) *conflict = LEAN_TUPLE(k, second(k, a), second(k, b));
-            return true;
-        }
-        a = first(k, a);
-        b = first(k, b);
-    }
-    return false;
 }
 
 /* A call can return one of its arguments, or what a branch returns. */
@@ -749,7 +752,8 @@ bool lean_blocked_case(LeanKernel *k, LeanTerm g, const LeanDecl *f, LeanTerm a,
 
 LeanProof lean_compare(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     if (!a || !b || !lean_tick(k)) return 0;
-    if (g != k->nil && lean_fuse_closed_weaken(k) &&
+    bool fuse = lean_fuse_closed_weaken(k);
+    if (g != k->nil && fuse &&
         lean_is_closed(k, a) && lean_is_closed(k, b))
         g = k->nil;
     if (a == b) return lean_refl(k, g, a);
@@ -757,7 +761,9 @@ LeanProof lean_compare(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     if (found) return found;
     if (k->expanding && lean_expanding(k, g, a, b)) return 0;
     if (k->retain_history && !k->trace && !k->expanding) {
-        LeanProof reverse = lean_memo_get(k, &k->graph.reusable, lean_key(b, a));
+        LeanProof reverse = g == k->nil && lean_compact_search(k) ?
+            lean_triple_get(k, &k->graph.compared, g, b, a) :
+            lean_memo_get(k, &k->graph.reusable, lean_key(b, a));
         const LeanStep *prior = lean_step(k, reverse);
         if (prior && prior->why >= LE_REFL && prior->a == b && prior->b == a) {
             if (prior->context != g) reverse = lean_reuse_conversion(k, g, b, a);
@@ -776,7 +782,7 @@ LeanProof lean_compare(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     }
     LeanTerm residual = 0;
     LeanProof eq;
-    if (g != k->nil && tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED &&
+    if (g != k->nil && !fuse && tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED &&
         tc_locally_closed(k->terms, b) == TC_DECIDED_ADMITTED) {
         LeanProof root = lean_compare(k, k->nil, a, b);
         eq = root ? lean_mk_weaken(k, g, root, true) : 0;

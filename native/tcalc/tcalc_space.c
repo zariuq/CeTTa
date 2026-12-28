@@ -30,6 +30,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "tcalc_space.h"
+#include "tcalc_atom_tag.h"
 #include "tcalc_binder.h"
 #include "tcalc_cli.h"
 #include "tcalc_core.h"
@@ -242,9 +243,9 @@ static AtomId sp_leaf_atom(SpRun *r, TcTerm term) {
         break;
     }
     case TC_BINDING: {
-        int64_t operation = tc_value(r->terms, term);
-        if (operation <= TC_BINDER_LAMBDA && operation >= TC_BINDER_APPLY)
-            id = tu_intern_stable_tag(&r->universe, CETTA_INTERNAL_TAG_TCALC_LAMBDA - 1 - operation);
+        CettaInternalTag tag;
+        if (tc_atom_tag(tc_value(r->terms, term), &tag))
+            id = tu_intern_stable_tag(&r->universe, tag);
         break;
     }
     case TC_STRING: {

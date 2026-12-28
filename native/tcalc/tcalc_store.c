@@ -1604,6 +1604,7 @@ static void delta_free(DeltaStore *s) {
 struct TcOutcomes {
     TcSpelling spellings;
     TcTerm *atom; size_t atoms, atom_cap;        /* the atoms of every listed state */
+    TcRunEdit *edit; size_t edits;               /* optional changes between states */
     uint32_t *start; size_t starts, start_cap;  /* outcome i: atoms start[i] .. */
     uint32_t *size;  size_t sizes, size_cap;
     uint32_t *amb_start; size_t ambs, amb_cap;  /* ambiguous states            */
@@ -1729,7 +1730,7 @@ static int atoms_order(const TcTerms *t, TcTerm *atoms, uint32_t na, uint32_t nb
 }
 
 static void outcomes_release(TcOutcomes *o) {
-    free(o->atom); free(o->start); free(o->size);
+    free(o->atom); free(o->start); free(o->size); free(o->edit);
     free(o->amb_start); free(o->amb_size); free(o->amb_matches);
     free(o);
 }
@@ -1747,6 +1748,10 @@ size_t tc_outcomes_count(const TcOutcomes *o) { return o->outcomes; }
 const TcTerm *tc_outcome_atoms(const TcOutcomes *o, size_t i, size_t *atoms) {
     *atoms = o->size[i];
     return o->atom ? o->atom + o->start[i] : no_items;
+}
+const TcRunEdit *tc_outcome_edits(const TcOutcomes *o, size_t *count) {
+    *count = o->edits;
+    return o->edit;
 }
 size_t tc_outcomes_ambiguous(const TcOutcomes *o) { return o->ambs; }
 const TcTerm *tc_ambiguous_atoms(const TcOutcomes *o, size_t i, size_t *atoms, size_t *matches) {

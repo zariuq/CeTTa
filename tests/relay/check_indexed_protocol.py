@@ -36,7 +36,7 @@ def example_header():
 
 
 def audit_source_fragment(expr, bound=frozenset()):
-    """Verify a surface source expression stays strictly within the allowed core fragment."""
+    """Verify a source expression stays strictly within the allowed core fragment."""
     if isinstance(expr, S):
         check(expr.text in ("Nat", "zero") or expr.text in bound,
               f"disallowed bare symbol {expr.text!r} in implicit source pair (bound={sorted(bound)})")

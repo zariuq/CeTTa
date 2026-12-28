@@ -1,4 +1,5 @@
 #include "space_match_scan.h"
+#include "space_source.h"
 
 #include "petta_semantics.h"
 
@@ -37,7 +38,7 @@ void space_match_scan_init_empty(SpaceMatchScan *scan) {
 }
 
 static bool space_match_scan_engine_native(const Space *space) {
-    return space && !space->overlay_base &&
+    return space && !space->source && (!space->overlay_base || space_reads_source(space)) &&
            (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
             space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT);
 }
@@ -48,7 +49,7 @@ bool space_match_scan_admits(const Space *space) {
     uint32_t dependencies = space_dependency_count(space);
     for (uint32_t d = 0u; d < dependencies; d++) {
         const Space *dependency = space_dependency_at(space, d);
-        if (!space_match_scan_engine_native(dependency) ||
+        if (!space_match_scan_engine_native(dependency) || dependency->overlay_base ||
             dependency->native.universe != space->native.universe)
             return false;
     }
@@ -56,7 +57,7 @@ bool space_match_scan_admits(const Space *space) {
 }
 
 bool space_match_scan_reads_as_engine(const Space *space) {
-    return space_match_scan_admits(space) &&
+    return space_match_scan_admits(space) && !space->overlay_base &&
         !space_has_dependencies(space) && space_imported_length(space) == 0u;
 }
 

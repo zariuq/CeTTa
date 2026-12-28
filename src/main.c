@@ -2000,6 +2000,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang mm2 [--steps <n>] <file.mm2> # upstream MORK ABI\n", out);
     fputs("       cetta --lang mm2 --profile gslt [--space-engine <native|pathmap>] [--steps <n>] <file.mm2>\n", out);
     fputs("       cetta --space-engine <name> <file.metta>\n", out);
+    fputs("       cetta --lang petta|he [--space-file NAME FILE]... <file.metta> # bind &NAME over immutable CETTASF1 or flat MORK facts\n", out);
     fputs("       cetta --kernel <c|x86|hybrid> [--kernel-stats] <file>\n", out);
     fputs("       cetta --check <SPEC> <file>      # run checked execution: SPEC = SETTING{,SETTING}, SETTING = MODE | ENTRY=MODE (also CETTA_CHECK)\n", out);
     fputs("       cetta --space-match-backend <name> <file.metta>   # alias for --space-engine\n", out);
@@ -3071,8 +3072,8 @@ static const char *main_source_origin(const MainSourceOrigins *origins,
 
 #include "relay_repl.inc"
 
-typedef struct { const char *name, *path; bool text, live; } RelayInput;
-static void relay_free_inputs(RelayInput **inputs) { free(*inputs); }
+typedef struct { const char *name, *path; bool text, live, facts; } NamedInput;
+static void free_named_inputs(NamedInput **inputs) { free(*inputs); }
 
 static int cetta_main(int argc, char **argv) {
     __attribute__((cleanup(main_source_origins_free))) MainSourceOrigins source_origins = {0};
@@ -3149,8 +3150,8 @@ static int cetta_main(int argc, char **argv) {
     const char *prolog_query = NULL;
     bool compile_stdlib_mode = false;
     const char *relay_vault_path = NULL;
-    __attribute__((cleanup(relay_free_inputs))) RelayInput *relay_inputs = NULL;
-    size_t relay_count = 0;
+    __attribute__((cleanup(free_named_inputs))) NamedInput *named_inputs = NULL;
+    size_t named_count = 0;
     bool relay_writable = false;
     const char *run_report_path = NULL;
     const char *run_observation_path = NULL;
@@ -3328,27 +3329,31 @@ static int cetta_main(int argc, char **argv) {
             compile_stdlib_mode = true;
             continue;
         }
-        if (!strcmp(argv[i], "--relay-input") || !strcmp(argv[i], "--relay-text") ||
+        if (!strcmp(argv[i], "--space-file") ||
+            !strcmp(argv[i], "--relay-input") || !strcmp(argv[i], "--relay-text") ||
             !strcmp(argv[i], "--relay-fs")) {
             const char *name = i + 2 < argc ? argv[i+1] : NULL;
             if (!name || !*name || !argv[i+2][0] || !strcmp(name, "self") ||
-                !strcmp(name, "vault") || strspn(name,
+                (!strcmp(name, "vault") && strcmp(argv[i], "--space-file")) ||
+                strspn(name,
                     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(name)) {
                 fprintf(stderr, "error: %s needs a fresh NAME and a readable FILE\n", argv[i]);
                 free(inline_buf);
                 return 2;
             }
-            for (size_t j = 0; j < relay_count; ++j) {
-                if (!strcmp(relay_inputs[j].name, name)) {
-                    fputs("error: duplicate Relay input name\n", stderr);
+            for (size_t j = 0; j < named_count; ++j) {
+                if (!strcmp(named_inputs[j].name, name)) {
+                    fputs(!strcmp(argv[i], "--space-file")
+                        ? "error: duplicate space name\n" : "error: duplicate Relay input name\n", stderr);
                     free(inline_buf);
                     return 2;
                 }
             }
-            if (!relay_inputs) relay_inputs = calloc((size_t)argc, sizeof *relay_inputs);
-            if (!relay_inputs) { free(inline_buf); return 1; }
-            relay_inputs[relay_count++] = (RelayInput){name, argv[i+2],
-                .text = !strcmp(argv[i], "--relay-text"), .live = !strcmp(argv[i], "--relay-fs")};
+            if (!named_inputs) named_inputs = calloc((size_t)argc, sizeof *named_inputs);
+            if (!named_inputs) { free(inline_buf); return 1; }
+            named_inputs[named_count++] = (NamedInput){name, argv[i+2],
+                .text = !strcmp(argv[i], "--relay-text"), .live = !strcmp(argv[i], "--relay-fs"),
+                .facts = !strcmp(argv[i], "--space-file")};
             i += 2;
             continue;
         }
@@ -3869,8 +3874,14 @@ static int cetta_main(int argc, char **argv) {
         return 2;
     }
     const CettaLanguageSpec *lang = source_endpoint.lang;
-    if (relay_count && lang->id != CETTA_LANGUAGE_RELAY) {
-        fputs("error: document grants require --lang relay\n", stderr);
+    for (size_t j = 0; j < named_count; ++j) {
+        if (named_inputs[j].facts) {
+            if (lang->id == CETTA_LANGUAGE_PETTA || lang->id == CETTA_LANGUAGE_HE) continue;
+            fputs("error: --space-file requires --lang petta or he\n", stderr);
+        } else {
+            if (lang->id == CETTA_LANGUAGE_RELAY) continue;
+            fputs("error: document grants require --lang relay\n", stderr);
+        }
         free(inline_buf);
         return 2;
     }
@@ -4702,19 +4713,38 @@ static int cetta_main(int argc, char **argv) {
         }
         registry_bind(&runtime.registry, "&vault", vault);
     }
-    for (size_t j = 0; j < relay_count; ++j) {
-        const RelayInput *input = &relay_inputs[j];
+    for (size_t j = 0; j < named_count; ++j) {
+        const NamedInput *input = &named_inputs[j];
+        size_t size = strlen(input->name) + 2;
+        char *ref = arena_alloc(arena, size);
+        if (!ref) { rc = 1; goto cleanup; }
+        snprintf(ref, size, "&%s", input->name);
+        if (input->facts) {
+            const char *error = "could not allocate file space";
+            Atom *base = eval_new_managed_space(&runtime.space, arena);
+            Atom *view = eval_new_managed_space(&runtime.space, arena);
+            if (registry_lookup(&runtime.registry, ref)) {
+                fprintf(stderr, "error: space name %s is already bound\n", ref);
+                rc = 2;
+                goto cleanup;
+            }
+            if (!base || !view || !space_open_file_overlay(view->ground.ptr, base->ground.ptr,
+                                                            input->path, &error)) {
+                fprintf(stderr, "error: cannot bind %s: %s\n", ref, error);
+                rc = 1;
+                goto cleanup;
+            }
+            registry_bind(&runtime.registry, ref, view);
+            continue;
+        }
         Atom *doc = input->live ? relay_open_file(&runtime.libraries, arena, input->path) :
             relay_open_document(&runtime.libraries, arena, input->path, input->text);
-        size_t size = strlen(relay_inputs[j].name) + 2;
-        char *ref = arena_alloc(arena, size);
-        if (!doc || !ref) {
+        if (!doc) {
             fputs(input->live ? "error: cannot open Relay file\n" :
                                 "error: cannot snapshot Relay document\n", stderr);
             rc = 1;
             goto cleanup;
         }
-        snprintf(ref, size, "&%s", relay_inputs[j].name);
         registry_bind(&runtime.registry, ref, doc);
     }
     if (repl_mode && lang->id == CETTA_LANGUAGE_RELAY) {

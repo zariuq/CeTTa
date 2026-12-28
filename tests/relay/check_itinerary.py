@@ -56,7 +56,7 @@ def peel_binders(expr, head: str):
     return binders, cur
 
 
-def verify_surface_contract() -> None:
+def verify_source_contract() -> None:
     header_text, summary_text = example_parts()
     forms = parse_sexprs(header_text + "\n" + summary_text, source=str(EXAMPLE))
     for form in forms:
@@ -404,7 +404,7 @@ def main() -> None:
     binary = args.binary.resolve(strict=True)
 
     t0 = time.monotonic()
-    verify_surface_contract()
+    verify_source_contract()
     dt_ex = verify_example(binary)
     dt_ctrl = verify_controls(binary)
     elapsed = time.monotonic() - t0
