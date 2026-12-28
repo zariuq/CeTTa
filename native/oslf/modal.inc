@@ -104,7 +104,10 @@ static bool incompatible(Theory *t, const RuleView *view, Node *n) {
     if (c==t->restriction || c==t->replicate || c==t->action || c==t->choice ||
         c==t->drop || c->cancel || c->transparent) return false;
     if (!n->head || !same(c->representative,n->head->representative)) return true;
-    if (c->element || view->arity!=n->n) return false;
+    /* Outside a flattening algebra, even a set with a required member
+     * cannot become empty when the rest is instantiated. */
+    if (c->element) return view->arity && !n->n;
+    if (view->arity!=n->n) return false;
     for (size_t i=0;i<n->n;++i)
         if (!c->args[i].domain && incompatible(t,view->parts[i],n->parts[i])) return true;
     return false;

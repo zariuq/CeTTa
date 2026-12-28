@@ -117,8 +117,9 @@ def main():
     assert ask(coins, "(everyOf Coin (dia top))", "Toss")[0]["answer"] == "established"
     assert ask(coins, "(box bot)", "Toss", "1", "work=5")[0]["answer"] == "suspended"
     assert ask(coins, "(dia top)", "Toss", "1", "work=5")[0]["answer"] == "suspended"
-    partial = ask(coins, "(dia top)", "Toss", "1", "work=24")[0]
+    partial = ask(coins, "(dia top)", "Toss", "1", "work=19")[0]
     assert partial["answer"] == "established" and not partial["observations"][0]["complete"]
+    assert len(partial["observations"][0]["edges"]) == 1
     for q, p in [("top", "(Show Z)"), ("top", "(bvar 0)"), ("(dia (rule Bogus) top)", "H"),
                  ("(mu X (not X))", "Toss"), ("(mu X Y)", "Toss"), ("(and top)", "H")]:
         assert "refused" in run(*binary, coins, q, p, ok=False)
@@ -149,11 +150,16 @@ def main():
     assert ask(rho, "(dia (is PZero))", comm)[0]["answer"] == "established"
     assert ask(allocation, "(dia top)", f"(Config World0 {comm})")[0]["answer"] == "established"
     fresh = "(Config World0 (PNew (lam PZero)))"
-    for q in ["(dia top)", "(box bot)"]:
-        [unresolved] = ask(allocation, q, fresh)
-        assert unresolved["answer"] == "suspended" and not unresolved["observations"][0]["complete"]
     with tempfile.TemporaryDirectory(dir="runtime") as directory:
         folder = Path(directory)
+        # RhoWithNew declares a supplier. Only the same rules without it leave freshness open.
+        (folder / "Rho.module").write_text((allocation.parent / "Rho.module").read_text())
+        bare = folder / allocation.name
+        bare.write_text("\n".join(line for line in allocation.read_text().splitlines() if "Strategy Supply" not in line))
+        for q, result in [("(dia top)", "established"), ("(box bot)", "refuted")]:
+            assert ask(allocation, q, fresh)[0]["answer"] == result
+            [unresolved] = ask(bare, q, fresh)
+            assert unresolved["answer"] == "suspended" and not unresolved["observations"][0]["complete"]
         base = folder / "base"
         base.mkdir()
         (base / "Leaf.module").write_text(levels.read_text())
