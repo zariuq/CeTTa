@@ -68,7 +68,7 @@ write_test(S, Libraries, Decls, Clauses, Options, Goal, Bodies) :-
     forall(member(C, Bodies), clause_out(S, C)),
     out(S, the_test(Options, Goal)),
     forall(runner(C), clause_out(S, C)),
-    out(S, (:- initialization(test_main))).
+    out(S, (:- initialization('$cetta_test_entry'))).
 clause_out(S, ( H :- true )) :- !, out(S, H).
 clause_out(S, C) :- out(S, C).
 out(S, T) :-

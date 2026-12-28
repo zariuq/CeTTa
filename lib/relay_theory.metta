@@ -136,7 +136,13 @@
 ; for outputs as well as inputs, including during article replay.
 (= (theory:question-for $profile $claim $mode)
    (let* ((($op $args) (decons-atom $claim))
-          ($syntax (if (== $profile ScopedEquations) ExplicitPaths $profile)))
+          ; A proof can record an unannotated term inside a binding
+          ; field. Use the same sorted reader for both sets of ports.
+          ($syntax (case $profile
+            ((ScopedEquations ExplicitPaths)
+             (DependentProofs ExplicitPaths)
+             (ExplicitPathsProofs ExplicitPaths)
+             ($other $other)))))
      (if (== $syntax ExplicitPaths)
         (let $ports (index-atom $mode 4)
           (cons-atom $op (map-atom (range-atom 0 (size-atom $args)) $i

@@ -74,6 +74,15 @@ class Relay:
         return subprocess.run([self.binary, "--lang", "relay", *args, "-e", source],
                               text=True, capture_output=True, timeout=timeout)
 
+    def preamble(self, source):
+        """Retain declarations, equations, imports and bindings for additional questions."""
+        # The checked MeTTa writer gives one complete form per line.
+        written = self.execute(source, "--print-syntax", "metta")
+        written.check_returncode()
+        setup = ("!(import! ", "!(import-as! ", "!(bind! ")
+        return "".join(line for line in written.stdout.splitlines(keepends=True)
+                       if not line.startswith("!") or line.startswith(setup))
+
     def check(self, source, *expected, args=()):
         result = self.execute(source, *args)
         if result.returncode:
@@ -3419,13 +3428,100 @@ def communities(r):
             "(Withheld west revoked)", "InvalidPacket", "InvalidInvitation")
 
 
+def paired_presentations(r, root, name, *expected, args=()):
+    # Both authored presentations must agree before and after execution.
+    code = (root / f"{name}.metta").read_text()
+    py = (root / f"{name}.pystyle").read_text()
+    for opts in (("--print-syntax", "atoms"), ()):
+        base = r.execute(code, *opts)
+        other = r.execute(py, "--syntax", "py", *opts)
+        if base.returncode or other.returncode or not base.stdout or other.stdout != base.stdout:
+            raise AssertionError((opts, base, other))
+        r.count += 1
+    r.check(code, *expected, args=args)
+
+
 def contracts(r):
     root = Path(__file__).resolve().parents[2] / "examples/relay"
     two = "(succ (succ zero))"
     three = f"(succ {two})"
     r.check((root / "contracts.metta").read_text(),
             two, three, "(succ zero)", [two, three], f"(Normal Nat {two})",
-            "(Residual unknown (type:infer (keep zero)))", "(Ref plus-one zero)")
+            "(Typed (Pi Nat Nat))", "(Ref plus-one zero)")
+    paired_presentations(r, root, "typed_readings", "8", "(Typed Nat)",
+                         "(Rejected type-mismatch (type:check (warmer 7) Bool))",
+                         ["8", "5", "8"], ["9", "6", "9"])
+    for signature in ("(Pi n Nat Nat)", "(-> Nat Nat)"):
+        source = f"(: shift {signature}) (= (shift $n) (+ $n 1))"
+        r.check(source + """
+            !(shift 7) !(shift zero) !(shift (succ zero)) !(shift (shift 3))
+            !(shift 18446744073709551616)
+            !(type:infer (shift 7)) !(type:check (shift 7) Nat (Levels 0 0 0))
+            !(type:infer (fn x Nat (shift x)))
+            !(type:infer (shift True)) !(type:infer (shift -1))
+            !(let (Elaborated $t $p) (type:elaborate (shift 2)) (type:normal $p))
+            !(type:equal Nat (shift 1) 2)
+            !(type:infer (Ref shift 1))
+        """, "8", "1", "2", "5", "18446744073709551617", "(Typed Nat)", "(Checked Nat)",
+                "(Typed (Pi Nat Nat))", "(Rejected type-mismatch (type:infer (shift True)))",
+                "(Rejected type-mismatch (type:infer (shift -1)))", f"(Normal Nat {three})",
+                "(Residual unknown (type:equal Nat (shift 1) 2))",
+                "(Residual unknown-definition (type:infer (Ref shift 1)))")
+        for n in (0, 1, 7, 31, 32, 33, 99):
+            r.check(source + f" !(shift {n}) !(type:check (shift {n}) Nat)", str(n+1), "(Checked Nat)")
+    r.check("""
+        (= (twice $x) (+ $x $x))
+        !(type:infer (twice 3)) !(twice 3)
+        !(type:normal (App (fn x Number (+ x x)) 5))
+        !(type:equal Number (App (fn x Number (+ x x)) 5) 10)
+        !(type:equal Number (App (fn x Number (+ x x)) 5) 9)
+        !(type:check (twice 3) Number (Levels 0 0 0))
+    """, "(Typed Number)", "6", "(Normal Number 10)", "(Equal Number)",
+            "(Rejected not-convertible (type:equal Number (App (Lam Number (+ (idx 0) (idx 0))) 5) 9))",
+            "(Residual ground-type (type:check (twice 3) Number (Levels 0 0 0)))")
+    r.check("""
+        (: Colour (Inductive 0 (Sort 0) (Constructors (red Colour))))
+        (: k (-> Colour Colour)) (= (k $c) $c)
+        !(k red) !(type:infer (k red)) !(type:infer (k True))
+        (: before (Pi x Nat (Pi y Nat Nat))) (= (before $b $a) $b)
+        !(let (Elaborated $T $p) (type:elaborate (before 1 2)) (type:normal $p))
+        (: proof (Pi n Nat (Id Nat n n))) (= (proof $x) (Refl $x))
+        !(type:check (proof 2) (Id Nat 2 2)) !(type:check (proof 2) (Id Nat 2 3))
+    """, "red", "(Typed Colour)", "(Rejected type-mismatch (type:infer (k True)))",
+            "(Normal Nat (succ zero))", f"(Checked (Id Nat {two} {two}))",
+            "(Rejected type-mismatch (type:check (proof 2) (Id Nat 2 3)))")
+    # Check every declaration against its current body, even through a caller.
+    r.check("""
+        (: inc (-> Nat Nat)) (: next (Pi n Nat Nat))
+        (= (inc $x) (succ $x)) (= (next $x) (inc (inc $x)))
+        !(type:infer (next 4))
+        !(remove-atom &self (= (inc $x) (succ $x)))
+        !(type:infer (next 4))
+        !(add-atom &self (= (inc $x) True))
+        !(type:infer (next 4))
+    """, "(Typed Nat)", "()", "(Residual unknown (type:infer (next 4)))", "()",
+            "(Rejected type-mismatch (type:infer (next 4)))")
+    r.check("""
+        (: bad (-> Nat Bool)) (= (bad $x) (+ $x 1))
+        !(type:infer (bad 7))
+        (: more (-> Nat Nat)) (= (more $n) (more $n))
+        !(type:infer (more 1))
+        (: two (-> Nat Nat)) (= (two $x) $x) (= (two $x) True)
+        !(type:infer (two 1))
+        (: push (-> Nat Nat)) (= (push $n) (add-atom &self touched))
+        !(type:check (push 3) Nat) !(count (reify (match &self touched yes)))
+    """, "(Rejected type-mismatch (type:infer (bad 7)))",
+            "(Residual recursive-equation (type:infer (more 1)))",
+            "(Residual equation-pattern (type:infer (two 1)))",
+            "(Residual unknown (type:check (push 3) Nat))", "0")
+    r.check("""
+        (: prev (-> Nat Nat)) (= (prev zero) 42) (= (prev (succ $n)) $n)
+        !(prev 0) !(prev 3) !(prev (succ (succ (succ zero))))
+        !(prev (+ zero zero)) !(prev 32) !(prev 33) !(prev 34) !(prev 18446744073709551616)
+        (: witnessed (Pi n Nat (Pi h (Id Nat n n) Nat))) (= (witnessed $n $h) $n)
+        !(witnessed 3 (Refl 3)) !(witnessed 3 (Refl 2))
+    """, "42", "2", two, "42", "31", "32", "33", "18446744073709551615", "3",
+            f"(Error (Refl 2) (TypeMismatch (Id Nat {three} {three})))")
     # A shorter equation must still produce a function of the residual type.
     r.check("""
         (: konst (Pi n Nat (Pi m Nat Nat)))
@@ -3484,6 +3580,314 @@ def contracts(r):
         (= (use $f) zero)
         !(use (fn x Bool x))
     """, "zero")
+
+
+def pattern_equations(r):
+    root = Path(__file__).resolve().parents[2] / "examples/relay"
+    paired_presentations(r, root, "typed_patterns", "5", "(Typed Nat)",
+                         "(Normal Nat (succ (succ (succ (succ (succ zero))))))", "2",
+                         "(Rejected type-mismatch (type:infer (broken red)))")
+    colour = "(: Colour (Inductive 0 (Sort 0) (Constructors (red Colour) (blue Colour))))"
+    r.check(colour + """
+        (: score (-> Colour Nat))
+        (= (score red) 1)
+        !(score red) !(type:infer (score red))
+        !(add-atom &self (= (score blue) 2))
+        !(type:infer (score red))
+        !(add-atom &self (= (score red) 3))
+        !(score red) !(type:infer (score red))
+        !(remove-atom &self (= (score red) 3))
+        !(type:infer (score blue))
+    """, "1", "(Residual equation-coverage (type:infer (score red)))",
+            "()", "(Typed Nat)", "()", ["1", "3"],
+            "(Residual equation-overlap (type:infer (score red)))", "()", "(Typed Nat)")
+    # A constructor may occur in either argument. The untouched argument
+    # is either captured by the method or supplied to the induction result.
+    for base, step in (("(sum zero $m) $m", "(sum (succ $n) $m) (succ (sum $n $m))"),
+                       ("(sum $m zero) $m", "(sum $m (succ $n)) (succ (sum $m $n))")):
+        for rows in ((base, step), (step, base)):
+            r.check(f"""
+                (: sum (-> Nat Nat Nat)) (= {rows[0]}) (= {rows[1]})
+                !(sum 2 3) !(type:infer (sum 2 3))
+                !(type:check (sum 2 3) Nat (Levels 0 0 0))
+                !(let (Elaborated $t $body) (type:elaborate (sum 2 3)) (type:normal $body))
+                !(type:equal Nat (sum 2 3) 5)
+            """, "(succ (succ (succ (succ (succ zero)))))", "(Typed Nat)", "(Checked Nat)",
+                    "(Normal Nat (succ (succ (succ (succ (succ zero))))))",
+                    "(Residual unknown (type:equal Nat (sum 2 3) 5))")
+    r.check("""
+        (: fixed (Pi n Nat (Id Nat n n)))
+        (= (fixed zero) (Refl zero))
+        (= (fixed (succ $n)) (Refl (succ $n)))
+        !(type:infer (fixed 2))
+        !(type:check (fn n (fixed n)) (Pi n Nat (Id Nat n n)))
+        (: bad (-> Nat Nat)) (= (bad zero) zero) (= (bad (succ $n)) (bad (succ $n)))
+        !(type:infer (bad zero))
+    """, "(Typed (Id Nat (succ (succ zero)) (succ (succ zero))))",
+            "(Checked (Pi Nat (Id Nat (idx 0) (idx 0))))",
+            "(Residual recursive-equation (type:infer (bad zero)))")
+    # Descend under a returned binder. The checked function value owns
+    # its elaboration even when a call in a later equation is revised.
+    r.check("""
+        (: step (Pi n Nat (Pi x Nat Nat)))
+        (= (step zero) (fn x x))
+        (= (step (succ $n)) (fn x (succ (App (step $n) x))))
+        !(type:infer (step 3))
+        !(App (step 3) zero)
+        !(let (Elaborated $T $p) (type:elaborate (step 3)) (type:normal (App $p zero)))
+        (: inc (Pi n Nat Nat))
+        (= (inc $x) (succ $x))
+        (: cover (Pi n Nat (Pi x Nat Nat)))
+        (= (cover $n) (fn x (inc $n)))
+        !(bind! &version (cover 1))
+        !(App &version zero)
+        !(remove-atom &self (= (inc $x) (succ $x)))
+        !(add-atom &self (= (inc $x) $x))
+        !(App &version zero)
+        !(App (cover 1) zero)
+        !(type:normal (inc zero))
+    """, "(Typed (Pi Nat Nat))", "(succ (succ (succ zero)))",
+            "(Normal Nat (succ (succ (succ zero))))", "()", "(succ (succ zero))", "()", "()",
+            "(succ (succ zero))", "(succ zero)", "(Normal Nat zero)")
+    vector = """(: Vec (Inductive 1 (Pi A (Sort 0) (Pi n Nat (Sort 0)))
+        (Constructors (nil (Pi A (Sort 0) (Vec A zero)))
+                      (cons (Pi A (Sort 0) (Pi k Nat (Pi a A (Pi t (Vec A k) (Vec A (succ k))))))))))
+    """
+    width = """
+        (: width (Pi A (Sort 0) (Pi n Nat (Pi xs (Vec A n) Nat))))
+        (= (width $A zero (nil $A)) zero)
+        (= (width $A (succ $k) (cons $A $k $x $xs)) (succ (width $A $k $xs)))
+    """
+    r.check(vector + width + """
+        !(width Nat 1 (cons Nat 0 0 (nil Nat)))
+        !(type:infer (width Nat 1 (cons Nat 0 0 (nil Nat))))
+        (: vmap (Pi A (Sort 0) (Pi B (Sort 0) (Pi f (Pi x A B) (Pi n Nat (Pi v (Vec A n) (Vec B n)))))))
+        (= (vmap $A $B $f zero (nil $A)) (nil $B))
+        (= (vmap $A $B $f (succ $k) (cons $A $k $x $xs))
+           (cons $B $k (App $f $x) (vmap $A $B $f $k $xs)))
+        !(vmap Nat Nat (fn i Nat (succ i)) 1 (cons Nat 0 0 (nil Nat)))
+        !(let (Elaborated $T $p)
+           (type:elaborate (vmap Nat Nat (fn i Nat (succ i)) 1 (cons Nat 0 0 (nil Nat))))
+           (type:normal $p))
+    """, "(succ zero)", "(Typed Nat)", "(cons Nat zero (succ zero) (nil Nat))",
+            "(Normal (Vec Nat (succ zero)) (cons Nat zero (succ zero) (nil Nat)))")
+    for old, new, verdict in (
+        ("(width $A $k $xs)", "(width $A zero $xs)", "Residual recursive-index"),
+        ("(succ $k) (cons", "zero (cons", "Residual equation-indices"),
+        ("(nil $A)", "(nil Nat)", "Residual equation-parameters"),
+        ("(succ (width $A $k $xs))", "True", "Rejected type-mismatch"),
+    ):
+        claim = "(type:infer (width Nat zero (nil Nat)))"
+        r.check(vector + width.replace(old, new) + "!" + claim, f"({verdict} {claim})")
+
+
+def implicit_arguments(r):
+    root = Path(__file__).resolve().parents[2] / "examples/relay"
+    paired_presentations(r, root, "implicit_arguments",
+            "(Inferred Clock (Typed Clock))", "(Normal Clock tick)", "(Typed (Pi Clock Clock))",
+            "(CheckedAgain Clock (Checked Clock))", "(Found Clock Nat (Typed Clock))",
+            "(Normal Clock tick)", "(Conflict Variable Residual)",
+            "(Rejected type-mismatch (type:infer (Ref id Nat tick)))",
+            "(Carrier Clock (Typed (Sort 0)))",
+            "(Replay (Ref can Clock (Ref turns) (Ref is-tock) tick) (Checked (Sort 0)) Rejected)",
+            "(Normal Clock tock)",
+            "(Normal (Tick-tock tick tock) forth)", "Rejected", args=("--quiet",))
+    # A free logical variable must remain free on any failed proposal.
+    # An omitted local argument, in contrast, can mention the current binder.
+    r.check("""
+        (: Clock (Inductive 0 (Sort 0) (Constructors (tick Clock) (tock Clock))))
+        (: id (Definition (Pi A (Sort 0) (Pi x A A)) (fn A (fn x x))))
+        (: box (Definition (Pi A (Sort 0) (Pi x A (Sigma y A A))) (fn A (fn x (Pair x x)))))
+        (: erase (Definition (Pi A (Sort 0) (Sort 0)) (fn A Clock)))
+        (: hidden (Definition (Pi A (Sort 0) (Pi x (Ref erase A) Clock)) (fn A (fn x x))))
+        !(let $t (type:check (Ref id $a tick) $a) (CheckedAt $a $t))
+        !(let $t (type:check (Ref box $a tick) (Sigma y $a $a)) (CheckedAt $a $t))
+        !(let $t (type:check (Ref id $a tick) Nat) (Unchanged (get-metatype $a) (car-atom $t)))
+        !(let $t (type:infer (Ref id $a (Sort 0))) (Unchanged (get-metatype $a) (car-atom $t)))
+        !(let $t (type:infer (Ref hidden $a tick)) (Unchanged (get-metatype $a) (car-atom $t)))
+        !(type:infer (Ref id (Sort 0)))
+        !(type:check (fn A (fn x (Ref id x))) (Pi A (Sort 0) (Pi x A A)))
+        !(let $t (type:check (fn A (fn x (Ref id $a x))) (Pi A (Sort 0) (Pi x A A))) (Unchanged (get-metatype $a) (car-atom $t)))
+        !(type:infer (Ref id $a 3))
+        !(type:normal (Ref id (Ref id zero)))
+        !(type:infer (Ref id (quote tick)))
+        !(type:infer (Ref id ? tick))
+        !(type:infer (Ref id _ tick))
+        !(let $t (type:infer (Ref id $a $x)) (Unchanged (get-metatype $a) (car-atom $t)))
+        !(let $t (type:infer (App (App (Ref id) $a) tick)) (Found $a $t))
+        !(let $t (type:infer (Ref id $a tick)) (let $p (type:infer (Ref id $a zero)) (Together $a (car-atom $t) (car-atom $p))))
+        !(type:normal (fn x Clock (Ref id x)))
+    """, "(CheckedAt Clock (Checked Clock))", "(CheckedAt Clock (Checked (Sigma Clock Clock)))",
+            "(Unchanged Variable Residual)", "(Unchanged Variable Residual)", "(Unchanged Variable Residual)",
+            "(Rejected type-mismatch (type:infer (Ref id (Sort 0))))",
+            "(Checked (Pi (Sort 0) (Pi (idx 0) (idx 1))))", "(Unchanged Variable Residual)",
+            "(Typed Number)", "(Normal Nat zero)", "(Typed (Code Clock))",
+            "(Residual unknown (type:infer (Ref id ? tick)))",
+            "(Residual unknown (type:infer (Ref id _ tick)))", "(Unchanged Variable Residual)",
+            "(Found Clock (Typed Clock))", "(Together Clock Typed Rejected)",
+            "(Normal (Pi Clock Clock) (Lam Clock (idx 0)))")
+    r.check("""
+        !(import! &self vectors (Vec Cons Nil))
+        (: at-one (Definition (Pi A (Sort 0) (Pi v (Vec A (succ zero)) (Vec A (succ zero))))
+            (fn A (fn v v))))
+        !(type:infer (Ref at-one (Cons Nat zero zero (Nil Nat))))
+        !(let $t (type:infer (Ref at-one $A (Cons Nat zero zero (Nil Nat)))) (Answer $A $t))
+        !(let $t (type:infer (Ref at-one $A (Nil Nat))) (Unchanged (get-metatype $A) (car-atom $t)))
+        !(type:infer (Ref at-one (Nil Nat)))
+        !(type:normal (Ref at-one (Cons Bool 0 True (Nil Bool))))
+    """, "(Typed (vectors::Vec Nat (succ zero)))", "(Answer Nat (Typed (vectors::Vec Nat (succ zero))))",
+            "(Unchanged Variable Residual)", "(Rejected type-mismatch (type:infer (Ref at-one (vectors::Nil Nat))))",
+            "(Normal (vectors::Vec Bool (succ zero)) (vectors::Cons Bool zero True (vectors::Nil Bool)))",
+            args=("--quiet",))
+    deep = "(Ref id " * 64 + "zero" + ")" * 64
+    r.check("(: id (Definition (Pi A (Sort 0) (Pi x A A)) (fn A (fn x x)))) "
+            f"!(type:infer {deep})", "(Typed Nat)")
+
+
+def local_regions(r):
+    root = Path(__file__).resolve().parents[2] / "examples/relay"
+    clock = (root / "clock_region.metta").read_text()
+    paired_presentations(r, root, "clock_region", "((next Accepted) (back Accepted))",
+            "(Lam Clock (Ref next (Ref next (idx 0))))", "(Lam Clock (idx 0))",
+            "Reusable", "(Recompute (Lam Clock (Ref next (Ref next (idx 0)))))",
+            "(Recompute (Lam Clock (Ref next (Ref next (idx 0)))))",
+            "(Outside different-forms)", "(Evidence (Lam Clock (Ref back (idx 0))) Checked)",
+            "Rejected", "(Refused orientation next)", "(Refused missing-law alleged)",
+            "(Outside different-forms)", "(Carried Checked (Normal (Id Clock tick tick) (Refl tick)) Rejected)",
+            "((Edge tick tock True False True Checked) (Edge tock tick True False True Checked))",
+            "(Outside foundation cyclic)",
+            "matches", "different", "1", "0", "-1", "(Executions 3 0 0 native)",
+            args=("--quiet",))
+    # Count from the opposite end to the reader. A pair of different
+    # names stays visible, even when both functions agree at some inputs.
+    prelude = clock.split("!(bind! &clock")[0] + """
+        (: stay (Definition (Pi c Clock Clock) (fn c c)))
+        (: fixed (Definition (Pi c Clock (Id Clock (Ref stay (Ref stay c)) c)) (fn c (Refl c))))
+        (: reversed (Definition (Pi c Clock (Id Clock c (Ref next (Ref next c))))
+            (fn c (Ref identity::sym Clock (Ref next (Ref next c)) c (Ref back c)))))
+        !(bind! &m (region:freeze))
+        !(bind! &time (region:open &m Time Clock (quote (back fixed))))
+    """
+    def word(operators, base):
+        for op in reversed(operators):
+            base = f"(Ref {op} {base})"
+        return base
+
+    accepted = "((next Accepted) (back Accepted))"
+    # Move along a composite path. The destination index sits under the
+    # value binder. Two clocks with different times still have different fibres.
+    r.check(prelude + """
+        (= (move $family $left $right)
+           (region:derive &m &time (quote (type:transport $family $left $right))))
+        !(bind! &read (quote (fn i Clock (Id Clock i tock))))
+        !(bind! &two (quote (fn x Clock (Ref next (Ref next x)))))
+        !(bind! &four (quote (fn x Clock (Ref next (Ref stay (Ref stay (Ref next x)))))))
+        !(bind! &zero (quote (fn y Clock y)))
+        !(let (Derived (Checked $t) $p) (move &read &four &two)
+           (Round (car-atom (type:check $p $t))
+                  (type:normal (App (App $p tock) (Refl tock)))
+                  (car-atom (type:infer (App (App $p tick) (Refl tick))))))
+        !(let (Derived (Checked $t) $p) (move &read &two &zero)
+           (type:normal (App (App $p tock) (Refl tock))))
+        !(move &read &four (quote (fn x Clock (Ref next x))))
+        !(move (quote (fn i Clock i)) &two &zero)
+        !(move &read &two (quote (fn i Nat i)))
+        !(move &read (quote (fn x Clock (Ref missing x))) (quote (fn y Clock (Ref missing y))))
+        !(move &read &zero tick)
+        (: midnight (Definition Clock tick))
+        !(bind! &new (region:freeze))
+        !(region:derive &new &time (quote (type:transport (fn i Clock (Id Clock i tick))
+             (fn c Clock c) (fn c Clock (Ref next (Ref next c))))))
+    """, accepted, "(Round Checked (Normal (Id Clock tock tock) (Refl tock)) Rejected)",
+        "(Normal (Id Clock tock tock) (Refl tock))", "(Outside different-forms)",
+        "(Refused derivation)", "(Refused carrier)", "(Refused derivation)",
+        "(Outside function)", "(Refused changed-signature)", args=("--quiet",))
+    # Compare every pair of two-law regions. The returned separating
+    # context must separate them even after re-normalizing the old
+    # answer when the client asks only for conversion.
+    regions = {"none": (), "one": ("back",), "other": ("fixed",), "both": ("fixed", "back")}
+    scopes = "".join(f"!(bind! &{key} (region:open &m {key} Clock (quote ({' '.join(names)}))))\n"
+                     for key, names in regions.items())
+    for source, target in product(regions, repeat=2):
+        a, b = map(set, (regions[source], regions[target]))
+        questions, answers = [], [accepted]
+        for demand, reusable in (("Conversion", a <= b), ("Normal", a == b)):
+            questions.append(f"""
+                !(case (region:reuse &m &{source} &{target} {demand})
+                    ((Reusable Reusable)
+                     ((Recompute $probe)
+                      (let* (((Derived (Normal $x) $p)
+                               (region:derive &m &{source} (quote (type:normal $probe))))
+                             ((Derived (Normal $y) $q)
+                               (region:derive &m &{target} (quote (type:normal $probe))))
+                             ((Derived (Normal $z) $s)
+                               (region:derive &m &{target} (quote (type:normal $x)))))
+                        (Differs (not (== (if (== {demand} Normal) $x $z) $y)))))))
+            """)
+            answers.append("Reusable" if reusable else "(Differs True)")
+        r.check(prelude + scopes + "".join(questions), *answers, args=("--quiet",))
+    r.check(prelude + scopes + """
+        !(region:reuse &m &time &both Normal)
+        !(region:reuse &m &time &time Proof)
+        !(region:reuse &m &time (region:open &m Numbers Nat ()) Normal)
+        !(let (Region $key $name $T $_laws) &time
+           (region:reuse &m &none (quote (Region $key $name $T (alleged))) Conversion))
+        (: later (Definition Nat zero))
+        !(bind! &later (region:freeze))
+        !(region:reuse &later (region:open &later Now Clock ()) &time Conversion)
+    """, accepted, "Reusable", "(Outside observation)", "(Refused carrier)",
+            "(Refused missing-law alleged)", "(Refused changed-signature)", args=("--quiet",))
+    r.check(prelude + """
+        (: again (Definition (Pi c Clock (Id Clock (Ref next (Ref next c)) c))
+                             (fn c (Ref back c))))
+        !(bind! &two (region:freeze))
+        !(region:reuse &two (region:open &two First Clock (quote (back)))
+                             (region:open &two Second Clock (quote (again))) Normal)
+    """, accepted, "Reusable", args=("--quiet",))
+    for size in range(6):
+        queries, goals = [], [accepted]
+        for names in product(("next", "stay"), repeat=size):
+            stack = []
+            for name in names:
+                if stack and stack[-1] == name:
+                    stack.pop()
+                else:
+                    stack.append(name)
+            term, target = word(names, "c"), word(stack, "c")
+            queries.append(f"""
+                !(let (Derived (Normal $value) $p)
+                       (region:derive &m &time (quote (type:normal (fn c Clock {term}))))
+                   (Answer $value
+                     (car-atom (type:check $p (Pi c Clock (Id Clock {term} {target}))))))
+            """)
+            goals.append(f"(Answer (Lam Clock {word(stack, '(idx 0)')}) Checked)")
+        r.check(prelude + "\n".join(queries), *goals, args=("--quiet",))
+
+    r.check(prelude + """
+        !(region:open &m Time Clock (quote (reversed)))
+        !(region:open &m Time Clock (quote (back back)))
+        !(region:open &m Time Nat (quote (back)))
+        !(region:open &m Time Clock (quote (missing)))
+        !(bind! &attempt (quote (type:check (fn c Clock (Refl c))
+                  (Pi c Clock (Id Clock (Ref next (Ref next c)) c)))))
+        !(let (Region $key $name $T $_laws) &time
+           (region:derive &m (quote (Region $key $name $T (alleged))) &attempt))
+        !(region:derive &m &time (quote (type:check (fn c Clock (Refl tick))
+                          (Pi c Clock (Id Clock (Ref next (Ref next c)) c)))))
+        !(region:derive &m &time (quote (type:normal (fn c Clock (Ref missing c)))))
+        !(let (Derived (Checked $t) $p) (region:derive &m &time &attempt)
+           (Pair (car-atom (type:check $p $t))
+                 (car-atom (type:check $p (Pi c Clock (Id Clock (Ref next c) c))))))
+        (: later (Definition Nat zero))
+        !(bind! &m2 (region:freeze))
+        !(region:derive &m2 &time &attempt)
+        !(car-atom (region:derive &m &time &attempt))
+        !(car-atom (region:derive &m2 (region:open &m2 Time Clock (quote (back))) &attempt))
+    """, accepted, "(Refused orientation reversed)", "(Refused duplicate next)",
+            "(Refused orientation back)", "(Refused missing-law missing)",
+            "(Refused missing-law alleged)", "(Outside different-forms)", "(Refused derivation)",
+            "(Pair Checked Rejected)", "(Refused changed-signature)", "Derived", "Derived",
+            args=("--quiet",))
 
 
 def signature(r):
@@ -4503,7 +4907,7 @@ def retained_reads(r):
 
 def revalidation(r):
     root = Path(__file__).resolve().parents[2] / "examples/relay"
-    r.check((root / "retained_readings.metta").read_text(),
+    paired_presentations(r, root, "retained_readings",
             "()", "dfs", "(Page ((seen north warm)) more)", "()", "()", "()",
             "invalidated", "revalidated", "True", "stale",
             "(Page ((seen north warm) (seen south wet) (seen south cold)) complete)",
@@ -5683,6 +6087,9 @@ def main():
     typed_views(r)
     communities(r)
     contracts(r)
+    pattern_equations(r)
+    implicit_arguments(r)
+    local_regions(r)
     signature(r)
     equations(r)
     linked_equations(r)

@@ -5,7 +5,7 @@
 ()
 true
 ()
-(true)
+($V0)
 true
 ()
 ((ok 5) (ok 7) (ok 5))
@@ -27,9 +27,16 @@ true
 (4)
 true
 ()
-(true)
+($V0)
 (4 5)
 ()
 (1)
 ((offer 1) (offer ann) (offer 7) (accepted 5))
 ((allowed 7))
+($V0 $V1 $V2)
+(true)
+()
+((picked 1) (picked 3) (picked 5) (picked 6) (picked 3))
+(-1 5 9)
+(1 1 1)
+((offer ann) (offer -5) (offer 3) (offer 4) (offer 3) (offer 9) (winner 1) (winner 5) (winner 6))

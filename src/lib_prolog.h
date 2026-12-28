@@ -17,6 +17,7 @@ typedef enum {
     CETTA_LIB_PROLOG_QUERY_UNAVAILABLE = 0,
     CETTA_LIB_PROLOG_QUERY_FAILED,
     CETTA_LIB_PROLOG_QUERY_OK,
+    CETTA_LIB_PROLOG_QUERY_OPEN,
 } CettaLibPrologQueryStatus;
 
 CettaLibPrologRuntime *cetta_lib_prolog_runtime_new(void);
@@ -48,7 +49,9 @@ CettaLibPrologReadToken cetta_lib_prolog_read_token(
  * Run `goal` in the context-private Prolog module and return one explicit
  * MeTTa bag containing `projection` once per solution, in Prolog order.
  * Duplicate projections are retained.  A successful query with no solutions
- * returns the empty expression.
+ * returns the empty expression. If any projection is conditional, OPEN
+ * supplies (prolog:conditional-answers REPLIES) with one tagged reply
+ * per occurrence and the conditions needed for each open result.
  */
 CettaLibPrologQueryStatus cetta_lib_prolog_query(
     CettaLibPrologRuntime *runtime, Arena *arena,

@@ -34,6 +34,17 @@ run, check and new take precedence at their own arity in the current
 space. A missing case stays a call. Imported modules keep their own
 interpretations. Import a list of words as above or use relay:max, etc.
 
+Run the same typed program in two notations with
+
+    ./cetta --quiet --lang relay examples/relay/typed_readings.metta
+    ./cetta --quiet --lang relay --syntax py examples/relay/typed_readings.pystyle
+
+Both print 8, infer Nat, reject a proposed Bool result and retain both
+readings of 8 when the transformation produces 9 twice.
+The short name py selects the same indentation-sensitive grammar as
+pystyle, including versioned requests such as py@1.2. In a pattern,
+red names a value and $x binds a variable.
+
 The imported sort uses the stable term order shared with PeTTa.
 For example, (sort (3 -2 1/2 -2)) gives (-2 -2 1/2 3). The separate
 sort-atom orders printed keys by length and then by bytes. On n values
@@ -53,10 +64,25 @@ with True. A waiting generator leaves the observation unfinished.
 An undecided predicate keeps the question available for a later reader
 unless a decisive answer already settles it.
 
-For closed deterministic calls and list loops, the evaluator can use
-CeTTa's prepared pure machine. Changes to definitions or dispatch can
-invalidate the preparation. Open, effectful and metered work stays on
-the ordinary evaluator. Set CETTA_RELAY_PURE=0 to compare the paths.
+Closed calls and list loops can use CeTTa's prepared pure machine.
+CeTTa's shared search machine handles eligible choices, indexed reads,
+queries with a closed output and edits of ordinary records in &self.
+For example, the following replaces the oldest copy of (price 7).
+
+    (price 7)
+    !(let* (($x (match &self (price $v) $v))
+            ($r (remove-atom &self (price $x)))
+            ($next (+ $x 1))
+            ($s (add-atom &self (price $next)))) $next)
+    !(match &self (price $v) $v)
+
+Both queries return 8. Removal preserves the order of the survivors.
+A missing record leaves the bag unchanged. The machine checks the
+reachable equations before editing and never repeats a published edit
+to recover a later answer. Metered queries, redirected operations and
+edits requiring lexical scope still use the ordinary evaluator.
+CETTA_RELAY_PURE=0 disables pure preparation in Relay.
+CETTA_PREPARED_PURE_REFERENCE=1 also disables shared search entry.
 To compare the same programs in CeTTa's PeTTa and Relay dialects,
 including startup, construction and printing, run
 
@@ -246,6 +272,178 @@ A returned mathematical function keeps an inspectable Ann with its
 type. A captured function's environment is substituted without capture
 before checking. An invalid reply is rejected even if the caller would
 have ignored the argument. See contracts.metta.
+
+    (: warmer (-> Nat Nat))
+    (= (warmer $n) (+ $n 1))
+    !(type:infer (warmer 7))
+    !(type:check (warmer True) Nat)
+    !(type:elaborate (warmer 2))
+    !(type:equal Nat (warmer 2) 3)
+
+The first call infers Nat. The next fails at the argument. The third
+shows a scoped application whose function body is checked against the
+arrow. The last stays unresolved. Live equations do not reduce during
+conversion. To normalize the third call's reading, pass the elaborated
+term to type:normal.
+
+A single variable clause can infer its domains from the arguments.
+With a declared type, a complete split on one inductive argument
+becomes an IndG term. Every branch checks, including those the live
+call never visits. A recursive call must keep the common prefix and
+descend to a direct child with the child's actual indices. Later
+arguments may change. Missing branches, overlap, a changed index
+or an unsupported pattern leave a residual.
+
+    ./cetta --quiet --lang relay --syntax py examples/relay/typed_patterns.pystyle
+
+The tree scores five. A second function returns two on red, but its
+blue branch returns True where a number is required. Checking the
+function at red detects the error. A native Nat can pass as a number
+through variable slots and expose a successor with a numeric tail.
+Dependent substitution still uses the checked witness.
+
+Inferring type arguments
+------------------------
+
+    ./cetta --quiet --lang relay examples/relay/implicit_arguments.metta
+    ./cetta --quiet --lang relay --syntax py examples/relay/implicit_arguments.pystyle
+
+For id of type (Pi A (Sort 0) (Pi x A A)), (Ref id tick) omits the
+type argument. The checker reads Clock from tick and checks the whole
+application. (Ref id Clock) already checks as a function on Clock.
+That reading has priority. The symbols ? and _ keep their ordinary
+meaning. Use a logical variable to name an argument that should be
+available to the rest of the computation.
+
+    !(let $t (type:infer (Ref id $A tick)) (Inferred $A $t))
+
+This prints (Inferred Clock (Typed Clock)). In a direct judgment the
+reader can also fill several named type slots. A repeated name has to
+agree at all its uses. A failed trial publishes no bindings. Inside
+a binder a missing prefix can use the local context, while an outer
+logical variable cannot acquire a local index.
+
+The reader follows declared family and constructor arguments and
+the domains of dependent functions. It cannot infer an argument by
+inverting a function that can forget it. In the example the domain
+of a step relation supplies Clock. The program saves the short form
+(Ref can Clock (Ref turns) (Ref is-tock) tick) and checks it again.
+Changing Clock to Nat fails. Use type:elaborate to inspect the full
+term. Compare the three costs with benchmarks/relay/argument_hints.py.
+
+Computing under a local law
+---------------------------
+
+    ./cetta --quiet --lang relay examples/relay/clock_region.metta
+    ./cetta --quiet --lang relay --syntax py examples/relay/clock_region.pystyle
+    ./cetta --quiet --lang relay examples/relay/clock_transport.metta
+    ./cetta --quiet --lang relay examples/relay/observations/clock_membership.metta
+
+Import region before taking a mathematical snapshot with region:freeze.
+The clock example proves by induction that two applications of next
+return the input. It opens Time with (region:open &clock Time Clock
+(quote (back))) and Plain with an empty list of laws.
+
+region:derive takes a snapshot, a region and a quoted question. For
+type:normal on a unary function it cancels adjacent pairs of the same
+declared involution. For type:check it compares the requested endpoints
+and reflexivity witness under the binder. A Derived answer carries an
+ordinary proof that checks in the original theory. No global rule changes.
+The current fragment uses endomorphisms on one carrier in Sort 0.
+Each cancellation shortens the word. A reversed law, an unproved
+declaration or a different snapshot cannot authorize it.
+
+For a family B indexed by the carrier, ask for a function carrying
+values between two indices that compute alike in the region.
+
+    !(region:derive &clock &time
+       (quote (type:transport (fn x Clock (Id Clock x tick))
+                (fn c Clock c) (fn c Clock (Ref next (Ref next c))))))
+
+The resulting function takes c and a witness of c = tick and returns
+a witness of next(next(c)) = tick. It applies the existing transport
+from set-laws along the derived path. The original checker checks the
+whole function. At tick the witness Refl tick works. Refl tock does
+not witness tock = tick. Plain cannot supply the open conversion.
+
+Save the checked term together with its goal as a new query.
+
+    !(let (Derived (Checked $t) $p) (carry-tick &time)
+       (source:write metta (quote (Source (Ask (car-atom (type:check $p $t)))))))
+
+The resulting source can run with just the clock declarations and the
+identity and set-laws dependencies. It requests a fresh check and does
+not open Time. Replacing the proof of back by reflexivity fails. Run
+benchmarks/relay/argument_hints.py --region to compare finding the path,
+writing it and checking the saved query.
+
+Can another region use the same normalizer on every chain of calls?
+
+    !(region:reuse &clock &plain &time Conversion)
+    !(region:reuse &clock &plain &time Normal)
+
+For comparison up to conversion, the destination must admit each
+cancellation the source uses. For the exact normal form the converse
+must hold as well. The first call returns Reusable. The second returns
+Recompute with the open function taking c to next(next(c)). Run that
+function through both regions to see the difference. Asking about proof
+trees returns (Outside observation). The answer concerns the method
+on the stated fragment. It grants no authority to reuse a saved proof.
+
+The last part compiles a finite observation of three clock steps.
+The checked function at tick and tock supplies the two integer return
+values. The ordinary method compiler lowers this table to t-ISA. Its
+plan agrees with one step and differs from two. The inputs 0, 1 and
+2 give 1, 0 and the outside code -1. The integer method answers only
+the position question. Ask region:derive for the scoped term and proof.
+
+The set-transport module compares the rule blocks of material profiles
+and replays a claim at its origin, common fragment and destination.
+Its clock has two positions and a marker distinguishing them under
+bisimulation. The Foundation reading refuses the cycle. The proof
+that unordered pairs commute travels across all six profiles.
+
+The clock has two positions. Its membership picture has a third
+vertex, the empty marker. clock_membership derives a membership
+type from the nine pairs and checks it against the written relation.
+A member selects a valid slot in a schedule vector. Duplicate ports
+can select the same slot while retaining distinct evidence. Removing
+the marker changes three membership answers. Foundation admits the
+marker by itself even though neither cyclic position can cross.
+
+Modal evidence and order
+------------------------
+
+    ./cetta --quiet --lang relay examples/relay/observations/modal_adjunction.metta
+    ./cetta --quiet --lang relay examples/relay/observations/clock_order.metta
+    ./cetta --quiet --lang relay examples/relay/observations/parallel_bag.metta
+
+For a step relation R, can P at x gives a successor y, a step
+from x to y and evidence of P at y. The corresponding from Q at y
+requires evidence of Q at every predecessor. The first example
+converts proofs of can P implying Q into proofs of P implying from Q
+and back. Two steps with the same destination can retain distinct
+witnesses, even after a change of state representation.
+
+The second example applies two independent clocks to their names
+using transform:step and transform:outcomes with native binders. Each
+order leads to the same final bag. Both clocks can finish first and
+neither must. The canonical run visits just one intermediate state.
+Using its next state for both modal questions changes their answers.
+A limited step that has yet to finish leaves the questions pending.
+
+The third program matches Send and Get under named binders using
+transform:step. Permuting the bag preserves the successor. The slot
+permutation from transform:order still identifies the two equal sends.
+Changing a free dependency changes the result. A mismatched channel
+has no successor, whereas an unfinished step leaves the answer open.
+
+In its typed fragment, swapping two positions maps left-hand firing
+evidence to right-hand evidence. Only a double swap is a conversion
+in BagSwap. A three-position communication has two different proofs
+of reaching the same result. CarriedSends transports both across a
+double swap of that result and checks that equating them implies
+Void. This fragment omits general processes and quoted names.
 
 Comparing programs through a declared observation
 
@@ -2091,6 +2289,54 @@ ArgumentFirst reports one. Both return two answers when given the value.
 The first proof of suspension fails at the second entry. The final client
 uses the local demand policies to compare sharing with resampling.
 
+    ./cetta --quiet --lang relay --relay-text source langdef/definitions/Relay.module examples/relay/observations/standing_readings.metta
+    ./cetta --quiet --lang relay --syntax py --relay-text source langdef/definitions/Relay.module examples/relay/observations/standing_readings.pystyle
+
+The three temperatures give (6 9 9). The program checks a derivation
+for every application and compares the bag with a live transform.
+Both occurrences of 9 matter. The second question needs 22 successor
+constructors and has an allowance of 21. The third body uses a name
+the pattern never supplied.
+The owner then revokes permission to publish the northern reading.
+Neither the old grant nor a new grant used with the old proposal
+changes the desk. A fresh proposal publishes the checked value once.
+
+    !(guest:program (Space &self (warmer)) (quote (warmer 8)) 9)
+
+The optional last argument admits natural literals in expressions and
+bounds their total expansion, including the selected equations. The
+declaration of warmer uses 1 and the argument uses 8. Addition in the
+ordinary presentations takes two natural values. Either operand can
+branch or wait. A selected definition of + takes precedence. Guards
+and table keys compare scoped terms, so renaming a bound variable
+preserves a key and changing a Boolean can change the lookup.
+
+    !(guest:project (Space &self (warmer))
+        (quote (transform &self (temperature $place $value) (warmer $value))) 22)
+
+Projection returns a closed function and a Transform document for a
+snapshot of one relation. Each row has a symbolic key and natural
+value. The pattern binds two distinct variables. The body receives the
+value and may bind further variables. The observer retains the key.
+Here match sends the same read as transform. Wrapping the pattern in
+take requests consumption in the receiving Space. Export leaves the
+original Space unchanged.
+
+The receiver collects the occurrences once. Each publication checks
+one copy in the current store. If two equal rows were collected and
+one disappears, two reads can still finish. A second take must wait.
+An unfinished search proves neither absence nor a complete answer.
+
+    python3 -B tests/relay/check_standing_readings.py --binary ./cetta
+
+Add --direct CETTA to run the documents on a CeTTa build providing
+tools/compile_module.metta and standing transforms. The test compiles
+Ordinary and ArgumentFirst and changes one rule of addition. It runs
+examples/relay/observations/deliver_readings.metta with the compiled
+image and exported job as text inputs. A goal with an unproved premise
+can remain alongside a successful terminal state. The program reports
+those separately, and keeps unfinished explorations pending.
+
     ./cetta --quiet --lang relay --relay-text source langdef/definitions/Relay.module examples/relay/observations/language_routes.metta
 
 Ask a Book for (Route shared "Ordinary" ((Common "ArgumentFirst"))).
@@ -2347,6 +2593,7 @@ of another answer. The next page is empty and paused. Its unproductive
 branch has not been exhausted. Compare (amb), which has no branches.
 
     ./cetta --lang relay examples/relay/retained_readings.metta
+    ./cetta --lang relay --syntax py examples/relay/retained_readings.pystyle
 
 After an edit, ask (work:revalidate HANDLE) before taking another page.
 This is optional for search. Normal pulls never change the pinned view.
@@ -2423,6 +2670,42 @@ work:replace cannot edit a protected continuation. work:schedule selects
 fifo or dfs. The functions in relay.metta can score alternatives or
 control sharing: evaluate eager, evaluate name, evaluate need. Strategies
 are observable. See focus.metta and languages.metta.
+
+The pending count includes every selected occurrence, even when two
+rows have the same value. For a final, flat match on closed records
+in a plain native bag, a paused read can keep its place in the shared
+Space reader. Pulling one page prepares the next occurrence. The
+remaining matches keep the revision at selection. A fresh query can
+see a later replacement while this read finishes the original rows.
+
+Counting or locating a ticket may scan earlier rows. Asking for all
+tickets visits the matches without running their bodies. Moving one
+ticket preserves the order of the rest and keeps skipped rows on
+their cursor. An explicit permutation or checkpoint can require all
+the frames.
+
+    ./cetta --quiet --lang relay examples/relay/observations/joined_readings.metta
+    ./cetta --quiet --lang relay --syntax py examples/relay/observations/joined_readings.pystyle
+
+The ferry and two bridge lanes each give a fare of 12. Publish a
+second tariff after the ferry arrives. One match over all three legs
+uses the original tariff for both bridge lanes, even for rows whose
+bindings have yet to be made. A staged query that opens a second
+match for each route can see the new fare of 19 on each bridge lane.
+A fresh query sees both fares on all three routes. A retained search
+reports invalidation when a new tariff fills a previously empty lookup.
+
+For a conjunction of flat patterns over closed scalar rows in one
+ordinary bag, HE, tMeTTa and Relay share the ordered projection cursor
+used by the Space backend. HE requests ascending slots. tMeTTa and
+Relay can request descending slots to preserve their pending order.
+The cursor can stop after a candidate with its earlier bindings intact.
+The dispatch allowance on take still counts the enclosing instruction.
+Opening the read can check all rows of a head. A retained search also
+records the resolved keys of every reachable prefix, including misses.
+Both operations can cost more than finding a first answer. A stored
+function needs the scoped reader. Contextual rows, unions and joins in
+collectors can still build a whole frontier before returning control.
 
     ./cetta --quiet --lang relay examples/relay/staged_work.metta
     !(import! &self relay (stage-order))
@@ -3490,6 +3773,82 @@ This presentation does not implement full native conversion or general
 user-declared families. The natural eliminator uses the resident basis,
 its zero method and a successor method binding the predecessor and the
 recursive result, in that order. The same IndG terms run in Relay.
+
+Checking a proof term
+---------------------
+
+    ./cetta --quiet --lang relay examples/relay/observations/core_proofs.metta
+    ./cetta --quiet --lang relay --syntax py examples/relay/observations/core_proofs.pystyle
+
+    !(import! &self article)
+    !(import! &self theory)
+    !(article:certify Dependent (quote (has zero Nat)) 5000)
+    !(theory:infer DependentProofs (quote (has (proof:AtHome (proof:Initial Here)))) 5000)
+    !(theory:check DependentProofs (quote (has (proof:AtHome (proof:Initial Here)) zero Bool)) 5000)
+
+The first request returns a Certified claim. Its proof records the
+choice of rules and any fields their premises leave undetermined.
+The second request recovers zero and Nat using just that proof.
+The last request returns NotDerived. A budget limit yields Pending.
+
+With an existing derivation, use (article:export name claim article budget).
+This checks the supplied article against the claim before extracting the
+proof term. It accepts both inline terms and a shared term dictionary.
+Local contexts may also be inline or listed in a separate table.
+Changing the application invalidates the article even if its type stays
+the same.
+
+The same GSLT compiler generates DependentProofs from Core and
+ExplicitPathsProofs from ExplicitPaths. Each judgment takes its proof
+first. Each local hypothesis introduces a proof variable beside the
+object variable. The two profiles differ on checking an unannotated
+function against a supplied domain. The example tries both.
+
+Quote a call passed to a helper such as prove so the helper sees the
+application before it runs. The example compares the elaboration of
+(Ref id zero) with (Ref id Nat zero), then tries the saved proof at a
+different application of the same type. type:check keeps its native
+rules. A generated proof addresses only its selected presentation.
+Use benchmarks/relay/argument_hints.py --core to compare the cost of
+discovery, proof terms and replay of ordinary or shared articles.
+
+Local hypotheses in Transform
+-----------------------------
+
+    !(import! &self syntax)
+    !(let (Ready $send) (syntax:goals DependentProofs)
+       ($send (quote (Infer (has (proof:AtHome (proof:Initial Here))) 5000))))
+
+The resulting Goal names the checker and contains a Transform request.
+Infer supplies just the inputs. The continuation asks for the missing
+term and type, here zero and Nat. For supplies the entire judgment and
+asks for an accepted marker. For example, the following question has
+the right sorts but the proof gives the wrong type.
+
+    !(let (Ready $send) (syntax:goals DependentProofs)
+       ($send (quote (For (has (proof:AtHome (proof:Initial Here)) zero Bool) 5000))))
+
+The sender checks every supplied field against the original signature.
+Raw Transform matching alone can accept a reflexive comparison between
+two unknown constructors. A Goal carries a question. Receiving an answer
+still requires the right program, a finished search and a check of the
+requested observation. An interrupted search stays pending.
+
+The GSLT library tcalc_gslt_proofs.metta supplies
+(gslt:compile-contexts "langdef/relay/Dependent.module" "Core" LNil proofs).
+Use declared for the source rules. For ordinary judgments with local
+facts this translation passes a stack to each premise. Entry starts empty,
+with extends only its body, and fresh shifts older facts under the binder.
+The compiler adds proof fields before it introduces the stack. A proof
+therefore records the chosen hypothesis without any stack operations.
+The separate hypothesis lookup visits each occurrence once. The existing
+compiler handles pages without local assumptions unchanged.
+
+    python3 -B tests/relay/check_contextual_checkers.py --binary ./cetta
+
+Add --direct CETTA to require a build whose GSLT compiler emits Transform
+rules directly. The same tests check both forms and compare the PeTTa and
+HE readings of tests/tcalc/modules/gslt/LocalFacts.module.
 
 Comparison under a type
 -----------------------
@@ -4716,17 +5075,17 @@ An accepted function also runs as it was written, without types:
     !(let $h (search (let (cons 1 (cons 2 nil)) (append $a $b) (Join $a $b)))
        (take $h 3))
 
-The two inverse queries ask which lists join to the given one. Each
-gives the three splits and completes. The first returns the answers
-directly. The second keeps the search as a separate object. In a
-direct open call with a passive result, or in a read-only search,
-a closed let pattern
-can rule out a recursive constructor branch. Demand passes down the
-last field of a known inert constructor. This optimization covers a
-variable result or a constructor with variable fields and an optional
-final call to the same function on variables. It is not a general
-decision procedure for backwards execution. A function that was not
-accepted gets no equations in the Space.
+Both inverse queries find the three splits. The first returns them
+directly. The second keeps the search as a separate object. The closed
+pattern in let constrains the output. Writing a variable there would
+introduce a fresh binding, even if an outer let used the same name.
+
+For plain equations the shared machine can pass this constraint down
+the last field of a constructor. Each pattern variable must occur once
+in the output, directly or in the recursive call on that field. The
+query supplies distinct variables and reads them back as data. More
+general backwards searches can remain unfinished. A rejected function
+adds no equations to the Space.
 
 The names p.1, y.1, h.1, z.1 and so on, code and ?e are used for the
 binders of the full terms. Families with indices, induction on two

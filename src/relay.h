@@ -9,6 +9,8 @@ struct CettaLibraryContext;
 /* Lower named object variables, distinct from schematic $variables. */
 Atom *relay_scope(const AbtSignature *, Arena *, Atom *, Atom **error);
 Atom *relay_record_view(const AbtSignature *, Arena *, Atom *);
+/* Whether a stored record can require interpretation of a named binder. */
+bool relay_record_needs_scope(const Atom *term);
 Atom *relay_source(struct CettaLibraryContext *, Arena *, bool write, Atom *view, Atom *value);
 Atom *relay_open_vault(struct CettaLibraryContext *, Arena *, const char *path, bool writable);
 Atom *relay_open_document(struct CettaLibraryContext *, Arena *, const char *path, bool text);

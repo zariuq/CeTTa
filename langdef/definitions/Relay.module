@@ -62,9 +62,9 @@ Module Relay {
     }
     Judgments { apart(Datum,Datum); agrees(World,Datum,Datum); }
     Inferences {
-      Less . a:Datum |- apart("Zero","Succ"(a));
-      Greater . a:Datum |- apart("Succ"(a),"Zero");
-      Strip . a:Datum, b:Datum | apart(a,b) |- apart("Succ"(a),"Succ"(b));
+      -- Keys are scoped syntax. Compare at the declared sort so that
+      -- extending Datum also extends guards and table lookup.
+      Distinct . a:Datum, b:Datum | [Datum] a /= b |- apart(a,b);
       NoPrior . q:Datum, a:Datum |- agrees("EmptyTable",q,a);
       Same . w:World, q:Datum, a:Datum |
         agrees(w,q,a) |- agrees("Bind"(q,a,w),q,a);
@@ -104,14 +104,6 @@ Module Relay {
       repeats(Client,Datum);
     }
     Inferences {
-      PairZero . x:Datum, y:Datum |- apart("Pair"(x,y),"Zero");
-      ZeroPair . x:Datum, y:Datum |- apart("Zero","Pair"(x,y));
-      PairSucc . x:Datum, y:Datum, z:Datum |- apart("Pair"(x,y),"Succ"(z));
-      SuccPair . x:Datum, y:Datum, z:Datum |- apart("Succ"(z),"Pair"(x,y));
-      FirstDiff . a:Datum, b:Datum, c:Datum, d:Datum |
-        apart(a,c) |- apart("Pair"(a,b),"Pair"(c,d));
-      SecondDiff . a:Datum, b:Datum, d:Datum |
-        apart(b,d) |- apart("Pair"(a,b),"Pair"(a,d));
       NameLazy . |- lazy("ByName");
       NeedLazy . |- lazy("ByNeed");
       -- Witness a second demand on one path after a particular first reply.
@@ -268,6 +260,8 @@ Module Relay {
       Call . f:Program, a:Program |- "call" f a : Program;
       ApplyValue . f:Datum, x:Datum |- "apply" f x : Program;
       Next . p:Program |- "successor" p : Program;
+      Plus . p:Program, q:Program |- "plus" p q : Program;
+      AddValues . a:Datum, b:Datum |- "addValues" a b : Program;
       Together . p:Program, q:Program |- "pairOf" p q : Program;
       Select . c:Program, y:Program, n:Program |- "if" c y n : Program;
       Branch . c:Datum, y:Program, n:Program |- "branch" c y n : Program;
@@ -295,6 +289,8 @@ Module Relay {
       function(Datum);
       boolean(Datum);
       nonNatural(Datum);
+      natural(Datum);
+      sum(Datum,Datum) -> (Datum);
       notZero(Datum);
       notSucc(Datum);
       notTrue(Datum);
@@ -336,6 +332,17 @@ Module Relay {
         |- run(w,r,"Together"(p,q),f);
       EvaluateNext . w:World,r:Reads,p:Program,f:Frontier |
         run(w,r,"LetValue"(p,^a."Return"("Succ"(a))),f) |- run(w,r,"Next"(p),f);
+      -- Evaluate each operand once for each incoming branch. A request
+      -- can interrupt either operand and keeps the remaining addition.
+      EvaluatePlus . w:World,r:Reads,p:Program,q:Program,f:Frontier |
+        run(w,r,"LetValue"(p,^a."LetValue"(q,^b."AddValues"(a,b))),f)
+        |- run(w,r,"Plus"(p,q),f);
+      NaturalZero . |- natural("Zero");
+      NaturalSucc . a:Datum | natural(a) |- natural("Succ"(a));
+      SumZero . b:Datum | natural(b) |- sum("Zero",b,b);
+      SumSucc . a:Datum,b:Datum,n:Datum | sum(a,b,n) |- sum("Succ"(a),b,"Succ"(n));
+      AddNumbers . w:World,r:Reads,a:Datum,b:Datum,n:Datum |
+        sum(a,b,n) |- run(w,r,"AddValues"(a,b),"Answer"(n,r));
       Test . w:World,r:Reads,c:Program,y:Program,n:Program,f:Frontier |
         run(w,r,"LetValue"(c,^a."Branch"(a,y,n)),f) |- run(w,r,"Select"(c,y,n),f);
       TrueBranch . w:World,r:Reads,y:Program,n:Program,f:Frontier |

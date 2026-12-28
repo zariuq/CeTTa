@@ -189,6 +189,13 @@ static inline bool space_match_scan_known_exhausted(const SpaceMatchScan *scan) 
 SpaceMatchScanStep space_match_scan_next(
     SpaceMatchScan *scan, Arena *arena, SpaceMatchExtend extend,
     void *matcher, SpaceMatchScanOccurrence *occurrence_out);
+/* Match a stored record in the scan's universe against a structural
+ * pattern. Each solution owns its bindings, including SEED. OUT is
+ * initialized only on MET. A language with scoped or computed patterns
+ * must resolve them first or use its own extension for that occurrence. */
+SpaceMatchOccurrenceVerdict space_match_scan_bind(
+    const SpaceMatchScan *scan, SpaceMatchScanOccurrence occurrence,
+    Atom *pattern, const Bindings *seed, Arena *arena, Bindings *out);
 /* OCCURRENCE as a view built in ARENA, which the owner of ARENA reclaims: a strict
  * space's occurrences are rented, so reading them keeps nothing for them. */
 Atom *space_match_scan_occurrence_view(const SpaceMatchScan *scan, Arena *arena,

@@ -5168,7 +5168,7 @@ static Atom *cetta_library_dispatch_lib_prolog(
     if (status == CETTA_LIB_PROLOG_QUERY_UNAVAILABLE) {
         return library_prolog_extension_absent(a);
     }
-    if (status != CETTA_LIB_PROLOG_QUERY_OK) {
+    if (status != CETTA_LIB_PROLOG_QUERY_OK && status != CETTA_LIB_PROLOG_QUERY_OPEN) {
         return library_prolog_query_failed(a, args[0]);
     }
     return answers;

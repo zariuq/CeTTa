@@ -4833,11 +4833,12 @@ space_occurrence_cursor_next_occurrence(
     if (cursor->head_mode) {
         CettaIndex slot = 0u;
         CettaIndex ceiling = cursor->ceiling < len ? cursor->ceiling : len;
-        while (space_head_index_next(&cursor->head, ceiling,
+        while (cursor->descending ? space_head_index_previous(&cursor->head, &slot)
+                                  : space_head_index_next(&cursor->head, ceiling,
                                      marks.marked && !marks.frozen
                                          ? marks.marks : NULL,
                                      marks.occurrence_count, &slot)) {
-            if (space_occurrence_cursor_yield(cursor, &marks, slot,
+            if (slot < ceiling && space_occurrence_cursor_yield(cursor, &marks, slot,
                                               logical_index_out))
                 return SPACE_OCCURRENCE_CURSOR_ITEM;
         }
@@ -20943,6 +20944,21 @@ static bool space_log_oldest_copy(Space *s, AtomId atom_id,
         return true;
     }
     return false;
+}
+
+bool space_erase_first_id(Space *s, AtomId id, bool *removed) {
+    if (!s || !removed || id == CETTA_ATOM_ID_NONE || !space_plan_is_bag(s) ||
+        space_has_overlay_base(s) || space_imported_length(s) || space_has_dependencies(s) ||
+        space_dense_facts(s) || !s->native.universe || tu_has_vars(s->native.universe, id))
+        return false;
+    CETTA_SCOPED_SPACE_WRITE(write, s);
+    CettaIndex position;
+    *removed = false;
+    if (!space_log_oldest_copy(s, id, &position))
+        return !(cetta_native_memory_failed && cetta_native_memory_failed());
+    if (!space_erase_position(s, position)) return false;
+    *removed = true;
+    return true;
 }
 
 static bool space_remove_atom_id_occurrences(Space *s, AtomId atom_id) {

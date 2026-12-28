@@ -151,33 +151,41 @@ def profiles(binary):
 !(map-atom (theory:names) $t
    (case $t
      ((Sealed (syntax:fold $t () "Term" (quote (Abs (fn x x))) nodes 50000))
+      (DependentProofs (syntax:fold $t () "Proof" (quote (proof:AtHome (proof:Initial Here))) nodes 50000))
+      (ExplicitPathsProofs (syntax:fold $t () "Proof" (quote (proof:AtHome (proof:Initial Here))) nodes 50000))
       (RequestReplay (syntax:fold $t () "Program" (quote (AskFor zero (fn x (Return x)))) nodes 50000))
       (ScopedEquations (syntax:fold $t () "Interface"
           (quote (Parameter (fn p (Operation EndRows (fn r EmptyInterface))))) nodes 50000))
       ($other (if (or (== $t Dependent) (or (== $t SimpleFunctions) (or (== $t ExplicitPaths) (== $t CubicalPaths))))
          (syntax:fold $t () "Method" (quote (Case succ (fn n (fn ih n)))) nodes 50000)
          (syntax:fold $t () "Form" (quote (All (fn x (Same x x)))) nodes 50000))))))
-""", "(" + " ".join(f"(Folded {n})" for n in (4, 4, 4, 4, 4, 4, 2, 2, 2, 2, 4, 4, 2)) + ")")
+""", "(" + " ".join(f"(Folded {n})" for n in (4, 4, 4, 4, 4, 4, 2, 2, 2, 2, 4, 4, 2, 3, 3)) + ")")
 
 
 def revisions(binary):
     # Rebuild the dependency table from the installed header, without
     # using the generated induction labels or Relay's port descriptors.
-    [line] = run(binary, IMPORT + """
+    # Give each profile the same independent run as the theory tests.
+    prefix = IMPORT + "!(import! &self theory)\n"
+    [line] = run(binary, prefix + "!(theory:names)")
+    [names] = parse_sexprs(line[1:-1])
+    if len(set(names)) != 15 or len(names) != 15:
+        raise AssertionError(names)
+    total = 0
+    for profile in names:
+        [line] = run(binary, IMPORT + """
 !(import! &self theory)
-!(map-atom (theory:names) $name
+!(let $name PROFILE
    (let* (($forms (theory:forms $name))
           ($head (filter-atom $forms $r (or (== (car-atom $r) result-sort) (== (car-atom $r) congruence))))
           ($keys (map-atom (filter-atom $head $r (== (car-atom $r) congruence)) $r
                    (let* (($c (index-atom $r 1)) ($i (index-atom $r 2))) (quote ($c $i))))))
       (Profile $name $head (syntax:revision $name () $keys)
                (syntax:revision $name $keys ()))))
-""")
-    [rows] = parse_sexprs(line[1:-1])
-    if len(rows) != 13:
-        raise AssertionError(rows)
-    total = 0
-    for _, name, header, (result, lost, seeds), reverse in rows:
+""".replace("PROFILE", profile.text))
+        [(_, name, header, (result, lost, seeds), reverse)] = parse_sexprs(line[1:-1])
+        if name != profile:
+            raise AssertionError((name, profile))
         sorts = {op: sort for tag, op, sort in (r for r in header if len(r) == 3)}
         args = {op: [] for op in sorts}
         ports = []
@@ -231,12 +239,25 @@ def main():
           "(NotDerived RequestReplay)", "(Folded 6)", "(NotDerived RequestReplay)", "(Folded 5)",
           "(Results (Checked Sealed) (Rejected article) (Outside article) (Rejected article))",
           "(NotDerived Sealed)", "0", "Closed")
+    check(binary, IMPORT + """
+!(bind! &nat (quote (proof:Classify (proof:Natural Here) (proof:UniverseHead Base))))
+!(let $nat &nat
+   (syntax:fold DependentProofs () "Proof"
+     (quote (proof:AtHome (proof:Abstraction $nat (fn x (fn h (proof:Reflexivity h)))))) nodes 60000))
+!(let $nat &nat
+   (syntax:fold DependentProofs () "Proof"
+     (quote (proof:AtHome (proof:Abstraction $nat (fn x (fn h (proof:Reflexivity x)))))) nodes 60000))
+!(syntax:revision Sealed () (quote (("Seal" 0) ("Seal" 0))))
+!(syntax:revision Sealed () (quote (("Seal" 1))))
+!(syntax:revision Sealed () (quote (("Seal" $open))))
+!(syntax:revision Sealed () bogus)
+""", "(Folded 9)", "(NotDerived DependentProofs)", *["(Outside resets)"] * 4)
     profiles(binary)
     ports = revisions(binary)
     terms = list(cases())
     compare(binary, terms)
     probes = watches(binary, terms)
-    print(f"PASS: syntax induction, 13 profiles, {ports} ports, {len(terms)} scope/occurrence comparisons, {probes} policy probes and replay controls")
+    print(f"PASS: syntax induction, 15 profiles, {ports} ports, {len(terms)} scope/occurrence comparisons, {probes} policy probes and replay controls")
 
 
 if __name__ == "__main__":

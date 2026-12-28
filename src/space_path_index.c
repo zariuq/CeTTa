@@ -3057,6 +3057,9 @@ typedef struct {
     CettaCount len, cap;
     /* Leading occurrences known removed by mark. */
     CettaCount front;
+    /* A completed projection check certified these leading slots. New
+     * appends extend len only. A changed slot shortens the certificate. */
+    CettaCount scalar_prefix;
 } HeadPosting;
 
 struct CettaSpaceHeadIndex {
@@ -3441,6 +3444,40 @@ static inline CettaIndex head_posting_peek(const CettaSpaceHeadIndex *index,
     return index->postings[id].slots[next];
 }
 
+void space_head_index_skip_checked_scalars(CettaSpaceHeadCursor *cursor) {
+    if (cursor->keyed == HEAD_NONE) return;
+    cursor->keyed_next = cursor->index->postings[cursor->keyed].scalar_prefix;
+}
+
+void space_head_index_note_checked_scalars(const CettaSpaceHeadCursor *cursor) {
+    if (cursor->keyed == HEAD_NONE) return;
+    HeadPosting *posting = &cursor->index->postings[cursor->keyed];
+    if (posting->scalar_prefix < cursor->keyed_next)
+        posting->scalar_prefix = cursor->keyed_next;
+}
+
+bool space_head_index_previous(CettaSpaceHeadCursor *cursor, CettaIndex *occurrence_out) {
+    CettaSpaceHeadIndex *index = cursor->index;
+    if (!index) return false;
+    CettaCount *from = NULL;
+    CettaIndex last = 0u;
+    const uint32_t ids[] = {cursor->keyed, cursor->open, HEAD_EVERY};
+    CettaCount *positions[] = {&cursor->keyed_next, &cursor->open_next, &cursor->every_next};
+    for (size_t i = 0u; i < 3u; ++i) {
+        if (!*positions[i]) continue;
+        CettaIndex slot = head_posting_peek(index, ids[i], *positions[i] - 1u);
+        if (slot != HEAD_OCCURRENCE_END && (!from || slot > last)) {
+            from = positions[i];
+            last = slot;
+        }
+    }
+    if (!from) return false;
+    --*from;
+    *occurrence_out = last;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_HEAD_INDEX_OCCURRENCE);
+    return true;
+}
+
 bool space_head_index_next(CettaSpaceHeadCursor *cursor, CettaIndex ceiling,
                            const uint64_t *marks, CettaIndex mark_occurrences,
                            CettaIndex *occurrence_out) {
@@ -3573,6 +3610,7 @@ static bool head_posting_drop(HeadPosting *posting, CettaIndex slot) {
     memmove(posting->slots + low, posting->slots + low + 1u,
             (size_t)(posting->len - low - 1u) * sizeof(*posting->slots));
     posting->len--;
+    if (low < posting->scalar_prefix) posting->scalar_prefix = low;
     if (low < posting->front)
         posting->front--;
     return true;
@@ -3587,6 +3625,7 @@ static void head_posting_insert(HeadPosting *posting, CettaIndex slot) {
         at--;
     }
     posting->slots[at] = slot;
+    if (at < posting->scalar_prefix) posting->scalar_prefix = at;
 }
 
 /* An unordered removal: the occurrence at REMOVED_OCCURRENCE leaves and the last occurrence, at

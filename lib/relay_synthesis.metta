@@ -70,12 +70,18 @@
       ($bad InvalidScope))))
 
 (= (theory:last $xs) (index-atom $xs (- (size-atom $xs) 1)))
+; In a positional article one tuple contains every field in declaration
+; order. The proof compiler puts the inputs first. Keep the requested
+; inputs when rebuilding the claim so replay checks them as well.
+(= (theory:after-inputs $inputs $args)
+   (map-atom (range-atom (size-atom $inputs) (size-atom $args)) $i (index-atom $args $i)))
 (= (theory:conclusion $inputs $proof)
    (theory:conclusion-with theory:read-result $inputs $proof))
 (= (theory:conclusion-with $read $inputs $proof)
    (let* (($root (theory:last $proof)) ($sequent (index-atom $root 1))
-          ($outputs (index-atom $sequent 3))
-          ($xs (if (== $outputs arguments) () (cdr-atom $outputs)))
+          ($xs (case $sequent
+            (((sequent $j $args $ctx) (theory:after-inputs $inputs $args))
+             ((sequent $j $in $out $ctx) (if (== $out arguments) () (cdr-atom $out))))))
           ($tail (map-atom $xs $x ($read $x))))
      (foldl-atom (reverse $inputs) $tail $rest $x (cons-atom $x $rest))))
 (= (theory:checked-output $name $inputs $proof $budget)
@@ -138,10 +144,19 @@
                          (Outside outputs)))))
         (Outside outputs))))
 
+; A positional sequent holds one dictionary reference per field.
+; Split sequents have a single reference to the output tuple.
+(= (theory:shared-results $inputs $proof $budget)
+   (case (index-atom (theory:last $proof) 1)
+     (((sequent $j $args $ctx)
+       (let $table (index-atom $proof 1)
+         (theory:cells $table (size-atom $table) (theory:after-inputs $inputs $args) $budget)))
+      ($split (theory:outputs $proof $budget)))))
+
 (= (theory:select-shared $name $inputs $budget)
    (case (theory:from-trace $name (theory:request $name $inputs $budget SelectShared))
      (((Candidates ($proof))
-        (case (theory:outputs $proof $budget)
+        (case (theory:shared-results $inputs $proof $budget)
           (((Read $raw $n)
             (let* (($results (map-atom $raw $x (theory:read-result $x)))
                    ($full (union-atom $inputs $results)))

@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import random
 import re
 import subprocess
 import sys
@@ -50,6 +51,8 @@ def run_cetta(
         "CETTA_PREPARED_PURE_REFERENCE",
         "CETTA_PREPARED_PURE_NATIVE",
         "CETTA_PREPARED_PURE_DEBUG",
+        "CETTA_OPEN_EQUATIONS_REFERENCE",
+        "CETTA_PETTA_MACHINE_STATS",
     ):
         env.pop(key, None)
     env.update(extra_env)
@@ -1026,11 +1029,183 @@ def test_extra_ops_worlds_strategies_and_eviction(binary: Path) -> None:
     )
 
 
+def test_bounded_reads(binary: Path) -> None:
+    verify_differential(binary, "typed space with inspected and reordered occurrences", """
+        (: unrelated (-> Nat Nat))
+        (edge a 1) (edge a 1) (edge a 2) (edge b 0)
+        !(bind! &read (work:live (match &self (edge a $x) $x)))
+        !(take &read 1 9)
+        !(map-atom (work:choices &read) (InFlight $ticket $code) $code)
+        !(take &read 1 1)
+        !(let (($_ $one $_x) ($_ $two $_y)) (work:choices &read)
+            (work:select &read (Order ($two $one))))
+        !(take &read 1 1)
+        !(take &read 5 99)
+    """, expected_stdout="[()]\n[(Page () paused)]\n[(2 1 1)]\n[(Page (2) more)]\n"
+                          "[selected]\n[(Page (1) more)]\n[(Page (1) complete)]\n")
+    # Stop on both sides of selection and of each return. Include a later
+    # read with a resolved join key and a stored row with an open field.
+    for facts in ("", "(edge a $open)", "(edge (fn x x) 9)"):
+        source = f"(edge a 1) (edge a 1) (edge a 2) (edge b 0) (cost 1 y) (cost 2 z) {facts}\n"
+        for budget in range(15):
+            source += f"""
+                !(bind! &read{budget} (search (match &self (, (edge a $x) (cost $x $y)) (pair $x $y))))
+                !(take &read{budget} 1 {budget})
+                !(take &read{budget} 8)
+            """
+        verify_differential(binary, f"joined reads across every cut {facts}", source)
+
+
+def test_stream_positions(binary: Path) -> None:
+    # Each select moves one matching occurrence, leaving the order of the
+    # others unchanged. Mismatching index candidates have no ordinal.
+    for width in (6, 67, 521):
+        rows = []
+        values = []
+        for i in range(width):
+            value = (13 * i + 7) % 29
+            rows.append(f"(sensor a {value} {value})")
+            values.append(value)
+            if i % 3 == 0:
+                rows.append(f"(sensor a {value} {value + 1})")
+            if i % 7 == 0:
+                rows.append(f"(sensor b {value} {value})")
+        values.reverse()
+        rows.extend(("!(bind! &s (work:live (match &self (sensor a $v $v) $v)))",
+                     "!(take &s 1 9)", "!(work:view &s)"))
+        expected = ["()", "(Page () paused)", f"(Frontier 0 {width} 0 fifo 9)"]
+        rng = random.Random(255 + width)
+        for pos in [width // 2, width - 1, 0, 1, *[rng.randrange(width) for _ in range(8)]]:
+            rows.append(f"!(let (InFlight $ticket $code) (index-atom (work:choices &s) {pos}) "
+                        f"(work:select &s $ticket))")
+            values.insert(0, values.pop(pos))
+            expected.append("selected")
+            rows.append("!(map-atom (work:choices &s) ($role $ticket $value) $value)")
+            expected.append("(" + " ".join(map(str, values)) + ")")
+        rows.extend(("!(take &s 2 2)", "!(work:view &s)", f"!(take &s {width})"))
+        expected += [f"(Page ({values[0]} {values[1]}) more)",
+                     f"(Frontier 2 {width - 2} 0 fifo 11)",
+                     "(Page (" + " ".join(map(str, values[2:])) + ") complete)"]
+        verify_differential(binary, f"indexed choices {width}", "\n".join(rows),
+                            expected_stdout="".join(f"[{line}]\n" for line in expected))
+
+    # Freeze an interior split with one result already delivered. A
+    # subsequent permutation on the owner must leave the copy in the
+    # promoted order, with both threes and without the delivered four.
+    verify_differential(binary, "selected residual", """
+        !(import! &self relay (stage-order))
+        !(bind! &m (module:install (quote (Source
+            (Record (= (lookup $key) (match &self (s $key $x) $x)))
+            (Record (s a 2)) (Record (s a 3)) (Record (s a 3))
+            (Record (s a 1)) (Record (s b 5)) (Record (s a 4))))))
+        !(bind! &s (module:search &m (quote (lookup a))))
+        !(take &s 1)
+        !(bind! &ticket (let (InFlight $id $next) (index-atom (work:choices &s) 2) $id))
+        !(work:select &s &ticket)
+        !(work:select &s &ticket)
+        !(bind! &copy (work:restore (work:freeze &s)))
+        !(work:select &s (stage-order (fn n n) (work:choices &s)))
+        !(take &s 8)
+        !(take &copy 8)
+    """, expected_stdout="[()]\n[()]\n[()]\n[(Page (4) more)]\n[()]\n[selected]\n[stale]\n"
+                          "[()]\n[selected]\n[(Page (1 2 3 3) complete)]\n[(Page (3 1 3 2) complete)]\n")
+
+    # A live query owns the original occurrence stream. A retained,
+    # read-only search must first justify an edit to its space.
+    verify_differential(binary, "live snapshot past edits", """
+        (sensor a 1) (sensor a 2) (sensor a 3) (sensor b 9)
+        !(bind! &s (work:live (match &self (sensor a $v) $v)))
+        !(take &s 1 9)
+        !(remove-atom &self (sensor a 2))
+        !(add-atom &self (sensor a 77))
+        !(work:view &s)
+        !(take &s 1 1)
+        !(take &s 2 2)
+        !(work:view &s)
+        !(take (search (match &self (sensor a $v) $v)) 10)
+    """, expected_stdout="[()]\n[(Page () paused)]\n[()]\n[()]\n[(Frontier 0 3 0 fifo 9)]\n"
+                          "[(Page (3) more)]\n[(Page (2 1) complete)]\n[(Frontier 3 0 0 fifo 12)]\n"
+                          "[(Page (77 3 1) complete)]\n")
+    verify_differential(binary, "retained read revalidation", """
+        (sensor a 1) (sensor a 2) (sensor a 3)
+        !(bind! &s (search (match &self (sensor a $v) $v)))
+        !(take &s 1 9)
+        !(add-atom &self (other 1))
+        !(take &s 3)
+        !(work:revalidate &s)
+        !(take &s 1 1)
+        !(add-atom &self (sensor a 77))
+        !(work:revalidate &s)
+        !(take &s 2 2)
+        !(work:cancel &s)
+    """, expected_stdout="[()]\n[(Page () paused)]\n[()]\n[invalidated]\n[revalidated]\n"
+                          "[(Page (3) more)]\n[()]\n[invalidated]\n[invalidated]\n[cancelled]\n")
+    verify_differential(binary, "cancel before later bodies", """
+        (sensor a 1) (sensor a 2) (sensor a 3)
+        !(bind! &r (work:live (match &self (sensor a $v) (let $_ (add-atom &self (seen $v)) $v))))
+        !(work:schedule &r dfs)
+        !(take &r 1)
+        !(count (reify (match &self (seen $v) $v)))
+        !(work:cancel &r)
+        !(match &self (seen $v) $v)
+    """, expected_stdout="[()]\n[dfs]\n[(Page (3) more)]\n[1]\n[cancelled]\n[3]\n")
+
+
+def test_closed_destinations(binary: Path) -> None:
+    source = """(= (glue nil $ys) $ys)
+(= (glue (cell $x $xs) $ys) (cell $x (glue $xs $ys)))
+!(let (cell 2 (cell 1 nil)) (glue $a $b) (Split $a $b))
+!(let nil (glue $a $b) $a)
+(= (trim z $x) $x)
+(= (trim z $x) $x)
+(= (trim (s $n) $x) (t (trim $n $x)))
+!(let (t v) (trim $a $b) (Info $a $b))
+(= (wrap $x) (K $x))
+!(let (K 3) (wrap $x) $x)
+!(let (D 3) (wrap $x) $x)
+"""
+    expected = (
+        "[(Split (cell 2 (cell 1 nil)) nil), (Split (cell 2 nil) (cell 1 nil)), "
+        "(Split nil (cell 2 (cell 1 nil)))]\n[nil]\n"
+        "[(Info (s z) v), (Info (s z) v), (Info z (t v)), (Info z (t v))]\n[3]\n"
+    )
+    verify_differential(binary, "closed_outputs", source, expected_stdout=expected)
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "outputs.metta"
+        path.write_text(source)
+        for mode in ("", "CETTA_OPEN_EQUATIONS_REFERENCE", "CETTA_PREPARED_PURE_REFERENCE"):
+            flags = {"CETTA_PETTA_MACHINE_STATS": "1"}
+            if mode:
+                flags[mode] = "1"
+            run = run_cetta(binary, path, flags)
+            counts = re.findall(r"^PETTA_MACHINE_STATS transitions=[1-9].*? answers=(\d+)\b", run.stderr, re.M)
+            want = [] if mode == "CETTA_PREPARED_PURE_REFERENCE" else ["3", "1", "4", "1", "0"]
+            check(run.returncode == 0 and run.stdout == expected and counts == want,
+                  f"closed outputs {mode or 'default'}: shared answer counts {counts}, {run.stdout!r}")
+
+
 def test_eager_region_shared_machine_agreement(binary: Path) -> None:
     """Differential checks between Relay's shared-machine eager region and
     Relay's canonical evaluator (CETTA_PREPARED_PURE_REFERENCE=1), plus the
     canonical search machine (CETTA_OPEN_EQUATIONS_REFERENCE=1)."""
     cases: list[tuple[str, str, str | None]] = [
+        (
+            "rewritten_duplicate_unused_and_effectful_fields",
+            """
+(= (wrap $x) (K $x))
+(= (through $x) (wrap $x))
+!(let (K 7) (through $v) (got $v))
+(= (twice $x) (D $x $x))
+!(let (D a a) (twice $v) (got $v))
+!(let (D a b) (twice $v) (got $v))
+(= (forget $x $y) (K $x))
+!(let (K a) (forget $v $w) (got $v))
+!(let $x 1 (let $x 2 $x))
+!(let (K b) (wrap $v) (add-atom &self (got $v)))
+!(match &self (got $v) $v)
+""",
+            "[(got 7)]\n[(got a)]\n[(got a)]\n[2]\n[()]\n[b]\n",
+        ),
         (
             "eager_amb_and_let_choices",
             """
@@ -1226,6 +1401,9 @@ def main(argv: list[str]) -> int:
     test_same_session_alternating_bodies_and_arities(binary)
     test_abt_binders_contextual_and_special_head_guards(binary)
     test_extra_ops_worlds_strategies_and_eviction(binary)
+    test_bounded_reads(binary)
+    test_stream_positions(binary)
+    test_closed_destinations(binary)
     test_eager_region_shared_machine_agreement(binary)
 
     print(f"PASS: relay pure differential suite ({PASSED} checks passed)")

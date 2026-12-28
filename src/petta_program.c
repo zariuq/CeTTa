@@ -7615,7 +7615,8 @@ typedef struct {
     const CettaEagerSource *source;
     VarId *variables;
     size_t base, len, cap;
-    bool branches, reads, writes;
+    bool branches, reads, writes, ground_output;
+    Space *edit_space;
 } EagerRegion;
 
 static bool eager_bound(const EagerRegion *r, VarId id) {
@@ -7639,6 +7640,46 @@ static bool eager_word(const EagerRegion *r, SymbolId id) {
 
 static bool eager_term(EagerRegion *r, Atom *a, bool pattern, unsigned left);
 
+/* Each successful branch grounds every input if each pattern variable
+ * occurs once in the output, directly or in a recursive call on a strict
+ * subterm of a closed destination. Consume the clause's variables to
+ * check coverage. The equation machine performs all the unification. */
+static bool eager_output_field(EagerRegion *r, Atom *field) {
+    if (field->kind != ATOM_VAR) return false;
+    for (size_t i = r->base; i < r->len; ++i) {
+        if (var_id_eq(r->variables[i], field->var_id)) {
+            r->variables[i] = r->variables[--r->len];
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool eager_constructor(const EagerRegion *r, Atom *term) {
+    if (term->kind != ATOM_EXPR || term->expr.len < 2 || atom_is_list_form(term)) return false;
+    SymbolId head = atom_head_symbol_id(term);
+    if (!eager_word(r, head)) return false;
+    /* A constructor has no defining equations at any arity. */
+    const PettaProgramSpace *catalog = r->graph.catalog;
+    for (size_t i = 0; i < catalog->equation_len; ++i)
+        if (catalog->equations[i].head == head) return false;
+    return true;
+}
+
+static bool eager_output(EagerRegion *r, Atom *rhs, SymbolId head, CettaExprLen arity) {
+    if (rhs->kind == ATOM_VAR) return eager_output_field(r, rhs) && r->len == r->base;
+    if (!eager_constructor(r, rhs)) return false;
+    for (CettaExprIndex i = 1; i < rhs->expr.len; ++i) {
+        Atom *field = rhs->expr.elems[i];
+        if (eager_output_field(r, field)) continue;
+        if (i + 1 != rhs->expr.len || field->kind != ATOM_EXPR || atom_is_list_form(field) ||
+            field->expr.len != arity + 1 || atom_head_symbol_id(field) != head) return false;
+        for (CettaExprIndex j = 1; j < field->expr.len; ++j)
+            if (!eager_output_field(r, field->expr.elems[j])) return false;
+    }
+    return r->len == r->base;
+}
+
 static bool eager_relation(EagerRegion *r, SymbolId head, CettaExprLen arity, unsigned left) {
     PettaPortableExecutionCheck *check = &r->graph;
     for (size_t i = 0; i < check->relation_len; i++)
@@ -7652,11 +7693,16 @@ static bool eager_relation(EagerRegion *r, SymbolId head, CettaExprLen arity, un
         if (!petta_rule_syntax_view(check->catalog->equations[i].equation,
                 CETTA_RULE_SYNTAX_ORDINARY, &lhs, &rhs, NULL) ||
             !lhs || lhs->kind != ATOM_EXPR || !lhs->expr.len) return false;
+        if (r->ground_output && atom_head_symbol_id(lhs) == SYMBOL_ID_NONE) return false;
         if (atom_head_symbol_id(lhs) != head) continue;
         if (lhs->expr.len - 1 != arity) return false;
         r->base = r->len = start;
         for (CettaExprIndex j = 1; j < lhs->expr.len; ++j)
             if (!eager_term(r, lhs->expr.elems[j], true, left)) return false;
+        if (r->ground_output) {
+            if (!eager_output(r, rhs, head, arity)) return false;
+            continue;
+        }
         if (!eager_term(r, rhs, false, left)) return false;
         if (!r->branches) {
             for (size_t j = 0; j < i; ++j) {
@@ -7675,9 +7721,58 @@ static bool eager_relation(EagerRegion *r, SymbolId head, CettaExprLen arity, un
     return true;
 }
 
+/* Top-level let with a data destination and fresh input slots. A variable
+ * binder is a new lexical binding, even when its spelling is in scope. */
+static bool eager_ground_goal(EagerRegion *r, Atom **xs, unsigned left) {
+    Atom *call = xs[2], *observe = xs[3];
+    bool exact, open;
+    if (call->kind != ATOM_EXPR || call->expr.len < 2 || atom_is_list_form(call) ||
+        !petta_portable_relation_presence(&r->graph, g_builtin_syms.let, 3, &exact, &open) ||
+        exact || open || !eager_term(r, xs[1], true, left)) return false;
+    SymbolId head = atom_head_symbol_id(call);
+    CettaExprLen arity = call->expr.len - 1;
+    if (!eager_word(r, head) ||
+        !petta_portable_relation_presence(&r->graph, head, arity, &exact, &open) ||
+        !exact || open) return false;
+    for (CettaExprIndex i = 1; i < call->expr.len; ++i) {
+        Atom *arg = call->expr.elems[i];
+        if (arg->kind != ATOM_VAR || eager_bound(r, arg->var_id) ||
+            !eager_bind(r, arg->var_id)) return false;
+    }
+    if (observe->kind == ATOM_VAR) {
+        if (!eager_bound(r, observe->var_id)) return false;
+    } else {
+        if (!eager_constructor(r, observe)) return false;
+        for (CettaExprIndex i = 1; i < observe->expr.len; ++i) {
+            Atom *field = observe->expr.elems[i];
+            if (field->kind != ATOM_VAR || !eager_bound(r, field->var_id)) return false;
+        }
+    }
+    r->ground_output = true;
+    return eager_relation(r, head, arity, left);
+}
+
 static bool eager_let(EagerRegion *r, Atom *binder, Atom *arg, unsigned left) {
     if (!binder || binder->kind != ATOM_VAR || eager_bound(r, binder->var_id)) return false;
     return eager_term(r, arg, false, left) && eager_bind(r, binder->var_id);
+}
+
+/* The operation receives the substituted record as data. A field in an
+ * edit must already be in scope. A read may introduce a new field. */
+static bool eager_data_record(const EagerRegion *r, Atom *record, bool reading) {
+    if (!eager_constructor(r, record) || petta_program_atom_affects_metadata(record) ||
+        space_theory_classify_head_arity(atom_head_symbol_id(record), record->expr.len)
+            != SPACE_THEORY_ATOM_DATA) return false;
+    for (CettaExprIndex i = 1u; i < record->expr.len; ++i) {
+        Atom *item = record->expr.elems[i];
+        if (item->kind == ATOM_VAR) {
+            if (!reading && !eager_bound(r, item->var_id)) return false;
+        } else if (item->kind == ATOM_SYMBOL) {
+            if (!r->source->ordinary(r->source->context, item->sym_id)) return false;
+        } else if (item->kind != ATOM_GROUNDED ||
+                   (item->ground.gkind != GV_INT && item->ground.gkind != GV_BOOL)) return false;
+    }
+    return true;
 }
 
 static bool eager_term(EagerRegion *r, Atom *a, bool pattern, unsigned left) {
@@ -7714,12 +7809,28 @@ static bool eager_term(EagerRegion *r, Atom *a, bool pattern, unsigned left) {
         }
         if (head == g_builtin_syms.match && n == 3 &&
             atom_is_symbol_id(xs[1], g_builtin_syms.self)) {
+            if (r->edit_space && (!eager_data_record(r, xs[2], true) ||
+                !space_exact_head_certified(r->edit_space, atom_head_symbol_id(xs[2]))))
+                return false;
             r->reads = true;
             bool ok = eager_term(r,xs[2],true,left) && eager_term(r,xs[3],false,left);
             r->len = start;
             return ok;
         }
+        if ((head == g_builtin_syms.add_atom || head == g_builtin_syms.remove_atom) &&
+            n == 2 && atom_is_symbol_id(xs[1], g_builtin_syms.self)) {
+            r->writes = true;
+            return eager_data_record(r, xs[2], false);
+        }
         if (head == g_builtin_syms.empty_form && n == 0) return true;
+        /* A compiled conditional that cannot decide would have to
+         * withdraw the query. Once an edit has run that is too late.
+         * The two Boolean literals and equality have a decision here. */
+        if (r->edit_space && head == g_builtin_syms.if_text && n == 3 &&
+            !(xs[1]->kind == ATOM_GROUNDED && xs[1]->ground.gkind == GV_BOOL) &&
+            !(xs[1]->kind == ATOM_EXPR && xs[1]->expr.len == 3u &&
+              atom_is_symbol_id(xs[1]->expr.elems[0], g_builtin_syms.op_eq)))
+            return false;
         bool direct = (n == 3 && head == g_builtin_syms.if_text) ||
             (n == 2 && (head == g_builtin_syms.op_eq || head == g_builtin_syms.op_plus ||
                         head == g_builtin_syms.op_minus || head == g_builtin_syms.op_mul ||
@@ -7740,7 +7851,24 @@ bool petta_program_eager_region(PettaProgram *program, Space *space, Atom *query
     if (!catalog || !catalog->synchronized_snapshot ||
         catalog->synchronized_revision != space_revision(space)) return false;
     EagerRegion region = {.graph.catalog = catalog, .source = source};
-    bool ok = eager_term(&region, query, false, 128u) && (region.branches || region.reads);
+    bool ground_goal = query->kind == ATOM_EXPR && query->expr.len == 4 && !atom_is_list_form(query) &&
+        atom_is_symbol_id(query->expr.elems[0], g_builtin_syms.let) &&
+        !atom_has_vars(query->expr.elems[1]);
+    bool ok = ground_goal ? eager_ground_goal(&region, query->expr.elems, 128u) :
+        eager_term(&region, query, false, 128u) && (region.branches || region.reads || region.writes);
+    if (ok && region.writes) {
+        /* Revisit even the reads that preceded the first write. A
+         * binding supplied by an open schema may escape through storage.
+         * Pure regions need no such certification. */
+        region.graph.relation_len = 0;
+        region.base = region.len = 0;
+        region.edit_space = space;
+        ok = space_plan_is_bag(space) && !space->overlay_base && !space->renamed_view &&
+            !space_dense_facts(space) && !space_has_proof_image(space, SYMBOL_ID_NONE) &&
+            !space_match_backend_is_attached_compiled(space) &&
+            !space_theory_any_head_authority_seals_active() &&
+            eager_term(&region, query, false, 128u);
+    }
     free(region.graph.relations);
     free(region.variables);
     return ok;

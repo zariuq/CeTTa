@@ -39,6 +39,7 @@
 (module rewrite relay_math_rewrite)
 (module level relay_levels)
 (module conversion relay_conversion (prefix conv))
+(module region relay_regions (exports freeze open derive reuse))
 (module formation relay_formation)
 (module path relay_paths)
 (module view relay_views)
@@ -130,7 +131,7 @@
               (exports frontier targets articles for-target some every build uniform
                        closed? diamond box forward-box image check))
 (module syntax relay_syntax
-               (exports identity describe scheme prove replay fold folder checker watch bodies revision))
+               (exports identity describe scheme prove replay fold folder checker ports goals watch bodies revision))
 (module derive relay_displayed
                (exports fragment goals check prove replay prover reader))
 (module routes relay_routes
@@ -154,6 +155,7 @@
 (module egal relay_egal)
 (module set-reading relay_set_reading (prefix reading))
 (module set-laws relay_set_laws)
+(module set-transport relay_set_transport (prefix transport))
 
 ; Proving and refuting clauses
 (module superposition relay_proof relay_prover (prefix sp))
@@ -191,7 +193,7 @@
 ; Languages, and CeTTa's libraries for other systems
 (module language relay_language (prefix lang))
 (module reader relay_language_reader)
-(module guest gslt_source relay_guest (exports book compile open scoped program equation invoke))
+(module guest gslt_source relay_guest (exports book compile open scoped program equation invoke project))
 (module experiment relay_experiment (exports book))
 (module build relay_rebuild)
 (module metamath relay_metamath (prefix mm))

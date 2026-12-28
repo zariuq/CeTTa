@@ -66,6 +66,7 @@
 #include "stats.h"
 #include "native/langdef_module.h"
 #include "gslt_presentation_v1.h"
+#include "../native/open_memstream_v1.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1921,7 +1922,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta -e|--expr '<expr>' [-e '<expr>' ...]  # inline expressions (multiple -e concatenate)\n", out);
     fputs("       cetta --repl [--lang petta --profile extended] # multiline source; :cancel / :quit\n", out);
     fputs("       cetta --translate --lang A [--syntax S] --lang B [--syntax T] <file>\n", out);
-    fputs("       cetta --lang relay [--syntax metta|pystyle|spoken|sexpr|atoms] [--print-syntax T] <file>\n", out);
+    fputs("       cetta --lang relay [--syntax metta|py|pystyle|spoken|sexpr|atoms] [--print-syntax T] <file>\n", out);
     fputs("       cetta --lang relay [--relay-vault DIR | --relay-vault-ro DIR] <file> # bind &vault\n", out);
     fputs("       cetta --lang relay [--relay-input NAME FILE]... <file> # bind &NAME to a document\n", out);
     fputs("                          [--relay-text NAME FILE]...        # also grant UTF-8 text access\n", out);
@@ -2979,20 +2980,59 @@ static char *main_presentation_read(const char *presentation, const char *filena
     return text;
 }
 
+/* Render the complete standard document before publishing any part of
+ * it. Some other presentations can spell symbols that this reader
+ * would interpret as variables, numbers or multiple atoms. */
+static char *main_metta_document(TermUniverse *universe, const AtomId *ids, size_t count,
+                                 const GSLTPresentationCommentV1 *comments, size_t n_comments) {
+    char *text = NULL;
+    size_t length = 0, next = 0;
+    FILE *stream = cetta_open_memstream_v1(&text, &length, NULL);
+    if (!stream) return NULL;
+    Arena arena;
+    arena_init(&arena);
+    bool ok = true;
+    for (size_t i = 0; i < count; ++i) {
+        while (next < n_comments && comments[next].before <= i)
+            gslt_presentation_v1_put_metta_comment(comments[next++].text, stream);
+        bool run = i + 1 < count && tu_kind(universe, ids[i]) == ATOM_SYMBOL &&
+                   tu_sym(universe, ids[i]) == g_builtin_syms.bang;
+        if (run) ++i;
+        const char *s = term_universe_atom_to_parseable_string(&arena, universe, ids[i]);
+        if (!s) {
+            ok = false;
+            break;
+        }
+        /* !7 is one symbol. ! 7 is a directive with a numeric subject. */
+        if (run) fputs(*s == '(' ? "!" : "! ", stream);
+        fputs(s, stream);
+        fputc('\n', stream);
+    }
+    while (next < n_comments)
+        gslt_presentation_v1_put_metta_comment(comments[next++].text, stream);
+    arena_free(&arena);
+    if (fclose(stream) != 0 || !ok) {
+        free(text);
+        return NULL;
+    }
+    return text;
+}
+
 /* NAME[@MAJOR[.MINOR]] for --syntax and --print-syntax: the compiled
  * presentation NAME, which must read every text of the version asked for:
  * the same MAJOR and a MINOR at least as high (docs/presentations.txt).
  * NULL when NAME is no compiled presentation; *refused when it is one at a
  * version that does not read the texts asked for. */
 static const GSLTPresentationTablesV1 *main_presentation_select(const char *spec, bool *refused) {
-    char name[64];
+    char spelling[64];
     const char *at = strchr(spec, '@');
     size_t n = at ? (size_t)(at - spec) : strlen(spec);
     *refused = false;
-    if (n == 0 || n >= sizeof name)
+    if (n == 0 || n >= sizeof spelling)
         return NULL;
-    memcpy(name, spec, n);
-    name[n] = '\0';
+    memcpy(spelling, spec, n);
+    spelling[n] = '\0';
+    const char *name = strcmp(spelling, "py") == 0 ? "pystyle" : spelling;
     /* the current version is registered first; earlier ones follow, frozen */
     const GSLTPresentationTablesV1 *t = gslt_presentation_v1_find(name);
     if (!t || !at)
@@ -4867,14 +4907,19 @@ static int cetta_main(int argc, char **argv) {
                 }
                 fputs(view, stdout);
                 free(view);
-            } else if (target) {
-                char *printed = gslt_presentation_v1_print_ids_comments(
-                    target, presentation_grounding, universe, atom_ids, (size_t)n,
-                    doc_comments, n_doc_comments,
-                    document_reader_error, sizeof(document_reader_error));
-                if (printed && (canonical_input || lang->id == CETTA_LANGUAGE_RELAY)) {
+            } else {
+                bool metta_output = !strcmp(print_syntax, "metta");
+                char *printed = target
+                    ? gslt_presentation_v1_print_ids_comments(
+                        target, presentation_grounding, universe, atom_ids, (size_t)n,
+                        doc_comments, n_doc_comments, document_reader_error, sizeof(document_reader_error))
+                    : main_metta_document(universe, atom_ids, (size_t)n, doc_comments, n_doc_comments);
+                if (!target && !printed)
+                    snprintf(document_reader_error, sizeof(document_reader_error),
+                             "cannot render standard MeTTa document");
+                if (printed && (metta_output || canonical_input || lang->id == CETTA_LANGUAGE_RELAY)) {
                     AtomId *back = NULL;
-                    int count = !strcmp(print_syntax, "metta")
+                    int count = metta_output
                         ? parse_metta_text_ids_diagnostic(printed, universe, &back,
                               document_reader_error, sizeof(document_reader_error))
                         : gslt_presentation_v1_read_ids(target, presentation_grounding, printed,
@@ -4902,29 +4947,6 @@ static int cetta_main(int argc, char **argv) {
                 }
                 fputs(printed, stdout);
                 free(printed);
-            } else {
-                Arena print_arena;
-                size_t next_comment = 0;
-                arena_init(&print_arena);
-                for (int k = 0; k < n; k++) {
-                    while (next_comment < n_doc_comments && doc_comments[next_comment].before <= (size_t)k)
-                        gslt_presentation_v1_put_metta_comment(doc_comments[next_comment++].text, stdout);
-                    char *s = term_universe_atom_to_parseable_string(&print_arena, universe, atom_ids[k]);
-                    bool bang = tu_kind(universe, atom_ids[k]) == ATOM_SYMBOL &&
-                                tu_sym(universe, atom_ids[k]) == g_builtin_syms.bang && k + 1 < n;
-                    fputs(s ? s : "?", stdout);
-                    fputs(bang ? "" : "\n", stdout);
-                    if (bang) {
-                        /* the run's atom follows on the same line */
-                        k++;
-                        s = term_universe_atom_to_parseable_string(&print_arena, universe, atom_ids[k]);
-                        fputs(s ? s : "?", stdout);
-                        fputs("\n", stdout);
-                    }
-                }
-                while (next_comment < n_doc_comments)
-                    gslt_presentation_v1_put_metta_comment(doc_comments[next_comment++].text, stdout);
-                arena_free(&print_arena);
             }
             fflush(stdout);
             free(atom_ids);

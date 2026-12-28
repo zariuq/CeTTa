@@ -1,0 +1,51 @@
+; Add --relay-text source langdef/definitions/Relay.module.
+!(import! &self guest)
+!(import-as! &self numerals nat)
+(temperature north 8)
+(temperature south 5)
+(temperature east 8)
+(= (warmer $n) (+ 1 $n))
+
+; Ask for the same program in the live Space and as a transferable request.
+!(bind! &query (quote (transform &self (temperature $place $value) (warmer $value))))
+!(bind! &plan (guest:project (Space &self (warmer)) &query 22))
+!(bind! &ordinary (guest:open (document:text &source) "Ordinary"))
+
+(= (apply-reading (Guest $id $ops $ask) $worker $n)
+   (let* (($arg (nat:term $n))
+          ($q (quote (run EmptyTable Start (Call $worker (Return $arg)))))
+          ((Inferred $key $goal $proof) ($ask (quote (Query Infer $q 300000))))
+          ((Answer $answer Start) (index-atom $goal 4)))
+     (if (== (Checked $id) ($ask (quote (Query (Replay $proof) $goal 300000))))
+         (nat:read $answer) Unchecked)))
+
+(= (live-readings) (transform &self (temperature $place $value) (warmer $value)))
+(= (checked-readings $worker)
+   (match &self (temperature $p $v) (apply-reading &ordinary $worker $v)))
+
+!(let* (((Projection $worker $text) &plan)
+        ($live (collapse (live-readings)))
+        ($read (collapse (checked-readings $worker))))
+   (Readings (answers:values $read) (== $live $read) (== $read (collapse (amb 9 6)))))
+!(guest:project (Space &self (warmer)) &query 21)
+!(guest:project (Space &self (warmer))
+    (quote (transform &self (temperature $place $value) (warmer $other))) 22)
+
+; A checked answer can be retained after the permission to publish
+; expires. Even a new grant for the same rule needs its own proposal.
+!(let* (((Projection $worker $text) &plan)
+        ($x (match &self (temperature north $n) $n))
+        ($y (apply-reading &ordinary $worker $x))
+        ($desk (world:new (quote ((Sample north $x)))))
+        ($rule (quote (Rule (take (Sample north $x)) (Published north $y))))
+        ($first (world:grant $desk $rule))
+        ($old (propose $first))
+        ($before (preview $old))
+        ($revoked (world:revoke $desk $first))
+        ($second (world:grant $desk $rule))
+        ($stale (commit $first $old))
+        ($crossed (commit $second $old))
+        ($unchanged (world:facts $desk))
+        ($ready (propose $second))
+        ($sent (commit $second $ready)))
+   (Delivery $before $stale $crossed $unchanged $sent (world:facts $desk)))

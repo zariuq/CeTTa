@@ -340,6 +340,8 @@ typedef struct {
      * is neither leaves the call itself, branches unevaluated, as its value.
      * PeTTa takes any other condition value as false. */
     bool if_keeps_undecided_call;
+    /* The same operand policy used by compiled equation cursors. */
+    Atom *(*scalar_value)(Arena *arena, Atom *op, Atom *x, Atom *y);
     /* Cold-path refusal for values the source language leaves undecided
      * (non-Boolean `if` conditions, wrong-kind builtin operands, Error
      * values): the effect-free run declines so the language's own evaluator

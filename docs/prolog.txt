@@ -118,12 +118,14 @@ A compound such as (pair $x $x) keeps both occurrences of the same
 variable. Goal and projection are data. For example, unifying X with
 (+ 1 2) gives the compound, while using is/2 gives the number 3.
 
-    (prolog:open)                  New native database
+    (prolog:open)                  New native database, iso profile
+    (prolog:open PROFILE)          Select iso, iso-strict or swi
     (prolog:asserta DB CLAUSE)     Prepend a fact or rule and return a reference
     (prolog:assertz DB CLAUSE)     Append a fact or rule and return a reference
     (prolog:erase DB REF)          Erase that occurrence if still present
     (prolog:clauses DB)            Ordered Space snapshot of public clauses
     (prolog:query DB GOAL VALUE)   Collect every projection
+    (prolog:answers DB GOAL VALUE) Collect every tagged answer
     (prolog:begin DB GOAL VALUE)   Open one cursor
     (prolog:next DB FUEL)          Advance the cursor
     (prolog:cancel DB)             Discard the cursor and keep the database
@@ -131,10 +133,25 @@ variable. Goal and projection are data. For example, unifying X with
 
 A begin while a cursor is active reports (prolog:error busy). Use
 nonnegative integer fuel. Zero leaves an open cursor pending. Replies
-are prolog:pending, (prolog:answer VALUE), prolog:done,
+are prolog:pending, (prolog:answer VALUE),
+(prolog:conditional VALUE GOALS CONDITION), prolog:done,
 (prolog:raised EXCEPTION) or (prolog:halt STATUS). Advance a cursor only
 from its owning session, serializing calls and edits. Effects already
 performed survive cancellation. Use begin and next for unbounded searches.
+
+An open answer carries the goals restricting its variables and the
+premises of its proof. With no residual goals GOALS is (). With no
+open premise CONDITION is true. None of these terms is run by the
+reader. For a database opened with swi,
+
+    (prolog:answers DB (quote undefined) (quote ok))
+
+gives ((prolog:conditional ok () (: system undefined))). A proof of
+true with the same projection gives ((prolog:answer ok)). The query
+form returns the list of plain values when all answers are certain.
+If any is open, it returns (prolog:conditional-answers REPLIES), with
+every reply tagged and in its original position. Use prolog:answers
+to distinguish tags from arbitrary user data in all cases.
 
 A snapshot contains one (:- HEAD BODY) per occurrence. Facts have body
 true. For example, (match $snapshot (:- (parent alice $x) true) $x)
@@ -146,12 +163,19 @@ and reconstructed handles have no authority. See tests/prolog/shared_space.metta
 The two-argument (prolog:query GOAL VALUE) and (prolog:available?)
 still refer to the optional foreign interface. A native database never
 selects that interface, including after an unknown call or exception.
+The foreign query uses the same conditional batch tags, with its own
+prolog:compound notation. Restrictions on variables are exported as
+put_attrs terms. Inspecting a projection does not call an attribute's
+user-defined printing hook.
 
 PeTTa predicate imports
 -----------------------
 
+Both PeTTa profiles offer the native ISO text relations in
+translatePredicate and callPredicate. These are atom_length, atom_concat,
+sub_atom, char_code, atom_chars, atom_codes, number_chars and number_codes.
 With ENABLE_LIB_PROLOG=0 the extended PeTTa profile or an explicit
-import of lib_import enables a native predicate session. Without either
+import of lib_import enables general predicate calls. Without either
 opt-in, unrecognized foreign forms keep their ordinary data behavior.
 A build with ENABLE_LIB_PROLOG=1 retains the existing SWI adapter for
 these PeTTa predicates. Databases created by prolog:open are native
@@ -1064,7 +1088,16 @@ condition whose explanation was withdrawn reads as undefined.
 not_exists/1 also accepts goals that have no table of their own. Its
 variables belong to the existential test. A proof of existence leaves no
 bindings in its caller. Negation as failure (\+/1) remains a separate
-control operation. The well-founded calculation covers ordinary variant
+control operation. For example, replacing tnot(win(Y)) in the game above
+with (win(Y) *-> fail ; true) can make both a and b win in SWI-Prolog
+10.1.21 and 11.1.2. A recursive call with no answers yet can still grow.
+CeTTa raises permission_error(cut,incomplete_table,win/1) for this use
+of a soft cut, hard cut or negation as failure. A collection over such a
+prefix raises permission_error(collect,incomplete_table,win/1). A cut
+inside a subsequent call(!) affects only that call. A completed child
+can be tested or collected normally.
+
+The well-founded calculation covers ordinary variant
 answers and finite signed dependencies. It does not give a general
 semantics for recursion through arbitrary user-defined answer joins.
 

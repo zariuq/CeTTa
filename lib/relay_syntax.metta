@@ -3,6 +3,7 @@
 !(import! &self theory)
 !(import! &self article)
 !(import! &self relay (reverse))
+!(import! &self family-equations (tel:fresh))
 
 (= (syntax:member $x $xs)
    (foldl-atom $xs False $hit $y (or $hit (== $x $y))))
@@ -23,15 +24,19 @@
    (foldl-atom (range-atom 0 (size-atom $names)) -1 $p $i
      (if (== (index-atom $names $i) $x) $i $p)))
 
-; A field is either plain or a right-nested arrow whose binder
-; sorts are atomic. Support only the declared positional signature.
+; A function-valued parameter can carry a proof under local binders
+; without declaring a reduction context. If a body is declared, its
+; domain must still agree with the first arrow.
+(= (syntax:valid-type $sorts $ty)
+   (let (Body $locals $sort) (syntax:spine $ty)
+     (foldl-atom $locals (syntax:member $sort $sorts) $ok $s
+        (and $ok (syntax:member $s $sorts)))))
+
 (= (syntax:valid-field $sorts $row)
    (case $row
-     (((congruence $op $i $ty) (syntax:member $ty $sorts))
+     (((congruence $op $i $ty) (syntax:valid-type $sorts $ty))
       ((congruence $op $i (Arrow $a $b) (body $a))
-        (let (Body $locals $sort) (syntax:spine $b)
-          (foldl-atom (cons-atom $a $locals) (syntax:member $sort $sorts) $ok $s
-             (and $ok (syntax:member $s $sorts)))))
+        (syntax:valid-type $sorts (Arrow $a $b)))
       ($other False))))
 
 (= (syntax:valid $sorts $ops $args)
@@ -89,8 +94,10 @@
         ($bad $bad)))))
 
 (= (syntax:known-keys $keys $resets)
-   (foldl-atom $resets (== (size-atom (unique-atom $resets)) (size-atom $resets))
-     $ok $key (and $ok (syntax:member $key $keys))))
+   (or (== $resets ())
+     (and (== (size-atom (unique-atom $resets)) (size-atom $resets))
+          (== (size-atom (unique-atom (union-atom $keys $resets)))
+              (size-atom (unique-atom $keys))))))
 
 (= (syntax:layers $name $resets $forms)
    (let* (($ops (filter-atom $forms $r (== (car-atom $r) result-sort)))
@@ -211,6 +218,64 @@
      (((For $sort $t $budget) (syntax:verify-term $scheme $sort $t $budget Surface))
       ((Image $sort $t $budget) (syntax:verify-term $scheme $sort $t $budget Native))
       ($bad (Outside request)))))
+
+; Check the supplied fields against the receiving signature. A previous
+; check may already have covered the inputs of a synthesized answer.
+(= (syntax:ports $verify $kind $head $sorts $args $start $budget)
+   (foldl-atom (range-atom $start (size-atom $args)) Ok $status $i
+     (if (== $status Ok)
+       (let* (($sort (index-atom $sorts $i)) ($t (index-atom $args $i)))
+         (case ($verify (quote ($kind $sort $t $budget)))
+           (((Rejected scope) (Rejected (Scope $head $i $sort)))
+            ((Pending $why) (Pending (Scope $head $i $sort $why)))
+            ($other $other))))
+       $status)))
+
+; A goal asks whether a closed judgment follows. Its public head, arity
+; and operand sorts all come from the original page. Internal judgments
+; of a compiled presentation are never additional entry points.
+(= (syntax:goals $name)
+   (if (not (theory:closed $name)) (Outside open)
+     (if (not (theory:installed $name)) (Outside theory)
+       (case (syntax:checker $name ())
+         (((Ready $verify)
+           (let $modes (theory:records (theory:modes $name))
+             (Ready (fn request (syntax:goal $name $modes $verify request)))))
+          ($bad $bad))))))
+
+(= (syntax:goal $name $modes $verify $request)
+   (case $request
+     (((For $claim $budget) (syntax:prepare $name $modes $verify $claim $budget False))
+      ((Infer $inputs $budget) (syntax:prepare $name $modes $verify $inputs $budget True))
+      ($bad (Outside request)))))
+
+(= (syntax:prepare $name $modes $verify $claim $budget $infer)
+   (case (theory:preflight $claim $budget)
+     ((Ok
+       (case (theory:question-mode $modes $claim $infer)
+         ((False (Outside judgment))
+          ($row
+           (let* (($call (theory:question-for $name $claim $row))
+                  ($sorts (cdr-atom (index-atom $row 4)))
+                  (($head $args) (decons-atom $call)))
+             (case (syntax:ports $verify Image $head $sorts $args 0 $budget)
+               ((Ok (syntax:emit $name $call $infer (- (size-atom $sorts) (size-atom $args))))
+                ($bad $bad))))))))
+      ($bad $bad))))
+
+; Only the receiver's declared output positions get logical variables.
+; A returned tuple is a candidate for the original closed question.
+(= (syntax:emit $name $call $infer $n)
+   (if $infer
+     (let* (($slots (tel:fresh $n))
+            ($all (union-atom $call $slots))
+            ($reply (cons-atom answer $slots))
+            ($record (quote (Source (Record (goal $all (@ $reply))))))
+            ($text (source:write metta $record)))
+       (if (=alpha (source:read metta $text) $record) (Goal $name $text) (Outside command)))
+     (case (theory:command-text "" (quote (goal $call (@ (accepted)))))
+       (((Command $text) (Goal $name $text))
+        ($bad $bad)))))
 
 ; A function-valued judgment port is itself a field. Open its
 ; telescope at a fresh stage and check the body under its own locals.
@@ -344,22 +409,28 @@
                    (unique-atom (union-atom $blocked $more)))))
      (Needs $all $keys)))
 
+(= (syntax:keys $labels)
+   (foldl-atom $labels () $keys $label
+     (case $label
+       (((Constructor $op $s $ports)
+         (union-atom $keys (map-atom $ports (Port $i $base $locals $type $field)
+                               (quote ($op $i)))))
+        ($other $keys)))))
+
 (= (syntax:watch-result $labels (Needs $free $deps))
    (if (not (== $free ())) (Outside locals)
-     (let $keys (foldl-atom $labels () $keys $label
-           (case $label
-             (((Constructor $op $s $ports)
-               (union-atom $keys (map-atom $ports (Port $i $base $locals $type $field)
-                                      (quote ($op $i)))))
-              ($other $keys))))
+     (let $keys (syntax:keys $labels)
        (Watching $deps (fn resets (syntax:reconsider $keys $deps resets))))))
 
+(= (syntax:valid-resets $keys $resets)
+   (if (and (theory:closed $resets) (== (get-metatype $resets) Expression))
+       (syntax:known-keys $keys $resets) False))
+
 (= (syntax:reconsider $keys $deps $resets)
-   (if (not (and (theory:closed $resets) (== (get-metatype $resets) Expression)))
+   (if (not (syntax:valid-resets $keys $resets))
      (Outside resets)
-     (if (not (syntax:known-keys $keys $resets)) (Outside resets)
-       (let $blocked (filter-atom $resets $key (syntax:member $key $deps))
-         (if (== $blocked ()) InScope (Captures $blocked))))))
+     (let $blocked (filter-atom $resets $key (syntax:member $key $deps))
+       (if (== $blocked ()) InScope (Captures $blocked)))))
 
 ; A finite table of sufficient witnesses for closed bodies. Each entry
 ; may use only earlier entries. Arrows introduce unused binders. A sort
@@ -467,10 +538,9 @@
 (= (syntax:revision $name $old $new)
    (case (syntax:describe $name $old)
      (((Signature $n $sorts $ctors $header)
-       (case (syntax:describe $name $new)
-         (((Signature $n2 $ss $cs $hs)
-           (let $added (filter-atom $new $key (not (syntax:member $key $old)))
-             (if (== $added ()) PreservesScopes
-               (syntax:decide $sorts $ctors (syntax:basis $sorts $ctors ()) $added))))
-          ($bad $bad))))
+       ; Only the reset set changes. Its keys refer to the same signature.
+       (if (not (syntax:valid-resets (syntax:keys $ctors) $new)) (Outside resets)
+         (let $added (filter-atom $new $key (not (syntax:member $key $old)))
+           (if (== $added ()) PreservesScopes
+             (syntax:decide $sorts $ctors (syntax:basis $sorts $ctors ()) $added)))))
       ($bad $bad))))

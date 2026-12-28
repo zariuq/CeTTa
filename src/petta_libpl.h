@@ -7,6 +7,15 @@
 #include "lib_prolog.h"
 #include "petta_semantics.h"
 
+/* translatePredicate puts the predicate in the compiled goal sequence
+ * without binding the expression's own result. callPredicate has an
+ * explicit result argument containing the success value. */
+static inline Atom *petta_libpl_predicate_result(Arena *arena, PeTTaForm form) {
+    return form == PETTA_FORM_TRANSLATE_PREDICATE
+        ? atom_var_with_id(arena, "$", fresh_var_id())
+        : petta_semantics_success_value(arena);
+}
+
 /* A value already demanded as a Predicate carries the internal
  * compound tag. A woken goal can also have the source wrapper. */
 static inline bool petta_libpl_predicate_body(Atom *value, Atom **body) {

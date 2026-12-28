@@ -193,8 +193,23 @@ The symbol given is ordinary data.
     !(collapse (match &self (given (held a) ($goal)) (translatePredicate (call $goal))))
     !(collapse (match &self (given (held b) ($goal)) (translatePredicate (call $goal))))
 
-The two observations return () and (true). The reader chooses which
-conditions it can interpret. Only call goals from a trusted source.
+The two observations return () and a singleton containing a fresh
+variable. translatePredicate runs a goal and leaves its own result
+unbound. callPredicate returns true on success. Only call goals from a
+trusted source.
+
+An implicit integer domain remains a restriction when a Prolog goal
+returns. This holds for the native and optional SWI providers. For
+example, the following query returns (4 5).
+
+    !(collapse (let True (#> $x 3)
+       (let $_ (translatePredicate (var $x))
+         (let $x (superpose (1 ann 4 5)) $x))))
+
+PeTTa stable-fixed at 25efc33 raises a type error on ann and loses
+the later answers. A noninteger candidate cannot satisfy a previously
+posted integer restriction. Rejecting it leaves the next branch live.
+An explicit call with an invalid argument still gives its usual error.
 
 String literals
 ---------------

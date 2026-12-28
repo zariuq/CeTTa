@@ -623,6 +623,7 @@ struct PlGoal {
     /* A goal of a body or of a control construct, not the argument of a call. */
     bool inside : 1;
     bool negative : 1; /* Ask whether this table has no answer. */
+    bool incomplete : 1; /* A growing table was read above this saved choice. */
     /* The image of the call that a built-in reads. Or a MATCH_ATOMS goal is
      * the first call of a clause, and gives this compiled call its outputs. */
     Term *term;
@@ -1125,11 +1126,21 @@ struct PlSession {
     void *host;
 };
 
+/* A temporary map is owned by its enclosing recovery scope. Release it
+ * before a jump, while its stack address is still valid. */
+typedef struct PlVarScope {
+    struct PlVarScope *outer;
+    struct CettaVarMap *map;
+} PlVarScope;
+void pl_guard_vars(PlVarScope *, struct CettaVarMap *);
+void pl_close_vars(PlVarScope *);
+
 /* Only allocation failure unwinds the C stack. Ordinary throw/1 and
  * backtracking are transitions of the Prolog machine. */
 typedef struct PlGuard {
     struct PlGuard *outer;
     struct PlBuffer *base;
+    PlVarScope *variables;
     CettaNativeMemoryScope memory;
     int rounding;
     bool selected;
@@ -1670,7 +1681,8 @@ bool pl_unique_constructor(Clause *);
 static inline Goal *pl_goal(Pl *p, Op op, Goal *rest, Handler *handler, size_t cut) {
     Goal *g = pl_raw(p->heap, sizeof(*g));
     g->op = op;
-    g->conditional = g->fixed = g->asked = g->loaded = g->inside = g->otherwise = g->negative = false;
+    g->conditional = g->fixed = g->asked = g->loaded = g->inside = g->otherwise =
+        g->negative = g->incomplete = false;
     g->term = NULL;
     g->next = rest;
     g->handler = handler;
@@ -1820,6 +1832,7 @@ const PlSignature *pl_swi_signature(uint32_t number);
 const PlSignature *pl_swi_next(uint32_t *number);
 const PlSignature *pl_swi_flagged(uint32_t *number);
 void pl_enter_builtins(Pl *);
+bool pl_iso_text_relation(const char *, size_t);
 bool pl_known(Pl *, Name, unsigned);
 bool pl_next_builtin(Pl *, uint32_t *at, Name *, unsigned *arity);
 bool pl_load_next(Pl *, Term *, Term *);
@@ -2046,6 +2059,7 @@ bool pl_tables_clear(Pl *);
 void pl_tables_free(Pl *);
 size_t pl_tables_bytes(const struct PlTables *);
 void pl_tables_prune(Pl *, size_t);
+bool pl_table_cut(Pl *, size_t);
 void pl_table_forget(Pl *, Pred *);
 static inline void pl_enclose(Pred *pred) {
     pred->enclosed = pred->wrapping || pred->tabled || (pred->marks & PL_DET) ||

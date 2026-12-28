@@ -2740,6 +2740,48 @@ static void layout(Pr *p, size_t from, size_t to, SB *out) {
     }
 }
 
+static bool layout_boundary(Pr *p, size_t i) {
+    int term = p->toks[i].term;
+    return term >= 0 && ((p->tb->terminal_break && p->tb->terminal_break[term]) ||
+                        term == p->tb->layout_sep || tok_is(p, i, "in") ||
+                        tok_is(p, i, "=>") || tok_is(p, i, "=="));
+}
+
+static int group_change(Pr *p, size_t i) {
+    if (tok_is(p, i, "(") || tok_is(p, i, "[") || tok_is(p, i, "{")) return 1;
+    if (tok_is(p, i, ")") || tok_is(p, i, "]") || tok_is(p, i, "}")) return -1;
+    return 0;
+}
+
+/* At a separator, keep the next field on this line if it fits. A
+ * separator inside the field belongs to its own group. Look ahead at
+ * most one line, independent of the total length of a binding list. */
+static bool layout_field_fits(Pr *p, size_t i, size_t to, size_t col) {
+    const GSLTPresentationTablesV1 *tb = p->tb;
+    size_t first = i;
+    int depth = 0;
+    bool space = true;
+    for (; i < to; ++i) {
+        PTok *t = &p->toks[i];
+        if (t->glue) { space = false; continue; }
+        if (t->term == tb->layout_close || t->term == tb->layout_sep ||
+            (i > first && depth <= 0 && tok_is_block(p, i, "for"))) break;
+        if (space && !t->gl && !(t->term >= 0 && tb->terminal_layout[t->term] == 1)) ++col;
+        col += t->len;
+        if (col > LAYOUT_WIDTH) return false;
+        if (depth <= 0 && layout_boundary(p, i)) break;
+        depth += group_change(p, i);
+        space = !t->gr;
+    }
+    return true;
+}
+
+static void layout_newline(SB *out, size_t *start, size_t indent) {
+    sb_put(out, "\n", 1);
+    *start = out->n;
+    for (size_t i = 0; i < indent; ++i) sb_put(out, " ", 1);
+}
+
 /* A statement of a presentation with layout.  A block (the grammar's "{" ...
    "}" after a layout word) is written by indentation when nothing follows it
    on its line except the end of the statement, the separator of an enclosing
@@ -2789,9 +2831,10 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
     }
     /* write */
     {
-        size_t indent_stack[256];
-        int isp = 0;
-        size_t line_indent = 0;
+        /* Reuse the two matching stacks for the enclosing block margin
+         * and the indentation of the physical line that introduced it. */
+        size_t line_indent = 0, margin = 0, start = out->n;
+        int group = 0;
         bool nospace = true;
         sp = 0;
         for (size_t i = 0; i < n; i++) {
@@ -2799,11 +2842,12 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
             if (t->glue) { nospace = true; continue; }
             if (t->term == tb->layout_open) {
                 if (implicit[i]) {
-                    if (isp < 256) indent_stack[isp++] = line_indent;
+                    stk[sp] = line_indent;
+                    match[sp] = margin;
                     stk_imp[sp++] = true;
-                    line_indent += 4;
-                    sb_put(out, "\n", 1);
-                    for (size_t k = 0; k < line_indent; k++) sb_put(out, " ", 1);
+                    line_indent = margin + 4;
+                    margin = line_indent;
+                    layout_newline(out, &start, margin);
                     nospace = true;
                 } else {
                     stk_imp[sp++] = false;
@@ -2816,13 +2860,13 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
             if (t->term == tb->layout_close) {
                 bool imp = sp > 0 ? stk_imp[--sp] : false;
                 if (imp) {
-                    if (isp > 0) line_indent = indent_stack[--isp];
+                    line_indent = stk[sp];
+                    margin = match[sp];
                     /* a stop word follows on a line of its own */
                     size_t j = i + 1;
                     while (j < n && p->toks[from + j].glue) j++;
                     if (j < n && p->toks[from + j].term >= 0 && tb->terminal_layout[p->toks[from + j].term] == 2) {
-                        sb_put(out, "\n", 1);
-                        for (size_t k = 0; k < line_indent; k++) sb_put(out, " ", 1);
+                        layout_newline(out, &start, margin);
                         nospace = true;
                     }
                 } else {
@@ -2833,8 +2877,8 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
             }
             if (t->term == tb->layout_sep && sp > 0) {
                 if (stk_imp[sp - 1]) {
-                    sb_put(out, "\n", 1);
-                    for (size_t k = 0; k < line_indent; k++) sb_put(out, " ", 1);
+                    margin = line_indent;
+                    layout_newline(out, &start, margin);
                     nospace = true;
                 } else {
                     sb_put(out, ";", 1);
@@ -2843,8 +2887,17 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
                 continue;
             }
             bool layout_word = t->term >= 0 && tb->terminal_layout[t->term] == 1;
-            if (!(nospace || t->gl || layout_word)) sb_put(out, " ", 1);
+            if (!(nospace || t->gl || layout_word)) {
+                if (i && (layout_boundary(p, from + i - 1) || tok_is_block(p, from + i, "for")) &&
+                    !layout_field_fits(p, from + i, to, out->n - start)) {
+                    /* Stay strictly to the right of the active block, so
+                     * the reader cannot insert a statement separator. */
+                    margin = line_indent + 4 + (group <= 1 ? 0u : group >= 4 ? 6u : 2u * (group - 1));
+                    layout_newline(out, &start, margin);
+                } else sb_put(out, " ", 1);
+            }
             sb_put(out, p->text + t->off, t->len);
+            group += group_change(p, from + i);
             nospace = t->gr;
         }
     }

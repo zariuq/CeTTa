@@ -296,8 +296,8 @@ static void he_delivery_truncate(HeDelivery *d, CettaCount start) {
 static void he_canonical_match_scan_close(HeCanonicalFrame *frame) {
     if (!frame->match_scan)
         return;
-    space_match_scan_release(&frame->match_scan->scan);
-    bindings_free(&frame->match_scan->reader.met);
+    if (frame->match_scan->join) space_match_join_free(frame->match_scan->join);
+    else space_match_scan_release(&frame->match_scan->scan);
     free(frame->match_scan);
     frame->match_scan = NULL;
 }
@@ -2770,15 +2770,30 @@ static void he_canonical_match_plan(HeCanonicalFrame *frame) {
             registers->prefix[i] = atom_space(a, steps[i].space);
         }
     }
-    /* One pattern: its solutions are read through a scan, each when its body is
-     * reached.  The scan reads the space as it stood now, as a read of
-     * every solution would, whatever the bodies write. */
-    if (!frame->sourced_match && registers->len == 1u &&
-        !match_pattern_is_connective(registers->source[0])) {
+    /* One written match has one entry view, even when it contains
+     * several conjuncts. A chain of separately written matches below
+     * can acquire its last view later, after earlier bodies have run. */
+    if (!frame->sourced_match && registers->len == 1u) {
+        Atom *pattern = registers->source[0];
         MatchScanState *state = cetta_malloc(sizeof(*state));
-        if (state && match_scan_open(frame->match_spaces[0], a,
-                                     registers->source[0], NULL,
-                                     &state->scan, &state->reader)) {
+        bool ready = false;
+        if (state) {
+            state->join = NULL;
+            if (!match_pattern_is_connective(pattern)) {
+                ready = match_scan_open(frame->match_spaces[0], a, pattern, NULL,
+                                         &state->scan, &state->reader);
+            } else if (atom_head_symbol_id(pattern) == g_builtin_syms.comma &&
+                       pattern->expr.len > 2u) {
+                CettaExprIndex i = 1u;
+                while (i < pattern->expr.len && !match_pattern_is_connective(pattern->expr.elems[i]))
+                    ++i;
+                if (i == pattern->expr.len)
+                    state->join = space_match_join_open(frame->match_spaces[0],
+                        pattern->expr.elems + 1u, pattern->expr.len - 1u, false);
+                ready = state->join != NULL;
+            }
+        }
+        if (ready) {
             frame->match_scan = state;
             frame->phase = 3u;
             frame->index = 0u;
@@ -2985,8 +3000,9 @@ static void he_canonical_resume_match(HeCanonicalFrame *frame) {
         state->reader.pattern = registers->source[0];
         state->reader.arena = a;
         Bindings solution;
-        SpaceMatchScanStep step =
-            match_scan_next(&state->scan, &state->reader, &solution);
+        SpaceMatchScanStep step = state->join
+            ? space_match_join_next(state->join, NULL, &solution)
+            : match_scan_next(&state->scan, &state->reader, &solution);
         if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             he_canonical_match_scan_close(frame);
             if (step == SPACE_MATCH_SCAN_END) {

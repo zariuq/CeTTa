@@ -685,6 +685,9 @@ bool space_remove_logical_positions(Space *s, const CettaIndex *positions,
 /* Erase one occurrence in the public order, retaining the relative
  * order of the survivors also on stores that cannot mark a position. */
 bool space_erase_position(Space *s, CettaIndex position);
+/* Erase the first copy of a closed fact in an ordinary local bag,
+ * preserving survivor order. Missing is a successful, empty edit. */
+bool space_erase_first_id(Space *s, AtomId id, bool *removed);
 void space_settle_marks_slow(Space *s);
 static inline bool space_has_marks(const Space *s) {
     return s && s->native.marked != 0u;

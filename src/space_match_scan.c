@@ -1,5 +1,6 @@
 #include "space_match_scan.h"
 
+#include "native_memory.h"
 #include "petta_semantics.h"
 
 #include <stdlib.h>
@@ -300,6 +301,33 @@ SpaceMatchScanStep space_match_scan_next(
         if (arena)
             arena_reset(arena, mark);
     }
+}
+
+SpaceMatchOccurrenceVerdict space_match_scan_bind(
+    const SpaceMatchScan *scan, SpaceMatchScanOccurrence occurrence,
+    Atom *pattern, const Bindings *seed, Arena *arena, Bindings *out) {
+    const TermUniverse *universe = space_match_scan_universe(scan);
+    /* A stored variable belongs to this occurrence alone. A ground
+     * occurrence needs no fresh identity, even when it occurs twice. */
+    CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
+    CettaFrameIdentity epoch = CETTA_FRAME_IDENTITY_NONE;
+    if (occurrence.id == CETTA_ATOM_ID_NONE ||
+        (tu_has_vars(universe, occurrence.id) &&
+         !cetta_frame_identity_scope_try(&frame_identity_scope, &epoch)))
+        return SPACE_MATCH_OCCURRENCE_FAILED;
+    Bindings bindings;
+    bindings_init(&bindings);
+    if (seed && !bindings_try_merge_live(&bindings, seed)) {
+        bindings_free(&bindings);
+        return SPACE_MATCH_OCCURRENCE_FAILED;
+    }
+    if (!match_atoms_atom_id_epoch(pattern, universe, occurrence.id, &bindings, arena, epoch)) {
+        bindings_free(&bindings);
+        return cetta_native_memory_failed && cetta_native_memory_failed()
+            ? SPACE_MATCH_OCCURRENCE_FAILED : SPACE_MATCH_OCCURRENCE_UNMET;
+    }
+    bindings_move(out, &bindings);
+    return SPACE_MATCH_OCCURRENCE_MET;
 }
 
 Atom *space_match_scan_occurrence_view(const SpaceMatchScan *scan, Arena *arena,

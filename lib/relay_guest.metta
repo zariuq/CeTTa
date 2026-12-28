@@ -6,6 +6,7 @@
 !(import! &self theory)
 !(import! &self syntax)
 !(import-as! &self equations eqs)
+!(import-as! &self numerals nat)
 
 ; Read a closed ordinary expression into the Program sort. An entry
 ; records the target binder for a source variable. A fn extends both
@@ -57,6 +58,7 @@
      (case $hit
        ((None (case $entry
                 (((Bind $name $level) (if (== $name $v) (Some $level) None))
+                 ((Literal $value $term) (if (== $value $v) (Number $term) None))
                  ($other None))))
         ($found $found)))))
 (= (guest:expr $site $env $names $source)
@@ -67,6 +69,10 @@
           (guest:one $site Return (eqs:symbol $site $v))
           (case (guest:lookup-name $names $v)
             (((Some $level) (guest:variable $site $level))
+             ((Number $term)
+              (let (Contextual $n $u) $site
+                (guest:one $site Return
+                  (foldl-atom (range-atom 0 $n) (quote (Contextual 0 $term)) $c $i (eqs:deeper $c)))))
              (None Unsupported)))))
       ((Children $xs)
        (if (== $xs ()) Unsupported
@@ -197,6 +203,7 @@
                  ($tag (case ((scope:view $op) (size-atom $args))
                          ((((Leaf App) 2) Call) (((Leaf Pair) 2) Together)
                           (((Leaf succ) 1) Next) (((Leaf if) 3) Select)
+                          (((Leaf +) 2) (if (== (guest:lookup-name $names +) None) Plus Other))
                           (((Leaf amb) 2) Choose) ($call Other)))))
              (if (== $tag Other)
                 (if (== $fields ()) Unsupported
@@ -376,7 +383,12 @@
        (guest:invoke-unary $row $argument))
      (guest:invoke-unary $row $argument)))
 
-(= (guest:program $source $goal)
+(= (guest:program $source $goal) (guest:read-program $source $goal Plain))
+(= (guest:program $source $goal $limit)
+   (if (nat:integer? $limit)
+     (guest:read-program $source $goal (Naturals $limit))
+     (Outside budget)))
+(= (guest:read-program $source $goal $mode)
    (if (== (get-metatype $source) Expression)
      (let $len (size-atom $source)
        (if (< $len 2)
@@ -384,11 +396,11 @@
          (let $head (car-atom $source)
            (if (== (get-metatype $head) Symbol)
              (if (and (== $head Space) (== $len 2))
-               (guest:from-space (index-atom $source 1) $goal)
+               (guest:from-space (index-atom $source 1) $goal $mode)
                (if (and (== $head Space) (== $len 3))
-                 (guest:from-space-names (index-atom $source 1) (index-atom $source 2) $goal)
+                 (guest:from-space-names (index-atom $source 1) (index-atom $source 2) $goal $mode)
                  (if (and (== $head Equations) (== $len 2))
-                   (guest:equations (index-atom $source 1) $goal)
+                   (guest:compile-eq-rows (index-atom $source 1) False $goal $mode)
                    (quote (Untranslated $source $goal)))))
              (quote (Untranslated $source $goal))))))
      (quote (Untranslated $source $goal))))
@@ -615,14 +627,21 @@
               ($rest (guest:bind-all-factories (+ $w 1) $names $next-facs $scc (- $idx 1) $rest-sccs $goal)))
          (guest:node $s LetValue ($fac (guest:one $s Lam $rest)))))))
 
+(= (guest:root $w $names (Root $form $scope))
+   (case $scope
+     (((Contextual $gn $gtext)
+       (let* (($open (map-atom (range-atom 0 $gn) $i Free))
+              ($site (eqs:site $w)))
+         (if (== $form Column)
+           (let* (((Children ($slot $body)) (scope:view $scope))
+                  ((Bound $i) (scope:view $slot)))
+             (guest:expr $site (guest:env-set $open $i 0) $names $body))
+           (guest:expr $site $open $names $scope))))
+      ($bad Unsupported))))
+
 (= (guest:compile-sccs $w $names $sccs $goal)
    (if (== $sccs ())
-     (if (not (guest:surface-term? $goal)) Unsupported
-       (case (scope:generalize $goal)
-         (((Contextual $gn $gtext)
-           (let $open (map-atom (range-atom 0 $gn) $i Free)
-             (guest:expr (eqs:site $w) $open $names (quote (Contextual $gn $gtext)))))
-          ($bad Unsupported))))
+     (guest:root $w $names $goal)
      (let ($scc $rest) (decons-atom $sccs)
        (if (== (size-atom $scc) 1)
          (let* (($eq (car-atom $scc))
@@ -634,17 +653,49 @@
            (guest:node $s LetValue ($def (guest:one $s Lam $after))))
          (guest:bind-all-factories $w $names () $scc (- (size-atom $scc) 1) $rest $goal)))))
 
-(= (guest:compile-eq-rows $rows $contextual $goal)
-   (case (guest:parse-all-eqs $rows $contextual)
-     (((Eqs $parsed $defined)
-       (let $sccs (guest:order-sccs $parsed $defined)
-         (case (guest:compile-sccs 0 () $sccs $goal)
-           (((Contextual 0 $bound) (quote (Program $bound)))
-            ($bad (quote (Untranslated $rows $goal)))))))
-      ($bad (quote (Untranslated $rows $goal))))))
+; Charge the source occurrences before expanding any unary numeral.
+; A literal has no lexical references and introduces no binder level.
+(= (guest:digits $site)
+   (case (scope:view $site)
+     (((Leaf $x) (if (nat:integer? $x) (cons-atom $x ()) ()))
+      ((Children $xs) (foldl-atom $xs () $ds $child (union-atom $ds (guest:digits $child))))
+      ($other ()))))
 
-(= (guest:equations $rows $goal)
-   (guest:compile-eq-rows $rows False $goal))
+(= (guest:literals $parsed $scope $mode)
+   (case $mode
+     ((Plain (Ready ()))
+      (($form $limit)
+        (let* (($ds (foldl-atom $parsed (guest:digits $scope)
+                    $ns (FnDef $name $k $clauses)
+                    (foldl-atom $clauses $ns $seen (ClauseRow $n $ps $rhs)
+                       (union-atom $seen (guest:digits $rhs)))))
+               ($cost (foldl-atom $ds 0 $sum $x (+ $sum $x))))
+          (if (> $cost $limit) (NeedsExpansion $cost $limit)
+            (Ready (map-atom (unique-atom $ds) $x (Literal $x (nat:term $x))))))))))
+
+; Bind the selected value outside the equation groups. Transform can
+; apply this abstraction directly. Ordinary can call the same body as
+; a function without an extra wrapper call in the transmitted program.
+(= (guest:close-program $literals $sccs $form $scope $refused)
+   (let $root (Root $form $scope)
+     (if (== $form Column)
+       (case (guest:one (eqs:root) Lam (guest:compile-sccs 1 $literals $sccs $root))
+         (((Contextual 0 $fn) (quote (Mapper $fn))) ($bad $refused)))
+       (case (guest:compile-sccs 0 $literals $sccs $root)
+         (((Contextual 0 $p) (quote (Program $p))) ($bad $refused))))))
+
+(= (guest:compile-eq-rows $rows $contextual $goal $mode)
+   (let $refused (quote (Untranslated $rows $goal))
+     (if (not (guest:surface-term? $goal)) $refused
+       (case (guest:parse-all-eqs $rows $contextual)
+         (((Eqs $parsed $defined)
+           (let* (($scope (scope:generalize $goal))
+                  ($form (case $mode (((Column $limit) Column) ($other Ordinary)))))
+             (case (guest:literals $parsed $scope $mode)
+               (((Ready $literals)
+                 (guest:close-program $literals (guest:order-sccs $parsed $defined) $form $scope $refused))
+                ($bad $bad)))))
+          ($bad $refused))))))
 
 ; Extract a closed head symbol from a raw LHS before scope:generalize so
 ; selective Space loading still detects conflicting rows whose LHS or RHS
@@ -669,14 +720,14 @@
          Unsupported))))
 (= (guest:space-rows $space)
    (answers:values (reify (guest:match-equations $space))))
-(= (guest:from-space $space $goal)
+(= (guest:from-space $space $goal $mode)
    (if (not (guest:space? $space))
      (quote (Untranslated (Space $space) $goal))
      (let $sites (map-atom (guest:space-rows $space) $row
                    (case $row (((SpaceRow $h $site) $site) ($bad Unsupported))))
-       (guest:compile-eq-rows $sites True $goal))))
+       (guest:compile-eq-rows $sites True $goal $mode))))
 
-(= (guest:from-space-names $space $wanted $goal)
+(= (guest:from-space-names $space $wanted $goal $mode)
    (if (or (not (guest:space? $space)) (not (== (get-metatype $wanted) Expression)))
      (quote (Untranslated $wanted $goal))
      (if (not (foldl-atom $wanted True $ok $nm (and $ok (guest:ordinary-name $nm))))
@@ -699,8 +750,94 @@
                 ($all-present (foldl-atom $wanted True $ok $nm
                                 (and $ok (guest:list-has $found $nm)))))
            (if $all-present
-               (guest:compile-eq-rows $sites True $goal)
+               (guest:compile-eq-rows $sites True $goal $mode)
                (quote (Untranslated $wanted $goal))))))))
+
+; Compile the reading of a keyed natural column. A Space supplies
+; equations and occurrences, including equal copies. Only the shared
+; machine opens the function body at a selected value.
+(= (guest:tuple? $t $n)
+   (if (== (get-metatype $t) Expression) (== (size-atom $t) $n) False))
+(= (guest:project $source $query $limit)
+   (if (not (nat:integer? $limit)) (Outside budget)
+    (if (not (guest:tuple? $source 3)) (Outside source)
+     (if (not (and (guest:tuple? $query 4) (guest:surface-term? $query))) (Outside query)
+       (let* ((($kind $space $names) $source)
+              (($operation $ref $pat $body) $query))
+         (if (not (and (== $kind Space) (guest:space? $space))) (Outside source)
+           (if (and (== $ref (quote &self)) (or (== $operation transform) (== $operation match)))
+             (let $taking (if (guest:tuple? $pat 2)
+                            (and (== $operation transform) (== (car-atom $pat) take)) False)
+               (if $taking
+                 (guest:column $space $names (index-atom $pat 1) $body take $limit)
+                 (guest:column $space $names $pat $body read $limit)))
+             (Outside query))))))))
+
+; Generalize the value and body together. The same slot reader used
+; for let introduces the input, leaving any unrelated slots free.
+(= (guest:column $space $names $pat $body $use $limit)
+   (if (not (guest:tuple? $pat 3)) (Outside pattern)
+     (let ($tag $key $value) $pat
+       (if (and (== (get-metatype $tag) Symbol)
+                (and (== (get-metatype $key) Variable) (== (get-metatype $value) Variable)))
+         (if (== (index-atom (scope:generalize (quote ($key $value))) 1) 2)
+           (guest:project-column $space $names $tag $use (quote ($value $body)) $limit)
+           (Outside pattern))
+         (Outside pattern)))))
+
+(= (guest:column-row $space $tag)
+   (match $space ($tag $key $value)
+     (case (scope:generalize (quote (Cell $key $value)))
+       (((Contextual 0 $row) $row)
+        ($other Open)))))
+
+(= (guest:project-column $space $names $tag $use $worker $limit)
+   (let* (($rows (answers:values (reify (guest:column-row $space $tag))))
+          ($cost (foldl-atom $rows 0 $total $row
+                   (case $row
+                     (((Cell $key $n)
+                       (if (and (== (get-metatype $key) Symbol) (nat:integer? $n))
+                           (if (< $total 0) $total (+ $total $n)) -1))
+                      ($bad -1))))))
+     (if (< $cost 0) (Outside column)
+       (if (> $cost $limit) (NeedsExpansion $cost $limit)
+         (case (guest:from-space-names $space $names $worker (Column (- $limit $cost)))
+           (((Mapper $p)
+             (let* (($name (str:symbol->string $tag))
+                    ($facts (map-atom $rows (Cell $key $n)
+                      (let* (($label (str:symbol->string $key))
+                             ($value (theory:lower (nat:term $n))))
+                        (quote (Record (sample $name (item $label $value))))))))
+               (guest:script $name $use $facts $p)))
+            ((NeedsExpansion $n $rest) (NeedsExpansion (+ $cost $n) $limit))
+            ((Untranslated $s $q) (Outside program))
+            ($bad $bad)))))))
+
+; The one-shot receiver records every occurrence before any publication.
+; Each remaining bag travels in the success continuation of the current
+; goal. A blocked premise cannot manufacture a completion marker.
+(= (guest:script $name $use $facts $fn)
+   (let* (($f (theory:lower $fn))
+          ($steps (quote (
+            (Record (request $name $f))
+            (Record (await (k. (rows. (clauses
+              (take (request $name k))
+              (collect (x. (sample $name x)) rows)
+              (make (pending rows k)))))))
+            (Record (whenever (k. (p. (v. (rest. (result. (clauses
+              (take (pending (bag (item p v) (@rest rest)) k))
+              (make (goal (run ("EmptyTable") ("Start") (@apply k v) result)
+                          (@ (post p v result (bag (@rest rest)) k))))))))))))
+            (Record (whenever (k. (p. (v. (rest. (result. (clauses
+              (take (post p v result rest k))
+              ($use (sample $name (item p v)))
+              (make (seen p result) (pending rest k))))))))))
+            (Record (whenever (k. (clauses
+              (take (pending (bag) k)) (make (done)))))))))
+          ($source (cons-atom Source (union-atom $facts $steps)))
+          ($text (source:write metta $source)))
+     (if (== (source:read metta $text) $source)
+       (quote (Projection (Return (Fn $fn)) $text)) (Outside command))))
 
 (= (compiler:type $x)
    (case (get-type $x) (((Typed $ty) $ty) ($other Unknown))))
@@ -1015,15 +1152,7 @@
 ; At a scoped interface validate only the public terms. This is not a
 ; statement about intermediate premises of the guest's own derivation.
 (= (guest:boundary $verify $head $sorts $args $start $budget)
-   (if (== $verify Plain) Ok
-     (foldl-atom (range-atom $start (size-atom $args)) Ok $status $i
-       (if (== $status Ok)
-         (let* (($sort (index-atom $sorts $i)) ($t (index-atom $args $i)))
-           (case ($verify (quote (For $sort $t $budget)))
-             (((Rejected scope) (Rejected (Scope $head $i $sort)))
-              ((Pending $why) (Pending (Scope $head $i $sort $why)))
-              ($other $other))))
-         $status))))
+   (if (== $verify Plain) Ok (syntax:ports $verify For $head $sorts $args $start $budget)))
 
 (= (guest:ask $id $program $ports $verify $action $claim $budget)
    (if (or (not (== (get-metatype $claim) Expression)) (== $claim ())) (Outside judgment)

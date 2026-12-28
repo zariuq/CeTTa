@@ -11471,6 +11471,22 @@ static inline __attribute__((always_inline)) OemRun oem_host_arithmetic(
     CettaOpenEquationCursor *cursor, const CettaOpenEquationProgram *program,
     const OemStep *step, Atom *left, Atom *right, Atom **result_out,
     bool *truth_out, Atom **value_out, const bool he) {
+    if (cursor->runtime.scalar_value) {
+        Atom *x = oem_resolve_mode(cursor, left, true);
+        Atom *y = oem_resolve_mode(cursor, right, true);
+        Atom *op = program->templates[step->value].literal;
+        Atom *v = cursor->runtime.scalar_value(&cursor->region, op, x, y);
+        if (!v) return OEM_RUN_HANDOFF;
+        if (step->kind == OEM_S_TEST) {
+            if (v->kind != ATOM_GROUNDED || v->ground.gkind != GV_BOOL) {
+                cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
+                return OEM_RUN_HANDOFF;
+            }
+            *truth_out = v->ground.bval;
+        }
+        *result_out = v;
+        return OEM_RUN_CALLED;
+    }
     if (cursor->runtime.undecided) {
         if (step->op != g_builtin_syms.op_eq) {
             if (cursor->runtime.undecided(cursor->runtime.context,
@@ -12495,9 +12511,13 @@ static inline __attribute__((always_inline)) bool oem_lazy_atoms_fetch(
         SPACE_MATCH_SCAN_OCCURRENCE)
         return false;
     cursor->stats.match_candidates++;
-    /* Stored atoms need no kept-spine screen. The filtered path begins with
-     * this already-counted candidate, retaining its full screening budget. */
-    if (lazy->next.id != CETTA_ATOM_ID_NONE && lazy->next.kept == SIZE_MAX)
+    /* A full scan can still offer an unrelated equation after its last
+     * matching fact. Leaving that occurrence pending retains a choice
+     * and its whole caller through a deterministic tail call. Indexed
+     * reads already have a selector. Keep metered tries observable. */
+    if (lazy->next.id != CETTA_ATOM_ID_NONE && lazy->next.kept == SIZE_MAX &&
+        (!lazy->scan.cursor.full_scan || !pattern || cursor->runtime.activation_budget ||
+         cursor->runtime.depth_bound))
         return true;
     return oem_lazy_atoms_fetch_filtered(cursor, lazy, pattern);
 }
@@ -15148,6 +15168,9 @@ static inline __attribute__((always_inline)) OemRun oem_pure_apply(
                       : atom_int(&cursor->region, value);
         if (!result)
             return OEM_RUN_HANDOFF;
+    } else if (cursor->runtime.scalar_value && count == 2u && (test || oem_is_prim(op))) {
+        result = cursor->runtime.scalar_value(&cursor->region, head, args[0], args[1]);
+        if (!result) return OEM_RUN_HANDOFF;
     } else if (cursor->runtime.undecided && op != g_builtin_syms.op_eq &&
                cursor->runtime.undecided(cursor->runtime.context, head)) {
         cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
@@ -22040,10 +22063,12 @@ static bool oem_kept_screen_may_unify(const TermUniverse *universe,
 static bool oem_lazy_atom_may_unify(const CettaOpenEquationCursor *cursor,
                                    const OemLazyAtoms *lazy, Atom *pattern,
                                    OemKeptScreen *screen) {
-    if (lazy->next.kept == SIZE_MAX)
-        return true;
     CETTA_SCOPED_SPACE_OBSERVE(read, space_match_scan_space(&lazy->scan));
     const TermUniverse *universe = space_match_scan_universe(&lazy->scan);
+    if (lazy->next.kept == SIZE_MAX) {
+        unsigned remaining = 64u;
+        return oem_hole_may_unify(cursor, pattern, universe, lazy->next.id, &remaining);
+    }
     const CettaSkeleton *spine = NULL;
     const AtomId *holes = NULL;
     space_match_scan_kept_fact(&lazy->scan, lazy->next, &spine, &holes);

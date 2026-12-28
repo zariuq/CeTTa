@@ -335,6 +335,81 @@ static void check_engine_pulls(void) {
 
 /* A value, its delayed goals and its proof premises share a renaming.
  * The embedding must be able to inspect them after advancing the cursor. */
+static void check_open_cycle(Arena *pool, PlAnswerParts parts) {
+    CettaTermConstructors lists = {atom_symbol(pool, "[]")->sym_id,
+                                    atom_symbol(pool, "[|]")->sym_id, true};
+    assert(parts.value && parts.goals && parts.condition);
+    Atom *ring = term_graph_open_compound(pool, parts.value, lists);
+    assert(ring && ring->kind == ATOM_EXPR && ring->expr.len == 3);
+    assert(atom_is_symbol(ring->expr.elems[0], "ring"));
+    assert(atom_is_rational_value(ring->expr.elems[1]));
+    Atom *again = term_graph_open_compound(pool, ring->expr.elems[1], lists);
+    Atom *v = ring->expr.elems[2];
+    assert(v->kind == ATOM_VAR && atom_eq(v, again->expr.elems[2]));
+    Atom *goals = term_graph_open_compound(pool, parts.goals, lists);
+    assert(goals->kind == ATOM_EXPR && atom_is_symbol(goals->expr.elems[0], "[|]"));
+    Atom *dif = term_graph_open_compound(pool, goals->expr.elems[1], lists);
+    assert(atom_is_symbol(dif->expr.elems[0], "dif") && atom_eq(v, dif->expr.elems[1]));
+    assert(atom_is_symbol(dif->expr.elems[2], "ban"));
+    Atom *named = term_graph_open_compound(pool, parts.condition, lists);
+    assert(named->kind == ATOM_EXPR && atom_is_symbol(named->expr.elems[0], ":"));
+    Atom *premise = term_graph_open_compound(pool, named->expr.elems[2], lists);
+    assert(atom_is_symbol(premise->expr.elems[0], "open_row") && atom_eq(v, premise->expr.elems[1]));
+}
+
+/* Refusing an observation must not consume the yield or leak the owner's
+ * symbol table. The recipient can retry in its original domain. */
+static void check_open_readouts(PlSession *p, Atom *goal, Atom *projection) {
+    assert(cetta_prolog_query_atoms(p, goal, projection));
+    assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+    CettaTermDomain *d = cetta_term_domain_new_default(false);
+    CettaTermDomainScope scope = {0};
+    assert(d && cetta_term_domain_enter(d, &scope));
+    const SymbolTable *names = g_symbols;
+    CettaNativeMemory *prior = cetta_native_memory_current();
+    Arena retained;
+    arena_init_detached(&retained);
+    assert(atom_symbol(&retained, "different_first_symbol"));
+    PlAnswerParts saved;
+    assert(cetta_prolog_answer_parts(p, &retained, &saved) == PL_PROJECTION_OPEN);
+    check_open_cycle(&retained, saved);
+    size_t failures = 0;
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        size_t *refuse = mode ? &refuse_at : &refuse_allocation_at;
+        size_t rejected = 0;
+        for (size_t n = 1;; ++n) {
+            Arena a;
+            arena_init_detached(&a);
+            PlAnswerParts output = saved;
+            *refuse = n;
+            PlProjectionStatus status = cetta_prolog_answer_parts(p, &a, &output);
+            bool fired = !*refuse;
+            *refuse = 0;
+            assert(g_symbols == names && cetta_native_memory_current() == prior);
+            if (status == PL_PROJECTION_FAILED) {
+                assert(fired && !output.value && !output.goals && !output.condition);
+                ++rejected;
+                assert(cetta_prolog_answer_parts(p, &a, &output) == PL_PROJECTION_OPEN);
+            } else {
+                assert(status == PL_PROJECTION_OPEN);
+            }
+            check_open_cycle(&a, output);
+            arena_free(&a);
+            if (!fired)
+                break;
+        }
+        assert(rejected);
+        failures += rejected;
+    }
+    assert(cetta_prolog_next(p, -1) == PL_DONE);
+    cetta_prolog_close(p);
+    check_open_cycle(&retained, saved);
+    arena_free(&retained);
+    cetta_term_domain_leave(&scope);
+    cetta_term_domain_release(d);
+    printf("PASS: cyclic conditional answer in another symbol table, %zu refused exports\n", failures);
+}
+
 static void check_answer_parts(void) {
     CettaTermDomain *d = cetta_term_domain_new_default(false);
     CettaTermDomainScope scope = {0};
@@ -343,6 +418,7 @@ static void check_answer_parts(void) {
     assert(p && !pl_swi_libraries(p, ".") && !cetta_prolog_load(p, NULL,
         ":- use_module(library(wfs)). :- table open_row/1. "
         "open_row(X) :- tnot(open_row(X)). "
+        "circle(X) :- X=ring(X,Y),dif(Y,ban),open_row(Y),garbage_collect. "
         "restricted(X) :- open_row(X),dif(X,ban). restricted(clear)."));
     Arena a;
     arena_init_detached(&a);
@@ -373,6 +449,7 @@ static void check_answer_parts(void) {
     assert(atom_is_symbol(dif->expr.elems[2], "ban"));
     Atom *premise = open.condition->expr.elems[2];
     assert(atom_is_symbol(premise->expr.elems[0], "open_row") && atom_eq(v, premise->expr.elems[1]));
+    check_open_readouts(p, atom_expr2(&a, atom_symbol(&a, "circle"), x), x);
     /* A ground payload can have an open proof with no delayed variable. */
     assert(cetta_prolog_query_atoms(p, atom_symbol(&a, "undefined"), atom_symbol(&a, "ok")));
     assert(cetta_prolog_next(p, -1) == PL_ANSWER);

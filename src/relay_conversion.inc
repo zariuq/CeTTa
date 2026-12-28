@@ -179,6 +179,11 @@ static bool convert(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
     }
     if (form(x, "J", 6)) return compare_path(c, ctx, x, y);
     if (form(x, "IndG", 6)) return compare_fold(c, ctx, x, y);
+    if (form(x, "+", 2) && available(c, arg(x, 0))) {
+        Atom *number = sym(c, "Number");
+        return equal_at(c, ctx, number, arg(x, 1), arg(y, 1)) &&
+               equal_at(c, ctx, number, arg(x, 2), arg(y, 2));
+    }
     if (form(x, "quote", 1)) return false; /* only literal equality above */
     if (form(x, "Code", 1)) return same(c, ctx, arg(x, 1), arg(y, 1));
     if (form(x, "CodeApp", 2))

@@ -1034,6 +1034,58 @@ for options in (("--root", "test"), ("--check-mmb", "absent.mmb"), ("--emit-mmb"
     run(*options, "--query", "true.", expected=2, output="")
 
 
+def iso_alternatives():
+    """Distinguish both profiles' choices independently of the Ciao harness."""
+    for mode in ("iso", "iso-strict"):
+        def verify(body, stdin="", output=""):
+            result = run("--profile", mode, "--query", body + ",halt.",
+                         stdin=stdin, output=output)
+            if result.stderr:
+                raise AssertionError((mode, body, result.stderr))
+
+        # 7.8.10. A test runner surrounding the whole program with a
+        # handler changes the observation of a throw outside catch/3.
+        unhandled = "catch(true,_C,write(demoen)),throw(bla)"
+        terminal_error = run("--profile", mode, "--query", unhandled + ".",
+                             expected=2, output="")
+        assert terminal_error.stderr == "ERROR: error(system_error,uncaught(bla))\n"
+        verify("catch((" + unhandled + "),B,true),B==bla")
+        # 7.11 and 8.9.4. The ISO limit applies to predicate indicators.
+        verify("current_prolog_flag(bounded,true),current_prolog_flag(max_arity,M),"
+               "N is M+1,catch(abolish(p/N),error(F,_),true),F==representation_error(max_arity),"
+               "catch(current_prolog_flag(max_procedure_arity,_),error(E,_),true),"
+               "E==domain_error(prolog_flag,max_procedure_arity)")
+        # 7.1.6.3 and 8.10. Only the leading quantifiers are peeled.
+        for operation in ("bagof", "setof"):
+            verify(f"{operation}(X,Y^((X=1,Y=2);X=3),L),L==[1,3],"
+                   f"catch({operation}(A,(B^(A=1;B=2);A=3),_),error(E,_),true),"
+                   "E==existence_error(procedure,(^)/2),"
+                   "set_prolog_flag(unknown,fail),"
+                   f"{operation}(C,(D^(C=1;D=2);C=3),R),R==[3]")
+        # Character zero is an input character. Repeated peeks leave
+        # the two reads independent of both lookahead and end of file.
+        verify("current_input(S),peek_char(S,A),char_code(A,0),peek_code(S,0),"
+               "get_char(S,B),char_code(B,0),get_code(S,0),get_code(S,97),get_code(S,-1)",
+               stdin="\x00\x00a")
+        conversion = "char_conversion('^',''''),set_prolog_flag(char_conversion,on),"
+        verify(conversion + "catch(read(_),error(E,_),true),nonvar(E),E=syntax_error(_)",
+               stdin="^b+c^")
+        verify(conversion + "read('b+c'),get_char(' '),get_char('^')", stdin="^b+c^. ^")
+        verify(r"number_chars(3.3,['3','.','3','E',+,'0']),\+number_chars(3.3,['3','.','4'])")
+        verify("catch(X is 0^(-1),error(A,_),true),var(X),A==evaluation_error(undefined),"
+               "catch(Y is 2^(2^60),error(B,_),true),var(Y),B==evaluation_error(int_overflow),"
+               "(-1)^(-1)=:= -1,0^0=:=1")
+        # The strict specifier domain and the implicit stream designation.
+        error_term = ("domain_error(operator_specifier,0)" if mode == "iso-strict"
+                      else "type_error(atom,0)")
+        culprit = "current_output_stream" if mode == "iso-strict" else "S"
+        verify(f"catch(current_op(_,0,_),error(E,_),true),E=={error_term},"
+               "current_op(1200,xfx,':-')")
+        verify("current_output(S),catch(put_byte(99),error(F,_),true),"
+               f"F==permission_error(output,text_stream,{culprit}),"
+               "catch(put_byte(S,99),error(G,_),true),G==permission_error(output,text_stream,S)")
+
+
 def shared_spaces():
     # A true atom in a clause is data. Dialect booleans occur only at the
     # library boundary. Keep duplicates and observable output order exact.
@@ -1043,6 +1095,8 @@ def shared_spaces():
             env["CETTA_PETTA_SEARCH_MACHINE"] = machine
         yes, no = ("True", "False") if language == "he" else ("true", "false")
         raised = "(prolog:raised (error (evaluation_error zero_divisor) (/ is 2)))"
+        conditional = "(prolog:conditional ok () (: system undefined))"
+        var = "$_" if language == "he" else "$V0"
         expected = [
             "()" if language == "he" else yes,
             f"(observed (a b a) prolog:pending (prolog:answer a) {yes} {yes} {no} "
@@ -1056,6 +1110,12 @@ def shared_spaces():
             "(prolog:answer (edge a b)) (prolog:answer (edge a b)) "
             "(prolog:answer (edge b z)) (z))",
             "(proofs (left) ((by identity (both a b)) (by left a) (by right b)) (left right) ())",
+            f"(truth (prolog:conditional-answers ({conditional})) "
+            f"(prolog:conditional-answers ((prolog:answer ok) {conditional} (prolog:answer ok))) "
+            f"({conditional} {conditional}) prolog:pending {conditional} prolog:done)",
+            f"(constraints ((prolog:conditional (pair {var} {var}) ([|] (dif {var} ban) ([])) true)))",
+            "(ordinary ((prolog:answer (prolog:conditional ok test undecided))))",
+            "(prolog:error profile)",
         ]
         if language == "he":
             expected = [f"[{value}]" for value in expected]
@@ -1067,6 +1127,7 @@ def shared_spaces():
 
 
 shared_spaces()
+iso_alternatives()
 terminal()
 control()
 long_branches()

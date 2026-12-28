@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BIN = Path(sys.argv[1]).resolve()
 
 
-def check(source, expected, machine, heap, quiet=False, time_locale=None):
+def check(source, expected, machine, heap, quiet=False, time_locale=None, extended=True):
     # Run in one fixed locale. A time locale replaces only LC_TIME.
     env = dict(os.environ, CETTA_PETTA_SEARCH_MACHINE=machine,
                CETTA_PETTA_NATIVE_PRIORITY_HEAP=heap, LC_ALL="C.UTF-8")
@@ -19,10 +19,28 @@ def check(source, expected, machine, heap, quiet=False, time_locale=None):
         del env["LC_ALL"]
         env.update(LANG="C.UTF-8", LC_TIME=time_locale)
     flags = ["--no-results"] if quiet else []
-    run = subprocess.run([BIN, "--lang", "petta", "--profile", "extended", *flags, source],
+    profile = ["--profile", "extended"] if extended else []
+    run = subprocess.run([BIN, "--lang", "petta", *profile, *flags, source],
                          cwd=ROOT, env=env, text=True, capture_output=True, timeout=30)
     assert (run.returncode, run.stdout, run.stderr) == (0, expected, ""), (
         source, machine, heap, run.returncode, run.stdout, run.stderr, expected)
+
+
+with tempfile.TemporaryDirectory() as work:
+    source = Path(work) / "text.metta"
+    source.write_text("""!(collapse (let $_ (translatePredicate (atom_concat $l $r ab)) ($l $r)))
+!(collapse (let $_ (translatePredicate (atom_codes λ $codes)) $codes))
+!(collapse (let $_ (translatePredicate (atom_chars ab $chars)) $chars))
+!(collapse (let $_ (translatePredicate (char_code b $n)) $n))
+!(collapse (let $_ (translatePredicate (sub_atom abc $i 1 $j $a)) ($i $j $a)))
+!(collapse (let $_ (translatePredicate (number_codes 42 $cs)) $cs))
+!(collapse (let $_ (translatePredicate (number_chars 42 $cs)) $cs))
+!(collapse (let $result (callPredicate (Predicate (quote (atom_length abc $n)))) ($result $n)))
+""", encoding="utf-8")
+    for setting in "01":
+        check(source, "(( ab) (a b) (ab ))\n((955))\n((a b))\n(98)\n"
+              "((0 2 a) (1 1 b) (2 0 c))\n((52 50))\n((4 2))\n((true 3))\n",
+              setting, "1", extended=False)
 
 
 for setting in "01":
@@ -74,6 +92,32 @@ with tempfile.TemporaryDirectory() as work:
     for setting in "01":
         check(source, "(Error (offered) (undecided uncertain))\n"
               "(Error (uncertain) (undecided uncertain))\n()\n(good)\n", setting, "1", True)
+
+# An application owns both hooks. Reading a suspended result must not
+# run the description hook. Its later unification runs once per branch.
+with tempfile.TemporaryDirectory() as work:
+    rule = Path(work) / "ports.pl"
+    rule.write_text(""":- module(ports,[post/2,observed/1]).
+:- dynamic seen/1.
+post(X,ok) :- put_attr(X,ports,ban).
+attr_unify_hook(Ban,Y) :- assertz(seen(checked)), dif(Y,Ban).
+attribute_goals(X) --> {assertz(seen(described)),get_attr(X,ports,V)}, [put_attr(X,ports,V)].
+observed(X) :- findall(K,seen(K),X).
+""")
+    source = Path(work) / "ports.metta"
+    source.write_text(f"""!(import! &self (library lib_import))
+!(import_prolog_functions_from_file "{rule.as_posix()}" (post observed))
+!(println! (collapse (let* (($a (post $x)) ($x ban)) $a)))
+!(println! (observed))
+!(println! (collapse (let* (($a (post $x)) ($x good)) $a)))
+!(println! (observed))
+!(println! (collapse (let* ((True (#> $x 3)) ($a (post $x))
+                            ($x (superpose (ann 4 5)))) ($a $x))))
+!(println! (observed))
+""")
+    for setting in "01":
+        check(source, "()\n(checked)\n(ok)\n(checked checked)\n"
+              "((ok 4) (ok 5))\n(checked checked checked checked)\n", setting, "1", True)
 
 # No consult or import has initialized a predicate database on this path.
 with tempfile.TemporaryDirectory() as work:

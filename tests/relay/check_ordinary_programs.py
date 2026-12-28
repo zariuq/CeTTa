@@ -240,10 +240,10 @@ def nat_sexp(n: int) -> Any:
 # ---------------------------------------------------------------------------
 # Only constructors actually emitted by guest:program / guest:equation /
 # guest:invoke (excludes runtime-only ApplyValue, Branch, CasesNat,
-# Inside, BindFrame, AskFor, Pair, succ).
+# Inside, BindFrame, AskFor, Pair, AddValues).
 
 EMITTED_GUEST_HEADS = frozenset({
-    "Return", "Choose", "LetValue", "Call", "Next", "Together",
+    "Return", "Choose", "LetValue", "Call", "Next", "Together", "Plus", "succ",
     "Select", "MatchNat", "MatchNatOr",
     "Dispatch", "Accept", "OnZero", "OnSucc", "OnTrue", "OnFalse",
     "OnPair", "FirstOf", "AllOf",
@@ -275,7 +275,11 @@ def verify_program_ast(node: Any, depth: int = 0) -> dict[str, int]:
                 check(len(x) == 2, f"malformed Lam: {x!r}")
                 walk(x[1], d + 1)
                 return
-            if head == "MatchNat":
+            if head == "succ":
+                check(len(x) == 2, f"malformed numeral: {x!r}")
+            elif head == "Plus":
+                check(len(x) == 3, f"malformed addition: {x!r}")
+            elif head == "MatchNat":
                 check(len(x) == 4 and isinstance(x[3], tuple) and x[3][0] == "Lam", f"malformed MatchNat: {x!r}")
             elif head == "MatchNatOr":
                 check(
@@ -595,6 +599,19 @@ def eval_run(
             arg_first,
             fuel - 1,
         )
+    if tag == "Plus":
+        p, q = prog[1], prog[2]
+        after = ("Lam", ("AddValues", ("idx", 1), ("idx", 0)))
+        return eval_run(world, reads, ("LetValue", p, ("Lam", ("LetValue", db_shift(q, 1, 0), after))),
+                        arg_first, fuel - 1)
+    if tag == "AddValues":
+        total = 0
+        for value in prog[1:]:
+            while isinstance(value, tuple) and len(value) == 2 and value[0] == "succ":
+                total += 1
+                value = value[1]
+            check(value == "zero", f"non-natural operand: {value!r}")
+        return ("Answer", nat_sexp(total), reads)
     if tag == "Together":
         p, q = prog[1], prog[2]
         return eval_run(

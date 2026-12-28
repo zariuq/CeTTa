@@ -843,6 +843,38 @@ def main():
           r"Result=blocked),Result==blocked,\+current_table(cost(_),_)",
           ":- table cost(lattice(join/3)), maybe/0. cost(4). cost(2):-maybe. "
           "cost(V):-cost(V). maybe:-tnot(maybe). join(A,B,C):-C is min(A,B).")
+    # A fallback cannot treat an empty prefix of a recursive call as
+    # evidence of failure. Try both entry orders in a single session.
+    graph = ":- table win/1. move(a,b). move(b,a). move(b,d). "
+    for observer, rejection in [
+            ("(win(Y) *-> fail ; true)", "cut"),
+            ("(win(Y) -> fail ; true)", "cut"),
+            (r"\+ win(Y)", "cut"),
+            (r"\+ call(win(Y))", "cut"),
+            ("(once(win(Y)) -> fail ; true)", "cut"),
+            ("forall(win(Y),fail)", "cut"),
+            ("findall(ok,win(Y),[])", "collect"),
+            ("aggregate_all(count,win(Y),0)", "collect")]:
+        check("forall(member(X,[a,b,b,a]),"
+              "(catch(win(X),error(permission_error(" + rejection + ",incomplete_table,win/1),_),"
+              r"R=blocked), R==blocked, \+current_table(win(_),_)))",
+              ":- use_module(library(aggregate)). " + graph + "win(X):-move(X,Y)," + observer + ".")
+    check(r"\+win(a),win(b),abolish_all_tables,win(b),\+win(a)",
+          graph + "win(X):-move(X,Y),tnot(win(Y)).")
+    check(r"catch(setup_call_cleanup(true,win(b),assertz(closed)),"
+          r"error(permission_error(cut,incomplete_table,win/1),_),R=blocked),"
+          r"R==blocked,findall(x,closed,[x]),\+current_table(win(_),_)",
+          graph + r":- dynamic closed/0. win(X):-move(X,Y),\+ other(Y). other(Y):-win(Y).")
+    check(r"catch(p(_),error(permission_error(cut,incomplete_table,p/1),_),R=blocked),"
+          r"R==blocked,\+current_table(p(_),_)",
+          ":- table p/1. p(N):-p(M),garbage_collect,M<3,!,N is M+1. p(0).")
+    # A later local commit stays inside its own delimiter. A cut on
+    # an unreachable path never fires. A completed child can be tested.
+    check(r"findall(X,p(X),[0,1,2,3]),dead,force,findall(Y,ok(Y),[1,2])",
+          ":- table p/1,dead/0,force/0,ok/1,child/1. "
+          "p(0). p(N):-p(M),call(!),((!,M<3)->N is M+1;fail). "
+          "dead:-dead,fail,!. dead. force:-once(force). force. "
+          "child(2). ok(N):-between(1,3,N),(child(N)*->true;N=1).")
     # The clauses of a table run again for a new answer, also where the call
     # holds a cyclic term.
     check(r"X=f(X),findall(N-Y,walk(X,N,Y),L),msort(L,[1-A,2-B,3-C]),"

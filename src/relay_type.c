@@ -2,6 +2,7 @@
 #include "tmetta_internal.h"
 #include "eval.h"
 #include "big_integer.h"
+#include "native/dependent/arguments.h"
 #include "native/mam/cetta_mam_read_memo.h"
 #include <limits.h>
 #include <stdlib.h>
@@ -38,8 +39,21 @@ typedef struct {
     CettaMamReadClock dependencies;
 } ReadMemo;
 
+typedef struct EquationReading {
+    const TmEquation *rule;
+    Atom *function;
+    struct EquationReading *next;
+} EquationReading;
+
+typedef struct {
+    const TmProgram *program;
+    EquationReading *read;
+    const struct EquationBranch *branch;
+} SourceReading;
+
 typedef struct {
     const AbtSignature *signature;
+    SourceReading *source;
     struct Family *families;
     Defined *constants;
     Requirements needs;
@@ -182,6 +196,9 @@ static Defined *definition(Typing *c, Atom *name) {
 }
 static bool check(Typing *, const Local *, Atom *, Atom *);
 static Atom *normal(Typing *, Atom *);
+static bool available(Typing *, Atom *);
+static bool integer_atom(Atom *);
+static Atom *integer_sum(Arena *, Atom *, Atom *);
 static Atom *iota(Typing *, Atom *, Atom *, bool);
 
 static bool variable(Atom *x) { return form(x, "idx", 1); }
@@ -282,6 +299,12 @@ static Atom *head_at(Typing *c, Atom *x, unsigned *ready, HeadMode mode) {
             Atom *step = iota(c, x, scrutinee, false);
             if (step == x) return exposed(c, x, 6, scrutinee, ready);
             x = step;
+        } else if (form(x, "+", 2) && available(c, arg(x, 0))) {
+            Atom *a = head_at(c, arg(x, 1), &child, mode);
+            Atom *b = a ? head_at(c, arg(x, 2), &child, mode) : NULL;
+            if (!b) return NULL;
+            if (integer_atom(a) && integer_atom(b)) return integer_sum(c->arena, a, b);
+            return a == arg(x, 1) && b == arg(x, 2) ? x : two(c, "+", a, b);
         } else if (form(x, "Unquote", 1)) {
             Atom *code = head_at(c, arg(x, 1), &child, mode);
             if (!code) return NULL;
@@ -613,6 +636,17 @@ static Atom *infer_body(Typing *c, const Local *ctx, Atom *x) {
     }
     if (form(x, "J", 6)) return identity_elimination(c, ctx, x, false);
     if (form(x, "IndG", 6)) return elimination(c, ctx, x, false);
+    /* Host addition has a Number result. Only exact integer operands
+     * compute here. The Nat reading uses the recursor in fill(). */
+    if (form(x, "+", 2) && available(c, arg(x, 0))) {
+        for (unsigned i = 1; i <= 2; ++i) {
+            Atom *t = weak_head(c, infer(c, ctx, arg(x, i)));
+            if (!t) return NULL;
+            if (!is(t, "Number")) return outside(c, "unknown");
+        }
+        require_extension(c, "ground-type");
+        return sym(c, "Number");
+    }
     if (form(x, "quote", 1)) {
         require_extension(c, "staging");
         /* Conversion respects substitution of *values*, not inspection
@@ -707,6 +741,274 @@ static bool check_body(Typing *c, const Local *ctx, Atom *x, Atom *expected) {
     return false;
 }
 
+/* Propose terms of the existing calculus. A constructor split is
+ * admitted only if it covers the whole family without overlap. Choosing
+ * the first matching equation would silently discard Relay answers. */
+typedef struct EquationBranch {
+    const TmEquation *rule;
+    unsigned split, indices, parameters;
+    Constructor *ctor;
+    Atom **hypotheses, **domains;
+} EquationBranch;
+
+static Atom *equation_type(Typing *c, const TmDeclaration *decl) {
+    Atom *type = decl->type;
+    if (!abt_scope_check(c->signature, 0, type)) return outside(c, "equation-scope");
+    if (!decl->dependent) {
+        type = arg(decl->type, decl->count + 1);
+        for (uint32_t i = decl->count; i; --i) {
+            if (!spend(c)) return NULL;
+            type = two(c, "Pi", arg(decl->type, i), type);
+            if (!type) return NULL;
+        }
+    }
+    SourceReading *saved = c->source;
+    c->source = NULL;
+    type = elaborate(c, type);
+    c->source = saved;
+    return type;
+}
+
+static Atom *equation_binders(Typing *c, Atom *body, Atom **names, size_t count) {
+    if (!abt_scope_check(c->signature, 0, body)) return outside(c, "equation-scope");
+    while (count) {
+        Atom *name = names[--count];
+        if (!spend(c)) return NULL;
+        if (name) body = abt_close(c->signature, c->arena, name, body);
+        if (!body || !(body = one(c, "Lam", body))) return NULL;
+    }
+    return atom_has_vars(body) ? outside(c, "open-equation") : body;
+}
+
+/* A recursive call must keep its prefix and descend to a direct child.
+ * Later operands apply the child's induction hypothesis. They can vary. */
+static Atom *equation_descent(Typing *c, const EquationBranch *branch, Atom *term) {
+    Atom *lhs = branch->rule->left;
+    if (inputs(term) != inputs(lhs)) return outside(c, "recursive-equation");
+    unsigned j = branch->split;
+    for (unsigned i = 1; i < j - branch->indices; ++i)
+        if (!atom_eq(arg(lhs, i), arg(term, i))) return outside(c, "recursive-equation");
+    Atom *pattern = arg(lhs, j);
+    Atom *result = NULL;
+    for (unsigned i = branch->parameters; i < branch->ctor->arity; ++i) {
+        if (!branch->ctor->fields[i]) continue;
+        if (branch->ctor->fields[i]->shape == CHILD && atom_eq(arg(pattern, i+1), arg(term, j))) {
+            /* An IH must never erase a different explicit index argument. */
+            for (unsigned m = 0; m < branch->indices; ++m)
+                if (!atom_eq(arg(branch->domains[i], branch->parameters + 1 + m),
+                             arg(term, j - branch->indices + m)))
+                    return outside(c, "recursive-index");
+            result = branch->hypotheses[i];
+            break;
+        }
+    }
+    if (!result) return outside(c, "recursive-equation");
+    for (unsigned i = j + 1; result && i <= inputs(term); ++i)
+        result = two(c, "App", result, elaborate(c, arg(term, i)));
+    return result;
+}
+
+/* In telescope order: the common prefix, the subject, constructor
+ * fields, recursive hypotheses and the arguments after the split.
+ * Close them all before peeling off the common outer binders. */
+static Atom *equation_method(Typing *c, const TmEquation *eq, unsigned j,
+                             Atom *domain, Family *f, Constructor *k) {
+    Atom *lhs = eq->left, *pattern = arg(lhs, j);
+    unsigned n = inputs(lhs), p = f->parameters, indices = f->arity - p;
+    if (inputs(pattern) != k->arity || (!k->arity && pattern->kind != ATOM_SYMBOL))
+        return outside(c, "equation-pattern");
+    for (unsigned i = 1; i < j - indices; ++i)
+        if (arg(lhs, i)->kind != ATOM_VAR) return outside(c, "equation-pattern");
+    if (p) {
+        Atom *applied = domain;
+        for (unsigned i = j - 1; i; --i) {
+            if (!spend(c)) return NULL;
+            applied = open_body(c, applied, arg(lhs, i));
+            if (!applied) return NULL;
+        }
+        for (unsigned i = 1; i <= p; ++i)
+            if (!atom_eq(arg(applied, i), arg(pattern, i))) return outside(c, "equation-parameters");
+    }
+    size_t capacity = (size_t)n + 4u * (size_t)k->arity;
+    if (capacity > SIZE_MAX / sizeof(Atom *)) return NULL;
+    Atom **names = arena_alloc(c->arena, capacity * sizeof *names);
+    if (!names) return NULL;
+    size_t count = 0;
+    for (unsigned i = 1; i < j - indices; ++i) names[count++] = arg(lhs, i);
+    for (unsigned i = 0; i <= indices; ++i) names[count++] = NULL;
+    for (unsigned i = p; i < k->arity; ++i) names[count++] = arg(pattern, i+1);
+    Atom **domains = names + capacity - k->arity;
+    Atom **hyps = domains - k->arity;
+    Atom *tail = k->type;
+    for (unsigned i = 0; i < k->arity; ++i) {
+        if (!spend(c)) return NULL;
+        if (indices) {
+            domains[i] = arg(tail, 1);
+            tail = open_body(c, arg(tail, 2), arg(pattern, i+1));
+            if (!tail) return NULL;
+        }
+        if (!k->fields[i]) { hyps[i] = NULL; continue; }
+        VarId id;
+        if (!fresh_var_id_try(&id)) return NULL;
+        hyps[i] = atom_var_with_id(c->arena, "ih", id);
+        if (!hyps[i]) return NULL;
+    }
+    for (unsigned i = 0; i < indices; ++i)
+        if (!atom_eq(arg(tail, p+1+i), arg(lhs, j-indices+i)))
+            return outside(c, "equation-indices");
+    for (unsigned i = p; i < k->arity; ++i)
+        if (hyps[i]) names[count++] = hyps[i];
+    for (unsigned i = j + 1; i <= n; ++i) names[count++] = arg(lhs, i);
+    for (size_t i = 0; i < count; ++i) {
+        if (!names[i]) continue;
+        if (names[i]->kind != ATOM_VAR) return outside(c, "equation-pattern");
+        for (size_t m = 0; m < i; ++m)
+            if (names[m] && atom_eq(names[m], names[i])) return outside(c, "equation-pattern");
+    }
+    EquationBranch branch = {eq, j, indices, p, k, hyps, domains};
+    c->source->branch = &branch;
+    Atom *body = elaborate(c, eq->body->source);
+    c->source->branch = NULL;
+    if (body) body = equation_binders(c, body, names, count);
+    for (unsigned i = 0; body && i < j; ++i) body = arg(body, 1);
+    return body ? two(c, "Case", k->name, body) : NULL;
+}
+
+static Atom *equation_split(Typing *c, const TmEquation *first, Atom *type,
+                            size_t start, size_t end) {
+    unsigned j = inputs(first->left);
+    while (j && arg(first->left, j)->kind == ATOM_VAR) --j;
+    if (!j) return outside(c, "equation-pattern");
+    Atom *pi = type;
+    for (unsigned i = 1; i < j; ++i) {
+        if (!form(pi, "Pi", 2)) return outside(c, "equation-pattern");
+        pi = arg(pi, 2);
+    }
+    if (!form(pi, "Pi", 2)) return outside(c, "equation-pattern");
+    Atom *domain = arg(pi, 1);
+    Family *f = family(c, operator_name(domain));
+    if (!f || inputs(domain) != f->arity) return outside(c, "equation-pattern");
+    unsigned width = f->arity - f->parameters;
+    if (j <= width) return outside(c, "equation-indices");
+    for (unsigned i = 0; i < width; ++i) {
+        Atom *slot = arg(domain, f->parameters + i + 1);
+        if (!variable(slot) || natural(arg(slot, 1)) != width-1-i)
+            return outside(c, "equation-indices");
+    }
+    Atom **cases = arena_alloc(c->arena, ((size_t)f->size + 1) * sizeof *cases);
+    if (!cases) return NULL;
+    memset(cases, 0, ((size_t)f->size + 1) * sizeof *cases);
+    cases[0] = sym(c, "Cases");
+    if (!cases[0]) return NULL;
+    const TmProgram *program = c->source->program;
+    for (size_t i = start; i < end; ++i) {
+        const TmEquation *eq = program->equations[program->by_head[i].ordinal];
+        if (inputs(eq->left) != inputs(first->left)) continue;
+        if (!spend(c)) return NULL;
+        Constructor *k = constructor(f, operator_name(arg(eq->left, j)));
+        if (!k || !eq->local || eq->home) return outside(c, "equation-pattern");
+        size_t slot = (size_t)(k - f->constructors) + 1;
+        if (cases[slot]) return outside(c, "equation-overlap");
+        size_t lo, hi;
+        tm_equation_range(program, k->name->sym_id, &lo, &hi);
+        if (lo != hi) return outside(c, "equation-head");
+        cases[slot] = equation_method(c, eq, j, domain, f, k);
+        if (!cases[slot]) return NULL;
+    }
+    for (unsigned i = 0; i < f->size; ++i)
+        if (!cases[i+1]) return outside(c, "equation-coverage");
+    Atom *params = atom_unit(c->arena);
+    if (f->parameters)
+        params = atom_expr(c->arena, domain->expr.elems + 1, f->parameters);
+    Atom *indices = sym(c, "Indices"), *motive = arg(pi, 2);
+    if (!params || !indices) return NULL;
+    Atom **args = arena_alloc(c->arena, ((size_t)width+1) * sizeof *args);
+    if (!args) return NULL;
+    args[0] = indices;
+    for (unsigned i = 0; i < width; ++i) {
+        args[i+1] = local_index(c, width-i);
+        if (!args[i+1]) return NULL;
+    }
+    for (unsigned i = 0; motive && i <= width; ++i) motive = one(c, "Lam", motive);
+    Atom *fields[] = {sym(c, "IndG"), f->name,
+        weaken(c, atom_expr_prepend(c->arena, sym(c, "Params"), params), 1),
+        weaken(c, motive, (int64_t)width + 1),
+        atom_expr(c->arena, cases, (size_t)f->size + 1),
+        atom_expr(c->arena, args, (size_t)width + 1), local_index(c, 0)};
+    for (unsigned i = 0; i < 7; ++i) if (!fields[i]) return NULL;
+    Atom *body = atom_expr(c->arena, fields, 7);
+    for (; body && j; --j) body = one(c, "Lam", body);
+    return body;
+}
+
+static Atom *read_equation_function(Typing *c, const TmEquation *eq,
+                                    const TmDeclaration *decl, bool split,
+                                    size_t start, size_t end) {
+    SourceReading *source = c->source;
+    for (EquationReading *r = source->read; r; r = r->next)
+        if (r->rule == eq)
+            return r->function ? r->function : outside(c, "recursive-equation");
+    EquationReading *entry = arena_alloc(c->arena, sizeof *entry);
+    if (!entry) return NULL;
+    *entry = (EquationReading){.rule = eq, .next = source->read};
+    source->read = entry;
+    Atom *type = decl ? equation_type(c, decl) : NULL;
+    if (decl && !type) return NULL;
+    const EquationBranch *saved = source->branch;
+    source->branch = NULL;
+    Atom *body;
+    if (split) {
+        body = equation_split(c, eq, type, start, end);
+    } else {
+        body = equation_binders(c, eq->body->source, eq->left->expr.elems + 1, inputs(eq->left));
+        if (body) body = elaborate(c, body);
+    }
+    source->branch = saved;
+    if (!body) return NULL;
+    entry->function = decl ? two(c, "Ann", type, body) : body;
+    return entry->function;
+}
+
+/* Keep the equation lookup and its temporaries off the recursive path
+ * through every mathematical binder. The original term means no rule. */
+static __attribute__((noinline)) Atom *read_equation_call(Typing *c, Atom *term) {
+    const TmProgram *program = c->source->program;
+    Atom *head = arg(term, 0);
+    size_t first, end;
+    tm_equation_range(program, head->sym_id, &first, &end);
+    if (first == end) return term;
+    unsigned n = inputs(term);
+    if (!n || n == UINT32_MAX || !available(c, head) ||
+        cetta_relay_word_has_meaning(c->signature, head->sym_id))
+        return outside(c, "equation-head");
+    const EquationBranch *branch = c->source->branch;
+    if (branch && head->sym_id == branch->rule->head)
+        return equation_descent(c, branch, term);
+    const TmDeclaration *decl = tm_declaration(program, head);
+    if (decl && (decl->schema || decl->next != UINT32_MAX ||
+        (decl->dependent ? decl->count < n : decl->count != n)))
+        return outside(c, "equation-contract");
+    for (const TmStrategy *s = program->strategies; s; s = s->next)
+        if (s->head == head->sym_id) return outside(c, "equation-demand");
+    const TmEquation *selected = NULL;
+    bool split = false;
+    for (size_t i = first; i < end; ++i) {
+        const TmEquation *eq = program->equations[program->by_head[i].ordinal];
+        if (inputs(eq->left) != n) continue;
+        if (!eq->local || eq->home)
+            return outside(c, "equation-pattern");
+        if (selected || !eq->projection) split = true;
+        if (!selected) selected = eq;
+    }
+    if (!selected) return outside(c, "equation-arity");
+    Atom *result = read_equation_function(c, selected, decl, split, first, end);
+    for (unsigned i = 1; result && i <= n; ++i) {
+        if (!spend(c)) return NULL;
+        result = two(c, "App", result, elaborate(c, arg(term, i)));
+    }
+    return result;
+}
+
 /* A reference has a small head in the current, already checked
  * signature. Bare names are never equations. Keep the written syntax
  * of code; check it in the same signature when entering the modality. */
@@ -714,6 +1016,10 @@ static Atom *elaborate_body(Typing *c, Atom *term) {
     if (!term || term->kind != ATOM_EXPR || !term->expr.len || form(term, "quote", 1))
         return term;
     if (!spend(c)) return NULL;
+    if (c->source && arg(term, 0)->kind == ATOM_SYMBOL) {
+        Atom *call = read_equation_call(c, term);
+        if (call != term) return call;
+    }
     /* A runtime closure binds its captured values outside the
      * parameter. Open those binders in lexical order, exactly as
      * application does. This gives no typing privilege to Closure:
@@ -831,23 +1137,25 @@ static Atom *field_type(Typing *c, const Local *ctx, Atom *term) {
 
 /* Rigid family and constructor applications expose their arguments.
  * Never project through a binder or invert an arbitrary function. */
-static bool rigid_head(Typing *c, Atom *head) {
+static CettaExprLen rigid_fields(void *context, Atom *term) {
+    Typing *c = context;
+    Atom *head = arg(term, 0);
     for (Family *f = c->families; f; f = f->older)
-        if (atom_eq(f->name, head) || constructor(f, head)) return true;
-    return false;
+        if (atom_eq(f->name, head) || constructor(f, head)) return term->expr.len - 1;
+    return 0;
+}
+
+static int64_t parameter_index(Atom *term) {
+    return variable(term) ? natural(arg(term, 1)) : -1;
+}
+
+static bool parameter_visit(void *context) {
+    return spend(context);
 }
 
 static Atom *read_parameter(Typing *c, Atom *domain, Atom *actual, unsigned index) {
-    if (!domain || !actual || !spend(c)) return NULL;
-    if (variable(domain)) return natural(arg(domain, 1)) == index ? actual : NULL;
-    if (domain->kind != ATOM_EXPR || !domain->expr.len ||
-        actual->kind != ATOM_EXPR || domain->expr.len != actual->expr.len ||
-        !atom_eq(arg(domain, 0), arg(actual, 0)) || !rigid_head(c, arg(domain, 0))) return NULL;
-    for (unsigned i = 1; i < domain->expr.len; ++i) {
-        Atom *answer = read_parameter(c, arg(domain, i), arg(actual, i), index);
-        if (answer) return answer;
-    }
-    return NULL;
+    const CettaDependentProjection projection = {c, parameter_visit, parameter_index, rigid_fields};
+    return cetta_dependent_project(&projection, domain, actual, index);
 }
 
 /* Only omit a leading field beyond the uniform parameters if it is
@@ -1043,13 +1351,13 @@ static Atom *compact_numeral(Typing *c, CettaBigInteger *v) {
 
 /* Numeric notation in a type has no host dispatch. Use the same exact
  * integer operation for both machine-sized and larger additions. */
-static Atom *integer_sum(Typing *c, Atom *a, Atom *b) {
+static Atom *integer_sum(Arena *arena, Atom *a, Atom *b) {
     CettaBigInteger x, y;
     cetta_big_init(&x);
     cetta_big_init(&y);
     Atom *result = cetta_big_set_atom(&x, a) && cetta_big_set_atom(&y, b) &&
         cetta_big_operation(CETTA_EXACT_INTEGER_V1_ADD, &x, &x, &y)
-        ? cetta_big_atom(c->arena, &x) : NULL;
+        ? cetta_big_atom(arena, &x) : NULL;
     cetta_big_free(&y);
     cetta_big_free(&x);
     return result;
@@ -1076,10 +1384,14 @@ static bool index_value(Typing *c, Atom *x, CettaBigInteger *out) {
 
 /* Match the resident natural family, including both constructor types.
  * A declaration of + in a mathematical telescope owns its spelling. */
-static bool compare_indices(Typing *c, Atom *type, Atom *a, Atom *b) {
-    if (!is(type, "Nat") || !a || !b) return false;
+static bool natural_arithmetic(Typing *c, Atom *type) {
+    if (!is(type, "Nat")) return false;
     Family *f = family(c, type);
-    if (!f || !f->natural || !available(c, sym(c, "+"))) return false;
+    return f && f->natural && available(c, sym(c, "+"));
+}
+
+static bool compare_indices(Typing *c, Atom *type, Atom *a, Atom *b) {
+    if (!a || !b || !natural_arithmetic(c, type)) return false;
     CettaBigInteger x, y;
     cetta_big_init(&x);
     cetta_big_init(&y);
@@ -1088,6 +1400,64 @@ static bool compare_indices(Typing *c, Atom *type, Atom *a, Atom *b) {
     cetta_big_free(&y);
     cetta_big_free(&x);
     return known;
+}
+
+/* Elaboration can turn a numeral into a constructor tree or a closed sum
+ * into an eliminator. Keep that witness for dependent substitution, while
+ * passing the native number on to the next ordinary arithmetic operation. */
+static void export_number(Typing *c, Atom *source) {
+    if (!c->result.normal || !is(c->result.type, "Nat")) return;
+    Atom *number = NULL;
+    if (integer_atom(source)) number = source;
+    else if (form(source, "+", 2) && natural_arithmetic(c, c->result.type)) {
+        CettaBigInteger sum;
+        cetta_big_init(&sum);
+        if (index_value(c, source, &sum)) number = cetta_big_atom(c->arena, &sum);
+        cetta_big_free(&sum);
+    }
+    if (number && number != c->result.normal) {
+        c->result.witness = c->result.normal;
+        c->result.normal = number;
+    }
+}
+
+/* Constructors inspect the outside of the number. Exposing one layer
+ * leaves the predecessor in the same representation as the input. This
+ * works for a compact numeral without expanding its entire unary tree.
+ * A repeated slot or a structured sibling may constrain the predecessor
+ * elsewhere, so those patterns keep the whole checked witness. */
+Atom *relay_natural_argument(const TmProgram *program, Arena *arena, Atom *call,
+                            unsigned position, Atom *number, Atom *witness) {
+    size_t i, end;
+    tm_equation_range(program, SYMBOL_ID_NONE, &i, &end);
+    if (i != end) return witness;
+    bool expose = false;
+    tm_equation_range(program, tm_equation_head(call), &i, &end);
+    for (; i < end; ++i) {
+        const TmEquation *eq = program->equations[program->by_head[i].ordinal];
+        Atom *lhs = eq->left;
+        if (eq->projection || lhs->kind != ATOM_EXPR || lhs->expr.len != call->expr.len)
+            continue;
+        Atom *pattern = arg(lhs, position);
+        if (pattern->kind == ATOM_VAR) {
+            for (CettaExprIndex j = 1; j < lhs->expr.len; ++j)
+                if (j != position && !free_of(lhs->expr.elems[j], pattern)) return witness;
+            continue;
+        }
+        bool next = form(pattern, "succ", 1) && arg(pattern, 1)->kind == ATOM_VAR;
+        if (!next && !is(pattern, "zero")) return witness;
+        for (CettaExprIndex j = 1; j < lhs->expr.len; ++j) {
+            if (j == position) continue;
+            Atom *sibling = lhs->expr.elems[j];
+            if (sibling->kind != ATOM_VAR || (next && atom_eq(sibling, arg(pattern, 1))))
+                return witness;
+        }
+        expose = true;
+    }
+    if (!expose) return number;
+    if (natural(number) == 0) return atom_symbol(arena, "zero");
+    Atom *tail = integer_sum(arena, number, atom_int(arena, -1));
+    return tail ? atom_expr2(arena, atom_symbol(arena, "succ"), tail) : NULL;
 }
 
 /* A dependent result can be lost when a pair or reflexivity proof
@@ -1168,8 +1538,151 @@ static bool implicit_path(Requirements r) {
     return r.extension && !strcmp(r.extension, "identity-inclusion");
 }
 
+/* A dependent product determines its domain. Reading its codomain
+ * would cross a binder, which this projection never does. */
+static CettaExprLen domain_fields(void *context, Atom *term) {
+    return form(term, "Pi", 2) ? 1 : rigid_fields(context, term);
+}
+
+/* Read the formal telescope without substituting a guessed argument.
+ * Only actual types of later inputs can supply a missing type here. */
+static Atom *from_later_input(Typing *c, const Local *ctx, Atom *pi,
+                              Applied *args, unsigned count, unsigned slot) {
+    const CettaDependentProjection p = {c, parameter_visit, parameter_index, domain_fields};
+    for (unsigned j = slot + 1; j < count; ++j) {
+        pi = weak_head(c, arg(pi, 2));
+        if (!form(pi, "Pi", 2)) return NULL;
+        if (!args[j].term || args[j].term->kind == ATOM_VAR) continue;
+        Atom *domain = weak_head(c, arg(pi, 1));
+        unsigned index = j - slot - 1;
+        if (!cetta_dependent_project(&p, domain, domain, index)) continue;
+        Atom *actual = args[j].inferred;
+        if (!actual) {
+            FieldProbe field = {0};
+            actual = probe_field(c, ctx, args[j].term, &field);
+            if (actual && field.candidate && !atom_has_vars(field.candidate) && !field.obligations)
+                args[j] = (Applied){field.candidate, actual};
+        }
+        Atom *value = cetta_dependent_project(&p, domain, actual, index);
+        if (value && !atom_has_vars(value)) return value;
+        if (c->result.reason) return NULL;
+    }
+    return NULL;
+}
+
+/* Reconstruct only a leading type prefix or named type arguments.
+ * Written partial applications have priority.
+ * A named slot is a logical variable, so retain its solution for the
+ * calling branch. No such solution may escape a local object binder. */
+static Atom *propose_arguments(Typing *c, const Local *ctx, Atom *term,
+                               RelaySolution **solutions) {
+    unsigned supplied = 0;
+    Atom *head = term, *fn, *operand;
+    while (application(head, &fn, &operand)) {
+        if (!spend(c) || supplied == UINT_MAX) return NULL;
+        ++supplied;
+        head = fn;
+    }
+    if (!supplied) return NULL;
+    Atom *pi;
+    if (form(head, "Ref", 1)) {
+        Defined *it = definition(c, arg(head, 1));
+        if (!it) return NULL;
+        pi = arg(it->annotated, 1);
+    } else if (form(head, "Ann", 2)) {
+        pi = infer(c, ctx, head);
+        if (!pi) return NULL;
+    } else return NULL;
+    Atom *telescope = pi;
+    unsigned missing = 0;
+    if (!solutions) {
+        unsigned arity = 0, prefix = 0;
+        for (Atom *p = pi; form(p, "Pi", 2); p = arg(p, 2)) {
+            if (!spend(c) || arity == UINT_MAX) return NULL;
+            if (prefix == arity && form(arg(p, 1), "Sort", 1)) ++prefix;
+            ++arity;
+        }
+        if (!prefix || arity <= supplied) return NULL;
+        missing = arity - supplied < prefix ? arity - supplied : prefix;
+    }
+    unsigned count = supplied + missing;
+    Applied *args = arena_alloc(c->arena, (size_t)count * sizeof *args);
+    if (!args) return NULL;
+    memset(args, 0, (size_t)count * sizeof *args);
+    for (unsigned i = count; i > missing; --i) {
+        if (!application(term, &fn, &args[i-1].term)) return NULL;
+        term = fn;
+    }
+    for (unsigned i = 0; i < count; ++i, pi = arg(pi, 2)) {
+        pi = weak_head(c, pi);
+        if (!form(pi, "Pi", 2)) return NULL;
+        Atom *slot = args[i].term;
+        if (slot && slot->kind != ATOM_VAR) continue;
+        if (!form(arg(pi, 1), "Sort", 1)) return NULL;
+        Atom *x = NULL;
+        if (slot && solutions)
+            for (RelaySolution *it = *solutions; it; it = it->next)
+                if (var_id_eq(slot->var_id, it->slot->var_id)) { x = it->value; break; }
+        if (x) { args[i].term = x; continue; }
+        x = from_later_input(c, ctx, pi, args, count, i);
+        if (!x || c->result.reason) return NULL;
+        if (slot) {
+            if (!solutions || ctx || !abt_scope_check(c->signature, 0, x)) return NULL;
+            RelaySolution *next = arena_alloc(c->arena, sizeof *next);
+            if (!next) return NULL;
+            *next = (RelaySolution){slot, x, *solutions};
+            *solutions = next;
+        }
+        args[i].term = x;
+    }
+    /* Revisit only the written operands. A generated prefix is never
+     * another request to insert arguments, even if its sort is too high. */
+    Atom *proposed = head;
+    for (unsigned i = 0; i < count && proposed; ++i) {
+        telescope = weak_head(c, telescope);
+        if (!form(telescope, "Pi", 2)) return NULL;
+        Atom *x = args[i].term;
+        if (i >= missing && !args[i].inferred) x = fill(c, ctx, x, arg(telescope, 1));
+        if (!x || atom_has_vars(x)) return NULL;
+        proposed = two(c, "App", proposed, x);
+        if (i + 1 < count) telescope = open_body(c, arg(telescope, 2), x);
+    }
+    return proposed;
+}
+
+/* Keep ordinary elaboration first. A failed trial must leave its
+ * equations private and still charge the caller for the work. */
+static __attribute__((noinline)) Atom *omitted_types(Typing *c, const Local *ctx,
+        Atom *term, Atom *expected) {
+    Typing trial = *c;
+    trial.obligations = NULL;
+    Atom *candidate = propose_arguments(&trial, ctx, term, NULL);
+    if (candidate && !trial.result.reason) {
+        Typing written = trial;
+        if (infer(&written, ctx, term)) {
+            c->result.steps = written.result.steps;
+            return NULL;
+        }
+        trial.result.steps = written.result.steps;
+        if (expected ? check(&trial, ctx, candidate, expected) :
+                       infer(&trial, ctx, candidate) != NULL) {
+            c->result.steps = trial.result.steps;
+            c->inserted = true;
+            return candidate;
+        }
+    }
+    c->result.steps = trial.result.steps;
+    return NULL;
+}
+
 static Atom *fill_call(Typing *c, const Local *ctx, Atom *term, Atom *fn, Atom *argm,
                        Atom *expected) {
+    if (!atom_has_vars(term)) {
+        Atom *completed = omitted_types(c, ctx, term, expected);
+        if (completed) return completed;
+        if (c->episode->completion != CETTA_EVAL_COMPLETE)
+            return stop(c, CETTA_NIK_OUTCOME_INCOMPLETE, "bounded");
+    }
     Typing trial = *c;
     Atom *before = c->obligations;
     Atom *f = fill(c, ctx, fn, NULL);
@@ -1264,6 +1777,13 @@ static Atom *fill(Typing *c, const Local *ctx, Atom *term, Atom *expected) {
         if (k) return fill_spine(c, ctx, term, expected, f, k);
     }
     if (form(term, "+", 2)) {
+        /* A bound Nat operand fixes the reading even if the caller
+         * proposed the wrong result. The enclosing check decides it. */
+        for (unsigned i = 1; i <= 2 && !is(expected, "Nat"); ++i) {
+            Atom *operand = arg(term, i);
+            if (variable(operand) && is(field_type(c, ctx, operand), "Nat"))
+                expected = sym(c, "Nat");
+        }
         Atom *a = fill(c, ctx, arg(term, 1), expected);
         Atom *b = fill(c, ctx, arg(term, 2), expected);
         if (!a || !b) return NULL;
@@ -1274,7 +1794,7 @@ static Atom *fill(Typing *c, const Local *ctx, Atom *term, Atom *expected) {
             return nat_addition(c, a, b);
         }
         if ((!expected || is(expected, "Number")) && integer_atom(a) && integer_atom(b))
-            return integer_sum(c, a, b);
+            return integer_sum(c->arena, a, b);
         return term;
     }
     if (form(term, "Id", 3)) {
@@ -1775,9 +2295,91 @@ static Atom *at_levels(Typing *c, Atom *term, Atom *expected, Atom *limit) {
     return c->result.residual ? expected : NULL;
 }
 
+/* Treat a named type argument and its occurrences in the target as one
+ * logical variable. Candidates cannot change the caller's environment. */
+static Atom *solve_application(Typing *c, Atom **term, Atom **expected) {
+    Typing trial = *c;
+    trial.obligations = NULL;
+    trial.result = (RelayJudgment){.steps = c->result.steps};
+    RelaySolution *solutions = NULL;
+    Atom *proposed = propose_arguments(&trial, NULL, *term, &solutions);
+    Atom *goal = *expected;
+    if (proposed && solutions && goal && atom_has_vars(goal)) {
+        Bindings env;
+        bindings_init(&env);
+        for (RelaySolution *it = solutions; it; it = it->next) {
+            if (!match_atoms(it->slot, it->value, &env, c->arena)) {
+                proposed = NULL;
+                break;
+            }
+        }
+        if (proposed && !(goal = bindings_apply_graph(&env, c->arena, goal))) proposed = NULL;
+        bindings_free(&env);
+    }
+    if (proposed && solutions && !trial.result.reason && !atom_has_vars(proposed) &&
+        (!goal || !atom_has_vars(goal))) {
+        trial.needs = (Requirements){0};
+        Atom *type = judge_terms(&trial, proposed, goal, NULL);
+        if (type && !trial.result.reason && c->episode->completion == CETTA_EVAL_COMPLETE) {
+            *term = proposed;
+            *expected = goal;
+            trial.result.solutions = solutions;
+            c->result = trial.result;
+            c->needs = trial.needs;
+            return type;
+        }
+    }
+    c->result.steps = trial.result.steps;
+    if (c->episode->completion != CETTA_EVAL_COMPLETE) {
+        c->result = (RelayJudgment){.steps = trial.result.steps};
+        return stop(c, CETTA_NIK_OUTCOME_INCOMPLETE, "bounded");
+    }
+    return NULL;
+}
+
+/* An ordinary source is an alternative reading of an unresolved
+ * application or function. Try the mathematical judgment first so a
+ * live definition cannot reinterpret an admitted term. In particular
+ * conversion, proof services and module admission never enter here.
+ * A returned function carries its checked reading as ordinary syntax. */
+static Atom *read_source(Typing *c, TmProgram *program, RelayRequest request,
+                         Atom *source, Atom **term, Atom **expected) {
+    if (c->result.outcome != CETTA_NIK_OUTCOME_OUTSIDE_FRAGMENT ||
+        c->episode->completion != CETTA_EVAL_COMPLETE || !*term) return NULL;
+    bool function = lambda(*term);
+    if (request != RELAY_SOURCE && request != RELAY_ELABORATE && request != RELAY_LEVELS &&
+        request != RELAY_NORMALIZE && !(request == RELAY_CONTRACT && function)) return NULL;
+    if (!function) {
+        Atom *head = operator_name(*term);
+        if ((*term)->kind != ATOM_EXPR || (*term)->expr.len < 2 || !available(c, head) ||
+            cetta_relay_word_has_meaning(c->signature, head->sym_id)) return NULL;
+        size_t first, end;
+        tm_equation_range(program, head->sym_id, &first, &end);
+        if (first == end) return NULL;
+    }
+    size_t first, end;
+    tm_equation_range(program, SYMBOL_ID_NONE, &first, &end);
+    if (first != end) return NULL;
+    SourceReading reading = {.program = program};
+    Typing trial = *c;
+    trial.source = &reading;
+    trial.memo = NULL;
+    trial.result = (RelayJudgment){.steps = c->result.steps};
+    trial.obligations = NULL;
+    trial.inserted = false;
+    Atom *body = elaborate(&trial, source);
+    c->result.steps = trial.result.steps;
+    if (!reading.read && !trial.result.reason) return NULL;
+    c->result = trial.result;
+    if (!body) return NULL;
+    *term = body;
+    return read_terms(c, term, expected, NULL);
+}
+
 RelayJudgment relay_judge(TmProgram *program, Arena *arena,
                           CettaEvalEpisode *episode, Atom *term, Atom *expected,
                           Atom *other, RelayRequest request, Atom *limit) {
+    Atom *source = term;
     bool normalize = request == RELAY_NORMALIZE || request == RELAY_EXECUTE;
     Typing c = {.signature = &program->binders, .arena = arena, .episode = episode};
     eval_c_stack_boundary_capture(&c.stack);
@@ -1806,8 +2408,8 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
     /* Admission can reset arenas and extend the signature. Only the
      * following judgment borrows stable syntax and a fixed signature. */
     ReadMemo memo = {0};
-    c.memo = &memo;
     c.expand = request == RELAY_ELABORATE;
+    c.memo = &memo;
     term = elaborate(&c, term);
     if (request == RELAY_SPINE) {
         c.result.type = term ? read_spine(&c, term, other) : NULL;
@@ -1827,6 +2429,12 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
     }
     c.limit = limit;
     Atom *type = read_terms(&c, &term, &expected, other);
+    if (!type && !other && term && atom_has_vars(term) &&
+        (request == RELAY_SOURCE || request == RELAY_ELABORATE || request == RELAY_NORMALIZE) &&
+        c.result.outcome == CETTA_NIK_OUTCOME_OUTSIDE_FRAGMENT &&
+        episode->completion == CETTA_EVAL_COMPLETE)
+        type = solve_application(&c, &term, &expected);
+    if (!type && !other) type = read_source(&c, program, request, source, &term, &expected);
     if (limit || request == RELAY_LEVELS) {
         if (type) type = at_levels(&c, term, expected, limit);
         else if (c.needs.extension && c.result.outcome == CETTA_NIK_OUTCOME_REFUTED) {
@@ -1846,6 +2454,7 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
     if (c.result.type && normalize) c.result.normal = normal(&c, term);
     if (c.result.type && (request == RELAY_CONTRACT || request == RELAY_EXECUTE))
         c.result.normal = export_value(&c, c.result.type, normalize ? c.result.normal : term);
+    if (request == RELAY_CONTRACT && !c.result.reason) export_number(&c, source);
     if (c.result.type && request == RELAY_SPECIALIZE) {
         Atom *residual = unroll(&c, term);
         if (residual && check(&c, NULL, residual, type)) {

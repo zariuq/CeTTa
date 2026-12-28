@@ -177,11 +177,12 @@ invalid:
 
 static Atom *relay_work_view(Arena *arena, const RelayWork *w) {
     const TmMachine *m = &w->machine;
-    int64_t ready = 0, waiting = 0;
-    for (TmBranch *b = m->pending; b; b = b->next) ++ready;
+    CettaCount ready;
+    int64_t waiting = 0;
+    if (!ready_count(m, &ready) || ready > INT64_MAX) return NULL;
     for (TmBranch *b = m->suspended; b; b = b->next) ++waiting;
     Atom *fields[] = {atom_symbol(arena, "Frontier"), atom_int(arena, (int64_t)w->delivered),
-        atom_int(arena, ready), atom_int(arena, waiting),
+        atom_int(arena, (int64_t)ready), atom_int(arena, waiting),
         atom_symbol(arena, m->fifo ? "fifo" : "dfs"), atom_int(arena, (int64_t)w->steps)};
     for (size_t i = 0; i < 6; ++i) if (!fields[i]) return NULL;
     return atom_expr(arena, fields, 6);
@@ -591,28 +592,49 @@ static Atom *relay_obligations(TmMachine *parent, TmBranch *caller, RelayWork *w
     return atom_expr(a, rows, count);
 }
 
+typedef struct {
+    Arena *arena;
+    const RelayWork *owner;
+    Atom **items;
+    CettaCount size, position;
+    Atom *body;
+} RelayChoiceView;
+
+static bool relay_choice_item(RelayChoiceView *v, Atom *next, bool open) {
+    if (v->position >= v->size) return false;
+    Arena *a = v->arena;
+    Atom *parts[] = {atom_symbol(a, "Ticket"), atom_int(a, (int64_t)v->owner->id),
+        atom_int(a, (int64_t)v->owner->revision), atom_int(a, (int64_t)v->position)};
+    Atom *ticket = atom_expr(a, parts, 4);
+    Atom *view = next ? atom_deep_copy_mapped(a, next, inspect_leaf, NULL) :
+        atom_symbol(a, "Continuation");
+    if (!ticket || !view) return false;
+    Atom *row = atom_expr3(a, atom_symbol(a, open ? "Open" : "InFlight"), ticket, view);
+    if (!row) return false;
+    v->items[v->position++] = row;
+    return true;
+}
+
+static bool relay_choice_binding(void *context, Arena *scratch, Bindings *solution) {
+    RelayChoiceView *v = context;
+    Atom *next = bindings_apply_graph(solution, scratch, v->body);
+    return next && relay_choice_item(v, next, false);
+}
+
 static Atom *relay_choices(TmMachine *parent, RelayWork *w) {
-    Arena *a = &parent->arena;
     TmMachine *m = &w->machine;
-    size_t n = 0;
-    for (TmBranch *b = m->pending; b; b = b->next) ++n;
-    if (n > SIZE_MAX / sizeof(Atom *)) return NULL;
-    Atom **xs = n ? work(parent, n * sizeof *xs) : NULL;
-    if (n && !xs) return NULL;
-    size_t i = 0;
-    for (TmBranch *b = m->pending; b; b = b->next, ++i) {
-        Atom *parts[] = {atom_symbol(a, "Ticket"), atom_int(a, (int64_t)w->id),
-            atom_int(a, (int64_t)w->revision), atom_int(a, (int64_t)i)};
-        Atom *ticket = atom_expr(a, parts, 4);
+    RelayChoiceView view = {.arena = &parent->arena, .owner = w};
+    if (!ready_count(m, &view.size) || view.size > SIZE_MAX / sizeof(Atom *)) return NULL;
+    if (view.size && !(view.items = work(parent, view.size * sizeof *view.items))) return NULL;
+    for (TmBranch *b = m->pending; b; b = b->next) {
         Atom *next = b->code ? b->code->source : b->value;
-        Atom *view = next ? atom_deep_copy_mapped(a, next, inspect_leaf, NULL) :
-            atom_symbol(a, "Continuation");
-        if (!ticket || !view) return NULL;
-        xs[i] = atom_expr3(a, atom_symbol(a, editable(m, b) ? "Open" : "InFlight"),
-                           ticket, view);
-        if (!xs[i]) return NULL;
+        if (!relay_choice_item(&view, next, editable(m, b))) return NULL;
+        if (b->suffix) {
+            view.body = b->suffix->body;
+            if (!space_match_stream_visit(&b->suffix->stream, relay_choice_binding, &view)) return NULL;
+        }
     }
-    return atom_expr(a, xs, n);
+    return view.position == view.size ? atom_expr(view.arena, view.items, view.size) : NULL;
 }
 
 static const char *relay_ticket_index(const RelayWork *w, Atom *ticket, uint64_t *index) {
@@ -636,35 +658,82 @@ static Atom *relay_order(TmMachine *parent, RelayWork *w, Atom *order) {
     if (order->expr.len != 2 || !atom_sequence_view(order->expr.elems[1], &tickets, &count) || !count)
         return atom_symbol(a, "invalid-order");
     if (!cetta_eval_episode_step(&parent->episode, count)) return NULL;
+    CettaCount pending;
+    if (!ready_count(m, &pending)) return NULL;
+    if (pending != count) return atom_symbol(a, "invalid-order");
     size_t n = count;
-    typedef struct { TmBranch *available, *chosen; } Slot;
+    typedef struct { TmBranch *branch; size_t position; bool taken; } Slot;
     if (n > SIZE_MAX / sizeof(Slot)) return NULL;
     Slot *slots = work(parent, n * sizeof *slots);
     if (!slots) return NULL;
-    TmBranch *b = m->pending;
-    for (size_t i = 0; i < n; ++i) {
-        if (!b) return atom_symbol(a, "invalid-order");
-        slots[i].available = b;
-        b = b->next;
-    }
-    if (b) return atom_symbol(a, "invalid-order");
+    bool unchanged = true;
     for (size_t i = 0; i < n; ++i) {
         uint64_t pos;
         const char *why = relay_ticket_index(w, tickets[i], &pos);
         if (why) return atom_symbol(a, why);
         if (pos >= n) return atom_symbol(a, "absent");
-        if (!slots[pos].available) return atom_symbol(a, "duplicate");
-        slots[i].chosen = slots[pos].available;
-        slots[pos].available = NULL;
+        if (slots[pos].taken) return atom_symbol(a, "duplicate");
+        slots[pos].taken = true;
+        slots[i].position = pos;
+        unchanged &= pos == i;
     }
     Atom *answer = atom_symbol(a, "selected");
     if (!answer) return NULL;
-    for (size_t i = 1; i < n; ++i) slots[i - 1].chosen->next = slots[i].chosen;
-    m->pending = slots[0].chosen;
-    m->pending_tail = slots[n - 1].chosen;
-    m->pending_tail->next = NULL;
+    if (!unchanged) {
+        if (!expose_selections(m)) return NULL;
+        TmBranch *b = m->pending;
+        for (size_t i = 0; i < n; ++i) {
+            if (!b) return NULL;
+            slots[i].branch = b;
+            b = b->next;
+        }
+        if (b) return NULL;
+        m->pending = slots[slots[0].position].branch;
+        m->pending_tail = m->pending;
+        for (size_t i = 1; i < n; ++i) {
+            m->pending_tail->next = slots[slots[i].position].branch;
+            m->pending_tail = m->pending_tail->next;
+        }
+        m->pending_tail->next = NULL;
+    }
     ++w->revision;
     return answer;
+}
+
+/* Move a single unentered occurrence to the front. Only the chosen
+ * occurrence and the head of the following segment need new frames.
+ * The earlier segment keeps its original scan, clipped at the cut. */
+static bool relay_promote_occurrence(TmMachine *m, TmBranch *base, CettaCount position) {
+    TmReadSuffix *suffix = calloc(1, sizeof *suffix);
+    if (!suffix) return false;
+    if (!space_match_stream_suffix(&base->suffix->stream, position, &suffix->stream)) {
+        free(suffix);
+        return false;
+    }
+    suffix->body = base->suffix->body;
+    TmBranch *focus;
+    if (next_selection(m, base, suffix, &focus) != SPACE_MATCH_SCAN_OCCURRENCE) {
+        release_read_suffix(suffix);
+        return false;
+    }
+    SpaceMatchScanStep step = split_selection(m, focus);
+    if (step != SPACE_MATCH_SCAN_OCCURRENCE && step != SPACE_MATCH_SCAN_END) {
+        drop_branch(m, focus);
+        return false;
+    }
+    if (position) space_match_stream_keep_first(&base->suffix->stream, position);
+    else {
+        release_read_suffix(base->suffix);
+        base->suffix = NULL;
+    }
+    if (focus->next) {
+        TmBranch *post = focus->next;
+        post->next = base->next;
+        base->next = post;
+        if (m->pending_tail == base) m->pending_tail = post;
+    }
+    schedule(m, focus);
+    return true;
 }
 
 static Atom *relay_choose(TmMachine *parent, RelayWork *w, Atom *ticket, Atom *body) {
@@ -677,6 +746,18 @@ static Atom *relay_choose(TmMachine *parent, RelayWork *w, Atom *ticket, Atom *b
     TmBranch *before = NULL;
     TmBranch *chosen = m->pending;
     for (uint64_t left = index; left && chosen; --left) {
+        if (chosen->suffix) {
+            CettaCount extra;
+            if (!space_match_stream_remaining(&chosen->suffix->stream, &extra)) return NULL;
+            if (left <= extra) {
+                if (body) return atom_symbol(a, "protected");
+                Atom *answer = atom_symbol(a, "selected");
+                if (!answer || !relay_promote_occurrence(m, chosen, left - 1)) return NULL;
+                ++w->revision;
+                return answer;
+            }
+            left -= extra;
+        }
         before = chosen;
         chosen = chosen->next;
     }
@@ -693,6 +774,10 @@ static Atom *relay_choose(TmMachine *parent, RelayWork *w, Atom *ticket, Atom *b
         chosen->code = code;
         chosen->scope = &m->empty_scope;
     } else if (before) {
+        if (chosen->suffix) {
+            SpaceMatchScanStep step = split_selection(m, chosen);
+            if (step != SPACE_MATCH_SCAN_OCCURRENCE && step != SPACE_MATCH_SCAN_END) return NULL;
+        }
         before->next = chosen->next;
         if (m->pending_tail == chosen) m->pending_tail = before;
         chosen->next = m->pending;

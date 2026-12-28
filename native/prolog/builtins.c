@@ -174,6 +174,21 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"nl", 0, PL_COMMAND, .holds = pl_new_line},
                                          {"op", 3, PL_COMMAND, .holds = declare_operators}};
 enum { ISO_PREDICATES = sizeof(predicates) / sizeof(*predicates) };
+
+/* Character, code, number and atom relations require no program lookup
+ * or access to streams. Use the same signatures for recognition before a
+ * session exists and for execution once it has been opened. */
+bool pl_iso_text_relation(const char *name, size_t arity) {
+    for (size_t i = 0; i < ISO_PREDICATES; ++i) {
+        const PlSignature *s = &predicates[i];
+        if (s->arity == arity &&
+            (s->holds == pl_text_length || s->holds == pl_text_items ||
+             s->holds == pl_text_concat || s->holds == pl_text_slice ||
+             s->holds == pl_char_code) && !strcmp(s->name, name))
+            return true;
+    }
+    return false;
+}
 /* They are numbered from 1 on. Those of SWI-Prolog's profile have higher
  * numbers. FLAGGED: no user file can define it. NO_BUILTIN: it is only flagged. */
 enum { FLAGGED = 1 << 30, NO_BUILTIN = 1 << 29 };

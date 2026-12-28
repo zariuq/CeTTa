@@ -31839,11 +31839,8 @@ static inline bool petta_machine_deliver_native_return(
     Atom *value = outcome.term;
     if (atom_is_petta_no_result(value))
         return false;
-    if (machine->host.undecided && atom_is_error(value) &&
-        machine->host.undecided(machine->host.context, value)) {
-        *failure = PETTA_MACHINE_STEP_DECLINED;
-        return false;
-    }
+    /* A returned value remains available to the caller even when it
+     * describes an error. Only CALL_RAISED above unwinds control. */
     bool truth = false;
     if (petta_semantics_truth_value(value, &truth))
         value = petta_machine_boolean_value(machine, truth);
@@ -47066,6 +47063,15 @@ static bool petta_machine_dispatch_goal(
          * operation through equations even when the global registry calls
          * it pure (for example a PeTTa definition of `//`). */
         CettaCallOutcome outcome;
+        if (direct && machine->host.scalar_value && first->expr.len == 3u) {
+            Atom *value = machine->host.scalar_value(&machine->heap, head,
+                first->expr.elems[1], first->expr.elems[2]);
+            if (!value) {
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+                return false;
+            }
+            return petta_machine_unify(machine, value, second);
+        }
         if (direct && machine->host.undecided) {
             bool wrong_kind = false;
             if (head_id != g_builtin_syms.op_eq) {

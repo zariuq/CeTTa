@@ -2352,6 +2352,14 @@ static bool replay(Pl *p, Goal *g, Table *e, uint32_t i, uint32_t end) {
         if (!answer || !meet(p, call, answer))
             return false;
     }
+    /* A literal cut may be reached through a later conjunction. Track
+     * the successful read on the innermost saved choice. A retry erases
+     * that dependency, as well as the bindings established by the read. */
+    if (e->rank != UINT32_MAX && p->run.producer && p->run.depth) {
+        Goal *saved = p->run.choices[p->run.depth - 1].resume;
+        if (saved && saved->op == RESTORE_ATOMS)
+            saved->incomplete = true;
+    }
     Node *node = stored->condition;
     return !node || require(p, node, atom_has_vars(node->goal) ? visible_call(e, call) : NULL, false);
 }
@@ -2409,11 +2417,60 @@ static uint32_t unread(Pl *p, Table *e) {
     return start;
 }
 
+/* A reader in the same component sees a growing prefix. A positive
+ * continuation can be retried on its extension. Committing to the
+ * failure of the prefix (including the Else of a soft cut), collecting
+ * it as a complete list, or certifying determinism cannot be undone by
+ * adding another proof. Inspect just the active consumer. A guard on a
+ * completed child, or one entered later, has its own continuation. */
+static const char *prefix_observer(const Goal *next) {
+    for (const Goal *k = next; k; k = k->next) {
+        switch (k->op) {
+        case TABLE_SAVE:
+        case TABLE_JOIN:
+            return NULL;
+        case COMMIT:
+            if (!k->otherwise)
+                break;
+            return "cut";
+        case PRUNE_ELSE:
+        case REJECT:
+        case ARM_CLEANUP:
+        case SCOPE_SUCCEED:
+            return "cut";
+        case SAVE_SOLUTION:
+            return "collect";
+        case DETERMINED:
+            return "determinism";
+        default:
+            break;
+        }
+    }
+    return NULL;
+}
+
+/* An opaque call or a subsequently entered condition can prune its own
+ * choices. Only a cut crossing the read can discard pending evidence. */
+bool pl_table_cut(Pl *p, size_t depth) {
+    for (size_t i = p->run.depth; i > depth; --i) {
+        const Goal *saved = p->run.choices[i - 1].resume;
+        if (saved && saved->op == RESTORE_ATOMS && saved->incomplete)
+            return pl_atom_permission(p, "cut", "incomplete_table",
+                                      pl_owner_atom(p, p->run.producer->current->predicate));
+    }
+    return true;
+}
+
 static bool consume(Pl *p, Goal *g, Table *e) {
     Producer *reader = p->run.producer;
     Tables *s = p->tables;
-    if (reader && e->rank != UINT32_MAX)
+    if (reader && e->rank != UINT32_MAX) {
+        const char *observer = prefix_observer(g->next);
+        if (observer)
+            return pl_atom_permission(p, observer, "incomplete_table",
+                                      pl_owner_atom(p, e->predicate));
         cetta_producer_reach(&s->open, reader->requested->rank, e->rank);
+    }
     if (g->negative)
         return negative_call(p, e);
     if (reader && e->join && e->rank != UINT32_MAX) {

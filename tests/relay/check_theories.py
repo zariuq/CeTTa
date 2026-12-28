@@ -14,9 +14,9 @@ IMPORT = "!(import! &self theory)\n"
 QUESTIONS = (ROOT / "tests/relay/theory_cases.metta").read_text()
 CORE = 35
 COUNTS = {"Shared": 12, "Common": 16, "Foundation": 17, "Aczel": 19,
-          "Compact": 18, "HOTG": 25, "Dependent": CORE + 6, "CubicalPaths": CORE + 12,
-          "SimpleFunctions": 8, "ExplicitPaths": 4, "ScopedEquations": 8,
-          "RequestReplay": 6, "Sealed": 4}
+          "Compact": 18, "HOTG": 25, "Dependent": CORE + 6 + 10, "CubicalPaths": CORE + 12,
+          "SimpleFunctions": 8, "ExplicitPaths": 6, "ScopedEquations": 10,
+          "RequestReplay": 6, "Sealed": 4, "DependentProofs": 10, "ExplicitPathsProofs": 10}
 
 
 def run(binary, program):

@@ -510,6 +510,8 @@ static void finalize(Pl *p, Goal *marker, Termination reason, Goal *after, Handl
  * restores the state just after setup. Revisit the cut instruction
  * after each cleanup so nested cleanups run inside out. */
 static bool commit(Pl *p, Goal *g, int64_t *budget) {
+    if (p->run.producer && (g->op == CUT || g->op == COMMIT) && !pl_table_cut(p, g->cut))
+        return false;
     Goal *marker = p->run.cleanup;
     if (marker && marker->cut > g->cut) {
         if (marker->op == SCOPE_FAIL) {

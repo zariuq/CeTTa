@@ -15,10 +15,16 @@
              (progn (wait 1000) (remove-atom &bag (b 1)) (add-atom &bag (e 1)) (add-atom &bag (e 1)))))
 !(msort (collapse (get-atoms &bag)))
 
-; What was read stays as it was read: the body sees none of the other's writes.
-!(hyperpose ((transaction (progn (wait 3000) (let $n (count &bag (f $x)) (add-atom &bag (seen $n)))))
+; The writer may finish before the reader enters. No write can appear
+; between the two reads. The outer transactions pin both endpoints.
+!(transaction (count &bag (f $x)))
+!(hyperpose ((transaction (let* (($before (count &bag (f $x)))
+                                ($_ (wait 3000))
+                                ($after (count &bag (f $y))))
+                           (add-atom &bag (seen $before $after))))
              (progn (wait 1000) (add-atom &bag (f 1)))))
-!(collapse (match &bag (seen $n) $n))
+!(collapse (match &bag (seen $before $after) (- $after $before)))
+!(transaction (count &bag (f $x)))
 !(count &bag (f $x))
 
 ; A body that fails takes back its own writes only.

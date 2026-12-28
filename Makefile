@@ -924,7 +924,7 @@ SRC += src/space_tuples.c
 SRC += src/space_skeleton.c
 SRC += src/term_molecule.c src/native_open_query.c
 SRC += src/space_path_index.c
-SRC += src/space_match_scan.c
+SRC += src/space_match_scan.c src/space_match_reader.c
 SRC += src/producer_reads.c
 SRC += src/producer_dependencies.c src/producer_schedule.c src/condition_graph.c
 SRC += src/fallible_alloc.c
@@ -50983,6 +50983,8 @@ TMETTA_RUNTIME_TEST := runtime/test-tmetta-$(EMBED_TAG)
 $(TMETTA_RUNTIME_TEST): tests/tmetta/test_runtime.c $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS) \
 		-Wl,--wrap=cetta_native_handle_alloc -Wl,--wrap=match_atoms -Wl,--wrap=match_atoms_builder \
+		-Wl,--wrap=space_match_scan_bind -Wl,--wrap=match_atoms_atom_id_epoch -Wl,--wrap=space_match_stream_take \
+		-Wl,--wrap=space_match_join_bind \
 		-Wl,--wrap=atom_deep_copy_session_new -Wl,--wrap=atom_deep_copy_session_copy
 .PHONY: test-relay test-relay-clauses test-relay-workloads test-relay-watch test-relay-cubical
 .PHONY: test-relay-ambient-hotg relay-theories test-relay-theories test-relay-views
@@ -51000,6 +51002,8 @@ test-relay-theories: all
 	@python3 -B tools/relay_theories.py --binary ./$(BIN) --check
 	@python3 -B tools/relay_guest_compiler.py --check
 	@python3 -B tests/relay/check_theories.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_core_proofs.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_contextual_checkers.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_typed_agreement.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_blocked_comparisons.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_explicit_paths.py --binary ./$(BIN)
@@ -51057,8 +51061,15 @@ test-relay-theories: all
 	@python3 -O -B tests/relay/check_lambda_guest.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_modal_steps.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_ordinary_programs.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_standing_readings.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_language_routes.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_dependent_descent.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_clock_transport.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_clock_membership.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_modal_adjunction.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_parallel_bag.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_joined_readings.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_ordinary_edits.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_experiment_plans.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_live_experiments.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_reconsider.py --binary ./$(BIN)

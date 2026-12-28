@@ -70,7 +70,7 @@
 #include "native/tcalc/tcalc_cetta_module.h"
 #include "library_transform.h"
 #include "space_parts.h"
-#include "space_match_scan.h"
+#include "space_match_reader.h"
 /* Standalone evaluator clients need not link optional library modules. */
 extern bool cetta_native_module_builtin_enabled(struct CettaLibraryContext *,
     uint64_t, const char *) __attribute__((weak));
@@ -9376,6 +9376,13 @@ static EvalSpaceMutationEffect eval_apply_space_removal(
               atom_structural_may_have_nan(comparison))
         ? term_universe_lookup_atom_id(target->native.universe, comparison)
         : CETTA_ATOM_ID_NONE;
+    if (language_id == CETTA_LANGUAGE_RELAY && !take_copies) {
+        bool removed;
+        if (remove_id != CETTA_ATOM_ID_NONE &&
+            !space_erase_first_id(target, remove_id, &removed))
+            effect.error = atom_error(arena, call, atom_symbol(arena, "RemovalRefused"));
+        return effect;
+    }
     for (CettaCount copy = 0u; copy < (take_copies ? take_copies : 1u);
          copy++) {
         bool changed = remove_id != CETTA_ATOM_ID_NONE &&
@@ -38723,51 +38730,12 @@ static bool petta_try_relational_let(
     return true;
 }
 
-/* A match's reading of a space through the shared scan (space_match_scan),
- * in the order a module space answers: its own atoms, the atoms it imported,
- * then each dependency's own atoms, each in atom order.  Each atom is renamed
- * apart by a frame identity of its own and matched against the pattern
- * under the seed's bindings, numbers comparing by value where the dialect
- * compares them so (match_atoms_atom_id_epoch).  An atom's bindings are the
- * seed's and those the atom adds. */
-typedef struct {
-    Atom *pattern;
-    const Bindings *seed;
-    Arena *arena;
-    /* The bindings of the atom met last: the reader's to move or free. */
-    Bindings met;
-} MatchScanReader;
-
-static SpaceMatchOccurrenceVerdict match_scan_reader_try(
-    void *raw, const SpaceMatchScan *scan, SpaceMatchScanOccurrence occurrence) {
-    MatchScanReader *reader = raw;
-    const TermUniverse *universe = space_match_scan_universe(scan);
-    /* An atom's own variables are renamed apart by a frame identity of the
-     * atom's; a ground atom has none to rename and takes none.  An identity
-     * an atom that is not met took goes back with this scope. */
-    CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
-    CettaFrameIdentity epoch = CETTA_FRAME_IDENTITY_NONE;
-    if (tu_has_vars(universe, occurrence.id) &&
-        !cetta_frame_identity_scope_try(&frame_identity_scope, &epoch))
-        return SPACE_MATCH_OCCURRENCE_FAILED;
-    Bindings bindings;
-    bindings_init(&bindings);
-    if ((reader->seed &&
-         !bindings_try_merge_live(&bindings, reader->seed)) ||
-        !match_atoms_atom_id_epoch(reader->pattern, universe, occurrence.id,
-                                   &bindings, reader->arena, epoch)) {
-        bindings_free(&bindings);
-        return SPACE_MATCH_OCCURRENCE_UNMET;
-    }
-    bindings_move(&reader->met, &bindings);
-    return SPACE_MATCH_OCCURRENCE_MET;
-}
-
 /* A match frame's scan of one pattern's atoms, read as their bodies are
  * reached (the HE canonical driver's match frame). */
 typedef struct {
     SpaceMatchScan scan;
     MatchScanReader reader;
+    SpaceMatchJoin *join;
 } MatchScanState;
 
 /* Open SCAN over the atoms of SPACE that PATTERN, under SEED, may meet;
@@ -38792,22 +38760,7 @@ static bool match_scan_open(Space *space, Arena *a, Atom *pattern,
         .seed = seed,
         .arena = a,
     };
-    bindings_init(&reader->met);
     return true;
-}
-
-/* The next atom READER meets, its bindings moved to *OUT.  END when the
- * scan has read its last atom; INVALIDATED when the space was rewritten
- * under a reader that cannot read past it; FAILED when no frame identity
- * was left to rename an atom apart. */
-static SpaceMatchScanStep match_scan_next(SpaceMatchScan *scan,
-                                          MatchScanReader *reader,
-                                          Bindings *out) {
-    SpaceMatchScanStep step = space_match_scan_next(
-        scan, NULL, match_scan_reader_try, reader, NULL);
-    if (step == SPACE_MATCH_SCAN_OCCURRENCE)
-        bindings_move(out, &reader->met);
-    return step;
 }
 
 /* How a match that could not finish its scan is incomplete. */
@@ -50209,6 +50162,8 @@ bool eval_petta_head_is_function(Space *space, SymbolId head) {
 static bool eval_relay_eager_builtin(SymbolId head) {
     return head == g_builtin_syms.let ||
         head == g_builtin_syms.let_star ||
+        head == g_builtin_syms.add_atom ||
+        head == g_builtin_syms.remove_atom ||
         head == g_builtin_syms.match ||
         head == g_builtin_syms.if_text ||
         head == g_builtin_syms.empty_form ||
@@ -54067,6 +54022,19 @@ static bool petta_eval_relay_undecided(void *context, const Atom *atom) {
     if (!atom || atom_is_error((Atom *)atom))
         return true;
     return !(atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_BOOL);
+}
+
+/* A closed application can be the result of an arithmetic step. A
+ * missing reduction leaves the application over its evaluated inputs.
+ * A returned Error is ordinary data, distinct from a raised exception. */
+static Atom *eval_eager_scalar_value(Arena *arena, Atom *op, Atom *x, Atom *y) {
+    if (!op || op->kind != ATOM_SYMBOL || !x || !y) return NULL;
+    if (op->sym_id == g_builtin_syms.op_eq) return atom_bool(arena, atom_eq(x, y));
+    Atom *args[] = {x, y};
+    CettaCallOutcome result;
+    if (grounded_call(arena, op, args, 2u, &result))
+        return result.kind == CETTA_CALL_VALUE ? result.term : NULL;
+    return atom_expr3(arena, op, x, y);
 }
 
 static Atom *petta_eval_machine_boolean_value(
@@ -61711,6 +61679,7 @@ static PettaMachineHost petta_eval_machine_host(
         host.unmatched_call_is_value = true;
         host.if_keeps_undecided_call = true;
         host.undecided = petta_eval_relay_undecided;
+        host.scalar_value = eval_eager_scalar_value;
         host.empty_result_is_failure = true;
         host.values_are_constants = true;
         host.first_witness_portfolio = false;
@@ -67862,6 +67831,8 @@ static CettaOpenEquationRuntime petta_eval_open_runtime(
         .function_registered = petta_eval_open_function_registered,
         .unmatched_call_is_value = he || eval_current_language_id() == CETTA_LANGUAGE_RELAY,
         .newest_match_first = eval_current_language_id() == CETTA_LANGUAGE_RELAY,
+        .scalar_value = eval_current_language_id() == CETTA_LANGUAGE_RELAY
+            ? eval_eager_scalar_value : NULL,
         .undecided = eval_current_language_id() == CETTA_LANGUAGE_RELAY
             ? petta_eval_relay_undecided : NULL,
         .he_equality_needs_check = he ? eval_he_equality_needs_check : NULL,
@@ -76129,13 +76100,24 @@ static bool eval_eager_region(Space *space, Arena *arena, Atom *query,
         !space || !space_plan_is_bag(space) || !space_match_scan_reads_as_engine(space) ||
         space_declaration_revision(space))
         return false;
+    /* A named-space binding or a rebound operation changes what the
+     * written instruction denotes. Check before any edit can run. */
+    if (g_registry && g_registry->len) {
+        const Atom *self = registry_lookup_id(g_registry, g_builtin_syms.self);
+        if (self && (self->kind != ATOM_GROUNDED || self->ground.gkind != GV_SPACE ||
+                     self->ground.ptr != space)) return false;
+        if (g_registry->word_len)
+            for (uint32_t i = 0u; i < g_registry->len; ++i)
+                if (eval_relay_eager_builtin(g_registry->entries[i].key)) return false;
+    }
     EvalEagerSourceContext source_context = {
         .registry = g_registry,
         .binders = runtime_abt_signature(arena),
     };
     SymbolId head = atom_head_symbol_id(query);
     if (head == SYMBOL_ID_NONE ||
-        (head != g_builtin_syms.match && head != g_builtin_syms.let &&
+        (head != g_builtin_syms.add_atom && head != g_builtin_syms.remove_atom &&
+         head != g_builtin_syms.match && head != g_builtin_syms.let &&
          head != g_builtin_syms.let_star &&
          (!space_equation_revision(space) || !eval_ordinary_source_name(&source_context, head))))
         return false;
@@ -76158,6 +76140,7 @@ static bool eval_eager_region(Space *space, Arena *arena, Atom *query,
     bindings_init(&empty);
     OutcomeSet answers;
     outcome_set_init_with_owner(&answers, arena);
+    SpaceReadToken entry_read = space_read_token(space);
     CettaEvalEpisode tracker = cetta_eval_episode_begin(NULL, fuel);
     g_eval_completion_tracker = &tracker;
     g_petta_machine_runs = true;
@@ -76167,6 +76150,11 @@ static bool eval_eager_region(Space *space, Arena *arena, Atom *query,
     g_petta_machine_runs = false;
     out->completion = eval_completion_child_end(&tracker);
     out->steps_spent = tracker.steps_spent;
+    /* A submitted region can only write its entry space. Once a write
+     * was published, declining cannot authorize a second evaluation. */
+    if (!handled && out->completion == CETTA_EVAL_COMPLETE &&
+        !space_read_token_matches_live_space(entry_read, space))
+        out->completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
     if (handled && out->completion == CETTA_EVAL_COMPLETE) {
         for (CettaIndex i = 0; i < answers.len; i++)
             result_set_add(&out->results, answers.items[i].atom);
