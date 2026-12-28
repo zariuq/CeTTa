@@ -10,3 +10,8 @@
 !(fs:read-lines-between "lines.txt" 0 -1)
 !(fs:read-lines-between "lines.txt" 2 -1)
 !(fs:read-lines-between "lines.txt" 0 13)
+; No source token has the generated spelling. Reading the name must
+; still work before a declaration ever gives it a symbol number.
+!(let $name (str:string->symbol (str:concat "@Ž" (str:number->string 73)))
+   ((str:starts-with $name "@") (str:concat $name ".")
+    (str:byte-length $name) (str:char-length $name) (str:char-slice $name 1 2)))
