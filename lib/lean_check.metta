@@ -19,17 +19,29 @@
 ; There is one verdict on every file:
 ;   (Verified N)                    the kernel accepted its declarations, N of them
 ;   (Verified N (Assuming NAMES))   the same, with these axioms, which are none of the library's
+;   (Declined N (AxiomPolicy NAME)) the next axiom is well formed and excluded by the request
 ;   (Unproved N KIND NAME)          N declarations were accepted, and this one is not proved
 ;   (Refused N LINE)                N declarations were accepted, and LINE is malformed or
-;                                   contradicts the admitted context. End means no declaration.
+;                                   contradicts the admitted context. End marks an incomplete file.
 ; Only the first two say that something is verified, and they are said after the last line.
-(= (check:verdict $lines $source)
+(= (check:verdict $lines $source) (check:with-policy "open" $lines $source))
+(= (check:with-policy $policy $lines $source)
    (let $_ (kernel:start)
-     (case $lines
-       (((cons $line $more)
-         (case (collapse (check:header (check:decoded $line)))
-           (((cons true ()) (check:lines $more 0 $source)) ($_ (Refused 0 $line)))))
-        (() (Refused 0 End))))))
+     (if (case $policy (("open" true) ("standard" true) ("sealed" true) ($_ false)))
+         (case $lines
+           (((cons $line $more)
+             (case (collapse (check:header (check:decoded $line)))
+               (((cons true ()) (if (== $more ()) (check:empty-export) (check:lines $policy $more 0 $source)))
+                ($_ (Refused 0 $line)))))
+            (() (Refused 0 End))))
+         (Failed UnknownPolicy))))
+
+; An exporter can select no declarations. Only a complete header
+; followed immediately by the end of the file can take this path.
+; The kernel must have no pending goal and no assumptions.
+(= (check:empty-export)
+   (case (collapse (kernel:hear End))
+     (((cons (Assuming ()) ()) (Verified 0)) ($_ (Refused 0 End)))))
 
 (= (check:header $header)
    (let (JsonObject ((JsonPair "meta" (JsonObject $meta)))) $header
@@ -43,16 +55,17 @@
    (let (cons $x $_others) (kernel:values $pairs $key) $x))
 
 ; The lines that are left, after N declarations.
-(= (check:lines $lines $n $source)
+(= (check:lines $policy $lines $n $source)
    (case $lines
      ((() (check:end $n))
       ((cons $line $more)
        (case (collapse (kernel:hear (Record (check:as-record (check:decoded $line)))))
-         (((cons Stored ()) (check:lines $more $n $source))
+         (((cons Stored ()) (check:lines $policy $more $n $source))
           ((cons $goal ())
-           (case (collapse (check:proof $goal $source))
-             (((cons (Proved $rest) ()) (check:lines $more (+ $n 1) $rest))
+           (case (collapse (check:proof $policy $goal $source))
+             (((cons (Proved $rest) ()) (check:lines $policy $more (+ $n 1) $rest))
               ((cons Refuted ()) (Refused $n $line))
+              ((cons (Barred $c) ()) (Declined $n (AxiomPolicy (check:spelled $c))))
               ($_ (case (collapse (kernel:conflict $goal))
                     (((cons true ()) (Refused $n $line))
                      ($_ (Unproved $n (check:kind $goal) (check:name $goal)))))))))
@@ -67,21 +80,27 @@
           ($_ (Refused $n End))))))
 
 ; The source speaks until nothing is left to be proved.
-(= (check:proof $goal $source)
+(= (check:proof $policy $goal $source)
    (if (== $goal Accepted) (Proved $source)
        (let* (((Next $witness $rest) (kernel:only (collapse (witness:next $source $goal))))
-              ($left (check:after $witness $goal)))
-         (if (== $left Refuted) Refuted (check:proof $left $rest)))))
+              ($left (check:after $policy $witness $goal)))
+         (case $left
+           ((Refuted Refuted)
+            ((Barred $c) (Barred $c))
+            ($_ (check:proof $policy $left $rest)))))))
 
 ; What is left to be proved of GOAL after WITNESS. Nothing else is said to the kernel.
-(= (check:after $witness $goal)
+; An intermediate message must issue exactly one line. Settle the
+; response here so that reading the next line cannot backtrack into
+; the arithmetic or the bindings of an earlier one.
+(= (check:after $policy $witness $goal)
    (case $witness
-     (((Step $_step) (let $_line (kernel:hear $witness) $goal))
-      ((Laws $_name $_roles) (let $_licence (kernel:hear $witness) $goal))
-      ((Types $_lines) (kernel:hear $witness))
-      ((Fields $_constructors $_containers) (kernel:hear $witness))
-      ((Apart $_left $_right) (kernel:hear $witness))
-      ((Proof $_type $_value $_lets) (kernel:hear $witness)))))
+     (((Step $_step) (let (cons $_line ()) (collapse (kernel:hear-with $policy $witness)) $goal))
+      ((Laws $_name $_roles) (let (cons $_licence ()) (collapse (kernel:hear-with $policy $witness)) $goal))
+      ((Types $_lines) (kernel:hear-with $policy $witness))
+      ((Fields $_constructors $_containers) (kernel:hear-with $policy $witness))
+      ((Apart $_left $_right) (kernel:hear-with $policy $witness))
+      ((Proof $_type $_value $_lets) (kernel:hear-with $policy $witness)))))
 
 ; What a goal is about.
 (= (check:kind $goal)
@@ -156,7 +175,7 @@
    (case $test
      ((Name (case (collapse (kernel:at "in" $x)) (((cons $_name ()) true) ($_ false))))
       (Names (case $x (((JsonArray $ids) (check:all Name $ids)) ($_ false))))
-      (Natural (if (kernel:do Ground $x) (kernel:do Natural $x) false))
+      (Natural (kernel:do Natural $x))
       (Index (if (check:is Natural $x) (< $x 1048576) false))
       (Truth (if (== $x true) true (== $x false)))
       (Data (case $x (((JsonObject $_pairs) true) ($_ false))))
@@ -194,12 +213,13 @@
 
 ; The verdict on a file with witnesses that are written in another. If one of them cannot be
 ; read to its end, then nothing of it is, and the verdict is (Refused 0 (Unread PATH WHY)).
-(= (check:replay $export $witnesses)
+(= (check:replay $export $witnesses) (check:replay-with "open" $export $witnesses))
+(= (check:replay-with $policy $export $witnesses)
    (case (Pair (check:file $export) (check:file $witnesses))
      (((Pair (Lines $lines) (Lines $said))
        (let* (($_none (remove-atom &check:written (Line $_i $_text)))
               ($_all (check:write &check:written 0 $said)))
-         (check:verdict $lines (Written 0))))
+         (check:with-policy $policy $lines (Written 0))))
       ((Pair (Lines $_lines) $unread) (Refused 0 $unread))
       ((Pair $unread $_said) (Refused 0 $unread)))))
 (= (check:file $path)
@@ -212,20 +232,31 @@
        (let $_line (add-atom $space (Line $i $line)) (check:write $space (+ $i 1) $more))))))
 
 ; The whole program: say the verdict on one line with control characters escaped, and leave with
-; 0 if the file is verified, 1 if it is refused and 2 if something is not proved. If the evaluator
+; 0 for verification, 1 for refusal and 2 for a policy decline or an open goal. If the evaluator
 ; stops at a fault, then there is no verdict on any part of the file: that is (Failed WHY), and the
 ; program leaves with 3.
-(= (check:main $export $witnesses)
-   (check:say (collapse (catch (check:replay $export $witnesses)))))
+(= (check:main $export $witnesses) (check:main-with "open" $export $witnesses))
+(= (check:main-with $policy $export $witnesses)
+   (check:say (collapse (catch (check:replay-with $policy $export $witnesses)))))
+; Report a resource exception without printing the host's execution
+; context. The search allowance has its own diagnostic on Unproved.
+(= (check:outcome $found)
+   (case $found
+     (((cons (Error (resource_error $limit) $_context) ()) (Failed (Resource $limit)))
+      ((cons (Error $call $why) ())
+       (case (collapse (get-metatype $call))
+         ((() (Failed (Evaluator (repr $call))))
+          ($_ (Failed $why)))))
+      ((cons (Error $_what) ()) (Failed Evaluation))
+      ((cons $one ()) $one)
+      ($_ (Failed Undecided)))))
+
 (= (check:say $found)
-   (let* (($verdict (case $found
-                      (((cons (Error $_call $why) ()) (Failed $why))
-                       ((cons $one ()) $one)
-                       ($_ (Failed Undecided)))))
+   (let* (($verdict (check:outcome $found))
           ($_said (println! (check:safe $verdict)))
           ($status (case $verdict
                      (((Verified $_n) 0) ((Verified $_n $_assuming) 0) ((Refused $_n $_line) 1)
-                      ((Unproved $_n $_kind $_name) 2) ($_ 3)))))
+                      ((Unproved $_n $_kind $_name) 2) ((Declined $_n $_why) 2) ($_ 3)))))
      (system:exit $status)))
 
 ; Escape C0 (0..31), DEL/C1 (127..159), Unicode line/paragraph separators (U+2028, U+2029),

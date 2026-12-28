@@ -11334,7 +11334,7 @@ static int oem_he_grounded_class(const Atom *atom) {
 static bool oem_he_equality_classes_differ(
     const CettaOpenEquationCursor *cursor, SymbolId op, Atom *const *args,
     uint32_t count) {
-    if (!cursor->runtime.unmatched_call_is_value ||
+    if (!cursor->runtime.he_equality_needs_check ||
         op != g_builtin_syms.op_eq || count != 2u)
         return false;
     int left = oem_he_grounded_class(args[0]);
@@ -11471,6 +11471,21 @@ static inline __attribute__((always_inline)) OemRun oem_host_arithmetic(
     CettaOpenEquationCursor *cursor, const CettaOpenEquationProgram *program,
     const OemStep *step, Atom *left, Atom *right, Atom **result_out,
     bool *truth_out, Atom **value_out, const bool he) {
+    if (cursor->runtime.undecided) {
+        if (step->op != g_builtin_syms.op_eq) {
+            if (cursor->runtime.undecided(cursor->runtime.context,
+                                          program->templates[step->value].literal)) {
+                cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
+                return OEM_RUN_HANDOFF;
+            }
+        } else if (atom_is_error(left) || atom_is_error(right)) {
+            if (cursor->runtime.undecided(cursor->runtime.context,
+                                          atom_is_error(left) ? left : right)) {
+                cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
+                return OEM_RUN_HANDOFF;
+            }
+        }
+    }
     if (step->kind == OEM_S_TEST && step->op == g_builtin_syms.op_eq &&
         (!he || (left->kind == ATOM_EXPR && !left->expr.len) ||
          (right->kind == ATOM_EXPR && !right->expr.len)) &&
@@ -11525,17 +11540,28 @@ static inline __attribute__((always_inline)) OemRun oem_host_arithmetic(
     if (!grounded_call(&cursor->region, head, args, 2u, &outcome)) {
         /* A nonnumeric operand can leave HE's call unreduced. Only the
          * effect-free, unpublished run can withdraw to its host here. */
-        cursor->handoff = he && cursor->runtime.withdraws_on_error
+        cursor->handoff = (he && cursor->runtime.withdraws_on_error) ||
+                (cursor->runtime.undecided &&
+                 cursor->runtime.undecided(cursor->runtime.context, head))
             ? CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN
             : CETTA_OPEN_EQUATION_HANDOFF_UNSUPPORTED;
         return OEM_RUN_HANDOFF;
     }
-    if (outcome.kind == CETTA_CALL_RAISED)
+    if (outcome.kind == CETTA_CALL_RAISED) {
+        if (cursor->runtime.undecided &&
+            cursor->runtime.undecided(cursor->runtime.context, outcome.term)) {
+            cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
+            return OEM_RUN_HANDOFF;
+        }
         return oem_publish_raise(cursor, outcome.term, value_out);
+    }
     if (outcome.kind != CETTA_CALL_VALUE)
         return OEM_RUN_FAILED;
     Atom *result = outcome.term;
-    if (he && cursor->runtime.withdraws_on_error && atom_is_error(result)) {
+    if (((he && cursor->runtime.withdraws_on_error) ||
+         (cursor->runtime.undecided &&
+          cursor->runtime.undecided(cursor->runtime.context, result))) &&
+        atom_is_error(result)) {
         cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
         return OEM_RUN_HANDOFF;
     }
@@ -11543,7 +11569,10 @@ static inline __attribute__((always_inline)) OemRun oem_host_arithmetic(
         return oem_publish_raise(cursor, result, value_out);
     if (step->kind == OEM_S_TEST) {
         if (!petta_semantics_truth_value(result, truth_out)) {
-            cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_UNSUPPORTED;
+            cursor->handoff = cursor->runtime.undecided &&
+                    cursor->runtime.undecided(cursor->runtime.context, result)
+                ? CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN
+                : CETTA_OPEN_EQUATION_HANDOFF_UNSUPPORTED;
             return OEM_RUN_HANDOFF;
         }
     }
@@ -15119,6 +15148,10 @@ static inline __attribute__((always_inline)) OemRun oem_pure_apply(
                       : atom_int(&cursor->region, value);
         if (!result)
             return OEM_RUN_HANDOFF;
+    } else if (cursor->runtime.undecided && op != g_builtin_syms.op_eq &&
+               cursor->runtime.undecided(cursor->runtime.context, head)) {
+        cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
+        return OEM_RUN_HANDOFF;
     } else if (oem_scalar_operation(head, args, count, &scalar)) {
         result = scalar.kind == CETTA_PLAIN_SCALAR_BOOL
             ? oem_truth(cursor, scalar.as.boolean)
@@ -15126,9 +15159,23 @@ static inline __attribute__((always_inline)) OemRun oem_pure_apply(
         if (!result)
             return OEM_RUN_HANDOFF;
     } else {
+        if (cursor->runtime.undecided && count == 2u &&
+            (atom_is_error(args[0]) || atom_is_error(args[1])) &&
+            cursor->runtime.undecided(cursor->runtime.context,
+                atom_is_error(args[0]) ? args[0] : args[1])) {
+            cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
+            return OEM_RUN_HANDOFF;
+        }
         result = grounded_dispatch(&cursor->region, head, args, count);
-        if (!result || atom_is_error(result))
+        if (!result || atom_is_error(result)) {
+            if (cursor->runtime.undecided &&
+                cursor->runtime.undecided(cursor->runtime.context,
+                                          result ? result : head)) {
+                cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
+                return OEM_RUN_HANDOFF;
+            }
             return OEM_RUN_DECLINED;
+        }
         if (atom_is_petta_no_result(result))
             return OEM_RUN_FAILED;
         bool truth = false;
@@ -17514,9 +17561,21 @@ static inline __attribute__((always_inline)) OemRun oem_run_body_mode(
                     program->step_args[step->first_arg]);
                 if (!condition)
                     return OEM_RUN_HANDOFF;
+                Atom *resolved = oem_deref(cursor, condition);
+                if (cursor->runtime.undecided) {
+                    if (resolved->kind != ATOM_GROUNDED ||
+                        resolved->ground.gkind != GV_BOOL) {
+                        if (cursor->runtime.undecided(
+                                cursor->runtime.context, resolved)) {
+                            cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
+                            return OEM_RUN_HANDOFF;
+                        }
+                    }
+                    pc = resolved->ground.bval ? pc + 1u : step->target;
+                    continue;
+                }
                 bool truth = false;
-                pc = petta_semantics_truth_value(
-                         oem_deref(cursor, condition), &truth) && truth
+                pc = petta_semantics_truth_value(resolved, &truth) && truth
                     ? pc + 1u : step->target;
                 continue;
             }

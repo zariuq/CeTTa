@@ -194,7 +194,7 @@ static bool axiom_allowed(LeanKernel *k, const LeanDecl *d) {
         forall(k, x, a, forall(k, y, a, arrow(k, app2(k, b, x, y), eq)))));
 }
 
-static bool admit_value(LeanKernel *k, LeanDecl *d) {
+bool lean_check_value_decl(LeanKernel *k, const LeanDecl *d) {
     if (lean_find(k, d->name)) return lean_fail(k, LEAN_REFUSE, "duplicate declaration");
     if (lean_quotient_name(k, d->name)) return lean_fail(k, LEAN_REFUSE, "reserved quotient name");
     LeanTerm level;
@@ -202,8 +202,12 @@ static bool admit_value(LeanKernel *k, LeanDecl *d) {
     if (!lean_formation(k, d->type, &level, &formation))
         return lean_diagnose(k, d->type, 0);
     /* Policy classifies a well-formed statement. */
-    if (d->kind == LD_AXIOM && !axiom_allowed(k, d))
-        return lean_fail(k, LEAN_DECLINE, "axiom policy or statement");
+    if (d->kind == LD_AXIOM && !axiom_allowed(k, d)) {
+        bool reserved = d->name == lean_name(k, "propext") || d->name == lean_name(k, "Classical.choice") ||
+                        d->name == lean_name(k, "Quot.sound");
+        return lean_fail(k, reserved && k->policy != CETTA_LEAN_PROFILE_SEALED ? LEAN_REFUSE : LEAN_DECLINE,
+                         "axiom policy or statement");
+    }
     if (d->kind == LD_THM && !lean_level_eq(k, level, k->zero))
         return lean_fail(k, LEAN_REFUSE, "theorem outside Prop");
     k->graph.formation = formation;
@@ -215,6 +219,23 @@ static bool admit_value(LeanKernel *k, LeanDecl *d) {
             return lean_fail(k, LEAN_FAULT, "proof conclusion");
         k->graph.witness = proof;
     }
+    return k->status == LEAN_ACCEPT;
+}
+
+bool lean_post_install_def(LeanKernel *k, LeanDecl *installed) {
+    k->checking_equations = k->retain_history;
+    lean_recognize_arithmetic(k, installed);
+    lean_recognize_lookup(k, installed);
+    k->checking_equations = false;
+    return installed->arithmetic || installed->lookup.arity ||
+        installed->name == k->string_of_list || installed->name == k->char_of_nat ||
+        installed->name == k->cons || installed->name == k->nil_ctor ||
+        installed->name == k->byte_of_nat || installed->name == k->array_of_list ||
+        installed->name == k->nat_zero || installed->name == k->nat_succ;
+}
+
+static bool admit_value(LeanKernel *k, LeanDecl *d) {
+    if (!lean_check_value_decl(k, d)) return false;
     /* Registration may check additional equations after installing the
      * definition. They have their own prefix and can change which
      * observations later evaluation recognizes. Never export such a
@@ -224,18 +245,8 @@ static bool admit_value(LeanKernel *k, LeanDecl *d) {
     size_t before = k->graph.size, inputs = k->graph.input_count;
     if (history) history->active = false;
     if (!lean_install(k, d)) return false;
-    if (d->kind == LD_DEF) {
-        LeanDecl *installed = &k->decls[k->count-1];
-        k->checking_equations = k->retain_history;
-        lean_recognize_arithmetic(k, installed);
-        lean_recognize_lookup(k, installed);
-        k->checking_equations = false;
-        if (installed->arithmetic || installed->lookup.arity ||
-            installed->name == k->string_of_list || installed->name == k->char_of_nat ||
-            installed->name == k->cons || installed->name == k->nil_ctor ||
-            installed->name == k->byte_of_nat || installed->name == k->array_of_list ||
-            installed->name == k->nat_zero || installed->name == k->nat_succ) ordinary = false;
-    }
+    if (d->kind == LD_DEF && lean_post_install_def(k, &k->decls[k->count-1]))
+        ordinary = false;
     if (ordinary && before == k->graph.size && inputs == k->graph.input_count)
         history->active = true;
     return k->status == LEAN_ACCEPT;
@@ -258,8 +269,14 @@ static bool admit(LeanKernel *k, LeanBlock *block) {
     if (d->kind == LD_FAMILY) {
         for (uint32_t i = 0; i < block->size; ++i) {
             LeanTerm nm = block->decls[i].name;
-            if (nm == k->nat || nm == k->string || nm == k->byte_array ||
-                nm == k->character || nm == k->list || nm == k->byte || nm == k->eq) {
+            if (nm == k->nat || nm == k->nat_zero || nm == k->nat_succ ||
+                nm == k->boolean || nm == k->yes || nm == k->no ||
+                nm == k->string || nm == k->string_of_list ||
+                nm == k->list || nm == k->cons || nm == k->nil_ctor ||
+                nm == k->character || nm == k->char_of_nat ||
+                nm == k->eq || nm == k->byte_array || nm == k->byte_size ||
+                nm == k->byte_get || nm == k->byte || nm == k->byte_of_nat ||
+                nm == k->array_of_list) {
                 lean_begin(k, d->params);
                 break;
             }

@@ -5472,7 +5472,7 @@ bool petta_machine_table_maintain(
             continue;
         uint64_t bytes =
             shared->entries[entry_index].retained_bytes;
-        if (bytes > size_limit_bytes - retained) {
+        if (bytes == UINT64_MAX || bytes > size_limit_bytes - retained) {
             keep[entry_index] = false;
             continue;
         }
@@ -11956,7 +11956,8 @@ static bool petta_machine_unify_resolved_values(
     uint32_t mark = bindings_builder_save(builder);
     bool left_truth = false;
     bool right_truth = false;
-    if (petta_semantics_truth_value(left, &left_truth) &&
+    if (!machine->host.undecided &&
+        petta_semantics_truth_value(left, &left_truth) &&
         petta_semantics_truth_value(right, &right_truth)) {
         return petta_machine_finish_unification(
             machine, builder, growth_before, heap_before,
@@ -20679,6 +20680,8 @@ static Atom *petta_table_materialize_value(
             return NULL;
         return record->expr.elems[1];
     }
+    if (atom_is_exact_data(record->expr.elems[1]))
+        return atom_copy_value(destination, record->expr.elems[1]);
     CettaVarMap local_slots;
     cetta_var_map_init(&local_slots);
     Atom *value = variant_shape_materialize_atom(destination,
@@ -21129,14 +21132,28 @@ static bool petta_machine_resume_table_choice(
                 Atom *stored =
                     replay_answers[
                         choice->as.table.replay_next++];
-                Atom *record = petta_table_materialize_record(
-                    &machine->heap, requested, stored,
-                    &choice->as.table.goal_instantiation,
-                    choice->as.table.replay_initial_answers);
-                if (!record || record->kind != ATOM_EXPR ||
-                    record->expr.len != 2u ||
-                    !petta_push_unify(
-                        machine, record->expr.elems[1],
+                /* A ground memo hit consumes only the value. Preserve the
+                 * occurrence in the answer sequence even if the value
+                 * contains repeated, identical data. */
+                bool need_input = !choice->as.table.memoized ||
+                    !choice->as.table.ground_query;
+                Atom *record = NULL;
+                Atom *value = NULL;
+                if (!need_input && atom_is_exact_data(stored)) {
+                    value = petta_table_materialize_value(
+                        &machine->heap, choice->as.table.replay_initial_answers
+                            ? NULL : requested,
+                        stored, &choice->as.table.goal_instantiation);
+                } else {
+                    record = petta_table_materialize_record(
+                        &machine->heap, requested, stored,
+                        &choice->as.table.goal_instantiation,
+                        choice->as.table.replay_initial_answers);
+                    if (record && record->kind == ATOM_EXPR && record->expr.len == 2u)
+                        value = record->expr.elems[1];
+                }
+                if (!value || !petta_push_unify(
+                        machine, value,
                         choice->as.table.expected,
                         choice->barrier)) {
                     *failure = PETTA_MACHINE_STEP_CAPACITY;
@@ -21147,9 +21164,7 @@ static bool petta_machine_resume_table_choice(
                  * arguments.  Re-unifying the stored first call with a later
                  * raw call would defeat that policy.  Variant calls still
                  * replay their complete solved input/output relation. */
-                if ((!choice->as.table.memoized ||
-                     !choice->as.table.ground_query) &&
-                    !petta_push_unify(
+                if (need_input && !petta_push_unify(
                         machine, record->expr.elems[0],
                         choice->as.table.query,
                         choice->barrier)) {
@@ -25784,13 +25799,6 @@ static bool petta_machine_schedule_builtin_equations(
     return false;
 }
 
-typedef struct {
-    Atom *source;
-    Atom **destination;
-    Atom **children;
-    CettaExprIndex next_child;
-} PettaMemoQuantizeFrame;
-
 static double petta_memo_quantize_float(
     double value, uint32_t precision) {
     static const double powers_of_ten[] = {
@@ -25823,99 +25831,13 @@ static double petta_memo_quantize_float(
     return quantized == 0.0 ? 0.0 : quantized;
 }
 
-/* Build a temporary ground key with decimal floats quantized.  Non-float
- * leaves may be shared because variant canonicalization immediately copies
- * the complete key into table-owned storage.  The explicit work stack keeps
- * deeply nested data independent of the C call stack. */
-static Atom *petta_memo_quantized_ground_key(
-    PettaMachineImpl *machine, Atom *source,
-    uint32_t precision) {
-    if (!machine || !source)
-        return NULL;
-    if (source->kind == ATOM_GROUNDED &&
-        source->ground.gkind == GV_FLOAT) {
-        return atom_float(
-            &machine->heap,
-            petta_memo_quantize_float(
-                source->ground.fval, precision));
-    }
-    if (source->kind != ATOM_EXPR)
-        return source;
-
-    PettaMemoQuantizeFrame *frames = NULL;
-    size_t frame_len = 0u;
-    size_t frame_cap = 0u;
-    Atom *result = NULL;
-    Atom **root_children = source->expr.len
-        ? cetta_malloc(
-              sizeof(*root_children) * (size_t)source->expr.len)
-        : NULL;
-    if (!petta_machine_reserve(
-            (void **)&frames, &frame_cap, 1u,
-            sizeof(*frames))) {
-        free(root_children);
-        return NULL;
-    }
-    frames[frame_len++] = (PettaMemoQuantizeFrame){
-        .source = source,
-        .destination = &result,
-        .children = root_children,
-    };
-
-    bool ok = true;
-    while (frame_len > 0u) {
-        PettaMemoQuantizeFrame *frame = &frames[frame_len - 1u];
-        if (frame->next_child < frame->source->expr.len) {
-            CettaExprIndex child_index = frame->next_child++;
-            Atom *child = frame->source->expr.elems[child_index];
-            if (child->kind == ATOM_GROUNDED &&
-                child->ground.gkind == GV_FLOAT) {
-                frame->children[child_index] = atom_float(
-                    &machine->heap,
-                    petta_memo_quantize_float(
-                        child->ground.fval, precision));
-                continue;
-            }
-            if (child->kind != ATOM_EXPR) {
-                frame->children[child_index] = child;
-                continue;
-            }
-            Atom **children = child->expr.len
-                ? cetta_malloc(
-                      sizeof(*children) *
-                      (size_t)child->expr.len)
-                : NULL;
-            if (!petta_machine_reserve(
-                    (void **)&frames, &frame_cap,
-                    frame_len + 1u, sizeof(*frames))) {
-                free(children);
-                ok = false;
-                break;
-            }
-            frame = &frames[frame_len - 1u];
-            frames[frame_len++] = (PettaMemoQuantizeFrame){
-                .source = child,
-                .destination = &frame->children[child_index],
-                .children = children,
-            };
-            continue;
-        }
-        Atom *rebuilt = atom_expr(
-            &machine->heap, frame->children,
-            frame->source->expr.len);
-        free(frame->children);
-        frame->children = NULL;
-        if (!rebuilt) {
-            ok = false;
-            break;
-        }
-        *frame->destination = rebuilt;
-        frame_len--;
-    }
-    while (frame_len > 0u)
-        free(frames[--frame_len].children);
-    free(frames);
-    return ok ? result : NULL;
+/* The source lives through variant canonicalization, which takes an
+ * owning copy. Only a float leaf needs new storage in this view. */
+static Atom *petta_memo_quantize_leaf(Arena *arena, Atom *leaf, void *context) {
+    if (leaf->kind != ATOM_GROUNDED || leaf->ground.gkind != GV_FLOAT)
+        return leaf;
+    uint32_t precision = *(const uint32_t *)context;
+    return atom_float(arena, petta_memo_quantize_float(leaf->ground.fval, precision));
 }
 
 static uint64_t petta_memo_size_add(
@@ -26037,97 +25959,37 @@ static uint64_t petta_memo_bigint_limb_count(const Atom *atom) {
  * the Prolog list of input arguments.  CeTTa's native adapter represents
  * MeTTa expressions as Prolog lists at that boundary, so list cells cost
  * three words and atomic symbols/integers cost no heap words. */
-static uint64_t petta_memo_term_size_cells(Atom *root) {
-    if (!root)
+static uint64_t petta_memo_node_cells(const Atom *atom) {
+    if (atom->kind == ATOM_EXPR) {
+        /* The leading open-cons tag has zero charge. Only the cell
+         * for head and tail contributes to the list spine. */
+        return petta_semantics_is_open_cons_value(atom)
+            ? 3u : petta_memo_size_mul(3u, (uint64_t)atom->expr.len);
+    }
+    if (atom->kind != ATOM_GROUNDED)
         return 0u;
-    Atom **stack = NULL;
-    size_t stack_len = 0u;
-    size_t stack_cap = 0u;
-    if (!petta_machine_reserve(
-            (void **)&stack, &stack_cap, 1u,
-            sizeof(*stack))) {
-        return UINT64_MAX;
+    if (atom->ground.gkind == GV_FLOAT || atom->ground.gkind == GV_RATIONAL)
+        return 3u;
+    if (atom->ground.gkind == GV_INT &&
+        !petta_memo_swi_integer_is_tagged(atom->ground.ival)) {
+        uint64_t magnitude = atom->ground.ival < 0
+            ? (uint64_t)(-(atom->ground.ival + 1)) + 1u
+            : (uint64_t)atom->ground.ival;
+        return petta_memo_size_add(3u, petta_memo_u64_limb_count(magnitude));
     }
-    stack[stack_len++] = root;
-    uint64_t cells = 0u;
-    while (stack_len > 0u && cells != UINT64_MAX) {
-        Atom *atom = stack[--stack_len];
-        if (!atom)
-            continue;
-        if (atom->kind == ATOM_EXPR) {
-            if (petta_semantics_is_open_cons_value(atom)) {
-                cells = petta_memo_size_add(cells, 3u);
-                if (!petta_machine_reserve(
-                        (void **)&stack, &stack_cap,
-                        stack_len + 2u, sizeof(*stack))) {
-                    cells = UINT64_MAX;
-                    break;
-                }
-                stack[stack_len++] = atom->expr.elems[1];
-                stack[stack_len++] = atom->expr.elems[2];
-                continue;
-            }
-            cells = petta_memo_size_add(
-                cells,
-                petta_memo_size_mul(
-                    3u, (uint64_t)atom->expr.len));
-            if (atom->expr.len >
-                (CettaExprLen)(SIZE_MAX - stack_len)) {
-                cells = UINT64_MAX;
-                break;
-            }
-            if (!petta_machine_reserve(
-                    (void **)&stack, &stack_cap,
-                    stack_len + (size_t)atom->expr.len,
-                    sizeof(*stack))) {
-                cells = UINT64_MAX;
-                break;
-            }
-            for (CettaExprIndex index = 0u;
-                 index < atom->expr.len; index++) {
-                stack[stack_len++] = atom->expr.elems[index];
-            }
-            continue;
-        }
-        if (atom->kind != ATOM_GROUNDED)
-            continue;
-        if (atom->ground.gkind == GV_FLOAT ||
-            atom->ground.gkind == GV_RATIONAL) {
-            cells = petta_memo_size_add(cells, 3u);
-        } else if (atom->ground.gkind == GV_INT &&
-                   !petta_memo_swi_integer_is_tagged(
-                       atom->ground.ival)) {
-            uint64_t magnitude = atom->ground.ival < 0
-                ? (uint64_t)(-(atom->ground.ival + 1)) + 1u
-                : (uint64_t)atom->ground.ival;
-            cells = petta_memo_size_add(
-                cells,
-                petta_memo_size_add(
-                    3u, petta_memo_u64_limb_count(magnitude)));
-        } else if (atom->ground.gkind == GV_STRING) {
-            size_t length = atom->ground.slen;
-            if (length == SIZE_MAX) {
-                cells = UINT64_MAX;
-                break;
-            }
-            cells = petta_memo_size_add(
-                cells, petta_memo_size_add(
-                    3u,
-                    (uint64_t)((length + 1u) /
-                               sizeof(uintptr_t))));
-        } else if (atom->ground.gkind == GV_BIGINT) {
-            uint64_t limbs = petta_memo_bigint_limb_count(atom);
-            if (limbs == UINT64_MAX) {
-                cells = UINT64_MAX;
-                break;
-            }
-            cells = petta_memo_size_add(
-                cells, petta_memo_size_add(
-                    3u, limbs));
-        }
+    if (atom->ground.gkind == GV_STRING) {
+        size_t length = atom->ground.slen;
+        if (length == SIZE_MAX)
+            return UINT64_MAX;
+        return petta_memo_size_add(3u, (uint64_t)((length + 1u) / sizeof(uintptr_t)));
     }
-    free(stack);
-    return cells;
+    if (atom->ground.gkind == GV_BIGINT)
+        return petta_memo_size_add(3u, petta_memo_bigint_limb_count(atom));
+    return 0u;
+}
+
+static uint64_t petta_memo_term_size_cells(Atom *root) {
+    return root ? atom_occurrence_weight(root, petta_memo_node_cells) : 0u;
 }
 
 static uint64_t petta_memo_arguments_estimated_bytes(
@@ -26148,82 +26010,37 @@ static uint64_t petta_memo_arguments_estimated_bytes(
     return petta_memo_size_mul(cells, 8u);
 }
 
-static uint64_t petta_memo_unique_argument_variables(Atom *query) {
-    if (!query || query->kind != ATOM_EXPR ||
-        query->expr.len == 0u) {
-        return UINT64_MAX;
-    }
-    Atom **stack = NULL;
-    size_t stack_len = 0u;
-    size_t stack_cap = 0u;
-    VarId *seen = NULL;
-    size_t seen_len = 0u;
-    size_t seen_cap = 0u;
-    if (!petta_machine_reserve(
-            (void **)&stack, &stack_cap,
-            (size_t)query->expr.len - 1u,
-            sizeof(*stack))) {
-        return UINT64_MAX;
-    }
-    for (CettaExprIndex index = 1u;
-         index < query->expr.len; index++) {
-        stack[stack_len++] = query->expr.elems[index];
-    }
+/* The occurrence cost counts every edge. The numbered variables instead
+ * count each logical name once, also when several headers carry its id. */
+static bool petta_memo_variable_failed(const Atom *atom, void *context) {
+    CettaVarMap *names = context;
+    return atom->kind == ATOM_VAR &&
+        !cetta_var_map_lookup(names, atom->var_id) &&
+        !cetta_var_map_add(names, atom->var_id, (Atom *)atom);
+}
 
+static uint64_t petta_memo_unique_argument_variables(Atom *query) {
+    if (!query || query->kind != ATOM_EXPR || query->expr.len == 0u)
+        return UINT64_MAX;
+    CettaVarMap names;
+    cetta_var_map_init(&names);
     bool ok = true;
-    while (stack_len > 0u) {
-        Atom *atom = stack[--stack_len];
-        if (!atom)
-            continue;
-        if (atom->kind == ATOM_VAR) {
-            bool known = false;
-            for (size_t index = 0u; index < seen_len; index++) {
-                if (var_id_eq(seen[index], atom->var_id)) {
-                    known = true;
-                    break;
-                }
-            }
-            if (!known) {
-                if (!petta_machine_reserve(
-                        (void **)&seen, &seen_cap,
-                        seen_len + 1u, sizeof(*seen))) {
-                    ok = false;
-                    break;
-                }
-                seen[seen_len++] = atom->var_id;
-            }
-            continue;
-        }
-        if (atom->kind != ATOM_EXPR)
-            continue;
-        if (atom->expr.len >
-            (CettaExprLen)(SIZE_MAX - stack_len)) {
-            ok = false;
-            break;
-        }
-        if (!petta_machine_reserve(
-                (void **)&stack, &stack_cap,
-                stack_len + (size_t)atom->expr.len,
-                sizeof(*stack))) {
-            ok = false;
-            break;
-        }
-        for (CettaExprIndex index = 0u;
-             index < atom->expr.len; index++) {
-            stack[stack_len++] = atom->expr.elems[index];
-        }
+    for (CettaExprIndex i = 1u; ok && i < query->expr.len; ++i) {
+        bool complete = false;
+        ok = !atom_graph_any_checked(query->expr.elems[i], petta_memo_variable_failed,
+            atom_is_closed, &names, SIZE_MAX, &complete) && complete;
     }
-    free(stack);
-    free(seen);
-    return ok ? (uint64_t)seen_len : UINT64_MAX;
+    uint64_t count = ok ? (uint64_t)names.len : UINT64_MAX;
+    cetta_var_map_free(&names);
+    return count;
 }
 
 /* memo_store retains the canonicalized key.  PeTTa's numbervars/3 turns
  * each distinct key variable into one shared $VAR(N) compound (two cells). */
 static uint64_t petta_memo_key_estimated_bytes(Atom *query) {
     uint64_t base = petta_memo_arguments_estimated_bytes(query);
-    uint64_t variables =
-        petta_memo_unique_argument_variables(query);
+    uint64_t variables = atom_has_vars(query)
+        ? petta_memo_unique_argument_variables(query) : 0u;
     if (base == UINT64_MAX || variables == UINT64_MAX)
         return UINT64_MAX;
     return petta_memo_size_add(
@@ -26368,7 +26185,10 @@ static bool petta_machine_start_tabled_call(
         uint64_t size_limit =
             machine->host.memoized_relation_size_limit_bytes(
                 machine->host.context, head, arity);
-        if (petta_memo_arguments_estimated_bytes(query) > size_limit) {
+        /* Charges are whole words. The saturated byte count reports
+         * overflow or unavailable storage even at the largest limit. */
+        uint64_t bytes = petta_memo_arguments_estimated_bytes(query);
+        if (bytes == UINT64_MAX || bytes > size_limit) {
             if (machine->host.memoized_relation_bypassed) {
                 machine->host.memoized_relation_bypassed(
                     machine->host.context, head, arity);
@@ -26389,15 +26209,17 @@ static bool petta_machine_start_tabled_call(
                   machine->host.context, head, arity)
             : PETTA_MEMO_AGGREGATE_NONE;
     Atom *key_query = query;
-    if (memoized && ground_query &&
+    /* Exact syntax already has its key. Rebuilding the same expression
+     * per path would expand shared arguments before canonicalization. */
+    if (memoized && ground_query && !atom_is_exact_data(query) &&
         machine->host.memoized_relation_float_precision) {
         uint32_t precision =
             machine->host.memoized_relation_float_precision(
                 machine->host.context,
                 query->expr.elems[0]->sym_id,
                 query->expr.len - 1u);
-        key_query = petta_memo_quantized_ground_key(
-            machine, query, precision);
+        key_query = atom_map_syntax_view(&machine->heap, query,
+            petta_memo_quantize_leaf, &precision);
         if (!key_query) {
             *failure = PETTA_MACHINE_STEP_CAPACITY;
             return false;
@@ -32001,8 +31823,14 @@ static inline bool petta_machine_deliver_native_return(
         PettaMachineStep *failure) {
     if (outcome.kind == CETTA_CALL_FAILURE)
         return false;
-    if (outcome.kind == CETTA_CALL_RAISED && outcome.term)
+    if (outcome.kind == CETTA_CALL_RAISED && outcome.term) {
+        if (machine->host.undecided &&
+            machine->host.undecided(machine->host.context, outcome.term)) {
+            *failure = PETTA_MACHINE_STEP_DECLINED;
+            return false;
+        }
         return !recovers && petta_machine_raise_error(machine, outcome.term);
+    }
     if (outcome.kind != CETTA_CALL_VALUE ||
         !cetta_call_outcome_shape_valid(outcome) ||
         cetta_call_result_is_frontier(outcome.result_form))
@@ -32011,6 +31839,11 @@ static inline bool petta_machine_deliver_native_return(
     Atom *value = outcome.term;
     if (atom_is_petta_no_result(value))
         return false;
+    if (machine->host.undecided && atom_is_error(value) &&
+        machine->host.undecided(machine->host.context, value)) {
+        *failure = PETTA_MACHINE_STEP_DECLINED;
+        return false;
+    }
     bool truth = false;
     if (petta_semantics_truth_value(value, &truth))
         value = petta_machine_boolean_value(machine, truth);
@@ -36163,16 +35996,35 @@ static bool petta_machine_push_open_segment(PettaMachineImpl *machine,
 
 /* The call is the whole body of a `once`: its first answer is the once's
  * witness, and the once's commit is the next goal. */
-static bool petta_machine_first_witness_call(
+static bool petta_machine_once_commit_next(
     const PettaMachineImpl *machine) {
-    if (!machine->host.first_witness_portfolio ||
-        machine->goal_len == 0u || machine->choice_len == 0u)
+    if (machine->goal_len == 0u || machine->choice_len == 0u)
         return false;
     const PettaGoal *next = &machine->goals[machine->goal_len - 1u];
     return next->kind == PETTA_GOAL_ONCE_COMMIT &&
            next->choice_index == machine->choice_len - 1u &&
            machine->choices[machine->choice_len - 1u].kind ==
                PETTA_CHOICE_ONCE;
+}
+
+static bool petta_machine_first_witness_call(
+    const PettaMachineImpl *machine) {
+    return machine->host.first_witness_portfolio &&
+        petta_machine_once_commit_next(machine);
+}
+
+/* Only an immediate, unrestricted witness can end an operation on its
+ * first answer. A callee, delayed goal or filtering continuation may
+ * have to consume more candidates before the caller can commit. */
+static bool petta_machine_first_host_answer(PettaMachineImpl *machine,
+                                            const PettaGoal *goal) {
+    bool root = machine->answer_limit == 1u && !machine->goal_len &&
+        goal->first == machine->query &&
+        goal->second && goal->second->kind == ATOM_VAR &&
+        machine->answer_variable && machine->answer_variable->kind == ATOM_VAR &&
+        var_id_eq(goal->second->var_id, machine->answer_variable->var_id);
+    return (root || petta_machine_once_commit_next(machine)) &&
+        goal->second && petta_machine_value_result_admitted(machine, goal->second);
 }
 
 /* The first round's quantum of activations, doubled each round, and the
@@ -36680,6 +36532,15 @@ static bool petta_machine_start_open_term_answers(
         !cetta_open_equation_cursor_activated(open->cursor))
         step = CETTA_OPEN_EQUATION_HANDOFF;
     if (step == CETTA_OPEN_EQUATION_HANDOFF) {
+        if (machine->host.undecided &&
+            cetta_open_equation_cursor_handoff(open->cursor) ==
+                CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN) {
+            machine->terminal = true;
+            machine->terminal_step = PETTA_MACHINE_STEP_DECLINED;
+            *taken_out = true;
+            petta_answer_choice_release(machine, &choice);
+            return false;
+        }
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_OPEN_EQUATION_DECLINED);
         petta_answer_choice_release(machine, &choice);
@@ -38478,7 +38339,26 @@ activation_tail_segment:;
                             returned.result_form != CETTA_CALL_RESULT_COMPLETED_VALUE)
                             return petta_machine_deliver_prepared_return(machine,
                                 returned, goal->second, goal->barrier, false, failure);
-                        if (petta_semantics_truth_value(returned.term, &truth)) {
+                        if (machine->host.undecided) {
+                            if (returned.term->kind != ATOM_GROUNDED ||
+                                returned.term->ground.gkind != GV_BOOL) {
+                                if (machine->host.undecided(
+                                        machine->host.context, returned.term)) {
+                                    *failure = PETTA_MACHINE_STEP_DECLINED;
+                                    return false;
+                                }
+                            }
+                            truth = returned.term->ground.bval;
+                            CettaExprIndex child = truth ? 2u : 3u;
+                            selected = (PettaIfBranchSelection){
+                                .branch = source->expr.elems[child],
+                                .plan = petta_plan_child(goal->plan, child),
+                                .activation_source_bit = truth
+                                    ? PETTA_ACTIVATION_SOURCE_SECOND
+                                    : PETTA_ACTIVATION_SOURCE_THIRD,
+                            };
+                            decided = true;
+                        } else if (petta_semantics_truth_value(returned.term, &truth)) {
                             CettaExprIndex child = truth ? 2u : 3u;
                             selected = (PettaIfBranchSelection){
                                 .branch = source->expr.elems[child],
@@ -43960,6 +43840,10 @@ static bool petta_machine_try_ready_if_select(
         !cond_root.skeleton)
         return false;
     bool truth = false;
+    if (machine->host.undecided &&
+        (cond_root.skeleton->kind != ATOM_GROUNDED ||
+         cond_root.skeleton->ground.gkind != GV_BOOL))
+        return false;
     bool decided = petta_semantics_truth_value(cond_root.skeleton, &truth);
     if (!decided) {
         if (machine->host.if_keeps_undecided_call)
@@ -47076,6 +46960,17 @@ static bool petta_machine_dispatch_goal(
     }
 
     if (goal.kind == PETTA_GOAL_IF_SELECT) {
+        if (machine->host.undecided) {
+            if (first->kind != ATOM_GROUNDED ||
+                first->ground.gkind != GV_BOOL) {
+                if (machine->host.undecided(machine->host.context, first)) {
+                    *failure = PETTA_MACHINE_STEP_DECLINED;
+                    return false;
+                }
+            }
+            return petta_machine_dispatch_if_selected(
+                machine, &goal, first->ground.bval, first, failure);
+        }
         bool truth = false;
         /*
          * Each successful PeTTa condition result is compared with `true`.
@@ -47171,6 +47066,25 @@ static bool petta_machine_dispatch_goal(
          * operation through equations even when the global registry calls
          * it pure (for example a PeTTa definition of `//`). */
         CettaCallOutcome outcome;
+        if (direct && machine->host.undecided) {
+            bool wrong_kind = false;
+            if (head_id != g_builtin_syms.op_eq) {
+                wrong_kind = first->expr.len != 3u ||
+                    first->expr.elems[1]->kind != ATOM_GROUNDED ||
+                    first->expr.elems[1]->ground.gkind != GV_INT ||
+                    first->expr.elems[2]->kind != ATOM_GROUNDED ||
+                    first->expr.elems[2]->ground.gkind != GV_INT;
+            } else if (first->expr.len == 3u &&
+                       (atom_is_error(first->expr.elems[1]) ||
+                        atom_is_error(first->expr.elems[2]))) {
+                wrong_kind = true;
+            }
+            if (wrong_kind &&
+                machine->host.undecided(machine->host.context, first)) {
+                *failure = PETTA_MACHINE_STEP_DECLINED;
+                return false;
+            }
+        }
         if (direct &&
             petta_machine_grounded_call_checked(
                 machine, head,
@@ -47179,6 +47093,11 @@ static bool petta_machine_dispatch_goal(
                 goal.arguments_cast)) {
             return petta_machine_deliver_native_return(machine, outcome,
                 second, goal.barrier, false, false, failure);
+        }
+        if (direct && machine->host.undecided &&
+            machine->host.undecided(machine->host.context, first)) {
+            *failure = PETTA_MACHINE_STEP_DECLINED;
+            return false;
         }
         /* Values a cast operation does not reduce leave its call as it is,
          * HE's NotReducible: the call over them is its value. */
@@ -47351,7 +47270,7 @@ static bool petta_machine_dispatch_goal(
             ? machine->host.evaluate_planned(
                   machine->host.context, machine->space, &machine->heap,
                   first, &rest_plan, &host_environment, outcomes, &end,
-                  &host_delay)
+                  &host_delay, petta_machine_first_host_answer(machine, &goal))
             : machine->host.evaluate(
                   machine->host.context, machine->space, &machine->heap,
                   first, &host_environment, outcomes, &end, &host_delay);
@@ -47382,11 +47301,29 @@ static bool petta_machine_dispatch_goal(
         }
         if (end.kind != CETTA_CALL_RAISED)
             return false;
+        if (machine->host.undecided &&
+            machine->host.undecided(machine->host.context, end.term)) {
+            *failure = PETTA_MACHINE_STEP_DECLINED;
+            return false;
+        }
         if (!petta_machine_raise_error(machine, end.term)) {
             *failure = PETTA_MACHINE_STEP_CAPACITY;
             return false;
         }
         return true;
+    }
+    if (evaluated && machine->host.undecided) {
+        for (CettaCount i = 0u; i < outcomes->len; i++) {
+            Atom *ans = outcomes->items[i].atom;
+            if (atom_is_error(ans) &&
+                machine->host.undecided(machine->host.context, ans)) {
+                bindings_free(&host_environment);
+                outcome_set_free(outcomes);
+                free(outcomes);
+                *failure = PETTA_MACHINE_STEP_DECLINED;
+                return false;
+            }
+        }
     }
     if (evaluated) {
         evaluated = petta_machine_factor_outcome_prefixes(

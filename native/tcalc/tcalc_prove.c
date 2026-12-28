@@ -1,4 +1,5 @@
 #include "tcalc_binder.h"
+#include "tcalc_cursor.h"
 #include "tcalc_context.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"

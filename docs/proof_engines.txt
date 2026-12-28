@@ -29,8 +29,10 @@ Examples from the checkout
   ./cetta --lang hol --profile open tests/hol_light/fixtures/d1-minimal.hrs
   ./cetta --lang mg tests/megalodon/verdict/checked-identity.mg
 
-Without --profile open, the Lean checker uses the standard axiom policy and
-declines exports that introduce other axioms.
+The native Lean checker defaults to --profile standard and declines exports
+that introduce other axioms. The generated checker defaults to --policy open.
+Pass --policy standard to tools/check_lean_export.metta to restrict its
+assumptions to the same three axioms. Both checkers also support sealed.
 
 LeanStats on standard error reports the checking work and the proof
 steps. The maxima are for individual completed declaration
@@ -39,6 +41,12 @@ refer to the input stream. A failed record can be identified separately
 in the explanation. The peak counts live terms in the shared store,
 including temporary terms before collection. Measure peak resident
 memory separately to include indexes, buffers and proof graphs.
+
+For runs using parallel waves, wave_workers gives the largest team
+available to a wave, including the caller. A wave need not occupy every
+worker. waves_fallback counts waves that ran serially after a setup
+failure. These contribute to waves_serial and items_serial. Small waves
+assigned to the caller by design do not count as fallbacks.
 
 What the checkers do
 --------------------
@@ -52,7 +60,7 @@ What the checkers do
               The reader uses meta.format.version. Format 3.1.0
               defaults to the historical Lean 4.36 rules. It recognizes
               Lean 4.37.0-rc1, 4.37.0 and 4.37.1 as the intermediate
-              edition, and 4.38.0-rc1 and 4.38.0 as the new edition.
+              edition, and 4.38.0-rc1, 4.38.0-rc2 and 4.38.0 as the new edition.
               The release tag may include a full commit identifier.
               Repeated compiler labels must select the same edition.
               Format 3.2.0 selects the Lean 4.38 rules directly.
@@ -224,6 +232,7 @@ this from the checkout.
 The number sets the work available per question. The last line and
 the process exit status describe the outcome.
 
+  (Verified 0)                        0  a valid header alone, with no assumptions
   (Verified 12)                       0  accepted 12 declarations
   (Verified 12 (Assuming (("ax"))))   0  conditional on the extra axiom ax
   (Refused 3 LINE)                    1  refused the record after 3 declarations
@@ -244,9 +253,19 @@ the original declarations with the kernel and driver alone.
 This route relies on CeTTa, its input reader, the two PeTTa programs
 and the tables in lib/proof/StandardAxioms.metta and LiteralLaws.metta.
 It checks the statement and prerequisites for the three standard
-axioms. The PeTTa driver has incomplete search coverage and
-a stricter projection check for structures whose sort can be Prop
-under some universe assignments and Type under others.
+axioms. PeTTa search is incomplete. In the 4.36 and 4.37 profiles,
+the portable reader checks the universe of a projection together with
+its receiver. At every assignment where the receiver is a proof, the
+field must also be a proof. This includes each earlier field used by
+the rest of the constructor telescope. For a field of sort m and a
+receiver of sort l the test is imax m l = max m l. The 4.38 profile
+uses the permissions of the admitted declaration.
+
+A box and its field can both live in Sort u. In that case the portable
+reader permits the projection for a variable u. A data field living in
+Sort 1 fails the same test when the box can live in Prop. The separate
+packet format still requires the older unconditional proof evidence
+when the receiver may live in Prop.
 
 The export search also writes proof packets for the Lean evidence
 reader. Build the matching leanEvidence executable from the updated
@@ -261,11 +280,10 @@ For a directory of Arena exports with good/ and bad/ subdirectories, run
   python3 tests/lean/metta_kernel/check_lean_kernel.py ./cetta --arena DIR
 
 The runner writes each proof to a temporary file and replays it in a
-fresh PeTTa process. A positive case must verify. A negative case must
-give Refused or Unproved with the same verdict on replay. The runner
-reports timeouts, missing answers and unread files as failures.
-Add --require-refusal to require explicit refusal of every negative
-case. The runner reports an unproved negative as OPEN in both modes.
+fresh PeTTa process. Positive cases must verify and negative cases must
+receive an explicit refusal. Either cases permit either decision. The two
+processes must agree. An unproved case is reported as OPEN and fails the
+run, as do timeouts, missing answers and unread files.
 To exercise this gate on SWI-PeTTa, run
 
   python3 tests/lean/metta_kernel/check_lean_kernel.py \
@@ -545,13 +563,15 @@ permits either outcome. Label each extracted suite directory separately.
   python3 tests/lean/qualify_gslt.py ./cetta METTAPEDIA \
     --arena current=CURRENT --output decisions.jsonl
 
-The generated checker implements Lean 4.38. The options --hostile, --conversions
-and --versions also exercise historical cases. They expose differences
-in earlier editions, including the universe of quotients and elimination
-from indexed propositions. Older encoding versions do not select older
-semantics. Run the generated checker on fresh 4.38 exports with
+The generated checker selects the 4.36, 4.37 and 4.38 profiles as
+described in docs/lean_export_check.txt. Format 3.1.0 uses the build
+label when present. A first declaration carrying explicit features
+selects the transitional 4.38 profile. Format 3.2.0 uses the explicit
+permissions throughout. The options --hostile, --conversions and
+--versions compare additional controls. An undecided case contributes
+no decision. Repeat --bin to check fresh exports across releases.
 
-  python3 tests/lean/check_release_exports.py --gslt ./cetta --bin LEAN_438_BIN
+  python3 tests/lean/check_release_exports.py --gslt ./cetta --bin LEAN_BIN
 
 For fresh sealed exports and proof mutations, repeat --bin for each
 Lean toolchain. Each directory must include leanexport and leanchecker.
@@ -560,7 +580,45 @@ of a changed proof that the export has.
 
   python3 tests/lean/check_release_exports.py --native ./cetta --bin LEAN_BIN
 
-The performance ladder accepts an optional set of archived inputs.
+The dependent-pair case uses two universes. Its second projection
+returns a value at B p.1. Replacing the projection by p.1 would give
+it type A. The checkers distinguish the two local type families and
+report the affected definition. Pass --petta with the CeTTa executable
+or examples/lean_petta_swi/swi_petta_cli.sh to check the original
+witnesses and independently replay the refusal.
+
+Check an exported theorem and its dependencies
+-----------------------------------------------
+
+Select a theorem with leanexport in a built Lean project. For example,
+in the Lean project of MeTTapedia, run
+
+  module=Mettapedia.Languages.Lean.Spec.DeclarationGrowth
+  lake env leanexport "$module" -- "$module.install" > install.ndjson
+
+In the CeTTa checkout, pass the path to the export and the expected
+name of its final theorem. For an example already in the checkout, run
+
+  python3 tests/lean/check_selected.py ./cetta \
+    tests/lean/metta_kernel/data/axioms.ndjson every_class --gslt --petta
+
+The native reader checks the named root under the standard policy.
+The script changes the last theorem by putting its statement in the
+place of its proof. Every requested reader must reject at that record.
+A missing answer, including a work limit, fails the comparison.
+
+The --gslt option builds the checker from the language definition.
+The report separates preparation time from each invocation. The native
+root can use only a subset of the axioms admitted by the whole file.
+The --petta option needs both PeTTa hosts. Each host checks the other
+one's witnesses, including the refusal and the accepted prefix of the
+changed file. The result is one JSON object on standard output.
+
+The performance ladder checks the workload and answer digests. The
+answer includes the number of questions, including checks of the
+recursor headers and comparisons under binders. Work and calls are
+reported separately from elapsed time. The ladder accepts an optional
+set of archived inputs.
 When their Lean release differs from that of the local test generators,
 supply its matching stock checker separately.
 

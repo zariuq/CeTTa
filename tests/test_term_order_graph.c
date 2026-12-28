@@ -275,6 +275,64 @@ static void uniqueness_hash_domains(Arena *arena) {
     term_graph_release(graph);
 }
 
+static uint64_t one_occurrence(const Atom *node) {
+    (void)node;
+    return 1u;
+}
+
+static Atom *map_float(Arena *dst, Atom *leaf, void *count) {
+    if (leaf->kind != ATOM_GROUNDED || leaf->ground.gkind != GV_FLOAT)
+        return leaf;
+    ++*(size_t *)count;
+    return atom_float(dst, round(leaf->ground.fval));
+}
+
+/* The allocation order, the order in which inputs are read, and the
+ * number of occurrences of a repeated answer are independent. */
+static void occurrence_copy_case(void) {
+    Arena source, copy;
+    arena_init_detached(&source);
+    arena_init_detached(&copy);
+    Atom *a = atom_int(&source, 7), *b = atom_int(&source, 11);
+    Atom *pair = atom_expr2(&source, a, b);
+    Atom *twin = atom_expr2(&source, a, b);
+    Atom *other = atom_expr2(&source, b, a);
+    assert(pair != twin && atom_is_exact_data(pair));
+    Atom *data = atom_expr3(&source, pair, twin, other);
+    Atom *owned = atom_copy_value(&copy, data);
+    assert(owned && atom_eq(data, owned));
+    assert(owned->expr.elems[0] == owned->expr.elems[1]);
+    assert(owned->expr.elems[0] != owned->expr.elems[2]);
+    assert(owned->expr.elems[0] != pair && owned->expr.elems[0] != twin);
+    assert(atom_occurrence_weight(data, one_occurrence) == 10u);
+    assert(atom_occurrence_weight(owned, one_occurrence) == 10u);
+    Atom *unknown = atom_var(&source, "$x");
+    assert(!atom_is_exact_data(atom_expr2(&source, a, unknown)));
+    assert(!atom_is_exact_data(atom_he_evaluated_copy(&source, pair)));
+    Atom unmarked = *data;
+    unmarked.structural_facts &= ~ATOM_STRUCTURAL_FACTS_VALID;
+    assert(!atom_is_exact_data(&unmarked));
+    Atom *number = atom_float(&source, 1.25);
+    Atom *t = atom_expr2(&source, a, number);
+    assert(!atom_is_exact_data(t));
+    for (unsigned i = 0u; i < 40u; i++)
+        t = atom_expr2(&source, t, t);
+    size_t visited = 0;
+    Atom *view = atom_map_syntax_view(&copy, t, map_float, &visited);
+    assert(visited == 1u && view);
+    assert(atom_occurrence_weight(view, one_occurrence) == (UINT64_C(1) << 42) - 1u);
+    for (unsigned i = 0u; i < 40u; i++) {
+        assert(view->expr.elems[0] == view->expr.elems[1]);
+        view = view->expr.elems[0];
+    }
+    assert(view->expr.elems[0] == a && view->expr.elems[1]->ground.fval == 1.0);
+    assert(number->ground.fval == 1.25);
+    arena_free(&source);
+    assert(owned->expr.elems[0]->expr.elems[0]->ground.ival == 7);
+    assert(owned->expr.elems[2]->expr.elems[0]->ground.ival == 11);
+    arena_free(&copy);
+}
+
 /* The two roots unfold to exponentially many occurrences; hashing reads
  * their shared physical nodes once, without recursive C calls. */
 static void shared_hash_case(void) {
@@ -288,6 +346,7 @@ static void shared_hash_case(void) {
     uint64_t first, second;
     assert(atom_spread_hash(left, &first) && atom_spread_hash(right, &second));
     assert(first == second);
+    assert(atom_occurrence_weight(left, one_occurrence) == UINT64_MAX);
     arena_free(&arena);
 }
 
@@ -571,6 +630,7 @@ int main(void) {
     rational_order_laws(&arena);
     uniqueness_hash_domains(&arena);
     shared_hash_case();
+    occurrence_copy_case();
     arena_free(&arena);
     symbol_table_free(&symbols);
     g_symbols = NULL;

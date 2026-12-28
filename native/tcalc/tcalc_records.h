@@ -4,6 +4,7 @@
 #define CETTA_TCALC_RECORDS_H
 
 #include "tcalc_core.h"
+#include "../mam/cetta_mam_compact_index.h"
 #ifdef TC_MOVE_TABLES
 #include <stdlib.h>
 #include <string.h>
@@ -76,6 +77,60 @@ static inline TcTerm tc_expression_label(int64_t word) {
     return (TcTerm)((uint64_t)word >> 32);
 }
 
+/* Inline small-tuple encoding (opt-in per table via tc_terms_enable_inline_small)
+ * and overflow-slot hint bit (ParentIndex.Siblings):
+ *   - Every ordinary live TcTerm ID is strictly < TC_HALF = (1u << 31), so bit 31
+ *     of TcNode.head, TcNode.start, and the low 32 bits of expression TcNode.value
+ *     are free.
+ *   - When (n->head & TC_INLINE_FLAG) is clear (all legacy tables, arity >= 4,
+ *     TC_NODE_NUMBER, non-expressions, or any item >= TC_HALF), TcNode is bit-for-bit
+ *     identical to the external t->item[] layout.
+ *   - When (n->head & TC_INLINE_FLAG) is set (length <= 3, all items < TC_HALF):
+ *       items[0] = tc_expression_label(n->value)
+ *       items[1] = n->start & ~TC_INLINE_HEAD_SYM
+ *       items[2] = n->head  & ~TC_INLINE_FLAG
+ *       head_sym = (n->start & TC_INLINE_HEAD_SYM) ? items[0] : 0
+ *   - TC_PARENT_HAS_SLOT (bit 31 of low-32 expression TcNode.value) is a monotone
+ *     write-once hint recording that at least one sibling expression anchored at
+ *     this child was inserted into the overflow hash table. */
+#define TC_INLINE_FLAG     (UINT32_C(1) << 31)
+#define TC_INLINE_HEAD_SYM (UINT32_C(1) << 31)
+#define TC_PARENT_HAS_SLOT (UINT32_C(1) << 31)
+
+static inline __attribute__((always_inline)) TcTerm tc_expression_parent(int64_t word) {
+    return (TcTerm)((uint32_t)word & ~TC_PARENT_HAS_SLOT);
+}
+
+static inline __attribute__((always_inline)) bool tc_expression_has_slot(int64_t word) {
+    return (((uint32_t)word) & TC_PARENT_HAS_SLOT) != 0;
+}
+
+static inline __attribute__((always_inline)) TcTerm tc_inline_item_words(
+        int64_t value, uint32_t start, uint32_t head, uint32_t i) {
+    if (i == 0) return tc_expression_label(value);
+    if (i == 1) return start & ~TC_INLINE_HEAD_SYM;
+    return head & ~TC_INLINE_FLAG;
+}
+
+static inline __attribute__((always_inline)) TcTerm tc_head_sym_words(
+        int64_t value, uint32_t start, uint32_t head) {
+    if (head & TC_INLINE_FLAG)
+        return (start & TC_INLINE_HEAD_SYM) ? tc_expression_label(value) : 0u;
+    return head;
+}
+
+static inline __attribute__((always_inline)) bool tc_node_is_inline(const TcNode *n) {
+    return (n->head & TC_INLINE_FLAG) != 0;
+}
+
+static inline __attribute__((always_inline)) TcTerm tc_node_head_sym(const TcNode *n) {
+    return tc_head_sym_words(n->value, n->start, n->head);
+}
+
+static inline __attribute__((always_inline)) TcTerm tc_node_item_inline(const TcNode *n, uint32_t i) {
+    return tc_inline_item_words(n->value, n->start, n->head, i);
+}
+
 /* Whoever keeps notes about the terms of a table by their numbers. A
  * collection gives the numbers of the terms it drops to other terms and
  * moves the items of the terms it keeps, and tells each reader so. */
@@ -84,16 +139,30 @@ typedef struct TcTermReader {
     void (*collected)(struct TcTermReader *);
 } TcTermReader;
 
+typedef struct { uint32_t hash; TcTerm id; } TcExtraKey;
+
 struct TcTerms {
     TcNode *node;
-    size_t nodes, node_cap, live;
-    TcTerm recycled;
+    size_t nodes;
     uint32_t *item;
+    size_t base_nodes;
+    const void *base;
+    size_t node_cap, live;
+    TcTerm recycled, recycled_min, recycled_max;
+    TcTerm *dirty_anchor;
+    size_t dirty_anchors, dirty_anchor_cap;
+    TcTerm *reused;
+    size_t reused_len, reused_cap;
     size_t items, item_cap;
     char *byte;
     size_t bytes, byte_cap;
     uint64_t *slot; /* high half is hash, low half is term id */
     size_t slots, indexed;
+    CettaMamBucket10 *buckets; /* optional 10-way SWAR compact index */
+    size_t bucket_count, bucket_overflows, compact_deletes;
+    TcExtraKey *extra_keys; /* side keys from tc_index_term (digit twins, custom hashes) */
+    size_t extra_keys_len, extra_keys_cap;
+    bool compact_index;
     uint32_t *seen;
     TcTerm *seen_value;
     size_t seen_cap;
@@ -106,9 +175,15 @@ struct TcTerms {
     bool failed;
     bool measure;
     bool has_binding;
+    bool track_new;
+    bool dirty_anchor_overflow;
+    bool reused_overflow;
+    bool extra_indexed;
     /* A compiled rule image marks its binder forms by integers. In every
      * other table an integer at the head of an expression is a field. */
     bool integer_marks;
+    uint32_t track_anchor_limit; /* record dirty weak-parent anchors strictly below this ID (0 = off) */
+    uint32_t track_reused_limit; /* record popped recycled IDs strictly below this ID (0 = off) */
     TcTerm tracked_head;
     TcTerm tracked_keys[TC_TRACKED_SLOTS];
     unsigned tracked_count;
@@ -127,7 +202,28 @@ struct TcTerms {
     void (*free_solver)(void *);
     /* The natural numbers, once a program has named their constructors (tcalc_digits.c). */
     void *digits;
+    /* Opt-in per-table inline 0..3 items inside 32-byte TcNode (non-program stores). */
+    bool inline_small;
+    uint32_t programs;  /* programs borrowing the offset representation */
+    /* Cached base pointers for read-only-prefix overlays; placed at tail so
+     * standalone Cache Line 0 (node..live..recycled) and Cache Line 2 (slot..buckets) stay intact. */
+    const TcNode *base_node;
+    const uint32_t *base_item;
+    size_t base_items;
+    bool base_simple; /* !base->extra_indexed && !base->digits, synced on overlay attach/reset */
+    bool last_collect_preserved_prefix; /* last collection preserved prior prefix liveness and item offsets */
+    bool last_collect_has_prefix;       /* last collection committed all survivors into an active prefix */
 };
+
+/* Programs and the full higher-order solver both index a single node array
+ * and use item offsets. Neither reader may bind to an overlay or to packed rows. */
+static inline bool tc_has_item_offsets(const TcTerms *terms) {
+    return terms && !terms->base_nodes && !terms->inline_small;
+}
+
+/* Enable inline 0..3 expression items on an empty standalone store without
+ * digits, programs or attached readers. Refusal leaves the table unchanged. */
+bool tc_terms_enable_inline_small(TcTerms *);
 
 /* The term that stands for the half of a number. It is made if the table does not have it, and then no address in the
  * table changes: who only reads the terms can not tell. Zero without memory. */
@@ -139,7 +235,32 @@ static inline TcTerm tc_read_item(const TcTerms *t, size_t at) {
     return item < TC_HALF ? item : tc_half(t, item);
 }
 
-static inline bool tc_is_number(const TcTerms *t, TcTerm term) { return (t->node[term].ground & TC_NODE_NUMBER) != 0; }
+/* Read-only base-prefix overlay helpers (implemented in tcalc_binder.c). */
+const TcNode *tc_overlay_node(const TcTerms *, TcTerm id);
+TcTerm tc_overlay_item(const TcTerms *, TcTerm id, uint32_t i);
+const char *tc_overlay_bytes(const TcTerms *, TcTerm id, size_t *length);
+bool tc_overlay_same_leaf(const TcTerms *, TcTerm id, uint8_t kind, uint32_t length, int64_t value, const char *bytes);
+bool tc_overlay_has_items(const TcTerms *, TcTerm id, const TcTerm *items, uint32_t count);
+TcTerm tc_overlay_find_leaf(const TcTerms *, uint32_t hash, uint8_t kind, uint32_t length, int64_t value, const char *bytes);
+TcTerm tc_overlay_find_expr(const TcTerms *, const TcTerm *items, uint32_t count, TcTerm anchor);
+TcTerm tc_overlay_find_expr_hashed(const TcTerms *, const TcTerm *items, uint32_t count, uint32_t hash);
+
+/* Overlay-aware read helpers: for standalone tables base_nodes == 0, so
+ * every lookup stays in t->node with one predicted-not-taken branch. */
+static inline size_t tc_total_nodes(const TcTerms *t) {
+    return t->base_nodes + t->nodes;
+}
+
+static inline __attribute__((always_inline)) const TcNode *tc_node_ro(const TcTerms *t, TcTerm id) {
+    if (id < t->base_nodes) return tc_overlay_node(t, id);
+    return t->node + (id - t->base_nodes);
+}
+
+static inline bool tc_is_number(const TcTerms *t, TcTerm term) {
+    if (term < t->base_nodes && t->base_node)
+        return (t->base_node[term].ground & TC_NODE_NUMBER) != 0;
+    return (t->node[term - t->base_nodes].ground & TC_NODE_NUMBER) != 0;
+}
 
 /* The number that is a list of these two items. TC_HALF if they are none, and zero without memory. */
 __attribute__((cold)) TcTerm tc_digit_on(TcTerms *, const TcTerm *items);
@@ -157,6 +278,25 @@ void tc_digits_free(void *);
 TcTerm tc_add_number(TcTerms *, TcTerm name, uint32_t half, uint32_t hash, bool looked_at);
 /* One more place in the index for a term, by another hash. */
 bool tc_index_term(TcTerms *, TcTerm, uint32_t hash);
+/* Incremental collection logs: record weak-parent writes and popped recycled ids.
+ * On cap overflow or allocation failure they fall back to full scans without failing. */
+void tc_terms_note_dirty_anchor(TcTerms *, TcTerm anchor);
+void tc_terms_note_reused(TcTerms *, TcTerm id);
+/* Optional generic MAM compact bucket index selection and rehashing. */
+bool tc_terms_default_compact_index(void);
+TcTerms *tc_terms_new_compact(bool compact);
+bool tc_compact_rehash(TcTerms *, size_t target_buckets);
+/* Set binder epoch state for deterministic rollover testing. */
+struct TcBinder;
+void tc_binder_set_epoch_for_rollover(struct TcBinder *, uint32_t epoch);
+
+/* The items as the digits of a number to the base of an odd word drawn at random,
+ * of which the high half is taken. Shared by interning and incremental unindexing. */
+static inline __attribute__((always_inline)) uint32_t tc_items_hash(const TcTerm *items, uint32_t count) {
+    uint64_t h = count;
+    for (uint32_t i = 0; i < count; ++i) h = (h + items[i]) * UINT64_C(0xbf58476d1ce4e5b9);
+    return (uint32_t)(h >> 32);
+}
 
 /* A setting for tests. With TC_MOVE_TABLES=N every addition gives the
  * table another place, and its old memory is overwritten and freed. A new
@@ -185,7 +325,7 @@ static inline void *tc_moved(void *table, size_t entries, size_t capacity, size_
 }
 
 static inline uint8_t tc_node_param_mask(const TcTerms *t, TcTerm id) {
-    return id && id < t->nodes ? (t->node[id].binding & TC_NODE_PARAM_MASK) : TC_NODE_PARAM_OTHER;
+    return id && id < tc_total_nodes(t) ? (tc_node_ro(t, id)->binding & TC_NODE_PARAM_MASK) : TC_NODE_PARAM_OTHER;
 }
 
 static inline TcTerm tc_largest_item(const TcTerm *items, uint32_t n) {
@@ -200,7 +340,8 @@ static inline TcTerm tc_largest_item(const TcTerm *items, uint32_t n) {
  * have some: no expression is a part of itself, so it never matches. */
 static inline TcTerm tc_parent_anchor(const TcTerms *t, const TcTerm *items, uint32_t n) {
     TcTerm largest = tc_largest_item(items, n);
-    return t->node[largest].kind == TC_EXPRESSION ? largest : 0;
+    if (largest < t->base_nodes) return 0;
+    return t->node[largest - t->base_nodes].kind == TC_EXPRESSION ? largest : 0;
 }
 
 /* The compiled dispatcher selects rules by authored ID. */

@@ -517,7 +517,7 @@ static bool delta_list(Explorer *x, TcOutcomes *o) {
         for (uint32_t i = 0; i < n; i++) pos[i] = i;
         bool ok;
         {
-            AtomOrder order = {nodes, x->terms->nodes, o->atom + start, o->atom + start, n, false};
+            AtomOrder order = {x->terms, o->atom + start, o->atom + start, n, false};
             ok = sort_positions(&order, pos, n);
         }
         for (uint32_t i = 0; ok && i < n; i++) sorted[i] = o->atom[start + pos[i]];

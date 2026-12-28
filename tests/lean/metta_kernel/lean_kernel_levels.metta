@@ -95,4 +95,12 @@
   (collapse (kernel:same-joins (IMax (u) (v)) (IMax (Max (v) (u)) (v)))) false)
 !(holds "the general comparison still detects that equality"
   (collapse (kernel-says (IMax (u) (v)) (IMax (Max (v) (u)) (v)))))
+; Before comparing the whole maximum, test its summands in isolation.
+; The extra constant introduced by Succ can mask a boundary error here.
+!(answers "one is at most an arbitrary parameter plus one"
+  (collapse (kernel:do (AtLeast () (Atom Constant 1)) (Atom 0 1))) true)
+!(answers "two need not be at most an arbitrary parameter plus one"
+  (collapse (kernel:do (AtLeast () (Atom Constant 2)) (Atom 0 1))) false)
+!(answers "two is at most a positive parameter plus one"
+  (collapse (kernel:do (AtLeast ((Sign 0 true)) (Atom Constant 2)) (Atom 0 1))) true)
 !(summary levels)

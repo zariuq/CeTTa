@@ -149,6 +149,105 @@ typedef struct {
 
 static const char *diag_mismatch(FastKernel *k, DiagState *st, FExpr a, FExpr b);
 
+static bool diag_nat_to_big(const FastKernel *k, FExpr e, CettaBigInteger *out) {
+    const FastExpr *nd = fk_node(k, e);
+    if (nd->tag != FE_NAT) return false;
+    return (nd->flags & FE_F_SMALL_NAT) ? cetta_big_set_i64(out, (int64_t)nd->a)
+                                        : cetta_big_abs(out, fk_big_ptr(k, nd->a));
+}
+
+/* Official Lean evaluates certain Nat.* names even when declared opaque or axiom.
+ * CeTTa never grants an unverified equation for them, so matching claims stay
+ * declined; however, when the reference arithmetic interpretation also disagrees
+ * with the claimed numeral (e.g. u64 wraparound, negative subtraction, or
+ * non-reducible exponent >= 2^32), refuse explicitly. */
+static bool diag_opaque_nat_disagrees(FastKernel *k, FExpr a, FExpr b) {
+    if (!fk_naturals_installed(k)) return false;
+    FExpr app = 0, num = 0;
+    if (fk_node(k, a)->tag == FE_APP && fk_node(k, b)->tag == FE_NAT) { app = a; num = b; }
+    else if (fk_node(k, b)->tag == FE_APP && fk_node(k, a)->tag == FE_NAT) { app = b; num = a; }
+    else return false;
+
+    const FastExpr *napp = fk_node(k, app);
+    FExpr f1 = napp->a, v_e = napp->b;
+    if (fk_node(k, f1)->tag != FE_APP || fk_node(k, v_e)->tag != FE_NAT) return false;
+    FExpr h_e = fk_node(k, f1)->a, u_e = fk_node(k, f1)->b;
+    const FastExpr *nh = fk_node(k, h_e);
+    if (nh->tag != FE_CONST || nh->extra != 0u || fk_node(k, u_e)->tag != FE_NAT) return false;
+
+    const FastDecl *d = fk_find_decl(k, nh->a);
+    if (!d || (d->kind != LD_OPAQUE && d->kind != LD_AXIOM) || d->params_count != 0u || d->arithmetic != 0u)
+        return false;
+    if (d->name >= k->names_len) return false;
+    const FastName *fn = &k->names[d->name];
+    if (fn->kind != FN_STR || fn->parent != k->n_nat) return false;
+
+    const char *s = fk_bytes_ptr(k, fn->off);
+    uint32_t len = fn->len_hi;
+    enum { OP_NONE = 0, OP_ADD, OP_SUB, OP_POW, OP_SHL } op = OP_NONE;
+    if (len == 3u && !memcmp(s, "add", 3u)) op = OP_ADD;
+    else if (len == 3u && !memcmp(s, "sub", 3u)) op = OP_SUB;
+    else if (len == 3u && !memcmp(s, "pow", 3u)) op = OP_POW;
+    else if (len == 9u && !memcmp(s, "shiftLeft", 9u)) op = OP_SHL;
+    else return false;
+
+    CettaBigInteger u, v, n, res;
+    cetta_big_init(&u); cetta_big_init(&v); cetta_big_init(&n); cetta_big_init(&res);
+    bool disagrees = false;
+    if (diag_nat_to_big(k, u_e, &u) && diag_nat_to_big(k, v_e, &v) && diag_nat_to_big(k, num, &n)) {
+        if (op == OP_ADD) {
+            if (cetta_big_operation(CETTA_EXACT_INTEGER_V1_ADD, &res, &u, &v))
+                disagrees = (cetta_big_cmp(&res, &n) != 0);
+        } else if (op == OP_SUB) {
+            if (cetta_big_cmp(&u, &v) <= 0)
+                disagrees = (cetta_big_sign(&n) != 0);
+            else if (cetta_big_operation(CETTA_EXACT_INTEGER_V1_SUB, &res, &u, &v))
+                disagrees = (cetta_big_cmp(&res, &n) != 0);
+        } else if (op == OP_POW) {
+            uint64_t vb = 0;
+            if (cetta_big_bit_length(&v, &vb)) {
+                if (vb > 32u) {
+                    disagrees = true;
+                } else if (cetta_big_sign(&v) == 0) {
+                    CettaBigInteger one; cetta_big_init(&one);
+                    if (cetta_big_set_i64(&one, 1)) disagrees = (cetta_big_cmp(&n, &one) != 0);
+                    cetta_big_free(&one);
+                } else if (cetta_big_sign(&u) == 0) {
+                    disagrees = (cetta_big_sign(&n) != 0);
+                } else {
+                    disagrees = (cetta_big_sign(&n) == 0);
+                }
+            }
+        } else if (op == OP_SHL) {
+            if (cetta_big_sign(&u) == 0) {
+                disagrees = (cetta_big_sign(&n) != 0);
+            } else if (cetta_big_sign(&n) == 0) {
+                disagrees = true;
+            } else {
+                uint64_t ub = 0, vb = 0, nb = 0;
+                int64_t sh = 0;
+                if (cetta_big_bit_length(&u, &ub) && cetta_big_bit_length(&v, &vb) &&
+                    cetta_big_bit_length(&n, &nb)) {
+                    if (vb > 32u || !cetta_big_fits_i64(&v, &sh) || sh < 0 ||
+                        (uint64_t)sh >= nb || ub + (uint64_t)sh != nb) {
+                        disagrees = true;
+                    } else {
+                        CettaBigInteger two, pow2;
+                        cetta_big_init(&two); cetta_big_init(&pow2);
+                        if (cetta_big_set_i64(&two, 2) &&
+                            cetta_big_pow(&pow2, &two, (uint64_t)sh) &&
+                            cetta_big_operation(CETTA_EXACT_INTEGER_V1_MUL, &res, &u, &pow2))
+                            disagrees = (cetta_big_cmp(&res, &n) != 0);
+                        cetta_big_free(&two); cetta_big_free(&pow2);
+                    }
+                }
+            }
+        }
+    }
+    cetta_big_free(&u); cetta_big_free(&v); cetta_big_free(&n); cetta_big_free(&res);
+    return disagrees;
+}
+
 static const char *classify_residual(FastKernel *k, DiagState *st, FExpr a, FExpr b, uint32_t depth) {
     if (!a || !b || a == b || depth > 64u || !fk_tick(k)) return NULL;
     if (!diag_pair_mark(&st->cls, a, b)) return NULL;
@@ -262,6 +361,8 @@ static const char *classify_residual(FastKernel *k, DiagState *st, FExpr a, FExp
         return diag_conflict(k, a, b, "conversion: local variable does not reduce to constructor");
     if ((ta == FE_LAM && diag_neutral_fvar(k, b)) || (tb == FE_LAM && diag_neutral_fvar(k, a)))
         return diag_conflict(k, a, b, "conversion: function bodies differ after eta expansion");
+    if (diag_opaque_nat_disagrees(k, a, b))
+        return diag_conflict(k, a, b, "conversion: opaque natural operation disagrees with numeral");
     if (ta == FE_APP && tb == FE_APP && m == n &&
         ((d && d == e && d->kind != LD_DEF && !diag_stock_literal_builtin(k, d)) || fk_expr_eq(k, f, h))) {
         for (uint32_t j = n; j; --j) {
@@ -277,7 +378,8 @@ static bool foreign_literal_type(FastKernel *k, FExprTag kind, const FastDecl *t
     if (fk_find_decl(k, k->n_nat) && !fk_naturals_installed(k)) return true;
     if (kind == FE_NAT) return false;
     if (type->params_count != 0 || !fk_expr_eq(k, type->type, k->e_type0)) return true;
-    if (type->kind != LD_FAMILY) return false;
+    if (type->kind == LD_AXIOM || type->kind == LD_OPAQUE) return false;
+    if (type->kind != LD_FAMILY) return true;
     if (type->ctors_count != 1u) return true;
     const FastDecl *ctor = fk_find_decl(k, k->fn_pool[type->ctors_off]);
     return ctor && !ctor->fields;
@@ -315,7 +417,16 @@ static const char *diag_requirement(FastKernel *k, DiagState *st, FExpr term, FE
             unsigned bit = nd.tag == FE_NAT ? (1u << L_NAT) : nd.tag == FE_STR ? (1u << L_STRING) : (1u << L_BYTES);
             const FastDecl *dt = fk_find_decl(k, lnm);
             if (dt) return foreign_literal_type(k, (FExprTag)nd.tag, dt) ? "literal type declared otherwise than in Lean" : NULL;
-            return (k->skipped_literals & bit) ? "literal type outside the safe prefix" : NULL;
+            if (k->skipped_literals & bit) return "literal type outside the safe prefix";
+            /* A missing prelude alone gives no reduction. A numeral would
+             * require the inductive Nat, which cannot be the unrelated
+             * rigid type named by this particular obligation. */
+            if (nd.tag == FE_NAT && expected && fk_node(k, expected)->tag == FE_CONST) {
+                const FastDecl *wanted = fk_find_decl(k, fk_node(k, expected)->a);
+                if (diag_rigid_constant(k, wanted) || (wanted && wanted->kind == LD_FAMILY))
+                    return "numeral at a different declared type";
+            }
+            return NULL;
         }
         case FE_CONST: {
             const FastDecl *decl = fk_find_decl(k, nd.a);
@@ -386,7 +497,7 @@ static const char *diag_requirement(FastKernel *k, DiagState *st, FExpr term, FE
             FExpr u = fk_infer(k, field, NULL);
             if (u && fk_node(k, u)->tag != FE_SORT) u = fk_whnf(k, u, NULL);
             return u && fk_node(k, u)->tag == FE_SORT && !fk_lvl_eq(k, fk_node(k, u)->a, 0)
-                ? "projection from Prop requires a proposition field" : NULL;
+                ? diag_conflict(k, u, k->e_prop, "projection from Prop requires a proposition field") : NULL;
         }
         default:
             return NULL;

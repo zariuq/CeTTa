@@ -4920,7 +4920,7 @@ static unsigned source_first_success_plans(void) {
         CettaCallOutcome end = {0};
         const PettaPlanNode *handed = &selected;
         assert(host.evaluate_planned(host.context, &space, &arena, carrier, &handed,
-            NULL, &outcomes, &end, NULL));
+            NULL, &outcomes, &end, NULL, false));
         if (outcomes.len != 1u || !atom_eq(outcomes.items[0].atom, expected)) {
             fprintf(stderr, "first host wrapper=%u first=%u count=%" PRIu64 "\n", wrapper, first, (uint64_t)outcomes.len);
             for (CettaCount j = 0u; j < outcomes.len; j++) atom_print(outcomes.items[j].atom, stderr);

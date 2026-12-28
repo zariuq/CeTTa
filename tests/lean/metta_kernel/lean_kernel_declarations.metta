@@ -83,6 +83,38 @@
 ; A line c = c : T through a function of a variable for a proof of P: it rests on this variable.
 (= (through $i $n)
    (let* (($h (step (Var $n (line (P))))) ($k (step (Beta ($h) $i ($h))))) (step (Trans (step (Symm $k)) $k))))
+; An inductive family is reconstructed from a closed line whose type
+; exposes a sort. Both near misses below are genuine derivations.
+(= (formation-candidate $parameters $xs $type $i)
+   (let* (($c (kernel:name ("Candidate"))) ($s (known $type))
+          ($t (Type $c (Constant $c $parameters $s) () ())))
+     (kernel:do (OwnFamily () $xs) (Pair (size-atom $xs) (Pair $t $i)))))
+(= (type-candidate $i) (formation-candidate () () (Sort Zero) $i))
+(= (candidate-at $type)
+   (let* (($x (kernel:node (Local 0 (known $type)))) ($family (Pi (P) (Sort Zero))))
+     (formation-candidate () ($x) $family (line $family))))
+(= (unevaluated-sort)
+   (let* (($u (line (Sort (Succ Zero)))) ($x (step (Var 0 (line (P)))))
+          ($j (step (Beta ($x) $u ((line (p)))))))
+     (step (Conv (step (Symm $j)) (line (Sort Zero))))))
+!(holds "a closed family in a sort"
+   (collapse (let (Family $_h $_t 0 Zero) (type-candidate (line (Sort Zero))) true)))
+!(refused "a family must use the block universe parameters"
+   (collapse (formation-candidate ((Param 0)) () (Sort Zero) (line (Sort Zero)))))
+!(refused "a formation line refers to the written type"
+   (collapse (formation-candidate () () (Sort (Succ Zero)) (line (Sort Zero)))))
+!(holds "a parameter matches the stated domain"
+   (collapse (let (Family $_h $_t 0 Zero) (candidate-at (P)) true)))
+!(refused "substitution cannot silently change the parameter domain"
+   (collapse (candidate-at (A))))
+!(refused "the formation line of a family must be closed"
+   (collapse (type-candidate (through (line (Sort Zero)) 0))))
+!(holds "a convertible sort can be exposed by a separate step"
+   (collapse (let (Proved () $_t $_r $k) (kernel:line (unevaluated-sort))
+               (let (App $_f $_x) (kernel:form $k) true))))
+!(refused "a family must present its sort before reconstruction"
+   (collapse (type-candidate (unevaluated-sort))))
+
 !(wrong "a statement that rests on an assumption" (thm "t7") (Proof (through (line (P)) 0) (line (p)) ()) (right-thm) Accepted)
 !(wrong "a proof that rests on an assumption" (thm "t8") (Proof (line (P)) (through (line (p)) 0) ()) (right-thm) Accepted)
 
@@ -247,4 +279,81 @@
    (collapse (kernel:diagonal-type (known (A)) (known (Pi (A) (P))) ((known 0)))) false)
 !(refused "a dependent domain cannot be treated as constant"
    (collapse (kernel:diagonal-type (known (A)) (known (Pi (A) (Pi 0 (A)))) ((known 0) (known 0)))))
+; A malformed outer let must be rejected before collecting any claims.
+!(holds "a loose outer term cannot install a let obligation"
+   (collapse (let* (($_empty (kernel:forget-lets))
+                    (() (collapse (kernel:expanded () (known (Let (A) (a) 1))))))
+               (== (get-state &kernel:claims) ()))))
+!(refused "the first repeated binding must match as well"
+   (collapse (let* (($t (kernel:node (Typed (known (A)) (known (twice 0)))))
+                    ($body (known (Let (A) 0 (Let (A) (twice 0) 0)))))
+               (kernel:repeat () $t $body (known (a))))))
+(= (repeat-at $type $value $seed)
+   (let* (($typed (kernel:node (Typed (known $type) (known $value))))
+          ($body (known (Let $type $value (Let $type $value 0)))))
+     (kernel:repeat () $typed $body $seed)))
+!(refused "a seed with a free local cannot be iterated in the empty context"
+   (collapse (repeat-at (A) (twice 0) (kernel:node (Local 0 (known (A)))))))
+!(refused "a constant is not an application of the step to its argument"
+   (collapse (repeat-at (A) (a) (known (a)))))
+!(refused "a beta redex is outside the constant-head shortcut"
+   (collapse (repeat-at (A) (App (Lam (A) 0) 0) (known (a)))))
+!(refused "only diagonal applications may share the open step"
+   (collapse (repeat-at (A) (apply-h (a) 0) (known (a)))))
+!(refused "another loose variable is not the immediately preceding value"
+   (collapse (kernel:diagonal-type (known (A)) (known (Pi (A) (A))) ((known 1)))))
+!(answers "a changed binding terminates a run before the residual let"
+   (collapse (let* (($t (kernel:node (Typed (known (A)) (known (twice 0)))))
+                    ($body (known (Let (A) (a) 0))))
+               (kernel:run $t $body 2)))
+   (Run 2 (known (Let (A) (a) 0))))
+
+; The cached iteration is keyed by a term and its seed. A conversion
+; of a line can leave both terms unchanged but change a claimed type.
+(= (converted-iteration $which)
+   (let* (($alias (step (Symm (E-is-A)))) ($t (line (A))) ($v (step (Var 0 $t)))
+          ($source (if (== $which Result) $t $alias))
+          ($target (if (== $which Domain) $t $alias))
+          ($change (step (Bind Pi $v $source $target)))
+          ($j (step (Conv $change (step-line))))
+          ($i (if (== $which Abstraction) (step (Conv $alias (first-line))) (first-line))))
+     (step (Repeated 3 $i $j))))
+!(refused "the source of the step must have the seed type"
+          (collapse (converted-iteration Domain)))
+!(refused "the step must preserve the seed type" (collapse (converted-iteration Result)))
+!(refused "the lambda's own domain still matters after conversion"
+          (collapse (converted-iteration Abstraction)))
+
+; Exercise the closure guard even with an unexpanded candidate domain
+; at the boundary of the local inverse-type table.
+(= (pending-domain)
+   (let* (($a (Let (A) (a) (A))) ($c (kernel:name ("pending")))
+          ($shape (known (Pi $a $a))) ($pending (Constant $c () $shape))
+          ($_put (kernel:do Add $pending))
+          ($got (collapse (repeat-at $a (App (Const ("pending") ()) 0) (known (a)))))
+          ($_drop (remove-atom &kernel:constants $pending)))
+     $got))
+!(refused "an unexpanded step domain cannot be cached as closed" (pending-domain))
+
+; The two earlier editions expose the proof. The newest publishes
+; only the type. The producer can still compare two proofs of P.
+(= (typed-proof $c)
+   (let $body (Const ($c) ()) (proves (line $body) $body $body (P))))
+(= (revealed $c)
+   (proves (step (Equation (name ($c)) 0 ())) (Const ($c) ()) (p) (P)))
+!(holds "a historical theorem has an equation" (collapse (revealed "t1")))
+!(kernel:select Intermediate)
+!(answers "a 4.37 proof is checked" (collapse (give "thm" ("middle") 0 (P) (p))) Accepted)
+!(holds "an intermediate theorem has an equation" (collapse (revealed "middle")))
+!(kernel:select Declared)
+!(answers "a 4.38 proof is checked" (collapse (give "thm" ("latest") 0 (P) (p))) Accepted)
+!(holds "the revised theorem still has a type" (collapse (typed-proof "latest")))
+!(refused "the revised theorem has no unfolding step"
+  (collapse (step (Equation (name ("latest")) 0 ()))))
+!(answers "a definition with a proof as its value" (collapse (give "def" ("exposed") 0 (P) (p))) Accepted)
+!(holds "the definition can still be unfolded" (collapse (revealed "exposed")))
+!(answers "an opaque proof is checked" (collapse (give "opaque" ("concealed") 0 (P) (p))) Accepted)
+!(refused "an opaque proof stays hidden"
+  (collapse (step (Equation (name ("concealed")) 0 ()))))
+
 !(summary declarations)

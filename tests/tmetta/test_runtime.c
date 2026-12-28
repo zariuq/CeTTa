@@ -3,6 +3,7 @@
 #undef NDEBUG
 #endif
 #include "tmetta_internal.h"
+#include "relay_type.h"
 #include "runtime_session.h"
 #include "runtime_names.h"
 #include "parser.h"
@@ -167,7 +168,83 @@ static void linked_space(Fixture *fixture) {
 
 /* A paused search goes on beside a space that it links only while that space
  * stays, whatever was added to its own meanwhile. */
+static void relay_shared_terms(Fixture *fixture) {
+    assert(tm_runtime(&fixture->runtime.libraries));
+    TmProgram *program = tm_bare_program(&fixture->runtime.libraries);
+    assert(program);
+    /* Keep the native binding signature. This judgment over primitive
+     * numbers has no dependencies on a release's bundled declarations. */
+    TmProgram arithmetic = {.relay = true, .binders = program->binders};
+    Arena *a = &fixture->source, *work = &fixture->output;
+    Atom *pair = atom_symbol(a, "Pair"), *sigma = atom_symbol(a, "Sigma");
+    Atom *number_type = atom_symbol(a, "Number"), *leaf = atom_int(a, 1);
+    Atom *term = leaf, *type = number_type;
+    for (unsigned n = 0; n <= 18; ++n) {
+        /* Elaboration visits two internal trees. Forming a Sigma,
+         * normalizing its fields and checking the Pair have independent
+         * recurrences. The logical debit is for every occurrence. */
+        int cost = ((14 + 2 * (int)n) << n) - 6;
+        int first = n < 5 ? 0 : cost - 1;
+        for (int fuel = first; fuel <= cost + 1; ++fuel) {
+            CettaEvalEpisode episode = cetta_eval_episode_begin(NULL, fuel);
+            ArenaMark mark = arena_mark(work);
+            RelayJudgment j = relay_judge(&arithmetic, work, &episode, term, type,
+                                          NULL, RELAY_SYNTHESIZE, NULL);
+            assert(j.steps == (uint64_t)(fuel < cost ? fuel : cost));
+            assert(episode.steps_spent == j.steps);
+            assert(episode.budget_remaining + j.steps == (uint64_t)fuel);
+            if (fuel < cost) {
+                assert(episode.completion == CETTA_EVAL_INCOMPLETE_FUEL);
+                assert(j.outcome == CETTA_NIK_OUTCOME_INCOMPLETE);
+            } else {
+                assert(episode.completion == CETTA_EVAL_COMPLETE);
+                assert(j.outcome == CETTA_NIK_OUTCOME_ESTABLISHED);
+                assert(j.type == type);
+            }
+            arena_reset(work, mark);
+        }
+        term = atom_expr3(a, pair, term, term);
+        type = atom_expr3(a, sigma, type, type);
+    }
+
+    /* Both lambdas borrow the very same syntax, including the nested
+     * request to check index zero against Number. Only its binder changes. */
+    Atom *index = parse(fixture, "(idx 0)");
+    Atom *annotated = atom_expr3(a, atom_symbol(a, "Ann"), number_type, index);
+    Atom *lam = atom_expr2(a, atom_symbol(a, "Lam"), annotated);
+    Atom *p = atom_expr3(a, pair, lam, lam);
+    Atom *pi = atom_symbol(a, "Pi"), *boolean = atom_symbol(a, "Bool");
+    Atom *left = atom_expr3(a, pi, number_type, number_type);
+    Atom *right = atom_expr3(a, pi, boolean, number_type);
+    Atom *at[] = { left, right, number_type };
+    for (unsigned i = 0; i < 3; ++i) {
+        CettaEvalEpisode episode = cetta_eval_episode_begin(NULL, -1);
+        Atom *goal = atom_expr3(a, sigma, left, at[i]);
+        Atom *subject = i < 2 ? p : atom_expr3(a, pair, lam, annotated);
+        RelayJudgment j = relay_judge(program, work, &episode, subject, goal, NULL,
+                                      RELAY_SYNTHESIZE, NULL);
+        assert(episode.completion == CETTA_EVAL_COMPLETE);
+        if (!i) {
+            assert(j.outcome == CETTA_NIK_OUTCOME_ESTABLISHED && j.type == goal);
+        } else {
+            assert(j.outcome == CETTA_NIK_OUTCOME_REFUTED && j.reason);
+            assert(!strcmp(j.reason, i == 1 ? "type-mismatch" : "unbound-index"));
+        }
+    }
+
+    /* A different second parameter of the same request is a different key. */
+    Atom *refl = atom_expr2(a, atom_symbol(a, "Refl"), leaf);
+    term = atom_expr3(a, pair, refl, refl);
+    type = parse(fixture, "(Sigma (Id Number 1 1) (Id Number 1 2))");
+    CettaEvalEpisode episode = cetta_eval_episode_begin(NULL, -1);
+    RelayJudgment j = relay_judge(program, work, &episode, term, type, NULL,
+                                  RELAY_SYNTHESIZE, NULL);
+    assert(episode.completion == CETTA_EVAL_COMPLETE);
+    assert(j.outcome == CETTA_NIK_OUTCOME_REFUTED && j.reason && !strcmp(j.reason, "endpoints"));
+}
+
 static void paused_beside_linked_space(Fixture *fixture) {
+    relay_shared_terms(fixture);
     Space linked;
     assert(space_try_init_with_universe(&linked,
         cetta_library_context_universe(&fixture->runtime.libraries)));

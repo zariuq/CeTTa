@@ -446,10 +446,17 @@
 ; An argument is a symbol.
 (= (checker:text $argument) (str:concat $argument ""))
 (= (checker:usage $usage) (let $_said (system:write stderr (str:concat $usage "\n")) 3))
-; --budget N: a question may take as much work as N says.
-(= (checker:option "--budget" $value)
+; Both integers must fit the Transform reader. The second pass
+; can spend at most the unspent part of the first budget. Zero
+; disables that pass without changing how a refusal is justified.
+(= (checker:set-budget $cell $minimum $value)
    (if (and (not (== $value "")) (== (str:trim-chars "0123456789" "both" $value) ""))
-       (let* (($n (str:string->number $value)) ($_budget (change-state! &checker:budget $n))) true) false))
+       (let $n (str:string->number $value)
+         (if (and (>= $n $minimum) (<= $n 9223372036854775807))
+             (let $_set (change-state! $cell $n) true) false))
+       false))
+(= (checker:option "--budget" $value) (checker:set-budget &checker:budget 1 $value))
+(= (checker:option "--retry-budget" $value) (checker:set-budget &checker:second-budget 0 $value))
 (= (checker:files $check $program $files $worst)
    (case $files
      ((() $worst)

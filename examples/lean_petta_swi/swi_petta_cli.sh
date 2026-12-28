@@ -39,23 +39,24 @@ metta_escape() {
 }
 
 SHIM_ESC=$(metta_escape "$SHIM_PATH")
+. "$SCRIPT_DIR/proof_process.sh"
 WORKDIR=$(mktemp -d)
 trap 'rm -rf "$WORKDIR"' EXIT INT TERM
 tmp="$WORKDIR/run.metta"
 
 if [ -n "$EXPR" ]; then
     PWD_ESC=$(metta_escape "$PWD")
-    printf '!(import! &self "%s")\n!(swi:set-entry-dir "%s")\n%s\n' "$SHIM_ESC" "$PWD_ESC" "$EXPR" > "$tmp"
-    sh "$PETTA_DIR/run.sh" --silent "$tmp"
+    printf '!(import! &self "%s")\n!(swi:foreground-gc)\n!(swi:set-entry-dir "%s")\n%s\n' "$SHIM_ESC" "$PWD_ESC" "$EXPR" > "$tmp"
+    run_proof_engine sh "$PETTA_DIR/run.sh" --silent "$tmp"
     exit $?
 fi
 
 if [ -n "$FILE" ]; then
     FILE_DIR=$(CDPATH= cd -- "$(dirname -- "$FILE")" && pwd)
     FILE_DIR_ESC=$(metta_escape "$FILE_DIR")
-    printf '!(import! &self "%s")\n!(swi:set-entry-dir "%s")\n' "$SHIM_ESC" "$FILE_DIR_ESC" > "$tmp"
+    printf '!(import! &self "%s")\n!(swi:foreground-gc)\n!(swi:set-entry-dir "%s")\n' "$SHIM_ESC" "$FILE_DIR_ESC" > "$tmp"
     cat "$FILE" >> "$tmp"
-    sh "$PETTA_DIR/run.sh" --silent "$tmp"
+    run_proof_engine sh "$PETTA_DIR/run.sh" --silent "$tmp"
     exit $?
 fi
 

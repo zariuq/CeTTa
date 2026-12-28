@@ -12,6 +12,7 @@
 ;   3   there is no verdict: PROGRAM is not MM0's logic, a file cannot be read, or the arguments are wrong
 ; The options are
 ;   --budget N     a proof or operation may take as much work as N says
+;   --retry-budget N  cap a second search for all answers, within the question budget (0 disables it)
 ;   --reader NAME  what reads the files: transform, two programs of the calculus that are made from their grammars, or
 ;                  parser, two parsers that are made from them. Without this option it is transform
 !(import! &self "../lib/mm0_spec_session.metta")
@@ -23,7 +24,7 @@
      (((cons $program (cons $specification (cons $proofs $more)))
        (if (== (% (size-atom $more) 2) 0) (check-mm0-spec:pairs $program (cdr-atom $arguments) 0) (check-mm0-spec:usage)))
       ($_ (check-mm0-spec:usage)))))
-(= (check-mm0-spec:usage) (checker:usage "arguments: [--budget N] [--reader NAME] PROGRAM SPECIFICATION PROOFS [SPECIFICATION PROOFS]..."))
+(= (check-mm0-spec:usage) (checker:usage "arguments: [--budget N] [--retry-budget N] [--reader NAME] PROGRAM SPECIFICATION PROOFS [SPECIFICATION PROOFS]..."))
 (= (check-mm0-spec:pairs $program $files $worst)
    (case $files
      ((() $worst)

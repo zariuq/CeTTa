@@ -2064,6 +2064,9 @@ static SymbolId primitive(Atom *head) {
     return SYMBOL_ID_NONE;
 }
 
+static bool relay_judgment_head(Atom *head, uint32_t arity);
+static bool relay_eliminator(Atom *head, uint32_t arity);
+
 bool cetta_relay_operation_named(SymbolId name) {
     Atom head, none, call;
     atom_init_symbol(&head, name);
@@ -2075,6 +2078,32 @@ bool cetta_relay_operation_named(SymbolId name) {
         if (op != TM_CALL) return !tm_relay_default(op, &head);
     }
     return primitive(&head) != SYMBOL_ID_NONE;
+}
+
+bool cetta_relay_word_has_meaning(const AbtSignature *binders, SymbolId name) {
+    if (name == SYMBOL_ID_NONE || !binders) return true;
+    Atom head, none, call;
+    atom_init_symbol(&head, name);
+    atom_init_expr_view(&none, NULL, 0u);
+    Atom *items[] = {&head, &none, &none, &none, &none, &none};
+    for (uint32_t len = 1; len <= sizeof items / sizeof *items; ++len) {
+        atom_init_expr_view(&call, items, len);
+        if (tm_expression_opcode(&call, true) != TM_CALL) return true;
+    }
+    if (tm_relay_default(TM_CALL, &head) || primitive(&head) != SYMBOL_ID_NONE)
+        return true;
+    for (uint32_t arity = 0; arity <= 6; ++arity) {
+        if (relay_judgment_head(&head, arity) || relay_eliminator(&head, arity) ||
+            abt_signature_lookup(binders, name, arity))
+            return true;
+    }
+    for (uint32_t i = 0; i < binders->len; ++i)
+        if (binders->entries[i].head == name) return true;
+    return tm_named(&head, "ABTBind") || tm_named(&head, "idx") ||
+        tm_named(&head, "fn") || tm_named(&head, "Pi") || tm_named(&head, "Sigma") ||
+        tm_named(&head, "App") || tm_named(&head, "Fst") || tm_named(&head, "Snd") ||
+        tm_named(&head, "lam") || tm_named(&head, "Closure") ||
+        tm_named(&head, "capture") || tm_named(&head, ",") || tm_named(&head, "|");
 }
 
 static bool open_arrows(TmMachine *machine, TmBranch *branch, Atom *head,
@@ -4829,6 +4858,39 @@ static void space_record_taint_cert(const Space *space, SpaceReadToken version,
     cert->checked_own = own;
     cert->taint = *taint;
     cert->valid = true;
+}
+
+bool cetta_relay_space_plain_facts(const CettaLibraryContext *context, Space *space) {
+    if (!space || (context && context->tmetta_runtime &&
+                   context->tmetta_runtime->captured))
+        return false;
+    SpaceReadToken live = space_read_token(space);
+    TmSpaceIndexCert *cert = &tm_space_certs[space_cert_slot(space)];
+    uint64_t modules = space_module_dependency_epoch(space);
+    if (cert->valid && cert->version.space == space &&
+        cert->version.instance_id == live.instance_id &&
+        cert->modules == modules) {
+        if (space_read_token_matches_live_space(cert->version, space))
+            return !cert->taint.all && cert->taint.count == 0u;
+        if (!cert->taint.all && space_read_token_prefix_intact(cert->version)) {
+            CETTA_SCOPED_SPACE_OBSERVE(scan, space);
+            CettaCount end = space_length64(space);
+            if (end >= cert->checked_own && space_read_token_matches_live_space(live, space)) {
+                for (CettaIndex i = cert->checked_own; !cert->taint.all && i < end; ++i)
+                    space_taint_atom(&cert->taint, space_get_at64(space, i));
+                cert->version = live;
+                cert->checked_own = end;
+                return !cert->taint.all && cert->taint.count == 0u;
+            }
+        }
+    }
+    CETTA_SCOPED_SPACE_OBSERVE(scan, space);
+    TmSpaceTaint taint = {0};
+    CettaCount own = space_length64(space);
+    for (CettaIndex i = 0; !taint.all && i < own; ++i)
+        space_taint_atom(&taint, space_get_at64(space, i));
+    space_record_taint_cert(space, live, modules, own, &taint);
+    return !taint.all && taint.count == 0u;
 }
 
 /* The same certificate licenses initial and later Transform legs.

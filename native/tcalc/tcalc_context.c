@@ -1,6 +1,7 @@
 #include "tcalc_context.h"
 
 #include "tcalc_binder.h"
+#include "tcalc_cursor.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
 #include "tcalc_formation.h"
@@ -1577,7 +1578,7 @@ static TcTerm fill(TcTerms *terms, const ContextFrame *frame, TcTerm part) {
     uint32_t count = tc_length(terms, frame->parent);
     if (frame->keep && count == UINT32_MAX) return 0;
     uint32_t width = count + (uint32_t)frame->keep;
-    TcTerm small[8];
+    TcTerm small[8] = {0};
     TcTerm *args = width <= 8 ? small : calloc(width, sizeof(*args));
     if (!args) return 0;
     for (uint32_t i = 0; i < count; ++i)

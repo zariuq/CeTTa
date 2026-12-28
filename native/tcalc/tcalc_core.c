@@ -73,7 +73,15 @@ static uint32_t hash_mix(uint32_t h, uint64_t v) {
     return (h ^ (uint32_t)v ^ (uint32_t)(v >> 32)) * 16777619u;
 }
 
-static const TcNode *node_of(const TcTerms *t, TcTerm id) { return &t->node[id]; }
+static const TcNode *node_of(const TcTerms *t, TcTerm id) {
+    if (id < t->base_nodes) return tc_overlay_node(t, id);
+    return t->node + (id - t->base_nodes);
+}
+
+static inline __attribute__((always_inline)) TcNode node_val(const TcTerms *t, TcTerm id) {
+    if (id < t->base_nodes && t->base_node) return t->base_node[id];
+    return t->node[id - t->base_nodes];
+}
 
 /* ---- Element access --------------------------------------------------------
  * The core's growable arrays are its storage.  The functions that keep them
@@ -81,16 +89,16 @@ static const TcNode *node_of(const TcTerms *t, TcTerm id) { return &t->node[id];
  * other function reads and writes them only through these accessors, by value.
  * tcalc_core.cesta checks those functions for ownership and states the bounds
  * these accessors rely on. */
-static inline TcNode term_node(const TcTerms *t, TcTerm id) { return t->node[id]; }
+static inline TcNode term_node(const TcTerms *t, TcTerm id) { return node_val(t, id); }
 static inline TcTerm term_item(const TcTerms *t, size_t at) { return tc_read_item(t, at); }
 static bool reserve(TcTerm **table, size_t *cap, size_t count);
 
 bool tc_ground(const TcTerms *terms, TcTerm term) {
-    return term && term < terms->nodes && term_node(terms, term).ground;
+    return term && term < tc_total_nodes(terms) && term_node(terms, term).ground;
 }
 
 bool tc_has_binding(const TcTerms *terms, TcTerm term) {
-    return term && term < terms->nodes && (term_node(terms, term).binding & TC_NODE_BINDING) != 0;
+    return term && term < tc_total_nodes(terms) && (term_node(terms, term).binding & TC_NODE_BINDING) != 0;
 }
 
 uint8_t tc_param_mask(const TcTerms *terms, TcTerm term) {
@@ -101,6 +109,13 @@ static inline uint8_t tracked_key_bit(const TcTerms *t, TcTerm key) {
     for (unsigned m = 0; m < t->tracked_count; ++m)
         if (t->tracked_keys[m] == key) return (uint8_t)(2u << m);
     return TC_NODE_PARAM_OTHER;
+}
+
+bool tc_terms_enable_inline_small(TcTerms *t) {
+    if (!t || t->nodes > 1 || t->base_nodes || t->digits || t->readers || t->programs || t->failed)
+        return false;
+    t->inline_small = true;
+    return true;
 }
 
 void tc_terms_track_param_head(TcTerms *t, TcTerm head, const TcTerm *keys, unsigned count) {
@@ -115,10 +130,17 @@ void tc_terms_track_param_head(TcTerms *t, TcTerm head, const TcTerm *keys, unsi
         TcNode n = t->node[id];
         if (n.kind != TC_EXPRESSION || (n.ground & TC_NODE_NUMBER)) continue;
         uint8_t mask = 0;
-        if (n.length >= 2 && t->item[n.start] == head)
-            mask |= tracked_key_bit(t, t->item[n.start + 1]);
-        for (uint32_t j = 0; j < n.length; ++j)
-            mask |= t->node[t->item[n.start + j]].binding & TC_NODE_PARAM_MASK;
+        if (n.head & TC_INLINE_FLAG) {
+            if (n.length >= 2 && tc_inline_item_words(n.value, n.start, n.head, 0) == head)
+                mask |= tracked_key_bit(t, tc_inline_item_words(n.value, n.start, n.head, 1));
+            for (uint32_t j = 0; j < n.length; ++j)
+                mask |= t->node[tc_inline_item_words(n.value, n.start, n.head, j)].binding & TC_NODE_PARAM_MASK;
+        } else {
+            if (n.length >= 2 && t->item[n.start] == head)
+                mask |= tracked_key_bit(t, t->item[n.start + 1]);
+            for (uint32_t j = 0; j < n.length; ++j)
+                mask |= t->node[t->item[n.start + j]].binding & TC_NODE_PARAM_MASK;
+        }
         t->node[id].binding |= mask;
     }
 }
@@ -127,25 +149,91 @@ bool tc_terms_have_binding(const TcTerms *terms) { return terms->has_binding; }
 
 /* Whether this is the term without items that the probe is. */
 static bool same_leaf(const TcTerms *t, TcTerm id, const TcNode *probe, const char *bytes) {
-    const TcNode *n = node_of(t, id);
+    if (id < t->base_nodes)
+        return tc_overlay_same_leaf(t, id, probe->kind, probe->length, probe->value, bytes);
+    const TcNode *n = t->node + (id - t->base_nodes);
     if (n->kind != probe->kind || n->length != probe->length || n->value != probe->value) return false;
     return !n->length || memcmp(t->byte + n->start, bytes, n->length) == 0;
 }
 
 /* Whether an expression has these items. */
-static inline __attribute__((always_inline)) bool has_items(const TcTerms *t, TcTerm id, const TcTerm *items, uint32_t count) {
-    const TcNode *n = node_of(t, id);
-    if (n->length != count) return false;
-    const TcTerm *held = t->item + n->start;
-    for (uint32_t i = 0; i < count; ++i) if (held[i] != items[i]) return false;
+static inline __attribute__((always_inline)) bool has_items_in(
+        const TcNode *n, const uint32_t *item_arr, const TcTerm *items, uint32_t count) {
+    if (n->kind != TC_EXPRESSION || n->length != count) return false;
+    if (!count) return true;
+    if (tc_expression_label(n->value) != items[0]) return false;
+    if (n->head & TC_INLINE_FLAG) {
+        if (count >= 2 && (n->start & ~TC_INLINE_HEAD_SYM) != items[1]) return false;
+        if (count == 3 && (n->head & ~TC_INLINE_FLAG) != items[2]) return false;
+        return true;
+    }
+    if (!item_arr) return false;
+    for (uint32_t i = 1; i < count; ++i) if (item_arr[n->start + i] != items[i]) return false;
     return true;
 }
 
-/* The items as the digits of a number to the base of an odd word drawn at random, of which the high half is taken. */
-static inline __attribute__((always_inline)) uint32_t items_hash(const TcTerm *items, uint32_t count) {
-    uint64_t h = count;
-    for (uint32_t i = 0; i < count; ++i) h = (h + items[i]) * UINT64_C(0xbf58476d1ce4e5b9);
-    return (uint32_t)(h >> 32);
+static inline __attribute__((always_inline)) bool has_items(const TcTerms *t, TcTerm id, const TcTerm *items, uint32_t count) {
+    if (!t->base_nodes)
+        return has_items_in(t->node + id, t->item, items, count);
+    if (id < t->base_nodes && t->base_node)
+        return has_items_in(t->base_node + id, t->base_item, items, count);
+    return has_items_in(t->node + (id - t->base_nodes), t->item, items, count);
+}
+
+void tc_terms_note_dirty_anchor(TcTerms *t, TcTerm anchor) {
+    if (t->dirty_anchor_overflow) return;
+    size_t limit = t->nodes / 4 + 64;
+    if (limit > 16384) limit = 16384;
+    if (t->dirty_anchors >= limit) {
+        t->dirty_anchor_overflow = true;
+        t->track_anchor_limit = 0;
+        return;
+    }
+    if (t->dirty_anchors == t->dirty_anchor_cap) {
+        size_t cap = t->dirty_anchor_cap ? t->dirty_anchor_cap * 2 : 64;
+        if (cap > SIZE_MAX / sizeof *t->dirty_anchor) {
+            t->dirty_anchor_overflow = true;
+            t->track_anchor_limit = 0;
+            return;
+        }
+        TcTerm *p = realloc(t->dirty_anchor, cap * sizeof *p);
+        if (!p) {
+            t->dirty_anchor_overflow = true;
+            t->track_anchor_limit = 0;
+            return;
+        }
+        t->dirty_anchor = p;
+        t->dirty_anchor_cap = cap;
+    }
+    t->dirty_anchor[t->dirty_anchors++] = anchor;
+}
+
+void tc_terms_note_reused(TcTerms *t, TcTerm id) {
+    if (t->reused_overflow) return;
+    size_t limit = t->nodes / 8 + 64;
+    if (limit > 16384) limit = 16384;
+    if (t->reused_len >= limit) {
+        t->reused_overflow = true;
+        t->track_reused_limit = 0;
+        return;
+    }
+    if (t->reused_len == t->reused_cap) {
+        size_t cap = t->reused_cap ? t->reused_cap * 2 : 64;
+        if (cap > SIZE_MAX / sizeof *t->reused) {
+            t->reused_overflow = true;
+            t->track_reused_limit = 0;
+            return;
+        }
+        TcTerm *p = realloc(t->reused, cap * sizeof *p);
+        if (!p) {
+            t->reused_overflow = true;
+            t->track_reused_limit = 0;
+            return;
+        }
+        t->reused = p;
+        t->reused_cap = cap;
+    }
+    t->reused[t->reused_len++] = id;
 }
 
 static bool grow_index(TcTerms *t) {
@@ -184,11 +272,21 @@ static bool grow_nodes(TcTerms *t) {
 
 /* The next term of the table, which nothing finds yet. */
 static inline __attribute__((always_inline)) TcTerm add_node(TcTerms *t, const TcNode *node) {
+    if (t->base_nodes != 0) {
+        if (t->base_nodes + t->nodes >= TC_HALF) { t->failed = true; return 0; }
+        if (t->nodes == t->node_cap && !grow_nodes(t)) { t->failed = true; return 0; }
+        TcTerm id = (TcTerm)(t->base_nodes + t->nodes);
+        t->node[t->nodes++] = *node;
+        ++t->live;
+        return id;
+    }
     TcTerm id = (TcTerm)t->nodes;
     if (t->recycled && t->recycled < t->nodes) {
         id = t->recycled;
         t->recycled = t->node[id].start;
+        if (!t->recycled) { t->recycled_min = 0; t->recycled_max = 0; }
         t->node[id] = *node;
+        if (id < t->track_reused_limit) tc_terms_note_reused(t, id);
     } else if (t->nodes == t->node_cap && !grow_nodes(t)) {
         t->failed = true; return 0;
     } else t->node[t->nodes++] = *node;
@@ -203,23 +301,62 @@ static inline void move_tables(TcTerms *t) {
     t->node = tc_moved(t->node, t->live, t->node_cap, sizeof *t->node);
     t->item = tc_moved(t->item, t->live, t->item_cap, sizeof *t->item);
     t->byte = tc_moved(t->byte, t->live, t->byte_cap, sizeof *t->byte);
-    t->slot = tc_moved(t->slot, t->live, t->slots, sizeof *t->slot);
+    if (t->compact_index) {
+        t->buckets = tc_moved(t->buckets, t->live, t->bucket_count, sizeof *t->buckets);
+        t->extra_keys = tc_moved(t->extra_keys, t->live, t->extra_keys_cap, sizeof *t->extra_keys);
+    } else {
+        t->slot = tc_moved(t->slot, t->live, t->slots, sizeof *t->slot);
+    }
+    t->dirty_anchor = tc_moved(t->dirty_anchor, t->live, t->dirty_anchor_cap, sizeof *t->dirty_anchor);
+    t->reused = tc_moved(t->reused, t->live, t->reused_cap, sizeof *t->reused);
 #else
     (void)t;
 #endif
 }
 
-/* For a report: how many slots were looked at for a term, and whether it was there. */
-static __attribute__((cold)) void count_probe(TcTerms *t, uint32_t hash, size_t at) {
-    size_t distance = ((at - hash) & (t->slots - 1)) + 1;
+/* For a report: how many slots or buckets were looked at for a term, and whether it was there. */
+static __attribute__((cold)) void count_probe_distance(TcTerms *t, size_t distance, bool hit) {
     t->probes += distance;
     if (distance > t->max_probe) t->max_probe = distance;
-    if (t->slot[at]) ++t->hits;
+    if (hit) ++t->hits;
     else ++t->misses;
+}
+
+static __attribute__((cold)) void count_probe(TcTerms *t, uint32_t hash, size_t at) {
+    count_probe_distance(t, ((at - hash) & (t->slots - 1)) + 1, t->slot[at] != 0);
+}
+
+static bool ensure_compact_room(TcTerms *t, bool *rehashed) {
+    bool grow = cetta_mam_b10_needs_grow(t->indexed, t->bucket_count);
+    bool repack = !grow &&
+                  cetta_mam_b10_needs_repack(t->bucket_count, t->bucket_overflows, t->compact_deletes);
+    if (grow || repack) {
+        if (repack) t->compact_deletes = 0; /* spend credit on every attempt, including OOM failure */
+        bool double_size = grow || t->indexed >= t->bucket_count * 5u;
+        size_t target = double_size
+            ? (t->bucket_count <= SIZE_MAX / 2u ? t->bucket_count * 2u : 0u)
+            : t->bucket_count;
+        if (target && tc_compact_rehash(t, target)) {
+            *rehashed = true;
+            return true;
+        }
+        return cetta_mam_b10_has_room(t->indexed, t->bucket_count, tc_memory_refused());
+    }
+    return true;
 }
 
 /* Puts a new term in the free slot at which the search for it has ended, or without memory for a larger index nowhere. */
 static inline bool index_new(TcTerms *t, size_t at, uint32_t hash, TcTerm id) {
+    if (t->compact_index) {
+        bool rehashed = false;
+        if (!ensure_compact_room(t, &rehashed)) { t->failed = true; return false; }
+        bool placed = (rehashed || t->digits || at >= t->bucket_count)
+            ? cetta_mam_b10_insert_raw(t->buckets, t->bucket_count, &t->bucket_overflows, hash, id)
+            : cetta_mam_b10_insert_at(t->buckets, t->bucket_count, &t->bucket_overflows, at, hash, id);
+        if (!placed) { t->failed = true; return false; }
+        ++t->indexed;
+        return true;
+    }
     if (tc_table_grows(t->indexed, t->slots)) {
         if (!grow_index(t)) { t->failed = true; return false; }
         for (at = hash & (t->slots - 1); t->slot[at];) at = (at + 1) & (t->slots - 1);
@@ -234,11 +371,38 @@ static TcTerm intern(TcTerms *t, TcNode probe, const char *bytes) {
     if (t->failed) return 0;
     uint32_t h = hash_mix(hash_mix(probe.kind, (uint64_t)probe.value), probe.length);
     for (uint32_t k = 0; k < probe.length; ++k) h = hash_mix(h, (uint8_t)bytes[k]);
-    size_t at = h & (t->slots - 1);
-    for (uint64_t entry; (entry = t->slot[at]); at = (at + 1) & (t->slots - 1))
-        if (entry >> 32 == h && same_leaf(t, (TcTerm)entry, &probe, bytes)) break;
-    if (t->measure) count_probe(t, h, at);
-    if (t->slot[at]) return (TcTerm)t->slot[at];
+    if (t->base_nodes != 0) {
+        TcTerm existing = tc_overlay_find_leaf(t, h, probe.kind, probe.length, probe.value, bytes);
+        if (existing) return existing;
+    }
+    size_t at = 0;
+    if (t->compact_index) {
+        size_t mask = t->bucket_count - 1u, bi = cetta_mam_b10_home(h, t->bucket_count);
+        uint16_t tag = cetta_mam_b10_filter_tag(h);
+        size_t first_free = SIZE_MAX, last_bi = bi, steps = 0;
+        for (size_t step = 0; step < t->bucket_count; ++step, bi = (bi + 1u) & mask) {
+            steps = step + 1u;
+            uint8_t cnt = 0;
+            for (uint32_t m = cetta_mam_b10_match_at(t->buckets, bi, tag, &cnt); m; m &= m - 1u) {
+                TcTerm id = t->buckets[bi].slot[cetta_mam_b10_ctz10(m)];
+                if (same_leaf(t, id, &probe, bytes)) {
+                    if (t->measure) count_probe_distance(t, steps, true);
+                    return id;
+                }
+            }
+            if (cnt < CETTA_MAM_B10_SLOTS && first_free == SIZE_MAX) first_free = bi;
+            last_bi = bi;
+            if (!t->buckets[bi].pad[0]) break;
+        }
+        if (t->measure) count_probe_distance(t, steps, false);
+        at = first_free != SIZE_MAX ? first_free : last_bi;
+    } else {
+        at = h & (t->slots - 1);
+        for (uint64_t entry; (entry = t->slot[at]); at = (at + 1) & (t->slots - 1))
+            if (entry >> 32 == h && same_leaf(t, (TcTerm)entry, &probe, bytes)) break;
+        if (t->measure) count_probe(t, h, at);
+        if (t->slot[at]) return (TcTerm)t->slot[at];
+    }
     probe.hash = h;
     probe.binder_flags = TC_INFO_KNOWN | TC_INFO_EDIT_RIGID;
     if (tc_kind_has_bytes((TcKind)probe.kind)) {
@@ -255,55 +419,34 @@ static TcTerm intern(TcTerms *t, TcNode probe, const char *bytes) {
     return id;
 }
 
-/* The operation of a binding form, by what stands at its head, and zero for any other expression. */
-static inline int64_t form_of(const TcTerms *t, TcTerm mark) {
-    const TcNode *head = node_of(t, mark);
-    if (head->kind == TC_BINDING) return head->value;
-    if (head->kind != TC_INTEGER || !t->integer_marks) return TC_SYNTAX;
-    return head->value <= TC_BINDER_LAMBDA && head->value >= TC_BINDER_BUILD_FRESH ? head->value : TC_SYNTAX;
-}
-
 /* The first four bytes of a node, to look at those of all items of an expression together. */
 typedef struct { uint8_t kind, ground, binder_flags, binding; } NodeMarks;
 _Static_assert(sizeof(NodeMarks) == sizeof(uint32_t) && offsetof(TcNode, length) == sizeof(NodeMarks), "the marks of a node");
 
-/* The node of a new expression with its items: which of them are ground, what binds in them, and how far their indices
- * reach. Zero without memory. */
-static inline TcTerm add_expression(TcTerms *t, const TcTerm *items, uint32_t count, uint32_t hash) {
-    size_t start = t->items;
-    if (count > UINT32_MAX - start || (count > t->item_cap - start && !reserve(&t->item, &t->item_cap, start + count))) {
-        t->failed = true;
-        return 0;
-    }
-    uint32_t all = UINT32_MAX, any = 0, slots = 0, reach = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        TcTerm item = items[i];
-        const TcNode *n = node_of(t, item);
-        uint32_t marks = 0;
-        memcpy(&marks, n, sizeof marks);
-        all &= marks;
-        any |= marks;
-        if (n->loose | (n->binder_flags & TC_INFO_RANGE_HIGH)) slots |= n->hash;
-        if (n->loose > reach) reach = n->loose;
-        t->item[start + i] = item;
-    }
-    t->items = start + count;
-    NodeMarks each = {0}, some = {0};
-    memcpy(&each, &all, sizeof each);
-    memcpy(&some, &any, sizeof some);
-    TcNode made = {.kind = TC_EXPRESSION, .ground = each.ground & TC_NODE_GROUND, .binding = some.binding, .length = count,
-                   .start = (uint32_t)start, .value = tc_expression_word(count ? items[0] : 0, 0), .hash = hash};
-    /* an index that needs all 32 bits has the range 2^32, of which the node has the low word */
-    uint64_t loose = some.binder_flags & TC_INFO_RANGE_HIGH ? UINT64_C(1) << 32 : reach;
-    bool known = each.binder_flags & TC_INFO_KNOWN;
-    unsigned flags = some.binder_flags & (TC_INFO_HAS_APPLICATION | TC_INFO_HAS_BUILDER | TC_INFO_HAS_LOCAL_NAME);
+static inline __attribute__((always_inline)) void finish_node_head(
+        const TcTerms *t, TcNode *made, const TcNode *head, const TcTerm *items, uint32_t count,
+        bool is_inline, uint8_t each_bf, uint8_t some_bf, uint32_t slots, uint32_t reach) {
+    uint64_t loose = some_bf & TC_INFO_RANGE_HIGH ? UINT64_C(1) << 32 : reach;
+    bool known = (each_bf & TC_INFO_KNOWN) != 0;
+    unsigned flags = some_bf & (TC_INFO_HAS_APPLICATION | TC_INFO_HAS_BUILDER | TC_INFO_HAS_LOCAL_NAME);
     unsigned shape = TC_INFO_EDIT_RIGID;
-    if (count) {
-        const TcNode *head = node_of(t, items[0]);
-        if (head->kind == TC_SYMBOL) made.head = items[0];
-        if (head->kind == TC_EXPRESSION) shape = TC_INFO_EDIT_DYNAMIC;
-        if (count >= 2 && items[0] == t->tracked_head) made.binding |= tracked_key_bit(t, items[1]);
-        switch (form_of(t, items[0])) {
+    uint8_t hk = head->kind;
+    if (hk == TC_STRING) {
+        if (items[0] == t->tracked_head && count >= 2)
+            made->binding |= tracked_key_bit(t, items[1]);
+    } else if (hk == TC_SYMBOL) {
+        if (is_inline) made->start |= TC_INLINE_HEAD_SYM;
+        else made->head = items[0];
+        if (items[0] == t->tracked_head && count >= 2)
+            made->binding |= tracked_key_bit(t, items[1]);
+    } else {
+        if (hk == TC_EXPRESSION) shape = TC_INFO_EDIT_DYNAMIC;
+        if (count >= 2 && items[0] == t->tracked_head) made->binding |= tracked_key_bit(t, items[1]);
+        int64_t hform = hk == TC_BINDING ? head->value :
+            (hk == TC_INTEGER && t->integer_marks &&
+             head->value <= TC_BINDER_LAMBDA && head->value >= TC_BINDER_BUILD_FRESH)
+            ? head->value : TC_SYNTAX;
+        if (hform != TC_SYNTAX) switch (hform) {
         case TC_BINDER_LAMBDA:
             shape = TC_INFO_EDIT_LAMBDA;
             if (loose) {
@@ -312,11 +455,11 @@ static inline TcTerm add_expression(TcTerms *t, const TcTerm *items, uint32_t co
             }
             break;
         case TC_BINDER_INDEX: {
-            const TcNode *number = node_of(t, items[count - 1]);
-            known = count == 2 && number->kind == TC_INTEGER && (uint64_t)number->value <= UINT32_MAX;
+            TcNode number = node_val(t, items[count - 1]);
+            known = count == 2 && number.kind == TC_INTEGER && (uint64_t)number.value <= UINT32_MAX;
             shape = TC_INFO_EDIT_INDEX;
-            loose = known ? (uint64_t)number->value + 1 : 0;
-            slots = UINT32_C(1) << (number->value & 31);
+            loose = known ? (uint64_t)number.value + 1 : 0;
+            slots = UINT32_C(1) << (number.value & 31);
             break;
         }
         case TC_BINDER_APPLY: flags |= TC_INFO_HAS_APPLICATION; break;
@@ -328,57 +471,363 @@ static inline TcTerm add_expression(TcTerms *t, const TcTerm *items, uint32_t co
         }
     }
     if (known) {
-        if (loose) made.hash = slots;
-        made.loose = (uint32_t)loose;
-        made.binder_flags = (uint8_t)(TC_INFO_KNOWN | flags | shape | (loose >> 32 ? TC_INFO_RANGE_HIGH : 0));
+        if (loose) made->hash = slots;
+        made->loose = (uint32_t)loose;
+        made->binder_flags = (uint8_t)(TC_INFO_KNOWN | flags | shape | (loose >> 32 ? TC_INFO_RANGE_HIGH : 0));
+    }
+}
+
+static inline __attribute__((always_inline)) TcNode build_small_node(
+        const TcTerms *t, const TcNode *n0, const TcNode *n1, const TcNode *n2,
+        const TcTerm *items, uint32_t count, bool is_inline, size_t start, uint32_t hash) {
+    TcTerm i0 = items[0], i1 = items[1], i2 = count == 3 ? items[2] : 0;
+    uint8_t g_all = n0->ground & n1->ground;
+    uint8_t b_any = n0->binding | n1->binding;
+    uint8_t bf_all = n0->binder_flags & n1->binder_flags;
+    uint8_t bf_any = n0->binder_flags | n1->binder_flags;
+    uint32_t slots = (n0->loose | (n0->binder_flags & TC_INFO_RANGE_HIGH)) ? n0->hash : 0u;
+    uint32_t reach = n0->loose;
+    if (n1->loose | (n1->binder_flags & TC_INFO_RANGE_HIGH)) slots |= n1->hash;
+    if (n1->loose > reach) reach = n1->loose;
+    if (count == 3) {
+        g_all &= n2->ground;
+        b_any |= n2->binding;
+        bf_all &= n2->binder_flags;
+        bf_any |= n2->binder_flags;
+        if (n2->loose | (n2->binder_flags & TC_INFO_RANGE_HIGH)) slots |= n2->hash;
+        if (n2->loose > reach) reach = n2->loose;
+    }
+    TcNode made = {.kind = TC_EXPRESSION, .ground = g_all & TC_NODE_GROUND, .binding = b_any, .length = count,
+                   .start = is_inline ? i1 : (uint32_t)start,
+                   .value = tc_expression_word(i0, 0),
+                   .head = is_inline ? (i2 | TC_INLINE_FLAG) : 0u,
+                   .hash = hash};
+    finish_node_head(t, &made, n0, items, count, is_inline, bf_all, bf_any, slots, reach);
+    return made;
+}
+
+static inline __attribute__((always_inline)) void child_marks_ptr(
+        const TcNode *n, uint8_t *g_all, uint8_t *b_any, uint8_t *bf_all, uint8_t *bf_any,
+        uint32_t *slots, uint32_t *reach) {
+    *g_all &= n->ground;
+    *b_any |= n->binding;
+    *bf_all &= n->binder_flags;
+    *bf_any |= n->binder_flags;
+    if (n->loose | (n->binder_flags & TC_INFO_RANGE_HIGH)) *slots |= n->hash;
+    if (n->loose > *reach) *reach = n->loose;
+}
+
+static inline __attribute__((always_inline)) TcNode build_small_node_ovl(
+        const TcTerms *t, const TcTerm *items, uint32_t count, bool is_inline, size_t start, uint32_t hash) {
+    TcTerm i0 = items[0], i1 = items[1], i2 = count == 3 ? items[2] : 0;
+    uint8_t g_all = UINT8_MAX, b_any = 0, bf_all = UINT8_MAX, bf_any = 0;
+    uint32_t slots = 0, reach = 0;
+    if (i0 < t->base_nodes && t->base_node)
+        child_marks_ptr(t->base_node + i0, &g_all, &b_any, &bf_all, &bf_any, &slots, &reach);
+    else
+        child_marks_ptr(t->node + (i0 - t->base_nodes), &g_all, &b_any, &bf_all, &bf_any, &slots, &reach);
+    if (i1 < t->base_nodes && t->base_node)
+        child_marks_ptr(t->base_node + i1, &g_all, &b_any, &bf_all, &bf_any, &slots, &reach);
+    else
+        child_marks_ptr(t->node + (i1 - t->base_nodes), &g_all, &b_any, &bf_all, &bf_any, &slots, &reach);
+    if (count == 3) {
+        if (i2 < t->base_nodes && t->base_node)
+            child_marks_ptr(t->base_node + i2, &g_all, &b_any, &bf_all, &bf_any, &slots, &reach);
+        else
+            child_marks_ptr(t->node + (i2 - t->base_nodes), &g_all, &b_any, &bf_all, &bf_any, &slots, &reach);
+    }
+    TcNode made = {.kind = TC_EXPRESSION, .ground = g_all & TC_NODE_GROUND, .binding = b_any, .length = count,
+                   .start = is_inline ? i1 : (uint32_t)start,
+                   .value = tc_expression_word(i0, 0),
+                   .head = is_inline ? (i2 | TC_INLINE_FLAG) : 0u,
+                   .hash = hash};
+    if (i0 < t->base_nodes && t->base_node)
+        finish_node_head(t, &made, t->base_node + i0, items, count, is_inline, bf_all, bf_any, slots, reach);
+    else
+        finish_node_head(t, &made, t->node + (i0 - t->base_nodes), items, count, is_inline, bf_all, bf_any, slots, reach);
+    return made;
+}
+
+static inline __attribute__((always_inline)) TcTerm add_expression_small(TcTerms *t, const TcTerm *items, uint32_t count, uint32_t hash) {
+    TcTerm i0 = items[0], i1 = items[1], i2 = count == 3 ? items[2] : 0;
+    bool is_inline = t->inline_small && ((i0 | i1 | i2) < TC_HALF);
+    size_t start = t->items;
+    if (!is_inline) {
+        if (count > UINT32_MAX - start || (count > t->item_cap - start && !reserve(&t->item, &t->item_cap, start + count))) {
+            t->failed = true;
+            return 0;
+        }
+        t->item[start] = i0;
+        t->item[start + 1] = i1;
+        if (count == 3) t->item[start + 2] = i2;
+        t->items = start + count;
+    }
+    TcNode made = !t->base_nodes
+        ? build_small_node(t, t->node + i0, t->node + i1, count == 3 ? t->node + i2 : t->node,
+                           items, count, is_inline, start, hash)
+        : build_small_node_ovl(t, items, count, is_inline, start, hash);
+    return add_node(t, &made);
+}
+
+/* The node of a new expression with its items: which of them are ground, what binds in them, and how far their indices
+ * reach. Zero without memory. */
+static inline __attribute__((always_inline)) TcTerm add_expression(TcTerms *t, const TcTerm *items, uint32_t count, uint32_t hash) {
+    if (count == 3 || count == 2)
+        return add_expression_small(t, items, count, hash);
+    bool is_inline = t->inline_small && count <= 1 && (count < 1 || items[0] < TC_HALF);
+    size_t start = t->items;
+    if (!is_inline) {
+        if (count > UINT32_MAX - start || (count > t->item_cap - start && !reserve(&t->item, &t->item_cap, start + count))) {
+            t->failed = true;
+            return 0;
+        }
+    }
+    uint32_t all = UINT32_MAX, any = 0, slots = 0, reach = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        TcTerm item = items[i];
+        TcNode n = node_val(t, item);
+        uint32_t marks = 0;
+        memcpy(&marks, &n, sizeof marks);
+        all &= marks;
+        any |= marks;
+        if (n.loose | (n.binder_flags & TC_INFO_RANGE_HIGH)) slots |= n.hash;
+        if (n.loose > reach) reach = n.loose;
+        if (!is_inline) t->item[start + i] = item;
+    }
+    if (!is_inline) t->items = start + count;
+    NodeMarks each = {0}, some = {0};
+    memcpy(&each, &all, sizeof each);
+    memcpy(&some, &any, sizeof some);
+    TcNode made = {.kind = TC_EXPRESSION, .ground = each.ground & TC_NODE_GROUND, .binding = some.binding, .length = count,
+                   .start = is_inline ? 0u : (uint32_t)start,
+                   .value = tc_expression_word(count ? items[0] : 0, 0),
+                   .head = is_inline ? TC_INLINE_FLAG : 0u,
+                   .hash = hash};
+    if (count) {
+        TcNode hnode = node_val(t, items[0]);
+        finish_node_head(t, &made, &hnode, items, count, is_inline,
+                         each.binder_flags, some.binder_flags, slots, reach);
+    } else {
+        made.binder_flags = TC_INFO_KNOWN | TC_INFO_EDIT_RIGID;
     }
     return add_node(t, &made);
 }
 
-/* The new expression of these items: the anchor names it if there is one, otherwise it gets the free slot in the index. */
-static __attribute__((noinline)) TcTerm new_expression(TcTerms *t, const TcTerm *items, uint32_t count, TcTerm anchor,
-                                                       uint32_t hash, size_t at) {
+/* First expression anchored directly in a vacant anchor's weak parent word. */
+static __attribute__((noinline)) TcTerm new_expression_direct(TcTerms *t, const TcTerm *items, uint32_t count,
+                                                              TcTerm direct_anchor) {
     if (t->failed) return 0;
-    for (uint32_t i = 0; i < count; ++i) if (!items[i]) return 0;
-    if (t->digits && count == 2) {
-        TcTerm number = tc_digit_on(t, items);
-        if (number != TC_HALF) return number;
+    if (count == 3) {
+        if (!items[0] || !items[1] || !items[2]) return 0;
+    } else if (count == 2) {
+        if (!items[0] || !items[1]) return 0;
+        if (t->digits != NULL) {
+            TcTerm number = tc_digit_on(t, items);
+            if (number != TC_HALF) return number;
+        }
+    } else {
+        for (uint32_t i = 0; i < count; ++i) if (!items[i]) return 0;
     }
-    TcTerm id = add_expression(t, items, count, hash);
+    TcTerm id = add_expression(t, items, count, 0);
     if (!id) return 0;
-    if (anchor) t->node[anchor].value = tc_expression_word(tc_expression_label(t->node[anchor].value), id);
-    else if (!index_new(t, at, hash, id)) return 0;
+    size_t off = direct_anchor - t->base_nodes;
+    t->node[off].value = tc_expression_word(tc_expression_label(t->node[off].value), id);
+    if (!t->base_nodes && direct_anchor < t->track_anchor_limit) tc_terms_note_dirty_anchor(t, direct_anchor);
     move_tables(t);
     return id;
 }
 
-/* The expression of these items by the index. */
-static inline __attribute__((always_inline)) TcTerm indexed_items(TcTerms *t, const TcTerm *items, uint32_t count) {
-    uint32_t h = items_hash(items, count);
-    size_t mask = t->slots - 1, at = h & mask;
-    for (uint64_t entry; (entry = t->slot[at]); at = (at + 1) & mask) {
-        if (entry >> 32 == h && node_of(t, (TcTerm)entry)->kind == TC_EXPRESSION && has_items(t, (TcTerm)entry, items, count))
-            return (TcTerm)entry;
+static inline __attribute__((always_inline)) TcTerm finish_indexed_expression(
+        TcTerms *t, TcTerm id, TcTerm slot_anchor, uint32_t hash, size_t at) {
+    if (!id) return 0;
+    if (!index_new(t, at, hash, id)) return 0;
+    if (slot_anchor && slot_anchor >= t->base_nodes) {
+        size_t off = slot_anchor - t->base_nodes;
+        if (t->node[off].kind == TC_EXPRESSION && !tc_expression_has_slot(t->node[off].value)) {
+            int64_t oldv = t->node[off].value;
+            t->node[off].value = tc_expression_word(tc_expression_label(oldv),
+                                                    (TcTerm)oldv | TC_PARENT_HAS_SLOT);
+        }
     }
-    return new_expression(t, items, count, 0, h, at);
+    move_tables(t);
+    return id;
+}
+
+/* Indexed 2- or 3-tuple expression: avoids general arity loop in the hot miss path. */
+static __attribute__((noinline)) TcTerm new_expression_indexed_small(TcTerms *t, const TcTerm *items, uint32_t count,
+                                                                     TcTerm slot_anchor, uint32_t hash, size_t at) {
+    if (t->failed) return 0;
+    if (count == 3) {
+        if (!items[0] || !items[1] || !items[2]) return 0;
+    } else {
+        if (!items[0] || !items[1]) return 0;
+        if (t->digits != NULL) {
+            TcTerm number = tc_digit_on(t, items);
+            if (number != TC_HALF) return number;
+        }
+    }
+    return finish_indexed_expression(t, add_expression_small(t, items, count, hash), slot_anchor, hash, at);
+}
+
+/* Indexed general-arity expression (count != 2 && count != 3). */
+static __attribute__((noinline)) TcTerm new_expression_indexed_other(TcTerms *t, const TcTerm *items, uint32_t count,
+                                                                     TcTerm slot_anchor, uint32_t hash, size_t at) {
+    if (t->failed) return 0;
+    for (uint32_t i = 0; i < count; ++i) if (!items[i]) return 0;
+    return finish_indexed_expression(t, add_expression(t, items, count, hash), slot_anchor, hash, at);
+}
+
+/* The expression of these items by the index, using a caller-supplied hash. */
+static inline __attribute__((always_inline)) TcTerm indexed_items_h(TcTerms *t, const TcTerm *items,
+                                                                    uint32_t count, TcTerm anchor, uint32_t h) {
+    if (t->compact_index) {
+        size_t mask = t->bucket_count - 1u, bi = cetta_mam_b10_home(h, t->bucket_count);
+        uint16_t tag = cetta_mam_b10_filter_tag(h);
+        size_t first_free = SIZE_MAX, last_bi = bi;
+        for (size_t step = 0; step < t->bucket_count; ++step, bi = (bi + 1u) & mask) {
+            uint8_t cnt = 0;
+            for (uint32_t m = cetta_mam_b10_match_at(t->buckets, bi, tag, &cnt); m; m &= m - 1u) {
+                TcTerm id = t->buckets[bi].slot[cetta_mam_b10_ctz10(m)];
+                if (has_items(t, id, items, count))
+                    return id;
+            }
+            if (cnt < CETTA_MAM_B10_SLOTS && first_free == SIZE_MAX) first_free = bi;
+            last_bi = bi;
+            if (!t->buckets[bi].pad[0]) break;
+        }
+        size_t place = first_free != SIZE_MAX ? first_free : last_bi;
+        return (count == 3 || count == 2)
+            ? new_expression_indexed_small(t, items, count, anchor, h, place)
+            : new_expression_indexed_other(t, items, count, anchor, h, place);
+    }
+    size_t mask = t->slots - 1, at = h & mask;
+    if (!t->base_nodes) {
+        for (uint64_t entry; (entry = t->slot[at]); at = (at + 1) & mask) {
+            if (entry >> 32 == h && has_items_in(t->node + (TcTerm)entry, t->item, items, count))
+                return (TcTerm)entry;
+        }
+    } else {
+        for (uint64_t entry; (entry = t->slot[at]); at = (at + 1) & mask) {
+            if (entry >> 32 == h && has_items(t, (TcTerm)entry, items, count))
+                return (TcTerm)entry;
+        }
+    }
+    return (count == 3 || count == 2)
+        ? new_expression_indexed_small(t, items, count, anchor, h, at)
+        : new_expression_indexed_other(t, items, count, anchor, h, at);
+}
+
+/* The expression of these items by the index. */
+static inline __attribute__((always_inline)) TcTerm indexed_items_a(TcTerms *t, const TcTerm *items,
+                                                                    uint32_t count, TcTerm anchor) {
+    return indexed_items_h(t, items, count, anchor, tc_items_hash(items, count));
 }
 
 /* Almost every expression has two or three items, so there is a copy of the text for each of these. */
-static __attribute__((noinline)) TcTerm indexed_pair(TcTerms *t, const TcTerm *items) { return indexed_items(t, items, 2); }
-static __attribute__((noinline)) TcTerm indexed_triple(TcTerms *t, const TcTerm *items) { return indexed_items(t, items, 3); }
-static __attribute__((noinline)) TcTerm indexed_other(TcTerms *t, const TcTerm *items, uint32_t count) {
-    return indexed_items(t, items, count);
+static __attribute__((noinline)) TcTerm indexed_pair(TcTerms *t, const TcTerm *items, TcTerm anchor) {
+    return indexed_items_a(t, items, 2, anchor);
+}
+static __attribute__((noinline)) TcTerm indexed_triple(TcTerms *t, const TcTerm *items, TcTerm anchor) {
+    return indexed_items_a(t, items, 3, anchor);
+}
+static __attribute__((noinline)) TcTerm indexed_other(TcTerms *t, const TcTerm *items, uint32_t count, TcTerm anchor) {
+    return indexed_items_a(t, items, count, anchor);
+}
+/* Base-prefix overlay slow path: compute hash once, probe frozen base table,
+ * then reuse the same hash in the overlay's own table on miss. */
+static inline __attribute__((always_inline)) TcTerm indexed_overlay_lookup_n(
+        TcTerms *t, const TcTerm *items, uint32_t count, TcTerm anchor) {
+    uint32_t h = tc_items_hash(items, count);
+    TcTerm existing = tc_overlay_find_expr_hashed(t, items, count, h);
+    if (existing) return existing;
+    return indexed_items_h(t, items, count, anchor, h);
+}
+static __attribute__((noinline)) TcTerm indexed_overlay_pair(TcTerms *t, const TcTerm *items, TcTerm anchor) {
+    return indexed_overlay_lookup_n(t, items, 2, anchor);
+}
+static __attribute__((noinline)) TcTerm indexed_overlay_triple(TcTerms *t, const TcTerm *items, TcTerm anchor) {
+    return indexed_overlay_lookup_n(t, items, 3, anchor);
+}
+static __attribute__((noinline)) TcTerm indexed_overlay_other(TcTerms *t, const TcTerm *items,
+                                                              uint32_t count, TcTerm anchor) {
+    return indexed_overlay_lookup_n(t, items, count, anchor);
+}
+
+/* Overlay expression lookup kept out-of-line and arity-specialized so standalone
+ * tc_expression stays a zero-push leaf and 2/3-tuple overlays avoid general loops. */
+static inline __attribute__((always_inline)) TcTerm expression_overlay_n(
+        TcTerms *t, const TcTerm *items, uint32_t count, TcTerm anchor) {
+    if (anchor < t->base_nodes) {
+        if (anchor && t->base_node && t->base_node[anchor].kind == TC_EXPRESSION) {
+            TcTerm raw = (TcTerm)t->base_node[anchor].value;
+            if (!raw) {
+                if (t->base_simple) goto local_index;
+                return count == 3 ? indexed_overlay_triple(t, items, anchor)
+                     : count == 2 ? indexed_overlay_pair(t, items, anchor)
+                                  : indexed_overlay_other(t, items, count, anchor);
+            }
+            TcTerm parent = raw & ~TC_PARENT_HAS_SLOT;
+            if (parent != anchor) {
+                if (parent && parent < t->base_nodes &&
+                    has_items_in(t->base_node + parent, t->base_item, items, count))
+                    return parent;
+                if (!(raw & TC_PARENT_HAS_SLOT) && t->base_simple) goto local_index;
+            }
+        }
+        return count == 3 ? indexed_overlay_triple(t, items, anchor)
+             : count == 2 ? indexed_overlay_pair(t, items, anchor)
+                          : indexed_overlay_other(t, items, count, anchor);
+    }
+    uint8_t akind;
+    TcTerm parent;
+    {
+        const TcNode *an = t->node + (anchor - t->base_nodes);
+        akind = an->kind;
+        parent = (TcTerm)an->value;
+    }
+    if (akind == TC_EXPRESSION) {
+        if (!parent) return new_expression_direct(t, items, count, anchor);
+        TcTerm p = parent & ~TC_PARENT_HAS_SLOT;
+        if (p != anchor && p >= t->base_nodes &&
+            has_items_in(t->node + (p - t->base_nodes), t->item, items, count))
+            return p;
+    }
+local_index:
+    return count == 3 ? indexed_triple(t, items, anchor)
+         : count == 2 ? indexed_pair(t, items, anchor)
+                      : indexed_other(t, items, count, anchor);
+}
+static __attribute__((noinline)) TcTerm expression_overlay_pair(TcTerms *t, const TcTerm *items, TcTerm anchor) {
+    return expression_overlay_n(t, items, 2, anchor);
+}
+static __attribute__((noinline)) TcTerm expression_overlay_triple(TcTerms *t, const TcTerm *items, TcTerm anchor) {
+    return expression_overlay_n(t, items, 3, anchor);
+}
+static __attribute__((noinline)) TcTerm expression_overlay_other(TcTerms *t, const TcTerm *items,
+                                                                 uint32_t count, TcTerm anchor) {
+    return expression_overlay_n(t, items, count, anchor);
 }
 
 /* The anchor of the items knows the first expression that has it (tc_parent_anchor), and all others are in the index. */
 static inline __attribute__((always_inline)) TcTerm expression(TcTerms *t, const TcTerm *items, uint32_t count) {
     TcTerm anchor = tc_largest_item(items, count);
-    if (node_of(t, anchor)->kind == TC_EXPRESSION) {
-        TcTerm parent = (TcTerm)node_of(t, anchor)->value;
-        if (!parent) return new_expression(t, items, count, anchor, 0, 0);
-        if (has_items(t, parent, items, count)) return parent;
+    if (t->base_nodes != 0)
+        return count == 3 ? expression_overlay_triple(t, items, anchor)
+             : count == 2 ? expression_overlay_pair(t, items, anchor)
+                          : expression_overlay_other(t, items, count, anchor);
+    uint8_t akind;
+    TcTerm parent;
+    {
+        const TcNode *an = t->node + anchor;
+        akind = an->kind;
+        parent = (TcTerm)an->value;
     }
-    return count == 3 ? indexed_triple(t, items) : count == 2 ? indexed_pair(t, items) : indexed_other(t, items, count);
+    if (akind == TC_EXPRESSION) {
+        if (!parent) return new_expression_direct(t, items, count, anchor);
+        TcTerm p = parent & ~TC_PARENT_HAS_SLOT;
+        if (p != anchor && has_items_in(t->node + p, t->item, items, count)) return p;
+    }
+    return count == 3 ? indexed_triple(t, items, anchor) : count == 2 ? indexed_pair(t, items, anchor) : indexed_other(t, items, count, anchor);
 }
 
 TcTerm tc_expression(TcTerms *t, const TcTerm *items, uint32_t count) {
@@ -387,12 +836,61 @@ TcTerm tc_expression(TcTerms *t, const TcTerm *items, uint32_t count) {
     return expression(t, items, count);
 }
 
+static void mark_term_anchor_slot(TcTerms *t, TcTerm term) {
+    if (!term || term < t->base_nodes || term >= tc_total_nodes(t)) return;
+    TcNode n = t->node[term - t->base_nodes];
+    if (n.kind != TC_EXPRESSION || !n.length || (n.ground & TC_NODE_NUMBER)) return;
+    TcTerm largest = 0;
+    if (n.head & TC_INLINE_FLAG) {
+        for (uint32_t i = 0; i < n.length; ++i) {
+            TcTerm it = tc_inline_item_words(n.value, n.start, n.head, i);
+            if (it > largest) largest = it;
+        }
+    } else {
+        for (uint32_t i = 0; i < n.length; ++i) {
+            TcTerm it = t->item[n.start + i];
+            if (it > largest) largest = it;
+        }
+    }
+    if (largest && largest >= t->base_nodes && largest < tc_total_nodes(t)) {
+        size_t off = largest - t->base_nodes;
+        if (t->node[off].kind == TC_EXPRESSION && !tc_expression_has_slot(t->node[off].value)) {
+            int64_t oldv = t->node[off].value;
+            t->node[off].value = tc_expression_word(tc_expression_label(oldv),
+                                                    (TcTerm)oldv | TC_PARENT_HAS_SLOT);
+        }
+    }
+}
+
 bool tc_index_term(TcTerms *t, TcTerm term, uint32_t hash) {
+    if (t->compact_index) {
+        if (t->extra_keys_len == t->extra_keys_cap) {
+            size_t cap = t->extra_keys_cap ? t->extra_keys_cap * 2u : 16u;
+            if (cap > SIZE_MAX / sizeof *t->extra_keys) { t->failed = true; return false; }
+            TcExtraKey *p = realloc(t->extra_keys, cap * sizeof *p);
+            if (!p) { t->failed = true; return false; }
+            t->extra_keys = p;
+            t->extra_keys_cap = cap;
+        }
+        bool rehashed = false;
+        if (!ensure_compact_room(t, &rehashed)) { t->failed = true; return false; }
+        if (!cetta_mam_b10_insert_raw(t->buckets, t->bucket_count, &t->bucket_overflows, hash, term)) {
+            t->failed = true;
+            return false;
+        }
+        t->extra_keys[t->extra_keys_len++] = (TcExtraKey){hash, term};
+        ++t->indexed;
+        t->extra_indexed = true;
+        mark_term_anchor_slot(t, term);
+        return true;
+    }
     if ((t->indexed + 2) * 2 > t->slots && !grow_index(t)) { t->failed = true; return false; }
     size_t i = hash & (t->slots - 1);
     while (t->slot[i]) i = (i + 1) & (t->slots - 1);
     t->slot[i] = ((uint64_t)hash << 32) | term;
     ++t->indexed;
+    t->extra_indexed = true;
+    mark_term_anchor_slot(t, term);
     return true;
 }
 
@@ -410,9 +908,32 @@ TcTerm tc_add_number(TcTerms *t, TcTerm name, uint32_t half, uint32_t hash, bool
                    .value = tc_expression_word(name, 0), .hash = hash};
     if (t->node[name].kind == TC_SYMBOL) node.head = name;
     TcTerm id = add_node(t, &node);
-    if (!id || !tc_index_term(t, id, hash)) return 0;
+    if (!id || !(t->compact_index ? index_new(t, SIZE_MAX, hash, id) : tc_index_term(t, id, hash))) return 0;
     if (!looked_at) move_tables(t);
     return id;
+}
+
+TcTerms *tc_terms_new_compact(bool compact) {
+    TcTerms *t = calloc(1, sizeof *t);
+    TcNode none = {0};
+    if (!t) return NULL;
+    *t = (TcTerms){0};
+    TcNode *node = realloc(NULL, 8 * sizeof *node);   /* the generated worklists' first capacity */
+    if (!node) { free(t); return NULL; }
+    node[0] = none;
+    if (compact) {
+        CettaMamBucket10 *buckets = calloc(CETTA_MAM_B10_INIT_BUCKETS, sizeof *buckets);
+        if (!buckets) { free(node); free(t); return NULL; }
+        *t = (TcTerms){.node = node, .nodes = 1, .node_cap = 8,
+                       .buckets = buckets, .bucket_count = CETTA_MAM_B10_INIT_BUCKETS,
+                       .compact_index = true};
+        return t;
+    }
+    uint64_t *slot = calloc(1024, sizeof *slot);      /* grow_index's first table */
+    if (!slot) { free(node); free(t); return NULL; }
+    *t = (TcTerms){.node = node, .nodes = 1, .node_cap = 8,
+                   .slot = slot, .slots = 1024};
+    return t;
 }
 
 TcTerms *tc_terms_new(void) {
@@ -421,10 +942,18 @@ TcTerms *tc_terms_new(void) {
     if (!t) return NULL;
     *t = (TcTerms){0};
     TcNode *node = realloc(NULL, 8 * sizeof *node);   /* the generated worklists' first capacity */
-    if (!node) { tc_terms_free(t); return NULL; }
+    if (!node) { free(t); return NULL; }
     node[0] = none;
+    if (tc_terms_default_compact_index()) {
+        CettaMamBucket10 *buckets = calloc(CETTA_MAM_B10_INIT_BUCKETS, sizeof *buckets);
+        if (!buckets) { free(node); free(t); return NULL; }
+        *t = (TcTerms){.node = node, .nodes = 1, .node_cap = 8,
+                       .buckets = buckets, .bucket_count = CETTA_MAM_B10_INIT_BUCKETS,
+                       .compact_index = true};
+        return t;
+    }
     uint64_t *slot = calloc(1024, sizeof *slot);      /* grow_index's first table */
-    if (!slot) { free(node); tc_terms_free(t); return NULL; }
+    if (!slot) { free(node); free(t); return NULL; }
     *t = (TcTerms){.node = node, .nodes = 1, .node_cap = 8,
                    .slot = slot, .slots = 1024};
     return t;
@@ -437,6 +966,8 @@ static void terms_release(TcTerms *t) {
     if (t->free_formed) t->free_formed(t->formed);
     tc_digits_free(t->digits);
     free(t->node); free(t->item); free(t->byte); free(t->slot);
+    free(t->buckets); free(t->extra_keys);
+    free(t->dirty_anchor); free(t->reused);
     free(t->seen); free(t->seen_value); free(t->decided);
     free(t->spelling); free(t->labels); free(t);
 }
@@ -556,6 +1087,7 @@ TcTerm tc_number(TcTerms *t, const char *text, size_t length) {
  * A missing addend (term 0) stands for the integer zero. */
 typedef struct {
     uint64_t magnitude;
+    TcTerm term;
     uint32_t first, past;
     int sign;
 } IntegerDigits;
@@ -564,11 +1096,13 @@ static IntegerDigits integer_digits(const TcTerms *t, TcTerm term) {
     if (!term) return (IntegerDigits){0};
     TcNode n = term_node(t, term);
     if (n.kind == TC_BIG_INTEGER) {
-        bool neg = t->byte[n.start] == '-';
-        return (IntegerDigits){0, n.start + (neg ? 1u : 0u), n.start + n.length, neg ? -1 : 1};
+        size_t len = 0;
+        const char *buf = tc_bytes(t, term, &len);
+        bool neg = len && buf[0] == '-';
+        return (IntegerDigits){0, term, neg ? 1u : 0u, (uint32_t)len, neg ? -1 : 1};
     }
     uint64_t mag = (uint64_t)n.value;
-    return (IntegerDigits){n.value < 0 ? 0 - mag : mag, 0, 0, n.value < 0 ? -1 : 1};
+    return (IntegerDigits){n.value < 0 ? 0 - mag : mag, 0, 0, 0, n.value < 0 ? -1 : 1};
 }
 
 static bool has_digit(IntegerDigits n) { return n.magnitude || n.first < n.past; }
@@ -576,7 +1110,9 @@ static bool has_digit(IntegerDigits n) { return n.magnitude || n.first < n.past;
 static int take_digit(const TcTerms *t, IntegerDigits *n) {
     if (n->first < n->past) {
         --n->past;
-        return n->sign * (t->byte[n->past] - '0');
+        size_t len = 0;
+        const char *buf = tc_bytes(t, n->term, &len);
+        return n->sign * (buf[n->past] - '0');
     }
     int value = n->sign * (int)(n->magnitude % 10);
     n->magnitude /= 10;
@@ -603,57 +1139,77 @@ TcTerm tc_binding(TcTerms *t, int64_t operation) {
     return intern(t, probe, no_bytes);
 }
 
-TcKind tc_kind(const TcTerms *t, TcTerm id) { return (TcKind)node_of(t, id)->kind; }
+TcKind tc_kind(const TcTerms *t, TcTerm id) { return (TcKind)node_val(t, id).kind; }
 uint32_t tc_length(const TcTerms *t, TcTerm id) {
-    return node_of(t, id)->kind == TC_EXPRESSION ? node_of(t, id)->length : 0;
+    TcNode n = node_val(t, id);
+    return n.kind == TC_EXPRESSION ? n.length : 0;
 }
 TcTerm tc_item(const TcTerms *t, TcTerm id, uint32_t i) {
-    return tc_read_item(t, node_of(t, id)->start + i);
+    if (id < t->base_nodes) return tc_overlay_item(t, id, i);
+    const TcNode *n = t->node + (id - t->base_nodes);
+    if (n->head & TC_INLINE_FLAG) return tc_inline_item_words(n->value, n->start, n->head, i);
+    return tc_read_item(t, (size_t)n->start + i);
 }
 const char *tc_bytes(const TcTerms *t, TcTerm id, size_t *length) {
-    *length = node_of(t, id)->length;
-    return t->byte + node_of(t, id)->start;
+    if (id < t->base_nodes) return tc_overlay_bytes(t, id, length);
+    const TcNode *n = t->node + (id - t->base_nodes);
+    *length = n->length;
+    return t->byte + n->start;
 }
 int64_t tc_value(const TcTerms *t, TcTerm id) {
-    const TcNode *n = node_of(t, id);
-    return n->kind == TC_EXPRESSION ? 0 : n->value;
+    TcNode n = node_val(t, id);
+    return n.kind == TC_EXPRESSION ? 0 : n.value;
 }
 uint32_t tc_index(const TcTerms *t, TcTerm id) { return (uint32_t)tc_value(t, id); }
 
 /* Writes a term, except a list with items of its own: false for that one. */
 static bool print_word(const TcTerms *t, TcTerm id, FILE *out) {
-    const TcNode *n = node_of(t, id);
-    switch ((TcKind)n->kind) {
+    TcNode n = node_val(t, id);
+    switch ((TcKind)n.kind) {
     case TC_BIG_INTEGER:
-    case TC_SYMBOL:  fwrite(t->byte + n->start, 1, n->length, out); return true;
-    case TC_INTEGER: fprintf(out, "%lld", (long long)n->value); return true;
-    case TC_LOCAL:   fprintf(out, "$%lld", (long long)n->value); return true;
-    case TC_UNKNOWN: fprintf(out, "?%lld", (long long)n->value); return true;
+    case TC_SYMBOL: {
+        size_t len = 0;
+        const char *bytes = tc_bytes(t, id, &len);
+        fwrite(bytes, 1, len, out);
+        return true;
+    }
+    case TC_INTEGER: fprintf(out, "%lld", (long long)n.value); return true;
+    case TC_LOCAL:   fprintf(out, "$%lld", (long long)n.value); return true;
+    case TC_UNKNOWN: fprintf(out, "?%lld", (long long)n.value); return true;
     case TC_BINDING:
-        switch ((TcBinderTag)n->value) {
+        switch ((TcBinderTag)n.value) {
         case TC_BINDER_LAMBDA: fputs("lam", out); return true;
         case TC_BINDER_APPLY: fputs("@apply", out); return true;
         case TC_BINDER_TEXT: fputs("@text", out); return true;
         default: fputs("binding", out); return true;
         }
-    case TC_STRING:
+    case TC_STRING: {
+        size_t len = 0;
+        const char *bytes = tc_bytes(t, id, &len);
         fputc('"', out);
-        for (uint32_t i = 0; i < n->length; i++) {
-            char c = t->byte[n->start + i];
+        for (size_t i = 0; i < len; i++) {
+            char c = bytes[i];
             if (c == '"' || c == '\\') fputc('\\', out);
             fputc(c, out);
         }
         fputc('"', out);
         return true;
+    }
     case TC_EXPRESSION:
-        if (n->ground & TC_NODE_NUMBER) { tc_digits_print(t, id, out); return true; }
-        if (n->length == 2 && t->node[t->item[n->start]].kind == TC_BINDING) {
-            int64_t op = t->node[t->item[n->start]].value;
-            if ((op == TC_BINDER_INDEX || op == TC_BINDER_NAME || op == TC_BINDER_BUILD_FRESH) &&
-                t->node[t->item[n->start + 1]].kind == TC_INTEGER) {
-                fprintf(out, "%c%lld", op == TC_BINDER_INDEX ? '^' : op == TC_BINDER_NAME ? '@' : '#',
-                        (long long)t->node[t->item[n->start + 1]].value);
-                return true;
+        if (n.ground & TC_NODE_NUMBER) { tc_digits_print(t, id, out); return true; }
+        if (n.length == 2) {
+            TcTerm i0 = tc_item(t, id, 0);
+            TcTerm i1 = tc_item(t, id, 1);
+            TcNode n0 = node_val(t, i0);
+            if (n0.kind == TC_BINDING) {
+                int64_t op = n0.value;
+                TcNode n1 = node_val(t, i1);
+                if ((op == TC_BINDER_INDEX || op == TC_BINDER_NAME || op == TC_BINDER_BUILD_FRESH) &&
+                    n1.kind == TC_INTEGER) {
+                    fprintf(out, "%c%lld", op == TC_BINDER_INDEX ? '^' : op == TC_BINDER_NAME ? '@' : '#',
+                            (long long)n1.value);
+                    return true;
+                }
             }
         }
         return false;
@@ -667,11 +1223,11 @@ typedef struct { uint32_t *place; size_t count, capacity; } OpenLists;
 
 /* Without memory for an open list: a call for each level. */
 static void print_list(const TcTerms *t, TcTerm id, FILE *out) {
-    const TcNode *n = node_of(t, id);
+    uint32_t len = node_val(t, id).length;
     fputc('(', out);
-    for (uint32_t i = 0; i < n->length; i++) {
+    for (uint32_t i = 0; i < len; i++) {
         if (i) fputc(' ', out);
-        tc_print(t, t->item[n->start + i], out);
+        tc_print(t, tc_item(t, id, i), out);
     }
     fputc(')', out);
 }
@@ -687,15 +1243,16 @@ static uint32_t next_item(OpenLists *open) {
 
 void tc_print(const TcTerms *t, TcTerm id, FILE *out) {
     if (print_word(t, id, out)) return;
+    if (t->base_nodes || t->inline_small) { print_list(t, id, out); return; }
     uint32_t *place = malloc(8 * sizeof *place);
     if (!place) { print_list(t, id, out); return; }
     OpenLists open = {.place = place, .capacity = 8};
     bool opened = true;
     for (;;) {
         if (opened) {
-            const TcNode *n = node_of(t, id);
-            opened = tc_push_u32(realloc, &open.place, &open.count, &open.capacity, n->start) &&
-                     tc_push_u32(realloc, &open.place, &open.count, &open.capacity, n->start + n->length);
+            TcNode n = node_val(t, id);
+            opened = tc_push_u32(realloc, &open.place, &open.count, &open.capacity, n.start) &&
+                     tc_push_u32(realloc, &open.place, &open.count, &open.capacity, n.start + n.length);
             if (opened) fputc('(', out);
             else { open.count -= open.count % 2; print_list(t, id, out); }
         }
@@ -881,7 +1438,7 @@ static bool tc_kernel_output(TcTerms *,Solver *,const TcTerm *,size_t,uint32_t,b
 
 /* The machine code reads the items of a term where they lie, and there a number has none for its half. */
 static bool native_kernel(const TcTerms *terms) {
-    return cetta_kernel_requested()==CETTA_KERNEL_X86 && !terms->digits;
+    return cetta_kernel_requested()==CETTA_KERNEL_X86 && !terms->digits && tc_has_item_offsets(terms);
 }
 
 static TcTerm resolve(TcTerms *terms, Solver *s, TcTerm t, uint32_t base) {
@@ -1506,7 +2063,7 @@ static bool cand_passed(const Explorer *x, const Candidates *c, uint32_t i) {
 /* The canonical order of two atoms of the view (by head and length, shape,
  * term): whether a (shape sa) comes before b (shape sb). */
 static bool before_by_shape(const TcTerms *t, TcTerm a, TcTerm sa, TcTerm b, TcTerm sb) {
-    int c = head_length_order(t->node, a, b);
+    int c = head_length_order(t, a, b);
     if (c) return c < 0;
     return sa != sb ? sa < sb : a < b;
 }
@@ -3044,9 +3601,8 @@ static bool present_view(Explorer *x) {
     }
     v->atoms = atoms;
     if (!ok) return false;
-    const TcNode *nodes = x->terms->node;
     for (size_t i = 1; i < v->looses; i++)   /* by head, length and term (no shapes: a check reads no order) */
-        for (size_t j = i; j > 0 && ground_order(nodes, v->loose[j], v->loose[j - 1]) < 0; j--) {
+        for (size_t j = i; j > 0 && ground_order(x->terms, v->loose[j], v->loose[j - 1]) < 0; j--) {
             TcTerm tmp = v->loose[j];
             v->loose[j] = v->loose[j - 1];
             v->loose[j - 1] = tmp;

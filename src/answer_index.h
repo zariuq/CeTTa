@@ -57,13 +57,11 @@ static inline CettaAnswerSlot *cetta_answer_index_find(
 static inline bool cetta_answer_index_grow(Arena *arena, CettaAnswerIndex *index,
                                              CettaAnswerHash key_hash, void *ctx) {
     size_t capacity = index->capacity ? index->capacity * 2u : 16u;
-    if (capacity <= index->capacity ||
-        capacity > SIZE_MAX / sizeof(CettaAnswerSlot))
+    if (capacity <= index->capacity)
         return false;
-    if (!arena_try_reserve(arena, capacity * sizeof(CettaAnswerSlot)))
+    CettaAnswerSlot *slots = arena_try_calloc(arena, capacity, sizeof(*slots));
+    if (!slots)
         return false;
-    CettaAnswerSlot *slots = arena_alloc(arena, sizeof(*slots) * capacity);
-    memset(slots, 0, sizeof(*slots) * capacity);
     for (size_t old = 0u; old < index->capacity; old++) {
         if (!index->slots[old].key)
             continue;

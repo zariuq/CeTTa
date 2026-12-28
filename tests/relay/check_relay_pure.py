@@ -1026,6 +1026,185 @@ def test_extra_ops_worlds_strategies_and_eviction(binary: Path) -> None:
     )
 
 
+def test_eager_region_shared_machine_agreement(binary: Path) -> None:
+    """Differential checks between Relay's shared-machine eager region and
+    Relay's canonical evaluator (CETTA_PREPARED_PURE_REFERENCE=1), plus the
+    canonical search machine (CETTA_OPEN_EQUATIONS_REFERENCE=1)."""
+    cases: list[tuple[str, str, str | None]] = [
+        (
+            "eager_amb_and_let_choices",
+            """
+(= (k 0) first)
+(= (k 0) second)
+!(amb (k 0) (k 2))
+!(let $a (amb foo bar) (k 0))
+!(let* (($a (k 0)) ($b (amb 5 6))) (p $a $b))
+!(k (amb 0 0))
+""",
+            "[second, first, (k 2)]\n"
+            "[second, first, second, first]\n"
+            "[(p second 5), (p second 6), (p first 5), (p first 6)]\n"
+            "[second, first, second, first]\n",
+        ),
+        (
+            "eager_multimatch_order_duplicates_and_shadows",
+            """
+(edge a 1)
+(edge a 3)
+(edge a 3)
+(edge a 4)
+(= (fetch $x) (match &self (edge $x $y) (Hit $y)))
+(= (k 0) one)
+(= (k 0) two)
+!(fetch a)
+!(let $x (k 0) (let $x 99 $x))
+!(let* (($x (k 0)) ($x 77)) $x)
+!(match &self (edge a $x) (let $x 55 $x))
+""",
+            "[(Hit 4), (Hit 3), (Hit 3), (Hit 1)]\n"
+            "[99, 99]\n"
+            "[77, 77]\n"
+            "[55, 55, 55, 55]\n",
+        ),
+        (
+            "eager_relay_words_beside_choices",
+            """
+(= (k 0) 1)
+(= (k 0) 2)
+(fact 1)
+(fact 2)
+!(let $x (k 0) (if (== $x 1) (amb a b) c))
+!(let $x (k 0) (run $x))
+!(let $x (k 0) (fail))
+!(let $x (k 0) (App (fn y (+ y 1)) $x))
+!(match &self (fact $x) (amb $x 9))
+!(let $x (k 0) (new $x 1))
+!(let $x (k 0) (commit $x 1))
+!(let $x (k 0) (propose $x))
+!(let $x (k 0) (Fst (Pair $x 9)))
+!(let $x (k 0) (Snd (Pair 9 $x)))
+""",
+            "[c, a, b]\n"
+            "[2, 1]\n"
+            "[3, 2]\n"
+            "[2, 9, 1, 9]\n"
+            "[1, 1]\n"
+            "[unauthorized, unauthorized]\n"
+            "[unauthorized, unauthorized]\n"
+            "[2, 1]\n"
+            "[2, 1]\n",
+        ),
+        (
+            "eager_booleans_and_petta_builtins_as_data",
+            """
+(= (k 0) 1)
+(= (k 0) 2)
+(= (cmp $x) (< $x 2))
+(= (cmp $x) (<= $x 1))
+(= (cmp $x) (> $x 1))
+(= (cmp $x) (>= $x 2))
+(= (cmp $x) (== $x True))
+!(cmp 1)
+!(cmp 2)
+!(let $x (k 0) (== (< $x 2) True))
+!(let $x (k 0) (!= $x 1))
+!(let $x (k 0) (argv $x))
+!(let $x (k 0) (current-time))
+!(let $x (k 0) (exists_file $x))
+!(let $x (k 0) (format-time $x 1))
+!(let $x (k 0) (random-int $x 1))
+!(let $x (k 0) (random-float $x 1))
+!(let $x (k 0) (min $x 1))
+!(let $x (k 0) (max $x 1))
+!(let $x (k 0) (Error $x bad))
+""",
+            "[False, False, False, True, True]\n"
+            "[False, True, True, False, False]\n"
+            "[False, True]\n"
+            "[(!= 2 1), (!= 1 1)]\n"
+            "[(argv 2), (argv 1)]\n"
+            "[(current-time), (current-time)]\n"
+            "[(exists_file 2), (exists_file 1)]\n"
+            "[(format-time 2 1), (format-time 1 1)]\n"
+            "[(random-int 2 1), (random-int 1 1)]\n"
+            "[(random-float 2 1), (random-float 1 1)]\n"
+            "[(min 2 1), (min 1 1)]\n"
+            "[(max 2 1), (max 1 1)]\n"
+            "[(Error 2 bad), (Error 1 bad)]\n",
+        ),
+        (
+            "eager_undecided_if_and_stored_true_false_facts",
+            """
+(flag true)
+(flag false)
+(= (f $x) (if $x yes no))
+(= (f $x) fallback)
+(= (u 1) True)
+(= (g $x) (if (u $x) yes no))
+(= (g $x) alt)
+(= (h $x $y) (if $x (let $z (+ $y 1) $z) $y))
+(= (h $x $y) alt)
+!(f foo)
+!(f 2)
+!(f true)
+!(f True)
+!(match &self (flag $v) (f $v))
+!(g 1)
+!(g 2)
+!(h foo 5)
+""",
+            None,
+        ),
+        (
+            "eager_undecided_arithmetic_errors_and_cross_type_eq",
+            """
+(= (mul $x) (* $x $x))
+(= (mul $x) $x)
+(= (bad $v2 $v3) (+ $v3 (* True a)))
+(= (bad (s $v4) b) (== (if $v4 True $v4) $v4))
+(= (eqi $x) (if (== (let $y $x True) 2) 1 (s $x)))
+(= (eqi $x) (s a))
+(= (eqb $x) (if (== (>= $x $x) (- $x $x)) $x (miss $x)))
+(= (eqb $x) (let $y (if False $x $x) $x))
+!(mul (p 1 b))
+!(bad 3 b)
+!(eqi a)
+!(eqb 3)
+!(eqb (s a))
+""",
+            None,
+        ),
+        (
+            "eager_contextual_and_captured_stored_facts",
+            """
+(B 1 keep)
+(B 1 skip)
+(ctx (Contextual 0 (B 1 via-ctx)))
+!(match &self (B 1 $x) $x)
+!(bind! &dst (new-space))
+!(add-atom &self (capture ($v) (Color $v)))
+!(reflect (transform:commit-one &self (read (Color red)) Chosen &dst))
+!(match &self (Color $v) $v)
+""",
+            "[via-ctx, skip, keep]\n[()]\n[()]\n[Chosen]\n[red]\n",
+        ),
+    ]
+
+    for label, source, expected in cases:
+        verify_differential(binary, label, source, expected_stdout=expected)
+        with tempfile.TemporaryDirectory() as td:
+            prog = Path(td) / f"{label}.metta"
+            prog.write_text(source)
+            ref = run_cetta(binary, prog, {"CETTA_PREPARED_PURE_REFERENCE": "1"})
+            psm = run_cetta(binary, prog, {"CETTA_OPEN_EQUATIONS_REFERENCE": "1"})
+            check(
+                psm.returncode == ref.returncode and psm.stdout == ref.stdout and not psm.stderr,
+                f"{label}: open-equations-reference mismatch:\n"
+                f"  psm: rc={psm.returncode} out={psm.stdout!r} err={psm.stderr!r}\n"
+                f"  ref: rc={ref.returncode} out={ref.stdout!r}",
+            )
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1047,6 +1226,7 @@ def main(argv: list[str]) -> int:
     test_same_session_alternating_bodies_and_arities(binary)
     test_abt_binders_contextual_and_special_head_guards(binary)
     test_extra_ops_worlds_strategies_and_eviction(binary)
+    test_eager_region_shared_machine_agreement(binary)
 
     print(f"PASS: relay pure differential suite ({PASSED} checks passed)")
     return 0

@@ -391,14 +391,34 @@ static LeanProof selection(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     return 0;
 }
 
-/* Evaluating the record is the other way to compare two calls. Each of
- * the two can be far longer than the other. */
+static bool visible_record(LeanKernel *k, LeanTerm x) {
+    while (tag(k, x) == L_PROJ) x = third(k, x);
+    return constructor(lean_root_decl(k, x));
+}
+
+/* Before evaluating two records, try to prove their receivers equal.
+ * A constructor in sight favors the selected field instead: the other
+ * fields may be expensive or unrelated. Limit the speculative proof
+ * and keep the original reduction route available on failure. */
 static LeanProof same_receiver(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
-    if (tag(k, a) == L_PROJ) return selection(k, g, a, b);
-    if (tag(k, a) != L_APP || tag(k, b) != L_APP) return 0;
-    Attempt try = begin_attempt(k, k->attempt);
-    LeanProof p = selection(k, g, a, b);
-    return end_attempt(k, try) ? 0 : p;
+    LeanProof p;
+    if (tag(k, a) == L_PROJ) p = selection(k, g, a, b);
+    else {
+        if (tag(k, a) != L_APP || tag(k, b) != L_APP) return 0;
+        Attempt first_try = begin_attempt(k, k->attempt);
+        p = selection(k, g, a, b);
+        if (end_attempt(k, first_try)) p = 0;
+    }
+    if (p || k->status) return p;
+    uint32_t m, n;
+    LeanTerm u = lean_spine(k, a, &m), v = lean_spine(k, b, &n);
+    if (m != n || tag(k, u) != L_PROJ || tag(k, v) != L_PROJ || first(k, u) != first(k, v) ||
+        second(k, u) != second(k, v) || visible_record(k, third(k, u)) || visible_record(k, third(k, v)))
+        return 0;
+    Attempt attempt = begin_attempt(k, k->attempt);
+    p = structural(k, g, u, v);
+    if (p && m) p = same_call(k, g, a, b, m, p);
+    return end_attempt(k, attempt) ? 0 : p;
 }
 
 /* A nested projection of a constructor can be compared using its field.
@@ -406,9 +426,7 @@ static LeanProof same_receiver(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b
  * all the sibling fields and their proofs. */
 static LeanProof visible_field(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
     if (tag(k, a) != L_PROJ) return 0;
-    LeanTerm obj = third(k, a);
-    while (tag(k, obj) == L_PROJ) obj = third(k, obj);
-    if (!constructor(lean_root_decl(k, obj))) return 0;
+    if (!visible_record(k, third(k, a))) return 0;
     LeanProof step = lean_head_step(k, g, a, false, NULL);
     LeanTerm value = result(k, step);
     if (!value || value == a) return 0;
@@ -490,7 +508,9 @@ static bool proof_candidate(LeanKernel *k, LeanTerm g, LeanTerm x, const LeanDec
             if (family && family->kind == LD_FAMILY && width(k, family->ctors) == 1) {
                 const LeanDecl *ctor = lean_find(k, part(k, family->ctors, 0));
                 if (ctor && ctor->kind == LD_CTOR && ctor->family == family->name && slot < ctor->fields) {
-                    if (!n && tag(k, part(k, ctor->field_levels, slot)) == L_SUCC) return false;
+                    if (!n && ctor->fields && !ctor->field_levels) {
+                        if (k->wave_worker) k->wave_field_level_miss = true;
+                    } else if (!n && tag(k, part(k, ctor->field_levels, slot)) == L_SUCC) return false;
                     LeanTerm t = ctor->type;
                     for (uint32_t j = 0; j < ctor->num_params + slot; ++j) t = body_of(k, t);
                     if (tag(k, t) == L_PI) return !data_result(k, domain(k, t), n);

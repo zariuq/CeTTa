@@ -69,8 +69,8 @@ static LeanProof infer_application(LeanKernel *k, LeanTerm g, LeanTerm a) {
         spine[n++] = head;
         head = first(k, head);
     } while (n < limit && tag(k, head) == L_APP &&
-             !lean_memo_get(k, &k->graph.inferred, lean_key(g, head)) &&
-             (g == k->nil || !lean_is_closed(k, head)));
+             (g == k->nil || !lean_is_closed(k, head)) &&
+             !lean_memo_get(k, &k->graph.inferred, lean_key(g, head)));
 
     LeanProof p = lean_infer(k, g, head);
     while (n && p) {
@@ -111,24 +111,26 @@ const LeanDecl *lean_reference(LeanKernel *k, LeanTerm name) {
 }
 
 static LeanProof synthesize(LeanKernel *k, LeanTerm g, LeanTerm a) {
-    LeanTerm x = first(k, a), y = second(k, a); (void)y;
-    switch (tag(k, a)) {
+    LeanTag op = tag(k, a);
+    switch (op) {
     case L_VAR: return lean_mk_var(k, g, a);
     case L_SORT: return lean_mk_sort(k, g, a);
     case L_CONST: return lean_mk_const(k, g, a);
     case L_APP:
         return infer_application(k, g, a);
     case L_PI: case L_LAM: {
+        LeanTerm x = first(k, a);
         LeanProof dom = formation(k, g, x);
         if (!dom) return 0;
         LeanProof body = lean_infer(k, extend(k, g, x), body_of(k, a));
         if (!body) return 0;
-        if (tag(k, a) == L_LAM)
+        if (op == L_LAM)
             return lean_mk_lam(k, g, a, dom, body);
         body = lean_expose(k, body, L_SORT);
         return body ? lean_mk_pi(k, g, a, dom, body) : 0;
     }
     case L_LET: {
+        LeanTerm x = first(k, a), y = second(k, a);
         LeanProof dom = formation(k, g, x);
         if (!dom) return 0;
         LeanProof value = lean_check(k, g, y, x);

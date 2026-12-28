@@ -44,7 +44,8 @@ def exercise(binary, directory):
             raise AssertionError(dialect)
 
     source = directory / "proof input.ndjson"
-    for version, release in (("3.1.0", "4.36.0"), ("3.2.0", "4.38.0-rc1")):
+    for version, release in (("3.1.0", "4.36.0"), ("3.2.0", "4.38.0-rc1"),
+                             ("3.1.0", "4.38.0-rc2"), ("3.2.0", "4.38.0-rc2")):
         for body, verdict, code in ((6, "accepted", 0), (0, "rejected", 1)):
             data = identity(version, release, body)
             source.write_bytes(data)

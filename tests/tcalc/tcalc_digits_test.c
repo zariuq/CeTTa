@@ -4,6 +4,7 @@
 #include "tcalc_binder.h"
 #include "tcalc_digits.h"
 #include "tcalc_pool.h"
+#include "tcalc_records.h"
 
 #include <malloc.h>
 #include <stdio.h>
@@ -469,7 +470,44 @@ static void check_growth(void) {
     }
 }
 
+/* Numbers own their index entry. Neither the vacant parent word nor
+ * the ordinary tuple index may acquire a second route to that number.
+ * Make zero last so the two cases really do differ at the anchor. */
+static void check_digit_index(bool compact, bool occupied, bool known) {
+    TcTerms *t = tc_terms_new_compact(compact);
+    REQUIRE(t);
+    Side s = {.terms = t};
+    s.name[0] = term_of(t, SHAPES[0][1]);
+    s.name[1] = term_of(t, SHAPES[0][2]);
+    s.zero = term_of(t, SHAPES[0][0]);
+    REQUIRE(declare(&s));
+    const TcTerm ordinary[] = {s.zero, s.zero}, digit[] = {s.name[1], s.zero};
+    REQUIRE(tc_parent_anchor(t, digit, 2) == s.zero);
+    TcTerm parent = occupied ? tc_expression(t, ordinary, 2) : 0;
+    REQUIRE(!occupied || parent);
+    const uint64_t word = 1;
+    TcTerm one = known ? tc_digits_term(t, &word, 1) : 0;
+    REQUIRE(!known || one);
+    size_t before = t->indexed;
+    for (unsigned i = 0; i < 3; ++i) {
+        TcTerm value = put(&s, 1, s.zero);
+        REQUIRE(tc_is_number(t, value));
+        REQUIRE(t->indexed == before + (known ? 0u : 1u));
+        REQUIRE((TcTerm)tc_node_ro(t, s.zero)->value == parent);
+        REQUIRE(!one || one == value);
+        one = value;
+        REQUIRE(tc_digits_term(t, &word, 1) == one);
+    }
+    TcTerm other = tc_expression(t, ordinary, 2);
+    REQUIRE(other && other != one && (!parent || parent == other));
+    REQUIRE(tc_item(t, other, 0) == s.zero && tc_item(t, other, 1) == s.zero);
+    REQUIRE(tc_item(t, one, 0) == s.name[1] && tc_item(t, one, 1) == s.zero);
+    tc_terms_free(t);
+}
+
 int main(void) {
+    for (unsigned i = 0; i < 8; ++i)
+        check_digit_index(i & 1, i & 2, i & 4);
     for (uint32_t names = 0; names < KINDS_OF_NAMES; ++names) {
         check_lengths(names);
         check_alike(names);

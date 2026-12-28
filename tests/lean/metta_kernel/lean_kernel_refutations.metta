@@ -36,7 +36,17 @@
 !(answers "another proof" (collapse (assume ("q") 0 (c "P"))) Accepted)
 !(unsettled "two proofs of the same proposition"
    (collapse (separates (c "P") (c "p") (c "q"))))
+!(holds "a proposition is not its own proof" (collapse (conflict "thm" (c "P") (c "P"))))
+!(holds "a proof is not the proposition" (collapse (conflict "def" (prop) (c "p"))))
+!(unsettled "the declared proof has the requested type" (collapse (conflict "thm" (c "P") (c "p"))))
+!(holds "different postulates are different types" (collapse (kernel:apart (known (c "P")) (known (c "A")))))
+!(unsettled "absence alone supplies no rigidity"
+  (collapse (kernel:apart (known (prop)) (known (c "Unknown")))))
 !(answers "a transparent alias" (collapse (give "def" ("Alias") 0 (type) (c "A"))) Accepted)
+!(unsettled "the left family might unfold"
+  (collapse (kernel:apart (known (c "Alias")) (known (c "A")))))
+!(unsettled "the right family might unfold"
+  (collapse (kernel:apart (known (c "A")) (known (c "Alias")))))
 !(answers "an alias unfolds" (collapse (kernel:expose (known (c "Alias")))) (known (c "A")))
 !(answers "declare an opaque alias" (collapse (give "opaque" ("Hidden") 0 (type) (c "A"))) Accepted)
 !(answers "an opaque alias stays hidden"
@@ -305,8 +315,21 @@
   (collapse (conflict "def" (Pi (type) (prop)) (Lam (prop) (c "P")))))
 !(answers "a type is never apart from itself"
   (collapse (kernel:apart (known (c "Hidden")) (known (c "Hidden")))) false)
+!(holds "incompatible product domains even when the bodies also differ"
+  (collapse (kernel:apart (known (Pi (type) 0)) (known (Pi (prop) (Pi 0 (prop)))))))
+!(holds "different product universes with the same body"
+  (collapse (kernel:apart (known (Pi (prop) (prop))) (known (Pi (type) (prop))))))
+!(holds "an inner binder can disagree under an identical outer domain"
+  (collapse (kernel:apart (known (Pi (type) (Pi (prop) 1))) (known (Pi (type) (Pi (type) 1))))))
+!(holds "different postulates as domains of functions"
+  (collapse (kernel:apart (known (Pi (c "P") (prop))) (known (Pi (c "A") (prop))))))
 !(answers "compare bodies only after matching the domains"
-  (collapse (kernel:apart (known (Pi (type) 0)) (known (Pi (prop) (Pi 0 (prop)))))) false)
+  (collapse (kernel:apart (known (Pi (type) 0))
+                          (known (Pi (Sort (Max Zero (Succ Zero))) (Pi 0 (prop)))))) false)
+!(answers "equivalent universes in product domains"
+  (collapse (kernel:apart (known (Pi (type) 0)) (known (Pi (Sort (Succ (IMax (Succ Zero) Zero))) 0)))) false)
+!(answers "an alias in a product domain supplies no separation"
+  (collapse (kernel:apart (known (Pi (c "Alias") (prop))) (known (Pi (c "A") (prop))))) false)
 !(assume ("F") 0 (Pi (c "Other") (type)))
 !(assume ("G") 0 (Pi (c "Other") (type)))
 (= (arguments $name $second)
@@ -385,4 +408,236 @@
 !(holds "the right diagonal also separates" (collapse (same-on-right "Other" true)))
 !(unsettled "two unrelated pairs" (collapse (same-on-right "Other" false)))
 !(unsettled "successive arguments have different domains" (collapse (same-on-right "A" true)))
+; The largest free index belongs to a parameter strictly before
+; the family variables. The final target and bound fields do not count.
+(= (usage $np $n $argument $function)
+   (let* (($a (known (type))) ($x (kernel:node (Local $n $a)))
+          ($member (kernel:node (Local $np $a)))
+          ($domain (if $argument (kernel:node (App (known (c "Hidden")) $x)) $x))
+          ($field (if $function (kernel:node (Pi $a $domain)) $domain))
+          ($rest (kernel:node (Pi (kernel:node (Bound 0)) $member))))
+     (kernel:field-flags $np (kernel:node (Pi $field $rest)) (Occurs false false))))
+!(answers "a family's parameter" (collapse (usage 1 0 false false)) (Occurs false false))
+!(answers "a higher parameter under a binder" (collapse (usage 2 1 true true)) (Occurs false false))
+!(answers "the first type former" (collapse (usage 1 1 false false)) (Occurs true false))
+!(answers "an auxiliary type as an argument" (collapse (usage 1 2 true false)) (Occurs true false))
+!(answers "a function into the second type former" (collapse (usage 1 2 false true)) (Occurs true true))
+(= (block-flag $used $arrow $permission)
+   (Type 5 body () (Says (5) 1 0 0 $used (if $permission (Features false false false false true) $arrow))))
+(= (check-flags $used $arrow $permission)
+   (let* (($a (known (type))) ($b (kernel:node (Local 1 $a)))
+          ($g (kernel:node (Pi $a $b))) ($t (kernel:node (Pi $g $b))) ($z (kernel:node (Pi $a $b)))
+          ($ts ((block-flag true true $permission) (block-flag $used $arrow $permission))))
+     (kernel:impossible-flags 1 $ts ((Constructor 0 head 1 $t ()) (Constructor 1 other 1 $z ())))))
+!(answers "a product from an earlier constructor counts" (collapse (check-flags true true false)) false)
+!(holds "a later type denies a function occurrence" (collapse (check-flags true false false)))
+!(holds "a later type denies recursion" (collapse (check-flags false true false)))
+!(answers "the newer permission carries no historical second bit" (collapse (check-flags true false true)) false)
+!(holds "the newer permission still reports recursion" (collapse (check-flags false false true)))
+
+; Inversion can read a field type without granting permission to use it.
+(= (receiver $owner $levels)
+   (kernel:node (Local 0 (known (Const ($owner) $levels)))))
+(= (at-record $name $i $owner $levels)
+   (kernel:projection-domain (kernel:name ($name)) $i (receiver $owner $levels)))
+!(answers "the field type of a neutral"
+   (collapse (at-record "Pack" 0 "Pack" ())) (Projection (Succ Zero) (known (c "Other"))))
+!(refused "the domain belongs to another structure" (collapse (at-record "Blank" 0 "Pack" ())))
+!(refused "the domain at another universe arity" (collapse (at-record "Pack" 0 "Pack" (Zero))))
+!(refused "the constructor has only one binder" (collapse (at-record "Pack" 1 "Pack" ())))
+(= (excludes-field $name)
+   (kernel:proof-projection (kernel:name ($name)) 0 (receiver $name ())))
+!(holds "a historical proof cannot reveal a data field" (collapse (excludes-field "HiddenData")))
+!(refused "the same argument at Type gives no contradiction" (collapse (excludes-field "Pack")))
+!(kernel:select Declared)
+!(refused "this argument is specific to historical projections" (collapse (excludes-field "HiddenData")))
+!(remove-atom &kernel:file (At "features" 0 Declared))
+
+; A structural observation consumes one actual field, at the exact
+; parameter and universe arities, before continuing through its type.
+!(record-type "Fixed" (type) "Other" (Features false false true false true))
+!(answers "a field at a data type without eta"
+   (collapse (kernel:record-observation () (known (c "Pack")) Both)) true)
+!(refused "the observation revisits its own type"
+   (collapse (kernel:record-observation ((known (c "Pack"))) (known (c "Pack")) Both)))
+!(refused "arity of the record's levels"
+   (collapse (kernel:record-observation () (known (Const ("Pack") (Zero))) Both)))
+!(refused "arity of the record's parameters"
+   (collapse (kernel:record-observation () (known (App (c "Pack") (c "Other"))) Both)))
+!(refused "eta is disabled at the root of the observation"
+   (collapse (kernel:record-observation () (known (c "Fixed")) Both)))
+!(refused "a field type must be independent of earlier fields"
+   (collapse (kernel:observe-domain () (known (Pi 0 (c "Other"))) 1 Both)))
+!(answers "a function can expose data after application"
+   (collapse (kernel:exposes-data () (known (Pi (c "A") (c "Other"))))) true)
+!(refused "a proof that returns a proof cannot expose data"
+   (collapse (kernel:exposes-data () (known (Pi (c "P") (c "P"))))))
+!(answers "even a malformed eta permission blocks the no-rebuild argument"
+   (collapse (kernel:no-rebuild (Features false false false true false) 0 1)) false)
+
+(= (eta-args $name $symbol $position)
+   (let* (($a (known (c "Other"))) ($x (kernel:node (Local 0 $a))) ($y (kernel:node (Local $position $a)))
+          ($f (known (Const ("Pack" "mk") ()))) ($i (Symbol (kernel:name ($symbol "mk")))))
+     (kernel:observe-field (known (c $name)) $i $f ($x) $i $f ($y))))
+!(holds "a constructor exposes genuinely different fields" (collapse (eta-args "Pack" "Pack" 1)))
+!(answers "equal fields cannot separate two constructor applications"
+   (collapse (eta-args "Pack" "Pack" 0)) false)
+!(answers "a different symbol does not identify this constructor"
+   (collapse (eta-args "Pack" "Blank" 1)) false)
+!(refused "fields do not license an eta step on a fixed record"
+   (collapse (eta-args "Fixed" "Fixed" 1)))
+
+(= (arguments-at $kind $dependent $same)
+   (let* (($a (known (c $kind))) ($b (known (c "Other")))
+          ($x (kernel:node (Local 0 $a))) ($y (if $same $x (kernel:node (Local 1 $a))))
+          ($v (kernel:node (Local 2 $b))) ($w (kernel:node (Local 3 $b)))
+          ($rest (kernel:node (Pi $b (if $dependent (kernel:node (Bound 1)) $b)))))
+     (kernel:apart-args (kernel:node (Pi $a $rest)) ($x $v) ($y $w))))
+!(holds "a rigid first argument separates before the result changes"
+   (collapse (arguments-at "Other" true false)))
+!(answers "later arguments require one instantiated telescope"
+   (collapse (arguments-at "One" true false)) false)
+!(holds "matching instantiated telescopes expose the next field"
+   (collapse (arguments-at "One" true true)))
+!(holds "a constant tail does not mention its first argument"
+   (collapse (arguments-at "One" false false)))
+; The same argument repeated on the right can separate the two
+; spines only when there is a reason to distinguish its counterparts.
+!(answers "a repeated proof is identical before any observation"
+   (collapse (separates (c "P") (c "p") (c "p"))) false)
+!(answers "a repeated right argument cannot distinguish two units"
+   (collapse
+     (let* (($a (known (c "One"))) ($x (kernel:node (Local 0 $a))) ($y (kernel:node (Local 1 $a)))
+            ($v (kernel:node (Local 2 $a))) ($q (kernel:node (Pi $a $a))))
+       (kernel:diagonal $q $a $x $y ($v) ($y)))) false)
+!(answers "a telescope ending at this field offers no observations"
+   (collapse (kernel:observe-domains () (known (Pi (c "Other") (c "Pack"))) 0 Both)) false)
+!(refused "a field in Prop cannot distinguish neutrals"
+   (collapse (kernel:exposes-data () (known (c "HiddenProof")))))
+
+; A second occurrence still leaves the earlier product in the sum.
+!(answers "a later plain recursion keeps the earlier arrow"
+   (collapse (let* (($a (known (type))) ($x (kernel:node (Local 1 $a))) ($next (kernel:node (Pi $x $x))))
+               (kernel:field-flags 1 $next (Occurs true true)))) (Occurs true true))
+
+; Open the indexed record as a raw fixture. No well-formed record
+; has both eta and an index.
+(= (indexed-eta)
+   (let* (($s (kernel:name ("IxRec"))) ($k (kernel:name ("IxRec" "mk")))
+          ($kind (known (Pi (c "Other") (type)))) ($t (known (Pi (c "Other") (c "IxRec")))))
+     (kernel:declare ((Constant $s () $kind) (Constant $k () $t)
+                      (Inductive $s (Says ($s) 0 1 0 false (record-eta)) ($k))))))
+!(indexed-eta)
+!(refused "an index blocks eta comparison"
+   (collapse (eta-args "IxRec" "IxRec" 1)))
+!(refused "an index blocks the record observation"
+   (collapse (kernel:record-observation () (known (c "IxRec")) Both)))
+; An earlier projection checks whether it would export data
+; from a proof. Under explicit features the declaration owns the
+; permission, so the historical argument cannot refute it.
+(= (historical-field)
+   (kernel:family-clash (kernel:name ("HiddenData")) 0 (receiver "HiddenData" ()) (known (c "A"))))
+!(holds "a proof cannot supply data in the historical family" (collapse (historical-field)))
+!(kernel:select Declared)
+!(refused "the local argument only applies in historical mode"
+   (collapse (kernel:proof-to-data (receiver "HiddenData" ()) (known (c "A")))))
+!(answers "the family argument only applies in historical mode" (collapse (historical-field)) false)
+!(answers "an explicit opaque declaration requires its safety bit"
+   (collapse (kernel:opaque-keys (JsonObject ()))) ((Key "isUnsafe" (Only false))))
+!(remove-atom &kernel:file (At "features" 0 Declared))
+!(answers "a historical opaque declaration may omit its safety bit"
+   (collapse (kernel:opaque-keys (JsonObject ()))) ())
+
+; Additional fields are selected against the remaining suffix,
+; even if an earlier dependent field could not be inspected.
+(= (two-observations)
+   (let* (($p (known (Pi (c "P") (Pi (c "Other") (c "Pack")))))
+          ($x (receiver "Other" ())) ($proof (known (c "p"))))
+     (kernel:observe-domains () $p 2 (FieldsOf ($x $proof)))))
+!(holds "reach the data field after a proof field" (collapse (two-observations)))
+
+; Opening the same product on the left and right must choose a
+; variable fresh for the union of both supports.
+(= (separate-products $first)
+   (let* (($a (known (c "Other"))) ($f (known (c "Family"))) ($x (kernel:node (Local 0 $a)))
+          ($y (kernel:node (Bound 0)))
+          ($outer (kernel:node (Pi $a (kernel:node (App $f $x)))))
+          ($inner (kernel:node (Pi $a (kernel:node (App $f $y))))))
+     (if $first (kernel:apart $outer $inner) (kernel:apart $inner $outer))))
+!(kernel:do Add (Constant (kernel:name ("Family")) () (known (Pi (c "Other") (type)))))
+!(kernel:do Add (Inductive (kernel:name ("Family")) (Says ((kernel:name ("Family"))) 1 0 0 false false) ()))
+!(holds "fresh for the left product" (collapse (separate-products true)))
+!(holds "fresh for the right product" (collapse (separate-products false)))
+; Both functions are closed. Their common type mentions a local
+; through a beta-redex. Opening the comparison must step over it.
+(= (type-support)
+   (let* (($a (known (c "Other"))) ($x (kernel:node (Local 37 $a)))
+          ($result (kernel:node (App (kernel:node (Lam $a $a)) $x)))
+          ($t (kernel:node (Pi $a $result))) ($id (known (Lam (c "Other") 0)))
+          ($fixed (known (Lam (c "Other") (Const ("Other" "mk") ()))))
+          (() (collapse (match &kernel:nodes (Node Local 38 $a $_e) true)))
+          (true (kernel:separate $t $fixed $id)))
+     (match &kernel:nodes (Node Local 38 $a $fresh) (kernel:marks $fresh))))
+!(answers "the type contributes to the fresh level"
+   (collapse (type-support)) (Marks 0 39 false false))
+
+; Even in an inconsistent local table, a duplicate entry is not
+; positive evidence for the rigidity of a postulate.
+(= (duplicate-assumption)
+   (let* (($id (kernel:name ("Duplicate")))
+          ($_first (kernel:do Add (Assumption $id)))
+          ($_second (kernel:do Add (Assumption $id))))
+     (kernel:rigid-family $id)))
+!(refused "a postulate needs one entry" (collapse (duplicate-assumption)))
+
+; A type parameter and two dependent type families in one scope.
+; The arguments p and q prove the same proposition.
+(= (local-families $choice)
+   (let* (($a (kernel:node (Local 0 (known (type)))))
+          ($family (known (Pi (c "P") (type))))
+          ($f (kernel:node (Local 1 $family)))
+          ($g (kernel:node (Local 2 $family)))
+          ($fx (kernel:node (App $f (known (c "p")))))
+          ($fy (kernel:node (App $f (known (c "q")))))
+          ($gx (kernel:node (App $g (known (c "p")))))
+          ($proof (kernel:node (Local 3 (known (c "P")))))
+          ($other (kernel:node (Local 4 (known (c "P"))))))
+     (case $choice
+       ((Left (kernel:apart $a $fx))
+        (Right (kernel:apart $fx $a))
+        (Two (kernel:apart $gx $fx))
+        (Same (kernel:apart $fx $fy))
+        (Proof (kernel:local-type-clash $proof $other))
+        (Partial (kernel:local-type-clash $f $a))
+        (Extra (kernel:local-type (kernel:node (App $fx $proof))))
+        (Alias (kernel:local-type-clash (known (c "Alias")) $fx))
+        (InductiveLeft (kernel:apart (known (c "Other")) $fx))
+        (InductiveRight (kernel:apart $fx (known (c "Other"))))
+        (Family (kernel:apart $fx (known (App (c "Family") (Const ("Other" "mk") ())))))
+        (Short (kernel:local-type-clash $fx (known (c "Family"))))
+        (Over (kernel:local-type-clash (known (App (c "Other") (c "p"))) $fx))
+        (Bare (kernel:apart $f (known (c "Other"))))
+        (NotType (kernel:apart (known (c "Other")) $proof))
+        (Arity (kernel:local-type $fx))))))
+!(holds "a parameter and a local type application" (collapse (local-families Left)))
+!(holds "a local type application and a parameter" (collapse (local-families Right)))
+!(holds "different family parameters on the same proof" (collapse (local-families Two)))
+!(unsettled "one local family applied to two proofs" (collapse (local-families Same)))
+!(refused "a proof is not a family" (collapse (local-families Proof)))
+!(refused "a partially applied family has a product as type" (collapse (local-families Partial)))
+!(refused "no access beyond the family binders" (collapse (local-families Extra)))
+!(refused "an alias has no local type head" (collapse (local-families Alias)))
+!(answers "the index of the saturated family" (collapse (local-families Arity)) 1)
+
+!(holds "inductive type and a saturated local family" (collapse (local-families InductiveLeft)))
+!(holds "saturated local family and an inductive type" (collapse (local-families InductiveRight)))
+!(holds "both families can take arguments" (collapse (local-families Family)))
+!(answers "a partial inductive family is still a function" (collapse (local-families Short)) false)
+!(answers "too many arguments to the inductive family" (collapse (local-families Over)) false)
+!(unsettled "a partial local family is still a function" (collapse (local-families Bare)))
+!(unsettled "a local proof supplies no type head" (collapse (local-families NotType)))
+!(answers "indices count toward the arity"
+   (collapse (kernel:inductive-head (known (App (c "IxRec") (Const ("Other" "mk") ()))))) true)
+!(answers "an index may still be missing" (collapse (kernel:inductive-head (known (c "IxRec")))) false)
+
 !(summary refutations)

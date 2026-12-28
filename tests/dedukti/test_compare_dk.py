@@ -1,0 +1,93 @@
+"""The comparison driver preserves invocations and distinguishes incomplete checks."""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from compare_dk import derived_status, pattern_options, profile, reference_suite, reference_verdict, same_missing_import
+
+
+class Comparison(unittest.TestCase):
+    def registrations(self, lines, inputs):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / 'tests').mkdir()
+            (root / 'tests/main.ml').write_text('\n'.join(lines))
+            return reference_suite(root, [Path(p) for p in inputs])
+
+    def test_options_and_repeated_inputs(self):
+        positive = Path('tests/OK/eta/example.dk')
+        negative = Path('tests/KO/eta/example.dk')
+        cases = self.registrations([
+            'let filename = "tests/OK/eta/" ^ basename in',
+            'ok ~basename:"example.dk" [Eta];',
+            'ok ~basename:"example.dk" [Import "tests/LIB"; Standard; Sr_check 2]',
+            'let filename = "tests/KO/eta/" ^ basename in',
+            'ko ~error:(\x60Code 506) ~basename:"example.dk" []',
+        ], [positive, negative])
+        self.assertEqual(cases, [
+            (positive, ['--eta'], [], None),
+            (positive, ['-I', 'tests/LIB', '--standard', '--sr-check', '2'], [Path('tests/LIB')], None),
+            (negative, [], [], 506),
+        ])
+
+    def test_independent_pattern_options(self):
+        for eta in (False, True):
+            for linear in (False, True):
+                args = (['--eta'] if eta else []) + (['--ll'] if linear else [])
+                self.assertEqual(pattern_options(['--type-lhs', *args]),
+                                 ['--guards', 'checked', '--roots', 'first', '--arity', 'functional' if eta else 'strict',
+                                  '--left-linear', 'true' if linear else 'false',
+                                  '--type-lhs', 'true'])
+                self.assertEqual(pattern_options(args)[-2:], ['--type-lhs', 'false'])
+                self.assertEqual(pattern_options(args, 'conditional', 'all')[:4],
+                                 ['--guards', 'conditional', '--roots', 'all'])
+                self.assertEqual(profile(args), 'eta' if eta else 'patterns')
+                self.assertEqual(profile(['--type-lhs', *args]), 'eta' if eta else 'patterns')
+
+    def test_unknown_options_and_missing_entries(self):
+        for command in ('ok ~basename:"x.dk" [Mystery]', 'ok ~basename:"xx.dk" []',
+                        'ko ~basename:"x.dk" []', 'ok ~basename:"x.dk" [Import "../"]'):
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                self.registrations(['let filename = "tests/OK/" ^ basename in', command],
+                                   ['tests/OK/x.dk'])
+
+    def test_reference(self):
+        success, error = '[SUCCESS] a.dk', '[ERROR CODE:506] bad arity'
+        expected = ([], [], 506)
+        self.assertEqual(reference_verdict(0, success), 'Accepted')
+        self.assertEqual(reference_verdict(255, error, expected), 'Refused')
+        for status, log in ((0, ''), (255, ''), (-9, error), (255, success), (0, error),
+                            (255, error + '\n' + error), (255, '[ERROR CODE:SYSTEM]')):
+            self.assertEqual(reference_verdict(status, log), 'Error')
+        self.assertEqual(reference_verdict(255, '[ERROR CODE:700]', expected), 'Error')
+        self.assertEqual(reference_verdict(255, error, ([], [], None)), 'Error')
+        self.assertEqual(reference_verdict(0, success, expected), 'Error')
+
+    def test_missing_import_is_not_a_proof_decision(self):
+        path = Path('Scope.dk')
+        text = '("Scope.dk" (Checked (NotRead "Scope" 0 (NoFile "Parts")) (asked 0)))'
+        diagnostic = '[ERROR CODE:900] at line 1\nNo file for module Parts in path.\n'
+        self.assertEqual(same_missing_import(path, text, 2, diagnostic), 'Parts')
+        self.assertEqual(derived_status(path, text, 2), 'NotRead')
+        for src, code, log in ((text, 1, diagnostic), (text, 2, diagnostic * 2),
+                               (text.replace('Parts', 'Else'), 2, diagnostic),
+                               (text, 2, diagnostic.replace('900', '101')),
+                               (text.replace('NoFile', 'Unknown'), 2, diagnostic),
+                               (text.replace('Scope.dk', 'B.dk'), 2, diagnostic)):
+            self.assertIsNone(same_missing_import(path, src, code, log))
+
+    def test_checked_line(self):
+        name = Path('A.dk')
+        line = '("A.dk" (Checked (Refused "A" 3 "wrong") (asked 4)))'
+        self.assertEqual(derived_status(name, line, 1), 'Refused')
+        self.assertEqual(derived_status(name, line.replace('Refused', 'Undecided'), 2), 'Undecided')
+        for message in ('', line[:-1], line + line, line.replace('A.dk', 'B.dk'),
+                        line.replace('asked 4', 'asked -4'), line.replace('3 "wrong"', '3 one two'),
+                        line.replace('"wrong"', '"wrong'), line.replace('Checked', '"Checked"')):
+            self.assertEqual(derived_status(name, message, 1), 'Error')
+        self.assertEqual(derived_status(name, line, 2), 'Error')
+
+
+if __name__ == '__main__':
+    unittest.main()

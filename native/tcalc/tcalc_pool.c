@@ -7,7 +7,7 @@
 #include <string.h>
 
 size_t tc_terms_live(const TcTerms *t) { return t->live; }
-size_t tc_terms_extent(const TcTerms *t) { return t->nodes; }
+size_t tc_terms_extent(const TcTerms *t) { return tc_total_nodes(t); }
 size_t tc_terms_size(const TcTerms *t) {
     return t->live * sizeof *t->node + t->items * sizeof *t->item + t->bytes + tc_digits_size(t);
 }
@@ -67,6 +67,8 @@ struct TcRetainer {
     StoreWalk walk;
     const TcTerms *terms;
     uint8_t *bits;
+    size_t base;
+    TcTermMemo reused_map; /* 1 = unmarked new reused id (< base); 2 = marked new reused id */
     TcTerm *stack;
     size_t pending, capacity;
     size_t nitem, nbyte, alive, digits; /* so many parts, bytes, terms, and bytes for the digits of numbers */
@@ -81,6 +83,7 @@ struct TcRootPrefix {
     uint64_t collection;
     uint8_t *bits;
     size_t extent, nitem, nbyte, alive, stored;
+    size_t pinned;
 };
 
 size_t tc_stored_count(const TcRootPrefix *prefix) {
@@ -94,25 +97,47 @@ void tc_root_prefix_free(TcRootPrefix *prefix) {
     free(prefix);
 }
 
-static bool marked(const TcRetainer *r, size_t id) {
-    return (r->bits[id >> 3] & (1u << (id & 7))) != 0;
+static inline bool marked(const TcRetainer *r, size_t id) {
+    if (id < r->base) {
+        if (!r->reused_map.used) return true;
+        TcTerm state = tc_memo_get(&r->reused_map, id);
+        return state != 1;
+    }
+    size_t off = id - r->base;
+    return (r->bits[off >> 3] & (1u << (off & 7))) != 0;
 }
 
-static bool mark(TcRetainer *r, TcTerm id) {
+static inline void set_bit(TcRetainer *r, size_t id) {
+    size_t off = id - r->base;
+    r->bits[off >> 3] |= (uint8_t)(1u << (off & 7));
+}
+
+/* Called for every child, including duplicate roots already marked.
+ * Keep the common early returns in the traversal loop. */
+static inline __attribute__((always_inline)) bool mark(TcRetainer *r, TcTerm id) {
     const TcTerms *t = r->terms;
     if (!id || id >= t->nodes) return false;
-    if (marked(r, id)) return true;
     const TcNode *node = t->node + id;
     if (node->kind == TC_RECYCLED_NODE) return false;
-    r->bits[id >> 3] |= (uint8_t)(1u << (id & 7));
+    if (id < r->base) {
+        if (!r->reused_map.used) return true;
+        TcTerm state = tc_memo_get(&r->reused_map, id);
+        if (state != 1) return true;
+        tc_memo_replace(&r->reused_map, id, 2);
+    } else {
+        size_t off = id - r->base;
+        uint8_t bit = (uint8_t)(1u << (off & 7));
+        if (r->bits[off >> 3] & bit) return true;
+        r->bits[off >> 3] |= bit;
+    }
     ++r->alive;
     if (node->kind != TC_EXPRESSION) {
         if (tc_kind_has_bytes((TcKind)node->kind)) r->nbyte += node->length;
         return true;
     }
     if (!node->length) return true;
-    r->nitem += node->length;
-    if (tc_is_number(t, id)) r->digits += tc_digits_of(t, id);
+    if (!(node->head & TC_INLINE_FLAG)) r->nitem += node->length;
+    if ((node->ground & TC_NODE_NUMBER) != 0) r->digits += tc_digits_of(t, id);
     if (r->pending == r->capacity) {
         if (r->capacity > SIZE_MAX / 2 / sizeof *r->stack) return false;
         size_t n = r->capacity ? 2 * r->capacity : 64;
@@ -125,6 +150,60 @@ static bool mark(TcRetainer *r, TcTerm id) {
     return true;
 }
 
+/* Remove one entry from the open-addressed interning table using wrap-around
+ * backward-shift deletion. No-op when the term was anchor-indexed instead. */
+static void slot_remove(TcTerms *t, uint32_t hash, TcTerm id) {
+    size_t mask = t->slots - 1;
+    size_t hole = hash & mask;
+    uint64_t target = ((uint64_t)hash << 32) | id;
+    while (t->slot[hole] && t->slot[hole] != target) hole = (hole + 1) & mask;
+    if (!t->slot[hole]) return;
+    t->slot[hole] = 0;
+    --t->indexed;
+    for (size_t i = (hole + 1) & mask; t->slot[i]; i = (i + 1) & mask) {
+        size_t home = (size_t)(t->slot[i] >> 32) & mask;
+        if (((i - home) & mask) < ((i - hole) & mask)) continue;
+        t->slot[hole] = t->slot[i];
+        t->slot[i] = 0;
+        hole = i;
+    }
+}
+
+static inline uint32_t dead_node_hash(const TcTerms *t, const TcNode *node) {
+    if (node->kind != TC_EXPRESSION) return node->hash;
+    if (node->head & TC_INLINE_FLAG) {
+        TcTerm buf[3] = {tc_expression_label(node->value),
+                         node->start & ~TC_INLINE_HEAD_SYM,
+                         node->head & ~TC_INLINE_FLAG};
+        return node->length ? tc_items_hash(buf, node->length) : 0;
+    }
+    return node->length ? tc_items_hash(t->item + node->start, node->length) : 0;
+}
+
+static inline uint32_t tc_primary_hash_items(const TcTerms *t, TcTerm id, const uint32_t *items) {
+    const TcNode *node = t->node + id;
+    if (node->kind != TC_EXPRESSION || (node->ground & TC_NODE_NUMBER) != 0) return node->hash;
+    if (!node->loose && !(node->binder_flags & TC_INFO_RANGE_HIGH)) return node->hash;
+    if (node->head & TC_INLINE_FLAG) {
+        TcTerm buf[3] = {tc_expression_label(node->value),
+                         node->start & ~TC_INLINE_HEAD_SYM,
+                         node->head & ~TC_INLINE_FLAG};
+        return node->length ? tc_items_hash(buf, node->length) : 0;
+    }
+    return node->length ? tc_items_hash(items + node->start, node->length) : 0;
+}
+
+static inline void unindex_dead_node(TcTerms *t, TcTerm id) {
+    if (t->compact_index) {
+        if (cetta_mam_b10_remove(t->buckets, t->bucket_count, dead_node_hash(t, t->node + id), id)) {
+            --t->indexed;
+            t->compact_deletes = cetta_mam_b10_credit_add(t->compact_deletes, t->bucket_count, 1u);
+        }
+        return;
+    }
+    slot_remove(t, dead_node_hash(t, t->node + id), id);
+}
+
 /* Finish each root immediately. For roots in dependency order the
  * stack rarely contains more than the current expression. A number
  * does not need its half, which can be made again. */
@@ -133,9 +212,16 @@ bool tc_retain_term(TcRetainer *r, TcTerm root) {
     const TcTerms *t = r->terms;
     while (r->pending) {
         const TcNode *node = t->node + r->stack[--r->pending];
-        for (uint32_t i = 0; i < node->length; ++i) {
-            uint32_t item = t->item[node->start + i];
-            if (item < TC_HALF && !mark(r, item)) return false;
+        if (node->head & TC_INLINE_FLAG) {
+            for (uint32_t i = 0; i < node->length; ++i) {
+                uint32_t item = tc_node_item_inline(node, i);
+                if (item < TC_HALF && !mark(r, item)) return false;
+            }
+        } else {
+            for (uint32_t i = 0; i < node->length; ++i) {
+                uint32_t item = t->item[node->start + i];
+                if (item < TC_HALF && !mark(r, item)) return false;
+            }
         }
     }
     return true;
@@ -166,7 +252,7 @@ static uint32_t store_root(TcRetainer *r, TcTerm term) {
         uint32_t value = term;
         if (!marked(r, term)) {
             const TcNode *node = t->node + term;
-            if (node->kind != TC_EXPRESSION || !node->length || tc_is_number(t, term) ||
+            if (node->kind != TC_EXPRESSION || !node->length || (node->ground & TC_NODE_NUMBER) != 0 ||
                 node->length > STORED_WIDTH || group->used >= STORED_NODE) {
                 if (!tc_retain_term(r, term)) return 0;
             } else {
@@ -178,7 +264,7 @@ static uint32_t store_root(TcRetainer *r, TcTerm term) {
                     StoredFrame *frame = frames + depth++;
                     frame->source = term;
                     frame->count = 0;
-                    term = t->item[node->start];
+                    term = (node->head & TC_INLINE_FLAG) ? tc_expression_label(node->value) : t->item[node->start];
                     continue;
                 }
             }
@@ -189,7 +275,7 @@ static uint32_t store_root(TcRetainer *r, TcTerm term) {
             const TcNode *node = t->node + frame->source;
             frame->items[frame->count++] = value;
             if (frame->count < node->length) {
-                term = t->item[node->start + frame->count];
+                term = (node->head & TC_INLINE_FLAG) ? tc_node_item_inline(node, frame->count) : t->item[node->start + frame->count];
                 break;
             }
             --depth;
@@ -246,7 +332,8 @@ static void publish_stored(TcRootPrefix *prefix, StoredGroup *group) {
 static TcTerm restore_root(TcTerms *t, const TcStoredTerm *root, StoreWalk *w) {
     const StoredGroup *group = root->group;
     const TcRootPrefix *prefix = group->owner;
-    if (t != prefix->terms || t->collections != prefix->collection) return 0;
+    const TcTerms *home = t->base ? (const TcTerms *)t->base : t;
+    if (home != prefix->terms || home->collections != prefix->collection) return 0;
     size_t depth = 0;
     uint32_t ref = root->root;
     for (;;) {
@@ -299,7 +386,7 @@ TcTerm tc_stored_term(TcTerms *t, const TcStoredTerm *root) {
 static void count_digits(TcRetainer *r, TcTerms *t, size_t before) {
     tc_digits_begin_count(t);
     for (size_t i = 1; t->digits && i < before; ++i)
-        if (marked(r, i) && tc_is_number(t, (TcTerm)i)) r->digits += tc_digits_of(t, (TcTerm)i);
+        if (marked(r, i) && (t->node[i].ground & TC_NODE_NUMBER) != 0) r->digits += tc_digits_of(t, (TcTerm)i);
 }
 
 size_t tc_retained_size(const TcRetainer *r) {
@@ -322,10 +409,12 @@ bool tc_terms_collect(TcTerms *t, size_t pinned, const TcTerm *roots, size_t cou
 
 static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
                     const void *context, TcRootPrefix *prefix) {
-    if (t->failed || pinned > t->nodes || !enumerate) return false;
+    if (t->failed || t->base_nodes || pinned > t->nodes || !enumerate) return false;
     TcRetainer r = {.prefix=prefix, .terms=t, .bits=calloc((t->nodes >> 3) + 1, 1)};
     if (!r.bits) return false;
-    if (prefix && prefix->bits) {
+    bool append = prefix && prefix->bits;
+    size_t prev_extent = append ? prefix->extent : 0;
+    if (append) {
         if (prefix->terms != t || prefix->collection != t->collections ||
             prefix->extent > t->nodes) {
             free(r.bits);
@@ -336,14 +425,24 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
         r.nbyte = prefix->nbyte;
         r.alive = prefix->alive;
     }
-    count_digits(&r, t, prefix ? prefix->extent : 0);
+    if (t->digits) count_digits(&r, t, prev_extent);
     uint32_t *items = NULL;
     uint64_t *table = NULL;
+    CettaMamBucket10 *new_buckets = NULL;
+    TcTermMemo extra_skip = {0};
     char *bytes = NULL;
     bool ok = false;
     /* A reused low id can contain a child above the current pin boundary. */
-    for (size_t i = 1; i < pinned; ++i)
-        if (t->node[i].kind != TC_RECYCLED_NODE && !tc_retain_term(&r, (TcTerm)i)) goto done;
+    if (append && pinned <= prefix->pinned && t->track_new && !t->reused_overflow) {
+        for (size_t k = 0; k < t->reused_len; ++k) {
+            TcTerm id = t->reused[k];
+            if (id && id < pinned && t->node[id].kind != TC_RECYCLED_NODE &&
+                !tc_retain_term(&r, id)) goto done;
+        }
+    } else {
+        for (size_t i = 1; i < pinned; ++i)
+            if (t->node[i].kind != TC_RECYCLED_NODE && !tc_retain_term(&r, (TcTerm)i)) goto done;
+    }
     TcTerm digit[3];
     for (int i = 0; tc_digits_constructors(t, digit) && i < 3; ++i)
         if (!tc_retain_term(&r, digit[i])) goto done;
@@ -362,48 +461,262 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
     while (extent > 1 && extent > pinned && !marked(&r, extent - 1)) --extent;
     size_t nitem = r.nitem, nbyte = r.nbyte, alive = r.alive;
     if (nitem > UINT32_MAX || nbyte > UINT32_MAX) goto done;
-    size_t indexed = 0;
-    for (size_t j = 0; j < t->slots; ++j)
-        if (t->slot[j] && marked(&r, (TcTerm)t->slot[j])) ++indexed;
-    size_t slots = 1024;
-    while ((indexed + 2) * 2 > slots) slots *= 2;
     /* The previous collection left the retained data in contiguous
      * prefixes. Newly allocated records append to them, including those
      * that use a recycled identifier. Only the suffix needs packing. */
-    bool append = prefix && prefix->bits;
+    size_t dead_count = t->live - alive;
+    bool fast_unindex;
+    size_t slots = t->slots;
+    size_t target_buckets = t->bucket_count;
+    if (t->compact_index) {
+        fast_unindex = append && !t->extra_indexed && !t->digits &&
+                       !cetta_mam_b10_needs_repack(
+                           t->bucket_count, t->bucket_overflows,
+                           cetta_mam_b10_credit_add(t->compact_deletes, t->bucket_count, dead_count)) &&
+                       dead_count <= t->bucket_count / 6u &&
+                       (t->bucket_count <= CETTA_MAM_B10_INIT_BUCKETS ||
+                        (t->indexed > dead_count && (t->indexed - dead_count) * 2u >= t->bucket_count * 3u));
+        if (!fast_unindex) {
+            size_t indexed = 0;
+            for (size_t bi = 0; bi < t->bucket_count; ++bi) {
+                const CettaMamBucket10 *b = t->buckets + bi;
+                for (uint8_t s = 0; s < b->count; ++s)
+                    if (marked(&r, b->slot[s])) ++indexed;
+            }
+            target_buckets = cetta_mam_b10_buckets_for(indexed);
+        }
+    } else {
+        fast_unindex = append && !t->extra_indexed && !t->digits &&
+                       dead_count <= t->slots / 64 &&
+                       (t->slots <= 1024 ||
+                        (t->indexed > dead_count && (t->indexed - dead_count) * 8 >= t->slots));
+        if (!fast_unindex) {
+            size_t indexed = 0;
+            for (size_t j = 0; j < t->slots; ++j)
+                if (t->slot[j] && marked(&r, (TcTerm)t->slot[j])) ++indexed;
+            slots = 1024;
+            while ((indexed + 2) * 2 > slots) slots *= 2;
+        }
+    }
+    /* Zero-death monotone prefix identity path: every term created since the
+     * previous collection survived at its existing item/byte offsets and no
+     * weak parent or hash entry died. Commit the extended prefix in O(1). */
+    if (append && dead_count == 0 && !r.group && fast_unindex &&
+        extent == t->nodes && nitem == t->items && nbyte == t->bytes && !t->digits) {
+        t->dirty_anchors = 0;
+        t->dirty_anchor_overflow = false;
+        t->reused_len = 0;
+        t->reused_overflow = false;
+        t->decided_len = 0;
+        if (t->seen_cap && t->walk) memset(t->seen, 0, t->seen_cap * sizeof *t->seen);
+        t->walk = 0;
+        ++t->collections;
+        t->last_collect_preserved_prefix = true;
+        t->last_collect_has_prefix = true;
+        t->track_new = true;
+        t->track_anchor_limit = (uint32_t)extent;
+        t->track_reused_limit = (uint32_t)extent;
+        free(prefix->bits);
+        size_t next_pinned = pinned > prefix->pinned ? pinned : prefix->pinned;
+        *prefix = (TcRootPrefix){prefix->groups, t, t->collections, r.bits, extent,
+                                 nitem, nbyte, alive, prefix->stored, next_pinned};
+        r.bits = NULL;
+        for (TcTermReader *reader = t->readers; reader; reader = reader->next) reader->collected(reader);
+        ok = true;
+        goto done;
+    }
     size_t ii = append ? prefix->nitem : 0, bb = append ? prefix->nbyte : 0;
     size_t ni = nitem - ii, nb = nbyte - bb;
     size_t icap = ni < 8 ? 8 : ni + ni / 4;
     size_t bcap = nb < 8 ? 8 : nb + nb / 4;
-    items = malloc(icap * sizeof *items);
-    bytes = malloc(bcap);
-    table = calloc(slots, sizeof *table);
-    if (!items || !bytes || !table) goto done;
+    items = (!append || ni) ? malloc(icap * sizeof *items) : NULL;
+    bytes = (!append || nb) ? malloc(bcap) : NULL;
+    if (!fast_unindex) {
+        if (t->compact_index) {
+            new_buckets = calloc(target_buckets, sizeof *new_buckets);
+            for (size_t k = 0; new_buckets && k < t->extra_keys_len; ++k) {
+                TcTerm eid = t->extra_keys[k].id;
+                if (!marked(&r, eid)) continue;
+                TcTerm prev = tc_memo_get(&extra_skip, eid);
+                if (!tc_memo_put(&extra_skip, eid, prev + 1u)) {
+                    free(new_buckets);
+                    new_buckets = NULL;
+                    break;
+                }
+            }
+        } else {
+            table = calloc(slots, sizeof *table);
+        }
+    }
+    if (((!append || ni) && !items) || ((!append || nb) && !bytes) ||
+        (!fast_unindex && (t->compact_index ? !new_buckets : !table))) goto done;
 
-    size_t ipos = 0, bpos = 0;
-    TcTerm recycled = 0;
-    for (size_t i = extent; i-- > 1;) {
-        TcNode *node = t->node + i;
-        if (!marked(&r, i)) {
-            *node = (TcNode){.kind = TC_RECYCLED_NODE, .start = recycled};
-            recycled = (TcTerm)i;
-            continue;
+    bool inc_sweep = append && t->track_new && !t->reused_overflow &&
+                     !t->digits && !t->extra_indexed && extent >= prev_extent && prev_extent >= 1;
+    if (inc_sweep) {
+        for (size_t i = extent; i < t->nodes; ++i) {
+            if (t->node[i].kind != TC_RECYCLED_NODE) {
+                if (fast_unindex) unindex_dead_node(t, (TcTerm)i);
+                if (i < t->spelling_cap) t->spelling[i] = 0;
+            }
         }
-        if (node->kind == TC_EXPRESSION && (TcTerm)node->value &&
-            ((TcTerm)node->value == i || !marked(&r, (TcTerm)node->value)))
-            node->value = tc_expression_word(tc_expression_label(node->value), 0);
-        /* Weak parents can refer to an unmarked, younger term even
-         * when the current record is old. Clear them before skipping. */
-        if (append && i < prefix->extent && (prefix->bits[i >> 3] & (1u << (i & 7)))) continue;
-        if (node->kind == TC_EXPRESSION) {
-            if (node->length) memcpy(items + ipos, t->item + node->start, (size_t)node->length * sizeof *items);
-            node->start = (uint32_t)(ii + ipos);
-            ipos += node->length;
-        } else if (tc_kind_has_bytes((TcKind)node->kind)) {
-            if (node->length) memcpy(bytes + bpos, t->byte + node->start, node->length);
-            node->start = (uint32_t)(bb + bpos);
-            bpos += node->length;
+        size_t ipos = 0, bpos = 0;
+        for (size_t i = extent; i-- > prev_extent;) {
+            TcNode *node = t->node + i;
+            if (!marked(&r, i)) {
+                if (node->kind != TC_RECYCLED_NODE) {
+                    if (fast_unindex) unindex_dead_node(t, (TcTerm)i);
+                    *node = (TcNode){.kind = TC_RECYCLED_NODE, .start = t->recycled};
+                    t->recycled = (TcTerm)i;
+                    if (!t->recycled_min || (TcTerm)i < t->recycled_min) t->recycled_min = (TcTerm)i;
+                    if ((TcTerm)i > t->recycled_max) t->recycled_max = (TcTerm)i;
+                    if (i < t->spelling_cap) t->spelling[i] = 0;
+                }
+                continue;
+            }
+            if (node->kind == TC_EXPRESSION && (TcTerm)node->value) {
+                TcTerm raw = (TcTerm)node->value;
+                TcTerm parent = raw & ~TC_PARENT_HAS_SLOT;
+                if (parent == (TcTerm)i || parent >= extent || !marked(&r, parent)) {
+                    TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)
+                        ? ((TcTerm)i | TC_PARENT_HAS_SLOT)
+                        : ((t->extra_indexed || t->digits) ? (TcTerm)i : 0u);
+                    if (next_p != raw)
+                        node->value = tc_expression_word(tc_expression_label(node->value), next_p);
+                }
+            }
+            if (node->kind == TC_EXPRESSION) {
+                if (!(node->head & TC_INLINE_FLAG)) {
+                    if (node->length) memcpy(items + ipos, t->item + node->start, (size_t)node->length * sizeof *items);
+                    node->start = (uint32_t)(ii + ipos);
+                    ipos += node->length;
+                }
+            } else if (tc_kind_has_bytes((TcKind)node->kind)) {
+                if (node->length) memcpy(bytes + bpos, t->byte + node->start, node->length);
+                node->start = (uint32_t)(bb + bpos);
+                bpos += node->length;
+            }
         }
+        for (size_t k = 0; k < t->reused_len; ++k) {
+            TcTerm id = t->reused[k];
+            if (!id || id >= prev_extent) continue;
+            TcNode *node = t->node + id;
+            if (!marked(&r, id)) {
+                if (node->kind != TC_RECYCLED_NODE) {
+                    if (fast_unindex) unindex_dead_node(t, id);
+                    *node = (TcNode){.kind = TC_RECYCLED_NODE, .start = t->recycled};
+                    t->recycled = id;
+                    if (!t->recycled_min || id < t->recycled_min) t->recycled_min = id;
+                    if (id > t->recycled_max) t->recycled_max = id;
+                    if (id < t->spelling_cap) t->spelling[id] = 0;
+                }
+                continue;
+            }
+            if (node->kind == TC_EXPRESSION && (TcTerm)node->value) {
+                TcTerm raw = (TcTerm)node->value;
+                TcTerm parent = raw & ~TC_PARENT_HAS_SLOT;
+                if (parent == id || parent >= extent || !marked(&r, parent)) {
+                    TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)
+                        ? (id | TC_PARENT_HAS_SLOT)
+                        : ((t->extra_indexed || t->digits) ? id : 0u);
+                    if (next_p != raw)
+                        node->value = tc_expression_word(tc_expression_label(node->value), next_p);
+                }
+            }
+            if (node->kind == TC_EXPRESSION) {
+                if (!(node->head & TC_INLINE_FLAG)) {
+                    if (node->length) memcpy(items + ipos, t->item + node->start, (size_t)node->length * sizeof *items);
+                    node->start = (uint32_t)(ii + ipos);
+                    ipos += node->length;
+                }
+            } else if (tc_kind_has_bytes((TcKind)node->kind)) {
+                if (node->length) memcpy(bytes + bpos, t->byte + node->start, node->length);
+                node->start = (uint32_t)(bb + bpos);
+                bpos += node->length;
+            }
+        }
+        if (!t->dirty_anchor_overflow) {
+            for (size_t k = 0; k < t->dirty_anchors; ++k) {
+                TcTerm a = t->dirty_anchor[k];
+                if (!a || a >= prev_extent || !marked(&r, a)) continue;
+                TcNode *node = t->node + a;
+                if (node->kind == TC_EXPRESSION && (TcTerm)node->value) {
+                    TcTerm raw = (TcTerm)node->value;
+                    TcTerm parent = raw & ~TC_PARENT_HAS_SLOT;
+                    if (parent == a || parent >= extent || !marked(&r, parent)) {
+                        TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)
+                            ? (a | TC_PARENT_HAS_SLOT)
+                            : ((t->extra_indexed || t->digits) ? a : 0u);
+                        if (next_p != raw)
+                            node->value = tc_expression_word(tc_expression_label(node->value), next_p);
+                    }
+                }
+            }
+        } else {
+            for (size_t i = 1; i < prev_extent; ++i) {
+                if (!marked(&r, i)) continue;
+                TcNode *node = t->node + i;
+                if (node->kind == TC_EXPRESSION && (TcTerm)node->value) {
+                    TcTerm raw = (TcTerm)node->value;
+                    TcTerm parent = raw & ~TC_PARENT_HAS_SLOT;
+                    if (parent == (TcTerm)i || parent >= extent || !marked(&r, parent)) {
+                        TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)
+                            ? ((TcTerm)i | TC_PARENT_HAS_SLOT)
+                            : ((t->extra_indexed || t->digits) ? (TcTerm)i : 0u);
+                        if (next_p != raw)
+                            node->value = tc_expression_word(tc_expression_label(node->value), next_p);
+                    }
+                }
+            }
+        }
+    } else {
+        if (fast_unindex) {
+            for (size_t i = extent; i < t->nodes; ++i)
+                if (t->node[i].kind != TC_RECYCLED_NODE) unindex_dead_node(t, (TcTerm)i);
+        }
+
+        size_t ipos = 0, bpos = 0;
+        TcTerm recycled = 0, recycled_max = 0;
+        for (size_t i = extent; i-- > 1;) {
+            TcNode *node = t->node + i;
+            if (!marked(&r, i)) {
+                if (fast_unindex && node->kind != TC_RECYCLED_NODE) unindex_dead_node(t, (TcTerm)i);
+                *node = (TcNode){.kind = TC_RECYCLED_NODE, .start = recycled};
+                if (!recycled_max) recycled_max = (TcTerm)i;
+                recycled = (TcTerm)i;
+                continue;
+            }
+            if (node->kind == TC_EXPRESSION && (TcTerm)node->value) {
+                TcTerm raw = (TcTerm)node->value;
+                TcTerm parent = raw & ~TC_PARENT_HAS_SLOT;
+                if (parent == (TcTerm)i || parent >= extent || !marked(&r, parent)) {
+                    /* ParentIndex.Siblings.sweep: keep tombstone when TC_PARENT_HAS_SLOT is set
+                     * (or when extra/digit keys may shadow), otherwise vacate cleanly to 0. */
+                    TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)
+                        ? ((TcTerm)i | TC_PARENT_HAS_SLOT)
+                        : ((t->extra_indexed || t->digits) ? (TcTerm)i : 0u);
+                    if (next_p != raw)
+                        node->value = tc_expression_word(tc_expression_label(node->value), next_p);
+                }
+            }
+            /* Weak parents can refer to an unmarked, younger term even
+             * when the current record is old. Clear them before skipping. */
+            if (append && i < prefix->extent && (prefix->bits[i >> 3] & (1u << (i & 7)))) continue;
+            if (node->kind == TC_EXPRESSION) {
+                if (!(node->head & TC_INLINE_FLAG)) {
+                    if (node->length) memcpy(items + ipos, t->item + node->start, (size_t)node->length * sizeof *items);
+                    node->start = (uint32_t)(ii + ipos);
+                    ipos += node->length;
+                }
+            } else if (tc_kind_has_bytes((TcKind)node->kind)) {
+                if (node->length) memcpy(bytes + bpos, t->byte + node->start, node->length);
+                node->start = (uint32_t)(bb + bpos);
+                bpos += node->length;
+            }
+        }
+        t->recycled = recycled;
+        t->recycled_min = recycled;
+        t->recycled_max = recycled_max;
     }
     if (append) {
         if (ni) memcpy(t->item + ii, items, ni * sizeof *items);
@@ -415,41 +728,76 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
         icap = t->item_cap;
         bcap = t->byte_cap;
     }
-    indexed = 0;
-    for (size_t j = 0; j < t->slots; ++j) {
-        uint64_t entry = t->slot[j];
-        TcTerm id = (TcTerm)entry;
-        if (!id || !marked(&r, id)) continue;
-        const TcNode *node = t->node + id;
-        TcTerm anchor = node->kind == TC_EXPRESSION && !tc_is_number(t, id) ?
-            tc_parent_anchor(t, items + node->start, node->length) : 0;
-        if (anchor && !(TcTerm)t->node[anchor].value) {
-            TcTerm label = tc_expression_label(t->node[anchor].value);
-            t->node[anchor].value = tc_expression_word(label, id);
+    if (!fast_unindex) {
+        if (t->compact_index) {
+            size_t indexed = 0, overflows = 0;
+            for (size_t bi = 0; bi < t->bucket_count; ++bi) {
+                const CettaMamBucket10 *b = t->buckets + bi;
+                for (uint8_t s = 0; s < b->count; ++s) {
+                    TcTerm id = b->slot[s];
+                    if (!marked(&r, id)) continue;
+                    if (extra_skip.used) {
+                        TcTerm c = tc_memo_get(&extra_skip, id);
+                        if (c) { tc_memo_replace(&extra_skip, id, c - 1u); continue; }
+                    }
+                    cetta_mam_b10_insert_raw(new_buckets, target_buckets, &overflows,
+                                             tc_primary_hash_items(t, id, items), id);
+                    ++indexed;
+                }
+            }
+            size_t kept_extra = 0;
+            for (size_t k = 0; k < t->extra_keys_len; ++k) {
+                TcExtraKey e = t->extra_keys[k];
+                if (!marked(&r, e.id)) continue;
+                t->extra_keys[kept_extra++] = e;
+                cetta_mam_b10_insert_raw(new_buckets, target_buckets, &overflows, e.hash, e.id);
+                ++indexed;
+            }
+            t->extra_keys_len = kept_extra;
+            t->extra_indexed = kept_extra > 0;
+            t->indexed = indexed;
+            t->bucket_overflows = overflows;
+            t->compact_deletes = 0;
         } else {
-            size_t slot = (entry >> 32) & (slots - 1);
-            while (table[slot]) slot = (slot + 1) & (slots - 1);
-            table[slot] = entry;
-            ++indexed;
+            size_t indexed = 0;
+            for (size_t j = 0; j < t->slots; ++j) {
+                uint64_t entry = t->slot[j];
+                TcTerm id = (TcTerm)entry;
+                if (!id || !marked(&r, id)) continue;
+                size_t slot = (entry >> 32) & (slots - 1);
+                while (table[slot]) slot = (slot + 1) & (slots - 1);
+                table[slot] = entry;
+                ++indexed;
+            }
+            t->indexed = indexed;
         }
     }
-    t->indexed = indexed;
     /* The names that a term was written with go with it. */
-    for (size_t i = 1; i < t->nodes && i < t->spelling_cap; ++i)
-        if (i >= extent || t->node[i].kind == TC_RECYCLED_NODE) t->spelling[i] = 0;
+    if (!inc_sweep) {
+        for (size_t i = 1; i < t->nodes && i < t->spelling_cap; ++i)
+            if (i >= extent || t->node[i].kind == TC_RECYCLED_NODE) t->spelling[i] = 0;
+    }
     if (!append) {
         free(t->item);
         free(t->byte);
     }
-    free(t->slot);
+    if (!fast_unindex) {
+        if (t->compact_index) {
+            free(t->buckets);
+            t->buckets = new_buckets;
+            t->bucket_count = target_buckets;
+        } else {
+            free(t->slot);
+            t->slot = table;
+            t->slots = slots;
+        }
+    }
     t->item = items;
     t->items = nitem;
     t->item_cap = icap;
     t->byte = bytes;
     t->bytes = nbyte;
     t->byte_cap = bcap;
-    t->slot = table;
-    t->slots = slots;
     t->nodes = extent;
     /* The nodes stay in their place. What is free behind them goes back if it is most of it. */
     size_t ncap = extent + extent / 4 + 8;
@@ -459,12 +807,25 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
         t->node_cap = ncap;
     }
     t->live = alive;
-    t->recycled = recycled;
+    t->dirty_anchors = 0;
+    t->dirty_anchor_overflow = false;
+    t->reused_len = 0;
+    t->reused_overflow = false;
     t->decided_len = 0;
-    if (t->seen_cap) memset(t->seen, 0, t->seen_cap * sizeof *t->seen);
+    if (t->seen_cap && t->walk) memset(t->seen, 0, t->seen_cap * sizeof *t->seen);
     t->walk = 0;
     /* Retained projections must observe recycling even with counters off. */
     ++t->collections;
+    t->last_collect_preserved_prefix = append;
+    t->last_collect_has_prefix = prefix != NULL;
+    if (prefix) {
+        t->track_new = true;
+        t->track_anchor_limit = (uint32_t)extent;
+        t->track_reused_limit = (uint32_t)extent;
+    } else {
+        t->track_anchor_limit = t->track_new ? UINT32_MAX : 0u;
+        t->track_reused_limit = t->track_new ? UINT32_MAX : 0u;
+    }
     if (t->digits) tc_digits_collected(t);
     if (t->measure) t->copied_bytes += (ni * sizeof *items + nb) * (append ? 2 : 1);
     if (prefix) {
@@ -472,7 +833,9 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
         size_t stored = prefix->stored;
         if (SIZE_MAX-stored >= r.walk.translated.used) stored += r.walk.translated.used;
         else stored = SIZE_MAX;
-        *prefix = (TcRootPrefix){prefix->groups, t, t->collections, r.bits, extent, nitem, nbyte, alive, stored};
+        size_t next_pinned = append && prefix->pinned > pinned ? prefix->pinned : pinned;
+        *prefix = (TcRootPrefix){prefix->groups, t, t->collections, r.bits, extent,
+                                 nitem, nbyte, alive, stored, next_pinned};
         publish_stored(prefix, r.group);
         r.group = NULL;
         r.bits = NULL;
@@ -480,6 +843,7 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
     for (TcTermReader *reader = t->readers; reader; reader = reader->next) reader->collected(reader);
     ok = true;
 done:
+    free(extra_skip.slots);
     finish_walk(&r.walk);
     free_groups(r.group);
     free(r.stack);
@@ -488,6 +852,7 @@ done:
         free(items);
         free(bytes);
         free(table);
+        free(new_buckets);
     }
     return ok;
 }
@@ -523,7 +888,7 @@ bool tc_terms_collect_append(TcTerms *t, size_t pinned, TcEnumerateRoots additio
 }
 
 TcTermsMark tc_terms_mark(const TcTerms *t) {
-    return (TcTermsMark){.nodes = t->nodes, .items = t->items, .bytes = t->bytes, .recycled = t->recycled,
+    return (TcTermsMark){.nodes = t->nodes, .items = t->items, .bytes = t->bytes, .recycled = t->recycled_min,
                          .collections = t->collections};
 }
 
@@ -533,6 +898,7 @@ TcTermsMark tc_terms_mark(const TcTerms *t) {
  * appended. One without parts counts as older there. */
 static bool newer(const TcTermsMark *mark, const TcNode *node, size_t id) {
     if (id >= mark->nodes) return true;
+    if (node->kind == TC_EXPRESSION && (node->head & TC_INLINE_FLAG)) return false;
     return node->length && (node->kind == TC_EXPRESSION ? node->start >= mark->items :
                             tc_kind_has_bytes((TcKind)node->kind) && node->start >= mark->bytes);
 }
@@ -541,6 +907,38 @@ static bool newer(const TcTermsMark *mark, const TcNode *node, size_t id) {
  * from `first` on stays if it is marked and below `extent`. An entry that a
  * search would not find any more, behind a free slot, moves up. */
 static void thin_index(TcTerms *t, const TcRetainer *r, size_t first, size_t extent) {
+    if (t->compact_index) {
+        size_t indexed = 0;
+        for (size_t bi = 0; bi < t->bucket_count; ++bi) {
+            CettaMamBucket10 *b = t->buckets + bi;
+            for (uint8_t s = 0; s < b->count;) {
+                TcTerm id = b->slot[s];
+                bool stays = id < first || (id < extent && marked(r, id));
+                if (stays) { ++s; ++indexed; }
+                else {
+                    cetta_mam_b10_remove_slot(b, s);
+                    t->compact_deletes = cetta_mam_b10_credit_add(t->compact_deletes, t->bucket_count, 1u);
+                }
+            }
+        }
+        size_t kept_extra = 0;
+        for (size_t k = 0; k < t->extra_keys_len; ++k) {
+            TcExtraKey e = t->extra_keys[k];
+            if (e.id < first || (e.id < extent && marked(r, e.id)))
+                t->extra_keys[kept_extra++] = e;
+        }
+        t->extra_keys_len = kept_extra;
+        t->extra_indexed = kept_extra > 0;
+        t->indexed = indexed;
+        if (cetta_mam_b10_needs_repack(t->bucket_count, t->bucket_overflows, t->compact_deletes)) {
+            t->compact_deletes = 0; /* spend credit on attempt, including allocation failure */
+            size_t target = t->indexed >= t->bucket_count * 5u
+                ? (t->bucket_count <= SIZE_MAX / 2u ? t->bucket_count * 2u : 0u)
+                : t->bucket_count;
+            if (target) (void)tc_compact_rehash(t, target);
+        }
+        return;
+    }
     size_t mask = t->slots - 1, at = 0, indexed = 0;
     while (t->slot[at]) ++at;
     bool gap = false;
@@ -562,75 +960,214 @@ static void thin_index(TcTerms *t, const TcRetainer *r, size_t first, size_t ext
     t->indexed = indexed;
 }
 
+/* Clear dead weak parents left on surviving anchors (using the self-sentinel so
+ * live sibling parents in t->slot[] remain reachable). Retains anchors whose
+ * surviving weak parent is still newer than mark in case mark is reused. */
+static void clear_dead_anchors_new(TcTerms *t, const TcRetainer *r, const TcTermsMark *mark, size_t extent) {
+    if (!t->dirty_anchor_overflow) {
+        size_t kept = 0;
+        for (size_t k = 0; k < t->dirty_anchors; ++k) {
+            TcTerm a = t->dirty_anchor[k];
+            if (!a || a >= extent) continue;
+            TcNode *node = t->node + a;
+            if (node->kind != TC_EXPRESSION || !marked(r, a)) continue;
+            TcTerm raw = (TcTerm)node->value;
+            TcTerm parent = raw & ~TC_PARENT_HAS_SLOT;
+            if (!parent || parent == a) continue;
+            if (parent >= extent || t->node[parent].kind == TC_RECYCLED_NODE || !marked(r, parent)) {
+                TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)
+                    ? (a | TC_PARENT_HAS_SLOT)
+                    : ((t->extra_indexed || t->digits) ? a : 0u);
+                node->value = tc_expression_word(tc_expression_label(node->value), next_p);
+            } else if (newer(mark, t->node + parent, parent)) {
+                t->dirty_anchor[kept++] = a;
+            }
+        }
+        t->dirty_anchors = kept;
+        return;
+    }
+    t->dirty_anchors = 0;
+    t->dirty_anchor_overflow = false;
+    for (size_t i = 1; i < extent; ++i) {
+        TcNode *node = t->node + i;
+        if (node->kind != TC_EXPRESSION) continue;
+        TcTerm raw = (TcTerm)node->value;
+        TcTerm parent = raw & ~TC_PARENT_HAS_SLOT;
+        if (!parent || parent == (TcTerm)i) continue;
+        if (parent >= extent || t->node[parent].kind == TC_RECYCLED_NODE || !marked(r, parent)) {
+            TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)
+                ? ((TcTerm)i | TC_PARENT_HAS_SLOT)
+                : ((t->extra_indexed || t->digits) ? (TcTerm)i : 0u);
+            node->value = tc_expression_word(tc_expression_label(node->value), next_p);
+        } else if (newer(mark, t->node + parent, parent)) {
+            tc_terms_note_dirty_anchor(t, (TcTerm)i);
+        }
+    }
+}
+
 bool tc_terms_collect_new(TcTerms *t, TcTermsMark *mark, TcEnumerateRoots enumerate, const void *context) {
-    if (t->failed || !enumerate || t->collections != mark->collections) return false;
-    const size_t first = mark->recycled ? mark->recycled : mark->nodes;
-    TcRetainer r = {.terms = t, .bits = calloc((t->nodes >> 3) + 1, 1), .nitem = mark->items, .nbyte = mark->bytes, .alive = first - 1};
+    if (t->failed || t->base_nodes || !enumerate || t->collections != mark->collections || mark->nodes > t->nodes ||
+        (t->inline_small && mark->recycled)) return false;
+    bool incremental = t->track_new && !t->reused_overflow && !t->digits &&
+                       t->track_reused_limit >= mark->nodes;
+    const size_t first = incremental ? mark->nodes : (mark->recycled ? mark->recycled : mark->nodes);
+    TcRetainer r = {.terms = t, .base = first, .nitem = mark->items, .nbyte = mark->bytes};
     uint32_t *items = NULL;
     char *bytes = NULL;
     bool ok = false;
+    r.bits = calloc(((t->nodes - first) >> 3) + 1, 1);
     if (!r.bits) return false;
-    memset(r.bits, UINT8_MAX, first >> 3);
-    for (size_t i = first & ~(size_t)7; i < mark->nodes; ++i) {
-        const TcNode *node = t->node + i;
-        if (i >= first && (node->kind == TC_RECYCLED_NODE || newer(mark, node, i))) continue;
-        r.bits[i >> 3] |= (uint8_t)(1u << (i & 7));
-        r.alive += i >= first;
+    if (incremental) {
+        for (size_t k = 0; k < t->reused_len; ++k) {
+            TcTerm id = t->reused[k];
+            if (!id || id >= mark->nodes) continue;
+            const TcNode *node = t->node + id;
+            if (node->kind == TC_RECYCLED_NODE || !newer(mark, node, id)) continue;
+            if (!tc_memo_put(&r.reused_map, id, 1)) goto done;
+        }
+        size_t new_suffix_live = 0;
+        for (size_t i = mark->nodes; i < t->nodes; ++i)
+            if (t->node[i].kind != TC_RECYCLED_NODE) ++new_suffix_live;
+        r.alive = t->live - new_suffix_live - r.reused_map.used;
+    } else {
+        r.alive = first - 1;
+        for (size_t i = first; i < mark->nodes; ++i) {
+            const TcNode *node = t->node + i;
+            if (node->kind == TC_RECYCLED_NODE || newer(mark, node, i)) continue;
+            set_bit(&r, i);
+            ++r.alive;
+        }
+        count_digits(&r, t, mark->nodes);
+        TcTerm digit[3];
+        for (int i = 0; tc_digits_constructors(t, digit) && i < 3; ++i)
+            if (!tc_retain_term(&r, digit[i])) goto done;
     }
-    count_digits(&r, t, mark->nodes);
-    TcTerm digit[3];
-    for (int i = 0; tc_digits_constructors(t, digit) && i < 3; ++i)
-        if (!tc_retain_term(&r, digit[i])) goto done;
     if (!enumerate(&r, context)) goto done;
     size_t ni = r.nitem - mark->items, nb = r.nbyte - mark->bytes, extent = t->nodes;
+    size_t dead_count = t->live - r.alive;
+    bool fast_unindex = !t->extra_indexed && !t->digits &&
+                        dead_count <= (t->compact_index ? t->bucket_count / 6u : t->slots / 64);
     items = malloc((ni + 1) * sizeof *items);
     bytes = malloc(nb + 1);
     if (!items || !bytes) goto done;
     ok = true;
 
-    while (extent > mark->nodes && !marked(&r, extent - 1))
-        extent -= !(extent & 7) && extent - mark->nodes >= 8 && !r.bits[(extent - 1) >> 3] ? 8 : 1;
     size_t ipos = 0, bpos = 0;
-    TcTerm recycled = 0;
-    for (size_t i = extent; i-- > first;) {
-        TcNode *node = t->node + i;
-        if (!marked(&r, i)) {
-            *node = (TcNode){.kind = TC_RECYCLED_NODE, .start = recycled};
-            recycled = (TcTerm)i;
-        } else if (!newer(mark, node, i)) {
-            continue;
-        } else if (node->kind == TC_EXPRESSION) {
-            if (node->length) memcpy(items + ipos, t->item + node->start, (size_t)node->length * sizeof *items);
-            node->start = (uint32_t)(mark->items + ipos);
-            ipos += node->length;
-        } else if (tc_kind_has_bytes((TcKind)node->kind)) {
-            if (node->length) memcpy(bytes + bpos, t->byte + node->start, node->length);
-            node->start = (uint32_t)(mark->bytes + bpos);
-            bpos += node->length;
+    if (incremental) {
+        size_t min_extent = mark->nodes;
+        if ((size_t)t->recycled_max + 1 > min_extent) min_extent = (size_t)t->recycled_max + 1;
+        while (extent > min_extent && !marked(&r, extent - 1)) --extent;
+        for (size_t i = t->nodes; i-- > mark->nodes;) {
+            TcNode *node = t->node + i;
+            if (node->kind == TC_RECYCLED_NODE) continue;
+            if (!marked(&r, i)) {
+                if (fast_unindex) unindex_dead_node(t, (TcTerm)i);
+                if (i < extent) {
+                    *node = (TcNode){.kind = TC_RECYCLED_NODE, .start = t->recycled};
+                    t->recycled = (TcTerm)i;
+                    if (!t->recycled_min || (TcTerm)i < t->recycled_min) t->recycled_min = (TcTerm)i;
+                    if ((TcTerm)i > t->recycled_max) t->recycled_max = (TcTerm)i;
+                }
+            } else if (node->kind == TC_EXPRESSION) {
+                if (!(node->head & TC_INLINE_FLAG)) {
+                    if (node->length) memcpy(items + ipos, t->item + node->start, (size_t)node->length * sizeof *items);
+                    node->start = (uint32_t)(mark->items + ipos);
+                    ipos += node->length;
+                }
+            } else if (tc_kind_has_bytes((TcKind)node->kind)) {
+                if (node->length) memcpy(bytes + bpos, t->byte + node->start, node->length);
+                node->start = (uint32_t)(mark->bytes + bpos);
+                bpos += node->length;
+            }
         }
+        size_t kept_reused = 0;
+        for (size_t j = 0; j < r.reused_map.capacity; ++j) {
+            TcTermEntry e = r.reused_map.slots[j];
+            if (!e.value) continue;
+            TcTerm id = (TcTerm)e.key;
+            TcNode *node = t->node + id;
+            if (e.value == 1) {
+                if (fast_unindex) unindex_dead_node(t, id);
+                *node = (TcNode){.kind = TC_RECYCLED_NODE, .start = t->recycled};
+                t->recycled = id;
+                if (!t->recycled_min || id < t->recycled_min) t->recycled_min = id;
+                if (id > t->recycled_max) t->recycled_max = id;
+            } else {
+                if (node->kind == TC_EXPRESSION) {
+                    if (!(node->head & TC_INLINE_FLAG)) {
+                        if (node->length) memcpy(items + ipos, t->item + node->start, (size_t)node->length * sizeof *items);
+                        node->start = (uint32_t)(mark->items + ipos);
+                        ipos += node->length;
+                    }
+                } else if (tc_kind_has_bytes((TcKind)node->kind)) {
+                    if (node->length) memcpy(bytes + bpos, t->byte + node->start, node->length);
+                    node->start = (uint32_t)(mark->bytes + bpos);
+                    bpos += node->length;
+                }
+                t->reused[kept_reused++] = id;
+            }
+        }
+        t->reused_len = kept_reused;
+    } else {
+        while (extent > mark->nodes && !marked(&r, extent - 1)) --extent;
+        if (fast_unindex) {
+            for (size_t i = extent; i < t->nodes; ++i)
+                if (t->node[i].kind != TC_RECYCLED_NODE) unindex_dead_node(t, (TcTerm)i);
+        }
+        t->reused_len = 0;
+        t->reused_overflow = false;
+        TcTerm recycled = 0, recycled_max = 0;
+        for (size_t i = extent; i-- > first;) {
+            TcNode *node = t->node + i;
+            if (!marked(&r, i)) {
+                if (fast_unindex && node->kind != TC_RECYCLED_NODE) unindex_dead_node(t, (TcTerm)i);
+                *node = (TcNode){.kind = TC_RECYCLED_NODE, .start = recycled};
+                if (!recycled_max) recycled_max = (TcTerm)i;
+                recycled = (TcTerm)i;
+            } else if (!newer(mark, node, i)) {
+                continue;
+            } else {
+                if (node->kind == TC_EXPRESSION) {
+                    if (!(node->head & TC_INLINE_FLAG)) {
+                        if (node->length) memcpy(items + ipos, t->item + node->start, (size_t)node->length * sizeof *items);
+                        node->start = (uint32_t)(mark->items + ipos);
+                        ipos += node->length;
+                    }
+                } else if (tc_kind_has_bytes((TcKind)node->kind)) {
+                    if (node->length) memcpy(bytes + bpos, t->byte + node->start, node->length);
+                    node->start = (uint32_t)(mark->bytes + bpos);
+                    bpos += node->length;
+                }
+                if (i < mark->nodes) tc_terms_note_reused(t, (TcTerm)i);
+            }
+        }
+        t->recycled = recycled;
+        t->recycled_min = recycled;
+        t->recycled_max = recycled_max;
     }
     if (ni) memcpy(t->item + mark->items, items, ni * sizeof *items);
     if (nb) memcpy(t->byte + mark->bytes, bytes, nb);
-    /* A weak parent can be newer than its item. If it goes, the index can still have other parents of the item, which
-     * says so by itself in this place (tc_parent_anchor). */
-    for (size_t i = 1; i < extent; ++i) {
-        TcNode *node = t->node + i;
-        TcTerm parent = node->kind == TC_EXPRESSION ? (TcTerm)node->value : 0;
-        if (parent >= first && (parent >= extent || !marked(&r, parent)))
-            node->value = tc_expression_word(tc_expression_label(node->value), (TcTerm)i);
+    if (!t->track_new || t->track_anchor_limit < mark->nodes) {
+        t->dirty_anchor_overflow = true;
+        t->track_new = true;
     }
-    thin_index(t, &r, first, extent);
+    clear_dead_anchors_new(t, &r, mark, extent);
+    t->track_anchor_limit = t->dirty_anchor_overflow ? 0u : UINT32_MAX;
+    t->track_reused_limit = t->reused_overflow ? 0u : UINT32_MAX;
+    if (!fast_unindex) thin_index(t, &r, incremental ? 1 : first, extent);
     t->items = r.nitem;
     t->bytes = r.nbyte;
     t->nodes = extent;
     t->live = r.alive;
-    t->recycled = recycled;
     t->decided_len = 0;
+    t->last_collect_preserved_prefix = false;
+    t->last_collect_has_prefix = false;
     mark->collections = ++t->collections;
     if (t->digits) tc_digits_collected(t);
     if (t->measure) t->copied_bytes += (ni * sizeof *items + nb) * 2;
     for (TcTermReader *reader = t->readers; reader; reader = reader->next) reader->collected(reader);
 done:
+    free(r.reused_map.slots);
     free(r.stack);
     free(r.bits);
     free(items);

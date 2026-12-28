@@ -91,6 +91,7 @@ typedef struct {
     size_t room;
     char number[24];  /* a component of a name in digits, if it is small */
     bool meta;
+    bool unsupported_header;
     bool explicit_safety; /* applies to opaque declarations in this input dialect */
 } Lines;
 
@@ -346,7 +347,6 @@ static bool declaration(Lines *l, LeanDeclKind kind, Atom *obj) {
         [LD_REC] = "name levelParams type isUnsafe numParams numIndices numMotives numMinors all rules k",
         [LD_QUOT] = "name levelParams type kind"
     };
-    LeanKernel *k = l->source.kernel;
     LeanDeclForm *d = lean_add_form(&l->source, kind);
     if (!d) return false;
     /* A family has the complete older shape or the complete newer one. */
@@ -378,7 +378,7 @@ static bool declaration(Lines *l, LeanDeclKind kind, Atom *obj) {
         if (!string(safety)) return bad(l);
         if (is(safety, "unsafe")) d->safety = LEAN_UNSAFE;
         else if (is(safety, "partial")) d->safety = LEAN_PARTIAL;
-        else if (!is(safety, "safe")) return lean_fail(k, LEAN_DECLINE, "unknown definition safety");
+        else if (!is(safety, "safe")) return bad(l);
         Atom *hints = field(obj, "hints");
         if (is(hints, "abbrev")) d->height = LEAN_ABBREVIATION;
         else if (!is(hints, "opaque")) {
@@ -809,7 +809,7 @@ static bool read_block(Lines *l, const char *kind, Atom *value) {
             may_demand(&l->document.uses, name);
         return publish(l, 0, 0, 0);
     }
-    if (strcmp(kind, "inductive")) return lean_fail(l->source.kernel, LEAN_DECLINE, "declaration kind");
+    if (strcmp(kind, "inductive")) return bad(l);
     if (!object_fields(l, value, "types ctors recs", "types ctors recs")) return false;
     Atom *parts[] = {array(field(value, "types")), array(field(value, "ctors")), array(field(value, "recs"))};
     size_t n = 0;
@@ -828,13 +828,18 @@ static bool read_record(Lines *l, Atom *a) {
     LeanSource *s = &l->source;
     LeanKernel *k = s->kernel;
     Atom *obj = body(a, "JsonObject");
+    if (l->unsupported_header) {
+        if (field(a, "meta")) return bad(l);
+        k->line = 1;
+        return lean_fail(k, LEAN_DECLINE, "export version");
+    }
     if (!obj || !obj->expr.len || obj->expr.len > 2) return bad(l);
     if (!l->meta) {
         if (obj->expr.len != 1 || !field(a, "meta")) return bad(l);
         Atom *meta = field(a, "meta");
         const char *release = NULL;
         const LeanVersion *version = header_version(meta, &release);
-        if (!version) return lean_fail(k, LEAN_DECLINE, "export version");
+        if (!version) { l->unsupported_header = true; return true; }
         l->meta = true;
         l->explicit_safety = version->declares_features;
         return s->receiver.header(s->receiver.to, string(field(field(meta, "format"), "version")), release, version);
@@ -846,20 +851,20 @@ static bool read_record(Lines *l, Atom *a) {
             !strcmp(kind, "il") || !strcmp(kind, "ie")) return bad(l);
         return read_block(l, kind, kv[2]) || bad(l);
     }
+    if (!lean_json_entry(a)) return bad(l);
     uint64_t id;
     InputTable *table;
     LeanEntry e = {0};
     bool ok;
     if (natural(field(a, "in"), &id)) {
         table = &l->names;
-        ok = fields(l, a, "in str num") && read_name(l, a, &e);
+        ok = read_name(l, a, &e);
     } else if (natural(field(a, "il"), &id)) {
         table = &l->levels;
-        ok = fields(l, a, "il param succ max imax") && read_level(l, a, &e);
+        ok = read_level(l, a, &e);
     } else if (natural(field(a, "ie"), &id)) {
         table = &l->exprs;
-        ok = fields(l, a, "ie bvar sort const app lam forallE letE natVal strVal proj byteArrayVal mdata") &&
-            read_expr(l, a, &e);
+        ok = read_expr(l, a, &e);
     } else return bad(l);
     LeanRef x = ok ? s->receiver.entry(s->receiver.to, &e) : 0;
     return x ? append(k, table, id, x) : bad(l);
@@ -1061,7 +1066,10 @@ static bool read_line(Lines *l, const uint8_t *bytes, size_t n) {
     CettaJsonRuntimeV1Status status = CETTA_JSON_RUNTIME_V1_OK;
     bool ok = cetta_json_direct_v1_parse(&arena, bytes, n, true, false, 0, &value, &status, NULL, 0);
     if (ok) ok = read_record(l, value);
-    else input_error(k, status);
+    else if (l->unsupported_header && status != CETTA_JSON_RUNTIME_V1_ALLOCATION_FAILURE) {
+        k->line = 1;
+        ok = lean_fail(k, LEAN_DECLINE, "export version");
+    } else input_error(k, status);
     arena_free(&arena);
     return ok;
 }
@@ -1098,6 +1106,7 @@ static bool read_lines(LeanSource *s) {
         lean_record_fails(s);
         ok = ferror(s->input) ? lean_fail(k, LEAN_FAULT, "read input") : lean_fail(k, LEAN_RESOURCE, "reading JSON");
     }
+    if (ok && l->unsupported_header) ok = lean_fail(k, LEAN_DECLINE, "export version");
     free(bytes);
     return ok;
 }

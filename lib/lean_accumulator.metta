@@ -114,8 +114,21 @@
 
 ; An input is a literal at this point. Its typing is the usual literal
 ; rule, and its constructor form is obtained by the usual expansion.
-(= (acc:typed $n) (lean:save ("NatLit" $n) ()))
-(= (acc:expand $n) (lean:save ("NatExpand" $n) ()))
+; A register can carry the line that justifies its magnitude. Keep
+; the value in the live registers. In saved steps use the line alone
+; whenever the writer supports references to earlier computations.
+(= (acc:value $x)
+   (case $x (((Register $n $_source) $n) ($_ $x))))
+(= (acc:operand $x)
+   (case $x (((Register $_n $source) $source) ($_ $x))))
+(= (acc:input $n)
+   (if (< $n 4294967296) $n (writer:register $n (acc:typed $n))))
+(= (acc:prior $x)
+   (case $x
+     (((Register $n (AtResult $i)) (Register (- $n 1) (BeforeResult $i)))
+      ($_ (- (acc:value $x) 1)))))
+(= (acc:typed $n) (lean:save ("NatLit" (acc:operand $n)) ()))
+(= (acc:expand $n) (lean:save ("NatExpand" (acc:operand $n)) ()))
 (= (acc:reverse $p) (lean:save ("Symm") ($p)))
 (= (acc:then $p $q) (lean:save ("Trans") ($p $q)))
 
@@ -126,7 +139,7 @@
           ($ps (lean:each (|-> ((Reduced $_e $_a $p)) $p) $evaluated))
           (($count $inputs) (decons-atom $ns))
           ($proof (lean:apply-law $call $ps)))
-     (acc:walk $fn $call $steps $count $inputs $proof)))
+     (acc:walk $fn $call $steps $count (lean:each acc:input $inputs) $proof)))
 
 ; The prior proof ends at the closed call on count and inputs.
 ; Opening the next numeral exposes exactly the successor law proved
@@ -134,7 +147,7 @@
 ; operation, with the usual additional word costs inside lean:value.
 (= (acc:walk $fn $call $steps $count $inputs $proof)
    (if (== $count 0)
-       (let* (($literals (lean:each (|-> ($x) (NatValue $x)) (cons-atom 0 $inputs)))
+       (let* (($literals (lean:each (|-> ($x) (NatValue (acc:value $x))) (cons-atom 0 $inputs)))
               ($term (lean:apps $fn $literals)) ($last (lean:ask (Evaluate $term)))
               ($nat (lean:constant ("Nat") ())))
          (lean:go-on (Reduced $term $nat $proof) $last))
@@ -152,8 +165,8 @@
 ; Each continuation is used at the literal computed for this stage.
 ; Reduce at a constructor and put back the literal before continuing.
 (= (acc:use-strict (StrictRules $_type $f $z $s) $n $k)
-   (if (== $n 0) (lean:specialize $z ($k))
-       (let* (($expand (acc:expand $n)) ($pred (acc:typed (- $n 1)))
+   (if (== (acc:value $n) 0) (lean:specialize $z ($k))
+       (let* (($expand (acc:expand $n)) ($pred (acc:typed (acc:prior $n)))
               ($start (lean:apply-law $f ($expand $k)))
               ($law (lean:specialize $s ($pred $k)))
               ($end (lean:save ("App") ($k (acc:reverse $expand)))))
@@ -190,22 +203,30 @@
    (case $code
      ((IndexValue (acc:literal (car-atom $xs)))
       ((DigitSlot $k) (acc:literal (index-atom $xs $k)))
-      ((Absolute $m) (acc:literal $m))
+      ((Absolute $m) (acc:literal (acc:input $m)))
       ((RaisedDigit $f $arg)
        (let* (((Scalar $n $p $direct) (acc:run $arg $xs))
-              ((Expansion $next $step) (lean:ask (AccumulatorNext $n)))
+              ((Expansion $next $step) (lean:ask (AccumulatorNext (acc:value $n))))
               ($proof (acc:reverse $step)))
          (Scalar $next (if $direct $proof (acc:then (lean:save ("App") ($f $p)) $proof)) false)))
       ((Arithmetic $op $family $i $left $right)
        (let* (((Scalar $m $p $first) (acc:run $left $xs))
               ((Scalar $n $q $second) (acc:run $right $xs))
-              ((Result $value $proof) (lean:ask (AccumulatorOp $op $family $m $n))))
+              ((Result $value $proof) (acc:combine $op $family $m $n)))
          (Scalar $value (if (and $first $second) $proof
                             (acc:then (lean:apply-law $i ($p $q)) $proof)) false))))))
 
+; Values already represented by a proof line do not enter the
+; persistent question table again as copies of their digits.
+(= (acc:combine $op $family $x $y)
+   (if (or (== (get-metatype $x) Expression) (== (get-metatype $y) Expression))
+       (let $_work (lean:charge 1) (acc:operation $op $family $x $y))
+       (lean:ask (AccumulatorOp $op $family $x $y))))
+
 (= (acc:operation $op $family $x $y)
-   (let* (($step (lean:save ("NatOp" $op ($x $y)) ($family)))
-          ((Computed (NatValue $n) $_t) (lean:at-operation $step $op ($x $y)))
-          ($_register (if (< $n 4294967296) true
-                          (let $_ (collapse (lean:put &lean:numerals $step $n)) true))))
-     (Result $n $step)))
+   (let* (($a (acc:operand $x)) ($b (acc:operand $y))
+          ($step (lean:save ("NatOp" $op ($a $b)) ($family)))
+          ($u (acc:value $x)) ($v (acc:value $y))
+          ((Computed (NatValue $n) $_t) (lean:at-operation $step $op ($u $v)))
+          ($held (if (< $n 4294967296) $n (writer:register $n $step))))
+     (Result $held $step)))

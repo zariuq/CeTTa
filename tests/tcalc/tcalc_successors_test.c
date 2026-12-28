@@ -5,6 +5,9 @@
  * tc_canonical_key: one key for one state written two ways, two keys for
  * states that differ only in how their atoms share an unknown. */
 #include "tcalc_core.h"
+#include "tcalc_records.h"
+#include "tcalc_scoped.h"
+#include "tcalc_solver.h"
 #include "tcalc_syntax.h"
 
 #include <stdio.h>
@@ -45,7 +48,87 @@ static TcInterpretation interpretation(TcStep step, TcStore store) {
                               .backend = TC_BACKEND_C, .observe = TC_OBSERVE_OUTCOMES};
 }
 
+/* Unknowns shared across packed rows and external argument vectors
+ * have one numbering. A local is still not an unknown of the state. */
+static void check_shared_names(TcTerms *t, TcTerm p, TcTerm q, TcTerm before) {
+    TcTerm zero = tc_unknown(t, 0), other = tc_unknown(t, 9);
+    TcTerm p0 = tc_expression(t, (TcTerm[]){p, zero}, 2);
+    TcTerm px = tc_expression(t, (TcTerm[]){p, other}, 2);
+    TcTerm q0 = tc_expression(t, (TcTerm[]){q, p0, zero}, 3);
+    TcTerm qx = tc_expression(t, (TcTerm[]){q, px, other}, 3);
+    TcTerm qy = tc_expression(t, (TcTerm[]){q, px, zero}, 3);
+    TcTerm large = tc_expression(t, (TcTerm[]){p, q, p0, q0}, 4);
+    TcTerm old = tc_expression(t, (TcTerm[]){p, q, px, qx}, 4);
+    size_t n = 0, m = 0;
+    TcTerm *a = tc_canonical_key(t, (TcTerm[]){qx, before, px, old, px}, 5, TC_STORE_SET, &n);
+    TcTerm *b = tc_canonical_key(t, (TcTerm[]){p0, large, before, q0}, 4, TC_STORE_SET, &m);
+    check(a && b && n == 4 && m == n && !memcmp(a, b, n * sizeof *a), "same sharing after renaming");
+    free(a);
+    free(b);
+    a = tc_canonical_key(t, (TcTerm[]){px, qy}, 2, TC_STORE_MULTISET, &n);
+    b = tc_canonical_key(t, (TcTerm[]){p0, q0}, 2, TC_STORE_MULTISET, &m);
+    check(a && b && n == 2 && m == n && memcmp(a, b, n * sizeof *a), "different sharing");
+    free(a);
+    free(b);
+    TcTerm local = tc_local(t, 2);
+    TcTerm open = tc_expression(t, (TcTerm[]){p, local}, 2);
+    a = tc_canonical_key(t, &open, 1, TC_STORE_MULTISET, &n);
+    check(!a, "nested local is no state");
+    free(a);
+}
+
+/* Symbol order is independent of expression allocation order. Test each
+ * direction of borrowing, including two overlapping program lifetimes. */
+static void check_keys(bool compact, bool packed) {
+    TcTerms *terms = tc_terms_new_compact(compact);
+    check(terms != NULL, "term table");
+    if (!terms) return;
+    TcProgram *one = tc_program_new(terms), *two = tc_program_new(terms);
+    check(one && two && !tc_terms_enable_inline_small(terms), "programs retain their layout");
+    tc_program_free(two);
+    check(!tc_terms_enable_inline_small(terms), "first program is still reading");
+    tc_program_free(one);
+    tr_ctx *reader = tr_ctx_on_heads(terms);
+    check(reader && !tc_terms_enable_inline_small(terms), "solver retains its layout");
+    tr_ctx_free(reader);
+    if (packed) {
+        check(tc_terms_enable_inline_small(terms), "empty released table accepts packed children");
+        check(!tc_program_new(terms) && !tr_ctx_on_fields(terms) && !tr_ctx_on_heads(terms),
+              "offset readers require external children");
+    }
+    TcTerm p = tc_symbol(terms, "p", 1), q = tc_symbol(terms, "q", 1);
+    TcTerm second = tc_expression(terms, (TcTerm[]){q, p}, 2);
+    TcTerm first = tc_expression(terms, (TcTerm[]){p, q}, 2);
+    size_t n = 0;
+    TcTerm *key = tc_canonical_key(terms, (TcTerm[]){second, first}, 2, TC_STORE_MULTISET, &n);
+    check(key && n == 2 && key[0] == first && key[1] == second, "canonical key uses the symbolic head");
+    free(key);
+    if (packed) {
+        uint64_t fuel = 100;
+        uint32_t total = 0;
+        TcTerm output = 0;
+        check(tc_scoped_request(terms, TC_SCOPED_NORMALIZE, first, 0, 0, &output, &total, &fuel) ==
+              TC_SCOPED_UNDECIDED && !terms->failed, "no verdict from an unavailable solver layout");
+    }
+    const size_t nodes = terms->nodes, items = terms->items;
+    TcTerms *overlay = tc_terms_new_overlay(terms);
+    check(overlay != NULL, "overlay");
+    if (overlay) {
+        check(!tc_program_new(overlay) && !tr_ctx_on_fields(overlay) && !tr_ctx_on_heads(overlay),
+              "programs and solvers require one node array");
+        check_shared_names(overlay, p, q, first);
+        check(terms->nodes == nodes && terms->items == items, "overlay leaves base untouched");
+        tc_terms_free(overlay);
+    }
+    check_shared_names(terms, p, q, first);
+    tc_terms_free(terms);
+}
+
 int main(void) {
+    check_keys(false, false);
+    check_keys(false, true);
+    check_keys(true, false);
+    check_keys(true, true);
     TcTerms *terms;
     TcProgram *program;
     TcTerm atoms[16];
@@ -128,6 +211,6 @@ int main(void) {
 
     if (!failures)
         printf("PASS: tc_successors (one step from a given state): 7; tc_quiescent: 4; "
-               "tc_canonical_key: 3\n");
+               "tc_canonical_key: sharing, multiplicity and order across layouts\n");
     return failures ? 1 : 0;
 }

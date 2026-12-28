@@ -550,6 +550,7 @@ Module LeanInductive {
       named(Head) -> (Name);
       structure(Expr) -> (Name, Place, Eta, Expr, Expr);
       part(Name, Place, Expr, Place, Place, Expr) -> (Expr);
+      selectField(Expr, Name, Place, Expr, Place) -> (Expr, Expr);
       length(Expr, Expr) -> (Place);
       argument(Expr, Expr, Place) -> (Expr);
       rebuilt(Expr, Name, Place, Expr, Place, Expr, Expr) -> (Expr);
@@ -567,11 +568,17 @@ Module LeanInductive {
         after(k, G, (Structure w (Constructor C H)))
         |- structure(S, c, k, w, ?q[(ConstructorOf (Member g k) (First))], C);
 
-      FieldOf . e:Expr, f:Expr, S:Expr, c:Name, k:Place, n:Place, w:Eta, b:Expr, C:Expr, A:Expr |
-        e ≡ f : S, structure(S, c, k, w, b, C), part(c, k, e, n, (First), C, A)
+      -- A projection has one permission for typing, congruence and
+      -- computation. The constructor at its parameters is part of the
+      -- answer so the computation reads the same telescope.
+      StructureField . S:Expr, c:Name, k:Place, e:Expr, n:Place, w:Eta, b:Expr, C:Expr, A:Expr |
+        structure(S, c, k, w, b, C), part(c, k, e, n, (First), C, A)
+        |- selectField(S, c, k, e, n, b, A);
+      FieldOf . e:Expr, f:Expr, S:Expr, c:Name, k:Place, n:Place, b:Expr, A:Expr |
+        e ≡ f : S, selectField(S, c, k, e, n, b, A)
         |- (Field c k n e) ≡ (Field c k n f) : A;
-      FieldComputation . e:Expr, S:Expr, c:Name, k:Place, n:Place, w:Eta, b:Expr, C:Expr, a:Expr, A:Expr |
-        e ≡ e : S, structure(S, c, k, w, b, C), argument(b, e, n, a), part(c, k, e, n, (First), C, A)
+      FieldComputation . e:Expr, S:Expr, c:Name, k:Place, n:Place, b:Expr, a:Expr, A:Expr |
+        e ≡ e : S, selectField(S, c, k, e, n, b, A), argument(b, e, n, a)
         |- (Field c k n e) ≡ a : A;
       Extensionality . e:Expr, S:Expr, c:Name, k:Place, b:Expr, C:Expr, f:Expr |
         e ≡ e : S, structure(S, c, k, (WithEta), b, C), rebuilt(S, c, k, e, (First), C, b, f)

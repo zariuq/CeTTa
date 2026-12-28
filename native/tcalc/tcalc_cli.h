@@ -28,6 +28,12 @@
  * 1 memory ran out.  `syntax` is "tcalc", "rho" or "chr"; NULL is "tcalc". */
 int tcalc_run_text(const char *text, size_t length, const char *syntax, const char *profile,
                    const char *version, FILE *out, FILE *err);
+/* Opt-in parallel-prefix wave execution for judgment-command programs when
+ * threads >= 2; threads <= 1 or non-command programs run identically to
+ * tcalc_run_text. */
+int tcalc_run_text_threads(const char *text, size_t length, const char *syntax, const char *profile,
+                           const char *version, uint32_t threads, bool (*interrupted)(void),
+                           FILE *out, FILE *err);
 /* Work available to a caller supplying a profile and no program override.
  * Invalid settings report the same diagnostic as the runner. */
 bool tcalc_profile_budget(const char *profile, uint64_t *budget, FILE *err);
@@ -64,6 +70,8 @@ void tcalc_session_close(TcalcSession *session);
 /* As tcalc_run_text on a file; a NULL syntax is the one the suffix names. */
 int cetta_tcalc_run_file(const char *path, const char *profile, const char *version,
                          const char *syntax);
+int cetta_tcalc_run_file_threads(const char *path, const char *profile, const char *version,
+                                 const char *syntax, uint32_t threads, bool (*interrupted)(void));
 
 /* An exploration done by another store than tcalc's own (tcalc_space.c: the
  * atoms in a native CeTTa space), reported for printing as tc_explore's

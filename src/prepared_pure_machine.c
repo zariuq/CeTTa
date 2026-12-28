@@ -113,6 +113,8 @@ typedef struct {
     /* An admitted first-order equality pattern, without cons/list views.
      * Closed subtrees compare literally and cannot add bindings. */
     bool first_order;
+    /* Every part of this source pattern is matched structurally. */
+    bool view_free;
     /* Distinct fresh variables only, the head among them: element i binds
      * bind_vars[first_var + i]. */
     bool fresh_tuple;
@@ -202,6 +204,7 @@ typedef struct {
      * match_register_count registers, the first `arity` holding the
      * arguments. */
     bool compiled_match;
+    bool view_free;
     uint32_t first_match_op;
     uint32_t match_op_count;
     uint32_t match_register_count;
@@ -3193,6 +3196,28 @@ static bool prepared_pure_bind_var_index(
     return false;
 }
 
+/* Ground syntax can denote a dialect pattern, including below an
+ * ordinary constructor. The view contract permits probing the pattern
+ * against itself. Check each shared part at most once while preparing
+ * the pattern. Incomplete inspection leaves matching to the view. */
+static bool prepared_pure_uses_view(const Atom *part, void *context) {
+    CettaPreparedPureProgram *program = context;
+    CettaPreparedPurePatternView view = {0};
+    return part->kind != ATOM_VAR &&
+        program->pattern_view(part, part, &view) !=
+            CETTA_PREPARED_PURE_PATTERN_VIEW_NOT_APPLICABLE;
+}
+
+static bool prepared_pure_view_free(
+    CettaPreparedPureProgram *program, const Atom *pattern) {
+    if (!program->pattern_view || pattern->kind != ATOM_EXPR)
+        return true;
+    bool complete = false;
+    bool uses = atom_graph_any_checked(pattern, prepared_pure_uses_view,
+        NULL, program, SIZE_MAX, &complete);
+    return complete && !uses;
+}
+
 /* Compile a binder pattern into positional slot actions.  A variable already
  * visible at the binder is a rigid reference; the first occurrence of a fresh
  * variable allocates a slot, and later occurrences share that same slot. */
@@ -3327,6 +3352,7 @@ static bool prepared_pure_compile_bind_pattern(
             .first_var = first_var,
             .var_count = (uint32_t)count_size,
             .flat_fresh_fields = flat,
+            .view_free = prepared_pure_view_free(program, pattern),
             .fresh_tuple = fresh_tuple,
         };
     return true;
@@ -9392,8 +9418,13 @@ static bool prepared_pure_record_argument_slots(
     equation->variable_arguments = false;
     for (uint32_t i = 0u; i < equation->arity; i++) {
         Atom *pattern = equation->lhs->expr.elems[i + 1u];
-        if (!pattern || pattern->kind != ATOM_VAR)
-            return prepared_pure_record_match_program(program, equation);
+        if (!pattern || pattern->kind != ATOM_VAR) {
+            if (!prepared_pure_record_match_program(program, equation))
+                return false;
+            equation->view_free = equation->compiled_match ||
+                prepared_pure_view_free(program, equation->lhs);
+            return true;
+        }
     }
     if (program->argument_slot_len > UINT32_MAX - equation->arity ||
         !prepared_pure_reserve(
@@ -10255,12 +10286,11 @@ static PreparedPureMatchState prepared_pure_match_same_value(
         ? PREPARED_PURE_MATCH_ERROR : PREPARED_PURE_MATCH_MISMATCH;
 }
 
-/* Whether PATTERN and VALUE are both closed first-order data: these meet
- * when they are equal, which is decided once for each pair of parts however
- * often it occurs. */
-static bool prepared_pure_meet_is_equality(const Atom *pattern,
+/* Equality decides a closed structural match. A written view such
+ * as PeTTa's cons can change both success and failure on ground terms. */
+static bool prepared_pure_meet_is_equality(bool view_free, const Atom *pattern,
                                            const Atom *value) {
-    return pattern->kind == ATOM_EXPR &&
+    return view_free && pattern->kind == ATOM_EXPR &&
         prepared_pure_closed_first_order(pattern) &&
         prepared_pure_closed_first_order(value);
 }
@@ -10464,7 +10494,7 @@ prepared_pure_match_into(
         }
         if (pair.argument < 64u &&
             (ready_arguments & (UINT64_C(1) << pair.argument)) != 0u &&
-            prepared_pure_meet_is_equality(pattern, value)) {
+            prepared_pure_meet_is_equality(equation->view_free, pattern, value)) {
             if (!atom_eq(pattern, value))
                 return prepared_pure_count_match(
                     PREPARED_PURE_MATCH_MISMATCH, mismatch);
@@ -10788,7 +10818,7 @@ static PreparedPureMatchState prepared_pure_match_bind_pattern_into(
             continue;
         }
         if ((descriptor->first_order && !atom_has_vars(pattern)) ||
-            prepared_pure_meet_is_equality(pattern, candidate)) {
+            prepared_pure_meet_is_equality(descriptor->view_free, pattern, candidate)) {
             if (!atom_eq(pattern, candidate))
                 return PREPARED_PURE_MATCH_MISMATCH;
             continue;

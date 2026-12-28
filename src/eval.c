@@ -872,6 +872,7 @@ typedef struct {
     const Atom *operation;
     Atom *part;
     const PettaPlanNode *plan;
+    bool first_answer;
 } PettaHostRest;
 static __thread PettaHostRest g_petta_host_rest;
 
@@ -50205,8 +50206,26 @@ bool eval_petta_head_is_function(Space *space, SymbolId head) {
          petta_eval_function_registered(space, head));
 }
 
+static bool eval_relay_eager_builtin(SymbolId head) {
+    return head == g_builtin_syms.let ||
+        head == g_builtin_syms.let_star ||
+        head == g_builtin_syms.match ||
+        head == g_builtin_syms.if_text ||
+        head == g_builtin_syms.empty_form ||
+        head == g_builtin_syms.op_eq ||
+        head == g_builtin_syms.op_plus ||
+        head == g_builtin_syms.op_minus ||
+        head == g_builtin_syms.op_mul ||
+        head == g_builtin_syms.op_lt ||
+        head == g_builtin_syms.op_gt ||
+        head == g_builtin_syms.op_le ||
+        head == g_builtin_syms.op_ge;
+}
+
 static bool petta_eval_machine_builtin_allowed(
         void *opaque, SymbolId head) {
+    if (eval_current_language_id() == CETTA_LANGUAGE_RELAY)
+        return eval_relay_eager_builtin(head);
     PettaEvalMachineContext *context = opaque;
     PettaBuiltinAdmissionCacheEntry *entry = NULL;
     if (context && head != SYMBOL_ID_NONE) {
@@ -54043,6 +54062,13 @@ static bool he_machine_grounded_values(void *context, Space *space, Arena *arena
     return handled;
 }
 
+static bool petta_eval_relay_undecided(void *context, const Atom *atom) {
+    (void)context;
+    if (!atom || atom_is_error((Atom *)atom))
+        return true;
+    return !(atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_BOOL);
+}
+
 static Atom *petta_eval_machine_boolean_value(
     void *context, Arena *arena, bool value) {
     PettaEvalMachineContext *eval_context = context;
@@ -54051,6 +54077,7 @@ static Atom *petta_eval_machine_boolean_value(
         ? eval_context->library_context->session.language_id
         : eval_current_language_id();
     if (language_id == CETTA_LANGUAGE_PRIME ||
+        language_id == CETTA_LANGUAGE_RELAY ||
         (language_id == CETTA_LANGUAGE_HE && g_he_shared_execution))
         return atom_bool(arena, value);
     return petta_semantics_boolean_value(arena, value);
@@ -59618,7 +59645,7 @@ static bool petta_eval_machine_evaluate_planned_host(
     void *context, Space *space, Arena *arena, Atom *expression,
     const PettaPlanNode **plan,
     const Bindings *environment, OutcomeSet *outcomes,
-    CettaCallOutcome *end, const CettaDelayView *delay) {
+    CettaCallOutcome *end, const CettaDelayView *delay, bool first_answer) {
     __attribute__((cleanup(petta_source_plan_scope_leave)))
     PettaSourcePlanScope source_scope = {0};
     const PettaEvalMachineContext *owner = context;
@@ -59653,7 +59680,7 @@ static bool petta_eval_machine_evaluate_planned_host(
         &source_scope, *plan, operation);
     PettaHostRest enclosing = g_petta_host_rest;
     g_petta_host_rest = (PettaHostRest){
-        .operation = program ? operation : NULL};
+        .operation = program ? operation : NULL, .first_answer = first_answer};
     bool evaluated = petta_eval_machine_evaluate_host(
         context, space, arena, operation,
         environment, outcomes, end, delay);
@@ -61683,9 +61710,16 @@ static PettaMachineHost petta_eval_machine_host(
         host.newest_match_first = true;
         host.unmatched_call_is_value = true;
         host.if_keeps_undecided_call = true;
+        host.undecided = petta_eval_relay_undecided;
         host.empty_result_is_failure = true;
         host.values_are_constants = true;
         host.first_witness_portfolio = false;
+        host.native_named_arity = NULL;
+        host.foreign_named_arity = NULL;
+        host.foreign_named_arity_resolved = NULL;
+        host.foreign_named_arity_resolving = NULL;
+        host.foreign_predicate_defined = NULL;
+        host.extension_call = NULL;
     }
     return host;
 }
@@ -62394,9 +62428,12 @@ static __attribute__((noinline)) bool petta_eval_machine_observe(
     /* An HE shared execution takes every answer before publishing any. */
     if (machine_ready && g_he_shared_execution)
         petta_machine_set_answers_collected_whole(&machine);
-    /* A finite-prefix observer (`select k`) reads only its first answers. */
-    if (machine_ready &&
-        control_plan.readout == CETTA_OBSERVATION_FINITE_PREFIX)
+    /* Children set their own limits. Only this machine is responsible
+     * for the prefix requested at its root. */
+    if (machine_ready && eval_current_language_id() == CETTA_LANGUAGE_PETTA &&
+        control_plan.readout == CETTA_OBSERVATION_FIRST)
+        petta_machine_set_answer_limit(&machine, 1u);
+    else if (machine_ready && control_plan.readout == CETTA_OBSERVATION_FINITE_PREFIX)
         petta_machine_set_answer_limit(&machine,
                                        (size_t)control_plan.prefix_limit);
     /* No caller keeps this query's bindings: its answers are values. */
@@ -66834,6 +66871,9 @@ static bool petta_eval_open_head_callable(
     /* The head's equations and the host's classification are one
      * observation of the shared space. */
     CETTA_SCOPED_SPACE_OBSERVE(open_head_observation, space);
+    if (eval_current_language_id() == CETTA_LANGUAGE_RELAY)
+        return eval_relay_eager_builtin(head) ||
+            eval_space_has_equations(space, head);
     return petta_semantics_form(head) != PETTA_FORM_NONE ||
            petta_program_head_applies_at_any_arity(head) ||
            eval_space_has_equations(space, head) ||
@@ -67822,6 +67862,8 @@ static CettaOpenEquationRuntime petta_eval_open_runtime(
         .function_registered = petta_eval_open_function_registered,
         .unmatched_call_is_value = he || eval_current_language_id() == CETTA_LANGUAGE_RELAY,
         .newest_match_first = eval_current_language_id() == CETTA_LANGUAGE_RELAY,
+        .undecided = eval_current_language_id() == CETTA_LANGUAGE_RELAY
+            ? petta_eval_relay_undecided : NULL,
         .he_equality_needs_check = he ? eval_he_equality_needs_check : NULL,
         .he_term_reaches_rows = he ? he_open_term_reaches_rows : NULL,
         .value_reducible = he ? he_open_atom_reducible : NULL,
@@ -70708,9 +70750,14 @@ petta_lowered_to_shared_form:
                 &_empty);
             return;
         }
+        /* The host may have rebound the call. Its continuation names
+         * exactly this occurrence, including in a transaction. */
+        const bool first = language_id == CETTA_LANGUAGE_PETTA &&
+            g_petta_host_rest.operation == atom && g_petta_host_rest.first_answer;
+        const CettaCount before = os->len;
         if (hyperpose_threaded_execute(
                 s, a, atom, fuel, CURRENT_ENV,
-                HYPERPOSE_THREAD_OBSERVE_OCCURRENCES,
+                first ? HYPERPOSE_THREAD_OBSERVE_FIRST : HYPERPOSE_THREAD_OBSERVE_OCCURRENCES,
                 preserve_bindings, os)) {
             return;
         }
@@ -70730,7 +70777,8 @@ petta_lowered_to_shared_form:
          * known. */
         CettaExprIndex first_alternative = atom_is_list(list) ? 1u : 0u;
         if (list->kind == ATOM_EXPR && !atom_is_list_rest(list)) {
-            for (CettaExprIndex i = first_alternative; i < list->expr.len; i++) {
+            for (CettaExprIndex i = first_alternative;
+                 i < list->expr.len && (!first || os->len == before); i++) {
                 OutcomeSet branch;
                 outcome_set_init(&branch);
                 __attribute__((cleanup(eval_gc_outcome_suspension_end)))
@@ -70755,14 +70803,21 @@ petta_lowered_to_shared_form:
                 if (branch_plan)
                     petta_source_plan_scope_enter(
                         &plan_scope, branch_plan, branch_expr);
+                __attribute__((cleanup(eval_observation_demand_leave)))
+                EvalObservationDemandGuard demand = {0};
+                if (first)
+                    demand = eval_observation_demand_enter((CettaObservationDemand){
+                        .completion = CETTA_OBSERVATION_FIRST,
+                    });
                 eval_petta_relational_host_branch(
                     s, a, etype, branch_expr, fuel, &_empty,
                     CURRENT_ENV, preserve_bindings, &branch);
+                eval_observation_demand_leave(&demand);
                 petta_source_plan_scope_leave(&plan_scope);
                 petta_export_variables_scope_leave(&export_scope);
                 eval_gc_outcome_suspension_end(&branch_suspension);
                 list = expr_arg(atom, 0);
-                for (CettaCount j = 0; j < branch.len; j++) {
+                for (CettaCount j = 0; j < branch.len && (!first || os->len == before); j++) {
                     Atom *branch_atom = outcome_atom_materialize(a, &branch.items[j]);
                     if (language_id != CETTA_LANGUAGE_PRIME &&
                         atom_is_legacy_empty_sentinel(branch_atom))
@@ -76044,11 +76099,22 @@ const char *eval_completion_reason(CettaEvalCompletion completion) {
 /* This adapter supplies the scope and vocabulary conditions of the
  * source language. Equation selection and execution stay on the common
  * occurrence machine, with an ordered stream as its observation. */
+typedef struct {
+    Registry *registry;
+    const AbtSignature *binders;
+} EvalEagerSourceContext;
+
 static bool eval_ordinary_source_name(void *opaque, SymbolId id) {
-    Registry *registry = opaque;
+    const EvalEagerSourceContext *ctx = opaque;
+    Registry *registry = ctx ? ctx->registry : NULL;
+    const AbtSignature *binders = ctx ? ctx->binders : NULL;
     const char *name = symbol_bytes(g_symbols, id);
+    Atom sym;
+    atom_init_symbol(&sym, id);
+    bool truth = false;
     return name && name[0] != '&' && !strchr(name, ':') &&
-        !cetta_relay_operation_named(id) &&
+        !petta_semantics_truth_value(&sym, &truth) &&
+        !cetta_relay_word_has_meaning(binders, id) &&
         !cetta_relay_owner(g_library_context, id) &&
         (!registry || !registry_lookup_id(registry, id));
 }
@@ -76056,27 +76122,33 @@ static bool eval_ordinary_source_name(void *opaque, SymbolId id) {
 static bool eval_eager_region(Space *space, Arena *arena, Atom *query,
                               int fuel, EvalOutcome *out) {
     if (!g_library_context || !g_library_context->petta_program ||
+        prepared_pure_reference_enabled() ||
         g_petta_machine_runs || g_eval_completion_tracker || fuel >= 0 ||
         g_petta_value_invocation_atom == query ||
         !query || query->kind != ATOM_EXPR || !query->expr.len ||
         !space || !space_plan_is_bag(space) || !space_match_scan_reads_as_engine(space) ||
         space_declaration_revision(space))
         return false;
+    EvalEagerSourceContext source_context = {
+        .registry = g_registry,
+        .binders = runtime_abt_signature(arena),
+    };
     SymbolId head = atom_head_symbol_id(query);
     if (head == SYMBOL_ID_NONE ||
         (head != g_builtin_syms.match && head != g_builtin_syms.let &&
          head != g_builtin_syms.let_star &&
-         (!space_equation_revision(space) || !eval_ordinary_source_name(g_registry, head))))
+         (!space_equation_revision(space) || !eval_ordinary_source_name(&source_context, head))))
         return false;
 
     CETTA_SCOPED_WORLD(entry);
     PettaProgram *program = g_library_context->petta_program;
     const CettaEagerSource source = {
-        .context = g_registry,
+        .context = &source_context,
         .ordinary = eval_ordinary_source_name,
     };
     if (!petta_program_synchronize_space(program, space) ||
-        !petta_program_eager_region(program, space, query, &source)) return false;
+        !petta_program_eager_region(program, space, query, &source) ||
+        !cetta_relay_space_plain_facts(g_library_context, space)) return false;
     const PettaPlanNode *plan = petta_program_plan_current(program, query);
     if (!plan) return false;
     __attribute__((cleanup(petta_source_plan_scope_leave)))

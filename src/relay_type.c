@@ -2,6 +2,7 @@
 #include "tmetta_internal.h"
 #include "eval.h"
 #include "big_integer.h"
+#include "native/mam/cetta_mam_read_memo.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,13 @@ typedef struct Defined {
     struct Defined *older;
 } Defined;
 
+typedef enum { READ_NORMAL, READ_ELABORATE, READ_INFER, READ_CHECK, READ_COUNT } ReadOp;
+
+typedef struct {
+    CettaMamReadMemo ops[READ_COUNT];
+    CettaMamReadClock dependencies;
+} ReadMemo;
+
 typedef struct {
     const AbtSignature *signature;
     struct Family *families;
@@ -42,9 +50,18 @@ typedef struct {
     CettaEvalEpisode *episode;
     CettaEvalCStackBoundary stack;
     RelayJudgment result;
+    ReadMemo *memo;
 } Typing;
 
+/* A trial can copy Typing and start a fresh set of requirements. The
+ * shared clock excludes reads whose replay would lose a requirement,
+ * even when a previous sibling already supplied the same bound. */
+static void observe_dependency(Typing *c) {
+    if (c->memo) cetta_mam_observe(&c->memo->dependencies);
+}
+
 static void require_levels(Typing *c, Requirements r) {
+    if (r.recursion || r.carrier || r.motive || r.extension) observe_dependency(c);
     if (r.recursion > c->needs.recursion) c->needs.recursion = r.recursion;
     if (r.carrier > c->needs.carrier) c->needs.carrier = r.carrier;
     if (r.motive > c->needs.motive) c->needs.motive = r.motive;
@@ -52,6 +69,7 @@ static void require_levels(Typing *c, Requirements r) {
 }
 
 static void require_extension(Typing *c, const char *name) {
+    observe_dependency(c);
     if (!c->needs.extension) c->needs.extension = name;
 }
 
@@ -109,8 +127,28 @@ static bool spend(Typing *c) {
         stop(c, CETTA_NIK_OUTCOME_INCOMPLETE, "bounded");
         return false;
     }
-    ++c->result.steps;
+    if (c->result.steps < UINT64_MAX) ++c->result.steps;
     return true;
+}
+
+/* When only a prefix is affordable, running that prefix preserves
+ * both its interruption point and the exact remaining allowance. */
+static bool replay(Typing *c, uint64_t debit) {
+    if (c->result.reason || c->episode->completion != CETTA_EVAL_COMPLETE ||
+        (c->episode->budget_limited && debit > c->episode->budget_remaining) ||
+        eval_native_interrupted() || !cetta_eval_episode_step(c->episode, debit))
+        return false;
+    c->result.steps = c->result.steps > UINT64_MAX - debit ?
+        UINT64_MAX : c->result.steps + debit;
+    return true;
+}
+
+/* A Local lives on a recursive call's stack. Its address can denote two
+ * different binders successively. Every observation of it, including a
+ * test for the empty context, goes through this function. */
+static const Local *read_context(Typing *c, const Local *ctx) {
+    observe_dependency(c);
+    return ctx;
 }
 
 static int64_t natural(Atom *x) {
@@ -288,7 +326,8 @@ static Atom *finish_normal(Typing *c, Atom *x, bool known) {
     if (x->expr.len > SIZE_MAX / sizeof(Atom *)) return NULL;
     Atom **fields = NULL;
     for (CettaExprIndex i = 1; i < x->expr.len; ++i) {
-        Atom *y = finish_normal(c, x->expr.elems[i], i == ready);
+        Atom *field = x->expr.elems[i];
+        Atom *y = i == ready ? finish_normal(c, field, true) : normal(c, field);
         if (!y) return NULL;
         if (y != x->expr.elems[i] && !fields) {
             fields = arena_alloc(c->arena, x->expr.len * sizeof *fields);
@@ -298,10 +337,6 @@ static Atom *finish_normal(Typing *c, Atom *x, bool known) {
         if (fields) fields[i] = y;
     }
     return fields ? atom_expr(c->arena, fields, x->expr.len) : x;
-}
-
-static Atom *normal(Typing *c, Atom *input) {
-    return finish_normal(c, input, false);
 }
 
 static bool same(Typing *, const Local *, Atom *, Atom *);
@@ -494,7 +529,7 @@ static Atom *infer_application(Typing *c, const Local *ctx, Atom *term,
     return result;
 }
 
-static Atom *infer(Typing *c, const Local *ctx, Atom *x) {
+static Atom *infer_body(Typing *c, const Local *ctx, Atom *x) {
     if (!x || !spend(c)) return NULL;
     if (x->kind == ATOM_VAR) return outside(c, "unknown");
     if (x->kind == ATOM_GROUNDED) {
@@ -517,7 +552,7 @@ static Atom *infer(Typing *c, const Local *ctx, Atom *x) {
     if (variable(x)) {
         int64_t i = natural(arg(x, 1));
         if (i < 0 || i == INT64_MAX) return reject(c, "bad-index");
-        const Local *it = ctx;
+        const Local *it = read_context(c, ctx);
         for (int64_t n = 0; n < i && it; ++n) it = it->outer;
         return it ? weaken(c, it->domain, i + 1) : reject(c, "unbound-index");
     }
@@ -557,7 +592,7 @@ static Atom *infer(Typing *c, const Local *ctx, Atom *x) {
         Atom *b = infer(c, ctx, arg(x, 2));
         /* In the empty context a checked type has no outer index
          * to lift. Both fields are checked even for Fst. */
-        return two(c, "Sigma", a, ctx ? weaken(c, b, 1) : b);
+        return two(c, "Sigma", a, read_context(c, ctx) ? weaken(c, b, 1) : b);
     }
     if (form(x, "Fst", 1) || form(x, "Snd", 1)) {
         Atom *sigma = weak_head(c, infer(c, ctx, arg(x, 1)));
@@ -639,7 +674,7 @@ static bool subsumes(Typing *c, const Local *ctx, Atom *actual, Atom *expected) 
 }
 
 /* Check against a type already formed in this context. */
-static bool check(Typing *c, const Local *ctx, Atom *x, Atom *expected) {
+static bool check_body(Typing *c, const Local *ctx, Atom *x, Atom *expected) {
     if (!x || !expected || !spend(c)) return false;
     Atom *t = normal(c, expected);
     if (!t) return false;
@@ -675,7 +710,7 @@ static bool check(Typing *c, const Local *ctx, Atom *x, Atom *expected) {
 /* A reference has a small head in the current, already checked
  * signature. Bare names are never equations. Keep the written syntax
  * of code; check it in the same signature when entering the modality. */
-static Atom *elaborate(Typing *c, Atom *term) {
+static Atom *elaborate_body(Typing *c, Atom *term) {
     if (!term || term->kind != ATOM_EXPR || !term->expr.len || form(term, "quote", 1))
         return term;
     if (!spend(c)) return NULL;
@@ -730,7 +765,7 @@ static Atom *elaborate(Typing *c, Atom *term) {
 static bool require_field(Typing *c, const Local *ctx, Atom *equation) {
     /* A field under a binder has a dependent obligation. Close it in its
      * actual telescope so no free object index reaches the observer. */
-    for (const Local *at = ctx; at && equation; at = at->outer)
+    for (const Local *at = read_context(c, ctx); at && equation; at = at->outer)
         equation = two(c, "Under", at->domain, one(c, "Lam", equation));
     Atom *rest = c->obligations ? c->obligations : atom_unit(c->arena);
     c->obligations = equation && rest ? atom_expr_prepend(c->arena, equation, rest) : NULL;
@@ -1103,7 +1138,7 @@ static Atom *ascribe_call(Typing *c, const Local *ctx, Atom *term, Atom *expecte
     if (!goal) return NULL;
     if (dependent) {
         uint64_t ambient = 0;
-        for (const Local *at = ctx; at; at = at->outer) ++ambient;
+        for (const Local *at = read_context(c, ctx); at; at = at->outer) ++ambient;
         Atom *target = expected;
         for (size_t i = 0; i < count; ++i) {
             if (!spend(c)) return NULL;
@@ -1364,6 +1399,54 @@ static Atom *read_terms(Typing *c, Atom **term, Atom **expected, Atom *other) {
     return direct;
 }
 
+/* Each table belongs to exactly one operation in one established
+ * theory. A successful check is recorded by its input. A failure still
+ * runs the diagnostic path at the occurrence where it is observed. */
+static inline Atom *read_term(Typing *c, ReadOp op, const Local *ctx,
+                             Atom *input, Atom *parameter) {
+    CettaMamRead *slot = NULL;
+    /* A transparency probe records which names were opened and resets
+     * its arena. A family admission temporarily changes the signature. */
+    if (c->memo && !c->probing && !c->retained &&
+        atom_is_exact_data(input) && input->kind == ATOM_EXPR &&
+        (!parameter || atom_is_exact_data(parameter))) {
+        slot = cetta_mam_read_slot(&c->memo->ops[op], input, parameter);
+        if (cetta_mam_read_matches(slot, input, parameter) && replay(c, slot->debit))
+            return slot->result;
+    }
+    CettaMamReadClock initial = slot ? c->memo->dependencies : (CettaMamReadClock){0};
+    uint64_t steps = c->result.steps;
+    Atom *result;
+    switch (op) {
+    case READ_NORMAL: result = finish_normal(c, input, false); break;
+    case READ_ELABORATE: result = elaborate_body(c, input); break;
+    case READ_INFER: result = infer_body(c, ctx, input); break;
+    case READ_CHECK: result = check_body(c, ctx, input, parameter) ? input : NULL; break;
+    default: return NULL;
+    }
+    if (slot && !c->result.reason && c->episode->completion == CETTA_EVAL_COMPLETE) {
+        uint64_t cost = c->result.steps == UINT64_MAX ? UINT64_MAX : c->result.steps - steps;
+        cetta_mam_read_save(slot, initial, c->memo->dependencies, input, parameter, result, cost);
+    }
+    return result;
+}
+
+static Atom *normal(Typing *c, Atom *input) {
+    return read_term(c, READ_NORMAL, NULL, input, NULL);
+}
+
+static Atom *elaborate(Typing *c, Atom *term) {
+    return read_term(c, READ_ELABORATE, NULL, term, NULL);
+}
+
+static Atom *infer(Typing *c, const Local *ctx, Atom *term) {
+    return read_term(c, READ_INFER, ctx, term, NULL);
+}
+
+static bool check(Typing *c, const Local *ctx, Atom *term, Atom *expected) {
+    return read_term(c, READ_CHECK, ctx, term, expected) != NULL;
+}
+
 static bool admit_math(Typing *c, const RelayDeclaration *d) {
     Arena *work = c->arena;
     c->arena = c->retained;
@@ -1431,16 +1514,10 @@ void relay_admission_release(struct RelayAdmission *a) {
  * budget cannot cover it, do the original work instead, so the exact
  * interrupted prefix has the same cost and status. */
 static bool resume(Typing *c, const struct RelayAdmission *saved) {
-    if (!saved || eval_native_interrupted()) return false;
-    uint64_t steps = saved->steps - c->result.steps;
-    if (c->episode->budget_limited && c->episode->budget_remaining < steps) return false;
-    if (!cetta_eval_episode_step(c->episode, steps)) {
-        stop(c, CETTA_NIK_OUTCOME_INCOMPLETE, "bounded");
-        return false;
-    }
+    if (!saved || saved->steps < c->result.steps ||
+        !replay(c, saved->steps - c->result.steps)) return false;
     c->families = saved->families;
     c->constants = saved->constants;
-    c->result.steps = saved->steps;
     return true;
 }
 
@@ -1726,6 +1803,10 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
     bool infer_uses = form(except, "Opening", 2) && is(expected, "Infer");
     if (infer_uses) expected = NULL;
     if (request == RELAY_USES) other = NULL;
+    /* Admission can reset arenas and extend the signature. Only the
+     * following judgment borrows stable syntax and a fixed signature. */
+    ReadMemo memo = {0};
+    c.memo = &memo;
     c.expand = request == RELAY_ELABORATE;
     term = elaborate(&c, term);
     if (request == RELAY_SPINE) {

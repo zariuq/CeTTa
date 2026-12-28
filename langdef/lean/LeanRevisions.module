@@ -18,7 +18,7 @@ Module LeanRevisions {
       returned(Expr, Expr);
       inferred(Elimination);
       earlierRecord(Expr) -> (Name, Place, Expr, Expr, Level);
-      proofPart(Name, Place, Expr, Place, Place, Expr) -> (Expr);
+      proofPart(Name, Place, Expr, Place, Place, Expr, Level) -> (Expr);
     }
     Inferences {
       eq ::= _ ≡ _ : _;
@@ -69,20 +69,23 @@ Module LeanRevisions {
         earlierRecord(S, c, k, b, C, l), "lean:max"("lean:succ"("lean:zero"), l) ≈ l
         |- structure(S, c, k, (WithoutEta), b, C);
 
-      -- Where the sort can be Prop, the requested field must itself be
-      -- a proof. A skipped field need only be a proof if the rest uses it.
-      ProofHere . c:Name, k:Place, e:Expr, n:Place, A:Expr, C:Expr -> Expr |
-        A ≡ A : "lean:sort"("lean:zero")
-        |- proofPart(c, k, e, n, n, "lean:pi"(A, ^x.?C[x]), A);
-      ProofSkip . c:Name, k:Place, e:Expr, n:Place, i:Place, A:Expr, C:Expr, U:Expr |
-        proofPart(c, k, e, n, (Next i), C, U)
-        |- proofPart(c, k, e, n, i, "lean:pi"(A, ^x.C), U);
-      ProofThrough . c:Name, k:Place, e:Expr, n:Place, i:Place, A:Expr, C:Expr -> Expr, U:Expr |
-        A ≡ A : "lean:sort"("lean:zero"), proofPart(c, k, e, n, (Next i), ?C[(Field c k i e)], U)
-        |- proofPart(c, k, e, n, i, "lean:pi"(A, ^x.?C[x]), U);
-      FieldProof . e:Expr, S:Expr, c:Name, k:Place, n:Place, b:Expr, C:Expr, l:Level, A:Expr |
-        e ≡ e : S, earlierRecord(S, c, k, b, C, l), proofPart(c, k, e, n, (First), C, A)
-        |- (Field c k n e) ≡ (Field c k n e) : A;
+      -- At every assignment where the receiver is a proof, the field
+      -- must be a proof too. imax m l and max m l differ exactly when
+      -- l is zero and m is positive. Only an occurrence of the skipped
+      -- variable in the rest of the telescope needs its projection.
+      ProofHere . c:Name, k:Place, e:Expr, n:Place, A:Expr, C:Expr -> Expr, l:Level, m:Level |
+        A ≡ A : "lean:sort"(m), "lean:imax"(m, l) ≈ "lean:max"(m, l)
+        |- proofPart(c, k, e, n, n, "lean:pi"(A, ^x.?C[x]), l, A);
+      ProofSkip . c:Name, k:Place, e:Expr, n:Place, i:Place, A:Expr, C:Expr, U:Expr, l:Level |
+        proofPart(c, k, e, n, (Next i), C, l, U)
+        |- proofPart(c, k, e, n, i, "lean:pi"(A, ^x.C), l, U);
+      ProofThrough . c:Name, k:Place, e:Expr, n:Place, i:Place, A:Expr, C:Expr -> Expr, U:Expr, l:Level, m:Level |
+        A ≡ A : "lean:sort"(m), "lean:imax"(m, l) ≈ "lean:max"(m, l),
+        proofPart(c, k, e, n, (Next i), ?C[(Field c k i e)], l, U)
+        |- proofPart(c, k, e, n, i, "lean:pi"(A, ^x.?C[x]), l, U);
+      EarlierFieldAt . S:Expr, c:Name, k:Place, e:Expr, n:Place, b:Expr, C:Expr, l:Level, A:Expr |
+        earlierRecord(S, c, k, b, C, l), proofPart(c, k, e, n, (First), C, l, A)
+        |- selectField(S, c, k, e, n, b, A);
 
       -- Each field is a proof or occurs as one of the returned indices.
       -- A proper subterm of an index does not count. The family is already

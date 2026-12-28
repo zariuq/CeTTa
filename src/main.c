@@ -4097,7 +4097,7 @@ static int cetta_main(int argc, char **argv) {
         }
     }
     if (lang->id == CETTA_LANGUAGE_TCALC) {
-        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+        if (inline_text || compile_mode || compile_stdlib_mode ||
             rho_reduction_limit_requested || rho_scheduler_requested ||
             import_mode_overridden || eval_hashcons || prefer_rationals_cli ||
             gslt_realization_requested || langdef_proof_execution_requested ||
@@ -4116,6 +4116,11 @@ static int cetta_main(int argc, char **argv) {
             free(inline_buf);
             return 2;
         }
+        if (space_engine_requested && num_threads_requested && num_threads > 1u) {
+            fputs("error: tcalc --space-engine does not support multi-threaded execution\n", stderr);
+            free(inline_buf);
+            return 2;
+        }
         if (emit_runtime_stats) {
             cetta_runtime_stats_reset();
             cetta_runtime_stats_enable();
@@ -4124,6 +4129,10 @@ static int cetta_main(int argc, char **argv) {
             ? cetta_tcalc_space_run_file(filename, source_endpoint.profile_name,
                                          source_endpoint.version_name, cetta_syntax_name(syntax),
                                          space_engine)
+            : (num_threads_requested && num_threads > 1u)
+            ? cetta_tcalc_run_file_threads(filename, source_endpoint.profile_name,
+                                           source_endpoint.version_name, cetta_syntax_name(syntax),
+                                           num_threads, eval_native_interrupted)
             : cetta_tcalc_default_run_file(filename, source_endpoint.profile_name,
                                    source_endpoint.version_name, cetta_syntax_name(syntax));
         if (emit_runtime_stats) {
@@ -4206,7 +4215,7 @@ static int cetta_main(int argc, char **argv) {
             .emit_mmb = lean_emit_mmb,
             .check_mmb = lean_check_mmb,
             .emit_leanb = lean_emit_leanb,
-            .num_threads = num_threads_requested ? num_threads : 1u,
+            .num_threads = num_threads_requested ? num_threads : 0u,
             .explain = lean_explain,
             .count_only = count_only,
             .no_results = g_no_results,

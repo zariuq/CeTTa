@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "space_file.h"
+#include "native/mam/cetta_mam_order.h"
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -383,9 +384,6 @@ static const char *space_file_validate(CettaSpaceFile *file) {
     /* Records: each decodes exactly within its span, with positions inside
      * the dictionary. */
     uint64_t rec_bytes_length = h->side_keys_off - h->rec_bytes_off;
-    unsigned char *seen = calloc(h->fact_count ? h->fact_count : 1u, 1u);
-    if (!seen)
-        return "out of memory";
     const char *problem = NULL;
     uint64_t previous_offset = 0u;
     for (uint64_t index = 0u; !problem && index <= h->fact_count; index++) {
@@ -417,16 +415,18 @@ static const char *space_file_validate(CettaSpaceFile *file) {
     }
     /* The side: a permutation of the facts, keys ascending, each key the
      * one its fact's record gives. */
+    if (problem) return problem;
+    CettaMamOrder order;
+    if (!cetta_mam_order_begin(&order, h->fact_count)) return "out of memory";
     uint64_t previous_key = 0u;
     for (uint64_t index = 0u; !problem && index < h->fact_count; index++) {
         uint64_t key = load_u64(base + h->side_keys_off + index * 8u);
         uint64_t fact = load_u64(base + h->side_facts_off + index * 8u);
         if (key < previous_key)
             problem = "side keys out of order";
-        else if (fact >= h->fact_count || seen[fact])
+        else if (!cetta_mam_order_take(&order, fact))
             problem = "side is not a permutation of the facts";
         else {
-            seen[fact] = 1u;
             uint64_t start = load_u64(base + h->rec_index_off + fact * 8u);
             uint64_t end = load_u64(base + h->rec_index_off + (fact + 1u) * 8u);
             const unsigned char *at = base + h->rec_bytes_off + start;
@@ -441,7 +441,8 @@ static const char *space_file_validate(CettaSpaceFile *file) {
         }
         previous_key = key;
     }
-    free(seen);
+    if (!cetta_mam_order_finish(&order) && !problem)
+        problem = "side is not a permutation of the facts";
     return problem;
 }
 

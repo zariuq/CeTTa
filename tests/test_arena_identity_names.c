@@ -288,6 +288,8 @@ int main(void) {
     test_image_identity_certificate();
     test_reuse_after_free();
     test_concurrent_churn();
+    g_symbols = NULL;
+    symbol_table_free(&symbols);
     if (g_failures) {
         fprintf(stderr, "%d of %d checks failed\n", g_failures, g_checks);
         return 1;

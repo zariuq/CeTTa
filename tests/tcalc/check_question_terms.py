@@ -596,6 +596,9 @@ def costs(runner):
         for room in ("500", "5000", "50000", "200000"):
             said, now, _ = measured(runner, *page, room)
             assert said == ANSWERED and now < 5 * seconds + 0.5, (name, room, seconds, now, said)
+    with tempfile.TemporaryDirectory() as folder:
+        said, dropped = session(runner, Path(folder), *large_answers(6000), "50000", 10**9)
+        assert said == [ANSWERED] and dropped <= 64, ("the room did not grow for large repeated terms", dropped)
     _, whole, _ = measured(runner, *endless_question(1000), ALL_STAY, 300000)
     for room in (LITTLE_ROOM, "200000"):
         for form in (tuple, in_one_call):
