@@ -340,25 +340,31 @@ def run_mutations(
     checker_fn,
     theory: str = "",
     pass_mod_path: bool = False,
+    require_execution: bool = False,
 ):
     if not ctx.mutations:
         return
     orig_text = orig_mod.read_text()
+    # Keep the original module-relative imports. An unavailable import
+    # can otherwise make every mutation appear to have been detected.
+    directory = ctx.work / f"modules_{rep.name}"
+    directory.mkdir(exist_ok=True)
+    for sibling in ("Rho.module", "UnivAlg.module"):
+        if f'import "{sibling}"' in orig_text:
+            (directory / sibling).write_bytes((orig_mod.parent / sibling).read_bytes())
     for idx, (mname, old, new) in enumerate(mutations):
         rep.mutations_total += 1
         if old not in orig_text:
             rep.surviving_mutants.append(f"{mname} (target snippet missing in {orig_mod.name})")
             continue
-        m_mod = ctx.work / f"mut_{rep.name}_{idx}_{mname}.module"
+        m_mod = directory / f"mut_{rep.name}_{idx}_{mname}.module"
         m_tc = ctx.work / f"mut_{rep.name}_{idx}_{mname}.tcalc"
         mut_text = orig_text.replace(old, new, 1)
-        if 'import "Rho.module"' in mut_text:
-            mut_text = mut_text.replace('import "Rho.module"', f'import {json.dumps(str(orig_mod.parent / "Rho.module"))}')
-        if 'import "UnivAlg.module"' in mut_text:
-            mut_text = mut_text.replace('import "UnivAlg.module"', f'import {json.dumps(str(orig_mod.parent / "UnivAlg.module"))}')
         m_mod.write_text(mut_text)
         ok, tc_or_err = compile_module(ctx, m_mod, m_tc, theory=theory)
         if not ok:
+            if require_execution or "gslt:refused" not in tc_or_err or "import of a module" in tc_or_err:
+                raise RuntimeError(f"mutation {mname} did not reach its definition: {tc_or_err}")
             rep.mutations_killed += 1
             continue
         mfails = checker_fn(tc_or_err, f"mut_{rep.name}_{idx}", m_mod) if pass_mod_path else checker_fn(tc_or_err, f"mut_{rep.name}_{idx}")
@@ -913,13 +919,6 @@ def test_rho_with_new(ctx: Ctx) -> LangReport:
         rep.wrongs.append(f"compile failed: {tc}")
         return rep
 
-    world_facts = '''
-(result-sort "N0" "Name")
-(result-sort "N1" "Name")
-(relation-table "FreshAtom" (sorts "World" "Name")
-  (tuple ("World0") ("N0"))
-  (tuple ("WorldExtend" ("World0") ("N0")) ("N1")))
-'''
     py_w0 = ("World0",)
     py_w1 = ("WorldExtend", py_w0, ("N0",))
     py_fresh = {py_w0: (("N0",),), py_w1: (("N1",),)}
@@ -928,56 +927,113 @@ def test_rho_with_new(ctx: Ctx) -> LangReport:
     quoted = ("NQuote", ("PPar", (("PDrop", ("N0",)), py_z)))
     _, quoted_states = py_rho_with_new_reachable((py_w0, ("POutput", quoted, py_z)), {})
     assert quoted_states == {(py_w0, ("POutput", ("N0",), py_z))}
-    py_alloc_one, _ = py_rho_with_new_reachable((py_w1, ("PNew", ("POutput", ("BV", 0), py_z))), py_fresh)
-    ref_no_reuse = (("WorldExtend", py_w1, ("N0",)), ("POutput", ("N0",), py_z)) not in py_alloc_one
-    _, py_priv_reach = py_rho_with_new_reachable(
-        (py_w0, ("PPar", (("PNew", ("POutput", ("BV", 0), py_z)), ("PInput", py_npub, ("POutput", py_npub, py_z))))),
-        py_fresh,
-    )
-    ref_priv_iso = (py_w1, ("POutput", py_npub, py_z)) not in py_priv_reach
+    # The reference chooses its own representatives. A runtime name is
+    # read only in an answer. Feeding a printed label back as input would
+    # turn it into guest text and lose the scope of the allocation.
+    def encode(term, names=()):
+        op, *args = term
+        if op == "BV":
+            return names[args[0]]
+        if op == "PPar":
+            args = list(args[0])
+        fields = []
+        for i, x in enumerate(args):
+            if (op, i) in {("PNew", 0), ("PInput", 1)}:
+                v = f"x{len(names)}"
+                fields.append(f"({v}. {encode(x, (v, *names))})")
+            else:
+                fields.append(encode(x, names))
+        return "(" + " ".join([json.dumps(op), *fields]) + ")"
 
-    def checker(txt: str, tag: str, counts: LangReport | None = None) -> list[str]:
-        tc_w = txt + world_facts
+    def decode(term, names=()):
+        if isinstance(term, str):
+            if term in names:
+                return "BV", names.index(term)
+            m = re.fullmatch(r"ν\[(\d+)\]", term)
+            if not m:
+                raise ValueError(f"unrecognized name {term}")
+            return (f"N{m[1]}",)
+        op, *args = term
+        if op.endswith("."):
+            [body] = args
+            return decode(body, (op[:-1], *names))
+        label = json.loads(op)
+        parts = tuple(decode(x, names) for x in args)
+        if label == "PPar":
+            return label, tuple(sorted(parts, key=repr))
+        return (label, *parts)
+
+    def recv(channel, body):
+        return "PInput", channel, body
+
+    def send(channel, body=py_z):
+        return "POutput", channel, body
+
+    def par(*ps):
+        return "PPar", tuple(ps)
+
+    x, y = ("BV", 0), ("BV", 1)
+    observer = recv(py_npub, send(py_npub))
+    echo = recv(py_npub, send(x))
+    examples = {
+        "alloc_subst": ("PNew", send(x)),
+        "alloc_two_distinct": ("PNew", ("PNew", par(send(y), send(x)))),
+        "private_isolated": par(("PNew", send(x)), observer),
+        "public_control": par(("PNew", send(py_npub)), observer),
+        "disclosure": par(("PNew", par(send(py_npub, ("PDrop", x)), recv(x, py_z))), echo),
+        "undisclosed": par(("PNew", par(send(py_npub), recv(x, py_z))), echo),
+        "compute_comm": par(send(py_npub), recv(py_npub, ("PDrop", x))),
+    }
+
+    def checker(txt: str, tag: str) -> list[str]:
         fails = []
-
-        def chk_pos(cid: str, goal: str, budget: int = 35000):
-            st = proof_status(run_tcalc(ctx, tc_w, goal, f"{tag}_{cid}", f"budget={budget}"))
-            if st != "proved": fails.append(f"{cid}: expected proved, got {st}")
-
-        def chk_fp(cid: str, src: str, op: str, tgt: str, *, ref_ok: bool, ref_reason: str, budget: int = 18000):
-            err = check_finite_prefix_safe(
-                ctx, tc_w, "Configuration", src, op, tgt, tag, cid,
-                budget=budget, ref_ok=ref_ok, ref_reason=ref_reason, counts=counts,
-            )
-            if err: fails.append(err)
-
-        z = '("PZero")'
-        n_pub = '("NQuote" ("PZero"))'
-        w0 = '("World0")'
-        w1 = '("WorldExtend" ("World0") ("N0"))'
-        w2 = '("WorldExtend" ("WorldExtend" ("World0") ("N0")) ("N1"))'
-        chk_pos("alloc_subst", f'(prove "Configuration" ("Config" {w0} ("PNew" (lam ("POutput" ^0 {z})))) ~> ("Config" {w1} ("POutput" ("N0") {z})))')
-        chk_fp("alloc_no_reuse", f'("Config" {w1} ("PNew" (lam ("POutput" ^0 {z}))))', "~>", f'("Config" ("WorldExtend" {w1} ("N0")) ("POutput" ("N0") {z}))',
-               ref_ok=ref_no_reuse, ref_reason="FreshAtom(w1, n) uniquely yields N1 modulo QuoteDrop", budget=15000)
-        chk_pos("alloc_two_distinct", f'(prove "Configuration" ("Config" {w0} ("PNew" (lam ("PNew" (lam ("PPar" ("POutput" ^1 {z}) ("POutput" ^0 {z}))))))) ~>* ("Config" {w2} ("PPar" ("POutput" ("N0") {z}) ("POutput" ("N1") {z}))))')
-        disc_s = f'("Config" {w0} ("PPar" ("PNew" (lam ("PPar" ("POutput" {n_pub} ("PDrop" ^0)) ("PInput" ^0 (lam {z}))))) ("PInput" {n_pub} (lam ("POutput" ^0 {z})))))'
-        chk_pos("disclosure_full", f'(prove "Configuration" {disc_s} ~>* ("Config" {w1} {z}))', budget=300000)
-        priv_s = f'("Config" {w0} ("PPar" ("PNew" (lam ("POutput" ^0 {z}))) ("PInput" {n_pub} (lam ("POutput" {n_pub} {z})))))'
-        chk_fp("private_isolated", priv_s, "~>*", f'("Config" {w1} ("POutput" {n_pub} {z}))',
-               ref_ok=ref_priv_iso, ref_reason="complete 2-state closure modulo QuoteDrop cannot Comm N0 with @(0)", budget=18000)
-        comm_s = f'("Config" {w0} ("PPar" ("POutput" {n_pub} {z}) ("PInput" {n_pub} (lam ("PDrop" ^0)))))'
-        chk_pos("compute_comm", f'(prove "Configuration" {comm_s} ~> ("Config" {w0} ("PDrop" {n_pub})))')
+        follow = """(transform follow (take (visit $p))
+            (make (focus "Configuration" $p (r. (@ (visit r))))))"""
+        for cid, p in examples.items():
+            first, all_states = py_rho_with_new_reachable((py_w0, p), py_fresh)
+            start = encode(("Config", py_w0, p))
+            for depth, want in [("one", first), ("closure", all_states)]:
+                question = (f'(focus "Configuration" (e. {start}) (r. (@ (visit r))))'
+                            if depth == "one" else f'{follow}\n(visit (e. {start}))')
+                observe = '(transform observe (take (visit $p)) (make (answer (@apply $p unit))))'
+                lines = run_tcalc(ctx, txt, observe + "\n" + question, f"{tag}_{cid}_{depth}")
+                outs, finished = extract_outcomes(lines)
+                got = set()
+                if not finished:
+                    raise RuntimeError(f"{tag}/{cid}/{depth} incomplete: {lines[-1:]}")
+                try:
+                    for value in outs:
+                        match forms(value):
+                            case [("answer", ('"Config"', world, process))]:
+                                got.add((decode(world), decode(process)))
+                            case [("focus", *_)]:
+                                pass
+                            case _:
+                                raise ValueError(value)
+                except (ValueError, KeyError) as err:
+                    raise RuntimeError(f"{tag}/{cid}/{depth} malformed: {str(err)[:160]}") from err
+                if got != want:
+                    fails.append(f"{cid}/{depth} missing {want - got}, extra {got - want}")
         return fails
 
-    fails = checker(tc, "base_RhoWithNew", counts=rep)
-    rep.checks = 6; rep.passed = 6 - len(fails); rep.wrongs.extend(fails)
+    fails = checker(tc, "base_RhoWithNew")
+    rep.checks = 2 * len(examples)
+    rep.passed = rep.checks - len(fails)
+    rep.wrongs.extend(fails)
     muts = [
-        ("drop_FreshAtom_guard", '"Allocate" . w:World, p:Proc, n:Name | "FreshAtom"(w,n) |-', '"Allocate" . w:World, p:Proc, n:Name |-'),
+        # A bare output parameter would ask for the entire (infinite)
+        # Name sort. Give the faulty allocator one actual public value,
+        # so the oracle must distinguish it by execution.
+        ("public_root",
+         '"Allocate" . w:World, p:Proc, n:Name | "FreshAtom"(w,n) |-\n'
+         '        "Config"(w,"PNew"(^.p)) ~> "Config"("WorldExtend"(w,n),[n/#0]p);',
+         '"Allocate" . w:World, p:Proc |-\n'
+         '        "Config"(w,"PNew"(^.p)) ~> "Config"("WorldExtend"(w,"NQuote"("PZero")),["NQuote"("PZero")/#0]p);'),
         ("drop_AllocatePar_rest", '"Config"("WorldExtend"(w,n),{[n/#0]p,...r});', '"Config"("WorldExtend"(w,n),[n/#0]p);'),
         ("drop_Compute", 'Compute : if p ~> q then "Config"(w,p) ~> "Config"(w,q);', ""),
         ("break_Allocate_subst", '"Config"("WorldExtend"(w,n),[n/#0]p);', '"Config"("WorldExtend"(w,n),"PZero");'),
     ]
-    run_mutations(ctx, rep, mod_path, muts, checker)
+    run_mutations(ctx, rep, mod_path, muts, checker, require_execution=True)
     return rep
 
 

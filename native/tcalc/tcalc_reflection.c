@@ -110,6 +110,46 @@ static bool word(const TcTerms *t, TcTerm id, const char *name) {
     return n == strlen(name) && !memcmp(s, name, n);
 }
 
+const char *tc_region_clause(TcTerms *t, TcTerm clause, TcCheck *check) {
+    uint32_t n = tc_length(t, clause);
+    TcTerm op = n ? tc_item(t, clause, 0) : 0;
+    if (!op) return "an occurrence query needs a pattern";
+    if (word(t, op, "fresh")) {
+        if (n != 2 || tc_kind(t, tc_item(t, clause, 1)) != TC_LOCAL)
+            return "a name reservation is written (fresh $name)";
+        *check = (TcCheck){TC_CHECK_ISSUE, tc_item(t, clause, 1), 0, 0};
+    } else if (word(t, op, "count")) {
+        if (n == 3 && tc_kind(t, tc_item(t, clause, 1)) == TC_BIG_INTEGER)
+            return "an occurrence count must fit a signed 64-bit integer";
+        if (n != 3 || tc_kind(t, tc_item(t, clause, 1)) != TC_INTEGER || tc_value(t, tc_item(t, clause, 1)) < 0)
+            return "a count is written (count N P), N a natural number";
+        *check = (TcCheck){TC_CHECK_COUNT, tc_item(t, clause, 2), 0, (uint64_t)tc_value(t, tc_item(t, clause, 1))};
+    } else if (word(t, op, "collect") && n == 3) {
+        TcTerm pattern = tc_item(t, clause, 1), result = tc_item(t, clause, 2);
+        if (tc_binder_tag(t, pattern) != TC_BINDER_LAMBDA || tc_kind(t, result) != TC_LOCAL)
+            return "a collection with a result is written (collect (x. P) $values)";
+        *check = (TcCheck){TC_CHECK_PROJECT, pattern, result, 0};
+    } else {
+        TcCheckKind kind;
+        if (word(t, op, "absent")) kind = TC_CHECK_ABSENT;
+        else if (word(t, op, "any")) kind = TC_CHECK_ANY;
+        else if (word(t, op, "query") || word(t, op, "collect")) kind = TC_CHECK_QUERY;
+        else return "unknown occurrence query";
+        if (n != 2) return kind == TC_CHECK_ABSENT ? "absence is written (absent P)" :
+                           kind == TC_CHECK_ANY ? "existence is written (any P)" :
+                           "a predicate query is written (query P)";
+        *check = (TcCheck){kind, tc_item(t, clause, 1), 0, 0};
+    }
+    if ((check->kind == TC_CHECK_PROJECT || check->kind == TC_CHECK_ANY || check->kind == TC_CHECK_COUNT) &&
+        tc_binder_tag(t, check->left) == TC_BINDER_LAMBDA) {
+        TcTerm body = tc_item(t, check->left, 1);
+        if (tc_binder_tag(t, body) == TC_BINDER_LAMBDA)
+            return "a projected pattern needs one outer binder";
+        if (tc_indices_within(t, body, 0)) return "the projected variable must occur in the pattern";
+    }
+    return NULL;
+}
+
 /* Open the native abstractions around the clauses simultaneously. An
  * enclosing variable still has its original depth under a nested receiver. */
 static TcTerm open_body(TcTerms *t, TcTerm body, uint32_t *locals) {
@@ -293,7 +333,9 @@ static TcDecision install(TcProgram *p, TcTerm code, const ProgramView *v, uint6
     bool once = operator_name == t->await_head;
     TcRule r = {.name = once ? "await" : "whenever"};
     TcTerm clauses = code;
-    if (tc_length(t, code) == 2 && tc_binder_tag(t, tc_item(t, code, 1)) == TC_BINDER_LAMBDA) {
+    if (tc_length(t, code) == 2 &&
+        (tc_binder_tag(t, tc_item(t, code, 1)) == TC_BINDER_LAMBDA ||
+         (tc_length(t, tc_item(t, code, 1)) && word(t, tc_item(t, tc_item(t, code, 1), 0), "clauses")))) {
         clauses = open_body(t, tc_item(t, code, 1), &r.locals);
         if (!clauses) return TC_DECIDED_NO_MEMORY;
         if (!tc_length(t, clauses) || !word(t, tc_item(t, clauses, 0), "clauses")) return TC_DECIDED_DECLINED;
@@ -317,16 +359,7 @@ static TcDecision install(TcProgram *p, TcTerm code, const ProgramView *v, uint6
     for (uint32_t i = 1; i < length; ++i) {
         TcTerm clause = tc_item(t, clauses, i), head = tc_item(t, clause, 0);
         uint32_t n = tc_length(t, clause);
-        if (word(t, head, "absent") || word(t, head, "query")) {
-            if (n != 2) goto done;
-            check[r.checks++] = (TcCheck){word(t, head, "absent") ? TC_CHECK_ABSENT : TC_CHECK_QUERY,
-                                          tc_item(t, clause, 1), 0, 0};
-        } else if (word(t, head, "count")) {
-            if (n != 3) goto done;
-            TcTerm count = tc_item(t, clause, 1);
-            if (tc_kind(t, count) != TC_INTEGER || tc_value(t, count) < 0) goto done;
-            check[r.checks++] = (TcCheck){TC_CHECK_COUNT, tc_item(t, clause, 2), 0, (uint64_t)tc_value(t, count)};
-        } else if (word(t, head, "check") || word(t, head, "tell")) {
+        if (word(t, head, "check") || word(t, head, "tell")) {
             bool equation = word(t, head, "tell");
             for (uint32_t j = 1; j < n; ++j) {
                 TcCheck c = {0};
@@ -343,7 +376,11 @@ static TcDecision install(TcProgram *p, TcTerm code, const ProgramView *v, uint6
             if (word(t, head, "take")) { items = take; count = &r.takes; }
             else if (word(t, head, "read")) { items = read; count = &r.reads; }
             else if (word(t, head, "make")) { items = make; count = &r.makes; }
-            else goto done;
+            else {
+                if (tc_region_clause(t, clause, &check[r.checks])) goto done;
+                ++r.checks;
+                continue;
+            }
             for (uint32_t j = 1; j < n; ++j) items[(*count)++] = tc_item(t, clause, j);
         }
     }

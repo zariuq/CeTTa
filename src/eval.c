@@ -15284,14 +15284,15 @@ static bool *alloc_zeroed_bool_array(CettaCount len) {
 static bool atom_lists_equal_as_bags(Atom *const *actual,
                                      CettaCount actual_len,
                                      Atom *const *expected,
-                                     CettaCount expected_len) {
+                                     CettaCount expected_len,
+                                     bool (*equal)(Atom *, Atom *)) {
     if (actual_len != expected_len)
         return false;
     bool *used = alloc_zeroed_bool_array(expected_len);
     for (CettaCount i = 0; i < actual_len; i++) {
         bool found = false;
         for (CettaCount j = 0; j < expected_len; j++) {
-            if (!used[j] && atom_eq(actual[i], expected[j])) {
+            if (!used[j] && equal(actual[i], expected[j])) {
                 used[j] = true;
                 found = true;
                 break;
@@ -115903,20 +115904,8 @@ static __attribute__((noinline)) bool metta_assert_dispatch(
             result_set_free(&expected);
             return true;
         }
-        bool ok = (actual.len == expected.len);
-        if (ok && actual.len > 0) {
-            bool *used = alloc_zeroed_bool_array(expected.len);
-            for (CettaCount i = 0; i < actual.len && ok; i++) {
-                bool found = false;
-                for (CettaCount j = 0; j < expected.len; j++) {
-                    if (!used[j] && atom_eq(actual.items[i], expected.items[j])) {
-                        used[j] = true; found = true; break;
-                    }
-                }
-                if (!found) ok = false;
-            }
-            free(used);
-        }
+        bool ok = atom_lists_equal_as_bags(actual.items, actual.len,
+                                            expected.items, expected.len, atom_eq);
         eval_note_test_verdict(ok);
         if (ok) {
             result_set_free(&actual);
@@ -115959,7 +115948,7 @@ static __attribute__((noinline)) bool metta_assert_dispatch(
                 expected_items[i] = resolve_registry_refs(a, expected_list->expr.elems[i]);
             }
             ok = atom_lists_equal_as_bags(actual.items, actual.len,
-                                          expected_items, expected_len);
+                                          expected_items, expected_len, atom_eq);
         }
         eval_note_test_verdict(ok);
         if (ok) {
@@ -115993,20 +115982,8 @@ static __attribute__((noinline)) bool metta_assert_dispatch(
             result_set_free(&expected);
             return true;
         }
-        bool ok = (actual.len == expected.len);
-        if (ok && actual.len > 0) {
-            bool *used = alloc_zeroed_bool_array(expected.len);
-            for (CettaCount i = 0; i < actual.len && ok; i++) {
-                bool found = false;
-                for (CettaCount j = 0; j < expected.len; j++) {
-                    if (!used[j] && atom_eq(actual.items[i], expected.items[j])) {
-                        used[j] = true; found = true; break;
-                    }
-                }
-                if (!found) ok = false;
-            }
-            free(used);
-        }
+        bool ok = atom_lists_equal_as_bags(actual.items, actual.len,
+                                            expected.items, expected.len, atom_eq);
         result_set_free(&actual);
         result_set_free(&expected);
         eval_note_test_verdict(ok);
@@ -116047,7 +116024,7 @@ static __attribute__((noinline)) bool metta_assert_dispatch(
                     resolve_registry_refs(a, expected_list->expr.elems[i]);
             }
             ok = atom_lists_equal_as_bags(actual.items, actual.len,
-                                          expected_items, expected_len);
+                                          expected_items, expected_len, atom_eq);
         }
         result_set_free(&actual);
         eval_note_test_verdict(ok);
@@ -116069,22 +116046,8 @@ static __attribute__((noinline)) bool metta_assert_dispatch(
         result_set_init(&expected);
         metta_eval(s, a, NULL, expr_arg((*call), 0), fuel, &actual);
         metta_eval(s, a, NULL, expr_arg((*call), 1), fuel, &expected);
-        bool ok = (actual.len == expected.len);
-        if (ok && actual.len > 0) {
-            bool *used = alloc_zeroed_bool_array(expected.len);
-            for (CettaCount i = 0; i < actual.len && ok; i++) {
-                bool found = false;
-                for (CettaCount j = 0; j < expected.len; j++) {
-                    if (!used[j] && atom_alpha_eq(actual.items[i], expected.items[j])) {
-                        used[j] = true;
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found) ok = false;
-            }
-            free(used);
-        }
+        bool ok = atom_lists_equal_as_bags(actual.items, actual.len,
+                                            expected.items, expected.len, atom_alpha_eq);
         result_set_free(&actual);
         result_set_free(&expected);
         eval_note_test_verdict(ok);
@@ -116106,22 +116069,8 @@ static __attribute__((noinline)) bool metta_assert_dispatch(
         result_set_init(&expected);
         metta_eval(s, a, NULL, expr_arg((*call), 0), fuel, &actual);
         metta_eval(s, a, NULL, expr_arg((*call), 1), fuel, &expected);
-        bool ok = (actual.len == expected.len);
-        if (ok && actual.len > 0) {
-            bool *used = alloc_zeroed_bool_array(expected.len);
-            for (CettaCount i = 0; i < actual.len && ok; i++) {
-                bool found = false;
-                for (CettaCount j = 0; j < expected.len; j++) {
-                    if (!used[j] && atom_alpha_eq(actual.items[i], expected.items[j])) {
-                        used[j] = true;
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found) ok = false;
-            }
-            free(used);
-        }
+        bool ok = atom_lists_equal_as_bags(actual.items, actual.len,
+                                            expected.items, expected.len, atom_alpha_eq);
         result_set_free(&actual);
         result_set_free(&expected);
         eval_note_test_verdict(ok);
@@ -116143,17 +116092,9 @@ static __attribute__((noinline)) bool metta_assert_dispatch(
         metta_eval(s, a, NULL, expr_arg((*call), 0), fuel, &actual);
         result_set_filter_empty(&actual);
         Atom *expected_list = expr_arg((*call), 1);
-        bool ok = false;
-        if (expected_list->kind == ATOM_EXPR && actual.len == expected_list->expr.len) {
-            ok = true;
-            for (CettaCount i = 0; i < actual.len && ok; i++) {
-                if (!atom_alpha_eq(actual.items[i], expected_list->expr.elems[i]))
-                    ok = false;
-            }
-        }
-        if (actual.len == 0 && expected_list->kind == ATOM_EXPR &&
-            expected_list->expr.len == 0)
-            ok = true;
+        bool ok = expected_list->kind == ATOM_EXPR &&
+            atom_lists_equal_as_bags(actual.items, actual.len, expected_list->expr.elems,
+                                     expected_list->expr.len, atom_alpha_eq);
         result_set_free(&actual);
         eval_note_test_verdict(ok);
         if (ok) {
@@ -116174,17 +116115,9 @@ static __attribute__((noinline)) bool metta_assert_dispatch(
         metta_eval(s, a, NULL, expr_arg((*call), 0), fuel, &actual);
         result_set_filter_empty(&actual);
         Atom *expected_list = expr_arg((*call), 1);
-        bool ok = false;
-        if (expected_list->kind == ATOM_EXPR && actual.len == expected_list->expr.len) {
-            ok = true;
-            for (CettaCount i = 0; i < actual.len && ok; i++) {
-                if (!atom_alpha_eq(actual.items[i], expected_list->expr.elems[i]))
-                    ok = false;
-            }
-        }
-        if (actual.len == 0 && expected_list->kind == ATOM_EXPR &&
-            expected_list->expr.len == 0)
-            ok = true;
+        bool ok = expected_list->kind == ATOM_EXPR &&
+            atom_lists_equal_as_bags(actual.items, actual.len, expected_list->expr.elems,
+                                     expected_list->expr.len, atom_alpha_eq);
         result_set_free(&actual);
         eval_note_test_verdict(ok);
         if (ok) {

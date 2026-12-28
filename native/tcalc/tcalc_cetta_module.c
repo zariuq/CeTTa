@@ -1301,6 +1301,7 @@ static Atom *tcalc_tc_to_atom(const TcTerms *terms, TcTerm bool_sym,
     }
     case TC_INTEGER:
         return atom_int(a, tc_value(terms, t));
+    case TC_ISSUED: return NULL; /* exporting a display label would lose identity */
     case TC_BINDING: {
         CettaInternalTag tag = tcalc_stable_form(tc_value(terms, t));
         return tag ? atom_internal_tag(a, tag) : NULL;

@@ -1,0 +1,23 @@
+Module PricedQuestions {
+  Theory Questions() {
+    Types { T; }
+    Terms { A . |- "a" : T; B . |- "b" : T; }
+    Judgments {
+      never(T); candidate(T); other(T); loop(T); missing(T);
+      choose(T) -> (T); hit(T); through(T); outside(T);
+    }
+    Inferences {
+      Attempt . x:T | never(x) |- candidate(x);
+      Succeed . |- candidate((B));
+      Other . x:T | not candidate(x) |- other(x);
+      Loop . x:T | loop(x) |- loop(x);
+      Missing . x:T | not loop(x) |- missing(x);
+      First . |- choose((A), (A));
+      Second . |- choose((A), (B));
+      Hit . |- hit((B));
+      Through . x:T, y:T | choose(x, y), hit(y) |- through(x);
+      Outside . x:T | not through(x) |- outside(x);
+    }
+  }
+  theory Questions()
+}

@@ -22,8 +22,10 @@
         ($other $other)))))
 
 (= (gslt:guarded-declaration-text $target $name (drewrite (rewrite $label $types $premises $lhs $rhs $binding)))
-   (case (gslt:compile-rewrite $target (rewrite $name $types $premises $lhs $rhs $binding))
-     (((Rewrite $text) (Ok $text)) ($other $other))))
+   (let $rule (rewrite $name $types $premises $lhs $rhs $binding)
+     (case (gslt:focus-declaration (Services none none LNil "reading." "focus") $target $rule (gslt:rewrite-readings $target $rule))
+       (((gslt:bad $reason $detail) (gslt:refused $reason $detail))
+        ($text (Ok $text))))))
 (= (gslt:guarded-declaration-text $target $name (dequation (equation $label $types $premises $lhs $rhs $binding)))
    (case (gslt:transform-equation-schemas $target LNil (LCons (equation $name $types $premises $lhs $rhs $binding) LNil) "")
      (((Equations $text) (Ok $text)) ($other $other))))

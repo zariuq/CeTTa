@@ -1827,7 +1827,7 @@ TcStoreStatus tc_open_firing_cursor(const TcStoreOps *ops, TcTerms *terms, TcTer
         for (uint32_t j = 0; j < index; ++j) prefix[j+1] = store->selected[j].statement;
         TcTerm pattern = store->patterns[index+1];
         read.names = tc_product_spelling(terms, store->patterns, prefix, index + 1, store->locals, 0,
-                                         pattern, tc_spelling(terms, pattern), goal, goal, read.previous);
+                                         pattern, tc_spelling(terms, pattern), goal, goal, read.previous, NULL);
         if (prefix != small) free(prefix);
         if (terms->failed) return TC_STORE_NO_MEMORY;
     }

@@ -1,6 +1,6 @@
-; tcalc's clauses are Core.lean's: take, read, make, tell, check, absent,
-; count and query.  A predicate query checks the atoms a pattern meets; a clause
-; that would collect them into a term is refused at its place.
+; A collection with an output needs a projection binder.
+; An unconstrained rule variable ranges over solutions
+; and cannot serve as that binder.
 (step one)
 (a 1)
 (transform gather (read (a $x)) (collect (a $y) $all) (make (all $all)))

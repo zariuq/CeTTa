@@ -843,7 +843,8 @@ static bool term_shape(tr_ctx *c, tr_term t, bool operand, shape *out) {
   *out = (shape){TR_STRING, t, 0, 0, true};
   switch (n->kind) {
   case TC_SYMBOL: return c->by_fields || named_shape(c, t, 0, 0, out);
-  case TC_STRING: return true;
+  case TC_STRING:
+  case TC_ISSUED: return true; /* rigid leaf, compared by its interned handle */
   case TC_INTEGER: *out = (shape){TR_CODE, (uint64_t)n->value, 0, 0, true}; return true;
   case TC_BIG_INTEGER: out->kind = TR_BIGNAT; c->has_big = true; return true;
   case TC_UNKNOWN: *out = (shape){TR_LOCAL, (uint32_t)n->value, 0, 0, c->by_fields}; return true;
@@ -5025,26 +5026,62 @@ static bool nosol_same(nosol *x, tr_term a, tr_term b, uint32_t rd) {
   return true;
 }
 
-/* Under the unifier, every index of the term points at one of its own binders or at one of
- * `under` binders around it. */
-static bool nosol_closed(nosol *x, tr_term t, uint32_t under, uint32_t rd) {
+/* A value under its own binders can use only the ambient slots supplied
+ * by the caller. A bare unknown has no such slots. Each different spine
+ * requires its own memo of successful checks. */
+static bool nosol_supported(nosol *x, tr_term t, uint32_t under, uint32_t rd,
+                            tr_term call, dag_memo *memo) {
   const tr_ctx *c = x->s->ctx;
   t = nosol_walk(x, t);
   const tr_node *n = ND(c, t);
   if (is_var(n)) return true;
-  if (!(n->flags & TR_FLAG_OPEN)) return REC(c, t)->binders <= under;
+  if (!(n->flags & TR_FLAG_OPEN) && (call == TR_NONE || REC(c, t)->binders <= under))
+    return REC(c, t)->binders <= under;
+  if (n->kind == TR_BVAR) {
+    if (n->val < under) return true;
+    for (uint32_t j = 1; call && j < ND(c, call)->nargs; ++j)
+      if (ND(c, ARG(c, call, j))->val == n->val - under) return true;
+    return false;
+  }
   if (nest_past(rd)) {
     x->gave_up = true;
     return true;
   }
   uint64_t key = ((uint64_t)t << 32) | under;
   tr_term known;
-  if (dag_memo_get(&x->closed, key, &known)) return true;
+  if (dag_memo_get(memo, key, &known)) return true;
   uint32_t inner = n->kind == TR_LAM ? under + 1 : under;
   for (uint32_t i = 0; i < n->nargs; i++)
-    if (!nosol_closed(x, ARG(c, t, i), inner, rd + 1)) return false;
-  dag_memo_put(&x->closed, key, t);
+    if (!nosol_supported(x, ARG(c, t, i), inner, rd + 1, call, memo)) return false;
+  dag_memo_put(memo, key, t);
   return true;
+}
+
+/* An unread application was replaced by a fresh variable. Once the
+ * first-order reading has a solution, its rigid indices are forced.
+ * F applied to local slots cannot introduce another slot. A hole still
+ * unresolved in the reading can lose dependencies, so proves no clash. */
+static bool nosol_missing_slot(nosol *x) {
+  const tr_ctx *c = x->s->ctx;
+  for (size_t i = 0; i < x->read.cap; ++i) {
+    dag_memo_slot entry = x->read.tab[i];
+    if (!entry.used || ND(c, entry.val)->kind != TR_LOCAL || ND(c, entry.val)->val < NOSOL_PLACE) continue;
+    tr_term call = (tr_term)(entry.key >> 32);
+    uint32_t depth = (uint32_t)entry.key;
+    if (!depth || !is_apply_app(c, call) || ND(c, call)->nargs < 2 ||
+        !node_is_unknown(ND(c, ARG(c, call, 0)))) continue;
+    bool slots = true;
+    for (uint32_t j = 1; j < ND(c, call)->nargs; ++j) {
+      const tr_node *arg = ND(c, ARG(c, call, j));
+      if (arg->kind != TR_BVAR || arg->val >= depth) { slots = false; break; }
+    }
+    if (!slots) continue;
+    dag_memo memo = {0};
+    bool supported = nosol_supported(x, entry.val, 0, 0, call, &memo);
+    free(memo.tab);
+    if (!supported) return true;
+  }
+  return false;
 }
 
 static bool no_solution_c(tr_state *s, tr_term a, tr_term b) {
@@ -5071,8 +5108,10 @@ static bool no_solution_c(tr_state *s, tr_term a, tr_term b) {
         tr_term v = (tr_term)(key - 1);
         const tr_node *nv = ND(s->ctx, v);
         if (nv->kind == TR_LOCAL && nv->val >= NOSOL_PLACE) continue;
-        out = !nosol_closed(&x, v, 0, 0);
+        out = !nosol_supported(&x, v, 0, 0, TR_NONE, &x.closed);
       }
+      if (!out && x.places && !s->text_in_play && !((BFL(s->ctx, a) | BFL(s->ctx, b)) & BF_TEXT))
+        out = nosol_missing_slot(&x);
     }
     if (w.failed || x.gave_up) out = false;
   }

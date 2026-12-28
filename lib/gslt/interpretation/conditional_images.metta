@@ -103,10 +103,17 @@
 (= (gslt:guard-port-emitted $program $line)
    (> (str:find-index (str:concat "\n" $line) $program) -1))
 
-(= (gslt:guard-emitted-frames $program LNil) LNil)
-(= (gslt:guard-emitted-frames $program (LCons $frame $rest))
-   (let $tail (gslt:guard-emitted-frames $program $rest)
-     (if (gslt:guard-port-emitted $program (gslt:declaration-line $frame)) (LCons $frame $tail) $tail)))
+(= (gslt:guard-emitted-frames $target $program LNil) LNil)
+(= (gslt:guard-emitted-frames $target $program
+       (LCons (rewrite $name $types $ps $l $r $binding) $rest))
+   (let* (($rule (rewrite $name $types $ps $l $r $binding))
+          ($tail (gslt:guard-emitted-frames $target $program $rest)))
+     (case (gslt:context-readings $target $rule)
+       (((Readings (LCons $frame LNil) LNil)
+         (case (gslt:focus-context $target $name $frame)
+           (((gslt:bad $_ $_2) $tail)
+            ($line (if (gslt:guard-port-emitted $program $line) (LCons $frame $tail) $tail)))))
+        ($other $tail)))))
 
 ; Fixed ordinary fields retain their addresses. A binder body needs a
 ; scope action, and a collection member needs a concrete occurrence.
@@ -225,7 +232,7 @@
      (case (gslt:guarded-declaration-text $target $candidate $mapped)
        (((Ok $text)
          (let* (($frames (if (== $kind rewrite)
-                             (gslt:guard-emitted-frames $program (gslt:declared-frames $target $rules))
+                             (gslt:guard-emitted-frames $target $program $rules)
                              LNil))
                 ($ports (GuardPorts $kind $terms $frames $program)))
            (gslt:guard-inside (GuardSearch $through $mode $target $program $candidate $mapped $ports) $lhs $rhs)))

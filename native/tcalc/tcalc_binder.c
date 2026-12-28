@@ -1578,6 +1578,15 @@ TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument) {
     return result;
 }
 
+TcTerm tc_open_abstraction(TcTerms *terms, TcTerm abstraction, TcTerm argument) {
+    if (tc_binder_tag(terms, abstraction) != TC_BINDER_LAMBDA) return 0;
+    TcBinder *binder = tc_binder_new(terms);
+    if (!binder) { terms->failed = true; return 0; }
+    TcTerm result = tc_binder_substitute(binder, tc_item(terms, abstraction, 1), argument);
+    tc_binder_free(binder);
+    return result;
+}
+
 TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, TcTerm argument) {
     if (!index || !argument) return tc_binder_substitute(binder, body, argument);
     BinderEdit edit = {.binder = binder, .replacement = argument};

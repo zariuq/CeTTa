@@ -1,0 +1,39 @@
+Module JudgmentScopes {
+  Theory JudgmentScopes() {
+    Types { Term; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      F . x:Term |- "f" x : Term;
+      Lam . x:Term -> Term |- "lam" x : Term;
+    }
+    Judgments {
+      copy(Term) -> (Term); over(Term) -> (Term); two(Term) -> (Term); escapes(Term) -> (Term);
+      blocked(Term); accepts(Term); linked(Term) -> (Term); both(Term) -> (Term, Term); differ(Term);
+      across(Term) -> (Term); separated(Term);
+    }
+    Inferences {
+      Id . x:Term |- copy(x, x);
+      Under . p:Term -> Term, q:Term -> Term |
+        fresh y:Term in { copy(?p[y], ?q[y]) } |- over((Lam ^x.?p[x]), (Lam ^x.?q[x]));
+      Nested . p:Term -> Term -> Term, q:Term -> Term -> Term |
+        fresh x:Term in { fresh y:Term in { copy(?p[x,y], ?q[x,y]) } }
+        |- two((Lam ^x.(Lam ^y.?p[x,y])), (Lam ^x.(Lam ^y.?q[x,y])));
+      DenyConstant . |- blocked((A));
+      DenyF . t:Term |- blocked((F t));
+      Absent . p:Term -> Term | fresh z:Term in { not blocked(?p[z]) } |- accepts((Lam ^x.?p[x]));
+      Diff . p:Term -> Term | fresh z:Term in { [Term] ?p[z] /= z } |- differ((Lam ^x.?p[x]));
+      CopyTwo . x:Term |- both(x, x, (F x));
+      Linked . f:Term -> Term, g:Term -> Term, h:Term -> Term |
+        fresh z:Term in { both(?f[z], ?g[z], ?h[z]), copy(?h[z], ?h[z]) }
+        |- linked((Lam ^x.?f[x]), (Lam ^x.?h[x]));
+      Again . p:Term -> Term, q:Term -> Term, r:Term -> Term |
+        fresh x:Term in { copy(?p[x], ?q[x]) }, fresh x:Term in { copy(?q[x], ?r[x]) }
+        |- across((Lam ^x.?p[x]), (Lam ^x.?r[x]));
+      Distinct . p:Term -> Term |
+        fresh x:Term in { fresh y:Term in { [Term] x /= y, copy(?p[x], x) } } |- separated((Lam ^x.?p[x]));
+      Escape . p:Term -> Term, q:Term | fresh x:Term in { copy(?p[x], q) } |- escapes((Lam ^x.?p[x]), q);
+    }
+  }
+  theory JudgmentScopes()
+}

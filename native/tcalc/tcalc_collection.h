@@ -35,10 +35,15 @@ TcDecision tc_positional_patterns(const TcTerms *terms, const ProgramView *progr
  * a unit, a flattened member or a remainder. That of a term that begins with a
  * tag depends on an unknown in the sort of the tag. */
 bool tc_collection_has_form(const TcTerms *terms, const ProgramView *program, TcTerm value);
+/* Only a mismatch of rigid constructors proves that two loose terms
+ * cannot unify. Applications and value laws may change the head. */
+bool tc_rigid_clash(const TcTerms *terms, const ProgramView *program, TcTerm a, TcTerm b);
 /* Whether such a collection in this term has an unknown, or with `bound` a name
  * or a bound index: then an instance of the term can need another form. */
 TcDecision tc_open_collection(const TcTerms *terms, const ProgramView *program, TcTerm term, bool bound,
                               uint64_t *remaining);
+/* Closed members also admit permutations in a bag or a set. */
+TcDecision tc_collection_pattern(const TcTerms *terms, const ProgramView *program, TcTerm term);
 
 /* A pure choice of views of a ground subject. Pattern children select in
  * order. A bag consumes a selected occurrence, a set may retain it, and a

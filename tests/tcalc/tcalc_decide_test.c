@@ -167,6 +167,30 @@ int main(void) {
         tc_program_free(p); tc_terms_free(t);
     }
 
+    p = program_of("(bundle (bag 1 2 3)) (need 3) "
+                   "(transform choose (take (bundle (bag $x (@rest $rest))) (need $x)) (make (got $x $rest)))", &t, &s);
+    if (p) {
+        TcOccurrence sel[] = {find(t, &s, "(bundle (bag 1 2 3))"), find(t, &s, "(need 3)")};
+        check(decide(p, 0, &s, sel, 2, t, &nmade) == TC_DECIDED_ADMITTED &&
+              s.commits == 1 && live_count(&s, 1) && find(t, &s, "(got 3 (bag 1 2))") != 999,
+              "fixed occurrences can require a later member choice");
+        tc_program_free(p); tc_terms_free(t);
+    }
+
+    p = program_of("(go 1) (go 2) (transform issue (take (go $x)) (fresh $n) (make (issued $x $n)))", &t, &s);
+    if (p) {
+        TcOccurrence first[] = {find(t, &s, "(go 1)")}, second[] = {find(t, &s, "(go 2)")};
+        s.answer = TC_COMMIT_REFUSED;
+        check(decide(p, 0, &s, first, 1, t, &nmade) == TC_DECIDED_STORE_REFUSED && live_count(&s, 2),
+              "the host can refuse a tentative reservation");
+        s.answer = TC_COMMIT_DONE;
+        check(decide(p, 0, &s, first, 1, t, &nmade) == TC_DECIDED_ADMITTED &&
+              find(t, &s, "(issued 1 ν[0])") != 999, "a refused reservation did not spend the name");
+        check(decide(p, 0, &s, second, 1, t, &nmade) == TC_DECIDED_ADMITTED &&
+              find(t, &s, "(issued 2 ν[1])") != 999, "a committed reservation survives the next decision");
+        tc_program_free(p); tc_terms_free(t);
+    }
+
     const char *absent = "(p 1) (q 1) (transform r (take (p $x)) (absent (q $x)) (make (r $x)))";
     p = program_of(absent, &t, &s);
     if (p) {

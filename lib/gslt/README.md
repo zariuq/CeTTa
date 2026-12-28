@@ -47,7 +47,7 @@ compares, and every other answer is lost.
 | Public file in `lib/` | First call | Result |
 | --- | --- | --- |
 | [tcalc_gslt_read.metta](../tcalc_gslt_read.metta) | `(gslt:read-module PATH)` | Entry theory with declaration origins, or a refusal |
-| [tcalc_gslt_transform.metta](../tcalc_gslt_transform.metta) | `(gslt:compile-transform PATH THEORY LIBRARY)` | Direct scoped rules, contextual frames and program text |
+| [tcalc_gslt_transform.metta](../tcalc_gslt_transform.metta) | `(gslt:compile-transform PATH THEORY LIBRARY)` | Space transforms for goals, higher-order contexts and reactions |
 | [tcalc_gslt.metta](../tcalc_gslt.metta) | `(tcalc:gslt-clauses PATH THEORY SUPPLY)` | Clauses for demand-driven evaluation |
 | [tcalc_gslt_family.metta](../tcalc_gslt_family.metta) | `(gslt:run-family PATH FAMILY QUERY LIBRARY (rounds FIRST LAST WORK))` | Search across the listed stages |
 | [tcalc_gslt_proofs.metta](../tcalc_gslt_proofs.metta) | `(gslt:compile-with-proofs PATH THEORY LIBRARY)` | Program that checks proofs of the page's judgments |
@@ -55,6 +55,11 @@ compares, and every other answer is lost.
 | [tcalc_gslt_texts.metta](../tcalc_gslt_texts.metta) | `(gslt:compile-texts SYNTAX)` | Program that derives the trees of a page's texts from their characters |
 
 Use `""` for the default theory and `LNil` for an empty library or supply.
+The [module compiler](compilation/steps.metta) produces a program of
+`transform` declarations. A caller supplies `goal` or `focus` atoms
+with continuations, or the initial rows of a reaction space. See
+[compiling a module](../../docs/tcalc.md#11-compiling-a-gslt-module-to-space-transforms)
+for the supported fragment and the command-line example.
 HE and PeTTa share the compiler. Use `tcalc_gslt_cases` for structural
 pattern matching in either dialect. The CEK machine and local strategies
 use that same library. Publishing to live spaces through

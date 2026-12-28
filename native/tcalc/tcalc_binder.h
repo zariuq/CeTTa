@@ -31,13 +31,16 @@ TcSpelling tc_spell_cons(TcTerms *terms, TcSpelling list, uint32_t key, TcSpelli
 TcSpelling tc_spell_get(const TcTerms *terms, TcSpelling list, uint32_t key, uint32_t copy,
                         TcSpelling fallback);
 TcSpelling tc_spell_remove(TcTerms *terms, TcSpelling list, const uint64_t *gone, size_t count);
+TcSpelling tc_spell_renumber(TcTerms *terms, TcSpelling list, const TcTerm *before,
+                             const uint32_t *order, const TcTerm *after, uint32_t count);
 TcSpelling tc_program_spellings(const TcProgram *program);
 void tc_rule_spellings(TcProgram *program, TcSpelling products);
 bool tc_add_occurrence(TcProgram *program, TcTerm term, TcSpelling spelling);
 TcSpelling tc_listed_spellings(const TcTerms *terms, const TcOutcomes *output, size_t i, bool ambiguous);
 TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uint64_t *selection,
                                uint32_t count, uint32_t locals, TcSpelling state, TcTerm pattern,
-                               TcSpelling spelling, TcTerm closed, TcTerm made, TcSpelling ports);
+                               TcSpelling spelling, TcTerm closed, TcTerm made, TcSpelling ports,
+                               const TcTerm *views);
 TcOutcomes *tc_successors_of(TcProgram *program, const TcInterpretation *how, const TcProgram *state);
 TcSpelling tc_spell_plug(TcTerms *terms, TcSpelling parent, uint32_t place, TcTerm result,
                          TcSpelling child);
@@ -106,6 +109,7 @@ TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount);
 /* The body with its nearest index replaced. An argument that could not be
  * made (zero) gives zero, also where the body does not use it. */
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument);
+TcTerm tc_open_abstraction(TcTerms *terms, TcTerm abstraction, TcTerm argument);
 /* Remove the binder at index; argument is written outside that binder. */
 TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, TcTerm argument);
 typedef struct {

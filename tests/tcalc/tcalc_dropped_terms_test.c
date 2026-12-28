@@ -271,7 +271,26 @@ static void collections(void) {
   tc_terms_free(terms);
 }
 
+static void reused_heads(void) {
+  TcTerms *table = tc_terms_new();
+  REQUIRE(table);
+  TcTerm x = tc_symbol(table, "x", 1);
+  TcTermsMark before = tc_terms_mark(table);
+  TcTerm quote = tc_binding(table, TC_QUOTE), drop = tc_binding(table, TC_ACTIVATE);
+  const wanted none = {.complete = true};
+  REQUIRE(tc_terms_collect_new(table, &before, keep, &none));
+  TcTerm f = tc_symbol(table, "f", 1), g = tc_symbol(table, "g", 1);
+  REQUIRE(f == quote && g == drop);
+  TcTerm inner = tc_expression(table, (TcTerm[]){g, x}, 2);
+  TcTerm outer = tc_expression(table, (TcTerm[]){f, inner}, 2);
+  REQUIRE(outer && outer != x && tc_item(table, outer, 1) == inner);
+  TcTerm frozen = tc_binding_form(table, TC_QUOTE, &x, 1);
+  REQUIRE(tc_binding_form(table, TC_ACTIVATE, &frozen, 1) == x);
+  tc_terms_free(table);
+}
+
 int main(void) {
+  reused_heads();
   for (int k = 0; k < 6; ++k) {
     with_numbers = k % 2;
     collections();

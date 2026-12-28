@@ -155,6 +155,7 @@ struct TcTerms {
     void *digits;
     TcTerm await_head, whenever_head, rewrite_head, rewrite_label, quote_head, drop_head;
     TcTerm clauses_head, rest_head;
+    uint64_t issued; /* names exported by earlier decisions on this table */
     bool inverse_patterns, clause_patterns;
 };
 
@@ -170,6 +171,19 @@ static inline bool tc_escape_form(const char *text, size_t length) {
 static inline bool tc_escape_head(const TcTerms *terms, TcTerm head) {
     TcNode node = terms->node[head];
     return node.kind == TC_SYMBOL && node.length && tc_escape_form(terms->byte + node.start, node.length);
+}
+
+/* Preserve the difference between an issued value and a symbol that
+ * looks like its label, including symbols already carrying escapes. */
+static inline bool tc_name_label(const char *text, size_t length) {
+    size_t i = 0;
+    while (i < length && text[i] == '\\') ++i;
+    /* UTF-8 for the label prefix ν[. */
+    if (length - i < 5 || (unsigned char)text[i] != 0xce || (unsigned char)text[i + 1] != 0xbd ||
+        text[i + 2] != '[' || text[length - 1] != ']') return false;
+    for (i += 3; i + 1 < length; ++i)
+        if (text[i] < '0' || text[i] > '9') return false;
+    return true;
 }
 
 static inline bool tc_flexible_patterns(const TcTerms *t) {
@@ -289,6 +303,8 @@ typedef struct {
     TcDirection direction;
     TcTerm sort, target_sort;
     bool open_sort;       /* the left side can leave a variable of the sort open */
+    bool selects, assembles; /* native collection patterns and products */
+    bool tell_choices;       /* equations can select collection members */
     uint32_t self;        /* one-based position of the acting atom, or zero */
     uint32_t products;    /* display labels indexed by make position */
 } TcStoredRule;
@@ -444,6 +460,8 @@ typedef struct TcReflection {
 } TcReflection;
 TcOutcomes *tc_probe_atom(TcProgram *reader, const TcInterpretation *how, TcTerm atom);
 bool tc_dynamic_program(const TcProgram *program, const TcTerm *atoms, size_t count);
+/* Fixed and received transforms elaborate the same occurrence queries. */
+const char *tc_region_clause(TcTerms *terms, TcTerm clause, TcCheck *check);
 void tc_reflection_free(TcReflection *run);
 bool tc_align_patterns(TcTerms *terms, TcTerm *left, TcTerm *right);
 bool tc_reflection_note(TcReflection *run, TcTerm atom);
@@ -467,6 +485,11 @@ static inline uint32_t tc_last_constructor(const ProgramView *program, TcTerm he
 ProgramView tc_program_view(const TcProgram *program);
 bool tc_program_declare_objects(TcProgram *program, TcTerm signature);
 
+/* Closed outcome searches share this comparison in both stores. The
+ * scratch array holds one term per occurrence. Live atoms are unchanged. */
+bool tc_private_issuance(TcProgram *program, const TcInterpretation *how);
+TcTerm tc_name_key(TcTerms *terms, TcTerm *scratch, uint32_t count);
+
 /* A state: a bag of atoms (tcalc_store.c, the table of states). */
 typedef struct {
     uint64_t hash;        /* its identity hash                                      */
@@ -477,6 +500,8 @@ typedef struct {
     uint32_t loose, looses;  /* its atoms with unknowns, canonical: in the loose pool */
     uint32_t spellings;      /* presentation only, outside the state key */
     uint32_t unknowns;    /* the unknowns they mention: 0 .. unknowns-1             */
+    uint64_t issued;      /* the ledger is the initial segment [0, issued)           */
+    TcTerm name_key;      /* comparison only, 0 retains concrete identities          */
     uint32_t parent;      /* the state it was made from, UINT32_MAX none            */
     uint32_t diff, diffs; /* its atoms of fixed terms changed from the parent's: the
                              diffs (atom, copies added) pairs from word diff of the
@@ -492,6 +517,7 @@ typedef struct {
     uint32_t start;       /* its selection in the selection pool: takes, then reads */
     uint32_t successor;   /* state index, when alone */
     uint32_t firing;      /* its entry among the firings met (step one), or UINT32_MAX */
+    TcTerm tell_view;     /* the chosen views of the equations, if any */
     bool alone;           /* admitted on its own: its checks hold at its own information */
 } TcMember;
 

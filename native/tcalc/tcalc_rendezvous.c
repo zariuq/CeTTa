@@ -544,7 +544,7 @@ bool tc_rendezvous_head_blocked(const TcTerms *t, const ProgramView *v, TcTerm h
         for (uint32_t ci = 0u; ci < r.check_count; ++ci) {
             const uint64_t *w = v->check + 4u * ((size_t)r.checks + ci);
             TcCheckKind ck = (TcCheckKind)w[0];
-            if (ck == TC_CHECK_ABSENT || ck == TC_CHECK_COUNT || ck == TC_CHECK_QUERY) {
+            if (tc_check_reads_space(ck)) {
                 TcTerm pat = (TcTerm)w[1];
                 if (tc_kind(t, pat) != TC_EXPRESSION || tc_length(t, pat) == 0u)
                     return true;
@@ -862,7 +862,9 @@ static bool view_check_normals(const TcTerms *t, const ProgramView *v, TcStore s
             TcCheckKind ck = (TcCheckKind)w[0];
             TcTerm left = (TcTerm)w[1];
             TcTerm right = (TcTerm)w[2];
-            if (ck == TC_CHECK_ABSENT || ck == TC_CHECK_COUNT || ck == TC_CHECK_QUERY) {
+            if (tc_check_binds(ck) && !locals_bound_view(t, ck == TC_CHECK_PROJECT ? right : left, bound, r.locals, true))
+                ok = false;
+            if (tc_check_reads_space(ck)) {
                 if (open_c.open && open_c.unit && left == open_c.unit) {
                     ok = false;
                     break;

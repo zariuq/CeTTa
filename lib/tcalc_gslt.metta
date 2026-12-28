@@ -9,8 +9,8 @@
 ; check-open (the default on a language of simple sorts), check-when-scoped (the default with an
 ; indexed family), unify or check; search raw (default), canonical, skip-internal, raw-classes or
 ; coverage, a search by representatives refused where the module's checks fail
-; (tcalc:gslt-checks; lib/tcalc_gslt_clauses.metta; docs/tcalc.md).  RELATIONS may declare a
-; relation backed by allocation, (allocate NAME).
+; (tcalc:gslt-checks; lib/tcalc_gslt_clauses.metta; docs/tcalc.md). RELATIONS supplies facts.
+; Modules issuing rigid names run via lib/tcalc_gslt_transform.metta.
 ;
 ; The module is read by lib/tcalc_gslt_read.metta and compiled as MeTTapedia's uniform compiler
 ; compiles a language (EquationRules.clausesOf and compile, on its canonical presentation, binder

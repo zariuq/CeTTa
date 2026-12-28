@@ -18,5 +18,8 @@ Module RhoWithNew {
       Compute : if p ~> q then "Config"(w,p) ~> "Config"(w,q);
     }
   }
+  -- The world is an input. Its extension receives a rigid name at the
+  -- firing that opens the body.
+  Strategy Supply for Allocation { Given { FreshAtom(world, _); } issue: FreshAtom; }
   theory Allocation(rho.RhoCalc())
 }

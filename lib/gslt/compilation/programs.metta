@@ -89,8 +89,7 @@
 (= (gslt:fact-rows $reader $lang $known LNil) (Inputs $reader LNil))
 (= (gslt:fact-rows $reader $lang $known (LCons $entry $rest))
    (case $entry
-     (((allocate $r) (gslt:fact-rows $reader $lang $known $rest))
-      (($name $args)
+     ((($name $args)
        (case (gslt:fact-fields $reader $lang $known $name (gslt:length $args) 0 $args)
          (((Ok $values)
            (case (gslt:fact-rows $reader $lang $known $rest)
@@ -103,9 +102,6 @@
        (((Ok $known) (gslt:fact-rows (gslt:pattern-reader) $lang $known (LCons $entry $rest)))
         ((Err $why) (tcalc:gslt-refused "the arguments of a relation have no unique sort" $why))))))
 
-(= (gslt:allocation-policies LNil) LNil)
-(= (gslt:allocation-policies (LCons $entry $rest))
-   (case $entry (((allocate $r) (LCons (allocate $r) (gslt:allocation-policies $rest))) ($fact (gslt:allocation-policies $rest)))))
 (= (gslt:repr-lines $forms) (ast:repr-lines $forms))
 ; A single target number names all its admissible readings. Distinct
 ; target occurrences keep their numbers even for the same value.
@@ -180,8 +176,7 @@
    (gslt:reach-program-write LNil stopping $path $theory $supply $sort $start $depth $targets $relations $out))
 (= (tcalc:gslt-query-write-with $policies $path $theory $supply $sort $start $depth $targets $relations $out)
    (gslt:reach-program-write $policies stopping $path $theory $supply $sort $start $depth $targets $relations $out))
-(= (gslt:reach-program-write $given $mode $path $theory $supply $sort $start $depth $targets $relations $out)
-   (let $policies (gslt:append $given (gslt:allocation-policies $relations))
+(= (gslt:reach-program-write $policies $mode $path $theory $supply $sort $start $depth $targets $relations $out)
    (case (gslt:read-module-theory $path $theory)
      (((gslt:language $lang)
        (let $resolved (gslt:resolve-policies $policies $lang)
@@ -207,7 +202,7 @@
                         (gslt:write-readings $out $sort (LCons $starts $groups) (str:concat $text $tail))))
                      ($invalid $invalid))))))))
           ((Refusal $class $name) (gslt:refusal $class $name))))))
-      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what))))))
+      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
 ; A run owns one current term. If the spelling admits several starts,
 ; consuming one common atom selects exactly one of them for this run.
 (= (gslt:run-options $i LNil) LNil)
@@ -221,8 +216,7 @@
       ($many (LCons "(beginRun)" (gslt:run-options 1 $many))))))
 (= (tcalc:gslt-run-write $path $theory $supply $sort $start $relations $out)
    (tcalc:gslt-run-write-with LNil $path $theory $supply $sort $start $relations $out))
-(= (tcalc:gslt-run-write-with $given $path $theory $supply $sort $start $relations $out)
-   (let $policies (gslt:append $given (gslt:allocation-policies $relations))
+(= (tcalc:gslt-run-write-with $policies $path $theory $supply $sort $start $relations $out)
    (case (gslt:read-module-theory $path $theory)
      (((gslt:language $lang)
        (let $resolved (gslt:resolve-policies $policies $lang)
@@ -239,7 +233,7 @@
                         (gslt:write-readings $out $sort (LCons $starts LNil) (str:concat $text (gslt:lines-text $lines)))))
                      ($invalid $invalid))))))))
           ((Refusal $class $name) (gslt:refusal $class $name))))))
-      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what))))))
+      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
 ; A program asking whether TERM, in module notation, has SORT under the binder CONTEXT (a list of
 ; sorts, innermost first), under the typing policy: a marker (typed) once it has.
 ; (tcalc:gslt-written OUT) or the refusal.

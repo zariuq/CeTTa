@@ -545,7 +545,7 @@ bool tc_compiled_rule(TcCompiled *s, const TcRule *rule, TcAsk ask, uint32_t fre
         if (!placement_ok(s, rule->make[i])) return false;
     for (uint32_t i = 0; i < rule->checks; ++i) {
         TcCheck check = rule->check[i];
-        if (check.kind == TC_CHECK_ABSENT || check.kind == TC_CHECK_COUNT || check.kind == TC_CHECK_QUERY) {
+        if (tc_check_reads_space(check.kind)) {
             if (!placement_ok(s, check.left)) return false;
             if (where(s, check.left) == s->work) s->work_observed = true;
         }

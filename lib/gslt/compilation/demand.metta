@@ -145,8 +145,7 @@
         (none
           (case (gslt:clauses-of $policies (gslt:erase-language (gslt:with-declarations $formed)) $supply)
             (((Ok $clauses)
-              (Ok (gslt:append $clauses (gslt:append (gslt:search-clauses $policies $lang)
-                                                    (gslt:allocation-clauses $policies $lang)))))
+              (Ok (gslt:append $clauses (gslt:search-clauses $policies $lang))))
              ($refused $refused))))))))
 
 ; A dead root still has to be a legal source rule. Check its original binding

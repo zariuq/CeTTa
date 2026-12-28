@@ -162,6 +162,23 @@ def test_single_cancellation(binary: Path, work: Path) -> None:
         "(outcome (Res (Wrap (u. (Body u)))))"
     ], res_b.stdout
     check_differential(binary, "cancel_with_binder", prog_bind, work)
+    mixed = """(step one)
+(space multiset)
+(normal-cancel (F (G $x)) $x)
+(transform R (take (Wrap (bag $x $y))) (read (Tag (set $x))) (make (Pair $x $y)))
+(Wrap (bag (F (G a)) b)) (Tag (set (F (G b))))
+"""
+    pair = run_tcalc(binary, mixed, work=work)
+    assert extract_lines(pair.stdout, "(outcome") == ["(outcome (Pair b a) (Tag (set b)))"], pair.stdout
+    check_differential(binary, "cancellation_and_members", mixed, work)
+    heads = """(step one)
+(normal-cancel (F (G $x)) $x)
+(transform Read (take (Subject ($h $x))) (make (Found $h $x)))
+(Subject (F (G (H a)))) (Subject (F b))
+"""
+    seen = run_tcalc(binary, heads, work=work)
+    assert extract_lines(seen.stdout, "(outcome") == ["(outcome (Found F b) (Found H a))"], seen.stdout
+    check_differential(binary, "canonical_head", heads, work)
     print("[PASS] (a) single cancellation (static, dynamic, reverse-inert, ground make, =/!=/</<=+ checks, binders)")
 
 
@@ -486,16 +503,16 @@ def test_refusals(binary: Path, work: Path) -> None:
 (transform R (take (A)) (count 0 (Tag (Bag $x))) (make (B)))
 """, None),
         ("2e_builtin_bag_in_take", """(step one) (space multiset)
-(normal-cancel (F (G $x)) $x)
+(normal-carrier Bag bag flatten (unit (Z)) open)
 (transform R (take (Wrap (bag $x))) (make $x))
 """, None),
         ("2f_builtin_set_in_read", """(step one) (space multiset)
-(normal-cancel (F (G $x)) $x)
+(normal-carrier Bag bag flatten (unit (Z)) open)
 (transform R (take (A)) (read (Wrap (set $x))) (make (B)))
 """, None),
         # 3. Dynamic variable head in pattern
         ("3_dynamic_var_head", """(step one) (space multiset)
-(normal-cancel (F (G $x)) $x)
+(normal-carrier Bag bag flatten (unit (Z)) open)
 (transform R (take ($f $x)) (make (A)))
 """, None),
         # 4. Top-level pattern matches open carrier unit

@@ -7,3 +7,8 @@
 !(== (collapse $x) (collapse $y))
 !(== (collapse (fresh)) (collapse (fresh)))
 !(assertEqual (pass $n) $n)
+!(pair (collapse (Error (a $x) x)) $x)
+!(== (collapse (Error (a $x) x)) (collapse (Error (a $y) x)))
+!(== (collapse (Error (a $x) x)) (collapse (Error (a $x) x)))
+!(== (collapse (assertEqualMsg 1 2 $a)) (collapse (assertEqualMsg 1 2 $a)))
+!(collapse (superpose ((Error x y) y)))

@@ -2795,6 +2795,33 @@ static bool main_load_planned_declaration_block(
     return ok;
 }
 
+/* Under type-check auto, one valid typing admits a form. Otherwise
+ * report the errors in derivation order, without running the form. */
+static bool main_he_check_form(Space *space, Arena *arena, Atom *form,
+                               const CettaProfile *profile, bool adding,
+                               ResultSet *errors) {
+    result_set_init(errors);
+    if (profile->id == CETTA_PROFILE_HE_DTT) {
+        if (adding) eval_he_dtt_added_errors(space, arena, form, errors);
+        else eval_he_dtt_query_errors(space, arena, form, errors);
+        return true;
+    }
+    SpaceHeTypings read;
+    space_he_observed_typings(space, arena, form, &read);
+    bool ok = !read.exhausted;
+    if (!ok) {
+        fputs("error: out of memory checking HE form\n", stderr);
+    } else if (!read.type_count) {
+        if (read.limited)
+            result_set_add(errors, he_type_search_limit_error(arena, form));
+        else
+            for (uint32_t j = 0; j < read.error_count; j++)
+                result_set_add(errors, read.errors[j]);
+    }
+    space_he_typings_free(&read);
+    return ok;
+}
+
 /* A form of the program is done, and what it made for itself goes. */
 static void main_form_ends(CettaRuntimeSession *runtime, Arena *eval_arena,
                            HashConsTable *hashcons) {
@@ -5697,15 +5724,15 @@ petta_next_slice:
                 prime_arith_oracle_query_begin();
             Atom *administrative = g_durable_admin && !turn
                 ? cetta_library_durable_admin(&runtime.libraries, &eval_arena, expr) : NULL;
-            /* he-dtt under automatic type checking: HE's runner types the
-             * query first and answers an ill-typed one by its errors. */
             bool refused_query = false;
             if (!administrative && !turn && lang->id == CETTA_LANGUAGE_HE && profile &&
-                profile->id == CETTA_PROFILE_HE_DTT &&
                 runtime.libraries.session.options.type_check_auto) {
-                result_set_init(&rs);
-                refused_query = eval_he_dtt_query_errors(
-                    &runtime.space, &eval_arena, expr, &rs) != 0u;
+                if (!main_he_check_form(&runtime.space, &eval_arena, expr, profile, false, &rs)) {
+                    result_set_free(&rs);
+                    rc = 1;
+                    goto cleanup;
+                }
+                refused_query = rs.len != 0;
                 if (!refused_query) result_set_free(&rs);
             }
             if (turn) {
@@ -6027,8 +6054,11 @@ petta_next_slice:
             continue;
         }
 
+        /* Each checked form sees the declarations preceding it. */
+        bool check_form = lang->id == CETTA_LANGUAGE_HE && profile &&
+            runtime.libraries.session.options.type_check_auto;
         int block_end = i + 1;
-        while (block_end < n &&
+        while (!check_form && block_end < n &&
                !main_document_exec_at(
                    cetta_library_context_universe(&runtime.libraries), atom_ids,
                    n, block_end, NULL, NULL)) {
@@ -6075,41 +6105,22 @@ petta_next_slice:
         bool planned =
             runtime.libraries.prime_relational_plan_enabled ||
             (lang->id == CETTA_LANGUAGE_HE && runtime.libraries.petta_program);
-        /* HE's dependent typing checks each form as it is added, after the
-         * forms before it, and reports a refused form in its place. */
-        if (lang->id == CETTA_LANGUAGE_HE && profile &&
-            profile->id == CETTA_PROFILE_HE_DTT &&
-            runtime.libraries.session.options.type_check_auto) {
-            bool refused_form = false;
-            for (; i < block_end && !refused_form; i++) {
-                Atom *atom = term_universe_get_pinned_atom(
-                    cetta_library_context_universe(&runtime.libraries),
-                    atom_ids[i]);
-                ResultSet errors;
-                result_set_init(&errors);
-                if (eval_he_dtt_added_errors(&runtime.space, &eval_arena, atom,
-                                             &errors)) {
-                    write_results(output_spool, &errors, lang->id, profile);
-                    refused_form = true;
-                } else if (!(planned
-                        ? main_load_planned_declaration_block(
-                              runtime.libraries.petta_program, &runtime.space,
-                              cetta_library_context_universe(&runtime.libraries),
-                              atom_ids + i, 1)
-                        : space_add_atom_ids_batch(&runtime.space,
-                                                   atom_ids + i, 1))) {
-                    fprintf(stderr, "error: could not load declaration block\n");
-                    result_set_free(&errors);
-                    rc = 1;
-                    goto cleanup;
-                }
+        if (check_form) {
+            Atom *atom = term_universe_get_pinned_atom(
+                cetta_library_context_universe(&runtime.libraries), atom_ids[i]);
+            ResultSet errors;
+            if (!main_he_check_form(&runtime.space, &eval_arena, atom, profile, true, &errors)) {
                 result_set_free(&errors);
+                rc = 1;
+                goto cleanup;
             }
-            if (refused_form) {
+            if (errors.len) {
+                write_results(output_spool, &errors, lang->id, profile);
+                result_set_free(&errors);
                 stop_document_sequence = error_answer_ended = true;
                 break;
             }
-            continue;
+            result_set_free(&errors);
         }
         bool loaded = planned
             ? main_load_planned_declaration_block(

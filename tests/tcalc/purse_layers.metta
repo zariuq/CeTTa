@@ -1,7 +1,6 @@
 ; A layer makes the theory that stands beside it in purse_layers.module, written by hand, and its terms pay for their
 ; steps. Below stands what is refused, with the reason and the place.
-!(import! &self "../../lib/tcalc_gslt_family.metta")
-!(import! &self "../../lib/tcalc_gslt_transport.metta")
+!(import! &self "../../lib/tcalc_gslt_transform.metta")
 
 (= (purses:module) "tests/tcalc/purse_layers.module")
 (= (purses:words) "tests/tcalc/purse_layers_in_words.module")
@@ -21,18 +20,12 @@
 !(purses:compare (purses:words) "Purse" "PurseByHand")
 
 ; All steps of a term, each where it ends, and whether these are all
-(= (purses:ends LNil) ())
-(= (purses:ends (LCons $line $lines))
-   (let $more (purses:ends $lines)
-     (case $line
-       (((successor $end $witness) (cons-atom $end $more))
-        ((successors $said $work) (cons-atom $said $more))
-        ($other (cons-atom $other $more))))))
 (= (purses:each $sort $text $terms)
    (if (== $terms ()) ()
        (let* ((($term $more) (decons-atom $terms))
-              ($told (gslt:tuple-list (gslt:run-stage-goal $text (successors $sort $term) "budget=32000")))
-              ($ends (purses:ends $told)) ($_ (println! ($term $ends))))
+              (($verdict $answers) (gslt:focus-successors $text $sort $term "budget=32000"))
+              ($ends (gslt:list-to-tuple (gslt:append $answers (LCons $verdict LNil))))
+              ($_ (println! ($term $ends))))
          (purses:each $sort $text $more))))
 (= (purses:steps $theory $sort $terms)
    (let* (((Compiled $rules $frames $text) (purses:program (purses:module) $theory)) ($_ (println! (theory $theory))))
@@ -52,21 +45,17 @@
 ; The rewrite ParCong of rho is a context, also where the language writes it in its own notation. So a run of rho comes to
 ; its end, and one of rho with coins, too, because the layer has left ParCong out. As a condition it would be tried at each of
 ; the names x, @*x, @*@*x and so on, which are all equal.
-(= (purses:run $text $process)
-   (let $told (gslt:tuple-list (gslt:run-stage-goal $text $process "budget=32000")) (println! (run $process (purses:final $told)))))
-(= (purses:final LNil) ())
-(= (purses:final (LCons $line $lines))
-   (let $more (purses:final $lines)
-     (case $line
-       (((outcome $end) (cons-atom $end $more))
-        ((explored $states $work (finished $all) $cycle) (cons-atom (finished $all) $more))
-        ($other $more)))))
+(= (purses:run $sort $text $process)
+   (let* ((($verdict $ends) (gslt:focus-ends $text $sort $process "budget=32000"))
+          ($ok (== $verdict complete))
+          ($found (gslt:list-to-tuple (gslt:append $ends (LCons (finished $ok) LNil)))))
+     (println! (run $process $found))))
 !(let (Compiled $rules $frames $text) (purses:program (purses:words) "Steps")
-   (let $_ (purses:run $text ("Par" ("Input" ("Quote" ("Zero")) (x. ("Drop" x))) ("Output" ("Quote" ("Drop" ("Quote" ("Zero")))) ("Zero"))))
-     (purses:run $text ("Par" ("Input" ("Quote" ("Zero")) (x. ("Drop" x))) ("Output" ("Quote" ("Zero")) ("Zero"))))))
+   (let $_ (purses:run "Proc" $text ("Par" ("Input" ("Quote" ("Zero")) (x. ("Drop" x))) ("Output" ("Quote" ("Drop" ("Quote" ("Zero")))) ("Zero"))))
+     (purses:run "Proc" $text ("Par" ("Input" ("Quote" ("Zero")) (x. ("Drop" x))) ("Output" ("Quote" ("Zero")) ("Zero"))))))
 !(let (Compiled $rules $frames $text) (purses:program (purses:words) "Coined")
-   (let $_ (purses:run $text ("Paid" ("Par" ("Input" ("Quote" ("Zero")) (x. ("Drop" x))) ("Output" ("Quote" ("Zero")) ("Zero"))) ("Coin" ("None"))))
-     (purses:run $text ("Paid" ("Par" ("Input" ("Quote" ("Zero")) (x. ("Drop" x))) ("Output" ("Quote" ("Zero")) ("Zero"))) ("None")))))
+   (let $_ (purses:run "Account" $text ("Paid" ("Par" ("Input" ("Quote" ("Zero")) (x. ("Drop" x))) ("Output" ("Quote" ("Zero")) ("Zero"))) ("Coin" ("None"))))
+     (purses:run "Account" $text ("Paid" ("Par" ("Input" ("Quote" ("Zero")) (x. ("Drop" x))) ("Output" ("Quote" ("Zero")) ("Zero"))) ("None")))))
 
 (= (purses:refused $theory)
    (println! (case (purses:program (purses:module) $theory)

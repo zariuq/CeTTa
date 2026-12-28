@@ -98,6 +98,15 @@ static bool marked(const TcRetainer *r, size_t id) {
     return (r->bits[id >> 3] & (1u << (id & 7))) != 0;
 }
 
+/* Constructor identities are weak references. A recycled ID can denote
+ * ordinary data on the very next insertion. */
+static void forget_discarded_heads(TcTerms *t, const TcRetainer *r) {
+    TcTerm *heads[] = {&t->clauses_head, &t->rest_head, &t->await_head, &t->whenever_head,
+                       &t->quote_head, &t->drop_head, &t->rewrite_label, &t->rewrite_head};
+    for (size_t i = 0; i < sizeof heads / sizeof *heads; ++i)
+        if (*heads[i] && !marked(r, *heads[i])) *heads[i] = 0;
+}
+
 static bool mark(TcRetainer *r, TcTerm id) {
     const TcTerms *t = r->terms;
     if (!id || id >= t->nodes) return false;
@@ -434,15 +443,7 @@ static bool collect(TcTerms *t, size_t pinned, TcEnumerateRoots enumerate,
         }
     }
     t->indexed = indexed;
-    /* These cached constructor numbers are weak references. */
-    if (t->clauses_head && !marked(&r, t->clauses_head)) t->clauses_head = 0;
-    if (t->rest_head && !marked(&r, t->rest_head)) t->rest_head = 0;
-    if (t->await_head && !marked(&r, t->await_head)) t->await_head = 0;
-    if (t->whenever_head && !marked(&r, t->whenever_head)) t->whenever_head = 0;
-    if (t->quote_head && !marked(&r, t->quote_head)) t->quote_head = 0;
-    if (t->rewrite_label && !marked(&r, t->rewrite_label)) t->rewrite_label = 0;
-    if (t->rewrite_head && !marked(&r, t->rewrite_head)) t->rewrite_head = 0;
-    if (t->drop_head && !marked(&r, t->drop_head)) t->drop_head = 0;
+    forget_discarded_heads(t, &r);
     /* The names that a term was written with go with it. */
     for (size_t i = 1; i < t->nodes && i < t->spelling_cap; ++i)
         if (i >= extent || t->node[i].kind == TC_RECYCLED_NODE) t->spelling[i] = 0;
@@ -629,6 +630,7 @@ bool tc_terms_collect_new(TcTerms *t, TcTermsMark *mark, TcEnumerateRoots enumer
             node->value = tc_expression_word(tc_expression_label(node->value), (TcTerm)i);
     }
     thin_index(t, &r, first, extent);
+    forget_discarded_heads(t, &r);
     t->items = r.nitem;
     t->bytes = r.nbyte;
     t->nodes = extent;

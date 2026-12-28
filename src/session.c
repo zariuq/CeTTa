@@ -218,6 +218,10 @@ static bool cetta_eval_option_store(CettaEvaluatorOptions *options,
     entry->kind = kind;
     entry->int_value = int_value;
     copy_setting_string(entry->repr, sizeof(entry->repr), repr);
+    if (strcmp(key, "type-check") == 0) {
+        options->type_check_auto = kind == CETTA_EVAL_OPTION_VALUE_SYMBOL &&
+            strcmp(entry->repr, "auto") == 0;
+    }
     if (strcmp(key, "type-judgments") == 0) {
         unsigned mode = strcmp(entry->repr, "resolved") == 0
                 ? CETTA_HE_TYPE_JUDGMENTS_RESOLVED
@@ -948,7 +952,6 @@ const CettaEvalOptionEntry *cetta_evaluator_options_find(const CettaEvaluatorOpt
 bool cetta_eval_session_set_type_check_auto(CettaEvalSession *session, bool enabled) {
     if (!session) return false;
     SESSION_SETTINGS_CHANGE();
-    session->options.type_check_auto = enabled;
     return cetta_eval_option_store(&session->options, "type-check",
                                    CETTA_EVAL_OPTION_VALUE_SYMBOL,
                                    enabled ? "auto" : "off", 0);

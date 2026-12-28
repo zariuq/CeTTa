@@ -32,6 +32,7 @@ typedef enum {
     TC_EXPRESSION, /* an ordered tuple (t1 ... tn), n >= 0                    */
     TC_BINDING,    /* the private head of a binding form                         */
     TC_BIG_INTEGER, /* canonical signed decimal, outside the 64-bit range       */
+    TC_ISSUED,     /* a rigid name in this run, with no constructor in input   */
 } TcKind;
 
 static inline bool tc_kind_has_bytes(TcKind kind) {
@@ -84,6 +85,9 @@ typedef enum {
     TC_CHECK_QUERY,  /* a predicate query: the atoms that match left are the
                         same atoms at every solution (Core.lean: a collect
                         pattern and the occurrences it claims to see)      */
+    TC_CHECK_ANY,    /* some present occurrence matches at every solution */
+    TC_CHECK_PROJECT, /* collect (x. P) into right, once per occurrence   */
+    TC_CHECK_ISSUE, /* left receives a reservation from the step's ledger */
     /* The guards: a predicate on the values the rule's patterns bind, which
      * reads no atom.  Each holds at every solution or the match is not
      * admitted. */
@@ -92,6 +96,14 @@ typedef enum {
     TC_CHECK_LESS,       /* left < right, as integers                      */
     TC_CHECK_LESS_EQUAL, /* left <= right, as integers                     */
 } TcCheckKind;
+
+static inline bool tc_check_reads_space(TcCheckKind kind) {
+    return kind == TC_CHECK_ABSENT || kind == TC_CHECK_COUNT || kind == TC_CHECK_QUERY ||
+           kind == TC_CHECK_ANY || kind == TC_CHECK_PROJECT;
+}
+static inline bool tc_check_binds(TcCheckKind kind) {
+    return kind == TC_CHECK_PROJECT || kind == TC_CHECK_ISSUE;
+}
 /* An operand of < or <= is an integer: a term whose value is an integer
  * term, or a sum written (+ A B) in the rule, of two such terms (A and B no
  * sums), computed exactly.  A value that is not an integer (an unknown, a

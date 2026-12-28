@@ -1,11 +1,15 @@
-; Interpret an authored rewrite as one scoped Transform rule. A pure
-; congruence rule declares a frame of the same step.
-; Judgments and scoped rules share the lowering of premises and typed endpoints.
+; Resolve the source once. The compiler emits space transforms for
+; judgments, constructor contexts and reactions on whole spaces.
 !(import! &self "tcalc_gslt_declared.metta")
 !(import! &self "gslt/execution/transform.metta")
 !(import! &self "gslt/compilation/judgments.metta")
 !(import! &self "gslt/compilation/syntax.metta")
 !(import! &self "gslt/compilation/direct_output.metta")
+!(import! &self "gslt/compilation/space_program.metta")
+!(import! &self "gslt/compilation/support.metta")
+!(import! &self "gslt/compilation/equational_steps.metta")
+!(import! &self "gslt/compilation/steps.metta")
+!(import! &self "gslt/compilation/prices.metta")
 !(import! &self "gslt/compilation/scoped_rules.metta")
 !(import! &self "gslt/compilation/quasiquotation.metta")
 !(import! &self str)

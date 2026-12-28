@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Verify generic space-program recognition, derivation, execution, and refusals."""
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import re
 import subprocess
+
+from check_transform_steps import alpha
+from transform_program import trees
 
 ROOT = Path(__file__).resolve().parents[2]
 SPACE_PROGRAM_IMPL = ROOT / "lib/gslt/compilation/space_program.metta"
@@ -1032,6 +1036,27 @@ def compile_module(binary, lang, mode, module_path, out_path, terms=()):
     return status_file.read_text(encoding="utf-8")
 
 
+def check_binding_fields(binary):
+    # Neither X nor Y has a closed constructor. The first field of Pair
+    # binds X, but its sibling still needs a closed X.
+    code = '''!(import! &self "lib/tcalc_gslt_space_program.metta")
+!(let $terms (gslt:tuple-list (
+    (grule "Id" "I" (LCons (pabs none "f" (tarrow (tbase "X") (tbase "X"))) LNil) none bare)
+    (grule "First" "P" (LCons (psimple "f" (tarrow (tbase "X") (tarrow (tbase "Y") (tbase "X")))) LNil) none bare)
+    (grule "Const" "K" (LCons (psimple "f" (tarrow (tbase "X") (tbase "P"))) LNil) none bare)
+    (grule "Pair" "Bad" (LCons (psimple "f" (tarrow (tbase "X") (tbase "X")))
+                           (LCons (psimple "x" (tbase "X")) LNil)) none bare)
+    (grule "Wrong" "N" (LCons (psimple "f" (tarrow (tbase "X") (tbase "Y"))) LNil) none bare)))
+   (let $ss (space-program:inhabited-sorts $terms)
+     (if (and (== (gslt:length $ss) 3)
+              (gslt:all-member (gslt:tuple-list ("I" "P" "K")) $ss))
+         FieldsOK (Unexpected $ss))))'''
+    for lang in ("petta", "he"):
+        out = run_seq([str(binary), "--lang", lang, "-e", code])
+        assert out.splitlines()[-1].strip("[]") == "FieldsOK", (lang, out)
+    print("[PASS] Function fields admit projections and constants, with independent scopes")
+
+
 def run_tcalc(binary, tcalc_path, profile=None):
     cmd = [str(binary), "--lang", "tcalc"]
     if profile:
@@ -1088,13 +1113,32 @@ def guarded_programs(binary, work, module, terms):
 
 
 def judgment_step(binary, work, text, sort, before, after, *, allowed):
-    """Ask the ordinary rewrite rule with its real inference premises."""
+    """Compare the public compiler's one-step relation to the stated edge.
+
+    The guarded examples consume their sole trigger. Exhausting the graph
+    visits the source alone or the source and its sole successor.
+    """
+    carrier = {"World": "Bag", "Room": "RoomBag", "Store": "Events"}[sort]
+    assert f"(normal-carrier {carrier} bag " in text, (sort, text[:200])
+
+    def notation(term):
+        # These fixtures use capitals for ordinary heads. Reserved labels,
+        # including the literal constructor "x0", stay quoted.
+        return re.sub(r'"([A-Z][A-Za-z]*)"', r'\1', term)
+
+    def members(fields):
+        return Counter(alpha(item) for item in fields)
+
+    [source], [target] = trees(notation(before)), trees(notation(after))
+    assert source[0] == target[0] == carrier, (source, target)
     program = work / "guarded-claim.tcalc"
-    goal = f'(prove "{sort}" {before} ~> {after})'
-    program.write_text(f"{text}\n{goal}\n", encoding="utf-8")
-    log = run_tcalc(binary, program)
-    verdict = "proved" if allowed else "refused"
-    assert log.splitlines()[-1].startswith(f"(proof {verdict} "), (goal, log)
+    program.write_text(f"{text}\n{notation(before)}\n", encoding="utf-8")
+    _, outcome, summary = trees(run_tcalc(binary, program))
+    assert outcome[0] == "outcome" and summary[0] == "explored", (before, outcome, summary)
+    assert ["finished", "true"] in summary and ["cycle", "false"] in summary, summary
+    assert ["states", "1"] in summary or ["states", "2"] in summary, summary
+    step = ["states", "2"] in summary and members(outcome[1:]) == members(target[1:])
+    assert step == allowed, (sort, before, after, allowed, outcome)
 
 
 def guarded_runs(binary, work, rules, bags, outcomes):
@@ -1274,6 +1318,8 @@ def check_guard_dependencies(binary, work):
     terms = ['{' + listener + ', "Hold"("Fired")}', '{"Listen"(^a."Listen"(^b."Fired")), "Fired"}']
     judgments, rules, bags = guarded_programs(binary, work, module, terms)
     assert "(@apply $p x2 x3 x0 x1)" in rules, rules
+    heard = '("Listen" (a. (aa. ("Listen" (b. (bb. ("Tag" a)))))))'
+    made = '("Hold" ("Block" (z. (zz. ("Block" (x. (xx. ("Tag" x))))))))'
     judgment_step(binary, work, judgments, "Store", f'("Events" {heard} ("Hold" ("Fired")))',
                   f'("Events" {made} ("Hold" ("Fired")))', allowed=True)
     constant = heard.replace('("Tag" a)', '("Fired")')
@@ -1785,6 +1831,7 @@ def main():
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     check_generic_purity()
+    check_binding_fields(binary)
     check_rho(binary, work)
     check_petri(binary, work)
     check_iter_poll(binary, work)

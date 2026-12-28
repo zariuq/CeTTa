@@ -19,7 +19,7 @@
 #   notation, the atoms of relations, and the labels of the supply; the program's run reaches every
 #   term within that many moves of the start, and NAME.expected says which targets it reaches and
 #   whether a term with a move left takes a step.  Optional lines: "typing T" and "search S", the
-#   policies; "allocate R", a relation backed by allocation; "marker NAME PATTERN", a rule making
+#   policies; "marker NAME PATTERN", a rule making
 #   (marker NAME) once an atom matching the tcalc PATTERN is made, NAME.expected saying whether it is;
 # - NAME.query: the same, written as a query (it stops once every target is reached), and
 #   NAME.expected says whether (found) is made and which targets are reached;
@@ -140,6 +140,15 @@ done
 gslt=$here/gslt
 gwork=$work/gslt
 mkdir -p "$gwork"
+# The four disclosure cases use one persistent space with native binders.
+python3 -B - "$bin" "$gwork" <<'PYTHON'
+import sys
+from pathlib import Path
+sys.path.insert(0, "tests/tcalc")
+from check_transform_steps import allocation
+binary, work = map(Path, sys.argv[1:])
+allocation(binary.resolve(), [binary.resolve(), "--lang", "tcalc"], work.resolve())
+PYTHON
 q() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }   # the contents of a MeTTa string
 field() { sed -n "s/^$1 //p" "$2"; }
 strings() {   # strings LINES: the lines, in order, as a MeTTa list of strings
@@ -168,15 +177,10 @@ policies() {   # policies CASE [SEARCH]: its typing and search lines as a MeTTa 
     s=${2:-$(field search "$1")}; [ -n "$s" ] && out="(LCons (search $s) $out)"
     printf '%s' "$out"
 }
-backed() {   # backed CASE: its relation atoms, after its allocated relations
-    out=$(relations "$1")
-    for r in $(field allocate "$1"); do out="(LCons (allocate \"$(q "$r")\") $out)"; done
-    printf '%s' "$out"
-}
 reach_program() {   # reach_program CASE OUT KIND [SEARCH]: the reach (or query) program of a case
     cat > "$2.metta" <<EOT
 !(import! &self "$root/lib/tcalc_gslt.metta")
-!(tcalc:gslt-$3-write-with $(policies "$1" "${4:-}") "$root/$gslt/$(field module "$1")" "" $(strings "$(field supply "$1")") "$(field sort "$1")" "$(q "$(field start "$1")")" $(field depth "$1") $(strings "$(field target "$1")") $(backed "$1") "$2.tcalc")
+!(tcalc:gslt-$3-write-with $(policies "$1" "${4:-}") "$root/$gslt/$(field module "$1")" "" $(strings "$(field supply "$1")") "$(field sort "$1")" "$(q "$(field start "$1")")" $(field depth "$1") $(strings "$(field target "$1")") $(relations "$1") "$2.tcalc")
 EOT
     got=$("$bin" "$2.metta" 2>&1 | tail -1)
     case $got in
@@ -259,7 +263,7 @@ for c in "$gslt"/*.observe; do
     else call="tcalc:gslt-observe $(field observe "$c")"; fi
     cat > "$gwork/$n.metta" <<EOT
 !(import! &self "$root/lib/tcalc_gslt_observe.metta")
-!($call "$root/$gslt/$(field module "$c")" "" $(strings "$(field supply "$c")") "$(field sort "$c")" "$(q "$(field start "$c")")" $(backed "$c"))
+!($call "$root/$gslt/$(field module "$c")" "" $(strings "$(field supply "$c")") "$(field sort "$c")" "$(q "$(field start "$c")")" $(relations "$c"))
 EOT
     "$bin" "$gwork/$n.metta" 2>&1 | tail -1 > "$gwork/$n.out"
     if cmp -s "$gwork/$n.out" "$gslt/$n.expected"; then greached=$((greached + 1));

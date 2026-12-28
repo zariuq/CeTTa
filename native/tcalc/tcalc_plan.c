@@ -216,6 +216,7 @@ static void term_relation(const TcTerms *t, TcTerm term, uint32_t *head, uint32_
     *length = 0;
     if (n.kind == TC_LOCAL) { *head = PLAN_OPEN; return; }
     if (n.kind != TC_EXPRESSION || n.length == 0) return;
+    if (tc_builtin_collection_kind(t, term_item(t, n.start))) { *head = PLAN_OPEN; return; }
     if (term_node(t, term_item(t, n.start)).kind != TC_SYMBOL) { *head = PLAN_OPEN; return; }
     *head = term_item(t, n.start);
     *length = n.length;
@@ -229,6 +230,12 @@ static void places_below(const TcTerms *t, TcTerm term, uint32_t path, uint32_t 
                          TcTerm *at, uint32_t *n) {
     if (*n == PLAN_PLACES) return;
     TcNode tn = term_node(t, term);
+    if (tn.kind == TC_EXPRESSION && tn.length) {
+        TcTerm head = term_item(t, tn.start);
+        /* An open head may become a bag. Its written member positions
+         * cannot be used to discard a candidate before selection. */
+        if (!tc_ground(t, head) || tc_builtin_collection_kind(t, head)) return;
+    }
     if (tc_binder_tag(t, term) != TC_SYNTAX || (tn.ground && depth == 3 && tc_has_binding(t, term))) return;
     if (tn.kind == TC_LOCAL || (tn.ground && (tn.kind != TC_EXPRESSION || tn.length == 0 || depth == 3))) {
         paths[*n] = path;

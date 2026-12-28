@@ -3,6 +3,8 @@
 ; the results of its second part if the first one has none.
 
 ; Numbers and truth.
+(numeric-operation! + - * / % <)
+(numeric-constant! pi e inf -inf nan epsilon cputime random_float)
 (= (+ $a $b) (host! + $a $b))
 (= (- $a $b) (host! - $a $b))
 (= (* $a $b) (host! * $a $b))
@@ -12,9 +14,14 @@
 (= (> $a $b) (host! < $b $a))
 (= (<= $a $b) (not (host! < $b $a)))
 (= (>= $a $b) (not (host! < $a $b)))
+(= (min $a $b) (if (< $a $b) $a (if (< $b $a) $b (tell! tied-number $a $b))))
+(= (max $a $b) (if (< $a $b) $b (if (< $b $a) $a (tell! tied-number $a $b))))
 (= (== $a $b) (host! == $a $b))
+(= (=alpha $a $b) (alike! $a $b))
+(= (id $x) $x)
 (= (!= $a $b) (not (host! == $a $b)))
 (= (= $a $b) (unify! $a $b))
+(= (=? $a $b) (host! =? $a $b))
 (= (is-var $a) (host! is-var $a))
 (= (is-expr $a) (host! is-expr $a))
 (= (is-ground $a) (host! is-ground $a))
@@ -30,7 +37,16 @@
 (= (or true false) true)
 (= (or false true) true)
 (= (or false false) false)
+(= (xor true true) false)
+(= (xor true false) true)
+(= (xor false true) true)
+(= (xor false false) false)
+(= (implies true true) true)
+(= (implies true false) false)
+(= (implies false true) true)
+(= (implies false false) true)
 (= (get-metatype $a) (tell! get-metatype $a))
+(= (get-type $a) (tell! get-type $a))
 
 ; Alternatives.
 (= (superpose (cons $x $r)) $x)
@@ -41,6 +57,11 @@
 (= (cons $x $r) (host! cons $x $r))
 (= (cons-atom $x $r) (cons $x $r))
 (= (decons-atom (cons $x $r)) (quote ($x $r)))
+(= (first-from-pair (cons $x (cons $y ()))) $x)
+(= (second-from-pair (cons $x (cons $y ()))) $y)
+(= (first $pair) (first-from-pair $pair))
+(= (last (cons $x ())) $x)
+(= (last (cons $x (cons $y $r))) (last (cons $y $r)))
 (= (car-atom $l) (case $l (((cons $x $r) $x) ($o ()))))
 (= (cdr-atom $l) (case $l (((cons $x $r) $r) ($o ()))))
 (= (size-atom $l) (or-else! (size! $l) ()))
@@ -52,13 +73,54 @@
 (= (index-atom (cons $x $r) $i) (if (host! positive $i) (index-atom $r (- $i 1))))
 (= (union-atom () $b) $b)
 (= (union-atom (cons $x $r) $b) (cons $x (union-atom $r $b)))
+(= (append $a $b) (union-atom $a $b))
+(= (map-atom () $f) ())
+(= (map-atom (cons $x $xs) $f) (cons ($f $x) (map-atom $xs $f)))
+(= (foldl-atom () $acc $f) $acc)
+(= (foldl-atom (cons $x $xs) $acc $f) (foldl-atom $xs ($f $acc $x) $f))
+(= (filter-atom () $f) ())
+(= (filter-atom (cons $x $xs) $f)
+   (if (or-else! (once (let true ($f $x) true)) false)
+       (cons $x (filter-atom $xs $f))
+       (filter-atom $xs $f)))
+(= (min-atom $l) (if (is-expr $l) (minimum! $l) ()))
+(= (max-atom $l) (if (is-expr $l) (maximum! $l) ()))
+(= (minimum! (cons $x $xs)) (foldl-atom $xs (min $x $x) min))
+(= (maximum! (cons $x $xs)) (foldl-atom $xs (max $x $x) max))
+; Consume only the first unifying occurrence on the right. The remaining
+; occurrences stay in order for the next element on the left.
+(= (select-one! $x (cons $y $r)) (if (= $x $y) $r (cons $y (select-one! $x $r))))
+(= (intersection-atom $a $b) (or-else! (select-list! true $a $b) ()))
+(= (subtraction-atom $a $b) (select-list! false $a $b))
+(= (select-list! $keep () $b) ())
+(= (select-list! $keep (cons $x $r) $b)
+   (case (select-one! $x $b)
+     ((Empty (if $keep (select-list! true $r $b) (cons $x (select-list! false $r $b))))
+      ($rest (if $keep (cons $x (select-list! true $r $rest)) (select-list! false $r $rest))))))
 (= (reverse $l) (reverse! $l ()))
 (= (reverse! () $a) $a)
 (= (reverse! (cons $x $r) $a) (reverse! $r (cons $x $a)))
 (= (is-member $x $l) (or-else! (member! $x $l) false))
+(= (member $x $l) (member! $x $l))
 (= (member! $x (cons $x $r)) true)
 (= (member! $x (cons $y $r)) (member! $x $r))
+; This search unifies with the first match. A variable as the whole
+; needle only matches a variable. Nested variables can bind normally.
+(= (is-alpha-member $x $l) (or-else! (once (alpha-hit! $x $l)) false))
+(= (alpha-hit! $x (cons $y $r))
+   (if (if (is-var $x) (is-var $y) true) (if (= $x $y) true)))
+(= (alpha-hit! $x (cons $y $r)) (alpha-hit! $x $r))
+(= (exclude-item $x ()) ())
+(= (exclude-item $x (cons $y $r))
+   (if (== $x $y) (exclude-item $x $r) (cons $y (exclude-item $x $r))))
+(= (list_to_set $l) (unique! $l ()))
 (= (unique-atom $l) (or-else! (unique! $l ()) ()))
+(= (alpha-unique-atom $l) (or-else! (variants! $l ()) ()))
+(= (variants! () $s) ())
+(= (variants! (cons $x $r) $s)
+   (if (variant-seen! $x $s) (variants! $r $s) (cons $x (variants! $r (cons $x $s)))))
+(= (variant-seen! $x ()) false)
+(= (variant-seen! $x (cons $y $r)) (if (=alpha $x $y) true (variant-seen! $x $r)))
 (= (unique! () $s) ())
 (= (unique! (cons $x $r) $s) (if (seen! $x $s) (unique! $r $s) (cons $x (unique! $r (cons $x $s)))))
 (= (seen! $x ()) false)
@@ -72,9 +134,22 @@
 ; Spaces.  State cells and output are atoms in spaces, too.
 (= (import! $space $file) (tell! import! $space $file))
 (= (get-atoms $s) (match $s $a $a))
-(= (get-state $c) (or-else! (match &cells (cell $c $v) $v) (halt!)))
-(= (change-state! $c $v) (let $o (remove-atom &cells (cell $c $w)) (add-atom &cells (cell $c $v))))
-(= (new-space!) (let $n (+ 1 (or-else! (match &cells (cell &spaces $v) $v) 0)) (let $o (change-state! &spaces $n) (host! space $n))))
+(= (bind! $c (new-state $v)) (change-state! $c $v))
+(= (get-state $c)
+   (let $k (host! state-name $c)
+     (case (match (host! cells!) (cell $k $v) $v)
+       ((Empty (halt!))
+        ($x $x)))))
+(= (change-state! $c $v)
+   (let $_ (let $k (host! state-name $c)
+             (let $o (remove-atom (host! cells!) (cell $k $w))
+               (add-atom (host! cells!) (cell $k $v))))
+     true))
+(= (new-space!)
+   (let $n (+ 1 (or-else! (match (host! cells!) (spaces $v) $v) 0))
+     (let $o (let $r (remove-atom (host! cells!) (spaces $w))
+               (add-atom (host! cells!) (spaces $n)))
+       (host! space $n))))
 (= (println! $a) (add-atom &out $a))
 (= (test! $l $x)
    (let $a (case $l ((($b) $b) ($o $l)))
@@ -87,19 +162,18 @@
 (takes! add-atom $s $a)
 (takes! remove-atom $s $a)
 (takes! eval $e)
-(takes! =alpha $a $b)
 (takes! test $e $a)
 (takes! new-space)
 
-; What PeTTa has besides and the definition does not state.  A program that calls one of these has no derivation, nor
-; has one in which `tell!` finds nothing.
+; A call without a rule for these operations has no derivation.
+; In particular, reduce accepts an expression or a variable in the source.
 (arity-free! sqrt log cos sin)
-(unstated! tell! min max bind! @< @> =? @<= @>= xor implies exp first-from-pair second-from-pair
-   alpha-unique-atom repra parse readln! assert mm2-exec atom_concat atom_chars copy_term term_hash foldl first last
-   append sort member is-alpha-member exclude-item list_to_set maplist reduce get-mettatype decons py-call get-type concat sread #+ #- #* #div #// #mod #min #max #< #> #= #\\= set_hook
-   intersection-atom subtraction-atom id pow-math sqrt-math abs-math log-math trunc-math ceil-math floor-math round-math
-   sin-math cos-math tan-math asin-math random-int random-float acos-math atan-math isnan-math isinf-math min-atom
-   max-atom foldl-atom map-atom filter-atom current-time format-time library exists_file import_prolog_function Predicate
+(unstated! tell! reduce @< @> @<= @>= exp
+   repra parse readln! assert mm2-exec atom_concat atom_chars copy_term term_hash foldl
+   sort maplist get-mettatype decons py-call concat sread #+ #- #* #div #// #mod #min #max #< #> #= #\\= set_hook
+   pow-math sqrt-math abs-math log-math trunc-math ceil-math floor-math round-math
+   sin-math cos-math tan-math asin-math random-int random-float acos-math atan-math isnan-math isinf-math
+   current-time format-time library exists_file import_prolog_function Predicate
    callPredicate assertaPredicate assertzPredicate retractPredicate add-translator-rule! remove-translator-rule! argv
-   |-> and-then call catch chain cut foldall forall hyperpose once or-else prog1 progn sealed transaction
-   translatePredicate with_mutex trace! alpha-unique union intersection subtraction)
+   |-> call foldall forall hyperpose sealed transaction
+   translatePredicate with_mutex trace!)

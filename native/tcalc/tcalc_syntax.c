@@ -334,6 +334,7 @@ static bool shared_slot(Reader *r, size_t count, uint64_t *slot) {
  * denote the same finite value. Uninterpreted symbols in raw programs
  * keep their spelling. A streaming receipt and a goal use this reader. */
 static TcTerm read_atom(Reader *r, const char *text, size_t length, size_t line, size_t column) {
+    if (length && text[0] == '\\' && tc_name_label(text, length)) return tc_symbol(r->terms, text + 1, length - 1);
     if (!r->doubles || !tc_decimal_token(text, length)) return tc_symbol(r->terms, text, length);
     char *copy = malloc(length + 1);
     if (!copy) { no_memory(r); return 0; }
@@ -960,10 +961,10 @@ static bool fixed_name(const Reader *r, const Form *f, const Form *name, uint32_
     return false;
 }
 
-/* In a literal receiver, each new $name in an input binds that name in
- * every clause. Nested receivers introduce their own parameters. Use the
- * explicit abstraction spelling to shadow an enclosing parameter. */
-static bool input_names(Reader *r, const Form *f, const Scope *scope, bool in_rule, uint32_t depth) {
+/* Shorthand receivers have a single lexical scope across all clauses,
+ * like fixed transforms. Nested receivers bind their own private names.
+ * An explicit (clauses ...) body specifies its own binders, including none. */
+static bool receiver_names(Reader *r, const Form *f, const Scope *scope, bool in_rule, uint32_t depth) {
     if (f->kind == F_VARIABLE) {
         if (scope->fixed) {
             if (fixed_name(r, scope->fixed, f, 0)) return true;
@@ -981,7 +982,7 @@ static bool input_names(Reader *r, const Form *f, const Scope *scope, bool in_ru
     if (f->kind != F_LIST || acting_head(r, f)) return true;
     if (depth >= TC_RULE_DEPTH) return fail(r, f->line, f->column, "transform pattern is too deep");
     for (uint32_t i = 0; i < f->count; ++i)
-        if (!input_names(r, item_of(r, f, i), scope, in_rule, depth + 1)) return false;
+        if (!receiver_names(r, item_of(r, f, i), scope, in_rule, depth + 1)) return false;
     return true;
 }
 
@@ -1006,8 +1007,11 @@ static bool open_term(Reader *r, const Form *f, const Scope *scope, bool in_rule
             const Form *clause = item_of(r, f, i);
             if (clause->kind != F_LIST || !clause->count) continue;
             const Form *op = item_of(r, clause, 0);
-            if ((is_word(r, op, "take") || is_word(r, op, "read")) &&
-                !input_names(r, clause, scope, in_rule, 0)) return false;
+            if ((is_word(r, op, "take") || is_word(r, op, "read") || is_word(r, op, "make") ||
+                 is_word(r, op, "tell") || is_word(r, op, "check") || is_word(r, op, "absent") ||
+                 is_word(r, op, "count") || is_word(r, op, "query") || is_word(r, op, "any") ||
+                 is_word(r, op, "collect") || is_word(r, op, "fresh")) &&
+                !receiver_names(r, clause, scope, in_rule, 0)) return false;
         }
         list.parameters = reading->binders - before;
     } else if (head && scope->judgment && head->kind == F_VARIABLE) {
@@ -1210,7 +1214,7 @@ static bool relation(Reader *r, const Form *f, TcCheckKind *kind, const Form **a
 }
 
 #define CLAUSE_FORMS \
-    "a clause is (take ...), (read ...), (make ...), (tell ...), (check ...), (absent P), (count N P) or (query P)"
+    "expected take, read, make, tell, check, fresh, absent, any, count, query or collect"
 
 static bool new_rule_name(Reader *r, const TcProgram *p, const Form *name) {
     const char *text = word_text(r, name);
@@ -1223,7 +1227,8 @@ static bool new_rule_name(Reader *r, const TcProgram *p, const Form *name) {
 }
 
 static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f, uint32_t name_index) {
-    if (f->kind != F_LIST || f->count <= name_index || item_of(r, f, name_index)->kind != F_SYMBOL)
+    if (f->kind != F_LIST || f->count <= name_index ||
+        (item_of(r, f, name_index)->kind != F_SYMBOL && item_of(r, f, name_index)->kind != F_STRING))
         return fail(r, f->line, f->column, name_index ? "a transform is written (transform NAME CLAUSE ...)" :
                     "an entry of transforms is written (NAME CLAUSE ...)");
     const Form *name = item_of(r, f, name_index);
@@ -1266,30 +1271,14 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f, uint32
                     ok = ta && tb && push_check(&parts, (TcCheck){kind, ta, tb, 0}, item_of(r, clause, k));
                 if (!ok) no_memory(r);
             }
-        } else if (is_word(r, head, "absent") || is_word(r, head, "query")) {
-            bool absent = is_word(r, head, "absent");
-            if (clause->count != 2) {
-                ok = fail(r, clause->line, clause->column,
-                          absent ? "absence is written (absent P)" : "a predicate query is written (query P)");
-                break;
-            }
-            TcTerm pattern = term_of(r, t, item_of(r, clause, 1), &scope, true);
-            ok = pattern && push_check(&parts, (TcCheck){absent ? TC_CHECK_ABSENT : TC_CHECK_QUERY,
-                                                         pattern, 0, 0}, clause);
-            if (!ok) no_memory(r);
-        } else if (is_word(r, head, "count")) {
-            if (clause->count == 3 && item_of(r, clause, 1)->kind == F_BIG_INTEGER) {
-                ok = fail(r, clause->line, clause->column, "an occurrence count must fit a signed 64-bit integer");
-                break;
-            }
-            if (clause->count != 3 || item_of(r, clause, 1)->kind != F_INTEGER || item_of(r, clause, 1)->value < 0) {
-                ok = fail(r, clause->line, clause->column, "a count is written (count N P), N a natural number");
-                break;
-            }
-            TcTerm pattern = term_of(r, t, item_of(r, clause, 2), &scope, true);
-            ok = pattern && push_check(&parts, (TcCheck){TC_CHECK_COUNT, pattern, 0,
-                                                         (uint64_t)item_of(r, clause, 1)->value}, clause);
-            if (!ok) no_memory(r);
+        } else if (is_word(r, head, "fresh") || is_word(r, head, "absent") || is_word(r, head, "any") || is_word(r, head, "query") ||
+                   is_word(r, head, "count") || is_word(r, head, "collect")) {
+            TcTerm region = term_of(r, t, clause, &scope, true);
+            if (!region) { ok = false; break; }
+            TcCheck check;
+            const char *why = tc_region_clause(t, region, &check);
+            ok = why ? fail(r, clause->line, clause->column, why) : push_check(&parts, check, clause);
+            if (!ok && !why) no_memory(r);
         } else {
             ok = fail(r, clause->line, clause->column, CLAUSE_FORMS);
         }
@@ -1298,7 +1287,7 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f, uint32
         char *rule_name = malloc(name->length + 1);
         ok = rule_name != NULL;
         if (ok) {
-            memcpy(rule_name, name->text, name->length);
+            memcpy(rule_name, word_text(r, name), name->length);
             rule_name[name->length] = 0;
             TcRule rule = {
                 .name = rule_name,

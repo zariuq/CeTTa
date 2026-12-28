@@ -11,6 +11,42 @@ from compare_answers import compare_he
 # The default expectation is for repaired HE. Overrides are intentional
 # profile differences. An empty answer, an error and an omitted query differ.
 CASES = {
+    'automatic_declarations': (
+        """(: f (-> Number Number))
+!(pragma! type-check auto)
+!(pragma! type-check off)
+(f "text")
+!(match &self (f $x) $x)
+!(pragma! type-check auto)
+(f "bad")
+!(println! unreachable)""",
+        '[()]\n[()]\n["text"]\n[()]\n[(Error (f "bad") (BadArgType 1 Number String))]',
+        {},
+    ),
+    'automatic_alternatives': (
+        """!(pragma! type-check auto)
+(: f (-> Number Number))
+(: f (-> String Number))
+(f 2)
+!(match &self (f $x) $x)
+(: g (-> Number Number))
+!(g "bad")
+!(println! unreachable)""",
+        '[()]\n[2]\n[(Error (g "bad") (BadArgType 1 Number String))]',
+        {},
+    ),
+    'alpha_result_bags': (
+        """!(assertAlphaEqualToResult (superpose ((p $x $x) (q $x))) ((q $z) (p $a $a)))
+!(assertAlphaEqualToResultMsg (superpose (a b a)) (b a a) "order")
+!(assertAlphaEqualToResultMsg (superpose (a b a)) (b a b) "counts")""",
+        '[()]\n[()]\n[(Error (assertAlphaEqualToResultMsg (superpose (a b a)) (b a b)) "counts")]',
+        {},
+    ),
+    'alpha_result_sharing': (
+        """!(assertAlphaEqualToResultMsg (superpose ((p $x $x) (p $y $y))) ((p $a $a) (p $b $c)) "sharing")""",
+        '[(Error (assertAlphaEqualToResultMsg (superpose ((p $x $x) (p $y $y))) ((p $a $a) (p $b $c))) "sharing")]',
+        {},
+    ),
     'precheck': (
         """(: n (-> Number))
 (= (n) (let $_ (add-atom &self ran) 1))

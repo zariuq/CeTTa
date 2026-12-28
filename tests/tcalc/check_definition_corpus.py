@@ -3,6 +3,9 @@
 
 Keep every source in the inventory, including import-only files and failures.
 A derivation is one observation. It is not a verdict on conformance.
+Pass --session-runner with the built tcalc_session_main to observe the same
+answers without writing the individual steps of a derivation.
+For CeTTa's additional HE library forms pass --extend-prelude langdef/definitions/ho/HE.CeTTa.metta.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -75,6 +78,50 @@ def ask(binary, text, goal, budget, timeout):
     return decode(guest.term(found[0])[2][1:])
 
 
+def session_reply(text):
+    """Open a single closed 'runs' answer, keeping the shared terms and de Bruijn indices."""
+    messages = guest.trees(text)
+    if len(messages) != 1 or messages[0][:1] != ["asked"]:
+        return dict(status="unexpected", detail=text[:300])
+    _, verdict, table, *answers = messages[0]
+    if table[:3] != ["terms", "t", "1"]:
+        raise ValueError("unexpected term table")
+    if verdict != "answered":
+        return dict(status=verdict)
+    if len(answers) != 1 or len(answers[0]) != 3:
+        return dict(status="unexpected", answers=len(answers))
+    terms = {}
+    for i, node in enumerate(table[3:], 1):
+        if isinstance(node, str) and node.startswith('"'):
+            value = json.loads(node)
+        elif node[:2] == ["app", '"@tuple"']:
+            value = tuple(terms[n] for n in node[2:])
+        elif node[0] == "lam" and len(node) == 2:
+            value = ("lam", terms[node[1]])
+        elif node[0] == "bound" and len(node) == 2:
+            value = ("bound", int(node[1]))
+        else:
+            raise ValueError(f"unknown entry in runs reply: {node!r}")
+        terms[str(i)] = value
+    return decode(tuple(terms[n] for n in answers[0]))
+
+
+def ask_session(runner, text, goal, budget, timeout):
+    """A fresh session per file. No bindings, tables or assumptions cross files."""
+    with tempfile.NamedTemporaryFile() as page:
+        page.write(text.encode())
+        page.flush()
+        try:
+            run = subprocess.run([runner, page.name, "/dev/stdin", f"budget={budget}"],
+                                 input=f"(ask t ({goal}))\n", text=True, capture_output=True,
+                                 cwd=guest.ROOT, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return dict(status="timeout")
+    if run.returncode or run.stderr:
+        return dict(status="process", code=run.returncode, detail=(run.stderr or run.stdout)[:500])
+    return session_reply(run.stdout)
+
+
 def decode(reply):
     queries = [dict(answers=answers, output=output, stop=not ok)
                for ok, answers, output in guest.query_stream(reply)]
@@ -94,6 +141,8 @@ def main():
     parser.add_argument("--he-library", type=Path)
     parser.add_argument("--compiled", type=Path, help="Reuse a previously compiled definition")
     parser.add_argument("--prelude", type=Path)
+    parser.add_argument("--extend-prelude", type=Path, help="additional library declarations and equations")
+    parser.add_argument("--session-runner", type=Path, help="compiled tests/tcalc/tcalc_session_main.c")
     args = parser.parse_args()
     lang = {"upstream": "he", "examples": "petta", "directory": args.lang}.get(args.suite, args.suite)
     if not lang or (args.lang and args.lang != lang):
@@ -113,6 +162,12 @@ def main():
     inputs = dict(dialect=lang, binary=sha(binary.read_bytes()), program=sha(program.encode()),
                   prelude=sha(prelude_path.read_bytes()), budget=args.budget, timeout=args.timeout,
                   sources={str(p.relative_to(root)): sha(p.read_bytes()) for p in paths})
+    runner = args.session_runner.resolve(strict=True) if args.session_runner else None
+    if runner:
+        inputs["session_runner"] = sha(runner.read_bytes())
+    if args.extend_prelude:
+        inputs["extension"] = sha(args.extend_prelude.read_bytes())
+        prelude.extend(guest.atoms_of(binary, args.extend_prelude))
     manifest = work / "inputs.json"
     if manifest.exists() and json.loads(manifest.read_text()) != inputs:
         parser.error("inputs changed, use a fresh output directory")
@@ -126,7 +181,8 @@ def main():
         start = time.monotonic()
         try:
             text, goal = guest.question(binary, program, prelude, path)
-            row = ask(binary, text, goal, args.budget, args.timeout)
+            row = (ask_session(runner, text, goal, args.budget, args.timeout) if runner else
+                   ask(binary, text, goal, args.budget, args.timeout))
             row["question"] = sha((text + goal).encode())
         except guest.NoSuchAtom as err:
             row = dict(status="unrepresented", detail=str(err))
@@ -148,6 +204,10 @@ def main():
         results = list(pool.map(trial, paths))
     if inputs["binary"] != sha(binary.read_bytes()) or inputs["prelude"] != sha(prelude_path.read_bytes()):
         raise RuntimeError("executable or prelude changed during run")
+    if runner and inputs["session_runner"] != sha(runner.read_bytes()):
+        raise RuntimeError("session runner changed during run")
+    if args.extend_prelude and inputs["extension"] != sha(args.extend_prelude.read_bytes()):
+        raise RuntimeError("prelude extension changed during run")
     counts = {status: results.count(status) for status in sorted(set(results))}
     print(args.suite, len(paths), counts, flush=True)
     return int(any(status != "derived" for status in results))

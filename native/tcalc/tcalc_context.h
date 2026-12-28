@@ -43,6 +43,10 @@ typedef struct {
     TcTerm place;        /* the sort of the place, where the left side can leave the sort of the law open */
     uint32_t input_names, output_names;
     uint32_t port_names; /* ordered premise uses in this firing */
+    /* A store which explores alternatives supplies the entry ledger.
+     * The result belongs to this successor alone. */
+    bool branching;
+    uint64_t input_issued, output_issued;
 } TcFiringImage;
 
 /* A firing with premises can stop where a premise may get another answer,

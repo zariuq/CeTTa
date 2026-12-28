@@ -17,6 +17,9 @@ import random
 import re
 import subprocess
 
+from check_transform_steps import alpha, focus_results
+from transform_program import compile_module, trees
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
@@ -551,19 +554,18 @@ def in_order(text):
 
 
 def asked_steps(binary, program, texts):
-    """The verdict on each term, and the ends of its steps"""
-    asked = "\n".join(f"(query step {text})" for text in texts)
-    result = run([binary, "--lang", "tcalc", "/dev/stdin"], input=f"{program}(budget 4000000)\n{asked}\n")
-    assert result.returncode == 0, (result.returncode, result.stderr[-400:])
-    replies, ends = [], set()
-    for line in result.stdout.splitlines():
-        answer = re.match(r"\(answer step \(arguments (.*)\) \(evidence \d+\)\)$", line)
-        told = re.match(r"\(queried step (\w+)\)$", line)
-        if answer:
-            ends.add(in_order(answer[1]))
-        elif told:
-            replies.append((told[1], ends))
-            ends = set()
+    """Run each request in its own space. Blocked subgoals are not answers."""
+    replies = []
+    for text in texts:
+        asked = f"(goal (step {text} $result) (@ (answer $result)))"
+        result = run([binary, "--lang", "tcalc", "/dev/stdin"],
+                     input=f"{program}(budget 4000000)\n{asked}\n", timeout=12)
+        assert not result.returncode and not result.stderr, (text, result.stderr[-400:])
+        assert "(finished true)" in result.stdout, (text, result.stdout[-400:])
+        assert "(shortcuts disagreed)" not in result.stdout
+        ends = {in_order(value) for value in re.findall(
+            r"^\(outcome \(answer (.*)\)\)$", result.stdout, re.MULTILINE)}
+        replies.append(ends)
     return replies
 
 
@@ -576,16 +578,69 @@ def check_random(binary, work, count, seed, backwards):
         asked = questions(language, rng, 16, backwards)
         replies = asked_steps(binary, (work / f"random-{i}.tcalc").read_text(), [text for text, _ in asked])
         assert len(replies) == len(asked), (i, len(replies), len(asked))
-        for (text, ends), (said, found) in zip(asked, replies):
+        for (text, ends), found in zip(asked, replies):
             ends = set(map(in_order, ends))
-            assert (said, found) == ("answered" if ends else "refused", ends), (
-                f"{work}/random-{i}.module", text, "expected", sorted(ends), "but", said, sorted(found))
+            assert found == ends, (
+                f"{work}/random-{i}.module", text, "expected", sorted(ends), "but", sorted(found))
             steps += len(ends)
             still += not ends
             second += len(language.layers) > 1
             among += bool(language.bag)
     print(f"{count} random languages: {steps} paid steps, and {still} terms that wait; {second} questions with two layers, "
           f"{among} about terms in a bag.")
+
+
+def check_equations(binary, work):
+    """Run the layered programs as well as comparing their compiled declarations."""
+    page = HERE / "purse_layers.module"
+    command = [binary, "--lang", "tcalc"]
+    path = work / "equations.tcalc"
+    folded = compile_module(binary, work, page, "Folded")
+    for x, expected in [('("Box" ("A"))', None),
+                        ('("Box" ("Box" ("A")))', '("B")'),
+                        ('("Par" ("Box" ("Box" ("A"))) ("C"))', '("Par" ("B") ("C"))')]:
+        value = f'("Paid" {x} ("Coin" ("None")))'
+        got = focus_results(command, path, folded, "Account", value)
+        assert got == (trees(f'("Paid" {expected} ("None"))') if expected else []), (value, got)
+    purse = compile_module(binary, work, page, "Purse")
+    stop = '("Stop")'
+    drop = '("Drop" ("Coin") ("Iron") ("Stop"))'
+    for subject, normal in [(stop, stop), (f'("Par" {stop} {stop} {stop})', f'("Par" {stop})'),
+                            (f'("Par" {stop} {drop})', f'("Par" {drop})')]:
+        for metal in ("Gold", "Iron"):
+            value = (f'("With" ("Drop" ("Coin") ("Iron") {subject}) '
+                     f'("Cons" ("Coin") ("Two" ("Gold") ("{metal}")) ("Nil" ("Coin"))))')
+            got = focus_results(command, path, purse, "Account", value)
+            want = trees(f'("With" {normal} ("Nil" ("Coin")))') if metal == "Gold" else []
+            assert got == want, (value, want, got)
+    nested = work / "Nested.module"
+    nested.write_text('''Module Involutions {
+  Theory Nested() {
+    Types { T; }
+    Terms {
+      Box . p:T |- "box" p : T;
+      Lam . ^p:[T -> T] |- "fn" p : T;
+      Read . p:T |- "read" p : T;
+    }
+    Equations { Flip . whole:T |- "Box"("Box"(whole)) = whole; }
+    Rewrites { Reveal . k:T |- "Read"(k) ~> k; }
+  }
+  theory Nested()
+}''')
+    rules = compile_module(binary, work, nested, "Nested")
+    for leaf in ["x", "y", '("Box" x)', '("Lam" (z. x))']:
+        start = f'("Read" ("Lam" (x. ("Lam" (y. ("Box" ("Box" {leaf})))))))'
+        [expected] = trees(f'("Lam" (x. ("Lam" (y. {leaf}))))')
+        [answer] = focus_results(command, path, rules, "T", start)
+        assert alpha(answer) == alpha(expected), (start, answer)
+    small = compile_module(binary, work, page, "OnSmall")
+    for tree, expected in [('("A")', '("B")'), ('("Wrap" ("A"))', '("Wrap" ("B"))'), ('("B")', None)]:
+        before = f'(goal (steps {tree} $x) (@ (answer $x)))'
+        result = run([*command, "/dev/stdin"], input=f"{small}\n{before}\n", timeout=10)
+        assert not result.returncode and "(finished true)" in result.stdout, result
+        got = re.findall(r"^\(outcome \(answer (.*)\)\)$", result.stdout, re.MULTILINE)
+        assert got == ([expected] if expected else []), (before, got)
+    print("Involution, conditional diagonal, nonempty bag and step premises agreed.")
 
 
 def check_growth(binary, work):
@@ -618,10 +673,15 @@ def check_growth(binary, work):
         bag = " ".join(f'("Send" {name}) ("Get" {name})' for name in names)
         coins = "".join('("Coin" ' for _ in range(n)) + '("None")' + ")" * n
         asked = work / f"growth-{n}.tcalc"
-        asked.write_text(f'{program.read_text()}("Paid" ("Bag" {bag}) {coins})\n')
+        again = '(transform again (take (answer $t)) (make (focus "Account" (e. $t) (r. (@ (answer (@apply r unit)))))))'
+        asked.write_text(f'{program.read_text()}{again}\n'
+                         f'(focus "Account" (e. ("Paid" ("Bag" {bag}) {coins})) (r. (@ (answer (@apply r unit)))))\n')
         told = run([binary, "--quiet", "--lang", "tcalc", "--profile", "observe=run;budget=30000000", asked]).stdout
         states, cost, finished = re.search(r"\(states (\d+)\) \(work (\d+)\) \(finished (\w+)\)", told).groups()
-        assert finished == "true" and int(states) == n + 1, (str(asked), told[-300:])
+        # One communication and one resumption per coin, plus the entry state.
+        assert finished == "true" and int(states) == 2 * n + 1, (str(asked), told[-300:])
+        last = [line for line in told.splitlines() if line.startswith("(state ")][-1]
+        assert last.count('("Done")') == n and '("Coin"' not in last, last
         spent.append(int(cost))
     assert spent[1] <= 16 * spent[0], f"twice as many messages cost {spent[1]} units instead of {spent[0]}"
     print(f"{6} messages that pay cost {spent[0]} units, {12} of them {spent[1]}.")
@@ -645,6 +705,7 @@ def main():
         [pair for pair in zip(told.stdout.splitlines(), expected.splitlines()) if pair[0] != pair[1]][:3],
         len(told.stdout), len(expected), told.stderr[-400:])
     print(f"purse_layers.metta: {len(expected.splitlines())} lines as expected.")
+    check_equations(binary, work)
     check_random(binary, work, options.count, options.seed, options.backwards)
     check_growth(binary, work)
 
