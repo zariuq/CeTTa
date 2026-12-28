@@ -139,6 +139,9 @@ struct CettaParallelExecutor {
     /* A race made inside a worker: its workers count against the bound on
        such workers until the executor is freed. */
     bool nested;
+    /* Published under completion_mutex on successful async admission.
+       Cleared by the coordinator after all the threads have joined. */
+    bool joining;
 };
 
 /* Make an executor on the calling thread, its coordinator, whose name
@@ -196,6 +199,14 @@ bool cetta_parallel_executor_spawn_push(CettaParallelExecutor *executor,
 /* End the pieces of SPAWN that no task took. */
 void cetta_parallel_executor_spawn_end(CettaParallelSpawn *spawn);
 bool cetta_parallel_executor_run(CettaParallelExecutor *executor);
+/* A coordinator can keep doing independent work while its queued
+ * tasks run. start uses a one-shot group outside a worker episode and
+ * requires caller_works to be false. All workers are admitted
+ * before any task starts. On refusal none runs. A successful start
+ * must be paired with join on the coordinator before reading results.
+ * Task payloads and shared state require their own synchronization. */
+bool cetta_parallel_executor_start(CettaParallelExecutor *executor);
+bool cetta_parallel_executor_join(CettaParallelExecutor *executor);
 void cetta_parallel_executor_cancel(CettaParallelExecutor *executor);
 void cetta_parallel_executor_fail(CettaParallelExecutor *executor,
                                   const char *fmt, ...);

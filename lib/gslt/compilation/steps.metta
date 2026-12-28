@@ -32,8 +32,8 @@
                      (((SpaceCompiled $shape $lines $text) (Compiled (gslt:length $lines) 0 $text))
                       ((SpaceRefused $code $part $why) (gslt:refused $why ($code $part))))))
                   ($bad $bad)))
-               (gslt:compile-declarations $lang $items $observations))))
-        ($other (gslt:compile-declarations $lang $items $observations))))))
+               (gslt:compile-declarations $lang (gvalue $items $exports $origins $collections $bare) $observations))))
+        ($other (gslt:compile-declarations $lang (gvalue $items $exports $origins $collections $bare) $observations))))))
 
 (= (gslt:local-prefix $name $used)
    (if (gslt:rule-prefix-used $name $used)
@@ -132,13 +132,41 @@
              (gslt:bad "a goal needs a scoped premise" $j)
              (let (Body $call $next) (gslt:scope-site $arities $e $names $suffix $p $tail)
                (LCons $call $next))))))))
+; A computed input such as C[l] tests the substitution found by
+; the other fields. Matching it as part of the head would ask the
+; pattern solver to invert an arbitrary application. Bind that field
+; under the same scope, then compare before the first premise.
+(= (gslt:input-patterns $stem LNil) (Inputs LNil LNil LNil))
+(= (gslt:input-patterns $stem (LCons $field $more))
+   (let (Inputs $patterns $got $want) (gslt:input-patterns $stem $more)
+     (case $field
+       (((form (LCons (token "@apply") (LCons (token $f) (LCons $_ $_1))))
+         (let $slot (token (gslt:format "${}input_{}" $stem (gslt:length $more)))
+           (Inputs (LCons $slot $patterns) (LCons $slot $got) (LCons $field $want))))
+        ($_2 (Inputs (LCons $field $patterns) $got $want))))))
+
+(= (gslt:goal-inputs $arities $stem (form (LCons (token $j) $args)))
+   (let* (((LCons $n LNil) (gslt:str-map-get $arities $j))
+          (($inputs $outputs) (gslt:cut $n $args))
+          ((Inputs $patterns $got $want) (gslt:input-patterns $stem $inputs))
+          ($head (form (LCons (token $j) (gslt:append $patterns $outputs)))))
+     (MatchInputs $head $got $want)))
+
+(= (gslt:compare-inputs $e LNil LNil $next) $next)
+(= (gslt:compare-inputs $e (LCons $g $got) (LCons $w $want) $next)
+   (let* (($left (form (LCons (token "values") (gslt:focus-fields $e (LCons $g $got)))))
+          ($right (form (LCons (token "values") (gslt:focus-fields $e (LCons $w $want))))))
+     (LCons (Return (gslt:binder-form $e $left) (gslt:binder-form $e $right)) $next)))
+
 (= (gslt:close-goal $arities $formals $head $calls)
    (let* (($tokens (gslt:step-tokens $head (gslt:step-tokens (form $calls) LNil)))
           ($e (gslt:local-prefix "scope" $tokens))
           ($stem (gslt:local-prefix "value_" $formals))
           ($names (LCons $e LNil))
-          ((Body $pattern $reply) (gslt:scope-site $arities $e $names (str:concat $stem "result_") $head LNil)))
-     (Body $pattern (gslt:scope-premises $arities $e $names $stem $calls $reply))))
+          ((MatchInputs $match $got $want) (gslt:goal-inputs $arities $stem $head))
+          ((Body $pattern $reply) (gslt:scope-site $arities $e $names (str:concat $stem "result_") $match LNil))
+          ($next (gslt:scope-premises $arities $e $names $stem $calls $reply)))
+     (Body $pattern (gslt:compare-inputs $e $got $want $next))))
 
 (= (gslt:emit-goals $layer $scope LNil) LNil)
 (= (gslt:emit-goals $layer $scope (LCons (GoalClause $name $formals $head $calls) $rest))

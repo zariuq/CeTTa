@@ -1,4 +1,4 @@
-#include "internal.h"
+#include "activation.h"
 #include "big_integer.h"
 
 /* SWI external records, version 3, 64-bit words. Offsets count
@@ -175,6 +175,9 @@ static bool encode(Pl *p, Term *root, Bytes *header, Bytes *code) {
                 PUSH_TEMP(todo, pending, cap, raw_arg(t, i - 1));
             break;
         }
+        case PL_OPAQUE:
+            pl_drop(todo);
+            return pl_permission(p, "fast_serialize", "blob", t);
         default:
             pl_drop(todo);
             return pl_type(p, "serializable", t);
@@ -444,4 +447,63 @@ bool pl_record(Pl *p, Term *term, Term *data, Stream *stream, bool reading) {
     pl_drop(parts[1].data);
     arena_reset(&p->scratch, mark);
     return ok;
+}
+
+/* A local fast record is a retained snapshot. Its integer spelling is
+ * useful as a name only. The arena of the identifier keeps the answer
+ * storage alive, and the session that issued it owns the interpretation
+ * of references and waiting goals. */
+typedef struct {
+    CettaAnswerStorage *storage;
+    PlStoredTerm value;
+} FastRecord;
+
+static void retain_record(void *record) {
+    cetta_answer_storage_retain(((FastRecord *)record)->storage);
+}
+
+static void release_record(void *record) {
+    cetta_answer_storage_release(((FastRecord *)record)->storage);
+}
+
+static size_t record_size(void *record) {
+    CettaAnswerStorage *storage = ((FastRecord *)record)->storage;
+    size_t bytes = arena_accounted_live_bytes(&storage->arena);
+    return bytes > SIZE_MAX - sizeof(*storage) ? SIZE_MAX : bytes + sizeof(*storage);
+}
+
+bool pl_fast_record(Pl *p, const PlCall *call) {
+    if (call->signature->variant) {
+        Atom *id = pl_value(p, call->args[0]);
+        if (id->kind == ATOM_VAR)
+            return pl_instantiation(p);
+        FastRecord *r = atom_native_handle_identifier_owner(id, retain_record, release_record);
+        if (!r || r->storage->account != p->records)
+            return pl_atom_type(p, "address", id);
+        return meet(p, call->args[1], pl_restore_term(p, &r->value));
+    }
+    if (pl_value(p, call->args[1])->kind != ATOM_VAR)
+        return false;
+    if (p->last_record == INT64_MAX)
+        pl_exhausted();
+    CettaAnswerStorage *storage = cetta_answer_storage_new(&p->records);
+    if (!storage)
+        pl_exhausted();
+    PlGuard guard;
+    pl_enter(p, &guard);
+    if (setjmp(guard.jump)) {
+        pl_leave(&guard);
+        cetta_answer_storage_release(storage);
+        pl_exhausted();
+    }
+    FastRecord *r = pl_raw(&storage->arena, sizeof(*r));
+    r->storage = storage;
+    r->value = pl_store_term(p, &storage->arena, call->args[0]);
+    Atom *id = atom_native_handle_identifier_tracked(&p->run.scan->terms, ++p->last_record,
+                                                     r, retain_record, release_record, record_size);
+    pl_leave(&guard);
+    cetta_answer_storage_release(storage);
+    if (!id)
+        pl_exhausted();
+    return meet(p, call->args[1], id);
 }

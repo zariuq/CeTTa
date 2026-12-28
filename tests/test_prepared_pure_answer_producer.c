@@ -1706,6 +1706,40 @@ static CettaPreparedPurePatternViewState pair_pattern_view(
     return CETTA_PREPARED_PURE_PATTERN_VIEW_DECOMPOSE;
 }
 
+/* A ground source pattern can still require the dialect view. Its
+ * refusal must reach the caller even below an ordinary constructor,
+ * before a later case arm or equation can supply an answer. */
+static void test_ground_pattern_view(void) {
+    const char *equations[] = {
+        "(= (ground-select $value) (case $value "
+        "(((Outer (Pair a b)) Hit) ($_otherwise Miss))))",
+        "(= (ground-equation (Outer (Pair a b))) Hit)",
+        "(= (ground-equation $otherwise) Miss)",
+    };
+    const char *calls[] = {
+        "(ground-select (Outer (Pair a b)))",
+        "(ground-select (Outer (Pair b a)))",
+        "(ground-select (Outer (Opaque a b)))",
+        "(ground-equation (Outer (Opaque a b)))",
+    };
+    for (unsigned i = 0u; i < 4u; ++i) {
+        Fixture fixture;
+        init_with_views(&fixture, equations, 3u, calls[i],
+                        case_view, pair_pattern_view, atom_bool);
+        pair_pattern_trials = 0u;
+        if (i < 2u)
+            fixture.expected[0] = i ? "Miss" : "Hit";
+        uint64_t tails = 0u;
+        CettaPreparedPureAnswersResult result = run(&fixture, &tails);
+        assert(result == (i < 2u ? CETTA_PREPARED_PURE_ANSWERS_COMPLETE
+                                 : CETTA_PREPARED_PURE_ANSWERS_DECLINED));
+        assert(fixture.answers == (i < 2u ? 1u : 0u));
+        assert(pair_pattern_trials == 1u);
+        destroy(&fixture);
+    }
+    puts("prepared ground patterns: nested views, matches, mismatch and refusal passed");
+}
+
 static void test_case_match_once(void) {
     const char *equations[] = {
         "(= (two $a $b) (First $a $b))",
@@ -3706,6 +3740,48 @@ static bool cursor_authority_current(const void *context) {
     return probe->current;
 }
 
+/* Two numerically equal arguments need not carry the same resource.
+ * Matching and returning one must keep exactly the one passed to it. */
+static void test_owned_integer_arguments(void) {
+    const char *equations[] = {
+        "(= (carry $x) $x)",
+        "(= (open-box (Box $x)) $x)",
+    };
+    Fixture f;
+    init(&f, equations, 2u, "(carry 42)");
+    OwnedBytes owner = {.bytes = malloc(16u)};
+    assert(owner.bytes);
+    Atom *id = atom_native_handle_identifier(&f.source, 42, &owner,
+                                              owned_bytes_retain, owned_bytes_release);
+    Atom *number = atom_int(&f.source, 42);
+    assert(id && atom_eq(id, number));
+    for (unsigned box = 0; box < 2; ++box) {
+        Atom *head = atom_symbol(&f.source, box ? "open-box" : "carry");
+        CettaPreparedPureProgram *program = cetta_prepared_pure_program_compile_closed(
+            &f.space, parse(&f.source, box ? "(open-box (Box 42))" : "(carry 42)"),
+            CETTA_GSLT_PURE_CALL_EAGER, atom_bool, atom_expr,
+            cetta_prepared_pure_constructs_expression_always, NULL, NULL, NULL, NULL, NULL,
+            true, true, (CettaMatchDecisionSemanticIdentity){
+                .compiler_identity = cetta_match_decision_compiler_identity()}, NULL);
+        assert(program);
+        for (unsigned i = 0; i < 4; ++i) {
+            Atom *value = i % 2 ? id : number;
+            if (box)
+                value = atom_expr2(&f.source, atom_symbol(&f.source, "Box"), value);
+            Atom *call = atom_expr2(&f.source, head, value);
+            assert(cetta_prepared_pure_program_rebind_closed_entry_call(program, call));
+            Atom *answer = NULL;
+            assert(cetta_prepared_pure_program_execute_closed(program, &f.scratch, 0, &answer));
+            assert(atom_eq(answer, number));
+            assert(atom_native_handle_identifier_matches(answer, &owner,
+                owned_bytes_retain, owned_bytes_release) == (i % 2 != 0));
+        }
+        cetta_prepared_pure_program_free(program);
+    }
+    destroy(&f);
+    assert(!owner.bytes);
+}
+
 static void test_lexical_native_identifier_return(void) {
     for (unsigned managed = 0u; managed < 2u; managed++) {
         const char *equations[] = {"(= (owned-source $x) $x)"};
@@ -4067,6 +4143,7 @@ int main(void) {
     test_cursor_collection_keeps_transition_limit();
     test_cursor_limit_keeps_frontier();
     test_case_match_once();
+    test_ground_pattern_view();
     test_continuation_permutations();
     test_continuation_detach();
     test_continuation_unmatched_call_rules();
@@ -4097,6 +4174,7 @@ int main(void) {
     test_owned_cursor_authority();
     test_owned_shared_payload();
     test_lexical_native_identifier_return();
+    test_owned_integer_arguments();
     symbol_table_free(&symbols);
     var_intern_free(&variables);
     g_symbols = NULL;

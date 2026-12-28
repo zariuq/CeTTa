@@ -551,4 +551,12 @@ folds:attr_unify_hook(_, _).
 law(( freeze(X, true), aggregate_all(count, X = 1, N),
      ( frozen(X, G), G \== true -> R = waits ; R = free ) ), N-R, [1-waits]).
 
+law(nth0(I,[a,b,a],a), I, [0,2]).
+law(nth1(I,[a,b,a],a), I, [1,3]).
+law(nth0(2,List,c), List, [[_,_,c|_]]).
+law((nth1(2,[x,Y|_],A), A==Y), yes, [yes]).
+law(nth0(0,[b|_],a), no, []).
+law(nth0(I,[a,b,a],a,Rest), I-Rest, [0-[b,a],2-[a,b]]).
+law(nth1(2,List,b,[a,c]), List, [[a,b,c]]).
+
 :- initialization(( check_laws(folds), halt )).

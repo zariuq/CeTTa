@@ -446,6 +446,16 @@ def applications(r):
                      (transform miss (take (call $subject))
                        (absent (call (e. (new (x. (@apply $p e)))))) (make (miss)))
                      (call (e. (new (x. {body}))))""", "(miss)" if uses else "(fits)")
+    # A quoted continuation in a sibling field cannot give p access to
+    # y. With x instead, absence must fail and leave the input untouched.
+    miss = """(transform miss (take (test $k $t))
+              (absent (test $k (x. (y. (@apply $p x))))) (make (miss)))"""
+    for mode in ("fast", "checked", "reference"):
+        for op in ("@", "*"):
+            for slot in ("x", "y"):
+                row = f"(test ({op} resume) (x. (y. (data {slot}))))"
+                r.expect(f"{miss} {row}", "(miss)" if slot == "y" else row, shortcuts=mode,
+                         native=len(r.command) > 1)
     # Beta reduction can reveal the inverse, the declaration itself, or
     # a duplicate in a set. No spelling can determine the answer early.
     r.expect("(msg 3) (transform t (take (msg (* (@apply (x. (@ 3)) 1)))) (make (good)))", "(good)")

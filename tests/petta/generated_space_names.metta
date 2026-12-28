@@ -1,10 +1,10 @@
 ; A space new-space makes has a generated name.  It prints as &space(...)
 ; around a numeral: dot-separated parts of decimal or hexadecimal digits,
 ; none empty.  Its metatype is Symbol, typed calls take it as a Symbol,
-; and its text crosses to Prolog as an atom.  Two spaces have two names, and
+; and a spelling can be read back. Two spaces have two names, and
 ; a name equals only itself.  The name is the space's identity, not its
 ; text: the text built again (here from repr, with atom_concat) or read back
-; (with atom_codes) is an ordinary symbol, which names a space of its own
+; by rejoining characters is an ordinary symbol, which names a space of its own
 ; once written to and never reaches the generated one, while that space
 ; lives and after it has been collected and its memory used again.  A name
 ; held in an atom, a closure, a collected bag, a pending alternative or
@@ -22,22 +22,27 @@
 (= (fresh-metatype) (let $s (new-space) (get-metatype $s)))
 (= (burn $n $acc) (if (== $n -1) (println! unreachable) (if (== $n 0) $acc (burn (- $n 1) (payload $n r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15)))))
 (= (kept-space $n) (let $s (new-space) (let $_ (add-atom $s (kept $n)) $s)))
-; Whether text spells &space( around a numeral and ): character codes that
-; are dot-separated parts, each of one or more decimal or hexadecimal
-; digits.  $open: no digit since the start or the last dot.
-(= (numeral-digit $c) (or (and (>= $c 48) (<= $c 57)) (and (>= $c 97) (<= $c 102))))
+; The characters of a name are symbols. Compare them to the grammar's
+; characters directly so this test runs also without a Prolog host.
+(= (spelling-digit? $c $digits)
+   (if (== $digits ()) False
+       (if (== $c (car-atom $digits)) True (spelling-digit? $c (cdr-atom $digits)))))
 (= (numeral-parts $cs $open)
-   (if (== $cs ()) (if $open False True)
-     (let $c (car-atom $cs)
-       (if (== $c 46)
-           (if $open False (numeral-parts (cdr-atom $cs) True))
-           (if (numeral-digit $c) (numeral-parts (cdr-atom $cs) False) False)))))
-(= (numeral-name $t)
-   (let* (($_ (translatePredicate (atom_concat "&space(" $rest $t)))
-          ($_ (translatePredicate (atom_concat $digits ")" $rest)))
-          ($_ (translatePredicate (atom_codes $digits $cs))))
-     (numeral-parts $cs True)))
-(= (spelled-name? $t) (if (== (collapse (numeral-name $t)) (True)) True False))
+   (if (== $cs (atom_chars ")")) (if $open False True)
+       (if (== $cs ()) False
+           (let $c (car-atom $cs)
+             (if (== $c (car-atom (atom_chars ".")))
+                 (if $open False (numeral-parts (cdr-atom $cs) True))
+                 (if (spelling-digit? $c (atom_chars "0123456789abcdef"))
+                     (numeral-parts (cdr-atom $cs) False) False))))))
+(= (name-prefix $cs $prefix)
+   (if (== $prefix ()) (numeral-parts $cs True)
+       (if (== $cs ()) False
+           (if (== (car-atom $cs) (car-atom $prefix))
+               (name-prefix (cdr-atom $cs) (cdr-atom $prefix)) False))))
+(= (spelled-name? $t) (name-prefix (atom_chars $t) (atom_chars "&space(")))
+(= (read-name $cs $out)
+   (if (== $cs ()) $out (read-name (cdr-atom $cs) (atom_concat $out (car-atom $cs)))))
 ; The text &space(K) for K from 1 to N, each written to as a space.
 (= (spelled $k) (atom_concat "&space(" (atom_concat $k ")")))
 (= (occupy $k $n) (if (> $k $n) done (let $_ (add-atom (spelled $k) (occupied $k)) (occupy (+ $k 1) $n))))
@@ -59,7 +64,7 @@
 ; of its atoms, and a write lands in the symbol's own space.
 !(let* (($s (new-space)) ($_ (add-atom $s (secret 1))) ($t (repr $s)) ($forged (atom_concat $t ""))) (Forged (get-metatype $forged) (== $forged $s) (collapse (match $forged (secret $x) $x))))
 !(let* (($s (new-space)) ($t (repr $s)) ($forged (atom_concat $t "")) ($_ (add-atom $forged (planted 2)))) (Planted (collapse (match $s (planted $x) $x)) (collapse (match $forged (planted $x) $x))))
-!(let* (($s (new-space)) ($_ (add-atom $s (secret 1))) ($t (repr $s)) ($_ (translatePredicate (atom_codes $t $cs))) ($_ (translatePredicate (atom_codes $read $cs)))) (Read (get-metatype $read) (== $read $s) (collapse (match $read (secret $x) $x))))
+!(let* (($s (new-space)) ($_ (add-atom $s (secret 1))) ($t (repr $s)) ($read (read-name (atom_chars $t) ""))) (Read (get-metatype $read) (== $read $s) (collapse (match $read (secret $x) $x))))
 
 ; Only a space's text is kept; the space is collected and new spaces use
 ; its memory again; reads and writes through the text still refuse access.

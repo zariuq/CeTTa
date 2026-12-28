@@ -72,6 +72,8 @@ def dependencies(manifest, rows):
     result.update(package for _, package in fixed_source_plans(manifest))
     for row in rows:
         result.update(source_path(manifest, fragment) for fragment in row.get("fragments", []))
+        if row.get("policy") == "gslt-module":
+            result.add(ROOT / "lib/gslt/syntax/identifiers.metta")
         for key in ("language", "profile", "source", "authority"):
             if key in row:
                 result.add(source_path(manifest, row[key]))
@@ -181,7 +183,7 @@ class Inputs:
                 raise ValueError("syntax input must be SyntaxGSLTV1 or its admitted envelope")
             if kind == "lbnf":
                 policy = row.get("policy", "bnfc-documented")
-                if policy not in ("bnfc-documented", "bnfc-2.9.6.3-c-flex-2.6.4"):
+                if policy not in ("bnfc-documented", "bnfc-2.9.6.3-c-flex-2.6.4", "gslt-module"):
                     raise ValueError("unknown LBNF lexical policy")
                 start = text(row["start"]) if "start" in row else "LbnfDefaultStartV1"
                 read, binding, source, document, failure = (prefix + role for role in
@@ -191,11 +193,15 @@ class Inputs:
                 if row.get("fragments"):
                     parts = [source_file, *(source_path(self.manifest, f) for f in row["fragments"])]
                     read_source = form("lbnf:read-text", text("\n".join(p.read_text(encoding="utf-8") for p in parts)))
+                # The full module grammar recognizes words in name positions
+                # and the same author alphabet as the scoped compiler.
+                lowered = (form("gslt:module-syntax", document, start)
+                           if policy == "gslt-module" else
+                           form("lbnf:lower-document", document, text(name), start,
+                                form("SyntaxLexicalPolicyV1", policy)))
                 return lets([(read, read_source)],
                     form("case", read, form(
-                        form(form("LbnfReadValueV1", binding, source, document),
-                             form("lbnf:lower-document", document, text(name), start,
-                                  form("SyntaxLexicalPolicyV1", policy))),
+                        form(form("LbnfReadValueV1", binding, source, document), lowered),
                         form(failure, failure))))
             if kind == "module":
                 policy = row.get("policy", "bnfc-documented")
@@ -351,6 +357,8 @@ def compile_catalog(binary, manifest, rows, output, header, timeout):
     # Generated programs live beside their artifacts, not at the source root.
     imports = ''.join(f'!(import! &self {text(ROOT / "lib" / name)})\n'
                       for name in ('lib_lbnf.metta', 'lib_bnf.metta', 'lib_module.metta'))
+    if any(row.get("policy") == "gslt-module" for row in rows):
+        imports += f'!(import! &self {text(ROOT / "lib/gslt/syntax/identifiers.metta")})\n'
     with tempfile.TemporaryDirectory(prefix=".partial-", dir=output) as temporary:
         directory = Path(temporary)
         artifacts = []

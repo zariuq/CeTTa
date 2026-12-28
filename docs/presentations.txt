@@ -5,7 +5,7 @@ A presentation is a syntax for MeTTa programs: one more way to write the same
 atoms. CeTTa compiles these MeTTa presentations at build time from GSLT modules:
 
   cstyle    2.0  C-style statements and calls          (--syntax cstyle, file.cm)
-  pystyle   1.1  Python-style, indentation for blocks  (--syntax pystyle)
+  pystyle   1.2  Python-style, indentation for blocks  (--syntax py or --syntax pystyle)
   rhostyle  2.0  Rholang / f1r3lang style              (--syntax rhostyle)
   sexpr     1.0  the standard parenthesized text       (--syntax sexpr)
   spoken    1.0  explicitly delimited spoken text     (--syntax spoken)
@@ -84,7 +84,7 @@ the earlier one stays compiled, frozen (its module and forms unchanged, its
 tables generated under the key NAME_MAJOR_MINOR), so that its texts stay
 readable: --syntax cstyle@1.0. The checked-in 1.0 texts
 (tests/petta/*.cstyle-1.0.expected, *.rhostyle-1.0.expected) are printed and
-read by the frozen versions in the gate, and Python style 1.1 reads its 1.0
+read by the frozen versions in the gate, and Python style 1.2 reads its 1.0
 texts (*.pystyle-1.0.expected) as the same atoms.
 
   cstyle 2.0    data is written f{a, b}; if takes its condition in
@@ -92,6 +92,9 @@ texts (*.pystyle-1.0.expected) as the same atoms.
                 transform is a primary; for (x of [a, b]).  Major: a 1.0 text
                 writing f[a] or if c { .. } no longer reads.
   pystyle 1.1   data f{a, b} (1.0's f[a, b] still reads); for x of [a, b].
+  pystyle 1.2   Write $`x-1` for one variable. The expression $x-1
+                subtracts one. Inside a quoted name, \` and \\ stand
+                for a backtick and a backslash respectively.
   rhostyle 2.0  the absence clause attaches to the receipt before it;
                 foreach (x of [a, b]).  Major: in 1.0,
                 p <<- s where count(x) == 0 was a guard calling count.
@@ -157,6 +160,16 @@ The Python style writes a transform as an indented block of sources after
 "transform s into d:" and its outputs after "yield"; all:, once:, unique:
 and "collect $l:" open nested blocks of sources; [t for p in s] is match.
 Without "into", the outputs are evaluated as match evaluates its template.
+
+The printer wraps a long binding list at separators and keeps the
+continuation to the right of its enclosing block. A transform inside
+such a binding introduces its own indentation. Its yield closes just
+that block. The 96-column target leaves an indivisible expression
+intact where the grammar offers no suitable break.
+
+See examples/relay/observations/joined_readings.pystyle for the same
+three-leg query as a comprehension and as a transform. Its .metta
+counterpart reads as the same document, including the named binders.
 
 
 Positions and their looks

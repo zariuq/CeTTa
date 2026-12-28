@@ -12,8 +12,8 @@ static inline CettaInternalTag tcalc_stable_form(int64_t operation) {
     case TC_BINDER_INDEX: return CETTA_INTERNAL_TAG_TCALC_BOUND;
     case TC_BINDER_NAME: return CETTA_INTERNAL_TAG_TCALC_NAME;
     case TC_BINDER_APPLY: return CETTA_INTERNAL_TAG_TCALC_APPLY;
-    case TC_QUOTE: return CETTA_INTERNAL_TAG_TCALC_QUOTE;
-    case TC_ACTIVATE: return CETTA_INTERNAL_TAG_TCALC_ACTIVATE;
+    case TC_BINDER_QUOTE: return CETTA_INTERNAL_TAG_TCALC_QUOTE;
+    case TC_BINDER_DROP: return CETTA_INTERNAL_TAG_TCALC_ACTIVATE;
     default: return (CettaInternalTag)0;
     }
 }

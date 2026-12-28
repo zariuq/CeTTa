@@ -6,7 +6,7 @@
 ; For a small page the answers are written out here.
 !(import! &self "../../lib/checker_session.metta")
 !(import! &self "../../lib/tcalc_gslt_texts.metta")
-!(import! &self "../../lib/tcalc_texts.metta")
+!(import! &self (library tcalc_texts))
 
 ; ---- What one page says of a text, by the parser and by the program. ----
 ; Both answer as tcalc:read-text does, with (token KIND TEXT) for a token. Several trees, and the words that could stand at

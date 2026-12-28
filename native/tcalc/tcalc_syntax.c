@@ -827,6 +827,17 @@ static TcTerm outside_term(Reader *r, TcTerms *t, const Form *f, Scope *scope) {
     return term;
 }
 
+static bool bound_spelling(const TermReading *around, const Form *f, uint32_t *position) {
+    for (uint32_t i = 0; i < around->binders; ++i) {
+        const Form *b = around->binder[around->binders - 1 - i];
+        if (b && b->length == f->length + 1 && !memcmp(b->text, f->text, f->length)) {
+            if (position) *position = i;
+            return true;
+        }
+    }
+    return false;
+}
+
 /* A form without parts. A lexical binder contributes one de Bruijn position.
  * Rule variables still name unknowns in the enclosing frame, even when used
  * below that binder. */
@@ -834,11 +845,8 @@ static TcTerm single_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
     const TermReading *around = &r->reading;
     switch (f->kind) {
     case F_SYMBOL: {
-        for (uint32_t index = 0; index < around->binders; ++index) {
-            const Form *binder = around->binder[around->binders - 1 - index];
-            if (binder && binder->kind == F_SYMBOL && binder->length == f->length + 1 && !memcmp(binder->text, f->text, f->length))
-                return bound_term(t, index);
-        }
+        uint32_t position;
+        if (bound_spelling(around, f, &position)) return bound_term(t, position);
         bool nominal = scope->receipt_names && f->text[0] == '@';
         if (f->length > 1 && (f->text[0] == '^' || nominal) && isdigit((unsigned char)f->text[1])) {
             uint64_t number = 0;
@@ -1016,6 +1024,16 @@ static bool open_term(Reader *r, const Form *f, const Scope *scope, bool in_rule
         list.parameters = reading->binders - before;
     } else if (head && scope->judgment && head->kind == F_VARIABLE) {
         list.operation = TC_BINDER_APPLY;
+    } else if (head && f->count == 2 && (is_word(r, head, "@") || is_word(r, head, "*")) &&
+               !bound_spelling(reading, head, NULL)) {
+        list.operation = is_word(r, head, "@") ? TC_BINDER_QUOTE : TC_BINDER_DROP;
+        list.next = 1;
+    } else if (head && !scope->judgment && !scope->receipt_names &&
+               is_word(r, head, "@tuple") && !bound_spelling(reading, head, NULL)) {
+        /* In a field store @tuple quotes an ordinary head. The judgment
+         * reader keeps its tuple marker until operator interpretation,
+         * so (@tuple f x) and ((f) x) both differ from (f x). */
+        list.next = 1;
     } else if (head && is_word(r, head, "@apply")) {
         if (f->count < 2) return fail(r, f->line, f->column, "@apply expects a function");
         list.operation = TC_BINDER_APPLY;
@@ -1105,19 +1123,18 @@ static TcTerm close_term(Reader *r, TcTerms *t, Scope *scope) {
      * spelled like one of the forms. */
     if (syntax && count == 2 && f->count == 2 && tc_kind(t, items[0]) == TC_SYMBOL) {
         const Form *h = item_of(r, f, 0);
-        if (h->kind == F_SYMBOL && tc_escape_form(h->text, h->length)) {
-            items[0] = h->length == 1 ? tc_binding(t, *h->text == '@' ? TC_QUOTE : TC_ACTIVATE)
-                                      : tc_symbol(t, h->text + 1, h->length - 1);
+        if (h->kind == F_SYMBOL && h->length > 1 && tc_escape_form(h->text, h->length)) {
+            items[0] = tc_symbol(t, h->text + 1, h->length - 1);
             if (!items[0]) return 0;
         }
     }
     if (syntax && count && tc_kind(t, items[0]) == TC_EXPRESSION && !(items[0] = tc_tagged_head(t, items[0], count, 0)))
         return 0;
     out = syntax ? tc_expression(t, items, count) : tc_binding_form(t, list.operation, items, count);
-    if (labels && syntax && count == 2 && tc_length(t, items[1]) == 2 &&
-        tc_item(t, items[1], 1) == out && (items[0] == t->quote_head || items[0] == t->drop_head))
-        scope->spelling = tc_spell_child(t, labels[1], 1);
-    else scope->spelling = labels ? tc_spell(t, out, NULL, 0, labels, count + !syntax) : 0;
+    if (tc_inverse_tag(list.operation) && tc_binder_tag(t, items[0]) == tc_inverse_tag(list.operation))
+        scope->spelling = labels ? tc_spell_child(t, labels[1], 1) : 0;
+    else
+        scope->spelling = labels ? tc_spell(t, out, NULL, 0, labels, count + !syntax) : 0;
     if (scope->judgment_value && syntax && count && !t->failed) {
         TcTerm value = collection_value(r, t, f, out, &scope->spelling);
         scope->rearranged |= value != out;
@@ -2170,9 +2187,21 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
     TcSpelling target_names = unary ? 0 : scope.spelling;
     const Form *last = listed_inputs || form->count == 6 ? item_of(r, form, form->count - 1) : NULL;
     bool suggest = last && !receipt && !readback && form_head(r, last, "suggest");
+    bool avoid = last && !receipt && !readback && form_head(r, form, "prove") &&
+                 form_head(r, last, "avoiding");
     scope.witness = !suggest;
     TcTerm extra = 0;
-    if (last && !unary && last->kind == F_SHARED_TERM) {
+    if (avoid) {
+        extra = closed_term(r, terms, last, "avoiding requires closed states");
+        if (!extra) { scope_free(&scope); return false; }
+        for (uint32_t i = 1; i < tc_length(terms, extra); ++i) {
+            TcTerm entry = tc_item(terms, extra, i);
+            if (!tc_form_head(terms, entry, "at") || tc_length(terms, entry) != 3) {
+                scope_free(&scope);
+                return fail(r, last->line, last->column, "expected (avoiding (at SORT TERM) ...)");
+            }
+        }
+    } else if (last && !unary && last->kind == F_SHARED_TERM) {
         extra = (TcTerm)last->value;
     } else if (last && !unary && form_head(r, last, "shared")) {
         if (!read_shared_claim(r, terms, last, &extra)) {
@@ -2189,7 +2218,8 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
     }
     *goal = (TcGoal){.sort = sort, .source = source, .target = target, .step = step, .readback = readback,
                      .source_names = source_names, .target_names = target_names,
-                     .path = path, .witness = suggest ? 0 : extra, .target_sort = target_sort,
+                     .path = path, .witness = suggest || avoid ? 0 : extra, .target_sort = target_sort,
+                     .avoiding = avoid ? extra : 0,
                      .places = compatible ? TC_COMPATIBLE_PLACES : TC_DECLARED_PLACES,
                      .observation = between ? TC_PROOF_WITNESSES : derivations ? TC_PROOF_DERIVATIONS :
                                     outgoing ? TC_PROOF_OUTGOING : TC_PROOF_ENDPOINTS};

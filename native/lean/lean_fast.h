@@ -648,6 +648,14 @@ static inline const CettaBigInteger *fk_big_ptr(const FastKernel *k, uint32_t id
 }
 
 bool fk_fail(FastKernel *k, LeanVerdict status, const char *reason);
+
+/* No axiom is inspected under the sealed policy. A policy that admits
+ * a reserved name requires its canonical statement, even in open mode. */
+static inline bool fk_axiom_denied(FastKernel *k, FName name) {
+    bool reserved = name == k->n_propext || name == k->n_classical_choice || name == k->n_quot_sound;
+    return fk_fail(k, reserved && k->strat.profile != CETTA_LEAN_PROFILE_SEALED ? LEAN_REFUSE : LEAN_DECLINE,
+                   "axiom policy or statement");
+}
 bool fk_give_up(FastKernel *k, LeanLimit limit, const char *reason);
 bool fk_tick_slow(FastKernel *k, uintptr_t frame, bool ticked);
 
@@ -822,6 +830,7 @@ bool  fk_decides_bool(FastKernel *k, FExpr expr);
 void  fk_end_eval(FastKernel *k);
 
 /* Single-pass NDJSON / LEANB001 stream reader & checker (lean_fast_parse.c) */
+bool  fk_check_stream(FastKernel *k, FILE *input);
 bool  fk_check_file(FastKernel *k, const char *path);
 int   cetta_lean_fast_check_export(const char *path, const CettaLeanCliOpts *opts);
 
@@ -829,6 +838,8 @@ int   cetta_lean_fast_check_export(const char *path, const CettaLeanCliOpts *opt
 char           *fk_display_name(const FastKernel *k, FName x);
 const FastDecl *fk_root_decl(FastKernel *k, const char *root);
 void            fk_print_stats(FILE *f, const FastKernel *k);
-char           *fk_explain_json(FastKernel *k, const char *root, LeanVerdict *status);
+bool            fk_decl_hashes(const FastKernel *, const FastDecl *, uint64_t *, uint64_t *);
+bool            fk_collect_axioms(const FastKernel *, const FastDecl *, char ***, size_t *);
+char           *fk_explain_json(FastKernel *k, const char *root, bool last_input, LeanVerdict *status);
 
 #endif

@@ -16,10 +16,16 @@ PROOF_CHECKERS := lean megalodon dedukti hol_light mm0
 PROOF_CHECKER_lean := langdef/lean/LeanComputation.module Kernel Answers
 PROOF_CHECKER_megalodon := langdef/megalodon/MegalodonComputation.module Kernel Answers
 PROOF_CHECKER_dedukti := langdef/dedukti/DeduktiComputation.module Kernel Answers
+# Pattern diagnostics and function eta are separate extensions. The
+# default checker continues to use the intensional kernel above.
+DEDUKTI_PROFILES := dedukti-patterns dedukti-eta
+PROOF_CHECKER_dedukti-patterns := langdef/dedukti/DeduktiProfiles.module Patterns CheckPatterns
+PROOF_CHECKER_dedukti-eta := langdef/dedukti/DeduktiProfiles.module Extensional CheckExtensional
 PROOF_CHECKER_hol_light := langdef/hol_light/HOLLogic.module HOL
 PROOF_CHECKER_mm0 := langdef/mm0/MM0Logic.module MM0
 
 PROOF_CHECKER_PROGRAMS := $(PROOF_CHECKERS:%=$(PROOF_CHECKER_DIR)/%.tcalc)
+DEDUKTI_PROFILE_PROGRAMS := $(DEDUKTI_PROFILES:%=$(PROOF_CHECKER_DIR)/%.tcalc)
 PROOF_CHECKER_COMPILER := tools/compile_module.metta lib/lib_ast.metta langdef/parsers/module_v1.cf \
 	$(wildcard lib/tcalc_gslt*.metta lib/gslt/*/*.metta lib/gslt/*/*/*.metta)
 
@@ -30,7 +36,7 @@ $(PROOF_CHECKER_DIR)/$(1).tcalc: $(wildcard $(dir $(firstword $(PROOF_CHECKER_$(
 	$(abspath $(BIN)) --no-results --lang petta tools/compile_module.metta $$@.part $(PROOF_CHECKER_$(1))
 	@mv $$@.part $$@
 endef
-$(foreach name,$(PROOF_CHECKERS),$(eval $(call proof_checker_rule,$(name))))
+$(foreach name,$(PROOF_CHECKERS) $(DEDUKTI_PROFILES),$(eval $(call proof_checker_rule,$(name))))
 
 # The grammar of the files that a program checks: its module in langdef, the theory, and the category of a text. Beside
 # the program there is the grammar as a program of the calculus, NAME.reader, and as a parser, NAME.parser. The option
@@ -55,7 +61,10 @@ $(foreach name,$(PROOF_CHECKER_GRAMMARS),$(eval $(call proof_checker_parser_rule
 
 .PHONY: proof-checkers test-proof-checkers test-proof-checker-modules test-proof-checker-session test-proof-checker-reading \
 	test-proof-checker-texts
-proof-checkers: $(PROOF_CHECKER_PROGRAMS) $(PROOF_CHECKER_PARSERS)
+proof-checkers: $(PROOF_CHECKER_PROGRAMS) $(PROOF_CHECKER_PARSERS) $(DEDUKTI_PROFILE_PROGRAMS)
+.PHONY: dedukti-profiles
+dedukti-profiles: $(PROOF_CHECKER_DIR)/dedukti.tcalc $(DEDUKTI_PROFILE_PROGRAMS) \
+	$(PROOF_CHECKER_DIR)/dedukti.reader $(PROOF_CHECKER_DIR)/dedukti.parser
 SUITE_CORRECTNESS_GATES += test-proof-checkers test-proof-checker-session test-proof-checker-reading test-proof-checker-texts
 test-proof-checkers: $(PROOF_CHECKER_PROGRAMS)
 	@sh tests/proof_checkers/run.sh "$(abspath $(BIN))" $(PROOF_CHECKER_DIR) $(PROOF_CHECKERS)
@@ -126,11 +135,28 @@ test-$(1)-read-by-transform: $(PROOF_CHECKER_DIR)/$(1).tcalc $(PROOF_CHECKER_DIR
 endef
 $(foreach name,$(filter-out lean hol_light,$(PROOF_CHECKER_GRAMMARS)),$(eval $(call read_by_transform_test,$(name))))
 
+# The same single-bit changes in the inductive block reader and in an
+# independently replayed proof file. A native comparison is optional.
+.PHONY: test-lean-recursion-flags
+test-all: test-lean-recursion-flags
+test-lean-recursion-flags: $(PROOF_CHECKER_DIR)/lean.tcalc
+	@python3 -B tests/lean/check_recursion_flags.py "$(abspath $(BIN))" "$<"
+
 # What the kernel of Lean costs does not grow with the digits of the numbers in a file.
 .PHONY: test-lean-number-growth
 SUITE_CORRECTNESS_GATES += test-lean-number-growth
 test-lean-number-growth: $(PROOF_CHECKER_DIR)/lean.tcalc
 	@python3 -B tests/lean/computed_kernel/check_number_growth.py "$(abspath $(BIN))" $(PROOF_CHECKER_DIR)/lean.tcalc
+
+.PHONY: test-dedukti-profiles
+test-all: test-dedukti-profiles
+test-dedukti-profiles: dedukti-profiles
+	@python3 -B tests/dedukti/check_profiles.py "$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR))"
+
+.PHONY: test-dedukti-comparison
+test-all: test-dedukti-comparison
+test-dedukti-comparison:
+	@python3 -B tests/dedukti/test_compare_dk.py
 
 # The reader of Dedukti's files is there in HE, too.
 .PHONY: test-dedukti-source

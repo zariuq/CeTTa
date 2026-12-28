@@ -1,0 +1,133 @@
+-- Standard untyped lambda calculus with deterministic call-by-name weak-head
+-- evaluation, authored as a standalone GSLT module.
+--
+-- Syntax:
+--   Term     : pure untyped lambda terms with native higher-order binders
+--              Abs(^x. b) and Call(f, a) — no integer variable encoding.
+--   Fuel     : finite Peano step bounds Zero / Succ(n).
+--   Obs      : bounded execution observations Value(v) vs Pending(t).
+--   OpenTerm : arbitrary k >= 0 free-variable contexts Close(t) / WithVar(^x. e),
+--              discharged via fresh x:Term in { with freeVar(x) in { ... } }.
+--   OpenObs  : matching open bounded observations CloseObs(r) / WithVarObs(^x. o).
+--
+-- Strategy:
+--   Deterministic call-by-name weak-head reduction:
+--     - Beta reduces the head redex ("Call"("Abs"(^x.?b[x]), a) -> ?b[a])
+--       using native capture-avoiding substitution without evaluating a.
+--     - StepHead / AppHead reduce only the function position of Call.
+--     - No reduction under Abs and no reduction in argument position.
+--     - Every term (closed or open) is either uniquely a WHNF (Abs or neutral
+--       head variable application x M1 ... Mk) or takes a unique deterministic
+--       next step.
+Module Lambda {
+
+  Theory CBN() {
+    Types { Term; Fuel; Obs; OpenTerm; OpenObs; }
+
+    Terms {
+      -- Pure untyped lambda calculus
+      Abs . ^x.b:[Term -> Term] |- "abs" b : Term;
+      Call . f:Term, a:Term |- "call" f a : Term;
+
+      -- Finite step fuel for exact k-step and bounded divergence observations
+      Zero . |- "zero" : Fuel;
+      Succ . n:Fuel |- "succ" n : Fuel;
+
+      -- Bounded observation outcome
+      Value . v:Term |- "value" v : Obs;
+      Pending . t:Term |- "pending" t : Obs;
+
+      -- Explicit arbitrary-arity open-term binders for free variables
+      Close . t:Term |- "close" t : OpenTerm;
+      WithVar . ^x.body:[Term -> OpenTerm] |- "with-var" body : OpenTerm;
+
+      CloseObs . r:Obs |- "close-obs" r : OpenObs;
+      WithVarObs . ^x.body:[Term -> OpenObs] |- "with-var-obs" body : OpenObs;
+    }
+
+    Judgments {
+      freeVar(Term);
+      neutral(Term);
+      whnf(Term);
+      step(Term) -> (Term);
+      eval(Term) -> (Term);
+      steps(Fuel, Term) -> (Term);
+      observe(Fuel, Term) -> (Obs);
+      openWhnf(OpenTerm);
+      openStep(OpenTerm) -> (OpenTerm);
+      openEval(OpenTerm) -> (OpenTerm);
+      openSteps(Fuel, OpenTerm) -> (OpenTerm);
+      openObserve(Fuel, OpenTerm) -> (OpenObs);
+    }
+
+    Inferences {
+      -- Neutral terms: free variable applied to zero or more unevaluated arguments.
+      NeutralVar . x:Term | freeVar(x) |- neutral(x);
+      NeutralCall . h:Term, a:Term | neutral(h) |- neutral("Call"(h, a));
+
+      -- Weak-head normal forms: abstractions or neutral terms.
+      WhnfAbs . b:Term -> Term |- whnf("Abs"(^x.?b[x]));
+      WhnfNeutral . t:Term | neutral(t) |- whnf(t);
+
+      -- Deterministic 1-step call-by-name weak-head reduction.
+      StepBeta . b:Term -> Term, a:Term
+        |- step("Call"("Abs"(^x.?b[x]), a), ?b[a]);
+      StepHead . f:Term, g:Term, a:Term | step(f, g)
+        |- step("Call"(f, a), "Call"(g, a));
+
+      -- Unbounded call-by-name weak-head evaluation to exact WHNF.
+      EvalWhnf . t:Term | whnf(t) |- eval(t, t);
+      EvalStep . t:Term, u:Term, v:Term | step(t, u), eval(u, v) |- eval(t, v);
+
+      -- Exact n-step deterministic reduction (0 steps, 1 step, k steps).
+      StepsZero . t:Term |- steps("Zero", t, t);
+      StepsSucc . n:Fuel, t:Term, u:Term, v:Term |
+        step(t, u), steps(n, u, v) |- steps("Succ"(n), t, v);
+
+      -- Total finite bounded observation:
+      --   Value(v)   when WHNF v is reached within n steps;
+      --   Pending(t) after n steps when t still has a deterministic redex.
+      ObsWhnf . n:Fuel, t:Term | whnf(t) |- observe(n, t, "Value"(t));
+      ObsExhaust . t:Term, u:Term | step(t, u) |- observe("Zero", t, "Pending"(t));
+      ObsStep . n:Fuel, t:Term, u:Term, r:Obs |
+        step(t, u), observe(n, u, r) |- observe("Succ"(n), t, r);
+
+      -- Open-term liftings for arbitrary k >= 0 native free variables.
+      OpenWhnfClose . t:Term | whnf(t) |- openWhnf("Close"(t));
+      OpenWhnfVar . f:Term -> OpenTerm |
+        fresh x:Term in { with freeVar(x) in { openWhnf(?f[x]) } }
+        |- openWhnf("WithVar"(^x.?f[x]));
+
+      OpenStepClose . t:Term, u:Term | step(t, u)
+        |- openStep("Close"(t), "Close"(u));
+      OpenStepVar . f:Term -> OpenTerm, g:Term -> OpenTerm |
+        fresh x:Term in { with freeVar(x) in { openStep(?f[x], ?g[x]) } }
+        |- openStep("WithVar"(^x.?f[x]), "WithVar"(^x.?g[x]));
+
+      OpenEvalClose . t:Term, v:Term | eval(t, v)
+        |- openEval("Close"(t), "Close"(v));
+      OpenEvalVar . f:Term -> OpenTerm, g:Term -> OpenTerm |
+        fresh x:Term in { with freeVar(x) in { openEval(?f[x], ?g[x]) } }
+        |- openEval("WithVar"(^x.?f[x]), "WithVar"(^x.?g[x]));
+
+      OpenStepsClose . n:Fuel, t:Term, v:Term | steps(n, t, v)
+        |- openSteps(n, "Close"(t), "Close"(v));
+      OpenStepsVar . n:Fuel, f:Term -> OpenTerm, g:Term -> OpenTerm |
+        fresh x:Term in { with freeVar(x) in { openSteps(n, ?f[x], ?g[x]) } }
+        |- openSteps(n, "WithVar"(^x.?f[x]), "WithVar"(^x.?g[x]));
+
+      OpenObsClose . n:Fuel, t:Term, r:Obs | observe(n, t, r)
+        |- openObserve(n, "Close"(t), "CloseObs"(r));
+      OpenObsVar . n:Fuel, e:Term -> OpenTerm, f:Term -> OpenObs |
+        fresh x:Term in { with freeVar(x) in { openObserve(n, ?e[x], ?f[x]) } }
+        |- openObserve(n, "WithVar"(^x.?e[x]), "WithVarObs"(^x.?f[x]));
+    }
+
+    Rewrites {
+      -- Deterministic call-by-name weak-head rewrite relation (~> and ~>*).
+      -- Strictly no UnderAbs and no AppArg congruence.
+      AppHead : if P ~> Q then "Call"(P, a) ~> "Call"(Q, a);
+      Beta . b:Term -> Term, a:Term |- "Call"("Abs"(^x.?b[x]), a) ~> ?b[a];
+    }
+  }
+}

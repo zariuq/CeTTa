@@ -560,7 +560,7 @@ static bool invert(TcTerms *t, TcTerm *pattern, TcTerm *subject) {
         TcTerm h = tc_item(t, *pattern, 0);
         if (h != t->quote_head && h != t->drop_head) break;
         TcTerm inverse = h == t->quote_head ? t->drop_head : t->quote_head;
-        if (!inverse) inverse = tc_binding(t, h == t->quote_head ? TC_ACTIVATE : TC_QUOTE);
+        if (!inverse) inverse = tc_binding(t, h == t->quote_head ? TC_BINDER_DROP : TC_BINDER_QUOTE);
         if (!inverse) return false;
         *pattern = tc_item(t, *pattern, 1);
         *subject = tc_expression(t, (TcTerm[]){inverse, *subject}, 2);

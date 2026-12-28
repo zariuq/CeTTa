@@ -65,3 +65,39 @@ true
 true
 true
 true
+true
+(partial expand-width ())
+(expand-width 5 4)
+((expand-width a 4) (expand-width b 4) (expand-width a 4))
+(expand-width 1 2)
+(Error (domain_error (function_input_arities expand-width (1 2)) 3) none)
+3
+(+ 1 2)
+true
+(expand-width 1 2)
+9
+(partial later-width (a b))
+(later-width a b c)
+(later-width a b c)
+3
+(Error (domain_error (function_input_arities later-width (1 3)) 4) none)
+()
+(two a b)
+true
+(later-width a b ok)
+true
+(resize a)
+true
+(resize a)
+true
+(partial resize (a))
+(two a b)
+(Error (domain_error (function_input_arities resize (2)) 3) none)
+true
+(restored a)
+(two a b)
+(resize a b c)
+true
+(partial resize (a))
+true
+(resize a)

@@ -50,7 +50,8 @@ OUTSIDE = {
     'str:string->number': {'check:numeral'},    # and its value
     'str:codepoint-values': {'check:code-points'},  # the characters of a string
     'fs:read-lines': {'check:file'},            # all lines of a file, or why it cannot be read
-    'catch': {'witness:next', 'check:main', 'check:safe-text'},    # a line that is no expression, malformed UTF-8, or a fault that ends the run
+    'catch': {'witness:next', 'check:main-with', 'check:safe-text'},    # a line that is no expression, malformed UTF-8, or a fault that ends the run
+    'repr': {'check:outcome'},                 # only the host exception kind in a failed verdict
     'println!': {'check:say'},                  # the verdict
     'system:exit': {'check:say'},               # and the status
 }
@@ -61,7 +62,7 @@ KNOWN = FORMS | MODEL | set(OUTSIDE)
 # A word of the tables that the kernel writes too: (lit N) is a literal in a statement. It is data, as every word is that has a
 # large first letter. No file defines such a word, and the model does not know it.
 DATA = {'lit'}
-PROTOCOL = ['check:verdict', 'check:header', 'check:version', 'check:first', 'check:lines', 'check:end', 'check:proof', 'check:after', 'check:kind',
+PROTOCOL = ['check:verdict', 'check:with-policy', 'check:empty-export', 'check:header', 'check:version', 'check:first', 'check:lines', 'check:end', 'check:proof', 'check:after', 'check:kind',
             'check:name', 'check:spelled', 'check:spelled-all']
 # The queries whose whole answer is wanted, in any number.
 # A file collects all extra assumptions. A search may consult all
@@ -445,7 +446,7 @@ def main():
 
 
 # The search begins and ends a run with the driver's own functions, and keeps the lines of the file in a space of its own.
-STARTS = {'check:verdict', 'check:write', 'check:say'}
+STARTS = {'check:with-policy', 'check:write', 'check:say'}
 
 if __name__ == '__main__':
     sys.exit(main())

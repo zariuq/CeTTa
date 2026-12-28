@@ -21,3 +21,15 @@
 !(sumL (build 50 Nil))
 !(collapse (sumL (Cons "a" Nil)))
 !(let $v (build 3 Nil) (let $s (sumL $v) (let $u (add-atom &self (: q Number)) ($s (sumL $v)))))
+
+; A declaration with a state inside a type can change without a space
+; edit. The same value is checked before, during and after the change.
+!(bind! &cell (new-state red))
+!(bind! &other (new-state red))
+!(add-atom &self (: thing (Tag &cell)))
+!(add-atom &self (: use (-> (Tag &other) Good)))
+(= (use $x) ok)
+!(let $x thing (let $before (use $x) (let $_ (change-state! &cell blue) ($before (collapse (use $x))))))
+!(get-type thing)
+!(change-state! &cell red)
+!(use thing)

@@ -53,7 +53,7 @@
 (= (obs:open $clause)
    (let (Contextual $n $body) $clause
      (let $marks (map-atom (range-atom 0 $n) $i (Hole $i))
-       (let (quote $c) (cons-atom ctx (cons-atom $clause $marks)) $c))))
+       (cons-atom ctx (cons-atom $clause $marks)))))
 
 ; A clause is readable when it takes one constructor apart (or nothing)
 ; and its result is built from constructors, the parts, calls of programs

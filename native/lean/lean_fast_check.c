@@ -3351,12 +3351,38 @@ static bool try_selection(FastKernel *k, FExpr a, FExpr b) {
     return false;
 }
 
+static bool proj_has_visible_ctor(const FastKernel *k, FExpr obj) {
+    while (fk_node(k, obj)->tag == FE_PROJ) obj = fk_node(k, obj)->extra;
+    const FastDecl *cd = root_decl(k, obj);
+    return cd && cd->kind == LD_CTOR;
+}
+
 static bool try_same_receiver(FastKernel *k, FExpr a, FExpr b) {
-    if (fk_node(k, a)->tag == FE_PROJ) return try_selection(k, a, b);
+    if (fk_node(k, a)->tag == FE_PROJ) {
+        if (try_selection(k, a, b)) return true;
+        if (k->status) return false;
+        FastExpr na = *fk_node(k, a), nb = *fk_node(k, b);
+        if (nb.tag != FE_PROJ || na.a != nb.a || na.b != nb.b ||
+            proj_has_visible_ctor(k, na.extra) || proj_has_visible_ctor(k, nb.extra))
+            return false;
+        FastAttempt att = begin_attempt(k, k->attempt);
+        bool ok = fk_def_eq(k, na.extra, nb.extra, NULL);
+        return !end_attempt(k, att) && ok;
+    }
     if (fk_node(k, a)->tag != FE_APP || fk_node(k, b)->tag != FE_APP) return false;
     FastAttempt att = begin_attempt(k, k->attempt);
     bool ok = try_selection(k, a, b);
-    return !end_attempt(k, att) && ok;
+    if (!end_attempt(k, att) && ok) return true;
+    if (k->status) return false;
+    uint32_t ma, mb;
+    FExpr u = get_spine(k, a, &ma), v = get_spine(k, b, &mb);
+    FastExpr nu = *fk_node(k, u), nv = *fk_node(k, v);
+    if (ma != mb || nu.tag != FE_PROJ || nv.tag != FE_PROJ || nu.a != nv.a || nu.b != nv.b ||
+        proj_has_visible_ctor(k, nu.extra) || proj_has_visible_ctor(k, nv.extra))
+        return false;
+    FastAttempt att2 = begin_attempt(k, k->attempt);
+    bool ok2 = fk_def_eq(k, nu.extra, nv.extra, NULL) && def_eq_args(k, NULL, a, b, ma);
+    return !end_attempt(k, att2) && ok2;
 }
 
 static bool try_visible_field(FastKernel *k, FExpr a, FExpr b) {
@@ -4467,7 +4493,7 @@ bool fk_admit_decl(FastKernel *k, FastDecl *d) {
         if (!fk_formation(k, d->type, &lvl, tt))
             return fk_diagnose(k, d->type, 0);
         if (d->kind == LD_AXIOM && !axiom_allowed(k, d))
-            return fk_fail(k, LEAN_DECLINE, "axiom policy or statement");
+            return fk_axiom_denied(k, d->name);
         if (d->kind == LD_THM && !fk_lvl_eq(k, lvl, 0))
             return fk_fail(k, LEAN_REFUSE, "theorem outside Prop");
         if (d->kind != LD_AXIOM) {

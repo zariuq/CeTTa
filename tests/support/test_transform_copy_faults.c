@@ -114,8 +114,8 @@ static size_t trial(size_t failed_copy, bool fail_packet, Publication publicatio
     Arena input, output;
     arena_init_detached(&input);
     arena_init_detached(&output);
-    Atom *left = parse_one(&engine->persistent, "(job left)");
-    Atom *right = parse_one(&engine->persistent, "(job right)");
+    Atom *left = parse_one(engine->persistent, "(job left)");
+    Atom *right = parse_one(engine->persistent, "(job right)");
     space_add(&engine->session.space, left);
     space_add(&engine->session.space, right);
     Atom *call = parse_one(&input, publication == RETURN_PACKET
@@ -192,8 +192,8 @@ static void check_stale_decision(void) {
     Arena request;
     arena_init_detached(&request);
     Store store = {.space = &engine->session.space,
-        .external_write = parse_one(&engine->persistent, "(external write)")};
-    Atom *job = parse_one(&engine->persistent, "(job left)");
+        .external_write = parse_one(engine->persistent, "(external write)")};
+    Atom *job = parse_one(engine->persistent, "(job left)");
     space_add(store.space, job);
     CettaTransformHost host = {.context = &store,
         .dialect = CETTA_TRANSFORM_DIALECT_PETTA, .resolve_space = resolve,

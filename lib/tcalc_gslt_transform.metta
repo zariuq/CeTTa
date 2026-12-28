@@ -13,3 +13,4 @@
 !(import! &self "gslt/compilation/scoped_rules.metta")
 !(import! &self "gslt/compilation/quasiquotation.metta")
 !(import! &self str)
+!(import! &self "gslt/interpretation/hypotheses.metta")

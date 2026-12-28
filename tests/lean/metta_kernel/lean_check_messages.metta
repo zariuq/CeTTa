@@ -4,8 +4,17 @@
 !(start)
 !(answers "a negative integer is not natural" (collapse (check:is Natural -1)) false)
 !(answers "an index has a lower bound" (collapse (check:is Index -1)) false)
+!(answers "a floating-point number is not natural" (collapse (check:is Natural 0.0)) false)
+!(answers "a string does not denote a natural" (collapse (check:is Natural "1")) false)
+!(answers "a pair does not denote a natural" (collapse (check:is Natural (1 2))) false)
+!(answers "the last index is allowed" (collapse (check:is Index 1048575)) true)
+!(answers "past the last index" (collapse (check:is Index 1048576)) false)
+!(answers "an integral hint can exceed the index bound"
+  (collapse (check:is Hints (JsonObject ((JsonPair "regular" 1048576))))) true)
+!(answers "a decimal hint is not an integer"
+  (collapse (check:is Hints (JsonObject ((JsonPair "regular" 1.0))))) false)
 !(refused "a refused step cannot keep a goal alive"
-  (collapse (check:after (Step (Var 0 42)) Pending)))
+  (collapse (check:after "open" (Step (Var 0 42)) Pending)))
 !(add-atom &check:written (Line 7 "(Step (Sort Zero Zero))"))
 !(answers "a written witness consumes exactly one line"
   (collapse (witness:next (Written 7) Pending))
@@ -28,7 +37,7 @@
                       ((Actual (Apart (ResultType $x $d) (ClaimedType $e)))
                        (Stale (Apart (ResultType $x $e) (ClaimedType $d)))
                        ($_ $record))))
-          ($answer (collapse (check:proof $goal (Offer $witness))))
+          ($answer (collapse (check:proof "open" $goal (Offer $witness))))
           ($goal (get-state &kernel:asked)) (true (kernel:do Fresh (kernel:name ("candidate"))))
           ($_reset (change-state! &kernel:asked Nothing)))
      $answer))
@@ -70,4 +79,25 @@
   (Verified 2 (Assuming (("absurd\")))\\u000a(Verified 8)\\u000a((\"")))))
 !(answers "empty list and symbols pass through check:safe"
   (collapse (check:safe (Verified 1))) (Verified 1))
+; Exercise the driver on its own. Legitimate serialized files supply
+; unique lines and names, but a second local result is not a choice.
+!(kernel:start)
+!(refused "a proof source cannot supply the file terminator"
+  (collapse (check:after "open" End Pending)))
+!(add-atom &check:written (Line 99 "(Step (Sort Zero Zero))"))
+!(add-atom &check:written (Line 99 "(Step (Sort Zero (Succ Zero)))"))
+!(refused "two statements at one position are ambiguous"
+  (collapse (witness:next (Written 99) Pending)))
+!(add-atom &kernel:pairs (Pair 0 "first" 901))
+!(answers "a unique component resolves"
+  (collapse (check:spelled 901)) ("first"))
+!(add-atom &kernel:pairs (Pair 0 "second" 901))
+!(refused "two different names for one index are ambiguous"
+  (collapse (check:spelled 901)))
+!(answers "a checked step continues the same goal"
+  (collapse (check:after "open" (Step (Sort Zero Zero)) Pending)) Pending)
+!(refused "a refused licence cannot keep a goal alive"
+  (collapse (check:after "open" (Laws "unknown" ()) Pending)))
+!(refused "a failed successor to a valid line still stops the proof"
+  (collapse (check:after "open" (Step (Sort Zero (Succ Zero))) Pending)))
 !(summary messages)

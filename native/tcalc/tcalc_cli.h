@@ -28,9 +28,34 @@
  * 1 memory ran out.  `syntax` is "tcalc", "rho" or "chr"; NULL is "tcalc". */
 int tcalc_run_text(const char *text, size_t length, const char *syntax, const char *profile,
                    FILE *out, FILE *err);
+/* Opt-in parallel-prefix wave execution for judgment-command programs when
+ * threads >= 2; threads <= 1 or non-command programs run identically to
+ * tcalc_run_text. */
+int tcalc_run_text_threads(const char *text, size_t length, const char *syntax, const char *profile,
+                           uint32_t threads, bool (*interrupted)(void),
+                           FILE *out, FILE *err);
 /* Work available to a caller supplying a profile and no program override.
  * Invalid settings report the same diagnostic as the runner. */
 bool tcalc_profile_budget(const char *profile, uint64_t *budget, FILE *err);
+
+/* Pausable discovery on one closed contextual proof question. A reader
+ * can be copied without copying the term table. Readers of the same
+ * search must be serialized except for release of different readers.
+ * A tick may make progress without a claim. */
+typedef struct TcalcProofStream TcalcProofStream;
+typedef enum {
+    TC_STREAM_ACTIVE, TC_STREAM_DONE, TC_STREAM_INCOMPLETE, TC_STREAM_FAILED
+} TcalcStreamState;
+typedef struct {
+    TcalcStreamState state;
+    uint64_t advances, claims, spent, remaining;
+} TcalcStreamView;
+TcalcProofStream *tcalc_stream_open(const char *text, size_t length, uint64_t budget, FILE *err, int *status);
+TcalcProofStream *tcalc_stream_copy(const TcalcProofStream *reader);
+TcalcStreamView tcalc_stream_view(const TcalcProofStream *reader);
+bool tcalc_stream_next(TcalcProofStream *reader, TcTerm *claim);
+bool tcalc_stream_write(const TcalcProofStream *reader, TcTerm claim, FILE *out);
+void tcalc_stream_close(TcalcProofStream *reader);
 
 /* A program that is read once and answers one operation after the other
  * (TcJudgmentSession). NULL, with the exit status of a refusal, where it
@@ -45,11 +70,13 @@ void tcalc_session_close(TcalcSession *session);
 /* As tcalc_run_text on a file; a NULL syntax is the one the suffix names. */
 int cetta_tcalc_run_file(const char *path, const char *profile,
                          const char *syntax);
+int cetta_tcalc_run_file_threads(const char *path, const char *profile,
+                                 const char *syntax, uint32_t threads, bool (*interrupted)(void));
 
 /* An exploration done by another store than tcalc's own (tcalc_space.c: the
  * atoms in a native CeTTa space), reported for printing as tc_explore's
  * outcomes are printed.  outcome[i] holds atom_count[i] atoms, terms of the
- * program's table. */
+ * program's table unless the report supplies its own table. */
 typedef struct {
     size_t outcomes;
     const TcTerm *const *outcome;
@@ -57,6 +84,9 @@ typedef struct {
     uint32_t spellings;
     uint64_t states, work;
     bool finished, cyclic, memory_ok;
+    /* A client can keep the result in a separate term table. The
+     * table and its occurrence spellings stay alive until report_free. */
+    const TcTerms *terms;
 } TcalcReport;
 
 typedef struct {
@@ -73,7 +103,25 @@ typedef struct {
     void (*report_free)(void *env, TcalcReport *report);
     void *env;
     bool automatic;
+    /* A client whose evidence concerns one fixed policy must not claim
+     * one component of an all-interpretations request. */
+    bool single_policy;
 } TcalcExplorer;
+
+/* As tcalc_run_text with an optional exploration strategy on the same
+ * source snapshot. A strategy may decline any interpretation. */
+int tcalc_run_text_with(const char *text, size_t length, const char *syntax,
+                        const char *profile,
+                        const TcalcExplorer *explorer, FILE *out, FILE *err);
+
+/* Inspect the same elaborated tcalc program and effective policy as the
+ * runner without taking a step. Program and interpretation are borrowed
+ * for the callback. With all_steps, no single step policy is selected.
+ * With query, the caller is requesting a proof or judgment observation. */
+typedef int (*TcalcInspect)(void *env, const TcProgram *program, const TcTerms *terms,
+                            const TcInterpretation *how, bool all_steps, bool query);
+int tcalc_inspect_text(const char *text, size_t length, TcalcInspect visit,
+                       void *env, FILE *err);
 
 /* As cetta_tcalc_run_file, each interpretation explored by EXPLORER. */
 int cetta_tcalc_run_file_with(const char *path, const char *profile,

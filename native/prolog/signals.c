@@ -134,6 +134,13 @@ static struct PlReactions *reactions(Pl *p) {
         p->reactions = pl_alloc(&p->db, sizeof(*p->reactions));
     return p->reactions;
 }
+/* The standalone interpreter reports a closed pipe as a write error.
+ * A library session must leave its host's signal disposition alone. */
+void pl_cli_signals(Pl *p) {
+    Reaction *pipe = &reactions(p)->to[SIGPIPE];
+    react(SIGPIPE, IGNORED, pipe->how == UNCHANGED);
+    pipe->how = IGNORED;
+}
 /* As a module sees it. */
 static Atom *shown(Pl *p, int number, Name module) {
     Reaction to = p->reactions ? p->reactions->to[number] : (Reaction){0};
@@ -215,7 +222,7 @@ static const Goal *rest(const Pl *p, const Goal *g) {
 /* A cleanup, and the setup before it, are done before a signal is looked at, and so
  * is the goal of sig_atomic/1. What still has to come after the goal G tells of
  * them. If they are many, the next look is a while later. */
-static bool held_back(Pl *p, const Goal *g) {
+bool pl_atomic_context(Pl *p, const Goal *g) {
     if (p->run.finishing)
         return true;
     for (uint64_t n = 0; g; g = rest(p, g), n++)
@@ -238,7 +245,7 @@ static bool sig_atomic(Pl *p, const PlCall *call) {
  * goes before the goal G. The others wait till that is done, or fails with a ball. */
 Goal *pl_look_at_signals(Pl *p, Goal *g) {
     uint64_t waiting = pl_waiting_signals(p);
-    if (p->run.steps < p->run.next_look || held_back(p, g))
+    if (p->run.steps < p->run.next_look || pl_atomic_context(p, g))
         return g;
     if (pl_alarm_due(p)) {
         p->run.step_handler = g->handler;
@@ -251,7 +258,7 @@ Goal *pl_look_at_signals(Pl *p, Goal *g) {
         return p->run.todo = send;
     }
     if (!waiting)
-        return g;
+        return p->posted && pl_pending_post(p) ? pl_deliver_post(p, g) : g;
     int number = SIGNALS;
     while (!(waiting & bit(number)))
         number--;
@@ -281,7 +288,7 @@ double pl_seconds(void) {
     return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
 static bool comes_first(Pl *p) {
-    return p && pl_waiting_event(p) && !held_back(p, p->run.todo);
+    return p && pl_waiting_event(p) && !pl_atomic_context(p, p->run.todo);
 }
 /* Wait until one of the N descriptors has something, but no longer than SECONDS. The
  * result is how many have. It is -1 if a signal that P wants to look at comes first or
@@ -289,7 +296,7 @@ static bool comes_first(Pl *p) {
 int pl_wait(Pl *p, struct pollfd *wanted, size_t n, double seconds) {
     double end = pl_seconds() + seconds;
     double alarm = p ? pl_wake_deadline(p) : 0;
-    if (alarm && alarm < end && !held_back(p, p->run.todo))
+    if (alarm && alarm < end && !pl_atomic_context(p, p->run.todo))
         end = alarm;
     bool heeds = p && p->heeded;
     for (;;) {

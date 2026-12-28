@@ -1,6 +1,7 @@
 % Other programs that a program starts, and what it is told about its own run.
 :- use_module(laws).
 :- use_module(library(process)).
+:- use_module(library(thread)).
 :- use_module(library(filesex)).
 :- discontiguous law/3.
 
@@ -40,6 +41,18 @@ law((sh('exit 2', [process(P)]), process_wait(P, S, [timeout(infinite)])), S, [e
 law((sh('exit 1', [process(P)]), sh('exit 2', [process(Q)]), process_wait(Q, S), process_wait(P, T)), S-T,
     [exit(2)-exit(1)]).
 law((sh('exit 0', [process(P)]), process_wait(P, _), process_wait(P, _)), x, raises(system_error)).
+% Waiting for the same child can cross a suspended turn. Another
+% alternative must be able to observe it while it is still running.
+law(( setup_call_cleanup(begun(P, []),
+         first_solution(X, [(process_wait(P,_),X=ended),
+                            (process_wait(P,timeout,[timeout(0)]),X=running)], []),
+         ( catch(process_kill(P),_,true),catch(process_wait(P,_),_,true) )) ),
+    X, [running]).
+law(( first_solution(S,[status('exit 4',S)],[]) ), S, [exit(4)]).
+law(( first_solution(V,[(sh('sleep 0.3',[]),V=finished),V=ready],[]) ), V, [ready]).
+law(( first_solution(V,[(shell('sleep 0.3'),V=finished),V=ready],[]) ), V, [ready]).
+law(( first_solution(R,[catch(sh('exit 7',[]),error(process_error(_,R),_),true)],[]) ), R, [exit(7)]).
+
 law((process_id(P), integer(P), P > 1, is_process(P)), x, [x]).
 law((member(X, [a, 1.5, "1", 0]), is_process(X)), X, []).
 law((process_which(path(sh), F), is_absolute_file_name(F), access_file(F, execute)), x, [x]).

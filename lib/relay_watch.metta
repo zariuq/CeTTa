@@ -4,6 +4,7 @@
 !(import! &self care)
 !(import! &self recall)
 !(import! &self skill)
+!(import! &self learn)
 !(import! &self relay (reverse))
 !(import! &self image)
 !(import! &self nat)
@@ -42,6 +43,54 @@
      (let $examples (map-atom (range-atom 0 $sample) $i (watch:price $code $i))
        (skill:admit (skill:fit $examples 1)))
      (Invalid sample)))
+
+; The policy for a family of affine candidates is to buy the first
+; reading on which at least two of them would disagree. Number the
+; readings from zero. For shortest and longest orders k,m, agreement
+; through position k+m already implies agreement at every later position.
+(= (watch:forecast-test $library $seen $support $checks)
+   (case (skill:transfer $library $seen $support $checks 1)
+     (((Competing $prefix $fitted)
+       (watch:divide-forecasts $prefix $fitted))
+      ((Transferred $hyp $template $sources $agreeing ($next))
+       (Consensus (size-atom $seen) $next $agreeing))
+      ($other $other))))
+
+(= (watch:divide-forecasts $prefix $fitted)
+   (let* (($length (size-atom $prefix))
+          (($lo $hi)
+           (foldl-atom $fitted ($length 0) ($low $high) (Forecast (Template $w) $r $fc $why)
+              (let $k (size-atom $w)
+                ((if (< $k $low) $k $low) (if (> $k $high) $k $high)))))
+          ($need (- (+ 1 (+ $lo $hi)) $length)))
+      (if (<= $need 0) (Unresolved comparison)
+        (let* (($table (map-atom $fitted (Forecast $t $r $fc $why)
+                        (Column $t (learn:forecast $r $prefix $need) $why)))
+               ($plan (foldl-atom (range-atom 0 $need) None $result $j
+                       (if (== $result None)
+                         (let* (($votes (map-atom $table (Column $t $values $why)
+                                           (Expect (index-atom $values $j) $t $why)))
+                                ($answers (map-atom $votes (Expect $x $t $why) $x)))
+                            (if (> (size-atom (unique-atom $answers)) 1)
+                              (Observe (+ $length $j) $prefix $votes) None))
+                         $result))))
+           (if (== $plan None) (Unresolved comparison) $plan)))))
+
+; A proposal can be mailed or stored. The receiver reconstructs it
+; from the current observations and supporting library before use.
+(= (watch:after-measurement $library $seen $support $checks $proposal $value)
+   (if (and (skill:closed $proposal) (skill:closed $value))
+      (case $proposal
+        (((Observe $index $prior $votes)
+          (if (dm:exact $value)
+            (if (== $proposal (watch:forecast-test $library $seen $support $checks))
+              (let $remaining (filter-atom $votes (Expect $x $t $sources) (== $x $value))
+                 (if (== $remaining ()) (OutsideModels $index $value)
+                    (ConsistentWith $index $value $remaining)))
+              ChangedExperiment)
+            Malformed))
+         ($other NotAProbe)))
+      Malformed))
 
 (= (watch:prepare $hyp)
    (case (skill:evidence $hyp)

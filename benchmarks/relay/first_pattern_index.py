@@ -109,10 +109,52 @@ def iqr(values):
     return q[2] - q[0]
 
 
+def selection_cut(folder, rows, budget, inspect):
+    """Same facts before selection, after selection and after one delivery."""
+    source = folder / f"selection-{rows}-{budget}-{inspect}.metta"
+    source.write_text("(sensor a 1)\n" * rows +
+                      "!(bind! &r (work:live (match &self (sensor a $v) $v)))\n"
+                      f"!(take &r 1 {budget})\n" + ("!(work:view &r)\n" if inspect else ""))
+    delivered = int(budget == 10)
+    remaining = 1 if budget == 8 else rows - delivered
+    page = "(Page (1) more)" if delivered else "(Page () paused)"
+    view = f"[(Frontier {delivered} {remaining} 0 fifo {budget})]\n" if inspect else ""
+    return source, f"[()]\n[{page}]\n" + view
+
+
+def joined_cut(folder, width, legs, retained, inspect, keyed=False):
+    """Request a single row from duplicate paths or a selective connection."""
+    kind = "search" if retained else "work:live"
+    name = f"join_{legs}x{width}_{'search' if retained else 'live'}"
+    if keyed:
+        name += "_keyed"
+    if inspect:
+        name += "_view"
+    source = folder / f"{name}.metta"
+    key = lambda i: i if keyed else 0
+    rows = [f"(start a {key(i)})" for i in range(width)]
+    queries = ["(start a $x)"]
+    if legs == 3:
+        rows += [f"(hop {key(i)} {key(i)})" for i in range(width)]
+        queries.append("(hop $x $y)")
+    rows += [f"(reading {key(i)} {i})" for i in range(width)]
+    queries.append("(reading " + ("$x" if legs == 2 else "$y") + " $value)")
+    rows += [f"!(bind! &r ({kind} (match &self (, {' '.join(queries)}) $value)))",
+             "!(take &r 1 10)"]
+    expected = f"[()]\n[(Page ({width - 1}) more)]\n"
+    if inspect:
+        rows.append("!(work:view &r)")
+        count = width if keyed else width ** legs
+        expected += f"[(Frontier 1 {count - 1} 0 fifo 10)]\n"
+    source.write_text("\n".join(rows) + "\n")
+    return name, source, expected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--repeat", type=int, default=5)
+    parser.add_argument("--joins-only", action="store_true")
     opts = parser.parse_args()
     if opts.repeat <= 0:
         parser.error("use positive --repeat")
@@ -133,6 +175,17 @@ def main():
             ("ctrl_wildcard_500x20", *wildcard_scan(500, 20)),
             ("ctrl_remove_churn_500x40", *remove_churn(500, 40)),
         ]
+        for rows in (2000, 8000, 32000):
+            for budget in (8, 9, 10):
+                for inspect in (False, True):
+                    name = f"selection_{rows}_at_{budget}" + ("_view" if inspect else "")
+                    cases.append((name, *selection_cut(folder, rows, budget, inspect)))
+        if opts.joins_only:
+            cases.clear()
+        for width, legs, keyed in ((180, 2, False), (32, 3, False), (2000, 2, True)):
+            for retained in (False, True):
+                for inspect in (False, True):
+                    cases.append(joined_cut(folder, width, legs, retained, inspect, keyed))
         for name, source, expected in cases:
             samples = {b: [] for b in binaries}
             for rep in range(opts.repeat):

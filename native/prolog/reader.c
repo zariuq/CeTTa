@@ -22,7 +22,8 @@ static size_t looked_at(const Input *in) {
  * stays in the buffer. */
 void pl_note_start(Pl *p, Input *in) {
     PlBuffer *b = in->buffer;
-    b->heeding = p && (p->heeded || pl_wake_deadline(p)) && in->file && in->direct ? p : NULL;
+    b->heeding = p && in->file && in->direct &&
+                 (p->heeded || p->workers || p->run.worker || pl_wake_deadline(p)) ? p : NULL;
     b->began = in->taken - looked_at(in);
     b->from = in->at;
 }
@@ -33,9 +34,9 @@ void pl_give_back(Input *in) {
 }
 bool pl_refill(Input *in) {
     PlBuffer *b = in->buffer;
-    if (b->ended)
+    if (b->ended || b->failed)
         return false;
-    if (b->terminal && (!in->file || in->direct || b->line_ended))
+    if (b->terminal && !b->prompted && (!in->file || in->direct || b->line_ended))
         pl_ask(b->terminal, in);
     if (!in->file) {
         /* The whole text is there. It comes in parts all the same. */
@@ -78,12 +79,15 @@ bool pl_refill(Input *in) {
     int fd = fileno(in->file);
     if (b->limited || b->heeding) {
         struct pollfd input = {.fd = fd, .events = POLLIN};
-        int ready = pl_wait(b->heeding, &input, 1, b->limited ? b->patience : INFINITY);
+        b->deadline = b->limited ? pl_seconds() + b->patience : INFINITY;
+        int ready = pl_wait_io(b->heeding, &input, 1, b->deadline);
         if (ready <= 0) {
+            b->prompted = ready < 0 && b->terminal;
             b->failed = ready ? EINTR : ETIMEDOUT;
             return false;
         }
     }
+    b->prompted = false;
     ssize_t n;
     do
         n = read(fd, b->bytes + b->held, more);
@@ -376,7 +380,8 @@ void pl_operators(Pl *p) {
 enum {
     END = 256, STOP, NAME, VAR_NAME, NUM, DOUBLE_QUOTE, BACK_QUOTE, MIN_MAG, LARGE_MAG, FRACTION_MAG,
     OPENING, /* a bracket beyond ASCII. TEXT is the name of its pair */
-    QUOTED   /* a text between a pair of quotation marks beyond ASCII */
+    QUOTED,  /* a text between a pair of quotation marks beyond ASCII */
+    QUOTATION_TEXT
 };
 /* A place in the text. Its line counts from 1, the others from 0. */
 typedef struct {
@@ -402,6 +407,9 @@ typedef struct {
     bool unclosed; /* the text ends in a quoted token or a comment */
     PlSyntax syntax;
     PlReading *asked;
+    PlMap attached;
+    Term **attribute_end, *labels;
+    Term *last_quote, *content;
     Term *place, **note;
     Spot first, token, ended; /* the term, the token, and the end of the one before it */
     Spot blank;               /* the last layout that is no space */
@@ -998,6 +1006,68 @@ static Name word_name(Reader *r) {
     }
     return intern(r->p, r->buf);
 }
+/* The same prefix policy applies to source text and explicit reads.
+ * A graphic prefix alone remains punctuation. */
+bool pl_var_prefix(Pl *p, Atom *x, char *out) {
+    if (x->kind == ATOM_VAR)
+        return pl_instantiation(p);
+    if (x->kind != ATOM_SYMBOL)
+        return pl_atom_type(p, "atom", x);
+    Name name = pl_symbol_spelling(p, atom_symbol_register_id(x));
+    if (!strcmp(name, "false"))
+        *out = 0;
+    else if (!strcmp(name, "true") || !strcmp(name, "_"))
+        *out = '_';
+    else if (pl_graphic(*name) && *name != '.' && !name[1])
+        *out = *name;
+    else
+        return pl_atom_domain(p, "var_prefix", x);
+    return true;
+}
+static bool prefixed(Reader *r, int c, unsigned at) {
+    if (!r->syntax.var_prefix || c != r->syntax.var_prefix)
+        return false;
+    int next = peek(r, at);
+    return next < PL_WRONG && pl_word_class(pl_char_class(r->p, next));
+}
+/* After the double bar only the adjacent closing pair is special.
+ * The quotation owns its input, even if the caller closes the source
+ * stream or suspends while running the syntax predicate. */
+static void quotation_text(Reader *r) {
+    Pl *p = r->p;
+    take(r);
+    uint64_t position[4];
+    here(r, position);
+    position[3] = 0;
+    if (r->in->term_text) {
+        position[0] = position[2] = 0;
+        position[1] = 1;
+    }
+    for (;;) {
+        Spot before = spot(r);
+        int c = get(r);
+        if (c == EOF) {
+            if (before.characters)
+                --before.characters;
+            endless(r, before, atom(p, "end_of_file_in_quasi_quotation"));
+            return;
+        }
+        if (c == '|' && look(r, 0) == '}') {
+            get(r);
+            break;
+        }
+        if (!r->recovering)
+            put_character(r, c);
+    }
+    r->kind = QUOTATION_TEXT;
+    if (!r->recovering) {
+        put(r, 0);
+        r->content = r->asked && r->asked->collect_quotes
+            ? pl_chars(p, r->buf, true)
+            : binary(p, "$quotation", pl_string_text(p, r->buf), pl_position(p, position));
+    }
+}
+
 /* The token that begins here. */
 static void scan(Reader *r) {
     int c = peek(r, 0);
@@ -1046,13 +1116,17 @@ static void scan(Reader *r) {
         r->stopped = true;
         return;
     }
+    if (c == '|' && pl_swi(r->p) && !r->p->no_quasi_quotations && peek(r, 0) == '|') {
+        quotation_text(r);
+        return;
+    }
     if (c > 0 && strchr("()[]{}|", c)) {
         r->kind = c;
         return;
     }
     r->kind = NAME;
-    if (pl_small_letter(c) || pl_variable_start(c)) {
-        if (r->syntax.var_prefix ? c == '_' : pl_variable_start(c))
+    if (pl_small_letter(c) || pl_variable_start(c) || prefixed(r, c, 0)) {
+        if (r->syntax.var_prefix ? c == r->syntax.var_prefix : pl_variable_start(c))
             r->kind = VAR_NAME;
         put(r, c);
         while (pl_word_class(ahead(r)))
@@ -1069,7 +1143,7 @@ static void scan(Reader *r) {
         quoted(r, c, 0, mapped_quote);
     } else if (pl_graphic(c)) {
         put(r, c);
-        while (pl_graphic(peek(r, 0)))
+        while (pl_graphic(peek(r, 0)) && !prefixed(r, peek(r, 0), 1))
             put(r, take(r));
     } else if (c == ',' || c == ';' || c == '!')
         put(r, c);
@@ -1216,7 +1290,8 @@ typedef struct {
     uint64_t from;
 } Level;
 /* A construct that waits for a term of its own, and the expression around it. */
-typedef enum { PREFIXED, INFIXED, PARENTHESES, BRACES, ELEMENT, REST, ARGUMENT, VALUE } Part;
+typedef enum { PREFIXED, INFIXED, PARENTHESES, BRACES, ELEMENT, REST, ARGUMENT, VALUE,
+               QUOTATION } Part;
 typedef struct {
     Level outer;
     Part part;
@@ -1327,11 +1402,61 @@ static Term *located(Reader *r, Name name, const uint64_t *at, unsigned n, unsig
         *pl_arg_slot(place, i) = integer(r->p, (int64_t)at[i]);
     return place;
 }
+/* Keep the variable itself at every occurrence. The payloads are
+ * imported with the term, including variables mentioned only inside
+ * an attribute. Do not bind a label until all its uses have been read. */
+static bool variable_fields(Reader *r, Term *tag, Term **fields, size_t count) {
+    Pl *p = r->p;
+    void **kind = pl_entry(p, &r->attached, tag, NULL);
+    for (size_t i = 0; i < count; ++i) {
+        Term *key = fields[2*i], *value = fields[2*i+1];
+        if (has(key, "=", 0)) {
+            if (count != 1 || *kind) {
+                syntax(r, *kind == tag ? "duplicate_label_value" : "label_on_attvar");
+                return false;
+            }
+            *kind = tag;
+            r->labels = cons(p, binary(p, "=", tag, value), r->labels ? r->labels : nil(p));
+            continue;
+        }
+        if (*kind == tag) {
+            syntax(r, "attvar_on_label");
+            return false;
+        }
+        if (!is_atom(key)) {
+            pl_type(p, "atom", key);
+            return false;
+        }
+        *kind = r;
+        if (!pl_first_visit(p, &r->attached, tag, pl_name(key))) {
+            syntax(r, "duplicate_attribute");
+            return false;
+        }
+        kind = pl_entry(p, &r->attached, tag, NULL);
+        Term *attr = functor(p, "$attribute", 3);
+        pl_fill(attr, 0, (Term *[]){tag, key, value}, 3);
+        if (!r->attribute_end)
+            r->attribute_end = &r->vars->attributes;
+        *r->attribute_end = cons(p, attr, nil(p));
+        r->attribute_end = pl_arg_slot(*r->attribute_end, 1);
+    }
+    return true;
+}
+
 /* The keys and values since O->args make a dict of the tag. */
 static Term *dict(Reader *r, Parser *s, Open *o) {
     Pl *p = r->p;
     size_t n = (s->n - o->args) / 2;
     Term **pairs = s->args + o->args;
+    if (pl_tag(o->first) == VARIABLE && !strcmp(r->syntax.var_tag, "attvar")) {
+        if (!variable_fields(r, o->first, pairs, n))
+            return NULL;
+        advance(r);
+        s->n = o->args;
+        if (r->asked && r->asked->places)
+            place(r, "-", s->at.from, 0, NULL, NULL, NULL);
+        return o->first;
+    }
     for (size_t i = 0; i < n; ++i)
         pairs[i] = binary(p, "-", pairs[2 * i], pairs[2 * i + 1]);
     pl_sort(p, pairs, n, true, false);
@@ -1383,7 +1508,8 @@ static bool closes(Reader *r, const Parser *s) {
     return o && o->part == BRACES && o->name && closed_by(r, o->name);
 }
 static int closer(const Open *o) {
-    return o->part == PARENTHESES || o->part == ARGUMENT ? ')'
+    return o->part == QUOTATION ? QUOTATION_TEXT
+           : o->part == PARENTHESES || o->part == ARGUMENT ? ')'
            : o->part == ELEMENT || o->part == REST       ? ']'
                                                          : '}';
 }
@@ -1443,6 +1569,12 @@ static Term *start(Reader *r, Parser *s) {
     case '[':
     case '{': {
         bool list = r->kind == '[';
+        if (!list && pl_swi(p) && !p->no_quasi_quotations && peek(r, 0) == '|') {
+            take(r);
+            advance(r);
+            enter_enclosed(r, s, (Open){.part = QUOTATION}, 1200, BAR_SEPARATES);
+            return NULL;
+        }
         advance(r);
         if (r->kind != (list ? ']' : '}')) {
             if (list)
@@ -1494,12 +1626,28 @@ static Term *start(Reader *r, Parser *s) {
         return pl_named(p, pair, 0);
     }
     case VAR_NAME:
-        t = read_var(r, r->text);
+        t = read_var(r, r->syntax.var_prefix && r->syntax.var_prefix != '_' &&
+                        !strcmp(r->text + 1, "_") ? intern(p, "_") : r->text);
         advance(r);
-        if (r->kind == '{' && !r->gap && pl_swi(p))
+        if (r->kind == '{' && !r->gap && pl_swi(p)) {
+            if (!strcmp(r->syntax.var_tag, "error")) {
+                syntax(r, "var_tag");
+                return NULL;
+            }
+            if (!strcmp(r->syntax.var_tag, "#") || !strcmp(r->syntax.var_tag, "warning")) {
+                if (!strcmp(r->syntax.var_tag, "warning")) {
+                    fprintf(p->err, "Warning: variable tag read as #\n");
+                    ++p->statistics.warnings;
+                }
+                t = atom(p, "#");
+            }
             return tagged(r, s, t);
+        }
         place(r, "-", from, 0, NULL, NULL, NULL);
         return t;
+    case QUOTATION_TEXT:
+        syntax(r, "double_bar_outside_quasiquotation");
+        return NULL;
     case NAME: break;
     case STOP:
         if (!s->depth && pl_swi(p))
@@ -1625,6 +1773,47 @@ static Term *continued(Reader *r, Parser *s, Term *t) {
     }
     return t;
 }
+/* Only an explicitly declared syntax can be invoked. A client collecting
+ * the quotations instead is free to interpret a callable syntax itself. */
+static Term *quotation(Reader *r, Parser *s, Term *syntax_term, uint64_t from) {
+    Pl *p = r->p;
+    if (r->kind != QUOTATION_TEXT) {
+        if (r->kind == NAME || operand(r, s))
+            unexpected(r);
+        else
+            syntax(r, "double_bar_expected");
+        return NULL;
+    }
+    Name module = r->module;
+    Term *head = syntax_term;
+    while (has(head, ":", 2) && is_atom(arg(head, 0))) {
+        module = has(arg(head, 0), "user", 0) ? NULL : pl_name(arg(head, 0));
+        head = arg(head, 1);
+    }
+    if (!pl_callable(head)) {
+        syntax_at(r, r->token, unary(p, "invalid_quasi_quotation_syntax", syntax_term));
+        return NULL;
+    }
+    if (!r->asked || !r->asked->collect_quotes) {
+        Pred *handler = pl_lookup_procedure(p, module, pl_name(head), 4);
+        if (!handler)
+            handler = pl_pred_in(p, module, pl_name(head), 4, false);
+        if (!handler || !handler->quasi_syntax) {
+            syntax_at(r, r->token, binary(p, "unknown_quasi_quotation_syntax", syntax_term,
+                                          atom(p, module ? module : "user")));
+            return NULL;
+        }
+    }
+    Term *result = variable(p), *args = functor(p, "quasi_quotation", 4);
+    pl_fill(args, 0, (Term *[]){syntax_term, r->content, nil(p), result}, 4);
+    append(p, &r->vars->quotations, &r->last_quote, args);
+    uint64_t start = r->token.characters + 2, end = spot(r).characters - 2;
+    Term *span = r->place ? located(r, "-", (uint64_t[]){start, end}, 2, 2) : NULL;
+    advance(r);
+    place(r, "quasi_quotation_position", from, 3, syntax_term, r->place, span);
+    return result;
+}
+
 /* Give the expression T to the construct that waits for it. NULL after an
  * error, or if the construct has another term to read. */
 static Term *finished(Reader *r, Parser *s, Term *t) {
@@ -1633,6 +1822,10 @@ static Term *finished(Reader *r, Parser *s, Term *t) {
     int close = closer(o);
     s->immediate = false;
     switch (o->part) {
+    case QUOTATION:
+        s->at = o->outer;
+        --s->depth;
+        return quotation(r, s, t, s->at.from);
     case PREFIXED:
         s->at = o->outer;
         s->depth--;
@@ -1817,22 +2010,35 @@ static void recover(Reader *r) {
 }
 PlSyntax pl_plain_syntax(Pl *p) {
     return (PlSyntax){.double_quotes = intern(p, pl_swi(p) ? "string" : "codes"),
+                      .var_tag = "dict",
                       .unicode_atoms = "accept",
                       .back_quotes = intern(p, "codes")};
 }
 Term *pl_read(Pl *p, Input *in, Vars *vars) {
     return pl_read_with(p, in, vars, NULL);
 }
+/* The dictionary and every quotation share the original reader cells. */
+Term *pl_variable_names(Pl *p, const Vars *vars, bool all) {
+    Term *list = nil(p);
+    for (size_t i = vars ? vars->len : 0; i--;)
+        if (all || strcmp(vars->items[i].name, "_"))
+            list = cons(p, binary(p, "=", atom(p, vars->items[i].name), vars->items[i].var), list);
+    return list;
+}
+
 Term *pl_read_with(Pl *p, Input *in, Vars *vars, PlReading *asked) {
+    vars->attributes = NULL;
+    vars->quotations = NULL;
     in->error_line = 0;
     in->assigns = false;
     p->read_text = true;
+    Name module = asked ? asked->module : pl_syntax_module(p);
     Reader reader = {.in = in,
                      .p = p,
                      .vars = vars,
                      .conversions = p->conversion ? p->conversions : NULL,
-                     .syntax = asked ? asked->syntax : p->syntax,
-                     .module = asked ? asked->module : pl_syntax_module(p),
+                     .syntax = asked ? asked->syntax : pl_read_syntax(p, module),
+                     .module = module,
                      .asked = asked,
                      .kind = END,
                      .blank.characters = UINT64_MAX};
@@ -1855,6 +2061,18 @@ Term *pl_read_with(Pl *p, Input *in, Vars *vars, PlReading *asked) {
         t = parse(&reader, 1200);
         if (reader.kind != STOP)
             unexpected(&reader);
+        for (Term *xs = reader.labels; !p->error && xs && has(xs, p->list_cons, 2);
+             xs = raw_arg(xs, 1)) {
+            Term *equation = raw_arg(xs, 0);
+            if (!unify(p, raw_arg(equation, 0), raw_arg(equation, 1)))
+                syntax(&reader, "duplicate_label_value");
+        }
+    }
+    if (!p->error && vars->quotations) {
+        /* Names written after a quotation are in scope in its handler. */
+        Term *dict = pl_variable_names(p, vars, false);
+        for (Term *qs = vars->quotations; pl_is_cell(p, qs); qs = raw_arg(qs, 1))
+            *pl_arg_slot(raw_arg(qs, 0), 2) = dict;
     }
     if (p->error) {
         in->error_line = reader.token.line;

@@ -66,3 +66,52 @@
 !(outcome (catch (let* (($z (#+ 2 $x)) ($x 4)) $z)))
 !(outcome (catch (let* (($_ (#> $r 0)) ($r (bind! &cell (new-state 1)))) ok)))
 !(outcome (catch (get-state &cell)))
+
+; A plain Space cannot carry a pending check. Refuse the whole batch
+; before its first item. The error belongs to the branch doing the write.
+!(outcome (catch (let True (#> $x 3) (add-atom &self (large $x)))))
+!(outcome (catch (let True (#> $x 3) (let $alias $x (add-atom &self (large $alias))))))
+!(outcome (catch (let True (#> $x 3) (add-atoms &self ((written first) (large $x))))))
+!(outcome (catch (let True (#> $x 3)
+    (transaction (let $_ (add-atom &self (written prior)) (add-atom &self (large $x)))))))
+!(collapse (match &self (written $which) $which))
+!(collapse (match &self (large 1) forbidden))
+!(collapse (let True (#> $x 3) (let $f add-atom ($f &self (large $x)))))
+!(collapse (match &self (large 1) forbidden))
+
+; A fresh variable is unconstrained, and a checked ground result is safe.
+!(let True (#> $x 3) (add-atom &self (pair $other $other)))
+!(collapse (match &self (pair a b) forbidden))
+!(collapse (match &self (pair a a) equal))
+!(let True (#> $x 3) (let $x 5 (add-atom &self (large $x))))
+!(collapse (match &self (large $y) $y))
+
+; A posted comparison tests each later candidate independently.
+; A malformed comparison written directly still raises.
+(owner 5 no)
+(owner ann yes)
+(owner 7 maybe)
+(owner 1 small)
+(owner 5.0 float)
+!(collapse (let true (#> $x 3) (match &self (owner $x $y) $y)))
+!(collapse (let True (#> $x 3) (let $x (superpose (ann 4 5.0 6)) $x)))
+!(outcome (catch (#> ann 3)))
+!(outcome (catch (let $x ann (#> $x 3))))
+!(collapse (let* (($answer (#+ $x 1)) ($x (superpose (4 ann 7)))) $answer))
+
+; The last row and the sole alternative can be refused, even after
+; aliasing. A value that looks like arithmetic is still a value.
+!(collapse (let true (#> $x 3) (let $x (superpose (4 ann)) $x)))
+!(collapse (let true (#> $x 3) (let $x (superpose (ann)) $x)))
+!(collapse (let* (($_ (#> $x 3)) ($x $y) ($y (superpose (bad 4 6)))) $x))
+!(collapse (let true (#> $x 3) (let $x (superpose ((quote (+ 1 4)) (+ 1 4))) $x)))
+!(collapse (let* (($_ (#> $x 3)) ($ys (quote (bad 7 ann))) ($x (superpose $ys))) $x))
+
+; An enclosing choice does not make an explicit bad binding a failed
+; alternative. Nor may selection hide a malformed comparison in its code.
+!(outcome (catch (collapse (let true (#> $x 3)
+    (let $other (superpose (p q)) (let $x ann $other))))))
+!(outcome (catch (collapse (let true (#> $x 3)
+    (match &self (owner $k $y) (let $x ann $y))))))
+!(outcome (catch (collapse (let true (#> $x 3)
+    (let $x (superpose (4 (#> ann 3))) $x)))))

@@ -7,7 +7,8 @@ from pathlib import Path
 import resource
 import subprocess
 
-ACTIONS = ('parse', 'eval', 'run', 'hyperpose', 'parallel', 'equality', 'space', 'query', 'match', 'integer', 'bigint',
+PETTA_GOALS = ('conditional', 'conditional-query', 'answer-parts')
+ACTIONS = (*PETTA_GOALS, 'parse', 'eval', 'run', 'hyperpose', 'parallel', 'equality', 'space', 'query', 'match', 'integer', 'bigint',
            'rational', 'string', 'large-string', 'expression', 'format', 'callback', 'register', 'buffer')
 
 def main():
@@ -25,6 +26,8 @@ def main():
     records = []
     for language in ((args.language,) if args.language else ('petta', 'he')):
         for action in args.actions:
+            if action in PETTA_GOALS and language != 'petta':
+                continue
             command = [str(binary), language, action]
             run = subprocess.run(command + [str(2**64 - 1), 'once'],
                                  capture_output=True, text=True, timeout=60)
@@ -59,6 +62,8 @@ def main():
                 if not reached:
                     raise AssertionError((language, action, mode, 'no allocation refused'))
                 print(f'EmbeddingMemory {language} {action} {mode}: {reached}/{count} refusals exercised', flush=True)
+    if not records:
+        parser.error('no applicable actions')
     receipt = {'consumer_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
                'injections': sum(r['failed'] for r in records),
                'checks': records}

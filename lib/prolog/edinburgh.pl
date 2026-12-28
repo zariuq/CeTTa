@@ -1,9 +1,17 @@
 /* Predicates of the first Prolog systems that have another name today. */
-:- module(edinburgh, [debug/0, nodebug/0, display/1, display/2, fileerrors/2, reconsult/1, unknown/2]).
-:- meta_predicate reconsult(:), unknown(:, :).
+:- module(edinburgh, [debug/0, nodebug/0, trace/0, tracing/0, notrace/0, notrace/1,
+                      display/1, display/2, fileerrors/2, reconsult/1, unknown/2]).
+:- meta_predicate reconsult(:), unknown(:, :), notrace(0).
 
 debug :- set_prolog_flag(debug, true).
 nodebug :- set_prolog_flag(debug, false).
+trace :- use_module(library(prolog_breakpoints),[]), debug, '$trace_mode'(_,true).
+tracing :- '$trace_mode'(true,true).
+notrace :- '$trace_mode'(_,false).
+notrace(Goal) :-
+    setup_call_cleanup(('$trace_mode'(Before,false),current_prolog_flag(debug,Debug),nodebug),
+                       once(Goal),
+                       (set_prolog_flag(debug,Debug),'$trace_mode'(_,Before))).
 
 /* A term without operators, with its lists as the compounds they are. */
 display(Term) :- current_output(Stream), display(Stream, Term).

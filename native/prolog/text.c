@@ -798,6 +798,53 @@ static size_t member(const Set *set, Text t, size_t at) {
     CettaByteMatches found = cetta_byte_matches(set->text.bytes, set->text.len, t.bytes + at, width);
     return cetta_byte_match_next(&found, false) ? width : 0;
 }
+/* A maximal prefix of codes outside a string's character set. Both
+ * outputs must be private. A failed inspection, including exhausting
+ * the local buffer, returns to the relational grammar before any bind.
+ * The first separator stays in the suffix, with its original identity. */
+bool pl_code_prefix(Pl *p, const PlCall *call) {
+    if (p->debug || p->run.counted || p->budget >= 0)
+        return false;
+    Atom *const *args = call->args;
+    Atom *stops = pl_scan_resolve(p, args[0]), *list = pl_scan_resolve(p, args[2]);
+    unsigned left = PL_GROUND_LOOK;
+    if (!pl_is_string(stops) || atom_is_rational_value(list) || !pl_known_ground(p, list, &left))
+        return false;
+    Atom *text = pl_scan_resolve(p, args[1]), *tail = pl_scan_resolve(p, args[3]);
+    if (text->kind != ATOM_VAR || tail->kind != ATOM_VAR || var_id_eq(text->var_id, tail->var_id) ||
+        pl_is_awaited(p, text) || pl_is_awaited(p, tail))
+        return false;
+    Set ends = set_of(atom_string_text(stops));
+    enum { LOCAL_CODES = 128 };
+    Atom *items[LOCAL_CODES], *rest, *item;
+    size_t n = 0;
+    PlListWalk walk = pl_walk_list(list);
+    for (;;) {
+        rest = pl_scan_resolve(p, walk.rest);
+        PlListPart part = pl_next_item(p, &walk, &item);
+        if (part == PL_LIST_END)
+            break;
+        uint32_t c;
+        if (part != PL_ITEM)
+            return false;
+        item = pl_scan_resolve(p, item);
+        if (!pl_is_code(item, &c))
+            return false;
+        if (c < 128) {
+            if ((ends.ascii[c >> 6] >> (c & 63)) & 1)
+                break;
+        } else if (ends.more) {
+            uint8_t bytes[4];
+            size_t width = cetta_utf8_encode(c, bytes);
+            if (member(&ends, span((const char *)bytes, width), 0))
+                break;
+        }
+        if (n == LOCAL_CODES)
+            return false;
+        items[n++] = item;
+    }
+    return meet(p, text, pl_atom_list(p, items, n, NULL)) && meet(p, tail, rest);
+}
 /* Without the characters of SET at its ends. */
 static void strip(const Set *set, Text t, size_t *from, size_t *end) {
     size_t width;

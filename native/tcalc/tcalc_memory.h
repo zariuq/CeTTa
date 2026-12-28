@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 /* Memory for the proof search.
@@ -17,6 +18,7 @@
 /* Sets the reserve aside, if there is none. False if the machine has no memory for one: memory is short then. */
 bool tc_memory_reserve(void);
 bool tc_memory_short(void);
+uint64_t tc_memory_short_epoch(void);
 
 /* The machine has refused a request: gives the reserve back to it. False if there was none. */
 bool tc_memory_refused(void);

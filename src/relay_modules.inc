@@ -211,7 +211,8 @@ static bool relay_defined_words(const Atom *atom, ImportAsRename **words, uint32
         atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.colon)) {
         const Atom *subject = atom->expr.elems[1], *type = atom->expr.elems[2];
         if (subject->kind == ATOM_EXPR && subject->expr.len == 2u &&
-            atom_is_symbol(subject->expr.elems[0], "Strategy"))
+            (atom_is_symbol(subject->expr.elems[0], "Strategy") ||
+             atom_is_symbol(subject->expr.elems[0], "Levels")))
             return subject->expr.elems[1]->kind != ATOM_SYMBOL ||
                 import_as_push_symbol(words, len, cap, atom_symbol_current_id(subject->expr.elems[1]));
         const Atom *made = type->kind == ATOM_EXPR && type->expr.len == 4u &&

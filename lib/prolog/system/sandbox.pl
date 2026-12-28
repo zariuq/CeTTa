@@ -65,12 +65,18 @@ runs(ignore(Goal), [Goal]).
 runs(not(Goal), [Goal]).
 runs(once(Goal), [Goal]).
 runs(term_string(_, _, Options), [write_term(_, Options)]).
-runs(apply(Goal, Arguments), [Call]) :- extended(Goal, Arguments, Call).
-runs(Call, [Goal]) :- Call =.. [call, Goal0|Arguments], extended(Goal0, Arguments, Goal).
+runs(apply(Goal, Arguments), [Call]) :- closure(Goal, Arguments, Call).
+runs(Call, [Goal]) :- Call =.. [call, Goal0|Arguments], closure(Goal0, Arguments, Goal).
 runs('.'(Dict, Function, Value), Goals) :- function(Function, Dict, Value, Goals).
 runs(print_message(_, Message), Goals) :-
     ( var(Message) -> instantiation_error(Message) ; acyclic_term(Message) ),
     findall(Term, ( sub_term(Term, Message), nonvar(Term), Term = format(_, _) ), Goals).
+
+% Check a closure for all values at the additional argument positions.
+% Positions already supplied inside the closure retain their bindings.
+closure(Goal, Args, Call) :-
+    ( is_list(Args) -> length(Args,N),length(Fresh,N),extended(Goal,Fresh,Call)
+    ; instantiation_error(Args) ).
 
 extended(Goal, Arguments, _) :- ( var(Goal) ; \+ is_list(Arguments) ), !, instantiation_error(Goal).
 extended(Module:Goal, Arguments, Module:Call) :- !, extended(Goal, Arguments, Call).

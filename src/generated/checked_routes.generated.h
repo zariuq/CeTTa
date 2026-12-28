@@ -33,7 +33,8 @@ typedef enum {
 
 typedef enum {
     CETTA_CHECK_CAUSE_RESOURCE = 0,
-    CETTA_CHECK_CAUSE_COUNT = 1
+    CETTA_CHECK_CAUSE_REPRESENTATION = 1,
+    CETTA_CHECK_CAUSE_COUNT = 2
 } CettaCheckCause;
 
 typedef enum {
@@ -49,7 +50,8 @@ typedef enum {
     cesta_table_apply_0(SAMPLED, "sampled")
 
 #define CETTA_CHECK_CAUSE_ROWS(cesta_table_apply_0) \
-    cesta_table_apply_0(RESOURCE, "resource")
+    cesta_table_apply_0(RESOURCE, "resource") \
+    cesta_table_apply_0(REPRESENTATION, "representation")
 
 #define CETTA_CHECK_SCHEMA_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(TRANSFORM_DECISION, "transform-decision") \
@@ -57,6 +59,7 @@ typedef enum {
 
 #define CETTA_CHECK_SCHEMA_CAUSE_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(TRANSFORM_DECISION, RESOURCE) \
+    cesta_table_apply_0(TRANSFORM_DECISION, REPRESENTATION) \
     cesta_table_apply_0(SUCCESSOR_STATE, RESOURCE)
 
 #define CETTA_CHECK_ROUTE_ROWS(cesta_table_apply_0) \

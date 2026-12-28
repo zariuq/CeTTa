@@ -33,9 +33,9 @@ static void fresh_reads_release_temporary_terms(cetta_engine_t *engine) {
     arena_init_detached(&input);
     Atom *reference = atom_symbol(&input, "&self");
     Atom *head = atom_symbol(&input, "fresh-atom");
-    Atom *stored = atom_expr2(&engine->persistent,
-        atom_symbol(&engine->persistent, "fresh-atom"),
-        atom_var_with_id(&engine->persistent, "stored", fresh_var_id()));
+    Atom *stored = atom_expr2(engine->persistent,
+        atom_symbol(engine->persistent, "fresh-atom"),
+        atom_var_with_id(engine->persistent, "stored", fresh_var_id()));
     space_add(&engine->session.space, stored);
     Atom *pattern = atom_expr2(&input, head, atom_symbol(&input, "value"));
     Atom *value = atom_symbol(&input, "found");
@@ -82,9 +82,9 @@ int main(void) {
     Atom *value = atom_symbol(&arena, "found");
     for (int facts = 0; facts <= 1; facts++) {
         if (facts) {
-            Atom *fact = atom_expr2(&engine->persistent,
-                atom_symbol(&engine->persistent, "job"),
-                atom_symbol(&engine->persistent, "a"));
+            Atom *fact = atom_expr2(engine->persistent,
+                atom_symbol(engine->persistent, "job"),
+                atom_symbol(engine->persistent, "a"));
             space_add(&engine->session.space, fact);
         }
         for (int mode = CETTA_STEP_READS_ORDERED; mode <= CETTA_STEP_READS_ENGINE; mode++) {

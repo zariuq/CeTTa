@@ -775,11 +775,10 @@ CettaExecSaturationOutcome cetta_exec_saturate(
         if (!cetta_exec_directive_read(directives->expr.elems[i], &rules[i]))
             return CETTA_EXEC_SATURATION_DECLINED;
     bool licensed = host->set_membership_publication &&
-        cetta_transform_engine() == CETTA_TRANSFORM_ENGINE_TCALC &&
         exec_saturation_set_license(facts, rules, nrules);
     if (getenv("CETTA_TRANSFORM_TRACE"))
-        fprintf(stderr, "[transform] saturate (engine %s) (fast-path %s) (observer completed-set)\n",
-                licensed ? "tcalc" : "direct", licensed ? "bulk-set semi-naive" : "none");
+        fprintf(stderr, "[transform] saturate (fast-path %s) (observer completed-set)\n",
+                licensed ? "bulk-set semi-naive" : "none");
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_EXEC_SATURATION_ADMITTED);
 
     ExecSaturationAtoms proposals = {0}, added = {0};

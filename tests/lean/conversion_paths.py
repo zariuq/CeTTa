@@ -208,33 +208,39 @@ def refusal_line(source, line, position):
     return f'(Refused {position} {json.dumps(record, ensure_ascii=False)})'.encode()
 
 
-def authored(program, source, timeout, root, work):
+def authored(program, source, timeout, root, work, *, policy='open'):
     """Run the finder and a separate process with only the witness reader."""
     def invoke(library, goal):
         form = f'!(import! &self "lib/{library}.metta") !({goal})'
         return check(program, ['--lang', 'petta', '--no-results', '-e', form], source, timeout, cwd=root)
 
     path = json.dumps(str(source), ensure_ascii=False)
-    producer = invoke('lean_search', f'search:main {path} {work} true')
+    if policy not in ('open', 'standard', 'sealed'):
+        raise ValueError(f'unknown axiom policy {policy}')
+    mode = json.dumps(policy)
+    producer = invoke('lean_search', f'search:main-with {mode} {path} {work} true')
     last = producer.stdout.splitlines()[-1:] or [b'']
     if producer.returncode == 0 and re.fullmatch(rb'\(Verified [1-9][0-9]*\)', last[0]):
         witness = source.with_suffix('.witness')
         witness.write_bytes(producer.stdout)
-        reply = invoke('lean_check', f'check:main {path} {json.dumps(str(witness), ensure_ascii=False)}')
+        reply = invoke('lean_check', f'check:main-with {mode} {path} {json.dumps(str(witness), ensure_ascii=False)}')
         if reply.returncode or reply.stdout.splitlines() != last:
             raise ValueError((source.name, 'independent replay differed', reply.stdout[-240:]))
         return 'verified'
     if producer.returncode == 1:
         # The preceding library is shared with the positive controls.
-        # A refusal must name the final theorem and replay at that record.
+        # A refusal must name the final theorem or definition and replay at that record.
         lines = source.read_bytes().splitlines()
         records = [json.loads(line) for line in lines]
-        kinds = {'axiom', 'def', 'thm', 'opaque', 'inductive', 'quot'}
-        position = sum(bool(kinds.intersection(r)) for r in records[:-1])
-        if 'thm' in records[-1] and last == [refusal_line(source, len(lines), position)]:
+        # The quotient package is installed once by its type record.
+        # Its three companion records only confirm stored signatures.
+        kinds = {'axiom', 'def', 'thm', 'opaque', 'inductive'}
+        position = sum(bool(kinds.intersection(r)) or r.get('quot', {}).get('kind') == 'type'
+                       for r in records[:-1])
+        if {'thm', 'def'}.intersection(records[-1]) and last == [refusal_line(source, len(lines), position)]:
             witness = source.with_suffix('.witness')
             witness.write_bytes(producer.stdout)
-            reply = invoke('lean_check', f'check:main {path} {json.dumps(str(witness), ensure_ascii=False)}')
+            reply = invoke('lean_check', f'check:main-with {mode} {path} {json.dumps(str(witness), ensure_ascii=False)}')
             if reply.returncode == 1 and reply.stdout.splitlines() == last:
                 return 'refused'
             raise ValueError((source.name, 'independent refusal differed', reply.stdout[-240:]))

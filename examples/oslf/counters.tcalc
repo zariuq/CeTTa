@@ -1,0 +1,12 @@
+; Equal increments are separate occurrences. Updates to a shared counter
+; need its key invariant. The decreasing resource is the pending work.
+(step one)
+(space multiset)
+(observe outcomes)
+(transform bump (take (increment $scope) (counter $scope $n))
+           (make (counter $scope (succ $n))))
+(counter client zero)
+(counter server zero)
+(increment client)
+(increment client)
+(increment server)

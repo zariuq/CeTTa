@@ -662,6 +662,8 @@ Atom *petta_semantics_remove_pattern_error(Arena *arena, Atom *pattern);
  * unbound atom to add or remove, before it reads the space (add_sexp/2,
  * remove_sexp/3). */
 Atom *petta_semantics_unbound_atom_error(Arena *arena);
+/* A plain term cannot convey a suspended restriction. */
+Atom *petta_semantics_constrained_term_error(Arena *arena, const char *operation, int64_t arity);
 /* must_be(integer, VALUE)'s refusal, with no context: instantiation_error
  * for an unbound VALUE, (type_error integer VALUE) otherwise.  The
  * reference's random-int raises it for a bound that is no integer

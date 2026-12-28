@@ -21,6 +21,8 @@ class Item(C.Structure):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--space", type=Path, help="also read MORK sets through this CeTTa binary")
+    p.add_argument("--packer", type=Path, default=ROOT / "runtime/cetta-pack-space")
     oracle = p.add_mutually_exclusive_group(required=True)
     oracle.add_argument("--oracle", type=Path)
     oracle.add_argument("--pathmap", type=Path,
@@ -168,6 +170,9 @@ def main():
                 cursor_checks += check_cursors(tree, entries, rng, ("Rust image", number))
             finally:
                 lib.cetta_act_release(tree)
+        if a.space:
+            from check_act_mork_set import check
+            check(work, a.space.resolve(), a.packer.resolve(), a.oracle.resolve())
         print(f"ACT differential: {len(cases)} images through buffered/streaming C and Rust writers, {checked} key/value lookups, "
               f"cursors (full, prefix, range) on {cursor_checks} images")
 

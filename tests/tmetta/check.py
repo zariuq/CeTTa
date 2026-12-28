@@ -609,19 +609,19 @@ def main():
         "(outcome paid witness)"], standalone.stdout
     assert "(finished true)" in standalone.stdout, standalone.stdout
     count += 1
-    protocol = {"CETTA_TRANSFORM_ENGINE": "tcalc", "CETTA_TRANSFORM_TRACE": "1",
+    protocol = {"CETTA_TRANSFORM_TRACE": "1",
                 "CETTA_CHECK": "transform.tcalc=checked", "CETTA_TRANSFORM_TCALC_CARRIER": "host"}
     run(ground_firing, ground_answers,
-        environment=dict(protocol, CETTA_TRANSFORM_ENGINE="direct"), trace="(engine direct)")
-    run(ground_firing, ground_answers, environment=protocol, trace="(engine tcalc)")
+        environment=dict(protocol, CETTA_TRANSFORM_TCALC_RECEIPTS="0"), trace="(admission tcalc)")
+    run(ground_firing, ground_answers, environment=protocol, trace="(admission tcalc)")
     run(ground_firing, ground_answers,
-        environment=dict(protocol, CETTA_TRANSFORM_TCALC_CARRIER="terms"), trace="(engine tcalc)")
+        environment=dict(protocol, CETTA_TRANSFORM_TCALC_CARRIER="terms"), trace="(admission tcalc)")
     run(ground_firing, ground_answers, extra=("--fuel", "1000"),
-        environment=protocol, trace="(engine direct) (requested-engine tcalc)")
+        environment=protocol, trace="(admission host)")
     run("!(bind! &s (new-space)) !(add-atom &s (ABTBind lam (Binders x) x)) "
         "!(count (transform &s (take (ABTBind lam (Binders y) y)) done))",
         [["()"], ["()"], ["1"]], environment=protocol,
-        trace="(engine direct) (requested-engine tcalc)")
+        trace="(admission host)")
     # lib_pln is an HE library: its untyped helpers take their arguments as
     # values.  The eager profile computes it as HE does.  The native profile
     # keeps an untyped call's arguments as data, so clamp hands the typed

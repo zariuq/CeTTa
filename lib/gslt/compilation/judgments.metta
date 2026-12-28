@@ -640,7 +640,7 @@
 
 ; Formation, the signature and stratification are checked before emission.
 ; A signature describes the source. It is never a second executable program.
-(= (gslt:transform-calculus $lang $ports $items $rules)
+(= (gslt:checked-judgments $lang $ports $items $rules $families $projected)
    (case (gslt:judgment-clauses $lang $ports $items $rules)
      (((JudgmentClauses $reading $formations $ordinary $laws)
        (let* (($circle (gslt:check-circles $ports $reading (gslt:append $ordinary $laws)))
@@ -650,7 +650,7 @@
               ($clauses (gslt:read-goals $reading $ports $source)))
          (case (gslt:bad-in ($signature $sorts $circle $clauses))
            (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
-            (none (gslt:step-program $reading $formations $ports $clauses $laws $items $ordinary))))))
+            (none (CheckedJudgments $reading $formations $ports $clauses $laws $ordinary $signature $families $projected))))))
       ($refused $refused))))
 
 (= (gslt:transform-theory $lang $value)
@@ -662,7 +662,15 @@
 (= (gslt:transform-theory-at $lang $value $observations $support)
    (gslt:compile-steps (gslt:supported $lang $support) $value $observations))
 
-(= (gslt:compile-declarations $lang $items $observations)
+(= (gslt:compile-declarations $lang (gvalue $items $exports $origins $collections $notation) $observations)
+   (case (gslt:check-declarations $lang $items $observations)
+     (((CheckedJudgments $reading $formations $ports $clauses $laws $ordinary $_ $families $_2)
+       (if (== $families LNil)
+           (gslt:step-program $reading $formations $ports $clauses $laws $items $ordinary)
+           (hyp:lower $lang (gvalue $items $exports $origins $collections $notation) $families $observations)))
+      ($bad $bad))))
+
+(= (gslt:check-declarations $lang $items $observations)
    (let (JudgmentPresentation $judgments $rules $family-names) (gslt:judgment-presentation $items)
      (let* (($declarations (gslt:declaration-bodies $judgments))
             ($choices (gslt:read-projections $observations (gslt:judgment-names $declarations) LNil)))
@@ -673,4 +681,4 @@
              (case (gslt:bad-in $readings)
                (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
                 (none
-                 (gslt:transform-calculus $lang $readings $items $rules)))))))))))
+                 (gslt:checked-judgments $lang $readings $items $rules $family-names (not (== $choices LNil)))))))))))))

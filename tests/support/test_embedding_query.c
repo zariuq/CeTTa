@@ -22,9 +22,9 @@ static Query query_new_term_with_plan(cetta_engine_t *engine, Atom *source,
     EmbeddingScope scope;
     assert(engine_enter(engine, &scope) == CETTA_OK);
     CettaEvalQuery *query = plan
-        ? eval_query_open_with_plan(&engine->session.space, &engine->persistent,
+        ? eval_query_open_with_plan(&engine->session.space, engine->persistent,
             &engine->session.registry, source, plan, fuel)
-        : eval_query_open(&engine->session.space, &engine->persistent,
+        : eval_query_open(&engine->session.space, engine->persistent,
             &engine->session.registry, source, fuel);
     assert(query);
     cetta_embed_engine_retain(engine);
@@ -474,7 +474,7 @@ static void retained_binding_packets(cetta_engine_t *engine) {
         assert(bindings_iterator_next(&iterator, &binding));
         Atom *value = binding_value_materialize(&snapshots[i]->owner->arena, binding.value);
         assert(value && atom_is_symbol_id(value, symbol_intern_cstr(
-            &snapshots[i]->owner->engine->names.symbols, i ? "b" : "a")));
+            snapshots[i]->owner->engine->names.symbols, i ? "b" : "a")));
         bindings_free(&bindings);
         cetta_embed_atom_release(snapshots[i]);
     }
@@ -796,7 +796,7 @@ static void canonical_conditional_packet_on(cetta_engine_t *engine, bool functio
     EmbeddingScope scope;
     assert(engine_enter(engine, &scope) == CETTA_OK);
     CettaForeignProviderSpec spec = {.context = &context, .owner_thread = true, .open = conditional_open};
-    Atom *provider = cetta_foreign_provider_atom(&engine->persistent, &spec);
+    Atom *provider = cetta_foreign_provider_atom(engine->persistent, &spec);
     assert(provider);
     registry_bind(&engine->session.registry, "&conditional", provider);
     engine_leave(engine, &scope);
@@ -829,6 +829,20 @@ static void canonical_conditional_packet_on(cetta_engine_t *engine, bool functio
         cetta_status_t status = cetta_embed_run(engine, source, strlen(source), NULL, &result);
         assert(status == (mode == 2u ? CETTA_CANCELLED : CETTA_OK));
         assert(result->count == (mode == 0u ? 1u : 0u));
+        if (!mode) {
+            cetta_atom_t *plain = NULL;
+            assert(cetta_embed_result_get(result, 0, &plain) == CETTA_OPEN_ANSWER && !plain);
+            cetta_answer_t parts = {.size = sizeof(parts)};
+            assert(cetta_embed_result_parts(result, 0, &parts) == CETTA_OK);
+            assert(parts.conditional && parts.delayed && parts.value);
+            Atom *value = parts.value->value, *need = parts.delayed->value;
+            assert(value->kind == ATOM_EXPR && value->expr.len == 3u);
+            assert(need->kind == ATOM_EXPR && need->expr.len == 2u);
+            assert(atom_eq(value->expr.elems[1], need->expr.elems[1]));
+            cetta_embed_atom_release(parts.value);
+            cetta_embed_atom_release(parts.bindings);
+            cetta_embed_atom_release(parts.delayed);
+        }
         cetta_embed_result_release(result);
         assert(context.closed == before + 2u);
     }
@@ -850,7 +864,7 @@ static Query provider_query(cetta_engine_t *engine, Atom *provider, Atom *input)
     EmbeddingScope scope;
     assert(engine_enter(engine, &scope) == CETTA_OK);
     Atom *args[] = {provider, input};
-    Atom *source = atom_expr(&engine->persistent, args, input ? 2u : 1u);
+    Atom *source = atom_expr(engine->persistent, args, input ? 2u : 1u);
     engine_leave(engine, &scope);
     return query_new_term(engine, source, -1);
 }
@@ -882,9 +896,9 @@ static void provider_machine_completion(cetta_engine_t *engine, Atom *provider,
         context->mode = modes[i]; context->ready = false;
         PettaMachine machine;
         PettaMachineHost host = {.classify = provider_classify};
-        Atom *call = atom_expr(&engine->persistent, &provider, 1u);
+        Atom *call = atom_expr(engine->persistent, &provider, 1u);
         assert(petta_machine_init(&machine, &engine->session.space,
-            &engine->persistent, call, NULL, &host));
+            engine->persistent, call, NULL, &host));
         assert(petta_machine_entered_completion(&machine) == CETTA_EVAL_COMPLETE);
         Atom *answer = NULL;
         Bindings environment;
@@ -912,11 +926,11 @@ static void petta_provider_packets(cetta_engine_t *engine) {
     EmbeddingScope scope;
     assert(engine_enter(engine, &scope) == CETTA_OK);
     CettaForeignProviderSpec guard_spec = {.owner_thread = true, .open = guard_open};
-    context.guard = cetta_foreign_provider_atom(&engine->persistent, &guard_spec);
+    context.guard = cetta_foreign_provider_atom(engine->persistent, &guard_spec);
     assert(context.guard);
     CettaForeignProviderSpec spec = {.context = &context, .owner_thread = true, .open = conditional_open};
-    Atom *provider = cetta_foreign_provider_atom(&engine->persistent, &spec);
-    Atom *input = atom_var_with_id(&engine->persistent, "provider-input", fresh_var_id());
+    Atom *provider = cetta_foreign_provider_atom(engine->persistent, &spec);
+    Atom *input = atom_var_with_id(engine->persistent, "provider-input", fresh_var_id());
     assert(provider && input);
     engine_leave(engine, &scope);
     for (unsigned mode = 0u; mode <= 11u; ++mode) {
@@ -983,7 +997,7 @@ static void petta_provider_packets(cetta_engine_t *engine) {
     context.mode = 0u;
     for (unsigned allowed = 0u; allowed < 2u; ++allowed) {
         assert(engine_enter(engine, &scope) == CETTA_OK);
-        Arena *arena = &engine->persistent;
+        Arena *arena = engine->persistent;
         Atom *word = atom_symbol(arena, allowed ? "allowed" : "denied");
         Atom *pattern = atom_expr2(arena, atom_symbol(arena, "quote"),
             atom_expr3(arena, atom_symbol(arena, "payload"), word, word));

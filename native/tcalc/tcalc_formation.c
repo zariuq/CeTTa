@@ -4,6 +4,7 @@
 
 #include "tcalc_binder.h"
 #include "tcalc_collection.h"
+#include "tcalc_cursor.h"
 #include "tcalc_derivation.h"
 #include "tcalc_digits.h"
 #include "tcalc_lists.generated.h"
@@ -979,6 +980,11 @@ bool tc_free_atoms_met(const TcTerms *terms) {
     return notes && notes->met_atoms;
 }
 
+void tc_note_free_atoms_met(TcTerms *terms) {
+    FormationNotes *notes = formation_notes(terms);
+    if (notes) notes->met_atoms = true;
+}
+
 uint64_t tc_formation_saves(const TcTerms *terms) {
     const FormationNotes *notes = terms->formed;
     return notes ? notes->saves : 0;
@@ -987,6 +993,11 @@ uint64_t tc_formation_saves(const TcTerms *terms) {
 void tc_formation_repeats(TcTerms *terms) {
     FormationNotes *notes = terms->formed;
     if (notes) notes->lost = notes->taken;
+}
+
+void tc_formation_clear_credit(TcTerms *terms) {
+    FormationNotes *notes = terms ? terms->formed : NULL;
+    if (notes) notes->taken = notes->lost = notes->saves = 0;
 }
 
 /* To find again what a collection took away is free, so nothing costs more because terms were dropped: whoever has a
@@ -1012,7 +1023,7 @@ static void end_units(FormationNotes *notes, const FormationUnits *units, uint64
 
 TcDecision tc_computed_sort(TcTerms *terms, TcBinder **binder, TcTerm *sort, uint64_t *remaining) {
     if (!*sort) return TC_DECIDED_NO_MEMORY;
-    if (!(terms->node[*sort].binder_flags & TC_INFO_HAS_APPLICATION)) {
+    if (!(tc_node_fast(terms, *sort)->binder_flags & TC_INFO_HAS_APPLICATION)) {
         *sort = tc_sort_form(terms, *sort);
         return *sort ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
     }

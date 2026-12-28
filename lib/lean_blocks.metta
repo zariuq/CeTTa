@@ -27,14 +27,19 @@
 (= (lean:make &lean:node-variables $e)
    (lean:each (|-> ($free) (let (Free $_n $x) $free (lean:from-kernel $x))) (lean:scope-of $e)))
 
-; The variables of a term and of their types, as a scope.
+; The variables of a node and of their types. A shared node has
+; the same free locals on every visit. Cache the scope before turning
+; it into search terms, so a diamond is visited once per node. Loose
+; de Bruijn indices are resolved separately by lean:of-node.
 (= (lean:scope-of $e)
    (let (Marks $_k $n $_p $_z) (kernel:marks $e)
-     (if (== $n 0) ()
-         (case (kernel:form $e)
-           (((Local $m $a) (let $outer (lean:scope-of $a) (cons-atom (Free $m $e) $outer)))
-            ($form (let (Parts $_kind $_under $a $b) (kernel:parts $form)
-                     (kernel:join (lean:scope-of $a) (lean:scope-of $b)))))))))
+     (if (== $n 0) () (lean:the &lean:node-scopes $e))))
+
+(= (lean:make &lean:node-scopes $e)
+   (case (kernel:form $e)
+     (((Local $m $a) (let $outer (lean:scope-of $a) (cons-atom (Free $m $e) $outer)))
+      ($form (let (Parts $_kind $_under $a $b) (kernel:parts $form)
+               (kernel:join (lean:scope-of $a) (lean:scope-of $b)))))))
 
 ; A let is read with its value in place.
 (= (lean:open-kernel $e $k $env)
@@ -113,7 +118,7 @@
 ; Then, for each constructor, its fields and its result, and for each container its
 ; parameters and its type.
 (= (lean:prove-block (Block $_types $_records $_recs $_xs $_inner $_level $own $others $ctors
-                            $free $_claims) $budget)
+                            (Positions $_motive $_minor $free) $_claims) $budget)
    (let* (($formers (lean:each lean:former (append $own $others)))
           ($typings (lean:each (|-> ($family) (lean:prove-container $family $budget)) $others))
           ($proofs (lean:each

@@ -133,6 +133,43 @@ Bindings accept a variable Atom as a key by scoped identity, or a display name
 when it selects exactly one variable. Bindings.constraints and Atom.delayed
 preserve equality and conditional-goal metadata separately from answer values.
 
+Open answers
+
+    from cetta import ConditionalAnswer, Engine, Symbol
+
+    with Engine() as engine:
+        x = engine.variable("x")
+        row = engine.call("#<", x, 4).one()
+        assert row.conditional
+        answer = row.to_python()
+        assert isinstance(answer, ConditionalAnswer)
+        assert answer.value == Symbol("true")
+        assert answer.bindings[x] == answer.delayed.children[0].children[0]
+        assert engine.call("#<", 2, 4).one().as_bool()
+
+The first call still requires x to be less than four. Its value alone
+cannot establish that fact. eval, run, load, call and the streaming
+operations preserve the condition on each occurrence. Conversion gives
+an explicit ConditionalAnswer with its projected value, bindings and
+delayed goals. Testing an open result as a Boolean or passing the open
+atom as a plain argument raises TypeError.
+
+The Prolog library has its own explicit answer tags. Reuse a single
+variable object across the query and its projection.
+
+    with Engine() as engine:
+        pl = engine.library("lib_prolog", "prolog")
+        db = pl.open(Symbol("swi")).one()
+        x = engine.variable("x")
+        row, = pl.answers(db, (Symbol("dif"), x, Symbol("ban")), x).one().to_python()
+        assert row[0] == Symbol("prolog:conditional")
+        assert row[1] == row[2][1][1]
+        pl.close(db)
+
+The second field is the projection, the third the residual goals and
+the fourth the truth condition. The tag prolog:answer indicates a plain
+projection. The database and clause references belong to their engine.
+
 KeyboardInterrupt during ordinary iteration closes the query while preserving
 committed effects and leaving the engine usable. PeTTa is the default language.
 Use Engine(language="he") to select HE's ordinary interpretation policy.
@@ -329,6 +366,12 @@ written under runtime/. Handles use explicit retain/release ownership. A result
 owns its answers; obtaining an answer adds an independent reference, which the
 caller releases. Formatting and inspection remain valid after engine closure.
 Engine-dependent operations report engine-closed.
+
+For an open occurrence cetta_embed_result_get returns CETTA_OPEN_ANSWER
+with a null output. Initialize cetta_answer_t.size to sizeof(cetta_answer_t)
+and use cetta_embed_result_parts to read the full answer at the same
+index. Check conditional and release each non-null value, bindings and
+delayed handle separately. Reading a result does not repeat the query.
 
 Development checks
 

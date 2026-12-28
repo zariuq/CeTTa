@@ -7,6 +7,15 @@
 #include "lib_prolog.h"
 #include "petta_semantics.h"
 
+/* translatePredicate puts the predicate in the compiled goal sequence
+ * without binding the expression's own result. callPredicate has an
+ * explicit result argument containing the success value. */
+static inline Atom *petta_libpl_predicate_result(Arena *arena, PeTTaForm form) {
+    return form == PETTA_FORM_TRANSLATE_PREDICATE
+        ? atom_var_with_id(arena, "$", fresh_var_id())
+        : petta_semantics_success_value(arena);
+}
+
 /* A value already demanded as a Predicate carries the internal
  * compound tag. A woken goal can also have the source wrapper. */
 static inline bool petta_libpl_predicate_body(Atom *value, Atom **body) {
@@ -47,6 +56,15 @@ typedef struct PettaLibplDelay {
 
 bool petta_libpl_delay_collect(PettaLibplDelay *, Arena *, const Bindings *, Atom *);
 bool petta_libpl_delay_packet(const PettaLibplDelay *, Arena *, Atom *, Atom **);
+/* Pure observation of a captured answer under a proposed extension.
+ * A decision is true (1), refuted (0), still open (2) or interrupted
+ * (-1). No effectful goal is called while testing a proposal. */
+Atom *petta_libpl_delay_checks(Arena *, Atom *components);
+/* A posted predicate on a new binding. 0 rejects the binding, 1
+ * discharges it, 2 requires the provider, -1 is resource failure. */
+int petta_libpl_check_wake(Arena *, const Bindings *, Atom *);
+int petta_libpl_delay_refine(Arena *, BindingsBuilder *, Atom *checks,
+                             Atom *scope, bool publication, Atom **error);
 
 PeTTaNamedArity petta_libpl_named_arity(
     CettaLibPrologRuntime *runtime, SymbolId head,

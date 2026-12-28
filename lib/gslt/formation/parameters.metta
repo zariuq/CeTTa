@@ -817,3 +817,15 @@
                    (Ok (gvalue $all $exports $origins $collections $bare) (some $signature))))
                 ($bad $bad)))))))
        (Ok (gvalue $items $exports $origins $collections $bare) none)))
+
+; A nullary index can be stored as its head in a grammatical annotation.
+; Reopen the annotation for the scheme solver. Keep the fresh kind itself
+; distinct from object sort codes, including nullary codes.
+(= (scheme:image-code $kind (tbase $t))
+   (if (or (== $t $kind) (== (get-metatype $t) Expression)) $t (apply $t LNil)))
+(= (scheme:image-code $kind (tarrow $a $b))
+   (scheme:arrow (scheme:image-code $kind $a) (scheme:image-code $kind $b)))
+(= (scheme:image-code $kind (tcoll $k $a))
+   (apply (scheme:carrier $k) (LCons (scheme:image-code $kind $a) LNil)))
+(= (scheme:image-code $kind (tmulti $a))
+   (apply Multi (LCons (scheme:image-code $kind $a) LNil)))

@@ -17,6 +17,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 INFERENCE, INDEX, STORE, CORE, CLOSED, NAMES, POOL, DIGITS = (
@@ -199,9 +200,25 @@ FAULTS = [
     (CLOSED, 'the half of a number is taken for a term', [('behind == 2 ? item[1] : item_of(c, n, 1)', 'item[1]')]),
     # the table of terms
     (CORE, 'an item names any expression in which it is the last one',
-     [('        if (has_items(t, parent, items, count)) return parent;\n', '        return parent;\n')]),
+     [('        const TcNode *an = t->node + anchor;\n'
+       '        akind = an->kind;\n'
+       '        parent = (TcTerm)an->value;\n'
+       '    }\n'
+       '    if (akind == TC_EXPRESSION) {\n'
+       '        if (!parent) return new_expression_direct(t, items, count, anchor);\n'
+       '        TcTerm p = parent & ~TC_PARENT_HAS_SLOT;\n'
+       '        if (p != anchor && has_items_in(t->node + p, t->item, items, count)) return p;\n',
+       '        const TcNode *an = t->node + anchor;\n'
+       '        akind = an->kind;\n'
+       '        parent = (TcTerm)an->value;\n'
+       '    }\n'
+       '    if (akind == TC_EXPRESSION) {\n'
+       '        if (!parent) return new_expression_direct(t, items, count, anchor);\n'
+       '        TcTerm p = parent & ~TC_PARENT_HAS_SLOT;\n'
+       '        if (p != anchor) return p;\n')]),
     (CORE, 'an expression is taken for one that goes on behind its items',
-     [('    if (n->length != count) return false;\n', '    if (n->length < count) return false;\n')]),
+     [('    if (n->kind != TC_EXPRESSION || n->length != count) return false;\n',
+       '    if (n->kind != TC_EXPRESSION || n->length < count) return false;\n')]),
     (INFERENCE, 'the ninth answer of a question is not known when it comes again',
      [('  if (q->nanswers <= FEW_ANSWERS) return;\n', '  if (q->nanswers <= FEW_ANSWERS + 1) return;\n')]),
     (INFERENCE, 'the ninth answer of a question is lost because another question has it',
@@ -373,7 +390,7 @@ FAULTS = [
        '&step, &r->work, &asks) != TR_ADMITTED) return false;')]),
     (INFERENCE, 'every premise asks something that is formed', [('  if (f->formed) child.sorts = FORMED;', '  child.sorts = FORMED;')]),
     (INFERENCE, 'an assumption about something else than its question is taken for formed',
-     [('record_answer(r, at, proof, NULL, NULL, at->sorts == FORMED);', 'record_answer(r, at, proof, NULL, NULL, true);')]),
+     [('record_answer(r, at, proof, NULL, NULL, at->sorts == FORMED, uplain, true);', 'record_answer(r, at, proof, NULL, NULL, true, uplain, true);')]),
     (INFERENCE, 'what a cited answer asks for is lost',
      [('    f->formed = f->formed && note_of(r, m->answer).asks == r->views.asks_nothing;\n', '')]),
     (INFERENCE, 'an answer of the queue is found again without the assumptions under which it holds',
@@ -430,9 +447,9 @@ FAULTS = [
     (BINDER, 'a variable below 64 other binders is taken for the nearest one',
      [('    if (index >= INDEX_COUNT || binder->terms->measure', '    index %= INDEX_COUNT;\n    if (binder->terms->measure')]),
     (BINDER, 'a substitution stops 128 places below the root',
-     [('            result = edit_records(edit, term, depth, work, tuples, lifts);\n            if (!result) return 0;\n            if (height)',
+     [('            result = edit_records(edit, term, depth, work, tuples, lifts);\n            if (!result) return 0;\n            result_fresh = t->live != prev_live;\n            if (height)',
        '            result = height >= NARROW_DEPTH ? term : edit_records(edit, term, depth, work, tuples, lifts);\n'
-       '            if (!result) return 0;\n            if (height)')]),
+       '            if (!result) return 0;\n            result_fresh = t->live != prev_live;\n            if (height)')]),
     (INFERENCE, 'a search has a verdict although the table lacks a term',
      [('  if (lacks_terms(r) || r->cut || doubtful(r)) return unsettled(r);', '  if (r->cut || doubtful(r)) return unsettled(r);')]),
     (JUDGMENTS, 'a store that was not read whole is taken for the store',
@@ -492,9 +509,10 @@ FAULTS = [
     (DROPS, 'a run whose steps are read drops terms', [('!room || r->keeps_steps || r->cut', '!room || r->cut')]),
     (DROPS, 'a run whose steps are read drops terms while a call is open', [('  if (!room || r->keeps_steps) return;\n', '  if (!room) return;\n')]),
     # units
-    (DROPS, 'a dropped question has used its units', [('    give_back(r, e.units);\n', '')]),
+    (DROPS, 'a dropped question has used its units',
+     [('    share_contexts(r);\n    give_back(r, e.units);\n', '    share_contexts(r);\n')]),
     (DROPS, 'a call gives back all its units, also those of what it leaves to the queue',
-     [('    give_back(r, e.units);\n', '    give_back(r, units_spent(r) - s->call.spent);\n')]),
+     [('    share_contexts(r);\n    give_back(r, e.units);\n', '    share_contexts(r);\n    give_back(r, units_spent(r) - s->call.spent);\n')]),
     (DROPS, 'the units that come back are for the inference that has an allowance',
      [('    for (size_t i = 0; i < of->nlimits; ++i) of->limits[i].at += units;\n', '    if (of != r) for (size_t i = 0; i < of->nlimits; ++i) of->limits[i].at += units;\n')]),
     (DROPS, 'the units that come back are more turns for what is laid aside', [('    of->counted += units;\n', '')]),
@@ -508,7 +526,9 @@ FAULTS = [
      [('    session->inside = (TcTermRoom){', '    size_t credit = session->inside.credit;\n    session->inside = (TcTermRoom){'),
       ('    if (session->permanent && tc_terms_size(terms) >= session->room) {', '    if (credit) session->inside.credit = credit;\n    if (session->permanent && tc_terms_size(terms) >= session->room) {')]),
     # how much stays, and how much is done again
-    (DROPS, 'what calls leave does not count for the room', [('  if ((stays || !drop_terms(r, answered, made)) && !small) room->behind += made;\n', '  if (!stays) drop_terms(r, answered, made);\n')]),
+    (DROPS, 'what calls leave does not count for the room',
+     [('  } else if (stays || !drop_terms(r, answered, made)) room->behind += made;\n',
+       '  } else if (!stays) drop_terms(r, answered, made);\n')]),
     (DROPS, 'what calls leave counts as needed',
      [('if (size > room->behind && size - room->behind > room->needed) room->needed = size - room->behind;', 'if (size > room->needed) room->needed = size;')]),
     (DROPS, 'what earlier calls have left is needed by an open call', [('more = size > room->behind ? size - room->behind : 0;', 'more = size;')]),
@@ -580,13 +600,48 @@ FAULTS = [
     # the collection among new terms
     (POOL, 'an entry behind a free slot is not found any more', [('        gap = true;\n', '        gap = false;\n')]),
     (POOL, 'a term has two entries, since its first part had lost its first parent',
-     [('tc_expression_label(node->value), (TcTerm)i);', 'tc_expression_label(node->value), 0);')]),
+     [('                if (parent == (TcTerm)i || parent >= extent || !marked(&r, parent)) {\n'
+       '                    TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)\n'
+       '                        ? ((TcTerm)i | TC_PARENT_HAS_SLOT)\n'
+       '                        : ((t->extra_indexed || t->digits) ? (TcTerm)i : 0u);\n',
+       '                if (parent == (TcTerm)i || parent >= extent || !marked(&r, parent)) {\n'
+       '                    TcTerm next_p = 0u;\n'),
+      ('                if (parent == id || parent >= extent || !marked(&r, parent)) {\n'
+       '                    TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)\n'
+       '                        ? (id | TC_PARENT_HAS_SLOT)\n'
+       '                        : ((t->extra_indexed || t->digits) ? id : 0u);\n',
+       '                if (parent == id || parent >= extent || !marked(&r, parent)) {\n'
+       '                    TcTerm next_p = 0u;\n'),
+      ('                    if (parent == a || parent >= extent || !marked(&r, parent)) {\n'
+       '                        TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)\n'
+       '                            ? (a | TC_PARENT_HAS_SLOT)\n'
+       '                            : ((t->extra_indexed || t->digits) ? a : 0u);\n',
+       '                    if (parent == a || parent >= extent || !marked(&r, parent)) {\n'
+       '                        TcTerm next_p = 0u;\n'),
+      ('                    if (parent == (TcTerm)i || parent >= extent || !marked(&r, parent)) {\n'
+       '                        TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)\n'
+       '                            ? ((TcTerm)i | TC_PARENT_HAS_SLOT)\n'
+       '                            : ((t->extra_indexed || t->digits) ? (TcTerm)i : 0u);\n',
+       '                    if (parent == (TcTerm)i || parent >= extent || !marked(&r, parent)) {\n'
+       '                        TcTerm next_p = 0u;\n'),
+      ('                    /* ParentIndex.Siblings.sweep: keep tombstone when TC_PARENT_HAS_SLOT is set\n'
+       '                     * (or when extra/digit keys may shadow), otherwise vacate cleanly to 0. */\n'
+       '                    TcTerm next_p = (raw & TC_PARENT_HAS_SLOT)\n'
+       '                        ? ((TcTerm)i | TC_PARENT_HAS_SLOT)\n'
+       '                        : ((t->extra_indexed || t->digits) ? (TcTerm)i : 0u);\n',
+       '                    TcTerm next_p = 0u;\n'),
+      ('    TcTerm next = (raw & TC_PARENT_HAS_SLOT) ? (anchor | TC_PARENT_HAS_SLOT)\n'
+       '                    : ((t->extra_indexed || t->digits) ? anchor : 0u);\n',
+       '    TcTerm next = 0u;\n')]),
+    (POOL, 'a surviving anchor in the unlogged suffix still points at a reclaimed parent',
+     [('size_t i = first ? first : 1; i < extent; ++i)',
+       'size_t i = first ? extent : 1; i < extent; ++i)')]),
     (POOL, 'the last term before a question counts as new', [('node->start >= mark->items :', 'node->start + 1 >= mark->items :')]),
     (POOL, 'the first term of a question counts as old', [('node->start >= mark->items :', 'node->start > mark->items :')]),
     (POOL, 'free numbers are not given in their order', [('for (size_t i = extent; i-- > first;) {', 'for (size_t i = first; i < extent; ++i) {')]),
     (POOL, 'nobody hears of a collection inside a question',
-     [('    for (TcTermReader *reader = t->readers; reader; reader = reader->next) reader->collected(reader);\ndone:\n    free(r.stack);', 'done:\n    free(r.stack);')]),
-    (POOL, 'a mark is good after a collection of all terms', [('!enumerate || t->collections != mark->collections) return false;', '!enumerate) return false;')]),
+     [('    for (TcTermReader *reader = t->readers; reader; reader = reader->next) reader->collected(reader);\ndone:\n    free(r.reused_map.slots);', 'done:\n    free(r.reused_map.slots);')]),
+    (POOL, 'a mark is good after a collection of all terms', [('!enumerate || t->collections != mark->collections || mark->nodes > t->nodes ||', '!enumerate || mark->nodes > t->nodes ||')]),
     (POOL, 'a mark is good for one collection', [('mark->collections = ++t->collections;', '++t->collections;')]),
     (DIGITS, 'the size of a table does not count the digits of numbers', [('return t->digits ? digits_in(t)->bytes : 0;', 'return 0 * (size_t)!t->digits;')]),
     (DIGITS, 'the size of a table counts digits that are gone', [('    d->bytes -= run_bytes(n->digits.run);\n', '')]),
@@ -744,13 +799,16 @@ def main():
         return out
 
     def compile_changed(source, text, place):
-        """the unit of a source, with another text for that source and all neighbours of the unit as they are"""
+        """Build the unit with the changed include at its original relative position."""
         unit, directory = UNIT.get(source, source), place / 'changed'
-        directory.mkdir(parents=True, exist_ok=True)
-        for file in directory.iterdir(): file.unlink()
+        directory.mkdir()
+        original = Path(source)
+        # Some translation units include other C files. Preserve all local
+        # source includes, without linking the objects of every build.
         for file in Path(unit).parent.iterdir():
-            if file.is_file() and file != Path(source): (directory / file.name).symlink_to(file.resolve())
-        (directory / os.path.relpath(source, Path(unit).parent)).write_text(text)
+            if file.suffix in ('.h', '.c', '.inc') and file != original and file.is_file():
+                (directory / file.name).symlink_to(file.resolve())
+        (directory / os.path.relpath(original, Path(unit).parent)).write_text(text)
         return unit, compile_one(directory / Path(unit).name, place / 'changed.o', '-O0')     # it runs small programs only
 
     objects = {s: compile_one(s, work / (Path(s).stem + '.o')) for s in library}
@@ -800,11 +858,10 @@ def main():
         texts.append((source, text))
 
     def failing_with(number):
-        """the fixtures that fail with this fault, in a directory of its own that is empty of large files afterwards"""
-        place = work / f'fault-{number}'
-        bad = failing(place, *compile_changed(*texts[number], place))
-        for file in (place / 'runner', place / 'changed.o'): file.unlink()
-        return bad
+        """Keep each mutant and its includes only while its checks run."""
+        with TemporaryDirectory(dir=work, prefix=f'fault-{number}-') as scratch:
+            place = Path(scratch)
+            return failing(place, *compile_changed(*texts[number], place))
 
     unnoticed = 0
     with ThreadPoolExecutor(max(1, min(8, (os.cpu_count() or 1) // 2))) as faults:

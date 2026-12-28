@@ -259,6 +259,11 @@ Atom *abt_bind(const AbtSignature *signature, Arena *arena,
    substitution, except through the drop *@x of a quoted reference. */
 Atom *abt_subst_sealed(const AbtSignature *signature, Arena *arena,
                        uint64_t index, Atom *substitution, Atom *term);
+/* Abstract a subterm in a shared context. Compare its weakening at
+   each binder depth, preserving constructor labels. Substitution of
+   the original argument at index zero recovers the input term. */
+Atom *abt_abstract_at(const AbtSignature *signature, Arena *arena, uint64_t ambient,
+                     Atom *argument, Atom *term);
 
 /* Invertible, capture-free structural presentation for errors, tools, and
    REPLs.  This is deliberately not a language's mixfix printer.  A binding

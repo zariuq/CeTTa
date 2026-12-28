@@ -56,21 +56,13 @@ static bool grow(void **pointer, size_t *capacity, size_t needed, size_t width) 
     if (!value) return false;
     *pointer=value;*capacity=next;return true;
 }
-static uint64_t hash(NmHostValue value) {
-    uint64_t h=(value.syntax*UINT64_C(0x9E3779B97F4A7C15))^
-        (value.context*UINT64_C(0xC2B2AE3D27D4EB4F));
-    h^=h>>31;h*=UINT64_C(0x165667B19E3779F9);return h^(h>>32);
-}
-static bool key_equal(NmHostValue a, NmHostValue b) {
-    return a.syntax==b.syntax && a.context==b.context;
-}
 static Entry *find(Map *map, NmHostValue key) {
     if (!map->capacity) return NULL;
     size_t mask=map->capacity-1;
-    for (size_t p=(size_t)hash(key)&mask;;p=(p+1)&mask) {
+    for (size_t p=(size_t)cetta_mam_place_hash(key)&mask;;p=(p+1)&mask) {
         Entry *e=map->entry+p;
         if (!e->state) return NULL;
-        if (key_equal(e->key,key)) return e;
+        if (cetta_mam_place_same(e->key,key)) return e;
     }
 }
 static Entry *insert(Map *map, NmHostValue key, unsigned state, size_t value) {
@@ -80,13 +72,13 @@ static Entry *insert(Map *map, NmHostValue key, unsigned state, size_t value) {
         Entry *entries=calloc(next,sizeof *entries);
         if (!entries) return NULL;
         for (size_t i=0;i<map->capacity;++i) if (map->entry[i].state) {
-            size_t p=(size_t)hash(map->entry[i].key)&(next-1);
+            size_t p=(size_t)cetta_mam_place_hash(map->entry[i].key)&(next-1);
             while (entries[p].state) p=(p+1)&(next-1);
             entries[p]=map->entry[i];
         }
         free(map->entry);map->entry=entries;map->capacity=next;
     }
-    size_t p=(size_t)hash(key)&(map->capacity-1);
+    size_t p=(size_t)cetta_mam_place_hash(key)&(map->capacity-1);
     while (map->entry[p].state) p=(p+1)&(map->capacity-1);
     map->entry[p]=(Entry){key,value,state};++map->used;return map->entry+p;
 }

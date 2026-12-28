@@ -1,6 +1,7 @@
 #include "tcalc_collection.h"
 
 #include "tcalc_binder.h"
+#include "tcalc_cursor.h"
 #include "tcalc_derivation.h"
 #include "tcalc_digits.h"
 #include "tcalc_formation.h"
@@ -1543,6 +1544,34 @@ TcDecision tc_collection_cut_at(TcTerms *terms, TcTerm subject, const TcCollecti
     free(actions);
     if (status == TC_DECIDED_ADMITTED) cut->selection = selection;
     return status;
+}
+
+/* In the absence of declared value laws the only non-identity cases
+ * are built-in carriers. On a closed subtree without one, reassembly
+ * interns the same children under the same head, in either splice mode.
+ * A recycled or later id has no fact until its children are known. */
+uint8_t *tc_carrier_free_terms(const TcTerms *terms) {
+    size_t total = tc_total_nodes(terms);
+    uint8_t *plain = calloc(total, sizeof(*plain));
+    if (!plain) return NULL;
+    bool digits = plain_digits(terms, NULL);
+    for (size_t i = 1; i < total; ++i) {
+        const TcNode *node = tc_node_fast(terms, (TcTerm)i);
+        if (node->kind == TC_RECYCLED_NODE || !node->ground || node->binding) continue;
+        if (tc_is_number(terms, (TcTerm)i)) { plain[i] = digits; continue; }
+        if (node->kind == TC_EXPRESSION && node->length) {
+            TcChildren ch = tc_children(terms, (TcTerm)i);
+            TcTerm head = tc_child(ch, 0);
+            if (tc_binder_tag(terms, (TcTerm)i) != TC_SYNTAX || tc_free_name(terms, (TcTerm)i) ||
+                symbol_is(terms, head, "@bind") ||
+                tc_builtin_collection_kind(terms, head) != TC_NOT_COLLECTION) continue;
+            uint32_t j = 0;
+            while (j < node->length && plain[tc_child(ch, j)]) ++j;
+            if (j != node->length) continue;
+        }
+        plain[i] = 1;
+    }
+    return plain;
 }
 
 TcDecision tc_normalize_value(TcTerms *terms, TcTerm input, bool splice,

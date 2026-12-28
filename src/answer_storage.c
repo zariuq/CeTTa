@@ -74,9 +74,25 @@ void cetta_answer_storage_release(void *opaque) {
         account->head = storage->next;
     if (storage->next)
         storage->next->previous = storage->previous;
-    arena_free(&storage->arena);
-    free(storage);
-    cetta_answer_storage_account_release(account);
+    /* Releasing a receiver can drop the final reference to further
+     * collections. Link those retired nodes here, without allocating or
+     * consuming one C stack frame per edge. Each still owns its account
+     * share until its arena and all of its finalizers have run. */
+    static _Thread_local CettaAnswerStorage *releasing;
+    if (releasing) {
+        storage->next = releasing->next;
+        releasing->next = storage;
+        return;
+    }
+    storage->next = NULL;
+    releasing = storage;
+    do {
+        CettaAnswerStorage *retired = releasing;
+        arena_free(&retired->arena);
+        releasing = retired->next;
+        cetta_answer_storage_account_release(retired->account);
+        free(retired);
+    } while (releasing);
 }
 
 bool cetta_answer_storage_retain_into(CettaAnswerStorage *storage, Arena *receiver) {

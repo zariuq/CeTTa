@@ -22,6 +22,7 @@ struct PlModule {
         const Name *items;
         size_t count;
     } bases;
+    PlSyntax syntax;
     Name unknown;  /* the flag of this name, or NULL: what its bases have */
     size_t limit;  /* of the space for its clauses, or 0 */
     size_t filled; /* at least so much of it is used */
@@ -88,7 +89,8 @@ PlModule *pl_module(Pl *p, Name name) {
     const Name *items;
     size_t count = pl_bases(p, name, &items);
     m = pl_alloc(&p->db, sizeof(*m));
-    *m = (PlModule){.name = name, .class = systems(p, name) ? "system" : "user"};
+    *m = (PlModule){.name = name, .class = systems(p, name) ? "system" : "user",
+                    .syntax = pl_plain_syntax(p)};
     set_bases(p, m, items, count);
     if (name)
         pl_name_symbol(p, name);
@@ -97,6 +99,16 @@ PlModule *pl_module(Pl *p, Name name) {
         pl_exhausted();
     m->next = p->modules;
     return *at = p->modules = m;
+}
+/* Syntax is visible through a module even when a different query
+ * changes it. A reader takes a copy at the start of each sentence. */
+PlSyntax *pl_module_syntax(Pl *p, Name name) {
+    return name && pl_swi(p) ? &pl_module(p, name)->syntax : &p->user_syntax;
+}
+PlSyntax pl_read_syntax(Pl *p, Name name) {
+    PlSyntax syntax = *pl_module_syntax(p, name);
+    syntax.unicode_atoms = p->unicode_atoms;
+    return syntax;
 }
 static void exports_nothing(Pl *p, PlModule *m) {
     m->operators = NULL;
@@ -143,6 +155,7 @@ bool pl_empty_module(Pl *p, const PlCall *call) {
     m->bases.items = systems(p, m->name) ? &p->system : &user;
     m->bases.count = 1;
     m->unknown = NULL;
+    m->syntax = pl_plain_syntax(p);
     for (Operator *op = p->ops; op; op = op->next)
         if (op->module == m->name)
             op->priority = -1;

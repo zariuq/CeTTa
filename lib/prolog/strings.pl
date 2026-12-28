@@ -1,6 +1,8 @@
 :- module(strings, [
-    string_lines/2, dedent_lines/3, indent_lines/3, indent_lines/4, interpolate_string/4
+    string_lines/2, dedent_lines/3, indent_lines/3, indent_lines/4, interpolate_string/4, string/4
 ]).
+:- use_module(library(quasi_quotations)).
+:- quasi_quotation_syntax(string).
 :- autoload(library(error)).
 :- autoload(library(lists)).
 :- autoload(library(option)).
@@ -101,23 +103,41 @@ indented([Line|Lines], Goal, Prefix, [New|News]) :-
     ( call(Goal, Line) -> string_concat(Prefix, Line, New) ; New = Line ),
     indented(Lines, Goal, Prefix, News).
 
+% An initial newline introduces a block. Without arguments the result is
+% literal text. With arguments the usual dict function expands the template
+% when the enclosing goal runs and can see its caller's variable bindings.
+string(Content, Args, Names, Result) :-
+    with_quasi_quotation_input(Content, S, read_string(S, _, Raw)),
+    ( string_concat("\n", Body, Raw)
+    -> dedent_lines(Body, Text, [chars(" \t|"),tab(8)])
+    ; Text=Raw ),
+    ( Args == [] -> Result=Text
+    ; quasi_quotations:'$quotation_names'(Names,Args,Map),
+      string_codes(Text,Codes),pieces(Codes,Plain,Plain,template,none,Parts),
+      compound_name_arguments(Result,'.',[strings{type:string},exec(Parts,Map)]) ).
+
 /* Replace {Name} by the value of Name in Map, and {Name,Default} by Default if
  * Map lacks it. With the option goals(true), {@Goal} becomes what Goal writes. */
 interpolate_string(Module:In, Out, Map, Options) :-
     '$text'(In, 3, string, Text), string_codes(Text, Codes),
     must_be(list_or_partial_list, Map),
     ( option(goals(true), Options) -> Goals = Module ; Goals = none ),
-    pieces(Codes, Plain, Plain, Map, Goals, Pieces),
+    pieces(Codes, Plain, Plain, render(Map), Goals, Pieces),
     atomics_to_string(Pieces, Joined), Out = Joined.
 
 /* The codes since the last piece are the list Plain up to its open Tail. */
-pieces([], Plain, [], _, _, [Text]) :- string_codes(Text, Plain).
-pieces([0'{|Codes], Plain, [], Map, Goals, [Before, Text|Pieces]) :-
+pieces([], Plain, [], _, _, Parts) :-
+    ( Plain == [] -> Parts=[] ; string_codes(Text, Plain),Parts=[Text] ).
+pieces([0'{|Codes], Plain, [], Mode, Goals, [Before, Text|Pieces]) :-
     field(Codes, Goals, Field, Rest), !,
     string_codes(Before, Plain),
-    field_text(Field, Map, Text),
-    pieces(Rest, Next, Next, Map, Goals, Pieces).
-pieces([Code|Codes], Plain, [Code|Tail], Map, Goals, Pieces) :- pieces(Codes, Plain, Tail, Map, Goals, Pieces).
+    field_part(Mode, Field, Text),
+    pieces(Rest, Next, Next, Mode, Goals, Pieces).
+pieces([Code|Codes], Plain, [Code|Tail], Mode, Goals, Pieces) :- pieces(Codes, Plain, Tail, Mode, Goals, Pieces).
+
+field_part(render(Map), Field, Text) :- field_text(Field, Map, Text).
+field_part(template, value(Name, Default), Part) :-
+    ( Default == none -> Part=var(Name) ; Part=var(Name,Default) ).
 
 field([0'@|Codes], Module, output(Module, Source), Rest) :- !,
     Module \== none, append(Goal, [0'}|Rest], Codes), !,

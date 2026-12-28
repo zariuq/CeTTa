@@ -13,6 +13,7 @@
 #include "tcalc_derivation.h"
 #include "tcalc_collection.h"
 #include "tcalc_binder.h"
+#include "tcalc_cursor.h"
 #include "tcalc_lists.generated.h"
 #include "tcalc_term_memo.h"
 
@@ -394,13 +395,20 @@ static TcDecision extend(TcTerms *terms, TcTermSupply *bank, uint64_t *remaining
     return TC_DECIDED_ADMITTED;
 }
 
+enum { DEMAND_INLINE_FIELDS = 8 };
 typedef struct {
     Slot *slot;
     uint64_t tuple;
     TcTerm sort, element, telescope;
-    TcTerm *fields;
+    TcTerm *heap_fields;
+    TcTerm inline_fields[DEMAND_INLINE_FIELDS];
     uint32_t next;
+    bool started;
 } Demand;
+
+static inline TcTerm *demand_fields(Demand *d) {
+    return d->heap_fields ? d->heap_fields : d->inline_fields;
+}
 
 /* A rigid head of the result cannot change under telescope
  * substitution. In particular Tagged(x) can never produce a Point. */
@@ -468,7 +476,7 @@ static TcDecision finish(TcTerms *terms, const TcTermSupply *bank, Demand *d, Tc
             TcTerm i = tc_integer(terms, (int64_t)s->tuple);
             if (i) s->value = tc_binding_form(terms, TC_BINDER_INDEX, &i, 1);
         } else if (s->form == BLOCK) {
-            TcTerm fields[] = {s->head, tc_integer(terms, (int64_t)s->arity), d->fields[1]};
+            TcTerm fields[] = {s->head, tc_integer(terms, (int64_t)s->arity), demand_fields(d)[1]};
             for (uint32_t i = 0; i < s->arity && fields[2]; ++i)
                 fields[2] = tc_binding_form(terms, TC_BINDER_LAMBDA, fields + 2, 1);
             if (fields[1] && fields[2]) s->value = tc_expression(terms, fields, 3);
@@ -476,7 +484,7 @@ static TcDecision finish(TcTerms *terms, const TcTermSupply *bank, Demand *d, Tc
             /* The query reader sees a nullary symbol application as
              * the symbol itself, including inside dependent indices. */
             s->value = s->head;
-        } else s->value = tc_expression(terms, d->fields, s->arity + 1);
+        } else s->value = tc_expression(terms, demand_fields(d), s->arity + 1);
     }
     *out = s->value;
     return *out ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
@@ -496,18 +504,21 @@ static TcDecision generate(TcTerms *terms, const ProgramView *program, TcTermSup
         Demand *d = &stack[depth - 1];
         Slot *s = d->slot;
         uint32_t n = s->form == BLOCK ? 1 : s->arity;
-        if (!d->fields) {
+        if (!d->started) {
             if (s->value && !d->sort) { value = s->value; --depth; continue; }
             if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
             --*remaining;
             status = start(terms, program, &binder, d, depth == 1 && contextual, remaining);
             if (status != TC_DECIDED_ADMITTED) break;
             d->tuple = s->tuple;
-            d->fields = malloc(((size_t)n + 1) * sizeof(*d->fields));
-            if (!d->fields) { status = TC_DECIDED_NO_MEMORY; break; }
-            d->fields[0] = s->head;
+            d->started = true;
+            if ((size_t)n + 1 > DEMAND_INLINE_FIELDS) {
+                d->heap_fields = malloc(((size_t)n + 1) * sizeof(*d->heap_fields));
+                if (!d->heap_fields) { status = TC_DECIDED_NO_MEMORY; break; }
+            }
+            demand_fields(d)[0] = s->head;
         } else {
-            d->fields[++d->next] = value;
+            demand_fields(d)[++d->next] = value;
             if (d->telescope) {
                 TcTerm domain;
                 /* A higher-order operand may still reduce in the caller's
@@ -521,7 +532,7 @@ static TcDecision generate(TcTerms *terms, const ProgramView *program, TcTermSup
         if (d->next == n) {
             status = finish(terms, bank, d, &value);
             if (status != TC_DECIDED_ADMITTED) break;
-            free(d->fields);
+            free(d->heap_fields);
             --depth;
             continue;
         }
@@ -550,7 +561,7 @@ static TcDecision generate(TcTerms *terms, const ProgramView *program, TcTermSup
         if (expected && !tc_ground(terms, expected)) expected = 0;
         stack[depth++] = (Demand){.slot = &bank->slot[index], .sort = expected};
     }
-    while (depth) free(stack[--depth].fields);
+    while (depth) free(stack[--depth].heap_fields);
     if (stack != local) free(stack);
     tc_binder_free(binder);
     if (status == TC_DECIDED_ADMITTED) *out = value;

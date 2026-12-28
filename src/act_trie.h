@@ -69,9 +69,29 @@ CettaActStatus cetta_act_cursor_next_bounded(CettaActCursor *,uint64_t node_work
 bool cetta_act_cursor_key_limit(CettaActCursor *,size_t maximum_bytes);
 void cetta_act_cursor_close(CettaActCursor *);
 void cetta_act_storage(const CettaActTree *, struct CettaStorageCensus *);
+size_t cetta_act_cursor_bytes(const CettaActCursor *);
 void cetta_act_cursor_storage(const CettaActCursor *,
                               struct CettaStorageCensus *);
 CettaActStatus cetta_act_validate(CettaActTree *, uint64_t *count);
+/* A sparse directory gives a cursor a global ordinal in the key order.
+ * Validation visits the entire file before publication. The optional key
+ * predicate defines the application's data domain and borrows each key
+ * only during that call. One sample per stride, and no expanded trie. */
+typedef struct CettaActDirectory CettaActDirectory;
+typedef bool (*CettaActAdmit)(CettaActBytes, uint64_t, void *);
+CettaActStatus cetta_act_directory(CettaActTree *, uint32_t stride,
+                                    CettaActAdmit, void *, CettaActDirectory **);
+void cetta_act_directory_free(CettaActDirectory *);
+uint64_t cetta_act_directory_count(const CettaActDirectory *);
+/* Position of the first key not less than the argument, or count. */
+CettaActStatus cetta_act_lower_rank(const CettaActDirectory *, CettaActBytes,
+                                    uint64_t *rank);
+/* The contiguous rank interval of keys sharing a prefix, possibly empty. */
+CettaActStatus cetta_act_prefix_range(const CettaActDirectory *, CettaActBytes,
+                                      uint64_t *begin, uint64_t *end);
+/* A cursor with the requested key as its next result. */
+CettaActStatus cetta_act_select(const CettaActDirectory *, uint64_t ordinal,
+                                CettaActCursor **);
 /* Items must be strictly increasing. Output is deterministic ACTree03 bytes.
  * The caller frees the image; file publication syncs data and its directory. */
 CettaActStatus cetta_act_build(const CettaActItem *, size_t,

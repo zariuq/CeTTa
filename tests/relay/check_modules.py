@@ -63,7 +63,7 @@ REFUSED = [
     ("!(import! &self hooks (secret))", "(Error (import! &self hooks (secret)) (NotInModule hooks secret))"),
     ("!(import! &self hooks (count))", "(Error (import! &self hooks (count)) (NotInModule hooks count))"),
     ("!(import! &self hooks ask)", "(Error (import! &self hooks ask) ExpectedNames)"),
-    ("!(import! &self fs (read))", "(Error (import! &self fs (read)) ExpectedMettaModule)"),
+    ("!(import! &self fs (read))", "(Error (import! &self fs (read)) (NotInModule fs read))"),
     # A module that is wrong gives nothing.
     ("!(import! &self ring)", "(Error (import! &self ring) (ModuleImportCycle ring))"),
     ("!(import! &self doubled)", "(Error (import! &self doubled) (ModuleNamesTwoThings doubled x))"),
@@ -251,6 +251,42 @@ def revised(binary, folder):
              *(list(map(bag, out[out.index("[(asked)]") + 1:])) for out in (got, expected)))
 
 
+def defaults(binary, folder):
+    """Resolve the default only in the calling space, at the requested arity."""
+    for name in ("size", "count", "search", "run", "emit", "force", "delay", "propose",
+                 "preview", "collapse", "reify", "reflect", "superpose", "eval", "serialize",
+                 "is-empty", "empty?", "get-type", "get-metatype", "copy_term"):
+        source = f"(= ({name} $x) (mine $x))\n!({name} (+ 3 4))\n!({name} (quote (+ 3 4)))"
+        need(name, run(binary, folder, source), (["[(mine 7)]", "[(mine (+ 3 4))]"], [], 0))
+    for name in ("check", "new", "take", "commit", "unify"):
+        source = f"(= ({name} $x $y) (mine $x $y))\n!(let $v 4 ({name} $v (+ $v 2)))"
+        need(name, run(binary, folder, source), (["[(mine 4 6)]"], [], 0))
+    (folder / "units.metta").write_text("(= (size $x) (unit $x))\n(= (ask $x) (size $x))\n")
+    source = """
+        !(import! &self relay)
+        !(import! &self units)
+        (= (measure $arg) (size $arg))
+        !(measure (collapse (amb 1 2)))
+        !(add-atom &self (= (size nil) mine))
+        !(measure nil)
+        !(units:ask nil)
+        !(remove-atom &self (= (size nil) mine))
+        !(measure (collapse (amb 1 2)))
+        !(let $_ (add-atom &self (= (size nil) after)) (size nil))
+        !(let $s (new-space) (let $_ (add-atom $s (= (size nil) there))
+           (Pair (in $s (size nil)) (size nil))))
+        (= (take $x $y) local)
+        !(take (search 21) 1 100)
+        (= (search $x) (mine $x))
+        (= (run $x) (ours $x))
+        !(relay:first (quote (+ 1 4)) 50)
+        !(let $f search ($f (+ 4 5)))
+    """
+    need("live definitions", run(binary, folder, source),
+         (["[2]", "[mine]", "[(unit nil)]", "[2]", "[after]", "[(Pair there after)]",
+           "[(Page (21) complete)]", "[(Page (5) complete)]", "[(mine 9)]"], [], 0))
+
+
 def joins(binary, folder):
     """A join sees the atoms of the program and of the modules it links, each as
     often as it stands there. It finds what the same question finds leg by leg,
@@ -272,7 +308,7 @@ def joins(binary, folder):
         for legs in (["(seen $x $k)", "(kept $k $y)"], ["(seen $x $k)", "(kept $k $y)", "(seen $y $z)"]):
             each = "found"
             for leg in reversed(legs):
-                each = f"(let {leg} (match &self {leg} {leg}) {each})"
+                each = f"(let {leg} (match &self {leg} (quote {leg})) {each})"
             source += "".join(f"!(count {question})\n" for question in (
                 f"(reify (match &self (, {' '.join(legs)}) $x))",
                 f"(collapse (match &self (, {' '.join(legs)}) found))", f"(collapse {each})"))
@@ -430,7 +466,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary", default="./cetta")
     binary = str(Path(parser.parse_args().binary).resolve())
     programs(binary)
-    for check in (refusals, places, nested, revised, joins, scaling, repaired, evidence):
+    for check in (refusals, places, nested, revised, defaults, joins, scaling, repaired, evidence):
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work) / "modules"
             shutil.copytree(HERE, folder)

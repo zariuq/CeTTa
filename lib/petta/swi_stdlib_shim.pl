@@ -909,6 +909,15 @@ swi_read_all_octets_acc(In, Acc, Out) :-
 
 /* Override SWI-PeTTa's working_dir so wrapper scripts outside a repository
  * resolve relative imports and system:entry-directory against Dir. */
+/* An isolated proof process can reclaim atoms and clauses on its
+ * main thread. The general shim does not change the host's policy
+ * on import. Collection itself remains enabled. */
+'swi:foreground-gc'(true) :-
+    ( current_prolog_flag(gc_thread, true)
+    -> set_prolog_flag(gc_thread, false)
+    ;  true
+    ).
+
 'swi:set-entry-dir'(Dir, true) :-
     swi_text_string(Dir, SDir),
     atom_string(ADir, SDir),

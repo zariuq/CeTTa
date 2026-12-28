@@ -280,7 +280,7 @@ static void visit_program(NameView *v) {
         visit_name(v, pred->module);
         for (Link *link = pred->all.first; link; link = link->next) {
             Clause *c = link->clause;
-            if (c->died == UINT64_MAX || c->held) {
+            if (c->died == UINT64_MAX || p->transactions) {
                 if (c->source) {
                     visit_name(v, c->source->file);
                     visit_name(v, c->source->unit);
@@ -404,8 +404,11 @@ static Term *import_leaf(Import *scope, const Atom *a) {
         if ((scope->petta || pl_swi(p)) && a->ground.gkind == GV_STRING &&
             cetta_scalar_trie_valid_utf8((const uint8_t *)a->ground.sval, atom_string_len(a)))
             return pl_string(p, (Atom *)a);
-        if (a->ground.gkind == GV_INT)
+        if (a->ground.gkind == GV_INT) {
+            if (a->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID)
+                return pl_owned_leaf(p, atom_int_copy(p->heap, a));
             return integer(p, a->ground.ival);
+        }
         if (a->ground.gkind == GV_FLOAT && (pl_swi(p) || isfinite(a->ground.fval)))
             return real(p, a->ground.fval);
         return NULL;
@@ -961,7 +964,10 @@ static Atom *scalar(Export *ctx, Term *x) {
         Atom *name = template_symbol(ctx, pl_name(x));
         return name ? pl_nullary_atom(pool, name) : NULL;
     }
-    case INTEGER: return atom_int(pool, pl_i64(x));
+    case INTEGER: {
+        Atom *held = pl_kept_atom(x);
+        return held ? atom_int_copy(pool, held) : atom_int(pool, pl_i64(x));
+    }
     case REAL: return atom_float(pool, pl_f64(x));
     case PL_OPAQUE:
     case PL_BIGINT:
@@ -1429,12 +1435,19 @@ fail:
     pl_drop(todo);
     return CETTA_TERM_GRAPH_NO_NODE;
 }
-static Term *bindings(Pl *p) {
-    Term *list = nil(p);
-    for (size_t i = p->run.vars.len; i; i--) {
-        Variable v = p->run.vars.items[i - 1];
-        if (strcmp(v.name, "_"))
-            list = cons(p, binary(p, "=", atom(p, v.name), v.var), list);
+static Term *bindings(Pl *p, Term *values) {
+    Term *list = nil(p), **tail = &list;
+    for (size_t i = 0; i < p->run.vars.len; ++i) {
+        Variable v = p->run.vars.items[i];
+        Term *value = values ? values : v.var;
+        if (values && p->run.vars.len > 1) {
+            value = arg(values, 0);
+            values = arg(values, 1);
+        }
+        if (strcmp(v.name, "_")) {
+            *tail = cons(p, binary(p, "=", atom(p, v.name), value), *tail);
+            tail = &(*tail)->args[1];
+        }
     }
     return list;
 }
@@ -1446,7 +1459,7 @@ static Atom *export_value(Pl *p, Term *term, Export *ctx) {
         pl_leave(&guard);
         return NULL;
     }
-    Term *value = term ? term : bindings(p);
+    Term *value = term ? term : bindings(p, NULL);
     Atom *result = NULL;
     if (pl_acyclic(p, value))
         result = ctx->slots && pl_assigns(p) ? placed_term(ctx, value) : to_atom(ctx, value);
@@ -1458,7 +1471,9 @@ static Atom *export_value(Pl *p, Term *term, Export *ctx) {
     pl_leave(&guard);
     return result;
 }
-static Atom *export_term(Pl *p, Term *term, Arena *pool) {
+/* A host read can be outside the query's recovery scope. Release the
+ * partial graph and return failure without consuming the current yield. */
+static Atom *try_export_term(Pl *p, Term *term, Arena *pool) {
     Export ctx = {.pool = pool, .session = p};
     ArenaMark scratch = arena_mark(&p->scratch);
     Atom *result = export_value(p, term, &ctx);
@@ -1467,6 +1482,10 @@ static Atom *export_term(Pl *p, Term *term, Arena *pool) {
     cetta_u64_index_free(&ctx.index);
     free(ctx.values);
     arena_reset(&p->scratch, scratch);
+    return result;
+}
+static Atom *export_term(Pl *p, Term *term, Arena *pool) {
+    Atom *result = try_export_term(p, term, pool);
     if (!result)
         pl_exhausted();
     return result;
@@ -1682,13 +1701,11 @@ Atom *pl_transport_graph(Pl *p, Atom *value, Arena *arena) {
     Term *term = graph_value(&scope, value);
     release_import(&scope);
     cetta_term_domain_leave(&domain);
-    Atom *out = term ? export_term(p, term, arena) : NULL;
+    Atom *out = term ? try_export_term(p, term, arena) : NULL;
     arena_reset(p->heap, mark);
     return out;
 }
-Atom *cetta_prolog_answer_atom(Pl *p, Arena *pool) {
-    if (!p || !g_symbols || !pool || !p->active || !p->run.yielded)
-        return NULL;
+static Atom *plain_answer(Pl *p, Arena *pool) {
     if (p->run.vars.len)
         return export_term(p, NULL, pool);
     CettaNativeMemoryScope scope;
@@ -1698,10 +1715,152 @@ Atom *cetta_prolog_answer_atom(Pl *p, Arena *pool) {
         cetta_native_memory_leave(&scope);
     return answer;
 }
+
+/* Text queries omit anonymous variables. A restriction on a variable
+ * shared with a named value is still reachable from that value. */
+static Atom *visible_values(Pl *p, Atom *value) {
+    size_t n = p->run.vars.len;
+    for (size_t i = 0; i < n; ++i) {
+        if (strcmp(p->run.vars.items[i].name, "_"))
+            continue;
+        if (n == 1)
+            return pl_atom_list(p, NULL, 0, NULL);
+        Atom **items = pl_raw(&p->scratch, n * sizeof(*items));
+        PlListWalk values = pl_walk_list(value);
+        size_t used = 0;
+        for (size_t j = 0; j < n; ++j) {
+            Atom *v;
+            if (pl_next_item(p, &values, &v) != PL_ITEM)
+                pl_exhausted();
+            if (strcmp(p->run.vars.items[j].name, "_"))
+                items[used++] = v;
+        }
+        return pl_atom_list(p, items, used, NULL);
+    }
+    return value;
+}
+
+/* A closed payload may still have an open proof. Reading both together
+ * also keeps restrictions reachable only through a proof variable. */
+Term *pl_open_answer(Pl *p, bool printing) {
+    if (!p->run.conditioned && !cetta_delay_watching(p->run.delays.service))
+        return NULL;
+    Scan *s = p->run.scan;
+    Atom *value = s->answer ? s->answer : s->projection;
+    Atom *condition = pl_answer_support(p, printing);
+    Atom *root = visible_values(p, value);
+    if (condition)
+        root = pl_term(p, "-", root, condition);
+    Atom *goals = pl_answer_goals(p, root);
+    if (!condition && cetta_term_is_nil(goals, s->constructors))
+        return NULL;
+    Atom *packet = pl_term(p, "$answer", value, goals,
+                           condition ? condition : pl_symbol_atom(p, "true"));
+    Term *parts = pl_output_term(p, NULL, pl_ordered_image(p, packet), printing && s->printed);
+    if (p->run.vars.len) {
+        if (printing)
+            name_answers(p, arg(parts, 0));
+        else
+            parts->args[0] = bindings(p, arg(parts, 0));
+    }
+    return parts;
+}
+
+/* Enter the owner for inspection and the destination for publication.
+ * A single graph transport preserves aliases and back edges across
+ * the boundary between the projection and its conditions. */
+static bool inspect_answer(Pl *p, Term **parts) {
+    PlGuard guard;
+    pl_enter(p, &guard);
+    if (setjmp(guard.jump)) {
+        pl_leave(&guard);
+        return false;
+    }
+    *parts = pl_open_answer(p, false);
+    pl_leave(&guard);
+    return true;
+}
+
+static PlProjectionStatus project(Pl *p, Arena *pool, PlAnswerParts *out, bool plain_only) {
+    if (plain_only && p->run.conditioned)
+        return PL_PROJECTION_OPEN;
+    Term *parts = NULL;
+    if (p->run.conditioned || p->run.delays.service) {
+        CettaTermDomainScope domain = {0};
+        if (p->symbols != g_symbols && !cetta_term_domain_enter(p->domain, &domain))
+            return PL_PROJECTION_FAILED;
+        ArenaMark scratch = arena_mark(&p->scratch);
+        PlTemporary terms = pl_temporary(p->run.scan);
+        bool ok = inspect_answer(p, &parts);
+        pl_release_temporary(p->run.scan, terms);
+        arena_reset(&p->scratch, scratch);
+        cetta_term_domain_leave(&domain);
+        if (!ok)
+            return PL_PROJECTION_FAILED;
+    }
+    if (!parts) {
+        out->value = plain_answer(p, pool);
+        return out->value ? PL_PROJECTION_PLAIN : PL_PROJECTION_FAILED;
+    }
+    if (plain_only)
+        return PL_PROJECTION_OPEN;
+    Atom *packet = export_term(p, parts, pool);
+    packet = term_graph_open_compound(pool, packet, (CettaTermConstructors){0});
+    if (!packet || packet->kind != ATOM_EXPR || packet->expr.len != 4)
+        return PL_PROJECTION_FAILED;
+    out->value = packet->expr.elems[1];
+    if (!pl_is_nil(p, arg(parts, 1)))
+        out->goals = packet->expr.elems[2];
+    if (!has(arg(parts, 2), "true", 0))
+        out->condition = packet->expr.elems[3];
+    return PL_PROJECTION_OPEN;
+}
+
+static PlProjectionStatus observe_answer(Pl *p, Arena *pool, PlAnswerParts *out, bool plain_only) {
+    if (!out)
+        return PL_PROJECTION_FAILED;
+    *out = (PlAnswerParts){0};
+    if (!p || !g_symbols || !pool || !p->active || !p->run.yielded)
+        return PL_PROJECTION_FAILED;
+    if (!p->run.vars.len && !p->run.conditioned && !p->run.delays.service) {
+        out->value = plain_answer(p, pool);
+        return out->value ? PL_PROJECTION_PLAIN : PL_PROJECTION_FAILED;
+    }
+    ArenaMark heap = arena_mark(p->heap);
+    PlGuard guard;
+    pl_enter(p, &guard);
+    PlProjectionStatus status;
+    if (setjmp(guard.jump))
+        status = PL_PROJECTION_FAILED;
+    else
+        status = project(p, pool, out, plain_only);
+    pl_leave(&guard);
+    arena_reset(p->heap, heap);
+    return status;
+}
+
+PlProjectionStatus cetta_prolog_answer_parts(Pl *p, Arena *pool, PlAnswerParts *out) {
+    return observe_answer(p, pool, out, false);
+}
+
+PlProjectionStatus cetta_prolog_answer_plain(Pl *p, Arena *pool, Atom **value) {
+    if (!value)
+        return PL_PROJECTION_FAILED;
+    PlAnswerParts out;
+    PlProjectionStatus status = observe_answer(p, pool, &out, true);
+    *value = out.value;
+    return status;
+}
+
+Atom *cetta_prolog_answer_atom(Pl *p, Arena *pool) {
+    Atom *value;
+    cetta_prolog_answer_plain(p, pool, &value);
+    return value;
+}
 Atom *cetta_prolog_exception_atom(Pl *p, Arena *pool) {
     if (!p || !g_symbols || !pool || !p->error)
         return NULL;
-    return export_term(p, p->error, pool);
+    return try_export_term(p, p->error, pool);
 }
 /* Each answer transports one simultaneous substitution. Unbound aliases
  * retain one of the source identities. A cyclic component alone requires
@@ -1717,8 +1876,8 @@ static Atom **images(Pl *p, Export *ctx, const PlArguments *args, Atom **delayed
     Scan *s = p->run.scan;
     if (delayed && p->run.delays.service) {
         /* The goals share the variables of the answer. */
-        Atom *both = atom_expr3(&s->terms, atom_symbol_id(&s->terms, s->constructors.cell),
-                                s->projection, pl_residual_goals(p, s->projection));
+        Atom *dot = pl_require_atom(atom_symbol_canonical(s->constructors.cell));
+        Atom *both = atom_expr3(&s->terms, dot, s->projection, pl_residual_goals(p, s->projection));
         if (!both)
             pl_exhausted();
         goals = pl_observe_term(p, NULL, pl_ordered_image(p, both));

@@ -1,0 +1,17 @@
+Module ScopedOutput {
+  Theory ScopedOutput() {
+    Types {
+      Term;
+    }
+    Terms {
+      "Lam" . ^body:[Term -> Term] |- "lam" body : Term;
+      "f" . x:Term |- "f" x : Term;
+      "a" . |- "a" : Term;
+    }
+    Rewrites {
+      "Copy" . X:Term, Y:Term | "eq"(X, Y) |- "f"(X) ~> "Lam"(^.Y);
+      LamCong : if B ~> C then "Lam"(^.B) ~> "Lam"(^.C);
+    }
+  }
+  theory ScopedOutput()
+}

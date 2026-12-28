@@ -1,4 +1,14 @@
-test_main :- the_test(Os, G), test_run(Os, G, R), nl, write('#result '), test_print(R), nl.
+% The test file may itself define test_main/0. Keep the driver separate.
+'$cetta_test_entry' :-
+    the_test(Os, G),
+    ( member(occurs_check(Mode), Os) ->
+        current_prolog_flag(occurs_check, Old),
+        setup_call_cleanup(set_prolog_flag(occurs_check, Mode),
+                           once(test_run(Os, G, R)),
+                           set_prolog_flag(occurs_check, Old))
+    ; once(test_run(Os, G, R))
+    ),
+    nl, write('#result '), test_print(R), nl.
 test_print(R) :- write_term(R, [quoted(true)]).
 test_run(Os, _, skipped) :- member(O, Os), test_skip(O), !.
 test_run(Os, G, R) :- member(forall(Gen), Os), !,
@@ -8,7 +18,6 @@ test_cases([], pass).
 test_cases([_-Os-G|Cs], R) :- test_one(Os, G, R1), ( R1 == pass -> test_cases(Cs, R) ; R = R1 ).
 test_skip(blocked(_)).
 test_skip(fixme(_)).
-test_skip(occurs_check(_)).
 test_skip(condition(C)) :- \+ catch(C, _, fail).
 test_one(Os, G, R) :-
     test_setup(Os, S),

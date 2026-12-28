@@ -519,7 +519,7 @@ static bool record_end(run *r, size_t asked, tc_call_evidence proof, tr_term cla
     proof.input = claim;
     proof.context = q->ctx;
     proof.ncontext = q->nctx;
-    if (!record_answer(r, q, proof, NULL, NULL, false)) return false;
+    if (!record_answer(r, q, proof, NULL, NULL, false, 0, false)) return false;
     taken = true;
     q = &r->requests[id];
     if (!q->open && q->answered) q->partial = q->first;
@@ -791,7 +791,7 @@ static bool write_step_of(run *r, const open_step *s, const size_t *parents, TcN
   bool chosen = r->chosen;
   r->chosen = false;
   q = &r->requests[id];
-  ok = ok && record_answer(r, q, step, names, &values, false);
+  ok = ok && record_answer(r, q, step, names, &values, false, 0, false);
   r->chosen = chosen;
   free_values(&values);
   if (!ok) {

@@ -41,7 +41,8 @@ typedef enum {
     CETTA_PREPARATION_REQUIRED,
     CETTA_BUFFER_INCOMPATIBLE,
     CETTA_IO_ERROR,
-    CETTA_HALTED
+    CETTA_HALTED,
+    CETTA_OPEN_ANSWER
 } cetta_status_t;
 
 typedef struct {
@@ -295,8 +296,20 @@ void cetta_embed_result_release(cetta_result_t *);
 size_t cetta_embed_result_count(const cetta_result_t *);
 size_t cetta_embed_result_group_count(const cetta_result_t *);
 size_t cetta_embed_result_group_size(const cetta_result_t *, size_t);
-/* Get returns a retained atom. The caller releases it independently. */
+/* Get returns a retained atom for a plain answer. For a conditional
+ * occurrence it returns CETTA_OPEN_ANSWER and leaves the output null. */
 cetta_status_t cetta_embed_result_get(const cetta_result_t *, size_t, cetta_atom_t **);
+typedef struct {
+    size_t size;
+    uint32_t conditional;
+    cetta_atom_t *value;
+    cetta_atom_t *bindings;
+    cetta_atom_t *delayed;
+} cetta_answer_t;
+/* Set size to sizeof(cetta_answer_t). On success, release each non-null
+ * handle independently. An open answer carries structural bindings
+ * (including unresolved equalities), delayed goals, or both. */
+cetta_status_t cetta_embed_result_parts(const cetta_result_t *, size_t, cetta_answer_t *);
 cetta_status_t cetta_embed_result_status(const cetta_result_t *);
 /* The captured errno for an IO_ERROR; zero for other outcomes. */
 int cetta_embed_result_system_error(const cetta_result_t *);

@@ -1,0 +1,89 @@
+-- A field of Seal starts a fresh scope. Lift is a computation.
+Module Sealed {
+  Theory Syntax() {
+    Types { Stage; Label; Term; Shape; }
+    Terms {
+      Home . |- "home" : Stage;
+      Start . |- "start" : Label;
+      Left . a:Label |- "0" a : Label;
+      Right . a:Label |- "1" a : Label;
+      Sym . a:Label |- "symbol" a : Term;
+      Abs . ^x.b:[Term -> Term] |- "abs" b : Term;
+      Call . f:Term,a:Term |- "call" f a : Term;
+      Seal . t:Term |- "seal" t : Term;
+      Lift . t:Term |- "lift" t : Term;
+      Drop . t:Term |- "drop" t : Term;
+      Neutral . |- "neutral" : Shape;
+      Function . |- "function" : Shape;
+      Quoted . |- "quoted" : Shape;
+      OpenLift . |- "open-lift" : Shape;
+    }
+    Judgments {
+      localVar(Stage,Term);
+      scoped(Stage,Term);
+      closed(Term);
+      mentions(Stage,Term);
+      mayApply(Shape);
+      mayDrop(Shape);
+      normal(Stage,Term) -> (Shape);
+      ready(Term);
+      reduce(Stage,Term) -> (Term);
+      step(Term) -> (Term);
+    }
+    Inferences {
+      Close . t:Term | fresh u:Stage in {scoped(u,t)} |- closed(t);
+      Variable . s:Stage,t:Term | localVar(s,t) |- scoped(s,t);
+      Constant . s:Stage,a:Label |- scoped(s,"Sym"(a));
+      Lambda . s:Stage,b:Term -> Term |
+        fresh x:Term in {with localVar(s,x) in {scoped(s,?b[x])}}
+        |- scoped(s,"Abs"(^x.?b[x]));
+      Apply . s:Stage,f:Term,a:Term | scoped(s,f), scoped(s,a) |- scoped(s,"Call"(f,a));
+      Literal . s:Stage,t:Term | closed(t) |- scoped(s,"Seal"(t));
+      Delay . s:Stage,t:Term | scoped(s,t) |- scoped(s,"Lift"(t));
+      Enter . s:Stage,t:Term | scoped(s,t) |- scoped(s,"Drop"(t));
+
+      -- Test for an outside variable. A new binder is not an outside use.
+      Read . s:Stage,t:Term | localVar(s,t) |- mentions(s,t);
+      InBody . s:Stage,b:Term -> Term | fresh x:Term in {mentions(s,?b[x])}
+        |- mentions(s,"Abs"(^x.?b[x]));
+      InHead . s:Stage,f:Term,a:Term | mentions(s,f) |- mentions(s,"Call"(f,a));
+      InArg . s:Stage,f:Term,a:Term | mentions(s,a) |- mentions(s,"Call"(f,a));
+      InLift . s:Stage,t:Term | mentions(s,t) |- mentions(s,"Lift"(t));
+      InDrop . s:Stage,t:Term | mentions(s,t) |- mentions(s,"Drop"(t));
+
+      ApplyNeutral . |- mayApply("Neutral");
+      ApplyLiteral . |- mayApply("Quoted");
+      ApplyLift . |- mayApply("OpenLift");
+      DropNeutral . |- mayDrop("Neutral");
+      DropFunction . |- mayDrop("Function");
+      StableVar . s:Stage,t:Term | localVar(s,t) |- normal(s,t,"Neutral");
+      StableSym . s:Stage,a:Label |- normal(s,"Sym"(a),"Neutral");
+      StableName . s:Stage,t:Term |- normal(s,"Seal"(t),"Quoted");
+      StableAbs . s:Stage,b:Term -> Term,k:Shape |
+        fresh x:Term in {with localVar(s,x) in {normal(s,?b[x],k)}}
+        |- normal(s,"Abs"(^x.?b[x]),"Function");
+      StableCall . s:Stage,f:Term,a:Term,h:Shape,k:Shape |
+        normal(s,f,h), mayApply(h), normal(s,a,k) |- normal(s,"Call"(f,a),"Neutral");
+      StableLift . s:Stage,t:Term,k:Shape | normal(s,t,k), mentions(s,t)
+        |- normal(s,"Lift"(t),"OpenLift");
+      StableDrop . s:Stage,t:Term,k:Shape | normal(s,t,k), mayDrop(k)
+        |- normal(s,"Drop"(t),"Neutral");
+      Ready . t:Term,k:Shape | closed(t), fresh u:Stage in {normal(u,t,k)} |- ready(t);
+
+      Beta . s:Stage,b:Term -> Term,a:Term |- reduce(s,"Call"("Abs"(^x.?b[x]),a),?b[a]);
+      RunName . s:Stage,t:Term |- reduce(s,"Drop"("Seal"(t)),t);
+      RunLift . s:Stage,t:Term |- reduce(s,"Drop"("Lift"(t)),t);
+      Name . s:Stage,t:Term | ready(t) |- reduce(s,"Lift"(t),"Seal"(t));
+      UnderAbs . s:Stage,b:Term -> Term,c:Term -> Term |
+        fresh x:Term in {with localVar(s,x) in {reduce(s,?b[x],?c[x])}}
+        |- reduce(s,"Abs"(^x.?b[x]),"Abs"(^x.?c[x]));
+      UnderHead . s:Stage,f:Term,g:Term,a:Term | reduce(s,f,g)
+        |- reduce(s,"Call"(f,a),"Call"(g,a));
+      UnderArg . s:Stage,f:Term,a:Term,b:Term | reduce(s,a,b)
+        |- reduce(s,"Call"(f,a),"Call"(f,b));
+      UnderLift . s:Stage,t:Term,u:Term | reduce(s,t,u) |- reduce(s,"Lift"(t),"Lift"(u));
+      UnderDrop . s:Stage,t:Term,u:Term | reduce(s,t,u) |- reduce(s,"Drop"(t),"Drop"(u));
+      PublicStep . t:Term,u:Term | closed(t), reduce("Home",t,u), closed(u) |- step(t,u);
+    }
+  }
+}

@@ -53,8 +53,10 @@
 #include "tcalc_derivation.h"
 #include "tcalc_memory.h"
 #include "tcalc_notation.h"
+#include "tcalc_parallel.h"
 #include "tcalc_records.h"
 #include "tcalc_syntax.h"
+#include "deep_call.h"
 #include "eval.h"
 #include "grounded.h"
 #include "library.h"
@@ -234,6 +236,45 @@ static Atom *output_atoms(Arena *a, const char *text, size_t n) {
     for (int i = 0; i < count; i++) kept[i] = atoms[i];
     free(atoms);
     return atom_expr(a, kept, (CettaExprLen)count);
+}
+
+TcalcProofStream *cetta_tcalc_frontier_open(Arena *a, const Atom *source,
+                                           uint64_t budget, Atom **refused) {
+    char message[1024] = {0};
+    FILE *err = fmemopen(message, sizeof message, "w");
+    if (!err) return NULL;
+    int status;
+    TcalcProofStream *reader = tcalc_stream_open(source->ground.sval, source->ground.slen,
+                                                budget, err, &status);
+    fclose(err);
+    if (!reader && status == 2) {
+        Atom *why = atom_string(a, message);
+        if (why) *refused = atom_expr2(a, atom_symbol(a, "Refused"), why);
+    }
+    return reader;
+}
+
+/* Advance a provisional copy. The owner commits it only after the
+ * entire result, including the page status, has been allocated. */
+Atom *cetta_tcalc_frontier_page(Arena *a, TcalcProofStream *reader,
+                               uint64_t count, uint64_t advances) {
+    char *text = NULL;
+    size_t length = 0;
+    FILE *out = tc_text_open(&text, &length);
+    if (!out) return NULL;
+    bool ok = true;
+    while (count && advances && tcalc_stream_view(reader).state == TC_STREAM_ACTIVE) {
+        TcTerm claim;
+        ok = tcalc_stream_next(reader, &claim) &&
+             (!claim || tcalc_stream_write(reader, claim, out));
+        if (!ok) break;
+        --advances;
+        if (claim) --count;
+    }
+    ok = tc_text_close(out) && ok;
+    Atom *items = ok ? (length ? output_atoms(a, text, length) : atom_expr(a, NULL, 0)) : NULL;
+    free(text);
+    return items;
 }
 
 /* (Error (tcalc:OPERATION ARG ...) MESSAGE), naming the operation as lib/tcalc.metta does. */
@@ -4823,7 +4864,8 @@ typedef enum {
     OP_TOKEN_INCLUSION,
     OP_SPACE_EVAL,
     OP_SPACE_PROGRAM,
-    OP_SPACE_CACHE_STATS
+    OP_SPACE_CACHE_STATS,
+    OP_BATCH
 } Operation;
 
 /* The language reader has lowered the token expression. Export the
@@ -5116,6 +5158,104 @@ static Atom *session_call(Arena *a, SessionOperation op, Atom **args, char *erro
     return answer;
 }
 
+static bool tcalc_cetta_batch_interrupted(void *ctx) {
+    (void)ctx;
+    return eval_native_interrupted();
+}
+
+static Atom *session_batch(Arena *a, Atom **args, char *error, size_t capacity) {
+    bool as_text = is_string(args[0]);
+    if ((!as_text && args[0]->kind != ATOM_EXPR) || !is_string(args[1]) ||
+        !args[2] || args[2]->kind != ATOM_EXPR ||
+        !args[3] || args[3]->kind != ATOM_GROUNDED || args[3]->ground.gkind != GV_INT ||
+        args[3]->ground.ival < 1) {
+        snprintf(error, capacity,
+                 "tcalc:batch takes a program (forms or text), a profile string, a command list, and a positive thread count");
+        return NULL;
+    }
+    int64_t req_threads = args[3]->ground.ival;
+    uint32_t threads = req_threads > 64 ? 64u : (uint32_t)req_threads;
+
+    size_t prog_len = 0;
+    char *printed_prog = as_text ? NULL : lines_of(args[0], false, &prog_len, error, capacity);
+    if (!as_text && !printed_prog) return NULL;
+    const char *program = as_text ? args[0]->ground.sval : printed_prog;
+    if (as_text) prog_len = args[0]->ground.slen;
+
+    size_t ncmds = (size_t)args[2]->expr.len;
+    TcText *cmds = ncmds ? calloc(ncmds, sizeof *cmds) : NULL;
+    char **owned_cmds = ncmds ? calloc(ncmds, sizeof *owned_cmds) : NULL;
+    if (ncmds && (!cmds || !owned_cmds)) {
+        free(cmds);
+        free(owned_cmds);
+        free(printed_prog);
+        snprintf(error, capacity, "error: out of memory");
+        return NULL;
+    }
+
+    bool ok = true;
+    for (size_t i = 0; ok && i < ncmds; ++i) {
+        Atom *el = args[2]->expr.elems[i];
+        if (is_string(el)) {
+            cmds[i] = (TcText){el->ground.sval, el->ground.slen};
+        } else {
+            size_t clen = 0;
+            owned_cmds[i] = text_of(el, &clen, error, capacity);
+            if (!owned_cmds[i]) ok = false;
+            else cmds[i] = (TcText){owned_cmds[i], clen};
+        }
+    }
+
+    Atom *answer = NULL;
+    if (ok) {
+        char *out_text = NULL, *err_text = NULL;
+        size_t out_len = 0, err_len = 0;
+        FILE *out = tc_text_open(&out_text, &out_len);
+        FILE *err = tc_text_open(&err_text, &err_len);
+        if (!out || !err) {
+            if (out) (void)tc_text_close(out);
+            if (err) (void)tc_text_close(err);
+            snprintf(error, capacity, "error: out of memory");
+        } else {
+            TcalcBatchOptions opts = {
+                .threads = threads,
+                .max_wave = 256u,
+                .worker_stack_bytes = cetta_deep_call_stack(),
+                .stop_on_error = true,
+                .allow_serial_fallback = true,
+                .commit_mode = CETTA_MAM_COMMIT_PREFIX,
+                .interrupt_fn = tcalc_cetta_batch_interrupted,
+                .interrupt_ctx = NULL
+            };
+            CettaMamPrefixReport rep = cetta_mam_prefix_report_ok();
+            int st = tcalc_session_run_batch(program, prog_len, args[1]->ground.sval,
+                                             cmds, ncmds, &opts, out, err, &rep, NULL);
+            bool out_ok = tc_text_close(out);
+            bool err_ok = tc_text_close(err);
+            if (st == TCALC_BATCH_OK && out_ok && err_ok) {
+                answer = output_atoms(a, out_text ? out_text : "", out_len);
+                if (!answer) snprintf(error, capacity, "error: out of memory");
+            } else if (st == TCALC_BATCH_INTERRUPTED) {
+                snprintf(error, capacity, "error: interrupted");
+            } else if (st == TCALC_BATCH_NO_MEMORY || !out_ok || !err_ok) {
+                snprintf(error, capacity, "error: out of memory");
+            } else {
+                const char *msg = (err_text && err_len > 0) ? err_text
+                                : (rep.detail[0] ? rep.detail : "error: batch refused");
+                snprintf(error, capacity, "%s", msg);
+            }
+        }
+        free(out_text);
+        free(err_text);
+    }
+
+    for (size_t i = 0; i < ncmds; ++i) free(owned_cmds[i]);
+    free(owned_cmds);
+    free(cmds);
+    free(printed_prog);
+    return answer;
+}
+
 bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Arena *a,
                              Atom *head, Atom **args, uint32_t nargs, CettaCallOutcome *out) {
     if (!head || head->kind != ATOM_SYMBOL) return false;
@@ -5150,6 +5290,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     else if (strcmp(name, "space_eval") == 0) op = OP_SPACE_EVAL, arity = 2;
     else if (strcmp(name, "space_program") == 0) op = OP_SPACE_PROGRAM, arity = 2;
     else if (strcmp(name, "space_cache_stats") == 0) op = OP_SPACE_CACHE_STATS, arity = 2;
+    else if (strcmp(name, "batch") == 0) op = OP_BATCH, arity = 4;
     else return false;
 
     if (nargs != arity) {
@@ -5186,6 +5327,11 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
             value = atom_bigint(a, message);
         }
         *out = cetta_call_completed_value(value);
+        return true;
+    }
+    if (op == OP_BATCH) {
+        Atom *answer = session_batch(a, args, message, sizeof message);
+        *out = cetta_call_completed_value(answer ? answer : refusal(a, head, args, nargs, message));
         return true;
     }
     if (op == OP_RULE_CLASSES) {

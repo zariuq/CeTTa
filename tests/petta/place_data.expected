@@ -1,0 +1,26 @@
+(Pair 4 7)
+4
+7
+(Lam nat unit)
+()
+(term Bool 2)
+(triple first second third)
+(types type0 type1 (triple first type1 last))
+((Pair red end) (Pair blue end) (Pair red end))
+(answers (Pair 9 7) (Pair 8 6))
+(Pair 6 (Pair 6 3))
+()
+true
+(answers (Pair 4 1) (Pair 4 2))
+true
+(steps 0 (Packet 4 5 1) (Packet 4 7 2) 2)
+(Lam N leaf)
+(Node N leaf)
+(Lam 4 7)
+(Lam 4 unknown)
+(Lam Nat 0)
+(Lam N (+ 4 7))
+((Lam first second) (Lam second first))
+true
+((Results (Triple local first file) (Triple local first state) (Triple local second now)))
+(Results ((Triple old r 1) (Triple old g 1) (Triple old b 1)) ((Triple new u 2) (Triple new v 2) (Triple new w 2)) ((Triple old r 3) (Triple old g 3) (Triple old b 3)))

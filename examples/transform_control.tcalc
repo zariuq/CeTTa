@@ -1,0 +1,54 @@
+; Each task carries the name of its group, a unique path, a program
+; and a continuation. A continuation returns a quoted task. Releasing
+; it runs the next task. All choices remain in the multiset.
+(step one)
+(observe outcomes)
+
+(transform value
+  (take (ev $s $p (val $v) $k))
+  (make (* (@apply $k $s (n $p) $v))))
+(transform let
+  (take (ev $s $p (let $e $b) $k))
+  (make (ev $s (n $p) $e (t. (q. (v. (@ (ev t q (@apply $b v) $k))))))))
+(transform call
+  (take (ev $s $p (call $f $a) $k)) (read (def $f $b))
+  (make (ev $s (n $p) (@apply $b $a) $k)))
+(transform both
+  (take (ev $s $p (both $a $b) $k)) (take (open $s $n))
+  (make (open $s (s $n)) (ev $s (l $p) $a $k) (ev $s (r $p) $b $k)))
+(transform empty
+  (take (ev $s $p (empty) $k)) (take (open $s (s $n)))
+  (make (open $s $n)))
+
+; Collect a complete group before giving its list to the caller.
+(transform all
+  (take (ev $s $p (all $e) $k))
+  (make (open (c $p) (s z)) (acc (c $p) nil) (then (c $p) $s $p $k)
+        (ev (c $p) (n $p) $e (t. (q. (v. (@ (got t v))))))))
+(transform keep
+  (take (got $s $v)) (read (then $s $t $p $k))
+  (take (open $s (s $n))) (take (acc $s $l))
+  (make (open $s $n) (acc $s (cons $v $l))))
+(transform close
+  (take (open $s z)) (take (acc $s $l)) (take (then $s $t $p $k))
+  (make (* (@apply $k $t (n $p) $l))))
+
+; The first answer consumes the only continuation of its group.
+(transform one
+  (take (ev $s $p (one $e) $k))
+  (make (open (c $p) (s z)) (first (c $p) $s $p $k)
+        (ev (c $p) (n $p) $e (t. (q. (v. (@ (got t v))))))))
+(transform win
+  (take (got $s $v)) (take (first $s $t $p $k))
+  (make (shut $s) (* (@apply $k $t (n $p) $v))))
+(transform nothing
+  (take (open $s z)) (take (first $s $t $p $k)) (take (open $t (s $n)))
+  (make (open $t $n)))
+(transform drop (take (ev $s $p $e $k)) (read (shut $s)))
+(transform late (take (got $s $v)) (read (shut $s)))
+
+(def coin (u. (both (val heads) (val tails))))
+(open top (s z))
+(ev top start
+  (let (call coin u) (x. (let (call coin u) (y. (val (pair x y))))))
+  (t. (q. (v. (@ (answer v))))))

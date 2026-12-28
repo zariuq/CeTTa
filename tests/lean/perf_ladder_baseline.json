@@ -3,12 +3,12 @@
     "archive_sha256": "796beed5e80799e9ecda258fc08617d7d179579f9de15f3873c9e18167f19449",
     "cases": {
       "good/other/nat-lit-add.ndjson": {
-        "calls": 38,
+        "calls": 44,
         "declarations": 16,
         "expected_verdict": "accepted",
         "input_sha256": "5d291c9461ecff8944659327e3b95b21ac5acecc0f761477099dbaf832f2c682",
         "line": 478,
-        "output_sha256": "0ebe0844118f554ca2b7406d5b1e3a55519c2f25e3546bf45a00fe07297d2bd9",
+        "output_sha256": "a228be0f5b29ee761e1e597cc4a1ab5153a83e8bc729ad5286e8b3d3791eca54",
         "reason": "",
         "rss_kib": 46932,
         "status": "accepted",
@@ -17,12 +17,12 @@
         "work_budget": 20000000
       },
       "good/perf/church-numerals.ndjson": {
-        "calls": 8,
+        "calls": 9,
         "declarations": 4,
         "expected_verdict": "accepted",
         "input_sha256": "0a41c0cbf73c9611fd21a83f388f60df6c4f8d5175448f92e28f7876860f027e",
         "line": 227,
-        "output_sha256": "b493933a2ce83b6969d74c5c4f64c524b04193f755c162b5c76708751e6515de",
+        "output_sha256": "889ad2180eb095dbfca8ae886ac52be8582be5c8f942cec6b5e3b7453670d90d",
         "reason": "",
         "rss_kib": 215628,
         "status": "accepted",
@@ -31,12 +31,12 @@
         "work_budget": 20000000
       },
       "good/perf/discarded-argument.ndjson": {
-        "calls": 16,
+        "calls": 19,
         "declarations": 6,
         "expected_verdict": "accepted",
         "input_sha256": "7fa768a4a8f1368728a77ec4bcda3812a181b8c5b8380c009373ab39fc18deb5",
         "line": 367,
-        "output_sha256": "ba4b5f5ef86a46430e0963e4363c8c2b62fc86a1b27846366a122c9925d574e2",
+        "output_sha256": "3e7216038c7b01e3797be1c652fd308dacdf1b256c3d5d8fbe924fac4e591259",
         "reason": "",
         "rss_kib": 44508,
         "status": "accepted",
@@ -45,12 +45,12 @@
         "work_budget": 20000000
       },
       "good/perf/irrelevance-before-evaluation.ndjson": {
-        "calls": 21,
+        "calls": 25,
         "declarations": 7,
         "expected_verdict": "accepted",
         "input_sha256": "68c7aadc0038774718dcbec6966b0c15f4d2c6b58fbc367859994b1c8482db1c",
         "line": 388,
-        "output_sha256": "ba60f7873d34693b1a16004f57e665c648f426c468510b14810abfa9faade23f",
+        "output_sha256": "f8f0c4d46f6587a9c4f7f800dc18380860ee8aa22764b0fea360c5b2a72cf11b",
         "reason": "",
         "rss_kib": 44492,
         "status": "accepted",
@@ -59,12 +59,12 @@
         "work_budget": 20000000
       },
       "good/perf/proj-cheap-struct.ndjson": {
-        "calls": 109,
+        "calls": 123,
         "declarations": 57,
         "expected_verdict": "accepted",
         "input_sha256": "d2cc567165b4fa23ee830167e8daf91facb54ce5c6986c05d2475312b43c9c57",
         "line": 1540,
-        "output_sha256": "9eb9e600d2bc323418cfc56521fb1c309d0352808a8b4e7a4bd5484ebdca3770",
+        "output_sha256": "2649af43fde46d000383bf46abb0099d399ae885c5f0c4a72e8484fe71dbf4b1",
         "reason": "",
         "rss_kib": 49640,
         "status": "accepted",
@@ -73,12 +73,12 @@
         "work_budget": 160000000
       },
       "good/perf/proj-lazy-struct.ndjson": {
-        "calls": 65,
+        "calls": 74,
         "declarations": 31,
         "expected_verdict": "accepted",
         "input_sha256": "0da10e009ebf87d7262e253311b6914894115fa1c0976548f265f912b59f5b89",
         "line": 808,
-        "output_sha256": "43b945e8e61fc9ee53b796e8c9e790b324f129a012eb4aab8d3875960f8bb120",
+        "output_sha256": "8385dcdfe6549c2b660ccadd2277fbfa2e4059fa0838879c0adc9be77882e371",
         "reason": "",
         "rss_kib": 47396,
         "status": "accepted",
@@ -87,12 +87,12 @@
         "work_budget": 20000000
       },
       "good/perf/repeated-subproblem.ndjson": {
-        "calls": 21,
+        "calls": 26,
         "declarations": 5,
         "expected_verdict": "accepted",
         "input_sha256": "41688bdfb8c72a402edb99b422d91127cffcaabed454290430b4ebb21d7814df",
         "line": 214,
-        "output_sha256": "389dfe55d39f1e95590f0f929d7b073c13d06fab757c652dcde249e4c10acb42",
+        "output_sha256": "23d7d4f7bde8815491052a4260b939a205300de431af0da1d863a3f943cacee2",
         "reason": "",
         "rss_kib": 44964,
         "status": "accepted",
@@ -101,12 +101,12 @@
         "work_budget": 160000000
       },
       "good/tutorial/013_thmProof.ndjson": {
-        "calls": 2,
+        "calls": 3,
         "declarations": 2,
         "expected_verdict": "accepted",
         "input_sha256": "c711eb3150cd82c10a0a64778eb68cbf8605dd9d816ff65dbe649d344ea274d5",
         "line": 26,
-        "output_sha256": "424a6be31687299768d9eec0a7f5abf8f297c90bcac9da9e606a8596582af627",
+        "output_sha256": "9ebed19d072f2b91d340b050b062ade45abdea3e34e918ea3d1e28c011112da1",
         "reason": "",
         "rss_kib": 41512,
         "status": "accepted",
@@ -115,12 +115,12 @@
         "work_budget": 160000000
       },
       "good/tutorial/081_listRecReduction.ndjson": {
-        "calls": 21,
+        "calls": 25,
         "declarations": 7,
         "expected_verdict": "accepted",
         "input_sha256": "643885669d6c2e9eb2c7b290bb1a34ba6a890ef50f20e0ac9f5d120ddc544d83",
         "line": 335,
-        "output_sha256": "ba60f7873d34693b1a16004f57e665c648f426c468510b14810abfa9faade23f",
+        "output_sha256": "f8f0c4d46f6587a9c4f7f800dc18380860ee8aa22764b0fea360c5b2a72cf11b",
         "reason": "",
         "rss_kib": 44680,
         "status": "accepted",
@@ -139,7 +139,7 @@
       "kind": "lean_question_budget",
       "rungs": [
         {
-          "calls": 21,
+          "calls": 25,
           "declarations": 6,
           "excess_calls": 0,
           "excess_work": 0,
@@ -147,7 +147,7 @@
           "input_sha256": "87b6066c0971afd9ee88cf7d26454aa031630566fbc45cee1c72534a32d7ccb7",
           "line": 151,
           "n": 0,
-          "output_sha256": "93e96298f0738f6c3ad2a1f227b340bd7a185ef4a94c291870c4193231804f41",
+          "output_sha256": "68af3eee4a5070908e9b35288697daaaa5f40191f51002b04ab26185d9b02811",
           "reason": "",
           "rss_kib": 43784,
           "status": "accepted",
@@ -155,7 +155,7 @@
           "work": 1375
         },
         {
-          "calls": 21,
+          "calls": 25,
           "declarations": 6,
           "excess_calls": 0,
           "excess_work": 0,
@@ -163,7 +163,7 @@
           "input_sha256": "e695d255aa3ea51103a30e7c766c2633c191487ce9ccf99abfdada8c46700150",
           "line": 153,
           "n": 2,
-          "output_sha256": "93e96298f0738f6c3ad2a1f227b340bd7a185ef4a94c291870c4193231804f41",
+          "output_sha256": "68af3eee4a5070908e9b35288697daaaa5f40191f51002b04ab26185d9b02811",
           "reason": "",
           "rss_kib": 43916,
           "status": "accepted",
@@ -171,7 +171,7 @@
           "work": 1375
         },
         {
-          "calls": 21,
+          "calls": 25,
           "declarations": 6,
           "excess_calls": 0,
           "excess_work": 0,
@@ -179,7 +179,7 @@
           "input_sha256": "ff30367311cfcf9693bd397528bc8519aa80aa8173b06c6041e89854a4df7188",
           "line": 155,
           "n": 4,
-          "output_sha256": "93e96298f0738f6c3ad2a1f227b340bd7a185ef4a94c291870c4193231804f41",
+          "output_sha256": "68af3eee4a5070908e9b35288697daaaa5f40191f51002b04ab26185d9b02811",
           "reason": "",
           "rss_kib": 43564,
           "status": "accepted",
@@ -187,7 +187,7 @@
           "work": 1375
         },
         {
-          "calls": 21,
+          "calls": 25,
           "declarations": 6,
           "excess_calls": 0,
           "excess_work": 0,
@@ -195,7 +195,7 @@
           "input_sha256": "6717e53f047796b2e96e3f86e837b8caca59ae320b4756d2860495755d3c15df",
           "line": 159,
           "n": 8,
-          "output_sha256": "93e96298f0738f6c3ad2a1f227b340bd7a185ef4a94c291870c4193231804f41",
+          "output_sha256": "68af3eee4a5070908e9b35288697daaaa5f40191f51002b04ab26185d9b02811",
           "reason": "",
           "rss_kib": 43496,
           "status": "accepted",
@@ -203,7 +203,7 @@
           "work": 1375
         },
         {
-          "calls": 21,
+          "calls": 25,
           "declarations": 6,
           "excess_calls": 0,
           "excess_work": 0,
@@ -211,7 +211,7 @@
           "input_sha256": "3763cca2e333a1da37d8244a433226fc01637a11ee756f562266a350e0150af5",
           "line": 167,
           "n": 16,
-          "output_sha256": "93e96298f0738f6c3ad2a1f227b340bd7a185ef4a94c291870c4193231804f41",
+          "output_sha256": "68af3eee4a5070908e9b35288697daaaa5f40191f51002b04ab26185d9b02811",
           "reason": "",
           "rss_kib": 43608,
           "status": "accepted",
@@ -219,7 +219,7 @@
           "work": 1375
         },
         {
-          "calls": 21,
+          "calls": 25,
           "declarations": 6,
           "excess_calls": 0,
           "excess_work": 0,
@@ -227,7 +227,7 @@
           "input_sha256": "c1c160caabe3bb8cc3336a8c1f15b7729feaff4f2b40e2b6c7e7ea11cbc11619",
           "line": 183,
           "n": 32,
-          "output_sha256": "93e96298f0738f6c3ad2a1f227b340bd7a185ef4a94c291870c4193231804f41",
+          "output_sha256": "68af3eee4a5070908e9b35288697daaaa5f40191f51002b04ab26185d9b02811",
           "reason": "",
           "rss_kib": 43752,
           "status": "accepted",
@@ -244,7 +244,7 @@
       "kind": "lean_question_budget",
       "rungs": [
         {
-          "calls": 16,
+          "calls": 19,
           "declarations": 5,
           "excess_calls": 0,
           "excess_work": 0,
@@ -252,7 +252,7 @@
           "input_sha256": "26a43b0ecdf09f46235cfbbcabad4ba452527bdd706a6c33fcf1f2bda45d643e",
           "line": 131,
           "n": 0,
-          "output_sha256": "c5bf9ecba242df1f91d4ff779cef8bc65e3fc30c16759e790ddbd10aabf896a0",
+          "output_sha256": "dcbf3c2a0311c5336f7da9c3b47dcbdd84092693043e29f11e8f3cd9ef2bf37a",
           "reason": "",
           "rss_kib": 43912,
           "status": "accepted",
@@ -260,7 +260,7 @@
           "work": 3669
         },
         {
-          "calls": 16,
+          "calls": 19,
           "declarations": 5,
           "excess_calls": 0,
           "excess_work": 29,
@@ -268,7 +268,7 @@
           "input_sha256": "3fceda1421c5bf1a6405e34075eb9da46e04045148e248a65b587be9fcff3f08",
           "line": 133,
           "n": 2,
-          "output_sha256": "c5bf9ecba242df1f91d4ff779cef8bc65e3fc30c16759e790ddbd10aabf896a0",
+          "output_sha256": "dcbf3c2a0311c5336f7da9c3b47dcbdd84092693043e29f11e8f3cd9ef2bf37a",
           "reason": "",
           "rss_kib": 43824,
           "status": "accepted",
@@ -276,7 +276,7 @@
           "work": 3698
         },
         {
-          "calls": 16,
+          "calls": 19,
           "declarations": 5,
           "excess_calls": 0,
           "excess_work": 60,
@@ -284,7 +284,7 @@
           "input_sha256": "abe39d4c58fe2e9e3f938686b75230623a3d76266932d019302c5a87475a76ca",
           "line": 135,
           "n": 4,
-          "output_sha256": "c5bf9ecba242df1f91d4ff779cef8bc65e3fc30c16759e790ddbd10aabf896a0",
+          "output_sha256": "dcbf3c2a0311c5336f7da9c3b47dcbdd84092693043e29f11e8f3cd9ef2bf37a",
           "reason": "",
           "rss_kib": 44120,
           "status": "accepted",
@@ -292,7 +292,7 @@
           "work": 3729
         },
         {
-          "calls": 16,
+          "calls": 19,
           "declarations": 5,
           "excess_calls": 0,
           "excess_work": 153,
@@ -300,7 +300,7 @@
           "input_sha256": "b70fa8a06ee5d1765866c1df0234f82cbb7b8bedb0209f3d602e5d638fc42197",
           "line": 139,
           "n": 8,
-          "output_sha256": "c5bf9ecba242df1f91d4ff779cef8bc65e3fc30c16759e790ddbd10aabf896a0",
+          "output_sha256": "dcbf3c2a0311c5336f7da9c3b47dcbdd84092693043e29f11e8f3cd9ef2bf37a",
           "reason": "",
           "rss_kib": 43716,
           "status": "accepted",
@@ -308,7 +308,7 @@
           "work": 3822
         },
         {
-          "calls": 16,
+          "calls": 19,
           "declarations": 5,
           "excess_calls": 0,
           "excess_work": 250,
@@ -316,7 +316,7 @@
           "input_sha256": "b07f20c14567a88f672f7d659b023dd4ee9b3725adf050bc724439fe14c5b441",
           "line": 147,
           "n": 16,
-          "output_sha256": "c5bf9ecba242df1f91d4ff779cef8bc65e3fc30c16759e790ddbd10aabf896a0",
+          "output_sha256": "dcbf3c2a0311c5336f7da9c3b47dcbdd84092693043e29f11e8f3cd9ef2bf37a",
           "reason": "",
           "rss_kib": 43760,
           "status": "accepted",
@@ -324,7 +324,7 @@
           "work": 3919
         },
         {
-          "calls": 16,
+          "calls": 19,
           "declarations": 5,
           "excess_calls": 0,
           "excess_work": 551,
@@ -332,7 +332,7 @@
           "input_sha256": "7e992975b7d73601b4b6607b32c3d746a4406fa714096d46d6b6ef5ea517563b",
           "line": 163,
           "n": 32,
-          "output_sha256": "c5bf9ecba242df1f91d4ff779cef8bc65e3fc30c16759e790ddbd10aabf896a0",
+          "output_sha256": "dcbf3c2a0311c5336f7da9c3b47dcbdd84092693043e29f11e8f3cd9ef2bf37a",
           "reason": "",
           "rss_kib": 43996,
           "status": "accepted",
@@ -350,7 +350,7 @@
       "kind": "lean_question_budget",
       "rungs": [
         {
-          "calls": 15,
+          "calls": 18,
           "declarations": 4,
           "excess_calls": 0,
           "excess_work": 0,
@@ -358,7 +358,7 @@
           "input_sha256": "9ad45233ea83cbcc702c6c879e90ee4f09a39888b7aab492994a6dafd10b4932",
           "line": 127,
           "n": 0,
-          "output_sha256": "7854832877f61d7315ff0c9927bad32d287bb436129ded57cc6ddebb646d3c23",
+          "output_sha256": "2d545a3cf38208618c7814d56c250720d5666fbad558b2f7c0857012fbcbfc28",
           "reason": "",
           "rss_kib": 44116,
           "status": "accepted",
@@ -367,7 +367,7 @@
           "work": 4472
         },
         {
-          "calls": 15,
+          "calls": 18,
           "declarations": 4,
           "excess_calls": 0,
           "excess_work": 149,
@@ -375,7 +375,7 @@
           "input_sha256": "bc5fe629945a8c248abd4354e3ff0fd83e13a0ce41e6471e4e6dd1a13282f1b0",
           "line": 129,
           "n": 2,
-          "output_sha256": "7854832877f61d7315ff0c9927bad32d287bb436129ded57cc6ddebb646d3c23",
+          "output_sha256": "2d545a3cf38208618c7814d56c250720d5666fbad558b2f7c0857012fbcbfc28",
           "reason": "",
           "rss_kib": 44040,
           "status": "accepted",
@@ -384,7 +384,7 @@
           "work": 4621
         },
         {
-          "calls": 15,
+          "calls": 18,
           "declarations": 4,
           "excess_calls": 0,
           "excess_work": 149,
@@ -392,7 +392,7 @@
           "input_sha256": "ed347d916a65b36adf53ecf47d975995bc26ad6673cb446fc6166eac009c9e83",
           "line": 129,
           "n": 4,
-          "output_sha256": "7854832877f61d7315ff0c9927bad32d287bb436129ded57cc6ddebb646d3c23",
+          "output_sha256": "2d545a3cf38208618c7814d56c250720d5666fbad558b2f7c0857012fbcbfc28",
           "reason": "",
           "rss_kib": 44056,
           "status": "accepted",
@@ -401,7 +401,7 @@
           "work": 4621
         },
         {
-          "calls": 15,
+          "calls": 18,
           "declarations": 4,
           "excess_calls": 0,
           "excess_work": 149,
@@ -409,7 +409,7 @@
           "input_sha256": "63647ae891f5041eec0a38de7b2ade6443be528b42dcfaa74b9d6fef874b90ea",
           "line": 129,
           "n": 8,
-          "output_sha256": "7854832877f61d7315ff0c9927bad32d287bb436129ded57cc6ddebb646d3c23",
+          "output_sha256": "2d545a3cf38208618c7814d56c250720d5666fbad558b2f7c0857012fbcbfc28",
           "reason": "",
           "rss_kib": 44104,
           "status": "accepted",
@@ -418,7 +418,7 @@
           "work": 4621
         },
         {
-          "calls": 15,
+          "calls": 18,
           "declarations": 4,
           "excess_calls": 0,
           "excess_work": 149,
@@ -426,7 +426,7 @@
           "input_sha256": "25dbcb79d86a766ae1133d88e19c813bbae68f4600e502ec30bcd34d50c7a226",
           "line": 129,
           "n": 16,
-          "output_sha256": "7854832877f61d7315ff0c9927bad32d287bb436129ded57cc6ddebb646d3c23",
+          "output_sha256": "2d545a3cf38208618c7814d56c250720d5666fbad558b2f7c0857012fbcbfc28",
           "reason": "",
           "rss_kib": 44028,
           "status": "accepted",
@@ -435,7 +435,7 @@
           "work": 4621
         },
         {
-          "calls": 15,
+          "calls": 18,
           "declarations": 4,
           "excess_calls": 0,
           "excess_work": 149,
@@ -443,7 +443,7 @@
           "input_sha256": "66c3c648e85fd0ec060f3f327cc710883173630e952e0ff9aee75d53e7401028",
           "line": 129,
           "n": 32,
-          "output_sha256": "7854832877f61d7315ff0c9927bad32d287bb436129ded57cc6ddebb646d3c23",
+          "output_sha256": "2d545a3cf38208618c7814d56c250720d5666fbad558b2f7c0857012fbcbfc28",
           "reason": "",
           "rss_kib": 43972,
           "status": "accepted",
@@ -452,7 +452,7 @@
           "work": 4621
         },
         {
-          "calls": 15,
+          "calls": 18,
           "declarations": 4,
           "excess_calls": 0,
           "excess_work": 149,
@@ -460,7 +460,7 @@
           "input_sha256": "db36a1e087ed9a3b315c0fe85ae36cf237f94edfe04729ea7eecaf8d9f8c8d1d",
           "line": 129,
           "n": 64,
-          "output_sha256": "7854832877f61d7315ff0c9927bad32d287bb436129ded57cc6ddebb646d3c23",
+          "output_sha256": "2d545a3cf38208618c7814d56c250720d5666fbad558b2f7c0857012fbcbfc28",
           "reason": "",
           "rss_kib": 44104,
           "status": "accepted",
@@ -478,7 +478,7 @@
       "kind": "lean_question_budget",
       "rungs": [
         {
-          "calls": 6,
+          "calls": 7,
           "declarations": 2,
           "excess_calls": 0,
           "excess_work": 0,
@@ -486,7 +486,7 @@
           "input_sha256": "56d1c0adce9dd81d5673c705cd2dc68a003a4a1965342c6a0762f9ba5838d48e",
           "line": 74,
           "n": 0,
-          "output_sha256": "6339c471379c42df3ee6637f1ea054abfb80091484edf4bcdbb91241afed5f85",
+          "output_sha256": "6914083b94a1a4664bb44fa35b301665fdbcc50c2b5a9569e26f1a437781acfe",
           "reason": "",
           "rss_kib": 42744,
           "status": "accepted",
@@ -494,7 +494,7 @@
           "work": 1375
         },
         {
-          "calls": 6,
+          "calls": 7,
           "declarations": 2,
           "excess_calls": 0,
           "excess_work": 0,
@@ -502,7 +502,7 @@
           "input_sha256": "81e78af10c3b87127af084f8364873a5bcd53a2c43b465be2c4497655cfd8d50",
           "line": 82,
           "n": 4,
-          "output_sha256": "6339c471379c42df3ee6637f1ea054abfb80091484edf4bcdbb91241afed5f85",
+          "output_sha256": "6914083b94a1a4664bb44fa35b301665fdbcc50c2b5a9569e26f1a437781acfe",
           "reason": "",
           "rss_kib": 43080,
           "status": "accepted",
@@ -510,7 +510,7 @@
           "work": 1375
         },
         {
-          "calls": 6,
+          "calls": 7,
           "declarations": 2,
           "excess_calls": 0,
           "excess_work": 0,
@@ -518,7 +518,7 @@
           "input_sha256": "f624e90c49dfaab55c8ef507d496f2c596f74993ccc4868ad39def5b66be288b",
           "line": 94,
           "n": 8,
-          "output_sha256": "6339c471379c42df3ee6637f1ea054abfb80091484edf4bcdbb91241afed5f85",
+          "output_sha256": "6914083b94a1a4664bb44fa35b301665fdbcc50c2b5a9569e26f1a437781acfe",
           "reason": "",
           "rss_kib": 43152,
           "status": "accepted",
@@ -526,7 +526,7 @@
           "work": 1375
         },
         {
-          "calls": 6,
+          "calls": 7,
           "declarations": 2,
           "excess_calls": 0,
           "excess_work": 83,
@@ -534,7 +534,7 @@
           "input_sha256": "27c6ebb9cbb7a989213acb639d9adc8a586841150997e785c2a60f8b25a3eb18",
           "line": 118,
           "n": 16,
-          "output_sha256": "6339c471379c42df3ee6637f1ea054abfb80091484edf4bcdbb91241afed5f85",
+          "output_sha256": "6914083b94a1a4664bb44fa35b301665fdbcc50c2b5a9569e26f1a437781acfe",
           "reason": "",
           "rss_kib": 43360,
           "status": "accepted",
@@ -542,7 +542,7 @@
           "work": 1458
         },
         {
-          "calls": 6,
+          "calls": 7,
           "declarations": 2,
           "excess_calls": 0,
           "excess_work": 568,
@@ -550,7 +550,7 @@
           "input_sha256": "e6fbd998d30398e301fbd10c6841ad14cc779de19f6d60f8647a9346783f8e6e",
           "line": 166,
           "n": 32,
-          "output_sha256": "6339c471379c42df3ee6637f1ea054abfb80091484edf4bcdbb91241afed5f85",
+          "output_sha256": "6914083b94a1a4664bb44fa35b301665fdbcc50c2b5a9569e26f1a437781acfe",
           "reason": "",
           "rss_kib": 43568,
           "status": "accepted",
@@ -558,7 +558,7 @@
           "work": 1943
         },
         {
-          "calls": 6,
+          "calls": 7,
           "declarations": 2,
           "excess_calls": 0,
           "excess_work": 1537,
@@ -566,7 +566,7 @@
           "input_sha256": "239ae012523ba5d7afb1968d68c460b6d7fd6f3bb05a350739da370bcab1eb5c",
           "line": 262,
           "n": 64,
-          "output_sha256": "6339c471379c42df3ee6637f1ea054abfb80091484edf4bcdbb91241afed5f85",
+          "output_sha256": "6914083b94a1a4664bb44fa35b301665fdbcc50c2b5a9569e26f1a437781acfe",
           "reason": "",
           "rss_kib": 44132,
           "status": "accepted",
@@ -751,11 +751,11 @@
   "schema_version": 2,
   "setup": {
     "empty_history_013_json": {
-      "calls": 2,
+      "calls": 3,
       "declarations": 2,
       "expected_verdict": "accepted",
       "line": 26,
-      "output_sha256": "424a6be31687299768d9eec0a7f5abf8f297c90bcac9da9e606a8596582af627",
+      "output_sha256": "9ebed19d072f2b91d340b050b062ade45abdea3e34e918ea3d1e28c011112da1",
       "reason": "",
       "rss_kib": 41548,
       "status": "accepted",
@@ -763,11 +763,11 @@
       "work": 230
     },
     "empty_history_013_transform": {
-      "calls": 2,
+      "calls": 3,
       "declarations": 2,
       "expected_verdict": "accepted",
       "line": 26,
-      "output_sha256": "424a6be31687299768d9eec0a7f5abf8f297c90bcac9da9e606a8596582af627",
+      "output_sha256": "9ebed19d072f2b91d340b050b062ade45abdea3e34e918ea3d1e28c011112da1",
       "reason": "",
       "rss_kib": 48628,
       "status": "accepted",

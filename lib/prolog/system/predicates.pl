@@ -82,7 +82,8 @@ own(Module, Head) :-
 mark(system, built_in).
 mark(Key, Key) :-
     memberchk(Key, [foreign, (dynamic), (multifile), (discontiguous), transparent, (public),
-                    (volatile), (thread_local), noprofile, iso, ssu, det, non_terminal]).
+                    (volatile), (thread_local), noprofile, iso, ssu, det, non_terminal,
+                    quasi_quotation_syntax]).
 
 exports(Module, PI) :- module_property(Module, exports(PIs)), memberchk(PI, PIs).
 

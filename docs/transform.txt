@@ -177,6 +177,26 @@ program, a let is evaluated again for every result it has.  Facts kept in a spac
 of as rewrites, leave the program alone.  Say with read, absent or collect what a match
 depends on, where that can be said: it is checked more precisely than a let.
 
+When a PeTTa caller has already restricted a source variable, a
+candidate must satisfy that restriction before it can count or fire.
+With (job 1) and (job 5) in &s, the following firing takes only 5.
+
+    !(let True (#> $x 3)
+       (transform &s (take (job $x)) (kept $x) &s))
+
+The candidate's bindings are local to the firing. Integer equations
+can determine further variables, and a ground disequality can exclude
+a candidate. A check that remains open on the published result or
+was changed by the surviving choice cannot be silently discarded.
+When the operation cannot discharge such a check, it raises
+representation_error(constrained_term) before committing that firing.
+Speculative matching does not run arbitrary delayed effects.
+
+A named data space can also hold a validated file prefix and a mutable
+local suffix. Each take consumes the selected number of occurrences and
+each make appends a local occurrence. See docs/space_files.txt for the
+two formats and a transfer example.
+
 What a result rests on
 ----------------------
 
@@ -325,7 +345,8 @@ blue red) in one firing:
     !(transform &p (once (, (take (part:match seed)) (take (part:match seed))))
                 (, blue red))
 
-Each copy counts as one take of its atom, with the atom's other takes and reads.  After the
+The selection records the enclosing atom, projected value and address. Each copy
+counts as one take of its atom, with the atom's other takes and reads.  After the
 firing's takes each is edited by one batch at its paths, in place in the space's own
 storage.  Its writes are asked first, with the firing's other writes, as a take of the atom
 and a make of its new version, so a refused one (a sealed head) changes nothing.  absent,
@@ -421,6 +442,20 @@ Words
 
 For those who work on it
 ------------------------
+
+PeTTa and HE use the same ordered search cursor as the calculus. A
+selected match carries its substitution, observed conditions, and the
+occurrences needed by the transaction. A read returns its answers.
+Takes reserve the required copies and revalidate them if their view
+changed. A changed condition can require a new observation. A recorded
+call result never licenses rerunning an effect as an admission test.
+
+CETTA_CHECK=transform.tcalc=checked explicitly compares the selection
+with an independent calculus decision where both interpretations apply.
+In HE-DTT a space used as an argument can itself trigger a query when
+matched. Such a comparison cannot replay the captured handle as data.
+CETTA_TRANSFORM_TRACE=1 distinguishes candidate search, comparisons,
+and publication. An empty search need never reach admission.
 
 Both dialects use the native engine.  lib/petta/lib_transform_swi.metta is the same
 operation written in PeTTa, for SWI-PeTTa and for differential tests,

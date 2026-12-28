@@ -4,14 +4,19 @@
 !(import-as! &self equations eqs)
 !(import! &self pattern)
 (= (tel:var $w $i) (scope:make (eqs:site $w) (Bound (- $w (+ $i 1)))))
-(= (tel:open $site)
+; Store the slot layout under the same binders as the expression.
+; Only reopening the package allocates fresh logical variables.
+(= (tel:pack $site)
    (let* (($w (pattern:width $site))
           ($vars (map-atom (range-atom 0 $w) $i (tel:var $w $i)))
           ($slots (eqs:node $site Slots $vars)))
-     (scope:fresh (eqs:node $site Packed ($slots $site)))))
+     (eqs:node $site Packed ($slots $site))))
+(= (tel:open $site) (scope:fresh (tel:pack $site)))
+(= (tel:fill $package $values)
+   (let (Packed $vars $body) (scope:fresh $package)
+     (unify $vars $values $body Outside)))
 (= (tel:inst $term $subst)
-   (let (Packed $vars $t) (tel:open $term)
-     (unify $vars $subst $t Outside)))
+   (tel:fill (tel:pack $term) $subst))
 (= (tel:cut $xs $body)
    (let $whole (scope:generalize (quote (Packed $xs $body)))
      (case (scope:view $whole)
@@ -48,12 +53,13 @@
 
 ; Constructor methods quantify over exactly the fields of the declaration,
 ; even if some fields are unused. The caller supplies the earlier domains.
+(= (tel:products $types $body)
+   (let $n (size-atom $types)
+     (foldl-atom (range-atom 0 $n) $body $b $k
+       (let $a (index-atom $types (- $n (+ $k 1))) (eqs:node $a Pi ($a $b))))))
 (= (tel:forall $types $body)
-   (let* (($n (size-atom $types))
-          ($closed (foldl-atom (range-atom 0 $n) $body $b $k
-             (let* (($i (- $n (+ $k 1))) ($a (index-atom $types $i)))
-                (eqs:node $a Pi ($a $b))))))
-     (case $closed (((Contextual 0 $T) $T) ($other InvalidTelescope)))))
+   (case (tel:products $types $body)
+     (((Contextual 0 $T) $T) ($other InvalidTelescope))))
 (= (tel:split $remaining $site)
    (if (== $remaining 0) (Telescope () $site)
      (case (scope:view $site)

@@ -13,6 +13,7 @@
 ;   3   there is no verdict: PROGRAM is no such program, a FILE cannot be read, or the arguments are wrong
 ; The options are
 ;   --budget N     a question may take as much work as N says
+;   --retry-budget N  cap a second search for all answers, within the question budget (0 disables it)
 ;   --reader NAME  what reads the lines: transform, a program of the calculus that is made from their grammar, or
 ;                  parser, a parser that is made from it, or lines, which cuts them at their signs. This is the fastest
 ;                  by far, for a record of some hundred megabytes. Without this option it is transform
@@ -20,4 +21,4 @@
 (= (checker:option "--reader" $name) (hol-session:use-reader $name))
 !(hol-session:use-reader "transform")
 !(checker:options)
-!(checker:run "arguments: [--budget N] [--reader NAME] PROGRAM FILE..." hol-session:check)
+!(checker:run "arguments: [--budget N] [--retry-budget N] [--reader NAME] PROGRAM FILE..." hol-session:check)

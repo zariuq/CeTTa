@@ -18,7 +18,8 @@
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
     (Key code) (Unique id) (Unique spelling)
     (Rows
-      (Row 0 RESOURCE "resource" "a route ran out of memory, or of a fuel or budget the other route does not count alike, or was interrupted: its outcome says nothing of the other's")))
+      (Row 0 RESOURCE "resource" "a route ran out of memory, or of a fuel or budget the other route does not count alike, or was interrupted: its outcome says nothing of the other's")
+      (Row 1 REPRESENTATION "representation" "a dialect value needs its original carrier, outside the common representation of the two routes")))
   (Table Schemas
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text)
              (Column relation (Enum exact sequence bag)) (Column renaming (Enum none fresh))
@@ -32,6 +33,7 @@
     (Key schema cause)
     (Rows
       (Row TRANSFORM_DECISION RESOURCE)
+      (Row TRANSFORM_DECISION REPRESENTATION)
       (Row SUCCESSOR_STATE RESOURCE)))
   (Table Routes
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text)

@@ -201,6 +201,17 @@
 (= (tcalc:facts $session)
    (function (chain (eval (__cetta_lib_tcalc_facts $session)) $result (return $result))))
 
+; Run a list of Transform session commands against a program using the shared
+; parallel-prefix wave engine with explicit thread count (>= 1). Mutating
+; commands (terms, release, given, extend, lemma, ask, refusals, fire) run
+; serially as prefix barriers; read-only commands (proof, line, query, derive,
+; form-judgment, derive-sequent, form-sequent, form-term, read-judgment,
+; read-sequent) execute in parallel waves with exact 1-thread answer parity.
+(: tcalc:batch (-> Atom %Undefined% Atom %Undefined% Atom))
+(: __cetta_lib_tcalc_batch (-> Atom Atom Atom Atom Atom))
+(= (tcalc:batch $program $profile $commands $threads)
+   (function (chain (eval (__cetta_lib_tcalc_batch $program $profile $commands $threads)) $result (return $result))))
+
 ; Live guest sessions and the three ways to issue checked operations on their handles.
 (: __cetta_lib_tcalc_guest_open (-> Atom Atom))
 (= (mg:tcalc)

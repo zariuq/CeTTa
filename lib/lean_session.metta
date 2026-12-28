@@ -21,6 +21,9 @@
 ;                                with the required result. Another proof may work.
 ;   (Disproved SENTENCE)         every proposition follows from the type of the declaration: the
 ;                                program has a proof of this
+; (Declined N LINE (AxiomPolicy NAME)) leaves a well-formed assumption outside the chosen policy.
+;   (lean-session:use-policy NAME)   "open" allows extra assumptions, "standard" allows just the three
+;                                  from the library, "sealed" allows none. A new process starts open.
 ; In (Undecided N LINE WHY) nothing is said about the file, because of one of these:
 ;   (NoProof SENTENCE END)       the search ended without a proof, and it does not show that there is
 ;                                none: it takes the first answer to some of its questions. END is
@@ -60,6 +63,10 @@
 ; The names of the axioms, and of what is marked as unsafe or partial, the last one first.
 !(bind! &lean-session:axioms (new-state ()))
 !(bind! &lean-session:aside (new-state ()))
+!(bind! &lean-session:profile (new-state "open"))
+(= (lean-session:use-policy $name)
+   (if (is-member $name ("open" "standard" "sealed"))
+       (let $_set (change-state! &lean-session:profile $name) true) false))
 ; The table asked has the terms of the questions about computed types and of their answers. The next
 ; one gets this number.
 !(bind! &lean-session:next (new-state 0))
@@ -100,6 +107,7 @@
 (= (lean-session:unless $stopped $verdict)
    (case ($stopped $verdict)
      (((none (Refused $n $line ExportVersion)) (Undecided $n $line ExportVersion))
+      (((AxiomPolicy $name) (Refused $n $line $_why)) (Declined $n $line (AxiomPolicy $name)))
       ((none $_verdict) $verdict) (($_reason (Refused $n $line $_why)) (Undecided $n $line $stopped))
       ($_ $verdict))))
 (= (lean-session:stop $reason)
@@ -123,11 +131,11 @@
 ; type. Only a positive answer to the separate question warrants this reason.
 (= (lean-session:mismatch $which $sentence)
    (case $sentence
-     (((publish $_c $m)
-       (let* (($_number (lean-session:number)) ($s (get-state &checker:session)))
-         (case (tcalc:ask $s said ($which $m))
-           (((cons $_op (cons answered $_terms)) true) ($_ false)))))
-      ($_ false))))
+     (((publish $_c $m) (lean-session:conflict $which $m)) ($_ false))))
+(= (lean-session:conflict $which $m)
+   (let* (($_number (lean-session:number)) ($s (get-state &checker:session)))
+     (case (tcalc:ask $s said ($which $m))
+       (((cons $_op (cons answered $_terms)) true) ($_ false)))))
 ; Such a search says nothing about the declaration. But there may be a proof that every proposition
 ; follows from its type. Then it has no proof, unless the axioms of the file contradict each other. So
 ; this is asked only if all of them are axioms of the library.
@@ -152,13 +160,12 @@
      (((begin) (lean-session:begin))
       ((terms $table $first $entries)
        (let $end (checker:enter $table $first $entries) (lean-session:ends (terms $table $first) $end)))
+      ((compare-body $m)
+       (if (lean-session:conflict underBinder $m) (statement:refuse (TypeMismatch $sentence)) true))
       ((challenge $m)
        (if (lean-session:refuted $m) (statement:refuse (Disproved $sentence)) true))
       ; What is asked and admitted is published, and nothing else.
-      ((publish $c $m)
-       (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
-              ($answer (tcalc:fire $s said (publish $c $m))))
-         (lean-session:asked $sentence $answer)))
+      ((publish $c $m) (lean-session:publish $sentence ("Sealed") $c $m))
       ((header $depth $m)
        (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
               ($answer (tcalc:ask $s said (header $depth $m))))
@@ -169,10 +176,9 @@
          (lean-session:asked $sentence $answer)))
       ((also $m)
        (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
-              ($answer (tcalc:ask $s said (admitted ("Open") $m))))
+              ($answer (tcalc:ask $s said (admitted ("Sealed") $m))))
          (lean-session:asked $sentence $answer)))
-      ((assumes $c)
-       (let $_noted (lean-session:note &lean-session:axioms $c) (lean-session:assumed $sentence $c)))
+      ((assumes $c $m $ps (of ie $t)) (lean-session:assumed $sentence $c $m $ps $t))
       ((aside $c) (lean-session:note &lean-session:aside $c))
       ((hint $line) (lean-session:hint $sentence $line)))))
 ; The program of a session is the definition and how a session works with it (what is published, and
@@ -196,14 +202,68 @@
       ((cons $_operation (cons $end $_terms))
        (if (or (== $end published) (== $end answered)) true
            (let $why (checker:ended $sentence $end) (lean-session:ends $sentence $why)))))))
-; A file may assume what it likes, and the verdict names it. But under the name of an axiom of
-; Lean's library it has to say what this one says.
-(= (lean-session:assumed $sentence $c)
-   (let* (((of in $n) $c) ($name (statement:spelled $n)) ($policy (lean-session:policy $name)))
-     (if (== $policy none) true
-         (let* (($s (get-state &checker:session))
-                ($answer (tcalc:ask $s said (standard $policy $c))))
-           (lean-session:asked $sentence $answer)))))
+(= (lean-session:publish $sentence $policy $c $m)
+   (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
+          ($answer (tcalc:fire $s said (publish $policy $c $m))))
+     (lean-session:asked $sentence $answer)))
+; Ask the definition without extending the theory. Even an excluded axiom has to be a type
+; before the result may be a policy decline.
+(= (lean-session:require $sentence $policy $m)
+   (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
+          ($answer (tcalc:ask $s said (admitted $policy $m))))
+     (lean-session:asked $sentence $answer)))
+(= (lean-session:assumed $sentence $c $m $ps $t)
+   (let* (((of in $n) $c) ($name (statement:spelled $n)) ($role (lean-session:policy $name))
+          ($profile (get-state &lean-session:profile)))
+     (if (or (== $profile "sealed") (and (== $profile "standard") (== $role none)))
+         (let $_formed (lean-session:require $sentence ("Open") $m) (lean-session:stop (AxiomPolicy $name)))
+         (let* (($_valid (if (== $role none) true
+                             (let $_shape (lean-session:require $sentence $role $m)
+                               (statement:hold (lean-session:library $role $ps $t) (NotAdmitted $sentence)))))
+                ($_issued (lean-session:publish $sentence ("Open") $c $m)))
+           (lean-session:note &lean-session:axioms $c)))))
+; LeanAxioms recognizes mathematical structure independently of the spelling of a library.
+; The export also fixes which names and universe binders these three declarations refer to.
+; Read occurrences only after the definition has matched the bounded statement.
+(= (lean-session:library $role $ps $t)
+   (let $refs (lean-session:references $t)
+     (case $role
+       ((("Propext") (and (and (== $ps ()) (== $refs ("Iff" "Eq")))
+                          (and (lean-session:family "Iff" Mono (Intro 2 2))
+                               (lean-session:family "Eq" Poly Refl))))
+        (("Choose") (and (and (lean-session:generic $ps $t) (== $refs ("Nonempty")))
+                         (lean-session:family "Nonempty" Poly (Intro 1 1))))
+        (("Sound") (and (lean-session:generic $ps $t) (== $refs ("Eq" "Quot" "Quot.mk" "Quot.mk"))))
+        ($_ false)))))
+; The first domain must use the single bound universe itself. A spare parameter and a fixed
+; instance of the same axiom would have different clients.
+(= (lean-session:generic $ps $t)
+   (case (collapse (let* (((Product $_x $_info $a $_b) (statement:term-at $t))
+                          ((Sort $l) (statement:term-at $a))
+                          ((Param $p) (statement:level-at $l)))
+                     (statement:first-name $p)))
+     (((cons $u ()) (== $ps ($u))) ($_ false))))
+; Check the family before specialization. In particular, seeing Eq only at Prop does not
+; distinguish a polymorphic equality from a family fixed at that single universe.
+(= (lean-session:family $name $levels $constructor)
+   (let* (($d (statement:named 0 ($name)))
+          ($found (collapse
+            (let* (($ps (match &statement:constants (Types $d $ps 1) $ps))
+                   (($np $ni $t) (match &statement:constants (Type $d 0 $d $np $ni 1 $t) ($np $ni $t)))
+                   (($c $nf) (match &statement:constants (Constructor $d 0 0 $c $_ctor $nf) ($c $nf)))
+                   ($shape (case $constructor
+                             ((Refl true)
+                              ((Intro $params $fields)
+                               (and (== ($np $ni $nf) ($params 0 $fields))
+                                    (== $c (statement:named $d ("intro")))))))))
+              (and $shape (if (== $levels Mono) (== $ps ()) (lean-session:generic $ps $t)))))))
+     (== $found (true))))
+(= (lean-session:references $e)
+   (case (statement:term-at $e)
+     (((Product $_x $_info $a $b) (append (lean-session:references $a) (lean-session:references $b)))
+      ((App $f $a) (append (lean-session:references $f) (lean-session:references $a)))
+      ((Constant $c $_us) (let $name (statement:spelled (statement:first-name $c)) ($name)))
+      ((Bound $_i) ()) ((Sort $_u) ()) ($_ (other)))))
 ; The policy that admits this axiom alone (LeanAxioms).
 (= (lean-session:policy $name)
    (case $name
@@ -229,11 +289,11 @@
      (
       ((Candidate $m)
        (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
-              ($answer (tcalc:ask $s said (admitted ("Open") $m))))
+              ($answer (tcalc:ask $s said (admitted ("Sealed") $m))))
          (case $answer (((cons $_op (cons answered $_out)) (Ready)) ($_ (empty))))))
       ((Admitted $m)
        (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
-              ($answer (tcalc:ask $s said (admitted ("Open") $m))))
+              ($answer (tcalc:ask $s said (admitted ("Sealed") $m))))
          (case $answer
            (((cons $_operation (cons answered $_terms)) (Admitted))
             ((cons $_operation (cons refused $_terms)) (NotAdmitted))

@@ -7,9 +7,37 @@
 (= (filter $p $xs) (filter-atom $xs $x ($p $x)))
 (= (fold $f $z $xs) (foldl-atom $xs $z $acc $x ($f $acc $x)))
 (= (sum $xs) (fold + 0 $xs))
-(= (length $xs) (foldl-atom $xs 0 $n $x (+ $n 1)))
+(= (max $x $y) (if (>= $x $y) $x $y))
+(= (length $xs) (size-atom $xs))
+(= (append $xs $ys) (union-atom $xs $ys))
+(= (sort $xs) (sequence:sort $xs))
 (= (reverse $xs) (foldl-atom $xs () $acc $x (cons-atom $x $acc)))
 (= (answers $program) (answers:values (reify (run $program))))
+
+; A control receives its unevaluated operands in the caller's scope.
+(: relay:controls (AbtSignatures
+   (AbtSignature once (Fields source) Bind0)
+   (AbtSignature forall (Fields source predicate) Bind0)
+   (AbtSignature relay:if (Fields guard yes) Bind0)
+   (AbtSignature relay:if (Fields guard yes no) Bind0)))
+(: (Strategy once) (demand))
+(: (Strategy forall) (demand predicate))
+(: (Strategy relay:if) (demand guard))
+(= (once $source) (work:once (run $source)))
+; A single True witnesses a predicate. A single False defeats the
+; universal. With neither verdict, keep the question for a later reader.
+(= (quantify $decisive $tests $pending)
+   (if (fold-space or False (reify (let $x (reflect $tests) (== $x $decisive))))
+       $decisive
+       (if (fold-space and True (reify (let $x (reflect $tests) (== $x (not $decisive)))))
+           (not $decisive)
+           $pending)))
+(= (forall $source $predicate)
+   (quantify False
+     (reify (let $x (run $source) (quantify True (reify ($predicate $x)) unknown)))
+     (quote (forall $source $predicate))))
+(= (relay:if $guard $yes) (if $guard (run $yes) (empty)))
+(= (relay:if $guard $yes $no) (if $guard (run $yes) (run $no)))
 (= (evaluate eager $code $body)
    (let $v (run $code) ($body (fn ignored $v))))
 (= (evaluate need $code $body)
@@ -46,6 +74,18 @@
          (((Rank $weight $ticket) (work:select $h $ticket))
           (None no-work))))
 (= (prefer $label) (fn code (if (== code $label) 1 0)))
+
+; A detached plan can travel without the queue owner. Equal keys
+; compare by ticket position, retaining every occurrence in order.
+(= (stage-order $key $view)
+   (if (== (get-metatype $view) Expression)
+      (case $view
+        ((() no-work)
+         ((interrupted $why) $view)
+         ($choices
+           (let $ranked (map-atom $choices $item (rank $key $item))
+             (Order (map-atom (sort $ranked) (Rank $k $ticket) $ticket))))))
+      $view))
 
 ; A selector may inspect successors and return a proposal. It receives
 ; no grant. A stalled or refused exploration is not an empty choice.

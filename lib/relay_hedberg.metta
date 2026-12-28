@@ -76,6 +76,29 @@
 (: DecidableId (Definition (Pi A (Sort 0) (Sort 0))
   (fn A (Pi x A (Pi y A (Decision (Id A x y)))))))
 
+; Transport a decision by maps in both directions. The positive
+; witness uses the forward map and a refutation uses the reverse.
+(: map-decision (Definition
+   (Pi A (Sort 0) (Pi B (Sort 0) (Pi f (Pi a A B) (Pi g (Pi b B A)
+     (Pi d (Decision A) (Decision B))))))
+   (fn A (fn B (fn f (fn g (fn d
+     (IndG Decision (Params A) (fn test (Decision B))
+       (Cases (Case Found (fn p (Found B (App f p))))
+              (Case Excluded (fn no (Excluded B (fn b (App no (App g b)))))))
+       (Indices) d))))))))
+(: retract-decides (Definition
+   (Pi X (Sort 0) (Pi Q (Sort 0) (Pi q (Pi x X Q)
+      (Pi pick (Pi y Q X) (Pi back (Pi y Q (Id Q (App q (App pick y)) y))
+         (Pi test (Ref DecidableId X) (Ref DecidableId Q)))))))
+   (fn X (fn Q (fn q (fn pick (fn back (fn test (fn a (fn b
+      (Ref map-decision (Id X (App pick a) (App pick b)) (Id Q a b)
+         (fn p (Ref trans Q a (App q (App pick a)) b
+            (Ref sym Q (App q (App pick a)) a (App back a))
+            (Ref trans Q (App q (App pick a)) (App q (App pick b)) b
+               (Ref cong X Q q (App pick a) (App pick b) p) (App back b))))
+         (Ref cong Q X pick a b)
+         (App (App test (App pick a)) (App pick b)))))))))))))
+
 (: UIP (Definition (Pi A (Sort 0) (Sort 0))
   (fn A (Pi x A (Pi y A (Pi p (Id A x y) (Pi q (Id A x y) (Id (Id A x y) p q))))))))
 

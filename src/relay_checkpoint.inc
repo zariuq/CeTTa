@@ -113,6 +113,7 @@ static Atom *relay_freeze(TmMachine *parent, RelayWork *w) {
     Atom *bytes = relay_source(parent->context, a, true, atom_symbol(a, "atoms"), module->source);
     if (!bytes || bytes->kind != ATOM_GROUNDED || bytes->ground.gkind != GV_STRING)
         return atom_symbol(a, "protected");
+    if (!expose_selections(m)) return NULL;
     size_t n = 0;
     for (TmBranch *b = m->pending; b; b = b->next) ++n;
     if (n > SIZE_MAX / sizeof(Atom *)) return NULL;

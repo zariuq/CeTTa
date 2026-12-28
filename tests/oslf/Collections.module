@@ -1,0 +1,25 @@
+-- Raw collections retain their own sorts. A wrapped constructor takes
+-- one collection argument. A and B are values of the common element sort.
+Module Collections {
+  Theory Carriers() {
+    Types { Item; Stream; Stock; Registry; Snapshot; }
+    Terms {
+      "A" . |- : Item;
+      "B" . |- : Item;
+      "Queue" . xs:Vec(Item) |- : Stream;
+      "Bag" . xs:HashBag(Item) |- : Stock;
+      "Unique" . xs:HashSet(Item) |- : Registry;
+      "Ordered" . xs:Vec(Item) |- : Snapshot ![wrapped];
+      "Seen" . xs:HashSet(Item) |- : Snapshot ![wrapped];
+      "Saved" . xs:HashSet(Item) |- : Snapshot ![wrapped];
+      "Pending" . xs:HashBag(Item) |- : Snapshot ![wrapped];
+    }
+    Rewrites {
+      "Rotate" . rest:Vec(Item) |- ["A", ...rest] ~> ["B", ...rest];
+      "Collect" . rest:HashBag(Item) |- {"A", ...rest} ~> {"B", ...rest};
+      "Register" . rest:HashSet(Item) |- #{"A", ...rest} ~> #{"B", ...rest};
+      "Save" . rest:HashSet(Item) |- "Seen"(#{"A", ...rest}) ~> "Saved"(#{"B", ...rest});
+    }
+  }
+  theory Carriers()
+}

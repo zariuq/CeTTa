@@ -1,5 +1,6 @@
 #include "petta_semantics.h"
 #include "binding/frame_identity_census.h"
+#include "petta_places.h"
 #include "eval.h"
 #include "petta_numeric.h"
 #include "petta_prelude.h"
@@ -828,12 +829,10 @@ PeTTaNamedArity petta_semantics_named_arity(
         info.smaller = info.smaller || intrinsic < supplied;
     }
 
-    /* A declaration describes a callable; it installs no arity.  An
-     * application's kind (call, partial application, over-application or
-     * data) comes from the name's definitions alone (P-APP-1); its
-     * declarations then type it (petta_program_type_calls).  A declaration of
-     * one input does not make the unary application of a binary function a
-     * call, and a forward declaration alone manufactures no partial.  The one
+    /* A type declaration describes a callable. A unary type does not turn a
+     * binary function into a unary one. This summary covers executable
+     * widths. The search machine separately considers the document's
+     * equation signatures, which can precede their installation. The one
      * definition whose arity the language records nowhere else is a
      * library's native operation: its library's declarations state the
      * arities it implements, beside any equations the library adds. */
@@ -1602,18 +1601,27 @@ bool petta_semantics_parameter_declared_atom(
     return declared;
 }
 
-Atom *petta_semantics_cyclic_term_error(
-    Arena *arena, const char *module, const char *name, int64_t arity) {
+static Atom *petta_representation_error(
+    Arena *arena, const char *reason, const char *module, const char *name, int64_t arity) {
     if (!arena)
         return NULL;
     Atom *representation_error = atom_symbol(arena, "representation_error");
-    Atom *cyclic_term = atom_symbol(arena, "cyclic_term");
-    Atom *formal = representation_error && cyclic_term
-        ? atom_expr2(arena, representation_error, cyclic_term) : NULL;
+    Atom *cause = atom_symbol(arena, reason);
+    Atom *formal = representation_error && cause
+        ? atom_expr2(arena, representation_error, cause) : NULL;
     Atom *context = name
         ? petta_semantics_predicate_context(arena, module, name, arity)
         : petta_error_unbound_context(arena);
     return formal && context ? petta_error_term(arena, formal, context) : NULL;
+}
+
+Atom *petta_semantics_cyclic_term_error(
+    Arena *arena, const char *module, const char *name, int64_t arity) {
+    return petta_representation_error(arena, "cyclic_term", module, name, arity);
+}
+
+Atom *petta_semantics_constrained_term_error(Arena *arena, const char *operation, int64_t arity) {
+    return petta_representation_error(arena, "constrained_term", NULL, operation, arity);
 }
 
 Atom *petta_semantics_type_mismatch_error(Arena *arena, Atom *value,
@@ -3134,8 +3142,9 @@ bool petta_semantics_construct_value_allocation_bound(
      * three-child construction is conservative independently of the tag
      * cache and of the actual head symbol. */
     if (length == 3u) {
-        size_t tag_bytes = (sizeof(Atom) + 7u) & ~(size_t)7u;
-        if (*bytes_out > SIZE_MAX - tag_bytes)
+        size_t tag_bytes;
+        if (!arena_allocation_size(sizeof(Atom), &tag_bytes) ||
+            *bytes_out > SIZE_MAX - tag_bytes)
             return false;
         *bytes_out += tag_bytes;
     }
@@ -6706,6 +6715,8 @@ bool petta_semantics_lambda_arity(
         const Atom *atom, CettaExprLen *arity) {
     if (arity)
         *arity = 0u;
+    if (petta_place_template_view(atom, NULL))
+        return petta_place_template_arity(atom, arity);
     PettaCallableIdentity identity;
     if (!atom_petta_callable_identity(atom, &identity))
         return false;
@@ -6768,6 +6779,17 @@ bool petta_semantics_is_canonical_closure(const Atom *atom) {
 
 bool petta_semantics_closure_remaining(const Atom *atom,
                                        CettaExprLen *remaining) {
+    PettaPlaceClosureView pcv;
+    if (petta_place_closure_view(atom, &pcv)) {
+        PettaPlaceTemplateView tv;
+        if (!petta_place_template_view(pcv.template_atom, &tv))
+            return false;
+        if (tv.params->expr.len < pcv.applied_len)
+            return false;
+        if (remaining)
+            *remaining = tv.params->expr.len - pcv.applied_len;
+        return true;
+    }
     Atom *base = NULL;
     Atom *bound = NULL;
     if (!petta_semantics_partial_view(atom, &base, &bound))

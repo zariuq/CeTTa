@@ -285,7 +285,7 @@ static tc_producer_answer next_produced(run *r, const work_item *item, void **cu
         .context = asked->ctx, .ncontext = asked->nctx, .judgment = asked->judgment, .produced = answer.witness,
         .parents = table.chosen, .nparents = table.count};
       if (asked->goal) proof.output = r->views.nothing;
-      if (asked->goal ? record_end(r, item->request, proof, answer.output) : record_answer(r, asked, proof, NULL, NULL, false))
+      if (asked->goal ? record_end(r, item->request, proof, answer.output) : record_answer(r, asked, proof, NULL, NULL, false, 0, false))
         table.chosen = NULL;
     }
   }

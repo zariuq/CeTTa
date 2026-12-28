@@ -378,6 +378,10 @@ void cetta_act_storage(const CettaActTree *t, CettaStorageCensus *census) {
     t = t->parent;
   }
 }
+size_t cetta_act_cursor_bytes(const CettaActCursor *c) {
+  return c ? sizeof(*c) + c->cap * sizeof(*c->frames) + c->key.cap +
+             c->lower.cap + c->upper.cap : 0;
+}
 void cetta_act_cursor_storage(const CettaActCursor *c,
                               CettaStorageCensus *census) {
   if (!c || !cetta_storage_object(census, c, sizeof(*c), CETTA_STORAGE_BLOCK))
@@ -426,17 +430,24 @@ CettaActStatus cetta_act_cursor_open_reverse(CettaActTree *t,
     const CettaActBytes *lo, const CettaActBytes *hi, CettaActCursor **out) {
   return cursor_open(t, lo, hi, true, out);
 }
+static bool prefix_end(Buffer *upper, CettaActBytes prefix) {
+  size_t end = prefix.size;
+  while (end && prefix.data[end - 1] == 255)
+    --end;
+  if (end) {
+    if (!append(upper, prefix.data, end)) return false;
+    ++upper->data[end - 1];
+  }
+  return true;
+}
+
 CettaActStatus cetta_act_cursor_prefix(CettaActTree *t, CettaActBytes prefix,
                                        CettaActCursor **out) {
   if (!out || (prefix.size && !prefix.data))
     return CETTA_ACT_CORRUPT;
   Buffer upper = {0};
-  if (!append(&upper, prefix.data, prefix.size))
+  if (!prefix_end(&upper, prefix))
     return CETTA_ACT_NOMEM;
-  while (upper.len && upper.data[upper.len - 1] == 255)
-    --upper.len;
-  if (upper.len)
-    ++upper.data[upper.len - 1];
   CettaActBytes bound = {upper.data, upper.len};
   CettaActStatus s =
       cetta_act_cursor_open(t, &prefix, upper.len ? &bound : NULL, out);
@@ -670,7 +681,24 @@ CettaActStatus cetta_act_get(const CettaActTree *t, CettaActBytes key,
     at++;
   }
 }
-CettaActStatus cetta_act_validate(CettaActTree *t, uint64_t *count) {
+struct CettaActDirectory {
+  CettaActTree *tree;
+  uint64_t count;
+  uint32_t stride;
+  size_t *offsets;
+  size_t used, cap;
+  Buffer keys;
+};
+
+static CettaActBytes checkpoint(const CettaActDirectory *dir, size_t i) {
+  size_t start = dir->offsets[i];
+  size_t end = i + 1 == dir->used ? dir->keys.len : dir->offsets[i + 1];
+  return (CettaActBytes){dir->keys.data ? dir->keys.data + start : NULL, end - start};
+}
+
+static CettaActStatus validate_rows(CettaActTree *t, uint64_t *count,
+                                     CettaActDirectory *dir,
+                                     CettaActAdmit accept, void *ctx) {
   if (count)
     *count = 0;
   CettaActCursor *c = NULL;
@@ -678,21 +706,32 @@ CettaActStatus cetta_act_validate(CettaActTree *t, uint64_t *count) {
   uint64_t n = 0, v;
   CettaActBytes key;
   Buffer previous = {0};
-  bool have_previous = false;
   if (s != CETTA_ACT_OK)
     return s;
   while ((s = cetta_act_cursor_next(c, &key, &v)) == CETTA_ACT_OK) {
-    if (have_previous &&
-        compare((CettaActBytes){previous.data, previous.len}, key) >= 0) {
+    if (n && compare((CettaActBytes){previous.data, previous.len}, key) >= 0) {
       s = CETTA_ACT_CORRUPT;
       break;
+    }
+    if (accept && !accept(key, v, ctx)) {
+      s = CETTA_ACT_UNSUPPORTED;
+      break;
+    }
+    if (dir && n % dir->stride == 0) {
+      size_t start = dir->keys.len;
+      if (!reserve((void **)&dir->offsets, &dir->cap, dir->used + 1,
+                   sizeof(*dir->offsets)) ||
+          !append(&dir->keys, key.data, key.size)) {
+        s = CETTA_ACT_NOMEM;
+        break;
+      }
+      dir->offsets[dir->used++] = start;
     }
     previous.len = 0;
     if (!append(&previous, key.data, key.size)) {
       s = CETTA_ACT_NOMEM;
       break;
     }
-    have_previous = true;
     if (n == UINT64_MAX) {
       s = CETTA_ACT_LIMIT;
       break;
@@ -704,6 +743,138 @@ CettaActStatus cetta_act_validate(CettaActTree *t, uint64_t *count) {
   if (count)
     *count = n;
   return s == CETTA_ACT_END ? CETTA_ACT_OK : s;
+}
+
+CettaActStatus cetta_act_validate(CettaActTree *t, uint64_t *count) {
+  return validate_rows(t, count, NULL, NULL, NULL);
+}
+
+void cetta_act_directory_free(CettaActDirectory *dir) {
+  if (!dir)
+    return;
+  cetta_act_release(dir->tree);
+  free(dir->offsets);
+  free(dir->keys.data);
+  free(dir);
+}
+
+uint64_t cetta_act_directory_count(const CettaActDirectory *dir) {
+  return dir ? dir->count : 0;
+}
+
+CettaActStatus cetta_act_directory(CettaActTree *t, uint32_t stride,
+                                    CettaActAdmit accept, void *ctx,
+                                    CettaActDirectory **out) {
+  if (!out)
+    return CETTA_ACT_CORRUPT;
+  *out = NULL;
+  if (!t || !stride)
+    return CETTA_ACT_CORRUPT;
+  CettaActDirectory *dir = calloc(1, sizeof(*dir));
+  if (!dir)
+    return CETTA_ACT_NOMEM;
+  dir->stride = stride;
+  cetta_act_retain(dir->tree = t);
+  CettaActStatus s = validate_rows(t, &dir->count, dir, accept, ctx);
+  if (s != CETTA_ACT_OK) {
+    cetta_act_directory_free(dir);
+    return s;
+  }
+  *out = dir;
+  return CETTA_ACT_OK;
+}
+
+/* Rank is a partition point. At most one sample interval remains after
+ * the binary search (Machines.Cursor.SampledPrefix.one_block). */
+CettaActStatus cetta_act_lower_rank(const CettaActDirectory *dir, CettaActBytes key,
+                                    uint64_t *rank) {
+  if (!dir || !rank || (key.size && !key.data))
+    return CETTA_ACT_CORRUPT;
+  size_t lo = 0, hi = dir->used;
+  while (lo < hi) {
+    size_t m = lo + (hi - lo) / 2;
+    if (compare(checkpoint(dir, m), key) < 0)
+      lo = m + 1;
+    else
+      hi = m;
+  }
+  if (!lo) {
+    *rank = 0;
+    return CETTA_ACT_OK;
+  }
+  uint64_t end = lo == dir->used ? dir->count : (uint64_t)lo * dir->stride;
+  if (lo < dir->used && !compare(checkpoint(dir, lo), key)) {
+    *rank = end;
+    return CETTA_ACT_OK;
+  }
+  uint64_t i = (uint64_t)(lo - 1) * dir->stride;
+  CettaActBytes start = checkpoint(dir, lo - 1);
+  CettaActCursor *c = NULL;
+  CettaActStatus s = cetta_act_cursor_open(dir->tree, &start, NULL, &c);
+  if (s != CETTA_ACT_OK)
+    return s;
+  while (i < end) {
+    CettaActBytes at;
+    uint64_t v;
+    s = cetta_act_cursor_next(c, &at, &v);
+    if (s != CETTA_ACT_OK || compare(at, key) >= 0)
+      break;
+    i++;
+  }
+  cetta_act_cursor_close(c);
+  if (s == CETTA_ACT_OK)
+    *rank = i;
+  return s == CETTA_ACT_END ? CETTA_ACT_CORRUPT : s;
+}
+
+CettaActStatus cetta_act_prefix_range(const CettaActDirectory *dir,
+                                      CettaActBytes prefix, uint64_t *begin, uint64_t *end) {
+  if (!begin || !end || begin == end)
+    return CETTA_ACT_CORRUPT;
+  uint64_t lo, hi;
+  CettaActStatus s = cetta_act_lower_rank(dir, prefix, &lo);
+  if (s != CETTA_ACT_OK)
+    return s;
+  Buffer upper = {0};
+  if (!prefix_end(&upper, prefix))
+    return CETTA_ACT_NOMEM;
+  if (!upper.len)
+    hi = dir->count;
+  else
+    s = cetta_act_lower_rank(dir, (CettaActBytes){upper.data, upper.len}, &hi);
+  free(upper.data);
+  if (s != CETTA_ACT_OK)
+    return s;
+  *begin = lo;
+  *end = hi;
+  return CETTA_ACT_OK;
+}
+
+CettaActStatus cetta_act_select(const CettaActDirectory *dir, uint64_t ordinal,
+                                CettaActCursor **out) {
+  if (!out)
+    return CETTA_ACT_CORRUPT;
+  *out = NULL;
+  if (!dir || ordinal >= dir->count)
+    return CETTA_ACT_NOT_FOUND;
+  CettaActBytes start = checkpoint(dir, (size_t)(ordinal / dir->stride));
+  CettaActCursor *c = NULL;
+  CettaActStatus s = cetta_act_cursor_open(dir->tree, &start, NULL, &c);
+  if (s != CETTA_ACT_OK)
+    return s;
+  uint64_t skip = ordinal % dir->stride;
+  while (skip) {
+    CettaActBytes key;
+    uint64_t value;
+    s = cetta_act_cursor_next(c, &key, &value);
+    if (s != CETTA_ACT_OK) {
+      cetta_act_cursor_close(c);
+      return s == CETTA_ACT_END ? CETTA_ACT_CORRUPT : s;
+    }
+    --skip;
+  }
+  *out = c;
+  return CETTA_ACT_OK;
 }
 
 typedef struct {

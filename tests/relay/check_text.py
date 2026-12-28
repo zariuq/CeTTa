@@ -61,6 +61,46 @@ def grants(binary, folder):
             raise AssertionError((invalid, res))
 
 
+def live_file(binary, folder):
+    path = folder / "note"
+    path.write_text("zahrada", encoding="utf-8")
+    grant = ["--relay-fs", "note", path]
+    read = "!(import! &self fs)\n!(fs:read-text &note)"
+    run(binary, [*grant, "--relay-input", "private", path], """
+        !(import! &self fs)
+        !(fs:exists &note)
+        !(fs:read-text &note)
+        !(fs:exists "note")
+        !(fs:read-text &private)
+        !(fs:read-text (quote (NativeHandle "relay-file" 1)))
+        !(document:text &note)
+    """, ["[True]", '["zahrada"]', "[file-grant-required]", "[file-grant-required]",
+          "[file-grant-required]", "[text-grant-required]"])
+    with subprocess.Popen([binary, "--lang", "relay", "--repl", *grant], cwd=ROOT,
+                          text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as p:
+        try:
+            p.stdin.write(read + "\n")
+            p.stdin.flush()
+            if not select([p.stdout], [], [], 20)[0] or p.stdout.readline().strip() != "[()]":
+                raise AssertionError("file module did not load")
+            if p.stdout.readline().strip() != '["zahrada"]':
+                raise AssertionError("incorrect initial file")
+            path.write_text("květ", encoding="utf-8")
+            path.rename(folder / "first")
+            path.write_text("replacement", encoding="utf-8")
+            out, err = p.communicate("!(fs:read-text &note)\n:quit\n", timeout=20)
+            if p.returncode or err or out.strip() != '["květ"]':
+                raise AssertionError((out, err))
+        finally:
+            if p.poll() is None:
+                p.kill()
+    run(binary, grant, read, ['["replacement"]'])
+    for data, expected in [(b"", '[""]'), (b"x\0y", "[invalid-text]"), (b"\x80", "[invalid-text]")]:
+        path.write_bytes(data)
+        run(binary, grant, read, [expected])
+
+
 def structured(binary):
     run(binary, [], """
         !(import! &self json)
@@ -85,9 +125,10 @@ def main():
     binary = args.binary.resolve(strict=True)
     with tempfile.TemporaryDirectory() as td:
         grants(binary, Path(td))
+        live_file(binary, Path(td))
     if args.json:
         structured(binary)
-    print("PASS: text grants, immutable snapshots, UTF-8" + (", JSON values" if args.json else ""))
+    print("PASS: live file grants, immutable snapshots, UTF-8" + (", JSON values" if args.json else ""))
 
 
 if __name__ == "__main__":

@@ -78,6 +78,17 @@
 !(serializable-seen (collapse (match &bag (seen $pair) $pair)))
 !(count &bag (f $x))
 
+; The writer may finish before the reader enters. No write can appear
+; between the two reads. The outer transactions pin both endpoints.
+!(transaction (count &bag (f2 $x)))
+!(hyperpose ((transaction (let* (($before (count &bag (f2 $x)))
+                                ($_ (wait 3000))
+                                ($after (count &bag (f2 $y))))
+                           (add-atom &bag (seen2 $before $after))))
+             (progn (wait 1000) (add-atom &bag (f2 1)))))
+!(collapse (match &bag (seen2 $before $after) (- $after $before)))
+!(transaction (count &bag (f2 $x)))
+
 ; Forced-order control: finishing before the insertion observes zero before
 ; insertion and publishes (0 0), followed by one (f0 1).
 !(progn

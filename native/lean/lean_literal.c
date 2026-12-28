@@ -768,6 +768,44 @@ void lean_recognize_arithmetic(LeanKernel *k, LeanDecl *d) {
             equations(k, d, i)) d->arithmetic = i;
 }
 
+/* Exact, read-only O(1) structural pre-screen matching lean_post_install_def:
+ * true iff installing `d` can register an arithmetic/lookup shortcut or one of
+ * the literal constructors (requiring a serial wave boundary). */
+bool lean_may_recognize_def(const LeanKernel *k, const LeanDecl *d) {
+    if (!d || d->kind != LD_DEF) return false;
+    LeanTerm nm = d->name;
+    if (nm == k->string_of_list || nm == k->char_of_nat ||
+        nm == k->cons || nm == k->nil_ctor ||
+        nm == k->byte_of_nat || nm == k->array_of_list ||
+        nm == k->nat_zero || nm == k->nat_succ) return true;
+    if (d->params == k->nil && tag(k, nm) == L_NAME && first(k, nm) == k->nat) {
+        size_t len = 0;
+        const uint8_t *seg = stored(k, second(k, nm), &len);
+        if (seg) {
+            for (unsigned i = PRED; i < sizeof operations / sizeof *operations; ++i) {
+                if (strlen(operations[i]) == len && memcmp(seg, operations[i], len) == 0)
+                    return true;
+            }
+        }
+    }
+    if (width(k, d->params) <= 1u && d->type && tag(k, d->type) == L_PI) {
+        LeanTerm t = d->type;
+        uint32_t arity = 0u;
+        while (tag(k, t) == L_PI) { t = body_of(k, t); ++arity; }
+        if (arity >= 3u && tag(k, t) == L_VAR) {
+            t = d->type;
+            for (uint32_t j = 0u; j < arity - 2u; ++j) t = body_of(k, t);
+            LeanTerm seq = domain(k, t), rest = body_of(k, t);
+            LeanTerm idx = domain(k, rest);
+            if (tag(k, seq) == L_APP && tag(k, first(k, seq)) == L_CONST &&
+                tag(k, second(k, seq)) == L_VAR &&
+                tag(k, idx) == L_CONST && first(k, idx) == k->nat && second(k, idx) == k->nil)
+                return true;
+        }
+    }
+    return false;
+}
+
 /* ByteArray.size and getAsNat! can read a literal even without eta.
  * Check the actual definition on the explicit constructor at this input.
  * A matching name and type alone can never justify the computation. */
@@ -824,6 +862,60 @@ bool lean_power_nonzero(LeanKernel *k, LeanTerm a, LeanTerm b) {
     const LeanDecl *f = lean_root_decl(k, a);
     return f && f->arithmetic == POW && tag(k, first(k, first(k, a))) == L_CONST &&
            tag(k, x) == L_NAT && first(k, x) != small(k, 0);
+}
+
+/* A blocked comparison may involve a primitive that the reference kernel
+ * computes by name. Decline an unlicensed but matching equation. A failure
+ * of both interpretations can be explained without granting the primitive
+ * any authority. Only the diagnostic path calls this after conversion. */
+const char *lean_blocked_nat(LeanKernel *k, LeanTerm call, LeanTerm claimed) {
+    if (tag(k, claimed) != L_NAT || tag(k, call) != L_APP) return NULL;
+    LeanTerm fn = first(k, call);
+    if (tag(k, fn) != L_APP) return NULL;
+    LeanTerm head = first(k, fn);
+    if (tag(k, head) != L_CONST || second(k, head) != k->nil) return NULL;
+    const LeanDecl *d = lean_find(k, first(k, head));
+    if (!d || (d->kind != LD_OPAQUE && d->kind != LD_AXIOM) || d->arithmetic || d->params != k->nil)
+        return NULL;
+    LeanTerm nat = mono(k, k->nat);
+    if (d->type != arrow(k, nat, arrow(k, nat, nat)) || !lean_naturals_installed(k)) return NULL;
+    unsigned op = NONE;
+    for (unsigned i = ADD; i <= SHL; ++i)
+        if (d->name == lean_suffix(k, k->nat, operations[i])) op = i;
+    if (!op) return NULL;
+
+    CettaBigInteger x, y, n, z;
+    cetta_big_init(&x);
+    cetta_big_init(&y);
+    cetta_big_init(&n);
+    cetta_big_init(&z);
+    const char *why = NULL;
+    if (lean_decode_nat(k, second(k, fn), &x) && lean_decode_nat(k, second(k, call), &y) &&
+        lean_decode_nat(k, claimed, &n)) {
+        uint64_t bits, width;
+        int64_t count = 0;
+        LeanTerm boolean = 0;
+        const char *different = "conversion: opaque natural operation disagrees with numeral";
+        if ((op == POW || (op == SHL && cetta_big_sign(&x))) &&
+            (!cetta_big_fits_i64(&y, &count) || (uint64_t)count > UINT32_MAX)) {
+            /* The reference kernel checks the count before exponentiation,
+             * and before a left shift only for a nonzero operand. */
+            why = "conversion: natural count out of range";
+        } else if ((op == POW || op == SHL) && cetta_big_sign(&x) &&
+                   cetta_big_bit_length(&x, &bits) && cetta_big_bit_length(&n, &width) &&
+                   (op == SHL ? bits + (uint64_t)count != width :
+                    !width || (bits > 1 && (uint64_t)count > (width - 1) / (bits - 1)))) {
+            /* A positive x is at least 2^(bits-1). Compare lengths before
+             * materialising an answer much larger than the claim. */
+            why = different;
+        } else if (lean_compute_nat(k, op, 0, &x, &y, &z, &boolean) && cetta_big_cmp(&z, &n))
+            why = different;
+    }
+    cetta_big_free(&x);
+    cetta_big_free(&y);
+    cetta_big_free(&n);
+    cetta_big_free(&z);
+    return why;
 }
 
 /* Before allocating, bound every result in bits by the remaining work.

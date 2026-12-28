@@ -287,6 +287,16 @@ void result_set_init(ResultSet *rs);
 void result_set_add(ResultSet *rs, Atom *atom);
 void result_set_free(ResultSet *rs);
 
+/* Conditions belong to occurrences. Equal displayed values may have
+ * different proofs. Only open occurrences need an entry, and the
+ * destination arena owns the entry and both terms. */
+typedef struct CettaEvalCondition {
+    struct CettaEvalCondition *next;
+    CettaCount position;
+    Atom *bindings;
+    Atom *delayed;
+} CettaEvalCondition;
+
 /* Evaluation coverage is separate from the occurrence frontier.  Existing
    callers that only need HE-compatible answers continue to use metta_eval;
    callers making universal or no-more-occurrences claims use EvalOutcome. */
@@ -315,8 +325,12 @@ typedef struct EvalOutcome {
     bool completion_consumed;
     /* Owns retained top-level results or an Observation; released by free. */
     struct CettaPrimeObservationReturn *prime_observation;
+    /* A host can need the map from its own scoped variables to the
+     * variables in a suspended proof, even for a ground projection. */
+    bool keep_answer_bindings;
     /* tmetta: an arena-owned handle to the incomplete evaluation, if retained. */
     Atom *frontier;
+    CettaEvalCondition *conditions;
 } EvalOutcome;
 
 typedef enum {

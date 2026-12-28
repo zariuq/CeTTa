@@ -112,7 +112,18 @@
    (let* (($X (step (Var 0 (step (Sort $l $l))))) ($M (name ("Maybe"))) ($m (name ("maybe")))
           ($t (step (App (step (Const $M ($l) ($l))) $X))) ($e (step (App (step (Const $m ($l) ($l))) $X))))
      (step (Field 0 $t $e () $X))))
-!(refused "data of what may be a proposition" (collapse (maybe-field (Param 0))))
+!(holds "a field living in the receiver's universe"
+  (collapse (let $_i (maybe-field (Param 0)) true)))
+!(answers "a field may vary with the receiver"
+  (collapse (kernel:field-admitted (WhenProp (Param 0)) (Param 0))) true)
+!(answers "the same level expressed using max"
+  (collapse (kernel:field-admitted (WhenProp (Param 0)) (Max Zero (Param 0)))) true)
+!(answers "only the zero case has to agree"
+  (collapse (kernel:field-admitted (WhenProp (Param 0)) (IMax (Succ (Succ Zero)) (Param 0)))) true)
+!(answers "distinct parameters can become zero independently"
+  (collapse (kernel:field-admitted (WhenProp (Param 0)) (Param 1))) false)
+!(answers "data is forbidden at zero"
+  (collapse (kernel:field-admitted (WhenProp (Param 0)) (Succ Zero))) false)
 !(holds "data of what is none" (collapse (let $_i (maybe-field (Succ (Param 0))) true)))
 !(holds "the proof of what is one" (collapse (let $_i (maybe-field Zero) true)))
 
@@ -208,4 +219,45 @@
 !(refused "rebuilding at an extra universe"
   (collapse (let* (($i (by-hand -6 (c "s") (extra-S))) ($j (by-hand -7 (extra-mk) (extra-S))))
               (step (Rebuild $i $j)))))
+; Observations at a level or a type parameter open the same telescope
+; as typing the projection. Fields themselves are still locally bound.
+(= (carrier-field)
+   (let* (($x (known (Const ("carrier") (Zero))))
+          ((Projection $_l $d) (kernel:projection-domain (kernel:name ("Carrier")) 0 $x)))
+     $d))
+!(answers "projection at a substituted universe"
+   (collapse (carrier-field)) (known (Sort (Succ Zero))))
+(= (carrier-telescope)
+   (let* (($a (known (Const ("Carrier") (Zero))))
+          ((Telescope $_s 1 $t) (kernel:eta-fields $a))
+          ((Pi $u $_end) (kernel:form $t))) $u))
+!(answers "record telescope at a substituted universe"
+   (collapse (carrier-telescope)) (known (Sort (Succ Zero))))
+(= (box-at $levels $t)
+   (let* (($a (known (App (Const ("Box") $levels) $t)))
+          ((Telescope $_s 1 $p) (kernel:eta-fields $a)) ((Pi $u $_end) (kernel:form $p))) $u))
+!(answers "the written parameter is substituted" (collapse (box-at () (c "B"))) (known (c "B")))
+!(refused "there is no substitution for a spurious level" (collapse (box-at (Zero) (c "A"))))
+!(refused "there is no telescope at a missing parameter"
+   (collapse (kernel:eta-fields (known (c "Box")))))
+!(answers "a constructor behind a parameter"
+   (collapse (kernel:projected-head (kernel:name ("Box")) 0
+     (known (App (App (Const ("Box" "mk") ()) (c "A")) (c "a"))))) (known (c "a")))
+!(refused "a parameter cannot stand for a missing constructor field"
+   (collapse (kernel:projected-head (kernel:name ("Box")) 0
+     (known (App (Const ("Box" "mk") ()) (c "A"))))))
+!(refused "a proof-valued projection cannot establish a conflict"
+   (collapse (let $x (known (c "both"))
+               (let true (kernel:proof-projection (kernel:name ("Both")) 1 $x) true))))
+!(answers "first position in a reversed three-field spine"
+   (collapse (kernel:reverse-slot 0 3)) 2)
+!(answers "last position in a reversed three-field spine"
+   (collapse (kernel:reverse-slot 2 3)) 0)
+!(refused "a field at the arity has no position" (collapse (kernel:reverse-slot 3 3)))
+!(refused "a negative position could expose a parameter" (collapse (kernel:reverse-slot -1 3)))
+!(refused "a field is a natural number" (collapse (kernel:reverse-slot 0.5 3)))
+!(holds "a parameter followed by a single field has no second projection"
+   (collapse (kernel:bad-node (Proj (kernel:name ("Box")) 1))))
+!(answers "a parameter is excluded from the count without losing field zero"
+   (collapse (kernel:bad-node (Proj (kernel:name ("Box")) 0))) false)
 !(summary structures)

@@ -23,7 +23,7 @@ typedef struct {
 typedef struct {
     Arena *arena;
     bool overflow;
-    Atom *error;
+    Atom *invalid;
 } ClpContext;
 
 static void pic_init(Pic *x) {
@@ -373,11 +373,7 @@ static bool lin_add_scaled_lin(ClpContext *cx, Lin *lin, const Lin *other,
 }
 
 static bool clp_domain_error(ClpContext *cx, Atom *side) {
-    Atom *formal = clp_term(cx->arena, "domain_error",
-                            atom_symbol(cx->arena, "clpfd_expression"),
-                            side);
-    cx->error = atom_error(cx->arena, formal,
-                           atom_var_with_id(cx->arena, "_", fresh_var_id()));
+    cx->invalid = side;
     return false;
 }
 
@@ -500,7 +496,25 @@ static bool clp_compare_holds(PettaClpfdRelation relation, int sign) {
     return false;
 }
 
-bool petta_clpfd_decide(Arena *arena, Atom *goal, PettaClpfdDecision *out) {
+static bool project_linear(Arena *arena, const Lin *lin, CettaIntegerLinear *residual) {
+    CettaIntegerSummand *terms = arena_alloc(arena, sizeof(*terms) * lin->len);
+    Atom *constant = pic_to_atom(arena, &lin->constant);
+    if (!terms || !constant)
+        return false;
+    for (uint32_t i = 0; i < lin->len; ++i) {
+        terms[i].variable = lin->terms[i].variable;
+        terms[i].coefficient = pic_to_atom(arena, &lin->terms[i].coefficient);
+        if (!terms[i].coefficient)
+            return false;
+    }
+    *residual = (CettaIntegerLinear){terms, constant, lin->len};
+    return true;
+}
+
+static bool clp_decide(Arena *arena, Atom *goal, PettaClpfdDecision *out,
+                       CettaIntegerLinear *residual, bool posted) {
+    if (residual)
+        *residual = (CettaIntegerLinear){0};
     if (!arena || !goal || !out)
         return false;
     *out = (PettaClpfdDecision){.kind = PETTA_CLPFD_FAILS};
@@ -523,11 +537,19 @@ bool petta_clpfd_decide(Arena *arena, Atom *goal, PettaClpfdDecision *out) {
     pic_clear(&minus_one);
     if (!ok) {
         lin_clear(&difference);
-        if (!cx.error)
+        if (!cx.invalid)
             return false;
+        /* An existing restriction has already passed formation. An
+         * incompatible substitution is one failed match, not a new
+         * expression written by the caller. */
+        if (posted)
+            return true;
+        Atom *formal = clp_term(arena, "domain_error",
+                                atom_symbol(arena, "clpfd_expression"), cx.invalid);
         out->kind = PETTA_CLPFD_RAISES;
-        out->error = cx.error;
-        return true;
+        out->error = formal ? atom_error(arena, formal,
+            atom_var_with_id(arena, "_", fresh_var_id())) : NULL;
+        return out->error != NULL;
     }
     if (cx.overflow) {
         lin_clear(&difference);
@@ -580,6 +602,9 @@ bool petta_clpfd_decide(Arena *arena, Atom *goal, PettaClpfdDecision *out) {
     } else {
         out->kind = PETTA_CLPFD_RESIDUAL;
     }
+    if (residual && out->kind == PETTA_CLPFD_RESIDUAL && !difference.nonlinear &&
+        !cx.overflow && ok)
+        ok = project_linear(arena, &difference, residual);
     lin_clear(&difference);
     if (!ok)
         return false;
@@ -599,4 +624,13 @@ bool petta_clpfd_decide(Arena *arena, Atom *goal, PettaClpfdDecision *out) {
             return false;
     }
     return true;
+}
+
+bool petta_clpfd_decide(Arena *arena, Atom *goal, PettaClpfdDecision *out,
+                        CettaIntegerLinear *residual) {
+    return clp_decide(arena, goal, out, residual, false);
+}
+
+bool petta_clpfd_recheck(Arena *arena, Atom *goal, PettaClpfdDecision *out) {
+    return clp_decide(arena, goal, out, NULL, true);
 }

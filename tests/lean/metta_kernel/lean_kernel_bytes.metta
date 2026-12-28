@@ -161,4 +161,80 @@
 !(refused "different left side" (collapse (kernel:derive (TextData 10 11 16))))
 !(refused "different right side" (collapse (kernel:derive (TextData 10 11 17))))
 !(refused "different equation type" (collapse (kernel:derive (TextData 10 11 18))))
+; The field read in a disagreement must agree with the installed
+; encoding too. No typing line supplies an observation here.
+!(answers "read the actual bytes" (collapse (kernel:literal-view (kernel:library ByteArray) 0 (literal))) (data))
+!(refused "byte data has its own owner"
+   (collapse (kernel:literal-view (kernel:library String) 0 (literal))))
+!(refused "byte data has a single field"
+   (collapse (kernel:literal-view (kernel:library ByteArray) 1 (literal))))
+!(refused "untyped bytes above 255"
+   (collapse (kernel:literal-view (kernel:library ByteArray) 0 (kernel:node (Bytes (256))))))
+
+; Each trial installs just the constructor and the equation of the
+; function from lists, then restores the same catalog without them.
+(= (no-string-fixture)
+   (let* (($s (kernel:library String)) ($mk (kernel:name ("String" "pack")))
+          ($i (kernel:inductive $s)) ($t (kernel:constant $s)) ($k (kernel:constant $mk))
+          ($_family (remove-atom &kernel:inductives $i))
+          ($_head (remove-atom &kernel:constants $t)))
+     (remove-atom &kernel:constants $k)))
+!(no-string-fixture)
+(= (string-reading $name $levels $np $ni $arg $payload)
+   (let* (($s (kernel:name ($name))) ($mk (kernel:name ($name "pack")))
+          ($sort (if (== (+ $np $ni) 0) (kind) (kernel:node (Pi (ty ByteArray) (kind)))))
+          ($family (Constant $s (kernel:params $levels) $sort))
+          ($wrap (kernel:node (Pi $arg (ty String))))
+          ($t (if (== $np 0) $wrap (kernel:node (Pi (ty ByteArray) $wrap))))
+          ($ctor (Constant $mk (kernel:params $levels) $t))
+          ($info (Inductive $s (Says ($s) $np $ni 0 false (Features false false true true true)) ($mk)))
+          ($f (kernel:node (Const $mk (if (== $levels 0) () (Zero)))))
+          ($g (if (== $np 0) $f (kernel:node (App $f (packed)))))
+          ($body (kernel:node (App $g $payload)))
+          ($fn (kernel:library String.ofList))
+          ($rhs (kernel:node (Lam (kind) $body)))
+          ($eq (Equation $fn 0 () (kernel:node (Const $fn ())) $rhs (kind)))
+          ($_write (kernel:each Add ($family $ctor $info $eq)))
+          ($answer (collapse (kernel:literal-view $s 0 (kernel:node (Str (characters))))))
+          ($_equation (remove-atom &kernel:equations $eq))
+          ($_info (remove-atom &kernel:inductives $info))
+          ($_family (remove-atom &kernel:constants $family))
+          ($_ctor (remove-atom &kernel:constants $ctor)))
+     $answer))
+!(answers "the written string has this exact UTF-8 field"
+   (string-reading "String" 0 0 0 (ty ByteArray) (packed)) (literal))
+!(refused "a lookalike is not String"
+   (string-reading "Text" 0 0 0 (ty ByteArray) (packed)))
+!(refused "no extra universe parameters"
+   (string-reading "String" 1 0 0 (ty ByteArray) (packed)))
+!(refused "no extra term parameters"
+   (string-reading "String" 0 1 0 (ty ByteArray) (packed)))
+!(refused "no extra indices"
+   (string-reading "String" 0 0 1 (ty ByteArray) (packed)))
+!(refused "the domain is ByteArray"
+   (string-reading "String" 0 0 0 (ty Nat) (packed)))
+!(refused "a changed byte blocks the view"
+   (string-reading "String" 0 0 0 (ty ByteArray) (kernel:packed (pack-name) (65 194 129))))
+!(remove-atom &kernel:file (At "features" 0 Declared))
+!(refused "an earlier edition has no byte view"
+   (collapse (kernel:literal-view (kernel:library ByteArray) 0 (literal))))
+!(refused "an earlier edition has no UTF-8 view"
+   (string-reading "String" 0 0 0 (ty ByteArray) (packed)))
+; The same byte representation can be stored in a second record. A
+; ByteArray literal may be projected as the first type alone.
+(= (install-visible-byte)
+   (let* (($a (kernel:library Array)) ($mk (kernel:library Array.mk)) ($old (kernel:inductive $a))
+          ($u (kernel:params 1)) ($x (kernel:name ("OtherBytes"))) ($k (kernel:pair $x "mk"))
+          ($t (kernel:node (Const $x ()))) ($_out (remove-atom &kernel:inductives $old)))
+     (kernel:each Add
+       ((Constant $a $u (kernel:node (Pi (kind) (kind))))
+        (Inductive $a (Says ($a) 1 0 0 false (Features false false true false true)) ($mk))
+        (Constant $x () (kind)) (Constant $k () (kernel:node (Pi (data-type) $t)))
+        (Inductive $x (Says ($x) 0 0 0 false (Features false false true true true)) ($k))))))
+!(kernel:select Declared)
+!(install-visible-byte)
+!(holds "a literal reveals its own array"
+   (collapse (kernel:visible-data (ty ByteArray) (literal))))
+!(refused "identical field shape does not grant another owner access"
+   (collapse (kernel:visible-data (kernel:node (Const (kernel:name ("OtherBytes")) ())) (literal))))
 !(summary bytes)

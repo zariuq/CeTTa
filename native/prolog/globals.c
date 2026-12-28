@@ -122,7 +122,7 @@ static bool small_value(const Pl *p, const Atom *a, PlValue *v) {
         *v = (PlValue){.kind = PL_HELD_SYMBOL, .symbol = atom_symbol_current_id(a)};
     else if (cetta_term_is_nil(a, p->lists))
         *v = (PlValue){.kind = PL_HELD_NIL};
-    else if (a->kind == ATOM_GROUNDED && a->ground.gkind == GV_INT)
+    else if (atom_is_plain_integer(a))
         *v = (PlValue){.kind = PL_HELD_INTEGER, .integer = a->ground.ival};
     else if (a->kind == ATOM_GROUNDED && a->ground.gkind == GV_FLOAT)
         *v = (PlValue){.kind = PL_HELD_REAL, .real = a->ground.fval};
@@ -364,7 +364,7 @@ bool pl_global_names(Pl *p, const PlCall *call) {
     for (Global *g = p->globals ? p->globals->names : NULL; g; g = g->next)
         if (g->value.kind)
             pl_answer(p, call, &found, g->name ? pl_symbol_atom(p, g->name)
-                                               : cetta_term_nil(&s->terms, s->constructors),
+                                               : pl_require_atom(cetta_term_nil(&s->terms, s->constructors)),
                       NULL, NULL);
     return pl_answers(p, call, &found);
 }

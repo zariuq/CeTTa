@@ -15,9 +15,8 @@ static inline void *arena_take_aligned(Arena *a, size_t size) {
  * request more storage and how to handle refusal. Instrumented builds
  * charge all allocations through the ordinary entry point. */
 static inline void *arena_alloc_in_block(Arena *a, size_t size) {
-    if (size > SIZE_MAX - 7u)
+    if (!arena_allocation_size(size, &size))
         return NULL;
-    size = (size + 7u) & ~(size_t)7u;
     if (!a->head || size > a->head->capacity - a->head->used)
         return NULL;
 #if CETTA_BUILD_WITH_RUNTIME_STATS

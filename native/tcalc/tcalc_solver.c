@@ -129,6 +129,7 @@ struct tr_ctx {
                             as a judgment has it, and as an operand of a proof */
   term_record *read;  /* [capread]: the terms read, each after its arguments; the first is none */
   size_t nread, capread;
+  size_t prefix_read; /* prefix of `read` already committed in an active monotone root prefix */
   TcOldPlaces left;   /* what `read` has left for a reader who looked at the half of a number (half_of) */
   uint64_t recorded;  /* the terms read so far, each with its arguments: an application may have any
                          number of them, so the growth bounds count both */
@@ -152,6 +153,7 @@ struct tr_ctx {
   uint32_t pair_sym;  /* cached symbol id for binary "pair" if declared, else TR_NIL */
   uint32_t fst_sym;   /* cached symbol id for unary "fst" if declared, else TR_NIL */
   uint32_t snd_sym;   /* cached symbol id for unary "snd" if declared, else TR_NIL */
+  uint32_t quote_sym, drop_sym; /* private unary operations, zero until read */
   uint32_t loose_sym; /* the operator of a loose index in the first-order reading (nosol_read) */
   tr_term tuple_name; /* the head of the operators of tuples, or TR_NONE until it is needed */
   uint64_t pc_steps;  /* the work of the check that knows patterns so far (PC_TICK) */
@@ -195,10 +197,11 @@ enum {
   BF_APPLY_UNDER = 1u << 5, /* such an application below a binder */
   BF_APPLY0      = 1u << 6, /* a parameterless application "(@apply x)", or "(@apply)" */
   BF_APPLY_OTHER = 1u << 7, /* an application of an unknown that is not to distinct indices: no pattern */
-  BF_NAMED_TUPLE = 1u << 8  /* a tuple whose name stands before its fields */
+  BF_NAMED_TUPLE = 1u << 8, /* a tuple whose name stands before its fields */
+  BF_INVERSE     = 1u << 9  /* the mutually inverse unary operations */
 };
-#define BF_HOST (BF_BARE_UNDER | BF_TEXT | BF_APPLY0)
-#define BF_BINDER (BF_BARE_UNDER | BF_APPLY_UNDER | BF_TEXT | BF_APPLY0)
+#define BF_HOST (BF_BARE_UNDER | BF_TEXT | BF_APPLY0 | BF_INVERSE)
+#define BF_BINDER (BF_BARE_UNDER | BF_APPLY_UNDER | BF_TEXT | BF_APPLY0 | BF_INVERSE)
 /* Recursion bound of the host routines that go below binders. The x86-64 images stop at 256 and
  * hand deeper terms to the host. */
 #define TR_BINDER_DEPTH 2048u
@@ -368,7 +371,7 @@ static bool is_text_symbol(const tr_ctx *c, uint32_t sym) {
 }
 
 /* The forms the solver looks at: BF_NAMED_TUPLE is about how a term is written. */
-static uint8_t BFL(const tr_ctx *c, tr_term t) { return (uint8_t)REC(c, t)->bflags; }
+static uint16_t BFL(const tr_ctx *c, tr_term t) { return REC(c, t)->bflags; }
 
 static bool node_is_unknown(const tr_node *n) { return n->kind == TR_VAR || n->kind == TR_LOCAL; }
 
@@ -422,6 +425,8 @@ static uint16_t binder_flags(const tr_ctx *c, const tr_node *n, const tr_term *a
   } else if (is_text_symbol(c, sym)) {
     f |= BF_TEXT;
     if (!(n->nargs == 1 && node_is_unknown(ND(c, args[0])))) f |= BF_TEXT_BAD;
+  } else if (sym == c->quote_sym || sym == c->drop_sym) {
+    f |= BF_INVERSE;
   } else if (names_tuple(c, sym, n->nargs, args)) {
     f |= BF_NAMED_TUPLE;
   }
@@ -496,6 +501,7 @@ static bool record(tr_ctx *c, tr_term t, tr_kind kind, uint64_t val, uint32_t na
 #endif
   if (c->has_bflags || kind == TR_LAM ||
       (kind == TR_APP && (is_apply_symbol(c, (uint32_t)val) || is_text_symbol(c, (uint32_t)val) ||
+                          val == c->quote_sym || val == c->drop_sym ||
                           names_tuple(c, (uint32_t)val, nargs, args))))
     binder_flags_fill(c, c->nread - 1);
   return true;
@@ -647,9 +653,11 @@ static void after_collection(TcTermReader *reader) {
   tr_ctx *c = (tr_ctx *)reader;
   const TcTerms *terms = c->terms;
 #define KEPT(t) ((t) < terms->nodes && terms->node[t].kind != TC_RECYCLED_NODE)
-  size_t kept = 1;
+  size_t start = (terms->last_collect_preserved_prefix && c->prefix_read >= 1 && c->prefix_read <= c->nread)
+      ? c->prefix_read : 1;
+  size_t kept = start;
   tc_memory_forget(&c->left);
-  for (size_t i = 1; i < c->nread; i++) {
+  for (size_t i = start; i < c->nread; i++) {
     term_record r = c->read[i];
     bool stays = KEPT(r.term);
     if (stays && r.node.nargs)
@@ -661,6 +669,7 @@ static void after_collection(TcTermReader *reader) {
     if (stays) c->read[kept++] = r;
   }
   c->nread = kept;
+  c->prefix_read = terms->last_collect_has_prefix ? kept : 1;
   for (uint32_t i = 1; i < c->nsyms; i++)
     if (c->syms[i].head != TR_NIL && !KEPT(c->syms[i].head)) c->syms[i].head = TR_NIL;
   if (!KEPT(c->tuple_name)) c->tuple_name = TR_NONE;
@@ -675,8 +684,9 @@ static void after_collection(TcTermReader *reader) {
 }
 
 static tr_ctx *context_on(TcTerms *terms, bool own_terms, bool by_fields) {
-  tr_ctx *c = xcalloc(1, sizeof *c);
   if (!terms) tc_out_of_memory();
+  if (!tc_has_item_offsets(terms)) return NULL;
+  tr_ctx *c = xcalloc(1, sizeof *c);
   c->reader = (TcTermReader){terms->readers, after_collection};
   terms->readers = &c->reader;
   c->terms = terms;
@@ -690,6 +700,7 @@ static tr_ctx *context_on(TcTerms *terms, bool own_terms, bool by_fields) {
   for (uint32_t k = 0; k < TC_X86_HO_MAX_ARITY + 2; k++) c->apply_syms[k] = TR_NIL;
   if (!reserve_places(c, 1) || !reserve_record(c)) tc_out_of_memory();
   c->read[c->nread++] = (term_record){.node.kind = 0xff};
+  c->prefix_read = 1;
   symbol_entry(c, "", 0, TR_NONE);
   return c;
 }
@@ -760,6 +771,26 @@ static uint32_t operator_at(tr_ctx *c, const char *name, uint32_t arity, tr_term
   size_t j = (size_t)mix(c->syms[op].hash, arity) & (c->capsymtab - 1);
   while (c->symtab[j]) j = (j + 1) & (c->capsymtab - 1);
   return c->symtab[j] = op;
+}
+
+/* Symbol IDs for these operations use private heads. A field whose value
+ * is the ordinary symbol @ or * is still data after substitution. */
+static uint32_t unary_operator(tr_ctx *c, TcBinderTag tag, tr_term head) {
+  uint32_t *op = tag == TC_BINDER_QUOTE ? &c->quote_sym : &c->drop_sym;
+  if (!*op) {
+    if (!head) head = form_mark(c, tag);
+    if (!head) return 0;
+    *op = operator_at(c, tag == TC_BINDER_QUOTE ? "@" : "*", 1, head);
+  }
+  return *op;
+}
+
+static TcBinderTag unary_tag(const tr_ctx *c, tr_term t) {
+  const tr_node *n = ND(c, t);
+  if (n->kind != TR_APP || n->nargs != 1) return TC_SYNTAX;
+  if (n->val == c->quote_sym) return TC_BINDER_QUOTE;
+  if (n->val == c->drop_sym) return TC_BINDER_DROP;
+  return TC_SYNTAX;
 }
 
 static uint32_t loose_symbol(tr_ctx *c) {
@@ -877,9 +908,10 @@ static bool term_shape(tr_ctx *c, tr_term t, bool operand, shape *out) {
   const TcNode *number = &terms->node[item[1]];
   uint64_t index = number->kind == TC_INTEGER && number->value >= 0 ? (uint64_t)number->value : UINT64_MAX;
   switch (head->value) {
-  case TC_QUOTE: case TC_ACTIVATE:
-    *out = (shape){TR_APP, operator_at(c, head->value == TC_QUOTE ? "@" : "*", 1, item[0]), 1, 1, true};
-    return true;
+  case TC_BINDER_QUOTE:
+  case TC_BINDER_DROP:
+    *out = (shape){TR_APP, unary_operator(c, (TcBinderTag)head->value, item[0]), 1, 1, true};
+    return out->val != 0;
   case TC_BINDER_LAMBDA: *out = (shape){TR_LAM, 0, 1, 1, true}; return true;
   case TC_BINDER_TEXT: *out = (shape){TR_APP, named_operator(c, "@text", 1, item[0]), 1, 1, true}; return true;
   case TC_BINDER_INDEX: *out = (shape){TR_BVAR, index, 0, 0, true}; return index != UINT64_MAX;
@@ -1617,8 +1649,8 @@ struct tr_state {
   /* Binder forms (BF_*) committed so far: of the bindings and disequations, and of the atoms.
    * seen_loose: one of them has a loose index. seen_bind_lam: a binding or disequation has a
    * binder. A firing consults them to choose its routines. */
-  uint8_t seen_bind_bf;
-  uint8_t seen_atom_bf;
+  uint16_t seen_bind_bf;
+  uint16_t seen_atom_bf;
   bool seen_loose;
   bool seen_bind_lam;
   bool firing_binders; /* the firing in progress is decided by the binder-aware host routines */
@@ -1633,7 +1665,7 @@ struct tr_state {
    * forms of the terms it decides with; and the pairs its guards rest on being one term (or a
    * pattern with wildcards matching an atom), which the check verifies. */
   bool text_in_play;
-  uint8_t firing_bf;
+  uint16_t firing_bf;
   tr_rec *recs;
   size_t nrecs, caprecs;
 };
@@ -2585,6 +2617,17 @@ static tr_term deref_rec(const tr_state *s, tr_term t, uint32_t bd, uint32_t dep
       t = lift_c(c, b, bd);
       continue;
     }
+    if (c->binder_nodes && n->kind == TR_APP && n->nargs == 1 &&
+        (n->val == c->quote_sym || n->val == c->drop_sym)) {
+      /* A solution can expose an inverse right below this node. Keep
+       * binder depth unchanged. Rebuilding the boundary cancels once. */
+      uint32_t op = (uint32_t)n->val;
+      tr_term child = ARG(c, t, 0);
+      if (!(ND(c, child)->flags & (TR_FLAG_OPEN | TR_FLAG_HAS_APPLY))) return t;
+      tr_term value = deref_rec(s, child, bd, depth + 1);
+      if (value == child || s->budget_hit) return t;
+      return tr_app(c, op, &value);
+    }
     if (c->binder_nodes && n->kind == TR_APP && n->nargs == 1 && is_text_symbol(c, (uint32_t)n->val)) {
       uint32_t sym = (uint32_t)n->val;
       tr_term a0 = ARG(c, t, 0);
@@ -3377,6 +3420,44 @@ static bool is_apply_app(const tr_ctx *c, tr_term t) {
   return n->kind == TR_APP && n->nargs >= 1 && is_apply_symbol(c, (uint32_t)n->val);
 }
 
+/* Move a word of inverse constructors across an equation only to
+ * expose a flexible head. For example @X = p iff X = *p. Moving the
+ * prefix on a rigid side instead could hide the variable to solve.
+ * The two sides stay in their original scope. */
+static bool move_unary(tr_ctx *c, tr_term *side, tr_term *opposite) {
+  TcBinderTag outer = unary_tag(c, *side);
+  if (!outer) return true;
+  tr_term base = *side;
+  uint32_t count = 0;
+  do {
+    if (nest_past(++count)) return false;
+    base = ARG(c, base, 0);
+  } while (unary_tag(c, base) == outer);
+  const tr_node *n = ND(c, base);
+  if (!node_is_unknown(n) && !is_apply_app(c, base) &&
+      !(n->kind == TR_APP && is_text_symbol(c, (uint32_t)n->val))) return true;
+  uint32_t op = unary_operator(c, tc_inverse_tag(outer), TR_NONE);
+  if (!op) return false;
+  tr_term target = *opposite;
+  for (uint32_t i = 0; i < count; ++i) {
+    target = tr_app(c, op, &target);
+    if (!target) return false;
+  }
+  *side = base;
+  *opposite = target;
+  return true;
+}
+
+static bool expose_unary(tr_ctx *c, tr_term *x, tr_term *y) {
+  if (!c->quote_sym && !c->drop_sym) return true;
+  if (!((BFL(c, *x) | BFL(c, *y)) & BF_INVERSE)) return true;
+  if (unary_tag(c, *x) == unary_tag(c, *y) ||
+      node_is_unknown(ND(c, *x)) || node_is_unknown(ND(c, *y))) return true;
+  tr_term before = *x;
+  if (!move_unary(c, x, y)) return false;
+  return *x != before || move_unary(c, y, x);
+}
+
 static int ho_unify_rec_c(tr_state *s, ho_pending *pending, tr_term a, tr_term b,
                           uint32_t depth, uint32_t rdepth) {
   if (nest_past(rdepth)) return TC_X86_NEEDS_HOST;
@@ -3390,6 +3471,7 @@ static int ho_unify_rec_c(tr_state *s, ho_pending *pending, tr_term a, tr_term b
     int sm = ho_same_rec_c(s, x, y, depth, 0);
     if (sm < 0 || sm == TC_X86_TRUE) return sm;
   }
+  if (!expose_unary(c, &x, &y)) return TC_X86_NEEDS_HOST;
   uint32_t ys[TC_X86_HO_MAX_ARITY], zs[TC_X86_HO_MAX_ARITY];
   uint32_t ar1 = 0, ar2 = 0;
   bool m1 = false, m2 = false;
@@ -4903,7 +4985,7 @@ typedef struct {
 static tr_term nosol_read(nosol *x, tr_term t, uint32_t d, uint32_t rd) {
   tr_ctx *c = x->s->ctx;
   const tr_node *n = ND(c, t);
-  if (!(n->flags & TR_FLAG_HAS_APPLY) && !(BFL(c, t) & BF_TEXT) && n->loose_bvar < 65535u &&
+  if (!(n->flags & TR_FLAG_HAS_APPLY) && !(BFL(c, t) & (BF_TEXT | BF_INVERSE)) && n->loose_bvar < 65535u &&
       n->loose_bvar <= d)
     return t;
   if (nest_past(rd)) {
@@ -4926,8 +5008,12 @@ static tr_term nosol_read(nosol *x, tr_term t, uint32_t d, uint32_t rd) {
     return out;
   }
   uint32_t sym = (uint32_t)n->val, k = n->nargs;
-  if (is_text_symbol(c, sym) ||
-      (is_apply_symbol(c, sym) && k >= 1 && !(k >= 2 && rigid_head_node(c, ND(c, ARG(c, t, 0)))))) {
+  /* Substitution can expose a cancelling quote/drop pair. Like an
+   * application with a flexible head, that subterm has no fixed shape.
+   * Keep the rigid positions elsewhere, including their binder slots. */
+  if (unary_tag(c, t) || is_text_symbol(c, sym) ||
+      (is_apply_symbol(c, sym) && k >= 1 &&
+       !(k >= 2 && !unary_tag(c, ARG(c, t, 0)) && rigid_head_node(c, ND(c, ARG(c, t, 0)))))) {
     out = tr_local(c, NOSOL_PLACE + x->places++);
     dag_memo_put(&x->read, key, out);
     return out;
@@ -5559,6 +5645,7 @@ static int pc_unify(const tr_state *lv, tr_ctx *c, pc_eqs *eqs, pc_binds *mu) {
     }
     pc_eq e = eqs->v[--eqs->n];
     if (e.a == e.b) continue;
+    if (!expose_unary(c, &e.a, &e.b)) return PC_UNKNOWN;
     tr_term x = TR_NONE, w = TR_NONE;
     uint64_t ys_stk[32], zs_stk[32];
     uint32_t ka = pc_flex_app(c, e.a) ? ND(c, e.a)->nargs - 1 : 0, kb = pc_flex_app(c, e.b) ? ND(c, e.b)->nargs - 1 : 0;
@@ -5972,7 +6059,7 @@ static bool general_checked_c(tr_state *s, const tr_eq *eqs, size_t neqs,
 }
 
 /* The binder forms the first-order reading of the solver leaves out: anything but a plain unknown. */
-#define BF_NOT_FIRST_ORDER ((uint8_t)~BF_BARE)
+#define BF_NOT_FIRST_ORDER ((uint16_t)~(BF_BARE | BF_NAMED_TUPLE))
 
 /* The solver found no solution of a = b: is there none? inside: the solver stayed inside what it
  * solves. With function laws, pair laws, rational trees, equality bubbles or a rewriting theory
@@ -5991,9 +6078,9 @@ static bool refuted(tr_state *s, tr_term a, tr_term b, bool inside) {
   bool trusted = inside && !s->text_in_play;
   if (s->eta_enabled || s->pair_eta_enabled || s->normalize) return trusted;
   const tr_ctx *c = s->ctx;
-  uint8_t bf = BFL(c, a) | BFL(c, b) | s->seen_bind_bf | s->firing_bf;
+  uint16_t bf = BFL(c, a) | BFL(c, b) | s->seen_bind_bf | s->firing_bf;
   if (!s->firing_binders && !(bf & BF_NOT_FIRST_ORDER)) return true;
-  if (!s->text_in_play && !((BFL(c, a) | BFL(c, b)) & BF_TEXT) && nosol_clash(s, a, b, 0, 0)) return true;
+  if (!(bf & BF_INVERSE) && !s->text_in_play && !((BFL(c, a) | BFL(c, b)) & BF_TEXT) && nosol_clash(s, a, b, 0, 0)) return true;
   /* The checks read a copied value as it stands: with unknowns in it, they speak for some values. */
   bool copied = s->copied;
   s->copied = false;
@@ -8615,8 +8702,8 @@ static tr_verdict decide_run(tr_state *s, const tr_firing *f, const tr_firing_ex
 
   bool ok = (uint64_t)s->nnames + f->fresh <= UINT32_MAX && f->locals < TR_LOCAL_BIT;
   tr_backend entry_backend = s->backend;
-  uint8_t dec_bf = 0, make_bf = 0; /* binder forms of the terms the decision reads; of the made labels */
-  uint8_t pos_bf = 0;              /* of the terms the solver makes one: patterns, atoms used, told pairs */
+  uint16_t dec_bf = 0, make_bf = 0; /* binder forms of the terms the decision reads; of the made labels */
+  uint16_t pos_bf = 0;              /* of the terms the solver makes one: patterns, atoms used, told pairs */
   uint8_t dec_flags = 0;
   bool dec_loose = false;
   opening o = {f->locals, s->nnames, f->fresh, 0};
@@ -8720,7 +8807,7 @@ static tr_verdict decide_run(tr_state *s, const tr_firing *f, const tr_firing_ex
     /* A text marker is around one unknown. The rational-tree and equality-bubble profiles have no
      * reading for a plain unknown below a binder. */
     if (((dec_bf | make_bf) & BF_TEXT_BAD) ||
-        (eq_needed && ((dec_bf | make_bf) & (BF_BARE_UNDER | BF_TEXT))))
+        (eq_needed && ((dec_bf | make_bf) & (BF_BARE_UNDER | BF_TEXT | BF_INVERSE))))
       ok = false;
   }
   /* The x86-64 images and the DAG routines read every unknown as text. That differs from the

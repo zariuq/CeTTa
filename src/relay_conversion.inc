@@ -3,12 +3,19 @@
  * types and opaque eliminators compares matching heads and their spines.
  * There is no eta rewrite on arbitrary programs or on quoted syntax. */
 
-static Atom *typed_operator(Typing *c, Atom *name) {
+static Atom *typed_operator(Typing *c, const Local *ctx, Atom *term) {
+    Atom *name = arg(term, 0);
     Family *f = family(c, name);
-    if (f) return f->type;
+    if (f) {
+        f = instance_at(c, ctx, f, term);
+        return f ? f->type : NULL;
+    }
     for (f = c->families; f; f = f->older) {
         Constructor *k = constructor(f, name);
-        if (k) return k->type;
+        if (k) {
+            Family *at = instance_at(c, ctx, f, term);
+            return at ? at->constructors[k - f->constructors].type : NULL;
+        }
     }
     return NULL;
 }
@@ -93,6 +100,8 @@ static bool compare_fold(Typing *c, const Local *ctx, Atom *x, Atom *y) {
     Family *f = family(c, arg(x, 1));
     if (!f || !atom_eq(arg(x, 1), arg(y, 1))) return false;
     Atom *params = arg(x, 2);
+    f = instance_at(c, ctx, f, params);
+    if (!f) return false;
     Atom *tail = compare_spine(c, ctx, f->type, params, arg(y, 2));
     unsigned n = f->arity - f->parameters;
     Atom *general = head_spine(c, f->name, params, n);
@@ -100,7 +109,8 @@ static bool compare_fold(Typing *c, const Local *ctx, Atom *x, Atom *y) {
         return false;
     for (unsigned i = 0; i < f->size; ++i) {
         Constructor *k = &f->constructors[i];
-        Atom *a = method(arg(x, 4), k->name), *b = method(arg(y, 4), k->name);
+        Atom *a = method_at(arg(x, 4), k->name, NULL);
+        Atom *b = method_at(arg(y, 4), k->name, NULL);
         Atom *type = method_type(c, f, k, params, arg(x, 3));
         if (!equal_at(c, ctx, type, a, b)) return false;
     }
@@ -169,6 +179,11 @@ static bool convert(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
     }
     if (form(x, "J", 6)) return compare_path(c, ctx, x, y);
     if (form(x, "IndG", 6)) return compare_fold(c, ctx, x, y);
+    if (form(x, "+", 2) && available(c, arg(x, 0))) {
+        Atom *number = sym(c, "Number");
+        return equal_at(c, ctx, number, arg(x, 1), arg(y, 1)) &&
+               equal_at(c, ctx, number, arg(x, 2), arg(y, 2));
+    }
     if (form(x, "quote", 1)) return false; /* only literal equality above */
     if (form(x, "Code", 1)) return same(c, ctx, arg(x, 1), arg(y, 1));
     if (form(x, "CodeApp", 2))
@@ -176,7 +191,7 @@ static bool convert(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
                convert(c, ctx, NULL, arg(x, 2), arg(y, 2));
     if (form(x, "Unquote", 1) || form(x, "Fst", 1) || form(x, "Snd", 1))
         return convert(c, ctx, NULL, arg(x, 1), arg(y, 1));
-    return compare_spine(c, ctx, typed_operator(c, arg(x, 0)), x, y) != NULL;
+    return compare_spine(c, ctx, typed_operator(c, ctx, x), x, y) != NULL;
 }
 
 static bool same(Typing *c, const Local *ctx, Atom *a, Atom *b) {

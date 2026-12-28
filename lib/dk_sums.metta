@@ -60,7 +60,7 @@
 (= (dk-sums:told $left $right)
    (let $line (dk-sums:line $left $right)
      (case (dk-sums:longer $left $right)
-       (((Arrow $l $r) (let $other (dk-sums:line $l $r) ($line $other))) ($_ ($line))))))
+       (((Arrow $l $r) (let $other (dk-sums:line $l $r) (append $line $other))) ($_ $line)))))
 (= (dk-sums:longer $left $right)
    (let ($f $args) (dk-session:spine $left ())
      (if (not (dk-sums:is-symbol $f)) none
@@ -81,7 +81,7 @@
 (= (dk-sums:line $left $right)
    (let* (($_new (dk-session:new-line)) ($_none (change-state! &dk-sums:open ())) ($p (dk-sums:marked $left))
           ($l (dk-sums:fired $p)) ($_taken (dk-sums:take-all)) ($_closed (dk-sums:close)))
-     (dk-session:line-for $l $right)))
+     (dk-session:lines-for $l $right)))
 
 ; ---- The sums of a rule that have parts to be taken: (Open C K E PARTS ENV), where E is a flat sum of the
 ; size K and PARTS are the patterns that are left for it. ENV has the variables that are bound around it.

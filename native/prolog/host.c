@@ -1,7 +1,7 @@
 /* What a program asks of the host: hashes, processes, regular expressions, random
  * numbers, and how much time and memory it has used. */
 #define _GNU_SOURCE
-#include "activation.h"
+#include "streams.h"
 #include "atoms.h"
 #include "petta_runtime.h"
 #include "native_sha256.h"
@@ -125,20 +125,41 @@ static bool sha_hash(Pl *p, const PlCall *call) {
  * Starting a process is an effect. It goes on after a failure of what comes
  * next and after the end of the session. */
 typedef struct PlProcess {
+    PlOpaque is;
     pid_t pid;
     bool ignored; /* the program does not know its number */
+    uint64_t pipe_id; /* a stream owns the wait until its close */
     struct PlProcess *next;
 } PlProcess;
 
+/* The suspended wait holds this particular launch. After one waiter
+ * consumes its result an old request cannot collect a reused pid. */
+static size_t child_display(const void *x, char *out, size_t cap) {
+    return (size_t)snprintf(out, cap, "<process>(%" PRIu64 ")", ((const PlOpaque *)x)->id);
+}
+static Atom *child_inspect(const void *x, Arena *a) {
+    (void)x;
+    return atom_symbol(a, "PrologProcess");
+}
+static size_t child_bytes(const void *x) {
+    (void)x;
+    return sizeof(PlProcess);
+}
+static const CettaStructuralClass process_type = {
+    "PrologProcess", pl_opaque_retain, pl_opaque_release, pl_opaque_equal, pl_opaque_order,
+    pl_opaque_hash, child_display, child_inspect, child_bytes
+};
 static void forget(PlProcess **link) {
     PlProcess *child = *link;
     *link = child->next;
-    free(child);
+    pl_opaque_release(child);
 }
 /* Of those that have ended, the system still remembers how. */
 static void release_ended(Pl *p, bool every) {
     for (PlProcess **link = &p->processes; *link;) {
-        bool ended = (every || (*link)->ignored) && waitpid((*link)->pid, NULL, WNOHANG);
+        bool orphan = (*link)->ignored && !(*link)->pipe_id &&
+                      atomic_load_explicit(&(*link)->is.holds, memory_order_acquire) == 1;
+        bool ended = (every || orphan) && waitpid((*link)->pid, NULL, WNOHANG);
         if (ended || every)
             forget(link);
         else
@@ -161,10 +182,14 @@ static pid_t await(Pl *p, pid_t pid, double limit, int *status) {
     double end = pl_seconds() + limit;
     for (double pause = 1e-4;; pause = pause < 1e-2 ? 2 * pause : pause) {
         double left = end - pl_seconds();
-        bool interruptible = p && (p->heeded || pl_wake_deadline(p));
+        bool interruptible = p && (p->heeded || pl_wake_deadline(p) || p->run.worker || p->workers);
         pid_t got = waitpid(pid, status, isinf(limit) && !interruptible ? 0 : WNOHANG);
         if (got > 0 || (got < 0 && errno != EINTR) || (!got && left <= 0))
             return got;
+        if (!got && p && pl_work_sleep(p, fmin(end, pl_seconds() + 0.01))) {
+            errno = EINTR;
+            return -1;
+        }
         if (!got && pl_wait(p, NULL, 0, fmin(left, pause)) < 0) {
             errno = EINTR;
             return -1;
@@ -179,6 +204,46 @@ static Atom *outcome(Pl *p, int status) {
 static bool process_number(Pl *p, Atom *x, int64_t *pid) {
     return pl_int_argument(p, x, pid) && (*pid > 0 || pl_atom_domain(p, "not_less_than_one", x));
 }
+/* Only the wait may be retried. Launch, the process identity and the
+ * absolute deadline survive a handoff, collection or interruption. */
+static bool request_result(Pl *p, const PlCall *call, PlProcess *child, Atom *out, double limit) {
+    const Goal *g = call->goal;
+    Goal *wait = pl_goal(p, WAIT_PROCESS, p->run.asked ? p->run.asked : g->next, g->handler, g->cut);
+    wait->work.result = out;
+    wait->work.remaining = pl_require_atom(atom_structural(&p->run.scan->terms, child));
+    wait->work.deadline = pl_seconds() + limit;
+    p->run.asked = wait;
+    return true;
+}
+bool pl_process_step(Pl *p, Goal *g) {
+    PlProcess *child = g->work.remaining->ground.ptr;
+    PlProcess **link = &p->processes;
+    while (*link && *link != child)
+        link = &(*link)->next;
+    p->context = !g->work.result ? "close" : child->ignored ? "$process_create" : "$process_wait";
+    p->context_arity = g->work.result ? 3 : 1;
+    int status = 0;
+    double left = fmax(0, g->work.deadline - pl_seconds());
+    errno = ECHILD;
+    pid_t got = *link ? await(p, child->pid, left, &status) : -1;
+    if (got < 0 && errno == EINTR) {
+        p->run.todo = g;
+        return true;
+    }
+    if (got < 0)
+        return pl_because(p, strerror(errno));
+    if (!got)
+        return meet(p, g->work.result, pl_symbol_atom(p, "timeout"));
+    bool implicit = child->ignored;
+    forget(link);
+    if (!g->work.result)
+        return true;
+    if (!implicit)
+        return meet(p, g->work.result, outcome(p, status));
+    return !status || pl_error(p, "process_error", pl_symbol_spelling(p, atom_symbol_register_id(g->work.result)),
+                               pl_fault_culprit(p, outcome(p, status)));
+}
+
 /* '$process_wait'(+Pid, -Status, +Options): the status is timeout for a process
  * that still runs after so many seconds. */
 static bool process_wait(Pl *p, const PlCall *call) {
@@ -205,22 +270,8 @@ static bool process_wait(Pl *p, const PlCall *call) {
     PlProcess **link = &p->processes;
     while (*link && ((*link)->ignored || (*link)->pid != pid))
         link = &(*link)->next;
-    int status = 0;
-    double end = pl_seconds() + limit;
-    errno = ECHILD;
-    pid_t got = *link ? await(p, (pid_t)pid, limit, &status) : -1;
-    if (got < 0 && errno == EINTR) {
-        Atom *left = pl_term(p, "timeout", isinf(limit) ? pl_symbol_atom(p, "infinite")
-                                                        : pl_float_atom(p, fmax(end - pl_seconds(), 0)));
-        return pl_replace_call(p, call, pl_term(p, "$process_wait", call->args[0], call->args[1],
-                                                pl_atom_list(p, &left, 1, NULL)));
-    }
-    if (got < 0)
-        return pl_because(p, strerror(errno));
-    if (!got)
-        return meet(p, call->args[1], pl_symbol_atom(p, "timeout"));
-    forget(link);
-    return meet(p, call->args[1], outcome(p, status));
+    return *link ? request_result(p, call, *link, call->args[1], limit)
+                 : pl_because(p, strerror(ECHILD));
 }
 
 static bool signal_number(Pl *p, Atom *x, int *number) {
@@ -420,6 +471,119 @@ static char **environment(Pl *p, char *words, size_t n) {
     list[k] = NULL;
     return list;
 }
+/* Complete all fallible setup before publishing a process or stream.
+ * The launch report belongs only to the parent and the child setup. */
+static bool launch(Pl *p, Atom *source, Name program, char **args, char **variables,
+                   Start s, Stream *channel) {
+    release_ended(p, false);
+    int fd[3];
+    for (int i = 0; i < 3; ++i) {
+        if (channel && i == (int)channel->reads) {
+            fd[i] = -1;
+            continue;
+        }
+        if (i && s.io[i] && fflush(s.io[i]))
+            return pl_because(p, strerror(errno));
+        fd[i] = s.io[i] ? fileno(s.io[i]) : -1;
+    }
+    if (p->last_process == UINT64_MAX)
+        pl_exhausted();
+    PlProcess *child = malloc(sizeof(*child));
+    if (!child)
+        pl_exhausted();
+    int data[2], other = -1;
+    if (channel) {
+        if (pipe2(data, O_CLOEXEC)) {
+            free(child);
+            return pl_error(p, "resource_error", "open_streams", NULL);
+        }
+        other = fd[channel->reads] = data[channel->reads];
+        int parent = data[!channel->reads];
+        channel->file = fdopen(parent, channel->reads ? "rb" : "wb");
+        if (!channel->file) {
+            close(other);
+            close(parent);
+            free(child);
+            pl_exhausted();
+        }
+    }
+    int report[2], sink = fd[1] < 0 || fd[2] < 0 ? open("/dev/null", O_WRONLY | O_CLOEXEC) : 0;
+    if (sink < 0 || pipe2(report, O_CLOEXEC)) {
+        int why = errno;
+        if (channel) {
+            close(other);
+            fclose(channel->file);
+        }
+        if (sink > 0)
+            close(sink);
+        free(child);
+        return pl_because(p, strerror(why));
+    }
+    pid_t pid = cetta_proc_spawn_child(program, args, variables, s.place, fd[0], fd[1] < 0 ? sink : fd[1],
+                                 fd[2] < 0 ? sink : fd[2], report[1],
+                                 s.detached ? CETTA_PROC_NEW_SESSION : CETTA_PROC_SAME_GROUP);
+    int why = errno, stop[2] = {0};
+    close(report[1]);
+    if (channel)
+        close(other);
+    if (sink > 0)
+        close(sink);
+    if (pid > 0 && s.priority != SAME_PRIORITY)
+        setpriority(PRIO_PROCESS, (id_t)pid, (int)s.priority);
+    ssize_t n;
+    do
+        n = read(report[0], stop, sizeof(stop));
+    while (n < 0 && errno == EINTR);
+    close(report[0]);
+    if (pid < 0) {
+        if (channel)
+            fclose(channel->file);
+        free(child);
+        pl_error(p, "resource_error", "processes", NULL);
+        return pl_because(p, strerror(why));
+    }
+    *child = (PlProcess){.is = {.type = &process_type, .space = pl_space_identity(p),
+                                .id = ++p->last_process},
+                         .pid = pid, .ignored = !s.pid, .next = p->processes};
+    atomic_init(&child->is.holds, 1);
+    p->processes = child;
+    int status = 0;
+    if (n) {
+        /* The program did not start. */
+        await(NULL, pid, INFINITY, &status);
+        forget(&p->processes);
+        if (channel)
+            fclose(channel->file);
+        if (stop[0] == CETTA_PROC_CHILD_EXEC && stop[1] == ENOENT)
+            pl_atom_existence(p, "source_sink", source);
+        else if (stop[0] == CETTA_PROC_CHILD_EXEC && stop[1] == EACCES)
+            pl_atom_permission(p, "execute", "source_sink", source);
+        return pl_because(p, strerror(stop[1]));
+    }
+    if (channel)
+        child->pipe_id = p->stream_id + 1;
+    return true;
+}
+
+bool pl_command_pipe(Pl *p, Name command, Atom *source, Stream *channel) {
+    Start s = {.place = ".", .priority = SAME_PRIORITY,
+               .io = {p->user[PL_USER_INPUT]->file, p->user[PL_USER_OUTPUT]->file, p->err}};
+    char *args[] = {"sh", "-c", (char *)command, NULL};
+    return launch(p, source, "/bin/sh", args, environ, s, channel);
+}
+
+/* A command's exit code is not an output error. A waiter may suspend
+ * after its descriptor has been closed, including on each end of a pair. */
+void pl_pipe_closed(Pl *p, const PlCall *call, uint64_t id) {
+    for (PlProcess *child = p->processes; child; child = child->next)
+        if (child->pipe_id == id) {
+            child->pipe_id = 0;
+            if (call)
+                request_result(p, call, child, NULL, INFINITY);
+            break;
+        }
+}
+
 static bool start_process(Pl *p, const PlCall *call, PlText *words) {
     Name program = pl_system_text(p, call->args[0], 0, "string");
     Start s = {.place = ".", .inherits = true, .priority = SAME_PRIORITY};
@@ -434,64 +598,14 @@ static bool start_process(Pl *p, const PlCall *call, PlText *words) {
     char **variables = !s.variables ? environ
                        : s.inherits ? environment(p, word, n_variables)
                                     : take_words(p, &word, n_variables, 0);
-    release_ended(p, false);
-    int fd[3];
-    for (int i = 0; i < 3; ++i) {
-        if (i && s.io[i] && fflush(s.io[i]))
-            return pl_because(p, strerror(errno));
-        fd[i] = s.io[i] ? fileno(s.io[i]) : -1;
-    }
-    PlProcess *child = malloc(sizeof(*child));
-    if (!child)
-        pl_exhausted();
-    int report[2], sink = fd[1] < 0 || fd[2] < 0 ? open("/dev/null", O_WRONLY | O_CLOEXEC) : 0;
-    if (sink < 0 || pipe2(report, O_CLOEXEC)) {
-        int why = errno;
-        if (sink > 0)
-            close(sink);
-        free(child);
-        return pl_because(p, strerror(why));
-    }
-    pid_t pid = cetta_proc_spawn_child(program, args, variables, s.place, fd[0], fd[1] < 0 ? sink : fd[1],
-                                 fd[2] < 0 ? sink : fd[2], report[1],
-                                 s.detached ? CETTA_PROC_NEW_SESSION : CETTA_PROC_SAME_GROUP);
-    int why = errno, stop[2] = {0};
-    close(report[1]);
-    if (sink > 0)
-        close(sink);
-    if (pid > 0 && s.priority != SAME_PRIORITY)
-        setpriority(PRIO_PROCESS, (id_t)pid, (int)s.priority);
-    ssize_t n;
-    do
-        n = read(report[0], stop, sizeof(stop));
-    while (n < 0 && errno == EINTR);
-    close(report[0]);
-    if (pid < 0) {
-        free(child);
-        pl_error(p, "resource_error", "processes", NULL);
-        return pl_because(p, strerror(why));
-    }
-    *child = (PlProcess){.pid = pid, .ignored = !s.pid, .next = p->processes};
-    p->processes = child;
-    int status = 0;
-    if (n) {
-        /* The program did not start. */
-        await(NULL, pid, INFINITY, &status);
-        forget(&p->processes);
-        if (stop[0] == CETTA_PROC_CHILD_EXEC && stop[1] == ENOENT)
-            pl_atom_existence(p, "source_sink", call->args[0]);
-        else if (stop[0] == CETTA_PROC_CHILD_EXEC && stop[1] == EACCES)
-            pl_atom_permission(p, "execute", "source_sink", call->args[0]);
-        return pl_because(p, strerror(stop[1]));
-    }
+    if (!launch(p, call->args[0], program, args, variables, s, NULL))
+        return false;
+    PlProcess *child = p->processes;
     if (s.pid)
-        return meet(p, s.pid, pl_integer_atom(p, pid));
+        return meet(p, s.pid, pl_integer_atom(p, child->pid));
     if (s.detached)
         return true;
-    if (await(NULL, pid, INFINITY, &status) < 0)
-        return pl_because(p, strerror(errno));
-    forget(&p->processes);
-    return !status || pl_error(p, "process_error", program, pl_fault_culprit(p, outcome(p, status)));
+    return request_result(p, call, child, pl_symbol_atom(p, program), INFINITY);
 }
 /* '$process_create'(+Program, +Arguments, +Options): the program is the path of a
  * file. Unless an option asks for the number of the process it has to end well. */
@@ -642,16 +756,18 @@ double pl_thread_cputime(void) {
 }
 /* An atom sweep updates the session's view of live names. The backing
  * symbol table retains their identities for other clients. */
-enum { NONE, ONE, ERRORS, WARNINGS, INFERENCES, ATOMS, SWEEPS, MODULES, PREDICATES, CLAUSES,
-       TERMS, GOALS, STACKS, C_STACK, MORE_TERMS, MORE_GOALS, MORE_BINDINGS };
+enum { NONE, THREADS, ENGINES, ERRORS, WARNINGS, INFERENCES, ATOMS, SWEEPS, MODULES, PREDICATES, CLAUSES,
+       TERMS, TERMS_USED, GOALS, GOALS_USED, TRAIL, TRAIL_USED, STACKS, STACK_BOUND, C_STACK,
+       MORE_TERMS, MORE_GOALS, MORE_BINDINGS };
 static const struct {
     const char *key;
     int what;
 } counts[] = {{"inferences", INFERENCES}, {"errors", ERRORS}, {"warnings", WARNINGS},
               {"atoms", ATOMS}, {"modules", MODULES}, {"predicates", PREDICATES},
-              {"clauses", CLAUSES}, {"global", TERMS}, {"globalused", TERMS}, {"local", GOALS},
-              {"localused", GOALS}, {"stack", STACKS}, {"c_stack", C_STACK}, {"threads", ONE},
-              {"engines", NONE}, {"agc", SWEEPS}, {"agc_gained", NONE},
+              {"clauses", CLAUSES}, {"global", TERMS}, {"globalused", TERMS_USED}, {"local", GOALS},
+              {"localused", GOALS_USED}, {"trail", TRAIL}, {"trailused", TRAIL_USED},
+              {"stack", STACKS}, {"stack_limit", STACK_BOUND}, {"c_stack", C_STACK}, {"threads", THREADS},
+              {"engines", ENGINES}, {"agc", SWEEPS}, {"agc_gained", NONE},
               {"global_shifts", MORE_TERMS}, {"local_shifts", MORE_GOALS},
               {"trail_shifts", MORE_BINDINGS}};
 /* By how many blocks an area is larger than at first. */
@@ -659,14 +775,46 @@ static uint64_t expansions(const Arena *area) {
     uint64_t blocks = (uint64_t)area->block_count + area->spare_block_count;
     return blocks ? blocks - 1 : 0;
 }
-static uint64_t number_of(Pl *p, int what) {
+/* Attribute each byte to its own area. The bindings builder also owns
+ * lookup vectors and frame directories. Only its undo records are trail. */
+static size_t area_size(const Arena *area, bool reserved) {
+    if (!area)
+        return 0;
+    return (reserved ? area->reserved_bytes : area->live_bytes) + area->external_bytes;
+}
+static size_t local_cells(const Scan *s) {
+    return s->continuation_bytes + s->slot_bytes;
+}
+static size_t trail_size(PlRunStorage area, bool reserved) {
+    const PlControl *run = area.run;
+    const BindingsBuilder *bb = &run->scan->search.bindings;
+    size_t n = reserved ? bindings_builder_records_capacity_bytes(bb)
+                        : bindings_builder_records_bytes(bb);
+    n += (reserved ? run->trail_cap : run->trailed) * sizeof(*run->trail);
+    if (run->undo_log)
+        n += area_size(&run->undo_log->store, reserved);
+    if (area.globals)
+        n += (reserved ? area.globals->room : area.globals->assignments) * sizeof(*area.globals->history);
+    return n;
+}
+static uint64_t number_of(Pl *p, const PlTask *task, int what) {
     uint64_t n = 0;
     struct rlimit limit;
+    PlRunStorage area = pl_task_storage(p, task);
+    const PlControl *run = area.run;
+    if ((!run || !run->scan) && ((what >= TERMS && what <= TRAIL_USED) || what >= MORE_TERMS))
+        return 0;
     switch (what) {
-    case ONE: return 1;
+    case THREADS: return 1 + p->workers;
+    case ENGINES:
+        for (const PlTask *t = p->tasks; t; t = t->next)
+            n += !t->thread && pl_task_live(t);
+        return n;
     case ERRORS: return p->statistics.errors;
     case WARNINGS: return p->statistics.warnings;
     case INFERENCES:
+        if (task || p->run.self)
+            return run ? run->steps : 0;
         /* Every query counts its own steps. */
         if (p->run.steps < p->statistics.last_steps)
             p->statistics.steps += p->statistics.last_steps;
@@ -681,14 +829,30 @@ static uint64_t number_of(Pl *p, int what) {
             if (!pred->imported)
                 n += what == CLAUSES ? pred->all.count : pred->defined;
         return n;
-    case TERMS: return pl_scan_bytes(p->run.scan);
-    case GOALS: return arena_accounted_live_bytes(p->heap);
-    case STACKS: return pl_stack_bytes(p);
-    case MORE_TERMS: return expansions(&p->run.scan->terms);
-    case MORE_GOALS: return expansions(p->heap);
+    case TERMS:
+    case TERMS_USED:
+        return area_size(&run->scan->terms, what == TERMS) +
+               area_size(run->scan->survivor, what == TERMS) +
+               area_size(run->scan->kept, what == TERMS) - local_cells(run->scan);
+    case GOALS:
+    case GOALS_USED:
+        return area_size(area.heap, what == GOALS) + local_cells(run->scan) +
+               (what == GOALS ? run->capacity : run->depth) * sizeof(Choice);
+    case TRAIL:
+    case TRAIL_USED: return trail_size(area, what == TRAIL);
+    case STACKS: return task || p->run.self ? pl_task_bytes(p, task) : pl_stack_bytes(p);
+    case STACK_BOUND: return area.limit;
+    case MORE_TERMS: return expansions(&run->scan->terms);
+    case MORE_GOALS:
+        /* The contiguous alternative stack doubles at each growth.
+         * Collection relocates goal blocks and can reduce their count
+         * without changing this stack's capacity. */
+        for (size_t slots = run->capacity; slots > 16; slots /= 2)
+            ++n;
+        return n;
     case MORE_BINDINGS:
         /* These tables double in size. */
-        for (size_t bytes = bindings_builder_owned_vector_bytes(&p->run.scan->search.bindings);
+        for (size_t bytes = bindings_builder_owned_vector_bytes(&run->scan->search.bindings);
              bytes > 4096; bytes /= 2)
             ++n;
         return n;
@@ -698,14 +862,20 @@ static uint64_t number_of(Pl *p, int what) {
     }
 }
 /* Those with a time in seconds. */
-static bool time_of(const Pl *p, Name key, double *time) {
+static double task_cpu(const Pl *p, const PlTask *task) {
+    if (!task)
+        return p->run.self ? p->statistics.coordinator_cpu : pl_thread_cputime();
+    return task->cpu + (task == p->run.self && task->entered
+                        ? pl_thread_cputime() - task->entered : 0);
+}
+static bool time_of(const Pl *p, const PlTask *task, Name key, double *time) {
     *time = 0;
     if (!strcmp(key, "cputime"))
-        *time = pl_thread_cputime();
+        *time = task_cpu(p, task);
     else if (!strcmp(key, "process_cputime"))
         *time = seconds(CLOCK_PROCESS_CPUTIME_ID);
     else if (!strcmp(key, "epoch") || !strcmp(key, "process_epoch"))
-        *time = p->statistics.started;
+        *time = task && !strcmp(key, "epoch") ? task->started : p->statistics.started;
     else
         return !strcmp(key, "thread_cputime") || !strcmp(key, "agc_time") ||
                !strcmp(key, "shift_time");
@@ -713,13 +883,14 @@ static bool time_of(const Pl *p, Name key, double *time) {
 }
 /* Those with a list: mostly a time and how much of it has passed since the previous
  * reading. The time of runtime leaves out collections. */
-static unsigned list_of(Pl *p, Name key, int64_t items[4]) {
+static unsigned list_of(Pl *p, PlTask *task, Name key, int64_t items[4]) {
     double now;
     struct rusage used;
     int64_t *last;
     if (!strcmp(key, "runtime")) {
-        items[0] = (int64_t)((pl_thread_cputime() - p->statistics.collecting) * 1000);
-        last = &p->statistics.last_runtime;
+        items[0] = (int64_t)((task_cpu(p, task) -
+                        (task ? task->collecting : p->statistics.collecting)) * 1000);
+        last = task ? &task->last_runtime : &p->statistics.last_runtime;
     } else if (!strcmp(key, "system_time") && !getrusage(RUSAGE_SELF, &used)) {
         items[0] = (int64_t)used.ru_stime.tv_sec * 1000 + used.ru_stime.tv_usec / 1000;
         last = &p->statistics.last_system;
@@ -727,17 +898,28 @@ static unsigned list_of(Pl *p, Name key, int64_t items[4]) {
         items[0] = (int64_t)now;
         last = &p->statistics.last_real;
     } else if (!strcmp(key, "walltime") && cetta_wall_time(&now)) {
-        items[0] = (int64_t)((now - p->statistics.started) * 1000);
-        last = &p->statistics.last_wall;
+        items[0] = (int64_t)((now - (task ? task->started : p->statistics.started)) * 1000);
+        last = task ? &task->last_wall : &p->statistics.last_wall;
+    } else if (!strcmp(key, "stacks")) {
+        items[0] = (int64_t)number_of(p, task, TERMS_USED);
+        items[1] = (int64_t)number_of(p, task, GOALS_USED);
+        return 2;
+    } else if (!strcmp(key, "global_stack") || !strcmp(key, "local_stack") ||
+               !strcmp(key, "trail")) {
+        int area = *key == 'g' ? TERMS : *key == 'l' ? GOALS : TRAIL;
+        int used = *key == 'g' ? TERMS_USED : *key == 'l' ? GOALS_USED : TRAIL_USED;
+        items[0] = (int64_t)number_of(p, task, used);
+        items[1] = (int64_t)number_of(p, task, area) - items[0];
+        return 2;
     } else if (!strcmp(key, "garbage_collection")) {
-        items[0] = (int64_t)p->statistics.collections;
-        items[1] = (int64_t)p->statistics.freed;
-        items[2] = (int64_t)(p->statistics.collecting * 1000);
-        items[3] = (int64_t)p->statistics.left;
+        items[0] = (int64_t)(task ? task->collections : p->statistics.collections);
+        items[1] = (int64_t)(task ? task->freed : p->statistics.freed);
+        items[2] = (int64_t)((task ? task->collecting : p->statistics.collecting) * 1000);
+        items[3] = (int64_t)(task ? task->left : p->statistics.left);
         return 4;
     } else if (!strcmp(key, "stack_shifts")) {
-        items[0] = (int64_t)number_of(p, MORE_TERMS);
-        items[1] = (int64_t)number_of(p, MORE_GOALS);
+        items[0] = (int64_t)number_of(p, task, MORE_TERMS);
+        items[1] = (int64_t)number_of(p, task, MORE_GOALS);
         items[2] = 0;
         return 3;
     } else
@@ -748,7 +930,7 @@ static unsigned list_of(Pl *p, Name key, int64_t items[4]) {
 }
 /* As in SWI-Prolog, only a key with a list accepts one, and a shorter one takes the
  * first items. */
-static bool statistics(Pl *p, const PlCall *call) {
+bool pl_task_statistics(Pl *p, PlTask *task, const PlCall *call) {
     const Atom *v = pl_value(p, call->args[0]);
     PlListWalk walk = pl_walk_list(call->args[1]);
     Atom *item;
@@ -758,15 +940,15 @@ static bool statistics(Pl *p, const PlCall *call) {
     Name key = v->kind == ATOM_SYMBOL ? pl_symbol_spelling(p, atom_symbol_current_id(v)) : "[]";
     if (part != PL_ITEM && part != PL_LIST_END) {
         double time;
-        if (time_of(p, key, &time))
+        if (time_of(p, task, key, &time))
             return meet(p, call->args[1], pl_float_atom(p, time));
         for (size_t i = 0; i < sizeof(counts) / sizeof(*counts); ++i)
             if (!strcmp(key, counts[i].key))
                 return meet(p, call->args[1],
-                            pl_integer_atom(p, (int64_t)number_of(p, counts[i].what)));
+                            pl_integer_atom(p, (int64_t)number_of(p, task, counts[i].what)));
     }
     int64_t numbers[4];
-    unsigned n = list_of(p, key, numbers), i = 0;
+    unsigned n = list_of(p, task, key, numbers), i = 0;
     if (!n)
         return pl_atom_domain(p, "statistics_key", call->args[0]);
     for (; part == PL_ITEM && i < n; part = pl_next_item(p, &walk, &item))
@@ -778,6 +960,10 @@ static bool statistics(Pl *p, const PlCall *call) {
     for (unsigned j = i; j < n; ++j)
         items[j] = pl_integer_atom(p, numbers[j]);
     return meet(p, walk.rest, pl_atom_list(p, items + i, n - i, NULL));
+}
+
+static bool statistics(Pl *p, const PlCall *call) {
+    return pl_task_statistics(p, p->run.self, call);
 }
 
 /* Normalisation is an optional text operation. The reader and the
@@ -910,7 +1096,8 @@ static bool unicode_service(Pl *p, const PlCall *call) {
     if (call->signature->arity)
         return meet(p, call->args[0], pl_symbol_atom(p, unicode_api.version()));
     p->normalizer_module = intern(p, "unicode");
-    p->normalize_hook = true;
+    if (!p->loading_normalizer)
+        pl_normalizer_installed(p);
     return true;
 }
 #else
@@ -956,8 +1143,10 @@ bool pl_unicode_policy(Pl *p, Name mode) {
         p->loading_normalizer = true;
         bool ok = pl_nested_query(p, load_unicode, &request);
         p->loading_normalizer = false;
-        if (ok && p->normalizer_module)
+        if (ok && p->normalizer_module) {
+            pl_normalizer_installed(p);
             return true;
+        }
     }
     return pl_atom_existence(p, "source_sink", file);
 }
@@ -968,7 +1157,7 @@ const PlSignature pl_host_operations[] = {
     {"$unicode_map", 3, PL_COMMAND, .holds = unicode_map},
     {"statistics", 2, PL_COMMAND, .holds = statistics},
     {"$sha_hash", 3, PL_COMMAND, .holds = sha_hash},
-    {"$process_create", 3, PL_COMMAND, .holds = process_create},
+    {"$process_create", 3, PL_PAUSES, .holds = process_create},
     {"$process_wait", 3, PL_PAUSES, .holds = process_wait},
     {"$process_kill", 2, PL_COMMAND, .holds = process_kill},
     {"$process_group_kill", 2, PL_COMMAND, .holds = process_kill, .variant = 1},

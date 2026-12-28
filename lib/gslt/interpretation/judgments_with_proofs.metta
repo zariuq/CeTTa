@@ -41,7 +41,6 @@
        (gslt:append (gslt:option-list $tail) (gslt:collect-fields gslt:determined-names $members)))
       ($other LNil))))
 
-(= (gslt:sort-names-in $type) (gslt:names (scheme:image-code none $type)))
 
 ; Whether an answer to the premises gives the value before it is needed.
 (= (gslt:answered $name LNil) False)
@@ -139,16 +138,6 @@
 (= (gslt:tested-conditions $item $conditions $label)
    (if (gslt:asks-judgment $conditions) (gslt:bad "a condition has no place for the proof of a judgment" $label) $item))
 
-(= (gslt:telescope-codes LNil) LNil)
-(= (gslt:telescope-codes (LCons ($name $type) $rest))
-   (LCons (gslt:pattern-sort (scheme:image-code none $type)) (gslt:telescope-codes $rest)))
-(= (gslt:proof-operation $label $sort $part)
-   (let* (($names (gslt:context-names $part))
-          ($codes (gslt:telescope-codes $part))
-          ($plain (== (gslt:collect-fields gslt:sort-names-in (scheme:values $part)) LNil)))
-     (dterm (grule $label $sort (gslt:indexed-params $names $codes)
-              (if $plain none (indexed $names $codes $sort)) bare))))
-
 (= (gslt:prove-items $sort LNil) LNil)
 (= (gslt:prove-items $sort (LCons $item $rest))
    (let $others (gslt:prove-items $sort $rest)
@@ -207,9 +196,6 @@
             ($bad $bad))))))))
 
 ; ---- the program ----
-
-(= (gslt:refusal $answer)
-   (case $answer (((gslt:bad $why $what) (gslt:refused $why $what)) ($refused $refused))))
 
 ; In a checker the proof is the input of each judgment, and the rest is
 ; the answer. A page has the inputs that its judgments declare.

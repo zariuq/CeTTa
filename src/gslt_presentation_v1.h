@@ -56,7 +56,8 @@ enum {
     GSLT_PRES_LEAF_RAW = 7,      /* r#"..."#: the text between the fences */
     GSLT_PRES_LEAF_WORD = 8,     /* an S-expression word: variable, number or symbol */
     GSLT_PRES_LEAF_TEXT = 9,     /* the token's text exactly, as a string */
-    GSLT_PRES_LEAF_VARIABLE_NAME = 10 /* a name as a variable, with a grammar keyword */
+    GSLT_PRES_LEAF_VARIABLE_NAME = 10, /* a name as a variable, with a grammar keyword */
+    GSLT_PRES_LEAF_QUOTED_VAR = 11   /* $`name` with backquote escapes */
 };
 
 /* Template code, prefix order. */

@@ -9,6 +9,8 @@
 #include "native_memory.h"
 #include <assert.h>
 #include <inttypes.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -294,6 +296,189 @@ static void check_concurrent_resume(void) {
                   "concurrent_and(true,(sleep(0.2),assertz(seen(late))),[threads(2)]),scope),"
                   "E,true),E==time_limit_exceeded(scope),\\+seen(late).");
     cetta_prolog_free(p);
+}
+
+/* A host may stop between fetching an engine request and yielding its
+ * answer. The engine is retained by name. A later caller must receive
+ * only its own reply, even after the host drops a continuation. */
+static void check_engine_pulls(void) {
+    PlSession *p = cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
+    assert(p && !pl_swi_libraries(p, ".") && !cetta_prolog_load(p, NULL,
+        ":- dynamic visited/1. "
+        "service :- engine_fetch(X), garbage_collect, assertz(visited(X)), "
+        "           engine_yield(reply(X)), service."));
+    CettaContinuationMachine m = cetta_prolog_machine(p);
+    unsigned stop = 0;
+    for (;; ++stop) {
+        assert(stop < 100);
+        one_answer(p, "engine_create(_,service,server).");
+        assert(!cetta_prolog_query(p, "engine_post(server,first,reply(first))."));
+        PlStatus status = cetta_prolog_next(p, stop);
+        if (status == PL_PENDING) {
+            CettaOwnedContinuation held = {0};
+            assert(cetta_continuation_capture(m, &held) == CETTA_CONTINUATION_READY);
+            cetta_owned_continuation_destroy(&held);
+        } else {
+            assert(status == PL_ANSWER);
+            cetta_prolog_close(p);
+        }
+        one_answer(p, "garbage_collect,engine_post(server,second,reply(second)),"
+                      "engine_destroy(server).");
+        one_answer(p, status == PL_ANSWER ?
+                 "findall(X,visited(X),[first,second]),retractall(visited(_))." :
+                 "findall(X,visited(X),L),(L==[second];L==[first,second]),retractall(visited(_)).");
+        if (status == PL_ANSWER)
+            break;
+    }
+    assert(stop > 2);
+    cetta_prolog_free(p);
+    printf("PASS: dropped engine pulls at %u boundaries, tagged replies on resume\n", stop);
+}
+
+/* A value, its delayed goals and its proof premises share a renaming.
+ * The embedding must be able to inspect them after advancing the cursor. */
+static void check_exported_cycle(Arena *pool, PlAnswerParts parts, bool open) {
+    CettaTermConstructors lists = {atom_symbol(pool, "[]")->sym_id,
+                                    atom_symbol(pool, "[|]")->sym_id, true};
+    assert(parts.value && !!parts.goals == open && !!parts.condition == open);
+    Atom *ring = term_graph_open_compound(pool, parts.value, lists);
+    assert(ring && ring->kind == ATOM_EXPR && ring->expr.len == 3);
+    assert(atom_is_symbol(ring->expr.elems[0], "ring"));
+    assert(atom_is_rational_value(ring->expr.elems[1]));
+    Atom *again = term_graph_open_compound(pool, ring->expr.elems[1], lists);
+    Atom *v = ring->expr.elems[2];
+    assert(v->kind == ATOM_VAR && atom_eq(v, again->expr.elems[2]));
+    if (!open)
+        return;
+    Atom *goals = term_graph_open_compound(pool, parts.goals, lists);
+    assert(goals->kind == ATOM_EXPR && atom_is_symbol(goals->expr.elems[0], "[|]"));
+    Atom *dif = term_graph_open_compound(pool, goals->expr.elems[1], lists);
+    assert(atom_is_symbol(dif->expr.elems[0], "dif") && atom_eq(v, dif->expr.elems[1]));
+    assert(atom_is_symbol(dif->expr.elems[2], "ban"));
+    Atom *named = term_graph_open_compound(pool, parts.condition, lists);
+    assert(named->kind == ATOM_EXPR && atom_is_symbol(named->expr.elems[0], ":"));
+    Atom *premise = term_graph_open_compound(pool, named->expr.elems[2], lists);
+    assert(atom_is_symbol(premise->expr.elems[0], "open_row") && atom_eq(v, premise->expr.elems[1]));
+}
+
+/* Refusing an observation must not consume the yield or leak the owner's
+ * symbol table. The recipient can retry in its original domain. */
+static void check_cycle_readouts(PlSession *p, Atom *goal, Atom *projection, bool open) {
+    assert(cetta_prolog_query_atoms(p, goal, projection));
+    assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+    CettaTermDomain *d = cetta_term_domain_new_default(false);
+    CettaTermDomainScope scope = {0};
+    assert(d && cetta_term_domain_enter(d, &scope));
+    const SymbolTable *names = g_symbols;
+    CettaNativeMemory *prior = cetta_native_memory_current();
+    Arena retained;
+    arena_init_detached(&retained);
+    assert(atom_symbol(&retained, "different_first_symbol"));
+    PlAnswerParts saved;
+    PlProjectionStatus expected = open ? PL_PROJECTION_OPEN : PL_PROJECTION_PLAIN;
+    assert(cetta_prolog_answer_parts(p, &retained, &saved) == expected);
+    check_exported_cycle(&retained, saved, open);
+    size_t failures = 0;
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        size_t *refuse = mode ? &refuse_at : &refuse_allocation_at;
+        size_t rejected = 0;
+        for (size_t n = 1;; ++n) {
+            Arena a;
+            arena_init_detached(&a);
+            PlAnswerParts output = saved;
+            *refuse = n;
+            PlProjectionStatus status = cetta_prolog_answer_parts(p, &a, &output);
+            bool fired = !*refuse;
+            *refuse = 0;
+            assert(g_symbols == names && cetta_native_memory_current() == prior);
+            if (status == PL_PROJECTION_FAILED) {
+                assert(fired && !output.value && !output.goals && !output.condition);
+                ++rejected;
+                assert(cetta_prolog_answer_parts(p, &a, &output) == expected);
+            } else {
+                assert(status == expected);
+            }
+            check_exported_cycle(&a, output, open);
+            arena_free(&a);
+            if (!fired)
+                break;
+        }
+        assert(rejected);
+        failures += rejected;
+    }
+    assert(cetta_prolog_next(p, -1) == PL_DONE);
+    cetta_prolog_close(p);
+    check_exported_cycle(&retained, saved, open);
+    arena_free(&retained);
+    cetta_term_domain_leave(&scope);
+    cetta_term_domain_release(d);
+    printf("PASS: cyclic %s answer in another symbol table, %zu refused exports\n",
+           open ? "conditional" : "plain", failures);
+}
+
+static void check_answer_parts(void) {
+    CettaTermDomain *d = cetta_term_domain_new_default(false);
+    CettaTermDomainScope scope = {0};
+    assert(d && cetta_term_domain_enter(d, &scope));
+    PlSession *p = cetta_prolog_new_in_domain(d, stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
+    assert(p && !pl_swi_libraries(p, ".") && !cetta_prolog_load(p, NULL,
+        ":- use_module(library(wfs)). :- table open_row/1. "
+        "open_row(X) :- tnot(open_row(X)). "
+        "circle(X) :- X=ring(X,Y),dif(Y,ban),open_row(Y),garbage_collect. "
+        "unrestricted(X) :- X=ring(X,_),garbage_collect. "
+        "restricted(X) :- open_row(X),dif(X,ban). restricted(clear)."));
+    Arena a;
+    arena_init_detached(&a);
+    Atom *x = atom_var_with_id(&a, "X", fresh_var_id());
+    Atom *pair = atom_expr3(&a, atom_symbol(&a, "pair"), x, x);
+    Atom *goal = atom_expr2(&a, atom_symbol(&a, "restricted"), x);
+    PlAnswerParts open, plain;
+    Atom *value = x;
+    assert(cetta_prolog_answer_plain(p, &a, &value) == PL_PROJECTION_FAILED && !value);
+    assert(cetta_prolog_answer_parts(p, &a, &open) == PL_PROJECTION_FAILED);
+    assert(cetta_prolog_query_atoms(p, goal, pair));
+    assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+    assert(!cetta_prolog_answer_atom(p, &a));
+    assert(cetta_prolog_answer_plain(p, &a, &value) == PL_PROJECTION_OPEN && !value);
+    assert(cetta_prolog_answer_parts(p, &a, &open) == PL_PROJECTION_OPEN);
+    assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+    assert(cetta_prolog_answer_parts(p, &a, &plain) == PL_PROJECTION_PLAIN);
+    assert(plain.value && !plain.condition && !plain.goals);
+    assert(atom_is_symbol(plain.value->expr.elems[1], "clear"));
+    assert(cetta_prolog_answer_plain(p, &a, &value) == PL_PROJECTION_PLAIN && value);
+    assert(atom_eq(plain.value, cetta_prolog_answer_atom(p, &a)));
+    assert(cetta_prolog_next(p, -1) == PL_DONE);
+    cetta_prolog_close(p);
+    assert(open.value && open.goals && open.condition);
+    Atom *v = open.value->expr.elems[1], *dif = open.goals->expr.elems[1];
+    assert(v->kind == ATOM_VAR && atom_eq(v, open.value->expr.elems[2]));
+    assert(atom_is_symbol(dif->expr.elems[0], "dif") && atom_eq(v, dif->expr.elems[1]));
+    assert(atom_is_symbol(dif->expr.elems[2], "ban"));
+    Atom *premise = open.condition->expr.elems[2];
+    assert(atom_is_symbol(premise->expr.elems[0], "open_row") && atom_eq(v, premise->expr.elems[1]));
+    check_cycle_readouts(p, atom_expr2(&a, atom_symbol(&a, "circle"), x), x, true);
+    check_cycle_readouts(p, atom_expr2(&a, atom_symbol(&a, "unrestricted"), x), x, false);
+    /* A ground payload can have an open proof with no delayed variable. */
+    assert(cetta_prolog_query_atoms(p, atom_symbol(&a, "undefined"), atom_symbol(&a, "ok")));
+    assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+    assert(cetta_prolog_answer_parts(p, &a, &open) == PL_PROJECTION_OPEN);
+    assert(atom_is_symbol(open.value, "ok") && !open.goals && open.condition);
+    assert(cetta_prolog_answer_plain(p, &a, &value) == PL_PROJECTION_OPEN && !value);
+    assert(!cetta_prolog_answer_atom(p, &a));
+    cetta_prolog_close(p);
+    /* The named text form uses the same variable in the equation and goal. */
+    assert(!cetta_prolog_query(p, "dif(X,ban)."));
+    assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+    assert(cetta_prolog_answer_parts(p, &a, &open) == PL_PROJECTION_OPEN);
+    assert(open.goals && !open.condition && !cetta_prolog_answer_atom(p, &a));
+    cetta_prolog_free(p);
+    Atom *equation = open.value->expr.elems[1];
+    assert(atom_is_symbol(equation->expr.elems[1], "X"));
+    assert(atom_eq(equation->expr.elems[2], open.goals->expr.elems[1]->expr.elems[1]));
+    arena_free(&a);
+    cetta_term_domain_leave(&scope);
+    cetta_term_domain_release(d);
+    puts("PASS: structured and named answers retain joint conditions after close");
 }
 
 static void check_memory(PlSession *p) {
@@ -1887,10 +2072,42 @@ static size_t action_boundaries(CettaTermDomain *d, const char *query, unsigned 
 static size_t cleanup_boundaries(CettaTermDomain *d, const char *query, unsigned answers) {
     return action_boundaries(d, query, answers, false);
 }
+static void check_pipe_output(CettaTermDomain *d) {
+    struct sigaction host, current, action = {.sa_handler = SIG_DFL};
+    sigemptyset(&action.sa_mask);
+    assert(!sigaction(SIGPIPE, &action, &host));
+    sigset_t pipe, previous, pending;
+    sigemptyset(&pipe);
+    sigaddset(&pipe, SIGPIPE);
+    assert(!pthread_sigmask(SIG_BLOCK, &pipe, &previous));
+    assert(!sigpending(&pending) && !sigismember(&pending, SIGPIPE));
+    PlSession *p = cetta_prolog_new_in_domain(d, stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
+    assert(p && !pl_swi_libraries(p, "."));
+    const char *broken =
+        "pipe(In,Out),close(In),catch((writeln(Out,x),flush_output(Out)),"
+        "error(io_error(write,_),_),Caught=yes),close(Out,[force(true)]),Caught==yes.";
+    one_answer(p, broken);
+    assert(!sigpending(&pending) && !sigismember(&pending, SIGPIPE));
+    /* A signal already pending for the host must survive the same failure. */
+    assert(!pthread_kill(pthread_self(), SIGPIPE));
+    one_answer(p, broken);
+    assert(!sigpending(&pending) && sigismember(&pending, SIGPIPE));
+    int number;
+    assert(!sigwait(&pipe, &number) && number == SIGPIPE);
+    assert(!pthread_sigmask(SIG_SETMASK, &previous, NULL));
+    one_answer(p, broken);
+    one_answer(p, "pipe(I,O),writeln(O,hello),close(O),read_string(I,_,\"hello\\n\"),close(I).");
+    cetta_prolog_free(p);
+    assert(!sigaction(SIGPIPE, NULL, &current) && current.sa_handler == SIG_DFL);
+    assert(!sigaction(SIGPIPE, &host, NULL));
+    puts("PASS: embedded pipe failures preserve the host's mask, pending signal and disposition");
+}
+
 static void check_swi_output(void) {
     CettaTermDomain *d = cetta_term_domain_new_default(false);
     CettaTermDomainScope scope = {0};
     assert(d && cetta_term_domain_enter(d, &scope));
+    check_pipe_output(d);
     size_t n = cleanup_boundaries(d,
                                   "setup_call_cleanup(assertz(p(a),R),"
                                   "with_output_to(atom(ok),(freeze(V,write(V)),V=ok)),"
@@ -2130,6 +2347,31 @@ static void check_transaction_recovery(CettaTermDomain *d, PlSession *other) {
         }
     }
 }
+/* The host can retire the last insertion before any physical Space read.
+ * The old reader still sees its clause. Flush must drop the deferred
+ * position before a collector is allowed to release the backing store. */
+static void check_unindexed_retirement(CettaTermDomain *d) {
+    PlSession *p = cetta_prolog_new_in_domain(d, stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
+    Arena a;
+    arena_init_detached(&a);
+    Atom *row = atom_expr2(&a, atom_symbol(&a, "row"), atom_symbol(&a, "same"));
+    PlClauseRef old, fresh;
+    assert(p && row && cetta_prolog_assert_atom(p, row, false, &old));
+    assert(!cetta_prolog_query(p, "transaction(row(same))."));
+    while (!p->transactions)
+        assert(cetta_prolog_next(p, 1) == PL_PENDING);
+    assert(cetta_prolog_erase(p, old));
+    assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+    cetta_prolog_close(p);
+    pl_flush_retired(p);
+    assert(!pl_live(p, old.birth));
+    one_answer(p, "garbage_collect_clauses.");
+    assert(cetta_prolog_assert_atom(p, row, false, &fresh) && fresh.birth != old.birth);
+    assert(!cetta_prolog_erase(p, old) && cetta_prolog_erase(p, fresh));
+    arena_free(&a);
+    cetta_prolog_free(p);
+}
+
 /* The application and a paused transaction both edit the same occurrences.
  * A committed view can outlive either participant. */
 static void check_transactions(void) {
@@ -2226,6 +2468,7 @@ static void check_transactions(void) {
     puts("PASS: committed Space isolation, intervening edits, recursive mutex, resume and discard");
     check_transaction_cancellation(d, other);
     check_transaction_recovery(d, other);
+    check_unindexed_retirement(d);
     cetta_prolog_free(other);
     arena_free(&tmp);
     cetta_term_domain_leave(&scope);
@@ -3835,7 +4078,36 @@ static void check_structured_goals(void) {
     printf("PASS: cyclic goals and goals of other symbol tables, %zu refused openings\n", refusals);
 }
 
+static int64_t carried(int64_t cost, uint64_t steps) {
+    PlSession *p = cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_PROLOG_ISO_STRICT);
+    assert(p);
+    p->run.lent = cost;
+    p->run.steps = steps;
+    assert(!cetta_prolog_query(p, "true."));
+    assert(p->run.steps == 0);
+    int64_t outstanding = p->run.lent;
+    assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+    assert(cetta_prolog_next(p, -1) == PL_DONE);
+    cetta_prolog_free(p);
+    return outstanding;
+}
+
+static void check_call_cost(void) {
+    /* Observe the accounting boundary independently of the current
+     * prices. One work step earns a positive amount. A new query
+     * neither forgives unpaid work nor charges paid work again. */
+    int64_t one = INT64_MAX - carried(INT64_MAX, 1);
+    assert(one > 0 && one < INT64_MAX / 4);
+    assert(carried(3 * one, 0) == 3 * one);
+    assert(carried(3 * one, 2) == one);
+    assert(carried(3 * one, 3) == 0);
+    assert(carried(3 * one, 4) == 0);
+    assert(carried(INT64_MAX, UINT64_MAX) == 0);
+    puts("PASS: compilation charges follow the work of consecutive queries");
+}
+
 int main(void) {
+    check_call_cost();
     assert(!cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_HE_FORMAL));
     PlSession *p = cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_PROLOG_ISO_STRICT);
     assert(p);
@@ -3855,6 +4127,8 @@ int main(void) {
     check_limited_resume();
     check_tabled_resume();
     check_concurrent_resume();
+    check_engine_pulls();
+    check_answer_parts();
     check_memory(p);
     size_t updates =
         check_growth_recovery("catch((walk(280),fail),error(resource_error(memory),_),true).");
@@ -3925,4 +4199,5 @@ int main(void) {
     check_equations(20000);
     cetta_prolog_free(p);
     puts("PASS: Prolog control, memory recovery, clause spaces, Datalog and cyclic answers");
+    return 0;
 }

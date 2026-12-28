@@ -1,0 +1,49 @@
+-- Fixed arities of the native query language. Constructor applications,
+-- labels, reachability targets and binding environments depend on the guest.
+Module Logic {
+  Theory Modal() {
+    Types {
+      Formula;
+      Subject;
+      Sort;
+      Count;
+      Kind;
+      Variable;
+      Relation;
+    }
+    Terms {
+      "top" . |- : Formula;
+      "bot" . |- : Formula;
+      "not" . p:Formula |- : Formula;
+      "and" . p:Formula, q:Formula |- : Formula;
+      "or" . p:Formula, q:Formula |- : Formula;
+      "mu" . x:Variable, p:Formula |- : Formula;
+      "nu" . x:Variable, p:Formula |- : Formula;
+      "is" . t:Subject |- : Formula;
+      "isNot" . t:Subject |- : Formula;
+      "typed" . s:Sort |- : Formula;
+      "untyped" . s:Sort |- : Formula;
+      "inRelation" . r:Relation |- : Formula;
+      "notInRelation" . r:Relation |- : Formula;
+      "someOf" . s:Sort, p:Formula |- : Formula;
+      "everyOf" . s:Sort, p:Formula |- : Formula;
+      "dia" . p:Formula |- : Formula;
+      "box" . p:Formula |- : Formula;
+      "before" . p:Formula |- : Formula;
+      "alwaysBefore" . p:Formula |- : Formula;
+      "atLeast" . n:Count, p:Formula |- : Formula;
+      "allButFewer" . n:Count, p:Formula |- : Formula;
+      "body" . p:Formula |- : Formula;
+      "everyBody" . p:Formula |- : Formula;
+      "bound" . i:Count |- : Formula;
+      "notBound" . i:Count |- : Formula;
+      "empty" . k:Kind |- : Formula;
+      "nonEmpty" . k:Kind |- : Formula;
+      "single" . k:Kind, p:Formula |- : Formula;
+      "everySingle" . k:Kind, p:Formula |- : Formula;
+      "split" . k:Kind, p:Formula, q:Formula |- : Formula;
+      "everySplit" . k:Kind, p:Formula, q:Formula |- : Formula;
+    }
+  }
+  theory Modal()
+}

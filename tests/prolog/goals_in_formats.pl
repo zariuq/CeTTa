@@ -1,5 +1,6 @@
 % Goals that a format runs, and what they and the hook portray/1 write into the text.
 :- use_module(laws).
+:- use_module(library(prolog_format)).
 :- discontiguous law/3.
 
 p(X) :- write(p(X)).
@@ -14,6 +15,23 @@ text(Format, Args, Text) :- format(string(Text), Format, Args).
 % What is written before a goal fails or throws.
 before(Goal, Text) :- with_output_to(string(Text), ( catch(Goal, _, true) -> true ; true )).
 
+law(format_spec("α~*W猫~:d~~",Spec),Spec,
+    [[text("α"),escape(star,no_colon,'W'),text("猫"),escape(nothing,colon,d),
+      escape(nothing,no_colon,~)]]).
+law(phrase(format_spec(Spec),[126,96,29483,116,126,45,50,100]),Spec,
+    [[escape(character(29483),no_colon,t),escape(number(-2),no_colon,d)]]).
+law(format_spec('~+03r~+',Spec),Spec,[[escape(number(3),no_colon,r),escape(nothing,no_colon,+)]]).
+law(format_spec('',Spec),Spec,[[]]).
+law(format_spec([a,b],Spec),Spec,[[text("ab")]]).
+law(format_types("~a~c~d~D~I~r~R~e~E~f~g~G~i~k~p~q~w~W~s~@~t~n~N~|~+~~",T),T,
+    [[atom,integer,integer,integer,integer,integer,integer,float,float,float,float,float,
+      any,any,any,any,any,any,list,text,callable]]).
+law(format_types('~*W~*n~*t~*i',T),T,[[number,any,list,number,number,number,any]]).
+law(format_spec("abc~:",_),no,[]).
+law(format_spec([126,96],_),no,[]).
+law(format_types('~x',_),no,raises(existence_error(format_character,x))).
+law(format_spec(unknown(1),_),no,raises(type_error(string,unknown(1)))).
+law(format_spec(_,_),no,raises(instantiation_error)).
 law(text("a~@b", [p(2)], T), T, ["ap(2)b"]).
 law(text("a~@b", p(2), T), T, ["ap(2)b"]).
 law(text("~@~@", [p(1), p(2)], T), T, ["p(1)p(2)"]).

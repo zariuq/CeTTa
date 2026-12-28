@@ -24,8 +24,20 @@ cross-runtime witness replay verification:
 ```sh
 examples/lean_petta_swi/run_lean_petta.sh --runtime both tests/lean/metta_kernel/data/small.ndjson
 examples/lean_petta_swi/run_lean_petta.sh --runtime swi --budget 155000 path/to/export.ndjson
+examples/lean_petta_swi/run_lean_petta.sh --policy standard tests/lean/metta_kernel/data/choice.ndjson
 examples/lean_petta_swi/run_lean_petta.sh --runtime both --witnesses path/to/file.witnesses path/to/export.ndjson
 ```
+
+The caller chooses the axiom policy for both search and replay.
+The default `--policy open` lists additional assumptions in the result.
+`--policy standard` admits only the canonical statements of `propext`,
+`Classical.choice` and `Quot.sound`. The sealed policy excludes all axioms.
+Both names and statements are checked, including the referenced library
+declarations. A well-formed axiom outside the requested policy returns
+`(Declined N (AxiomPolicy NAME))` before its name can be published.
+
+In the 4.38 profile, a theorem's statement remains available but its
+proof is hidden from unfolding. A definition can still be unfolded.
 
 Exit status:
 
@@ -35,7 +47,7 @@ Exit status:
 - `1`: every started run refused the export with a single-line `(Refused N ...)`
   verdict (excluding `(Refused 0 (Unread ...))`) and exit `1`, agreeing on the
   exact verdict line in `both` mode.
-- `2`: any other outcome (`Unproved`, `Unread`, `Failed`, signals, temp-dir
+- `2`: any other outcome (`Declined`, `Unproved`, `Unread`, `Failed`, signals, temp-dir
   failure, malformed or multi-line output, invalid CLI options, or any
   disagreement between runtimes).
 

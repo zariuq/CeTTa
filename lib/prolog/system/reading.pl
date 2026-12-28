@@ -12,9 +12,6 @@ read_clause(Stream, Clause, Options) :-
                        term_position-any, comments-any, process_comment-bool, var_prefix-atom,
                        unicode_atoms-atom ],
                      [Errors0,Names,Places,Position,Comments,Process,Prefix,Unicode], read_clause/3),
-    (   ( var(Prefix) ; Prefix == true ; Prefix == false ) -> true
-    ;   wrong(domain_error(var_prefix, Prefix))
-    ),
     (   Process \== false, var(Comments), hooked -> Hook = true ; Hook = false   ),
     after_error(Errors0, Hook, Errors),
     (   given(Places, _) -> Asked1 = [subterm_positions(Places1)] ; Asked1 = []   ),

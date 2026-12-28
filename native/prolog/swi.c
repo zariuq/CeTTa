@@ -13,11 +13,18 @@ static const PlSignature builtin_globals[] = {{"b_setval", 2, PL_COMMAND},  {"b_
                                               {"nb_setval", 2, PL_COMMAND},  {"nb_linkval", 2, PL_COMMAND},
                                               {0}};
 static bool goal_at(Pl *, Goal *, Term *);
+static bool call_at(Pl *, const PlCall *);
+static bool strip_qualifiers(Pl *, const PlCall *);
 static bool count_message(Pl *, const PlCall *);
 static bool collect(Pl *, const PlCall *);
 static bool trim_heap(Pl *, const PlCall *);
 static bool collect_clauses(Pl *, const PlCall *);
 static bool nth_clause(Pl *, const PlCall *);
+static bool observe_clause(Pl *, const PlCall *);
+static bool trace_mode(Pl *p, const PlCall *call) {
+    return meet(p, call->args[0], pl_symbol_atom(p, p->run.tracing ? "true" : "false")) &&
+           pl_switch(p, pl_value(p, call->args[1]), &p->run.tracing);
+}
 static bool redefine(Pl *, const PlCall *);
 static bool source_files(Pl *, const PlCall *);
 static bool goal_arguments(Pl *, const PlCall *);
@@ -39,6 +46,7 @@ static const PlSignature extra[] = {
     {"$end", 1, PL_PAUSES, .holds = pl_end},
     {"memberchk", 2, PL_PAUSES, .holds = pl_memberchk},
     {"$own_clauses", 1, PL_PAUSES, .holds = pl_own_clauses, .named = 1},
+    {"tnot", 1, PL_PAUSES, .holds = pl_own_clauses, .named = 1, .variant = 1},
     {"$watch", 3, PL_COMMAND, .holds = pl_watch},
     {"$take_out", 1, PL_COMMAND, .holds = pl_take_out},
     {"$unwound", 0, PL_COMMAND, .holds = unwound},
@@ -68,6 +76,8 @@ static const PlSignature extra[] = {
     {"assert", 2},
     {"nth_clause", 3, PL_ANSWERS, .holds = nth_clause, .caller = true},
     {"redefine_system_predicate", 1, PL_COMMAND, .holds = redefine, .named = 1},
+    {"$fast_record", 2, PL_COMMAND, .holds = pl_fast_record},
+    {"$fast_recorded", 2, PL_COMMAND, .holds = pl_fast_record, .variant = 1},
     {"fast_term_serialized", 2, PL_COMMAND},
     {"fast_read", 2, PL_COMMAND},
     {"fast_write", 2, PL_COMMAND},
@@ -102,6 +112,7 @@ static const PlSignature extra[] = {
     {"$current_atom", 1, PL_ANSWERS, .holds = pl_current_atom},
     {"$current_functor", 2, PL_ANSWERS, .holds = pl_current_functor},
     {"$current_flag", 1, PL_ANSWERS, .holds = pl_flag_keys},
+    {"$push_flag", 2, PL_PAUSES, .holds = pl_push_flag},
     {"$remove_flag", 1, PL_COMMAND, .holds = pl_remove_flag},
     {"$current_prolog_flag", 5, PL_ANSWERS, .holds = pl_current_flags},
     {"trim_heap", 0, PL_COMMAND, .holds = trim_heap},
@@ -114,14 +125,26 @@ static const PlSignature extra[] = {
     {"shift", 1, PL_SUSPENDS},
     {"shift_for_copy", 1, PL_SUSPENDS},
     {"$commit", 2, PL_SUSPENDS},
+    {"prolog_current_frame", 1, PL_PAUSES, .holds = pl_frame_operation},
+    {"$frame_chain", 4, PL_PAUSES, .holds = pl_frame_operation},
+    {"prolog_frame_attribute", 3, PL_PAUSES, .holds = pl_frame_operation},
     {"prolog_current_choice", 1, PL_PAUSES, .holds = pl_choice_operation},
     {"prolog_cut_to", 1, PL_PAUSES, .holds = pl_choice_operation},
     {"prolog_choice_attribute", 3, PL_PAUSES, .holds = pl_choice_operation},
     {"$looks_ahead", 0, PL_COMMAND, .holds = pl_look_ahead},
     {"$tables", 3, PL_COMMAND, .holds = pl_table_list},
+    {"$collect_tables", 1, PL_COMMAND, .holds = pl_collect_tables},
     {"$invalid_tables", 3, PL_COMMAND, .holds = pl_table_list, .variant = 1},
     {"$incremental_calls", 3, PL_COMMAND, .holds = pl_table_list, .variant = 2},
+    {"$dependency_nodes", 3, PL_COMMAND, .holds = pl_table_list, .variant = 3},
     {"$table_inputs", 3, PL_COMMAND, .holds = pl_table_inputs},
+    {"$condition_count", 1, PL_COMMAND, .holds = pl_read_conditions},
+    {"$conditions", 3, PL_COMMAND, .holds = pl_read_conditions, .variant = 1},
+    {"$answer_condition", 4, PL_ANSWERS, .holds = pl_answer_condition},
+    {"$answer_condition", 5, PL_ANSWERS, .holds = pl_answer_condition},
+    {"$table_additions", 3, PL_COMMAND, .holds = pl_answer_condition, .variant = 1},
+    {"$table_details", 6, PL_COMMAND, .holds = pl_table_details},
+    {"$table_counts", 2, PL_COMMAND, .holds = pl_table_details, .variant = 1},
     {"$invalidate_table", 1, PL_COMMAND, .holds = pl_table_invalidate},
     {"$table_variant", 3, PL_COMMAND, .holds = pl_table_variant},
     {"$abolish_table", 1, PL_COMMAND, .holds = pl_table_abolish},
@@ -134,6 +157,7 @@ static const PlSignature extra[] = {
     {"$residue_mark", 1, PL_SUSPENDS},
     {"$residue_variables", 2, PL_SUSPENDS},
     {"$concurrent_and", 3},
+    {"$interleave", 2},
     {"$expand_phrase", 2, PL_COMMAND},
     {"ensure_loaded", 1},
     {"load_files", 1},
@@ -149,6 +173,8 @@ static const PlSignature extra[] = {
     {"forall", 2},
     {"transaction", 1},
     {"transaction", 2},
+    {"transaction", 3},
+    {"transaction_updates", 1, PL_COMMAND, .holds = pl_transaction_updates},
     {"current_transaction", 1},
     {"snapshot", 1},
     {"with_mutex", 2},
@@ -168,6 +194,7 @@ static const PlSignature extra[] = {
     {"det", 1, PL_COMMAND, .holds = pl_declare, .named = 1},
     {"module_transparent", 1, PL_COMMAND, .holds = pl_declare, .named = 1},
     {"$hide", 1, PL_COMMAND, .holds = pl_declare, .named = 1},
+    {"$clausable", 1, PL_COMMAND, .holds = pl_declare, .named = 1},
     {"$notransact", 1, PL_COMMAND, .holds = pl_declare, .named = 1},
     {"meta_predicate", 1, PL_COMMAND, .holds = pl_declare_meta, .named = 1},
     {"initialization", 1, PL_COMMAND, pl_initialization, .named = 1},
@@ -181,6 +208,7 @@ static const PlSignature extra[] = {
     {"export", 1, PL_COMMAND, .holds = pl_export, .named = 1},
     {"import", 1, PL_PAUSES, .holds = pl_import, .caller = true},
     {"context_module", 1, PL_COMMAND, .holds = pl_context_module, .caller = true},
+    {"strip_module", 3, PL_COMMAND, .holds = strip_qualifiers, .caller = true},
     {"module", 1, PL_PAUSES, .holds = pl_source_modules, .variant = PL_TYPEIN | PL_NEW_MODULE},
     {"$empty_module", 1, PL_PAUSES, .holds = pl_empty_module},
     {"$set_source_module", 1, PL_COMMAND, .holds = pl_source_modules, .variant = PL_NEW_MODULE},
@@ -188,6 +216,7 @@ static const PlSignature extra[] = {
     {"$current_source_module", 1, PL_COMMAND, .holds = pl_source_modules},
     {"$current_typein_module", 1, PL_COMMAND, .holds = pl_source_modules, .variant = PL_TYPEIN},
     {"$goal_at", 3, PL_COMMAND, goal_at},
+    {"$call_at", 2, PL_PAUSES, .holds = call_at},
     {"$static", 1, PL_COMMAND, .holds = pl_make_static},
     {"reexport", 1},
     {"reexport", 2},
@@ -197,6 +226,8 @@ static const PlSignature extra[] = {
     {"clause", 3},
     {"clause_property", 2, PL_ANSWERS, .holds = pl_clause_property},
     {"$clause_neck", 2, PL_COMMAND, .holds = pl_clause_neck},
+    {"$observe_clause", 2, PL_COMMAND, .holds = observe_clause},
+    {"$trace_mode", 2, PL_COMMAND, .holds = trace_mode},
     {"asserta", 2},
     {"assertz", 2},
     {"erase", 1},
@@ -246,6 +277,7 @@ static const PlSignature extra[] = {
     {"char_type", 2, PL_ANSWERS, .holds = pl_character_type},
     {"code_type", 2, PL_ANSWERS, .holds = pl_character_type, .variant = PL_CODES},
     {"$text", 4, PL_COMMAND, .holds = pl_text_argument},
+    {"$code_prefix", 4, PL_COMMAND, .holds = pl_code_prefix},
     {"$write_term", 4, PL_COMMAND},
     {"string_concat", 3, PL_ANSWERS, .holds = pl_text_concat, .variant = PL_STRINGS},
     {"atomic_concat", 3, PL_COMMAND, .holds = pl_text_concat, .variant = PL_JOINS},
@@ -321,7 +353,8 @@ static const PlSignature *const tables[] = {extra, builtin_globals, pl_file_oper
                                             pl_source_operations, pl_stream_operations,
                                             pl_text_stream_operations, pl_reading_operations,
                                             pl_terminal_operations,
-                                            pl_signal_operations, iso_flagged};
+                                            pl_signal_operations, pl_queue_operations,
+                                            pl_task_operations, pl_mutex_operations, iso_flagged};
 enum { TABLES = sizeof(tables) / sizeof(*tables) - 1, PLACES = 1 << 16 };
 const PlSignature *pl_swi_signature(uint32_t number) {
     return &tables[number / PLACES - 1][number % PLACES - 1];
@@ -364,18 +397,30 @@ Term *pl_strip_module(Pl *p, Term *t, Name *module) {
     return pl_strip_module_as(p, t, module, "atom");
 }
 
+/* strip_module/3 stops at a non-atom qualifier. Only a cycle on
+ * the chain being stripped is an error. The payload can be cyclic. */
+static bool strip_qualifiers(Pl *p, const PlCall *call) {
+    PlQualified q = pl_qualified(call->args[0]);
+    Atom *module = NULL;
+    for (Atom *next; (next = pl_next_module(p, &q));) {
+        if (next->kind != ATOM_SYMBOL) {
+            q.value = q.pair;
+            break;
+        }
+        module = next;
+    }
+    if (pl_has(q.value, ":", 2) && pl_part(p, q.value, 0)->kind == ATOM_SYMBOL)
+        return pl_atom_type(p, "acyclic_term", q.value);
+    return meet(p, call->args[1], module ? module : pl_module_atom(p, call->module)) &&
+           meet(p, call->args[2], q.value);
+}
+
 static bool transaction_name(Name name, unsigned arity) {
     return (arity == 1 && (!strcmp(name, "transaction") || !strcmp(name, "snapshot"))) ||
            (arity == 2 && !strcmp(name, "transaction"));
 }
 
-/* X is what a scope reads before its goal runs: the name of a mutex, or
- * the options of a transaction. */
-bool pl_check_scope(Pl *p, Name name, unsigned arity, Term *x) {
-    if (!strcmp(name, "with_mutex"))
-        return is_atom(x) || pl_type(p, "mutex", x);
-    if (arity != 2 || strcmp(name, "transaction"))
-        return true;
+bool pl_check_transaction_options(Pl *p, Term *x) {
     Term **options;
     size_t n;
     if (!pl_items(p, x, false, &options, &n))
@@ -392,6 +437,8 @@ bool pl_check_scope(Pl *p, Name name, unsigned arity, Term *x) {
 
 PlModuleUse pl_module_use(Pl *p, Name name, unsigned arity) {
 #define IS(text, n) (arity == (n) && !strcmp(name, text))
+    if (IS("transaction", 3))
+        return (PlModuleUse){.named = 3};
     if (IS("clause", 3))
         return (PlModuleUse){.caller = true};
     if (IS("freeze", 2) || IS("format", 2) || IS("format", 3))
@@ -630,7 +677,24 @@ static Term *placed(Pl *p, Term *t, PlInside *in, void *data) {
         bool own = i < 64 && pred->meta_arguments >> i & 1 && !has(deref(x), ":", 2);
         *pl_arg_slot(call, i) = own ? binary(p, ":", atom(p, module), x) : x;
     }
-    return binary(p, ":", atom(p, lookup ? lookup : "user"), call);
+    Term *qualified = binary(p, ":", atom(p, lookup ? lookup : "user"), call);
+    return pred->marks & PL_TRANSPARENT ? binary(p, "$call_at", qualified, atom(p, module))
+                                        : qualified;
+}
+/* The called module still selects the clause. Its context argument
+ * accompanies just that entry, including on retry after suspension. */
+static bool call_at(Pl *p, const PlCall *call) {
+    Atom *goal = pl_value(p, call->args[0]), *module = pl_value(p, call->args[1]);
+    if (module->kind != ATOM_SYMBOL)
+        return pl_atom_type(p, "module", module);
+    if (!pl_check_callable(p, goal))
+        return false;
+    Goal *g = call->goal;
+    Goal *entry = pl_syntax_goal(p, goal, g->next, p->run.depth);
+    entry->explicit_context = true;
+    entry->compiled.context = pl_module_name(p, module);
+    p->run.asked = pl_goal(p, SUCCEED, entry, g->handler, g->cut);
+    return true;
 }
 static bool goal_at(Pl *p, Goal *g, Term *t) {
     (void)g;
@@ -643,8 +707,18 @@ static bool goal_at(Pl *p, Goal *g, Term *t) {
     Term *call = pl_map_goals(p, arg(t, 0), placed, &context, false);
     return call && unify(p, arg(t, 2), call);
 }
-static bool stands(const Clause *c) {
-    return c->died == UINT64_MAX && !c->hidden;
+/* Only the interest bit belongs to a clause. The library owns locations
+ * and conditions, including several distinct sites in a single clause. */
+static bool observe_clause(Pl *p, const PlCall *call) {
+    Atom *ref = pl_value(p, call->args[0]);
+    if (!pl_is_reference(ref))
+        return pl_atom_type(p, "db_reference", ref);
+    Clause *c = pl_referenced(p, ref);
+    bool on;
+    if (!c || !pl_switch(p, pl_value(p, call->args[1]), &on))
+        return false;
+    c->observed = on;
+    return true;
 }
 /* nth_clause(?Head, ?N, ?Reference) counts the clauses that a predicate has
  * now. A reference says which one of which predicate it is. */
@@ -694,7 +768,7 @@ static bool nth_clause(Pl *p, const PlCall *call) {
     Arena *pool = &p->run.scan->terms;
     int64_t at = 0;
     for (Link *l = pred->all.first; l; l = l->next) {
-        if (!stands(l->clause))
+        if (l->clause != given && !pl_present(p, l->clause))
             continue;
         ++at;
         if (given ? l->clause == given : n->kind != ATOM_VAR && n->ground.ival == at)
@@ -789,7 +863,7 @@ enum {
     TRANSPARENT, META_PREDICATE, PUBLIC, NOPROFILE, NOTRACE, DETERMINISTIC,
     SOURCE_FILE, SOURCE_LINE, INDEXED, CLAUSE_COUNT, RULE_COUNT, GENERATION, ISO_BUILTIN, DEFINED, TABLED,
     TABLED_HOW, TABLED_SHARED, TABLED_INCREMENTAL, TABLED_MONOTONIC, INCREMENTAL, MONOTONIC,
-    OPAQUE, LAZY, ABSTRACT, NON_TERMINAL, SINGLE_SIDED, SIZE, WRAPPED, ENUMERATED,
+    OPAQUE, LAZY, ABSTRACT, NON_TERMINAL, QUOTATION_SYNTAX, SINGLE_SIDED, SIZE, WRAPPED, ENUMERATED,
     AUTOLOADED = ENUMERATED, UNDEFINED, IMPLEMENTATION, PROPERTIES
 };
 static const PlSignature property_names[PROPERTIES] = {
@@ -810,6 +884,7 @@ static const PlSignature property_names[PROPERTIES] = {
     [TABLED_MONOTONIC] = {"tabled", 1}, [INCREMENTAL] = {"incremental", 0},
     [MONOTONIC] = {"monotonic", 0}, [OPAQUE] = {"opaque", 0}, [LAZY] = {"lazy", 0},
     [ABSTRACT] = {"abstract", 1}, [NON_TERMINAL] = {"non_terminal", 0}, [SINGLE_SIDED] = {"ssu", 0}, [SIZE] = {"size", 1},
+    [QUOTATION_SYNTAX] = {"quasi_quotation_syntax", 0},
     [AUTOLOADED] = {"autoload", 1}, [WRAPPED] = {"wrapped", 1},
     [UNDEFINED] = {"undefined", 0}, [IMPLEMENTATION] = {"implementation_module", 1}};
 /* Describe materialised auxiliary indexes. Estimate the number of
@@ -885,7 +960,7 @@ static Atom *indexes(Pl *p, const Pred *pred) {
 static int64_t count_clauses(Pl *p, const Pred *pred, bool rules) {
     Cursor cur = pl_open_rows(p, (Pred *)pred);
     int64_t n = 0;
-    for (const Clause *c; (c = pl_take(&cur));)
+    for (const Clause *c; (c = pl_take(p, &cur));)
         n += !rules || c->code != &p->fact;
     return n;
 }
@@ -983,6 +1058,7 @@ static Atom *property(Pl *p, const Subject *s, unsigned i) {
             value = pl_integer_atom(p, 0);
         break;
     case NON_TERMINAL: holds = pred && pred->nonterminal; break;
+    case QUOTATION_SYNTAX: holds = pred && pred->quasi_syntax; break;
     case SINGLE_SIDED: holds = pred && pred->matches; break;
     case SIZE:
         if (pred) {
@@ -1152,6 +1228,7 @@ Snapshot *pl_take_snapshot(Pl *p) {
         count += pred->dynamic && pred->all.first;
     Snapshot *s = pl_raw(p->heap, sizeof(*s) + count * sizeof(*s->roots));
     s->generation = p->generation;
+    s->scope = p->owned.scope;
     s->outer = p->run.snapshot;
     s->id = ++p->next_snapshot;
     s->count = 0;
@@ -1191,7 +1268,7 @@ Snapshot *pl_snapshot(Pl *p, Term *id, Pred *pred, Name name, unsigned arity, bo
 }
 /* The rows of a predicate that has changed since the snapshot. */
 Cursor pl_snapshot_cursor(const Snapshot *s, const Pred *pred) {
-    Cursor cursor = {.generation = s->generation};
+    Cursor cursor = {.generation = s->generation, .scope = s->scope};
     for (size_t i = 0; i < s->count; ++i)
         if (s->roots[i].pred == pred) {
             cursor.exact = s->roots[i].first;

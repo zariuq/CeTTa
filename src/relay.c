@@ -32,19 +32,29 @@ static Atom *expand(Arena *arena, Atom *term, void *unused) {
     return fields[0] && head && names ? atom_expr(arena, fields, term->expr.len + 1) : NULL;
 }
 
-static Atom *scope_term(const AbtSignature *signature, Arena *arena, Atom *term,
-                        Atom **error, bool record) {
-    if (!term) return NULL;
+static bool uses_notation(const Atom *term, bool record, bool *complete) {
+    if (!term) return false;
+    *complete = true;
     if (record) {
-        if (term->kind != ATOM_EXPR) return term;
+        if (term->kind != ATOM_EXPR) return false;
         if (!notation(term, NULL)) {
             CettaExprIndex i = 0;
             while (i < term->expr.len && term->expr.elems[i]->kind != ATOM_EXPR) ++i;
-            if (i == term->expr.len) return term;
+            if (i == term->expr.len) return false;
         }
     }
+    return atom_graph_any_checked(term, notation, NULL, NULL, SIZE_MAX, complete);
+}
+
+bool relay_record_needs_scope(const Atom *term) {
     bool complete = false;
-    bool named = atom_graph_any_checked(term, notation, NULL, NULL, SIZE_MAX, &complete);
+    return uses_notation(term, true, &complete) || !complete;
+}
+
+static Atom *scope_term(const AbtSignature *signature, Arena *arena, Atom *term,
+                        Atom **error, bool record) {
+    bool complete = false;
+    bool named = uses_notation(term, record, &complete);
     if (!complete) return NULL;
     if (record && !named) return term;
     Atom *result = named ? abt_parse_notation(signature, arena, term, expand, NULL) :

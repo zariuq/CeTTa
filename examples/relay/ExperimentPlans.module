@@ -1,0 +1,153 @@
+-- Typed guest language of experiment plans with reply binders, sequencing,
+-- local naming, genuine branching decisions, and capture-avoiding rewrites.
+--
+-- Two policies share all syntax, static typing, rewrites, and execution rules
+-- except the single boundary-dose rule SenseBorder (dose 1 = Succ(Zero)):
+--   StrictLab  : dose 1 reports Fail (requires dose >= 2 to pass).
+--   LenientLab : dose 1 reports Pass (accepts dose >= 1 to pass).
+Module ExperimentPlans {
+
+  Theory PlanCore() {
+    Types { Ty; Val; Plan; Outcome; Front; }
+    Terms {
+      TBit . |- "bit" : Ty;
+      TCount . |- "count" : Ty;
+      TPair . a:Ty, b:Ty |- "tpair" a b : Ty;
+
+      Zero . |- "zero" : Val;
+      Succ . n:Val |- "succ" n : Val;
+      Fail . |- "fail" : Val;
+      Pass . |- "pass" : Val;
+      Pair . a:Val, b:Val |- "pair" a b : Val;
+
+      Yielded . v:Val |- "yielded" v : Outcome;
+      Halted . |- "halted" : Outcome;
+
+      EndPlan . o:Outcome |- "end" o : Front;
+      AwaitReply . n:Val, ^r.k:[Val -> Plan] |- "await" n k : Front;
+
+      Return . v:Val |- "return" v : Plan;
+      Abort . t:Ty |- "abort" t : Plan;
+      Let . v:Val, ^x.k:[Val -> Plan] |- "let" v k : Plan;
+      Measure . d:Val, ^r.k:[Val -> Plan] |- "measure" d k : Plan;
+      Seq . p:Plan, ^x.k:[Val -> Plan] |- "seq" p k : Plan;
+      Decide . c:Val, t:Plan, e:Plan |- "decide" c t e : Plan;
+    }
+    Judgments {
+      ty(Ty);
+      hasType(Val) -> (Ty);
+      planType(Plan) -> (Ty);
+      sense(Val) -> (Val);
+      settle(Plan) -> (Outcome);
+      run(Plan) -> (Val);
+      front(Plan) -> (Front);
+      resume(Front, Val) -> (Plan);
+    }
+    Inferences {
+      TyBit . |- ty("TBit");
+      TyCount . |- ty("TCount");
+      TyPair . a:Ty, b:Ty | ty(a), ty(b) |- ty("TPair"(a, b));
+
+      ValZero . |- hasType("Zero", "TCount");
+      ValSucc . n:Val | hasType(n, "TCount") |- hasType("Succ"(n), "TCount");
+      ValFail . |- hasType("Fail", "TBit");
+      ValPass . |- hasType("Pass", "TBit");
+      ValPair . a:Val, b:Val, ta:Ty, tb:Ty |
+        hasType(a, ta), hasType(b, tb)
+        |- hasType("Pair"(a, b), "TPair"(ta, tb));
+
+      TypeReturn . v:Val, a:Ty | hasType(v, a) |- planType("Return"(v), a);
+      TypeAbort . a:Ty | ty(a) |- planType("Abort"(a), a);
+      TypeLet . v:Val, k:Val -> Plan, a:Ty, b:Ty |
+        hasType(v, a), fresh x:Val in {with hasType(x, a) in {planType(?k[x], b)}}
+        |- planType("Let"(v, ^x.?k[x]), b);
+      TypeMeasure . d:Val, k:Val -> Plan, b:Ty |
+        hasType(d, "TCount"),
+        fresh r:Val in {with hasType(r, "TBit") in {planType(?k[r], b)}}
+        |- planType("Measure"(d, ^r.?k[r]), b);
+      TypeSeq . p:Plan, k:Val -> Plan, a:Ty, b:Ty |
+        planType(p, a),
+        fresh x:Val in {with hasType(x, a) in {planType(?k[x], b)}}
+        |- planType("Seq"(p, ^x.?k[x]), b);
+      TypeDecide . c:Val, t:Plan, e:Plan, a:Ty |
+        hasType(c, "TBit"), planType(t, a), planType(e, a)
+        |- planType("Decide"(c, t, e), a);
+
+      SenseZero . |- sense("Zero", "Fail");
+      SenseHigh . n:Val | hasType(n, "TCount") |- sense("Succ"("Succ"(n)), "Pass");
+
+      RunReturn . v:Val, a:Ty | hasType(v, a) |- settle("Return"(v), "Yielded"(v));
+      RunAbort . a:Ty | ty(a) |- settle("Abort"(a), "Halted");
+      RunLet . v:Val, a:Ty, k:Val -> Plan, out:Outcome |
+        hasType(v, a), settle(?k[v], out)
+        |- settle("Let"(v, ^x.?k[x]), out);
+      RunMeasure . d:Val, r:Val, k:Val -> Plan, out:Outcome |
+        sense(d, r), settle(?k[r], out)
+        |- settle("Measure"(d, ^x.?k[x]), out);
+      RunSeq . p:Plan, k:Val -> Plan, a:Val, out:Outcome |
+        settle(p, "Yielded"(a)), settle(?k[a], out)
+        |- settle("Seq"(p, ^x.?k[x]), out);
+      StopSeq . p:Plan, k:Val -> Plan | settle(p, "Halted")
+        |- settle("Seq"(p, ^x.?k[x]), "Halted");
+      RunDecidePass . t:Plan, e:Plan, out:Outcome |
+        settle(t, out) |- settle("Decide"("Pass", t, e), out);
+      RunDecideFail . t:Plan, e:Plan, out:Outcome |
+        settle(e, out) |- settle("Decide"("Fail", t, e), out);
+      -- The next request is not its reply. Keep the continuation
+      -- under its own binder, including any unfinished sequencing.
+      FrontReturn . v:Val, a:Ty | hasType(v, a)
+        |- front("Return"(v), "EndPlan"("Yielded"(v)));
+      FrontAbort . a:Ty | ty(a) |- front("Abort"(a), "EndPlan"("Halted"));
+      FrontLet . v:Val, a:Ty, k:Val -> Plan, f:Front |
+        hasType(v, a), front(?k[v], f) |- front("Let"(v, ^x.?k[x]), f);
+      FrontMeasure . d:Val, k:Val -> Plan | hasType(d, "TCount")
+        |- front("Measure"(d, ^r.?k[r]), "AwaitReply"(d, ^r.?k[r]));
+      FrontBind . p:Plan, k:Val -> Plan, a:Val, f:Front |
+        front(p, "EndPlan"("Yielded"(a))), front(?k[a], f)
+        |- front("Seq"(p, ^x.?k[x]), f);
+      FrontStop . p:Plan, k:Val -> Plan | front(p, "EndPlan"("Halted"))
+        |- front("Seq"(p, ^x.?k[x]), "EndPlan"("Halted"));
+      FrontWait . p:Plan, k:Val -> Plan, d:Val, g:Val -> Plan |
+        front(p, "AwaitReply"(d, ^r.?g[r]))
+        |- front("Seq"(p, ^x.?k[x]), "AwaitReply"(d, ^r."Seq"(?g[r], ^x.?k[x])));
+      FrontPass . t:Plan, e:Plan, f:Front | front(t, f)
+        |- front("Decide"("Pass", t, e), f);
+      FrontFail . t:Plan, e:Plan, f:Front | front(e, f)
+        |- front("Decide"("Fail", t, e), f);
+      Resume . d:Val, k:Val -> Plan, r:Val | sense(d, r)
+        |- resume("AwaitReply"(d, ^x.?k[x]), r, ?k[r]);
+
+      -- Only a successful outcome supplies an operand or a returned value.
+      ValueResult . p:Plan, v:Val | settle(p, "Yielded"(v)) |- run(p, v);
+    }
+    Rewrites {
+      UnderLet : if P ~> Q then "Let"(v, ^x.P) ~> "Let"(v, ^x.Q);
+      UnderMeasure : if P ~> Q then "Measure"(d, ^r.P) ~> "Measure"(d, ^r.Q);
+      UnderSeqHead : if P ~> Q then "Seq"(P, ^x.k) ~> "Seq"(Q, ^x.k);
+      UnderSeqBody : if P ~> Q then "Seq"(a, ^x.P) ~> "Seq"(a, ^x.Q);
+      UnderDecidePass : if P ~> Q then "Decide"(c, P, e) ~> "Decide"(c, Q, e);
+      UnderDecideFail : if P ~> Q then "Decide"(c, t, P) ~> "Decide"(c, t, Q);
+
+      LetBeta . v:Val, k:Val -> Plan |- "Let"(v, ^x.?k[x]) ~> ?k[v];
+      SeqReturn . v:Val, k:Val -> Plan |- "Seq"("Return"(v), ^x.?k[x]) ~> ?k[v];
+      DecidePass . t:Plan, e:Plan |- "Decide"("Pass", t, e) ~> t;
+      DecideFail . t:Plan, e:Plan |- "Decide"("Fail", t, e) ~> e;
+    }
+  }
+
+  -- Policy 1: boundary dose 1 fails (requires dose >= 2).
+  Theory StrictLab() {
+    PlanCore()
+    Inferences {
+      SenseBorder . |- sense("Succ"("Zero"), "Fail");
+    }
+  }
+
+  -- Policy 2: boundary dose 1 passes (accepts dose >= 1).
+  Theory LenientLab() {
+    PlanCore()
+    Inferences {
+      SenseBorder . |- sense("Succ"("Zero"), "Pass");
+    }
+  }
+}

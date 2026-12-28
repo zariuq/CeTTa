@@ -12,6 +12,26 @@
 (= (rev:closed $x)
    (case (scope:generalize $x) (((Contextual 0 $term) True) ($open False))))
 
+; Equal replication of every transition ticket preserves the posterior.
+; The observer supplies an evidence weight separately from that ratio.
+(= (rev:from-posterior $name $proof $scale $weight $reading)
+   (if (rev:closed (quote ($name $proof $scale $weight $reading)))
+      (case $reading
+        (((Evidence $word $data $result)
+          (rev:from-posterior $name $proof $scale $weight $result))
+         ((Posterior $topic $part $total)
+          (if (if (and (dm:exact $part) (dm:exact $total))
+                  (and (> $total 0) (and (>= $part 0) (<= $part $total))) False)
+             (if (if (and (dm:exact $scale) (dm:exact $weight))
+                     (and (> $scale 0) (> $weight 0)) False)
+                (Report $name $topic $proof (STV (/ $part $total) (/ $weight (+ $weight $scale))))
+                (NoReport InvalidCalibration ($scale $weight)))
+             (NoReport InvalidRatio ($part $total))))
+         ((Anomaly $obs) (NoReport Anomaly $obs))
+         ((Unknown $why) (NoReport Unknown $why))
+         ($bad (NoReport Invalid $bad))))
+      (NoReport Open ())))
+
 (= (rev:item $goal $scale $report)
    (case $report
      (((Report $name $topic $proof (STV $s $c))
@@ -90,7 +110,7 @@
 
 (= (rev:plan $partition $topic $scale $reports)
    (if (and (rev:closed (quote ($topic $reports))) (== (get-metatype $reports) Expression))
-     (if (and (dm:exact $scale) (> $scale 0))
+     (if (if (dm:exact $scale) (> $scale 0) False)
         (let $offers (rev:admit $topic $scale $reports ())
            (if (== (get-metatype $offers) Expression)
                (Revision $topic $scale ($partition $offers)) $offers))

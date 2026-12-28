@@ -86,7 +86,7 @@
         (None $acc)))))
 
 ; ============================================================================
-; 2. Compact terms and contexts elaborated by GSLT
+; 2. Compact GSLT term and context elaboration
 ; ============================================================================
 
 (= (rewrite:norm-ctx-explicit $ctx)
@@ -143,7 +143,7 @@
       (None False))))
 
 ; Elaborate either explicit algebra terms (Var "x") / (App "Op" (...)) or
-; compact terms like (Inv (Mult x y)) using only $T and $ctx.
+; compact source terms like (Inv (Mult x y)) using only $T and $ctx.
 ; Handles theories that declare operations literally named "Var" or "App",
 ; and returns a clean ill-formed sentinel rather than crashing on non-sequences.
 (= (rewrite:term $T $ctx $raw)

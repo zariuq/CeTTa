@@ -36,12 +36,6 @@
       (Row 1 KEYS "keys" "a match is its rule and the atoms selected for its patterns, in order (JointFirings: Member.key); decides every and unique only")))
   ; The choices of CeTTa's transform beside the shared ones above. transform and tcalc are moving
   ; targets: a family of transform steps that differ in these choices; each run is one point of it.
-  (Table Engines
-    (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
-    (Key id) (Unique code) (Unique spelling) (Dense id)
-    (Rows
-      (Row 0 DIRECT "direct" "the Space firing walker and host commit")
-      (Row 1 TCALC "tcalc" "the shared tcalc firing protocol over the selected Space interface; other forms retain the direct path")))
   (Table Axes
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text)
              (Column values Text))
@@ -54,8 +48,7 @@
       (Row 4 REMOVAL "removal" "how many copies remove-atom removes" "Removals")
       (Row 5 CONJUNCTION "conjunction" "the state the legs of a conjunction read" "Conjunctions")
       (Row 6 BRANCH_TIMING "branch-timing" "when a transform branch fires" "BranchTimings")
-      (Row 7 COMMA "comma" "how a comma nested in a conjunction is read" "Commas")
-      (Row 8 ENGINE "engine" "the realization that decides an admitted firing" "Engines")))
+      (Row 7 COMMA "comma" "how a comma nested in a conjunction is read" "Commas")))
   (Table Removals
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
     (Key id) (Unique code) (Unique spelling) (Dense id)
@@ -115,8 +108,5 @@
       (Row 20 "he" "branch-timing" "when-asked")
       (Row 21 "petta" "comma" "associative")
       (Row 22 "petta-swi" "comma" "literal-inner")
-      (Row 23 "he" "comma" "associative")
-      (Row 24 "he" "engine" "direct")
-      (Row 25 "petta" "engine" "direct")
-      (Row 26 "petta-swi" "engine" "direct")))
+      (Row 23 "he" "comma" "associative")))
 )

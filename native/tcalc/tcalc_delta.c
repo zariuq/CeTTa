@@ -397,6 +397,65 @@ static bool delta_sort(uint32_t *a, size_t n) {
     return true;
 }
 
+/* Both propagation over an append-only set and a canonical multiset
+ * run enter the same indexed plans. A batch marks its waiting ports
+ * once. Occurrence counts belong to the receiving store. */
+static void delta_begin(DeltaStore *s) {
+    if (!++s->step) {
+        if (s->stamps) memset(s->stamp, 0, s->stamps * sizeof(*s->stamp));
+        s->step = 1;
+    }
+    s->todos = 0;
+}
+
+static bool delta_signal(Explorer *x, TcTerm atom) {
+    DeltaStore *s = &x->delta_store;
+    TcNode rn = term_node(x->terms, atom);
+    uint32_t head = rn.kind == TC_EXPRESSION ? tc_node_head_sym(&rn) : 0;
+    if (!head) return true;
+    uint32_t paths[3] = {0, 1, 1u | 1u << 10}, keys[3] = {0, 0, 0}, probes = 1;
+    if (rn.length > 1) {
+        keys[1] = tc_item(x->terms, atom, 1);
+        TcNode an = term_node(x->terms, keys[1]);
+        probes = 2;
+        if (an.kind == TC_EXPRESSION && tc_node_head_sym(&an)) {
+            keys[2] = tc_node_head_sym(&an);
+            probes = 3;
+        }
+    }
+    for (uint32_t k = 0; k < probes; ++k) {
+        size_t at = delta_place(s, head, rn.length, paths[k], keys[k], false);
+        for (uint32_t e = at == SIZE_MAX ? 0 : s->place[at + 4]; e; e = s->join[3 * (size_t)(e - 1) + 2]) {
+            if (s->stamp[e - 1] == s->step) continue;
+            s->stamp[e - 1] = s->step;
+            if (!tc_push_u32(realloc, &s->todo, &s->todos, &s->todo_cap, e - 1)) return false;
+        }
+    }
+    return true;
+}
+
+static bool delta_enter(Explorer *x, uint32_t delta_lo, uint32_t size, TcTerm seed) {
+    DeltaStore *s = &x->delta_store;
+    for (size_t w = 0; w < s->wilds; w += 2)   /* patterns of no fixed head meet any atom */
+        if (!tc_push_u32(realloc, &s->todo, &s->todos, &s->todo_cap, (uint32_t)(w / 2) | UINT32_C(1) << 31))
+            return false;
+    if (!delta_sort(s->todo, s->todos)) return false;
+    for (size_t k = 0; k < x->delta_store.todos; k++) {
+        uint32_t e = x->delta_store.todo[k], rule, d;
+        if (e >> 31) {
+            rule = x->delta_store.wild[2 * (size_t)(e & 0x7fffffffu)];
+            d = x->delta_store.wild[2 * (size_t)(e & 0x7fffffffu) + 1];
+        } else {
+            rule = x->delta_store.join[3 * (size_t)e];
+            d = x->delta_store.join[3 * (size_t)e + 1];
+        }
+        TcStoredRule r = rule_at(&x->program, rule);
+        if (!ensure_pick(x, (size_t)r.takes + r.reads + 1) || !frame(x, 0, &r) || !plan_run(x, rule, d, delta_lo, size, seed))
+            return false;
+    }
+    return true;
+}
+
 /* The atoms a step adds: the matches of the step (from the delta at delta_lo;
  * every match when delta_lo is 0) decided, and the atoms they make that the
  * store lacks, each once, ordered by term id, left in x->next.  False when
@@ -408,50 +467,14 @@ static bool delta_step(Explorer *x, uint32_t delta_lo) {
         for (uint32_t rule = 0; rule < x->program.rules; rule++) {
             TcStoredRule r = rule_at(&x->program, rule);
             if (r.same != rule || !in_region(x, rule)) continue;   /* that rule again; out of the region */
-            if (!ensure_pick(x, (size_t)r.reads + 1) || !frame(x, 0, &r) || !plan_run(x, rule, UINT32_MAX, 0, size))
+            if (!ensure_pick(x, (size_t)r.reads + 1) || !frame(x, 0, &r) || !plan_run(x, rule, UINT32_MAX, 0, size, 0))
                 return false;
         }
     } else {   /* the patterns waiting on the delta atoms' places, each once, in rule order */
-        DeltaStore *s = &x->delta_store;
-        uint32_t stamp = ++s->step;
-        s->todos = 0;
-        for (size_t i = delta_lo; i < size; i++) {
-            TcNode rn = term_node(x->terms, delta_atom(s, i));
-            if (!rn.head || rn.kind != TC_EXPRESSION) continue;
-            /* the joins on the run, on its fixed first argument, and on that argument's head */
-            uint32_t paths[3] = {0, 1, 1u | 1u << 10}, keys[3] = {0, 0, 0}, probes = 1;
-            if (rn.length > 1) {
-                keys[1] = term_item(x->terms, rn.start + 1);
-                TcNode an = term_node(x->terms, keys[1]);
-                probes = 2;
-                if (an.kind == TC_EXPRESSION && an.head) { keys[2] = an.head; probes = 3; }
-            }
-            for (uint32_t k = 0; k < probes; k++) {
-                size_t at = delta_place(s, rn.head, rn.length, paths[k], keys[k], false);
-                for (uint32_t e = at == SIZE_MAX ? 0 : s->place[at + 4]; e; e = s->join[3 * (size_t)(e - 1) + 2])
-                    if (s->stamp[e - 1] != stamp) {
-                        s->stamp[e - 1] = stamp;
-                        if (!tc_push_u32(realloc, &s->todo, &s->todos, &s->todo_cap, e - 1)) return false;
-                    }
-            }
-        }
-        for (size_t w = 0; w < s->wilds; w += 2)   /* patterns of no fixed head meet any atom */
-            if (!tc_push_u32(realloc, &s->todo, &s->todos, &s->todo_cap, (uint32_t)(w / 2) | UINT32_C(1) << 31))
-                return false;
-        if (!delta_sort(s->todo, s->todos)) return false;
-        for (size_t k = 0; k < x->delta_store.todos; k++) {
-            uint32_t e = x->delta_store.todo[k], rule, d;
-            if (e >> 31) {
-                rule = x->delta_store.wild[2 * (size_t)(e & 0x7fffffffu)];
-                d = x->delta_store.wild[2 * (size_t)(e & 0x7fffffffu) + 1];
-            } else {
-                rule = x->delta_store.join[3 * (size_t)e];
-                d = x->delta_store.join[3 * (size_t)e + 1];
-            }
-            TcStoredRule r = rule_at(&x->program, rule);
-            if (!ensure_pick(x, (size_t)r.reads + 1) || !frame(x, 0, &r) || !plan_run(x, rule, d, delta_lo, size))
-                return false;
-        }
+        delta_begin(&x->delta_store);
+        for (size_t i = delta_lo; i < size; i++)
+            if (!delta_signal(x, delta_atom(&x->delta_store, i))) return false;
+        if (!delta_enter(x, delta_lo, size, 0)) return false;
     }
     size_t kept = 0;
     for (size_t i = 0; i < x->next_len; i++)
@@ -471,9 +494,11 @@ static bool delta_joins(Explorer *x) {
     for (uint32_t rule = 0; rule < x->program.rules; rule++) {
         TcStoredRule r = rule_at(&x->program, rule);
         if (r.same != rule || !in_region(x, rule)) continue;
-        for (uint32_t k = 0; k < r.reads; k++) {
-            TcNode pn = term_node(x->terms, pattern_at(&x->program, &r, k));
-            if (!pn.head || pn.kind != TC_EXPRESSION) {
+        for (uint32_t k = 0; k < r.takes + r.reads; k++) {
+            TcTerm pattern = pattern_at(&x->program, &r, k);
+            TcNode pn = term_node(x->terms, pattern);
+            uint32_t head = pn.kind == TC_EXPRESSION ? tc_node_head_sym(&pn) : 0;
+            if (!head) {
                 if (!tc_push_u32(realloc, &s->wild, &s->wilds, &s->wild_cap, rule) ||
                     !tc_push_u32(realloc, &s->wild, &s->wilds, &s->wild_cap, k))
                     return false;
@@ -483,12 +508,12 @@ static bool delta_joins(Explorer *x) {
              * argument's head symbol, or the whole run */
             uint32_t path = 0, key = 0;
             if (pn.length > 1) {
-                TcTerm arg = term_item(x->terms, pn.start + 1);
+                TcTerm arg = tc_item(x->terms, pattern, 1);
                 TcNode an = term_node(x->terms, arg);
                 if (an.ground) { path = 1; key = arg; }
-                else if (an.kind == TC_EXPRESSION && an.head) { path = 1u | 1u << 10; key = an.head; }
+                else if (an.kind == TC_EXPRESSION && tc_node_head_sym(&an)) { path = 1u | 1u << 10; key = tc_node_head_sym(&an); }
             }
-            size_t at = delta_place(s, pn.head, pn.length, path, key, true);
+            size_t at = delta_place(s, head, pn.length, path, key, true);
             if (at == SIZE_MAX) return false;
             uint32_t entry = (uint32_t)(s->joins / 3);
             if (!tc_push_u32(realloc, &s->join, &s->joins, &s->join_cap, rule) ||
@@ -518,7 +543,7 @@ static bool delta_list(Explorer *x, TcOutcomes *o) {
         for (uint32_t i = 0; i < n; i++) pos[i] = i;
         bool ok;
         {
-            AtomOrder order = {nodes, x->terms->nodes, o->atom + start, o->atom + start, n, false};
+            AtomOrder order = {x->terms, o->atom + start, o->atom + start, n, false};
             ok = sort_positions(&order, pos, n);
         }
         for (uint32_t i = 0; ok && i < n; i++) sorted[i] = o->atom[start + pos[i]];
