@@ -15,15 +15,24 @@
    (let $rs (cdr-atom $proof)
       (if (== (car-atom (car-atom $rs)) terms) (cdr-atom $rs) $rs)))
 
-(= (article:fold $rules $proof $step)
+; Preserve premise order and multiplicity, even if a node has
+; several incoming edges. An assumption is a leaf, not a rule id.
+(= (article:walk $proof $step $config)
    (car-atom (foldl-atom (article:rows $proof) () $rev $row
-     (let* (($id (index-atom $row 2))
-            ($label (index-atom $rules $id))
-            ($parents (cdr-atom (index-atom $row 4)))
+     (let* (($parents (if (== (car-atom $row) assumption) () (cdr-atom (index-atom $row 4))))
             ($n (size-atom $rev))
             ($args (map-atom $parents $p (index-atom $rev (- $n $p))))
-            ($value ($step $label $args)))
+            ($value ($step $config $row $args)))
         (cons-atom $value $rev)))))
+
+(= (article:labelled (Using $rules $step) $row $args)
+   (let $label (if (== (car-atom $row) assumption)
+                  (Assumption (index-atom $row 1) (index-atom $row 2))
+                  (index-atom $rules (index-atom $row 2)))
+     ($step $label $args)))
+
+(= (article:fold $rules $proof $step)
+   (article:walk $proof article:labelled (Using $rules $step)))
 
 (= (article:read $name $claim $proof $budget $step)
    (case (theory:replay $name $claim $proof $budget)

@@ -3,14 +3,14 @@
 !(import! &self relay (answers))
 
 (= (graph:sort $g $type)
-   (count (transform $g (absent (Kind $type)) (Kind $type))))
+   (count (transform:commit-one $g (absent (Kind $type)) (Kind $type))))
 (= (graph:node $g $id $type $data)
-   (count (transform $g
+   (count (transform:commit-one $g
      (, (read (Kind $type)) (absent (Node $id $other $old)))
      (Node $id $type $data))))
 (= (graph:role $g $source $role $target $law)
    (if (or (== $law bag) (or (== $law set) (== $law sequence)))
-       (count (transform $g
+       (count (transform:commit-one $g
          (, (read (Kind $source)) (read (Kind $target))
             (absent (Role $source $role $old $previous)))
          (Role $source $role $target $law)))
@@ -30,7 +30,7 @@
          (quote (, (read (Node $edge $a $left)) (read (Node $end $b $right))
                    (read (Role $a $role $b $law))
                    (absent (Port $edge $role $rank $anything)))))
-         (count (transform $g $sources (Port $edge $role $rank $end))))))))
+         (count (transform:commit-one $g $sources (Port $edge $role $rank $end))))))))
 (= (graph:occurrences $g $edge $role)
    (match $g (Port $edge $role $rank $end) (Occurrence $edge $role $rank $end)))
 (= (graph:payload $g $id) (match $g (Node $id $type $data) $data))
@@ -47,7 +47,7 @@
 ; A note cites a port occurrence, not merely its content. A matched
 ; observation can have several grounds without becoming several facts.
 (= (graph:note $g (Occurrence $edge $role $rank $end) $source $evidence)
-   (count (transform $g
+   (count (transform:commit-one $g
      (, (read (Port $edge $role $rank $end))
         (absent (Note $edge $role $rank $end $source $evidence)))
      (Note $edge $role $rank $end $source $evidence))))

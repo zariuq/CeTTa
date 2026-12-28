@@ -13,16 +13,19 @@ from pathlib import Path
 import re
 import subprocess
 
+from gslt2parse_schema_v1 import StringLiteral, parse_sexprs, render
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "lib/relay_theories.metta"
 MODULES = {"Material": ["Shared", "Common", "Foundation", "Aczel", "Compact", "HOTG"],
-           "Dependent": ["Core", "CubicalPaths", "SimpleFunctions", "ExplicitPaths"]}
+           "Dependent": ["Core", "CubicalPaths", "SimpleFunctions", "ExplicitPaths", "ScopedEquations"]}
 
 
 def compile_entries(binary):
     sources = [(name if name != "Core" else module, Path("langdef/relay") / f"{module}.module", name)
                for module, names in MODULES.items() for name in names]
     sources.append(("RequestReplay", Path("langdef/definitions/Relay.module"), "RequestReplay"))
+    sources.append(("Sealed", Path("langdef/relay/Sealed.module"), "Syntax"))
     return compile_sources(binary, sources)
 
 
@@ -56,6 +59,24 @@ def compile_sources(binary, sources):
     return images
 
 
+def field_sorts(program):
+    """Keep the argument sorts already emitted by the binding compiler."""
+    fields = defaultdict(dict)
+    for line in program.splitlines():
+        if not line.startswith("(congruence "):
+            continue
+        record, = parse_sexprs(line)
+        _, name, index, sort, *_ = record
+        if not isinstance(name, StringLiteral):
+            raise ValueError(f"unnamed field in {line}")
+        pos = int(render(index))
+        if fields[name].setdefault(pos, sort) != sort:
+            raise ValueError(f"conflicting field sorts in {line}")
+    for name, slots in fields.items():
+        sorts = tuple(slots[i] for i in range(len(slots)))
+        yield f"(= (theory:ports {render(name)}) (quote {render(sorts)}))"
+
+
 def generate(binary):
     images = compile_entries(binary)
     # Keep judgment signatures separate from their rules. A child
@@ -87,6 +108,9 @@ def generate(binary):
         if not modes:
             raise ValueError(f"{name}: no judgment declarations")
         out.append(f"(= (theory:modes {name}) {json.dumps(modes, ensure_ascii=False)})")
+    out.append("")
+    # ScopedEquations includes the complete ExplicitPaths signature.
+    out.extend(field_sorts(images["ScopedEquations"]))
     out.append("")
     for block, number in blocks.items():
         out.append(f"(= (theory:block {number}) {json.dumps(block, ensure_ascii=False)})")

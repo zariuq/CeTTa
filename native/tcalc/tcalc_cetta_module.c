@@ -234,6 +234,45 @@ static Atom *output_atoms(Arena *a, const char *text, size_t n) {
     return atom_expr(a, kept, (CettaExprLen)count);
 }
 
+TcalcProofStream *cetta_tcalc_frontier_open(Arena *a, const Atom *source,
+                                           uint64_t budget, Atom **refused) {
+    char message[1024] = {0};
+    FILE *err = fmemopen(message, sizeof message, "w");
+    if (!err) return NULL;
+    int status;
+    TcalcProofStream *reader = tcalc_stream_open(source->ground.sval, source->ground.slen,
+                                                budget, err, &status);
+    fclose(err);
+    if (!reader && status == 2) {
+        Atom *why = atom_string(a, message);
+        if (why) *refused = atom_expr2(a, atom_symbol(a, "Refused"), why);
+    }
+    return reader;
+}
+
+/* Advance a provisional copy. The owner commits it only after the
+ * entire result, including the page status, has been allocated. */
+Atom *cetta_tcalc_frontier_page(Arena *a, TcalcProofStream *reader,
+                               uint64_t count, uint64_t advances) {
+    char *text = NULL;
+    size_t length = 0;
+    FILE *out = tc_text_open(&text, &length);
+    if (!out) return NULL;
+    bool ok = true;
+    while (count && advances && tcalc_stream_view(reader).state == TC_STREAM_ACTIVE) {
+        TcTerm claim;
+        ok = tcalc_stream_next(reader, &claim) &&
+             (!claim || tcalc_stream_write(reader, claim, out));
+        if (!ok) break;
+        --advances;
+        if (claim) --count;
+    }
+    ok = tc_text_close(out) && ok;
+    Atom *items = ok ? (length ? output_atoms(a, text, length) : atom_expr(a, NULL, 0)) : NULL;
+    free(text);
+    return items;
+}
+
 /* (Error (tcalc:OPERATION ARG ...) MESSAGE), naming the operation as lib/tcalc.metta does. */
 static Atom *refusal(Arena *a, Atom *head, Atom **args, uint32_t nargs, const char *message) {
     Atom **items = arena_alloc(a, sizeof(Atom *) * (nargs + 1u));

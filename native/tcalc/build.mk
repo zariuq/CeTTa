@@ -308,6 +308,15 @@ $(addprefix $(TCALC_TEST_DIR)/,tcalc_main_sanitized tcalc_session_main_sanitized
 		tests/tcalc/%.c $(call tcalc_whole,sanitized) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
 	$(call tcalc_test_program,sanitized)
 
+$(TCALC_TEST_DIR)/tcalc_frontier_test: tests/tcalc/tcalc_frontier_test.c \
+		$(call tcalc_whole,sanitized) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
+	$(call tcalc_test_program,sanitized,-pthread)
+
+.PHONY: test-tcalc-proof-frontier
+test-tcalc-core: test-tcalc-proof-frontier
+test-tcalc-proof-frontier: $(TCALC_TEST_DIR)/tcalc_frontier_test
+	@$<
+
 # Each fixture's output, read by the standalone core (with sanitizers) and by
 # the cetta binary, must equal its .expected file: with the core's shortcuts
 # taken, and with them checked (CETTA_CHECK=tcalc.shortcuts=checked: every
@@ -530,6 +539,7 @@ test-tcalc: $(BIN) $(TCALC_SPACE_COMMANDS_TEST) $(TCALC_LONG_TEXTS_TEST) $(TCALC
 	python3 -B tests/tcalc/check_name_sorts.py "$(abspath $(BIN))"
 	python3 -B tests/tcalc/check_opened_names.py "$(abspath $(BIN))"
 	python3 -B tests/tcalc/check_first_answers.py "$(abspath $(BIN))"
+	python3 -B tests/tcalc/check_avoiding.py "$(abspath $(BIN))"
 	python3 -B tests/tcalc/check_allowances.py "$(abspath $(BIN))"
 	python3 -B tests/tcalc/check_sorts_of_steps.py "$(abspath $(BIN))" --session $(TCALC_TEST_DIR)/tcalc_session_main
 	python3 -B tests/tcalc/check_changed_pages.py "$(abspath $(BIN))"

@@ -260,6 +260,7 @@ typedef struct {
     /* A completed call with no applicable equation may remain syntax. A
      * matched equation with no returns still completes with no returns. */
     bool unmatched_call_is_value;
+    bool newest_match_first;
     bool empty_result_is_failure;
     /* HE's case: a key with no results is switched on Empty, so the first
      * arm whose pattern matches Empty answers, a variable pattern included,

@@ -33,6 +33,7 @@ typedef struct {
     bool typed, pending, outside;
     size_t rank;
     TcTerm requested;
+    TcTermMemo omitted;
 } ProofSearch;
 
 typedef struct {
@@ -514,6 +515,11 @@ static TcDecision replay_goal(TcTerms *terms, const ProgramView *program, const 
 static void proof_free(ProofSearch *search) {
     free(search->nodes);
     free(search->seen);
+    free(search->omitted.slots);
+}
+
+static uint64_t state_key(TcTerm sort, TcTerm value) {
+    return ((uint64_t)sort << 32) | value;
 }
 
 /* A value can be reached before or after a rewrite, or by equations from
@@ -628,6 +634,8 @@ static TcDecision read_firings(TcTerms *terms, const TcPremiseTable *table, Proo
         TcPremiseAnswer answer = tc_premise_answer(terms, table, request, i, scope, search->nodes[at].spelling);
         if (!answer.statement) return TC_DECIDED_NO_MEMORY;
         if (!goal.path && !search->typed && answer.sort != sort) continue;
+        if (search->omitted.used &&
+            tc_memo_get(&search->omitted, state_key(answer.sort, answer.output))) continue;
         bool distinguish = tc_observe_proofs(goal.observation);
         if (distinguish) {
             if (relation == TC_EQUATION_EDGE && on_conversion_path(search, at, answer.sort, answer.output))
@@ -1005,6 +1013,21 @@ done:
 static TcPremiseRound seed_frontier(TcTerms *terms, const ProgramView *program, TcInternalPolicy internal,
                                     TcGoal goal, ProofSearch *search, ProofJoin *join, uint64_t *remaining) {
     *join = (ProofJoin){SIZE_MAX, SIZE_MAX};
+    /* A restriction on visited vertices, not on how an individual
+     * firing proves its premises. Apply it in both search directions. */
+    if (goal.avoiding) {
+        for (uint32_t i = 1; i < tc_length(terms, goal.avoiding); ++i) {
+            if (!*remaining) return (TcPremiseRound){.status = TC_DECIDED_INTERRUPTED};
+            --*remaining;
+            TcTerm entry = tc_item(terms, goal.avoiding, i);
+            TcTerm s = tc_item(terms, entry, 1), v = tc_item(terms, entry, 2);
+            if (!tc_memo_put(&search->omitted, state_key(s, v), v))
+                return (TcPremiseRound){.status = TC_DECIDED_NO_MEMORY};
+        }
+        if (tc_memo_get(&search->omitted, state_key(goal.sort, goal.source)) ||
+            tc_memo_get(&search->omitted, state_key(goal.target_sort, goal.target)))
+            return (TcPremiseRound){.status = TC_DECIDED_DECLINED};
+    }
     /* A step modulo equations still needs a directed rule. Even an infinite
      * equation class gives no successors in a step-free presentation. */
     if (goal.step && !goal.path) {

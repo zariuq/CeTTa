@@ -3468,6 +3468,8 @@ static bool judgment_question(Reader *r, TcTerms *terms, const ProgramView *prog
         free(calls);
         if (!count) return true;
     }
+    if (d->goal.avoiding)
+        return fail(r, claim->line, claim->column, "avoiding applies to contextual paths, not judgment trees");
     js->proofs = js->check_formation = js->proof_question = true;
     js->suggestions = d->proof_suggestions;
     js->assumptions = d->proof_assumptions;

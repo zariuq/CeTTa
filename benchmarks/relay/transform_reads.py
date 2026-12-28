@@ -17,7 +17,7 @@ def measure(binary, count, queries, select, rss):
     expected = []
     for i in range(queries):
         k = count - 1 - i % count
-        source.append(f"!(reflect (transform &self (read (Edge {k} $x)) (Found $x) &dst))"
+        source.append(f"!(reflect (transform:commit-one &self (read (Edge {k} $x)) (Found $x) &dst))"
                       if select else f"!(match &self (Edge {k} $x) (Found $x))")
         expected.append(f"[(Found {k + 1})]")
     tool = ["/usr/bin/time", "-f", "%M,RSS,"] if rss else [

@@ -97,7 +97,9 @@ SpaceMatchCursorStatus space_match_scan_open(
         if (!module)
             return SPACE_MATCH_CURSOR_FAILED;
     }
-    bool opened = module_order
+    bool opened = order == SPACE_MATCH_SCAN_NEWEST_FIRST
+        ? space_occurrence_cursor_init_newest(space, selector, &scan->cursor)
+        : module_order
         ? space_occurrence_cursor_init_in_slot_order(space, selector,
                                                     &scan->cursor)
         : space_occurrence_cursor_init(space, selector, &scan->cursor);

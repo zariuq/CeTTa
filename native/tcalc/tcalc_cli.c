@@ -14,6 +14,7 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -520,11 +521,8 @@ static bool outcomes_action(Run *run, void *err, FILE *out) {
     return run_one(run->program, &run->how, run->notation, out, err);
 }
 
-static int prove_goal(Run *run, FILE *out, FILE *err) {
-    uint64_t remaining = run->how.budget;
+static ProgramView proof_program(Run *run) {
     TcGoal goal = run->d.goal;
-    bool listing = tc_goal_listing(goal);
-    bool canonical = !goal.step && !goal.target && !run->d.proof_claim;
     bool checking = goal.witness || run->d.proof_claim;
     ProgramView program = tc_program_view(run->program);
     program.proof_assumptions = run->d.proof_assumptions;
@@ -538,6 +536,16 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
         !tc_has_binding(run->terms, goal.witness) && !tc_has_binding(run->terms, run->d.proof_claim) &&
         !tc_has_binding(run->terms, program.proof_suggestions) &&
         !tc_has_binding(run->terms, program.proof_assumptions);
+    return program;
+}
+
+static int prove_goal(Run *run, FILE *out, FILE *err) {
+    uint64_t remaining = run->how.budget;
+    TcGoal goal = run->d.goal;
+    bool listing = tc_goal_listing(goal);
+    bool canonical = !goal.step && !goal.target && !run->d.proof_claim;
+    bool checking = goal.witness || run->d.proof_claim;
+    ProgramView program = proof_program(run);
     TcDecision status;
     if (run->d.proof_claim) {
         TcTerm reading;
@@ -563,6 +571,156 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
     tc_print_goal_status(out, goal, program.proof_assumptions != 0, canonical,
                          answer, run->how.budget - remaining);
     return ferror(out) ? 1 : 0;
+}
+
+/* Every point except the last has one successor, forced at most once.
+ * An incoming edge and a reader each own one reference. Reclaim old
+ * positions as soon as the last reader passes them. Discovery is
+ * serialized, but another reader may be dropped by arena cleanup. */
+typedef struct ProofPoint {
+    atomic_size_t refs;
+    TcalcStreamView view;
+    TcTerm incoming;
+    struct ProofPoint *next;
+} ProofPoint;
+
+typedef struct {
+    Run run;
+    atomic_size_t readers;
+    TcProofCursor *cursor;
+} ProofSource;
+
+struct TcalcProofStream {
+    ProofSource *source;
+    ProofPoint *point;
+};
+
+static void release_point(ProofPoint *p) {
+    while (p && atomic_fetch_sub(&p->refs, 1) == 1) {
+        ProofPoint *next = p->next;
+        free(p);
+        p = next;
+    }
+}
+
+void tcalc_stream_close(TcalcProofStream *reader) {
+    if (!reader) return;
+    ProofSource *source = reader->source;
+    release_point(reader->point);
+    free(reader);
+    if (atomic_fetch_sub(&source->readers, 1) == 1) {
+        tc_proof_cursor_free(source->cursor);
+        run_close(&source->run);
+        free(source);
+    }
+}
+
+static TcalcStreamState stream_state(TcDecision status) {
+    switch (status) {
+    case TC_DECIDED_ADMITTED: return TC_STREAM_ACTIVE;
+    case TC_DECIDED_DECLINED: return TC_STREAM_DONE;
+    case TC_DECIDED_INTERRUPTED: return TC_STREAM_INCOMPLETE;
+    default: return TC_STREAM_FAILED;
+    }
+}
+
+TcalcProofStream *tcalc_stream_open(const char *text, size_t length, uint64_t budget, FILE *err, int *status) {
+    *status = 1;
+    TcalcProofStream *reader = calloc(1, sizeof *reader);
+    ProofSource *source = calloc(1, sizeof *source);
+    ProofPoint *point = calloc(1, sizeof *point);
+    if (!reader || !source || !point) {
+        free(reader); free(source); free(point);
+        return NULL;
+    }
+    Run *run = &source->run;
+    char profile[48];
+    snprintf(profile, sizeof profile, "budget=%" PRIu64, budget);
+    *status = run_open(run, text, length, "tcalc", profile, NULL, err);
+    if (*status) {
+        free(reader); free(source); free(point);
+        return NULL;
+    }
+    reader->source = source;
+    reader->point = point;
+    atomic_init(&point->refs, 1);
+    atomic_init(&source->readers, 1);
+    TcGoal goal = run->d.goal;
+    if (!goal.sort || goal.witness || goal.readback || run->d.proof_claim ||
+        run->d.proof_assumptions || (!goal.target && !tc_goal_listing(goal)) ||
+        !tc_ground(run->terms, goal.source) || (goal.target && !tc_ground(run->terms, goal.target))) {
+        fputs("expected closed contextual proof discovery", err);
+        tcalc_stream_close(reader);
+        *status = 2;
+        return NULL;
+    }
+    ProgramView program = proof_program(run);
+    uint64_t left = budget;
+    TcDecision start = tc_proof_cursor_open(run->terms, &program, &run->how, goal,
+                                            (TcOpenScope){0}, &left, &source->cursor);
+    point->view = (TcalcStreamView){.state = stream_state(start),
+                                    .spent = budget - left, .remaining = left};
+    if (point->view.state == TC_STREAM_FAILED || run->terms->failed) {
+        tcalc_stream_close(reader);
+        *status = 1;
+        return NULL;
+    }
+    return reader;
+}
+
+TcalcProofStream *tcalc_stream_copy(const TcalcProofStream *reader) {
+    if (!reader || reader->point->refs == SIZE_MAX || reader->source->readers == SIZE_MAX) return NULL;
+    TcalcProofStream *copy = malloc(sizeof *copy);
+    if (copy) {
+        *copy = *reader;
+        ++copy->source->readers;
+        ++copy->point->refs;
+    }
+    return copy;
+}
+
+TcalcStreamView tcalc_stream_view(const TcalcProofStream *reader) {
+    return reader->point->view;
+}
+
+bool tcalc_stream_next(TcalcProofStream *reader, TcTerm *claim) {
+    ProofPoint *here = reader->point;
+    *claim = 0;
+    if (here->view.state != TC_STREAM_ACTIVE) return here->view.state != TC_STREAM_FAILED;
+    if (!here->next) {
+        ProofSource *source = reader->source;
+        if (here->view.advances == UINT64_MAX || !tc_memory_reserve()) return false;
+        ProofPoint *next = calloc(1, sizeof *next);
+        if (!next) return false;
+        atomic_init(&next->refs, 1);
+        next->view = here->view;
+        TcProofAnswer answer = tc_proof_cursor_next(source->cursor, &next->view.remaining);
+        ++next->view.advances;
+        next->view.spent += here->view.remaining - next->view.remaining;
+        next->view.state = stream_state(answer.status);
+        if (next->view.state == TC_STREAM_ACTIVE && !answer.more)
+            next->view.state = TC_STREAM_DONE;
+        if (source->run.terms->failed || tc_memory_short())
+            next->view.state = TC_STREAM_FAILED;
+        if (answer.claim) {
+            next->incoming = answer.claim;
+            ++next->view.claims;
+        }
+        here->next = next;
+    }
+    ProofPoint *next = here->next;
+    if (next->refs == SIZE_MAX || next->view.state == TC_STREAM_FAILED) return false;
+    ++next->refs;
+    reader->point = next;
+    release_point(here);
+    *claim = next->incoming;
+    return true;
+}
+
+bool tcalc_stream_write(const TcalcProofStream *reader, TcTerm claim, FILE *out) {
+    if (!claim || claim != reader->point->incoming) return false;
+    tc_print(reader->source->run.terms, claim, out);
+    return fputc('\n', out) != EOF && !ferror(out);
 }
 
 int tcalc_run_text(const char *text, size_t length, const char *syntax, const char *profile_text,

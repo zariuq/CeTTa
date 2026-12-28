@@ -6750,121 +6750,192 @@ static void term_universe_sb_append_escaped_string(TermUniverseStringBuilder *sb
     term_universe_sb_append_char(sb, '"');
 }
 
+typedef struct {
+    uint8_t kind; /* 0 = atom, 1 = char, 2 = cstr, 3 = epoch suffix */
+    char ch;
+    AtomId id;
+    const char *cstr;
+    uint64_t epoch_word;
+} TuSbStep;
+
 static void term_universe_sb_append_atom_text(TermUniverseStringBuilder *sb,
                                               const TermUniverse *universe,
-                                              AtomId id) {
-    const CettaTermHdr *hdr = tu_hdr_held(universe, id);
-    if (!hdr) {
-        Atom *atom = term_universe_peek_atom_locked(universe, id);
-        Arena scratch;
-        arena_init(&scratch);
-        char *text = atom_to_parseable_string(&scratch, atom);
-        term_universe_sb_append_cstr(sb, text);
-        arena_free(&scratch);
-        return;
-    }
+                                              AtomId root_id) {
+    TuSbStep inline_stack[64];
+    TuSbStep *stack = inline_stack;
+    size_t sp = 0, cap = sizeof inline_stack / sizeof *inline_stack;
+    stack[sp++] = (TuSbStep){.kind = 0, .id = root_id};
 
-    switch ((AtomKind)hdr->tag) {
-    case ATOM_SYMBOL:
-        term_universe_sb_append_cstr(sb, symbol_bytes(g_symbols, hdr->sym_or_head));
-        return;
-    case ATOM_VAR: {
-        char suffix_buf[24];
-        VarId var_id = tu_var_id(universe, id);
-        CettaFrameIdentity epoch = var_epoch_suffix(var_id);
-        if (hdr->subtag == CETTA_VAR_SPELLING_NAME_KEY) {
-            term_universe_sb_append_cstr(sb, "$@");
-            term_universe_sb_append_atom_text(
-                sb, universe, tu_var_name_key_id_locked(universe, id));
-        } else {
-            term_universe_sb_append_char(sb, '$');
-            term_universe_sb_append_cstr(
-                sb, symbol_bytes(g_symbols, hdr->sym_or_head));
+    while (sp) {
+        TuSbStep step = stack[--sp];
+        if (step.kind == 1) {
+            term_universe_sb_append_char(sb, step.ch);
+            continue;
         }
-        if (!cetta_frame_identity_is_none(epoch)) {
-            int printed = snprintf(suffix_buf, sizeof(suffix_buf), "#%" PRIu64, epoch.word);
+        if (step.kind == 2) {
+            term_universe_sb_append_cstr(sb, step.cstr);
+            continue;
+        }
+        if (step.kind == 3) {
+            char suffix_buf[24];
+            int printed = snprintf(suffix_buf, sizeof(suffix_buf), "#%" PRIu64, step.epoch_word);
             if (printed > 0)
                 term_universe_sb_append_span(sb, suffix_buf, (size_t)printed);
+            continue;
         }
-        return;
-    }
-    case ATOM_GROUNDED:
-        switch ((GroundedKind)hdr->subtag) {
-        case GV_INT: {
-            char buf[32];
-            int printed = snprintf(buf, sizeof(buf), "%" PRId64, tu_int(universe, id));
-            if (printed > 0)
-                term_universe_sb_append_span(sb, buf, (size_t)printed);
-            return;
+
+        AtomId id = step.id;
+        const CettaTermHdr *hdr = tu_hdr_held(universe, id);
+        if (!hdr) {
+            Atom *atom = term_universe_peek_atom_locked(universe, id);
+            Arena scratch;
+            arena_init(&scratch);
+            char *text = atom_to_parseable_string(&scratch, atom);
+            term_universe_sb_append_cstr(sb, text);
+            arena_free(&scratch);
+            continue;
         }
-        case GV_FLOAT: {
-            char buf[64];
-            int printed = cetta_format_float(buf, sizeof(buf),
-                                             tu_float(universe, id));
-            if (printed > 0)
-                term_universe_sb_append_span(sb, buf, (size_t)printed);
-            return;
-        }
-        case GV_BOOL:
-            term_universe_sb_append_cstr(sb, tu_bool(universe, id) ? "True" : "False");
-            return;
-        case GV_STRING:
-            term_universe_sb_append_escaped_string(
-                sb, tu_string_cstr(universe, id), tu_string_len(universe, id));
-            return;
-        case GV_BIGINT:
-            term_universe_sb_append_cstr(sb, tu_bigint_cstr(universe, id));
-            return;
-        case GV_RATIONAL:
-            term_universe_sb_append_cstr(sb, tu_rational_cstr(universe, id));
-            return;
-        case GV_SPACE:
-        case GV_STATE:
-        case GV_CAPTURE:
-        case GV_BINDINGS:
-        case GV_FOREIGN:
-        case GV_STRUCTURAL:
-        case GV_SEAL:
-        case GV_TERM_GRAPH:
-        case GV_PRIME_NEED_CAPABILITY:
-        case GV_PRIME_CONTEXT:
-        case GV_INTERNAL_TAG:
-            return;
-        }
-        return;
-    case ATOM_EXPR: {
-        CettaExprLen len = tu_arity(universe, id);
-        int64_t list_tag = 0;
-        if (len > 0u) {
-            const CettaTermHdr *head = tu_hdr_held(universe, tu_child(universe, id, 0));
-            if (head && (AtomKind)head->tag == ATOM_GROUNDED &&
-                (GroundedKind)head->subtag == GV_INTERNAL_TAG)
-                list_tag = (int64_t)term_universe_aux_data(head);
-        }
-        if (cetta_internal_tag_is_list(list_tag)) {
-            /* [x1 x2] and [x1 | rest], as the atom printer writes them */
-            term_universe_sb_append_char(sb, '[');
-            for (CettaExprIndex i = 1; i < len; i++) {
-                if (i != 1)
-                    term_universe_sb_append_cstr(
-                        sb, list_tag == CETTA_INTERNAL_TAG_LIST_REST &&
-                                    i + 1u == len
-                                ? " | " : " ");
-                term_universe_sb_append_atom_text(sb, universe, tu_child(universe, id, i));
+
+        switch ((AtomKind)hdr->tag) {
+        case ATOM_SYMBOL:
+            term_universe_sb_append_cstr(sb, symbol_bytes(g_symbols, hdr->sym_or_head));
+            break;
+        case ATOM_VAR: {
+            VarId var_id = tu_var_id(universe, id);
+            CettaFrameIdentity epoch = var_epoch_suffix(var_id);
+            if (hdr->subtag == CETTA_VAR_SPELLING_NAME_KEY) {
+                size_t need = cetta_frame_identity_is_none(epoch) ? 1u : 2u;
+                if (need > SIZE_MAX - sp) goto done;
+                if (sp + need > cap) {
+                    size_t nc = cap;
+                    while (nc < sp + need) {
+                        if (nc > SIZE_MAX / 2u) goto done;
+                        nc *= 2u;
+                    }
+                    if (nc > SIZE_MAX / sizeof *stack) goto done;
+                    TuSbStep *grown = stack == inline_stack
+                        ? malloc(nc * sizeof *grown)
+                        : realloc(stack, nc * sizeof *grown);
+                    if (!grown) goto done;
+                    if (stack == inline_stack) memcpy(grown, inline_stack, sp * sizeof *grown);
+                    stack = grown; cap = nc;
+                }
+                term_universe_sb_append_cstr(sb, "$@");
+                if (!cetta_frame_identity_is_none(epoch))
+                    stack[sp++] = (TuSbStep){.kind = 3, .epoch_word = epoch.word};
+                stack[sp++] = (TuSbStep){.kind = 0, .id = tu_var_name_key_id_locked(universe, id)};
+            } else {
+                term_universe_sb_append_char(sb, '$');
+                term_universe_sb_append_cstr(
+                    sb, symbol_bytes(g_symbols, hdr->sym_or_head));
+                if (!cetta_frame_identity_is_none(epoch)) {
+                    char suffix_buf[24];
+                    int printed = snprintf(suffix_buf, sizeof(suffix_buf), "#%" PRIu64, epoch.word);
+                    if (printed > 0)
+                        term_universe_sb_append_span(sb, suffix_buf, (size_t)printed);
+                }
             }
-            term_universe_sb_append_char(sb, ']');
-            return;
+            break;
         }
-        term_universe_sb_append_char(sb, '(');
-        for (CettaExprIndex i = 0; i < len; i++) {
-            if (i != 0)
-                term_universe_sb_append_char(sb, ' ');
-            term_universe_sb_append_atom_text(sb, universe, tu_child(universe, id, i));
+        case ATOM_GROUNDED:
+            switch ((GroundedKind)hdr->subtag) {
+            case GV_INT: {
+                char buf[32];
+                int printed = snprintf(buf, sizeof(buf), "%" PRId64, tu_int(universe, id));
+                if (printed > 0)
+                    term_universe_sb_append_span(sb, buf, (size_t)printed);
+                break;
+            }
+            case GV_FLOAT: {
+                char buf[64];
+                int printed = cetta_format_float(buf, sizeof(buf),
+                                                 tu_float(universe, id));
+                if (printed > 0)
+                    term_universe_sb_append_span(sb, buf, (size_t)printed);
+                break;
+            }
+            case GV_BOOL:
+                term_universe_sb_append_cstr(sb, tu_bool(universe, id) ? "True" : "False");
+                break;
+            case GV_STRING:
+                term_universe_sb_append_escaped_string(
+                    sb, tu_string_cstr(universe, id), tu_string_len(universe, id));
+                break;
+            case GV_BIGINT:
+                term_universe_sb_append_cstr(sb, tu_bigint_cstr(universe, id));
+                break;
+            case GV_RATIONAL:
+                term_universe_sb_append_cstr(sb, tu_rational_cstr(universe, id));
+                break;
+            case GV_SPACE:
+            case GV_STATE:
+            case GV_CAPTURE:
+            case GV_BINDINGS:
+            case GV_FOREIGN:
+            case GV_STRUCTURAL:
+            case GV_SEAL:
+            case GV_TERM_GRAPH:
+            case GV_PRIME_NEED_CAPABILITY:
+            case GV_PRIME_CONTEXT:
+            case GV_INTERNAL_TAG:
+                break;
+            }
+            break;
+        case ATOM_EXPR: {
+            CettaExprLen len = tu_arity(universe, id);
+            int64_t list_tag = 0;
+            if (len > 0u) {
+                const CettaTermHdr *head = tu_hdr_held(universe, tu_child(universe, id, 0));
+                if (head && (AtomKind)head->tag == ATOM_GROUNDED &&
+                    (GroundedKind)head->subtag == GV_INTERNAL_TAG)
+                    list_tag = (int64_t)term_universe_aux_data(head);
+            }
+            size_t need = (size_t)len * 2u + 1u;
+            if (need > SIZE_MAX - sp) goto done;
+            if (sp + need > cap) {
+                size_t nc = cap;
+                while (nc < sp + need) {
+                    if (nc > SIZE_MAX / 2u) goto done;
+                    nc *= 2u;
+                }
+                if (nc > SIZE_MAX / sizeof *stack) goto done;
+                TuSbStep *grown = stack == inline_stack
+                    ? malloc(nc * sizeof *grown)
+                    : realloc(stack, nc * sizeof *grown);
+                if (!grown) goto done;
+                if (stack == inline_stack) memcpy(grown, inline_stack, sp * sizeof *grown);
+                stack = grown; cap = nc;
+            }
+            if (cetta_internal_tag_is_list(list_tag)) {
+                /* [x1 x2] and [x1 | rest], as the atom printer writes them */
+                term_universe_sb_append_char(sb, '[');
+                stack[sp++] = (TuSbStep){.kind = 1, .ch = ']'};
+                for (CettaExprIndex i = len; i-- > 1u;) {
+                    stack[sp++] = (TuSbStep){.kind = 0, .id = tu_child(universe, id, i)};
+                    if (i != 1u) {
+                        stack[sp++] = (TuSbStep){
+                            .kind = 2,
+                            .cstr = list_tag == CETTA_INTERNAL_TAG_LIST_REST &&
+                                            i + 1u == len
+                                        ? " | " : " "
+                        };
+                    }
+                }
+                break;
+            }
+            term_universe_sb_append_char(sb, '(');
+            stack[sp++] = (TuSbStep){.kind = 1, .ch = ')'};
+            for (CettaExprIndex i = len; i-- > 0u;) {
+                stack[sp++] = (TuSbStep){.kind = 0, .id = tu_child(universe, id, i)};
+                if (i != 0u)
+                    stack[sp++] = (TuSbStep){.kind = 1, .ch = ' '};
+            }
+            break;
         }
-        term_universe_sb_append_char(sb, ')');
-        return;
+        }
     }
-    }
+done:
+    if (stack != inline_stack) free(stack);
 }
 
 static void term_universe_copy_memo_clear_slots(TermUniverseCopyMemoSlot *slots,

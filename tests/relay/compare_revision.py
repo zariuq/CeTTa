@@ -2,6 +2,7 @@
 """Independent disjoint-subset search and optional live PeTTaChainer comparison."""
 from fractions import Fraction as Q
 from itertools import permutations, product
+from math import isclose
 from pathlib import Path
 import argparse
 import json
@@ -49,10 +50,16 @@ def claims(offers):
 EXAMPLE = (("bridge", "ab", Q(1, 10), Q(3, 5)),
            ("west", "a", Q(3, 4), Q(1, 2)), ("east", "b", Q(1), Q(1, 2)))
 
+# The two paths in advancing.metta share s. The lab uses only d.
+STATIONS = (("left", "ls", Q(3, 4), Q(1, 2)),
+            ("right", "rs", Q(3, 4), Q(1, 2)), ("lab", "d", Q(1), Q(1, 2)))
+
 
 def workloads():
     for order in permutations(EXAMPLE):
         yield order, "ab", 800
+    for order in permutations(STATIONS):
+        yield order, "dlrs", 800
     rng = random.Random(9843)
     for i in range(20):
         seed = "abcd" if i % 2 else "abc"
@@ -92,10 +99,11 @@ def check_relay(binary):
 def check_petta(run, chainer):
     main = (chainer / "pettachainer" / "metta" / "petta_chainer.metta").resolve(strict=True)
     source = [f"!(import! &self {json.dumps(str(main))})"]
-    for name, support, s, c in EXAMPLE:
+    for name, support, s, c in EXAMPLE + STATIONS:
         source.append(f"(= (arrival {name}) (target (world ctx Nil) "
                       f"(rule-proof {name} {' '.join(support)}) (STV {float(s)} {float(c)})))")
-    orders = list(permutations(("bridge", "west", "east")))
+    orders = [order for panel in (EXAMPLE, STATIONS)
+              for order in permutations(row[0] for row in panel)]
     for x, y, z in orders:
         source.append(f"!(merge-proof-atoms (merge-proof-atoms (arrival {x}) (arrival {y})) "
                       f"(arrival {z}))")
@@ -105,6 +113,12 @@ def check_petta(run, chainer):
     if p.returncode or len(got) != len(orders):
         raise AssertionError((p.returncode, p.stdout[:300], p.stderr[:300]))
     for order, outcome in zip(orders, got):
+        # A pairwise choice cannot recover an offer it discarded.
+        # Meeting the bridge before its two rivals combine selects it.
+        # The stations tie, and either can combine with the lab.
+        expected = (Q(1, 10), Q(3, 5)) if "bridge" in order[:2] else (Q(7, 8), Q(2, 3))
+        if not all(isclose(float(x), float(y), rel_tol=1e-12) for x, y in zip(outcome, expected)):
+            raise AssertionError((order, outcome, expected))
         print("PeTTaChainer", ",".join(order), *outcome)
 
 

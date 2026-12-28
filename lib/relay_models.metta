@@ -1,0 +1,133 @@
+; Interpret a declared family in another frozen signature. Values are
+; supplied in dependency order. The eliminator is an ordinary argument
+; until its constructor equations have been checked at the destination.
+!(import-as! &self mathematics math)
+!(import-as! &self equations eqs)
+!(import! &self principle)
+!(import! &self family-equations (tel:apply))
+
+(= (interface:model $src $dst $F $level $bindings)
+   (case (scope:generalize (quote ($F $level $bindings)))
+     (((Contextual 0 ($name $l $xs))
+       (if (== (get-metatype $xs) Expression)
+         (case (principle:compile $src $name $l Declared All)
+           (((Operation (Layout $p $labels $n $k) (Has $term $T) $laws)
+             (let* (($role (Layout $p $labels $n $k))
+                    ($slot (quote (Slot (Eliminate $name $labels) $role $T))))
+               (interface:model-slots $src $dst $slot $xs $laws)))
+            ($bad $bad)))
+         (Outside bindings)))
+      ($open (Outside open)))))
+
+(= (interface:model-slots $src $dst $op $xs $laws)
+   (case (module:query $src (quote (type:declarations)))
+     (((Answers ($all))
+       (let (Slot $name $role $T) $op
+         (case (interface:select $src $all $T () Types Select)
+           (((Slots $rows)
+              (let $also (foldl-atom $rows (Laws ()) $old $entry
+                              (interface:required-laws $src $old $entry))
+                (case $also
+                  (((Laws $prior)
+                    (interface:assign $src $dst $all (eqs:append $rows (cons-atom $op ()))
+                        $xs (eqs:append $prior $laws)))
+                   ($bad $bad)))))
+            ($bad $bad)))))
+      ($bad (Outside declarations)))))
+
+; Types too can depend on computation in an earlier declaration.
+(= (interface:required-laws $src $old $entry)
+   (case ($old $entry)
+     ((((Laws $prior) (Slot (Eliminate $F $order) (Layout $p $tags $n $l) $T))
+       (case (principle:compile $src $F $l $order All)
+         (((Operation $layout (Has $method $U) $laws)
+           (if (== $T $U) (Laws (eqs:append $prior $laws)) ChangedSignature))
+          ($bad $bad))))
+      ($other $old))))
+
+(= (interface:image $env $site $values $term)
+   (case (interface:encode $env $site (Contextual 0 $term))
+     (((Contextual $k $t)
+        (let $body (tel:apply (Contextual $k $t) $values) (quote (Image $body))))
+      ($bad (Outside expression)))))
+
+(= (interface:give $review $state (Slot $label $role $type))
+   (case $state
+     (((Building () $env $site $values) (quote (Missing $label)))
+      ((Building $todo $env $site $values)
+       (case (decons-atom $todo)
+         (((($key $value) $rest)
+           (if (== $label $key)
+             (case (interface:image $env $site $values $type)
+               (((Image $T)
+                 (case (App $review (quote (type:check $value $T)))
+                   (((Judged $id $ask (Checked $t))
+                     (let* (($annotated (quote (Ann $T $value)))
+                            ($slot (quote (Slot $label $role $type))))
+                       (Building $rest (cons-atom $slot $env) (eqs:deeper $site)
+                           (eqs:append $values (cons-atom $annotated ())))))
+                    ($bad (quote (Refused $key $bad))))))
+                ($bad $bad)))
+             (quote (Expected $label $key))))
+          ($bad (Outside binding)))))
+      ($bad $bad))))
+
+(= (interface:law-at $review $env $site $values (Law $label $n $rule (type:equal $T $x $y)))
+   (case ((interface:image $env $site $values $T)
+          (interface:image $env $site $values $x)
+          (interface:image $env $site $values $y))
+     ((((Image $U) (Image $left) (Image $right))
+        (case (App $review (quote (type:equal $U $left $right)))
+          (((Judged $id $ask (Equal $t)) (quote (Holds $label $ask)))
+           ($bad (quote (LawRefused $label $bad))))))
+      ($bad (Outside equation)))))
+
+(= (interface:assign $src $dst $all $rows $xs $laws)
+   (let* (($review (math:reviewer $dst))
+          ($begin (Building $xs () (eqs:root) ()))
+          ($built (foldl-atom $rows $begin $state $slot
+                    (interface:give $review $state $slot))))
+     (case $built
+       (((Building () $env $site $values)
+         (let* (($checked (map-atom $laws $law (interface:law-at $review $env $site $values $law)))
+                ($failed (filter-atom $checked $c (not (== (car-atom $c) Holds)))))
+           (if (and (== $failed ()) (== (size-atom $checked) (size-atom $laws)))
+             (let* (((Signature $before) (math:stamp $src))
+                    ((Signature $after) (math:stamp $dst))
+                    ($basis (math:reviewer $src))
+                    ($names (map-atom (interface:heads $all Types) (Slot $label $r $A) $label)))
+               (Model $before $after $checked
+                 (fn claim (interface:in-model $basis $review $names $env $site $values claim))))
+             (if (== $failed ()) (Outside coverage) (car-atom $failed)))))
+        ((Building $extra $env $site $values) (Outside extra-bindings))
+        ($bad $bad)))))
+
+; An unmentioned source declaration must not become an ambient
+; constant of the target just because both use the same spelling.
+(= (interface:missing $names $env $t $T)
+   (let $seen (interface:names (Contextual 0 $t) (interface:names (Contextual 0 $T) ()))
+     (unique-atom (filter-atom $seen $x
+       (and (== (interface:index $env $x) Absent)
+          (case $x
+            (((Eliminate $F $order) True)
+             ($other (foldl-atom $names False $hit $name (or $hit (== $x $name)))))))))))
+
+(= (interface:in-model $basis $review $names $env $site $values $claim)
+   (case (scope:generalize $claim)
+     (((Contextual 0 (Has $t $T))
+       (case (App $basis (quote (type:check $t $T)))
+         (((Judged $key $goal (Checked $type))
+           (case (interface:missing $names $env $t $T)
+             ((() (interface:transfer $review $env $site $values $t $T))
+              ($unbound (quote (Unmapped $unbound))))))
+          ($bad (SourceRefused $bad)))))
+      ((Contextual 0 $other) (Outside question))
+      ($open (Outside open)))))
+
+(= (interface:transfer $review $env $site $values $t $T)
+   (case ((interface:image $env $site $values $t) (interface:image $env $site $values $T))
+     ((((Image $u) (Image $U))
+       (case (App $review (quote (type:check $u $U)))
+         (((Judged $dest $ask (Checked $ok)) (quote (Instance $dest (Has $u $U))))
+          ($bad (TargetRefused $bad)))))
+      ($bad (Outside expression)))))

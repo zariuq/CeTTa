@@ -454,6 +454,7 @@ typedef struct {
      * and whose body has no answers still gives the call no value.  False:
      * such a call fails, as PeTTa's does. */
     bool unmatched_call_is_value;
+    bool newest_match_first;
     /* The host may need declared typings to decide equality or a stored read. */
     bool (*he_equality_needs_check)(Space *space, Atom *left, Atom *right);
     bool (*he_term_reaches_rows)(void *context, Space *space, Atom *term);

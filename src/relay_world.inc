@@ -108,7 +108,7 @@ static Atom *relay_issue(TmMachine *m, Atom *owner, Atom *rule, RelayHistory *h,
             atom_has_vars(premise) || !relay_data(premise))
             return atom_symbol(a, "invalid-premise");
         RelayJudgment j = relay_judge(m->program, a, &m->episode,
-            premise->expr.elems[1], premise->expr.elems[2], NULL, RELAY_SYNTHESIZE);
+            premise->expr.elems[1], premise->expr.elems[2], NULL, RELAY_SYNTHESIZE, NULL);
         if (m->episode.completion != CETTA_EVAL_COMPLETE) return NULL;
         if (j.declaration || j.outcome != CETTA_NIK_OUTCOME_ESTABLISHED)
             return relay_failed_judgment(a, j, premise);
@@ -211,7 +211,7 @@ static bool relay_tagged(Atom *x, const char *tag) {
 }
 
 static bool relay_guest_allowed(TmMachine *m) {
-    if (!m->episode.budget_limited || m->episode.budget_initial == UINT64_MAX) return true;
+    if (!m->episode.budget_limited) return true;
     /* The guest's internal budget is not a debit in this episode. */
     m->episode.completion = CETTA_EVAL_INCOMPLETE_FUEL;
     return false;
@@ -346,7 +346,7 @@ static RelayProposal *relay_prepare_rule(TmMachine *m, TmBranch *b, Space *s, ui
     Atom *fields[] = {atom_symbol(&m->arena, "transform"), atom_symbol(&m->arena, "world:here"),
                       sources, outputs};
     Atom *call = fields[0] && fields[1] ? atom_expr(&m->arena, fields, 4) : NULL;
-    if (!call || !transform(m, b, call, p) || m->active != b ||
+    if (!call || !transform(m, b, call, p, NULL, NULL) || m->active != b ||
         m->episode.completion != CETTA_EVAL_COMPLETE || m->error) {
         relay_free_proposal(p);
         return NULL;
@@ -388,20 +388,33 @@ static Atom *relay_refuse(TmMachine *m, RelayWorld *world, RelayProposal *local,
 
 #include "relay_together.inc"
 
+/* Also used by a guarded continuation. Checking is not a history
+ * event, a new selection, or a consumption of the proposal. */
+static const char *relay_denial(TmMachine *m, RelayWorld *world, RelayProposal *p,
+                                RelayGrant **grants, CettaExprLen count, bool recheck,
+                                int64_t *withdrawn) {
+    for (CettaExprIndex i = 0; i < count; ++i)
+        if (grants[i]->revoked) {
+            if (withdrawn) *withdrawn = grants[i]->withdrawn;
+            return "revoked";
+        }
+    if (!p) return "unauthorized";
+    if (p->consumed) return "spent";
+    for (CettaExprIndex i = 0; i < count; ++i)
+        if (!relay_grant_current(m, grants[i])) return "changed-theory";
+    if (!recheck && !space_read_token_matches_live_space(p->before, world->space)) return "stale";
+    return NULL;
+}
+
 static Atom *relay_commit(TmMachine *m, RelayWorld *world, RelayProposal *p, uint64_t grant,
                           Atom *members, RelayGrant **grants, CettaExprLen count, TmBranch *recheck) {
     Arena *a = &m->arena;
     Space *s = world->space;
-    bool same = p && p->grant == grant && (members ?
-        p->members && atom_eq(members, p->members) : !p->members);
-    for (CettaExprIndex i = 0; i < count; ++i)
-        if (grants[i]->revoked)
-            return relay_refuse(m, world, same ? p : NULL, grants[i]->withdrawn, "revoked");
-    if (!same) return relay_refuse(m, world, NULL, 0, "unauthorized");
-    if (p->consumed) return relay_refuse(m, world, p, 0, "spent");
-    for (CettaExprIndex i = 0; i < count; ++i)
-        if (!relay_grant_current(m, grants[i]))
-            return relay_refuse(m, world, p, 0, "changed-theory");
+    if (p && (p->grant != grant || (members ?
+        !p->members || !atom_eq(members, p->members) : p->members != NULL))) p = NULL;
+    int64_t withdrawn = 0;
+    const char *why = relay_denial(m, world, p, grants, count, recheck != NULL, &withdrawn);
+    if (why) return relay_refuse(m, world, p, withdrawn, why);
     if (recheck) {
         if (!space_theory_token_matches_live_space(p->interpretation, m->space))
             return relay_refuse(m, world, p, 0, "changed-theory");
@@ -409,8 +422,6 @@ static Atom *relay_commit(TmMachine *m, RelayWorld *world, RelayProposal *p, uin
             return atom_symbol(a, "current");
         return relay_together(m, recheck, world, grants, members, p);
     }
-    if (!space_read_token_matches_live_space(p->before, s))
-        return relay_refuse(m, world, p, 0, "stale");
     Atom *out = atom_deep_copy(a, p->made);
     Atom *receipt = out ? atom_expr2(a, atom_symbol(a, "Committed"), out) : NULL;
     if (!receipt) return NULL;

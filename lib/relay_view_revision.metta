@@ -25,6 +25,71 @@
           (Excluded $n)))
       (Invalid shadow)))
 
+; The same names can present different material classes after an
+; edit. The priority list may repeat names or omit some, provided
+; it meets every class. Keep class numbers private to each snapshot.
+(= (set:classes $space $type $role)
+   (if (not (== (get-metatype $space) Grounded)) (Invalid space)
+     (let $facts (answers:values (reify (get-atoms $space)))
+       (if (not (set:closed $facts)) (Unresolved open frame)
+         (case (set:project $facts $type $role)
+           (((Frame $sort $field $ids $rows $all)
+             (let* (($names (sort-atom $ids))
+                    ($classes (set:stable $rows (set:initial $rows)))
+                    ($cs (map-atom $names $n (index-atom $classes (set:pos $ids $n))))
+                    ($law (filter-atom $facts $f
+                      (case $f (((Role $t $r $to $policy) (and (== $sort $t) (== $field $r)))
+                                ($other False))))))
+               (quote (Classes $law $names $cs))))
+            ($bad $bad)))))))
+
+(= (set:select-classes $names $cs $order)
+   (let* (($positions (map-atom $order $n (set:pos $names $n)))
+          ($table (map-atom (set:indices $names) $i
+            (let* (($id (index-atom $names $i))
+                   ($hits (filter-atom $positions $j (== (index-atom $cs $i) (index-atom $cs $j)))))
+              (if (== $hits ()) (quote (Missing $id))
+                (let $pick (index-atom $names (car-atom $hits)) (quote (For $id $pick)))))))
+          ($holes (filter-atom $table $row (== (car-atom $row) Missing))))
+     (if (== $holes ()) (quote (Selected $table)) (quote (Uncovered $holes)))))
+
+; Report the actual pairs of names. A split prevents the old
+; equivalence descending. A merger prevents a compatible section
+; even if each graph separately has representatives.
+(= (set:separations $names $before $after)
+   (foldl-atom (set:indices $names) () $acc $i
+     (let $partners (filter-atom (range-atom (+ 1 $i) (size-atom $names)) $j
+            (and (== (index-atom $before $i) (index-atom $before $j))
+                 (not (== (index-atom $after $i) (index-atom $after $j)))))
+       (union-atom $acc
+         (map-atom $partners $j (Pair (index-atom $names $i) (index-atom $names $j)))))))
+
+(= (set:reselect $law $names $cs $order $next)
+   (case $next
+     (((Classes $policy $ids $later)
+       (if (not (== $law $policy)) (Rebuild role)
+         (if (not (== $names $ids)) (Rebuild vertices)
+           (let* (($joins (set:separations $names $later $cs))
+                  ($splits (set:separations $names $cs $later))
+                  ($proposal (set:select-classes $names $later $order)))
+             (if (and (== $joins ()) (== $splits ())) (quote (Compatible $proposal))
+               (quote (ChangedClasses (Merged $joins) (Split $splits) $proposal)))))))
+      ($bad $bad))))
+
+(= (set:selection $g $type $role $order)
+   (if (not (set:closed (quote ($type $role $order)))) (Unresolved open selection)
+     (case (set:classes $g $type $role)
+       (((Classes $law $names $cs)
+         (if (and (== (get-metatype $order) Expression) (ev:subset $order $names))
+           (case (set:select-classes $names $cs $order)
+             (((Selected $choices)
+               (let $review (fn next (set:reselect $law $names $cs $order
+                                      (set:classes next $type $role)))
+                 (quote (Selection $choices $review))))
+              ($bad $bad)))
+           (Invalid candidates)))
+        ($bad $bad)))))
+
 ; These are material alternatives under Aczel. A finite picture
 ; differing from its predicted answer is not a valid witness.
 (= (set:self-witness $view $picture $expected)

@@ -227,7 +227,7 @@ typedef struct {
         Atom *collection; /* collect: the collection pattern */
         Atom *preferred;  /* explicit tf:let-first operand */
         Atom *answer;     /* selected let: (ordinal (value instantiated-call)) */
-        Atom *guide;      /* guided part: (tf:part ATOM PATH) */
+        Atom *guide;      /* stored witness, or (tf:part ATOM PATH) for a part */
     };
     Atom *expression;  /* let: the code; a part: its address pattern */
 } TfConjunct;
@@ -648,11 +648,21 @@ static bool tf_plan_select(const TfPlanner *planner, TfPlan *plan,
                 TfMode mode = tf_mode(entry);
                 if (mode != TF_MODE_READ && mode != TF_MODE_TAKE)
                     return false;
-                c = (TfConjunct){.exact = true};
-                if (!tf_locate(planner, entry, &c.access, &c.space_ref, &c.pattern))
-                    return false;
-                c.kind = c.access;
-                value = c.pattern;
+                if (planner->host->logic && planner->host->logic->open_atom && c.kind != TF_AS) {
+                    /* The guide identifies a stored row. Its scoped reading
+                     * can have a different head, or freshly opened names.
+                     * Match the original pattern only after that opening. */
+                    if (!tf_locate(planner, entry, &c.access, &c.space_ref, &c.guide))
+                        return false;
+                    c.exact = true;
+                    bind = NULL;
+                } else {
+                    c = (TfConjunct){.exact = true};
+                    if (!tf_locate(planner, entry, &c.access, &c.space_ref, &c.pattern))
+                        return false;
+                    c.kind = c.access;
+                    value = c.pattern;
+                }
             } else if (c.kind == TF_UNIQUE) {
                 bind = c.pattern;
                 value = tf_guide_value(&guide, &c);
@@ -988,7 +998,7 @@ typedef struct {
 } TfWindow;
 
 static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
-                              bool exact, const TfPretest *pretest,
+                              bool exact, Atom *guide, const TfPretest *pretest,
                               const TfWindow *window, TfVisit visit, void *data) {
     if (!space)
         return TF_CONTINUE; /* an empty location */
@@ -1039,7 +1049,8 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
             continue;
         Atom *candidate = space_match_scan_occurrence_stored(&scan, occurrence);
         CettaIndex position = occurrence.index;
-        if (!candidate || (exact && !atom_alpha_eq(candidate, resolved)))
+        if (!candidate || (guide ? !atom_eq(candidate, guide) :
+                           exact && !atom_alpha_eq(candidate, resolved)))
             continue;
         Atom *open = NULL;
         uint32_t mark = bindings_builder_save(&f->builder);
@@ -1404,7 +1415,7 @@ static TfStatus tf_joint_next(TfFire *f, void *data) {
     }
     TfJoint deeper = *j;
     deeper.k++;
-    return tf_each_match(f, j->space, j->parts[j->k], false, NULL, NULL,
+    return tf_each_match(f, j->space, j->parts[j->k], false, NULL, NULL, NULL,
                          tf_joint_next, &deeper);
 }
 
@@ -1428,7 +1439,7 @@ static TfStatus tf_each_joint(TfFire *f, Space *space, Atom *pattern,
 static TfStatus tf_each_query(TfFire *f, const TfConjunct *c, TfVisit visit,
                               void *data) {
     return c->joint ? tf_each_joint(f, c->space, c->pattern, visit, data)
-                    : tf_each_match(f, c->space, c->pattern, c->exact, NULL, NULL,
+                    : tf_each_match(f, c->space, c->pattern, c->exact, NULL, NULL, NULL,
                                     visit, data);
 }
 
@@ -1924,7 +1935,7 @@ static TfStatus tf_condition(TfFire *f, const TfConjunct *c, TfFound *found) {
         if (route->old_prefix > length) return TF_ERROR;
         TfWindow delta = {route->old_prefix, length - route->old_prefix};
         if (delta.count <= route->old_prefix)
-            return tf_found_status(tf_each_match(f, c->space, c->pattern, c->exact, NULL,
+            return tf_found_status(tf_each_match(f, c->space, c->pattern, c->exact, NULL, NULL,
                                                  &delta, tf_collect, found));
     }
     bool handled = false;
@@ -2907,7 +2918,7 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
         const CettaTransformRoute *route = f->host->logic ? f->host->logic->route : NULL;
         TfWindow pin;
         if (route && route->replay) pin = (TfWindow){route->slots[at] - 1, 1};
-        return tf_each_match(f, c->space, c->pattern, c->exact,
+        return tf_each_match(f, c->space, c->pattern, c->exact, c->guide,
                              tf_pretest_build(f, at, &pretest) ? &pretest
                                                                : NULL,
                              route && route->replay ? &pin : NULL,
@@ -3535,7 +3546,7 @@ static bool tf_stored(TfFire *f, const TfEntry *entry, size_t limit,
                       size_t *out) {
     *out = 0u;
     if (f->host->dialect == CETTA_TRANSFORM_DIALECT_HE && !tf_exact_occurrences(f))
-        return tf_each_match(f, entry->space, entry->atom, false, NULL, NULL,
+        return tf_each_match(f, entry->space, entry->atom, false, NULL, NULL, NULL,
                              tf_count_one, out) == TF_CONTINUE;
     return tf_each_copy(f, entry->space, entry->atom, limit, out) ==
            TF_CONTINUE;
@@ -5171,6 +5182,45 @@ CettaTransformOutcome cetta_transform_step(
     const CettaTransformHost *host, Atom **answer_out) {
     return tf_fire_execute(a, space, sources, template_atom, target, host,
                            NULL, NULL, NULL, answer_out);
+}
+
+CettaTransformOutcome cetta_transform_step_guided(
+    Arena *a, Atom *space, Atom *sources, Atom *template_atom, Atom *guide,
+    const CettaTransformHost *host, Atom **answer_out) {
+    TfPlanner planner = {host, space};
+    TfPlan plan = {0};
+    *answer_out = NULL;
+    CettaTransformOutcome outcome = CETTA_TRANSFORM_DECLINED;
+    if (guide && host && host->resolve_space && tf_plan_prepare(&planner, &plan, sources))
+        outcome = tf_fire_execute(a, space, sources, template_atom, NULL, host,
+                                  &plan, guide, NULL, answer_out);
+    free(plan.items);
+    return outcome;
+}
+
+bool cetta_transform_read_pattern(Arena *a, Atom *sources, Atom **pattern) {
+    *pattern = NULL;
+    if (sources->kind != ATOM_EXPR || sources->expr.len != 2u ||
+        !atom_is_symbol(sources->expr.elems[0], "tf:cs")) return false;
+    Atom *list = sources->expr.elems[1];
+    if (list->kind != ATOM_EXPR) return false;
+    CettaExprLen count = list->expr.len;
+    if (count > SIZE_MAX / sizeof(Atom *) - 1) return false;
+    Atom **parts = arena_alloc(a, (count + 1) * sizeof *parts);
+    if (!parts) return false;
+    for (CettaExprIndex i = 0; i < count; ++i) {
+        Atom *leg = list->expr.elems[i];
+        TfMode mode = tf_mode(leg);
+        if (mode == TF_MODE_PLAIN) parts[i+1] = leg;
+        else if (mode == TF_MODE_READ && leg->expr.len == 2) parts[i+1] = leg->expr.elems[1];
+        else return true;
+    }
+    if (count == 1) *pattern = parts[1];
+    else {
+        parts[0] = atom_symbol(a, ",");
+        if (parts[0]) *pattern = atom_expr(a, parts, count + 1);
+    }
+    return *pattern != NULL;
 }
 
 CettaTransformOutcome cetta_transform_fire(

@@ -233,6 +233,12 @@ Atom *abt_open(const AbtSignature *signature, Arena *arena,
 Atom *abt_bind(const AbtSignature *signature, Arena *arena,
                Atom *name, Atom *term);
 
+/* Abstract a subterm in a shared context. Compare its weakening at
+   each binder depth, preserving constructor labels. Substitution of
+   the original argument at index zero recovers the input term. */
+Atom *abt_abstract_at(const AbtSignature *signature, Arena *arena, uint64_t ambient,
+                     Atom *argument, Atom *term);
+
 /* Invertible, capture-free structural presentation for errors, tools, and
    REPLs.  This is deliberately not a language's mixfix printer.  A binding
    constructor is represented as

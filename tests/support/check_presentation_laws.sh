@@ -13,7 +13,7 @@
 #   - every printing is clean under the lint of looks, and the lint reports
 #     each look a position's role does not admit;
 #   - earlier versions stay readable: the frozen C and Rholang styles 1.0
-#     print and read their checked-in 1.0 texts, and the Python style 1.1
+#     print and read their checked-in 1.0 texts, and the Python style 1.2
 #     reads its 1.0 texts as the same atoms;
 #   - the run-time route reads soft keywords as the compiled reader does;
 #   - the refusals: no leading ! in C and Python style, only the count 0 in
@@ -75,7 +75,7 @@ for f in presentation_looks flow_job_runner; do
       fail "$f: the $p printing differs from tests/petta/$f.$p.expected"
   done
   # Earlier versions: the frozen 1.0 printers print the checked-in 1.0 texts
-  # and read them as the program's atoms; Python style 1.1 reads its 1.0 text.
+  # and read them as the program's atoms. Python style 1.2 reads its 1.0 text.
   for p in cstyle rhostyle; do
     run --print-syntax "$p@1.0" "$root/tests/petta/$f.metta" > "$work/$f.$p-1.0" 2>&1
     checks=$((checks + 1))
@@ -87,7 +87,7 @@ for f in presentation_looks flow_job_runner; do
   done
   run --syntax pystyle --print-syntax atoms "$root/tests/petta/$f.pystyle-1.0.expected" > "$work/$f.pystyle-1.0.atoms" 2>&1
   checks=$((checks + 1))
-  cmp -s "$work/$f.native" "$work/$f.pystyle-1.0.atoms" || fail "$f: pystyle 1.1 does not read its 1.0 text"
+  cmp -s "$work/$f.native" "$work/$f.pystyle-1.0.atoms" || fail "$f: pystyle 1.2 does not read its 1.0 text"
 done
 # The programs written for the presentations give their expected output.
 for f in flow_loops flow_job_runner presentation_looks presentation_builtin_positions; do
@@ -216,11 +216,19 @@ done
 refused cstyle@1.1 "$work/looks-1.0.cm" "a later minor version was accepted"
 refused cstyle@3.0 "$work/looks.cm" "another major version was accepted"
 printf 'f(a, g{b})\n' > "$work/ok.py"
-for v in 1 1.0 1.1; do
+for v in 1 1.0 1.1 1.2; do
   checks=$((checks + 1))
   run --syntax "pystyle@$v" --print-syntax atoms "$work/ok.py" > /dev/null 2>&1 || fail "pystyle@$v was refused"
 done
-refused pystyle@1.2 "$work/ok.py" "a later Python-style minor version was accepted"
+refused pystyle@1.3 "$work/ok.py" "a later Python-style minor version was accepted"
+printf '%s\n' 'f($`add-3-4`, $x-1, $`add-3-4`)' > "$work/vars.py"
+printf '%s\n' '!(f $add-3-4 (- $x 1) $add-3-4)' > "$work/vars.metta"
+run --print-syntax atoms "$work/vars.metta" > "$work/vars.native"
+for reader in pystyle pystyle-gll; do
+  run --syntax "$reader" --print-syntax atoms "$work/vars.py" > "$work/vars.$reader"
+  checks=$((checks + 1))
+  cmp -s "$work/vars.native" "$work/vars.$reader" || fail "$reader: quoted variable or subtraction changed"
+done
 checks=$((checks + 1))
 if run --syntax cstyle --print-syntax rhostyle@0.9 "$work/looks.cm" > /dev/null 2>&1; then
   fail "printing in another major version was accepted"

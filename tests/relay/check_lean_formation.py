@@ -344,6 +344,42 @@ def indexed_by_lists():
         yield "changed source", (*joint, (block[0], (first[0], other, first[2]), second)), "Conflict"
 
 
+def declared_clients():
+    """Compare two written motives at the declared family. Check the
+    requested syntax of automatic insertion here, before asking the
+    formation reader about the independently stated mathematical goals."""
+    low = "(Id (Sort 0) Nat Nat)"
+    wide = "(Id (Sort 1) Nat Nat)"
+    lift = "(J (Sort 0) Nat (fn z (fn r (Id (Sort 1) Nat z))) (Refl Nat) Nat p)"
+    branch = f"(branch {lift} (succ zero) (fn k Nat (reply {lift} k)))"
+    targets = {
+        "leaf": (f"(reply {lift} zero)", f"(Protocol {lift})"),
+        "branch": (branch, f"(Protocol {lift})"),
+        "sigma": (f"(Pair {lift} {branch})", f"(Sigma q {wide} (Protocol q))"),
+    }
+    with Engine(language="relay") as e:
+        e.load(ROOT / "examples/relay/indexed_protocol.metta")
+        e.eval("(import! &self interface)")
+        e.eval("(import-as! &self mathematics math)")
+        e.eval("(bind! &module (math:freeze))")
+        e.eval("(import! &self formation)")
+        block, = e.eval("(formation:source (quote (Protocol)))").to_python()
+        mode = (Symbol("Levels"), 512, 0, 3, 3)
+        for label, (body, family) in targets.items():
+            t = quote(e, f"(Has (fn p {low} {body}) (Pi p {low} {family}))")
+            actual, = e.eval(f"""(let (Translation $k $slots $src $target $article)
+                         (interface:translate-one &module &src-{label} 2000000) $target)""").to_python()
+            if actual != t:
+                raise AssertionError((label, actual, t))
+            orig, = e.eval(f"&src-{label}").to_python()
+            written, = e.eval(f"&dst-{label}").to_python()
+            for case, verdict in [(t, "Checked"), (orig, "Unresolved"), (written, "Checked")]:
+                yield "interface-" + label, (Symbol("Formation"), mode, block, case), verdict
+            if orig[2] != t[2]:
+                for bad in [(t[0], t[1], orig[2]), (t[0], orig[1], t[2])]:
+                    yield "stale-" + label, (Symbol("Formation"), mode, block, bad), "Unresolved"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lean-project", required=True, type=Path)
@@ -355,6 +391,7 @@ def main():
     checks.extend(indexed_by_lists())
     checks.extend(coupled_edits())
     checks.extend(computed_fields())
+    checks.extend(declared_clients())
     with Engine(language="relay") as e:
         reader = Formation(e, command, "formation", cwd=args.lean_project, timeout=180)
         if (reader._accept((Symbol("Formation"),), "MaterialFamily")

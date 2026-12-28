@@ -1562,6 +1562,9 @@ bool space_occurrence_cursor_init(Space *s, Atom *pattern,
  * relation the pattern names gives its facts back to the occurrences first. */
 bool space_occurrence_cursor_init_in_slot_order(Space *s, Atom *pattern,
                                                SpaceOccurrenceCursor *cursor);
+/* An occurrence bag observed last-in first-out for this read only. */
+bool space_occurrence_cursor_init_newest(Space *s, Atom *pattern,
+                                         SpaceOccurrenceCursor *cursor);
 /* A cursor over the occurrences of S at the logical POSITIONS, ascending,
  * which it takes (and frees): read in the order and with the pin a cursor
  * of every occurrence reads them (a stack's newest first), an occurrence removed since

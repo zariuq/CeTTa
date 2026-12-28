@@ -12486,7 +12486,7 @@ static bool oem_match_lazy(CettaOpenEquationCursor *cursor,
                            const OemCont *cont, uint32_t depth,
                            const OemStep *step, Space *space, OemRun *run) {
     *run = OEM_RUN_HANDOFF;
-    if (cursor->stored_reference && !space_dense_facts(space))
+    if (cursor->stored_reference && !cursor->runtime.newest_match_first && !space_dense_facts(space))
         return false;
     Atom *pattern = oem_instantiate(cursor, program, locals, step->pattern);
     if (!pattern)
@@ -12501,10 +12501,11 @@ static bool oem_match_lazy(CettaOpenEquationCursor *cursor,
     lazy->screen = (OemKeptScreen){0};
     SpaceMatchCursorStatus opened = space_match_scan_open(
         &lazy->scan, space, &cursor->region, query,
-        SPACE_MATCH_SCAN_INDEX_ORDER, NULL);
+        cursor->runtime.newest_match_first ? SPACE_MATCH_SCAN_NEWEST_FIRST
+                                           : SPACE_MATCH_SCAN_INDEX_ORDER, NULL);
     if (opened != SPACE_MATCH_CURSOR_READY) {
         oem_lazy_atoms_release(lazy);
-        return opened == SPACE_MATCH_CURSOR_FAILED;
+        return opened == SPACE_MATCH_CURSOR_FAILED || cursor->runtime.newest_match_first;
     }
     if (!space_match_scan_universe(&lazy->scan) ||
         !oem_lazy_atoms_fetch(cursor, lazy, pattern)) {
@@ -12764,6 +12765,10 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
         return OEM_RUN_HANDOFF;
     bool counted_only = cursor->runtime.count_only && !cont &&
         program->steps[pc + 1u].kind == OEM_S_RET && !leg.written;
+    /* Retaining an unmatched call does not imply reducing stored facts.
+     * A consumer of literal instances can stream the ordered reader. */
+    bool stream = !he || (!cursor->runtime.value_reducible &&
+                          !cursor->runtime.completes_producers);
     /* The pattern, built only where it is read as a term: for the index's
      * query, the count, and the frame of a match over a large space. */
     Atom *pattern = NULL;
@@ -12785,7 +12790,7 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
          * ones. A persistent decoded-atom cache would retain each retired
          * open state. The reader drops its frame before its last atom runs. */
         OemRun lazy_run = OEM_RUN_FAILED;
-        if (!he && oem_match_lazy(cursor, program, pc, locals, local_count,
+        if (stream && oem_match_lazy(cursor, program, pc, locals, local_count,
                                   cont, depth, step, space, &lazy_run)) {
             if (leg_step && lazy_run == OEM_RUN_CALLED)
                 oem_leg_point_keep(cursor, step, &leg);
@@ -12829,7 +12834,7 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
         }
     } else {
         OemRun lazy_run = OEM_RUN_FAILED;
-        if (!he && !counted_only &&
+        if (stream && !counted_only &&
             oem_match_lazy(cursor, program, pc, locals, local_count, cont,
                            depth, step, space, &lazy_run)) {
             if (leg_step && !he && lazy_run == OEM_RUN_CALLED)

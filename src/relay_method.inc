@@ -674,16 +674,17 @@ static void relay_route_event(const char *event, Atom *head, uint32_t arity) {
 enum { RELAY_WARM_ENTRIES = 32 };
 
 static bool relay_auto_apply(TmMachine *m, TmBranch *b, size_t ordinal, Atom *call,
-                             bool *handled) {
+                             bool *handled, bool *warming) {
     TmProgram *p = m->program;
     const TmEquation *eq = p->equations[ordinal];
     uint32_t *visits = &p->visits[ordinal];
     *handled = false;
+    *warming = false;
     if (!eq->projection || *visits == UINT32_MAX || m->native_declined == p ||
         m->answer_use != TM_VALUES_ONLY || m->read_only || m->transaction || m->retain_reads ||
         m->checkpoint.instance_id || m->collectors || b->collector != &m->root ||
         b->producer || b->census || b->delay || b->residual || b->retry_constraints ||
-        m->pending || m->suspended || m->episode.budget_limited ||
+        m->pending || m->suspended || cetta_eval_episode_counts(&m->episode) ||
         b->code->op != TM_CALL || call->kind != ATOM_EXPR ||
         call->expr.len != eq->left->expr.len || call->expr.len < 2 ||
         call->expr.len > PPN_MAX_ARITY + 1u) return true;
@@ -704,7 +705,12 @@ static bool relay_auto_apply(TmMachine *m, TmBranch *b, size_t ordinal, Atom *ca
     struct RelayImage *entry = p->auto_method;
     Atom *head = call->expr.elems[0];
     if (!entry || entry->entry != eq || !ppn_symbols_agree(&entry->symbols, &symbols)) {
-        if (mode != PPN_AUTO_EAGER && ++*visits < RELAY_WARM_ENTRIES) return true;
+        if (mode != PPN_AUTO_EAGER && ++*visits < RELAY_WARM_ENTRIES) {
+            /* The source evaluator observes each recursive entry. A
+             * whole-call shortcut here would hide the remaining visits. */
+            *warming = true;
+            return true;
+        }
         *visits = 0;
         entry = relay_promote(p, ordinal, head, arity, &symbols);
         if (!entry) {
@@ -737,8 +743,7 @@ static bool relay_method_apply(TmMachine *m, TmBranch *b, RelayMethod *f, Atom *
      * scheduling race or a fuel-limited prefix. */
     if (!f->native) f->reason = f->plan ? "not-emitted" : "general";
     else if (!relay_word(arg)) f->reason = "outside-word";
-    else if (m->pending || m->suspended ||
-             (m->episode.budget_limited && m->episode.budget_initial != UINT64_MAX))
+    else if (m->pending || m->suspended || m->episode.budget_limited)
         f->reason = "observable-steps";
     else if (!relay_method_current(m, f, true)) f->reason = "changed";
     else {

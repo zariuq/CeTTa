@@ -171,6 +171,8 @@ static Atom *residual_view(TmMachine *parent, TmBranch *b, Atom *term) {
     Atom *test = atom_expr2(a, atom_symbol(a, b->retry_constraints ? "Equations" : "Needs"), term);
     if (!test || b->world || b->provider || b->code) return test;
     TmContinuation *frames = b->continuation;
+    if (b->retry_constraints && frames && frames->kind == K_ROUTE && !frames->expected)
+        frames = frames->next;
     if (!b->retry_constraints && frames && frames->kind == K_DISPATCH) {
         if (frames->arrows || frames->code->home ||
             !frames->code->head || !atom_eq(frames->call, term)) return test;

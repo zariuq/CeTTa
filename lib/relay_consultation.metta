@@ -95,8 +95,9 @@
           (case $site
             (((Site $at $path $tag)
                (let* (($request (quote (Consult $at $path $tag $q)))
-                      ($state (quote (Cursor $m $index $op $client $past))))
-                 (consult:invite $state $request Initial)))
+                      ($resume (fn step (let (Step $event $next) step
+                         (consult:walk $m $index $op (+ $at 1) $next (cons-atom $event $past))))))
+                 (consult:invite (Port $m $client $resume) $request Initial)))
              ($bad (quote (MissingVisit $q $bad))))))
         ((Return $Q $R $A $x)
            (if (== $site PastEnd)
@@ -111,8 +112,18 @@
                ChoiceRequired))
         ($other (quote (Unresolved $other)))))))
 
+; A single checked question for a local controller. Only the receiver
+; supplies the continuation. A letter contains data, never this code.
+(= (consult:exchange $m $i $tag $program $resume)
+   (case (module:query $m (quote (type:normal $program)))
+     (((Answers ((Normal (Program $Q $R $A) (AskFor $qtype $reply $answer $q $k))))
+        (let* (($client (quote (AskFor $qtype $reply $answer $q $k)))
+               ($request (quote (Consult $i () $tag $q))))
+          (consult:invite (Port $m $client $resume) $request Initial)))
+      ($bad (quote (NotQuestion $bad))))))
+
 (= (consult:invite $state $request $why)
-   (let* (((Cursor $m $index $op (AskFor $Q $R $A $q $k) $past) $state)
+   (let* (((Port $m (AskFor $Q $R $A $q $k) $resume) $state)
           ($ty (port:fibre $Q $R $q))
           ((Mailbox $key $address) (mail:new)))
       (amb (quote (Question $request $why $m $ty $address $input))
@@ -154,12 +165,11 @@
               ($bad (quote (NotApplied $request $bad))))))
         ($bad (quote (NotDecoded $request $bad)))))))
 
-(= (consult:advance (Cursor $m $index $op $client $past) $request $sender $raw)
-   (let (Consult $i $path $tag $q) $request
-      (case (consult:step $m $client $request $sender $raw)
-        (((Step $event $next)
-            (amb $event (consult:walk $m $index $op (+ $i 1) $next (cons-atom $event $past))))
-         ($bad $bad)))))
+(= (consult:advance (Port $m $client $resume) $request $sender $raw)
+   (case (consult:step $m $client $request $sender $raw)
+     (((Step $event $next)
+       (amb $event (App $resume (quote (Step $event $next)))))
+      ($bad $bad))))
 
 ; Each uninterrupted turn can yield one observation followed by
 ; either a question or a result. Asking for a third answer reaches

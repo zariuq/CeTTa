@@ -1,0 +1,63 @@
+-- Collection-fold algebraic obligations authored in the module-core GSLT grammar.
+-- Complements Algebra.module (StdMonoid for lists, StdCommutativeMonoid for bags)
+-- with idempotence and the pushout join for finite-set folds (bounded semilattice).
+
+Module Folds {
+
+  Theory EmptySet() {
+    Empty
+    Exports { Elem; }
+  }
+
+  Theory AddMonoid(s: EmptySet) {
+    s
+    Terms {
+      Zero . Elem ::= "0";
+      Plus . Elem ::= "(" Elem "+" Elem ")";
+    }
+    Equations {
+      "Assoc" . x:Elem, y:Elem, z:Elem |- "Plus"("Plus"(x, y), z) = "Plus"(x, "Plus"(y, z));
+      "LeftUnit" . x:Elem |- "Plus"("Zero"(), x) = x;
+      "RightUnit" . x:Elem |- "Plus"(x, "Zero"()) = x;
+    }
+  }
+
+  Theory Commutative(m: AddMonoid) {
+    m
+    Equations {
+      "Comm" . x:Elem, y:Elem |- "Plus"(x, y) = "Plus"(y, x);
+    }
+  }
+
+  Theory Idempotent(m: AddMonoid) {
+    m
+    Equations {
+      "Idem" . x:Elem |- "Plus"(x, x) = x;
+    }
+  }
+
+  -- Finite-set fold target: pushout join of commutativity and idempotence over one monoid.
+  Theory BoundedSemilattice(c: Commutative, i: Idempotent) {
+    c \/ i
+  }
+
+  Theory StdIdempotentMonoid() {
+    Idempotent(AddMonoid(EmptySet()))
+  }
+
+  Theory StdBoundedSemilattice() {
+    let s = EmptySet() in (
+    let m = AddMonoid(s) in (
+    BoundedSemilattice(Commutative(m), Idempotent(m))))
+  }
+
+  -- Negative sharing control: joining two separate AddMonoid invocations conflicts.
+  Theory BadUnsharedSemilattice() {
+    let s = EmptySet() in (
+    let m1 = AddMonoid(s) in (
+    let m2 = AddMonoid(s) in (
+    BoundedSemilattice(Commutative(m1), Idempotent(m2)))))
+  }
+
+  theory StdBoundedSemilattice()
+}

@@ -609,6 +609,7 @@ typedef struct {
     TcProofObservation observation;
     TcPlaces places;
     TcSpelling source_names, target_names;
+    TcTerm avoiding;  /* optional typed states omitted from top-level discovery only */
 } TcGoal;
 
 static inline bool tc_goal_listing(TcGoal goal) {

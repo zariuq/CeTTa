@@ -1957,9 +1957,21 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
     TcSpelling target_names = unary ? 0 : scope.spelling;
     const Form *last = listed_inputs || form->count == 6 ? item_of(r, form, form->count - 1) : NULL;
     bool suggest = last && !receipt && !readback && form_head(r, last, "suggest");
+    bool avoid = last && !receipt && !readback && form_head(r, form, "prove") &&
+                 form_head(r, last, "avoiding");
     scope.witness = !suggest;
     TcTerm extra = 0;
-    if (last && !unary && last->kind == F_SHARED_TERM) {
+    if (avoid) {
+        extra = closed_term(r, terms, last, "avoiding requires closed states");
+        if (!extra) { scope_free(&scope); return false; }
+        for (uint32_t i = 1; i < tc_length(terms, extra); ++i) {
+            TcTerm entry = tc_item(terms, extra, i);
+            if (!tc_form_head(terms, entry, "at") || tc_length(terms, entry) != 3) {
+                scope_free(&scope);
+                return fail(r, last->line, last->column, "expected (avoiding (at SORT TERM) ...)");
+            }
+        }
+    } else if (last && !unary && last->kind == F_SHARED_TERM) {
         extra = (TcTerm)last->value;
     } else if (last && !unary && form_head(r, last, "shared")) {
         if (!read_shared_claim(r, terms, last, &extra)) {
@@ -1976,7 +1988,8 @@ static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclaration
     }
     *goal = (TcGoal){.sort = sort, .source = source, .target = target, .step = step, .readback = readback,
                      .source_names = source_names, .target_names = target_names,
-                     .path = path, .witness = suggest ? 0 : extra, .target_sort = target_sort,
+                     .path = path, .witness = suggest || avoid ? 0 : extra, .target_sort = target_sort,
+                     .avoiding = avoid ? extra : 0,
                      .places = compatible ? TC_COMPATIBLE_PLACES : TC_DECLARED_PLACES,
                      .observation = between ? TC_PROOF_WITNESSES : derivations ? TC_PROOF_DERIVATIONS :
                                     outgoing ? TC_PROOF_OUTGOING : TC_PROOF_ENDPOINTS};

@@ -2256,7 +2256,7 @@ REGISTRY_LOOKUP_BENCH_SRC = benchmarks/prime/bench_registry_lookup.c
 REGISTRY_LOOKUP_BENCH_OBJ = runtime/bootstrap/bench_registry_lookup.$(BUILD_OBJ_TAG).o
 REGISTRY_LOOKUP_BENCH_BIN = runtime/bench_registry_lookup-$(BUILD_OBJ_TAG)
 REGISTRY_LOOKUP_BENCH_LINK_OBJ = $(FALLBACK_EVAL_TEST_LINK_OBJ)
-ABT_MUTATION_IDS = 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34
+ABT_MUTATION_IDS = 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36
 ABT_MUTATION_TEST_BINS = $(foreach id,$(ABT_MUTATION_IDS),runtime/test_abt_mutation-$(BUILD_OBJ_TAG)-$(id))
 GROUNDED_STANDALONE_SRC = src/grounded.c src/petta_semantics.c src/petta_arithmetic.c src/petta_prelude.c src/term_graph.c src/abt.c src/atom_blob.c
 GROUNDED_STANDALONE_SRC += src/swi_term_hash.c
@@ -6883,7 +6883,7 @@ test-comprehensive: test-abt-mutations
 test-abt: $(ABT_TEST_BIN) test-abt-mm2-boundary test-rhocalc-abt-substitution test-abt-default-signatures test-lib-parse-abt-bridge test-abt-integration-ledger
 	@result=$$(./$(ABT_TEST_BIN) 2>&1); \
 	printf '%s\n' "$$result"; \
-	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 277 277 0)')" -ne 1 ] || \
+	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 283 283 0)')" -ne 1 ] || \
 	   [ "$$(printf '%s\n' "$$result" | grep -Fxc 'PASS: iterative capture-avoiding ABT core')" -ne 1 ]; then \
 		echo "FAIL: ABT core exact summary absent or duplicated"; \
 		exit 1; \
@@ -50976,12 +50976,75 @@ test-relay-views: all
 	@python3 -B tests/relay/check_bound_readings.py --binary ./$(BIN)
 
 relay-theories: all
+	@python3 -B tools/relay_guest_compiler.py
 	@python3 -B tools/relay_theories.py --binary ./$(BIN)
 
 test-relay-theories: all
 	@python3 -B tools/relay_theories.py --binary ./$(BIN) --check
+	@python3 -B tools/relay_guest_compiler.py --check
 	@python3 -B tests/relay/check_theories.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_typed_agreement.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_blocked_comparisons.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_explicit_paths.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_level_readings.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_applied_spines.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_advisor_prefix.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_scoped_prefix.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_late_witness.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_method_arguments.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_computed_protocol.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_computed_domains.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_question_fold.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_question_course.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_branch_questions.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_family_courses.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_course_groups.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_retained_courses.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_portfolio.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_projection.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_models.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_alignment.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_intention.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_delegated_choices.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_guarded_work.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_borrowed_turns.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_fair_visits.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_transported_records.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_path_consumers.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_indexed_protocol.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_indexed_dispatch.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_principles.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_reply_depth.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_scoped_equations.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_clock_indices.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_itinerary.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_dispatch_tree.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_prepared_layers.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_changing_fold.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_two_index_reasons.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_fold_revision.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_parameter_fold.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_mixed_laws.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_reordered_folds.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_reasons.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_exclusion_regions.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_reopening_reasons.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_interface.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_sealed_code.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_syntax_induction.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_field_bodies.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_proof_frontier.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_displayed.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_demand_paths.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_guest.py --binary ./$(BIN)
+	@python3 -O -B tests/relay/check_lambda_guest.py --binary ./$(BIN)
+	@python3 -O -B tests/relay/check_modal_steps.py --binary ./$(BIN)
+	@python3 -O -B tests/relay/check_ordinary_programs.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_language_routes.py --binary ./$(BIN)
+	@python3 -O -B tests/relay/check_dependent_descent.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_experiment_plans.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_live_experiments.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_reconsider.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_stocks.py --binary ./$(BIN)
 
 test-relay-ambient-hotg: all
@@ -50993,6 +51056,8 @@ test-relay-clauses: all
 
 test-relay-watch: all
 	@python3 -B tests/relay/check_night_watch.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_affected.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_metadata.py --binary ./$(BIN)
 
 RELAY_AGDA ?= agda
 test-relay-cubical: all
@@ -51062,13 +51127,21 @@ test-relay-algebra: $(BIN)
 	@python3 -B tests/relay/check_model_columns.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_math_rewrite.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_math_relations.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_math_folds.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_weighted_paths.py --binary ./$(BIN)
 
 test-relay: test-relay-algebra
 
 test-relay-open: $(BIN)
 	@python3 -B tests/relay/check_open_observation.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_relay_pure.py --cetta ./$(BIN)
+	@python3 -B tests/relay/check_typed_evaluator.py --binary ./$(BIN)
+	@python3 -O -B tests/relay/check_scientist_learning.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_collected_locals.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_residuals.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_joint_refinement.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_revealed_input.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_census.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_together.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_selective_replay.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_choices.py --binary ./$(BIN)

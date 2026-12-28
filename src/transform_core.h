@@ -407,6 +407,16 @@ CettaTransformOutcome cetta_transform_step(
     Arena *a, Atom *space, Atom *sources, Atom *template_atom, Atom *target,
     const CettaTransformHost *host, Atom **answer_out);
 
+/* Scoped hosts can keep one proposal per runnable branch. Recheck that
+ * proposal against the current store at the same cut as a streamed run. */
+CettaTransformOutcome cetta_transform_step_guided(
+    Arena *a, Atom *space, Atom *sources, Atom *template_atom, Atom *guide,
+    const CettaTransformHost *host, Atom **answer_out);
+
+/* Project a normalized, single-space read plan onto its match pattern.
+ * A NULL pattern leaves the plan with the general firing protocol. */
+bool cetta_transform_read_pattern(Arena *a, Atom *sources, Atom **pattern);
+
 /* The names cands and pin correspond to proposals/guided in
  * Languages/MeTTa/PeTTa/LibTransform.lean.
  * `call` is (tf:propose SPACE CONJUNCTS TEMPLATE): the kernel's matches

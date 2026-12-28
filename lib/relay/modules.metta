@@ -11,7 +11,9 @@
 ; Values, sequences and stored programs
 (module relay relay)
 (module pattern relay_pattern)
+(module numerals relay_numerals (prefix nat))
 (module image relay_image)
+(module fs fs)
 (module json json)
 
 ; Families and functions that the checker knows
@@ -66,11 +68,21 @@
 (module effects relay_effects (prefix program))
 (module open relay_open (exports run resume view))
 (module fd relay_fd (exports project hall refine))
+(module census relay_census (exports bounds ask survey))
 (module results relay_results relay_decide_results)
 (module port relay_channels)
 (module history relay_history)
+(module metadata relay_metadata
+                 (exports laws valid-channel? normalize-channel merge-channel
+                          new space audit-sync insert set-occ-channel remove-occ-channel
+                          retract-occ replace-occ set-atom-channel occurrences all-occurrences
+                          live-count occ-channel occ-channels atom-channel atom-channels
+                          evidence-at annotate-matches merge-stores open-gate grant-read
+                          grant-share revoke-grant authorized-read propose-share commit-share))
 (module policy relay_gates relay_vote_results)
 (module session relay_sessions)
+(module rotation relay_rotation (exports run open advance))
+(module intent relay_intent (exports start order ask stop pursue authorize launch commission))
 (module outcome relay_outcomes)
 (module trail relay_trails)
 (module rank relay_reply_rank)
@@ -114,13 +126,34 @@
 
 ; Theories and derivations in them
 (module theory relay_theories relay_theory relay_synthesis)
+(module modal relay_modal
+              (exports frontier targets articles for-target some every build uniform
+                       closed? diamond box forward-box image check))
+(module syntax relay_syntax
+               (exports identity describe scheme prove replay fold folder checker watch bodies revision))
+(module derive relay_displayed
+               (exports fragment goals check prove replay prover reader))
+(module routes relay_routes
+               (exports Route GoLeft GoRight OnLeft disjoint directions))
 (module judgment relay_judgments)
+(module principle relay_principle (exports derive ordered equations slice compile))
+(module interface relay_interface relay_instances relay_layer relay_courses relay_models relay_alignment
+                  relay_course_groups relay_portfolio relay_proof_slice
+                  (exports abstract written replay-written translate translate-one replay carry carrier batch runner instances plan visible
+                           prefix replay-prefix carry-prefix
+                           prepare-prefix open-prefix replay-application course replay-course carry-course
+                           courses replay-courses carry-courses retain-courses open-courses
+                           portfolio open-portfolio
+                           layer replay-layer carry-layer prepare-layer retain-layer method-body model align))
+(module cuts relay_exclusions (exports begin via gap revise))
+(module reasons relay_reasons (exports search carry value-claim retain))
 (module article relay_article)
 (module compact relay_descriptions)
 (module stock relay_stocks)
 (module hotg relay_hotg)
 (module egal relay_egal)
 (module set-reading relay_set_reading (prefix reading))
+(module set-laws relay_set_laws)
 
 ; Proving and refuting clauses
 (module superposition relay_proof relay_prover (prefix sp))
@@ -158,6 +191,8 @@
 ; Languages, and CeTTa's libraries for other systems
 (module language relay_language (prefix lang))
 (module reader relay_language_reader)
+(module guest gslt_source relay_guest (exports book compile open scoped program equation invoke))
+(module experiment relay_experiment (exports book))
 (module build relay_rebuild)
 (module metamath relay_metamath (prefix mm))
 (module langdef langdef)

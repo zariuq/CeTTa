@@ -32,6 +32,25 @@ int tcalc_run_text(const char *text, size_t length, const char *syntax, const ch
  * Invalid settings report the same diagnostic as the runner. */
 bool tcalc_profile_budget(const char *profile, uint64_t *budget, FILE *err);
 
+/* Pausable discovery on one closed contextual proof question. A reader
+ * can be copied without copying the term table. Readers of the same
+ * search must be serialized except for release of different readers.
+ * A tick may make progress without a claim. */
+typedef struct TcalcProofStream TcalcProofStream;
+typedef enum {
+    TC_STREAM_ACTIVE, TC_STREAM_DONE, TC_STREAM_INCOMPLETE, TC_STREAM_FAILED
+} TcalcStreamState;
+typedef struct {
+    TcalcStreamState state;
+    uint64_t advances, claims, spent, remaining;
+} TcalcStreamView;
+TcalcProofStream *tcalc_stream_open(const char *text, size_t length, uint64_t budget, FILE *err, int *status);
+TcalcProofStream *tcalc_stream_copy(const TcalcProofStream *reader);
+TcalcStreamView tcalc_stream_view(const TcalcProofStream *reader);
+bool tcalc_stream_next(TcalcProofStream *reader, TcTerm *claim);
+bool tcalc_stream_write(const TcalcProofStream *reader, TcTerm claim, FILE *out);
+void tcalc_stream_close(TcalcProofStream *reader);
+
 /* A program that is read once and answers one operation after the other
  * (TcJudgmentSession). NULL, with the exit status of a refusal, where it
  * declares no judgments, brings its own questions, or does not hold. */

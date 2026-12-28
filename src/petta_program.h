@@ -492,6 +492,13 @@ bool petta_program_constant_is_data(PettaProgram *program, const Atom *atom);
 /* Declaration admission is fixed for this owned program and retained by its
  * revision views. The ordinary constructor admits only base equations. */
 PettaProgram *petta_program_new_with_rules(unsigned admitted_forms);
+/* Each call enumerates matching equations in this order. The order of
+ * facts read by a pattern and explicit alternatives stays independent. */
+typedef enum {
+    CETTA_EQUATIONS_OLDEST_FIRST,
+    CETTA_EQUATIONS_NEWEST_FIRST,
+} CettaEquationOrder;
+PettaProgram *petta_program_new_ordered(unsigned admitted_forms, CettaEquationOrder order);
 bool petta_program_admits_equation(const PettaProgram *program, Atom *atom);
 /* Published resource cleanup can outlive the execution context. These
  * references keep only the program identity alive after free closes its
@@ -550,6 +557,14 @@ bool petta_program_synchronize_space(
 CettaRelationalExecutionClass
 petta_program_relational_execution_class(
     PettaProgram *program, Space *space, Atom *call);
+
+typedef struct {
+    void *context;
+    bool (*ordinary)(void *context, SymbolId head);
+} CettaEagerSource;
+
+bool petta_program_eager_region(PettaProgram *program, Space *space, Atom *query,
+                                const CettaEagerSource *source);
 
 /* True when PeTTa's relational machine, rather than an ordinary user
  * equation or inert constructor, owns the head's execution semantics. */

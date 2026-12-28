@@ -298,6 +298,85 @@ def aligned(binary):
     return 4 * len(trials)
 
 
+def selections(binary):
+    # Independent greatest bisimulation by deleting unmatched pairs.
+    # This never assigns a number or a preferred name to a class.
+    def bisim(rows):
+        rel = set(product(range(len(rows)), repeat=2))
+        while True:
+            new = {(a, b) for a, b in rel
+                   if all(any((x, y) in rel for y in rows[b]) for x in rows[a])
+                   and all(any((x, y) in rel for x in rows[a]) for y in rows[b])}
+            if new == rel:
+                return rel
+            rel = new
+
+    def choose(rel, order, size):
+        chosen, missing = [], []
+        for i in range(size):
+            first = next((j for j in order if (i, j) in rel), None)
+            if first is None:
+                missing.append(("Missing", i))
+            else:
+                chosen.append(("For", i, first))
+        return ("Uncovered", tuple(missing)) if missing else ("Selected", tuple(chosen))
+
+    def pairs(change):
+        return tuple(("Pair", i, j) for i, j in sorted(change) if i < j)
+
+    def expected(before, after, order):
+        old, new = bisim(before), bisim(after)
+        first = choose(old, order, len(before))
+        if first[0] == "Uncovered":
+            return first
+        last = choose(new, order, len(after))
+        if old == new:
+            return ("Review", first[1], ("Compatible", last))
+        return ("Review", first[1], ("ChangedClasses", ("Merged", pairs(new - old)),
+                                    ("Split", pairs(old - new)), last))
+
+    inspect = """
+(= (review $before $after $order)
+   (let* (($a (populate $before (set:indices $before)))
+          ($b (populate $after (reverse (set:indices $after)))))
+     (case (set:selection $a Point next $order)
+       (((Selection $pairs $ask) (Review $pairs ($ask $b)))
+        ($bad $bad)))))
+"""
+    tables = [[[j for j in range(2) if mask & (1 << (i*2+j))] for i in range(2)]
+              for mask in range(16)]
+    edits = list(product(tables, tables, [[0], [1, 0, 1]]))
+    rng = random.Random(2873)
+    for n in range(3, 7):
+        for k in range(24):
+            before, after = ([[rng.randrange(n) for _ in range(rng.randrange(4))] for _ in range(n)]
+                             for _ in range(2))
+            edits.append((before, after, rng.sample(range(n), n if k % 2 else n - 1)))
+    for start in range(0, len(edits), 24):
+        batch = edits[start:start+24]
+        requests = [f"!(review {term(a)} {term(b)} {term(c)})" for a, b, c in batch]
+        for edit, reply in zip(batch, run(binary, MONITOR + inspect + "\n".join(requests)), strict=True):
+            want = expected(*edit)
+            if reply != want:
+                raise AssertionError((edit, want, reply))
+
+    choices = (("For", "box", "box"), ("For", "red", "red"), ("For", "blue", "red"))
+    changed = (("Pair", "box", "red"), ("Pair", "box", "blue"))
+    keep = ("Compatible", ("Selected", choices))
+    absent = ("Uncovered", (("Missing", "box"),))
+    merged = ("Selected", tuple(("For", k, "red") for k in ("box", "red", "blue")))
+    example = (ROOT / "examples/relay/observations/choosing_over_time.metta").read_text()
+    actual = list(run(binary, example))
+    want = [1] * 6 + [choices, absent, 1, 1, keep,
+            ("ChangedClasses", ("Merged", changed), ("Split", ()), merged), 1,
+            ("ChangedClasses", ("Merged", ()), ("Split", changed), absent), keep,
+            ("Unresolved", "open", "selection"), ("Invalid", "candidates"), 1,
+            ("Rebuild", "vertices")]
+    if actual != want:
+        raise AssertionError((want, actual))
+    return len(edits)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
@@ -305,6 +384,7 @@ def main():
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     worlds = self_worlds(binary)
+    print(f"PASS: {selections(binary)} class selections across edits and the live example", flush=True)
     edits = revision(binary) + aligned(binary)
     print(f"PASS: {worlds} self-membership questions and {edits} all-roots edits", flush=True)
     boundaries(binary)

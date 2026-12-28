@@ -34393,13 +34393,16 @@ static void prime_need_eval_canonical_app(Space *s, Arena *a, Atom *app,
 
 /* ── metta_eval: full recursive evaluation (metta.md lines 240-272) ────── */
 
+static bool eval_eager_region(Space *, Arena *, Atom *, int, EvalOutcome *);
+
 void metta_eval(Space *s, Arena *a, Atom *type, Atom *atom, int fuel, ResultSet *rs) {
     CettaLanguageId language = eval_current_language_id();
     if (language == CETTA_LANGUAGE_TMETTA || language == CETTA_LANGUAGE_RELAY) {
         EvalOutcome outcome;
         eval_outcome_init(&outcome);
-        cetta_transform_machine_eval(g_library_context, s, g_registry, a, atom, fuel,
-            g_petta_value_invocation_atom == atom, &outcome);
+        if (language != CETTA_LANGUAGE_RELAY || !eval_eager_region(s, a, atom, fuel, &outcome))
+            cetta_transform_machine_eval(g_library_context, s, g_registry, a, atom, fuel,
+                g_petta_value_invocation_atom == atom, &outcome);
         for (CettaIndex i = 0; i < outcome.results.len; ++i)
             result_set_add(rs, outcome.results.items[i]);
         if (outcome.completion != CETTA_EVAL_COMPLETE) eval_mark_incomplete(outcome.completion);
@@ -61605,6 +61608,16 @@ static PettaMachineHost petta_eval_machine_host(
         .mutex_release =
             petta_eval_machine_mutex_release,
     };
+    if (eval_current_language_id() == CETTA_LANGUAGE_RELAY) {
+        host.exact_equation_arity = true;
+        host.structural_equation_heads = true;
+        host.newest_match_first = true;
+        host.unmatched_call_is_value = true;
+        host.if_keeps_undecided_call = true;
+        host.empty_result_is_failure = true;
+        host.values_are_constants = true;
+        host.first_witness_portfolio = false;
+    }
     return host;
 }
 
@@ -67357,6 +67370,7 @@ static bool petta_eval_open_relation_ready(
         eval_context->library_context &&
         eval_context->library_context->petta_program &&
         (eval_current_language_id() == CETTA_LANGUAGE_PETTA ||
+         eval_current_language_id() == CETTA_LANGUAGE_RELAY ||
          eval_current_language_id() == CETTA_LANGUAGE_HE) &&
         !petta_open_equations_reference_forced();
 }
@@ -67737,7 +67751,8 @@ static CettaOpenEquationRuntime petta_eval_open_runtime(
         .head_callable = petta_eval_open_head_callable,
         .builtin_allowed = petta_eval_machine_builtin_allowed,
         .function_registered = petta_eval_open_function_registered,
-        .unmatched_call_is_value = he,
+        .unmatched_call_is_value = he || eval_current_language_id() == CETTA_LANGUAGE_RELAY,
+        .newest_match_first = eval_current_language_id() == CETTA_LANGUAGE_RELAY,
         .he_equality_needs_check = he ? eval_he_equality_needs_check : NULL,
         .he_term_reaches_rows = he ? he_open_term_reaches_rows : NULL,
         .value_reducible = he ? he_open_atom_reducible : NULL,
@@ -75957,12 +75972,77 @@ const char *eval_completion_reason(CettaEvalCompletion completion) {
     return "incomplete";
 }
 
+/* This adapter supplies the scope and vocabulary conditions of the
+ * source language. Equation selection and execution stay on the common
+ * occurrence machine, with an ordered stream as its observation. */
+static bool eval_ordinary_source_name(void *opaque, SymbolId id) {
+    Registry *registry = opaque;
+    const char *name = symbol_bytes(g_symbols, id);
+    return name && name[0] != '&' && !strchr(name, ':') &&
+        !cetta_relay_operation_named(id) &&
+        !cetta_relay_owner(g_library_context, id) &&
+        (!registry || !registry_lookup_id(registry, id));
+}
+
+static bool eval_eager_region(Space *space, Arena *arena, Atom *query,
+                              int fuel, EvalOutcome *out) {
+    if (!g_library_context || !g_library_context->petta_program ||
+        g_petta_machine_runs || g_eval_completion_tracker || fuel >= 0 ||
+        g_petta_value_invocation_atom == query ||
+        !query || query->kind != ATOM_EXPR || !query->expr.len ||
+        !space || !space_plan_is_bag(space) || !space_match_scan_reads_as_engine(space) ||
+        space_declaration_revision(space))
+        return false;
+    SymbolId head = atom_head_symbol_id(query);
+    if (head == SYMBOL_ID_NONE ||
+        (head != g_builtin_syms.match && head != g_builtin_syms.let &&
+         head != g_builtin_syms.let_star &&
+         (!space_equation_revision(space) || !eval_ordinary_source_name(g_registry, head))))
+        return false;
+
+    CETTA_SCOPED_WORLD(entry);
+    PettaProgram *program = g_library_context->petta_program;
+    const CettaEagerSource source = {
+        .context = g_registry,
+        .ordinary = eval_ordinary_source_name,
+    };
+    if (!petta_program_synchronize_space(program, space) ||
+        !petta_program_eager_region(program, space, query, &source)) return false;
+    const PettaPlanNode *plan = petta_program_plan_current(program, query);
+    if (!plan) return false;
+    __attribute__((cleanup(petta_source_plan_scope_leave)))
+    PettaSourcePlanScope scope = {0};
+    petta_source_plan_scope_enter(&scope, plan, query);
+    Bindings empty;
+    bindings_init(&empty);
+    OutcomeSet answers;
+    outcome_set_init_with_owner(&answers, arena);
+    CettaEvalEpisode tracker = cetta_eval_episode_begin(NULL, fuel);
+    g_eval_completion_tracker = &tracker;
+    g_petta_machine_runs = true;
+    bool handled = petta_eval_machine_run(space, arena, query, NULL, fuel, &empty,
+        false, &answers, PETTA_RELATION_SAFETY_STATIC,
+        CETTA_SEARCH_CONTROLLER_INLINE_DEPTH_FIRST, false, false);
+    g_petta_machine_runs = false;
+    out->completion = eval_completion_child_end(&tracker);
+    out->steps_spent = tracker.steps_spent;
+    if (handled && out->completion == CETTA_EVAL_COMPLETE) {
+        for (CettaIndex i = 0; i < answers.len; i++)
+            result_set_add(&out->results, answers.items[i].atom);
+    }
+    outcome_set_free(&answers);
+    bindings_free(&empty);
+    return handled || out->completion != CETTA_EVAL_COMPLETE;
+}
+
 void metta_eval_outcome(Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
                         EvalOutcome *outcome) {
     if (!outcome)
         return;
     CettaLanguageId language = eval_current_language_id();
     if (language == CETTA_LANGUAGE_TMETTA || language == CETTA_LANGUAGE_RELAY) {
+        if (language == CETTA_LANGUAGE_RELAY && eval_eager_region(s, a, atom, fuel, outcome))
+            return;
         cetta_transform_machine_eval(g_library_context, s, g_registry, a, atom, fuel,
             g_petta_value_invocation_atom == atom, outcome);
         return;

@@ -23,6 +23,11 @@
        (theory:read-index $site $raw)
        (case $raw
          (((lam $body) (eqs:abs $site (theory:read-field (eqs:deeper $site) $body)))
+          (("BareLambda" (lam $body))
+             (eqs:abs $site (theory:read-field (eqs:deeper $site) $body)))
+          (("WrittenJ" $a $x $m $d $y $p)
+             (eqs:node $site J
+               (map-atom ($a $x $m $d $y $p) $part (theory:read-field $site $part))))
           (("Params") (eqs:node $site Params ()))
           (("Indices") (eqs:node $site Indices ()))
           (("ZeroCase" $b)
@@ -46,12 +51,32 @@
      (((Contextual 0 $term) $term)
       ($bad InvalidScope))))
 
+; Exact label syntax for positional guests. Rebuild local occurrences
+; through the scope service, not by parsing printed variable names.
+(= (theory:literal-field $site $raw)
+   (if (== (get-metatype $raw) Symbol)
+     (theory:read-index $site $raw)
+     (case $raw
+       (((lam $body) (eqs:abs $site (theory:literal-field (eqs:deeper $site) $body)))
+        ($call
+          (let ($label $args) (decons-atom $call)
+            (eqs:node $site $label (map-atom $args $x (theory:literal-field $site $x)))))))))
+
+(= (theory:guest-result $raw)
+   (case (theory:literal-field (eqs:root) $raw)
+     (((Contextual 0 $exact)
+       (let $usual (theory:read-result $raw)
+         (if (== (theory:lower $usual) (theory:lower $exact)) $usual $exact)))
+      ($bad InvalidScope))))
+
 (= (theory:last $xs) (index-atom $xs (- (size-atom $xs) 1)))
 (= (theory:conclusion $inputs $proof)
+   (theory:conclusion-with theory:read-result $inputs $proof))
+(= (theory:conclusion-with $read $inputs $proof)
    (let* (($root (theory:last $proof)) ($sequent (index-atom $root 1))
           ($outputs (index-atom $sequent 3))
           ($xs (if (== $outputs arguments) () (cdr-atom $outputs)))
-          ($tail (map-atom $xs $x (theory:read-result $x))))
+          ($tail (map-atom $xs $x ($read $x))))
      (foldl-atom (reverse $inputs) $tail $rest $x (cons-atom $x $rest))))
 (= (theory:checked-output $name $inputs $proof $budget)
    (let $full (theory:conclusion $inputs $proof)
@@ -62,13 +87,81 @@
 ; their occurrences separate until the consumer selects an observation.
 ; No article in this tuple has yet passed conclusion replay.
 (= (theory:candidates $name $inputs $budget)
-   (case (theory:request $name $inputs $budget Infer)
+   (theory:from-trace $name (theory:request $name $inputs $budget Infer)))
+
+; A choice of search order is not authority. Pin both the recovered
+; outputs and the original inputs to a replay without the preference.
+(= (theory:select $name $inputs $budget)
+   (case (theory:from-trace $name (theory:request $name $inputs $budget Select))
+     (((Candidates ($proof)) (theory:checked-output $name $inputs $proof $budget))
+      ((Candidates $other) (Outside selection))
+      ((NotDerived $n) (Pending selection))
+      ($bad $bad))))
+
+; Input-mode derivations can use a shared dictionary. Reconstruct only
+; the output operands of the final sequent. The normal judgment reader
+; still checks the entire article against both inputs and outputs.
+(= (theory:cells $table $bound $indices $fuel)
+   (if (== $indices ()) (Read () $fuel)
+     (let ($i $rest) (decons-atom $indices)
+       (case (theory:cell $table $bound $i $fuel)
+         (((Read $value $n)
+           (case (theory:cells $table $bound $rest $n)
+             (((Read $vs $m) (Read (cons-atom $value $vs) $m))
+              ($bad $bad))))
+          ($bad $bad))))))
+
+(= (theory:cell $table $bound $i $fuel)
+   (if (or (< $i 1) (>= $i $bound)) (Outside reference)
+     (if (<= $fuel 0) (Pending output)
+       (let* (($entry (index-atom $table $i)) ($n (- $fuel 1)))
+         (case $entry
+           (((lam $body)
+             (case (theory:cell $table $i $body $n)
+               (((Read $t $m) (quote (Read (lam $t) $m))) ($bad $bad))))
+            ((bound $j) (Read (str:string->symbol (format-args "^{}" ($j))) $n))
+            ($x (if (== (get-metatype $x) Expression)
+                  (let ($op $args) (decons-atom $x)
+                     (if (and (== $op app) (== (car-atom $args) "@tuple"))
+                         (theory:cells $table $i (cdr-atom $args) $n)
+                         (Outside cell)))
+                  (Read $x $n)))))))))
+
+(= (theory:outputs $proof $budget)
+   (let* (($table (index-atom $proof 1)) ($root (theory:last $proof))
+          ($i (index-atom (index-atom $root 1) 3)))
+      (if (and (> $i 0) (< $i (size-atom $table)))
+        (case (index-atom $table $i)
+           (((app "arguments") (Read () $budget))
+            ($entry (if (and (== (car-atom $entry) app) (== (index-atom $entry 1) "arguments"))
+                         (theory:cells $table $i (cdr-atom (cdr-atom $entry)) $budget)
+                         (Outside outputs)))))
+        (Outside outputs))))
+
+(= (theory:select-shared $name $inputs $budget)
+   (case (theory:from-trace $name (theory:request $name $inputs $budget SelectShared))
+     (((Candidates ($proof))
+        (case (theory:outputs $proof $budget)
+          (((Read $raw $n)
+            (let* (($results (map-atom $raw $x (theory:read-result $x)))
+                   ($full (union-atom $inputs $results)))
+               (case (theory:replay $name $full $proof $budget)
+                 (((Checked $ok) (quote (Derived $name $full $proof)))
+                  ($bad $bad)))))
+           ($bad $bad))))
+      ((Candidates $other) (Outside selection))
+      ((NotDerived $n) (Pending selection))
+      ($bad $bad))))
+
+(= (theory:from-trace $name $result)
+   (case $result
       (((Outside $reason) (Outside $reason))
        ((Pending $reason) (Pending $reason))
        ($trace (case (theory:verdict $trace)
           (((queried $j answered)
              (Candidates (filter-atom $trace $row (== (car-atom $row) derivation))))
            ((queried $j refused) (NotDerived $name))
+           ((queried $j undecided) (Pending selection))
            ((queried $j incomplete) (Pending search))
            ($other (Outside response))))))))
 (= (theory:propose $name $inputs $budget)

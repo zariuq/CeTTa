@@ -649,17 +649,20 @@ bool cetta_library_context_try_init_for_language_profile(CettaLibraryContext *ct
      * rules, which compiles them from this program's occurrence plans. */
     bool needs_occurrence_program =
         language_id == CETTA_LANGUAGE_PETTA ||
+        language_id == CETTA_LANGUAGE_RELAY ||
         language_id == CETTA_LANGUAGE_HE ||
         ctx->prime_relational_plan_enabled ||
         portable_relational_control_requested;
     ctx->petta_program = needs_occurrence_program
-        ? petta_program_new_with_rules(CETTA_RULE_SYNTAX_ORDINARY |
+        ? petta_program_new_ordered(CETTA_RULE_SYNTAX_ORDINARY |
             ((profile && (profile->id == CETTA_PROFILE_PETTA_EXTENDED ||
                           profile->id == CETTA_PROFILE_HE_EXTENDED))
                 ? (CETTA_RULE_SYNTAX_DIRECTIONAL |
                    CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) : 0u) |
             (cetta_language_rules_need_named_head(language_id)
-                ? CETTA_RULE_SYNTAX_NAMED_HEAD : 0u)) : NULL;
+                ? CETTA_RULE_SYNTAX_NAMED_HEAD : 0u),
+            language_id == CETTA_LANGUAGE_RELAY ? CETTA_EQUATIONS_NEWEST_FIRST
+                                               : CETTA_EQUATIONS_OLDEST_FIRST) : NULL;
     if (needs_occurrence_program && !ctx->petta_program) return false;
     if (language_id == CETTA_LANGUAGE_PETTA)
         petta_program_set_translator_host(ctx->petta_program, &(PettaTranslatorHost){

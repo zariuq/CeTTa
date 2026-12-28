@@ -4049,7 +4049,7 @@ static AtomId space_kept_occurrences_id(SpaceKeptOccurrences *kept, size_t i) {
 
 static bool space_occurrence_cursor_init_occurrences(Space *s, Atom *pattern,
                                               SpaceOccurrenceCursor *cursor,
-                                              bool in_slot_order);
+                                              bool in_slot_order, bool newest);
 
 /* The reading of a space's dependencies after its own occurrences: a member cursor
  * for each dependency over its own occurrences, each opened, and so pinned, with
@@ -4141,7 +4141,7 @@ static bool space_occurrence_composition_open(Space *s, Atom *pattern,
         c->len = d + 1u;
         if (!space_prepare_proof_read(dependency, pattern) ||
             !space_occurrence_cursor_init_occurrences(dependency, pattern, &m->cursor,
-                                               in_slot_order))
+                                               in_slot_order, false))
             return false;
         m->begin = space_imported_length(dependency);
         m->base = base;
@@ -4170,10 +4170,10 @@ static bool space_occurrence_cursor_open(Space *s, Atom *pattern,
     bool ok;
     if (!kept) {
         ok = space_occurrence_cursor_init_occurrences(s, pattern, cursor,
-                                               in_slot_order);
+                                               in_slot_order, false);
     } else {
         space_dense_reading_begin();
-        ok = space_occurrence_cursor_init_occurrences(s, pattern, cursor, false);
+        ok = space_occurrence_cursor_init_occurrences(s, pattern, cursor, false, false);
         space_dense_reading_end();
         if (!ok)
             space_kept_occurrences_release(kept);
@@ -4199,6 +4199,18 @@ bool space_occurrence_cursor_init(Space *s, Atom *pattern,
 bool space_occurrence_cursor_init_in_slot_order(Space *s, Atom *pattern,
                                                SpaceOccurrenceCursor *cursor) {
     return space_occurrence_cursor_open(s, pattern, cursor, true);
+}
+
+bool space_occurrence_cursor_init_newest(Space *s, Atom *pattern,
+                                         SpaceOccurrenceCursor *cursor) {
+    if (!s || !space_plan_is_bag(s) || space_has_dependencies(s) ||
+        space_imported_length(s) || !space_prepare_proof_read(s, pattern))
+        return false;
+    CETTA_SCOPED_SPACE_OBSERVE(view, s);
+    if (!space_occurrence_cursor_init_occurrences(s, pattern, cursor, true, true))
+        return false;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_OCCURRENCE_CURSOR_OPEN);
+    return true;
 }
 
 static void space_occurrence_cursor_flat_in_slot_order(
@@ -4386,7 +4398,7 @@ static bool space_occurrence_cursor_copy_frontier(
 
 static bool space_occurrence_cursor_init_occurrences(Space *s, Atom *pattern,
                                               SpaceOccurrenceCursor *cursor,
-                                              bool in_slot_order) {
+                                              bool in_slot_order, bool newest) {
     space_dense_settle_for_pattern(s, pattern);
     CETTA_SCOPED_SPACE_OBSERVE(transition, s);
     /* Registrations of readers are the space's derived state. */
@@ -4398,7 +4410,7 @@ static bool space_occurrence_cursor_init_occurrences(Space *s, Atom *pattern,
         return false;
     space_linearize(s);
     cursor->space = s;
-    cursor->descending = space_reads_newest_first(s);
+    cursor->descending = newest || space_reads_newest_first(s);
     cursor->slot_order = in_slot_order;
     if (space_is_priority(s))
         return space_occurrence_cursor_init_ordered(s, pattern, cursor);
@@ -4417,7 +4429,7 @@ static bool space_occurrence_cursor_init_occurrences(Space *s, Atom *pattern,
     /* A head over variables selects by its head alone: its occurrences, read in
      * order as they are needed, where the trie would merge every leaf below
      * the head before the first match. */
-    if (space_head_index_open(s, pattern, &cursor->head)) {
+    if (!newest && space_head_index_open(s, pattern, &cursor->head)) {
         cursor->head_start = cursor->head;
         cursor->head_mode = true;
         return space_occurrence_cursor_capture(s, cursor);

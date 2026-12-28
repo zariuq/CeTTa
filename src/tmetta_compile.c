@@ -123,31 +123,123 @@ static bool relay_binds(const TmCode *code, VarId name) {
     return false;
 }
 
-static bool relay_free_in(const TmCode *code, VarId name) {
-    Atom *source = code->source;
-    if (!atom_has_vars(source)) return false;
-    if (source->kind == ATOM_VAR) return var_id_eq(source->var_id, name);
-    if (!code->head) return false;
-    if (code->op == TM_LET_STAR)
-        return relay_free_in(code->clause_count ? code->clauses[0] : code->children[1], name);
-    if (code->op == TM_CASE) {
-        if (relay_free_in(code->children[0], name)) return true;
-        for (uint32_t i = 0; i < code->clause_count; ++i) {
-            TmCode *arm = code->clauses[i];
-            if (!relay_binds(arm, name) && relay_free_in(arm->children[2], name))
-                return true;
+static bool relay_free_in(const TmCode *root, VarId name) {
+    const TmCode *inline_stack[64];
+    const TmCode **stack = inline_stack;
+    size_t len = 0, cap = sizeof inline_stack / sizeof *inline_stack;
+    const TmCode **seen = NULL;
+    size_t seen_cap = 0, seen_len = 0, pops = 0;
+    bool found = false;
+    stack[len++] = root;
+    while (len) {
+        const TmCode *code = stack[--len];
+        if (!code) continue;
+        Atom *source = code->source;
+        if (!atom_has_vars(source)) continue;
+        if (source->kind == ATOM_VAR) {
+            if (var_id_eq(source->var_id, name)) { found = true; break; }
+            continue;
         }
-        return false;
+        if (!code->head) continue;
+        if (++pops > 64) {
+            if (!seen || seen_len >= seen_cap - seen_cap / 4) {
+                size_t next_cap = seen_cap ? seen_cap * 2 : 256;
+                if (next_cap <= seen_cap || next_cap > SIZE_MAX / sizeof *seen) {
+                    found = true; break;
+                }
+                const TmCode **next = calloc(next_cap, sizeof *next);
+                if (!next) { found = true; break; }
+                for (size_t i = 0; i < seen_cap; ++i) {
+                    if (!seen[i]) continue;
+                    uintptr_t h = (uintptr_t)seen[i] >> 3;
+                    h ^= h >> 17; h *= (uintptr_t)0xed5ad4bbu; h ^= h >> 11;
+                    size_t pos = h & (next_cap - 1);
+                    while (next[pos]) pos = (pos + 1) & (next_cap - 1);
+                    next[pos] = seen[i];
+                }
+                free(seen);
+                seen = next;
+                seen_cap = next_cap;
+            }
+            uintptr_t h = (uintptr_t)code >> 3;
+            h ^= h >> 17; h *= (uintptr_t)0xed5ad4bbu; h ^= h >> 11;
+            size_t pos = h & (seen_cap - 1);
+            while (seen[pos] && seen[pos] != code) pos = (pos + 1) & (seen_cap - 1);
+            if (seen[pos]) continue;
+            seen[pos] = code;
+            ++seen_len;
+        }
+        if (code->op == TM_LET_STAR) {
+            const TmCode *next = code->clause_count ? code->clauses[0] : code->children[1];
+            if (len == cap) {
+                size_t next_cap = cap * 2;
+                if (next_cap <= cap || next_cap > SIZE_MAX / sizeof *stack) { found = true; break; }
+                const TmCode **grown = stack == inline_stack
+                    ? malloc(next_cap * sizeof *grown)
+                    : realloc(stack, next_cap * sizeof *grown);
+                if (!grown) { found = true; break; }
+                if (stack == inline_stack) memcpy(grown, inline_stack, len * sizeof *grown);
+                stack = grown; cap = next_cap;
+            }
+            stack[len++] = next;
+            continue;
+        }
+        if (code->op == TM_CASE) {
+            size_t need = (size_t)code->clause_count + 1;
+            if (need > SIZE_MAX - len) { found = true; break; }
+            if (len + need > cap) {
+                size_t next_cap = cap;
+                while (next_cap < len + need) {
+                    if (next_cap > SIZE_MAX / 2) { next_cap = 0; break; }
+                    next_cap *= 2;
+                }
+                if (!next_cap || next_cap > SIZE_MAX / sizeof *stack) { found = true; break; }
+                const TmCode **grown = stack == inline_stack
+                    ? malloc(next_cap * sizeof *grown)
+                    : realloc(stack, next_cap * sizeof *grown);
+                if (!grown) { found = true; break; }
+                if (stack == inline_stack) memcpy(grown, inline_stack, len * sizeof *grown);
+                stack = grown; cap = next_cap;
+            }
+            for (uint32_t i = code->clause_count; i; --i) {
+                TmCode *arm = code->clauses[i - 1];
+                if (!relay_binds(arm, name)) stack[len++] = arm->children[2];
+            }
+            stack[len++] = code->children[0];
+            continue;
+        }
+        /* A contextual operand can be read as a single binding problem. */
+        if (code->contextual) { found = true; break; }
+        /* A later definition can turn a default binder into an ordinary
+         * call. Keep its lexical inputs available in the shared equation. */
+        if (!code->home && code->binding && (code->op == TM_NEW || code->op == TM_DELAY) &&
+            relay_binds(code, name)) { found = true; break; }
+        size_t need = (size_t)code->arity + 1;
+        if (need > SIZE_MAX - len) { found = true; break; }
+        if (len + need > cap) {
+            size_t next_cap = cap;
+            while (next_cap < len + need) {
+                if (next_cap > SIZE_MAX / 2) { next_cap = 0; break; }
+                next_cap *= 2;
+            }
+            if (!next_cap || next_cap > SIZE_MAX / sizeof *stack) { found = true; break; }
+            const TmCode **grown = stack == inline_stack
+                ? malloc(next_cap * sizeof *grown)
+                : realloc(stack, next_cap * sizeof *grown);
+            if (!grown) { found = true; break; }
+            if (stack == inline_stack) memcpy(grown, inline_stack, len * sizeof *grown);
+            stack = grown; cap = next_cap;
+        }
+        for (uint32_t i = code->arity; i >= 1; --i) {
+            if (i == code->binding || (code->op == TM_FOLDL && i == 4)) continue;
+            if (i == code->arity && code->binding && relay_binds(code, name)) continue;
+            stack[len++] = code->children[i - 1];
+        }
+        stack[len++] = code->head;
     }
-    /* A contextual operand can be read as a single binding problem. */
-    if (code->contextual) return true;
-    if (relay_free_in(code->head, name)) return true;
-    for (uint32_t i = 1; i <= code->arity; ++i) {
-        if (i == code->binding || (code->op == TM_FOLDL && i == 4)) continue;
-        if (i == code->arity && code->binding && relay_binds(code, name)) continue;
-        if (relay_free_in(code->children[i - 1], name)) return true;
-    }
-    return false;
+    free(seen);
+    if (stack != inline_stack) free(stack);
+    return found;
 }
 
 static BindingsFrameSchema *equation_schema(Atom *source, TmCode *body, bool relay) {
@@ -232,6 +324,7 @@ TmOpcode tm_expression_opcode(const Atom *source, bool relay) {
     if (n == 3 && tm_named(items[0], "fold-space")) return TM_FOLD;
     if (n == 1 && tm_named(items[0], "delay")) return TM_DELAY;
     if (n == 1 && tm_named(items[0], "force")) return TM_FORCE;
+    if (relay && n == 1 && tm_named(items[0], "work:once")) return TM_FIRST;
     if ((relay || n == 2) && tm_named(items[0], "amb"))
         return n ? TM_CHOICE : TM_FAIL;
     if (relay && n == 2 && tm_named(items[0], "in")) return TM_IN;
@@ -255,9 +348,11 @@ TmOpcode tm_expression_opcode(const Atom *source, bool relay) {
     if (n == 3 && (tm_named(items[0], "let") || tm_named(items[0], "chain") || tm_named(items[0], "delay")))
         return tm_named(items[0], "delay") ? TM_DELAY : TM_LET;
     if (n == 2 && tm_named(items[0], "new")) return TM_NEW;
-    if ((n == 3 && tm_named(items[0], "match")) || (n == 1 && tm_named(items[0], "get-atoms")))
+    if ((n == 3 && tm_named(items[0], "match")) || (n == 1 && tm_named(items[0], "get-atoms")) ||
+        (relay && (n == 3 || n == 4) && tm_named(items[0], "transform")))
         return TM_MATCH;
-    if (tm_named(items[0], "transform") || tm_named(items[0], "add-atom") ||
+    if (tm_named(items[0], "transform") || (relay && tm_named(items[0], "transform:commit-one")) ||
+        tm_named(items[0], "add-atom") ||
         tm_named(items[0], "remove-atom") || tm_named(items[0], "new-space") ||
         tm_named(items[0], "import!") || tm_named(items[0], "import-as!") ||
         (relay && n == 1 && tm_named(items[0], "include")) ||
@@ -268,38 +363,116 @@ TmOpcode tm_expression_opcode(const Atom *source, bool relay) {
     return TM_CALL;
 }
 
+/* These operations supply a default meaning for an ordinary word.
+ * The structural forms that introduce a program, quotation or a lexical
+ * clause have fixed syntax. */
+bool tm_relay_default(TmOpcode op, const Atom *head) {
+    switch (op) {
+    case TM_COPY_TERM: case TM_RUN: case TM_CHOICE: case TM_FAIL:
+    case TM_COLLECT: case TM_REFLECT: case TM_SERIALIZE: case TM_COUNT:
+    case TM_EMPTY: case TM_MATCH: case TM_TYPE: case TM_CHECK: case TM_UNIFY:
+    case TM_FOLD: case TM_DELAY: case TM_FORCE: case TM_NEW:
+        return true;
+    case TM_EFFECT:
+        return tm_named(head, "transform");
+    case TM_CALL:
+        return tm_named(head, "search") || tm_named(head, "take") ||
+               tm_named(head, "propose") || tm_named(head, "preview") || tm_named(head, "commit");
+    default:
+        return false;
+    }
+}
+
 /* The names of modules are spelled MODULE::NAME. */
 static bool shared_word(const Atom *head) {
     return head->kind == ATOM_SYMBOL && !strstr(symbol_bytes(g_symbols, head->sym_id), "::");
 }
 
-bool tm_calls_shared_word(const Atom *text) {
-    if (text->kind != ATOM_EXPR || !text->expr.len) return false;
-    const Atom *head = text->expr.elems[0];
-    if (tm_named(head, "quote")) return false;
-    if (shared_word(head) && !tm_named(head, "Lam") && !tm_named(head, "idx") &&
-        !cetta_relay_operation_named(head->sym_id)) return true;
-    for (CettaExprIndex i = 0; i < text->expr.len; ++i)
-        if (tm_calls_shared_word(text->expr.elems[i])) return true;
-    return false;
+bool tm_calls_shared_word(const Atom *root) {
+    if (!root || root->kind != ATOM_EXPR || !root->expr.len) return false;
+    const Atom *inline_stack[64];
+    const Atom **stack = inline_stack;
+    size_t len = 0, cap = sizeof inline_stack / sizeof *inline_stack;
+    bool found = false;
+    stack[len++] = root;
+    while (len) {
+        const Atom *text = stack[--len];
+        if (!text || text->kind != ATOM_EXPR || !text->expr.len) continue;
+        const Atom *head = text->expr.elems[0];
+        if (tm_named(head, "quote")) continue;
+        if (shared_word(head) && !tm_named(head, "Lam") && !tm_named(head, "idx") &&
+            !cetta_relay_operation_named(head->sym_id)) {
+            found = true;
+            break;
+        }
+        for (CettaExprIndex i = text->expr.len; i; --i) {
+            const Atom *child = text->expr.elems[i - 1];
+            if (!child || child->kind != ATOM_EXPR || !child->expr.len) continue;
+            if (len == cap) {
+                size_t next_cap = cap * 2;
+                if (next_cap <= cap || next_cap > SIZE_MAX / sizeof *stack) {
+                    found = true;
+                    goto done;
+                }
+                const Atom **grown = stack == inline_stack
+                    ? malloc(next_cap * sizeof *grown)
+                    : realloc(stack, next_cap * sizeof *grown);
+                if (!grown) { found = true; goto done; }
+                if (stack == inline_stack) memcpy(grown, inline_stack, len * sizeof *grown);
+                stack = grown; cap = next_cap;
+            }
+            stack[len++] = child;
+        }
+    }
+done:
+    if (stack != inline_stack) free(stack);
+    return found;
 }
 
-static TmCode *compile(TmText *text, Atom *source) {
-    if (!source) return NULL;
+typedef enum {
+    TM_COMPILE_HEAD,
+    TM_COMPILE_CHILDREN,
+    TM_COMPILE_CLAUSES,
+} TmCompileStage;
+
+typedef struct {
+    TmCode *code;
+    Atom *source;
+    TmCompileStage stage;
+    uint32_t index;
+    Atom *let_sym;
+    Atom *clause_body;
+    Atom *pairs;
+    bool sequential;
+} TmCompileFrame;
+
+/* Returns 0 on failure (or cycle), 1 when *done_out is already compiled,
+ * 2 when a new frame was pushed onto *stack for compound compilation. */
+static int compile_enter(TmText *text, Atom *source, TmCode **done_out,
+                         TmCompileFrame **stack, TmCompileFrame *inline_stack,
+                         size_t *sp, size_t *cap) {
+    if (!source) return 0;
     TmCode **slot = NULL;
     if (text->code_count < 32) {
         for (TmCode *old = text->allocated; old; old = old->allocated_next)
-            if (old->source == source && old->home == text->home)
-                return old->compiled ? old : NULL;
+            if (old->source == source && old->home == text->home) {
+                if (!old->compiled) return 0;
+                *done_out = old;
+                return 1;
+            }
     } else {
-        size_t cap = text->code_capacity;
-        if (text->code_count >= cap - cap / 4 && !index_code(text)) return NULL;
+        size_t table_cap = text->code_capacity;
+        if (text->code_count >= table_cap - table_cap / 4 && !index_code(text)) return 0;
         slot = source_slot(text->code_by_source, text->code_capacity, source,
                            text->home);
-        if (*slot) return (*slot)->compiled ? *slot : NULL;
+        if (*slot) {
+            if (!(*slot)->compiled) return 0;
+            *done_out = *slot;
+            return 1;
+        }
     }
     TmCode *code = calloc(1, sizeof *code);
-    if (!code) return NULL;
+    if (!code) return 0;
     if (slot) *slot = code;
     ++text->code_count;
     code->allocated_next = text->allocated;
@@ -311,77 +484,174 @@ static TmCode *compile(TmText *text, Atom *source) {
         code->op = TM_CALL;
         code->shared = text->home && shared_word(source);
         code->compiled = true;
-        return code;
+        *done_out = code;
+        return 1;
     }
-    if (source->kind != ATOM_EXPR || !source->expr.len) { code->compiled = true; return code; }
-    Atom **items = source->expr.elems;
+    if (source->kind != ATOM_EXPR || !source->expr.len) {
+        code->compiled = true;
+        *done_out = code;
+        return 1;
+    }
     uint64_t n = source->expr.len - 1;
-    if (n >= UINT32_MAX || n > SIZE_MAX / sizeof *code->children) return NULL;
+    if (n >= UINT32_MAX || n > SIZE_MAX / sizeof *code->children) return 0;
     code->arity = (uint32_t)n;
-    code->head = compile(text, items[0]);
-    if (!code->head) return NULL;
-    code->shared = text->home && shared_word(items[0]);
-    code->names_module = text->home && tm_named(items[0], "Lam") && tm_calls_shared_word(source);
-    code->lexical = code->head->lexical;
-    code->contextual = code->head->contextual || tm_named(items[0], "ctx");
-    if (n) {
-        code->children = calloc((size_t)n, sizeof *code->children);
-        if (!code->children) return NULL;
-        for (uint32_t i = 0; i < code->arity; ++i) {
-            code->children[i] = compile(text, items[i + 1]);
-            if (!code->children[i]) return NULL;
-            code->lexical |= code->children[i]->lexical;
-            code->contextual |= code->children[i]->contextual;
+    if (*sp == *cap) {
+        size_t next_cap = *cap * 2;
+        if (next_cap <= *cap || next_cap > SIZE_MAX / sizeof **stack) return 0;
+        TmCompileFrame *grown = *stack == inline_stack
+            ? malloc(next_cap * sizeof *grown)
+            : realloc(*stack, next_cap * sizeof *grown);
+        if (!grown) return 0;
+        if (*stack == inline_stack) memcpy(grown, inline_stack, (*sp) * sizeof *grown);
+        *stack = grown;
+        *cap = next_cap;
+    }
+    (*stack)[(*sp)++] = (TmCompileFrame){
+        .code = code,
+        .source = source,
+        .stage = TM_COMPILE_HEAD,
+        .index = 0,
+    };
+    return 2;
+}
+
+static TmCode *compile(TmText *text, Atom *root) {
+    TmCompileFrame inline_stack[64];
+    TmCompileFrame *stack = inline_stack;
+    size_t sp = 0, cap = sizeof inline_stack / sizeof *inline_stack;
+    TmCode *child_result = NULL;
+    bool has_child = false;
+    int first = compile_enter(text, root, &child_result, &stack, inline_stack, &sp, &cap);
+    if (first == 0) return NULL;
+    if (first == 1) return child_result;
+    while (sp) {
+        TmCompileFrame *frame = &stack[sp - 1];
+        TmCode *code = frame->code;
+        Atom *source = frame->source;
+        Atom **items = source->expr.elems;
+        if (frame->stage == TM_COMPILE_HEAD) {
+            if (!has_child) {
+                int r = compile_enter(text, items[0], &child_result,
+                                      &stack, inline_stack, &sp, &cap);
+                if (r == 0) goto fail;
+                if (r == 2) continue;
+                frame = &stack[sp - 1];
+            }
+            has_child = false;
+            code->head = child_result;
+            code->shared = text->home && shared_word(items[0]);
+            code->names_module = text->home && tm_named(items[0], "Lam") &&
+                tm_calls_shared_word(source);
+            code->lexical = code->head->lexical;
+            code->contextual = code->head->contextual || tm_named(items[0], "ctx");
+            if (code->arity) {
+                code->children = calloc(code->arity, sizeof *code->children);
+                if (!code->children) goto fail;
+            }
+            frame->stage = TM_COMPILE_CHILDREN;
+            frame->index = 0;
         }
-    }
-    code->op = tm_expression_opcode(source, text->relay);
-    if (code->op == TM_REFLECT) {
-        if (tm_named(items[0], "superpose"))
-            code->scatter = text->relay ? TM_ALTERNATIVES : TM_HELD_TUPLE;
-        else if (tm_named(items[0], "emit")) code->scatter = TM_HELD_TUPLE;
-    }
-    if (code->op == TM_SERIALIZE)
-        code->order = n == 2 && tm_named(items[1], "canonical") ? TM_ORDER_CANONICAL :
-            n == 2 && tm_named(items[1], "any") ? TM_ORDER_ANY : TM_ORDER_INVALID;
-    if (code->op == TM_LET_STAR || code->op == TM_CASE) {
-        bool sequential = code->op == TM_LET_STAR;
-        Atom *pairs = items[sequential ? 1 : 2];
-        code->lexical = true;
-        code->clause_count = (uint32_t)pairs->expr.len;
-        if (code->clause_count) {
-            code->clauses = arena_alloc(&text->arena, code->clause_count * sizeof *code->clauses);
-            if (!code->clauses) return NULL;
+        if (frame->stage == TM_COMPILE_CHILDREN) {
+            if (has_child) {
+                has_child = false;
+                code->children[frame->index] = child_result;
+                code->lexical |= child_result->lexical;
+                code->contextual |= child_result->contextual;
+                ++frame->index;
+            }
+            bool pushed = false;
+            while (frame->index < code->arity) {
+                uint32_t idx = frame->index;
+                int r = compile_enter(text, items[idx + 1], &child_result,
+                                      &stack, inline_stack, &sp, &cap);
+                if (r == 0) goto fail;
+                if (r == 2) { pushed = true; break; }
+                frame = &stack[sp - 1];
+                code->children[idx] = child_result;
+                code->lexical |= child_result->lexical;
+                code->contextual |= child_result->contextual;
+                ++frame->index;
+            }
+            if (pushed) continue;
+            code->op = tm_expression_opcode(source, text->relay);
+            if (code->op == TM_REFLECT) {
+                if (tm_named(items[0], "superpose"))
+                    code->scatter = text->relay ? TM_ALTERNATIVES : TM_HELD_TUPLE;
+                else if (tm_named(items[0], "emit")) code->scatter = TM_HELD_TUPLE;
+            }
+            if (code->op == TM_SERIALIZE)
+                code->order = code->arity == 2 && tm_named(items[1], "canonical") ? TM_ORDER_CANONICAL :
+                    code->arity == 2 && tm_named(items[1], "any") ? TM_ORDER_ANY : TM_ORDER_INVALID;
+            if (code->op == TM_LET_STAR || code->op == TM_CASE) {
+                bool sequential = code->op == TM_LET_STAR;
+                Atom *pairs = items[sequential ? 1 : 2];
+                code->lexical = true;
+                code->clause_count = (uint32_t)pairs->expr.len;
+                if (code->clause_count) {
+                    code->clauses = arena_alloc(&text->arena, code->clause_count * sizeof *code->clauses);
+                    if (!code->clauses) goto fail;
+                }
+                Atom *let = atom_symbol(&text->arena, "let");
+                if (!let) goto fail;
+                frame->stage = TM_COMPILE_CLAUSES;
+                frame->index = code->clause_count;
+                frame->let_sym = let;
+                frame->clause_body = items[2];
+                frame->pairs = pairs;
+                frame->sequential = sequential;
+                if (code->clause_count) continue;
+            }
         }
-        Atom *let = atom_symbol(&text->arena, "let");
-        Atom *body = items[2];
-        if (!let) return NULL;
-        for (uint32_t i = code->clause_count; i; --i) {
-            Atom **pair = pairs->expr.elems[i - 1]->expr.elems;
-            Atom *fields[] = {let, pair[0], sequential ? pair[1] : items[1],
-                              sequential ? body : pair[1]};
-            body = atom_expr(&text->arena, fields, 4);
-            code->clauses[i - 1] = compile(text, body);
-            if (!code->clauses[i - 1]) return NULL;
+        if (frame->stage == TM_COMPILE_CLAUSES) {
+            if (has_child) {
+                has_child = false;
+                code->clauses[frame->index - 1] = child_result;
+                --frame->index;
+            }
+            bool pushed = false;
+            while (frame->index) {
+                uint32_t idx = frame->index;
+                Atom **pair = frame->pairs->expr.elems[idx - 1]->expr.elems;
+                Atom *fields[] = {frame->let_sym, pair[0],
+                                  frame->sequential ? pair[1] : items[1],
+                                  frame->sequential ? frame->clause_body : pair[1]};
+                frame->clause_body = atom_expr(&text->arena, fields, 4);
+                int r = compile_enter(text, frame->clause_body, &child_result,
+                                      &stack, inline_stack, &sp, &cap);
+                if (r == 0) goto fail;
+                if (r == 2) { pushed = true; break; }
+                frame = &stack[sp - 1];
+                code->clauses[idx - 1] = child_result;
+                --frame->index;
+            }
+            if (pushed) continue;
         }
+        if (code->op == TM_LET || (code->op == TM_DELAY && code->arity == 3))
+            code->binding = tm_named(items[0], "chain") ? 2 : 1;
+        if (code->op == TM_NEW) code->binding = 1;
+        if (code->op == TM_MAP || code->op == TM_FILTER) code->binding = 2;
+        if (code->op == TM_FOLDL) {
+            code->binding = 3;
+            code->pattern = atom_expr2(&text->arena, items[3], items[4]);
+            if (!code->pattern) goto fail;
+        }
+        if (code->binding) {
+            code->lexical = true;
+            if (!code->pattern) code->pattern = items[code->binding];
+            code->schema = source_schema(code->pattern, code, &text->arena);
+            if (!code->schema) goto fail;
+            code->local = text->relay && tm_local_pattern(code->pattern);
+        }
+        code->compiled = true;
+        child_result = code;
+        has_child = true;
+        --sp;
     }
-    if (code->op == TM_LET || (code->op == TM_DELAY && n == 3))
-        code->binding = tm_named(items[0], "chain") ? 2 : 1;
-    if (code->op == TM_NEW) code->binding = 1;
-    if (code->op == TM_MAP || code->op == TM_FILTER) code->binding = 2;
-    if (code->op == TM_FOLDL) {
-        code->binding = 3;
-        code->pattern = atom_expr2(&text->arena, items[3], items[4]);
-        if (!code->pattern) return NULL;
-    }
-    if (code->binding) {
-        code->lexical = true;
-        if (!code->pattern) code->pattern = items[code->binding];
-        code->schema = source_schema(code->pattern, code, &text->arena);
-        if (!code->schema) return NULL;
-        code->local = text->relay && tm_local_pattern(code->pattern);
-    }
-    code->compiled = true;
-    return code;
+    if (stack != inline_stack) free(stack);
+    return child_result;
+fail:
+    if (stack != inline_stack) free(stack);
+    return NULL;
 }
 
 static void discard_code(TmText *text, TmCode *checkpoint) {
@@ -450,10 +720,12 @@ void tm_program_retain(TmProgram *program) {
 void tm_program_release(TmProgram *program) {
     if (!program || atomic_fetch_sub_explicit(&program->refs, 1, memory_order_acq_rel) != 1) return;
     tm_relay_image_drop(program->auto_method);
+    tm_relay_pure_drop(program->pure_cache);
     relay_admission_release(program->admission);
     for (uint32_t i = 0; i < program->text_count; ++i) release_text(program->texts[i]);
     release_signature(program->signature);
     cetta_u64_index_free(&program->declaration_index);
+    cetta_u64_index_free(&program->overrides);
     arena_free(&program->arena);
     free(program);
 }
@@ -601,21 +873,12 @@ static bool strategy_error(TmProgram *program, TmStrategy *strategy, const char 
     return strategy->error != NULL;
 }
 
-static bool resolve_strategy(TmProgram *program, TmStrategy *strategy, TmFields *signatures) {
-    for (TmStrategy *prior = strategy->next; prior; prior = prior->next)
-        if (strategy->head == prior->head)
-            return strategy_error(program, strategy, "AmbiguousStrategy");
-    Atom *fields = NULL;
-    for (TmFields *entry = signatures; entry; entry = entry->next) {
-        if (entry->head->kind != ATOM_SYMBOL || entry->head->sym_id != strategy->head) continue;
-        if (fields) return strategy_error(program, strategy, "AmbiguousConstructor");
-        fields = entry->fields;
-    }
-    if (!fields) return strategy_error(program, strategy, "UnknownConstructor");
+static bool order_fields(TmProgram *program, TmStrategy *strategy, Atom *fields) {
     uint32_t arity = (uint32_t)(fields->expr.len - 1);
     const AbtSignatureEntry *binding = abt_signature_lookup(&program->binders, strategy->head, arity);
     if (!binding) return strategy_error(program, strategy, "ExpectedFixedFields");
     Atom *word = strategy->declaration->expr.elems[2];
+    strategy->capture = tm_named(word->expr.elems[0], "demand");
     strategy->arity = arity;
     if (word->expr.len - 1 > arity) return strategy_error(program, strategy, "InvalidFieldSequence");
     strategy->demanded = (uint32_t)(word->expr.len - 1);
@@ -638,6 +901,30 @@ static bool resolve_strategy(TmProgram *program, TmStrategy *strategy, TmFields 
     for (uint32_t j = 0; j < arity; ++j)
         if (!seen[j]) strategy->order[next++] = j;
     return true;
+}
+
+/* A single demand declaration can refer to a field common to several
+ * arities. Look up its position in each constructor independently. */
+static bool resolve_strategy(TmProgram *program, TmStrategy *strategy, TmFields *signatures) {
+    for (TmStrategy *prior = strategy->next; prior; prior = prior->next)
+        if (strategy->head == prior->head)
+            return strategy_error(program, strategy, "AmbiguousStrategy");
+    bool found = false;
+    for (TmFields *entry = signatures; entry; entry = entry->next) {
+        if (entry->head->kind != ATOM_SYMBOL || entry->head->sym_id != strategy->head) continue;
+        TmStrategy *order = strategy;
+        if (found) {
+            if (!program->relay) return strategy_error(program, strategy, "AmbiguousConstructor");
+            order = arena_alloc(&program->arena, sizeof *order);
+            if (!order) return false;
+            *order = (TmStrategy){.head = strategy->head, .declaration = strategy->declaration,
+                                  .next = program->strategies};
+            program->strategies = order;
+        }
+        if (!order_fields(program, order, entry->fields)) return false;
+        found = true;
+    }
+    return found || strategy_error(program, strategy, "UnknownConstructor");
 }
 
 static bool read_equation(TmText *text, Atom *source) {
@@ -687,10 +974,12 @@ static bool declare(TmText *text, Atom *atom) {
     TmStatements *kind = NULL;
     if (tm_named(head, "AbtSignature") || tm_named(head, "AbtSignatures")) kind = &text->binders;
     else if (text->relay && (tm_named(head, "Inductive") || tm_named(head, "Definition") ||
-                             tm_named(head, "Opaque"))) kind = &text->families;
+                             tm_named(head, "Opaque") || tm_named(head, "FromParameter")))
+        kind = &text->families;
     else if (tm_named(head, "->") || (text->relay && tm_named(head, "Pi"))) {
         if (subject->kind == ATOM_SYMBOL && type->expr.len > 1) kind = &text->arrows;
-    } else if (tm_named(head, "seq") && subject->kind == ATOM_EXPR && subject->expr.len == 2 &&
+    } else if ((tm_named(head, "seq") || (text->relay && tm_named(head, "demand"))) &&
+               subject->kind == ATOM_EXPR && subject->expr.len == 2 &&
                tm_named(subject->expr.elems[0], "Strategy") &&
                subject->expr.elems[1]->kind == ATOM_SYMBOL) kind = &text->strategies;
     return !kind || add_statement(&text->arena, kind, atom);
@@ -988,6 +1277,17 @@ static bool link_texts(TmProgram *program) {
     memset(program->visits, 0, len * sizeof *program->visits);
     /* The space's own equations come before those it links. */
     for (uint32_t i = program->own; i < count; ++i) link_equations(program, texts[i]);
+    for (size_t i = 0; program->relay && i < program->len; ++i) {
+        const TmEquation *eq = program->equations[i];
+        const Atom *left = eq->left;
+        if (eq->home || !eq->head || left->kind != ATOM_EXPR || !left->expr.len ||
+            left->expr.len - 1 >= UINT32_MAX ||
+            !tm_relay_default(tm_expression_opcode(left, true), left->expr.elems[0])) continue;
+        uint64_t key = tm_call_key(eq->head, (uint32_t)(left->expr.len - 1));
+        CettaGsltU32IndexInsertResultV1 status = cetta_u64_index_insert(&program->overrides, key, 1);
+        if (status != CETTA_GSLT_U32_INDEX_INSERTED_V1 &&
+            status != CETTA_GSLT_U32_INDEX_DUPLICATE_V1) return false;
+    }
     for (uint32_t i = 0; i < program->own; ++i) link_equations(program, texts[i]);
     qsort(program->by_head, len, sizeof *program->by_head, compare_equation_keys);
     if (!program->error) program->error = program->signature->error;

@@ -20,7 +20,7 @@
                  (cons-atom (quote (take (Pool $x))) $p)))
           ($source (cons-atom , (foldl-atom (ev:union $watch $read) $t $p $x
                       (cons-atom (quote (read (Pool $x))) $p)))))
-     (if (== (count (transform $s $source (Result $make))) 1)
+     (if (== (count (transform:commit-one $s $source (Result $make))) 1)
         (let* (($items (answers:values (reify (get-atoms $s))))
                ($raw (foldl-atom $items () $after $entry
                     (case $entry

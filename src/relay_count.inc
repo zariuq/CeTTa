@@ -5,13 +5,16 @@
  * ordinary branch enumeration and its complete read accounting. */
 static bool relay_count_path(TmMachine *m, TmBranch *b, TmCode *code, bool *taken) {
     *taken = false;
-    if (!m->query.relay || m->episode.budget_limited || m->transaction || b->collector->parent ||
+    if (!m->query.relay || cetta_eval_episode_counts(&m->episode) || m->transaction || b->collector->parent ||
         b->retry_constraints || b->bindings.eq_len || b->bindings.prime_ext || b->residual ||
         m->program->mixed.in_term_binders) return true;
     TmCode *collect = code->children[0];
-    if (collect->op != TM_COLLECT) return true;
+    if (collect->op != TM_COLLECT || relay_overridden(m->program, collect, collect->head->source))
+        return true;
     TmCode *query = collect->children[0];
     if (query->op != TM_MATCH || query->arity != 3 || query->contextual ||
+        !tm_named(query->head->source, "match") ||
+        relay_overridden(m->program, query, query->head->source) ||
         !tm_named(query->children[0]->source, "&self") ||
         query->children[2]->source->kind != ATOM_VAR) return true;
     Space *space = m->space;

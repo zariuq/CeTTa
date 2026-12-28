@@ -95,14 +95,34 @@ Module Dependent {
 
   Theory DependentTyping(base:Expressions) {
     base
+    Terms {
+      BareLambda . ^x.b:[Term -> Term] |- "given" x "." b : Term;
+      WrittenJ . a:Term, x:Term, m:Term, d:Term, y:Term, p:Term
+        |- "writtenJ" a x m d y p : Term;
+    }
     Judgments {
+      openAt(Stage,Term,Term) -> (Term -> Term);
+      openPath(Stage,Term) -> (Term);
       contract(Term) -> (Term);
       joins(Term,Term);
+      peel(Term) -> (Selector,Term);
       below(Level,Level);
       widens(Term,Term);
       fits(Stage,Term,Term);
       checks(Term,Term);
+      agrees(Term,Term,Term);
+      compareAt(Stage,Term,Term,Term);
+      typeMatch(Stage,Term,Term);
+      usableAt(Stage,Term,Term);
+      commonCall(Stage,Term,Term) -> (Term);
+      sameElim(Stage,Term,Term) -> (Term);
+      witness(Term) -> (Term);
       maximum(Level,Level) -> (Level);
+      expose(Term) -> (Term);
+      classifies(Stage,Term) -> (Level);
+      ask(Stage,Term,Term) -> (Term,Term);
+      questions(Stage,Term,Fields) -> (Fields,Term);
+      course(Term,Fields) -> (Fields,Term);
       infer(Stage,Term) -> (Term);
       has(Term) -> (Term);
       computes(Term) -> (Term,Term);
@@ -132,37 +152,62 @@ Module Dependent {
       Hierarchy . s:Stage, n:Level |- infer(s,"Sort"(n),"Sort"("Up"(n)));
       Natural . s:Stage |- infer(s,"Nat","Sort"("Base"));
       Initial . s:Stage |- infer(s,"Zero","Nat");
-      Successor . s:Stage, x:Term | infer(s,x,"Nat") |- infer(s,"Succ"(x),"Nat");
+      Successor . s:Stage, x:Term | fits(s,x,"Nat") |- infer(s,"Succ"(x),"Nat");
       Boolean . s:Stage |- infer(s,"Bool","Sort"("Base"));
       TrueIntro . s:Stage |- infer(s,"Yes","Bool");
       FalseIntro . s:Stage |- infer(s,"No","Bool");
       Function . s:Stage, a:Term, b:Term -> Term, l:Level, k:Level, u:Level |
-        infer(s,a,"Sort"(l)), fresh x:Term in {with infer(s,x,a) in {infer(s,?b[x],"Sort"(k))}},
+        classifies(s,a,l), fresh x:Term in {with infer(s,x,a) in {classifies(s,?b[x],k)}},
         maximum(l,k,u) |- infer(s,"Pi"(a,^x.?b[x]),"Sort"(u));
       Abstraction . s:Stage, a:Term, b:Term -> Term, m:Term -> Term, l:Level |
-        infer(s,a,"Sort"(l)), fresh x:Term in {with infer(s,x,a) in {infer(s,?m[x],?b[x])}}
+        classifies(s,a,l), fresh x:Term in {with infer(s,x,a) in {infer(s,?m[x],?b[x])}}
         |- infer(s,"Lam"(a,^x.?m[x]),"Pi"(a,^x.?b[x]));
-      Application . s:Stage, f:Term, a:Term, b:Term -> Term, y:Term |
-        infer(s,f,"Pi"(a,^x.?b[x])), fits(s,y,a) |- infer(s,"App"(f,y),?b[y]);
+      -- A motive applied at a child can compute to a function or a
+      -- pair. Expose only the outer connective at its point of use.
+      -- The universe of a type can itself be the result of applying
+      -- a motive. Keep the written synthesis; only formation needs
+      -- the exposed level. No cumulativity step chooses a new level.
+      UniverseHead . l:Level |- expose("Sort"(l),"Sort"(l));
+      Classify . s:Stage,t:Term,u:Term,l:Level |
+        infer(s,t,u), expose(u,"Sort"(l)) |- classifies(s,t,l);
+      FunctionHead . a:Term,b:Term -> Term
+        |- expose("Pi"(a,^x.?b[x]),"Pi"(a,^x.?b[x]));
+      PairHead . a:Term,b:Term -> Term
+        |- expose("Sigma"(a,^x.?b[x]),"Sigma"(a,^x.?b[x]));
+      IdentityHead . a:Term,x:Term,y:Term
+        |- expose("Id"(a,x,y),"Id"(a,x,y));
+      OpenHead . t:Term,u:Term,v:Term | contract(t,u), expose(u,v) |- expose(t,v);
+      -- Only the subject must synthesize. Open the codomain with the
+      -- actual operand, even when that operand cannot synthesize.
+      Ask . s:Stage,t:Term,x:Term,a:Term,b:Term -> Term |
+        expose(t,"Pi"(a,^v.?b[v])), fits(s,x,a) |- ask(s,t,x,a,?b[x]);
+      Application . s:Stage,f:Term,t:Term,x:Term,a:Term,u:Term |
+        infer(s,f,t), ask(s,t,x,a,u) |- infer(s,"App"(f,x),u);
+      Asked . s:Stage,t:Term |- questions(s,t,"NoFields","NoFields",t);
+      AskNext . s:Stage,t:Term,x:Term,a:Term,u:Term,xs:Fields,ds:Fields,w:Term |
+        ask(s,t,x,a,u), questions(s,u,xs,ds,w)
+        |- questions(s,t,"Field"(x,xs),"Field"(a,ds),w);
+      Course . f:Term,t:Term,xs:Fields,ds:Fields,u:Term |
+        has(f,t), questions("Here",t,xs,ds,u) |- course(f,xs,ds,u);
       Sum . s:Stage, a:Term, b:Term -> Term, l:Level, k:Level, u:Level |
-        infer(s,a,"Sort"(l)), fresh x:Term in {with infer(s,x,a) in {infer(s,?b[x],"Sort"(k))}},
+        classifies(s,a,l), fresh x:Term in {with infer(s,x,a) in {classifies(s,?b[x],k)}},
         maximum(l,k,u) |- infer(s,"Sigma"(a,^x.?b[x]),"Sort"(u));
       Tuple . s:Stage, t:Term, u:Term, a:Term, b:Term |
         infer(s,t,a), infer(s,u,b) |- infer(s,"Pair"(t,u),"Sigma"(a,^x.b));
-      Projection1 . s:Stage, p:Term, a:Term, b:Term -> Term |
-        infer(s,p,"Sigma"(a,^x.?b[x])) |- infer(s,"Fst"(p),a);
-      Projection2 . s:Stage, p:Term, a:Term, b:Term -> Term |
-        infer(s,p,"Sigma"(a,^x.?b[x])) |- infer(s,"Snd"(p),?b["Fst"(p)]);
+      Projection1 . s:Stage, p:Term, t:Term, a:Term, b:Term -> Term |
+        infer(s,p,t), expose(t,"Sigma"(a,^x.?b[x])) |- infer(s,"Fst"(p),a);
+      Projection2 . s:Stage, p:Term, t:Term, a:Term, b:Term -> Term |
+        infer(s,p,t), expose(t,"Sigma"(a,^x.?b[x])) |- infer(s,"Snd"(p),?b["Fst"(p)]);
       Identity . s:Stage, a:Term, x:Term, y:Term, l:Level |
-        infer(s,a,"Sort"(l)), fits(s,x,a), fits(s,y,a) |- infer(s,"Id"(a,x,y),"Sort"(l));
+        classifies(s,a,l), fits(s,x,a), fits(s,y,a) |- infer(s,"Id"(a,x,y),"Sort"(l));
       Reflexivity . s:Stage, a:Term, x:Term | infer(s,x,a) |- infer(s,"Refl"(x),"Id"(a,x,x));
       Eliminate . s:Stage, a:Term, x:Term, m:Term -> Term -> Term, d:Term, y:Term, p:Term, l:Level, k:Level |
-        infer(s,a,"Sort"(l)), fits(s,x,a),
+        classifies(s,a,l), fits(s,x,a),
         fresh u:Term in {with infer(s,u,a) in {
-          fresh v:Term in {with infer(s,v,"Id"(a,x,u)) in {infer(s,?m[u,v],"Sort"(k))}}}},
+          fresh v:Term in {with infer(s,v,"Id"(a,x,u)) in {classifies(s,?m[u,v],k)}}}},
         fits(s,d,?m[x,"Refl"(x)]), fits(s,y,a), fits(s,p,"Id"(a,x,y))
         |- infer(s,"J"(a,x,^u.^v.?m[u,v],d,y,p),?m[y,p]);
-      CodeFormation . s:Stage, a:Term, l:Level | infer(s,a,"Sort"(l))
+      CodeFormation . s:Stage, a:Term, l:Level | classifies(s,a,l)
         |- infer(s,"Code"(a),"Sort"(l));
       Quotation . s:Stage, a:Term, t:Term | fresh u:Stage in {infer(u,t,a)}
         |- infer(s,"Quote"(t),"Code"(a));
@@ -172,18 +217,31 @@ Module Dependent {
         |- infer(s,"CodeApp"(f,t),"Code"(?b["Unquote"(t)]));
       Beta . a:Term, b:Term -> Term, v:Term
         |- contract("App"("Lam"(a,^x.?b[x]),v),?b[v]);
-      Iota . a:Term, x:Term, m:Term -> Term -> Term, d:Term
-        |- contract("J"(a,x,^u.^v.?m[u,v],d,x,"Refl"(x)),d);
+      -- Eliminate checks both endpoints and the proof. Repeating x
+      -- here would instead demand literal identity after conversion.
+      Iota . a:Term, x:Term, m:Term -> Term -> Term, d:Term, y:Term, z:Term
+        |- contract("J"(a,x,^u.^v.?m[u,v],d,y,"Refl"(z)),d);
+      -- Take one step in the demanded proof. Do not lose the motive
+      -- or contract a variable merely because its endpoints coincide.
+      InspectPath . a:Term,x:Term,m:Term -> Term -> Term,d:Term,y:Term,p:Term,q:Term |
+        contract(p,q) |- contract("J"(a,x,^u.^v.?m[u,v],d,y,p),"J"(a,x,^u.^v.?m[u,v],d,y,q));
       Splice . a:Term
         |- contract("Unquote"("Quote"(a)),a);
       RunApp . f:Term, x:Term
         |- contract("Unquote"("CodeApp"(f,x)),"App"("Unquote"(f),"Unquote"(x)));
       Annotation . s:Stage, a:Term, t:Term, l:Level |
-        infer(s,a,"Sort"(l)), fits(s,t,a) |- infer(s,"Ann"(a,t),a);
+        classifies(s,a,l), fits(s,t,a) |- infer(s,"Ann"(a,t),a);
+      ForgetAnnotation . a:Term, t:Term |- contract("Ann"(a,t),t);
       ProjectLeft . x:Term,y:Term
         |- contract("Fst"("Pair"(x,y)),x);
       ProjectRight . x:Term,y:Term
         |- contract("Snd"("Pair"(x,y)),y);
+      -- Only the subject of these eliminations is needed to choose
+      -- their rule. In particular the motive and the methods stay put.
+      ComputeOperator . f:Term,g:Term,t:Term |
+        contract(f,g) |- contract("App"(f,t),"App"(g,t));
+      ComputeFirst . t:Term,u:Term | contract(t,u) |- contract("Fst"(t),"Fst"(u));
+      ComputeSecond . t:Term,u:Term | contract(t,u) |- contract("Snd"(t),"Snd"(u));
       -- The same open computational contractions are used under
       -- binders. Only the closed typed judgment exposes a computation.
       Compute . e:Term,r:Term,a:Term | has(e,a), contract(e,r) |- computes(e,r,a);
@@ -201,33 +259,184 @@ Module Dependent {
       -- not a well-formedness or equality judgment on its own.
       BelowZero . l:Level |- below("Base",l);
       BelowNext . l:Level,k:Level | below(l,k) |- below("Up"(l),"Up"(k));
-      SameShape . t:Term |- widens(t,t);
-      LiftSort . l:Level,k:Level | below(l,k) |- widens("Sort"(l),"Sort"(k));
-      -- The argument type may compute, not change universe by
-      -- subtyping. Only the result can be used at a wider level.
-      LiftFunction . a:Term, d:Term, b:Term -> Term, c:Term -> Term |
-        joins(a,d), fresh x:Term in {widens(?b[x],?c[x])}
-        |- widens("Pi"(a,^x.?b[x]),"Pi"(d,^x.?c[x]));
-      LiftPair . a:Term, b:Term -> Term, u:Term, v:Term -> Term |
-        widens(a,u), fresh x:Term in {widens(?b[x],?v[x])}
-        |- widens("Sigma"(a,^x.?b[x]),"Sigma"(u,^x.?v[x]));
-      ReduceSource . a:Term,b:Term,r:Term | contract(a,r), widens(r,b) |- widens(a,b);
-      ReduceTarget . a:Term,b:Term,r:Term | contract(b,r), widens(a,r) |- widens(a,b);
-      Use . s:Stage,t:Term,a:Term,b:Term | infer(s,t,a), widens(a,b) |- fits(s,t,b);
+      -- The declared inclusion policy and exact comparison share
+      -- the ambient stage. Conversion of a domain is not widening.
+      SameShape . s:Stage,t:Term |- usableAt(s,t,t);
+      LiftSort . s:Stage,l:Level,k:Level | below(l,k)
+        |- usableAt(s,"Sort"(l),"Sort"(k));
+      LiftFunction . s:Stage,a:Term,d:Term,b:Term -> Term,c:Term -> Term |
+        typeMatch(s,a,d),
+        fresh x:Term in {with infer(s,x,a) in {usableAt(s,?b[x],?c[x])}}
+        |- usableAt(s,"Pi"(a,^x.?b[x]),"Pi"(d,^x.?c[x]));
+      LiftPair . s:Stage,a:Term,b:Term -> Term,u:Term,v:Term -> Term |
+        usableAt(s,a,u),
+        fresh x:Term in {with infer(s,x,a) in {usableAt(s,?b[x],?v[x])}}
+        |- usableAt(s,"Sigma"(a,^x.?b[x]),"Sigma"(u,^x.?v[x]));
+      ReduceSource . s:Stage,a:Term,b:Term,r:Term |
+        contract(a,r), usableAt(s,r,b) |- usableAt(s,a,b);
+      -- Follow a visible lambda prefix from its operator. The count
+      -- is shared with specialization. A positive cut justifies type
+      -- comparison without changing the one-step contraction relation.
+      NoBeta . t:Term |- peel(t,"FirstRow",t);
+      WrittenBeta . f:Term,x:Term,n:Selector,a:Term,b:Term -> Term |
+        peel(f,n,"Lam"(a,^z.?b[z]))
+        |- peel("App"(f,x),"AfterRow"(n),?b[x]);
+      TargetSpine . s:Stage,a:Term,f:Term,y:Term,x:Term,n:Selector,r:Term |
+        peel("App"("App"(f,y),x),"AfterRow"(n),r), usableAt(s,a,r)
+        |- usableAt(s,a,"App"("App"(f,y),x));
+      ReduceTarget . s:Stage,a:Term,b:Term,r:Term |
+        contract(b,r), usableAt(s,a,r) |- usableAt(s,a,b);
+      UseFamily . s:Stage,f:Term,g:Term,x:Term,y:Term |
+        typeMatch(s,"App"(f,x),"App"(g,y))
+        |- usableAt(s,"App"(f,x),"App"(g,y));
+      UseCode . s:Stage,a:Term,b:Term | typeMatch(s,a,b)
+        |- usableAt(s,"Code"(a),"Code"(b));
+      AtHomeInclusion . a:Term,b:Term | usableAt("Here",a,b) |- widens(a,b);
+      Use . s:Stage,t:Term,a:Term,b:Term | infer(s,t,a), usableAt(s,a,b) |- fits(s,t,b);
       -- When the expected result is a dependent pair, synthesizing a
       -- constant second fibre first can lose the necessary dependency.
-      CheckFunction . s:Stage,a:Term,d:Term,m:Term -> Term,b:Term -> Term,l:Level |
-        infer(s,a,"Sort"(l)), joins(a,d),
+      CheckFunction . s:Stage,a:Term,d:Term,m:Term -> Term,b:Term -> Term,l:Level,t:Term |
+        expose(t,"Pi"(d,^x.?b[x])), classifies(s,a,l), typeMatch(s,a,d),
         fresh x:Term in {with infer(s,x,d) in {fits(s,?m[x],?b[x])}}
-        |- fits(s,"Lam"(a,^x.?m[x]),"Pi"(d,^x.?b[x]));
-      DependentPair . s:Stage,t:Term,u:Term,a:Term,b:Term -> Term |
-        fits(s,t,a), fits(s,u,?b[t]) |- fits(s,"Pair"(t,u),"Sigma"(a,^x.?b[x]));
+        |- fits(s,"Lam"(a,^x.?m[x]),t);
+      DependentPair . s:Stage,t:Term,u:Term,a:Term,b:Term -> Term,d:Term |
+        expose(d,"Sigma"(a,^x.?b[x])), fits(s,t,a), fits(s,u,?b[t])
+        |- fits(s,"Pair"(t,u),d);
       Check . t:Term,a:Term,l:Level |
-        infer("Here",a,"Sort"(l)), fits("Here",t,a) |- checks(t,a);
+        classifies("Here",a,l), fits("Here",t,a) |- checks(t,a);
+      -- The public comparison checks the carrier and both operands.
+      -- compareAt is only the conversion premise of a formed judgment.
+      Compare . a:Term,x:Term,y:Term,l:Level |
+        classifies("Here",a,l), fits("Here",x,a), fits("Here",y,a),
+        compareAt("Here",a,x,y) |- agrees(a,x,y);
+      JoinAt . s:Stage,a:Term,x:Term,y:Term |
+        joins(x,y) |- compareAt(s,a,x,y);
+      AtFunction . s:Stage,t:Term,a:Term,b:Term -> Term,f:Term,g:Term |
+        expose(t,"Pi"(a,^x.?b[x])),
+        fresh v:Term in {with infer(s,v,a) in {
+          compareAt(s,?b[v],"App"(f,v),"App"(g,v))}}
+        |- compareAt(s,t,f,g);
+      AtPair . s:Stage,t:Term,a:Term,b:Term -> Term,p:Term,q:Term |
+        expose(t,"Sigma"(a,^x.?b[x])),
+        compareAt(s,a,"Fst"(p),"Fst"(q)),
+        compareAt(s,?b["Fst"(p)],"Snd"(p),"Snd"(q))
+        |- compareAt(s,t,p,q);
+      AtReflexivity . s:Stage,t:Term,a:Term,x:Term,y:Term,p:Term,q:Term,z:Term,w:Term |
+        expose(t,"Id"(a,x,y)), witness(p,z), witness(q,w), compareAt(s,a,z,w)
+        |- compareAt(s,t,p,q);
+      SeeRefl . x:Term |- witness("Refl"(x),x);
+      SeekRefl . p:Term,q:Term,x:Term |
+        contract(p,q), witness(q,x) |- witness(p,x);
+      IntroduceRefl . s:Stage,a:Term,x:Term,y:Term,z:Term,t:Term |
+        expose(t,"Id"(a,y,z)), fits(s,x,a),
+        compareAt(s,a,x,y), compareAt(s,a,x,z) |- fits(s,"Refl"(x),t);
+      -- Recover the domain of each applied argument from the shared
+      -- operator, not from either operand. Later domains are opened at
+      -- the left argument, never at an arbitrary fresh replacement.
+      SameOperator . s:Stage,f:Term,t:Term |
+        infer(s,f,t) |- commonCall(s,f,f,t);
+      SameInput . s:Stage,f:Term,g:Term,t:Term,a:Term,b:Term -> Term,x:Term,y:Term |
+        commonCall(s,f,g,t), expose(t,"Pi"(a,^v.?b[v])),
+        fits(s,x,a), fits(s,y,a), compareAt(s,a,x,y)
+        |- commonCall(s,"App"(f,x),"App"(g,y),?b[x]);
+      SameFamily . s:Stage,f:Term,g:Term,t:Term,x:Term,y:Term,l:Level |
+        commonCall(s,"App"(f,x),"App"(g,y),t), expose(t,"Sort"(l))
+        |- typeMatch(s,"App"(f,x),"App"(g,y));
+      SameIdentity . s:Stage,a:Term,b:Term,x:Term,y:Term,z:Term,w:Term |
+        typeMatch(s,a,b), compareAt(s,a,x,z), compareAt(s,a,y,w)
+        |- typeMatch(s,"Id"(a,x,y),"Id"(b,z,w));
+      SameType . s:Stage,t:Term |- typeMatch(s,t,t);
+      CompareCall . s:Stage,t:Term,f:Term,g:Term,x:Term,y:Term,u:Term |
+        commonCall(s,"App"(f,x),"App"(g,y),u), usableAt(s,u,t)
+        |- compareAt(s,t,"App"(f,x),"App"(g,y));
+      CompareLeft . s:Stage,t:Term,x:Term,y:Term,r:Term |
+        contract(x,r), compareAt(s,t,r,y) |- compareAt(s,t,x,y);
+      CompareRight . s:Stage,t:Term,x:Term,y:Term,r:Term |
+        contract(y,r), compareAt(s,t,x,r) |- compareAt(s,t,x,y);
+      SamePi . s:Stage,a:Term,d:Term,b:Term -> Term,c:Term -> Term |
+        typeMatch(s,a,d),
+        fresh x:Term in {with infer(s,x,a) in {typeMatch(s,?b[x],?c[x])}}
+        |- typeMatch(s,"Pi"(a,^x.?b[x]),"Pi"(d,^x.?c[x]));
+      SameSigma . s:Stage,a:Term,d:Term,b:Term -> Term,c:Term -> Term |
+        typeMatch(s,a,d),
+        fresh x:Term in {with infer(s,x,a) in {typeMatch(s,?b[x],?c[x])}}
+        |- typeMatch(s,"Sigma"(a,^x.?b[x]),"Sigma"(d,^x.?c[x]));
+      SameCodeType . s:Stage,a:Term,b:Term |
+        typeMatch(s,a,b) |- typeMatch(s,"Code"(a),"Code"(b));
+      TypeLeft . s:Stage,a:Term,b:Term,r:Term |
+        contract(a,r), typeMatch(s,r,b) |- typeMatch(s,a,b);
+      TypeRight . s:Stage,a:Term,b:Term,r:Term |
+        contract(b,r), typeMatch(s,a,r) |- typeMatch(s,a,b);
+      AtUniverse . s:Stage,t:Term,x:Term,y:Term,l:Level |
+        expose(t,"Sort"(l)), typeMatch(s,x,y) |- compareAt(s,t,x,y);
+      -- A written domain must be formed and agree with the domain
+      -- requested by the eliminator. The second may use the endpoint.
+      OpenImplicit . s:Stage,a:Term,m:Term -> Term
+        |- openAt(s,"BareLambda"(^x.?m[x]),a,^x.?m[x]);
+      OpenWritten . s:Stage,a:Term,b:Term,m:Term -> Term,l:Level |
+        classifies(s,b,l), typeMatch(s,b,a)
+        |- openAt(s,"Lam"(b,^x.?m[x]),a,^x.?m[x]);
+      OpenPath . s:Stage,a:Term,x:Term,m:Term,d:Term,y:Term,p:Term,
+          b:Term -> Term,c:Term -> Term -> Term |
+        openAt(s,m,a,^u.?b[u]),
+        fresh u:Term in {with infer(s,u,a) in {
+          openAt(s,?b[u],"Id"(a,x,u),^v.?c[u,v])}}
+        |- openPath(s,"WrittenJ"(a,x,m,d,y,p),"J"(a,x,^u.^v.?c[u,v],d,y,p));
+      WrittenElimination . s:Stage,a:Term,x:Term,m:Term,d:Term,y:Term,p:Term,j:Term,u:Term |
+        openPath(s,"WrittenJ"(a,x,m,d,y,p),j), infer(s,j,u)
+        |- infer(s,"WrittenJ"(a,x,m,d,y,p),u);
+      WrittenLeft . s:Stage,t:Term,u:Term,j:Term,a:Term |
+        openPath(s,t,j), sameElim(s,j,u,a) |- sameElim(s,t,u,a);
+      WrittenRight . s:Stage,t:Term,u:Term,j:Term,a:Term |
+        openPath(s,u,j), sameElim(s,t,j,a) |- sameElim(s,t,u,a);
+      WrittenReflexive . a:Term,x:Term,m:Term,d:Term,y:Term,z:Term
+        |- contract("WrittenJ"(a,x,m,d,y,"Refl"(z)),d);
+      WrittenPath . a:Term,x:Term,m:Term,d:Term,y:Term,p:Term,q:Term |
+        contract(p,q)
+        |- contract("WrittenJ"(a,x,m,d,y,p),"WrittenJ"(a,x,m,d,y,q));
+      -- A stuck elimination can be the head of the next application.
+      -- Its open branches are compared in their own local contexts,
+      -- not by sampling a closed scrutinee.
+      ElimOperator . s:Stage,f:Term,g:Term,t:Term |
+        sameElim(s,f,g,t) |- commonCall(s,f,g,t);
+      ElimValue . s:Stage,x:Term,y:Term,u:Term,t:Term |
+        sameElim(s,x,y,u), usableAt(s,u,t) |- compareAt(s,t,x,y);
+      ElimFamily . s:Stage,x:Term,y:Term,t:Term,l:Level |
+        sameElim(s,x,y,t), expose(t,"Sort"(l)) |- typeMatch(s,x,y);
+      UseElim . s:Stage,x:Term,y:Term,t:Term,l:Level |
+        sameElim(s,x,y,t), expose(t,"Sort"(l)) |- usableAt(s,x,y);
+      FirstElim . s:Stage,p:Term,q:Term,t:Term,a:Term,b:Term -> Term |
+        commonCall(s,p,q,t), expose(t,"Sigma"(a,^v.?b[v]))
+        |- sameElim(s,"Fst"(p),"Fst"(q),a);
+      SecondElim . s:Stage,p:Term,q:Term,t:Term,a:Term,b:Term -> Term |
+        commonCall(s,p,q,t), expose(t,"Sigma"(a,^v.?b[v]))
+        |- sameElim(s,"Snd"(p),"Snd"(q),?b["Fst"(p)]);
+      PathElim . s:Stage,a:Term,c:Term,x:Term,z:Term,y:Term,w:Term,
+          p:Term,q:Term,d:Term,e:Term,m:Term -> Term -> Term,n:Term -> Term -> Term |
+        typeMatch(s,a,c), compareAt(s,a,x,z),
+        fresh u:Term in {with infer(s,u,a) in {
+          fresh v:Term in {with infer(s,v,"Id"(a,x,u)) in {typeMatch(s,?m[u,v],?n[u,v])}}}},
+        compareAt(s,?m[x,"Refl"(x)],d,e), compareAt(s,a,y,w),
+        compareAt(s,"Id"(a,x,y),p,q)
+        |- sameElim(s,"J"(a,x,^u.^v.?m[u,v],d,y,p),
+                     "J"(c,z,^u.^v.?n[u,v],e,w,q),?m[y,p]);
+      NumberElim . s:Stage,m:Term -> Term,n:Term -> Term,z:Term,w:Term,
+          b:Term -> Term -> Term,c:Term -> Term -> Term,x:Term,y:Term |
+        fresh i:Term in {with infer(s,i,"Nat") in {typeMatch(s,?m[i],?n[i])}},
+        compareAt(s,?m["Zero"],z,w),
+        fresh j:Term in {with infer(s,j,"Nat") in {
+          fresh h:Term in {with infer(s,h,?m[j]) in {
+            compareAt(s,?m["Succ"(j)],?b[j,h],?c[j,h])}}}},
+        compareAt(s,"Nat",x,y)
+        |- sameElim(s,
+          "IndG"("Nat","Params",^v.?m[v],
+            "Cases"("ZeroCase"(z),"NextCase"(^i.^r.?b[i,r])),"Indices",x),
+          "IndG"("Nat","Params",^v.?n[v],
+            "Cases"("ZeroCase"(w),"NextCase"(^i.^r.?c[i,r])),"Indices",y),?m[x]);
       -- Ordinary IndG for the resident natural family. The step has
       -- separate slots for the predecessor and the recursive result.
       NatElim . s:Stage, m:Term -> Term, z:Term, b:Term -> Term -> Term, n:Term, l:Level |
-        fresh i:Term in {with infer(s,i,"Nat") in {infer(s,?m[i],"Sort"(l))}},
+        fresh i:Term in {with infer(s,i,"Nat") in {classifies(s,?m[i],l)}},
         fits(s,z,?m["Zero"]),
         fresh j:Term in {with infer(s,j,"Nat") in {
           fresh h:Term in {with infer(s,h,?m[j]) in {fits(s,?b[j,h],?m["Succ"(j)])}}}},
@@ -242,6 +451,10 @@ Module Dependent {
           "Cases"("ZeroCase"(z),"NextCase"(^k.^r.?b[k,r])),"Indices","Succ"(n)),
           ?b[n,"IndG"("Nat","Params",^x.?m[x],
              "Cases"("ZeroCase"(z),"NextCase"(^k.^r.?b[k,r])),"Indices",n)]);
+      InspectNumber . m:Term -> Term, b:Branches, n:Term, r:Term |
+        contract(n,r)
+        |- contract("IndG"("Nat","Params",^x.?m[x],b,"Indices",n),
+                    "IndG"("Nat","Params",^x.?m[x],b,"Indices",r));
 
       -- Closed calculations in a constructor's indices. Bind once
       -- before descending, including the result at the predecessor.
@@ -362,9 +575,9 @@ Module Dependent {
   Theory Core() {
     DependentTyping(Expressions())
     Inferences {
-      LiftIdentity . a:Term,b:Term,x:Term,y:Term,z:Term,w:Term |
-        widens(a,b), joins(x,z), joins(y,w)
-        |- widens("Id"(a,x,y),"Id"(b,z,w));
+      LiftIdentity . s:Stage,a:Term,b:Term,x:Term,y:Term,z:Term,w:Term |
+        usableAt(s,a,b), compareAt(s,b,x,z), compareAt(s,b,y,w)
+        |- usableAt(s,"Id"(a,x,y),"Id"(b,z,w));
     }
   }
 
@@ -372,9 +585,16 @@ Module Dependent {
     DependentTyping(Expressions())
     Judgments {
       rises(Term,Term);
+      supplied(Stage,Term,Fields) -> (Term);
+      residual(Term,Selector,Selector) -> (Term);
+      specialize(Term,Selector,Selector) -> (Term,Term);
       insert(Term,Term,Term) -> (Term);
       adapt(Term,Term,Term) -> (Term);
       promote(Stage,Term,Term) -> (Term);
+      rebind(Stage,Term,Term -> Term) -> (Term,Term -> Term);
+      amend(Stage,Term) -> (Term);
+      elaborateAt(Stage,Term,Term) -> (Term);
+      translate(Term,Term) -> (Term,Term);
       rebuild(Stage,Term) -> (Term);
       prepare(Stage,Term,Term) -> (Term);
       elaborate(Term,Term) -> (Term);
@@ -382,11 +602,63 @@ Module Dependent {
     Inferences {
       -- A reason may be introduced directly at a requested carrier.
       -- A neutral reason keeps its own carrier up to conversion.
-      IdentityConversion . a:Term,b:Term,x:Term,y:Term,z:Term,w:Term |
+      -- Keep the common-reduct path for indices in opaque families.
+      -- Enter the type-directed path at an exposed carrier, without
+      -- giving it permission to raise the identity universe.
+      ByIdentityContraction . s:Stage,a:Term,b:Term,x:Term,y:Term,z:Term,w:Term |
         joins(a,b), joins(x,z), joins(y,w)
-        |- widens("Id"(a,x,y),"Id"(b,z,w));
-      IntroduceRefl . s:Stage,a:Term,x:Term,y:Term,z:Term |
-        fits(s,x,a), joins(x,y), joins(x,z) |- fits(s,"Refl"(x),"Id"(a,y,z));
+        |- usableAt(s,"Id"(a,x,y),"Id"(b,z,w));
+      IdentityConversion . s:Stage,a:Term,b:Term,x:Term,y:Term,z:Term,w:Term,h:Term |
+        expose(a,h), typeMatch(s,a,b), compareAt(s,a,x,z), compareAt(s,a,y,w)
+        |- usableAt(s,"Id"(a,x,y),"Id"(b,z,w));
+      -- A method or motive passed as an operand has an expected type.
+      -- Its unannotated binders may check but cannot synthesize a Pi.
+      CheckBare . s:Stage,a:Term,m:Term -> Term,b:Term -> Term,t:Term |
+        expose(t,"Pi"(a,^x.?b[x])),
+        fresh x:Term in {with infer(s,x,a) in {fits(s,?m[x],?b[x])}}
+        |- fits(s,"BareLambda"(^x.?m[x]),t);
+      OpenBare . m:Term -> Term,x:Term
+        |- contract("App"("BareLambda"(^y.?m[y]),x),?m[x]);
+      -- The *last* supplied operand must meet a bare binder. If it
+      -- meets a written binder the ordinary Application rule suffices.
+      -- Collect arguments in caller order and keep the function body
+      -- under its own binders until the complete type is available.
+      LastImplicit . s:Stage,m:Term -> Term,x:Term,a:Term,b:Term -> Term |
+        infer(s,x,a),
+        fresh v:Term in {with infer(s,v,a) in {infer(s,?m[v],?b[v])}}
+        |- supplied(s,"BareLambda"(^v.?m[v]),"Field"(x,"NoFields"),"Pi"(a,^v.?b[v]));
+      EarlierImplicit . s:Stage,m:Term -> Term,x:Term,y:Term,ys:Fields,a:Term,b:Term -> Term |
+        infer(s,x,a),
+        fresh v:Term in {with infer(s,v,a) in {supplied(s,?m[v],"Field"(y,ys),?b[v])}}
+        |- supplied(s,"BareLambda"(^v.?m[v]),"Field"(x,"Field"(y,ys)),"Pi"(a,^v.?b[v]));
+      EarlierWritten . s:Stage,m:Term -> Term,x:Term,y:Term,ys:Fields,a:Term,b:Term -> Term,l:Level |
+        classifies(s,a,l),
+        fresh v:Term in {with infer(s,v,a) in {supplied(s,?m[v],"Field"(y,ys),?b[v])}}
+        |- supplied(s,"Lam"(a,^v.?m[v]),"Field"(x,"Field"(y,ys)),"Pi"(a,^v.?b[v]));
+      EarlierUse . s:Stage,f:Term,x:Term,y:Term,ys:Fields,a:Term,b:Term -> Term |
+        supplied(s,f,"Field"(x,"Field"(y,ys)),"Pi"(a,^v.?b[v])), fits(s,x,a)
+        |- supplied(s,"App"(f,x),"Field"(y,ys),?b[x]);
+      LastUse . s:Stage,f:Term,x:Term,a:Term,b:Term -> Term |
+        supplied(s,f,"Field"(x,"NoFields"),"Pi"(a,^v.?b[v])), fits(s,x,a)
+        |- infer(s,"App"(f,x),?b[x]);
+      -- The split counts applications consumed and applications left.
+      -- Only beta at the chosen prefix is licensed, not an arbitrary
+      -- step of contract. The original, unshortened call must type.
+      BareBeta . f:Term,x:Term,n:Selector,b:Term -> Term |
+        peel(f,n,"BareLambda"(^z.?b[z]))
+        |- peel("App"(f,x),"AfterRow"(n),?b[x]);
+      AtCut . f:Term,n:Selector,u:Term |
+        peel(f,n,u) |- residual(f,n,"FirstRow",u);
+      LaterArgument . f:Term,n:Selector,k:Selector,u:Term,x:Term |
+        residual(f,n,k,u) |- residual("App"(f,x),n,"AfterRow"(k),"App"(u,x));
+      Specialize . t:Term,n:Selector,k:Selector,u:Term,a:Term |
+        has(t,a), residual(t,n,k,u) |- specialize(t,n,k,u,a);
+      -- A family index can refer to an earlier field projection.
+      -- Use actual contraction, never subtyping of the operand.
+      ComputeOperand . f:Term,t:Term,u:Term |
+        contract(t,u) |- contract("App"(f,t),"App"(f,u));
+      ComputeNumeral . t:Term,u:Term |
+        contract(t,u) |- contract("Succ"(t),"Succ"(u));
 
       -- A strict rise has a positive witness. A failed conversion
       -- search would not license inserting a different proof term.
@@ -435,23 +707,267 @@ Module Dependent {
         infer(s,t,a), insert(t,a,b,u) |- promote(s,t,b,u);
       InnerUse . s:Stage,t:Term,a:Term,b:Term,p:Term,u:Term |
         rebuild(s,t,p), infer(s,p,a), adapt(p,a,b,u) |- promote(s,t,b,u);
+      -- A dependency may require an insertion inside a method whose
+      -- final target is still an application of the supplied motive.
+      OpenTarget . s:Stage,t:Term,a:Term,b:Term,u:Term |
+        contract(a,b), promote(s,t,b,u) |- promote(s,t,a,u);
+      InMethod . s:Stage,a:Term,m:Term -> Term,n:Term -> Term,b:Term -> Term |
+        fresh x:Term in {with infer(s,x,a) in {promote(s,?m[x],?b[x],?n[x])}}
+        |- promote(s,"BareLambda"(^x.?m[x]),"Pi"(a,^x.?b[x]),"BareLambda"(^x.?n[x]));
       AtAnnotation . s:Stage,t:Term,a:Term,u:Term |
         promote(s,t,a,u) |- rebuild(s,"Ann"(a,t),"Ann"(a,u));
-      AtArgument . s:Stage,f:Term,t:Term,a:Term,b:Term -> Term,u:Term |
-        infer(s,f,"Pi"(a,^x.?b[x])), promote(s,t,a,u)
+      -- The argument and its expected type can both contain uses.
+      AtAscription . s:Stage,t:Term,u:Term,a:Term,d:Term,l:Level |
+        rebuild(s,a,d), classifies(s,d,l), prepare(s,t,d,u)
+        |- rebuild(s,"Ann"(a,t),"Ann"(d,u));
+      NewCarrier . s:Stage,a:Term,d:Term,x:Term,y:Term,z:Term,w:Term,l:Level |
+        rebuild(s,a,d), classifies(s,d,l), prepare(s,x,d,z), prepare(s,y,d,w)
+        |- rebuild(s,"Id"(a,x,y),"Id"(d,z,w));
+      NewLeft . s:Stage,a:Term,x:Term,y:Term,z:Term,w:Term,l:Level |
+        classifies(s,a,l), promote(s,x,a,z), prepare(s,y,a,w)
+        |- rebuild(s,"Id"(a,x,y),"Id"(a,z,w));
+      NewRight . s:Stage,a:Term,x:Term,y:Term,w:Term,l:Level |
+        classifies(s,a,l), fits(s,x,a), promote(s,y,a,w)
+        |- rebuild(s,"Id"(a,x,y),"Id"(a,x,w));
+      NewWitness . s:Stage,t:Term,u:Term | rebuild(s,t,u)
+        |- rebuild(s,"Refl"(t),"Refl"(u));
+      AtFirst . s:Stage,t:Term,u:Term | rebuild(s,t,u)
+        |- rebuild(s,"Fst"(t),"Fst"(u));
+      AtSecond . s:Stage,t:Term,u:Term | rebuild(s,t,u)
+        |- rebuild(s,"Snd"(t),"Snd"(u));
+      FirstField . s:Stage,t:Term,u:Term,x:Term,y:Term |
+        rebuild(s,t,u), amend(s,x,y)
+        |- rebuild(s,"Pair"(t,x),"Pair"(u,y));
+      SecondField . s:Stage,t:Term,a:Term,x:Term,y:Term |
+        infer(s,t,a), rebuild(s,x,y)
+        |- rebuild(s,"Pair"(t,x),"Pair"(t,y));
+      AtArgument . s:Stage,f:Term,t:Term,a:Term,b:Term -> Term,u:Term,d:Term |
+        infer(s,f,d), expose(d,"Pi"(a,^x.?b[x])), promote(s,t,a,u)
         |- rebuild(s,"App"(f,t),"App"(f,u));
-      AtOperator . s:Stage,f:Term,g:Term,t:Term,a:Term,b:Term -> Term,u:Term |
-        rebuild(s,f,g), infer(s,g,"Pi"(a,^x.?b[x])), prepare(s,t,a,u)
+      AtOperator . s:Stage,f:Term,g:Term,t:Term,a:Term,b:Term -> Term,u:Term,d:Term |
+        rebuild(s,f,g), infer(s,g,d), expose(d,"Pi"(a,^x.?b[x])), prepare(s,t,a,u)
         |- rebuild(s,"App"(f,t),"App"(g,u));
       ArgumentOK . s:Stage,t:Term,a:Term | fits(s,t,a) |- prepare(s,t,a,t);
       ArgumentLift . s:Stage,t:Term,a:Term,u:Term |
         promote(s,t,a,u) |- prepare(s,t,a,u);
-      UnderLambda . s:Stage,a:Term,m:Term -> Term,n:Term -> Term |
+      -- Types and terms share one binder operation. Rebuild at least
+      -- one child. When the domain changes, read the body in the new
+      -- context. The same fresh name is used on both sides.
+      SameDomain . s:Stage,a:Term,m:Term -> Term,n:Term -> Term,l:Level |
+        classifies(s,a,l),
         fresh x:Term in {with infer(s,x,a) in {rebuild(s,?m[x],?n[x])}}
-        |- rebuild(s,"Lam"(a,^x.?m[x]),"Lam"(a,^x.?n[x]));
+        |- rebind(s,a,^x.?m[x],a,^x.?n[x]);
+      NewDomain . s:Stage,a:Term,d:Term,m:Term -> Term,n:Term -> Term,l:Level |
+        rebuild(s,a,d), classifies(s,d,l),
+        fresh x:Term in {with infer(s,x,d) in {amend(s,?m[x],?n[x])}}
+        |- rebind(s,a,^x.?m[x],d,^x.?n[x]);
+      Untouched . s:Stage,t:Term,a:Term | infer(s,t,a) |- amend(s,t,t);
+      Rewritten . s:Stage,t:Term,u:Term | rebuild(s,t,u) |- amend(s,t,u);
+      UnderLambda . s:Stage,a:Term,d:Term,m:Term -> Term,n:Term -> Term |
+        rebind(s,a,^x.?m[x],d,^x.?n[x])
+        |- rebuild(s,"Lam"(a,^x.?m[x]),"Lam"(d,^x.?n[x]));
+      UnderProduct . s:Stage,a:Term,d:Term,m:Term -> Term,n:Term -> Term |
+        rebind(s,a,^x.?m[x],d,^x.?n[x])
+        |- rebuild(s,"Pi"(a,^x.?m[x]),"Pi"(d,^x.?n[x]));
+      UnderSum . s:Stage,a:Term,d:Term,m:Term -> Term,n:Term -> Term |
+        rebind(s,a,^x.?m[x],d,^x.?n[x])
+        |- rebuild(s,"Sigma"(a,^x.?m[x]),"Sigma"(d,^x.?n[x]));
       InsideTerm . t:Term,b:Term,u:Term,p:Term,a:Term |
         rebuild("Here",t,p), has(p,a), adapt(p,a,b,u), checks(u,b)
         |- elaborate(t,b,u);
+      -- Introduction forms use the translated goal. The second field
+      -- is checked at the image of the first, not its original spelling.
+      ByUse . s:Stage,t:Term,a:Term,u:Term |
+        prepare(s,t,a,u) |- elaborateAt(s,t,a,u);
+      ByDomain . s:Stage,a:Term,d:Term,e:Term,m:Term -> Term,n:Term -> Term,b:Term -> Term |
+        amend(s,a,e), joins(e,d),
+        fresh x:Term in {with infer(s,x,d) in {elaborateAt(s,?m[x],?b[x],?n[x])}}
+        |- elaborateAt(s,"Lam"(a,^x.?m[x]),"Pi"(d,^x.?b[x]),"Lam"(e,^x.?n[x]));
+      ByFibre . s:Stage,t:Term,r:Term,a:Term,b:Term -> Term,u:Term,p:Term |
+        elaborateAt(s,t,a,u), elaborateAt(s,r,?b[u],p)
+        |- elaborateAt(s,"Pair"(t,r),"Sigma"(a,^x.?b[x]),"Pair"(u,p));
+      ByWitness . s:Stage,t:Term,a:Term,x:Term,y:Term,u:Term |
+        promote(s,t,a,u), joins(u,x), joins(u,y)
+        |- elaborateAt(s,"Refl"(t),"Id"(a,x,y),"Refl"(u));
+      SameGoal . t:Term,a:Term,u:Term | elaborateAt("Here",t,a,u), checks(u,a)
+        |- translate(t,a,u,a);
+      NewGoal . t:Term,a:Term,u:Term,b:Term |
+        rebuild("Here",a,b), elaborateAt("Here",t,b,u), checks(u,b)
+        |- translate(t,a,u,b);
+    }
+  }
+
+  -- A local operation comes with conditional computation equations.
+  -- Admission of the particular laws belongs to the receiver. Neither
+  -- contract nor translate gains any unconditional assumption about a
+  -- function merely because its type agrees with an induction type.
+  Theory ScopedEquations() {
+    ExplicitPaths()
+    Types { Interface; Observation; }
+    Terms {
+      HeadCut . n:Selector,k:Selector |- "cut" n k : Observation;
+      LastInputs . k:Selector |- "inputs" k : Observation;
+      Alongside . p:Observation,q:Observation |- "alongside" p q : Observation;
+      EmptyInterface . |- "end" : Interface;
+      Parameter . ^x.t:[Term -> Interface] |- "parameter" x "." t : Interface;
+      Operation . laws:Rows,^x.t:[Term -> Interface] |- "operation" laws x "." t : Interface;
+      AtIndices . n:Selector, e:Term |- "indicesOf" n e : Term;
+      LocalBody . f:Term,r:Term,d:Interface |- "defining" f r d : Interface;
+    }
+    Judgments {
+      equations(Term) -> (Rows);
+      application(Term,Fields) -> (Rows,Fields);
+      operands(Term,Fields) -> (Fields);
+      sameCall(Selector,Term,Term);
+      aligned(Selector,Term,Term) -> (Term);
+      instantiate(Rows,Fields,Fields,Term) -> (Term);
+      layer(Interface,Term) -> (Term);
+      under(Interface,Term,Term) -> (Term,Term);
+      defines(Term) -> (Term);
+      bodyOf(Term) -> (Term -> Term);
+      splitCall(Term,Selector,Fields) -> (Term,Fields);
+      domains(Fields,Term) -> (Term);
+      observe(Interface,Term,Observation) -> (Term,Term);
+      cutUnder(Interface,Term,Selector,Selector) -> (Term,Term);
+      courseUnder(Interface,Term,Selector) -> (Term,Term);
+    }
+    Inferences {
+      -- Stop at the actual bound operation, not a name of the same type.
+      AtOperation . f:Term,xs:Fields,rs:Rows | equations(f,rs)
+        |- application(f,xs,rs,"Field"(f,xs));
+      WithOperand . f:Term,x:Term,xs:Fields,ys:Fields,rs:Rows |
+        application(f,"Field"(x,xs),rs,ys)
+        |- application("App"(f,x),xs,rs,ys);
+      -- The conclusion below pins the entire instantiated left side,
+      -- including the constructor, parameters, indices and all methods.
+      EndSpine . v:Term,xs:Fields |- operands(v,xs,xs);
+      MoreSpine . g:Term,v:Term,xs:Fields,ys:Fields |
+        operands(g,"Field"(v,xs),ys) |- operands("App"(g,v),xs,ys);
+      NativeSucc . v:Term,xs:Fields |- operands("Succ"(v),xs,"Field"(v,xs));
+      -- Only the varying indices may differ by conversion. Keep the
+      -- operation, parameters, motive, method vector and subject fixed.
+      FixedCall . f:Term |- sameCall("FirstRow",f,f);
+      CompareIndex . n:Selector,f:Term,g:Term,x:Term,y:Term |
+        sameCall(n,f,g), joins(x,y)
+        |- sameCall("AfterRow"(n),"App"(f,x),"App"(g,y));
+      -- The generated call g fixes the next domain, including any
+      -- previous constructor indices. Keep the operation, parameters,
+      -- motive and methods identical at the boundary of this suffix.
+      IndexHead . g:Term,t:Term |
+        infer("Here",g,t) |- aligned("FirstRow",g,g,t);
+      IndexNext . n:Selector,f:Term,g:Term,x:Term,y:Term,t:Term,a:Term,u:Term |
+        aligned(n,f,g,t), ask("Here",t,y,a,u),
+        fits("Here",x,a), compareAt("Here",a,y,x)
+        |- aligned("AfterRow"(n),"App"(f,x),"App"(g,y),u);
+      TypedIndex . n:Selector,f:Term,g:Term,t:Term |
+        aligned("AfterRow"(n),f,g,t) |- sameCall("AfterRow"(n),f,g);
+      UseEquation . e:Term,rs:Rows,xs:Fields,ys:Fields,f:Term,g:Term,v:Term,u:Term,k:Term,n:Selector |
+        pass(e,xs,k), pass(k,ys,"Pair"("App"(g,v),u)), sameCall(n,f,g)
+        |- instantiate("Row"("AtIndices"(n,e),rs),xs,ys,"App"(f,v),u);
+      OtherEquation . e:Term,rs:Rows,xs:Fields,ys:Fields,t:Term,u:Term |
+        instantiate(rs,xs,ys,t,u) |- instantiate("Row"(e,rs),xs,ys,t,u);
+      IotaStep . f:Term,v:Term,xs:Fields,ys:Fields,rs:Rows,u:Term |
+        application(f,"NoFields",rs,xs), operands(v,"NoFields",ys),
+        instantiate(rs,xs,ys,"App"(f,v),u) |- contract("App"(f,v),u);
+
+      -- Observe the first constructor step, before reducing a method
+      -- or any recursive call it returns. The book is local to this
+      -- question. Formation and admission of its laws are separate.
+      LayerAt . f:Term,v:Term,xs:Fields,ys:Fields,rs:Rows,u:Term |
+        application(f,"NoFields",rs,xs), operands(v,"NoFields",ys),
+        instantiate(rs,xs,ys,"App"(f,v),u)
+        |- layer("EmptyInterface","App"(f,v),u);
+      LayerParameter . a:Term,m:Term -> Term,n:Term -> Term,d:Term -> Interface |
+        fresh x:Term in {with infer("Here",x,a) in {layer(?d[x],?m[x],?n[x])}}
+        |- layer("Parameter"(^x.?d[x]),"Lam"(a,^x.?m[x]),"Lam"(a,^x.?n[x]));
+      LayerOperation . a:Term,m:Term -> Term,n:Term -> Term,d:Term -> Interface,rs:Rows |
+        fresh x:Term in {with infer("Here",x,a) in {
+          with equations(x,rs) in {layer(?d[x],?m[x],?n[x])}}}
+        |- layer("Operation"(rs,^x.?d[x]),"Lam"(a,^x.?m[x]),"Lam"(a,^x.?n[x]));
+      LayerBody . f:Term,r:Term,d:Interface,t:Term,u:Term |
+        with contract(f,r) in {layer(d,t,u)}
+        |- layer("LocalBody"(f,r,d),t,u);
+
+      AtClient . t:Term,a:Term,u:Term,b:Term | translate(t,a,u,b)
+        |- under("EmptyInterface",t,a,u,b);
+      -- A body can use earlier operations. Subsequent domains as
+      -- well as the final client may rely on the local contraction.
+      WithBody . f:Term,r:Term,a:Term,d:Interface,t:Term,x:Term,u:Term,y:Term |
+        infer("Here",f,a), fits("Here",r,a),
+        with contract(f,r) in {under(d,t,x,u,y)}
+        |- under("LocalBody"(f,r,d),t,x,u,y);
+      WithParameter . a:Term,m:Term -> Term,n:Term -> Term,b:Term -> Term,
+          c:Term -> Term,d:Term -> Interface,l:Level |
+        classifies("Here",a,l), fresh x:Term in {with infer("Here",x,a) in {
+          under(?d[x],?m[x],?b[x],?n[x],?c[x])}}
+        |- under("Parameter"(^x.?d[x]),"Lam"(a,^x.?m[x]),"Pi"(a,^x.?b[x]),
+              "Lam"(a,^x.?n[x]),"Pi"(a,^x.?c[x]));
+      WithOperation . a:Term,m:Term -> Term,n:Term -> Term,b:Term -> Term,
+          c:Term -> Term,d:Term -> Interface,l:Level,rs:Rows |
+        classifies("Here",a,l), fresh x:Term in {with infer("Here",x,a) in {
+          with equations(x,rs) in {under(?d[x],?m[x],?b[x],?n[x],?c[x])}}}
+        |- under("Operation"(rs,^x.?d[x]),"Lam"(a,^x.?m[x]),"Pi"(a,^x.?b[x]),
+              "Lam"(a,^x.?n[x]),"Pi"(a,^x.?c[x]));
+
+      -- Resolve only the function at the selected application. A
+      -- quoted program, a free name or an arbitrary contract step is
+      -- not a definition in this telescope. An alias costs no beta.
+      BareMethod . m:Term -> Term
+        |- bodyOf("BareLambda"(^z.?m[z]),^z.?m[z]);
+      WrittenMethod . a:Term,m:Term -> Term
+        |- bodyOf("Lam"(a,^z.?m[z]),^z.?m[z]);
+      NamedMethod . f:Term,r:Term,b:Term -> Term |
+        defines(f,r), bodyOf(r,^z.?b[z]) |- bodyOf(f,^z.?b[z]);
+      NamedBeta . f:Term,g:Term,r:Term,x:Term,n:Selector,b:Term -> Term |
+        peel(f,n,g), defines(g,r), bodyOf(r,^z.?b[z])
+        |- peel("App"(f,x),"AfterRow"(n),?b[x]);
+
+      -- The split counts only the requested outer applications.
+      -- A result records the domains after each actual substitution,
+      -- so the fresh binder of each recorded domain is unused.
+      AtHead . t:Term,xs:Fields |- splitCall(t,"FirstRow",xs,t,xs);
+      CollectLast . g:Term,v:Term,k:Selector,xs:Fields,f:Term,ys:Fields |
+        splitCall(g,k,"Field"(v,xs),f,ys)
+        |- splitCall("App"(g,v),"AfterRow"(k),xs,f,ys);
+      ResultType . t:Term |- domains("NoFields",t,t);
+      InputType . a:Term,ds:Fields,t:Term,u:Term |
+        domains(ds,t,u) |- domains("Field"(a,ds),t,"Pi"(a,^x.u));
+
+      -- Both observations enter one declaration context. The first
+      -- returns a residual and its type. The second returns the head
+      -- and the question sequence, not a new type for the head.
+      CutClient . t:Term,n:Selector,k:Selector,u:Term,a:Term |
+        specialize(t,n,k,u,a)
+        |- observe("EmptyInterface",t,"HeadCut"(n,k),u,a);
+      AskClient . t:Term,k:Selector,f:Term,xs:Fields,ds:Fields,a:Term,u:Term |
+        splitCall(t,k,"NoFields",f,xs), course(f,xs,ds,a), domains(ds,a,u)
+        |- observe("EmptyInterface",t,"LastInputs"(k),f,u);
+      -- Split only the observations. The same declarations and local
+      -- equations are in scope at both leaves. Pairs are report syntax.
+      BothClients . t:Term,v:Term,p:Observation,q:Observation,
+          f:Term,g:Term,a:Term,b:Term |
+        observe("EmptyInterface",t,p,f,a), observe("EmptyInterface",v,q,g,b)
+        |- observe("EmptyInterface","Pair"(t,v),"Alongside"(p,q),"Pair"(f,g),"Pair"(a,b));
+      ObserveParameter . a:Term,m:Term -> Term,r:Term -> Term,b:Term -> Term,
+          d:Term -> Interface,l:Level,q:Observation |
+        classifies("Here",a,l), fresh x:Term in {with infer("Here",x,a) in {
+          observe(?d[x],?m[x],q,?r[x],?b[x])}}
+        |- observe("Parameter"(^x.?d[x]),"Lam"(a,^x.?m[x]),q,
+              "Lam"(a,^x.?r[x]),"Pi"(a,^x.?b[x]));
+      ObserveBody . f:Term,r:Term,a:Term,d:Interface,t:Term,q:Observation,u:Term,b:Term |
+        infer("Here",f,a), fits("Here",r,a),
+        with defines(f,r) in {with contract(f,r) in {observe(d,t,q,u,b)}}
+        |- observe("LocalBody"(f,r,d),t,q,u,b);
+      ObserveOperation . a:Term,m:Term -> Term,r:Term -> Term,b:Term -> Term,
+          d:Term -> Interface,l:Level,q:Observation,rs:Rows |
+        classifies("Here",a,l), fresh x:Term in {with infer("Here",x,a) in {
+          with equations(x,rs) in {observe(?d[x],?m[x],q,?r[x],?b[x])}}}
+        |- observe("Operation"(rs,^x.?d[x]),"Lam"(a,^x.?m[x]),q,
+              "Lam"(a,^x.?r[x]),"Pi"(a,^x.?b[x]));
+      ReadCut . d:Interface,t:Term,n:Selector,k:Selector,u:Term,a:Term |
+        observe(d,t,"HeadCut"(n,k),u,a) |- cutUnder(d,t,n,k,u,a);
+      ReadInputs . d:Interface,t:Term,k:Selector,f:Term,a:Term |
+        observe(d,t,"LastInputs"(k),f,a) |- courseUnder(d,t,k,f,a);
     }
   }
 

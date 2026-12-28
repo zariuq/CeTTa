@@ -46,6 +46,19 @@ static bool relay_proof_call(TmMachine *m, TmBranch *b, Atom *call, bool *handle
     if (!call->expr.len) return true;
     Atom **xs = call->expr.elems;
     Arena *a = &m->arena;
+    if (call->expr.len == 2 && (tm_named(xs[0], "__cetta_lib_fs_read_text") ||
+        tm_named(xs[0], "__cetta_lib_fs_exists"))) {
+        *handled = true;
+        if (m->transaction || m->read_only || b->collector->caller) {
+            raise_error(m, call, "ReadOnlyEffect");
+            return true;
+        }
+        if (atom_has_vars(xs[1])) return suspend_read(m, b, xs[1]);
+        b->value = relay_file_read(m->context, a, xs[1],
+            tm_named(xs[0], "__cetta_lib_fs_exists"), &m->episode);
+        b->code = NULL;
+        return b->value != NULL || m->episode.completion != CETTA_EVAL_COMPLETE;
+    }
     if (call->expr.len == 2 && tm_named(xs[0], "document:text")) {
         *handled = true;
         if (atom_has_vars(xs[1])) return suspend_read(m, b, xs[1]);

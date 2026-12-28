@@ -77,8 +77,19 @@ static int relay_match_slots(TmMachine *m, TmScope *scope, Atom *pattern, Atom *
  * 0 where it has no reading and -1 for a resource failure. */
 static int relay_local_value(TmMachine *m, TmBranch *b, Atom **datum) {
     if (!m->query.relay || m->answer_use == TM_WITH_BINDINGS || m->exports || m->transaction ||
-        b->collector != &m->root || b->retry_constraints || b->bindings.prime_ext ||
+        b->retry_constraints || b->bindings.prime_ext ||
         b->bindings.eq_len || m->program->mixed.in_term_binders || !*datum) return 2;
+    /* A collector publishes substitutions visible to its caller. A
+     * lexical pattern against a closed exact value can assign only its
+     * own slots, so there is no such substitution. Keep every other
+     * kind of nested match with the solver, including syntax awaiting
+     * binder resolution and handles whose printed id is an integer. */
+    if (b->collector != &m->root) {
+        uint32_t facts = (*datum)->structural_facts;
+        if (!(facts & ATOM_STRUCTURAL_FACTS_VALID) || !(facts & ATOM_STRUCTURAL_EXACT) ||
+            (facts & (ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID | ATOM_STRUCTURAL_HAS_RATIONAL)) ||
+            atom_may_mention_binder(*datum) || atom_may_be_contextual(*datum)) return 2;
+    }
     Atom *read = match_syntax(m, *datum);
     if (!read) return tm_capacity_failed() ? -1 : 0;
     int status = 1;

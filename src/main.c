@@ -1925,6 +1925,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang relay [--relay-vault DIR | --relay-vault-ro DIR] <file> # bind &vault\n", out);
     fputs("       cetta --lang relay [--relay-input NAME FILE]... <file> # bind &NAME to a document\n", out);
     fputs("                          [--relay-text NAME FILE]...        # also grant UTF-8 text access\n", out);
+    fputs("                          [--relay-fs NAME FILE]...          # grant live reads of one file\n", out);
     fputs("       cetta --lang petta --profile extended --syntax <cstyle|pystyle|rhostyle|sexpr> <file> # read by a GSLT presentation compiled at build time\n", out);
     fputs("       cetta --lang petta --syntax <cstyle-gll|pystyle-gll> <file>   # the same presentation by run-time GLL in lib/presentation\n", out);
     fputs("       cetta --lang petta [--syntax S] --print-syntax T <file> # print the document's atoms in presentation T (metta, cstyle, pystyle, rhostyle, sexpr)\n", out);
@@ -3070,7 +3071,7 @@ static const char *main_source_origin(const MainSourceOrigins *origins,
 
 #include "relay_repl.inc"
 
-typedef struct { const char *name, *path; bool text; } RelayInput;
+typedef struct { const char *name, *path; bool text, live; } RelayInput;
 static void relay_free_inputs(RelayInput **inputs) { free(*inputs); }
 
 static int cetta_main(int argc, char **argv) {
@@ -3327,7 +3328,8 @@ static int cetta_main(int argc, char **argv) {
             compile_stdlib_mode = true;
             continue;
         }
-        if (!strcmp(argv[i], "--relay-input") || !strcmp(argv[i], "--relay-text")) {
+        if (!strcmp(argv[i], "--relay-input") || !strcmp(argv[i], "--relay-text") ||
+            !strcmp(argv[i], "--relay-fs")) {
             const char *name = i + 2 < argc ? argv[i+1] : NULL;
             if (!name || !*name || !argv[i+2][0] || !strcmp(name, "self") ||
                 !strcmp(name, "vault") || strspn(name,
@@ -3345,7 +3347,8 @@ static int cetta_main(int argc, char **argv) {
             }
             if (!relay_inputs) relay_inputs = calloc((size_t)argc, sizeof *relay_inputs);
             if (!relay_inputs) { free(inline_buf); return 1; }
-            relay_inputs[relay_count++] = (RelayInput){name, argv[i+2], !strcmp(argv[i], "--relay-text")};
+            relay_inputs[relay_count++] = (RelayInput){name, argv[i+2],
+                .text = !strcmp(argv[i], "--relay-text"), .live = !strcmp(argv[i], "--relay-fs")};
             i += 2;
             continue;
         }
@@ -4691,11 +4694,14 @@ static int cetta_main(int argc, char **argv) {
         registry_bind(&runtime.registry, "&vault", vault);
     }
     for (size_t j = 0; j < relay_count; ++j) {
-        Atom *doc = relay_open_document(&runtime.libraries, arena, relay_inputs[j].path, relay_inputs[j].text);
+        const RelayInput *input = &relay_inputs[j];
+        Atom *doc = input->live ? relay_open_file(&runtime.libraries, arena, input->path) :
+            relay_open_document(&runtime.libraries, arena, input->path, input->text);
         size_t size = strlen(relay_inputs[j].name) + 2;
         char *ref = arena_alloc(arena, size);
         if (!doc || !ref) {
-            fputs("error: cannot snapshot Relay document\n", stderr);
+            fputs(input->live ? "error: cannot open Relay file\n" :
+                                "error: cannot snapshot Relay document\n", stderr);
             rc = 1;
             goto cleanup;
         }

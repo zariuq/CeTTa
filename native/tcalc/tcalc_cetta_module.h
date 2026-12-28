@@ -12,6 +12,14 @@
 #include <stdint.h>
 
 struct CettaLibraryContext;
+struct TcalcProofStream;
+
+/* Retained contextual proof discovery, with the same spelling of
+ * returned terms as tcalc:outcomes. The caller owns the reader. */
+struct TcalcProofStream *cetta_tcalc_frontier_open(Arena *a, const Atom *source,
+                                                   uint64_t budget, Atom **refused);
+Atom *cetta_tcalc_frontier_page(Arena *a, struct TcalcProofStream *reader,
+                                uint64_t count, uint64_t advances);
 
 typedef enum {
     CETTA_TCALC_OBSERVE_MULTISET = 0,            /* Exact MeTTa answer multiset (explicit) */

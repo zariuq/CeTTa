@@ -22991,6 +22991,8 @@ static bool petta_machine_advance_choice(
     while (choice->as.match.next_index < length) {
         CettaIndex candidate_index =
             choice->as.match.next_index++;
+        if (machine->host.newest_match_first)
+            candidate_index = length - 1u - candidate_index;
         if (choice->as.match.binding_snapshot_mode) {
             machine->stats.match_candidates++;
             if (!petta_machine_merge(
@@ -28038,7 +28040,8 @@ static bool petta_machine_start_match_choice_policy_resolved(
         if (!scan_mode) {
             SpaceMatchCursorStatus opened = space_match_scan_open(
                 &scan, space, &machine->heap, resolved_pattern,
-                SPACE_MATCH_SCAN_INDEX_ORDER, &index_pattern);
+                machine->host.newest_match_first ? SPACE_MATCH_SCAN_NEWEST_FIRST
+                                                 : SPACE_MATCH_SCAN_INDEX_ORDER, &index_pattern);
             if (opened == SPACE_MATCH_CURSOR_FAILED) {
                 binding_set_free(&binding_snapshot);
                 return false;
