@@ -1282,7 +1282,10 @@
 
 (= (guest:recheck $id $program $verify $goal $w $budget)
    (if (not (and (== (get-metatype $w) Expression) (not (== $w ())))) (Outside witness)
-     (if (not (== (car-atom $w) witness)) (Outside witness)
+     ; In a theory with judgments a rewrite can carry its premise derivation.
+     ; Scoped readers still need the path of a witness to check each state.
+     (if (not (or (== (car-atom $w) witness)
+                  (and (== $verify Plain) (== (car-atom $w) derivation)))) (Outside witness)
        (let* (($full (union-atom $goal (cons-atom $w ())))
                ($cmd (if (== $verify Plain) check-proof read-proof)))
          (case (theory:run-command $program (quote ($cmd $full)) $budget)
