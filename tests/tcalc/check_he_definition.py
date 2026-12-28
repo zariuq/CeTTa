@@ -308,11 +308,102 @@ def library_rows(options):
     return rows
 
 
+def file_requests(rows):
+    """Literal names in the syntax. Only the definition decides which calls run."""
+    pending = list(rows)
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, list):
+            continue
+        pending.extend(node)
+        if len(node) != 3 or node[0] != ["sym", '"import!"']:
+            continue
+        name = node[2]
+        if len(name) == 2 and name[0] in ("sym", "str"):
+            yield name
+
+
+def module_sources(writer, cetta, path):
+    """Supply file identities and closed source forms for local HE modules."""
+    root = path.resolve()
+    files = {root: '("Word" ("&self"))'}
+    pending = [(root, writer.inputs)]
+    seen = set()
+    while pending:
+        source, rows = pending.pop()
+        for operand in file_requests(rows):
+            name = json.loads(operand[1])
+            # A local HE module name is a single component. A path, an
+            # extension or a catalog request must not gain a local meaning
+            # just because it happens to name a readable file.
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+                continue
+            key = (source, *operand)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                target = (source.parent / (name + ".metta")).resolve(strict=True)
+            except (OSError, RuntimeError):
+                continue
+            if not target.is_file():
+                continue
+            if target not in files:
+                ident = f'("ModuleKey" {writer.number(len(files))})'
+                files[target] = ident
+                try:
+                    imported = check.atoms_of(cetta, target)
+                    forms = writer.forms(imported)
+                except (check.NoSuchAtom, RuntimeError, OSError, UnicodeError):
+                    continue
+                yield f'(infer ModuleBody{len(files)} --- (moduleForms {ident} {forms}))\n'
+                pending.append((target, imported))
+            yield (f'(infer ModuleName{len(seen)} --- (source {files[source]} '
+                   f'{writer.atom(operand, {})} {files[target]}))\n')
+
+
 def source_facts(writer, cetta, path):
     # Keep one scope per row, retaining even identical occurrences.
     rows = (f'(infer PublicRow{i} --- (libraryRow {writer.number(i)} '
             f'{writer.entry(row)} {writer.number(i+1)}))\n' for i, row in enumerate(LIBRARY))
-    return "".join(rows) + f'(infer PublicEnd --- (libraryEnd {writer.number(len(LIBRARY))}))\n'
+    return ("".join(rows) + f'(infer PublicEnd --- (libraryEnd {writer.number(len(LIBRARY))}))\n'
+            + "".join(module_sources(writer, cetta, path)) + writer.spelling_facts())
+
+
+def import_controls(cetta, work, program, prelude, budget):
+    """Alias and transitive visibility, load-once effects and incomplete evidence."""
+    base = work / "he-imports"
+    base.mkdir(exist_ok=True)
+
+    def write(name, source):
+        path = base / f"{name}.metta"
+        path.write_text(source + "\n", encoding="utf-8")
+        return path
+
+    write("leaf", '(= (plus2 $x) (+ $x 2))\n(value leaf)\n!(println! "loading leaf")')
+    write("middle", '!(import! &self leaf)\n!(assertEqual (plus2 2) 4)\n'
+          '(= (through $x) (plus2 $x))\n(value middle)')
+    links = write("links", """!(import! &mod middle)
+!(through 1)
+!(match &mod (value $x) $x)
+!(match &self (value $x) $x)
+!(import! &self middle)
+!(through 1)
+!(import! &self leaf)
+!(import! &self middle)
+!(collapse (match &self (value $x) $x))
+!(get-atoms &self)""")
+    simple = write("direct", '!(import! &m leaf)\n! &m\n!(match &m (value $x) $x)')
+    text, asked = check.question(cetta, program, prelude, simple)
+    for premise in ("ModuleBody", "ModuleName"):
+        reduced = "".join(line for line in text.splitlines(keepends=True)
+                          if not line.startswith(f"(infer {premise}"))
+        if text == reduced or check.by_definition(cetta, reduced, asked, budget) != (None, check.NO_RUN):
+            sys.exit(f"FAIL: imported code ran without {premise}")
+    illegal = write("invalid", '!(import! &self "leaf.metta")')
+    if not check.refuses(cetta, program, prelude, illegal, budget):
+        sys.exit("FAIL: a path was given the meaning of an HE module name")
+    return [simple, links]
 
 
 def add_arguments(parser):
@@ -345,6 +436,7 @@ check.by_engine = by_engine
 check.add_arguments = add_arguments
 check.configure = configure
 check.source_facts = source_facts
+check.import_controls = import_controls
 
 if __name__ == "__main__":
     check.main()

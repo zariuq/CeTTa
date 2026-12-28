@@ -11,24 +11,28 @@ import tempfile
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "prolog"))
 from petta_coverage import check_reader, corpus
+from petta_examples import with_corpus
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native", type=Path, required=True)
     parser.add_argument("--petta-dir", type=Path, required=True)
-    args = parser.parse_args()
-    base = args.petta_dir.resolve()
+    parser.add_argument("--out", type=Path, default=Path(tempfile.gettempdir()),
+                        help="parent directory for the temporary reader inputs")
+    return with_corpus(parser, check)
+
+
+def check(args, base):
     check = corpus.check_corpus(base, corpus.DEFAULT_MANIFEST, corpus.DEFAULT_OVERLAY_DIR,
                                 corpus.DEFAULT_GOLDEN_DIR, True)
-    revision = corpus.parse_base(check.manifest["base"])[1]
-    if check.problems or check.entry_problems or corpus.git_head(base)[1] != revision:
-        raise SystemExit("use the pinned PeTTa checkout")
+    if check.problems or check.entry_problems:
+        raise SystemExit(str(check.problems or check.entry_problems))
     swipl = shutil.which("swipl")
     if not swipl:
         raise SystemExit("swipl is required for the reference run")
     native = args.native.resolve()
-    with tempfile.TemporaryDirectory() as directory:
+    with tempfile.TemporaryDirectory(dir=args.out) as directory:
         work = Path(directory)
         program, counts = check_reader(swipl, base, native, work, check.manifest["entries"])
         expected = "".join(f"{i}/{n}\n" for i, n in enumerate(counts))

@@ -344,11 +344,6 @@
          (LCons (Questions (gslt:child $block 2) (gslt:child $block 3) (gslt:child $block 4)) $others)
          $others)))
 
-(= (gslt:words-of $name LNil) none)
-(= (gslt:words-of $name (LCons (word $label $words) $rest))
-   (if (== $label $name) (some $words) (gslt:words-of $name $rest)))
-(= (gslt:named-words $name $words) (case (gslt:words-of $name $words) (((some $names) $names) (none LNil))))
-
 ; What is given must be written once for each argument of a declared judgment.
 (= (gslt:given-choices $declared LNil) LNil)
 (= (gslt:given-choices $declared (LCons (given $name $positions $count) $rest))
@@ -450,57 +445,43 @@
               (none
                (case (gslt:transform-presentation $name (gvalue $asked $more $from $sets $rest) ())
                  (((Presentation $language $page)
-                   (let $computes (gslt:number-lines $numbers (gslt:language-terms $language)
+                   (let $computes (gslt:check-numbers $numbers (gslt:language-terms $language)
                                     (gslt:append (gslt:chosen-inputs $chosen) (gslt:declared-inputs (gslt:items-of-kind judgment $items)))
                                     (gslt:items-of-kind judgment $kept) (gslt:concluded-judgments $inferences))
                      (case (gslt:bad-in $computes)
                        (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
                         (none
                          (case (gslt:transform-theory-observing $language $page $chosen)
-                           (((Compiled $rules $frames $text) (Compiled $rules $frames (str:concat $text $computes) $left))
+                           (((Compiled $rules $frames $text) (Compiled $rules $frames $text $left))
                             ($refused $refused))))))))
                   ($refused $refused))))))))))))
 
-; ---- what the machine computes ----
-
-; The strategy names the constructors that write numbers: zero, twice a number, twice a number and one, and where an
-; operation takes digits, those for zero and one. For a judgment about numbers it names an operation of the machine.
-; The program then says both, and the inferences of the judgment stay in it:
-;
-;   sum(a, b, _) by sum;                              (compute (sum $a $b) (sum $a $b))
-;   gives((Digitwise i j k), a, b, _) by digitwise;   (compute (gives ("Digitwise" $i $j $k) $a $b) (digitwise $i $j $k $a $b))
-;
-; The operation takes the variables of the known arguments in the order in which they are written.
-(= (gslt:number-lines none $terms $inputs $declared $concluded) "")
-(= (gslt:number-lines (some ($digits $rows)) $terms $inputs $declared $concluded)
-   (let* (($names (gslt:digit-names $digits $terms))
-          ($lines (gslt:computed-lines $terms $inputs $declared $concluded $rows LNil)))
-     (case (gslt:bad-in ($names $lines))
-       (((some $bad) $bad)
-        (none (if (or (== (gslt:length $digits) 3) (== (gslt:length $digits) 5))
-                  (gslt:joined-text (LCons "(binary-digits" (gslt:append $names (LCons ")\n" $lines))))
-                  (gslt:bad "numbers are written with zero, twice a number and twice a number and one" (gslt:length $digits))))))))
-(= (gslt:joined-text LNil) "")
-(= (gslt:joined-text (LCons $text $texts)) (str:concat $text (gslt:joined-text $texts)))
-
-(= (gslt:digit-names LNil $terms) LNil)
-(= (gslt:digit-names (LCons $digit $digits) $terms)
+; Arithmetic annotations must agree with the inputs and constructors of
+; the theory. Its defining clauses supply the actual transforms.
+(= (gslt:check-numbers none $terms $inputs $declared $concluded) LNil)
+(= (gslt:check-numbers (some ($digits $rows)) $terms $inputs $declared $concluded)
+   (if (or (== (gslt:length $digits) 3) (== (gslt:length $digits) 5))
+       (gslt:append (gslt:check-digits $digits $terms)
+                    (gslt:check-operations $terms $inputs $declared $concluded $rows LNil))
+       (gslt:bad "numbers are written with zero, twice a number and twice a number and one" (gslt:length $digits))))
+(= (gslt:check-digits LNil $terms) LNil)
+(= (gslt:check-digits (LCons $digit $digits) $terms)
    (LCons (case $digit
-            (((digit-term $name) (if (gslt:has-fields $name 0 $terms) (gslt:format " ({})" (repr $name))
+            (((digit-term $name) (if (gslt:has-fields $name 0 $terms) True
                                      (gslt:bad "a digit in brackets is a constructor without an argument" $name)))
-             ((digit-head $name) (if (gslt:has-fields $name 1 $terms) (gslt:format " {}" (repr $name))
+             ((digit-head $name) (if (gslt:has-fields $name 1 $terms) True
                                      (gslt:bad "a digit is a constructor with one argument" $name)))))
-          (gslt:digit-names $digits $terms)))
+          (gslt:check-digits $digits $terms)))
 (= (gslt:has-fields $name $count $terms)
    (case (gslt:find-rule $name $terms)
      (((some (grule $label $sort $parameters $syntax $rule)) (== (gslt:length $parameters) $count))
       (none False))))
 
-(= (gslt:computed-lines $terms $inputs $declared $concluded LNil $seen) LNil)
-(= (gslt:computed-lines $terms $inputs $declared $concluded (LCons (computed-by $name $arguments $operation) $rows) $seen)
-   (LCons (gslt:computed-line $terms $inputs $declared $concluded $name $arguments $operation $seen)
-          (gslt:computed-lines $terms $inputs $declared $concluded $rows (LCons $name $seen))))
-(= (gslt:computed-line $terms $inputs $declared $concluded $name $arguments $operation $seen)
+(= (gslt:check-operations $terms $inputs $declared $concluded LNil $seen) LNil)
+(= (gslt:check-operations $terms $inputs $declared $concluded (LCons (computed-by $name $arguments $operation) $rows) $seen)
+   (LCons (gslt:check-operation $terms $inputs $declared $concluded $name $arguments $operation $seen)
+          (gslt:check-operations $terms $inputs $declared $concluded $rows (LCons $name $seen))))
+(= (gslt:check-operation $terms $inputs $declared $concluded $name $arguments $operation $seen)
    (case (gslt:declared-judgment $name $declared)
      (((some (djudgment $_ (PortTelescope $names $types) $count $observation))
        (let $known (gslt:known-positions $arguments 0)
@@ -512,7 +493,7 @@
              (gslt:bad "the machine answers only what inferences derive" $name)
          (if (gslt:member $name $seen)
              (gslt:bad "one operation answers a judgment" $name)
-             (gslt:computed-text $terms $name $arguments $operation)))))))
+             (gslt:check-arguments $terms $name $arguments)))))))
       ($none (gslt:bad "the strategy speaks of an undeclared judgment" $name)))))
 (= (gslt:known-positions LNil $i) LNil)
 (= (gslt:known-positions (LCons $argument $arguments) $i)
@@ -521,29 +502,21 @@
    (if (== $i $count) LNil
        (let $more (gslt:in-order $positions (+ $i 1) $count) (if (gslt:member $i $positions) (LCons $i $more) $more))))
 
-(= (gslt:computed-text $terms $name $arguments $operation)
-   (let* (($patterns (gslt:known-patterns $terms $arguments)) ($variables (gslt:known-variables $arguments)))
-     (case (gslt:bad-in $patterns)
-       (((some $bad) $bad)
-        (none
-         (if (== (gslt:dedup $variables) $variables)
-             (gslt:format "(compute ({}{}) ({}{}))\n" $name (gslt:joined-text $patterns) $operation (gslt:variables-text $variables))
-             (gslt:bad "a variable stands once among the known arguments" $name)))))))
-(= (gslt:known-patterns $terms LNil) LNil)
-(= (gslt:known-patterns $terms (LCons $argument $arguments))
-   (let $more (gslt:known-patterns $terms $arguments)
-     (case $argument
-       ((found $more)
-        ((known $x) (LCons (gslt:format " ${}" $x) $more))
-        ((known-parts $constructor $parts)
-         (LCons (if (gslt:has-fields $constructor (gslt:length $parts) $terms)
-                    (gslt:format " ({}{})" (repr $constructor) (gslt:variables-text $parts))
-                    (gslt:bad "a known argument is a variable or a constructor with a variable for each argument" $constructor))
-                $more))))))
+(= (gslt:check-arguments $terms $name $arguments)
+   (let $variables (gslt:known-variables $arguments)
+     (if (== (gslt:dedup $variables) $variables)
+         (gslt:check-parts $terms $arguments)
+         (gslt:bad "a variable stands once among the known arguments" $name))))
+(= (gslt:check-parts $terms LNil) True)
+(= (gslt:check-parts $terms (LCons $argument $arguments))
+   (case $argument
+     (((known-parts $constructor $parts)
+       (if (gslt:has-fields $constructor (gslt:length $parts) $terms)
+           (gslt:check-parts $terms $arguments)
+           (gslt:bad "a known argument is a variable or a constructor with a variable for each argument" $constructor)))
+      ($_ (gslt:check-parts $terms $arguments)))))
 (= (gslt:known-variables LNil) LNil)
 (= (gslt:known-variables (LCons $argument $arguments))
    (let $more (gslt:known-variables $arguments)
      (case $argument
        ((found $more) ((known $x) (LCons $x $more)) ((known-parts $constructor $parts) (gslt:append $parts $more))))))
-(= (gslt:variables-text LNil) "")
-(= (gslt:variables-text (LCons $x $xs)) (str:concat (gslt:format " ${}" $x) (gslt:variables-text $xs)))

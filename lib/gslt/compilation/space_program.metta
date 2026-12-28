@@ -893,11 +893,20 @@
 
 ; ---- sort inhabitance check ----
 
+; A function field can return a closed term or one of its own
+; arguments. The additional sorts are local to this field, even when
+; two fields of the constructor have the same codomain.
+(= (space-program:productive-body $known $ty)
+   (case $ty
+     (((tbase $result) (gslt:member $result $known))
+      ((tarrow (tbase $domain) $body) (space-program:productive-body (LCons $domain $known) $body))
+      ($other False))))
+
 (= (space-program:param-productive $known $param)
    (case $param
-     (((psimple $n (tbase $t)) (gslt:member $t $known))
-      ((psimple $n (tcoll $k $e)) True)
-      ((pabs $o $n (tarrow (tbase $d) (tbase $c))) (gslt:member $c $known))
+     (((psimple $n (tcoll $k $e)) True)
+      ((psimple $n $ty) (space-program:productive-body $known $ty))
+      ((pabs $o $n (tarrow $d $c)) (space-program:productive-body $known (tarrow $d $c)))
       ($other False))))
 
 (= (space-program:all-params-productive $known LNil) True)

@@ -9,6 +9,7 @@
 #include "petta_semantics.h"
 #include "errno_names.h"
 #include "effect_policy.h"
+#include "pipe_output.h"
 #include "term_domain.h"
 #include "native/prolog/library.h"
 
@@ -945,6 +946,7 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
      * rules, which compiles them from this program's occurrence plans. */
     bool needs_occurrence_program =
         language_id == CETTA_LANGUAGE_PETTA ||
+        language_id == CETTA_LANGUAGE_RELAY ||
         language_id == CETTA_LANGUAGE_HE ||
         ctx->prime_relational_plan_enabled ||
         portable_relational_control_requested;
@@ -961,6 +963,8 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
                    CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) : 0u) |
             (cetta_language_rules_need_named_head(language_id)
                 ? CETTA_RULE_SYNTAX_NAMED_HEAD : 0u),
+            language_id == CETTA_LANGUAGE_RELAY ? CETTA_EQUATIONS_NEWEST_FIRST
+                                               : CETTA_EQUATIONS_OLDEST_FIRST,
             language_id == CETTA_LANGUAGE_PRIME
                 ? (native_weight_profile ? library_prime_host_intrinsic
                                          : cetta_prime_host_intrinsic_head)
@@ -6027,21 +6031,7 @@ static Atom *system_write(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
         return cetta_host_output_keep(stream == stderr, args[1]->ground.sval, length)
             ? atom_unit(a)
             : library_signature_error(a, head, args, nargs, "output failed");
-    sigset_t blocked, previous, pending;
-    sigemptyset(&blocked); sigaddset(&blocked, SIGPIPE);
-    if (pthread_sigmask(SIG_BLOCK, &blocked, &previous))
-        return library_signature_error(a, head, args, nargs, "cannot protect output boundary");
-    bool already_pending = sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE);
-    bool failed = fwrite(args[1]->ground.sval, 1, length, stream) != length ||
-        fflush(stream) != 0 || ferror(stream);
-    if (!already_pending) {
-        struct timespec now = {0};
-        /* Consume only a signal raised by this write before restoring the
-         * caller's mask. The error remains sticky on the FILE stream. */
-        while (sigtimedwait(&blocked, NULL, &now) < 0 && errno == EINTR) {}
-    }
-    int restored = pthread_sigmask(SIG_SETMASK, &previous, NULL);
-    if (failed || restored)
+    if (cetta_pipe_output(stream, CETTA_PIPE_WRITE_FLUSH, args[1]->ground.sval, length))
         return library_signature_error(a, head, args, nargs, "output failed");
     return atom_unit(a);
 }
@@ -6765,7 +6755,7 @@ static Atom *cetta_library_dispatch_lib_prolog(
     if (status == CETTA_LIB_PROLOG_QUERY_UNAVAILABLE) {
         return library_prolog_extension_absent(a);
     }
-    if (status != CETTA_LIB_PROLOG_QUERY_OK) {
+    if (status != CETTA_LIB_PROLOG_QUERY_OK && status != CETTA_LIB_PROLOG_QUERY_OPEN) {
         return library_prolog_query_failed(a, args[0]);
     }
     return answers;
@@ -12064,6 +12054,7 @@ static bool cetta_library_petta_execute_listed_document_ids(
              * shorter answer list. */
             EvalOutcome observed;
             eval_outcome_init(&observed);
+            observed.keep_answer_bindings = execution && execution->observer;
             const PettaPlanNode *source_plan = NULL;
             if (ctx->petta_program) {
                 Atom *source = term_universe_get_pinned_atom(

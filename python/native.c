@@ -385,6 +385,33 @@ static PyObject *child_atom(PyObject *module, PyObject *args) {
     cetta_status_t status = index < 0 ? CETTA_INVALID_ARGUMENT : cetta_embed_atom_child(atom, index, &child);
     return status == CETTA_OK ? atom_object(child) : status_error(module, status);
 }
+/* An internal tuple of handles is disjoint from a single expression
+ * handle, including one whose first symbol happens to name a status. */
+static PyObject *open_answer(PyObject *module, const cetta_result_t *result, size_t index) {
+    cetta_answer_t parts = {.size = sizeof(parts)};
+    cetta_status_t status = cetta_embed_result_parts(result, index, &parts);
+    if (status != CETTA_OK) return status_error(module, status);
+    PyObject *value = atom_object(parts.value);
+    if (!value) {
+        release_atom(parts.bindings);
+        release_atom(parts.delayed);
+        return NULL;
+    }
+    PyObject *bindings = parts.bindings ? atom_object(parts.bindings) : Py_NewRef(Py_None);
+    if (!bindings) {
+        Py_DECREF(value);
+        release_atom(parts.delayed);
+        return NULL;
+    }
+    PyObject *delayed = parts.delayed ? atom_object(parts.delayed) : Py_NewRef(Py_None);
+    if (!delayed) {
+        Py_DECREF(value);
+        Py_DECREF(bindings);
+        return NULL;
+    }
+    return Py_BuildValue("NNN", value, bindings, delayed);
+}
+
 static PyObject *result_object(PyObject *module, cetta_status_t status, cetta_result_t *result) {
     if (PyErr_Occurred()) { release_result(result); return NULL; }
     if (!result) return status_error(module, status);
@@ -394,6 +421,12 @@ static PyObject *result_object(PyObject *module, cetta_status_t status, cetta_re
     for (size_t i = 0; i < count; ++i) {
         cetta_atom_t *atom = NULL;
         cetta_status_t got = cetta_embed_result_get(result, i, &atom);
+        if (got == CETTA_OPEN_ANSWER) {
+            PyObject *open = open_answer(module, result, i);
+            if (!open) goto failure;
+            PyList_SET_ITEM(answers, i, open);
+            continue;
+        }
         size_t last_group = group_count ? cetta_embed_result_group_size(result, group_count - 1u) : 0u;
         PyObject *exception = got == CETTA_OK ? cetta_embedding_python_exception(atom,
             status == CETTA_LANGUAGE_RAISED && i >= count - last_group) : NULL;

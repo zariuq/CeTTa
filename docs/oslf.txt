@@ -1,0 +1,402 @@
+Executable OSLF
+===============
+
+The same library answers questions in the standalone program and in CeTTa.
+It reads a presentation as data. It requires no MeTTa evaluator, guest
+language installation, Lean environment or network service.
+
+    make BUILD=core oslf
+    runtime/oslf --ntt tests/tcalc/modules/oslf/Coins.module
+    runtime/oslf --ntt-module tests/tcalc/modules/oslf/Coins.module
+    runtime/oslf tests/tcalc/modules/oslf/Levels.module '(reach High)' Low 0 1 2
+    runtime/oslf tests/tcalc/modules/oslf/Coins.module '(box (is H))' Toss 1
+
+    make BUILD=core cetta
+    ./cetta --oslf tests/tcalc/modules/oslf/Coins.module '(dia (is T))' Toss 1
+
+The Levels query suspends twice and then reaches High. Toss has both an H
+and a T successor. The universal claim about H fails. An invalid subject
+such as (Show Z) fails admission before the query is asked.
+
+For the evidence a compiler can use, the criteria for skipping execution
+orders and the conditional quorum theorem checked in Relay, see
+docs/oslf-evidence.txt. The scheduling and quorum clients consume
+different evidence.
+
+C library
+---------
+
+The oslf build produces runtime/liboslf.a. Include native/oslf/oslf.h.
+The archive contains Cesta's reader and Transform. The host links those
+same OSLF sources with its own build of Transform. An installation owns
+its declarations until cetta_oslf_close. Use cetta_oslf_open for the
+ordinary reading and cetta_oslf_open_with for extra providers or
+reflective delivery. Initialize unused fields of CettaOslfReading to zero.
+Queries, batches and images can share an installation with separate
+streams. Keep it alive until every call returns. tests/oslf/client.c is
+an example with concurrent readers and worker creation failures.
+
+Input and output
+----------------
+
+FILE.module selects the entry. FILE.module#Theory selects a named theory.
+Imports resolve relative to the declaring file. A closed application can
+occur inside an extension. A single parameter can receive its own
+interface. The two references are resolved in the defining and calling
+files separately. They must lead to the same declaration. Intentional
+changes of interface need a separate interpretation. General substitution
+between theories, arbitrary binder telescopes and custom operator
+elaboration remain outside this reader.
+
+--ntt emits a JSON logic image. It records sorts, constructor argument
+sorts, binders, direct rules with both endpoint sorts, reactive positions,
+equations and redex paths. Argument indices are zero-based. The spatial
+array distinguishes declared bags, vectors and sets, their element sorts,
+wrappers and units. Each occurrence has a separate path.
+The image includes recognized structural laws, relation signatures and
+the dependency analysis of the generated Transform rules. These facts
+describe the selected reading. They give no general adequacy guarantee.
+
+--ntt-module writes a .module for the sorted positive predicate syntax.
+It lifts constructors and introduces a pair of forward and backward
+modalities for each rule. For a rule from Coin to Side, dia and box map
+PredSide to PredCoin. The converse modalities map PredCoin to PredSide.
+Obj sorts are the parameters bound by object abstractions. mu and nu
+bind predicates. A wrapped bag of guards has its own predicate sort for
+the argument of the enclosing constructor. For instance, built:CSum takes
+a predicate on a bag of guards and produces a process predicate.
+
+The original presentation accepts these predicates directly. At the
+first such question Cesta reads the generated declarations. The shared
+installation retains the immutable signature. Each query type-checks
+its term against that signature, checks the subject sort and runs the
+predicate on the original theory. The answer includes predicate_sort.
+
+    runtime/oslf tests/tcalc/modules/oslf/Coins.module '(dia:TossT built:T)' Toss 1
+    runtime/oslf tests/tcalc/modules/oslf/Coins.module '(before:TossT built:Toss)' T 1
+    runtime/oslf tests/tcalc/modules/gslt/Rho.module \
+        '(split:PPar nonEmpty:PPar nonEmpty:PPar)' \
+        '(bag (POutput (NQuote PZero) PZero) (PInput (NQuote PZero) (lam PZero)))' 1
+
+These queries succeed. In the first one, replacing built:T by built:H
+refutes the claim. Replacing it by top:Coin fails type checking because
+the target of TossT is a Side.
+
+In the predicate language (bvar 0) identifies the nearest binder of
+either kind. Predicate variables stand for the enclosing fixed point.
+An object variable is an argument to bound or notBound at its own sort.
+Each object binder keeps its defining level on recursive descent.
+
+    runtime/oslf tests/tcalc/modules/gslt/FullLambda.module \
+        '(built:Lam (lam outer (mu:Term (lam X (or:Term (bound:Term (bvar 1)) (built:Lam (lam inner (bvar 1))))))))' \
+        '(Lam (lam x (Lam (lam y (bvar 1)))))' 1
+
+The first index 1 in the predicate refers past X to outer. The second
+refers past inner to X. The recursion follows abstractions until it
+finds a use of the original outer binder. Changing the subject index
+to 0 refutes this predicate.
+
+--transform emits the solver declarations for representatives, including
+the supplied definitions, static relation tables and relation steps. A
+query's dynamic allocation table appears under provider in the applicable
+observation. Structural projection of a raw reduct and the interpretation
+of a received quotation are performed by the OSLF reader.
+
+One JSON record is returned per requested depth. The default is four
+rounds. Depths are nondecreasing. Step results are retained between
+depths, while formulas are evaluated again. work=N gives each formula
+evaluation an allowance for visits and partitions. It separately bounds
+the permutation search for the query and each Transform listing. These
+are different units from the premise fuel and certificate hints in Lean.
+--batch FILE.module reads one question per line on standard input, with
+three fields separated by vertical bars (formula, subject, depth).
+
+    printf '%s\n' '(dia top) | Low | 1' '(box bot) | High | 1' |
+        runtime/oslf --batch tests/tcalc/modules/oslf/Levels.module threads=2
+
+The default is one worker. With threads=N the batch shares the frozen
+presentation and a snapshot of definitions among independent workers.
+The MAM pool runs bounded groups of queries and publishes the resulting
+records in input order. It stops before the first invalid request, even
+if later workers have already finished. If a team cannot be created the
+caller continues serially. Use one worker for an interactive input stream.
+
+An answer is established, refuted or suspended. An ill-formed request
+returns exit status 2. A suspended question is a successful command.
+The observations contain step witnesses and completion flags. Positive
+witnesses can settle an existential before enumeration finishes. A
+universal answer requires coverage or a separate invariant. Multiple
+proofs reaching one canonical target count once. Backward witnesses use
+the generated inverse program where available. A forward witness into the
+subject also suffices to establish existence of a predecessor. Each raw
+edge and the entry at the same index in targets describe a derivation
+and its projected target. The image gives the forward program in transform
+and the backward program in inverse_transform. Replay the raw claim using
+the program for that direction and the observation's provider, if present.
+A split can carry a witness or a counterexample.
+Full formula proof replay would require additional evidence.
+
+On suspension, limits lists the bounds encountered in unresolved
+branches. More rounds can help a rounds limit. Predecessor coverage
+and missing relation interpretations can require other evidence.
+When a forward step witnesses a predecessor, predecessor_witnesses
+identifies the source, target and zero-based edge in that source's
+forward listing. A candidate from an input pattern, a definition or
+a table row must take the actual forward step. Failed candidates do
+not rule out other inputs.
+
+Terms and questions
+-------------------
+
+Names denote constants. (C p q) is a constructor application. (lam body)
+binds one variable, (bvar 0) refers to the innermost binder, and (fvar a)
+is a named atom of a binding domain. (lam x body) keeps a display name
+in surface syntax. Equality uses the bound index. Use an arrow sort such
+as (arrow Name Proc) for a continuation. A bare multiset is (bag A A B).
+The rule reader uses native Transform binders for scoped body variables,
+weakening and substitution. tests/oslf/ScopedOutput.module tests a copy
+through an equality premise.
+
+    runtime/oslf tests/oslf/ScopedOutput.module \
+        '(dia (is (Lam (lam (Lam (lam (bvar 1)))))))' '(Lam (lam (f (bvar 0))))' 4
+
+The result keeps the outer reference. Replacing the target index by zero
+makes this claim false.
+
+The fixed arities are declared in native/oslf/Logic.module. The guest
+supplies rule and constructor names. Representative questions include
+
+    (dia (rule TossT) (is T))
+    (before (is Low))
+    (alwaysBefore bot)
+    (atLeast 2 top)
+    (allButFewer 1 (box bot))
+    (nu X (mu Y (or (and (is Loop) (dia X)) (dia Y))))
+    (dia (under LamBody (rule Beta)) top)
+    (dia (in h (App (fvar h) Ok) any) (is Ok))
+    (split bag (nonEmpty bag) (nonEmpty bag))
+    (someOf Coin (box bot))
+
+box is forward universal. alwaysBefore is universal over predecessors,
+the right adjoint of the forward diamond. Fixed-point variables must
+occur positively. A return to the same position in the active binder's
+environment closes nu positively and mu negatively. A recursive call
+reinstates its own lexical environment. Other decision methods include
+a constructor absence invariant, totality by unconditional constructor
+coverage, recurrence below reactive slots, and finite enumeration of
+acyclic constructor signatures. In particular a step from p to C[p]
+provides an infinite computation if every slot on that path is reactive.
+
+Inductive bounds
+----------------
+
+    runtime/oslf tests/tcalc/modules/oslf/Halting.module \
+        '(reach Halted)' '(Counter (Succ (Succ (Succ (Succ Zero)))))' 4
+    runtime/oslf tests/tcalc/modules/oslf/Spinner.module \
+        '(nu X (mu Y (or (and (is Loop) (dia X)) (dia Y))))' '(Grow Z)' 3
+
+Both claims are false. For the counter, the first four successors
+remain at every step. A rule requiring exactly three cannot apply.
+For Grow, the outer constructor never changes. A return to Loop would
+require leaving this set. Adding a rule that returns from some future
+Grow state to Loop invalidates the argument.
+
+On an open reach or fixed point question the checker can try an
+inductive constructor prefix. A null position in its pattern means
+that any well-sorted value is allowed. Each root rule is either
+disjoint from the prefix or preserves it for every possible capture.
+Reactive positions and binder bodies are left unknown. The argument
+applies to free constructors with unconditional root rules and their
+contexts. It makes no inference about predecessors or steps in a
+larger context. The same prefix can settle nested fixed points when
+their bodies are uniformly true or uniformly false on the prefix
+at the least or greatest starting approximation.
+
+Parallel observations
+---------------------
+
+    runtime/oslf tests/tcalc/modules/gslt/Rho.module \
+        '(split bag (nonEmpty bag) (nonEmpty bag))' \
+        '(bag (PInput (NQuote PZero) (lam PZero)) (POutput (NQuote PZero) PZero))' 6
+
+split asks for a decomposition whose two sides satisfy their respective
+predicates. everySplit asks that in every decomposition at least one of
+the two predicates holds on its side. A plain bag has a singleton
+presentation exactly at length one. With flattening and a unit, every
+process P equals the singleton containing P, including zero and P | Q.
+Thus single bag top does not count parallel components. For the parallel
+constructor itself the shape test is (split bag top top). Its bare
+collection syntax has no ordinary constructor application.
+
+A context over collection members follows the actual occurrence,
+including positions beyond the first. With flattening and a unit,
+the empty remainder lifts a step under that parallel context. The
+record lists the context, collection and unit in unit_lifts. Such a
+lift contributes no additional target to a counting question. The
+presentations field records constructor witnesses recovered by
+changing representative, for example by adding an unused restriction.
+
+The collection kind determines the operation. A bag splits by multiset
+addition. A vector splits at a cut, keeping order on each side. A set
+splits by union, so one member can appear on both sides. A collection
+inside a wrapped constructor stays in its own argument sort. For example,
+these three questions succeed, fail and succeed, respectively.
+
+    runtime/oslf tests/oslf/Collections.module '(split set (is (set A)) (is (set A)))' '(set A)' 1
+    runtime/oslf tests/oslf/Collections.module '(split bag (is (bag A)) (is (bag A)))' '(bag A)' 1
+    runtime/oslf tests/oslf/Collections.module '(split vec (is (vec A)) (is (vec B)))' '(vec A B)' 1
+
+The finite search ranges over multiplicities of each distinct component.
+If one side is prescribed and the operation is cancellative, multiset
+subtraction gives the only possible complement. Nested splits therefore
+can require repeated occurrences. Distinct participants are a separate
+condition. Two votes by Ann can satisfy two demands for Ann's message.
+They cannot satisfy a demand for Ann's and Ben's messages.
+
+    runtime/oslf tests/oslf/Votes.module \
+        '(split bag (single bag (is (Vote Ann Yes))) (split bag (single bag (is (Vote Ben Yes))) top))' \
+        '(bag (Vote Ann Yes) (Vote Ann Yes))' 6
+
+For examples with replication and private names, select a theory in
+langdef/oslf/Processes.module. Each example is an ordinary input.
+native/oslf/Structural.module gives typed law schemas. The reader matches
+one equation at a time, checking its arguments, binder order and reuse of
+variables. Missing equations cannot grant the corresponding projection.
+A different equation outside the available readings can prevent loading.
+
+Extrusion uses weakening. Exchange compares adjacent private names up to
+permutation. Pointing at one index at a time and sorting the bags gives
+invariants that limit the search. An ambiguous class can be skipped only
+after actual swaps have been checked. The search stays open if the work
+allowance expires. Under extrusion, factors using the same private name
+must remain together. Connected components of these uses give the
+independently movable parts.
+
+Unfolding, contraction and distribution permit guarded replication.
+The largest number of prefix occurrences inspected by a redex bounds
+the copies exposed for one step. Unused copies are absorbed. For a
+spatial split a replicated factor may remain on either or both sides,
+with an arbitrary finite count on the opposite side. Empty tests and
+exact terms have multiplicity thresholds. Conjunction and disjunction
+use the larger threshold and a nested split uses their sum. For a test
+outside that fragment a finite prefix can provide a witness. Exhaustion
+of that prefix leaves the answer open. General replication, unrestricted
+equational completion and arbitrary class-sensitive labels have no
+complete search here.
+
+Explicit interpretations
+------------------------
+
+A rule of the form [Quote(q)/#0]p ordinarily uses syntactic substitution.
+The equation Quote(Drop(n)) = n gives no inverse equation for a literal
+Drop(Quote(q)). To run a quotation when it is actually delivered to the
+drop of the selected name, choose the rule explicitly.
+
+    runtime/oslf tests/tcalc/modules/gslt/Rho.module \
+        '(dia (is PZero))' \
+        '(bag (PInput (NQuote PZero) (lam (PDrop (bvar 0)))) (POutput (NQuote PZero) PZero))' 2 reflect=Comm
+
+This succeeds. Omitting reflect=Comm refutes the question. The rule must
+have the delivery shape in Structural.module and the matching quote/drop
+equation. After quote/drop resolution a genuine quotation seals its code.
+The declaration adds a private marker at the selected substitution site.
+Transform supplies the binder instantiation and the marker distinguishes
+a received quotation from an unrelated literal in the same continuation.
+
+Restriction is a structural operation. Allocation instead takes a step in
+a configuration carrying its own world.
+
+    runtime/oslf tests/tcalc/modules/gslt/RhoWithNew.module \
+        '(dia (dia (built Config top (empty bag))))' \
+        '(Config World0 (PNew (lam (bag (PInput (bvar 0) (lam PZero)) (POutput (bvar 0) PZero)))))' \
+        3 allocate=FreshAtom
+
+This opens the binder, then communicates on the private channel. Without
+the provider the allocation premise remains open. allocate=RELATION
+requires the typed issue rule, the extended world and the correct binder
+substitution. The world reserves distinct atoms. The provider chooses
+one private ordinal based on its size, disjoint from external handles.
+Names are local to the configuration. The policy makes no global claim
+across unrelated worlds. Ordinals are deterministic symbolic handles.
+
+A different policy can offer concrete alternatives. For example, place
+the existing fresh-pool theory beside its two imports. Its rules test
+freshness against the occupied world recursively.
+
+    mkdir -p runtime/oslf-pool
+    cp tests/tcalc/modules/gslt/Rho.module tests/tcalc/modules/gslt/RhoWithNew.module \
+        tests/tcalc/fresh_pool.module runtime/oslf-pool/
+    printf '%s\n' '(PoolName (fvar a))' '(PoolName (fvar b))' > runtime/oslf-pool/choices
+    runtime/oslf runtime/oslf-pool/fresh_pool.module \
+        '(atLeast 2 top)' '(Config World0 (PNew (lam PZero)))' 2 \
+        via=FreshAtom:FreshAt tables=runtime/oslf-pool/choices
+
+Two choices are visible. After reserving a and b the finite pool has
+none. With a caller-supplied pool the caller must reserve all handles
+already in use. A relation name alone guarantees no freshness property.
+
+The order of reservations in this example is observable. With three
+available names, three parallel requests carrying distinct payloads
+give six assignments. Each assignment has six orders of service. The
+world in RhoWithNew records a list, so all 36 final configurations
+remain visible. If the world is a set, a fixed injective assignment
+and a stable policy let those orders yield the same endpoint.
+
+via=RELATION:REQUEST supplies a relation by an authored Transform step.
+The request constructor packs all but the final port. The last port is
+the result. The request and result can have different sorts. Its proof
+becomes a premise of the calling rule. definitions=FILE similarly
+compiles an indexed table of guarded bodies to a relation step. Each
+line gives an arity, then summands separated by vertical bars. An index
+above a local binder refers to the corresponding formal. The generated
+rule uses the actuals in the scope of the call, including calls under a
+restriction. --transform accepts the same definitions file.
+
+tables=FILE reads one closed (Relation argument ...) per line, ignoring
+blank lines and lines beginning with #. The argument sorts come from
+the guest's queries, or from the first row for a separate observation.
+A supplied list is the interpretation of that relation. A missing
+provider leaves a matching request open. The line closed R Complement
+also supplies the complement of R. A rule using that complement needs
+a finite enumerable argument domain. A unary test of the current
+subject can use membership directly, even on an infinite sort.
+
+    (inRelation Permit)
+    (notInRelation Permit)
+
+Cesta protocols
+---------------
+
+Given a Cesta executable in CESTA, project a checked plan into a module
+with a distinct position for each call and return.
+
+    "$CESTA" protocol plan cesta/protocols/CallOnce.module Protocols -o runtime/once.plan
+    runtime/oslf --protocol runtime/once.plan > runtime/Once.module
+    runtime/oslf runtime/Once.module '(mu X (or (built Call_perform top) (dia X)))' Start 16
+
+The input is one version 1 plan. Both Boolean outcomes are possible.
+The question covers control flow for a single invocation. The host still
+owns the semantics of the C hooks. tests/oslf/check.py also generates a
+second plan that requests permission again and calls the effect twice.
+
+Checks
+------
+
+    make BUILD=core test-oslf
+    make BUILD=core test-oslf-sanitized
+    make BUILD=core test-oslf-corpus METTAPEDIA_LEAN_ROOT="$LEAN_PROJECT"
+    make BUILD=core test-oslf-host METTAPEDIA_LEAN_ROOT="$LEAN_PROJECT"
+
+test-oslf runs the published questions whenever the source directory is
+available and reports a skip otherwise. test-oslf-corpus and
+test-oslf-host require the published matrix text and module files from
+the MeTTapedia Lean project. They send only questions and their inputs
+to the native checker. They require agreement on each settled verdict
+and check extra decisions on open rows using independent small models.
+Any suspension on these tables fails the test. The tests for insufficient
+information and insufficient budgets separately require suspension.
+They also compare serial and parallel evidence, rename all six process
+presentations and reopen the emitted predicate modules. The last target
+runs Relay on the generated quorum proofs and replays selected step
+witnesses with deliberately changed controls.
+Use tests/oslf/corpus.py with --show-open to list remaining suspensions.

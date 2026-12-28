@@ -13,7 +13,7 @@
 #   - every printing is clean under the lint of looks, and the lint reports
 #     each look a position's role does not admit;
 #   - earlier versions stay readable: the frozen C and Rholang styles 1.0
-#     print and read their checked-in 1.0 texts, and the Python style 1.1
+#     print and read their checked-in 1.0 texts, and the Python style 1.2
 #     reads its 1.0 texts as the same atoms;
 #   - the run-time route reads soft keywords as the compiled reader does;
 #   - the refusals: no leading ! in C and Python style, only the count 0 in
@@ -75,7 +75,7 @@ for f in presentation_looks flow_job_runner; do
       fail "$f: the $p printing differs from tests/petta/$f.$p.expected"
   done
   # Earlier versions: the frozen 1.0 printers print the checked-in 1.0 texts
-  # and read them as the program's atoms; Python style 1.1 reads its 1.0 text.
+  # and read them as the program's atoms. Python style 1.2 reads its 1.0 text.
   for p in cstyle rhostyle; do
     run --print-syntax "$p@1.0" "$root/tests/petta/$f.metta" > "$work/$f.$p-1.0" 2>&1
     checks=$((checks + 1))
@@ -87,7 +87,7 @@ for f in presentation_looks flow_job_runner; do
   done
   run --syntax pystyle --print-syntax atoms "$root/tests/petta/$f.pystyle-1.0.expected" > "$work/$f.pystyle-1.0.atoms" 2>&1
   checks=$((checks + 1))
-  cmp -s "$work/$f.native" "$work/$f.pystyle-1.0.atoms" || fail "$f: pystyle 1.1 does not read its 1.0 text"
+  cmp -s "$work/$f.native" "$work/$f.pystyle-1.0.atoms" || fail "$f: pystyle 1.2 does not read its 1.0 text"
 done
 # The programs written for the presentations give their expected output.
 for f in flow_loops flow_job_runner presentation_looks presentation_builtin_positions; do
@@ -158,12 +158,83 @@ printf 'if $c { a } else { b };\n' > "$work/if.cm"
 run --syntax cstyle@1.0 --print-syntax metta "$work/if.cm" > "$work/if.metta" 2>&1
 checks=$((checks + 1))
 grep -q '(if $c a b)' "$work/if.metta" || fail "cstyle@1.0 does not read its if"
+# The standard writer must preserve literal patterns and variables.
+cat > "$work/atoms.py" <<'PY'
+# exact readings
+def greet(red): 8
+greet(red)
+greet(value)
+def next($n): $n + 1
+next(2)
+PY
+# A late unprintable symbol must not turn into a catch-all variable.
+# Even the preceding comment and call must stay unpublished.
+cat > "$work/literal.py" <<'PY'
+# literal pattern
+ok(7)
+def greet(`$x`): 8
+greet(`$x`)
+greet(value)
+PY
+cat > "$work/continued.py" <<'PY'
+def offers($from):
+    let* $one = [Trip($hub, $to, $first + $second + $fee)
+            for (route{$from, $hub, $first}, leg{$hub, $to, $second}, fee{$to, $fee}) in &self],
+         $two = take(search(transform &self:
+             route{$from, $hub, $first}
+             leg{$hub, $to, $second}
+             fee{$to, $fee}
+         yield Trip($hub, $to, $first + $second + $fee)), 10) in
+        Both($one, $two)
+offers(harbour)
+PY
+for lang in relay petta; do
+  # A break within one binding must not open another statement or
+  # change which block the nested yield closes.
+  "$cetta" --lang "$lang" --syntax py --print-syntax atoms "$work/continued.py" > "$work/continued.atoms"
+  "$cetta" --lang "$lang" --syntax atoms --print-syntax py "$work/continued.atoms" > "$work/wrapped.py"
+  "$cetta" --lang "$lang" --syntax py --print-syntax atoms "$work/wrapped.py" > "$work/wrapped.atoms"
+  "$cetta" --lang "$lang" --syntax py --print-syntax py "$work/wrapped.py" > "$work/again.py"
+  checks=$((checks + 3))
+  awk 'length > 96 { exit 1 }' "$work/wrapped.py" || fail "$lang: binding list did not wrap"
+  cmp -s "$work/continued.atoms" "$work/wrapped.atoms" || fail "$lang: wrapping changed the program"
+  cmp -s "$work/wrapped.py" "$work/again.py" || fail "$lang: second printing changed the layout"
+  "$cetta" --lang "$lang" --syntax pystyle --print-syntax atoms "$work/atoms.py" > "$work/source.atoms"
+  "$cetta" --lang "$lang" --syntax py --print-syntax atoms "$work/atoms.py" > "$work/short.atoms"
+  "$cetta" --lang "$lang" --syntax atoms --print-syntax py@1.2 "$work/short.atoms" > "$work/short.py"
+  "$cetta" --lang "$lang" --syntax py@1 --print-syntax atoms "$work/short.py" > "$work/short-roundtrip.atoms"
+  checks=$((checks + 2))
+  cmp -s "$work/source.atoms" "$work/short.atoms" || fail "$lang: py and pystyle read different atoms"
+  cmp -s "$work/source.atoms" "$work/short-roundtrip.atoms" || fail "$lang: py round trip changed the atoms"
+  "$cetta" --lang "$lang" --syntax pystyle --print-syntax metta "$work/atoms.py" > "$work/written.metta"
+  "$cetta" --lang "$lang" --print-syntax atoms "$work/written.metta" > "$work/written.atoms"
+  checks=$((checks + 2))
+  if ! cmp -s "$work/source.atoms" "$work/written.atoms" ||
+      ! grep -q '^; exact readings' "$work/written.metta"; then
+    fail "$lang: standard printing lost a comment, directive or pattern"
+  fi
+  if "$cetta" --lang "$lang" --syntax pystyle --print-syntax metta "$work/literal.py" \
+      > "$work/literal.metta" 2> "$work/literal.err" ||
+      [ -s "$work/literal.metta" ] || ! grep -q 'cannot preserve atom kinds' "$work/literal.err"; then
+    fail "$lang: standard printing accepted a lossy symbol or wrote a partial document"
+  fi
+done
+checks=$((checks + 2))
+"$cetta" --lang relay --quiet --syntax pystyle "$work/literal.py" > "$work/literal.out"
+[ "$(cat "$work/literal.out")" = "$(printf '[(ok 7)]\n[8]\n[(greet value)]')" ] ||
+  fail "Relay changed the literal pattern to a variable"
+# Relay accepts directives on single atoms. Keep the token boundary:
+# !7 is one symbol, while ! 7 asks for the number.
+"$cetta" --lang relay --syntax pystyle --print-syntax metta -e '7' > "$work/number.metta"
+"$cetta" --lang relay --quiet "$work/number.metta" > "$work/number.out"
+[ "$(cat "$work/number.out")" = '[7]' ] || fail "Relay lost a directive on a single number"
 # Refusals.
 refused() {
   checks=$((checks + 1))
   if run --syntax "$1" --print-syntax metta "$2" > /dev/null 2>&1; then fail "$3"; fi
 }
 refused rhostyle "$work/count-guard.rhostyle" "rhostyle 2.0 read a 1.0 guard calling count"
+refused py@99 "$work/atoms.py" "py accepted an unavailable presentation version"
 refused cstyle "$work/if.cm" "cstyle 2.0 read an if without parentheses"
 refused cstyle "$work/looks-1.0.cm" "cstyle 2.0 read the 1.0 data look f[a]"
 printf 'select { a($x) <- &s & b($y) <<- &t => &s!(c) };\n' > "$work/two_stores.rhostyle"
@@ -216,11 +287,19 @@ done
 refused cstyle@1.1 "$work/looks-1.0.cm" "a later minor version was accepted"
 refused cstyle@3.0 "$work/looks.cm" "another major version was accepted"
 printf 'f(a, g{b})\n' > "$work/ok.py"
-for v in 1 1.0 1.1; do
+for v in 1 1.0 1.1 1.2; do
   checks=$((checks + 1))
   run --syntax "pystyle@$v" --print-syntax atoms "$work/ok.py" > /dev/null 2>&1 || fail "pystyle@$v was refused"
 done
-refused pystyle@1.2 "$work/ok.py" "a later Python-style minor version was accepted"
+refused pystyle@1.3 "$work/ok.py" "a later Python-style minor version was accepted"
+printf '%s\n' 'f($`add-3-4`, $x-1, $`add-3-4`)' > "$work/vars.py"
+printf '%s\n' '!(f $add-3-4 (- $x 1) $add-3-4)' > "$work/vars.metta"
+run --print-syntax atoms "$work/vars.metta" > "$work/vars.native"
+for reader in pystyle pystyle-gll; do
+  run --syntax "$reader" --print-syntax atoms "$work/vars.py" > "$work/vars.$reader"
+  checks=$((checks + 1))
+  cmp -s "$work/vars.native" "$work/vars.$reader" || fail "$reader: quoted variable or subtraction changed"
+done
 checks=$((checks + 1))
 if run --syntax cstyle --print-syntax rhostyle@0.9 "$work/looks.cm" > /dev/null 2>&1; then
   fail "printing in another major version was accepted"

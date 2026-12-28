@@ -534,6 +534,9 @@ static void copy_all(Copier *c, Atom **items, size_t n) {
     pl_new_walk(c->p->run.scan);
     cetta_var_map_init(&c->vars);
     cetta_var_map_init(&c->waited);
+    PlVarScope vars, waited;
+    pl_guard_vars(&vars, &c->vars);
+    pl_guard_vars(&waited, &c->waited);
     c->cycles = c->live && c->p->run.scan->marked;
     for (size_t i = 0; i < c->listed; ++i)
         if (c->lists[i])
@@ -541,8 +544,8 @@ static void copy_all(Copier *c, Atom **items, size_t n) {
     for (size_t i = 0; i < n; ++i)
         if (items[i])
             items[i] = copied(c, items[i]);
-    cetta_var_map_free(&c->waited);
-    cetta_var_map_free(&c->vars);
+    pl_close_vars(&waited);
+    pl_close_vars(&vars);
     arena_reset(&c->p->scratch, before);
 }
 /* The images ITEMS, which can share variables, become terms of the program.
@@ -613,16 +616,10 @@ bool pl_copy_selected(Pl *p, const PlCall *call) {
     if (term_graph_compound_variables(domain, p->run.scan->constructors, &rename) !=
         CETTA_TERM_MATCH_OK)
         pl_exhausted();
-    PlGuard guard;
-    pl_enter(p, &guard);
-    if (setjmp(guard.jump)) {
-        pl_leave(&guard);
-        cetta_var_map_free(&rename);
-        pl_exhausted();
-    }
+    PlVarScope scope;
+    pl_guard_vars(&scope, &rename);
     Atom *result = copy_with_domain(p, call->args[1], false, false, &rename);
-    pl_leave(&guard);
-    cetta_var_map_free(&rename);
+    pl_close_vars(&scope);
     return meet(p, call->args[2], result);
 }
 /* A copy that survives a retry and shares no compound with the original, as
@@ -694,6 +691,51 @@ Atom *pl_fresh_pair(Pl *p, Atom *pair) {
                        .lists = &pair->expr.elems[2], .listed = 1}, &pair, 1);
     return pair;
 }
+
+PlStoredTerm pl_store_term(Pl *p, Arena *store, Atom *live) {
+    if (!live)
+        return (PlStoredTerm){0};
+    Atom *pair = pl_with_waiting(p, live, NULL);
+    PlStoredTerm stored = {atom_deep_copy(store, pl_ordered_image(p, pair ? pair : live)), pair != NULL};
+    if (stored.term && pair)
+        stored.term = term_graph_open_compound(store, stored.term, p->lists);
+    if (!stored.term)
+        pl_exhausted();
+    return stored;
+}
+/* A copy with variables of its own in the present state of the store. */
+Atom *pl_restore_term(Pl *p, const PlStoredTerm *stored) {
+    if (!stored->term)
+        return NULL;
+    if (stored->waits) {
+        Atom *list, *live = pl_without_waiting(p, pl_fresh_pair(p, stored->term), &list);
+        pl_wait_again(p, list, false);
+        return live;
+    }
+    return pl_own_image(p, stored->term);
+}
+/* Capture the entire graph and its waits before publishing either. */
+PlMessage pl_message(Pl *p, Atom *value) {
+    CettaAnswerStorage *s = cetta_answer_storage_new(&p->records);
+    if (!s)
+        pl_exhausted();
+    PlGuard guard;
+    pl_enter(p, &guard);
+    if (setjmp(guard.jump)) {
+        pl_leave(&guard);
+        cetta_answer_storage_release(s);
+        pl_exhausted();
+    }
+    arena_set_block_growth(&s->arena, 512);
+    PlStoredTerm kept = pl_store_term(p, &s->arena, value);
+    pl_leave(&guard);
+    return (PlMessage){s, kept};
+}
+void pl_release_message(PlMessage *m) {
+    if (m->storage)
+        cetta_answer_storage_release(m->storage);
+    *m = (PlMessage){0};
+}
 /* COUNT new variables of a program that assigns no arguments. */
 static Atom **new_slots(Scan *s, size_t count) {
     PlFrame *f = pl_raw(&s->terms, sizeof(*f) + count * sizeof(*f->slots));
@@ -705,10 +747,10 @@ static Atom **new_slots(Scan *s, size_t count) {
 Atom *pl_atom_list(Pl *p, Atom *const *items, size_t count, Atom *rest) {
     Scan *s = p->run.scan;
     if (!rest)
-        rest = cetta_term_nil(&s->terms, s->constructors);
+        rest = pl_require_atom(cetta_term_nil(&s->terms, s->constructors));
     if (count > INT32_MAX / 2)
         pl_exhausted();
-    Atom *dot = atom_symbol_id(&s->terms, s->constructors.cell);
+    Atom *dot = count ? pl_require_atom(atom_symbol_canonical(s->constructors.cell)) : NULL;
     bool direct = !pl_assigns(p);
     if (!direct && items && !atom_has_vars(rest) &&
         !pl_assigned_before(p, pl_assigned_by_now(p), p->list_cons, 2, false)) {
@@ -721,7 +763,7 @@ Atom *pl_atom_list(Pl *p, Atom *const *items, size_t count, Atom *rest) {
         if (!items && count)
             items = new_slots(s, count);
         while (count)
-            rest = atom_expr3(&s->terms, dot, items[--count], rest);
+            rest = pl_require_atom(atom_expr3(&s->terms, dot, items[--count], rest));
         return rest;
     }
     bool places = pl_assigned(p, p->list_cons, 2);
@@ -743,7 +785,7 @@ Atom *pl_atom_list(Pl *p, Atom *const *items, size_t count, Atom *rest) {
             pl_into_place(p, tail, rest);
         } else
             --count;
-        rest = atom_expr3(&s->terms, dot, heads[count], tail);
+        rest = pl_require_atom(atom_expr3(&s->terms, dot, heads[count], tail));
     }
     arena_reset(&p->scratch, before);
     return rest;
@@ -863,10 +905,7 @@ Atom *pl_compose(Pl *p, Atom *name, Atom *const *args, uint32_t n) {
     return term;
 }
 Atom *pl_symbol_atom(Pl *p, Name name) {
-    Atom *a = atom_symbol_canonical(pl_spelling_id(p->symbols, &p->scratch, name));
-    if (!a)
-        pl_exhausted();
-    return a;
+    return pl_require_atom(atom_symbol_canonical(pl_spelling_id(p->symbols, &p->scratch, name)));
 }
 Atom *pl_term_of(Pl *p, Name name, Atom *const *args, uint32_t n) {
     return pl_compose(p, pl_symbol_atom(p, name), args, n);
@@ -1277,7 +1316,7 @@ bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
         return !ok && !p->error;
     }
     if (op == COPY_TERM || (*name == 'd' && !strcmp(name, "duplicate_term")))
-        return pl_copy_waiting(p, x, y, op != COPY_TERM);
+        return meet(p, y, pl_copy_waiting(p, x, op != COPY_TERM));
     if (op == IDENTICAL || op == DISTINCT)
         return pl_identical(p, x, y) == (op == IDENTICAL);
     if (*name == '@') {

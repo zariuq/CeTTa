@@ -5,6 +5,8 @@ CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Werror
 DEVELOPMENT_REFERENCE ?= 0
 CPPFLAGS += -I. -I../tisa/text -I../tisa -DTISA_DEV_REFERENCE=$(DEVELOPMENT_REFERENCE)
 
+MATCH_VIEW_HEADERS = native_match_view.h ../../mam/cetta_mam_place.h
+
 OBJECTS = $(BUILD)/native_component.o $(BUILD)/native_match.o $(BUILD)/native_emit.o $(BUILD)/native_output.o $(BUILD)/native_match_view.o $(BUILD)/native_query.o \
           $(BUILD)/native_admission.o $(BUILD)/native_predicate_query.o $(BUILD)/tisa_load.o $(BUILD)/tisa_ref.o \
           $(BUILD)/tisa_x86.o $(BUILD)/tisa_print.o $(BUILD)/native_unify.o $(BUILD)/native_emit_image.o $(BUILD)/native_selection.o
@@ -27,15 +29,15 @@ $(BUILD)/native_match.o: native_match.c native_match.h native_component.h ../tis
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 $(BUILD)/native_emit.o: native_emit.c native_emit.h native_match.h native_component.h emit_layout.generated.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-$(BUILD)/native_output.o: native_output.c native_output.h native_emit.h native_query.h native_match_view.h | $(BUILD)
+$(BUILD)/native_output.o: native_output.c native_output.h native_emit.h native_query.h $(MATCH_VIEW_HEADERS) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-$(BUILD)/native_match_view.o: native_match_view.c native_match_view.h native_match.h | $(BUILD)
+$(BUILD)/native_match_view.o: native_match_view.c $(MATCH_VIEW_HEADERS) native_match.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-$(BUILD)/native_query.o: native_query.c native_query.h native_match_view.h native_match.h | $(BUILD)
+$(BUILD)/native_query.o: native_query.c native_query.h $(MATCH_VIEW_HEADERS) native_match.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-$(BUILD)/native_admission.o: native_admission.c native_admission.h native_query.h native_match_view.h native_match.h | $(BUILD)
+$(BUILD)/native_admission.o: native_admission.c native_admission.h native_query.h $(MATCH_VIEW_HEADERS) native_match.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-$(BUILD)/native_predicate_query.o: native_predicate_query.c native_predicate_query.h native_query.h native_match_view.h native_match.h | $(BUILD)
+$(BUILD)/native_predicate_query.o: native_predicate_query.c native_predicate_query.h native_query.h $(MATCH_VIEW_HEADERS) native_match.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 $(BUILD)/tisa_load.o: ../tisa/text/tisa_load.c ../tisa/text/tisa_load.h ../tisa/tisa.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
@@ -60,27 +62,27 @@ $(BUILD)/test_runtime: test_runtime.c native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_runtime.c $(BUILD)/libnative_match.a -o $@
 $(BUILD)/test_loader_failure: test_loader_failure.c native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_loader_failure.c $(BUILD)/libnative_match.a -Wl,--wrap=realloc -o $@
-$(BUILD)/test_view: test_view.c native_match_view.h native_match.h $(BUILD)/libnative_match.a
+$(BUILD)/test_view: test_view.c $(MATCH_VIEW_HEADERS) native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_view.c $(BUILD)/libnative_match.a -o $@
-$(BUILD)/test_view_failure: test_view_failure.c native_match_view.h native_match.h $(BUILD)/libnative_match.a
+$(BUILD)/test_view_failure: test_view_failure.c $(MATCH_VIEW_HEADERS) native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_view_failure.c $(BUILD)/libnative_match.a -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -o $@
-$(BUILD)/test_query: test_query.c native_query.h native_match_view.h native_match.h $(BUILD)/libnative_match.a
+$(BUILD)/test_query: test_query.c native_query.h $(MATCH_VIEW_HEADERS) native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_query.c $(BUILD)/libnative_match.a -o $@
-$(BUILD)/test_query_failure: test_query_failure.c native_query.h native_match_view.h native_match.h $(BUILD)/libnative_match.a
+$(BUILD)/test_query_failure: test_query_failure.c native_query.h $(MATCH_VIEW_HEADERS) native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_query_failure.c $(BUILD)/libnative_match.a -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -o $@
 $(BUILD)/test_call_failures: test_call_failures.c native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_call_failures.c $(BUILD)/libnative_match.a -Wl,--wrap=malloc -Wl,--wrap=tisa_x86_run -o $@
 $(BUILD)/test_selection: test_selection.c $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_selection.c $(BUILD)/libnative_match.a -o $@
-$(BUILD)/test_solution: test_solution.c native_match_view.h native_match.h $(BUILD)/libnative_match.a
+$(BUILD)/test_solution: test_solution.c $(MATCH_VIEW_HEADERS) native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_solution.c $(BUILD)/libnative_match.a -o $@
-$(BUILD)/test_admission: test_admission.c native_admission.h native_query.h native_match_view.h native_match.h $(BUILD)/libnative_match.a
+$(BUILD)/test_admission: test_admission.c native_admission.h native_query.h $(MATCH_VIEW_HEADERS) native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_admission.c $(BUILD)/libnative_match.a -o $@
-$(BUILD)/test_admission_failure: test_admission_failure.c native_admission.h native_query.h native_match_view.h native_match.h $(BUILD)/libnative_match.a
+$(BUILD)/test_admission_failure: test_admission_failure.c native_admission.h native_query.h $(MATCH_VIEW_HEADERS) native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_admission_failure.c $(BUILD)/libnative_match.a -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -o $@
-$(BUILD)/test_predicate_query: test_predicate_query.c native_predicate_query.h native_query.h native_match_view.h native_match.h $(BUILD)/libnative_match.a
+$(BUILD)/test_predicate_query: test_predicate_query.c native_predicate_query.h native_query.h $(MATCH_VIEW_HEADERS) native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_predicate_query.c $(BUILD)/libnative_match.a -o $@
-$(BUILD)/test_predicate_query_failure: test_predicate_query_failure.c native_predicate_query.h native_query.h native_match_view.h native_match.h $(BUILD)/libnative_match.a
+$(BUILD)/test_predicate_query_failure: test_predicate_query_failure.c native_predicate_query.h native_query.h $(MATCH_VIEW_HEADERS) native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_predicate_query_failure.c $(BUILD)/libnative_match.a -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -o $@
 $(BUILD)/test_emit: test_emit.c native_emit.h native_match.h $(BUILD)/libnative_match.a
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test_emit.c $(BUILD)/libnative_match.a -o $@

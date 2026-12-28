@@ -2,6 +2,7 @@
  * as the goal it stands for, for a program that expands its goals. */
 :- module(apply_macros, [expand_phrase/2, expand_phrase/4, apply_macros_sentinel/0]).
 :- autoload(library(lists), [append/3]).
+:- multifile system:goal_expansion/4.
 
 % Seen where a program has loaded this library, and only there.
 apply_macros_sentinel.
@@ -61,6 +62,13 @@ control((_*->_)).
 control(\+_).
 control({_}).
 control(!).
+
+% In an optimised text a statically visible phrase can pass its two
+% list arguments directly. A variable body and control goals still
+% require the runtime grammar interpreter.
+system:goal_expansion(Original,At,Expanded,Place) :-
+    current_prolog_flag(optimise,true),
+    apply_macros:expand_phrase(Original,At,Expanded,Place).
 
 extent(Place, _, _) :- var(Place), !, fail.
 extent(From-To, From, To).

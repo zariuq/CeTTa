@@ -1,14 +1,10 @@
 ; How a session works with the compiled definition of Lean's logic (lean_session.metta).
 ; A declaration is published if its scheme is admitted, and what is published is issued.
 (infer Issued (($c "Name") ($S "Scheme")) (read (published $c $S)) --- (issued $c $S))
-(mode publish (in 0 1) (out) (sorts "Name" "Scheme"))
-(admit Publish (read (publish $c $S)) (admitted ("Open") $S) (stated ("Declared" $c) $S $R)
+; Only a declaration explicitly presented as an assumption can request Open.
+(mode publish (in 0 1 2) (out) (sorts "Policy" "Name" "Scheme"))
+(admit Publish (read (publish $p $c $S)) (admitted $p $S) (stated ("Declared" $c) $S $R)
   --- (published $c $R))
-; An axiom of the file says what an axiom of Lean's library says, if the policy that admits only
-; this one admits it.
-(mode standard (in 0 1) (out) (sorts "Policy" "Name"))
-(infer StandardAxiom (($p "Policy") ($c "Name") ($S "Scheme"))
-  (read (published $c $S)) (admitted $p $S) --- (standard $p $c))
 ; Primitive descriptors must reproduce the generated signature literally,
 ; including universe syntax. Open both sides under the same level binders.
 (mode signature (in 0) (out) (sorts "Scheme"))

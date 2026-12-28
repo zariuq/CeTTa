@@ -1,6 +1,6 @@
 """Compare joint and staged restriction of waiting rows, including native binders."""
 import argparse
-from itertools import product
+from itertools import permutations, product
 from pathlib import Path
 import re
 import subprocess
@@ -221,6 +221,63 @@ def main():
                     f"(Page ((R r {nums})) complete))]")
         if re.sub(r"\$F#\d+", "F", line) != expected:
             raise AssertionError((line, expected))
+    # The output fields can be supplied before the equation wakes.
+    # The already bound tag still filters, even though it no longer
+    # occurs in the normalized equation. F and G are the same input.
+    aliased = """(event 1 (fn i i)) (event 1 (fn i i)) (event 2 (fn i i))
+!(let* (($p (unify (fn x (fn y (ctx $k x y))) (fn i (fn j j)) $k bad))
+        ($h (search (chain (unify $F $G) $_
+                       (match &self (event $tag (fn t (ctx $F t t))) (R $tag $a $b (ctx $F l r))))))
+        ($a1 (take $h 8))
+        ($t (work:refine $h (quote (($a 3) ($b 4)))))
+        ($u (work:refine $h (quote (($tag 1)))))
+        ((Frontier 0 1 2 fifo $steps) (work:view $h))
+        (not-waiting (work:refine $h (quote (($a 5)))))
+        ($w (take $h 8))
+        ($v (work:refine $h (quote (($a AGAIN)))))
+        ($r REPLY))
+    (Report $a1 $t $u $w $v $r (take $h 8)))
+"""
+    for reply, count in [("(work:refine $h (quote (($F $p))))", "(Refined 2 0 0)"),
+                         ("(work:input $h $G $p)", "2")]:
+        check(aliased.replace("REPLY", reply).replace("AGAIN", "3"),
+              f"(Report {WAIT} (Refined 0 3 0) (Refined 0 2 1) {WAIT} (Refined 0 2 0) "
+              f"{count} (Page ((R 1 3 4 r) (R 1 3 4 r)) complete))")
+    check(aliased.replace("REPLY", "(work:refine $h (quote (($F $p))))").replace("AGAIN", "5"),
+          f"(Report {WAIT} (Refined 0 3 0) (Refined 0 2 1) {WAIT} "
+          "(Refined 0 0 2) not-waiting (Page () complete))")
+    # Reordering the earlier tells must preserve both observed values
+    # and counts. Check all intermediate receipts, not only the last bag.
+    history = []
+    for order, tag, last, key in product(permutations(("a", "b", "tag")), (1, 2), (3, 5), ("F", "G")):
+        values = {"a": 3, "b": 4, "tag": tag}
+        alive, steps, receipts = 3, [], []
+        for i, name in enumerate(order):
+            n = 3 - tag if name == "tag" else alive
+            receipts.append(f"(Refined 0 {n} {alive - n})")
+            steps.append(f"($s{i} (work:refine $h (quote ((${name} {values[name]})))))")
+            # Even a rejected child has to retire before the next tell.
+            if n < alive:
+                steps.append(f"({WAIT} (take $h 8))")
+            alive = n
+        accepted = alive if last == 3 else 0
+        receipts.append(f"(Refined 0 {accepted} {alive - accepted})")
+        steps.append(f"($s3 (work:refine $h (quote (($a {last})))))")
+        steps.append(f"($r (work:refine $h (quote ((${key} $p)))))")
+        report = f"(Refined {accepted} 0 0)" if accepted else "not-waiting"
+        answers = " ".join([f"(R {tag} 3 4 r)"] * accepted)
+        history.append((f"""!(let* (($p {choice.format('j')})
+            ($h (search (chain (unify $F $G) $_
+              (match &self (event $tag (fn t (ctx $F t t))) (R $tag $a $b (ctx $F l r))))))
+            ($start (take $h 8)) {' '.join(steps)})
+          (Done $start $s0 $s1 $s2 $s3 $r (take $h 8)))""",
+          f"[(Done {WAIT} {' '.join(receipts)} {report} (Page ({answers}) complete))]"))
+    header = "(event 1 (fn i i)) (event 1 (fn i i)) (event 2 (fn i i))\n"
+    got = run(header + "\n".join(query for query, _ in history))
+    for (query, expected), actual in zip(history, got, strict=True):
+        if actual != expected:
+            raise AssertionError((query, expected, actual))
+
     # If the last child dies, its caller must already see the input.
     check(f"""!(let* (($p {choice.format('a')})
                   ($h (search (case (unify (fn t (ctx $F t t)) (fn u u))
@@ -246,7 +303,7 @@ def main():
         f"[(StillPossible {WAIT} (Refined 0 1 0) {one} (Page (2) complete))]",
     ]:
         raise AssertionError(series)
-    print(f"Relay joint refinement: {checks} checks passed")
+    print(f"Relay joint refinement: {checks} runs passed, including {len(history)} tell histories")
 
 
 if __name__ == "__main__":

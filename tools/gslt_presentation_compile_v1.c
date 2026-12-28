@@ -623,7 +623,7 @@ static bool template_uses_channel(int *pc) {
 
 static int leaf_kind_of(const char *s) {
     static const char *names[] = {"", "var", "name", "quoted", "number", "negative", "string", "raw", "word",
-                                  "text", "variable-name"};
+                                  "text", "variable-name", "quoted-var"};
     for (int i = 1; i < (int)(sizeof names / sizeof names[0]); i++)
         if (strcmp(s, names[i]) == 0) return i;
     die("unknown token form %s", s);

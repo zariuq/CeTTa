@@ -32,6 +32,7 @@ typedef enum {
     TC_EXPRESSION, /* an ordered tuple (t1 ... tn), n >= 0                    */
     TC_BINDING,    /* the private head of a binding form                         */
     TC_BIG_INTEGER, /* canonical signed decimal, outside the 64-bit range       */
+    TC_ISSUED,     /* a rigid name in this run, with no constructor in input   */
 } TcKind;
 
 static inline bool tc_kind_has_bytes(TcKind kind) {
@@ -41,6 +42,11 @@ static inline bool tc_kind_has_bytes(TcKind kind) {
 typedef struct TcTerms TcTerms;
 
 TcTerms *tc_terms_new(void);
+/* Read-only-prefix overlay over a frozen base table: existing base terms keep
+ * their exact IDs (< base extent) without copying or mutating base; newly
+ * interned scratch terms receive worker-local IDs >= base extent. */
+TcTerms *tc_terms_new_overlay(const TcTerms *base);
+void tc_terms_overlay_reset(TcTerms *overlay);
 void tc_terms_free(TcTerms *terms);
 
 TcTerm tc_symbol(TcTerms *terms, const char *bytes, size_t length);
@@ -84,6 +90,9 @@ typedef enum {
     TC_CHECK_QUERY,  /* a predicate query: the atoms that match left are the
                         same atoms at every solution (Core.lean: a collect
                         pattern and the occurrences it claims to see)      */
+    TC_CHECK_ANY,    /* some present occurrence matches at every solution */
+    TC_CHECK_PROJECT, /* collect (x. P) into right, once per occurrence   */
+    TC_CHECK_ISSUE, /* left receives a reservation from the step's ledger */
     /* The guards: a predicate on the values the rule's patterns bind, which
      * reads no atom.  Each holds at every solution or the match is not
      * admitted. */
@@ -92,6 +101,14 @@ typedef enum {
     TC_CHECK_LESS,       /* left < right, as integers                      */
     TC_CHECK_LESS_EQUAL, /* left <= right, as integers                     */
 } TcCheckKind;
+
+static inline bool tc_check_reads_space(TcCheckKind kind) {
+    return kind == TC_CHECK_ABSENT || kind == TC_CHECK_COUNT || kind == TC_CHECK_QUERY ||
+           kind == TC_CHECK_ANY || kind == TC_CHECK_PROJECT;
+}
+static inline bool tc_check_binds(TcCheckKind kind) {
+    return kind == TC_CHECK_PROJECT || kind == TC_CHECK_ISSUE;
+}
 /* An operand of < or <= is an integer: a term whose value is an integer
  * term, or a sum written (+ A B) in the rule, of two such terms (A and B no
  * sums), computed exactly.  A value that is not an integer (an unknown, a
@@ -176,6 +193,8 @@ typedef struct {
     bool open;
 } TcNormCarrier;
 
+/* Programs borrow a standalone table with external items until tc_program_free.
+ * An incompatible layout or allocation failure returns NULL. */
 TcProgram *tc_program_new(TcTerms *terms);
 void tc_program_free(TcProgram *program);
 /* Copies the rule.  A rule is refused (false) when a term mentions a local
@@ -449,6 +468,17 @@ void tc_outcomes_free(TcOutcomes *outcomes);
 
 size_t tc_outcomes_count(const TcOutcomes *outcomes);
 const TcTerm *tc_outcome_atoms(const TcOutcomes *outcomes, size_t i, size_t *atoms);
+/* Optional edits in chronological order for a ground run. All edits for
+ * outcome i take effect together on outcome i-1. Amount is a signed
+ * multiplicity. NULL means use tc_outcome_atoms for the complete lists.
+ * This view borrows the same lifetime as those lists. */
+typedef struct {
+    size_t outcome;
+    TcTerm atom;
+    int32_t amount;
+} TcRunEdit;
+
+const TcRunEdit *tc_outcome_edits(const TcOutcomes *outcomes, size_t *count);
 /* unique: states at which more than one match was admitted; each is listed
  * with the number of matches, and its successors were not explored. */
 size_t tc_outcomes_ambiguous(const TcOutcomes *outcomes);
@@ -626,6 +656,7 @@ typedef struct {
     TcProofObservation observation;
     TcPlaces places;
     TcSpelling source_names, target_names;
+    TcTerm avoiding;  /* optional typed states omitted from top-level discovery only */
 } TcGoal;
 
 static inline bool tc_goal_listing(TcGoal goal) {
@@ -680,6 +711,14 @@ TcDecision tc_decide(TcProgram *p, uint32_t rule, const TcInterpretation *how,
  * its cursors. */
 TcDecision tc_find_firing(TcProgram *p, uint32_t rule, const TcInterpretation *how,
                           const TcStoreOps *ops, const TcOccurrence *first);
+
+/* The same search with space for the selected occurrences supplied by
+ * the caller. On entry to commit, SELECTED contains every take followed
+ * by every read in port order. Only that callback and an admitted return
+ * may inspect the selection. The array never owns the store's atoms. */
+TcDecision tc_find_firing_selected(TcProgram *p, uint32_t rule, const TcInterpretation *how,
+                                   const TcStoreOps *ops, const TcOccurrence *first,
+                                   TcOccurrence *selected, size_t count);
 
 /* The optional stream receives the selected take and read occurrences and
  * the solver's local and unknown slots on admission. Writing the witness

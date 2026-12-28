@@ -24,7 +24,10 @@ def main():
     binary, output = args.cetta.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     samples = [("bnf-reader", '<S> ::= "a"\n'), ("ebnf-reader", '<S> ::= "a"*\n'),
-               ("lbnf-reader", 'One. S ::= "a";'), ("bnf-program", "aaa"),
+               ("lbnf-reader", 'One. S ::= "a";'),
+               ("gslt-module-reader", 'Module M { Theory T() { Types { K; E; } Terms { '
+                                      'Bind . ^x.p:[K -> E] |- "bind" p : E; } } }'),
+               ("bnf-program", "aaa"),
                ("ebnf-program", "aaa"), ("joined-left", "a"),
                ("joined-right", "a"), ("joined-parser", "a"), ("token-word", " /* note */ ÿz "),
                ("token-joined", "a"), ("predictive-left", "a"),

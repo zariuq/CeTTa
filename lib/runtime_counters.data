@@ -1373,7 +1373,7 @@
   (1240 SPACE_ENTRY_JOURNAL_WRITE "space-entry-journal-write")
   (1241 SPACE_ENTRY_CORRECTED_READ "space-entry-corrected-read")
   (1242 SPACE_ENTRY_LOST "space-entry-lost")
-  (1243 TRANSFORM_DIRECT_FIRING "transform-direct-firing")
+  (1243 TRANSFORM_HOST_FIRING "transform-host-firing")
   (1244 TRANSFORM_TCALC_DECISION "transform-tcalc-decision")
   (1245 TRANSFORM_TCALC_FIRING "transform-tcalc-firing")
   (1246 TRANSFORM_TCALC_FALLBACK "transform-tcalc-fallback")

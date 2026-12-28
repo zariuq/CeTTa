@@ -62,6 +62,19 @@ law(strip_module(one:_, M, T), M/T, [one/_]).
 law(strip_module(_:t, _, T), T, [_:t]).
 law(strip_module(1:t, _, T), T, [1:t]).
 law((strip_module(X, M, T), T == X), M, [user]).
+law(strip_module(one:two:1:x, M, P), M-P, [two-(1:x)]).
+law((strip_module(one:V:x, M, P),var(V),P==V:x), M, [one]).
+law(two:strip_module(f(X), M, P), M-P-X, [two-f(A)-A]).
+law((X=f(X),strip_module(one:X,M,T),T==X),M,[one]).
+law((X=m:X,catch(strip_module(one:X,_,_),error(type_error(acyclic_term,C),_),C==X)),
+    ok,[ok]).
+:- meta_predicate qualified(:).
+qualified(_).
+law((X=m:X,catch(qualified(X),error(type_error(acyclic_term,C),_),C==X),nonvar(C)),
+    ok,[ok]).
+law((X=f(X),qualified(one:two:X)),ok,[ok]).
+law((X=m:X,catch(call(qualified(X)),error(type_error(acyclic_term,C),_),C==X),nonvar(C)),
+    ok,[ok]).
 
 law((add_import_module(five, one, start), five:q(X)), X, [a]).
 law((add_import_module(five, one, start), import_module(five, M)), M, [one, user]).
@@ -111,6 +124,15 @@ law((assertz(one:(here2(M) :- context_module(M))), one:here2(M)), M, [one]).
 law((assertz(one:(here3(M) :- context_module(M))), @(here3(M), one)), M,
     raises(existence_error(procedure, here3/1))).
 law((assertz(one:(here4(M) :- context_module(M))), @(one:here4(M), two)), M, [one]).
+:- module_transparent explicit:place/1, explicit:nested/1.
+explicit:place(M) :- context_module(M).
+:- assertz(explicit:(nested(M) :- garbage_collect, place(M))).
+law(@(explicit:place(M), elsewhere), M, [elsewhere]).
+law((M=explicit, @(M:place(C), elsewhere)), C, [elsewhere]).
+law(@((explicit:place(X),explicit:place(Y)), elsewhere), X-Y, [elsewhere-elsewhere]).
+law(@(call(explicit:place(C)), elsewhere), C, [explicit]).
+law(@(explicit:nested(C), elsewhere), C, [elsewhere]).
+law(call((M=elsewhere,@(_:place(_),M))), x, raises(instantiation_error)).
 
 law((dynamic(dya:(a/1, b//0)), dya:assertz(b(1, 2)), dya:b(X, _)), X, [1]).
 law((dynamic([dyb:a/1, dyc:b/1]), \+ dyb:a(_), \+ dyc:b(_)), x, [x]).

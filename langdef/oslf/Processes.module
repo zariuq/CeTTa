@@ -1,0 +1,228 @@
+-- Independent examples. Select one theory with #Theory.
+-- These presentations are ordinary inputs to the structural law reader.
+Module ProcessCalculi {
+  Theory PiCalc() {
+    Types {
+      Proc;
+      Name;
+    }
+    Terms {
+      "PiNil" .  |- "0" : Proc;
+      "PiPar" . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc ![flatten, unit "PiNil"];
+      "PiInp" . x:Name, ^body:[Name -> Proc] |- x "(" "y" ")" "." body : Proc;
+      "PiOut" . x:Name, z:Name |- x "<" z ">" : Proc;
+      "PiNu" . ^body:[Name -> Proc] |- "ν" body : Proc;
+      "PiRep" . p:Proc |- "!" p : Proc;
+    }
+    Equations {
+      "RestrictionNil" .  |- "PiNu"(^."PiNil") = "PiNil";
+      "RestrictionExchange" . P:Proc |- "PiNu"(^x0."PiNu"(^x1.P)) = "PiNu"(^x1."PiNu"(^x0.P));
+      "ScopeExtrusion" . P:Proc, rest:HashBag(Proc) |- {"PiNu"(^x0.P), ...rest} = "PiNu"(^x0. {P, ...rest});
+      "ReplicationUnfold" . P:Proc |- "PiRep"(P) = {P, "PiRep"(P)};
+      "ReplicationNil" .  |- "PiRep"("PiNil") = "PiNil";
+      "ReplicationTwice" . P:Proc |- "PiRep"("PiRep"(P)) = "PiRep"(P);
+      "ReplicationPar" . P:Proc, Q:Proc |- "PiRep"({P, Q}) = {"PiRep"(P), "PiRep"(Q)};
+      "ReplicationIdempotent" . P:Proc |- {"PiRep"(P), "PiRep"(P)} = "PiRep"(P);
+    }
+    Rewrites {
+      "Comm" . x:Name, body:Proc, z:Name |- {"PiInp"(x, ^.body), "PiOut"(x, z), ...rest} ~> {[z/#0]body, ...rest};
+      ParCong : if S ~> T then {S, ...rest} ~> {T, ...rest};
+      ResCong : if S ~> T then "PiNu"(^.S) ~> "PiNu"(^.T);
+    }
+  }
+
+  Theory CCS() {
+    Types {
+      Proc;
+      Name;
+      Guard;
+    }
+    Terms {
+      "CNil" .  |- "0" : Proc;
+      "CPar" . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc ![bare, flatten, unit "CNil"];
+      "CSum" . gs:HashBag(Guard) |- "[" gs sep("+") "]" : Proc ![wrapped];
+      "CNu" . ^body:[Name -> Proc] |- "ν" body : Proc;
+      "CAct" . a:Name, p:Proc |- a "." p : Guard;
+      "CCoAct" . a:Name, p:Proc |- "~" a "." p : Guard;
+      "CTau" . p:Proc |- "τ" "." p : Guard;
+    }
+    Equations {
+      "RestrictionNil" .  |- "CNu"(^."CNil") = "CNil";
+      "RestrictionExchange" . P:Proc |- "CNu"(^x0."CNu"(^x1.P)) = "CNu"(^x1."CNu"(^x0.P));
+      "ScopeExtrusion" . P:Proc, rest:HashBag(Proc) |- {"CNu"(^x0.P), ...rest} = "CNu"(^x0. {P, ...rest});
+      "EmptyUnit" .  |- "CSum"({}) = "CNu"(^y0."CNil");
+    }
+    Rewrites {
+      "React" . a:Name, p:Proc, q:Proc |- {"CSum"({"CAct"(a, p), ...m}), "CSum"({"CCoAct"(a, q), ...n}), ...rest} ~> {p, q, ...rest};
+      "Tau" . p:Proc |- "CSum"({"CTau"(p), ...m}) ~> p;
+      ParCong : if S ~> T then {S, ...rest} ~> {T, ...rest};
+      ResCong : if S ~> T then "CNu"(^.S) ~> "CNu"(^.T);
+    }
+  }
+
+  Theory CCSRep() {
+    Types {
+      Proc;
+      Name;
+      Guard;
+    }
+    Terms {
+      "CNil" .  |- "0" : Proc;
+      "CPar" . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc ![bare, flatten, unit "CNil"];
+      "CSum" . gs:HashBag(Guard) |- "[" gs sep("+") "]" : Proc ![wrapped];
+      "CNu" . ^body:[Name -> Proc] |- "ν" body : Proc;
+      "CAct" . a:Name, p:Proc |- a "." p : Guard;
+      "CCoAct" . a:Name, p:Proc |- "~" a "." p : Guard;
+      "CTau" . p:Proc |- "τ" "." p : Guard;
+      "CRep" . p:Proc |- "!" p : Proc;
+    }
+    Equations {
+      "RestrictionNil" .  |- "CNu"(^."CNil") = "CNil";
+      "RestrictionExchange" . P:Proc |- "CNu"(^x0."CNu"(^x1.P)) = "CNu"(^x1."CNu"(^x0.P));
+      "ScopeExtrusion" . P:Proc, rest:HashBag(Proc) |- {"CNu"(^x0.P), ...rest} = "CNu"(^x0. {P, ...rest});
+      "EmptyUnit" .  |- "CSum"({}) = "CNu"(^y0."CNil");
+      "ReplicationUnfold" . P:Proc |- "CRep"(P) = {P, "CRep"(P)};
+      "ReplicationNil" .  |- "CRep"("CNil") = "CNil";
+      "ReplicationTwice" . P:Proc |- "CRep"("CRep"(P)) = "CRep"(P);
+      "ReplicationPar" . P:Proc, Q:Proc |- "CRep"({P, Q}) = {"CRep"(P), "CRep"(Q)};
+      "ReplicationIdempotent" . P:Proc |- {"CRep"(P), "CRep"(P)} = "CRep"(P);
+    }
+    Rewrites {
+      "React" . a:Name, p:Proc, q:Proc |- {"CSum"({"CAct"(a, p), ...m}), "CSum"({"CCoAct"(a, q), ...n}), ...rest} ~> {p, q, ...rest};
+      "Tau" . p:Proc |- "CSum"({"CTau"(p), ...m}) ~> p;
+      ParCong : if S ~> T then {S, ...rest} ~> {T, ...rest};
+      ResCong : if S ~> T then "CNu"(^.S) ~> "CNu"(^.T);
+    }
+  }
+
+  Theory CCSRec() {
+    Types {
+      Proc;
+      Name;
+      Guard;
+      Const;
+      Args;
+    }
+    Terms {
+      "CNil" .  |- "0" : Proc;
+      "CPar" . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc ![bare, flatten, unit "CNil"];
+      "CSum" . gs:HashBag(Guard) |- "[" gs sep("+") "]" : Proc ![wrapped];
+      "CNu" . ^body:[Name -> Proc] |- "ν" body : Proc;
+      "CAct" . a:Name, p:Proc |- a "." p : Guard;
+      "CCoAct" . a:Name, p:Proc |- "~" a "." p : Guard;
+      "CTau" . p:Proc |- "τ" "." p : Guard;
+      "CCall" . k:Const, args:Args |- k "(" args ")" : Proc;
+      "CZ" .  |- "κ" : Const;
+      "CS" . k:Const |- "S" k : Const;
+      "CArgNil" .  |- "·" : Args;
+      "CArgCons" . a:Name, rest:Args |- a "," rest : Args;
+    }
+    Equations {
+      "RestrictionNil" .  |- "CNu"(^."CNil") = "CNil";
+      "RestrictionExchange" . P:Proc |- "CNu"(^x0."CNu"(^x1.P)) = "CNu"(^x1."CNu"(^x0.P));
+      "ScopeExtrusion" . P:Proc, rest:HashBag(Proc) |- {"CNu"(^x0.P), ...rest} = "CNu"(^x0. {P, ...rest});
+      "EmptyUnit" .  |- "CSum"({}) = "CNu"(^y0."CNil");
+    }
+    Rewrites {
+      "React" . a:Name, p:Proc, q:Proc |- {"CSum"({"CAct"(a, p), ...m}), "CSum"({"CCoAct"(a, q), ...n}), ...rest} ~> {p, q, ...rest};
+      "Tau" . p:Proc |- "CSum"({"CTau"(p), ...m}) ~> p;
+      ParCong : if S ~> T then {S, ...rest} ~> {T, ...rest};
+      ResCong : if S ~> T then "CNu"(^.S) ~> "CNu"(^.T);
+      "CallTau" . K:Const, A:Args, p:Proc | "Body"(K, A, "CSum"({"CTau"(p), ...m})) |- "CCall"(K, A) ~> p;
+      "CallAct" . K:Const, A:Args, a:Name, p:Proc, q:Proc | "Body"(K, A, "CSum"({"CAct"(a, p), ...m})) |- {"CCall"(K, A), "CSum"({"CCoAct"(a, q), ...n}), ...rest} ~> {p, q, ...rest};
+      "CallCoAct" . K:Const, A:Args, a:Name, p:Proc, q:Proc | "Body"(K, A, "CSum"({"CCoAct"(a, q), ...n})) |- {"CSum"({"CAct"(a, p), ...m}), "CCall"(K, A), ...rest} ~> {p, q, ...rest};
+      "CallCall" . K:Const, A:Args, L:Const, B:Args, a:Name, p:Proc, q:Proc | "Body"(K, A, "CSum"({"CAct"(a, p), ...m})), "Body"(L, B, "CSum"({"CCoAct"(a, q), ...n})) |- {"CCall"(K, A), "CCall"(L, B), ...rest} ~> {p, q, ...rest};
+    }
+  }
+
+  Theory MobileAmbientsNu() {
+    Types {
+      Proc;
+      Name;
+    }
+    Terms {
+      "AZero" .  |- "0" : Proc;
+      "APar" . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc ![flatten, unit "AZero"];
+      "ANu" . ^body:[Name -> Proc] |- "ν" body : Proc;
+      "ARep" . p:Proc |- "!" p : Proc;
+      "AAmb" . n:Name, p:Proc |- n "[" p "]" : Proc;
+      "AIn" . n:Name, p:Proc |- "in" n "." p : Proc;
+      "AOut" . n:Name, p:Proc |- "out" n "." p : Proc;
+      "AOpen" . n:Name, p:Proc |- "open" n "." p : Proc;
+    }
+    Equations {
+      "RestrictionNil" .  |- "ANu"(^."AZero") = "AZero";
+      "RestrictionExchange" . P:Proc |- "ANu"(^x0."ANu"(^x1.P)) = "ANu"(^x1."ANu"(^x0.P));
+      "ScopeExtrusion" . P:Proc, rest:HashBag(Proc) |- {"ANu"(^x0.P), ...rest} = "ANu"(^x0. {P, ...rest});
+      "ReplicationUnfold" . P:Proc |- "ARep"(P) = {P, "ARep"(P)};
+      "ReplicationNil" .  |- "ARep"("AZero") = "AZero";
+      "ReplicationTwice" . P:Proc |- "ARep"("ARep"(P)) = "ARep"(P);
+      "ReplicationPar" . P:Proc, Q:Proc |- "ARep"({P, Q}) = {"ARep"(P), "ARep"(Q)};
+      "ReplicationIdempotent" . P:Proc |- {"ARep"(P), "ARep"(P)} = "ARep"(P);
+      "AmbientBoundary" . m:Name, P:Proc |- "AAmb"(m, "ANu"(^x0.P)) = "ANu"(^x0."AAmb"(m, P));
+    }
+    Rewrites {
+      "In" . n:Name, m:Name, p:Proc, s:Proc |- {"AAmb"(n, {"AIn"(m, p), ...inner}), "AAmb"(m, s), ...rest} ~> {"AAmb"(m, {"AAmb"(n, {p, ...inner}), s}), ...rest};
+      "Out" . n:Name, m:Name, p:Proc |- "AAmb"(m, {"AAmb"(n, {"AOut"(m, p), ...inner}), ...rest}) ~> {"AAmb"(n, {p, ...inner}), "AAmb"(m, {...rest})};
+      "Open" . n:Name, p:Proc, q:Proc |- {"AOpen"(n, p), "AAmb"(n, q), ...rest} ~> {p, q, ...rest};
+      ParCong : if S ~> T then {S, ...rest} ~> {T, ...rest};
+      ResCong : if S ~> T then "ANu"(^.S) ~> "ANu"(^.T);
+      "AmbCong" . n:Name | S ~> T |- "AAmb"(n, S) ~> "AAmb"(n, T);
+    }
+  }
+
+  Theory MobileAmbientsComm() {
+    Types {
+      Proc;
+      Name;
+      Cap;
+    }
+    Terms {
+      "AZero" .  |- "0" : Proc;
+      "APar" . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc ![flatten, unit "AZero"];
+      "ANu" . ^body:[Name -> Proc] |- "ν" body : Proc;
+      "ARep" . p:Proc |- "!" p : Proc;
+      "AAmb" . n:Name, p:Proc |- n "[" p "]" : Proc;
+      "AIn" . n:Name, p:Proc |- "in" n "." p : Proc;
+      "AOut" . n:Name, p:Proc |- "out" n "." p : Proc;
+      "AOpen" . n:Name, p:Proc |- "open" n "." p : Proc;
+      "CapIn" . n:Name |- "in" n : Cap;
+      "CapOut" . n:Name |- "out" n : Cap;
+      "CapOpen" . n:Name |- "open" n : Cap;
+      "CapEps" .  |- "ε" : Cap;
+      "CapPath" . m:Cap, k:Cap |- m "." k : Cap;
+      "ACap" . m:Cap, p:Proc |- m ":" p : Proc;
+      "AInName" . ^body:[Name -> Proc] |- "(" "name" ")" body : Proc;
+      "AOutName" . n:Name |- "<" n ">" : Proc;
+      "AInCap" . ^body:[Cap -> Proc] |- "(" "cap" ")" body : Proc;
+      "AOutCap" . m:Cap |- "<<" m ">>" : Proc;
+      priorities right CapPath;
+    }
+    Equations {
+      "RestrictionNil" .  |- "ANu"(^."AZero") = "AZero";
+      "RestrictionExchange" . P:Proc |- "ANu"(^x0."ANu"(^x1.P)) = "ANu"(^x1."ANu"(^x0.P));
+      "ScopeExtrusion" . P:Proc, rest:HashBag(Proc) |- {"ANu"(^x0.P), ...rest} = "ANu"(^x0. {P, ...rest});
+      "ReplicationUnfold" . P:Proc |- "ARep"(P) = {P, "ARep"(P)};
+      "ReplicationNil" .  |- "ARep"("AZero") = "AZero";
+      "ReplicationTwice" . P:Proc |- "ARep"("ARep"(P)) = "ARep"(P);
+      "ReplicationPar" . P:Proc, Q:Proc |- "ARep"({P, Q}) = {"ARep"(P), "ARep"(Q)};
+      "ReplicationIdempotent" . P:Proc |- {"ARep"(P), "ARep"(P)} = "ARep"(P);
+      "AmbientBoundary" . m:Name, P:Proc |- "AAmb"(m, "ANu"(^x0.P)) = "ANu"(^x0."AAmb"(m, P));
+      "PathEps" . P:Proc |- "ACap"("CapEps", P) = P;
+      "PathDot" . M:Cap, K:Cap, P:Proc |- "ACap"("CapPath"(M, K), P) = "ACap"(M, "ACap"(K, P));
+      "CapInPrefix" . n:Name, P:Proc |- "ACap"("CapIn"(n), P) = "AIn"(n, P);
+      "CapOutPrefix" . n:Name, P:Proc |- "ACap"("CapOut"(n), P) = "AOut"(n, P);
+      "CapOpenPrefix" . n:Name, P:Proc |- "ACap"("CapOpen"(n), P) = "AOpen"(n, P);
+    }
+    Rewrites {
+      "In" . n:Name, m:Name, p:Proc, s:Proc |- {"AAmb"(n, {"AIn"(m, p), ...inner}), "AAmb"(m, s), ...rest} ~> {"AAmb"(m, {"AAmb"(n, {p, ...inner}), s}), ...rest};
+      "Out" . n:Name, m:Name, p:Proc |- "AAmb"(m, {"AAmb"(n, {"AOut"(m, p), ...inner}), ...rest}) ~> {"AAmb"(n, {p, ...inner}), "AAmb"(m, {...rest})};
+      "Open" . n:Name, p:Proc, q:Proc |- {"AOpen"(n, p), "AAmb"(n, q), ...rest} ~> {p, q, ...rest};
+      "CommName" . body:Proc, n:Name |- {"AInName"(^.body), "AOutName"(n), ...rest} ~> {[n/#0]body, ...rest};
+      "CommCap" . body:Proc, m:Cap |- {"AInCap"(^.body), "AOutCap"(m), ...rest} ~> {[m/#0]body, ...rest};
+      ParCong : if S ~> T then {S, ...rest} ~> {T, ...rest};
+      ResCong : if S ~> T then "ANu"(^.S) ~> "ANu"(^.T);
+      "AmbCong" . n:Name | S ~> T |- "AAmb"(n, S) ~> "AAmb"(n, T);
+    }
+  }
+}

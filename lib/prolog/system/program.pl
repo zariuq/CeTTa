@@ -1,40 +1,32 @@
-:- module(system_program, [(@)/2, strip_module/3, (dynamic)/2, compile_predicates/1,
+:- module(system_program, [(@)/2, (dynamic)/2, compile_predicates/1,
                            (initialization)/2, (thread_initialization)/1, source_location/2,
                            catch_with_backtrace/3,
-                           '$missing'/2, '$own_directive'/1]).
+                           '$missing'/2, '$own_directive'/1, '$start_thread'/1]).
 :- autoload(library(error)).
-:- meta_predicate @(0, +), strip_module(:, -, -), dynamic(:, +), compile_predicates(:),
+:- meta_predicate @(0, +), dynamic(:, +), compile_predicates(:),
                   initialization(0, +), thread_initialization(0), catch_with_backtrace(0, ?, 0).
 
 /* The goal finds its predicates in the module of the call. What depends on
  * the context in which it runs belongs to Module. */
 @(Goal, Module) :-
-    (   Goal = _:Plain, callable(Plain)
-    ->  ignore(predicate_property(Goal, file(_)))   % loads what a library has
+    (   nonvar(Goal), Goal = Lookup:Plain, atom(Lookup), callable(Plain)
+    ->  ignore(\+ \+ predicate_property(Goal, file(_)))   % load without binding Goal
     ;   true
     ),
     '$goal_at'(Goal, Module, Call),
     call(Call).
-
-strip_module(Term, Module, Plain) :-
-    (   Term = M:T, atom(M)
-    ->  strip(T, M, Module, Plain)
-    ;   Module = user, Plain = Term
-    ).
-
-strip(Term, M, Module, Plain) :-
-    (   nonvar(Term), Term = Inner:T, atom(Inner)
-    ->  strip(T, Inner, Module, Plain)
-    ;   Module = M, Plain = Term
-    ).
 
 /* '$own_directive'(?Goal): Goal, as it stands, is the directive of a text that is
  * running now. A call within a directive is none, and one with a module before it
  * neither. It may have come from another sentence. */
 '$own_directive'(Goal) :- '$load_context'(directive, Goal).
 
-/* What every thread is to begin with. The only one there is has begun. */
-thread_initialization(Goal) :- once(Goal).
+/* Keep the original open goal for each future execution. */
+:- dynamic initial_goal/1.
+thread_initialization(Goal) :- assertz(initial_goal(Goal)), once(Goal).
+'$start_thread'(Self) :-
+    ( current_module(system_listen) -> '$event'(thread_start,[Self]) ; true ),
+    forall(initial_goal(Goal), once(Goal)).
 
 /* dynamic/2 takes a list and what else the predicates are. */
 dynamic(Spec, Options) :-

@@ -124,6 +124,16 @@ static inline int lean_json_fields(Atom *a, const char *names) {
     return 1;
 }
 
+/* A table record is a closed tagged union in each supported edition.
+ * An unknown tag cannot stand for a missing constructor. Extra fields of
+ * a complete declaration or payload are handled separately. */
+static inline bool lean_json_entry(Atom *a) {
+    if (field(a, "in")) return lean_json_fields(a, "in str num") > 0;
+    if (field(a, "il")) return lean_json_fields(a, "il param succ max imax") > 0;
+    return field(a, "ie") &&
+        lean_json_fields(a, "ie bvar sort const app lam forallE letE natVal strVal proj byteArrayVal mdata") > 0;
+}
+
 /* Leave auxiliary metadata opaque. Two compiler labels may not select
  * different interpretations of the same stream. A missing label uses
  * the original rules of its format. So the format and the first label

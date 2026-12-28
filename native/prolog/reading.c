@@ -23,16 +23,18 @@ typedef struct {
     PlReading reading;
     Name errors;    /* what to do about a syntax error */
     bool cycles;    /* @(Template, Equations) stands for a term that contains itself */
+    bool all_variables;
     bool may_be_empty;
-    Atom *warning;
+    Atom *warning, *expansion;
     Wanted *wanted;
     size_t n, room;
 } Request;
 
 /* What an operation without options asks for. */
 static Request plain(Pl *p) {
+    Name module = pl_syntax_module(p);
     return (Request){
-        .reading = {.syntax = p->syntax, .module = pl_syntax_module(p)}, .errors = "error"};
+        .reading = {.syntax = pl_read_syntax(p, module), .module = module}, .errors = "error"};
 }
 /* In SWI the last one of several equal options counts. */
 static void want(Pl *p, Request *q, Part part, Atom *to) {
@@ -73,18 +75,16 @@ static bool swi_options(Pl *p, Atom *list, Request *q) {
     PlSyntax *syntax = &q->reading.syntax;
     Name *fields[CHOICES] = {&syntax->double_quotes, &syntax->back_quotes,
                              &syntax->unicode_atoms, &q->errors, NULL};
-    Atom *chosen[CHOICES] = {0}, *option, *v;
+    Atom *chosen[CHOICES] = {0}, *option, *v, *prefix = NULL, *escapes = NULL;
     PlListWalk walk = pl_walk_list(list);
     Name name;
     while ((v = pl_next_option(p, &walk, &option, &name))) {
-        bool *on = !strcmp(name, "character_escapes") ? &syntax->no_escapes
-                   : !strcmp(name, "var_prefix")      ? &syntax->var_prefix
-                   : !strcmp(name, "cycles")          ? &q->cycles
-                                                      : NULL;
-        if (on && !pl_switch(p, v, on))
+        if (!strcmp(name, "character_escapes"))
+            escapes = v;
+        else if (!strcmp(name, "var_prefix"))
+            prefix = v;
+        else if (!strcmp(name, "cycles") && !pl_switch(p, v, &q->cycles))
             return false;
-        if (on == &syntax->no_escapes)
-            *on = !*on;
         for (Part part = 0; part < PARTS; part++)
             if (!strcmp(name, parts[part])) {
                 if (pl_value(p, option)->kind == ATOM_SYMBOL)
@@ -97,6 +97,24 @@ static bool swi_options(Pl *p, Atom *list, Request *q) {
                     return pl_atom_type(p, "atom", v);
                 chosen[i] = v;
             }
+    }
+    if (p->error)
+        return false;
+    if (chosen[CHOICES-1]) {
+        Name module = pl_module_name(p, chosen[CHOICES-1]);
+        if (pl_module_exists(p, module)) {
+            Name unicode = syntax->unicode_atoms;
+            *syntax = *pl_module_syntax(p, module);
+            syntax->unicode_atoms = unicode;
+        }
+    }
+    if (prefix && !pl_var_prefix(p, prefix, &syntax->var_prefix))
+        return false;
+    if (escapes) {
+        bool on;
+        if (!pl_switch(p, escapes, &on))
+            return false;
+        syntax->no_escapes = !on;
     }
     for (size_t i = 0; !p->error && i < CHOICES; i++) {
         Name word = chosen[i] ? pl_symbol_spelling(p, atom_symbol_current_id(chosen[i])) : NULL;
@@ -112,6 +130,8 @@ static bool swi_options(Pl *p, Atom *list, Request *q) {
     for (size_t i = 0; i < q->n; i++) {
         q->reading.places |= q->wanted[i].part == POSITIONS;
         q->reading.comments |= q->wanted[i].part == COMMENTS;
+        q->reading.collect_quotes |= q->wanted[i].part == QUOTATIONS;
+        q->all_variables |= q->wanted[i].part == VARIABLES;
         if (q->wanted[i].part == SINGLETONS && pl_has(q->wanted[i].to, "warning", 0)) {
             q->warning = pl_new_variable(p, &p->run.scan->terms, &(PlMade){0});
             q->wanted[i].to = q->warning;
@@ -151,7 +171,8 @@ static Term *found(Pl *p, const Request *q, const Vars *vars, bool text, Part pa
                                            q->reading.at[2], q->reading.at[3]});
     case POSITIONS: return q->reading.place;
     case COMMENTS: return q->reading.found;
-    case QUOTATIONS: return nil(p);
+    case QUOTATIONS: return vars->quotations ? vars->quotations : nil(p);
+    case NAMES: return pl_variable_names(p, vars, false);
     default: break;
     }
     Term *list = nil(p);
@@ -159,7 +180,7 @@ static Term *found(Pl *p, const Request *q, const Vars *vars, bool text, Part pa
         Variable x = vars->items[i - 1];
         if (part == VARIABLES)
             list = cons(p, x.var, list);
-        else if (strcmp(x.name, "_") && (part == NAMES || x.uses == 1))
+        else if ((q->all_variables || strcmp(x.name, "_")) && x.uses == 1)
             list = cons(p, binary(p, "=", atom(p, x.name), x.var), list);
     }
     return list;
@@ -203,16 +224,42 @@ static bool read_into(Pl *p, Stream *s, Input *in, Request *q, Atom *to) {
                               binary(p, "string", pl_string_text(p, ""), integer(p, 0)));
     }
     bool ok = value && !p->error && (!q->cycles || solved(p, &value));
+    bool expand = vars.quotations && !q->reading.collect_quotes;
+    Atom *packet = NULL, *pattern = NULL, *checks = NULL;
     if (ok) {
         Atom **dest = pl_raw(&p->scratch, (q->n + 1) * sizeof(*dest));
         Term **terms = pl_raw(&p->scratch, (q->n + 1) * sizeof(*terms));
         size_t n = 1;
         *dest = to;
         *terms = value;
-        for (size_t i = 0; i < q->n; i++)
-            if ((terms[n] = found(p, q, &vars, !s, q->wanted[i].part)))
-                dest[n++] = q->wanted[i].to;
-        ok = pl_match_terms(p, dest, terms, n, NULL);
+        for (size_t i = 0; i < q->n; i++) {
+            Part part = q->wanted[i].part;
+            terms[n] = found(p, q, &vars, !s, part);
+            if (!terms[n])
+                continue;
+            dest[n] = q->wanted[i].to;
+            if (expand && (part == VARIABLES || part == SINGLETONS)) {
+                dest[n] = pl_new_variable(p, &p->run.scan->terms, &(PlMade){0});
+                Atom *check = pl_term(p, "=", q->wanted[i].to, dest[n]);
+                checks = checks ? pl_term(p, ",", checks, check) : check;
+            }
+            ++n;
+        }
+        if (vars.attributes || expand) {
+            /* Attach attributes before unification. Keep the term and
+             * each quotation in the same activation, including variable
+             * names written after the quotation. */
+            packet = pl_new_variable(p, &p->run.scan->terms, &(PlMade){0});
+            Term *pair = pl_list(p, terms, n);
+            if (expand)
+                pair = binary(p, "-", pair, vars.quotations);
+            if (vars.attributes)
+                pair = binary(p, "-", pair, vars.attributes);
+            ok = pl_match_terms(p, &packet, &pair, 1, NULL);
+            if (ok)
+                pattern = pl_atom_list(p, dest, n, NULL);
+        } else
+            ok = pl_match_terms(p, dest, terms, n, NULL);
         if (ok && in->assigns && pl_swi(p))
             pl_note_assignments(p, value);
     }
@@ -220,16 +267,38 @@ static bool read_into(Pl *p, Stream *s, Input *in, Request *q, Atom *to) {
     pl_drop(vars.items);
     if (!p->error)
         pl_reset(p, before);
+    if (ok && packet) {
+        Atom *values = pl_value(p, packet);
+        if (vars.attributes) {
+            Atom *waits;
+            values = pl_without_waiting(p, values, &waits);
+            pl_wait_again(p, waits, false);
+        }
+        if (expand) {
+            /* SWI matches the result, positions and dictionary before
+             * calling the syntax predicate. Its output can be prebound.
+             * The variable and singleton lists are checked afterwards. */
+            if (!meet(p, pattern, pl_part(p, values, 0)))
+                return false;
+            Atom *module = pl_module_atom(p, q->reading.module);
+            Atom *do_it = pl_term(p, "$expand_quotations", module, pl_part(p, values, 1));
+            Atom *where = pl_term(p, ":", pl_symbol_atom(p, "quasi_quotations"), do_it);
+            q->expansion = checks ? pl_term(p, ",", where, checks) : where;
+            return true;
+        }
+        return meet(p, pattern, values);
+    }
     return ok;
 }
 /* Run the message hooks on the actual term and its named variables.
  * The parser has released its temporary syntax before any hook runs. */
 static bool reported(Pl *p, const PlCall *call, Request *q, Atom *term, bool ok) {
+    Atom *after = q->expansion;
     if (ok && q->warning && !cetta_term_is_nil(pl_scan_resolve(p, q->warning), p->lists)) {
         Atom *notice = pl_term(p, "$singleton_warning", term, q->warning);
-        return pl_replace_call(p, call, notice);
+        after = after ? pl_term(p, ",", after, notice) : notice;
     }
-    return ok;
+    return ok && (!after || pl_replace_call(p, call, after));
 }
 /* read/1,2, and with a variant read_term/2,3, which have options. */
 bool pl_read_term(Pl *p, const PlCall *call) {
@@ -260,7 +329,7 @@ static bool atom_to_term(Pl *p, const PlCall *call) {
     if (!pl_argument_text(p, call->args[0], PL_TEXT_NUMBER | PL_TEXT_LIST, "string", &text))
         return false;
     want(p, &q, NAMES, call->args[2]);
-    return read_text(p, text, &q, call->args[1]);
+    return reported(p, call, &q, call->args[1], read_text(p, text, &q, call->args[1]));
 }
 static bool term_from_atom(Pl *p, const PlCall *call) {
     Request q = plain(p);
@@ -282,7 +351,7 @@ static bool term_text(Pl *p, const PlCall *call) {
         Request q = plain(p);
         CettaText text;
         return pl_argument_text(p, to, PL_TEXT_NUMBER | PL_TEXT_LIST, "string", &text) &&
-               read_text(p, text, &q, x);
+               reported(p, call, &q, x, read_text(p, text, &q, x));
     }
     Mark before = mark(p);
     Atom *value = pl_ordered_image(p, x);
@@ -298,9 +367,20 @@ static bool term_text(Pl *p, const PlCall *call) {
         pl_reset(p, before);
     return ok;
 }
+static bool quotation_syntax(Pl *p, const PlCall *call) {
+    Atom *module = pl_value(p, call->args[0]), *name = pl_value(p, call->args[1]);
+    if (module->kind != ATOM_SYMBOL || name->kind != ATOM_SYMBOL)
+        return pl_atom_type(p, "atom", module->kind == ATOM_SYMBOL ? name : module);
+    Pred *pred = pl_pred_in(p, pl_module_name(p, module), pl_symbol_spelling(p, atom_symbol_register_id(name)),
+                            4, true);
+    pred->quasi_syntax = true;
+    return true;
+}
+
 const PlSignature pl_reading_operations[] = {
-    {"atom_to_term", 3, PL_COMMAND, .holds = atom_to_term},
+    {"$quotation_syntax", 2, PL_COMMAND, .holds = quotation_syntax},
+    {"atom_to_term", 3, PL_PAUSES, .holds = atom_to_term},
     {"read_term_from_atom", 3, PL_PAUSES, .holds = term_from_atom},
-    {"term_to_atom", 2, PL_COMMAND, .holds = term_text},
-    {"term_string", 2, PL_COMMAND, .holds = term_text, .variant = 1},
+    {"term_to_atom", 2, PL_PAUSES, .holds = term_text},
+    {"term_string", 2, PL_PAUSES, .holds = term_text, .variant = 1},
     {0}};

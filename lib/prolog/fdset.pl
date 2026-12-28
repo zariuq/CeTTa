@@ -74,6 +74,22 @@ empty_interval(Low, High) :-
     ( ( var(Low) ; var(High) ) -> instantiation_error(Low..High) ; before(High, Low) ).
 fdset_interval([Low-High], Low, High) :- is_fdset([Low-High]).
 fdset_singleton(Set, X) :- ( integer(X) -> Set = [X-X] ; Set = [X-Y], X == Y ).
+
+% Image under x -> S*x + K, with S = 1 or -1. Both maps preserve
+% adjacency and gaps. Reflection reverses the order of the intervals.
+affine(Set, 1, K, Image) :- translate(Set, K, Image).
+affine(Set, -1, K, Image) :- reflect(Set, K, [], Image).
+translate([], _, []).
+translate([L-H|Xs], K, [A-B|Ys]) :-
+    ( L == inf -> A = inf ; A is L+K ),
+    ( H == sup -> B = sup ; B is H+K ),
+    translate(Xs, K, Ys).
+reflect([], _, Acc, Acc).
+reflect([L-H|Xs], K, Acc, Image) :-
+    ( H == sup -> A = inf ; A is K-H ),
+    ( L == inf -> B = sup ; B is K-L ),
+    reflect(Xs, K, [A-B|Acc], Image).
+
 /* fdset_parts(?Set, ?Low, ?High, ?Rest): the first interval and the others. */
 fdset_parts([Low-High|Rest], Low, High, Rest) :- is_fdset([Low-High|Rest]).
 fdset_min([Low-_|_], Low).

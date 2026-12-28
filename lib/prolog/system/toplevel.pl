@@ -131,7 +131,10 @@ read_query(Module, Query, Names) :-
 /* A variable of a query is there before the terms that hold it. So it stays as
  * it is when an argument of such a term is assigned. */
 read_text(Prompt, Module, Query, Names) :-
-    in_colors(Prompt, First, End), in_colors('|    ', Next, _),
+    (   stream_property(user_input, tty(true))
+    ->  in_colors(Prompt, First, End), in_colors('|    ', Next, _)
+    ;   First = '', Next = '', End = ""
+    ),
     flush_output(user_output),
     prompt(Old, Next),
     prompt1(First),
@@ -202,25 +205,28 @@ run(Query, Module, Names) :-
     ).
 
 answer(Goal, Module, Names) :-
+    '$condition_count'(Start),
     (   current_prolog_flag(toplevel_residue_vars, true)
     ->  call_cleanup(call_residue_vars(Goal, Residue), Exit = true)
     ;   Residue = [], call_cleanup(Goal, Exit = true)
     ),
     (   Exit == true -> Alternatives = false ; Alternatives = true   ),
-    answered(Alternatives, Module, Names, Residue), !.
+    '$conditions'(Start, Module, Condition),
+    answered(Alternatives, Module, Names, Residue, Condition), !.
 
 /* It fails to get the next answer. */
-answered(Alternatives, Module, Names, Residue) :-
+answered(Alternatives, Module, Names, Residue, Condition) :-
     (   user:expand_answer(Names, Names0) -> true ; Names0 = Names   ),
     (   pairs(Names0) -> '$keep_answer'(Names0), Names1 = Names0 ; Names1 = Names   ),
-    left(Module, Names1, Residue, Copy, Left),
+    left(Module, Names1, Residue, Condition, Copy, Left),
     findall(Name, member(Name=_, Names), Used),
     current_prolog_flag(prompt_alternatives_on, When),
     (   When == determinism, Alternatives == false -> shown(yes, new, Copy, Used, Left)
     ;   When == groundness, \+ binds(Copy, Used, Left)
     ->  \+ \+ ( '$shown_answer'(Copy, Used, Left, _),
                 next_answer([], Left),
-                print_message(query, query(yes(true, Left))) )
+                Left = Truth-Goals,
+                print_message(query, query(yes(Truth, Goals))) )
     ;   choose(new, Alternatives, Copy, Used, Left)
     ).
 
@@ -229,10 +235,10 @@ pair(Pair) :- nonvar(Pair), Pair = (Name=_), atomic(Name).
 
 binds(Bindings, Used, Left) :- '$shown_answer'(Bindings, Used, Left, Shown), Shown \== [].
 
-shown(How, New, Bindings, Used, Goals-Hidden) :-
-    \+ \+ ( '$shown_answer'(Bindings, Used, Goals-Hidden, Shown),
-            (   New == new -> next_answer(Shown, Goals-Hidden) ; true   ),
-            Answer =.. [How, Shown, true, Goals-Hidden],
+shown(How, New, Bindings, Used, Truth-Left) :-
+    \+ \+ ( '$shown_answer'(Bindings, Used, Truth-Left, Shown),
+            (   New == new -> next_answer(Shown, Truth-Left) ; true   ),
+            Answer =.. [How, Shown, Truth, Left],
             print_message(query, query(Answer)) ).
 
 /* The class of an answer that shows something is answer(odd) or answer(even) in
@@ -241,21 +247,23 @@ shown(How, New, Bindings, Used, Goals-Hidden) :-
 no_answer :- nb_setval('$answer_class', query), nb_setval('$answer_parity', even).
 
 next_answer(Shown, Left) :-
-    (   Shown == [], Left = []-[] -> nb_setval('$answer_class', query)
+    (   Shown == [], Left == true-([]-[]) -> nb_setval('$answer_class', query)
     ;   nb_getval('$answer_parity', Last),
         (   Last == odd -> Parity = even ; Parity = odd   ),
         nb_setval('$answer_parity', Parity),
         nb_setval('$answer_class', answer(Parity))
     ).
 
-/* left(+Module, +Bindings, +Residue, -Copy, -Left): Copy has no constraints any
- * more. They are the goals of Left, after those that the program adds, and
- * apart from them are those of the variables of Residue that the answer does
- * not show. */
-left(Module, Bindings, Residue, Copy, Left) :-
+/* Copy the proof condition together with the bindings and residual goals.
+ * The prompt assigns their shared variables a single set of names. */
+left(Module, Bindings, Residue, Condition, Copy, Truth-Left) :-
     findall(Rule, adds_residual_goals(Rule), Rules),
     foldl(added, Rules, Added, []),
-    answer_parts(Module, Bindings, Residue, Added, Copy, Left).
+    (   Condition == true
+    ->  Truth = true, answer_parts(Module, Bindings, Residue, Added, Copy, Left)
+    ;   answer_parts(Module, Bindings, Residue, [Condition|Added], Copy, [Truth|Goals]-Hidden),
+        Left = Goals-Hidden
+    ).
 
 answer_parts(Module, Bindings, Residue, Added, Copy, Goals-Hidden) :-
     Shown = Bindings-Added,

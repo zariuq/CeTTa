@@ -1,6 +1,7 @@
 #include "tcalc_context.h"
 
 #include "tcalc_binder.h"
+#include "tcalc_cursor.h"
 #include "tcalc_collection.h"
 #include "tcalc_conclusions.h"
 #include "tcalc_derivation.h"
@@ -1396,8 +1397,8 @@ static TcHead rule_head(const void *owner, const TcTerms *terms, TcTerm term, bo
         if (unit && (!shown || shown == head)) return (TcHead){0};
     }
     const TcNode *node = terms->node + term;
-    return applied ? (TcHead){true, head, node->length - 1, (size_t)node->start + 1} :
-        (TcHead){true, term, TC_WHOLE_TERM, 0};
+    return applied ? (TcHead){true, head, node->length - 1, {term, 1}} :
+        (TcHead){true, term, TC_WHOLE_TERM, {0}};
 }
 
 typedef enum {
@@ -1827,7 +1828,7 @@ TcStoreStatus tc_open_firing_cursor(const TcStoreOps *ops, TcTerms *terms, TcTer
         for (uint32_t j = 0; j < index; ++j) prefix[j+1] = store->selected[j].statement;
         TcTerm pattern = store->patterns[index+1];
         read.names = tc_product_spelling(terms, store->patterns, prefix, index + 1, store->locals, 0,
-                                         pattern, tc_spelling(terms, pattern), goal, goal, read.previous);
+                                         pattern, tc_spelling(terms, pattern), goal, goal, read.previous, NULL);
         if (prefix != small) free(prefix);
         if (terms->failed) return TC_STORE_NO_MEMORY;
     }
@@ -1935,7 +1936,7 @@ static TcTerm fill(TcTerms *terms, const ContextFrame *frame, TcTerm part) {
     uint32_t count = tc_length(terms, frame->parent);
     if (frame->keep && count == UINT32_MAX) return 0;
     uint32_t width = count + (uint32_t)frame->keep;
-    TcTerm small[8];
+    TcTerm small[8] = {0};
     TcTerm *args = width <= 8 ? small : calloc(width, sizeof(*args));
     if (!args) return 0;
     for (uint32_t i = 0; i < count; ++i)
@@ -3775,7 +3776,7 @@ bool tc_passive_atom(const TcTerms *terms, const ProgramView *program, TcTerm te
      * need no object sort of their own. An unsorted contextual
      * rewrite can still mention the whole form explicitly. */
     TcBinderTag form = tc_binder_tag(terms, term);
-    bool external = form == TC_QUOTE || form == TC_ACTIVATE ||
+    bool external = form == TC_BINDER_QUOTE || form == TC_BINDER_DROP ||
         (form == TC_BINDER_LAMBDA && terms->rewrite_label && tc_constructor(program, terms->rewrite_label));
     TcTerm head = tc_kind(terms, term) == TC_EXPRESSION && tc_length(terms, term) ?
                   tc_item(terms, term, 0) : term;
@@ -5037,6 +5038,7 @@ static TcTerm z_raw_plug_frame(TcTerms *terms, const ProgramView *program,
         return tc_binding_form(terms, TC_BINDER_LAMBDA, &child, 1);
     case TC_ZFRAME_RIGID: {
         uint32_t n = tc_length(terms, f->parent);
+        if (f->item >= n) return 0;
         TcTerm local[8];
         TcTerm *args = n <= 8 ? local : malloc((size_t)n * sizeof(*args));
         if (!args) return 0;

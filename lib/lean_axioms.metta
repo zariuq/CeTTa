@@ -48,7 +48,7 @@
         ((publish $c $s) (axioms:publish $c $s))
         ((signature $s) (axioms:more (axioms:at-all (axioms:at $s))))
         ((also $s) (axioms:more (axioms:at-all (axioms:at $s))))
-        ((assumes $c) (axioms:more ($c)))
+        ((assumes $c $s $_ps $_t) (let $_issued (axioms:publish $c $s) (axioms:more ($c))))
         ($_ true)))))
 (= (statement:computed (Axioms $to) $question $levels $variables)
    (statement:computed $to $question $levels $variables))

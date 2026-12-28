@@ -13,11 +13,13 @@ import "MeTTa.module" as metta
 Module PeTTa {
   Theory Language() {
     metta.Processes()
-    Types { SourceFile; Lookup; }
+    Types { SourceFile; Lookup; AtomPairs; }
     Terms {
       -- A function that waits for more inputs, with those that it has.  It is no list.
-      Partial . f:Atom, as:Atom |- f "holding" as : Atom;
-      StringBytes . t:Text |- "bytes" t : Name;
+      Partial . f:Atom, as:Atom, ks:Atom |- f "holding" as "checked-at" ks : Atom;
+      Reread . a:Atom, c:Atom, p:Process |- "reread" a "as" c "." p : Process;
+      Adapter . v:Atom, ts:Atom |- "guarded" v "by" ts : Atom;
+      Protect . v:Atom, ts:Atom, c:Atom, p:Process |- "protect" v "by" ts "as" c "." p : Process;
       -- In code, 'a is an atom that is evaluated already.
       Value . a:Atom |- "'" a : Atom;
 
@@ -29,6 +31,16 @@ Module PeTTa {
       FoundSource . f:SourceFile |- "found-source" f : Lookup;
       ReadingFile . f:SourceFile |- "reading-file" f : Place;
       Exited . |- "exited" : Place;
+      CellSpace . |- "cell-space" : Place;
+      NoPairs . |- "no-pairs" : AtomPairs;
+      Pair . a:Atom, b:Atom, ps:AtomPairs |- "pair" a b ps : AtomPairs;
+      Only . p:Process |- "only" p : Process;
+      Scope . p:Process |- "scope" "{" p "}" : Process;
+      Trap . p:Process, ^m.h:[Entry -> Process] |- "try" "{" p "}" "recover" "{" m "." h "}" : Process;
+      Raise . m:Entry |- "raise" m : Process;
+      Over . f:Atom, as:Atom |- "too-many" f "with" as : Process;
+      Commit . p:Process |- "commit" p : Process;
+      Once . ^q.h:[Process -> Process], r:Process, p:Process |- "first" "{" q "." h "}" "{" r "}" p : Process;
       ImportFile . a:Atom, s:Atom, p:Process |- "import-file" a "into" s "." p : Process;
       ReadFile . f:SourceFile, fs:Forms, p:Process |- "read-file" fs "back-to" f "." p : Process;
       CatchError . |- "catch-error" : Process;
@@ -37,7 +49,11 @@ Module PeTTa {
       -- the declarations ts, with h behind each; h, which is done when p has been read; and p, when all is read.
       Gives . a:Atom, c:Atom, p:Process |- a "gives" c "." p : Process;
       Call . f:Atom, as:Atom, c:Atom, p:Process |- f "to" as "gives" c "." p : Process;
-      Values . as:Atom, us:Atom, ts:Entries, ^q.h:[Process -> Process], p:Process |- as "values" us "by" ts "{" q "." h "}" p : Process;
+      Values . as:Atom, us:Atom, ks:Atom, ts:Entries, ^q.h:[Process -> Process], p:Process |- as "values" us "recording" ks "by" ts "{" q "." h "}" p : Process;
+      Remember . a:Atom, k:Atom, p:Process |- "remember" a "as" k "." p : Process;
+      Viewed . a:Atom, w:World |- "viewed" a "in" w : Atom;
+      Pattern . a:Atom, u:Atom, p:Process |- "pattern" a "meets" u "." p : Process;
+      Patterns . as:Atom, us:Atom, p:Process |- "patterns" as "meet" us "." p : Process;
       Later . ^q.h:[Process -> Process], p:Process |- "later" "{" q "." h "}" p : Process;
       Go . p:Process |- "go" p : Process;
       -- What is done: a function with the values of its inputs; one rewrite of it; what a call is declared to take and to
@@ -46,24 +62,41 @@ Module PeTTa {
       Use . e:Entry, us:Atom, c:Atom, p:Process |- "use" e "of" us "gives" c "." p : Process;
       Fitting . us:Atom, c:Atom, ts:Entries, p:Process |- us "giving" c "fit" ts "." p : Process;
       Guard . a:Atom, t:Atom, p:Process |- a "fits" t "." p : Process;
+      Witness . m:Entry, ks:Atom, v:Atom, xs:Atom |- "witness" m "on" ks "returning" v "for" xs : Process;
+      Bindings . es:Entries, seen:Entries, a:Atom, p:Process |- "bindings" es "except" seen "for" a "." p : Process;
+      KindFallback . a:Atom, t:Atom, p:Process |- "by-kind" a t "." p : Process;
+      Inquire . w:World, a:Atom, t:Atom, p:Process |- "type-in" w "of" a "is" t "." p : Process;
+      InquireAll . w:World, as:Atom, ts:Atom, p:Process |- "tuple-in" w "of" as "is" ts "." p : Process;
+      FromSignature . w:World, m:Entry, as:Atom, t:Atom, p:Process |- "apply-type" m "in" w "to" as "for" t "." p : Process;
+      Inline . m:Entry |- "inline" m : Atom;
+      Compound . a:Atom |- "compound" a : Atom;
+      Invoke . m:Entry, us:Atom, c:Atom, p:Process |- "invoke" m "with" us "into" c "." p : Process;
       Machine . w:Name, a:Atom, as:Atom, c:Atom, p:Process |- w "asks" a "of" as "gives" c "." p : Process;
       Enter . e:Entry, c:Atom, p:Process |- "code" e "gives" c "." p : Process;
       Drop . s:Atom, e:Entry, ^v.p:[Atom -> Process] |- v "<-" "remove" e "from" s "." p : Process;
       -- The words that have a meaning here: forms, what the prelude needs besides, more words of programs, what the
       -- machine computes besides, and how one number of inputs stands to another.
-      Name ::= "let" | "let*" | "if" | "case" | "quote" | "eval" | "collapse" | "superpose" | "match" |
-        "add-atom" | "remove-atom" | "test" | "unique" | "new-space" | "=alpha";
+      Name ::= "let" | "let*" | "if" | "case" | "quote" | "eval" | "collapse" | "superpose" | "once" | "progn" | "prog1" |
+        "match" | "add-atom" | "remove-atom" | "test" | "unique" | "new-space" | "alike!" | "chain";
+      Name ::= "alpha-unique" | "alpha-unique-atom" | "union" | "intersection" | "subtraction" |
+        "union-atom" | "intersection-atom" | "subtraction-atom";
       Name ::= "case!" | "or-else!" | "host!" | "tell!" | "halt!" | "exit!" | "unify!" | "test!" | "new-space!" | "unique-atom" |
         "takes!";
-      Name ::= "is-var" | "is-expr" | "is-ground" | "is-space";
+      Name ::= "is-var" | "is-expr" | "is-ground" | "is-space" | "=?" | "state-name" | "cells!";
       Name ::= "&query" | "true" | "false";
       Name ::= "import!" | "library";
       Name ::= "_";
       Name ::= "positive" | "order" | "place" | "known" | "removable";
       Name ::= "none" | "less" | "arity-free!" | "length";
-      Name ::= "repr";
+      Name ::= "repr" | "get-type" | "cut";
+      Name ::= "catch" | "Error" | "domain_error" | "function_input_arities" | "partial" | "reduce";
+      Name ::= "and-then" | "or-else" | "tied-number";
+      Name ::= "map-atom" | "filter-atom" | "foldl-atom";
+      Name ::= "instantiation_error" | "type_error" | "evaluation_error" | "evaluable" | "context" | "zero_divisor" | "mod";
+      Name ::= "numeric-operation!" | "numeric-constant!";
+      "atom" . |- "atomKind" : Name;
       priorities Value > right Cons > Partial;
-      priorities right Or > Gives, Call, Values, Later, Go, Function, Use, Fitting, Guard, Machine, Enter, Drop;
+      priorities right Or > Gives, Call, Values, Later, Go, Function, Use, Fitting, Guard, Machine, Enter, Drop, Only, Once;
     }
     Judgments {
       localFile(SourceFile, Atom) -> (Lookup); libraryFile(Atom) -> (Lookup);
@@ -71,20 +104,34 @@ Module PeTTa {
       marker(Place); currentFile(World) -> (SourceFile); entered(World, SourceFile);
       reads(World, Process) -> (Process);             -- code is read
       form(World, Process) -> (Process);              -- a form of the language
+      streamOp(Name) -> (Name);
+      fault(World, Name, Atom) -> (Entry); required(Name); plainInput(Atom); invalidNumber(World, Atom) -> (Atom);
+      zeroNumber(Atom); division(Name) -> (Name);
+      patternCall(World, Atom); cellPattern(Atom);
       list(Atom); value(Atom); open(Atom); part(Atom);
       data(Atom) -> (Atom);                           -- code as an atom, without marks
       undecided(World, Process); writes(World, Atom); holdsSelf(Entry, Atom); holdsCode(Entry, Atom);
       writesCode(Atom, Atom); names(Atom, Atom); empties(Atom) -> (Atom);
       without(World, Place, Entry) -> (World, Atom); hits(World, Place, Entry, Place, Entry); headless(Atom);
+      resume(Atom, Atom) -> (Atom); pendingView(Atom); forget(Atom) -> (Atom);
       shape(Atom) -> (Atom); joined(Atom, Atom) -> (Atom); marked(Atom) -> (Atom);
       status(World, Atom, Atom) -> (Name);
+      arity(Place, Entry, Atom) -> (Z); arities(World, Atom) -> (Atom); includeArity(Z, Atom) -> (Atom);
       program(Place); takes(Place, Entry, Atom, Atom, Name); offers(World, Atom, Atom, Name); rewrites(World, Atom, Atom, Entries) -> (Entries);
       answers(World, Atom, Atom); returns(Entry, Atom);
+      adapter(Atom); resultArrow(World, Atom, Atom) -> (Atom);
+      sameArrow(Entries) -> (Atom); rangeOf(Entry) -> (Atom);
+      protectedValue(World, Atom, Atom) -> (Atom); callableFor(World, Atom, Atom);
+      compatible(World, Entries, Atom, Atom); residual(Entry, Atom, Atom) -> (Process);
+      remainingTypes(Atom, Atom) -> (Atom);
       signature(Entry, Atom) -> (Entry); declares(Place, Entry, Atom, Atom, Name);
       chains(World, Atom, Atom, Name, Entries) -> (Entries);
       held(Entries); holdsInput(Entry); tails(Entries) -> (Entries); tail(Entry) -> (Entry);
       unfit(World, Atom, Atom, Entries); accepted(World, Atom, Atom, Entry);
-      instance(Entry, Atom, Atom) -> (Process); guards(Atom, Atom, Atom) -> (Process);
+      instance(Entry, Atom, Atom, Process) -> (Process); guards(Atom, Atom, Atom, Process) -> (Process);
+      snapshot(Atom); subject(World, Atom) -> (World, Atom); arguments(Atom) -> (Atom);
+      openList(Atom); openInput(Atom); openCheck(Atom, Atom, Entries); seenBinding(World, Entry, Entries);
+      typePlan(World, Atom, Atom, Atom, Process) -> (Process); inlineList(Name);
       guard(Atom, Atom, Process) -> (Process); unchecked(Atom); intrinsic(Atom) -> (Atom);
       checked(World, Process); checking(World, Process) -> (Process);
       types(World, Atom) -> (Entries); candidate(Entries) -> (Entry);
@@ -94,21 +141,22 @@ Module PeTTa {
       trials(Entries, Entries) -> (Entries); trial(Entry) -> (Process); matching(Atom, Atom) -> (Process);
       results(Process, Entries) -> (Entries); listTypes(World, Atom, Entries, Entries) -> (Entries);
       before(Atom, Atom); rank(Atom) -> (Z); number(Atom); function(World, Name);
-      exited(World); closedList(Atom); groundAtom(Atom); spaceText(Text); named(Atom); spaceHandle(Atom);
-      spelling(Name) -> (Text); textBefore(Text, Text); byteBefore(Byte, Byte); byteDigits(Byte) -> (Digits);
-      decimal(Z) -> (Text); decimalDigits(Digits, Text) -> (Text); decimalRest(Digits, Text) -> (Text);
-      digitByte(Digits) -> (Byte); splitBit(Digits) -> (Bit, Digits);
+      exited(World); groundAtom(Atom); spaceText(Text); named(Atom); spaceHandle(Atom);
+      deref(AtomPairs, Atom) -> (Atom); boundIn(AtomPairs, Atom) -> (Atom); seenPair(AtomPairs, Atom, Atom);
+      unifiable(AtomPairs, AtomPairs, AtomPairs); unifyPair(Atom, Atom, AtomPairs, AtomPairs, AtomPairs);
     }
     Inferences {
       leaf ::= _ "⊢" _ "→" _;
+      goes ::= _ "⊢" _ "⇒" _;
       checking ::= _ "⊩" _ "→" _;
       changes ::= _ "⊢" _ "⟹" _ "⊢" _;
+      runs ::= _ "⊢" _ "⇓" _ "⊢" _ "or" _;
       reads ::= _ "⊢" _ "↝" _;
       form ::= _ "⊢" _ "↦" _;
 
       Facts . |- W ⊢ do fact m then F ⟹ W, m in &self ⊢ do F;
       -- A query.  What stands in it counts as code of the program from then on.
-      Queries . |- W ⊢ do query m then F ⟹ W, m in &query ⊢ r <- all [] of {new v. code m gives v. give <v>} error stop. new u. list r is u. add <u> to &answers. do F;
+      Queries . |- W ⊢ do query m then F ⟹ W, m in &query ⊢ r <- all [] of {try {new v. code m gives v. out give <v>} recover {n. stop}} error stop. new u. list r is u. add <u> to &answers. do F;
 
       -- File observations are supplied separately from execution. Without a
       -- lookup there is no verdict. Only an observed missing file stops a run.
@@ -135,7 +183,7 @@ Module PeTTa {
       SourceFact . |- W ⊢ read-file fact m then F back-to f. p → add m to &self. read-file F back-to f. p;
       -- Queries in a file have their effects but their answers are local to the load.
       SourceQuery . |- W ⊢ read-file query m then F back-to f. p
-        → add m to &query. r <- all [] of {new v. code m gives v. give <v>} error stop. read-file F back-to f. p;
+        → add m to &query. r <- all [] of {scope {new v. code m gives v. out give <v>}} error stop. read-file F back-to f. p;
       SourceDone . |- W ⊢ read-file done back-to f. p → add <()> to (reading-file f). p;
 
       -- Code is read.  What is behind something that has to be done is read as well, but a word that some code of the
@@ -148,7 +196,48 @@ Module PeTTa {
       LaterMore . |- W ⊢ later {o. ?h[o]} later {o. ?g[o]} p → later {o. ?h[?g[o]]} p;
       LaterGo . |- W ⊢ later {o. ?h[o]} go p → ?h[p];
       Go . |- W ⊢ go p → p;
+      -- A cut discards the alternatives to its left up to the nearest
+      -- enclosing call. The rest of the body can make new alternatives.
+      -- Returning a value first leaves the scope, so a caller's cut
+      -- can commit its own earlier choices, including this answer.
+      CutForm . |- W ⊢ cut :: () gives c. p ↦ c = true. later {q. commit q} p;
+      Commits . | W ⊢ p ⇒ commit q |- W ⊢ p ⇓ W ⊢ commit q or fail;
+      NewCommit . |- W ⊢ new x. commit ?P[x] → commit new x. ?P[x];
+      -- A scope forwards exceptions unless it installed a handler. On
+      -- recovery the caller's bindings are restored, but effects remain.
+      ScopeOf . |- W ⊢ scope {p} → try {p} recover {m. raise m};
+      NewTrap . |- W ⊢ new x. try {?P[x]} recover {m. ?H[x,m]} → try {new x. ?P[x]} recover {m. new x. ?H[x,m]};
+      ScopeCut . | W ⊢ p ⇓ V ⊢ commit q or o |- W ⊢ try {p} recover {m. ?h[m]} ⟹ V ⊢ try {q} recover {m. ?h[m]};
+      ScopeOut . | W ⊢ p ⇓ V ⊢ out q or o |- W ⊢ try {p} recover {m. ?h[m]} ⟹ V ⊢ q | try {o} recover {m. ?h[m]};
+      ScopeFail . | W ⊢ p ⇓ V ⊢ fail or o |- W ⊢ try {p} recover {m. ?h[m]} ⟹ V ⊢ fail;
+      ScopeStop . | W ⊢ p ⇓ V ⊢ stop or o |- W ⊢ try {p} recover {m. ?h[m]} ⟹ V ⊢ stop;
+      ScopeRaise . | W ⊢ p ⇓ V ⊢ raise n or o |- W ⊢ try {p} recover {m. ?h[m]} ⟹ V ⊢ ?h[n];
+      Raised . | W ⊢ p ⇒ raise m |- W ⊢ p ⇓ W ⊢ raise m or fail;
+      NewRaise . |- W ⊢ new x. raise ?E[x] → raise all x. ?E[x];
+      AllRaise . | W ⊢ p ⇓ V ⊢ raise n or o, V ⊢ e ⇒ stop |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ raise n;
+      AllDiscard . | W ⊢ p ⇓ V ⊢ raise n or o, V ⊢ e ⇒ fail |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ fail;
+      -- A cut in a case key prunes the Empty alternative even if the
+      -- rest of the key fails. A cut inside a pattern stays local.
+      AllCommit . | W ⊢ p ⇓ V ⊢ commit q or o |- W ⊢ r <- all M of {p} error e. ?h[r]
+        ⟹ V ⊢ commit r <- all M of {q} error e. fail;
+
+      -- First-solution commit and read-time framing for once.
+      Onlys . | W ⊢ p ⇒ only q |- W ⊢ p ⇓ W ⊢ only q or fail;
+      AllOnly . | W ⊢ p ⇓ V ⊢ only q or o |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ q;
+      NewOnly . |- W ⊢ new x. only ?P[x] → only new x. ?P[x];
+      OnceReads . | not undecided(W, r), W ⊢ r ↝ s |- W ⊢ first {o. ?h[o]} {r} p ↝ first {o. ?h[o]} {s} p;
+      OnceWaits . | undecided(W, b to as gives c. r) |- W ⊢ first {o. ?h[o]} {b to as gives c. r} p ↝ first {o. ?h[b to as gives c. go o]} {r} p;
+      OnceNew . |- W ⊢ first {o. ?h[o]} {new x. ?R[x]} p ↝ new x. first {o. ?h[o]} {?R[x]} p;
+      OnceEqual . |- W ⊢ first {o. ?h[o]} {a = b. r} p ↝ a = b. first {o. ?h[o]} {r} p;
+      OnceMore . |- W ⊢ first {o. ?h[o]} {later {o. ?g[o]} r} p ↝ first {o. ?h[?g[o]]} {r} p;
+      OnceGo . |- W ⊢ first {o. ?h[o]} {go end} p ↝ later {q. n <- all [] of {scope {?h[out only q]}} error stop. fail} p;
       Undecided . | writes(W, b) |- undecided(W, b to as gives c. p);
+      -- While reading a nested application, a slot may have been
+      -- allocated before the argument that fills it has run.
+      WaitForViews . | data(b, a holding us checked-at ks), pendingView(ks)
+        |- undecided(W, b to as gives c. p);
+      PendingHere . | not built(k) |- pendingView(k :: ks);
+      PendingLater . | pendingView(ks) |- pendingView(k :: ks);
       WritesSelf . | holdsSelf(m, b) |- writes((W, m in &self), b);
       WritesQuery . | holdsCode(m, b) |- writes((W, m in &query), b);
       WritesBefore . | writes(W, b) |- writes((W, m in s), b);
@@ -168,30 +257,40 @@ Module PeTTa {
       NamesFirst . | names(a, b) |- names(a :: as, b);
       NamesRest . | names(as, b) |- names(a :: as, b);
 
-      -- What is no list stands for itself.  The head of a call is code, too: what it is known to be is called there, and
-      -- a head that is a value, or turns out to be one, is called when it is there.
+      -- Only a complete, nonempty list is a call. A cell with an open or
+      -- improper tail is still data, even when its head names a form.
       Stands . | not list(b), data(b, d) |- W ⊢ b gives c. p ↝ c = d. p;
-      Forms . | W ⊢ p ↦ q |- W ⊢ p ↝ q;
-      Heads . | built(b), not form(W, b :: as gives c. p) |- W ⊢ b :: as gives c. p ↝ new u. b gives u. u to as gives c. p;
-      HeadValue . | not built(b), data(b, d) |- W ⊢ b :: as gives c. p ↝ later {q. 'd to as gives c. go q} p;
+      Forms . | list(a), W ⊢ a gives c. p ↦ q |- W ⊢ a gives c. p ↝ q;
+      Heads . | closedList(as), built(b), not form(W, b :: as gives c. p) |- W ⊢ b :: as gives c. p ↝ new u. b gives u. u to as gives c. p;
+      HeadValue . | closedList(as), not built(b), data(b, d) |- W ⊢ b :: as gives c. p ↝ later {q. 'd to as gives c. go q} p;
       HeadResult . | open(b) |- W ⊢ b to as gives c. p ↝ later {q. 'b to as gives c. go q} p;
-      BuiltHeld . |- built(a holding as);
-      PartsHeld . |- splits(W, (a holding as) = (b holding bs). p, a = b. as = bs. p);
-      ListCons . |- list(a :: as);
+      BuiltHeld . |- built(a holding as checked-at ks);
+      PartsHeld . |- splits(W, (a holding as checked-at ks) = (b holding bs checked-at ls). p, a = b. as = bs. p);
+      BuiltAdapter . |- built(guarded a by ts);
+      PartsAdapter . |- splits(W, (guarded a by ts) = (guarded b by us). p, a = b. ts = us. p);
+      ListCons . | closedList(as) |- list(a :: as);
       Marked . |- value('a);
       Unknown . | not built(a), not value(a) |- open(a);
+      DataView . |- data(viewed a in V, a);
+      DataCompound . |- data(compound a, compound a);
+      BuiltCompound . |- built(compound a);
+      PartsCompound . |- splits(W, (compound a) = (compound b). p, a = b. p);
       DataVariable . | open(a) |- data(a, a);
       DataBasic . s:Basic |- data(s, s);
       DataValue . |- data('a, a);
       DataCons . | data(a, c), data(as, cs) |- data(a :: as, c :: cs);
-      DataHeld . |- data(a holding as, a holding as);
+      DataHeld . |- data(a holding as checked-at ks, a holding as checked-at ks);
+      DataAdapter . |- data(guarded a by ts, guarded a by ts);
 
       -- The forms of the language.
       Let . |- W ⊢ let :: a :: e :: b :: () gives c. p ↦ new u. new v. later {q. u = v. q} a gives u. e gives v. b gives c. p;
+      Chain . |- W ⊢ chain :: e :: a :: b :: () gives c. p ↦ let :: e :: a :: b :: () gives c. p;
       LetNone . |- W ⊢ let* :: () :: b :: () gives c. p ↦ b gives c. p;
       LetMore . |- W ⊢ let* :: ((a :: e :: ()) :: bs) :: b :: () gives c. p ↦ let :: a :: e :: (let* :: bs :: b :: ()) :: () gives c. p;
       IfThen . |- W ⊢ if :: d :: a :: () gives c. p ↦ new u. d gives u. later {q. if u then (a gives c. go q) else fail} p;
       IfElse . |- W ⊢ if :: d :: a :: b :: () gives c. p ↦ new u. d gives u. later {q. if u then (a gives c. go q) else (b gives c. go q)} p;
+      AndThen . |- W ⊢ and-then :: a :: b :: () gives c. p ↦ if :: a :: b :: false :: () gives c. p;
+      OrOtherwise . |- W ⊢ or-else :: a :: b :: () gives c. p ↦ if :: a :: true :: b :: () gives c. p;
       Case . | not empties(cs) |- W ⊢ case :: e :: cs :: () gives c. p ↦ new u. e gives u. later {q. case! :: 'u :: cs :: () gives c. go q} p;
       CaseOrEmpty . | empties(cs, b) |- W ⊢ case :: e :: cs :: () gives c. p
         ↦ later {q. n <- all [] of {new u. e gives u. go out case! :: 'u :: cs :: () gives c. go q} error stop. b gives c. go q} p;
@@ -200,12 +299,62 @@ Module PeTTa {
       NoCase . |- W ⊢ case! :: 'a :: () :: () gives c. p ↦ later {q. fail} p;
       SkipsEmpty . |- W ⊢ case! :: 'a :: ((Empty :: b :: ()) :: cs) :: () gives c. p ↦ case! :: 'a :: cs :: () gives c. p;
       ACase . | [Atom] d /= Empty |- W ⊢ case! :: 'a :: ((d :: b :: ()) :: cs) :: () gives c. p
-        ↦ later {q. n <- all [] of {new u. d gives u. go u = a. out b gives c. go q} error stop. case! :: 'a :: cs :: () gives c. go q} p;
+        ↦ later {q. n <- all [] of {scope {new u. pattern d meets u. go out u = a. out b gives c. go q}}
+                    error stop. case! :: 'a :: cs :: () gives c. go q} p;
       Quote . | data(e, a) |- W ⊢ quote :: e :: () gives c. p ↦ c = a. p;
-      EvalOf . | data(e, a) |- W ⊢ eval :: e :: () gives c. p ↦ later {q. a gives c. go q} p;
-      Collapse . |- W ⊢ collapse :: e :: () gives c. p ↦ later {q. r <- all [] of {new v. e gives v. go give <v>} error stop. list r is c. q} p;
+      EvalOf . | data(e, a) |- W ⊢ eval :: e :: () gives c. p ↦ later {q. reread a as c. q} p;
+      -- Translating data afresh keeps captured values but checks them again.
+      Rereads . | forget(a, b) |- W ⊢ reread a as c. p → scope {b gives c. go out p};
+      ForgetHeld . |- forget(a holding as checked-at ks, a holding as checked-at ());
+      ForgetList . | forget(a, b), forget(as, bs) |- forget(a :: as, b :: bs);
+      ForgetOther . | not list(a), not part(a) |- forget(a, a);
+      -- Only a successful exit unifies the ordinary value with the
+      -- caller's pattern. The handler gets a chance even if it differs.
+      Catch . |- W ⊢ catch :: e :: () gives c. p ↦ later {q. try {new v. e gives v. go out c = v. q} recover {m. atom m is c. q}} p;
+      -- reduce evaluates the operands before it looks up the head.
+      ReduceWritten . | data(f, d), closedList(as) |- W ⊢ reduce :: (f :: as) :: () gives c. p
+        ↦ new us. as values us recording () by [] {q. q} later {q. tell! asks reduce of (d :: us) :: () gives c. q} p;
+      ReducePassed . | not built(v), data(v, a) |- W ⊢ reduce :: v :: () gives c. p
+        ↦ later {q. tell! asks reduce of a :: () gives c. q} p;
+      ReduceValues . | marked(as, bs) |- W ⊢ tell! asks reduce of (f :: as) :: () gives c. p → 'f to bs gives c. go p;
+      Collapse . |- W ⊢ collapse :: e :: () gives c. p ↦ later {q. r <- all [] of {scope {new v. e gives v. go out give <v>}} error stop. list r is c. q} p;
       Choice . |- W ⊢ superpose :: (e :: as) :: () gives c. p ↦ later {q. (e gives c. go q) | (superpose :: as :: () gives c. go q)} p;
+      -- The longer forms bind their formal parameters per item. Close
+      -- the template once, then use the same list equations as a named call.
+      InlineMap . |- inlineList(map-atom);
+      InlineFilter . |- inlineList(filter-atom);
+      ListBody . | inlineList(w), data(x, v), data(body, d) |- W ⊢ w :: e :: x :: body :: () gives c. p
+        ↦ new xs. e gives xs. later {q. r <- all [] of {give <(v :: ()) :: d>} error stop.
+           each m in r. w :: 'xs :: '(inline m) :: () gives c. go q} p;
+      FoldBody . | data(x, v), data(y, u), data(body, d)
+        |- W ⊢ foldl-atom :: e :: z :: x :: y :: body :: () gives c. p
+        ↦ new xs. new acc. e gives xs. z gives acc. later {q. r <- all [] of {give <(v :: u :: ()) :: d>} error stop.
+           each m in r. foldl-atom :: 'xs :: 'acc :: '(inline m) :: () gives c. go q} p;
+      InlineData . |- data(inline m, inline m);
+      InlineBuilt . |- built(inline m);
+      InlinePart . |- part(inline m);
+      InlineCall . | data(d, inline m) |- W ⊢ d to as gives c. p
+        ↝ new us. as values us recording () by [] {q. q} later {q. scope {invoke m with us into c. out q}} p;
+      InvokeFresh . |- W ⊢ invoke (all x. ?E[x]) with us into c. p → new x. invoke ?E['x] with us into c. p;
+      InvokeBody . |- W ⊢ invoke <vs :: d> with us into c. p → patterns vs meet us. d gives c. go p;
+      OnceForm . |- W ⊢ once :: e :: () gives c. p ↦ first {o. o} {e gives c. go end} p;
+      PrognNone . |- W ⊢ progn :: () gives c. p ↦ later {q. fail} p;
+      PrognOne . |- W ⊢ progn :: a :: () gives c. p ↦ a gives c. p;
+      PrognMore . |- W ⊢ progn :: a :: b :: as gives c. p ↦ new u. a gives u. (progn :: b :: as gives c. p);
+      Prog1None . |- W ⊢ prog1 :: () gives c. p ↦ later {q. fail} p;
+      Prog1One . |- W ⊢ prog1 :: a :: () gives c. p ↦ a gives c. p;
+      Prog1More . |- W ⊢ prog1 :: a :: b :: as gives c. p ↦ new u. a gives c. (progn :: b :: as gives u. p);
       Unique . |- W ⊢ unique :: e :: () gives c. p ↦ new u. unique-atom :: (collapse :: e :: ()) :: () gives u. superpose :: 'u :: () gives c. p;
+      AlphaUnique . |- W ⊢ alpha-unique :: e :: () gives c. p ↦ new u. alpha-unique-atom :: (collapse :: e :: ()) :: () gives u. superpose :: 'u :: () gives c. p;
+      -- Only two written superpositions select the stream operation.
+      -- Other uses of these words still go through ordinary application.
+      UnionStream . |- streamOp(union, union-atom);
+      IntersectStream . |- streamOp(intersection, intersection-atom);
+      SubtractStream . |- streamOp(subtraction, subtraction-atom);
+      Stream . | streamOp(w, v)
+        |- W ⊢ w :: (superpose :: as) :: (superpose :: bs) :: () gives c. p
+          ↦ new u. v :: (collapse :: (superpose :: as) :: ()) :: (collapse :: (superpose :: bs) :: ()) :: () gives u.
+             superpose :: 'u :: () gives c. p;
       Match . | data(a, e) |- W ⊢ match :: d :: a :: b :: () gives c. p ↦ new u. d gives u. later {q. new s. host! asks place of u :: () gives s. e in s. q} b gives c. p;
       Add . | data(a, e) |- W ⊢ add-atom :: d :: a :: () gives c. p ↦ new u. d gives u. later {q. new s. host! asks place of u :: () gives s. new v. host! asks known of e :: () gives v. add <v> to s. c = true. q} p;
       Remove . | data(a, e) |- W ⊢ remove-atom :: d :: a :: () gives c. p ↦ new u. d gives u. later {q. new s. host! asks place of u :: () gives s. new v. host! asks removable of e :: () gives v. w <- remove <v> from s. c = w. q} p;
@@ -213,7 +362,7 @@ Module PeTTa {
       NewSpace . |- W ⊢ new-space :: () gives c. p ↦ new-space! :: () gives c. p;
       -- What the prelude needs besides.
       OrElse . |- W ⊢ or-else! :: a :: b :: () gives c. p ↦ later {q. n <- all [] of {a gives c. go out q} error stop. b gives c. go q} p;
-      Alpha . | data(a, d), data(b, e) |- W ⊢ =alpha :: a :: b :: () gives c. p ↦ later {q. v <- <d> alike <e>. c = v. q} p;
+      Alpha . | data(a, d), data(b, e) |- W ⊢ alike! :: a :: b :: () gives c. p ↦ later {q. v <- <d> alike <e>. c = v. q} p;
       Halt . |- W ⊢ halt! :: () gives c. p ↦ later {q. stop} p;
       Exit . |- W ⊢ exit! :: () gives c. p ↦ later {q. add <()> to exited. stop} p;
       ExitedHere . |- exited((W, m in exited));
@@ -224,27 +373,89 @@ Module PeTTa {
       Asks . | data(as, bs) |- W ⊢ host! :: w :: as gives c. p ↦ later {q. host! asks w of bs gives c. q} p;
       Tells . | data(as, bs) |- W ⊢ tell! :: w :: as gives c. p ↦ later {q. tell! asks w of bs gives c. q} p;
       Host . w:Name | host(W, w, as, a) |- W ⊢ d asks w of as gives c. p → c = a. p;
+      -- Expose the same ordered type alternatives used by call guards.
+      -- Open the whole entry once, sharing variables within an arrow
+      -- and freshening them independently for each answer.
+      QueryTypes . |- W ⊢ tell! asks get-type of a :: () gives c. p
+        → new t. type-in W of a is t. t = c. p;
+      ClosedType . | not openList(a), types(V, a, M) |- W ⊢ type-in V of a is t. p
+        → each n in M. atom n is t. p;
+      -- A product of type names loses substitutions on open arguments.
+      -- In that case run the arrow checks and the pattern lookup with
+      -- the caller's variables still in scope.
+      OpenType . | openList(a :: as), chains(V, a, as, same, [], S), atoms(V, &self, [], M)
+        |- W ⊢ type-in V of (a :: as) is t. p
+        → (r <- all [] of {each m in S. apply-type m in V to as for t. out p} error stop.
+           tuple-in V of (a :: as) is t. p) | ((: :: (a :: as) :: t :: ()) among M. p);
+      TupleTypeEnd . |- W ⊢ tuple-in V of () is t. p → t = (). p;
+      TupleTypeNext . |- W ⊢ tuple-in V of (a :: as) is t. p
+        → new v. new vs. type-in V of a is v. tuple-in V of as is vs. t = v :: vs. p;
+      ApplyTypeFresh . |- W ⊢ apply-type (all x. ?E[x]) in V to as for t. p
+        → new x. apply-type ?E[x] in V to as for t. p;
+      ApplyTypeBody . | typePlan(V, as, ts, t, p, q) |- W ⊢ apply-type <ts> in V to as for t. p → q;
+      TypeRange . |- typePlan(V, (), b :: (), t, p, t = b. p);
+      TypeIgnore . | typePlan(V, as, ts, t, p, q) |- typePlan(V, a :: as, %Undefined% :: ts, t, p, q);
+      TypeAccept . | [Atom] b /= %Undefined%, typePlan(V, as, ts, t, p, q)
+        |- typePlan(V, a :: as, b :: ts, t, p, type-in V of a is b. q);
       NoKindCons . | not closedList(as) |- W ⊢ tell! asks get-metatype of (a :: as) :: () gives c. p → fail;
-      NoKindHeld . |- W ⊢ tell! asks get-metatype of (a holding as) :: () gives c. p → fail;
+      NoKindHeld . |- W ⊢ tell! asks get-metatype of (a holding as checked-at ks) :: () gives c. p → fail;
+      NoKindCompound . |- W ⊢ tell! asks get-metatype of (compound a) :: () gives c. p → fail;
       FloatOverflow . | floating(w, as, (infinity s)) |- W ⊢ host! asks w of as gives c. p → stop;
-      FloatDivideZero . | binary64(fmt), floatOperands(fmt, as, x, (zero s))
-        |- W ⊢ host! asks / of as gives c. p → stop;
-      NoHost . w:Name | not host(W, w, as), not openFloat(w, as) |- W ⊢ host! asks w of as gives c. p → stop;
+      HostFault . w:Name | not host(W, w, as), fault(W, w, as, m) |- W ⊢ host! asks w of as gives c. p → raise m;
+      NoHost . w:Name | not host(W, w, as), not fault(W, w, as), not openFloat(w, as) |- W ⊢ host! asks w of as gives c. p → stop;
+      -- A bad operand raises a catchable exception before the operation
+      -- changes the world. The context variable is local to that exception.
+      NeedPlace . |- required(place);
+      NeedValue . |- required(known);
+      NeedRemovable . |- required(removable);
+      NeedGroundHead . | required(w), not built(a) |- fault(W, w, a :: (), all x. <Error :: instantiation_error :: x :: ()>);
+      MissingHead . | headless(a) |- fault(W, removable, a :: (), all x. <Error :: instantiation_error :: x :: ()>);
+      InvalidPlace . | built(a), not host(W, place, a :: ())
+        |- fault(W, place, a :: (), all x. <Error :: (type_error :: atomKind :: a :: ()) :: x :: ()>);
+      PlainString . |- plainInput($w);
+      PlainList . | closedList(a) |- plainInput(a);
+      BadFirst . | listed(W, numeric-operation!, w), plainInput(a)
+        |- fault(W, w, a :: b :: (), all x. <Error :: (type_error :: evaluable :: a :: ()) :: x :: ()>);
+      BadSecond . | listed(W, numeric-operation!, w), not plainInput(a), plainInput(b)
+        |- fault(W, w, a :: b :: (), all x. <Error :: (type_error :: evaluable :: b :: ()) :: x :: ()>);
+      -- The arithmetic service returns Prolog compounds. They print
+      -- like expressions, but their fields are not list elements.
+      NotANumber . w:Name | not listed(W, numeric-constant!, w)
+        |- invalidNumber(W, w, compound (type_error :: evaluable :: (compound (/ :: w :: #(zZero) :: ())) :: ()));
+      NoNumber . | not built(a) |- invalidNumber(W, a, instantiation_error);
+      BadLeft . | listed(W, numeric-operation!, w), invalidNumber(W, a, e), not plainInput(b)
+        |- fault(W, w, a :: b :: (), all x. <Error :: e :: (compound (context :: (compound (/ :: w :: #(zPos (Odd (Odd (Zero)))) :: ())) :: x :: ())) :: ()>);
+      BadRight . | listed(W, numeric-operation!, w), number(a), invalidNumber(W, b, e)
+        |- fault(W, w, a :: b :: (), all x. <Error :: e :: (compound (context :: (compound (/ :: w :: #(zPos (Odd (Odd (Zero)))) :: ())) :: x :: ())) :: ()>);
+      IntegerZero . |- zeroNumber(#(zZero));
+      FloatZero . |- zeroNumber(~ (zero s));
+      Divide . |- division(/, /);
+      Remainder . |- division(%, mod);
+      DivideZero . | division(w, f), number(a), zeroNumber(b)
+        |- fault(W, w, a :: b :: (), all x. <Error :: (compound (evaluation_error :: zero_divisor :: ())) ::
+          (compound (context :: (compound (/ :: f :: #(zPos (Even (Odd (Zero)))) :: ())) :: x :: ())) :: ()>);
 
       -- A call.  A word without rewrites stays as it is, a function with too few inputs waits for the others, and one
       -- with too many is an error, where it is written before any of them is evaluated.
-      NoFunction . | not open(d), data(d, a), not part(a), shape(as, b), status(W, a, b, none) |- W ⊢ d to as gives c. p ↝ new us. '(a :: us) gives c. as values us by [] {q. q} p;
-      TooFew . | data(d, a), shape(as, b), status(W, a, b, more), chains(W, a, b, more, [], ts) |- W ⊢ d to as gives c. p ↝ new us. '(a holding us) gives c. as values us by ts {q. us giving c fit ts. q} p;
-      TooMany . | shape(as, b), status(W, a, b, fewer) |- W ⊢ a to as gives c. p ↝ later {q. stop} p;
-      TooManyValues . | shape(as, b), status(W, a, b, fewer) |- W ⊢ 'a to as gives c. p ↝ new us. as values us by [] {q. q} later {q. stop} p;
+      NoFunction . | not open(d), data(d, a), not part(a), shape(as, b), status(W, a, b, none) |- W ⊢ d to as gives c. p ↝ new us. '(a :: us) gives c. as values us recording () by [] {q. q} p;
+      TooFew . | data(d, a), shape(as, b), status(W, a, b, more), chains(W, a, b, more, [], ts) |- W ⊢ d to as gives c. p ↝ new us. new ks. '(a holding us checked-at ks) gives c. as values us recording ks by ts {q. ks giving c fit ts. q} p;
+      TooMany . | shape(as, b), status(W, a, b, fewer) |- W ⊢ a to as gives c. p ↝ later {q. too-many a with b} p;
+      TooManyValues . | shape(as, b), status(W, a, b, fewer) |- W ⊢ 'a to as gives c. p ↝ new us. as values us recording () by [] {q. q} later {q. too-many a with b} p;
+      Overapplied . | lengthOf(bs, n), arities(W, a, ks) |- W ⊢ too-many a with bs
+        → raise <Error :: (domain_error :: (function_input_arities :: a :: ks :: ()) :: #n :: ()) :: none :: ()>;
       Complete . | shape(as, b), status(W, a, b, same), chains(W, a, b, same, [], ts) |- W ⊢ a to as gives c. p
-        ↝ new us. as values us by ts {q. us giving c fit ts. q} later {q. a of us gives c. us giving c fit ts. q} p;
+        ↝ new us. new ks. as values us recording ks by ts {q. ks giving c fit ts. q} later {q. a of us gives c. ks giving c fit ts. q} p;
       -- An error of the call of a value is no result on its path, and the other paths go on; a process exit stops the run.
       CompleteValue . | shape(as, b), status(W, a, b, same), chains(W, a, b, same, [], ts) |- W ⊢ 'a to as gives c. p
-        ↝ new us. as values us by ts {q. us giving c fit ts. q} later {q. n <- all [] of {a of us gives c. us giving c fit ts. out q} error catch-error. fail} p;
-      Waiting . | marked(bs, cs), joined(cs, as, ds) |- W ⊢ (a holding bs) to as gives c. p ↝ a to ds gives c. p;
-      WaitingValue . | marked(bs, cs), joined(cs, as, ds) |- W ⊢ '(a holding bs) to as gives c. p ↝ 'a to ds gives c. p;
-      Part . |- part(a holding bs);
+        ↝ new us. new ks. as values us recording ks by ts {q. ks giving c fit ts. q} later {q. n <- all [] of {a of us gives c. ks giving c fit ts. out q} error catch-error. fail} p;
+      Waiting . | resume(bs, ks, cs), joined(cs, as, ds) |- W ⊢ (a holding bs checked-at ks) to as gives c. p ↝ a to ds gives c. p;
+      WaitingValue . | resume(bs, ks, cs), joined(cs, as, ds) |- W ⊢ '(a holding bs checked-at ks) to as gives c. p ↝ 'a to ds gives c. p;
+      Part . |- part(a holding bs checked-at ks);
+      -- The argument values alone determine equality and printing.
+      -- A resumed call can also reuse the views at which they were checked.
+      ResumePlain . | marked(bs, cs) |- resume(bs, (), cs);
+      ResumeHeld . | not snapshot(k), resume(bs, ks, cs) |- resume(b :: bs, k :: ks, 'b :: cs);
+      ResumeView . | resume(bs, ks, cs) |- resume(b :: bs, (viewed b in V) :: ks, (viewed b in V) :: cs);
       MarkedNone . |- marked((), ());
       MarkedMore . | marked(as, bs) |- marked(a :: as, 'a :: bs);
       JoinedNone . |- joined((), bs, bs);
@@ -252,9 +463,27 @@ Module PeTTa {
       ShapeNone . |- shape((), ());
       ShapeMore . | shape(as, bs) |- shape(a :: as, () :: bs);
       -- Inputs are evaluated one after another.  One that each declaration calls Atom is held.
-      NoValue . |- W ⊢ () values us by ts {q. ?h[q]} p ↝ () gives us. p;
-      AValue . | not held(ts), tails(ts, ds) |- W ⊢ a :: as values us by ts {q. ?h[q]} p ↝ new v. new vs. '(v :: vs) gives us. a gives v. later {q. ?h[q]} as values vs by ds {q. ?h[q]} p;
-      HeldValue . | held(ts), tails(ts, ds), data(a, b) |- W ⊢ a :: as values us by ts {q. ?h[q]} p ↝ new vs. '(b :: vs) gives us. as values vs by ds {q. ?h[q]} p;
+      -- The argument and its check see the same declarations, even
+      -- when a later argument or the body changes the space. The world
+      -- is immutable. Only checked calls retain a view for each input.
+      NoValue . |- W ⊢ () values us recording ks by ts {q. ?h[q]} p ↝ ks = (). () gives us. p;
+      PlainValue . |- W ⊢ a :: as values us recording ks by [] {q. ?h[q]} p
+        ↝ new v. new vs. '(v :: vs) gives us. a gives v. as values vs recording ks by [] {q. ?h[q]} p;
+      ResumedValue . | not held((m, ts)), tails((m, ts), ds)
+        |- W ⊢ (viewed a in V) :: as values us recording ks by (m, ts) {q. ?h[q]} p
+        ↝ new vs. new rest. '(a :: vs) gives us. ks = (viewed a in V) :: rest.
+          later {q. ?h[q]} as values vs recording rest by ds {q. ?h[q]} p;
+      AValue . | not snapshot(a), not held((m, ts)), tails((m, ts), ds)
+        |- W ⊢ a :: as values us recording ks by (m, ts) {q. ?h[q]} p
+        ↝ new v. new vs. new k. new rest. '(v :: vs) gives us. ks = k :: rest. a gives v.
+          later {q. remember v as k. ?h[q]} as values vs recording rest by ds {q. ?h[q]} p;
+      HeldValue . | held(ts), tails(ts, ds), data(a, b)
+        |- W ⊢ a :: as values us recording ks by ts {q. ?h[q]} p
+        ↝ new vs. new rest. '(b :: vs) gives us. ks = b :: rest. as values vs recording rest by ds {q. ?h[q]} p;
+      Remembered . |- W ⊢ remember v as k. p → k = (viewed v in W). p;
+      BuiltView . |- built(viewed a in V);
+      ViewTypes . | types(V, a, M) |- types(W, viewed a in V, M);
+      ViewKind . | kind(V, a, t) |- kind(W, viewed a in V, t);
       HeldOne . | holdsInput(m) |- held((m, []));
       HeldMore . | holdsInput(m), held(cs) |- held((m, cs));
       HoldsInput . |- holdsInput(<Atom :: ts>);
@@ -266,12 +495,31 @@ Module PeTTa {
 
       -- The rewrites of a function are tried one after another: its inputs meet the left side and what is expected meets
       -- the right one, and then it is done.  One without rewrites is data again.
-      Function . | shape(us, b), status(W, a, b, same), rewrites(W, a, b, [], M) |- W ⊢ a of us gives c. p → each n in M. use n of us gives c. p;
+      Function . | not adapter(a), shape(us, b), status(W, a, b, same), rewrites(W, a, b, [], M)
+        |- W ⊢ a of us gives c. p → scope {each n in M. use n of us gives c. out p};
+      ApplyAdapter . |- W ⊢ (guarded a by ts) of us gives c. p → tell! asks reduce of (a :: us) :: () gives c. p;
       Forgotten . | shape(us, b), status(W, a, b, w), [Name] w /= same |- W ⊢ a of us gives c. p → c = a :: us. p;
       UseAny . |- W ⊢ use all x. ?E[x] of us gives c. p → new x. use ?E['x] of us gives c. p;
-      UseOne . | data(a, d), not answers(W, d, us) |- W ⊢ use <= :: (a :: bs) :: b :: ()> of us gives c. p → bs values us by [] {q. q} b gives c. go p;
+      UseOne . | data(a, d), not answers(W, d, us), not resultArrow(W, d, us)
+        |- W ⊢ use <= :: (a :: bs) :: b :: ()> of us gives c. p → patterns bs meet us. b gives c. go p;
+      UseArrow . | data(a, d), resultArrow(W, d, us, ts)
+        |- W ⊢ use <= :: (a :: bs) :: b :: ()> of us gives c. p
+        → patterns bs meet us. new v. b gives v. go protect v by ts as c. p;
       -- One that is declared to answer with an Atom gives its right side as it stands, and a form takes its inputs as values.
-      AsItStands . | data(a, d), answers(W, d, us) |- W ⊢ use <= :: (a :: bs) :: b :: ()> of us gives c. p → bs values us by [] {q. q} quote :: b :: () gives c. go p;
+      AsItStands . | data(a, d), answers(W, d, us) |- W ⊢ use <= :: (a :: bs) :: b :: ()> of us gives c. p → patterns bs meet us. quote :: b :: () gives c. go p;
+      -- Only a named function in a clause head is a computation.
+      -- A form such as quote is a constructor here. The two arguments
+      -- of cons are patterns for the head and the tail of a cell.
+      NoPatterns . |- W ⊢ patterns () meet us. p ↝ us = (). p;
+      MorePatterns . |- W ⊢ patterns a :: as meet us. p ↝ new u. new vs. us = u :: vs. pattern a meets u. patterns as meet vs. p;
+      PatternAtom . | not list(a), data(a, d) |- W ⊢ pattern a meets u. p ↝ u = d. p;
+      CellPattern . |- cellPattern(cons :: a :: b :: ());
+      PatternCell . |- W ⊢ pattern (cons :: a :: b :: ()) meets u. p
+        ↝ new v. new vs. u = v :: vs. pattern a meets v. pattern b meets vs. p;
+      PatternCall . w:Name | function(W, w), not cellPattern(w :: as) |- patternCall(W, w :: as);
+      PatternComputed . | patternCall(W, a) |- W ⊢ pattern a meets u. p ↝ a gives u. p;
+      PatternData . | list(a), not cellPattern(a), not patternCall(W, a)
+        |- W ⊢ pattern a meets u. p ↝ patterns a meet u. p;
       UseForm . | marked(us, bs) |- W ⊢ use <takes! :: a :: as> of us gives c. p → a :: bs gives c. go p;
       EnterOne . |- W ⊢ code <a> gives c. p → a gives c. go p;
       EnterAny . |- W ⊢ code all x. ?E[x] gives c. p → new x. code ?E['x] gives c. p;
@@ -288,10 +536,22 @@ Module PeTTa {
       TakesForm . | program(s), size(as, bs, w) |- takes(s, <takes! :: a :: as>, a, bs, w);
       TakesAny . | fresh x:Atom in { takes(s, ?E[x], a, bs, w) } |- takes(s, all x. ?E[x], a, bs, w);
       OffersHere . | takes(s, m, a, bs, w) |- offers((W, m in s), a, bs, w);
+      OffersAdapter . | size(ts, () :: bs, w) |- offers(W, guarded a by ts, bs, w);
       -- A registered function with no callable arity keeps its arguments
       -- in a partial application until the program supplies an equation.
       OfferedPartial . | among(a, as) |- takes(&prelude, <arity-free! :: as>, a, bs, more);
       OffersBefore . | offers(W, a, bs, w) |- offers((W, m in s), a, bs, w);
+      -- Distinct input arities in increasing order for the exception.
+      ArityRule . | program(s), lengthOf(as, i) |- arity(s, <= :: (a :: as) :: b :: ()>, a, i);
+      ArityForm . | program(s), lengthOf(as, i) |- arity(s, <takes! :: a :: as>, a, i);
+      ArityAny . | fresh x:Atom in { arity(s, ?E[x], a, i) } |- arity(s, all x. ?E[x], a, i);
+      AritiesNone . |- arities(nothing, a, ());
+      AritiesSkip . | not arity(s, m, a), arities(W, a, ks) |- arities((W, m in s), a, ks);
+      AritiesAdd . | arity(s, m, a, i), arities(W, a, ks), includeArity(i, ks, ls) |- arities((W, m in s), a, ls);
+      IncludeFirst . |- includeArity(i, (), #i :: ());
+      IncludeAgain . |- includeArity(i, #i :: ks, #i :: ks);
+      IncludeBefore . | zLess(i, j, (tt)) |- includeArity(i, #j :: ks, #i :: #j :: ks);
+      IncludeAfter . | zLess(j, i, (tt)), includeArity(i, ks, ls) |- includeArity(i, #j :: ks, #j :: ls);
       NoRewrite . |- rewrites(nothing, a, bs, M, M);
       ARewrite . | takes(s, m, a, bs, same), rewrites(W, a, bs, (m, M), N) |- rewrites((W, m in s), a, bs, M, N);
       NotThis . | not takes(s, m, a, bs, same), rewrites(W, a, bs, M, N) |- rewrites((W, m in s), a, bs, M, N);
@@ -301,35 +561,93 @@ Module PeTTa {
       ReturnsNow . |- returns(<Atom :: ()>, ());
       ReturnsLater . | returns(<ts>, bs) |- returns(<a :: ts>, b :: bs);
 
+      -- When all declarations agree on a closed arrow result, retain a
+      -- declared callable as it is. An untyped callable must have exactly
+      -- the remaining arity. Its adapter goes through ordinary argument
+      -- and result checks, including on partial application.
+      IsAdapter . |- adapter(guarded a by ts);
+      ResultArrow . | chains(W, a, us, same, [], M), sameArrow(M, ts), groundAtom(ts)
+        |- resultArrow(W, a, us, ts);
+      SingleArrow . | rangeOf(m, ts) |- sameArrow((m, []), ts);
+      MoreArrows . | rangeOf(m, ts), sameArrow((n, M), ts) |- sameArrow((m, (n, M)), ts);
+      RangeHere . |- rangeOf(<(-> :: (t :: ts)) :: ()>, t :: ts);
+      RangeNext . | rangeOf(<b :: bs>, ts) |- rangeOf(<a :: b :: bs>, ts);
+      RangeAny . | fresh x:Atom in { rangeOf(?E[x], ts) } |- rangeOf(all x. ?E[x], ts);
+      Protects . | protectedValue(W, v, ts, u) |- W ⊢ protect v by ts as c. p → c = u. p;
+      Rejects . | not protectedValue(W, v, ts) |- W ⊢ protect v by ts as c. p → fail;
+      AlreadyTyped . | types(W, v, M), candidate(M, m), meets(W, m, < -> :: ts>)
+        |- protectedValue(W, v, ts, v);
+      NeedsAdapter . | declared(W, v, [], []), callableFor(W, v, ts)
+        |- protectedValue(W, v, ts, guarded v by ts);
+      CallableWord . w:Name | offers(W, w, us, same) |- callableFor(W, w, t :: us);
+      CallablePartial . w:Name | joined(bs, us, args), offers(W, w, args, same),
+          chains(W, w, args, same, [], M), compatible(W, M, bs, t :: us) |- callableFor(W, w holding bs checked-at ks, t :: us);
+      -- A declared partial must match both its captured inputs and
+      -- the requested suffix under one instantiation of its signature.
+      CompatibleUntyped . |- compatible(W, [], bs, ts);
+      CompatibleTyped . | candidate(M, m), residual(m, bs, ts, p), checked(W, p) |- compatible(W, M, bs, ts);
+      ResidualAny . | fresh x:Atom in { residual(?E[x], bs, ts, ?P[x]) }
+        |- residual(all x. ?E[x], bs, ts, new x. ?P[x]);
+      ResidualHere . |- residual(<us>, (), ts, us = ts. end);
+      ResidualNext . | residual(<us>, bs, ts, p), guard(b, u, p, q) |- residual(<u :: us>, b :: bs, ts, q);
+      RemainingAll . |- remainingTypes(ts, (), ts);
+      RemainingMore . | remainingTypes(ts, as, ds) |- remainingTypes(t :: ts, a :: as, ds);
+
       -- Keep the quantifiers of each declaration around its whole arrow.
       -- The argument and result modes are read from the literal signature.
       SignatureOne . |- signature(<: :: a :: (-> :: ts) :: ()>, a, <ts>);
       SignatureAny . | fresh x:Atom in { signature(?E[x], a, ?D[x]) }
         |- signature(all x. ?E[x], a, all x. ?D[x]);
-      ChainsNone . |- chains(nothing, a, bs, w, cs, cs);
+      ChainsNone . | not adapter(a) |- chains(nothing, a, bs, w, cs, cs);
+      ChainsAdapter . |- chains(nothing, guarded a by ts, bs, w, cs, (<ts>, cs));
       ChainsHere . | declares(s, m, a, bs, w), signature(m, a, n), chains(W, a, bs, w, (n, cs), ds)
         |- chains((W, m in s), a, bs, w, cs, ds);
       ChainsNot . | not declares(s, m, a, bs, w), chains(W, a, bs, w, cs, ds) |- chains((W, m in s), a, bs, w, cs, ds);
       DeclaresOne . | size(ts, () :: bs, w) |- declares(&self, <: :: a :: (-> :: ts) :: ()>, a, bs, w);
       DeclaresAny . | fresh x:Atom in { declares(s, ?E[x], a, bs, w) } |- declares(s, all x. ?E[x], a, bs, w);
 
-      -- A fit only asks for existence. Several witnesses for one tuple
-      -- must not run the function body or any of its effects several times.
-      Fits . | not unfit(W, us, c, ts) |- W ⊢ us giving c fit ts. p → p;
-      Misfits . | unfit(W, us, c, ts) |- W ⊢ us giving c fit ts. p → fail;
+      -- Closed inputs only ask for existence. A type declaration on a
+      -- pattern can also bind the caller's variables. Project each proof
+      -- back to the tuple and keep each distinct binding once.
+      IsSnapshot . |- snapshot(viewed v in V);
+      SubjectThen . |- subject(W, viewed v in V, V, v);
+      SubjectNow . | not snapshot(v) |- subject(W, v, W, v);
+      ArgumentsEnd . |- arguments((), ());
+      ArgumentsMore . | subject(nothing, k, V, v), arguments(ks, vs) |- arguments(k :: ks, v :: vs);
+      OpenList . | not groundAtom(a :: as) |- openList(a :: as);
+      OpenInput . | openList(v) |- openInput((viewed v in V) :: ks);
+      OpenLater . | openInput(ks) |- openInput(k :: ks);
+      InputBindings . | openInput(ks) |- openCheck(ks, c, (m, M));
+      ResultBindings . | openList(c) |- openCheck(ks, c, (m, M));
+      CheckBindings . | openCheck(ks, c, ts), arguments(ks, xs) |- W ⊢ ks giving c fit ts. p
+        → r <- all [] of {each m in ts. witness m on ks returning c for xs} error stop.
+          bindings r except [] for (xs :: c). p;
+      WitnessOne . | instance(m, ks, c, give <xs :: c>, q) |- W ⊢ witness m on ks returning c for xs → q;
+      BindingHere . | variants(W, m, n) |- seenBinding(W, m, (n, M));
+      BindingLater . | seenBinding(W, m, M) |- seenBinding(W, m, (n, M));
+      BindingsEnd . |- W ⊢ bindings [] except M for a. p → fail;
+      BindingsOld . | seenBinding(W, m, N) |- W ⊢ bindings (m, M) except N for a. p → bindings M except N for a. p;
+      BindingsNew . | not seenBinding(W, m, N) |- W ⊢ bindings (m, M) except N for a. p
+        → (atom m is a. p) | bindings M except (m, N) for a. p;
+      FitSubject . | subject(W, k, V, a)
+        |- W ⊢ k fits t. p → r <- all [] of {type-in V of a is t. out p} error stop. by-kind k t. p;
+      KindYes . | kind(W, k, u) |- W ⊢ by-kind k t. p → u = t. p;
+      KindNo . | not kind(W, k) |- W ⊢ by-kind k t. p → fail;
+      Fits . | not openCheck(us, c, ts), not unfit(W, us, c, ts) |- W ⊢ us giving c fit ts. p → p;
+      Misfits . | not openCheck(us, c, ts), unfit(W, us, c, ts) |- W ⊢ us giving c fit ts. p → fail;
       UnfitOne . | not accepted(W, us, c, m) |- unfit(W, us, c, (m, []));
       UnfitMore . | not accepted(W, us, c, m), unfit(W, us, c, ts) |- unfit(W, us, c, (m, ts));
-      Accepted . | instance(m, us, c, p), checked(W, p) |- accepted(W, us, c, m);
+      Accepted . | instance(m, us, c, end, p), checked(W, p) |- accepted(W, us, c, m);
 
       -- All occurrences of a bound type variable share one fresh name.
       -- Build the guards before any of them run, so a variable instantiated
       -- to Atom or %Undefined% does not change the mode of a later argument.
-      InstanceAny . | fresh x:Atom in { instance(?E[x], us, c, ?P[x]) }
-        |- instance(all x. ?E[x], us, c, new x. ?P[x]);
-      InstanceOne . | guards(us, ts, c, p) |- instance(<ts>, us, c, p);
-      CheckResult . | guard(c, b, end, p) |- guards((), b :: (), c, p);
-      CheckPart . |- guards((), a :: b :: ts, c, end);
-      CheckMore . | guards(as, ts, c, p), guard(a, b, p, q) |- guards(a :: as, b :: ts, c, q);
+      InstanceAny . | fresh x:Atom in { instance(?E[x], us, c, k, ?P[x]) }
+        |- instance(all x. ?E[x], us, c, k, new x. ?P[x]);
+      InstanceOne . | guards(us, ts, c, k, p) |- instance(<ts>, us, c, k, p);
+      CheckResult . | guard(c, b, k, p) |- guards((), b :: (), c, k, p);
+      CheckPart . |- guards((), a :: b :: ts, c, k, k);
+      CheckMore . | guards(as, ts, c, k, p), guard(a, b, p, q) |- guards(a :: as, b :: ts, c, k, q);
       UncheckedAny . |- unchecked(%Undefined%);
       UncheckedHole . |- unchecked(_);
       GuardAny . | unchecked(t) |- guard(a, t, p, p);
@@ -357,6 +675,12 @@ Module PeTTa {
       OfTrue . |- intrinsic(true, Bool);
       OfFalse . |- intrinsic(false, Bool);
       OfVariable . | not built(a) |- types(W, a, ((all t. <t>), []));
+      OfCompound . | declared(W, compound a, [], M), orUnknown(M, N) |- types(W, compound a, N);
+      OfSpace . | declared(W, & i, [], M), orUnknown(M, N) |- types(W, & i, N);
+      -- A partial value does not inherit the arrow of its creator.
+      OfHeld . | not adapter(a), declared(W, a holding as checked-at ks, [], M), orUnknown(M, N) |- types(W, a holding as checked-at ks, N);
+      OfAdapter . |- types(W, guarded a by ts, (< -> :: ts>, []));
+      OfAdapterPart . | remainingTypes(ts, as, ds) |- types(W, (guarded a by ts) holding as checked-at ks, (< -> :: ds>, []));
       OfIntrinsic . | intrinsic(a, b) |- types(W, a, (<b>, []));
       OfWord . w:Name | not intrinsic(w), declared(W, w, [], M), orUnknown(M, N) |- types(W, w, N);
       UnknownType . |- orUnknown([], (<%Undefined%>, []));
@@ -410,23 +734,10 @@ Module PeTTa {
       -- function, too.
       Placed . s:Place |- host(W, place, s :: (), s);
       Length . | lengthOf(as, i) |- host(W, length, as :: (), #i);
-      -- Source strings and decimal results share the same UTF-8 bytes.
-      Spelled . |- spelling((bytes t), t);
-      ReprInteger . | decimal(i, t) |- host(W, repr, #i :: (), $(bytes t));
-      DecimalZero . | decimalDigits((Zero), (tNil), t) |- decimal((zZero), t);
-      DecimalPos . | decimalDigits(d, (tNil), t) |- decimal((zPos d), t);
-      DecimalNeg . | decimalDigits(d, (tNil), t)
-        |- decimal((zNeg d), (tCons (byte (Off) (Off) (On) (Off) (On) (On) (Off) (On)) t));
-      DecimalDigit . | divModDigits(d, (Even (Odd (Even (Odd (Zero))))), q, r),
-        digitByte(r, b), decimalRest(q, (tCons b tail), t) |- decimalDigits(d, tail, t);
-      DecimalEnd . |- decimalRest((Zero), t, t);
-      DecimalMore . | [Digits] d /= (Zero), decimalDigits(d, tail, t) |- decimalRest(d, tail, t);
-      -- Decimal remainders 0 to 9 have ASCII codes 0x30 to 0x39.
-      DigitByte . | splitBit(d, a, i), splitBit(i, b, j), splitBit(j, c, k), splitBit(k, e, (Zero))
-        |- digitByte(d, (byte (Off) (Off) (On) (On) e c b a));
-      SplitZero . |- splitBit((Zero), (Off), (Zero));
-      SplitEven . |- splitBit((Even d), (Off), d);
-      SplitOdd . |- splitBit((Odd d), (On), d);
+      Repr . | render(a, (tNil), t) |- host(W, repr, a :: (), $(bytes t));
+      RenderPartial . | render(partial :: f :: as :: (), tail, t) |- render(f holding as checked-at ks, tail, t);
+      RenderCompound . | render(a, tail, t) |- render(compound a, tail, t);
+      RenderCell . | not closedList(as), render(cons :: a :: as :: (), tail, t) |- render(a :: as, tail, t);
       Known . | built(a) |- host(W, known, a :: (), a);
       Removable . | built(a), not headless(a) |- host(W, removable, a :: (), a);
       Headless . | not built(a) |- headless(= :: a :: b :: ());
@@ -439,6 +750,8 @@ Module PeTTa {
       NotPositive . | not number(a) |- host(W, positive, a :: (), false);
       IsNumber . |- number(#i);
       IsFloat . |- number(~ x);
+      PreferFloat . |- host(W, tied-number, ~ x :: b :: (), ~ x);
+      OtherNumber . |- host(W, tied-number, #i :: b :: (), b);
       -- Exact integral quotients stay integers. A nonintegral quotient
       -- uses the two converted operands in the ordinary arithmetic mode.
       ExactQuotient . | zExactDiv(i, j, (zSome n)) |- host(W, /, #i :: #j :: (), #n);
@@ -455,8 +768,8 @@ Module PeTTa {
       EqualNumber . | sameNumber(a, b) |- identical(W, a, b);
       EqualCons . | [Atom] (a :: as) /= (b :: bs), identical(W, a, b), identical(W, as, bs)
         |- identical(W, a :: as, b :: bs);
-      EqualHeld . | [Atom] (a holding as) /= (b holding bs), identical(W, a, b), identical(W, as, bs)
-        |- identical(W, a holding as, b holding bs);
+      EqualHeld . | [Atom] (a holding as checked-at ks) /= (b holding bs checked-at ls), identical(W, a, b), identical(W, as, bs)
+        |- identical(W, a holding as checked-at ks, b holding bs checked-at ls);
       -- The order of atoms: numbers, texts, (), words, lists.
       OrderLess . | before(a, b) |- host(W, order, a :: b :: (), less);
       OrderMore . | before(b, a) |- host(W, order, a :: b :: (), more);
@@ -473,25 +786,16 @@ Module PeTTa {
       RankWord . w:Name |- rank(w, (zPos (Odd (Odd (Zero)))));
       RankString . |- rank($w, (zPos (Odd (Zero))));
       RankCons . |- rank(a :: as, (zPos (Even (Even (Odd (Zero))))));
-      -- A name comes with its UTF-8 bytes. Compare at the first differing
-      -- byte. A strict prefix precedes every extension of it.
-      BeforeExtension . |- textBefore((tNil), (tCons c ys));
-      BeforeAtByte . | byteBefore(c, d) |- textBefore((tCons c xs), (tCons d ys));
-      BeforeAfterByte . | textBefore(xs, ys) |- textBefore((tCons c xs), (tCons c ys));
-      ByteBefore . | byteDigits(c, i), byteDigits(d, j), cmpDigits(i, j, (cLt)) |- byteBefore(c, d);
-      ByteDigits . | follows(b7, (Zero), d7), follows(b6, d7, d6), follows(b5, d6, d5), follows(b4, d5, d4),
-        follows(b3, d4, d3), follows(b2, d3, d2), follows(b1, d2, d1), follows(b0, d1, d0)
-        |- byteDigits((byte b7 b6 b5 b4 b3 b2 b1 b0), d0);
       -- Structural predicates on evaluated atoms.
       IsVarYes . | not built(a) |- host(W, is-var, a :: (), true);
       IsVarNo . | built(a) |- host(W, is-var, a :: (), false);
-      ClosedNil . |- closedList(());
-      ClosedCons . | closedList(as) |- closedList(a :: as);
       IsExprYes . | closedList(a) |- host(W, is-expr, a :: (), true);
       IsExprNo . | not closedList(a) |- host(W, is-expr, a :: (), false);
       GroundBasic . s:Basic |- groundAtom(s);
       GroundCons . | groundAtom(a), groundAtom(as) |- groundAtom(a :: as);
-      GroundHeld . | groundAtom(a), groundAtom(as) |- groundAtom(a holding as);
+      GroundHeld . | groundAtom(a), groundAtom(as) |- groundAtom(a holding as checked-at ks);
+      GroundAdapter . | groundAtom(a), groundAtom(ts) |- groundAtom(guarded a by ts);
+      GroundCompound . | groundAtom(a) |- groundAtom(compound a);
       IsGroundYes . | groundAtom(a) |- host(W, is-ground, a :: (), true);
       IsGroundNo . | not groundAtom(a) |- host(W, is-ground, a :: (), false);
       -- A space is a runtime space handle or a symbol whose UTF-8 spelling starts with '&' (0x26).
@@ -502,6 +806,36 @@ Module PeTTa {
       IsSpaceWordYes . w:Name | spelling(w, x), spaceText(x) |- host(W, is-space, w :: (), true);
       IsSpaceWordNo . w:Name | spelling(w, x), not spaceText(x) |- host(W, is-space, w :: (), false);
       IsSpaceOther . | not named(a), not spaceHandle(a) |- host(W, is-space, a :: (), false);
+      -- Private state-cell space and valid PeTTa state names (symbols and ()).
+      CellPlace . |- host(W, cells!, (), cell-space);
+      StateNameWord . w:Name |- host(W, state-name, w :: (), w);
+      StateNameNil . |- host(W, state-name, () :: (), ());
+      -- Non-binding rational-tree unifiability (=?).
+      -- Nominal process variables are never mutated; local bindings live in E
+      -- and visited compound pairs in V terminate cycles.
+      DerefBuilt . | built(a) |- deref(E, a, a);
+      DerefBound . | not built(a), boundIn(E, a, b), deref(E, b, c) |- deref(E, a, c);
+      DerefFree . | not built(a), not boundIn(E, a) |- deref(E, a, a);
+      BoundHere . |- boundIn((pair a b E), a, b);
+      BoundLater . | [Atom] x /= a, boundIn(E, x, b) |- boundIn((pair a c E), x, b);
+      SeenHere . |- seenPair((pair a b V), a, b);
+      SeenLater . | seenPair(V, a, b) |- seenPair((pair c d V), a, b);
+      UnifyDone . |- unifiable(no-pairs, E, V);
+      UnifyNext . | deref(E, a, x), deref(E, b, y), unifyPair(x, y, Q, E, V) |- unifiable((pair a b Q), E, V);
+      UnifySame . | unifiable(Q, E, V) |- unifyPair(x, x, Q, E, V);
+      UnifyLeftVar . | not built(x), [Atom] x /= y, unifiable(Q, (pair x y E), V) |- unifyPair(x, y, Q, E, V);
+      UnifyRightVar . | built(x), not built(y), unifiable(Q, (pair y x E), V) |- unifyPair(x, y, Q, E, V);
+      UnifySeen . | built(x), built(y), [Atom] x /= y, seenPair(V, x, y), unifiable(Q, E, V) |- unifyPair(x, y, Q, E, V);
+      UnifyCompound . | [Atom] a /= b, not seenPair(V, compound a, compound b),
+          unifiable((pair a b Q), E, (pair (compound a) (compound b) V)) |- unifyPair(compound a, compound b, Q, E, V);
+      UnifyCons . | [Atom] (h1 :: t1) /= (h2 :: t2), not seenPair(V, h1 :: t1, h2 :: t2),
+          unifiable((pair h1 h2 (pair t1 t2 Q)), E, (pair (h1 :: t1) (h2 :: t2) V))
+        |- unifyPair(h1 :: t1, h2 :: t2, Q, E, V);
+      UnifyHeld . | [Atom] (f1 holding as1 checked-at ks) /= (f2 holding as2 checked-at ls), not seenPair(V, f1 holding as1 checked-at ks, f2 holding as2 checked-at ls),
+          unifiable((pair f1 f2 (pair as1 as2 Q)), E, (pair (f1 holding as1 checked-at ks) (f2 holding as2 checked-at ls) V))
+        |- unifyPair(f1 holding as1 checked-at ks, f2 holding as2 checked-at ls, Q, E, V);
+      UnifiableYes . | unifiable((pair a b no-pairs), no-pairs, no-pairs) |- host(W, =?, a :: b :: (), true);
+      UnifiableNo . | not unifiable((pair a b no-pairs), no-pairs, no-pairs) |- host(W, =?, a :: b :: (), false);
       -- The kind of an atom: a function is Grounded.
       KindFunction . | function(W, w) |- kind(W, w, Grounded);
       KindSymbol . | not function(W, w) |- kind(W, w, Symbol);

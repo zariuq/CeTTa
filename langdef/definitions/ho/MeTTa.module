@@ -19,6 +19,7 @@ Module MeTTa {
       Place . s:Place |- s : Basic;
       Numeral . z:Z |- "#" z : Basic;
       Floating . f:Float |- "~" f : Basic;
+      StringBytes . t:Text |- "bytes" t : Name;
       Text . t:Name |- "$" t : Basic;
       Nil . |- "()" : Basic;
       Basic . c:Basic |- c : Atom;
@@ -87,7 +88,15 @@ Module MeTTa {
       integral(Float) -> (Z); smaller(Atom, Atom) -> (Bool);
       containsFloat(Atom); unstatedFloat(Name); openFloat(Name, Atom);
       listed(World, Name, Atom); among(Atom, Atom); size(Atom, Atom) -> (Name);
-      lengthOf(Atom) -> (Z);
+      lengthOf(Atom) -> (Z); closedList(Atom);
+      spelling(Name) -> (Text);
+      render(Atom, Text) -> (Text); renderTail(Atom, Text) -> (Text);
+      quotedText(Text, Text) -> (Text); needsEscape(Byte);
+      blank() -> (Byte); leftParen() -> (Byte); rightParen() -> (Byte);
+      doubleQuote() -> (Byte); backslash() -> (Byte);
+      decimal(Z) -> (Text); decimalDigits(Digits, Text) -> (Text); decimalRest(Digits, Text) -> (Text);
+      digitByte(Digits) -> (Byte); splitBit(Digits) -> (Bit, Digits);
+      textBefore(Text, Text); byteBefore(Byte, Byte); byteDigits(Byte) -> (Digits);
     }
     Inferences {
       leaf ::= _ "⊢" _ "→" _;
@@ -254,6 +263,54 @@ Module MeTTa {
       OpenLess . |- unstatedFloat(<);
       Minus . | zSub(i, i1, i2) |- host(W, -, #i :: #i1 :: (), #i2);
       Times . | zMul(i, i1, i2) |- host(W, *, #i :: #i1 :: (), #i2);
+      -- A name comes with its UTF-8 bytes. Compare at the first differing
+      -- byte. A strict prefix precedes every extension of it.
+      BeforeExtension . |- textBefore((tNil), (tCons c ys));
+      BeforeAtByte . | byteBefore(c, d) |- textBefore((tCons c xs), (tCons d ys));
+      BeforeAfterByte . | textBefore(xs, ys) |- textBefore((tCons c xs), (tCons c ys));
+      ByteBefore . | byteDigits(c, i), byteDigits(d, j), cmpDigits(i, j, (cLt)) |- byteBefore(c, d);
+      ByteDigits . | follows(b7, (Zero), d7), follows(b6, d7, d6), follows(b5, d6, d5), follows(b4, d5, d4),
+        follows(b3, d4, d3), follows(b2, d3, d2), follows(b1, d2, d1), follows(b0, d1, d0)
+        |- byteDigits((byte b7 b6 b5 b4 b3 b2 b1 b0), d0);
+      ClosedNil . |- closedList(());
+      ClosedCons . | closedList(as) |- closedList(a :: as);
+      -- Source strings and decimal results share the same UTF-8 bytes.
+      Spelled . |- spelling((bytes t), t);
+      -- Render in front of a suffix, so a list is written once in order.
+      RenderInteger . | decimal(i, t), textAppend(t, rest, out) |- render(#i, rest, out);
+      RenderWord . w:Name | spelling(w, t), textAppend(t, rest, out) |- render(w, rest, out);
+      RenderNil . | leftParen(l), rightParen(r) |- render((), tail, (tCons l (tCons r tail)));
+      RenderList . | closedList(as), leftParen(l), renderTail(as, tail, t), render(a, t, u)
+        |- render(a :: as, tail, (tCons l u));
+      RenderEnd . | rightParen(r) |- renderTail((), tail, (tCons r tail));
+      RenderMore . | blank(b), renderTail(as, tail, t), render(a, t, u) |- renderTail(a :: as, tail, (tCons b u));
+      RenderString . | doubleQuote(q), quotedText(t, (tCons q tail), u)
+        |- render($(bytes t), tail, (tCons q u));
+      QuotedEnd . |- quotedText((tNil), t, t);
+      QuotedByte . | not needsEscape(b), quotedText(t, tail, u) |- quotedText((tCons b t), tail, (tCons b u));
+      QuotedEscape . | needsEscape(b), backslash(s), quotedText(t, tail, u)
+        |- quotedText((tCons b t), tail, (tCons s (tCons b u)));
+      EscapeQuote . | doubleQuote(b) |- needsEscape(b);
+      EscapeSlash . | backslash(b) |- needsEscape(b);
+      Blank . |- blank((byte (Off) (Off) (On) (Off) (Off) (Off) (Off) (Off)));
+      LeftParen . |- leftParen((byte (Off) (Off) (On) (Off) (On) (Off) (Off) (Off)));
+      RightParen . |- rightParen((byte (Off) (Off) (On) (Off) (On) (Off) (Off) (On)));
+      DoubleQuote . |- doubleQuote((byte (Off) (Off) (On) (Off) (Off) (Off) (On) (Off)));
+      Backslash . |- backslash((byte (Off) (On) (Off) (On) (On) (On) (Off) (Off)));
+      DecimalZero . | decimalDigits((Zero), (tNil), t) |- decimal((zZero), t);
+      DecimalPos . | decimalDigits(d, (tNil), t) |- decimal((zPos d), t);
+      DecimalNeg . | decimalDigits(d, (tNil), t)
+        |- decimal((zNeg d), (tCons (byte (Off) (Off) (On) (Off) (On) (On) (Off) (On)) t));
+      DecimalDigit . | divModDigits(d, (Even (Odd (Even (Odd (Zero))))), q, r),
+        digitByte(r, b), decimalRest(q, (tCons b tail), t) |- decimalDigits(d, tail, t);
+      DecimalEnd . |- decimalRest((Zero), t, t);
+      DecimalMore . | [Digits] d /= (Zero), decimalDigits(d, tail, t) |- decimalRest(d, tail, t);
+      -- Decimal remainders 0 to 9 have ASCII codes 0x30 to 0x39.
+      DigitByte . | splitBit(d, a, i), splitBit(i, b, j), splitBit(j, c, k), splitBit(k, e, (Zero))
+        |- digitByte(d, (byte (Off) (Off) (On) (On) e c b a));
+      SplitZero . |- splitBit((Zero), (Off), (Zero));
+      SplitEven . |- splitBit((Even d), (Off), d);
+      SplitOdd . |- splitBit((Odd d), (On), d);
       SameAtom . |- identical(W, a, a);
       Equals . | identical(W, a, b), truth((tt), d) |- host(W, ==, a :: b :: (), d);
       Differs . | not identical(W, a, b), truth((ff), d) |- host(W, ==, a :: b :: (), d);

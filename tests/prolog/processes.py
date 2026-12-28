@@ -10,6 +10,7 @@ With --swipl the same programs run on SWI-Prolog, which must do what is listed h
 """
 import argparse
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -236,6 +237,117 @@ def talk(start):
     return seen, status
 
 
+# The program must publish 'ready' before we offer the rest of the input.
+# This tests progress even if the program runs on a single processor.
+CHILD_READ = """
+    thread_create((thread_send_message(main, reading), %s, thread_send_message(main, got(X))), T),
+    thread_get_message(reading), writeln(ready), flush_output,
+    thread_join(T, true), thread_get_message(got(V)), writeln(V)"""
+PARENT_READ = """
+    thread_create((thread_get_message(go), writeln(ready), flush_output), T),
+    thread_send_message(T, go), %s, thread_join(T, true), writeln(X)"""
+WAIT_INPUT = "wait_for_input([user_input], X, infinite)"
+# name: goal, bytes available at entry, bytes supplied after 'ready', remaining output
+READS = {
+    "a worker reading a partial term": (
+        CHILD_READ % "read(X)", b"pair(a,", b"b).\n", "pair(a,b)\n"),
+    "a worker reading a split character": (
+        CHILD_READ % "get_code(X)", b"\xe2", b"\x96\xb6", "9654\n"),
+    "a worker copying a fixed length": (
+        CHILD_READ % "with_output_to(string(X), copy_stream_data(user_input, current_output, 5))",
+        b"ab", b"cdef", "abcde\n"),
+    "a worker waiting for input": (
+        CHILD_READ % WAIT_INPUT, b"", b"x", "[user_input]\n"),
+    "the caller waiting for input": (
+        PARENT_READ % "wait_for_input([0,user_input], X, infinite)", b"", b"x",
+        "[0,user_input]\n"),
+    "an engine waiting for input": (
+        PARENT_READ % "(engine_create(Y, read(Y), E), engine_next(E, X), engine_destroy(E))",
+        b"", b"ok.\n", "ok\n"),
+    "two callers while an engine awaits input": (
+        "engine_create(_, (engine_fetch(A),thread_send_message(main,reading),read(X),"
+        "engine_yield(A-X),engine_fetch(B),engine_yield(B)),E),"
+        "thread_create(engine_post(E,first,first-ok),T),thread_get_message(reading),"
+        "thread_create((thread_send_message(main,trying),engine_post(E,second,second)),U),"
+        "thread_get_message(trying),garbage_collect,writeln(ready),flush_output,"
+        "thread_join(T,true),thread_join(U,true),engine_destroy(E),writeln(joined)",
+        b"o", b"k.\n", "joined\n"),
+    "the first ready answer cancels the waiter": (
+        "first_solution(X, [(wait_for_input([user_input], _, infinite), X = blocked), X = ready], []), "
+        "writeln(X), flush_output", b"", b"", ""),
+    "a signal does not discard the unfinished read": (
+        "thread_create((thread_get_message(go), "
+        "thread_signal(main, (garbage_collect, writeln(ready), flush_output))), T), "
+        "thread_send_message(T, go), read(X), writeln(X), thread_join(T, true)",
+        b"f(", b"x).\n", "f(x)\n"),
+    "an exception cancels a waiting read": (
+        "thread_create((thread_send_message(main, reading), read(_)), T), thread_get_message(reading), "
+        "thread_signal(T, throw(stopped)), thread_join(T, exception(stopped)), writeln(ready), "
+        "flush_output", b"", b"", ""),
+    "a cancelled input wait leaves the stream open": (
+        "thread_create((thread_send_message(main, reading), wait_for_input([user_input], _, infinite)), T), "
+        "thread_get_message(reading), thread_signal(T, throw(stopped)), "
+        "thread_join(T, exception(stopped)), writeln(ready), flush_output, read(X), writeln(X)",
+        b"", b"ok.\n", "ok\n"),
+    "a reader retains the stream timeout": (
+        CHILD_READ % "(set_stream(user_input, timeout(0.01)), catch(read(_), error(X,_), true))",
+        b"", b"", "timeout_error(read,user_input)\n"),
+}
+
+
+def read_after_notice(start, prefix, suffix):
+    with subprocess.Popen(start, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, bufsize=0) as run:
+        try:
+            if prefix:
+                run.stdin.write(prefix)
+            if not select.select([run.stdout], [], [], 10)[0]:
+                return "no notice"
+            notice = run.stdout.readline()
+            # Keep the pipe open for tests where a timeout or cancellation
+            # must happen before the program exits.
+            if not suffix:
+                run.wait(timeout=10)
+            out, errors = run.communicate(suffix, timeout=10)
+            if run.returncode:
+                return run.returncode, errors.decode(errors="replace")
+            return (notice + out).decode()
+        finally:
+            if run.poll() is None:
+                run.kill()
+
+
+# Do not read the pipe until a different execution has reported on
+# the other stream. A large term crosses several output boundaries.
+WRITES = {
+    "padding": ("tab(262153),write(end)", b" " * 262153 + b"end"),
+    "term": ("numlist(1,27000,L),writeq(L)",
+             ("[" + ",".join(map(str, range(1, 27001))) + "]").encode()),
+    "characters": (
+        "length(L,30000),maplist(=(30028),L),string_codes(S,L),"
+        "open_string(S,P),copy_stream_data(P,user_output,26747),close(P)",
+        "界".encode() * 26747),
+}
+
+
+def write_after_notice(start, want):
+    with subprocess.Popen(start, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          stdin=subprocess.DEVNULL, bufsize=0) as run:
+        try:
+            if not select.select([run.stderr], [], [], 10)[0]:
+                return "no notice"
+            notice = run.stderr.readline()
+            out, errors = run.communicate(timeout=10)
+            if run.returncode or notice != b"ready\n" or errors:
+                return run.returncode, notice, errors[:200]
+            if out != want:
+                return f"{len(out)} bytes, expected {len(want)}, ending in {out[-20:]!r}"
+            return "ready and correct"
+        finally:
+            if run.poll() is None:
+                run.kill()
+
+
 def killed(start, path):
     """The lines that a file has when the program that writes it is killed."""
     with open(path, "wb") as output:
@@ -286,6 +398,37 @@ def main():
             run = subprocess.run(started(how, program, arguments), input=given.encode(),
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
             wrong += check(name, (output, status), (run.stdout.decode(), run.returncode))
+        for name, (goal, prefix, suffix, want) in READS.items():
+            if args.name and name not in args.name:
+                continue
+            count += 1
+            program = ":- use_module(library(thread)).\n" + SCRIPT + "main(_) :- " + goal + ".\n"
+            got = read_after_notice(started("program", program), prefix, suffix)
+            wrong += check(name, "ready\n" + want, got)
+        notice = "thread_get_message(writing),writeln(user_error,ready),flush_output(user_error)"
+        for kind, (write, want) in WRITES.items():
+            for child in (True, False):
+                name = ("worker" if child else "caller") + " writing " + kind
+                if args.name and name not in args.name:
+                    continue
+                count += 1
+                writer = "thread_send_message(" + ("main" if child else "T") + ",writing)," + write + ",flush_output"
+                first, second = (writer, notice) if child else (notice, writer)
+                program = (SCRIPT + "main(_) :- thread_create((" + first + "),T)," +
+                           second + ",thread_join(T,true).\n")
+                wrong += check(name, "ready and correct", write_after_notice(started("program", program), want))
+        name = "two callers while an engine awaits output"
+        if not args.name or name in args.name:
+            count += 1
+            write, want = WRITES["padding"]
+            program = (SCRIPT + "main(_) :- engine_create(_, (engine_fetch(A),"
+                       "thread_send_message(main,writing)," + write + ",flush_output,"
+                       "engine_yield(A),engine_fetch(B),engine_yield(B)),E),"
+                       "thread_create(engine_post(E,first,first),T),thread_get_message(writing),"
+                       "thread_create((thread_send_message(main,trying),engine_post(E,second,second)),U),"
+                       "thread_get_message(trying),writeln(user_error,ready),flush_output(user_error),"
+                       "thread_join(T,true),thread_join(U,true),engine_destroy(E).\n")
+            wrong += check(name, "ready and correct", write_after_notice(started("program", program), want))
         if not args.name:
             count += 4
             wrong += check("a conversation", (["ready\n", "one\n", "resttwo\n", "rest"], 0),

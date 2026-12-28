@@ -1,0 +1,50 @@
+; A domain provided by a place is ordinary data, including at a dynamic head.
+(= (wrap-domain $domain $body) (Lam $domain (Lam $domain $body)))
+(= (body-of (Lam $_dom $body)) $body)
+(= (mk $tag $d $b) ($tag $d $b))
+(= (under $d $x)
+   (let* (($t (wrap-domain $d $x))
+          ($u (body-of $t))
+          ((Lam $type $b) $u))
+     (seen $type $b)))
+!(under Nat 4)
+!(under () ())
+!(under (Sort 1) (Pair () 7))
+!(let $head Lam (mk $head Nat 2))
+!(let ($d $v) (decons-atom (nat 4 7))
+   (let (Lam $_d $items) (mk Lam $d $v) (seen $items)))
+!(let $d (Ty Bool)
+   (case (mk Lam $d 2) (((Lam (Ty $t) $x) (seen $t $x)))))
+
+; A repeated domain is a constraint even when several answers are returned.
+(= (when-same (Lam $d (Lam $d $p))) (Same $p))
+!(collapse (when-same (wrap-domain Name (superpose (red blue red)))))
+!(collapse (let (Lam $d (Lam $d $q)) (Lam Name (Lam Bool blue)) $q))
+!(collapse (let* (($x (superpose (5 6)))
+                   ($y (under (Sort $x) (+ 1 $x))))
+             (case $y (((seen (Sort $n) $z) (Answer $n $z))))))
+
+; Bindings crossing a space and a state retain data. A later branch cannot
+; cause an earlier state update to be evaluated a second time.
+!(let* (($s (new-state 0)) ($v (new-space))
+        ($h (wrap-domain (Ty Nat) 9))
+        ($_one (add-atom $v (entry $h))) ($_two (change-state! $s $h))
+        ($w (match $v (entry $k) $k)) ($r (get-state $s)))
+   (answers (body-of $w) (body-of $r)))
+!(let* (($r (new-state 0))
+        ($_one (change-state! $r (+ 1 (get-state $r))))
+        ($x (superpose (4 5)))
+        ($v (under $x $x)))
+   (answers $v (get-state $r)))
+
+; Returning an error leaves its argument unevaluated but resolves the bound names.
+(= (miss $v)
+   (case $v
+     (((Error $ctx $msg) (Error $ctx $msg))
+      ($bad (Error (step $bad) "expected state")))))
+!(collapse (miss not-a-state))
+!(collapse (miss (Error boom msg)))
+!(collapse (case (invalid receipt) (($bad (Error (step $bad) rejected)))))
+!(collapse (let $v invalid (Error (step $v) invalid)))
+!(collapse (let* (($v x) ($w y)) (Error (step $v $w) (failed $w))))
+!(collapse (case (bad value) (((bad $v) (let $next (step $v) (Error $next (failed $v)))))))

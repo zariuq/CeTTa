@@ -2,7 +2,10 @@
  * predicates and a dict for those with dict in their names; the writers take both. */
 :- module(json, [
     json_read/2, json_read/3, json_read_dict/2, json_read_dict/3, atom_json_term/3, atom_json_dict/3,
-    json_write/2, json_write/3, json_write_dict/2, json_write_dict/3, is_json_term/1, is_json_term/2]).
+    json_write/2, json_write/3, json_write_dict/2, json_write_dict/3, is_json_term/1, is_json_term/2,
+    json/4]).
+:- use_module(library(quasi_quotations)).
+:- quasi_quotation_syntax(json).
 :- autoload(library(lists), [reverse/2]).
 :- autoload(library(option), [select_option/4]).
 
@@ -66,15 +69,23 @@ last_of([Name-Value|Given], Key, Last0, Last) :-
 kind(term, [null- @(null), true- @(true), false- @(false), value_string_as-atom]).
 kind(dict, [null-null, true-true, false-false, value_string_as-string]).
 
-/* Reading. The options go with in/8: null, true and false, the kind of a text, whether numbers may be
- * infinite, term or dict, whether the stream knows its place, and whether it can go back to one.
+/* Reading. The options go with in/9: null, true and false, the kind of a text, whether numbers may be
+ * infinite, term or dict, whether the stream knows its place, whether it can go back to one,
+ * and which variables a quotation can use.
  * Nothing behind the value is taken from the stream. */
 json_read(Stream, Term) :- json_read(Stream, Term, []).
 json_read(Stream, Term, Options) :- read_as(term, Stream, Term, Options).
 json_read_dict(Stream, Dict) :- json_read_dict(Stream, Dict, []).
 json_read_dict(Stream, Dict, Options) :- read_as(dict, Stream, Dict, Options).
 
-read_as(Kind, Stream, Term, Options) :-
+% Only a variable explicitly listed as a syntax argument may occur as
+% a value. Keep the enclosing sentence's variable identities and order.
+json(Content, Args, Names, Value) :-
+    quasi_quotations:'$quotation_names'(Names,Args,Visible),
+    with_quasi_quotation_input(Content,Stream,read_as(dict,Stream,Value,[],quoted(Visible))).
+
+read_as(Kind, Stream, Term, Options) :- read_as(Kind, Stream, Term, Options, plain).
+read_as(Kind, Stream, Term, Options, Variables) :-
     kind(Kind, Constants),
     '$append'(Constants, [end_of_file-error, non_finite-error, tag-'', default_tag-(#)], Known),
     checked(Options, option_type, Known, [Null, True, False, Text, End, Finite, Tag, Default]),
@@ -84,7 +95,7 @@ read_as(Kind, Stream, Term, Options) :-
     next(Stream, illegal_json, C),
     (   C =:= -1
     ->  ( End == error -> wrong(Stream, unexpected_end_of_file) ; Term = End )
-    ;   In = in(Null, True, False, Text, Finite, Kind, Placed, Returns),
+    ;   In = in(Null, True, False, Text, Finite, Kind, Placed, Returns, Variables),
         value(C, Stream, In, Term0, Objects, []), reverse(Objects, OuterFirst),
         catch(dicts(OuterFirst, Tag, Default), error(duplicate_key(_), _),
             dicts(Objects, Tag, Default)),
@@ -143,7 +154,17 @@ value(0'N, Stream, In, Value, Os, Os) :- arg(5, In, json5), !,
 value(0'I, Stream, In, Value, Os, Os) :- arg(5, In, json5), !,
     rest(`nfinity`, Stream, 'Infinity'), Value is inf.
 value(C, Stream, In, Value, Os, Os) :- begins_number(C), !, last_number(C, Stream, In, Value).
+value(C, Stream, In, Value, Os, Os) :-
+    arg(9,In,quoted(Names)),code_type(C,prolog_var_start),!,
+    name_suffix(Stream,Codes),atom_codes(Name,[C|Codes]),
+    ( memberchk(Name=Value,Names) -> true ; wrong(Stream,non_existing_var(Name,Names)) ).
 value(_, Stream, _, _, _, _) :- wrong(Stream, illegal_json).
+
+name_suffix(Stream,Codes) :-
+    peek_code(Stream,C),
+    ( C >= 0,code_type(C,prolog_identifier_continue) ->
+        get_code(Stream,C),Codes=[C|Rest],name_suffix(Stream,Rest)
+    ; Codes=[] ).
 
 rest([], _, _).
 rest([C|Cs], Stream, Word) :-

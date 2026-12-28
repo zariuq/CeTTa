@@ -699,75 +699,6 @@
    (gslt:append (gslt:guard-clauses $lang)
    (gslt:append (gslt:list-clauses)
                 (gslt:law-clauses $lang)))))
-; ---- allocation: a relation backed by atoms no term of the language denotes ----
-; A query declares a relation R(world, atom) allocated, (allocate R): its answer for a world is the
-; atom (nw K), K one past the greatest atom the world holds (z when it holds none).  No constructor of
-; the language builds an atom, so a process can hold one only by receiving it; the atom is fresh for
-; every name a program can write and for every atom the world reserves, and another choice of K
-; beyond them gives the same runs up to renaming atoms (FreshAllocation: allocation_fresh, valid).
-; An atom has the sort of the relation's atom argument, in every typing policy.
-(= (gslt:allocated-names LNil) LNil)
-(= (gslt:allocated-names (LCons $p $ps))
-   (case $p (((allocate $r) (LCons $r (gslt:allocated-names $ps))) ($other (gslt:allocated-names $ps)))))
-(= (gslt:premise-atom-sorts $ctx $rel LNil) LNil)
-(= (gslt:premise-atom-sorts $ctx $rel (LCons $pr $prs))
-   (let $rest (gslt:premise-atom-sorts $ctx $rel $prs)
-     (case $pr
-       (((query $q (LCons $w (LCons (fvar $x) LNil)))
-         (if (== $q $rel)
-             (case (gslt:lookup-type $ctx $x) (((some (tbase $sort)) (LCons $sort $rest)) ($none $rest)))
-             $rest))
-        ($premise $rest)))))
-(= (gslt:allocation-sorts $rel LNil) LNil)
-(= (gslt:allocation-sorts $rel (LCons (rewrite $n $ctx $ps $l $r $b) $rws))
-   (gslt:append (gslt:premise-atom-sorts $ctx $rel $ps) (gslt:allocation-sorts $rel $rws)))
-(= (gslt:allocations-sorts LNil $rws) LNil)
-(= (gslt:allocations-sorts (LCons $rel $rels) $rws) (gslt:append (gslt:allocation-sorts $rel $rws) (gslt:allocations-sorts $rels $rws)))
-(= (gslt:allocation-clauses $policies (language $name $types $terms $eqs $rws))
-   (let $names (gslt:allocated-names $policies)
-     (if (== $names LNil) LNil
-         (gslt:append (gslt:allocation-query-clauses $names)
-         (gslt:append (gslt:next-atom-clauses)
-                      (gslt:atom-sort-clauses (gslt:dedup (gslt:allocations-sorts $names $rws))))))))
-(= (gslt:allocation-query-clauses LNil) LNil)
-(= (gslt:allocation-query-clauses (LCons $r $rs))
-   (LCons (clause query (, $r (cell (var 0) (var 1))) (cell (var 0) (cell (nw (var 2)) nil)) (LCons (ask nextAtom (var 0) (var 2)) LNil))
-     (gslt:allocation-query-clauses $rs)))
-(= (gslt:next-atom-clauses)
-   (LCons (clause nextAtom (nw (var 0)) (s (var 0)) LNil)
-   (LCons (clause nextAtom (bv (var 0)) z LNil)
-   (LCons (clause nextAtom (fv (var 0)) z LNil)
-   (LCons (clause nextAtom (ap (var 0) (var 1)) (var 2) (LCons (ask nextAtomList (var 1) (var 2)) LNil))
-   (LCons (clause nextAtom (lam (var 0) (var 1)) (var 2) (LCons (ask nextAtom (var 1) (var 2)) LNil))
-   (LCons (clause nextAtom (mlam (var 0) (var 1) (var 2)) (var 3) (LCons (ask nextAtom (var 2) (var 3)) LNil))
-   (LCons (clause nextAtom (sub (var 0) (var 1)) (var 4)
-            (LCons (ask nextAtom (var 0) (var 2)) (LCons (ask nextAtom (var 1) (var 3)) (LCons (ask numMax (, (var 2) (var 3)) (var 4)) LNil))))
-   (LCons (clause nextAtom (coll (var 0) (var 1) (var 2)) (var 3) (LCons (ask nextAtomList (var 1) (var 3)) LNil))
-   (LCons (clause nextAtomList nil z LNil)
-   (LCons (clause nextAtomList (cell (var 0) (var 1)) (var 4)
-            (LCons (ask nextAtom (var 0) (var 2)) (LCons (ask nextAtomList (var 1) (var 3)) (LCons (ask numMax (, (var 2) (var 3)) (var 4)) LNil))))
-   (LCons (clause numMax (, z (var 0)) (var 0) LNil)
-   (LCons (clause numMax (, (s (var 0)) z) (s (var 0)) LNil)
-   (LCons (clause numMax (, (s (var 0)) (s (var 1))) (s (var 2)) (LCons (ask numMax (, (var 0) (var 1)) (var 2)) LNil))
-   LNil))))))))))))))
-; an atom is a closed datum: scope operations leave it, a free name never occurs in it
-(= (gslt:atom-sort-clauses LNil)
-   (LCons (clause object (, (var 0) (nw (var 1))) unit LNil)
-   (LCons (clause fresh (, (fv (var 0)) (nw (var 1))) unit LNil)
-   (LCons (clause compatible (, (nw (var 0)) (var 1)) unit LNil)
-   (LCons (clause lift (, (var 0) (var 1) (nw (var 2))) (nw (var 2)) LNil)
-   (LCons (clause instantiate (, (var 0) (var 1) (nw (var 2))) (nw (var 2)) LNil)
-   (LCons (clause lower (, (var 0) (var 1) (nw (var 2))) (nw (var 2)) LNil)
-   (LCons (clause abstract (, (var 0) (var 1) (nw (var 2))) (nw (var 2)) LNil)
-   (LCons (clause rename (, (var 0) (var 1) (nw (var 2))) (nw (var 2)) LNil)
-   (LCons (clause preimage (, (var 0) (var 1) (nw (var 2))) (nw (var 2)) LNil)
-   LNil))))))))))
-(= (gslt:atom-sort-clauses (LCons $sort $sorts))
-   (LCons (clause check (, (var 0) (tc $sort) (nw (var 1))) unit LNil)
-   (LCons (clause infer (, (var 0) (tc $sort) (nw (var 1)) (var 2)) (var 2) LNil)
-   (LCons (clause generate (, (nw (var 0)) (var 1) (var 2) (var 3) (var 4)) (cell (, (var 1) (tc $sort)) (var 4)) LNil)
-     (gslt:atom-sort-clauses $sorts)))))
-
 ; ---- the presentation's equations oriented: representatives modulo the whole theory ----
 ; The representative of a term is its normal form for the presentation's equations, oriented by a
 ; decreasing measure, modulo the laws of collections.  The measure: for each binder occurrence, the
@@ -1667,9 +1598,9 @@
      (if (or $garbage (or (not (== $nil none)) (not (== $order fixed)))) (some (binderPost $garbage $nil $order)) none)))
 ; the forms of a term other than an application, with variables numbered from k
 (= (gslt:other-forms $k)
-   (LCons (bv (var $k)) (LCons (fv (var $k)) (LCons (nw (var $k)) (LCons (lam (var $k) (var (+ $k 1)))
+   (LCons (bv (var $k)) (LCons (fv (var $k)) (LCons (lam (var $k) (var (+ $k 1)))
    (LCons (mlam (var $k) (var (+ $k 1)) (var (+ $k 2))) (LCons (sub (var $k) (var (+ $k 1))) (LCons (coll (var $k) (var (+ $k 1)) (var (+ $k 2)))
-   LNil))))))))
+   LNil)))))))
 (= (gslt:neq-labels $v LNil) LNil)
 (= (gslt:neq-labels $v (LCons $l $ls)) (LCons (neq $v $l) (gslt:neq-labels $v $ls)))
 ; the canonical clause of an application whose arguments are canonical and then read by post
@@ -1849,7 +1780,6 @@
 (= (gslt:normal-helper-clauses)
    (LCons (clause occurs (, (var 0) (bv (var 1))) (var 3) (LCons (ask numOrder (, (var 1) (var 0)) (var 2)) (LCons (ask isEq (var 2) (var 3)) LNil)))
    (LCons (clause occurs (, (var 0) (fv (var 1))) no LNil)
-   (LCons (clause occurs (, (var 0) (nw (var 1))) no LNil)
    (LCons (clause occurs (, (var 0) (ap (var 1) (var 2))) (var 3) (LCons (ask occursList (, (var 0) (var 2)) (var 3)) LNil))
    (LCons (clause occurs (, (var 0) (lam (var 1) (var 2))) (var 3) (LCons (ask occurs (, (s (var 0)) (var 2)) (var 3)) LNil))
    (LCons (clause occurs (, (var 0) (mlam (var 1) (var 2) (var 3))) (var 5)
@@ -1880,7 +1810,6 @@
    (LCons (clause permResult (, (var 0) out (var 1)) (bv (var 1)) LNil)
    (LCons (clause permResult (, (var 0) (in (var 1)) (var 2)) (bv (var 3)) (LCons (ask add (, (var 1) (var 0)) (var 3)) LNil))
    (LCons (clause permute (, (var 0) (var 1) (fv (var 2))) (fv (var 2)) LNil)
-   (LCons (clause permute (, (var 0) (var 1) (nw (var 2))) (nw (var 2)) LNil)
    (LCons (clause permute (, (var 0) (var 1) (ap (var 2) (var 3))) (ap (var 2) (var 4)) (LCons (ask permuteList (, (var 0) (var 1) (var 3)) (var 4)) LNil))
    (LCons (clause permute (, (var 0) (var 1) (lam (var 2) (var 3))) (lam (var 2) (var 4)) (LCons (ask permute (, (s (var 0)) (var 1) (var 3)) (var 4)) LNil))
    (LCons (clause permute (, (var 0) (var 1) (mlam (var 2) (var 3) (var 4))) (mlam (var 2) (var 3) (var 6))
@@ -1916,7 +1845,7 @@
    (LCons (clause pickMin (, gt (var 0) (var 1)) (var 1) LNil)
    (LCons (clause consFound (, (var 0) none) none LNil)
    (LCons (clause consFound (, (var 0) (found (var 1) (var 2) (var 3))) (found (var 1) (var 2) (cell (var 0) (var 3))) LNil)
-   LNil)))))))))))))))))))))))))))))))))))))))))))))))))))
+   LNil)))))))))))))))))))))))))))))))))))))))))))))))))
 ; a collection of carrier C whose elements are canonical: the first element that is an extruding
 ; binder taken out, (found B P REST), or none
 (= (gslt:pick-binder-clauses $c $kind $binders)
@@ -1982,7 +1911,6 @@
    (LCons (clause canonPlace (at (var 0) (var 1) (var 2)) (at (var 0) (var 1) (var 3)) (LCons (ask canon (, (var 1) (var 2)) (var 3)) LNil))
    (LCons (clause canon (, (var 0) (bv (var 1))) (bv (var 1)) LNil)
    (LCons (clause canon (, (var 0) (fv (var 1))) (fv (var 1)) LNil)
-   (LCons (clause canon (, (var 0) (nw (var 1))) (nw (var 1)) LNil)
    (LCons (clause canon (, (var 0) (sub (var 1) (var 2))) (sub (var 1) (var 2)) LNil)
    (LCons (clause canon (, (ta arrow (cell (var 0) (cell (var 1) nil))) (lam (var 2) (var 3))) (lam (var 2) (var 4))
             (LCons (ask canon (, (var 1) (var 3)) (var 4)) LNil))
@@ -2018,7 +1946,7 @@
    (LCons (clause placeSet (, lt (var 0) (var 1) (var 2)) (cell (var 0) (cell (var 1) (var 2))) LNil)
    (LCons (clause placeSet (, eq (var 0) (var 1) (var 2)) (cell (var 1) (var 2)) LNil)
    (LCons (clause placeSet (, gt (var 0) (var 1) (var 2)) (cell (var 1) (var 3)) (LCons (ask insertSet (, (var 0) (var 2)) (var 3)) LNil))
-   LNil)))))))))))))))))))))))))))))))
+   LNil))))))))))))))))))))))))))))))
 ; a constructor's representatives: an application its arguments' at their types; a collection
 ; constructor's, its elements', arranged by its kind and its algebra
 (= (gslt:canon-rules-clauses $all $schemas LNil) LNil)
@@ -2104,13 +2032,12 @@
 (= (gslt:form-rank-facts)
    (LCons (clause formRank (bv (var 0)) 0 LNil)
    (LCons (clause formRank (fv (var 0)) 1 LNil)
-   (LCons (clause formRank (nw (var 0)) 2 LNil)
    (LCons (clause formRank (ap (var 0) (var 1)) 3 LNil)
    (LCons (clause formRank (lam (var 0) (var 1)) 4 LNil)
    (LCons (clause formRank (mlam (var 0) (var 1) (var 2)) 5 LNil)
    (LCons (clause formRank (sub (var 0) (var 1)) 6 LNil)
    (LCons (clause formRank (coll (var 0) (var 1) (var 2)) 7 LNil)
-   LNil)))))))))
+   LNil))))))))
 (= (gslt:kind-order-facts)
    (LCons (clause kindOrder (, bag bag) eq LNil) (LCons (clause kindOrder (, bag set) lt LNil) (LCons (clause kindOrder (, bag vec) lt LNil)
    (LCons (clause kindOrder (, set bag) gt LNil) (LCons (clause kindOrder (, set set) eq LNil) (LCons (clause kindOrder (, set vec) lt LNil)
@@ -2125,7 +2052,6 @@
    (LCons (clause order (, (var 0) (var 1)) gt
             (LCons (ask formRank (var 0) (var 2)) (LCons (ask formRank (var 1) (var 3)) (LCons (smaller (var 3) (var 2)) LNil))))
    (LCons (clause order (, (bv (var 0)) (bv (var 1))) (var 2) (LCons (ask numOrder (, (var 0) (var 1)) (var 2)) LNil))
-   (LCons (clause order (, (nw (var 0)) (nw (var 1))) (var 2) (LCons (ask numOrder (, (var 0) (var 1)) (var 2)) LNil))
    (LCons (clause order (, (fv (var 0)) (fv (var 1))) (var 2) (LCons (ask strOrder (, (var 0) (var 1)) (var 2)) LNil))
    (LCons (clause order (, (ap (var 0) (var 1)) (ap (var 2) (var 3))) (var 5)
             (LCons (ask strOrder (, (var 0) (var 2)) (var 4)) (LCons (ask thenList (, (var 4) (var 1) (var 3)) (var 5)) LNil)))
@@ -2158,7 +2084,7 @@
    (LCons (clause thenTerm (, lt (var 0) (var 1)) lt LNil)
    (LCons (clause thenTerm (, gt (var 0) (var 1)) gt LNil)
    (LCons (clause thenTerm (, eq (var 0) (var 1)) (var 2) (LCons (ask order (, (var 0) (var 1)) (var 2)) LNil))
-   LNil)))))))))))))))))))))))))))))))
+   LNil))))))))))))))))))))))))))))))
 ; ---- object terms at a place, and replacements that keep a binder's form ----
 (= (gslt:object-clauses)
    (LCons (clause object (, (var 0) (bv (var 1))) unit (LCons (ask below (, (var 0) (var 1)) unit) LNil))

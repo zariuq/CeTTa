@@ -71,7 +71,8 @@ tr_ctx *tr_ctx_new(void);
 void tr_ctx_free(tr_ctx *ctx);
 
 /* A solver on the terms of a table that the caller keeps (tcalc_core.h), and frees after the solver.
- * What it makes is made in the table. After a collection of the table it still knows the terms kept. A
+ * Borrowing requires a standalone table with external items. An overlay or
+ * packed table returns NULL. What it makes is made in the table. After a collection of the table it still knows the terms kept. A
  * state that is open then needs all terms that tr_state_visit_terms names, and no firing may be open.
  * By fields it reads a term as a rewrite rule does: an expression is the tuple of all its items, its
  * head among them, and a symbol is an atom like a string. The unknowns of the table are the locals of

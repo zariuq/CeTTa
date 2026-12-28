@@ -52,14 +52,16 @@ in_soft_condition below_soft_condition below_sub_string in_ignore in_table below
 below_dropped_table in_nested_tables below_recursive_table table_in_catch globals globals_below
 globals_failing assigned assigned_below assigned_in_catch waits_forgotten waits_below
 waits_in_stream waits_woken waits_in_failure different attribute_replaced
-attribute_replaced_below undo_each'''.split()
+attribute_replaced_below undo_each snapshots mailbox_turns mailbox_cycles query_cycles query_messages'''.split()
 CHANGES = '''
 changed changed_for_good changed_and_failed changed_and_undone changed_once changed_below
 changed_below_two changed_in_catch new_terms older_refers older_refers_below array array_below
 queue linked linked_anew linked_and_failed waits_and_changes waits_below_changes'''.split()
 SWI_GROWING = '''
 waiting_for_loop waiting_for_failures waiting_for_tests waiting_for_answers waiting_in_catch
-waiting_below waiting_handlers sources keyed_reads undo_batch allowances'''.split()
+waiting_below waiting_handlers sources keyed_reads undo_batch allowances nested_snapshots
+nested_returns separate_returns scoped_returns
+attribute_table indexed_items wide_goals wide_frame selective_mail'''.split()
 
 
 def cpu():

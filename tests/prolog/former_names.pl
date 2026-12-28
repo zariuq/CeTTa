@@ -61,6 +61,8 @@ law(( '$version'(V), current_prolog_flag(version, W), V == W, '$arch'(A, _),
     [x]).
 law(( member(T, [a:b:c, _:a, former_m:d]), '$strip_module'(T, M, P) ), M-P,
     [b-c, user-(_:a), former_m-d]).
+law(former_m:'$strip_module'(T:a,M,P),T-M-P,[X-former_m-(X:a)]).
+law('$strip_module'(one:two:1:x,M,P),M-P,[two-(1:x)]).
 law(( '$module'(A, former_m), '$module'(B, A), '$module'(C, C) ), [A, B, C], [[user, former_m, user]]).
 law(( current_module(lists, F), file_base_name(F, B),
      ( current_module(no_such_module, _) -> R = yes ; R = no ) ), B-R, ['lists.pl'-no]).

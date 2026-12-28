@@ -16,7 +16,8 @@
 typedef struct { uintptr_t node, item, byte, slot; } Places;
 
 static Places places(const TcTerms *t) {
-    return (Places){(uintptr_t)t->node, (uintptr_t)t->item, (uintptr_t)t->byte, (uintptr_t)t->slot};
+    return (Places){(uintptr_t)t->node, (uintptr_t)t->item, (uintptr_t)t->byte,
+                    t->compact_index ? (uintptr_t)t->buckets : (uintptr_t)t->slot};
 }
 
 static bool same(Places a, Places b) {

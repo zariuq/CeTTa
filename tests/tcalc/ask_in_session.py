@@ -50,32 +50,50 @@ def nameless(text, names=()):
     return f"({' '.join(nameless(part, names) for part in inside)})"
 
 
-def output_widths(declarations):
-    """The compact session protocol omits outputs already fixed by a call."""
-    widths = {}
+def ports(declarations):
+    """Map each input and output to its place in a full claim."""
+    modes = {}
     for form in declarations:
-        if not form.startswith("(mode "):
+        if not form.startswith("("):
             continue
-        _, head, *clauses = parts(form)
-        for clause in clauses:
-            if clause.startswith("(out "):
-                widths[head] = len(parts(clause)) - 1
-    return widths
+        fields = parts(form)
+        if fields[:1] != ["mode"]:
+            continue
+        _, name, sources, *rest = fields
+        inputs = parts(sources)[1:]
+        outputs = parts(rest[0])[1:] if rest and parts(rest[0])[:1] == ["out"] else []
+        # Named fields give the order directly. Typed modes can permute
+        # fields by giving their zero-based declaration positions.
+        positions = inputs + outputs
+        order = list(map(int, positions)) if all(p.isdigit() for p in positions) else list(range(len(positions)))
+        modes[name] = order[:len(inputs)], order[len(inputs):]
+    return modes
 
 
 class Question:
-    """(query J ARG ...) or (query (J ARG ...)), and what a session is asked for it."""
+    """A full claim names all ports. A short query names inputs, then optionally an output tuple."""
 
-    def __init__(self, form, widths=None):
+    def __init__(self, form, modes):
         asked = parts(form)[1:]
-        full = len(asked) == 1 and asked[0][0] == "("
+        full = len(asked) == 1 and asked[0].startswith("(")
         name, *arguments = parts(asked[0]) if full else asked
-        given = [argument for argument in arguments if argument.startswith("(out ")]
-        self.outputs = parts(given[0])[1:] if given else []
         self.judgment = name.strip('"')
-        self.command = f"(ask t ({' '.join([name, *(a for a in arguments if a not in given), *self.outputs])}))"
-        if full and widths and widths.get(name):
-            self.outputs = arguments[-widths[name]:]
+        inputs, outputs = modes.get(self.judgment, (list(range(len(arguments))), []))
+        if not full and len(arguments) == len(inputs) + 1 and arguments[-1].startswith("("):
+            # A term headed by out in an input position is ordinary data.
+            tail = parts(arguments[-1])
+            if tail[:1] == ["out"]:
+                arguments = arguments[:-1] + tail[1:]
+        if not full and len(arguments) == len(inputs) + len(outputs):
+            # A session takes a full claim in logical order, even when the
+            # program supplied an input tuple followed by an output tuple.
+            ordered = [None] * len(arguments)
+            for port, value in zip(inputs + outputs, arguments):
+                ordered[port] = value
+            arguments = ordered
+        # A session confirms a closed claim without sending its outputs back.
+        self.outputs = [arguments[i] for i in outputs] if len(arguments) == len(inputs) + len(outputs) else []
+        self.command = f"(ask t ({' '.join([name, *arguments])}))"
 
 
 class Answers:
@@ -131,8 +149,8 @@ class Answers:
 def main():
     text = Path(sys.argv[-1]).read_text()
     found = forms(text)
-    widths = output_widths(found)
-    questions = [Question(form, widths) for form in found if form.startswith("(query ")]
+    modes = ports(found)
+    questions = [Question(form, modes) for form in found if form.startswith("(query ")]
     with tempfile.TemporaryDirectory() as folder:
         page, commands = Path(folder) / "page.tcalc", Path(folder) / "commands"
         if any(form.startswith(OTHERS) for form in found):

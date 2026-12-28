@@ -854,9 +854,8 @@ static bool native_dialect_work_step(PrimeNativeWork *work) {
         } else {
             if (!owner->portable)
                 answer = petta_flatten_closed_open_cons(control->driver.arena,answer);
-            outcome_set_add(job->target,answer,&environment);
-            if (!petta_eval_machine_answer_delayed(&owner->machine,answer,&environment,
-                    control->driver.arena,job->target))
+            if (!petta_eval_machine_publish_answer(&owner->machine, answer, &environment,
+                    control->driver.arena, job->target, NULL, true))
                 control->driver.capacity_blocked = true;
             prime_eval_stack_stream_note(job->target);
         }

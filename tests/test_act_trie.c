@@ -19,6 +19,37 @@ static void roundtrip(const CettaActItem *items, size_t count) {
   assert(cetta_act_from_bytes(bytes(image, size), &tree) == CETTA_ACT_OK);
   uint64_t n = 0;
   assert(cetta_act_validate(tree, &n) == CETTA_ACT_OK && n == count);
+  CettaActDirectory *dir = NULL;
+  assert(cetta_act_directory(tree, 0, NULL, NULL, &dir) == CETTA_ACT_CORRUPT && !dir);
+  for (uint32_t stride = 1; stride < 128; stride *= 5) {
+    assert(cetta_act_directory(tree, stride, NULL, NULL, &dir) == CETTA_ACT_OK);
+    assert(cetta_act_directory_count(dir) == count);
+    CettaActCursor *seek = NULL;
+    assert(cetta_act_select(dir, count, &seek) == CETTA_ACT_NOT_FOUND);
+    assert(!seek);
+    uint64_t rank, hi, value;
+    assert(cetta_act_prefix_range(dir, bytes(NULL, 0), &rank, &hi) == CETTA_ACT_OK);
+    assert(!rank && hi == count);
+    for (size_t j = 0; j < count; j += count > 1000 ? 37 : 1) {
+      CettaActBytes wanted = items[j].key, got;
+      assert(cetta_act_lower_rank(dir, wanted, &rank) == CETTA_ACT_OK && rank == j);
+      assert(cetta_act_select(dir, j, &seek) == CETTA_ACT_OK);
+      assert(cetta_act_cursor_next(seek, &got, &value) == CETTA_ACT_OK);
+      assert(value == items[j].value && got.size == wanted.size &&
+             (!got.size || !memcmp(got.data, wanted.data, wanted.size)));
+      cetta_act_cursor_close(seek);
+      for (size_t len = 0; len <= wanted.size; ++len) {
+        size_t first = j, end = j + 1;
+        while (first && items[first-1].key.size >= len &&
+               (!len || !memcmp(items[first-1].key.data, wanted.data, len))) --first;
+        while (end < count && items[end].key.size >= len &&
+               (!len || !memcmp(items[end].key.data, wanted.data, len))) ++end;
+        assert(cetta_act_prefix_range(dir, bytes(wanted.data, len), &rank, &hi) == CETTA_ACT_OK);
+        assert(rank == first && hi == end);
+      }
+    }
+    cetta_act_directory_free(dir);
+  }
   CettaActCursor *cursor = NULL;
   assert(cetta_act_cursor_open(tree, NULL, NULL, &cursor) == CETTA_ACT_OK);
   for (size_t i = 0; i < count; i++) {

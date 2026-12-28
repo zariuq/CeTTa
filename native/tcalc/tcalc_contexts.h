@@ -35,6 +35,8 @@ struct tc_context {
   uint32_t number;              /* from 1, greater than that of `outer` */
   bool closed;                  /* no term has an unknown or a loose index */
   bool sorts_of_terms;          /* each binding gives its name a sort of terms */
+  TcNumberSet plain_facts;      /* nameless non-binding facts */
+  uint32_t named_only;          /* canonical context number of bindings and named facts */
 };
 
 /* The table keeps its assumptions by the numbers of their terms. It must be

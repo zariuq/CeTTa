@@ -1,5 +1,5 @@
 :- module(system_output, ['$run_output'/2, write_size/4, with_output_to/3, format_predicate/2,
-                          current_format_predicate/2]).
+                          current_format_predicate/2, '$layout_output'/5]).
 :- autoload(library(error)).
 :- autoload(library(lists)).
 :- autoload(library(option)).
@@ -85,6 +85,19 @@ run(write_term(Out, T, Os0), M, _) :-
     ( ( memberchk(portray(true), Os) ; memberchk(portray_goal(_), Os) ) -> shown(T, Os, M, S, Stop) ; S = T ),
     put(Stop, Out, S, Os, B).
 print_options([portray(true),numbervars(true),quoted(true),character_escapes_unicode(true)]).
+
+/* Materialize only the parts printed by hooks. A layout can measure and
+ * write the result at several margins without asking the program again.
+ * The ordinary writer owns the prefix emitted before an exception. */
+'$layout_output'(Out, Term, Options, Shown, Write) :-
+    (   ( memberchk(portray_goal(_), Options)
+        ; memberchk(portray(true), Options),
+          predicate_property(user:portray(_), number_of_clauses(N)), N > 0 )
+    ->  shown(Term, Options, user, Shown, Stop),
+        ( var(Stop) -> Write = ['$portrayed'(true)|Options]
+        ; put(Stop, Out, Shown, Options, _) )
+    ;   Shown = Term, Write = Options
+    ).
 
 /* put(+Stop, +Out, +Shown, +Options, -Truncated). If a hook has thrown, the term is written up to the
  * place where that happened: the texts with two different marks there differ first at that place. */

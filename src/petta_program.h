@@ -541,7 +541,14 @@ bool petta_program_constant_is_data(PettaProgram *program, const Atom *atom);
 /* Declaration admission is fixed for this owned program and retained by its
  * revision views. The ordinary constructor admits only base equations. */
 PettaProgram *petta_program_new_with_rules(unsigned admitted_forms);
+/* Each call enumerates matching equations in this order. The order of
+ * facts read by a pattern and explicit alternatives stays independent. */
+typedef enum {
+    CETTA_EQUATIONS_OLDEST_FIRST,
+    CETTA_EQUATIONS_NEWEST_FIRST,
+} CettaEquationOrder;
 PettaProgram *petta_program_new_with_rules_and_host_intrinsics(unsigned admitted_forms,
+    CettaEquationOrder order,
     bool (*is_host_intrinsic)(SymbolId head));
 bool petta_program_admits_equation(const PettaProgram *program, Atom *atom);
 /* Published resource cleanup can outlive the execution context. These
@@ -651,6 +658,14 @@ petta_program_relational_execution_class(
 bool petta_program_native_eager_equations(
     PettaProgram *program, Space *space, Atom *expression);
 
+typedef struct {
+    void *context;
+    bool (*ordinary)(void *context, SymbolId head);
+} CettaEagerSource;
+
+bool petta_program_eager_region(PettaProgram *program, Space *space, Atom *query,
+                                const CettaEagerSource *source);
+
 /* True when PeTTa's relational machine, rather than an ordinary user
  * equation or inert constructor, owns the head's execution semantics. */
 bool petta_program_head_is_intrinsic(SymbolId head);
@@ -695,7 +710,11 @@ void petta_program_join_announcements(PettaProgram *program, PettaSourceAnnounce
                                       PettaSourceAnnouncements **inner, bool catalog_moved);
 void petta_program_finish_announcements(PettaProgram *program, Space *space,
                                         PettaSourceAnnouncements *file, bool keeps);
+/* Original membership for rows in the predicate store, and the effective
+ * document widths for dispatch in the presence of live replacements. */
 bool petta_program_source_arity(PettaProgram *, Space *, SymbolId, CettaExprLen);
+PeTTaNamedArity petta_program_source_arities(
+    PettaProgram *, Space *, SymbolId, CettaExprLen);
 
 /*
  * SWI-PeTTa's fun/1 for `head` beyond its builtins, in `space` (the

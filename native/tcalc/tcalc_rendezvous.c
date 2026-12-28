@@ -544,7 +544,7 @@ bool tc_rendezvous_head_blocked(const TcTerms *t, const ProgramView *v, TcTerm h
         for (uint32_t ci = 0u; ci < r.check_count; ++ci) {
             const uint64_t *w = v->check + 4u * ((size_t)r.checks + ci);
             TcCheckKind ck = (TcCheckKind)w[0];
-            if (ck == TC_CHECK_ABSENT || ck == TC_CHECK_COUNT || ck == TC_CHECK_QUERY) {
+            if (tc_check_reads_space(ck)) {
                 TcTerm pat = (TcTerm)w[1];
                 if (tc_kind(t, pat) != TC_EXPRESSION || tc_length(t, pat) == 0u)
                     return true;
@@ -559,7 +559,7 @@ bool tc_rendezvous_head_blocked(const TcTerms *t, const ProgramView *v, TcTerm h
 
 /* Strict whitelist for TC_BINDING marks admitted by the keyed reflective
  * engine: only lambda, de Bruijn index, and application.  Unrecognized
- * marks (including TC_QUOTE, TC_ACTIVATE, TC_BINDER_NAME, TC_BINDER_TEXT,
+ * marks (including TC_BINDER_QUOTE, TC_BINDER_DROP, TC_BINDER_NAME, TC_BINDER_TEXT,
  * builder marks, or future marks) and open clause `@rest` markers decline
  * cleanly so the standard engine handles them. */
 static bool binding_mark_allowed(int64_t op, bool allow_apply) {
@@ -862,7 +862,9 @@ static bool view_check_normals(const TcTerms *t, const ProgramView *v, TcStore s
             TcCheckKind ck = (TcCheckKind)w[0];
             TcTerm left = (TcTerm)w[1];
             TcTerm right = (TcTerm)w[2];
-            if (ck == TC_CHECK_ABSENT || ck == TC_CHECK_COUNT || ck == TC_CHECK_QUERY) {
+            if (tc_check_binds(ck) && !locals_bound_view(t, ck == TC_CHECK_PROJECT ? right : left, bound, r.locals, true))
+                ok = false;
+            if (tc_check_reads_space(ck)) {
                 if (open_c.open && open_c.unit && left == open_c.unit) {
                     ok = false;
                     break;

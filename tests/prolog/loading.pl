@@ -122,6 +122,16 @@ law((file('m4.pl', [":- module(m4, []).", ":- reexport(m3)."]), load('m4.pl'),
 law((file('m5.pl', [":- module(m5, [v/1]).", "term_expansion(w(X), v(X)).", "w(1)."]), load('m5.pl'), v(X)),
      X,
     [1]).
+law((file('bases.pl', [":- module(w_base, []).",
+       "term_expansion(wrap(X), [wrap(first-X),wrap(last-X)]).",
+       "w_other:term_expansion(wrap(X), wrapped(other-X)).",
+       ":- set_module(w_child:base(w_base)).",
+       ":- add_import_module(w_child,w_other,end).",
+       ":- '$set_source_module'(_,w_child).",
+       "term_expansion(wrap(X),wrap(child-X)).", "wrap(one).",
+       ":- '$set_source_module'(_,w_base)."]),
+     load('bases.pl'), findall(X,w_child:wrapped(X),L), \+ current_predicate(w_child:wrap/1)),
+     L, [[other-(first-(child-one)),other-(last-(child-one))]]).
 law((clauses(["w(1)."], w(_), L)), L, [[w(1)]]).
 law((file('m6.pl', [":- module(m6, [s6/1]).", ":- dynamic s6/1.", "s6(1).", ":- assertz(s6(2)).", ":- assertz(m6b:s6(3))."]),
      load('m6.pl'), findall(X, s6(X), L)), L,

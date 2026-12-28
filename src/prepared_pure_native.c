@@ -64,7 +64,8 @@ enum {
     PPN_FRAME_OWED = 24,
     PPN_STATE_PC = 0, PPN_STATE_FRAME = 8, PPN_STATE_TOP = 16,
     PPN_STATE_VALUE = 24, PPN_STATE_SCRATCH = 32, PPN_STATE_HEAP_TOP = 40,
-    PPN_STATE_COUNT = 48, PPN_STATE_CHOSEN = 56, PPN_STATE_MARK = 64, PPN_STATE_ARGS = 72,
+    PPN_STATE_COUNT = 48, PPN_STATE_CHOSEN = 56, PPN_STATE_MARK = 64,
+    PPN_STATE_ARGS = PPN_STATE_MARK + 8 * PPN_MARK_SLOTS,
     PPN_STATE_MATCH = PPN_STATE_ARGS + 8 * PPN_MAX_ARITY,
     PPN_STATE_PREFIX = PPN_STATE_MATCH + 8 * PPN_MATCH_REGISTERS,
     PPN_STATE_LAST = PPN_STATE_PREFIX + 8,
@@ -531,6 +532,11 @@ static bool infer(Types *t) {
                              eq->op_count,
                              &t->params[(size_t)head * PPN_MAX_ARITY], eq->arity))
                 return false;
+            if (eq->result_type != PPN_TYPE_UNKNOWN) {
+                if ((unsigned)eq->result_type > PPN_TYPE_TERM)
+                    return false;
+                join(t, &t->results[head], eq->result_type);
+            }
         }
         /* An argument's type goes to the functions called and a result's
          * back to their callers, so every other round goes backwards. */
@@ -624,6 +630,9 @@ static bool check_types(const Types *t, char *why, size_t why_size) {
         PpnType b2 = operand_type(t, body, code->b);
         bool ok = true;
         switch (code->kind) {
+        case PPN_MARK:
+            ok = code->position < PPN_MARK_SLOTS;
+            break;
         case PPN_MOVE:
         case PPN_RETURN:
         case PPN_MATCH:
@@ -834,9 +843,9 @@ static const TcIsaStmt *set_register(Gen *g, uint32_t reg, uint8_t src,
 }
 
 /* Uses R3. */
-static const TcIsaStmt *set_mark(Gen *g) {
+static const TcIsaStmt *set_mark(Gen *g, uint8_t position) {
     return seq(g->b, imm(g->b, R3, 1u),
-               store(g->b, PPN_REGION_STATE, R_STATE, PPN_STATE_MARK, R3));
+               store(g->b, PPN_REGION_STATE, R_STATE, PPN_STATE_MARK + 8 * position, R3));
 }
 
 static const TcIsaStmt *set_pc(Gen *g, uint64_t pc) {
@@ -1434,7 +1443,7 @@ static const TcIsaStmt *block(Gen *g, uint32_t c) {
         case PPN_DECLINE:
             return seq(b, s, decline(g));
         case PPN_MARK:
-            s = seq(b, s, set_mark(g));
+            s = seq(b, s, set_mark(g, code->position));
             break;
         default:
             b->failed = true;
@@ -1983,7 +1992,7 @@ static const TcIsaStmt *self_tail_lower(Gen *g, const SelfTailInfo *info,
         case PPN_DECLINE:
             return seq(b, s, decline(g));
         case PPN_MARK:
-            s = seq(b, s, set_mark(g));
+            s = seq(b, s, set_mark(g, code->position));
             break;
         default:
             b->failed = true;
@@ -2372,8 +2381,9 @@ uint64_t ppn_turns(const PpnImage *im) {
     return im ? im->turns : 0u;
 }
 
-bool ppn_marked(const PpnImage *im) {
-    return im && im->state && ((const uint64_t *)im->state)[PPN_STATE_MARK / 8u];
+bool ppn_marked(const PpnImage *im, unsigned position) {
+    return im && im->state && position < PPN_MARK_SLOTS &&
+           ((const uint64_t *)im->state)[PPN_STATE_MARK / 8u + position];
 }
 
 const char *ppn_declined(const PpnImage *im) {
@@ -2692,7 +2702,7 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
         state[PPN_STATE_PC / 8u] = im->root_code;
     }
     state[PPN_STATE_FRAME / 8u] = 0u;
-    state[PPN_STATE_MARK / 8u] = 0u;
+    memset(state + PPN_STATE_MARK / 8u, 0, PPN_MARK_SLOTS * sizeof(*state));
     if (im->piece_results)
         memset(state + PPN_STATE_PREFIX / 8u, 0, im->piece_results * PPN_POSITION_BYTES);
     state[PPN_STATE_TOP / 8u] = im->frame_bytes > root_bytes ? im->frame_bytes : root_bytes;

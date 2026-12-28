@@ -908,17 +908,21 @@ static AtomId leaf_of(Rd *r, int kind, uint32_t a, uint32_t b) {
         memcpy(t + 1, s, n);
         return ground_word(&r->g, t, n + 1);
     }
-    case GSLT_PRES_LEAF_QUOTED: {
-        if (n < 2) return CETTA_ATOM_ID_NONE;
+    case GSLT_PRES_LEAF_QUOTED:
+    case GSLT_PRES_LEAF_QUOTED_VAR: {
+        bool variable = kind == GSLT_PRES_LEAF_QUOTED_VAR;
+        size_t start = variable ? 2 : 1;
+        if (n <= start + 1 || (variable && s[0] != '$') ||
+            s[start - 1] != '`' || s[n - 1] != '`') return CETTA_ATOM_ID_NONE;
         uint8_t *t = scratch(r, n);
         size_t k = 0;
         if (!t) return CETTA_ATOM_ID_NONE;
-        for (size_t i = 1; i + 1 < n; i++) {
+        for (size_t i = start; i + 1 < n; i++) {
             if (s[i] == '\\' && i + 2 < n) i++;
             t[k++] = s[i];
         }
         if (!k) return CETTA_ATOM_ID_NONE;
-        return ground_word(&r->g, t, k);
+        return variable ? ground_variable(&r->g, t, k) : ground_word(&r->g, t, k);
     }
     case GSLT_PRES_LEAF_STRING: {
         if (n < 2) return CETTA_ATOM_ID_NONE;
@@ -952,40 +956,9 @@ static AtomId leaf_of(Rd *r, int kind, uint32_t a, uint32_t b) {
     }
 }
 
-static AtomId val_atom(Rd *r, Val v);
-
-static AtomId list_atom(Rd *r, uint32_t head, uint32_t len) {
-    if (r->tb->lists_cons) {
-        /* (LCons item rest) ... (LNil), built from the last item back */
-        size_t base = r->n_tmp;
-        for (uint32_t c = head, k = 0; c != NIL && k < len; c = r->cells[c].next, k++) {
-            AtomId id = val_atom(r, r->cells[c].v);
-            if (id == CETTA_ATOM_ID_NONE || !tmp_push(r, id)) { r->n_tmp = base; return CETTA_ATOM_ID_NONE; }
-        }
-        AtomId nil_head = ground_word(&r->g, (const uint8_t *)"LNil", 4);
-        AtomId out = ground_expression(&r->g, &nil_head, 1);
-        AtomId cons_head = ground_word(&r->g, (const uint8_t *)"LCons", 5);
-        for (size_t i = r->n_tmp; out != CETTA_ATOM_ID_NONE && i-- > base;) {
-            AtomId kids[3] = {cons_head, r->tmp[i], out};
-            out = ground_expression(&r->g, kids, 3);
-        }
-        r->n_tmp = base;
-        return out;
-    }
-    size_t base = r->n_tmp;
-    for (uint32_t c = head, k = 0; c != NIL && k < len; c = r->cells[c].next, k++) {
-        AtomId id = val_atom(r, r->cells[c].v);
-        if (id == CETTA_ATOM_ID_NONE || !tmp_push(r, id)) { r->n_tmp = base; return CETTA_ATOM_ID_NONE; }
-    }
-    AtomId out = ground_expression(&r->g, r->tmp + base, r->n_tmp - base);
-    r->n_tmp = base;
-    return out;
-}
-
-static AtomId val_atom(Rd *r, Val v) {
+static AtomId val_leaf_atom(Rd *r, Val v) {
     switch (v.kind) {
     case V_ATOM: return v.id;
-    case V_LIST: return list_atom(r, v.head, v.len);
     case V_TOKEN:
         if (r->tb->token_default) return leaf_of(r, r->tb->token_default, v.head, v.len);
         return ground_word(&r->g, r->src + v.head, v.len - v.head);
@@ -994,6 +967,72 @@ static AtomId val_atom(Rd *r, Val v) {
         return CETTA_ATOM_ID_NONE;
     default: return CETTA_ATOM_ID_NONE;
     }
+}
+
+typedef struct {
+    uint32_t cell;
+    uint32_t rem;
+    size_t tmp_base;
+} ValAtomFrame;
+
+static AtomId val_atom(Rd *r, Val root) {
+    if (root.kind != V_LIST) return val_leaf_atom(r, root);
+    ValAtomFrame inline_stack[64];
+    ValAtomFrame *stack = inline_stack;
+    size_t sp = 0, cap = sizeof inline_stack / sizeof *inline_stack;
+    size_t root_tmp = r->n_tmp;
+    stack[sp++] = (ValAtomFrame){.cell = root.head, .rem = root.len, .tmp_base = r->n_tmp};
+    AtomId result = CETTA_ATOM_ID_NONE;
+    while (sp) {
+        ValAtomFrame *f = &stack[sp - 1];
+        if (f->cell == NIL || f->rem == 0) {
+            size_t base = f->tmp_base;
+            AtomId out;
+            if (r->tb->lists_cons) {
+                /* (LCons item rest) ... (LNil), built from the last item back */
+                AtomId nil_head = ground_word(&r->g, (const uint8_t *)"LNil", 4);
+                out = ground_expression(&r->g, &nil_head, 1);
+                AtomId cons_head = ground_word(&r->g, (const uint8_t *)"LCons", 5);
+                for (size_t i = r->n_tmp; out != CETTA_ATOM_ID_NONE && i-- > base;) {
+                    AtomId kids[3] = {cons_head, r->tmp[i], out};
+                    out = ground_expression(&r->g, kids, 3);
+                }
+            } else {
+                out = ground_expression(&r->g, r->tmp + base, r->n_tmp - base);
+            }
+            r->n_tmp = base;
+            if (out == CETTA_ATOM_ID_NONE) goto fail;
+            --sp;
+            if (!sp) { result = out; break; }
+            if (!tmp_push(r, out)) goto fail;
+            continue;
+        }
+        Val item = r->cells[f->cell].v;
+        f->cell = r->cells[f->cell].next;
+        --f->rem;
+        if (item.kind == V_LIST) {
+            if (sp == cap) {
+                size_t nc = cap * 2;
+                if (nc <= cap || nc > SIZE_MAX / sizeof *stack) goto fail;
+                ValAtomFrame *grown = stack == inline_stack
+                    ? malloc(nc * sizeof *grown)
+                    : realloc(stack, nc * sizeof *grown);
+                if (!grown) goto fail;
+                if (stack == inline_stack) memcpy(grown, inline_stack, sp * sizeof *grown);
+                stack = grown; cap = nc;
+            }
+            stack[sp++] = (ValAtomFrame){.cell = item.head, .rem = item.len, .tmp_base = r->n_tmp};
+        } else {
+            AtomId id = val_leaf_atom(r, item);
+            if (id == CETTA_ATOM_ID_NONE || !tmp_push(r, id)) goto fail;
+        }
+    }
+    if (stack != inline_stack) free(stack);
+    return result;
+fail:
+    r->n_tmp = root_tmp;
+    if (stack != inline_stack) free(stack);
+    return CETTA_ATOM_ID_NONE;
 }
 
 /* the items of V as list cells */
@@ -1978,7 +2017,25 @@ static int token_term_of(const GSLTPresentationTablesV1 *tb, int prod) {
     return -1;
 }
 
-static bool render_form(Pr *p, int prod, const PT *env, int fam, int lvl, Role r);
+/* Iterative presentation renderer: no C recursion on term or list depth. */
+static bool render(Pr *p, PT t, int nt, Role r);
+
+static bool quoted_token(Pr *p, int prod, const char *text, size_t n, bool variable) {
+    if (prod < 0 || !n || n > (SIZE_MAX - 4) / 2) return false;
+    char *s = arena_alloc(&p->arena, 2 * n + 4);
+    if (!s) return false;
+    size_t k = 0;
+    if (variable) s[k++] = '$';
+    s[k++] = '`';
+    for (size_t i = 0; i < n; i++) {
+        if (text[i] == '`' || text[i] == '\\') s[k++] = '\\';
+        s[k++] = text[i];
+    }
+    s[k++] = '`';
+    s[k] = '\0';
+    return lex_single(p->tb, s, k) == token_term_of(p->tb, prod) &&
+           tok_push(p, s, k, false, false, false);
+}
 
 /* the spelling of a leaf in family FAM: the first of its token forms whose
    token reads it back */
@@ -2013,6 +2070,8 @@ static bool render_leaf(Pr *p, PT t, int fam) {
             int term = token_term_of(tb, prod);
             if (lex_single(tb, s, n + 1) == term) return tok_push(p, s, n + 1, false, false, false);
         }
+        int quoted = leaf_prod_in(tb, GSLT_PRES_LEAF_QUOTED_VAR, fam);
+        if (quoted_token(p, quoted, name, n, true)) return true;
         set_error(p->err, p->errsz, "no spelling for the variable $%.*s", (int)n, name);
         return false;
     }
@@ -2104,19 +2163,7 @@ static bool render_leaf(Pr *p, PT t, int fam) {
         }
     }
     int q = leaf_prod_in(tb, GSLT_PRES_LEAF_QUOTED, fam);
-    if (q >= 0) {
-        char *s = arena_alloc(&p->arena, 2 * n + 3);
-        size_t k = 0;
-        s[k++] = '`';
-        for (size_t i = 0; i < n; i++) {
-            if (text[i] == '`' || text[i] == '\\') s[k++] = '\\';
-            s[k++] = text[i];
-        }
-        s[k++] = '`';
-        s[k] = '\0';
-        if (lex_single(tb, s, k) == token_term_of(tb, q) && reads_back(p, text, n, t.id))
-            return tok_push(p, s, k, false, false, false);
-    }
+    if (q >= 0 && reads_back(p, text, n, t.id) && quoted_token(p, q, text, n, false)) return true;
     set_error(p->err, p->errsz, "no spelling for the atom %s", text);
     return false;
 }
@@ -2228,182 +2275,374 @@ static Role child_role(Pr *p, int prod, int k, const PT *env, Role parent) {
     return role_plain(code);
 }
 
-static bool render_items(Pr *p, int prod, const PT *env, int from, int env_base, Role parent) {
-    const GSLTPresentationTablesV1 *tb = p->tb;
-    int len = tb->prod_len[prod];
-    int argk = env_base;
-    /* the data look's braces, f{a, b}, are brackets of a literal: glued to
-       the head and tight inside, never a block */
-    bool data_look = tb->prod_look && tb->prod_look[prod] == GSLT_PRES_LOOK_BIT(GSLT_PRES_ROLE_DATA);
-    for (int k = from; k < len; k++) {
-        int16_t sym = item_at(tb, prod, k);
-        bool is_arg = sym < 0 || tb->terminal_kind[sym] == GSLT_PRES_TERM_TOKEN;
-        /* a call f(a) and data f[a] or f{a} keep their bracket on the head */
-        bool next_open = k + 1 < len && item_at(tb, prod, k + 1) >= 0 &&
-                         tb->terminal_kind[item_at(tb, prod, k + 1)] != GSLT_PRES_TERM_TOKEN &&
-                         (strcmp(tb->terminal_text[item_at(tb, prod, k + 1)], "(") == 0 ||
-                          (is_arg_item(tb, prod, k) &&
-                           (strcmp(tb->terminal_text[item_at(tb, prod, k + 1)], "[") == 0 ||
-                            (data_look && strcmp(tb->terminal_text[item_at(tb, prod, k + 1)], "{") == 0))));
-        if (!is_arg) {
-            const char *s = tb->terminal_text[sym];
-            bool brace = data_look && (!strcmp(s, "{") || !strcmp(s, "}"));
-            bool closer = !strcmp(s, ")") || !strcmp(s, "]") || !strcmp(s, ",") || !strcmp(s, ";") ||
-                          (brace && !strcmp(s, "}"));
-            bool opener = !strcmp(s, "(") || !strcmp(s, "[") || (brace && !strcmp(s, "{"));
-            bool next_nt = k + 1 < len && (item_at(tb, prod, k + 1) < 0 ||
-                                           tb->terminal_kind[item_at(tb, prod, k + 1)] == GSLT_PRES_TERM_TOKEN);
-            bool gl = false, gr = false;
-            int spacing = tb->terminal_spacing ? tb->terminal_spacing[sym] : GSLT_PRES_SPACING_DEFAULT;
-            if (spacing == GSLT_PRES_SPACING_TIGHT) gl = gr = true;
-            else if (spacing == GSLT_PRES_SPACING_PREFIX) gr = true;
-            else if (closer) gl = true;
-            else if (opener) gr = true;
-            else if (k == 0 && next_nt && !word_like(s)) gr = true;
-            if (!term_push(p, sym, s, gl, gr)) return false;
-            if (brace) p->toks[p->n_toks - 1].term = -1; /* a literal's brace, no block */
-            if (word_like(s) && next_open && spacing != GSLT_PRES_SPACING_SPACED &&
-                !tok_push(p, "", 0, false, false, true))
-                return false;
-            continue;
-        }
-        Role sub_role = child_role(p, prod, argk, env, parent);
-        PT sub = env[argk++];
-        if (sub.kind == P_NONE) {
-            /* a channel item the template leaves to its scope */
-            int ch = sym < 0 ? tb->nt_channel[-sym - 1] : -1;
-            if (ch < 0 || !p->ctx_set[ch]) return false;
-            sub.kind = P_ATOM;
-            sub.id = p->ctx[ch];
-            sub.off = 0;
-            p->ctx_used[ch]++;
-        }
-        if (sym < 0) {
-            if (!render(p, sub, -sym - 1, sub_role)) return false;
-        } else {
-            if (!render_leaf(p, sub, tb->leaf_family)) return false;
-        }
-        if (next_open && !tok_push(p, "", 0, false, false, true)) return false;
-    }
-    return true;
-}
-
-static bool render_list(Pr *p, PT t, int nt, Role r) {
-    const GSLTPresentationTablesV1 *tb = p->tb;
-    if (!pt_is_expr(p, t)) return false;
-    uint32_t n = pt_len(p, t);
-    if (n == 0) return tb->nt_list_empty[nt] >= 0;
-    PT head = pt_item(p, t, 0);
-    PT rest = {P_SLICE, t.id, (t.kind == P_SLICE ? t.off : 0u) + 1u};
-    if (n == 1 && tb->nt_list_one[nt] >= 0) {
-        PT env[1] = {head};
-        return render_items(p, tb->nt_list_one[nt], env, 0, 0, r);
-    }
-    if (tb->nt_list_cons[nt] < 0) return false;
-    PT env[2] = {head, rest};
-    return render_items(p, tb->nt_list_cons[nt], env, 0, 0, r);
-}
-
 static bool family_has_leaves(const GSLTPresentationTablesV1 *tb, int fam) {
     for (int q = 0; q < tb->n_productions; q++)
         if (tb->prod_kind[q] == GSLT_PRES_PROD_TOKEN && tb->nt_family[tb->prod_lhs[q]] == fam) return true;
     return false;
 }
 
-static bool render(Pr *p, PT t, int nt, Role r) {
-    const GSLTPresentationTablesV1 *tb = p->tb;
-    if (tb->nt_is_list[nt]) return render_list(p, t, nt, r);
-    int fam = tb->nt_family[nt], lvl = tb->nt_level[nt];
-    bool leaf = t.kind == P_ATOM && tu_kind(p->u, t.id) != ATOM_EXPR;
-    if (leaf && fam == tb->leaf_family) return render_leaf(p, t, fam);
-    if (leaf && family_has_leaves(tb, fam)) {
-        size_t mark_t = p->n_toks, mark_x = p->n_text;
-        if (render_leaf(p, t, fam)) return true;
-        p->n_toks = mark_t;
-        p->n_text = mark_x;
+typedef enum {
+    RF_ENTER,
+    RF_LIST_STEP,
+    RF_FORM_TRY,
+    RF_ITEMS_LOOP,
+} RenderStage;
+
+typedef struct {
+    PT t;
+    int nt;
+    Role r;
+    RenderStage stage;
+    bool is_list;
+    uint16_t f;
+    int prod;
+    int item_k;
+    int argk;
+    int pp;
+    bool paren;
+    bool pending_glue;
+    bool any_bound;
+    size_t mark_t, mark_x;
+    PT env[32];
+    AtomId saved_ctx[GSLT_PRES_MAX_CHANNELS];
+    bool saved_set[GSLT_PRES_MAX_CHANNELS];
+    bool bound[GSLT_PRES_MAX_CHANNELS];
+    uint32_t saved_used[GSLT_PRES_MAX_CHANNELS];
+} RenderFrame;
+
+static bool render_push(RenderFrame **stack, size_t *sp, size_t *cap, PT t, int nt, Role r) {
+    if (*sp == *cap) {
+        size_t nc = *cap ? (*cap) * 2 : 64;
+        if (nc <= *cap || nc > SIZE_MAX / sizeof **stack) return false;
+        RenderFrame *grown = realloc(*stack, nc * sizeof *grown);
+        if (!grown) return false;
+        *stack = grown;
+        *cap = nc;
     }
-    for (uint16_t f = 0; f < tb->n_forms; f++) {
-        int prod = tb->forms[f];
-        int lhs = tb->prod_lhs[prod];
-        if (tb->nt_family[lhs] != fam) continue;
-        /* a form prints only in the roles of its look; a list prints only
-           in the forms that declare the list look */
-        uint8_t look = tb->prod_look ? tb->prod_look[prod] : 0;
-        if (look ? !(look & GSLT_PRES_LOOK_BIT(r.role)) : r.role == GSLT_PRES_ROLE_LIST) continue;
-        PT env[32];
-        for (int k = 0; k < 32; k++) env[k].kind = P_NONE;
-        for (int k = 0; k < GSLT_PRES_MAX_CHANNELS; k++) p->mbind_set[k] = false;
-        const int32_t *pc = tb->tcode + tb->prod_template[prod];
-        if (!tmatch(p, &pc, t, env)) continue;
-        if (!guard_ok(p, tb->prod_guard[prod], t)) continue;
-        /* the channels this form's template names become its scope's */
-        AtomId saved_ctx[GSLT_PRES_MAX_CHANNELS];
-        bool saved_set[GSLT_PRES_MAX_CHANNELS], bound[GSLT_PRES_MAX_CHANNELS];
-        uint32_t saved_used[GSLT_PRES_MAX_CHANNELS];
-        bool any_bound = false;
-        for (int k = 0; k < GSLT_PRES_MAX_CHANNELS; k++) {
-            bound[k] = p->mbind_set[k];
-            if (!bound[k]) continue;
-            any_bound = true;
-            saved_ctx[k] = p->ctx[k];
-            saved_set[k] = p->ctx_set[k];
-            saved_used[k] = p->ctx_used[k];
-            p->ctx[k] = p->mbind[k];
-            p->ctx_set[k] = true;
-            p->ctx_used[k] = 0;
-        }
-        size_t mark_t = p->n_toks, mark_x = p->n_text;
-        bool ok = render_form(p, prod, env, fam, lvl, r);
-        if (ok && any_bound) {
-            /* every channel the atom has must be written at least once */
-            for (int k = 0; k < GSLT_PRES_MAX_CHANNELS; k++)
-                if (bound[k] && p->ctx_used[k] == 0) ok = false;
-        }
-        for (int k = 0; k < GSLT_PRES_MAX_CHANNELS; k++) {
-            if (!bound[k]) continue;
-            p->ctx[k] = saved_ctx[k];
-            p->ctx_set[k] = saved_set[k];
-            p->ctx_used[k] = saved_used[k];
-        }
-        if (ok) return true;
-        p->n_toks = mark_t;
-        p->n_text = mark_x;
-    }
-    return false;
+    RenderFrame *fr = &(*stack)[(*sp)++];
+    fr->t = t;
+    fr->nt = nt;
+    fr->r = r;
+    fr->stage = RF_ENTER;
+    fr->is_list = false;
+    fr->f = 0;
+    fr->prod = -1;
+    fr->item_k = 0;
+    fr->argk = 0;
+    fr->pp = -1;
+    fr->paren = false;
+    fr->pending_glue = false;
+    fr->any_bound = false;
+    fr->mark_t = 0;
+    fr->mark_x = 0;
+    return true;
 }
 
-/* a form's items, parenthesized when its level is below the one asked for */
-static bool render_form(Pr *p, int prod, const PT *env, int fam, int lvl, Role r) {
+static bool render(Pr *p, PT root_t, int root_nt, Role root_r) {
     const GSLTPresentationTablesV1 *tb = p->tb;
-    int lhs = tb->prod_lhs[prod];
-    {
-        size_t mark_t = p->n_toks, mark_x = p->n_text;
-        bool paren = tb->nt_level[lhs] < lvl;
-        int pp = paren ? tb->family_paren[fam] : -1;
-        if (paren && pp < 0) return false;
-        if (paren) {
-            /* the coercion's terminals before its category */
-            int len = tb->prod_len[pp];
-            for (int k = 0; k < len && item_at(tb, pp, k) >= 0; k++) {
-                const char *s = tb->terminal_text[item_at(tb, pp, k)];
-                if (!tok_push(p, s, strlen(s), false, true, false)) return false;
+    RenderFrame *stack = NULL;
+    size_t sp = 0, cap = 0;
+    if (!render_push(&stack, &sp, &cap, root_t, root_nt, root_r)) return false;
+
+    bool has_child = false;
+    bool child_ok = false;
+
+    while (sp) {
+        RenderFrame *fr = &stack[sp - 1];
+
+        if (fr->stage == RF_ENTER) {
+            if (tb->nt_is_list[fr->nt]) {
+                fr->is_list = true;
+                fr->stage = RF_LIST_STEP;
+            } else {
+                int fam = tb->nt_family[fr->nt];
+                bool leaf = fr->t.kind == P_ATOM && tu_kind(p->u, fr->t.id) != ATOM_EXPR;
+                if (leaf && fam == tb->leaf_family) {
+                    child_ok = render_leaf(p, fr->t, fam);
+                    has_child = true;
+                    --sp;
+                    continue;
+                }
+                if (leaf && family_has_leaves(tb, fam)) {
+                    size_t mark_t = p->n_toks, mark_x = p->n_text;
+                    if (render_leaf(p, fr->t, fam)) {
+                        child_ok = true;
+                        has_child = true;
+                        --sp;
+                        continue;
+                    }
+                    p->n_toks = mark_t;
+                    p->n_text = mark_x;
+                }
+                fr->f = 0;
+                fr->stage = RF_FORM_TRY;
             }
         }
-        if (render_items(p, prod, env, 0, 0, r)) {
-            if (paren) {
-                int len = tb->prod_len[pp], k = 0;
-                while (k < len && item_at(tb, pp, k) >= 0) k++;
-                for (k = k + 1; k < len; k++) {
-                    const char *s = tb->terminal_text[item_at(tb, pp, k)];
-                    if (!tok_push(p, s, strlen(s), true, false, false)) return false;
+
+        if (fr->stage == RF_LIST_STEP) {
+            if (!pt_is_expr(p, fr->t)) {
+                child_ok = false; has_child = true; --sp; continue;
+            }
+            uint32_t n = pt_len(p, fr->t);
+            if (n == 0) {
+                child_ok = tb->nt_list_empty[fr->nt] >= 0;
+                has_child = true;
+                --sp;
+                continue;
+            }
+            PT head = pt_item(p, fr->t, 0);
+            PT rest = {P_SLICE, fr->t.id, (fr->t.kind == P_SLICE ? fr->t.off : 0u) + 1u};
+            if (n == 1 && tb->nt_list_one[fr->nt] >= 0) {
+                fr->prod = tb->nt_list_one[fr->nt];
+                fr->env[0] = head;
+            } else {
+                if (tb->nt_list_cons[fr->nt] < 0) {
+                    child_ok = false; has_child = true; --sp; continue;
+                }
+                fr->prod = tb->nt_list_cons[fr->nt];
+                fr->env[0] = head;
+                fr->env[1] = rest;
+            }
+            fr->item_k = 0;
+            fr->argk = 0;
+            fr->paren = false;
+            fr->pp = -1;
+            fr->any_bound = false;
+            fr->pending_glue = false;
+            fr->stage = RF_ITEMS_LOOP;
+        }
+
+        if (fr->stage == RF_FORM_TRY) {
+            int fam = tb->nt_family[fr->nt];
+            int lvl = tb->nt_level[fr->nt];
+            bool started = false;
+            while (fr->f < tb->n_forms) {
+                int prod = tb->forms[fr->f];
+                int lhs = tb->prod_lhs[prod];
+                if (tb->nt_family[lhs] != fam) { fr->f++; continue; }
+                /* a form prints only in the roles of its look; a list prints only
+                   in the forms that declare the list look */
+                uint8_t look = tb->prod_look ? tb->prod_look[prod] : 0;
+                if (look ? !(look & GSLT_PRES_LOOK_BIT(fr->r.role))
+                         : fr->r.role == GSLT_PRES_ROLE_LIST) {
+                    fr->f++;
+                    continue;
+                }
+                for (int k = 0; k < 32; k++) fr->env[k].kind = P_NONE;
+                for (int k = 0; k < GSLT_PRES_MAX_CHANNELS; k++) p->mbind_set[k] = false;
+                const int32_t *pc = tb->tcode + tb->prod_template[prod];
+                if (!tmatch(p, &pc, fr->t, fr->env)) { fr->f++; continue; }
+                if (!guard_ok(p, tb->prod_guard[prod], fr->t)) { fr->f++; continue; }
+                bool paren = tb->nt_level[lhs] < lvl;
+                int pp = paren ? tb->family_paren[fam] : -1;
+                if (paren && pp < 0) { fr->f++; continue; }
+                /* the channels this form's template names become its scope's */
+                fr->any_bound = false;
+                for (int k = 0; k < GSLT_PRES_MAX_CHANNELS; k++) {
+                    fr->bound[k] = p->mbind_set[k];
+                    if (!fr->bound[k]) continue;
+                    fr->any_bound = true;
+                    fr->saved_ctx[k] = p->ctx[k];
+                    fr->saved_set[k] = p->ctx_set[k];
+                    fr->saved_used[k] = p->ctx_used[k];
+                    p->ctx[k] = p->mbind[k];
+                    p->ctx_set[k] = true;
+                    p->ctx_used[k] = 0;
+                }
+                fr->mark_t = p->n_toks;
+                fr->mark_x = p->n_text;
+                bool prefix_ok = true;
+                if (paren) {
+                    /* the coercion's terminals before its category */
+                    int plen = tb->prod_len[pp];
+                    for (int k = 0; k < plen && item_at(tb, pp, k) >= 0; k++) {
+                        const char *s = tb->terminal_text[item_at(tb, pp, k)];
+                        if (!tok_push(p, s, strlen(s), false, true, false)) {
+                            prefix_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if (!prefix_ok) {
+                    for (int k = 0; k < GSLT_PRES_MAX_CHANNELS; k++) {
+                        if (!fr->bound[k]) continue;
+                        p->ctx[k] = fr->saved_ctx[k];
+                        p->ctx_set[k] = fr->saved_set[k];
+                        p->ctx_used[k] = fr->saved_used[k];
+                    }
+                    p->n_toks = fr->mark_t;
+                    p->n_text = fr->mark_x;
+                    fr->f++;
+                    continue;
+                }
+                fr->prod = prod;
+                fr->paren = paren;
+                fr->pp = pp;
+                fr->item_k = 0;
+                fr->argk = 0;
+                fr->pending_glue = false;
+                fr->stage = RF_ITEMS_LOOP;
+                started = true;
+                break;
+            }
+            if (!started) {
+                child_ok = false;
+                has_child = true;
+                --sp;
+                continue;
+            }
+        }
+
+        if (fr->stage == RF_ITEMS_LOOP) {
+            bool items_ok = true;
+            if (has_child) {
+                has_child = false;
+                if (!child_ok) {
+                    items_ok = false;
+                } else {
+                    if (fr->pending_glue && !tok_push(p, "", 0, false, false, true))
+                        items_ok = false;
+                    fr->pending_glue = false;
+                    fr->item_k++;
                 }
             }
-            return true;
+            bool pushed = false;
+            bool tail_list = false;
+            int prod = fr->prod;
+            int len = tb->prod_len[prod];
+            /* the data look's braces, f{a, b}, are brackets of a literal: glued to
+               the head and tight inside, never a block */
+            bool data_look = tb->prod_look && tb->prod_look[prod] == GSLT_PRES_LOOK_BIT(GSLT_PRES_ROLE_DATA);
+            while (items_ok && fr->item_k < len) {
+                int k = fr->item_k;
+                int16_t sym = item_at(tb, prod, k);
+                bool is_arg = sym < 0 || tb->terminal_kind[sym] == GSLT_PRES_TERM_TOKEN;
+                /* a call f(a) and data f[a] or f{a} keep their bracket on the head */
+                bool next_open = k + 1 < len && item_at(tb, prod, k + 1) >= 0 &&
+                                 tb->terminal_kind[item_at(tb, prod, k + 1)] != GSLT_PRES_TERM_TOKEN &&
+                                 (strcmp(tb->terminal_text[item_at(tb, prod, k + 1)], "(") == 0 ||
+                                  (is_arg_item(tb, prod, k) &&
+                                   (strcmp(tb->terminal_text[item_at(tb, prod, k + 1)], "[") == 0 ||
+                                    (data_look && strcmp(tb->terminal_text[item_at(tb, prod, k + 1)], "{") == 0))));
+                if (!is_arg) {
+                    const char *s = tb->terminal_text[sym];
+                    bool brace = data_look && (!strcmp(s, "{") || !strcmp(s, "}"));
+                    bool closer = !strcmp(s, ")") || !strcmp(s, "]") || !strcmp(s, ",") || !strcmp(s, ";") ||
+                                  (brace && !strcmp(s, "}"));
+                    bool opener = !strcmp(s, "(") || !strcmp(s, "[") || (brace && !strcmp(s, "{"));
+                    bool next_nt = k + 1 < len && (item_at(tb, prod, k + 1) < 0 ||
+                                                   tb->terminal_kind[item_at(tb, prod, k + 1)] == GSLT_PRES_TERM_TOKEN);
+                    bool gl = false, gr = false;
+                    int spacing = tb->terminal_spacing ? tb->terminal_spacing[sym] : GSLT_PRES_SPACING_DEFAULT;
+                    if (spacing == GSLT_PRES_SPACING_TIGHT) gl = gr = true;
+                    else if (spacing == GSLT_PRES_SPACING_PREFIX) gr = true;
+                    else if (closer) gl = true;
+                    else if (opener) gr = true;
+                    else if (k == 0 && next_nt && !word_like(s)) gr = true;
+                    if (!term_push(p, sym, s, gl, gr)) { items_ok = false; break; }
+                    if (brace) p->toks[p->n_toks - 1].term = -1; /* a literal's brace, no block */
+                    if (word_like(s) && next_open && spacing != GSLT_PRES_SPACING_SPACED &&
+                        !tok_push(p, "", 0, false, false, true)) {
+                        items_ok = false;
+                        break;
+                    }
+                    fr->item_k++;
+                    continue;
+                }
+                Role sub_role = child_role(p, prod, fr->argk, fr->env, fr->r);
+                PT sub = fr->env[fr->argk++];
+                if (sub.kind == P_NONE) {
+                    /* a channel item the template leaves to its scope */
+                    int ch = sym < 0 ? tb->nt_channel[-sym - 1] : -1;
+                    if (ch < 0 || !p->ctx_set[ch]) { items_ok = false; break; }
+                    sub.kind = P_ATOM;
+                    sub.id = p->ctx[ch];
+                    sub.off = 0;
+                    p->ctx_used[ch]++;
+                }
+                if (sym < 0) {
+                    int child_nt = -sym - 1;
+                    /* Tail-call eliminate the rest of a list so flat lists of
+                       arbitrary length use O(1) stack frames. */
+                    if (fr->is_list && k + 1 == len && !next_open && child_nt == fr->nt) {
+                        fr->t = sub;
+                        fr->r = sub_role;
+                        fr->stage = RF_LIST_STEP;
+                        tail_list = true;
+                        break;
+                    }
+                    fr->pending_glue = next_open;
+                    if (!render_push(&stack, &sp, &cap, sub, child_nt, sub_role)) {
+                        while (sp) {
+                            RenderFrame *unw = &stack[--sp];
+                            if (!unw->is_list && unw->stage == RF_ITEMS_LOOP) {
+                                for (int k = 0; k < GSLT_PRES_MAX_CHANNELS; k++) {
+                                    if (!unw->bound[k]) continue;
+                                    p->ctx[k] = unw->saved_ctx[k];
+                                    p->ctx_set[k] = unw->saved_set[k];
+                                    p->ctx_used[k] = unw->saved_used[k];
+                                }
+                            }
+                        }
+                        free(stack);
+                        return false;
+                    }
+                    pushed = true;
+                    break;
+                } else {
+                    if (!render_leaf(p, sub, tb->leaf_family)) { items_ok = false; break; }
+                    if (next_open && !tok_push(p, "", 0, false, false, true)) {
+                        items_ok = false;
+                        break;
+                    }
+                    fr->item_k++;
+                }
+            }
+            if (tail_list || pushed) continue;
+
+            if (fr->is_list) {
+                child_ok = items_ok;
+                has_child = true;
+                --sp;
+                continue;
+            }
+            if (items_ok && fr->paren) {
+                int plen = tb->prod_len[fr->pp], k = 0;
+                while (k < plen && item_at(tb, fr->pp, k) >= 0) k++;
+                for (k = k + 1; k < plen; k++) {
+                    const char *s = tb->terminal_text[item_at(tb, fr->pp, k)];
+                    if (!tok_push(p, s, strlen(s), true, false, false)) {
+                        items_ok = false;
+                        break;
+                    }
+                }
+            }
+            if (items_ok && fr->any_bound) {
+                /* every channel the atom has must be written at least once */
+                for (int k = 0; k < GSLT_PRES_MAX_CHANNELS; k++)
+                    if (fr->bound[k] && p->ctx_used[k] == 0) items_ok = false;
+            }
+            for (int k = 0; k < GSLT_PRES_MAX_CHANNELS; k++) {
+                if (!fr->bound[k]) continue;
+                p->ctx[k] = fr->saved_ctx[k];
+                p->ctx_set[k] = fr->saved_set[k];
+                p->ctx_used[k] = fr->saved_used[k];
+            }
+            if (items_ok) {
+                child_ok = true;
+                has_child = true;
+                --sp;
+                continue;
+            }
+            p->n_toks = fr->mark_t;
+            p->n_text = fr->mark_x;
+            fr->f++;
+            fr->stage = RF_FORM_TRY;
         }
-        p->n_toks = mark_t;
-        p->n_text = mark_x;
     }
-    return false;
+
+    free(stack);
+    return child_ok;
 }
 
 typedef struct {
@@ -2526,6 +2765,48 @@ static void layout(Pr *p, size_t from, size_t to, SB *out) {
     }
 }
 
+static bool layout_boundary(Pr *p, size_t i) {
+    int term = p->toks[i].term;
+    return term >= 0 && ((p->tb->terminal_break && p->tb->terminal_break[term]) ||
+                        term == p->tb->layout_sep || tok_is(p, i, "in") ||
+                        tok_is(p, i, "=>") || tok_is(p, i, "=="));
+}
+
+static int group_change(Pr *p, size_t i) {
+    if (tok_is(p, i, "(") || tok_is(p, i, "[") || tok_is(p, i, "{")) return 1;
+    if (tok_is(p, i, ")") || tok_is(p, i, "]") || tok_is(p, i, "}")) return -1;
+    return 0;
+}
+
+/* At a separator, keep the next field on this line if it fits. A
+ * separator inside the field belongs to its own group. Look ahead at
+ * most one line, independent of the total length of a binding list. */
+static bool layout_field_fits(Pr *p, size_t i, size_t to, size_t col) {
+    const GSLTPresentationTablesV1 *tb = p->tb;
+    size_t first = i;
+    int depth = 0;
+    bool space = true;
+    for (; i < to; ++i) {
+        PTok *t = &p->toks[i];
+        if (t->glue) { space = false; continue; }
+        if (t->term == tb->layout_close || t->term == tb->layout_sep ||
+            (i > first && depth <= 0 && tok_is_block(p, i, "for"))) break;
+        if (space && !t->gl && !(t->term >= 0 && tb->terminal_layout[t->term] == 1)) ++col;
+        col += t->len;
+        if (col > LAYOUT_WIDTH) return false;
+        if (depth <= 0 && layout_boundary(p, i)) break;
+        depth += group_change(p, i);
+        space = !t->gr;
+    }
+    return true;
+}
+
+static void layout_newline(SB *out, size_t *start, size_t indent) {
+    sb_put(out, "\n", 1);
+    *start = out->n;
+    for (size_t i = 0; i < indent; ++i) sb_put(out, " ", 1);
+}
+
 /* A statement of a presentation with layout.  A block (the grammar's "{" ...
    "}" after a layout word) is written by indentation when nothing follows it
    on its line except the end of the statement, the separator of an enclosing
@@ -2575,9 +2856,10 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
     }
     /* write */
     {
-        size_t indent_stack[256];
-        int isp = 0;
-        size_t line_indent = 0;
+        /* Reuse the two matching stacks for the enclosing block margin
+         * and the indentation of the physical line that introduced it. */
+        size_t line_indent = 0, margin = 0, start = out->n;
+        int group = 0;
         bool nospace = true;
         sp = 0;
         for (size_t i = 0; i < n; i++) {
@@ -2585,11 +2867,12 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
             if (t->glue) { nospace = true; continue; }
             if (t->term == tb->layout_open) {
                 if (implicit[i]) {
-                    if (isp < 256) indent_stack[isp++] = line_indent;
+                    stk[sp] = line_indent;
+                    match[sp] = margin;
                     stk_imp[sp++] = true;
-                    line_indent += 4;
-                    sb_put(out, "\n", 1);
-                    for (size_t k = 0; k < line_indent; k++) sb_put(out, " ", 1);
+                    line_indent = margin + 4;
+                    margin = line_indent;
+                    layout_newline(out, &start, margin);
                     nospace = true;
                 } else {
                     stk_imp[sp++] = false;
@@ -2602,13 +2885,13 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
             if (t->term == tb->layout_close) {
                 bool imp = sp > 0 ? stk_imp[--sp] : false;
                 if (imp) {
-                    if (isp > 0) line_indent = indent_stack[--isp];
+                    line_indent = stk[sp];
+                    margin = match[sp];
                     /* a stop word follows on a line of its own */
                     size_t j = i + 1;
                     while (j < n && p->toks[from + j].glue) j++;
                     if (j < n && p->toks[from + j].term >= 0 && tb->terminal_layout[p->toks[from + j].term] == 2) {
-                        sb_put(out, "\n", 1);
-                        for (size_t k = 0; k < line_indent; k++) sb_put(out, " ", 1);
+                        layout_newline(out, &start, margin);
                         nospace = true;
                     }
                 } else {
@@ -2619,8 +2902,8 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
             }
             if (t->term == tb->layout_sep && sp > 0) {
                 if (stk_imp[sp - 1]) {
-                    sb_put(out, "\n", 1);
-                    for (size_t k = 0; k < line_indent; k++) sb_put(out, " ", 1);
+                    margin = line_indent;
+                    layout_newline(out, &start, margin);
                     nospace = true;
                 } else {
                     sb_put(out, ";", 1);
@@ -2629,8 +2912,17 @@ static void layout_blocks(Pr *p, size_t from, size_t to, SB *out) {
                 continue;
             }
             bool layout_word = t->term >= 0 && tb->terminal_layout[t->term] == 1;
-            if (!(nospace || t->gl || layout_word)) sb_put(out, " ", 1);
+            if (!(nospace || t->gl || layout_word)) {
+                if (i && (layout_boundary(p, from + i - 1) || tok_is_block(p, from + i, "for")) &&
+                    !layout_field_fits(p, from + i, to, out->n - start)) {
+                    /* Stay strictly to the right of the active block, so
+                     * the reader cannot insert a statement separator. */
+                    margin = line_indent + 4 + (group <= 1 ? 0u : group >= 4 ? 6u : 2u * (group - 1));
+                    layout_newline(out, &start, margin);
+                } else sb_put(out, " ", 1);
+            }
             sb_put(out, p->text + t->off, t->len);
+            group += group_change(p, from + i);
             nospace = t->gr;
         }
     }
@@ -2686,54 +2978,87 @@ static bool symbol_named(const TermUniverse *u, AtomId a, const char *name) {
     return same_text(text, n, name, strlen(name));
 }
 
-static void canonical_atom(TermUniverse *u, Arena *a, AtomId id, SB *out, VarOrder *vo) {
-    switch (tu_kind(u, id)) {
-    case ATOM_VAR: {
-        size_t n;
-        const char *name = name_text(u, id, &n);
-        char num[32];
-        sb_put(out, "(var ", 5);
-        put_quoted(out, name, n);
-        snprintf(num, sizeof num, " %zu)", var_ordinal(vo, tu_var_id(u, id)));
-        sb_put(out, num, strlen(num));
-        return;
-    }
-    case ATOM_SYMBOL: {
-        size_t n;
-        const char *name = name_text(u, id, &n);
-        sb_put(out, "(sym ", 5);
-        put_quoted(out, name, n);
-        sb_put(out, ")", 1);
-        return;
-    }
-    case ATOM_GROUNDED: {
-        if (tu_ground_kind(u, id) == GV_STRING) {
-            Atom *atom = term_universe_get_atom(u, id);
-            sb_put(out, "(str ", 5);
-            put_quoted(out, atom->ground.sval, atom->ground.slen);
+typedef struct {
+    uint8_t kind; /* 0 = atom, 1 = space, 2 = rparen */
+    AtomId id;
+} CanonStep;
+
+static void canonical_atom(TermUniverse *u, Arena *a, AtomId root, SB *out, VarOrder *vo) {
+    CanonStep inline_stack[64];
+    CanonStep *stack = inline_stack;
+    size_t sp = 0, cap = sizeof inline_stack / sizeof *inline_stack;
+    stack[sp++] = (CanonStep){0, root};
+    while (sp) {
+        CanonStep step = stack[--sp];
+        if (step.kind == 1) { sb_put(out, " ", 1); continue; }
+        if (step.kind == 2) { sb_put(out, ")", 1); continue; }
+        AtomId id = step.id;
+        switch (tu_kind(u, id)) {
+        case ATOM_VAR: {
+            size_t length;
+            const char *name = name_text(u, id, &length);
+            char num[32];
+            sb_put(out, "(var ", 5);
+            put_quoted(out, name, length);
+            snprintf(num, sizeof num, " %zu)", var_ordinal(vo, tu_var_id(u, id)));
+            sb_put(out, num, strlen(num));
+            break;
+        }
+        case ATOM_SYMBOL: {
+            size_t length;
+            const char *name = name_text(u, id, &length);
+            sb_put(out, "(sym ", 5);
+            put_quoted(out, name, length);
             sb_put(out, ")", 1);
-            return;
+            break;
         }
-        char buf[64];
-        const char *text;
-        if (tu_ground_kind(u, id) == GV_FLOAT && float_spelling(tu_float(u, id), buf, sizeof buf)) text = buf;
-        else text = term_universe_atom_to_parseable_string(a, u, id);
-        sb_put(out, "(gnd ", 5);
-        put_quoted(out, text ? text : "?", text ? strlen(text) : 1);
-        sb_put(out, ")", 1);
-        return;
-    }
-    case ATOM_EXPR: {
-        CettaExprLen n = tu_arity(u, id);
-        sb_put(out, "(", 1);
-        for (CettaExprLen k = 0; k < n; k++) {
-            if (k) sb_put(out, " ", 1);
-            canonical_atom(u, a, child_of(u, id, (CettaExprIndex)k), out, vo);
+        case ATOM_GROUNDED: {
+            if (tu_ground_kind(u, id) == GV_STRING) {
+                Atom *atom = term_universe_get_atom(u, id);
+                sb_put(out, "(str ", 5);
+                put_quoted(out, atom->ground.sval, atom->ground.slen);
+                sb_put(out, ")", 1);
+                break;
+            }
+            char buf[64];
+            const char *text;
+            if (tu_ground_kind(u, id) == GV_FLOAT && float_spelling(tu_float(u, id), buf, sizeof buf)) text = buf;
+            else text = term_universe_atom_to_parseable_string(a, u, id);
+            sb_put(out, "(gnd ", 5);
+            put_quoted(out, text ? text : "?", text ? strlen(text) : 1);
+            sb_put(out, ")", 1);
+            break;
         }
-        sb_put(out, ")", 1);
-        return;
+        case ATOM_EXPR: {
+            CettaExprLen n = tu_arity(u, id);
+            sb_put(out, "(", 1);
+            size_t need = (size_t)n * 2u + 1u;
+            if (need > SIZE_MAX - sp) goto done;
+            if (sp + need > cap) {
+                size_t nc = cap;
+                while (nc < sp + need) {
+                    if (nc > SIZE_MAX / 2) goto done;
+                    nc *= 2;
+                }
+                if (nc > SIZE_MAX / sizeof *stack) goto done;
+                CanonStep *grown = stack == inline_stack
+                    ? malloc(nc * sizeof *grown)
+                    : realloc(stack, nc * sizeof *grown);
+                if (!grown) goto done;
+                if (stack == inline_stack) memcpy(grown, inline_stack, sp * sizeof *grown);
+                stack = grown; cap = nc;
+            }
+            stack[sp++] = (CanonStep){2, CETTA_ATOM_ID_NONE};
+            for (CettaExprLen k = n; k-- > 0;) {
+                stack[sp++] = (CanonStep){0, child_of(u, id, (CettaExprIndex)k)};
+                if (k) stack[sp++] = (CanonStep){1, CETTA_ATOM_ID_NONE};
+            }
+            break;
+        }
+        }
     }
-    }
+done:
+    if (stack != inline_stack) free(stack);
 }
 
 char *gslt_presentation_v1_canonical_ids(TermUniverse *universe, const AtomId *ids, size_t n) {
@@ -3015,58 +3340,90 @@ static void lint_look(Pr *p, const LNode *nd, int q, Role r, const uint8_t *src,
     (*found)++;
 }
 
-static void lint_walk(Pr *p, const LintTree *lt, uint32_t node, Role r, const uint8_t *src, SB *out,
-                      int *found) {
-    const GSLTPresentationTablesV1 *tb = p->tb;
-    /* a list's rest is walked by this loop rather than by recursion, so a
-       document of many statements needs no deep stack */
-    for (;;) {
-        const LNode *nd = &lt->nodes[node];
-        if (nd->prod < 0) return;
-        int q = nd->prod;
-        uint8_t kind = tb->prod_kind[q];
-        if (kind == GSLT_PRES_PROD_TOKEN) return;
-        if (kind == GSLT_PRES_PROD_LIST_CONS) {
-            uint32_t kids[2];
-            int nk = 0;
-            for (uint32_t k = 0; k < nd->n_kids && nk < 2; k++)
-                if (is_arg_item(tb, q, (int)k)) kids[nk++] = lt->kids[nd->first_kid + k];
-            if (nk != 2) return;
-            lint_walk(p, lt, kids[0], item_role(r, 0), src, out, found);
-            node = kids[1];
-            r = role_shift(r);
-            continue;
-        }
-        if (kind == GSLT_PRES_PROD_COERCION) {
-            /* a coercion (parentheses among them) keeps the role */
-            for (uint32_t k = 0; k < nd->n_kids; k++)
-                lint_walk(p, lt, lt->kids[nd->first_kid + k], r, src, out, found);
-            return;
-        }
-        lint_look(p, nd, q, r, src, out, found);
-        /* the children's roles, as the printer gives them */
-        PT env[32];
-        int argk = 0;
-        for (int k = 0; k < 32; k++) env[k].kind = P_NONE;
-        for (uint32_t k = 0; k < nd->n_kids && argk < 32; k++) {
-            if (!is_arg_item(tb, q, (int)k)) continue;
-            const LNode *kid = &lt->nodes[lt->kids[nd->first_kid + k]];
-            if (kid->atom != CETTA_ATOM_ID_NONE) {
-                env[argk].kind = P_ATOM;
-                env[argk].id = kid->atom;
-                env[argk].off = 0;
-            }
-            argk++;
-        }
-        argk = 0;
-        for (uint32_t k = 0; k < nd->n_kids && argk < 32; k++) {
-            if (!is_arg_item(tb, q, (int)k)) continue;
-            Role sub = child_role(p, q, argk, env, r);
-            lint_walk(p, lt, lt->kids[nd->first_kid + k], sub, src, out, found);
-            argk++;
-        }
-        return;
+typedef struct {
+    uint32_t node;
+    Role r;
+} LintWork;
+
+static bool lint_push(LintWork **stack, LintWork *inline_stack, size_t *sp, size_t *cap,
+                      uint32_t node, Role r) {
+    if (*sp == *cap) {
+        size_t nc = (*cap) * 2;
+        if (nc <= *cap || nc > SIZE_MAX / sizeof **stack) return false;
+        LintWork *grown = *stack == inline_stack
+            ? malloc(nc * sizeof *grown)
+            : realloc(*stack, nc * sizeof *grown);
+        if (!grown) return false;
+        if (*stack == inline_stack) memcpy(grown, inline_stack, (*sp) * sizeof *grown);
+        *stack = grown;
+        *cap = nc;
     }
+    (*stack)[(*sp)++] = (LintWork){node, r};
+    return true;
+}
+
+static void lint_walk(Pr *p, const LintTree *lt, uint32_t root_node, Role root_r,
+                      const uint8_t *src, SB *out, int *found) {
+    const GSLTPresentationTablesV1 *tb = p->tb;
+    LintWork inline_stack[64];
+    LintWork *stack = inline_stack;
+    size_t sp = 0, cap = sizeof inline_stack / sizeof *inline_stack;
+    stack[sp++] = (LintWork){root_node, root_r};
+    while (sp) {
+        LintWork cur = stack[--sp];
+        uint32_t node = cur.node;
+        Role r = cur.r;
+        /* a list's rest is walked by this loop rather than by pushing, so a
+           document of many statements needs no deep stack */
+        for (;;) {
+            const LNode *nd = &lt->nodes[node];
+            if (nd->prod < 0) break;
+            int q = nd->prod;
+            uint8_t kind = tb->prod_kind[q];
+            if (kind == GSLT_PRES_PROD_TOKEN) break;
+            if (kind == GSLT_PRES_PROD_LIST_CONS) {
+                uint32_t kids[2];
+                int nk = 0;
+                for (uint32_t k = 0; k < nd->n_kids && nk < 2; k++)
+                    if (is_arg_item(tb, q, (int)k)) kids[nk++] = lt->kids[nd->first_kid + k];
+                if (nk != 2) break;
+                if (!lint_push(&stack, inline_stack, &sp, &cap, kids[1], role_shift(r))) goto done;
+                node = kids[0];
+                r = item_role(r, 0);
+                continue;
+            }
+            if (kind == GSLT_PRES_PROD_COERCION) {
+                /* a coercion (parentheses among them) keeps the role */
+                for (uint32_t k = nd->n_kids; k-- > 0;)
+                    if (!lint_push(&stack, inline_stack, &sp, &cap, lt->kids[nd->first_kid + k], r)) goto done;
+                break;
+            }
+            lint_look(p, nd, q, r, src, out, found);
+            /* the children's roles, as the printer gives them */
+            PT env[32];
+            uint32_t arg_nodes[32];
+            int argk = 0;
+            for (int k = 0; k < 32; k++) env[k].kind = P_NONE;
+            for (uint32_t k = 0; k < nd->n_kids && argk < 32; k++) {
+                if (!is_arg_item(tb, q, (int)k)) continue;
+                uint32_t kid_idx = lt->kids[nd->first_kid + k];
+                const LNode *kid = &lt->nodes[kid_idx];
+                if (kid->atom != CETTA_ATOM_ID_NONE) {
+                    env[argk].kind = P_ATOM;
+                    env[argk].id = kid->atom;
+                    env[argk].off = 0;
+                }
+                arg_nodes[argk++] = kid_idx;
+            }
+            for (int k = argk; k-- > 0;) {
+                Role sub = child_role(p, q, k, env, r);
+                if (!lint_push(&stack, inline_stack, &sp, &cap, arg_nodes[k], sub)) goto done;
+            }
+            break;
+        }
+    }
+done:
+    if (stack != inline_stack) free(stack);
 }
 
 int gslt_presentation_v1_check_looks(const GSLTPresentationTablesV1 *tb, GSLTPresentationGroundingKindV1 grounding,

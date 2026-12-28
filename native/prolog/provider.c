@@ -219,7 +219,7 @@ bool petta_libpl_dynamic_rows(CettaLibPrologRuntime *runtime, SymbolId id, size_
     bool found = false;
     if (pred && pred->dynamic && !pred->module) {
         Cursor scan = {.exact = pred->all.first, .generation = r->p->generation};
-        found = pl_take(&scan) != NULL;
+        found = pl_take(r->p, &scan) != NULL;
     }
     pthread_mutex_unlock(&r->lock);
     return found;
@@ -349,6 +349,16 @@ static bool initialize(Provider *r) {
     if (pl_swi_libraries(p, ctx->root_dir) ||
         cetta_prolog_load(p, NULL,
             ":- use_module(library(lists)). "
+            /* A predicate can be called with a delayed integer relation
+             * even when its own program mentions no arithmetic. */
+            ":- autoload(library(clpfd),['#='/2,'#\\\\='/2,'#<'/2,'#>'/2,'#=<'/2,'#>='/2]). "
+            /* A fresh port takes the attribute itself. A bound or
+             * already attributed port must meet it by ordinary unification
+             * so the module's hook can check or combine the two values. */
+            "'$restore_attribute'(X,M,D) :- "
+            " ( var(X), \\+ get_attr(X,M,_) -> put_attr(X,M,D)"
+            " ; M==clpfd, nonvar(X), \\+ integer(X) -> fail"
+            " ; put_attr(Y,M,D), Y=X ). "
             "'get-atoms'(Space,Pattern):-current_predicate(Space/N),functor(H,Space,N),"
             "clause(H,true),H=..[Space|Pattern]. "
             "'+'(A,B,C):-C is A+B.")) {
@@ -430,8 +440,8 @@ static bool answer(Arena *a, OutcomeSet *out, Atom *v, Atom *slot, Atom *value) 
     bindings_free(&b);
     return ok;
 }
-static bool success(Arena *a, OutcomeSet *out) {
-    return answer(a, out, petta_semantics_success_value(a), NULL, NULL);
+static bool success(Arena *a, PeTTaForm form, OutcomeSet *out) {
+    return answer(a, out, petta_libpl_predicate_result(a, form), NULL, NULL);
 }
 static const char *path(Atom *a) {
     if (!a)
@@ -489,7 +499,9 @@ static bool query(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet 
                     pi = arg(pi, 0);
                 bool missing = has(formal, "existence_error", 2) &&
                     has(arg(formal, 0), "procedure", 0) && has(pi, "/", 2) &&
-                    has(arg(pi, 0), atom_name_cstr(body->expr.elems[0]), 0);
+                    has(arg(pi, 0), atom_name_cstr(body->expr.elems[0]), 0) &&
+                    pl_tag(arg(pi, 1)) == INTEGER &&
+                    pl_i64(arg(pi, 1)) == (int64_t)(body->expr.len - 1);
                 bool bad_goal = has(formal, "type_error", 2) &&
                     has(arg(formal, 0), "callable", 0) &&
                     atom_is_symbol(body->expr.elems[0], "call");
@@ -515,15 +527,39 @@ static bool query(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet 
         }
         if (state == PL_PENDING)
             continue;
+        /* A delay-aware caller can carry variable restrictions. It
+         * cannot turn an unsettled table premise into a certain proof,
+         * even when the requested projection is already ground. */
+        if (p->run.conditioned || (!r->delay && p->run.delays.service)) {
+            PlAnswerParts parts;
+            PlProjectionStatus status = cetta_prolog_answer_parts(p, a, &parts);
+            if (status == PL_PROJECTION_FAILED) {
+                ok = false;
+                break;
+            }
+            if (status == PL_PROJECTION_OPEN) {
+                Atom *label = atom_symbol(a, "undecided");
+                Atom *why = !label ? NULL : parts.condition && parts.goals
+                    ? atom_expr3(a, label, parts.condition, parts.goals)
+                    : atom_expr2(a, label, parts.condition ? parts.condition : parts.goals);
+                Atom *error = why ? atom_error(a, body, why) : NULL;
+                if (end && error)
+                    *end = cetta_call_raised(error);
+                else
+                    ok = false;
+                break;
+            }
+        }
         Atom *residual = NULL, *delayed = NULL;
         Atom **images = pl_petta_images(p, a, &args, r->delay ? &residual : NULL);
         if (!images || (r->delay && !petta_libpl_delay_packet(r->delay, a, residual, &delayed))) {
             ok = false;
             break;
         }
-        Atom *result = function ? images[args.count] : petta_semantics_success_value(a);
+        Atom *result = function ? images[args.count] : petta_libpl_predicate_result(a, form);
         Bindings b;
         bindings_init(&b);
+        ok = result != NULL;
         for (size_t i = 0; i < args.count; i++) {
             if (images[i] != args.names[i] &&
                 !bindings_add_var_acyclic(&b, args.names[i], images[i])) {
@@ -548,7 +584,8 @@ static bool query(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet 
     return ok;
 }
 static const char ref_kind[] = "prolog-clause";
-static bool add(Provider *r, Arena *a, Atom *form, Atom *slot, bool front, OutcomeSet *out) {
+static bool add(Provider *r, Arena *a, Atom *form, Atom *slot, bool front,
+                PeTTaForm operation, OutcomeSet *out) {
     if (!initialize(r))
         return false;
     CettaLibraryContext *ctx = eval_current_library_context();
@@ -582,7 +619,7 @@ static bool add(Provider *r, Arena *a, Atom *form, Atom *slot, bool front, Outco
                          value->expr.elems[2], atom_int(a, (int64_t)ref->birth)};
         value = atom_expr(a, parts, 4);
     }
-    return answer(a, out, petta_semantics_success_value(a), slot, value);
+    return answer(a, out, petta_libpl_predicate_result(a, operation), slot, value);
 }
 static bool goal(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet *out,
                  bool *known, CettaCallOutcome *end) {
@@ -599,10 +636,10 @@ static bool goal(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet *
     size_t n = body->expr.len - 1;
     *known = true;
     if (n == 1 && atom_is_symbol(v[0], "working_dir"))
-        return answer(a, out, petta_semantics_success_value(a), v[1],
+        return answer(a, out, petta_libpl_predicate_result(a, form), v[1],
                       atom_symbol(a, working_dir()));
     if ((n == 1 || n == 2) && (atom_is_symbol(v[0], "asserta") || atom_is_symbol(v[0], "assertz")))
-        return add(r, a, v[1], n == 2 ? v[2] : NULL, atom_is_symbol(v[0], "asserta"), out);
+        return add(r, a, v[1], n == 2 ? v[2] : NULL, atom_is_symbol(v[0], "asserta"), form, out);
     if (n == 1 && atom_is_symbol(v[0], "erase")) {
         CettaLibraryContext *ctx = eval_current_library_context();
         Atom *key = v[1];
@@ -621,7 +658,7 @@ static bool goal(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet *
             !cetta_prolog_erase(r->p, *ref))
             return true;
         ++r->owner->revision;
-        return success(a, out);
+        return success(a, form, out);
     }
     if (n == 1 && atom_is_symbol(v[0], "consult")) {
         const char *source = path(v[1]);
@@ -642,7 +679,7 @@ static bool goal(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet *
         if (!initialize(r) || cetta_prolog_load(r->p, source, NULL))
             return false;
         ++r->owner->revision;
-        return success(a, out);
+        return success(a, form, out);
     }
     /* Explicit goals retain Prolog's resolution and error behavior,
      * including autoload of library predicates. */
@@ -658,7 +695,7 @@ static bool dispatch(Provider *r, Arena *a, Atom *expr, Atom *expected, OutcomeS
         if (!register_name(r, v[1]))
             return true;
         *known = true;
-        return success(a, out);
+        return success(a, form, out);
     }
     if (n == 1 && form == PETTA_FORM_TRANSLATE_PREDICATE)
         return goal(r, a, v[1], form, out, known, end);
@@ -711,6 +748,25 @@ static bool serve(void *context) {
     return dispatch(q->provider, q->arena, q->expression, q->expected, q->out, q->known, q->end);
 }
 
+/* Text relations have a native interpretation in either PeTTa profile.
+ * A meta-call, an import or a definition supplied by another program
+ * still needs the ordinary predicate capability. */
+static bool text_relation(PeTTaForm form, const Atom *expression) {
+    if (expression->expr.len != 2 || (form != PETTA_FORM_TRANSLATE_PREDICATE &&
+                                      form != PETTA_FORM_CALL_PREDICATE))
+        return false;
+    Atom *body = expression->expr.elems[1], *inner;
+    if (form == PETTA_FORM_CALL_PREDICATE)
+        while (petta_libpl_predicate_body(body, &inner))
+            body = inner;
+    if (body->kind != ATOM_EXPR || !body->expr.len || body->expr.elems[0]->kind != ATOM_SYMBOL)
+        return false;
+    Atom *head = body->expr.elems[0];
+    const char *name = atom_name_cstr(head);
+    return name && strlen(name) == atom_symbol_length(head) &&
+           pl_iso_text_relation(name, body->expr.len - 1);
+}
+
 bool petta_libpl_call(CettaLibPrologRuntime *runtime, Arena *a, Atom *expression, Atom *expected,
                       const Bindings *environment, OutcomeSet *out, bool *known,
                       CettaCallOutcome *end, const CettaDelayView *delay) {
@@ -728,7 +784,8 @@ bool petta_libpl_call(CettaLibPrologRuntime *runtime, Arena *a, Atom *expression
     CettaLibraryContext *ctx = eval_current_library_context();
     if (!eval_current_profile_enables_cetta_extensions() &&
         !cetta_library_petta_lib_import_enabled(ctx) &&
-        !(form == PETTA_FORM_TRANSLATE_PREDICATE && cetta_library_petta_tabling_enabled(ctx)))
+        !(form == PETTA_FORM_TRANSLATE_PREDICATE && cetta_library_petta_tabling_enabled(ctx)) &&
+        !text_relation(form, expression))
         return true;
     if (form != PETTA_FORM_CALL_PREDICATE && form != PETTA_FORM_ASSERTA_PREDICATE &&
         form != PETTA_FORM_ASSERTZ_PREDICATE && form != PETTA_FORM_RETRACT_PREDICATE &&

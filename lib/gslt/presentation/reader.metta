@@ -373,12 +373,16 @@
 ; The theory value at the selected entry retains all authored declarations.
 (= (gslt:elaborate-entry $parser $library $key $module $theory)
    (case (gslt:theories-of $parser $library (genv LNil) $key $module 64)
-     (((Scoped $env $scope)
-       (case (gslt:entry-of $module $theory)
-         (((gentry $path $args)
-           (case (gslt:eval $env (gscope $scope LNil) 0 (eapply $path $args) 0)
-             (((Val $value $next) (gslt:theory-value (gslt:path-text $path) $value))
-              ($bad $bad))))
+     (((Scoped $env $scope) (gslt:entry-in $env $scope $module $theory))
+      ($bad $bad))))
+
+; Several selections can share the resolved lexical scope. Declaration
+; instances and their numbering belong to each selection separately.
+(= (gslt:entry-in $env $scope $module $theory)
+   (case (gslt:entry-of $module $theory)
+     (((gentry $path $args)
+       (case (gslt:eval $env (gscope $scope LNil) 0 (eapply $path $args) 0)
+         (((Val $value $next) (gslt:theory-value (gslt:path-text $path) $value))
           ($bad $bad))))
       ($bad $bad))))
 

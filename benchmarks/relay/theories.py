@@ -42,7 +42,7 @@ def main():
     print(binary.name, sha256(binary.read_bytes()).hexdigest())
     print("profile size route instructions peak_KiB")
     prelude = programs()
-    for profile, n in [("Shared", 1), ("Dependent", 36), ("HOTG", 25)]:
+    for profile, n in [("Shared", 1), ("Dependent", 41), ("HOTG", 25)]:
         rows = "((car-atom (across Shared)))" if n == 1 else f"(across {profile})"
         expected = "[()]\n" * prelude.count("!(import") + f"[(Reports {n} True)]\n"
         samples = {key: [] for key in ["whole", "separate", "shared"]}

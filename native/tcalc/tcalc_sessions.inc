@@ -16,6 +16,7 @@ typedef struct {
     size_t capacity;
     uint32_t noted;         /* the entries that `shown` has looked at */
     uint32_t held;          /* the entries that were not released */
+    uint32_t retained;      /* prefix watermark: entries [0..retained) already in session->prefix */
 } SessionTable;
 
 /* An entry of a table, by its number, with the place of the next one that shows
@@ -60,7 +61,54 @@ struct TcJudgmentSession {
     size_t permanent;       /* the terms before this place stay. Zero: all terms do */
     size_t least, room;     /* the size of the table at which terms are dropped: at first, and the next time */
     TcTermRoom inside;      /* for the terms that a question makes and that nobody needs before it is answered */
+    /* Monotone root prefix for append-only session collections; reset on any release or destructive commit. */
+    TcRootPrefix *prefix;
+    uint64_t prefix_collection;
+    const tr_state *retained_frame;
+    bool frame_dirty;
+    size_t retained_displays;
+    size_t retained_constructors;
+    size_t retained_sorts;
+    size_t retained_tables;
+    size_t retained_lines;
+    TcTerms *region_overlay;/* opt-in single-worker scratch overlay (CETTA_TCALC_REGION=1) */
+    TcRegionStats region_stats;
 };
+
+static void session_reset_prefix(TcJudgmentSession *session) {
+    tc_root_prefix_free(session->prefix);
+    session->prefix = NULL;
+    session->prefix_collection = 0;
+    session->retained_frame = NULL;
+    session->frame_dirty = true;
+    session->retained_displays = 0;
+    session->retained_constructors = 0;
+    session->retained_sorts = 0;
+    session->retained_tables = 0;
+    session->retained_lines = 0;
+    for (size_t i = 0; i < session->ntables; ++i) session->tables[i].retained = 0;
+}
+
+static bool tcalc_region_enabled(void) {
+    const char *env = getenv("CETTA_TCALC_REGION");
+    if (!env || !*env) return false;
+    return strcmp(env, "1") == 0 || strcmp(env, "on") == 0 ||
+           strcmp(env, "yes") == 0 || strcmp(env, "true") == 0;
+}
+
+static TcTerms *session_region_overlay(TcJudgmentSession *session) {
+    if (!session || !tcalc_region_enabled()) return NULL;
+    TcTerms *base = tc_program_terms(session->store);
+    if (!base || base->digits || base->base_nodes) return NULL;
+    if (!session->region_overlay) session->region_overlay = tc_terms_new_overlay(base);
+    return session->region_overlay;
+}
+
+void tc_session_region_stats(const TcJudgmentSession *session, TcRegionStats *out) {
+    if (!out) return;
+    if (!session) *out = (TcRegionStats){0};
+    else *out = session->region_stats;
+}
 
 /* ---- Tables and lines ------------------------------------------------------ */
 
@@ -104,6 +152,7 @@ static void session_drop_lines(TcJudgmentSession *session, size_t count) {
     }
     session->sites.count = session->first_line + session->nlines;
     session->view.nlines = session->nlines;
+    if (session->nlines < session->retained_lines) session_reset_prefix(session);
     if (session->sites.count < before) tc_inference_index_shorten(session->sites.index, session->sites.count, before);
 }
 
@@ -288,6 +337,7 @@ static void session_look(TcJudgmentSession *session) {
 
 void tc_judgment_session_close(TcJudgmentSession *session) {
     if (!session) return;
+    session_reset_prefix(session);
     session_forget_receipt(session);
     for (size_t i = 0; i < session->ntables; ++i) free(session->tables[i].entries.cells);
     session_drop_lines(session, 0);
@@ -301,6 +351,7 @@ void tc_judgment_session_close(TcJudgmentSession *session) {
     judgment_entry_free(&session->entry);
     judgment_sites_close(&session->sites);
     judgment_free_readings(session->definitions, session->program->nlemmas);
+    tc_terms_free(session->region_overlay);
     free(session);
 }
 
@@ -471,11 +522,16 @@ static bool session_publish(TcJudgmentSession *session, SessionAnswer *answer) {
         if (status == TC_ADMISSION_PREPARED)
             status = tc_admission_inspect(answer->proposal, &view) ?
                 judgment_commit(&session->view, terms, host, entry, view) : TC_ADMISSION_UNAVAILABLE;
+        if (status == TC_ADMISSION_PUBLISHED) session_reset_prefix(session);
     } else if (tc_admission_inspect(answer->proposal, &view)) {
         bool set = session->sites.set != NULL;
         if (set && !judgment_expect_made(entry, view.firing.nmakes)) return false;
         status = tc_publish_admission(entry->frame, answer->proposal, TR_ADMITTED, &answer->report.commit);
-        if (set && status == TC_ADMISSION_PUBLISHED) judgment_note_made(entry, terms, &answer->report.commit);
+        if (status == TC_ADMISSION_PUBLISHED) {
+            if (set) judgment_note_made(entry, terms, &answer->report.commit);
+            if (view.firing.ntakes > 0) session_reset_prefix(session);
+            else session->frame_dirty = true;
+        }
     }
     tc_call_report *told = &answer->selected.view;
     told->verdict = session_admission(answer, status);
@@ -525,7 +581,7 @@ static int session_query(TcJudgmentSession *session, JudgmentQuery query, FILE *
             read.borrow.view = session->retained;
             session->retained = (JudgmentReadView){0};
         } else judgment_view_release(&session->retained);
-        bool done = judgment_read_start(&read, sites);
+        bool done = judgment_read_start(&read, sites, session_region_overlay(session), &session->region_stats);
         if (done) {
             while (tc_judgment_read_advance(&read, SIZE_MAX, NULL) == TC_JUDGMENT_READ_PAUSED) {}
             done = tc_judgment_read_print(&read, out);
@@ -538,7 +594,8 @@ static int session_query(TcJudgmentSession *session, JudgmentQuery query, FILE *
         return done ? 0 : 1;
     }
     uint64_t remaining = budget;
-    tr_verdict formed = judgment_check_input(program, terms, formation, query, &remaining);
+    tr_verdict formed = judgment_check_input_region(program, terms, session_region_overlay(session),
+                                                    formation, query, &remaining, &session->region_stats);
     if (terms->failed) return 1;
     if (formed != TR_ADMITTED) {
         if (program->proof_question) judgment_proof_status(out, program, formed, false, false, budget - remaining);
@@ -643,7 +700,23 @@ int tc_judgments_run_on(TcJudgments *program, TcProgram *store, const TcInterpre
                         const TcJudgmentStore *host, FILE *out, FILE *err) {
     int status;
     TcJudgmentSession *session = session_open(program, store, how, host, out, err, &status);
-    if (session) status = session_answer(session, out, err);
+    if (session) {
+        status = session_answer(session, out, err);
+        if (getenv("CETTA_TCALC_POOL_STATS")) {
+            const TcTerms *terms = tc_program_terms(store);
+            if (session->region_stats.calls)
+                fprintf(stderr, "(TransformPool live=%zu bytes=%zu collections=%" PRIu64
+                        " region_calls=%zu region_resets=%zu region_nodes_dropped=%" PRIu64
+                        " region_peak_nodes=%" PRIu64 " region_fallbacks=%zu)\n",
+                        tc_terms_live(terms), tc_terms_size(terms), tc_terms_collections(terms),
+                        session->region_stats.calls, session->region_stats.resets,
+                        session->region_stats.nodes_dropped, session->region_stats.peak_nodes,
+                        session->region_stats.fallbacks);
+            else
+                fprintf(stderr, "(TransformPool live=%zu bytes=%zu collections=%" PRIu64 ")\n",
+                        tc_terms_live(terms), tc_terms_size(terms), tc_terms_collections(terms));
+        }
+    }
     tc_judgment_session_close(session);
     if (tc_program_terms(store)->failed) status = 1;
     else if (ferror(out)) return status;
@@ -653,6 +726,28 @@ int tc_judgments_run_on(TcJudgments *program, TcProgram *store, const TcInterpre
 
 int tc_judgments_run(TcJudgments *program, TcProgram *store, const TcInterpretation *how, FILE *out, FILE *err) {
     return tc_judgments_run_on(program, store, how, NULL, out, err);
+}
+
+TcJudgmentSession *tc_judgments_open_queries(TcJudgments *program, TcProgram *store, const TcInterpretation *how,
+                                             FILE *out, FILE *err, int *status) {
+    return session_open(program, store, how, NULL, out, err, status);
+}
+
+size_t tc_judgments_query_count(const TcJudgments *program) {
+    return program && !program->nreceipt ? program->nqueries : 0;
+}
+
+bool tc_judgments_query_is_command(const TcJudgments *program, size_t index) {
+    if (!program || index >= program->nqueries) return true;
+    const JudgmentMode *mode = judgment_interface(program, program->queries[index].mode);
+    return mode && mode->command;
+}
+
+int tc_judgment_session_run_query(TcJudgmentSession *session, size_t index, FILE *out, FILE *err) {
+    if (!session || !session->program || index >= session->program->nqueries) return 2;
+    int status = session_query(session, session->program->queries[index], out, err);
+    if (tc_program_terms(session->store)->failed) return 1;
+    return status ? status : ferror(out) ? 1 : 0;
 }
 
 int tc_judgments_plans(TcJudgments *program, TcProgram *store, const TcInterpretation *how, FILE *out, FILE *err) {
@@ -711,29 +806,47 @@ static bool session_keeps_line(const JudgmentLemma *line, const tc_call_rule *ru
     return ok;
 }
 
-static bool session_keeps_table(const SessionTable *table, TcRetainer *kept) {
-    bool ok = session_keeps(table->name, kept);
-    for (uint32_t i = 0; ok && i < table->entries.count; ++i) {
+static bool session_keeps_table(const SessionTable *table, bool include_name, uint32_t from, TcRetainer *kept) {
+    TcRootColumn written = {0}, value = {0}, sort = {0};
+    bool ok = !include_name || session_keeps(table->name, kept);
+    for (uint32_t i = from; ok && i < table->entries.count; ++i) {
         EntryTerm entry = table->entries.cells[i].term;
-        ok = session_keeps(entry.written, kept) && session_keeps(entry.value, kept) && session_keeps(entry.sort, kept);
+        ok = tc_retain_next(kept, &written, entry.written) &&
+             tc_retain_next(kept, &value, entry.value) && tc_retain_next(kept, &sort, entry.sort);
     }
     return ok;
 }
 
-/* What was not there when the session was opened. This is asked only between two operations, when no search is open: the
- * questions and answers of a search, and what a first one has found while the second one runs, would have to stay as well. */
+/* What was not there when the session was opened, or since the active monotone
+ * root prefix was committed. Asked only between operations when no search is open. */
 static bool session_keeps_terms(TcRetainer *kept, const void *data) {
     const TcJudgmentSession *session = data;
     const JudgmentEntry *entry = &session->entry;
     ProgramView program = tc_program_view(session->store);
-    bool ok = !entry->frame || tr_state_visit_terms(entry->frame, session_keeps, kept);
-    for (size_t i = 0; ok && i < entry->displays.capacity; ++i) ok = session_keeps(entry->displays.slots[i].value, kept);
-    for (size_t i = 0; ok && i < program.constructors; ++i)
+    bool full = session->prefix == NULL;
+    bool ok = true;
+    if (entry->frame && (full || session->frame_dirty || entry->frame != session->retained_frame))
+        ok = tr_state_visit_terms(entry->frame, session_keeps, kept);
+    if (ok && (full || entry->displays.used != session->retained_displays)) {
+        for (size_t i = 0; ok && i < entry->displays.capacity; ++i)
+            ok = session_keeps(entry->displays.slots[i].value, kept);
+    }
+    size_t c0 = full ? 0 : session->retained_constructors;
+    for (size_t i = c0; ok && i < program.constructors; ++i)
         ok = session_keeps(program.constructor[i].head, kept) && session_keeps(program.constructor[i].type, kept);
-    for (size_t i = 0; ok && i < session->sorts.capacity; ++i)
-        ok = !session->sorts.slots[i].value || session_keeps((TcTerm)session->sorts.slots[i].key, kept);
-    for (size_t i = 0; ok && i < session->ntables; ++i) ok = session_keeps_table(&session->tables[i], kept);
-    for (size_t i = 0; ok && i < session->nlines; ++i)
+    if (ok && (full || session->sorts.used != session->retained_sorts)) {
+        for (size_t i = 0; ok && i < session->sorts.capacity; ++i)
+            ok = !session->sorts.slots[i].value || session_keeps((TcTerm)session->sorts.slots[i].key, kept);
+    }
+    for (size_t i = 0; ok && i < session->ntables; ++i) {
+        const SessionTable *table = &session->tables[i];
+        bool include_name = full || i >= session->retained_tables;
+        uint32_t from = full ? 0 : table->retained;
+        if (include_name || from < table->entries.count)
+            ok = session_keeps_table(table, include_name, from, kept);
+    }
+    size_t l0 = full ? 0 : session->retained_lines;
+    for (size_t i = l0; ok && i < session->nlines; ++i)
         ok = session_keeps_line(&session->lines[i], &session->rules[session->first_line + i], kept);
     return ok;
 }
@@ -744,13 +857,43 @@ static void session_make_room(TcJudgmentSession *session) {
     session->room = !session->least ? 0 : size > session->least / 2 ? 2 * size : session->least;
 }
 
+static bool session_prefix_stale(const TcJudgmentSession *session, const TcTerms *terms, ProgramView program) {
+    if (!session->prefix) return false;
+    if (session->host || session->prefix_collection != tc_terms_collections(terms)) return true;
+    if (session->retained_frame && session->entry.frame != session->retained_frame) return true;
+    if (session->entry.displays.used < session->retained_displays) return true;
+    if (program.constructors < session->retained_constructors) return true;
+    if (session->sorts.used < session->retained_sorts) return true;
+    if (session->ntables < session->retained_tables || session->nlines < session->retained_lines) return true;
+    for (size_t i = 0; i < session->ntables; ++i)
+        if (session->tables[i].entries.count < session->tables[i].retained) return true;
+    return false;
+}
+
+static __attribute__((noinline)) void session_collect_terms(TcJudgmentSession *session, TcTerms *terms) {
+    ProgramView program = tc_program_view(session->store);
+    if (session_prefix_stale(session, terms, program)) session_reset_prefix(session);
+    if (tc_terms_collect_append(terms, session->permanent, session_keeps_terms, session, &session->prefix)) {
+        session->prefix_collection = tc_terms_collections(terms);
+        session->retained_frame = session->entry.frame;
+        session->frame_dirty = false;
+        session->retained_displays = session->entry.displays.used;
+        session->retained_constructors = program.constructors;
+        session->retained_sorts = session->sorts.used;
+        session->retained_tables = session->ntables;
+        session->retained_lines = session->nlines;
+        for (size_t i = 0; i < session->ntables; ++i)
+            session->tables[i].retained = session->tables[i].entries.count;
+    }
+    session_make_room(session);   /* also where there was no memory for it, and nothing has changed */
+}
+
 static void session_drop_terms(TcJudgmentSession *session) {
     TcTerms *terms = tc_program_terms(session->store);
     session->inside = (TcTermRoom){.bytes = session->least > SIZE_MAX / 4 ? SIZE_MAX : 4 * session->least,
                                    .credit = session->how.budget < SIZE_MAX ? (size_t)session->how.budget : SIZE_MAX};
     if (session->permanent && tc_terms_size(terms) >= session->room) {
-        tc_terms_collect_from(terms, session->permanent, session_keeps_terms, session);
-        session_make_room(session);   /* also where there was no memory for it, and nothing has changed */
+        session_collect_terms(session, terms);
     }
     tc_formation_repeats(terms);
 }
@@ -892,14 +1035,21 @@ static bool session_statement(TcJudgmentSession *session, Reader *r, const Form 
     if (!session->formation.question_input) return no_memory(r);
     tc_assumption statement = {.judgment = claim->mode, .input = claim->input, .output = claim->output};
     uint64_t budget = session->how.budget;
-    JudgmentSites asked = {.program = program, .formation = {r->terms, &session->formation, NULL}};
-    /* For an open question, check the hypotheses here and the
-     * instantiated judgment at each answer, as for a file query. */
-    tr_verdict formed = judgment_sequent_formed(&asked, line->context, line->ncontext,
-        question && question->unknowns ? NULL : &statement, &budget);
-    bool hypotheses = formed == TR_REFUSED && context &&
-                      judgment_sequent_formed(&asked, line->context, line->ncontext, NULL, &budget) == TR_REFUSED;
-    judgment_asking_free(&asked.asking);
+    tr_verdict formed;
+    bool hypotheses = false;
+    bool open = question && question->unknowns;
+    if (!open && program->check_formation && !line->ncontext && claim->mode < program->nmodes) {
+        formed = judgment_check_input_region(program, r->terms, session_region_overlay(session),
+                                             &session->formation, (JudgmentQuery){
+                                                 .mode = claim->mode, .input = claim->input, .expected = claim->output
+                                             }, &budget, &session->region_stats);
+    } else {
+        JudgmentSites asked = {.program = program, .formation = {r->terms, &session->formation, NULL}};
+        formed = judgment_sequent_formed(&asked, line->context, line->ncontext, open ? NULL : &statement, &budget);
+        hypotheses = formed == TR_REFUSED && context &&
+                     judgment_sequent_formed(&asked, line->context, line->ncontext, NULL, &budget) == TR_REFUSED;
+        judgment_asking_free(&asked.asking);
+    }
     if (hypotheses) return fail(r, context->line, context->column, "the context is not formed");
     return session_formed(r, form, formed);
 }
@@ -1361,6 +1511,7 @@ static bool session_release(TcJudgmentSession *session, Reader *r, const Form *n
         session_untell(session, released[i].value);
     }
     free(released);
+    if (ok && end > from) session_reset_prefix(session);
     if (ok && !table->held) {   /* a table that was released as a whole takes no room */
         free(entries->cells);
         entries->cells = NULL;
@@ -1443,6 +1594,7 @@ static void session_take_back(TcJudgmentSession *session, uint32_t place, uint32
     SessionTable *table = &session->tables[place];
     table->held -= table->entries.count - before;
     table->entries.count = before;
+    if (before < table->retained) session_reset_prefix(session);
     session_forget_entries(session);
 }
 
@@ -1521,8 +1673,10 @@ static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name,
              fail(r, form->line, form->column, "expected a declared command with its arguments");
         ok = ok && session_inputs(session, r, form, false, claim, NULL);
         uint64_t budget = session->how.budget;
-        ok = ok && session_formed(r, form, judgment_check_input(program, r->terms, &session->formation, (JudgmentQuery){
-                                      .mode = claim->mode, .input = claim->input}, &budget));
+        ok = ok && session_formed(r, form, judgment_check_input_region(program, r->terms,
+                                      session_region_overlay(session), &session->formation, (JudgmentQuery){
+                                          .mode = claim->mode, .input = claim->input
+                                      }, &budget, &session->region_stats));
     } else {
         bool open = session_open_statement(session, r, form);
         ok = session_statement(session, r, open ? item_of(r, form, 1) : NULL, open ? item_of(r, form, 2) : form, &unknown, &asked);

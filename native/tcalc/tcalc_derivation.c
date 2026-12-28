@@ -2,6 +2,7 @@
 #include "tcalc_derivation.h"
 
 #include "tcalc_binder.h"
+#include "tcalc_cursor.h"
 #include "tcalc_collection.h"
 #include "tcalc_term_memo.h"
 

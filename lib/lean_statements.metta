@@ -13,12 +13,14 @@
 ;   (also S)                      the scheme S has to be admitted
 ;   (signature S)                 S gives the exact type of a generated primitive
 ;   (header N S)                  recursor type and equation share their first N domains
+;   (compare-body S)              ask for a typed mismatch before checking the whole proof
 ;   (challenge S)                 try to derive a contradiction from S before checking its proof
 ;   (hint J)                      J claims nothing, it says what may be tried first (Hints, below)
-;   (assumes C)                   C, which is published, is an axiom: nothing proves it
+;   (assumes C S PS T)            the scheme S assumes type T under the levels PS. Check the policy
+;                                 before publishing C or recording it as an assumption
 ;   (aside C)                     C is marked unsafe or partial, and nothing is published for it
-; C, S and the parts of J are entries, each of them (of TABLE N). The last two are for those who
-; want to know what a file rests on.
+; C, S, T and the parts of J are entries, each of them (of TABLE N). PS lists the first numbers
+; of the parameter names, in binding order.
 ; So what is published and what is also asked for is the article that the file is on that page.
 ; The tables in, il and ie count entries in file order. The entry K of place is the place
 ; number K, the entry N of byte is the number N by its digits, and made has all else.
@@ -69,7 +71,7 @@
        (if (str:starts-with $s "4.37.")
            (statement:release-tag $s ("4.37.0" "4.37.0-rc1" "4.37.1") Lean437)
            (if (str:starts-with $s "4.38.")
-               (statement:release-tag $s ("4.38.0" "4.38.0-rc1") Lean438)
+               (statement:release-tag $s ("4.38.0" "4.38.0-rc1" "4.38.0-rc2") Lean438)
                Lean436))
        Lean436))
 (= (statement:release-tag $s $tags $release)
@@ -459,7 +461,7 @@
 ;   (NewType C T PS UNSAFE ALL CTORS FLAGS STRUCTURE COUNTS)   FLAGS are K, impredicative, large
 ;        elimination and recursive, STRUCTURE is projections and eta, and COUNTS are the numbers
 ;        of parameters, indices and nested types. The export format 3.1 says only whether a type
-;        is recursive and whether it is reflexive: then FLAGS is (Unsaid RECURSIVE) and STRUCTURE
+;        is recursive and whether it is reflexive: then FLAGS is (Unsaid RECURSIVE REFLEXIVE) and STRUCTURE
 ;        is Unsaid, until the rest of the declaration tells what they are (statement:with-flags,
 ;        statement:with-structure)
 ;   (NewConstructor C T PS UNSAFE OF COUNTS)         COUNTS are parameters, its place and fields
@@ -496,7 +498,7 @@
           (true (statement:below $t $terms))
           (true (statement:all-truths ($recursive $reflexive $unsafe)))
           (true (statement:all-natural ($count $indices $nested))))
-     (NewType $d $t $qs $unsafe $every $own (Unsaid $recursive) Unsaid ($count $indices $nested))))
+     (NewType $d $t $qs $unsafe $every $own (Unsaid $recursive $reflexive) Unsaid ($count $indices $nested))))
 (= (statement:new-constructors $xs $names $terms)
    (case $xs
      ((() ())
@@ -773,7 +775,6 @@
                     ($_stands (statement:stands $c Itself)))
                (case $kind
                  (("Defined" (statement:hints $c $height))
-                  ("Assumed" (statement:say (assumes (of in $c))))
                   ($_ true))))
              (let $_stands (statement:stands $c Aside) (statement:say (aside (of in $c)))))))
       ((Quotient $kind $c $ps $t)
@@ -1293,16 +1294,31 @@
    (let* ((true (statement:distinct $ps))
           ($value (if (== $v ()) (app "@tuple" $kind) (app "@tuple" $kind (of ie $v))))
           ($m (statement:chain (app "@tuple" "Says" (of ie $t) $value) (statement:level-links $ps ())))
-          ($_early (if (and (== $kind "Proved") (statement:try-first $t))
-                       (let $_closed (statement:grounded $m) (statement:say (challenge (of made $m)))) true)))
-     (let* (($chosen (statement:short-value $kind $ps $t $v $m)) ($_pub (statement:publish $c $chosen)))
+          ($_early (if (== $kind "Proved") (statement:try-first $t $v $m) true)))
+     (let* (($chosen (statement:short-value $kind $ps $t $v $m))
+            ($_pub (if (== $kind "Assumed")
+                       (let $_closed (statement:grounded $chosen)
+                         (statement:say (assumes (of in $c) (of made $chosen) $ps (of ie $t))))
+                       (statement:publish $c $chosen))))
        (if (and (== $kind "Proved") (not (== (get-state &statement:release) Lean438)))
            (statement:hint (earlierProof (app "@tuple" "Declared" (of in $c)) (of made $m)))
            true))))
 ; A direct power can take far more space than an induction on its
 ; exponent. This hint changes only which proof is requested first.
-(= (statement:try-first $t)
-   (case (collapse (statement:power-equation $t)) (((cons true ()) true) ($_ false))))
+(= (statement:try-first $t $v $m)
+   (case (collapse (statement:power-equation $t))
+     (((cons true ()) (let $_closed (statement:grounded $m) (statement:say (challenge (of made $m)))))
+      ($_ (case (collapse (statement:returns-argument $v))
+            (((cons true ()) (let $_closed (statement:grounded $m) (statement:say (compare-body (of made $m)))))
+             ($_ true)))))))
+; Applying the two families to one argument can be much cheaper than comparing
+; them as open terms. The shape only schedules a question. Silence, including
+; a limit on that comparison, still requires ordinary admission.
+(= (statement:returns-argument $v)
+   (let* (((Lambda $_x $_i $_a $inner) (statement:term-at $v))
+          ((Lambda $_y $_j $_b $body) (statement:term-at $inner))
+          ((Bound 0) (statement:term-at $body)))
+     true))
 (= (statement:power-equation $t)
    (let* (((App $left $z) (statement:term-at $t)) ((Number 0) (statement:term-at $z))
           ((App $_eq $power) (statement:term-at $left))
@@ -1553,16 +1569,16 @@
 (= (statement:with-flags $types $recursors)
    (case ($types $recursors)
      (((() $_none) ())
-      (((cons (NewType $c $t $ps $u $all $cs (Unsaid $recursive) $structure $counts) $more)
+      (((cons (NewType $c $t $ps $u $all $cs (Unsaid $recursive $reflexive) $structure $counts) $more)
         (cons (NewRecursor $r $s $qs $v $every $k $rules $numbers) $others))
        (let* (($large (< (size-atom $ps) (size-atom $qs)))
               ($same (cons (NewRecursor $r $s $qs $v $every $k $rules $numbers) $others))
               ($rest (statement:with-flags $more $same))
-              ($flags ($k Unsaid $large $recursive))
+              ($flags ($k (Unsaid $reflexive) $large $recursive))
               ($type (NewType $c $t $ps $u $all $cs $flags $structure $counts)))
          (cons $type $rest)))
-      (((cons (NewType $c $t $ps $u $all $cs (Unsaid $recursive) $structure $counts) $more) ())
-       (let* (($rest (statement:with-flags $more ())) ($flags (false Unsaid false $recursive))
+      (((cons (NewType $c $t $ps $u $all $cs (Unsaid $recursive $reflexive) $structure $counts) $more) ())
+       (let* (($rest (statement:with-flags $more ())) ($flags (false (Unsaid $reflexive) false $recursive))
               ($type (NewType $c $t $ps $u $all $cs $flags $structure $counts)))
          (cons $type $rest)))
       (((cons $type $more) $_same)
@@ -1576,7 +1592,7 @@
    (case $members
      ((() ())
       ((cons ((NewType $c $t $ps $u $all $cs $flags Unsaid $counts) $own) $more)
-       (let* ((($_k Unsaid $_large $recursive) $flags) (($_np $indices $_nested) $counts)
+       (let* ((($_k (Unsaid $_reflexive) $_large $recursive) $flags) (($_np $indices $_nested) $counts)
               ($rest (statement:with-structure $more $level $k $large))
               ($impredicative (and (statement:is-zero $level) (not $large)))
               ($one (and (== (size-atom $cs) 1) (== $indices 0)))
@@ -1723,8 +1739,10 @@
 ; nested in. In front of the constructors stand the level parameters, the parameters and the types.
 (= (statement:types-text $said ($ps $np $formers $level) $k $large)
    (let* (($members (statement:with-structure $said $level $k $large))
-          (($own $recursive) (statement:constructors $members $np () false))
-          (($constructors $front $others) (statement:nested-types 0 $own $formers ()))
+          ($own (statement:constructors $members $np () (Occurs false false)))
+          ((($constructors (Occurs $recursive $reflects)) $front $others)
+           (statement:nested-types 0 $own $formers ()))
+          (true (statement:reflection $said $reflects))
           ($body (statement:in-sight $constructors $front))
           ((cons ($first $_own) $_more) $members)
           ((NewType $_c $_t $_ps $_u $_all $_cs $flags $_structure $_counts) $first)
@@ -2040,6 +2058,18 @@
    (if (== $i $np) $f
        (let* (($a (statement:entry (Variable $i))) ($m (statement:entry (App $f $a))) ($next (+ $i 1)))
          (statement:at-front $m $next $np))))
+; In the earlier format every member reports the same second bit.
+; Keep it distinct from the recursion bit. A recursive field can be
+; direct or can itself be a function. Neither bit grants a permission.
+(= (statement:reflection $members $reflects)
+   (case $members
+     ((() true)
+      ((cons ((NewType $c $_t $_ps $_u $_all $_cs ($_k (Unsaid $flag) $_large $_rec) Unsaid $_counts) $_own)
+             $more)
+       (let true (statement:agree Flags $c $flag $reflects) (statement:reflection $more $reflects)))
+      ((cons ((NewType $_c $_t $_ps $_u $_all $_cs $_flags ($_proj $_eta) $_counts) $_own) $more)
+       (statement:reflection $more $reflects)))))
+
 ; The type of a constructor stands behind the parameters. A declaration recurses if a field
 ; mentions one of its types.
 (= (statement:constructors $members $np $links $recursive)
@@ -2062,9 +2092,15 @@
               ((Shown $type $shown $new) (statement:shown-constructor $c $b $scope))
               (true (statement:agree Fields $c $nf $shown))
               (true (statement:agree Place $c $place $i)) (true (statement:agree Type $c $in $of))
-              ($link ("Constructor" (cons $type ()))) ($next (+ $i 1)) ($r (or $recursive $new)))
+              ($link ("Constructor" (cons $type ()))) ($next (+ $i 1))
+              ($r (statement:join-occurrences $recursive $new)))
          (statement:own-constructors $more $of $next $np (cons $link $links) $r))))))
 
+(= (statement:join-occurrences (Occurs $a $b) (Occurs $c $d))
+   (Occurs (or $a $c) (or $b $d)))
+
+; Include the fields of the auxiliary types after substituting their parameters.
+; A direct occurrence under a container can contribute a function field there.
 ; The nested types, group after group. Their constructors may bring new groups. The answer is
 ; what stands behind and in front of the constructors so far, and the motives, the last one
 ; first.
@@ -2072,7 +2108,8 @@
    (if (== $g (get-state &statement:groups)) ($body $front $motives)
        (let* ((($i $ls $ms $v) (match &statement:text (Group $g $i $ls $ms $v) ($i $ls $ms $v)))
               ($n (match &statement:constants (Types $i $_ps $n) $n))
-              ($begun (if (== $g 0) (cons ("Repeats" ()) $body) $body))
+              (($links $seen) $body)
+              ($begun (if (== $g 0) ((cons ("Repeats" ()) $links) $seen) $body))
               (($b $f $all) (statement:group-types $g $i $ls $ms $v 0 $n $begun $front $motives))
               ($next (+ $g 1)))
          (statement:nested-types $next $b $f $all))))
@@ -2088,15 +2125,16 @@
               ($next (+ $k 1)))
          (statement:group-types $g $i $ls $ms $v $next $n $after (cons $link $front)
            (cons (Motive $ni $cs) $motives)))))
-(= (statement:repeated $g $i $k $owner $ls $ms $np $j $nc $body $cs)
-   (if (== $j $nc) ((cons ("Complete" ()) $body) (reverse $cs))
+(= (statement:repeated $g $i $k $owner $ls $ms $np $j $nc ($body $seen) $cs)
+   (if (== $j $nc) (((cons ("Complete" ()) $body) $seen) (reverse $cs))
        (let* ((($c $t $nf)
                (match &statement:constants (Constructor $i $k $j $c $t $nf) ($c $t $nf)))
               (true (statement:hold (statement:below-name $c $owner) (NestedConstructor $c)))
               ($constructor (statement:at-parameters $c $ls $ms)) ($b (statement:behind $t $np))
-              ((Shown $type $_n $_new) (statement:shown-constructor $c $b (Nested $g $np)))
+              ((Shown $type $_n $new) (statement:shown-constructor $c $b (Nested $g $np)))
+              ($occurs (statement:join-occurrences $seen $new))
               ($link ("Repeated" ((of made $constructor) $type))) ($next (+ $j 1)))
-         (statement:repeated $g $i $k $owner $ls $ms $np $next $nc (cons $link $body)
+         (statement:repeated $g $i $k $owner $ls $ms $np $next $nc ((cons $link $body) $occurs)
            (cons ($c $nf) $cs)))))
 (= (statement:at-parameters $c $ls $ms)
    (let $m (statement:entry (Constant $c $ls)) (statement:called-with $m $ms)))
@@ -2162,18 +2200,22 @@
       ((Bound $_i) false)
       ($_ true))))
 ; (Shown A N NEW): the type A of the constructor C in the text, where the file has T; it has N
-; fields, and NEW says whether one of them mentions a new type. If one of these hides it, then A
+; fields. NEW records occurrences in all domains and in product domains. If hidden, A
 ; is (Hidden C M): it has to be computed from the entry M, when all that stands in front is known.
 (= (statement:shown-constructor $c $t $scope)
    (let* (((Made $m 0 $_new $_outer) (statement:instance $t 0 $scope true))
-          ((Fields $n $new $hides) (statement:shown-fields $t 0 $scope false false))
+          ((Fields $n $new $hides) (statement:shown-fields $t 0 $scope (Occurs false false) false))
           ($type (if $hides (Hidden $c $m) (of made $m))))
      (Shown $type $n $new)))
 (= (statement:shown-fields $t $n $scope $new $hides)
    (case (statement:term-at $t)
      (((Product $_x $_kind $a $b)
        (let* (((Made $m $_open $one $_outer) (statement:instance $a $n $scope true))
-              ($next (+ $n 1)) ($some (or $new $one))
+              ($next (+ $n 1)) ((Occurs $used $arrow) $new)
+              ($product (if $one
+                          (case (statement:made-at $m) (((Product $_z $_p $_d $_r) true) ($_ false)))
+                          false))
+              ($some (Occurs (or $used $one) (or $arrow $product)))
               ($h (if $one (or $hides (statement:hidden $m)) $hides)))
          (statement:shown-fields $b $next $scope $some $h)))
       ($_ (Fields $n $new $hides)))))

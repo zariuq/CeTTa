@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "streams.h"
+#include "pipe_output.h"
 #include "../open_memstream_v1.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -79,8 +80,10 @@ Term *pl_stream_term(Pl *p, Stream *s) {
 }
 Term *pl_stream_label(Pl *p, Stream *s) {
     for (size_t i = 0; i < p->n_aliases; i++)
-        if (p->aliases[i].stream == s)
-            return pl_owned_leaf(p, pl_name_atom(p, p->aliases[i].name));
+        if (p->aliases[i].stream == s) {
+            SymbolId name = p->aliases[i].name;
+            return pl_swi(p) && name == p->lists.nil ? nil(p) : atom(p, pl_symbol_spelling(p, name));
+        }
     return pl_stream_term(p, s);
 }
 int pl_descriptor(const Stream *s) {
@@ -131,6 +134,58 @@ static void follow(Pl *p, int k, Stream *s) {
         p->nowhere = fopen("/dev/null", "we");
     p->err = file ? file : p->nowhere ? p->nowhere : p->usual[k]->file;
 }
+void pl_retain_ports(PlPorts *s) {
+    if (s->in)
+        pl_opaque_retain(s->in);
+    if (s->out)
+        pl_opaque_retain(s->out);
+    for (unsigned i = 0; i < PL_USUAL; ++i)
+        if (s->user[i])
+            pl_opaque_retain(s->user[i]);
+}
+void pl_release_ports(PlPorts *s) {
+    if (s->in)
+        handle_release(s->in);
+    if (s->out)
+        handle_release(s->out);
+    for (unsigned i = 0; i < PL_USUAL; ++i)
+        if (s->user[i])
+            handle_release(s->user[i]);
+    *s = (PlPorts){0};
+}
+
+PlPorts pl_capture_ports(const Pl *p, bool standard) {
+    PlPorts s = {0};
+    for (unsigned k = 0; k < PL_USUAL; ++k)
+        s.user[k] = p->user[k]->handle;
+    s.in = standard ? s.user[PL_USER_INPUT] : p->in->handle;
+    s.out = standard ? s.user[PL_USER_OUTPUT] : p->out->handle;
+    pl_retain_ports(&s);
+    return s;
+}
+static Stream *opened(Handle *h, Stream *fallback) {
+    return h && h->stream ? h->stream : fallback;
+}
+
+void pl_exchange_ports(Pl *p, PlPorts *s, bool save) {
+    PlPorts current = save ? pl_capture_ports(p, false) : (PlPorts){0};
+    for (int k = 0; k < PL_USUAL; ++k) {
+        Stream *next = opened(s->user[k], p->usual[k]);
+        if (next != p->user[k]) {
+            for (size_t i = 0; i < p->n_aliases; ++i)
+                if (usual(p, p->aliases[i].name) == k) {
+                    p->aliases[i].stream = next;
+                    break;
+                }
+            follow(p, k, next);
+        }
+    }
+    p->in = opened(s->in, p->user[PL_USER_INPUT]);
+    p->out = opened(s->out, p->user[PL_USER_OUTPUT]);
+    pl_release_ports(s);
+    *s = current;
+}
+
 static void forget_name(Pl *p, size_t i) {
     memmove(p->aliases + i, p->aliases + i + 1, (--p->n_aliases - i) * sizeof(*p->aliases));
 }
@@ -208,18 +263,20 @@ Atom *pl_stream_culprit(Pl *p, Atom *x, bool input) {
     return p->strict ? pl_symbol_atom(p, input ? "current_input_stream" : "current_output_stream")
                      : pl_stream_atom(p, &p->scratch, input ? p->in : p->out);
 }
-static bool io_error(Pl *p, Atom *stream, Name operation, int why) {
+bool pl_io_error(Pl *p, Atom *source, Name operation, int why) {
     if (p->error)
         return false;
     if (!pl_swi(p))
         return pl_error(p, "system_error", NULL, NULL);
     pl_fault(p, binary(p, why == ETIMEDOUT ? "timeout_error" : "io_error", atom(p, operation),
-                       pl_fault_culprit(p, stream)));
+                       pl_fault_culprit(p, source)));
     return why != ETIMEDOUT &&
            pl_because(p, why == EILSEQ ? "Encoding cannot represent character" : strerror(why));
 }
 bool pl_stream_error(Pl *p, Stream *s, Name operation, int why) {
-    return io_error(p, pl_stream_atom(p, &p->scratch, s), operation, why);
+    if (why == ETIMEDOUT && pl_swi(p) && !p->error)
+        return pl_fault(p, binary(p, "timeout_error", atom(p, operation), pl_stream_label(p, s)));
+    return pl_io_error(p, pl_stream_atom(p, &p->scratch, s), operation, why);
 }
 /* In the SWI profile bytes are welcome where a character is one byte, and
  * characters on a binary stream, unless a flag asks for more or for less. */
@@ -291,6 +348,8 @@ bool pl_begin_reading(Pl *p, Stream *s, Atom *x, bool takes) {
 bool pl_end_reading(Pl *p, Stream *s, bool takes) {
     int why = s->buffer.failed;
     if (why == EINTR) {
+        if (s->buffer.heeding && (p->run.worker || p->workers))
+            p->run.interrupted_input = s;
         pl_give_back(&s->input);
         go_on(s);
         p->run.interrupted = true;
@@ -354,6 +413,11 @@ static void appear(Pl *p, const Atom *handle, Stream *s) {
     h->stream = s;
     s->handle = h;
     s->id = p->stream_id = h->is.id;
+    if (s->file && !s->reads && pl_swi(p)) {
+        struct stat st;
+        if (!fstat(fileno(s->file), &st) && S_ISFIFO(st.st_mode))
+            s->pipe_writer = p;
+    }
     s->input.file = s->file;
     s->input.origin = s->path;
     s->input.at.line = 1;
@@ -394,17 +458,24 @@ static Stream *publish(Pl *p, const Atom *handle, Stream value) {
     p->free_streams = s->next;
     *s = value;
     if (s->reads && !s->unicode_atoms)
-        s->unicode_atoms = p->syntax.unicode_atoms;
+        s->unicode_atoms = p->unicode_atoms;
     if (pl_swi(p) && !s->standard && !s->locale.point)
         s->locale = *pl_locale(p);
     appear(p, handle, s);
     p->opening = NULL;
     return s;
 }
-int pl_close_stream(Pl *p, Stream *s) {
-    vanish(p, s);
+static int close_file(Stream *s) {
+    if (s->pipe_writer && !s->pipe_writer->exclusive_writer)
+        return cetta_pipe_output(s->file, CETTA_PIPE_CLOSE, NULL, 0);
     errno = 0;
-    int why = !s->file || !fclose(s->file) ? 0 : errno ? errno : EIO;
+    return !s->file || !fclose(s->file) ? 0 : errno ? errno : EIO;
+}
+int pl_close_stream(Pl *p, Stream *s) {
+    if (p->io_waits && s->file)
+        pl_io_closed(p, fileno(s->file));
+    vanish(p, s);
+    int why = close_file(s);
     free(s->buffer.bytes);
     *s = (Stream){.next = p->free_streams};
     p->free_streams = s;
@@ -417,7 +488,7 @@ void pl_free_streams(Pl *p) {
         handle_release(s->handle);
         free(s->buffer.bytes);
         if (s->file && !s->standard)
-            fclose(s->file);
+            close_file(s);
     }
     p->streams = NULL;
     free(p->aliases);
@@ -585,6 +656,7 @@ typedef struct {
     int mark;     /* whether to look for a byte order mark or to write one, -1 if not said */
     short lock;   /* F_RDLCK, F_WRLCK, or F_UNLCK for none */
     bool hurries; /* and does not wait for the lock */
+    bool command;
     mode_t rights;
 } Opening;
 static bool iso_open_options(Pl *p, Atom *list, Opening *o) {
@@ -756,6 +828,15 @@ static Name swi_arguments(Pl *p, const PlCall *call, Opening *o) {
         return NULL;
     }
     pl_locale(p);
+    Atom *source = pl_value(p, call->args[0]);
+    if (pl_has(source, "pipe", 1)) {
+        o->command = true;
+        if (*o->stream.mode != 'r' && *o->stream.mode != 'w') {
+            pl_atom_existence(p, "source_sink", source);
+            return NULL;
+        }
+        return pl_system_text(p, pl_part(p, source, 0), PL_TEXT_LIST, "atom");
+    }
     return pl_system_text(p, call->args[0], PL_TEXT_LIST, "string");
 }
 /* The file is not to be opened after all, for the reason that errno has. */
@@ -808,6 +889,17 @@ void pl_set_buffering(const Stream *s) {
 static bool open_file(Pl *p, Opening *o, Name file, Atom *path) {
     Stream *s = &o->stream;
     bool swi = pl_swi(p), append = *s->mode == 'a', write = *s->mode == 'w';
+    if (o->command) {
+        if (!pl_command_pipe(p, file, path, s))
+            return false;
+        s->reposition = false;
+        s->input.direct = s->reads;
+        if (s->buffering)
+            pl_set_buffering(s);
+        if (write && o->mark == 1 && can_have_mark(s))
+            write_mark(s);
+        return true;
+    }
     int flags = O_CLOEXEC | (s->reads ? O_RDONLY : O_WRONLY | O_CREAT), fd;
     if (write && o->lock == F_UNLCK)
         flags |= O_TRUNC;
@@ -862,7 +954,7 @@ bool pl_open_file(Pl *p, const PlCall *call) {
         return false;
     if (!swi && o.alias && pl_find_stream(p, o.named, NULL))
         return pl_atom_permission(p, "open", "source_sink", o.alias);
-    o.stream.path = intern(p, file);
+    o.stream.path = o.command ? NULL : intern(p, file);
     reserve(p);
     /* SWI-Prolog answers with the name of a stream that has one. */
     Atom *handle = new_handle(p, &p->run.scan->terms), *answer = swi && o.named ? o.named : handle;
@@ -892,7 +984,7 @@ static bool open_string(Pl *p, const PlCall *call) {
         pl_exhausted();
     /* Characters of one byte are kept as such, so that positions count them. */
     size_t n = 0;
-    bool narrow = true, plain = true;
+    bool narrow = !call->signature->variant, plain = true;
     for (size_t i = 0; narrow && i < text.len; n++) {
         uint32_t c = (unsigned char)text.bytes[i], width = 1;
         if (c >= 0x80) {
@@ -926,6 +1018,42 @@ static bool open_null_stream(Pl *p, const PlCall *call) {
                                 .buffering = "false", .buffer.block = PL_BLOCK});
     return true;
 }
+/* Prepare both outputs before opening either descriptor. From pipe2
+ * until publication nothing calls the allocator of the query. */
+static bool open_pipe(Pl *p, const PlCall *call) {
+    pl_locale(p);
+    reserve(p);
+    if (!p->free_streams->next)
+        p->free_streams->next = pl_alloc(&p->db, sizeof(Stream));
+    if (p->stream_id > UINT64_MAX - 2)
+        pl_exhausted();
+    Atom *handles[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!pl_is_open(p, call->args[i]))
+            return uninstantiation(p, call->args[i]);
+        handles[i] = pl_opaque_atom(p, &p->run.scan->terms, &handle_type,
+                                    sizeof(Handle), p->stream_id + i + 1);
+        if (!meet(p, call->args[i], handles[i]))
+            return false;
+    }
+    int fd[2];
+    if (pipe2(fd, O_CLOEXEC))
+        return pl_error(p, "resource_error", "open_streams", NULL);
+    FILE *in = fdopen(fd[0], "rb"), *out = in ? fdopen(fd[1], "wb") : NULL;
+    if (!out) {
+        if (in)
+            fclose(in);
+        else
+            close(fd[0]);
+        close(fd[1]);
+        pl_exhausted();
+    }
+    publish(p, handles[0], (Stream){.file = in, .mode = "read", .reads = true, .input.direct = true,
+                                   .eof_action = "eof_code", .encoding = "utf8", .buffer.block = PL_BLOCK});
+    publish(p, handles[1], (Stream){.file = out, .mode = "write", .eof_action = "eof_code",
+                                   .encoding = "utf8", .buffer.block = PL_BLOCK});
+    return true;
+}
 static bool close_options(Pl *p, Atom *list, bool *force) {
     PlListWalk walk = pl_walk_list(list);
     Atom *option;
@@ -948,12 +1076,15 @@ static bool close_options(Pl *p, Atom *list, bool *force) {
     }
     return true;
 }
-static bool close_one(Pl *p, Stream *s, Atom *x, bool force) {
+static bool close_one(Pl *p, const PlCall *call, Stream *s, Atom *x, bool force) {
     /* A stream of the host only sends its text on. */
     if (s->standard)
         return s->reads || (force ? !s->file || !fflush(s->file) || true : pl_flush(p, s));
+    uint64_t id = s->id;
     int why = pl_close_stream(p, s);
-    return !why || force || io_error(p, x, "write", why);
+    if (p->processes)
+        pl_pipe_closed(p, why && !force ? NULL : call, id);
+    return !why || force || pl_io_error(p, x, "write", why);
 }
 bool pl_close_file(Pl *p, const PlCall *call) {
     Atom *x = call->args[0], *list = call->signature->arity == 2 ? call->args[1] : NULL;
@@ -965,7 +1096,7 @@ bool pl_close_file(Pl *p, const PlCall *call) {
         bool good = true;
         for (unsigned end = 2; end--;) {
             Stream *s = find(p, x, !end, NULL);
-            good &= !s || close_one(p, s, x, force);
+            good &= !s || close_one(p, call, s, x, force);
         }
         return good;
     }
@@ -978,7 +1109,7 @@ bool pl_close_file(Pl *p, const PlCall *call) {
         return closed;
     if (!swi && list && !close_options(p, list, &force))
         return false;
-    return close_one(p, s, pl_stream_atom(p, &p->scratch, s), force);
+    return close_one(p, call, s, pl_stream_atom(p, &p->scratch, s), force);
 }
 
 /* Whether an input is at its end, as far as this can be told without waiting. */
@@ -1524,8 +1655,8 @@ bool pl_hand_over(Pl *p, Atom *dest, PlText *text, bool ok) {
  * again while the goal runs, so verify the saved identity before restoring
  * it. The stream writes to the address of DATA, so none of this moves. */
 struct PlOutput {
-    Stream *saved, stream;
-    uint64_t saved_id;
+    Handle *saved;
+    Stream stream;
     char *data;
     size_t size;
 };
@@ -1549,8 +1680,8 @@ bool pl_begin_output(Pl *p, Atom *dest, Goal *marker, struct PlOutput **slot) {
                         .standard = true, .buffer.block = PL_BLOCK};
         appear(p, handle, out);
     }
-    capture->saved = p->out;
-    capture->saved_id = p->out->id;
+    capture->saved = p->out->handle;
+    pl_opaque_retain(capture->saved);
     *slot = capture;
     p->out = out;
     return true;
@@ -1566,13 +1697,14 @@ bool pl_collected(Pl *p, struct PlOutput *capture, Atom *dest) {
     return deliver(p, form, sink(form), capture->data, capture->size);
 }
 void pl_end_output(Pl *p, struct PlOutput *capture) {
-    Stream *saved = capture->saved, *out = &capture->stream;
+    Stream *out = &capture->stream;
     if (out->file) {
         vanish(p, out);
         fclose(out->file);
         free(capture->data);
     }
-    p->out = saved->handle && saved->id == capture->saved_id ? saved : p->user[PL_USER_OUTPUT];
+    p->out = opened(capture->saved, p->user[PL_USER_OUTPUT]);
+    handle_release(capture->saved);
     free(capture);
 }
 
@@ -1583,7 +1715,9 @@ const PlSignature pl_stream_operations[] = {
     {"seek", 4, PL_COMMAND, .holds = seek_stream},
     {"set_end_of_stream", 1, PL_COMMAND, .holds = set_end_of_stream},
     {"open_string", 2, PL_COMMAND, .holds = open_string},
+    {"$open_quotation", 2, PL_COMMAND, .holds = open_string, .variant = 1},
     {"open_null_stream", 1, PL_COMMAND, .holds = open_null_stream},
+    {"$pipe", 2, PL_COMMAND, .holds = open_pipe},
     {"line_count", 2, PL_COMMAND, .holds = stream_count, .variant = LINES},
     {"line_position", 2, PL_COMMAND, .holds = stream_count, .variant = COLUMN},
     {"character_count", 2, PL_COMMAND, .holds = stream_count, .variant = CHARACTERS},

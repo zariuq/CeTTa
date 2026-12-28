@@ -606,7 +606,7 @@ static void test_group_negative_fallback(void) {
         }
     }
 
-    /* 3g. Dedicated TC_QUOTE / TC_ACTIVATE binding marks & open `@rest` clause markers -> fallback */
+    /* 3g. Dedicated TC_BINDER_QUOTE / TC_BINDER_DROP binding marks & open `@rest` clause markers -> fallback */
     {
         const char *quote_cases[] = {
             "(step one) (space multiset) (@ (Send k 1))\n",

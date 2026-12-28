@@ -507,7 +507,7 @@ Name pl_exact_text(Pl *p, const Atom *number, Arena *pool) {
     if (integer)
         return text;
     char *copy = strcpy(pl_raw(pool, strlen(text) + 1), text);
-    if (!p->syntax.natural_rationals)
+    if (!pl_module_syntax(p, pl_syntax_module(p))->natural_rationals)
         *strchr(copy, '/') = 'r';
     return copy;
 }

@@ -8,6 +8,7 @@ from pathlib import Path
 from cetta import Engine, Symbol as S
 from cetta.conversion import Formation
 from check_lean_formation import quote
+from check_explicit_paths import dependent_uses
 from check_lean_induction import ROOT
 
 
@@ -36,6 +37,15 @@ def paths(e):
     direct, via, proof = map(one, ("&direct", "&other", "&agree"))
     for c in [direct, via, proof]:
         yield "live", check(levels(0, 3, 3), c), "Checked"
+    # A generated based comparison has the same result at the chosen
+    # base as the polymorphic route law, with an independent typing check.
+    generated = one("""(let* (((Has $f $Tf) &direct) ((Has $g $Tg) &other))
+      (path:agree Nat (quote (App $f Nat)) (quote (App $g Nat))))""")
+    if generated[0] != S("Has"):
+        raise AssertionError(str(generated)[:240])
+    yield "based-agreement", check(levels(0, 3, 3), generated), "Checked"
+    changed = (S("Has"), (S("Refl"), S("Nat")), generated[2])
+    yield "missing-path", check(levels(0, 3, 3), changed), "Unresolved"
     yield "exhausted", check(levels(0, 3, 3, 0), proof), "Unresolved"
     yield "negative-level", check(levels(0, -1, 3), proof), "Outside"
     # Refl is an introduction, not a variable with a fixed identity type.
@@ -83,6 +93,44 @@ def paths(e):
     yield "library", check(levels(0, 0, 0), block=rows), "Formed"
 
 
+def translations(e):
+    e.eval("(import! &self judgment)")
+    e.eval("(import-as! &self mathematics math)")
+    e.eval("(bind! &m (math:freeze))")
+    mode = levels(0, 4, 4)
+    # A projection needs pair synthesis with a fresh slot. Its unused
+    # field and all the outer variables of the second type still count.
+    for term, ty, good in [
+        ("(Fst (Pair zero (Refl zero)))", "Nat", True),
+        ("(Fst (Pair zero (Ann Nat Nat)))", "Nat", False),
+        ("(Snd (Pair (Ann Nat Nat) zero))", "Nat", False),
+        ("(fn n Nat (Snd (Pair Nat (Refl n))))", "(Pi n Nat (Id Nat n n))", True),
+        ("(fn n Nat (Snd (Pair Nat (Refl n))))", "(Pi n Nat (Id Nat n zero))", False),
+    ]:
+        native, = e.eval(f"(type:check {term} {ty})").to_python()
+        if native[0] != S("Checked" if good else "Rejected"):
+            raise AssertionError((term, ty, native))
+        yield "project", check(mode, quote(e, f"(Has {term} {ty})")), "Checked" if good else "Unresolved"
+    for i, j in [(0, 1), (0, 2), (1, 2)]:
+        for name, term, goal, count in dependent_uses(i, j):
+            request = f"(Has {term} {goal})"
+            original = quote(e, request)
+            routes = e.eval(f"(judgment:translate &m (quote {request}) 500000)").to_python()
+            if len(routes) != count:
+                raise AssertionError((name, count, str(routes)[:240]))
+            chosen, = e.eval(f"(judgment:translate-one &m (quote {request}) 500000)").to_python()
+            if chosen[0] != S("Translation") or chosen[2:4] not in [route[2:4] for route in routes]:
+                raise AssertionError((name, "unlicensed selection", str(chosen)[:160]))
+            yield name + "-implicit", check(mode, original), "Unresolved"
+            for route in routes:
+                if route[0] != S("Translation") or route[2] != original:
+                    raise AssertionError((name, str(route)[:240]))
+                new = route[3]
+                yield name, check(mode, new), "Checked"
+                yield name + "-stale-goal", check(mode, (S("Has"), new[1], original[2])), "Unresolved"
+                yield name + "-stale-term", check(mode, (S("Has"), original[1], new[2])), "Unresolved"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lean-project", required=True, type=Path)
@@ -94,7 +142,7 @@ def main():
         seen = e.load(ROOT / "examples/relay/path_transport.metta").to_python()
         if seen[-1] != S("Checked"):
             raise AssertionError(seen)
-        tests = list(paths(e))
+        tests = [*paths(e), *translations(e)]
         result, = reader.verify(e, [case for _, case, _ in tests]).to_python()
         if result[:2] != (S("Audited"), "formation"):
             raise AssertionError(str(result)[:140])

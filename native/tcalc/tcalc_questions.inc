@@ -111,7 +111,7 @@ static void end_task(run *r, size_t id, size_t rule, uint32_t opening) {
 
 static frame *new_frame(run *r, size_t id, size_t rule) {
   frame *f = resize(NULL, 1, sizeof *f);
-  *f = (frame){.home = r, .request = id, .rule = rule, .opening = r->requests[id].opening};
+  *f = (frame){.home = r, .request = id, .rule = rule, .opening = r->requests[id].opening, .used_ok = true};
   begin_task(&r->requests[id], rule);
   return f;
 }

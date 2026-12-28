@@ -31,7 +31,7 @@
           ((corrupt corrupt)
            (noncanonical noncanonical)
            ($wellformed
-             (let $_ (transform $catalogue (absent (Entry $key $body)) (Entry $key $body))
+             (let $_ (transform:commit-one $catalogue (absent (Entry $key $body)) (Entry $key $body))
                $key)))))
       ($other unknown-format))))
 

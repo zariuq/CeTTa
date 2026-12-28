@@ -68,6 +68,7 @@ typedef struct CettaEvalEpisode {
     CettaEvalCompletion completion;
     bool interrupted;
     bool budget_limited;
+    bool count_steps; /* record work even in an unbounded episode */
     uint64_t budget_initial;
     uint64_t budget_remaining;
     uint64_t steps_spent;
@@ -76,6 +77,10 @@ typedef struct CettaEvalEpisode {
      * and ordinary child episodes do not interpret or inherit it. */
     struct PrimeEvalObservation *observation;
 } CettaEvalEpisode;
+
+static inline bool cetta_eval_episode_counts(const CettaEvalEpisode *episode) {
+    return episode->budget_limited || episode->count_steps;
+}
 
 /* Source-fuel admission for a worker without its own debit refinement.
  * Cancellation, callee authority and physical allowances are separate. */
@@ -96,6 +101,7 @@ static inline CettaEvalEpisode cetta_eval_episode_begin(
             ? parent->completion : CETTA_EVAL_COMPLETE,
         .interrupted = parent && parent->interrupted,
         .budget_limited = requested_limited || inherited,
+        .count_steps = parent && parent->count_steps,
         .budget_initial = granted, .budget_remaining = granted,
         .parent = parent,
     };
@@ -114,9 +120,9 @@ static inline bool cetta_eval_episode_step(CettaEvalEpisode *episode, uint64_t d
             return false;
         }
         episode->budget_remaining -= debit;
-        episode->steps_spent = episode->steps_spent > UINT64_MAX - debit
-            ? UINT64_MAX : episode->steps_spent + debit;
-    }
+    } else if (!episode->count_steps) return true;
+    episode->steps_spent = episode->steps_spent > UINT64_MAX - debit
+        ? UINT64_MAX : episode->steps_spent + debit;
     return true;
 }
 
@@ -130,12 +136,13 @@ static inline CettaEvalCompletion cetta_eval_episode_end(CettaEvalEpisode *episo
             cetta_eval_completion_record(&parent->completion, episode->completion);
         if (episode->interrupted)
             parent->interrupted = true;
-        if (parent->budget_limited) {
+        if (cetta_eval_episode_counts(parent)) {
             uint64_t spent = episode->steps_spent;
             parent->steps_spent = parent->steps_spent > UINT64_MAX - spent
                 ? UINT64_MAX : parent->steps_spent + spent;
-            parent->budget_remaining = spent >= parent->budget_remaining
-                ? 0u : parent->budget_remaining - spent;
+            if (parent->budget_limited)
+                parent->budget_remaining = spent >= parent->budget_remaining
+                    ? 0u : parent->budget_remaining - spent;
         }
     }
     return episode->completion;

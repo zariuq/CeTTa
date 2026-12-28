@@ -8,6 +8,7 @@ enum { NONE, PRED, ADD, SUB, MUL, POW, SHL, BEQ, BLE, DIV, MOD, SHR, LAND, LOR, 
        LOG2, GCD, MOD_CORE, NAT_OPS };
 
 bool lean_power_nonzero(LeanKernel *, LeanTerm, LeanTerm);
+const char *lean_blocked_nat(LeanKernel *, LeanTerm, LeanTerm);
 
 static inline uint32_t lean_arithmetic_arity(unsigned op) {
     return op == PRED || op == LOG2 ? 1u : 2u;

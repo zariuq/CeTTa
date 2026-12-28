@@ -14,11 +14,20 @@ typedef enum {
     TC_BINDER_BUILD_APPLY = -5,
     TC_BINDER_BUILD_FRESH = -6,
     TC_BINDER_TEXT = -7,
-    /* These unary forms introduce no parameter. Their marks cannot be
-     * supplied as the head field of an ordinary application. */
-    TC_QUOTE = -8,
-    TC_ACTIVATE = -9
+    TC_BINDER_QUOTE = -8,
+    TC_BINDER_DROP = -9
 } TcBinderTag;
+
+/* These two unary constructors cancel in either order. Unlike a symbol
+ * in field zero of a tuple they cannot be supplied by substitution. */
+static inline TcBinderTag tc_inverse_tag(int64_t tag) {
+    return tag == TC_BINDER_QUOTE ? TC_BINDER_DROP :
+           tag == TC_BINDER_DROP ? TC_BINDER_QUOTE : TC_SYNTAX;
+}
+
+/* A literal @tuple head must be protected by the tuple notation itself.
+ * Literal @ and * in pairs use the ordinary symbol escape. */
+bool tc_tuple_escape(const TcTerms *terms, TcTerm term);
 
 TcSpelling tc_spelling(const TcTerms *terms, TcTerm term);
 TcSpelling tc_spell_child(const TcTerms *terms, TcSpelling parent, uint32_t position);
@@ -31,13 +40,16 @@ TcSpelling tc_spell_cons(TcTerms *terms, TcSpelling list, uint32_t key, TcSpelli
 TcSpelling tc_spell_get(const TcTerms *terms, TcSpelling list, uint32_t key, uint32_t copy,
                         TcSpelling fallback);
 TcSpelling tc_spell_remove(TcTerms *terms, TcSpelling list, const uint64_t *gone, size_t count);
+TcSpelling tc_spell_renumber(TcTerms *terms, TcSpelling list, const TcTerm *before,
+                             const uint32_t *order, const TcTerm *after, uint32_t count);
 TcSpelling tc_program_spellings(const TcProgram *program);
 void tc_rule_spellings(TcProgram *program, TcSpelling products);
 bool tc_add_occurrence(TcProgram *program, TcTerm term, TcSpelling spelling);
 TcSpelling tc_listed_spellings(const TcTerms *terms, const TcOutcomes *output, size_t i, bool ambiguous);
 TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uint64_t *selection,
                                uint32_t count, uint32_t locals, TcSpelling state, TcTerm pattern,
-                               TcSpelling spelling, TcTerm closed, TcTerm made, TcSpelling ports);
+                               TcSpelling spelling, TcTerm closed, TcTerm made, TcSpelling ports,
+                               const TcTerm *views);
 TcOutcomes *tc_successors_of(TcProgram *program, const TcInterpretation *how, const TcProgram *state);
 TcSpelling tc_spell_plug(TcTerms *terms, TcSpelling parent, uint32_t place, TcTerm result,
                          TcSpelling child);
@@ -103,9 +115,17 @@ bool tc_loose_indices(const TcTerms *terms, TcTerm term, uint32_t *range, uint32
 /* Whether each index of the term has its binder in it or among so many around it. */
 bool tc_indices_within(TcTerms *terms, TcTerm term, uint64_t binders);
 TcTerm tc_binder_shift(TcBinder *binder, TcTerm value, uint32_t amount);
+/* Optional read-only inverse of a recent lift at cutoff zero. The
+ * binder and terms must share a live view. A hit returns a source ID
+ * and writes a positive distance to amount. Zero leaves amount alone.
+ * The ID belongs to this epoch only. Check the forward shift before
+ * using this hint as evidence for another operation. */
+TcTerm tc_binder_shift_origin(const TcBinder *binder, const TcTerms *terms,
+                              TcTerm result, uint32_t *amount);
 /* The body with its nearest index replaced. An argument that could not be
  * made (zero) gives zero, also where the body does not use it. */
 TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument);
+TcTerm tc_open_abstraction(TcTerms *terms, TcTerm abstraction, TcTerm argument);
 /* Remove the binder at index; argument is written outside that binder. */
 TcTerm tc_binder_substitute_at(TcBinder *binder, TcTerm body, uint32_t index, TcTerm argument);
 typedef struct {

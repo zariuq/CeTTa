@@ -1273,15 +1273,27 @@ static bool he_orient_let_value(Arena *arena, Atom *value,
     return true;
 }
 
-static void he_instruction_publish_return(HeInstructionFrame *frame,
+static void he_instruction_publish_return(OutcomeSet *target,
         const Outcome *source, Atom *value) {
-    CettaCount before = frame->target->len;
-    outcome_set_add(frame->target, value, &source->env);
-    if (frame->target->len > before) {
+    CettaCount before = target->len;
+    outcome_set_add(target, value, &source->env);
+    if (target->len > before) {
         if (eval_failure_values())
-            frame->target->items[frame->target->len - 1u].result_form = source->result_form;
-        outcome_set_delay_last(frame->target, source->delayed);
+            target->items[target->len - 1u].result_form = source->result_form;
+        outcome_set_delay_last(target, source->delayed);
     }
+}
+
+/* An open producer already supplied a value. Applying the caller's
+ * expected type is still necessary. Reinterpreting it as a new call
+ * can both lose its conditions and repeat an effect. */
+static bool he_instruction_complete_open(Space *s, Arena *a, Outcome *source,
+        Atom *value, Atom *type, OutcomeSet *target) {
+    if (!source->delayed)
+        return false;
+    emit_completed_native_call(s, a, cetta_call_suspended(value, source->delayed),
+                               value, type, &source->env, target);
+    return true;
 }
 
 /* Pure function-handler cases may finish before later body alternatives.
@@ -1362,7 +1374,7 @@ static bool he_instruction_complete_function_return(HeInstructionFrame *frame,
         return true;
     } else
         value = atom_error(frame->arena, frame->syntax, atom_symbol(frame->arena, "NoReturn"));
-    he_instruction_publish_return(frame, source, value);
+    he_instruction_publish_return(frame->target, source, value);
     return true;
 }
 
@@ -1424,7 +1436,7 @@ static void he_instruction_resume(CettaOwnedFrameStack *stack) {
                         result, frame->fuel, &item->env, os, NULL, NULL);
                     return;
                 }
-                he_instruction_publish_return(frame, item, result);
+                he_instruction_publish_return(frame->target, item, result);
             } else if (frame->phase == HE_INSTRUCTION_CHAIN) {
                 /* The result replaces the destination first; the template
                  * takes the result's environment when it runs. */
@@ -1821,7 +1833,7 @@ static bool he_eval_typed_instruction(Space *s, Arena *a, Atom *atom, Atom *codo
     /* A single continuation uses the existing evaluator tail carrier after
      * applicability and raw invocation. It keeps deep public instructions
      * off the C stack without giving them a separate execution path. */
-    if (allow_tail && minimal.len == 1u && !eval_unwinding()) {
+    if (allow_tail && minimal.len == 1u && !minimal.items[0].delayed && !eval_unwinding()) {
         Atom *result = outcome_atom_materialize(a, &minimal.items[0]);
         if (he_instruction_completion(a, result, live[1], control.operation,
                                        true, true) ==
@@ -1849,11 +1861,11 @@ static bool he_eval_typed_instruction(Space *s, Arena *a, Atom *atom, Atom *codo
         if (completion == HE_INSTRUCTION_OMIT) continue;
         if (completion == HE_INSTRUCTION_REFUSAL) {
             result = he_instruction_refusal_readback(live[0], live[0], control);
-            outcome_set_add(os, result, &minimal.items[i].env);
+            he_instruction_publish_return(os, &minimal.items[i], result);
         } else if (completion == HE_INSTRUCTION_HELD) {
             outcome_set_add_prefixed_outcome(
                 a, os, &minimal.items[i], NULL, preserve_bindings);
-        } else {
+        } else if (!he_instruction_complete_open(s, a, &minimal.items[i], result, live[1], os)) {
             eval_for_caller(s, a, live[1],
                             result, fuel, &minimal.items[i].env,
                             preserve_bindings, os);
@@ -1912,11 +1924,12 @@ static void he_eval_invocation_delimiter(Space *s, Arena *a, Atom *atom,
         HeInstructionCompletion completion = he_instruction_completion(
             a, result, live[1], operation, false, false);
         if (completion == HE_INSTRUCTION_REFUSAL)
-            outcome_set_add(os,he_call_return_atom(live[2],result),&returned.items[i].env);
+            he_instruction_publish_return(os, &returned.items[i], he_call_return_atom(live[2],result));
         else if (completion == HE_INSTRUCTION_HELD ||
                  (raw_function && (atom_is_error(result) || atom_is_legacy_empty_sentinel(result))))
             outcome_set_add_existing(os, &returned.items[i]);
-        else
+        else if (completion != HE_INSTRUCTION_OMIT &&
+                 !he_instruction_complete_open(s, a, &returned.items[i], result, live[1], os))
             eval_for_caller(s, a, live[1], result, fuel,
                             &returned.items[i].env, preserve_bindings, os);
     }

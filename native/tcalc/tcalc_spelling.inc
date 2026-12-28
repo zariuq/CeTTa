@@ -124,6 +124,34 @@ TcSpelling tc_spell_remove(TcTerms *terms, TcSpelling list, const uint64_t *gone
     return result;
 }
 
+/* Renumbering unknowns changes the keys of whole atoms, including
+ * suspended continuations. Transfer occurrence labels simultaneously,
+ * since two keys can exchange places. Keep equal copies in their order. */
+TcSpelling tc_spell_renumber(TcTerms *terms, TcSpelling list, const TcTerm *before,
+                             const uint32_t *order, const TcTerm *after, uint32_t count) {
+    TcTermMemo moved = {0};
+    for (uint32_t i = 0; i < count; ++i) {
+        TcTerm old = before[order[i]];
+        if (old != after[i] && tc_has_binding(terms, old) && !tc_memo_put(&moved, old, after[i])) {
+            terms->failed = true;
+            free(moved.slots);
+            return 0;
+        }
+    }
+    if (!moved.used) return list;
+    TcSpelling result = 0, last = 0;
+    for (TcSpelling p = list; p; p = terms->labels[p]) {
+        TcTerm old = terms->labels[p + 1], key = tc_memo_get(&moved, old);
+        TcSpelling next = tc_spell_cons(terms, 0, key ? key : old, terms->labels[p + 2]);
+        if (!next) break;
+        if (last) terms->labels[last] = next;
+        else result = next;
+        last = next;
+    }
+    free(moved.slots);
+    return result;
+}
+
 typedef struct PrintScope {
     const struct PrintScope *outer;
     const char *label;
@@ -245,6 +273,7 @@ static void print_under(const TcTerms *terms, TcTerm term, TcSpelling spelling,
         tc_print(terms, term, out);
     } else {
         fputc('(', out);
+        if (tc_tuple_escape(terms, term)) fputs("@tuple ", out);
         for (uint32_t i = 0; i < tc_length(terms, term); ++i) {
             if (i) fputc(' ', out);
             TcTerm child = tc_item(terms, term, i);
@@ -604,9 +633,21 @@ static TcSpelling fill_labels(TcTerms *terms, const TcDisplayBindings *slots, Tc
             TcTerm val_arg = fill_subst_term(terms, slots, pat_arg, 0);
             if (!val_arg) return 0;
             if (tc_kind(terms, val_arg) == TC_EXPRESSION && tc_length(terms, val_arg) == 2 &&
-                tc_item(terms, val_arg, 0) == e.aux && tc_item(terms, val_arg, 1) == result) {
-                TcSpelling arg_sp = fill_labels(terms, slots, pat_arg, tc_spell_child(terms, style, 1), val_arg);
-                return tc_spell_child(terms, arg_sp, 1);
+                tc_item(terms, val_arg, 0) == e.aux) {
+                /* A returned quotation may still have holes in the entry
+                 * occurrence. Follow its body through the completed tell. */
+                TcTerm body = tc_item(terms, val_arg, 1);
+                if (body != result && tc_kind(terms, pat_arg) == TC_LOCAL && !tc_ground(terms, val_arg)) {
+                    uint32_t slot = tc_index(terms, pat_arg);
+                    if (slot < slots->size) {
+                        TcSpelling inner = tc_spell_child(terms, slots->entry[slot].spelling, 1);
+                        return residual_names(terms, (NameOrigin){.term=body,.spelling=inner}, NULL, result, 0);
+                    }
+                }
+                if (body == result) {
+                    TcSpelling arg_sp = fill_labels(terms, slots, pat_arg, tc_spell_child(terms, style, 1), val_arg);
+                    return tc_spell_child(terms, arg_sp, 1);
+                }
             }
         } else if (e.norm_kind == TC_NORM_CARRIER) {
             TcTerm *items = NULL;
@@ -913,7 +954,8 @@ TcSpelling tc_display_instance(TcTerms *terms, const TcDisplayBindings *bindings
 
 TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uint64_t *selection,
                                uint32_t count, uint32_t locals, TcSpelling state, TcTerm pattern,
-                               TcSpelling spelling, TcTerm closed, TcTerm made, TcSpelling ports) {
+                               TcSpelling spelling, TcTerm closed, TcTerm made, TcSpelling ports,
+                               const TcTerm *views) {
     if (!terms->spelling || !tc_has_binding(terms, made)) return 0;
     TcDisplayBindings slots = {.size = locals, .abstract = terms->norm_count != 0,
                                .entry = locals ? calloc(locals, sizeof *slots.entry) : NULL};
@@ -923,6 +965,10 @@ TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uin
         uint32_t copy = (uint32_t)(selection[i] >> 32);
         TcSpelling view = ports ? tc_spell_get(terms, ports, i, 0, 0) :
             tc_spell_get(terms, state, value, copy, tc_spelling(terms, value));
+        if (views) {
+            value = views[2 * (size_t)i];
+            view = views[2 * (size_t)i + 1];
+        }
         capture_labels(terms, &slots, patterns[i], value, view, NULL);
         if (terms->failed) { free(slots.entry); return 0; }
     }

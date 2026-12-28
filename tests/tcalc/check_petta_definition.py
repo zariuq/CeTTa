@@ -32,8 +32,8 @@ import threading
 import tempfile
 
 from check_petta_ho import enc_text
+from transform_program import ROOT, TOKEN, compile_module, trees
 
-ROOT = Path(__file__).resolve().parents[2]
 LANG = "petta"
 ORACLE_NAME = "the engine"
 PAGE = ROOT / "langdef/definitions/ho/PeTTa.module"
@@ -42,21 +42,7 @@ FIXTURES = ROOT / "tests/definitions"
 PROGRAMS = (FIXTURES / "petta", FIXTURES / "beyond", FIXTURES / "beyond/open", FIXTURES / "open/petta")
 FORMS = ["langdef/definitions/PeTTa.forms.metta", "langdef/definitions/ho/PeTTa.forms.metta"]
 ALL_FORMS = "(let ($a $b) ((petta:forms) (petta:more-forms)) (union-atom $a $b))"
-TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()"]+')
 FLOAT = re.compile(r"-?[0-9]+(?:\.[0-9]+(?:[eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)")
-
-
-def trees(text):
-    stack = [[]]
-    for token in TOKEN.findall(text):
-        if token == "(":
-            stack.append([])
-        elif token == ")":
-            done = stack.pop()
-            stack[-1].append(done)
-        else:
-            stack[-1].append(token)
-    return stack[0]
 
 
 def call(command, limit, **options):
@@ -66,19 +52,7 @@ def call(command, limit, **options):
 # ── The definition as a program of the calculus ──────────────────────────────
 
 def compiled(cetta, work):
-    out = work / f"{LANG}.tcalc"
-    source = work / f"compile_{LANG}.metta"
-    source.write_text(f'''!(import! &self "{ROOT}/lib/tcalc_gslt_transform.metta")
-!(import! &self (library fs))
-!(case (gslt:compile-transform "{PAGE}" "Language" LNil)
-  (((Compiled $rules $frames $text) (fs:write "{out}" $text))
-   ($refused (println! $refused))))
-''')
-    out.unlink(missing_ok=True)
-    ran = call([cetta, "--quiet", "--lang", "petta", "--profile", "extended", source], 1200)
-    if not out.exists():
-        sys.exit(f"FAIL: the definition does not compile: {ran.stdout[-2000:]}{ran.stderr[-1000:]}")
-    return out.read_text()
+    return compile_module(cetta, work, PAGE, "Language", destination=work / f"{LANG}.tcalc", limit=1200)
 
 
 # ── Programs as terms ────────────────────────────────────────────────────────
@@ -151,9 +125,7 @@ class Writer:
         if head == "str":
             # The atom printer emits backspace and form feed literally.
             text = json.loads(tree[1], strict=False)
-            if LANG == "petta":
-                return f'("Basic" ("Text" ("StringBytes" {enc_text(text)})))'
-            return f'("Basic" ("Text" {self.name("text " + text)}))'
+            return f'("Basic" ("Text" ("StringBytes" {enc_text(text)})))'
         if head == "var":
             return names.setdefault((tree[1], tree[2]), f"v{len(names)}")
         term = '("Basic" ("Nil"))'
@@ -176,9 +148,9 @@ class Writer:
         return body
 
 
-def atoms_of(cetta, path):
+def atoms_of(cetta, path, *, dialect=None):
     # The compiler can run in either language. Parse the guest in its own dialect.
-    ran = call([os.environ.get("CETTA_ENGINE", cetta), "--lang", LANG, "--print-syntax", "atoms", path], 60)
+    ran = call([os.environ.get("CETTA_ENGINE", cetta), "--lang", dialect or LANG, "--print-syntax", "atoms", path], 60)
     if ran.returncode:
         raise RuntimeError(ran.stderr[-300:])
     return trees(ran.stdout)
@@ -429,12 +401,18 @@ def tokens(term, names, bound):
         if basic[0] == "Floating":
             return [("float64", bits_of_float(basic[1]))]
         if basic[0] == "Text":
-            if basic[1][0] == "StringBytes":
-                return [("string", text_value(basic[1][1]))]
-            return [("string", word_of(basic[1][0])[5:])]
+            if basic[1][0] != "StringBytes":
+                raise NoSuchAtom(f"unknown string representation {basic[1][0]}")
+            return [("string", text_value(basic[1][1]))]
         if basic[1][0] == "Space":
             return [("space", value_of(basic[1][1]))]
+        if basic[1][0] == "ModuleKey":
+            return [("space", f"module-{value_of(basic[1][1])}")]
+        if basic[1][0] != "Word":
+            raise NoSuchAtom(f"private place {basic[1][0]}")
         return [("symbol", word_of(basic[1][1][0]))]
+    if kind == "Compound":
+        return [("expression", 2), ("internal-tag", 1)] + tokens(term[1], names, bound)
     if term[0] == "Partial":
         return [("expression", 3), ("internal-tag", 10)] + tokens(term[1], names, bound) + tokens(term[2], names, bound)
     if term[0] == "State":
@@ -472,6 +450,9 @@ def shown(parts):
     """The text of an atom."""
     kind, value = parts.pop(0)
     if kind == "expression":
+        if value == 2 and parts[0] == ("internal-tag", 1):
+            parts.pop(0)
+            return shown(parts)
         return "(" + " ".join(shown(parts) for _ in range(value)) + ")"
     if kind == "string":
         return json.dumps(value, ensure_ascii=False)
@@ -815,9 +796,8 @@ def main():
     parser.add_argument("--every-clause", action="store_true")
     parser.add_argument("--float-controls", action="store_true",
                         help="include the binary64 controls even with explicit programs")
-    if LANG == "petta":
-        parser.add_argument("--import-controls", action="store_true",
-                            help="include source lookup controls even with explicit programs")
+    parser.add_argument("--import-controls", action="store_true",
+                        help="include source lookup controls even with explicit programs")
     add_arguments(parser)
     options = parser.parse_args()
     configure(options)
@@ -834,7 +814,7 @@ def main():
         paths += made
     floats, refusals = float_controls(work) if not options.programs or options.float_controls else ([], [])
     sources = (import_controls(cetta, work, program, prelude, options.budget)
-               if LANG == "petta" and (not options.programs or options.import_controls) else [])
+               if not options.programs or options.import_controls else [])
     controls = floats + sources
     own = {name for page in (PAGE, PAGE.with_name("MeTTa.module"), PAGE.with_name("BinaryFloat.module"))
            for name in re.findall(r"(?m)^      ([A-Z]\w*) \.", page.read_text().split("    Inferences {")[1])}

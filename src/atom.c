@@ -2186,7 +2186,10 @@ static void arena_free_impl(Arena *a, int poison) {
 void arena_reserve(Arena *a, size_t size) {
     if (!a || size == 0)
         return;
-    size = (size + 7) & ~(size_t)7;
+    if (!arena_allocation_size(size, &size)) {
+        if (cetta_native_memory_recover && cetta_native_memory_recover()) return;
+        cetta_oom(size);
+    }
     size_t available =
         (a->head && a->head->capacity > a->head->used)
             ? (a->head->capacity - a->head->used)
@@ -3139,21 +3142,137 @@ static inline uint64_t hashcons_slot_hash(Atom *atom) {
 typedef struct {
     Atom *node;
     CettaExprIndex next;
-    uint64_t hash;
-} AtomSpreadFrame;
+    uint64_t value;
+} AtomFoldFrame;
 
 typedef struct {
     const Atom *node;
-    uint64_t hash;
-} AtomSpreadMemoEntry;
+    uint64_t value;
+} AtomFoldMemoEntry;
 
 /* Only nested expressions need the map; ordinary flat keys allocate none. */
-static AtomSpreadMemoEntry *atom_spread_memo_slot(
-        AtomSpreadMemoEntry *entries, size_t capacity, const Atom *node) {
+static AtomFoldMemoEntry *atom_fold_memo_slot(
+        AtomFoldMemoEntry *entries, size_t capacity, const Atom *node) {
     size_t index = (size_t)hashcons_index_finalize((uintptr_t)node) & (capacity - 1u);
     while (entries[index].node && entries[index].node != node)
         index = (index + 1u) & (capacity - 1u);
     return &entries[index];
+}
+
+/* Fold one expression in postorder. Memoization applies to a whole
+ * expression, never to the occurrence of an edge. A cached child and
+ * the first visit take exactly the same combine step. */
+typedef struct {
+    AtomNodeWeight start;
+    uint64_t (*combine)(uint64_t, uint64_t);
+    uint64_t (*finish)(uint64_t);
+} AtomFold;
+
+static inline bool atom_fold_expression(Atom *atom, AtomFold fold, uint64_t *out) {
+    AtomFoldFrame inline_frames[32];
+    AtomFoldFrame *frames = inline_frames;
+    size_t cap = sizeof(inline_frames) / sizeof(inline_frames[0]);
+    size_t len = 0u;
+    AtomFoldMemoEntry inline_memo[32];
+    AtomFoldMemoEntry *memo = NULL;
+    size_t memo_cap = 0u, memo_len = 0u;
+    frames[len++] = (AtomFoldFrame){
+        atom, 0u, fold.start(atom)};
+    for (;;) {
+        AtomFoldFrame *top = &frames[len - 1u];
+        if (top->next < top->node->expr.len) {
+            Atom *child = top->node->expr.elems[top->next++];
+            if (child->kind != ATOM_EXPR) {
+                top->value = fold.combine(top->value, fold.start(child));
+                continue;
+            }
+            if (!memo) {
+                memset(inline_memo, 0, sizeof(inline_memo));
+                memo = inline_memo;
+                memo_cap = sizeof(inline_memo) / sizeof(inline_memo[0]);
+            }
+            AtomFoldMemoEntry *known = atom_fold_memo_slot(memo, memo_cap, child);
+            if (known->node) {
+                top->value = fold.combine(top->value, known->value);
+                continue;
+            }
+            if (len == cap) {
+                if (cap > SIZE_MAX / 2u / sizeof(*frames))
+                    goto failed;
+                size_t grown = cap * 2u;
+                AtomFoldFrame *p = frames == inline_frames
+                    ? malloc(sizeof(*frames) * grown)
+                    : realloc(frames, sizeof(*frames) * grown);
+                if (!p)
+                    goto failed;
+                if (frames == inline_frames)
+                    memcpy(p, inline_frames, sizeof(inline_frames));
+                frames = p;
+                cap = grown;
+            }
+            frames[len++] = (AtomFoldFrame){
+                child, 0u, fold.start(child)};
+            continue;
+        }
+        uint64_t done = fold.finish(top->value);
+        if (--len == 0u) {
+            if (frames != inline_frames)
+                free(frames);
+            if (memo && memo != inline_memo)
+                free(memo);
+            *out = done;
+            return true;
+        }
+        if (memo_len + 1u >= memo_cap / 2u) {
+            size_t capacity = memo_cap * 2u;
+            if (capacity <= memo_cap || capacity > SIZE_MAX / sizeof(*memo))
+                goto failed;
+            AtomFoldMemoEntry *grown = calloc(capacity, sizeof(*grown));
+            if (!grown)
+                goto failed;
+            for (size_t i = 0u; i < memo_cap; i++)
+                if (memo[i].node)
+                    *atom_fold_memo_slot(grown, capacity, memo[i].node) = memo[i];
+            if (memo != inline_memo)
+                free(memo);
+            memo = grown;
+            memo_cap = capacity;
+        }
+        *atom_fold_memo_slot(memo, memo_cap, top->node) =
+            (AtomFoldMemoEntry){top->node, done};
+        memo_len++;
+        frames[len - 1u].value = fold.combine(frames[len - 1u].value, done);
+    }
+failed:
+    if (frames != inline_frames)
+        free(frames);
+    if (memo != inline_memo)
+        free(memo);
+    return false;
+}
+
+static uint64_t atom_weight_sum(uint64_t a, uint64_t b) {
+    return UINT64_MAX - a < b ? UINT64_MAX : a + b;
+}
+
+static uint64_t atom_weight_done(uint64_t weight) {
+    return weight;
+}
+
+uint64_t atom_occurrence_weight(Atom *root, AtomNodeWeight charge) {
+    if (!root || !charge)
+        return UINT64_MAX;
+    if (root->kind != ATOM_EXPR)
+        return charge(root);
+    uint64_t result;
+    AtomFold fold = {charge, atom_weight_sum, atom_weight_done};
+    return atom_fold_expression(root, fold, &result) ? result : UINT64_MAX;
+}
+
+static uint64_t atom_spread_start(const Atom *node) {
+    return node->kind == ATOM_EXPR
+        ? hashcons_index_mix(UINT64_C(0x243f6a8885a308d3), node->expr.len)
+        : atom_hash((Atom *)node);
 }
 
 static bool atom_spread_infinite_node(const Atom *atom, void *context) {
@@ -3183,75 +3302,8 @@ bool atom_spread_hash(Atom *atom, uint64_t *out) {
             hashcons_index_mix(seed, atom_hash(atom)));
         return true;
     }
-    AtomSpreadFrame inline_frames[32];
-    AtomSpreadFrame *frames = inline_frames;
-    size_t cap = sizeof(inline_frames) / sizeof(inline_frames[0]);
-    size_t len = 0u;
-    AtomSpreadMemoEntry inline_memo[32];
-    AtomSpreadMemoEntry *memo = NULL;
-    size_t memo_cap = 0u, memo_len = 0u;
-    frames[len++] = (AtomSpreadFrame){
-        atom, 0u, hashcons_index_mix(seed, atom->expr.len)};
-    for (;;) {
-        AtomSpreadFrame *top = &frames[len - 1u];
-        if (top->next < top->node->expr.len) {
-            Atom *child = top->node->expr.elems[top->next++];
-            if (child->kind != ATOM_EXPR) {
-                top->hash = hashcons_index_mix(top->hash, atom_hash(child));
-                continue;
-            }
-            if (!memo) {
-                memset(inline_memo, 0, sizeof(inline_memo));
-                memo = inline_memo;
-                memo_cap = sizeof(inline_memo) / sizeof(inline_memo[0]);
-            }
-            AtomSpreadMemoEntry *known = atom_spread_memo_slot(memo, memo_cap, child);
-            if (known->node) {
-                top->hash = hashcons_index_mix(top->hash, known->hash);
-                continue;
-            }
-            if (len == cap) {
-                size_t grown = cap * 2u;
-                if (frames == inline_frames) {
-                    frames = cetta_malloc(sizeof(*frames) * grown);
-                    memcpy(frames, inline_frames, sizeof(inline_frames));
-                } else {
-                    frames = cetta_realloc(frames, sizeof(*frames) * grown);
-                }
-                cap = grown;
-            }
-            frames[len++] = (AtomSpreadFrame){
-                child, 0u, hashcons_index_mix(seed, child->expr.len)};
-            continue;
-        }
-        uint64_t done = hashcons_index_finalize(top->hash);
-        if (--len == 0u) {
-            if (frames != inline_frames)
-                free(frames);
-            if (memo && memo != inline_memo)
-                free(memo);
-            *out = done;
-            return true;
-        }
-        if ((memo_len + 1u) * 2u >= memo_cap) {
-            size_t capacity = memo_cap * 2u;
-            if (capacity <= memo_cap || capacity > SIZE_MAX / sizeof(*memo))
-                cetta_oom(SIZE_MAX);
-            AtomSpreadMemoEntry *grown = cetta_malloc(capacity * sizeof(*grown));
-            memset(grown, 0, capacity * sizeof(*grown));
-            for (size_t i = 0u; i < memo_cap; i++)
-                if (memo[i].node)
-                    *atom_spread_memo_slot(grown, capacity, memo[i].node) = memo[i];
-            if (memo != inline_memo)
-                free(memo);
-            memo = grown;
-            memo_cap = capacity;
-        }
-        *atom_spread_memo_slot(memo, memo_cap, top->node) =
-            (AtomSpreadMemoEntry){top->node, done};
-        memo_len++;
-        frames[len - 1u].hash = hashcons_index_mix(frames[len - 1u].hash, done);
-    }
+    AtomFold fold = {atom_spread_start, hashcons_index_mix, hashcons_index_finalize};
+    return atom_fold_expression(atom, fold, out);
 }
 
 /* Interning keeps every distinct term: a float by its bits, so 0.0 and -0.0
@@ -3931,32 +3983,79 @@ static __attribute__((noinline)) bool arena_grow(Arena *a, size_t size) {
     return true;
 }
 
-bool arena_try_reserve(Arena *a, size_t size) {
+static bool arena_prepare_allocation(Arena *a, size_t *size) {
     if (!a || !a->identity || a->identity == ARENA_ID_DEAD) {
-        errno = EINVAL; return false;
+        errno = EINVAL;
+        return false;
     }
-    if (size > SIZE_MAX - 7u) { errno = EOVERFLOW; return false; }
-    size = (size + 7u) & ~(size_t)7u;
-    if (!size || (a->head && size <= a->head->capacity - a->head->used)) return true;
-    ArenaBlock *block = arena_claim_block(a, size, true);
+    if (!arena_allocation_size(*size, size)) {
+        errno = EOVERFLOW;
+        return false;
+    }
+    if (!*size || (a->head && *size <= a->head->capacity - a->head->used))
+        return true;
+    ArenaBlock *block = arena_claim_block(a, *size, true);
     if (!block) return false;
     block->next = a->head;
     a->head = block;
     return true;
 }
 
-void *arena_alloc(Arena *a, size_t size) {
-    /* Align to 8 bytes */
-    if (!a || size > SIZE_MAX - 7u) {
-        if (cetta_native_memory_recover && cetta_native_memory_recover()) return NULL;
-        cetta_oom(size);
-    }
-    size = (size + 7) & ~(size_t)7;
-    if (!a->head || size > a->head->capacity - a->head->used)
-        if (!arena_grow(a, size)) return NULL;
+bool arena_try_reserve(Arena *a, size_t size) {
+    return arena_prepare_allocation(a, &size);
+}
+
+static inline void *arena_commit_allocation(Arena *a, size_t size) {
     void *ptr = arena_take_aligned(a, size);
     arena_runtime_note_alloc(a, size);
     return ptr;
+}
+
+void *arena_try_alloc(Arena *a, size_t size) {
+    if (!size || !arena_prepare_allocation(a, &size)) return NULL;
+    return arena_commit_allocation(a, size);
+}
+
+void *arena_try_calloc(Arena *a, size_t count, size_t size) {
+    if (!count || !size) return NULL;
+    if (count > SIZE_MAX / size) {
+        errno = EOVERFLOW;
+        return NULL;
+    }
+    size_t bytes = count * size;
+    void *p = arena_try_alloc(a, bytes);
+    if (p) memset(p, 0, bytes);
+    return p;
+}
+
+void *arena_alloc(Arena *a, size_t size) {
+    if (!a || !arena_allocation_size(size, &size)) {
+        if (cetta_native_memory_recover && cetta_native_memory_recover()) return NULL;
+        cetta_oom(size);
+    }
+    if (!a->head || size > a->head->capacity - a->head->used)
+        if (!arena_grow(a, size)) return NULL;
+    return arena_commit_allocation(a, size);
+}
+
+bool arena_visit_cells(Arena *a, size_t cell_size, ArenaCellVisit visit, void *context) {
+    size_t stride;
+    if (!a || !a->identity || a->identity == ARENA_ID_DEAD || !visit ||
+        !cell_size || !arena_allocation_size(cell_size, &stride))
+        return false;
+
+    size_t left = a->live_bytes;
+    for (ArenaBlock *b = a->head; b; b = b->next) {
+        if (b->used > b->capacity || b->used > left || b->used % stride)
+            return false;
+        left -= b->used;
+    }
+    if (left) return false;
+    for (ArenaBlock *b = a->head; b; b = b->next)
+        for (size_t off = 0; off < b->used; off += stride)
+            if (!visit(context, b->data + off))
+                return true;
+    return true;
 }
 
 char *arena_strdup(Arena *a, const char *s) {
@@ -5809,14 +5908,20 @@ bool atom_native_handle_identifier_has_owner(const Atom *identifier, const void 
         ((const NativeHandleIdentifier *)identifier)->owner == owner;
 }
 
-bool atom_native_handle_identifier_matches(const Atom *atom, const void *owner,
+void *atom_native_handle_identifier_owner(const Atom *atom,
                                            void (*retain)(void *),
                                            void (*release)(void *)) {
     if (!atom || atom->kind != ATOM_GROUNDED || atom->ground.gkind != GV_INT ||
         !(atom->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID))
-        return false;
+        return NULL;
     const NativeHandleIdentifier *value = (const NativeHandleIdentifier *)atom;
-    return value->owner == owner && value->retain == retain && value->release == release;
+    return value->retain == retain && value->release == release ? value->owner : NULL;
+}
+
+bool atom_native_handle_identifier_matches(const Atom *atom, const void *owner,
+                                           void (*retain)(void *),
+                                           void (*release)(void *)) {
+    return owner && atom_native_handle_identifier_owner(atom, retain, release) == owner;
 }
 
 Atom *atom_int_copy(Arena *a, const Atom *source) {
@@ -7469,12 +7574,9 @@ size_t atom_string_storage_references_test(const Atom *atom) {
 #endif
 
 bool atom_expr_allocation_bound(CettaExprLen length, size_t *bytes_out) {
-    if (!bytes_out ||
-        length > (SIZE_MAX - sizeof(Atom) - 7u) / sizeof(Atom *))
+    if (length > (SIZE_MAX - sizeof(Atom)) / sizeof(Atom *))
         return false;
-    *bytes_out = (sizeof(Atom) + (size_t)length * sizeof(Atom *) + 7u)
-        & ~(size_t)7u;
-    return true;
+    return arena_allocation_size(sizeof(Atom) + (size_t)length * sizeof(Atom *), bytes_out);
 }
 
 /* A list pattern whose rest is itself a list or a list pattern is the one list
@@ -11441,6 +11543,34 @@ Atom *atom_deep_copy_mapped(Arena *dst, Atom *src,
     return out;
 }
 
+typedef struct {
+    AtomDeepCopyLeafMap map;
+    void *context;
+} AtomSyntaxView;
+
+static bool atom_syntax_view_node(Arena *dst, Atom *src, Atom **view,
+                                  bool *complete, void *context) {
+    if (src->kind == ATOM_EXPR)
+        return true;
+    const AtomSyntaxView *syntax = context;
+    *complete = true;
+    *view = syntax->map(dst, src, syntax->context);
+    return *view != NULL;
+}
+
+Atom *atom_map_syntax_view(Arena *dst, Atom *src, AtomDeepCopyLeafMap map, void *context) {
+    if (!dst || !src || !map)
+        return NULL;
+    AtomDeepCopyMemo memo;
+    atom_deep_copy_memo_init(&memo);
+    memo.strip_he_marks = true;
+    AtomSyntaxView syntax = {map, context};
+    Atom *out = atom_deep_copy_impl(dst, src, false, &memo, NULL, NULL,
+                                    NULL, NULL, atom_syntax_view_node, &syntax);
+    atom_deep_copy_memo_free(&memo);
+    return out;
+}
+
 Atom *atom_deep_copy_observed(Arena *dst, Atom *src,
                              AtomDeepCopyNodeView view, void *context) {
     if (!dst || !src || !view)
@@ -11472,6 +11602,42 @@ Atom *atom_deep_copy(Arena *dst, Atom *src) {
         dst, src, false, &memo, NULL, NULL, NULL, NULL, NULL, NULL);
     atom_deep_copy_memo_free(&memo);
     return out;
+}
+
+/* A bounded cache of possible source representatives for one copy.
+ * A collision or eviction can only cost a missed opportunity. Both
+ * terms remain live during the call, and only the ordinary forwarding
+ * table owns the relation to newly allocated destination terms. */
+typedef struct {
+    Atom *recent[128];
+} AtomCopyValues;
+
+static Atom *atom_copy_representative(void *context, Atom *a) {
+    if (a->kind != ATOM_EXPR || a->expr.len == 0u)
+        return a;
+    AtomCopyValues *values = context;
+    uint32_t hash = atom_hash(a);
+    size_t mask = sizeof(values->recent) / sizeof(values->recent[0]) - 1u;
+    Atom **slot = &values->recent[hash & mask];
+    Atom *candidate = *slot;
+    if (a == candidate ||
+        (candidate && atom_hash(candidate) == hash && atom_eq(candidate, a)))
+        return candidate;
+    *slot = a;
+    return a;
+}
+
+Atom *atom_copy_value(Arena *dst, Atom *src) {
+    if (!dst || !atom_is_exact_data(src) || src->kind != ATOM_EXPR ||
+        src->expr.len < 2u || dst->hashcons)
+        return atom_deep_copy(dst, src);
+    AtomCopyValues values = {0};
+    AtomDeepCopyMemo memo;
+    atom_deep_copy_memo_init(&memo);
+    Atom *result = atom_deep_copy_impl(dst, src, false, &memo,
+        atom_copy_representative, &values, NULL, NULL, NULL, NULL);
+    atom_deep_copy_memo_free(&memo);
+    return result;
 }
 
 Atom *atom_deep_copy_single(Arena *dst, Atom *src) {

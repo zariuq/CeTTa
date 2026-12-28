@@ -9,9 +9,9 @@
 :- meta_predicate abolish(:, +), copy_predicate_clauses(:, :), current_predicate(?, :),
                   apply(:, +), rule(:, -), rule(:, -, ?).
 
-/* A record is a clause record(Key, Term, Rest). The key says of the one that
- * was given only what counts, its name and arity. Rest gives the term its
- * attributes and cycles back. */
+/* A record is indexed by the name and arity of its key. An ordinary
+ * clause can carry a finite term with no suspensions. Other values
+ * use the same owned graph and waits as a message. */
 :- dynamic record/3, key/1.
 
 recorda(Key, Term) :- recorda(Key, Term, _).
@@ -22,10 +22,13 @@ recordz(Key, Term) :- recordz(Key, Term, _).
 recordz(Key, Term, Reference) :-
     new_record(Key, Term, Reference, Record), assertz(Record, Reference).
 
-new_record(Key0, Term, Reference, record(Key, Plain, Rest)) :-
+new_record(Key0, Term, Reference, record(Key, Stored, Kind)) :-
     known_key(Key0, Key),
     (   var(Reference) -> true ; uninstantiation_error(Reference)   ),
-    plain(Term, Plain, Rest),
+    (   acyclic_term(Term), term_attvars(Term, [])
+    ->  Stored = Term, Kind = plain
+    ;   '$fast_record'(Term, Stored), Kind = saved
+    ),
     (   key(Key) -> true ; assertz(key(Key))   ).
 
 known_key(Key0, Key) :-
@@ -36,34 +39,14 @@ known_key(Key0, Key) :-
     ;   type_error(key, Key0)
     ).
 
-plain(Term, Plain, Rest) :-
-    (   acyclic_term(Term) -> Term1 = Term, Cycles = []
-    ;   term_factorized(Term, Term1, Cycles)
-    ),
-    term_attvars(Term1-Cycles, Variables),
-    (   Variables == [] -> Plain = Term1, Rest = Cycles
-    ;   maplist(attributes, Variables, Attributes),
-        append(Cycles, Attributes, Rest1),
-        copy_term_nat(Term1-Rest1, Plain-Rest)
-    ).
-attributes(Variable, attributes(Variable, Attributes)) :- get_attrs(Variable, Attributes).
-
-completed([]).
-completed([X|Rest]) :-
-    (   X = attributes(Variable, Attributes) -> put_attrs(Variable, Attributes)
-    ;   X = (Part = Part)
-    ),
-    completed(Rest).
-
 recorded(Key, Term) :- recorded(Key, Term, _).
 recorded(Key0, Term, Reference) :-
     (   nonvar(Reference), \+ is_record(Reference) -> type_error(db_reference, Reference)
     ;   nonvar(Key0) -> known_key(Key0, Key)
     ;   Key0 = Key, ( var(Reference) -> key(Key) ; true )
     ),
-    clause(record(Key, Plain, Rest), true, Reference),
-    completed(Rest),
-    Term = Plain.
+    clause(record(Key, Stored, Kind), true, Reference),
+    ( Kind == plain -> Term = Stored ; '$fast_recorded'(Stored, Term) ).
 
 is_record(Reference) :- clause_property(Reference, predicate(system_database:record/3)).
 

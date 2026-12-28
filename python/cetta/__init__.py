@@ -156,6 +156,17 @@ class EvaluationError(CettaError):
         self.exit_code = self.diagnostic.get("exit_code", 0)
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class ConditionalAnswer:
+    """A converted projection with the restrictions still needed to use it."""
+    value: object
+    bindings: "Bindings"
+    delayed: "Atom | None"
+
+    def __bool__(self):
+        raise TypeError("a conditional answer has no settled truth value")
+
+
 class Answers(list):
     """An answer bag; duplicate entries and directive groups are preserved."""
 
@@ -191,9 +202,34 @@ class Atom:
     __slots__ = ("_handle", "_bindings", "_delayed")
 
     def __init__(self, handle):
-        self._handle = handle
         self._bindings = None
         self._delayed = None
+        if isinstance(handle, tuple):
+            handle, bindings, delayed = handle
+            self._attach(bindings, delayed, True)
+        self._handle = handle
+
+    def _attach(self, bindings, delayed, conditional):
+        if bindings is not None:
+            fields = Atom(bindings).children
+            self._bindings = Bindings((pair.children for pair in fields[1].children),
+                                      (pair.children for pair in fields[2].children))
+        if delayed is not None:
+            self._delayed = Atom(delayed)
+        if conditional and not self.conditional:
+            raise RuntimeError("an open answer is missing its conditions")
+
+    @property
+    def conditional(self):
+        return self._delayed is not None or bool(self._bindings is not None and self._bindings.constraints)
+
+    def _require_plain(self):
+        if self.conditional:
+            raise TypeError("conditional answer requires its bindings and delayed goals")
+
+    def __bool__(self):
+        self._require_plain()
+        return True
 
     @property
     def bindings(self):
@@ -204,9 +240,14 @@ class Atom:
         return self._delayed
 
     def __str__(self):
+        if self.conditional:
+            return repr(self)
         return _native.format(self._handle)
 
     def __repr__(self):
+        if self.conditional:
+            return (f"ConditionalAnswer(value={Atom(self._handle)!r}, "
+                    f"bindings={self.bindings!r}, delayed={self.delayed!r})")
         preview = self._preview()
         if len(preview) > 512:
             preview = preview[:509] + "…"
@@ -236,6 +277,11 @@ class Atom:
     def __eq__(self, other):
         if not isinstance(other, Atom):
             return NotImplemented
+        if self.conditional or other.conditional:
+            if (self.conditional != other.conditional or self.delayed != other.delayed or
+                    self.bindings.constraints != other.bindings.constraints or
+                    self.bindings._pairs != other.bindings._pairs):
+                return False
         return _native.equal(self._handle, other._handle)
 
     __hash__ = None
@@ -252,6 +298,8 @@ class Atom:
         return tuple(Atom(child) for child in value)
 
     def to_python(self):
+        if self.conditional:
+            return ConditionalAnswer(Atom(self._handle).to_python(), self.bindings, self.delayed)
         kind, value = _native.inspect(self._handle)
         if kind == AtomKind.SYMBOL:
             return Symbol(value)
@@ -279,6 +327,7 @@ class Atom:
 
     @property
     def buffer(self):
+        self._require_plain()
         value = _native.atom_buffer(self._handle)
         if value is None:
             raise TypeError("the atom does not hold a dense tensor")
@@ -289,6 +338,7 @@ class Atom:
         return to_array(self.buffer, copy=copy)
 
     def to_sparse(self, *, copy=None):
+        self._require_plain()
         exported = _native.sparse_export(self._handle)
         if exported is None:
             raise TypeError("the atom does not hold a sparse tensor")
@@ -296,6 +346,7 @@ class Atom:
 
     def as_bool(self):
         """Convert a Boolean or PeTTa's true/false symbols explicitly."""
+        self._require_plain()
         kind, value = _native.inspect(self._handle)
         if kind == AtomKind.BOOLEAN:
             return value
@@ -393,6 +444,7 @@ class Engine:
         if isinstance(value, Space):
             value = value.as_atom()
         if isinstance(value, Atom):
+            value._require_plain()
             return value
         if isinstance(value, Symbol):
             return self.symbol(value.name)
@@ -615,7 +667,8 @@ class Bindings(Mapping):
 
     def __repr__(self):
         shown = ", ".join(f"{key}: {value!r}" for key, value in self._pairs[:8])
-        return "{" + shown + (", …" if len(self) > 8 else "") + "}"
+        mapping = "{" + shown + (", …" if len(self) > 8 else "") + "}"
+        return f"Bindings({mapping}, constraints={self.constraints!r})" if self.constraints else mapping
 
 
 @dataclass(frozen=True, slots=True)
@@ -659,13 +712,8 @@ class Query:
                 self._handle, allowance)
             status, values, groups, diagnostic = result
             answers = Answers((Atom(value) for value in values), groups)
-            if answers and bindings is not None:
-                fields = Atom(bindings).children
-                pairs = fields[1].children
-                constraints = fields[2].children
-                answers[0]._bindings = Bindings((tuple(pair.children) for pair in pairs),
-                                               (tuple(pair.children) for pair in constraints))
-                answers[0]._delayed = Atom(delayed) if delayed is not None else None
+            if answers and not answers[0].conditional:
+                answers[0]._attach(bindings, delayed, conditional)
             if status != "ok":
                 raise EvaluationError(status, answers, diagnostic)
             name = ("answer", "paused", "complete", "stopped")[state]
@@ -727,4 +775,5 @@ class Query:
         return self.all().to_python()
 
 
-__all__ = ["Engine", "Space", "Atom", "AtomKind", "Answers", "Bindings", "Query", "QueryStep", "Symbol", "Callback", "Buffer", "CettaError", "EvaluationError"]
+__all__ = ["Engine", "Space", "Atom", "AtomKind", "Answers", "Bindings", "ConditionalAnswer",
+           "Query", "QueryStep", "Symbol", "Callback", "Buffer", "CettaError", "EvaluationError"]

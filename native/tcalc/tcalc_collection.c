@@ -1,6 +1,7 @@
 #include "tcalc_collection.h"
 
 #include "tcalc_binder.h"
+#include "tcalc_cursor.h"
 #include "tcalc_derivation.h"
 #include "tcalc_digits.h"
 #include "tcalc_formation.h"
@@ -66,6 +67,18 @@ static bool rest_term(const TcTerms *terms, TcTerm term) {
  * a collection as one rest, and a match moves it as a whole. */
 static TcDecision unknown_rest(TcTerms *terms, const ProgramView *program, TcTerm term, TcTerm payload,
                                bool *unknown, uint64_t *remaining) {
+    /* A continuation can accept a collection, possibly abstracted over
+     * the ambient scope. Its bound argument has no members until beta
+     * reduction supplies it. Keep the splice at that exact occurrence. */
+    if (rest_term(terms, term)) {
+        TcTerm source = tc_item(terms, term, 1);
+        while (tc_binder_tag(terms, source) == TC_BINDER_APPLY && width(terms, source) > 1)
+            source = tc_item(terms, source, 1);
+        if (tc_binder_tag(terms, source) == TC_BINDER_INDEX) {
+            *unknown = true;
+            return TC_DECIDED_ADMITTED;
+        }
+    }
     TcTerm sort = 0;
     TcDecision status = rest_term(terms, term) && tc_builtin_collection_kind(terms, payload) ?
         tc_unknown_sort(terms, program, tc_item(terms, term, 1), &sort, remaining) : TC_DECIDED_ADMITTED;
@@ -198,8 +211,16 @@ bool tc_collection_has_form(const TcTerms *terms, const ProgramView *program, Tc
             (n > 1 && rest_term(terms, tc_item(terms, value, n - 1)))));
 }
 
-TcDecision tc_open_collection(const TcTerms *terms, const ProgramView *program, TcTerm term, bool bound,
-                              uint64_t *remaining) {
+/* A variable in constructor position can discover a collection on the
+ * subject side. Its members still have the subject's selection laws. */
+static bool variable_head(const TcTerms *terms, TcTerm head) {
+    if (tc_ground(terms, head)) return false;
+    return tc_kind(terms, head) == TC_LOCAL || tc_kind(terms, head) == TC_UNKNOWN ||
+           tc_binder_tag(terms, head) == TC_BINDER_APPLY;
+}
+
+static TcDecision contains_collection(const TcTerms *terms, const ProgramView *program, TcTerm term,
+                                      bool closed, bool bound, uint64_t *remaining) {
     size_t count = 1, capacity = 0;
     TcTerm *todo = grow(NULL, &capacity, count, sizeof(*todo));
     if (!todo) return TC_DECIDED_NO_MEMORY;
@@ -209,11 +230,15 @@ TcDecision tc_open_collection(const TcTerms *terms, const ProgramView *program, 
     while (count) {
         TcTerm value = todo[--count];
         uint32_t n = width(terms, value);
-        if (!n || (tc_ground(terms, value) && !(bound && tc_has_binding(terms, value))) ||
+        if (!n || (!closed && tc_ground(terms, value) && !(bound && tc_has_binding(terms, value))) ||
             tc_memo_get(&seen, value)) continue;
         if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
         --*remaining;
-        if (tc_collection_has_form(terms, program, value)) { status = TC_DECIDED_ADMITTED; break; }
+        if (tc_collection_has_form(terms, program, value) ||
+            (closed && variable_head(terms, tc_item(terms, value, 0)))) {
+            status = TC_DECIDED_ADMITTED;
+            break;
+        }
         TcTerm *more = n > SIZE_MAX - count ? NULL : grow(todo, &capacity, count + n, sizeof(*more));
         if (more) todo = more;
         if (!more || !tc_memo_put(&seen, value, value)) { status = TC_DECIDED_NO_MEMORY; break; }
@@ -222,6 +247,16 @@ TcDecision tc_open_collection(const TcTerms *terms, const ProgramView *program, 
     free(seen.slots);
     free(todo);
     return status;
+}
+
+TcDecision tc_open_collection(const TcTerms *terms, const ProgramView *program, TcTerm term, bool bound,
+                              uint64_t *remaining) {
+    return contains_collection(terms, program, term, false, bound, remaining);
+}
+
+TcDecision tc_collection_pattern(const TcTerms *terms, const ProgramView *program, TcTerm term) {
+    uint64_t remaining = UINT64_MAX;
+    return contains_collection(terms, program, term, true, false, &remaining);
 }
 
 /* Advance the last choice with an alternative. The shorter prefix names
@@ -422,23 +457,34 @@ static uint32_t members_left(const TcTerms *terms, const TcTerm *items, uint32_t
 static bool firm(const TcTerms *terms, const ProgramView *program, TcTerm head) {
     TcKind kind = tc_kind(terms, head);
     if (kind != TC_SYMBOL && kind != TC_STRING && kind != TC_INTEGER) return false;
-    if (head == program->cancellation.outer || (kind != TC_STRING && tc_builtin_collection_kind(terms, head))) return false;
+    if (head == program->cancellation.outer || tc_clause_sequence(terms, head) ||
+        (kind != TC_STRING && tc_builtin_collection_kind(terms, head))) return false;
     return !tc_collection_law(program->collection, program->collections, head);
 }
 
-/* Whether two parts never meet: at some place both have something firm, and it differs. An unknown, an abstraction, a
- * collection or a tag leaves that open, and so does what lies beyond so many PARTS. */
+/* Corresponding lambda bodies have the same bound index in scope. An
+ * application, a collection or an unvisited part leaves the question open. */
 static bool never_meet(const TcTerms *terms, const ProgramView *program, TcTerm left, TcTerm right, uint32_t *parts) {
     enum { ENOUGH = 64 };
     if (left == right || ++*parts > ENOUGH || tc_kind(terms, left) == TC_LOCAL || tc_kind(terms, right) == TC_LOCAL ||
-        tc_binder_tag(terms, left) != TC_SYNTAX || tc_binder_tag(terms, right) != TC_SYNTAX) return false;
+        tc_kind(terms, left) == TC_UNKNOWN || tc_kind(terms, right) == TC_UNKNOWN) return false;
     uint32_t n = width(terms, left), m = width(terms, right);
+    TcBinderTag tag = tc_binder_tag(terms, left);
+    if (tag != tc_binder_tag(terms, right)) return false;
+    if (tag == TC_BINDER_LAMBDA && n == 2 && m == 2)
+        return never_meet(terms, program, tc_item(terms, left, 1), tc_item(terms, right, 1), parts);
+    if (tag != TC_SYNTAX) return false;
     TcTerm head = n ? tc_item(terms, left, 0) : left, other = m ? tc_item(terms, right, 0) : right;
     if (!firm(terms, program, head) || !firm(terms, program, other)) return false;
     if (head != other || n != m) return true;
-    for (uint32_t i = 1; i < n; ++i)
+    for (uint32_t i = 1; i < n && *parts < ENOUGH; ++i)
         if (never_meet(terms, program, tc_item(terms, left, i), tc_item(terms, right, i), parts)) return true;
     return false;
+}
+
+bool tc_rigid_clash(const TcTerms *terms, const ProgramView *program, TcTerm a, TcTerm b) {
+    uint32_t parts = 0;
+    return !terms->digits && !terms->norm_count && never_meet(terms, program, a, b, &parts);
 }
 
 /* Whether field I of a collection pattern can take MEMBER beside what the fields before it took. An unknown that stands
@@ -1165,6 +1211,12 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                 TcTerm written = tc_item(terms, pattern, 0);
                 const TcCollectionLaw *pattern_law = tc_collection_law(program->collection, program->collections, written);
                 TcCollectionKind selected = pattern_law ? pattern_law->kind : tc_builtin_collection_kind(terms, written);
+                bool inferred = selected == TC_NOT_COLLECTION && arity && variable_head(terms, written) &&
+                                tc_collection_has_form(terms, program, subject);
+                if (inferred) {
+                    pattern_law = law;
+                    selected = law ? law->kind : tc_builtin_collection_kind(terms, head);
+                }
                 bool ordered = describe && selected == TC_NOT_COLLECTION && arity > 1 &&
                                head == written && arity == tc_length(terms, pattern) &&
                                observe_arguments(terms, program, written);
@@ -1183,8 +1235,8 @@ static TcDecision walk(TcTerms *terms, TcCollectionSearch *search, TcTerm patter
                      * actual carrier, keeping its entire head in the view
                      * and in any remainder. The regular matcher then
                      * checks the index with the other occurrences. */
-                    TcTerm carrier = written;
-                    bool open = !pattern_law && width(terms, written) == 2 && !tc_ground(terms, written);
+                    TcTerm carrier = inferred ? head : written;
+                    bool open = !inferred && !pattern_law && width(terms, written) == 2 && !tc_ground(terms, written);
                     TcTerm unknown = 0;
                     status = arity ? tc_unknown_sort(terms, program, subject, &unknown, remaining) : TC_DECIDED_ADMITTED;
                     if (status != TC_DECIDED_ADMITTED) break;
@@ -1492,6 +1544,34 @@ TcDecision tc_collection_cut_at(TcTerms *terms, TcTerm subject, const TcCollecti
     free(actions);
     if (status == TC_DECIDED_ADMITTED) cut->selection = selection;
     return status;
+}
+
+/* In the absence of declared value laws the only non-identity cases
+ * are built-in carriers. On a closed subtree without one, reassembly
+ * interns the same children under the same head, in either splice mode.
+ * A recycled or later id has no fact until its children are known. */
+uint8_t *tc_carrier_free_terms(const TcTerms *terms) {
+    size_t total = tc_total_nodes(terms);
+    uint8_t *plain = calloc(total, sizeof(*plain));
+    if (!plain) return NULL;
+    bool digits = plain_digits(terms, NULL);
+    for (size_t i = 1; i < total; ++i) {
+        const TcNode *node = tc_node_fast(terms, (TcTerm)i);
+        if (node->kind == TC_RECYCLED_NODE || !node->ground || node->binding) continue;
+        if (tc_is_number(terms, (TcTerm)i)) { plain[i] = digits; continue; }
+        if (node->kind == TC_EXPRESSION && node->length) {
+            TcChildren ch = tc_children(terms, (TcTerm)i);
+            TcTerm head = tc_child(ch, 0);
+            if (tc_binder_tag(terms, (TcTerm)i) != TC_SYNTAX || tc_free_name(terms, (TcTerm)i) ||
+                symbol_is(terms, head, "@bind") ||
+                tc_builtin_collection_kind(terms, head) != TC_NOT_COLLECTION) continue;
+            uint32_t j = 0;
+            while (j < node->length && plain[tc_child(ch, j)]) ++j;
+            if (j != node->length) continue;
+        }
+        plain[i] = 1;
+    }
+    return plain;
 }
 
 TcDecision tc_normalize_value(TcTerms *terms, TcTerm input, bool splice,

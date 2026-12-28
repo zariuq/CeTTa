@@ -235,8 +235,8 @@
        (Meant () ($key) ((lean:prove-law $env 0 () $vars $a $b $type)))))))
 
 (= (lean:answer-again $question $answer)
-   (let* (($space (get-state &lean:answers)) ($old (collapse (lean:get &lean:answers $question)))
-          (true (lean:every (|-> ($data) (remove-atom $space (Entry $question $data))) $old)))
+   (let* (($old (collapse (lean:get &lean:answers $question)))
+          (true (lean:every (|-> ($data) (lean:drop &lean:answers $question $data)) $old)))
      (lean:add &lean:answers $question $answer)))
 
 ; All the variables of a clause, bound one after another.

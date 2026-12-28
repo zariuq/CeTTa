@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Acting atoms, lexical scope, quotation and growth of the space."""
 from argparse import ArgumentParser
+from itertools import permutations
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 
 
@@ -16,15 +18,18 @@ class Reader:
         self.source = work.resolve() / "reflection.tcalc"
         self.runs = 0
 
-    def run(self, source, step="one", observe="outcomes", shortcuts="checked"):
+    def run(self, source, step="one", observe="outcomes", shortcuts="checked", native=False,
+            *, cycle=False, states=None):
         text = f"(step {step}) (observe {observe})\n{source}\n"
         self.source.write_text(text)
         env = dict(os.environ, CETTA_CHECK=f"tcalc.shortcuts={shortcuts}")
-        p = subprocess.run([*self.command, self.source], text=True, capture_output=True,
+        store = ["--space-engine", "native"] if native else []
+        p = subprocess.run([*self.command, *store, self.source], text=True, capture_output=True,
                            timeout=30, env=env)
         self.runs += 1
         if (p.returncode or p.stderr or "(finished true)" not in p.stdout or
-                "(shortcuts disagreed)" in p.stdout or "(cycle true)" in p.stdout):
+                "(shortcuts disagreed)" in p.stdout or f"(cycle {str(cycle).lower()})" not in p.stdout or
+                (states is not None and f"(states {states})" not in p.stdout)):
             raise AssertionError((text, p))
         return [s for s in p.stdout.splitlines() if s.startswith(("(state ", "(outcome ", "(outcome)"))]
 
@@ -47,6 +52,12 @@ class Reader:
         got = self.run(source, **options)
         wanted = [f"(outcome {result})" if result else "(outcome)" for result in outcomes]
         assert sorted(got) == sorted(wanted), (source, options, wanted, got)
+
+    def reject(self, source, reason):
+        self.source.write_text("(step one)\n" + source + "\n")
+        p = subprocess.run([*self.command, self.source], text=True, capture_output=True, timeout=30)
+        self.runs += 1
+        assert p.returncode and reason in p.stderr and "(outcome" not in p.stdout, (source, p)
 
 
 def actions(r):
@@ -72,7 +83,205 @@ def actions(r):
         assert len(result) == 1 and "(a 3)" in result[0] and "(await " in result[0], result
 
 
+def regions(r):
+    # One physical row can have several selections. Neither a positional
+    # index nor a second copy in a compressed store may lose a witness.
+    for native in ([False, True] if len(r.command) > 1 else [False]):
+        def guard(clause, row, expected):
+            source = f"(go q) {row} (transform test (take (go $x)) {clause} (make (yes)))"
+            r.expect(source, f"{row} " + ("(yes)" if expected else "(go q)"), native=native)
+
+        guard("(absent (box ($h $x $y)))", "(box (bag a q))", False)
+        guard("(absent (box ($h $x $y)))", "(box (bag a b))", True)
+        guard("(any (y. (box (bag $x y))))", "(box (bag a q))", True)
+        guard("(any (y. (box (vec $x y))))", "(box (vec a q))", False)
+        guard("(count 1 (y. (box (bag $x y))))", "(box (bag a q))", True)
+        guard("(count 2 (y. (box (bag $x y))))", "(box (bag q q))", True)
+        project = "(transform t (take (go $x)) (collect (y. (box (bag $x y))) $r) (make (yes $r)))"
+        for rows, result in [("(box (bag q q))", "q q"), ("(box (bag a q)) (box (bag a q))", "a a")]:
+            r.expect(f"{project} (go q) {rows}", f"{rows} (yes (bag {result}))", native=native)
+    query = "(collect (x. (a x)) $rows)"
+    atoms = "(go) (a 2) (a 1) (a 1)"
+    got = "(a 1) (a 1) (a 2) (got (bag 1 1 2))"
+    for intro in ("transform t", "await"):
+        rule = f"({intro} (take (go)) {query} (make (got $rows)))"
+        for step in ("one", "bag", "maximal", "round", "synchronous", "every", "unique"):
+            r.expect(f"{rule} {atoms}", got, step=step)
+        r.expect(f"{rule} (go)", "(got (bag))")
+        for mode in ("fast", "reference"):
+            r.expect(f"{rule} (a 1) (a 2) (go) (a 1)", got, shortcuts=mode)
+            assert r.run(f"{rule} {atoms}", observe="final", shortcuts=mode) == [f"(state {got})"]
+    if len(r.command) > 1:
+        # Native Space supplies a cursor and compressed copy counts. It
+        # has no internal probe plan. A projection must open its body.
+        rule = f"(transform t (take (go)) {query} (make (got $rows)))"
+        r.expect(f"{rule} {atoms}", got, native=True)
+        r.expect(f"{rule} (go)", "(got (bag))", native=True)
+        r.expect("(transform t (take (go)) (any (x. (a x))) (count 3 (x. (a x))) "
+                 "(absent (stop)) (make (ok))) " + atoms, "(a 1) (a 1) (a 2) (ok)", native=True)
+    r.expect(f"(transform t (take (go)) {query} (make (got $rows))) (go) (a 1) (a 2) "
+             "(transform s (take (a 1)) (make (b)))", "(a 2) (b) (got (bag 1 2))", step="every")
+    r.expect(f"(transform t (take (go)) {query} (collect (y. (b $rows y)) $s) (make (after $s))) "
+             "(go) (a 1) (b (bag 1) 3)", "(a 1) (after (bag 3)) (b (bag 1) 3)")
+    for present in (False, True):
+        r.expect(f"(transform t (take (go)) {query} (check (/= $rows (bag))) (make (got $rows))) "
+                 "(go)" + (" (a 1)" if present else ""), "(a 1) (got (bag 1))" if present else "(go)")
+    # A query may test a solution but cannot force the space to supply one.
+    r.expect("(transform t (take (go)) (any (a $u)) (make (yes))) (go) (a 1)", "(a 1) (go)")
+    r.expect("(transform t (take (go)) (any (a 1)) (make (yes))) (go) (a $u)", "(a ?0) (go)")
+    r.expect("(transform t (take (go)) (any (a 1)) (make (yes))) (go) (a $u) (a 1)", "(a 1) (a ?0) (yes)")
+    r.expect("(await (take (go)) (any (x. (a x))) (count 2 (y. (a y))) (make (yes))) (go) (a 1) (a 2)",
+             "(a 1) (a 2) (yes)")
+    same = "(transform t (take (go)) (collect (x. (e x x)) $r) (make (got $r)))"
+    r.expect(f"{same} (go) (e 1 $u)", "(e 1 ?0) (go)")
+    r.expect(f"{same} (go) (e 1 $u) (solve $u) (transform s (take (solve $w)) (tell (= $w 1)))",
+             "(e 1 1) (got (bag 1))")
+    r.expect(f"(transform t (take (go)) {query} (make (got $rows))) (go) (a $u) (cell $u) "
+             "(transform s (take (got $l) (cell $w)) (tell (= $w 7)) (make (after $l)))",
+             "(a 7) (after (bag 7))")
+    r.expect("(transform t (take (go)) (collect (x. (f (y. (@apply x y)))) $r) (make (got $r))) "
+             "(go) (f (y. (g y y)))", "(f (y. (g y y))) (got (bag (v. (g v v))))")
+    r.expect("(transform t (take (go)) (collect (x. (f (y. (g x)))) $r) (make (got $r))) "
+             "(go) (f (y. (g y))) (f (y. (g 1)))", "(f (y. (g 1))) (f (y. (g y))) (got (bag 1))")
+    # A bag of data must not start a receiver or drop a quotation.
+    body = "(clauses (take (trap)) (make (sprung)))"
+    give = f"(transform t (take (go)) {query} (make $rows)) (go)"
+    r.expect(f"{give} (trap) (a await) (a {body})", f"(a {body}) (a await) (bag await {body}) (trap)")
+    r.expect(f"{give} (a *) (a (@ (sprung)))", "(a (@ (sprung))) (a *) (bag * (@ (sprung)))")
+    r.reject("(transform t (collect (x. (a 1)) $r))", "must occur")
+    r.reject("(transform t (collect (x. (y. (a x y))) $r))", "one outer binder")
+    r.reject("(transform t (read (seen $r)) (collect (x. (a x)) $r))", "binds a new local")
+    r.reject("(transform t (collect (x. (a $r x)) $r))", "binds a new local")
+
+
+def members(r):
+    select = "(transform select (take (choose (bag $x (@rest $r)))) (make (got $x $r)))"
+    subject = "(choose (bag 1 2 3))"
+    answers = ("(got 1 (bag 2 3))", "(got 2 (bag 1 3))", "(got 3 (bag 1 2))")
+    for step in ("one", "bag", "maximal", "synchronous", "round"):
+        r.expect(f"{select} {subject}", *answers, step=step)
+    # All three alternatives need the same occurrence.
+    r.expect(f"{select} {subject}", subject, step="every")
+    r.expect("(transform t (take (bag $x (@rest $r))) (make (got $x $r))) (bag 1 2 3)", *answers)
+    r.expect("(transform t (take (all (vec $x (@rest $r)))) (make (got $x $r))) (all (vec 1 2 3))",
+             "(got 1 (vec 2 3))")
+    r.expect("(transform t (take (go)) (check (= (vec 1 2) (vec 2 1))) (make (wrong))) (go)", "(go)")
+    # A finite fan-out from a single snapshot. Equal subscriptions each
+    # receive a copy. A rule guarded by absence of an earlier reply cannot
+    # distinguish them.
+    send = """(transform send (take (notice $n)) (collect (x. (listens x)) $all)
+                (make (deliver $n $all)))
+        (transform each (take (deliver $n (bag $x (@rest $r))))
+                (make (told $x $n) (deliver $n (bag (@rest $r)))))
+        (transform end (take (deliver $n (bag)))) (notice hello)"""
+    for native in ([False, True] if len(r.command) > 1 else [False]):
+        r.expect(f"{select} {subject}", *answers, native=native)
+        r.expect("(transform pick (take (which $x) (all (bag $x (@rest $r)))) (make (got $x $r))) "
+                 "(which 3) (all (bag 1 2 3))", "(got 3 (bag 1 2))", native=native)
+        r.expect(send, "", native=native)
+        listeners = "(listens ann) (listens bob) (listens bob)"
+        r.expect(f"{send} {listeners}", f"{listeners} (told ann hello) (told bob hello) (told bob hello)",
+                 native=native)
+        for op, value, accepted in [("=", "2 1", True), ("=", "1 1", False), ("/=", "2 1", False),
+                                    ("/=", "2 1 1", True)]:
+            want = f"(want (bag {value}))"
+            r.expect(f"(transform test (take (want $w)) (collect (x. (a x)) $r) (check ({op} $r $w)) "
+                     f"(make (ok))) (a 1) (a 2) {want}", "(a 1) (a 2) " + ("(ok)" if accepted else want),
+                     native=native)
+
+
+def names(r):
+    issue = "(transform issue (take (go)) (fresh $n) (make (b $n)))"
+    # Neither a variable, a printable label nor a pair of exposed fields.
+    for bad in ("(take (b 0))", "(take (b ν[0]))", "(take (b ($head $serial)))",
+                "(take (b $n)) (tell (= $n 7))"):
+        r.expect(f"{issue} (go) (transform wrong {bad} (make (bad)))", "(b ν[0])")
+    r.reject("(transform bad (take (go $x)) (fresh $x))", "fresh binds a new local")
+    r.reject("(transform bad (fresh $x) (fresh $x))", "fresh binds a new local")
+    r.reject("(transform bad (fresh 1))", "name reservation")
+    r.expect("(transform t (take (go)) (fresh $n) (make (result $n ν[0]))) (go)",
+             r"(result ν[0] \ν[0])")
+    pair = "(transform pair (take (go)) (fresh $x) (fresh $y) (make (p $x $y $x)))"
+    for step in ("one", "bag", "maximal", "synchronous", "round", "every", "unique"):
+        r.expect(f"{pair} (go)", "(p ν[0] ν[1] ν[0])", step=step)
+        if step != "unique":
+            r.expect(f"{issue} (go) (go) (go)", "(b ν[0]) (b ν[1]) (b ν[2])", step=step)
+    # In a closed search a dead private name cannot affect the next step.
+    # A projection exposes representation order, so its ledger stays concrete.
+    forks = f"""{issue} (go)
+      (transform skip (take (go)) (make (k)))
+      (transform forget (take (b $x)) (make (k)))
+      (transform final (take (k)) (fresh $x) (make (result $x)))"""
+    rollback = "(transform bad (take (go)) (fresh $x) (absent (go)) (make (bad $x)))"
+    for native in ([False, True] if len(r.command) > 1 else [False]):
+        assert r.run(forks, native=native) in (["(outcome (result ν[0]))"], ["(outcome (result ν[1]))"])
+        concrete = forks.replace("(take (k))", "(take (k)) (collect (x. (b x)) $old)")
+        r.expect(concrete, "(result ν[0])", "(result ν[1])", native=native)
+        jobs = " ".join(f"(start {i})" for i in range(6))
+        assign = "(transform issue (take (start $i)) (fresh $n) (make (reply $i $n)))"
+        [answer] = r.run(f"{jobs} {assign}", native=native, states=64)
+        pairs = re.findall(r"\(reply (\d+) ν\[(\d+)\]\)", answer)
+        assert len(pairs) == 6 and all(sorted(p) == list("012345") for p in zip(*pairs)), answer
+        loop = ("(s) (transform issue (take (s)) (fresh $n) (make (tmp $n))) "
+                "(transform drop (take (tmp $n)) (make (s)))")
+        assert r.run(loop, native=native, cycle=True, states=2) == []
+        aliases = ("(s) (transform same (take (s)) (fresh $n) (make (pair $n $n))) "
+                   "(transform other (take (s)) (fresh $n) (fresh $m) (make (pair $n $m)))")
+        r.expect(aliases, "(pair ν[0] ν[0])", "(pair ν[0] ν[1])", native=native)
+        r.expect(f"{rollback} {issue} (go)", "(b ν[0])", native=native)
+        r.expect(f"{issue} (go) (transform test (take (b $v)) (collect (x. (b x)) $s) (make (res $s)))",
+                 "(res (bag ν[0]))", native=native)
+        r.expect(f"{issue} (go) (go) (transform test (take (b $x) (b $y)) (check (/= $x $y)) (make (apart)))",
+                 "(apart)", native=native)
+    # A reply cannot be consumed by the other request's waiting continuation.
+    mail = """(transform send (take (go $x)) (fresh $n)
+          (make (ask $x $n) (await (take (answer $n $y)) (make (got $x $y)))))
+        (transform server (take (ask $x $n)) (make (answer $n (for $x)))) (go 1) (go 2)"""
+    for mode in ("fast", "checked", "reference"):
+        r.expect(mail, "(got 1 (for 1)) (got 2 (for 2))", shortcuts=mode)
+    # Opening the head cannot turn a bag into an ordered tuple.
+    ordered = """(transform send (take (start $i)) (fresh $n) (make (row $i $n) (name $n)))
+        (transform test (take (run)) (absent (start $x)) (collect (x. (name x)) $r) (make (choose $r)))
+        (transform see (take (choose ($head $x $y))) (read (row $i $x)) (make (first $i)))
+        (start a) (start b) (run)"""
+    for form in ("(take (choose ($head $x $y)))",
+                 "(take (choose $r)) (tell (= $r ($head $x $y)))",
+                 "(take (choose $r)) (tell (= $s $r) (= ($head $x $y) $s))",
+                 "(take (choose $r)) (tell (= ($head $x $y) $s) (= $s $r))"):
+        for head in ("$head", "bag"):
+            results = r.run(ordered.replace("(take (choose ($head $x $y)))", form).replace("$head", head))
+            choices = {(re.search(r"\(first (\w)\)", s)[1], re.search(r"\(row (\w) ν\[0\]\)", s)[1])
+                       for s in results}
+            assert choices == {(a, b) for a in "ab" for b in "ab"}, results
+    r.expect("""(transform join (take (go $r $s))
+              (tell (= $r (bag $x $y)) (= $s (bag $a $b))) (make (pair $x $a)))
+              (go (bag a b) (bag c d))""", *(f"(pair {x} {y})" for x in "ab" for y in "cd"))
+    r.expect("""(transform see (take (go $r)) (tell (= $r ($h $x $y)))
+              (check (= $x b)) (make (pair $x $y $r))) (go (bag a b))""", "(pair b a (bag a b))")
+    r.expect("""(transform see (take (go $r)) (tell (= $r ($h $x $y)))
+              (make (pair $x $y))) (go (vec a b))""", "(pair a b)")
+    for test, expected in (("(absent (choose ($head $x $y)))", 0), ("(any (y. (choose (bag $x y))))", 4)):
+        guarded = ordered.replace("(take (choose ($head $x $y)))", "(take (choose $r)) " + test)
+        assert sum("(first " in state for state in r.run(guarded)) == expected
+    for op in ("take", "read"):
+        open_head = f"(transform pick (take (go)) ({op} (row ($h $x $y))) (make (at $h $x))) (go)"
+        for head, choices in (("bag", "ab"), ("vec", "a"), ("tuple", "a")):
+            row = f"(row ({head} a b))"
+            tail = f" {row}" if op == "read" else ""
+            r.expect(f"{open_head} {row}", *(f"(at {head} {x}){tail}" for x in choices))
+
+
 def mobility(r):
+    # A returned collection is available when the continuation is applied.
+    # Before then its remainder is a neutral application below a binder.
+    r.expect("""(collection row bag (rest bag))
+              (transform ask (take (go)) (make (reply (r. (@ (out (row a (@rest (@apply r unit)))))))))
+              (transform give (take (reply $k)) (make (* (@apply $k (e. (bag c b)))))) (go)""",
+             "(out (row a b c))")
+    r.expect("""(transform go (take (k $k $i)) (tell (= $i (z. a))) (make (* $k)))
+              (k (@ (res (x. (m (@apply $u x))))) $u)""", "(res (x. (m a)))")
+    r.expect("""(transform expand (take (a)) (make (b (s. s) $u $v (x. (@apply $v x)))))
+              (a) (q $z)""", "(b (s. s) ?0 ?1 (x. (@apply ?1 x))) (q ?2)")
     # The received text must stand on its own, in a fresh arena.
     code = "(await (take (send water $x)) (make (cup $x)))"
     carrier = f"(send install (@ {code}))"
@@ -108,12 +317,18 @@ def mobility(r):
     for clauses in (take + make, make + take):
         r.expect(f"(transform send {clauses}) (go 1) (msg 1)", "(ok 1)")
         r.expect(f"(transform send {clauses}) (go 1) (msg 2)", "(await (take (msg 1)) (make (ok 1))) (msg 2)")
-    loose = "(await (take (water)) (make (tea $u))) (water)"
-    r.expect(loose, "(await (take (water)) (make (tea ?0))) (water)")
+    # Shorthand binds a local at any clause, once per firing. An explicit
+    # zero-parameter body leaves the free variable in the ambient frame.
+    r.expect("(await (take (water)) (make (tea $u))) (water)", "(tea ?0)")
+    r.expect("(await (take (go)) (absent (a $x)) (make (ok))) (go) (b 1)", "(b 1) (ok)")
+    r.expect("(await (take (go)) (absent (a $x)) (make (ok))) (go) (a 1)",
+             "(a 1) (await (x. (clauses (take (go)) (absent (a x)) (make (ok))))) (go)")
+    loose = "(await (clauses (take (water)) (make (tea $u)))) (water)"
+    r.expect(loose, "(await (clauses (take (water)) (make (tea ?0)))) (water)")
     r.expect(f"{loose} (p $u) (transform fill (take (p green)))", "(tea green)")
     # A cached closed copy must not activate the unfilled occurrence.
     r.expect(f"{loose} (await (take (water)) (make (tea green))) (water)",
-             "(await (take (water)) (make (tea ?0))) (tea green) (water)")
+             "(await (clauses (take (water)) (make (tea ?0)))) (tea green) (water)")
 
 
 def quotation(r):
@@ -200,7 +415,47 @@ def rewrites(r):
              f"(b 7) {code}")
 
 
+def weakening(r):
+    def bind(names, body):
+        for name in reversed(names):
+            body = f"({name}. {body})"
+        return body
+
+    # Compare every nonempty thinning and permutation through rank four
+    # against membership of the referenced slot, below another binder.
+    for width in range(1, 5):
+        names = "abcd"[:width]
+        for length in range(1, width + 1):
+            for spine in permutations(names, length):
+                pattern = bind(names, f"(@apply $p {' '.join(spine)})")
+                for slot in names:
+                    value = bind(names, f"(nested (m. (pair m {slot})))")
+                    source = f"""(transform fit (take (test {pattern})) (make (fits)))
+                       (transform miss (take (test $x)) (absent (test {pattern})) (make (miss)))
+                       (test {value})"""
+                    answer = "(outcome (fits))" if slot in spine else "(outcome (miss))"
+                    assert r.run(source, native=len(r.command) > 1) == [answer], (spine, slot)
+
+
 def applications(r):
+    # The complement of a pattern respects the same dependency list as
+    # its positive matcher. A deeper binder can shadow the omitted slot.
+    for body, uses in [("x", True), ("(q x)", True), ("(q (z. x))", True),
+                       ("(h e x)", True), ("a", False), ("e", False), ("(q (x. x))", False)]:
+        r.expect(f"""(transform fits (take (call (e. (new (x. (@apply $p e)))))) (make (fits)))
+                     (transform miss (take (call $subject))
+                       (absent (call (e. (new (x. (@apply $p e)))))) (make (miss)))
+                     (call (e. (new (x. {body}))))""", "(miss)" if uses else "(fits)")
+    # A quoted continuation in a sibling field cannot give p access to
+    # y. With x instead, absence must fail and leave the input untouched.
+    miss = """(transform miss (take (test $k $t))
+              (absent (test $k (x. (y. (@apply $p x))))) (make (miss)))"""
+    for mode in ("fast", "checked", "reference"):
+        for op in ("@", "*"):
+            for slot in ("x", "y"):
+                row = f"(test ({op} resume) (x. (y. (data {slot}))))"
+                r.expect(f"{miss} {row}", "(miss)" if slot == "y" else row, shortcuts=mode,
+                         native=len(r.command) > 1)
     # Beta reduction can reveal the inverse, the declaration itself, or
     # a duplicate in a set. No spelling can determine the answer early.
     r.expect("(msg 3) (transform t (take (msg (* (@apply (x. (@ 3)) 1)))) (make (good)))", "(good)")
@@ -425,7 +680,8 @@ def main():
     parser.add_argument("--standalone", action="store_true")
     args = parser.parse_args()
     reader = Reader(args.binary, args.work, args.standalone)
-    for check in (actions, mobility, quotation, applications, rewrites, sequences, definitions, growth):
+    for check in (actions, regions, members, names, mobility, quotation, weakening, applications, rewrites,
+                  sequences, definitions, growth):
         check(reader)
         print(f"{check.__name__} passed ({reader.runs} runs so far)")
 

@@ -22,8 +22,13 @@ typedef struct Family {
     Atom *name, *type;
     unsigned parameters, arity;
     int64_t universe;
+    bool natural;
+    Requirements needs;
     unsigned size;
     Constructor *constructors;
+    Defined *prior_constants;
+    struct Family *base;
+    unsigned level_parameter;
     struct Family *older;
 } Family;
 
@@ -85,13 +90,25 @@ static Atom *apply_spine(Typing *c, const Local *ctx, Atom *type, Atom *x, unsig
     return type;
 }
 
+static Family *instance_at(Typing *, const Local *, Family *, Atom *);
+
 static Atom *declared_type(Typing *c, const Local *ctx, Atom *x) {
     Atom *head = operator_name(x);
     Family *indexed = family(c, head);
-    if (indexed) return apply_spine(c, ctx, indexed->type, x, indexed->arity);
+    if (indexed) {
+        require_levels(c, indexed->needs);
+        Family *at = instance_at(c, ctx, indexed, x);
+        return at ? apply_spine(c, ctx, at->type, x, at->arity) : NULL;
+    }
     for (Family *f = c->families; f; f = f->older) {
         Constructor *k = constructor(f, head);
-        if (k) return apply_spine(c, ctx, k->type, x, k->arity);
+        if (k) {
+            require_levels(c, f->needs);
+            Family *at = instance_at(c, ctx, f, x);
+            if (!at) return NULL;
+            Constructor *row = &at->constructors[k - f->constructors];
+            return apply_spine(c, ctx, row->type, x, row->arity);
+        }
     }
     return outside(c, "unknown");
 }
@@ -164,6 +181,7 @@ static bool check_constructor(Typing *c, Family *f, Constructor *k, Atom *decl) 
     }
     const Local *ctx = NULL;
     Atom *params = f->type;
+    bool after_child = false;
     for (unsigned j = 0; j < k->arity; ++j) {
         Atom *domain = arg(tail, 1);
         if (j < f->parameters) {
@@ -175,6 +193,14 @@ static bool check_constructor(Typing *c, Family *f, Constructor *k, Atom *decl) 
             k->fields[j] = NULL;
         } else {
             if (!field_shape(c, f, domain, j, &k->fields[j])) return false;
+            /* The initial data telescope may depend on earlier fields.
+             * After a recursive child the level calculation currently
+             * covers direct children and independent fields only. */
+            const FieldPlan *field = k->fields[j];
+            if (!f->arity && (field ? field->shape != CHILD :
+                    after_child && !abt_scope_check(c->signature, 0, domain)))
+                require_extension(c, "inductive-family");
+            if (field) after_child = true;
             int64_t u = level(c, ctx, domain);
             if (u < 0) return false;
             if (u > f->universe) {
@@ -218,11 +244,16 @@ static bool admit(Typing *c, const RelayDeclaration *d) {
         reject(c, "family-kind");
         return false;
     }
+    /* A declaration inherits the demands of its fields, even if a
+     * later question uses only a different constructor of the family. */
+    c->needs = (Requirements){0};
+    if (arity) require_extension(c, "inductive-family");
     if (level(c, NULL, kind) < 0) return false;
     Family *f = arena_alloc(c->retained, sizeof *f);
     if (!f) return false;
     *f = (Family){.name = d->name, .type = kind, .parameters = (unsigned)p,
-                  .arity = arity, .universe = natural(arg(end, 1)), .older = c->families};
+                  .arity = arity, .universe = natural(arg(end, 1)), .older = c->families,
+                  .prior_constants = c->constants};
     unsigned size = (unsigned)specs->expr.len - 1;
     if (size) {
         f->constructors = arena_alloc(c->retained, size * sizeof *f->constructors);
@@ -240,7 +271,80 @@ static bool admit(Typing *c, const RelayDeclaration *d) {
         }
     }
     f->size = size;
+    f->needs = c->needs;
+    if (!arity && !f->universe && size == 2 && is(f->name, "Nat") &&
+        is(f->constructors[0].name, "zero") && is(f->constructors[0].type, "Nat") &&
+        is(f->constructors[1].name, "succ")) {
+        Atom *pi = f->constructors[1].type;
+        f->natural = form(pi, "Pi", 2) && is(arg(pi, 1), "Nat") && is(arg(pi, 2), "Nat");
+    }
     return true;
+}
+
+/* A level scheme is an instruction to propose a new telescope. The
+ * original fixed instance stays visible to earlier declaration prefixes. */
+static bool admit_levels(Typing *c, Atom *subject, Atom *spec) {
+    Family *base = form(subject, "Levels", 1) ? family(c, arg(subject, 1)) : NULL;
+    int64_t slot = form(spec, "FromParameter", 1) ? natural(arg(spec, 1)) : -1;
+    if (!base || base->base || slot < 0 || slot >= base->parameters) {
+        reject(c, "level-parameter");
+        return false;
+    }
+    Atom *pi = base->type;
+    for (int64_t i = 0; i < slot; ++i) pi = arg(pi, 2);
+    Atom *type = arg(pi, 1);
+    if (!form(type, "Sort", 1) || natural(arg(type, 1)) != base->universe) {
+        reject(c, "level-domain");
+        return false;
+    }
+    Family *scheme = arena_alloc(c->retained, sizeof *scheme);
+    if (!scheme) return false;
+    *scheme = *base;
+    scheme->older = c->families;
+    scheme->base = base;
+    scheme->level_parameter = (unsigned)slot;
+    c->families = scheme;
+    return true;
+}
+
+/* Vary just the designated parameter domain and the family's result
+ * sort. Every other domain, including stored types, keeps its meaning. */
+static Atom *at_level(Typing *c, Atom *type, unsigned slot, unsigned depth, Atom *universe,
+                      bool kind) {
+    if (!spend(c)) return NULL;
+    if (!form(type, "Pi", 2)) return kind ? universe : type;
+    Atom *domain = depth == slot ? universe : arg(type, 1);
+    Atom *body = !kind && depth == slot ? arg(type, 2) :
+        at_level(c, arg(type, 2), slot, depth + 1, universe, kind);
+    return two(c, "Pi", domain, body);
+}
+
+static Family *instance_at(Typing *c, const Local *ctx, Family *f, Atom *args) {
+    if (!f || !f->base || args->kind != ATOM_EXPR || args->expr.len <= f->level_parameter + 1)
+        return f;
+    int64_t u = level(c, ctx, arg(args, f->level_parameter + 1));
+    if (u < 0) return NULL;
+    if (u <= f->universe) return f;
+    Atom *universe = sort(c, u);
+    Atom *kind = at_level(c, f->type, f->level_parameter, 0, universe, true);
+    size_t n = (size_t)f->size + 1;
+    Atom **ctors = arena_alloc(c->arena, n * sizeof *ctors);
+    if (!kind || !ctors || !(ctors[0] = sym(c, "Constructors"))) return NULL;
+    for (unsigned i = 0; i < f->size; ++i) {
+        Constructor *k = &f->constructors[i];
+        Atom *type = at_level(c, k->type, f->level_parameter, 0, universe, false);
+        if (!type || !(ctors[i+1] = atom_expr2(c->arena, k->name, type))) return NULL;
+    }
+    Atom *spec = three(c, "Inductive", atom_int(c->arena, f->parameters), kind,
+                       atom_expr(c->arena, ctors, n));
+    if (!spec) return NULL;
+    Typing trial = *c;
+    trial.families = f->base->older;
+    trial.constants = f->base->prior_constants;
+    trial.retained = c->arena;
+    bool admitted = admit(&trial, &(RelayDeclaration){.name = f->name, .spec = spec});
+    c->result = trial.result;
+    return admitted ? trial.families : NULL;
 }
 
 /* A dependent fold is specified by a motive over the indices and the
@@ -352,7 +456,7 @@ static Atom *method_type(Typing *c, Family *f, Constructor *k, Atom *params, Ato
     return out;
 }
 
-static Atom *method(Atom *cases, Atom *name) {
+static Atom *method_at(Atom *cases, Atom *name, CettaExprIndex *slot) {
     Atom *found = NULL;
     for (CettaExprIndex i = 1; i < cases->expr.len; ++i) {
         Atom *arm = cases->expr.elems[i];
@@ -360,6 +464,7 @@ static Atom *method(Atom *cases, Atom *name) {
         if (!atom_eq(arg(arm, 1), name)) continue;
         if (found) return NULL;
         found = arg(arm, 2);
+        if (slot) *slot = i;
     }
     return found;
 }
@@ -373,14 +478,33 @@ static Atom *at_indices(Typing *c, Atom *general, unsigned n, Atom *indices) {
     return target;
 }
 
-static Atom *elimination_type(Typing *c, const Local *ctx, Atom *e) {
+/* The reader and the checker use the same instantiated domains.
+ * The reader retains the order of the written cases. Its result has
+ * to pass the entire ordinary judgment before it can be used. */
+static Atom *elimination(Typing *c, const Local *ctx, Atom *e, bool reading) {
     Family *f = family(c, arg(e, 1));
     if (!f) return outside(c, "unknown-family");
+    require_levels(c, f->needs);
     unsigned n = f->arity - f->parameters;
     Atom *params = arg(e, 2), *motive = arg(e, 3), *cases = arg(e, 4);
     Atom *indices = arg(e, 5), *scrutinee = arg(e, 6);
     if (!form(params, "Params", f->parameters) || !form(indices, "Indices", n) ||
         !form(cases, "Cases", f->size)) return reject(c, "eliminator-shape");
+    if (reading && f->parameters) {
+        Atom *pi = f->type;
+        Atom **items = arena_alloc(c->arena, params->expr.len * sizeof *items);
+        if (!items) return NULL;
+        items[0] = arg(params, 0);
+        for (unsigned i = 1; i <= f->parameters; ++i) {
+            items[i] = fill(c, ctx, arg(params, i), arg(pi, 1));
+            pi = open_body(c, arg(pi, 2), items[i]);
+            if (!pi) return NULL;
+        }
+        params = atom_expr(c->arena, items, params->expr.len);
+        if (!params) return NULL;
+    }
+    f = instance_at(c, ctx, f, params);
+    if (!f) return NULL;
     Atom *tail = f->type;
     for (unsigned i = 0; i < f->parameters; ++i) {
         Atom *param = arg(params, i + 1);
@@ -389,20 +513,53 @@ static Atom *elimination_type(Typing *c, const Local *ctx, Atom *e) {
         if (!tail) return NULL;
     }
     Atom *general = head_spine(c, f->name, params, n);
-    if (!motive_ok(c, ctx, n, tail, general, motive, "motive-index")) return NULL;
+    int64_t result;
+    if (reading) motive = fill_motive(c, ctx, n, tail, general, motive);
+    if (!motive_ok(c, ctx, n, tail, general, motive, "motive-index", &result)) return NULL;
+    require_levels(c, (Requirements){.recursion = result});
+    Atom **arms = NULL;
+    if (reading) {
+        arms = arena_alloc(c->arena, cases->expr.len * sizeof *arms);
+        if (!arms) return NULL;
+        arms[0] = arg(cases, 0);
+    }
     for (unsigned i = 0; i < f->size; ++i) {
         Constructor *k = &f->constructors[i];
-        Atom *body = method(cases, k->name);
+        CettaExprIndex slot = 0;
+        Atom *body = method_at(cases, k->name, &slot);
         if (!body) return reject(c, "coverage");
         Atom *expected = method_type(c, f, k, params, motive);
-        if (!check(c, ctx, body, expected)) return NULL;
+        if (reading) {
+            Atom *type = normal(c, expected);
+            Atom *proposal = type ? fill(c, ctx, body, type) : NULL;
+            arms[slot] = two(c, "Case", k->name, proposal);
+            if (!arms[slot]) return NULL;
+        } else if (!check(c, ctx, body, expected)) return NULL;
+    }
+    Atom **values = NULL;
+    if (reading) {
+        values = arena_alloc(c->arena, indices->expr.len * sizeof *values);
+        if (!values) return NULL;
+        values[0] = arg(indices, 0);
     }
     for (unsigned i = 1; i <= n; ++i) {
-        if (!check(c, ctx, arg(indices, i), arg(tail, 1))) return NULL;
-        tail = open_body(c, arg(tail, 2), arg(indices, i));
+        Atom *input = arg(indices, i);
+        if (reading) values[i] = input = fill(c, ctx, input, arg(tail, 1));
+        else if (!check(c, ctx, input, arg(tail, 1))) return NULL;
+        tail = open_body(c, arg(tail, 2), input);
         if (!tail) return NULL;
     }
+    if (reading) {
+        cases = atom_expr(c->arena, arms, cases->expr.len);
+        indices = atom_expr(c->arena, values, indices->expr.len);
+        if (!cases || !indices) return NULL;
+    }
     Atom *target = at_indices(c, general, n, indices);
+    if (reading) {
+        Atom *value = target ? fill(c, ctx, scrutinee, target) : NULL;
+        Atom *parts[] = {arg(e, 0), f->name, params, motive, cases, indices, value};
+        return value ? atom_expr(c->arena, parts, 7) : NULL;
+    }
     if (!target || !check(c, ctx, scrutinee, target)) return NULL;
     return motive_at(c, f, motive, target, scrutinee);
 }
@@ -417,7 +574,7 @@ static Atom *iota(Typing *c, Atom *e, Atom *value, bool residual) {
     Family *f = family(c, arg(e, 1));
     Constructor *k = f ? constructor(f, operator_name(value)) : NULL;
     if (!k || inputs(value) != k->arity) return e;
-    Atom *result = method(arg(e, 4), k->name);
+    Atom *result = method_at(arg(e, 4), k->name, NULL);
     if (!result) return reject(c, "coverage");
     if (residual) {
         /* No enclosing Case is left to tell the checker the domain of

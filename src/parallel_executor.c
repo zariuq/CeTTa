@@ -7,7 +7,8 @@
  * of its workers, which whoever is free takes when it is called, or a new thread
  * where nobody is; a place that nobody has taken when the work is done is taken
  * back, so nobody waits for a thread that has yet to wake.  Any number of
- * episodes share these threads.
+ * episodes share these threads. A worker may add tasks to its group, or
+ * run a bounded nested race on separate threads.
  *
  * Workers may push follow-up tasks while running, and an episode queue closes
  * itself when it is empty with no task in flight.  The first failure is
@@ -465,9 +466,13 @@ bool cetta_parallel_executor_init(CettaParallelExecutor *executor,
     executor->reader = parser_settings_current();
     executor->stats = cetta_runtime_stats_owner_current();
     executor->config = *config;
+    /* Nested races always use a one-shot group, even when the caller
+       ordinarily participates in the persistent team. */
+    if (nested)
+        executor->config.caller_works = false;
     executor->thread_count = config->thread_count;
     executor->worker_count =
-        config->caller_works && config->worker_limit > config->thread_count
+        executor->config.caller_works && config->worker_limit > config->thread_count
             ? config->worker_limit : config->thread_count;
     parallel_ready_queue_init(&executor->queue);
     pthread_mutex_init(&executor->error_mutex, NULL);
@@ -475,9 +480,9 @@ bool cetta_parallel_executor_init(CettaParallelExecutor *executor,
     pthread_cond_init(&executor->completion_cond, NULL);
     executor->workers = calloc(executor->worker_count, sizeof(*executor->workers));
     bool ready = executor->workers &&
-        parallel_executor_places(executor, config->caller_works ? 1u
-                                                                : executor->thread_count);
-    if (!config->caller_works) {
+        parallel_executor_places(executor, executor->config.caller_works
+            ? 1u : executor->thread_count);
+    if (!executor->config.caller_works) {
         /* All are to come. */
         executor->threads =
             cetta_malloc(sizeof(pthread_t) * executor->thread_count);
@@ -497,6 +502,10 @@ static CettaParallelWorker *parallel_executor_place(CettaParallelExecutor *execu
 
 void cetta_parallel_executor_free(CettaParallelExecutor *executor) {
     if (!executor) return;
+    if (executor->joining) {
+        cetta_parallel_executor_cancel(executor);
+        (void)cetta_parallel_executor_join(executor);
+    }
     __attribute__((cleanup(parallel_stats_restore))) ParallelStatsScope stats = {
         cetta_runtime_stats_owner_exchange(executor->stats)};
     parallel_ready_queue_free(&executor->queue, executor->config.task_discard,
@@ -946,8 +955,34 @@ static void persistent_worker_pool_shutdown(void) {
     (void)cetta_parallel_executor_shutdown();
 }
 
-static bool parallel_executor_run_one_shot(
-        CettaParallelExecutor *executor) {
+/* An asynchronous task can be waiting for its coordinator to publish
+ * work. On partial launch failure the coordinator cannot yet do that.
+ * Keep the new workers behind the admission decision until all exist. */
+static void *parallel_admitted_worker_main(void *arg) {
+    CettaParallelWorker *worker = arg;
+    CettaParallelExecutor *executor = worker->executor;
+    pthread_mutex_lock(&executor->completion_mutex);
+    bool admitted = executor->joining;
+    pthread_mutex_unlock(&executor->completion_mutex);
+    return admitted ? parallel_one_shot_worker_main(worker) : NULL;
+}
+
+static bool parallel_join_one_shot(CettaParallelExecutor *executor, bool admitted) {
+    const uint32_t started = executor->come;
+    bool ok = true;
+    if (admitted)
+        parallel_wait_for_workers(executor, started, false);
+    for (uint32_t i = 0; i < started; i++) {
+        if (pthread_join(executor->threads[i], NULL) != 0) {
+            cetta_parallel_executor_fail(executor,
+                                         "could not join parallel worker thread");
+            ok = false;
+        }
+    }
+    return ok && !cetta_parallel_executor_failed(executor);
+}
+
+static bool parallel_launch(CettaParallelExecutor *executor, bool asynchronous) {
     bool ok = true;
     pthread_attr_t attr;
     pthread_attr_t *attrp = NULL;
@@ -975,13 +1010,16 @@ static bool parallel_executor_run_one_shot(
             attrp = &attr;
         }
     }
+    if (asynchronous)
+        pthread_mutex_lock(&executor->completion_mutex);
     for (uint32_t i = 0u; ok && i < executor->thread_count; i++) {
         if (pthread_create(&executor->threads[i], attrp,
-                           parallel_one_shot_worker_main,
+                           asynchronous ? parallel_admitted_worker_main
+                                        : parallel_one_shot_worker_main,
                            parallel_executor_place(executor)) != 0) {
             executor->come--;
-            /* The workers that started take every task from the queue. */
-            if (executor->come > 0u)
+            /* Only a synchronous group may drain the queue short-handed. */
+            if (!asynchronous && executor->come > 0u)
                 break;
             cetta_parallel_executor_fail(executor,
                                          "could not start parallel worker thread");
@@ -992,20 +1030,40 @@ static bool parallel_executor_run_one_shot(
             CETTA_RUNTIME_COUNTER_PARALLEL_ONE_SHOT_THREAD_START);
     }
 
-    if (!ok) parallel_ready_queue_fail(&executor->queue);
-
-    uint32_t started = executor->come;
-    parallel_wait_for_workers(executor, started, false);
-    for (uint32_t i = 0u; i < started; i++) {
-        if (pthread_join(executor->threads[i], NULL) != 0) {
-            cetta_parallel_executor_fail(executor,
-                                         "could not join parallel worker thread");
-            ok = false;
-        }
-    }
     if (attr_initialized)
         pthread_attr_destroy(&attr);
-    return ok && !cetta_parallel_executor_failed(executor);
+    if (asynchronous) {
+        executor->joining = ok;
+        pthread_mutex_unlock(&executor->completion_mutex);
+        if (ok)
+            return true;
+    }
+    return parallel_join_one_shot(executor, !asynchronous) && ok;
+}
+
+bool cetta_parallel_executor_start(CettaParallelExecutor *executor) {
+    if (!executor || !executor->threads || executor->run_started ||
+        cetta_parallel_worker_active() || !parallel_episode_enter())
+        return false;
+    __attribute__((cleanup(parallel_stats_restore))) ParallelStatsScope stats = {
+        cetta_runtime_stats_owner_exchange(executor->stats)};
+    executor->run_started = true;
+    parallel_ready_queue_close_if_idle(&executor->queue);
+    if (parallel_launch(executor, true))
+        return true;  /* join releases this episode after all workers leave. */
+    parallel_episode_leave();
+    return false;
+}
+
+bool cetta_parallel_executor_join(CettaParallelExecutor *executor) {
+    if (!executor || !executor->joining || cetta_parallel_worker_active())
+        return false;
+    __attribute__((cleanup(parallel_stats_restore))) ParallelStatsScope stats = {
+        cetta_runtime_stats_owner_exchange(executor->stats)};
+    bool ok = parallel_join_one_shot(executor, true);
+    executor->joining = false;
+    parallel_episode_leave();
+    return ok;
 }
 
 bool cetta_parallel_executor_run(CettaParallelExecutor *executor) {
@@ -1030,7 +1088,7 @@ bool cetta_parallel_executor_run(CettaParallelExecutor *executor) {
                 CETTA_RUNTIME_COUNTER_PARALLEL_PERSISTENT_CAPACITY_DECLINE);
     }
     bool ok = done ? !cetta_parallel_executor_failed(executor)
-                   : parallel_executor_run_one_shot(executor);
+                   : parallel_launch(executor, false);
     parallel_episode_leave();
     return ok;
 }

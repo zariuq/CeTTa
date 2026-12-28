@@ -1,6 +1,7 @@
 /* CeTTa's scoped inference tables. Frame and evidence algorithms adapted
  * from tcalc (reference/LICENSE). The tables are private to a request,
  * including its lexical context. Space and work belong to the caller. */
+#include "../mam/cetta_mam_spine_order.h"
 #include "tcalc_closed.h"
 #include "tcalc_conclusions.h"
 #include "tcalc_contexts.h"
@@ -20,6 +21,44 @@
 
 /* An inference on its way to an answer. */
 struct run;
+
+/* Dynamic frame reuse under canonical context factorization (named_only, plain_facts).
+ * Law 1 (exact=true): complete decision reuse when used_plain <= C'.plain_facts and
+ *   (C'.plain_facts \ used_plain) does not intersect asked (negative dependencies).
+ * Law 2 (exact=false): monotone positive first-answer witness reuse (within a run,
+ *   for monotonic wants_first subquestions) when used_plain <= C'.plain_facts; returns
+ *   partial=(output != views.nothing) so consumers stay sound against false refusals. */
+typedef struct {
+  uint64_t bloom[4];   /* 256-bit 3-hash Bloom of nameless assumable (j, input) pairs */
+  uint64_t whole_j[4]; /* judgments (j < 256) asked wholly (ends_at_once non-same-input) */
+  bool whole_high;
+} BFrameMask;
+
+typedef struct {
+  uint32_t judgment;
+  tr_term input;
+  uint32_t named_only;
+  tr_term output;      /* TR_NONE if no answer (only valid when exact == true) */
+  TcNumberSet used_plain;
+  BFrameMask asked;
+  uint8_t how;         /* kind_of_question */
+  bool exact : 1;
+  bool answered : 1;
+  bool partial : 1;
+} BFrameEntry;
+
+enum { BFRAME_WAY = 4 };
+typedef struct {
+  BFrameEntry *slots;
+  size_t mask;         /* num_buckets - 1 (power of 2) */
+  size_t used;
+  uint32_t rr;
+} BFrameTable;
+
+static void bf_free(BFrameTable *tb);
+static void bf_put(BFrameTable *tb, size_t max_buckets, BFrameEntry e);
+static uint8_t kind_of_question(const struct run *r, bool by_inferences);
+static bool judgment_depends_whole(struct run *r, uint32_t judgment);
 
 typedef struct frame {
   const struct run *home; /* the run of its question: a frame that waits for an absence is looked at from another one */
@@ -71,6 +110,8 @@ typedef struct frame {
   bool formed;  /* the sorts of all that it has found follow from the text of its inference, see keeps_sorts */
   bool tied;    /* it waits in a knot, see untie */
   bool dropped; /* only items in the queue still know it */
+  TcNumberSet used_plain;
+  bool used_ok;
 } frame;
 
 typedef struct {
@@ -129,6 +170,8 @@ typedef struct {
   uint32_t asks;    /* what it asks of the steps around it, see TcInputViews */
   uint32_t context; /* the number of the assumptions of its question */
   bool on_absence;  /* its derivation asks that something is not assumed or not derivable */
+  TcNumberSet used_plain;
+  bool has_used;
 } answer_note;
 
 typedef struct {
@@ -152,6 +195,7 @@ typedef struct {
   bool read_by_producer; /* a producer consumes concrete values and proof indices */
   bool grows_context; /* a recursive search may open further names or assumptions */
   bool asked;        /* such a question has been asked, as far as answers are kept (tcalc_kept.inc) */
+  bool assumable;    /* some rule assumes a non-binding fact of this judgment */
   TcNumberSet askers; /* the judgments with an inference that asks this one */
   TcNumberSet used, among; /* see usable_judgments: sets of the table of contexts */
 } judgment_dependency;
@@ -183,6 +227,8 @@ typedef struct {
   size_t atoms;
   tr_occ last;
   tr_term last_atom;
+  BFrameTable bframes;
+  uint64_t bframes_gen;
 } kept_answers;
 
 /* See tcalc_dependencies.inc. */
@@ -391,6 +437,8 @@ typedef struct run {
   size_t place_cap;
   struct answer_stack *stack; /* what it has answered without the queue, see tcalc_stack.inc */
   bool sliced;                /* the caller wants to go on with other work after so many turns */
+  BFrameTable run_bframes;
+  uint64_t bframes_gen;
 } run;
 
 static void *resize(void *p, size_t count, size_t size) {
@@ -839,21 +887,46 @@ static uint64_t hash_assumption(uint64_t key, const tc_assumption *a) {
   return mix_key(key ^ ((uint64_t)a->input << 32 | a->output));
 }
 
-/* The order of assumptions by their terms. */
-static int assumption_cmp(const tr_ctx *ctx, const tc_assumption *a, const tc_assumption *b) {
+/* Application symbols have a fixed arity in this view. The order of
+ * two abstractions is the order of their bodies. Do not mix the two
+ * frames, even if a symbol happens to have number zero. */
+static uint64_t premise_frame(const void *view, uint32_t term, uint32_t *child) {
+  const tr_ctx *ctx = view;
+  tr_kind kind = tr_term_kind(ctx, term);
+  if (kind == TR_LAM) {
+    *child = tr_term_arg(ctx, term, 0);
+    return 1;
+  }
+  if (kind != TR_APP || tr_term_arity(ctx, term) != 1) return 0;
+  *child = tr_term_arg(ctx, term, 0);
+  return UINT64_C(2) + tr_term_symbol(ctx, term);
+}
+
+static int premise_order(const tr_ctx *ctx, CettaMamSpines *memo, tr_term a, tr_term b) {
+  cetta_mam_cancel_spines(memo, ctx, premise_frame, &a, &b);
+  return tc_term_cmp(ctx, a, b);
+}
+
+static int assumption_order(const tr_ctx *ctx, CettaMamSpines *memo,
+                            const tc_assumption *a, const tc_assumption *b) {
   if (a->family != b->family) return a->family < b->family ? -1 : 1;
   if (a->judgment != b->judgment) return a->judgment < b->judgment ? -1 : 1;
-  int inputs = tc_term_cmp(ctx, a->input, b->input);
-  return inputs ? inputs : tc_term_cmp(ctx, a->output, b->output);
+  int inputs = premise_order(ctx, memo, a->input, b->input);
+  return inputs ? inputs : premise_order(ctx, memo, a->output, b->output);
+}
+
+static int assumption_cmp(const tr_ctx *ctx, const tc_assumption *a, const tc_assumption *b) {
+  return assumption_order(ctx, NULL, a, b);
 }
 
 /* The place of an assumption in a list of n assumptions in this order. False if it is not there: it would go there. */
-static bool find_assumption(const tr_ctx *ctx, const tc_assumption *c, size_t n, const tc_assumption *a, size_t *place) {
+static bool find_assumption(const tr_ctx *ctx, CettaMamSpines *memo, const tc_assumption *c,
+                            size_t n, const tc_assumption *a, size_t *place) {
   size_t low = 0, high = n;
   /* the last place first: a derivation mostly goes on to larger terms */
   while (low < high) {
     size_t middle = high == n ? n - 1 : low + (high - low) / 2;
-    int order = assumption_cmp(ctx, a, &c[middle]);
+    int order = assumption_order(ctx, memo, a, &c[middle]);
     if (!order) { *place = middle; return true; }
     if (order < 0) high = middle; else low = middle + 1;
   }
@@ -863,14 +936,16 @@ static bool find_assumption(const tr_ctx *ctx, const tc_assumption *c, size_t n,
 
 /* Put a list in this order, each assumption once, and count them. */
 static size_t canon_context(const tr_ctx *ctx, tc_assumption *c, size_t n) {
+  CettaMamSpines memo = {.count = n};
   size_t kept = 0, place;
   for (size_t i = 0; i < n; ++i) {
     tc_assumption a = c[i];
-    if (find_assumption(ctx, c, kept, &a, &place)) continue;
+    if (find_assumption(ctx, &memo, c, kept, &a, &place)) continue;
     memmove(c + place + 1, c + place, (kept - place) * sizeof *c);
     c[place] = a;
     ++kept;
   }
+  free(memo.slots);
   return kept;
 }
 
@@ -1233,7 +1308,7 @@ static void take_answer(run *r, request *q, size_t answer) {
 /* Ownership of the arrays of the proof passes to the run on success. `known`:
  * the step has its sorts and asks nothing. */
 static bool record_answer(run *r, request *q, tc_call_evidence proof, TcNumberSet *names, const rule_values *values,
-                          bool known) {
+                          bool known, TcNumberSet used_plain, bool used_ok) {
   uint32_t asks = 0;
   if (lacks_terms(r) || !answer_formed(r, q, &proof, names, values, known, &asks)) return false;
   size_t same = answer_with(r, q, proof.output, asks);
@@ -1242,7 +1317,15 @@ static bool record_answer(run *r, request *q, tc_call_evidence proof, TcNumberSe
     free_step(&proof);
     return true;
   }
-  size_t answer = add_note(r, (answer_note){proof.output, asks, q->context->number, on_absence(r, &proof)});
+  size_t answer = add_note(r, (answer_note){proof.output, asks, q->context->number, on_absence(r, &proof), used_plain, used_ok});
+  if (used_ok && !r->keeps_steps && !r->whole && !r->candidates.derivations && !r->limit &&
+      !r->cut && !r->terms->failed && asks == r->views.asks_nothing &&
+      !judgment_depends_whole(r, q->judgment) && proof.output != TR_NONE) {
+    bf_put(&r->run_bframes, 65536, (BFrameEntry){
+      .judgment = q->judgment, .input = q->input, .named_only = q->context->named_only,
+      .output = proof.output, .used_plain = used_plain, .how = kind_of_question(r, q->by_inferences),
+      .exact = false, .answered = true, .partial = true});
+  }
   size_t capacity = r->evidence_cap;
   if (r->keeps_steps) add_step(r, proof, q->context, names);
   else leave_step(r, q, proof, names);
@@ -1331,6 +1414,161 @@ static bool operations_differ(run *r, tr_term conclusion, tr_term question) {
 #include "tcalc_dependencies.inc"
 #include "tcalc_kept.inc"
 
+static bool judgment_depends_whole(run *r, uint32_t judgment) {
+  return dependency_of(r, judgment).whole;
+}
+
+static inline bool bfm_may_have_plain(const run *r, uint32_t j) {
+  if (j < r->index->judgments && r->index->of[j].assumable) return true;
+  const tc_contexts *t = r->contexts;
+  if (j < 256) return (t->plain_j_mask[j >> 6] >> (j & 63)) & 1;
+  return t->plain_j_high;
+}
+
+static inline void bfm_add_pair(BFrameMask *m, uint32_t j, tr_term in) {
+  uint64_t h = ((uint64_t)j * UINT64_C(0x9e3779b97f4a7c15)) ^ ((uint64_t)in * UINT64_C(0xbf58476d1ce4e5b9));
+  h ^= h >> 30;
+  h *= UINT64_C(0x94d049bb133111eb);
+  h ^= h >> 31;
+  uint32_t b1 = (uint32_t)(h & 255u), b2 = (uint32_t)((h >> 8) & 255u), b3 = (uint32_t)((h >> 16) & 255u);
+  m->bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63);
+  m->bloom[b2 >> 6] |= UINT64_C(1) << (b2 & 63);
+  m->bloom[b3 >> 6] |= UINT64_C(1) << (b3 & 63);
+}
+
+static inline bool bfm_has_pair(const BFrameMask *m, uint32_t j, tr_term in) {
+  if (j < 256 ? ((m->whole_j[j >> 6] >> (j & 63)) & 1) : m->whole_high) return true;
+  uint64_t h = ((uint64_t)j * UINT64_C(0x9e3779b97f4a7c15)) ^ ((uint64_t)in * UINT64_C(0xbf58476d1ce4e5b9));
+  h ^= h >> 30;
+  h *= UINT64_C(0x94d049bb133111eb);
+  h ^= h >> 31;
+  uint32_t b1 = (uint32_t)(h & 255u), b2 = (uint32_t)((h >> 8) & 255u), b3 = (uint32_t)((h >> 16) & 255u);
+  return ((m->bloom[b1 >> 6] >> (b1 & 63)) & 1) &&
+         ((m->bloom[b2 >> 6] >> (b2 & 63)) & 1) &&
+         ((m->bloom[b3 >> 6] >> (b3 & 63)) & 1);
+}
+
+static inline void bfm_add_whole(BFrameMask *m, uint32_t j) {
+  if (j < 256) m->whole_j[j >> 6] |= UINT64_C(1) << (j & 63);
+  else m->whole_high = true;
+}
+
+static inline void bfm_merge(BFrameMask *dst, const BFrameMask *src) {
+  for (int i = 0; i < 4; ++i) {
+    dst->bloom[i] |= src->bloom[i];
+    dst->whole_j[i] |= src->whole_j[i];
+  }
+  dst->whole_high |= src->whole_high;
+}
+
+static inline bool bfm_mask_nonempty(const BFrameMask *m) {
+  return (m->bloom[0] | m->bloom[1] | m->bloom[2] | m->bloom[3] |
+          m->whole_j[0] | m->whole_j[1] | m->whole_j[2] | m->whole_j[3]) != 0 || m->whole_high;
+}
+
+static bool bfm_ctx_matches_exact(const tc_contexts *t, const tc_context *ctx, const BFrameEntry *e) {
+  if (!tc_numbers_within(t->numbers, e->used_plain, ctx->plain_facts)) return false;
+  if (ctx->plain_facts == e->used_plain || !bfm_mask_nonempty(&e->asked)) return true;
+  /* A read of the extra facts need not intern a set in the context table. */
+  for (TcNumbersWalk w = tc_numbers_walk(ctx->plain_facts); tc_numbers_step(t->numbers, &w);) {
+    for (; w.bits; w.bits &= w.bits - 1) {
+      uint32_t fid = w.word * 64 + tc_low_bit(w.bits);
+      if (e->used_plain && tc_numbers_has(t->numbers, e->used_plain, fid)) continue;
+      const tc_assumption *a = numbered_context(t, fid)->entries;
+      if (bfm_has_pair(&e->asked, a->judgment, a->input)) return false;
+    }
+  }
+  return true;
+}
+
+static inline size_t bf_bucket(const BFrameTable *tb, uint32_t j, tr_term in, uint32_t nc, uint8_t how) {
+  uint32_t mixed = (in * UINT32_C(0x9e3779b1) ^ j << 4 ^ (how & 7u)) * UINT32_C(0x85ebca77) ^ nc * UINT32_C(0xc2b2ae3d);
+  return ((size_t)(mixed ^ (mixed >> 15)) & tb->mask) * BFRAME_WAY;
+}
+
+static bool bf_init(BFrameTable *tb, size_t buckets) {
+  if (tb->slots) return true;
+  tb->slots = tc_memory_zero(buckets * BFRAME_WAY, sizeof *tb->slots);
+  if (!tb->slots) return false;
+  tb->mask = buckets - 1;
+  tb->used = 0;
+  return true;
+}
+
+static void bf_free(BFrameTable *tb) {
+  free(tb->slots);
+  *tb = (BFrameTable){0};
+}
+
+static void bf_insert_raw(BFrameTable *tb, BFrameEntry e) {
+  size_t base = bf_bucket(tb, e.judgment, e.input, e.named_only, e.how);
+  size_t free_i = BFRAME_WAY, non_exact_i = BFRAME_WAY;
+  for (size_t i = 0; i < BFRAME_WAY; ++i) {
+    BFrameEntry *s = &tb->slots[base + i];
+    if (!s->input) {
+      if (free_i == BFRAME_WAY) free_i = i;
+      continue;
+    }
+    if (s->judgment == e.judgment && s->input == e.input && s->named_only == e.named_only &&
+        (s->how & 7u) == (e.how & 7u) && s->used_plain == e.used_plain) {
+      if (e.exact || !s->exact) *s = e;
+      return;
+    }
+    if (!s->exact && non_exact_i == BFRAME_WAY) non_exact_i = i;
+  }
+  if (free_i < BFRAME_WAY) {
+    tb->slots[base + free_i] = e;
+    tb->used++;
+    return;
+  }
+  size_t victim = (non_exact_i < BFRAME_WAY && e.exact) ? non_exact_i : (tb->rr++ & (BFRAME_WAY - 1));
+  tb->slots[base + victim] = e;
+}
+
+static void bf_put(BFrameTable *tb, size_t max_buckets, BFrameEntry e) {
+  if (!tb->slots) {
+    size_t start = max_buckets < 64 ? max_buckets : 64;
+    if (!bf_init(tb, start)) return;
+  } else if (tb->used >= (tb->mask + 1) * 2 && (tb->mask + 1) < max_buckets) {
+    size_t new_b = (tb->mask + 1) * 2;
+    if (new_b > max_buckets) new_b = max_buckets;
+    BFrameTable grown = {0};
+    if (bf_init(&grown, new_b)) {
+      size_t old_n = (tb->mask + 1) * BFRAME_WAY;
+      for (size_t i = 0; i < old_n; ++i)
+        if (tb->slots[i].input) bf_insert_raw(&grown, tb->slots[i]);
+      free(tb->slots);
+      *tb = grown;
+    }
+  }
+  bf_insert_raw(tb, e);
+}
+
+static const BFrameEntry *bf_find(const tc_contexts *t, const BFrameTable *tb, uint32_t j, tr_term in,
+                                  const tc_context *ctx, uint8_t how, bool allow_law2, tr_term only_output,
+                                  bool *matched_exact) {
+  if (!tb->slots) return NULL;
+  size_t base = bf_bucket(tb, j, in, ctx->named_only, how);
+  const BFrameEntry *law2 = NULL;
+  for (size_t i = 0; i < BFRAME_WAY; ++i) {
+    const BFrameEntry *s = &tb->slots[base + i];
+    if (s->input != in || s->judgment != j || s->named_only != ctx->named_only || (s->how & 7u) != (how & 7u)) continue;
+    if (s->exact && bfm_ctx_matches_exact(t, ctx, s)) {
+      *matched_exact = true;
+      return s;
+    }
+    if (allow_law2 && !law2 && s->output != TR_NONE &&
+        (!only_output || s->output == only_output) &&
+        tc_numbers_within(t->numbers, s->used_plain, ctx->plain_facts))
+      law2 = s;
+  }
+  if (law2) {
+    *matched_exact = false;
+    return law2;
+  }
+  return NULL;
+}
+
 /* Whether terms with different operations at one place are different. */
 static bool only_compares(const run *r) {
   return free_comparison(r->snapshot) && !regroups(r);
@@ -1349,6 +1587,26 @@ static size_t next_rule(run *r, uint32_t judgment, tr_term input, const tc_conte
   return 0;
 }
 
+/* Locate an exact assumption in `c[0..n)`. Try canonical `context_fact_cmp`
+ * binary search first (O(log n) for contexts built by `context_of_facts`), then
+ * fall back to an exact scan for contexts in scope-introduction or caller order. */
+static bool find_context_assumption(const tr_ctx *ctx, const tc_assumption *c, size_t n,
+                                    const tc_assumption *a, size_t *place) {
+  size_t low = 0, high = n;
+  while (low < high) {
+    size_t middle = high == n ? n - 1 : low + (high - low) / 2;
+    int order = context_fact_cmp(ctx, NULL, a, &c[middle]);
+    if (!order) { *place = middle; return true; }
+    if (order < 0) high = middle; else low = middle + 1;
+  }
+  for (size_t i = 0; i < n; ++i)
+    if (same_assumption(&c[i], a) || !assumption_cmp(ctx, &c[i], a)) {
+      *place = i;
+      return true;
+    }
+  return false;
+}
+
 /* The places of the assumptions about the judgment of a question that can
  * answer it, in the order of their terms. An assumption speaks of values, and
  * `value` is that of the input. The caller frees the list. */
@@ -1365,8 +1623,11 @@ static size_t *answering_places(const run *r, const request *q, tr_term value, c
                                           tc_memo_get(&t->answering, question_key(q->judgment, value)));
     for (uint32_t i = 0, k = tc_numbers_count(t->numbers, facts); i < k; ++i) {
       uint32_t number = tc_numbers_at(t->numbers, facts, i);
-      if (r->own_names) place = tc_numbers_rank(t->numbers, q->context->facts, number);
-      else if (!find_assumption(ctx, q->ctx, q->nctx, numbered_context(t, number)->entries, &place)) continue;
+      const tc_assumption *entry = numbered_context(t, number)->entries;
+      bool found = r->own_names
+          ? find_context_assumption(ctx, q->ctx, q->nctx, entry, &place)
+          : find_assumption(ctx, NULL, q->ctx, q->nctx, entry, &place);
+      if (!found) continue;
       PUSH(places, n, cap, place);
     }
   } else {
@@ -1396,7 +1657,7 @@ static bool compute_answer(run *r, request *q) {
   if (found == TR_ADMITTED && (r->candidates.derivations || !answer_with(r, q, output, ANYTHING))) {
     r->chosen = false;
     record_answer(r, q, (tc_call_evidence){.rule = TC_CALL_COMPUTED, .input = q->input, .output = output, .context = q->ctx,
-                                           .ncontext = q->nctx, .judgment = q->judgment}, NULL, NULL, q->sorts == FORMED);
+                                           .ncontext = q->nctx, .judgment = q->judgment}, NULL, NULL, q->sorts == FORMED, 0, true);
     r->chosen = chosen;
   }
   return true;
@@ -1431,7 +1692,10 @@ static void open_request(run *r, size_t id, const tr_state *state) {
     tc_call_evidence proof = {.rule = TC_CALL_ASSUMED, .input = at->input, .output = own[i].output,
       .assumed = true, .context = own, .ncontext = at->nctx, .judgment = at->judgment, .family = own[i].family,
       .assumption = i + 1};
-    record_answer(r, at, proof, NULL, NULL, at->sorts == FORMED);
+    uint32_t fn = fact_number(r->contexts, &own[i]);
+    TcNumberSet uplain = tc_numbers_has(r->contexts->numbers, at->context->plain_facts, fn)
+                             ? tc_numbers_add(r->contexts->numbers, 0, fn) : 0;
+    record_answer(r, at, proof, NULL, NULL, at->sorts == FORMED, uplain, true);
     for (size_t l = p + 1; at->ended && at->first && !at->partial && l < nplaces; ++l) {
       size_t j = places[l];
       at->partial = own[j].output != own[i].output && assume_matches(r, state, &comparison, own[j].input, value);
@@ -1645,7 +1909,8 @@ static bool publish(run *r, frame *f, tr_term output) {
     f->bindings = proof.bindings;
     f->nbindings = f->binding_cap = proof.nbindings;
   }
-  bool recorded = record_answer(r, q, proof, f->parent_names, &values, formed);
+  bool recorded = record_answer(r, q, proof, f->parent_names, &values, formed, f->used_plain,
+                                f->used_ok && !r->rules[f->rule].producer);
   free_values(&values);
   if (recorded) give_away_arrays(f);
   return recorded;
@@ -1947,7 +2212,9 @@ static bool open_premise(run *r, frame *f, uint32_t judgment, tr_term input_temp
     child->input = read_term(t, child->input);
     child->context = own.context;
     *reached = own.names;
-  } else child->context = context_of_facts(t, facts);
+  } else child->context = r->own_names
+      ? scoped_context(t, r->requests[f->request].context, changes, count, added)
+      : context_of_facts(t, facts);
   if (!declarations || !nadded) {
     free(added);
     added = NULL;
@@ -2697,7 +2964,18 @@ static tr_term returned_pattern(const tc_call_goal *goal) {
   return goal->kind == TC_CALL_EACH ? goal->as.each.output : goal->as.call.output;
 }
 
-static void record_parent(frame *f, const tc_call_goal *goal, size_t answer) {
+static void record_parent(const run *r, frame *f, const tc_call_goal *goal, size_t answer) {
+  if (f->used_ok) {
+    answer_note an = note_of(r, answer);
+    if (!an.has_used) f->used_ok = false;
+    else if (an.used_plain) {
+      const tc_context *pctx = r->requests[f->request].context;
+      const tc_context *cctx = numbered_context(r->contexts, an.context);
+      TcNumberSet added = tc_numbers_without(r->contexts->numbers, cctx->plain_facts, pctx->plain_facts);
+      TcNumberSet lifted = tc_numbers_without(r->contexts->numbers, an.used_plain, added);
+      f->used_plain = tc_numbers_union(r->contexts->numbers, f->used_plain, lifted);
+    }
+  }
   size_t capacity = f->parent_cap;
   PUSH(f->parents, f->nparents, f->parent_cap, answer);
   if (f->reached && !f->parent_names) {
@@ -2733,7 +3011,7 @@ static void accept_match(const run *r, frame *f, const match *m) {
   if (m->answer) {
     /* the sort of a name in this answer can be known only to the steps around the frame */
     f->formed = f->formed && note_of(r, m->answer).asks == r->views.asks_nothing;
-    record_parent(f, &r->rules[f->rule].goals[f->next], m->answer);
+    record_parent(r, f, &r->rules[f->rule].goals[f->next], m->answer);
     return;
   }
   if (m->read) record_read(r, f, m->collection, m->value, m->read);
@@ -2976,6 +3254,7 @@ static tc_call_report finish_run(run *r) {
   free(r->places);
   free(r->known.slots);
   free(r->outputs.slots);
+  bf_free(&r->run_bframes);
   free_stack(r->stack);
   free(r->levels);
   free(r->answers);

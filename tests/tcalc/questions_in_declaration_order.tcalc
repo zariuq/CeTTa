@@ -1,0 +1,20 @@
+; Opening the outputs, fixing them by observation order, or naming all
+; fields in declaration order should give the same answer. The word
+; out inside an input is data. Binder names in the answer may differ.
+(budget 100000)
+(native-binder lam)
+(result-sort "P" "Sort")
+(result-sort "a" "P")
+(result-sort "b" "P")
+(result-sort "c" "P")
+(mode exchange (in 2 0) (out 3 1) (sorts "P" "P" "P" "P"))
+(infer stamp --- (exchange ("a") ("b") ("a") ("c")))
+(mode repeat (in $x) (out $y))
+(infer same --- (repeat (out ("a")) (z. z)))
+(query exchange ("a") ("b"))
+(query exchange ("a") ("b") (out ("a") ("c")))
+(query (exchange ("b") ("c") ("a") ("a")))
+(query (exchange ("a") ("c") ("b") ("a")))
+(query repeat (out ("a")))
+(query repeat (out ("a")) (out (x. x)))
+(query (repeat (out ("a")) (y. y)))

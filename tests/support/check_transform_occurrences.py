@@ -15,7 +15,8 @@ MODES = (
     ("petta-default", "petta", ("--lang", "petta"), True),
     ("petta-extended", "petta", ("--lang", "petta", "--profile", "extended"), False),
 )
-ENGINES = ("direct", "tcalc")
+CARRIERS = tuple((carrier, mode) for carrier in ("host", "terms")
+                 for mode in ("fast", "checked"))
 OCCURRENCE_CASES = (
     (
         "overclaim",
@@ -132,13 +133,13 @@ def parse_tagged(stdout):
     return answers, stores
 
 
-def check_cell(mode_name, dialect, engine, result):
+def check_cell(mode_name, dialect, carrier, result):
     failures = []
     if result.returncode != 0:
-        failures.append(f"{mode_name}/{engine}: exit {result.returncode}")
+        failures.append(f"{mode_name}/{carrier}: exit {result.returncode}")
     if ("SpaceTakeFailed" in result.stdout or "SpaceTakeFailed" in result.stderr or
             "(Error " in result.stdout or "(Error " in result.stderr):
-        failures.append(f"{mode_name}/{engine}: unexpected error output")
+        failures.append(f"{mode_name}/{carrier}: unexpected error output")
 
     observed = re.findall(r"^\[?\(observed \(([^()]*)\)\)\]?$", result.stdout, re.M)
     before = "red blue red"
@@ -147,19 +148,19 @@ def check_cell(mode_name, dialect, engine, result):
     # strategy can move the last occurrence into the vacated slot.
     if (len(observed) != 4 or observed[:2] != [before, before] or
             [" ".join(sorted(row.split())) for row in observed[2:]] != after):
-        failures.append(f"{mode_name}/{engine}/color-bag: observed={observed!r}")
+        failures.append(f"{mode_name}/{carrier}/color-bag: observed={observed!r}")
 
     try:
         answers, stores = parse_tagged(result.stdout)
     except ValueError as exc:
-        failures.append(f"{mode_name}/{engine}/parse: {exc}")
+        failures.append(f"{mode_name}/{carrier}/parse: {exc}")
         return failures
 
     for name, _, _, _, expected_ans, expected_store in OCCURRENCE_CASES:
         actual_ans = answers[name]
         if actual_ans != expected_ans:
             failures.append(
-                f"{mode_name}/{engine}/{name}/answers: "
+                f"{mode_name}/{carrier}/{name}/answers: "
                 f"expected {expected_ans!r}, got {actual_ans!r}")
         actual_store = stores[name]
         normalized_store = (
@@ -168,7 +169,7 @@ def check_cell(mode_name, dialect, engine, result):
         )
         if normalized_store != expected_store:
             failures.append(
-                f"{mode_name}/{engine}/{name}/store: "
+                f"{mode_name}/{carrier}/{name}/store: "
                 f"expected {expected_store!r}, got {normalized_store!r} "
                 f"(raw {actual_store!r})")
     return failures
@@ -177,7 +178,7 @@ def check_cell(mode_name, dialect, engine, result):
 def main(binary):
     binary_path = os.path.abspath(binary)
     failures = []
-    with tempfile.TemporaryDirectory(dir=ROOT / "runtime") as work:
+    with tempfile.TemporaryDirectory() as work:
         sources = {
             False: Path(work) / "extended.metta",
             True: Path(work) / "imported.metta",
@@ -188,28 +189,33 @@ def main(binary):
         reference = Path(work) / "authored.metta"
         reference.write_text(build_program(True).replace("(library lib_transform)", library))
         for mode, dialect, flags, imported in MODES:
-            engines = (*ENGINES, "authored") if dialect == "he" else ENGINES
-            for engine in engines:
-                env = dict(os.environ, CETTA_TRANSFORM_NATIVE="1", CETTA_TRANSFORM_ENGINE=engine)
-                source = sources[imported]
-                if engine == "authored":
+            cases = (*CARRIERS, ("authored", None)) if dialect == "he" else CARRIERS
+            for route, check in cases:
+                env = os.environ.copy()
+                if check:
+                    carrier = f"{route}/{check}"
+                    source = sources[imported]
+                    env.update(CETTA_TRANSFORM_NATIVE="1", CETTA_TRANSFORM_TCALC_CARRIER=route,
+                               CETTA_CHECK=f"transform.tcalc={check}")
+                else:
+                    carrier = route
                     source = reference
-                    env.pop("CETTA_TRANSFORM_ENGINE")
+                    env.pop("CETTA_TRANSFORM_TCALC_CARRIER", None)
                     env.update(CETTA_TRANSFORM_NATIVE="0", CETTA_TRANSFORM_TRACE="1")
                 result = subprocess.run([binary_path, *flags, str(source)], cwd=ROOT, env=env,
                                         capture_output=True, text=True, timeout=120)
-                wrong = check_cell(mode, dialect, engine, result)
-                if engine == "authored" and "[transform]" in result.stderr:
-                    wrong.append(f"{mode}: reference invoked the native engine")
+                wrong = check_cell(mode, dialect, carrier, result)
+                if carrier == "authored" and "[transform]" in result.stderr:
+                    wrong.append(f"{mode}: reference invoked the native carrier")
                 if wrong:
-                    failures.append((mode, engine, wrong, result.stdout, result.stderr))
+                    failures.append((mode, carrier, wrong, result.stdout, result.stderr))
     if failures:
         lines = []
-        for mode_name, engine, cell_failures, stdout, stderr in failures:
+        for mode_name, carrier, cell_failures, stdout, stderr in failures:
             lines.extend(cell_failures)
             if stderr.strip():
-                lines.append(f"  stderr ({mode_name}/{engine}): {stderr.strip()}")
-            lines.append(f"  stdout ({mode_name}/{engine}): {stdout.strip()}")
+                lines.append(f"  stderr ({mode_name}/{carrier}): {stderr.strip()}")
+            lines.append(f"  stdout ({mode_name}/{carrier}): {stdout.strip()}")
         raise AssertionError("\n".join(lines))
     print("PASS: ordered color reads, exact/open removal, and transform occurrence claims across HE and PeTTa")
 

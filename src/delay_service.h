@@ -138,6 +138,10 @@ CettaDelayService *cetta_delay_service_clone(const CettaDelayService *service);
 bool cetta_delay_watching(const CettaDelayService *service);
 bool cetta_delay_serialized(const CettaDelayService *service);
 bool cetta_delay_watches(const CettaDelayService *service, VarId var);
+/* On an already substituted term, does a suspended goal wait on any
+ * of its variables? False return means the observation failed. */
+bool cetta_delay_touches(const CettaDelayService *service, const Atom *term,
+                         bool *touches);
 
 /* Suspend `goal` on `vars`, or queue it at once when one of them is
  * already bound (`bound_now`; ConstraintPropagation.table_suspend_bound);

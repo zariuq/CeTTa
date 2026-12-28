@@ -1,0 +1,9 @@
+; Finishing each delivery cannot prevent an earlier race. Delivery never
+; reads the winner or the pending requests. Only the winner needs search.
+(step one)
+(space multiset)
+(observe outcomes)
+(transform deliver (take (queued $id)) (make (delivered $id)))
+(transform claim (take (request $client) (free)) (make (owner $client)))
+(queued 0) (queued 1) (queued 2) (queued 3) (queued 4) (queued 5)
+(free) (request east) (request west)

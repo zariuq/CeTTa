@@ -90,8 +90,25 @@ Atom *petta_clpfd_relation_goal(Arena *arena, PettaClpfdRelation relation,
  * #=, #\=, #<, #>, #=< or #>= goal, as a Prolog compound or as written. */
 bool petta_clpfd_is_relation_goal(Atom *goal);
 
-/* Decide `goal`, a relation goal whose variables' current values are
- * substituted.  False only when memory runs out. */
-bool petta_clpfd_decide(Arena *arena, Atom *goal, PettaClpfdDecision *out);
+/* Optional projection of a linear residual. The sum of the terms and
+ * the constant is compared with zero using the original relation. Only
+ * distinct variables with nonzero coefficients occur. A client asking
+ * only for the decision need not allocate the projection. */
+typedef struct {
+    Atom *coefficient;
+    Atom *variable;
+} CettaIntegerSummand;
+
+typedef struct {
+    CettaIntegerSummand *terms;
+    Atom *constant;
+    uint32_t count;
+} CettaIntegerLinear;
+
+bool petta_clpfd_decide(Arena *arena, Atom *goal, PettaClpfdDecision *out,
+                        CettaIntegerLinear *residual);
+/* Only for a successfully posted relation after substitution. A value
+ * outside its domain refutes this candidate. Arithmetic faults still raise. */
+bool petta_clpfd_recheck(Arena *arena, Atom *goal, PettaClpfdDecision *out);
 
 #endif

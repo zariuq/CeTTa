@@ -147,6 +147,9 @@ int main(int argc, char **argv) {
     persistent = !strcmp(argv[4], "persistent");
     bool parallel = !strcmp(action, "parallel");
     bool equality = !strcmp(action, "equality");
+    bool guarded = !strcmp(action, "conditional");
+    bool stream = !strcmp(action, "conditional-query");
+    bool parts = !strcmp(action, "answer-parts");
     cetta_engine_config_t config = {sizeof(config), CETTA_EMBED_ABI_VERSION,
                                     language, parallel || equality ? "extended" : NULL, NULL};
     cetta_engine_t *engine = NULL;
@@ -185,6 +188,9 @@ int main(int argc, char **argv) {
         assert(cetta_embed_callback_new(engine, &descriptor, &callback) == CETTA_OK);
     cetta_result_t *result = NULL;
     cetta_atom_t *parsed = NULL;
+    const char *test = "(#< $x 4)";
+    if (stream) assert(cetta_embed_parse(engine, test, strlen(test), &parsed) == CETTA_OK);
+    if (parts) assert(run(engine, "!(#< $x 4)", &result) == CETTA_OK);
     cetta_query_t *query = NULL;
     cetta_buffer_t *buffer = NULL;
     cetta_status_t status = CETTA_INVALID_ARGUMENT;
@@ -224,11 +230,26 @@ int main(int argc, char **argv) {
         status = cetta_embed_buffer_copy(&spec, &buffer);
         if (status == CETTA_OK) status = cetta_embed_atom_buffer(engine, buffer, &parsed);
     }
-    else if (!strcmp(action, "query")) {
-        status = cetta_embed_query_open(engine, source, NULL, &query);
+    else if (guarded) status = run(engine, "!(#< $x 4)", &result);
+    else if (parts) {
+        cetta_answer_t answer = {.size = sizeof(answer)};
+        status = cetta_embed_result_parts(result, 0, &answer);
+        if (status == CETTA_OK)
+            assert(answer.conditional && answer.value && answer.bindings && answer.delayed);
+        else
+            assert(!answer.value && !answer.bindings && !answer.delayed);
+        cetta_embed_atom_release(answer.value);
+        cetta_embed_atom_release(answer.bindings);
+        cetta_embed_atom_release(answer.delayed);
+    }
+    else if (!strcmp(action, "query") || stream) {
+        status = cetta_embed_query_open(engine, stream ? parsed : source, NULL, &query);
         if (status == CETTA_OK) {
             cetta_query_step_t step = {.size = sizeof(step)};
             status = cetta_embed_query_step(query, 4096u, &step, &result);
+            if (stream && status == CETTA_OK)
+                assert(step.state == CETTA_QUERY_STATE_ANSWER && step.conditional &&
+                       step.delayed && step.bindings);
             cetta_embed_atom_release(step.bindings); cetta_embed_atom_release(step.delayed);
         }
     } else if (!strcmp(action, "match")) {
@@ -237,6 +258,26 @@ int main(int argc, char **argv) {
         if (status == CETTA_OK) assert(answers == 18u);
     }
     assert(status == CETTA_OK || (refused && (status == CETTA_OUT_OF_MEMORY || status == CETTA_ENGINE_CLOSED)));
+    if (guarded || stream || parts) {
+        size_t rows = cetta_embed_result_count(result);
+        if (status == CETTA_OK) assert(rows == 1u);
+        watching = false;
+        for (size_t i = 0; i < rows; ++i) {
+            cetta_atom_t *plain = NULL;
+            cetta_status_t got = cetta_embed_result_get(result, i, &plain);
+            if (got == CETTA_OK && plain && status == CETTA_OUT_OF_MEMORY) {
+                /* An interrupted directive may retain its capacity
+                 * diagnostic. It can never publish a bare success. */
+                char text[512] = {0};
+                size_t size;
+                assert(cetta_embed_atom_format(plain, text, sizeof(text), &size) == CETTA_OK);
+                if (strncmp(text, "(Error ", 7)) fprintf(stderr, "%s bare answer %s\n", action, text);
+                assert(!strncmp(text, "(Error ", 7));
+                cetta_embed_atom_release(plain);
+            } else assert(got == CETTA_OPEN_ANSWER && !plain);
+        }
+        watching = true;
+    }
     if ((parallel || equality) && status == CETTA_OK) {
         watching = false;
         if (parallel) check_parallel(result);

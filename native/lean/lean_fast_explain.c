@@ -455,7 +455,7 @@ static bool fk_hash_expr(const FastKernel *k, FkHashMemo *m, FExpr root, uint64_
     return ok;
 }
 
-static bool fk_decl_hashes(const FastKernel *k, const FastDecl *d, uint64_t *type_h, uint64_t *val_h) {
+bool fk_decl_hashes(const FastKernel *k, const FastDecl *d, uint64_t *type_h, uint64_t *val_h) {
     if (!d || !d->type) return false;
     FkHashMemo m;
     bool ok = fk_hash_memo_init(k, &m) &&
@@ -470,7 +470,7 @@ static bool fk_decl_hashes(const FastKernel *k, const FastDecl *d, uint64_t *typ
  * Transitive axiom collection matching lean_history.c
  * ========================================================================= */
 
-static bool fk_collect_axioms(const FastKernel *k, const FastDecl *root,
+bool fk_collect_axioms(const FastKernel *k, const FastDecl *root,
                               char ***out_names, size_t *out_count) {
     *out_names = NULL;
     *out_count = 0;
@@ -699,10 +699,10 @@ void fk_print_stats(FILE *f, const FastKernel *k) {
     fputs(")\n", f);
 }
 
-char *fk_explain_json(FastKernel *k, const char *root, LeanVerdict *status) {
+char *fk_explain_json(FastKernel *k, const char *root, bool last_input, LeanVerdict *status) {
     static const char *const names[] = {"accepted", "rejected", "declined", "fault", "resource"};
-    LeanVerdict verdict = k->status;
-    const char *reason = k->reason;
+    LeanVerdict verdict = last_input ? k->status : LEAN_ACCEPT;
+    const char *reason = last_input ? k->reason : NULL;
     uint64_t type_h = 0, proof_h = 0;
     size_t naxioms = 0;
     char **axioms = NULL, *label = NULL;
@@ -728,18 +728,18 @@ char *fk_explain_json(FastKernel *k, const char *root, LeanVerdict *status) {
         fprintf(f, "{\"verdict\":\"%s\",\"line\":%zu,\"checked\":%zu,\"proofs\":%" PRIu64
                 ",\"reason\":", names[verdict], k->line, k->checked, fk_proof_steps(k));
         fk_json_text(f, reason ? reason : "checked");
-        if (verdict && k->attempted_name) {
+        if (last_input && verdict && k->attempted_name) {
             fputs(",\"attempted\":", f);
             fk_json_name(f, k, k->attempted_name);
         }
-        if (verdict == LEAN_REFUSE && k->diag_lhs && k->diag_rhs) {
+        if (last_input && verdict == LEAN_REFUSE && k->diag_lhs && k->diag_rhs) {
             fputs(",\"comparison_heads\":[", f);
             fk_comparison_head(f, k, k->diag_lhs);
             fputc(',', f);
             fk_comparison_head(f, k, k->diag_rhs);
             fputc(']', f);
         }
-        if (*k->digest) fprintf(f, ",\"input_sha256\":\"%s\"", k->digest);
+        if (last_input && *k->digest) fprintf(f, ",\"input_sha256\":\"%s\"", k->digest);
         fputs(",\"root\":", f);
         fk_json_text(f, label);
         fputs(",\"root_type_hash\":", f);

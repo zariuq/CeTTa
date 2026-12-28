@@ -44,7 +44,7 @@ static Atom *relay_install(TmMachine *m, Atom *document) {
         return err;
     }
     RelayJudgment check = relay_judge(program, a, &m->episode,
-                                      atom_unit(a), NULL, NULL, RELAY_SYNTHESIZE);
+                                      atom_unit(a), NULL, NULL, RELAY_SYNTHESIZE, NULL);
     if (check.outcome != CETTA_NIK_OUTCOME_ESTABLISHED) {
         relay_module_drop(p);
         if (check.outcome == CETTA_NIK_OUTCOME_INCOMPLETE) return NULL;

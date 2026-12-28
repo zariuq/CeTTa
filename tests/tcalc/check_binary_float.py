@@ -8,11 +8,12 @@ import operator
 from pathlib import Path
 import random
 import struct
-import subprocess
 import sys
 import tempfile
 
-from check_petta_definition import ROOT, Writer, term
+from check_petta_definition import Writer
+from transform_program import ROOT, compile_module, trees
+from check_transform_steps import answers
 from check_petta_ho import enc_bool, enc_digits, enc_z
 
 
@@ -129,49 +130,14 @@ def binary64_cases():
             yield f"{name} {BINARY64} {operand(x)} {operand(y)}", None
 
 
-def compile_arithmetic(cetta, work):
-    out = work / "arithmetic.tcalc"
-    source = work / "arithmetic.metta"
-    source.write_text(f'''!(import! &self "{ROOT}/lib/tcalc_gslt_transform.metta")
-!(import! &self (library fs))
-!(case (gslt:compile-transform "{MODULE}" "Arithmetic" LNil)
-  (((Compiled $rules $frames $text) (fs:write "{out}" $text))
-   ($refused (println! $refused))))
-''')
-    run = subprocess.run([cetta, "--quiet", "--lang", "petta", "--profile", "extended", source],
-                         cwd=ROOT, capture_output=True, text=True, timeout=300)
-    if run.returncode or not out.is_file():
-        raise SystemExit(f"Arithmetic did not compile. {run.stdout[-500:]}{run.stderr[-500:]}")
-    return out.read_text()
-
-
-def check(cetta, program, cases, batch):
-    for offset in range(0, len(cases), batch):
-        questions = cases[offset:offset + batch]
-        text = program + "\n" + "".join(f"(query {q})\n" for q, _ in questions)
-        run = subprocess.run([cetta, "--lang", "tcalc", "--profile", "budget=20000000", "/dev/stdin"],
-                             input=text, cwd=ROOT, text=True, capture_output=True, timeout=180)
-        if run.returncode or run.stderr:
-            raise SystemExit(f"Arithmetic search failed. {run.stderr[-500:]}{run.stdout[-500:]}")
-        index, answers = 0, []
-        for line in run.stdout.splitlines():
-            if line.startswith("(evidence "):
-                continue
-            if index >= len(questions):
-                raise SystemExit(f"Unexpected output after the last question. {line}")
-            query, answer = questions[index]
-            name = query.split()[0]
-            if line.startswith(f"(answer {name} "):
-                answers.append(term(line)[2])
-                continue
-            verdict = "refused" if answer is None else "answered"
-            wanted = [] if answer is None else [("arguments", term(answer))]
-            if line != f"(queried {name} {verdict})" or answers != wanted:
-                raise SystemExit(f"{query}\nExpected {verdict} {wanted}\nGot {line} {answers}")
-            index += 1
-            answers = []
-        if index != len(questions):
-            raise SystemExit(f"Missing verdict for {questions[index][0]}")
+def check(cetta, program, cases, work):
+    command = [cetta, "--lang", "tcalc", "--profile", "budget=20000000"]
+    for query, answer in cases:
+        request = f"(goal ({query} $r) (@ (answer $r)))"
+        got, _ = answers(command, work / "float.tcalc", program, request, "goal")
+        wanted = [] if answer is None else trees(answer)
+        if got != wanted:
+            raise SystemExit(f"{query}\nExpected {wanted}\nGot {got}")
 
 
 def main():
@@ -183,12 +149,12 @@ def main():
     if args.work:
         args.work.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
-        program = compile_arithmetic(cetta, Path(tmp).resolve())
-        for label, cases, batch in (("3-bit", list(tiny_cases()), 128),
-                                    ("binary64", list(binary64_cases()), 16)):
-            check(cetta, program, cases, batch)
+        work = Path(tmp).resolve()
+        program = compile_module(cetta, work, MODULE, "Arithmetic")
+        for label, cases in (("3-bit", list(tiny_cases())), ("binary64", list(binary64_cases()))):
+            check(cetta, program, cases, work)
             print(f"PASS {label} arithmetic, {len(cases)} queries including "
-                  f"{sum(answer is None for _, answer in cases)} refusals")
+                  f"{sum(answer is None for _, answer in cases)} no-answer cases")
 
 
 if __name__ == "__main__":

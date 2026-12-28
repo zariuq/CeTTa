@@ -9,7 +9,11 @@ import tempfile
 
 
 PRELUDE = r"""
-:- dynamic event/1.
+:- dynamic event/1, row/1.
+rows(Xs) :- pause, findall(X,row(X),Xs).
+branch(What,Before-After) :- rows(Before), (call(What) -> true ; true), rows(After).
+elsewhere(What,View) :-
+    setup_call_cleanup(engine_create(R,branch(What,R),E),engine_next(E,View),engine_destroy(E)).
 record(X) :- pause, assertz(event(X)).
 value(X,V) :- pause, (var(X) -> V=free ; V=X).
 observe(Tag,X,Y) :- value(X,V), value(Y,W), record(at(Tag,V,W)).
@@ -38,6 +42,19 @@ def histories():
                  f" (observe(outer(O),X,Y),({second})))")
         yield context.format(f"({outer},observe(return,X,O))")
 
+    # Return order and nesting order can disagree. A choice created by
+    # a cleanup can also occupy a slot previously used by its caller.
+    for left, right, wrap, end in itertools.product(
+            ["(X=a;X=b)", "(X=a;throw(left))", "(X=a;fail)"],
+            ["(Y=c;Y=d)", "(Y=c;throw(right))", "(Y=c;fail)"],
+            ["{}", "once({})", "with_mutex(s,{})", "catch({},right,record(handled))"],
+            ["true", "fail", "throw(after)", "(fail;throw(later))", "!", "(X==a->fail;true)"]):
+        a = f"setup_call_catcher_cleanup(true,{left},A,record(first(A)))"
+        b = f"setup_call_catcher_cleanup(true,{right},B,((fail;true),record(second(B))))"
+        both = f"({a},observe(between,X,Y),{wrap.format(b)},observe(through,X,Y))"
+        yield (f"setup_call_catcher_cleanup(true,{both},C,record(outer(C))),"
+               f"observe(out,X,Y),{end}")
+
     # A successful condition cancels the fallback even when every
     # action fails. If the condition has alternatives, keep their effects.
     arms = ["true", "fail", "!", "throw(arm)", "(X=a;X=b)"]
@@ -56,6 +73,19 @@ def histories():
         query = context.format(scope.format(action))
         yield (f"catch((({query})->record(yes);record(no)),E,record(caught(E))),"
                f"(nb_current(box,B)->record(B);record(absent))")
+
+    # A nested engine has a different owner. Compare its two observations,
+    # the caller's private read and the result after publication or rollback.
+    edits = ["assertz(row(a))", "asserta(row(b))", "once(retract(row(a)))",
+             "retractall(row(a))", "(retractall(row(_)),assertz(row(c)))"]
+    endings = ["transaction(({}))", "snapshot(({}))", r"\+ transaction(({},fail))",
+               "catch(transaction(({},throw(abort))),abort,true)"]
+    for own, other, end, inner in itertools.product(edits, edits, endings,
+                                                    ["{}", "transaction({})", "snapshot({})"]):
+        action = (f"{own},elsewhere(({inner.format(other)}),B),rows(T),"
+                  "nb_setval(box,views(B,T)),assertz(row(tail))")
+        yield (f"retractall(row(_)),assertz(row(a)),assertz(row(d)),assertz(row(a)),"
+               f"{end.format(action)},nb_getval(box,R),record(R),rows(F),record(F)")
 
     for store, get, update, context in itertools.product(
             ["nb_linkval", "nb_setval"], ["nb_current", "nb_getval"],

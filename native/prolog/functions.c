@@ -13,7 +13,8 @@
  * answer. Their heads and first tests do that, or a call after these that fits no
  * clause of its predicate. Whatever a run can't decide makes it decline: an
  * error, a number that is no machine word, a goal that is not compiled, a second
- * answer. Until then it has changed nothing, so the search runs the call itself, from
+ * answer. Until then it has changed nothing. Search can resume at the
+ * last clause if the earlier ones were all rejected, otherwise from
  * the beginning of the current piece. A final recursive call can pass
  * independently constructed results to the search, each with its own
  * unobserved position where construction can continue.
@@ -46,6 +47,10 @@ enum {
 };
 /* No symbol of a program has these numbers. */
 enum { NO_ANSWER = UINT32_MAX, EMPTY_LIST = UINT32_MAX - 1 };
+/* A pending choice and a place to resume after a decline can both be
+ * observed in one run. Only success publishes the former. */
+enum { VISIBLE_CHOICE, FINAL_CLAUSE };
+_Static_assert((unsigned)FINAL_CLAUSE < PPN_MARK_SLOTS, "separate choice and resume marks");
 
 /* A predicate, with the arguments that are its RESULTS. */
 typedef struct {
@@ -81,6 +86,7 @@ typedef struct {
 typedef struct {
     const Pred *entry, *meant;
     bool argument; /* the goal is the argument of a call */
+    bool primitive; /* a test whose name can be redefined */
 } Meaning;
 
 typedef struct {
@@ -99,6 +105,9 @@ typedef struct {
     bool failed;    /* something is too large */
     bool returns;   /* a run comes back from a last call, which the search doesn't */
     bool extends;   /* a self-call can fill positions of the result */
+    bool ground_inputs; /* required by a test on a value obtained in the run */
+    bool refutes; /* a later alternative is excluded by inspecting an input */
+    bool last_mark; /* only the outer entry can certify a remaining clause */
 } Lowering;
 
 /* What the place of a goal asks of it. */
@@ -196,6 +205,9 @@ static void equal(Lowering *l, PpnOperand a, PpnOperand b, Label *no) {
 /* A name or a number. */
 static bool constant(Lowering *l, Term *t, PpnOperand *out) {
     if (pl_tag(t) == INTEGER) {
+        Atom *held = pl_kept_atom(t);
+        if (held && !atom_is_plain_integer(held))
+            return false;
         *out = whole(pl_i64(t));
         return pl_i64(t) >= PPN_INT_WORD_MIN && pl_i64(t) <= PPN_INT_WORD_MAX;
     }
@@ -546,9 +558,6 @@ static void type_test(Lowering *l, Known *w, const Code *code, Label *no) {
         jump(l, no);
 }
 
-static bool present(const Clause *c) {
-    return c->died == UINT64_MAX;
-}
 /* A predicate whose calls depend on nothing but its clauses. Those of a dynamic one can
  * change, but not while a run goes on. */
 static bool fits(const Pred *pred) {
@@ -564,18 +573,82 @@ static Pred *meaning(Pl *p, const Pred *entry, bool argument) {
         pred = argument || entry->apart ? pl_sought_procedure(p, (Pred *)entry, false) : NULL;
     return pred && fits(pred) ? pred : NULL;
 }
+/* A replaceable built-in is usable only while normal name lookup
+ * would still reach it. Recheck even a cached run on each entry. */
+static bool original_test(Pl *p, const Pred *entry) {
+    Pred *actual = pl_sought_procedure(p, (Pred *)entry, false);
+    return !pl_settles(actual) && !actual->wrapping;
+}
+
+static bool uses_test(Lowering *l, const Code *code) {
+    if (!original_test(l->p, code->declaration))
+        return false;
+    for (uint32_t i = 0; i < l->name_count; ++i)
+        if (l->names[i].entry == code->declaration && l->names[i].primitive)
+            return true;
+    if (l->name_count == MOST_NAMES)
+        return false;
+    l->names[l->name_count++] = (Meaning){.entry = code->declaration, .primitive = true};
+    return true;
+}
+
+/* These tests depend on their current definitions. A pending variable
+ * in a private slot cannot have an attribute. For a character class the
+ * ground code selects at most one answer. A non-integer, a non-ASCII
+ * code or a class not known here goes to ordinary search, including
+ * any error, enumeration or relation between two characters. */
+static bool builtin_test(Lowering *l, Known *w, const Code *code, Label *no) {
+    if (!pl_names_procedure(code) || !code->declaration->builtin)
+        return false;
+    Term *t = pl_plain_goal(code);
+    const PlSignature *sig = code->declaration->builtin;
+    if (sig->kind == PL_ATTRIBUTES && has(t, "attvar", 1)) {
+        Term *arg = raw_arg(t, 0);
+        if (pl_tag(arg) != VARIABLE)
+            return false;
+        Slot *s = variable_slot(w, arg);
+        if (s->known || s->lost || !uses_test(l, code))
+            return false;
+        jump(l, no);
+        return true;
+    }
+    if (sig->holds != pl_character_type || !has(t, "code_type", 2) ||
+        !is_atom(raw_arg(t, 1)) || pl_tag(raw_arg(t, 0)) != VARIABLE)
+        return false;
+    Slot *s = variable_slot(w, raw_arg(t, 0));
+    if (!s->known || s->lost || (s->value.literal && s->value.literal_type != PPN_TYPE_INT))
+        return false;
+    PlCodeInterval intervals[12];
+    size_t count = pl_ascii_intervals(pl_name(raw_arg(t, 1)), intervals,
+                                      sizeof(intervals) / sizeof(*intervals));
+    if (count == SIZE_MAX || !uses_test(l, code))
+        return false;
+    Label accept = {0}, outside = {0};
+    test(l, PPN_GE, s->value, whole(0), &outside);
+    test(l, PPN_LE, s->value, whole(127), &outside);
+    for (size_t i = 0; i < count; ++i) {
+        test(l, PPN_GE, s->value, whole(intervals[i].low), no);
+        test(l, PPN_GT, s->value, whole(intervals[i].high), &accept);
+    }
+    jump(l, no);
+    place(l, &outside);
+    decline(l);
+    place(l, &accept);
+    return true;
+}
 static Pred *procedure(Lowering *l, const Code *code) {
     if (!pl_names_procedure(code))
         return NULL;
     bool argument = code->supply.called;
     Pred *pred = meaning(l->p, code->declaration, argument);
     for (uint32_t i = 0; i < l->name_count; ++i)
-        if (l->names[i].entry == code->declaration && l->names[i].argument == argument)
+        if (!l->names[i].primitive && l->names[i].entry == code->declaration &&
+            l->names[i].argument == argument)
             return pred;
     if (l->name_count == MOST_NAMES)
         l->failed = true;
     else
-        l->names[l->name_count++] = (Meaning){code->declaration, pred, argument};
+        l->names[l->name_count++] = (Meaning){code->declaration, pred, argument, false};
     return pred;
 }
 static bool same_version(const Version *a, const Version *b) {
@@ -602,10 +675,10 @@ static bool in_view(const Clause *c, bool *again) {
     *again = n > c->head_slots;
     return others <= SHORT_LOOK;
 }
-static bool all_in_view(const Pred *pred) {
+static bool all_in_view(const Pl *p, const Pred *pred) {
     bool again;
     for (const Link *link = pred->all.first; link; link = link->next)
-        if (present(link->clause) && !in_view(link->clause, &again))
+        if (pl_present(p, link->clause) && !in_view(link->clause, &again))
             return false;
     return true;
 }
@@ -703,7 +776,7 @@ decline:
 }
 static void call(Lowering *l, Known *w, const Code *code, Label *no, Place at, Term *const *shapes) {
     Pred *pred = procedure(l, code);
-    if (!pred || (at.seen && !all_in_view(pred))) {
+    if (!pred || (at.seen && !all_in_view(l->p, pred))) {
         decline(l);
         return;
     }
@@ -728,6 +801,11 @@ static void call(Lowering *l, Known *w, const Code *code, Label *no, Place at, T
         }
     }
     uint32_t callee = version(l, v);
+    /* A recursive call must share its version, especially when it
+     * extends the result of a tail call. Its mark cannot establish
+     * which clause the outer call reached. */
+    if (!callee)
+        l->last_mark = false;
     PpnView *view = &l->view;
     if (l->failed || view->arg_len + given > MOST_CODE) {
         l->failed = true;
@@ -929,7 +1007,16 @@ static void goal(Lowering *l, Known *w, Code *code, Label *no, Place at) {
     case CALL:
         if (code->supply.kind == PL_SUPPLY_TEST)
             type_test(l, w, code, no);
-        else
+        else if (code->supply.kind == PL_SUPPLY_STANDARD && has(t, "ground", 1) &&
+                 pl_tag(raw_arg(t, 0)) == VARIABLE) {
+            Slot *s = variable_slot(w, raw_arg(t, 0));
+            if (s->lost)
+                decline(l);
+            else if (!s->known)
+                jump(l, no);
+            else
+                l->ground_inputs = true;
+        } else if (!builtin_test(l, w, code, no))
             call(l, w, code, no, at, NULL);
         return;
     default: break;
@@ -1060,7 +1147,7 @@ static bool apart(const Lowering *l, const Clause *a, const Clause *b) {
     return false;
 }
 static const Link *later(const Lowering *l, const Clause *c, const Link *link) {
-    while (link && (!present(link->clause) || apart(l, c, link->clause)))
+    while (link && (!pl_present(l->p, link->clause) || apart(l, c, link->clause)))
         link = link->next;
     return link;
 }
@@ -1162,7 +1249,7 @@ static void no_clause_fits(Lowering *l, Known *w, const Code *code, Label *no, u
     for (const Link *link = pred->all.first; link && !l->dead; link = link->next) {
         const Clause *c = link->clause;
         unsigned left = MOST_GOALS, parts = MOST_PARTS;
-        if (!present(c))
+        if (!pl_present(l->p, c))
             continue;
         Known own = variables(l, c);
         Label next = {0};
@@ -1184,6 +1271,7 @@ static void no_clause_fits(Lowering *l, Known *w, const Code *code, Label *no, u
  * that fail only in a goal, since its look goes no further than the heads and a type test
  * that comes first. */
 static void refute(Lowering *l, const Clause *c, const Link *link) {
+    l->refutes = true;
     bool seen = l->now->seen, again;
     while (!l->dead && !l->failed && (link = later(l, c, link))) {
         const Clause *rival = link->clause;
@@ -1208,7 +1296,7 @@ static void refute(Lowering *l, const Clause *c, const Link *link) {
         }
         place(l, &fails);
         if (seen)
-            emit(l, (PpnCode){.kind = PPN_MARK});
+            emit(l, (PpnCode){.kind = PPN_MARK, .position = VISIBLE_CHOICE});
         place(l, &no);
         link = link->next;
     }
@@ -1257,9 +1345,7 @@ static void clause(Lowering *l, const Link *link, Label *next) {
 static PpnOperand no_answer(const Version *v) {
     return v->results ? symbol(NO_ANSWER) : truth(false);
 }
-/* The code of version I. With TYPED it begins with a return that no run reaches, which
- * says what its results are. */
-static void lower_version(Lowering *l, uint32_t i, bool typed) {
+static void lower_version(Lowering *l, uint32_t i) {
     PpnView *v = &l->view;
     const Version *now = l->now = &l->versions[i];
     uint32_t inputs = 0;
@@ -1276,24 +1362,20 @@ static void lower_version(Lowering *l, uint32_t i, bool typed) {
     l->registers = inputs;
     l->none = (Label){0};
     l->dead = false;
-    if (typed) {
-        Label on = {0};
-        emit_to(l, (PpnCode){.kind = PPN_BRANCH, .a = truth(false)}, &on);
-        emit(l, (PpnCode){.kind = PPN_RETURN, .a = no_answer(now)});
-        place(l, &on);
-    }
     Label next = {0};
     for (const Link *link = now->pred->all.first; link; link = link->next) {
         unsigned left = MOST_GOALS;
-        if (present(link->clause) && !modest(link->clause->code, MOST_NESTED, &left))
+        if (pl_present(l->p, link->clause) && !modest(link->clause->code, MOST_NESTED, &left))
             decline(l);
     }
     for (const Link *link = now->pred->all.first; link; link = link->next) {
-        if (!present(link->clause))
+        if (!pl_present(l->p, link->clause))
             continue;
         place(l, &next);
         if (l->dead)
             break;
+        if (!i && l->last_mark && link == now->pred->all.last)
+            emit(l, (PpnCode){.kind = PPN_MARK, .position = FINAL_CLAUSE});
         clause(l, link, &next);
     }
     place(l, &next);
@@ -1312,10 +1394,56 @@ static bool returns(const PpnView *v, const PpnEquation *e) {
             return true;
     return false;
 }
-/* Whether version 0 can have an answer: it returns, or it ends in a call of one that does. */
-static bool answers(const Lowering *l) {
+
+/* The ordinary cursor already tests constructors. An inspected field
+ * adds a decision only when it has to equal a literal or another field. */
+static bool tests_field(const PpnView *v, const PpnCode *c) {
+    for (uint32_t j = 0; j < c->op_count; ++j) {
+        const PpnMatchOp *op = &v->match_ops[c->first_op + j];
+        if (op->kind == PPN_MATCH_SAME ||
+            (op->kind == PPN_MATCH_ATOM && (!j || op[-1].kind != PPN_MATCH_EXPR)))
+            return true;
+    }
+    return false;
+}
+
+/* A pure prefix can prove failure even when ordinary search must
+ * deliver every answer. Require a local rejection before building,
+ * computing or calling anything, or an actual choice of a remaining
+ * clause. A wrapper that calls a whole computation before declining
+ * would make the search repeat it. */
+static bool tests_only(const Lowering *l, const PpnEquation *e) {
     const PpnView *v = &l->view;
-    bool can[MOST_VERSIONS] = {false};
+    bool local = true, tested = false, useful = false;
+    for (uint32_t i = e->first_code; i < e->end_code; ++i) {
+        const PpnCode *c = &v->code[i];
+        switch (c->kind) {
+        case PPN_TAIL_CALL:
+        case PPN_RETURN: return false;
+        case PPN_BINARY:
+        case PPN_BUILD:
+        case PPN_CALL: local = false; break;
+        case PPN_MARK: useful |= c->position == FINAL_CLAUSE && l->last_mark && tested; break;
+        case PPN_MATCH:
+        case PPN_BRANCH_BINARY:
+        case PPN_BRANCH:
+            tested = true;
+            if (local && c->target < e->end_code && v->code[c->target].kind == PPN_FAIL &&
+                (c->kind != PPN_MATCH || tests_field(v, c)))
+                useful = true;
+            break;
+        default: break;
+        }
+    }
+    return useful;
+}
+/* A useful entry either returns, can reject the call after a test,
+ * or tail-calls another version with a known result type. */
+static bool known_exit(const Lowering *l) {
+    const PpnView *v = &l->view;
+    bool can[MOST_VERSIONS];
+    for (uint32_t i = 0; i < l->count; ++i)
+        can[i] = v->equations[i].result_type != PPN_TYPE_UNKNOWN;
     for (bool more = true; more;) {
         more = false;
         for (uint32_t i = 0; i < l->count; ++i)
@@ -1329,14 +1457,10 @@ static bool answers(const Lowering *l) {
 static void lower(Lowering *l) {
     PpnView *v = &l->view;
     for (uint32_t i = 0; i < l->count && !l->failed; ++i) {
-        size_t code = v->code_len, args = v->arg_len, ops = v->match_op_len;
-        lower_version(l, i, false);
-        if (l->failed || !i || returns(v, &v->equations[i]))
-            continue;
-        v->code_len = code;
-        v->arg_len = args;
-        v->match_op_len = ops;
-        lower_version(l, i, true);
+        lower_version(l, i);
+        PpnEquation *e = &v->equations[i];
+        if (!l->failed && !returns(v, e) && (i || tests_only(l, e)))
+            e->result_type = no_answer(&l->versions[i]).literal_type;
     }
     v->equation_len = v->head_len = l->count;
 }
@@ -1352,8 +1476,20 @@ enum { SHARE = 16, ADVANCE = 20 * COMPILATION };
 static bool eager(void) {
     return ppn_auto_mode() == PPN_AUTO_EAGER;
 }
+/* Every activation starts counting steps at zero. Retain only the part
+ * of the earlier cost those steps have not already paid. This preserves
+ * admission at every allowance, including when a long load consists
+ * of many short expansion queries (CompilationBudget.unique_carry). */
+int64_t pl_unpaid_function_cost(const Pl *p) {
+    const uint64_t rate = STEP / SHARE;
+    if (p->run.steps > INT64_MAX / rate)
+        return 0;
+    int64_t earned = (int64_t)(rate * p->run.steps);
+    return p->run.lent > earned ? p->run.lent - earned : 0;
+}
+
 static bool can_afford(const Pl *p) {
-    return ADVANCE + STEP / SHARE * (int64_t)p->run.steps >= p->run.lent || eager();
+    return p->run.lent <= ADVANCE || pl_unpaid_function_cost(p) <= ADVANCE || eager();
 }
 
 /* Saturation lets a pending result check the threshold and then enter
@@ -1380,7 +1516,8 @@ struct PlFunction {
     PpnImage *image;
     uint32_t results, inputs;
     uint32_t wide; /* these inputs are not always integers */
-    bool seen, copies, returns, extends;
+    bool seen, copies, returns, extends, dynamic, scoped, ground_inputs, refutes, last_mark, diagnose;
+    uint64_t base, owner;
     int64_t saved; /* so many turns has it made in runs that worked out, less those of others */
     uint64_t definitions;
     size_t assigned; /* so many constructors could be assigned then */
@@ -1400,12 +1537,26 @@ void pl_free_functions(Pl *p) {
     while (p->compiled_calls)
         forget(p, p->compiled_calls);
 }
+/* The same predicate revision can be read under different snapshots
+ * or by different owners. Record this extra evidence only for calls
+ * whose definitions actually depend on that part of the context. */
+static uint64_t read_base(const Pl *p) {
+    return p->journal.depth ? p->journal.base : UINT64_MAX;
+}
 static bool current(Pl *p, struct PlFunction *f) {
+    if (f->dynamic && (f->base != read_base(p) ||
+                       ((f->scoped || p->journal.depth) && f->owner != p->owned.scope)))
+        return false;
     if (f->assigned != pl_assigned_by_now(p))
         return false;
     bool renamed = f->definitions != p->definitions;
     for (size_t i = 0; i < f->count; ++i) {
         const Read *r = &f->reads[i];
+        if (r->name.primitive) {
+            if (!original_test(p, r->name.entry))
+                return false;
+            continue;
+        }
         const Pred *pred = r->name.meant;
         if ((pred && (r->revision != pred->revision || !fits(pred))) ||
             (renamed && r->name.entry && meaning(p, r->name.entry, r->name.argument) != pred))
@@ -1431,6 +1582,7 @@ typedef struct {
     Walk walks[WALKS];
     uint64_t ahead; /* of all walks together */
     unsigned next;
+    bool ground_inputs;
 } Loans;
 /* The number of a loan is where its term is, so whoever drops the one drops the other. */
 static Atom *lent(const PpnHeap *heap, uint64_t word) {
@@ -1443,26 +1595,29 @@ static bool word_of(Loans *l, PpnHeap *heap, Atom *a, uint64_t *word) {
         *word = ppn_word_from_symbol(EMPTY_LIST);
     else if (a->kind == ATOM_SYMBOL)
         *word = ppn_word_from_symbol(atom_symbol_register_id(a));
-    else if (!pl_is_int64(a) || !ppn_word_from_int(a->ground.ival, word)) {
+    else if (!atom_is_plain_integer(a) || !ppn_word_from_int(a->ground.ival, word)) {
         ++l->count;
         return ppn_heap_loan(heap, (uint64_t)(uintptr_t)a >> 1, word);
     }
     return true;
 }
-/* Never lend the contents of a writable location. */
-static bool can_open(Pl *p, const Atom *a) {
+/* A run over closed inputs may inspect a field whose location was
+ * reserved for a possible future assignment. The immutable loan still
+ * identifies the original term when a result passes it through. */
+static bool can_open(Loans *l, const Atom *a) {
+    Pl *p = l->p;
     return a->kind == ATOM_EXPR && a->expr.len > 1 && !atom_is_rational_value(a) &&
            a->expr.elems[0]->kind == ATOM_SYMBOL &&
            !pl_assigned_before(p, pl_assigned_by_now(p),
                                pl_symbol_spelling(p, atom_symbol_register_id(a->expr.elems[0])),
-                               a->expr.len - 1, atom_has_vars(a));
+                               a->expr.len - 1, !l->ground_inputs && atom_has_vars(a));
 }
 /* The term A as an expression, and MORE of the terms that are the last part of one before. */
 static bool open_term(Loans *l, PpnHeap *heap, const Atom *a, Walk *walk, uint64_t more,
                       uint64_t *out) {
     Pl *p = l->p;
     uint64_t outer = 0;
-    for (*walk = (Walk){.end = a}; can_open(p, a); --more, ++walk->ahead, ++l->ahead) {
+    for (*walk = (Walk){.end = a}; can_open(l, a); --more, ++walk->ahead, ++l->ahead) {
         ArenaMark before = arena_mark(&p->scratch);
         uint64_t few[16], word, last;
         uint32_t length = a->expr.len;
@@ -1512,7 +1667,7 @@ static bool copies(Pl *p, const Pred *pred, uint32_t results) {
         return false;
     for (const Link *link = pred->all.first; link; link = link->next) {
         Clause *c = link->clause;
-        if (present(c) && c->child) {
+        if (pl_present(p, c) && c->child) {
             const Term *t = raw_arg(c->head, c->input);
             return pl_unique_constructor(c) && !pl_assigned(p, pl_name(t), pl_arity(t));
         }
@@ -1531,11 +1686,14 @@ static struct PlFunction *compiled(Pl *p, Pred *pred, uint32_t results, bool see
     v->match_ops = pl_raw(&p->scratch, MOST_CODE * sizeof(*v->match_ops));
     v->equations = pl_raw(&p->scratch, MOST_VERSIONS * sizeof(*v->equations));
     v->heads = pl_raw(&p->scratch, MOST_VERSIONS * sizeof(*v->heads));
+    /* Calls back into this version disable its use as a cursor.
+     * With all-variable columns the last posting is the last clause. */
+    l.last_mark = !pred->dynamic && !pred->rigid_columns && pred->all.count > 1;
     version(&l, (Version){.pred = pred, .results = results, .seen = seen});
     for (uint32_t i = 0; i < inputs; ++i) {
         v->args[v->arg_len++] = in(i);
         v->root_argument_types[i] =
-            pl_is_int64(given[i]) && !(wide & pl_column(i)) ? PPN_TYPE_INT : PPN_TYPE_TERM;
+            atom_is_plain_integer(given[i]) && !(wide & pl_column(i)) ? PPN_TYPE_INT : PPN_TYPE_TERM;
     }
     emit(&l, (PpnCode){.kind = PPN_TAIL_CALL, .argc = inputs});
     v->root_end = (uint32_t)v->code_len;
@@ -1548,12 +1706,13 @@ static struct PlFunction *compiled(Pl *p, Pred *pred, uint32_t results, bool see
     lower(&l);
     v->piece_results = l.extends ? (uint32_t)__builtin_popcount(results) : 0;
     char why[256] = "too large";
-    bool useful = !l.failed && answers(&l) && (!seen || all_in_view(pred));
+    bool useful = !l.failed && known_exit(&l) && (!seen || all_in_view(p, pred));
     PpnImage *image = useful ? ppn_compile(v, why, sizeof(why)) : NULL;
     p->run.lent += useful ? COMPILATION : COMPILATION / SHARE;
-    if (ppn_debug_enabled())
+    bool diagnose = ppn_debug_enabled();
+    if (diagnose)
         fprintf(stderr, "prolog: %s/%u %s%s\n", pred->name, pred->arity,
-                image ? "compiled" : "not compiled: ", image ? "" : l.failed || useful ? why : "no answer");
+                image ? "compiled" : "not compiled: ", image ? "" : l.failed || useful ? why : "no exit");
     /* The predicate itself, whatever its name means elsewhere, and the goals' names. */
     size_t count = (size_t)l.name_count + 1;
     struct PlFunction *f = malloc(sizeof(*f) + count * sizeof(*f->reads));
@@ -1564,12 +1723,22 @@ static struct PlFunction *compiled(Pl *p, Pred *pred, uint32_t results, bool see
     *f = (struct PlFunction){.next = pred->functions, .later = p->compiled_calls, .image = image,
                              .results = results, .inputs = inputs, .wide = wide, .seen = seen,
                              .copies = copies(p, pred, results), .returns = l.returns, .extends = l.extends,
+                             .ground_inputs = l.ground_inputs, .refutes = l.refutes,
+                             .last_mark = l.last_mark, .diagnose = diagnose,
                              .definitions = p->definitions, .assigned = pl_assigned_by_now(p),
                              .count = count};
-    f->reads[0] = (Read){{NULL, pred, false}, pred->revision};
-    for (size_t i = 1; i < count; ++i) {
-        const Pred *meant = l.names[i - 1].meant;
-        f->reads[i] = (Read){l.names[i - 1], meant ? meant->revision : 0};
+    for (size_t i = 0; i < count; ++i) {
+        Meaning name = i ? l.names[i - 1] : (Meaning){.meant = pred};
+        const Pred *meant = name.meant;
+        f->reads[i] = (Read){name, meant ? meant->revision : 0};
+        if (meant && meant->dynamic) {
+            f->dynamic = true;
+            f->scoped |= (meant->marks & PL_THREAD_LOCAL) != 0;
+        }
+    }
+    if (f->dynamic) {
+        f->owner = p->owned.scope;
+        f->base = read_base(p);
     }
     pred->functions = p->compiled_calls = f;
     arena_reset(&p->scratch, before);
@@ -1678,17 +1847,36 @@ bool pl_alternatives_show(const Pl *p) {
     const Goal *m = p->run.cleanup;
     while (m && m->op != SCOPE_FAIL && m->cleanup.returned)
         m = m->cleanup.outer;
-    return p->run.determined || (m ? m->op != SCOPE_FAIL : p->prompts);
+    return p->debug || p->run.determined || (m ? m->op != SCOPE_FAIL : p->prompts);
 }
-/* A finished call returns 1 for success or 0 for failure. On -1 the
- * search runs the remaining self-call, or the original if nothing was built. */
+/* A term with no variable occurrences is closed in constant time.
+ * A few dereferences also suffice for, e.g., an accumulator seeded by
+ * a literal in a program containing setarg/3. Open or cyclic fields
+ * and larger unresolved graphs stay with the ordinary search. */
+bool pl_known_ground(Pl *p, Atom *a, unsigned *left) {
+    if (a->kind == ATOM_VAR)
+        a = pl_scan_resolve(p, a);
+    if (!atom_has_vars(a))
+        return true;
+    if (a->kind != ATOM_EXPR || a->expr.len > *left)
+        return false;
+    *left -= a->expr.len;
+    for (uint32_t i = 0; i < a->expr.len; ++i)
+        if (!pl_known_ground(p, a->expr.elems[i], left))
+            return false;
+    return true;
+}
+
+/* A finished call returns 1 for success or 0 for failure. PL_TRY_LAST
+ * resumes at the entry's final clause. On -1 the search runs the
+ * remaining self-call, or the original if nothing was built. */
 int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
     uint32_t arity = pred->arity, results = 0, inputs = 0, outputs = 0;
     if (pred->pause) {
         --pred->pause;
         return -1;
     }
-    if (!fits(pred) || p->run.counted || p->budget >= 0 || ppn_auto_mode() == PPN_AUTO_OFF)
+    if (!fits(pred) || p->debug || p->run.counted || p->budget >= 0 || ppn_auto_mode() == PPN_AUTO_OFF)
         return refused(pred);
     Atom *given[PPN_MAX_ARITY], *open[PPN_MAX_ARITY];
     for (uint32_t i = 0; i < arity; ++i) {
@@ -1698,21 +1886,18 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
                 if (var_id_eq(open[k]->var_id, a->var_id))
                     return refused(pred);
             if (pl_is_awaited(p, a))
-                return refused(pred);
+                return -1;
             open[outputs++] = a;
             results |= pl_column(i);
         } else
             given[inputs++] = a;
     }
-    /* A possible write to an unknown shape requires a closed result
-     * throughout. An input containing an output can also form a cycle. */
-    if (outputs && (p->cycles != CETTA_CYCLE_CLOSE || p->assigned.open_from))
-        for (uint32_t i = 0; i < inputs; ++i)
-            if (atom_has_vars(given[i]))
-                return refused(pred);
     bool seen = pl_alternatives_show(p);
-    if (seen && pl_can_wake(p, args, arity)) /* the search looks at no test then */
-        return refused(pred);
+    /* A delayed argument excludes this occurrence only. It says
+     * nothing about the next call, which may have a closed input
+     * again. No compiled work was attempted to charge against it. */
+    if (seen && pl_can_wake(p, args, arity))
+        return -1;
     struct PlFunction **at = &pred->functions;
     while (*at && ((*at)->results != results || (*at)->seen != seen))
         at = &(*at)->next;
@@ -1725,7 +1910,7 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
     uint32_t wide = f ? f->wide : 0;
     bool narrow = false;
     for (uint32_t i = 0; f && f->image && i < inputs; ++i)
-        if (ppn_argument_type(f->image, i) == PPN_TYPE_INT && !pl_is_int64(given[i])) {
+        if (ppn_argument_type(f->image, i) == PPN_TYPE_INT && !atom_is_plain_integer(given[i])) {
             narrow = true;
             wide |= pl_column(i);
         }
@@ -1748,7 +1933,23 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
     }
     if (!f->image || (f->saved <= 0 && !can_afford(p)))
         return refused(pred);
-    Loans loans = {.p = p, .image = f->image};
+    /* A possible write to an unknown shape requires a closed result
+     * throughout. An input containing an output can also form a cycle. */
+    bool ground = f->ground_inputs ||
+                  (outputs && (p->cycles != CETTA_CYCLE_CLOSE || p->assigned.open_from));
+    if (ground) {
+        unsigned left = PL_GROUND_LOOK;
+        for (uint32_t i = 0; i < inputs; ++i) {
+            /* A field can hold a ground value now and a different
+             * value on retry after nb_setarg/3. Only a run that did
+             * not refute alternatives may use its current contents. */
+            if (f->refutes && pl_assigns(p) && atom_has_vars(given[i]))
+                return refused(pred);
+            if (!pl_known_ground(p, given[i], &left))
+                return refused(pred);
+        }
+    }
+    Loans loans = {.p = p, .image = f->image, .ground_inputs = ground};
     uint64_t words[PPN_MAX_ARITY], word = 0;
     PpnType type = PPN_TYPE_UNKNOWN;
     PpnHeap *heap = ppn_begin(f->image);
@@ -1773,6 +1974,11 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
     }
     PpnRunResult how = ok ? ppn_run(f->image, words, inputs, interrupted, &loans, &word, &type)
                           : PPN_RUN_DECLINED;
+    /* Only the fresh run's decline can transfer a prefix. A failed
+     * conversion, cancellation or suspension must re-enter normally. */
+    bool last = ok && how == PPN_RUN_DECLINED && f->last_mark &&
+                ppn_turns(f->image) && ppn_marked(f->image, FINAL_CLAUSE) &&
+                (seen || !pl_can_wake(p, args, arity));
     /* Check freedom beside the inputs before publishing anything, even
      * when the entire result fits in one piece. The run is still private. */
     if (f->extends && (how == PPN_RUN_PIECE || how == PPN_RUN_ANSWER || how == PPN_RUN_EMPTY)) {
@@ -1826,10 +2032,10 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
                     how = PPN_RUN_DECLINED;
         }
     }
-    bool marked = ppn_marked(f->image);
+    bool marked = f->seen && ppn_marked(f->image, VISIBLE_CHOICE);
     ppn_rest(f->image);
     int64_t turns = (int64_t)ppn_turns(f->image);
-    if (how != PPN_RUN_ANSWER && how != PPN_RUN_EMPTY) {
+    if (!last && how != PPN_RUN_ANSWER && how != PPN_RUN_EMPTY) {
         f->saved -= turns;
         p->run.lent += RUN + TURN * turns + LOAN * (int64_t)loans.count;
         enum { SHORT = 1000 };
@@ -1840,6 +2046,11 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
     p->run.steps += (uint64_t)turns;
     p->run.lent += (STEP - TURN) / SHARE * turns;
     pred->refusals = 0;
+    if (f->diagnose && (last || how == PPN_RUN_EMPTY))
+        fprintf(stderr, "prolog: %s/%u %s\n", pred->name, arity,
+                last ? "resume last clause" : "proved failure");
+    if (last)
+        return PL_TRY_LAST;
     if (how == PPN_RUN_EMPTY)
         return 0;
     if (marked)

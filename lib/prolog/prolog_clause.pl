@@ -112,6 +112,21 @@ comes(V, Clause, N) :- var(V), occurrences_of_var(V, Clause, N).
 clause_layout(Clause, Head, Body, Module, Source, Place, Layout) :-
     inside(Place, Inner, Layout, InnerLayout), !,
     clause_layout(Clause, Head, Body, Module, Source, Inner, InnerLayout).
+% A matching rule stores the guard before the commit. The commit's
+% source range is the arrow itself. Keep this location when the first
+% equations of the guard have become part of the stored head.
+clause_layout((Left => Goals), Head, Body, Module, Source, Place, Layout) :- !,
+    (   nonvar(Left), Left = (Pattern,Guard)
+    ->  Place = term_position(Begin,End,From,To,[Header,Rest]),
+        parts(Header,[Pat,Check],_,_),
+        Committed = term_position(From,End,From,To,[From-To,Rest]),
+        WithGuard = term_position(Begin,End,From,To,[Check,Committed]),
+        Rule = (Pattern :- Guard, !, Goals),
+        Position = term_position(Begin,End,From,To,[Pat,WithGuard]),
+        ( Stored = Rule, Places = Position ; '$stored_form'(Rule,Position,Stored,Places) ),
+        clause_layout(Stored,Head,Body,Module,Source,Places,Layout)
+    ;   clause_layout((Left :- Goals), Head, Body, Module, Source, Place, Layout)
+    ).
 clause_layout((Head0 :- Body0), Head, Body, Module, Source, Place, Layout) :- !,
     parts(Place, [HeadPlace, BodyPlace], [HeadLayout, BodyLayout], Layout),
     head_layout(Head0, Head, Module, Source, HeadPlace, HeadLayout),
@@ -221,7 +236,7 @@ alike(X, Y) :-
 
 /* The arguments have the first slots. One that is a variable met before, or
  * no variable, leaves its slot without a name. */
-slots(Read, (Head :- Body), Kind, Names, Slots) :-
+slot_offsets(Head, Body, Variables, Offsets) :-
     Head =.. [_|Args],
     argument_slots(Args, [], Own),
     term_variables(Head-Body, All),
@@ -229,10 +244,13 @@ slots(Read, (Head :- Body), Kind, Names, Slots) :-
     append(Single, Own, Passed),
     others(All, Passed, Others),
     append(Own, Others, Variables),
-    numbered(Variables, 0, Offsets),
+    numbered(Variables, 0, Offsets).
+
+slots(Read, (Head :- Body), Kind, Names, Slots) :-
+    slot_offsets(Head, Body, Variables, Offsets),
     (   make_varnames_hook(Read, (Head :- Body), Offsets, Names, Slots) -> true
     ;   maplist(variable_name(Names), Variables, Found0),
-        (   Kind == grammar, length(Args, Arity), Plain is Arity-2, length(Before, Plain),
+        (   Kind == grammar, functor(Head, _, Arity), Plain is Arity-2, length(Before, Plain),
             append(Before, [_, _|After], Found0)
         ->  append(Before, ['<DCG_list>', '<DCG_tail>'|After], Found)
         ;   Found = Found0

@@ -5,7 +5,30 @@
 #include "internal.h"
 #include "term_constructors.h"
 #include "term_unify.h"
-#include "answer_storage.h"
+/* A term and its reachable attributes, captured together and reopened
+ * with fresh variables for each observation. */
+typedef struct {
+    Atom *term;
+    bool waits;
+} PlStoredTerm;
+PlStoredTerm pl_store_term(Pl *, Arena *, Atom *);
+Atom *pl_restore_term(Pl *, const PlStoredTerm *);
+
+/* An independent lifetime for a freshenable message. */
+typedef struct {
+    CettaAnswerStorage *storage;
+    PlStoredTerm value;
+} PlMessage;
+PlMessage pl_message(Pl *, Atom *);
+void pl_release_message(PlMessage *);
+typedef struct PlPosted {
+    struct PlPosted *next;
+    PlMessage message;
+    bool interruptible;
+} PlPosted;
+void pl_drop_posted(Pl *, PlSignalQueue *);
+bool pl_pending_post(const Pl *);
+Goal *pl_deliver_post(Pl *, Goal *);
 
 /* Registration captures the goal independently of the reversible store.
  * The top of this arena is the newest action not yet dispatched. Marks
@@ -20,6 +43,16 @@ typedef struct PlUndoLog {
     Arena store;
     PlUndo *top;
 } PlUndoLog;
+
+typedef struct PlCondition {
+    struct PlSupportNode *node;
+    Atom *instance;
+    union {
+        Atom *moved;
+        size_t start; /* a nested conjunction when node is NULL */
+    };
+    bool negative;
+} PlCondition;
 
 /* A state of the store that the query can return to. */
 typedef struct {
@@ -108,6 +141,10 @@ typedef struct PlScan {
     /* What waited for the variables bound before this has been woken. */
     BindingsBuilderWriteMark woken;
     size_t retained;
+    /* A moving collection separates the continuation from its value
+     * graph. Count the continuation and the scalar cells first copied
+     * for its slots as local storage, wherever the arenas put them. */
+    size_t continuation_bytes, slot_bytes;
     /* When the next collection was due before answers of findall/3 put it
      * off, or 0. */
     size_t budget;
@@ -131,6 +168,15 @@ static inline void pl_new_walk(Scan *s) {
         term_graph_assumptions_free(&s->keys);
 }
 
+/* Observing an activation names its existing range of variables. A
+ * nullary activation also needs a distinct name if it is inspected. */
+static inline uint64_t pl_frame_base(Pl *p, PlFrame *f) {
+    if (!f->label_base) {
+        f->label_base = p->serial + 1;
+        p->serial += f->count ? f->count : 1;
+    }
+    return f->label_base;
+}
 static inline uint64_t pl_slot_label(const PlFrame *f, uint32_t i) {
     return f->label_base == PL_OWN_LABELS ? f->labels[i] : f->label_base ? f->label_base + i : 0;
 }
@@ -290,11 +336,16 @@ static inline bool pl_run_direct(Pl *p, const Code *code, PlFrame *f) {
     return code->op == ARITHMETIC ? pl_frame_arithmetic(p, code->term, f)
                                   : pl_run_primitive(p, code, f);
 }
-/* Runs a call as a function: 1 if it has succeeded, 0 if it fails, and -1 if the search
- * has to run it. */
+/* A pure prefix can prove that only the last clause remains to be
+ * searched, without deciding that clause. Other unfinished calls
+ * return -1. Zero and one are completed failure and success. */
+enum { PL_TRY_LAST = -2 };
 int pl_run_function(Pl *, Pred *, Atom *const *args, Atom ***remaining);
+int64_t pl_unpaid_function_cost(const Pl *);
 bool pl_result_call_due(Pl *, Pred *);
 bool pl_alternatives_show(const Pl *);
+enum { PL_GROUND_LOOK = 32 };
+bool pl_known_ground(Pl *, Atom *, unsigned *left);
 bool pl_can_wake(Pl *, Atom *const *inputs, unsigned arity);
 bool pl_identical(Pl *, Atom *, Atom *);
 size_t pl_sort_active(Pl *, Atom **, size_t, size_t width, bool, bool);
@@ -322,6 +373,7 @@ bool pl_unifier(Pl *, Atom *, Atom *, CettaCyclePolicy, PlEquation **, size_t *)
 Atom *pl_atom_list(Pl *, Atom *const *items, size_t, Atom *rest);
 bool pl_variable_precedes(Pl *, VarId, VarId);
 Atom *pl_waiting_for(Pl *, Atom *);
+Atom *pl_prepend_waits(Pl *, Atom *, Atom *rest);
 bool pl_waits(const Pl *);                      /* something, for any variable */
 bool pl_is_awaited(const Pl *, const Atom *v);
 bool pl_replace_call(Pl *, const PlCall *, Atom *goal);
@@ -329,27 +381,33 @@ extern _Atomic uint64_t pl_arrived;
 static inline uint64_t pl_waiting_signals(const Pl *p) {
     return atomic_load_explicit(&pl_arrived, memory_order_relaxed) & p->heeded & ~p->run.postponed;
 }
+bool pl_atomic_context(Pl *, const Goal *);
 Goal *pl_look_at_signals(Pl *, Goal *);
 int pl_signal_number(const Atom *);
 struct pollfd;
 int pl_wait(Pl *, struct pollfd *, size_t, double seconds);
+int pl_wait_io(Pl *, struct pollfd *, size_t, double until);
 double pl_seconds(void); /* by a clock that nobody sets */
 static inline bool pl_alarm_due(const Pl *p) {
     return p->run.deadline && pl_seconds() >= p->run.deadline;
 }
 static inline double pl_wake_deadline(const Pl *p) {
-    double local = p->run.deadline;
-    double parent = p->run.lender ? p->run.lender->deadline : 0;
-    return parent && (!local || parent < local) ? parent : local;
+    double until = p->run.deadline;
+    for (const PlControl *r = p->run.lender; r; r = r->lender)
+        if (r->deadline && (!until || r->deadline < until))
+            until = r->deadline;
+    return until;
 }
 static inline bool pl_waiting_event(const Pl *p) {
     double deadline = pl_wake_deadline(p);
-    return pl_waiting_signals(p) || (deadline && pl_seconds() >= deadline);
+    return pl_waiting_signals(p) || (p->posted && pl_pending_post(p)) ||
+           (deadline && pl_seconds() >= deadline);
 }
 /* GOAL and then the call again, which is marked as one that has asked. */
 bool pl_run_before(Pl *, const PlCall *, Atom *goal);
 bool pl_run_first(Pl *, const PlCall *, Name goal); /* whatever comes of it */
 void pl_wait_again(Pl *, Atom *, bool lasts);
+void pl_merge_waiting(Pl *, Atom *input, Atom *output);
 Goal *pl_equation(Pl *, Atom *, Atom *, Goal *next);
 Goal *pl_wait_in_group(Pl *, Atom *key, Atom *const *lists, size_t, Goal *next);
 void pl_keep_waiting(Pl *, Atom *);
@@ -370,11 +428,13 @@ const uint32_t *pl_move_waits(Pl *, Delays *to, const uint32_t *marks, uint32_t 
                               const PlWaited *, size_t, Arena *lasting);
 bool pl_marks_residue(const PlWaited *);
 size_t pl_delay_bytes(const Delays *);
-bool pl_copy_waiting(Pl *, Atom *, Atom *, bool duplicate);
+Atom *pl_copy_waiting(Pl *, Atom *, bool duplicate);
 Atom *pl_with_waiting(Pl *, Atom *term, Atom *known);
 
 Atom *pl_without_waiting(Pl *, Atom *pair, Atom **list);
 Atom *pl_residual_goals(Pl *, Atom *);
+Atom *pl_answer_goals(Pl *, Atom *);
+Atom *pl_answer_support(Pl *, bool printing);
 bool pl_distinct_domains(Pl *, const PlCall *);
 /* Its answer can depend on the hooks that a unification calls. */
 bool pl_tries_unification(Name, unsigned);
@@ -487,6 +547,121 @@ typedef struct {
     atomic_size_t holds;
     uint64_t space, id;
 } PlOpaque;
+
+/* Only the owning session may follow the target. A copied handle
+ * outlives that target as an immutable identity. */
+typedef struct PlResourceRef {
+    PlOpaque is;
+    union {
+        struct PlMailbox *box;
+        struct PlTask *task;
+    };
+    size_t internal;
+    bool live, thread;
+    struct PlResourceRef *pending;
+} PlResourceRef;
+extern const CettaStructuralClass pl_task_type;
+
+/* A host call owns its input, result and notification. Only its
+ * provider runs outside a session turn. No query arena is borrowed. */
+typedef struct PlHostRequest {
+    PlOpaque is;
+    void (*run)(struct PlHostRequest *);
+    size_t charge;
+    int ready, signal;
+    atomic_bool done;
+} PlHostRequest;
+bool pl_host_slot(Pl *);
+bool pl_host_submit(Pl *, PlHostRequest *);
+bool pl_host_ready(Pl *, PlHostRequest *);
+
+/* Copy at creation, not when the first request finally arrives. The
+ * same fields move with the branch at each change of execution. */
+#define PL_FLAG_OPTIONS(X)                                                                        \
+    X(local_flags) X(private_settings) X(type_check) X(unicode_atoms) X(text_flags)              \
+    X(debug) X(iso) X(cycles) X(conversion) X(autoloads) X(max_integer_size) X(prefer_rationals)  \
+    X(rounding) X(special_floats) X(short_escapes) X(normalize_hook) X(no_quasi_quotations)
+#define PL_QUERY_OPTIONS(X)                                                                       \
+    PL_FLAG_OPTIONS(X)                                                                            \
+    X(requested_stack) X(style) X(source_module) X(typein)
+/* An alias may be closed or rebound while its owner is suspended.
+ * The handle, unlike the address of a stream, survives that change. */
+typedef struct {
+    struct PlHandle *in, *out, *user[PL_USUAL];
+} PlPorts;
+PlPorts pl_capture_ports(const Pl *, bool standard);
+void pl_retain_ports(PlPorts *);
+void pl_release_ports(PlPorts *);
+void pl_exchange_ports(Pl *, PlPorts *, bool save);
+
+typedef struct {
+#define FIELD(field) __typeof__(((Pl *)0)->field) field;
+    PL_QUERY_OPTIONS(FIELD)
+#undef FIELD
+    PlPorts ports;
+} PlOptions;
+
+PlOptions pl_options(const Pl *, bool from_main);
+
+/* An explicitly retained query has an identity after its last answer.
+ * A receiver exists only for the duration of a call that can return a
+ * value. A posted value can instead outlive its sender. */
+typedef struct PlTask {
+    struct PlTask *next, **previous;
+    PlResourceRef *reference;
+    SymbolId alias;
+    Name thread_class;
+    double started, cpu, entered, collecting;
+    uint64_t collections, freed, left;
+    int64_t last_wall, last_runtime;
+    uint64_t id;
+    struct PlJob *job;
+    struct PlMailbox *mailbox, *replies;
+    PlWaiters waiters;
+    PlMessage request, delivery, exception;
+    PlSignalQueue signals;
+    size_t rank;
+    int64_t system_id;
+    PlStatus status;
+    PlOptions options;
+    PlStoredTerm answer;
+    Arena *receiver;
+    /* A logical pull may span many physical turns. Only its caller
+     * can receive the next offer, even after the delivery slot empties. */
+    uint64_t runner, caller_scope;
+    bool abandoned;
+    bool busy, last, thread, detached, no_debug;
+} PlTask;
+bool pl_expect_reply(Pl *, PlTask *, Atom *);
+void pl_end_replies(PlTask *);
+Atom *pl_task_name(Pl *, PlTask *);
+bool pl_schedule_worker(Pl *, PlTask *);
+void pl_remove_worker(Pl *, PlTask *);
+PlOptions pl_inherit_options(const Pl *, const PlTask *);
+PlTask *pl_task(Pl *, Atom *, bool report);
+PlTask *pl_thread(Pl *, Atom *, bool report);
+int64_t pl_system_thread_id(void);
+bool pl_task_debug(const Pl *, const PlTask *);
+void pl_set_task_debug(Pl *, PlTask *, bool);
+size_t pl_task_bytes(const Pl *, const PlTask *);
+typedef struct {
+    const PlControl *run;
+    const Arena *heap;
+    const Globals *globals;
+    size_t limit;
+} PlRunStorage;
+PlRunStorage pl_task_storage(const Pl *, const PlTask *);
+bool pl_task_statistics(Pl *, PlTask *, const PlCall *);
+static inline bool pl_task_live(const PlTask *t) {
+    return t->request.storage || t->job;
+}
+void pl_end_task(Pl *, PlTask *);
+void pl_destroy_task(Pl *, PlTask *);
+void pl_release_pull(Pl *, PlTask *, bool);
+bool pl_job_cleanup(const struct PlJob *);
+void pl_job_owners(const struct PlJob *, ArenaOwnerVisit, void *);
+void pl_retire_job(Pl *, struct PlJob **);
+
 void pl_opaque_retain(void *);
 void pl_opaque_release(void *);
 /* One holder less. TRUE if this was the last one. */
@@ -497,7 +672,7 @@ uint64_t pl_opaque_hash(const void *);
 /* The atom of a new one. The record has this SIZE, and zeros after its head. */
 Atom *pl_opaque_atom(Pl *, Arena *, const CettaStructuralClass *, size_t size, uint64_t id);
 static inline bool pl_is_opaque(const Atom *a) {
-    return pl_is_reference(a) || pl_is_stream(a);
+    return pl_is_reference(a) || pl_is_stream(a) || pl_is_mailbox(a) || pl_is_task(a) || pl_is_mutex(a);
 }
 static inline bool pl_is_int64(const Atom *v) {
     return v->kind == ATOM_GROUNDED && v->ground.gkind == GV_INT;

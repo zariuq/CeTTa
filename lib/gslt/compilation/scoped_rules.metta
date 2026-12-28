@@ -811,20 +811,14 @@
       ((lambda $_4 $body) (gslt:grouped-root $body))
       ($_5 False))))
 
-(= (gslt:transform-rewrite-text (rewrite $name $types $premises $lhs $rhs $binding) $instances)
-   (case $instances
-     ((LNil
-       (case (gslt:bad-in ((gslt:edit-pattern (CheckRule $types) 0 $lhs)
-                           (gslt:edit-pattern (CheckRule $types) 0 $rhs)))
-         (((some (gslt:bad $why $where)) (gslt:refused $why ($name $where)))
-          (none (gslt:refused
-            (if (or (gslt:grouped-root $lhs) (gslt:grouped-root $rhs))
-                "no grouped formation was found with a homogeneous domain and a result independent of the block"
-                "the sorts in this rewrite do not fit, or a name in it has none") $name)))))
-      ($cases
-       (case (gslt:bad-in $cases)
-         ((none (Rewrite (gslt:declaration-line (ScopedRule $name $cases))))
-          ((some (gslt:bad $reason $detail)) (gslt:refused $reason ($name $detail)))))))))
+(= (gslt:missing-formation (rewrite $name $types $premises $lhs $rhs $binding))
+   (case (gslt:bad-in ((gslt:edit-pattern (CheckRule $types) 0 $lhs)
+                       (gslt:edit-pattern (CheckRule $types) 0 $rhs)))
+     (((some (gslt:bad $why $where)) (gslt:bad $why ($name $where)))
+      (none (gslt:bad
+        (if (or (gslt:grouped-root $lhs) (gslt:grouped-root $rhs))
+            "no grouped formation was found with a homogeneous domain and a result independent of the block"
+            "the sorts in this rewrite do not fit, or a name in it has none") $name)))))
 
 (= (gslt:split-readings LNil) (Readings LNil LNil))
 (= (gslt:split-readings (LCons $item $rest))
@@ -843,22 +837,6 @@
       ($other (Readings LNil LNil)))))
 (= (gslt:frame-places $language $rule)
    (let (Readings $places $instances) (gslt:context-readings $language $rule) $places))
-
-(= (gslt:compile-rewrite $language $rule)
-   (let (Readings $places $instances) (gslt:rewrite-readings $language $rule)
-     (gslt:transform-rewrite-text $rule $instances)))
-
-(= (gslt:transform-rules $language LNil $body $rules $frames)
-   (Compiled $rules $frames (format-args "(step one)\n(native-binder lam)\n{}" ($body))))
-(= (gslt:transform-rules $language (LCons $rule $rest) $body $rules $frames)
-   (let* (((Readings $places $instances) (gslt:rewrite-readings $language $rule))
-          ($with-frames (gslt:frame-text $body $places))
-          ($count (+ $frames (gslt:length $places))))
-     (if (and (== $instances LNil) (not (== $places LNil)))
-         (gslt:transform-rules $language $rest $with-frames $rules $count)
-         (case (gslt:transform-rewrite-text $rule $instances)
-           (((Rewrite $text) (gslt:transform-rules $language $rest (format-args "{}{}" ($with-frames $text)) (+ $rules 1) $count))
-            ($refused $refused))))))
 
 (= (gslt:transform-unit $terms $category none) (Unit none))
 (= (gslt:transform-unit $terms $category (some $label))
@@ -888,37 +866,11 @@
        (case (gslt:transform-carrier-options $all $category $element $algebra)
          (((Options $flatten $unit)
            (gslt:transform-algebras $all $rest
-             (gslt:emit $body (CollectionSort $label $kind $element $category $flatten $unit))))
+             (gslt:emit $body (CollectionSort $label $kind $element $flatten $unit))))
           ($refused $refused))))
       (none (case $algebra
         (((algebra $flatten $unit) (gslt:refused "a wrapped algebra needs a carrier declaration at its constructor" $label))
          ($other (gslt:transform-algebras $all $rest $body))))))))
-
-(= (gslt:unary-constructor $terms $name)
-   (case (gslt:rule-of $name $terms)
-     (((some (grule $name $sort (LCons (psimple $arg (tbase $domain)) LNil) $algebra $representation))
-       (Unary $domain $sort))
-      ($other none))))
-
-(= (gslt:typed-cancellation $terms $types $expanded $end)
-   (case ($expanded $end)
-     ((((apply $outer (LCons (apply $inner (LCons (fvar $x) LNil)) LNil)) (fvar $x))
-       (case ((gslt:unary-constructor $terms $outer) (gslt:unary-constructor $terms $inner))
-         ((((Unary $a $b) (Unary $b $a))
-           (and (not (== $outer $inner)) (== (gslt:lookup-type $types $x) (some (tbase $b)))))
-          ($other False))))
-      ($other False))))
-
-(= (gslt:transform-cancellation $terms $name $types $lhs $rhs $binding $body)
-   (if (or (gslt:typed-cancellation $terms $types $lhs $rhs)
-           (gslt:typed-cancellation $terms $types $rhs $lhs))
-       (let* (($schema (schema (rewrite $name $types LNil $lhs $rhs $binding)))
-              ($left (gslt:transform-pattern $schema left LNil LNil $lhs))
-              ($right (gslt:transform-pattern $schema right LNil LNil $rhs)))
-         (case (gslt:bad-in ($left $right))
-           ((none (Equations (gslt:emit $body (Cancellation $name $left $right))))
-            ((some (gslt:bad $reason $detail)) (gslt:refused $reason ($name $detail))))))
-       (gslt:refused "conversion requires search for typed equation witnesses" $name)))
 
 (= (gslt:site-formation $left $right left $path) (gslt:lookup-type $left $path))
 (= (gslt:site-formation $left $right right $path) (gslt:lookup-type $right $path))
@@ -1014,16 +966,6 @@
             (if (== $ordinary LNil) $body
                 (gslt:emit $body (ScopedLaw $name $ordinary))))))
       ($refusal $refusal))))
-
-(= (gslt:transform-equations $language $formations $equations $body)
-   (case $equations
-     (((LCons (equation $name $types LNil $lhs $rhs $binding) LNil)
-       (let $terms (gslt:language-term-index $language)
-         (if (and (== $formations LNil) (or (gslt:typed-cancellation $terms $types $lhs $rhs)
-                 (gslt:typed-cancellation $terms $types $rhs $lhs)))
-             (gslt:transform-cancellation $terms $name $types $lhs $rhs $binding $body)
-             (gslt:transform-equation-schemas $language $formations $equations $body))))
-      ($other (gslt:transform-equation-schemas $language $formations $equations $body)))))
 
 (= (gslt:formation-for $formations (tbase $sort)) (gslt:lookup-type $formations $sort))
 (= (gslt:formation-for $formations (tarrow $a $b)) none)
@@ -1126,52 +1068,6 @@
                      (gslt:emit $body (CongruencePort $label $port $parameter $type)))))
      (gslt:transform-congruence-ports $formations $label (+ $port 1) $rest $text)))
 
-(= (gslt:transform-congruence $formations $rule $body)
-   (case $rule
-     (((grule $label $category $params (indexed $names $types $result) $representation) $body)
-      ((grule $label $category $params $algebra $representation)
-       (if (or (not (== (gslt:lookup-type $formations $category) none))
-               (not (== (gslt:bare-carrier $rule) none)))
-           $body
-           (gslt:transform-congruence-ports $formations $label 0 $params $body))))))
-
-(= (gslt:declaration-telescope $field LNil LNil $result $written $scope)
-   (gslt:format "(result {})"
-       (gslt:transform-sort-term $result $written $scope)))
-(= (gslt:declaration-telescope $field (LCons $name $names) (LCons $domain $domains) $result $written $scope)
-   (let* (($chosen (gslt:transform-name (some $name) $scope))
-          ($type ($field $domain $written $scope))
-          ($tail (gslt:declaration-telescope $field $names $domains $result
-                   (LCons $name $written) (LCons $chosen $scope))))
-     (format-args "(Pi {} ({}. {}))" ($type $chosen $tail))))
-
-(= (gslt:plain-constructor-telescope LNil $result $scope)
-   (gslt:format "(result {})" (repr $result)))
-(= (gslt:plain-constructor-telescope (LCons $field $rest) $result $scope)
-   (let* (($chosen (gslt:transform-name (some (gslt:param-name $field)) $scope))
-          ((some $type) (gslt:parameter-type $field))
-          ($tail (gslt:plain-constructor-telescope $rest $result (LCons $chosen $scope))))
-     (gslt:format "(Pi {} ({}. {}))" (gslt:transform-type $type) $chosen $tail)))
-
-; A collection declaration already supplies its element and result sorts.
-; Its members occupy distinct argument positions in the native value.
-(= (gslt:constructor-formation $formations (grule $label $category $params $algebra $representation) $body)
-   (if (and (== (gslt:bare-carrier (grule $label $category $params $algebra $representation)) none)
-            (or (not (== (gslt:lookup-type $formations $category) none))
-                (gslt:formation-at-any (gslt:params-sorts $params) $formations)))
-       (gslt:emit $body (ConstructorTelescope $label (gslt:plain-constructor-telescope $params $category LNil)))
-       (gslt:emit $body (ResultSort $label $category))))
-
-(= (gslt:transform-result-sorts $formations LNil $body) $body)
-(= (gslt:transform-result-sorts $formations (LCons (grule $label $category $params $algebra $representation) $rest) $body)
-   (case $algebra
-     (((indexed $names $types $result)
-       (let $type (gslt:declaration-telescope gslt:transform-sort-term $names $types $result LNil LNil)
-         (gslt:transform-result-sorts $formations $rest (gslt:emit $body (ConstructorTelescope $label $type)))))
-      ($plain (gslt:transform-result-sorts $formations $rest (gslt:transform-congruence $formations
-                (grule $label $category $params $algebra $representation)
-                (gslt:constructor-formation $formations (grule $label $category $params $algebra $representation) $body)))))))
-
 (= (gslt:transform-language $language) (gslt:transform-language-at $language LNil LNil))
 (= (gslt:supported $lang LNil) $lang)
 (= (gslt:supported (language $name $types $terms $equations $rules) (Supply $sorts $roots))
@@ -1182,17 +1078,10 @@
            (((PreparedTypes $raw $idx) (PreparedTypes (Supported $raw $sorts $roots) $idx))
             ($plain (Supported $plain $sorts $roots))))
          (language $name $new $terms $equations $rules))))
-(= (gslt:transform-language-at (language $name $types $terms $equations $rules) $formations $support)
-   (let* (($opened (gslt:open-prepared-language (gslt:supported (language $name $types $terms $equations $rules) $support)))
-          ($idx (gslt:language-term-index $opened)))
-     (gslt:finish-prepared-language $opened
-       (collapse
-         (case (gslt:transform-algebras $idx $terms (gslt:transform-result-sorts $formations $terms ""))
-           (((Algebras $body)
-             (case (gslt:transform-equations $opened $formations $equations $body)
-               (((Equations $declared) (gslt:transform-rules $opened $rules $declared 0 0))
-                ($refused $refused))))
-            ($refused $refused)))))))
+(= (gslt:transform-language-at $language $formations $support)
+   (if (== $formations LNil)
+       (gslt:transform-theory-at $language (gvalue LNil LNil LNil LNil LNil) LNil $support)
+       (gslt:refused "a formation needs its source judgments" $formations)))
 
 (= (gslt:compile-transform $path $theory $library)
    (gslt:compile-transform-observing $path $theory $library ()))
@@ -1220,7 +1109,7 @@
 (= (gslt:compile-selected $path $theory $library $observations $notation)
    (case (gslt:read-theory-in $path $theory $library)
      (((gslt:theory-document $name $value $blocks)
-       (case (gslt:transform-presentation $name $value $notation)
+       (case (gslt:program-presentation $name $value $notation $blocks)
          (((Presentation $language $named)
            (if (== (get-metatype $observations) Expression)
                (gslt:transform-theory-observing $language $named (gslt:tuple-list $observations))
@@ -1466,18 +1355,27 @@
                       (gslt:read-instance (gslt:sort-instances $support $value $vars LNil)))))))))
            ($bad $bad))))))))
 
-; A single reading carries the context and both sets of carrier choices.
+; Each question starts in its own space. The return is an observation of
+; the compiled step. A proof object requires a proof-producing source.
 (= (gslt:claim-proof $op $s $t (Formation $a $b $ctx $l $r))
    (let* (($left (gslt:transform-pattern (formed object $l) right LNil LNil $s))
           ($right (gslt:transform-pattern (formed object $r) right LNil LNil $t)))
-     (Question (LCons $a (LCons $b LNil))
-       (form (LCons (token "prove") (LCons (token (gslt:transform-endpoint-sorts LNil $a $b))
-         (LCons $left (LCons (token $op) (LCons $right LNil)))))))))
+     (case (gslt:bad-in ($left $right))
+       (((some $bad) $bad)
+        (none (if (== $a $b)
+                  (Question (LCons $a (LCons $b LNil))
+                    (token (gslt:check-endpoint $op (gslt:transform-type $a)
+                             (gslt:transform-text $left) (gslt:transform-text $right))))
+                  (gslt:bad "a path through a focus needs a common carrier" ($a $b))))))))
 (= (gslt:claim-form $lang $declared (proving $op $a $b $s $t))
    (gslt:claim-proof $op $s $t (gslt:formation-at directional directional $lang LNil LNil LNil $s $t $a $b)))
 (= (gslt:claim-form $lang $declared (judgment $j $args))
    (let $body (gslt:write-judgment-call-in readings $lang $declared LNil LNil True (judgment $j $args))
-     (Question LNil (form (LCons (token "derive") (LCons $body LNil))))))
+     (case (gslt:bad-in $body)
+       (((some $bad) $bad)
+        (none (let $call (gslt:step-call (gslt:premise-call $body))
+                (Question LNil (gslt:binary-form "goal" $call
+                  (gslt:unary-form "@" (gslt:unary-form "answer" $call))))))))))
 (= (gslt:claim-form $lang $declared (at-sort $op $type $value))
    (let* (($terms (gslt:language-term-index $lang))
           ($names (gslt:occurrences $terms LNil $type $value))
@@ -1485,8 +1383,12 @@
           ($context (gslt:choose-formation (gslt:formation-contexts directional $lang $schema $names)))
           ($info (gslt:carrier-annotations $lang $context LNil LNil $type $value))
           ($term (gslt:transform-pattern (formed object $info) right LNil LNil $value)))
-     (Question (LCons $type LNil)
-       (form (LCons (token $op) (LCons (gslt:type-tree LNil $type) (LCons $term LNil)))))))
+     (case (gslt:bad-in $term)
+       (((some $bad) $bad)
+        (none (case $op
+          (("outgoing" (Question (LCons $type LNil)
+                         (token (gslt:outgoing (gslt:transform-type $type) (gslt:transform-text $term)))))
+           ($other (gslt:bad "a derivation needs a proof-producing judgment" $op)))))))))
 (= (gslt:claim-form $lang $declared (compare $op $s $t))
    (let $m (if (== $op "=") homogeneous directional)
      (gslt:claim-proof $op $s $t (gslt:rule-formation $m directional $lang LNil LNil LNil $s $t))))
@@ -1513,7 +1415,7 @@
    (if (gslt:same-type $a $b) none (gslt:bad "expected a common sort" ($a $b))))
 (= (gslt:observe-claim ordinary $form) $form)
 (= (gslt:observe-claim compatible (Question $sorts $form))
-   (Question $sorts (form (LCons (token "compatible") (LCons $form LNil)))))
+   (gslt:bad "compatible closure requires evidence for all constructor positions" $sorts))
 (= (gslt:reading-types LNil) LNil)
 (= (gslt:reading-types (LCons (Question $sorts $form) $more))
    (gslt:append $sorts (gslt:reading-types $more)))
@@ -1582,11 +1484,11 @@
 (= (gslt:compile-claims $path $theory $library $claims)
    (case (gslt:read-theory-in $path $theory $library)
      (((gslt:theory-document $name $value $blocks)
-       (gslt:compile-theory-claims $name $value $claims))
+       (gslt:compile-theory-claims $name $value $blocks $claims))
       ($bad $bad))))
 
-(= (gslt:compile-theory-claims $name $value $claims)
-   (case (gslt:transform-presentation $name $value ())
+(= (gslt:compile-theory-claims $name $value $blocks $claims)
+   (case (gslt:program-presentation $name $value () $blocks)
      (((Presentation $lang $named)
        (let (gvalue $source $ex $os $cs $b) $value
          (gslt:attach-claims $lang $named $source (gslt:tuple-list $claims))))

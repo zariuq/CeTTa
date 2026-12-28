@@ -245,4 +245,134 @@ law((T=node_subterm(node_subterm(a,b),node_subterm(b,c)),
      findall(X,tree_parts(T,X),All), sort(All,L)), L,
     [[a,b,c,node_subterm(a,b),node_subterm(b,c),node_subterm(node_subterm(a,b),node_subterm(b,c))]]).
 
+% An overlapping edit becomes visible at a refresh. This holds even
+% for a first subscription made after the public change, or a cached
+% answer already consulted at the latest public generation.
+other_query(G) :-
+    setup_call_cleanup(engine_create(done,G,E),engine_next(E,done),engine_destroy(E)).
+visible_numbers(L) :- all(X,through(X),L).
+law(( facts([],[1]), transaction((other_query(assertz(number_(2))),visible_numbers(A))),
+      visible_numbers(B) ), A-B, [[1]-[1,2]]).
+law(( facts([],[1]), visible_numbers(A),
+      snapshot((other_query((retract(number_(1)),assertz(number_(2)))),visible_numbers(B))),
+      visible_numbers(C) ), A-B-C, [[1]-[1]-[2]]).
+law(( facts([],[1]), visible_numbers(A),
+      transaction((assertz(number_(2)),other_query(assertz(number_(3))),visible_numbers(B)),
+                  (visible_numbers(C),other_query(assertz(number_(4))),visible_numbers(D)),gate),
+      visible_numbers(E) ), [A,B,C,D,E], [[[1],[1,2],[1,2,3],[1,2,3],[1,2,3,4]]]).
+law(( facts([],[]), all(X,from_right(X),A),
+      transaction((other_query(assertz(hidden(2))),all(X,from_right(X),B))),
+      all(X,from_right(X),C) ), A-B-C, [[]-[]-[2]]).
+law(( facts([],[1]), visible_numbers(A),
+      transaction((other_query(assertz(hidden(1))),visible_numbers(B)),visible_numbers(C),gate),
+      visible_numbers(D) ), [A,B,C,D], [[[1],[1],[],[]]]).
+law(( facts([],[1]), visible_numbers(A),
+      transaction((other_query(assertz(number_(2))),visible_numbers(B),
+                   abolish_table_subgoals(through(_)),garbage_collect_clauses,visible_numbers(C))),
+      visible_numbers(D) ), [A,B,C,D], [[[1],[1],[1],[1,2]]]).
+% A local observation cannot be invalidated by an edit that never
+% became visible, a different key or an edit under a different owner.
+:- table by_key/2 as incremental.
+by_key(K,X) :- other(on), edge(K,X).
+kept_answer(Change, L) :-
+    facts([a-1],[]),assertz(other(on)),all(X,by_key(a,X),[1]),
+    retractall(other(_)),call(Change),all(X,by_key(a,X),L).
+law(kept_answer(other_query(snapshot(assertz(edge(a,2)))),L), L, [[1]]).
+law(kept_answer(transaction(other_query(assertz(edge(b,2)))),L), L, [[1]]).
+law(kept_answer(snapshot(other_query((assertz(edge(a,2),R),erase(R)))),L), L, [[1]]).
+law(kept_answer(transaction(other_query(assertz(edge(a,2)))),L), L, [[]]).
+
+% An empty subscription is still live. The source and continuation
+% share the bound key, the addend and the result of the expression.
+:- dynamic event/2 as monotonic.
+:- dynamic trace_of/1.
+:- table current_event/2 as monotonic.
+:- table translated/3 as (monotonic,lazy).
+:- table pairs/2 as (monotonic,lazy).
+:- table least(min) as (monotonic,lazy).
+:- table current_read/1 as (monotonic,lazy).
+current_read(X) :- current_event(a,X),assertz(trace_of(read(X))).
+current_event(K,X) :- assertz(trace_of(start(K))),event(K,X).
+translated(K,N,Z) :- assertz(trace_of(begin(K,N))),event(K,X),
+                     Z is X+N,assertz(trace_of(add(K,N,Z))).
+pairs(X,Y) :- event(a,X),event(b,Y).
+least(X) :- assertz(trace_of(low)),event(a,X).
+reset_events :- abolish_all_tables,retractall(event(_,_)),retractall(trace_of(_)).
+history(H) :- findall(T,trace_of(T),H).
+read_events(L) :- all(X,current_event(a,X),L).
+read_added(L) :- all(X,translated(a,3,X),L).
+
+% An eager child can advance several times while its parent sleeps.
+% Resumption sees the suffix once, even across storage compaction.
+law(( reset_events,assertz(event(a,1)),all(X,current_read(X),[1]),
+      assertz(event(a,2)),assertz(event(a,3)),garbage_collect,
+      assertz(event(a,2)),history(A),all(X,current_read(X),L),history(B),
+      retract(event(a,1)),assertz(event(a,4)),all(X,current_read(X),M),history(C) ),
+    [A,L,B,M,C],[[[start(a),read(1)],[1,2,3],[start(a),read(1),read(2),read(3)],
+       [2,3,4],[start(a),read(1),read(2),read(3),start(a),read(2),read(3),read(4)]]]).
+
+law(( reset_events,read_events(A),assertz(event(a,1)),assertz(event(b,42)),
+      assertz(event(a,2)),read_events(B),history(P),
+      retract(event(a,1)),read_events(C),history(Q) ),
+    [A,B,C,P,Q],[[[],[1,2],[2],[start(a)],[start(a),start(a)]]]).
+
+% In the lazy case insertion alone must leave the suffix alone.
+% SWI 10.1.21 runs this suffix once on insertion and once at demand.
+law(( reset_events,read_added(A),assertz(event(a,7)),history(P),
+      read_added(B),read_added(C),history(Q) ),
+    [A,B,C,P,Q],[[[],[10],[10],[begin(a,3)],[begin(a,3),add(a,3,10)]]]).
+law(( reset_events,read_added([]),all(X,translated(a,8,X),[]),
+      assertz(event(a,4)),assertz(event(a,2)),assertz(event(a,2)),
+      assertz(event(b,0)),garbage_collect_clauses,garbage_collect,
+      read_added(A),assertz(event(a,1)),read_added(B),all(X,translated(a,8,X),C),history(H) ),
+    [A,B,C,H],[[[5,7],[4,5,7],[9,10,12],[begin(a,3),begin(a,8),add(a,3,7),
+        add(a,3,5),add(a,3,5),add(a,3,4),add(a,8,12),add(a,8,10),add(a,8,10),add(a,8,9)]]]).
+law(( reset_events,all(X,least(X),[]),assertz(event(a,8)),all(X,least(X),A),
+      assertz(event(a,9)),assertz(event(a,7)),all(X,least(X),B),history(P),
+      retract(event(a,7)),all(X,least(X),C),history(Q) ),
+    [A,B,C,P,Q],[[[8],[7],[8],[low],[low,low]]]).
+law(( reset_events,all(X-Y,pairs(X,Y),[]),assertz(event(a,1)),all(X-Y,pairs(X,Y),[]),
+      assertz(event(b,2)),all(X-Y,pairs(X,Y),A),assertz(event(b,3)),assertz(event(a,4)),
+      all(X-Y,pairs(X,Y),B),retract(event(b,2)),all(X-Y,pairs(X,Y),C) ),
+    [A,B,C],[[[1-2],[1-2,1-3,4-2,4-3],[1-3,4-3]]]).
+law(( reset_events,assertz(event(a,1)),read_events([1]),read_added([4]),
+      snapshot((assertz(event(a,2)),read_added(A),
+                transaction((assertz(event(a,3)),read_added(B))),
+                snapshot((assertz(event(a,4)),read_events(C),read_added(D))),
+                garbage_collect,read_events(E),read_added(F))),
+      read_events(G),read_added(H),history(T) ),
+    [A,B,C,D,E,F,G,H,T],[[[4,5],[4,5,6],[1,2,3,4],[4,5,6,7],[1,2,3],[4,5,6],
+                          [1],[4],[start(a),begin(a,3),add(a,3,4)]]]).
+law(( reset_events,read_added([]),assertz(event(a,5)),
+      all(X,word(1,X),_),all(X,word(2,X),_),abolish_table_subgoals(word(_,_)),
+      read_added(A),assertz(event(a,6)),read_added(B),history(H) ),
+    [A,B,H],[[[8],[8,9],[begin(a,3),add(a,3,8),add(a,3,9)]]]).
+
+% Rechecking an unchanged child preserves the whole calling chain.
+% Throwing from the child must leave its earlier observation stale.
+:- dynamic interrupt_on/1.
+:- table (lower/1, middle/1, upper/1) as incremental.
+lower(X) :- assertz(trace_of(lower)),number_(X),
+            ( interrupt_on(X) -> throw(interrupted) ; true ), X < 10.
+middle(X) :- assertz(trace_of(middle)),lower(X).
+upper(X) :- assertz(trace_of(upper)),middle(X).
+read_upper(L-H) :-
+    retractall(trace_of(_)),catch(all(X,upper(X),L),interrupted,L=failed),history(H).
+law(( facts([],[]),retractall(interrupt_on(_)),read_upper(A),
+      assertz(number_(2)),read_upper(B),assertz(number_(20)),read_upper(C),
+      assertz(interrupt_on(21)),assertz(number_(21)),read_upper(D),
+      garbage_collect,retractall(interrupt_on(_)),read_upper(E),
+      assertz(number_(3)),read_upper(F) ),
+    [A,B,C,D,E,F],[[[]-[upper,middle,lower],[2]-[lower,middle,upper],[2]-[lower],
+                    failed-[lower],[2]-[lower],[2,3]-[lower,middle,upper]]]).
+
+% Clearing a table while it is being filled allows outstanding readers
+% to finish. A later call can establish a new table in the same query.
+:- table (clearing/1, rebuilt/1) as shared.
+clearing(X) :- rebuilt(_), abolish_all_tables, garbage_collect, rebuilt(X).
+rebuilt(X) :- assertz(trace_of(rebuilt)),member(X,[a,b]).
+law(( reset_events, all(X,clearing(X),L), history(H),
+      \+ current_table(clearing(_),_),current_table(rebuilt(_),_) ),
+    L-H,[[a,b]-[rebuilt,rebuilt,rebuilt]]).
+
 :- initialization(( check_laws(current_tables), halt )).

@@ -353,12 +353,12 @@
 ; the search an observation is written under, and why: given; canonical, where the module's checks
 ; admit it; raw otherwise, asking a fuel bound (an observation of spellings of a module with
 ; equations need not end). A successful check belongs to this observation
-; and the exact search, typing and allocation policies it checked.
-(= (gslt:obs-policies $search $lang $relations)
-   (gslt:resolve-policies (LCons (search $search) (gslt:allocation-policies $relations)) $lang))
-(= (gslt:obs-choose $search $fuel $lang $relations)
+; and the search and typing policies it checked.
+(= (gslt:obs-policies $search $lang)
+   (gslt:resolve-policies (LCons (search $search) LNil) $lang))
+(= (gslt:obs-choose $search $fuel $lang)
    (if (not (== $search default)) (Chose $search "given" none)
-       (let $policies (gslt:obs-policies canonical $lang $relations)
+       (let $policies (gslt:obs-policies canonical $lang)
          (case (gslt:representatives-refusal canonical $policies $lang)
            ((none (Chose canonical "admitted: every equation oriented, every critical pair joined, every overlap covered"
                          (some $policies)))
@@ -375,14 +375,14 @@
 (= (gslt:obs-text $read $na $lang $supply $sort $start $relations)
    (case $read
      (((Obs $targets $combine $modality $arrow $depth $fuel $cardinality $returned $given $formula)
-       (case (gslt:obs-choose $given $fuel $lang $relations)
+       (case (gslt:obs-choose $given $fuel $lang)
          (((Chose $search $why $admitted)
            (case (gslt:inputs $lang $relations)
              (((Inputs $reader $facts)
                (let* (($placed (gslt:obs-places $reader $lang $sort $targets))
                       ($starts (gslt:read-places $reader $lang $sort $start))
                       ($compiled-search (if (and (== $search raw) (gslt:obs-has-kind class $targets)) raw-classes $search))
-                      ($policies (gslt:obs-policies $compiled-search $lang $relations))
+                      ($policies (gslt:obs-policies $compiled-search $lang))
                       ($d (gslt:obs-depth $depth))
                       ($ours-placed (gslt:obs-take $na $placed))
                       ($several (and (== $combine all) (> (gslt:length $ours-placed) 1))))

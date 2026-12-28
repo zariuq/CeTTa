@@ -1886,7 +1886,7 @@ bool fk_admit_decl_traced(FastKernel *k, FastDecl *d) {
     }
     FLevel lvl = fk_node(k, sort_ty)->a;
     if (d->kind == LD_AXIOM && !fk_axiom_allowed_pub(k, d)) {
-        ok = fk_fail(k, LEAN_DECLINE, "axiom policy or statement");
+        ok = fk_axiom_denied(k, d->name);
         goto cleanup;
     }
     if (d->kind == LD_THM && !fk_lvl_eq(k, lvl, 0)) {

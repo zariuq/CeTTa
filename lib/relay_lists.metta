@@ -6,6 +6,7 @@
     (Constructors
       (nil (Pi A (Sort 0) (List A)))
       (cons (Pi A (Sort 0) (Pi x A (Pi t (List A) (List A))))))))
+(: (Levels List) (FromParameter 0))
 
 (: append
   (Definition

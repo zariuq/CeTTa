@@ -846,6 +846,7 @@ typedef enum {
     ABT_TRANSFORM_CLOSE,
     ABT_TRANSFORM_OPEN,
     ABT_TRANSFORM_BIND,
+    ABT_TRANSFORM_ABSTRACT,
     ABT_TRANSFORM_SUBST_VARS,
 } AbtTransformKind;
 
@@ -1100,7 +1101,10 @@ static Atom *abt_transform_var(const AbtSignature *signature, Arena *arena,
         return original;
     case ABT_TRANSFORM_CLOSE:
         return original;
+    case ABT_TRANSFORM_ABSTRACT:
     case ABT_TRANSFORM_BIND: {
+        if (CETTA_ABT_MUTATION == 36 && transform->kind == ABT_TRANSFORM_ABSTRACT)
+            return original;
         if (variable < depth) return original;
         if (variable == UINT64_MAX) return NULL;
         return abt_make_idx(arena, variable + 1u);
@@ -1134,12 +1138,15 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
         !abt_key_admitted(signature, transform->replacement))
         return NULL;
 
-    /* Closing and binding look for a name. Every other kind changes nothing
-     * but indices. */
+    /* A name is stable under every binder. An open subterm must be
+     * compared in the context in which this occurrence was found. */
+    bool abstracting = transform->kind == ABT_TRANSFORM_ABSTRACT;
     Atom *name = transform->kind == ABT_TRANSFORM_CLOSE ||
+                 abstracting ||
                  (transform->kind == ABT_TRANSFORM_BIND &&
                   CETTA_ABT_MUTATION != 23)
         ? transform->replacement : NULL;
+    uint64_t name_depth = 0;
     Atom *result = NULL;
     AbtTaskStack stack;
     AbtActiveSet active;
@@ -1181,6 +1188,13 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
         if (memoized) {
             *task.destination = memoized;
             continue;
+        }
+        if (abstracting && task.depth != name_depth && CETTA_ABT_MUTATION != 35) {
+            if (task.depth > INT64_MAX) goto fail;
+            name = task.depth ? abt_shift(signature, arena, (int64_t)task.depth, 0,
+                                          transform->replacement) : transform->replacement;
+            if (!name) goto fail;
+            name_depth = task.depth;
         }
         if (name && atom_eq(current, name)) {
             *task.destination = abt_make_idx(arena, task.depth);
@@ -1268,7 +1282,7 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
                 signature, atom_symbol_current_id(current->expr.elems[0]), arity);
             /* The name is a use in operator position too, unless the
              * signature declares it as a binder of this arity. */
-            elems[0] = name && atom_eq(current->expr.elems[0], name) &&
+            elems[0] = name && !abstracting && atom_eq(current->expr.elems[0], name) &&
                        abt_entry_max_depth(entry) == 0u
                 ? abt_make_idx(arena, task.depth) : current->expr.elems[0];
             if (!elems[0]) goto fail;
@@ -1402,6 +1416,17 @@ Atom *abt_subst_sealed(const AbtSignature *signature, Arena *arena,
         .index = index,
         .replacement = substitution,
         .seal_quotations = true,
+    };
+    return abt_transform_term(signature, arena, &transform, term);
+}
+
+Atom *abt_abstract_at(const AbtSignature *signature, Arena *arena, uint64_t ambient,
+                      Atom *argument, Atom *term) {
+    if (!abt_scope_check(signature, ambient, argument) ||
+        !abt_scope_check(signature, ambient, term)) return NULL;
+    AbtTransform transform = {
+        .kind = ABT_TRANSFORM_ABSTRACT,
+        .replacement = argument,
     };
     return abt_transform_term(signature, arena, &transform, term);
 }

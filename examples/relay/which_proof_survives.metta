@@ -1,0 +1,33 @@
+; Price is a value; the meter also affects a dependent input type.
+!(import! &self interface)
+!(import-as! &self mathematics math)
+(= (station $meter $fee)
+   (module:install (quote (Source
+    (Record (: mark (Definition Nat $meter)))
+    (Record (: fare (Definition (Pi n Nat (Pi w (Id Nat (Ref mark) n) Nat))
+           (fn n (fn w $fee)))))))))
+!(bind! &old (station zero zero))
+!(bind! &price (station zero (quote (succ zero))))
+!(bind! &same (station (quote (App (fn k Nat k) zero)) zero))
+!(bind! &changed (station (quote (succ zero)) zero))
+!(bind! &qs (quote ((Ask (Ref fare) (zero (Refl zero))))))
+
+(= (amount $m)
+   (let (Judged $id $ask (Normal Nat $answer))
+     (math:review $m (quote (type:normal (Ref fare zero (Refl zero)))))
+     $answer))
+
+; The successful prefix, not its stopping reason, has a portable proof.
+!(let* (((Retained Built $before $read) (interface:retain-courses &old &qs 1200000))
+        ((Retained $hit (Readings $ticket $_done) $_keep) (App $read (At &price &qs)))
+        ($failed (App $read (At &same &qs)))
+        ((Retained $new $after $next) (App $read (Revise &same &qs 1200000)))
+        ($miss (App $next (At &changed &qs)))
+        ((Retained $mode (Readings $part $status) $resume)
+           (App $next (Revise &changed &qs 1200000)))
+        ((Reviewed $id (Courses ((Course $head $args $ds $T))) $evidence) $part))
+    (Trip (Price $hit (amount &old) (amount &price))
+          (SameValue $failed $new (amount &old) (amount &same))
+          (ChangedInput $miss $mode (Accepted $args) $status)
+          (Original (== $before (interface:replay-courses &old &qs (index-atom $before 1) 1200000)))
+          (Current (== $ticket (index-atom (interface:replay-courses &price &qs $ticket 1200000) 1)))))

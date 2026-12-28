@@ -107,8 +107,9 @@ takes and reads. For instance, cancellation and successful delivery
 cannot both take one copy of an `await`. A transform in the
 `transforms` section is fixed and has no such occurrence.
 
-A new variable in the input of a receiver binds its occurrences in the
-other clauses. The following two terms are the same atom.
+In receiver shorthand a new variable in any clause binds its occurrences
+throughout the receiver. Each firing opens a fresh copy. The following
+two terms are the same atom.
 
 ```lisp
 (await (take (send water $x)) (make (cup $x)))
@@ -123,7 +124,9 @@ parameter has no effect on equality. In a bag two equal occurrences
 can fire twice. A set contains at most one of them.
 
 Only closed, readable transforms at the top level act. A malformed
-description is data. In `(await (take (go)) (make (result $u)))` an
+description is data. Use an explicit `clauses` body with no enclosing
+parameter to capture a space unknown. In
+`(await (clauses (take (go)) (make (result $u))))` an
 unknown `$u` in the space must receive a value before the receiver can
 fire. An occurrence cannot supply its own missing value by matching a
 transform cached on another branch.
@@ -291,19 +294,88 @@ each any number of times:
 | `(check (/= A B) ...)` | a guard: no solution makes A and B one term (`guards_disequation`) |
 | `(check (< A B) ...)`, `(check (<= A B) ...)` | a guard: A and B are integers in that order, a side possibly a sum `(+ A B)` (`guards_integer_order`) |
 | `(absent P)` | no present atom matches `P`, at any solution |
+| `(any P)` | some present atom matches `P` at every solution |
 | `(count N P)` | exactly `N` present atoms match `P`, at every solution |
-| `(query P)` | a predicate query: the atoms that match `P` are the same atoms at every solution |
+| `(query P)`, `(collect P)` | the same occurrences match `P` at every solution |
+| `(collect (x. P) $rows)` | bind the bag of values of `x` from the matching occurrences |
+| `(fresh $n)` | reserve a rigid name in this firing's opening |
 | `(make P ...)` | atoms made, each a new occurrence |
 
 In a transform, `$name` is one of the transform's own unknowns. In an atom, `$name` is an
 unknown of the initial state, shared by every atom that mentions it; an atom may
 even be an unknown, which any pattern can meet.
 
+An outer binder in `any`, `count` or the two-argument `collect` gives each
+occurrence its own witness. For example, with `(a 1) (a 1) (a 2)` present,
+`(any (x. (a x)))` holds and `(count 3 (x. (a x)))` holds. An unconstrained
+rule variable in `(any (a $x))` could also become 3, so that check fails.
+
+```lisp
+(step one)
+(await (take (go)) (collect (x. (a x)) $rows) (make (reply $rows)))
+(go) (a 2) (a 1) (a 1)
+```
+
+The reply is `(reply (bag 1 1 2))`. The inputs remain. A projection reads
+the entry space, including occurrences taken by this firing. The binder
+must occur in the pattern. A projection counts each member selection
+for each matching occurrence. For example, matching `(box (bag q x))`
+against one `(box (bag q q))` gives two copies of `q`. A trial that would
+have to constrain a space unknown cannot establish an exact count or
+bag. For example `(e 1 $u)` leaves the
+result of `(collect (x. (e x x)) $rows)` undecided until more is known.
+
+An ordinary take or read can select a member and bind the remaining
+collection, using the same matcher as a contextual rewrite. For example
+`(take (reply (bag $x (@rest $more))))` offers one choice per occurrence.
+If the reply holds `(bag 1 1 2)`, selecting a 1 leaves `(bag 1 2)`.
+The original reply is still one occurrence. Two firings cannot both take
+it in a joint step. Use `(bag (@rest $more))` to splice the remaining
+members in a product. In a vector the selection takes a prefix.
+A tell that opens a known collection uses the same member choices,
+including across aliases and multiple equations. Observing the first
+entry of a collected bag this way offers every eligible member.
+A splice that depends on a lexical argument remains in its continuation
+until application supplies that argument.
+
+Both `collect` and `fresh` bind a new local for subsequent checks and
+products. A take, read or tell cannot also supply it. The issuance ledger
+belongs to the state. Reservations in a joint step are disjoint, failed
+matches release their reservations, and deleting the last copy of a name
+leaves it issued. The displayed `ν[0]` labels a rigid value. Typing that
+text makes an ordinary symbol, printed as `\ν[0]`. The ledger covers one run.
+
+For `step one` with `observe outcomes`, both stores compare closed
+states up to renaming when the names are private. For example, two
+requests that receive different names have one outcome regardless of
+which request was served first. A pair that shares one name remains
+different from one containing two names. A cycle that creates a name
+and then drops it can return to the same state.
+
+The comparison uses a copy of the live terms. It never renumbers a
+published handle or resets the issuer. The check is conservative.
+It retains concrete identities for external services, dynamic programs,
+collection observers and runs that expose their steps. Open states also
+retain their ledger. Names alone grant no access control over a shared
+space. A process that can read a name can use it in another message.
+
+```lisp
+(step one)
+(transform send (take (go $x)) (fresh $reply)
+  (make (ask $x $reply)
+        (await (take (answer $reply $y)) (make (got $x $y)))))
+(transform serve (take (ask $x $r)) (make (answer $r (for $x))))
+(go 1) (go 2)
+```
+
+Each receiver accepts its own answer. A make-only unknown in place of
+`$reply` could unify with another request's unknown.
+
 In flat input, an unrecognized form such as `(show space)` becomes an atom.
 Use sections to catch misspelled declarations. Invalid clauses report their
 line and column. Examples include a named space `(put SPACE TERM)`
-(`refused_named_space`); a disequation, `(tell (/= A B))`
-(`refused_disequation`); and a clause that would collect atoms into a term
+(`refused_named_space`), a disequation `(tell (/= A B))`
+(`refused_disequation`) and a projection that lacks its outer binder
 (`refused_collect`).
 
 A term nests as deep as memory allows, in the text of a program, in a question
@@ -520,6 +592,22 @@ and proper rewrites. Its witness contains an ordered list of ordinary
 at their formed endpoints. The empty path proves reflexivity. A scoped
 premise can cite `(prove SORT LEFT ~>* RIGHT)` once it has both endpoints.
 
+An existential search can omit specified states of its outer path:
+
+```lisp
+(prove T (A) ~>* (D) (avoiding (at T (B)) (at T (C))))
+```
+
+Each key is a closed pair of sort and term in the representation used
+by the frontier. Binder names may differ. The comparison is by exact
+term identity, not convertibility. It covers both endpoints and works
+in both directions of equation search. The same option works with
+`=` and `~>`. It does not change the premises of a rule, enter the
+returned proof, or supply a witness to `check-proof`. Replay still
+checks the unmodified claim. A refusal with exclusions is not a
+refutation of the unrestricted claim. The option is for contextual
+proof search, not listings or whole judgment trees.
+
 `(under (premises PREMISE ...) (prove SORT LEFT ~>* RIGHT))` searches
 relative to the supplied typed premises. The premises use the same forms
 as guards on rewrites and equations, including scoped premises. A witness
@@ -661,6 +749,13 @@ Use `(at "X -> X" (prove "^a.a" "=" "^b.b"))` to supply a sort or
 `(over ("Pair(X,Y)") CLAIM)` extends the available sort arguments.
 `gslt:compile-claim` offers each compiled choice separately and also
 returns `gslt:pending` for an open family, even when its list is empty.
+For a judgment, the compiled request carries a continuation that makes
+an `answer` atom. For a contraction, the continuation observes one
+successor or checks the requested endpoint. An answer alone supplies
+no derivation for replay.
+
+The following example uses the proof commands of an explicitly written
+term theory.
 
 ```lisp
 (result-sort A Term)
@@ -1950,10 +2045,13 @@ The following restrictions concern user-declared normalization laws. The
 built-in inverse pair `@` and `*` works directly in patterns and does not
 require such a declaration. A pattern cannot name a constructor with a
 user-declared law, since a normal term need not contain it where the
-pattern expects it. The laws do not go together with
-equations, contexts, collections in patterns, `tell` and binary digits, and
-there are no proofs for such a program. What breaks a condition is refused, and
-the refusal names it.
+pattern expects it. With unary cancellations alone, a variable can read
+the surviving head. The member matcher can use built-in collections and
+declared collections whose heads, remainders and units are disjoint from
+the cancellation constructors. A normal carrier has stricter requirements.
+The normal-construction interface requires ground inputs. It does not
+combine with contextual rewrites, general equations, tells, proof goals
+or binary digits.
 
 Scoped judgments use CeTTa's [inference service](../native/tcalc/tcalc_inference.c).
 Batch queries over a versioned Space and resumable clients use the same
@@ -2512,6 +2610,8 @@ cycle through a looked-up step (`independent_cycle`).
 | `tiles_2x3` | a sliding puzzle: exploration visits each reachable board once, 6!/2 = 360 of them; the same two transforms visit the 9!/2 = 181,440 boards of the 3x3 puzzle |
 | `fresh_unknowns` | a variable only a make mentions is a fresh unknown; an unknown is not a name, so an atom it may equal is no longer known absent |
 | `cycle`, `grows_forever` | an infinite run reported as a cycle; a run that ends the budget |
+| `road_to_the_sea` | which places of a map can be reached: a walk shows that one can, a finished search that one cannot; on an endless road no search finishes, and a region that every road keeps shows the absence; the region is a predicate that the rule has as an unknown, and of the two that are declared the one that fits is found |
+| `absence_for_a_fresh_name` | what is absent for a fresh name can hold for a number, and so can what is `apart` from it; a premise under `fresh` says "for all" only without both |
 | `bag_rules_take_two_copies`, `bag_rules_reads_share`, `bag_rules_take_one_of_two`, `bag_rules_count`, each with a `_set` twin | transforms over a multiset of atoms, under both spaces: two takes need two distinct occurrences (a conjunctive match in HE or PeTTa succeeds on one copy), two reads may share one, a take leaves the other copy, a count counts occurrences |
 | `beyond_rho_absence`, `beyond_rho_three_way_join`, `beyond_rho_told_equations`, `beyond_rho_counts` | steps rho cannot make: a firing disabled by an atom being added, an atomic three-way join that elects from a symmetric table, an equation told about an unknown that makes an atom known absent, and an exact count |
 | `typed_rules_by_depth`, `typed_rules_from_a_source`, `typed_rules_backward` | chaining over typed transforms, a transform read off its type `(-> PREMISE ... CONCLUSION)`: under `every` the n-th state of a run holds the proofs of depth n; chaining from a source is an atom taken and made again along each chain, with every conclusion an outcome; backward, a goal's proof is an unknown that each transform applied tells the shape of, its premises goals that share their unknowns, and the dead ends are outcomes with goals left |
@@ -3227,17 +3327,115 @@ needs a declared choice; none is the reading's default.
 The reading by calls reads a judgment as a function, as rulec does. A GSLT module's own meaning,
 its rewrite steps modulo its equations, is the program of section 11.
 
-## 11. GSLT modules modulo their equations
+## 11. Compiling a GSLT module to space transforms
 
-[Follow TwoVisits through the compiler](../lib/gslt/README.md) for the public entry points, the two compilation strategies and the meaning of a family interpretation.
+Import `lib/tcalc_gslt_transform.metta` and call
+`(gslt:compile-transform PATH THEORY LIBRARY)`. The command-line entry
+uses the same compiler.
 
-A GSLT module (a sorted binding signature, equations and rewrites, in the `.module` format) means
-its rewrite steps modulo its equations. `lib/tcalc_gslt_transform.metta` exposes
-`(gslt:compile-transform PATH THEORY LIBRARY)` for direct scoped lowering. A supported
-presentation gives `(Compiled RULES FRAMES TEXT)`. `TEXT` has one `(rewrite …)` per
-contraction and separate declarations for its permitted places and value laws. A rule with
-several formed instances can be written `(rewrite NAME (LEFT ~> RIGHT) (LEFT ~> RIGHT))`.
-The interpreter uses the native scoped matcher when the terms contain binders.
+```sh
+./cetta --lang petta --no-results tools/compile_module.metta lambda.tcalc tests/tcalc/modules/gslt/FullLambda.module FullLambda
+```
+
+The result `(Compiled RULES FRAMES TEXT)` contains a space program.
+The compiler lowers each supported inference or contraction to a
+transform, and each permitted context to a transform that carries the
+return address. The two counts distinguish rules and context frames.
+Unsupported source declarations give a diagnostic before writing a
+program. A client sends an atom with a continuation and observes the
+replies at that continuation.
+
+* An ordinary judgment consumes `(goal (J INPUT $r) (@ (answer $r)))`.
+  Its premises run in order, sharing their variables with the reply.
+  A `fresh` premise extends the lexical environment. The return step
+  unifies the result under the same binders, so a local name may
+  occur in a returned abstraction but cannot escape as a free value.
+* A negative call waits for closed inputs and tries the clauses of its
+  judgment. Ordinary calls and negative questions share each clause body.
+  A head mismatch skips to the next candidate. If a later premise
+  fails, the search starts again with the original inputs and the next
+  sequence of choices. The new attempt has its own output variables.
+  Finding a proof defeats the negative premise. Only exhaustion of the
+  alternatives lets the caller proceed. Only direct negative calls need
+  restart entries. Only judgments reachable from them need offer rules
+  and a clause for each head mismatch. A cycle or budget limit leaves
+  the question open.
+* For a space presentation such as `examples/IterPoll.module`, the entry
+  uses the space compiler. The room's rows are the input atoms. Absence of
+  a member becomes an `absent` check only after checking the complete
+  membership definition and the snapshot of the room it asks about.
+* One rewrite consumes `(focus "Term" (e. TERM) (r. (@ (answer (@apply r unit)))))`.
+  The sort is the sort of the subject. A context moves the focus to its
+  selected field and composes the continuation with the enclosing constructor.
+  At a binder it extends the environment `e` with that parameter. Returning
+  from the field rebuilds the binder around the replacement.
+
+The example above gives one beta transform and three context transforms.
+The following request returns `(answer ("Ok"))`.
+
+```lisp
+(focus "Term" (e. ("App" ("Lam" (x. x)) ("Ok")))
+       (r. (@ (answer (@apply r unit)))))
+```
+
+A branch that stops at a focus or a goal has returned no answer. Exhausting
+a budget leaves the search incomplete. A step premise or a declared
+single-step judgment calls the same focus. Its reply is unified under
+the original scope. The observers `gslt:focus-successors` and
+`gslt:focus-ends` distinguish a stopped branch from a normal form by
+recording which input values actually have outgoing steps. A budget
+cutoff gives `unfinished`.
+
+The compiler reads alternative formations at their own sorts.
+Closed constructor presentations can implement involutions, diagonal
+contractions guarded by a reflexivity judgment and deletion of a marked
+bag item in the presence of another item with ordinary transforms.
+`tests/tcalc/check_purse_layers.py` exercises these cases. Arbitrary
+equations, hypothetical premises, tabled search and proof replay
+still need separate treatment.
+
+### Names in compiled rules
+
+A captured parameter that omits a binder in its dependency list cannot
+use that binder. This is how `examples/Secrets.module` tests scope
+closure. Residual free-name tests traverse the declared constructors and
+the explicit `Free` leaves. A binder is opened with a closed neutral
+argument. For a fixed name the test on every member of a bag is the
+test on the union of their supports.
+
+A module can declare the provider of an external relation with one input
+world and one rigid output in its presentation.
+
+```
+Strategy Supply for Allocation { Given { FreshAtom(world, _); } issue: FreshAtom; }
+```
+
+`tests/tcalc/modules/gslt/RhoWithNew.module` applies this to a theory
+parameterized by the ordinary ρ calculus. The two allocating rules use
+`fresh` and apply the source binder to the resulting atom. The world
+records the name. The issuer lives for the execution, including the
+continuations of that execution. A fresh channel cannot match a public
+quotation. Sending its dereference on a public channel allows the
+receiver to recover the name by quote cancellation. An isolated
+dereference of a rigid name remains neutral. See
+`tests/tcalc/check_transform_steps.py` for both disclosure cases.
+
+### Charging a request
+
+`gslt:prices` takes the result of `gslt:compile-transform` and an action
+list. The empty list returns the original program unchanged. For example
+`(gslt:tuple-list ((inferences (purse 1)) (inferences (bill 1))))`
+charges and records one unit per inference firing. A committed prefix
+pays again on replay. A head mismatch costs no inference units. Other
+policies can select a transform by name or require a reusable right.
+
+An account groups the request and its continuations under a closed
+identifier. Provide one purse per identifier. `gslt:fund` builds its
+balance and `gslt:topup` supplies credit for a paused request. A large
+fee uses compact syntax and work proportional to the amount deducted.
+The compiler checks whether a rule could observe or modify the added
+resources. See `tests/tcalc/check_prices.py` for the supported profiles
+and the isolation checks.
 
 `make -j test-tcalc-scripts`, a part of `make test-all`, runs every script
 `tests/tcalc/check_NAME.py` and every suite `tests/tcalc/modules/NAME/run.sh`
@@ -5362,8 +5560,8 @@ syntax, over a set store:
 `SUPPLY` lists the labels the choices of a converse draw on (below). `LIBRARY` lists directories
 where an import that is not beside its module is found. Terms are written in the module's notation
 (`"NQuote"("PZero")`, `{P, ...rest}`, `^.p`, `#0`, `[q/#0]p`), and `RELATIONS` lists the atoms of the
-relations premises query, each `(NAME (TERM ...))`, and the relations a query backs by allocation,
-each `(allocate NAME)` (below). A refusal is `(tcalc:gslt-refused REASON DETAIL)`.
+relations premises query, each `(NAME (TERM ...))`.
+A refusal is `(tcalc:gslt-refused REASON DETAIL)`.
 
 **Policies.** Each operation that writes a program has a form ending in `-with`
 (`tcalc:gslt-reach-write-with`, `-query-write-with`, `-run-write-with`, `-write-with`,
@@ -5377,21 +5575,7 @@ default. The program's first line names the policies it was written under.
 | `typing` | `check-open` (`check-when-scoped` on a language with an indexed family), `check-when-scoped`, `unify`, `check` | how a guard's question "has this term this sort here" is answered (below) |
 | `search` | `raw`, `canonical`, `skip-internal`, `raw-classes`, `coverage` | what a reach program's atoms hold (below) |
 
-**Allocation.** A query may back a relation `R(world, atom)` its rules ask by allocation,
-`(allocate R)` among `RELATIONS`: the answer for a world is the atom `(nw K)`, `K` one past the
-greatest atom the world holds. No constructor of the language builds an atom, and no term in the
-module's notation denotes one, so a process holds an atom only by receiving it: an observer can
-write no name equal to it, whatever names it holds. An atom is fresh for every name a program can
-write and for every atom its world reserves, and another choice of `K` beyond them gives the same
-runs up to renaming atoms (MeTTapedia's `FreshAllocation`: `allocation_fresh`, `valid`, where the
-allocated atom is a free name fresh for the world's support and an observer is admitted with the
-support it holds). An atom has the sort of the relation's atom argument under every typing policy,
-and the operations on scopes pass it unchanged. tcalc's own unknowns would not serve: a match may
-decide an unknown, so a pattern that builds a name would unify with it. ρ with `new`
-(`RhoWithNew.module`, `rho_new_private`, `rho_new_public`, `rho_new_disclosed`,
-`rho_new_undisclosed`): an observer listening on `@0` never receives what is sent on the new name,
-and does receive what is sent on `@0`; sent as `*n` on `@0`, the name reaches a receiver as `@(*n)`,
-which is `n` by `QuoteDrop`, and COMM fires on it; without that disclosure it does not.
+For generative relations use [names in compiled rules](#names-in-compiled-rules).
 
 ### Adding a language
 
@@ -6134,8 +6318,7 @@ move of a spelling need not have a counterpart from the representative: in π, `
 `νx.x⟨x⟩` holds no `0` for that equation to act on, at any place
 (`CollectionQuotientSearch.Restrictions.Pi.closed_typed_obstruction`). So a search by
 representatives claims classes only: `canonical` and `raw-classes` agree up to class, never move by
-labelled move. On the reach cases of the admitted modules (the allocation cases `rho_new_*` aside,
-which run by representatives only) the classes reached are the same; at a given count, `canonical`
+labelled move. The admitted reach cases give the same classes. At a given count, `canonical`
 holds every class the raw search holds, and on `rho_quote_drop`, `import_quote_drop` and
 `ccs_extrusion` one more, a move sooner: from the representative a COMM fires that a spelling fires
 only after an equation move (`@(*@0)` dropped to `@0`, a restriction extruded), and the raw search
@@ -6416,7 +6599,7 @@ The process calculi and lambda modules are MeTTapedia's (`Rho`, `CCS`, `Pi`, `Am
 | `classes_*` | the coverage of the representatives' steps, sampled at classes, on ρ, π without replication under either convention, λ, Petri, CCS under either convention and `TwoRestrictions`; a class missed for `CCSScopeRule`; the coverage search refused on π with replication and on the ambients |
 | `rho_quote_drop_found`, `rho_partial` | queries: `(found)` once every target is reached, and not with a target never reached |
 | `delimited_label*` | a quoted label is one label |
-| `rho_new_*` | ρ with `new` backed by allocation: the new name stays private until disclosed, then COMM fires on it |
+| `RhoWithNew.module` | The allocation checks run directly through Transform, covering both private communication and explicit disclosure. |
 | `choice_from_instance`, `choice_from_supply`, `choice_instantiation` | choices a converse leaves open, from the instance and from the supply, and a let read backwards |
 | `unbound_name`, `relation_named_demand`, `relation_named_stage`, `reach_edges` | the modules of the reading by calls, read by steps: a name nothing binds, relations named like the reading's atoms, a relation with a cycle |
 | `refused_*` | each refusal: an import found nowhere, an export of a renamed sort used under its old name, two instances joined, an argument that lacks a declaration of its parameter's theory, a repeated field name, a shadowing telescope, a library read with no theory named, a variable at two sorts or at none, each class of the compiler |
@@ -6639,7 +6822,7 @@ WORDS)`. It evaluates no term, so an evaluator does not select it, and a
 strategy for terms may have the same name.
 
 If the theory has inferences for numbers in binary digits, two more blocks
-behind `Given` say that the machine answers these judgments.
+after `Given` describe the representation and operations.
 
 ```text
   Strategy Answers for Numbers {
@@ -6660,11 +6843,12 @@ takes digits. A constructor without an argument stands in brackets. A line of
 `Arithmetic` names a judgment and the operation that answers it. The operation
 takes the variables of the given arguments in the order in which they are
 written, and it finds the arguments that are written `_`. The operations are
-those of [Numbers in binary digits](#numbers-in-binary-digits). The inferences
-of such a judgment stay in the program, since they say what the answers are.
-Inspection shows both blocks behind the words. In
-[numbers_on_a_page.module](../tests/tcalc/numbers_on_a_page.module) two
-strategies ask the same theory with and without the machine.
+those of [Numbers in binary digits](#numbers-in-binary-digits). The
+module compiler checks the constructors, arities and input positions.
+The same transforms implement the arithmetic in either case. The
+annotations do not install a second arithmetic evaluator. Selecting
+only the first answer remains a separate observation that the space
+compiler cannot yet supply.
 
 For recursive data, mark each field that must itself contain a value. The
 following strategy returns a pair after visiting its right field and then

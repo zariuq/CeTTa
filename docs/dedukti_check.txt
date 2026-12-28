@@ -3,7 +3,14 @@ Checking Dedukti files by the definition of Dedukti's logic
 
   make proof-checkers
   ./cetta --no-results --lang petta tools/check_dedukti.metta \
-        [--folder DIR]... [--budget N] [--reader NAME] PROGRAM FILE...
+        [--folder DIR]... [--budget N] [--retry-budget N] [--reader NAME]
+        [--arity MODE] [--left-linear BOOL] [--type-lhs BOOL]
+        [--guards MODE] [--roots MODE] PROGRAM FILE...
+
+The default budget is 1,000,000,000 units per question. If the first
+search leaves the question open, the second search may use up to 100,000
+units from the remaining budget. Set --retry-budget N to change this
+limit or use zero to disable the retry. Exhaustion leaves a question open.
 
 make proof-checkers builds ./cetta, the compiled logic in
 runtime/checkers/dedukti.tcalc, and its stored readers beside it.
@@ -12,11 +19,17 @@ FILE is a Dedukti file with the ending .dk. A module that it requires, or a
 name of which it uses, is read first, from the folder of the file or from a DIR.
 Dedukti itself does not have to be installed.
 
-PROGRAM is the definition of Dedukti's logic, compiled to a program of
-Transform: runtime/checkers/dedukti.tcalc. The definition is a list of
-inferences, langdef/dedukti/DeduktiComputation.module with the file that it
-imports. Every step of a proof is checked by this program. The machine that
-runs it has no rule of Dedukti, so another definition gives another checker.
+PROGRAM selects a compiled definition of the judgments. The usual one
+is runtime/checkers/dedukti.tcalc, from DeduktiComputation.module and
+DeduktiLogic.module. DeduktiProfiles.module supplies two alternatives.
+Each uses the same interpretation of typing and conversion. The choice
+of program is explicit because eta changes the equations of the logic.
+The command make dedukti-profiles builds all three and the two readers.
+
+  ./cetta --no-results --lang petta tools/check_dedukti.metta \
+        --type-lhs true runtime/checkers/dedukti-patterns.tcalc FILE
+  ./cetta --no-results --lang petta tools/check_dedukti.metta \
+        runtime/checkers/dedukti-eta.tcalc FILE
 
 What is asked
 -------------
@@ -144,21 +157,80 @@ second search has a bound, and an entry that it does not decide ends Undecided.
 This happens to wrong equations between large sums, for instance if one has
 thirty parts and the other one of them twice.
 
+Restrictions on rewrite patterns
+--------------------------------
+
+--arity strict checks every use of a pattern variable on the right. It
+must have at least as many arguments as in the pattern. With the default
+--arity functional, a variable can also stand for a partial application.
+
+--left-linear true permits a variable at most once in the pattern. The
+default is false. Bracket conditions do not bind pattern variables.
+Two anonymous places are distinct. These checks use the scoped names in
+the original rule before expansion of any associative sum. Each option
+can appear once. All admitted rules still undergo ordinary type checking.
+
+The default --guards conditional asks for equality at a bracket {t}
+when the rule fires. With --guards checked, the pattern and eta
+programs can also report a circular dependency between a bracket
+and the type of a pattern variable. For an explicit evaluation or
+a comparison of different terms they can exhibit an unsatisfied
+bracket on the application under inspection. Earlier brackets and
+the other matching premises must hold. A successful alternative
+firing takes precedence over that diagnostic. #INFER and evaluation
+with zero steps only ask for the type. This check does not inspect
+every subterm that an evaluator with a particular strategy may visit.
+
+The default --roots all keeps all equations. With --roots first a
+definition takes priority over an equation for the same bare
+constant. Otherwise the earliest such equation wins. All equations
+still undergo the preservation check, including the shadowed ones.
+The table is local to the file and its imports. Patterns with arguments
+retain their matching premises and alternatives. For example, with
+
+  def A : Type. [] A --> Bool. [] A --> Nat.
+
+the first policy computes A as Bool. The all policy makes Bool and
+Nat convertible through A. Neither policy checks confluence of arbitrary
+rules. A negative answer under first is relative to that policy.
+
+For --type-lhs true use dedukti-patterns.tcalc or dedukti-eta.tcalc.
+The default is false. The program first derives the type constraints
+of the pattern. It can then identify conflicting rigid heads, a
+required bound name missing on one side, conflicting requirements
+of a repeated variable, or a cycle of strict occurrences. The latter
+uses only symbols which cannot acquire rewrite rules. Under confluence
+a cycle excludes solutions with normal forms. For example, r --> s r
+can satisfy r = s r with a fixed s, but r has no normal form. The
+optional check excludes that circular dependency. Two arguments
+of one domain can be specialized to the same fresh variable. A rule
+with a detected conflict is refused. Otherwise the ordinary type
+preservation question still has to succeed. This is a conservative
+search for conflicts. Failure to find one does not prove that the
+pattern has an instance. Exhaustion leaves the question open.
+
+The eta program also permits function eta. A contraction requires a
+neutral function of product type, agreement of the domains and the
+fresh argument itself as the last argument. The function must be
+independent of that argument. The program can contract several nested
+abstractions. The two other programs retain the original intensional
+comparison. Selecting --arity functional alone never enables eta.
+
 Where Dedukti says something else
 ---------------------------------
 
 Comparison is against Dedukti's main branch (which supports require; release
 2.7 does not, and miscomputes nonlinear variables under binders).
 
-Dedukti refuses some files that are accepted here. In each case the rules keep
-types by the definition.
+The profiles differ in the checks they request and the equations they use.
+The following comparisons concern the default settings.
 
   Places {t}     A place {t} in a pattern says when the rule fires. If
                  something else stands there, Dedukti ends with an error, and
                  here the rule does not fire. The place needs no type of its
                  own here.
-  Arguments      The right side of a rule may use a variable with fewer
-                 arguments than the left side. It stands for a function there.
+  Arguments      Unless --arity strict is selected, the right side may
+                 use a pattern variable with fewer arguments.
   Blanks         A vertical tab and a form feed are blanks here. Dedukti knows
                  only the space, the tab and the ends of lines.
   Two results    If two rules apply to one term, it is equal to both results.
@@ -175,11 +247,64 @@ One kind of file is refused here and not always by Dedukti: a rule c --> r for a
 c that is associative and commutative. Dedukti forbids it, too, but says so only
 when c is used.
 
-The folders tests and examples of Dedukti have 232 files. dk accepts 134 of them
-as they stand. All of these are accepted here, too. The largest is
-examples/church.dk, which compares two numerals of a million applications: it
-needs 1.1 GB of memory, and the others need little. Thirteen files that dk
-refuses are accepted for one of the reasons above.
+A comparison on commit b828866 took 232 files from tests and examples.
+With no object files and no additional search paths, dk accepted 134.
+With the default Transform reader and --retry-budget 25600000 the
+derived checker accepted those 134 and 20 others, refused 64 and
+reported 14 missing imports. Seven of the extra acceptances used
+imports that the checker can read directly from source.
+
+For the comparison with dependencies, compile importable modules with
+dk check -e and add the module's own folder to the dk load path. Give
+both checkers tests/LIB for the ordinary tests, tests/meta for meta_files
+and tests/universo/theory for the universo tests. Now dk accepts 148.
+The derived checker accepts all 148 and 13 others, refuses 69 and leaves
+two files unread because the modules toto and prod are absent.
+
+Run both comparisons from the project root using the reference dk
+executable built from the same Dedukti checkout.
+
+  python3 tests/dedukti/compare_dk.py DEDUKTI --dk DK --retry-budget 25600000
+  python3 tests/dedukti/compare_dk.py DEDUKTI --dk DK --retry-budget 25600000 --isolated
+
+The script stages only the input texts in a temporary directory. It
+writes a JSON record per file and prints the counts separately. It
+returns 1 on differing decisions and 2 for incomplete comparisons,
+including missing imports. A missing import gives no refusal credit.
+
+The upstream test driver also registers calls with particular flags.
+The following comparison runs its literal check registrations in order,
+including repeated files. It checks the reference error codes. It uses
+--arity strict except where dk requests --eta, and --left-linear true
+where dk requests --ll. It uses the pattern program unless dk requests
+--eta, in which case it uses the eta program. It selects --guards checked
+and --roots first. Each can be changed independently for comparison.
+The record carries both sets of
+options, the profile, the input digest and the selected program digest.
+Import folders are supplied to both. Use --pattern-program and
+--eta-program to give alternative builds of these profiles.
+
+  python3 tests/dedukti/compare_dk.py DEDUKTI --dk DK --retry-budget 32000000 --reference-suite
+
+On b828866 there are 205 registrations over 203 files. Both checkers
+accepted 117 invocations and refused 87. These include all 27 uses of
+--type-lhs and all four uses of --eta. One file requires module toto.
+Both checkers reported that the module was missing. The driver records
+same_missing_import only if both diagnostics name the same module.
+It still returns 2 for the incomplete comparison. Both readers gave
+identical verdicts and question counts across all three comparisons.
+
+The comparison applies the flags of each registered invocation. Applying
+eta to other files can also change the result. For example, an explicit
+eta expansion in EtaInConstraints_MoreEta_183.dk lets the eta program
+use the equality obtained under the binder. The reference refuses this
+rule with either setting. Both default checkers refuse it.
+
+The negative Church numeral example compares powers of two at different
+exponents. It remains undecided at the default retry limit and is refused
+with 25600000 on the base program and 32000000 on the pattern program.
+A larger search can use much more memory.
+A divergent alternative may still leave a question undecided.
 
 What a verdict rests on
 -----------------------
@@ -210,5 +335,15 @@ says that a term keeps its type when it is computed. That the machine and the
 compilation do what the definition says, and that the reader gives the entries
 of the file, is tested and not proved.
 
-make test-dedukti-computed-kernel tests all of it, and
+DeduktiComputationSource/BracketAnswers.lean connects the answer about
+a rule to an actual match. The supplied arguments may become equal to
+the bracket terms through conversion. Under the typing laws of the later
+signature, completing a partly supplied match preserves its type.
+GSLT/Dedukti/ConstantPriority.lean gives an exact criterion for restoring
+all equations without changing conversion and a counterexample when
+it fails. Its orthogonality result covers bare rules with closed right
+sides and closed definitions.
+
+make test-dedukti-profiles tests the options and source mutations.
+make test-dedukti-computed-kernel tests the main program, and
 make test-dedukti-reader-growth that the memory to read a file grows with it.

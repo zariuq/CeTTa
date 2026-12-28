@@ -18,8 +18,11 @@ class SpaceTests(unittest.TestCase):
             self.assertEqual(engine.eval("(match &self executed yes)").to_python(), [])
 
     def test_pattern_bindings_and_explicit_template(self):
-        for language in ("petta", "he"):
+        for language in ("petta", "he", "relay"):
             with self.subTest(language=language), Engine(language=language) as engine:
+                # Relay's default observer counts occurrences without
+                # prescribing the order in which the branches are read.
+                check_rows = self.assertCountEqual if language == "relay" else self.assertEqual
                 space = engine.new_space()
                 for value in (1, 2, 2):
                     space.add_atom(engine.expression(Symbol("row"), value))
@@ -27,13 +30,26 @@ class SpaceTests(unittest.TestCase):
                 pattern = engine.expression(Symbol("row"), x)
                 with space.match(pattern) as query:
                     answers = list(query)
-                self.assertEqual([a.bindings[x].to_python() for a in answers], [1, 2, 2])
+                check_rows([(a.to_python(), a.bindings[x].to_python()) for a in answers],
+                           [((Symbol("row"), n), n) for n in (1, 2, 2)])
                 with space.match(pattern, engine.symbol("hit")) as query:
                     answers = list(query)
-                self.assertEqual([a.bindings[x].to_python() for a in answers], [1, 2, 2])
+                check_rows([a.bindings[x].to_python() for a in answers], [1, 2, 2])
                 self.assertEqual([a.to_python() for a in answers], [Symbol("hit")] * 3)
                 with space.match("(row $x)", "(+ $x 10)") as query:
-                    self.assertEqual(query.to_python(), [11, 12, 12])
+                    check_rows(query.to_python(), [11, 12, 12])
+
+    def test_relay_read_and_explicit_call(self):
+        with Engine(language="relay") as engine:
+            engine.run("(= (row $x) (add-atom &self (executed $x)))")
+            space = engine.new_space()
+            space.add_atom(engine.parse("(row 42)"))
+            with space.match("(row $x)") as query:
+                self.assertEqual(query.to_python(), [(Symbol("row"), 42)])
+            self.assertEqual(engine.eval("(match &self (executed $x) $x)").to_python(), [])
+            with space.match("(row $x)", "(row $x)") as query:
+                self.assertEqual(query.to_python(), [()])
+            self.assertEqual(engine.eval("(match &self (executed $x) $x)").to_python(), [42])
 
     def test_repeated_and_distinct_variables(self):
         with Engine() as engine:

@@ -29,6 +29,15 @@ bool cetta_u64_index_copy(CettaU64Index *to, const CettaU64Index *from) {
     return ready;
 }
 
+size_t cetta_u64_index_bytes(const CettaU64Index *index) {
+    if (!index) return 0;
+    size_t bytes = cetta_gslt_u32_index_bytes_v1(&index->prefixes) +
+                   index->capacity * sizeof(*index->branches);
+    for (uint32_t i = 0; i < index->length; ++i)
+        bytes += cetta_gslt_u32_index_bytes_v1(&index->branches[i]);
+    return bytes;
+}
+
 bool cetta_u64_index_find(const CettaU64Index *index, uint64_t key, uint32_t *value) {
     uint32_t branch;
     return index && cetta_gslt_u32_index_find_v1(&index->prefixes, (uint32_t)(key >> 32), &branch) &&

@@ -1,0 +1,20 @@
+; The same family supplies two different facts. Their positions in
+; the question's context can differ from their order of introduction.
+; Each answer must cite the fact about that input.
+(budget 10000)
+(native-binder lam)
+(result-sort "P" "Sort")
+(result-sort "a" "P")
+(result-sort "b" "P")
+(result-sort "c" "P")
+(mode image (in 0) (out 1) (sorts "P" "P"))
+(family Map image)
+(mode pick (in 0) (out 1) (sorts "P" "P"))
+(infer selects (($x "P") ($y "P"))
+  (with (Map ("b") ("b")) (with (Map ("a") ("a")) (image $x $y)))
+  --- (pick $x $y))
+(query pick ("a"))
+(query pick ("b"))
+(query pick ("c"))
+(query (pick ("a") ("b")))
+(query (pick ("b") ("b")))

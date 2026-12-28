@@ -24,6 +24,7 @@ Atom *pl_stream_culprit(Pl *, Atom *x, bool input);
 /* A stream for output, as the first argument of format/3 can be one. */
 Stream *pl_output_stream(Pl *, Atom *x);
 /* WHY is an errno. */
+bool pl_io_error(Pl *, Atom *source, Name operation, int why);
 bool pl_stream_error(Pl *, Stream *, Name operation, int why);
 
 /* A read begins. If it does not TAKE what it finds, it only looks at it. */
@@ -35,6 +36,8 @@ bool pl_put_bytes(Pl *, Stream *, const char *, size_t);
 /* The text goes out even after an error, which it precedes, and is dropped. */
 bool pl_finish_text(Pl *, Stream *, PlText *, bool ok);
 bool pl_flush(Pl *, Stream *);
+bool pl_command_pipe(Pl *, Name command, Atom *source, Stream *);
+void pl_pipe_closed(Pl *, const PlCall *, uint64_t id);
 
 /* ISO looks at a whole list of options before any of them. */
 bool pl_whole_options(Pl *, Atom *);

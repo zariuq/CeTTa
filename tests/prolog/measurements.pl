@@ -47,6 +47,31 @@ law(( numlist(1, 20000, L), call_time(last(L, _), D1), get_dict(inferences, D1, 
      ( N > 10000, N < 100000 -> R = right ; R = N ) ), R, [right]).
 
 /* All that the program has used. */
+law(( member(Key, [global_stack,local_stack,trail]),
+      statistics(Key,[Used,Free]), integer(Used), integer(Free), Used>=0, Free>=0 ),
+    Key,[global_stack,local_stack,trail]).
+law(( statistics(stacks,[G,L]), G>0, L>0, statistics(trail,T), statistics(trailused,U),
+      T>=0, U>=0 ), x,[x]).
+
+% After a full collection a discarded value no longer takes global
+% space. The same value needed by a later goal remains in the graph.
+space(T,G) :- garbage_collect, statistics(trailused,T), statistics(globalused,G).
+delta(T,G,X,Y) :- space(A,B), X is A-T, Y is B-G.
+discard(V,N,X,Y) :- space(T,G), length(V,N), delta(T,G,X,Y), !.
+discard(_,_,_,_) :- fail.
+retain(V,N,X,Y) :- space(T,G), length(V,N), delta(T,G,X,Y), length(V,N), !.
+retain(_,_,_,_) :- fail.
+compare_space :-
+    discard(_,1,T,G), discard(_,10000,T1,G1),
+    retain(_,1,U,H), retain(_,10000,U1,H1),
+    T1=<T, G1=<G, U1>=U, H1>H, H1>G1.
+law(compare_space, x, [x]).
+law(( statistics(local_shifts,X), deep_choices(256), statistics(local_shifts,Y),
+      garbage_collect,statistics(local_shifts,Z), X=<Y, Y=<Z ), x,[x]).
+deep_choices(0) :- !.
+deep_choices(N) :- M is N-1, deep_choices(M), !.
+deep_choices(_) :- fail.
+
 law(( statistics(D), get_dict(data, D, C), get_dict(time, D, T), get_dict(stacks, D, S), findall(K,
      ( member(K, [atoms, modules, predicates]), get_dict(K, C, V), integer(V), V > 0 ), Ks),
      keys(T, Ts), get_dict(total, S, _), is_dict(D, Tag) ), [Tag, Ks, Ts],

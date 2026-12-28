@@ -1,4 +1,6 @@
-"(Error (domain_error (function_input_arities make (1)) 2) none)"
+"(Error (domain_error (function_input_arities make-one (1)) 2) none)"
+()
+"(make 7 2)"
 ()
 9
 (ran)

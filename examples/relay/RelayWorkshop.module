@@ -1,0 +1,103 @@
+-- Higher-order request workshop guest plus distinct control theory
+-- for dynamic GSLT hosting, proof discovery, and cross-theory replay in Relay.
+--
+-- Related pair (shared syntax, static scoping, and Done/Let/Then execution):
+--   EchoService : Fetch(q, ^r. k[r]) replies with q itself.
+--   BumpService : Fetch(q, ^r. k[r]) replies with Succ(q).
+-- Distinct control (disjoint sorts, constructors, and judgments):
+--   FlagControl : two-state Flag / Cmd language with Toggle binder and Halt.
+Module RelayWorkshop {
+
+  Theory PlanBase() {
+    Types { Val; Plan; }
+    Terms {
+      Zero . |- "zero" : Val;
+      Succ . n:Val |- "succ" n : Val;
+      Pair . a:Val, b:Val |- "pair" a b : Val;
+      Done . a:Val |- "done" a : Plan;
+      Abort . |- "abort" : Plan;
+      Let . a:Val, ^x.k:[Val -> Plan] |- "let" a k : Plan;
+      Fetch . q:Val, ^r.k:[Val -> Plan] |- "fetch" q k : Plan;
+      Then . p:Plan, ^x.k:[Val -> Plan] |- "then" p k : Plan;
+    }
+    Judgments {
+      val(Val);
+      valid(Plan);
+      exec(Plan) -> (Val);
+    }
+    Inferences {
+      ValZero . |- val("Zero");
+      ValSucc . n:Val | val(n) |- val("Succ"(n));
+      ValPair . a:Val, b:Val | val(a), val(b) |- val("Pair"(a,b));
+
+      ValidDone . a:Val | val(a) |- valid("Done"(a));
+      ValidAbort . |- valid("Abort");
+      ValidLet . a:Val, k:Val -> Plan |
+        val(a), fresh x:Val in {with val(x) in {valid(?k[x])}}
+        |- valid("Let"(a,^x.?k[x]));
+      ValidFetch . q:Val, k:Val -> Plan |
+        val(q), fresh r:Val in {with val(r) in {valid(?k[r])}}
+        |- valid("Fetch"(q,^r.?k[r]));
+      ValidThen . p:Plan, k:Val -> Plan |
+        valid(p), fresh x:Val in {with val(x) in {valid(?k[x])}}
+        |- valid("Then"(p,^x.?k[x]));
+
+      ExecDone . a:Val | val(a) |- exec("Done"(a),a);
+      ExecLet . a:Val, k:Val -> Plan, v:Val |
+        val(a), exec(?k[a],v) |- exec("Let"(a,^x.?k[x]),v);
+      ExecThen . p:Plan, k:Val -> Plan, a:Val, v:Val |
+        exec(p,a), exec(?k[a],v) |- exec("Then"(p,^x.?k[x]),v);
+    }
+  }
+
+  -- Related guest 1: Fetch answers query q directly with q.
+  Theory EchoService() {
+    PlanBase()
+    Inferences {
+      ExecFetch . q:Val, k:Val -> Plan, v:Val |
+        val(q), exec(?k[q],v) |- exec("Fetch"(q,^r.?k[r]),v);
+    }
+  }
+
+  -- Related guest 2: Fetch answers query q with Succ(q).
+  Theory BumpService() {
+    PlanBase()
+    Inferences {
+      ExecFetch . q:Val, k:Val -> Plan, v:Val |
+        val(q), exec(?k["Succ"(q)],v) |- exec("Fetch"(q,^r.?k[r]),v);
+    }
+  }
+
+  -- Distinct control guest: disjoint sorts, constructors, and judgments.
+  Theory FlagControl() {
+    Types { Flag; Cmd; }
+    Terms {
+      Off . |- "off" : Flag;
+      On . |- "on" : Flag;
+      Emit . f:Flag |- "emit" f : Cmd;
+      Toggle . f:Flag, ^x.k:[Flag -> Cmd] |- "toggle" f k : Cmd;
+      Halt . |- "halt" : Cmd;
+    }
+    Judgments {
+      flagVal(Flag);
+      wellCmd(Cmd);
+      runCmd(Cmd) -> (Flag);
+    }
+    Inferences {
+      FlagOff . |- flagVal("Off");
+      FlagOn . |- flagVal("On");
+
+      WellEmit . f:Flag | flagVal(f) |- wellCmd("Emit"(f));
+      WellToggle . f:Flag, k:Flag -> Cmd |
+        flagVal(f), fresh x:Flag in {with flagVal(x) in {wellCmd(?k[x])}}
+        |- wellCmd("Toggle"(f,^x.?k[x]));
+      WellHalt . |- wellCmd("Halt");
+
+      RunEmit . f:Flag | flagVal(f) |- runCmd("Emit"(f),f);
+      RunToggleOff . k:Flag -> Cmd, r:Flag |
+        runCmd(?k["On"],r) |- runCmd("Toggle"("Off",^x.?k[x]),r);
+      RunToggleOn . k:Flag -> Cmd, r:Flag |
+        runCmd(?k["Off"],r) |- runCmd("Toggle"("On",^x.?k[x]),r);
+    }
+  }
+}

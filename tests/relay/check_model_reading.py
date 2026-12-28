@@ -1,12 +1,19 @@
 import argparse
+from itertools import count
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from relay_theories import compile_sources
+from check_contextual_checkers import judge
+
+sys.path.insert(0, str(ROOT / "tests/tcalc"))
+from transform_program import compile_module
 
 
 def run(binary, src):
@@ -42,7 +49,24 @@ def transport(binary):
 
     bad = [send.replace(push, pull), reflect.replace(pull, push),
            uniform.replace("x y", "x x"), send.replace(worlds, '("Original") ("Smaller") ("Image")')]
-    check(binary, top + "".join(map(dispatch, [send, reflect, uniform, *bad])),
+    questions = [send, reflect, uniform, *bad]
+    # Exercise the ordinary executable separately from article reconstruction.
+    # Rule labels identify the source for people. Firing must be independent
+    # of those labels, even for a hypothesis below two binders.
+    with TemporaryDirectory() as work:
+        image = Path(work) / "Example.tcalc"
+        program = compile_module(binary, Path(work), path, "Example")
+        numbers = count()
+        indexed, changed = re.subn(r'(?m)^\(transform "(?:[^"\\]|\\.)*"',
+                                   lambda _: f'(transform "r{next(numbers)}"', program)
+        assert changed == program.count("(transform ") > 0
+        for text in (program, indexed):
+            image.write_text(text)
+            for i, q in enumerate(questions):
+                result = judge(binary, image, f"(goal {q} (@ (accepted)))\n", 5000000)
+                assert result is (i < 3), (q, result)
+
+    check(binary, top + "".join(map(dispatch, questions)),
           *(["(Checked T)"] * 3 + ["(NotDerived T)"] * len(bad)))
     # Replay across processes with the goal independently supplied.
     receipt, = run(binary, top + f"""

@@ -242,6 +242,8 @@
 (= (pres:text-cps (bnf-v1:text-cons $c $r)) (let $rest (pres:text-cps $r) (cons-atom $c $rest)))
 
 (= (pres:leaf var (pres:tok $c (bnf-v1:text-cons 36 $r))) (cs:var (pres:text $r)))
+(= (pres:leaf quoted-var (pres:tok $c (bnf-v1:text-cons 36 (bnf-v1:text-cons 96 $r))))
+   (cs:var (str:from-codepoints (pres:unbackquote $r))))
 (= (pres:leaf name (pres:tok $c $t)) (str:string->symbol (pres:text $t)))
 (= (pres:leaf quoted (pres:tok $c (bnf-v1:text-cons 96 $r)))
    (str:string->symbol (str:from-codepoints (pres:unbackquote $r))))

@@ -414,6 +414,7 @@ static bool try_nested(CettaParallelWorker *worker, void *task, void *user) {
     assert(!cetta_parallel_executor_init(&nested, &config));
     config.prefer_persistent_workers = false;
     assert(!cetta_parallel_executor_init(&nested, &config));
+    assert(!cetta_parallel_executor_start(task));
     assert(!cetta_parallel_executor_run(task));
     return true;
 }
@@ -728,6 +729,26 @@ int main(int argc, char **argv) {
     assert_episode_completed(&empty_episode, 0u);
     cetta_parallel_executor_free(&empty_executor);
     episode_free(&empty_episode);
+
+    /* The worker needs the caller's reply before it can finish. */
+    Episode concurrent;
+    CettaParallelExecutor async;
+    episode_init(&concurrent, true);
+    config = episode_config(&concurrent, 2u);
+    assert(cetta_parallel_executor_init(&async, &config));
+    assert(!cetta_parallel_executor_join(&async));
+    assert(cetta_parallel_executor_push(&async, &concurrent));
+    assert(cetta_parallel_executor_start(&async));
+    assert(episode_wait_started(&concurrent, 5));
+    assert(!cetta_parallel_executor_start(&async));
+    assert(!cetta_parallel_executor_run(&async));
+    assert(cetta_parallel_executor_push(&async, &concurrent));
+    episode_release(&concurrent);
+    assert(cetta_parallel_executor_join(&async));
+    assert(!cetta_parallel_executor_join(&async));
+    assert_episode_completed(&concurrent, 2u);
+    cetta_parallel_executor_free(&async);
+    episode_free(&concurrent);
 
     episode_init(&first_episode, true);
     config = episode_config(&first_episode, 1u);

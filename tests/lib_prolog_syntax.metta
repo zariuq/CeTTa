@@ -31,3 +31,10 @@
             $old
             (prolog:compound (+ $old 1))))
     (quote $old))
+; Conditions travel with their own occurrences, even for a constant.
+!(prolog:query (quote undefined) (quote ok))
+!(prolog:query (quote (put_attr $x sample chosen)) (quote ($x $x)))
+!(prolog:query
+    (quote (, (prolog:compound (member $s (true undefined true)))
+              (prolog:compound (call $s))))
+    (quote ok))

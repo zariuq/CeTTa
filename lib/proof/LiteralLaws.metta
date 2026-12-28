@@ -99,12 +99,11 @@
   (have fuelStep
     ((y Nat) (hy (R Bool.true (ltP 0 y))) (fuel Nat) (x Nat) (hf (ltP x (Nat.succ fuel))) (h (R Bool.true (leP y x))))
     (ltP (Nat.sub x y) fuel)
-    (Nat.lt_of_lt_of_le (Nat.sub x y) x fuel
-      (Nat.div_rec_lemma x y (And.intro (ltP 0 y) (leP y x) hy h)) (Nat.le_of_lt_succ x fuel hf))))))
+    (Nat.div_rec_fuel_lemma x y fuel hy h hf)))))
 
-; The step of the recursion as Lean compiles it, for a given result of the
-; two branches. The recursive call takes a proof that uses hf as it is, while
-; the library's lemma first turns succ fuel into fuel + 1.
+; Use the same decrease lemma as the exported definition. An export
+; may contain its statement alone and omit the lemmas used to prove it.
+; Its type still has to check, including succ fuel against fuel + 1.
 (= (literal:compiled-step $then $else) (quote
   (fun y Nat (fun hy (lt zero y) (fun fuel Nat (fun f (below fuel) (fun x Nat (fun hf (lt x fuel)
     ((at Nat.div.go.match_1 (1)) x
@@ -117,8 +116,7 @@
       f)))))))))
 (= (literal:recursive-call) (quote
   ((proj PProd 0 f) (minus x y)
-    (Nat.lt_of_lt_of_le (minus x y) x fuel
-      (Nat.div_rec_lemma x y (And.intro (lt zero y) (le y x) hy h)) (Nat.le_of_lt_succ x fuel hf)))))
+    (Nat.div_rec_fuel_lemma x y fuel hy h hf))))
 
 (= (literal:go-type) (quote
   (all y Nat (all hy (R Bool.true (ltP 0 y)) (all fuel Nat (all x Nat (all hf (ltP x fuel) Nat)))))))

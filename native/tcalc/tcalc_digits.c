@@ -126,6 +126,24 @@ size_t tc_digits_of(const TcTerms *t, TcTerm number) {
  * There the hash has decided on the last one, since BASE x and BASE x + 1 differ. */
 static TcTerm known_number(const TcTerms *t, uint64_t hash, uint32_t count, const uint64_t *word, TcTerm half) {
     uint32_t h = slot_hash(hash);
+    if (t->compact_index) {
+        size_t mask = t->bucket_count - 1u, bi = cetta_mam_b10_home(h, t->bucket_count);
+        uint16_t tag = cetta_mam_b10_filter_tag(h);
+        for (size_t step = 0; step < t->bucket_count; ++step, bi = (bi + 1u) & mask) {
+            const CettaMamBucket10 *b = t->buckets + bi;
+            uint8_t cnt = 0;
+            for (uint32_t m = cetta_mam_b10_match_mask10(b, tag, &cnt); m; m &= m - 1u) {
+                TcTerm id = b->slot[cetta_mam_b10_ctz10(m)];
+                if (!tc_is_number(t, id)) continue;
+                const Number *n = entry_of(t, id);
+                if (n->hash != hash || n->count != count) continue;
+                if (half && n->half ? n->half == half : same_digits(digits_of(n), word, half ? count - 1 : count))
+                    return id;
+            }
+            if (!cetta_mam_b10_overflow(b)) break;
+        }
+        return 0;
+    }
     for (size_t i = h & (t->slots - 1); t->slot[i]; i = (i + 1) & (t->slots - 1)) {
         TcTerm id = (TcTerm)t->slot[i];
         if ((uint32_t)(t->slot[i] >> 32) != h || !tc_is_number(t, id)) continue;
@@ -321,7 +339,7 @@ static bool is_name(const TcTerms *t, TcTerm term) {
 }
 
 bool tc_digits_declare(TcTerms *t, TcTerm zero, TcTerm even, TcTerm odd) {
-    if (!zero || !even || !odd || t->failed) return false;
+    if (!zero || !even || !odd || t->failed || t->inline_small) return false;
     bool list = tc_kind(t, zero) == TC_EXPRESSION && tc_length(t, zero) == 1 &&
                 tc_kind(t, tc_item(t, zero, 0)) == TC_STRING;
     TcTerm name = list ? tc_item(t, zero, 0) : zero;

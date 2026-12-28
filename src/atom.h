@@ -213,6 +213,16 @@ typedef enum {
     CETTA_INTERNAL_TAG_TCALC_APPLY = 24,
     CETTA_INTERNAL_TAG_TCALC_QUOTE = 25,
     CETTA_INTERNAL_TAG_TCALC_ACTIVATE = 26,
+    /* Compiled lexical-place lambda templates, slot references inside
+     * templates, and machine-local in-flight place closures
+     * (petta_places.h).  Slot references and template descriptors are
+     * immutable structural data inside compiled callables, disjoint from
+     * CETTA_INTERNAL_TAG_PETTA_CALLABLE_IDENTITY so ordinary expressions
+     * such as `(Lam $dom $body)` never collide with callable identity.
+     * In-flight closure markers are machine-local and non-term-stable. */
+    CETTA_INTERNAL_TAG_PETTA_PLACE_SLOT = 27,
+    CETTA_INTERNAL_TAG_PETTA_PLACE_TEMPLATE = 28,
+    CETTA_INTERNAL_TAG_PETTA_PLACE_CLOSURE = 29,
 } CettaInternalTag;
 
 static inline bool cetta_internal_tag_is_list(int64_t tag) {
@@ -227,7 +237,9 @@ static inline bool cetta_internal_tag_is_callable(int64_t tag) {
 }
 
 static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
-    if (tag >= CETTA_INTERNAL_TAG_TCALC_LAMBDA && tag <= CETTA_INTERNAL_TAG_TCALC_ACTIVATE)
+    if ((tag >= CETTA_INTERNAL_TAG_TCALC_LAMBDA && tag <= CETTA_INTERNAL_TAG_TCALC_ACTIVATE) ||
+        tag == CETTA_INTERNAL_TAG_PETTA_PLACE_SLOT ||
+        tag == CETTA_INTERNAL_TAG_PETTA_PLACE_TEMPLATE)
         return true;
     return cetta_internal_tag_is_list(tag) ||
            cetta_internal_tag_is_callable(tag) ||
@@ -1039,6 +1051,17 @@ static inline bool atom_may_hold_he_mark(const Atom *atom) {
             (atom->structural_facts & ATOM_STRUCTURAL_HAS_HE_EVALUATED) != 0u);
 }
 
+/* Pure syntax for which a representation key is exact. Includes no
+ * variables, resource identities, floating-point leaves or HE value
+ * boundaries. Unknown summaries take the general path. */
+static inline bool atom_is_exact_data(const Atom *a) {
+    const uint32_t required = ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_EXACT;
+    const uint32_t flags = ATOM_FLAG_TERM_STABLE | ATOM_FLAG_HAS_VARS |
+        ATOM_FLAG_HAS_IDENTITY_GROUNDED | ATOM_FLAG_HAS_THREAD_LOCAL_RESOURCE;
+    return a && (a->flags & flags) == ATOM_FLAG_TERM_STABLE &&
+        (a->structural_facts & (required | ATOM_STRUCTURAL_HAS_HE_EVALUATED)) == required;
+}
+
 static inline uint32_t atom_variable_bloom(const Atom *atom) {
     return atom ? atom->flags & ATOM_FLAG_VAR_BLOOM_MASK : 0u;
 }
@@ -1229,6 +1252,32 @@ bool  arena_try_init_detached(Arena *a);
 /* Reserve room for the next size bytes without advancing the allocation
  * cursor. Failure preserves existing allocations and ownership. */
 bool  arena_try_reserve(Arena *a, size_t size);
+
+/* One allocation occupies the payload rounded up to this boundary.
+ * Bounds, bump allocation and traversal must use the same stride. */
+#define CETTA_ARENA_ALIGNMENT 8u
+static inline bool arena_allocation_size(size_t payload, size_t *bytes) {
+    const size_t mask = CETTA_ARENA_ALIGNMENT - 1u;
+    if (!bytes || payload > SIZE_MAX - mask)
+        return false;
+    *bytes = (payload + mask) & ~mask;
+    return true;
+}
+
+/* Return NULL without advancing the cursor for an empty allocation or
+ * a failed request. The array form checks the product and zeroes the
+ * payload, including when a reset has made used storage available. */
+void *arena_try_alloc(Arena *a, size_t size);
+void *arena_try_calloc(Arena *a, size_t count, size_t size);
+
+/* For an exclusively held arena of initialized cells of one type,
+ * allocated separately. The owner establishes the type invariant.
+ * Check the block boundaries before visiting any cells. A visitor may
+ * release resources owned by the cell but must leave the arena fixed.
+ * Returning false from the visitor stops a valid traversal early. */
+typedef bool (*ArenaCellVisit)(void *context, void *cell);
+bool arena_visit_cells(Arena *a, size_t cell_size, ArenaCellVisit visit, void *context);
+
 /* Explicit context for transient descriptor operations. Initializers do not
  * inherit it: an arena's lifetime owner must be assigned by its owner. */
 void *arena_current_resource_scope(void);
@@ -1423,6 +1472,13 @@ inline size_t arena_mark_accounted_live_bytes(ArenaMark mark) {
 }
 
 void  arena_account_external_bytes(Arena *a, size_t size);
+/* Only plain machine integers can round-trip through a bare number.
+ * An identifier has the same arithmetic value but also carries a loan. */
+static inline bool atom_is_plain_integer(const Atom *atom) {
+    return atom && atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_INT &&
+           !(atom->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID);
+}
+
 /* Native handle identifiers retain an external owner without changing their
  * integer equality, hash, or printed representation. Only these identifiers
  * have the extended allocation; ordinary Atom layout is unchanged. */
@@ -1447,6 +1503,11 @@ Atom *atom_native_handle_identifier_tracked_with_storage(Arena *a, int64_t id,
     CettaStorageVisitor storage, size_t (*footprint)(void *));
 Atom *atom_native_handle_identifier_tracked(Arena *a, int64_t id, void *owner,
     void (*retain)(void *), void (*release)(void *), size_t (*footprint)(void *));
+/* Borrow an identifier's payload while its arena is live. Both callbacks
+ * identify the owning service. An ordinary integer has no payload. */
+void *atom_native_handle_identifier_owner(const Atom *atom,
+                                           void (*retain)(void *),
+                                           void (*release)(void *));
 /* Compare the retained authority, not just the printed integer. */
 bool atom_native_handle_identifier_matches(const Atom *atom, const void *owner,
                                            void (*retain)(void *),
@@ -1601,6 +1662,14 @@ void atom_hash_read_scope_leave(void);
  * equal to finite trees while having a different physical representation.
  * Shared expression children are memoized within this call. */
 bool atom_spread_hash(Atom *atom, uint64_t *out);
+
+/* Weight of the unfolded syntax, even if a subexpression is shared.
+ * The local charge of a node must be independent of its path. Every
+ * edge contributes its child's full weight. Input expressions form
+ * a finite DAG. Grounded graph handles count as leaves. Saturates at
+ * UINT64_MAX, including on failure to allocate traversal storage. */
+typedef uint64_t (*AtomNodeWeight)(const Atom *node);
+uint64_t atom_occurrence_weight(Atom *root, AtomNodeWeight charge);
 
 /* A hash cache of 0 means "not yet known", so every structural hash, cached
  * or not, spells a computed 0 as this word: leaves, expression folds, the
@@ -2643,6 +2712,10 @@ Atom *atom_deep_copy(Arena *dst, Atom *src);
  * preserving its internal sharing. Related exported roots still require a
  * shared session. */
 Atom *atom_deep_copy_single(Arena *dst, Atom *src);
+/* Transport a value whose only observation is its syntax. May coalesce
+ * equal exact-data subexpressions within this copy. No addresses are
+ * remembered across calls, and all other terms keep ordinary copying. */
+Atom *atom_copy_value(Arena *dst, Atom *src);
 typedef Atom *(*AtomDeepCopyResolver)(void *context, Atom *src);
 typedef Atom *(*AtomDeepCopyLeafMap)(Arena *dst, Atom *src, void *context);
 /* A fixed observation policy may expose another expression's children, or
@@ -2661,6 +2734,12 @@ Atom *atom_deep_copy_observed(Arena *dst, Atom *src,
  * inventory must be discarded before the caller rolls back dst. */
 Atom *atom_deep_copy_mapped(Arena *dst, Atom *src,
                            AtomDeepCopyLeafMap map, void *context);
+/* A temporary view of syntax with a path-independent leaf transform.
+ * Only expression edges are followed. Opaque leaves, including a partial
+ * application's evidence, are passed whole to the mapper. Its result may
+ * borrow input leaves, so all source owners must remain live until the
+ * last use of the view. A retained value needs an owning copy. */
+Atom *atom_map_syntax_view(Arena *dst, Atom *src, AtomDeepCopyLeafMap map, void *context);
 /* A multi-root copy episode.  Every call shares one source-pointer forwarding
    table, so pointer-DAG sharing is preserved across separately named roots.
    A destination-owned root is reused only when its compositional arena-closure

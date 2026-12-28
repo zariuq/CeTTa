@@ -84,6 +84,8 @@ bool tc_first_order_program(const TcTerms *terms, const ProgramView *program);
 bool tc_variadic_arrow(const TcTerms *terms, TcTerm type);
 /* Whether a check in this table of terms has met a free atom. */
 bool tc_free_atoms_met(const TcTerms *terms);
+/* Record that a check on a scratch overlay met a free atom in the base store. */
+void tc_note_free_atoms_met(TcTerms *terms);
 /* What the checks have found is kept with the table of terms, and it saves so many units. A collection takes it away, and
  * then the checks have as many units more than they are given. */
 uint64_t tc_formation_saves(const TcTerms *terms);
@@ -91,6 +93,9 @@ uint64_t tc_formation_saves(const TcTerms *terms);
 void tc_formation_repeats(TcTerms *terms);
 /* Discard all checks and refunds before a new, independent search. */
 void tc_formation_clear(TcTerms *terms);
+/* Clear accumulated formation budget credit on a scratch overlay after reset so
+ * dropping scratch terms never grants budget credit that base did not earn. */
+void tc_formation_clear_credit(TcTerms *terms);
 TcDecision tc_block_type(TcTerms *terms, TcTerm type, TcTerm block, TcTerm *body_type,
                          uint64_t *remaining);
 /* With no argument, the range is read under a binder. With an argument,

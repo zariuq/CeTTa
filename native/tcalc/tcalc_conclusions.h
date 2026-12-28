@@ -21,13 +21,15 @@
 typedef struct TcConclusions TcConclusions;
 
 /* What a term has outermost, at all values of its unknowns: an operation, or
- * zero for a tuple, with so many arguments, which stand in the table from
- * `items` on, or this term as a whole. Where nothing is given, a term with
+ * zero for a tuple, with so many arguments, located by term and starting
+ * position, or this term as a whole. Where nothing is given, a term with
  * another head can come to stand there. */
+typedef struct { TcTerm term; uint32_t first; } TcArguments;
+
 typedef struct {
   bool given;
   uint32_t what, arguments;
-  size_t items;
+  TcArguments items;
 } TcHead;
 #define TC_WHOLE_TERM UINT32_MAX /* in place of the arguments */
 

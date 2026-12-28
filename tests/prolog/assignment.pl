@@ -186,6 +186,57 @@ case(string) :- string_concat("abc",X,"abcdef"), X == "def", split_string("a,b,c
 case(snapshot) :- snapshot((assertz(fact(new)),fact(new))), \+ fact(new).
 case(transaction) :- transaction((assertz(fact(tnew)),fact(tnew))), retract(fact(tnew)).
 case(concurrent) :- concurrent_and(member(X,[1,2]),Y is X*2,[threads(2)]), X == 1, Y == 2.
+case(race) :-
+    first_solution(X, [(sleep(0.001), fail), first_solution(X,[X=ok],[])], [on_fail(continue)]),
+    X == ok.
+case(pinned_updates) :-
+    retractall(edited_source(_)), abolish_all_tables, assertz(edited_source(a)),
+    transaction(( engine_create(ok,assertz(edited_source(b)),E),
+                  engine_next(E,ok),engine_destroy(E),
+                  findall(X,edited_result(X),[a]) ),
+                ( findall(Y,edited_result(Y),L), msort(L,[a,b]),
+                  assertz(edited_source(c),Ref), transaction_updates([assertz(Ref)]) ),
+                update_test),
+    findall(Z,edited_result(Z),F),msort(F,[a,b,c]).
+case(restore_updates) :-
+    retractall(fact(update(_))),assertz(fact(update(old)),R),
+    transaction((asserta(fact(update(one)),A),
+                 \+ transaction((erase(R),erase(A),fail)),
+                 erase(R),transaction_updates([asserta(A),erased(R)]))),
+    findall(X,fact(update(X)),[one]).
+case(flag_fork) :-
+    create_prolog_flag(fork_value,start,[local(true),type(oneof([start,after,inside]))]),
+    create_prolog_flag(fork_other,packed(left,right),[local(true),type(term)]),
+    engine_create(V, (current_prolog_flag(fork_value,U),
+                      set_prolog_flag(fork_value,inside),engine_yield(U),
+                      current_prolog_flag(fork_other,V)), E),
+    set_prolog_flag(fork_value,after), set_prolog_flag(fork_other,changed),
+    engine_next(E,start),engine_next(E,packed(left,right)),engine_destroy(E),
+    current_prolog_flag(fork_value,after),current_prolog_flag(fork_other,changed).
+case(private_rows) :-
+    thread_local(local_event/1),
+    retractall(local_event(_)), assertz(local_event(main)),
+    engine_create(X, (assertz(local_event(child)), local_event(X)), E),
+    engine_next(E,child), engine_destroy(E), findall(A,local_event(A),[main]).
+case(retained_query) :-
+    dif(X,forbidden),
+    engine_create(answer(X,Y), (engine_fetch(Y), engine_yield(sent(Y)), X=ok), E),
+    engine_post(E,letter), engine_next(E,sent(letter)),
+    engine_next(E,answer(ok,letter)), \+ engine_next(E,_), engine_destroy(E), var(X), var(Y).
+case(retained_cleanup) :-
+    engine_create(T, setup_call_cleanup(true,(dif(T,a),engine_yield(T)),true), E),
+    engine_next(E,U), \+ (U=a), U=b, engine_destroy(E), \+ is_engine(E).
+case(retained_request) :-
+    engine_create(_, (engine_fetch(A),garbage_collect,engine_yield(answer(A)),
+                      engine_fetch(B),engine_yield(answer(B))),E),
+    engine_post(E,letter(X,X),answer(letter(U,V))), U==V, var(X), U\==X,
+    engine_post(E,done,answer(done)),engine_destroy(E).
+case(mailbox) :-
+    message_queue_create(Q),
+    thread_send_message(Q,other), thread_send_message(Q,answer(Y,Y)),
+    thread_get_message(Q,answer(A,B),[timeout(0)]), A==B, A\==Y,
+    thread_peek_message(Q,other), message_queue_property(Q,size(1)),
+    message_queue_destroy(Q).
 case(tabled) :- path(a,X), X == d.
 case(assoc) :- list_to_assoc([a-1,b-2,c-3],A), put_assoc(d,A,4,B), get_assoc(c,B,3), assoc_to_keys(B,[a,b,c,d]).
 case(nb_set) :- empty_nb_set(S), add_nb_set(a,S), add_nb_set(b,S), add_nb_set(a,S,N), N == false, findall(X,gen_nb_set(S,X),L), msort(L,[a,b]).
@@ -207,6 +258,9 @@ replace_first(T,X) :- setarg(1,T,X).
 keep(_).
 sum([],S,S).
 sum([X|Xs],A,S) :- B is A+X, sum(Xs,B,S).
+:- dynamic([edited_source/1],[incremental(true)]).
+:- table edited_result/1 as incremental.
+edited_result(X) :- edited_source(X).
 :- table path/2.
 path(X,Y) :- edge(X,Y).
 path(X,Y) :- path(X,Z), edge(Z,Y).

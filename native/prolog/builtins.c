@@ -26,6 +26,8 @@ static bool abolish(Pl *p, const PlCall *call) {
         pl_drop_import(p, pred);
         return true;
     }
+    if (pred->marks & PL_THREAD_LOCAL)
+        return pl_atom_permission(p, "modify", "thread_local_procedure", pl_owner_atom(p, pred));
     if (pred->defined && !pred->dynamic && (!pl_swi(p) || p->iso))
         return pl_atom_permission(p, "modify", "static_procedure", pl_owner_atom(p, pred));
     pl_abolish(p, pred);
@@ -76,8 +78,8 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"current_char_conversion", 2, PL_ANSWERS, .holds = pl_current_conversions},
                                          {"open", 3, PL_COMMAND, .holds = pl_open_file},
                                          {"open", 4, PL_COMMAND, .holds = pl_open_file},
-                                         {"close", 1, PL_COMMAND, .holds = pl_close_file},
-                                         {"close", 2, PL_COMMAND, .holds = pl_close_file},
+                                         {"close", 1, PL_PAUSES, .holds = pl_close_file},
+                                         {"close", 2, PL_PAUSES, .holds = pl_close_file},
                                          {"stream_property", 2, PL_ANSWERS, .holds = pl_stream_property},
                                          {"set_stream_position", 2, PL_COMMAND, .holds = pl_set_stream_position},
                                          {"current_input", 1, PL_COMMAND, .holds = pl_current_stream, .variant = true},
@@ -113,8 +115,8 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"put_byte", 2, PL_COMMAND, .holds = pl_give_character, .variant = PL_BYTE},
                                          {"put_code", 1, PL_COMMAND, .holds = pl_give_character, .variant = PL_CODE},
                                          {"put_code", 2, PL_COMMAND, .holds = pl_give_character, .variant = PL_CODE},
-                                         {"read", 1, PL_COMMAND, .holds = pl_read_term},
-                                         {"read", 2, PL_COMMAND, .holds = pl_read_term},
+                                         {"read", 1, PL_PAUSES, .holds = pl_read_term},
+                                         {"read", 2, PL_PAUSES, .holds = pl_read_term},
                                          {"write", 2},
                                          {"writeq", 2},
                                          {"write_canonical", 2},
@@ -172,6 +174,21 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"nl", 0, PL_COMMAND, .holds = pl_new_line},
                                          {"op", 3, PL_COMMAND, .holds = declare_operators}};
 enum { ISO_PREDICATES = sizeof(predicates) / sizeof(*predicates) };
+
+/* Character, code, number and atom relations require no program lookup
+ * or access to streams. Use the same signatures for recognition before a
+ * session exists and for execution once it has been opened. */
+bool pl_iso_text_relation(const char *name, size_t arity) {
+    for (size_t i = 0; i < ISO_PREDICATES; ++i) {
+        const PlSignature *s = &predicates[i];
+        if (s->arity == arity &&
+            (s->holds == pl_text_length || s->holds == pl_text_items ||
+             s->holds == pl_text_concat || s->holds == pl_text_slice ||
+             s->holds == pl_char_code) && !strcmp(s->name, name))
+            return true;
+    }
+    return false;
+}
 /* They are numbered from 1 on. Those of SWI-Prolog's profile have higher
  * numbers. FLAGGED: no user file can define it. NO_BUILTIN: it is only flagged. */
 enum { FLAGGED = 1 << 30, NO_BUILTIN = 1 << 29 };
@@ -387,7 +404,8 @@ Pred *pl_clause_access(Pl *p, Name module, Name name, unsigned arity, bool retra
     bool builtin = !(pred && pred->defined) &&
                    (retract ? pl_protected(p, name, arity) : pl_reserved(p, name, arity));
     if (builtin || (pred && pred->protected) ||
-        (pred && pred->defined && !pred->dynamic && (retract || !pl_swi(p)))) {
+        (pred && pred->defined && !pred->dynamic &&
+         (retract || !pl_swi(p) || (p->protect_static_code && !pred->clausable)))) {
         pl_permission(p, retract ? "modify" : "access",
                       retract ? "static_procedure" : "private_procedure",
                       pred ? pl_owner_indicator(p, pred) : pl_indicator(p, name, arity));

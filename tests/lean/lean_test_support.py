@@ -19,13 +19,14 @@ def prepare(binary, directory):
     program = directory / "lean.tcalc"
     subprocess.run(["make", "-s", "-f", "mk/proof_checkers.mk", f"BIN={binary}",
                     f"PROOF_CHECKER_DIR={directory}", program, program.with_suffix(".reader")],
-                   cwd=ROOT, check=True)
+                   cwd=ROOT, check=True, stdout=sys.stderr)
     return program
 
 
-def command(binary, program, path, budget, reader="transform"):
+def command(binary, program, path, budget, reader="transform", *, policy=None):
+    options = [] if policy is None else ["--policy", policy]
     return [binary, "--no-results", "--lang", "petta", "tools/check_lean_export.metta",
-            "--reader", reader, "--budget", str(budget), program, path]
+            "--reader", reader, "--budget", str(budget), *options, program, path]
 
 
 @dataclass(frozen=True)
@@ -71,7 +72,8 @@ def result(code, stdout, stderr):
             and tuple(x[0] for x in fields) == ("asked", "computed", "axioms", "aside")
             and isinstance(axioms[1], tuple) and isinstance(aside[1], tuple), record)
     label, n, *details = verdict
-    require(label == ("Stated", "Refused", "Undecided")[code] and
+    declined = label == "Declined"
+    require(label in (("Stated",), ("Refused",), ("Undecided", "Declined"))[code] and
             len(details) == (2 if code else 0), verdict)
     line, reason = None, ""
     if details:
@@ -79,7 +81,10 @@ def result(code, stdout, stderr):
         why = details[1]
         require(bool(why), verdict)
         reason = why[0] if isinstance(why, tuple) else why
-    return Result(("accepted", "refused", "undecided")[code], int(n), line, reason,
+        if declined:
+            require(isinstance(why, tuple) and len(why) == 2 and reason == "AxiomPolicy", verdict)
+    status = "declined" if declined else ("accepted", "refused", "undecided")[code]
+    return Result(status, int(n), line, reason,
                   int(asked[1]), int(computed[1]), axioms[1], aside[1])
 
 
@@ -90,17 +95,17 @@ class Reader:
         self.reader = reader
         self.program = Path(program).resolve(strict=True) if program else prepare(self.binary, self.work)
 
-    def check_file(self, path, *, timeout=120, work=10**12, program=None):
-        p = subprocess.run(command(self.binary, program or self.program, path, work, self.reader),
+    def check_file(self, path, *, timeout=120, work=10**12, program=None, policy=None):
+        p = subprocess.run(command(self.binary, program or self.program, path, work, self.reader, policy=policy),
                            cwd=ROOT, capture_output=True, timeout=timeout)
         return result(p.returncode, p.stdout, p.stderr)
 
-    def read(self, data, *, timeout=120, work=10**12, program=None):
+    def read(self, data, *, timeout=120, work=10**12, program=None, policy=None):
         with tempfile.NamedTemporaryFile(dir=self.work, suffix=".ndjson", delete=False) as f:
             f.write(data)
             path = Path(f.name)
         try:
-            return self.check_file(path, timeout=timeout, work=work, program=program)
+            return self.check_file(path, timeout=timeout, work=work, program=program, policy=policy)
         finally:
             path.unlink(missing_ok=True)
 

@@ -1,0 +1,274 @@
+"""Scoped source judgments and their computed checkers on the common compiler."""
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from check_firing_observations import alpha
+from check_core_proofs import GROUP_SIZE, PROOF_GROUPS
+from check_theories import QUESTIONS, ROOT, check, run
+from gslt2parse_schema_v1 import Symbol, parse_sexprs
+
+sys.path.insert(0, str(ROOT / "tests/tcalc"))
+from guest_derivations import forms
+
+
+SOURCE = ROOT / "langdef/relay/Dependent.module"
+EXAMPLES = ROOT / "tests/tcalc/modules/gslt/LocalFacts.module"
+TRANSLATION = ROOT / "lib/gslt/interpretation/hypotheses.metta"
+FIXTURES = {
+    "PureBinder": [
+        (True, '(has ("Lam" ("Nat") (x. x)) ("Pi" ("Nat") (x. ("Nat"))))'),
+        (False, '(has ("Lam" ("Nat") (x. x)) ("Pi" ("Nat") (x. ("Bool"))))'),
+        (True, '(has ("Lam" ("Nat") (x. ("Lam" ("Bool") (y. x)))) ("Pi" ("Nat") (x. ("Pi" ("Bool") (y. ("Nat"))))))'),
+        (False, '(has ("Zero") ("Nat"))'),
+    ],
+    "PureBinderProofs": [
+        (True, '(has ("proof:Abstract" ("Nat") (x. (h. h))) ("Lam" ("Nat") (x. x)) ("Pi" ("Nat") (x. ("Nat"))))'),
+        (False, '(has ("proof:Abstract" ("Nat") (x. (h. h))) ("Lam" ("Nat") (x. x)) ("Pi" ("Nat") (x. ("Bool"))))'),
+    ],
+    "HigherFact": [
+        (True, '(test ("Box" ("A") (x. x)) ("Box" ("A") (z. z)))'),
+        (False, '(test ("Box" ("A") (x. x)) ("Box" ("A") (z. ("A"))))'),
+        (False, '(rel ("A") (x. x))'),
+    ],
+    "HigherFactProofs": [
+        (True, '(test ("proof:Use" ("A") (x. x) (h. h)) ("Box" ("A") (x. x)) ("Box" ("A") (z. z)))'),
+        (False, '(test ("proof:Use" ("A") (x. x) (h. h)) ("Box" ("A") (x. x)) ("Box" ("A") (z. ("A"))))'),
+    ],
+    "ScopeChoice": [
+        (True, '(both ("A") ("Pair" ("A") ("B")))'),
+        (False, '(both ("A") ("Pair" ("A") ("A")))'),
+        (False, '(leak ("A") ("Pair" ("A") ("A")))'),
+        (True, '(choice ("A") ("A"))'),
+        (True, '(choice ("A") ("B"))'),
+        (False, '(note ("A") ("A"))'),
+    ],
+    "ScopeChoiceProofs": [
+        (True, '(choice ("proof:Inner" ("A") (ha. (hb. ("proof:Read" ha)))) ("A") ("A"))'),
+        (False, '(choice ("proof:Inner" ("A") (ha. (hb. ("proof:Read" ha)))) ("A") ("B"))'),
+        (True, '(choice ("proof:Inner" ("A") (ha. (hb. ("proof:Read" hb)))) ("A") ("B"))'),
+        (True, '(both ("proof:PairOf" ("A") (ha. ("proof:Read" ha)) (hb. ("proof:Read" hb))) ("A") ("Pair" ("A") ("B")))'),
+    ],
+    "NoAssumption": [
+        (True, '(ok ("A"))'),
+    ],
+    "NoAssumptionProofs": [
+        (True, '(ok ("proof:Base") ("A"))'),
+    ],
+}
+
+
+def requests(binary):
+    jobs = {}
+    groups = [(p, g) for p, stages in PROOF_GROUPS.items() for g in stages]
+    for page, group in [*groups, ("SimpleFunctions", "SimpleFunctions")]:
+        checker = page + "Proofs"
+        prefix = QUESTIONS + """
+!(import! &self syntax)
+!(import! &self article)
+"""
+        if page == "SimpleFunctions":
+            body = """!(let (Ready $send) (syntax:goals PROFILE)
+    (map-atom (across GROUP) $q (Job ($send (quote (For $q 60000))))))"""
+            pages = [page]
+        else:
+            body = """!(let* (((Ready $send) (syntax:goals PROFILE))
+        ((Ready $check) (syntax:goals CHECKER)))
+   (map-atom (across GROUP) $q
+     (let* (((Certified CHECKER $full) (article:certify PROFILE $q 60000))
+            (($head $fields) (decons-atom $full)) ($proof (car-atom $fields)))
+        (Job ($send (quote (For $q 60000))) ($check (quote (For $full 60000)))
+             ($check (quote (Infer ($head $proof) 60000)))))))"""
+            pages = [page, checker, checker]
+        [row] = run(binary, prefix + body.replace("PROFILE", page).replace("CHECKER", checker)
+                    .replace("GROUP", group))
+        [blocks] = parse_sexprs(row[1:-1])
+        assert len(blocks) == GROUP_SIZE[group], (page, group, len(blocks))
+        for label, *pair in blocks:
+            assert label == Symbol("Job")
+            for i, (name, result) in enumerate(zip(pages, pair, strict=True)):
+                assert result[:2] == (Symbol("Goal"), Symbol(name)), (page, result)
+                text = result[2].text
+                expected = True
+                if i == 2:
+                    # No statement or discovery assignments go to the
+                    # receiver. Only fresh output slots follow the proof.
+                    [(_, full, _)] = forms(pair[1][2].text)
+                    [(_, query, (_, reply))] = forms(text)
+                    expected = full[2:]
+                    slots = query[2:]
+                    assert query[:2] == full[:2] and reply == ("answer", *slots)
+                    assert len(set(slots)) == len(slots) == len(expected)
+                    assert all(isinstance(s, str) and s.startswith("$") for s in slots)
+                jobs.setdefault(name, []).append((expected, text))
+
+        if group == "ScopeJudgments":
+            [row] = run(binary, prefix + """
+!(let (Ready $send) (syntax:goals PROFILE)
+    (map-atom (scope-judgments) ($good $bad) ($send (quote (For $bad 60000)))))
+""".replace("PROFILE", page))
+            [negatives] = parse_sexprs(row[1:-1])
+            assert len(negatives) == GROUP_SIZE[group]
+            for tag, name, text in negatives:
+                assert tag == Symbol("Goal") and name == Symbol(page)
+                jobs[page].append((False, text.text))
+    # These are well-formed questions. A sort check must leave them to the logic.
+    for name, claim in (
+        ("Dependent", "(has zero Bool)"),
+        ("Dependent", "(has (fn x Nat (quote x)) (Pi y Nat (Code Nat)))"),
+        ("DependentProofs", "(has (proof:AtHome (proof:Initial Here)) zero Bool)"),
+        ("DependentProofs", "(has (proof:AtHome (proof:Initial Here)) (succ zero) Nat)"),
+        ("ExplicitPathsProofs", "(has (proof:AtHome (proof:Initial Here)) zero Bool)"),
+    ):
+        [row] = run(binary, f"""!(import! &self syntax)
+!(let (Ready $send) (syntax:goals {name}) ($send (quote (For {claim} 60000))))
+""")
+        [(tag, profile, text)] = parse_sexprs(row[1:-1])
+        assert (tag, profile) == (Symbol("Goal"), Symbol(name)), (name, row)
+        jobs[name].append((False, text.text))
+    for page, cases in FIXTURES.items():
+        jobs[page] = [(allowed, f"(goal {q} (@ (accepted)))\n") for allowed, q in cases]
+    return jobs
+
+
+def boundaries(binary):
+    return check(binary, """!(import! &self syntax)
+(= (ask $name $q $b)
+   (let (Ready $emit) (syntax:goals $name)
+       ($emit (quote (For $q $b)))))
+!(ask Dependent (quote (widens Local_Empty Local_Empty)) 5000)
+!(ask DependentProofs (quote (widens (proof:AtHomeInclusion (proof:SameShape Here Bogus)) Bogus Bogus)) 5000)
+!(ask DependentProofs (quote (has (proof:AtHome (proof:Initial Here)) zero Local_Empty)) 5000)
+!(ask DependentProofs (quote (has (proof:AtHome (proof:Initial Here)) zero Nat)) 1)
+!(ask Dependent (quote (has zero Nat)) 0)
+!(ask Dependent (quote (has $open Nat)) 2000)
+!(ask Dependent (quote (Local_call_has Local_Empty zero Nat)) 2000)
+!(ask Dependent (quote (has zero)) 2000)
+!(syntax:goals Unknown)
+!(let (Ready $send) (syntax:goals DependentProofs) ($send (quote (Infer (has $input) 5000))))
+!(let (Ready $send) (syntax:goals DependentProofs) ($send (quote (Infer (has zero Nat) 5000))))
+""", '(Rejected (Scope widens 0 "Term"))', '(Rejected (Scope widens 0 "Proof"))',
+          '(Rejected (Scope has 2 "Term"))', '(Pending (Scope has 0 "Proof" search))',
+          '(Pending budget)', '(Outside open)', '(Outside judgment)', '(Outside judgment)', '(Outside theory)',
+          '(Outside open)', '(Outside judgment)')
+
+
+def invalid_pages(folder, script):
+    # Check the source signature before adding context constructors.
+    text = EXAMPLES.read_text().replace("Local_Tag; }", "Local_Tag; Other; }").replace(
+        '      A . |- "a" : Local_Tag;', '      A . |- "a" : Local_Tag; Wrong . |- "w" : Other;')
+    for i, (replacement, reason) in enumerate((
+        ('missing(a,"A")', "an inference calls an undeclared judgment"),
+        ('note(a)', "an inference call has the wrong number of arguments"),
+        ('note(a,"Wrong")', "a judgment argument has the wrong sort"),
+    )):
+        path = folder / f"bad{i}.module"
+        path.write_text(text.replace('with note(a,"A")', "with " + replacement, 1))
+        for compiler in ("gslt:compile-transform", "gslt:compile-with-proofs"):
+            script.append(f"""!(case ({compiler} {json.dumps(str(path))} "ScopeChoice" LNil)
+  (((gslt:refused "{reason}" $detail) ExpectedRefusal)
+   ($bad (Mismatch {i} {compiler}))))""")
+
+
+def compile_pages(machine, folder, pages, lang="petta"):
+    base = machine.parent.parent if machine.parent.name == "runtime" else machine.parent
+    script = ['!(import! &self "lib/tcalc_gslt_proofs.metta")']
+    invalid_pages(folder, script)
+    images = {}
+    for page in pages:
+        source = EXAMPLES if page in FIXTURES else SOURCE
+        entry = page.removesuffix("Proofs")
+        if entry == "Dependent":
+            entry = "Core"
+        compiler = "gslt:compile-with-proofs" if page.endswith("Proofs") else "gslt:compile-transform"
+        dest = folder / f"{page}-{lang}.tcalc"
+        script.append(f"""!(case ({compiler} {json.dumps(str(source))} "{entry}" LNil)
+  (((Compiled $rules $frames $text) (fs:write {json.dumps(str(dest))} $text))
+   ($bad (Refused "{page}" $bad))))""")
+        images[page] = dest
+    result = subprocess.run([machine, "--lang", lang, "-e", "\n".join(script)], cwd=base,
+                            text=True, capture_output=True, timeout=300)
+    if (result.returncode or result.stderr or not all(p.is_file() for p in images.values())
+            or result.stdout.count("ExpectedRefusal") != 6):
+        raise AssertionError((result.returncode, result.stdout[:600], result.stderr[:250]))
+    return images
+
+
+def judge(machine, image, job, budget, work=None):
+    code = ('!(transform:outcomes (str:concat (document:text &image) '
+            + json.dumps(job) + f') "budget={budget}")')
+    p = subprocess.run([machine, "--quiet", "--lang", "relay", "--relay-text", "image", image, "-e", code],
+                       cwd=ROOT, text=True, capture_output=True, timeout=90)
+    if p.returncode or p.stderr:
+        raise AssertionError((image.name, p.returncode, p.stderr[:300]))
+    [trace] = forms(p.stdout.strip()[1:-1])
+    summary = trace[-1]
+    assert summary[0] == "explored", (image.name, job[:85], str(summary)[:90])
+    if ("finished", "true") not in summary or ("cycle", "false") not in summary:
+        return None
+    if work is not None:
+        work.append(int(dict(summary[1:])["work"]))
+    replies = [r[1][1:] for r in trace if r[0] == "outcome" and len(r) == 2 and r[1][0] == "answer"]
+    if replies:
+        assert len(replies) == 1, (image.name, len(replies), job[:85])
+        return replies[0]
+    hits = trace.count(("outcome", ("accepted",)))
+    assert hits <= 1, (image.name, job[:85], hits)
+    return bool(hits)
+
+
+def exercise(machine, cases):
+    base = machine.parent.parent if machine.parent.name == "runtime" else machine.parent
+    sources = [machine, SOURCE, EXAMPLES, TRANSLATION, base / "lib/tcalc_gslt_proofs.metta",
+               base / "langdef/parsers/module_v1.cf", *sorted((base / "lib/gslt").rglob("*.metta"))]
+
+    def stamps():
+        return {p: sha256(p.read_bytes()).digest() for p in sources}
+    before = stamps()
+    with tempfile.TemporaryDirectory() as work:
+        images = compile_pages(machine, Path(work), cases)
+        second = compile_pages(machine, Path(work), FIXTURES, "he")
+        for name, other in second.items():
+            assert images[name].read_bytes() == other.read_bytes(), name
+        for page, image in images.items():
+            program = image.read_text()
+            if "Local_" in program and page.startswith("NoAssumption"):
+                raise AssertionError("an assumption-free page gained a context")
+            rules = forms(program)
+            assert all(r[0] in ("transform", "step", "native-binder") for r in rules), page
+            count = sum(r[0] == "transform" for r in rules)
+            if page == "DependentProofs":
+                assert judge(machine, image, cases[page][0][1], 1) is None
+            closed, inferred = [], []
+            for i, (expected, job) in enumerate(cases[page]):
+                charges = closed if expected is True else inferred if isinstance(expected, tuple) else None
+                got = judge(machine, image, job, 250000, charges)
+                if alpha(got) != alpha(expected):
+                    raise AssertionError((page, i, expected, got, job[:170]))
+            if page not in FIXTURES:
+                print(f"{page} work for successful queries, closed {sum(closed)}, "
+                      f"from proof {sum(inferred)}", flush=True)
+            recovered = sum(isinstance(want, tuple) for want, _ in cases[page])
+            print(f"{page} {count} transforms, {len(cases[page]) - recovered} decisions, "
+                  f"{recovered} statements inferred", flush=True)
+    after = stamps()
+    assert before == after, [p.name for p in before if before[p] != after[p]]
+    print(f"PASS: {sum(map(len, cases.values()))} requests, machine {before[machine].hex()[:16]}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
+    print(f"{boundaries(binary)} checks at the public signature", flush=True)
+    cases = requests(binary)
+    exercise(binary, cases)
+
+
+if __name__ == "__main__":
+    main()

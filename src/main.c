@@ -6,6 +6,7 @@
 #include "state_cell.h"
 #include "u64_index.h"
 #include "run_cli.h"
+#include "../native/oslf/oslf.h"
 #include "run_guard.h"
 #include "parser.h"
 #include "he_compiled_reader.h"
@@ -69,6 +70,7 @@
 #include "stats.h"
 #include "native/langdef_module.h"
 #include "gslt_presentation_v1.h"
+#include "../native/open_memstream_v1.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1990,10 +1992,12 @@ static void print_usage(FILE *out) {
     fputs("       cetta -e|--expr '<expr>' [-e '<expr>' ...]  # inline expressions (multiple -e concatenate)\n", out);
     fputs("       cetta --repl [--lang petta --profile extended] # multiline source; :cancel / :quit\n", out);
     fputs("       cetta --translate --lang A [--syntax S] --lang B [--syntax T] <file>\n", out);
-    fputs("       cetta --lang relay [--syntax metta|pystyle|spoken|sexpr|atoms] [--print-syntax T] <file>\n", out);
+    fputs("       cetta --oslf [--ntt] LANGUAGE.module[#Theory] [FORMULA TERM [BUDGET ...]]\n", out);
+    fputs("       cetta --lang relay [--syntax metta|py|pystyle|spoken|sexpr|atoms] [--print-syntax T] <file>\n", out);
     fputs("       cetta --lang relay [--relay-vault DIR | --relay-vault-ro DIR] <file> # bind &vault\n", out);
     fputs("       cetta --lang relay [--relay-input NAME FILE]... <file> # bind &NAME to a document\n", out);
     fputs("                          [--relay-text NAME FILE]...        # also grant UTF-8 text access\n", out);
+    fputs("                          [--relay-fs NAME FILE]...          # grant live reads of one file\n", out);
     fputs("       cetta --lang petta --profile extended --syntax <cstyle|pystyle|rhostyle|sexpr> <file> # read by a GSLT presentation compiled at build time\n", out);
     fputs("       cetta --lang petta --syntax <cstyle-gll|pystyle-gll> <file>   # the same presentation by run-time GLL in lib/presentation\n", out);
     fputs("       cetta --lang petta [--syntax S] --print-syntax T <file> # print the document's atoms in presentation T (metta, cstyle, pystyle, rhostyle, sexpr)\n", out);
@@ -2076,6 +2080,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang mm2 [--steps <n>] <file.mm2> # upstream MORK ABI\n", out);
     fputs("       cetta --lang mm2 --profile gslt [--space-engine <native|pathmap>] [--steps <n>] <file.mm2>\n", out);
     fputs("       cetta --space-engine <name> <file.metta>\n", out);
+    fputs("       cetta --lang petta|he [--space-file NAME FILE]... <file.metta> # bind &NAME over immutable CETTASF1 or flat MORK facts\n", out);
     fputs("       cetta --kernel <c|x86|hybrid> [--kernel-stats] <file>\n", out);
     fputs("       cetta --check <SPEC> <file>      # run checked execution: SPEC = SETTING{,SETTING}, SETTING = MODE | ENTRY=MODE (also CETTA_CHECK)\n", out);
     fputs("       cetta --space-match-backend <name> <file.metta>   # alias for --space-engine\n", out);
@@ -2795,6 +2800,33 @@ static bool main_load_planned_declaration_block(
     return ok;
 }
 
+/* Under type-check auto, one valid typing admits a form. Otherwise
+ * report the errors in derivation order, without running the form. */
+static bool main_he_check_form(Space *space, Arena *arena, Atom *form,
+                               const CettaProfile *profile, bool adding,
+                               ResultSet *errors) {
+    result_set_init(errors);
+    if (profile->id == CETTA_PROFILE_HE_DTT) {
+        if (adding) eval_he_dtt_added_errors(space, arena, form, errors);
+        else eval_he_dtt_query_errors(space, arena, form, errors);
+        return true;
+    }
+    SpaceHeTypings read;
+    space_he_observed_typings(space, arena, form, &read);
+    bool ok = !read.exhausted;
+    if (!ok) {
+        fputs("error: out of memory checking HE form\n", stderr);
+    } else if (!read.type_count) {
+        if (read.limited)
+            result_set_add(errors, he_type_search_limit_error(arena, form));
+        else
+            for (uint32_t j = 0; j < read.error_count; j++)
+                result_set_add(errors, read.errors[j]);
+    }
+    space_he_typings_free(&read);
+    return ok;
+}
+
 /* A form of the program is done, and what it made for itself goes. */
 static void main_form_ends(CettaRuntimeSession *runtime, Arena *eval_arena,
                            HashConsTable *hashcons) {
@@ -3081,20 +3113,59 @@ static char *main_presentation_read(const char *presentation, const char *filena
     return text;
 }
 
+/* Render the complete standard document before publishing any part of
+ * it. Some other presentations can spell symbols that this reader
+ * would interpret as variables, numbers or multiple atoms. */
+static char *main_metta_document(TermUniverse *universe, const AtomId *ids, size_t count,
+                                 const GSLTPresentationCommentV1 *comments, size_t n_comments) {
+    char *text = NULL;
+    size_t length = 0, next = 0;
+    FILE *stream = cetta_open_memstream_v1(&text, &length, NULL);
+    if (!stream) return NULL;
+    Arena arena;
+    arena_init(&arena);
+    bool ok = true;
+    for (size_t i = 0; i < count; ++i) {
+        while (next < n_comments && comments[next].before <= i)
+            gslt_presentation_v1_put_metta_comment(comments[next++].text, stream);
+        bool run = i + 1 < count && tu_kind(universe, ids[i]) == ATOM_SYMBOL &&
+                   tu_sym(universe, ids[i]) == g_builtin_syms.bang;
+        if (run) ++i;
+        const char *s = term_universe_atom_to_parseable_string(&arena, universe, ids[i]);
+        if (!s) {
+            ok = false;
+            break;
+        }
+        /* !7 is one symbol. ! 7 is a directive with a numeric subject. */
+        if (run) fputs(*s == '(' ? "!" : "! ", stream);
+        fputs(s, stream);
+        fputc('\n', stream);
+    }
+    while (next < n_comments)
+        gslt_presentation_v1_put_metta_comment(comments[next++].text, stream);
+    arena_free(&arena);
+    if (fclose(stream) != 0 || !ok) {
+        free(text);
+        return NULL;
+    }
+    return text;
+}
+
 /* NAME[@MAJOR[.MINOR]] for --syntax and --print-syntax: the compiled
  * presentation NAME, which must read every text of the version asked for:
  * the same MAJOR and a MINOR at least as high (docs/presentations.txt).
  * NULL when NAME is no compiled presentation; *refused when it is one at a
  * version that does not read the texts asked for. */
 static const GSLTPresentationTablesV1 *main_presentation_select(const char *spec, bool *refused) {
-    char name[64];
+    char spelling[64];
     const char *at = strchr(spec, '@');
     size_t n = at ? (size_t)(at - spec) : strlen(spec);
     *refused = false;
-    if (n == 0 || n >= sizeof name)
+    if (n == 0 || n >= sizeof spelling)
         return NULL;
-    memcpy(name, spec, n);
-    name[n] = '\0';
+    memcpy(spelling, spec, n);
+    spelling[n] = '\0';
+    const char *name = strcmp(spelling, "py") == 0 ? "pystyle" : spelling;
     /* the current version is registered first; earlier ones follow, frozen */
     const GSLTPresentationTablesV1 *t = gslt_presentation_v1_find(name);
     if (!t || !at)
@@ -3173,10 +3244,12 @@ static const char *main_source_origin(const MainSourceOrigins *origins,
 
 #include "relay_repl.inc"
 
-typedef struct { const char *name, *path; bool text; } RelayInput;
-static void relay_free_inputs(RelayInput **inputs) { free(*inputs); }
+typedef struct { const char *name, *path; bool text, live, facts; } NamedInput;
+static void free_named_inputs(NamedInput **inputs) { free(*inputs); }
 
 static int cetta_main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--oslf") == 0)
+        return cetta_oslf_main(argc - 1, argv + 1);
     __attribute__((cleanup(main_source_origins_free))) MainSourceOrigins source_origins = {0};
     /* Frame identity diagnostics: a bound on live identities, to reach their
      * exhaustion without holding millions of them, and a refusal point, to
@@ -3251,8 +3324,8 @@ static int cetta_main(int argc, char **argv) {
     const char *prolog_query = NULL;
     bool compile_stdlib_mode = false;
     const char *relay_vault_path = NULL;
-    __attribute__((cleanup(relay_free_inputs))) RelayInput *relay_inputs = NULL;
-    size_t relay_count = 0;
+    __attribute__((cleanup(free_named_inputs))) NamedInput *named_inputs = NULL;
+    size_t named_count = 0;
     bool relay_writable = false;
     const char *run_report_path = NULL;
     const char *run_observation_path = NULL;
@@ -3446,25 +3519,31 @@ static int cetta_main(int argc, char **argv) {
             compile_stdlib_mode = true;
             continue;
         }
-        if (!strcmp(argv[i], "--relay-input") || !strcmp(argv[i], "--relay-text")) {
+        if (!strcmp(argv[i], "--space-file") ||
+            !strcmp(argv[i], "--relay-input") || !strcmp(argv[i], "--relay-text") ||
+            !strcmp(argv[i], "--relay-fs")) {
             const char *name = i + 2 < argc ? argv[i+1] : NULL;
             if (!name || !*name || !argv[i+2][0] || !strcmp(name, "self") ||
-                !strcmp(name, "vault") || strspn(name,
+                (!strcmp(name, "vault") && strcmp(argv[i], "--space-file")) ||
+                strspn(name,
                     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(name)) {
                 fprintf(stderr, "error: %s needs a fresh NAME and a readable FILE\n", argv[i]);
                 free(inline_buf);
                 return 2;
             }
-            for (size_t j = 0; j < relay_count; ++j) {
-                if (!strcmp(relay_inputs[j].name, name)) {
-                    fputs("error: duplicate Relay input name\n", stderr);
+            for (size_t j = 0; j < named_count; ++j) {
+                if (!strcmp(named_inputs[j].name, name)) {
+                    fputs(!strcmp(argv[i], "--space-file")
+                        ? "error: duplicate space name\n" : "error: duplicate Relay input name\n", stderr);
                     free(inline_buf);
                     return 2;
                 }
             }
-            if (!relay_inputs) relay_inputs = calloc((size_t)argc, sizeof *relay_inputs);
-            if (!relay_inputs) { free(inline_buf); return 1; }
-            relay_inputs[relay_count++] = (RelayInput){name, argv[i+2], !strcmp(argv[i], "--relay-text")};
+            if (!named_inputs) named_inputs = calloc((size_t)argc, sizeof *named_inputs);
+            if (!named_inputs) { free(inline_buf); return 1; }
+            named_inputs[named_count++] = (NamedInput){name, argv[i+2],
+                .text = !strcmp(argv[i], "--relay-text"), .live = !strcmp(argv[i], "--relay-fs"),
+                .facts = !strcmp(argv[i], "--space-file")};
             i += 2;
             continue;
         }
@@ -4065,8 +4144,14 @@ static int cetta_main(int argc, char **argv) {
         return 2;
     }
     const CettaLanguageSpec *lang = source_endpoint.lang;
-    if (relay_count && lang->id != CETTA_LANGUAGE_RELAY) {
-        fputs("error: document grants require --lang relay\n", stderr);
+    for (size_t j = 0; j < named_count; ++j) {
+        if (named_inputs[j].facts) {
+            if (lang->id == CETTA_LANGUAGE_PETTA || lang->id == CETTA_LANGUAGE_HE) continue;
+            fputs("error: --space-file requires --lang petta or he\n", stderr);
+        } else {
+            if (lang->id == CETTA_LANGUAGE_RELAY) continue;
+            fputs("error: document grants require --lang relay\n", stderr);
+        }
         free(inline_buf);
         return 2;
     }
@@ -4316,7 +4401,7 @@ static int cetta_main(int argc, char **argv) {
         }
     }
     if (lang->id == CETTA_LANGUAGE_TCALC) {
-        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested || value_bytes ||
+        if (inline_text || compile_mode || compile_stdlib_mode || value_bytes ||
             rho_reduction_limit_requested || rho_scheduler_requested ||
             import_mode_overridden || eval_hashcons || prefer_rationals_cli ||
             gslt_realization_requested || langdef_proof_execution_requested ||
@@ -4335,6 +4420,11 @@ static int cetta_main(int argc, char **argv) {
             free(inline_buf);
             return 2;
         }
+        if (space_engine_requested && num_threads_requested && num_threads > 1u) {
+            fputs("error: tcalc --space-engine does not support multi-threaded execution\n", stderr);
+            free(inline_buf);
+            return 2;
+        }
         if (emit_runtime_stats) {
             cetta_runtime_stats_reset();
             cetta_runtime_stats_enable();
@@ -4343,6 +4433,10 @@ static int cetta_main(int argc, char **argv) {
             ? cetta_tcalc_space_run_file(filename, source_endpoint.profile_name,
                                          cetta_syntax_name(syntax),
                                          space_engine)
+            : (num_threads_requested && num_threads > 1u)
+            ? cetta_tcalc_run_file_threads(filename, source_endpoint.profile_name,
+                                           cetta_syntax_name(syntax),
+                                           num_threads, eval_native_interrupted)
             : cetta_tcalc_default_run_file(filename, source_endpoint.profile_name,
                                    cetta_syntax_name(syntax));
         if (emit_runtime_stats) {
@@ -4425,7 +4519,7 @@ static int cetta_main(int argc, char **argv) {
             .emit_mmb = lean_emit_mmb,
             .check_mmb = lean_check_mmb,
             .emit_leanb = lean_emit_leanb,
-            .num_threads = num_threads_requested ? num_threads : 1u,
+            .num_threads = num_threads_requested ? num_threads : 0u,
             .explain = lean_explain,
             .count_only = count_only,
             .no_results = g_no_results,
@@ -4930,16 +5024,38 @@ static int cetta_main(int argc, char **argv) {
         }
         registry_bind(&runtime.registry, "&vault", vault);
     }
-    for (size_t j = 0; j < relay_count; ++j) {
-        Atom *doc = relay_open_document(&runtime.libraries, arena, relay_inputs[j].path, relay_inputs[j].text);
-        size_t size = strlen(relay_inputs[j].name) + 2;
+    for (size_t j = 0; j < named_count; ++j) {
+        const NamedInput *input = &named_inputs[j];
+        size_t size = strlen(input->name) + 2;
         char *ref = arena_alloc(arena, size);
-        if (!doc || !ref) {
-            fputs("error: cannot snapshot Relay document\n", stderr);
+        if (!ref) { rc = 1; goto cleanup; }
+        snprintf(ref, size, "&%s", input->name);
+        if (input->facts) {
+            const char *error = "could not allocate file space";
+            Atom *base = eval_new_managed_space(&runtime.space, arena);
+            Atom *view = eval_new_managed_space(&runtime.space, arena);
+            if (registry_lookup(&runtime.registry, ref)) {
+                fprintf(stderr, "error: space name %s is already bound\n", ref);
+                rc = 2;
+                goto cleanup;
+            }
+            if (!base || !view || !space_open_file_overlay(view->ground.ptr, base->ground.ptr,
+                                                            input->path, &error)) {
+                fprintf(stderr, "error: cannot bind %s: %s\n", ref, error);
+                rc = 1;
+                goto cleanup;
+            }
+            registry_bind(&runtime.registry, ref, view);
+            continue;
+        }
+        Atom *doc = input->live ? relay_open_file(&runtime.libraries, arena, input->path) :
+            relay_open_document(&runtime.libraries, arena, input->path, input->text);
+        if (!doc) {
+            fputs(input->live ? "error: cannot open Relay file\n" :
+                                "error: cannot snapshot Relay document\n", stderr);
             rc = 1;
             goto cleanup;
         }
-        snprintf(ref, size, "&%s", relay_inputs[j].name);
         registry_bind(&runtime.registry, ref, doc);
     }
     if (repl_mode && lang->id == CETTA_LANGUAGE_RELAY) {
@@ -5111,14 +5227,19 @@ static int cetta_main(int argc, char **argv) {
                 }
                 fputs(view, stdout);
                 free(view);
-            } else if (target) {
-                char *printed = gslt_presentation_v1_print_ids_comments(
-                    target, presentation_grounding, universe, atom_ids, (size_t)n,
-                    doc_comments, n_doc_comments,
-                    document_reader_error, sizeof(document_reader_error));
-                if (printed && (canonical_input || lang->id == CETTA_LANGUAGE_RELAY)) {
+            } else {
+                bool metta_output = !strcmp(print_syntax, "metta");
+                char *printed = target
+                    ? gslt_presentation_v1_print_ids_comments(
+                        target, presentation_grounding, universe, atom_ids, (size_t)n,
+                        doc_comments, n_doc_comments, document_reader_error, sizeof(document_reader_error))
+                    : main_metta_document(universe, atom_ids, (size_t)n, doc_comments, n_doc_comments);
+                if (!target && !printed)
+                    snprintf(document_reader_error, sizeof(document_reader_error),
+                             "cannot render standard MeTTa document");
+                if (printed && (metta_output || canonical_input || lang->id == CETTA_LANGUAGE_RELAY)) {
                     AtomId *back = NULL;
-                    int count = !strcmp(print_syntax, "metta")
+                    int count = metta_output
                         ? parse_metta_text_ids_diagnostic(printed, universe, &back,
                               document_reader_error, sizeof(document_reader_error))
                         : gslt_presentation_v1_read_ids(target, presentation_grounding, printed,
@@ -5146,29 +5267,6 @@ static int cetta_main(int argc, char **argv) {
                 }
                 fputs(printed, stdout);
                 free(printed);
-            } else {
-                Arena print_arena;
-                size_t next_comment = 0;
-                arena_init(&print_arena);
-                for (int k = 0; k < n; k++) {
-                    while (next_comment < n_doc_comments && doc_comments[next_comment].before <= (size_t)k)
-                        gslt_presentation_v1_put_metta_comment(doc_comments[next_comment++].text, stdout);
-                    char *s = term_universe_atom_to_parseable_string(&print_arena, universe, atom_ids[k]);
-                    bool bang = tu_kind(universe, atom_ids[k]) == ATOM_SYMBOL &&
-                                tu_sym(universe, atom_ids[k]) == g_builtin_syms.bang && k + 1 < n;
-                    fputs(s ? s : "?", stdout);
-                    fputs(bang ? "" : "\n", stdout);
-                    if (bang) {
-                        /* the run's atom follows on the same line */
-                        k++;
-                        s = term_universe_atom_to_parseable_string(&print_arena, universe, atom_ids[k]);
-                        fputs(s ? s : "?", stdout);
-                        fputs("\n", stdout);
-                    }
-                }
-                while (next_comment < n_doc_comments)
-                    gslt_presentation_v1_put_metta_comment(doc_comments[next_comment++].text, stdout);
-                arena_free(&print_arena);
             }
             fflush(stdout);
             free(atom_ids);
@@ -5697,15 +5795,15 @@ petta_next_slice:
                 prime_arith_oracle_query_begin();
             Atom *administrative = g_durable_admin && !turn
                 ? cetta_library_durable_admin(&runtime.libraries, &eval_arena, expr) : NULL;
-            /* he-dtt under automatic type checking: HE's runner types the
-             * query first and answers an ill-typed one by its errors. */
             bool refused_query = false;
             if (!administrative && !turn && lang->id == CETTA_LANGUAGE_HE && profile &&
-                profile->id == CETTA_PROFILE_HE_DTT &&
                 runtime.libraries.session.options.type_check_auto) {
-                result_set_init(&rs);
-                refused_query = eval_he_dtt_query_errors(
-                    &runtime.space, &eval_arena, expr, &rs) != 0u;
+                if (!main_he_check_form(&runtime.space, &eval_arena, expr, profile, false, &rs)) {
+                    result_set_free(&rs);
+                    rc = 1;
+                    goto cleanup;
+                }
+                refused_query = rs.len != 0;
                 if (!refused_query) result_set_free(&rs);
             }
             if (turn) {
@@ -6027,8 +6125,11 @@ petta_next_slice:
             continue;
         }
 
+        /* Each checked form sees the declarations preceding it. */
+        bool check_form = lang->id == CETTA_LANGUAGE_HE && profile &&
+            runtime.libraries.session.options.type_check_auto;
         int block_end = i + 1;
-        while (block_end < n &&
+        while (!check_form && block_end < n &&
                !main_document_exec_at(
                    cetta_library_context_universe(&runtime.libraries), atom_ids,
                    n, block_end, NULL, NULL)) {
@@ -6075,41 +6176,22 @@ petta_next_slice:
         bool planned =
             runtime.libraries.prime_relational_plan_enabled ||
             (lang->id == CETTA_LANGUAGE_HE && runtime.libraries.petta_program);
-        /* HE's dependent typing checks each form as it is added, after the
-         * forms before it, and reports a refused form in its place. */
-        if (lang->id == CETTA_LANGUAGE_HE && profile &&
-            profile->id == CETTA_PROFILE_HE_DTT &&
-            runtime.libraries.session.options.type_check_auto) {
-            bool refused_form = false;
-            for (; i < block_end && !refused_form; i++) {
-                Atom *atom = term_universe_get_pinned_atom(
-                    cetta_library_context_universe(&runtime.libraries),
-                    atom_ids[i]);
-                ResultSet errors;
-                result_set_init(&errors);
-                if (eval_he_dtt_added_errors(&runtime.space, &eval_arena, atom,
-                                             &errors)) {
-                    write_results(output_spool, &errors, lang->id, profile);
-                    refused_form = true;
-                } else if (!(planned
-                        ? main_load_planned_declaration_block(
-                              runtime.libraries.petta_program, &runtime.space,
-                              cetta_library_context_universe(&runtime.libraries),
-                              atom_ids + i, 1)
-                        : space_add_atom_ids_batch(&runtime.space,
-                                                   atom_ids + i, 1))) {
-                    fprintf(stderr, "error: could not load declaration block\n");
-                    result_set_free(&errors);
-                    rc = 1;
-                    goto cleanup;
-                }
+        if (check_form) {
+            Atom *atom = term_universe_get_pinned_atom(
+                cetta_library_context_universe(&runtime.libraries), atom_ids[i]);
+            ResultSet errors;
+            if (!main_he_check_form(&runtime.space, &eval_arena, atom, profile, true, &errors)) {
                 result_set_free(&errors);
+                rc = 1;
+                goto cleanup;
             }
-            if (refused_form) {
+            if (errors.len) {
+                write_results(output_spool, &errors, lang->id, profile);
+                result_set_free(&errors);
                 stop_document_sequence = error_answer_ended = true;
                 break;
             }
-            continue;
+            result_set_free(&errors);
         }
         bool loaded = planned
             ? main_load_planned_declaration_block(

@@ -75,7 +75,7 @@ def observe(reader, case, args):
     row = dict(id=label, cat=category, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     start = time.monotonic()
     try:
-        row.update(asdict(reader.check_file(path, timeout=args.timeout, work=args.work)))
+        row.update(asdict(reader.check_file(path, timeout=args.timeout, work=args.work, policy=args.policy)))
     except subprocess.TimeoutExpired:
         row.update(status='timeout', reason='wall')
     except (AssertionError, UnicodeError, OSError, TypeError, ValueError) as err:
@@ -97,6 +97,7 @@ def main():
     parser.add_argument('--hostile', action='store_true')
     parser.add_argument('--conversions', action='store_true')
     parser.add_argument('--versions', action='store_true')
+    parser.add_argument('--policy', choices=('open', 'standard', 'sealed'), default='open')
     parser.add_argument('--jobs', type=int, default=1)
     parser.add_argument('--work', type=int, default=10**12)
     parser.add_argument('--timeout', type=float, default=120)
@@ -132,7 +133,7 @@ def main():
         print('Preparation seconds', round(time.monotonic() - start, 3), flush=True)
         identity.update(program=hashlib.sha256(reader.program.read_bytes()).hexdigest(),
                         reader=hashlib.sha256(reader.program.with_suffix('.reader').read_bytes()).hexdigest(),
-                        allowance=args.work)
+                        allowance=args.work, policy=args.policy)
         with args.output.open('x') as out, ThreadPoolExecutor(args.jobs) as pool:
             pending = [pool.submit(observe, reader, case, args) for case in cases]
             for future in as_completed(pending):

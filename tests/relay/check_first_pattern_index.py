@@ -265,6 +265,21 @@ def test_contextual_and_dynamic_taint(binary):
 
 
 def test_binders_and_notation(binary):
+    # A query with no page owner is eligible for the eager machine.
+    # The same binder check applies to its first read and an appended row.
+    check_exact(binary, "direct_nested_notation", """
+        (item 0 base)
+        !(match &self (item 0 $f) $f)
+        (item 1 (fn x Nat x))
+        (item 2 (node (Pi x Nat Nat)))
+        (item 3 (node (Sigma x Nat (Id Nat x x))))
+        !(match &self (item 1 $f) $f)
+        !(match &self (item 2 $f) $f)
+        !(match &self (item 3 $f) $f)
+        !(take (search (match &self (item 3 $f) $f)) 1)
+    """, ["[base]", "[(Lam Nat (idx 0))]", "[(node (Pi Nat Nat))]",
+          "[(node (Sigma Nat (Id Nat (idx 0) (idx 0))))]",
+          "[(Page ((node (Sigma Nat (Id Nat (idx 0) (idx 0))))) complete)]"])
     # Stored Relay notation inside an argument of a data relation + top-level fn/Pi/ABTBind
     rows = [f"(edge {i} {i + 1})" for i in range(30)]
     p1 = rows + [

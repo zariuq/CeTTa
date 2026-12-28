@@ -33,10 +33,6 @@
 ; allowance: (First ALLOWANCES), a list of (NAME UNITS). Both read the judgment as it is.
 (= (gslt:plain-observation $observation)
    (case $observation ((ordinary True) ((First $allowances) True) ($other False))))
-(= (gslt:write-allowances LNil) LNil)
-(= (gslt:write-allowances (LCons ($name $units) $rest))
-   (LCons (form (LCons (token $name) (LCons (token (repr $units)) LNil))) (gslt:write-allowances $rest)))
-
 (= (gslt:read-judgment-ports $chosen LNil) LNil)
 (= (gslt:read-judgment-ports $chosen (LCons (djudgment $name $telescope $arity $observation) $rest))
    (let* (($types (gslt:port-types $telescope))
@@ -201,12 +197,6 @@
 (= (gslt:inference-context-sorts LNil) LNil)
 (= (gslt:inference-context-sorts (LCons ($name $sort) $rest))
    (gslt:append (gslt:base-sorts $sort) (gslt:inference-context-sorts $rest)))
-(= (gslt:rule-parameters LNil) LNil)
-(= (gslt:rule-parameters (LCons ($name $sort) $rest))
-   (LCons (form (LCons (gslt:transform-variable inference right LNil LNil $name)
-                       (LCons (gslt:type-tree LNil $sort) LNil)))
-          (gslt:rule-parameters $rest)))
-
 ; A collection remainder in an inference must be bound by a conclusion input
 ; or an earlier premise output before it is spliced. Proof premises (=, ~>, ~>*)
 ; do not splice collection remainders. Both explicit ...rest tails and bare
@@ -399,7 +389,7 @@
      ((none (gslt:check-absences $declared $name (gslt:inference-names $context) $premises $conclusion)) ($bad $bad))))
 
 ; A formal belongs to the enclosing rule even if it is only used under fresh.
-(= (gslt:write-inference $lang $declared (dinference $name $context $premises $conclusion))
+(= (gslt:read-goal $lang $declared (dinference $name $context $premises $conclusion))
    (let* (($formals (gslt:inference-names $context))
           ($undeclared (gslt:undeclared (gslt:inference-context-sorts $context) (gslt:language-types $lang))))
      (if (not (== (gslt:dedup $formals) $formals)) (gslt:bad "an inference declares a name twice" $name)
@@ -409,75 +399,21 @@
              (((some $bad) $bad)
               (none
                (let* (($head (gslt:write-judgment-call $lang $declared $context LNil False $conclusion))
-                      ($calls (gslt:read-judgment-premises unique $lang $declared $context LNil $premises))
-                      ($body (if (== $formals LNil) $calls (LCons (form (gslt:rule-parameters $context)) $calls))))
-                 (form (LCons (token "infer") (LCons (token (gslt:inference-word $name))
-                   (gslt:append $body (LCons (token "---") (LCons $head LNil)))))))))))
+                      ($calls (gslt:read-judgment-premises unique $lang $declared $context LNil $premises)))
+                 (GoalClause $name $formals (gslt:premise-call $head) $calls))))))
           ((LCons $sort $_) (gslt:bad "an inference has a name of an undeclared sort" ($name $sort))))))))
-(= (gslt:write-inferences $lang $declared LNil) LNil)
-(= (gslt:write-inferences $lang $declared (LCons $r $rest))
-   (LCons (gslt:write-inference $lang $declared $r) (gslt:write-inferences $lang $declared $rest)))
+(= (gslt:read-goals $lang $declared LNil) LNil)
+(= (gslt:read-goals $lang $declared (LCons $r $rest))
+   (LCons (gslt:read-goal $lang $declared $r) (gslt:read-goals $lang $declared $rest)))
 
-(= (gslt:quote-inference-names LNil) LNil)
-(= (gslt:quote-inference-names (LCons $item $rest))
-   (let $form (case $item
-          (((form (LCons (token "infer") (LCons (token $label) $tail)))
-            (form (LCons (token "infer") (LCons (token (if (str:starts-with $label "\"") $label (repr $label))) $tail))))
-           ($other $other)))
-     (LCons $form (gslt:quote-inference-names $rest))))
-
-(= (gslt:mode-ports LNil) LNil)
-(= (gslt:mode-ports (LCons $i $rest))
-   (LCons (token (format-args "$p{}" ($i))) (gslt:mode-ports $rest)))
-(= (gslt:mode-positions LNil) LNil)
-(= (gslt:mode-positions (LCons $i $rest))
-   (LCons (token (format-args "{}" ($i))) (gslt:mode-positions $rest)))
-(= (gslt:mode-sorts LNil) LNil)
-(= (gslt:mode-sorts (LCons $type $rest))
-   (LCons (gslt:type-tree LNil $type) (gslt:mode-sorts $rest)))
 (= (gslt:port-base-sorts LNil) LNil)
 (= (gslt:port-base-sorts (LCons $type $rest))
    (gslt:append (gslt:base-sorts $type) (gslt:port-base-sorts $rest)))
-(= (gslt:mode-observation $name $inputs $outputs $op)
-   (case $op
-     ((ordinary LNil)
-      ((First $allowances) (LCons (form (LCons (token "first") (gslt:write-allowances $allowances))) LNil))
-      ($_ (if (and (and (== (gslt:length $inputs) 1) (== (gslt:length $outputs) 1))
-                   (or (== $op "~>") (== $inputs $outputs)))
-              (LCons (form (LCons (token "observe") (LCons (token $op) LNil))) LNil)
-              (LCons (gslt:bad "a computed judgment needs one input and output at the observation's sorts" $name) LNil))))))
-; The mode and each instance of a judgment use the same domain types.
-; Resolve its earlier fields before rendering nested Pi and Arrow domains.
-(= (gslt:judgment-domain $domain $written $scope)
-   (let $body (gslt:instantiate-data $written (gslt:sort-indices $written 0) $domain)
-     (gslt:transform-type-in $scope (gslt:indexed-type $body))))
-
-(= (gslt:judgment-mode $name (PortTelescope LNil $types) $inputs $outputs $observation $projected)
-       (let* (($ports (if $projected gslt:mode-positions gslt:mode-ports))
-              ($in (form (LCons (token "in") ($ports $inputs))))
-              ($out (form (LCons (token "out") ($ports $outputs))))
-              ($input-types (gslt:select-ports $inputs $types))
-              ($output-types (gslt:select-ports $outputs $types))
-              ($sorts (form (LCons (token "sorts") (gslt:mode-sorts (gslt:append $input-types $output-types)))))
-              ($observe (gslt:mode-observation $name $input-types $output-types $observation)))
-         (form (LCons (token "mode") (LCons (token $name) (LCons $in (LCons $out (LCons $sorts $observe))))))))
-; A computed scheme takes its sort arguments before the observed term.
-; Compare the two domains in the same telescope, before instantiation.
-(= (gslt:judgment-mode $name (PortTelescope (LCons $field $fields) $types) $inputs $outputs $observation $projected)
-   (let* (($in (form (LCons (token "in") (gslt:mode-positions $inputs))))
-          ($out (form (LCons (token "out") (gslt:mode-positions $outputs))))
-          ($type (gslt:declaration-telescope gslt:judgment-domain (LCons $field $fields) $types $name LNil LNil))
-          ($observe (if (== $observation ordinary) LNil
-                        (gslt:mode-observation $name (gslt:take 1 (gslt:reverse (gslt:select-ports $inputs $types)))
-                          (gslt:select-ports $outputs $types) $observation))))
-     (form (LCons (token "mode") (LCons (token $name) (LCons $in (LCons $out
-       (LCons (form (LCons (token "telescope") (LCons (token $type) LNil))) $observe))))))))
-(= (gslt:write-judgment-modes $lang $projected LNil) LNil)
-(= (gslt:write-judgment-modes $lang $projected (LCons (JudgmentPorts $name $telescope $inputs $outputs $observation) $rest))
+(= (gslt:check-port-sorts $lang LNil) none)
+(= (gslt:check-port-sorts $lang (LCons (JudgmentPorts $name $telescope $_in $_out $_obs) $rest))
    (if (gslt:all-member (gslt:port-base-sorts (gslt:port-types $telescope)) (gslt:language-types $lang))
-       (LCons (gslt:judgment-mode $name $telescope $inputs $outputs $observation $projected)
-         (gslt:write-judgment-modes $lang $projected $rest))
-       (LCons (gslt:bad "a judgment uses an undeclared sort" $name) LNil)))
+       (gslt:check-port-sorts $lang $rest)
+       (gslt:bad "a judgment uses an undeclared sort" $name)))
 
 (= (gslt:local-judgments LNil) LNil)
 (= (gslt:local-judgments (LCons $premise $rest))
@@ -489,11 +425,6 @@
 (= (gslt:inference-families LNil) LNil)
 (= (gslt:inference-families (LCons (dinference $n $context $premises $goal) $rest))
    (gslt:append (gslt:local-judgments $premises) (gslt:inference-families $rest)))
-(= (gslt:write-judgment-families LNil) LNil)
-(= (gslt:write-judgment-families (LCons $head $rest))
-   (LCons (form (LCons (token "family") (LCons (token $head) (LCons (token $head) LNil))))
-          (gslt:write-judgment-families $rest)))
-
 (= (gslt:judgment-presentation $items)
    (let* (($modes (gslt:declarations-of-kind judgment $items))
           ($rules (gslt:declarations-of-kind inference $items))
@@ -707,24 +638,19 @@
            (((some $declaration $asked) (some (gslt:bad "a judgment after not leads back to the one that asks" ($declaration $asked))))
             ($none none))))))
 
-(= (gslt:transform-calculus $lang $ports $items $rules $family-names $projected $support)
+; Formation, the signature and stratification are checked before emission.
+; A signature describes the source. It is never a second executable program.
+(= (gslt:checked-judgments $lang $ports $items $rules $families $projected)
    (case (gslt:judgment-clauses $lang $ports $items $rules)
-     (((JudgmentClauses $reading $formations $ordinary $marked)
-       (let* (($circle (gslt:check-circles $ports $reading (gslt:append $ordinary $marked)))
-              ($modes (gslt:write-judgment-modes $lang $projected $ports))
-              ($families (gslt:write-judgment-families $family-names))
-              ($rules2 (gslt:write-inferences $reading $ports (gslt:declaration-bodies $ordinary)))
-              ($laws (gslt:quote-inference-names (gslt:write-inferences $reading $ports (gslt:declaration-bodies $marked))))
+     (((JudgmentClauses $reading $formations $ordinary $laws)
+       (let* (($circle (gslt:check-circles $ports $reading (gslt:append $ordinary $laws)))
+              ($sorts (gslt:check-port-sorts $lang $ports))
               ($signature (gslt:object-signature $items))
-              ($program (gslt:append $modes (gslt:append $families (gslt:append $rules2 $laws)))))
-         (case (gslt:bad-in ($signature $program $circle))
+              ($source (gslt:declaration-bodies $ordinary))
+              ($clauses (gslt:read-goals $reading $ports $source)))
+         (case (gslt:bad-in ($signature $sorts $circle $clauses))
            (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
-            (none (case (gslt:transform-language-at $reading $formations $support)
-              (((Compiled $rewrites $frames $text)
-                (Compiled (+ $rewrites (+ (gslt:length $ordinary) (gslt:length $marked)))
-                  $frames (gslt:format "{}{}\n{}"
-       $text (repr $signature) (gslt:inference-text $program))))
-               ($refused $refused))))))))
+            (none (CheckedJudgments $reading $formations $ports $clauses $laws $ordinary $signature $families $projected))))))
       ($refused $refused))))
 
 (= (gslt:transform-theory $lang $value)
@@ -733,7 +659,18 @@
 (= (gslt:transform-theory-observing $lang $value $observations)
    (gslt:transform-theory-at $lang $value $observations LNil))
 
-(= (gslt:transform-theory-at $lang (gvalue $items $exports $origins $collections $bare) $observations $support)
+(= (gslt:transform-theory-at $lang $value $observations $support)
+   (gslt:compile-steps (gslt:supported $lang $support) $value $observations))
+
+(= (gslt:compile-declarations $lang (gvalue $items $exports $origins $collections $notation) $observations)
+   (case (gslt:check-declarations $lang $items $observations)
+     (((CheckedJudgments $reading $formations $ports $clauses $laws $ordinary $_ $families $_2)
+       (if (== $families LNil)
+           (gslt:step-program $reading $formations $ports $clauses $laws $items $ordinary)
+           (hyp:lower $lang (gvalue $items $exports $origins $collections $notation) $families $observations)))
+      ($bad $bad))))
+
+(= (gslt:check-declarations $lang $items $observations)
    (let (JudgmentPresentation $judgments $rules $family-names) (gslt:judgment-presentation $items)
      (let* (($declarations (gslt:declaration-bodies $judgments))
             ($choices (gslt:read-projections $observations (gslt:judgment-names $declarations) LNil)))
@@ -744,5 +681,4 @@
              (case (gslt:bad-in $readings)
                (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
                 (none
-                 (gslt:transform-calculus $lang $readings $items $rules
-                   $family-names (not (== $choices LNil)) $support)))))))))))
+                 (gslt:checked-judgments $lang $readings $items $rules $family-names (not (== $choices LNil)))))))))))))

@@ -2,6 +2,7 @@
 #include "tcalc_binder.h"
 #include "tcalc_memory.h"
 #include "tcalc_records.h"
+#include "tcalc_cursor.h"
 #include "tcalc_solver.h"
 #include "tcalc_term_memo.h"
 
@@ -127,7 +128,7 @@ static bool is_closed(const TcNode *n) {
  * not known here. */
 static bool is_value(const TcNode *n) { return is_closed(n) && !(n->binder_flags & TC_INFO_HAS_LOCAL_NAME); }
 
-bool tc_conclusions_value(const TcTerms *terms, TcTerm term) { return is_value(&terms->node[term]); }
+bool tc_conclusions_value(const TcTerms *terms, TcTerm term) { return is_value(tc_node_ro(terms, term)); }
 
 static bool names_tuples(const TcTerms *terms, const TcNode *symbol) {
   return symbol->length == sizeof TR_TUPLE - 1 && !memcmp(terms->byte + symbol->start, TR_TUPLE, sizeof TR_TUPLE - 1);
@@ -135,18 +136,18 @@ static bool names_tuples(const TcTerms *terms, const TcNode *symbol) {
 
 /* The name of a tuple stands before its fields where the first of them is a symbol. */
 TcHead tc_operation_head(const TcTerms *terms, TcTerm term, bool whole, TcKeepsPlaces keeps) {
-  const TcNode *n = &terms->node[term];
+  const TcNode *n = tc_node_ro(terms, term);
   if (n->kind == TC_STRING || n->kind == TC_INTEGER || n->kind == TC_BIG_INTEGER ||
-      (n->kind == TC_EXPRESSION && tc_binder_tag(terms, term) == TC_BINDER_NAME)) return (TcHead){true, term, TC_WHOLE_TERM, 0};
-  if (whole) return (TcHead){is_value(n), term, TC_WHOLE_TERM, 0};
-  if (n->kind == TC_SYMBOL) return (TcHead){keeps(terms, term), term, 0, 0};
+      (n->kind == TC_EXPRESSION && tc_binder_tag(terms, term) == TC_BINDER_NAME)) return (TcHead){true, term, TC_WHOLE_TERM, {0}};
+  if (whole) return (TcHead){is_value(n), term, TC_WHOLE_TERM, {0}};
+  if (n->kind == TC_SYMBOL) return (TcHead){keeps(terms, term), term, 0, {0}};
   if (n->kind != TC_EXPRESSION) return (TcHead){0};
-  if (!n->length) return (TcHead){true, 0, 0, 0};
-  TcTerm head = terms->item[n->start];
-  const TcNode *first = &terms->node[head];
+  if (!n->length) return (TcHead){true, 0, 0, {0}};
+  TcTerm head = tc_expression_label(n->value);
+  const TcNode *first = tc_node_ro(terms, head);
   if (first->kind == TC_BINDING) return (TcHead){0};
-  if (first->kind != TC_SYMBOL) return (TcHead){true, 0, n->length, n->start};
-  return (TcHead){keeps(terms, head), names_tuples(terms, first) ? 0 : head, n->length - 1, (size_t)n->start + 1};
+  if (first->kind != TC_SYMBOL) return (TcHead){true, 0, n->length, {term, 0}};
+  return (TcHead){keeps(terms, head), names_tuples(tc_owner(terms, head), first) ? 0 : head, n->length - 1, {term, 1}};
 }
 
 static TcHead head_at(const TcConclusions *s, TcTerm term, bool whole) {
@@ -169,7 +170,7 @@ static TcTerm stated_at(const TcConclusions *s, TcTerm input, const TcTerm *term
   if (!at.step) return input;
   TcHead around = head_at(s, terms[at.step], false);
   return around.given && around.arguments != TC_WHOLE_TERM && at.argument < around.arguments ?
-         tc_read_item(s->terms, around.items + at.argument) : 0;
+         tc_item_fast(s->terms, around.items.term, around.items.first + at.argument) : 0;
 }
 
 static void stated_on(const TcConclusions *s, const way *w, TcTerm input, TcTerm *terms) {
@@ -346,12 +347,12 @@ const uint32_t *tc_conclusions_for(TcConclusions *s, uint32_t judgment, TcTerm i
   uint32_t at = judgment < s->judgments ? s->roots[judgment] : 0;
   *count = 0;
   if (!at) return NULL;
-  bool closed = input && is_closed(&s->terms->node[input]);
-  size_t items[LONGEST_WAY + 1];
+  bool closed = input && is_closed(tc_node_ro(s->terms, input));
+  TcArguments items[LONGEST_WAY + 1];
   for (uint32_t step = 1; input && leads_on(s, at); ++step) {
     if (s->nodes[at - 1].handed < s->nodes[at - 1].numbers.count && !hand_on(s, at)) break;
     const node *n = &s->nodes[at - 1];
-    TcTerm term = n->at.step ? tc_read_item(s->terms, items[n->at.step] + n->at.argument) : input;
+    TcTerm term = n->at.step ? tc_item_fast(s->terms, items[n->at.step].term, items[n->at.step].first + n->at.argument) : input;
     TcHead d = head_at(s, term, n->at.whole);
     if (!d.given && !closed) break; /* any term can come to stand there */
     uint32_t next = d.given ? tc_triple_get(&s->behind, at, d.what, d.arguments) : 0;

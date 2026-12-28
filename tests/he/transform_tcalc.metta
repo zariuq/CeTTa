@@ -1,4 +1,4 @@
-; Indexed ports, equality guards and publications on both firing engines.
+; Indexed ports, equality guards and publications with both term representations.
 !(bind! &left (new-space))
 !(bind! &right (new-space))
 !(add-atom &left (p 1))

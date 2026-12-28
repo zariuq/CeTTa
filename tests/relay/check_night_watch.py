@@ -264,12 +264,50 @@ def guest(r):
 """, separate, "Changed", shared, "(Unresolved display)", term(rows), args=QUIET)
 
 
+def forecast_tests(r):
+    path = ROOT / "examples/relay/observations/forecast_test.metta"
+    expect1 = "(Expect 1 (Template (0 0 0)) (Provenance 2 (a b)))"
+    expect2 = "(Expect 2 (Template (1 0 0 0)) (Provenance 2 (c d)))"
+    r.check(path.read_text(),
+            f"(Proposed (Observe 7 (0 0 0 1 1 1) ({expect1} {expect2})))",
+            f"(ConsistentWith 7 2 ({expect2}))", "(OutsideModels 7 3)",
+            "(Consensus 6 1 ((Supported (Template (1 0 0 0)) 2 (c d))))",
+            "ChangedExperiment", "ChangedExperiment", args=QUIET)
+
+    # The histories agree as long as possible for the two orders.
+    # One law stays at 1 after the first k terms. The other adds 1
+    # to the term m positions back, so they split at k+m, even when
+    # both predict 1 for the very next observation.
+    def evidence(label, seed, weight):
+        initial = tuple(range(seed, seed + len(weight)))
+        history = initial + tuple(1 + weight[0]*i for i in initial)
+        return ("Checked", label, history, ("Recurrence", initial, (1, *weight)))
+
+    for m in range(2, 9):
+        calls, expected = [], []
+        for k in range(2, m + 1):
+            first = (0,) * k
+            second = (1,) + (0,) * (m-1)
+            rows = tuple(evidence(label, seed, weights) for label, seed, weights in
+                         (("a", 1, first), ("b", 3, first), ("c", 5, second), ("d", 8, second)))
+            prefix = (0,) * k + (1,) * (m+2-k)
+            votes = (("Expect", 1, ("Template", first), ("Provenance", 2, ("a", "b"))),
+                     ("Expect", 2, ("Template", second), ("Provenance", 2, ("c", "d"))))
+            calls.append(f"""!(let (Batch $table 4 0 0)
+                   (skill:record-all (skill:library-empty) (quote {term(rows)}))
+                 (watch:forecast-test $table (quote {term(prefix)}) 2 1))""")
+            expected.append(term(("Observe", k+m, prefix, votes)))
+        r.check("!(import! &self watch)\n!(import! &self skill)\n" + "\n".join(calls),
+                *expected, args=QUIET)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("cetta"))
     r = Relay(parser.parse_args().binary)
     example(r)
     guest(r)
+    forecast_tests(r)
     readings(r)
     notations(r)
     handoff(r)

@@ -40,6 +40,10 @@
  *              another and each needs its own index.
  * The gates of step one (tcalc_growth_test step-one), where a state is a map
  * of atoms shared with the state it was made from:
+ *   partners   a two-leg take followed by a second, dependent firing per
+ *              key. The run lists every state (quadratic output), but must
+ *              do only linear matching work. With shortcuts disabled, it
+ *              must see that a fresh search on every turn is quadratic.
  *   step-one   two tokens taken, in either order, beside n atoms no rule
  *              touches: four states.  The atoms held per state, beyond the
  *              atoms of the first state, must not grow with the atoms no step
@@ -56,7 +60,7 @@
  *              share is not read) stays flat in n.  Every firing is computed
  *              (shortcuts none: no second order is looked up), so each order
  *              reaches its state by its own successor, found equal.
- * Each runs beside a degraded variant: the same program whose untouched atoms
+ * Each branching gate runs beside a degraded variant: the same program whose untouched atoms
  * mention unknowns.  The canonical names of unknowns are a state's own, so
  * those atoms are kept by each state anew, which is the class the gate rules
  * out; the gate's count must see it (a ratio at least the bound), or the gate
@@ -210,7 +214,8 @@ typedef struct {
     size_t atoms, first;   /* the outcome's atoms; the first state's */
 } Work;
 
-static Work run(void (*make)(Text *, long), long n, TcStep step, TcStore store) {
+static Work run_observation(void (*make)(Text *, long), long n, TcStep step, TcStore store,
+                    TcObserve observation, size_t outcomes, TcShortcuts mode) {
     Text t = {0};
     make(&t, n);
     TcTerms *terms = tc_terms_new();
@@ -220,17 +225,18 @@ static Work run(void (*make)(Text *, long), long n, TcStep step, TcStore store) 
     if (!p) { fprintf(stderr, "FAIL: a growth program is refused: %s\n", e.message); exit(1); }
     TcInterpretation how = {.step = step, .ask = TC_ASK_AFTER_TELLS, .store = store,
                             .matches = TC_MATCHES_SYMMETRIC, .budget = UINT64_MAX,
-                            .backend = TC_BACKEND_C, .observe = TC_OBSERVE_OUTCOMES,
-                            .shortcuts = shortcuts};
+                            .backend = TC_BACKEND_C, .observe = observation,
+                            .schedule = RUN_SCHEDULE_CANONICAL, .shortcuts = mode};
     TcOutcomes *o = tc_explore(p, &how);
-    if (!o || !tc_outcomes_finished(o) || !tc_outcomes_complete_memory(o) || tc_outcomes_count(o) != 1) {
-        fprintf(stderr, "FAIL: a growth program did not reach its one outcome\n");
+    if (!o || !tc_outcomes_finished(o) || !tc_outcomes_complete_memory(o) || tc_outcomes_count(o) != outcomes ||
+        (observation == TC_OBSERVE_RUN && (tc_outcomes_cyclic(o) || tc_outcomes_work(o) != outcomes))) {
+        fprintf(stderr, "FAIL: a growth program did not reach the expected %zu outcomes\n", outcomes);
         exit(1);
     }
     Work w = {tc_outcomes_unifications(o), tc_outcomes_atoms_met(o), tc_outcomes_atoms_stored(o),
               tc_outcomes_states(o), tc_outcomes_patterns_tried(o), tc_outcomes_identity_work(o),
               tc_outcomes_indexes(o), 0, 0};
-    tc_outcome_atoms(o, 0, &w.atoms);
+    tc_outcome_atoms(o, outcomes - 1, &w.atoms);
     tc_program_atoms(p, &w.first);
     tc_outcomes_free(o);
     tc_program_free(p);
@@ -240,7 +246,40 @@ static Work run(void (*make)(Text *, long), long n, TcStep step, TcStore store) 
     return w;
 }
 
+static Work run(void (*make)(Text *, long), long n, TcStep step, TcStore store) {
+    return run_observation(make, n, step, store, TC_OBSERVE_OUTCOMES, 1, shortcuts);
+}
+
 static int failures;
+
+static void partners(Text *t, long n) {
+    put(t, "(transform serve (take (wait $x) (ping $x)) (make (pong $x)))\n"
+           "(transform ack (take (pong $x)) (make (done $x)))\n");
+    for (long i = 0; i < n; ++i) putf(t, "(ping k%ld) (wait k%ld)\n", i, i);
+}
+
+static Work partner_run(long n, TcShortcuts mode) {
+    Work w = run_observation(partners, n, TC_STEP_ONE, TC_STORE_MULTISET, TC_OBSERVE_RUN,
+                     (size_t)n * 2 + 1, mode);
+    if (w.atoms != (size_t)n || !w.unifications || !w.met) {
+        fprintf(stderr, "FAIL: a partner run missed data or did not record its matching work\n");
+        exit(1);
+    }
+    return w;
+}
+
+static void partner_gate(void) {
+    Work f = partner_run(64, TC_SHORTCUTS_TAKEN), g = partner_run(128, TC_SHORTCUTS_TAKEN);
+    Work r = partner_run(64, TC_SHORTCUTS_NONE), s = partner_run(128, TC_SHORTCUTS_NONE);
+    double ratio = (double)g.unifications / (double)f.unifications;
+    double again = (double)s.unifications / (double)r.unifications;
+    double met = (double)g.met / (double)f.met;
+    double rescan = (double)s.met / (double)r.met;
+    bool ok = ratio < 3 && again >= 3 && met < 3 && rescan >= 3;
+    printf("%s partners: unifications %.2f, atoms met %.2f at 2n over n "
+           "(fresh search %.2f, %.2f)\n", ok ? "PASS" : "FAIL", ratio, met, again, rescan);
+    if (!ok) ++failures;
+}
 
 /* One gate: the ratio of a count at 2n to its count at n.  A total linear in
  * n doubles (below 3; quadratic quadruples); a count per unit of output that
@@ -327,6 +366,7 @@ static void index_gate(void) {
 
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "step-one") == 0) {
+        partner_gate();
         branching_gate("step-one", "atoms held per state", step_one, 400, held_per_state, 4, 4,
                        "the store is shared by the states", "every state holds a copy of the store");
         branching_gate("takes", "atoms held per state", takes, 300, held_per_state, 301, 601,

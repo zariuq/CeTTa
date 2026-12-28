@@ -107,6 +107,9 @@ bool cetta_tuple_table_remove(CettaTupleTable *table,
  * the columns the tuples fill plus 64.  False when memory ran out; the table
  * holds its tuples still. */
 bool cetta_tuple_table_trim(CettaTupleTable *table);
+/* Physical position until the next mutation, or UINT32_MAX if absent. */
+uint32_t cetta_tuple_table_position(const CettaTupleTable *table,
+                                    const CettaDenseId *tuple);
 bool cetta_tuple_table_contains(const CettaTupleTable *table,
                                 const CettaDenseId *tuple);
 static inline uint64_t cetta_tuple_table_tuples(const CettaTupleTable *table) {

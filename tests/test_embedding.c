@@ -214,6 +214,69 @@ static void document_contracts(void) {
     cetta_embed_engine_release(engine);
 }
 
+static cetta_answer_t conditional_row(const cetta_result_t *result, size_t i) {
+    cetta_atom_t *value = (cetta_atom_t *)(uintptr_t)1;
+    assert(cetta_embed_result_get(result, i, &value) == CETTA_OPEN_ANSWER && !value);
+    cetta_answer_t parts = {.size = sizeof(parts)};
+    assert(cetta_embed_result_parts(result, i, &parts) == CETTA_OK);
+    assert(parts.conditional && parts.value && parts.delayed && parts.bindings);
+    return parts;
+}
+
+static void release_answer(cetta_answer_t parts) {
+    cetta_embed_atom_release(parts.value);
+    cetta_embed_atom_release(parts.delayed);
+    cetta_embed_atom_release(parts.bindings);
+}
+
+static void conditional_results(void) {
+    cetta_engine_t *engine = NULL;
+    assert(cetta_embed_engine_new(NULL, &engine) == CETTA_OK);
+    cetta_result_t *result = run(engine, "! 7 !(superpose ((#< $x 4) true (#< $x 1))) ! 9");
+    assert(cetta_embed_result_group_count(result) == 3 && cetta_embed_result_count(result) == 5);
+    cetta_answer_t a = conditional_row(result, 1);
+    cetta_answer_t b = conditional_row(result, 3);
+    cetta_answer_t plain = {.size = sizeof(plain)};
+    assert(cetta_embed_result_parts(result, 2, &plain) == CETTA_OK && !plain.conditional);
+    assert(!plain.delayed);
+    formatted(plain.value, "true");
+    release_answer(plain);
+    assert(cetta_embed_result_parts(result, 5, &plain) == CETTA_INVALID_ARGUMENT);
+    assert(!plain.value && !plain.delayed && !plain.bindings);
+    assert(cetta_embed_result_parts(result, 1, &(cetta_answer_t){0}) == CETTA_INVALID_ARGUMENT);
+    int equal = 1;
+    assert(cetta_embed_atom_equal(a.delayed, b.delayed, &equal) == CETTA_OK && !equal);
+    cetta_embed_result_release(result);
+    release_answer(b);
+
+    const char *text = "(#+ $x 3)";
+    cetta_atom_t *source = NULL;
+    assert(cetta_embed_parse(engine, text, strlen(text), &source) == CETTA_OK);
+    cetta_query_t *query = NULL;
+    assert(cetta_embed_query_open(engine, source, NULL, &query) == CETTA_OK);
+    cetta_embed_atom_release(source);
+    cetta_query_step_t info = {.size = sizeof(info)};
+    assert(cetta_embed_query_step(query, UINT64_MAX, &info, &result) == CETTA_OK);
+    assert(info.state == CETTA_QUERY_STATE_ANSWER && info.conditional);
+    cetta_answer_t expression = conditional_row(result, 0);
+    cetta_embed_result_release(result);
+    cetta_embed_query_release(query);
+    cetta_embed_engine_close(engine);
+    cetta_embed_engine_release(engine);
+    formatted(a.value, "true");
+    assert(cetta_embed_atom_equal(expression.delayed, info.delayed, &equal) == CETTA_OK && equal);
+    cetta_atom_t *roots = NULL, *variable = NULL;
+    assert(cetta_embed_atom_child(expression.delayed, 0, &roots) == CETTA_OK);
+    assert(cetta_embed_atom_child(roots, 0, &variable) == CETTA_OK);
+    assert(cetta_embed_atom_equal(expression.value, variable, &equal) == CETTA_OK && equal);
+    cetta_embed_atom_release(variable);
+    cetta_embed_atom_release(roots);
+    cetta_embed_atom_release(info.delayed);
+    cetta_embed_atom_release(info.bindings);
+    release_answer(expression);
+    release_answer(a);
+}
+
 static void public_queries(const cetta_engine_config_t *config) {
     cetta_engine_t *engine = NULL;
     assert(cetta_embed_engine_new(config, &engine) == CETTA_OK);
@@ -439,6 +502,7 @@ static void waiting_rules(const char *language, bool raises) {
 }
 
 int main(void) {
+    conditional_results();
     /* Exercise first-use initialization concurrently, before a warm engine. */
     concurrent_engines();
     he_profile_default();

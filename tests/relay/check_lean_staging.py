@@ -86,6 +86,9 @@ def main():
                  "(quote (fn x (Sort 0) x)) (Pi y Nat Nat))", "Unresolved"),
                 ("(Stage 0 64 0 (quote (fn x Nat x)) "
                  "(quote (fn x (Sort 0) x)) (Pi y Nat Nat))", "ChangedSource"),
+                ("(Stage 0 64 0 (quote (Ann Nat zero)) (quote (Ann Nat zero)) Nat)", "Outside"),
+                ("(Stage 0 64 0 (quote (J Nat zero (fn y (fn p Nat)) zero zero (Refl zero))) "
+                 "(quote (J Nat zero (fn y (fn p Nat)) zero zero (Refl zero))) Nat)", "Outside"),
                 ("(Stage 0 64 0 (quote (Ref secret)) (quote (Ref secret)) Nat)", "Outside")):
             packet, = e.eval(f"(quote {doc})").to_python()
             checks.append(("boundary", packet, expected))

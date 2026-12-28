@@ -25,6 +25,13 @@ LATE = ("dynamic(put/3),"
 
 # name: (queries, reports)
 CASES = {
+    "retained term across queries": ([
+        "once(('$fast_record'(pair(X,X),H),nb_setval(saved,H))).",
+        "once((garbage_collect,nb_getval(saved,H),'$fast_recorded'(H,pair(1,Y)),"
+        "writeq(out(Y)),nl)).",
+        "once((nb_getval(saved,H),nb_delete(saved),garbage_collect,"
+        "'$fast_recorded'(H,P),writeq(out(P)),nl)).",
+    ], ["out(1)", "out(pair(A,A))"]),
     # A term that two global variables share stays shared for later queries,
     # and the value of nb_setval/2 is a copy.
     "shared part": ([

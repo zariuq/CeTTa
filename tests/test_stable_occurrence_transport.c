@@ -4484,6 +4484,274 @@ static void test_overlay_position_effect(TermUniverse *universe, AtomId a, AtomI
     space_free(&base);
 }
 
+/* Every read owns a cut. Removing a position in the middle moves the
+ * last physical tuple, and a subsequent insertion can repeat its value.
+ * Both cuts and a partially read clone must survive that change, a table
+ * shrink, relocation of the head directory and final settlement. */
+static void test_packed_entry_views(TermUniverse *universe, Arena *a) {
+    enum { COUNT = 5000 };
+    Space s;
+    space_init_with_universe(&s, universe);
+    s.dense_from_first = true;
+    SymbolId tag = symbol_intern_cstr(g_symbols, "kept-position");
+    Atom *head = atom_symbol_id(a, tag);
+    AtomId head_id = store_atom(universe, head);
+    Atom *variable = atom_var_with_spelling(
+        a, symbol_intern_cstr(g_symbols, "kept-x"), var_id_from_base(89001));
+    Atom *query = atom_expr(a, (Atom *[]){head, variable}, 2u);
+    AtomId *values = malloc(sizeof(*values) * COUNT);
+    assert(values);
+    for (unsigned j = 0; j < COUNT; ++j)
+        values[j] = store_atom(universe, atom_int(a, j));
+    assert(space_add_dense_tuples(&s, tag, head_id, 1, values, COUNT));
+    assert(space_dense_facts(&s) == COUNT);
+    SpaceOccurrenceCursor first, part, recent;
+    assert(space_occurrence_cursor_init(&s, query, &first));
+    assert(space_occurrence_cursor_lends_kept(&first));
+    CettaIndex at;
+    Atom *fact;
+    assert(space_occurrence_cursor_next(&first, &at, &fact) == SPACE_OCCURRENCE_CURSOR_ITEM);
+    assert(fact && atom_eq(fact->expr.elems[1], atom_int(a, 0)));
+    assert(space_occurrence_cursor_clone(&first, &part));
+    for (unsigned j = 1; j < COUNT - 2; ++j) {
+        Atom *f = atom_expr(a, (Atom *[]){head, atom_int(a, j)}, 2u);
+        assert(space_dense_remove_ground(&s, f) == 1u);
+    }
+    assert(space_add_dense_tuples(&s, tag, head_id, 1, values + 1, 1));
+    assert(space_occurrence_cursor_init(&s, query, &recent));
+    assert(space_dense_facts(&s) == 4u);
+    for (unsigned j = 0; j < 17; ++j) {
+        char name[64];
+        snprintf(name, sizeof(name), "other-dense-%u", j);
+        SymbolId other = symbol_intern_cstr(g_symbols, name);
+        AtomId id = store_atom(universe, atom_symbol_id(a, other));
+        assert(space_add_dense_tuples(&s, other, id, 1, values, 1));
+    }
+    for (unsigned j = 1; j < COUNT; ++j) {
+        if (j == 530) space_dense_settle(&s, tag);
+        assert(space_occurrence_cursor_next(&first, &at, &fact) == SPACE_OCCURRENCE_CURSOR_ITEM);
+        assert(fact && atom_eq(fact->expr.elems[1], atom_int(a, j)));
+        assert(atom_eq(fact, space_occurrence_cursor_atom(&first, at)));
+    }
+    assert(space_occurrence_cursor_next(&first, NULL, NULL) == SPACE_OCCURRENCE_CURSOR_END);
+    space_occurrence_cursor_release(&first);
+    for (unsigned j = 1; j < COUNT; ++j) {
+        assert(space_occurrence_cursor_next(&part, NULL, &fact) == SPACE_OCCURRENCE_CURSOR_ITEM);
+        assert(fact && atom_eq(fact->expr.elems[1], atom_int(a, j)));
+    }
+    space_occurrence_cursor_release(&part);
+    const unsigned wanted[] = {0, COUNT - 2, COUNT - 1, 1};
+    for (size_t j = 0; j < 4; ++j) {
+        assert(space_occurrence_cursor_next(&recent, NULL, &fact) == SPACE_OCCURRENCE_CURSOR_ITEM);
+        assert(fact && atom_eq(fact->expr.elems[1], atom_int(a, wanted[j])));
+    }
+    assert(space_occurrence_cursor_next(&recent, NULL, NULL) == SPACE_OCCURRENCE_CURSOR_END);
+    space_occurrence_cursor_release(&recent);
+    space_free(&s);
+    free(values);
+}
+
+static Atom *one_column(Arena *a, Atom *head, unsigned n) {
+    return atom_expr(a, (Atom *[]){head, atom_int(a, n)}, 2u);
+}
+
+/* An occurrence's number follows it across a dense migration, the
+ * last-row swap, a physical contraction, and a return to native slots. */
+static void test_occurrence_numbers(TermUniverse *u, Arena *a) {
+    enum { LAST = 4098 };
+    Space s;
+    space_init_with_universe(&s, u);
+    SymbolId tag = symbol_intern_cstr(g_symbols, "retained-identity");
+    Atom *head = atom_symbol_id(a, tag);
+    Atom *variable = atom_var_with_spelling(
+        a, symbol_intern_cstr(g_symbols, "ticket-x"), var_id_from_base(89003));
+    Atom *query = atom_expr(a, (Atom *[]){head, variable}, 2u);
+    for (unsigned j = 0; j < LAST - 3; ++j)
+        space_add(&s, one_column(a, head, j));
+    uint64_t *numbers = calloc(LAST, sizeof(*numbers));
+    assert(numbers);
+    SpaceOccurrenceCursor r;
+    assert(space_occurrence_cursor_init(&s, query, &r));
+    assert(!space_occurrence_cursor_number(&r));
+    Atom *fact;
+    unsigned count = 0;
+    while (space_occurrence_cursor_next(&r, NULL, &fact) == SPACE_OCCURRENCE_CURSOR_ITEM) {
+        uint64_t id = space_occurrence_cursor_number(&r);
+        assert(id && count < LAST - 3);
+        assert(atom_eq(fact, one_column(a, head, count)));
+        numbers[count++] = id;
+    }
+    assert(count == LAST - 3);
+    space_occurrence_cursor_release(&r);
+    for (unsigned j = LAST - 3; j < LAST; ++j)
+        space_add(&s, one_column(a, head, j));
+    assert(space_dense_facts(&s) == LAST);
+    assert(space_occurrence_cursor_init(&s, query, &r));
+    for (unsigned j = 0; j < LAST; ++j) {
+        assert(space_occurrence_cursor_next(&r, NULL, &fact) == SPACE_OCCURRENCE_CURSOR_ITEM);
+        uint64_t id = space_occurrence_cursor_number(&r);
+        assert(id && atom_eq(fact, one_column(a, head, j)));
+        if (numbers[j]) assert(id == numbers[j]);
+        numbers[j] = id;
+    }
+    assert(space_dense_remove_ground(&s, one_column(a, head, 0)) == 1u);
+    space_add(&s, one_column(a, head, 0));
+    SpaceOccurrenceCursor fresh;
+    assert(space_occurrence_cursor_init(&s, query, &fresh));
+    for (unsigned j = 1; j <= LAST; ++j) {
+        assert(space_occurrence_cursor_next(&fresh, NULL, &fact) == SPACE_OCCURRENCE_CURSOR_ITEM);
+        assert(atom_eq(fact, one_column(a, head, j % LAST)));
+        uint64_t id = space_occurrence_cursor_number(&fresh);
+        if (j < LAST) assert(id == numbers[j]);
+        else {
+            assert(id && id != numbers[0]);
+            numbers[0] = id;
+        }
+    }
+    space_occurrence_cursor_release(&fresh);
+    space_dense_settle(&s, tag);
+    assert(space_dense_facts(&s) == 0);
+    space_occurrence_cursor_release(&r);
+    /* Ask by exact value even though settlement may permute the bag. */
+    const unsigned probes[] = {0, 1, 1200, LAST - 1};
+    for (unsigned j = 0; j < sizeof(probes) / sizeof(*probes); ++j) {
+        unsigned n = probes[j];
+        Atom *target = one_column(a, head, n);
+        assert(space_occurrence_cursor_init(&s, target, &r));
+        bool seen = false;
+        while (space_occurrence_cursor_next(&r, NULL, &fact) == SPACE_OCCURRENCE_CURSOR_ITEM)
+            if (atom_eq(fact, target)) {
+                assert(space_occurrence_cursor_number(&r) == numbers[n] && !seen);
+                seen = true;
+            }
+        assert(seen);
+        space_occurrence_cursor_release(&r);
+    }
+    space_free(&s);
+    free(numbers);
+}
+
+static void test_ordinary_numbering(TermUniverse *u, Arena *a) {
+    for (unsigned queue = 0; queue < 2; ++queue) {
+        Space s;
+        space_init_with_universe(&s, u);
+        s.kind = queue ? SPACE_KIND_QUEUE : SPACE_KIND_ATOM;
+        AtomId id[3];
+        for (unsigned j = 0; j < 3; ++j) {
+            id[j] = store_atom(u, atom_int(a, j));
+            space_add_atom_id(&s, id[j]);
+        }
+        Atom *any = atom_var_with_spelling(
+            a, symbol_intern_cstr(g_symbols, "slot-x"), var_id_from_base(89004));
+        SpaceOccurrenceCursor r;
+        assert(space_occurrence_cursor_init(&s, any, &r));
+        uint64_t numbers[3] = {0};
+        for (unsigned j = 0; j < 3; ++j) {
+            AtomId item;
+            assert(space_occurrence_cursor_next_id(&r, NULL, &item) == SPACE_OCCURRENCE_CURSOR_ITEM);
+            assert(item == id[j]);
+            numbers[j] = space_occurrence_cursor_number(&r);
+            assert(numbers[j] && (!j || numbers[j] > numbers[j - 1]));
+        }
+        space_occurrence_cursor_release(&r);
+        assert(space_remove_atom_id(&s, id[0]));
+        space_linearize(&s);
+        space_add_atom_id(&s, id[2]);
+        assert(space_occurrence_cursor_init(&s, any, &r));
+        bool one = false, two = false, again = false;
+        for (unsigned j = 0; j < 3; ++j) {
+            AtomId item;
+            assert(space_occurrence_cursor_next_id(&r, NULL, &item) == SPACE_OCCURRENCE_CURSOR_ITEM);
+            uint64_t n = space_occurrence_cursor_number(&r);
+            if (item == id[1]) { assert(n == numbers[1]); one = true; }
+            else if (item == id[2] && n == numbers[2]) two = true;
+            else { assert(item == id[2] && n > numbers[2]); again = true; }
+        }
+        assert(one && two && again);
+        space_occurrence_cursor_release(&r);
+        space_free(&s);
+    }
+}
+
+/* Every selector of a relation must agree on occurrence identity,
+ * even when a fixed second column chooses another posting than a
+ * fixed first column. Follow the old entry view across swaps and
+ * reuse of the very same values under fresh numbers. */
+static void test_column_identities(TermUniverse *u, Arena *a) {
+    enum { COUNT = 2500 };
+    Space s;
+    space_init_with_universe(&s, u);
+    s.dense_from_first = true;
+    SymbolId tag = symbol_intern_cstr(g_symbols, "column-ids");
+    Atom *head = atom_symbol_id(a, tag);
+    Atom *x = atom_var_with_spelling(a, symbol_intern_cstr(g_symbols, "key1"),
+                                     var_id_from_base(89011));
+    Atom *y = atom_var_with_spelling(a, symbol_intern_cstr(g_symbols, "key2"),
+                                     var_id_from_base(89012));
+    Atom *z = atom_var_with_spelling(a, symbol_intern_cstr(g_symbols, "key3"),
+                                     var_id_from_base(89013));
+    Atom *all = atom_expr(a, (Atom *[]){head, x, y, z}, 4);
+    Atom *odds = atom_expr(a, (Atom *[]){head, x, atom_int(a, 1), z}, 4);
+    Atom *first = atom_expr(a, (Atom *[]){head, atom_int(a, 3), y, z}, 4);
+    Atom *cross = atom_expr(a, (Atom *[]){head, atom_int(a, 3), atom_int(a, 1), z}, 4);
+    Atom **facts = malloc(COUNT * sizeof(*facts));
+    uint64_t *numbers = malloc(COUNT * sizeof(*numbers));
+    assert(facts && numbers);
+    for (unsigned j = 0; j < COUNT; ++j) {
+        facts[j] = atom_expr(a, (Atom *[]){head, atom_int(a, j % 7), atom_int(a, j % 2),
+                                           atom_int(a, j)}, 4);
+        space_add(&s, facts[j]);
+    }
+    assert(space_dense_facts(&s) == COUNT);
+    SpaceOccurrenceCursor r;
+    Atom *fact;
+    const unsigned start[] = {0, 1, 3, 1, 3, 3};
+    const unsigned stride[] = {1, 2, 7, 2, 7, 14};
+    Atom *queries[] = {all, odds, first, odds, first, cross};
+    for (unsigned k = 0; k < sizeof(queries) / sizeof(*queries); ++k) {
+        assert(space_occurrence_cursor_init(&s, queries[k], &r));
+        for (unsigned j = start[k]; j < COUNT; j += stride[k]) {
+            assert(space_occurrence_cursor_next(&r, NULL, &fact) == SPACE_OCCURRENCE_CURSOR_ITEM);
+            assert(atom_eq(facts[j], fact));
+            uint64_t id = space_occurrence_cursor_number(&r);
+            if (!k) { assert(id); numbers[j] = id; }
+            else assert(id == numbers[j]);
+        }
+        assert(space_occurrence_cursor_next(&r, NULL, NULL) == SPACE_OCCURRENCE_CURSOR_END);
+        space_occurrence_cursor_release(&r);
+    }
+    assert(space_occurrence_cursor_init(&s, cross, &r));
+    SpaceOccurrenceCursor pinned;
+    assert(space_occurrence_cursor_init(&s, facts[3], &pinned));
+    for (unsigned j = 3; j < COUNT; j += 14) {
+        assert(space_dense_remove_ground(&s, facts[j]) == 1);
+        space_add(&s, facts[j]);
+    }
+    assert(space_occurrence_cursor_next(&pinned, NULL, &fact) == SPACE_OCCURRENCE_CURSOR_ITEM);
+    assert(atom_eq(fact, facts[3]));
+    assert(space_occurrence_cursor_number(&pinned) == numbers[3]);
+    space_occurrence_cursor_release(&pinned);
+    for (unsigned j = 3; j < COUNT; j += 14) {
+        assert(space_occurrence_cursor_next(&r, NULL, &fact) == SPACE_OCCURRENCE_CURSOR_ITEM);
+        assert(atom_eq(fact, facts[j]) && space_occurrence_cursor_number(&r) == numbers[j]);
+    }
+    assert(space_occurrence_cursor_next(&r, NULL, NULL) == SPACE_OCCURRENCE_CURSOR_END);
+    space_occurrence_cursor_release(&r);
+    for (unsigned j = 3; j < COUNT; j += 14) {
+        assert(space_occurrence_cursor_init(&s, cross, &r));
+        assert(space_occurrence_cursor_next(&r, NULL, &fact) == SPACE_OCCURRENCE_CURSOR_ITEM);
+        assert(atom_eq(fact, facts[j]) && space_occurrence_cursor_number(&r) != numbers[j]);
+        space_occurrence_cursor_release(&r);
+        assert(space_dense_remove_ground(&s, facts[j]) == 1);
+    }
+    assert(space_occurrence_cursor_init(&s, cross, &r));
+    assert(space_occurrence_cursor_next(&r, NULL, NULL) == SPACE_OCCURRENCE_CURSOR_END);
+    space_occurrence_cursor_release(&r);
+    space_free(&s);
+    free(facts);
+    free(numbers);
+}
+
 static void test_store_effect_contract(TermUniverse *universe, Arena *scratch) {
     Space space;
     space_init_with_universe(&space, universe);
@@ -4807,6 +5075,98 @@ static void check_refused_replay(TermUniverse *universe, Arena *arena, SpaceKind
     space_free(&s);
 }
 
+/* A cursor can outlive the representation that lent it its facts.
+ * Leave a row retired before the first index is built and another after.
+ * Hold the older reader while the owner sheds the relation. */
+static void test_nested_snapshots(bool settle) {
+    enum { N = 325 };
+    Arena arena, persistent;
+    TermUniverse u;
+    arena_init(&arena);
+    arena_init(&persistent);
+    term_universe_init(&u);
+    term_universe_set_persistent_arena(&u, &persistent);
+    term_universe_set_collection_mode(&u, TERM_UNIVERSE_COLLECTION_RECLAIM);
+    assert(term_universe_collect(&u, NULL) && u.counting);
+    Space s;
+    space_init_with_universe(&s, &u);
+    s.dense_from_first = true;
+    SymbolId tag = symbol_intern_cstr(g_symbols, "retained-branch");
+    Atom *inner = atom_symbol(&arena, "twig");
+    Atom *v = atom_var_with_spelling(&arena, symbol_intern_cstr(g_symbols, "twig-index"),
+                                     var_id_from_base(89091));
+    Atom *q = binary(&arena, tag, one_column(&arena, inner, 1),
+                     atom_expr(&arena, (Atom *[]){inner, v}, 2u));
+    Atom *fact[N];
+    for (unsigned j = 0; j < N; ++j) {
+        fact[j] = binary(&arena, tag, one_column(&arena, inner, j % 2),
+                         one_column(&arena, inner, j));
+        space_add(&s, fact[j]);
+    }
+    assert(space_dense_facts(&s) >= N-1);
+    /* The occurrence that established the shape may still be in the
+     * ordinary prefix. Isolate the packed reader for this test. */
+    if (s.native.len) {
+        assert(s.native.len == 1);
+        assert(space_remove_atom_id(&s, store_atom(&u, fact[0])));
+    }
+    const CettaCount size = space_dense_facts(&s);
+    assert(size == space_length64(&s));
+    SpaceOccurrenceCursor old, current, other;
+    assert(space_occurrence_cursor_init(&s, q, &old));
+    assert(space_occurrence_cursor_lends_kept(&old));
+    assert(space_dense_remove_ground(&s, fact[3]) == 1);
+    assert(term_universe_collect(&u, NULL));
+    for (unsigned k = 0; k < 2; ++k) {
+        assert(space_occurrence_cursor_init(&s, q, &current));
+        for (unsigned j = 1; j < N; j += 2) {
+            if (j == 3) continue;
+            Atom *value = NULL;
+            assert(space_occurrence_cursor_next(&current, NULL, &value) ==
+                   SPACE_OCCURRENCE_CURSOR_ITEM);
+            assert(value && atom_eq(fact[j], value));
+        }
+        assert(space_occurrence_cursor_next(&current, NULL, NULL) ==
+               SPACE_OCCURRENCE_CURSOR_END);
+        space_occurrence_cursor_release(&current);
+    }
+    assert(space_occurrence_cursor_init(&s, q, &other));
+    assert(space_dense_remove_ground(&s, fact[5]) == 1);
+    if (settle) {
+        space_dense_settle(&s, tag);
+        assert(!space_dense_facts(&s) && space_length64(&s) == size-2);
+        assert(term_universe_collect(&u, NULL));
+    }
+    space_free(&s);
+    assert(term_universe_collect(&u, NULL));
+    uint64_t numbers[N] = {0};
+    for (unsigned k = 0; k < 2; ++k) {
+        SpaceOccurrenceCursor *reader = k ? &other : &old;
+        for (unsigned j = 1; j < N; j += 2) {
+            if (k && j == 3) continue;
+            size_t kept = SIZE_MAX;
+            AtomId id = CETTA_ATOM_ID_NONE;
+            assert(space_occurrence_cursor_next_kept(reader, NULL, &id, &kept) ==
+                   SPACE_OCCURRENCE_CURSOR_ITEM);
+            assert(kept != SIZE_MAX);
+            uint64_t n = space_occurrence_cursor_number(reader);
+            assert(n && (!k || n == numbers[j]));
+            numbers[j] = n;
+            if (j == 5) assert(term_universe_collect(&u, NULL));
+            id = space_occurrence_cursor_lend_kept(reader, kept);
+            assert(id != CETTA_ATOM_ID_NONE);
+            Atom *value = term_universe_copy_atom(&u, &arena, id);
+            assert(value && atom_eq(fact[j], value));
+        }
+        assert(space_occurrence_cursor_next(reader, NULL, NULL) == SPACE_OCCURRENCE_CURSOR_END);
+        space_occurrence_cursor_release(reader);
+        assert(term_universe_collect(&u, NULL));
+    }
+    term_universe_free(&u);
+    arena_free(&arena);
+    arena_free(&persistent);
+}
+
 int main(void) {
     SymbolTable symbols;
     Arena persistent;
@@ -4877,6 +5237,12 @@ int main(void) {
     test_single_erasure_equation_retention();
     test_declaration_retention();
     test_declaration_views();
+    test_nested_snapshots(false);
+    test_nested_snapshots(true);
+    test_column_identities(&universe, &scratch);
+    test_occurrence_numbers(&universe, &scratch);
+    test_ordinary_numbering(&universe, &scratch);
+    test_packed_entry_views(&universe, &scratch);
     test_store_effect_contract(&universe, &scratch);
 
 #if CETTA_BUILD_WITH_RUNTIME_STATS

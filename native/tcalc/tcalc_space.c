@@ -62,6 +62,8 @@ typedef struct {
  * `form`. */
 typedef struct {
     uint64_t hash;
+    uint64_t issued;
+    TcTerm name_key;
     size_t form, len;
     TcSpelling spellings;
 } SpState;
@@ -104,6 +106,7 @@ struct SpRun {
     AtomId *term_key; TcTerm *term_value; size_t term_slots, term_used;
     /* the states met */
     SpState *state; size_t states, state_cap;
+    bool private_names;
     SpAtomCopies *pool; size_t pool_len, pool_cap;
     uint32_t *slot; size_t slots, slots_used;   /* state + 1, 0 empty */
     /* the space: its atoms as a canonical form, which also names the
@@ -243,6 +246,16 @@ static AtomId sp_leaf_atom(SpRun *r, TcTerm term) {
         free(decimal);
         break;
     }
+    case TC_ISSUED: {
+        /* The native index reuses the stable name tag. Private openings
+         * use nonnegative numbers. The inverse map returns the rigid leaf
+         * to the matcher and never exposes these fields as a pattern. */
+        AtomId pair[] = {tu_intern_stable_tag(&r->universe, CETTA_INTERNAL_TAG_TCALC_NAME),
+                         tu_intern_int(&r->universe, -1 - tc_value(r->terms, term))};
+        if (pair[0] != CETTA_ATOM_ID_NONE && pair[1] != CETTA_ATOM_ID_NONE)
+            id = tu_expr_from_ids(&r->universe, pair, 2);
+        break;
+    }
     case TC_BINDING: {
         CettaInternalTag tag = tcalc_stable_form(tc_value(r->terms, term));
         if (tag) id = tu_intern_stable_tag(&r->universe, tag);
@@ -332,6 +345,7 @@ static Atom *sp_leaf_pattern(SpRun *r, TcTerm term) {
     }
     case TC_LOCAL:
     case TC_UNKNOWN:
+    case TC_ISSUED:
     case TC_BINDING:
         return atom_var_with_id(&r->scratch, "tcalc", fresh_var_id());
     case TC_EXPRESSION:
@@ -392,12 +406,40 @@ static int sp_id_order(const void *a, const void *b) {
 
 /* The state of the canonical form FORM (N atoms) with hash HASH: the one met
  * before, or a new one.  UINT32_MAX when memory ran out. */
-static uint32_t sp_intern(SpRun *r, uint64_t hash, const SpAtomCopies *form, size_t n) {
+static uint64_t sp_state_key(uint64_t hash, uint64_t issued, TcTerm name_key) {
+    return name_key ? sp_mix(name_key) : hash ^ (issued * UINT64_C(0x9E3779B97F4A7C15));
+}
+
+static uint32_t sp_intern(SpRun *r, uint64_t hash, uint64_t issued, const SpAtomCopies *form, size_t n) {
+    TcTerm name_key = 0;
+    if (r->private_names) {
+        uint32_t count = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (form[i].copies > UINT32_MAX - count) return UINT32_MAX;
+            count += (uint32_t)form[i].copies;
+        }
+        TcTerm *terms = malloc((count ? count : 1) * sizeof *terms);
+        if (!terms) return UINT32_MAX;
+        uint32_t at = 0;
+        for (size_t i = 0; i < n; ++i) {
+            TcTerm term = sp_term(r, form[i].id);
+            if (!term) { free(terms); return UINT32_MAX; }
+            for (uint64_t k = 0; k < form[i].copies; ++k) terms[at++] = term;
+        }
+        name_key = tc_name_key(r->terms, terms, count);
+        free(terms);
+        if (!name_key) return UINT32_MAX;
+    }
+    uint64_t key = sp_state_key(hash, issued, name_key);
     if (r->slots) {
         size_t mask = r->slots - 1;
-        for (size_t i = hash & mask; r->slot[i]; i = (i + 1) & mask) {
+        for (size_t i = key & mask; r->slot[i]; i = (i + 1) & mask) {
             const SpState *s = &r->state[r->slot[i] - 1];
-            if (s->hash == hash && s->len == n &&
+            if (name_key) {
+                if (name_key == s->name_key) return r->slot[i] - 1;
+                continue;
+            }
+            if (s->hash == hash && s->issued == issued && s->len == n &&
                 (n == 0 || memcmp(r->pool + s->form, form, n * sizeof *form) == 0))
                 return r->slot[i] - 1;
         }
@@ -411,7 +453,7 @@ static uint32_t sp_intern(SpRun *r, uint64_t hash, const SpAtomCopies *form, siz
         uint32_t *grown = calloc(slots, sizeof *grown);
         if (!grown) return UINT32_MAX;
         for (size_t k = 0; k < r->states; k++) {
-            size_t j = r->state[k].hash & (slots - 1);
+            size_t j = sp_state_key(r->state[k].hash, r->state[k].issued, r->state[k].name_key) & (slots - 1);
             while (grown[j]) j = (j + 1) & (slots - 1);
             grown[j] = (uint32_t)k + 1;
         }
@@ -420,10 +462,10 @@ static uint32_t sp_intern(SpRun *r, uint64_t hash, const SpAtomCopies *form, siz
         r->slots = slots;
     }
     uint32_t q = (uint32_t)r->states++;
-    r->state[q] = (SpState){.hash = hash, .form = r->pool_len, .len = n};
+    r->state[q] = (SpState){.hash = hash, .issued = issued, .name_key = name_key, .form = r->pool_len, .len = n};
     if (n) memcpy(r->pool + r->pool_len, form, n * sizeof *form);
     r->pool_len += n;
-    size_t mask = r->slots - 1, i = hash & mask;
+    size_t mask = r->slots - 1, i = key & mask;
     while (r->slot[i]) i = (i + 1) & mask;
     r->slot[i] = q + 1;
     r->slots_used++;
@@ -471,7 +513,7 @@ static uint32_t sp_successor(SpRun *r) {
         if (copies) r->built[n++] = (SpAtomCopies){id, (uint64_t)copies};
     }
     r->built_len = n;
-    return sp_intern(r, hash, r->built, n);
+    return sp_intern(r, hash, r->image.output_issued, r->built, n);
 }
 
 /* ---- The space ----------------------------------------------------------------
@@ -827,11 +869,13 @@ static RunExpansion sp_expand(void *lane, uint32_t q, RunGraph *g) {
     ProgramView program = tc_program_view(r->program);
     program.binding_free = r->binding_free;
     r->image.input_names = r->state[q].spellings;
+    r->image.branching = true;
+    r->image.input_issued = r->state[q].issued;
     for (uint32_t rule = 0; rule < tc_program_rules(r->program); rule++) {
         uint64_t count = 0;
         uint64_t before = r->budget.limit - r->budget.spent, remaining = before;
         TcDecision d = tc_find_firings_in_view(r->terms, &program, rule, &r->how, &ops, false, &count,
-                                               &remaining, r->terms->spelling ? &r->image : NULL);
+                                               &remaining, &r->image);
         r->budget.spent += before - remaining;
         if (d == TC_DECIDED_INTERRUPTED) return RUN_STOP;
         if (d != TC_DECIDED_ADMITTED && d != TC_DECIDED_DECLINED) return RUN_FAILED;
@@ -879,7 +923,7 @@ static uint32_t sp_initial(SpRun *r) {
         else r->built[len++] = (SpAtomCopies){ids[i], 1};
     }
     free(ids);
-    uint32_t q = sp_intern(r, hash, r->built, len);
+    uint32_t q = sp_intern(r, hash, r->terms->issued, r->built, len);
     if (q != UINT32_MAX) r->state[q].spellings = tc_program_spellings(r->program);
     return q;
 }
@@ -925,6 +969,7 @@ static SpRun *sp_run_open(SpEnv *e, TcProgram *program, const TcInterpretation *
     r->program = program;
     r->terms = tc_program_terms(program);
     r->how = *how;
+    r->private_names = tc_private_issuance(program, how);
     r->engine = e->engine;
     r->budget = (RunBudget){.limit = how->budget};
     arena_init(&r->arena);

@@ -34,6 +34,8 @@
    (form (LCons (token $name) (LCons $a LNil))))
 (= (gslt:binary-form $name $a $b)
    (form (LCons (token $name) (LCons $a (LCons $b LNil)))))
+(= (gslt:ternary-form $name $a $b $c)
+   (form (LCons (token $name) (LCons $a (LCons $b (LCons $c LNil))))))
 (= (gslt:type-tree $scope (tbase $sort)) (gslt:sort-tree $sort LNil $scope))
 (= (gslt:type-tree $scope (tcoll $kind $element))
    (gslt:unary-form (gslt:collection-type-name $kind) (gslt:type-tree $scope $element)))

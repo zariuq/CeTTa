@@ -60,13 +60,29 @@ stacks(stacks{global:stack{name:global, usage:Global}, local:stack{name:local, u
 times(time{cpu:CPU, epoch:Epoch, inferences:Inferences}) :-
     statistics(cputime, CPU), statistics(process_epoch, Epoch), statistics(inferences, Inferences).
 
-/* thread_statistics(?Thread, -Dict): the only thread is main. */
-thread_statistics(Thread, thread{id:main, stacks:Stacks, status:running, time:Time}) :-
-    (   Thread = main -> true
-    ;   ( atom(Thread) ; integer(Thread) ) -> existence_error(thread, Thread)
-    ;   type_error(thread, Thread)
-    ),
-    stacks(Stacks), times(Time).
+/* A finished thread still has a join report, but its stack has been
+ * released. Inspect suspended controls in place, without a signal. */
+thread_statistics(Thread, Dict) :-
+    thread_property(Thread,status(Status)),
+    ( atom(Thread) -> Id=Thread ; integer(Thread) -> Id=Thread ; thread_property(Thread,id(Id)) ),
+    ( ( Status==running ; Status==suspended )
+    -> catch(live_statistics(Thread,Id,Status,Dict),
+             error(permission_error(statistics,thread,_),_),
+             (thread_property(Thread,status(Final)),Dict=thread{id:Id,status:Final}))
+    ; Dict=thread{id:Id,status:Status} ).
+
+live_statistics(T,Id,Status,thread{id:Id,status:Status,stacks:Stacks,time:Time}) :-
+    thread_statistics(T,global,G),thread_statistics(T,globalused,G0),
+    thread_statistics(T,local,L),thread_statistics(T,localused,L0),
+    thread_statistics(T,trail,B),thread_statistics(T,trailused,B0),
+    thread_statistics(T,stack_limit,Limit),
+    Reserved is G+L+B,Used is G0+L0+B0,
+    Stacks=stacks{global:stack{name:global,allocated:G,usage:G0},
+                  local:stack{name:local,allocated:L,usage:L0},
+                  trail:stack{name:trail,allocated:B,usage:B0},
+                  total:stack{name:stacks,allocated:Reserved,usage:Used,limit:Limit}},
+    thread_statistics(T,cputime,CPU),thread_statistics(T,epoch,Epoch),
+    thread_statistics(T,inferences,N),Time=time{cpu:CPU,epoch:Epoch,inferences:N}.
 
 prolog:message(time(Inferences, CPU, Wall, Lips)) -->
     { Wall > 0 -> Part is round(100*CPU/Wall) ; Part = 'Infinite' },

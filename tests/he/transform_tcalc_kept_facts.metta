@@ -1,8 +1,7 @@
 ; Two read ports over one relation of kept facts, with different patterns.
-; A cursor names a kept fact among the facts its own pattern selects, so the
-; tcalc engine, which tells occurrences apart by those names, declines these
-; firings and the direct engine decides them.  Run with CETTA_SPACE_DENSE=eager
-; so that the facts are kept in a relation from the first.
+; A stored occurrence keeps its number even if two patterns enumerate
+; it at different ranks. Exercise the shared decision before and after
+; packing the relation.
 !(import! &self lib_transform)
 !(bind! &s (new-space))
 (= (fill $n)

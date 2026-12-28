@@ -1,4 +1,8 @@
-; The source arity is known before any effect of the maker.
+; No maker runs for a flat call at a different width. The document
+; registers make/2 before its installation. make-one has no such width.
+(= (make-one $x) (let $_ (add-atom &self ran) (|-> ($y) (+ $x $y))))
+!(repr (catch (make-one 7 2)))
+!(collapse (match &self ran ran))
 (= (make $x) (let $_ (add-atom &self ran) (|-> ($y) (+ $x $y))))
 !(repr (catch (make 7 2)))
 !(collapse (match &self ran ran))

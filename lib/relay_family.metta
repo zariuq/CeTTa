@@ -2,6 +2,7 @@
 ; Keep a dictionary beside each table: indices into the table are local
 ; addresses, never persistent identities for constructors or proofs.
 !(import! &self formation)
+!(import-as! &self mathematics math)
 !(import! &self judgment)
 !(import! &self nat)
 !(import! &self relay (reverse))
@@ -190,14 +191,16 @@
           ($root-only (cons-atom $root ()))
           ($initial (if (formation:selected (map-atom $directory (Heading $key $tags) $key) $root)
                         (family:dependencies $directory (Contextual 0 $subject) $root-only)
-                        $root-only))
-          ((Need $keys $rows)
+                        $root-only)))
+     (family:collect $all $directory $initial)))
+(= (family:collect $all $directory $initial)
+   (let (Need $keys $rows)
        (foldl-atom (reverse (cdr-atom $all)) (Need $initial ()) $state (: $key $body)
          (let (Need $wanted $chosen) $state
             (if (formation:selected $wanted $key)
                 (Need (family:dependencies $directory (Contextual 0 $body) $wanted)
                       (cons-atom $key $chosen))
-                $state)))))
+                $state)))
        (if (== (size-atom $rows) (size-atom $keys)) (Selection $rows)
            (NotSelected $keys $rows))))
 (= (family:selection $all $given $subject)
@@ -205,6 +208,79 @@
       ((Symbol (family:closure $all $given $subject))
        (Expression (if (== $given ()) (Outside empty) (Selection $given)))
        ($bad (Outside names)))))
+
+; A candidate sublibrary contains whole families, their level schemes,
+; and the types and bodies of every definition reached from the question.
+; A receiver can install the returned source and ask the same question.
+(= (family:row-key $id)
+   (case $id (((Levels $F) $F) ($name $name))))
+(= (family:basis-for $all $q)
+   (let* (($dir (family:directory $all))
+          ($initial (family:dependencies $dir (Contextual 0 $q) ())))
+     (case (family:collect $all $dir $initial)
+       (((Selection $keys)
+          (let* (($rows (filter-atom (cdr-atom $all) (: $id $body)
+                            (formation:selected $keys (family:row-key $id))))
+                 ($records (map-atom $rows $row (quote (Record $row)))))
+             (Basis $keys (cons-atom Source $records))))
+        ($bad $bad)))))
+
+(= (family:local-question $q)
+   (case $q
+     (((type:check $x $a) True) ((type:check $x $a (Levels $i $j $k)) True)
+      ((type:equal $a $x $y) True) ((type:equal $a $x $y (Levels $i $j $k)) True)
+      ((type:levels $x $a) True) ($other False))))
+(= (family:basis $m $request)
+   (case (scope:generalize $request)
+     (((Contextual 0 $q)
+       (if (family:local-question $q)
+          (case (module:query $m (quote (type:declarations)))
+            (((Answers ($all)) (family:basis-for $all $q))
+             ($bad (NotRecorded $bad))))
+          NotAJudgment))
+      ($open OpenQuery))))
+
+(= (family:changed-rows $left $right)
+   (let $missing (filter-atom $left $r (not (formation:selected $right $r)))
+     (map-atom $missing (Record (: $key $body)) $key)))
+(= (family:difference $before $after)
+   (case ($before $after)
+     ((((Basis $ids $a) (Basis $other $b))
+       (if (== $a $b) (SameBasis $ids)
+          (let* (($xs (cdr-atom $a)) ($ys (cdr-atom $b))
+                 ($gone (family:changed-rows $xs $ys))
+                 ($new (family:changed-rows $ys $xs)))
+            (if (and (== $gone ()) (== $new ())) (Reordered $ids $other)
+              (Changes (Revised (filter-atom $gone $key (formation:selected $new $key)))
+                       (Added (filter-atom $new $key (not (formation:selected $gone $key))))
+                       (Dropped (filter-atom $gone $key (not (formation:selected $new $key)))))))))
+      ($bad (IncompleteBasis $before $after)))))
+
+; Preserve refutations as well as successes. A residual in either
+; module leaves the comparison open, even when both residuals print alike.
+(= (family:decided $answer)
+   (case $answer
+     (((Checked $A) True) ((Equal $A) True) ((Requires $ls $claim) True)
+      ((Rejected $why $q) True) ($other False))))
+(= (family:revisit $origin $target $record)
+   (case (scope:generalize $record)
+     (((Contextual 0 (Judged $key $q $old))
+       (if (family:local-question $q)
+         (case (math:recheck $origin $record)
+           ((Replayed
+              (let $fresh (math:review $target $q)
+                (case $fresh
+                  (((Judged $stamp $question $answer)
+                    (let $delta (family:difference (family:basis $origin $q) (family:basis $target $q))
+                      (Reviewed $delta
+                        (if (and (family:decided $old) (family:decided $answer))
+                          (if (== $old $answer) SameAnswer ChangedAnswer) Pending)
+                        $fresh)))
+                   ($bad (TargetRefused $bad))))))
+            ($why (SourceRefused $why))))
+         NotAJudgment))
+      ((Contextual 0 $bad) InvalidRecord)
+      ($open OpenQuery))))
 
 ; A catalogue contains the actual headers and constructor types. Its
 ; names live beside the logical question. All translation under Pi and

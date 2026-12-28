@@ -23,6 +23,27 @@ higher-order definition below can resolve a literal import when it has a
 lookup result from the source directory. Both definitions report the
 reason when a query stays open.
 
+Higher-order definitions and their tests
+---------------------------------------
+
+The module compiler emits space transforms. The same command compiles
+the PeTTa and HE definitions. For example, from the repository root
+
+  ./cetta --lang petta --no-results tools/compile_module.metta he.tcalc langdef/definitions/ho/HE.module Language
+  echo '(goal (truth ("tt") $a) (@ (answer $a)))' >> he.tcalc
+  ./cetta --lang tcalc he.tcalc
+
+The answer contains the word True. In PeTTa the corresponding word is
+true. The following test checks the emitted declarations and sends
+requests directly to both programs, including an empty input.
+
+  python3 tests/tcalc/check_transform_steps.py ./cetta WORK
+
+The file comparison and proof replay drivers described below still
+expect judgment declarations and proof commands. They need a way to
+supply file and library observations and to replay evidence from a
+space program. Direct requests alone establish no file coverage.
+
 PeTTa in a notation of its own
 ------------------------------
 

@@ -4,6 +4,34 @@
 #include <stdlib.h>
 #include <string.h>
 
+size_t cetta_producer_stack_push(CettaProducerStack *stack, size_t entry) {
+    if (stack->length == stack->capacity) {
+        size_t next = stack->capacity ? 2 * stack->capacity : 16u;
+        if (next <= stack->capacity || next > SIZE_MAX / sizeof(*stack->items))
+            return SIZE_MAX;
+        CettaOpenProducer *items = cetta_fallible_realloc(stack->items, next * sizeof(*items));
+        if (!items) return SIZE_MAX;
+        stack->items = items;
+        stack->capacity = next;
+    }
+    size_t rank = stack->length++;
+    stack->items[rank] = (CettaOpenProducer){entry, rank};
+    return rank;
+}
+
+void cetta_producer_stack_free(CettaProducerStack *stack) {
+    free(stack->items);
+    *stack = (CettaProducerStack){0};
+}
+
+size_t cetta_producer_component_lowlink(const CettaProducerStack *stack, size_t begin) {
+    size_t lowest = begin;
+    for (size_t rank = begin; rank < stack->length; ++rank)
+        if (stack->items[rank].lowlink < lowest)
+            lowest = stack->items[rank].lowlink;
+    return lowest;
+}
+
 #define NO_EDGE UINT32_MAX
 
 struct CettaProducerDependencyNode {

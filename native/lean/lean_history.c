@@ -11,7 +11,7 @@
 #include <inttypes.h>
 #include <string.h>
 
-static const char *lean_decl_kind(LeanDeclKind kind) {
+const char *lean_decl_kind(LeanDeclKind kind) {
     static const char *const names[] = {"def","thm","opaque","axiom","inductive","ctor","rec","quot"};
     return (unsigned)kind < sizeof(names)/sizeof(*names) ? names[kind] : "const";
 }
@@ -476,10 +476,25 @@ void lean_history_print_stats(FILE *f, const LeanHistory *h) {
     const LeanReadStats *s = &h->stats;
     fprintf(f, "(LeanStats declarations=%zu proofs=%" PRIu64 " work=%" PRIu64 " terms=%zu"
             " peak_terms=%zu collections=%zu max_block_proofs=%" PRIu64 " max_proofs_line=%zu"
-            " max_block_work=%" PRIu64 " max_work_line=%zu max_work_name=",
+            " max_block_work=%" PRIu64 " max_work_line=%zu",
             k->checked, k->proofs, k->work, k->terms ? tc_terms_live(k->terms) : 0,
             s->peak_terms, s->collections, s->max_proofs, s->max_proofs_line,
             s->max_work, s->max_work_line);
+    if (s->waves_par || s->waves_serial || s->wave_barriers) {
+        fprintf(f, " waves_par=%zu items_par=%zu waves_serial=%zu items_serial=%zu"
+                   " barriers=%zu wave_wall_ms=%" PRIu64,
+                s->waves_par, s->items_par, s->waves_serial, s->items_serial,
+                s->wave_barriers, s->wave_wall_us / 1000u);
+        fprintf(f, " wave_workers=%zu waves_fallback=%zu", s->wave_workers, s->waves_fallback);
+    }
+    if (s->region_batches || s->region_resets) {
+        fprintf(f, " region_batches=%zu region_items=%zu region_resets=%zu"
+                   " region_nodes_dropped=%" PRIu64 " region_peak_nodes=%" PRIu64
+                   " region_wall_ms=%" PRIu64,
+                s->region_batches, s->region_items, s->region_resets,
+                s->region_nodes_dropped, s->region_peak_nodes, s->region_wall_us / 1000u);
+    }
+    fputs(" max_work_name=", f);
     json_name(f, k, s->max_work_name);
     fputs(")\n", f);
 }

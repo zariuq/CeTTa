@@ -30,6 +30,12 @@ def main():
     check(f"!{pending} !(+ 4 5)", ["[9]"], waiting=True)
     check(f"!(count (collapse (amb one {pending}))) !(+ 4 5)", ["[9]"], waiting=True)
     check("!(count (collapse (empty)))", ["[0]"])
+    check("!(if (mystery 1) (println! yes) (println! no)) !(if False wrong right)",
+          ["[(if (mystery 1) (println! yes) (println! no))]", "[right]"])
+    check('!(answers:values (reify (format-args "{} {}" (a b))))', ['[("a b")]'])
+    check('!(reify (format-args "{}" (&self)))',
+          ['[(Error (format-args "{}" (<space 1>)) ReadOnlyEffect)]'])
+    check("!(reify (println! bad))", ["[(Error (println! bad) ReadOnlyEffect)]"])
     for given, rest in [(2, "2"), (4, "")]:
         check(f"!(let* (($h (search (amb one {pending}))) ($p (take $h 8)) "
               f"($n (work:input $h $x {given})) ($q (take $h 8))) (Result $p $n $q))",
@@ -51,6 +57,38 @@ def main():
     bag = "(collapse (amb 2 1 1))"
     ordered = f"(serialize canonical {bag})"
     dependent = "(serialize canonical (reify (chain (unify $r red) $_ 7)))"
+    for left, right, expected in [
+        (bag, bag, True),
+        (bag, "(collapse (amb 1 2 1))", True),
+        (bag, "(collapse (amb 1 2 2))", False),
+        (bag, "(collapse (amb 1 2))", False),
+        (bag, ordered, False),
+        (ordered, ordered, True),
+        ("(collapse (empty))", "(collapse (empty))", True),
+        ("(reify (let a $x ok))", "(reify (let a $x ok))", True),
+        ("(reify (let a $x ok))", "(reify (let b $x ok))", False),
+        ("(reify (quote ($x $x)))", "(reify (quote ($x $y)))", False),
+        (f"(reify {bag})", "(reify (collapse (amb 1 2 1)))", True),
+        (f"(reify {bag})", "(reify (collapse (amb 1 2)))", False),
+        (f"(Pair {bag} 8)", "(Pair (collapse (amb 1 2 1)) 8)", True),
+        (f"(Pair {bag} 8)", "(Pair (collapse (amb 1 2 1)) 9)", False),
+        (f"(Box (Pair {bag} {ordered}))", f"(Box (Pair {bag} {bag}))", False),
+        ("(Box (reify (let a $x ok)))", "(Box (reify (let a $x ok)))", True),
+        ("(Box (reify (let a $x ok)))", "(Box (reify (let b $x ok)))", False),
+        (f"(Pair {bag} {bag})", "(Pair (collapse (amb 1 2 1)) (collapse (amb 1 2)))", False),
+    ]:
+        check(f"!(== {left} {right})", [f"[{expected}]"])
+    check('!(== (collapse x) (quote (NativeHandle "tmetta-answers" 1)))', ["[False]"])
+    check("""
+        !(== (Box (collapse x)) (Box (quote (NativeHandle "tmetta-answers" 1))))
+        !(let $s (search a) (== (Pair $s (collapse (amb a a))) (Pair $s (collapse (amb a a)))))
+        !(== (Pair (search a) (collapse a)) (Pair (search a) (collapse a)))
+        !(let $x (collapse (amb a b)) (let $y (collapse (amb b a))
+            (== (quote (fn p (Pair p $x))) (quote (fn q (Pair q $y))))))
+    """, ["[False]", "[True]", "[False]", "[True]"])
+    check(f"!(foldl-atom {bag} 0 $n $i (+ (* $n 10) $i))", ["[112]"])
+    check("!(Result (map-atom (collapse (empty)) $i $i))", ["[(Result ())]"])
+    check("!(foldl-atom (collapse (empty)) start $n $i $i)", ["[start]"])
     for expr, value in [
         ("(map-atom SEQ $i (got $i))", "((got 1) (got 1) (got 2))"),
         ("(filter-atom SEQ $i True)", "(1 1 2)"),
@@ -68,17 +106,113 @@ def main():
         ('(format-args "{} {} {}" SEQ)', '"1 1 2"'),
     ]:
         check("!" + expr.replace("SEQ", ordered), [f"[{value}]"])
-        for handle, reason in [(bag, "ExpectedAnswerSequence"),
-                               (dependent, "ConstrainedAnswerProjection")]:
+        if expr.startswith(("(map-atom ", "(filter-atom ", "(foldl-atom ")):
+            check("!" + expr.replace("SEQ", bag), [f"[{value}]"])
+            raw, cause = "(reify (let a $x ok))", "ConstrainedAnswerProjection"
+        else:
+            raw, cause = bag, "ExpectedAnswerSequence"
+        for handle, reason in [(raw, cause), (dependent, "ConstrainedAnswerProjection")]:
             term = expr.replace("SEQ", handle)
             check("!" + term, [f"[(Error {term} {reason})]"])
     check(f"!(map-atom (answers:values {bag}) $x $x)", ["[(1 1 2)]"])
+    # A ground value can still restrict a shared variable. Counting
+    # records in the bank and counting compatible pairs are distinct.
+    for wanted, joint, survivors in [("a", 1, 2), ("b", 0, 1)]:
+        check(f"!(let* (($l (reify (let a $x ok))) ($r (reify (let {wanted} $x ok))))"
+              " (Count (count $l) (count $r) (count (reify (let $one (reflect $l) (reflect $r))))))",
+              [f"[(Count 1 1 {joint})]"])
+        check("!(let $r (reify (amb (let a $x ok) (let a $x ok) (let b $x ok)))"
+              f" (let {wanted} $x (View (count $r) (count (reify (reflect $r))))))",
+              [f"[(View 3 {survivors})]"])
+    # A caller's earlier Need history is not a new commitment of this
+    # bag. A force in just one member, or a cell returned as data, is.
+    check("!(let $r (delay $c 9 ok) (answers:values (reify (amb 1 1))))", ["[(1 1)]"])
+    check("!(delay $c 9 (answers:values (reify (quote &sample))))", ["[(&sample)]"])
+    check("!(delay $c (amb r b) (let $b (reify (amb 1 1)) (let $x (force $c)"
+          " (pair $x (answers:values $b) (force $c)))))", ["[(pair r (1 1) r), (pair b (1 1) b)]"])
+    check("!(delay $c (amb 1 2) (let $x (force $c) (answers:values (reify (force $c)))))",
+          ["[(1), (2)]"])
+    check("!(delay $c (amb red blue) (let $bs (reify (force $c))"
+          " (let $p (reflect $bs) (pair $p (force $c)))))",
+          ["[(pair blue blue), (pair red red)]"])
+    for body in ("$c", "(Pair hi $c)", "(fn x $c)", "(amb 1 (force $c))",
+                 "(let $x (force $c) same)", "(delay $d 19 ok)", "(unify $x a (Closed a) bad)"):
+        result = subprocess.run([binary, "--quiet", "--lang", "relay", "-e",
+                                 f"!(delay $c (amb a b) (answers:values (reify {body})))"],
+                                text=True, capture_output=True, timeout=15)
+        if result.returncode or result.stderr or not result.stdout.endswith(" ExpectedClosedValues)]\n"):
+            raise AssertionError((body, result))
+        tests += 1
     check(f"!(let $s {dependent} (chain (index-atom $s 0) $_ $r))", ["[red]"])
     check('!(map-atom (quote (NativeHandle "tmetta-answers" 1)) $x $x)',
           ['[(NativeHandle "tmetta-answers" 1)]'])
     check("!(map-atom (search (amb 1 2)) $x $x)",
           ["[(Error (map-atom (search (amb 1 2)) $x $x) ExpectedSequence)]"])
     example = Path(__file__).resolve().parents[2] / "examples/relay/unfinished.metta"
+    note = example.parent / "math/residues.json"
+    check(example.with_name("everyday.metta").read_text(), [
+        "[(if (visible north) lit dark)]", "[(Residual unknown (type:infer (visible north)))]",
+        "[(Page () paused)]", "[lit]", "[dark]",
+        "[2]", "[(Sample 2 (LookingFor 5))]", "[True]", "[(size unknown)]",
+        "[(Readings True False (7 10 10) 24)]", "[(Summary 3 (8 8 5) 8 True)]", "[yes]",
+        r'["{\"modulus\": 3, \"domain\": [0, 1, 2]}\n"]',
+    ], "--relay-fs", "note", str(note))
+    # Value order is different from the order on serialized syntax.
+    check("""!(import! &self relay (sort))
+        !(sort (quote (5/7 -1.5 0 4/7 -4/3 1 -11)))
+        !(sort (quote (1234567890123456789010 -3 0 -305 -11 -1234567890123456789010 1/2 4/7 5/7 1/2 2 3)))
+        !(sort (quote (a you bye h b bc)))
+        !(sort (quote ((price 1 y) (price 0 z) (price 1 a))))
+        !(sort (serialize canonical (collapse (amb 3 2 -7 0))))
+        !(size-atom (sort ()))
+        !(sort-atom (quote (-1 0)))
+        !(sort unknown)
+        !(let* (($h (search (sort (3 $x -2)))) ($a (take $h 1)) ($n (work:input $h $x -4)))
+           (Visit $a $n (take $h 1)))""", [
+        "[(-11 -1.5 -4/3 0 4/7 5/7 1)]",
+        "[(-1234567890123456789010 -305 -11 -3 0 1/2 1/2 4/7 5/7 2 3 1234567890123456789010)]",
+        "[(a b bc bye h you)]", "[((price 0 z) (price 1 a) (price 1 y))]",
+        "[(-7 0 2 3)]", "[0]", "[(0 -1)]", "[(sequence:sort unknown)]",
+        "[(Visit (Page () waiting) 1 (Page ((-4 -2 3)) complete))]",
+    ])
+    controls = "!(import! &self relay (once forall if))\n"
+    check(controls + """
+        (= (loop) (loop))
+        !(once (amb 3 (loop)))
+        !(once (amb (reify (let a $x (+ $n 1))) 4))
+        !(once (amb (case (+ $n 1) (($x $x))) 5))
+        !(amb (once (amb a b)) (once (amb 2 3)) z)
+        !(let $s (search (amb (once (amb (loop) 9)) 10)) (take $s 9 2000))
+        !(let $s (search (once (amb (+ $x 1) (+ $y 1))))
+            (let* (($p (take $s 9)) ($n (work:input $s $x 10)))
+              (R $p $n (take $s 9) (work:input $s $y 4))))
+        !(let $_ (once (amb (unify $x red) (unify $x blue))) $x)
+        !(count (collapse (once (amb (empty) (empty)))))
+        !(count (collapse (once (amb (empty) yes yes))))
+    """, ["[3]", "[4]", "[5]", "[a, 2, z]", "[(Page (10 9) complete)]",
+          "[(R (Page () waiting) 1 (Page (11) complete) 0)]", "[red]", "[0]", "[1]"])
+    check(controls + """
+        !(forall (amb 1 2) (fn v (< v 2)))
+        !(forall (amb 1 2) (fn v (empty)))
+        !(forall (empty) (fn v False))
+        !(let $y 7 (forall (amb 1 2) (fn v (< v $y))))
+        !(if True (quote (+ 1 2)))
+        !(if False (run (println! wrong)) 8)
+        !(if False (println! wrong))
+        !(let $x (quote (+ 3 4)) (if True $x))
+        !(let $x (quote (+ 3 4)) (once $x))
+    """, ["[False]", "[False]", "[True]", "[True]", "[(+ 1 2)]", "[8]",
+          "[(+ 3 4)]", "[(+ 3 4)]"])
+    check(controls + "!(forall (amb 1 (+ $x 1)) (fn v (> v 0))) !(+ 4 5)",
+          ["[9]"], waiting=True)
+    check(controls + """
+        !(forall (amb 1 2) (fn n (amb True (off n))))
+        !(forall (amb 1 2) (fn n (if (== n 1) False (off n))))
+        !(bind! &later (forall (amb 1 2) above-zero))
+        !(let $q &later (get-metatype $q))
+        (= (above-zero $n) (> $n 0))
+        !(let $q &later (run $q))
+    """, ["[True]", "[False]", "[Expression]", "[True]"])
     diagonal = "[(Pair red red), (Pair blue blue)]"
     check(example.with_name("scoped_demand.metta").read_text(), [
         "[(Pair red red), (Pair red blue), (Pair blue red), (Pair blue blue)]",
@@ -112,6 +246,41 @@ def main():
     ])
     fan = example.with_name("limit_fan.metta").read_text()
     check(fan, ["[(Typed Ord)]", "[(Normal Nat zero)]", "[(Normal Nat (succ (succ zero)))]"])
+    check(example.with_name("membership.metta").read_text(), [
+        "[(Normal Nat (succ (succ zero)))]", "[(Normal vectors::End vectors::end)]",
+        "[(Refl (succ (succ zero)))]",
+        "[(Refl (Pair (succ (succ zero)) vectors::end))]",
+        "[(Refl (Pair (succ (succ zero)) vectors::end))]",
+        "[(Rejected type-mismatch (type:infer (Ref set-reading::the Nat (Ref InOrd) 3 3 vectors::end)))]",
+        "[(Normal Nat (succ (succ (succ zero))))]", "[Equal]", "[(Equal Nat)]",
+        "[(Rejected not-convertible (type:equal (Ref RecordAt) (Ref first) (Ref second)))]",
+        "[Typed]",
+        "[(Rejected endpoints (type:check (Refl (Ref first)) (Id (Ref RecordAt) (Ref first) (Ref second))))]",
+        "[(Normal (Sigma Nat Label) (Pair (succ (succ zero)) left))]",
+        "[(Normal (Sigma Nat Label) (Pair (succ (succ zero)) right))]",
+        "[(Normal Nat (succ (succ zero)))]", "[(Normal Nat (succ (succ zero)))]",
+        "[(Refl (succ (succ zero)))]", "[Typed]", "[(Normal vectors::End vectors::end)]",
+        "[(Rejected endpoints (type:check (Lam (Lam (Lam (Refl (Snd (idx 2)))))) "
+        "(Ref set-laws::Respects (Ref Marked vectors::End) vectors::End (Ref erase-tag vectors::End) "
+        "Label (Lam (Snd (idx 0))))))]",
+        "[(Normal vectors::End vectors::end)]",
+        "[(Rejected type-mismatch (type:infer (Ref set-laws::classical-at Nat (Ref vector-index::Below 3) "
+        "(Ref below-decision 3) 3 (Lam (App (idx 0) vectors::end)))))]",
+        "[2]",
+        "[(Rejected endpoints (type:check (Lam (Lam (Refl (idx 1)))) (Ref set-reading::Subsingleton Label)))]",
+        "[(Rejected endpoints (type:check (Pair (Lam (Pair zero left)) (Lam (Refl (idx 0)))) "
+        "(Ref set-laws::Section (Ref Marked Nat) Nat (Ref erase-tag Nat))))]",
+        "[(Rejected type-mismatch (type:infer (Ref set-laws::classical-at Nat (Ref vector-index::Below 4) "
+        "(Ref below-decision 3) 2 (Lam (App (idx 0) vectors::end)))))]",
+    ])
+    check("""
+        (: Index (Definition (Sort 0) (Sigma n Nat (Id Nat n 2))))
+        !(type:check (Pair 2 (Refl 2)) (Ref Index))
+        !(type:check (Pair 1 (Refl 2)) (Ref Index))
+        !(type:check (Pair 2 2) (Ref Index))
+    """, ["[(Checked (Sigma Nat (Id Nat (idx 0) (succ (succ zero)))))]",
+          "[(Rejected endpoints (type:check (Pair 1 (Refl 2)) (Ref Index)))]",
+          "[(Rejected type-mismatch (type:check (Pair 2 2) (Ref Index)))]"])
     check(example.with_name("natural_indices.metta").read_text(), [
         "[(Elaborated (vectors::Vec Bool (succ (succ (succ zero)))) (Sort 0))]",
         "[(NeedsExpansion 1 3 2)]", "[(Needs 1 Nat)]",
@@ -121,7 +290,200 @@ def main():
         "[(Elaborated (Indexed Nat (succ (succ zero))) (Sort 0))]",
         "[(Rejected type-mismatch (type:infer (Indexed Bool 2)))]",
         "[(Rejected type-mismatch (type:infer (Indexed Nat (quote 2))))]",
+        "[(Elaborated (lists::List Nat) (lists::cons Nat zero (lists::nil Nat)))]",
+        "[(Checked (lists::List Bool))]",
+        "[(Residual (Equations (IsType $parameter)) (type:infer (lists::nil $parameter)))]",
+        "[(Rejected type-mismatch (type:check (lists::cons zero lists::nil) (lists::List Bool)))]",
+        "[(Typed (Sort 0))]",
+        "[(Normal (Sort 0) (vectors::Vec Bool (succ (succ (succ zero)))))]",
+        "[(Rejected endpoints (type:check (Refl 3) (Id Nat 3 (+ 2 2))))]",
+        "[(Checked (Pi Nat (Id Nat (idx 0) (idx 0))))]",
+        "[(Typed (lists::List (Sort 0)))]",
+        "[(Normal (lists::List (Sort 0)) (lists::cons (Sort 0) Nat "
+        "(lists::cons (Sort 0) Bool (lists::nil (Sort 0)))))]",
+        "[(Rejected type-mismatch (type:infer (lists::cons (Sort 0) (Sort 0) lists::nil)))]",
+        "[(Typed (Sort 0))]",
+        "[(Rejected type-mismatch (type:infer (vectors::Vec Bool True)))]",
+        "[(Typed (lists::List (Sort 0)))]",
+        "[(Rejected expected-type (type:infer (lists::nil True)))]",
+        "[(Refused 2 not-convertible), (Proved 3 (Checked (Id Nat "
+        "(succ (succ (succ (succ (succ (succ zero)))))) "
+        "(succ (succ (succ (succ (succ (succ zero))))))))), (Refused 4 not-convertible)]",
+        "[(Refused True type-mismatch)]",
+        "[(Typed (Sort 0))]", "[(Equal Nat)]",
+        "[(Rejected not-convertible (type:equal Nat (+ 18446744073709551616 7) 7))]",
+        "[(Reading IndG Written Written (Rejected article))]",
+        "[(Pending search)]",
+        "[(Elaborated (vectors::Vec Bool (succ (succ zero))) (vectors::Cons Bool (succ zero) "
+        "True (vectors::Cons Bool zero False (vectors::Nil Bool))))]",
+        "[(Checked (vectors::Vec Nat (succ (succ zero))))]",
+        "[(Rejected type-mismatch (type:check (vectors::Cons 1 (vectors::Cons 2 vectors::Nil)) "
+        "(vectors::Vec Nat 3)))]",
+        "[(Rejected type-mismatch (type:infer (vectors::Cons True (vectors::Cons zero vectors::Nil))))]",
+        "[(Typed (Pi Nat (Pi (vectors::Vec Bool (idx 0)) (vectors::Vec Bool (succ (idx 1))))))]",
+        "[(Refused 0 type-mismatch), (Typed (vectors::Vec Nat (succ (succ (succ (succ zero))))))]",
     ])
+    # Functions may leave trailing arguments under the expected Pi
+    # binders. Insert leading implicit fields only after moving the
+    # whole supplied spine into that scope.
+    check("""!(import! &self vectors (Vec Cons Nil))
+!(import! &self lists (List cons nil))
+!(type:elaborate (Ann (Pi n Nat Nat) succ))
+!(type:equal (Pi n Nat Nat) succ (fn n (succ n)) (Levels 0 0 0))
+!(type:normal (App (Ann (Pi n Nat Nat) succ) 2))
+!(type:check (Vec Bool) (Pi n Nat (Sort 0)))
+!(type:elaborate (Ann (Pi xs (Vec Nat 0) (Vec Nat 1)) (Cons zero)))
+!(type:elaborate (Ann (Pi x Nat (Pi xs (List Nat) (List Nat))) cons))
+!(car-atom (type:check (Cons True) (Pi xs (Vec Nat 0) (Vec Nat 1))))
+!(let (Residual (Equations (Under (List Nat) (fn t (Has $slot Nat)))) $q)
+        (type:check (cons $x) (Pi tail (List Nat) (List Nat)))
+    (let $_ (unify $slot zero) (run $q)))
+(: Step (Definition (Sort 0) (Pi n Nat Nat)))
+!(type:check succ (Ref Step) (Levels 0 0 0))
+!(car-atom (type:check succ (Pi x Nat (Sort 0)) (Levels 0 0 0)))
+!(type:normal (J Nat 2 (fn y (fn p Nat)) 7 2 (Refl 2)))
+!(type:normal (IndG Nat (Params) (fn _ Nat) (Cases (Case succ (fn n (fn ih (+ ih 2)))) (Case zero 3)) (Indices) 4))
+!(type:check (IndG Vec (Params Nat) (fn n (fn xs Nat))
+   (Cases (Case Nil 0) (Case Cons (fn n (fn x (fn xs (fn ih (+ 1 ih)))))))
+   (Indices 2) (Cons 1 (Cons 2 Nil))) Nat)
+!(type:equal Nat (IndG Vec (Params Nat) (fn n (fn xs Nat))
+   (Cases (Case Nil 0) (Case Cons (fn n (fn x (fn xs (fn ih (+ 1 ih)))))))
+   (Indices 2) (Cons 1 (Cons 2 Nil))) 2)""", [
+        "[(Elaborated (Pi Nat Nat) (Ann (Pi Nat Nat) (Lam (succ (idx 0)))))]",
+        "[(Equal (Pi Nat Nat))]", "[(Normal Nat (succ (succ (succ zero))))]",
+        "[(Checked (Pi Nat (Sort 0)))]",
+        "[(Elaborated (Pi (vectors::Vec Nat zero) (vectors::Vec Nat (succ zero))) "
+        "(Ann (Pi (vectors::Vec Nat zero) (vectors::Vec Nat (succ zero))) "
+        "(Lam (vectors::Cons Nat zero zero (idx 0)))))]",
+        "[(Elaborated (Pi Nat (Pi (lists::List Nat) (lists::List Nat))) "
+        "(Ann (Pi Nat (Pi (lists::List Nat) (lists::List Nat))) "
+        "(Lam (Lam (lists::cons Nat (idx 1) (idx 0))))))]",
+        "[Rejected]", "[(Checked (Pi (lists::List Nat) (lists::List Nat)))]",
+        "[(Checked (Pi Nat Nat))]", "[Rejected]",
+        "[(Normal Nat " + "(succ "*7 + "zero" + ")"*7 + ")]",
+        "[(Normal Nat " + "(succ "*11 + "zero" + ")"*11 + ")]",
+        "[(Checked Nat)]", "[(Equal Nat)]",
+    ])
+    # Two positions alternate. A non-injective function in the index
+    # cannot be inverted even when the expected type is known.
+    check("""
+        (: Walk (Inductive 0 (Pi i Nat (Pi j Nat (Sort 0)))
+           (Constructors (start (Walk zero zero))
+             (grow (Pi i Nat (Pi j Nat (Pi w (Walk i j) (Walk (succ j) i))))))))
+        !(type:elaborate (grow (grow (grow start))))
+        !(type:check (grow (grow (grow start))) (Walk 2 1))
+        !(type:check (grow (grow (grow start))) (Walk 1 2))
+        (: mask (Definition (Pi n Nat Nat) (fn n zero)))
+        (: Hidden (Inductive 0 (Pi i Nat (Sort 0))
+           (Constructors (hide (Pi i Nat (Hidden (Ref mask i)))))))
+        !(type:check hide (Hidden 0))
+        !(type:check (hide 7) (Hidden 0))
+    """, ["[(Elaborated (Walk (succ (succ zero)) (succ zero)) "
+          "(grow (succ zero) (succ zero) (grow (succ zero) zero (grow zero zero start))))]",
+          "[(Checked (Walk (succ (succ zero)) (succ zero)))]",
+          "[(Rejected type-mismatch (type:check (grow (grow (grow start))) (Walk 1 2)))]",
+          "[(Rejected arity (type:check hide (Hidden 0)))]", "[(Checked (Hidden zero))]"])
+    check("""
+        !(import! &self vectors (Vec Cons Nil))
+        !(let (Residual (Equations (Under Nat (fn i (Has $tail (Vec Nat $n))))
+                                   (Under Nat (fn i (Has $n Nat)))) $q)
+              (type:infer (fn x Nat (Cons x (Cons x $xs))))
+           (let* (($_ (unify $n zero)) ($_ (unify $tail (quote Nil)))) (run $q)))
+        !(let (Residual (Equations (Has $x Nat)) $q) (type:infer (Cons $a (Cons zero Nil)))
+           (let $_ (unify $x zero) (run $q)))
+        !(type:infer (Cons True))
+    """, ["[(Typed (Pi Nat (vectors::Vec Nat (succ (succ zero)))))]",
+          "[(Typed (vectors::Vec Nat (succ (succ zero))))]",
+          "[(Rejected arity (type:infer (vectors::Cons True)))]"])
+    for n in (1, 2, 6, 12, 24, 48):
+        prefix = "(Cons zero " * n
+        vector = prefix + "Nil" + ")" * n
+        length = "(succ " * n + "zero" + ")" * n
+        check(f"""
+            !(import! &self vectors (Vec Cons Nil))
+            !(type:infer {vector})
+            !(car-atom (type:check {vector} (Vec Nat {n + 1})))
+            !(let (Residual (Equations (Has $tail (Vec Nat $n)) (Has $n Nat)) $q)
+                (type:infer {prefix}$xs{")" * n})
+                (let* (($_ (unify $n zero)) ($_ (unify $tail (quote Nil)))) (run $q)))
+        """, [f"[(Typed (vectors::Vec Nat {length}))]", "[Rejected]",
+              f"[(Typed (vectors::Vec Nat {length}))]"])
+    # Compare evaluation with Python integers and with ordinary typed
+    # conversion through Ann, which goes through the full eliminator.
+    calls, verdicts = [], []
+    for i in range(13):
+        for j in range(7):
+            term = f"(+ (succ {i}) (+ {j} {i}))"
+            total = 2 * i + j + 1
+            for value in (total, total - 1):
+                for t in (term, f"(Ann Nat {term})"):
+                    question = f"(type:equal Nat {t} {value})"
+                    calls.append("!" + question)
+                    verdicts.append("[(Equal Nat)]" if value == total else
+                                    f"[(Rejected not-convertible {question})]")
+    check("\n".join(calls), verdicts)
+    for width in (31, 32, 33, 63, 64, 65, 103):
+        digits = "(succ " * width + "zero" + ")" * width
+        check(f"!(type:normal (Ann Nat {width}))", [f"[(Normal Nat {digits})]"])
+    check("""
+        !(import! &self vectors (Vec))
+        !(let (Induction $n $description) (type:induction (Vec Bool 33)) $n)
+        !(type:equal Nat (+ 1 -1) zero)
+        !(type:equal Nat (+ 1 mystery) 1)
+        !(type:equal Nat (+ 1 (quote 2)) 3)
+        !(type:equal Nat (+ 1 True) 2)
+        !(type:equal Nat (+ 1 0.0) 1)
+        !(type:normal (+ 18446744073709551616 7))
+        !(import! &self lists (List cons nil))
+        !(let (Residual (Equations (IsType $A)) $q) (type:infer (nil $n))
+            (let $_ (unify $A (Sort 0)) (run $q)))
+    """, ["[(vectors::Vec Bool 33)]",
+          "[(Rejected type-mismatch (type:equal Nat (+ 1 -1) zero))]",
+          "[(Residual unknown (type:equal Nat (+ 1 mystery) 1))]",
+          "[(Rejected type-mismatch (type:equal Nat (+ 1 (quote 2)) 3))]",
+          "[(Rejected type-mismatch (type:equal Nat (+ 1 True) 2))]",
+          "[(Rejected type-mismatch (type:equal Nat (+ 1 0.0) 1))]",
+          "[(Normal Number 18446744073709551623)]", "[(Typed (lists::List (Sort 0)))]"])
+    check("""
+        (: Switch (Inductive 0 (Sort 0) (Constructors (+ (Pi n Nat (Pi m Nat Switch))))))
+        !(type:equal Nat (+ 1 1) 2)
+        !(type:check (+ 1 1) Switch)
+    """, ["[(Rejected type-mismatch (type:equal Nat (+ 1 1) 2))]", "[(Checked Switch)]"])
+    check("""
+        !(import! &self lists (List cons nil))
+        !(let (Residual (Equations (Has $x $A) (IsType $A)) $q) (type:infer (cons $u nil))
+            (let* (($_ (unify $A Nat)) ($_ (unify $x zero))) (run $q)))
+        !(let (Residual (Equations (Under Nat $eq) (Under Nat (fn i (Has $k Nat)))) $q)
+            (type:check (fn i (Refl i)) (Pi i Nat (Id Nat i (+ $n i))))
+            (let $v (amb 0 1) (let $_ (unify $k $v) (run $q))))
+    """, ["[(Typed (lists::List Nat))]",
+          "[(Checked (Pi Nat (Id Nat (idx 0) (idx 0)))), (Rejected endpoints "
+          "(type:check (Lam (Refl (idx 0))) (Pi Nat (Id Nat (idx 0) (+ 1 (idx 0))))))]"])
+    check("""
+        (: Crate (Inductive 1 (Pi T (Sort 1) (Sort 1))
+           (Constructors (wrap (Pi T (Sort 1) (Pi t T (Pi B (Sort 0) (Crate T))))))))
+        (: (Levels Crate) (FromParameter 0))
+        !(type:infer (wrap (Sort 1) (Sort 0) Bool))
+        !(type:infer (wrap (Sort 1) (Sort 0) (Sort 0)))
+    """, ["[(Typed (Crate (Sort 1)))]",
+          "[(Rejected type-mismatch (type:infer (wrap (Sort 1) (Sort 0) (Sort 0))))]"])
+    box = """(: Box (Inductive 1 (Pi A (Sort 0) (Sort 0))
+               (Constructors (pack (Pi A (Sort 0) (Pi a A (Box A)))))))\n"""
+    check(box + """
+        !(type:infer (pack (Sort 0) Bool))
+        (: (Levels Box) (FromParameter 0))
+        !(type:infer (pack Bool))
+        !(type:infer (pack (Sort 3) (Sort 2)))
+        !(type:infer (pack (Sort 0) (Sort 0)))
+        !(type:infer (fn A (Sort 0) (fn x A (pack x))))
+        !(type:normal (IndG Box (Params (Sort 0)) (fn b Nat)
+             (Cases (Case pack (fn t zero))) (Indices) (pack (Sort 0) Bool)))
+    """, ["[(Rejected type-mismatch (type:infer (pack (Sort 0) Bool)))]",
+          "[(Typed (Box (Sort 0)))]", "[(Typed (Box (Sort 3)))]",
+          "[(Rejected type-mismatch (type:infer (pack (Sort 0) (Sort 0))))]",
+          "[(Typed (Pi (Sort 0) (Pi (idx 0) (Box (idx 1)))))]", "[(Normal Nat zero)]"])
+    check(box + "(: (Levels Box) (FromParameter 1)) !(type:infer Box)",
+          ["[(InvalidSignature (Levels Box) level-parameter)]"])
     check("(: Bad (Inductive 0 (Sort 0) (Constructors (mk (Pi f (Pi b Bad Nat) Bad)))))"
           " !(type:infer Bad)", ["[(InvalidSignature Bad negative-occurrence)]"])
     jobs = example.with_name("before_sending.metta").read_text()

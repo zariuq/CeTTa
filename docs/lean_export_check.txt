@@ -3,23 +3,59 @@ Checking a Lean export by the definition of Lean's logic
 
   make proof-checkers
   ./cetta --no-results --lang petta tools/check_lean_export.metta \
-        [--progress] [--budget N] [--reader NAME] PROGRAM FILE [NAME...]
+        [--progress] [--budget N] [--retry-budget N] [--reader NAME]
+        [--policy NAME] PROGRAM FILE [NAME...]
+
+The default budget is 1,000,000,000,000 units per question. If the first
+search leaves the question open, the second search may use up to 100,000
+units from the remaining budget. Set --retry-budget N to change this
+limit or use zero to disable the retry. Exhaustion leaves a question open.
 
 make proof-checkers builds ./cetta, the compiled logic in
 runtime/checkers/lean.tcalc, and its stored line readers beside it.
 
-FILE is what Lean's exporter (lean4export) writes for Lean 4.38, usually a
-.ndjson file with one JSON object on each line. Files in its older format 3.1
-are read too, but the logic is always that of Lean 4.38. In Lean 4.37 quotients
-lay in another universe, and a proposition with an index and a field, like Acc,
-could have recursors into every universe. A file of that version is not
-admitted if it has one of these. Lean itself does not have to be installed.
+FILE is a lean4export stream, usually an .ndjson file with one JSON
+object per line. Checking does not require an installation of Lean.
+
+Format 3.2.0 uses the features declared by the exporter. For 3.1.0 the
+reader uses the Lean build metadata to distinguish the 4.36, 4.37 and
+4.38 profiles. With no build label it starts in 4.36 mode. A transitional
+3.1.0 export may introduce explicit features in its first declaration.
+Subsequent declarations must use the same profile. A checker that cannot
+interpret the format reports Undecided with reason ExportVersion.
+
+The 4.36 strategy can inspect a proof before a recursor step. The 4.37
+strategy delays that inspection. Both use the older quotient universe
+and infer elimination permissions from the family. The 4.38 profile
+uses the revised quotient universe and explicit permissions.
 
 PROGRAM is the definition of Lean's logic, compiled to a program of Transform:
 runtime/checkers/lean.tcalc. The definition is a list of inferences,
 langdef/lean/LeanComputation.module with the files that it imports. Every step
 of a proof is checked by this program. The machine that runs it has no rule of
 Lean, so another definition gives another checker.
+
+Axiom policy
+------------
+
+The generated checker uses --policy open by default. It records every
+assumption. Use --policy standard to allow only propext, Classical.choice
+and Quot.sound, or --policy sealed to allow no axioms. Pass the option
+once. For example, to check a file under the standard policy, run
+
+  ./cetta --no-results --lang petta tools/check_lean_export.metta \
+        --policy standard runtime/checkers/lean.tcalc proof.ndjson
+
+In open and standard modes, the three reserved names require the
+statements of LeanAxioms.module. The export must bind the right universes
+and refer to the library families and their introduction forms. For
+example, specializing choice to a fixed universe and adding an unused
+parameter cannot supply polymorphic choice. Equality must itself be
+polymorphic even when propext uses it at a single universe.
+
+The session checks the declaration before making it available to later
+questions or to the dependency reader. A prohibited assumption still
+has to pass type formation before the result can be a policy decline.
 
 What is read
 ------------
@@ -50,10 +86,10 @@ lib/lean_statements.metta says what each declaration states: that a constant has
 this type, that this term proves this theorem, what a type is with its
 constructors and recursors, and how the recursors compute. It proves nothing.
 
-In the format 3.2 a file says of each type whether its recursors go into every
-universe, and whether they compute with K. It may say less than Lean would, and
-is admitted then, as by Lean 4.38. In the format 3.1 it cannot say this, and a
-recursor that does less than it could is refused, as by Lean 4.37.
+Explicit features specify whether a recursor can eliminate into every
+universe and whether it uses K. A declaration may omit an otherwise
+permissible operation. The earlier profiles instead ask whether the
+recursor agrees with the permissions inferred from the block.
 
 Each name is declared once in a file, and a declaration mentions only names that
 are declared before it, and not as unsafe or partial. The reader refuses a file
@@ -88,10 +124,8 @@ printable is written as its escape. The exit status says the same in short:
      Accepted in the other checkers). M questions were asked for them, and K
      times a type was computed before its declaration could be read.
 
-     axioms  the axioms of the file. That their statements are types is all
-             that was asked, except of propext, Classical.choice and
-             Quot.sound: under one of these names a file has to say what
-             Lean's library says there (langdef/lean/LeanAxioms.module).
+     axioms  the admitted assumptions, in order. With the open policy,
+             additional assumptions need only be well-formed types.
      aside   what the file marks as unsafe or partial. Nothing was asked, and
              a declaration that cites it is refused.
 
@@ -103,6 +137,9 @@ printable is written as its escape. The exit status says the same in short:
                                   there is no proof of it
      (NotClosed QUESTION)         a variable or a level has nothing that binds
                                   it
+     (TypeMismatch QUESTION)      a checked comparison finds incompatible
+                                  types or different observations at the
+                                  same inputs, possibly under binders
      (Disproved QUESTION)         every proposition follows from the type of the
                                   declaration. The program has written a proof
                                   of this and has checked it like any other
@@ -115,6 +152,11 @@ printable is written as its escape. The exit status says the same in short:
                                   record of the format (Form), or because its
                                   parts do not agree with each other or with
                                   the lines before it
+
+  2  (Checked (Declined N LINE (AxiomPolicy NAME)) ...)
+
+     The policy excludes this assumption. The list records only the earlier
+     assumptions. A decline establishes neither validity nor invalidity.
 
   2  (Checked (Undecided N LINE WHY) ...)
 
@@ -138,13 +180,12 @@ printable is written as its escape. The exit status says the same in short:
      (Limit QUESTION number)      a number would have too many digits
      (Limit (text LINE) NAME)     reading this line met one of these limits
 
-     A wrong file can end with NoProof or with a limit where Lean's own checker
-     refuses it: that one looks in one way only, and calls a file wrong when it
-     finds nothing. Here a statement is disproved only if it is a proposition
-     without a constructor, or if it says that two values are equal, and only if
-     all axioms before it are those of Lean's library. Two numbers above 4096
-     are told from each other only if Nat.beq stands in the file before the
-     statement. A true statement with a wrong proof stays undecided.
+     An unsuccessful search alone gives no refusal. The checker may
+     establish a mismatch in the submitted proof even if some other
+     proof could establish the statement. A disproof of the statement
+     itself requires a derivation and is attempted only when the file
+     has used just library axioms. A large computation can still leave
+     the file undecided.
 
   3  There is no verdict:
 
@@ -209,27 +250,28 @@ rests on the reader alone.
 How often there is a verdict
 ----------------------------
 
-leanprover/lean-kernel-arena has files that are right and files that are
-wrong. This is what is said of the 492 files of its revision 933727a8, of 24
-December 2026, one after the other. Each file had as many seconds of
-processor time as the arena gives it on the clock:
+A functional run with the Transform reader on 695 historical, current
+and additional Arena entries accepted all 390 required positives and
+refused all 294 required negatives. Four of the eleven flexible entries
+were accepted and seven refused. The newer collection of 492 entries
+had 258 acceptances and 234 refusals. The two collections overlap.
+There were 765 distinct input files by content.
 
-                                               right    wrong
-  0  admitted                                    258        0
-  1  refused                                       0      223
-  2  undecided, NoProof                            0        5
-  2  undecided, the limit of 9 GB of memory        0        5
-     no answer in that time                        0        1
+The run used a question budget of 1,100,000,000 and retried the four
+large array and short-circuit comparisons separately with 2,100,000,000.
+Some of these comparisons took several minutes and more than 14 GiB
+of memory. These counts describe the answers with room to finish.
+They do not give a score under the Arena time limits. Interrupted runs
+contribute no decision.
 
-Nine of ten files need less than a second and 100 MB. Of the right ones
-perf/app-lam needs the most memory, 3.4 GB. If TESTS has the files,
+For a separate timed comparison, if TESTS contains the files,
 
   ./cetta --no-results --lang petta tools/qualify_proof_checker.metta \
     TESTS/good TESTS/bad --seconds 400 -- \
     ./cetta --no-results --lang petta tools/check_lean_export.metta \
     --reader json runtime/checkers/lean.tcalc
 
-makes such a table, with one limit for all files.
+uses a single time limit and the JSON reader for all files.
 
 Where Lean's own checker says something else
 --------------------------------------------
@@ -256,7 +298,8 @@ None of this concerns a file as leanexport writes it.
                needs UInt8.ofNat, Char.ofNat and String.ofList, too.
   Axioms       Another statement under the name propext is refused here, and
                Lean admits it.
-  Names        A constructor may have any name. Lean refuses a type that is
+  Names        Apart from library contracts, constructors may have any
+               name. Lean refuses a type that is
                nested in another one if the names of the other one's
                constructors do not begin with its name. A type may be called
                Quot. Lean 4.37 refuses it if it has a constructor Quot.mk.

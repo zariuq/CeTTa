@@ -6,31 +6,33 @@
  * tcalc_core.c's section headings; this file is their representation, in the
  * Cesta unit tcalc_core.cesta with the rest. */
 
+#include "../mam/cetta_mam_spine_order.h"
 #include "tcalc_formation.h"
 #include "tcalc_trie.c"
 
 /* ---- Canonical forms and the table of states (section 3) ------------------ */
 
 typedef struct {
-    const TcNode *node;
-    size_t nodes;
+    const TcTerms *terms;
     const TcTerm *shape;   /* per position: the atom with unknowns blanked */
     const TcTerm *atom;
     size_t count;
     bool shaped;
 } AtomOrder;
 
-static inline int head_length_order(const TcNode *node, TcTerm a, TcTerm b) {
-    const TcNode *x = &node[a], *y = &node[b];
+static inline int head_length_order(const TcTerms *t, TcTerm a, TcTerm b) {
+    const TcNode *x = node_of(t, a), *y = node_of(t, b);
+    uint32_t xh = tc_head_sym_words(x->value, x->start, x->head);
+    uint32_t yh = tc_head_sym_words(y->value, y->start, y->head);
+    if (xh != yh) return xh < yh ? -1 : 1;
     uint32_t xl = x->kind == TC_EXPRESSION ? x->length : 0;
     uint32_t yl = y->kind == TC_EXPRESSION ? y->length : 0;
-    if (x->head != y->head) return x->head < y->head ? -1 : 1;
     if (xl != yl) return xl < yl ? -1 : 1;
     return 0;
 }
 
 static int compare_atoms(const AtomOrder *o, uint32_t a, uint32_t b) {
-    int c = head_length_order(o->node, o->atom[a], o->atom[b]);
+    int c = head_length_order(o->terms, o->atom[a], o->atom[b]);
     if (c) return c;
     if (o->shaped && o->shape[a] != o->shape[b]) return o->shape[a] < o->shape[b] ? -1 : 1;
     if (o->atom[a] != o->atom[b]) return o->atom[a] < o->atom[b] ? -1 : 1;
@@ -39,8 +41,8 @@ static int compare_atoms(const AtomOrder *o, uint32_t a, uint32_t b) {
 
 /* The order of the atoms of a state with no unknowns: compare_atoms without
  * shapes. */
-static int ground_order(const TcNode *node, TcTerm a, TcTerm b) {
-    int c = head_length_order(node, a, b);
+static int ground_order(const TcTerms *t, TcTerm a, TcTerm b) {
+    int c = head_length_order(t, a, b);
     return c ? c : a == b ? 0 : a < b ? -1 : 1;
 }
 
@@ -71,11 +73,11 @@ static TcTerm blank_from(TcTerms *t, TcTerm atom, TcTerm blank) {
     if (n->kind != TC_EXPRESSION) return atom;
     TcTerm done;
     if (walk_seen(t, atom, &done)) return done;
-    uint32_t count = n->length, start = n->start;
+    uint32_t count = n->length;
     TcTerm *items = malloc((count ? count : 1) * sizeof *items);
     if (!items) return 0;
     for (uint32_t i = 0; i < count; i++)
-        items[i] = blank_from(t, t->item[start + i], blank);
+        if (!(items[i] = blank_from(t, tc_item(t, atom, i), blank))) { free(items); return 0; }
     TcTerm out = tc_expression(t, items, count);
     free(items);
     if (out) walk_record(t, atom, out);
@@ -93,8 +95,20 @@ static TcTerm blank_unknowns(TcTerms *t, TcTerm atom, TcTerm blank) {
  * all its variables numbered already, so its record is its renumbering. */
 static TcTerm renumber_from(TcTerms *t, TcTerm term, TcKind kind, uint32_t *map, uint32_t *next) {
     const TcNode n = *node_of(t, term);
-    if (n.ground) return term;
+    if (kind == TC_ISSUED) {
+        /* In a closed state the unknown alphabet is free. Give each
+         * private atom a distinct variable for the canonical form only.
+         * Index the live support, never the (possibly long) ledger. */
+        TcTerm known;
+        if (walk_seen(t, term, &known)) return known;
+        if (n.kind == TC_ISSUED) {
+            TcTerm key = tc_unknown(t, (*next)++);
+            if (key) walk_record(t, term, key);
+            return key;
+        }
+    } else if (n.ground) return term;
     if (n.kind == kind) {
+        if (!map) return 0;
         uint32_t old = (uint32_t)n.value;
         if (!map[old]) map[old] = ++*next;
         return kind == TC_UNKNOWN ? tc_unknown(t, map[old] - 1) : tc_local(t, map[old] - 1);
@@ -102,11 +116,11 @@ static TcTerm renumber_from(TcTerms *t, TcTerm term, TcKind kind, uint32_t *map,
     if (n.kind != TC_EXPRESSION) return term;
     TcTerm done;
     if (walk_seen(t, term, &done)) return done;
-    uint32_t count = n.length, start = n.start;
+    uint32_t count = n.length;
     TcTerm *items = malloc((count ? count : 1) * sizeof *items);
     if (!items) return 0;
     for (uint32_t i = 0; i < count; i++)
-        if (!(items[i] = renumber_from(t, t->item[start + i], kind, map, next))) { free(items); return 0; }
+        if (!(items[i] = renumber_from(t, tc_item(t, term, i), kind, map, next))) { free(items); return 0; }
     TcTerm out = tc_expression(t, items, count);
     free(items);
     if (out) walk_record(t, term, out);
@@ -128,9 +142,9 @@ static void max_unknown_from(TcTerms *t, TcTerm atom, uint32_t *most) {
     }
     TcTerm done;
     if (n->kind != TC_EXPRESSION || walk_seen(t, atom, &done)) return;
-    uint32_t count = n->length, start = n->start;
+    uint32_t count = n->length;
     walk_record(t, atom, 0);
-    for (uint32_t i = 0; i < count; i++) max_unknown_from(t, t->item[start + i], most);
+    for (uint32_t i = 0; i < count; i++) max_unknown_from(t, tc_item(t, atom, i), most);
 }
 
 static uint32_t max_unknown(TcTerms *t, TcTerm atom) {
@@ -145,7 +159,7 @@ static uint32_t max_unknown(TcTerms *t, TcTerm atom) {
  * (when not null, room for *n) receives each atom's shape in the same order.
  * Returns false when memory ran out. */
 static bool canonical_form(TcTerms *t, TcTerm *atoms, uint32_t *n, TcStore store, bool *ground,
-                           TcTerm *shapes) {
+                           TcTerm *shapes, TcSpelling *labels) {
     uint32_t count = *n, unknowns = 0;
     for (uint32_t i = 0; i < count; i++) {
         uint32_t m = max_unknown(t, atoms[i]);
@@ -157,12 +171,8 @@ static bool canonical_form(TcTerms *t, TcTerm *atoms, uint32_t *n, TcStore store
     if (!pos || !sorted) { free(pos); free(sorted); return false; }
     for (uint32_t i = 0; i < count; i++) pos[i] = i;
     if (!unknowns) {
-        const TcNode *nodes = t->node;
-        if (!nodes) { free(pos); free(sorted); return false; }
-        {
-            AtomOrder order = {nodes, t->nodes, atoms, atoms, count, false};
-            if (!sort_positions(&order, pos, count)) { free(pos); free(sorted); return false; }
-        }
+        AtomOrder order = {t, atoms, atoms, count, false};
+        if (!sort_positions(&order, pos, count)) { free(pos); free(sorted); return false; }
         uint32_t out = 0;
         for (uint32_t i = 0; i < count; i++) {
             TcTerm r = atoms[pos[i]];
@@ -186,27 +196,23 @@ static bool canonical_form(TcTerms *t, TcTerm *atoms, uint32_t *n, TcStore store
         bool ok = true;
         for (uint32_t i = 0; ok && i < count; i++) ok = (shape[i] = blank_unknowns(t, atoms[i], blank)) != 0;
         if (ok) {
-            const TcNode *nodes = t->node;
-            if (!nodes) ok = false;
-            else {
-                AtomOrder order = {nodes, t->nodes, shape, atoms, count, true};
-                ok = sort_positions(&order, pos, count);
-            }
+            AtomOrder order = {t, shape, atoms, count, true};
+            ok = sort_positions(&order, pos, count);
         }
         uint32_t next = 0;
         for (uint32_t i = 0; ok && i < count; i++)
             ok = (sorted[i] = renumber(t, atoms[pos[i]], TC_UNKNOWN, map, &next)) != 0;
+        if (ok && labels && *labels) {
+            *labels = tc_spell_renumber(t, *labels, atoms, pos, sorted, count);
+            if (t->failed) ok = false;
+        }
         if (ok) {   /* the renamed atoms in that order, and their shapes with them */
             for (uint32_t i = 0; i < count; i++) atoms[i] = sorted[i];
             for (uint32_t i = 0; i < count; i++) sorted[i] = shape[pos[i]];
             for (uint32_t i = 0; i < count; i++) shape[i] = sorted[i];
             for (uint32_t i = 0; i < count; i++) pos[i] = i;
-            const TcNode *nodes = t->node;
-            if (!nodes) ok = false;
-            else {
-                AtomOrder order = {nodes, t->nodes, shape, atoms, count, true};
-                ok = sort_positions(&order, pos, count);
-            }
+            AtomOrder order = {t, shape, atoms, count, true};
+            ok = sort_positions(&order, pos, count);
         }
         free(map);
         if (!ok) { free(pos); free(shape); free(sorted); return false; }
@@ -348,7 +354,7 @@ static uint32_t place_run(Places *p, uint32_t head, uint32_t length, bool make) 
 /* The head and length an atom's run is keyed by. */
 static void place_of_atom(const TcTerms *t, TcTerm atom, uint32_t *head, uint32_t *length) {
     TcNode n = term_node(t, atom);
-    *head = n.head;
+    *head = tc_head_sym_words(n.value, n.start, n.head);
     *length = n.kind == TC_EXPRESSION ? n.length : 0;
 }
 
@@ -770,13 +776,19 @@ static bool states_grow(StateTable *st) {
  * ran out. */
 static uint32_t state_enter(StateTable *st, Trie *tr, TcState s, const TcTerm *loose, const TcTerm *shape,
                             const uint32_t *diff, uint32_t diffs) {
-    s.hash = state_hash(s.sum, loose, s.looses);
+    s.hash = s.name_key ? state_hash(s.name_key, loose, 0) :
+             state_hash(s.sum ^ (s.issued * UINT64_C(0x9E3779B97F4A7C15)), loose, s.looses);
     st->compared += s.looses;
     if ((st->states + 1) * 2 > st->slots && !states_grow(st)) { trie_release(tr, s.atoms); return UINT32_MAX; }
     size_t i = s.hash & (st->slots - 1);
     for (; st->slot[i]; i = (i + 1) & (st->slots - 1)) {
         TcState o = state_at(st, st->slot[i] - 1);
-        if (o.hash != s.hash || o.size != s.size || o.looses != s.looses) continue;
+        if (s.name_key || o.name_key) {
+            if (s.name_key != o.name_key) continue;
+            trie_release(tr, s.atoms);
+            return st->slot[i] - 1;
+        }
+        if (o.hash != s.hash || o.issued != s.issued || o.size != s.size || o.looses != s.looses) continue;
         bool same = true;
         st->compared += s.looses;
         for (uint32_t k = 0; same && k < s.looses; k++) same = st->loose[o.loose + k] == loose[k];
@@ -928,14 +940,17 @@ static bool store_atoms(const Trie *tr, const Places *p, const TcTerms *t, uint3
 /* ---- Rules and programs (section 4) --------------------------------------- */
 
 TcProgram *tc_program_new(TcTerms *terms) {
+    if (!tc_has_item_offsets(terms) || terms->programs == UINT32_MAX) return NULL;
     TcProgram *p = calloc(1, sizeof *p);
     if (!p) return NULL;
+    ++terms->programs;
     *p = (TcProgram){.terms = terms};
     return p;
 }
 
 /* Releases the program and its pools; its term table is the caller's. */
 static void program_release(TcProgram *p) {
+    --p->terms->programs;
     free(p->rule); free(p->term); free(p->check); free(p->name); free(p->atom); free(p->halt); free(p->prepared);
     free(p->plan);
     free(p->port);
@@ -991,6 +1006,61 @@ bool tc_program_has_contexts(const TcProgram *p) {
 
 bool tc_program_has_normals(const TcProgram *p) {
     return p->norm_cancels != 0 || p->norm_carriers != 0;
+}
+
+/* A positional view of a sorted collection can observe allocation
+ * order. Even a variable head can acquire such a constructor later.
+ * Check every literal in the program, including data under binders. */
+static bool private_literals(TcTerms *terms, TcTerm term) {
+    if (!term) return true;
+    TcTerm seen;
+    if (walk_seen(terms, term, &seen)) return true;
+    if (tc_kind(terms, term) == TC_ISSUED || tc_builtin_collection_kind(terms, term)) return false;
+    for (uint32_t i = 0; i < tc_length(terms, term); ++i)
+        if (!private_literals(terms, tc_item(terms, term, i))) return false;
+    walk_record(terms, term, term);
+    return true;
+}
+
+bool tc_private_issuance(TcProgram *p, const TcInterpretation *how) {
+    if (how->observe != TC_OBSERVE_OUTCOMES || how->step != TC_STEP_ONE ||
+        how->conditions || p->terms->issued || p->terms->digits ||
+        tc_program_has_contexts(p) || tc_program_has_normals(p)) return false;
+    bool issues = false;
+    for (size_t i = 0; i < p->checks_len; i += 4) {
+        if (p->check[i] == TC_CHECK_PROJECT) return false;
+        if (p->check[i] == TC_CHECK_ISSUE) issues = true;
+    }
+    if (!issues || tc_dynamic_program(p, p->atom, p->atoms)) return false;
+    for (size_t i = 0; i < p->rules; ++i)
+        if (p->rule[i].selects || p->rule[i].assembles || p->rule[i].tell_choices) return false;
+    walk_begin(p->terms);
+    for (size_t i = 0; i < p->atoms; ++i)
+        if (!tc_ground(p->terms, p->atom[i]) || !private_literals(p->terms, p->atom[i])) return false;
+    for (size_t i = 0; i < p->terms_len; ++i)
+        if (!private_literals(p->terms, p->term[i])) return false;
+    for (size_t i = 0; i < p->checks_len; i += 4)
+        if (!private_literals(p->terms, (TcTerm)p->check[i+1]) ||
+            !private_literals(p->terms, (TcTerm)p->check[i+2])) return false;
+    for (size_t i = 0; i < p->halts; ++i)
+        if (!private_literals(p->terms, p->halt[i])) return false;
+    return true;
+}
+
+TcTerm tc_name_key(TcTerms *terms, TcTerm *scratch, uint32_t count) {
+    uint32_t next = 0;
+    /* Recording the same name twice as different variables would erase
+     * aliasing. Reserve every input slot before the first assignment. */
+    if (!walk_reserve(terms, terms->nodes + 1)) return 0;
+    walk_begin(terms);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!tc_ground(terms, scratch[i])) return 0;
+        scratch[i] = renumber_from(terms, scratch[i], TC_ISSUED, NULL, &next);
+        if (!scratch[i]) return 0;
+    }
+    bool ground = false;
+    if (!canonical_form(terms, scratch, &count, TC_STORE_MULTISET, &ground, NULL, NULL)) return 0;
+    return tc_expression(terms, scratch, count);
 }
 
 static bool program_has_norm_head(const TcProgram *p, TcTerm head) {
@@ -1241,10 +1311,12 @@ TcDecision tc_program_check_value_laws(const TcProgram *p) {
         }
         if (!raw) return TC_DECIDED_DECLINED;
     }
-    if (erased || p->collections)
-        for (size_t i = 0; i < p->rules; ++i)
-            if (!p->rule[i].contextual) return TC_DECIDED_DECLINED;
+    /* A transform selects members and splices remainders with the same
+     * carrier cursor as a contextual step, including units and groups.
+     * An equation with a proof direction still needs its own witnesses. */
     if (!erased) return TC_DECIDED_ADMITTED;
+    for (size_t i = 0; i < p->rules; ++i)
+        if (!p->rule[i].contextual) return TC_DECIDED_DECLINED;
     for (size_t i = 0; i < p->ports; ++i)
         if (!p->port[i].equational && p->port[i].head == erased) return TC_DECIDED_DECLINED;
     bool *inspects = calloc(p->terms->nodes, sizeof(*inspects));
@@ -1290,7 +1362,7 @@ static bool rule_term_ok(const TcTerms *t, TcTerm term, uint32_t locals) {
     if (n.kind == TC_LOCAL) return n.value < locals;
     if (n.kind == TC_UNKNOWN) return false;
     for (uint32_t i = 0; i < n.length; i++)
-        if (!rule_term_ok(t, term_item(t, n.start + i), locals)) return false;
+        if (!rule_term_ok(t, tc_item(t, term, i), locals)) return false;
     return true;
 }
 
@@ -1302,15 +1374,16 @@ static bool push_term(TcProgram *p, TcTerm term) {
  * A check of two terms is an equation or a guard; a guard is /=, < or <=
  * (tcalc_core.h).  The operands of < and <= are integers, a sum written
  * (+ A B) among them. */
-static bool check_binary(TcCheckKind k) { return k == TC_CHECK_EQUAL || k >= TC_CHECK_DIFFERENT; }
-static bool check_guard(TcCheckKind k) { return k >= TC_CHECK_DIFFERENT; }
+static bool check_binary(TcCheckKind k) { return k != TC_CHECK_ISSUE && !tc_check_reads_space(k); }
+static bool check_guard(TcCheckKind k) { return k != TC_CHECK_EQUAL && check_binary(k); }
+static bool check_has_right(TcCheckKind k) { return check_binary(k) || k == TC_CHECK_PROJECT; }
 static bool check_compares(TcCheckKind k) { return k == TC_CHECK_LESS || k == TC_CHECK_LESS_EQUAL; }
 
 /* Whether the term is written (+ A B). */
 static bool written_sum(const TcTerms *t, TcTerm term) {
     TcNode n = term_node(t, term);
     if (n.kind != TC_EXPRESSION || n.length != 3) return false;
-    TcTerm head = term_item(t, n.start);
+    TcTerm head = tc_item(t, term, 0);
     if (term_node(t, head).kind != TC_SYMBOL) return false;
     size_t length = 0;
     const char *bytes = tc_bytes(t, head, &length);
@@ -1332,7 +1405,7 @@ static bool locals_bound(const TcTerms *t, TcTerm term, bool *bound, uint32_t lo
     }
     if (n.kind != TC_EXPRESSION) return true;
     for (uint32_t i = 0; i < n.length; i++)
-        if (!locals_bound(t, term_item(t, n.start + i), bound, locals, mark, local) && !mark)
+        if (!locals_bound(t, tc_item(t, term, i), bound, locals, mark, local) && !mark)
             return false;
     return true;
 }
@@ -1340,24 +1413,44 @@ static bool locals_bound(const TcTerms *t, TcTerm term, bool *bound, uint32_t lo
 /* The refusal of a guard operand: a summand that is a sum. */
 static bool operand_ok(const TcTerms *t, TcCheckKind k, TcTerm operand) {
     if (!check_compares(k) || !written_sum(t, operand)) return true;
-    TcNode n = term_node(t, operand);
-    return !written_sum(t, term_item(t, n.start + 1)) && !written_sum(t, term_item(t, n.start + 2));
+    return !written_sum(t, tc_item(t, operand, 1)) && !written_sum(t, tc_item(t, operand, 2));
 }
 
 const char *tc_rule_refusal(const TcTerms *t, const TcRule *r, uint32_t *check, uint32_t *local) {
     *check = UINT32_MAX;
     *local = UINT32_MAX;
-    uint32_t guards = 0;
-    for (uint32_t i = 0; i < r->checks; i++) guards += check_guard(r->check[i].kind) ? 1u : 0u;
-    if (!guards) return NULL;
+    bool guards = false, bindings = false;
+    for (uint32_t i = 0; i < r->checks; i++) {
+        guards |= check_guard(r->check[i].kind);
+        bindings |= tc_check_binds(r->check[i].kind);
+    }
+    if (!guards && !bindings) return NULL;
     bool *bound = calloc(r->locals ? r->locals : 1, sizeof *bound);
     if (!bound) return "out of memory";
     uint32_t unused = 0;
     for (uint32_t i = 0; i < r->takes; i++) (void)locals_bound(t, r->take[i], bound, r->locals, true, &unused);
     for (uint32_t i = 0; i < r->reads; i++) (void)locals_bound(t, r->read[i], bound, r->locals, true, &unused);
+    /* A result is a new binding in the continuation. It may not solve
+     * a variable of an input, of a tell, or of its own defining query. */
+    bool *seen = calloc(bindings && r->locals ? r->locals : 1, sizeof *seen);
+    if (!seen) { free(bound); return "out of memory"; }
+    for (uint32_t i = 0; bindings && i < 2 * r->tells; ++i)
+        (void)locals_bound(t, r->tell[i], seen, r->locals, true, &unused);
     const char *why = NULL;
     for (uint32_t i = 0; !why && i < r->checks; i++) {
         TcCheck c = r->check[i];
+        if (bindings && c.kind != TC_CHECK_ISSUE) (void)locals_bound(t, c.left, seen, r->locals, true, &unused);
+        if (tc_check_binds(c.kind)) {
+            *check = i;
+            TcTerm output = c.kind == TC_CHECK_ISSUE ? c.left : c.right;
+            uint32_t slot = tc_index(t, output);
+            if (tc_kind(t, output) != TC_LOCAL || slot >= r->locals || seen[slot] || bound[slot])
+                why = c.kind == TC_CHECK_ISSUE ? "fresh binds a new local for the following clauses" :
+                                                "a collection binds a new local for the following clauses";
+            else bound[slot] = true;
+            continue;
+        }
+        if (bindings && check_binary(c.kind)) (void)locals_bound(t, c.right, seen, r->locals, true, &unused);
         if (!check_guard(c.kind)) continue;
         *check = i;
         if (!operand_ok(t, c.kind, c.left) || !operand_ok(t, c.kind, c.right))
@@ -1368,6 +1461,7 @@ const char *tc_rule_refusal(const TcTerms *t, const TcRule *r, uint32_t *check, 
                  !locals_bound(t, c.right, bound, r->locals, false, local))
             why = "a guard reads a variable that no take or read pattern of its transform binds";
     }
+    free(seen);
     free(bound);
     if (!why) *check = UINT32_MAX;
     return why;
@@ -1416,6 +1510,8 @@ static bool leaves_sort_open(const TcTerms *t, const TcRule *r) {
     return open;
 }
 
+static ProgramView program_view(const TcProgram *p);
+
 static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
     TcTerms *t = p->terms;
     TcTerm target_sort = r->target_sort ? r->target_sort : r->sort;
@@ -1436,7 +1532,7 @@ static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
     for (uint32_t i = 0; i < r->checks; i++) {
         const TcCheck *c = &check[i];
         if (!rule_term_ok(t, c->left, r->locals)) return false;
-        if (check_binary(c->kind) && !rule_term_ok(t, c->right, r->locals)) return false;
+        if (check_has_right(c->kind) && !rule_term_ok(t, c->right, r->locals)) return false;
     }
     {
         uint32_t guard = 0, local = 0;
@@ -1449,6 +1545,26 @@ static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
         .contextual = r->contextual, .direction = r->direction, .sort = r->sort, .target_sort = target_sort,
         .open_sort = leaves_sort_open(t, r),
     };
+    /* Contexts supply their own selected view. Ordinary transforms can
+     * ask for the same choices directly on their take and read ports. */
+    if (!r->contextual) {
+        ProgramView carriers = program_view(p);
+        for (uint32_t i = 0; i < 2 * r->tells && !s.tell_choices; ++i) {
+            TcDecision status = tc_collection_pattern(t, &carriers, tell[i]);
+            if (status == TC_DECIDED_ADMITTED) s.tell_choices = true;
+            else if (status != TC_DECIDED_DECLINED) return false;
+        }
+        for (uint32_t i = 0; i < r->takes + r->reads + r->makes; ++i) {
+            bool input = i < r->takes + r->reads;
+            TcTerm term = i < r->takes ? take[i] : input ? read[i - r->takes] : make[i - r->takes - r->reads];
+            if (input ? s.selects : s.assembles) continue;
+            TcDecision status = tc_collection_pattern(t, &carriers, term);
+            if (status == TC_DECIDED_ADMITTED) {
+                if (input) s.selects = true;
+                else s.assembles = true;
+            } else if (status != TC_DECIDED_DECLINED) return false;
+        }
+    }
     /* the locals renumbered by first appearance, in the order take, read, tell,
      * check, make */
     uint32_t *map = calloc(r->locals ? r->locals : 1, sizeof *map), next = 0;
@@ -1474,10 +1590,10 @@ static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
         const TcCheck *c = &check[i];
         TcTerm left = symmetric ? renumber(t, c->left, TC_LOCAL, map, &next) : c->left;
         TcTerm right = 0;
-        if (check_binary(c->kind))
+        if (check_has_right(c->kind))
             right = symmetric ? renumber(t, c->right, TC_LOCAL, map, &next) : c->right;
         uint64_t words[4] = {(uint64_t)c->kind, left, right, c->count};
-        ok = left && (right || !check_binary(c->kind));
+        ok = left && (right || !check_has_right(c->kind));
         for (int k = 0; ok && k < 4; k++)
             ok = tc_push_u64(realloc, &p->check, &p->checks_len, &p->check_cap, words[k]);
     }
@@ -1528,7 +1644,7 @@ static bool state_term_ok(const TcTerms *t, TcTerm term) {
     if (n.ground || n.kind == TC_UNKNOWN) return true;
     if (n.kind == TC_LOCAL) return false;
     for (uint32_t i = 0; i < n.length; i++)
-        if (!state_term_ok(t, term_item(t, n.start + i))) return false;
+        if (!state_term_ok(t, tc_item(t, term, i))) return false;
     return true;
 }
 
@@ -1670,6 +1786,7 @@ static void delta_free(DeltaStore *s) {
 struct TcOutcomes {
     TcSpelling spellings;
     TcTerm *atom; size_t atoms, atom_cap;        /* the atoms of every listed state */
+    TcRunEdit *edit; size_t edits;               /* optional changes between states */
     uint32_t *start; size_t starts, start_cap;  /* outcome i: atoms start[i] .. */
     uint32_t *size;  size_t sizes, size_cap;
     uint32_t *amb_start; size_t ambs, amb_cap;  /* ambiguous states            */
@@ -1717,14 +1834,16 @@ static int term_order(const TcTerms *t, TcTerm a, TcTerm b) {
     }
     if (x->kind != y->kind) return x->kind < y->kind ? -1 : 1;
     if (x->kind == TC_SYMBOL || x->kind == TC_STRING) {
-        uint32_t n = x->length < y->length ? x->length : y->length;
-        int c = n ? memcmp(t->byte + x->start, t->byte + y->start, n) : 0;
+        size_t la = 0, lb = 0;
+        const char *ba = tc_bytes(t, a, &la), *bb = tc_bytes(t, b, &lb);
+        size_t n = la < lb ? la : lb;
+        int c = n ? memcmp(ba, bb, n) : 0;
         if (c) return c < 0 ? -1 : 1;
     } else if (x->kind == TC_EXPRESSION) {
         if (x->ground & y->ground & TC_NODE_NUMBER) return tc_digits_order(t, a, b);
         uint32_t n = x->length < y->length ? x->length : y->length;
         for (uint32_t i = 0; i < n; i++) {
-            int c = term_order(t, tc_read_item(t, (size_t)x->start + i), tc_read_item(t, (size_t)y->start + i));
+            int c = term_order(t, tc_item(t, a, i), tc_item(t, b, i));
             if (c) return c;
         }
     } else if (x->value != y->value) {   /* integer, local, unknown */
@@ -1735,22 +1854,48 @@ static int term_order(const TcTerms *t, TcTerm a, TcTerm b) {
 
 int tc_term_order(const TcTerms *terms, TcTerm a, TcTerm b) { return term_order(terms, a, b); }
 
+/* Ordinary expression wrappers are ordered by their children. A
+ * packed numeral has its own comparison and must stay intact. */
+typedef struct { const TcTerms *terms; } CollectionTerms;
+
+static uint64_t collection_frame(const void *view, uint32_t id, uint32_t *child) {
+    const CollectionTerms *collection = view;
+    const TcTerms *terms = collection->terms;
+    const TcNode *node = node_of(terms, id);
+    if (node->kind != TC_EXPRESSION || (node->ground & TC_NODE_NUMBER)) return 0;
+    if (node->length == 1) {
+        *child = tc_item(terms, id, 0);
+        return 1;
+    }
+    if (node->length != 2) return 0;
+    *child = tc_item(terms, id, 1);
+    return UINT64_C(2) + tc_item(terms, id, 0);
+}
+
+static int collection_order(const TcTerms *terms, CettaMamSpines *memo, TcTerm a, TcTerm b) {
+    CollectionTerms view = {terms};
+    cetta_mam_cancel_spines(memo, &view, collection_frame, &a, &b);
+    return term_order(terms, a, b);
+}
+
 /* Sorts terms by term_order (merge sort, stable); false when memory ran out. */
 bool tc_sort_terms(const TcTerms *t, TcTerm *items, uint32_t n) {
     TcTerm *tmp = malloc((n ? n : 1) * sizeof *tmp);
     if (!tmp) return false;
-    for (uint32_t width = 1; width < n; width *= 2) {
-        for (uint32_t lo = 0; lo < n; lo += 2 * width) {
-            uint32_t mid = lo + width < n ? lo + width : n;
-            uint32_t hi = lo + 2 * width < n ? lo + 2 * width : n;
-            uint32_t i = lo, j = mid, k = lo;
+    CettaMamSpines memo = {.count = n};
+    for (size_t width = 1; width < n; width *= 2) {
+        for (size_t lo = 0; lo < n; lo += 2 * width) {
+            size_t mid = lo + width < n ? lo + width : n;
+            size_t hi = lo + 2 * width < n ? lo + 2 * width : n;
+            size_t i = lo, j = mid, k = lo;
             while (i < mid && j < hi)
-                tmp[k++] = term_order(t, items[i], items[j]) <= 0 ? items[i++] : items[j++];
+                tmp[k++] = collection_order(t, &memo, items[i], items[j]) <= 0 ? items[i++] : items[j++];
             while (i < mid) tmp[k++] = items[i++];
             while (j < hi) tmp[k++] = items[j++];
         }
         memcpy(items, tmp, n * sizeof *items);
     }
+    free(memo.slots);
     free(tmp);
     return true;
 }
@@ -2220,13 +2365,17 @@ static TcDecision norm_check_subterms(const TcProgram *p, TcTerm root, bool chec
         if (n.kind != TC_EXPRESSION || n.length == 0 || (n.ground & TC_NODE_NUMBER)) continue;
         TcTerm head = tc_read_item(t, n.start);
         TcKind hk = tc_kind(t, head);
-        if (check_var_head && (hk == TC_LOCAL || hk == TC_UNKNOWN)) {
-            norm_why_text(why, why_size, "transform pattern must not have a dynamic variable head when normalization laws are active");
+        /* A variable reads the head that survived cancellation. A
+         * carrier can change arity and split one occurrence into many. */
+        if (check_var_head && p->norm_carriers && (hk == TC_LOCAL || hk == TC_UNKNOWN)) {
+            norm_why_text(why, why_size, "transform pattern must not have a dynamic variable head with a normal carrier");
             status = TC_DECIDED_DECLINED;
             break;
         }
-        if (check_var_head && tc_builtin_collection_kind(t, head) != TC_NOT_COLLECTION) {
-            norm_why_head(t, head, why, why_size, "transform pattern must not contain a builtin collection when normalization laws are active");
+        /* Disjoint unary cancellations leave collection selection to the
+         * ordinary member cursor. An open carrier can also split atoms. */
+        if (check_var_head && p->norm_carriers && tc_builtin_collection_kind(t, head) != TC_NOT_COLLECTION) {
+            norm_why_head(t, head, why, why_size, "transform pattern must not contain a builtin collection with a normal carrier");
             status = TC_DECIDED_DECLINED;
             break;
         }
@@ -2270,7 +2419,8 @@ TcDecision tc_program_check_normals(TcProgram *p, TcStore store, char *why, size
         norm_why_text(why, why_size, "normalization laws cannot be combined with binary-digits");
         return TC_DECIDED_DECLINED;
     }
-    if (p->contextual || p->collections || p->cancellation.outer || p->ports || p->relations) {
+    if (p->contextual || (p->collections && p->norm_carriers) ||
+        p->cancellation.outer || p->ports || p->relations) {
         norm_why_text(why, why_size, "normalization laws cannot be combined with contextual rewrites, collections, equations or ports");
         return TC_DECIDED_DECLINED;
     }
@@ -2278,6 +2428,17 @@ TcDecision tc_program_check_normals(TcProgram *p, TcStore store, char *why, size
     size_t open_idx = SIZE_MAX;
     for (size_t i = 0; i < p->norm_cancels; ++i) {
         TcNormCancel a = p->norm_cancel[i];
+        for (size_t j = 0; j < p->collections; ++j) {
+            TcCollectionLaw carrier = p->collection[j];
+            TcTerm unit = carrier.unit && tc_length(p->terms, carrier.unit) ?
+                tc_item(p->terms, carrier.unit, 0) : carrier.unit;
+            if (carrier.head == a.outer || carrier.head == a.inner ||
+                carrier.rest == a.outer || carrier.rest == a.inner ||
+                unit == a.outer || unit == a.inner) {
+                norm_why_text(why, why_size, "a cancellation cannot erase a collection constructor or its unit");
+                return TC_DECIDED_DECLINED;
+            }
+        }
         if (!norm_head_valid(p->terms, a.outer) || !norm_head_valid(p->terms, a.inner) || a.outer == a.inner) {
             norm_why_text(why, why_size, "a normal cancellation requires distinct non-reserved outer and inner constructors");
             return TC_DECIDED_DECLINED;
@@ -2385,7 +2546,9 @@ TcDecision tc_program_check_normals(TcProgram *p, TcStore store, char *why, size
         for (uint32_t k = 0; st == TC_DECIDED_ADMITTED && k < r.check_count; ++k) {
             const uint64_t *w = p->check + 4 * ((size_t)r.checks + k);
             TcCheck c = {(TcCheckKind)w[0], (TcTerm)w[1], (TcTerm)w[2], w[3]};
-            if (c.kind == TC_CHECK_ABSENT || c.kind == TC_CHECK_COUNT || c.kind == TC_CHECK_QUERY) {
+            if (tc_check_binds(c.kind))
+                (void)locals_bound(p->terms, c.kind == TC_CHECK_PROJECT ? c.right : c.left, bound, r.locals, true, &unused);
+            if (tc_check_reads_space(c.kind)) {
                 if (open_c.open && open_c.unit && c.left == open_c.unit) {
                     norm_why_text(why, why_size, "check pattern must not match the unit of an open normal-carrier");
                     st = TC_DECIDED_DECLINED;
@@ -2455,7 +2618,7 @@ static int atoms_order(const TcTerms *t, TcTerm *atoms, uint32_t na, uint32_t nb
 }
 
 static void outcomes_release(TcOutcomes *o) {
-    free(o->atom); free(o->start); free(o->size);
+    free(o->atom); free(o->start); free(o->size); free(o->edit);
     free(o->amb_start); free(o->amb_size); free(o->amb_matches);
     free(o);
 }
@@ -2473,6 +2636,10 @@ size_t tc_outcomes_count(const TcOutcomes *o) { return o->outcomes; }
 const TcTerm *tc_outcome_atoms(const TcOutcomes *o, size_t i, size_t *atoms) {
     *atoms = o->size[i];
     return o->atom ? o->atom + o->start[i] : no_items;
+}
+const TcRunEdit *tc_outcome_edits(const TcOutcomes *o, size_t *count) {
+    *count = o->edits;
+    return o->edit;
 }
 size_t tc_outcomes_ambiguous(const TcOutcomes *o) { return o->ambs; }
 const TcTerm *tc_ambiguous_atoms(const TcOutcomes *o, size_t i, size_t *atoms, size_t *matches) {

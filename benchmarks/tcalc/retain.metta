@@ -1,0 +1,37 @@
+; Keep many references to the same term and apply a function chain
+; in each fresh question. Read the oldest and newest saved references
+; after the last collection. A different head must be refused.
+!(import! &self tcalc)
+!(bind! &s (new-state none))
+!(change-state! &s (tcalc:open
+   ((budget 50000) (step one) (native-binder lam)
+    (result-sort "T" "Sort") (result-sort "a" "T")
+    (telescope "f" (Pi ("T") (x. (result ("T")))))
+    (mode ok (in 0) (out) (sorts "T")) (family ok ok)
+    (infer 0-ok (($x ("T"))) --- (ok $x))
+    (mode base (in 0) (out) (sorts "T"))
+    (infer 1-base --- (base ("a")))) ""))
+(= (fill $s $i $n)
+   (if (> $i $n) ready
+       (let* (($next (+ $i 1))
+              ((terms keep $next) (tcalc:terms $s keep $i ((app "@tuple" "a")))))
+         (fill $s $next $n))))
+(= (chain $n $x)
+   (if (== $n 0) $x (chain (- $n 1) ("f" $x))))
+(= (queries $s $k $depth $done)
+   (if (== $k 0) $done
+       (let $term (chain $depth ("a"))
+         (case (tcalc:ask $s q (ok $term))
+           (((asked answered (terms q 1)) (queries $s (- $k 1) $depth (+ $done 1)))
+            ($other (Unexpected $k $other)))))))
+(= (run $s $size)
+   (let* ((ready (fill $s 1 $size))
+          ($count (queries $s 120 200 0))
+          ($first (tcalc:ask $s q (base (of keep 1))))
+          ($last (tcalc:ask $s q (base (of keep $size))))
+          ($other (tcalc:ask $s q (base ("f" (of keep 1))))))
+     (case ($first $last $other)
+       ((((asked answered (terms q 1)) (asked answered (terms q 1)) (asked refused (terms q 1)))
+         (Checked $size $count))
+        ($bad (Unexpected $bad))))))
+!(println! (run (get-state &s) 32000))

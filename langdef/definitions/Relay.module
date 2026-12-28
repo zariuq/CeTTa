@@ -1,5 +1,5 @@
--- The request fragment of Relay. A new interpretation supplies lookup;
--- an empty return and a suspended continuation have different constructors.
+-- Relay programs share one frontier for values, failed branches and waits.
+-- A world supplies lookup. A suspended continuation keeps its binders.
 Module Relay {
   Theory Requests() {
     Types { Datum; World; Program; Reads; Frontier; }
@@ -62,9 +62,9 @@ Module Relay {
     }
     Judgments { apart(Datum,Datum); agrees(World,Datum,Datum); }
     Inferences {
-      Less . a:Datum |- apart("Zero","Succ"(a));
-      Greater . a:Datum |- apart("Succ"(a),"Zero");
-      Strip . a:Datum, b:Datum | apart(a,b) |- apart("Succ"(a),"Succ"(b));
+      -- Keys are scoped syntax. Compare at the declared sort so that
+      -- extending Datum also extends guards and table lookup.
+      Distinct . a:Datum, b:Datum | [Datum] a /= b |- apart(a,b);
       NoPrior . q:Datum, a:Datum |- agrees("EmptyTable",q,a);
       Same . w:World, q:Datum, a:Datum |
         agrees(w,q,a) |- agrees("Bind"(q,a,w),q,a);
@@ -104,14 +104,6 @@ Module Relay {
       repeats(Client,Datum);
     }
     Inferences {
-      PairZero . x:Datum, y:Datum |- apart("Pair"(x,y),"Zero");
-      ZeroPair . x:Datum, y:Datum |- apart("Zero","Pair"(x,y));
-      PairSucc . x:Datum, y:Datum, z:Datum |- apart("Pair"(x,y),"Succ"(z));
-      SuccPair . x:Datum, y:Datum, z:Datum |- apart("Succ"(z),"Pair"(x,y));
-      FirstDiff . a:Datum, b:Datum, c:Datum, d:Datum |
-        apart(a,c) |- apart("Pair"(a,b),"Pair"(c,d));
-      SecondDiff . a:Datum, b:Datum, d:Datum |
-        apart(b,d) |- apart("Pair"(a,b),"Pair"(a,d));
       NameLazy . |- lazy("ByName");
       NeedLazy . |- lazy("ByNeed");
       -- Witness a second demand on one path after a particular first reply.
@@ -252,6 +244,197 @@ Module Relay {
     }
   }
   Theory RequestReplay() { ReplayChecks(ContextualPrograms()) }
+
+  -- Ordinary expressions use the same result and continuation as requests.
+  -- Each function binds a value. A recursive function also binds itself.
+  Theory Evaluation(base:ContextualPrograms) {
+    base
+    Types { Clause; Outcome; }
+    Terms {
+      Fn . ^x.p:[Datum -> Program] |- "fn" x "." p : Datum;
+      Rec . ^p:[Datum -> Datum -> Program] |- "rec" p : Datum;
+      Yes . |- "true" : Datum;
+      No . |- "false" : Datum;
+      Held . p:Program |- "held" p : Datum;
+      LetValue . v:Program, ^x.p:[Datum -> Program] |- "let" v "in" p : Program;
+      Call . f:Program, a:Program |- "call" f a : Program;
+      ApplyValue . f:Datum, x:Datum |- "apply" f x : Program;
+      Next . p:Program |- "successor" p : Program;
+      Plus . p:Program, q:Program |- "plus" p q : Program;
+      AddValues . a:Datum, b:Datum |- "addValues" a b : Program;
+      Together . p:Program, q:Program |- "pairOf" p q : Program;
+      Select . c:Program, y:Program, n:Program |- "if" c y n : Program;
+      Branch . c:Datum, y:Program, n:Program |- "branch" c y n : Program;
+      MatchNat . p:Program, z:Program, ^k.s:[Datum -> Program] |- "natural" p z s : Program;
+      MatchNatOr . p:Program, z:Program, ^k.s:[Datum -> Program], ^u.m:[Datum -> Program]
+        |- "naturalOr" p z s m : Program;
+      CasesNat . x:Datum, z:Program, ^k.p:[Datum -> Program], ^u.m:[Datum -> Program]
+        |- "cases" x z p m : Program;
+      -- General ordered and multi-route pattern decisions over evaluated values.
+      -- Pattern mismatch produces Missed without conflating it with body Fail.
+      Accept . p:Program |- "accept" p : Clause;
+      OnZero . x:Datum, c:Clause |- "onZero" x c : Clause;
+      OnSucc . x:Datum, ^k.c:[Datum -> Clause] |- "onSucc" x c : Clause;
+      OnTrue . x:Datum, c:Clause |- "onTrue" x c : Clause;
+      OnFalse . x:Datum, c:Clause |- "onFalse" x c : Clause;
+      OnPair . x:Datum, ^c:[Datum -> Datum -> Clause] |- "onPair" x c : Clause;
+      FirstOf . a:Clause, b:Clause |- "firstOf" a b : Clause;
+      AllOf . a:Clause, b:Clause |- "allOf" a b : Clause;
+      Matched . p:Program |- "matched" p : Outcome;
+      Missed . |- "missed" : Outcome;
+      Dispatch . c:Clause, fb:Program |- "dispatch" c fb : Program;
+    }
+    Judgments {
+      plainData(Datum);
+      function(Datum);
+      boolean(Datum);
+      nonNatural(Datum);
+      natural(Datum);
+      sum(Datum,Datum) -> (Datum);
+      notZero(Datum);
+      notSucc(Datum);
+      notTrue(Datum);
+      notFalse(Datum);
+      notPair(Datum);
+      decide(Clause) -> (Outcome);
+      pickFirst(Outcome,Clause) -> (Outcome);
+      joinAll(Outcome,Outcome) -> (Outcome);
+      runOutcome(World,Reads,Outcome,Program) -> (Frontier);
+    }
+    Inferences {
+      PlainZero . |- plainData("Zero");
+      PlainNext . a:Datum |- plainData("Succ"(a));
+      PlainPair . a:Datum,b:Datum |- plainData("Pair"(a,b));
+      PlainHeld . p:Program |- plainData("Held"(p));
+      LambdaValue . k:Datum -> Program |- function("Fn"(^a.?k[a]));
+      RecursiveValue . k:Datum -> Datum -> Program |- function("Rec"(^a.^b.?k[a,b]));
+      TrueBoolean . |- boolean("Yes");
+      FalseBoolean . |- boolean("No");
+      -- Inert code retains the chosen values and the untouched branches.
+      DataCall . w:World,r:Reads,a:Datum,b:Datum | plainData(a)
+        |- run(w,r,"ApplyValue"(a,b),"Answer"("Held"("ApplyValue"(a,b)),r));
+      BooleanCall . w:World,r:Reads,a:Datum,b:Datum | boolean(a)
+        |- run(w,r,"ApplyValue"(a,b),"Answer"("Held"("ApplyValue"(a,b)),r));
+      DataGuard . w:World,r:Reads,a:Datum,y:Program,n:Program | plainData(a)
+        |- run(w,r,"Branch"(a,y,n),"Answer"("Held"("Branch"(a,y,n)),r));
+      FunctionGuard . w:World,r:Reads,a:Datum,y:Program,n:Program | function(a)
+        |- run(w,r,"Branch"(a,y,n),"Answer"("Held"("Branch"(a,y,n)),r));
+      LetResult . w:World,r:Reads,p:Program,k:Datum -> Program,f:Frontier |
+        run(w,r,"Inside"(p,"BindFrame"(^a.?k[a],"Here")),f)
+        |- run(w,r,"LetValue"(p,^a.?k[a]),f);
+      ApplyFunction . w:World,r:Reads,k:Datum -> Program,x:Datum,f:Frontier |
+        run(w,r,?k[x],f) |- run(w,r,"ApplyValue"("Fn"(^a.?k[a]),x),f);
+      ApplyRecursion . w:World,r:Reads,k:Datum -> Datum -> Program,x:Datum,f:Frontier |
+        run(w,r,?k["Rec"(^a.^b.?k[a,b]),x],f)
+        |- run(w,r,"ApplyValue"("Rec"(^a.^b.?k[a,b]),x),f);
+      EvaluatePair . w:World,r:Reads,p:Program,q:Program,f:Frontier |
+        run(w,r,"LetValue"(p,^a."LetValue"(q,^b."Return"("Pair"(a,b)))),f)
+        |- run(w,r,"Together"(p,q),f);
+      EvaluateNext . w:World,r:Reads,p:Program,f:Frontier |
+        run(w,r,"LetValue"(p,^a."Return"("Succ"(a))),f) |- run(w,r,"Next"(p),f);
+      -- Evaluate each operand once for each incoming branch. A request
+      -- can interrupt either operand and keeps the remaining addition.
+      EvaluatePlus . w:World,r:Reads,p:Program,q:Program,f:Frontier |
+        run(w,r,"LetValue"(p,^a."LetValue"(q,^b."AddValues"(a,b))),f)
+        |- run(w,r,"Plus"(p,q),f);
+      NaturalZero . |- natural("Zero");
+      NaturalSucc . a:Datum | natural(a) |- natural("Succ"(a));
+      SumZero . b:Datum | natural(b) |- sum("Zero",b,b);
+      SumSucc . a:Datum,b:Datum,n:Datum | sum(a,b,n) |- sum("Succ"(a),b,"Succ"(n));
+      AddNumbers . w:World,r:Reads,a:Datum,b:Datum,n:Datum |
+        sum(a,b,n) |- run(w,r,"AddValues"(a,b),"Answer"(n,r));
+      Test . w:World,r:Reads,c:Program,y:Program,n:Program,f:Frontier |
+        run(w,r,"LetValue"(c,^a."Branch"(a,y,n)),f) |- run(w,r,"Select"(c,y,n),f);
+      TrueBranch . w:World,r:Reads,y:Program,n:Program,f:Frontier |
+        run(w,r,y,f) |- run(w,r,"Branch"("Yes",y,n),f);
+      FalseBranch . w:World,r:Reads,y:Program,n:Program,f:Frontier |
+        run(w,r,n,f) |- run(w,r,"Branch"("No",y,n),f);
+      InspectNat . w:World,r:Reads,p:Program,z:Program,k:Datum -> Program,f:Frontier |
+        run(w,r,"LetValue"(p,^x."CasesNat"(x,z,^a.?k[a],^u."Fail")),f)
+        |- run(w,r,"MatchNat"(p,z,^a.?k[a]),f);
+      InspectNatOr . w:World,r:Reads,p:Program,z:Program,k:Datum -> Program,m:Datum -> Program,f:Frontier |
+        run(w,r,"LetValue"(p,^x."CasesNat"(x,z,^a.?k[a],^u.?m[u])),f)
+        |- run(w,r,"MatchNatOr"(p,z,^a.?k[a],^u.?m[u]),f);
+      PairSubject . a:Datum,b:Datum |- nonNatural("Pair"(a,b));
+      CodeSubject . p:Program |- nonNatural("Held"(p));
+      BooleanSubject . x:Datum | boolean(x) |- nonNatural(x);
+      FunctionSubject . x:Datum | function(x) |- nonNatural(x);
+      CaseMiss . w:World,r:Reads,x:Datum,z:Program,k:Datum -> Program,m:Datum -> Program,f:Frontier |
+        nonNatural(x), run(w,r,?m[x],f)
+        |- run(w,r,"CasesNat"(x,z,^a.?k[a],^u.?m[u]),f);
+      CaseZero . w:World,r:Reads,z:Program,k:Datum -> Program,m:Datum -> Program,f:Frontier |
+        run(w,r,z,f) |- run(w,r,"CasesNat"("Zero",z,^a.?k[a],^u.?m[u]),f);
+      CaseSucc . w:World,r:Reads,z:Program,k:Datum -> Program,m:Datum -> Program,x:Datum,f:Frontier |
+        run(w,r,?k[x],f) |- run(w,r,"CasesNat"("Succ"(x),z,^a.?k[a],^u.?m[u]),f);
+      NotZeroSucc . a:Datum |- notZero("Succ"(a));
+      NotZeroOther . x:Datum | nonNatural(x) |- notZero(x);
+      NotSuccZero . |- notSucc("Zero");
+      NotSuccOther . x:Datum | nonNatural(x) |- notSucc(x);
+      NotTrueNo . |- notTrue("No");
+      NotTruePlain . x:Datum | plainData(x) |- notTrue(x);
+      NotTrueFn . x:Datum | function(x) |- notTrue(x);
+      NotFalseYes . |- notFalse("Yes");
+      NotFalsePlain . x:Datum | plainData(x) |- notFalse(x);
+      NotFalseFn . x:Datum | function(x) |- notFalse(x);
+      NotPairZero . |- notPair("Zero");
+      NotPairSucc . a:Datum |- notPair("Succ"(a));
+      NotPairHeld . p:Program |- notPair("Held"(p));
+      NotPairBool . x:Datum | boolean(x) |- notPair(x);
+      NotPairFn . x:Datum | function(x) |- notPair(x);
+      DecideAccept . p:Program |- decide("Accept"(p),"Matched"(p));
+      DecideZeroHit . c:Clause,o:Outcome | decide(c,o) |- decide("OnZero"("Zero",c),o);
+      DecideZeroMiss . x:Datum,c:Clause | notZero(x) |- decide("OnZero"(x,c),"Missed");
+      DecideSuccHit . a:Datum,c:Datum -> Clause,o:Outcome | decide(?c[a],o)
+        |- decide("OnSucc"("Succ"(a),^k.?c[k]),o);
+      DecideSuccMiss . x:Datum,k:Datum -> Clause | notSucc(x)
+        |- decide("OnSucc"(x,^a.?k[a]),"Missed");
+      DecideTrueHit . c:Clause,o:Outcome | decide(c,o) |- decide("OnTrue"("Yes",c),o);
+      DecideTrueMiss . x:Datum,c:Clause | notTrue(x) |- decide("OnTrue"(x,c),"Missed");
+      DecideFalseHit . c:Clause,o:Outcome | decide(c,o) |- decide("OnFalse"("No",c),o);
+      DecideFalseMiss . x:Datum,c:Clause | notFalse(x) |- decide("OnFalse"(x,c),"Missed");
+      DecidePairHit . a:Datum,b:Datum,c:Datum -> Datum -> Clause,o:Outcome | decide(?c[a,b],o)
+        |- decide("OnPair"("Pair"(a,b),^x.^y.?c[x,y]),o);
+      DecidePairMiss . u:Datum,c:Datum -> Datum -> Clause | notPair(u)
+        |- decide("OnPair"(u,^x.^y.?c[x,y]),"Missed");
+      DecideFirst . a:Clause,b:Clause,o1:Outcome,o2:Outcome | decide(a,o1), pickFirst(o1,b,o2)
+        |- decide("FirstOf"(a,b),o2);
+      PickHit . p:Program,b:Clause |- pickFirst("Matched"(p),b,"Matched"(p));
+      PickMiss . b:Clause,o:Outcome | decide(b,o) |- pickFirst("Missed",b,o);
+      DecideAll . a:Clause,b:Clause,o1:Outcome,o2:Outcome,o3:Outcome |
+        decide(a,o1), decide(b,o2), joinAll(o1,o2,o3)
+        |- decide("AllOf"(a,b),o3);
+      JoinBoth . p:Program,q:Program
+        |- joinAll("Matched"(p),"Matched"(q),"Matched"("Choose"(p,q)));
+      JoinLeft . p:Program |- joinAll("Matched"(p),"Missed","Matched"(p));
+      JoinRight . q:Program |- joinAll("Missed","Matched"(q),"Matched"(q));
+      JoinNone . |- joinAll("Missed","Missed","Missed");
+      RunDispatch . w:World,r:Reads,c:Clause,fb:Program,o:Outcome,f:Frontier |
+        decide(c,o), runOutcome(w,r,o,fb,f)
+        |- run(w,r,"Dispatch"(c,fb),f);
+      OutcomeMatched . w:World,r:Reads,p:Program,fb:Program,f:Frontier |
+        run(w,r,p,f) |- runOutcome(w,r,"Matched"(p),fb,f);
+      OutcomeMissed . w:World,r:Reads,fb:Program,f:Frontier |
+        run(w,r,fb,f) |- runOutcome(w,r,"Missed",fb,f);
+    }
+  }
+  -- Choose an evaluation order locally. Each alternative inherits the
+  -- same binding, branching, suspension and resumption rules.
+  Theory Ordinary() {
+    Evaluation(ContextualPrograms())
+    Inferences {
+      EvaluateCall . w:World,r:Reads,p:Program,q:Program,f:Frontier |
+        run(w,r,"LetValue"(p,^a."LetValue"(q,^b."ApplyValue"(a,b))),f)
+        |- run(w,r,"Call"(p,q),f);
+    }
+  }
+  Theory ArgumentFirst() {
+    Evaluation(ContextualPrograms())
+    Inferences {
+      ArgumentBeforeFunction . w:World,r:Reads,p:Program,q:Program,f:Frontier |
+        run(w,r,"LetValue"(q,^b."LetValue"(p,^a."ApplyValue"(a,b))),f)
+        |- run(w,r,"Call"(p,q),f);
+    }
+  }
 
   -- The implicit strategy is a language rule, not a type annotation.
   -- Explicit uses and the request vocabulary are inherited unchanged.

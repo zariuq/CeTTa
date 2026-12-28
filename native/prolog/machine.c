@@ -13,13 +13,21 @@ static Goal *child(Pl *p, Goal *g, bool right, Goal *next, size_t cut) {
         result->conditional = g->conditional || (!right && (g->op == IF || g->op == SOFT_IF));
     return result;
 }
-/* The slot is there, so nothing is refused. */
+/* The same serials order debugger observations and pending returns.
+ * Never wrap an issued serial back into a live interval. */
+static uint64_t issue_choice(Pl *p) {
+    if (p->choices_made == UINT64_MAX)
+        pl_exhausted();
+    return ++p->choices_made;
+}
+
 static void push_choice(Pl *p, Goal *resume) {
     assert(p->run.depth < p->run.capacity);
+    uint64_t serial = issue_choice(p);
     Choice *next = &p->run.choices[p->run.depth++];
     next->mark = mark(p);
     next->resume = resume;
-    next->number = ++p->choices_made;
+    next->number = serial;
 }
 void pl_choice(Pl *p, Goal *resume) {
     resume = pl_scan_save(p, resume);
@@ -94,6 +102,40 @@ static void reset_branch(Pl *p, Mark m) {
 
 static void restore_handler(Pl *, Handler *, bool);
 
+/* An answer can leave several protected goals pending on earlier
+ * alternatives. On retry a choice re-enters exactly the goals that
+ * returned after it was issued. A cut does not re-enter any of them.
+ * Markers already own stable choice slots, even across collection. */
+static Goal *return_at(Pl *p, size_t slot) {
+    assert(slot && slot <= p->run.capacity);
+    Goal *m = p->run.choices[slot - 1].resume->next;
+    assert(m && m->op == CLEANUP_FAIL && m->cut == slot);
+    return m;
+}
+
+static void forget_return(Pl *p, Goal *m) {
+    size_t earlier = m->cleanup.earlier, later = m->cleanup.later;
+    if (earlier)
+        return_at(p, earlier)->cleanup.later = later;
+    if (later)
+        return_at(p, later)->cleanup.earlier = earlier;
+    else
+        p->run.last_return = earlier;
+    m->cleanup.returned = 0;
+}
+
+static void note_return(Pl *p, Goal *m) {
+    if (m->cleanup.returned)
+        forget_return(p, m);
+    size_t last = p->run.last_return;
+    m->cleanup.returned = p->choices_made;
+    m->cleanup.earlier = last;
+    m->cleanup.later = 0;
+    if (last)
+        return_at(p, last)->cleanup.later = m->cut;
+    p->run.last_return = m->cut;
+}
+
 static bool backtrack(Pl *p) {
     Handler *h = p->run.step_handler;
     if (p->run.undos) {
@@ -120,11 +162,12 @@ static bool backtrack(Pl *p) {
         return true;
     }
     Choice *c = &p->run.choices[--p->run.depth];
-    /* Older scopes may also have returned through this choice. An
-     * exception after re-entry belongs to their protected goal again. */
-    for (Goal *m = p->run.cleanup; m; m = m->cleanup.outer)
-        if (m->cleanup.returned > p->run.depth)
-            m->cleanup.returned = 0;
+    while (p->run.last_return) {
+        Goal *m = return_at(p, p->run.last_return);
+        if (m->cleanup.returned < c->number)
+            break;
+        forget_return(p, m);
+    }
     /* Restoring a slot inspects its outgoing value. Release the
      * clause arenas it can refer to only after that. */
     p->run.todo = pl_scan_restore(p, c->resume);
@@ -161,7 +204,7 @@ static Goal *shared_call(Pl *p, Atom *goal, Goal *rest, Handler *h, size_t cut) 
 
 static Handler *new_handler(Pl *p, Handler *outer) {
     Handler *h = pl_alloc(p->heap, sizeof(*h));
-    h->choice = ++p->choices_made;
+    h->choice = issue_choice(p);
     h->outer = outer;
     h->limit = outer ? outer->limit : NULL;
     return h;
@@ -326,7 +369,8 @@ static bool start_scope(Pl *p, Goal *g, int64_t *budget) {
             return false;
         pl_reset(p, before);
         p->run.todo = g;
-        *budget = 0;
+        if (!p->run.wake_at)
+            *budget = 0;
         return true;
     }
     p->run.cleanup = marker;
@@ -364,13 +408,16 @@ static bool arm_cleanup(Pl *p, Goal *g) {
 
 static void detach(Pl *p, Goal *marker) {
     assert(marker == p->run.cleanup && marker->cut);
+    if (marker->cleanup.returned)
+        forget_return(p, marker);
     p->run.cleanup = marker->cleanup.outer;
     pl_prune(p, marker->cut - 1);
-    /* An outer result can be waiting on the same alternative. A retry
-     * within the cleanup must not re-enter that outer goal. */
-    for (Goal *m = p->run.cleanup; m; m = m->cleanup.outer)
-        if (m->cleanup.returned > p->run.depth)
-            m->cleanup.returned = p->run.depth;
+}
+
+void pl_close_scope(Pl *p, Goal *marker, bool success) {
+    assert(marker && marker->op == SCOPE_FAIL);
+    detach(p, marker);
+    pl_leave_scope(p, marker, success);
 }
 
 /* The term LABEL(A), or the atom LABEL. */
@@ -431,8 +478,9 @@ static void finalize(Pl *p, Goal *marker, Termination reason, Goal *after, Handl
                                       [CLEAN_EXTERNAL] = "external_exception"};
         bool raised = reason == CLEAN_ERROR || reason == CLEAN_EXTERNAL;
         Atom *why = labelled(p, labels[reason], raised ? ball_of(p, ball) : NULL);
-        if (!(raised ? pl_copy_waiting(p, why, call->expr.elems[3], false)
-                     : meet(p, call->expr.elems[3], why))) {
+        if (raised)
+            why = pl_copy_waiting(p, why, false);
+        if (!meet(p, call->expr.elems[3], why)) {
             p->error = NULL; /* that the catcher would contain itself */
             detach(p, marker);
             return;
@@ -461,12 +509,13 @@ static void finalize(Pl *p, Goal *marker, Termination reason, Goal *after, Handl
 /* Cut preserves the selected branch. A failed search or a throw
  * restores the state just after setup. Revisit the cut instruction
  * after each cleanup so nested cleanups run inside out. */
-static bool commit(Pl *p, Goal *g) {
+static bool commit(Pl *p, Goal *g, int64_t *budget) {
+    if (p->run.producer && (g->op == CUT || g->op == COMMIT) && !pl_table_cut(p, g->cut))
+        return false;
     Goal *marker = p->run.cleanup;
     if (marker && marker->cut > g->cut) {
         if (marker->op == SCOPE_FAIL) {
-            detach(p, marker);
-            pl_leave_scope(p, marker, false);
+            pl_close_scope(p, marker, false);
             p->run.todo = g;
             return true;
         }
@@ -478,11 +527,23 @@ static bool commit(Pl *p, Goal *g) {
         return arm_cleanup(p, g);
     if (g->op == SCOPE_SUCCEED) {
         assert(marker && marker->op == SCOPE_FAIL && marker->cut == g->cut);
+        Atom *check;
+        if (!pl_commit_check(p, marker, &check)) {
+            if (p->error)
+                return false;
+            p->run.todo = g;
+            if (!p->run.wake_at)
+                *budget = 0;
+            return true;
+        }
+        if (check) {
+            p->run.todo = pl_call_atom(p, check, g, g->handler, g->cut);
+            return p->run.todo != NULL;
+        }
         /* The scope is still open while its text is handed over, so an
          * error on the way closes it like any other. */
         bool delivered = pl_deliver_output(p, marker);
-        detach(p, marker);
-        pl_leave_scope(p, marker, true);
+        pl_close_scope(p, marker, true);
         return delivered;
     }
     return g->op != REJECT;
@@ -534,42 +595,12 @@ static int urgency(Pl *p, Atom *ball) {
     return 0;
 }
 
-/* A ball outside the store while the search goes back, a pair of it and what
- * waits for its variables if anything does. Without a term it is the error for
- * want of memory. */
-typedef struct {
-    Atom *term;
-    bool waits;
-} Ball;
-static Ball capture_goal(Pl *p, Arena *store, Atom *live) {
-    if (!live)
-        return (Ball){0};
-    Atom *pair = pl_with_waiting(p, live, NULL);
-    Ball ball = {atom_deep_copy(store, pl_ordered_image(p, pair ? pair : live)), pair != NULL};
-    if (ball.term && pair)
-        ball.term = term_graph_open_compound(store, ball.term, p->lists);
-    if (!ball.term)
-        pl_exhausted();
-    return ball;
+static PlStoredTerm kept_ball(Pl *p, Atom *live) {
+    return pl_store_term(p, p->saved, live);
 }
-static Ball kept_ball(Pl *p, Atom *live) {
-    return capture_goal(p, p->saved, live);
-}
-static Atom *bare(const Ball *ball) {
+static Atom *bare(const PlStoredTerm *ball) {
     return ball->waits ? ball->term->expr.elems[1] : ball->term;
 }
-/* A copy with variables of its own in the present state of the store. */
-static Atom *live_ball(Pl *p, const Ball *ball) {
-    if (!ball->term)
-        return NULL;
-    if (ball->waits) {
-        Atom *list, *live = pl_without_waiting(p, pl_fresh_pair(p, ball->term), &list);
-        pl_wait_again(p, list, false);
-        return live;
-    }
-    return pl_own_image(p, ball->term);
-}
-
 static Goal *propagate(Pl *p, Atom *ball, Handler *h, bool thrown, Atom *notice) {
     Goal *goal = pl_goal(p, PROPAGATE, NULL, h, 0);
     goal->propagation.ball = ball;
@@ -596,9 +627,9 @@ static Goal *guard_condition(Pl *p, Handler *outer, Goal *accept, Goal *reject) 
 /* Test an attributed catcher in the state at the throw. Keep the
  * exception independent of the test's bindings. The selected handler
  * is known before unwinding cleanups. */
-static void check_catcher(Pl *p, Handler *h, Atom *condition, const Ball *kept, bool thrown,
+static void check_catcher(Pl *p, Handler *h, Atom *condition, const PlStoredTerm *kept, bool thrown,
                           bool condition_threw) {
-    Atom *original = live_ball(p, kept);
+    Atom *original = pl_restore_term(p, kept);
     Goal *accept = propagate(p, original, h, thrown, NULL);
     Goal *reject = propagate(p, original, h->outer, thrown, NULL);
     reject->propagation.condition_threw = condition_threw;
@@ -618,7 +649,7 @@ static bool save_undo(Pl *p, PlUndoLog *log, Atom *goal) {
         pl_leave(&guard);
         pl_exhausted();
     }
-    Ball saved = capture_goal(p, &log->store, goal);
+    PlStoredTerm saved = pl_store_term(p, &log->store, goal);
     PlUndo *item = pl_raw(&log->store, sizeof(*item));
     pl_leave(&guard);
     if (pl_undo_bytes(&p->run) > p->stack_limit) {
@@ -675,7 +706,7 @@ static bool undo_next(Pl *p, Goal *g) {
     h->rest = g;
     h->mark = mark(p);
     h->checkpoint = pl_scan_save(p, NULL);
-    Atom *call = live_ball(p, &(Ball){item->goal, item->waits});
+    Atom *call = pl_restore_term(p, &(PlStoredTerm){item->goal, item->waits});
     Goal *done = pl_goal(p, CLEANUP_DONE, NULL, h, h->depth);
     Goal *cut = pl_goal(p, COMMIT, done, h, h->depth);
     Goal *body = shared_call(p, call, cut, h, h->depth + 1);
@@ -691,10 +722,10 @@ static bool undo_next(Pl *p, Goal *g) {
  * cleanup throws. On an external exception the original handler is
  * already selected. Other discarded choices observe any new ball,
  * while the selected handler still receives the original. */
-static bool secondary_throw(Pl *p, Handler *h, const Ball *kept, bool thrown) {
+static bool secondary_throw(Pl *p, Handler *h, const PlStoredTerm *kept, bool thrown) {
     Goal *rest = h->rest;
     if (h->finalizer == CLEAN_UNDO) {
-        Atom *ball = live_ball(p, kept);
+        Atom *ball = pl_restore_term(p, kept);
         if (!rest->propagation.ball ||
             urgency(p, rest->propagation.ball) < urgency(p, ball)) {
             rest->propagation.ball = ball_of(p, ball);
@@ -709,7 +740,7 @@ static bool secondary_throw(Pl *p, Handler *h, const Ball *kept, bool thrown) {
         return false;
     if (h->finalizer != CLEAN_EXTERNAL && h->finalizer != CLEAN_CUT && h->finalizer != CLEAN_ERROR)
         return false;
-    Atom *ball = live_ball(p, kept);
+    Atom *ball = pl_restore_term(p, kept);
     int weight = urgency(p, ball);
     if (h->finalizer == CLEAN_EXTERNAL) {
         if (!rest->propagation.notice || weight > urgency(p, rest->propagation.notice))
@@ -756,12 +787,12 @@ static bool unwind_ball(Pl *p, Handler *h, Goal *origin, bool thrown) {
         return false;
     }
     ArenaMark saved = arena_mark(p->saved);
-    Ball kept = {0};
+    PlStoredTerm kept = {0};
     if (origin)
         kept = kept_ball(p, ball);
     else if (!memory)
         kept.term = pl_capture_term(p, p->error, p->saved);
-    Ball notice = kept_ball(p, sent ? origin->propagation.notice : NULL);
+    PlStoredTerm notice = kept_ball(p, sent ? origin->propagation.notice : NULL);
     p->error = NULL;
     /* If the ball leaves what was done for a signal, the others wait no longer. */
     p->run.postponed = p->run.next_look = 0;
@@ -790,7 +821,7 @@ static bool unwind_ball(Pl *p, Handler *h, Goal *origin, bool thrown) {
                     continue;
                 /* The catcher would contain itself. That error goes on
                  * from here, and the ball is forgotten. */
-                kept = (Ball){.term = pl_capture_term(p, p->error, p->saved)};
+                kept = (PlStoredTerm){.term = pl_capture_term(p, p->error, p->saved)};
                 p->error = NULL;
                 thrown = false;
                 image = NULL;
@@ -803,8 +834,7 @@ static bool unwind_ball(Pl *p, Handler *h, Goal *origin, bool thrown) {
             Choice entry = p->run.choices[marker->cut - 1];
             p->run.step_handler = h;
             if (marker->op == SCOPE_FAIL) {
-                detach(p, marker);
-                pl_leave_scope(p, marker, false);
+                pl_close_scope(p, marker, false);
             } else {
                 pl_prune(p, marker->cut);
                 ++p->run.refused;
@@ -813,9 +843,9 @@ static bool unwind_ball(Pl *p, Handler *h, Goal *origin, bool thrown) {
             reset_branch(p, entry.mark);
             if (memory)
                 release_spare(p);
-            ball = live_ball(p, &kept);
+            ball = pl_restore_term(p, &kept);
             bool external = marker->cleanup.returned != 0;
-            Atom *told = external ? live_ball(p, &notice) : NULL;
+            Atom *told = external ? pl_restore_term(p, &notice) : NULL;
             arena_reset(p->saved, saved);
             Goal *send = propagate(p, ball, h, thrown, told);
             send->propagation.condition_threw = condition_threw;
@@ -836,7 +866,7 @@ static bool unwind_ball(Pl *p, Handler *h, Goal *origin, bool thrown) {
              * Nothing in the untested recovery is protected by it. */
             Goal *reject = h->rest;
             reject->propagation.condition_threw = true;
-            Atom *other = live_ball(p, &kept);
+            Atom *other = pl_restore_term(p, &kept);
             if (urgency(p, other) >= urgency(p, reject->propagation.ball)) {
                 reject->propagation.ball = other;
                 reject->propagation.explicit_ball = thrown;
@@ -860,7 +890,7 @@ static bool unwind_ball(Pl *p, Handler *h, Goal *origin, bool thrown) {
             }
             continue;
         }
-        ball = memory ? ball_of(p, NULL) : live_ball(p, &kept);
+        ball = memory ? ball_of(p, NULL) : pl_restore_term(p, &kept);
         /* The ball has outlasted a retry: it was stored for good. */
         if (ball->kind != ATOM_SYMBOL)
             pl_note_stored(p);
@@ -1113,9 +1143,16 @@ bool pl_builtin_call(Pl *p, Goal *g, bool *found) {
 /* A protected or negated goal, whose cuts are its own. */
 static Goal *called(Pl *p, Goal *g, Goal *rest) {
     Goal *target = g->target;
+    /* A source observation precedes the protected goal. Link the
+     * caller's continuation to the goal, leaving the observer in place. */
+    if (target->op == DEBUG_PORT && target->port == PL_DEBUG_CALL) {
+        target->cut = p->run.depth;
+        target->next->handler = target->handler;
+        target = target->next;
+    }
     target->next = rest;
     target->cut = p->run.depth;
-    return target;
+    return g->target;
 }
 static bool consecutive(Pl *p, Code *code, const PlFrame *f) {
     return !p->run.delays.service &&
@@ -1369,6 +1406,329 @@ protected:
     return pl_atom_permission(p, "cut", "choice", call->args[0]);
 }
 
+/* Observe the live continuation. A conjunction may contribute several
+ * pending goals of one activation. Tail calls need no return record.
+ * The allocation chain also contains expired activations and backtracking
+ * states, so it cannot serve as the caller chain. */
+typedef struct {
+    Goal *site;
+    PlFrame *activation;
+    size_t ceiling;
+    bool pending_call;
+} FrameView;
+
+static FrameView next_frame(Goal *g, PlFrame *skip, size_t ceiling) {
+    for (; g; g = g->next) {
+        if (g->op != ENTER_ATOMS && g->op != ARITHMETIC && !pl_branch(g->op) &&
+            g->op != DEBUG_RESUME && g->op != DEBUG_PORT)
+            continue;
+        if (g->op == DEBUG_RESUME && !g->compiled.code)
+            return (FrameView){.site = g, .pending_call = true, .ceiling = ceiling};
+        PlFrame *f = g->compiled.code ? g->compiled.frame : NULL;
+        if (f && f != skip && f->origin)
+            return (FrameView){.site = g, .activation = f, .ceiling = ceiling};
+    }
+    return (FrameView){.ceiling = ceiling};
+}
+
+static bool parent_frame(FrameView *view) {
+    Goal *g = view->site;
+    if (!g) return false;
+    if (view->pending_call && view->activation) {
+        view->pending_call = false;
+        return true;
+    }
+    *view = next_frame(g->next, view->activation, g->cut);
+    return true;
+}
+
+static uint64_t frame_name(Pl *p, FrameView view) {
+    if (view.pending_call)
+        return view.site->compiled.call_frame;
+    if (!p->run.root_frame)
+        p->run.root_frame = ++p->serial;
+    return view.activation ? pl_frame_base(p, view.activation) : p->run.root_frame;
+}
+
+static bool find_frame(Pl *p, FrameView *view, Atom *handle) {
+    Atom *id = pl_value(p, handle);
+    if (pl_has(id, "none", 0)) return false;
+    if (id->kind == ATOM_VAR) return pl_instantiation(p);
+    if (p->run.root_frame && pl_is_int64(id) && id->ground.ival > 0) {
+        uint64_t wanted = (uint64_t)id->ground.ival;
+        do {
+            if (view->site && view->site->op == DEBUG_RESUME &&
+                view->site->compiled.call_frame == wanted) {
+                view->pending_call = true;
+                return true;
+            }
+            if (!view->pending_call &&
+                (view->activation ? view->activation->label_base : p->run.root_frame) == wanted)
+                return true;
+        } while (parent_frame(view));
+    }
+    return pl_atom_type(p, "frame_reference", handle);
+}
+
+static bool frame_choice(FrameView view) {
+    return view.ceiling > (view.site ? view.site->cut : 0);
+}
+
+static size_t frame_level(FrameView view) {
+    size_t n = 0;
+    while (parent_frame(&view)) ++n;
+    return n;
+}
+
+/* Source ordinals count executable sites, starting after entry. The
+ * next instruction of the caller begins where its suspended call ends. */
+static size_t resume_site(FrameView caller) {
+    if (!caller.site || !caller.activation) return 0;
+    const Code *needle = caller.site->compiled.code;
+    const Code *code = caller.activation->origin->code, **pending = NULL;
+    size_t n = 0, room = 0, position = 1;
+    for (;;) {
+        if (code == needle) break;
+        if (pl_branch(code->op)) {
+            PUSH_TEMP(pending, n, room, code->right);
+            code = code->left;
+        } else if (code->op == NEGATE && code->left) {
+            code = code->left;
+        } else {
+            if (!n) {
+                position = 0;
+                break;
+            }
+            ++position;
+            code = pending[--n];
+        }
+    }
+    pl_drop(pending);
+    return position;
+}
+
+static Atom *frame_head(Pl *p, FrameView view) {
+    Scan *s = p->run.scan;
+    PlFrame *f = view.activation;
+    if (view.pending_call) {
+        if (!f)
+            return view.site->compiled.pending->goal;
+        const Code *code = view.site->compiled.code;
+        Term *t = code->term;
+        if (code->op == CALL && code->supply.kind == PL_SUPPLY_QUALIFIED)
+            t = raw_arg(t, 1);
+        Atom *call = pl_frame_atom(p, &s->terms, t, f);
+        return pl_tag(t) == VARIABLE ? pl_term(p, "call", call) : call;
+    }
+    if (!f) {
+        Atom *top = s->goal ? s->goal : pl_symbol_atom(p, "<garbage_collected>");
+        return pl_term(p, "<meta-call>", pl_term(p, ":", pl_module_atom(p, NULL), top));
+    }
+    const Clause *c = f->origin;
+    /* A collection before the first observation may already have
+     * removed arguments that no remaining instruction could read. */
+    for (uint32_t i = 0; i < c->head_slots; ++i) {
+        if (i < f->count && f->slots[i]) continue;
+        PlFrame *copy = pl_raw(&p->scratch, sizeof(*f) + c->head_slots * sizeof(Atom *));
+        *copy = (PlFrame){.count = c->head_slots};
+        Atom *gone = pl_symbol_atom(p, "<garbage_collected>");
+        for (uint32_t j = 0; j < c->head_slots; ++j)
+            copy->slots[j] = j < f->count && f->slots[j] ? f->slots[j] : gone;
+        f = copy;
+        break;
+    }
+    return pl_frame_atom(p, &s->terms, c->head, f);
+}
+
+static void count_argument_use(void *state, uint32_t slot) {
+    uint8_t *count = state;
+    if (count[slot] < 2)
+        ++count[slot];
+}
+
+static Atom *frame_argument(Pl *p, FrameView view, size_t n) {
+    if (view.pending_call) {
+        Atom *call = frame_head(p, view);
+        return call->kind == ATOM_EXPR && n < call->expr.len ? call->expr.elems[n] : NULL;
+    }
+    PlFrame *f = view.activation;
+    const Clause *c = f ? f->origin : NULL;
+    unsigned arity = c ? c->owner->arity : 1;
+    if (n <= arity)
+        return pl_value(p, frame_head(p, view))->expr.elems[n];
+    if (!c || n - arity > f->count) return NULL;
+    /* Match clause_info/4. Arguments keep their positions. Extra
+     * positions name repeated variables without an argument of their
+     * own. A singleton temporary cannot shift all later named slots. */
+    enum { REPEATED = 2, OWN_ARGUMENT = 3 };
+    uint8_t *uses = pl_alloc(&p->scratch, c->slots * sizeof(*uses));
+    for (unsigned i = 0; i < arity; ++i) {
+        Term *t = raw_arg(c->head, i);
+        if (pl_tag(t) == VARIABLE && !uses[pl_variable_id(t)])
+            uses[pl_variable_id(t)] = OWN_ARGUMENT;
+        else
+            pl_visit_slots(p, t, count_argument_use, uses);
+    }
+    pl_visit_slots(p, c->body, count_argument_use, uses);
+    n -= arity;
+    for (uint32_t i = 0; i < f->count - f->pending; ++i)
+        if (uses[i] == REPEATED && !--n)
+            return f->slots[i];
+    return NULL;
+}
+
+static const Pred *frame_predicate(FrameView view) {
+    if (view.pending_call) {
+        Code *code = view.site->compiled.code;
+        if (!code)
+            return view.site->compiled.pending->predicate;
+        return code->op == CALL && pl_names_procedure(code) ?
+               pl_effective_pred(code->declaration) : NULL;
+    }
+    return view.activation ? view.activation->origin->owner : NULL;
+}
+
+static bool ancestor_goal(Pl *p, FrameView view, Atom *target, Atom *parent) {
+    Name module = NULL;
+    Atom *plain = pl_unqualified(p, target, "atom", &module);
+    if (!plain) return false;
+    if (plain->kind == ATOM_VAR) return pl_instantiation(p);
+    unsigned arity;
+    Name name = pl_called(p, plain, &arity);
+    if (!name) return pl_atom_type(p, "callable", target);
+    do {
+        const Pred *pred = frame_predicate(view);
+        if (!pred) continue;
+        if (pred->name != name || pred->arity != arity || (module && pred->module != module))
+            continue;
+        if (!meet(p, plain, frame_head(p, view))) {
+            if (p->error) return false;
+            continue;
+        }
+        return !parent || (parent_frame(&view) &&
+                           meet(p, parent, pl_integer_atom(p, frame_name(p, view))));
+    } while (parent_frame(&view));
+    return false;
+}
+
+/* Traverse the shared return chain once for a whole trace. An explicit
+ * starting frame denotes a call, whereas the other locations describe
+ * the site at which a caller is suspended. */
+static bool frame_chain(Pl *p, const PlCall *call, FrameView view) {
+    Atom *start = pl_value(p, call->args[0]), *count = pl_value(p, call->args[1]);
+    bool here = pl_has(start, "here", 0);
+    if (!here && !find_frame(p, &view, start))
+        return false;
+    if (count->kind == ATOM_VAR) return pl_instantiation(p);
+    if (!pl_is_int64(count)) return pl_atom_type(p, "integer", count);
+    bool goals = pl_has(pl_value(p, call->args[2]), "true", 0);
+    size_t max = count->ground.ival < 0 ? SIZE_MAX : (size_t)count->ground.ival;
+    size_t level = max ? frame_level(view) : 0, n = 0, room = 0;
+    Atom **items = NULL;
+    while (n < max) {
+        const Clause *c = view.activation ? view.activation->origin : NULL;
+        const Pred *pred = frame_predicate(view);
+        size_t pc = (here || n) && !view.pending_call ? resume_site(view) : 0;
+        Atom *where;
+        if (pc) {
+            if (!n) ++pc;
+            Atom *ref = pl_reference_atom(p, &p->run.scan->terms, c);
+            where = pl_term(p, "clause", ref, pl_integer_atom(p, pc));
+        } else {
+            Atom *pi = pred ? pl_indicator_atom(p, pred->name, pred->arity)
+                            : pl_indicator_atom(p, "<meta-call>", 1);
+            Atom *m = pl_module_atom(p, pred ? pred->module : p->system);
+            where = pl_term(p, pred ? "call" : "foreign", pl_term(p, ":", m, pi));
+        }
+        Atom *goal = goals ? frame_head(p, view) : pl_integer_atom(p, 0);
+        if (goals && pred && pred->module && !pl_is_system(p, pred->module))
+            goal = pl_term(p, ":", pl_module_atom(p, pred->module), goal);
+        PUSH_TEMP(items, n, room, pl_term(p, "frame", pl_integer_atom(p, level), where, goal));
+        if (!parent_frame(&view)) break;
+        --level;
+    }
+    Atom *frames = pl_atom_list(p, items, n, NULL);
+    pl_drop(items);
+    return meet(p, call->args[3], frames);
+}
+
+bool pl_frame_operation(Pl *p, const PlCall *call) {
+    FrameView view = next_frame(call->goal, NULL, p->run.depth);
+    if (call->signature->arity == 4)
+        return frame_chain(p, call, view);
+    if (call->signature->arity == 1)
+        return meet(p, call->args[0], pl_integer_atom(p, frame_name(p, view)));
+    Name context = view.activation ? view.activation->origin->owner->module : NULL;
+    if (!find_frame(p, &view, call->args[0]))
+        return false;
+    Atom *key = pl_value(p, call->args[1]), *value = call->args[2], *answer = NULL;
+    const Clause *c = view.activation ? view.activation->origin : NULL;
+    const Pred *pred = frame_predicate(view);
+    if (view.pending_call)
+        c = NULL;
+    Name module = pred ? pred->module : p->system;
+    if (key->kind == ATOM_VAR)
+        return pl_instantiation(p);
+    if (pl_has(key, "parent", 0)) {
+        if (parent_frame(&view))
+            answer = pl_integer_atom(p, frame_name(p, view));
+    } else if (pl_has(key, "level", 0)) {
+        answer = pl_integer_atom(p, frame_level(view));
+    } else if (pl_has(key, "context_module", 0)) {
+        answer = pl_module_atom(p, view.pending_call && view.activation
+                                  ? view.activation->origin->owner->module
+                                  : pred ? pred->module : NULL);
+    } else if (pl_has(key, "clause", 0)) {
+        if (c)
+            answer = pl_reference_atom(p, &p->run.scan->terms, c);
+    } else if (pl_has(key, "predicate_indicator", 0)) {
+        if (view.pending_call) {
+            unsigned arity;
+            Name name = pl_called(p, frame_head(p, view), &arity);
+            if (!name)
+                return false;
+            answer = pl_indicator_atom(p, name, arity);
+        } else
+            answer = pred ? pl_indicator_atom(p, pred->name, pred->arity)
+                          : pl_indicator_atom(p, "<meta-call>", 1);
+        if (module && module != context)
+            answer = pl_term(p, ":", pl_module_atom(p, module), answer);
+    } else if (pl_has(key, "goal", 0)) {
+        answer = frame_head(p, view);
+        if (pred && module && module != context)
+            answer = pl_term(p, ":", pl_module_atom(p, module), answer);
+    } else if (pl_has(key, "parent_goal", 0) || pl_has(key, "parent_goal", 1)) {
+        return ancestor_goal(p, view, value, key->kind == ATOM_EXPR ? key->expr.elems[1] : NULL);
+    } else if (pl_has(key, "argument", 1)) {
+        Atom *number = pl_part(p, key, 0);
+        size_t n;
+        if (number->kind == ATOM_VAR) return pl_instantiation(p);
+        if (!pl_natural(p, number, &n)) return false;
+        if (!n) return pl_atom_domain(p, "natural", number);
+        answer = frame_argument(p, view, n);
+    } else if (pl_has(key, "has_alternatives", 0)) {
+        answer = pl_symbol_atom(p, frame_choice(view) ? "true" : "false");
+    } else if (pl_has(key, "alternative", 0)) {
+        while (parent_frame(&view))
+            if (frame_choice(view)) {
+                answer = pl_integer_atom(p, frame_name(p, view));
+                break;
+            }
+    } else if (pl_has(key, "pc", 0)) {
+        size_t pc = parent_frame(&view) ? resume_site(view) : 0;
+        if (pc) answer = pl_integer_atom(p, pc);
+    } else if (pl_has(key, "hidden", 0)) {
+        answer = pl_symbol_atom(p, pred && (pred->marks & PL_HIDDEN) ? "true" : "false");
+    } else if (pl_has(key, "top", 0)) {
+        answer = pl_symbol_atom(p, view.site ? "false" : "true");
+    } else if (pl_has(key, "skipped", 0)) {
+        answer = pl_symbol_atom(p, "false");
+    } else {
+        return pl_atom_domain(p, "frame_attribute", key);
+    }
+    return answer && meet(p, value, answer);
+}
+
 bool pl_choice_operation(Pl *p, const PlCall *call) {
     ChoiceView view = {p->run.depth, p->run.step_handler};
     Atom *id = call->args[0];
@@ -1413,7 +1773,7 @@ static bool determine_rest(Pl *p, Goal *g) {
         end = end->next;
     if (end && end->op == DETERMINED && end->once.call) {
         g->cut = end->cut + 1;
-        return commit(p, g);
+        return commit(p, g, NULL);
     }
     Pred *pred = NULL;
     Goal *next = end;
@@ -1423,7 +1783,7 @@ static bool determine_rest(Pl *p, Goal *g) {
         if (end->compiled.code)
             pred = end->compiled.code->declaration;
     }
-    if (!commit(p, g))
+    if (!commit(p, g, NULL))
         return false;
     if (p->run.todo != g->next) /* a cleanup comes before the cut */
         return true;
@@ -1440,11 +1800,155 @@ static bool determine_rest(Pl *p, Goal *g) {
     *link = check;
     return true;
 }
-static bool step(Pl *p, Goal *g, int64_t *budget) {
+static Goal *debug_marker(Pl *p, const Goal *source, PlDebugPort port, Goal *next) {
+    Goal *g = pl_goal(p, DEBUG_PORT, next, source->handler, source->cut);
+    g->compiled = source->compiled;
+    g->compiled.syntax = NULL;
+    g->port = port;
+    g->conditional = source->conditional;
+    return g;
+}
+
+/* A failed attempt can return to this choice for an ordinary failure
+ * report or an explicit retry. The serial of the pending call disambiguates
+ * a slot reused after a cut. */
+static Goal *debug_boundary(Pl *p, const Goal *g) {
+    size_t slot = g->compiled.boundary;
+    if (!slot || slot > p->run.depth)
+        return NULL;
+    Goal *body = p->run.choices[slot - 1].resume;
+    if (body && body->op == RESTORE_ATOMS)
+        body = body->next;
+    return body && body->op == DEBUG_PORT &&
+           (body->port == PL_DEBUG_FAILURE || body->port == PL_DEBUG_SKIP_FAILURE) &&
+           body->compiled.call_frame == g->compiled.call_frame ? body : NULL;
+}
+
+static void release_debug_boundary(Pl *p, const Goal *g) {
+    if (p->run.depth == g->compiled.boundary && debug_boundary(p, g))
+        pl_prune(p, p->run.depth - 1);
+}
+
+/* The next machine goal stays in its original cut scope. A debugger
+ * runs a separate goal before it, with a live view of that pending
+ * call and its parent. Retrying an earlier choice visits the port
+ * again, whereas suspending the observer resumes its decision. */
+static bool observe_port(Pl *p, Goal *g) {
+    PlFrame *frame = g->compiled.code ? g->compiled.frame : NULL;
+    bool end = g->port == PL_DEBUG_EXIT;
+    bool entering = g->port == PL_DEBUG_CALL || g->port == PL_DEBUG_RETRY;
+    bool failed = g->port == PL_DEBUG_FAILURE || g->port == PL_DEBUG_SKIP_FAILURE;
+    bool force = g->port == PL_DEBUG_SKIP_FAILURE || g->port == PL_DEBUG_RETRY;
+    if (g->port == PL_DEBUG_SKIPPED) {
+        Goal *boundary = debug_boundary(p, g);
+        force = !boundary || boundary->port == PL_DEBUG_SKIP_FAILURE;
+        if (boundary)
+            boundary->port = PL_DEBUG_FAILURE;
+    }
+    if (entering)
+        g->next->conditional = g->conditional;
+    bool stepping = p->run.tracing || force;
+    if (!p->debug || (!stepping && ((!end && !entering) || (frame && !frame->origin->observed)))) {
+        if (!entering && !end && !failed)
+            release_debug_boundary(p, g);
+        return !failed;
+    }
+    Arena *pool = &p->run.scan->terms;
+    FrameView view = frame ? (FrameView){.site = g, .activation = frame, .ceiling = p->run.depth}
+                           : next_frame(g->next, NULL, p->run.depth);
+    uint64_t parent = frame_name(p, view);
+    uint64_t id = end ? parent : entering ? ++p->serial : g->compiled.call_frame;
+    uint64_t choice = choice_name(p, (ChoiceView){p->run.depth, g->handler});
+    Atom *position;
+    if (stepping) {
+        Name port = entering ? "call" : failed ? "fail" : "exit";
+        position = pl_term(p, "step", pl_symbol_atom(p, port));
+    } else if (!frame)
+        position = pl_symbol_atom(p, "spy");
+    else if (end)
+        position = pl_symbol_atom(p, "exit");
+    else {
+        size_t site = resume_site(view);
+        if (!site)
+            return true;
+        position = pl_integer_atom(p, site);
+    }
+    p->run.tracing = false;
+    Atom *result = pl_new_variable(p, pool, &(PlMade){0});
+    Atom *source = frame ? pl_reference_atom(p, pool, frame->origin)
+                         : pl_owner_atom(p, g->compiled.pending->predicate);
+    Atom *hook = pl_term(p, "$breakpoint_event", source,
+                         position, pl_integer_atom(p, id), pl_integer_atom(p, parent),
+                         pl_integer_atom(p, choice), result);
+    hook = pl_term(p, ":", pl_symbol_atom(p, "prolog_breakpoints"), hook);
+    Goal *resume = debug_marker(p, g, g->port, g->next);
+    resume->op = DEBUG_RESUME;
+    resume->compiled.syntax = result;
+    resume->compiled.call_frame = end ? 0 : id;
+    p->run.todo = pl_call_atom(p, hook, resume, g->handler, p->run.depth);
+    return p->run.todo != NULL;
+}
+
+static bool resume_port(Pl *p, Goal *g) {
+    Atom *action = pl_value(p, g->compiled.syntax);
+    bool entering = g->port == PL_DEBUG_CALL || g->port == PL_DEBUG_RETRY;
+    bool failed = g->port == PL_DEBUG_FAILURE || g->port == PL_DEBUG_SKIP_FAILURE;
+    bool ignore = pl_has(action, "ignore", 0), skip = pl_has(action, "skip", 0);
+    p->run.tracing = pl_has(action, "continue", 0);
+    if (pl_has(action, "retry", 0)) {
+        if (entering || failed) {
+            p->run.todo = debug_marker(p, g, PL_DEBUG_RETRY, g->next);
+            return true;
+        }
+        Goal *entry = debug_boundary(p, g);
+        if (!entry)
+            return pl_atom_permission(p, "retry", "frame", action);
+        /* Commit inner alternatives through the ordinary cleanup path,
+         * then restore the caller's entry bindings by one backtrack. */
+        Goal *retry = pl_goal(p, FAIL, NULL, g->handler, g->cut);
+        p->run.todo = pl_goal(p, COMMIT, retry, g->handler, g->compiled.boundary);
+        entry->port = PL_DEBUG_RETRY;
+        return true;
+    }
+    if (failed) {
+        if (ignore)
+            p->run.todo = g->next->next;
+        return ignore;
+    }
+    if (!entering && g->port != PL_DEBUG_EXIT)
+        release_debug_boundary(p, g);
+    if (pl_has(action, "fail", 0))
+        return false;
+    if (entering && (p->run.tracing || skip || ignore)) {
+        Goal *target = g->next;
+        Goal *done = debug_marker(p, g, skip || ignore ? PL_DEBUG_SKIPPED : PL_DEBUG_RETURN,
+                                  target->next);
+        if (ignore) {
+            done->compiled.boundary = 0;
+            p->run.todo = done;
+        } else {
+            Goal *failure = debug_marker(p, g, skip ? PL_DEBUG_SKIP_FAILURE : PL_DEBUG_FAILURE,
+                                         target);
+            pl_choice(p, failure);
+            done->compiled.boundary = p->run.depth;
+            Goal *copy = pl_raw(p->heap, sizeof(*copy));
+            *copy = *target;
+            copy->next = done;
+            p->run.todo = copy;
+        }
+    }
+    return true;
+}
+
+/* The dispatcher has a single caller. Keep the current goal and its
+ * continuation in the loop even as the set of suspended operations grows. */
+static inline __attribute__((always_inline)) bool step(Pl *p, Goal *g, int64_t *budget) {
     p->run.todo = g->next;
     switch (g->op) {
+    case DEBUG_PORT: return observe_port(p, g);
+    case DEBUG_RESUME: return resume_port(p, g);
     case BOTH: {
-        if (g->compiled.code && *budget &&
+        if (g->compiled.code && *budget && !p->debug &&
             consecutive(p, g->compiled.code->left, g->compiled.frame))
             return direct_prefix(p, g, budget);
         Goal *right = child(p, g, true, g->next, g->cut);
@@ -1453,7 +1957,7 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
     }
     case EITHER: {
         Code *code = g->compiled.code;
-        if (code && code->guard_steps && (*budget < 0 || *budget >= code->guard_steps) &&
+        if (code && code->guard_steps && !p->debug && (*budget < 0 || *budget >= code->guard_steps) &&
             !p->run.delays.service && !g->compiled.frame->pending)
             return guarded(p, g, budget, code);
         Goal *right = child(p, g, true, g->next, g->cut);
@@ -1487,19 +1991,17 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
     }
     case SCOPE_BEGIN: return start_scope(p, g, budget);
     case SCOPE_FAIL:
-        detach(p, g);
-        pl_leave_scope(p, g, false);
+        pl_close_scope(p, g, false);
         return false;
     case SCOPE_SUCCEED:
     case ARM_CLEANUP:
     case COMMIT:
     case CUT:
-    case REJECT: return commit(p, g);
+    case REJECT: return commit(p, g, budget);
     case CLEANUP_EXIT: {
-        Goal *marker = p->run.choices[g->cut - 1].resume->next;
-        assert(marker->op == CLEANUP_FAIL);
+        Goal *marker = return_at(p, g->cut);
         if (p->run.depth > g->cut) {
-            marker->cleanup.returned = p->run.depth;
+            note_return(p, marker);
             return true;
         }
         finalize(p, marker, CLEAN_EXIT, g->next, g->handler, NULL);
@@ -1623,6 +2125,19 @@ static bool step(Pl *p, Goal *g, int64_t *budget) {
     case TABLE_FINISH:
     case TABLE_NEXT: return pl_table_step(p, g);
     case WORK_STEP: return pl_work_step(p, g, budget);
+    case QUERY_NEXT: return pl_task_step(p, g, budget);
+    case WAIT_MUTEX: return pl_mutex_step(p, g, budget);
+    case WAIT_PROVIDER: return pl_python_step(p, g);
+    case WAIT_OUTPUT: return pl_output_step(p, g);
+    case WAIT_INPUT: return pl_input_step(p, g);
+    case WAIT_PROCESS: return pl_process_step(p, g);
+    case WAIT_CLOCK: {
+        /* A signal can wake a clock waiter without ending the wait. */
+        double left = g->work.deadline - pl_seconds();
+        if (left > 0 && (pl_work_sleep(p, g->work.deadline) || pl_wait(p, NULL, 0, left) < 0))
+            p->run.todo = g;
+        return true;
+    }
     case NEXT_ROW: return next_row(p, g, g->row);
     case RETRY_BUILTIN: return pl_next_answer(p, g);
     /* pl_scan_prepare opens a call. The others are parts of a clause, or a
@@ -1655,18 +2170,24 @@ bool pl_unknown(Pl *p, Name module, Name name, unsigned arity) {
 }
 void pl_prepare(Pl *p) {
     p->active = true;
-    p->run.root_choice = ++p->choices_made;
+    p->run.root_choice = issue_choice(p);
+    p->run.last_return = 0;
     p->run.yielded = p->run.finished = p->run.failed = p->run.first = p->run.named = false;
     pl_prune(p, 0);
+    p->run.lent = pl_unpaid_function_cost(p);
     p->run.steps = p->run.inferences = 0;
-    p->run.deadline = 0;
+    p->run.deadline = p->run.wake_at = 0;
+    p->run.notice = false;
+    if (!p->caller)
+        p->next_turn = 0;
     p->run.nesting = (PlNesting){0};
-    p->run.counted = p->run.refused_credit = false;
+    p->run.counted = p->run.refused_credit = p->run.offered = false;
     p->run.asked = NULL;
     p->run.step_handler = NULL;
     p->run.snapshot = NULL;
     assert(!p->run.cleanup && !p->run.finishing);
     p->run.closing = p->run.interrupted = false;
+    p->run.interrupted_input = NULL;
     p->run.postponed = p->run.next_look = 0;
     p->error = NULL;
     p->load_mark = (Mark){.wake = p->run.delays.mark};
@@ -1755,6 +2276,28 @@ static PlStatus advance(Pl *p, int64_t budget) {
     }
     Goal stop = {.op = COMMIT};
     for (;;) {
+        /* Dropping a nested continuation can enter a cleanup which
+         * joins its children. The retiring rank itself is not runnable. */
+        if ((!p->caller && p->workers && !p->run.closing && p->run.steps >= p->next_turn) ||
+            (p->run.wake_at && (!p->caller || p->run.closing))) {
+            if (!budget)
+                return PL_PENDING;
+            pl_worker_turn(p, &budget);
+            if (p->halt)
+                return PL_HALT;
+            if (p->run.refused_credit) {
+                p->run.refused_credit = false;
+                p->run.wake_at = 0;
+                p->run.notice = false;
+                pl_drop_io_wait(p);
+                p->error = atom(p, "inference_limit_exceeded");
+                if (!handle(p, p->run.step_handler, NULL, false))
+                    return uncaught(p, false);
+                continue;
+            }
+            if (p->run.wake_at)
+                continue;
+        }
         bool resumed = p->run.failed;
         if (p->run.closing && !p->run.finishing && !rolling_back(&p->run)) {
             p->run.after_entry = NULL;
@@ -1793,6 +2336,9 @@ static PlStatus advance(Pl *p, int64_t budget) {
         if (!current && p->run.first)
             current = p->run.todo = first_answer(p);
         if (!current) {
+            /* A final sleep or explicit publication precedes the answer. */
+            if (p->run.wake_at || p->run.offered)
+                return PL_PENDING;
             p->run.step_handler = NULL;
             if (p->run.vars.len && p->run.named)
                 pl_scan_readout(p);
@@ -1801,15 +2347,23 @@ static PlStatus advance(Pl *p, int64_t budget) {
         }
         if (!budget)
             return PL_PENDING;
+        if (p->run.lender && p->run.wake_at)
+            return PL_PENDING;
         if (p->run.lender && !p->run.finishing && !p->run.closing) {
-            PlControl *owner = p->run.lender;
-            if (owner->deadline && owner->deadline == pl_wake_deadline(p) &&
-                pl_seconds() >= owner->deadline)
+            if (p->run.offered || p->run.refused_credit)
                 return PL_PENDING;
-            Handler *limit = owner->step_handler ? owner->step_handler->limit : NULL;
-            if (limit && inference(current) && !debit_inference(owner, limit)) {
-                p->run.refused_credit = true;
-                return PL_PENDING;
+            /* A nested producer spends every enclosing grant. Deliver
+             * refusal to its owner, outside the inner catchers. */
+            for (PlControl *borrower = &p->run; borrower->lender; borrower = borrower->lender) {
+                PlControl *owner = borrower->lender;
+                if (owner->deadline && owner->deadline == pl_wake_deadline(p) &&
+                    pl_seconds() >= owner->deadline)
+                    return PL_PENDING;
+                Handler *limit = owner->step_handler ? owner->step_handler->limit : NULL;
+                if (limit && inference(current) && !debit_inference(owner, limit)) {
+                    borrower->refused_credit = true;
+                    return PL_PENDING;
+                }
             }
         }
         /* What goes on after a failure still owns the place of its choice. */
@@ -1843,7 +2397,10 @@ static PlStatus advance(Pl *p, int64_t budget) {
             current = pl_scan_prepare(p, current, &outcome);
         Handler *scope = current->handler;
         Op op = current->op;
-        if (!step(p, current, &budget)) {
+        bool success = step(p, current, &budget);
+        if (p->run.emissions)
+            pl_schedule_writes(p, scope, success);
+        if (!success) {
             bool sent = current->op == PROPAGATE;
             if (p->error || sent || current->op == THROW_GOAL) {
                 bool thrown = sent ? current->propagation.explicit_ball : !p->error;
@@ -1903,6 +2460,8 @@ static PlStatus resume(Pl *p, int64_t budget) {
             p->error = p->memory_error;
     }
     PlStatus status = advance(p, budget < 0 ? budget : budget - (int64_t)(p->run.steps - before));
+    if (status == PL_PENDING && p->run.lender && !p->run.offered)
+        pl_work_park(p);
     pl_leave(&guard);
     return status;
 }
@@ -1913,21 +2472,27 @@ PlStatus cetta_prolog_next(Pl *p, int64_t budget) {
     /* A meta-call or table lookup can reach the term graph even when
      * the caller entered with mutable arguments. Use the session's
      * symbol and variable identities for every such transition. */
-    if (g_symbols == p->symbols)
-        return resume(p, budget);
     CettaTermDomainScope scope = {0};
-    if (!cetta_term_domain_enter(p->domain, &scope)) {
+    if (g_symbols != p->symbols && !cetta_term_domain_enter(p->domain, &scope)) {
         p->error = p->memory_error;
         return PL_EXCEPTION;
     }
     PlStatus result = resume(p, budget);
-    cetta_term_domain_leave(&scope);
+    if (p->handoff && !p->caller)
+        pl_workers_stop(p);
+    if (scope.domain)
+        cetta_term_domain_leave(&scope);
     return result;
 }
 
 /* Host cancellation commits the visible branch and drains outstanding
  * cleanup code. Dropping a scheduler handle uses this same path. */
 void pl_finish_query(Pl *p) {
+    if (!p->caller) {
+        pl_drop_io_wait(p);
+        p->run.wake_at = 0;
+        p->run.notice = false;
+    }
     if (!p->active || !pl_swi(p) || p->ends ||
         (!p->run.cleanup && !p->run.finishing && !rolling_back(&p->run) &&
          !(!p->run.finished && !p->error && p->run.todo && p->run.todo->op == ARM_CLEANUP)))
@@ -1941,6 +2506,7 @@ void pl_finish_query(Pl *p) {
         if (m->op == SCOPE_FAIL)
             pl_leave_scope(p, m, false);
     p->run.cleanup = NULL;
+    p->run.last_return = 0;
     p->run.refused = 0;
     p->run.finishing = 0;
     p->run.closing = false;
