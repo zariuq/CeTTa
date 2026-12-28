@@ -1,6 +1,7 @@
 #include "internal.h"
 #include "u64_index.h"
 #include "term_parts.h"
+#include <assert.h>
 
 /* Internal names already belong to the session symbol table. */
 static size_t place(Name module, Name name, unsigned arity, size_t room) {
@@ -72,8 +73,12 @@ Pred *pl_pred(Pl *p, Name name, unsigned arity, bool create) {
 
 /* Advance only the entry point for new calls. A suspended cursor owns
  * its link, and can still see clauses retired after its generation. */
-void pl_trim_retired(Chain *rows) {
-    while (rows->first && rows->first->clause->died != UINT64_MAX && !rows->first->clause->held) {
+void pl_trim_retired(const Pl *p, Chain *rows) {
+    /* Even a new call can ask for an older revision while a transaction
+     * is open. Leave its posting paths intact until publication. */
+    if (p->transactions)
+        return;
+    while (rows->first && rows->first->clause->died != UINT64_MAX) {
         rows->first = rows->first->next;
         rows->count--;
     }
@@ -81,9 +86,9 @@ void pl_trim_retired(Chain *rows) {
         rows->last = NULL;
 }
 
-static void link_clause(Arena *pool, Chain *rows, Clause *cl, bool front) {
+static void link_clause(const Pl *p, Arena *pool, Chain *rows, Clause *cl, bool front) {
     if (front)
-        pl_trim_retired(rows);
+        pl_trim_retired(p, rows);
     Link *item = pl_alloc(pool, sizeof(*item));
     item->clause = cl;
     rows->count++;
@@ -270,7 +275,7 @@ static uint64_t part_key(CettaPartPath path, Term *call) {
     }
     return key(0, call);
 }
-static void split_column(Pred *pred, Arena *pool, unsigned column, Term *x, Term *y) {
+static void split_column(Pl *p, Pred *pred, Arena *pool, unsigned column, Term *x, Term *y) {
     CettaExprIndex ports[PL_PART_LIMIT] = {column};
     unsigned budget = 128;
     unsigned depth = separating_path(NULL, (KeyPart){.term = x}, (KeyPart){.term = y},
@@ -284,7 +289,7 @@ static void split_column(Pred *pred, Arena *pool, unsigned column, Term *x, Term
     q->path = (CettaPartPath){q->ports, depth};
     for (Link *l = pred->all.first; l; l = l->next) {
         uint64_t k = part_key(q->path, pl_pattern(l->clause));
-        link_clause(pool, chain(&q->index, k, pool), l->clause, false);
+        link_clause(p, pool, chain(&q->index, k, pool), l->clause, false);
     }
     pred->projection = q;
 }
@@ -296,9 +301,9 @@ static size_t consider(Pl *p, Postings *index, uint64_t k, Cursor *cursor, size_
     Chain *wild = chain(index, k & UINT64_C(0xffffffff00000000), NULL);
     if (p->retired_clauses) {
         if (exact)
-            pl_trim_retired(exact);
+            pl_trim_retired(p, exact);
         if (wild)
-            pl_trim_retired(wild);
+            pl_trim_retired(p, wild);
     }
     size_t count = (exact ? exact->count : 0) + (wild ? wild->count : 0);
     if (count < *best) {
@@ -312,7 +317,8 @@ static size_t consider(Pl *p, Postings *index, uint64_t k, Cursor *cursor, size_
  * A variable, a name needing the reader's zero-byte
  * escape, or an incomplete traversal leaves that coordinate unconstrained. */
 static bool atom_word(Pl *p, const Atom *a, uint64_t *out) {
-    if (a->kind == ATOM_VAR || atom_is_rational_value(a))
+    if (a->kind == ATOM_VAR || atom_is_rational_value(a) ||
+        (a->kind == ATOM_EXPR && (!a->expr.len || a->expr.elems[0]->kind != ATOM_SYMBOL)))
         return false;
     if (a->kind == ATOM_GROUNDED) {
         if (a->ground.gkind == GV_STRING || a->ground.gkind == GV_BIGINT ||
@@ -340,14 +346,18 @@ static bool atom_word(Pl *p, const Atom *a, uint64_t *out) {
     return true;
 }
 
-/* Read subscriptions use the same disjointness evidence as selection.
- * The column is one-based. Zero is a wildcard on either side. An opaque
+/* Selection, subscriptions and selective receive use the same
+ * disjointness evidence. Zero is a wildcard on either side. An opaque
  * graph, a missing key or a collision cannot establish disjointness. */
+uint32_t pl_value_key(Pl *p, const Atom *value) {
+    return part_label(p, (KeyPart){.atom = value});
+}
+/* The column is one-based. */
 uint32_t pl_read_key(Pl *p, const Atom *goal, unsigned column) {
     if (!column || goal->kind != ATOM_EXPR || atom_is_rational_value(goal) ||
         column >= goal->expr.len)
         return 0;
-    return part_label(p, (KeyPart){.atom = goal->expr.elems[column]});
+    return pl_value_key(p, goal->expr.elems[column]);
 }
 uint32_t pl_edit_key(const Clause *c, unsigned column) {
     return c && column && column <= pl_arity(c->head)
@@ -472,7 +482,7 @@ static uint64_t joint_key(Pl *p, uint32_t mask, Term *head, Atom *const *inputs)
 }
 static void link_joint(Pl *p, Arena *pool, Pred *pred, Postings *index, Clause *c, bool front) {
     uint64_t k = joint_key(p, pred->rent.columns, pl_pattern(c), NULL);
-    link_clause(pool, chain(index, k, pool), c, front);
+    link_clause(p, pool, chain(index, k, pool), c, front);
 }
 /* Bound the extra storage to one projection per relation. The same
  * ordered merge serves all callers, including a cursor opened before
@@ -493,14 +503,14 @@ static void build_joint(Pl *p, Pred *pred) {
     pl_leave(&guard);
     cetta_projection_spend(&pred->rent);
 }
-static void link_outer(Pred *pred, Arena *pool, Postings *index, unsigned i, Term *field,
+static void link_outer(Pl *p, Pred *pred, Arena *pool, Postings *index, unsigned i, Term *field,
                        uint64_t k, Clause *c, bool front) {
     Chain *root = chain(index, k, pool);
     /* A third occurrence under the same constructor can pay for one
      * extra coordinate. A split includes everything already in all. */
     if (!pred->projection && pl_arity(field) && root->count >= 2)
-        split_column(pred, pool, i, field, raw_arg(pl_pattern(root->last->clause), i));
-    link_clause(pool, root, c, front);
+        split_column(p, pred, pool, i, field, raw_arg(pl_pattern(root->last->clause), i));
+    link_clause(p, pool, root, c, front);
 }
 
 /* The order of all occurrences is authoritative, also for duplicates
@@ -519,7 +529,7 @@ static Postings *build_column(Pl *p, Pred *pred, unsigned i) {
     Pred draft = {.all = pred->all, .projection = pred->projection};
     for (Link *l = draft.all.first; l; l = l->next) {
         Term *field = raw_arg(pl_pattern(l->clause), i);
-        link_outer(&draft, pool, &draft.index, i, field, key(i, field), l->clause, false);
+        link_outer(p, &draft, pool, &draft.index, i, field, key(i, field), l->clause, false);
     }
     pred->projection = draft.projection;
     pred->columns[i] = (PlColumn){draft.index, draft.all.count};
@@ -605,12 +615,12 @@ bool pl_refine_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
     return best < pred->all.count;
 }
 
-Clause *pl_take(Cursor *cur) {
+Clause *pl_take(const Pl *p, Cursor *cur) {
     while (cur->exact || cur->wild) {
         Link **link = pl_next_link(cur);
         Clause *cl = (*link)->clause;
         *link = (*link)->next;
-        if (pl_in_view(cur, cl))
+        if (pl_in_view(p, cur, cl))
             return cl;
     }
     return NULL;
@@ -1743,19 +1753,24 @@ static Term *take_patterns(Pl *p, PlParts *parts, Term *goals, size_t *shown) {
     pl_drop(kept);
     return rest;
 }
-static Clause *install(Pl *p, Arena *pool, Pred *pred, const PlParts *parts, bool front) {
+static Clause *install(Pl *p, Arena *pool, Pred *pred, const PlParts *parts, bool front,
+                       bool local, uint64_t scope) {
     size_t start = pool->live_bytes;
-    Clause *c = pl_alloc(pool, sizeof(*c));
+    Clause *c = pl_alloc(pool, local ? sizeof(PlLocalClause) : sizeof(*c));
+    if (local) {
+        c->local = true;
+        ((PlLocalClause *)c)->scope = scope;
+    }
     c->owner = pred;
     compile_clause(p, pool, c, parts);
     const Term *pattern = pl_pattern(c);
     c->bytes = pool->live_bytes - start;
     if (pred->dynamic && pred->arity && !pred->columns && !pred->all.count && !pred->index.capacity)
         pred->columns = pl_alloc(pool, pred->arity * sizeof(*pred->columns));
-    link_clause(pool, &pred->all, c, front);
+    link_clause(p, pool, &pred->all, c, front);
     if (pred->projection) {
         uint64_t k = part_key(pred->projection->path, pl_pattern(c));
-        link_clause(pool, chain(&pred->projection->index, k, pool), c, front);
+        link_clause(p, pool, chain(&pred->projection->index, k, pool), c, front);
     }
     if (pred->joint)
         link_joint(p, pool, pred, pred->joint, c, front);
@@ -1784,7 +1799,7 @@ static Clause *install(Pl *p, Arena *pool, Pred *pred, const PlParts *parts, boo
         }
         uint64_t k = index || pl_arity(field) ? key(i, field) : 0;
         if (index)
-            link_outer(pred, pool, index, i, field, k, c, front);
+            link_outer(p, pred, pool, index, i, field, k, c, front);
         if (pl_tag(field) == VARIABLE || pl_arity(field)) {
             uint64_t deep = deep_column(i);
             if (pl_arity(field) && pl_template_use(field) == PL_TEMPLATE_GROUND) {
@@ -1796,7 +1811,7 @@ static Clause *install(Pl *p, Arena *pool, Pred *pred, const PlParts *parts, boo
                         pred->deep_bound = start_budget - budget;
                 }
             }
-            link_clause(pool, chain(&pred->index, deep, pool), c, front);
+            link_clause(p, pool, chain(&pred->index, deep, pool), c, front);
         }
     }
     return c;
@@ -1804,15 +1819,14 @@ static Clause *install(Pl *p, Arena *pool, Pred *pred, const PlParts *parts, boo
 
 /* The head is available even for a retraction or an edit undone by a
  * transaction. A change to the definition itself affects every call. */
-static void revise(Pl *p, Pred *pred, const Clause *c, uint64_t generation) {
+static void revise(Pl *p, Pred *pred, const Clause *c, uint64_t generation, PlEditScope scope) {
     pred->revision = generation;
     pred->reads_classified = false;
-    if (pred->readers)
-        pl_table_source_changed(p, pred, c);
+    if (pred->readers || (p->transactions && (pred->source_modes || (pred->kept & PL_CURRENT))))
+        pl_table_source_changed(p, pred, c, scope);
 }
 static void expire(Pl *p, Clause *c, uint64_t generation) {
     c->died = generation;
-    revise(p, c->owner, c, generation);
     if (c->code != &p->fact)
         c->owner->rules--;
     p->retired_clauses++;
@@ -1820,91 +1834,163 @@ static void expire(Pl *p, Clause *c, uint64_t generation) {
     p->live_movable -= c->owner->movable;
 }
 
-static void revive(Pl *p, Clause *c) {
-    c->died = UINT64_MAX;
-    revise(p, c->owner, c, p->generation);
-    if (c->code != &p->fact)
-        ++c->owner->rules;
-    --p->retired_clauses;
-    p->retired_bytes -= c->bytes;
-    p->live_movable += c->owner->movable;
+/* Repack the list of owned identities only when it would grow. A
+ * transaction may still restore an erased occurrence. Its identity
+ * remains needed until the transaction has settled. */
+static void reserve_local_row(Pl *p) {
+    PlOwnedRows *o = &p->owned;
+    if (o->count < o->capacity)
+        return;
+    size_t kept = 0;
+    for (size_t i = 0; i < o->count; ++i) {
+        Clause *c = pl_live(p, o->births[i]);
+        if (c && c->died == UINT64_MAX)
+            o->births[kept++] = c->born;
+    }
+    o->count = kept;
+    if (kept >= o->capacity / 2)
+        o->births = pl_grow(o->births, &o->capacity, sizeof(*o->births), false);
 }
 
-/* One writer runs the goal. The host may also edit the committed view
- * between advances, including while the continuation is detached.
- * Reserve before changing either view. No allocation is needed to undo. */
-static void reserve_change(PlJournal *j) {
+void pl_release_local_rows(Pl *p) {
+    PlOwnedRows *o = &p->owned;
+    for (size_t i = 0; i < o->count; ++i) {
+        Clause *c = pl_live(p, o->births[i]);
+        if (!c)
+            continue;
+        assert(c->local && pl_accessible(c, o->scope));
+        if (c->died == UINT64_MAX) {
+            expire(p, c, ++p->generation);
+            revise(p, c->owner, c, p->generation, PL_PRIVATE_EDIT);
+        }
+        pl_publish_retirement(p, c);
+    }
+    free(o->births);
+    *o = (PlOwnedRows){0};
+}
+
+/* Each invocation pins its own generation inside the transaction's
+ * fixed public revision. The first change for an identity also holds
+ * its local retirement stamp. A retry never scans the undo log. */
+bool pl_transaction_visible(const PlJournal *j, const Clause *c, uint64_t time) {
+    if (c->born > time || c->died <= j->base)
+        return false;
+    bool committed = c->published <= j->base;
+    uint32_t first;
+    if (!j->count || !cetta_u64_index_find(&j->touched, c->born, &first))
+        return committed;
+    const PlChange *edit = &j->items[first];
+    return (committed || (edit->kind == PL_CHANGE_ADDED && time < c->died)) &&
+           (!edit->retired || time < edit->retired);
+}
+
+/* Reserve all storage before the change. A refused insertion can leave
+ * a gap in the sequence of identities but cannot publish a partial row. */
+static PlChange *change(PlJournal *j, Clause *c) {
+    if (j->count >= UINT32_MAX)
+        pl_exhausted();
     if (j->count == j->capacity)
         j->items = pl_grow(j->items, &j->capacity, sizeof(*j->items), false);
+    uint32_t first;
+    if (!cetta_u64_index_find(&j->touched, c->born, &first)) {
+        first = (uint32_t)j->count;
+        if (cetta_u64_index_insert(&j->touched, c->born, first) != CETTA_GSLT_U32_INDEX_INSERTED_V1)
+            pl_exhausted();
+    }
+    PlChange *edit = &j->items[j->count++];
+    *edit = (PlChange){.row = c, .first = first, .previous = j->top};
+    j->top = (uint32_t)j->count;
+    return edit;
 }
+
 void pl_retire(Pl *p, Clause *c, uint64_t generation) {
-    if (c->died != UINT64_MAX)
-        return;
-    if (p->journal.depth && (c->held || !(c->owner->marks & PL_NOT_UNDONE))) {
-        reserve_change(&p->journal);
-        p->journal.items[p->journal.count++] = (PlChange){.row = c, .kind = PL_CHANGE_ERASED};
-        c->held = true;
-    } else
-        pl_unpublish(p, c);
-    expire(p, c, generation);
+    PlJournal *j = &p->journal;
+    if (j->depth && !(c->owner->marks & PL_NOT_UNDONE)) {
+        uint32_t first;
+        if (cetta_u64_index_find(&j->touched, c->born, &first) && j->items[first].retired)
+            return;
+        PlChange *edit = change(j, c);
+        PlChange *initial = &j->items[edit->first];
+        initial->retired = generation;
+        edit->kind = PL_CHANGE_ERASED;
+        /* If both writes belong to this savepoint there is no enclosing
+         * branch that can restore the reference. An older invocation can
+         * still read the row until its private retirement stamp. */
+        if (initial->kind == PL_CHANGE_ADDED && edit->first >= j->start &&
+            c->died == UINT64_MAX) {
+            expire(p, c, generation);
+            pl_publish_retirement(p, c);
+        }
+        revise(p, c->owner, c, generation, PL_PRIVATE_EDIT);
+    } else if (c->died == UINT64_MAX) {
+        if (p->transactions) {
+            expire(p, c, generation);
+            pl_publish_retirement(p, c);
+        } else {
+            pl_unpublish(p, c);
+            expire(p, c, generation);
+        }
+        revise(p, c->owner, c, generation, PL_DIRECT_EDIT);
+    }
 }
 
 void pl_host_retire(Pl *p, Clause *c) {
-    if (!p->journal.depth) {
-        pl_retire(p, c, ++p->generation);
-        return;
+    if (pl_committed(c)) {
+        expire(p, c, ++p->generation);
+        revise(p, c->owner, c, p->generation, PL_DIRECT_EDIT);
+        pl_publish_retirement(p, c);
     }
-    reserve_change(&p->journal);
-    p->journal.items[p->journal.count++] = (PlChange){.row = c, .kind = PL_CHANGE_EXTERNAL};
-    c->held = c->hidden = true;
-    revise(p, c->owner, c, ++p->generation);
 }
 
-/* A nested success keeps its log entries for the enclosing scope.
- * On failure reverse only local edits, in reverse order. Birth numbers
- * are never reused, even if a reference escaped via a global variable. */
+/* Nested success keeps the delta. Undo only the edits of this owner.
+ * Publish the outermost delta over the current committed store, in one
+ * generation. Readers opened during the transaction keep their old
+ * answer even when an already reserved row has just become public. */
 void pl_end_transaction(Pl *p, size_t start, bool commit) {
     PlJournal *j = &p->journal;
-    /* What was derived from a predicate while the transaction ran is out of date. */
-    if (j->count > start)
-        ++p->generation;
-    if (!commit)
-        for (size_t i = j->count; i > start; --i) {
-            PlChange *e = &j->items[i - 1];
-            Clause *c = e->row;
-            if (!c->held || e->kind == PL_CHANGE_EXTERNAL || e->kind == PL_CHANGE_UNDONE)
-                continue;
-            if (e->kind == PL_CHANGE_ADDED) {
-                expire(p, c, c->born);
-                c->owner->matches = e->matched;
-            } else
-                revive(p, c);
-            revise(p, c->owner, c, p->generation);
-            e->kind = PL_CHANGE_UNDONE;
-        }
-    if (--j->depth)
+    bool outer = !--j->depth;
+    if (outer) {
+        --p->transactions;
+        pl_refresh_sources(p, false);
+    }
+    if (commit && !outer)
         return;
-    /* First settle membership in the committed projection. Then restore
-     * the ordinary lifetime test, once per touched occurrence. */
-    for (size_t i = 0; i < j->count; ++i) {
-        PlChange e = j->items[i];
-        if (e.row->held && (e.kind == PL_CHANGE_ADDED || e.kind == PL_CHANGE_ERASED))
-            e.row->hidden = e.kind == PL_CHANGE_ERASED;
-    }
-    for (size_t i = 0; i < j->count; ++i) {
-        Clause *c = j->items[i].row;
-        if (!c->held)
+    if (j->top > start)
+        ++p->generation;
+    /* Skip whole rolled-back subtransactions on later unwinds. */
+    while (j->top > start) {
+        PlChange *edit = &j->items[j->top - 1];
+        j->top = edit->previous;
+        Clause *c = edit->row;
+        if (edit->kind == PL_CHANGE_UNDONE)
             continue;
-        c->held = false;
-        if (c->hidden) {
-            if (c->died == UINT64_MAX)
+        if (commit) {
+            if (c->died != UINT64_MAX)
+                continue;
+            if (edit->kind == PL_CHANGE_ADDED)
+                c->published = p->generation;
+            else {
                 expire(p, c, p->generation);
-            pl_publish_retirement(p, c);
-        } else if (c->died != UINT64_MAX)
-            revive(p, c);
-        revise(p, c->owner, c, p->generation);
+                pl_publish_retirement(p, c);
+            }
+            if (c->published != UINT64_MAX)
+                revise(p, c->owner, c, p->generation, PL_PUBLISHED_EDIT);
+        } else {
+            if (edit->kind == PL_CHANGE_ERASED)
+                j->items[edit->first].retired = 0;
+            else if (c->died == UINT64_MAX) {
+                expire(p, c, c->born);
+                c->owner->matches = edit->matched;
+                pl_publish_retirement(p, c);
+            }
+            edit->kind = PL_CHANGE_UNDONE;
+            revise(p, c->owner, c, p->generation, PL_PRIVATE_EDIT);
+        }
     }
-    j->count = 0;
+    if (outer) {
+        cetta_u64_index_free(&j->touched);
+        j->count = 0;
+    }
 }
 
 void pl_dynamic(Pl *p, Pred *pred) {
@@ -1912,7 +1998,7 @@ void pl_dynamic(Pl *p, Pred *pred) {
     if (!pred->movable)
         p->live_movable += pred->all.count;
     if (!pred->dynamic && pred->all.count) /* what was derived from its clauses is out of date */
-        revise(p, pred, NULL, ++p->generation);
+        revise(p, pred, NULL, ++p->generation, PL_DIRECT_EDIT);
     pred->dynamic = pred->movable = true;
 }
 
@@ -1934,15 +2020,12 @@ void pl_abolish(Pl *p, Pred *pred) {
      * and all of its clauses disappear even on transaction rollback. */
     for (Link *i = pred->all.first; i; i = i->next) {
         Clause *c = i->clause;
-        if (c->held || c->died == UINT64_MAX) {
+        if (c->died == UINT64_MAX) {
             pl_unpublish(p, c);
-            c->held = false;
-            c->hidden = true;
-            if (c->died == UINT64_MAX)
-                expire(p, c, died);
+            expire(p, c, died);
         }
     }
-    revise(p, pred, NULL, died);
+    revise(p, pred, NULL, died, PL_DIRECT_EDIT);
     clear_index(pred);
     pred->defined = pred->dynamic = pred->movable = pred->sourced = pred->multifile = false;
     pred->nonterminal = pred->discontiguous = pred->matches = pred->watched = false;
@@ -1968,8 +2051,10 @@ static void free_store(ClauseStore *store) {
 /* After the return to a state of EPOCH nothing refers to a store that was
  * built later, except the current one. */
 void pl_release_older(Pl *p, uint64_t epoch) {
-    epoch = pl_work_epoch(p, epoch);
     ClauseStore *current = p->clauses;
+    if (!current->older)
+        return;
+    epoch = pl_work_epoch(p, epoch);
     while (current->older && current->older->epoch > epoch) {
         ClauseStore *unused = current->older;
         current->older = unused->older;
@@ -2012,7 +2097,7 @@ void pl_discard_build(Pl *p) {
 /* Build indexes privately. A failed allocation must not publish half a
  * predicate or strand a cursor on storage that is about to be retired. */
 void pl_collect_clauses(Pl *p, uint64_t epoch) {
-    if (!p->retired_clauses || p->journal.depth)
+    if (!p->retired_clauses || p->transactions)
         return;
     epoch = pl_work_epoch(p, epoch);
     pl_flush_retired(p);
@@ -2053,12 +2138,14 @@ void pl_collect_clauses(Pl *p, uint64_t epoch) {
                 continue;
             ArenaMark m = arena_mark(p->heap);
             PlParts parts = {c->neck, c->head, pl_pattern(c), c->body, c->code->term};
-            Clause *fresh = install(p, &next->arena, &row->value, &parts, false);
+            Clause *fresh = install(p, &next->arena, &row->value, &parts, false,
+                                    c->local, c->local ? ((PlLocalClause *)c)->scope : 0);
             fresh->owner = pred;
             fresh->source = c->source;
             fresh->context = c->context;
             fresh->initial = c->initial;
-            fresh->order = c->order;
+            fresh->front = c->front;
+            fresh->published = c->published;
             fresh->born = c->born;
             fresh->died = UINT64_MAX;
             arena_reset(p->heap, m);
@@ -2155,7 +2242,7 @@ static void retire_loaded(Pl *p, Clause *c) {
     }
     pl_unpublish(p, c);
     c->died = ++p->generation;
-    revise(p, owner, c, c->died);
+    revise(p, owner, c, c->died, PL_DIRECT_EDIT);
     p->live_movable -= owner->movable;
     if (c->code != &p->fact)
         --owner->rules;
@@ -2181,7 +2268,7 @@ void pl_unload_clauses(Pl *p, Name unit) {
                 retire_loaded(p, l->clause);
         }
         if (!pred->dynamic)
-            pl_trim_retired(&pred->all);
+            pl_trim_retired(p, &pred->all);
     }
 }
 
@@ -2194,7 +2281,7 @@ static void retire_suffix(Pl *p, Original *run) {
         retire_loaded(p, c);
     }
     if (owner && !owner->dynamic) {
-        pl_trim_retired(&owner->all);
+        pl_trim_retired(p, &owner->all);
         if (!owner->all.first && !owner->multifile)
             owner->defined = false;
     }
@@ -2413,40 +2500,39 @@ static bool add(Pl *p, Term *source, bool front, PlInsertion insertion, Moved *m
     if (p->limits_programs &&
         !pl_program_space(p, pred, pl_term_size(p, source) * sizeof(Term *)))
         return false;
-    bool undone = dynamic && p->journal.depth && !(pred->marks & PL_NOT_UNDONE);
-    if (undone)
-        reserve_change(&p->journal);
+    bool local = (pred->marks & PL_THREAD_LOCAL) != 0;
+    if (local && p->owned.scope)
+        reserve_local_row(p);
+    bool undone = insertion == PL_ASSERT && p->journal.depth && !(pred->marks & PL_NOT_UNDONE);
     if (dynamic)
         pl_dynamic(p, pred);
     /* Zero-initialized occurrences are invisible until every posting
      * has been installed and their lifetime is published below. */
     Arena *pool = pred->movable ? &p->clauses->arena : &p->db;
-    Clause *c = install(p, pool, pred, &parts, front);
+    Clause *c = install(p, pool, pred, &parts, front, local, p->owned.scope);
     c->context = context;
     if (!dynamic && p->source_origin && pl_swi(p)) {
         PlSourceSite *site = pl_raw(&p->db, sizeof(*site));
         *site = (PlSourceSite){p->source_origin, p->source_unit, p->source_line};
         c->source = site;
     }
-    c->born = p->generation + 1;
+    c->born = ++p->generation;
+    c->published = undone ? UINT64_MAX : c->born;
+    c->front = front;
+    PlChange *edit = undone ? change(&p->journal, c) : NULL;
     pl_publish(p, c);
+    if (local && p->owned.scope)
+        p->owned.births[p->owned.count++] = c->born;
     pl_define(p, pred);
     pred->matches = matches;
     p->live_movable += pred->movable;
-    p->generation = c->born;
-    revise(p, pred, c, p->generation);
     if (c->code != &p->fact)
         pred->rules++;
     c->died = UINT64_MAX;
-    c->order = front ? -(int64_t)c->born : (int64_t)c->born;
-    if (undone) {
-        bool host = insertion == PL_HOST_ASSERT;
-        p->journal.items[p->journal.count++] =
-            (PlChange){c, host ? PL_CHANGE_EXTERNAL : PL_CHANGE_ADDED, matched};
-        c->held = true;
-        c->hidden = !host;
-        if (host)
-            expire(p, c, c->born);
+    revise(p, pred, c, p->generation, undone ? PL_PRIVATE_EDIT : PL_DIRECT_EDIT);
+    if (edit) {
+        edit->kind = PL_CHANGE_ADDED;
+        edit->matched = matched;
     }
     p->added = c;
     return true;
@@ -2503,7 +2589,7 @@ static bool reachable(Pl *p, const char *name, unsigned arity, Reachable *work) 
          * a committed Space view even during a suspended transaction. */
         for (Link *link = work->predicates[i]->all.first; ok && link; link = link->next) {
             Clause *c = link->clause;
-            if (!c->hidden && (c->held || c->died == UINT64_MAX))
+            if (pl_committed(c))
                 ok = c->datalog && dependencies(p, work, c->code->term);
         }
     }

@@ -926,7 +926,7 @@ SRC += src/term_molecule.c src/native_open_query.c
 SRC += src/space_path_index.c
 SRC += src/space_match_scan.c
 SRC += src/producer_reads.c
-SRC += src/producer_dependencies.c src/producer_schedule.c
+SRC += src/producer_dependencies.c src/producer_schedule.c src/condition_graph.c
 SRC += src/fallible_alloc.c
 SRC += src/occurrence_log.c src/shared_return_producer.c src/owned_return_image.c
 SRC += src/library_supervise.c $(DURABLE_SRC)
@@ -1284,6 +1284,7 @@ PRODUCER_READS_TEST_BIN = runtime/test_producer_reads-$(BUILD_OBJ_TAG)$(if $(fil
 SPACE_FILE_TEST_BIN = runtime/test_space_file-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 PRODUCER_DEPENDENCIES_TEST_BIN = runtime/test_producer_dependencies-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 PRODUCER_SCHEDULE_TEST_BIN = runtime/test_producer_schedule-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+CONDITION_GRAPH_TEST_BIN = runtime/test_condition_graph-$(BUILD_OBJ_TAG)
 SHARED_OCCURRENCE_LOG_TEST_BIN = runtime/test_shared_occurrence_log-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 SHARED_RETURN_PRODUCER_TEST_OBJ = runtime/bootstrap/test_shared_return_producer.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 SHARED_RETURN_PRODUCER_TEST_BIN = runtime/test_shared_return_producer-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
@@ -6032,6 +6033,15 @@ test-producer-dependencies: $(PRODUCER_DEPENDENCIES_TEST_BIN)
 	@$(PRODUCER_DEPENDENCIES_TEST_BIN)
 test-producer-schedule: $(PRODUCER_SCHEDULE_TEST_BIN)
 	@$(PRODUCER_SCHEDULE_TEST_BIN)
+
+.PHONY: test-condition-graph
+test-prolog test-all: test-condition-graph
+test-condition-graph: $(CONDITION_GRAPH_TEST_BIN)
+	@$(CONDITION_GRAPH_TEST_BIN)
+
+$(CONDITION_GRAPH_TEST_BIN): tests/test_condition_graph.c src/condition_graph.c src/condition_graph.h $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_condition_graph.c src/condition_graph.c -o $@ $(LDFLAGS)
 
 # A space file (format v0): facts written to a read-only file, mapped,
 # validated and read in place.  Reading back gives the facts in order and
@@ -27506,7 +27516,8 @@ test-petta-translation-time-callability: $(BIN)
 test-petta-tabled-shared-and-runtime: $(BIN)
 	@set -eu; \
 	for case in tabled_shared_variable_calls tabled_runtime_mutual_recursion \
-			tabled_component_reaches_below tabled_collections tabled_definitions tabled_fragments; do \
+			tabled_component_reaches_below tabled_collections tabled_definitions tabled_fragments \
+			tabled_absence; do \
 		actual=runtime/test-petta-$$case.out; \
 		for flags in '' '--profile extended'; do \
 			timeout 60 ./$(BIN) --lang petta $$flags tests/petta/$$case.metta >"$$actual" 2>&1; \
@@ -27514,6 +27525,7 @@ test-petta-tabled-shared-and-runtime: $(BIN)
 		done; \
 	done
 	@echo "PASS: tabled answers, recursive calls, collections, definition changes and injected declarations in both profiles"
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/support/check_tabled_absence.py ./$(BIN)
 
 # tabled-lattice: the results for each instance of a tabled call joined (min
 # or max) inside the fixpoint, against SWI's mode-directed tabling through the
@@ -29997,7 +30009,7 @@ test-petta-library-guards: $(BIN) tests/petta/library_guards.metta \
 # module-inventory! under hyperpose, the type evidence a space keeps across
 # space-set-match-backend!, with-space-snapshot and a transfer, and equations
 # of a program beside an operation of the same name.
-PETTA_EXTENDED_PROFILE_FIXTURES = library_import_empty_space \
+PETTA_EXTENDED_PROFILE_FIXTURES = library_import_empty_space constrained_space_writes \
 	library_rooted_descriptor_parent_path library_rooted_descriptor_arbitrary_path \
 	library_rooted_descriptor_nested unsupported/library_descriptor \
 	hyperpose_shared_operation_barrier type_partial_evidence_extended \

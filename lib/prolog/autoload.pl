@@ -26,6 +26,9 @@ library(listing).
 library(prolog_source).
 library(prolog_xref).
 library(prolog_clause).
+library(prolog_colour).
+library(prolog_breakpoints).
+library(prolog_stack).
 library(prolog_versions).
 library(prolog_evaluable).
 library(prolog_wrap).
@@ -89,9 +92,11 @@ library(check).
 library(make).
 library(system/expansion).
 library(system/program).
+library(system/queues).
 library(system/database).
 library(system/continuations).
 library(system/tables).
+library(wfs).
 library(increval).
 library(system/names).
 library(system/flags).

@@ -682,6 +682,9 @@ CettaIndex space_marks_physical_to_logical(const Space *s, CettaIndex *slots,
                                            CettaIndex count);
 bool space_remove_logical_positions(Space *s, const CettaIndex *positions,
                                     CettaCount count);
+/* Erase one occurrence in the public order, retaining the relative
+ * order of the survivors also on stores that cannot mark a position. */
+bool space_erase_position(Space *s, CettaIndex position);
 void space_settle_marks_slow(Space *s);
 static inline bool space_has_marks(const Space *s) {
     return s && s->native.marked != 0u;

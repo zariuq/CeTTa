@@ -646,7 +646,7 @@ static const GSLTPresentationTablesV1 gslt_presentation_spoken_v1 = {
   .name = "spoken",
   .version = "1.0",
   .certificate = "LALR(1): 93 states, 30 productions, 40 terminals, 0 conflicts (unambiguous); lexer DFA: 19 states over 38 code-point classes, longest match, reserved words",
-  .source_digest = "fnv1a64:1d8dcdf63ab3b017",
+  .source_digest = "fnv1a64:b3493aa549733733",
   .generator = "gslt_presentation_compile_v1",
   .n_terminals = 40, .n_nonterminals = 6, .n_states = 93, .n_productions = 30, .eof_terminal = 0,
   .terminal_text = gslt_presentation_spoken_v1_terminal_text, .terminal_kind = gslt_presentation_spoken_v1_terminal_kind, .nonterminal_name = gslt_presentation_spoken_v1_nonterminal_name,

@@ -285,6 +285,35 @@ bool cetta_delay_watches(const CettaDelayService *service, VarId var) {
     return false;
 }
 
+/* A live goal outside this term remains the caller's responsibility.
+ * Stop on the first watched variable. No transitive copy is needed. */
+typedef struct {
+    const CettaDelayService *service;
+    bool failed;
+} DelayObservation;
+
+static bool delay_on_leaf(const Atom *x, void *context) {
+    DelayObservation *test = context;
+    if (x->kind != ATOM_VAR || !cetta_delay_watches(test->service, x->var_id))
+        return false;
+    /* A retained solver can still track an identity after discharging
+     * its last actual obligation. */
+    if (!test->service->owner)
+        return true;
+    uint32_t count = cetta_delay_goals_on(test->service, x->var_id, NULL, 0);
+    test->failed = count == UINT32_MAX;
+    return count != 0;
+}
+
+bool cetta_delay_touches(const CettaDelayService *service, const Atom *term,
+                         bool *touches) {
+    DelayObservation test = {.service = service};
+    bool complete = true;
+    *touches = term && cetta_delay_watching(service) && atom_has_vars(term) &&
+        atom_graph_any_checked(term, delay_on_leaf, atom_is_closed, &test, SIZE_MAX, &complete);
+    return complete && !test.failed;
+}
+
 bool cetta_delay_suspend(CettaDelayService *service, uint32_t trail_mark,
                          CettaDelayClient client, Atom *goal,
                          const VarId *vars, uint32_t var_len,

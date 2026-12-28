@@ -12531,7 +12531,7 @@ static const GSLTPresentationTablesV1 gslt_presentation_python_v1 = {
   .name = "python",
   .version = "1.0",
   .certificate = "LALR(1): 667 states, 415 productions, 97 terminals, 0 conflicts (unambiguous); lexer DFA: 144 states over 83 code-point classes, longest match, reserved words",
-  .source_digest = "fnv1a64:687bea558fa2b5d0",
+  .source_digest = "fnv1a64:d02dea5e9008172c",
   .generator = "gslt_presentation_compile_v1",
   .n_terminals = 97, .n_nonterminals = 139, .n_states = 667, .n_productions = 415, .eof_terminal = 0,
   .terminal_text = gslt_presentation_python_v1_terminal_text, .terminal_kind = gslt_presentation_python_v1_terminal_kind, .nonterminal_name = gslt_presentation_python_v1_nonterminal_name,

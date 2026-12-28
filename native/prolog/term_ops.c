@@ -694,6 +694,51 @@ Atom *pl_fresh_pair(Pl *p, Atom *pair) {
                        .lists = &pair->expr.elems[2], .listed = 1}, &pair, 1);
     return pair;
 }
+
+PlStoredTerm pl_store_term(Pl *p, Arena *store, Atom *live) {
+    if (!live)
+        return (PlStoredTerm){0};
+    Atom *pair = pl_with_waiting(p, live, NULL);
+    PlStoredTerm stored = {atom_deep_copy(store, pl_ordered_image(p, pair ? pair : live)), pair != NULL};
+    if (stored.term && pair)
+        stored.term = term_graph_open_compound(store, stored.term, p->lists);
+    if (!stored.term)
+        pl_exhausted();
+    return stored;
+}
+/* A copy with variables of its own in the present state of the store. */
+Atom *pl_restore_term(Pl *p, const PlStoredTerm *stored) {
+    if (!stored->term)
+        return NULL;
+    if (stored->waits) {
+        Atom *list, *live = pl_without_waiting(p, pl_fresh_pair(p, stored->term), &list);
+        pl_wait_again(p, list, false);
+        return live;
+    }
+    return pl_own_image(p, stored->term);
+}
+/* Capture the entire graph and its waits before publishing either. */
+PlMessage pl_message(Pl *p, Atom *value) {
+    CettaAnswerStorage *s = cetta_answer_storage_new(&p->records);
+    if (!s)
+        pl_exhausted();
+    PlGuard guard;
+    pl_enter(p, &guard);
+    if (setjmp(guard.jump)) {
+        pl_leave(&guard);
+        cetta_answer_storage_release(s);
+        pl_exhausted();
+    }
+    arena_set_block_growth(&s->arena, 512);
+    PlStoredTerm kept = pl_store_term(p, &s->arena, value);
+    pl_leave(&guard);
+    return (PlMessage){s, kept};
+}
+void pl_release_message(PlMessage *m) {
+    if (m->storage)
+        cetta_answer_storage_release(m->storage);
+    *m = (PlMessage){0};
+}
 /* COUNT new variables of a program that assigns no arguments. */
 static Atom **new_slots(Scan *s, size_t count) {
     PlFrame *f = pl_raw(&s->terms, sizeof(*f) + count * sizeof(*f->slots));
@@ -705,10 +750,10 @@ static Atom **new_slots(Scan *s, size_t count) {
 Atom *pl_atom_list(Pl *p, Atom *const *items, size_t count, Atom *rest) {
     Scan *s = p->run.scan;
     if (!rest)
-        rest = cetta_term_nil(&s->terms, s->constructors);
+        rest = pl_require_atom(cetta_term_nil(&s->terms, s->constructors));
     if (count > INT32_MAX / 2)
         pl_exhausted();
-    Atom *dot = atom_symbol_id(&s->terms, s->constructors.cell);
+    Atom *dot = count ? pl_require_atom(atom_symbol_canonical(s->constructors.cell)) : NULL;
     bool direct = !pl_assigns(p);
     if (!direct && items && !atom_has_vars(rest) &&
         !pl_assigned_before(p, pl_assigned_by_now(p), p->list_cons, 2, false)) {
@@ -721,7 +766,7 @@ Atom *pl_atom_list(Pl *p, Atom *const *items, size_t count, Atom *rest) {
         if (!items && count)
             items = new_slots(s, count);
         while (count)
-            rest = atom_expr3(&s->terms, dot, items[--count], rest);
+            rest = pl_require_atom(atom_expr3(&s->terms, dot, items[--count], rest));
         return rest;
     }
     bool places = pl_assigned(p, p->list_cons, 2);
@@ -743,7 +788,7 @@ Atom *pl_atom_list(Pl *p, Atom *const *items, size_t count, Atom *rest) {
             pl_into_place(p, tail, rest);
         } else
             --count;
-        rest = atom_expr3(&s->terms, dot, heads[count], tail);
+        rest = pl_require_atom(atom_expr3(&s->terms, dot, heads[count], tail));
     }
     arena_reset(&p->scratch, before);
     return rest;
@@ -863,10 +908,7 @@ Atom *pl_compose(Pl *p, Atom *name, Atom *const *args, uint32_t n) {
     return term;
 }
 Atom *pl_symbol_atom(Pl *p, Name name) {
-    Atom *a = atom_symbol_canonical(pl_spelling_id(p->symbols, &p->scratch, name));
-    if (!a)
-        pl_exhausted();
-    return a;
+    return pl_require_atom(atom_symbol_canonical(pl_spelling_id(p->symbols, &p->scratch, name)));
 }
 Atom *pl_term_of(Pl *p, Name name, Atom *const *args, uint32_t n) {
     return pl_compose(p, pl_symbol_atom(p, name), args, n);
@@ -1277,7 +1319,7 @@ bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
         return !ok && !p->error;
     }
     if (op == COPY_TERM || (*name == 'd' && !strcmp(name, "duplicate_term")))
-        return pl_copy_waiting(p, x, y, op != COPY_TERM);
+        return meet(p, y, pl_copy_waiting(p, x, op != COPY_TERM));
     if (op == IDENTICAL || op == DISTINCT)
         return pl_identical(p, x, y) == (op == IDENTICAL);
     if (*name == '@') {

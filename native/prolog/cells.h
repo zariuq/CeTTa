@@ -1,6 +1,8 @@
 #ifndef CETTA_PROLOG_CELLS_H
 #define CETTA_PROLOG_CELLS_H
 
+#include <assert.h>
+
 /* The closed parts of a clause, including the shared fact body and scalar
  * leaves, are PL_TEMPLATE_GROUND. Template variables use slots. An open
  * constructor has the symbol of its name above its use, once it was asked for. */
@@ -273,10 +275,12 @@ static inline Term *real(Pl *p, double f) {
     return t;
 }
 /* Shared leaves retain the CeTTa value and its identity across term
- * copies. Machine integers can live directly in the scalar field. */
+ * copies. An integer with a retained owner needs its atom as well as
+ * its scalar value, as the spelling alone cannot stand for that owner. */
 static inline Term *pl_owned_leaf(Pl *p, Atom *owned) {
     if (!owned)
         pl_exhausted();
+    assert(owned->kind == ATOM_GROUNDED);
     Tag tag;
     switch (owned->ground.gkind) {
     case GV_STRING: tag = PL_TEXT_STRING; break;
@@ -284,7 +288,12 @@ static inline Term *pl_owned_leaf(Pl *p, Atom *owned) {
     case GV_RATIONAL: tag = PL_FRACTION; break;
     case GV_FOREIGN:
     case GV_STRUCTURAL: tag = PL_OPAQUE; break;
-    case GV_INT: return integer(p, owned->ground.ival);
+    case GV_INT: {
+        Term *number = integer(p, owned->ground.ival);
+        if (owned->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID)
+            pl_keep_atom(number, owned);
+        return number;
+    }
     default: abort();
     }
     Term *t = cell(p->heap, tag, 0);

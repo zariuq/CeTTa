@@ -115,10 +115,22 @@ permutation(Xs, Ys) :-
 permuted([], []).
 permuted(Xs, [Y|Ys]) :- select(Y, Xs, Rest), permuted(Rest, Ys).
 
-nth0(I, List, X) :- indexed(I, 0, List, X, _).
+nth0(I, List, X) :- indexed(I, 0, List, X).
 nth0(I, List, X, Rest) :- ( var(I) -> true ; must_be(nonneg, I) ), indexed(I, 0, List, X, Rest).
-nth1(I, List, X) :- indexed(I, 1, List, X, _).
+nth1(I, List, X) :- indexed(I, 1, List, X).
 nth1(I, List, X, Rest) :- ( var(I) -> true ; must_be(positive_integer, I) ), indexed(I, 1, List, X, Rest).
+
+% Only the four-argument relation observes the list with one item
+% removed. An ordinary selection can release each prefix as it goes.
+indexed(I, Base, List, X) :-
+    ( var(I) -> index_from(List, Base, I, X)
+    ; must_be(integer, I), I >= Base, N is I-Base, at_offset(N, List, X) ).
+
+at_offset(0, List, X) :- !, List = [X|_].
+at_offset(N, [_|Ys], X) :- M is N-1, at_offset(M, Ys, X).
+
+index_from([X|_], I, I, X).
+index_from([_|Ys], N, I, X) :- M is N+1, index_from(Ys, M, I, X).
 
 indexed(I, Base, List, X, Rest) :-
     ( var(I) -> index_from(List, Base, I, X, Rest)

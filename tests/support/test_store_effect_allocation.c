@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 static bool refuse_allocation;
+static unsigned refuse_after;
 static bool refuse_fallible_allocation;
 static Space *refuse_growth;
 
@@ -63,11 +64,43 @@ void *__wrap_cetta_fallible_malloc(size_t bytes) {
 
 void *__real_malloc(size_t bytes);
 void *__wrap_malloc(size_t bytes) {
-    if (refuse_allocation) {
+    if (refuse_allocation || (refuse_after && !--refuse_after)) {
         refuse_allocation = false;
         return NULL;
     }
     return __real_malloc(bytes);
+}
+
+/* A failed attempt leaves the sequence intact. A successful one is
+ * visible exactly once, even if subsequent compaction had to wait. */
+static void check_stable_erasure(TermUniverse *u, SpaceKind kind) {
+    for (unsigned fault = 1; fault <= 5; ++fault) {
+        Space s;
+        space_init_with_universe(&s, u);
+        s.kind = kind;
+        space_set_strict(&s, true);
+        for (int i = 0; i < 8; ++i)
+            space_add_atom_id(&s, tu_intern_int(u, i / 2));
+        CettaIndex positions[] = {1, 2, 4, 7};
+        refuse_after = fault;
+        bool removed = space_remove_logical_positions(&s, positions, 4);
+        refuse_after = 0;
+        if (!removed) {
+            assert(space_length64(&s) == 8);
+            for (int i = 0; i < 8; ++i)
+                assert(space_get_at64(&s, i)->ground.ival == i / 2);
+            assert(space_remove_logical_positions(&s, positions, 4));
+        }
+        assert(space_length64(&s) == 4);
+        for (int i = 0; i < 4; ++i)
+            assert(space_get_at64(&s, i)->ground.ival == i);
+        space_add_atom_id(&s, tu_intern_int(u, 4));
+        space_settle_marks(&s);
+        assert(space_length64(&s) == 5);
+        for (int i = 0; i < 5; ++i)
+            assert(space_get_at64(&s, i)->ground.ival == i);
+        space_free(&s);
+    }
 }
 
 int main(void) {
@@ -85,6 +118,8 @@ int main(void) {
     term_universe_set_persistent_arena(&universe, &persistent);
     check_declaration_replay(SPACE_KIND_ATOM, &universe, &scratch);
     check_declaration_replay(SPACE_KIND_SET, &universe, &scratch);
+    check_stable_erasure(&universe, SPACE_KIND_ATOM);
+    check_stable_erasure(&universe, SPACE_KIND_QUEUE);
     Space space;
     space_init_with_universe(&space, &universe);
     Atom *a_atom = atom_symbol(&scratch, "store-effect-allocation-a");
@@ -180,6 +215,7 @@ int main(void) {
     arena_free(&persistent);
     g_symbols = NULL;
     symbol_table_free(&symbols);
+    puts("PASS: erasure keeps the committed order and multiplicity through allocation refusal");
     puts("PASS: store-effect allocation refusal publishes no selected, appended, positioned, or immediate mixed update");
     return 0;
 }

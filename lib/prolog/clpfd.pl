@@ -46,11 +46,18 @@ attribute_goals(X) -->
     -> []
     ;  [clpfd:(X in Domain)] ).
 integer_goal([Goal|Goals], X) :-
-    (   ( Goal = clpfd:all_distinct(Xs) ; Goal = clpfd:all_different(Xs) ),
+    (   Goal = clpfd:Relation, integer_arguments(Relation, Xs),
         contains_variable(Xs, X)
     ->  true
     ;   integer_goal(Goals, X)
     ).
+integer_arguments(all_distinct(Xs), Xs).
+integer_arguments(all_different(Xs), Xs).
+integer_arguments(Relation, Xs) :-
+    functor(Relation, Name, 2),
+    ( Name == '#=' ; Name == '#\\=' ; Name == '#<' ; Name == '#>' ;
+      Name == '#=<' ; Name == '#>=' ),
+    term_variables(Relation, Xs).
 contains_variable([Y|Ys], X) :- ( X == Y -> true ; contains_variable(Ys, X) ).
 
 fd_var(X) :- var(X), get_attr(X, clpfd, _).
@@ -114,6 +121,8 @@ narrow(X, Set, Changed) :-
     fd_set(X, Current), fdset_intersection(Current, Set, Next),
     ( fdset_eq(Current, Next) -> true ; Changed = yes, install(X, Next) ).
 
+integer_arguments(Goal) :- term_variables(Goal, Vars), restrict_all(Vars, [inf-sup]).
+
 % A unary bound returned by the shared arithmetic decision.
 bound(X #> N) :- lower_bound(X, N, 1).
 bound(X #>= N) :- lower_bound(X, N, 0).
@@ -127,6 +136,91 @@ lower_bound(X, N, Delta) :-
     ( integer(N) -> L is N+Delta, X in L..sup ; H is X-Delta, N in inf..H ).
 upper_bound(X, N, Delta) :-
     ( integer(N) -> H is N-Delta, X in inf..H ; L is X+Delta, N in L..sup ).
+
+% The arithmetic reducer has combined equal variables. Terms is a list
+% of nonzero coefficients times distinct variables. Compare the sum
+% plus K with zero. Keep the original relation for reactivation.
+linear(Goal, K, Terms) :-
+    functor(Goal, Rel, 2),
+    (   Terms = [A*X]
+    ->  unary(Rel, A, X, K)
+    ;   Rel == '#=', Terms = [A*X,B*Y], A =:= -B, K =:= 0
+    ->  bound(X #= Y)
+    ;   integers(Terms),
+        (   (Rel == '#=' ; Rel == '#\\='), divisor(Terms, 0, D), K mod D =\= 0
+        ->  Rel == '#\\='
+        ;   progress(Terms, State), project(Goal, Rel, K, Terms, State)
+        )
+    ).
+
+% Every integer combination is a multiple of this divisor.
+divisor([], G, G).
+divisor([A*_|Xs], G, D) :-
+    H is gcd(A, G), ( H =:= 1 -> D = H ; divisor(Xs, H, D) ).
+
+% A bounded domain strictly decreases on each further pass. For an
+% unbounded domain, repeat when an infinite endpoint becomes finite.
+% A moving finite endpoint alone could chase a cycle forever.
+progress([], []).
+progress([_*X|Xs], [D|Ds]) :-
+    fd_set(X, Set), fdset_min(Set, L), fdset_max(Set, H),
+    (   L == inf -> ( H == sup -> D = open ; D = above )
+    ;   H == sup -> D = below
+    ;   D = Set
+    ),
+    progress(Xs, Ds).
+
+project(Goal, Rel, K, Terms, Before) :-
+    (   Rel == '#=', Terms = [A*X,B*Y], abs(A) =:= abs(B)
+    ->  S is -A div B, T is -K div B,
+        transport(X, Y, S, T)
+    ;   bounds(Rel, K, Terms)
+    ),
+    term_variables(Terms, Open),
+    (   length(Terms, N), length(Open, N)
+    ->  progress(Terms, After),
+        ( Before == After -> '$suspend'(clpfd:Goal, Open)
+        ; project(Goal, Rel, K, Terms, After) )
+    ;   call(Goal)
+    ).
+
+unary('#\\=', A, X, K) :- V is -K div A, bound(X #\= V).
+unary('#=<', A, X, K) :- at_most(X, A, K).
+unary('#<', A, X, K) :- C is K+1, at_most(X, A, C).
+unary('#>=', A, X, K) :- B is -A, C is -K, at_most(X, B, C).
+unary('#>', A, X, K) :- B is -A, C is 1-K, at_most(X, B, C).
+
+% Y = S*X + T is a bijection. Intersect the two domains in Y's
+% coordinates and carry the surviving values back to X.
+transport(X, Y, S, T) :-
+    fd_set(X, From), fd_set(Y, To),
+    fdset:affine(From, S, T, Image), fdset_intersection(Image, To, Common),
+    U is -S*T, fdset:affine(Common, S, U, Back),
+    restrict(X, Back), restrict(Y, Common).
+
+integers([]).
+integers([_*X|Xs]) :- ( fd_var(X) -> true ; X in inf..sup ), integers(Xs).
+% For a row <= 0 the other terms can contribute at least the sum
+% of their separate minima. Prefix and suffix sums give each such
+% bound in one traversal, including a unique unbounded contribution.
+bounds('#\\=', _, _).
+bounds('#=<', K, Terms) :- row(Terms, 1, K, _).
+bounds('#<', K, Terms) :- C is K+1, row(Terms, 1, C, _).
+bounds('#>=', K, Terms) :- C is -K, row(Terms, -1, C, _).
+bounds('#>', K, Terms) :- C is 1-K, row(Terms, -1, C, _).
+bounds('#=', K, Terms) :- row(Terms, 1, K, _), C is -K, row(Terms, -1, C, _).
+row([], _, _, 0).
+row([A*X|Xs], Sign, Prefix, Suffix) :-
+    B is A*Sign,
+    ( B > 0 -> fd_inf(X, End) ; fd_sup(X, End) ),
+    ( integer(End) -> Min is B*End ; Min = inf ),
+    add_min(Prefix, Min, Next), row(Xs, Sign, Next, Rest),
+    add_min(Rest, Min, Suffix), add_min(Prefix, Rest, Others),
+    ( integer(Others) -> at_most(X, B, Others) ; true ).
+add_min(A, B, C) :- ( integer(A), integer(B) -> C is A+B ; C = inf ).
+at_most(X, A, K) :-
+    ( A > 0 -> H is -K div A, restrict(X, [inf-H])
+    ; L is -(K div A), restrict(X, [L-sup]) ).
 
 finite_set(X, Set) :-
     fd_set(X, Set), fdset_size(Set, Size),

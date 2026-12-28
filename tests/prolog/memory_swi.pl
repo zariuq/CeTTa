@@ -1,5 +1,53 @@
 % As memory.pl, for what only the SWI profile has.
 
+% Storage follows the messages still waiting. A reader interested in
+% replies need not rescan the growing prefix of unrelated announcements.
+mailbox_turns(N) :-
+    message_queue_create(Q),
+    forall(between(1,N,I),
+        ( thread_send_message(Q,reply(I)), thread_get_message(Q,reply(I),[timeout(0)]) )),
+    message_queue_property(Q,size(0)), message_queue_destroy(Q).
+
+% Neither keeping a queue in its own messages nor exchanging handles
+% between two otherwise unused queues makes them permanent roots.
+mailbox_cycles(N) :-
+    message_queue_create(Keep), thread_send_message(Keep,ready),
+    forall(between(1,N,_),
+        ( message_queue_create(A), message_queue_create(B),
+          thread_send_message(A,pair(B,B)), thread_send_message(B,A) )),
+    garbage_collect, thread_get_message(Keep,ready,[timeout(0)]), message_queue_destroy(Keep).
+
+selective_mail(N) :-
+    message_queue_create(Q),
+    forall(between(1,N,I),
+        ( thread_send_message(Q,notice(I)), thread_send_message(Q,reply(I)) )),
+    forall(between(1,N,I), thread_get_message(Q,reply(I),[timeout(0)])),
+    message_queue_property(Q,size(N)),
+    forall(between(1,N,I), ( thread_get_message(Q,Message,[timeout(0)]), Message == notice(I) )),
+    message_queue_property(Q,size(0)), message_queue_destroy(Q).
+
+% Dropping the last handle collects unstarted input, a suspended query
+% holding itself, and a cycle through a separate mailbox. A query still
+% observable by the caller must keep both its position and its template.
+query_cycles(N) :-
+    engine_create(X,(engine_yield(start),X=kept),Keep),
+    engine_next(Keep,start),
+    forall(between(1,N,_),
+        ( engine_create(E,true,E), engine_post(E,E),
+          engine_create(S,(engine_self(S),engine_yield(ready)),T),
+          engine_next(T,ready),
+          message_queue_create(Q), engine_create(V,thread_get_message(Q,V),U),
+          thread_send_message(Q,U) )),
+    garbage_collect, engine_next(Keep,kept), engine_destroy(Keep).
+
+query_messages(N) :-
+    engine_create(done,repeat_message(N),E),
+    forall(between(1,N,I),engine_post(E,I,got(I))),
+    engine_next(E,done), \+ engine_next(E,_), engine_destroy(E).
+repeat_message(0) :- !.
+repeat_message(N) :-
+    engine_fetch(Value), engine_yield(got(Value)), M is N-1, repeat_message(M).
+
 :- table(slow/2).
 :- table(even/1).
 :- table(odd/1).
@@ -38,6 +86,24 @@ churn(N, _) :- M is N - 1, churn(M, [M, M, M, M, M, M, M, M]).
 churn(N) :- churn(N, []).
 grow(0, []) :- !.
 grow(N, [N|T]) :- M is N - 1, grow(M, T).
+% Each member carries its position, without requesting the other members.
+indexed_items(N) :-
+    grow(N, Xs), forall(nth0(I,Xs,X), X =:= N-I),
+    nth1(N, Xs, 1), \+ nth0(N, Xs, _).
+
+% Each goal of one wide body reads only its two neighbours. A request
+% for the enclosing frame keeps all arguments available at collection.
+:- dynamic inspect_chain/1.
+chain(0, X, X=0) :- !.
+chain(N, X, (pass(X,N,Y,X),Rest)) :- M is N-1, chain(M,Y,Rest).
+pass(N,N,M,N) :- M is N-1.
+wide_goals(N) :- wide(garbage_collect,N).
+wide_frame(N) :-
+    wide((prolog_current_frame(F),garbage_collect,
+          prolog_frame_attribute(F,predicate_indicator,inspect_chain/1)), N).
+wide(Head,N) :-
+    chain(N,X,Goals), assertz((inspect_chain(X) :- Head,Goals),Ref),
+    inspect_chain(N), erase(Ref).
 
 % The inner catcher sees X bound when the ball is raised.
 bound_catcher(N) :-
@@ -112,6 +178,18 @@ replace(0, _) :- !.
 replace(N, X) :- put_attr(X, a, N), M is N - 1, replace(M, X).
 attribute_replaced_below(N) :- put_attr(X, a, 0), pick(P), replace(N, X), P == 3, !.
 
+% An answer changes one attribute per input. Replaying all changes should
+% not compare every new attribute with every old one.
+:- table repaint/1.
+paint([], _).
+paint([X|Xs], V) :- put_attr(X, colour, V), paint(Xs, V).
+painted([], _).
+painted([X|Xs], V) :- get_attr(X, colour, V), painted(Xs, V).
+colour:attr_unify_hook(_, _).
+repaint(Xs) :- paint(Xs, red).
+attribute_table(N) :-
+    length(Xs, N), paint(Xs, blue), repaint(Xs), painted(Xs, red).
+
 % An action registered and consumed in a loop leaves no growing history.
 % Keeping the actions until an outer retry retains one copy per entry.
 undo_step :- nb_getval(remaining, K), M is K-1, nb_setval(remaining, M).
@@ -130,6 +208,22 @@ allowances(N) :- findall(X, nested_allowance(N,X), [a,b]).
 nested_allowance(0,X) :- !, (X=a;X=b).
 nested_allowance(N,X) :-
     M is N-1, call_with_inference_limit(nested_allowance(M,X), infinite, _).
+
+% One alternative can serve many nested returns. Conversely, many
+% sequential calls can each leave a different pending alternative.
+% Retrying, cutting or closing them must not rescan all outer scopes.
+nested_returns(N) :- findall(B, protected_answers(N,B), [left,right]).
+protected_answers(0,B) :- !, (B=left;B=right).
+protected_answers(N,B) :- M is N-1, setup_call_cleanup(true,protected_answers(M,B),true).
+separate_returns(N) :- findall(done, pending_choices(N), [done]).
+pending_choices(0) :- !.
+pending_choices(N) :-
+    M is N-1, setup_call_cleanup(true,(true;fail),true), pending_choices(M).
+scoped_returns(N) :- once(protected_choices(N)), mutex_property(shared,status(unlocked)).
+protected_choices(0) :- !.
+protected_choices(N) :-
+    M is N-1,
+    with_mutex(shared,setup_call_cleanup(true,((true;fail),protected_choices(M)),true)).
 
 % --- data in proportion to N --------------------------------------------------------
 
@@ -157,3 +251,17 @@ len([_|T], N) :- len(T, M), N is M + 1.
 bound_catcher_two(N) :-
     catch(catch(catch((X = 1, churn(N), throw(b(2))), other, true), b(X), fail), b(K), true),
     K == 2.
+
+% Reopening costs one fresh term per iteration, and a chain of
+% references must be releasable when its last consumer goes away.
+snapshot_loop(0, _) :- !.
+snapshot_loop(N, T) :-
+    '$fast_record'(T, H), '$fast_recorded'(H, V), V == T,
+    M is N-1, snapshot_loop(M,T).
+snapshots(N) :- snapshot_loop(N,f([1,2,3,4],a)).
+enclose(0, H, H) :- !.
+enclose(N, H, Out) :-
+    '$fast_record'(next(H), K), M is N-1, enclose(M,K,Out).
+nested_snapshots(N) :-
+    '$fast_record'(seed,R), enclose(N,R,S), garbage_collect,
+    '$fast_recorded'(S, next(_)).

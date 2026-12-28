@@ -8994,6 +8994,26 @@ static Atom *petta_static_atoms_refusal(Arena *arena, Space *space,
     return error;
 }
 
+/* Only a plain term crosses a Space write. A pending goal that can
+ * still restrict one of its variables would be silently weakened.
+ * Other obligations stay with the computation making the write. */
+static bool petta_write_refused(Arena *arena, Atom *payload, const char *operation,
+                                Atom **error) {
+    bool affected;
+    if (!cetta_delay_touches(g_petta_eval_delay_service, payload, &affected)) {
+        eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        return true;
+    }
+    if (!affected)
+        return false;
+    *error = petta_semantics_constrained_term_error(arena, operation, 2);
+    if (*error)
+        petta_eval_raise(*error);
+    else
+        eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+    return true;
+}
+
 /* The addition itself, without the refusal of static atoms: a static-import!
  * load writes the atoms its consult defines through it. */
 static inline __attribute__((always_inline))
@@ -9029,6 +9049,14 @@ EvalSpaceMutationEffect eval_apply_space_addition_unchecked_static_from_source(
             petta_eval_raise(effect.error);
         else
             effect.emit_result = false;
+        return effect;
+    }
+
+    if (__builtin_expect(g_petta_eval_delay_service != NULL, 0) && atom_has_vars(payload) &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA &&
+        petta_write_refused(arena, payload,
+                            suppress_duplicate ? "add-atom-nodup" : "add-atom", &effect.error)) {
+        effect.emit_result = effect.error != NULL;
         return effect;
     }
 
@@ -22217,6 +22245,13 @@ static bool emit_add_atoms_from_evaluated_tuple(
                 outcome_set_add(os, error, &empty);
                 return true;
             }
+            Atom *error = NULL;
+            if (g_petta_eval_delay_service &&
+                petta_write_refused(a, logical_items[i], "add-atoms", &error)) {
+                if (error)
+                    outcome_set_add(os, error, &empty);
+                return true;
+            }
         }
     }
     Space *named = petta_space_expression_is_algebra(ready_space)
@@ -30194,6 +30229,9 @@ typedef struct {
     Arena *arena;
     int fuel;
     const char *refusal;   /* the error a refused mutation answers */
+    Atom *conditions;      /* restrictions on the caller's open arguments */
+    Atom *publication;     /* the template before protecting source operands */
+    size_t arity;
 } EvalLibraryHost;
 
 /* An inline observer consumes answers while their continuations are still
@@ -30490,6 +30528,7 @@ static Atom *eval_transform_admit_add(void *context, Atom *space_ref,
         (!petta ||
          (atom->kind == ATOM_EXPR && !petta_program_is_equation(atom) &&
           !atom_structural_has_rational(atom) &&
+          (!g_petta_eval_delay_service || !atom_has_vars(atom)) &&
           !petta_static_atoms_met(named, atom))))
         return NULL;
     Atom *call = atom_expr3(a, atom_symbol_id(a, g_builtin_syms.add_atom),
@@ -30549,6 +30588,9 @@ static Atom *eval_transform_admit_add(void *context, Atom *space_ref,
             petta_eval_raise(refusal);
         return refusal;
     }
+    if (petta && g_petta_eval_delay_service &&
+        petta_write_refused(a, payload, "add-atom", &refusal))
+        return refusal;
     if (petta &&
         (refusal = eval_petta_builtin_definition_error(a, g_registry, target,
                                                        payload))) {
@@ -59404,8 +59446,23 @@ static CettaOwnedExecutionStep petta_eval_machine_transform_next(void *context,
 static void petta_transform_template_prepare(PettaEvalMachineContext *owner,
                                               EvalTransformProducer *producer);
 
+static int petta_transform_refine(void *context, Arena *arena, BindingsBuilder *builder,
+                                   Atom *scope, bool publication, Atom **error) {
+    EvalLibraryHost *host = context;
+    /* Lowering adds administrative let bindings for source variables.
+     * Only the original template determines what leaves the firing. */
+    if (scope && publication && host->publication)
+        scope = host->publication;
+    int decision = petta_libpl_delay_refine(arena, builder, host->conditions, scope,
+                                           publication, error);
+    if (decision == 2)
+        *error = petta_semantics_constrained_term_error(arena, "transform", host->arity);
+    return decision;
+}
+
 static bool petta_eval_machine_transform_open(void *context, Space *space,
-        Arena *arena, Atom *call, bool first_firing, CettaOwnedExecution *execution) {
+        Arena *arena, Atom *call, Atom *conditions, bool first_firing,
+        CettaOwnedExecution *execution) {
     PettaEvalMachineContext *owner = context;
     if (eval_current_language_id() != CETTA_LANGUAGE_PETTA ||
         !cetta_transform_is_run_call(call))
@@ -59419,7 +59476,19 @@ static bool petta_eval_machine_transform_open(void *context, Space *space,
     if (!producer)
         return false;
     producer->transaction = transaction;
-    if (producer->prepared.body && !transaction)
+    if (conditions) {
+        static const CettaTransformLogic logic = {.refine = petta_transform_refine};
+        producer->context.arity = call->expr.len - 1u;
+        producer->context.publication = producer->prepared.body;
+        producer->context.conditions = petta_libpl_delay_checks(&producer->source, conditions);
+        if (!producer->context.conditions) {
+            eval_transform_producer_close(producer);
+            eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
+            return false;
+        }
+        producer->host.logic = &logic;
+    }
+    if (producer->prepared.body && !transaction && !conditions)
         petta_transform_template_prepare(owner, producer);
     cetta_owned_execution_init(execution, producer, petta_eval_machine_transform_next,
                                eval_transform_producer_close);

@@ -1,0 +1,35 @@
+"(Error (representation_error constrained_term) (context (/ add-atom 2) $V0))"
+"(Error (representation_error constrained_term) (context (/ add-atom 2) $V0))"
+"(Error (representation_error constrained_term) (context (/ add-atom-nodup 2) $V0))"
+()
+()
+true
+()
+(true)
+true
+()
+((ok 5) (ok 7) (ok 5))
+((one 7))
+(absent)
+((kept ((job 5) (job 7) (job 5))))
+((first-hit 5))
+((all-of 5) (all-of 7) (all-of 5))
+((pair 5 1) (pair 7 1) (pair 7 5) (pair 7 5) (pair 5 1))
+((succ 1 2) (succ 5 6) (succ 7 8) (succ 5 6))
+((other 1) (other ann) (other 7))
+"(Error (representation_error constrained_term) (context (/ transform 4) $V0))"
+((job 1) (job ann) (job 5) (job 7) (job 5))
+"(Error (representation_error constrained_term) (context (/ transform 4) $V0))"
+((job 1) (job ann) (job 5) (job 7) (job 5))
+(1 1 1)
+((job 1) (job ann) (kept 5) (kept 7) (kept 5))
+(4 5)
+(4)
+true
+()
+(true)
+(4 5)
+()
+(1)
+((offer 1) (offer ann) (offer 7) (accepted 5))
+((allowed 7))

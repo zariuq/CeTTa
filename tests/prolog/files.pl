@@ -155,6 +155,11 @@ law(wildcard_match("FOO", "foo", [case_sensitive(false)]), x, [x]).
 law(wildcard_match("\\*", "*"), x, [x]).
 law(wildcard_match("[a", "a"), x, raises(syntax_error('Unmatched \'[\''))).
 law(expand_file_name('{a,b}c', L), L, [[]]).
+law((at('absent/*', P), expand_file_name(P, L)), L, [[]]).
+law((put_file(leaf, a), at('leaf/*', P), expand_file_name(P, L)), L, [[]]).
+law((length(Cs, 8192), maplist(=(0'a), Cs), atom_codes(A, Cs),
+     atom_concat(A, '/*', P), expand_file_name(P, _)), x,
+    raises(representation_error(max_path_length))).
 law((put_file('w1.x', a), put_file('w2.x', a), at('w*.x', P), expand_file_name(P, L),
      maplist(file_base_name, L, Bs)), Bs,
     [['w1.x', 'w2.x']]).

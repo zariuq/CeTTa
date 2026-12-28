@@ -79,7 +79,7 @@ void pl_number_string(Term *t, char *out) {
         pl_float_string(pl_f64(t), 3, out);
 }
 PlStyle pl_flagged(Pl *p, PlStyle style) {
-    style.literal = p->syntax.no_escapes;
+    style.literal = pl_module_syntax(p, pl_syntax_module(p))->no_escapes;
     style.unicode &= !p->short_escapes;
     return style;
 }
@@ -822,6 +822,7 @@ void pl_bindings(Pl *p, FILE *out) {
     PlText text = {0};
     PlMap names = {0};
     ArenaMark saved = arena_mark(&p->scratch);
+    Term *parts = pl_open_answer(p, true);
     Writer w = {.p = p, .style = &style, .out = &text, .vars = p->run.vars};
     index_names(&w);
     names = w.names;
@@ -838,6 +839,22 @@ void pl_bindings(Pl *p, FILE *out) {
         put_text(&w, v->name);
         put_text(&w, " = ");
         write_value(&w, t, 699);
+    }
+    if (parts) {
+        Term *goals = arg(parts, 1), *condition = arg(parts, 2);
+        while (pl_is_cell(p, goals)) {
+            w = (Writer){.p = p, .style = &style, .out = &text, .vars = p->run.vars, .names = names};
+            if (text.len)
+                put_text(&w, ", ");
+            write_value(&w, arg(goals, 0), 999);
+            goals = arg(goals, 1);
+        }
+        if (!has(condition, "true", 0)) {
+            w = (Writer){.p = p, .style = &style, .out = &text, .vars = p->run.vars, .names = names};
+            if (text.len)
+                put_text(&w, ", ");
+            write_value(&w, condition, 999);
+        }
     }
     if (!text.len)
         pl_put(&text, "true", 4);

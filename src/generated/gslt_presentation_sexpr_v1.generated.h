@@ -268,7 +268,7 @@ static const GSLTPresentationTablesV1 gslt_presentation_sexpr_v1 = {
   .name = "sexpr",
   .version = "1.0",
   .certificate = "LALR(1): 14 states, 11 productions, 7 terminals, 0 conflicts (unambiguous); lexer DFA: 23 states over 41 code-point classes, longest match, reserved words",
-  .source_digest = "fnv1a64:8aa2b264f1e1dc04",
+  .source_digest = "fnv1a64:87a6fc5059ac0a48",
   .generator = "gslt_presentation_compile_v1",
   .n_terminals = 7, .n_nonterminals = 6, .n_states = 14, .n_productions = 11, .eof_terminal = 0,
   .terminal_text = gslt_presentation_sexpr_v1_terminal_text, .terminal_kind = gslt_presentation_sexpr_v1_terminal_kind, .nonterminal_name = gslt_presentation_sexpr_v1_nonterminal_name,

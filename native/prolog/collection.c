@@ -94,8 +94,8 @@ void pl_prune(Pl *p, size_t depth) {
      * running either its success continuation or its last alternative. */
     while (p->run.nesting.observer > depth)
         p->run.nesting = p->run.choices[p->run.nesting.observer - 1].mark.nesting;
-    if (p->run.work_depth > depth)
-        pl_work_end(p);
+    if (p->run.work)
+        pl_work_prune(p, depth);
     if (p->run.producer)
         pl_tables_prune(p, depth);
     while (p->run.collecting && p->run.collecting->depth > depth) {
@@ -422,7 +422,7 @@ static bool each_fact(Pl *p, Collector *c, Atom *goal, Atom *pattern) {
     Cursor facts;
     pl_atom_inputs(p, pred, args, &facts);
     uint64_t seen = 0;
-    for (Clause *k; (k = pl_take(&facts));) {
+    for (Clause *k; (k = pl_take(p, &facts));) {
         ArenaMark before = arena_mark(&p->scratch);
         Atom *fact = k->slots ? NULL : pl_kept_atom(k->head);
         if (!fact && !k->slots) {
@@ -494,8 +494,8 @@ Goal *pl_collect_shared(Pl *p, Goal *g, Name name, unsigned arity, Atom *const *
     if (key && key->kind == ATOM_EXPR) {
         Scan *s = p->run.scan;
         c->key = key;
-        Atom *dot = atom_symbol_id(&s->terms, s->constructors.cell);
-        if (!dot || !(pattern = atom_expr3(&s->terms, dot, c->key, pattern)))
+        Atom *dot = pl_require_atom(atom_symbol_canonical(s->constructors.cell));
+        if (!(pattern = atom_expr3(&s->terms, dot, c->key, pattern)))
             pl_exhausted();
     }
     if (!c->key && over_facts(p, c, generator, pattern)) {
@@ -667,7 +667,7 @@ static Atom *copy_record(Pl *p, Collector *c, Atom *pattern) {
  * term and then kept apart, so that the order of records does not see it. */
 static Atom *with_goals(Pl *p, Collector *c, Atom *pattern, Atom *goals) {
     Scan *s = p->run.scan;
-    Atom *dot = atom_symbol_id(&s->terms, s->constructors.cell);
+    Atom *dot = pl_require_atom(atom_symbol_canonical(s->constructors.cell));
     Atom *both = atom_expr3(&s->terms, dot, c->key ? pattern->expr.elems[2] : pattern, goals);
     if (both && c->key)
         both = atom_expr3(&s->terms, dot, pattern->expr.elems[1], both);

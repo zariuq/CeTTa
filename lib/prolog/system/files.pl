@@ -310,9 +310,18 @@ matching([Part|Parts], Place, Before, File) :-
     ( Part = name(Name) -> true
     ; Part = wild(Pattern),
       ( Prefix == "" -> Directory = "." ; Directory = Prefix ),
-      catch(directory_files(Directory, Names), error(_, _), fail),
+      catch(directory_files(Directory, Names), error(Reason, Context),
+            directory_error(Reason, Context)),
       member(Name, Names),
       ( sub_atom(Name, 0, 1, _, '.') -> sub_string(Pattern, 0, 1, _, ".") ; true ),
       wildcard_match(Pattern, Name) ),
     string_concat(Prefix, Name, Path),
     matching(Parts, next, Path, File).
+
+/* A missing or unreadable directory contributes no matches. An incomplete
+ * enumeration cannot justify returning an empty list. */
+directory_error(existence_error(_, _), _) :- !, fail.
+directory_error(permission_error(read, _, _), _) :- !, fail.
+directory_error(representation_error(max_path_length), _) :- !,
+    throw(error(representation_error(max_path_length), context(system:expand_file_name/2, _))).
+directory_error(Reason, Context) :- throw(error(Reason, Context)).

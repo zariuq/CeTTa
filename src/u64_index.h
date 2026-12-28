@@ -13,6 +13,7 @@ typedef struct {
 
 void cetta_u64_index_init(CettaU64Index *);
 void cetta_u64_index_free(CettaU64Index *);
+size_t cetta_u64_index_bytes(const CettaU64Index *);
 bool cetta_u64_index_find(const CettaU64Index *, uint64_t, uint32_t *);
 CettaGsltU32IndexInsertResultV1 cetta_u64_index_insert(CettaU64Index *, uint64_t, uint32_t);
 #endif

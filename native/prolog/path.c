@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "activation.h"
+#include "streams.h"
 #include "utf8.h"
 #include <dirent.h>
 #include <errno.h>
@@ -114,6 +115,8 @@ static bool told(Pl *p, Name operation, Name type, Atom *file) {
     case EROFS:
     case ENOTEMPTY:
     case ETXTBSY: pl_atom_permission(p, operation, type, file); break;
+    case ENOMEM: pl_exhausted();
+    case EIO: return pl_io_error(p, file, operation, why);
     case EMFILE:
     case ENFILE: pl_error(p, "resource_error", "max_files", NULL); break;
     case ENAMETOOLONG: pl_error(p, "representation_error", "max_path_length", NULL); break;
@@ -363,13 +366,19 @@ static bool directory_files(Pl *p, const PlCall *call) {
             return told(p, "read", other ? "directory" : "file", call->args[0]);
         }
         len = count = 0;
+        errno = 0;
         for (struct dirent *e; (e = readdir(d)); ++count) {
             size_t n = strlen(e->d_name) + 1;
             if (len <= room && n <= room - len)
                 memcpy(names + len, e->d_name, n);
             len += n;
         }
+        int why = errno;
         closedir(d);
+        if (why == ENOMEM)
+            pl_exhausted();
+        if (why)
+            return pl_io_error(p, call->args[0], "read", why);
     } while (len > room && (room = 2 * len));
     Atom **items = pl_raw(&p->scratch, (count + 1) * sizeof(*items));
     for (size_t i = 0; i < count; ++i, names += strlen(names) + 1)
@@ -564,8 +573,13 @@ static bool wait_for(Pl *p, const PlCall *call) {
     if (!(s > 0))
         return true;
     double end = pl_seconds() + s;
-    return pl_wait(p, NULL, 0, s) >= 0 ||
-           pl_replace_call(p, call, pl_term(p, "sleep", pl_float_atom(p, end - pl_seconds())));
+    if (!pl_work_sleep(p, end) && pl_wait(p, NULL, 0, s) >= 0)
+        return true;
+    const Goal *g = call->goal;
+    Goal *later = pl_goal(p, WAIT_CLOCK, g->next, g->handler, g->cut);
+    later->work.deadline = end;
+    p->run.asked = later;
+    return true;
 }
 
 const PlSignature pl_file_operations[] = {

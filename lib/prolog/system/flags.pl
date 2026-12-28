@@ -4,12 +4,12 @@
 
 /* pushed(Flag, Before): value(Value) that the flag had before, or none if there
  * was no such flag. The last one that was pushed comes first. */
-:- dynamic pushed/2.
+:- thread_local pushed/2.
 
 push_prolog_flag(Key, Value) :-
     flag_named(Key, push_prolog_flag/2, Flag),
     (   current_prolog_flag(Flag, Old) -> Before = value(Old) ; Before = none   ),
-    catch(transaction(( asserta(pushed(Flag, Before)), set_prolog_flag(Flag, Value) )),
+    catch(transaction(( asserta(pushed(Flag, Before)), '$push_flag'(Flag, Value) )),
           error(Formal, _), wrong(Formal, push_prolog_flag/2)).
 
 pop_prolog_flag(Key) :-

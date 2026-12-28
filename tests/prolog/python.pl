@@ -285,4 +285,29 @@ law((setup_call_cleanup(set_prolog_flag(py_backtrace_depth, 1), said(py_call(dog
 law((catch(py_call(dogs:fails(1)), error(_, context(_, python_stack(S))), true), py_is_object(S)), x, [x]).
 law((catch(py_call(int(x)), error(python_error(_, _), C), true), var(C)), x, [x]).
 
-:- initialization(( check_laws('calls to Python'), halt )).
+% Only the other side can complete the foreign wait. In either
+% direction it must retain the identity of the same Python object.
+law(( py_call(threading:'Event'(),Event,[py_object(true)]),
+      thread_create(( thread_send_message(main,enter),py_call(Event:wait(3),R),
+                      thread_send_message(main,reported(R)) ),T),
+      thread_get_message(enter),garbage_collect,py_call(Event:set()),
+      thread_join(T,true),thread_get_message(reported(X)) ),X,[@(true)]).
+law(( py_call(threading:'Event'(),Event,[py_object(true)]),
+      thread_create((thread_get_message(enter),py_call(Event:set())),T),
+      thread_send_message(T,enter),py_call(Event:wait(3),Result),thread_join(T,true) ),
+    Result,[@(true)]).
+law(( py_call(threading:'Event'(),Event,[py_object(true)]),
+      engine_create(_, (engine_fetch(A),thread_send_message(main,enter),py_call(Event:wait(3),V),
+                        engine_yield(A-V),engine_fetch(B),engine_yield(B)),E),
+      thread_create(engine_post(E,first,first- @(true)),T), thread_get_message(enter),
+      thread_create((thread_send_message(main,trying),engine_post(E,second,second)),U),
+      thread_get_message(trying),garbage_collect,py_call(Event:set()),
+      thread_join(T,S), thread_join(U,R), engine_destroy(E) ), S-R,[true-true]).
+law(( thread_create((py_call(str(abc):upper():lower(),X,[py_string_as(string)]),
+                      thread_send_message(main,chained(X))),T),
+      thread_join(T,true),thread_get_message(chained(Y)) ), Y,["abc"]).
+law(( thread_create(raised(py_call(math:sqrt(-1)), 'ValueError'),T),thread_join(T,S) ),S,[true]).
+law(( thread_create((py_call(dict(x=7),X),thread_send_message(main,dictionary(X))),T),
+      thread_join(T,true),thread_get_message(dictionary(Y)) ), Y,[py{x:7}]).
+
+:- initialization(( check_laws('calls to Python'), halt ), main).

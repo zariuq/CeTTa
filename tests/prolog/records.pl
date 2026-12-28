@@ -7,6 +7,7 @@ fact(a). fact(b). fact(c).
 rule(X, Y) :- fact(X), Y = X.
 rule(_, none).
 static(1).
+:- dynamic saved_handle/1.
 
 fresh(Key) :- forall(recorded(Key, _, R), erase(R)).
 law((fresh(k), recordz(k, 1), recordz(k, 2), recorda(k, 0), findall(X, recorded(k, X), L)), L, [[0, 1, 2]]).
@@ -14,6 +15,13 @@ law((fresh(k), recordz(k, f(X, _, X)), recorded(k, T)), T, [f(A, _, A)]).
 law((fresh(k), recordz(k, 1, R), recorded(K, 1, R)), K, [k]).
 law((fresh(k), recordz(k, 1, R), instance(R, T)), T, [1]).
 law((fresh(k), recordz(k, 1, R), erase(R), \+ recorded(k, _)), x, [x]).
+% A reference owns the saved graph. Every read installs fresh instances
+% of the same restrictions, including those reachable through a cycle.
+law(( dif(X,ban), recorda(limited,pair(X,X),R), garbage_collect_clauses,
+      recorded(limited,pair(A,B),R), A==B, A\==X, \+ A=ban, A=ok,
+      instance(R,pair(C,C)), \+ C=ban, C=other, var(X), erase(R) ), A-C, [ok-other]).
+law(( T=loop(T,X),dif(X,ban),recordz(loop,T,R),garbage_collect,
+      recorded(loop,F,R), F=loop(F,Y), \+ Y=ban,Y=ok,var(X),erase(R) ), Y,[ok]).
 law((fresh(f(_)), recordz(f(a), 1), recorded(f(b), X)), X, [1]).
 law((fresh(f(_)), recordz(f(a), 1), recorded(K, X), K = f(_)), K-X, [f(_)-1]).
 law((fresh(3), recordz(3, x), recorded(3, X)), X, [x]).
@@ -105,6 +113,37 @@ law(set_flag(f1, f(x)), x, raises(type_error(flag_value, f(x)))).
 law(set_flag(_, 1), x, raises(instantiation_error)).
 law((set_flag(f1, 1), flag(f1, _, foo)), x, [x]).
 law((set_flag(f1, 2), flag(f1, X, X*1.5), get_flag(f1, Y)), Y, [3.0]).
+
+% Local snapshots preserve the sharing inside each result. A new
+% observation receives its own variables, attributes and mutable places.
+trip(X,Y) :- '$fast_record'(X,H), integer(H), '$fast_recorded'(H,Y).
+law(trip(f(X,X),Y), X-Y, [_-f(B,B)]).
+law(( '$fast_record'(pair(X,X),H), '$fast_recorded'(H,P), '$fast_recorded'(H,Q) ),
+    X-P-Q, [_-pair(A,A)-pair(B,B)]).
+law(( '$fast_record'(a,H), '$fast_record'(a,K), H \== K ), yes, [yes]).
+law(( '$fast_record'(a,H), '$fast_recorded'(H,b) ), yes, []).
+law('$fast_record'(a,foo), yes, []).
+law('$fast_recorded'(_,_), no, raises(instantiation_error)).
+law('$fast_recorded'(foo,_), no, raises(type_error(address,foo))).
+law(( X=f(X), trip(X,Y), Y=f(Z), same_term(Y,Z) ), cycle, [cycle]).
+law(( freeze(X,Y=awake), trip(X-Y,A-B), A=go, var(X), var(Y) ), B, [awake]).
+law(( F=f(a), '$fast_record'(F,H), setarg(1,F,b), '$fast_recorded'(H,G),
+      setarg(1,G,c), '$fast_recorded'(H,K) ), F-G-K, [f(b)-f(c)-f(a)]).
+law(( '$fast_record'(f(7),H), copy_term(H,S), garbage_collect,
+      '$fast_recorded'(S,X) ), X, [f(7)]).
+law(( '$fast_record'(q(9),H), trip(H,S), garbage_collect, '$fast_recorded'(S,X) ), X, [q(9)]).
+law(( '$fast_record'(b(8),H), assertz(saved_handle(H)), garbage_collect,
+      retract(saved_handle(S)), '$fast_recorded'(S,X) ), X, [b(8)]).
+law(( '$fast_record'(t(11),H), findall(H,true,[S]), garbage_collect,
+      '$fast_recorded'(S,X) ), X, [t(11)]).
+law(( '$fast_record'(f(12),H), catch(throw(H),S,true), garbage_collect,
+      '$fast_recorded'(S,X) ), X, [f(12)]).
+law(( '$fast_record'(payload,H), member(S,[H]), garbage_collect,
+      '$fast_recorded'(S,X) ), X, [payload]).
+law(( '$fast_record'(f(7),H), nth0(0,[H],S), '$fast_recorded'(S,X) ), X, [f(7)]).
+law(( '$fast_record'(f(7),H), select(S,[H],[]), '$fast_recorded'(S,X) ), X, [f(7)]).
+law(( F = p(3.14,1r3,1267650600228229401496703205376, "λ"), trip(F,G), F == G ),
+    exact, [exact]).
 
 % A fact may hold a term of any depth.
 deep(0, x) :- !.

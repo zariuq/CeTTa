@@ -58,4 +58,38 @@ law(( X in 1..2, Y in 2..3, all_different([1,X,Y,Z]), fd_dom(Z,D) ),
 law(( [X,Y] ins 1..2, Z in -3..3, all_distinct([0,X,Y,Z]), fd_dom(Z,D) ),
     D, [-3.. -1\/3]).
 
+% Strict inequalities and negative coefficients need integer rounding.
+law((X in -4..4, 3*X+2 #< 10, fd_dom(X,D)), D, [-4..2]).
+law((X in -6..12, 3+X*(-2) #>= -4, fd_dom(X,D)), D, [-6..3]).
+law((X in -6..12, -3*X+2 #< 11, fd_dom(X,D)), D, [-2..12]).
+law((X in 0..5, 2*X #\= 6, fd_dom(X,D)), D, [0..2\/4..5]).
+law((X-X+Y #= 3, fd_var(X)), Y, [3]).
+law((X-X #= 0, X=atom), no, raises(type_error(integer,atom))).
+law(2*X+4*Y #= 3, X-Y, []).
+law((X in 1\/4..6, Y #= X-3, fd_dom(Y,D)), D, [-2\/1..3]).
+law((X in 1\/4..6, Y #= 10-X, fd_dom(Y,D)), D, [4..6\/9]).
+law((Y #= 10-X, Y in 2\/5..7, fd_dom(X,D)), D, [3..5\/8]).
+law((X in 1\/4, Y #= X+5, (Y=6, fail ; Y=9)), X, [4]).
+law((2*X #= Y, Y in 1..13, fd_dom(X,D), fd_dom(Y,E)), [D,E], [[1..6,2..12]]).
+law(([X,Y] ins -4..4, 3*X+2*Y #= 1, label([X,Y])), [X,Y], [[-1,2],[1,-1],[3,-4]]).
+law(([X,Y] ins 1..8, Z #= X+Y, Z #=< 5, X #>= 2, fd_dom(Y,D), fd_dom(Z,E)),
+    [D,E], [[1..3,3..5]]).
+law(([X,Y] ins 0..10, X #< Y, Y #< X), no, []).
+law(([X,Y] ins 1..10, X #= Y+1, Y #= X+1), no, []).
+law((Y #= X+1, all_distinct([Y,A,B]), A in 1..2, B in 1..2, X in 0..2), [X,Y], [[2,3]]).
+law((Y #= X-1, freeze(Y,Z=awake), X in 3..6, var(Z), X #>= 6), [Z,Y], [[awake,5]]).
+law((X in 1..8, Y #= X+1, copy_term([X,Y],[A,B],Gs), maplist(call,Gs),
+     garbage_collect, A=4, X=2), [B,Y], [[5,3]]).
+
+% Call the recurrence backwards. Each table carries a smaller upper
+% bound even though the chain of surrounding constraints grows.
+:- table sequence_value/2.
+sequence_value(1,1).
+sequence_value(2,2).
+sequence_value(N,V) :-
+    N #>= 3, 10 #>= N+1, A #= N-1, B #= N-2,
+    sequence_value(A,U), sequence_value(B,W), V #= U+W.
+law(sequence_value(N,13), N, [6]).
+law(sequence_value(N,12), N, []).
+
 :- initialization(( check_laws(integer_domains), halt )).

@@ -49,6 +49,8 @@ static void unwind(PlGuard *g) {
 }
 void pl_memory_fault(Pl *p, PlGuard *g) {
     unwind(g);
+    p->run.emissions = NULL;
+    p->run.emitted = p->run.emission_capacity = 0;
     if (p->opening) {
         fclose(p->opening);
         p->opening = NULL;
@@ -108,6 +110,8 @@ static void undo(Pl *p, size_t n) {
 }
 void pl_reset(Pl *p, Mark m) {
     undo(p, m.trail);
+    if (p->run.conditioned > m.conditions)
+        pl_drop_conditions(p, m.conditions);
     if (p->globals && p->globals->assignments > m.assignments)
         pl_finish_assignments(p->globals, m.assignments, false);
     if (p->run.delays.service)
@@ -474,6 +478,14 @@ static Term *copy_cell(Arena *pool, Term *t, bool templ) {
     }
     if (t->tag != VARIABLE)
         out->id = templ && !t->arity ? PL_TEMPLATE_GROUND : PL_TEMPLATE_NEW;
+    if (t->tag == INTEGER) {
+        Atom *held = pl_kept_atom(t);
+        if (held && (held->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID)) {
+            Atom *copy = atom_int_copy(pool, held);
+            if (!copy) pl_exhausted();
+            pl_keep_atom(out, copy);
+        }
+    }
     return out;
 }
 
@@ -575,6 +587,7 @@ Term *pl_indicator(Pl *p, Name name, unsigned n) {
 /* Some errors identify the system operation underlying a public call. */
 static bool names_system(Pl *p) {
     return pl_reserved(p, p->context, p->context_arity) || !strcmp(p->context, "sig_atomic") ||
+           (!strcmp(p->context, "$tnot_implementation") && p->context_arity == 2) ||
            (!strcmp(p->context, "$inference_limit") && p->context_arity == 2) ||
            (!strcmp(p->context, "$depth_limit") && p->context_arity == 3) ||
            (!strcmp(p->context, "numbervars") && p->context_arity == 4);

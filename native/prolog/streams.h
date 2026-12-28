@@ -24,6 +24,7 @@ Atom *pl_stream_culprit(Pl *, Atom *x, bool input);
 /* A stream for output, as the first argument of format/3 can be one. */
 Stream *pl_output_stream(Pl *, Atom *x);
 /* WHY is an errno. */
+bool pl_io_error(Pl *, Atom *source, Name operation, int why);
 bool pl_stream_error(Pl *, Stream *, Name operation, int why);
 
 /* A read begins. If it does not TAKE what it finds, it only looks at it. */

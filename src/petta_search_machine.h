@@ -212,7 +212,7 @@ typedef struct {
      * the host's ordinary call dispatch. */
     bool (*transform_open)(
         void *context, Space *space, Arena *arena, Atom *call,
-        bool first_firing, CettaOwnedExecution *execution);
+        Atom *conditions, bool first_firing, CettaOwnedExecution *execution);
     /* The error a failed native collection raised, taken from the host so
      * that the machine raises it under its own handlers, as it raises a
      * host application's error.  NULL when the host raised none. */

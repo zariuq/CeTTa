@@ -9,6 +9,8 @@
 :- use_module(library(heaps)).
 :- use_module(library(listing)).
 :- use_module(library(aggregate)).
+:- use_module(library(wfs)).
+:- use_module(library(clpfd)).
 :- discontiguous case/1.
 :- dynamic((fact/1, fact/2, kept/1, made/1, made/2, gone/1, m1:body/1, loaded/1, text_file/1, promised_file/1, heard/1)).
 
@@ -152,6 +154,15 @@ case(declared) :-
     dynamic([(declared1/1, declared2/2), declared3/0]), predicate_property(declared2(_, _), dynamic), discontiguous(declared4/1),
     multifile((m5:declared5/0, declared6//1)).
 case(tabled) :- table(tabled_path/2), abolish(tabled_path/2).
+case(fast_record) :-
+    freeze(X, Y = awake),
+    '$fast_record'(item(X,Y,X), H),
+    '$fast_record'(H, Outer),
+    garbage_collect,
+    '$fast_recorded'(Outer, Copy),
+    '$fast_recorded'(Copy, item(go,B,go)),
+    B == awake, var(X), var(Y).
+
 :- table tails_of/2, mixed_answer/1.
 tails_of(X,X).
 tails_of(X,Y) :- tails_of(X,C), C=[_|Y].
@@ -162,6 +173,70 @@ case(answer_images) :-
     abolish_all_tables, findall(X,mixed_answer(X),Xs), length(Xs,2),
     once(tails_of([a,b,c],_)), abolish_table_subgoals(mixed_answer(_)),
     findall(T,tails_of([a,b,c],T),Ts), msort(Ts,[[],[a,b,c],[b,c],[c]]).
+% A retained conditional answer, also read after unrelated rows go away.
+:- table opposite/1, maybe_value/1, discardable/1.
+opposite(a) :- tnot(opposite(b)).
+opposite(b) :- tnot(opposite(a)).
+maybe_value(X) :- opposite(a), copy_term(X,_).
+discardable(_).
+case(conditional) :-
+    abolish_all_tables,
+    discardable(1), discardable(2), discardable(3),
+    call_delays((maybe_value(X), abolish_table_subgoals(discardable(_)),
+                 discardable(4), garbage_collect, X = ready), D),
+    D == user:maybe_value(ready),
+    call_residual_program(opposite(a), [(opposite(a):-tnot(opposite(b))),
+                                        (opposite(b):-tnot(opposite(a)))]).
+
+:- table capture_pair/2, remember_input/2, saved_min(+,lattice(minimum/3)).
+:- table selected_term(+,lattice(keep_older/3)).
+capture_pair(X,Y) :- freeze(X,(Y=ready)).
+remember_input(X,A) :- get_attr(X,foo,holds(A)).
+saved_min(X,9) :- dif(X,banana).
+saved_min(X,5) :- dif(X,banana).
+minimum(A,B,C) :- C is min(A,B).
+selected_term(k,X) :- dif(X,banana).
+selected_term(k,X) :- dif(X,apricot).
+keep_older(X,_,X).
+case(conditional_variables) :-
+    abolish_all_tables,
+    capture_pair(A,B), garbage_collect, A=go, B==ready,
+    put_attr(X,foo,holds(Q)), remember_input(X,Reply), Reply=shared, Q==shared,
+    once(saved_min(Y,Cost)), Cost==5, \+ (Y=banana),
+    once(selected_term(k,V)), \+ (V=banana), V=apricot.
+case(shifted_domains) :-
+    X in 1\/4..6, Y #= 10-X, 3*Y #>= 14, Y #< 6, X == 5, Y == 5.
+:- table estimate(min).
+estimate(4).
+estimate(2) :- opposite(a).
+case(conditional_value) :-
+    abolish_all_tables,
+    call_delays(estimate(V),D), V==4, D==estimate(4), garbage_collect,
+    answer_residual(estimate(4),tnot(estimate(2))), \+ tnot(estimate(_)).
+:- table reduced(lattice(minimum/3)), adjusted(lattice(plus/3)).
+reduced(4).
+reduced(2) :- opposite(a).
+adjusted(N) :- reduced(N).
+adjusted(3) :- opposite(a).
+case(conditional_fold) :-
+    abolish_all_tables,
+    discardable(1), discardable(2), discardable(3),
+    findall(V,adjusted(V),[4,5]),
+    abolish_table_subgoals(discardable(_)), discardable(4), garbage_collect,
+    answer_residual(adjusted(4),tnot(opposite(a))),
+    answer_residual(adjusted(5),opposite(a)),
+    abolish_table_subgoals(opposite(a)),
+    \+ current_table(adjusted(_),_).
+
+before(observe_frame) :- get_prolog_backtrace(0,[]).
+observe_frame(X) :-
+    prolog_current_frame(F), garbage_collect,
+    prolog_frame_attribute(F,argument(1),X),
+    get_prolog_backtrace(3,[H|_],[frame(F)]),
+    prolog_stack_frame_property(H,predicate(user:observe_frame/1)),
+    prolog_frame_attribute(F,goal,observe_frame(X)), nonvar(X).
+case(observe_frame) :- observe_frame(available).
+
 % a table that follows its facts, is taken away and computed again
 :- dynamic([followed/2], [incremental(true)]).
 :- table reached/2 as incremental.

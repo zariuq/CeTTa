@@ -22839,7 +22839,7 @@ static bool prepared_pure_native_leaf_word(const CettaPreparedPureProgram *progr
                                            Atom *atom, uint64_t *word) {
     bool truth = false;
     if (atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_INT)
-        return ppn_word_from_int(atom->ground.ival, word);
+        return atom_is_plain_integer(atom) && ppn_word_from_int(atom->ground.ival, word);
     if (prepared_pure_read_boolean(program, atom, &truth)) {
         *word = ppn_word_from_bool(truth);
         return true;
@@ -22936,7 +22936,7 @@ done:
 
 static bool prepared_pure_native_literal(const CettaPreparedPureProgram *program,
                                          Atom *atom, PpnOperand *out) {
-    if (atom && atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_INT) {
+    if (atom_is_plain_integer(atom)) {
         *out = (PpnOperand){.literal = true, .literal_type = PPN_TYPE_INT,
                             .value = atom->ground.ival};
         return true;
@@ -23393,10 +23393,7 @@ static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
      * integers, or terms. */
     for (size_t i = 0u; i < program->entry_argument_count; i++) {
         Atom *argument = program->entry_arguments[i];
-        view->root_argument_types[i] =
-            argument && argument->kind == ATOM_GROUNDED &&
-                    argument->ground.gkind == GV_INT
-                ? PPN_TYPE_INT : PPN_TYPE_TERM;
+        view->root_argument_types[i] = atom_is_plain_integer(argument) ? PPN_TYPE_INT : PPN_TYPE_TERM;
     }
     return true;
 #undef PPN_REFUSE
@@ -23553,7 +23550,7 @@ static PreparedPureNativeOutcome prepared_pure_run_rulec(
     int64_t arguments[PPN_MAX_ARITY];
     for (uint32_t i = 0; i < arity; ++i) {
         Atom *atom = entry_slots[i];
-        if (!atom || atom->kind != ATOM_GROUNDED || atom->ground.gkind != GV_INT)
+        if (!atom_is_plain_integer(atom))
             return PREPARED_PURE_NATIVE_NOT_RUN;
         arguments[i] = atom->ground.ival;
     }
@@ -23626,7 +23623,7 @@ static PreparedPureNativeOutcome prepared_pure_run_image(
         }
 #endif
         if (input == PPN_TYPE_INT) {
-            if (argument->kind != ATOM_GROUNDED || argument->ground.gkind != GV_INT)
+            if (!atom_is_plain_integer(argument))
                 return PREPARED_PURE_NATIVE_NOT_RUN;
             arguments[i] = (uint64_t)argument->ground.ival;
 #ifdef CETTA_PREPARED_SCALAR_SLOTS

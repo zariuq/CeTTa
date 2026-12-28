@@ -10,7 +10,14 @@
 /* A channel is an event of the engine (an atom) or a predicate Module:Name/Arity.
  * handlers(Channel, Handlers) has a term handler(Name, Closure) for each goal,
  * in the order in which they are called; Name is unbound if it has none. */
-:- dynamic handlers/2.
+:- dynamic shared_handlers/2.
+:- thread_local exit_handlers/1.
+handlers(this_thread_exit, Handlers) :- !, exit_handlers(Handlers).
+handlers(Channel, Handlers) :- shared_handlers(Channel, Handlers).
+take_handlers(this_thread_exit, Handlers) :- !, retract(exit_handlers(Handlers)).
+take_handlers(Channel, Handlers) :- retract(shared_handlers(Channel, Handlers)).
+save_handlers(this_thread_exit, Handlers) :- !, assertz(exit_handlers(Handlers)).
+save_handlers(Channel, Handlers) :- assertz(shared_handlers(Channel, Handlers)).
 
 prolog_listen(Channel, Closure) :-
     listen(Channel, Closure, [], prolog_listen/2).
@@ -29,11 +36,11 @@ listen(Channel0, Closure0, Options, Predicate) :-
     transaction(add_handler(Old, Channel, Place, handler(Name, Closure))).
 
 add_handler(Old, Channel, Place, Handler) :-
-    (   retract(handlers(Channel, Handlers0)), Old == true -> true
+    (   take_handlers(Channel, Handlers0), Old == true -> true
     ;   Handlers0 = []
     ),
     added(Place, Handler, Handlers0, Handlers),
-    assertz(handlers(Channel, Handlers)).
+    save_handlers(Channel, Handlers).
 
 % A handler takes the place of the one that has its name.
 added(Place, Handler, Handlers0, Handlers) :-
@@ -56,8 +63,8 @@ prolog_unlisten(Channel0, Closure0) :-
     ).
 
 put_handlers(Channel, Handlers) :-
-    retractall(handlers(Channel, _)),
-    (   Handlers == [] -> true ; assertz(handlers(Channel, Handlers))   ).
+    ignore(take_handlers(Channel, _)),
+    (   Handlers == [] -> true ; save_handlers(Channel, Handlers)   ).
 
 /* others(+Handlers, +Pattern, -Others, -Last): Others are those whose closures
  * do not match. What the variables of the pattern become stays until a closure
@@ -99,7 +106,7 @@ channel(Term, Channel, Predicate) :-
         Channel = Home:Name/Arity
     ).
 
-% event(Event, Arguments); those of threads and of the tracer never happen here.
+% event(Event, Arguments) gives the arity of each event.
 event(abort, 0).
 event(erase, 1).
 event(break, 3).

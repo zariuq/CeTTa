@@ -345,21 +345,6 @@ void pl_publish(Pl *p, Clause *c) {
     index_latest(s);
     s->latest = c;
 }
-static bool erase_position(Space *log, CettaIndex at) {
-    CETTA_SCOPED_SPACE_WRITE(write, log);
-    if (space_remove_logical_positions(log, &at, 1))
-        return true;
-    CettaCount count = space_length64(log), removed = 0;
-    if (at >= count)
-        return false;
-    uint8_t *mask = calloc(count, sizeof(*mask));
-    if (!mask)
-        return false;
-    mask[at] = 1;
-    bool ok = space_remove_occurrence_mask_stable(log, mask, count, &removed);
-    free(mask);
-    return ok && removed == 1;
-}
 void pl_unpublish(Pl *p, Clause *c) {
     PlSpace *s = p->space;
     if (s->latest == c) {
@@ -372,7 +357,7 @@ void pl_unpublish(Pl *p, Clause *c) {
         CettaTermDomainScope scope = {0};
         if (g_symbols != p->symbols && !cetta_term_domain_enter(p->domain, &scope))
             pl_exhausted();
-        bool erased = erase_position(&s->log, position_rank(s, slot));
+        bool erased = space_erase_position(&s->log, position_rank(s, slot));
         cetta_term_domain_leave(&scope);
         if (!erased)
             pl_exhausted();
@@ -386,18 +371,23 @@ void pl_unpublish(Pl *p, Clause *c) {
  * immediately and defer that work until a physical read or relocation.
  * Deferred rows still own their positions until removal succeeds. */
 void pl_publish_retirement(Pl *p, Clause *c) {
-    if (c->born > p->space->published)
+    if (!p->transactions && c->born > p->space->published)
         pl_unpublish(p, c);
     else
         p->space->dirty = true;
 }
 void pl_flush_retired(Pl *p) {
     PlSpace *s = p->space;
-    if (!s->dirty)
+    if (!s->dirty || p->transactions)
         return;
+    /* The pending insertion belongs to the log even before it acquires
+     * a position. A transaction can retire it without another insertion
+     * or read to index it before the clause store is rebuilt. */
+    if (s->latest && s->latest->died != UINT64_MAX)
+        pl_unpublish(p, s->latest);
     for (uint32_t slot = 0; slot < s->length; ++slot) {
         Clause *c = s->positions[slot].compiled;
-        if (c && c->hidden && !c->held)
+        if (c && c->died != UINT64_MAX)
             pl_unpublish(p, c);
     }
     s->dirty = false;
@@ -520,8 +510,15 @@ Clause *pl_referenced(Pl *p, const Atom *reference) {
     if (ref->space != pl_space_identity(p))
         return NULL;
     Clause *c = pl_live(p, ref->id);
-    if (c && c->died != UINT64_MAX)
+    /* An explicit SWI reference designates that occurrence even when
+     * an ordinary scan has a different revision. It never grants access
+     * to a different execution's local clause. */
+    if (c && (c->died != UINT64_MAX || (!pl_swi(p) && !pl_visible_at(p, c, p->generation))))
         return NULL;
+    if (c && !pl_accessible(c, p->owned.scope)) {
+        pl_atom_permission(p, "access", "thread_local_clause", (Atom *)reference);
+        return NULL;
+    }
     if (c && c->owner->movable)
         p->borrowed_epoch = p->clauses->epoch;
     return c;
@@ -556,6 +553,9 @@ bool pl_clause_property(Pl *p, const PlCall *call) {
     const Reference *r = ref->ground.ptr;
     if (r->is.space != pl_space_identity(p))
         return false;
+    const Clause *live = pl_live(p, r->is.id);
+    if (live && live->died == UINT64_MAX && !pl_accessible(live, p->owned.scope))
+        return pl_atom_permission(p, "access", "thread_local_clause", ref);
     PlAnswers found = {0};
     for (unsigned i = first; i < end; i++) {
         Atom *value = NULL;
@@ -566,8 +566,7 @@ bool pl_clause_property(Pl *p, const PlCall *call) {
         case SIZE: value = pl_integer_atom(p, (int64_t)r->bytes); break;
         case FACT: value = r->fact ? pl_symbol_atom(p, "fact") : NULL; break;
         case ERASED: {
-            const Clause *live = pl_live(p, r->is.id);
-            value = !live || live->died != UINT64_MAX ? pl_symbol_atom(p, "erased") : NULL;
+            value = !live || !pl_committed(live) ? pl_symbol_atom(p, "erased") : NULL;
             break;
         }
         case PREDICATE:
@@ -586,7 +585,7 @@ bool cetta_prolog_erase(Pl *p, PlClauseRef ref) {
     if (!p || p->halt || ref.space != pl_space_identity(p))
         return false;
     Clause *c = pl_live(p, ref.birth);
-    if (!c || c->hidden || !c->owner->dynamic)
+    if (!c || !pl_committed(c) || c->local || !c->owner->dynamic)
         return false;
     PlGuard guard;
     pl_enter(p, &guard);
@@ -620,7 +619,7 @@ static bool synchronize(Pl *p) {
 }
 static bool visible(PlSpace *s, uint32_t slot, PlClauseAccess access) {
     Clause *c = s->positions[slot].compiled;
-    return !c->hidden && !c->initial && (access == PL_PROGRAM_CLAUSES || c->owner->dynamic);
+    return !c->local && pl_committed(c) && !c->initial && (access == PL_PROGRAM_CLAUSES || c->owner->dynamic);
 }
 
 /* Order the pinned occurrences by the end requested at insertion. A
@@ -639,7 +638,7 @@ static bool project(PlSpace *s, PlClauseAccess access, Space *rows, PlClauseRef 
             continue;
         if (visible(s, slot, access)) {
             positions[count++] = index;
-            if (s->positions[slot].compiled->order < 0)
+            if (s->positions[slot].compiled->front)
                 middle++;
         }
         ++index;
@@ -658,7 +657,7 @@ static bool project(PlSpace *s, PlClauseAccess access, Space *rows, PlClauseRef 
         if (!s->positions[slot].compiled || !visible(s, slot, access))
             continue;
         Clause *c = s->positions[slot].compiled;
-        uint32_t at = c->order < 0 ? --front : back++;
+        uint32_t at = c->front ? --front : back++;
         if (refs)
             refs[at] = (PlClauseRef){space_instance_id(&s->log), c->born};
         ok = space_occurrence_cursor_next_id(&cursor, NULL, &ids[at]) ==
@@ -684,10 +683,10 @@ bool pl_fact_rows(Pl *p, Pred *pred, Space *dst) {
         return false;
     }
     AtomId *ids = pl_raw(&p->scratch, sizeof(*ids) * pred->all.count);
-    Cursor rows = {.exact = pred->all.first, .generation = p->generation};
+    Cursor rows = pl_open_rows(p, pred);
     size_t count = 0;
     Clause *c;
-    while ((c = pl_take(&rows)))
+    while ((c = pl_take(p, &rows)))
         ids[count++] = checked(head_id(p, c));
     bool ok = !count || space_add_atom_ids_batch(dst, ids, count);
     arena_reset(&p->scratch, mark);

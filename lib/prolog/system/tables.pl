@@ -1,9 +1,28 @@
-:- module(system_tables, [current_table/2, abolish_table_subgoals/1, abolish_module_tables/1,
+:- module(system_tables, [not_exists/1, tabled_call/1, undefined/0, current_table/2,
+                          abolish_table_subgoals/1, abolish_module_tables/1,
                           abolish_private_tables/0, abolish_shared_tables/0, abolish_monotonic_tables/0,
                           abolish_nonincremental_tables/0, abolish_nonincremental_tables/1]).
 :- autoload(library(lists)).
 :- autoload(library(error)).
-:- meta_predicate current_table(:, -), abolish_table_subgoals(:).
+:- meta_predicate current_table(:, -), abolish_table_subgoals(:), not_exists(0).
+
+% Negating an arbitrary goal needs a table for the existential query.
+% For a closed tabled call the predicate already supplies that table.
+:- table tabled_call/1, undefined/0.
+undefined :- tnot(undefined).
+tabled_call(Goal) :-
+    strip_module(Goal, _, Plain),
+    (   var(Plain)
+    ->  throw(error(instantiation_error,context(system:tabled_call/1,_)))
+    ;   callable(Plain)
+    ->  call(Goal)
+    ;   throw(error(type_error(callable,Plain),context(system:tabled_call/1,_)))
+    ).
+not_exists(Goal) :-
+    ( ground(Goal), predicate_property(Goal, tabled)
+    -> tnot(Goal)
+    ;  tnot(tabled_call(Goal))
+    ).
 
 /* current_table(:Goal, -Table): the goals of the complete tables. Table is a name for one of them. */
 current_table(Spec, '$table'(Place)) :-

@@ -1,5 +1,6 @@
 #include "activation.h"
 #include "foreign.h"
+#include <unistd.h>
 
 /* CeTTa's object provider owns the interpreter and all Python references. These
  * conversions only choose the Prolog presentation of its results. What a call makes
@@ -58,10 +59,7 @@ static Atom *attempt(Pl *p, Name op, Atom **args, size_t n, Atom **raised) {
     return NULL;
 }
 /* An exception is (Error (python_error Class Object) _). */
-static Atom *operation(Pl *p, Name op, Atom **args, size_t n) {
-    Atom *raised, *result = attempt(p, op, args, n, &raised);
-    if (!raised)
-        return result;
+static Atom *python_failure(Pl *p, Name op, Atom *raised) {
     const Atom *error = pl_has(raised, "Error", 2) ? raised->expr.elems[1] : raised;
     if (pl_has(error, "python_error", 2) && error->expr.elems[1]->kind == ATOM_SYMBOL)
         pl_fault(p, binary(p, "python_error",
@@ -70,6 +68,10 @@ static Atom *operation(Pl *p, Name op, Atom **args, size_t n) {
     else
         pl_error(p, "python_error", "operation", atom(p, op));
     return NULL;
+}
+static Atom *operation(Pl *p, Name op, Atom **args, size_t n) {
+    Atom *raised, *result = attempt(p, op, args, n, &raised);
+    return raised ? python_failure(p, op, raised) : result;
 }
 static Atom *text(Pl *p, CettaText from) {
     Atom *string = atom_string_n(&p->scratch, from.bytes, from.len);
@@ -209,9 +211,93 @@ static Atom *argument(Pl *p, Atom *x, unsigned depth) {
     pl_atom_domain(p, "py_term", x);
     return NULL;
 }
+typedef struct {
+    bool strings; /* a str is a string, not an atom */
+    bool objects; /* what has no form of its own in CeTTa stays an object */
+    bool braces;  /* a dict is {Key:Value, ...} */
+} Presentation;
+
+/* The operation can wait in the provider. Its argument image belongs
+ * solely to this request. The caller retains its continuation and the
+ * rest of the attribute chain in its ordinary movable goal storage. */
+typedef struct {
+    PlHostRequest host;
+    CettaForeignRuntime *provider;
+    Arena store;
+    Atom *operation, **args;
+    uint32_t count;
+    Presentation how;
+    CettaCallOutcome outcome;
+    bool owns, accepted;
+} Request;
+typedef struct {
+    Goal *origin, *wait;
+    Atom *to;
+    Presentation how;
+} Return;
+
+static void perform(PlHostRequest *host) {
+    Request *r = (Request *)host;
+    r->accepted = cetta_foreign_call_native(r->provider, NULL, &r->store, r->operation,
+                                            r->args, r->count, &r->outcome);
+}
+static void release(void *item) {
+    Request *r = item;
+    if (!pl_opaque_let_go(item))
+        return;
+    if (r->host.ready >= 0)
+        close(r->host.ready);
+    if (r->host.signal >= 0)
+        close(r->host.signal);
+    if (r->owns)
+        arena_free(&r->store);
+    free(r);
+}
+static size_t display(const void *item, char *out, size_t cap) {
+    return (size_t)snprintf(out, cap, "<call>(%" PRIu64 ")", ((const Request *)item)->host.is.id);
+}
+static Atom *inspect(const void *item, Arena *a) {
+    (void)item;
+    return atom_symbol(a, "PendingCall");
+}
+static size_t size(const void *item) {
+    return ((const Request *)item)->host.charge;
+}
+static const CettaStructuralClass request_type = {
+    "PendingCall", pl_opaque_retain, release, pl_opaque_equal,
+    pl_opaque_order, pl_opaque_hash, display, inspect, size
+};
+
+static void submit(Pl *p, Return *k, Atom **args, size_t count, Atom *rest) {
+    Arena *a = &p->run.scan->terms;
+    if (p->last_request == UINT64_MAX || count > UINT32_MAX)
+        pl_exhausted();
+    Atom *ticket = pl_opaque_atom(p, a, &request_type, sizeof(Request), ++p->last_request);
+    Request *r = ticket->ground.ptr;
+    r->host.ready = r->host.signal = -1;
+    r->host.run = perform;
+    r->provider = p->python;
+    r->count = (uint32_t)count;
+    r->how = k->how;
+    if (!arena_try_init_detached(&r->store))
+        pl_exhausted();
+    r->owns = true;
+    r->operation = pl_require_atom(atom_symbol(&r->store, "py:call"));
+    r->args = pl_raw(&r->store, count * sizeof(*args));
+    for (size_t i = 0; i < count; ++i)
+        r->args[i] = pl_require_atom(atom_deep_copy(&r->store, args[i]));
+    r->host.charge = sizeof(*r) + arena_accounted_live_bytes(&r->store);
+    Goal *g = k->origin;
+    Goal *wait = pl_goal(p, WAIT_PROVIDER, g->next, g->handler, g->cut);
+    wait->work.result = k->to;
+    wait->work.remaining = rest ? pl_require_atom(atom_expr2(a, ticket, rest)) : ticket;
+    if (pl_host_submit(p, &r->host))
+        k->wait = wait;
+}
+
 /* FUNCTION is called with the arguments of PART. Those written Name = Value come
  * last. */
-static Atom *called(Pl *p, Atom *function, const Atom *part, unsigned n) {
+static Atom *called(Pl *p, Atom *function, const Atom *part, unsigned n, Return *k, Atom *rest) {
     Atom **args = pl_raw(&p->scratch, (n + 2) * sizeof(*args));
     Atom **keywords = pl_raw(&p->scratch, (n + 1) * sizeof(*keywords));
     size_t count = 0, more = 0;
@@ -229,12 +315,16 @@ static Atom *called(Pl *p, Atom *function, const Atom *part, unsigned n) {
     }
     if (more && !(args[count++] = operation(p, "py:kwargs", keywords, more)))
         return NULL;
+    if (k && p->python && pl_host_slot(p)) {
+        submit(p, k, args, count, rest);
+        return NULL;
+    }
     return operation(p, "py:call", args, count);
 }
 /* Module:Part:... or Object:Part:... Each part is an attribute, and is called if it
  * has arguments. A call without a module is one of the builtins. */
-static Atom *invoke(Pl *p, Atom *spec) {
-    Atom *rest = pl_value(p, spec), *value = NULL;
+static Atom *chain(Pl *p, Atom *spec, Atom *value, Return *k) {
+    Atom *rest = pl_value(p, spec);
     for (bool more = true; more;) {
         more = pl_has(rest, ":", 2);
         Atom *part = more ? pl_part(p, rest, 0) : rest;
@@ -250,7 +340,7 @@ static Atom *invoke(Pl *p, Atom *spec) {
         else
             value = part->kind == ATOM_EXPR ? builtin(p, name) : module(p, name);
         if (value && part->kind == ATOM_EXPR)
-            value = called(p, value, part, n);
+            value = called(p, value, part, n, k, more ? pl_part(p, rest, 1) : NULL);
         if (!value)
             return NULL;
         rest = more ? pl_part(p, rest, 1) : rest;
@@ -258,16 +348,14 @@ static Atom *invoke(Pl *p, Atom *spec) {
     return value;
 }
 
+static Atom *invoke(Pl *p, Atom *spec) {
+    return chain(p, spec, NULL, NULL);
+}
+
 typedef struct Outer {
     const struct Outer *outer;
     void *object;
 } Outer;
-typedef struct {
-    bool strings; /* a str is a string, not an atom */
-    bool objects; /* what has no form of its own in CeTTa stays an object */
-    bool braces;  /* a dict is {Key:Value, ...} */
-} Presentation;
-
 static Atom *result(Pl *, Atom *, Presentation, const Outer *, unsigned depth);
 
 static Atom *kept(Pl *p, Atom *value) {
@@ -392,14 +480,56 @@ static bool py_call(Pl *p, const PlCall *call) {
             *(as_dict ? &how.braces : &how.strings) = other;
         }
     }
-    Atom *answer = p->error ? NULL : invoke(p, call->args[0]);
+    Return k = {.origin = call->goal, .to = call->args[1], .how = how};
+    Atom *answer = p->error ? NULL : chain(p, call->args[0], NULL, call->goal ? &k : NULL);
+    if (k.wait) {
+        p->run.asked = k.wait;
+        return true;
+    }
     Atom *value = answer ? result(p, answer, how, NULL, 0) : NULL;
     return value && meet(p, call->args[1], value);
+}
+
+bool pl_python_step(Pl *p, Goal *g) {
+    Atom *args = g->work.remaining;
+    bool more = args->kind == ATOM_EXPR;
+    Request *r = (more ? args->expr.elems[0] : args)->ground.ptr;
+    if (!pl_host_ready(p, &r->host)) {
+        p->run.todo = g;
+        return true;
+    }
+    p->context = "$py_call";
+    p->context_arity = 3;
+    ArenaMark before = arena_mark(&p->scratch);
+    bool value_returned = r->outcome.kind == CETTA_CALL_VALUE && r->outcome.term;
+    Atom *answer = pl_require_atom(atom_deep_copy(
+        &p->scratch, r->outcome.term ? r->outcome.term : r->operation));
+    arena_free(&r->store);
+    r->owns = false;
+    Return k = {.origin = g, .to = g->work.result, .how = r->how};
+    bool ok = false;
+    if (!r->accepted)
+        pl_error(p, "existence_error", "python_environment", atom(p, "python"));
+    else if (!value_returned)
+        python_failure(p, "py:call", answer);
+    else {
+        if (more)
+            answer = chain(p, args->expr.elems[1], answer, &k);
+        if (k.wait) {
+            p->run.todo = k.wait;
+            ok = true;
+        } else if (answer) {
+            Atom *value = result(p, answer, k.how, NULL, 0);
+            ok = value && meet(p, k.to, value);
+        }
+    }
+    arena_reset(&p->scratch, before);
+    return ok;
 }
 /* '$py_is_object'(@Term) */
 static bool py_is_object(Pl *p, const PlCall *call) {
     return cetta_foreign_object_borrow(pl_value(p, call->args[0]));
 }
-const PlSignature pl_python_operations[] = {{"$py_call", 3, PL_COMMAND, .holds = py_call},
+const PlSignature pl_python_operations[] = {{"$py_call", 3, PL_PAUSES, .holds = py_call},
                                             {"$py_is_object", 1, PL_COMMAND, .holds = py_is_object},
                                             {0}};

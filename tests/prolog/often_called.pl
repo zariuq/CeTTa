@@ -348,6 +348,27 @@ law(( forall(between(1, 300, I), ( retractall(rate(_)), assertz(rate(I)), scaled
 law(( retractall(rate(_)), forall(between(1, 40, I), assertz(rate(I))), findall(Y, ( scaled(1, Y), Y > 38 ), L),
      often(yes, scaled(1, 40), A) ), L-A, [[39, 40]-[yes]]).
 
+% An edit can be public before its reader becomes current. Even with
+% the same predicate revisions, open and released views can disagree.
+:- dynamic lens_rate/1.
+:- thread_local owner_rate/1.
+lens_price(X,Y) :- lens_rate(N), Y is X*N.
+owner_price(X,Y) :- owner_rate(N), Y is X*N.
+other_change(G) :-
+    setup_call_cleanup(engine_create(done,G,E),engine_next(E,done),engine_destroy(E)).
+law(( retractall(lens_rate(_)),assertz(lens_rate(3)),
+      transaction((other_change((retractall(lens_rate(_)),assertz(lens_rate(5)))),
+                   often(Y,lens_price(2,Y),Before))),
+      often(Y,lens_price(2,Y),After) ), Before-After, [[6]-[10]]).
+law(( transaction((other_change(retractall(lens_rate(_))),often(Y,lens_price(2,Y),Inside)),
+                  often(Y,lens_price(2,Y),Check),price_lock),
+      often(Y,lens_price(2,Y),Final) ), Inside-Check-Final, [[10]-[]-[]]).
+law(( engine_create(ok,(assertz(owner_rate(7)),engine_yield(ready),owner_price(2,14)),E),
+      engine_next(E,ready),often(Y,owner_price(2,Y),Before),
+      assertz(owner_rate(5)),often(Y,owner_price(2,Y),During),
+      engine_next(E,ok),engine_destroy(E),often(Y,owner_price(2,Y),After) ),
+    Before-During-After, [[]-[10]-[10]]).
+
 % A clause that comes later, and other goals: a dynamic predicate, a call of a term, what is written
 through(X, Y) :- changing(X, Z), Y = got(Z).
 called(X, Y) :- G = fib(X, Y), call(G).

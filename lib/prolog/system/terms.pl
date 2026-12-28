@@ -186,6 +186,9 @@ blob(Term, Type) :- nonvar(Term), blob_type(Term, Found), Type = Found.
 blob_type([], reserved_symbol) :- !.
 blob_type(Atom, text) :- atom(Atom), !.
 blob_type(Handle, stream) :- '$stream_handle'(Handle), !.
+blob_type(Handle, message_queue) :- '$queue_handle'(Handle), !.
+blob_type(Handle, mutex) :- '$mutex_handle'(Handle), !.
+blob_type(Handle, thread) :- '$task_handle'(Handle), !.
 blob_type(Object, py) :- '$py_is_object'(Object), !.
 blob_type(Reference, Type) :-
     atomic(Reference), \+ number(Reference), \+ string(Reference),

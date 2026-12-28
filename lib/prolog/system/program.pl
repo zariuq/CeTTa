@@ -1,7 +1,7 @@
 :- module(system_program, [(@)/2, strip_module/3, (dynamic)/2, compile_predicates/1,
                            (initialization)/2, (thread_initialization)/1, source_location/2,
                            catch_with_backtrace/3,
-                           '$missing'/2, '$own_directive'/1]).
+                           '$missing'/2, '$own_directive'/1, '$start_thread'/1]).
 :- autoload(library(error)).
 :- meta_predicate @(0, +), strip_module(:, -, -), dynamic(:, +), compile_predicates(:),
                   initialization(0, +), thread_initialization(0), catch_with_backtrace(0, ?, 0).
@@ -33,8 +33,12 @@ strip(Term, M, Module, Plain) :-
  * neither. It may have come from another sentence. */
 '$own_directive'(Goal) :- '$load_context'(directive, Goal).
 
-/* What every thread is to begin with. The only one there is has begun. */
-thread_initialization(Goal) :- once(Goal).
+/* Keep the original open goal for each future execution. */
+:- dynamic initial_goal/1.
+thread_initialization(Goal) :- assertz(initial_goal(Goal)), once(Goal).
+'$start_thread'(Self) :-
+    ( current_module(system_listen) -> '$event'(thread_start,[Self]) ; true ),
+    forall(initial_goal(Goal), once(Goal)).
 
 /* dynamic/2 takes a list and what else the predicates are. */
 dynamic(Spec, Options) :-

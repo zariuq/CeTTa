@@ -6446,77 +6446,25 @@ static void ty_ann_index_add_id(TypeAnnIndex *idx, const Space *s,
                              atom_idx, annotation_id);
 }
 
-/* Whether the stored term `id` holds an identity-carrying value (the
- * grounded kinds atom.c flags ATOM_FLAG_HAS_IDENTITY_GROUNDED: a state cell,
- * a space, a capture, bindings, a foreign value, a seal), read by id
- * through the term records and, for an entry without a record, from its
- * atom's flags.  Without room to look at all of it the answer is yes. */
-static bool space_term_holds_identity(const TermUniverse *universe, AtomId id) {
-    AtomId near[64], *open = near;
-    size_t len = 0u, cap = sizeof(near) / sizeof(*near);
-    CettaU64Index seen;
-    uint32_t expressions = 0u;
-    bool holds = !universe;
-    cetta_u64_index_init(&seen);
-    open[len++] = id;
-    while (len && !holds) {
-        id = open[--len];
-        const CettaTermHdr *hdr =
-            id == CETTA_ATOM_ID_NONE ? NULL : tu_hdr(universe, id);
-        if (!hdr) {
-            const Atom *atom = id == CETTA_ATOM_ID_NONE
-                ? NULL : term_universe_peek_atom(universe, id);
-            holds = !atom || (atom->flags & ATOM_FLAG_HAS_IDENTITY_GROUNDED) != 0u;
-            continue;
-        }
-        if ((AtomKind)hdr->tag == ATOM_GROUNDED) {
-            GroundedKind kind = (GroundedKind)hdr->subtag;
-            holds = cetta_gslt_identity_bearing_grounded_kind(kind) ||
-                kind == GV_SEAL;
-        }
-        if ((AtomKind)hdr->tag != ATOM_EXPR)
-            continue;
-        /* A term may hold one part many times. */
-        uint32_t known = 0u;
-        if (++expressions > 64u) {
-            if (cetta_u64_index_find(&seen, id, &known))
-                continue;
-            (void)cetta_u64_index_insert(&seen, id, 0u);
-        }
-        CettaExprLen arity =
-            (CettaExprLen)(hdr->aux32 & CETTA_TERM_HDR_DATA_MASK);
-        if (cap - len < arity) {
-            size_t grown = (len + arity) * 2u;
-            AtomId *more = cetta_malloc(sizeof(*more) * grown);
-            if (!more) {
-                holds = true;
-                break;
-            }
-            memcpy(more, open, sizeof(*more) * len);
-            if (open != near)
-                free(open);
-            open = more;
-            cap = grown;
-        }
-        for (CettaExprIndex i = arity; i > 0u; i--)
-            open[len++] = tu_child_from_header(universe, hdr, i - 1u);
-    }
-    if (open != near)
-        free(open);
-    cetta_u64_index_free(&seen);
-    return holds;
-}
-
+/* Compact expression records are built only from other records
+ * (term_universe_prepare_expr). Their grounded leaves are stable data.
+ * An identity such as a state cell or a retained integer forces the
+ * enclosing expression into the atom store, where the root already
+ * carries the union of its children's identity flags. */
 static void ty_ann_index_note_identity(TypeAnnIndex *idx, const Space *s,
                                        AtomId occurrence_id) {
     const TermUniverse *universe = s->native.universe;
-    if (idx->has_identity_occurrences || tu_kind(universe, occurrence_id) != ATOM_EXPR ||
-        tu_arity(universe, occurrence_id) != 3u)
+    if (idx->has_identity_occurrences || tu_hdr(universe, occurrence_id))
         return;
-    SymbolId head = tu_head_sym(universe, occurrence_id);
-    if (head != g_builtin_syms.colon && head != g_builtin_syms.subtype)
+    Atom *atom = term_universe_peek_atom(universe, occurrence_id);
+    if (!atom) {
+        idx->has_identity_occurrences = true;
         return;
-    if (space_term_holds_identity(universe, occurrence_id))
+    }
+    if (atom->kind != ATOM_EXPR || atom->expr.len != 3u || !atom_has_identity_grounded(atom))
+        return;
+    SymbolId head = atom_head_symbol_id(atom);
+    if (head == g_builtin_syms.colon || head == g_builtin_syms.subtype)
         idx->has_identity_occurrences = true;
 }
 
@@ -11143,8 +11091,10 @@ CettaIndex space_marks_physical_to_logical(const Space *s, CettaIndex *slots,
     return kept;
 }
 
-/* Contract every marked occurrence away in one pass and carry the indexes once. */
-void space_settle_marks_slow(Space *s) {
+/* A published erasure already has its logical result. Optional compaction
+ * may be deferred if it cannot prepare the relocation map. A reader of raw
+ * slots still requires the ordinary complete settlement. */
+static void space_contract_marks(Space *s, bool optional) {
     if (!space_has_marks(s))
         return;
     CETTA_SCOPED_SPACE_WRITE(transition, s);
@@ -11152,23 +11102,24 @@ void space_settle_marks_slow(Space *s) {
     space_pinned_occurrences_detach(s);
     SpaceNativeStorage *n = &s->native;
     CettaIndex len = n->len;
-    uint8_t *mask = cetta_malloc(len ? (size_t)len : 1u);
-    for (CettaIndex slot = 0u; slot < len; slot++)
-        mask[slot] = space_marks_occurrence_marked(n, slot) ? 1u : 0u;
     CettaIndex marked = n->marked;
-    space_marks_reset(s);
     CettaCount removed = 0u;
     bool contracted = space_contract_occurrence_mask(
-        s, mask, len, &removed, true);
+        s, NULL, len, &removed, true);
+    if (optional && !contracted)
+        return;
     if (!contracted || removed != marked) {
         fprintf(stderr, "CeTTa: marked occurrences could not be contracted (ok=%d removed=%llu marked=%llu len=%llu live_after=%llu)\n",
                 (int)contracted, (unsigned long long)removed, (unsigned long long)marked,
                 (unsigned long long)len, (unsigned long long)space_length64(s));
         abort();
     }
-    free(mask);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_MARK_SETTLE);
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_SPACE_MARK_SETTLE_OCCURRENCE, len);
+}
+
+void space_settle_marks_slow(Space *s) {
+    space_contract_marks(s, false);
 }
 
 /* Remove the occurrences at ascending live logical positions by marking them.
@@ -11334,7 +11285,7 @@ static void space_logical_positions_publish(
      * are: the pass waits for it. */
     if (s->native.marked >= s->native.len - s->native.marked &&
         !s->match_backend.native.frozen)
-        space_settle_marks(s);
+        space_contract_marks(s, true);
 }
 
 bool space_remove_logical_positions(Space *s, const CettaIndex *positions,
@@ -11349,6 +11300,24 @@ bool space_remove_logical_positions(Space *s, const CettaIndex *positions,
     space_logical_positions_publish(s, positions, slots, count);
     free(slots);
     return true;
+}
+
+bool space_erase_position(Space *s, CettaIndex position) {
+    if (!s)
+        return false;
+    CETTA_SCOPED_SPACE_WRITE(write, s);
+    if (space_remove_logical_positions(s, &position, 1))
+        return true;
+    CettaCount count = space_length64(s), removed = 0;
+    if (position >= count || count > SIZE_MAX)
+        return false;
+    uint8_t *mask = cetta_fallible_calloc((size_t)count, sizeof(*mask));
+    if (!mask)
+        return false;
+    mask[position] = 1;
+    bool ok = space_remove_occurrence_mask_stable(s, mask, count, &removed);
+    free(mask);
+    return ok && removed == 1;
 }
 
 static int space_order_key_compare(const void *left, const void *right) {
@@ -21166,15 +21135,18 @@ static bool space_contract_occurrence_mask(
         space_settle_marks(s);
     if (out_removed)
         *out_removed = 0u;
-    if (!s || (!remove_mask && mask_len != 0u))
+    if (!s || (!settling && !remove_mask && mask_len != 0u) ||
+        (settling && (s->module_own_view || space_imported_length(s))))
         return false;
 
-    CettaCount logical_len = space_length64(s);
+    /* Settlement reads the existing bitmap in physical coordinates.
+     * The marked view remains intact until transport accepts the map. */
+    CettaCount logical_len = settling ? s->native.len : space_length64(s);
     /* Facts kept in relations follow the occurrences.  Settling marks covers the
      * occurrences alone; a mask over the whole sequence gives the relations to the
      * occurrences first, at the positions their facts had. */
-    if (space_dense_facts(s) != 0u) {
-        if (!settling && mask_len == logical_len) {
+    if (!settling && space_dense_facts(s) != 0u) {
+        if (mask_len == logical_len) {
             space_dense_settle(s, SYMBOL_ID_NONE);
             logical_len = space_length64(s);
         }
@@ -21212,17 +21184,13 @@ static bool space_contract_occurrence_mask(
         CETTA_RUNTIME_COUNTER_SPACE_STABLE_MASK_SOURCE_OCCURRENCE,
         logical_len);
 
-    CettaCount removed = 0u;
+    CettaCount removed = settling ? s->native.marked : 0u;
     SpaceMutationEquationProjection equation_projection =
         SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY;
-    for (CettaIndex index = 0u; index < logical_len; index++) {
+    for (CettaIndex index = 0u; !settling && index < logical_len; index++) {
         if (remove_mask[index] == 0u)
             continue;
         removed++;
-        /* Settling contracts occurrences marking admitted as data only, and whose
-         * terms a collection may since have reclaimed: they are not read. */
-        if (settling)
-            continue;
         equation_projection = space_merge_equation_projection(
             equation_projection,
             space_atom_equation_projection(
@@ -21295,13 +21263,14 @@ static bool space_contract_occurrence_mask(
           space_atom_id_width_bytes_bits(s->native.atom_id_width_bits) != 0u))) {
         space_linearize(s);
 
-        CettaIndex *source_to_target = cetta_malloc(
+        CettaIndex *source_to_target = cetta_fallible_malloc(
             sizeof(*source_to_target) * (size_t)logical_len);
         if (!source_to_target) return false;
         CettaIndex target = 0u;
         for (CettaIndex source_index = 0u;
              source_index < logical_len; source_index++) {
-            if (remove_mask[source_index] != 0u) {
+            if (settling ? space_marks_occurrence_marked(&s->native, source_index)
+                         : remove_mask[source_index] != 0u) {
                 source_to_target[source_index] =
                     SPACE_OCCURRENCE_COORDINATE_REMOVED;
             } else {
@@ -21321,6 +21290,8 @@ static bool space_contract_occurrence_mask(
             return false;
         }
         if (transport_result == SPACE_BACKEND_BATCH_APPLIED) {
+            if (settling)
+                space_marks_reset(s);
             /* Record a removal only where it takes effect. Replacement
              * journals its own changes and a refused transport changes
              * nothing. Settling moves slots already logically absent. */

@@ -5123,14 +5123,20 @@ Atom *atom_native_handle_identifier_tracked(Arena *a, int64_t id, void *owner,
     return &value->atom;
 }
 
-bool atom_native_handle_identifier_matches(const Atom *atom, const void *owner,
+void *atom_native_handle_identifier_owner(const Atom *atom,
                                            void (*retain)(void *),
                                            void (*release)(void *)) {
     if (!atom || atom->kind != ATOM_GROUNDED || atom->ground.gkind != GV_INT ||
         !(atom->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID))
-        return false;
+        return NULL;
     const NativeHandleIdentifier *value = (const NativeHandleIdentifier *)atom;
-    return value->owner == owner && value->retain == retain && value->release == release;
+    return value->retain == retain && value->release == release ? value->owner : NULL;
+}
+
+bool atom_native_handle_identifier_matches(const Atom *atom, const void *owner,
+                                           void (*retain)(void *),
+                                           void (*release)(void *)) {
+    return owner && atom_native_handle_identifier_owner(atom, retain, release) == owner;
 }
 
 Atom *atom_int_copy(Arena *a, const Atom *source) {

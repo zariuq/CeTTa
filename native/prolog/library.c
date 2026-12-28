@@ -102,8 +102,11 @@ static Atom *next(Database *db, Arena *a, Atom *fuel) {
     }
     if (status != PL_ANSWER)
         return end_query(p, a, status);
-    Atom *value = cetta_prolog_answer_atom(p, a);
+    Atom *value;
+    PlProjectionStatus projection = cetta_prolog_answer_plain(p, a, &value);
     suspend(db);
+    if (projection == PL_PROJECTION_OPEN)
+        return fault(a, "open_answer");
     return value ? atom_expr2(a, atom_symbol(a, "prolog:answer"), value) : fault(a, "capacity");
 }
 static Atom *collect(Pl *p, Arena *a) {
@@ -122,7 +125,11 @@ static Atom *collect(Pl *p, Arena *a) {
             values = fresh;
             cap = new_cap;
         }
-        Atom *value = cetta_prolog_answer_atom(p, a);
+        Atom *value;
+        if (cetta_prolog_answer_plain(p, a, &value) == PL_PROJECTION_OPEN) {
+            result = fault(a, "open_answer");
+            break;
+        }
         if (!value)
             break;
         values[n++] = value;

@@ -2011,7 +2011,7 @@ static const GSLTPresentationTablesV1 gslt_presentation_python_tokens_v1 = {
   .name = "python-tokens",
   .version = "1.0",
   .certificate = "LALR(1): 97 states, 96 productions, 93 terminals, 0 conflicts (unambiguous); lexer DFA: 144 states over 83 code-point classes, longest match, reserved words",
-  .source_digest = "fnv1a64:90609d42ea9c96d2",
+  .source_digest = "fnv1a64:af77cac9789bae8e",
   .generator = "gslt_presentation_compile_v1",
   .n_terminals = 93, .n_nonterminals = 4, .n_states = 97, .n_productions = 96, .eof_terminal = 0,
   .terminal_text = gslt_presentation_python_tokens_v1_terminal_text, .terminal_kind = gslt_presentation_python_tokens_v1_terminal_kind, .nonterminal_name = gslt_presentation_python_tokens_v1_nonterminal_name,

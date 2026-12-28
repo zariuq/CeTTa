@@ -516,8 +516,11 @@ static bool tf_plan_list(const TfPlanner *planner, TfPlan *plan,
                 return false;
             conjunct.kind = conjunct.access;
             if (tf_part_pattern(planner, &conjunct)) {
-                /* A binding theory of its own reads whole atoms only. */
-                if (planner->host->logic)
+                /* Opening a stored atom under a separate binding theory
+                 * is a whole-atom operation. Ordinary refinement leaves
+                 * part addresses and the matcher's terms intact. */
+                if (planner->host->logic && (planner->host->logic->open_atom ||
+                                             planner->host->logic->unify))
                     return false;
                 plan->has_parts = true;
             }
@@ -1718,6 +1721,8 @@ static TfStatus tf_each_copy(TfFire *f, Space *space, Atom *atom,
 static TfStatus tf_native_condition(TfFire *f, const TfConjunct *c,
                                     TfFound *found, bool *handled) {
     *handled = false;
+    if (f->host->logic)
+        return TF_CONTINUE;
     /* absence and uniqueness only: a collection's order is its value */
     if (!found->limit || !c->space || !atom_has_vars(c->pattern))
         return TF_CONTINUE;
@@ -1837,8 +1842,34 @@ static TfStatus tf_after_match(TfFire *f, void *data) {
     return status;
 }
 
+/* A trial match may narrow its branch. Before counting a witness or
+ * publishing a firing the host must also discharge its obligations.
+ * A refutation skips only this occurrence. */
+static bool tf_refine(TfFire *f, Atom *scope, bool publication, TfStatus *status) {
+    const CettaTransformLogic *logic = f->host->logic;
+    if (!logic || !logic->refine)
+        return true;
+    Atom *error = NULL;
+    int decision = logic->refine(f->host->context, f->scratch, &f->builder, scope, publication, &error);
+    if (decision == 1)
+        return true;
+    if (error) {
+        f->error = error;
+        *status = TF_ERROR;
+    } else if (decision == 0)
+        *status = TF_CONTINUE;
+    else {
+        f->interrupted = true;
+        *status = TF_INTERRUPTED;
+    }
+    return false;
+}
+
 static TfStatus tf_collect(TfFire *f, void *data) {
     TfFound *found = data;
+    TfStatus disposition;
+    if (!tf_refine(f, found->conjunct->pattern, false, &disposition))
+        return disposition;
     if (found->len == found->cap) {
         size_t cap = found->cap ? found->cap * 2u : 8u;
         Atom **items = cetta_realloc(found->items, cap * sizeof(*items));
@@ -2833,6 +2864,9 @@ static TfStatus tf_label_let(TfLetWalk *walk) {
 static TfStatus tf_walk(TfFire *f, size_t at) {
     if (!tf_spend(f))
         return TF_INTERRUPTED;
+    TfStatus disposition;
+    if (!tf_refine(f, at == f->plan.len ? f->template_atom : NULL, true, &disposition))
+        return disposition;
     if (f->propose && at == f->plan.propose_len)
         return tf_propose(f);
     if (f->plan.has_all && !f->extension && at == f->plan.kernel_len)

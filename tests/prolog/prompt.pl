@@ -49,6 +49,14 @@ p(1). p(2). p(3).
 
 % Where a query ends, and what stands behind it on its line.
 law(session("X = 1. Y = 2.\n", S), S, [[yes(['X'=1]), yes(['Y'=2])]]).
+% Bindings, conditional support and attributed variables are independent
+% observations. A retry or a new question starts with its own premise list.
+law(session("undefined. true.\n", S), S, [[yes([],undefined,[]-[]), yes([])]]).
+law(session("X = 1, undefined.\n", S), S, [[yes([binding(['X'],1,[])],undefined,[]-[])]]).
+law(session("undefined ; true.\n;\n", S), S, [[more([],undefined,[]-[]),echo(;),yes([])]]).
+law(session("dif(X,ban), undefined.\n", S), S, [[yes([],undefined,[dif('$VAR'('X'),ban)]-[])]]).
+law(with_flag(prompt_alternatives_on, groundness, session("undefined.\n", S)),
+    S, [[yes(undefined,[]-[])]]).
 law(session("X = 1.% foo\nY = 2.\n", S), S, [[yes(['X'=1]), yes(['Y'=2])]]).
 law((session("X = 1.Y = 2.\nZ = 3.\n", S), S = [error-error(E, _)|L]), E-L, [syntax_error(operator_clash)-[yes(['Z'=3])]]).
 law(session("X = 'a. b'.\nX = \"a. b\".\nX = 0'a. Y = 0'. . Z = 0'''.\n", S), S, [[yes(['X'='a. b']), yes(['X'="a. b"]), yes(['X'=97]), yes(['Y'=46]), yes(['Z'=39])]]).

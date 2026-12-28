@@ -29,15 +29,24 @@ law(( setup_call_cleanup(set_prolog_flag(unicode_atoms,reject),
 % With the optional normalization service active, error tests the actual
 % canonical form. A combining mark by itself does not settle that question.
 normalizer :-
-    catch(term_string(_, "abc", [unicode_atoms(nfc)]),
-          error(existence_error(source_sink,library(unicode)),_), fail).
+    (   current_predicate(system:'$unicode_version'/1)
+    ->  catch('$unicode_version'(_), error(existence_error(library,unicode),_), fail)
+    ;   exists_source(library(unicode))
+    ).
 law(( normalizer -> term_string(T, "cafe\u0301", [unicode_atoms(nfc)]), T == café,
       term_string(H, "\u1100\u1161", [unicode_atoms(nfc)]), H == 가,
       term_string(B, "สวัสดี", [unicode_atoms(error)]), B == 'สวัสดี',
       term_string(A, "'cafe\u0301'", [unicode_atoms(nfc)]), A \== T,
       current_prolog_flag(atom_normalize_hook,true), unload_file(library(unicode)),
       current_prolog_flag(atom_normalize_hook,false) ; true ), ok, [ok]).
-law(( normalizer -> unicode_nfd(café,D), D == 'cafe\u0301',
+law(( normalizer ->
+      engine_create(X, (term_string(T, "cafe\u0301", [unicode_atoms(nfc)]),
+                        current_prolog_flag(atom_normalize_hook,X), T == café), E),
+      engine_next(E,true), engine_destroy(E), current_module(unicode),
+      current_prolog_flag(atom_normalize_hook,false),
+      term_string(café, "cafe\u0301", [unicode_atoms(nfc)]), unload_file(library(unicode))
+      ; true ), ok, [ok]).
+law(( normalizer -> term_string(_, "abc", [unicode_atoms(nfc)]), unicode_nfd(café,D), D == 'cafe\u0301',
       unicode_nfc(D,café), unicode_nfkc('ℌ','H'), unicode_casefold('Straße',strasse),
       unicode_map('café',cafe,[decompose, stripmark]),
       unicode_map(ab,Boundaries,[charbound]), atom_codes(Boundaries,[255,97,255,98]),
