@@ -271,7 +271,27 @@ static void collections(void) {
   tc_terms_free(terms);
 }
 
+/* The next question can use the numbers of two discarded binders for
+ * ordinary symbols. Their application must not cancel like quote and drop. */
+static void reused_heads(void) {
+  terms = tc_terms_new();
+  REQUIRE(terms);
+  TcTerm body = tc_symbol(terms, "x", 1);
+  TcTermsMark before = tc_terms_mark(terms);
+  TcTerm quote = tc_binding(terms, TC_QUOTE);
+  TcTerm drop = tc_binding(terms, TC_ACTIVATE);
+  REQUIRE(tc_terms_collect_new(terms, &before, keep, &(wanted){.complete = true}));
+  TcTerm f = tc_symbol(terms, "f", 1);
+  TcTerm g = tc_symbol(terms, "g", 1);
+  REQUIRE(f == quote && g == drop);
+  TcTerm inner = tc_expression(terms, (TcTerm[]){g, body}, 2);
+  TcTerm outer = tc_expression(terms, (TcTerm[]){f, inner}, 2);
+  REQUIRE(tc_length(terms, outer) == 2 && tc_item(terms, outer, 1) == inner);
+  tc_terms_free(terms);
+}
+
 int main(void) {
+  reused_heads();
   for (int k = 0; k < 6; ++k) {
     with_numbers = k % 2;
     collections();
