@@ -187,8 +187,8 @@ static Question *question_copy(const Question *q) {
     return copy;
 }
 
-/* The name with the symbol ID, as what is asked or changed of a table. */
-static void question_name(Question *q, SymbolId id) {
+/* A key in one table. Zero covers the entire table. */
+static void question_name(Question *q, uint64_t id) {
     q->len = 1u;
     q->nodes[0] = (AskNode){.kind = id != SYMBOL_ID_NONE ? ASK_SYMBOL : ASK_ANY,
                             .value = id, .end = 1u};
@@ -533,7 +533,7 @@ bool space_look_awaited(const Space *s, const Atom *pattern) {
     return false;
 }
 
-static void names_tell(const WatchPlace *place, const void *table, SymbolId id) {
+static void names_tell(const WatchPlace *place, const void *table, uint64_t id) {
     Question name;
     question_name(&name, id);
     for (SpaceWatch *watch = place_first(place); watch; watch = watch->next) {
@@ -544,7 +544,7 @@ static void names_tell(const WatchPlace *place, const void *table, SymbolId id) 
     }
 }
 
-void space_look_name_changed(const void *table, SymbolId id) {
+void space_look_name_changed(const void *table, uint64_t id) {
     WatchPlace *place = watch_place(table);
     if (!place_first(place))
         return;
@@ -555,7 +555,7 @@ void space_look_name_changed(const void *table, SymbolId id) {
 void space_look_name_given(SharedNames *names, const SharedName *given) {
     WatchPlace *place = watch_place(names->subject);
     WATCH_PLACE_SECTION(section, place);
-    names_tell(place, names->subject, atom_symbol_current_id(given->symbol));
+    names_tell(place, names->subject, atom_symbol_spelling_hash(given->symbol));
     atomic_store_explicit(&names->latest, given, memory_order_release);
 }
 
@@ -1125,7 +1125,7 @@ void space_look_ask_definitions(const Space *s) {
         ask_holding(s, &(Asked){.definitions = true});
 }
 
-void space_look_ask_name(const void *table, SymbolId id) {
+void space_look_ask_name(const void *table, uint64_t id) {
     if (!cetta_look)
         return;
     Question question;

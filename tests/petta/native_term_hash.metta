@@ -73,3 +73,7 @@
 !(catch (term_hash foo 1 -2147483649))
 !(catch (term_hash (a 1) 2 foo))
 !(catch (term_hash (a 1) 2 $r))
+
+; SWI hashes the actual spelling even before the name has a symbol ID.
+!(term_hash (atom_concat meter_ 53))
+!(term_hash (atom_concat meter_ 53) -1 1000000)

@@ -36,9 +36,12 @@ static bool str_placed_text(const Atom *arg, CettaText *text) {
         return false;
     if (arg->kind == ATOM_GROUNDED && arg->ground.gkind == GV_STRING)
         *text = atom_string_text(arg);
-    else if (arg->kind == ATOM_SYMBOL)
-        *text = symbol_text(g_symbols, atom_symbol_current_id(arg));
-    else
+    else if (arg->kind == ATOM_SYMBOL) {
+        SymbolId id = atom_symbol_current_id(arg);
+        *text = id == SYMBOL_ID_NONE
+            ? (CettaText){atom_symbol_bytes(arg), atom_symbol_length(arg), NULL}
+            : symbol_text(g_symbols, id);
+    } else
         return false;
     return true;
 }

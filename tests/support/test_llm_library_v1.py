@@ -424,6 +424,32 @@ class CodecFixtures(unittest.TestCase):
         result = self.each_dialect([self.encode("anthropic", {**request, "messages": [wrong]})])[0]
         self.assertEqual(result, "ERROR:incompatible-native-attachment")
 
+    def test_chat_proposals_leave_argument_decisions_to_the_caller(self):
+        def call(name, args):
+            return {"id": "id-" + name, "type": "function", "function": {"name": name, "arguments": args}}
+        def answer(calls):
+            return {"role": "assistant", "content": None, "tool_calls": calls}
+        def wire(message):
+            return {"choices": [{"message": message, "finish_reason": "tool_calls"}]}
+        def proposals(message):
+            return f'(llm:v1:decode llm:v1:chat-proposals {quoted(json.dumps(wire(message)))})'
+        calls = [call("a", "[]"), call("b", "{"), call("c", "{}")]
+        message = answer(calls)
+        request = {"model": "m", "max_tokens": 42, "messages": [message]}
+        decoded, sent, strict, strict_history, bad_id, bad_type = self.each_dialect([
+            proposals(message), f'(llm:v1:encode llm:v1:chat-proposals {quoted(json.dumps(request))})',
+            self.decode("chat-completions", wire(message)), self.encode("chat-completions", request),
+            proposals(answer([call("", "{}")])), proposals(answer([call("a", [])]))])
+        self.assertEqual(decoded["protocol"], "chat-completions")
+        self.assertEqual(decoded["native"], wire(message))
+        self.assertEqual([(x["status"], x["arguments"]) for x in decoded["items"][0]["parts"]],
+                         [("proposed", "[]"), ("proposed", "{"), ("proposed", "{}")])
+        self.assertEqual(sent["messages"], [message])
+        for error in (strict, strict_history, bad_id, bad_type):
+            self.assertTrue(error.startswith("ERROR:"), error)
+        self.assertEqual(self.each_dialect([f'(llm:v1:replay {quoted(json.dumps(decoded))} 0)']),
+                         ["ERROR:unfinished-replay"])
+
     def test_truncation_keeps_incomplete_arguments_and_refuses_replay(self):
         wire = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": [
             {"type": "function_call", "call_id": "c", "name": "nop", "arguments": '{"partial":'}]}

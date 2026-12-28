@@ -24506,10 +24506,18 @@ void registry_follow(Registry *r, const Registry *source) {
     r->origin = source ? registry_subject(source) : NULL;
 }
 
-/* R says something else of KEY.  Names that branches share are told where one
- * of them gives them (space_look_name_given). */
-static void registry_name_changed(Registry *r, SymbolId key) {
+/* The same name can be read as text and later receive a symbol ID.
+ * Keep watches stable across that change without interning computed names.
+ * A collision can only cause a redundant wake. Lookup still compares names. */
+static uint64_t registry_watch_key(const RegistryEntry *entry) {
+    return entry->text_key.hold.token
+        ? symbol_hash_span(entry->text_key.bytes, entry->text_key.length)
+        : symbol_hash_value(g_symbols, entry->key);
+}
+
+static void registry_name_changed(Registry *r, uint64_t key) {
     registry_revision_advance(r);
+    /* A shared name is announced once at publication. */
     if (!r->shared && !r->adopts)
         space_look_name_changed(registry_subject(r), key);
 }
@@ -24520,7 +24528,7 @@ static bool registry_rebind(Registry *r, uint32_t index, Atom *value) {
         r->entries[index].value = value;
         r->entries[index].given = true;
         registry_note_rebinding(r, index);
-        registry_name_changed(r, r->entries[index].key);
+        registry_name_changed(r, registry_watch_key(&r->entries[index]));
     }
     return true;
 }
@@ -24637,7 +24645,7 @@ bool registry_bind_id_checked(Registry *r, SymbolId key, Atom *value) {
     registry_index_insert(r, r->len);
     r->len++;
     registry_note_binding(r, bytes, length, value, true);
-    registry_name_changed(r, key);
+    registry_name_changed(r, symbol_hash_value(g_symbols, key));
     return true;
 }
 
@@ -24711,7 +24719,7 @@ bool registry_take_given_name(Registry *r) {
 }
 
 /* A lookup of KEY first takes the names branches gave meanwhile. */
-static inline void registry_take_names(const Registry *r, SymbolId key) {
+static inline void registry_take_names(const Registry *r, uint64_t key) {
     if (__builtin_expect(!r || (!r->shared && !cetta_look), 1))
         return;
     space_look_ask_name(registry_subject(r), key);
@@ -24723,7 +24731,7 @@ Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint) {
     if (!r || key == SYMBOL_ID_NONE || !hint)
         return registry_lookup_id(r, key);
     r = (Registry *)registry_table(r);
-    registry_take_names(r, key);
+    registry_take_names(r, cetta_look ? symbol_hash_value(g_symbols, key) : 0);
     uint32_t at = *hint;
     if (at < r->len && r->entries[at].key == key &&
         r->entries[at].name_id == NAME_ID_NONE)
@@ -24736,7 +24744,7 @@ Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint) {
 Atom *registry_lookup_id(Registry *r, SymbolId key) {
     if (!r || key == SYMBOL_ID_NONE) return NULL;
     const Registry *table = registry_table(r);
-    registry_take_names(table, key);
+    registry_take_names(table, cetta_look ? symbol_hash_value(g_symbols, key) : 0);
     uint32_t index = registry_id_index(table, key);
     Atom *actual = index == UINT32_MAX ? NULL : table->entries[index].value;
     return registry_read_intercept(r, key, NULL, true, actual);
@@ -24763,7 +24771,7 @@ static bool registry_bind_text(Registry *r, const uint8_t *bytes,
                                          .given = true};
     registry_index_insert(r, r->len++);
     registry_note_binding(r, bytes, length, value, true);
-    registry_name_changed(r, SYMBOL_ID_NONE);
+    registry_name_changed(r, symbol_hash_span(bytes, length));
     return true;
 }
 
@@ -24791,7 +24799,7 @@ Atom *registry_lookup_symbol(const Registry *r, const Atom *name) {
     if (!r || !name || name->kind != ATOM_SYMBOL)
         return NULL;
     const Registry *table = registry_table(r);
-    registry_take_names(table, atom_symbol_current_id(name));
+    registry_take_names(table, cetta_look ? atom_symbol_spelling_hash(name) : 0);
     uint32_t index = registry_symbol_index(table, name);
     Atom *actual = index == UINT32_MAX ? NULL : table->entries[index].value;
     return registry_read_intercept((Registry *)r, atom_symbol_current_id(name),
@@ -24836,7 +24844,7 @@ bool registry_unbind_symbol(Registry *r, const Atom *name) {
     uint32_t index = registry_symbol_index(r, name);
     if (index == UINT32_MAX) return false;
     const RegistryEntry *entry = &r->entries[index];
-    SymbolId key = entry->key;
+    uint64_t key = registry_watch_key(entry);
     const uint8_t *bytes = entry->text_key.hold.token ? entry->text_key.bytes
         : (const uint8_t *)symbol_bytes(g_symbols, entry->key);
     const uint32_t length = entry->text_key.hold.token ? entry->text_key.length
@@ -24940,7 +24948,7 @@ void registry_binding_publication_commit(RegistryBindingPublication *publication
         if (i >= destination->len ||
             !registry_same_value(destination->entries[i].value,
                                  prepared->entries[i].value))
-            registry_name_changed(destination, prepared->entries[i].key);
+            registry_name_changed(destination, registry_watch_key(&prepared->entries[i]));
     revision = registry_revision(destination);
     struct RegistryStates *states = destination->states;
     bool alone = destination->alone;
@@ -25239,7 +25247,7 @@ Atom *registry_lookup(Registry *r, const char *name) {
     size_t length = strlen(name);
     if (length > UINT32_MAX) return NULL;
     const Registry *table = registry_table(r);
-    registry_take_names(table, SYMBOL_ID_NONE);
+    registry_take_names(table, cetta_look ? symbol_hash_span((const uint8_t *)name, (uint32_t)length) : 0);
     uint32_t index = registry_text_index(table, (const uint8_t *)name, (uint32_t)length);
     Atom *actual = index == UINT32_MAX ? NULL : table->entries[index].value;
     return registry_read_intercept_text(r, name, (uint32_t)length, actual);

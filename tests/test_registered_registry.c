@@ -1,4 +1,5 @@
 #include "space.h"
+#include "space_look.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -43,6 +44,44 @@ static void registry_keys(Arena *arena) {
     assert(!second.len);
     registry_free(&second);
     puts("PASS: registry binary keys, scope copies, last release and later numeric registration");
+}
+
+/* A spelling can acquire a symbol number between a read and a write. */
+static void registry_watches(Arena *arena) {
+    Registry table;
+    registry_init(&table);
+    CettaLook look = {0};
+    Atom *read = atom_symbol_data(arena, "&computed-a");
+    Atom *other = atom_symbol_data(arena, "&computed-b");
+    Atom *value = atom_int(arena, 10);
+    assert(registry_bind_symbol(&table, read, value));
+    space_look_read(&look);
+    assert(registry_lookup_symbol(&table, read) == value);
+    space_look_rest(&look);
+
+    SharedNames names = {.subject = &table};
+    SharedName given = {.symbol = other};
+    space_look_name_given(&names, &given);
+    assert(!space_look_told(&look));
+    assert(atom_symbol_current_id(read) == SYMBOL_ID_NONE);
+    assert(atom_symbol_current_id(other) == SYMBOL_ID_NONE);
+    SymbolId id = atom_symbol_register_id(read);
+    assert(id != SYMBOL_ID_NONE);
+    given.symbol = atom_symbol_id(arena, id);
+    space_look_name_given(&names, &given);
+    assert(space_look_told(&look));
+    space_look_end(&look);
+
+    space_look_read(&look);
+    assert(registry_lookup_id(&table, id) == value);
+    space_look_rest(&look);
+    assert(registry_bind_symbol(&table, other, value));
+    assert(!space_look_told(&look));
+    assert(registry_unbind_symbol(&table, read));
+    assert(space_look_told(&look));
+    space_look_end(&look);
+    registry_free(&table);
+    puts("PASS: watches follow the same computed name across registration");
 }
 
 static void registry_churn(Arena *arena, SymbolTable *symbols) {
@@ -176,6 +215,7 @@ int main(void) {
     Arena arena;
     arena_init(&arena);
     registry_keys(&arena);
+    registry_watches(&arena);
     registry_churn(&arena, &symbols);
     state_names(&arena, &symbols);
     state_empty_list(&arena);

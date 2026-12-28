@@ -271,6 +271,8 @@ static void collections(void) {
   tc_terms_free(terms);
 }
 
+/* Reusing discarded binder IDs for ordinary data must not cancel an
+ * application. Recreating the real binders must still cancel it. */
 static void reused_heads(void) {
   TcTerms *table = tc_terms_new();
   REQUIRE(table);
@@ -283,9 +285,10 @@ static void reused_heads(void) {
   REQUIRE(f == quote && g == drop);
   TcTerm inner = tc_expression(table, (TcTerm[]){g, x}, 2);
   TcTerm outer = tc_expression(table, (TcTerm[]){f, inner}, 2);
-  REQUIRE(outer && outer != x && tc_item(table, outer, 1) == inner);
+  REQUIRE(outer && outer != x && tc_length(table, outer) == 2);
+  REQUIRE(tc_item(table, outer, 0) == f && tc_item(table, outer, 1) == inner);
   TcTerm frozen = tc_binding_form(table, TC_QUOTE, &x, 1);
-  REQUIRE(tc_binding_form(table, TC_ACTIVATE, &frozen, 1) == x);
+  REQUIRE(frozen && tc_binding_form(table, TC_ACTIVATE, &frozen, 1) == x);
   tc_terms_free(table);
 }
 

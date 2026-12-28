@@ -1,5 +1,5 @@
 ; PeTTa's atom_concat/2 (SWI atom_concat/3) and atom_chars/1 (SWI atom_chars/2).
-; Atomic operands render to UTF-8 text; atom_concat produces an interned symbol
+; Atomic operands render to UTF-8 text; atom_concat produces a symbol
 ; (including the empty symbol) and atom_chars splits into single-codepoint symbols.
 !(atom_concat foo bar)
 !(get-metatype (atom_concat foo bar))
@@ -62,3 +62,8 @@
 !(catch (atom_chars $u))
 !(catch (atom_chars ()))
 !(catch (atom_chars (a b)))
+
+; A computed name may still be stored as text when used again.
+!(atom_concat "folder/" (atom_concat mark_ 17))
+!(atom_concat (atom_concat stem_ 42) "/file")
+!(atom_chars (atom_concat "ú" "l"))

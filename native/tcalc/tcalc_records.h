@@ -36,8 +36,9 @@ typedef struct {
 } TcNode;
 
 enum { TC_RECYCLED_NODE = UINT8_MAX };
-/* TcNode.ground: a number (tcalc_digits.h) is a closed expression too. */
-enum { TC_NODE_GROUND = 1, TC_NODE_NUMBER = 2 };
+/* Ground terms can also exclude a Free constructor or a private proof
+ * marker. A missing bit always permits the ordinary walk. */
+enum { TC_NODE_GROUND = 1, TC_NODE_NUMBER = 2, TC_NODE_NO_FREE = 4, TC_NODE_NO_PRIVATE = 8 };
 /* The second item of a number stands for its half: this bit and the place of the number's entry. No term has a number
  * of its own with this bit. */
 #define TC_HALF (UINT32_C(1) << 31)

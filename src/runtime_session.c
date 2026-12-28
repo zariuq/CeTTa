@@ -1,4 +1,5 @@
 #include "runtime_session.h"
+#include "registry_spaces.h"
 #include "waiting_rules.h"
 
 bool cetta_runtime_session_init(CettaRuntimeSession *runtime, Arena *persistent,
@@ -56,29 +57,24 @@ static void release_registry_spaces(CettaRuntimeSession *runtime) {
             space_waiting_home(value->ground.ptr))
             registry->entries[index].value = NULL;
     }
+    RegistrySpaces named;
+    registry_spaces_init(&named, registry, registry->len);
     for (uint32_t index = 0; index < registry->len; ++index) {
         Atom *value = registry->entries[index].value;
         if (!value || value->kind != ATOM_GROUNDED || value->ground.gkind != GV_SPACE) continue;
         Space *space = value->ground.ptr;
+        bool repeated = registry_space_first(&named, space) != index;
+        if (repeated) continue;
         /* A module's space belongs to the library context, which frees it
          * with the other modules; a held space's record frees it
          * (eval_cleanup_owned_new_spaces). */
         if (space == &runtime->space || space->arena_hold ||
             cetta_library_owns_space(&runtime->libraries, space)) continue;
-        bool repeated = false;
-        for (uint32_t prior = 0; prior < index; ++prior) {
-            Atom *earlier = registry->entries[prior].value;
-            if (earlier && earlier->kind == ATOM_GROUNDED &&
-                earlier->ground.gkind == GV_SPACE && earlier->ground.ptr == space) {
-                repeated = true;
-                break;
-            }
-        }
-        if (repeated) continue;
         if (runtime->libraries.petta_program)
             petta_program_forget_space(runtime->libraries.petta_program, space);
         space_free(space);
     }
+    cetta_u64_index_free(&named.first);
 }
 
 void cetta_runtime_session_dispose(CettaRuntimeSession *runtime) {

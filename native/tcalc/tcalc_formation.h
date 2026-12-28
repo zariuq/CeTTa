@@ -89,6 +89,8 @@ bool tc_free_atoms_met(const TcTerms *terms);
 uint64_t tc_formation_saves(const TcTerms *terms);
 /* Another operation begins. It can need all again that was ever taken away, and that costs it nothing. */
 void tc_formation_repeats(TcTerms *terms);
+/* Discard all checks and refunds before a new, independent search. */
+void tc_formation_clear(TcTerms *terms);
 TcDecision tc_block_type(TcTerms *terms, TcTerm type, TcTerm block, TcTerm *body_type,
                          uint64_t *remaining);
 /* With no argument, the range is read under a binder. With an argument,

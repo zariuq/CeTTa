@@ -47,3 +47,6 @@ dyn_ok
 (Error instantiation_error (context (: system (/ atom_chars 2)) $V0))
 (Error (type_error atom ()) (context (/ atom_chars 2) $V0))
 (Error (type_error atom (a b)) (context (/ atom_chars 2) $V0))
+folder/mark_17
+stem_42/file
+(ú l)

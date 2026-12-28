@@ -14,6 +14,7 @@
 #include "state_cell.h"
 #include "var_index.h"
 #include "eval.h"
+#include "registry_spaces.h"
 #include "library_fs.h"
 #include "ai_failure.h"
 #include "fallible_alloc.h"
@@ -29735,33 +29736,26 @@ bool eval_track_new_space(Space *space) {
     return true;
 }
 
-static bool eval_space_in_registry(const Registry *registry, Space *space) {
-    registry = registry_table(registry);
-    for (uint32_t index = 0; registry && index < registry->len; ++index) {
-        Atom *value = registry->entries[index].value;
-        if (value && value->kind == ATOM_GROUNDED && value->ground.gkind == GV_SPACE &&
-            value->ground.ptr == space) return true;
-    }
-    return false;
-}
-
 static void eval_cleanup_owned_new_spaces_in_set(TempSpaceSet *set,
                                                  Registry *registry,
                                                  Space *root) {
     if (!set)
         return;
+    RegistrySpaces named;
+    registry_spaces_init(&named, registry, set->len);
     for (CettaCount i = 0; i < set->len; i++) {
         EvalTrackedSpace tracked = set->items[i];
         Space *sp = tracked.space;
         if (!sp || sp == root)
             continue;
-        if (!eval_space_in_registry(registry, sp)) {
+        if (registry_space_first(&named, sp) == UINT32_MAX) {
             if (tracked.petta_program)
                 petta_program_forget_space(
                     tracked.petta_program, sp);
             space_free(sp);
         }
     }
+    cetta_u64_index_free(&named.first);
     free(set->items);
     set->items = NULL;
     set->len = 0;
@@ -29841,11 +29835,13 @@ void eval_resources_free(CettaEvalResources *resources, PettaProgram *program,
     /* Worker teardown can finish on another thread. Drain only this
      * program's resources; other live engines keep their own entries. */
     pthread_mutex_lock(&g_new_space_drained_mutex);
+    RegistrySpaces named;
+    registry_spaces_init(&named, registry, g_new_space_track_drained.len);
     CettaCount kept = 0;
     for (CettaCount i = 0; i < g_new_space_track_drained.len; ++i) {
         EvalTrackedSpace tracked = g_new_space_track_drained.items[i];
         if (program && tracked.petta_program == program) {
-            if (tracked.space != root && !eval_space_in_registry(registry, tracked.space)) {
+            if (tracked.space != root && registry_space_first(&named, tracked.space) == UINT32_MAX) {
                 petta_program_forget_space(program, tracked.space);
                 space_free(tracked.space);
             }
@@ -29860,6 +29856,7 @@ void eval_resources_free(CettaEvalResources *resources, PettaProgram *program,
         g_new_space_track_drained.cap = 0;
     }
     pthread_mutex_unlock(&g_new_space_drained_mutex);
+    cetta_u64_index_free(&named.first);
     assert(!resources->collector.roots && !resources->collector.region_depth);
     if (g_eval_gc_current == &resources->collector) g_eval_gc_current = NULL;
     if (resources->collector.ready) arena_free(&resources->collector.survivor);
@@ -31072,9 +31069,12 @@ static Space *petta_ensure_named_space(
      * not what the name stands for, which others may know by now. */
     PettaNamedStateAuthorityScope *scope = petta_named_state_current_authority();
     if (!shared && scope && scope->publish_name) {
-        Space *named = scope->publish_name(scope->transport_context, storage,
-                                           space_ref, atom_space(storage, created))
-            ? petta_eval_private_space_image(created) : NULL;
+        if (!scope->publish_name(scope->transport_context, storage,
+                                 space_ref, atom_space(storage, created))) {
+            eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+            return NULL;
+        }
+        Space *named = petta_eval_private_space_image(created);
         return named ? petta_space_now_named(space_ref, named) : NULL;
     }
     return petta_bind_named_space(storage, space_ref, created);
@@ -85781,6 +85781,12 @@ static void petta_eval_machine_transaction_rollback(
     if (eval_context->transaction == transaction)
         eval_context->transaction = transaction->context_previous;
     petta_eval_machine_advance_semantic_authority(eval_context);
+    /* A retry of the enclosing step must keep a pending forward until
+     * that step decides. An inner failure alone releases it here. */
+    if (transaction->parent &&
+        petta_eval_step_told(petta_eval_step_outermost(transaction)))
+        cetta_outside_record_take_holds(&transaction->parent->outside,
+                                        &transaction->outside);
     petta_eval_transaction_destroy(transaction);
 }
 

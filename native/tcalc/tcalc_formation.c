@@ -8,6 +8,7 @@
 #include "tcalc_digits.h"
 #include "tcalc_lists.generated.h"
 #include "tcalc_numbers.h"
+#include "tcalc_pool.h"
 #include "tcalc_term_memo.h"
 
 #include <locale.h>
@@ -950,6 +951,15 @@ static void free_notes(void *owned) {
     if (!notes) return;
     forget_notes(&notes->reader);
     free(notes);
+}
+
+void tc_formation_clear(TcTerms *terms) {
+    FormationNotes *notes = terms->formed;
+    if (!notes) return;
+    tc_remove_reader(terms, &notes->reader);
+    free_notes(notes);
+    terms->formed = NULL;
+    terms->free_formed = NULL;
 }
 
 static FormationNotes *formation_notes(TcTerms *terms) {

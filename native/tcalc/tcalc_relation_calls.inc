@@ -290,7 +290,9 @@ static TcTerm number_premises(JudgmentRelations *links, TcTerm proof, size_t *wo
     TcTerm term = proof;
     while (*work) {
         --*work;
-        uint32_t length = tc_length(terms, term);
+        /* Only the spine containing citations needs to be rebuilt. A shared
+         * subproof with a marker still gets a number at every occurrence. */
+        uint32_t length = (terms->node[term].ground & TC_NODE_NO_PRIVATE) ? 0 : tc_length(terms, term);
         if (length) {
             if (tc_item(terms, term, 0) == links->marker) {
                 if (length != 2) break;

@@ -32,8 +32,11 @@
    (if (== $left ()) $right
      (cons-atom (car-atom $left) (mailbox:append (cdr-atom $left) $right))))
 
+; The request and its patterns are data, even when the caller
+; defines functions named send or take.
+(: mailbox:dispatch (-> Atom %Undefined%))
 (= (mailbox:dispatch $request)
-   (case $request
+   (switch $request
      (((send (MailboxMessage 1 $id $channel $correlation $sender $body) $existing)
        (case $existing
          ((() (MailboxPlan accepted

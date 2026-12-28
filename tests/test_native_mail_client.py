@@ -53,6 +53,18 @@ class NativeMail(unittest.TestCase):
         q = lambda x: json.dumps(x, ensure_ascii=False)
         return self.run_metta("!(mailbox:" + op + " " + " ".join(map(q, (self.sock, "test-mail", *args))) + ")", lang)
 
+    def test_caller_functions_do_not_evaluate_mailbox_operations(self):
+        room = json.dumps(self.sock) + ' "test-mail" '
+        results = self.run_metta(
+            '(= (take $count $items) unrelated)\n'
+            '(= (send $payload) unrelated)\n'
+            '!(mailbox:send ' + room + '"one" "reader" "writer" "hello")\n'
+            '!(mailbox:next ' + room + '"reader")\n'
+            '!(mailbox:ack ' + room + '"reader" "one")\n')
+        self.assertIn('(mailbox:sent "one" accepted)', results)
+        self.assertIn('(mailbox:delivery "one" "writer" "hello")', results)
+        self.assertIn('(mailbox:acked "one" settled)', results)
+
     def test_exchange_and_owner_isolation_in_both_dialects(self):
         for lang in ("he", "petta"):
             ident = "hello-" + lang
