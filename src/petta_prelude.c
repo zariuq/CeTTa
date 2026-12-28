@@ -107,8 +107,8 @@ static const char *prelude_atomic_text(Arena *arena, Atom *atom,
     char name[CETTA_GENERATED_NAME_SPELLING_MAX];
     PettaCallableIdentity callable;
     if (atom->kind == ATOM_SYMBOL) {
-        *length = symbol_len(g_symbols, atom_symbol_current_id(atom));
-        return symbol_bytes(g_symbols, atom_symbol_current_id(atom));
+        *length = atom_symbol_length(atom);
+        return atom_symbol_bytes(atom);
     }
     if (atom_petta_callable_identity(atom, &callable))
         return prelude_spelled(
@@ -266,9 +266,8 @@ static PreludeCells prelude_cells(Atom *atom) {
         atom_petta_callable_identity(atom, &callable))
         return cells;
     if (atom_petta_prolog_compound_body(atom, &body)) {
-        SymbolId name = atom_symbol_current_id(body->expr.elems[0]);
-        cells.name = symbol_bytes(g_symbols, name);
-        cells.name_length = symbol_len(g_symbols, name);
+        cells.name = atom_symbol_bytes(body->expr.elems[0]);
+        cells.name_length = atom_symbol_length(body->expr.elems[0]);
         cells.items = body->expr.elems + 1u;
         cells.count = body->expr.len - 1u;
     } else if (atom_is_petta_partial(atom)) {
@@ -302,9 +301,8 @@ static PreludeHashStatus prelude_fold_constant(Arena *arena, Atom *atom,
         return cetta_swi_fold_atom("[]", 2u, h)
             ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
     if (atom->kind == ATOM_SYMBOL) {
-        SymbolId id = atom_symbol_current_id(atom);
-        const char *text = symbol_bytes(g_symbols, id);
-        return text && cetta_swi_fold_atom(text, symbol_len(g_symbols, id), h)
+        const char *text = atom_symbol_bytes(atom);
+        return text && cetta_swi_fold_atom(text, atom_symbol_length(atom), h)
             ? PRELUDE_HASHED : PRELUDE_UNHASHABLE;
     }
     if (atom->kind == ATOM_GROUNDED) {
