@@ -46,6 +46,12 @@ static void repeated(TcTerms *t) {
     fuel = 100;
     assert(tc_binder_solve_pattern(t, pattern, good, 2, values, &fuel));
     assert(values[0] == bind(t, bind(t, b)) && values[1] == y);
+    /* A request pairs a scoped pattern with a separate reply channel. */
+    TcTerm request = tc_expression(t, (TcTerm[]){pair, pattern, y}, 3);
+    TcTerm observed = tc_expression(t, (TcTerm[]){pair, good, bind(t, a)}, 3);
+    assert(tc_binder_solve_pattern(t, request, observed, 2, values, &fuel));
+    assert(values[0] == bind(t, bind(t, b)) && values[1] == bind(t, a));
+    assert(!tc_binder_solve_pattern(t, request, tc_expression(t, (TcTerm[]){pair, good, a}, 3), 2, values, &fuel));
     /* Project F(a,b) onto G(b). Choosing G(c) instead needs a new,
      * lower-scope representative and must leave this trial uncommitted. */
     TcTerm left = bind(t, bind(t, bind(t, ab)));

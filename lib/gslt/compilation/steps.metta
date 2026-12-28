@@ -373,8 +373,6 @@
 ; The observer supplies a continuation to the same focus as an enclosing
 ; context. Each visit either reaches the requested value or asks for one
 ; more contraction. The ordinary space budget bounds cyclic searches.
-(= (gslt:outgoing $sort $term)
-   (gslt:format "(focus {} (e. {}) (r. (@ (answer (@apply r unit)))))" $sort $term))
 (= (gslt:check-endpoint "=" $sort $a $b)
    (gslt:format "(await (check (= {} {})) (make (answer {})))" $a $b $b))
 (= (gslt:check-endpoint "~>" $sort $a $b)

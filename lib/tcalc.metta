@@ -24,6 +24,13 @@
 (= (tcalc:outcomes $program $profile)
    (function (chain (eval (__cetta_lib_tcalc_outcomes $program $profile)) $result (return $result))))
 
+; Explore with the atoms of STATE added to the program's initial atoms. Repeated
+; questions can share the parsed rules. Each starts a new search and budget.
+(: tcalc:outcomes-with (-> Atom %Undefined% Atom Atom))
+(: __cetta_lib_tcalc_outcomes_with (-> Atom Atom Atom Atom))
+(= (tcalc:outcomes-with $program $profile $state)
+   (function (chain (eval (__cetta_lib_tcalc_outcomes_with $program $profile $state)) $result (return $result))))
+
 ; Compile a regular token expression read by the language-definition
 ; library, or compare the complete words of two such expressions.
 (: tcalc:token-automaton (-> Atom Atom))

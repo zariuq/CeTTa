@@ -83,6 +83,8 @@
         (obligation "Reads the shape of the supplied term handle without changing the table or retaining a pointer."))
       (foreign tc_rigid_clash
         (obligation "Reads the term heads and applicable carrier laws. Retains no references."))
+      (foreign tc_positional_patterns (buffer 4)
+        (obligation "Inspects two terms for collection and cancellation laws. Updates the work allowance and retains no pointer."))
       (foreign tc_collection_pattern
         (obligation "Inspects the term and carrier declarations. Retains no pointer."))
       (foreign tc_collection_next (updates-record 0) (updates-field 1 choice) (nullable 5) (buffer 7) (buffer 8)

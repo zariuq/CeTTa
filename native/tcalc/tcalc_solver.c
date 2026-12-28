@@ -5542,6 +5542,9 @@ static uint32_t pc_size(const tr_ctx *c, tr_term t, u64map *memo) {
 /* A term the check reads: nothing left to perform, no text, within the check's steps. */
 static bool pc_shape(const tr_ctx *c, tr_term t) {
   if (!pc_is_normal(c, t) || pc_has_text(c, t)) return false;
+  /* hoSize follows one path. Each node on it contributes at most one
+   * plus its arity, already counted when the solver read that node. */
+  if (c->recorded <= PC_FUEL) return true;
   u64map memo = {0};
   bool ok = pc_size(c, t, &memo) <= PC_FUEL;
   u64map_free(&memo);

@@ -5,6 +5,8 @@
 (= (tcalc:load $path) (__cetta_lib_tcalc_load $path))
 (: tcalc:outcomes (-> Atom %Undefined% %Undefined%))
 (= (tcalc:outcomes $program $profile) (__cetta_lib_tcalc_outcomes $program $profile))
+(: tcalc:outcomes-with (-> Atom %Undefined% Atom %Undefined%))
+(= (tcalc:outcomes-with $program $profile $state) (__cetta_lib_tcalc_outcomes_with $program $profile $state))
 (: tcalc:token-automaton (-> Atom %Undefined%))
 (= (tcalc:token-automaton $pattern) (__cetta_lib_tcalc_token_automaton $pattern))
 (: tcalc:token-inclusion (-> Atom Atom %Undefined%))

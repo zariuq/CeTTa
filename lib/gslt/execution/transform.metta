@@ -3,6 +3,9 @@
 ; Two registrations would give two results even for a single program.
 !(import! &self tcalc)
 
+(= (gslt:outgoing $sort $term)
+   (format-args "(focus {} (e. {}) (r. (@ (answer (@apply r unit)))))" ($sort $term)))
+
 ; Observe a closed focus. A stuck choice of subterm does not establish
 ; normality. On every successful return, one branch records the source
 ; and another continues with the reduct. Both branches use the same space
@@ -12,17 +15,17 @@
           ($input (repr $term))
           ($again (gslt:outgoing $type "$next"))
           ($first (gslt:outgoing $type $input))
-          ($source (gslt:format
+          ($source (format-args
             "{}\n(transform follow (take (origin $s) (answer $next)) (make (origin $next) {}))\n(transform record (take (origin $s) (answer $next)) (make (moved $s)))\n(origin {})\n{}\n"
-            $text $again $input $first)))
+            ($text $again $input $first))))
      (gslt:focus-observations (gslt:tuple-list (tcalc:outcomes $source $profile)) LNil LNil)))
 (= (gslt:focus-successors $text $sort $term $profile)
-   (let $source (gslt:format "{}\n{}\n" $text (gslt:outgoing (repr $sort) (repr $term)))
-     (gslt:focus-observations (gslt:tuple-list (tcalc:outcomes $source $profile)) LNil LNil)))
+   (let $state ((focus $sort (e. $term) (r. (@ (answer (@apply r unit))))))
+     (gslt:focus-observations (gslt:tuple-list (tcalc:outcomes-with $text $profile $state)) LNil LNil)))
 (= (gslt:focus-observations LNil $points $moved) (unfinished LNil))
 (= (gslt:focus-observations (LCons $line $rest) $points $moved)
    (case $line
-     (((explored $_ $_1 (finished True) $_2)
+     (((explored $_ $_1 (finished true) $_2)
        (complete (gslt:dedup (gslt:filter-out (gslt:reverse $points) $moved))))
       ((outcome (moved $from)) (gslt:focus-observations $rest $points (LCons $from $moved)))
       ((outcome (answer $to)) (gslt:focus-observations $rest (LCons $to $points) $moved))

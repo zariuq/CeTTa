@@ -2136,8 +2136,9 @@ static bool unify(Explorer *x, TcTerm a, uint32_t abase, TcTerm b, uint32_t bbas
     Solver *s = &x->solver;
     TcTerms *terms = x->terms;
     s->unifications++;
-    if (scoped && !s->short_values && !tc_ground(terms, b) &&
-        tc_rigid_clash(terms, &x->program, a, b)) return false;
+    /* A closed subject may still be a lambda. Compare rigid constructors
+     * under matching binders before opening a scoped unification problem. */
+    if (scoped && !s->short_values && tc_rigid_clash(terms, &x->program, a, b)) return false;
     if (tc_flexible_patterns(terms) && a != b) {
         if (s->trail_len) {
             if (!tc_ground(terms, a)) a = resolve(terms, s, a, abase);
@@ -3057,6 +3058,16 @@ static TcSpelling product_names(Explorer *x, const TcStoredRule *r, const Occurr
         x->image ? x->image->port_names : 0, views);
 }
 
+/* A variable in head position can stand for a carrier. When there is no
+ * carrier on either side, positional matching already gives the only view.
+ * The probe is optional. If it runs out of room, use the general walk. */
+static bool positional_view(const Explorer *x, TcTerm a, TcTerm b) {
+    uint64_t room = x->budget.limit;
+    return !x->program.collections && !x->program.cancellation.outer &&
+           !tc_has_binding(x->terms, a) && !tc_has_binding(x->terms, b) &&
+           tc_positional_patterns(x->terms, &x->program, a, b, &room) == TC_DECIDED_ADMITTED;
+}
+
 /* Substitution and normalization have already determined the result.
  * Follow the same selected occurrences for display purposes only. */
 static bool append_product(Explorer *x, uint32_t rule_idx, const TcStoredRule *r, const Occurrence *pick,
@@ -3078,7 +3089,7 @@ static bool append_product(Explorer *x, uint32_t rule_idx, const TcStoredRule *r
                                   x->selection_view + 2 * (size_t)start);
         if (x->terms->failed) return false;
     }
-    if (r->assembles || (!r->contextual && x->program.collections)) {
+    if ((r->assembles && !positional_view(x, made, made)) || (!r->contextual && x->program.collections)) {
         uint64_t before = x->budget.limit - x->budget.spent, left = before;
         TcDecision status = tc_normalize_presented(x->terms, made, true, &x->program, &made, &style, &left);
         x->budget.spent += before - left;
@@ -4628,6 +4639,11 @@ static bool plan_probe(Explorer *x, const PlanRun *run, uint32_t k) {
 /* Enumerate the collection views also used for a contextual redex.
  * The ordinary scoped unifier decides each view and owns its bindings. */
 static TcDecision member_view(Explorer *x, TcCollectionSearch *search, TcTerm pattern, TcTerm subject, TcTerm *view) {
+    if (!search->advance && positional_view(x, pattern, subject)) {
+        *view = subject;
+        search->advance = true;
+        return TC_DECIDED_ADMITTED;
+    }
     uint64_t before = x->budget.limit - x->budget.spent, left = before;
     TcDecision status = tc_collection_next(x->terms, search, pattern, subject, &x->program, NULL, 0, view, &left);
     x->budget.spent += before - left;

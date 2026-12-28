@@ -7,6 +7,7 @@
  *                                          per interpretation its line, then
  *                                          (outcome ATOM ...), (ambiguous ...) and
  *                                          (explored ...)
+ *   (tcalc:outcomes-with PROGRAM PROFILE STATE)  a run with extra initial atoms
  *   (tcalc:step PROGRAM PROFILE STATE)     one step from a state, an expression of
  *                                          atoms: (successor ATOM ...) per state reached
  *   (tcalc:query PROGRAM PROFILE PATTERN)  in each outcome, the atoms a read of
@@ -4855,6 +4856,7 @@ static void tcalc_eval_interpreter_fallback(Space *target, Arena *a, Atom *call,
 typedef enum {
     OP_LOAD,
     OP_OUTCOMES,
+    OP_OUTCOMES_WITH,
     OP_STEP,
     OP_QUERY,
     OP_COLLECTION_ORDER,
@@ -5280,6 +5282,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     uint32_t arity;
     if (strcmp(name, "load") == 0) op = OP_LOAD, arity = 1;
     else if (strcmp(name, "outcomes") == 0) op = OP_OUTCOMES, arity = 2;
+    else if (strcmp(name, "outcomes_with") == 0) op = OP_OUTCOMES_WITH, arity = 3;
     else if (strcmp(name, "step") == 0) op = OP_STEP, arity = 3;
     else if (strcmp(name, "query") == 0) op = OP_QUERY, arity = 3;
     else if (strcmp(name, "collection_order") == 0) op = OP_COLLECTION_ORDER, arity = 2;
@@ -5475,8 +5478,10 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
         *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
         return true;
     }
-    if (op == OP_STEP && args[2]->kind != ATOM_EXPR) {
-        snprintf(message, sizeof message, "tcalc:step takes a state, an expression of atoms");
+    bool from_state = op == OP_STEP || op == OP_OUTCOMES_WITH;
+    if (from_state && args[2]->kind != ATOM_EXPR) {
+        snprintf(message, sizeof message, "tcalc:%s takes a state, an expression of atoms",
+                 op == OP_STEP ? "step" : "outcomes-with");
         *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
         return true;
     }
@@ -5484,7 +5489,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     char *printed = program_text ? NULL : lines_of(args[0], false, &program_length, message, sizeof message);
     const char *program = program_text ? args[0]->ground.sval : printed;
     if (program_text) program_length = args[0]->ground.slen;
-    char *third = op == OP_STEP ? lines_of(args[2], true, &third_length, message, sizeof message)
+    char *third = from_state ? lines_of(args[2], true, &third_length, message, sizeof message)
                 : op == OP_QUERY ? text_of(args[2], &third_length, message, sizeof message) : NULL;
     const char *profile = args[1]->ground.sval;
     char *result_text = NULL, *error_text = NULL;
@@ -5495,17 +5500,14 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     if (program && result && error && (op == OP_OUTCOMES || third)) {
         if (op == OP_OUTCOMES)
             status = tcalc_run_text(program, program_length, "tcalc", profile, result, error);
-        else if (op == OP_STEP) {
+        else if (from_state) {
             /* Take the slot, not the cache lock. Overlapping callers have
              * independent term pools and never wait for another search. */
             TcalcSpaceCache *cache = program_text ? tcalc_space_cache_get(ctx) : NULL;
-            if (cache) {
-                TcalcStepProgram *step = atomic_exchange(&cache->step, NULL);
-                status = tcalc_step_reuse(&step, program, program_length, third, third_length, profile, result, error);
-                if (step) tcalc_step_free(atomic_exchange(&cache->step, step));
-            } else {
-                status = tcalc_step_text(program, program_length, third, third_length, profile, result, error);
-            }
+            TcalcStepProgram *step = cache ? atomic_exchange(&cache->step, NULL) : NULL;
+            status = (op == OP_STEP ? tcalc_step_reuse : tcalc_outcomes_with)(
+                cache ? &step : NULL, program, program_length, third, third_length, profile, result, error);
+            if (step) tcalc_step_free(atomic_exchange(&cache->step, step));
         } else
             status = tcalc_query_text(program, program_length, third, third_length, profile, result, error);
     }

@@ -749,8 +749,8 @@ static TcTerm eval_apply_pending(TcTerms *terms, TcTerm fn, const DisplayArgs *a
 
 static TcTerm eval_origin_term(TcTerms *terms, NameOrigin origin, const DisplayArgs *args, uint32_t level) {
     if (level == TC_RULE_DEPTH || !origin.term) return 0;
-    if (!args && !origin.scope && !origin.locals && tc_fixed_form(terms, origin.term))
-        return origin.term;
+    /* A fixed subtree cannot refer to an enclosing scope or local slot. */
+    if (!args && tc_fixed_form(terms, origin.term)) return origin.term;
     if (origin.locals && tc_kind(terms, origin.term) == TC_LOCAL) {
         uint32_t slot = tc_index(terms, origin.term);
         if (slot >= origin.locals->size) return 0;
