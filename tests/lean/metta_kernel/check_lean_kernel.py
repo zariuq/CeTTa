@@ -1,10 +1,13 @@
 """Tests of the Lean kernel in MeTTa, lib/lean_kernel.metta, and of its driver, lib/lean_check.metta.
 
     check_lean_kernel.py CETTA                     all tests: lean_kernel_*.metta, lean_check_*.metta, lean_search_*.metta
+    check_lean_kernel.py CETTA --editions          require derivability decisions and also show procedural agreement
+    check_lean_kernel.py CETTA --editions stock    additionally require the recorded procedural verdicts
     check_lean_kernel.py CETTA --broken            check each mutation by a counterexample, a source check or an explicit equivalence control
     check_lean_kernel.py CETTA --model PETTARUN    recorded messages to the kernel, and whole runs of the driver, on the model of
                                                    MeTTa and on CeTTa
-    check_lean_kernel.py CETTA --arena DIR         check and replay good/ and bad/ exports, including incomplete proof attempts
+    check_lean_kernel.py CETTA --arena DIR         require verification of good/ and nonacceptance of bad/ after replay
+    add --require-refusal to --arena DIR          require an explicit replayed refusal for every bad/ file
     check_lean_kernel.py CETTA --export FILE ..    exports, decided with the proofs of the search; then what the search said is
                                                    replayed by the kernel and the driver alone, which must give the same verdict
 
@@ -13,6 +16,7 @@ What can be seen in the text alone is checked by check_lean_text.py.
 The faults of --broken are made from the text: one condition is left out, or something that is computed is changed a little (a
 scope, a comparison, a number, a level), or a space or a cell is not emptied at the start."""
 import argparse
+from collections import Counter
 import concurrent.futures
 import json
 from pathlib import Path
@@ -41,9 +45,15 @@ SAME_RESULT = {
     ('kernel:byte-library', '(kernel:constant $ctor): $ctor may be another'),
     ('kernel:larger', '(< $a $b): the other comparison'),
     ('kernel:do AtLeast', '(<= $k $m): the other comparison'),
+    # same-joins depends only on the two levels. In a split branch it
+    # already returned false on these very arguments. Repeating that
+    # question under nonempty signs can only repeat the same answer.
+    ('kernel:same-split', 'not asked: (== $signs ())'),
     ('kernel:change Close', '(<= $n $m): the other comparison'),
     ('kernel:change Put', '(<= $n $m): the other comparison'),
     ('kernel:value', '(< $m $n): the other comparison'),
+    # Both branches of truncated subtraction give zero at equality.
+    ('kernel:literal-disagrees', '(< $u $v): the other comparison'),
     # At exactly the magnitude length the natural shift already gives zero.
     # Book.Arithmetic.shift_boundary proves the two answers agree.
     ('kernel:value', '(<= (integer:bit-length $m) $n): the other comparison'),
@@ -162,6 +172,8 @@ OTHER_FAULTS = [
     ('lean_kernel', 'kernel:value', 'or in place of and', '(integer:and $m $n)', '(integer:or $m $n)'),
     ('lean_kernel', 'kernel:value', 'xor in place of or', '(integer:or $m $n)', '(integer:xor $m $n)'),
     ('lean_kernel', 'kernel:value', 'and in place of xor', '(integer:xor $m $n)', '(integer:and $m $n)'),
+    ('lean_kernel', 'kernel:shift-at-width', 'ignore the requested width',
+     '(== (+ (integer:bit-length $d) $n) $width)', 'true'),
     ('lean_kernel', 'kernel:value', 'shift left the wrong way',
      '(integer:shift-left $m $n)', '(integer:shift-right $m $n)'),
     ('lean_kernel', 'kernel:value', 'shift right the wrong way',
@@ -423,17 +435,17 @@ def unbound_uses(path, source):
 
 
 MINIMUM = {
-    'lean_kernel_bytes': 50, 'lean_kernel_permissions': 46,
+    'lean_kernel_bytes': 50, 'lean_kernel_permissions': 63,
     'lean_kernel_numeric_inputs': 40, 'lean_kernel_parameter_binding': 4,
     'lean_kernel_universe_names': 22, 'lean_kernel_parameter_scope': 10,
-    'lean_kernel_admission': 15, 'lean_kernel_restart': 3, 'lean_check_messages': 4,
-    'lean_kernel_axioms': 1, 'lean_kernel_blocks': 96, 'lean_kernel_declarations': 49, 'lean_kernel_deferred': 22,
-    'lean_kernel_forged': 49, 'lean_kernel_lets': 1, 'lean_kernel_levels': 4,
-    'lean_kernel_library': 84, 'lean_kernel_literals': 65, 'lean_kernel_nested': 1,
-    'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_rules': 93,
+    'lean_kernel_admission': 17, 'lean_kernel_restart': 8, 'lean_check_messages': 35,
+    'lean_kernel_axioms': 1, 'lean_kernel_blocks': 104, 'lean_kernel_declarations': 76, 'lean_kernel_deferred': 22,
+    'lean_kernel_forged': 49, 'lean_kernel_lets': 1, 'lean_kernel_levels': 13,
+    'lean_kernel_library': 84, 'lean_kernel_literals': 271, 'lean_kernel_nested': 1,
+    'lean_kernel_numbers': 967, 'lean_kernel_records': 43, 'lean_kernel_refutations': 149, 'lean_kernel_rules': 93,
     'lean_kernel_scopes': 29, 'lean_kernel_small': 1, 'lean_kernel_structures': 68,
-    'lean_kernel_terms': 506, 'lean_kernel_warm': 18, 'lean_check_boundary': 72,
-    'lean_check_reading': 81, 'lean_search_data': 12,
+    'lean_kernel_terms': 506, 'lean_kernel_warm': 18, 'lean_check_boundary': 77,
+    'lean_check_reading': 81, 'lean_search_data': 15,
 }
 
 
@@ -671,8 +683,8 @@ def release_round_trips(cetta):
             print(f'{release}: exact assumptions and replay, changed theorem unproved', flush=True)
 
 
-def check_export(cetta, path, expected, timeout, work):
-    """Keep the proof on disk. A second PeTTa process reads it without the finder."""
+def check_export(cetta, path, timeout, work):
+    """Return a verdict only after a second PeTTa process reproduces it without the finder."""
     source = json.dumps(str(path.resolve(strict=True)), ensure_ascii=False)
     with tempfile.TemporaryDirectory() as folder:
         proof = Path(folder) / 'witnesses'
@@ -685,41 +697,67 @@ def check_export(cetta, path, expected, timeout, work):
             for line in stream:
                 previous, last = last, line.rstrip(b'\r\n')
         message = last.decode('utf-8', errors='replace')
-        if result.returncode == 0:
-            accepted = re.fullmatch(rb'\(Verified [1-9][0-9]*(?: \(Assuming .+\))?\)', last)
-            if not accepted:
-                return False, f'missing verification: {message[:200]}'
-        elif not ((result.returncode == 1 and last.startswith(b'(Refused ') and
-                   not last.startswith(b'(Refused 0 (Unread ')) or
-                  (result.returncode == 2 and last.startswith(b'(Unproved '))):
-            return False, f'incomplete search (exit {result.returncode}): {message[:200]}'
+        if result.returncode == 0 and re.fullmatch(rb'\(Verified [1-9][0-9]*(?: \(Assuming .+\))?\)', last):
+            outcome = 'Verified'
+        elif result.returncode == 1 and re.fullmatch(
+                rb'\(Refused [0-9]+ (?:End|InvalidUtf8|\(InvalidUtf8 [0-9]+\)|".*")\)', last):
+            outcome = 'Refused'
+        elif result.returncode == 2 and re.fullmatch(rb'\(Unproved [0-9]+ "[^"]+" .+\)', last):
+            outcome = 'Unproved'
+        else:
+            return 'Error', f'incomplete search (exit {result.returncode}): {message[:200]}', None
 
         witness = json.dumps(str(proof), ensure_ascii=False)
         replay = f'!(import! &self "lib/lean_check.metta") !(check:main {source} {witness})'
         checked = subprocess.run([*command, replay], cwd=ROOT, timeout=timeout, stdout=subprocess.PIPE)
         if checked.returncode != result.returncode or checked.stdout.splitlines() != [last]:
-            return False, f'replay differed: {message[:200]} vs {checked.stdout[-200:]!r}'
-        if result.returncode == 2 and previous.startswith(b'(Stopped '):
-            message += ' ' + previous.decode('utf-8', errors='replace')
-        return (result.returncode == 0) == expected, message
+            return 'Error', f'replay differed: {message[:200]} vs {checked.stdout[-200:]!r}', None
+        # Only the finder reports the phase. It cannot certify a refusal.
+        phase = None
+        if outcome == 'Unproved':
+            stopped = re.fullmatch(rb'\(Stopped "([a-z-]+)"\)', previous)
+            phase = stopped[1].decode() if stopped else 'unreported'
+            if stopped:
+                message += ' ' + previous.decode()
+        return outcome, message, phase
 
 
-def exports(cetta, paths, timeout):
-    passed = unproved = limited = 0
+def exports(cetta, paths, timeout, require_refusal=False, procedural=None, require_procedural=False):
+    counts = {True: Counter(), False: Counter()}
+    phases = {True: Counter(), False: Counter()}
+    matched = procedure = 0
     for path, expected, work in paths:
         try:
-            ok, message = check_export(cetta, path, expected, timeout, work)
+            outcome, message, phase = check_export(cetta, path, timeout, work)
         except subprocess.TimeoutExpired:
-            ok, message = False, 'timed out'
-        passed += int(ok)
-        if ok and message.startswith('(Unproved '):
-            unproved += 1
-            limited += int(message.endswith('(Stopped "work-limit")'))
-        print(f'{"PASS" if ok else "FAIL"} {path} (work {work}): {message}', flush=True)
-    print(f'{passed}/{len(paths)} export verdicts matched and replayed')
-    if unproved:
-        print(f'Negative cases left unproved = {unproved}, including {limited} at the search work limit')
-    return passed == len(paths)
+            outcome, message, phase = 'Timeout', 'timed out', None
+        counts[expected][outcome] += 1
+        if phase:
+            phases[expected][phase] += 1
+        ok = outcome == ('Verified' if expected else 'Refused')
+        matched += int(ok)
+        if procedural is not None:
+            agrees = outcome == ('Verified' if procedural[path] else 'Refused')
+            procedure += int(agrees)
+            if not agrees:
+                print(f'PROCEDURE {path.name} expected {"Verified" if procedural[path] else "Refused"}, got {outcome}')
+        label = 'OPEN' if outcome == 'Unproved' else ('PASS' if ok else 'FAIL')
+        print(f'{label} {path} (work {work}): {message}', flush=True)
+    for expected, category in ((True, 'Positive'), (False, 'Negative')):
+        if counts[expected]:
+            print(category, ', '.join(f'{name}={counts[expected][name]}'
+                                      for name in ('Verified', 'Refused', 'Unproved', 'Timeout', 'Error')))
+        if phases[expected]:
+            print(category, 'search stops', ', '.join(f'{name}={n}' for name, n in sorted(phases[expected].items())))
+    print(f'{matched}/{len(paths)} explicit verdicts matched and replayed')
+    if procedural is not None:
+        print(f'{procedure}/{len(paths)} recorded procedural verdicts matched and replayed')
+        if require_procedural and procedure != len(paths):
+            return False
+    if not require_refusal and counts[False]['Unproved']:
+        print('The nonacceptance check allows open negative cases. Use --require-refusal for explicit decisions.')
+        return matched + counts[False]['Unproved'] == len(paths)
+    return matched == len(paths)
 
 
 def arena_cases(folder, work, extra):
@@ -747,14 +785,45 @@ def arena_cases(folder, work, extra):
     return cases
 
 
+def editions(cetta, timeout, work, contract):
+    """Report both contracts on identical bytes, with a fresh evidence reader.
+
+    The native and generated proof gates use version_cases(derivable=True).
+    An edition's deterministic search can miss a valid derivation.
+    """
+    sys.path.insert(0, str(ROOT / 'tests' / 'lean'))
+    from check_kernel import version_cases
+
+    with tempfile.TemporaryDirectory() as folder:
+        paths, procedural = [], {}
+        cases = zip(version_cases(derivable=True), version_cases(), strict=True)
+        for i, ((label, data, good), (title, raw, expected)) in enumerate(cases):
+            if (title, raw) != (label, data):
+                raise ValueError(f'procedure and derivability inputs differ for {label}')
+            path = Path(folder) / f'{i:03d}.ndjson'
+            path.write_bytes(data)
+            print(f'{path.name} {label}')
+            procedural[path] = expected
+            paths.append((path, good, work))
+        if {expected for _, expected, _ in paths} != {False, True}:
+            raise ValueError('expected positive and negative edition controls')
+        print('Checking derivability with independent replay')
+        return exports(cetta, paths, timeout, require_refusal=True, procedural=procedural,
+                       require_procedural=contract == 'stock')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('cetta', type=Path)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--editions', nargs='?', choices=('derivable', 'stock'), const='derivable',
+                      help='check derivability and report procedural agreement, requiring both for stock')
     mode.add_argument('--arena', type=Path, help='directory containing good/ and bad/ export suites')
     mode.add_argument('--broken', nargs='?', const='', choices=['', 'lean_kernel', 'lean_check'])
     mode.add_argument('--model', type=Path, metavar='PETTARUN')
     mode.add_argument('--export', nargs='+', type=Path, metavar='FILE')
+    parser.add_argument('--require-refusal', action='store_true',
+                        help='fail --arena on any Unproved negative, even when replay agrees')
     parser.add_argument('--jobs', type=int, default=4)
     parser.add_argument('--timeout', type=float, help='seconds per individual test process')
     parser.add_argument('--work', type=int, help='search allowance per question for --export or --arena (default 155000)')
@@ -765,22 +834,26 @@ def main():
         parser.error('--jobs must be positive')
     if args.timeout is not None and not 0 < args.timeout < float('inf'):
         parser.error('--timeout must be positive and finite')
-    if args.work is not None and (args.work < 1 or not (args.arena or args.export)):
-        parser.error('--work requires a positive integer and either --export or --arena')
+    if args.work is not None and (args.work < 1 or not (args.arena or args.export or args.editions)):
+        parser.error('--work requires a positive integer and --export, --arena or --editions')
     if args.work_for and not args.arena:
         parser.error('--work-for requires --arena')
+    if args.require_refusal and not args.arena:
+        parser.error('--require-refusal requires --arena')
     work = args.work or 155000
     cetta = args.cetta.resolve(strict=True)
     if args.broken is not None:
         return not broken(cetta, args.jobs, args.broken, args.timeout)
     if args.model:
         return not on_the_model(cetta, args.model.resolve(strict=True))
+    if args.editions:
+        return not editions(cetta, args.timeout, work, args.editions)
     if args.arena:
         try:
             cases = arena_cases(args.arena, work, args.work_for)
         except ValueError as exc:
             parser.error(str(exc))
-        return not exports(cetta, cases, args.timeout)
+        return not exports(cetta, cases, args.timeout, args.require_refusal)
     if args.export:
         return not exports(cetta, [(f, True, work) for f in args.export], args.timeout)
     release_round_trips(cetta)

@@ -34,12 +34,17 @@ static void hide_names(uint32_t *level, uint32_t from, uint32_t to, uint32_t *sh
  * Recreate the very same visible levels as a new rule at this call. */
 static bool open_scope(run *r, frame *f, const request *called, uint32_t first,
                        uint32_t top, uint32_t locals) {
-  uint32_t base = tr_names(r->snapshot), count = top - base;
+  uint32_t base = tr_names(r->snapshot), count = top - base, unknowns = called->unknowns;
   f->world = tr_state_fork_frame(r->snapshot);
-  tr_firing extend = {.locals = locals, .fresh = count};
-  tr_result opened = {.locals = f->locals};
+  tr_firing extend = {.locals = unknowns + locals, .fresh = count};
+  tr_result opened = {.locals = unknowns ? resize(NULL, (size_t)unknowns + locals, sizeof *opened.locals) : f->locals};
   f->first_name = first;
-  if (!f->world || !admit(r, f, &extend, NULL, &opened)) return false;
+  bool open = f->world && admit(r, f, &extend, NULL, &opened);
+  if (unknowns) {
+    if (open && locals) memcpy(f->locals, opened.locals + unknowns, locals * sizeof *f->locals);
+    free(opened.locals);
+  }
+  if (!open) return false;
   if (!count) return true;
   /* A numeric name may lie in the arena without belonging to this scope. */
   uint32_t *level = tr_state_open_name_levels(f->world, base, count);
@@ -85,6 +90,11 @@ static bool tell_values(run *r, frame *f, const tr_term *values) {
   return told;
 }
 
+static void open_unknowns(run *r, frame *f, const request *q);
+
+/* The number of the variable that is its first local, in a frame with a world. */
+static uint32_t first_local(const run *r, const frame *f) { return tr_vars(r->snapshot) + question_of(f)->unknowns; }
+
 /* Give the frame a world. In an EACH goal the present member stands in the
  * place of its local, until the goal ends. */
 static bool open_world(run *r, frame *f) {
@@ -106,6 +116,7 @@ static bool open_world(run *r, frame *f) {
     uint32_t level = depth && depth <= f->prefix ? f->first_name - base + depth : called->names - base;
     tr_state_set_var_level(f->world, tr_term_index(tr_state_ctx(f->world), f->locals[i]), r->root_level + level);
   }
+  if (open && called->goal) open_unknowns(r, f, called);
   if (!open || !tell_values(r, f, values)) {
     /* no memory for it: the values stay as they are */
     tr_state_free(f->world);
@@ -124,20 +135,26 @@ static bool open_world(run *r, frame *f) {
   return true;
 }
 
+/* Another term can have the number of one that is gone. */
+static void index_collected(TcTermReader *reader) {
+  TcInferenceIndex *x = (TcInferenceIndex *)reader;
+  if (x->closed) tc_closed_clear(x->closed);
+  free_stack_program(x->stack);
+  x->stack = NULL;
+  if (x->conclusions) tc_conclusions_forget(x->conclusions);
+  let_go_of_contexts(x);
+}
+
 /* What is known of closed terms, for all runs over a list of inferences with one table of terms. NULL where terms
  * are not compared as they are written. */
 static TcClosed *closed_terms(TcInferenceIndex *x, const tr_state *snapshot) {
-  if (!free_comparison(snapshot)) return NULL;
   tr_ctx *ctx = tr_state_ctx(snapshot);
-  uint64_t collections = tr_ctx_table(ctx)->collections;
-  if (!x->closed) x->closed = tc_closed_new(ctx);
-  else if (x->collections != collections) { /* another term can have the number of one that is gone */
-    tc_closed_clear(x->closed);
-    free_stack_program(x->stack);
-    x->stack = NULL;
-    if (x->conclusions) tc_conclusions_forget(x->conclusions);
+  if (!x->terms) {
+    x->terms = tr_ctx_table(ctx);
+    tc_add_reader(x->terms, &x->reader, index_collected);
   }
-  x->collections = collections;
+  if (!free_comparison(snapshot)) return NULL;
+  if (!x->closed) x->closed = tc_closed_new(ctx);
   return x->closed;
 }
 

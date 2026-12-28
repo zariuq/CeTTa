@@ -12,20 +12,30 @@
  * of a derivation they are written when the queue takes an answer (step_of).
  *
  * The stack decides only what it can decide in this way. It leaves its
- * questions to the queue when it meets a question that is open, on the stack
- * itself or in the queue, when an inference needs more than matching, when the
- * try of one that has an allowance is over (try_limit), and when it has
- * used up its share (within_share). The queue begins with the outermost
- * one of them, and what has ended is known. So nothing is ever concluded from a
- * question that is open: no refusal rests on one. Each question is left to the
- * queue once at most, and the queue then does no less for it than the stack
- * had done.
+ * questions to the queue when it meets a question that is open there, when an
+ * inference needs more than matching, when the try of one that has an allowance
+ * is over (try_limit), and when it has used up its share (within_share). The
+ * queue begins with the outermost one of them, and what has ended is known. Each
+ * question is left to the queue once at most, and the queue then does no less for
+ * it than the stack had done. Beside that the stack tries some questions of the
+ * queue once more (try_in_order).
+ *
+ * An inference can also ask a question that is open further down on the stack and
+ * has no answer so far. It gets none now: an answer that is derived by way of
+ * itself has a shorter derivation, too, which another inference gives. So the next
+ * inference has its turn. If none gives an answer, its question leans on the open
+ * one and has not ended yet, nor have those that ask it and find no answer either.
+ * All of them end together with the open one, when no inference gives that one an
+ * answer. If it gets one, those that have leaned on it are given back, and whoever
+ * asks them again gets their answers from this one. So no refusal rests on a
+ * question that is open.
  *
  * What has ended is answered as the inferences say, with nothing too much and
  * nothing missing. An answer is kept when an inference gives it from kept
  * answers, so it is derived. A question ends without `partial` and `doubt` when
  * each inference that agrees with it has been tried with all answers of the
- * questions that it asks, and these have ended in the same way. So the questions
+ * questions that it asks, and these have ended in the same way, before it or
+ * together with it. So the questions
  * without the two marks are a table that the inferences do not lead out of, and
  * such a table has every answer that is derived: kept_iff_derives, in
  * Mettapedia/GSLT/Compilation/Hosting/Premises/WellModedInferences.lean. The
@@ -38,23 +48,35 @@
 #define ASSUMED (UINT32_C(1) << 31)
 /* The same, with a place that no assumption has: the answer is computed. */
 #define COMPUTED UINT32_MAX
+/* To make so many bytes of terms is about as much work as one unit. */
+#define BYTES_OF_UNIT 16
 
 typedef struct {
   uint32_t judgment;
   tr_term input;
   uint32_t context;               /* the number of its assumptions */
   uint32_t names;                 /* it has the names below this one, and its inferences open the next ones */
-  uint32_t first, last;           /* its answers, counted from one, or zero */
+  uint32_t first;                 /* its answers, counted from one, or zero */
+  union {
+    uint32_t last;                /* of them */
+    uint32_t place;               /* without answers: where it is on the stack while it is open there, or in `leaning` */
+  };
   uint32_t request;               /* the same question in the queue, counted from one, once it is there */
   bool ended;                     /* if not, it is on the stack or left to the queue */
-  bool given_back;                /* or this: it is as if nobody had asked it */
+  bool given_back;                /* or this: it is as if nobody had asked it (end_try, keep_sample) */
   bool wants_first;
+  bool leaning : 1;               /* neither: it leans on one that is open on the stack */
   bool by_inferences : 1, answered : 1, partial : 1, doubt : 1; /* as in a request */
+  bool passing : 1;               /* its answers are not kept: it rests on one of the queue, or on a first answer that
+                                   * depends on which question was open */
+  uint32_t units;                 /* it took so many, without those of other questions */
+  uint32_t work;                  /* with its terms (BYTES_OF_UNIT), or it stands for so much work of others (keep_sample) */
 } stack_question;
 
-/* What an inference cites or reads at a goal: an answer with the names under which it is cited, or an atom. */
+/* What an inference cites or reads at a goal: an answer with the names under which it is cited, or an atom. The number of
+ * the answer is only right as long as nothing is dropped, so what is asked later stands beside it. */
 typedef union {
-  struct { uint32_t answer; TcNumberSet names; } cited;
+  struct { uint32_t answer : 31, on_absence : 1; TcNumberSet names; } cited;
   tr_occ read;
 } stack_use;
 
@@ -84,9 +106,21 @@ typedef struct {
   size_t values, uses, choices; /* where its own begin */
   size_t units;                 /* it has used, without the questions that it has asked */
   size_t limit;                 /* with so many units left the try of its inference is over, or that of one further down */
+  size_t leans_on;              /* the lowest frame whose question it needs, or NO_FRAME */
+  size_t groups;                /* so many groups of `leaning` are older */
   bool begun;                   /* its assumptions have answered it */
+  bool needed;                  /* an inference further up has asked its question, and got no answer */
   bool formed;                  /* the text of the inference shows that it keeps the sorts */
 } stack_frame;
+
+#define NO_FRAME SIZE_MAX
+
+/* Questions that lean end together. */
+typedef struct {
+  size_t first;        /* its questions are those in `leaning` from here up to the next group */
+  size_t on;           /* the lowest frame whose question they need */
+  bool doubt, passing; /* one of them has this mark */
+} stack_group;
 
 /* A goal that can hold in another way: with the next answer, or with the next atom. */
 typedef struct {
@@ -119,6 +153,14 @@ typedef struct stack_program {
   size_t ngoals, goal_cap;
 } stack_program;
 
+/* What there was when the call began, or for the units: when it dropped something last. */
+typedef struct {
+  TcTermsMark terms;
+  size_t questions, answers, contexts;
+  size_t size;  /* in bytes */
+  size_t spent; /* units */
+} call_start;
+
 typedef struct answer_stack {
   stack_question *questions;
   size_t nquestions, question_cap;
@@ -140,9 +182,19 @@ typedef struct answer_stack {
   size_t nmade, made_cap;
   uint32_t *todo;
   size_t ntodo, todo_cap;
-  /* Units: as many were left when the stack was made, and when it began last. It has used `lost` for questions that it
-   * has left. At `look` it finds out whether it can go on. */
+  uint32_t *leaning; /* the questions that lean, in the order in which they had their last inference */
+  size_t nleaning, leaning_cap;
+  stack_group *groups;
+  size_t ngroups, group_cap;
+  /* Units: as many were left when the stack was made and when it began last, both with those that came back since
+   * (give_back). It has used `lost` for questions that it has left. When it has used `look` units since it began it finds
+   * out whether it can go on. */
   size_t units, begun, lost, look;
+  size_t until; /* a try in the plain order (try_in_order) is over with so many units left, or zero: this is none */
+  size_t size;   /* the bytes of the table when a question ended last */
+  call_start call;
+  size_t full;   /* with so many bytes the call drops terms while it is open */
+  uint64_t kept; /* see kept_for */
 } answer_stack;
 
 typedef enum {
@@ -158,6 +210,18 @@ static stack_outcome outcome_of(TcClosedAnswer answer) {
 }
 
 static stack_frame *top_frame(answer_stack *s) { return &s->frames[s->nframes - 1]; }
+
+/* So many units the run has used since it has a stack. This never gets less. */
+static size_t units_spent(const run *r) { return r->stack->units - r->work; }
+
+/* Whether more than half of them, but for a few, were for questions that were left or given back. A try in the plain
+ * order has a limit of its own. */
+static bool wasteful(const run *r) {
+  return !r->stack->until && r->stack->lost > units_spent(r) - r->stack->lost + 1024;
+}
+
+/* What has been spent since so many were left is of the question on top. */
+static void count_units(run *r, size_t left) { top_frame(r->stack)->units += left - r->work; }
 
 static const tc_context *context_on_stack(const run *r, const stack_question *q) {
   return numbered_context(r->contexts, q->context);
@@ -315,7 +379,7 @@ static stack_outcome next_agreeing(run *r, stack_frame *f, size_t values) {
   while (f->next < f->ncandidates) {
     f->rule = f->candidates[f->next++];
     const tc_call_rule *rule = &r->rules[f->rule - 1];
-    if (ends_at_once(r, context, rule)) continue;
+    if (ends_at_once(r, context, rule, q->input)) continue;
     const stack_inference *i = read_for_stack(r, f->rule - 1);
     if (i->state == FOR_QUEUE) {
       if (operations_differ(r, rule->input, read_term(r->contexts, q->input))) continue;
@@ -350,7 +414,7 @@ static void add_answer(run *r, stack_question *q, stack_answer made, stack_proof
   if (r->keeps_steps) PUSH(s->proofs, s->nproofs, s->proof_cap, proof);
   if (s->nanswers >= BY_STACK) tc_out_of_memory();
   uint32_t number = (uint32_t)s->nanswers;
-  if (q->last) s->answers[q->last - 1].next = number & (BY_STACK - 1);
+  if (q->first) s->answers[q->last - 1].next = number & (BY_STACK - 1);
   else q->first = number;
   q->last = number;
 }
@@ -365,7 +429,7 @@ static bool absence_on_stack(run *r, const stack_frame *f) {
   for (size_t i = 0; i < rule->ngoals; ++i) {
     const tc_call_goal *g = &rule->goals[i];
     if (g->kind == TC_CALL_ABSENT || g->kind == TC_CALL_EMPTY) return true;
-    if (g->kind == TC_CALL_PREMISE && s->answers[use->cited.answer - 1].on_absence) return true;
+    if (g->kind == TC_CALL_PREMISE && use->cited.on_absence) return true;
     use += g->kind == TC_CALL_PREMISE || g->kind == TC_CALL_READ;
   }
   return false;
@@ -394,7 +458,9 @@ static stack_outcome keep_answer(run *r, tr_term output, uint32_t by, bool more)
   if (many && !tc_triple_put(&r->outputs, f->question | BY_STACK, output, ANYTHING, (uint32_t)s->nanswers)) tc_out_of_memory();
   for (size_t i = f->uses; r->keeps_steps && i < s->nfound; ++i) PUSH(s->uses, s->nuses, s->use_cap, s->found[i]);
   bool nothing = r->views.nothing && output == r->views.nothing;
-  if (!q->wants_first && !nothing) return MISSES;
+  /* an inference that has got no answer could go on with this one */
+  if (!q->wants_first && !nothing) return f->needed ? STUCK : MISSES;
+  more |= f->leans_on != NO_FRAME;
   if (!nothing && !more && !q->doubt) {
     /* another one can come, from an inference that has not had its turn */
     stack_outcome other = pay_here(r) ? another_agrees(r, f) : STUCK;
@@ -426,12 +492,13 @@ static stack_outcome compute_on_stack(run *r) {
   answer_stack *s = r->stack;
   stack_frame *f = top_frame(s);
   stack_question *q = &s->questions[f->question - 1];
-  if (q->by_inferences || !computes_under(r, q->judgment, context_on_stack(r, q)->facts)) return MISSES;
-  size_t before = r->work;
+  if (q->by_inferences || !computes_under(r, q->judgment, context_on_stack(r, q))) return MISSES;
+  size_t left = r->work;
   tr_term output;
   tr_verdict found = r->views.computed(r->views.data, q->judgment, read_term(r->contexts, q->input), &r->work, &output);
-  f->units += before - r->work;
+  count_units(r, left);
   if (found == TR_NO_VERDICT) return MISSES;
+  r->index->kept.computed = true;
   if (found == TR_BUDGET_EXHAUSTED) {
     note_limit(r);
     q->doubt = true;
@@ -443,12 +510,148 @@ static stack_outcome compute_on_stack(run *r) {
   return ENDS;
 }
 
-static void end_question(answer_stack *s) {
-  const stack_frame *f = &s->frames[--s->nframes];
-  s->questions[f->question - 1].ended = true;
+/* Whether this run takes and leaves answers. Another one over the same inferences can have begun since, with a store of
+ * its own: then the answers are for that one. */
+static bool keeps_answers(const run *r) { return r->stack->kept && r->stack->kept == r->index->kept.changes; }
+
+/* What this question, which has ended, leaves for the next runs. */
+static void leave_answer(run *r, const stack_question *q) {
+  if (!keeps_answers(r) || q->passing || q->first != q->last || r->index->of[q->judgment].whole ||
+      (q->answered ? q->partial && !r->views.first : q->doubt)) return;
+  put_kept(&r->index->kept, (kept_answer){
+    .judgment = q->judgment, .input = q->input, .context = q->context, .how = kind_of_question(r, q->by_inferences),
+    .output = q->first ? r->stack->answers[q->first - 1].output : TR_NONE, .answered = q->answered, .partial = q->partial});
+}
+
+/* The question is found under its number from now on. One that is open in the queue and is tried here has its place there
+ * all the same. */
+static void number_question(run *r, uint32_t id) {
+  answer_stack *s = r->stack;
+  stack_question *q = &s->questions[id - 1];
+  uint32_t key = judgment_key(q->judgment, q->by_inferences), known = 0;
+  if (s->until) known = tc_triple_get(&r->known, key, q->input, q->context);
+  if (known && !(known & BY_STACK)) {
+    q->request = known;
+    r->requests[known - 1].on_stack = id;
+  } else if (id >= BY_STACK || !tc_triple_put(&r->known, key, q->input, q->context, id | BY_STACK)) tc_out_of_memory();
+}
+
+/* A question that nobody has asked in this run comes with the answer that is kept for it. Zero if there is none. */
+static uint32_t take_kept(run *r, uint32_t judgment, tr_term input, uint32_t context, uint32_t names, bool by_inferences) {
+  answer_stack *s = r->stack;
+  const kept_answer *a = keeps_answers(r) ? find_kept(r, judgment, input, context, by_inferences) : NULL;
+  if (!a) return 0;
+  r->relies = true;
+  stack_question q = {.judgment = judgment, .input = input, .context = context, .names = names, .ended = true,
+                      .by_inferences = by_inferences, .answered = a->answered, .partial = a->partial};
+  uint32_t id = (uint32_t)s->nquestions + 1;
+  if (a->output) add_answer(r, &q, (stack_answer){.question = id, .output = a->output}, (stack_proof){0});
+  PUSH(s->questions, s->nquestions, s->question_cap, q);
+  number_question(r, id);
+  return id;
+}
+
+static uint32_t in_32_bits(size_t units) { return units < UINT32_MAX ? (uint32_t)units : UINT32_MAX; }
+
+/* The group of a question that leans. */
+static const stack_group *group_of(const answer_stack *s, const stack_question *q) {
+  size_t low = 0, high = s->ngroups;
+  while (high - low > 1) {
+    size_t middle = low + (high - low) / 2;
+    if (s->groups[middle].first <= q->place) low = middle;
+    else high = middle;
+  }
+  return &s->groups[low];
+}
+
+/* The groups from this one on become one. */
+static void join_groups(answer_stack *s, size_t from, size_t on, const stack_question *with) {
+  stack_group *all = &s->groups[from];
+  if (from == s->ngroups) {
+    PUSH(s->groups, s->ngroups, s->group_cap, ((stack_group){.first = s->nleaning, .on = on}));
+    all = &s->groups[from];
+  }
+  if (on < all->on) all->on = on;
+  all->doubt |= with->doubt;
+  all->passing |= with->passing;
+  for (size_t i = from + 1; i < s->ngroups; ++i) {
+    if (s->groups[i].on < all->on) all->on = s->groups[i].on;
+    all->doubt |= s->groups[i].doubt;
+    all->passing |= s->groups[i].passing;
+  }
+  s->ngroups = from + 1;
+}
+
+/* What the questions in the groups from this one on have leaned on has an answer, or stays undecided. They are given
+ * back. */
+static void let_go(answer_stack *s, size_t from) {
+  if (from >= s->ngroups) return;
+  for (size_t i = s->groups[from].first; i < s->nleaning; ++i) {
+    stack_question *q = &s->questions[s->leaning[i] - 1];
+    s->lost += q->units;
+    q->leaning = false;
+    q->given_back = true;
+    q->place = q->units = q->work = 0;
+  }
+  s->nleaning = s->groups[from].first;
+  s->ngroups = from;
+}
+
+/* The question of this frame has ended without an answer, and it needs no question further down. So the questions in its
+ * groups have none either, unless one of them needs one further down. */
+static void end_groups(run *r, const stack_frame *f, size_t own) {
+  answer_stack *s = r->stack;
+  if (f->groups == s->ngroups) return;
+  join_groups(s, f->groups, own, &s->questions[f->question - 1]);
+  const stack_group all = s->groups[f->groups];
+  if (all.on < own) return;
+  for (size_t i = all.first; i < s->nleaning; ++i) {
+    stack_question *q = &s->questions[s->leaning[i] - 1];
+    q->leaning = false;
+    q->ended = true;
+    q->place = 0;
+    q->doubt |= all.doubt;
+    q->passing |= all.passing;
+    leave_answer(r, q);
+  }
+  s->nleaning = all.first;
+  s->ngroups = f->groups;
+}
+
+/* The question on top has had all its turns, or an answer is enough. STUCK if it has answers and could get more from one
+ * that it needs. */
+static stack_outcome end_question(run *r) {
+  answer_stack *s = r->stack;
+  size_t own = s->nframes - 1;
+  const stack_frame *f = &s->frames[own];
+  stack_question *q = &s->questions[f->question - 1];
+  bool leans = f->leans_on < own && !q->answered;
+  if (leans && q->first) return STUCK;
+  --s->nframes;
+  if (leans) {
+    q->leaning = true;
+    join_groups(s, f->groups, f->leans_on, q);
+    q->place = (uint32_t)s->nleaning;
+    PUSH(s->leaning, s->nleaning, s->leaning_cap, f->question);
+  } else {
+    q->ended = true;
+    q->passing |= q->partial && f->leans_on < own;
+    if (q->first) let_go(s, f->groups);
+    else {
+      q->place = 0;
+      end_groups(r, f, own);
+    }
+    leave_answer(r, q);
+  }
+  /* the terms that have been made since another question ended count for this one */
+  size_t size = tc_terms_size(r->terms);
+  q->units = in_32_bits(f->units);
+  q->work = in_32_bits(f->units + (size - s->size) / BYTES_OF_UNIT);
+  s->size = size;
   s->nvalues = f->values;
   s->nfound = f->uses;
   s->nchoices = f->choices;
+  return HOLDS;
 }
 
 /* A question that nobody has asked comes on the stack. Its assumptions answer it when it is looked at first. */
@@ -459,9 +662,11 @@ static uint32_t begin_question(run *r, uint32_t judgment, tr_term input, const t
                       .wants_first = r->views.first && r->views.first(r->views.data, judgment), .by_inferences = by_inferences};
   PUSH(s->questions, s->nquestions, s->question_cap, q);
   uint32_t id = (uint32_t)s->nquestions;
-  if (s->nquestions >= BY_STACK ||
-      !tc_triple_put(&r->known, judgment_key(judgment, by_inferences), input, context->number, id | BY_STACK)) tc_out_of_memory();
-  stack_frame f = {.question = id, .values = s->nvalues, .uses = s->nfound, .choices = s->nchoices};
+  number_question(r, id);
+  if (keeps_answers(r)) note_asked(r->index, judgment, input);
+  s->questions[id - 1].place = (uint32_t)s->nframes;
+  stack_frame f = {.question = id, .values = s->nvalues, .uses = s->nfound, .choices = s->nchoices, .leans_on = NO_FRAME,
+                   .groups = s->ngroups};
   f.candidates = tc_conclusions_for(rule_index(r)->conclusions, judgment, input, &f.ncandidates);
   PUSH(s->frames, s->nframes, s->frame_cap, f);
   return id;
@@ -476,7 +681,7 @@ static uint32_t take_from_queue(run *r, uint32_t known) {
   for (size_t i = 0; r->views.asks && i < q->nanswers; ++i)
     if (note_of(r, q->answers[i]).asks != r->views.asks_nothing) return 0;
   stack_question made = {.judgment = q->judgment, .input = q->input, .context = q->context->number, .names = q->names,
-                         .request = known, .ended = true, .by_inferences = q->by_inferences,
+                         .request = known, .ended = true, .by_inferences = q->by_inferences, .passing = true,
                          .answered = q->answered, .partial = q->partial, .doubt = q->doubt};
   uint32_t id = (uint32_t)s->nquestions + 1;
   for (size_t i = 0; i < q->nanswers; ++i) {
@@ -491,12 +696,36 @@ static uint32_t take_from_queue(run *r, uint32_t known) {
   return id;
 }
 
+/* What `known` says of a question, as the stack has it. In a try one that is open in the queue, or was left to it, is as if
+ * nobody had asked it, until the try itself asks it. */
+static uint32_t known_on_stack(const run *r, uint32_t known) {
+  const answer_stack *s = r->stack;
+  if (!s->until || !known) return known;
+  if (!(known & BY_STACK)) {
+    const request *q = &r->requests[known - 1];
+    return q->ended ? known : q->on_stack ? q->on_stack | BY_STACK : 0;
+  }
+  uint32_t id = known & ~BY_STACK;
+  const stack_question *q = &s->questions[id - 1];
+  return q->ended || q->given_back || id > s->call.questions ? known : 0;
+}
+
+/* A question that was given back comes again. If it stands for some that a collection has dropped, their work counts. */
+static void asked_again(run *r, uint32_t id) {
+  stack_question *q = &r->stack->questions[id - 1];
+  if (q->work) r->views.room->again += q->work;
+  q->work = 0;
+}
+
 /* Whether what a goal asks is formed, where the text of the inference does not show it. */
 static bool goal_formed(run *r, const stack_frame *f, uint32_t judgment, tr_term input, const tc_context *context) {
   if (!r->views.asks || f->formed) return true;
   request q = {.judgment = judgment, .input = read_term(r->contexts, input), .context = context};
   record_names(r, &q);
-  return question_formed(r, &q);
+  size_t left = r->work;
+  bool formed = question_formed(r, &q);
+  count_units(r, left);
+  return formed;
 }
 
 /* Whether something is expected of an answer that no computed one has, see `computes` in TcInputViews. The values of the
@@ -515,7 +744,18 @@ static bool expects_more(run *r, uint32_t judgment, tr_term expected, const TcCl
   return false;
 }
 
-/* Ask the question of a premise. HOLDS if it has ended. */
+/* The frame needs an answer to a question that is open on the stack and has none. False if that is another case, or if
+ * already half of all units have been used for questions that were given back or left. */
+static bool lean_on(run *r, stack_frame *f, uint32_t open) {
+  answer_stack *s = r->stack;
+  const stack_question *q = &s->questions[open - 1];
+  if (q->first || q->place >= s->nframes || s->frames[q->place].question != open || wasteful(r)) return false;
+  s->frames[q->place].needed = true;
+  if (q->place < f->leans_on) f->leans_on = q->place;
+  return true;
+}
+
+/* Ask the question of a premise. HOLDS if it has ended, or if it leans. */
 static stack_outcome ask_on_stack(run *r, const tc_call_goal *g, uint32_t scheme) {
   answer_stack *s = r->stack;
   stack_frame *f = top_frame(s);
@@ -536,13 +776,19 @@ static stack_outcome ask_on_stack(run *r, const tc_call_goal *g, uint32_t scheme
   bool by_inferences = from->by_inferences ||
     (g->as.call.output && r->views.computes && r->views.computes(r->views.data, g->as.call.judgment, TR_NONE) &&
      expects_more(r, g->as.call.judgment, g->as.call.output, &place, NULL));
-  uint32_t known = tc_triple_get(&r->known, judgment_key(g->as.call.judgment, by_inferences), input, own.context->number);
+  uint32_t known = known_on_stack(r, tc_triple_get(&r->known, judgment_key(g->as.call.judgment, by_inferences), input, own.context->number));
   if (known) {
     f->asked = known & BY_STACK ? known & ~BY_STACK : take_from_queue(r, known);
     if (!f->asked) return STUCK;
-    if (s->questions[f->asked - 1].ended) return HOLDS;
-    if (!s->questions[f->asked - 1].given_back) return STUCK;
-  }
+    const stack_question *asked = &s->questions[f->asked - 1];
+    if (asked->ended || asked->leaning) return HOLDS;
+    if (!asked->given_back) {
+      if (g->kind == TC_CALL_ABSENT || !lean_on(r, f, f->asked)) return STUCK;
+      f->asked = 0;
+      return MISSES;
+    }
+    asked_again(r, f->asked);
+  } else if ((f->asked = take_kept(r, g->as.call.judgment, input, own.context->number, own.count, by_inferences))) return HOLDS;
   if (!goal_formed(r, f, g->as.call.judgment, input, own.context)) return STUCK;
   f->asked = (uint32_t)s->nquestions + 1;
   begin_question(r, g->as.call.judgment, input, own.context, own.count, by_inferences);
@@ -591,7 +837,7 @@ static size_t copied_values(answer_stack *s, size_t from, uint32_t count) {
 static stack_outcome hold_with(run *r, const tc_call_goal *g, stack_choice c, uint32_t locals) {
   answer_stack *s = r->stack;
   stack_use use = {.read = c.read};
-  if (g->kind == TC_CALL_PREMISE) use = (stack_use){.cited = {c.answer, c.reached}};
+  if (g->kind == TC_CALL_PREMISE) use = (stack_use){.cited = {c.answer & ~BY_STACK, s->answers[c.answer - 1].on_absence, c.reached}};
   PUSH(s->found, s->nfound, s->found_cap, use);
   if (g->kind == TC_CALL_PREMISE && !c.next) {
     s->nvalues = c.values;
@@ -692,8 +938,18 @@ static stack_outcome take_goal(run *r, const tc_call_goal *g) {
       q = &s->questions[f->question - 1]; /* they can have moved */
     }
     const stack_question *asked = &s->questions[f->asked - 1];
+    if (asked->leaning) {
+      if (g->kind == TC_CALL_ABSENT) return STUCK;
+      const stack_group *all = group_of(s, asked);
+      if (all->on < f->leans_on) f->leans_on = all->on;
+      q->doubt |= all->doubt;
+      q->passing |= all->passing;
+      f->asked = 0;
+      return MISSES;
+    }
     stack_choice c = {.scheme = schemes.output, .next = asked->first, .reached = f->reached};
     bool sure = !(asked->answered ? asked->partial : asked->doubt);
+    q->passing |= asked->passing;
     f->asked = 0;
     if (g->kind == TC_CALL_PREMISE) {
       q->doubt |= !sure; /* another answer could have led elsewhere, or one is missing */
@@ -711,6 +967,7 @@ static stack_outcome take_goal(run *r, const tc_call_goal *g) {
   TcClosedPlace place = stack_place(r, f, f->values);
   if (g->kind == TC_CALL_READ) {
     tr_term pattern = known_pattern_of(r, &place, g->as.read.pattern);
+    if (pattern && keeps_answers(r)) note_sought_atom(r->index, tr_state_ctx(r->snapshot), pattern);
     return pattern ? choose(r, g, (stack_choice){.scheme = schemes.output, .pattern = pattern}) : STUCK;
   }
   tr_term left, right;
@@ -725,7 +982,9 @@ static stack_outcome take_goal(run *r, const tc_call_goal *g) {
   if (left_known != TC_CLOSED_YES || right_known != TC_CLOSED_YES) return STUCK;
   if (left == right) return MISSES;
   if (!(left = read_term(r->contexts, left)) || !(right = read_term(r->contexts, right))) return STUCK;
+  size_t before = r->work;
   tr_verdict stable = r->views.apart ? r->views.apart(r->views.data, left, right, &r->work) : TR_ADMITTED;
+  count_units(r, before);
   if (stable == TR_BUDGET_EXHAUSTED) r->cut = true;
   if (r->cut) return STUCK;
   q->doubt |= stable == TR_NO_VERDICT;
@@ -744,6 +1003,7 @@ static bool text_keeps_sorts(const run *r, size_t rule) {
 static size_t try_limit(const run *r, const stack_question *q) {
   enum { TRIED_PART = 8 };
   const answer_stack *s = r->stack;
+  if (s->until) return s->until;
   const stack_frame *f = &s->frames[s->nframes - 1];
   size_t outer = s->nframes > 1 ? f[-1].limit : 0;
   size_t units = q->wants_first && f->next < f->ncandidates && r->views.allowance ? r->views.allowance(r->views.data, f->rule - 1) : 0;
@@ -756,6 +1016,7 @@ static size_t try_limit(const run *r, const stack_question *q) {
 static void end_try(answer_stack *s) {
   size_t kept = 0;
   while (!s->frames[kept++].limit) {}
+  if (kept < s->nframes) let_go(s, s->frames[kept].groups);
   for (size_t i = kept; i < s->nframes; ++i) {
     s->questions[s->frames[i].question - 1].given_back = true;
     s->lost += s->frames[i].units;
@@ -817,7 +1078,7 @@ static stack_outcome check_on_stack(run *r, tr_term output) {
   rule_values values = {.items = place.values, .count = rule->check_parameters ? rule->parameters : 0};
   for (uint32_t i = 0; known && i < values.count; ++i)
     known = !place.values[i] || (place.values[i] = read_term(r->contexts, place.values[i])) != TR_NONE;
-  size_t work = r->work;
+  size_t left = r->work, work = left;
   uint32_t asks = 0;
   tr_verdict status = known && q.input && step.output ? check_step(r, &q, &step, NULL, &values, stated, count, &work, &asks) : TR_NO_VERDICT;
   free(stated);
@@ -827,6 +1088,7 @@ static stack_outcome check_on_stack(run *r, tr_term output) {
     return STUCK;
   }
   r->work = work;
+  count_units(r, left);
   if (status == TR_REFUSED) return MISSES;
   return status == TR_ADMITTED && asks == r->views.asks_nothing ? HOLDS : STUCK;
 }
@@ -848,6 +1110,19 @@ static stack_outcome conclude(run *r) {
   return keep_answer(r, output, f->rule, s->nchoices > f->choices);
 }
 
+/* Whether an inference waits behind the one of this frame. If none is under way, the next one that agrees has its turn now,
+ * and what waits is behind it. */
+static bool another_waits(run *r, const stack_frame *f) {
+  stack_frame at = *f;
+  if (!at.rule) {
+    size_t before = r->stack->nvalues;
+    stack_outcome own = next_agreeing(r, &at, before);
+    r->stack->nvalues = before;
+    if (own != HOLDS) return own != MISSES;
+  }
+  return another_agrees(r, &at) != MISSES;
+}
+
 /* Whether something else could have a turn now: an item in the queue, or another inference or choice for a question on
  * the stack that keeps all its answers. */
 static bool others_wait(run *r) {
@@ -857,7 +1132,7 @@ static bool others_wait(run *r) {
   for (size_t i = 0; i < s->nframes; ++i) {
     const stack_frame *f = &s->frames[i];
     size_t choices = i + 1 < s->nframes ? f[1].choices : s->nchoices;
-    if (!s->questions[f->question - 1].wants_first && (choices > f->choices || another_agrees(r, f) != MISSES)) return true;
+    if (!s->questions[f->question - 1].wants_first && (choices > f->choices || another_waits(r, f))) return true;
   }
   return false;
 }
@@ -869,17 +1144,19 @@ static bool others_wait(run *r) {
 static bool within_share(run *r) {
   enum { SMALL_SHARE = 1024 };
   answer_stack *s = r->stack;
-  if (r->nlimits && r->work <= r->limits[0].at) return false;
+  if (limit_reached(r)) return false;
   size_t own = s->begun - r->work, others = SMALL_SHARE + (s->units - s->begun - s->lost);
   size_t share = others > s->lost ? others - s->lost : 0, until = share;
   if (own >= share) {
     if (others_wait(r)) return false;
     until = 2 * own + 1;
   }
-  s->look = s->begun > until ? s->begun - until : 0;
-  if (r->nlimits && s->look < r->limits[0].at) s->look = r->limits[0].at;
+  s->look = until;
+  if (r->nlimits && s->look > s->begun - r->limits[0].at) s->look = s->begun - r->limits[0].at;
   return true;
 }
+
+#include "tcalc_stack_drops.inc"
 
 /* Answer the questions on the stack. False if the stack does not decide them, or if the run is over. */
 static bool clear_stack(run *r) {
@@ -890,13 +1167,16 @@ static bool clear_stack(run *r) {
       end_try(s);
       return false;
     }
-    if (regroups(r) || (r->work <= s->look && !within_share(r))) return false;
+    if (regroups(r) || (s->begun - r->work >= s->look && !within_share(r))) return false;
     stack_outcome now;
     if (!f->rule) now = enter_on_stack(r);
     else if (f->goal == r->rules[f->rule - 1].ngoals) now = conclude(r);
     else if ((now = take_goal(r, &r->rules[f->rule - 1].goals[f->goal])) == HOLDS) ++top_frame(s)->goal;
     if (now == MISSES) now = other_way(r);
-    if (now == ENDS) end_question(s);
+    if (now == ENDS) {
+      now = end_question(r);
+      if (now == HOLDS && s->nframes && size_with(s->size, s->nquestions, s->nanswers) >= s->full) drop_inside(r);
+    }
     if (now == STUCK) return false;
   }
   return true;
@@ -905,6 +1185,7 @@ static bool clear_stack(run *r) {
 /* All that has ended is known from now on. What the questions on the stack have done themselves will be done again. */
 static void leave_questions(run *r) {
   answer_stack *s = r->stack;
+  let_go(s, 0);
   for (size_t i = 0; i < s->nframes; ++i) s->lost += s->frames[i].units;
   s->nframes = s->nvalues = s->nfound = s->nchoices = 0;
 }
@@ -917,24 +1198,35 @@ static bool stack_serves(const run *r) {
          !r->views.written && !r->cut;
 }
 
+/* Whether the stack can begin with a question of the queue. */
+static bool stack_takes(run *r, request *q) {
+  if (!stack_serves(r)) return false;
+  record_names(r, q);
+  if (tc_numbers_gap(r->contexts->numbers, q->visible, 0) < q->names || (r->views.asks && !question_formed(r, q))) return false;
+  if (!r->stack) {
+    r->stack = resize(NULL, 1, sizeof *r->stack);
+    *r->stack = (answer_stack){.units = r->work, .kept = kept_for(r)};
+  }
+  return true;
+}
+
 /* Answer a question of the queue that nobody has asked. Zero if it stays with the queue. */
 static uint32_t answer_on_stack(run *r, request *q) {
-  if (!stack_serves(r)) return 0;
-  record_names(r, q);
-  if (tc_numbers_gap(r->contexts->numbers, q->visible, 0) < q->names || (r->views.asks && !question_formed(r, q))) return 0;
+  if (!stack_takes(r, q)) return 0;
   answer_stack *s = r->stack;
-  if (!s) {
-    r->stack = s = resize(NULL, 1, sizeof *s);
-    *s = (answer_stack){.units = r->work};
-  }
-  if (s->lost > s->units - r->work - s->lost + 1024) return 0;
+  if (wasteful(r)) return 0;
+  uint32_t kept = take_kept(r, q->judgment, q->input, q->context->number, q->names, q->by_inferences);
+  if (kept) return kept;
   bool undecided = r->undecided;
-  s->begun = s->look = r->work;
+  s->begun = r->work;
+  s->look = 0;
+  begin_call(r);
   uint32_t id = begin_question(r, q->judgment, q->input, q->context, q->names, q->by_inferences);
   s->questions[id - 1].wants_first |= q->first;
   bool answered = clear_stack(r);
   if (!answered) leave_questions(r);
   r->undecided = undecided;
+  end_call(r, answered ? id : 0);
   return answered ? id : 0;
 }
 
@@ -984,6 +1276,7 @@ static void write_goals(run *r, uint32_t answer, tc_call_evidence *step) {
   size_t values = room_for_values(s, rule->locals), use_cap = 0, absence_cap = 0, parent = 0;
   for (uint32_t i = 0; i < rule->locals; ++i) s->values[values + i] = TR_NONE;
   stack_frame f = {.question = question, .rule = by};
+  read_for_stack(r, by - 1); /* again, if a collection has taken it back */
   TcClosedPlace place = stack_place(r, &f, values);
   find_values_again(r, answer, &place);
   for (size_t i = 0; i < rule->ngoals; ++i) {
@@ -1104,7 +1397,10 @@ static size_t number_in_queue(run *r, uint32_t answer) {
   return r->keeps_steps ? step_of(r, answer) : BY_STACK | (size_t)answer;
 }
 
+static answer_note open_note(const run *r, size_t answer);
+
 static answer_note note_of(const run *r, size_t answer) {
+  if (answer & OPEN_ANSWER) return open_note(r, answer);
   if (!(answer & BY_STACK)) return r->answers[answer - 1];
   const stack_answer *a = &r->stack->answers[(answer & ~(size_t)BY_STACK) - 1];
   return (answer_note){a->output, r->views.asks_nothing, r->stack->questions[a->question - 1].context, a->on_absence};
@@ -1118,8 +1414,9 @@ static uint32_t ended_on_stack(run *r, request *q, uint32_t *known) {
   if (!(*known & BY_STACK)) return 0;
   uint32_t id = *known & ~BY_STACK;
   *known = 0;
-  if (r->stack->questions[id - 1].given_back) return answer_on_stack(r, q);
-  return r->stack->questions[id - 1].ended ? id : 0;
+  if (!r->stack->questions[id - 1].given_back) return r->stack->questions[id - 1].ended ? id : 0;
+  asked_again(r, id);
+  return answer_on_stack(r, q);
 }
 
 /* The frame waits for the answers of a question that has ended on the stack. False if it has none. */
@@ -1159,6 +1456,78 @@ static size_t bring_to_queue(run *r, uint32_t id) {
   return r->nrequests - 1;
 }
 
+/* A question that is open in the queue has ended here. What waits for it there gets its answers, and what is under way for
+ * it has no use any more. */
+static void end_in_queue(run *r, uint32_t id) {
+  const stack_question found = r->stack->questions[id - 1];
+  request *q = &r->requests[found.request - 1];
+  if (q->ended) return;
+  q->answered = found.answered;
+  q->partial = found.partial;
+  q->doubt = found.doubt;
+  q->ended = true;
+  stop_work(r, q);
+  for (uint32_t a = found.first; a; a = r->stack->answers[a - 1].next) {
+    size_t answer = number_in_queue(r, a);
+    if (answer_with(r, q, note_of(r, answer).output, r->views.asks_nothing)) continue;
+    take_answer(r, q, answer);
+    for (frame *f = q->waiting; f; f = f->after_there) enqueue(r, f, answer);
+  }
+  for (frame *f = q->waiting; f && !q->answered; f = f->after_there) r->requests[f->request].doubt |= q->doubt;
+  dismiss(r, q);
+}
+
+/* These units are used, but not by what goes on in the queue, nor by what is laid aside there. So no allowance and no turn
+ * counts them, nor the share of the stack. */
+static void leave_out(run *r, size_t units) {
+  for (run *of = r; of; of = of->parent) {
+    if (of->stack) of->stack->units -= units;
+    if (of->look) of->counted -= units;
+    for (size_t i = 0; i < of->nlimits; ++i) of->limits[i].at -= units < of->limits[i].at ? units : of->limits[i].at;
+  }
+}
+
+/* A question that is open in the queue is tried in the plain order: each inference has ended before the next one begins,
+ * as if none had an allowance. After so many units the try is over. False if more units would not help either, since the
+ * stack does not decide the question at all.
+ *
+ * The questions that are open in the queue are asked here as if nobody had asked them. So a circle is met here only where
+ * one goes through the stack itself, and what ends has all its answers by the same law as ever. A question that has ended
+ * in the try is known, whether the try itself comes to an end or not, and if it is open in the queue it ends there, too.
+ * The others are given back. */
+static bool try_in_order(run *r, size_t id, size_t units, size_t *used) {
+  *used = 0;
+  if (!stack_takes(r, &r->requests[id])) return false;
+  const request *q = &r->requests[id];
+  answer_stack *s = r->stack;
+  size_t before = units_spent(r), lost = s->lost;
+  bool undecided = r->undecided;
+  begin_call(r);
+  s->begun = r->work;
+  s->look = SIZE_MAX;
+  s->until = r->work - units;
+  uint32_t own = begin_question(r, q->judgment, q->input, q->context, q->names, q->by_inferences);
+  s->questions[own - 1].wants_first |= q->first;
+  bool answered = clear_stack(r), longer = answered || r->work <= s->until;
+  s->until = 0;
+  for (size_t i = 0; i < s->nframes; ++i) s->questions[s->frames[i].question - 1].given_back = true;
+  leave_questions(r);
+  s->lost = lost;
+  for (size_t i = s->call.questions; i < s->nquestions; ++i) {
+    stack_question *of = &s->questions[i];
+    if (!of->request) continue;
+    r->requests[of->request - 1].on_stack = 0;
+    if (of->given_back) of->request = 0;
+  }
+  r->undecided = undecided;
+  end_call(r, answered ? own : 0);
+  for (size_t i = s->call.questions; i < s->nquestions; ++i)
+    if (s->questions[i].ended && s->questions[i].request) end_in_queue(r, (uint32_t)i + 1);
+  *used = units_spent(r) - before;
+  leave_out(r, *used);
+  return longer;
+}
+
 static void free_stack(answer_stack *s) {
   if (!s) return;
   free(s->questions);
@@ -1171,5 +1540,7 @@ static void free_stack(answer_stack *s) {
   free(s->choices);
   free(s->made);
   free(s->todo);
+  free(s->leaning);
+  free(s->groups);
   free(s);
 }

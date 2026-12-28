@@ -5,3 +5,7 @@
 -!(test (py-call (.upper "abc")) ABC)
 +!(test (py-call (.upper "abc")) "ABC")
  !(test (py-call (.__add__ 5 3)) 8)
+@@ -25,2 +25,2 @@
+ !(let $upper (py-call (builtins.getattr "hello" "upper"))
+-   (test (py-call ($upper)) HELLO))
++   (test (py-call ($upper)) "HELLO"))

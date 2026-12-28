@@ -411,7 +411,7 @@
                (let* (($head (gslt:write-judgment-call $lang $declared $context LNil False $conclusion))
                       ($calls (gslt:read-judgment-premises unique $lang $declared $context LNil $premises))
                       ($body (if (== $formals LNil) $calls (LCons (form (gslt:rule-parameters $context)) $calls))))
-                 (form (LCons (token "infer") (LCons (token $name)
+                 (form (LCons (token "infer") (LCons (token (gslt:inference-word $name))
                    (gslt:append $body (LCons (token "---") (LCons $head LNil)))))))))))
           ((LCons $sort $_) (gslt:bad "an inference has a name of an undeclared sort" ($name $sort))))))))
 (= (gslt:write-inferences $lang $declared LNil) LNil)
@@ -422,7 +422,7 @@
 (= (gslt:quote-inference-names (LCons $item $rest))
    (let $form (case $item
           (((form (LCons (token "infer") (LCons (token $label) $tail)))
-            (form (LCons (token "infer") (LCons (token (repr $label)) $tail))))
+            (form (LCons (token "infer") (LCons (token (if (str:starts-with $label "\"") $label (repr $label))) $tail))))
            ($other $other)))
      (LCons $form (gslt:quote-inference-names $rest))))
 
@@ -514,7 +514,7 @@
 (= (gslt:inference-readings $lang $ports (LCons $here $rest))
    (let* (($forms (gslt:dedup (gslt:tuple-list (collapse (gslt:inference-reading $lang $ports $here)))))
           ($tail (gslt:inference-readings $lang $ports $rest)))
-     (if (== $forms LNil) (LCons (gslt:bad "an inference needs a scoped formation" $here) LNil)
+     (if (== $forms LNil) (LCons (gslt:bad "the sorts in this inference do not fit, or a name in it has none" $here) LNil)
          (gslt:append $forms $tail))))
 
 (= (gslt:formed-equation-origin $name LNil)

@@ -2,8 +2,8 @@ Module FreshnessScopes {
   Theory Base() {
     Types { Name; Term; }
     Terms {
-      A . |- "a" : Term;
-      B . |- "b" : Term;
+      A . |- "A" : Term;
+      B . |- "B" : Term;
       Var . n:Name |- "var" n : Term;
       Free . n:Name, p:Term |- "free" n p : Term;
       Triple . n:Name, p:Term, q:Term |- "triple" n p q : Term;

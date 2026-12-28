@@ -2,5 +2,12 @@ true
 true
 true
 true
-(hit hit)
-()
+(hit)
+((cache_hit 1) (cache_miss 1))
+true
+(tea)
+(tea)
+true
+(tea juice)
+(tea juice)
+(a a)

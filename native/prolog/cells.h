@@ -2,8 +2,9 @@
 #define CETTA_PROLOG_CELLS_H
 
 /* The closed parts of a clause, including the shared fact body and scalar
- * leaves, are PL_TEMPLATE_GROUND. Template variables use slots. */
-enum { PL_TEMPLATE_NEW, PL_TEMPLATE_OPEN, PL_TEMPLATE_SHARED };
+ * leaves, are PL_TEMPLATE_GROUND. Template variables use slots. An open
+ * constructor has the symbol of its name above its use, once it was asked for. */
+enum { PL_TEMPLATE_NEW, PL_TEMPLATE_OPEN, PL_TEMPLATE_SHARED, PL_TEMPLATE_USES = 3 };
 #define PL_TEMPLATE_GROUND UINT64_MAX
 #define PL_TEMPLATE_KEEPS (UINT64_C(1) << 63)
 struct PlTerm {
@@ -56,7 +57,9 @@ static inline uint64_t pl_variable_id(const Term *t) {
     return t->id;
 }
 static inline uint64_t pl_template_use(const Term *t) {
-    return t->id & PL_TEMPLATE_KEEPS ? PL_TEMPLATE_GROUND : t->id;
+    return t->id & PL_TEMPLATE_KEEPS ? PL_TEMPLATE_GROUND
+           : t->tag == VARIABLE      ? t->id
+                                     : t->id & PL_TEMPLATE_USES;
 }
 static inline void pl_mark_template(Term *t, uint64_t usage) {
     t->id = usage;
@@ -83,6 +86,10 @@ static inline uint32_t pl_template_slot_limit(const Term *t, uint32_t all) {
 static inline Term *raw_arg(const Term *t, unsigned i) {
     return t->args[i];
 }
+/* The goal of a call without its module. */
+static inline Term *pl_plain_goal(const Code *code) {
+    return code->supply.kind == PL_SUPPLY_QUALIFIED ? raw_arg(code->term, 1) : code->term;
+}
 static inline Term **pl_arg_slot(Term *t, unsigned i) {
     return &t->args[i];
 }
@@ -108,10 +115,12 @@ static inline Op pl_exception_op(Name name, unsigned arity) {
         return CATCH_GOAL;
     return arity == 1 && !strcmp(name, "throw") ? THROW_GOAL : CALL;
 }
+/* '$fold'(Value, Goal, Result, How) tells what the values of all answers come to. */
 static inline bool pl_collects(const Pl *p, Name name, unsigned arity) {
-    return !strcmp(name, "findall")
-               ? arity == 3 || (arity == 4 && pl_swi(p))
-               : arity == 3 && (!strcmp(name, "bagof") || !strcmp(name, "setof"));
+    if (arity == 4)
+        return pl_swi(p) && (!strcmp(name, "findall") || !strcmp(name, "$fold"));
+    return arity == 3 &&
+           (!strcmp(name, "findall") || !strcmp(name, "bagof") || !strcmp(name, "setof"));
 }
 /* A control expression nests to any depth on the right, and this deep on the left. */
 enum { PL_LEFT_NESTING = 16384 };

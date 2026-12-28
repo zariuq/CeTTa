@@ -1,0 +1,5 @@
+!(println! entering-even)
+!(import! &self odd)
+(= (is-even zero) true)
+(= (is-even (s $x)) (is-odd $x))
+!(println! leaving-even)

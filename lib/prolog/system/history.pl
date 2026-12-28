@@ -3,9 +3,12 @@
 :- module(system_history, [read_term_with_history/2]).
 :- autoload(library(lists)).
 :- autoload(library(error)).
+:- autoload(library(option)).
 
-read_term_with_history(Term, Options) :-
-    must_be(list, Options),
+read_term_with_history(Term, Options0) :-
+    (   is_dict(Options0) -> dict_options(Options0, Options) ; Options = Options0   ),
+    '$skip_list'(_, Options, End),
+    must_be(list, End),
     '$current_typein_module'(Typein),
     given(module, Options, Typein, Module),
     must_be(atom, Module),

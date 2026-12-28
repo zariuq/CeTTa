@@ -21,6 +21,14 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from typing import NamedTuple
+
+
+class RemovalAnswers(NamedTuple):
+    """HE tests identity. Extended also removes a unique alpha variant."""
+    he: str
+    extended: str
+
 
 LIBRARIES = """!(import! &self (library io))
 !(import! &self (library tensor))
@@ -30,8 +38,7 @@ FRAME = """!(import! &self (library lib_transform))
 {libraries}!(bind! &s (new-space))
 !(bind! &log (new-space))
 !(bind! &code (new-space))
-!(bind! &pile (new-space stack))
-{setup}
+{pile}{setup}
 (= (work) {work})
 """
 # A state in PeTTa belongs to the thread that makes it, and HE reads its name with the program.
@@ -255,7 +262,7 @@ ELSEWHERE = {
     "another rule there changes": ("(evalc (limit) &code)", "+&code (= (other) 2)", "3", True),
     "a fact comes there": ("(evalc (limit) &code)", "+&code (seen it)", "3", True),
     "it changes the rule there itself": (
-        "(let $m (evalc (limit) &code) (let $_ (teach 4) $m))", "+&s (other)", "3", True),
+        "(let $m (evalc (limit) &code) (let $taught (teach 4) $m))", "+&s (other)", "3", True),
     **{f"its rule there, and there and here as one, and {change} comes there": (
         "(let $m (evalc (limit) &code) (let $all (collapse (match (space-union &code &s) (row $x) $x)) ($m $all)))",
         f"+&code {change}", "3 3", stands) for change, stands in (("(row 4)", False), ("(other)", True))},
@@ -803,12 +810,14 @@ COMPUTED = {
            ("(let $x ((name-of) 1)) (hushed $x)", "a")],
 }
 # HE runs the functions that a type is said by, on a copy of the space.
-SAID_BY = """(: Tagged (-> Type Type))
+SAID_EQUATION = "(= (said $x) (Tagged $x))"
+SAID_KIND = "(= (said Kind) (Tagged Kind))"
+SAID_BY = f"""(: Tagged (-> Type Type))
 (: Kind Type)
 (: Done Type)
 (: item Kind)
 (: said (-> Type Type))
-(= (said $x) (Tagged $x))
+{SAID_EQUATION}
 (type-level-function said)
 (: by-equation (-> $t (said $t)))
 (: found (-> Type Type))
@@ -827,7 +836,8 @@ SAID = {
         *(("an equation", "by-equation", change, "Done") for change in ("+(other)", "+&self (other)", "+&self (= (other) 1)")),
         *(("a row", "by-row", change, "Done") for change in ("+(other)", *(("+&self (other)", "+&self (= (other) 1)") if not acts else ()))),
         ("a row", "by-row", "-&self (tag Tagged)", ""),
-        ("an equation", "by-equation", "-&self (= (said $x) (Tagged $x))", "Done" if acts else ""))
+        ("an equation", "by-equation", "-&self " + SAID_EQUATION, "Done" if acts else ""),
+        ("a ground equation", "by-equation", "-&self " + SAID_KIND, "Done" if acts else ""))
 }
 TYPES = """(: item Kind)
 (: item Sort)
@@ -842,7 +852,7 @@ ACT_THEMSELVES = ("a join that adds elsewhere", "it takes what has led it", "it 
 AT_ONCE = ACT_THEMSELVES + (
     "a match within a function", "a join, a function of each", "a join, a function of each, by a function",
     "a list, and a match for each", "rights, and it gives one", "a transform", "a transform of two spaces",
-    "a transform, none together", "a transform, all together", "a join, folded", "a join of facts of the program, folded",
+    "a transform, none together", "a transform, all together",
     "a pattern put together", "a join in the head of another", "a join, unified")
 
 
@@ -996,23 +1006,38 @@ def cases(lang, kinds=KINDS_OF_SPACE):
             states + KINDS + AGAIN.replace("NAMED", NAMED[lang]).replace("WOULD", operation), \
             within.format(work="(let $_ (change-state! named 5) (tried))" if lang == "petta" else "(tried)"), "as-it-was 1"
     for sources, wanted in COMPUTED[lang]:
-        yield f"found: {sources}", FOUND.replace("FIRST", wanted), fire(sources), wanted
+        setup = FOUND.replace("FIRST", wanted)
+        if lang == "he" and sources.startswith("(let $x ((name-of)"):
+            answers = RemovalAnswers("a b", wanted)
+            yield f"found: distinct variables in {sources}", setup, fire(sources), answers
+            # A local variable of hushed is fresh even when the stored
+            # equation spells its parameter the same way.
+            fresh = setup.replace("(whispered $x)", "(whispered $y)")
+            yield f"found: private variable in {sources}", fresh, fire(sources), answers
+            # Remove the actual equation to exercise the stale answer.
+            setup = setup.replace("(whispered $x)", "(whispered 1)").replace("(whispered $y)", "(whispered 1)")
+            wanted = RemovalAnswers(wanted, wanted)
+        yield f"found: {sources}", setup, fire(sources), wanted
     for name, (question, acts, change, wanted) in (SAID if lang == "he" else {}).items():
         if acts:
             question = f"(let $did (add-atom &log (asked)) {question})"
-        yield name, SAID_BY + followed("", change)[0], followed(question, change)[1], "1 2" if wanted else "1"
+        setup = SAID_BY.replace(SAID_EQUATION, SAID_KIND) if change.endswith(SAID_KIND) else SAID_BY
+        after, work = followed(question, change)
+        answers = "1 2" if wanted else "1"
+        if change.endswith((SAID_EQUATION, SAID_KIND)):
+            # The variable in after is local. Only the ground equation is
+            # identical to the request in both profiles.
+            answers = RemovalAnswers("1 2" if change.endswith(SAID_EQUATION) else answers, answers)
+        yield name, setup + after, work, answers
     yield "a type goes", TYPES, fire("(let $t (get-type item)) (without $t)"), "Kind"
 
 
-def goes(lang, way, name):
+def goes(lang, way, name, wanted):
     """Whether the case NAME goes this WAY."""
     joined, itself, kept = (name.startswith(one) for one in ("joined:", ("itself:", "pattern:"), "kept:"))
     if "default profile" in way:
         # There a table's answers stand as long as the program does.
-        return kept and "= (counted-from" in name
-    # HE's fast evaluation still loses this firing: a function has changed what the question asked for.
-    if lang == "he" and name == "it changes the rule there itself, and then +&s (other)":
-        return False
+        return isinstance(wanted, RemovalAnswers) or (kept and "= (counted-from" in name)
     if way in ("by the reference evaluation", "without the libraries"):
         return lang == "he" and (joined or itself)
     # What a file does as it is loaded cannot be a part of a transaction yet.
@@ -1044,12 +1069,17 @@ def main():
     def run(case):
         lang, way, (name, setup, work, wanted) = case
         asks, workers, setting = WAYS[way]
-        profile = [] if "default profile" in way else ["--profile", "extended"]
+        default_profile = "default profile" in way
+        if isinstance(wanted, RemovalAnswers):
+            wanted = wanted.he if default_profile else wanted.extended
+        profile = [] if default_profile else ["--profile", "extended"]
+        case_setup = setup.replace("!(bind! &set (new-space set))\n", "") if default_profile else setup
+        pile = "" if default_profile else "!(bind! &pile (new-space stack))\n"
         environment = {k: v for k, v in os.environ.items() if k != "CETTA_TRANSACTION_STEPS"}
         if setting:
             environment.update([setting.split("=")])
         done = subprocess.run([binary, "--lang", lang, *profile, "--num-threads", str(workers),
-                               "-e", FRAME.format(setup=setup, work=work,
+                               "-e", FRAME.format(setup=case_setup, work=work, pile=pile,
                                                   libraries="" if way == "without the libraries" else LIBRARIES) + asks],
                               env=environment, cwd=folder.name, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True, timeout=60)
@@ -1066,7 +1096,7 @@ def main():
             ("" if found else "\n" + done.stdout[-600:])
 
     jobs = [(lang, way, case) for lang in ("petta", "he") for case in cases(lang, kinds) if options.only in case[0]
-            for way in WAYS if goes(lang, way, case[0])]
+            for way in WAYS if goes(lang, way, case[0], case[3])]
     with ThreadPoolExecutor(options.jobs) as pool:
         failures = list(filter(None, pool.map(run, jobs)))
     assert not failures, "\n".join(failures[:int(os.environ.get("SHOW", 6))]) + f"\n{len(failures)} of {len(jobs)} runs"

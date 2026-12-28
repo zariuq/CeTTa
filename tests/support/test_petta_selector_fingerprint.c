@@ -89,7 +89,7 @@ static void check_artifact_catalog(Arena *arena) {
         snprintf(value, sizeof(value), "artifact-value-%u", index);
         binding.value = atom_symbol(arena, value);
         SymbolId name = petta_derived_name(
-            &context, atom_symbol_current_id(source), &selected, false);
+            &context, atom_symbol_current_id(source), &selected, false, 1u);
         head[index] = atom_symbol_id(arena, name);
         Atom *variable = atom_var_with_id(arena, "$value", fresh_var_id());
         equation[index] = atom_expr3(arena,
@@ -160,7 +160,7 @@ static void check_publication_watch(Arena *arena) {
         char value[48];
         snprintf(value, sizeof(value), "watch-value-%u", i);
         binding.value = atom_symbol(arena, value);
-        SymbolId name = petta_derived_name(&context, source, &selected, false);
+        SymbolId name = petta_derived_name(&context, source, &selected, false, 1u);
         Atom *head = atom_symbol_id(arena, name);
         Atom *equation = atom_expr3(arena,
             atom_symbol_id(arena, g_builtin_syms.equals), atom_expr(arena, &head, 1u),
@@ -214,17 +214,17 @@ static void check_derived_names(Arena *arena) {
     PettaSpecializationBinding binding = {
         .value = value, .path = first, .path_len = 1u, .positional = true};
     PettaSpecializationBindings selected = {&binding, 1u, 1u};
-    SymbolId name = petta_derived_name(&context, id, &selected, false);
+    SymbolId name = petta_derived_name(&context, id, &selected, false, 2u);
     assert(name != SYMBOL_ID_NONE && symbol_names_derived_relation(name));
-    assert(petta_derived_name(&context, id, &selected, false) == name);
+    assert(petta_derived_name(&context, id, &selected, false, 2u) == name);
     assert(!symbol_names_derived_relation(id));
     /* The same value at another position prints the same text. */
     binding.path = second;
-    SymbolId other = petta_derived_name(&context, id, &selected, false);
+    SymbolId other = petta_derived_name(&context, id, &selected, false, 2u);
     assert(other != SYMBOL_ID_NONE && other != name);
-    assert(petta_derived_name(&context, id, &selected, false) == other);
+    assert(petta_derived_name(&context, id, &selected, false, 2u) == other);
     binding.path = first;
-    assert(petta_derived_name(&context, id, &selected, false) == name);
+    assert(petta_derived_name(&context, id, &selected, false, 2u) == name);
     Atom *three = atom_int(arena, 3), *four = atom_int(arena, 4);
     Atom *call = petta_specializer_source_call(arena,
         atom_expr3(arena, atom_symbol_id(arena, name), value, three));
@@ -236,14 +236,22 @@ static void check_derived_names(Arena *arena) {
         atom_var(arena, "part"), value, atom_var(arena, "part-too")));
     binding = (PettaSpecializationBinding){
         .value = shape, .path = second, .path_len = 1u, .positional = true};
-    SymbolId lifted = petta_derived_name(&context, id, &selected, true);
+    SymbolId lifted = petta_derived_name(&context, id, &selected, true, 3u);
     assert(lifted != SYMBOL_ID_NONE && lifted != name && lifted != other);
+    /* Lifting the same closure from a source with another arity must
+     * preserve both inverse maps, including after reuse. */
+    SymbolId short_lift = petta_derived_name(&context, id, &selected, true, 2u);
+    assert(short_lift != SYMBOL_ID_NONE && short_lift != lifted);
+    assert(petta_derived_name(&context, id, &selected, true, 3u) == lifted);
     Atom *closure = atom_expr3(arena, partial, f, atom_expr3(arena, three, value, four));
     Atom *whole[] = {source, four, closure, three}, *apart[] = {
         atom_symbol_id(arena, lifted), four, three, four, three};
     Atom *written = atom_expr(arena, whole, 4u), *taken = atom_expr(arena, apart, 5u);
     assert(atom_eq(petta_lifted_call(arena, written, lifted, &binding, 1u, false), taken));
     assert(atom_eq(petta_specializer_source_call(arena, taken), written));
+    Atom *short_written = atom_expr(arena, whole, 3u);
+    Atom *short_taken = petta_lifted_call(arena, short_written, short_lift, &binding, 1u, false);
+    assert(short_taken && atom_eq(petta_specializer_source_call(arena, short_taken), short_written));
     /* Too few arguments make no call of the source. */
     assert(!petta_specializer_source_call(arena, atom_expr(arena, apart, 3u)));
     checks += 13u;

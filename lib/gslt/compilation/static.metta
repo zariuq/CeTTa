@@ -151,7 +151,7 @@
                       ($misformed (gslt:append (gslt:static-negatives $known $terms)
                                     (gslt:append (gslt:index-mismatches $indexed $indexed) (gslt:indexed-misformed $terms $indexed $terms))))
                       ($lines (gslt:rules-text-onto (gslt:reverse $rules) LNil))
-                      ($text (gslt:formatted "{}(store set)\n(step every)\n{}\n" ((gslt:policies-line (gslt:resolve-policies $policies $lang)) (gslt:join-lines (gslt:reverse $lines)))))
+                      ($text (gslt:formatted "{}(space set)\n(step every)\n{}\n" ((gslt:policies-line (gslt:resolve-policies $policies $lang)) (gslt:join-lines (gslt:reverse $lines)))))
                       ($w (fs:write $out (str:concat $text (gslt:lines-text
                             (gslt:append (gslt:typed-lines wellformed 1 $formed) (gslt:typed-lines misformed 1 $misformed)))))))
                  (tcalc:gslt-static-written $out (gslt:length $types) (gslt:length $atoms) (gslt:length $terms)

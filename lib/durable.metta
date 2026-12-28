@@ -8,6 +8,8 @@
 
 (: durable:open (-> String Expression))
 (: durable:read (-> String Expression))
+; The native receives a batch as data, including any stored continuations.
+(: __cetta_lib_durable_commit (-> Atom Atom Atom Expression))
 (: durable:commit (-> String Number Atom Expression))
 (: durable:checkpoint (-> Expression))
 (: durable:close (-> Expression))

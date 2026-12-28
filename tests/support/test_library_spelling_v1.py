@@ -180,6 +180,33 @@ class HandoffDeclarations(unittest.TestCase):
                 self.assertEqual(declarations(source),
                                  [source.splitlines()[0]])
 
+    def test_an_argument_that_a_native_computes_is_computed_in_petta(self):
+        body = "(= (F $x $n) (__cetta_lib_probe $x $n))"
+        quoting = "(= (F $x $n) (__cetta_lib_probe $x (quote $n)))"
+        for declared, equations, spelled in (
+            ("(: F (-> Atom Number Bool))", body, []),
+            ("(: F (-> Handle Atom (->)))", body, []),
+            ("(: F (-> Handle Atom (->)))", quoting,
+             ["(: F (-> %Undefined% Atom %Undefined%))"]),
+            ("(: F (-> Atom Bool))", "(= (F $x) (F $x 1))\n" + body, []),
+            # Another body, or a native that declares its operands itself.
+            ("(: F (-> Atom Number Bool))", body + "\n(= (F $x $n) $x)",
+             ["(: F (-> Atom Number Bool))"]),
+            ("(: F (-> Atom Number Bool))", body.replace("__cetta_lib_probe", "G"),
+             ["(: F (-> Atom Number Bool))"]),
+            ("(: F (-> Atom Number Bool))",
+             body + "\n(: __cetta_lib_probe (-> Atom Atom Atom))",
+             ["(: F (-> Atom Number Bool))",
+              "(: __cetta_lib_probe (-> Atom Atom Atom))"]),
+            # Nothing is said about an operand.
+            ("(: F (-> %Undefined% %Undefined% Bool))", body,
+             ["(: F (-> %Undefined% %Undefined% Bool))"]),
+        ):
+            source = declared + "\n" + equations
+            with self.subTest(source=source):
+                self.assertEqual(declarations(source), spelled)
+                self.assertIn(declared, declarations(source, "prime"))
+
 
 class HeldBodySpelling(unittest.TestCase):
     def test_petta_library_import_does_not_select_python_module(self):

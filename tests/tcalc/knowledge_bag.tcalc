@@ -9,8 +9,8 @@
 ; other two can join it alone.
 (cell $x) (cell $y)
 (token)
-(rule use (take (token)) (make (used)))
-(rule tell-first (read (cell $a) (cell $b)) (tell (= $a 5)) (check (= $b 6))
+(transform use (take (token)) (make (used)))
+(transform tell-first (read (cell $a) (cell $b)) (tell (= $a 5)) (check (= $b 6))
   (absent (first-done)) (make (first-done)))
-(rule tell-second (read (cell $a) (cell $b)) (tell (= $b 6)) (check (= $a 5))
+(transform tell-second (read (cell $a) (cell $b)) (tell (= $b 6)) (check (= $a 5))
   (absent (second-done)) (make (second-done)))

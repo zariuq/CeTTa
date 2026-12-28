@@ -162,7 +162,7 @@ def check_shared_beta_requests(binary, root, work, lib, doc, layout, swapped):
     scope_probes = " ".join(
         f"(gslt:member (answer {rel} {subject} {output}) $atoms)"
         for rel, subject, yes, no in scope for output in (yes, no))
-    body = f'(format-args "((store set) (step every) {{}} {{}})" ({json.dumps(seeds)} $code))'
+    body = f'(format-args "((space set) (step every) {{}} {{}})" ({json.dumps(seeds)} $code))'
     job = (f'!(import! &self {json.dumps(str(lib))})\n'
            f'!(case (tcalc:word-generate {json.dumps(str(doc))} "calculus.Lambda" LNil (strategy "ByName") "Term") '
            '(((tcalc:word-generated $lang $key $sort $code) '
@@ -221,7 +221,7 @@ def check_nested_resume(binary, root, work, lib, doc, layout, swapped):
     ]
     probes = " ".join(f"(gslt:member {atom} $atoms)" for atom, _ in checks)
     def observe(initial, limit, expression):
-        installed = f'(format-args "((store set) (step every) {{}} {{}})" ({json.dumps(initial)} $code))'
+        installed = f'(format-args "((space set) (step every) {{}} {{}})" ({json.dumps(initial)} $code))'
         return (f'!(case (tcalc:word-generate {json.dumps(str(doc))} "calculus.Lambda" LNil (strategy {mode}) "Term") '
                 '(((tcalc:word-generated $lang $key $sort $code) '
                 f'(let* (($text {installed}) ($forms (parse $text)) ($result (tcalc:outcomes $forms {json.dumps(limit)}))) '

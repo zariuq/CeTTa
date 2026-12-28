@@ -98,6 +98,10 @@ bool cetta_mork_bridge_space_clear(CettaMorkSpaceHandle *space);
 bool cetta_mork_bridge_space_add_text(CettaMorkSpaceHandle *space,
                                       const char *text,
                                       uint64_t *out_added);
+/* Verify a number and its spelling without consulting the symbol table.
+ * The result in matches is valid only when the bridge provides the check. */
+bool cetta_mork_bridge_check_symbol_text(const uint8_t *entry, size_t len,
+                                         bool *matches);
 bool cetta_mork_bridge_space_normalize_expr_packet(
     CettaMorkSpaceHandle *space,
     const uint8_t *packet,

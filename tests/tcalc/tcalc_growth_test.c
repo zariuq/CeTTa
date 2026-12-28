@@ -91,20 +91,20 @@ static void putf(Text *t, const char *format, long a, long b) {
 }
 
 static void chain(Text *t, long n) {
-    put(t, "(reach 0)\n(rule hop (read (reach $x) (edge $x $y)) (make (reach $y)))\n");
+    put(t, "(reach 0)\n(transform hop (read (reach $x) (edge $x $y)) (make (reach $y)))\n");
     for (long i = 0; i < n; i++) putf(t, "(edge %ld %ld)\n", i, i + 1);
 }
 
 static void closure(Text *t, long n) {
-    put(t, "(rule base (read (edge $x $y)) (make (path $x $y)))\n"
-           "(rule step (read (path $x $y) (edge $y $z)) (make (path $x $z)))\n");
+    put(t, "(transform base (read (edge $x $y)) (make (path $x $y)))\n"
+           "(transform step (read (path $x $y) (edge $y $z)) (make (path $x $z)))\n");
     for (long i = 0; i < n; i++) putf(t, "(edge %ld %ld)\n", i, i + 1);
 }
 
 static void demand(Text *t, long n) {
-    put(t, "(rule len-nil (read (demand (Len nil))) (make (value (Len nil) z)))\n"
-           "(rule len-cons/1.ask (read (demand (Len (cons $h $t)))) (make (demand (Len $t))))\n"
-           "(rule len-cons/1 (read (demand (Len (cons $h $t))) (value (Len $t) $n))\n"
+    put(t, "(transform len-nil (read (demand (Len nil))) (make (value (Len nil) z)))\n"
+           "(transform len-cons/1.ask (read (demand (Len (cons $h $t)))) (make (demand (Len $t))))\n"
+           "(transform len-cons/1 (read (demand (Len (cons $h $t))) (value (Len $t) $n))\n"
            "  (make (value (Len (cons $h $t)) (s $n))))\n(demand (Len ");
     for (long i = 0; i < n; i++) putf(t, "(cons %ld ", i, 0);
     put(t, "nil");
@@ -117,9 +117,9 @@ static long joins_k;   /* the relations beside the list */
 static void joins(Text *t, long n) {
     demand(t, n);
     for (long k = 0; k < joins_k; k++) {
-        putf(t, "(rule other-%ld (read (demand (Other%ld $x)))", k, k);
+        putf(t, "(transform other-%ld (read (demand (Other%ld $x)))", k, k);
         putf(t, " (make (value (Other%ld $x) done)))\n", k, 0);
-        putf(t, "(rule other-%ld/1 (read (demand (Other%ld (cons $h $t)))", k, k);
+        putf(t, "(transform other-%ld/1 (read (demand (Other%ld (cons $h $t)))", k, k);
         putf(t, " (value (Other%ld $t) $n))", k, 0);
         putf(t, " (make (value (Other%ld (cons $h $t)) $n)))\n", k, 0);
     }
@@ -136,12 +136,12 @@ static void untouched(Text *t, long n) {
 }
 
 static void step_one(Text *t, long n) {
-    put(t, "(token a)\n(token b)\n(rule take (take (token $x)) (make (done $x)))\n");
+    put(t, "(token a)\n(token b)\n(transform take (take (token $x)) (make (done $x)))\n");
     untouched(t, n);
 }
 
 static void takes(Text *t, long n) {
-    put(t, "(at 0)\n(rule eat (take (at $i) (cell $i)) (read (succ $i $j)) (make (at $j)))\n");
+    put(t, "(at 0)\n(transform eat (take (at $i) (cell $i)) (read (succ $i $j)) (make (at $j)))\n");
     for (long i = 0; i < n; i++) {
         putf(t, "(cell %ld)\n", i, 0);
         putf(t, "(succ %ld %ld)\n", i, i + 1);
@@ -150,7 +150,7 @@ static void takes(Text *t, long n) {
 }
 
 static void bag(Text *t, long n) {
-    put(t, "(purse z)\n(rule spend (take (coin) (purse $n)) (make (purse (s $n))))\n");
+    put(t, "(purse z)\n(transform spend (take (coin) (purse $n)) (make (purse (s $n))))\n");
     for (long i = 0; i < n; i++) put(t, "(coin)\n");
     untouched(t, n);
 }
@@ -159,15 +159,15 @@ static long dedup_k;   /* the tokens taken in every order */
 static TcShortcuts shortcuts = TC_SHORTCUTS_TAKEN;
 
 static void dedup(Text *t, long n) {
-    put(t, "(rule take (take (token $x)) (make (done $x)))\n");
+    put(t, "(transform take (take (token $x)) (make (done $x)))\n");
     for (long k = 0; k < dedup_k; k++) putf(t, "(token t%ld)\n", k, 0);
     untouched(t, n);
 }
 
 /* Join plans: a keyed chain written in the order of a cross product. */
 static void keyed(Text *t, long n) {
-    if (degraded) put(t, "(rule join (read (A $x) (C $y) (B $u $v)) (check (= $x $u) (= $y $v)) (make (D $x $y)))\n");
-    else put(t, "(rule join (read (A $x) (C $y) (B $x $y)) (make (D $x $y)))\n");
+    if (degraded) put(t, "(transform join (read (A $x) (C $y) (B $u $v)) (check (= $x $u) (= $y $v)) (make (D $x $y)))\n");
+    else put(t, "(transform join (read (A $x) (C $y) (B $x $y)) (make (D $x $y)))\n");
     for (long i = 0; i < n; i++) {
         putf(t, "(A %ld)\n(C %ld)\n", i, i + n);
         putf(t, "(B %ld %ld)\n", i, i + n);
@@ -177,8 +177,8 @@ static void keyed(Text *t, long n) {
 /* A guard on the first pattern's value, written after the pattern that does
  * not bind it; degraded, the guard reads both. */
 static void guard(Text *t, long n) {
-    if (degraded) put(t, "(rule g (read (B $y) (A $x)) (check (< (+ $x $y) -1)) (make (D $x $y)))\n");
-    else put(t, "(rule g (read (B $y) (A $x)) (check (< $x 0)) (make (D $x $y)))\n");
+    if (degraded) put(t, "(transform g (read (B $y) (A $x)) (check (< (+ $x $y) -1)) (make (D $x $y)))\n");
+    else put(t, "(transform g (read (B $y) (A $x)) (check (< $x 0)) (make (D $x $y)))\n");
     put(t, "(A -1)\n");
     for (long i = 0; i < n; i++) putf(t, "(A %ld)\n(B %ld)\n", i, i);
 }
@@ -191,7 +191,7 @@ static void indexes(Text *t, long n) {
     static const char *const at[7] = {"$a", "$b", "$c", "$d", "$e", "$f", "$g"};
     for (long i = 1; i <= index_k; i++) {
         char line[512];
-        int w = snprintf(line, sizeof line, "(rule s%ld (read (Q%ld", i, i);
+        int w = snprintf(line, sizeof line, "(transform s%ld (read (Q%ld", i, i);
         for (long k = 0; k < (degraded ? 1 : i); k++)
             w += snprintf(line + w, sizeof line - (size_t)w, " %s", at[degraded ? i - 1 : k]);
         w += snprintf(line + w, sizeof line - (size_t)w, ") (R");

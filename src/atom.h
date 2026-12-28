@@ -211,6 +211,8 @@ typedef enum {
     CETTA_INTERNAL_TAG_TCALC_BOUND = 22,
     CETTA_INTERNAL_TAG_TCALC_NAME = 23,
     CETTA_INTERNAL_TAG_TCALC_APPLY = 24,
+    CETTA_INTERNAL_TAG_TCALC_QUOTE = 25,
+    CETTA_INTERNAL_TAG_TCALC_ACTIVATE = 26,
 } CettaInternalTag;
 
 static inline bool cetta_internal_tag_is_list(int64_t tag) {
@@ -225,7 +227,7 @@ static inline bool cetta_internal_tag_is_callable(int64_t tag) {
 }
 
 static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
-    if (tag >= CETTA_INTERNAL_TAG_TCALC_LAMBDA && tag <= CETTA_INTERNAL_TAG_TCALC_APPLY)
+    if (tag >= CETTA_INTERNAL_TAG_TCALC_LAMBDA && tag <= CETTA_INTERNAL_TAG_TCALC_ACTIVATE)
         return true;
     return cetta_internal_tag_is_list(tag) ||
            cetta_internal_tag_is_callable(tag) ||
@@ -317,6 +319,13 @@ static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
  * slot is free (PrefixBuffer.claimable_iff_free_below).  A fact of the node
  * alone: no expression holding it as a child inherits it. */
 #define ATOM_STRUCTURAL_FRONT_SLACK UINT32_C(0x00000020)
+/* The list has grown since a collection last copied it.  The next copy
+ * then has free slots below its first child too: without them the prepend
+ * after every collection would copy the whole list into a fresh buffer.
+ * Without ATOM_STRUCTURAL_FRONT_SLACK the children lie in such a copy, in an
+ * older generation, whose owner alone claims slots there
+ * (atom_expr_prepend_older).  A fact of the node alone. */
+#define ATOM_STRUCTURAL_GROWING UINT32_C(0x00200000)
 /* A node of a rational term (term_graph.h), so the term is not a finite
  * tree.  Such an atom is equal to, and hashes as, every other atom with the
  * same unfolding, whatever part of it is open. */
@@ -382,6 +391,7 @@ _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
                        ATOM_STRUCTURAL_HAS_OPEN_LIST + ATOM_STRUCTURAL_HAS_LIST +
                        ATOM_STRUCTURAL_GENERATION_CLOSED +
                        ATOM_STRUCTURAL_HAS_LIST_CARRIER + ATOM_STRUCTURAL_FRONT_SLACK +
+                       ATOM_STRUCTURAL_GROWING +
                        ATOM_STRUCTURAL_HAS_RATIONAL +
                        ATOM_STRUCTURAL_HAS_PETTA_NONLIST +
                        ATOM_STRUCTURAL_HAS_SPELLED_SYMBOL +
@@ -397,6 +407,7 @@ _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
                     ATOM_STRUCTURAL_HAS_OPEN_LIST | ATOM_STRUCTURAL_HAS_LIST |
                     ATOM_STRUCTURAL_GENERATION_CLOSED |
                     ATOM_STRUCTURAL_HAS_LIST_CARRIER | ATOM_STRUCTURAL_FRONT_SLACK |
+                    ATOM_STRUCTURAL_GROWING |
                     ATOM_STRUCTURAL_HAS_RATIONAL |
                     ATOM_STRUCTURAL_HAS_PETTA_NONLIST |
                     ATOM_STRUCTURAL_HAS_SPELLED_SYMBOL |
@@ -2183,6 +2194,10 @@ Atom *atom_expr_headed4(Arena *a, const AtomExprHead *head, Atom *head_atom,
  * bit and the variables as the others fold them; otherwise it is folded from
  * its own children. */
 Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset);
+/* The same suffix for a caller that keeps the expression, and everything it
+ * names, for as long as `a` holds the suffix: it shares the expression's
+ * children in whatever arena they lie, at the same cost for any length. */
+Atom *atom_expr_suffix_kept(Arena *a, Atom *expression, CettaExprLen offset);
 /* A new header in arena `a`, of `view`'s length, over `elems`, which it
  * shares: `view`'s own elements, or a copy of them that equals them as
  * terms when `view` has no variables.  For a caller that keeps that storage,
@@ -2199,6 +2214,11 @@ Atom *atom_expr_view_rehome(Arena *a, const Atom *view, Atom **elems);
  * are.  A claimed slot is never written again, so every expression sharing the
  * buffer keeps its children.  NULL when `list` is not an expression. */
 Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list);
+/* The same for a list marked ATOM_STRUCTURAL_GROWING whose buffer lies in
+ * an older generation than `a`, with the slot below its first child free.
+ * The caller owns that generation and has recorded the slot, by which an
+ * older place now names a younger atom, for its next collection. */
+Atom *atom_expr_prepend_older(Arena *a, Atom *head, Atom *list);
 /* Single-allocation expression construction for incremental producers.
  * `begin` returns an unpublished draft whose child vector the caller fills;
  * `finish` computes all derived flags and returns the immutable expression
@@ -2341,6 +2361,7 @@ typedef struct {
  * also where the set cannot grow, with *fault set: the caller then walks on
  * without it. */
 bool atom_visit_set_add(AtomVisitSet *set, const Atom *atom, bool *fault);
+bool atom_visit_set_has(const AtomVisitSet *set, const Atom *atom);
 void atom_visit_set_free(AtomVisitSet *set);
 
 /* atom_tree_any for a predicate whose answer at a node does not depend on
@@ -2369,6 +2390,9 @@ bool atom_graph_any_checked(const Atom *root, AtomTreePredicate predicate,
  * graph.  The predicate may therefore meet a node more than once. */
 bool atom_shared_any(const Atom *root, AtomTreePredicate predicate,
                      AtomTreePredicate barrier, void *context);
+/* Whether ATOM, written out as a tree, has more than PARTS parts.  Looks at
+ * no more than that many. */
+bool atom_tree_exceeds(const Atom *atom, uint32_t parts);
 /* The barrier of a question about variables: a term that holds none. */
 bool atom_is_closed(const Atom *atom, void *context);
 

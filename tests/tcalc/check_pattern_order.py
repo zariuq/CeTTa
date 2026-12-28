@@ -51,7 +51,7 @@ def atoms(text):
 
 def outcomes(name, patterns, facts):
     source = work / f"{re.sub(' ', '-', name)}.tcalc"
-    source.write_text(f"(step one) (store multiset) (observe outcomes) (budget 100000)\n(rule use (take {' '.join(patterns)}) "
+    source.write_text(f"(step one) (space multiset) (observe outcomes) (budget 100000)\n(transform use (take {' '.join(patterns)}) "
                       f"(make (Got $f)))\n{chr(10).join(facts)}\n")
     run = subprocess.run([cetta, "--lang", "tcalc", source], capture_output=True, text=True, timeout=600)
     assert run.returncode == 0 and "(finished " in run.stdout, (name, run.returncode, run.stdout[-300:], run.stderr[-300:])
@@ -61,7 +61,7 @@ def outcomes(name, patterns, facts):
 
 def tell_outcomes(name, rule_body, facts):
     source = work / f"{re.sub(' ', '-', name)}.tcalc"
-    source.write_text(f"(step one) (store multiset) (observe outcomes) (budget 100000)\n(rule use {rule_body})\n"
+    source.write_text(f"(step one) (space multiset) (observe outcomes) (budget 100000)\n(transform use {rule_body})\n"
                       f"{chr(10).join(facts)}\n")
     run = subprocess.run([cetta, "--lang", "tcalc", source], capture_output=True, text=True, timeout=600)
     assert run.returncode == 0 and "(finished " in run.stdout, (name, run.returncode, run.stdout[-300:], run.stderr[-300:])

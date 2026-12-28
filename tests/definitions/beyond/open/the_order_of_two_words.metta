@@ -1,2 +1,5 @@
-; Lists of two different words are not put in order: that is left open.
+; Common prefixes, a computed name and the first differing UTF-8 byte.
 !(msort (b a))
+!(msort (aba ab aa))
+!(msort ("β" "ab" "a"))
+!(msort ((get-metatype 2) Zebra))

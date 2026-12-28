@@ -2,4 +2,4 @@
 ; the states never repeat, so the budget ends the exploration, said as such.
 (step one)
 (budget 20)
-(rule add (absent (stop)) (make (tick)))
+(transform add (absent (stop)) (make (tick)))

@@ -106,10 +106,45 @@
       ($token $token))))
 (= (written:each-with-rows $path $text LNil) LNil)
 (= (written:each-with-rows $path $text (LCons $node $nodes))
-   (LCons (written:with-rows $path $text $node) (written:each-with-rows $path $text $nodes)))
+   (let* (($read (written:with-rows $path $text $node)) ($rest (written:each-with-rows $path $text $nodes)))
+     (case $read (((note:rule-texts $texts) (gslt:append $texts $rest)) ($one (LCons $one $rest))))))
+; Read, Write: C;  are two clauses,  Read: C;  and  Write: C;
 (= (written:row $path $text $category (LbnfSourceSpanV1 $from $to $first $last) (LCons $parts $_))
-   (let* (($items (gslt:items $parts)) ($start (written:start $items $first)) ($row (str:byte-slice $text $start $last)))
-     (note:rule-text (written:row-kind $items) (note:place $path $start) $row)))
+   (let* (($items (gslt:items $parts)) ($start (written:start $items $first)) ($ends (written:head-ends $items LNil)))
+     (case $ends
+       (((LCons $one (LCons $two $more)) (note:rule-texts (written:for-each-name $path $text $start $last $ends)))
+        ($none
+          (let $row (str:byte-slice $text $start $last)
+            (note:rule-text (written:row-kind $items) (note:place $path $start) $row)))))))
+; Where the heads of a clause end, if there is a : behind the last of them
+(= (written:head-ends $parts $ends)
+   (case (written:after-head $parts)
+     (((note:head $end (LCons $sign $more))
+       (if (written:is-part (written:word-label ":") $sign) (gslt:reverse (LCons $end $ends))
+           (if (written:is-part (written:word-label ",") $sign) (written:head-ends $more (LCons $end $ends)) LNil)))
+      ($none LNil))))
+; A name with what stands in brackets behind it, (note:head END PARTS)
+(= (written:after-head $parts)
+   (case $parts
+     (((LCons $name $more)
+       (if (gslt:member (gslt:label $name) (LCons "AIdent" (LCons "AQuotedName" LNil)))
+           (written:after-brackets (written:after-brackets (note:head (written:part-end $name) $more) "[") "(")
+           none))
+      ($none none))))
+(= (written:after-brackets $head $open)
+   (case $head
+     (((note:head $end (LCons $part $more)) (if (written:is-part (written:bracket-label $open) $part) (note:head (written:part-end $part) $more) $head))
+      ($other $head))))
+(= (written:part-end $part) (case $part (((LbnfAstNodeV1 $category $label (LbnfSourceSpanV1 $from $to $first $last) $children) $last) ($other 0))))
+(= (written:for-each-name $path $text $start $last $ends)
+   (case $ends
+     (((LCons $end $more)
+       (let* (($clause (str:byte-slice $text (gslt:last-or $ends $end) $last)) ($texts (written:named-texts $path $text $start $ends $clause))) $texts))
+      ($none LNil))))
+(= (written:named-texts $path $text $start LNil $clause) LNil)
+(= (written:named-texts $path $text $start (LCons $end $ends) $clause)
+   (let* (($head (str:trim (str:byte-slice $text $start $end))) ($rest (written:named-texts $path $text (+ $end 1) $ends $clause)))
+     (LCons (note:rule-text named (note:place $path $start) (str:concat $head $clause)) $rest)))
 ; Where the first name begins. The span of a node has the space and the comments before it too.
 (= (written:start $parts $first)
    (case $parts
@@ -117,8 +152,10 @@
                 (LCons (LbnfAstTokenV1 $name $kind $value $position (LbnfSourceSpanV1 $from $to $start $end) $raw) $none)) $more)
        $start)
       ($other $first))))
-; NAME ::= begins a notation; NAME . or NAME[...] . with |- later begins a rule with a name of its own.
-(= (written:row-kind $parts)
+; NAME ::= begins a notation; NAME . or NAME[...] . with |- later begins a rule with a name of its own, and so does NAME :
+; with sort parameters and declarations in brackets before the :
+(= (written:row-kind $parts) (if (== (written:head-ends $parts LNil) LNil) (written:longer-kind $parts) named))
+(= (written:longer-kind $parts)
    (case $parts
      (((LCons $name (LCons $second $more))
        (if (gslt:member (gslt:label $name) (LCons "AIdent" (LCons "AString" (LCons "AQuotedName" LNil))))
@@ -141,14 +178,18 @@
    (case (gslt:grammar-cached rule-texts parser "the grammar of rules as texts is refused")
      (((Cached $syntax $parser) (written:page-with $parser $path $rejected))
       ((Uncached $parser2) (written:page-with $parser2 $path $rejected))
-      ($refused (gslt:bad "a module that does not parse" ($path $rejected))))))
+      ($refused (written:unread $path $rejected)))))
+(= (written:unread $path $rejected) (let $place (gslt:rejection $path $rejected) (gslt:bad "a module that does not parse" ($path $place))))
 (= (written:page-with $parser $path $rejected)
    (case (langdef:parse-authored-file $parser $path)
      (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree))
        (let $rows (written:with-rows $path (fs:read-text $path) $tree) (Ok $rows)))
       ($rejected2
-       (gslt:bad "a module that does not parse"
-         ($path (if (> (written:reached $rejected2) (written:reached $rejected)) $rejected2 $rejected)))))))
+       (written:unread $path
+         (if (written:tells-more $path (written:reached $rejected2) (written:reached $rejected)) $rejected2 $rejected))))))
+; The one that came further tells more, but the end of the file tells only that a bracket is open.
+(= (written:tells-more $path $further $at)
+   (if (> $further $at) (not (== (str:trim (str:byte-slice (fs:read-text $path) $further (str:byte-length (fs:read-text $path)))) "")) False))
 (= (written:reached $rejected)
    (case $rejected
      (((LangDef:AuthoredParseRejected $l1 $h1 $h2 $at1 $expected) $at1)
@@ -173,12 +214,13 @@
 ; or a JudgmentCall. Where the format has a name, a name between guillemets can stand too, because a word
 ; of the notation can also be the name of a rule or of a variable. The name not before a judgment is a word here, as those
 ; of the notation are, so that  not a = b  has one reading also where a function stands before its argument.
-(= (written:keyed-definitions LNil) LNil)
-(= (written:keyed-definitions (LCons (LbnfDefinitionV1 $span $body) $defs))
-   (let $rest (written:keyed-definitions $defs)
+; LEFT-OUT are the labels of forms that the theory has no use for.
+(= (written:keyed-definitions $left-out LNil) LNil)
+(= (written:keyed-definitions $left-out (LCons (LbnfDefinitionV1 $span $body) $defs))
+   (let $rest (written:keyed-definitions $left-out $defs)
      (case $body
        (((LbnfRuleV1 $label $category $items $internal)
-         (if (gslt:member $label (written:notation-lines)) $rest
+         (if (gslt:member $label $left-out) $rest
              (let* (($row (written:row-of $category $items)) ((note:labelled $own $found) (written:with-not $label (written:with-names $items))))
                (LCons ($row (LbnfDefinitionV1 $span (LbnfRuleV1 $own $row $found $internal))) $rest))))
         ((LbnfSeparatorV1 $category2 $text2 $nonempty2) (LCons ((written:list-of $category2) (LbnfDefinitionV1 $span $body)) $rest))
@@ -188,13 +230,14 @@
    (case $label
      (("JPAbsent" (let (LCons $name $call) $items (note:labelled "JPNot" (LCons (LbnfWordV1 "not") $call))))
       ("PrAbsent" (let (LCons $name2 $call2) $items (note:labelled "PrNot" (LCons (LbnfWordV1 "not") $call2))))
+      ("PrAbsentSigned" (let (LCons $name3 $call3) $items (note:labelled "PrNotSigned" (LCons (LbnfWordV1 "not") $call3))))
       ($other (note:labelled $other $items)))))
 ; Equations with a name are read apart from the others: the  NAME .  of one is no  x. body  of another, where a word
 ; of the page would stand for itself and could be no name that the rule declares.
 (= (written:row-of $category $items)
    (case $items
      (((LCons (LbnfNonTerminalV1 $first) $more)
-       (if (== $category "EquationRow") (if (gslt:member $first (LCons "Ident" (LCons "String" LNil))) "NamedEquationRow" $category) $category))
+       (if (== $category "EquationRow") (if (gslt:member $first (LCons "Ident" (LCons "String" (LCons "[ClauseHead]" LNil)))) "NamedEquationRow" $category) $category))
       ($other $category))))
 (= (written:notation-lines) (LCons "IBinary" (LCons "IAscribed" (LCons "INotation" LNil))))
 (= (written:list-of $category) (str:concat "[" (str:concat $category "]")))
@@ -233,8 +276,9 @@
 (= (written:code $label) (case $label (("BEquations" "Equation") ("BRewrites" "Rewrite") ($other "Inference"))))
 ; WITH-JUDGMENTS tells that the theory has judgments, without which it has no inferences.
 (= (written:page-grammar (LbnfDocumentV1 $name $defs) $with-judgments)
-   (let* (($map (gslt:str-map-build (written:keyed-definitions $defs)))
-          ($own (LCons "Pattern" (LCons "JudgmentCall" (LCons "Name" (LCons "[Name]" LNil)))))
+   (let* (($left-out (if $with-judgments (written:notation-lines) (LCons "PrSigned" (LCons "PrAbsentSigned" (written:notation-lines)))))
+          ($map (gslt:str-map-build (written:keyed-definitions $left-out $defs)))
+          ($own (LCons "Pattern" (LCons "JudgmentCall" (LCons "SignedCall" (LCons "Name" (LCons "[Name]" LNil))))))
           ($rows (LCons "EquationRow" (LCons "NamedEquationRow" (LCons "RewriteRow" (if $with-judgments (LCons "InferenceRow" LNil) LNil)))))
           ($names (LbnfSeparatorV1 "Name" (bnf-v1:text-cons 44 (bnf-v1:text-nil)) True)))
      (written:start "StartEquation" "Equation" "EquationRow"
@@ -253,10 +297,12 @@
          LNil))))
 
 ; ---- judgments ----
-; A judgment is an operator whose result is no term. NOTATIONS holds (HEAD ITEMS) for each line
-; like  equal ::= _ ≡ _;  and HEAD(a, b) is always there. If it has outputs, it is one more operator for each of these
-; ways, as it is written after not: HEAD(a) with its inputs alone, or _ in each place of an output. This one has the label
-; (note:asked HEAD) and the result asked.
+; A judgment is an operator whose result is no term. It is written as its declaration says, or as a line at the head of
+; the block does, and HEAD(a, b) is always there. If it has outputs, it is one more operator for each of these ways, as it
+; is written after not: HEAD(a) with its inputs alone, or _ in each place of an output. This one has the label
+; (note:asked HEAD) and the result asked. A way that leaves out parts belongs to the judgment (note:left HEAD PLACES)
+; (gslt/formation/handed_on.metta).
+;   known    (handed:known NAME ITEMS PARTS COUNT INPUTS)     way  (note:way ITEMS LEFT), ITEMS call or those of the notation
 (= (written:argument-sorts $fields)
    (case $fields
      (((scheme $vars $types) (written:sorts-of $vars $types))
@@ -271,27 +317,55 @@
 (= (written:lines-of $head LNil) LNil)
 (= (written:lines-of $head (LCons ($name $items) $notations))
    (let $rest (written:lines-of $head $notations) (if (== $name $head) (LCons $items $rest) $rest)))
-(= (written:judgments LNil $notations $ops $silent) (note:divided $ops $silent))
-(= (written:judgments (LCons (djudgment $head $fields $inputs $observation) $judgments) $notations $ops $silent)
-   (let* (($sorts (written:argument-sorts $fields)) ($label (note:relation $head)) ($lines (written:lines-of $head $notations))
-          ($call (note:operator $label none judgment $sorts (concrete:call $head $sorts)))
-          ((note:divided $now $now-silent) (written:judgment-lines $label judgment $sorts $lines (LCons $call $ops) $silent)))
-     (if (== (gslt:length $sorts) $inputs) (written:judgments $judgments $notations $now $now-silent)
-         (let* (($asked (gslt:take $inputs $sorts))
-                ($short (note:operator (note:asked $head) none asked $asked (concrete:call $head $asked)))
-                ((note:divided $all $all-silent)
-                 (written:judgment-lines (note:asked $head) asked $asked (written:asked-lines $inputs $lines) (LCons $short $now) $now-silent)))
-           (written:judgments $judgments $notations $all $all-silent)))))
-(= (written:asked-lines $inputs LNil) LNil)
-(= (written:asked-lines $inputs (LCons $items $lines)) (LCons (written:asked-line $inputs $items) (written:asked-lines $inputs $lines)))
-(= (written:asked-line $inputs LNil) LNil)
-(= (written:asked-line $inputs (LCons $item $items))
-   (LCons (case $item (((note:field $i) (if (< $i $inputs) $item (note:word "_"))) ($word $word))) (written:asked-line $inputs $items)))
-(= (written:judgment-lines $label $result $sorts LNil $ops $silent) (note:divided $ops $silent))
-(= (written:judgment-lines $label $result $sorts (LCons $items $lines) $ops $silent)
-   (let (note:divided $new $more)
-        (concrete:divide $label none $result $sorts (concrete:forms $result (concrete:slots $sorts $items $items)) LNil LNil)
-     (written:judgment-lines $label $result $sorts $lines (gslt:append $new $ops) (gslt:append $more $silent))))
+(= (written:judgments LNil $known $notations $ops $silent) (note:divided $ops $silent))
+(= (written:judgments (LCons (djudgment $head $fields $inputs $observation) $judgments) $known $notations $ops $silent)
+   (let* (($sorts (written:argument-sorts $fields)) ((handed:known $name $text $parts $count $ins) (written:known-as $known $head $sorts $inputs))
+          ($ways (written:all-ways $text (handed:places $parts) (written:lines-of $head $notations)))
+          ((note:divided $now $now-silent) (written:judged $head $sorts $inputs $ways False $ops $silent)))
+     (if (== (gslt:length $sorts) $inputs) (written:judgments $judgments $known $notations $now $now-silent)
+         (let (note:divided $all $all-silent) (written:judged $head $sorts $inputs $ways True $now $now-silent)
+           (written:judgments $judgments $known $notations $all $all-silent)))))
+(= (written:known-as $known $head $sorts $inputs)
+   (case (handed:of $known $head) ((none (handed:known $head LNil LNil (gslt:length $sorts) $inputs)) ($found $found))))
+; The call first, with all parts and without those that can be left out, then the notation in the same way
+(= (written:all-ways $text $places $lines)
+   (LCons (note:way call LNil)
+     (gslt:append (if (== $places LNil) LNil (LCons (note:way call $places) LNil))
+       (gslt:append (if (== $text LNil) LNil (written:expanded $text)) (written:line-ways $lines)))))
+(= (written:line-ways LNil) LNil)
+(= (written:line-ways (LCons $items $lines)) (let $rest (written:line-ways $lines) (LCons (note:way $items LNil) $rest)))
+(= (written:expanded LNil) (LCons (note:way LNil LNil) LNil))
+(= (written:expanded (LCons $item $items))
+   (let $rests (written:expanded $items)
+     (case $item
+       (((note:optional $inside) (gslt:append (written:each-way $inside LNil $rests) (written:each-way LNil (written:fields-in $inside) $rests)))
+        ($plain (written:each-way (LCons $plain LNil) LNil $rests))))))
+(= (written:each-way $items $left LNil) LNil)
+(= (written:each-way $items $left (LCons (note:way $more $others) $ways))
+   (let $rest (written:each-way $items $left $ways) (LCons (note:way (gslt:append $items $more) (gslt:append $left $others)) $rest)))
+(= (written:fields-in LNil) LNil)
+(= (written:fields-in (LCons $item $items))
+   (let $rest (written:fields-in $items) (case $item (((note:field $i) (LCons $i $rest)) ($word $rest)))))
+; The operators of all ways, of the judgment itself or as it is asked after not
+(= (written:judged $head $sorts $inputs LNil $asked $ops $silent) (note:divided $ops $silent))
+(= (written:judged $head $sorts $inputs (LCons (note:way $items $left) $ways) $asked $ops $silent)
+   (let* (($kept (gslt:filter-out (gslt:range-from 0 (if $asked $inputs (gslt:length $sorts))) $left))
+          ($own (if (== $left LNil) $head (note:left $head (written:below-count $left (if $asked $inputs (gslt:length $sorts))))))
+          ($label (if $asked (note:asked $own) (note:relation $own))) ($result (if $asked asked judgment)) ($taken (written:at-each $kept $sorts))
+          ((note:divided $new $more)
+           (if (== (Key $items) (Key call)) (note:divided (LCons (note:operator $label none $result $taken (concrete:call $head $taken)) LNil) LNil)
+               (concrete:divide $label none $result $taken
+                 (concrete:forms $result (let $text (written:renumbered $kept $items) (concrete:slots $taken $text $text))) LNil LNil))))
+     (written:judged $head $sorts $inputs $ways $asked (gslt:append $new $ops) (gslt:append $more $silent))))
+(= (written:below-count LNil $count) LNil)
+(= (written:below-count (LCons $i $is) $count) (let $rest (written:below-count $is $count) (if (< $i $count) (LCons $i $rest) $rest)))
+(= (written:at-each LNil $sorts) LNil)
+(= (written:at-each (LCons $i $is) $sorts) (let $rest (written:at-each $is $sorts) (LCons (gslt:at $sorts $i) $rest)))
+; What is no argument here is an output after not, written _.
+(= (written:renumbered $kept LNil) LNil)
+(= (written:renumbered $kept (LCons $item $items))
+   (let $rest (written:renumbered $kept $items)
+     (LCons (case $item (((note:field $i) (case (gslt:index-of $i $kept 0) (((some $n) (note:field $n)) (none (note:word "_"))))) ($word $word))) $rest)))
 
 ; The lines of notation at the head of a block of inferences, as (note:heads LINES NOTATIONS RULES):
 ; LINES as the format reads them, for the rules that it reads
@@ -302,7 +376,7 @@
          (((some $row)
            (written:heads $more
              (case (written:by-format "InferenceRow" $text) (((some $line) (LCons $line $lines)) ($none $lines)))
-             (LCons ((gslt:token (gslt:child $row 0)) (written:judgment-items (gslt:items (gslt:child $row 1)) 0)) $notations)))
+             (LCons ((gslt:token (gslt:child $row 0)) (handed:items (gslt:items (gslt:child $row 1)))) $notations)))
           ($wrong (gslt:bad "no notation of a judgment" (written:where $place $text 0))))))
       ($rules (note:heads (gslt:reverse $lines) $notations $rules)))))
 ; A text that the format reads as one of its categories, (some TREE) or none. The parser that is kept stays open.
@@ -315,18 +389,12 @@
       ($refused none))))
 (= (written:tree-of $read)
    (case $read (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree)) (some $tree)) ($rejected none))))
-(= (written:judgment-items LNil $i) LNil)
-(= (written:judgment-items (LCons $item $items) $i)
-   (case (gslt:label $item)
-     (("JPlace" (LCons (note:field $i) (written:judgment-items $items (+ $i 1))))
-      ("JColon" (LCons (note:word ":") (written:judgment-items $items $i)))
-      ($_ (LCons (note:word (gslt:judgment-sign (gslt:child $item 0))) (written:judgment-items $items $i))))))
 
 ; ---- the rules of a block ----
 (= (written:notation $value $notations)
    (let* (((gvalue $items $exports $instances $binary $written) $value)
           ($judgments (gslt:items-of-kind judgment $items))
-          ((note:divided $judged $silent) (written:judgments $judgments $notations LNil LNil)))
+          ((note:divided $judged $silent) (written:judgments $judgments (handed:judgments $items $written) $notations LNil LNil)))
      (case (gslt:grammar-document)
        (((Ok $document)
          (let $page (written:page-grammar $document (not (== $judgments LNil)))
@@ -340,9 +408,14 @@
        (case (written:heads $rows LNil LNil)
          (((note:heads $lines $notations $rules)
            (let (gvalue $items $exports $instances $binary $written) $value
-             (written:read-rules $value $label $owner $n $lines $notations $rules (undeclared:naming $items))))
+             (written:read-rules $value $label $owner $n $lines $notations $rules (written:naming $items $written))))
           ($bad $bad)))
        (written:read-rules $value $label $owner $n LNil LNil $rows none)))
+; What the names that an inference does not declare are read with: (note:naming NAMING INPUTS KNOWN)
+(= (written:naming $items $written)
+   (case (undeclared:naming $items)
+     (((Naming $constants $signature) (note:naming (Naming $constants $signature) (undeclared:inputs $items) (handed:judgments $items $written)))
+      ($bad $bad))))
 (= (written:read-rules $value $label $owner $n $lines $notations $rules $naming)
    (case (written:notation $value $notations)
      (((note:notation $parser $meanings $tables)
@@ -352,7 +425,7 @@
       ((gslt:refused $why $detail) (gslt:bad $why $detail))
       ($bad $bad))))
 ; A rule at a time. LINES are the notations of judgments that the format wants with each rule that it reads. NAMING is
-; what the names that a rule does not declare are read with (undeclared:naming), and for a rewrite of a purse the layer
+; what the names that a rule does not declare are read with (written:naming), and for a rewrite of a purse the layer
 ; and the theory below (layer:scope). What is wrong is told of all rules.
 (= (written:rules $naming $c $label $owner $n $lines LNil $read $wrong)
    (case $wrong ((LNil (Ok (written:whole $label (gslt:reverse $read)))) ($some (gslt:all-bad (gslt:reverse $some))))))
@@ -367,7 +440,9 @@
      (case (case $naming
              (((layer:scope $layer $items) (written:rule-with none $c $label $owner $n $lines $text $naming))
               ($names (written:rule-with $naming $c $label $owner $n $lines $text LNil))))
-       (((Ok (note:numbered $rule $next))
+       (((Ok (note:numbered (dinference note:unnamed $context $premises $goal) $next2))
+         (note:numbered (dinference (written:own-text $text) $context $premises $goal) $next2))
+        ((Ok (note:numbered $rule $next))
          (if (if (== $label "BEquations") (== (== $kind named) (== $next $n)) True) (note:numbered $rule $next)
              (gslt:bad "an equation without a name begins like one with a name: put its left side in brackets"
                (written:where $place $text 0))))
@@ -384,19 +459,38 @@
    (case (written:rule-of $c $label $owner $n $lines $text $known here)
      (((Ok (note:numbered $rule $next))
        (case $naming
-         (((Naming $constants $signature)
-           (case (undeclared:solved $naming $known $rule)
+         (((note:naming $names $inputs $judged)
+           (case (written:in-full $names $inputs $judged $known $rule)
              (((Ok $complete) (Ok (note:numbered $complete $next)))
               ((undeclared:waits $same) (Ok (note:numbered $same $next)))
               ((Apart $name $sorts)
                (let (note:notation $parser $map $tables) $c
-                 (case (written:agreeing-all $tables $sorts)
-                   (((some $sort) (written:rule-with $naming $c $label $owner $n $lines $text (LCons ($name $sort) $known)))
+                 (case (if (written:is-binder $name) none (written:agreeing-all $tables $sorts))
+                   (((some $sort)
+                     (written:rule-with $naming $c $label $owner $n $lines $text
+                       (LCons ($name (written:as-mentioned (written:mentions $names $inputs $judged $known $rule $name) $sort)) $known)))
                     (none (let (dinference $label2 $context $premises $goal) $rule (undeclared:apart $label2 $name $sorts)))))))
               ($bad $bad))))
           (none (Ok (note:numbered $rule $next)))
           ($wrong $wrong))))
       ($unread $unread))))
+; First the parts that the clause leaves out, then the names below binders, then the sorts
+(= (written:in-full $names $inputs $judged $known $rule)
+   (case (handed:inference $judged (item "" "" $rule))
+     (((item $origin $label $whole) (undeclared:read $inputs $names (written:sorts-known $known) $whole))
+      ($bad $bad))))
+(= (written:is-binder $name) (case $name (((scheme:binder $k $x) True) ($own False))))
+; A name that mentions K binders is read with (below:mentions K SORT): it stands for its body where it has no arguments.
+(= (written:as-mentioned $k $sort) (if (== $k 0) $sort (below:mentions-of $k $sort)))
+(= (written:sorts-known LNil) LNil)
+(= (written:sorts-known (LCons ($name $type) $known))
+   (let $rest (written:sorts-known $known) (LCons (case $type (((below:mentions-of $k $sort) ($name $sort)) ($plain ($name $type)))) $rest)))
+(= (written:mentions $names $inputs $judged $known $rule $name)
+   (case (handed:inference $judged (item "" "" $rule))
+     (((item $origin $label $whole) (let (Naming $constants $signature) $names (below:how-many $inputs $constants (written:sorts-known $known) $whole $name)))
+      ($bad 0))))
+(= (written:own-text $text)
+   (let $words (str:split-whitespace $text) (let $line (str:join " " $words) (str:trim (str:char-slice $line 0 (- (str:char-length $line) 1))))))
 (= (written:with $known $rule)
    (case $known (((layer:scope $layer $items) (layer:scoped $known $rule)) ($names (undeclared:with $names $rule)))))
 (= (written:agreeing-all $t $sorts)
@@ -450,7 +544,7 @@
          (let $meant (written:meant-rule $tables $other)
            (if (if (written:same-rule $rule $other) True (written:same-rule $rule $meant)) (Ok $by-format)
                (if (if (written:is-known $tables $other)
-                       (or (== $where everywhere) (not (written:says $tables (written:comparable $rule) (written:comparable $meant)))) False)
+                       (or (== $where everywhere) (not (written:says $tables (written:comparable LNil $rule) (written:comparable LNil $meant)))) False)
                    (note:two (note:numbered $other $next2) (note:numbered $rule $next))
                    (Ok (note:numbered (written:as-context $c $rule) $next)))))))
       ($none (Ok (note:numbered (written:as-context $c $rule) $next))))))
@@ -475,6 +569,12 @@
    (if (== (Key $own) (Key $format)) True
        (case ($own $format)
          ((((apply $label LNil) (fvar $x)) (written:is-written $t $label (LCons (note:word $x) LNil)))
+          ; The format reads (a) as a. In a language with lists in these brackets it is the list of a.
+          (((apply $cons (LCons $member (LCons $end LNil))) (fvar $y))
+           (case (concrete:listing-of $t $cons)
+             (((note:form $slots (note:operator (note:list-of $c $empty) $o $r $p $s) $ending)
+               (if (== (Key $end) (Key (concrete:nothing-in $empty))) (written:says $t $member $format) (written:says-each $t $own $format)))
+              ($none (written:says-each $t $own $format)))))
           (((apply $label1 LNil) (coll $kind LNil none))
            (written:is-written $t $label1 (case $kind ((vec (written:bracket-pair "[" "]")) (bag (written:bracket-pair "{" "}"))
                                                        ($set (written:bracket-pair "#{" "}"))))))
@@ -520,7 +620,8 @@
        (let (note:notation $parser $map $t) $c ((written:shown-rule $t $label $one) (written:shown-rule $t $label $two))))
       ($terms (concrete:two-texts $c $a $b)))))
 (= (written:shown-rule $t $label $rule)
-   (case (written:text-in $t $label $rule $rule format) (((Ok $text) $text) ($bad $rule))))
+   (let (LCons $settled $_) (clause:settled (LCons $rule LNil))
+     (case (written:text-in $t $label $settled $settled format) (((Ok $text) $text) ($bad $settled)))))
 (= (written:row-category $label)
    (case $label (("BEquations" "EquationRow") ("BRewrites" "RewriteRow") ($other "InferenceRow"))))
 (= (written:wrong-rule $why $detail $place $text)
@@ -545,17 +646,20 @@
       ($_ (written:either $a $b)))))
 (= (written:format-rule $label $owner $n $lines $tree)
    (case $label
-     (("BEquations" (case (gslt:equation-decl $owner $n $tree) (((Equation $equation $next) (note:numbered $equation $next)))))
-      ("BRewrites" (note:numbered (gslt:rewrite-decl $tree) $n))
+     (("BEquations"
+       (case (gslt:equation-decl $owner $n $tree)
+         (((Equation $equation $next) (note:numbered $equation $next)) ((EachEquation $equations $next2) (note:numbered (gslt:at $equations 0) $next2)))))
+      ("BRewrites" (note:numbered (gslt:at (gslt:rewrites-decl $tree) 0) $n))
       ($other
        (case (gslt:inference-decls (gslt:append $lines (LCons $tree LNil)))
-         (((LCons $inference $none) (note:numbered $inference $n)) ($bad $bad)))))))
+         (((LCons (dinference (note:unnamed $asked $told) $context $premises $goal) $none2) (note:numbered (dinference note:unnamed $context $premises $goal) $n))
+          ((LCons $inference $none) (note:numbered $inference $n)) ($bad $bad)))))))
 ; The names of the format as its reader wants them, without the node around
 (= (written:plain $node)
    (case $node
      (((LbnfAstNodeV1 $category $label $span $children)
        (if (== $category "Name") (gslt:child $node 0)
-           (if (or (== $category "Pattern") (== $category "JudgmentCall")) $node
+           (if (gslt:member $category (LCons "Pattern" (LCons "JudgmentCall" (LCons "SignedCall" LNil)))) $node
                (LbnfAstNodeV1 $category $label $span (written:all-plain $children)))))
       ((LbnfAstListV1 $category2 $span2 $items) (LbnfAstListV1 $category2 $span2 (written:all-plain $items)))
       ($token $token))))
@@ -577,22 +681,31 @@
       ((note:pair (note:wrong $w1 $d1) (note:wrong $w2 $d2)) $a)
       ((note:pair (note:wrong $w3 $d3) $good) $good)
       ((note:pair $good2 (note:wrong $w4 $d4)) $good2)
-      ((note:pair (Ok $p) (Ok $q)) (if (== (Key (written:unhinted $p)) (Key (written:unhinted $q))) $a (note:two $p $q)))
+      ((note:pair (Ok $p) (Ok $q)) (if (== (Key (written:unhinted LNil $p)) (Key (written:unhinted LNil $q))) $a (note:two $p $q)))
       ((note:pair (Ok $p2) $two) $two)
       ($both $a))))
-; A rule without the names of its bound variables
-(= (written:unhinted $x)
+; A rule without the names of its bound variables. Only those in KEPT stay, which its premises name (place:marked).
+(= (written:unhinted $kept $x)
    (if (== (get-metatype $x) Expression)
        (case $x
-         (((lambda $hint $body) (let $b (written:unhinted $body) (lambda none $b)))
-          ((mlambda $k $hints $body2) (let $b2 (written:unhinted $body2) (mlambda $k LNil $b2)))
-          ((opening $name $type $premises) (let $ps (written:unhinted $premises) (opening "" $type $ps)))
-          ($_ (written:unhinted-parts $x))))
+         (((lambda $hint $body) (let* (($h (written:kept-hint $kept $hint)) ($b (written:unhinted $kept $body))) (lambda $h $b)))
+          ((mlambda $k $hints $body2) (let* (($hs (written:kept-hints $kept $hints)) ($b2 (written:unhinted $kept $body2))) (mlambda $k $hs $b2)))
+          ((opening $name $type $premises) (let $ps (written:unhinted $kept $premises) (opening "" $type $ps)))
+          ((fresh (lit-symbol $w) $t) (let $u (written:unhinted $kept $t) (fresh $w $u)))
+          ((lit-symbol $w2) (fvar $w2))
+          ($_ (written:unhinted-parts $kept $x))))
        $x))
-(= (written:unhinted-parts $xs)
+(= (written:unhinted-parts $kept $xs)
    (if (== $xs ()) ()
-       (let* ((($x $more) (decons-atom $xs)) ($first (written:unhinted $x)) ($rest (written:unhinted-parts $more)))
+       (let* ((($x $more) (decons-atom $xs)) ($first (written:unhinted $kept $x)) ($rest (written:unhinted-parts $kept $more)))
          (cons-atom $first $rest))))
+(= (written:kept-hint $kept $hint) (case $hint (((some $x) (if (gslt:member $x $kept) $hint none)) ($none none))))
+(= (written:kept-hints $kept $hints)
+   (case $hints
+     (((LCons $x $more)
+       (let $rest (written:kept-hints $kept $more)
+         (if (gslt:member $x $kept) (LCons $x $rest) (if (== $rest LNil) LNil (LCons "" $rest)))))
+      ($none LNil))))
 
 ; Line and column of a character of a rule in its page
 (= (written:position (note:place $path $byte) $text $i)
@@ -606,7 +719,9 @@
 ; Declared variables have the sorts of the context, and VARS are its sort variables. Both sides of a rule
 ; are read at one sort if there is one for both, and so are those of a step.
 (= (written:declared $vars LNil) LNil)
-(= (written:declared $vars (LCons ($name $type) $context)) (LCons (note:free $name (concrete:sort $vars $type)) (written:declared $vars $context)))
+(= (written:declared $vars (LCons ($name $type) $context))
+   (LCons (note:free $name (case $type (((below:mentions-of $k $sort) (note:below $k (concrete:sort $vars $sort))) ($plain (concrete:sort $vars $type)))))
+     (written:declared $vars $context)))
 (= (written:parameters $b) (case $b (((parameters $names) $names) ($none LNil))))
 (= (written:context $context) (case $context (((scheme $vars $bindings) $context) ($plain (scheme LNil $plain)))))
 (= (written:fitted $c $rule)
@@ -642,6 +757,11 @@
       ((step $s $t) (case (written:pair $c $scope $s $t) (((Ok (note:both $s1 $t1)) (Ok (step $s1 $t1))) ($bad1 $bad1))))
       ((path $s2 $t2) (case (written:pair $c $scope $s2 $t2) (((Ok (note:both $s3 $t3)) (Ok (path $s3 $t3))) ($bad2 $bad2))))
       ((fresh $x $t4) (case (written:term $c $scope any $t4) (((Ok $t5) (Ok (fresh $x $t5))) ($bad3 $bad3))))
+      (as-declared (Ok as-declared))
+      ((query (note:written $node3) $none3)
+       (case (written:judgment $c $scope $node3) (((Ok (judgment $head $args3)) (Ok (query $head $args3))) ($bad13 $bad13))))
+      ((query (absence (note:written $node4)) $none4)
+       (case (written:asked $c $scope $node4) (((Ok (absent (judgment $head2 $args4))) (Ok (query (absence $head2) $args4))) ($bad14 $bad14))))
       ((query (condition:comparison $sign $at) (LCons $a $more))
        (let (LCons $b $none) $more
          (case (written:two $c $scope (concrete:sort $vars $at) (concrete:sort $vars $at) $a $b)
@@ -870,13 +990,18 @@
           ($tokens (if (== $mode format) (written:format-names $all) $all)))
      (case (written:bad-token $tokens) (((some $bad) $bad) ($none (Ok (concrete:joined $tables $tokens)))))))
 ; A text is right if a page reads the rule in it, whether the format reads the whole page or not (written:rule-of).
+; A binder named by a premise keeps that name in the printed text.
 (= (written:reads-as $c $label $text $rule $meant)
    (case (written:rule-of $c $label "" 0 LNil $text LNil everywhere)
-     (((Ok (note:numbered $read $next)) (if (written:same-rule $read $rule) True (written:same-rule $read $meant)))
+     (((Ok (note:numbered $unsettled $next))
+       (let* (((LCons $read $none) (clause:settled (LCons $unsettled LNil)))
+              ($named (place:marked-names $rule)))
+         (if (written:same-but $named $read $rule) True (written:same-but $named $read $meant))))
       ($other False))))
-(= (written:same-rule $a $b) (== (Key (written:comparable $a)) (Key (written:comparable $b))))
+(= (written:same-rule $a $b) (written:same-but LNil $a $b))
 ; Rules are compared without the names of bound variables; (subst (x. b) a) is b with a in the place of x.
-(= (written:comparable $rule) (written:unhinted (written:explicit (written:unnamed-rule $rule))))
+(= (written:same-but $kept $a $b) (== (Key (written:comparable $kept $a)) (Key (written:comparable $kept $b))))
+(= (written:comparable $kept $rule) (written:unhinted $kept (written:explicit (written:unnamed-rule $rule))))
 (= (written:explicit $x)
    (if (== (get-metatype $x) Expression)
        (case $x
@@ -886,7 +1011,11 @@
           ($_ (let* ((($first $more) (decons-atom $x)) ($a (written:explicit $first)) ($rest (written:explicit $more))) (cons-atom $a $rest)))))
        $x))
 (= (written:unnamed-rule $rule)
-   (case $rule (((equation $name $c $ps $l $r $b) (equation (if (written:numbered $name) "" $name) $c $ps $l $r $b)) ($other $other))))
+   (case $rule
+     (((equation $name $c $ps $l $r $b) (equation (if (written:numbered $name) "" $name) $c $ps $l $r $b))
+      ((dinference note:unnamed $c2 $ps2 $goal2) (dinference "" $c2 $ps2 $goal2))
+      ((dinference $name3 $c3 $ps3 $goal3) (dinference (if (written:says-itself $name3 LNil) "" $name3) $c3 $ps3 $goal3))
+      ($other $other))))
 (= (written:numbered $name) (not (== (gslt:length (gslt:tuple-list (str:split ":equation:" $name))) 1)))
 ; The format has words of its own only. What is no name stands between quotes.
 (= (written:format-names $tokens)
@@ -1000,36 +1129,48 @@
        (let* (($vars (written:parameters $b)) ($now (written:in-context $w $vars $context)) ((note:sides $left $right) (written:sides $now $l $r)))
          (if (written:numbered $name)
              (note:then (written:condition $now $vars $premises) (written:spaced (LCons $left (LCons (note:word "==") (LCons (note:then $right (note:word ";")) LNil)))))
-             (written:spaced (LCons (written:head $now $name $vars $context $premises)
-                            (LCons $left (LCons (note:word "=") (LCons (note:then $right (note:word ";")) LNil))))))))
+             (note:then (written:head-for $now $name $vars $context $premises $l $r)
+               (written:spaced (LCons $left (LCons (note:word "=") (LCons (note:then $right (note:word ";")) LNil))))))))
       ((rewrite $name2 $context2 $premises2 $l2 $r2 $b2)
-       (let* (($vars2 (written:parameters $b2)) ($now2 (written:in-context $w $vars2 $context2)) ((note:sides $left2 $right2) (written:sides $now2 $l2 $r2))
-              ($end (written:spaced (LCons $left2 (LCons (note:word "~>") (LCons (note:then $right2 (note:word ";")) LNil))))))
-         (if (written:is-short $w $name2 $context2 $b2)
-             (note:then (note:ident $name2) (note:then blank (note:then (note:word ":") (note:then blank (note:then (written:condition $now2 $vars2 $premises2) $end)))))
-             (note:then (written:head $now2 $name2 $vars2 $context2 $premises2) (note:then blank $end)))))
+       (let* (($vars2 (written:parameters $b2)) ($now2 (written:in-context $w $vars2 $context2)) ((note:sides $left2 $right2) (written:sides $now2 $l2 $r2)))
+         (note:then (written:head-for $now2 $name2 $vars2 $context2 $premises2 $l2 $r2)
+           (written:spaced (LCons $left2 (LCons (note:word "~>") (LCons (note:then $right2 (note:word ";")) LNil)))))))
       ((dinference $name3 $context3 $premises3 $goal)
        (let* (((scheme $vars3 $bindings) (written:context $context3)) ($now3 (written:in-context $w $vars3 $bindings)))
-         (note:then (written:head $now3 $name3 $vars3 $bindings $premises3) (note:then blank (note:then (written:premise-tokens $now3 $vars3 $goal) (note:word ";"))))))
+         (note:then (if (written:says-itself $name3 $bindings) (written:condition $now3 $vars3 $premises3) (written:head $now3 $name3 $vars3 $bindings $premises3))
+           (note:then (written:premise-tokens $now3 $vars3 $goal) (note:word ";")))))
       ($other (note:bad "no rule" $other)))))
-; NAME : L ~> R  where nothing is declared. The format has no name in quotes there.
-(= (written:is-short (note:writing $t $scope $avoid $mode) $name $context $b)
-   (if (== $context LNil) (if (== $b none) (if (== $mode format) (gslt:identifier $name) True) False) False))
+; An inference that has its text for a name is written without it.
+(= (written:says-itself $name $bindings) (if (== $bindings LNil) (not (== (gslt:inference-word $name) $name)) False))
+; A name that the longer form declares and that mentions a binder needs that form (clause:with-declared).
+(= (written:head-for $w $name $vars $context $premises $left $right)
+   (let $taken (clause:taken $context (clause:places $premises $left $right) (gslt:context-names $context))
+     (if (== (gslt:filter-out $taken $premises) LNil) (written:head $w $name $vars $context $premises)
+         (note:then (written:longer-head $w $name $vars $context $premises) blank))))
 (= (written:in-context (note:writing $t $scope $avoid $mode) $vars $context)
    (note:writing $t (written:declared $vars $context) (gslt:append (written:names-in $context) $avoid) $mode))
 (= (written:condition $w $vars $premises)
    (if (== $premises LNil) none
        (note:then (note:word "if") (note:then blank (note:then (written:listed (written:each-premise $w $vars $premises)) (note:then blank (note:then (note:word "then") blank)))))))
-; NAME[VARS] . CONTEXT | PREMISES |-  or NAME[CONTEXT] | PREMISES |- where a sort depends on a variable
+; NAME[VARS](CONTEXT): if PREMISES then  or NAME[CONTEXT]: where a sort depends on a variable
 (= (written:head $w $name $vars $context $premises)
-   (let* (($before (if (== $premises LNil) none
-                       (note:then blank (note:then (note:word "|") (note:then blank (written:listed (written:each-premise $w $vars $premises)))))))
-          ($start (if (written:some-indexed $context)
-                      (note:then (note:ident $name) (note:then (note:word "[") (note:then (written:listed (written:each-indexed $context)) (note:word "]"))))
-                      (note:then (note:ident $name)
-                        (note:then (if (== $vars LNil) none (note:then (note:word "[") (note:then (concrete:name-tokens $vars) (note:word "]"))))
-                          (note:then blank (note:then (note:word ".") (if (== $context LNil) none (note:then blank (written:listed (written:each-binding $context)))))))))))
-     (note:then $start (note:then $before (note:then blank (note:word "|-"))))))
+   (note:then
+     (if (written:some-indexed $context)
+         (note:then (written:head-name $name) (note:then (note:word "[") (note:then (written:listed (written:each-indexed $context)) (note:word "]"))))
+         (note:then (written:head-name $name)
+           (note:then (if (== $vars LNil) none (note:then (note:word "[") (note:then (concrete:name-tokens $vars) (note:word "]"))))
+             (if (== $context LNil) none (note:then (note:word "(") (note:then (written:listed (written:each-binding $context)) (note:word ")")))))))
+     (note:then (note:word ":") (note:then blank (written:condition $w $vars $premises)))))
+; A name that is no identifier stands between guillemets here.
+(= (written:head-name $name) (if (gslt:identifier $name) (note:ident $name) (note:word (concrete:name-text $name))))
+; NAME[VARS] . CONTEXT | PREMISES |-
+(= (written:longer-head $w $name $vars $context $premises)
+   (let $before (if (== $premises LNil) none
+                    (note:then blank (note:then (note:word "|") (note:then blank (written:listed (written:each-premise $w $vars $premises))))))
+     (note:then (note:ident $name)
+       (note:then (if (== $vars LNil) none (note:then (note:word "[") (note:then (concrete:name-tokens $vars) (note:word "]"))))
+         (note:then blank (note:then (note:word ".") (note:then (if (== $context LNil) none (note:then blank (written:listed (written:each-binding $context))))
+           (note:then $before (note:then blank (note:word "|-"))))))))))
 (= (written:each-binding LNil) LNil)
 (= (written:each-binding (LCons ($name $type) $context))
    (LCons (note:then (note:ident $name) (note:then (note:word ":") (concrete:sort-tokens $type))) (written:each-binding $context)))
@@ -1094,6 +1235,7 @@
        (((judgment $head $args) (written:judgment-tokens $w $premise))
         ((step $s $s1) (written:between $w $s "~>" $s1))
         ((path $s2 $s3) (written:between $w $s2 "~>*" $s3))
+        ((fresh (lit-symbol $w2) $term2) (written:premise-tokens $w $vars (fresh $w2 $term2)))
         ((fresh $x $term) (written:spaced (LCons (note:ident $x) (LCons (note:word "#") (LCons (written:term-tokens $w any $term) LNil)))))
         ((query (condition:comparison $sign $at) (LCons $a2 (LCons $b2 LNil))) (written:premise-tokens $w $vars (proving $sign $at $at $a2 $b2)))
         ((query $r $args2)

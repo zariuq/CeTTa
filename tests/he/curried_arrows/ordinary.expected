@@ -1,0 +1,5 @@
+[(20)]
+[(7)]
+[(Symbol)]
+[(accepted)]
+[((Error (Cons a (Cons b (Cons a Nil))) (BadArgType 2 (List A) (List B))) (Error (listA (Cons a (Cons b (Cons a Nil)))) (BadArgType 1 (List A) (List B))))]

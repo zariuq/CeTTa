@@ -5,7 +5,7 @@
 ; (le 2 2), (succ-gap 1 3), (big 9223372036854775807 0).  Negative: (lt 2 1),
 ; (lt 2 2), (le 3 2), (succ-gap 1 2), (lt a 1), (lt "1" 2), and (big ...)
 ; must not pass as below 0.
-(store set)
+(space set)
 (step every)
 (n 1 2)
 (n 2 1)
@@ -15,8 +15,8 @@
 (n a 1)
 (n "1" 2)
 (n 9223372036854775807 0)
-(rule lt (read (n $x $y)) (check (< $x $y)) (make (lt $x $y)))
-(rule le (read (n $x $y)) (check (<= $x $y)) (make (le $x $y)))
-(rule succ-gap (read (n $x $y)) (check (< (+ $x 1) $y)) (make (succ-gap $x $y)))
-(rule big (read (n $x $y)) (check (< $y (+ $x 1))) (make (big $x $y)))
-(rule wrapped (read (n $x $y)) (check (< (+ $x 1) $y)) (check (= $y 0)) (make (wrapped $x)))
+(transform lt (read (n $x $y)) (check (< $x $y)) (make (lt $x $y)))
+(transform le (read (n $x $y)) (check (<= $x $y)) (make (le $x $y)))
+(transform succ-gap (read (n $x $y)) (check (< (+ $x 1) $y)) (make (succ-gap $x $y)))
+(transform big (read (n $x $y)) (check (< $y (+ $x 1))) (make (big $x $y)))
+(transform wrapped (read (n $x $y)) (check (< (+ $x 1) $y)) (check (= $y 0)) (make (wrapped $x)))

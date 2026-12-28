@@ -1,0 +1,15 @@
+; Either receiver could consume the token. Send the one named by
+; (first ...) into the space, adding a notification to its clauses.
+; Only a successful firing sends that notification.
+(step one)
+(token)
+(first a)
+(job a (@ (await (take (token)) (make (won a)))))
+(job b (@ (await (take (token)) (make (won b)))))
+
+(transform choose
+  (take (first $name) (job $name (@ (await (@rest $body)))))
+  (make (await (make (finished)) (@rest $body))))
+(transform release
+  (take (finished) (job $other $code))
+  (make (* $code)))

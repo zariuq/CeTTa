@@ -5,9 +5,9 @@
 ; cites other declarations, and these rest on what they cite. A file has them in this order, so it
 ; is known what C rests on as soon as C is published.
 ;
-; An axiom rests on itself and on what its type cites. A name that is cited and not published
-; before is proved by nothing either, so it stands beside the axioms. A declaration of types is
-; one: its types, constructors and recursors all rest on the same.
+; An axiom rests on itself and on what its type cites. What the file marks as unsafe or partial is
+; proved by nothing either, so it stands beside the axioms. A declaration of types is one: its
+; types, constructors and recursors all rest on the same.
 !(import! &self "lean_statements.metta")
 
 ; The answer for the constant that is written like this, when the file is read:
@@ -23,7 +23,7 @@
    (let ($c $what) (match &statement:constants (Stands $c $what) ($c $what))
      (if (== $what Unknown) (empty) $c)))
 (= (axioms:answer $c)
-   (let* (($d (case (statement:standing $c) ((Itself $c) ((cons $_kind (cons $d $_place)) $d))))
+   (let* (($d (case (statement:standing $c) (((cons $_kind (cons $d $_place)) $d) ($_ $c))))
           ($name (statement:spelled $c)) ($names (axioms:spelled (axioms:at (of in $d)))))
      (Rests $name (msort $names))))
 (= (axioms:spelled $names)
@@ -46,6 +46,7 @@
         ((terms in $_first $_entries) true)
         ((terms $table $first $entries) (axioms:entries $table $first $entries))
         ((publish $c $s) (axioms:publish $c $s))
+        ((signature $s) (axioms:more (axioms:at-all (axioms:at $s))))
         ((also $s) (axioms:more (axioms:at-all (axioms:at $s))))
         ((assumes $c) (axioms:more ($c)))
         ($_ true)))))

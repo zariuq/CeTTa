@@ -113,6 +113,13 @@ bool cetta_mm2_bridge_expr_packet_to_atom(Arena *a,
 /* Strict inline MORK expression bytes used by ACTree03 set files. */
 bool cetta_mm2_bridge_expr_bytes_to_atom(Arena *a, const uint8_t *bytes,
     size_t length, Atom **out_atom, const char **out_error);
+/* A compact symbol may name bytes in the source's own dictionary. The
+   replacement is borrowed until the next lookup. NULL refuses the row. */
+typedef const uint8_t *(*CettaMm2SymbolLookup)(void *context,
+    const uint8_t *symbol, uint32_t *length);
+bool cetta_mm2_bridge_expr_bytes_to_atom_with_symbols(Arena *a,
+    const uint8_t *bytes, size_t length, CettaMm2SymbolLookup lookup,
+    void *context, Atom **out_atom, const char **out_error);
 
 /* Canonicalize only the presentation of variables in one MM2 atom. This is
    the encode/decode round trip used to make reference and physical observers

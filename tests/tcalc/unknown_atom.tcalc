@@ -2,4 +2,4 @@
 ; take it; the made atom keeps what is still unknown.
 (step one)
 $r
-(rule start (take (job $j)) (make (started $j)))
+(transform start (take (job $j)) (make (started $j)))

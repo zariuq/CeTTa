@@ -1,6 +1,6 @@
 /* A program is read clause by clause, and what looks like a slip in it is worth
  * a warning, as far as the checks of style are switched on. */
-:- module(system_reading, [read_clause/3, style_check/1, '$style_check'/2]).
+:- module(system_reading, [read_clause/3, style_check/1, '$style_check'/2, '$singleton_warning'/2]).
 :- multifile prolog:message//1.
 
 /* read_clause(+Stream, -Clause, +Options): what is no term is reported and
@@ -9,8 +9,9 @@ read_clause(Stream, Clause, Options) :-
     readable(Stream),
     '$option_values'(Options,
                      [ syntax_errors-atom, variable_names-any, subterm_positions-any,
-                       term_position-any, comments-any, process_comment-bool, var_prefix-atom ],
-                     [Errors0,Names,Places,Position,Comments,Process,Prefix], read_clause/3),
+                       term_position-any, comments-any, process_comment-bool, var_prefix-atom,
+                       unicode_atoms-atom ],
+                     [Errors0,Names,Places,Position,Comments,Process,Prefix,Unicode], read_clause/3),
     (   ( var(Prefix) ; Prefix == true ; Prefix == false ) -> true
     ;   wrong(domain_error(var_prefix, Prefix))
     ),
@@ -18,7 +19,8 @@ read_clause(Stream, Clause, Options) :-
     after_error(Errors0, Hook, Errors),
     (   given(Places, _) -> Asked1 = [subterm_positions(Places1)] ; Asked1 = []   ),
     (   Hook == false, var(Comments) -> Asked2 = Asked1 ; Asked2 = [comments(Comments1)|Asked1]   ),
-    (   var(Prefix) -> Asked = Asked2 ; Asked = [var_prefix(Prefix)|Asked2]   ),
+    (   var(Prefix) -> Asked3 = Asked2 ; Asked3 = [var_prefix(Prefix)|Asked2]   ),
+    (   var(Unicode) -> Asked = Asked3 ; Asked = [unicode_atoms(Unicode)|Asked3]   ),
     '$current_source_module'(Module),
     sentence(Stream, Errors,
              [ module(Module), variable_names(Bindings), singletons(Once),
@@ -83,6 +85,11 @@ told_at(Place, Kind, Message) :-
     b_setval('$reading', Place),
     print_message(Kind, Message),
     b_setval('$reading', Before).
+
+% An explicit singletons(warning) is independent of the file style flags.
+'$singleton_warning'(Read, Once) :-
+    unmarked(Once, Names),
+    ( Names == [] -> true ; print_message(warning, singletons(Read, Names)) ).
 
 unmarked([], []).
 unmarked([Name=_|Once], Names) :-

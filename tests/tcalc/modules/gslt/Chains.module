@@ -5,7 +5,7 @@ Module Chains {
   Theory Abstractions() {
     Types { Term; }
     Terms {
-      "A" .  |- "a" : Term;
+      "A" .  |- "A" : Term;
       "B" .  |- "b" : Term;
       "Pair" . x:Term, y:Term |- "(" x "," y ")" : Term;
       "Lam2" . ^f:[Term -> Term -> Term] |- "\\" f : Term;

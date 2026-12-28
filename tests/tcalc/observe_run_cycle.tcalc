@@ -3,4 +3,4 @@
 (step one)
 (observe run)
 (light)
-(rule toggle (take (light)) (make (light)))
+(transform toggle (take (light)) (make (light)))

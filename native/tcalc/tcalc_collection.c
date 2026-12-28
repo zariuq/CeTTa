@@ -1503,3 +1503,201 @@ TcDecision tc_normalize_presented(TcTerms *terms, TcTerm input, bool splice,
                                   const ProgramView *program, TcTerm *value, TcSpelling *spelling, uint64_t *remaining) {
     return walk(terms, NULL, 0, input, splice, program, NULL, 0, value, spelling, remaining);
 }
+
+bool tc_collection_rest_term(const TcTerms *terms, TcTerm term) {
+    return rest_term(terms, term);
+}
+
+bool tc_collection_firm_head(const TcTerms *terms, const ProgramView *program, TcTerm head) {
+    return firm(terms, program, head);
+}
+
+TcTerm tc_collection_pack(TcTerms *terms, const TcTerm *items, uint32_t count,
+                          const TcCollectionLaw *law) {
+    return pack(terms, items, count, law);
+}
+
+TcSpelling tc_collection_assembly_names(TcTerms *terms, const ProgramView *program,
+                                        TcTerm from, TcSpelling style, TcTerm to) {
+    TcTermMemo empty = {0};
+    return assembly_names(terms, (Assembly){program, &empty}, from, style, to);
+}
+
+static bool open_made_terms(const TcTerms *terms, const TcCollectionLaw *law,
+                            const TcTerm *made, uint32_t nm,
+                            TcTerm **out, uint32_t *out_count, bool sort_result) {
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < nm; ++i) {
+        TcMemberSpan span = tc_member_span(terms, law, made[i]);
+        if (span.count > UINT32_MAX - total) return false;
+        total += span.count;
+    }
+    if (!total) {
+        *out = NULL;
+        *out_count = 0;
+        return true;
+    }
+    TcTerm *buf = malloc((size_t)total * sizeof(*buf));
+    if (!buf) return false;
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < nm; ++i) {
+        TcMemberSpan span = tc_member_span(terms, law, made[i]);
+        if (span.splice) {
+            for (uint32_t j = 0; j < span.count; ++j)
+                buf[k++] = tc_item(terms, made[i], j + 1);
+        } else if (span.count) {
+            buf[k++] = made[i];
+        }
+    }
+    if (sort_result && k > 1 && !tc_sort_terms(terms, buf, k)) {
+        free(buf);
+        return false;
+    }
+    *out = buf;
+    *out_count = k;
+    return true;
+}
+
+TcTerm tc_collection_apply_vec_splice(TcTerms *terms, TcTerm parent, const TcCollectionLaw *law,
+                                      uint32_t index, uint32_t len,
+                                      const TcTerm *repl, uint32_t nr) {
+    if (!terms || !law) return 0;
+    uint32_t pw = carrier_width(terms, parent, law->head);
+    bool parent_is_carrier = pw != 0;
+    uint32_t np = parent_is_carrier ? pw - 1 :
+                  (law->unit && parent == law->unit) ? 0 :
+                  (law->flatten ? 1 : 0);
+    if (index > np || len > np - index) return 0;
+    uint32_t nr_open = 0;
+    for (uint32_t i = 0; i < nr; ++i) {
+        TcMemberSpan span = tc_member_span(terms, law, repl[i]);
+        if (span.count > UINT32_MAX - nr_open) return 0;
+        nr_open += span.count;
+    }
+    uint32_t tail = np - (index + len);
+    if (index > UINT32_MAX - 1 || nr_open > UINT32_MAX - 1 - index ||
+        tail > UINT32_MAX - 1 - index - nr_open)
+        return 0;
+    uint32_t out_n = 1 + index + nr_open + tail;
+    TcTerm local[32];
+    TcTerm *items = out_n <= 32 ? local : malloc((size_t)out_n * sizeof(*items));
+    if (!items) return 0;
+    items[0] = law->head;
+    uint32_t pos = 1;
+    for (uint32_t i = 0; i < index; ++i)
+        items[pos++] = parent_is_carrier ? tc_item(terms, parent, 1 + i) : parent;
+    for (uint32_t i = 0; i < nr; ++i) {
+        TcMemberSpan span = tc_member_span(terms, law, repl[i]);
+        if (span.splice) {
+            for (uint32_t j = 0; j < span.count; ++j)
+                items[pos++] = tc_item(terms, repl[i], j + 1);
+        } else if (span.count) {
+            items[pos++] = repl[i];
+        }
+    }
+    for (uint32_t i = index + len; i < np; ++i)
+        items[pos++] = parent_is_carrier ? tc_item(terms, parent, 1 + i) : parent;
+    TcTerm result = pack(terms, items, pos, law);
+    if (items != local) free(items);
+    return result;
+}
+
+TcTerm tc_collection_apply_delta(TcTerms *terms, TcTerm parent, const TcCollectionLaw *law,
+                                 const TcTerm *taken, uint32_t nt,
+                                 const TcTerm *made, uint32_t nm) {
+    if (!terms || !law || law->kind == TC_VECTOR) return 0;
+    uint32_t pw = carrier_width(terms, parent, law->head);
+    bool parent_is_carrier = pw != 0;
+    uint32_t np = parent_is_carrier ? pw - 1 :
+                  (law->unit && parent == law->unit) ? 0 :
+                  (law->flatten ? 1 : 0);
+    bool needs_open = false;
+    for (uint32_t i = 0; i < nm; ++i) {
+        if ((law->unit && made[i] == law->unit) ||
+            (law->flatten && carrier_width(terms, made[i], law->head) != 0)) {
+            needs_open = true;
+            break;
+        }
+    }
+    TcTerm *opened = NULL;
+    const TcTerm *m_src = made;
+    uint32_t m_len = nm;
+    if (needs_open) {
+        if (!open_made_terms(terms, law, made, nm, &opened, &m_len, true)) return 0;
+        m_src = opened;
+    }
+    if (np > UINT32_MAX - 1 || m_len > UINT32_MAX - 1 - np) {
+        free(opened);
+        return 0;
+    }
+    uint32_t cap = 1 + np + m_len;
+    TcTerm local[32];
+    TcTerm *out = cap <= 32 ? local : malloc((size_t)cap * sizeof(*out));
+    if (!out) {
+        free(opened);
+        return 0;
+    }
+    out[0] = law->head;
+    uint32_t out_n = 1;
+    uint32_t ip = 0, it = 0, im = 0;
+    for (;;) {
+        while (ip < np) {
+            TcTerm p = parent_is_carrier ? tc_item(terms, parent, 1 + ip) : parent;
+            if (law->kind == TC_BAG) {
+                if (it < nt) {
+                    int tc = tc_term_order(terms, taken[it], p);
+                    if (tc < 0) {
+                        /* Strict multiplicity containment: taken[it] is absent or excess. */
+                        if (out != local) free(out);
+                        free(opened);
+                        return 0;
+                    }
+                    if (tc == 0) {
+                        ++ip;
+                        ++it;
+                        continue;
+                    }
+                }
+                break;
+            }
+            while (it < nt && tc_term_order(terms, taken[it], p) < 0) ++it;
+            if (it < nt && taken[it] == p) {
+                ++ip;
+                while (it < nt && taken[it] == p) ++it;
+                continue;
+            }
+            break;
+        }
+        TcTerm pick = 0;
+        if (ip < np && im < m_len) {
+            TcTerm p = parent_is_carrier ? tc_item(terms, parent, 1 + ip) : parent;
+            TcTerm m = m_src[im];
+            if (tc_term_order(terms, p, m) <= 0) {
+                pick = p;
+                ++ip;
+            } else {
+                pick = m;
+                ++im;
+            }
+        } else if (ip < np) {
+            pick = parent_is_carrier ? tc_item(terms, parent, 1 + ip) : parent;
+            ++ip;
+        } else if (im < m_len) {
+            pick = m_src[im++];
+        } else {
+            break;
+        }
+        if (law->kind != TC_SET || out_n == 1 || out[out_n - 1] != pick)
+            out[out_n++] = pick;
+    }
+    if (law->kind == TC_BAG && it < nt) {
+        /* Strict multiplicity containment: trailing taken[it..nt-1] absent or excess. */
+        if (out != local) free(out);
+        free(opened);
+        return 0;
+    }
+    TcTerm result = pack(terms, out, out_n, law);
+    if (out != local) free(out);
+    free(opened);
+    return result;
+}

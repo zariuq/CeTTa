@@ -5,8 +5,8 @@ Module NameSorts {
   Theory Words() {
     Types { T; U; }
     Terms {
-      A . |- "a" : T;
-      B . |- "b" : T;
+      A . |- "A" : T;
+      B . |- "B" : T;
       Ok . |- "ok" : T;
       Box . x:T |- "box" x : T;
       Pair . x:T, y:T |- "pair" x y : T;

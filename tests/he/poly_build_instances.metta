@@ -1,7 +1,7 @@
 ; A polymorphic build whose accumulator is passed at another instance: the
 ; cell it builds is checked, as HE checks it, while a well-typed call answers.
-; The error names the expected instance, as typed_open_structural records it
-; (hyperon-experimental prints the formal's variable there).
+; The error names the formal as it is declared, as hyperon-experimental does;
+; under he-dtt it names the formal's instance.
 (: List (-> Type Type))
 (: Nil (List $a))
 (: Cons (-> $a (List $a) (List $a)))

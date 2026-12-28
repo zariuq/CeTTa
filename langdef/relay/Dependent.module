@@ -211,12 +211,15 @@ Module Dependent {
       LiftPair . a:Term, b:Term -> Term, u:Term, v:Term -> Term |
         widens(a,u), fresh x:Term in {widens(?b[x],?v[x])}
         |- widens("Sigma"(a,^x.?b[x]),"Sigma"(u,^x.?v[x]));
-      LiftIdentity . a:Term,b:Term,x:Term,y:Term,z:Term,w:Term |
-        widens(a,b), joins(x,z), joins(y,w)
-        |- widens("Id"(a,x,y),"Id"(b,z,w));
       ReduceSource . a:Term,b:Term,r:Term | contract(a,r), widens(r,b) |- widens(a,b);
       ReduceTarget . a:Term,b:Term,r:Term | contract(b,r), widens(a,r) |- widens(a,b);
       Use . s:Stage,t:Term,a:Term,b:Term | infer(s,t,a), widens(a,b) |- fits(s,t,b);
+      -- When the expected result is a dependent pair, synthesizing a
+      -- constant second fibre first can lose the necessary dependency.
+      CheckFunction . s:Stage,a:Term,d:Term,m:Term -> Term,b:Term -> Term,l:Level |
+        infer(s,a,"Sort"(l)), joins(a,d),
+        fresh x:Term in {with infer(s,x,d) in {fits(s,?m[x],?b[x])}}
+        |- fits(s,"Lam"(a,^x.?m[x]),"Pi"(d,^x.?b[x]));
       DependentPair . s:Stage,t:Term,u:Term,a:Term,b:Term -> Term |
         fits(s,t,a), fits(s,u,?b[t]) |- fits(s,"Pair"(t,u),"Sigma"(a,^x.?b[x]));
       Check . t:Term,a:Term,l:Level |
@@ -354,7 +357,103 @@ Module Dependent {
         |- formedBy(book,"Issued"(i,"Build"(k,xs)),"AppliedFamily"(i,is));
     }
   }
-  Theory Core() { DependentTyping(Expressions()) }
+  -- The native profile additionally permits implicit inclusion of
+  -- identity evidence. Keep this rule out of the explicit target.
+  Theory Core() {
+    DependentTyping(Expressions())
+    Inferences {
+      LiftIdentity . a:Term,b:Term,x:Term,y:Term,z:Term,w:Term |
+        widens(a,b), joins(x,z), joins(y,w)
+        |- widens("Id"(a,x,y),"Id"(b,z,w));
+    }
+  }
+
+  Theory ExplicitPaths() {
+    DependentTyping(Expressions())
+    Judgments {
+      rises(Term,Term);
+      insert(Term,Term,Term) -> (Term);
+      adapt(Term,Term,Term) -> (Term);
+      promote(Stage,Term,Term) -> (Term);
+      rebuild(Stage,Term) -> (Term);
+      prepare(Stage,Term,Term) -> (Term);
+      elaborate(Term,Term) -> (Term);
+    }
+    Inferences {
+      -- A reason may be introduced directly at a requested carrier.
+      -- A neutral reason keeps its own carrier up to conversion.
+      IdentityConversion . a:Term,b:Term,x:Term,y:Term,z:Term,w:Term |
+        joins(a,b), joins(x,z), joins(y,w)
+        |- widens("Id"(a,x,y),"Id"(b,z,w));
+      IntroduceRefl . s:Stage,a:Term,x:Term,y:Term,z:Term |
+        fits(s,x,a), joins(x,y), joins(x,z) |- fits(s,"Refl"(x),"Id"(a,y,z));
+
+      -- A strict rise has a positive witness. A failed conversion
+      -- search would not license inserting a different proof term.
+      Higher . i:Level,j:Level | below("Up"(i),j) |- rises("Sort"(i),"Sort"(j));
+      HigherResult . a:Term,d:Term,b:Term -> Term,c:Term -> Term |
+        joins(a,d), fresh x:Term in {rises(?b[x],?c[x])}
+        |- rises("Pi"(a,^x.?b[x]),"Pi"(d,^x.?c[x]));
+      HigherFirst . a:Term,d:Term,b:Term -> Term,c:Term -> Term |
+        rises(a,d), fresh x:Term in {widens(?b[x],?c[x])}
+        |- rises("Sigma"(a,^x.?b[x]),"Sigma"(d,^x.?c[x]));
+      HigherSecond . a:Term,d:Term,b:Term -> Term,c:Term -> Term |
+        joins(a,d), fresh x:Term in {rises(?b[x],?c[x])}
+        |- rises("Sigma"(a,^x.?b[x]),"Sigma"(d,^x.?c[x]));
+
+      InsertPath . a:Term,b:Term,x:Term,y:Term,z:Term,w:Term,p:Term |
+        rises(a,b), joins(x,z), joins(y,w)
+        |- insert(p,"Id"(a,x,y),"Id"(b,z,w),
+                  "J"(a,x,^u.^v."Id"(b,x,u),"Refl"(x),y,p));
+      -- When the carrier action changes the term, act on the two
+      -- endpoints with that same open adapter. A second proof cannot
+      -- just change its carrier while keeping unrelated endpoints.
+      InsertImage . a:Term,b:Term,x:Term,y:Term,z:Term,w:Term,p:Term,h:Term -> Term |
+        fresh i:Term in {insert(i,a,b,?h[i])}, joins(?h[x],z), joins(?h[y],w)
+        |- insert(p,"Id"(a,x,y),"Id"(b,z,w),
+                  "J"(a,x,^u.^v."Id"(b,?h[x],?h[u]),"Refl"(?h[x]),y,p));
+      InsertResult . a:Term,d:Term,b:Term -> Term,c:Term -> Term,f:Term,g:Term -> Term |
+        joins(a,d), fresh x:Term in {insert("App"(f,x),?b[x],?c[x],?g[x])}
+        |- insert(f,"Pi"(a,^x.?b[x]),"Pi"(d,^x.?c[x]),"Lam"(d,^x.?g[x]));
+      -- The second target fibre is opened at the adapted first
+      -- projection, not the source projection.
+      InsertFirst . a:Term,d:Term,b:Term -> Term,c:Term -> Term,t:Term,u:Term,v:Term |
+        insert("Fst"(t),a,d,u), adapt("Snd"(t),?b["Fst"(t)],?c[u],v)
+        |- insert(t,"Sigma"(a,^x.?b[x]),"Sigma"(d,^x.?c[x]),"Pair"(u,v));
+      InsertSecond . a:Term,d:Term,b:Term -> Term,c:Term -> Term,t:Term,v:Term |
+        widens(a,d), insert("Snd"(t),?b["Fst"(t)],?c["Fst"(t)],v)
+        |- insert(t,"Sigma"(a,^x.?b[x]),"Sigma"(d,^x.?c[x]),"Pair"("Fst"(t),v));
+      Leave . t:Term,a:Term,b:Term | widens(a,b) |- adapt(t,a,b,t);
+      Change . t:Term,a:Term,b:Term,u:Term | insert(t,a,b,u) |- adapt(t,a,b,u);
+      -- A structural proposal is not itself a judgment of typing.
+      MakeExplicit . t:Term,a:Term,b:Term,u:Term |
+        has(t,a), adapt(t,a,b,u), checks(u,b) |- elaborate(t,b,u);
+      -- Only rebuild a path to an actual insertion. The operator's
+      -- domain (or the ascription), not the result of reducing the
+      -- application, determines the argument's expected type.
+      AtUse . s:Stage,t:Term,a:Term,b:Term,u:Term |
+        infer(s,t,a), insert(t,a,b,u) |- promote(s,t,b,u);
+      InnerUse . s:Stage,t:Term,a:Term,b:Term,p:Term,u:Term |
+        rebuild(s,t,p), infer(s,p,a), adapt(p,a,b,u) |- promote(s,t,b,u);
+      AtAnnotation . s:Stage,t:Term,a:Term,u:Term |
+        promote(s,t,a,u) |- rebuild(s,"Ann"(a,t),"Ann"(a,u));
+      AtArgument . s:Stage,f:Term,t:Term,a:Term,b:Term -> Term,u:Term |
+        infer(s,f,"Pi"(a,^x.?b[x])), promote(s,t,a,u)
+        |- rebuild(s,"App"(f,t),"App"(f,u));
+      AtOperator . s:Stage,f:Term,g:Term,t:Term,a:Term,b:Term -> Term,u:Term |
+        rebuild(s,f,g), infer(s,g,"Pi"(a,^x.?b[x])), prepare(s,t,a,u)
+        |- rebuild(s,"App"(f,t),"App"(g,u));
+      ArgumentOK . s:Stage,t:Term,a:Term | fits(s,t,a) |- prepare(s,t,a,t);
+      ArgumentLift . s:Stage,t:Term,a:Term,u:Term |
+        promote(s,t,a,u) |- prepare(s,t,a,u);
+      UnderLambda . s:Stage,a:Term,m:Term -> Term,n:Term -> Term |
+        fresh x:Term in {with infer(s,x,a) in {rebuild(s,?m[x],?n[x])}}
+        |- rebuild(s,"Lam"(a,^x.?m[x]),"Lam"(a,^x.?n[x]));
+      InsideTerm . t:Term,b:Term,u:Term,p:Term,a:Term |
+        rebuild("Here",t,p), has(p,a), adapt(p,a,b,u), checks(u,b)
+        |- elaborate(t,b,u);
+    }
+  }
 
   -- A separate target judgment. A path between functions is not
   -- conversion of their source terms or permission to replace a rule.

@@ -678,8 +678,29 @@
    (if (== $args ()) (Reduced $h $t $p)
        (let (Typed $s $q) (lean:apply-equation (Typed $t $p) $args)
          (case (lean:force $h)
-           (((Lam $_a $_b) (lean:go-on (Reduced $h $s $q) (lean:beta $h $args)))
+           (((Lam $_a $_b)
+             (case (collapse (lean:go-on (Reduced $h $s $q) (lean:beta $h $args)))
+               (((cons $result ()) $result)
+                (() (lean:under-product $h (Typed $t $p) $args)))))
             ($_ (Reduced (lean:apps $h $args) $s $q)))))))
+
+; An open body can check against the given codomain even when
+; computing its inferred type after substitution gets stuck. Perform
+; the conversion while the variable is fresh, then specialize the
+; checked equality by ordinary application and beta.
+(= (lean:under-product $h (Typed $t $p) $args)
+   (let* (((Lam $domain $body) (lean:force $h))
+          ((Typed (Pi $a $b) $r) (lean:head (Typed $t $p)))
+          (true (lean:identical $domain $a))
+          (($x $more) (decons-atom $args))
+          ((Typed $_a $arg) (lean:check $x $a))
+          ($n (max (lean:support $x) (max (lean:support $h) (lean:support $t))))
+          ($v (lean:variable $n $a))
+          ((Typed $_b $checked) (lean:check ($body $v) ($b $v)))
+          ($law (lean:save ("Betas") ((Under ($v) $checked) $arg)))
+          ($app (lean:save ("App") ($r $arg)))
+          ($step (lean:save ("Trans") ($app $law))))
+     (lean:applied (Reduced ($body $x) ($b $x) $step) $more)))
 
 (= (lean:apply-equation $typed $args)
    (if (== $args ()) $typed
@@ -1203,6 +1224,17 @@
 ; ---- Congruence. Two terms of one form are equal if their parts are. An
 ; application checks the argument against the domain only when it has exposed the
 ; type of the function, which gives the type of the whole.
+; A nullary constructor or numeral at the end of an application can decide
+; congruence before an expensive argument to its left. Ask the same
+; typed comparison, since even different constructors can be proofs.
+(= (lean:visit-last $x $y)
+   (if (== $x $y) false
+       (case (Pair (lean:force $x) (lean:force $y))
+         (((Pair (Global $c $_ls $_t (ConstructorOf $tn 0 0)) (Global $d $_us $_u (ConstructorOf $tn 0 0)))
+           (not (== $c $d)))
+          ((Pair (NatValue $i) (NatValue $j)) (not (== $i $j)))
+          ($_ false)))))
+
 (= (lean:congruent $a $b $left $right)
    (case (Pair $left $right)
      (((Pair (Local $_n $step) (Local $_m $other))
@@ -1220,7 +1252,8 @@
        (Typed (lean:constant ("String") ()) (lean:save ("StrLit" $s) ())))
       ((Pair (Proj $tn $i $x) (Proj $tn $i $y)) (lean:field-eq $tn $i $x (lean:compare $x $y)))
       ((Pair (App $f $x) (App $h $y))
-       (let* (((Typed (Pi $c $d) $p) (lean:head (lean:functions-eq $f $h)))
+       (let* (($_early (if (lean:visit-last $x $y) (lean:compare $x $y) true))
+              ((Typed (Pi $c $d) $p) (lean:head (lean:functions-eq $f $h)))
               ((Typed $_c $q) (if (== $x $y) (lean:check $x $c)
                                   (lean:fit (lean:compare $x $y) $c))))
          (Typed ($d $x) (lean:save ("App") ($p $q)))))

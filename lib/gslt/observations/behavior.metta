@@ -200,10 +200,20 @@
      (((Pair (Ok $_ $r1) (Ok $_2 $r2)) (gslt:same $r1 $r2))
       ($_3 False))))
 
+(= (bs:provider-fields $rels)
+   (if (== $rels relations) (Ok LNil)
+       (if (== (get-metatype $rels) Expression)
+           (let ($head $rest) (decons-atom $rels)
+             (if (== $head relations) (Ok (gslt:tuple-list $rest)) none))
+           none)))
+
 (= (bs:same-providers $stage $dest)
    (case (Pair (gslt:stage-specification $stage) (gslt:stage-specification $dest))
-     (((Pair (Ok $_ $_2 $p1) (Ok $_3 $_4 $p2)) (gslt:same $p1 $p2))
-      ($_5 False))))
+     (((Pair (Ok $_ $_2 $p1) (Ok $_3 $_4 $p2))
+       (case (Pair (bs:provider-fields $p1) (bs:provider-fields $p2))
+         (((Pair (Ok $f1) (Ok $f2)) (gslt:same $f1 $f2))
+          ($_5 False))))
+      ($_6 False))))
 
 (= (bs:validate-stage-hop $stage $hop $library $work)
    (case $hop
@@ -262,9 +272,20 @@
       ((Pair (some $_) $bad) $bad)
       ($bad (gslt:refused "a source constructor has no head image" $h)))))
 
+(= (bs:probeable-reason $terms $lang $named $target $val)
+   (if (== $terms LNil)
+       (gslt:refused "the source language declares no constructors" $lang)
+       (if (not (bs:nullary-terms $terms))
+           (gslt:refused "the source signature has non-nullary constructors outside the finite head table" (bs:constructor-names $terms))
+           (if (not (heads:signature $terms LNil))
+               (gslt:refused "a constructor table cover requires plain source constructors" (bs:constructor-names $terms))
+               (if (not (bs:closed-head-domain $lang $named))
+                   (gslt:refused "the source language is not a closed constructor-headed domain" (bs:constructor-names $terms))
+                   (gslt:refused "the target language is not a closed constructor-headed domain" (bs:constructor-names $terms)))))))
+
 (= (bs:stage-cover-family $source $named $target $val $map $names)
-   (if (bs:probeable (gslt:language-terms $source) $source $named $target $val)
-       (let $terms (gslt:language-terms $source)
+   (let $terms (gslt:language-terms $source)
+     (if (bs:probeable $terms $source $named $target $val)
          (case (bs:keys $terms $names)
            (((Ok $keys)
              (if (bs:nullary-heads $keys)
@@ -280,9 +301,9 @@
                              (gslt:refused "a covering arrow check requires nullary image constructors" $targets)))
                         ($bad $bad))))
                     (none (gslt:refused "the source constructors need a finer observation" $keys))))
-                 (gslt:refused "a covering arrow check requires nullary source constructors" $keys)))
-            ($bad $bad))))
-       (gslt:refused "the constructor table does not cover the source points" $names)))
+                 (gslt:refused "the selected source constructors include a non-nullary head" $keys)))
+            ($bad $bad)))
+         (bs:probeable-reason $terms $source $named $target $val))))
 
 (= (bs:base-program $theory)
    (case $theory
@@ -388,19 +409,6 @@
            (and (bs:id-pairs (gslt:interp-rules $map))
                 (bs:id-pairs (gslt:interp-equations $map))))))))
 
-(= (bs:non-signature-bodies LNil) LNil)
-(= (bs:non-signature-bodies (LCons (item $_ $_2 $body) $rest))
-   (case $body
-     (((dsort $_3 $_4) (bs:non-signature-bodies $rest))
-      ((dterm $_5) (bs:non-signature-bodies $rest))
-      ($other (LCons $other (bs:non-signature-bodies $rest))))))
-
-(= (bs:has-judgments LNil) False)
-(= (bs:has-judgments (LCons $entry $rest))
-   (case $entry
-     (((item $_ $_2 (djudgment $_3 $_4 $_5 $_6)) True)
-      ($_7 (bs:has-judgments $rest)))))
-
 ; For a conservative extension each old carrier must retain its
 ; interpretation. A new constant of an existing sort also needs a
 ; support argument. Ordinary constructor fields preserve occurrences.
@@ -435,71 +443,11 @@
 ; A vector splits in order. A bag or set splits by membership. None
 ; of these matching operations introduces a new member.
 (= (bs:flat-kind $k) (or (== $k vec) (or (== $k bag) (== $k set))))
-(= (bs:flat-type $type)
-   (case $type
-     (((tbase $name) (== (get-type $name) String))
-      ((tcoll $k (tbase $e)) (and (bs:flat-kind $k) (== (get-type $e) String)))
-      ($_ False))))
-
-(= (bs:flat-inputs LNil) True)
-(= (bs:flat-inputs (LCons $p $ps))
-   (case $p
-     (((psimple $_ $ty) (and (bs:flat-type $ty) (bs:flat-inputs $ps)))
-      ($_2 False))))
-
-; Target constructors outside the source signature must keep a plain
-; algebra and a fresh constructor label so no source carrier or head
-; acquires a new interpretation or collection law.
-(= (bs:plain-target-ctors LNil $_) True)
-(= (bs:plain-target-ctors (LCons (grule $g $s $ps $alg $repr) $rest) $source)
-   (if (gslt:member (grule $g $s $ps $alg $repr) $source)
-       (bs:plain-target-ctors $rest $source)
-       (if (== $alg none)
-           (case (gslt:rule-of $g $source)
-             ((none (bs:plain-target-ctors $rest $source))
-              ($_ False)))
-           False)))
-
-(= (bs:flat-constructors LNil) True)
-(= (bs:flat-constructors (LCons (grule $f $s $ps $alg $repr) $rest))
-   (if (and (== (get-type $s) String) (and (== $alg none) (bs:flat-inputs $ps)))
-       (bs:flat-constructors $rest)
-       False))
 
 (= (bs:support-name $v)
    (if (and (== (get-type $v) String) (not (== $v "_"))) (Ok (LCons $v LNil)) none))
-(= (bs:tail-support none) (Ok LNil))
-(= (bs:tail-support (some $v)) (bs:support-name $v))
-
-(= (bs:flat-arg-support $terms $param $arg)
-   (case $param
-     (((psimple $_ (tbase $s))
-       (if (== (get-type $s) String) (bs:pattern-fvars (flat $terms) $arg) none))
-      ((psimple $_2 (tcoll $k (tbase $e)))
-       (if (and (bs:flat-kind $k) (== (get-type $e) String))
-           (case $arg
-             (((coll $actual $xs $tail)
-               (if (== $k $actual)
-                   (bs:append-ok (bs:pattern-list-fvars (flat $terms) $xs)
-                                 (bs:tail-support $tail)) none))
-              ((fvar $v) (bs:support-name $v))
-              ($_3 none)))
-           none))
-      ($_4 none))))
-
-(= (bs:flat-args-support $terms LNil LNil) (Ok LNil))
-(= (bs:flat-args-support $terms (LCons $p $ps) (LCons $a $as))
-   (bs:append-ok (bs:flat-arg-support $terms $p $a)
-                 (bs:flat-args-support $terms $ps $as)))
-(= (bs:flat-args-support $terms LNil (LCons $_ $_2)) none)
-(= (bs:flat-args-support $terms (LCons $_ $_2) LNil) none)
 
 (= (bs:input-support rigid $head $args) (bs:pattern-list-fvars rigid $args))
-(= (bs:input-support (flat $terms) $head $args)
-   (case (gslt:rule-of $head $terms)
-     (((some (grule $form $sort $params none $repr))
-       (bs:flat-args-support $terms $params $args))
-      ($_ none))))
 
 (= (bs:pattern-fvars $shape $pat)
    (case $pat
@@ -529,11 +477,11 @@
 (= (bs:ctx-vars $shape LNil) (Ok LNil))
 (= (bs:ctx-vars $shape (LCons $entry $rest))
    (case $entry
-     ((($v $ty)
-       (if (or (gslt:same $shape rigid) (bs:flat-type $ty))
+     ((($v $_)
+       (if (gslt:same $shape rigid)
            (bs:append-ok (bs:support-name $v) (bs:ctx-vars $shape $rest))
            none))
-      ($_ none))))
+      ($_2 none))))
 
 ; A new inhabitant cannot enable an old rule if the matched variables
 ; and the outputs of steps on those variables already supply its context.
@@ -545,10 +493,7 @@
            (case (Pair (bs:ctx-vars $shape $ctx) (bs:step-premises-bound $lv $ps))
              (((Pair (Ok $cv) (Ok $from-ps))
                (let $bound (gslt:append $lv $from-ps)
-                 (if (and (gslt:all-member $rv $bound)
-                          (and (gslt:all-member $cv $bound)
-                               (or (gslt:same $shape rigid)
-                                   (gslt:all-member $bound $cv))))
+                 (if (and (gslt:all-member $rv $bound) (gslt:all-member $cv $bound))
                      (bs:rules-closed-rhs $shape $rest) False)))
               ($_2 False))))
           ($_3 False)))))
@@ -574,41 +519,676 @@
        (and (not (gslt:member $sort $src-sorts))
             (bs:disjoint-new-ctors $rest $src-terms $src-sorts))))
 
+(= (bs:other-bodies LNil) LNil)
+(= (bs:other-bodies (LCons (item $_ $_2 $body) $rest))
+   (case $body
+     (((dsort $_3 $_4) (bs:other-bodies $rest))
+      ((dterm $_5) (bs:other-bodies $rest))
+      ((drewrite $_6) (bs:other-bodies $rest))
+      ((dequation $_7) (bs:other-bodies $rest))
+      ($other (LCons $other (bs:other-bodies $rest))))))
+
+(= (bs:first-judgment LNil) none)
+(= (bs:first-judgment (LCons $entry $rest))
+   (case $entry
+     (((item $_ $_2 (djudgment $name $_3 $_4 $_5)) (some $name))
+      ($_6 (bs:first-judgment $rest)))))
+
+(= (bs:first-inference LNil) none)
+(= (bs:first-inference (LCons $entry $rest))
+   (case $entry
+     (((item $_ $_2 (dinference $name $_3 $_4 $_5)) (some $name))
+      ($_6 (bs:first-inference $rest)))))
+
+(= (bs:no-providers $stage)
+   (case (gslt:stage-specification $stage)
+     (((Ok $_ $_2 $rels) (== (bs:provider-fields $rels) (Ok LNil)))
+      ($_3 False))))
+
+(= (bs:missing-sort-body LNil $_) none)
+(= (bs:missing-sort-body (LCons (dsort $s $c) $rest) $target-sorts)
+   (if (gslt:member (dsort $s $c) $target-sorts)
+       (bs:missing-sort-body $rest $target-sorts)
+       (some $s)))
+
+(= (bs:missing-term LNil $_) none)
+(= (bs:missing-term (LCons (grule $f $s $ps $alg $repr) $rest) $dst-terms)
+   (if (gslt:member (grule $f $s $ps $alg $repr) $dst-terms)
+       (bs:missing-term $rest $dst-terms)
+       (some $f)))
+
+(= (bs:missing-rule LNil $_) none)
+(= (bs:missing-rule (LCons (rewrite $name $ctx $ps $lhs $rhs $b) $rest) $trules)
+   (if (gslt:member (rewrite $name $ctx $ps $lhs $rhs $b) $trules)
+       (bs:missing-rule $rest $trules)
+       (some $name)))
+
+(= (bs:missing-equation LNil $_) none)
+(= (bs:missing-equation (LCons (equation $name $ctx $ps $lhs $rhs $b) $rest) $teqs)
+   (if (gslt:member (equation $name $ctx $ps $lhs $rhs $b) $teqs)
+       (bs:missing-equation $rest $teqs)
+       (some $name)))
+
+(= (bs:first-added-equation LNil $_) none)
+(= (bs:first-added-equation (LCons (equation $name $ctx $ps $lhs $rhs $b) $rest) $seqs)
+   (if (gslt:member (equation $name $ctx $ps $lhs $rhs $b) $seqs)
+       (bs:first-added-equation $rest $seqs)
+       (some $name)))
+
+(= (bs:added-rules LNil $_) LNil)
+(= (bs:added-rules (LCons $r $rest) $srules)
+   (if (gslt:member $r $srules)
+       (bs:added-rules $rest $srules)
+       (LCons $r (bs:added-rules $rest $srules))))
+
+(= (bs:first-nonplain-sort LNil) none)
+(= (bs:first-nonplain-sort (LCons (item $origin $_ $body) $rest))
+   (case $body
+     (((dsort $s none)
+       (if (== $origin (origin sorts sort universe))
+           (some $s)
+           (bs:first-nonplain-sort $rest)))
+      ((dsort $s $_2) (some $s))
+      ($_3 (bs:first-nonplain-sort $rest)))))
+
+(= (bs:missing-literal-scope LNil $_) none)
+(= (bs:missing-literal-scope (LCons ($key $owners) $rest) $after)
+   (if (gslt:member ($key $owners) $after)
+       (bs:missing-literal-scope $rest $after)
+       (some $key)))
+
+(= (bs:first-missing-var LNil $_) none)
+(= (bs:first-missing-var (LCons $v $rest) $known)
+   (if (gslt:member $v $known)
+       (bs:first-missing-var $rest $known)
+       (some $v)))
+
+(= (bs:plain-sort-names LNil) LNil)
+(= (bs:plain-sort-names (LCons $decl $rest))
+   (case $decl
+     (((dsort $s none)
+       (if (== (get-type $s) String)
+           (LCons $s (bs:plain-sort-names $rest))
+           (bs:plain-sort-names $rest)))
+      ($_ (bs:plain-sort-names $rest)))))
+
+(= (bs:plain-type-in $sorts $type)
+   (case $type
+     (((tbase $name) (and (== (get-type $name) String) (gslt:member $name $sorts)))
+      ((tcoll $k (tbase $e))
+       (and (bs:flat-kind $k) (and (== (get-type $e) String) (gslt:member $e $sorts))))
+      ((tarrow $d $c) (and (bs:plain-type-in $sorts $d) (bs:plain-type-in $sorts $c)))
+      ((tmulti $d) (bs:plain-type-in $sorts $d))
+      ($_ False))))
+
+(= (bs:plain-param-in $sorts $p)
+   (case $p
+     (((psimple $_ $ty) (bs:plain-type-in $sorts $ty))
+      ((pabs $_2 $_3 $ty) (bs:plain-type-in $sorts $ty))
+      ((pmulti $_4 $_5 $ty) (bs:plain-type-in $sorts $ty))
+      ($_6 False))))
+
+(= (bs:plain-params-in $_ LNil) True)
+(= (bs:plain-params-in $sorts (LCons $p $ps))
+   (and (bs:plain-param-in $sorts $p) (bs:plain-params-in $sorts $ps)))
+
+(= (bs:check-plain-target-ctors LNil $_ $_2) (Ok))
+(= (bs:check-plain-target-ctors (LCons (grule $g $s $ps $alg $repr) $rest) $source $plain-sorts)
+   (if (gslt:member (grule $g $s $ps $alg $repr) $source)
+       (bs:check-plain-target-ctors $rest $source $plain-sorts)
+       (if (not (== $alg none))
+           (gslt:refused "an added constructor must not declare a collection law or scheme" $g)
+           (case (gslt:rule-of $g $source)
+             ((none
+               (if (and (== (get-type $s) String)
+                        (and (gslt:member $s $plain-sorts) (bs:plain-params-in $plain-sorts $ps)))
+                   (bs:check-plain-target-ctors $rest $source $plain-sorts)
+                   (gslt:refused "an added constructor has an unsupported parameter or result sort" $g)))
+              ($_ (gslt:refused "an added constructor reuses a source constructor name" $g)))))))
+
+(= (bs:check-plain-source-ctors LNil $_) (Ok))
+(= (bs:check-plain-source-ctors (LCons (grule $f $s $ps $alg $repr) $rest) $plain-sorts)
+   (if (not (== $alg none))
+       (gslt:refused "a source constructor declares a collection law or scheme" $f)
+       (if (and (== (get-type $s) String)
+                (and (gslt:member $s $plain-sorts) (bs:plain-params-in $plain-sorts $ps)))
+           (bs:check-plain-source-ctors $rest $plain-sorts)
+           (gslt:refused "a source constructor has an unsupported parameter or result sort" $f))))
+
+; Match Growth.grows rigid/eta/settled/looksAt/needsNew/follow on plain theories.
+(= (bs:bvar-spine $n $args)
+   (case $args
+     ((LNil (== $n 0))
+      ((LCons $head $rest)
+       (case $head
+         (((bvar $i)
+           (if (and (> $n 0) (== $i (- $n 1)))
+               (bs:bvar-spine (- $n 1) $rest)
+               False))
+          ($_ False))))
+      ($_2 False))))
+
+(= (bs:eta-var-at $k $pat)
+   (case $pat
+     (((lambda $_ $body) (bs:eta-var-at (+ $k 1) $body))
+      ((mlambda $arity $_2 $body)
+       (if (> $arity 0) (bs:eta-var-at (+ $k $arity) $body) none))
+      ((apply invoke (LCons (fvar $v) $args))
+       (if (and (> $k 0)
+                (and (== (get-type $v) String)
+                     (and (not (== $v "_")) (bs:bvar-spine $k $args))))
+           (some $v) none))
+      ($_3 none))))
+
+(= (bs:looks-append (Looks $c1 $v1) (Looks $c2 $v2))
+   (Looks (gslt:append $c1 $c2) (gslt:append $v1 $v2)))
+
+; What a pattern match rigidly looks at: plain constructor heads above every
+; parameter, elements and tails of flat collections, and binders (with eta for
+; parameters). Parameter applications (invoke) and explicit substitutions
+; return nothing because a function parameter may discard its arguments.
+(= (bs:pat-looks $dst-terms $pat)
+   (case $pat
+     (((fvar $v)
+       (if (and (== (get-type $v) String) (not (== $v "_")))
+           (Looks LNil (LCons $v LNil))
+           (Looks LNil LNil)))
+      ((bvar $_) (Looks LNil LNil))
+      ((apply $head $args)
+       (if (== (get-type $head) String)
+           (case (gslt:rule-of $head $dst-terms)
+             (((some (grule $_2 $_3 $params none $_4))
+               (if (== (gslt:length $args) (gslt:length $params))
+                   (bs:looks-append (Looks (LCons $head LNil) LNil)
+                                    (bs:pat-list-looks $dst-terms $args))
+                   (Looks LNil LNil)))
+              ($_5 (Looks LNil LNil))))
+           (Looks LNil LNil)))
+      ((coll $kind $xs $tail)
+       (if (bs:flat-kind $kind)
+           (let $tail-vars
+             (case $tail
+               ((none LNil)
+                ((some $v)
+                 (if (and (== (get-type $v) String) (not (== $v "_")))
+                     (LCons $v LNil) LNil))
+                ($_6 LNil)))
+             (bs:looks-append (bs:pat-list-looks $dst-terms $xs) (Looks LNil $tail-vars)))
+           (Looks LNil LNil)))
+      ((lambda $hint $body)
+       (case (bs:eta-var-at 0 (lambda $hint $body))
+         (((some $v) (Looks LNil (LCons $v LNil)))
+          (none (bs:pat-looks $dst-terms $body)))))
+      ((mlambda $arity $names $body)
+       (case (bs:eta-var-at 0 (mlambda $arity $names $body))
+         (((some $v) (Looks LNil (LCons $v LNil)))
+          (none (bs:pat-looks $dst-terms $body)))))
+      ($_7 (Looks LNil LNil)))))
+
+(= (bs:pat-list-looks $dst-terms LNil) (Looks LNil LNil))
+(= (bs:pat-list-looks $dst-terms (LCons $p $ps))
+   (bs:looks-append (bs:pat-looks $dst-terms $p) (bs:pat-list-looks $dst-terms $ps)))
+
+(= (bs:type-is-old $src-sorts $ty)
+   (case $ty
+     (((tbase $s) (and (== (get-type $s) String) (gslt:member $s $src-sorts)))
+      ((tcoll $k (tbase $e))
+       (and (bs:flat-kind $k) (and (== (get-type $e) String) (gslt:member $e $src-sorts))))
+      ((tarrow $d $c) (and (bs:type-is-old $src-sorts $d) (bs:type-is-old $src-sorts $c)))
+      ((tmulti $d) (bs:type-is-old $src-sorts $d))
+      ($_ False))))
+
+(= (bs:type-needs-new $src-sorts $dst-sorts $ty)
+   (case $ty
+     (((tbase $s)
+       (and (== (get-type $s) String)
+            (and (not (gslt:member $s $src-sorts)) (gslt:member $s $dst-sorts))))
+      ((tcoll $k $e)
+       (and (bs:flat-kind $k) (bs:type-needs-new $src-sorts $dst-sorts $e)))
+      ($_ False))))
+
+(= (bs:ctors-need-new $src-terms $dst-terms LNil) False)
+(= (bs:ctors-need-new $src-terms $dst-terms (LCons $c $rest))
+   (if (case (gslt:rule-of $c $src-terms)
+         ((none (case (gslt:rule-of $c $dst-terms)
+                  (((some (grule $_ $_2 $_3 none $_4)) True)
+                   ($_5 False))))
+          ($_6 False)))
+       True
+       (bs:ctors-need-new $src-terms $dst-terms $rest)))
+
+(= (bs:lookup-unique-type LNil $_) none)
+(= (bs:lookup-unique-type (LCons ($k $v) $rest) $name)
+   (if (== $k $name)
+       (if (== (gslt:lookup-type $rest $name) none) (some $v) none)
+       (bs:lookup-unique-type $rest $name)))
+
+(= (bs:endpoint-sort-needs-new $src-sorts $dst-sorts $ctx $pat)
+   (case $pat
+     (((fvar $v)
+       (if (and (== (get-type $v) String) (not (== $v "_")))
+           (case (bs:lookup-unique-type $ctx $v)
+             (((some $ty) (bs:type-needs-new $src-sorts $dst-sorts $ty))
+              (none False)))
+           False))
+      ((coll $k $_ (some $v))
+       (if (and (bs:flat-kind $k) (and (== (get-type $v) String) (not (== $v "_"))))
+           (case (bs:lookup-unique-type $ctx $v)
+             (((some $ty) (bs:type-needs-new $src-sorts $dst-sorts $ty))
+              (none False)))
+           False))
+      ((coll $k (LCons $elem $_2) none)
+       (if (bs:flat-kind $k)
+           (bs:endpoint-sort-needs-new $src-sorts $dst-sorts $ctx $elem)
+           False))
+      ($_3 False))))
+
+(= (bs:looks-need-new $src-sorts $dst-sorts $src-terms $dst-terms $ctx $pat (Looks $ctors $_))
+   (or (bs:ctors-need-new $src-terms $dst-terms $ctors)
+       (bs:endpoint-sort-needs-new $src-sorts $dst-sorts $ctx $pat)))
+
+(= (bs:var-known-old $src-sorts $ctx $known $v)
+   (if (and (== (get-type $v) String)
+            (and (not (== $v "_")) (gslt:member $v $known)))
+       (case (gslt:lookup-type $ctx $v)
+         (((some $ty) (bs:type-is-old $src-sorts $ty))
+          (none True)))
+       False))
+
+(= (bs:pat-settled-at $src-sorts $src-terms $ctx $known $depth $expect $pat)
+   (case $expect
+     (((tcoll $k (tbase $e))
+       (if (and (bs:flat-kind $k) (and (== (get-type $e) String) (gslt:member $e $src-sorts)))
+           (case $pat
+             (((coll $actual $xs $tail)
+               (if (== $k $actual)
+                   (and (bs:pat-list-settled-elem $src-sorts $src-terms $ctx $known $depth (tbase $e) $xs)
+                        (case $tail
+                          ((none True)
+                           ((some $v) (bs:var-known-old $src-sorts $ctx $known $v))
+                           ($_ False))))
+                   False))
+              ((fvar $v) (bs:var-known-old $src-sorts $ctx $known $v))
+              ((bvar $i) (and (>= $i 0) (< $i $depth)))
+              ($_2 False)))
+           False))
+      ($_3 (bs:pat-settled-term $src-sorts $src-terms $ctx $known $depth $pat)))))
+
+(= (bs:pat-list-settled-elem $src-sorts $src-terms $ctx $known $depth $elem-ty LNil) True)
+(= (bs:pat-list-settled-elem $src-sorts $src-terms $ctx $known $depth $elem-ty (LCons $p $ps))
+   (and (bs:pat-settled-at $src-sorts $src-terms $ctx $known $depth $elem-ty $p)
+        (bs:pat-list-settled-elem $src-sorts $src-terms $ctx $known $depth $elem-ty $ps)))
+
+(= (bs:pat-args-settled $src-sorts $src-terms $ctx $known $depth LNil LNil) True)
+(= (bs:pat-args-settled $src-sorts $src-terms $ctx $known $depth (LCons $param $ps) (LCons $arg $as))
+   (case (gslt:parameter-type $param)
+     (((some $ty)
+       (and (bs:pat-settled-at $src-sorts $src-terms $ctx $known $depth $ty $arg)
+            (bs:pat-args-settled $src-sorts $src-terms $ctx $known $depth $ps $as)))
+      (none False))))
+(= (bs:pat-args-settled $_ $_2 $_3 $_4 $_5 LNil (LCons $_6 $_7)) False)
+(= (bs:pat-args-settled $_ $_2 $_3 $_4 $_5 (LCons $_6 $_7) LNil) False)
+
+(= (bs:pat-list-settled-term $src-sorts $src-terms $ctx $known $depth LNil) True)
+(= (bs:pat-list-settled-term $src-sorts $src-terms $ctx $known $depth (LCons $p $ps))
+   (and (bs:pat-settled-term $src-sorts $src-terms $ctx $known $depth $p)
+        (bs:pat-list-settled-term $src-sorts $src-terms $ctx $known $depth $ps)))
+
+(= (bs:pat-settled-term $src-sorts $src-terms $ctx $known $depth $pat)
+   (case $pat
+     (((fvar $v) (bs:var-known-old $src-sorts $ctx $known $v))
+      ((bvar $i) (and (>= $i 0) (< $i $depth)))
+      ((apply $head $args)
+       (if (== $head invoke)
+           (case $args
+             (((LCons $fn (LCons $first $more))
+               (and (bs:pat-settled-term $src-sorts $src-terms $ctx $known $depth $fn)
+                    (bs:pat-list-settled-term $src-sorts $src-terms $ctx $known $depth (LCons $first $more))))
+              ($_ False)))
+           (if (== (get-type $head) String)
+               (case (gslt:rule-of $head $src-terms)
+                 (((some (grule $_2 $_3 $params none $_4))
+                   (bs:pat-args-settled $src-sorts $src-terms $ctx $known $depth $params $args))
+                  ($_5 False)))
+               False)))
+      ((lambda $_6 $body)
+       (bs:pat-settled-term $src-sorts $src-terms $ctx $known (+ $depth 1) $body))
+      ((mlambda $arity $_7 $body)
+       (and (>= $arity 0)
+            (bs:pat-settled-term $src-sorts $src-terms $ctx $known (+ $depth $arity) $body)))
+      ((subst $body $val)
+       (and (bs:pat-settled-term $src-sorts $src-terms $ctx $known (+ $depth 1) $body)
+            (bs:pat-settled-term $src-sorts $src-terms $ctx $known $depth $val)))
+      ($_8 False))))
+
+(= (bs:has-added-bare-carrier $src-terms LNil $_) False)
+(= (bs:has-added-bare-carrier $src-terms (LCons $rule $rest) $kind)
+   (if (gslt:member $rule $src-terms)
+       (bs:has-added-bare-carrier $src-terms $rest $kind)
+       (case (gslt:bare-carrier $rule)
+         (((some ($actual $_))
+           (if (== $actual $kind) True
+               (bs:has-added-bare-carrier $src-terms $rest $kind)))
+          ($_2 (bs:has-added-bare-carrier $src-terms $rest $kind))))))
+
+(= (bs:owners-all-old $src-terms $dst-terms $kind LNil) True)
+(= (bs:owners-all-old $src-terms $dst-terms $kind (LCons ($owner $_) $rest))
+   (case (gslt:rule-of $owner $dst-terms)
+     (((some $rule)
+       (case (gslt:bare-carrier $rule)
+         (((some ($actual $_2))
+           (if (== $actual $kind)
+               (if (gslt:member $rule $src-terms)
+                   (bs:owners-all-old $src-terms $dst-terms $kind $rest)
+                   False)
+               (bs:owners-all-old $src-terms $dst-terms $kind $rest)))
+          ($_3 (bs:owners-all-old $src-terms $dst-terms $kind $rest)))))
+      (none False))))
+
+(= (bs:bare-coll-safe (BareAdded $dst-terms) $src-terms $kind)
+   (not (bs:has-added-bare-carrier $src-terms $dst-terms $kind)))
+(= (bs:bare-coll-safe (BareSource $ttypes $rule-name $dst-terms) $src-terms $kind)
+   (case (gslt:lookup-type (literal:scopes $ttypes) (rewrite $rule-name))
+     (((some $owners) (bs:owners-all-old $src-terms $dst-terms $kind $owners))
+      (none (not (bs:has-added-bare-carrier $src-terms $dst-terms $kind))))))
+
+(= (bs:endpoint-settled-in $bare $src-sorts $src-terms $ctx $known $pat)
+   (case $pat
+     (((coll $k $xs (some $v))
+       (if (and (and (bs:flat-kind $k) (bs:bare-coll-safe $bare $src-terms $k))
+                (bs:var-known-old $src-sorts $ctx $known $v))
+           (case (gslt:lookup-type $ctx $v)
+             (((some (tcoll $actual (tbase $e)))
+               (if (and (== $k $actual) (gslt:member $e $src-sorts))
+                   (bs:pat-list-settled-elem $src-sorts $src-terms $ctx $known 0 (tbase $e) $xs)
+                   False))
+              (none (bs:pat-list-settled-term $src-sorts $src-terms $ctx $known 0 $xs))
+              ($_ False)))
+           False))
+      ((coll $k (LCons $first $rest) none)
+       (if (and (bs:flat-kind $k) (bs:bare-coll-safe $bare $src-terms $k))
+           (bs:pat-list-settled-term $src-sorts $src-terms $ctx $known 0 (LCons $first $rest))
+           False))
+      ($_2 (bs:pat-settled-term $src-sorts $src-terms $ctx $known 0 $pat)))))
+
+(= (bs:endpoint-settled $src-sorts $src-terms $dst-terms $ctx $known $pat)
+   (bs:endpoint-settled-in (BareAdded $dst-terms) $src-sorts $src-terms $ctx $known $pat))
+
+(= (bs:first-nonflat-premise LNil) none)
+(= (bs:first-nonflat-premise (LCons $p $rest))
+   (case $p
+     (((step $_ $_2) (bs:first-nonflat-premise $rest))
+      ((path $_3 $_4) (bs:first-nonflat-premise $rest))
+      ($other (some $other)))))
+
+(= (bs:valid-added-binding $b)
+   (case $b
+     ((none True)
+      ((spec $_ $_2) True)
+      ($_3 False))))
+
+(= (bs:follow-added $name $src-sorts $dst-sorts $src-terms $dst-terms $ctx $known LNil)
+   (gslt:refused "an added rewrite rule does not require an added name on its left side or a premise result" $name))
+(= (bs:follow-added $name $src-sorts $dst-sorts $src-terms $dst-terms $ctx $known (LCons $p $rest))
+   (case $p
+     (((step $a $b)
+       (bs:follow-added-goal $name $p $a $b $rest $src-sorts $dst-sorts $src-terms $dst-terms $ctx $known))
+      ((path $a $b)
+       (bs:follow-added-goal $name $p $a $b $rest $src-sorts $dst-sorts $src-terms $dst-terms $ctx $known))
+      ($other
+       (gslt:refused "an added rewrite rule has an unsupported premise before requiring an added name" ($name $other))))))
+
+(= (bs:follow-added-goal $name $p $a $b $rest $src-sorts $dst-sorts $src-terms $dst-terms $ctx $known)
+   (if (bs:endpoint-settled $src-sorts $src-terms $dst-terms $ctx $known $a)
+       (let $end-looks (bs:pat-looks $dst-terms $b)
+         (if (bs:looks-need-new $src-sorts $dst-sorts $src-terms $dst-terms $ctx $b $end-looks)
+             (case (bs:first-nonflat-premise $rest)
+               ((none (Ok))
+                ((some $bad-p)
+                 (gslt:refused "an added rewrite rule has an unsupported premise" ($name $bad-p)))))
+             (let (Looks $_ $end-vars) $end-looks
+               (bs:follow-added $name $src-sorts $dst-sorts $src-terms $dst-terms $ctx
+                                (gslt:append $end-vars $known) $rest))))
+       (gslt:refused "an added rewrite rule premise start is not determined by old names and matched variables" ($name $p))))
+
+(= (bs:check-added-rule $src-sorts $dst-sorts $src-terms $dst-terms (rewrite $name $ctx $ps $lhs $rhs $binding))
+   (if (not (bs:valid-added-binding $binding))
+       (gslt:refused "an added rewrite rule has an unsupported binding specification" $name)
+       (let $lhs-looks (bs:pat-looks $dst-terms $lhs)
+         (if (bs:looks-need-new $src-sorts $dst-sorts $src-terms $dst-terms $ctx $lhs $lhs-looks)
+             (Ok)
+             (if (not (== $binding none))
+                 (gslt:refused "an added rewrite rule with an old left side cannot use a binding specification" $name)
+                 (let (Looks $_ $lhs-vars) $lhs-looks
+                   (bs:follow-added $name $src-sorts $dst-sorts $src-terms $dst-terms $ctx $lhs-vars $ps)))))))
+
+(= (bs:check-added-rules $_ $_2 $_3 $_4 LNil) (Ok))
+(= (bs:check-added-rules $src-sorts $dst-sorts $src-terms $dst-terms (LCons $r $rest))
+   (case (bs:check-added-rule $src-sorts $dst-sorts $src-terms $dst-terms $r)
+     (((Ok) (bs:check-added-rules $src-sorts $dst-sorts $src-terms $dst-terms $rest))
+      ($bad $bad))))
+
+(= (bs:check-old-ctx $name $src-sorts LNil) (Ok LNil))
+(= (bs:check-old-ctx $name $src-sorts (LCons $entry $rest))
+   (case $entry
+     ((($v $ty)
+       (if (and (== (get-type $v) String) (and (not (== $v "_")) (bs:type-is-old $src-sorts $ty)))
+           (case (bs:check-old-ctx $name $src-sorts $rest)
+             (((Ok $more) (Ok (LCons $v $more)))
+              ($bad $bad)))
+           (gslt:refused "a source rewrite rule has an unsupported context variable" ($name $v))))
+      ($other (gslt:refused "a source rewrite rule has an unsupported context entry" ($name $other))))))
+
+(= (bs:follow-source $bare $name $src-sorts $src-terms $ctx $known LNil) (Ok $known))
+(= (bs:follow-source $bare $name $src-sorts $src-terms $ctx $known (LCons $p $rest))
+   (case $p
+     (((step $a $b)
+       (bs:follow-source-goal $bare $name $p $a $b $rest $src-sorts $src-terms $ctx $known))
+      ((path $a $b)
+       (bs:follow-source-goal $bare $name $p $a $b $rest $src-sorts $src-terms $ctx $known))
+      ($other
+       (gslt:refused "a source rewrite rule has an unsupported premise" ($name $other))))))
+
+(= (bs:follow-source-goal $bare $name $p $a $b $rest $src-sorts $src-terms $ctx $known)
+   (if (bs:endpoint-settled-in $bare $src-sorts $src-terms $ctx $known $a)
+       (let* (($end-looks (bs:pat-looks $src-terms $b))
+              ((Looks $_ $end-vars) $end-looks)
+              ($next (gslt:append $end-vars $known)))
+         (if (bs:endpoint-settled-in $bare $src-sorts $src-terms $ctx $next $b)
+             (bs:follow-source $bare $name $src-sorts $src-terms $ctx $next $rest)
+             (gslt:refused "a source rewrite rule premise result is not supported by old constructors" ($name $p))))
+       (gslt:refused "a source rewrite rule premise start is not determined by matched variables" ($name $p))))
+
+(= (bs:check-source-rule-in $ttypes $src-sorts $src-terms $dst-terms (rewrite $name $ctx $ps $lhs $rhs $binding))
+   (if (not (== $binding none))
+       (gslt:refused "a source rewrite rule uses a binding specification" $name)
+       (let $bare (BareSource $ttypes $name $dst-terms)
+         (case (bs:check-old-ctx $name $src-sorts $ctx)
+           (((Ok $cv)
+             (let* (($lhs-looks (bs:pat-looks $src-terms $lhs))
+                    ((Looks $_ $lv) $lhs-looks))
+               (if (bs:endpoint-settled-in $bare $src-sorts $src-terms $ctx $lv $lhs)
+                   (case (bs:follow-source $bare $name $src-sorts $src-terms $ctx $lv $ps)
+                     (((Ok $bound)
+                       (case (bs:first-missing-var $cv $bound)
+                         (((some $v) (gslt:refused "a source rewrite rule has an unbound variable" ($name $v)))
+                          (none
+                           (if (bs:endpoint-settled-in $bare $src-sorts $src-terms $ctx $bound $rhs)
+                               (Ok)
+                               (case (bs:first-missing-var (gslt:names $rhs) $bound)
+                                 (((some $v) (gslt:refused "a source rewrite rule has an unbound variable" ($name $v)))
+                                  (none (gslt:refused "a source rewrite rule right side is not supported by old constructors and matched variables" $name)))))))))
+                      ($bad $bad)))
+                   (gslt:refused "a source rewrite rule left side uses an unsupported pattern" $name))))
+            ($bad $bad))))))
+
+(= (bs:check-source-rule $src-sorts $src-terms $rule)
+   (bs:check-source-rule-in LNil $src-sorts $src-terms $src-terms $rule))
+
+(= (bs:check-source-rules $_ $_2 $_3 $_4 LNil) (Ok))
+(= (bs:check-source-rules $ttypes $src-sorts $src-terms $dst-terms (LCons $r $rest))
+   (case (bs:check-source-rule-in $ttypes $src-sorts $src-terms $dst-terms $r)
+     (((Ok) (bs:check-source-rules $ttypes $src-sorts $src-terms $dst-terms $rest))
+      ($bad $bad))))
+
+(= (bs:check-rigid-rules LNil) (Ok))
+(= (bs:check-rigid-rules (LCons (rewrite $name $ctx $ps $lhs $rhs $binding) $rest))
+   (if (not (== $binding none))
+       (gslt:refused "a source rewrite rule uses a binding specification" $name)
+       (case (Pair (bs:pattern-fvars rigid $lhs) (bs:pattern-fvars rigid $rhs))
+         (((Pair (Ok $lv) (Ok $rv))
+           (case (Pair (bs:ctx-vars rigid $ctx) (bs:step-premises-bound $lv $ps))
+             (((Pair (Ok $cv) (Ok $from-ps))
+               (let $bound (gslt:append $lv $from-ps)
+                 (case (bs:first-missing-var $rv $bound)
+                   (((some $v) (gslt:refused "a source rewrite rule has an unbound variable" ($name $v)))
+                    (none
+                     (case (bs:first-missing-var $cv $bound)
+                       (((some $v2) (gslt:refused "a source rewrite rule has an unbound variable" ($name $v2)))
+                        (none (bs:check-rigid-rules $rest)))))))))
+              ((Pair (Ok $_) none)
+               (gslt:refused "a source rewrite rule has an unsupported premise" $name))
+              ($_2 (gslt:refused "a source rewrite rule has an unsupported context" $name)))))
+          ($_3 (gslt:refused "a source rewrite rule uses an unsupported pattern" $name))))))
+
+(= (bs:check-rigid-eqs LNil) (Ok))
+(= (bs:check-rigid-eqs (LCons (equation $name $ctx $ps $lhs $rhs $binding) $rest))
+   (if (not (== $binding none))
+       (gslt:refused "a source equation uses a binding specification" $name)
+       (if (not (== $ps LNil))
+           (gslt:refused "a source equation has premises" $name)
+           (case (Pair (bs:pattern-fvars rigid $lhs) (bs:pattern-fvars rigid $rhs))
+             (((Pair (Ok $lv) (Ok $rv))
+               (case (bs:ctx-vars rigid $ctx)
+                 (((Ok $cv)
+                   (case (bs:first-missing-var $lv $rv)
+                     (((some $v) (gslt:refused "a source equation has a variable missing from one side" ($name $v)))
+                      (none
+                       (case (bs:first-missing-var $rv $lv)
+                         (((some $v2) (gslt:refused "a source equation has a variable missing from one side" ($name $v2)))
+                          (none
+                           (case (bs:first-missing-var $cv $lv)
+                             (((some $v3) (gslt:refused "a source equation has a variable missing from one side" ($name $v3)))
+                              (none (bs:check-rigid-eqs $rest)))))))))))
+                  ($_ (gslt:refused "a source equation has an unsupported context" $name)))))
+              ($_2 (gslt:refused "a source equation uses an unsupported pattern" $name)))))))
+
+(= (bs:check-plain-growth $stage $stypes $ttypes $sitems $titems $src-sorts $dst-sorts $src-terms $dst-terms $seqs $srules $added-rules)
+   (if (and (not (== $added-rules LNil)) (not (bs:no-providers $stage)))
+       (gslt:refused "conservative growth with added rules does not support relation providers" $stage)
+       (case $seqs
+         (((LCons (equation $eq-name $_ $_2 $_3 $_4 $_5) $_6)
+           (if (== $added-rules LNil)
+               (gslt:refused "conservative growth for non-rigid constructors requires an equation-free theory" $eq-name)
+               (gslt:refused "conservative growth with added rules requires an equation-free theory" $eq-name)))
+          (LNil
+           (case (bs:first-judgment $sitems)
+             (((some $jname) (gslt:refused "conservative growth does not support declared judgments" $jname))
+              (none
+               (case (bs:first-inference $sitems)
+                 (((some $iname) (gslt:refused "conservative growth does not support declared inferences" $iname))
+                  (none
+                   (case (bs:first-nonplain-sort $sitems)
+                     (((some $sname) (gslt:refused "conservative growth requires plain source sorts" $sname))
+                      (none
+                       (case (bs:first-nonplain-sort $titems)
+                         (((some $tname) (gslt:refused "conservative growth requires plain target sorts" $tname))
+                          (none
+                           (let* (($plain-src-sorts (bs:plain-sort-names (bs:sort-bodies $sitems)))
+                                  ($plain-dst-sorts (bs:plain-sort-names (bs:sort-bodies $titems))))
+                             (case (bs:check-plain-target-ctors $dst-terms $src-terms $plain-dst-sorts)
+                               (((Ok)
+                                 (case (bs:check-plain-source-ctors $src-terms $plain-src-sorts)
+                                   (((Ok)
+                                     (case (bs:check-source-rules $ttypes $src-sorts $src-terms $dst-terms $srules)
+                                       (((Ok) (bs:check-added-rules $src-sorts $dst-sorts $src-terms $dst-terms $added-rules))
+                                        ($bad $bad))))
+                                    ($bad $bad))))
+                                ($bad $bad)))))))))))))))))))))
+
+(= (bs:inclusion-form $written)
+   (case $written
+     (((interpret (sorts) (operators) (judgments)) True)
+      ((extend $_) True)
+      ($_2 False))))
+
 (= (bs:conservative-cover $stage $dest $written $map
      (Presented $_ (language $_2 $stypes $sterms $seqs $srules) (gvalue $sitems $_3 $_4 $scoll $_5))
      (Presented $_6 (language $_7 $ttypes $tterms $teqs $trules) (gvalue $titems $_8 $_9 $tcoll $_10))
      $work)
-   (if (and (bs:inclusion-map $written $map)
-         (and (bs:same-providers $stage $dest)
-           (and (bs:same-reading $stage $dest $work)
-             (and (gslt:same $scoll $tcoll)
-               (and (gslt:same $srules $trules)
-                 (and (gslt:same $seqs $teqs)
-                   (gslt:same (bs:non-signature-bodies $sitems) (bs:non-signature-bodies $titems))))))))
-       (let* (($src-terms (gslt:language-terms (language none $stypes $sterms $seqs $srules)))
-              ($dst-terms (gslt:language-terms (language none $ttypes $tterms $teqs $trules)))
-              ($src-sorts (gslt:language-types (language none $stypes $sterms $seqs $srules))))
-         (and (and (gslt:all-member (bs:sort-bodies $sitems) (bs:sort-bodies $titems))
-                   (gslt:all-member $src-terms $dst-terms))
-              (or (bs:disjoint-new-ctors $dst-terms $src-terms $src-sorts)
-                  (and (not (bs:has-judgments $sitems))
-                       (and (bs:plain-target-ctors $dst-terms $src-terms)
-                            (if (bs:rigid-constructors $src-terms)
-                                (and (bs:rules-closed-rhs rigid $srules)
-                                     (bs:eqs-closed-sides $seqs))
-                                (bs:flat-cover $stypes $ttypes $sitems $src-terms
-                                               $seqs $srules)))))))
-       False))
+   (if (not (bs:inclusion-form $written))
+       (gslt:refused "a conservative cover requires an inclusion arrow that keeps every name" $written)
+       (if (not (bs:inclusion-map $written $map))
+           (gslt:refused "the compiled arrow changes a source name or carrier representation" $map)
+           (if (not (bs:same-providers $stage $dest))
+               (gslt:refused "the target stage changes the relation providers" ($stage $dest))
+               (if (not (bs:same-reading $stage $dest $work))
+                   (gslt:refused "the target stage changes the observation reading" ($stage $dest))
+                   (if (not (gslt:same $scoll $tcoll))
+                       (gslt:refused "the target stage replaces a source constructor" $dest)
+                       (let* (($src-terms (gslt:language-terms (language none $stypes $sterms $seqs $srules)))
+                              ($dst-terms (gslt:language-terms (language none $ttypes $tterms $teqs $trules)))
+                              ($src-sorts (gslt:language-types (language none $stypes $sterms $seqs $srules)))
+                              ($dst-sorts (gslt:language-types (language none $ttypes $tterms $teqs $trules)))
+                              ($sother (bs:other-bodies $sitems))
+                              ($tother (bs:other-bodies $titems)))
+                         (case (bs:missing-sort-body (bs:sort-bodies $sitems) (bs:sort-bodies $titems))
+                           (((some $sname) (gslt:refused "the target stage drops or changes a source sort" $sname))
+                            (none
+                             (case (bs:missing-term $src-terms $dst-terms)
+                               (((some $cname) (gslt:refused "the target stage drops or changes a source constructor" $cname))
+                                (none
+                                 (if (not (and (gslt:all-member $sother $tother) (gslt:all-member $tother $sother)))
+                                     (gslt:refused "the target stage changes judgments, inferences, or grammar declarations" $dest)
+                                     (case (bs:missing-equation $seqs $teqs)
+                                       (((some $ename) (gslt:refused "the target stage drops or changes a source equation" $ename))
+                                        (none
+                                         (case (bs:first-added-equation $teqs $seqs)
+                                           (((some $ename2) (gslt:refused "conservative growth cannot add an equation" $ename2))
+                                            (none
+                                             (case (bs:missing-rule $srules $trules)
+                                               (((some $rname) (gslt:refused "the target stage drops or changes a source rewrite rule" $rname))
+                                                (none
+                                                 (case (bs:missing-literal-scope (literal:scopes $stypes) (literal:scopes $ttypes))
+                                                   (((some $lkey) (gslt:refused "an added bare carrier changes the collection scope of a source rule" $lkey))
+                                                    (none
+                                                     (let $added-rules (bs:added-rules $trules $srules)
+                                                       (if (and (== $added-rules LNil)
+                                                                (bs:disjoint-new-ctors $dst-terms $src-terms $src-sorts))
+                                                           (Ok)
+                                                           (if (and (== $added-rules LNil)
+                                                                    (and (not (== $seqs LNil)) (bs:rigid-constructors $src-terms)))
+                                                               (case (bs:first-judgment $sitems)
+                                                                 (((some $jname) (gslt:refused "conservative growth does not support declared judgments" $jname))
+                                                                  (none
+                                                                   (case (bs:first-inference $sitems)
+                                                                     (((some $iname) (gslt:refused "conservative growth does not support declared inferences" $iname))
+                                                                      (none
+                                                                       (case (bs:first-nonplain-sort $sitems)
+                                                                         (((some $sn2) (gslt:refused "conservative growth requires plain source sorts" $sn2))
+                                                                          (none
+                                                                           (case (bs:first-nonplain-sort $titems)
+                                                                             (((some $tn2) (gslt:refused "conservative growth requires plain target sorts" $tn2))
+                                                                              (none
+                                                                               (case (bs:check-plain-target-ctors $dst-terms $src-terms (bs:plain-sort-names (bs:sort-bodies $titems)))
+                                                                                 (((Ok)
+                                                                                   (case (bs:check-rigid-rules $srules)
+                                                                                     (((Ok) (bs:check-rigid-eqs $seqs))
+                                                                                      ($bad $bad))))
+                                                                                  ($bad $bad)))))))))))))))
+                                                               (bs:check-plain-growth $stage $stypes $ttypes $sitems $titems
+                                                                 $src-sorts $dst-sorts $src-terms $dst-terms
+                                                                 $seqs $srules $added-rules))))))))))))))))))))))))))))))
+
+(= (bs:prefer-cover-refusal $head-bad $cons-bad)
+   (case $head-bad
+     (((gslt:refused "the image constructors need a finer observation" $_) $cons-bad)
+      ((gslt:refused "a covering arrow check requires nullary image constructors" $_2) $cons-bad)
+      ($_3 $head-bad))))
 
 ; Probing all nullary constructors is exhaustive only when other
 ; points (including free names) cannot acquire a step or convert into
 ; a redex. A carrier can have values outside the constructor list.
-(= (bs:plain-sorts LNil) True)
-(= (bs:plain-sorts (LCons $decl $rest))
-   (case $decl
-     (((dsort $_ none) (bs:plain-sorts $rest))
-      ($_2 False))))
-
 (= (bs:headed LNil) True)
 (= (bs:headed (LCons $row $rest))
    (case $row
@@ -619,16 +1199,11 @@
             (bs:headed $rest)))
       ($_13 False))))
 
-(= (bs:flat-cover $before $after $items $source $equations $rules)
-   (if (and (== $equations LNil)
-            (and (bs:plain-sorts (bs:sort-bodies $items))
-                 (gslt:same (literal:scopes $before) (literal:scopes $after))))
-       (if (and (bs:flat-constructors $source) (bs:headed $rules))
-           (bs:rules-closed-rhs (flat $source) $rules) False)
-       False))
-
+; Unrelated judgment declarations cannot add successors. The checks
+; below admit only step premises on matched variables in rewrites and
+; no premises in equations, so neither can invoke a judgment.
 (= (bs:closed-head-domain (language $_ $_2 $_3 $eqs $rules) (gvalue $items $_4 $_5 $_6 $_7))
-   (and (bs:plain-sorts (bs:sort-bodies $items))
+   (and (== (bs:first-nonplain-sort $items) none)
         (and (and (bs:headed $rules) (bs:headed $eqs))
              (and (bs:rules-closed-rhs rigid $rules) (bs:eqs-closed-sides $eqs)))))
 
@@ -656,13 +1231,19 @@
                                   (bs:same-reading $stage $dest $work))
                              (Ok $dest)
                              (if (and (bs:equation-free $lang) (bs:equation-free $target))
-                                 (let $names (bs:constructor-names (gslt:language-terms $lang))
-                                   (case (bs:stage-cover-family $lang $named $target $val $map $names)
-                                     (((Ok) (Ok $dest))
-                                      ($bad
-                                       (if (bs:conservative-cover $stage $dest $written $map
-                                             (Presented $q $lang $named) (Presented $t $target $val) $work)
-                                           (Ok $dest) $bad)))))
+                                 (let $sterms (gslt:language-terms $lang)
+                                   (if (bs:probeable $sterms $lang $named $target $val)
+                                       (let $names (bs:constructor-names $sterms)
+                                         (case (bs:stage-cover-family $lang $named $target $val $map $names)
+                                           (((Ok) (Ok $dest))
+                                            ($bad
+                                             (case (bs:conservative-cover $stage $dest $written $map
+                                                     (Presented $q $lang $named) (Presented $t $target $val) $work)
+                                               (((Ok) (Ok $dest))
+                                                ($cb (bs:prefer-cover-refusal $bad $cb))))))))
+                                       (case (bs:conservative-cover $stage $dest $written $map
+                                               (Presented $q $lang $named) (Presented $t $target $val) $work)
+                                         (((Ok) (Ok $dest)) ($bad $bad)))))
                                  (let $sterms (gslt:language-terms $lang)
                                    (if (bs:probeable $sterms $lang $named $target $val)
                                        (case (gslt:at-probe (visit $stage (via)) $work)
@@ -673,10 +1254,9 @@
                                                    $map (gslt:stage-profile $sbudget $sreading) $profile $sterms)
                                              (((Ok) (Ok $dest)) ($bad $bad))))
                                           ($bad $bad)))
-                                       (if (bs:conservative-cover $stage $dest $written $map
-                                             (Presented $q $lang $named) (Presented $t $target $val) $work)
-                                           (Ok $dest)
-                                           (gslt:refused "a covering arrow check requires nullary source constructors or a conservative extension" $stage)))))))
+                                       (case (bs:conservative-cover $stage $dest $written $map
+                                               (Presented $q $lang $named) (Presented $t $target $val) $work)
+                                         (((Ok) (Ok $dest)) ($bad $bad))))))))
                         ($bad $bad))))
                     ($bad $bad)))))
               ($bad $bad))))

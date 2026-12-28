@@ -1,4 +1,4 @@
-(store set)
+(space set)
 (prefix "contexts_")
 (store-map published)
 (host-rel next (in $n) (out $value))

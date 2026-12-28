@@ -7,21 +7,25 @@
 FILE is a test file of a checkout of swipl-devel, such as src/Tests/core/test_arith.pl.
 A test counts only where swipl passes it in this form. swipl's results are kept
 in DIR.swi.json, CeTTa's last results in DIR.cetta.json."""
-import argparse, collections, concurrent.futures as cf, json, os, re, resource, subprocess, tempfile, time
+import argparse, collections, json, os, re, resource, subprocess, tempfile, time
 from pathlib import Path
-a = argparse.ArgumentParser(); a.add_argument("cetta"); a.add_argument("dir"); a.add_argument("--jobs", type=int, default=6)
+from case_workers import add_jobs, ordered_cases
+a = argparse.ArgumentParser(); a.add_argument("cetta"); a.add_argument("dir"); add_jobs(a)
 a.add_argument("--only"); a.add_argument("--seconds", type=float, default=10); a = a.parse_args()
 D = Path(a.dir).resolve(); files = sorted(p for p in D.glob("*.pl") if not a.only or a.only in p.name)
-def limit(): resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+# Children inherit this setting before any worker threads are started.
+resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))
 def run(cmd):
     with tempfile.TemporaryDirectory() as tmp:
-        try: r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=a.seconds, cwd=tmp, preexec_fn=limit)
+        try: r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=a.seconds, cwd=tmp)
         except subprocess.TimeoutExpired: return "no end"
         out = r.stdout.decode("utf8", "replace"); m = re.findall(r"^#result (.*)$", out, re.M)
         if m: return m[-1][:400]
         return f"no result, exit {r.returncode}: " + (r.stderr.decode("utf8", "replace").strip().split("\n")[-1][:300])
 def both(cmd, todo):
-    with cf.ThreadPoolExecutor(a.jobs) as ex: return dict(zip([p.name for p in todo], ex.map(lambda p: run(cmd + [str(p)]), todo)))
+    def case(path):
+        return path.name, run(cmd + [str(path)])
+    return dict(ordered_cases(case, todo, a.jobs))
 t0 = time.time(); keep = D.with_name(D.name + ".swi.json"); swi = json.loads(keep.read_text()) if keep.exists() else {}
 swi.update(both(["swipl", "-q", "-f", "none", "-g", "halt"], [p for p in files if p.name not in swi])); keep.write_text(json.dumps(swi, indent=0))
 use = [p for p in files if swi[p.name] == "pass"]; t1 = time.time()

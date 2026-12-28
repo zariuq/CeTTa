@@ -63,8 +63,8 @@
 !(println! (names:ask (names:order) ("Nested" "NestedFirst")
   ((proved (prove "T" ("Pair" ("Bag" ((HashBag "T") ("C") ("C"))) ("Box" ("D"))) ~> ("Ok")))
    (refused (prove "T" ("Pair" ("Bag" ((HashBag "T") ("C") ("A"))) ("Box" ("D"))) ~> ("Ok"))))))
-!(println! (names:refused (names:order) "Unknown" "the rewrite needs a source formation for its carrier occurrences"))
-!(println! (names:refused (names:order) "Circular" "the rewrite needs a source formation for its carrier occurrences"))
+!(println! (names:refused (names:order) "Unknown" "the sorts in this rewrite do not fit, or a name in it has none"))
+!(println! (names:refused (names:order) "Circular" "the sorts in this rewrite do not fit, or a name in it has none"))
 !(println! (names:ask (names:order) ("Known" "CircularKnown")
   ((proved (prove "T" ("Ok") ~> ("A")))
    (unproved (prove "T" ("Ok") ~> ("B"))))))
@@ -572,7 +572,7 @@
 !(println! (names:ask (names:scope-rests) ("EnterBelow")
   ((proved (prove "Proc" ("New" (k. ("Par" ("Amb" k ("Par" ("In" ((Free "Name") "b") ("Use" k)) ("Send" k k))) ("Amb" ((Free "Name") "b") ("Par" ("Use" k))) ("Use" k))))
               ~> ("New" (k. ("Par" ("Amb" ((Free "Name") "b") ("Par" ("Amb" k ("Par" ("Use" k) ("Send" k k))) ("Use" k))) ("Use" k)))))))))
-!(println! (names:refused (names:scope-rests) "Function" "the rewrite needs a source formation for its carrier occurrences"))
+!(println! (names:refused (names:scope-rests) "Function" "the sorts in this rewrite do not fit, or a name in it has none"))
 
 ; A test can take a binder away from a variable, but not the one that gets
 ; a value from a substitution. A value in a test belongs to its subject.
@@ -699,7 +699,7 @@
   ((proved (prove "Term" ("A") ~> ("Lam" (y. ("Pair" (names:v "k") ("Var" y))))))
    (unproved (prove "Term" ("A") ~> ("Lam" (y. ("Pair" ("Var" y) ("Var" y)))))))))
 !(println! (names:refused (names:fields) "Constant" "application needs a function type"))
-!(println! (names:refused (names:fields) "OnlyBelowValue" "the rewrite needs a source formation for its carrier occurrences"))
+!(println! (names:refused (names:fields) "OnlyBelowValue" "the sorts in this rewrite do not fit, or a name in it has none"))
 
 ; Two tests with one name for their members have their own values, and
 ; one value for both only if the rule says so.

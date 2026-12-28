@@ -40,13 +40,17 @@ typedef enum {
     SOURCE_FACTOR_NOT_EQUAL_V1 = 2,
 } SourceFactorKindV1;
 
+/* An in-place sink writes at each match; the others write after all matches,
+ * in the order of the template. */
 typedef enum {
-    SINK_ADD_V1 = 0,
-    SINK_REMOVE_V1 = 1,
-    SINK_HEAD_V1 = 2,
-    SINK_TAIL_V1 = 3,
-    SINK_GROUP_CARDINALITY_V1 = 4,
-    SINK_EVALUATE_PROJECT_PURE_F64_V1 = 5,
+    SINK_ADD_V1,
+    SINK_REMOVE_V1,
+    SINK_ADD_IN_PLACE_V1,
+    SINK_REMOVE_IN_PLACE_V1,
+    SINK_HEAD_V1,
+    SINK_TAIL_V1,
+    SINK_GROUP_CARDINALITY_V1,
+    SINK_EVALUATE_PROJECT_PURE_F64_V1,
 } SinkKindV1;
 
 typedef struct {
@@ -99,14 +103,28 @@ static bool operator_id_is_source_v1(const char *operator_id) {
         strcmp(operator_id, "support.not-equal.v1") == 0;
 }
 
-static bool operator_id_is_sink_v1(const char *operator_id) {
-    return strcmp(operator_id, "support.add.v1") == 0 ||
-        strcmp(operator_id, "support.remove.v1") == 0 ||
-        strcmp(operator_id, "support.head.v1") == 0 ||
-        strcmp(operator_id, "support.tail.v1") == 0 ||
-        strcmp(operator_id, "support.group-cardinality.v1") == 0 ||
-        strcmp(operator_id,
-               "support.evaluate-project.mm2-pure-f64.v1") == 0;
+static bool sink_kind_v1(const char *operator_id, SinkKindV1 *kind) {
+    static const struct {
+        const char *operator_id;
+        SinkKindV1 kind;
+    } sinks[] = {
+        {"support.add.v1", SINK_ADD_V1},
+        {"support.remove.v1", SINK_REMOVE_V1},
+        {"support.add-in-place.v1", SINK_ADD_IN_PLACE_V1},
+        {"support.remove-in-place.v1", SINK_REMOVE_IN_PLACE_V1},
+        {"support.head.v1", SINK_HEAD_V1},
+        {"support.tail.v1", SINK_TAIL_V1},
+        {"support.group-cardinality.v1", SINK_GROUP_CARDINALITY_V1},
+        {"support.evaluate-project.mm2-pure-f64.v1",
+         SINK_EVALUATE_PROJECT_PURE_F64_V1},
+    };
+    for (size_t index = 0u; index < sizeof(sinks) / sizeof(sinks[0]); index++) {
+        if (strcmp(operator_id, sinks[index].operator_id) == 0) {
+            *kind = sinks[index].kind;
+            return true;
+        }
+    }
+    return false;
 }
 
 
@@ -144,14 +162,24 @@ static bool key_push_byte(MorkCompactKeyV1 *key, uint8_t byte) {
     return key_append(key, &byte, 1u);
 }
 
-static bool key_push_inline_symbol(MorkCompactKeyV1 *key,
-                                   const char *text) {
+/* A symbol of more than 63 bytes stands in a MORK path by a number of 17
+ * bytes that begins with 0xFF.  Its text takes that place here. */
+static bool key_push_symbol(MorkCompactKeyV1 *key, const char *text) {
     size_t length = text ? strlen(text) : 0u;
-    if (length == 0u || length >= 64u)
+    if (length == 0u)
         return false;
-    uint8_t tag = (uint8_t)(0xc0u | length);
-    return key_push_byte(key, tag) &&
-        key_append(key, (const uint8_t *)text, length);
+    if (length < 64u) {
+        if (!key_push_byte(key, (uint8_t)(0xc0u | length)))
+            return false;
+    } else {
+        uint8_t place[10] = {0xc0u | 17u, 0xffu};
+        for (size_t index = 0u; index < 8u; index++)
+            place[2u + index] =
+                (uint8_t)((uint64_t)length >> (56u - 8u * index));
+        if (!key_append(key, place, sizeof(place)))
+            return false;
+    }
+    return key_append(key, (const uint8_t *)text, length);
 }
 
 static bool key_build(Arena *arena, Atom *root, MorkCompactKeyV1 *key) {
@@ -205,12 +233,12 @@ static bool key_build(Arena *arena, Atom *root, MorkCompactKeyV1 *key) {
                 stack[stack_len++] = atom->expr.elems[index - 1u];
             break;
         case ATOM_SYMBOL:
-            if (!key_push_inline_symbol(key, atom_name_cstr(atom)))
+            if (!key_push_symbol(key, atom_name_cstr(atom)))
                 goto failed;
             break;
         case ATOM_GROUNDED: {
             const char *text = atom_to_parseable_string(arena, atom);
-            if (!key_push_inline_symbol(key, text))
+            if (!key_push_symbol(key, text))
                 goto failed;
             break;
         }
@@ -290,9 +318,12 @@ static void support_space_free(SupportSpaceV1 *space) {
     memset(space, 0, sizeof(*space));
 }
 
-static size_t support_find(const SupportSpaceV1 *space, Atom *atom) {
+/* Atoms are the same when their keys are: the names of variables don't
+ * count. */
+static size_t support_find(const SupportSpaceV1 *space,
+                           const MorkCompactKeyV1 *key) {
     for (size_t index = 0u; index < space->len; index++) {
-        if (atom_eq(space->entries[index].atom, atom))
+        if (key_compare(&space->entries[index].key, key) == 0)
             return index;
     }
     return SIZE_MAX;
@@ -300,33 +331,38 @@ static size_t support_find(const SupportSpaceV1 *space, Atom *atom) {
 
 static bool support_add(SupportSpaceV1 *space, Atom *atom,
                         char *error, size_t error_size) {
-    size_t existing = support_find(space, atom);
+    MorkCompactKeyV1 key;
+    if (!key_build(space->arena, atom, &key))
+        return runtime_error(error, error_size,
+                             "cannot construct the MORK compact key of an atom");
+    size_t existing = support_find(space, &key);
     if (existing != SIZE_MAX) {
+        key_free(&key);
         space->entries[existing].present = true;
         return true;
     }
     if (space->len == space->cap) {
         size_t next = space->cap ? space->cap * 2u : 32u;
-        if (next < space->cap || next > SIZE_MAX / sizeof(*space->entries))
+        if (next < space->cap || next > SIZE_MAX / sizeof(*space->entries)) {
+            key_free(&key);
             return runtime_error(error, error_size,
                                  "support-transform space is too large");
+        }
         space->entries = cetta_realloc(
             space->entries, next * sizeof(*space->entries));
         space->cap = next;
     }
-    SupportEntryV1 *entry = &space->entries[space->len];
-    memset(entry, 0, sizeof(*entry));
-    entry->atom = atom;
-    entry->present = true;
-    if (!key_build(space->arena, atom, &entry->key))
-        return runtime_error(error, error_size,
-                             "cannot construct an inline MORK compact atom key");
-    space->len++;
+    space->entries[space->len++] =
+        (SupportEntryV1){.atom = atom, .present = true, .key = key};
     return true;
 }
 
 static void support_remove(SupportSpaceV1 *space, Atom *atom) {
-    size_t existing = support_find(space, atom);
+    MorkCompactKeyV1 key;
+    if (!key_build(space->arena, atom, &key))
+        return;
+    size_t existing = support_find(space, &key);
+    key_free(&key);
     if (existing != SIZE_MAX)
         space->entries[existing].present = false;
 }
@@ -451,26 +487,23 @@ static bool decode_output(
                 profile->sink_declarations,
                 profile->sink_declaration_count,
                 output->expr.elems[index]);
-        if (!declaration ||
-            !operator_id_is_sink_v1(declaration->operator_id))
+        SinkKindV1 kind;
+        if (!declaration || !sink_kind_v1(declaration->operator_id, &kind))
             return false;
-        if ((strcmp(declaration->operator_id, "support.head.v1") == 0 ||
-             strcmp(declaration->operator_id, "support.tail.v1") == 0)) {
+        if (kind == SINK_HEAD_V1 || kind == SINK_TAIL_V1) {
             uint64_t ignored;
             if (!positive_u64_atom_v1(
                     output->expr.elems[index]->expr.elems[1], &ignored))
                 return false;
         }
-        if (strcmp(declaration->operator_id,
-                   "support.group-cardinality.v1") == 0) {
+        if (kind == SINK_GROUP_CARDINALITY_V1) {
             Atom *counter = output->expr.elems[index]->expr.elems[2];
             uint64_t ignored;
             if (counter->kind != ATOM_VAR &&
                 !nonnegative_u64_atom_v1(counter, &ignored))
                 return false;
         }
-        if (strcmp(declaration->operator_id,
-                   "support.evaluate-project.mm2-pure-f64.v1") == 0 &&
+        if (kind == SINK_EVALUATE_PROJECT_PURE_F64_V1 &&
             !cetta_gslt_pure_f64_accepts_v1(
                 output->expr.elems[index]->expr.elems[3]))
             return false;
@@ -567,29 +600,30 @@ static bool match_solutions_append(MatchSolutionsV1 *matches, const Bindings *bi
     return true;
 }
 
+static int entry_compare(const void *left, const void *right) {
+    return key_compare(&(*(const SupportEntryV1 *const *)left)->key,
+                       &(*(const SupportEntryV1 *const *)right)->key);
+}
+
 static size_t *present_indices_sorted(const SupportSpaceV1 *space,
                                       size_t *count) {
     size_t present = 0u;
-    for (size_t index = 0u; index < space->len; index++) {
-        if (space->entries[index].present)
-            present++;
-    }
-    size_t *indices = present ? cetta_malloc(present * sizeof(*indices)) : NULL;
+    for (size_t index = 0u; index < space->len; index++)
+        present += space->entries[index].present ? 1u : 0u;
+    *count = present;
+    if (present == 0u)
+        return NULL;
+    const SupportEntryV1 **entries = cetta_malloc(present * sizeof(*entries));
     size_t length = 0u;
     for (size_t index = 0u; index < space->len; index++) {
-        if (!space->entries[index].present)
-            continue;
-        size_t insertion = length;
-        while (insertion > 0u &&
-               key_compare(&space->entries[index].key,
-                           &space->entries[indices[insertion - 1u]].key) < 0) {
-            indices[insertion] = indices[insertion - 1u];
-            insertion--;
-        }
-        indices[insertion] = index;
-        length++;
+        if (space->entries[index].present)
+            entries[length++] = &space->entries[index];
     }
-    *count = length;
+    qsort(entries, present, sizeof(*entries), entry_compare);
+    size_t *indices = cetta_malloc(present * sizeof(*indices));
+    for (size_t index = 0u; index < present; index++)
+        indices[index] = (size_t)(entries[index] - space->entries);
+    free(entries);
     return indices;
 }
 
@@ -699,25 +733,6 @@ static bool collect_matches(
     bindings_free(&empty);
     free(candidates);
     return ok;
-}
-
-static bool sink_kind_v1(const char *operator_id, SinkKindV1 *kind) {
-    if (strcmp(operator_id, "support.add.v1") == 0)
-        *kind = SINK_ADD_V1;
-    else if (strcmp(operator_id, "support.remove.v1") == 0)
-        *kind = SINK_REMOVE_V1;
-    else if (strcmp(operator_id, "support.head.v1") == 0)
-        *kind = SINK_HEAD_V1;
-    else if (strcmp(operator_id, "support.tail.v1") == 0)
-        *kind = SINK_TAIL_V1;
-    else if (strcmp(operator_id, "support.group-cardinality.v1") == 0)
-        *kind = SINK_GROUP_CARDINALITY_V1;
-    else if (strcmp(operator_id,
-                    "support.evaluate-project.mm2-pure-f64.v1") == 0)
-        *kind = SINK_EVALUATE_PROJECT_PURE_F64_V1;
-    else
-        return false;
-    return true;
 }
 
 static void staged_sinks_free_v1(StagedSinkV1 *sinks, size_t sink_count) {
@@ -845,31 +860,15 @@ static bool stage_outputs_v1(
                 return runtime_error(
                     error, error_size,
                     "cannot instantiate a support-transform output");
-            if (sink->kind != SINK_GROUP_CARDINALITY_V1 &&
-                sink->kind != SINK_EVALUATE_PROJECT_PURE_F64_V1 &&
-                atom_has_vars(instantiated))
-                continue;
-            if (!support_add(&sink->staged, instantiated,
-                             error, error_size))
+            if (sink->kind == SINK_REMOVE_IN_PLACE_V1)
+                support_remove(space, instantiated);
+            else if (!support_add(sink->kind == SINK_ADD_IN_PLACE_V1
+                                      ? space : &sink->staged,
+                                  instantiated, error, error_size))
                 return false;
         }
     }
     return true;
-}
-
-typedef struct {
-    Atom *result_template;
-    Atom *counter;
-    SupportSpaceV1 witnesses;
-} CardinalityGroupV1;
-
-static void cardinality_groups_free_v1(
-    CardinalityGroupV1 *groups, size_t group_count) {
-    if (!groups)
-        return;
-    for (size_t index = 0u; index < group_count; index++)
-        support_space_free(&groups[index].witnesses);
-    free(groups);
 }
 
 static Atom *cardinality_atom_v1(Arena *arena, size_t count) {
@@ -881,95 +880,57 @@ static Atom *cardinality_atom_v1(Arena *arena, size_t count) {
         ? atom_bigint(arena, text) : NULL;
 }
 
+/* The staged atoms (TEMPLATE COUNTER WITNESS) of one group stand next to each
+ * other in the order of their keys, and each has a witness of its own. */
 static bool finalize_group_cardinality_v1(
     SupportSpaceV1 *space, StagedSinkV1 *sink,
     char *error, size_t error_size) {
-    CardinalityGroupV1 *groups = NULL;
-    size_t group_count = 0u;
-    size_t group_cap = 0u;
-    for (size_t staged_index = 0u;
-         staged_index < sink->staged.len; staged_index++) {
-        SupportEntryV1 *entry = &sink->staged.entries[staged_index];
-        if (!entry->present)
-            continue;
-        Atom *atom = entry->atom;
-        if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3u) {
-            cardinality_groups_free_v1(groups, group_count);
-            return runtime_error(error, error_size,
-                                 "group-cardinality staging solution is malformed");
+    size_t staged_count = 0u;
+    size_t *indices = present_indices_sorted(&sink->staged, &staged_count);
+    const SupportEntryV1 *staged = sink->staged.entries;
+    bool ok = true;
+    for (size_t begin = 0u, end = 0u; ok && begin < staged_count; begin = end) {
+        Atom **parts = staged[indices[begin]].atom->expr.elems;
+        MorkCompactKeyV1 group;
+        if (!key_build(space->arena, atom_expr(space->arena, parts, 2u),
+                       &group)) {
+            ok = runtime_error(error, error_size,
+                               "cannot construct a group-cardinality key");
+            break;
         }
-        size_t group_index = 0u;
-        while (group_index < group_count &&
-               !(atom_eq(groups[group_index].result_template,
-                         atom->expr.elems[0]) &&
-                 atom_eq(groups[group_index].counter,
-                         atom->expr.elems[1])))
-            group_index++;
-        if (group_index == group_count) {
-            if (group_count == group_cap) {
-                size_t next = group_cap ? group_cap * 2u : 8u;
-                if (next < group_cap ||
-                    next > SIZE_MAX / sizeof(*groups)) {
-                    cardinality_groups_free_v1(groups, group_count);
-                    return runtime_error(
-                        error, error_size,
-                        "group-cardinality group table is too large");
-                }
-                groups = cetta_realloc(groups, next * sizeof(*groups));
-                group_cap = next;
-            }
-            CardinalityGroupV1 *group = &groups[group_count++];
-            memset(group, 0, sizeof(*group));
-            group->result_template = atom->expr.elems[0];
-            group->counter = atom->expr.elems[1];
-            group->witnesses.arena = space->arena;
+        for (end = begin + 1u; end < staged_count; end++) {
+            const MorkCompactKeyV1 *key = &staged[indices[end]].key;
+            if (key->len < group.len ||
+                memcmp(key->bytes + 1u, group.bytes + 1u, group.len - 1u) != 0)
+                break;
         }
-        if (!support_add(&groups[group_index].witnesses,
-                         atom->expr.elems[2], error, error_size)) {
-            cardinality_groups_free_v1(groups, group_count);
-            return false;
-        }
-    }
-
-    for (size_t group_index = 0u;
-         group_index < group_count; group_index++) {
-        CardinalityGroupV1 *group = &groups[group_index];
-        size_t count = 0u;
-        for (size_t witness_index = 0u;
-             witness_index < group->witnesses.len; witness_index++)
-            count += group->witnesses.entries[witness_index].present ? 1u : 0u;
-        Atom *output = group->result_template;
-        if (group->counter->kind == ATOM_VAR) {
+        key_free(&group);
+        size_t count = end - begin;
+        Atom *output = parts[0];
+        if (parts[1]->kind == ATOM_VAR) {
             Atom *count_atom = cardinality_atom_v1(space->arena, count);
             Bindings replacement;
             bindings_init(&replacement);
-            bool replaced = count_atom &&
-                bindings_add_var_acyclic(
-                    &replacement, group->counter, count_atom);
-            output = replaced
-                ? bindings_apply(&replacement, space->arena,
-                                 group->result_template)
-                : NULL;
+            output = count_atom &&
+                    bindings_add_var_acyclic(&replacement, parts[1], count_atom)
+                ? bindings_apply(&replacement, space->arena, output) : NULL;
             bindings_free(&replacement);
             if (!output) {
-                cardinality_groups_free_v1(groups, group_count);
-                return runtime_error(
+                ok = runtime_error(
                     error, error_size,
                     "cannot instantiate group-cardinality result");
+                break;
             }
         } else {
             uint64_t guard = 0u;
-            if (!nonnegative_u64_atom_v1(group->counter, &guard) ||
+            if (!nonnegative_u64_atom_v1(parts[1], &guard) ||
                 guard != (uint64_t)count)
                 continue;
         }
-        if (!support_add(space, output, error, error_size)) {
-            cardinality_groups_free_v1(groups, group_count);
-            return false;
-        }
+        ok = support_add(space, output, error, error_size);
     }
-    cardinality_groups_free_v1(groups, group_count);
-    return true;
+    free(indices);
+    return ok;
 }
 
 static bool finalize_staged_sink_v1(
@@ -1030,6 +991,7 @@ static bool execute_one(
         match_solutions_free(&matches);
         return false;
     }
+    space->entries[directive.entry_index].present = false;
     StagedSinkV1 *sinks = NULL;
     size_t sink_count = 0u;
     if (!prepare_staged_sinks_v1(
@@ -1041,7 +1003,6 @@ static bool execute_one(
         match_solutions_free(&matches);
         return false;
     }
-    space->entries[directive.entry_index].present = false;
     if (!apply_staged_outputs_v1(
             space, sinks, sink_count, error, error_size)) {
         staged_sinks_free_v1(sinks, sink_count);

@@ -1,5 +1,5 @@
 (prefix "scoped_space_")
-(store set)
+(space set)
 (signature (ctor Box 1 :sort Expr :fields (Expr) :abs))
 (family Local local-value)
 (mode local-value (in $root) (out $key))

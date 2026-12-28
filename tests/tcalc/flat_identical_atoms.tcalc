@@ -205,4 +205,4 @@
 (p a)
 (p a)
 (p a)
-(rule pair (take (p $x) (p a)) (make (q $x)))
+(transform pair (take (p $x) (p a)) (make (q $x)))

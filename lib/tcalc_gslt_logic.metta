@@ -23,6 +23,6 @@
 ;
 ; GOALS is a PeTTa expression tuple of .module pattern strings sharing query variables, e.g.:
 ;   ("\"Good\"(x)" "\"Path\"(\"A\", x)")
-!(import! &self "tcalc_gslt.metta")
+!(import! &self "tcalc_gslt_logic_query.metta")
 !(import! &self (library lib_tcalc_control))
-!(import! &self "gslt/execution/logic.metta")
+!(import! &self "gslt/execution/logic_plans.metta")

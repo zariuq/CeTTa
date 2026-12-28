@@ -4,7 +4,7 @@ in the tcalc core, independent of any guest language.
 
 Covers:
   - (a) Directed cancellation (normal-cancel (OUTER (INNER $x)) $x)
-  - (a2) Disjoint multiple cancellations (strict Laws.Apart)
+  - (a2) Disjoint cancellations and mutual inverses (Laws.Apart)
   - (b) Carriers: bag, set, vec with/without flatten, with/without unit, and open
         carriers on multiset and set stores
   - (a)+(b) combined, binder substitution re-sorting, deep nesting (stack-safe)
@@ -13,7 +13,7 @@ Covers:
   - Differential agreement: fast (shortcuts=taken) == checked == reference (none)
     across observe=outcomes, observe=run (canonical & rotating), observe=final,
     including display spellings of binders inside carriers and cancellations
-  - All negative refusal controls (including strict Laws.Apart, binary-digits,
+  - All negative refusal controls (including inconsistent overlaps, binary-digits,
     builtin collections in patterns, malformed normal-cancel, and proof goals)
 """
 
@@ -102,13 +102,12 @@ def check_differential(binary: Path, label: str, program: str, work: Path) -> No
 
 def test_single_cancellation(binary: Path, work: Path) -> None:
     # Static + dynamic cancellation + non-cancelling reverse + ground make template + checks
-    prog = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog = """(step one)
+(space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule Step (take (In $x)) (make (Out (F $x)) (Ground (F (G (K))))))
-(rule CheckEq (take (Probe $x)) (check (= (F $x) (A))) (make (EqOk)))
-(rule CheckNeq (take (Neq $x)) (check (/= (F $x) (A))) (make (NeqFired)))
+(transform Step (take (In $x)) (make (Out (F $x)) (Ground (F (G (K))))))
+(transform CheckEq (take (Probe $x)) (check (= (F $x) (A))) (make (EqOk)))
+(transform CheckNeq (take (Neq $x)) (check (/= (F $x) (A))) (make (NeqFired)))
 (In (G (A)))
 (Rev (G (F (A))))
 (Probe (G (A)))
@@ -128,15 +127,14 @@ def test_single_cancellation(binary: Path, work: Path) -> None:
     check_differential(binary, "single_cancellation", prog, work)
 
     # Fix 1: < and <= guards on dynamic (F $x), ground (F (G 3)), and sum (+ (F $x) 1)
-    prog_guards = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_guards = """(step one)
+(space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule LessDyn (take (D1 $x)) (check (< (F $x) 5)) (make (OkDyn)))
-(rule LeqGround (take (D2 $x)) (check (<= (F (G 3)) (F $x))) (make (OkGround)))
-(rule LessSum (take (D3 $x)) (check (< (+ (F $x) 1) 10)) (make (OkSum)))
-(rule LeqSumRight (take (D4 $x)) (check (<= 4 (+ (F $x) 1))) (make (OkSumRight)))
-(rule FailLess (take (D5 $x)) (check (< (+ (F $x) 1) 4)) (make (BadFired)))
+(transform LessDyn (take (D1 $x)) (check (< (F $x) 5)) (make (OkDyn)))
+(transform LeqGround (take (D2 $x)) (check (<= (F (G 3)) (F $x))) (make (OkGround)))
+(transform LessSum (take (D3 $x)) (check (< (+ (F $x) 1) 10)) (make (OkSum)))
+(transform LeqSumRight (take (D4 $x)) (check (<= 4 (+ (F $x) 1))) (make (OkSumRight)))
+(transform FailLess (take (D5 $x)) (check (< (+ (F $x) 1) 4)) (make (BadFired)))
 (D1 (G 4))
 (D2 (G 3))
 (D3 (G 8))
@@ -152,11 +150,10 @@ def test_single_cancellation(binary: Path, work: Path) -> None:
     check_differential(binary, "guards_less_leq_sum", prog_guards, work)
 
     # Binder inside cancelled subterm (static + dynamic via @apply)
-    prog_bind = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_bind = """(step one)
+(space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule Fire (take (Box (a. (@apply $b a))) (Arg $v)) (make (Res (@apply $b (F $v)))))
+(transform Fire (take (Box (a. (@apply $b a))) (Arg $v)) (make (Res (@apply $b (F $v)))))
 (Box (a. (Wrap a)))
 (Arg (G (u. (Body u))))
 """
@@ -169,12 +166,17 @@ def test_single_cancellation(binary: Path, work: Path) -> None:
 
 
 def test_disjoint_cancellations(binary: Path, work: Path) -> None:
-    prog = """(tcalc 0.1)
-(step one)
-(store multiset)
+    inverse = """(step one)
+(normal-cancel (F (G $x)) $x)
+(normal-cancel (G (F $x)) $x)
+(Out (F (G (F a))) (G (F (G b))) (G (F c)) (F (G d)))"""
+    result = run_tcalc(binary, inverse, work=work)
+    assert extract_lines(result.stdout, "(outcome") == ["(outcome (Out (F a) (G b) c d))"], result.stdout
+    prog = """(step one)
+(space multiset)
 (normal-cancel (F1 (G1 $x)) $x)
 (normal-cancel (F2 (G2 $x)) $x)
-(rule Go (take (A $x) (B $y)) (make (R1 (F1 $x)) (R2 (F2 $y))))
+(transform Go (take (A $x) (B $y)) (make (R1 (F1 $x)) (R2 (F2 $y))))
 (A (G1 (K)))
 (B (G2 (M)))
 """
@@ -186,11 +188,10 @@ def test_disjoint_cancellations(binary: Path, work: Path) -> None:
 
 def test_carriers(binary: Path, work: Path) -> None:
     # 1. Closed bag with flatten + unit
-    prog_bag = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_bag = """(step one)
+(space multiset)
 (normal-carrier Bag bag flatten (unit (Z)))
-(rule Match (take (Left $x) (Right $x)) (make (Matched $x)))
+(transform Match (take (Left $x) (Right $x)) (make (Matched $x)))
 (Left (Bag (Z) (B) (Bag (A) (Z))))
 (Right (Bag (A) (B)))
 (Empty (Bag (Z) (Z)))
@@ -202,11 +203,10 @@ def test_carriers(binary: Path, work: Path) -> None:
     check_differential(binary, "closed_bag_flatten_unit", prog_bag, work)
 
     # 2. Bag WITHOUT flatten (sorts and drops unit, does NOT splice nested Bag or unwrap singleton)
-    prog_noflat = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_noflat = """(step one)
+(space multiset)
 (normal-carrier Bag bag (unit (Z)))
-(rule Match (take (L $x) (R $x)) (make (Ok $x)))
+(transform Match (take (L $x) (R $x)) (make (Ok $x)))
 (L (Bag (B) (Z) (A)))
 (R (Bag (A) (B)))
 (Nested (Bag (Bag (A))))
@@ -219,9 +219,8 @@ def test_carriers(binary: Path, work: Path) -> None:
     ], outs_nf
 
     # 3. Bag WITHOUT unit
-    prog_nounit = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_nounit = """(step one)
+(space multiset)
 (normal-carrier Bag bag flatten)
 (Empty (Bag))
 (Pair (Bag (B) (A)))
@@ -230,11 +229,10 @@ def test_carriers(binary: Path, work: Path) -> None:
     assert extract_lines(res_nu.stdout, "(outcome") == ["(outcome (Empty (Bag)) (Pair (Bag (A) (B))))"], res_nu.stdout
 
     # 4. Set carrier: idempotence + singleton unwrap after dedup
-    prog_set = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_set = """(step one)
+(space multiset)
 (normal-carrier Set set flatten (unit (Z)))
-(rule Match (take (L $x) (R $x)) (make (Hit $x)))
+(transform Match (take (L $x) (R $x)) (make (Hit $x)))
 (L (Set (B) (A) (B) (Z) (Set (A))))
 (R (Set (A) (B)))
 (Collapsed (Set (C) (C) (Z)))
@@ -246,11 +244,10 @@ def test_carriers(binary: Path, work: Path) -> None:
     check_differential(binary, "closed_set", prog_set, work)
 
     # 5. Vec carrier: order-preserving flatten + unit
-    prog_vec = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_vec = """(step one)
+(space multiset)
 (normal-carrier Vec vec flatten (unit (Z)))
-(rule Match (take (L $x) (R $x)) (make (Hit)))
+(transform Match (take (L $x) (R $x)) (make (Hit)))
 (L (Vec (B) (Z) (Vec (A) (C))))
 (R (Vec (A) (B) (C)))
 (Ordered (Vec (B) (Z) (Vec (A) (C))))
@@ -261,12 +258,11 @@ def test_carriers(binary: Path, work: Path) -> None:
     assert "(Ordered (Vec (B) (A) (C)))" in outs_vec[0], outs_vec
 
     # 6. Open bag carrier on multiset store
-    prog_open_bag = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_open_bag = """(step one)
+(space multiset)
 (normal-carrier Bag bag flatten (unit (Z)) open)
-(rule Split (take (Go $x)) (make (Bag (Z) $x (Done))))
-(rule Drop (take (DropMe)) (make (Z)))
+(transform Split (take (Go $x)) (make (Bag (Z) $x (Done))))
+(transform Drop (take (DropMe)) (make (Z)))
 (Bag (Z) (Go (Bag (A) (B))) (DropMe))
 """
     res_ob = run_tcalc(binary, prog_open_bag, work=work)
@@ -274,11 +270,10 @@ def test_carriers(binary: Path, work: Path) -> None:
     check_differential(binary, "open_bag_multiset", prog_open_bag, work)
 
     # 7. Open set carrier on set store
-    prog_open_set = """(tcalc 0.1)
-(step one)
-(store set)
+    prog_open_set = """(step one)
+(space set)
 (normal-carrier Set set flatten (unit (Z)) open)
-(rule Split (take (Go $x)) (make (Set $x $x (Done) (Z))))
+(transform Split (take (Go $x)) (make (Set $x $x (Done) (Z))))
 (Set (Go (A)) (Go (A)) (Z))
 """
     res_os = run_tcalc(binary, prog_open_set, work=work)
@@ -289,12 +284,11 @@ def test_carriers(binary: Path, work: Path) -> None:
 
 def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
     # (a)+(b) combined + binder substitution re-sorting inside Bag + nondet race
-    prog_comb = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_comb = """(step one)
+(space multiset)
 (normal-cancel (F (G $x)) $x)
 (normal-carrier Bag bag flatten (unit (Z)) open)
-(rule Comm (take (Recv $c (x. (@apply $b x))) (Send $c $v)) (make (@apply $b $v)))
+(transform Comm (take (Recv $c (x. (@apply $b x))) (Send $c $v)) (make (@apply $b $v)))
 (Bag
   (Z)
   (Recv (F (Bag (Z) (G (Ch)))) (x. (Bag (Tag (y. (Use y))) (Item (F x)))))
@@ -309,13 +303,12 @@ def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
     check_differential(binary, "combined_binders_race", prog_comb, work)
 
     # Binder substitution causing re-sort inside Bag (quoted channel comparison)
-    prog_resort = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_resort = """(step one)
+(space multiset)
 (normal-cancel (F (G $x)) $x)
 (normal-carrier Bag bag flatten (unit (Z)) open)
-(rule Beta (take (App (x. (@apply $b x)) $v)) (make (@apply $b $v)))
-(rule Sync (take (Wait $c) (Ping $c)) (make (Synced)))
+(transform Beta (take (App (x. (@apply $b x)) $v)) (make (@apply $b $v)))
+(transform Sync (take (Wait $c) (Ping $c)) (make (Synced)))
 (App (x. (Wait (F (Bag (Z) (C) x)))) (A))
 (Ping (F (Bag (A) (C))))
 """
@@ -324,11 +317,10 @@ def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
     check_differential(binary, "binder_subst_resort", prog_resort, work)
 
     # Fix 3: Multi-firing step modes preserve distinct rule norm_products spellings (no stale fire_rule!)
-    prog_multi = """(tcalc 0.1)
-(store multiset)
+    prog_multi = """(space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule R1 (take (In1)) (make (Out1 (F (G (x1. x1))))))
-(rule R2 (take (In2)) (make (Out2 (F (G (x2. x2))))))
+(transform R1 (take (In1)) (make (Out1 (F (G (x1. x1))))))
+(transform R2 (take (In2)) (make (Out2 (F (G (x2. x2))))))
 (In1)
 (In2)
 """
@@ -338,12 +330,11 @@ def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
         assert mouts == ["(outcome (Out1 (x1. x1)) (Out2 (x2. x2)))"], (step_mode, mouts)
 
     # Fix 4 Repro 1: Pure Rho-style parallel receivers inside a receiver keep distinct spellings a0,a1,b0,b1
-    prog_rho_sp = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_rho_sp = """(step one)
+(space multiset)
 (normal-cancel (Q (D $x)) $x)
 (normal-carrier Par bag flatten (unit (Z)) open)
-(rule Comm (take (In $n (x0. (x1. (@apply $p x0 x1)))) (Out $n $q)) (make (@apply $p (Q $q) $q)))
+(transform Comm (take (In $n (x0. (x1. (@apply $p x0 x1)))) (Out $n $q)) (make (@apply $p (Q $q) $q)))
 (In (Q (Z)) (x0. (x1. (Par (In x0 (a0. (a1. (Z)))) (In x0 (b0. (b1. (Z))))))))
 (Out (Q (Z)) (Z))
 """
@@ -355,13 +346,12 @@ def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
     check_differential(binary, "rho_parallel_recv_spellings", prog_rho_sp, work)
 
     # Fix 4 Repro 2: Carrier + open + beta-cancel preserves 4 distinct binder names u,v,w,z and c,b,u
-    prog_sp2 = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_sp2 = """(step one)
+(space multiset)
 (normal-cancel (F (G $x)) $x)
 (normal-carrier Bag bag flatten (unit (Z)) open)
-(rule Beta (take (App (x. (@apply $p x)) $v)) (make (@apply $p $v)))
-(rule MakeBag (take (Go $x)) (make (Bag (Z) (F $x) (Keep (w. w)) (Keep (z. z)))))
+(transform Beta (take (App (x. (@apply $p x)) $v)) (make (@apply $p $v)))
+(transform MakeBag (take (Go $x)) (make (Bag (Z) (F $x) (Keep (w. w)) (Keep (z. z)))))
 (App (x. (Bag (Z) (F x) (Keep (v. v)))) (G (Keep (u. u))))
 (Go (G (Keep (c. c))))
 (App (x. (Keep (F x))) (G (b. b)))
@@ -375,12 +365,11 @@ def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
 
     # Round-2 Defect 1 regressions: HO pattern variables (@apply $p ...) inside normal-carrier
     # SP7_RHO_REPL_MAKE_PPAR: replicating receiver producing Par with (@apply $p ...) and sibling
-    prog_sp7 = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_sp7 = """(step one)
+(space multiset)
 (normal-cancel (Q (D $x)) $x)
 (normal-carrier Par bag flatten (unit (Z)) open)
-(rule Repl (take (In $n (x0. (x1. (@apply $p x0 x1)))) (Out $n $q))
+(transform Repl (take (In $n (x0. (x1. (@apply $p x0 x1)))) (Out $n $q))
   (make (Par (In (Done) (y0. (y1. (@apply $p y0 y1)))) (@apply $p (Q $q) $q))))
 (In (Q (Z)) (x0. (x1. (In x0 (a1. (a2. (Out a1 (Z))))))))
 (Out (Q (Z)) (Z))
@@ -394,11 +383,10 @@ def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
     check_differential(binary, "SP7_RHO_REPL_MAKE_PPAR", prog_sp7, work)
 
     # FIX4A: (@apply $p $a) inside carrier preserving body binder a1
-    prog_fix4a = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_fix4a = """(step one)
+(space multiset)
 (normal-carrier Bag bag flatten (unit (Z)))
-(rule R (take (Go (x. (@apply $p x)) $v)) (make (Bag (Z) (@apply $p $v) (Other))))
+(transform R (take (Go (x. (@apply $p x)) $v)) (make (Bag (Z) (@apply $p $v) (Other))))
 (Go (x. (Wrap x (a1. a1))) (Val))
 """
     res_4a = run_tcalc(binary, prog_fix4a, work=work)
@@ -407,11 +395,10 @@ def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
     check_differential(binary, "FIX4A", prog_fix4a, work)
 
     # FIX4B: (@apply $p $a) inside carrier alongside binder-bearing sibling preserving y and a1
-    prog_fix4b = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_fix4b = """(step one)
+(space multiset)
 (normal-carrier Bag bag flatten (unit (Z)))
-(rule R (take (Go (x. (@apply $p x)) $v)) (make (Bag (Keep (y. y)) (@apply $p $v))))
+(transform R (take (Go (x. (@apply $p x)) $v)) (make (Bag (Keep (y. y)) (@apply $p $v))))
 (Go (x. (Keep (a1. (Pair x a1)))) (Val))
 """
     res_4b = run_tcalc(binary, prog_fix4b, work=work)
@@ -420,11 +407,10 @@ def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
     check_differential(binary, "FIX4B", prog_fix4b, work)
 
     # FIX4I: two HO pattern variables inside carrier preserving p1 and p2
-    prog_fix4i = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_fix4i = """(step one)
+(space multiset)
 (normal-carrier Bag bag flatten (unit (Z)) open)
-(rule R (take (Dual (x. (@apply $f x)) (y. (@apply $g y)) $v))
+(transform R (take (Dual (x. (@apply $f x)) (y. (@apply $g y)) $v))
   (make (Bag (@apply $f $v) (@apply $g $v))))
 (Dual (x. (Tag1 (p1. (Pair x p1)))) (y. (Tag2 (p2. (Pair y p2)))) (K))
 """
@@ -434,12 +420,11 @@ def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
     check_differential(binary, "FIX4I", prog_fix4i, work)
 
     # SP2: 2-arg (@apply $p $a $b) inside carrier preserving v1 and sibling w1
-    prog_sp2_ho = """(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_sp2_ho = """(step one)
+(space multiset)
 (normal-cancel (F (G $x)) $x)
 (normal-carrier Bag bag flatten (unit (Z)))
-(rule R (take (Pair2 (x. (y. (@apply $p x y))) $a $b))
+(transform R (take (Pair2 (x. (y. (@apply $p x y))) $a $b))
   (make (Bag (Z) (@apply $p (F $a) $b) (Sib (w1. w1)))))
 (Pair2 (x. (y. (Body x y (v1. (Triple x y v1))))) (G (A)) (B))
 """
@@ -453,9 +438,8 @@ def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
     deep = "(Leaf)"
     for i in range(depth):
         deep = f"(F (G {deep}))" if i % 2 == 0 else f"(Bag (Z) {deep})"
-    prog_deep = f"""(tcalc 0.1)
-(step one)
-(store multiset)
+    prog_deep = f"""(step one)
+(space multiset)
 (normal-cancel (F (G $x)) $x)
 (normal-carrier Bag bag flatten (unit (Z)) open)
 (Box {deep})
@@ -468,212 +452,172 @@ def test_combined_binders_and_depth(binary: Path, work: Path) -> None:
 def test_refusals(binary: Path, work: Path) -> None:
     refusals: list[tuple[str, str, str | None]] = [
         # 1. Pattern contains cancellation outer (take, read, absent, count)
-        ("1a_cancel_outer_in_take", """(tcalc 0.1)
-(step one) (store multiset)
+        ("1a_cancel_outer_in_take", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule R (take (F $x)) (make $x))
+(transform R (take (F $x)) (make $x))
 """, None),
-        ("1b_cancel_outer_in_read", """(tcalc 0.1)
-(step one) (store multiset)
+        ("1b_cancel_outer_in_read", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule R (take (A)) (read (Tag (F $x))) (make (B)))
+(transform R (take (A)) (read (Tag (F $x))) (make (B)))
 """, None),
-        ("1c_cancel_outer_in_absent", """(tcalc 0.1)
-(step one) (store multiset)
+        ("1c_cancel_outer_in_absent", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule R (take (A)) (absent (F $x)) (make (B)))
+(transform R (take (A)) (absent (F $x)) (make (B)))
 """, None),
-        ("1d_cancel_outer_in_count", """(tcalc 0.1)
-(step one) (store multiset)
+        ("1d_cancel_outer_in_count", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule R (take (A)) (count 1 (Tag (F $x))) (make (B)))
+(transform R (take (A)) (count 1 (Tag (F $x))) (make (B)))
 """, None),
         # 2. Pattern contains carrier head or builtin collection (take, read, absent, count)
-        ("2a_carrier_in_take", """(tcalc 0.1)
-(step one) (store multiset)
+        ("2a_carrier_in_take", """(step one) (space multiset)
 (normal-carrier Bag bag flatten (unit (Z)) open)
-(rule R (take (Bag $x $y)) (make $x))
+(transform R (take (Bag $x $y)) (make $x))
 """, None),
-        ("2b_carrier_in_read", """(tcalc 0.1)
-(step one) (store multiset)
+        ("2b_carrier_in_read", """(step one) (space multiset)
 (normal-carrier Bag bag flatten (unit (Z)))
-(rule R (take (A)) (read (Tag (Bag $x $y))) (make (B)))
+(transform R (take (A)) (read (Tag (Bag $x $y))) (make (B)))
 """, None),
-        ("2c_carrier_in_absent", """(tcalc 0.1)
-(step one) (store multiset)
+        ("2c_carrier_in_absent", """(step one) (space multiset)
 (normal-carrier Bag bag flatten (unit (Z)))
-(rule R (take (A)) (absent (Bag $x)) (make (B)))
+(transform R (take (A)) (absent (Bag $x)) (make (B)))
 """, None),
-        ("2d_carrier_in_count", """(tcalc 0.1)
-(step one) (store multiset)
+        ("2d_carrier_in_count", """(step one) (space multiset)
 (normal-carrier Bag bag flatten (unit (Z)))
-(rule R (take (A)) (count 0 (Tag (Bag $x))) (make (B)))
+(transform R (take (A)) (count 0 (Tag (Bag $x))) (make (B)))
 """, None),
-        ("2e_builtin_bag_in_take", """(tcalc 0.1)
-(step one) (store multiset)
+        ("2e_builtin_bag_in_take", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule R (take (Wrap (bag $x))) (make $x))
+(transform R (take (Wrap (bag $x))) (make $x))
 """, None),
-        ("2f_builtin_set_in_read", """(tcalc 0.1)
-(step one) (store multiset)
+        ("2f_builtin_set_in_read", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule R (take (A)) (read (Wrap (set $x))) (make (B)))
+(transform R (take (A)) (read (Wrap (set $x))) (make (B)))
 """, None),
         # 3. Dynamic variable head in pattern
-        ("3_dynamic_var_head", """(tcalc 0.1)
-(step one) (store multiset)
+        ("3_dynamic_var_head", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule R (take ($f $x)) (make (A)))
+(transform R (take ($f $x)) (make (A)))
 """, None),
         # 4. Top-level pattern matches open carrier unit
-        ("4a_open_unit_in_take", """(tcalc 0.1)
-(step one) (store multiset)
+        ("4a_open_unit_in_take", """(step one) (space multiset)
 (normal-carrier Bag bag flatten (unit (Z)) open)
-(rule R (take (Z)) (make))
+(transform R (take (Z)) (make))
 """, None),
-        ("4b_open_unit_in_absent", """(tcalc 0.1)
-(step one) (store multiset)
+        ("4b_open_unit_in_absent", """(step one) (space multiset)
 (normal-carrier Bag bag flatten (unit (Z)) open)
-(rule R (take (A)) (absent (Z)) (make (B)))
+(transform R (take (A)) (absent (Z)) (make (B)))
 """, None),
         # 5. Duplicate law on same constructor
-        ("5a_dup_cancel", """(tcalc 0.1)
-(step one) (store multiset)
+        ("5a_dup_cancel", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
 (normal-cancel (F (H $x)) $x)
 """, None),
-        ("5b_dup_carrier", """(tcalc 0.1)
-(step one) (store multiset)
+        ("5b_dup_carrier", """(step one) (space multiset)
 (normal-carrier Bag bag flatten)
 (normal-carrier Bag set flatten)
 """, None),
-        ("5c_dup_cancel_carrier", """(tcalc 0.1)
-(step one) (store multiset)
+        ("5c_dup_cancel_carrier", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
 (normal-carrier F bag flatten)
 """, None),
         # 6. Non-terminating / non-smaller / malformed normal-cancel declarations
-        ("6a_non_smaller_same", """(tcalc 0.1)
-(step one) (store multiset)
+        ("6a_non_smaller_same", """(step one) (space multiset)
 (normal-cancel (F $x) (F $x))
 """, None),
-        ("6b_non_smaller_growing", """(tcalc 0.1)
-(step one) (store multiset)
+        ("6b_non_smaller_growing", """(step one) (space multiset)
 (normal-cancel (F $x) (G (F $x)))
 """, None),
-        ("6c_non_smaller_rename", """(tcalc 0.1)
-(step one) (store multiset)
+        ("6c_non_smaller_rename", """(step one) (space multiset)
 (normal-cancel (F $x) (G $x))
 """, None),
-        ("6d_same_outer_inner", """(tcalc 0.1)
-(step one) (store multiset)
+        ("6d_same_outer_inner", """(step one) (space multiset)
 (normal-cancel (F (F $x)) $x)
 """, None),
-        ("6e_malformed_one_arg_cancel", """(tcalc 0.1)
-(step one) (store multiset)
+        ("6e_malformed_one_arg_cancel", """(step one) (space multiset)
 (normal-cancel (F (G $x)))
 """, None),
-        # 7. Strict Laws.Apart: no constructor may both cancel and be cancelled (chains AND mutual inverses!)
-        ("7a_non_confluent_chain", """(tcalc 0.1)
-(step one) (store multiset)
+        # 7. An overlap is coherent exactly when both reductions leave the same head.
+        ("7a_non_confluent_chain", """(step one) (space multiset)
 (normal-cancel (A (B $x)) $x)
 (normal-cancel (B (C $x)) $x)
 """, None),
-        ("7b_mutual_inverse_strict_apart", """(tcalc 0.1)
-(step one) (store multiset)
+        ("7b_inconsistent_partner", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
 (normal-cancel (G (F $x)) $x)
+(normal-cancel (H (F $x)) $x)
 """, None),
         # 8. Carrier head equals cancel inner
-        ("8_carrier_is_cancel_inner", """(tcalc 0.1)
-(step one) (store multiset)
+        ("8_carrier_is_cancel_inner", """(step one) (space multiset)
 (normal-cancel (A (B $x)) $x)
 (normal-carrier B bag flatten)
 """, None),
         # 9. Unit contains law head / cancel inner / non-ground
-        ("9a_unit_contains_law_head", """(tcalc 0.1)
-(step one) (store multiset)
+        ("9a_unit_contains_law_head", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
 (normal-carrier Bag bag flatten (unit (F (K))))
 """, None),
-        ("9b_unit_is_cancel_inner", """(tcalc 0.1)
-(step one) (store multiset)
+        ("9b_unit_is_cancel_inner", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
 (normal-carrier Bag bag flatten (unit (G (K))))
 """, None),
-        ("9c_unit_non_ground", """(tcalc 0.1)
-(step one) (store multiset)
+        ("9c_unit_non_ground", """(step one) (space multiset)
 (normal-carrier Bag bag flatten (unit (Z $u)))
 """, None),
         # 10. Open carrier validity + store compatibility
-        ("10a_open_without_flatten", """(tcalc 0.1)
-(step one) (store multiset)
+        ("10a_open_without_flatten", """(step one) (space multiset)
 (normal-carrier Bag bag (unit (Z)) open)
 """, None),
-        ("10b_open_with_vec", """(tcalc 0.1)
-(step one) (store multiset)
+        ("10b_open_with_vec", """(step one) (space multiset)
 (normal-carrier Vec vec flatten (unit (Z)) open)
 """, None),
-        ("10c_open_bag_on_set_store", """(tcalc 0.1)
-(step one) (store set)
+        ("10c_open_bag_on_set_store", """(step one) (space set)
 (normal-carrier Bag bag flatten (unit (Z)) open)
 """, None),
-        ("10d_open_set_on_multiset_store", """(tcalc 0.1)
-(step one) (store multiset)
+        ("10d_open_set_on_multiset_store", """(step one) (space multiset)
 (normal-carrier Set set flatten (unit (Z)) open)
 """, None),
-        ("10e_two_open_carriers", """(tcalc 0.1)
-(step one) (store multiset)
+        ("10e_two_open_carriers", """(step one) (space multiset)
 (normal-carrier Bag1 bag flatten open)
 (normal-carrier Bag2 bag flatten open)
 """, None),
-        ("10f_profile_store_override_mismatch", """(tcalc 0.1)
-(step one) (store multiset)
+        ("10f_profile_store_override_mismatch", """(step one) (space multiset)
 (normal-carrier Bag bag flatten (unit (Z)) open)
 (A)
-""", "store=set"),
+""", "space=set"),
         # 11. Non-ground initial atom / tell / unbound make local
-        ("11a_nonground_initial", """(tcalc 0.1)
-(step one) (store multiset)
+        ("11a_nonground_initial", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
 (Atom $u)
 """, None),
-        ("11b_rule_with_tell", """(tcalc 0.1)
-(step one) (store multiset)
+        ("11b_rule_with_tell", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule R (take (A $x)) (tell (= $x (K))) (make (B)))
+(transform R (take (A $x)) (tell (= $x (K))) (make (B)))
 """, None),
-        ("11c_unbound_local_in_make", """(tcalc 0.1)
-(step one) (store multiset)
+        ("11c_unbound_local_in_make", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
-(rule R (take (A)) (make (B $fresh)))
+(transform R (take (A)) (make (B $fresh)))
 """, None),
         # 12. Halt atom equal to / normalizing to open unit or headed by open carrier
-        ("12a_halt_is_open_unit", """(tcalc 0.1)
-(step one) (store multiset)
+        ("12a_halt_is_open_unit", """(step one) (space multiset)
 (normal-carrier Bag bag flatten (unit (Z)) open)
 (halt (Z))
 """, None),
-        ("12b_halt_normalizes_to_open_unit", """(tcalc 0.1)
-(step one) (store multiset)
+        ("12b_halt_normalizes_to_open_unit", """(step one) (space multiset)
 (normal-carrier Bag bag flatten (unit (Z)) open)
 (halt (Bag (Z) (Z)))
 """, None),
-        ("12c_halt_is_open_carrier", """(tcalc 0.1)
-(step one) (store multiset)
+        ("12c_halt_is_open_carrier", """(step one) (space multiset)
 (normal-carrier Bag bag flatten (unit (Z)) open)
 (halt (Bag (A) (B)))
 """, None),
         # 13. binary-digits cannot be combined with normalization laws (Fix 2)
-        ("13_binary_digits_conflict", """(tcalc 0.1)
-(step one) (store multiset)
+        ("13_binary_digits_conflict", """(step one) (space multiset)
 (binary-digits Zero Even Odd)
 (normal-cancel (Even (Odd $x)) $x)
 (Even (Odd Zero))
 """, None),
         # 14. Proof goals refused when normalization laws are active (Fix 7)
-        ("14_proof_goal_refused", """(tcalc 0.1)
-(step one) (store multiset)
+        ("14_proof_goal_refused", """(step one) (space multiset)
 (normal-cancel (F (G $x)) $x)
 (canonical (F (G (A))) S)
 """, None),
@@ -690,7 +634,7 @@ def test_tcalc_query_refusals(binary: Path, work: Path) -> None:
     if STANDALONE:
         return
     prog_src = (
-        '(tcalc 0.1) (step one) (store multiset) '
+        '(step one) (space multiset) '
         '(normal-cancel (F (G $x)) $x) '
         '(normal-carrier Bag bag flatten (unit (Z)) open) '
         '(Bag (Z) (Out (F (G (A)))))'

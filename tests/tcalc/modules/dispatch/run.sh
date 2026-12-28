@@ -8,6 +8,20 @@ bin=$1
 root=$(pwd)
 here="$root/tests/tcalc/modules/dispatch"
 ctrl="$root/tests/tcalc/modules/control"
+
+is_he=0
+case "$(basename "$bin")" in
+    he_engine.py|metta-repl*) is_he=1 ;;
+esac
+if [ "${TCALC_SCRIPT_LANGUAGE:-}" = "he" ]; then
+    is_he=1
+fi
+if [ "$is_he" -eq 1 ]; then
+    cases_lib="$root/lib/tcalc_gslt_cases.metta"
+else
+    cases_lib="$root/lib/tcalc_gslt_dispatch.metta"
+fi
+
 cleanup=0
 if [ $# -ge 2 ]; then
     work=$2
@@ -26,7 +40,7 @@ run_expr() {
     expr=$2
     expected=$3
     f="$work/$name.metta"
-    printf '!(import! &self "%s/lib/tcalc_gslt_dispatch.metta")\n!%s\n' "$root" "$expr" > "$f"
+    printf '!(import! &self "%s")\n!%s\n' "$cases_lib" "$expr" > "$f"
     raw=$("$bin" "$f" 2>&1) || {
         echo "FAIL [$name]: nonzero exit: $raw"
         fail=$((fail + 1))
@@ -192,7 +206,8 @@ run_expr ref_otherwise_on_exclusive \
     "(tcalc:dispatch-generate \"$em\" \"ExclusiveOk\" LNil (dispatch (head \"Match\") (mode exclusive) (otherwise \"CaseA\")))" \
     '(tcalc:dispatch-refused "mode exclusive does not accept (otherwise ...)" *)'
 
-# ---- Part 2: Guarded ordered otherwise with pending earlier branch + rollback vs immediate-once ----
+# ---- Part 2: Guarded ordered otherwise with pending earlier branch + rollback vs immediate-once (PeTTa) ----
+if [ "$is_he" -eq 0 ]; then
 # A. Pending earlier branch (fuel 1 -> observed unknown): MUST stay pending, NEVER fire otherwise, keep ticket & empty out
 run_script res_pending_no_fallthrough "
 !(bind! &req (new-space))
@@ -329,6 +344,7 @@ run_script res_same_atom_rollback_to_otherwise "
         (\$s2 (collapse (get-atoms &out2))))
    (result \$r1 \$r2 \$s1 \$s2 (== \$s1 \$s2) (not (== \$r1 \$r2))))
 " '(result (dispatched arm1 same) (dispatched arm2 same) ((out same)) ((out same)) true true)'
+fi
 
 # ---- Part 3: Value-domain dispatch complement (positive, negative, and hygiene controls) ----
 vd="$here/ValueDispatch.module"

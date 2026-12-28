@@ -1539,7 +1539,7 @@ typedef struct {
 
 #define UNICODE_COUNT(table) (sizeof(table) / sizeof((table)[0]))
 
-static uint64_t unicode_props(uint32_t cp) {
+static size_t unicode_range(uint32_t cp) {
     size_t lo = 0u, hi = UNICODE_COUNT(cetta_unicode_ranges);
     while (hi - lo > 1u) {
         size_t mid = lo + (hi - lo) / 2u;
@@ -1548,7 +1548,24 @@ static uint64_t unicode_props(uint32_t cp) {
         else
             hi = mid;
     }
-    return cetta_unicode_ranges[lo].props;
+    return lo;
+}
+
+static uint64_t unicode_props(uint32_t cp) {
+    return cetta_unicode_ranges[unicode_range(cp)].props;
+}
+
+int cetta_str_decimal_value(uint32_t cp) {
+    if (cp < 128u)
+        return cp >= '0' && cp <= '9' ? (int)(cp - '0') : -1;
+    size_t i = unicode_range(cp);
+    if (!(cetta_unicode_ranges[i].props & CETTA_UNICODE_ND))
+        return -1;
+    /* A run may contain several adjacent sets of ten digits, and a
+     * property other than general category may split a run. */
+    while (i && (cetta_unicode_ranges[i - 1].props & CETTA_UNICODE_ND))
+        --i;
+    return (int)((cp - cetta_unicode_ranges[i].first) % 10u);
 }
 
 static const CettaUnicodeMapping *unicode_mapping(const CettaUnicodeMapping *table,

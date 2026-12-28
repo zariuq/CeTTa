@@ -12,16 +12,18 @@
 #                                                                inferences are recorded first, which takes minutes,
 #                                                                and then written as proofs of its theorems
 #   make test-tcalc-hol-library HOL_LIGHT_RECORD=FILE            such a record of theorems with their proofs
+#
+# These files have up to some hundred megabytes. So they are not read by a program of the calculus.
 PROOF_LIBRARIES := tests/tcalc/libraries
-CHECK_MEGALODON_LIBRARY = "$(abspath $(BIN))" --no-results --lang petta tools/check_megalodon.metta $(PROOF_CHECKER_DIR)/megalodon.tcalc
-CHECK_HOL_LIBRARY = "$(abspath $(BIN))" --no-results --lang petta tools/check_hol_light.metta $(PROOF_CHECKER_DIR)/hol_light.tcalc
-CHECK_MM0_LIBRARY = "$(abspath $(BIN))" --no-results --lang petta tools/check_mm0.metta $(PROOF_CHECKER_DIR)/mm0.tcalc
+CHECK_MEGALODON_LIBRARY = "$(abspath $(BIN))" --no-results --lang petta tools/check_megalodon.metta
+CHECK_HOL_LIBRARY = "$(abspath $(BIN))" --no-results --lang petta tools/check_hol_light.metta
+CHECK_MM0_LIBRARY = "$(abspath $(BIN))" --no-results --lang petta tools/check_mm0.metta
 
 PROOF_LIBRARY_TESTS := test-tcalc-libraries test-tcalc-hol-proofs test-tcalc-megalodon-library test-tcalc-hol-library test-tcalc-mm0-library
 .PHONY: $(PROOF_LIBRARY_TESTS)
-test-tcalc-megalodon-library: $(PROOF_CHECKER_DIR)/megalodon.tcalc
-test-tcalc-hol-proofs test-tcalc-hol-library: $(PROOF_CHECKER_DIR)/hol_light.tcalc
-test-tcalc-mm0-library: $(PROOF_CHECKER_DIR)/mm0.tcalc
+test-tcalc-megalodon-library: $(PROOF_CHECKER_DIR)/megalodon.tcalc $(PROOF_CHECKER_DIR)/megalodon.parser
+test-tcalc-hol-proofs test-tcalc-hol-library: $(PROOF_CHECKER_DIR)/hol_light.tcalc $(PROOF_CHECKER_DIR)/hol_light.reader
+test-tcalc-mm0-library: $(PROOF_CHECKER_DIR)/mm0.tcalc $(PROOF_CHECKER_DIR)/mm0.parser
 
 test-tcalc: test-tcalc-libraries
 test-tcalc-libraries: test-megalodon-computed-kernel test-hol_light-computed-kernel test-mm0-computed-kernel test-tcalc-hol-proofs
@@ -30,16 +32,16 @@ test-tcalc-libraries: test-megalodon-computed-kernel test-hol_light-computed-ker
 test-tcalc-hol-proofs: | $(TCALC_TEST_DIR)
 	@set -eu; for size in 100000 1; do \
 		python3 -B $(PROOF_LIBRARIES)/hol_light_proofs.py tests/hol_light/computed_kernel/inferences.txt $(TCALC_TEST_DIR)/hol_light_small.txt $$size; \
-		$(CHECK_HOL_LIBRARY) $(TCALC_TEST_DIR)/hol_light_small.txt | grep '(Accepted .*(theorems 17) (axioms ("ETA_AX")) (definitions 4) (type-definitions 4)'; \
+		$(CHECK_HOL_LIBRARY) $(PROOF_CHECKER_DIR)/hol_light.tcalc $(TCALC_TEST_DIR)/hol_light_small.txt | grep '(Accepted .*(theorems 17) (axioms ("ETA_AX")) (definitions 4) (type-definitions 4)'; \
 	done
 
 test-tcalc-megalodon-library:
 	@test -n "$(MEGALODON_DOCUMENT)" || { echo "set MEGALODON_DOCUMENT to what megalodon -sexprinfo prints for a document" >&2; exit 2; }
-	$(CHECK_MEGALODON_LIBRARY) "$(MEGALODON_DOCUMENT)"
+	$(CHECK_MEGALODON_LIBRARY) --reader parser $(PROOF_CHECKER_DIR)/megalodon.tcalc "$(MEGALODON_DOCUMENT)"
 
 test-tcalc-mm0-library:
 	@test -n "$(MM0_LIBRARY)" || { echo "set MM0_LIBRARY to an MM0 file with its proofs as text (.mmu)" >&2; exit 2; }
-	$(CHECK_MM0_LIBRARY) "$(MM0_LIBRARY)"
+	$(CHECK_MM0_LIBRARY) --reader parser $(PROOF_CHECKER_DIR)/mm0.tcalc "$(MM0_LIBRARY)"
 
 ifneq ($(strip $(HOL_LIGHT_ROOT)),)
 HOL_LIGHT_RECORD ?= $(TCALC_TEST_DIR)/hol_light_record.txt
@@ -53,4 +55,4 @@ test-tcalc-hol-library: $(HOL_LIGHT_RECORD)
 endif
 test-tcalc-hol-library:
 	@test -n "$(HOL_LIGHT_RECORD)" || { echo "set HOL_LIGHT_ROOT to a built HOL Light, or HOL_LIGHT_RECORD to a record of one" >&2; exit 2; }
-	$(CHECK_HOL_LIBRARY) "$(HOL_LIGHT_RECORD)"
+	$(CHECK_HOL_LIBRARY) --reader lines $(PROOF_CHECKER_DIR)/hol_light.tcalc "$(HOL_LIGHT_RECORD)"

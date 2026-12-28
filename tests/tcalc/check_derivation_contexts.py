@@ -15,7 +15,7 @@ import re
 import subprocess
 
 
-SIGNATURE = """(store set)
+SIGNATURE = """(space set)
 (native-binder lam)
 (result-sort "S" "Sort")
 (result-sort "T" "Sort")

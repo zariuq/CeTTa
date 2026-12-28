@@ -32,8 +32,8 @@
          (spur $g (+ $k 1)))
        ()))
 
-(= (rules) ((rule hop (read (link $x $y)) (make (reach $x $y)))
-            (rule step (read (reach $x $y) (link $y $z)) (make (reach $x $z)))))
+(= (rules) ((hop (read (link $x $y)) (make (reach $x $y)))
+            (step (read (reach $x $y) (link $y $z)) (make (reach $x $z)))))
 (= (route-count) (size-atom (collapse (match &net (reach $x $y) found))))
 (= (now) (sort-atom (collapse (match &net (reach $x $y) (reach $x $y)))))
 (= (fresh $failed)

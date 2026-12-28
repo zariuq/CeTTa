@@ -2,7 +2,7 @@
 % rules read their heads.  CHR fires a propagation rule once per match by its
 % propagation history; here the set store plays that part, since a firing
 % that makes only atoms already present is no step.
-:- store(set).
+:- space(set).
 edge(a, b). edge(b, c). edge(c, d).
 base @ edge(X, Y) ==> path(X, Y).
 step @ path(X, Y), edge(Y, Z) ==> path(X, Z).

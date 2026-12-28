@@ -5,7 +5,7 @@
  * another notation is translated into it form by form, so a notation is a way
  * of writing and nothing more.  The same rule in the three notations:
  *
- *   tcalc  (rule pass (take (token $x)) (make (passed $x)))       .tcalc
+ *   tcalc  (transform pass (take (token $x)) (make (passed $x)))       .tcalc
  *   rho    for ($x <= token) { passed!($x) }                       .rho
  *   chr    pass @ token(X) <=> passed(X).                          .chr
  *

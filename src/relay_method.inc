@@ -115,18 +115,22 @@ static int relay_integer_op(Atom *head) {
     return -1;
 }
 
-static const TmEquation *relay_unique_rule(const TmProgram *program, Atom *head,
-                                          uint32_t arity) {
-    if (!arity || arity > PPN_MAX_ARITY || primitive(head) != SYMBOL_ID_NONE ||
+static bool relay_equation_head(Atom *head, uint32_t arity) {
+    if (!head || head->kind != ATOM_SYMBOL || primitive(head) != SYMBOL_ID_NONE ||
         tm_named(head, "App") || tm_named(head, "Lam") || tm_named(head, "Closure") ||
         relay_eliminator(head, arity) || relay_judgment_head(head, arity) ||
         tm_named(head, "Fst") || tm_named(head, "Snd") || tm_named(head, "idx") ||
         tm_named(head, "search") || tm_named(head, "take") || tm_named(head, "preview") ||
-        tm_named(head, "commit") || tm_named(head, "propose")) return NULL;
+        tm_named(head, "commit") || tm_named(head, "propose")) return false;
     /* Namespaced service calls are interpreted at the live boundary.  A
      * module's name, memory::keep, is a program's as any other. */
     const char *name = atom_name_cstr(head), *colon = name ? strchr(name, ':') : NULL;
-    if (!name || name[0] == '&' || name[0] == '?' || (colon && colon[1] != ':')) return NULL;
+    return name && name[0] != '&' && name[0] != '?' && (!colon || colon[1] == ':');
+}
+
+static const TmEquation *relay_unique_rule(const TmProgram *program, Atom *head,
+                                          uint32_t arity) {
+    if (!arity || arity > PPN_MAX_ARITY || !relay_equation_head(head, arity)) return NULL;
     size_t i, end;
     tm_equation_range(program, atom_symbol_current_id(head), &i, &end);
     if (end - i != 1) return NULL;

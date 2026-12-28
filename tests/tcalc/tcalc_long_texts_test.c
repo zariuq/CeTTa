@@ -196,7 +196,7 @@ int main(void) {
     ADD("((step one)");
     add_links();
     add_row();
-    ADD(" (rule turn (take (link place-000000 $x)) (make (turned $x))))");
+    ADD(" (transform turn (take (link place-000000 $x)) (make (turned $x))))");
     Atom *race = atom();
     Operation open = {"open", 2, {whole, none}}, facts = {"facts", 1, {NULL}}, asks = {"ask", 3, {NULL, t, way(PARTS)}},
               line = {"line", 2, {NULL, label}};

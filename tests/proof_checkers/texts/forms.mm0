@@ -1,0 +1,16 @@
+-- Every production of langdef/mm0/Mm0Syntax.module has a part of this text, which means nothing else.
+delimiter $ ( { ~ $ $ } ) , $; delimiter $ + $;
+pure strict provable free sort wff; sort nat;
+term im (a b: wff): wff > wff;
+def ex {x .y: nat} (p: wff x) (_: wff): wff = $ ~A. x ~p $;
+def later: wff;
+axiom gen {x: nat} (p: wff x): $ p $ > $ A. x p $;
+theorem _id (a: wff): $ a -> a $;
+prefix al: $A.$ prec 41; infixl im: $->$ prec max; infixr im: $=>$ prec 0;
+notation sub (a: wff) (x: nat): wff = ($[$: 41) a x ($]$: max): 5 lassoc;
+notation un (a: wff): wff = a: max rassoc; notation d: wff = d;
+coercion of: nat > wff;
+input string: a $ a $; output string: ; import "a.mm0";
+term axiom: coercion; term def: delimiter; term free: import; term infixl: infixr; term input: lassoc;
+term max: notation; term output: prec; term prefix: provable; term pure: rassoc; term sort: strict;
+term term: theorem;

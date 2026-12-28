@@ -25,8 +25,6 @@
 (= (gslt:context-names (LCons ($n $t) $cs)) (LCons $n (gslt:context-names $cs)))
 ; ---- the sorts of a declaration's variables, read from their positions (SchemaSortInference) ----
 ; the sorts a side's root determines, the occurrences of variables at an expected sort
-(= (gslt:lookup-type LNil $name) none)
-(= (gslt:lookup-type (LCons ($n $t) $rest) $name) (if (== (Key $n) (Key $name)) (some $t) (gslt:lookup-type $rest $name)))
 (= (gslt:option-list none) LNil)
 (= (gslt:option-list (some $x)) (LCons $x LNil))
 (= (gslt:bare-categories LNil $kind) LNil)

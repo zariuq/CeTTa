@@ -35,12 +35,13 @@ SOURCE = '''!(bind! &s (new-space))
 '''
 
 
-def run(binary, source, expected, changes, statistics=False, language='petta'):
+def run(binary, source, expected, changes, statistics=False, language='petta', profile=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith('CETTA_')}
     env.update(CETTA_PETTA_SEARCH_MACHINE='1', **changes)
     if statistics:
         env['CETTA_PETTA_MACHINE_STATS'] = '1'
-    result = subprocess.run([str(binary), '--lang', language, str(source)],
+    options = ['--profile', profile] if profile else []
+    result = subprocess.run([str(binary), '--lang', language, *options, str(source)],
                             cwd=ROOT, env=env, text=True,
                             capture_output=True, timeout=90)
     diagnostics = result.stderr
@@ -83,7 +84,8 @@ def main():
         source = ROOT / 'tests/petta/native_comparison_redefined.metta'
         expected = source.with_suffix('.expected').read_text()
         for changes in ROUTES.values():
-            run(binary, source, expected, changes)
+            # This fixture requests two set spaces, an extended operation.
+            run(binary, source, expected, changes, profile='extended')
             count += 1
         setup = '''!(import! &self (library lib_import))
 !(import_prolog_functions_from_file "tests/petta/fixtures/native_comparison_callbacks.pl" (comparison-in-query comparison-after-callback))
@@ -93,6 +95,12 @@ def main():
 '''
         with tempfile.TemporaryDirectory(prefix='comparison-callback-',
                                          dir=ROOT / 'runtime') as temporary:
+            # The same redefinition on the default profile's ordinary spaces.
+            ordinary = Path(temporary) / 'ordinary.metta'
+            ordinary.write_text(source.read_text().replace('(new-space set)', '(new-space)'))
+            for changes in ROUTES.values():
+                run(binary, ordinary, expected, changes)
+                count += 1
             source = Path(temporary) / 'callback.metta'
             for callback, answer in [('comparison-in-query', '(yes no)'),
                                       ('comparison-after-callback', 'yes')]:

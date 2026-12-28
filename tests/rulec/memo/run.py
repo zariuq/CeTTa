@@ -197,9 +197,9 @@ def check_effectful_helper(rulec, folder):
     """The legacy binder route can write while answering a function."""
     folder.mkdir(parents=True, exist_ok=True)
     rules, bindings = folder / "rules.tcalc", folder / "rules.bindings"
-    rules.write_text("""(store set)
-(rule update (read (update $key)) (make (updated $key red) (colour $key red)))
-(rule inspect (read (inspect $key) (updated $key $shade)) (make (inspected $key $shade)))
+    rules.write_text("""(space set)
+(transform update (read (update $key)) (make (updated $key red) (colour $key red)))
+(transform inspect (read (inspect $key) (updated $key $shade)) (make (inspected $key $shade)))
 """)
     bindings.write_text("""(prefix "memo_effect_")
 (store-map colour)

@@ -1,82 +1,50 @@
 #!/usr/bin/env python3
-"""Run the ACT join control with a fresh, isolated fixture."""
+"""Run an MM2 program on an ACT file that another process has written."""
 
-import json
+import argparse
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 
-
-def replace_once(text: str, old: str, new: str) -> str:
-    if text.count(old) != 1:
-        raise ValueError(f"expected one fixture marker: {old}")
-    return text.replace(old, new, 1)
-
-
-def resolve_command(command: list[str]) -> list[str]:
-    executable = Path(command[0])
-    if executable.is_file():
-        return [str(executable.resolve()), *command[1:]]
-    return command
-
-
-def prepare_fixture(command: list[str]) -> tuple[Path, Path]:
-    """Prepare fixture inputs without including their setup in query timing."""
-    command = resolve_command(command)
-    root = Path(__file__).resolve().parent.parent
-    runtime = root / "runtime"
-    runtime.mkdir(exist_ok=True)
-    fixture_dir = Path(tempfile.mkdtemp(prefix="mm2-kiss-", dir=runtime))
-    fixture = fixture_dir / "fruit_colors.act"
-    prepare = replace_once(
-        (root / "tests/support/prepare_mm2_kiss_fruit_colors_act.metta").read_text(),
-        '"/dev/shm/cetta_mm2_fruit_colors.act"',
-        json.dumps(str(fixture)),
-    )
-    prepare_path = fixture_dir / "prepare.metta"
-    prepare_path.write_text(prepare)
-
-    # MORK's ACT resolver prepends /dev/shm/. The process-relative path keeps
-    # the resource name short while each invocation owns its fixture directory.
-    join = replace_once(
-        (root / "tests/mm2_kiss_act_join.mm2").read_text(),
-        "(ACT cetta_mm2_fruit_colors ",
-        "(ACT ../../proc/self/cwd/fruit_colors ",
-    )
-    join_path = fixture_dir / "join.mm2"
-    join_path.write_text(join)
-    prepared = subprocess.run(
-        command + ["--quiet", "--profile", "extended", "--lang", "he", str(prepare_path)],
-        cwd=root,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False,
-    )
-    if prepared.returncode or prepared.stdout or not fixture.is_file():
-        raise RuntimeError(f"mm2 KISS ACT prepare failed: {prepared.stdout}")
-    return fixture_dir, join_path
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def main() -> int:
-    command = sys.argv[1:]
-    if command[:1] == ["--"]:
-        command = command[1:]
-    if not command:
-        raise ValueError("a CeTTa command is required")
-    command = resolve_command(command)
-    fixture_dir, join_path = prepare_fixture(command)
-    joined = subprocess.run(
-        command + ["--lang", "mm2", str(join_path)],
-        cwd=fixture_dir,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False,
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--writer",
+        type=Path,
+        default=ROOT / "tests/support/prepare_mm2_kiss_fruit_colors_act.metta",
+        help="MeTTa program that writes the file, named relative to the program",
     )
-    sys.stdout.write(joined.stdout)
-    return joined.returncode
+    parser.add_argument(
+        "--program", type=Path, default=ROOT / "tests/mm2_kiss_act_join.mm2"
+    )
+    parser.add_argument("command", nargs="+", help="CeTTa with its options, after --")
+    options = parser.parse_args()
+
+    runtime = ROOT / "runtime"
+    runtime.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="mm2-act-", dir=runtime) as directory:
+        writer = shutil.copy(options.writer, directory)
+        written = subprocess.run(
+            [*options.command, "--quiet", "--profile", "extended", "--lang", "he", writer],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+        if written.returncode or written.stdout or not list(Path(directory).glob("*.act")):
+            raise RuntimeError(f"no ACT file was written: {written.stdout}")
+        return subprocess.run(
+            [*options.command, "--lang", "mm2", str(options.program)],
+            env=os.environ | {"MORK_ACT_PATH": directory},
+            stderr=subprocess.STDOUT,
+            check=False,
+        ).returncode
 
 
 if __name__ == "__main__":

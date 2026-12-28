@@ -32,15 +32,38 @@ for, written out and built by a call, and pairs nested on both sides whose
 type names two variables for each leaf.  A value of n levels, each of which holds the one below
 twice, that is built by a call and read by two others, and a list of symbols
 that ends with a tuple of tuples, for which no typing is kept from one step to
-the next, cost at most quadratic work: 5x from n to 2n.  A tree that a function
+the next, and a value of n levels above a variable, cost at most quadratic
+work: 5x from n to 2n.  A tree that a function
 by cases fills, whose leaves are a bare symbol, and a value that a loop carries
 whose last call answers now a tuple and now a constructor, cost at most 3x from
-n to 2n: no turn looks at the whole value.  Thousands of values
+n to 2n: no turn looks at the whole value.  At most 3x cost, too: lists beside
+an imported module, lists of its constructors, and lists that an isolated
+payload builds, whose space lies over the program's; lists whose elements have
+several types each, grown by a loop that takes them at the last of twelve,
+asked at each step by a function of two signatures, also beside a declaration
+of 2,000 parts, and refused at each step with an error for either type; and a
+list whose constructor has two types, one of which refuses each cell, asked for
+its types at each step.  An expression of n parts with two types each has 2^n
+types, and is taken by a function with a type at a cost that grows as n does,
+at most 3x from n to 2n, also where the parts share a type which the last one
+decides.  The type of a value of n levels, and those of values of n different
+types, up to 131,000, cost as much.  (In he-compat the loop that builds such a
+value costs quadratic work, whatever its type: there the value stands in the
+source, and of the different types there are fewer.)  So do lists whose cells
+hold calls of a function with a type, on a symbol without one, whose values
+therefore show less than HE's typing of the calls: built by a function that has
+no type or by a loop, with one call or several in a constructor of five fields,
+and a loop that compares two such calls.  So does a loop through n functions,
+each of which calls the next one in both branches: to find out what the first
+one answers, each function is read once, not once for each of the 2^n ways to
+it.  Thousands of values
 of as many such types take at most half as much memory again as values of
 closed types do, read once and read ten times.  A loop that reads the types of
 the same two values at each turn costs at most 4x per turn what it costs with
 values of closed types, and a long one takes at most half as much memory
-again.  A run may take 30 s of processor time.
+again.  A loop that calls a function with a type on a number written there costs
+at most twice what it costs without the type.  A run may take 30 s of processor
+time.
 Usage: check_large_values_linear.py BINARY"""
 import os
 import resource
@@ -112,6 +135,32 @@ BUILT = ("(: rep (-> Number (List Sym)))\n"
 PAIRS = ("(: Pair (-> $a $b Type))\n(: pair (-> $a $b (Pair $a $b)))\n"
          "(: leaves (-> (Pair $a $b) Number))\n(= (leaves a) 1)\n"
          "(= (leaves (pair $l $r)) (+ (leaves $l) (leaves $r)))\n")
+# Calls whose values show less than their typings.
+CALLS = LISTS + ("(: on (-> A A))\n(= (on $x) $x)\n(: Five (-> $a Type))\n"
+                 "(: five (-> $a $a $a $a $a (Five $a)))\n"
+                 "(= (calls $n) (if (== $n 0) Nil (Cons (on a) (calls (- $n 1)))))\n"
+                 "(= (grow $n $l) (if (== $n 0) $l (grow (- $n 1) (Cons (on a) $l))))\n"
+                 "(= (fives $n $l) (if (== $n 0) $l"
+                 " (fives (- $n 1) (Cons (five (on a) a (on b) a (on c)) $l))))\n"
+                 "(= (same $n $s) (if (== $n 0) $s (same (- $n 1) (+ $s (if (== (on a) (on a)) 1 0)))))\n")
+CONSTANT = ("(= (next $n) (+ $n 1))\n"
+            "(= (steps $n $s) (if (== $n 0) $s (steps (- $n 1) (+ $s (next 0)))))\n!(steps @N@ 0)\n")
+# Lists of a symbol that has several types.
+LAST = LISTS + ''.join(f'(: a T{i})\n' for i in range(1, 13)) + (
+    "(: grow (-> Number (List T12) Number))\n"
+    "(= (grow $n $l) (if (== $n 0) (len $l) (grow (- $n 1) (Cons a $l))))\n")
+ASKED = LISTS + ("(: a A)\n(: a B)\n(: b B)\n(: ask (-> (List A) Number))\n(: ask (-> (List B) Number))\n"
+                 "(= (ask $l) 1)\n(= (grow $n $s $l) (if (== $n 0) $s"
+                 " (grow (- $n 1) (+ $s (ask $l)) (Cons a $l))))\n")
+REFUSED = LISTS + ("(: a A)\n(: a B)\n(: ask (-> A Number))\n(= (ask $l) 1)\n"
+                   "(= (grow $n $s $l) (if (== $n 0) $s (let $errors (collapse (ask $l))"
+                   " (grow (- $n 1) (+ $s (if (== (size-atom $errors) 2) 1 0)) (Cons a $l)))))\n")
+TYPED = LISTS + ("(: Cons (-> String (List String) Strings))\n(= (types Nil) 0)\n"
+                 "(= (types (Cons $x $xs)) (let $t (get-type (Cons $x $xs)) (+ 1 (types $xs))))\n"
+                 "(= (grow $n $l) (if (== $n 0) $l (grow (- $n 1) (Cons $n $l))))\n")
+PAYLOAD = ("!(let (rho:val $value) (rhometta:run (rho:par (rho:send (rho:quote rho:nil) (rhometta:eval {}))"
+           " (rho:recv (rho:quote rho:nil) $y (rho:drop $y)))) $value)\n")
+MODULES = {'beside': '(= (beside $x) $x)\n', 'lists': LISTS}
 # n levels, each of which holds the one below twice: 2^n paths.
 LEVELS = ("(: L (-> $a Type))\n(: leaf (L $t))\n(: d (-> (L $t) (L $t) (L $t)))\n"
           "(= (levels $n) (if (== $n 0) leaf (let $d (levels (- $n 1)) (d $d $d))))\n"
@@ -148,15 +197,60 @@ LOOP_VALUES = {'closed': '(Cons (Cons 2 Nil) Nil) (Cons (Cons "t" Nil) Nil)',
                'open': '(Cons (Cons a Nil) Nil) (Cons (Cons a Nil) Nil)'}
 
 
+# An expression whose parts have two types each has 2^n types.
+PARTS = "(: w W1)\n(: w W2)\n(: last W2)\n"
+LEVEL = ("(: Z Nat)\n(: S (-> Nat Nat))\n(: ground (-> Nat Number))\n(= (ground $x) 1)\n"
+         "(= (above $n $x) (if (== $n 0) $x (above (- $n 1) (S $x))))\n")
+# k atoms of as many types, and the k * k pairs of them, each of a type of its own.
+DIFFERENT = ("(: P (-> $a $b (Pair $a $b)))\n(: use (-> (Pair $a $b) Number))\n(= (use $x) 1)\n"
+             "(= (row $x Nil) 0)\n(= (row $x (cons $y $ys)) (+ (use (P $x $y)) (row $x $ys)))\n"
+             "(= (all Nil $l) 0)\n(= (all (cons $x $xs) $l) (+ (row $x $l) (all $xs $l)))\n")
+
+
+def different(n):
+    k = round(n ** 0.5)
+    return (DIFFERENT + ''.join(f'(: c{i} T{i})\n(= (from {i}) (cons c{i} (from {i + 1})))\n' for i in range(k)) +
+            f'(= (from {k}) Nil)\n!(let $l (from 0) (all $l $l))\n')
+
+
+# n functions, n even, each of which calls the next one in both branches: 2^n ways to the last.
+BOTH = ("(= (turns $k $v) (if (== $k 0) $v (turns (- $k 1) (step 0 1))))\n"
+        "(= (step 0 $x) (call0 $x))\n!(turns 20 0)\n")
+
+
+def both_branches(n):
+    return (''.join(f'(= (call{i} $x) (if (== $x 0) (call{i + 1} 1) (call{i + 1} 0)))\n' for i in range(n)) +
+            f'(= (call{n} $x) (+ $x {n - 1}))\n' + BOTH)
+
+
 def nested(n):
     return 'a' if n == 1 else f'(pair {nested(n // 2)} {nested(n - n // 2)})'
 
 
-# family: the program with n leaves, the sizes, the largest growth from one to the next.
+# family: the program with n leaves, the sizes, the largest growth from one to the next,
+# and the profiles that take other sizes.
 OPEN = {
     'list written out': (
         lambda n: LISTS + '!(len ' + '(Cons a ' * n + 'Nil' + ')' * n + ')\n', (256, 512, 1024), 3.0),
     'list built by a call': (lambda n: LISTS + BUILT + f'!(len (rep {n}))\n', (256, 512, 1024), 3.0),
+    'list built by a call beside a module': (
+        lambda n: '!(import! &self beside)\n' + LISTS + BUILT + f'!(len (rep {n}))\n', (256, 512, 1024), 3.0),
+    'list of a module built by a call': (
+        lambda n: '!(import! &self lists)\n' + BUILT + f'!(len (rep {n}))\n', (256, 512, 1024), 3.0),
+    'list built by an isolated payload': (
+        lambda n: '!(import! &self rhometta)\n' + LISTS + BUILT + PAYLOAD.format(f'(len (rep {n}))'),
+        (64, 128, 256), 3.0),
+    'list taken at the last type of its elements': (
+        lambda n: LAST + f'!(grow {n} Nil)\n', (256, 512, 1024), 3.0),
+    'list asked by two signatures at each step': (
+        lambda n: ASKED + f'!(grow {n} 0 (Cons b Nil))\n', (256, 512, 1024), 3.0),
+    'list asked at each step beside a long declaration': (
+        lambda n: '(: long (Row' + ' T' * 2000 + '))\n' + ASKED + f'!(grow {n} 0 (Cons b Nil))\n',
+        (256, 512, 1024), 3.0),
+    'list refused at each step': (
+        lambda n: REFUSED + f'!(grow {n} 0 (Cons a Nil))\n', (256, 512, 1024), 3.0),
+    'list asked for its types at each step': (
+        lambda n: TYPED + f'!(let $l (grow {n} Nil) (types $l))\n', (256, 512, 1024), 3.0),
     'pairs nested on both sides': (lambda n: PAIRS + f'!(leaves {nested(n)})\n', (256, 512, 1024), 3.0),
     'value that holds each part twice': (
         lambda n: LEVELS + f'!(let $d (levels {n}) (+ (none $d) (depth $d)))\n', (16, 32, 64), 5.0),
@@ -166,6 +260,32 @@ OPEN = {
     'tree filled by cases': (lambda n: TREES + f'!(count (fill (keys {n}) Leaf))\n', (500, 1000, 2000), 3.0),
     'value carried by a loop': (
         lambda n: CARRIED + f'!(let $v (list {n} Nil) (let $_ (carry {n} $v) {n}))\n', (500, 1000, 2000), 3.0),
+    'tuple whose parts have two types each': (
+        lambda n: PARTS + f'(: f (-> ({"W2 " * n}) Number))\n(= (f $x) {n})\n!(f ({"w " * n}))\n',
+        (256, 512, 1024), 3.0),
+    'tuple of parts whose type the last one decides': (
+        lambda n: PARTS + f'(: f (-> ({"$t " * n}) Number))\n(= (f $x) {n})\n!(f ({"w " * (n - 1)} last))\n',
+        (256, 512, 1024), 3.0),
+    'value of many levels': (
+        lambda n: LEVEL + f'!(let $x (above {n} Z) (let $t (get-type $x) (let 1 (ground $x) {n})))\n',
+        (10000, 20000, 40000), 3.0, {'he-compat': ()}),
+    'value of many levels written out': (
+        lambda n: LEVEL + f'(= (value) (quote {"(S " * n}Z{")" * n}))\n'
+        f'!(let (quote $x) (value) (let $t (get-type $x) (let 1 (ground $x) {n})))\n',
+        (1000, 2000, 4000), 3.0),
+    'value of many levels above a variable': (
+        lambda n: LEVEL + f'!(let 1 (ground (above {n} $y)) {n})\n', (100, 200, 400), 5.0),
+    'values of as many types': (different, (181 ** 2, 256 ** 2, 362 ** 2), 3.0,
+                                {'he-compat': (90 ** 2, 128 ** 2, 181 ** 2)}),
+    'list of calls of a typed function': (
+        lambda n: CALLS + f'!(len (calls {n}))\n', (256, 512, 1024), 3.0),
+    'list of such calls grown by a loop': (
+        lambda n: CALLS + f'!(len (grow {n} Nil))\n', (256, 512, 1024), 3.0),
+    'list of five fields around such calls': (
+        lambda n: CALLS + f'!(len (fives {n} Nil))\n', (256, 512, 1024), 3.0),
+    'loop that compares such calls': (
+        lambda n: CALLS + f'!(same {n} 0)\n', (256, 512, 1024), 3.0),
+    'functions that call the next one in both branches': (both_branches, (16, 32, 64), 3.0),
 }
 
 
@@ -217,6 +337,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='large-values-linear-') as directory:
         failures = check(binary, directory) + check_open_types(binary, directory)
         failures += check_open_loop(binary, directory)
+        failures += check_constant_calls(binary, directory)
         # Typings that grow out of measure would take the machine's memory.
         failures = failures or check_open_memory(binary, directory)
     if failures:
@@ -294,14 +415,41 @@ def check(binary, directory):
     return failures
 
 
-def check_open_types(binary, directory):
+def check_constant_calls(binary, directory):
     failures = []
     for profile in ('he', 'he-compat'):
-        for family, (program, sizes, limit) in OPEN.items():
+        slopes = {}
+        for kind, prefix in (('untyped', ''), ('typed', '(: next (-> Number Number))\n')):
+            counts = []
+            for turns in (5000, 10000):
+                answer, instructions = measure(binary, directory, f'constant_{kind}_{turns}',
+                                               prefix + CONSTANT.replace('@N@', str(turns)), profile)
+                if answer != f'[{turns}]' or instructions is None:
+                    failures.append(f'{profile}, {kind} calls on a number, {turns} turns: '
+                                    f'answer {answer[:80]!r}')
+                counts.append(instructions or 0)
+            slopes[kind] = (counts[1] - counts[0]) / 5000
+        print(f'{profile}, a turn that calls a function on a number: typed {slopes["typed"]:,.0f}, '
+              f'untyped {slopes["untyped"]:,.0f} instructions')
+        if slopes['typed'] > 2 * slopes['untyped']:
+            failures.append(f'{profile}: a typed call on a number costs '
+                            f'{slopes["typed"] / max(slopes["untyped"], 1):.1f}x the untyped one')
+    return failures
+
+
+def check_open_types(binary, directory):
+    failures = []
+    for name, text in MODULES.items():
+        write(directory, name, text)
+    for profile in ('he', 'he-compat'):
+        for family, (program, sizes, limit, *others) in OPEN.items():
+            sizes = others[0].get(profile, sizes) if others else sizes
+            if not sizes:
+                continue
             counts = []
             for n in sizes:
                 answer, instructions = measure(binary, directory, f'{family}_{n}', program(n), profile)
-                if answer != f'[{n}]' or instructions is None:
+                if answer.split('\n')[-1] != f'[{n}]' or instructions is None:
                     failures.append(f'{profile}, {family}, n={n}: answer {answer[:80]!r}')
                     break
                 counts.append(instructions)

@@ -1,4 +1,4 @@
-(interpretation (version tcalc@0.1) (step one) (ask after-tells) (store multiset) (matches symmetric) (solver mgu-first-order) (observe run) (schedule rotating) (budget 100000) (backend c))
+(interpretation (step one) (ask after-tells) (space multiset) (matches symmetric) (solver mgu-first-order) (observe run) (schedule rotating) (budget 100000) (backend c))
 (state (at 1))
 (state (at 2))
 (state (at 3))

@@ -1,13 +1,18 @@
 Checking that a proof file of Metamath Zero proves its specification
 ====================================================================
 
-  cetta --no-results --lang petta tools/check_mm0_spec.metta \
-        [--budget N] PROGRAM SPECIFICATION PROOFS [SPECIFICATION PROOFS]...
+  make proof-checkers
+  ./cetta --no-results --lang petta tools/check_mm0_spec.metta \
+        [--budget N] [--reader NAME] PROGRAM \
+        SPECIFICATION PROOFS [SPECIFICATION PROOFS]...
+
+make proof-checkers builds ./cetta, the compiled logic in
+runtime/checkers/mm0.tcalc, and the stored readers for .mmu proof files.
 
 SPECIFICATION is a specification file of Metamath Zero (.mm0), such as
 examples/peano.mm0 of the MM0 repository, and PROOFS a proof file written as
-plain text (.mmu), such as examples/peano.mmu. PROGRAM is the definition of
-MM0's logic, compiled to a program of Transform (docs/mm0_check.txt).
+plain text (.mmu), such as examples/peano.mmu. PROGRAM is
+runtime/checkers/mm0.tcalc (docs/mm0_check.txt).
 
 Whoever wants to know what is proved reads the specification: its axioms, its
 definitions and its theorems. The proof file need not be read. What it has
@@ -17,9 +22,19 @@ What is asked
 -------------
 
 lib/mm0_spec_source.metta reads the specification, statement by statement, by
-the grammar langdef/mm0/Mm0Syntax.module. A statement import "FILE"; stands
-for the statements of this file, which is looked for from the folder of the
-file that has the import. They are read once, where the first import is.
+the grammar langdef/mm0/Mm0Syntax.module. This grammar is compiled on startup
+(unlike MmuSyntax.module, it is not stored beside mm0.tcalc). --reader chooses
+how both files are read, and the verdicts are the same:
+
+  --reader transform   compiles Mm0Syntax.module to Transform and reads PROOFS
+                       with mm0.reader (default). The machine that checks
+                       the proofs reads them, too
+  --reader parser      uses CeTTa parsers for both files (mm0.parser for
+                       PROOFS). Faster; take it for whole libraries
+
+A statement import "FILE"; stands for the statements of this file, which is
+looked for from the folder of the file that has the import. They are read once,
+where the first import is.
 
 lib/mm0_math.metta reads the formulas, by the delimiters, notations and
 coercions that are declared before them.
@@ -47,7 +62,9 @@ the logic is less strict than MM0's own verifier.
 What a verdict means
 --------------------
 
-There is one line for each pair of files:
+There is one line for each pair of files, whatever the names in them are: a
+character that is not printable is written as its escape (wrapped here for
+width):
 
   ((SPECIFICATION PROOFS)
    (Checked VERDICT (asked M) (specified S) (theorems T) (axioms A) (defs D)))
@@ -76,12 +93,22 @@ proof file. The exit status is that of the worst line:
                                next there, (Differs PART PLACE) if this part
                                of it is another one, or NotSpecified
 
-  2  Nothing is known: (Limit ..), (Undecided ..), or (NotRead PLACE WHAT) for
-     something that is not read here, for instance (NoText N COLUMN): this byte
-     of line N is no text in UTF-8
+  2  Nothing is known:
+     (Undecided PLACE... WHY)  a proof ended without a decision
+     (Limit PLACE... NAME)     a step met a limit: budget (a larger --budget
+                               can help), memory, depth, size or number
+     (NotRead PLACE... WHAT)   something that is not read here, for instance
+                               InvisibleCharacter for an invisible or non-UTF-8
+                               byte in the specification, or (NoText N COLUMN)
+                               for invalid UTF-8 in the proof file
 
-  3  There is no verdict: (NoProgram WHY), (NoFile FILE WHY),
-     (NoAnswer LINE NAME), or NoAnswer
+  3  There is no verdict:
+     (NoProgram WHY)           PROGRAM is no program for this logic
+     (NoFile FILE WHY)         a file cannot be read
+     (NoAnswer LINE NAME), NoAnswer
+                               the checker itself had no answer
+     wrong arguments           prints the usage line to stderr, with no verdict
+                               line (including an odd number of files)
 
 lib/mm0_spec_session.metta and lib/mm0_math.metta explain each reason. Status
 1 is a refusal only if its line is there: cetta ends with 1, too, when it
@@ -135,8 +162,8 @@ proof file (docs/mm0_check.txt).
 Some texts are accepted although one of the programs refuses them. mm0-hs does
 not take arrows in the type of a definition or of a notation, other names for
 the arguments of a notation than its term has, and a dummy variable in a
-definition without a value. And all three miss some ways of more than one
-coercion, if the coercions are not declared one after the other. An import is
+definition without a value. And all three miss some chains of two or more
+coercions when they are not declared in chain order. An import is
 no part of mm0.md: MM0's tools join the files before the programs read them.
 
 Some are refused although one of the programs takes them, since mm0.md
@@ -157,11 +184,16 @@ a wrong acceptance only if the proof file has the same wrong expression there.
 Performance
 -----------
 
+With --reader parser:
+
   peano.mm0 and peano.mmu   200 declarations, 2,646 theorems
                             495 G instructions  273 MiB
   peano.mmu alone           481 G instructions  256 MiB
 
 verifier.mm0, the largest specification among MM0's examples with 1,313
 declarations in five files, is read in 28 G instructions, less than 5 s.
+
+The program of the calculus takes about 80,000 instructions for a byte of a
+specification, and the parser 60,000.
 
 make test-mm0-computed-kernel tests this, too.

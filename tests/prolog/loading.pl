@@ -86,13 +86,36 @@ law((file('m1.pl', [":- module(m1, [a/1, op(700, xfx, ==>>)]).", "a(X) :- b(X)."
     [1]).
 law((catch(b(_), error(E, _), true)), E, [existence_error(procedure, b/1)]).
 law((m1:b(X)), X, [1]).
-law(clauses(["o(x ==>> y)."], o(_), L), L, [[o(x==>>y)]]).
+law(clauses(["o(x ==>> y)."], o(_), L), L, [[o(==>>(x, y))]]).
 law((file('m2.pl', [":- module(m2, [missing/1, there/1]).", "there(1)."]), load('m2.pl'), there(X)), X,
      [1]).
 law((file('m3.pl', [":- module(m3, [p3/1, q3/1]).", "p3(1). q3(2)."]), path('m3.pl', P),
      use_module(P, [p3/1 as r3]), r3(X), \+ catch(q3(_), _, fail)), X,
     [1]).
 law((path('m3.pl', P), use_module(P, except([p3/1])), q3(X)), X, [2]).
+
+% A module can export predicates of the system, and another module can take them, under
+% another name, too. Taking one twice does not give its answers twice.
+:- use_module(library(dif), [dif/2 as differs]).
+law(( differs(X, a), member(X, [a, b]) ), X, [b]).
+law(( differs(X, Y), X = f(_), Y = f(1), X = f(1) ), x, []).
+law(( maplist(differs(X), [a, b]), member(X, [a, b, c]) ), X, [c]).
+law(( clause(differs(_, _), B), predicate_property(differs(_, _), number_of_clauses(N)) ), N-B, [1-(dif:dif(_, _))]).
+law(( file('sys4.pl', [":- module(sys4, [atom_length/2, copy_term/2, writeq/1, sole4/1]).", "sole4(1)."]), path('sys4.pl', P),
+      use_module(P, [atom_length/2, sole4/1]), sole4(X), atom_length(abc, N) ), X-N, [1-3]).
+law(( path('sys4.pl', P), use_module(P, [atom_length/2 as size4]), use_module(P, [atom_length/2 as size4]), size4(abc, N) ), N, [3]).
+law(( path('sys4.pl', P), use_module(P, [atom_length/2 as size4]), size4(_, _) ), x, raises(instantiation_error)).
+law(( path('sys4.pl', P), file('sys5.pl', [":- module(sys5, []).", ":- place(D), directory_file_path(D, 'sys4.pl', P), reexport(P, [copy_term/2 as copy4, sole4/1 as lone4])."]),
+      path('sys5.pl', Q), use_module(Q), lone4(X), copy4(f(A, A, _), T), module_property(sys5, exports(E)), msort(E, L) ), X-T-L,
+    [1-f(B, B, _)-[copy4/2, lone4/1]]).
+
+% The header of a module says what it exports: nothing else is left from an earlier text, or
+% from what goals exported before. Who imported a predicate keeps it.
+exported(M, L) :- module_property(M, exports(E)), msort(E, L).
+law(( assertz(again(z)), again:assertz(z(1)), again:export(again:z/1), exported(again, L1),
+      file('again.pl', [":- module(again, [a7/1, b7/1]).", "a7(1).", "b7(1)."]), path('again.pl', P), use_module(P), exported(again, L2),
+      file('again.pl', [":- module(again, [a7/1, c7/0]).", "a7(2).", "b7(2).", "c7."]), load_files(P, [silent(true)]), exported(again, L3),
+      a7(X), b7(Y) ), L1-L2-L3-X-Y, [[z/1]-[a7/1, b7/1]-[a7/1, c7/0]-2-2]).
 law((file('m4.pl', [":- module(m4, []).", ":- reexport(m3)."]), load('m4.pl'),
      module_property(m4, exports(L0)), msort(L0, L)), L,
     [[p3/1, q3/1]]).
@@ -138,7 +161,7 @@ law((clauses([":- discontiguous sq/1.", "sq(1).", "other_sq(1).", "sq(2)."], sq(
 law((with([":- set_prolog_flag(double_quotes, atom).", ":- X = \"abc\", note(X)."], L),
      current_prolog_flag(double_quotes, F)), L-F,
     [[abc]-atom]).
-law((with([":- op(200, xfx, =+=).", ":- X = (a =+= b), note(X)."], [X])), X, [a=+=b]).
+law((with([":- op(200, xfx, =+=).", ":- X = (a =+= b), note(X)."], [X])), X, [=+=(a, b)]).
 law(with([":- prolog_load_context(module, M), note(M)."], L), L, [[user]]).
 law(with([":- prolog_load_context(source, F), file_base_name(F, B), note(B)."], L), L, [['text.pl']]).
 law(with([":- prolog_load_context(directory, D), ( place(D) -> note(same) ; note(other) )."], L), L,
@@ -161,6 +184,12 @@ law((open_string("st(1). st(2).", S), load_files(user:from_stream, [stream(S), s
     [[1, 2]]).
 law((file('c1.pl', ["c1(1)."]), path('c1.pl', P), G = (consult(P), c1(X)), call(G)), X, [1]).
 law((file('ld.pl', ["#!/usr/bin/env swipl", "hash(1)."]), load('ld.pl'), hash(X)), X, [1]).
+% Whatever follows the # in the first line, also of a text that is included, but not in others.
+law(clauses(["# this is ( no 'term", "hash1(a).", "# hash1(b).", "hash1(c)."], hash1(_), L), L, [[hash1(a), hash1(c)]]).
+law((file(hashed, ["#", "hash2(b)."]), clauses(["hash2(a).", ":- include(hashed).", "hash2(c)."], hash2(_), L)), L,
+    [[hash2(a), hash2(b), hash2(c)]]).
+law(clauses(["#hash3(a). hash3(b).", "hash3(c)."], hash3(_), L), L, [[hash3(c)]]).
+law(clauses([" # hash4(a).", "hash4(b)."], hash4(_), L), L, [[hash4(b)]]).
 
 % Where files are. An alias has places, and user:file_search_path/2 names them.
 :- multifile user:file_search_path/2, user:library_directory/1.
@@ -304,5 +333,225 @@ law(( assertz((system:term_expansion(T, _) :- nonvar(T), T = (H --> _), note(H),
       with(["seen2 --> [].", "seen3 :- seen1(_).", ":- use_module(library(heaps)), use_module(library(gensym))."], L),
       retractall(system:term_expansion(_, _)), retractall(system:goal_expansion(_, _)), list_to_heap([1-a], H), heap_size(H, N) ),
     L-N, [[seen2, seen1(_)]-1]).
+
+% A name without a directory: beside the file that asks, then in the working directory.
+in_directory(Name, Goal) :-
+    path(Name, New), setup_call_cleanup(working_directory(Old, New), Goal, working_directory(_, Old)).
+asking(Directory, Line, L) :-
+    file('sub/asks.pl', [":- note(first).", Line, ":- note(last)."]), notes(_),
+    in_directory(Directory, catch(load('sub/asks.pl'), error(E, _), note(E))), notes(L).
+:- file('sub/both9.pl', [":- note(beside)."]), file('other/both9.pl', [":- note(working)."]),
+    file('other/only9.pl', [":- note(only)."]).
+law((member(G, [":- [both9].", ":- [only9].", ":- include(only9).", ":- load_files(only9, []).",
+     ":- [nosuch9]."]), asking(other, G, L)), G-L,
+    [":- [both9]."-[first, beside, last], ":- [only9]."-[first, only, last],
+     ":- include(only9)."-[first, only, last], ":- load_files(only9, [])."-[first, only, last],
+     ":- [nosuch9]."-[first, last]]).
+law((member(G, [":- [both9].", ":- [only9].", ":- include(only9)."]), asking('sub/deep', G, L)), G-L,
+    [":- [both9]."-[first, beside, last], ":- [only9]."-[first, last],
+     ":- include(only9)."-[first, existence_error(source_sink, only9)]]).
+law((member(V, [true, false]), current_prolog_flag(source_search_working_directory, Old),
+     setup_call_cleanup(set_prolog_flag(source_search_working_directory, V),
+     asking(other, ":- load_files(only9, []).", L),
+     set_prolog_flag(source_search_working_directory, Old))), V-L,
+    [true-[first, only, last], false-[first, last]]).
+law((in_directory(other, ( notes(_), load_files(user:only9, [silent(true)]), notes(L) ))), L, [[only]]).
+
+% Lists of files. One with a wrong end is refused before any of them is loaded.
+:- file('list1.pl', [":- note(1)."]), file('list2.pl', [":- note(2)."]).
+listed(Goal, R, L) :-
+    notes(_), in_directory('.', catch(( user:Goal -> R = yes ; R = no ), error(E, _), R = E)), notes(L).
+law((member(G, [[list1, list2], [list1, list2|c], [list1, 1], [list1, _], [[list1]], [list1, "list2"],
+     [user:list1], [list1|1]]), listed(G, R, L)), G-R-L,
+    [[list1, list2]-yes-[1, 2], [list1, list2|c]-type_error(list, c)-[], [list1, 1]-yes-[1],
+     [list1, _]-yes-[1], [[list1]]-yes-[1], [list1, "list2"]-yes-[1, 2], [user:list1]-yes-[1],
+     [list1|1]-type_error(list, 1)-[]]).
+law(listed([list1|_], R, L), R-L, [yes-[1]]).
+law((member(G, [consult([]), consult([list1|b]), load_files([list1|b], []), ensure_loaded([list1|b]),
+     use_module([list1|b]), use_module([list1|b], []), load_files([list1, nosuch9, list2], []),
+     load_files([list1|b], [if(true)]), consult([[list1]]), consult([list1, [list2, nosuch9]]),
+     consult("nosuch9")]), listed(G, R, L)), G-R-L,
+    [consult([])-yes-[], consult([list1|b])-type_error(list, b)-[],
+     load_files([list1|b], [])-type_error(list, b)-[], ensure_loaded([list1|b])-type_error(list, b)-[],
+     use_module([list1|b])-type_error(list, b)-[], use_module([list1|b], [])-type_error(list, b)-[],
+     load_files([list1, nosuch9, list2], [])-yes-[1, 2],
+     load_files([list1|b], [if(true)])-type_error(list, b)-[], consult([[list1]])-yes-[],
+     consult([list1, [list2, nosuch9]])-yes-[1],
+     consult("nosuch9")-existence_error(source_sink, nosuch9)-[]]).
+
+% A text from a stream has the name that load_files/2 gives it.
+from_stream(Name, Lines, Seen) :-
+    atomics_to_string([":- where(P), note(P). "|Lines], Text), notes(_),
+    setup_call_cleanup(open_string(Text, S), load_files(user:Name, [stream(S), silent(true)]),
+                       close(S)),
+    notes(Seen).
+where(Source/Directory/Module/File/Line) :-
+    prolog_load_context(source, Source), prolog_load_context(directory, Directory),
+    prolog_load_context(module, Module), source_location(File, Line).
+law((member(N-P, [text9-one9, 'sub/text9'-two9, '/nowhere/text9'-three9]),
+     format(string(Fact), "~w(1). ", [P]), from_stream(N, [Fact], L), functor(H, P, 1),
+     findall(F, source_file(user:H, F), Fs),
+     ( source_file(N) -> Known = yes ; Known = no )), N-L-Fs-Known,
+    [text9-[text9/('.')/user/text9/1]-[text9]-no,
+     'sub/text9'-['sub/text9'/sub/user/'sub/text9'/1]-['sub/text9']-no,
+     '/nowhere/text9'-['/nowhere/text9'/'/nowhere'/user/'/nowhere/text9'/1]-['/nowhere/text9']-no]).
+law((from_stream(text8, ["one8(1)."], _), from_stream(text8, ["one8(2)."], _),
+     findall(X, one8(X), L)), L, [[2]]).
+law((from_stream(text7, ["one7(1)."], _), unload_file(text7), catch(one7(X), error(E, _), true)), X-E,
+    [_-existence_error(procedure, one7/1)]).
+law((from_stream(text6, ["one6(1)."], _), member(P,
+     [source(_), load_context(_, _, _), module(_), derived_from(_, _)]),
+     source_file_property(text6, P)), P, [source(file), load_context(user, user, [])]).
+law((in_directory('.', from_stream(text5, [":- include('list1.pl'). one5(1)."], L)),
+     predicate_property(one5(_), file(F))), L-F, [[text5/('.')/user/text5/1, 1]-text5]).
+law((member(N, ["text4", library(text4), text4/x, [text4], [text4, list1], user, _, 1]),
+     catch(( from_stream(N, ["one4(1)."], L), R = L ), error(E, _), R = E),
+     ( retractall(one4(_)) -> true )), N-R,
+    ["text4"-type_error(atom, "text4"), library(text4)-type_error(atom, library(text4)),
+     text4/x-type_error(atom, text4/x), [text4]-type_error(atom, [text4]),
+     [text4, list1]-type_error(atom, [text4, list1]), user-[user/('.')/user/user/1],
+     _-instantiation_error, 1-type_error(atom, 1)]).
+
+% A query in a text is a directive.
+law(with(["?- note(1).", "?- fail.", "?- note(2), fail.", ":- note(3).",
+    "?- member(X, [a, b]), note(X), X == b.", "?- note(4), !, note(5)."], L), L,
+    [[1, 2, 3, a, b, 4, 5]]).
+law(clauses(["?- dynamic(query1/1).", "query1(1).", "?- assertz(query1(2))."], query1(_), L), L,
+    [[query1(1), query1(2)]]).
+law(with(["?- initialization(note(late)).", "?- note(now)."], L), L, [[now, late]]).
+law(with(["term_expansion((?- note(X)), (:- note(seen(X)))).", "?- note(1).", ":- note(2)."], L), L,
+    [[seen(1), 2]]).
+
+% A directive that calls what a library is to bring: the library comes before the hooks see
+% the directive, because the hooks can be those of the library. In the lines, # is a number.
+library_line(":- module(brings#, [declare#/1, goal#/1, call#/1, two#/2]).").
+library_line(":- meta_predicate call#(0).").
+library_line("declare#(X) :- user:note(called(declare(X))).").
+library_line("goal#(X) :- user:note(called(goal(X))).").
+library_line("call#(G) :- user:note(called), call(G).").
+library_line("two#(X, Y) :- user:note(called(two(X, Y))).").
+library_line(":- multifile system:term_expansion/2, system:goal_expansion/2.").
+library_line(":- dynamic system:term_expansion/2, system:goal_expansion/2.").
+library_line("system:term_expansion((:- declare#(X)), (:- user:note(expanded(X)))).").
+library_line("system:term_expansion(declare#(X), [seen#(X)]).").
+library_line("system:goal_expansion(goal#(X), user:note(expanded(X))).").
+library_line(":- initialization(user:note(loaded)).").
+numbered(N, Line, Numbered) :-
+    atomic_list_concat(Parts, #, Line), atomic_list_concat(Parts, N, Numbered).
+:- dynamic counted/2.
+next(What, N) :- ( retract(counted(What, N0)) -> true ; N0 = 0 ), N is N0+1, assertz(counted(What, N)).
+brought(Lines, L) :-
+    next(library, N), findall(Line, library_line(Line), Library),
+    maplist(maplist(numbered(N)), [["brings#.pl"], ["asks#.pl"], Library,
+            [":- module(asks#, []).", ":- autoload(brings#, [declare#/1, goal#/1, call#/1, two#/2]).",
+             ":- dynamic seen#/1."|Lines]], [[File], [Asks], Text, Asking]),
+    file(File, Text), file(Asks, Asking), notes(_), load(Asks), notes(L).
+law((member(D, [":- declare#(a).", "?- declare#(a).", ":- declare#(a), true.", ":- true, declare#(a).",
+     ":- asks#:declare#(a).", ":- brings#:declare#(a).", ":- initialization(declare#(a)).",
+     ":- initialization(declare#(a), now).", ":- \\+ declare#(a).", ":- call#(declare#(a)).",
+     ":- forall(true, declare#(a))."]), brought([D], L)), D-L,
+    [":- declare#(a)."-[loaded, expanded(a)], "?- declare#(a)."-[loaded, called(declare(a))],
+     ":- declare#(a), true."-[loaded, called(declare(a))],
+     ":- true, declare#(a)."-[loaded, called(declare(a))],
+     ":- asks#:declare#(a)."-[loaded, called(declare(a))], ":- brings#:declare#(a)."-[],
+     ":- initialization(declare#(a))."-[loaded, called(declare(a))],
+     ":- initialization(declare#(a), now)."-[loaded, called(declare(a))],
+     ":- \\+ declare#(a)."-[loaded, called(declare(a))],
+     ":- call#(declare#(a))."-[loaded, called, called(declare(a))],
+     ":- forall(true, declare#(a))."-[loaded, called(declare(a))]]).
+law((member(D, [":- goal#(a).", ":- goal#(a), true.", ":- true, goal#(a).",
+     ":- ( true -> goal#(a) ; true ).", ":- once(goal#(a)).", ":- findall(X, goal#(X), _).",
+     ":- call(goal#, a).", ":- X = goal#(a), call(X).", ":- user:goal#(a).", ":- @(goal#(a), user).",
+     ":- fail, goal#(a).", ":- nosuch9(1), goal#(a)."]), brought([D], L)), D-L,
+    [":- goal#(a)."-[loaded, expanded(a)], ":- goal#(a), true."-[loaded, expanded(a)],
+     ":- true, goal#(a)."-[loaded, expanded(a)],
+     ":- ( true -> goal#(a) ; true )."-[loaded, called(goal(a))],
+     ":- once(goal#(a))."-[loaded, called(goal(a))],
+     ":- findall(X, goal#(X), _)."-[loaded, called(goal(_))],
+     ":- call(goal#, a)."-[loaded, called(goal(a))],
+     ":- X = goal#(a), call(X)."-[loaded, called(goal(a))], ":- user:goal#(a)."-[],
+     ":- @(goal#(a), user)."-[loaded, called(goal(a))], ":- fail, goal#(a)."-[loaded],
+     ":- nosuch9(1), goal#(a)."-[loaded]]).
+law((member(Ds, [["p# :- goal#(a).", ":- p#."], ["p# :- call#(true), goal#(a).", ":- p#."],
+     ["p# :- two#(1, 2).", ":- note(before).", ":- p#."],
+     [":- declare#(a).", ":- declare#(b).", ":- goal#(c)."], ["declare#(z).", ":- call#(true).",
+     "declare#(z).", ":- forall(seen#(X), note(X))."],
+     [":- if(goal#(a)).", ":- note(yes).", ":- endif."],
+     [":- if((goal#(a), true)).", ":- note(yes).", ":- endif."],
+     ["declare#(_, _).", ":- declare#(a)."]]), brought(Ds, L)), Ds-L,
+    [["p# :- goal#(a).", ":- p#."]-[loaded, called(goal(a))],
+     ["p# :- call#(true), goal#(a).", ":- p#."]-[loaded, called, called(goal(a))],
+     ["p# :- two#(1, 2).", ":- note(before).", ":- p#."]-[before, loaded, called(two(1, 2))],
+     [":- declare#(a).", ":- declare#(b).", ":- goal#(c)."]-[loaded, expanded(a), expanded(b), expanded(c)],
+     ["declare#(z).", ":- call#(true).", "declare#(z).",
+     ":- forall(seen#(X), note(X))."]-[loaded, called, z],
+     [":- if(goal#(a)).", ":- note(yes).", ":- endif."]-[loaded, called(goal(a)), yes],
+     [":- if((goal#(a), true)).", ":- note(yes).", ":- endif."]-[loaded, called(goal(a)), yes],
+     ["declare#(_, _).", ":- declare#(a)."]-[loaded, expanded(a)]]).
+
+% The same if the program says itself where the library is.
+law(( file('sub/halfway2.pl', [":- module(halfway2, [present8/1, absent8/1]).", "present8(1)."]),
+     with([":- module(half_asks, []).", ":- autoload(mine(halfway2), [present8/1, absent8/1])."], _),
+     ( predicate_property(half_asks:absent8(_), defined) -> D = yes ; D = no ),
+     catch(half_asks:absent8(_), error(E, _), true), half_asks:present8(X) ), D/E/X,
+    [no/existence_error(procedure, halfway2:absent8/1)/1]).
+
+% The flag autoload: which goals may load a file, those of the program, those of other
+% modules, and those that a declaration names; and whether a declaration loads at once.
+:- directory(own).
+own_file(N) :-
+    maplist(numbered(N), ["own/own#.pl", ":- module(own#, [own#/1]).", "own#(#).",
+                          ":- initialization(user:note(loaded))."], [File|Lines]), file(File, Lines).
+:- forall(between(1, 39, N), own_file(N)), path(own, P), make_library_index(P),
+    assertz(user:file_search_path(autoload, P)), reload_library_index.
+heading(user, []).
+heading(plain, [":- module(plain#, []).", ":- set_module(class(user))."]).
+heading(library, [":- module(library#, []).", ":- set_module(class(library))."]).
+declaring(none, []).
+declaring(file, [":- autoload('own/own#')."]).
+declaring(list, [":- autoload('own/own#', [own#/1])."]).
+allowed(Flag, Who, How, When/Answer) :-
+    next(own, N), heading(Who, Heading), declaring(How, Declaration),
+    append([["asking#.pl"], Heading, Declaration, ["asking#(1)."]], Lines0),
+    maplist(numbered(N), Lines0, [File|Lines]), file(File, Lines),
+    ( Who == user -> Module = user ; atom_concat(Who, N, Module) ), atom_concat(own, N, Own),
+    setup_call_cleanup(set_prolog_flag(autoload, Flag),
+                       ( notes(_), load(File), notes(L), own_answer(Module, Own, N, Answer) ),
+                       set_prolog_flag(autoload, true)),
+    ( L == [] -> When = later ; When = now ).
+own_answer(Module, Own, N, Answer) :-
+    catch(( call(Module:Own, X), X == N, Answer = yes ), error(existence_error(_, _), _), Answer = no).
+law((member(F, [false, explicit, user, user_or_explicit, true]),
+     findall(R, ( member(W, [user, plain, library]), allowed(F, W, none, R) ), L)), F-L,
+    [false-[later/no, later/no, later/no], explicit-[later/no, later/no, later/no],
+     user-[later/yes, later/no, later/no], user_or_explicit-[later/yes, later/no, later/no],
+     true-[later/yes, later/yes, later/yes]]).
+law((member(F, [false, explicit, user, user_or_explicit, true]),
+     findall(R, ( member(W, [plain, library]), member(H, [file, list]), allowed(F, W, H, R) ), L)), F-L,
+    [false-[now/yes, now/yes, now/yes, now/yes], explicit-[later/yes, later/yes, later/yes, later/yes],
+     user-[now/yes, now/yes, now/yes, now/yes],
+     user_or_explicit-[later/yes, later/yes, later/yes, later/yes],
+     true-[later/yes, later/yes, later/yes, later/yes]]).
+law((member(F, [false, explicit, user_or_explicit, true]), allowed(F, user, list, R)), F-R,
+    [false-now/yes, explicit-later/yes, user_or_explicit-later/yes, true-later/yes]).
+law((member(V, [on, off, "false", 1]), catch(set_prolog_flag(autoload, V), error(E, _), true),
+     current_prolog_flag(autoload, F), set_prolog_flag(autoload, true)), V-E-F,
+    [on-domain_error(autoload, on)-true, off-domain_error(autoload, off)-true,
+     "false"-type_error(atom, "false")-true, 1-type_error(atom, 1)-true]).
+
+% The module of a file gets another name, and takes the place of one that another file has made.
+into(File, Options, How) :-
+    ( catch(load(File, Options), error(E, _), true) -> ( var(E) -> How = loaded ; How = E ) ; How = failed ).
+answers(G, X, L) :- catch(findall(X, G, L), error(E, _), L = E).
+law(( file('m1.pl', [":- module(m1, [p1/1, r1/1]).", "p1(1).", "q1(2).", "r1(X) :- q1(X)."]), file('m2.pl', [":- module(m2, [p1/1])."," p1(g)."]),
+      into('m1.pl', [module(renamed)], A), answers(renamed:q1(X), X, B), answers(renamed:r1(X), X, C), answers(m1:q1(X), X, D),
+      into('m2.pl', [module(renamed)], E), answers(renamed:p1(X), X, F), into('m2.pl', [module(renamed), redefine_module(true)], G),
+      answers(renamed:p1(X), X, H), answers(renamed:q1(X), X, I), answers(user:p1(X), X, J) ),
+    [A, B, C, D, E, F, G, H, I, J],
+    [[loaded, [2], [2], existence_error(procedure, m1:q1/1), permission_error(redefine, module, renamed), [1], loaded, [g],
+      existence_error(procedure, renamed:q1/1), [g]]]).
+law(( file('m3.pl', ["n3(1)."]), into('m3.pl', [module(m4)], A), answers(user:n3(X), X, B), answers(m4:n3(X), X, C) ), [A, B, C], [[loaded, [1], [1]]]).
+law(( file('m5.pl', [":- module(m5, [p5/1]).", "p5(1)."]), member(M, [_, 1, f(x)]), into('m5.pl', [module(M)], E) ), E,
+    [instantiation_error, type_error(atom, 1), type_error(atom, f(x))]).
 
 :- initialization(( check_laws(loading), place(D), delete_directory_and_contents(D), halt )).

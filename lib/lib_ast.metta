@@ -84,13 +84,15 @@
           ($ok (ast-internal:lv-cons $h $ok)))))
       ($bad (AST:Fault "invalid-list" $bad)))))
 
-; Structural decons-atom conversion from List value or Expression to LCons/LNil.
+; Finish the tail before returning the cell. Even a nested element may be
+; an operation in the host language, so return the cell without reducing it.
 (: ast-internal:seq->list (-> Atom %Undefined%))
 (= (ast-internal:seq->list $seq)
    (if (== (size-atom $seq) 0)
        LNil
        (let ($h $t) (decons-atom $seq)
-         (LCons $h (ast-internal:seq->list $t)))))
+         (let $rest (ast-internal:seq->list $t)
+           (function (return (LCons $h $rest)))))))
 
 (= (ast:listval->list $lv)
    (if (list:is-list $lv)
@@ -117,12 +119,20 @@
              (ast-internal:seq->list $xs)
              (AST:Fault "invalid-tuple" $xs)))))
 
-; Append two inert List values structurally without touching unsealed expressions.
+; Only render completed forms. Atom keeps a declaration headed by transform
+; from invoking the host operation of the same name.
+(: ast:repr-lines (-> Atom %Undefined%))
+(= (ast:repr-lines LNil) LNil)
+(= (ast:repr-lines (LCons $x $xs)) (LCons (repr $x) (ast:repr-lines $xs)))
+
+; Both operands of cons-atom must already be values. Passing the head to
+; an ordinary function here would evaluate it in HE.
 (= (ast-internal:lv-append $a $b)
    (if (== (size-atom $a) 0)
        $b
        (let ($h $t) (decons-atom $a)
-         (ast-internal:lv-cons $h (ast-internal:lv-append $t $b)))))
+         (let $rest (ast-internal:lv-append $t $b)
+           (cons-atom $h $rest)))))
 
 ; Detect whether an atom contains any Float without evaluating active sub-forms in HE.
 (: ast-internal:seq-has-float? (-> Atom Bool))
@@ -1536,7 +1546,7 @@
            (case (ast:list->listval $clauses)
              (((AST:Fault $s $d) (AST:Fault "malformed-tcalc-clauses" $d))
               ($clv
-               (let $raw (ast-internal:lv-cons rule (ast-internal:lv-cons $name $clv))
+               (let $raw (ast-internal:lv-cons transform (ast-internal:lv-cons $name $clv))
                  (let $vars (ast:list-reverse (ast-internal:tcalc-collect-vars $raw LNil))
                    (AST:Ok (ast-internal:tcalc-lower-seq $raw 0 (size-atom $raw) $vars))))))))
           ($bad (AST:Fault "malformed-tcalc-rule" $bad))))))
@@ -1558,7 +1568,7 @@
              (((AST:Ok $rlv)
                (let $rf (ast-internal:lv->expr $rlv)
                  (case (ast-internal:tcalc-rules-lv $rs)
-                   (((AST:Ok $tail) (AST:Ok (ast-internal:lv-cons $rf $tail))) ($f $f)))))
+                   (((AST:Ok $tail) (AST:Ok (cons-atom $rf $tail))) ($f $f)))))
               ($fault $fault))))
           ($bad (AST:Fault "malformed-tcalc-rules" $bad))))))
 

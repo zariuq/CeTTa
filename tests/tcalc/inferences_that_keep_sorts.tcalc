@@ -45,7 +45,7 @@
 (infer declares-wrong (($x "T")) --- (declares $x))
 (query (declares ("f" ("a"))))
 (query (declares ("a")))
-; an unknown that stands nowhere has no value
+; an unknown that stands nowhere can have any value
 (mode without (in 0) (out 1) (sorts "S" "S"))
 (infer without (($x "S") ($z "S")) --- (without $x $x))
 (mode by-without (in 0) (out 1) (sorts "S" "S"))

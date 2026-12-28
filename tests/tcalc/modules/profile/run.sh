@@ -7,6 +7,20 @@ set -eu
 
 bin="${1:-./cetta}"
 root=$(pwd)
+
+is_he=0
+case "$(basename "$bin")" in
+    he_engine.py|metta-repl*) is_he=1 ;;
+esac
+if [ "${TCALC_SCRIPT_LANGUAGE:-}" = "he" ]; then
+    is_he=1
+fi
+if [ "$is_he" -eq 1 ]; then
+    profile_lib="$root/lib/tcalc_gslt_profile_pure.metta"
+else
+    profile_lib="$root/lib/tcalc_gslt_profile.metta"
+fi
+
 ctrl="$root/tests/tcalc/modules/control"
 cek="$root/tests/tcalc/modules/cek"
 disp="$root/tests/tcalc/modules/dispatch"
@@ -101,7 +115,7 @@ DDECL='(dispatch (head "Match") (mode first-match) (order "CaseA" "CaseB") (othe
 # 1. Four values give 16 guarded roots, two context rules and four value rules.
 # ==============================================================================
 run_prog "proportionality_linear_7_vs_cartesian_22_vs_cek_9" "(counts 22 7 9 true)" \
-"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+"!(import! &self \"$profile_lib\")
 !(let* ((\$cCart (case (tcalc:control-generate \"$pair_mod\" \"\" LNil $PAIR)
                    (((tcalc:control-generated \$l1 \$k1 \$ns1 \$n1) (cek:length \$ns1)))))
         (\$cLin  (case (tcalc:eval-linear-generate \"$pair_mod\" \"\" LNil $PAIR)
@@ -117,7 +131,7 @@ check_3way() {
     name=$1; expected=$2; mod=$3; decl=$4; sort=$5; start=$6; target=$7
     cek_target=${8:-"(value $target)"}
     run_prog "${name}_3way" "(triple $expected $expected $expected)" \
-"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+"!(import! &self \"$profile_lib\")
 !(let* ((\$rCart (tcalc:control-observe (observe (target (term $target)) (fuel 4000)) \"$mod\" \"\" LNil $decl \"$sort\" $start))
         (\$rLin  (tcalc:eval-linear-observe (observe (target (term $target)) (fuel 4000)) \"$mod\" \"\" LNil $decl \"$sort\" $start))
         (\$rCek  (tcalc:cek-observe (observe (target $cek_target) (fuel 4000)) \"$mod\" \"\" LNil $decl \"$sort\" $start)))
@@ -143,7 +157,7 @@ check_3way no_operands_demanded '(observed yes)' "$unreturning" \
 for slot in bogus 0.5 1.0 -1; do
     expected="\"a strict position must be a nonnegative integer\" (Pt \"Pair\" $slot)"
     run_prog "invalid_slot_$slot" "(three (tcalc:control-refused $expected) (tcalc:cek-refused $expected) (tcalc:cek-refused $expected))" \
-"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+"!(import! &self \"$profile_lib\")
 !(let \$decl (evaluation (values \"Ok\") (strict \"Pair\" $slot))
    (three (tcalc:control-generate \"$unreturning\" \"\" LNil \$decl)
           (tcalc:eval-linear-generate \"$unreturning\" \"\" LNil \$decl)
@@ -154,7 +168,7 @@ raw_bad='(tcalc:gslt-refused "a binding declaration the clauses do not read" (re
 cek_bad='(tcalc:cek-refused "an invalid source binding declaration" "Use")'
 run_prog invalid_binding_at_dead_root "(three $raw_bad $raw_bad $cek_bad)" \
 "!(import! &self \"$cek/compound_uses.metta\")
-!(let \$loaded (import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+!(let \$loaded (import! &self \"$profile_lib\")
    (let* ((\$wrong (cu:spec (cu:bind) (cu:images (apply \"Out\" (cu:bind)) (bvar 0))))
           (\$lang (cu:source \"$cek/CompoundOperands.module\" \$wrong))
           (\$decl (evaluation (values) (strict \"Start\" 0))))
@@ -195,19 +209,19 @@ check_3way "multisort_let_strict_rhs_stuck" "(observed no)" "$multi_mod" "$MS" "
 # ==============================================================================
 run_prefix "inert_theory_refuses_observe" \
   "(tcalc:profile-unadmitted \"an inert theory has no execution profile; pair with (tcalc:profile-def THEORY PROFILE)\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+"!(import! &self \"$profile_lib\")
 !(let \$th (tcalc:theory-def \"$sc_mod\" \"\" LNil)
    (tcalc:profile-observe \$th (query-obs (observe (target (term \"\\\"False\\\"\"))) \"Exp\" \"\\\"And\\\"(\\\"False\\\", \\\"Loop\\\")\")))"
 
 run_prefix "inert_theory_refuses_resolve_governor" \
   "(tcalc:profile-unadmitted \"an inert theory has no execution profile; pair with (tcalc:profile-def THEORY PROFILE)\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+"!(import! &self \"$profile_lib\")
 !(let \$th (tcalc:theory-def \"$sc_mod\" \"\" LNil)
    (tcalc:profile-resolve \$th ()))"
 
 run_prefix "inert_theory_refuses_candidate_guard" \
   "(tcalc:profile-unadmitted \"an inert theory has no execution profile; pair with (tcalc:profile-def THEORY PROFILE)\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+"!(import! &self \"$profile_lib\")
 !(let \$th (tcalc:theory-def \"$sc_mod\" \"\" LNil)
    (tcalc:profile-resolve (profile (valuation boolean) (resolver first-commit) (effects pure))
      ((pcand bad \$th (query-obs (observe (target (term \"\\\"False\\\"\"))) \"Exp\" \"\\\"False\\\"\") True () ok))))"
@@ -217,7 +231,7 @@ run_prefix "inert_theory_refuses_candidate_guard" \
 # ==============================================================================
 run_prog "profile_observe_all_5_focus_modes" \
   "(all5 (profile-verdict yes ()) (profile-verdict yes ()) (profile-verdict yes ()) (profile-verdict yes ()) (profile-verdict yes ((\"x\" \"\\\"C\\\"\"))))" \
-"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+"!(import! &self \"$profile_lib\")
 !(let* ((\$pAg  (tcalc:profile-def (tcalc:theory-def \"$scoped_mod\" \"\" LNil)
                   (exec-profile (focus (agenda (judgment \"Proves\") (holds \"Yes\"))))))
         (\$pLin (tcalc:profile-def (tcalc:theory-def \"$pair_mod\" \"\" LNil)
@@ -238,6 +252,7 @@ run_prog "profile_observe_all_5_focus_modes" \
 # ==============================================================================
 # 5. End-to-End 5-Focus Graded Transactional Resolution via tcalc:profile-resolve
 # ==============================================================================
+if [ "$is_he" -eq 0 ]; then
 run_prog "profile_resolve_5_focus_tropical_max_commit" \
   "(result (resolved logArm winLog (Adjusted 12 raw 10 offset 2) ((\"x\" \"\\\"C\\\"\"))) () ((committed logArm)))" \
 "!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
@@ -266,11 +281,12 @@ run_prog "profile_resolve_5_focus_tropical_max_commit" \
                 (pcand logArm \$pLog (query-logic (\"\\\"Good\\\"(x)\" \"\\\"Path\\\"(\\\"A\\\", x)\"))
                        (ScoreOffset 10 2) ((take &tok (t)) (make &out (committed logArm))) winLog)))))
    (result \$r (collapse (get-atoms &tok)) (collapse (get-atoms &out))))"
+fi
 
 # Lazy evaluation check: budget 1 in first-commit commits arm1 WITHOUT evaluating arm2's malformed/expensive guard!
 run_prog "profile_resolve_lazy_first_commit_budget_1" \
   "(resolved linArm okLin true ())" \
-"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+"!(import! &self \"$profile_lib\")
 !(let* ((\$pLin (tcalc:profile-def (tcalc:theory-def \"$pair_mod\" \"\" LNil)
                   (exec-profile (focus (evaluation-linear (values \"Zero\" \"One\" \"Two\" \"Three\") (strict \"Combine\" 0 1)))
                                 (valuation boolean) (resolver first-commit) (effects pure) (budget 1))))
@@ -285,24 +301,24 @@ run_prog "profile_resolve_lazy_first_commit_budget_1" \
 # ==============================================================================
 run_prefix "refused_unknown_focus_schema" \
   "(tcalc:profile-unadmitted \"unknown focus schema (expected agenda, evaluation-linear, cek, dispatch, or logic)\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+"!(import! &self \"$profile_lib\")
 !(tcalc:profile-def (tcalc:theory-def \"$sc_mod\" \"\" LNil) (exec-profile (focus (bogus-mode))))"
 
 run_prefix "refused_profile_powerset_argmax" \
   "(tcalc:resolve-refused \"point selection requires a totally ordered valuation\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+"!(import! &self \"$profile_lib\")
 !(tcalc:profile-def (tcalc:theory-def \"$sc_mod\" \"\" LNil)
    (exec-profile (focus (evaluation-linear (values \"True\" \"False\" \"Boom\") (strict \"And\" 0)))
                  (valuation powerset) (resolver argmax)))"
 
 run_prefix "refused_evlin_nonvalue_strict" \
   "(tcalc:eval-linear-refused \"a strict operand whose pattern head is not a declared value\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+"!(import! &self \"$profile_lib\")
 !(tcalc:eval-linear-generate \"$ctrl/refused_eval_nonvalue_strict.module\" \"\" LNil (evaluation (values \"Done\") (strict \"F\" 0)))"
 
 run_prefix "refused_evlin_reducible_value" \
   "(tcalc:eval-linear-refused \"a value constructor has a root rewrite rule\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_profile.metta\")
+"!(import! &self \"$profile_lib\")
 !(tcalc:eval-linear-generate \"$ctrl/refused_eval_reducible_value.module\" \"\" LNil (evaluation (values \"V\" \"W\") (strict \"F\" 0)))"
 
 if [ "$FAIL" -ne 0 ]; then

@@ -57,7 +57,7 @@ def main():
     # slower declarative view. Establish the intended route before the torus.
     probe = ("!(import! &self (library lib_transform)) "
              "!(let* (($s (new-space)) ($_ (add-atom $s (a))) "
-             "($h (view:open $s ((rule r (read (a)) (make (b))))))) (view:retract $h (a)))")
+             "($h (view:open $s ((r (read (a)) (make (b))))))) (view:retract $h (a)))")
     admission = subprocess.run([binary, "--lang", "petta", "--profile", "extended", "-e", probe],
                                env=env, capture_output=True, text=True, timeout=opts.timeout, check=True)
     if "view:retract answered" not in admission.stderr:

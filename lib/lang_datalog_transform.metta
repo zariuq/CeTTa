@@ -66,7 +66,7 @@
    (let* (((Body $reads $env) (dlt:body $sig $atoms ()))
           ((AtomEnv $head $out) (dlt:term $sig $rel $args $env)))
       (if (== (size-atom $out) (size-atom $env))
-          (rule $n (cons-atom read $reads) (make $head))
+          ($n (cons-atom read $reads) (make $head))
           (empty))))
 
 ; Admit number columns, positive atoms and a single unqualified name.

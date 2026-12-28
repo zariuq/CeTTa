@@ -56,6 +56,15 @@ either is taken as it lies there, up to the names of its variables.  Where a fir
 atom and takes an equal one, there have to be two.  What an all reads stays, every copy of
 it, so a firing that would take one of them does not fire.
 
+For example, (p 1) and (p $x) can both answer the pattern (p 1), but they are
+different stored atoms.  With just those two rows,
+
+    (, (take (p 1)) (read (p 1)) (take (p 2)))
+
+cannot fire.  It needs one row for each take and a third to keep for the read.
+Add another (p 1) and it can fire, leaving one (p 1).  The two occurrences of
+$x in (pair $x $x) also matter.  Renaming that variable cannot give (pair $x $y).
+
 DESTINATION is a space or a function.  A space gets the instances of TEMPLATE in the same
 step in which the atoms are taken, and transform gives their number.  A function is applied
 to each instance after the step.  (, T ...) as a TEMPLATE gives several instances; a value
@@ -182,6 +191,17 @@ read.  A path that goes on from one atom of a match rests on that atom, until it
 atom itself.  What gathers results, as collapse does, rests on everything that was read for
 them.
 
+For example, suppose &log holds (who 7), (who 8) and (grant 7).  In PeTTa
+
+    (collapse (match &log (, (who $x) (grant $x)) $x))
+
+finds (7).  It asked for (grant 8) too, so adding that grant changes the answer.
+Adding (grant 99) leaves the answer alone.  Put (grant $any) after (grant $x) in
+the same conjunction and now it asks for every grant.  Adding (grant 99) then
+gives a second copy of 7.  Naming the question with an equation preserves these
+dependencies.  So does counting all the answers or folding them without other
+effects.  If no row matches (who $x), neither of the later patterns is reached.
+
 What came before a path had done anything is evaluated again where that is needed, whatever
 another path of the same let does later.
 
@@ -200,9 +220,8 @@ does not say which atoms it met, such as eq:norm, space-peek or a match in a uni
 spaces, counts as a reading of the whole space.  So does a match through an import once the
 imported module has changed.  Spaces read as one, as (| &a &b), what they have in common, as
 (, &a &b), and a snapshot are copies: to make one is no change, and it reads all of the
-spaces that it is made of.  A match of several patterns that is made at once, as for a fold,
-has read all that each pattern alone could meet.  A name that has no space yet is read as an
-empty one.  What Prolog's own database holds is not seen: a let that reads it with
+spaces that it is made of.  A name that has no space yet is read as an empty one.
+What Prolog's own database holds is not seen: a let that reads it with
 callPredicate is not evaluated again when it changes.
 
 A transform inside a let makes its changes at once.  Each of its results rests on what its
@@ -325,7 +344,7 @@ by listing paths; one above 64 bits is an error.
 All that follows from some facts (extended HE and PeTTa)
 --------------------------------------------------------
 
-    (saturate SPACE ((rule NAME CLAUSE ...) ...) FUEL)
+    (saturate SPACE ((NAME CLAUSE ...) ...) FUEL)
 
 Each round matches all the reads in the space as it is at the beginning of the round, and
 then adds its new ground facts once.  Copies that are there stay.  A round that changes
@@ -335,12 +354,12 @@ counts is the set of facts, not the order or the number of the matches.  Fuel li
 not the size of a join.  For example:
 
     !(saturate &graph
-        ((rule hop (read (edge $x $y)) (make (reach $x $y)))
-         (rule extend (read (reach $x $y) (edge $y $z)) (make (reach $x $z))))
+        ((hop (read (edge $x $y)) (make (reach $x $y)))
+         (extend (read (reach $x $y) (edge $y $z)) (make (reach $x $z))))
         8)
 
 The clauses are (read P ...) and (make T ...); either may be left out or written several
-times, and their order says nothing.  (rule start (make (seed 1))) needs no facts, and a
+times, and their order says nothing.  (start (make (seed 1))) needs no facts, and a
 make may use a variable of a later read.  The atoms are first-order data with constant
 heads, and every variable of a make comes from a read.  Nothing that is made is evaluated or
 becomes part of the program.  A take or an absent does not belong here.  The space is a bag

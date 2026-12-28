@@ -26,9 +26,9 @@
  *     collector's survivors, and the term universe of the run's space with
  *     its decoded-copy epochs, whose storage is never reset;
  *   - how evaluation runs: the index is off under fuel, step budgets,
- *     dependent telescopes, the bare-minimal interpreter and languages other
- *     than HE.  A foreign callable is a grounded atom, never a symbol, so a
- *     constructor's head cannot become one.
+ *     dependent telescopes, curried arrows, the bare-minimal interpreter and
+ *     languages other than HE.  A foreign callable is a grounded atom, never
+ *     a symbol, so a constructor's head cannot become one.
  * It lives for one outermost canonical run.  CETTA_HE_COMPLETED_DELIVERY=0
  * turns it off. */
 
@@ -122,7 +122,8 @@ static bool he_value_index_usable(Space *s, int fuel) {
         (g_eval_completion_tracker &&
          g_eval_completion_tracker->budget_limited) ||
         cetta_evaluator_options_is_bare_minimal(active_eval_options()) ||
-        eval_dependent_telescope_enabled())
+        eval_dependent_telescope_enabled() ||
+        he_curried_arrows_enabled())
         return false;
     if (index->space != s) {
         /* One program per run: what is known of another stays. */
@@ -172,7 +173,8 @@ static bool he_value_arena_epoch(const Atom *atom, uint32_t *arena,
 bool eval_type_stamp_scope(uint64_t *scope) {
     if (!scope || eval_current_language_id() != CETTA_LANGUAGE_HE ||
         cetta_evaluator_options_is_bare_minimal(active_eval_options()) ||
-        eval_dependent_telescope_enabled())
+        eval_dependent_telescope_enabled() ||
+        he_curried_arrows_enabled())
         return false;
     CettaEvalSession *session = active_eval_session();
     uint32_t profile = session && session->profile

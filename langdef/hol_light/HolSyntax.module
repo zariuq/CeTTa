@@ -1,0 +1,102 @@
+{- A record of theorems of HOL Light with their proofs, one entry on each line.
+
+     b|1||"bool"           the type 1 is bool
+     b|2|1 1|"fun"         the type 2 is bool -> bool
+     v|3|1|"p"             the term 3 is the variable p of the type 1
+     t|4|i,0 1;f,1 4       the term 4 is a bound variable of the type 1, and the
+                           term 5 is \p. p
+     p|1||||2 5 5|||R      the theorem 1 says that 5 and 5 of the type 2 are
+                           equal. REFL shows it
+     n|1|"SAME"            it is called SAME
+     z|6                   the record ends, and six lines stand before this one
+
+   HOL Light keeps no proofs, so it has no files for them, and these lines are
+   made for this record only. Types and terms are numbered from 1, in one
+   sequence, and theorems from 1 in another. A line mentions by these numbers
+   what stands before it. -}
+Module HolSyntax {
+  Theory Records() {
+    Empty Terms {
+      -- A type variable, a type of these types, a variable and a constant of
+      -- this type, each behind its number, and one term after the other from
+      -- this number on.
+      HolTypeVariable . HolRecord ::= "a" "|" Integer "|" String ;
+      HolType         . HolRecord ::= "b" "|" Integer "|" [Integer] "|" String ;
+      HolVariable     . HolRecord ::= "v" "|" Integer "|" Integer "|" String ;
+      HolConstant     . HolRecord ::= "c" "|" Integer "|" Integer "|" String ;
+      HolTerms        . HolRecord ::= "t" "|" Integer "|" [HolTerm] ;
+      -- What nothing defines: a type of so many types, a constant of this type.
+      HolNewType      . HolRecord ::= "y" "|" Integer "|" String ;
+      HolNewConstant  . HolRecord ::= "k" "|" Integer "|" String ;
+      -- A constant with its type and its value. The theorem of this number says
+      -- that they are equal.
+      HolDefinition   . HolRecord ::= "d" "|" Integer "|" Integer Integer "|" String ;
+      -- A type for the values x of which a theorem says P x, and its two
+      -- functions. The theorem of this number and the next one are about them.
+      HolTypeDefinition . HolRecord ::= "w" "|" Integer "|" Integer "|" String "|" String "|" String ;
+      -- An axiom, for all these types.
+      HolAxiom        . HolRecord ::= "x" "|" Integer "|" [Integer] "|" Integer ;
+      -- A theorem for all these types and these variables, under these
+      -- hypotheses: what it says, and the scopes and the steps of its proof.
+      HolTheorem      . HolRecord ::= "p" "|" Integer "|" [Integer] "|" [HolTyped] "|" [Integer]
+                                      "|" HolSays "|" [HolScope] "|" [HolStep] "|" HolRule ;
+      HolNamed        . HolRecord ::= "n" "|" Integer "|" String ;
+      -- Types and terms are numbered anew from here on, and of the theorems
+      -- before this line only these are used.
+      HolPart         . HolRecord ::= "g" "|" [Integer] ;
+      HolEnd          . HolRecord ::= "z" "|" Integer ;
+      terminator Integer "" ;
+
+      -- F applied to X, an abstraction over a type with its body, and the
+      -- variable of this type that an abstraction binds which has so many
+      -- others inside of it.
+      HolApplied     . HolTerm ::= "e" "," Integer Integer ;
+      HolAbstraction . HolTerm ::= "f" "," Integer Integer ;
+      HolBound       . HolTerm ::= "i" "," Integer Integer ;
+      separator nonempty HolTerm ";" ;
+
+      -- A variable and its type.
+      HolBinding . HolTyped ::= Integer Integer ;
+      separator HolTyped ";" ;
+
+      -- A formula, or an equation: the type of its sides, and the two sides.
+      HolFormula  . HolSays ::= Integer ;
+      HolEquation . HolSays ::= Integer Integer Integer ;
+
+      -- The first scope of a proof has the types, the variables and the
+      -- hypotheses of the theorem, if there are any. Each one here has one
+      -- variable or one hypothesis more than the scope of this number, and the
+      -- scope 0 has nothing.
+      HolWithVariable   . HolScope ::= "x" "," Integer "," HolTyped ;
+      HolWithHypothesis . HolScope ::= "h" "," Integer "," Integer ;
+      separator HolScope ";" ;
+
+      -- An inference, the scope in which it stands, and what it shows there. The
+      -- last one stands in the first scope and shows what the theorem says.
+      HolInference . HolStep ::= HolRule "," Integer "," HolSays ;
+      separator HolStep ";" ;
+
+      -- A theorem at these types and values, from the steps that show its
+      -- hypotheses. It says a formula (I) or an equation (J).
+      HolFormulaOf    . HolRule ::= "I" "," Integer "," [Integer] "," [Integer] ;
+      HolEquationOf   . HolRule ::= "J" "," Integer "," [Integer] "," [Integer] ;
+      -- The entry of the scope at this place, a hypothesis.
+      HolAssume       . HolRule ::= "U" "," Integer ;
+      -- The inferences of the logic, each from the steps of these numbers. A
+      -- formula is an equation, and the other way round. For NONEMPTY and ABS
+      -- the first number is that of a variable, among all variables and type
+      -- variables since the last line g, and for NONEMPTY its type is the next.
+      HolMkEq         . HolRule ::= "M" "," Integer ;
+      HolDestEq       . HolRule ::= "Q" "," Integer ;
+      HolNonempty     . HolRule ::= "N" "," Integer "," Integer "," Integer ;
+      HolRefl         . HolRule ::= "R" ;
+      HolTrans        . HolRule ::= "V" "," Integer Integer ;
+      HolMkComb       . HolRule ::= "E" "," Integer Integer ;
+      HolAbs          . HolRule ::= "F" "," Integer "," Integer ;
+      HolBeta         . HolRule ::= "B" ;
+      HolEqMp         . HolRule ::= "P" "," Integer Integer ;
+      HolDeductAntisym . HolRule ::= "Z" "," Integer Integer ;
+    }
+  }
+  theory Records()
+}

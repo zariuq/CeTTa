@@ -22,7 +22,7 @@
   (evaluation (values "Ok" "Lam") (strict "App" 0 1)) "Term" "\"Ok\"")
 
 ; Both ground rule occurrences survive the public Transform store as ordinal-labelled edges.
-!(let $p (parse "((store set) (step every) (need x) (rule a (read (need x)) (make (occ-edge 0 LNil x y))) (rule b (read (need x)) (make (occ-edge 1 LNil x y))))")
+!(let $p (parse "((space set) (step every) (need x) (transform a (read (need x)) (make (occ-edge 0 LNil x y))) (transform b (read (need x)) (make (occ-edge 1 LNil x y))))")
   (case (gslt:obs-ran (gslt:tuple-list (tcalc:outcomes $p "")))
     (((Ran $atoms True $halt) (occ:successors x 0 2 $atoms)))))
 

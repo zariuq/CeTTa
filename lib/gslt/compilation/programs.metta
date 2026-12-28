@@ -39,7 +39,7 @@
        (let* (($extra (case $run ((run (gslt:run-rules)) (reach (gslt:reach-rules (gslt:policy search $policies))) ($o LNil))))
               ($all (gslt:append (gslt:reverse $rules) $extra))
               ($lines (gslt:rules-text-onto $all LNil)))
-         (gslt:formatted "{}(store set)\n(step {})\n{}{}\n"
+         (gslt:formatted "{}(space set)\n(step {})\n{}{}\n"
            ((gslt:policies-line $policies) (if (== $run run) one every) (gslt:halt-line $mode) (gslt:join-lines (gslt:reverse $lines))))))
       ((Unmoded $key) (tcalc:gslt-refused "a clause that is not moded" $key)))))
 (= (tcalc:gslt-text $path $theory $supply $run) (tcalc:gslt-text-with LNil $path $theory $supply $run))
@@ -106,8 +106,7 @@
 (= (gslt:allocation-policies LNil) LNil)
 (= (gslt:allocation-policies (LCons $entry $rest))
    (case $entry (((allocate $r) (LCons (allocate $r) (gslt:allocation-policies $rest))) ($fact (gslt:allocation-policies $rest)))))
-(= (gslt:repr-lines LNil) LNil)
-(= (gslt:repr-lines (LCons $x $xs)) (LCons (repr $x) (gslt:repr-lines $xs)))
+(= (gslt:repr-lines $forms) (ast:repr-lines $forms))
 ; A single target number names all its admissible readings. Distinct
 ; target occurrences keep their numbers even for the same value.
 (= (gslt:read-places $reader $lang $sort $text)
@@ -270,7 +269,7 @@
          (((Rules $rules)
            (let* (($questions (gslt:type-queries (gslt:context-of-sorts $context) $sort 0 $patterns))
                   ($lines (gslt:rules-text-onto (gslt:reverse $rules) LNil))
-                  ($text (gslt:formatted "{}(store set)\n(step every)\n{}\n" ((gslt:policies-line $policies) (gslt:join-lines (gslt:reverse $lines)))))
+                  ($text (gslt:formatted "{}(space set)\n(step every)\n{}\n" ((gslt:policies-line $policies) (gslt:join-lines (gslt:reverse $lines)))))
                   ($tail (gslt:lines-text $questions)))
              (gslt:write-readings $out $sort (LCons $patterns LNil) (str:concat $text $tail))))
           ((Unmoded $key) (tcalc:gslt-refused "a clause that is not moded" $key))))))

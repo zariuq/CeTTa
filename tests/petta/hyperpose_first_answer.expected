@@ -5,6 +5,8 @@ done
 (answer binds 2)
 (in-a-body 7)
 (bound-there 8)
+nested
+true
 true
 true
 true

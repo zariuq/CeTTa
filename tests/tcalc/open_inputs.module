@@ -1,0 +1,194 @@
+-- Acceptance suite for open-input judgment search and refutation.
+-- Covers higher-order binder matching, two-way unification, misses,
+-- binder-free open premises, surviving unknowns, multi-binding answers,
+-- and infinite answer streams.
+Module OpenInputs {
+  Theory OpenInputs() {
+    Types {
+      Atom;
+      Body;
+      Clause;
+      List;
+      Nat;
+    }
+    Terms {
+      a . |- "a" : Atom;
+      b . |- "b" : Atom;
+      c . |- "c" : Atom;
+      one . |- "one" : Atom;
+      two . |- "two" : Atom;
+      yes . |- "yes" : Atom;
+      ok . |- "ok" : Atom;
+
+      pair . x:Atom, y:Atom |- "pair" x y : Atom;
+      f . x:Atom |- "f" x : Atom;
+      same . x:Atom, y:Atom |- "same" x y : Atom;
+      edgeAtom . x:Atom, y:Atom |- "edgeAtom" x y : Atom;
+
+      body . x:Atom |- "body" x : Body;
+      rule . pat:Atom, rhs:Body |- "rule" pat rhs : Clause;
+      bind . ^x.cl:[Atom -> Clause] |- "bind" cl : Clause;
+
+      nil . |- "nil" : List;
+      cons . h:Atom, t:List |- "cons" h t : List;
+
+      z . |- "z" : Nat;
+      s . n:Nat |- "s" n : Nat;
+    }
+    Judgments {
+      -- 1. Core clause matching with higher-order binders
+      matchClause(Clause, Atom) -> (Body);
+
+      -- 2. Two-way unification programs
+      evalF(Atom) -> (Atom);
+      twoWayF() -> (Atom);
+      evalSame(Atom) -> (Atom);
+      twoWaySame() -> (Atom);
+      storedEdge(Atom);
+      twoWayEdge() -> (Atom);
+      appRel(List, List, List);
+      twoWayAppLeft(List) -> (List);
+      twoWayAppRight(List) -> (List);
+
+      -- 3. Two-way two-binder matching
+      twoWayTwoBind() -> (Atom);
+
+      -- 4. Universal refutation of misses
+      twoWayMiss() -> (Atom);
+
+      -- 5. Binder-free judgment with open premise first
+      edge(Atom) -> (Atom);
+      revHop(Atom) -> (Atom);
+
+      -- 6. Inputs that stay unknown (dropped or surviving in outputs)
+      constOk(Atom) -> (Atom);
+      callConstOk() -> (Atom);
+      fstPair(Atom) -> (Atom);
+      callFstPair() -> (Atom);
+      callFstPairReuse() -> (Atom);
+      swapPair(Atom) -> (Atom);
+      swapOpenBind() -> (Atom);
+      swapOpenDrop() -> (Atom);
+      matchOpenSurvive() -> (Atom);
+
+      -- 7. Multiple answers binding the same unknown differently
+      pick(Atom) -> (Atom);
+      twoAnswersPair() -> (Atom);
+      color(Atom) -> (Atom);
+      sameOutTwoBindings() -> (Atom);
+
+      -- 8. Infinite answer streams (must remain unfinished under finite budget)
+      nat(Nat);
+      anyNat() -> (Nat);
+      openApp() -> (List, List, List);
+    }
+    Inferences {
+      -- 1. LPMin core
+      MatchRule . p:Atom, rhs:Body |- matchClause((rule p rhs), p, rhs);
+      MatchBind . cl:Atom -> Clause, v:Atom, t:Atom, rhs:Body |
+        matchClause(?cl[v], t, rhs)
+        |- matchClause((bind ^x.?cl[x]), t, rhs);
+
+      -- 2. Two-way unification programs
+      EvalFA . |- evalF((f (a)), (one));
+      TwoWayF . x:Atom, res:Atom |
+        evalF((f x), res)
+        |- twoWayF((pair res x));
+
+      EvalSame . x:Atom |- evalSame((same x x), (yes));
+      TwoWaySame . u:Atom, res:Atom |
+        evalSame((same u (b)), res)
+        |- twoWaySame((pair res u));
+
+      StoredEdgePC . p:Atom |- storedEdge((edgeAtom p (c)));
+      TwoWayEdge . z:Atom |
+        storedEdge((edgeAtom z z))
+        |- twoWayEdge(z);
+
+      AppRelNil . ys:List |- appRel((nil), ys, ys);
+      AppRelCons . h:Atom, t:List, ys:List, r:List |
+        appRel(t, ys, r)
+        |- appRel((cons h t), ys, (cons h r));
+
+      TwoWayAppLeft . xs:List, zs:List |
+        appRel(xs, (nil), zs)
+        |- twoWayAppLeft(zs, xs);
+      TwoWayAppRight . ys:List, zs:List |
+        appRel((cons (a) (nil)), ys, zs)
+        |- twoWayAppRight(zs, ys);
+
+      -- 3. Two-way two-binder query (both caller and callee contribute unknowns)
+      TwoWayTwoBind . u:Atom, w:Atom, r:Atom |
+        matchClause(
+          (bind ^x.(bind ^y.(rule (pair (pair x y) (pair y (a))) (body (pair x y))))),
+          (pair (pair u (b)) (pair u w)),
+          (body r)
+        )
+        |- twoWayTwoBind((pair r (pair u w)));
+
+      -- 4. Two-way miss (universally refutable for all x, y)
+      TwoWayMiss . x:Atom, y:Atom, res:Atom |
+        evalF((f (pair x y)), res)
+        |- twoWayMiss(res);
+
+      -- 5. Binder-free reversed hop (open premise edge(y, z) comes first)
+      EdgeAB . |- edge((a), (b));
+      EdgeBC . |- edge((b), (c));
+      RevHop . x:Atom, y:Atom, z:Atom |
+        edge(y, z), edge(x, y)
+        |- revHop(x, z);
+
+      -- 6a. Unused unknown dropped
+      ConstOk . x:Atom |- constOk(x, (ok));
+      CallConstOk . u:Atom, r:Atom |
+        constOk(u, r)
+        |- callConstOk(r);
+
+      FstPair . x:Atom, y:Atom |- fstPair((pair x y), x);
+      CallFstPair . u:Atom, r:Atom |
+        fstPair((pair (a) u), r)
+        |- callFstPair(r);
+      CallFstPairReuse . u:Atom, r:Atom |
+        fstPair((pair (a) u), r), edge(u, (b))
+        |- callFstPairReuse((pair r u));
+
+      -- 6b. Surviving unknown returned in output
+      SwapPair . x:Atom, y:Atom |- swapPair((pair x y), (pair y x));
+      SwapOpenBind . u:Atom |
+        swapPair((pair u (a)), (pair (a) (b)))
+        |- swapOpenBind(u);
+      SwapOpenDrop . u:Atom, s:Atom, r:Atom |
+        swapPair((pair u (a)), s), fstPair(s, r)
+        |- swapOpenDrop(r);
+      MatchOpenSurvive . u:Atom |
+        matchClause(
+          (bind ^x.(rule (pair x (a)) (body (pair (b) x)))),
+          (pair u (a)),
+          (body (pair (b) (c)))
+        )
+        |- matchOpenSurvive(u);
+
+      -- 7. Multiple answers with distinct bindings for the unknown
+      PickA . |- pick((a), (one));
+      PickB . |- pick((b), (two));
+      TwoAnswersPair . u:Atom, r:Atom |
+        pick(u, r)
+        |- twoAnswersPair((pair u r));
+
+      ColorA . |- color((a), (ok));
+      ColorB . |- color((b), (ok));
+      SameOutTwoBindings . u:Atom |
+        color(u, (ok))
+        |- sameOutTwoBindings(u);
+
+      -- 8. Infinite answer streams
+      NatZ . |- nat((z));
+      NatS . n:Nat | nat(n) |- nat((s n));
+      AnyNat . n:Nat | nat(n) |- anyNat(n);
+      OpenApp . xs:List, ys:List, zs:List |
+        appRel(xs, ys, zs)
+        |- openApp(xs, ys, zs);
+    }
+  }
+  theory OpenInputs()
+}

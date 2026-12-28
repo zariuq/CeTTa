@@ -109,7 +109,7 @@ copy_predicate_clauses(From, To) :-
     ),
     (   Copies = static(Static) -> not_copied(permission_error(modify, static_procedure, Static))
     ;   Arity =\= ToArity -> not_copied(domain_error(predicate_of_arity(Arity), Module:Name/ToArity))
-    ;   Copies == new -> dynamic(Module:Name/Arity)
+    ;   Copies == new -> retractall(Module:Head)            % now it is dynamic
     ;   true
     ),
     catch(findall(FromHead-Body, clause(FromModule:FromHead, Body), Clauses),

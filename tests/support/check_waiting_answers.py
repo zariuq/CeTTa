@@ -51,9 +51,17 @@ def with_each(found):
     return " ".join(f"(got ({found} {n}))" for n in (1, 2, 3))
 
 
-# A question that asks for two patterns at once, after it has written to where it reads.
-JOIN = "\n".join(f"!(add-atom &log ({row}))" for row in ("who 7", "who 8", "grant 7")) + "\n" + asks(
-    "(let $_ (add-atom &log (who 9)) (let $n (collapse (match &log (, (who $x) (grant $x)) $x)) (let $y (three) ($n $y))))")[0]
+def joined(pattern):
+    """Write who 9 before asking for the grants of those present."""
+    rows = "\n".join(f"!(add-atom &log ({row}))" for row in ("who 7", "who 8", "grant 7"))
+    return rows + "\n" + asks(
+        f"(let $_ (add-atom &log (who 9)) (let $n (collapse (match &log {pattern} $x)) (let $y (three) ($n $y))))")[0]
+
+
+# The second leg asks for grants 7, 8 and 9, including the two missing grants.
+# An independent last leg also reads every grant, including one for nobody here.
+JOIN = joined("(, (who $x) (grant $x))")
+ALL_GRANTS = joined("(, (who $x) (grant $x) (grant $any))")
 FIRST = "(got ((7) 1))"
 # What is defined, the transform, and its answers.
 CASES = {
@@ -235,13 +243,15 @@ CASES = {
         "(let $n (superpose (" + " ".join(map(str, range(40))) + ")) (after $n))", " ".join(["1"] * 40)),
     **{f"a join, and who asks {what}": (
         JOIN, f"(let $x (transform &s (let $y (q)) (got $y)) (let $_ ({act}) $x))", wanted) for what, act, wanted in (
-            ("adds a grant", "add-atom &log (grant 99)", FIRST),
+            ("adds a grant that nobody has asked for", "add-atom &log (grant 99)", with_each("(7)")),
             ("adds one for whom it had found", "add-atom &log (grant 8)", FIRST),
             ("adds one for whom it had written", "add-atom &log (grant 9)", FIRST),
             ("adds one for anybody", "add-atom &log (grant $any)", FIRST),
             ("removes what it had found", "remove-atom &log (grant 7)", FIRST),
             ("adds somebody", "add-atom &log (who 5)", FIRST),
             ("removes what it had written", "remove-atom &log (who 9)", FIRST))},
+    "a join that also asks for all grants, and who asks adds a grant": (
+        ALL_GRANTS, "(let $x (transform &s (let $y (q)) (got $y)) (let $_ (add-atom &log (grant 99)) $x))", FIRST),
     "who asks wants one": (*(asks("(put &log (a))")[0], "(once (transform &s (let $y (q)) got))"), "got"),
     "who asks wants one in a transaction": (
         *(asks("(put &log (a))")[0], "(transaction (transform &s (let $y (q)) got))"), "got"),
@@ -338,6 +348,114 @@ CASES |= {
         "(transform &s (, (let $_ (add-atom &s (used))) (let $x (match &s (r $z) $z)) (take (r $x))) (got $x))",
         " ".join(f"(got {n})" for n in range(1, 41) for _ in range(2))),
 }
+PAD_LOG = "".join(f"!(add-atom &log (pad {n}))\n" for n in range(60))
+
+
+def join_cases(label, space, rows, query, found, controls, *, pad="", write="&aside", inline=False):
+    """Observed join cases: write to WRITE, query SPACE, then apply each control mutation."""
+    setup = ("!(bind! &aside (new-space))\n" if write == "&aside" else "") + pad + \
+        "".join(f"!(add-atom {space} ({row}))\n" for row in rows)
+    body = f"(let $_ (add-atom {write} (m)) (let $n {query} (let $z (three) ($n $z))))"
+    if inline:
+        definitions, transform = setup.rstrip("\n"), f"(transform &s (let $y {body}) (got $y))"
+    else:
+        defn, transform = asks(body)
+        definitions = setup + defn
+    return {
+        f"a join {label}, and who asks {what}": (
+            definitions, then(transform, f"({act})"),
+            with_each(found) if stands else f"(got ({found} 1))")
+        for what, act, stands in controls
+    }
+
+
+# Written-order dependencies of observed joins across spaces, shapes, and aggregations,
+# writing to a separate space so read checking covers every read on the queried space.
+CASES |= {
+    **join_cases("in &self, reached", "&self", ("who 7", "who 5", "grant 7"),
+                 "(collapse (match &self (, (who $x) (grant $x)) $x))", "(7)", (
+                     ("adds an unreached grant", "add-atom &self (grant 99)", True),
+                     ("adds a reached grant", "add-atom &self (grant 5)", False),
+                     ("removes a who", "remove-atom &self (who 5)", False))),
+    # More bound lookups than the watch's normal threshold for grouping
+    # questions by head. The read checker still sees individual grants.
+    **join_cases("with many reached names", "&log",
+                 ("grant 7", *(f"who {i}" for i in range(80))),
+                 "(collapse (match &log (, (who $x) (grant $x)) $x))", "(7)", (
+                     ("adds an unreached grant", "add-atom &log (grant 99)", True),
+                     ("adds a reached grant", "add-atom &log (grant 71)", False))),
+    **join_cases("in &self, empty second leg", "&self", ("who 7", "who 5"),
+                 "(collapse (match &self (, (who $x) (grant $x)) $x))", "()", (
+                     ("adds an unreached grant", "add-atom &self (grant 99)", True),
+                     ("adds a who", "add-atom &self (who 6)", False))),
+    **join_cases("in &self, unreached second leg", "&self", ("grant 7",),
+                 "(collapse (match &self (, (who $x) (grant $x)) $x))", "()", (
+                     ("adds an unreached grant", "add-atom &self (grant 99)", True),
+                     ("adds a who", "add-atom &self (who 7)", False))),
+    **join_cases("in padded &log, length", "&log", ("who 7", "who 5", "grant 7"),
+                 "(length (collapse (match &log (, (who $x) (grant $x)) $x)))", "1", (
+                     ("adds an unreached grant", "add-atom &log (grant 99)", True),
+                     ("adds a reached grant", "add-atom &log (grant 5)", False)), pad=PAD_LOG),
+    **join_cases("in padded &log, size-atom", "&log", ("who 7", "who 5", "grant 7"),
+                 "(size-atom (collapse (match &log (, (who $x) (grant $x)) $x)))", "1", (
+                     ("adds an unreached grant", "add-atom &log (grant 99)", True),
+                     ("adds a who", "add-atom &log (who 6)", False)), pad=PAD_LOG),
+    **join_cases("with nested comma", "&log", ("who 7", "who 5", "grant 7"),
+                 "(collapse (match &log (, (, (who $x) (grant $x))) $x))", "(7)", (
+                     ("adds noise", "add-atom &log (noise 1)", True),
+                     ("adds an unreached grant", "add-atom &log (grant 99)", True),
+                     ("adds a reached grant", "add-atom &log (grant 5)", False))),
+    **join_cases("with dynamic nested comma", "&log", ("who 7", "who 5", "grant 7"),
+                 "(let $p (quote (, (, (who $x) (grant $x)))) (collapse (match &log $p $x)))", "(7)", (
+                     ("adds noise", "add-atom &log (noise 1)", True),
+                     ("adds an unreached grant", "add-atom &log (grant 99)", True),
+                     ("adds a reached grant", "add-atom &log (grant 5)", False))),
+    **join_cases("with empty comma", "&log", (),
+                 "(collapse (match &log (,) hit))", "(hit)", (
+                     ("adds noise", "add-atom &log (noise 1)", True),)),
+    **join_cases("in &log, empty check", "&log", ("who 5", "grant 7"),
+                 "(== (collapse (match &log (, (who $x) (grant $x)) ok)) ())", "true", (
+                     ("adds an unreached grant", "add-atom &log (grant 99)", True),
+                     ("adds noise", "add-atom &log (noise 1)", True),
+                     ("adds a reached grant", "add-atom &log (grant 5)", False))),
+    **join_cases("in &log, nonzero size-atom", "&log", ("who 5", "grant 7"),
+                 "(!= (size-atom (collapse (match &log (, (who $x) (grant $x)) 1))) 0)", "false", (
+                     ("adds an unreached grant", "add-atom &log (grant 99)", True),
+                     ("adds a reached grant", "add-atom &log (grant 5)", False))),
+    **join_cases("in union, empty check", "&log", ("grant 7",),
+                 "(== (collapse (match &log (| (, (who $x) (grant $x)) (other $x)) ok)) ())", "true", (
+                     ("adds an unreached grant", "add-atom &log (grant 99)", True),
+                     ("adds a matching other", "add-atom &log (other 1)", False),
+                     ("adds a who", "add-atom &log (who 7)", False))),
+    **join_cases("with 3-leg unreached third leg, length", "&log", ("a 1", "c 2"),
+                 "(length (collapse (match &log (, (a $x) (b $x $y) (c $y)) $y)))", "0", (
+                     ("adds an unreached c", "add-atom &log (c 99)", True),
+                     ("adds a reached b", "add-atom &log (b 1 2)", False))),
+    **join_cases("with 3-leg unreached third leg, size-atom", "&log", ("a 1", "c 2"),
+                 "(size-atom (collapse (match &log (, (a $x) (b $x $y) (c $y)) $y)))", "0", (
+                     ("adds an unreached c", "add-atom &log (c 99)", True),
+                     ("adds a reached b", "add-atom &log (b 1 2)", False))),
+    **join_cases("with 3-leg reached, length", "&log", ("a 1", "a 2", "b 1 10", "c 10"),
+                 "(length (collapse (match &log (, (a $x) (b $x $y) (c $y)) $y)))", "1", (
+                     ("adds an unreached c", "add-atom &log (c 99)", True),
+                     ("adds a reached b", "add-atom &log (b 2 10)", False))),
+    **join_cases("in &self, foldall unreached second leg", "&self", ("grant 7",),
+                 "(foldall + (match &self (, (who $x) (grant $x)) $x) 0)", "0", (
+                     ("adds an unreached grant", "add-atom &self (grant 99)", True),
+                     ("adds a who", "add-atom &self (who 7)", False))),
+    **join_cases("in &log, foldall reached", "&log", ("who 7", "who 5", "grant 7"),
+                 "(foldall + (match &log (, (who $x) (grant $x)) $x) 0)", "7", (
+                     ("adds an unreached grant", "add-atom &log (grant 99)", True),
+                     ("adds a reached grant", "add-atom &log (grant 5)", False))),
+    **join_cases("in padded &log, foldall count", "&log", ("who 7", "who 5", "grant 7"),
+                 "(foldall + (match &log (, (who $x) (grant $x)) 1) 0)", "1", (
+                     ("adds an unreached grant", "add-atom &log (grant 99)", True),
+                     ("adds a who", "add-atom &log (who 6)", False)), pad=PAD_LOG),
+    **join_cases("in &self, inline reached", "&self", ("who 7", "who 5", "grant 7"),
+                 "(collapse (match &self (, (who $u) (grant $u)) $u))", "(7)", (
+                     ("adds an unreached grant", "add-atom &self (grant 99)", True),
+                     ("removes a who", "remove-atom &self (who 5)", False)), inline=True),
+}
 # Its cost: so many answers, more than which an engine cannot judge in time that looks for each
 # of them at all that has changed since the question.
 LONG = {
@@ -400,7 +518,10 @@ AGAIN = """(= (q)
      (three)))"""
 OTHERS = {
     "a join, and another branch adds a grant for whom it had written": (JOIN, asks("")[1], FIRST, "(add-atom &log (grant 9))"),
-    "a join, and another branch adds a grant": (JOIN, asks("")[1], FIRST, "(add-atom &log (grant 99))"),
+    "a join, and another branch adds a grant that nobody has asked for": (
+        JOIN, asks("")[1], with_each("(7)"), "(add-atom &log (grant 99))"),
+    "a join that also asks for all grants, and another branch adds a grant": (
+        ALL_GRANTS, asks("")[1], FIRST, "(add-atom &log (grant 99))"),
     "another branch changes that": (*SAW, "(got ((here) 1))", "(add-atom &log (b))"),
     "another branch removes that": (*SAW, "(got ((here) 1))", "(remove-atom &log (b))"),
     # Once the step is done, what it has written is there for others like everything else.
@@ -484,6 +605,8 @@ def run(options, workers, forced, inside, name):
     environment = {k: v for k, v in os.environ.items() if k != "CETTA_TRANSACTION_STEPS"}
     if forced:
         environment["CETTA_TRANSACTION_STEPS"] = "1"
+    if name.startswith("a join"):
+        environment["CETTA_CHECK_READS"] = "1"
     if name in MEANWHILE:
         environment["CETTA_GUARD_STRETCH"] = "20"
     with tempfile.TemporaryDirectory(prefix="cetta-waiting-", dir=os.environ.get("TMPDIR")) as folder:
@@ -502,10 +625,15 @@ def run(options, workers, forced, inside, name):
     said = re.sub(r"\(Error .*OutsideEffectRemains .*(?=\)$)", "broken", said, flags=re.M)
     found = sorted(re.findall(r"^\(answer (.*)\)$", said, re.M))
     left = sorted(re.findall(r"^\(left (.*)\)$", said, re.M))
-    if status == 0 and found == atoms(wanted):
-        return name, left, None
     where = f"in a branch on {workers} threads" if workers else "as a step" if forced else "by itself"
     where += " in a transaction" if inside else ""
+    missing = re.search(r"^unreported reading: .*", said, re.M)
+    if missing:
+        extra = "" if status == 0 and found == atoms(wanted) else \
+            f" (wanted {wanted or 'nothing'}, found {' '.join(found) or 'nothing'})"
+        return name, None, f"FAIL: {name}, {where}: {missing[0]}{extra}"
+    if status == 0 and found == atoms(wanted):
+        return name, left, None
     return name, None, f"FAIL: {name}, {where}: status {status}, wanted {wanted or 'nothing'}," \
         f" found {' '.join(found) or 'nothing'}" + ("" if status == 0 else "\n" + said[-1500:])
 

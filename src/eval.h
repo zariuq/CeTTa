@@ -852,6 +852,7 @@ void eval_read_scope_leave(CettaEvalReadScope *scope);
 void eval_note_space_write(Space *space, uint64_t before) __attribute__((weak));
 void eval_note_space_change(Space *space, const SpaceChange *change) __attribute__((weak));
 void eval_note_space_end(const Space *space) __attribute__((weak));
+void eval_note_prime_control_space_end(const Space *space) __attribute__((weak));
 /* The code that runs has done something that no change of a space or a state
  * tells. */
 void eval_note_act(void) __attribute__((weak));
@@ -1039,6 +1040,18 @@ bool eval_payload_transactional(void);
  * semantics. Prime preserves its authored ownership and freshens owned names;
  * opening does not execute the code or grant permission to execute it. */
 Atom *eval_open_payload_code(Arena *arena, Atom *quoted);
+/* A payload's named states: those it writes stay in REGISTRY, its own, and
+ * any other it reads as the program around it does, whose registry is
+ * OUTSIDE. */
+typedef struct EvalPayloadStates {
+    Registry *registry;
+    Registry *outside;
+    Registry *worker;
+    struct EvalPayloadStates *outer;
+} EvalPayloadStates;
+void eval_payload_states_enter(EvalPayloadStates *states, Registry *registry,
+                               Registry *outside);
+void eval_payload_states_leave(EvalPayloadStates *states);
 uint64_t eval_set_payload_owner_epoch(uint64_t epoch);
 uint64_t eval_payload_owner_epoch(void);
 uint64_t eval_next_payload_owner_epoch(void);

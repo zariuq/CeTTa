@@ -50,16 +50,32 @@ def nameless(text, names=()):
     return f"({' '.join(nameless(part, names) for part in inside)})"
 
 
+def output_widths(declarations):
+    """The compact session protocol omits outputs already fixed by a call."""
+    widths = {}
+    for form in declarations:
+        if not form.startswith("(mode "):
+            continue
+        _, head, *clauses = parts(form)
+        for clause in clauses:
+            if clause.startswith("(out "):
+                widths[head] = len(parts(clause)) - 1
+    return widths
+
+
 class Question:
     """(query J ARG ...) or (query (J ARG ...)), and what a session is asked for it."""
 
-    def __init__(self, form):
+    def __init__(self, form, widths=None):
         asked = parts(form)[1:]
-        name, *arguments = parts(asked[0]) if len(asked) == 1 and asked[0][0] == "(" else asked
+        full = len(asked) == 1 and asked[0][0] == "("
+        name, *arguments = parts(asked[0]) if full else asked
         given = [argument for argument in arguments if argument.startswith("(out ")]
         self.outputs = parts(given[0])[1:] if given else []
         self.judgment = name.strip('"')
         self.command = f"(ask t ({' '.join([name, *(a for a in arguments if a not in given), *self.outputs])}))"
+        if full and widths and widths.get(name):
+            self.outputs = arguments[-widths[name]:]
 
 
 class Answers:
@@ -98,6 +114,13 @@ class Answers:
         _, _, first, *entries = parts(table)
         for number, entry in enumerate(entries, int(first)):
             self.entries[number] = entry
+        if answers and parts(answers[0])[:1] == ["open"]:
+            scoped = []
+            for number, answer in enumerate(answers, 1):
+                tag, *fields = parts(answer)
+                assert tag == "open" and len(fields) >= 2 and fields[1].startswith("(instance "), answer
+                scoped.append(f"(answer {question.judgment} {' '.join(fields)} (evidence {number}))")
+            return [*scoped, f"(queried {question.judgment} {verdict})"]
         found = [" ".join(self.term(int(number)) for number in parts(answer)) for answer in answers]
         if verdict == "answered" and not found:  # it has left nothing open
             found = [" ".join(question.outputs)]
@@ -108,7 +131,8 @@ class Answers:
 def main():
     text = Path(sys.argv[-1]).read_text()
     found = forms(text)
-    questions = [Question(form) for form in found if form.startswith("(query ")]
+    widths = output_widths(found)
+    questions = [Question(form, widths) for form in found if form.startswith("(query ")]
     with tempfile.TemporaryDirectory() as folder:
         page, commands = Path(folder) / "page.tcalc", Path(folder) / "commands"
         if any(form.startswith(OTHERS) for form in found):

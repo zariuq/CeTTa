@@ -1,7 +1,7 @@
 /* tcalc_rulebase.c - a rule base exported from the C engine's tables (one atom per declaration:
  * (rule ID NAME (holes ...) (take ...) (keep ...) (tell ...) (neq ...) (absent ...) (count ...)
  *  (op ...) (guard ...) (fresh ...) (inputs ...) (birth B) (make ...)), (fact ID SPACE TERM), and
- * declarations) written as tcalc@0.1 rules and atoms.
+ * declarations) written as tcalc rules and atoms.
  *
  *   tcalc_rulebase RULES-FILE > PROGRAM.tcalc
  *
@@ -9,10 +9,10 @@
  * A rule rID reads its keeps, takes its takes, tells its equations, asks its absent and count queries
  * and makes its makes, each in its space; its holes are its variables ($hN as written).  The holes a
  * caller binds (inputs) are listed as "; inputs rID $hI ...", for a driver that fires the rule at a
- * named selection with those holes bound.  Hole sorts are not read: tcalc@0.1 matches untyped, so a
+ * named selection with those holes bound.  Hole sorts are not read: tcalc matches untyped, so a
  * rule means the same only while every atom is well sorted.
  *
- * A rule using a form tcalc@0.1 does not have is not written; it is listed as "; refused rID REASON"
+ * A rule using a form tcalc does not have is not written; it is listed as "; refused rID REASON"
  * and counted on stderr: disequations (neq), sealed operations (op) and guards (guard), a minted fresh
  * name (fresh $hN), a bound hole with an avoid set, a birth other than 0.  Declarations (sort-def,
  * con, fresh-name, protect, seal, unset) are the engine's and are listed as comments.
@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
     fclose(f);
     at = text;
     size_t written = 0, refused = 0, count[NREASONS] = {0}, facts = 0;
-    printf("; a rule base read for tcalc@0.1: atoms (at sSPACE TERM), holes as variables\n");
+    printf("; a rule base read for tcalc: atoms (at sSPACE TERM), holes as variables\n");
     for (Sx *x; (x = read_sx());) {
         if (head(x, "rule") && x->n >= 4) {
             const char *id = x->item[1]->atom ? x->item[1]->atom : "?";

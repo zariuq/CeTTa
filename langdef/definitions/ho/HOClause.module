@@ -1,0 +1,518 @@
+-- Reusable higher-order nominal unification, dereferencing, clause matching with
+-- bound-variable elimination, and deterministic 2-rule nu-GC.
+--
+-- Pure nominal `Var` sort (`var(Var) : Atom`) with zero string variable names,
+-- Prolog-style acyclic `Bindings` with occurs check, proper/improper list unification
+-- (`expr` / `consCell`), CBV value coercion (`aLit`), clause matching (`matchClause` /
+-- `matchEntryClause`), structural substitution, and deterministic 2-rule nu-GC.
+Module HOClause {
+  Theory Clauses() {
+    Types {
+      Var; Name; Value; Atom; Atoms;
+      Body; Clause; ConjClause; Entry; Answer;
+      AtomTag; Bindings; LookupRes; MaybeBindings; OccursRes; PairKind; MatchRes;
+    }
+    Terms {
+      sym . n:Name |- "sym" n : Atom;
+      var . v:Var |- "var" v : Atom;
+      val . k:Value |- "val" k : Atom;
+      expr . xs:Atoms |- "expr" xs : Atom;
+      consCell . hd:Atom, tl:Atom |- "consCell" hd tl : Atom;
+      aLit . a:Atom |- "aLit" a : Atom;
+
+      aNil . |- "aNil" : Atoms;
+      aCons . x:Atom, xs:Atoms |- "aCons" x xs : Atoms;
+
+      body . a:Atom |- "body" a : Body;
+      bodyFresh . ^y.b:[Var -> Body] |- "bodyFresh" b : Body;
+
+      rule . pat:Atom, rhs:Body |- "rule" pat rhs : Clause;
+      bind . ^x.c:[Atom -> Clause] |- "bind" c : Clause;
+
+      cDone . rhs:Atom |- "cDone" rhs : ConjClause;
+      cGoal . pat:Atom, rest:ConjClause |- "cGoal" pat rest : ConjClause;
+      cBind . ^x.c:[Atom -> ConjClause] |- "cBind" c : ConjClause;
+
+      item . a:Atom |- "item" a : Entry;
+      itemBind . ^x.e:[Var -> Entry] |- "itemBind" e : Entry;
+
+      ansVal . a:Atom |- "ansVal" a : Answer;
+      ansFresh . ^y.a:[Var -> Answer] |- "ansFresh" a : Answer;
+
+      tgSym . |- "tgSym" : AtomTag;
+      tgVar . |- "tgVar" : AtomTag;
+      tgVal . |- "tgVal" : AtomTag;
+      tgExpr . |- "tgExpr" : AtomTag;
+      tgCons . |- "tgCons" : AtomTag;
+      tgLit . |- "tgLit" : AtomTag;
+      tgBinder . |- "tgBinder" : AtomTag;
+
+      bNil . |- "bNil" : Bindings;
+      bCons . v:Var, a:Atom, rest:Bindings |- "bCons" v a rest : Bindings;
+
+      luNone . |- "luNone" : LookupRes;
+      luSome . a:Atom |- "luSome" a : LookupRes;
+
+      mbNone . |- "mbNone" : MaybeBindings;
+      mbSome . b:Bindings |- "mbSome" b : MaybeBindings;
+
+      occNo . |- "occNo" : OccursRes;
+      occYes . |- "occYes" : OccursRes;
+
+      pkVarVar . |- "pkVarVar" : PairKind;
+      pkVarLeft . |- "pkVarLeft" : PairKind;
+      pkVarRight . |- "pkVarRight" : PairKind;
+      pkSame . |- "pkSame" : PairKind;
+      pkConsExpr . |- "pkConsExpr" : PairKind;
+      pkExprCons . |- "pkExprCons" : PairKind;
+      pkDiff . |- "pkDiff" : PairKind;
+
+      mrNone . |- "mrNone" : MatchRes;
+      mrFresh . ^y.r:[Var -> MatchRes] |- "mrFresh" r : MatchRes;
+      mrOk . b:Bindings, bd:Body |- "mrOk" b bd : MatchRes;
+    }
+    Judgments {
+      -- Local hypotheses tagging bound Atom placeholders:
+      -- `binderVar` = bound outside current occurs check (blocks capture);
+      -- `localBinder` = bound inside current occurs check (safe, no capture).
+      binderVar(Atom);
+      localBinder(Atom);
+      nonExpr(Atom);
+      atomTag(Atom) -> (AtomTag);
+      different(Atom, Atom);
+      distinct(Name, Name);
+
+      -- Bindings lookup, head walk, occurs check, and two-way unification
+      lookupVar(Bindings, Var) -> (LookupRes);
+      walk(Bindings, Atom) -> (Atom);
+      walkStep(LookupRes, Bindings, Var) -> (Atom);
+
+      occursIn(Var, Bindings, Atom) -> (OccursRes);
+      occursWalked(Var, Bindings, Atom) -> (OccursRes);
+      occursInList(Var, Bindings, Atoms) -> (OccursRes);
+      occursNext(OccursRes, Var, Bindings, Atom) -> (OccursRes);
+      occursListNext(OccursRes, Var, Bindings, Atoms) -> (OccursRes);
+      bindIfNoOccurs(OccursRes, Var, Atom, Bindings) -> (MaybeBindings);
+
+      unifyPairKind(AtomTag, AtomTag) -> (PairKind);
+      unify(Atom, Atom, Bindings) -> (MaybeBindings);
+      unifyByKind(PairKind, Atom, Atom, Bindings) -> (MaybeBindings);
+      unifyVarVar(Var, Var, Bindings) -> (MaybeBindings);
+      unifySame(Atom, Atom, Bindings) -> (MaybeBindings);
+      unifyConsExpr(Atom, Atom, Atoms, Bindings) -> (MaybeBindings);
+      unifyExprCons(Atoms, Atom, Atom, Bindings) -> (MaybeBindings);
+      unifyList(Atoms, Atoms, Bindings) -> (MaybeBindings);
+      unifyListNext(MaybeBindings, Atoms, Atoms) -> (MaybeBindings);
+      unifyThen(MaybeBindings, Atom, Atom) -> (MaybeBindings);
+
+      -- Full dereferencing with consCell normalization
+      mkCons(Atom, Atom) -> (Atom);
+      derefAtom(Bindings, Atom) -> (Atom);
+      derefLookup(LookupRes, Bindings, Var) -> (Atom);
+      derefAtoms(Bindings, Atoms) -> (Atoms);
+      derefBody(Bindings, Body) -> (Body);
+      derefClause(Bindings, Clause) -> (Clause);
+      derefConj(Bindings, ConjClause) -> (ConjClause);
+
+      -- Nominal variable substitution & CBV value coercion
+      wrapVal(Atom) -> (Atom);
+      stripLitTop(Atom) -> (Atom);
+      stripLit(Atom) -> (Atom);
+      stripLitAtoms(Atoms) -> (Atoms);
+      stripLitBody(Body) -> (Body);
+      stripLitClause(Clause) -> (Clause);
+      stripLitConj(ConjClause) -> (ConjClause);
+
+      substVarAtom(Var, Atom, Atom) -> (Atom);
+      substVarAtoms(Var, Atom, Atoms) -> (Atoms);
+      substVarBody(Var, Atom, Body) -> (Body);
+      substVarClause(Var, Atom, Clause) -> (Clause);
+      substVarConj(Var, Atom, ConjClause) -> (ConjClause);
+      substEntryVar(Var, Atom, Entry) -> (Entry);
+
+      -- Bound-variable elimination & two-way clause/entry matching
+      elimVarBindings(Var, Atom, Bindings) -> (Bindings);
+      elimMatchRes(Var, MatchRes) -> (MatchRes);
+      elimMatchOk(LookupRes, Var, Bindings, Body) -> (MatchRes);
+      closeMatchRes(Var -> MatchRes) -> (MatchRes);
+      mkMatchRes(MaybeBindings, Body) -> (MatchRes);
+      matchClause(Clause, Atom, Bindings) -> (MatchRes);
+      matchEntryClause(Entry, Clause, Bindings) -> (MatchRes);
+
+      -- Deterministic 2-rule nu-GC for escaping fresh variables
+      closeFresh(Var -> Answer) -> (Answer);
+    }
+    Inferences {
+      -- ── Structural disequality & classification ─────────────────────────
+      DifferentAtom . a:Atom, b:Atom | [Atom] a /= b |- different(a, b);
+      DistinctName . a:Name, b:Name | [Name] a /= b |- distinct(a, b);
+
+      NonExprSym . n:Name |- nonExpr((sym n));
+      NonExprVar . v:Var |- nonExpr((var v));
+      NonExprVal . k:Value |- nonExpr((val k));
+      NonExprCons . h:Atom, t:Atom |- nonExpr((consCell h t));
+      NonExprLit . a:Atom |- nonExpr((aLit a));
+      NonExprBinder . b:Atom | binderVar(b) |- nonExpr(b);
+
+      TagSym . n:Name |- atomTag((sym n), (tgSym));
+      TagVar . v:Var |- atomTag((var v), (tgVar));
+      TagVal . k:Value |- atomTag((val k), (tgVal));
+      TagExpr . xs:Atoms |- atomTag((expr xs), (tgExpr));
+      TagCons . h:Atom, t:Atom |- atomTag((consCell h t), (tgCons));
+      TagLit . a:Atom |- atomTag((aLit a), (tgLit));
+      TagBinder . b:Atom | binderVar(b) |- atomTag(b, (tgBinder));
+
+      -- ── Bindings lookup & head walk ─────────────────────────────────────
+      LookupNil . v:Var |- lookupVar((bNil), v, (luNone));
+      LookupHit . v:Var, a:Atom, rest:Bindings |- lookupVar((bCons v a rest), v, (luSome a));
+      LookupMiss . w:Var, a:Atom, rest:Bindings, v:Var, out:LookupRes |
+        [Var] w /= v, lookupVar(rest, v, out)
+        |- lookupVar((bCons w a rest), v, out);
+
+      WalkVarNil . v:Var |- walk((bNil), (var v), (var v));
+      WalkVarCons . w:Var, a:Atom, rest:Bindings, v:Var, lu:LookupRes, out:Atom |
+        lookupVar((bCons w a rest), v, lu), walkStep(lu, (bCons w a rest), v, out)
+        |- walk((bCons w a rest), (var v), out);
+      WalkStepNone . b:Bindings, v:Var |- walkStep((luNone), b, v, (var v));
+      WalkStepSome . a:Atom, b:Bindings, v:Var, out:Atom |
+        walk(b, a, out) |- walkStep((luSome a), b, v, out);
+      WalkSym . b:Bindings, n:Name |- walk(b, (sym n), (sym n));
+      WalkVal . b:Bindings, k:Value |- walk(b, (val k), (val k));
+      WalkExpr . b:Bindings, xs:Atoms |- walk(b, (expr xs), (expr xs));
+      WalkCons . b:Bindings, h:Atom, t:Atom |- walk(b, (consCell h t), (consCell h t));
+      WalkLit . b:Bindings, a:Atom, out:Atom | walk(b, a, out) |- walk(b, (aLit a), out);
+      WalkBinder . b:Bindings, x:Atom | binderVar(x) |- walk(b, x, x);
+      WalkLocal . b:Bindings, x:Atom | localBinder(x) |- walk(b, x, x);
+
+      -- ── Occurs check (single-clause entry; blocks binderVar capture) ────
+      OccursIn . v:Var, b:Bindings, a:Atom, wa:Atom, out:OccursRes |
+        walk(b, a, wa), occursWalked(v, b, wa, out)
+        |- occursIn(v, b, a, out);
+
+      OccursWalkedHit . v:Var, b:Bindings |- occursWalked(v, b, (var v), (occYes));
+      OccursWalkedDiffVar . v:Var, b:Bindings, w:Var |
+        [Var] w /= v |- occursWalked(v, b, (var w), (occNo));
+      OccursWalkedSym . v:Var, b:Bindings, n:Name |- occursWalked(v, b, (sym n), (occNo));
+      OccursWalkedVal . v:Var, b:Bindings, k:Value |- occursWalked(v, b, (val k), (occNo));
+      OccursWalkedBinder . v:Var, b:Bindings, x:Atom |
+        binderVar(x) |- occursWalked(v, b, x, (occYes));
+      OccursWalkedLocal . v:Var, b:Bindings, x:Atom |
+        localBinder(x) |- occursWalked(v, b, x, (occNo));
+      OccursWalkedExpr . v:Var, b:Bindings, xs:Atoms, out:OccursRes |
+        occursInList(v, b, xs, out) |- occursWalked(v, b, (expr xs), out);
+      OccursWalkedCons . v:Var, b:Bindings, h:Atom, t:Atom, r1:OccursRes, out:OccursRes |
+        occursIn(v, b, h, r1), occursNext(r1, v, b, t, out)
+        |- occursWalked(v, b, (consCell h t), out);
+
+      OccursListNil . v:Var, b:Bindings |- occursInList(v, b, (aNil), (occNo));
+      OccursListCons . v:Var, b:Bindings, x:Atom, xs:Atoms, r1:OccursRes, out:OccursRes |
+        occursIn(v, b, x, r1), occursListNext(r1, v, b, xs, out)
+        |- occursInList(v, b, (aCons x xs), out);
+
+      OccursNextYes . v:Var, b:Bindings, t:Atom |- occursNext((occYes), v, b, t, (occYes));
+      OccursNextNo . v:Var, b:Bindings, t:Atom, out:OccursRes |
+        occursIn(v, b, t, out) |- occursNext((occNo), v, b, t, out);
+
+      OccursListNextYes . v:Var, b:Bindings, xs:Atoms |- occursListNext((occYes), v, b, xs, (occYes));
+      OccursListNextNo . v:Var, b:Bindings, xs:Atoms, out:OccursRes |
+        occursInList(v, b, xs, out) |- occursListNext((occNo), v, b, xs, out);
+
+      BindNoOccurs . v:Var, a:Atom, b:Bindings |-
+        bindIfNoOccurs((occNo), v, a, b, (mbSome (bCons v a b)));
+      BindYesOccurs . v:Var, a:Atom, b:Bindings |-
+        bindIfNoOccurs((occYes), v, a, b, (mbNone));
+
+      -- ── Two-way unification (strictly tag-partitioned, zero overlap) ────
+      PairKindVarVar . |- unifyPairKind((tgVar), (tgVar), (pkVarVar));
+      PairKindVarLeft . t2:AtomTag | [AtomTag] t2 /= (tgVar)
+        |- unifyPairKind((tgVar), t2, (pkVarLeft));
+      PairKindVarRight . t1:AtomTag | [AtomTag] t1 /= (tgVar)
+        |- unifyPairKind(t1, (tgVar), (pkVarRight));
+      PairKindSame . t:AtomTag | [AtomTag] t /= (tgVar)
+        |- unifyPairKind(t, t, (pkSame));
+      PairKindConsExpr . |- unifyPairKind((tgCons), (tgExpr), (pkConsExpr));
+      PairKindExprCons . |- unifyPairKind((tgExpr), (tgCons), (pkExprCons));
+      PairKindDiffOther . t1:AtomTag, t2:AtomTag |
+        [AtomTag] t1 /= t2, [AtomTag] t1 /= (tgVar), [AtomTag] t2 /= (tgVar),
+        [AtomTag] t1 /= (tgCons), [AtomTag] t1 /= (tgExpr)
+        |- unifyPairKind(t1, t2, (pkDiff));
+      PairKindDiffCons . t2:AtomTag |
+        [AtomTag] t2 /= (tgVar), [AtomTag] t2 /= (tgCons), [AtomTag] t2 /= (tgExpr)
+        |- unifyPairKind((tgCons), t2, (pkDiff));
+      PairKindDiffExpr . t2:AtomTag |
+        [AtomTag] t2 /= (tgVar), [AtomTag] t2 /= (tgExpr), [AtomTag] t2 /= (tgCons)
+        |- unifyPairKind((tgExpr), t2, (pkDiff));
+
+      Unify . a:Atom, c:Atom, b:Bindings, a1:Atom, c1:Atom, t1:AtomTag, t2:AtomTag, pk:PairKind, out:MaybeBindings |
+        walk(b, a, a1), walk(b, c, c1), atomTag(a1, t1), atomTag(c1, t2),
+        unifyPairKind(t1, t2, pk), unifyByKind(pk, a1, c1, b, out)
+        |- unify(a, c, b, out);
+
+      UnifyByKindVarVar . v:Var, w:Var, b:Bindings, out:MaybeBindings |
+        unifyVarVar(v, w, b, out)
+        |- unifyByKind((pkVarVar), (var v), (var w), b, out);
+      UnifyByKindVarLeft . v:Var, c:Atom, b:Bindings, occ:OccursRes, out:MaybeBindings |
+        occursWalked(v, b, c, occ), bindIfNoOccurs(occ, v, c, b, out)
+        |- unifyByKind((pkVarLeft), (var v), c, b, out);
+      UnifyByKindVarRight . a:Atom, w:Var, b:Bindings, occ:OccursRes, out:MaybeBindings |
+        occursWalked(w, b, a, occ), bindIfNoOccurs(occ, w, a, b, out)
+        |- unifyByKind((pkVarRight), a, (var w), b, out);
+      UnifyByKindSame . a:Atom, c:Atom, b:Bindings, out:MaybeBindings |
+        unifySame(a, c, b, out) |- unifyByKind((pkSame), a, c, b, out);
+      UnifyByKindConsExpr . h:Atom, t:Atom, ys:Atoms, b:Bindings, out:MaybeBindings |
+        unifyConsExpr(h, t, ys, b, out)
+        |- unifyByKind((pkConsExpr), (consCell h t), (expr ys), b, out);
+      UnifyByKindExprCons . xs:Atoms, h:Atom, t:Atom, b:Bindings, out:MaybeBindings |
+        unifyExprCons(xs, h, t, b, out)
+        |- unifyByKind((pkExprCons), (expr xs), (consCell h t), b, out);
+      UnifyByKindDiff . a:Atom, c:Atom, b:Bindings |-
+        unifyByKind((pkDiff), a, c, b, (mbNone));
+
+      UnifyVarVarSame . v:Var, b:Bindings |- unifyVarVar(v, v, b, (mbSome b));
+      UnifyVarVarDiff . v:Var, w:Var, b:Bindings |
+        [Var] v /= w |- unifyVarVar(v, w, b, (mbSome (bCons v (var w) b)));
+
+      UnifySameSymEq . n:Name, b:Bindings |- unifySame((sym n), (sym n), b, (mbSome b));
+      UnifySameSymNeq . n1:Name, n2:Name, b:Bindings |
+        [Name] n1 /= n2 |- unifySame((sym n1), (sym n2), b, (mbNone));
+      UnifySameValEq . k:Value, b:Bindings |- unifySame((val k), (val k), b, (mbSome b));
+      UnifySameValNeq . k1:Value, k2:Value, b:Bindings |
+        [Value] k1 /= k2 |- unifySame((val k1), (val k2), b, (mbNone));
+      UnifySameExpr . xs:Atoms, ys:Atoms, b:Bindings, out:MaybeBindings |
+        unifyList(xs, ys, b, out) |- unifySame((expr xs), (expr ys), b, out);
+      UnifySameCons . h1:Atom, t1:Atom, h2:Atom, t2:Atom, b:Bindings, mb1:MaybeBindings, out:MaybeBindings |
+        unify(h1, h2, b, mb1), unifyThen(mb1, t1, t2, out)
+        |- unifySame((consCell h1 t1), (consCell h2 t2), b, out);
+      UnifySameBinderEq . x:Atom, b:Bindings |
+        binderVar(x) |- unifySame(x, x, b, (mbSome b));
+      UnifySameBinderNeq . x:Atom, y:Atom, b:Bindings |
+        binderVar(x), binderVar(y), [Atom] x /= y |- unifySame(x, y, b, (mbNone));
+
+      UnifyConsExprNil . h:Atom, t:Atom, b:Bindings |-
+        unifyConsExpr(h, t, (aNil), b, (mbNone));
+      UnifyConsExprCons . h:Atom, t:Atom, y:Atom, ys:Atoms, b:Bindings, mb1:MaybeBindings, out:MaybeBindings |
+        unify(h, y, b, mb1), unifyThen(mb1, t, (expr ys), out)
+        |- unifyConsExpr(h, t, (aCons y ys), b, out);
+
+      UnifyExprConsNil . h:Atom, t:Atom, b:Bindings |-
+        unifyExprCons((aNil), h, t, b, (mbNone));
+      UnifyExprConsCons . x:Atom, xs:Atoms, h:Atom, t:Atom, b:Bindings, mb1:MaybeBindings, out:MaybeBindings |
+        unify(x, h, b, mb1), unifyThen(mb1, (expr xs), t, out)
+        |- unifyExprCons((aCons x xs), h, t, b, out);
+
+      UnifyListNilNil . b:Bindings |- unifyList((aNil), (aNil), b, (mbSome b));
+      UnifyListNilCons . y:Atom, ys:Atoms, b:Bindings |- unifyList((aNil), (aCons y ys), b, (mbNone));
+      UnifyListConsNil . x:Atom, xs:Atoms, b:Bindings |- unifyList((aCons x xs), (aNil), b, (mbNone));
+      UnifyListConsCons . x:Atom, xs:Atoms, y:Atom, ys:Atoms, b:Bindings, mb1:MaybeBindings, out:MaybeBindings |
+        unify(x, y, b, mb1), unifyListNext(mb1, xs, ys, out)
+        |- unifyList((aCons x xs), (aCons y ys), b, out);
+
+      UnifyListNextNone . xs:Atoms, ys:Atoms |- unifyListNext((mbNone), xs, ys, (mbNone));
+      UnifyListNextSome . b1:Bindings, xs:Atoms, ys:Atoms, out:MaybeBindings |
+        unifyList(xs, ys, b1, out) |- unifyListNext((mbSome b1), xs, ys, out);
+
+      UnifyThenNone . a:Atom, c:Atom |- unifyThen((mbNone), a, c, (mbNone));
+      UnifyThenSome . b1:Bindings, a:Atom, c:Atom, out:MaybeBindings |
+        unify(a, c, b1, out) |- unifyThen((mbSome b1), a, c, out);
+
+      -- ── Full dereferencing with consCell normalization ──────────────────
+      MkConsExpr . h:Atom, ts:Atoms |- mkCons(h, (expr ts), (expr (aCons h ts)));
+      MkConsOther . h:Atom, t:Atom | nonExpr(t) |- mkCons(h, t, (consCell h t));
+
+      DerefSym . b:Bindings, n:Name |- derefAtom(b, (sym n), (sym n));
+      DerefVal . b:Bindings, k:Value |- derefAtom(b, (val k), (val k));
+      DerefBinder . b:Bindings, x:Atom | binderVar(x) |- derefAtom(b, x, x);
+      DerefVar . b:Bindings, v:Var, lu:LookupRes, out:Atom |
+        lookupVar(b, v, lu), derefLookup(lu, b, v, out)
+        |- derefAtom(b, (var v), out);
+      DerefLookupNone . b:Bindings, v:Var |- derefLookup((luNone), b, v, (var v));
+      DerefLookupSome . a:Atom, b:Bindings, v:Var, out:Atom |
+        derefAtom(b, a, out) |- derefLookup((luSome a), b, v, out);
+      DerefExpr . b:Bindings, xs:Atoms, ys:Atoms |
+        derefAtoms(b, xs, ys) |- derefAtom(b, (expr xs), (expr ys));
+      DerefCons . b:Bindings, h:Atom, t:Atom, h2:Atom, t2:Atom, out:Atom |
+        derefAtom(b, h, h2), derefAtom(b, t, t2), mkCons(h2, t2, out)
+        |- derefAtom(b, (consCell h t), out);
+      DerefLit . b:Bindings, a:Atom, out:Atom |
+        derefAtom(b, a, out) |- derefAtom(b, (aLit a), out);
+
+      DerefAtomsNil . b:Bindings |- derefAtoms(b, (aNil), (aNil));
+      DerefAtomsCons . b:Bindings, x:Atom, xs:Atoms, y:Atom, ys:Atoms |
+        derefAtom(b, x, y), derefAtoms(b, xs, ys)
+        |- derefAtoms(b, (aCons x xs), (aCons y ys));
+
+      DerefBodyAtom . b:Bindings, a:Atom, a2:Atom |
+        derefAtom(b, a, a2) |- derefBody(b, (body a), (body a2));
+      DerefBodyFresh . b:Bindings, f:Var -> Body, f2:Var -> Body |
+        fresh y:Var in { derefBody(b, ?f[y], ?f2[y]) }
+        |- derefBody(b, (bodyFresh ^y.?f[y]), (bodyFresh ^y.?f2[y]));
+
+      DerefClauseRule . b:Bindings, p:Atom, p2:Atom, r:Body, r2:Body |
+        derefAtom(b, p, p2), derefBody(b, r, r2)
+        |- derefClause(b, (rule p r), (rule p2 r2));
+      DerefClauseBind . b:Bindings, c:Atom -> Clause, c2:Atom -> Clause |
+        fresh x:Atom with binderVar(x) in { derefClause(b, ?c[x], ?c2[x]) }
+        |- derefClause(b, (bind ^x.?c[x]), (bind ^x.?c2[x]));
+
+      DerefConjDone . b:Bindings, a:Atom, a2:Atom |
+        derefAtom(b, a, a2) |- derefConj(b, (cDone a), (cDone a2));
+      DerefConjGoal . b:Bindings, p:Atom, p2:Atom, rest:ConjClause, rest2:ConjClause |
+        derefAtom(b, p, p2), derefConj(b, rest, rest2)
+        |- derefConj(b, (cGoal p rest), (cGoal p2 rest2));
+      DerefConjBind . b:Bindings, c:Atom -> ConjClause, c2:Atom -> ConjClause |
+        fresh x:Atom with binderVar(x) in { derefConj(b, ?c[x], ?c2[x]) }
+        |- derefConj(b, (cBind ^x.?c[x]), (cBind ^x.?c2[x]));
+
+      -- ── CBV value coercion & literal stripping ──────────────────────────
+      WrapValSym . n:Name |- wrapVal((sym n), (aLit (sym n)));
+      WrapValVar . v:Var |- wrapVal((var v), (var v));
+      WrapValVal . k:Value |- wrapVal((val k), (val k));
+      WrapValExprNil . |- wrapVal((expr (aNil)), (expr (aNil)));
+      WrapValExprCons . x:Atom, xs:Atoms |- wrapVal((expr (aCons x xs)), (aLit (expr (aCons x xs))));
+      WrapValCons . h:Atom, t:Atom |- wrapVal((consCell h t), (aLit (consCell h t)));
+      WrapValLit . a:Atom |- wrapVal((aLit a), (aLit a));
+      WrapValBinder . b:Atom | binderVar(b) |- wrapVal(b, b);
+
+      StripLitTopLit . a:Atom |- stripLitTop((aLit a), a);
+      StripLitTopOther . a:Atom, tg:AtomTag | atomTag(a, tg), [AtomTag] tg /= (tgLit) |- stripLitTop(a, a);
+
+      StripSym . n:Name |- stripLit((sym n), (sym n));
+      StripVar . v:Var |- stripLit((var v), (var v));
+      StripVal . k:Value |- stripLit((val k), (val k));
+      StripBinder . x:Atom | binderVar(x) |- stripLit(x, x);
+      StripLitWrap . a:Atom, a2:Atom | stripLit(a, a2) |- stripLit((aLit a), a2);
+      StripExpr . xs:Atoms, ys:Atoms | stripLitAtoms(xs, ys) |- stripLit((expr xs), (expr ys));
+      StripCons . h:Atom, t:Atom, h2:Atom, t2:Atom |
+        stripLit(h, h2), stripLit(t, t2) |- stripLit((consCell h t), (consCell h2 t2));
+
+      StripAtomsNil . |- stripLitAtoms((aNil), (aNil));
+      StripAtomsCons . x:Atom, xs:Atoms, y:Atom, ys:Atoms |
+        stripLit(x, y), stripLitAtoms(xs, ys) |- stripLitAtoms((aCons x xs), (aCons y ys));
+
+      StripBodyAtom . a:Atom, a2:Atom | stripLit(a, a2) |- stripLitBody((body a), (body a2));
+      StripBodyFresh . f:Var -> Body, f2:Var -> Body |
+        fresh y:Var in { stripLitBody(?f[y], ?f2[y]) }
+        |- stripLitBody((bodyFresh ^y.?f[y]), (bodyFresh ^y.?f2[y]));
+
+      StripClauseRule . p:Atom, p2:Atom, bd:Body, bd2:Body |
+        stripLit(p, p2), stripLitBody(bd, bd2) |- stripLitClause((rule p bd), (rule p2 bd2));
+      StripClauseBind . c:Atom -> Clause, c2:Atom -> Clause |
+        fresh x:Atom with binderVar(x) in { stripLitClause(?c[x], ?c2[x]) }
+        |- stripLitClause((bind ^x.?c[x]), (bind ^x.?c2[x]));
+
+      StripConjDone . a:Atom, a2:Atom | stripLit(a, a2) |- stripLitConj((cDone a), (cDone a2));
+      StripConjGoal . p:Atom, p2:Atom, rest:ConjClause, rest2:ConjClause |
+        stripLit(p, p2), stripLitConj(rest, rest2) |- stripLitConj((cGoal p rest), (cGoal p2 rest2));
+      StripConjBind . c:Atom -> ConjClause, c2:Atom -> ConjClause |
+        fresh x:Atom with binderVar(x) in { stripLitConj(?c[x], ?c2[x]) }
+        |- stripLitConj((cBind ^x.?c[x]), (cBind ^x.?c2[x]));
+
+      -- ── Nominal variable substitution (preserves non-nested aLit) ───────
+      SubstVarSym . z:Var, r:Atom, n:Name |- substVarAtom(z, r, (sym n), (sym n));
+      SubstVarVal . z:Var, r:Atom, k:Value |- substVarAtom(z, r, (val k), (val k));
+      SubstVarBinder . z:Var, r:Atom, b:Atom | binderVar(b) |- substVarAtom(z, r, b, b);
+      SubstVarHit . z:Var, r:Atom |- substVarAtom(z, r, (var z), r);
+      SubstVarMiss . z:Var, r:Atom, w:Var | [Var] w /= z |- substVarAtom(z, r, (var w), (var w));
+      SubstVarExpr . z:Var, r:Atom, xs:Atoms, ys:Atoms |
+        substVarAtoms(z, r, xs, ys) |- substVarAtom(z, r, (expr xs), (expr ys));
+      SubstVarCons . z:Var, r:Atom, h:Atom, t:Atom, h2:Atom, t2:Atom |
+        substVarAtom(z, r, h, h2), substVarAtom(z, r, t, t2)
+        |- substVarAtom(z, r, (consCell h t), (consCell h2 t2));
+      SubstVarLit . z:Var, r:Atom, r0:Atom, a:Atom, a2:Atom |
+        stripLitTop(r, r0), substVarAtom(z, r0, a, a2)
+        |- substVarAtom(z, r, (aLit a), (aLit a2));
+
+      SubstVarListNil . z:Var, r:Atom |- substVarAtoms(z, r, (aNil), (aNil));
+      SubstVarListCons . z:Var, r:Atom, x:Atom, xs:Atoms, y:Atom, ys:Atoms |
+        substVarAtom(z, r, x, y), substVarAtoms(z, r, xs, ys)
+        |- substVarAtoms(z, r, (aCons x xs), (aCons y ys));
+
+      SubstVarBodyAtom . z:Var, r:Atom, a:Atom, a2:Atom |
+        substVarAtom(z, r, a, a2) |- substVarBody(z, r, (body a), (body a2));
+      SubstVarBodyFresh . z:Var, r:Atom, b:Var -> Body, b2:Var -> Body |
+        fresh y:Var in { substVarBody(z, r, ?b[y], ?b2[y]) }
+        |- substVarBody(z, r, (bodyFresh ^y.?b[y]), (bodyFresh ^y.?b2[y]));
+
+      SubstVarClauseRule . z:Var, r:Atom, p:Atom, p2:Atom, b:Body, b2:Body |
+        substVarAtom(z, r, p, p2), substVarBody(z, r, b, b2)
+        |- substVarClause(z, r, (rule p b), (rule p2 b2));
+      SubstVarClauseBind . z:Var, r:Atom, c:Atom -> Clause, c2:Atom -> Clause |
+        fresh x:Atom with binderVar(x) in { substVarClause(z, r, ?c[x], ?c2[x]) }
+        |- substVarClause(z, r, (bind ^x.?c[x]), (bind ^x.?c2[x]));
+
+      SubstVarConjDone . z:Var, r:Atom, a:Atom, a2:Atom |
+        substVarAtom(z, r, a, a2) |- substVarConj(z, r, (cDone a), (cDone a2));
+      SubstVarConjGoal . z:Var, r:Atom, p:Atom, p2:Atom, rest:ConjClause, rest2:ConjClause |
+        substVarAtom(z, r, p, p2), substVarConj(z, r, rest, rest2)
+        |- substVarConj(z, r, (cGoal p rest), (cGoal p2 rest2));
+      SubstVarConjBind . z:Var, r:Atom, c:Atom -> ConjClause, c2:Atom -> ConjClause |
+        fresh x:Atom with binderVar(x) in { substVarConj(z, r, ?c[x], ?c2[x]) }
+        |- substVarConj(z, r, (cBind ^x.?c[x]), (cBind ^x.?c2[x]));
+
+      SubstEntryItem . z:Var, r:Atom, a:Atom, a2:Atom |
+        substVarAtom(z, r, a, a2) |- substEntryVar(z, r, (item a), (item a2));
+      SubstEntryBind . z:Var, r:Atom, e:Var -> Entry, e2:Var -> Entry |
+        fresh w:Var in { substEntryVar(z, r, ?e[w], ?e2[w]) }
+        |- substEntryVar(z, r, (itemBind ^w.?e[w]), (itemBind ^w.?e2[w]));
+
+      -- ── Bound-variable elimination & two-way clause/entry matching ──────
+      ElimBindNil . z:Var, r:Atom |- elimVarBindings(z, r, (bNil), (bNil));
+      ElimBindHit . z:Var, r:Atom, a:Atom, rest:Bindings, b2:Bindings |
+        elimVarBindings(z, r, rest, b2)
+        |- elimVarBindings(z, r, (bCons z a rest), b2);
+      ElimBindMiss . z:Var, r:Atom, w:Var, a:Atom, a2:Atom, rest:Bindings, b2:Bindings |
+        [Var] w /= z, substVarAtom(z, r, a, a2), elimVarBindings(z, r, rest, b2)
+        |- elimVarBindings(z, r, (bCons w a rest), (bCons w a2 b2));
+
+      ElimMrNone . z:Var |- elimMatchRes(z, (mrNone), (mrNone));
+      ElimMrFresh . z:Var, f:Var -> MatchRes, f2:Var -> MatchRes |
+        fresh y:Var in { elimMatchRes(z, ?f[y], ?f2[y]) }
+        |- elimMatchRes(z, (mrFresh ^y.?f[y]), (mrFresh ^y.?f2[y]));
+      ElimMrOk . z:Var, b:Bindings, bd:Body, lu:LookupRes, out:MatchRes |
+        lookupVar(b, z, lu), elimMatchOk(lu, z, b, bd, out)
+        |- elimMatchRes(z, (mrOk b bd), out);
+      ElimMrOkNone . z:Var, b:Bindings, bd:Body |-
+        elimMatchOk((luNone), z, b, bd, (mrOk b bd));
+      ElimMrOkSome . a:Atom, z:Var, b:Bindings, bd:Body, valD:Atom, valW:Atom, b2:Bindings, bd2:Body |
+        derefAtom(b, a, valD), wrapVal(valD, valW),
+        elimVarBindings(z, valD, b, b2), substVarBody(z, valW, bd, bd2)
+        |- elimMatchOk((luSome a), z, b, bd, (mrOk b2 bd2));
+
+      CloseMatchDrop . r:MatchRes |- closeMatchRes(^z.r, r);
+      CloseMatchKeep . f:Var -> MatchRes |
+        fresh a:Var in { fresh b:Var in { [MatchRes] ?f[a] /= ?f[b] } }
+        |- closeMatchRes(^z.?f[z], (mrFresh ^z.?f[z]));
+
+      MkMatchNone . bd:Body |- mkMatchRes((mbNone), bd, (mrNone));
+      MkMatchSome . b:Bindings, bd:Body |- mkMatchRes((mbSome b), bd, (mrOk b bd));
+
+      MatchClauseRule . pat:Atom, rhs:Body, arg:Atom, b:Bindings, mb:MaybeBindings, out:MatchRes |
+        unify(pat, arg, b, mb), mkMatchRes(mb, rhs, out)
+        |- matchClause((rule pat rhs), arg, b, out);
+      MatchClauseBind . c:Atom -> Clause, arg:Atom, b:Bindings, r:Var -> MatchRes, r2:Var -> MatchRes, out:MatchRes |
+        fresh z:Var in {
+          matchClause(?c[(var z)], arg, b, ?r[z]),
+          elimMatchRes(z, ?r[z], ?r2[z])
+        },
+        closeMatchRes(^z.?r2[z], out)
+        |- matchClause((bind ^x.?c[x]), arg, b, out);
+
+      MatchEntryItem . a:Atom, cl:Clause, b:Bindings, out:MatchRes |
+        matchClause(cl, a, b, out) |- matchEntryClause((item a), cl, b, out);
+      MatchEntryBind . e:Var -> Entry, cl:Clause, b:Bindings, r:Var -> MatchRes, r2:Var -> MatchRes, out:MatchRes |
+        fresh z:Var in {
+          matchEntryClause(?e[z], cl, b, ?r[z]),
+          elimMatchRes(z, ?r[z], ?r2[z])
+        },
+        closeMatchRes(^z.?r2[z], out)
+        |- matchEntryClause((itemBind ^z.?e[z]), cl, b, out);
+
+      -- ── Deterministic 2-rule nu-GC for escaping fresh variables ─────────
+      CloseFreshDrop . a:Answer |- closeFresh(^y.a, a);
+      CloseFreshKeep . f:Var -> Answer |
+        fresh a:Var in { fresh b:Var in { [Answer] ?f[a] /= ?f[b] } }
+        |- closeFresh(^y.?f[y], (ansFresh ^y.?f[y]));
+    }
+  }
+  theory Clauses()
+}

@@ -16,4 +16,5 @@
 !(swap (pair 1 (pair 2 3)))
 !(swap 5)
 !(fact 25)
+!(fib 7)
 !(fib 12)

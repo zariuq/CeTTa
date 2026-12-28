@@ -2,9 +2,10 @@
 #include "test_term_universe_callback_collection.c"
 #undef main
 
-/* Linker wrappers refuse only the temporary root-list allocation while a
- * real finalizer registers a detached captured-atom provider. */
+/* Refuse a specific reallocation, either the support retirement vector
+ * or the root list while a finalizer registers a captured-atom provider. */
 static TermUniverse *subject;
+static void *refuse_retirement;
 static bool inside_registration, refuse_once, force_move;
 static size_t refused_size;
 static unsigned registrations, registered, matching_allocations, refusals, moves;
@@ -28,6 +29,10 @@ bool __wrap_term_universe_add_root_provider(
 
 void *__real_realloc(void *, size_t);
 void *__wrap_realloc(void *old, size_t bytes) {
+    if (refuse_retirement && old == refuse_retirement) {
+        refuse_retirement = NULL;
+        return NULL;
+    }
     if (inside_registration &&
         ((bytes == 256u * sizeof(size_t) && !old) ||
          (bytes == 512u * sizeof(size_t) && old))) {
@@ -185,6 +190,41 @@ static void transfer_control(TermUniverseStoreFormat format, unsigned kind) {
            registered, matching_allocations, refusals, moves);
 }
 
+static const CettaTermVariableSupport *one_variable(TermUniverse *u, uint64_t base) {
+    AtomId id = tu_intern_var(u, symbol_intern_cstr(g_symbols, "v"), var_id_from_base(base));
+    const CettaTermVariableSupport *support = NULL;
+    assert(id != CETTA_ATOM_ID_NONE && term_universe_variable_support(u, id, &support));
+    assert(support && support->count == 1u && support->first_base_id == base);
+    return support;
+}
+
+/* A reader still holds the old support when retiring it runs out of
+ * memory. Later terms must see their own variables even after slot reuse. */
+static void support_retirement(TermUniverseStoreFormat format) {
+    Fixture fixture;
+    fixture_init(&fixture, format);
+    TermUniverse *u = &fixture.universe;
+    uint64_t base = 1u;
+    one_variable(u, base++);
+    assert(term_universe_collect(u, NULL));
+    assert(u->retired_supports && u->retired_support_len == 1u);
+    for (size_t i = u->retired_support_len; i < u->retired_support_cap; ++i)
+        one_variable(u, base++);
+    assert(term_universe_collect(u, NULL));
+    assert(u->retired_support_len == u->retired_support_cap);
+    uint64_t old = base++;
+    const CettaTermVariableSupport *held = one_variable(u, old);
+    refuse_retirement = u->retired_supports;
+    assert(term_universe_collect(u, NULL));
+    assert(!refuse_retirement);
+    for (unsigned i = 0u; i < 3u; ++i) assert(term_universe_collect(u, NULL));
+    size_t count = u->free_slot_len + 1u;
+    for (size_t i = 0; i < count; ++i) one_variable(u, base++);
+    assert(held->count == 1u && held->first_base_id == old);
+    assert(term_universe_collect(u, NULL));
+    fixture_free(&fixture);
+}
+
 int main(void) {
     assert(setvbuf(stdout, NULL, _IOLBF, 0) == 0);
     SymbolTable symbols;
@@ -193,6 +233,8 @@ int main(void) {
     g_symbols = &symbols;
     g_hashcons = NULL;
     g_var_intern = NULL;
+    support_retirement(TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1);
+    support_retirement(TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1);
     for (unsigned wide = 0u; wide < 2u; wide++)
         for (unsigned kind = 0u; kind < 3u; kind++)
             transfer_control(wide ? TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1

@@ -1008,6 +1008,8 @@ typedef struct {
     SymbolId *free_syms;
     uint32_t free_len;
     uint32_t free_cap;
+    uint32_t *free_table;
+    uint32_t free_table_cap;
     uint32_t fresh_counter;
     bool failed;
 } RhoPrintCtx;
@@ -1023,18 +1025,61 @@ static bool rho_id_stack_contains(RhoIdStack *stack, VarId id) {
     return false;
 }
 
+static inline uint32_t rho_print_sym_slot(SymbolId sym, uint32_t cap) {
+    uint64_t h = (uint64_t)sym * UINT64_C(0x9e3779b97f4a7c15);
+    return (uint32_t)(h ^ (h >> 32)) & (cap - 1u);
+}
+
+static bool rho_print_free_grow(RhoPrintCtx *ctx) {
+    if (ctx->free_table_cap > UINT32_MAX / 2u) {
+        ctx->failed = true;
+        return false;
+    }
+    uint32_t new_cap = ctx->free_table_cap ? ctx->free_table_cap * 2u : 64u;
+    if ((size_t)new_cap > SIZE_MAX / sizeof(*ctx->free_table)) {
+        ctx->failed = true;
+        return false;
+    }
+    uint32_t *table = calloc(new_cap, sizeof(*table));
+    if (!table) {
+        ctx->failed = true;
+        return false;
+    }
+    for (uint32_t i = 0u; i < ctx->free_len; i++) {
+        uint32_t slot = rho_print_sym_slot(ctx->free_syms[i], new_cap);
+        while (table[slot] != 0u) slot = (slot + 1u) & (new_cap - 1u);
+        table[slot] = i + 1u;
+    }
+    free(ctx->free_table);
+    ctx->free_table = table;
+    ctx->free_table_cap = new_cap;
+    return true;
+}
+
 static bool rho_print_free_contains(RhoPrintCtx *ctx, SymbolId sym) {
-    for (uint32_t i = 0; i < ctx->free_len; i++) {
-        if (ctx->free_syms[i] == sym) return true;
+    if (ctx->free_table_cap == 0u) return false;
+    uint32_t slot = rho_print_sym_slot(sym, ctx->free_table_cap);
+    while (ctx->free_table[slot] != 0u) {
+        if (ctx->free_syms[ctx->free_table[slot] - 1u] == sym) return true;
+        slot = (slot + 1u) & (ctx->free_table_cap - 1u);
     }
     return false;
 }
 
 static void rho_print_free_add(RhoPrintCtx *ctx, SymbolId sym) {
     if (rho_print_free_contains(ctx, sym)) return;
+    if (((uint64_t)ctx->free_len + 1u) * 4u >=
+        (uint64_t)ctx->free_table_cap * 3u) {
+        if (!rho_print_free_grow(ctx)) return;
+    }
     if (!rho_syntax_push_symbol(rho_syntax_resize, &ctx->free_syms, &ctx->free_len,
-                                &ctx->free_cap, sym))
+                                &ctx->free_cap, sym)) {
         ctx->failed = true;
+        return;
+    }
+    uint32_t slot = rho_print_sym_slot(sym, ctx->free_table_cap);
+    while (ctx->free_table[slot] != 0u) slot = (slot + 1u) & (ctx->free_table_cap - 1u);
+    ctx->free_table[slot] = ctx->free_len;
 }
 
 static void rho_print_collect_free(RhoPrintCtx *ctx, Atom *atom,
@@ -1082,9 +1127,22 @@ static const char *rho_print_lookup(RhoPrintCtx *ctx, VarId id) {
 }
 
 static bool rho_print_name_conflicts(RhoPrintCtx *ctx, const char *name) {
-    for (uint32_t i = 0; i < ctx->free_len; i++) {
-        if (strcmp(symbol_bytes(g_symbols, ctx->free_syms[i]), name) == 0) {
-            return true;
+    if (ctx->free_len > 0u) {
+        if (g_symbols && name[0] != '\0') {
+            SymbolId sym = symbol_lookup_cstr(g_symbols, name);
+            if (sym != SYMBOL_ID_NONE && rho_print_free_contains(ctx, sym)) {
+                return true;
+            }
+        } else {
+            if (name[0] == '\0' &&
+                rho_print_free_contains(ctx, SYMBOL_ID_NONE)) {
+                return true;
+            }
+            for (uint32_t i = 0; i < ctx->free_len; i++) {
+                if (strcmp(symbol_bytes(g_symbols, ctx->free_syms[i]), name) == 0) {
+                    return true;
+                }
+            }
         }
     }
     for (uint32_t i = 0; i < ctx->binding_len; i++) {
@@ -1152,6 +1210,7 @@ static void rho_print_ctx_free(RhoPrintCtx *ctx) {
     rho_print_binding_pop(ctx, 0);
     free(ctx->bindings);
     free(ctx->free_syms);
+    free(ctx->free_table);
 }
 
 static void rho_print_mrho_atom(RhoPrintCtx *ctx, Atom *atom, FILE *out);

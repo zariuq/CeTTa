@@ -73,6 +73,7 @@ MImport . Import ::= "import" String "as" Ident ;
 terminator Import "" ;
 
 MTheory . TheoryDecl ::= "Theory" Ident "(" [Param] ")" "{" Expr "}" ;
+MClosed . TheoryDecl ::= "Theory" Ident "{" Expr "}" ;
 terminator TheoryDecl "" ;
 
 MParam . Param ::= Ident ":" Path ;
@@ -82,6 +83,7 @@ MPathOne  . Path ::= Ident ;
 MPathMore . Path ::= Ident "." Path ;
 
 MEntry   . Entry ::= "theory" Path "(" [Expr] ")" ;
+MChosen  . Entry ::= "theory" Path ;
 MNoEntry . Entry ::= ;
 
 -- A let scopes over the entire remaining expression. Joins consume
@@ -90,7 +92,7 @@ MLet    . Expr  ::= "let" Ident "=" Expr "in" Expr ;
 MJoin   . Expr  ::= Expr1 "\\/" Expr ;
 MExtend . Expr1 ::= Expr2 Block [Block] ;
 MBlocks . Expr1 ::= Block [Block] ;
-MRef    . Expr2 ::= Ident ;
+MRef    . Expr2 ::= Path ;
 MApply  . Expr2 ::= Path "(" [Expr] ")" ;
 _ . Expr  ::= Expr1 ;
 _ . Expr1 ::= Expr2 ;
@@ -112,9 +114,10 @@ BJudgments    . Block ::= "Judgments" "{" [JudgmentRow] "}" ;
 BInferences   . Block ::= "Inferences" "{" [InferenceRow] "}" ;
 BFormation    . Block ::= "Formation" "{" [FormationRow] "}" ;
 -- What stands beside every term of a sort, and what the rewrites do with it (its word is a name, too). The head is like a
--- declaration in Terms. Then come rewrites of the purse, each with the name of the rewrite that it goes with:
---   Layer Paid . p:Proc, R:Coins |- p "|" R : Account { Comm . |- coin.R ~> R; }
-BLayer        . Block ::= Ident PriorityName "." [TermParam] "|-" [SyntaxItem] ":" Ident "{" [RewriteRow] "}" ;
+-- line of Terms and names what is below in the purse. Then come rewrites of the purse, each with the name of the rewrite
+-- that it goes with:
+--   Layer Paid . Account ::= Proc "with" R:Coins { Comm: coin.R ~> R; }
+BLayer        . Block ::= Ident PriorityName "." RuleBody "{" [RewriteRow] "}" ;
 
 FConversion . FormationRow ::= Ident ":" Ident ";" ;
 terminator FormationRow "" ;
@@ -180,11 +183,53 @@ TDeclModUnit . TermDecl ::= Ident "." [TermParam] "|-" [SyntaxItem] ":" Ident "!
 TDeclCoreModUnit . TermDecl ::= String "." [TermParam] "|-" [SyntaxItem] ":" Ident "![" [Modifier] String "]" ";" ;
 MWord . Modifier ::= Ident ;
 separator Modifier "," ;
-TRule . TermDecl ::= Ident "." Ident "::=" [RuleItem] ";" ;
+-- A constructor as a line of grammar: its name, its sort, and what is written.
+--   Send . Proc ::= Name "!" "(" Proc ")";    Eq[A] . Bool ::= A "=" A;    Ok . Term ::= "ok";
+-- x:Name is a name that is written and bound: ^x.Proc is a body below it. Where the name is not written, ^x:Name.Proc
+-- says its sort. Any part can have a name. A part that is not written stands in brackets behind the name of the
+-- constructor, and so do the names of all parts where their order is another one than that of the text:
+--   Lam . Term ::= "\\" x:Term "." ^x.Term;    Repl(X, F) . Set ::= "{" F:^x:Set.Set "|" X:Set "}";
+TRule         . TermDecl ::= Ident "." RuleBody ";" ;
+TRuleCore     . TermDecl ::= String "." RuleBody ";" ;
+TRuleQuoted   . TermDecl ::= QuotedName "." RuleBody ";" ;
+TRulePoly     . TermDecl ::= Ident "[" [Ident] "]" "." RuleBody ";" ;
+TRulePolyCore . TermDecl ::= String "[" [Ident] "]" "." RuleBody ";" ;
+TRuleParts    . TermDecl ::= Ident "(" [RulePart] ")" "." RuleBody ";" ;
+TRulePartsCore . TermDecl ::= String "(" [RulePart] ")" "." RuleBody ";" ;
+TRulePartsQuoted . TermDecl ::= QuotedName "(" [RulePart] ")" "." RuleBody ";" ;
+TRulePolyParts . TermDecl ::= Ident "[" [Ident] "]" "(" [RulePart] ")" "." RuleBody ";" ;
+RBody    . RuleBody ::= TypeExpr1 "::=" [RuleItem] ;
+RBodyWords . RuleBody ::= TypeExpr1 "::=" [RuleItem] "![" [RuleWord] "]" ;
+-- What holds of a constructor: flatten, unit "Nil" and bare for a collection, wrapped, how it is evaluated, and context: a
+-- step of a part is a step of the whole. context 1 says it of the first part only.
+RWord    . RuleWord ::= Ident ;
+RUnit    . RuleWord ::= Ident String ;
+RPlaces  . RuleWord ::= Ident Integer ;
+RWrapped . RuleWord ::= "wrapped" ;
+RPolicy  . RuleWord ::= EvalPolicy ;
+separator nonempty RuleWord "," ;
+RPName   . RulePart ::= Ident ;
+RPSort   . RulePart ::= Ident ":" TypeExpr1 ;
+RPBody   . RulePart ::= Ident ":" Scoped ;
+RPFunction . RulePart ::= Ident ":" "(" TypeExpr ")" ;
+separator nonempty RulePart "," ;
 RITerminal . RuleItem ::= String ;
-RICategory . RuleItem ::= Ident ;
-RIList . RuleItem ::= "[" Ident "]" ;
+RICategory . RuleItem ::= TypeExpr1 ;
+RIList   . RuleItem ::= "[" Ident "]" ;
+RIName   . RuleItem ::= Ident ":" TypeExpr1 ;
+RIBody   . RuleItem ::= Scoped ;
+RINamed  . RuleItem ::= Ident ":" Scoped ;
+RIFunction . RuleItem ::= Ident ":" "(" TypeExpr ")" ;
+RISep    . RuleItem ::= "sep" "(" String ")" ;
+RIDelim  . RuleItem ::= Ident "(" String "," String ")" ;
 terminator RuleItem "" ;
+SWritten . Scoped ::= "^" Ident "." ScopedSort ;
+SBound   . Scoped ::= "^" Ident ":" TypeExpr1 "." ScopedSort ;
+SMany    . Scoped ::= "^" Ident ":" Ident "*" "." ScopedSort ;
+SNameless . Scoped ::= "^" "_" ":" TypeExpr1 "." ScopedSort ;
+SWaiting . Scoped ::= "^" "[" "]" "." TypeExpr1 ;
+SBody    . ScopedSort ::= TypeExpr1 ;
+SDeeper  . ScopedSort ::= Scoped ;
 -- Constants of a sort whose names are their words:  Name ::= "let" | "let*" | "if" ;
 TConstants . TermDecl ::= Ident "::=" [ConstantWord] ";" ;
 CWord . ConstantWord ::= String ;
@@ -203,8 +248,14 @@ TLayoutStop . TermDecl ::= "layout" "stop" [String] ";" ;
 TLayoutTop . TermDecl ::= "layout" "toplevel" ";" ;
 -- The order of the operators of a notation, the tightest first. A group says from which side it repeats:
 --   priorities left Mul, Div > left Add, Sub > right Arrow;
+-- A constructor that begins with a word and ends with a part, like \x. t, reaches as far as it can and needs no place there.
 -- The words are read in their places only, so a page can use them as names.
 TPriorities . TermDecl ::= Ident [PriorityGroup] ";" ;
+-- Lists in brackets: (a b c) is Cons a (Cons b (Cons c Nil)), and (a b ...cs) ends with the list cs. A sign between the
+-- members stands behind sep.
+--   lists "(" Cons Nil ")";    lists "[" Cons Nil sep(",") "]";
+TLists    . TermDecl ::= Ident String PriorityName PriorityName String ";" ;
+TListsSep . TermDecl ::= Ident String PriorityName PriorityName "sep" "(" String ")" String ";" ;
 PGroup . PriorityGroup ::= [PriorityName] ;
 PSided . PriorityGroup ::= Ident [PriorityName] ;
 separator nonempty PriorityGroup ">" ;
@@ -254,6 +305,23 @@ SISepItem  . SyntaxItem ::= "sep" "(" String ")" ;
 SIDelim    . SyntaxItem ::= Ident ".*delim" "(" String "," String ")" ;
 terminator SyntaxItem "" ;
 
+-- A clause has a name, or several, and says what holds, after its conditions if it has any:
+--   Comm: for(y <- x) p | x!(q) ~> ?p[@q];    Trans: if s = t, t = u then s = u;    Read, Write: n ~> pred n;
+-- Sort parameters and declarations stand behind the name. They are needed only where the clause does not tell them.
+CName     . ClauseHead ::= Ident ;
+CSorts    . ClauseHead ::= Ident "[" [Ident] "]" ;
+CDeclares . ClauseHead ::= Ident "(" [Declared] ")" ;
+CBoth     . ClauseHead ::= Ident "[" [Ident] "]" "(" [Declared] ")" ;
+-- Declarations whose sorts depend on each other, as in  Later[n : Nat, i : Fin n]: ..;
+CTelescope . ClauseHead ::= Ident "[" [OperationParam] "]" ;
+CQuoted   . ClauseHead ::= QuotedName ;
+CQuotedDeclares . ClauseHead ::= QuotedName "(" [Declared] ")" ;
+separator nonempty ClauseHead "," ;
+CDeclared . Declared ::= Ident ":" TypeExpr ;
+separator nonempty Declared "," ;
+
+EqNamed   . EquationRow ::= [ClauseHead] ":" Pattern "=" Pattern ";" ;
+EqNamedIf . EquationRow ::= [ClauseHead] ":" "if" [Premise] "then" Pattern "=" Pattern ";" ;
 EqPlain . EquationRow ::= Pattern "==" Pattern ";" ;
 EqIf    . EquationRow ::= "if" [Premise] "then" Pattern "==" Pattern ";" ;
 -- The core rows of CeTTa's module format: a string label, a typed context, premises after `|`.
@@ -267,9 +335,9 @@ EqNamedCoreIf . EquationRow ::= Ident "." [Binding] "|" [Premise] "|-" Pattern "
 EqNamedCoreIfPoly . EquationRow ::= Ident "[" [Ident] "]" "." [Binding] "|" [Premise] "|-" Pattern "=" Pattern ";" ;
 terminator EquationRow "" ;
 
-RwPlain . RewriteRow ::= Ident ":" Pattern "~>" Pattern ";" ;
-RwLet   . RewriteRow ::= Ident ":" "let" Pattern "~>" Pattern "in" Pattern "~>" Pattern ";" ;
-RwIf    . RewriteRow ::= Ident ":" "if" [Premise] "then" Pattern "~>" Pattern ";" ;
+RwPlain . RewriteRow ::= [ClauseHead] ":" Pattern "~>" Pattern ";" ;
+RwLet   . RewriteRow ::= [ClauseHead] ":" "let" Pattern "~>" Pattern "in" Pattern "~>" Pattern ";" ;
+RwIf    . RewriteRow ::= [ClauseHead] ":" "if" [Premise] "then" Pattern "~>" Pattern ";" ;
 RwCore   . RewriteRow ::= String "." [Binding] "|-" Pattern "~>" Pattern ";" ;
 RwCorePoly   . RewriteRow ::= String "[" [Ident] "]" "." [Binding] "|-" Pattern "~>" Pattern ";" ;
 RwCoreIf . RewriteRow ::= String "." [Binding] "|" [Premise] "|-" Pattern "~>" Pattern ";" ;
@@ -280,34 +348,48 @@ RwNamedCoreIf . RewriteRow ::= Ident "." [Binding] "|" [Premise] "|-" Pattern "~
 RwNamedCoreIfPoly . RewriteRow ::= Ident "[" [Ident] "]" "." [Binding] "|" [Premise] "|-" Pattern "~>" Pattern ";" ;
 terminator RewriteRow "" ;
 
-JInputs . JudgmentRow ::= Ident "(" [TypeExpr] ")" ";" ;
-JInputsPoly . JudgmentRow ::= Ident "[" [Ident] "]" "(" [TypeExpr] ")" ";" ;
-JOutputs . JudgmentRow ::= Ident "(" [TypeExpr] ")" "->" "(" [TypeExpr] ")" ";" ;
-JOutputsPoly . JudgmentRow ::= Ident "[" [Ident] "]" "(" [TypeExpr] ")" "->" "(" [TypeExpr] ")" ";" ;
-JStep . JudgmentRow ::= Ident "(" [TypeExpr] ")" "~>" "(" [TypeExpr] ")" ";" ;
-JStepPoly . JudgmentRow ::= Ident "[" [Ident] "]" "(" [TypeExpr] ")" "~>" "(" [TypeExpr] ")" ";" ;
-JEquation . JudgmentRow ::= Ident "(" [TypeExpr] ")" "==" "(" [TypeExpr] ")" ";" ;
-JEquationPoly . JudgmentRow ::= Ident "[" [Ident] "]" "(" [TypeExpr] ")" "==" "(" [TypeExpr] ")" ";" ;
-JTelescope . JudgmentRow ::= Ident "[" [OperationParam] "]" ";" ;
-JTelescopeOutputs . JudgmentRow ::= Ident "[" [OperationParam] "]" "->" "[" [OperationParam] "]" ";" ;
+-- A judgment, with the way it is written if it has one of its own, its arguments as _ in their order. The notation holds
+-- in all clauses of the theory and of those that extend it.
+--   equal[A](A, A) ::= _ ≡ _;    typed(Context, Term) -> (Type) ::= _ "⊢" _ ":" _;
+-- What stands in [ ] can be left out. Then it is handed on: it is the same everywhere in the clause, and it has this name.
+--   eval([W:World], Process) -> (Process) ::= [W "⊢"] _ "→" _;
+JPlain   . JudgmentRow ::= JudgmentDecl ";" ;
+JWritten . JudgmentRow ::= JudgmentDecl "::=" [JudgmentItem] ";" ;
 terminator JudgmentRow "" ;
+JInputs . JudgmentDecl ::= Ident "(" [JudgmentSort] ")" ;
+JInputsPoly . JudgmentDecl ::= Ident "[" [Ident] "]" "(" [JudgmentSort] ")" ;
+JOutputs . JudgmentDecl ::= Ident "(" [JudgmentSort] ")" "->" "(" [JudgmentSort] ")" ;
+JOutputsPoly . JudgmentDecl ::= Ident "[" [Ident] "]" "(" [JudgmentSort] ")" "->" "(" [JudgmentSort] ")" ;
+JStep . JudgmentDecl ::= Ident "(" [JudgmentSort] ")" "~>" "(" [JudgmentSort] ")" ;
+JStepPoly . JudgmentDecl ::= Ident "[" [Ident] "]" "(" [JudgmentSort] ")" "~>" "(" [JudgmentSort] ")" ;
+JEquation . JudgmentDecl ::= Ident "(" [JudgmentSort] ")" "==" "(" [JudgmentSort] ")" ;
+JEquationPoly . JudgmentDecl ::= Ident "[" [Ident] "]" "(" [JudgmentSort] ")" "==" "(" [JudgmentSort] ")" ;
+JTelescope . JudgmentDecl ::= Ident "[" [OperationParam] "]" ;
+JTelescopeOutputs . JudgmentDecl ::= Ident "[" [OperationParam] "]" "->" "[" [OperationParam] "]" ;
+JSort    . JudgmentSort ::= TypeExpr ;
+JHanded  . JudgmentSort ::= "[" Ident ":" TypeExpr "]" ;
+separator JudgmentSort "," ;
 
--- Infix spellings are local to one Inferences block. They precede its rules.
--- The two shapes are independent. Symbols carry no built-in proof rules.
--- Example: eq ::= _ ≡ _ : _;  lookup ::= _ ∈ _;
+-- The older place of such a line: at the head of one Inferences block, and for this block only.
 IBinary . InferenceRow ::= Ident "::=" "_" JudgmentSign "_" ";" ;
 IAscribed . InferenceRow ::= Ident "::=" "_" JudgmentSign "_" ":" "_" ";" ;
 JEquivalent . JudgmentSign ::= "≡" ;
 JApprox . JudgmentSign ::= "≈" ;
 JMember . JudgmentSign ::= "∈" ;
 JLiteral . JudgmentSign ::= String ;
--- Any other way to write a judgment, its arguments as _ in their order. It is read on a page whose
--- rules are in its own notation. Example: typed ::= _ "⊢" _ ":" _;
+-- Any other way to write a judgment is read where the clauses are in the notation of their language.
 INotation . JudgmentNotation ::= Ident "::=" [JudgmentItem] ";" ;
 JPlace . JudgmentItem ::= "_" ;
+JNamed . JudgmentItem ::= Ident ;
 JColon . JudgmentItem ::= ":" ;
 JWord . JudgmentItem ::= JudgmentSign ;
+JOptional . JudgmentItem ::= "[" [JudgmentItem] "]" ;
 terminator nonempty JudgmentItem "" ;
+-- An inference can also stand without a name.
+INamed   . InferenceRow ::= [ClauseHead] ":" JudgmentCall ";" ;
+INamedIf . InferenceRow ::= [ClauseHead] ":" "if" [JudgmentPremise] "then" JudgmentCall ";" ;
+IBare    . InferenceRow ::= JudgmentCall ";" ;
+IBareIf  . InferenceRow ::= "if" [JudgmentPremise] "then" JudgmentCall ";" ;
 IConclusion . InferenceRow ::= Ident "." [Binding] "|-" JudgmentCall ";" ;
 IConclusionPoly . InferenceRow ::= Ident "[" [Ident] "]" "." [Binding] "|-" JudgmentCall ";" ;
 IConditional . InferenceRow ::= Ident "." [Binding] "|" [JudgmentPremise] "|-" JudgmentCall ";" ;
@@ -316,8 +398,9 @@ ITelescopeConclusion . InferenceRow ::= Ident "[" [OperationParam] "]" "|-" Judg
 ITelescopeConditional . InferenceRow ::= Ident "[" [OperationParam] "]" "|" [JudgmentPremise] "|-" JudgmentCall ";" ;
 terminator InferenceRow "" ;
 JApply . JudgmentCall ::= Ident "(" [CallArg] ")" ;
-JBinary . JudgmentCall ::= Pattern JudgmentSign Pattern ;
-JAscribed . JudgmentCall ::= Pattern JudgmentSign Pattern ":" Pattern ;
+JSigned . JudgmentCall ::= SignedCall ;
+JBinary . SignedCall ::= Pattern JudgmentSign Pattern ;
+JAscribed . SignedCall ::= Pattern JudgmentSign Pattern ":" Pattern ;
 JPCall . JudgmentPremise ::= JudgmentCall ;
 JPFresh . JudgmentPremise ::= Ident Ident ":" TypeExpr "in" "{" [JudgmentPremise] "}" ;
 -- Expand to JPFresh around JPWith before resolving names. The fresh
@@ -343,6 +426,9 @@ PrScopedPathBetween . Premise ::= "scopedPath" "(" "[" [TypeExpr] "]" "," "[" Ty
 PrQuery . Premise ::= String "(" [CallArg] ")" ;
 PrNamedQuery . Premise ::= Ident "(" [CallArg] ")" ;
 PrAbsent . Premise ::= Ident Ident "(" [CallArg] ")" ;
+-- A judgment with a sign, as its declaration writes it, and one after not
+PrSigned . Premise ::= SignedCall ;
+PrAbsentSigned . Premise ::= Ident SignedCall ;
 PrEquation . Premise ::= "[" TypeExpr "]" Pattern "==" Pattern ;
 PrApart . Premise ::= "[" TypeExpr "]" Pattern "/=" Pattern ;
 PrForAll . Premise ::= "forAll" "(" Ident "," Ident "," Premise ")" ;
@@ -355,6 +441,9 @@ PVar      . Pattern ::= Ident ;
 PQuotedVar . Pattern ::= "?" String ;
 PApp      . Pattern ::= "(" Ident [Argument] ")" ;
 PAppQuoted . Pattern ::= "(" QuotedName [Argument] ")" ;
+-- The binary constructor "~>" of the theory. Its source and target
+-- share the ordinary scope around the term.
+PRewrite  . Pattern ::= "(" Pattern "~>" Pattern ")" ;
 PSubst    . Pattern ::= "(" "subst" Pattern Pattern ")" ;
 PBag      . Pattern ::= "{" [Element] "}" ;
 PBagRest  . Pattern ::= "{" [Element] "," "..." Ident "}" ;

@@ -124,13 +124,25 @@ Atom *petta_specializer_source_call(Arena *arena, Atom *call);
  * cannot change specialization meaning.  SPACE may be a transaction's own
  * copy, whose derived equations then leave the copy alone.  The caller holds
  * the space from before the change until this returns, so that no reader finds
- * a changed definition beside what was derived from the old one.
+ * a changed definition beside what was derived from the old one.  A body that
+ * is running may still have calls of an invalidated specialization to make:
+ * on its owning thread, the space gives them back to the source function,
+ * whose present equations answer.
  */
 void petta_specializer_note_mutation(Space *space, Atom *atom);
 
 /* An import adds equations of any head without reporting each one, so it
  * invalidates every specialization derived in its destination space. */
 void petta_specializer_note_import(Space *space);
+
+/* A working copy of a space, a transaction's or an import's, has the content
+ * of the space, and when it is published the space has the content of the
+ * copy.  The specializations are part of the content: DESTINATION has those
+ * of SOURCE from now on, and no others.  What was not specialized is not
+ * copied, and DESTINATION keeps what it knows of that. */
+void petta_specializer_copy_space(const Space *source, Space *destination);
+/* SPACE ends. */
+void petta_specializer_forget_space(const Space *space);
 
 /*
  * A generated equation keeps a parallel, non-semantic pattern map recording

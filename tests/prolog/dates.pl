@@ -57,8 +57,13 @@ law(parse_time(_, _), x, raises(instantiation_error)).
 law(shown('%Y-%m-%d %H:%M:%S', S), S, ["2024-02-29 13:05:09"]).
 law(shown('%a %A %b %B', S), S, ["Thu Thursday Feb February"]).
 law(shown('%C %d %e %y %j %u %w', S), S, ["20 29 29 24 060 4 4"]).
-law(shown('%I %l %k %p %P', S), S, ["01  1 13  "]).
-law(shown('%D|%F|%T|%R|%r', S), S, ["02/29/24|2024-02-29|13:05:09|13:05|01:05:09 "]).
+% The time category is independent of the Prolog locale. In any locale
+% %r expands to this format, even if the day period is empty.
+law((shown('%r', S), shown('%I:%M:%S %p', T), S == T), ok, [ok]).
+law(setup_call_cleanup(setlocale(time, Old, 'C'), shown('%I %l %k %p %P', S),
+                       setlocale(time, _, Old)), S, ["01  1 13 PM pm"]).
+law(setup_call_cleanup(setlocale(time, Old, 'C'), shown('%D|%F|%T|%R|%r', S),
+                       setlocale(time, _, Old)), S, ["02/29/24|2024-02-29|13:05:09|13:05|01:05:09 PM"]).
 law(shown('%+', S), S, ["Thu Feb 29 13:05:09 2024"]).
 law(shown('%G %g %V %U %W', S), S, ["2024 24 09 08 09"]).
 law(shown('%f %3f %6f %n%t%%', S), S, ["250000 250 250000 \n\t%"]).

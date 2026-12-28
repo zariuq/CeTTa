@@ -25,7 +25,7 @@
  *                 (value (R:BITS Pin ...) Pout ...)
  *
  * where stage 0 is the demand row.  A rule with no relation premise reads
- * the demand and makes the answer (rule L:BITS).  A premise of a ground
+ * the demand and makes the answer (transform L:BITS).  A premise of a ground
  * relation (a capability: different, the integer comparisons) is a guard of
  * tcalc's, decided on values the rule's reads bind: a guard before the first
  * relation premise is checked by the rules that read the demand, one after
@@ -410,8 +410,8 @@ static bool render_guards(const ReadingV1 *x, size_t k, size_t c) {
 }
 
 static void rule_name(const ReadingV1 *x, const char *suffix, size_t r, size_t alt, size_t alts) {
-    if (r) tb_printf(x->out, "(rule %s/%zu%s", x->label, r, suffix);
-    else tb_printf(x->out, "(rule %s%s", x->label, suffix);
+    if (r) tb_printf(x->out, "(transform %s/%zu%s", x->label, r, suffix);
+    else tb_printf(x->out, "(transform %s%s", x->label, suffix);
     if (alts > 1u) tb_printf(x->out, ".%zu", alt + 1u);
 }
 
@@ -620,7 +620,7 @@ bool cetta_gslt_render_tcalc_v1(
         for (size_t a = 0; a < m->arity; a++) tb_put(&b, m->success_ground[a] ? "1" : "0", 1u);
         tb_puts(&b, "\n");
     }
-    tb_puts(&b, "(store set)\n(step every)\n");
+    tb_puts(&b, "(space set)\n(step every)\n");
 
     for (size_t i = 0; i < modes->len; i++) {
         const DirectBindingModeV1 *m = &modes->items[i];

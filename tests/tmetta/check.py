@@ -603,7 +603,7 @@ def main():
     ground_answers = [["()"], ["()"], ["()"], ["paid"], ["paid", "witness"]]
     standalone = subprocess.run(
         [binary, "--lang", "tcalc", "--profile",
-         "step=one;ask=after-tells;store=multiset;matches=symmetric", str(fixtures / "payment.tcalc")],
+         "step=one;ask=after-tells;space=multiset;matches=symmetric", str(fixtures / "payment.tcalc")],
         capture_output=True, text=True, timeout=90, check=True)
     assert [line for line in standalone.stdout.splitlines() if line.startswith("(outcome ")] == [
         "(outcome paid witness)"], standalone.stdout

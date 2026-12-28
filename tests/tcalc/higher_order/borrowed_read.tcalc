@@ -1,4 +1,4 @@
-(store multiset)
+(space multiset)
 (native-binder lam)
 (Seed A)
 (Seed A)

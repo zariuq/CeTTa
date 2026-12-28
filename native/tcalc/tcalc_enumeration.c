@@ -54,7 +54,11 @@ struct TcTermSupply {
     TcTerm block;
     unsigned literals;
     TcTermMemo offered;
-    bool projected;
+    TcTermMemo some;  /* by sort: a closed term of it, see tc_some_term */
+    TcTermMemo finite; /* closed constructor products, by result sort */
+    bool plain;
+    size_t seeds;     /* so many slots stand before the first operation is applied */
+    bool made, projected;
 };
 
 void tc_term_supply_free(TcTermSupply *bank) {
@@ -64,6 +68,8 @@ void tc_term_supply_free(TcTermSupply *bank) {
     for (size_t i = 0; i < bank->token_count; ++i) free(bank->token[i].ways);
     free(bank->token);
     free(bank->offered.slots);
+    free(bank->some.slots);
+    free(bank->finite.slots);
     free(bank);
 }
 
@@ -256,6 +262,17 @@ static bool literals(TcTerms *terms, TcTermSupply *bank, uint64_t rank) {
 /* A dependent constructor carries its own telescope. Other constructors
  * have one formation port per field. A rewrite context alone does not
  * add a field to the signature. */
+static Operation constructor_shape(const ProgramView *program, TcConstructor c) {
+    Operation op = {.head = c.head, .arity = c.fields};
+    for (size_t j = 0; !c.dependent && j < program->ports; ++j) {
+        TcContextPort port = program->port[j];
+        if (!port.equational || port.head != c.head) continue;
+        if (port.port == UINT32_MAX) op.variadic = true;
+        else if (op.arity <= port.port) op.arity = port.port + 1;
+    }
+    return op;
+}
+
 static TcDecision signature(TcTerms *terms, const ProgramView *program, TcTermSupply *bank,
                              uint64_t *remaining) {
     TcTerm objects = program->object_signature;
@@ -285,22 +302,17 @@ static TcDecision signature(TcTerms *terms, const ProgramView *program, TcTermSu
     if (bank->literals && !literals(terms, bank, 0)) return TC_DECIDED_NO_MEMORY;
     size_t frontier = bank->count;
     TcTerm universe = tc_sort_universe(terms, program);
+    bank->plain = objects && tc_length(terms, objects) == 1 && !frontier && !universe &&
+                  !program->collections && !program->norm_carriers && !program->norm_cancels;
     for (size_t i = 0; i < program->constructors; ++i) {
         if (!*remaining) return TC_DECIDED_INTERRUPTED;
         --*remaining;
         TcConstructor c = program->constructor[i];
-        uint32_t arity = c.fields;
-        bool variadic = false;
-        if (!c.dependent) {
-            for (size_t j = 0; j < program->ports; ++j) {
-                TcContextPort port = program->port[j];
-                if (!port.equational || port.head != c.head) continue;
-                if (port.port == UINT32_MAX) variadic = true;
-                else if (arity <= port.port) arity = port.port + 1;
-            }
-        }
-        if (arity || variadic) {
-            if (!operation(bank, c.head, arity, variadic)) return TC_DECIDED_NO_MEMORY;
+        Operation op = constructor_shape(program, c);
+        bank->plain &= !c.dependent && !op.variadic && tc_kind(terms, c.type) == TC_STRING &&
+                       tc_kind(terms, c.head) == TC_STRING;
+        if (op.arity || op.variadic) {
+            if (!operation(bank, c.head, op.arity, op.variadic)) return TC_DECIDED_NO_MEMORY;
         } else {
             /* A quoted head is a label. Its nullary operation is the
              * singleton application. A symbol can also be a bare
@@ -778,6 +790,7 @@ static TcDecision supply_through(TcTerms *terms, const ProgramView *program, TcT
         created->projected = projected;
         TcDecision status = signature(terms, program, created, remaining);
         if (status != TC_DECIDED_ADMITTED) { tc_term_supply_free(created); return status; }
+        created->seeds = created->count;
         *supply = created;
     }
     TcTermSupply *bank = *supply;
@@ -788,6 +801,92 @@ static TcDecision supply_through(TcTerms *terms, const ProgramView *program, TcT
     }
 
     return TC_DECIDED_ADMITTED;
+}
+
+/* Build each reachable sort after its arguments. The stack contains
+ * precisely the unfinished sorts on this path. A cycle leaves the
+ * problem with the ordinary fair grammar stream. Only completed tables
+ * enter the cache. In particular a finite prefix never proves absence. */
+TcDecision tc_finite_terms(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
+                           TcTerm sort, TcTerm *values, uint64_t *remaining) {
+    *values = 0;
+    if (!sort || tc_kind(terms, sort) != TC_STRING || !program->object_signature ||
+        tc_length(terms, program->object_signature) != 1) return TC_DECIDED_DECLINED;
+    TcDecision status = supply_through(terms, program, supply, 0, true, remaining);
+    if (status != TC_DECIDED_ADMITTED) return status;
+    TcTermSupply *bank = *supply;
+    if (!bank->plain) return TC_DECIDED_DECLINED;
+    if ((*values = tc_memo_get(&bank->finite, sort))) return TC_DECIDED_ADMITTED;
+    TcTerm *path = NULL, *items = NULL, *fields = NULL;
+    size_t depth = 0, stack = 0, count = 0, room = 0, capacity = 0;
+    if (!tc_push_u32(realloc, &path, &depth, &stack, sort)) goto oom;
+    while (depth) {
+        TcTerm target = path[depth - 1], need = 0;
+        count = 0;
+        for (size_t i = 0; i < program->constructors && !need; ++i) {
+            if (!*remaining) goto cut;
+            --*remaining;
+            TcConstructor c = program->constructor[i];
+            if (c.type != target) continue;
+            Operation op = constructor_shape(program, c);
+            if (op.arity >= *remaining || op.arity == UINT32_MAX) goto cut;
+            size_t product = 1;
+            for (uint32_t j = 0; j < op.arity; ++j) {
+                const TcContextPort *p = tc_port(program, op.head, j, true);
+                if (!p || !p->sort || tc_kind(terms, p->sort) != TC_STRING) goto unknown;
+                TcTerm xs = tc_memo_get(&bank->finite, p->sort);
+                if (!xs) { need = p->sort; break; }
+                uint32_t n = tc_length(terms, xs);
+                if (!n || product > UINT32_MAX / n) goto unknown;
+                product *= n;
+            }
+            if (need) break;
+            if (product > *remaining / (1 + op.arity)) goto cut;
+            *remaining -= product * (1 + op.arity);
+            if (op.arity >= capacity) {
+                capacity = (size_t)op.arity + 1;
+                free(fields);
+                fields = calloc(capacity, sizeof *fields);
+                if (!fields) goto oom;
+            }
+            fields[0] = op.head;
+            for (size_t k = 0; k < product; ++k) {
+                size_t rank = k;
+                for (uint32_t j = op.arity; j; --j) {
+                    TcTerm xs = tc_memo_get(&bank->finite, tc_port(program, op.head, j - 1, true)->sort);
+                    fields[j] = tc_item(terms, xs, (uint32_t)(rank % tc_length(terms, xs)));
+                    rank /= tc_length(terms, xs);
+                }
+                TcTerm term = tc_expression(terms, fields, op.arity + 1);
+                if (!term || !tc_push_u32(realloc, &items, &count, &room, term)) goto oom;
+            }
+        }
+        if (need) {
+            for (size_t k = 0; k < depth; ++k) if (path[k] == need) goto unknown;
+            if (!tc_push_u32(realloc, &path, &depth, &stack, need)) goto oom;
+        } else {
+            if (!count || count > UINT32_MAX) goto unknown;
+            TcTerm all = tc_expression(terms, items, (uint32_t)count);
+            if (!all || !tc_memo_put(&bank->finite, target, all)) goto oom;
+            --depth;
+        }
+    }
+    *values = tc_memo_get(&bank->finite, sort);
+    goto done;
+cut:
+    *remaining = 0;
+    status = TC_DECIDED_INTERRUPTED;
+    goto done;
+oom:
+    status = TC_DECIDED_NO_MEMORY;
+    goto done;
+unknown:
+    status = TC_DECIDED_DECLINED;
+done:
+    free(path);
+    free(fields);
+    free(items);
+    return status;
 }
 
 /* Return a closed abstraction as written. A call may instantiate the
@@ -859,4 +958,84 @@ TcDecision tc_term_prefix(TcTerms *terms, const ProgramView *program, TcTermSupp
     if (status == TC_DECIDED_ADMITTED) *values = opened;
     else free(opened);
     return status;
+}
+
+/* A term of this sort, if one is known: a constant or a literal, a constant function where the values have one, or what
+ * a constructor has made. Zero otherwise. */
+static TcTerm known_term(TcTerms *terms, const ProgramView *program, TcTermSupply *bank, TcBinder **binder, TcTerm sort,
+                         uint64_t *remaining) {
+    TcTerm value = tc_memo_get(&bank->some, sort), domain, range;
+    for (size_t i = 0; !value && bank->literals + bank->token_count && i < bank->seeds; ++i) {
+        const Slot *s = &bank->slot[i];
+        if (s->form == LITERAL && tc_literal_sort(terms, program, s->value, sort)) value = s->value;
+    }
+    if (!value && tc_function_scope(terms, binder, sort, 0, &domain, &range, remaining) == TC_DECIDED_ADMITTED) {
+        TcTerm body = known_term(terms, program, bank, binder, range, remaining);
+        if (body) value = tc_binding_form(terms, TC_BINDER_LAMBDA, &body, 1);
+    }
+    return value;
+}
+
+/* What the constructor makes of known terms, and the sort of it. Zero if a field has none. */
+static TcTerm built_term(TcTerms *terms, const ProgramView *program, TcTermSupply *bank, TcBinder **binder, Operation op,
+                         TcTerm *sort, uint64_t *remaining) {
+    const TcConstructor *constructor = tc_constructor(program, op.head);
+    if (!constructor || op.variadic || (!constructor->dependent && tc_memo_get(&bank->some, constructor->type))) return 0;
+    TcTerm telescope = constructor->dependent ? constructor->type : 0, few[8];
+    TcTerm *fields = op.arity < 8 ? few : malloc(((size_t)op.arity + 1) * sizeof(*fields));
+    bool made = fields != NULL;
+    for (uint32_t i = 0; made && i < op.arity; ++i) {
+        const TcContextPort *port = telescope ? NULL : tc_port(program, op.head, i, true);
+        TcTerm domain = port ? port->sort : 0, abstraction;
+        made = (!telescope || tc_telescope_field(terms, telescope, &domain, &abstraction)) && domain && tc_ground(terms, domain) &&
+               (fields[i + 1] = known_term(terms, program, bank, binder, domain, remaining)) != 0;
+        if (made && telescope) {
+            TcTerm argument = tc_has_binding(terms, fields[i + 1]) ? tc_unknown(terms, 0) : fields[i + 1];
+            made = tc_function_scope(terms, binder, telescope, argument, &domain, &telescope, remaining) == TC_DECIDED_ADMITTED;
+        }
+    }
+    *sort = telescope ? tc_telescope_result(terms, telescope) : constructor->type;
+    made = made && *sort && tc_ground(terms, *sort) && !tc_memo_get(&bank->some, *sort);
+    TcTerm value = 0;
+    if (made) {
+        fields[0] = op.head;
+        value = tc_expression(terms, fields, op.arity + 1);
+    }
+    if (fields != few) free(fields);
+    return value;
+}
+
+/* The declarations say how terms come about: a constructor makes one of its result as soon as each of its fields has
+ * one. So the terms that are made round by round, one for each sort, are found after as many rounds as there are sorts.
+ * A constructor whose sorts depend on its fields is tried with these terms only, so for its results a miss says nothing. */
+TcDecision tc_some_term(TcTerms *terms, const ProgramView *program, TcTermSupply **supply, TcTerm sort, TcTerm *value,
+                        uint64_t *remaining) {
+    *value = 0;
+    TcDecision status = supply_through(terms, program, supply, 0, true, remaining);
+    if (status != TC_DECIDED_ADMITTED) return status;
+    TcTermSupply *bank = *supply;
+    TcBinder *binder = NULL;
+    for (size_t i = bank->some.used ? bank->seeds : 0; i < bank->seeds && status == TC_DECIDED_ADMITTED; ++i) {
+        const Slot *s = &bank->slot[i];
+        const TcConstructor *constructor = s->form == CONSTRUCT && !s->arity ? tc_constructor(program, s->head) : NULL;
+        TcTerm made = 0, of = !constructor ? 0 : constructor->dependent ? tc_telescope_result(terms, constructor->type) : constructor->type;
+        if (!of || !tc_ground(terms, of) || tc_memo_get(&bank->some, of)) continue;
+        TcDecision found = generate(terms, program, bank, i, of, false, &made, remaining);
+        if (found == TC_DECIDED_ADMITTED) status = tc_memo_put(&bank->some, of, made) ? found : TC_DECIDED_NO_MEMORY;
+        else if (found != TC_DECIDED_DECLINED) status = found;
+    }
+    while (status == TC_DECIDED_ADMITTED && !(*value = known_term(terms, program, bank, &binder, sort, remaining)) && !bank->made) {
+        bank->made = true;
+        for (size_t i = 0; i < bank->operations && status == TC_DECIDED_ADMITTED; ++i) {
+            if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
+            --*remaining;
+            TcTerm of, made = built_term(terms, program, bank, &binder, bank->operation[i], &of, remaining);
+            if (!made) continue;
+            if (!tc_memo_put(&bank->some, of, made)) status = TC_DECIDED_NO_MEMORY;
+            bank->made = false;
+        }
+    }
+    tc_binder_free(binder);
+    if (status != TC_DECIDED_ADMITTED) { bank->made = false; return status; }
+    return *value ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
 }

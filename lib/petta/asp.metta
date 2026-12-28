@@ -1,6 +1,7 @@
 ; Ground answer-set programs; see lib/asp.metta.
 (= (asp:solve $program) (__cetta_lib_asp_solve $program))
 (= (asp:models $program) (__cetta_lib_asp_models $program))
+(= (asp:well-founded $program) (__cetta_lib_asp_well_founded $program))
 (= (asp:trace $program) (__cetta_lib_asp_trace $program))
 (= (asp:distinct $groups) (__cetta_lib_asp_distinct $groups))
 (= (asp:start $program) (__cetta_lib_asp_start $program))

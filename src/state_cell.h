@@ -21,6 +21,12 @@ typedef struct {
  * universe; otherwise one copy session preserves sharing across both roots. */
 StateCellImage *state_cell_image_prepare(Atom *value, Atom *content_type,
                                          bool canonical);
+/* Includes images that readers still hold after a replacement. Unmanaged
+ * cells, such as private transaction cells, are outside this census. */
+bool state_cell_images_have_variables(void);
+/* False certifies disjoint variable support. A bounded inspection that
+ * cannot decide leaves the caller's bindings in place. */
+bool state_cell_images_may_share_variables(const VarId *ids, size_t count);
 void state_cell_image_retain(StateCellImage *image);
 void state_cell_image_release(StateCellImage *image);
 size_t state_cell_image_bytes(const StateCellImage *image);

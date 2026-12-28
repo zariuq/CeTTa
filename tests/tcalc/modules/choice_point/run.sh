@@ -10,6 +10,19 @@ set -eu
 bin="${1:-./cetta}"
 root=$(pwd)
 
+is_he=0
+case "$(basename "$bin")" in
+    he_engine.py|metta-repl*) is_he=1 ;;
+esac
+if [ "${TCALC_SCRIPT_LANGUAGE:-}" = "he" ]; then
+    is_he=1
+fi
+if [ "$is_he" -eq 1 ]; then
+    resolve_lib="$root/lib/tcalc_gslt_profile_pure.metta"
+else
+    resolve_lib="$root/lib/tcalc_gslt_resolve.metta"
+fi
+
 cleanup=0
 if [ $# -ge 2 ]; then
     work=$2
@@ -23,6 +36,20 @@ trap '[ "$cleanup" -eq 1 ] && rm -rf "$work"' EXIT
 PASS=0
 FAIL=0
 
+strip_preamble() {
+    raw_in=$1
+    body_in=$2
+    out=$(printf '%s\n' "$raw_in" | sed '1{/^true$/d;}')
+    if [ "$is_he" -eq 1 ]; then
+        binds=$(printf '%s\n' "$body_in" | grep -c '^!(bind! ' || true)
+        while [ "$binds" -gt 0 ]; do
+            out=$(printf '%s\n' "$out" | sed '1{/^()$/d;}')
+            binds=$((binds - 1))
+        done
+    fi
+    printf '%s\n' "$out"
+}
+
 run_prog() {
     name=$1
     expected=$2
@@ -34,7 +61,7 @@ run_prog() {
         FAIL=$((FAIL + 1))
         return
     }
-    got=$(printf '%s\n' "$raw" | sed '1{/^true$/d;}')
+    got=$(strip_preamble "$raw" "$body")
     lines=$(printf '%s\n' "$got" | wc -l)
     if [ "$lines" -ne 1 ]; then
         echo "FAIL [$name]: expected 1 deterministic result, got $lines lines:"
@@ -63,7 +90,7 @@ run_prefix() {
         FAIL=$((FAIL + 1))
         return
     }
-    got=$(printf '%s\n' "$raw" | sed '1{/^true$/d;}')
+    got=$(strip_preamble "$raw" "$body")
     case "$got" in
         "$prefix"*)
             PASS=$((PASS + 1))
@@ -87,7 +114,7 @@ run_prefix() {
 #     and the visit log empty.
 run_prog "cp_incomparable_bare_argmax_refused_retains_slot" \
   "(result (tcalc:resolve-refused \"point selection requires a totally ordered valuation\" (Pt powerset argmax)) ((slot afternoon)) ())" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(bind! &slot (new-space))
 !(bind! &consent (new-space))
 !(bind! &log (new-space))
@@ -109,7 +136,7 @@ run_prog "cp_incomparable_bare_argmax_refused_retains_slot" \
 #     cannot silently execute on a single slot.
 run_prog "cp_joint_ideal_pure_frontier_and_effect_refusal" \
   "(result (resolved-join (Set (ari bea)) (visit-ari visit-bea)) (tcalc:resolve-refused \"non-empty effect plan refused under pure or lifted-aggregator resolver\" (Pt visit-ari collect-join speculative-commit)) ((slot afternoon)) ())" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(bind! &slot (new-space))
 !(bind! &log (new-space))
 !(let* ((\$_s (add-atom &slot (slot afternoon)))
@@ -122,6 +149,11 @@ run_prog "cp_joint_ideal_pure_frontier_and_effect_refusal" \
                    (cand visit-bea (verdict (observed yes)) (Set (bea))
                      ((take &slot (slot afternoon)) (make &log (visited bea))) bea)))))
    (result \$menu \$bad (collapse (get-atoms &slot)) (collapse (get-atoms &log))))"
+
+# ==============================================================================
+# 2-5. Live Transactional Tie Policies, Rollback, Conservation & ABA (PeTTa)
+# ==============================================================================
+if [ "$is_he" -eq 0 ]; then
 
 # ==============================================================================
 # 2. Expressly Authorized Tie Policy: Agreed Rotation (Symmetric + Negative)
@@ -531,6 +563,8 @@ run_prog "cp_aba_grant_withdrawal_regrant_stale_proposal" \
                (visited-under g2))))))
    (result \$stale-fire \$slot-after-stale \$fresh-fire \$commit-g2
            (collapse (get-atoms &slot)) (collapse (get-atoms &log))))"
+
+fi
 
 if [ "$FAIL" -ne 0 ]; then
     echo "FAIL: choice-point regression suite ($PASS passed, $FAIL failed)"

@@ -46,9 +46,13 @@
 (= (left (d $x $y)) (+ 1 (left $x)))
 !(let $d (diamond 40) (left $d))
 
-; Its elements.
+; Its elements, and a list with one more and one less.
 !(let $d (diamond 40) (size-atom $d))
 !(let $d (diamond 40) (car-atom $d))
+!(let $d (diamond 40) (let $r (cdr-atom $d) (size-atom $r)))
+!(let $d (diamond 40) (let $r (index-atom $d 1) (size-atom $r)))
+!(let $d (diamond 40) (let $r (cons-atom k $d) (size-atom $r)))
+!(let $d (diamond 40) (let $r (decons-atom $d) (size-atom $r)))
 
 ; Equality: with itself, with a symbol, with a value built apart, and with one
 ; that differs in its leaf.
@@ -83,5 +87,40 @@
 !(let $d (diamond 40) (let $r (map-atom ($d 1) $x (p $x)) (size-atom $r)))
 !(let $d (diamond 40) (let $r (filter-atom ($d 1) $x (== 1 1)) (size-atom $r)))
 !(let $d (diamond 40) (foldl-atom ($d 1) 0 $a $b 1))
+; Bodies of a map, a filter and a fold that hold it.
+!(let $d (diamond 40) (let $r (map-atom (1 2) $m (if (== $m 1) $d 0)) (size-atom $r)))
+!(let $d (diamond 40) (let $r (filter-atom (1 2) $m (== $d $d)) (size-atom $r)))
+!(let $d (diamond 40) (let $r (foldl-atom (1 2) () $a $m (if (== $m 1) $d $a)) (size-atom $r)))
 !(let $d (diamond 40) (let $r (unique-atom ($d $d 1)) (size-atom $r)))
 !(let $d (diamond 40) (get-metatype $d))
+
+; Calls at types with a variable and at Expression, its type, declared or not,
+; and calls at the declared type.
+(: same-type (-> $t $t))
+(= (same-type $x) $x)
+!(let $d (diamond 40) (let $r (same-type $d) (size-atom $r)))
+(: listed (-> Expression Number))
+(= (listed $x) 1)
+!(let $d (diamond 40) (listed $d))
+!(let $d (diamond 40) (let $t (get-type $d) typed))
+(: T Type)
+(: tip T)
+(: t (-> T T T))
+(: typed (-> Number T))
+(= (typed $n) (if (== $n 0) tip (let $d (typed (- $n 1)) (t $d $d))))
+!(let $d (typed 40) (get-type $d))
+(: levels (-> T Number))
+(= (levels $x) 1)
+!(let $d (typed 40) (levels $d))
+(= (levels-inside $x) (levels $x))
+!(let $d (typed 40) (levels-inside $d))
+; Types that the argument fills: a function takes it out of a constructor, and
+; one takes a part of it.
+(: crate (-> $t (Crate $t)))
+(: open (-> (Crate $t) $t))
+(= (open (crate $x)) $x)
+!(let $d (diamond 40) (let $r (open (crate $d)) (size-atom $r)))
+!(let $d (diamond 40) (let $c (crate $d) (let $r (open $c) (size-atom $r))))
+(: left-of (-> ($a $t $t) $t))
+(= (left-of ($a $x $y)) $x)
+!(let $d (diamond 40) (let $r (left-of $d) (size-atom $r)))

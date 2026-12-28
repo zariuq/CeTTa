@@ -2,4 +2,4 @@
 ; today) the check always passes; read before them (proposal P1) it cannot.
 (step one)
 (start)
-(rule justify (take (start)) (tell (= $x a)) (check (= $x a)) (make (ok $x)))
+(transform justify (take (start)) (tell (= $x a)) (check (= $x a)) (make (ok $x)))

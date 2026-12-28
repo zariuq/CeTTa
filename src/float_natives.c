@@ -308,8 +308,10 @@ static bool float_nearest_ratio(const CettaDecInt *num, const CettaDecInt *den,
     cetta_decint_init(&d);
     cetta_decint_init(&t);
     cetta_decint_init(&rem);
-    long e = (long)cetta_decint_bit_length(num) - (long)cetta_decint_bit_length(den) - 55;
-    *ok = cetta_decint_abs(&n, num) && cetta_decint_abs(&d, den) &&
+    uint64_t above = 0u, below = 0u;
+    *ok = cetta_decint_bit_length(num, &above) && cetta_decint_bit_length(den, &below);
+    long e = (long)above - (long)below - 55;
+    *ok = *ok && cetta_decint_abs(&n, num) && cetta_decint_abs(&d, den) &&
           (e < 0 ? cetta_decint_mul_2exp(&n, &n, (uint64_t)(-e))
                  : cetta_decint_mul_2exp(&d, &d, (uint64_t)e)) &&
           cetta_decint_fdivmod(&t, &rem, &n, &d);

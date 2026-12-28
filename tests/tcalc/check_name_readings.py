@@ -775,14 +775,26 @@ def compile_page(binary, page, work):
          (((Compiled $rules $frames $source) $source)
           ($other "refused"))))
       ($other "refused"))))
-''' + "".join(f"!(println! (theory {json.dumps(t)}))\n!(println! (names:text {json.dumps(str(page))} {json.dumps(t)}))\n"
+''' + "".join(f"!(theory {json.dumps(t)} (names:text {json.dumps(str(page))} {json.dumps(t)}))\n"
               for t in theories))
     result = subprocess.run([binary, "--lang", "petta", script], capture_output=True, text=True)
     assert result.returncode == 0, (page.name, result.returncode, result.stderr[-400:], result.stdout[-400:])
-    parts = re.split(r'^\(theory "(\w+)"\)$', result.stdout, flags=re.M)[1:]
+    # println! writes a string without delimiters in HE. Return the
+    # pair as data so both readers preserve quotes and embedded lines.
+    output = result.stdout
+    assert output.startswith("true\n"), (page.name, output[:240])
+    at = len("true\n")
     string = json.JSONDecoder(strict=False)
-    texts = {t: string.raw_decode(text.strip())[0] for t, text in zip(parts[::2], parts[1::2])}
-    assert list(texts) == theories, (page.name, theories, list(texts))
+    texts = {}
+    for theory in theories:
+        prefix = f'(theory {json.dumps(theory)} '
+        assert output.startswith(prefix, at), (page.name, theory, output[at:at+240])
+        text, at = string.raw_decode(output, at + len(prefix))
+        assert isinstance(text, str) and output.startswith(")\n", at), (page.name, theory)
+        assert theory not in texts, (page.name, theory)
+        texts[theory] = text
+        at += 2
+    assert at == len(output), (page.name, output[at:at+240])
     return {t: None if text == "refused" else text for t, text in texts.items()}
 
 

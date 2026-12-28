@@ -41,7 +41,7 @@ def program(n):
 
 def cpu_seconds(binary, path):
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    run = subprocess.run([binary, '--lang', 'petta', path],
+    run = subprocess.run([binary, '--lang', 'petta', '--profile', 'extended', path],
                          capture_output=True, text=True, timeout=600)
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     used = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)

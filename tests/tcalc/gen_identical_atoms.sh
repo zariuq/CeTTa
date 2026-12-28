@@ -22,7 +22,7 @@ while [ "$i" -lt "$n" ]; do
 done
 cat <<'EOF'
 (d)
-(rule decrement (take (at loop) (c)) (make (at add)))
-(rule finished (take (at loop)) (absent (c)) (make (halt)))
-(rule increment (take (at add)) (make (d) (at loop)))
+(transform decrement (take (at loop) (c)) (make (at add)))
+(transform finished (take (at loop)) (absent (c)) (make (halt)))
+(transform increment (take (at add)) (make (d) (at loop)))
 EOF

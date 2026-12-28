@@ -42,10 +42,13 @@
 !(let $ids (match &said (sent-for $i) $i) (println! (one-cancels-one-sends-on (collapse (fits (superpose $ids))))))
 
 ; One has cancelled a request and is told, before it is done, that what it rests on has changed: it starts
-; again and goes another way, and the request goes on.  It waits until the other has changed that.
+; again and goes another way, and the request goes on.  The phase changes in one step.
+; If removal and addition were separate, the other transaction could find neither phase.
 !(add-atom &phase (phase 1))
 !(whenever (transform &go (take (turns $gate))
-   (let* (($rest (io:sleep 30)) ($gone (remove-atom &phase (phase 1))) ($now (add-atom &phase (phase 2)))) (io:cancel $gate))))
+   (let* (($rest (io:sleep 30))
+          ($now (transaction (let $_ (remove-atom &phase (phase 1)) (add-atom &phase (phase 2))))))
+     (io:cancel $gate))))
 !(whenever (transform &go (take (looks $id $gate))
    (let $r (catch (transaction (let $p (match &phase (phase $p) $p)
                      (if (== $p 1) (let* (($c (io:cancel $id &door)) ($rest (io:wait-ready $gate 30000))) (cancelled $c)) skipped))))

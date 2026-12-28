@@ -414,6 +414,28 @@ static void fallbacks(TermUniverse *u,Arena *a,CettaProofImage *im,CettaProofAto
     assert(space_length64(&s)==6u&&!space_has_proof_image(&s,l->head[0]));space_free(&s);
     puts("PASS: mixed-head refusal is atomic; frozen overlay suffix and custom store callbacks use exact settlement fallback");
 }
+/* A space whose first atom is open has noted the heads of the atoms behind it all the same.
+ * Once that atom has gone and the image is given back, a head whose flat facts take a relation
+ * still says that another of its atoms stands beside it. */
+static void atoms_behind_an_open_one(TermUniverse *u,Arena *a,CettaProofImage *im,CettaProofAtomLayout *l){
+    Space s;space_init_with_universe(&s,u);s.kind=SPACE_KIND_SET;
+    Atom *open=parse(a,"($any 1)");space_add(&s,open);
+    space_add(&s,parse(a,"(beside 7 $kept)"));
+    space_add(&s,parse(a,"(first 1 2)"));
+    for(unsigned i=0u;i<8u;i++){
+        char text[64];snprintf(text,sizeof(text),"(padding %u $open)",i);space_add(&s,parse(a,text));
+    }
+    assert(space_remove(&s,open));space_settle_marks(&s);
+    assert(space_length64(&s)==10u);
+    assert(space_attach_proof_image(&s,l->head[0],l,im)==SPACE_PROOF_IMAGE_READY);
+    assert(space_settle_proof_images(&s)==SPACE_PROOF_IMAGE_READY);
+    SymbolId beside=atom_symbol_literal_id("beside");
+    s.dense_from_first=true;space_add(&s,parse(a,"(beside 0 7)"));
+    assert(space_dense_facts(&s)==1u&&space_length64(&s)==16u);
+    assert(!space_dense_head_occurrences_absent(&s,beside));
+    space_free(&s);
+    puts("PASS: a head noted behind an open atom keeps its atoms after the open atom and the image have gone");
+}
 int main(void){
     assert(setvbuf(stdout,NULL,_IOLBF,0)==0);
     SymbolTable symbols;symbol_table_init(&symbols);symbol_table_init_builtins(&symbols,&g_builtin_syms);
@@ -427,6 +449,7 @@ int main(void){
         captured_retirement(&u,&a,im,&l);
         collection_callback(&u,&a,im,&l);
         prefix_key_roots(&u,&a,im,&l);
+        atoms_behind_an_open_one(&u,&a,im,&l);
         unsigned allocations=fault_case(&u,&a,im,&l,0u,0u,false);assert(allocations>0u);
         for(unsigned i=1u;i<=3u;i++)fault_case(&u,&a,im,&l,i,0u,false);
         for(unsigned i=1u;i<=allocations;i++)fault_case(&u,&a,im,&l,0u,i,false);

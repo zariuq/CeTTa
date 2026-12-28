@@ -1,9 +1,9 @@
 ; Three tasks share two coins. Every pair can finish in either order.
 ; No order allows all three. No rejected round changes the store.
 !(bind! &hall (world:new (quote ((Coin) (Coin)))))
-!(bind! &a (world:grant &hall (quote (Transform ((step one) (rule mark (take (Coin)) (make (Done a)))) (observe Done)))))
-!(bind! &b (world:grant &hall (quote (Transform ((step one) (rule mark (take (Coin)) (make (Done b)))) (observe Done)))))
-!(bind! &c (world:grant &hall (quote (Transform ((step one) (rule mark (take (Coin)) (make (Done c)))) (observe Done)))))
+!(bind! &a (world:grant &hall (quote (Transform ((step one) (transform mark (take (Coin)) (make (Done a)))) (observe Done)))))
+!(bind! &b (world:grant &hall (quote (Transform ((step one) (transform mark (take (Coin)) (make (Done b)))) (observe Done)))))
+!(bind! &c (world:grant &hall (quote (Transform ((step one) (transform mark (take (Coin)) (make (Done c)))) (observe Done)))))
 !(bind! &joint (Joint 12 &a &b &c))
 ; The first number is an allowance for inspecting edges, not a vote.
 !(preview (propose (Joint 4 &a &b)))

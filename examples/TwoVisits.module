@@ -1,5 +1,5 @@
 Module TwoVisits {
-  Theory Vocabulary() {
+  Theory Vocabulary {
     Inductives {
       Nat parameters () indices () : Type {
         Zero () : Nat;
@@ -12,45 +12,45 @@ Module TwoVisits {
     }
     Types { Term; }
     Terms {
-      Seed . |- "seed" : Term;
-      Spare . |- "spare" : Term;
-      Other . |- "other" : Term;
-      Request . a:Term, b:Term |- "request" a b : Term;
-      Job . a:Term, b:Term |- "job" a b : Term;
-      Waiting . a:Term, b:Term |- "waiting" a b : Term;
-      Done . a:Term, b:Term |- "done" a b : Term;
-      Pair . a:Term, b:Term |- "pair" a b : Term;
-      Under . ^x.p:[Term -> Term] |- "under" p : Term;
+      Seed . Term ::= "seed";
+      Spare . Term ::= "spare";
+      Other . Term ::= "other";
+      Request . Term ::= "request" a:Term b:Term;
+      Job . Term ::= "job" a:Term b:Term;
+      Waiting . Term ::= "waiting" a:Term b:Term;
+      Done . Term ::= "done" a:Term b:Term;
+      Pair . Term ::= "pair" a:Term b:Term;
+      Under . Term ::= "under" p:^x:Term.Term;
     }
     Rewrites {
       Inside : if P ~> Q then "Under"(^.P) ~> "Under"(^.Q);
       First : if P ~> Q then "Pair"(P,y) ~> "Pair"(Q,y);
       Second : if P ~> Q then "Pair"(x,P) ~> "Pair"(x,Q);
-      Closed . |- "Zero"() ~> "Red"("Zero"());
+      Closed: "Zero"() ~> "Red"("Zero"());
     }
     Judgments { mark[n : Nat] -> [t : Ticket n]; finish(Term,Term); }
-    Inferences { Finish . x:Term, y:Term | [Term] x ~>* y |- finish(x,y); }
+    Inferences { Finish(x:Term, y:Term): if [Term] x ~>* y then finish(x,y); }
   }
-  Theory A() {
-    Vocabulary()
+  Theory A {
+    Vocabulary
     Rewrites {
-      Call . x:Term, y:Term | mark("Zero"(), "Green"("Zero"())) |- "Job"(x,y) ~> "Done"(x,y);
+      Call(x:Term, y:Term): if mark("Zero"(), "Green"("Zero"())) then "Job"(x,y) ~> "Done"(x,y);
     }
   }
   Theory Enabled(base:Vocabulary) {
     base
-    Equations { Wake . x:Term, y:Term |- "Request"(x,y) = "Job"(x,y); }
-    Rewrites { Open . |- "Zero"() ~> "Green"("Zero"()); }
+    Equations { Wake(x:Term, y:Term): "Request"(x,y) = "Job"(x,y); }
+    Rewrites { Open: "Zero"() ~> "Green"("Zero"()); }
   }
-  Theory B() { Enabled(A()) }
-  Theory C() {
-    Enabled(Vocabulary())
+  Theory B { Enabled(A) }
+  Theory C {
+    Enabled(Vocabulary)
     Rewrites {
-      Admit . x:Term, y:Term | mark("Zero"(), "Green"("Zero"())) |- "Job"(x,y) ~> "Waiting"(x,y);
-      Release . x:Term, y:Term |- "Waiting"(x,y) ~> "Done"(x,y);
+      Admit(x:Term, y:Term): if mark("Zero"(), "Green"("Zero"())) then "Job"(x,y) ~> "Waiting"(x,y);
+      Release(x:Term, y:Term): "Waiting"(x,y) ~> "Done"(x,y);
     }
   }
-  Theory D() { C() }
+  Theory D { C }
   Family Visits {
     tickets = relations(«relation-step»("mark", sorts("Nat","Ticket"("Zero"())),
                                       from("Nat",0), to("Ticket"("Zero"()),1)));
@@ -85,5 +85,5 @@ Module TwoVisits {
     ask after = fixed(square), both;
     ask reindexed = fixed(along(initial,legs(via()),square)), both;
   }
-  theory A()
+  theory A
 }

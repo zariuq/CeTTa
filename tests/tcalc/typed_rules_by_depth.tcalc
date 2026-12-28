@@ -8,11 +8,11 @@
 (: ab (→ A B))
 (: bc (→ B C))
 
-(rule ModusPonens
+(transform ModusPonens
   (read (: $f (→ $p $q)) (: $x $p))
   (make (: (ModusPonens $f $x) $q)))
 
-(rule Deduction
+(transform Deduction
   (read (: $f (→ $p $q)) (: $g (→ $q $r)))
   (make (: (Deduction $f $g) (→ $p $r))))
 
@@ -20,5 +20,5 @@
 ; the proofs of depth n; a proof already known adds nothing, and the run
 ; ends when a step would add none
 (step every)
-(store set)
+(space set)
 (observe run)

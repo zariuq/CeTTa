@@ -8,6 +8,7 @@
 (= (witness:next (Watched $source) $goal)
    (let* (($a (contents)) ($b (cells)) ((Next $witness $rest) (witness:next $source $goal))
           ($c (contents)) ($d (cells)) ($same (and (== $a $c) (== $b $d)))
+          ($_refuted (case $witness (((Apart $_x $_y) (change-state! &apart-seen true)) ($_ false))))
           ($_seen (change-state! &same (and $same (get-state &same)))) ($n (+ 1 (get-state &asked))) ($_n (change-state! &asked $n)))
      (Next $witness (Watched $rest))))
 
@@ -25,11 +26,45 @@
 ; the last declaration that is found only at the second try.
 !(watched "recursion that a theorem holds up" "held.ndjson" (Verified 8))
 
+; The fixture has Two at expression 1, Two.a at 5 and N at 87. The
+; finder's counterclaim uses the unfolding of Alias to Two and cannot
+; publish the proposed definition or update any table owned by the reader.
+(= (watched-mismatch)
+   (let* (($_same (change-state! &same true)) ($_asked (change-state! &asked 0))
+          ($_none (change-state! &apart-seen false))
+          ((Lines $input) (check:file (str:concat (system:entry-directory) "/data/small.ndjson")))
+          ($bad "{\"def\":{\"all\":[58],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":58,\"safety\":\"safe\",\"type\":87,\"value\":178}}")
+          ($lines (append $input
+             ("{\"in\":56,\"str\":{\"pre\":0,\"str\":\"Alias\"}}"
+              "{\"def\":{\"all\":[56],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":56,\"safety\":\"safe\",\"type\":0,\"value\":1}}"
+              "{\"ie\":177,\"const\":{\"name\":56,\"us\":[]}}"
+              "{\"in\":57,\"str\":{\"pre\":0,\"str\":\"aliasElement\"}}"
+              "{\"def\":{\"all\":[57],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":57,\"safety\":\"safe\",\"type\":177,\"value\":5}}"
+              "{\"ie\":178,\"const\":{\"name\":57,\"us\":[]}}"
+              "{\"in\":58,\"str\":{\"pre\":0,\"str\":\"candidate\"}}" $bad)))
+          ($_begin (search:source $lines))
+          ((Refused 10 $bad) (check:verdict $lines (Watched (Found false (Search 1 100000)))))
+          (true (get-state &same)) (true (get-state &apart-seen))
+          ((Value "def" (Constant $c () $_t) $_v ()) (get-state &kernel:asked)))
+     (kernel:do Fresh $c)))
+!(holds "a checked counterclaim leaves the reader private" (collapse (watched-mismatch)))
+
 ; If a search fails or has two answers, then it has none.
 (= (witness:next Failing $_goal) (% "a" 2))
 (= (witness:next Double $_goal) (superpose ((Next End Double) (Next End Double))))
 !(refused "a search that fails" (collapse (witness:next (Found false Failing) ())))
 !(refused "a search with two answers" (collapse (witness:next (Found false Double) ())))
+
+(= (stop-after-retry $phase)
+   (let* (($a (kernel:node (Sort Zero))) ($_stop (change-state! &lean:phase $phase))
+          ($before (contents)) ($state (cells))
+          (() (search:try-apart (Search 1 32) (Value "def" (Constant 10 () $a) $a ())))
+          ($before (contents)) ($state (cells)))
+     (get-state &lean:phase)))
+!(answers "a failed counterclaim preserves the original phase and kernel state"
+          (collapse (stop-after-retry "annotation")) "annotation")
+!(answers "a failed counterclaim preserves resource exhaustion"
+          (collapse (stop-after-retry "work-limit")) "work-limit")
 
 ; A previous specialization can refer to the literal whose typing
 ; the writer is about to issue. Give it a visible sentinel line so

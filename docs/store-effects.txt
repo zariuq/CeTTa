@@ -61,7 +61,15 @@ HE remove-atom
   Selection and reads
     Compare against the live store with HE's existing structural/value
     equality.  Prefer the exact atom-id occurrence, with the structural path
-    as the established fallback.
+    as the established fallback. A variable in a removal names a variable
+    with the same spelling and scope. In the extended profile, if no such
+    copy exists, one unique variant up to renaming can also be removed.
+    Two possible variants leave the request ambiguous.
+    A Transform take selects a copy up to renaming. The HE reference
+    library uses __cetta_lib_space_take_copy for a row with open variables
+    because matching gives it fresh names. This operation uses the same
+    write checks and consumes one occurrence. A row that merely unifies
+    with the selected one cannot substitute for it.
   Primitive effects
     Remove one occurrence, never every equal occurrence.
   Result and failure

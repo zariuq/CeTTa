@@ -717,7 +717,7 @@ def run_law1_persort_and_gaps(binary: Path, work: Path, full: bool, strict_xfail
     psg_sig = '''    Types { T; I; Ans; }
     Terms {
       A . |- "a" : T; Mid . |- "mid" : T; Yes . |- "yes" : T; Shift . x:T |- "shift" x : T;
-      J . |- "j" : I; K . |- "k" : I; Q . |- "q" : I; P . x:I |- "p" x : I;
+      J . |- "j" : I; K . |- "k" : I; Q . |- "Q" : I; P . x:I |- "p" x : I;
       Done . |- "done" : Ans; Check . x:I |- "check" x : Ans;
     }
     Judgments { ok(I); }

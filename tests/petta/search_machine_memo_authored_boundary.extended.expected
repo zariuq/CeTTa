@@ -4,5 +4,5 @@ true
 true
 42
 true
-(hit hit)
-()
+(hit)
+((cache_hit 1) (cache_miss 1))

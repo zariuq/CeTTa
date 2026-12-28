@@ -28,6 +28,18 @@ def request(source, local, order, choice=0, *, at="(at 0 0 0)", names=FREE, perm
                    profile=BUDGET)
 
 
+def literal_order(run):
+    # The policy field is a constructor. Its children still matter,
+    # and adding a definition for its head changes the answer.
+    answers = run.guest("literal-order",
+        "!(syntax:inert? (order (at 0) (at 1)))",
+        "!(syntax:inert? (order (at 0) (add-atom &self (entered))))",
+        "(= (order $arg) (add-atom &self (called $arg)))\n!(syntax:inert? (order a))",
+        "!(collapse (match &self (entered) yes))",
+        "!(collapse (match &self (called a) yes))")
+    assert answers == ["true", "false", "false", (), ()], answers
+
+
 def check(run, source, local):
     seen = {}
     histories = set()
@@ -124,6 +136,7 @@ def main():
     args = parser.parse_args()
     args.work.mkdir(exist_ok=True, parents=True)
     run = Runner(args.binary.resolve(), args.work.resolve(), STAGES)
+    literal_order(run)
     base = run.files["Editors"].read_text()
     program = run.files["Reviewers"].read_text()
     assert program.startswith(base)

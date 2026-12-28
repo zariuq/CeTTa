@@ -18,8 +18,8 @@
     {
       "source": "dict.metta",
       "output": "dict.metta",
-      "source_sha256": "9343c2099dcca38c7a0247a30b694fd385691b5171eebbbe451005bf94e2e09f",
-      "output_sha256": "6e7c4e1ebf3e5293403bc5b9960a648d610bf2638b83181990858a99ef9ec23d",
+      "source_sha256": "a4521ece71998e873cc367e651fa9e25444eaf1d05f5e83df23dee9c5c56b090",
+      "output_sha256": "92646a147d9590f492c3b05517cc9dad81c90a1a6f905d7ffc59b0c46cb4ca53",
       "edits": 14,
       "code_diagnostics": 0
     },
@@ -438,7 +438,7 @@
     {
       "source": "mork.metta",
       "output": "mork.metta",
-      "source_sha256": "512aba660f9186b6334756def2821760f6ab7b8ab3ad1f1beb32b2a00de445b2",
+      "source_sha256": "e5c5ef58686454914a514655331f006bd1aaad018bcd34954613b4f3272afecd",
       "output_sha256": "80ca3a610d86fce52bb05df4dec4bdbdbdf8c728b3a35d399d7bea0247c6b91b",
       "authored": true
     },
@@ -827,7 +827,7 @@
     {
       "source": "tcalc.metta",
       "generator": "library_spelling.py",
-      "output_sha256": "dffe3c86bc0509eefa7241fd3f9128de404567928e4e82d9ebe2fa15384ff852"
+      "output_sha256": "3542e3ba53c65f07ceaf16d8672f7cae7eb0125732d40abda6c086cce281d3cd"
     },
     {
       "source": "toml.metta",

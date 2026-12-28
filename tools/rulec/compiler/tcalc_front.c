@@ -1,10 +1,10 @@
 /* tcalc_front.c - generic demand-mode first-order .tcalc frontend for rulec.
  *
  * Reads a first-order Transform rule set written in demand/value form:
- *   - (rule L (read PREV) (make (demand CALL)))           [ask rule]
- *   - (rule L (read PREV (value CALL TGT)) (make STEP))   [call continuation step]
- *   - (rule L (read PREV (REL a0 ... ak)) (make STEP))    [host relation query step]
- *   - (rule L (read PREV) (make (value LHS RHS)))         [final answer rule]
+ *   - (transform L (read PREV) (make (demand CALL)))           [ask rule]
+ *   - (transform L (read PREV (value CALL TGT)) (make STEP))   [call continuation step]
+ *   - (transform L (read PREV (REL a0 ... ak)) (make STEP))    [host relation query step]
+ *   - (transform L (read PREV) (make (value LHS RHS)))         [final answer rule]
  *
  * Unwinds every linear continuation chain structurally (defunctionalized CPS back
  * to direct-style rulec IR), checks that every call premise is backed by a matching
@@ -446,16 +446,16 @@ void load_tcalc_demand(const char *path) {
     for (;;) {
         Sx *x = tc_sx_read(&p);
         if (!x) break;
-        if (sx_head(x, "tcalc") || sx_head(x, "store") || sx_head(x, "step")) {
-            if (sx_head(x, "store") && (x->n != 2 || !sx_is_sym(x->v[1], "set")))
-                die("tcalc: demand mode expects (store set)");
+        if (sx_head(x, "tcalc") || sx_head(x, "space") || sx_head(x, "step")) {
+            if (sx_head(x, "space") && (x->n != 2 || !sx_is_sym(x->v[1], "set")))
+                die("tcalc: demand mode expects (space set)");
             continue;
         }
         if (sx_head(x, "native-binder"))
             die("tcalc: (native-binder ...) requires --tcalc-binder");
-        if (!sx_head(x, "rule") || x->n < 4)
-            die("tcalc: demand mode expects (rule LABEL (read ...) (make ...))");
-        const char *label = sx_atom(x->v[1], "rule label");
+        if (!sx_head(x, "transform") || x->n < 4)
+            die("tcalc: demand mode expects (transform LABEL (read ...) (make ...))");
+        const char *label = sx_atom(x->v[1], "transform label");
         Sx *reads[4] = {0};
         int nr = 0;
         Sx *makes[4] = {0};

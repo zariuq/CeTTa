@@ -1,0 +1,2 @@
+; A text that ends behind a backslash is never closed.
+(seen "a\

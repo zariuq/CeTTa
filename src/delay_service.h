@@ -152,6 +152,13 @@ bool cetta_delay_suspend(CettaDelayService *service, uint32_t trail_mark,
  * waited on, so it is woken once (table_bind_wakes, table_bind_wf). */
 bool cetta_delay_bound(CettaDelayService *service, uint32_t trail_mark,
                        VarId var);
+/* A change short of binding. Wake only the selected indexed goals,
+ * in suspension order. Other observers keep their places. The selector
+ * borrows an occurrence during this call and must not edit the service.
+ * A retained solver owns its own notifications and is unaffected. */
+typedef bool (*CettaDelaySelect)(void *context, const CettaDelayGoal *goal);
+bool cetta_delay_notify(CettaDelayService *service, uint32_t trail_mark, VarId var,
+                        CettaDelaySelect select, void *context);
 /* Withdraw every goal suspended on `var` without waking it: a client that
  * carried those goals into a call has replaced them with the call's own
  * delayed goals. */

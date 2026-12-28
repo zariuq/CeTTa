@@ -229,7 +229,7 @@ def test_exact_multiplicities_and_answers(
     assert "(compiles 2)" in out[19] and f"(hits {hits_before})" in out[19], (
         f"{lang} pfib post-edit stats wrong: {out[19]}"
     )
-    assert out[20] == "(store multiset)", f"{lang} space-program store header wrong: {out[20]}"
+    assert out[20] == "(space multiset)", f"{lang} space-program store header wrong: {out[20]}"
 
     reach1 = set(parse_sexp_items(out[21]))
     reach2 = set(parse_sexp_items(out[22]))
@@ -271,7 +271,7 @@ def test_undefined_and_uncovered_fallback(cetta: str, lang: str) -> None:
 !(tcalc:space-eval &self (quote (uses-ho box (Mk a))))
 !(tcalc:space-eval &self (quote (uses-effect 7)))
 
-; Inspection reports compiled heads as `(store multiset)` and uncovered heads as data (not Error)
+; Inspection reports compiled heads as `(space multiset)` and uncovered heads as data (not Error)
 !(let $p (tcalc:space-program &self nope) (car-atom $p))
 !(let $p (tcalc:space-program &self uses-arith) (car-atom $p))
 !(let $p (tcalc:space-program &self uses-ho) (car-atom $p))
@@ -295,8 +295,8 @@ def test_undefined_and_uncovered_fallback(cetta: str, lang: str) -> None:
         "(Wrap a)",
         "7",
         "tcalc-not-compiled",
-        "(store multiset)",
-        "(store multiset)",
+        "(space multiset)",
+        "(space multiset)",
         "tcalc-not-compiled",
         "(Wrap a)",
         "tcalc-not-compiled",
@@ -351,11 +351,11 @@ def test_conditional_rule_edits(cetta: str) -> None:
 """
     for profile in (None, "extended"):
         expected = "(yes extra)" if profile else "(yes)"
-        status = "tcalc-not-compiled" if profile else "(store multiset)"
+        status = "tcalc-not-compiled" if profile else "(space multiset)"
         got = run_cetta(cetta, "petta", code, profile=profile)
         assert got == [
             "true", "(yes)", "true", expected, expected, status, "true",
-            "(yes)", "(store multiset)",
+            "(yes)", "(space multiset)",
         ], (profile, got)
 
     with tempfile.TemporaryDirectory() as work:

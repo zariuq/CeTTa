@@ -14,12 +14,15 @@ typedef struct {
     size_t depth, cap;
 } Writer;
 
-void pl_put(PlText *out, const char *bytes, size_t n) {
+char *pl_extend_text(PlText *out, size_t n) {
     while (out->cap - out->len < n)
         out->bytes = pl_grow(out->bytes, &out->cap, 1, true);
-    if (n)
-        memcpy(out->bytes + out->len, bytes, n);
     out->len += n;
+    return out->bytes + (out->len - n);
+}
+void pl_put(PlText *out, const char *bytes, size_t n) {
+    if (n)
+        memcpy(pl_extend_text(out, n), bytes, n);
 }
 /* A name keeps the character 0 as two bytes. */
 void pl_put_text(PlText *out, const char *text, size_t n) {
@@ -104,7 +107,10 @@ bool pl_plain_name(Pl *p, Name name) {
     if (first != CHAR_LETTER && first != CHAR_GRAPHIC)
         return false;
     while (*s) {
-        CharClass next = pl_char_class(p, pl_code(&s));
+        int c = pl_code(&s);
+        if (c >= 128 && pl_swi(p) && !pl_character_width(c))
+            return false;
+        CharClass next = pl_char_class(p, c);
         if (first == CHAR_LETTER ? !pl_word_class(next) : next != CHAR_GRAPHIC)
             return false;
     }
@@ -369,6 +375,16 @@ static const Operator *writer_op(Writer *w, Term *x) {
     if (w->style->ignore_ops || !arity || arity > 2)
         return NULL;
     Name module = w->style->module, name = pl_name(x);
+    /* ISO writing used the first visible unary entry in the operator
+     * list. Its per-name chain preserves that order. SWI prefers prefix. */
+    if (arity == 1 && !pl_swi(w->p)) {
+        Operator **all = pl_operators_of(w->p, name);
+        for (const Operator *o = all ? *all : NULL; o; o = o->other)
+            if (o->kind != PL_INFIX && o->priority > 0 &&
+                pl_operator(w->p, module, name, o->kind) == o)
+                return o;
+        return NULL;
+    }
     const Operator *op = pl_operator(w->p, module, name, arity == 2 ? PL_INFIX : PL_PREFIX);
     return op || arity == 2 ? op : pl_operator(w->p, module, name, PL_POSTFIX);
 }

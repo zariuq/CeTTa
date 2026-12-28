@@ -76,7 +76,8 @@ typedef enum {
  * valid until that universe's storage is reset or freed. */
 typedef struct CettaTermVariableSupport {
     uint32_t count;
-    CettaTermVariableSupportRepresentation representation;
+    uint8_t representation; /* CettaTermVariableSupportRepresentation */
+    bool shared_base;       /* distinct variable records use the same source slot */
     uint64_t first_base_id;
     uint64_t dense_mask;
     uint64_t sparse_base_ids[];
@@ -313,6 +314,9 @@ struct TermUniverse {
     bool collection_eager;
     /* Candidates born inside a counted sweep must join its current queue. */
     bool counted_sweep_active;
+    /* A qualified variable has been interned since the last reset. This
+     * includes scoped terms whose original activation has already ended. */
+    bool has_frame_variables;
     /* Open regions of C code holding ids no provider lists.  A safe point
      * collects only when there are none. */
     uint32_t collection_inhibit;
@@ -1021,6 +1025,9 @@ Atom *term_universe_root_token_resolve(
 bool term_universe_variable_support(
     TermUniverse *universe, AtomId id,
     const CettaTermVariableSupport **out);
+/* Whether opening a stored term in one new frame may identify distinct
+ * variables. A positive answer calls for a slot per full source identity. */
+bool term_universe_needs_frame_slots(const TermUniverse *universe, AtomId id);
 /* Copy a kept decoded term's sorted source ids. The caller supplies
  * inline storage and frees a returned vector when it differs from it. */
 bool term_universe_copy_decoded_source_ids(

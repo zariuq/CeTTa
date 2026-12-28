@@ -90,10 +90,26 @@ law(predsort([O, A, B]>>compare(O, A, B), [c, a, b, a], L), L, [[a, b, c]]).
 law(predsort([>, _, _]>>true, [a, b, c], L), L, [[c, b, a]]).
 law(predsort([_, _, _]>>fail, [a, b], _), x, []).
 law(msort([b, 1, a, 2.0, "s", f(x), 1.0, 1], L), L, [[1.0, 1, 1, 2.0, "s", a, b, f(x)]]).
+% A prefix and one trip round the cycle contain all distinct values.
+law((X = [c,a,b,a|X], sort([d,c|X], S)), S, [[a,b,c,d]]).
+law((X = [A,B,A|X], sort(X,[P,Q]), A \== B,
+     (P == A -> Q == B ; P == B, Q == A)), ok, [ok]).
+law((X = [X|X], sort(X,[Y]), Y == X), ok, [ok]).
+law((X = [b,a|X], sort(0,@>,X,S)), S, [[b,a]]).
+law((X = [f(3,x),f(3,y),f(1,b)|X], sort(1,@>,X,S)), S, [[f(3,x),f(1,b)]]).
+law((X = [f(3,x),f(3,y),f(1,b)|X], sort(1,@<,[f(3,a)|X],S)), S, [[f(1,b),f(3,a)]]).
+law((X = [b,a|X], catch(sort(0,@>=,X,_), error(type_error(list,T),_), T == X), nonvar(T)), ok, [ok]).
+law((X = [a|X], catch(msort(X,_), error(type_error(list,T),_), T == X), nonvar(T)), ok, [ok]).
+law((X = [a-1|X], catch(keysort(X,_), error(type_error(list,T),_), T == X), nonvar(T)), ok, [ok]).
 law(list_to_set([a, B, a, B, _, 1, 1.0], S), S, [[a, _, _, 1, 1.0]]).
 law(('$skip_list'(N, [a, b|foo], R)), N-R, [2-foo]).
 law(('$skip_list'(N, [a, b], R)), N-R, [2-[]]).
 law(('$skip_list'(N, foo, R)), N-R, [0-foo]).
+law(( X = [X], must_be(list, X) ), ok, [ok]).
+law(( X = [a|X], catch(must_be(list, X), error(type_error(list, Y), _), true),
+      nonvar(Y), cyclic_term(Y) ), ok, [ok]).
+law(( X = [a,b|X], must_be(list, X) ), ok, raises(type_error(list, [a,b|X]))).
+law(( freeze(T, fail), must_be(list, [a|T]) ), ok, raises(instantiation_error)).
 
 law(subsumes_chk(f(_), f(a)), x, [x]).
 law((term_subsumer(f(a, b), f(c, b), G)), G, [f(_, b)]).
@@ -218,6 +234,16 @@ law((X = f(X), term_singletons(X, _)), x, raises(representation_error(acyclic_te
 law((T = f(X, g(_), X), numbervars(T, 5, N)), T-N, [f('$VAR'(5), g('$VAR'(6)), '$VAR'(5))-7]).
 law((T = f(_), numbervars(T, -3, N)), T-N, [f('$VAR'(-3))- -2]).
 law((X = f(X, _), numbervars(X, 0, N), X = f(_, Y)), N-Y, [1-'$VAR'(0)]).
+law((X = f(X, A), numbervars(t(B,X), 5, N, [singletons(true)])), [B,A,N],
+    [['$VAR'(5),'$VAR'(6),7]]).
+law((numbervars(t(B,A,A), 5, N, [singletons(true)])), [B,A,N],
+    [['$VAR'('_'),'$VAR'(5),6]]).
+law((numbervars(t(B,A,A), 2, N, _{functor_name:v,singletons:true})), [B,A,N],
+    [[v('_'),v(2),3]]).
+law((numbervars(t(_,A,A), 0, N, [singletons=false,singletons])), N, [1]).
+law(numbervars(t(_), 0, _, _{singletons:42}), x, raises(type_error(bool,42))).
+law(numbervars(t(_), 0, _, [bad(a,b)]), x, raises(type_error(option,bad(a,b)))).
+law(numbervars(t(_), 0, _, [singletons|1]), x, raises(type_error(list,1))).
 law((T = f(X), \+ numbervars(T, 0, 7)), X, [_]).
 law(numbervars(f(_), _, _), x, raises(instantiation_error)).
 law(numbervars(f(_), a, _), x, raises(type_error(integer, a))).
@@ -298,4 +324,28 @@ law((freeze(X, foo), freeze(Y, foo), f(X, X) =@= f(X, Y)), x, []).
 law((freeze(X, foo(Y)), freeze(Y, foo(X)), f(X, Y) =@= f(Y, X)), x, [x]).
 law((dif(X, 1), dif(Y, 1), X =@= Y), x, [x]).
 law((dif(X, 1), dif(Y, 2), X =@= Y), x, []).
+% Public SWI 10.1.21 values. The unbounded form hashes exact numbers
+% by value. In the bounded form a variable below the requested prefix
+% does not prevent an answer.
+law((member(T,[aap,42,3.141592653589793,"hello world",hello(world),[a,b]]),term_hash(T,H)),
+    H,[3331158974,1220239556,4260353184,1540712431,3978712206,3640712072]).
+law((member(T,[9223372036854775807,18446744073709551616,-18446744073709551616,
+               1r3,-1r3,0.0,-0.0,[a,[b,9223372036854775807]]]),term_hash(T,H)),
+    H,[1342920194,871086286,848830023,1619139142,1861670483,754250009,3913372751,106094917]).
+law((member(T,['東京','café',"café","你好",f(a()),f(a)]),term_hash(T,H)),
+    H,[3642556777,2019463478,206606481,3846456332,2311696269,591282682]).
+law((member(D,[-1,0,1,2,3]),term_hash([a,[b,9223372036854775807]],D,1000000007,H)),
+    H,[45948237,440132426,147787251,328453577,89552901]).
+law((term_hash(f(g(X)),1,1000000000,H),term_hash(f(g(X)),2,1000000000,K),
+     term_hash(f(g(X)),3,1000000000,U),var(U),var(X)),H-K,[461411823-550670143]).
+law((term_hash(18446744073709551616,-1,2147483647,H),term_hash(1r3,1,2147483647,K)),
+    H-K,[1669332173-1747011238]).
+law((X=f(X),Y=f(f(Y)),term_hash(X,H),term_hash(Y,H),term_hash(X,-1,1000000000,K)),
+    H-K,[570532129-712556512]).
+law(term_hash(_, _, 7, _), ok, raises(instantiation_error)).
+law(term_hash(_, -2, 7, _), ok, raises(domain_error(not_less_than_zero,-2))).
+law(term_hash(_, 1, 2147483648, _), ok, raises(representation_error(int(2147483648)))).
+law((member(S,["-9223372036854775808r1","-18446744073709551616r2","-18446744073709551616r1"]),
+     term_string(X,S),integer(X)), X, [-9223372036854775808,-9223372036854775808,-18446744073709551616]).
+
 :- initialization(( check_laws(terms), halt )).

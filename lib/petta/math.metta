@@ -2,21 +2,10 @@
 ; do not edit.  The PeTTa spelling of the library: the same program with the
 ; HE-only native wrappers spelled as PeTTa calls.
 
-(: math:min (-> Number Number Number))
-(: math:max (-> Number Number Number))
-(: math:clamp (-> Number Number Number Number))
-(: math:quot (-> Number Number Number))
-(: math:div (-> Number Number Number))
-(: math:floor-div (-> Number Number Number))
-(: math:mod (-> Number Number Number))
-(: math:rem (-> Number Number Number))
-(: math:floor-mod (-> Number Number Number))
 (: math:pow (-> Number Number Number))
 (: math:sqrt (-> Number Number))
 (: math:abs (-> Number Number))
 (: math:log (-> Number Number Number))
-(: math:ln (-> Number Number))
-(: math:exp (-> Number Number))
 (: math:trunc (-> Number Number))
 (: math:ceil (-> Number Number))
 (: math:floor (-> Number Number))

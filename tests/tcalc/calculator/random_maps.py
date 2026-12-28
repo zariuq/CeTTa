@@ -1603,17 +1603,17 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
             src_mod = f'''Module EvCase_{idx} {{
   Theory S0() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Box . x:T |- "box" x : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; C . |- "C" : T; Box . x:T |- "box" x : T; }}
     Rewrites {{ {src_r} . x:T |- "Box"(x) ~> x; }}
   }}
   Theory S1() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Tag . x:T |- "tag" x : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; C . |- "C" : T; Tag . x:T |- "tag" x : T; }}
     Rewrites {{ {mid_r} . x:T |- "Tag"(x) ~> x; }}
   }}
   Theory S2() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Wrap . x:T |- "wrap" x : T; Keep . x:T |- "keep" x : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; C . |- "C" : T; Wrap . x:T |- "wrap" x : T; Keep . x:T |- "keep" x : T; }}
     Rewrites {{
       {r_a} . x:T |- "Keep"("Wrap"(x)) ~> x;
       {r_b} . x:T |- "Keep"("Wrap"(x)) ~> x;
@@ -1628,7 +1628,7 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
   }}
   Theory S3() {{
     Types {{ T; }}
-    Terms {{ C . |- "c" : T; Wrap . x:T |- "wrap" x : T; Keep . x:T |- "keep" x : T; }}
+    Terms {{ C . |- "C" : T; Wrap . x:T |- "wrap" x : T; Keep . x:T |- "keep" x : T; }}
     Rewrites {{ {r_m} . x:T |- "Keep"("Wrap"(x)) ~> x; }}
   }}
   theory S0()
@@ -1648,17 +1648,17 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
             src_mod = f'''Module EvCase_{idx} {{
   Theory S0() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Pair . first:T, second:T |- "p" first second : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; C . |- "C" : T; Pair . first:T, second:T |- "p" first second : T; }}
     Rewrites {{ {src_r} . x:T, y:T |- "Pair"(x, y) ~> x; }}
   }}
   Theory S1() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; View . second:T, first:T |- "v" second first : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; C . |- "C" : T; View . second:T, first:T |- "v" second first : T; }}
     Rewrites {{ {mid_r} . x:T, y:T |- "View"(y, x) ~> x; }}
   }}
   Theory S2() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Wrap . x:T |- "w" x : T; Keep . u:T, v:T |- "k" u v : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; C . |- "C" : T; Wrap . x:T |- "w" x : T; Keep . u:T, v:T |- "k" u v : T; }}
     Rewrites {{
       {r_a} . u:T, v:T |- "Keep"(u, v) ~> v;
       {r_b} . u:T, v:T |- "Keep"(u, v) ~> v;
@@ -1673,7 +1673,7 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
   }}
   Theory S3() {{
     Types {{ T; }}
-    Terms {{ C . |- "c" : T; Wrap . x:T |- "w" x : T; Keep . u:T, v:T |- "k" u v : T; }}
+    Terms {{ C . |- "C" : T; Wrap . x:T |- "w" x : T; Keep . u:T, v:T |- "k" u v : T; }}
     Rewrites {{ {r_m} . u:T, v:T |- "Keep"(u, v) ~> v; }}
   }}
   theory S0()
@@ -1693,17 +1693,17 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
             src_mod = f'''Module EvCase_{idx} {{
   Theory S0() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Lam . ^z.b:[T -> T] |- "l" b : T; App . f:T, x:T |- "ap" f x : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; C . |- "C" : T; Lam . ^z.b:[T -> T] |- "l" b : T; App . f:T, x:T |- "ap" f x : T; }}
     Rewrites {{ {src_r} . x:T |- "App"("Lam"(^z.b), x) ~> [x/#0]b; }}
   }}
   Theory S1() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Fn . ^z.b:[T -> T] |- "fn" b : T; Call . x:T, f:T |- "cl" x f : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; C . |- "C" : T; Fn . ^z.b:[T -> T] |- "fn" b : T; Call . x:T, f:T |- "cl" x f : T; }}
     Rewrites {{ {mid_r} . x:T |- "Call"(x, "Fn"(^z.b)) ~> [x/#0]b; }}
   }}
   Theory S2() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Fn . ^z.b:[T -> T] |- "fn" b : T; Call . x:T, f:T |- "cl" x f : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; C . |- "C" : T; Fn . ^z.b:[T -> T] |- "fn" b : T; Call . x:T, f:T |- "cl" x f : T; }}
     Rewrites {{
       {r_a} . x:T |- "Call"(x, "Fn"(^z.b)) ~> [x/#0]b;
       {r_b} . x:T |- "Call"(x, "Fn"(^z.b)) ~> [x/#0]b;
@@ -1718,7 +1718,7 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
   }}
   Theory S3() {{
     Types {{ T; }}
-    Terms {{ C . |- "c" : T; Fn . ^z.b:[T -> T] |- "fn" b : T; Call . x:T, f:T |- "cl" x f : T; }}
+    Terms {{ C . |- "C" : T; Fn . ^z.b:[T -> T] |- "fn" b : T; Call . x:T, f:T |- "cl" x f : T; }}
     Rewrites {{ {r_m} . x:T |- "Call"(x, "Fn"(^z.b)) ~> [x/#0]b; }}
   }}
   theory S0()
@@ -1852,12 +1852,12 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
         mod_txt = f'''Module EvColl_{idx} {{
   Theory S() {{
     Types {{ Item; }}
-    Terms {{ A . |- "a" : Item; B . |- "b" : Item; Group . xs:{ctype}(Item) |- "{ld}" xs sep(",") "{rd}" : Item ![bare]; }}
+    Terms {{ A . |- "A" : Item; B . |- "B" : Item; Group . xs:{ctype}(Item) |- "{ld}" xs sep(",") "{rd}" : Item ![bare]; }}
     Rewrites {{ {r_src} . r:{ctype}(Item) |- {ld}"A"(), ...r{rd} ~> {ld}"B"(), ...r{rd}; }}
   }}
   Theory TFull() {{
     Types {{ Item; }}
-    Terms {{ A . |- "a" : Item; B . |- "b" : Item; Group . xs:{ctype}(Item) |- "{ld}" xs sep(",") "{rd}" : Item ![bare]; }}
+    Terms {{ A . |- "A" : Item; B . |- "B" : Item; Group . xs:{ctype}(Item) |- "{ld}" xs sep(",") "{rd}" : Item ![bare]; }}
     Rewrites {{
       {r_g1} . r:{ctype}(Item) |- {ld}"A"(), ...r{rd} ~> {ld}"B"(), ...r{rd};
       {r_g2} . r:{ctype}(Item) |- {ld}"A"(), ...r{rd} ~> {ld}"B"(), ...r{rd};
@@ -1866,7 +1866,7 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
   }}
   Theory TRawOnly() {{
     Types {{ Item; }}
-    Terms {{ A . |- "a" : Item; B . |- "b" : Item; Group . xs:{ctype}(Item) |- "{ld}" xs sep(",") "{rd}" : Item ![wrapped]; }}
+    Terms {{ A . |- "A" : Item; B . |- "B" : Item; Group . xs:{ctype}(Item) |- "{ld}" xs sep(",") "{rd}" : Item ![wrapped]; }}
     Rewrites {{
       {r_raw} . r:{ctype}(Item) |- {ld}"A"(), ...r{rd} ~> {ld}"B"(), ...r{rd};
     }}
@@ -1923,14 +1923,14 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
         mod_txt = f'''Module EvCond_{idx} {{
   Theory S() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; Done . |- "d" : T; Go . x:T |- "go" x : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; Done . |- "d" : T; Go . x:T |- "go" x : T; }}
     Judgments {{ ok(T); extra(T); }}
     Inferences {{ OkA . |- ok("A"()); OkB . |- ok("B"()); ExA . |- extra("A"()); }}
     Rewrites {{ {r_src} . x:T | ok(x) |- "Go"(x) ~> "Done"(); }}
   }}
   Theory T() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; Done . |- "d" : T; Go . x:T |- "go" x : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; Done . |- "d" : T; Go . x:T |- "go" x : T; }}
     Judgments {{ ok(T); extra(T); }}
     Inferences {{ OkA . |- ok("A"()); OkB . |- ok("B"()); ExA . |- extra("A"()); }}
     Rewrites {{
@@ -1946,7 +1946,7 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
         mod_txt = f'''Module EvCond_{idx} {{
   Theory S() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; Done . |- "d" : T; Go . x:T |- "go" x : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; Done . |- "d" : T; Go . x:T |- "go" x : T; }}
     Judgments {{ extra(T); }}
     Inferences {{ ExA . |- extra("A"()); }}
     Rewrites {{
@@ -1956,7 +1956,7 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
   }}
   Theory T() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; Done . |- "d" : T; Go . x:T |- "go" x : T; }}
+    Terms {{ A . |- "A" : T; B . |- "B" : T; Done . |- "d" : T; Go . x:T |- "go" x : T; }}
     Judgments {{ extra(T); }}
     Inferences {{ ExA . |- extra("A"()); }}
     Rewrites {{

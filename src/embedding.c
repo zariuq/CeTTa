@@ -1149,8 +1149,11 @@ static cetta_status_t evaluate(cetta_engine_t *engine, Atom *expression,
         eval_top_with_registry_invocation_outcome(&engine->session.space, &result->owner->arena,
             &engine->persistent, &engine->session.registry, invocation, &outcome);
     else if (engine->session.libraries.session.language_id == CETTA_LANGUAGE_PETTA) {
-        const PettaPlanNode *plan = petta_program_plan_current_in(
-            engine->session.libraries.petta_program, &result->owner->arena, expression);
+        PettaProgram *program = engine->session.libraries.petta_program;
+        const PettaPlanNode *plan =
+            petta_program_synchronize_space(program, &engine->session.space)
+            ? petta_program_plan_current_in(program, &result->owner->arena, expression)
+            : NULL;
         if (plan)
             eval_top_with_registry_petta_plan_outcome(
                 &engine->session.space, &result->owner->arena, &engine->persistent,

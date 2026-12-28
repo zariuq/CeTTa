@@ -1,0 +1,7 @@
+!(import! &self even)
+!(collapse (is-even (s (s (s (s zero))))))
+!(collapse (is-odd (s (s (s zero)))))
+!(import! &self ./even.metta)
+!(import! &self odd)
+!(collapse (is-even (s zero)))
+!(collapse (is-odd (s (s zero))))

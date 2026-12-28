@@ -4,8 +4,8 @@
 ; there from the start, and each step makes another (item ?): two atoms that
 ; may differ.  Meeting only the matches that read a fresh atom would stop after
 ; one, so this program's steps meet every match, until the budget is spent.
-(store set)
+(space set)
 (step every)
 (budget 4)
 (a)
-(rule grow (read (a)) (make (item $n)))
+(transform grow (read (a)) (make (item $n)))

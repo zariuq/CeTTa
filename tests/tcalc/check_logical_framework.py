@@ -109,10 +109,24 @@ def main():
 ''', budget=60)
     assert verdicts(pending) == ["(queried pick answered)", "(queried pick incomplete)"], pending
 
-    malformed = work / "open-expectation.tcalc"
-    malformed.write_text(lean + "\n(query typing (Sort Zero) (out $unbound))\n")
-    error = subprocess.run([binary, "--lang", "tcalc", malformed], text=True, capture_output=True)
-    assert error.returncode and "query inputs and expected outputs must be closed" in error.stderr, error
+    # A query may ask for an output and must report its substitution.
+    # A loose index has no binder, and formation still needs a closed claim.
+    output = observe("open-expectation", lean, "(query typing (Sort Zero) (out $unbound))")
+    assert verdicts(output) == ["(queried typing answered)"], output
+    assert [s for s in output if s.startswith("(answer ")] == [
+        "(answer typing (arguments (Sort (Succ Zero))) (instance ($unbound (Sort (Succ Zero)))) (evidence 3))"
+    ], output
+    assert "(evidence 3 Sort (parents 2))" in output, output
+    for label, command, reason in (
+        ("loose-expectation", "(query typing (Sort Zero) (out ^0))", "bound variable is outside its binder"),
+        ("open-formation", "(form-judgment (typing (Sort Zero) $unbound))", "an argument here has no unknown"),
+        ("open-suggestion", "(derive (typing (Sort Zero) (Sort (Succ Zero))) (suggest $unbound))",
+         "suggested terms must be closed"),
+    ):
+        malformed = work / f"{label}.tcalc"
+        malformed.write_text(lean + "\n" + command + "\n")
+        error = subprocess.run([binary, "--lang", "tcalc", malformed], text=True, capture_output=True)
+        assert error.returncode and reason in error.stderr and not error.stdout, error
     print("The same scoped rules check dependent judgments and typed beta under both profiles.")
 
 

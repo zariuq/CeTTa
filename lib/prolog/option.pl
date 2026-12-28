@@ -3,7 +3,7 @@
 :- autoload(library(lists)).
 :- autoload(library(apply)).
 :- autoload(library(error)).
-:- meta_predicate meta_options(1,:,?).
+:- meta_predicate meta_options(1,:,-).
 
 % An option is Name(Value,...), and Name = Value stands for Name(Value). Of several options with the
 % same name and number of values the first one counts. A dict holds the options of one value.

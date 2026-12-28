@@ -4427,6 +4427,63 @@ static void test_declaration_views(void) {
     puts("PASS: indexed declaration views preserve nested masks, local offsets, prefix ceilings, imports, duplicate rows and live module selection");
 }
 
+static void count_overlay_changes(Space *space, void *context) {
+    (void)space;
+    ++*(unsigned *)context;
+}
+
+static void test_overlay_position_effect(TermUniverse *universe, AtomId a, AtomId b) {
+    Space base, layer;
+    space_init_with_universe(&base, universe);
+    const AtomId initial[] = {a, b, a};
+    for (size_t i = 0u; i < 3u; i++)
+        space_add_atom_id(&base, initial[i]);
+    space_init_overlay(&layer, &base);
+    assert(!space_layer_has_cursor(&layer));
+    space_add_atom_id(&layer, a);
+    space_add_atom_id(&layer, b);
+    SpaceStoreEffect effect;
+    SpaceStoreReceipt receipt;
+    space_store_effect_init(&effect);
+    space_store_receipt_init(&receipt);
+    CettaIndex *selected = cetta_malloc(2u * sizeof(*selected));
+    selected[0] = 0u;
+    selected[1] = 3u;
+    assert(space_store_effect_prepare_remove_positions(
+        &effect, &layer, selected, 2u, NULL, &receipt));
+    space_add_atom_id(&layer, a);
+    SpaceEntry entry;
+    assert(space_entry_open(&layer, &entry));
+    unsigned changes = 0u;
+    space_set_change_observer(&layer, count_overlay_changes, NULL, &changes);
+    CettaCount removed;
+    assert(space_store_effect_publish(&effect, &receipt, &removed) ==
+           SPACE_STORE_PUBLISH_PUBLISHED);
+    assert(removed == 2u && receipt.len == 2u && changes == 1u);
+    assert(receipt.positions[0] == 0u && receipt.positions[1] == 3u);
+    assert(space_entry_added(&entry, a) == -2 && space_entry_added(&entry, b) == 0);
+    assert_atom_ids(&layer, (AtomId[]){b, a, b, a}, 4u);
+    assert_atom_ids(&base, initial, 3u);
+    assert(space_store_effect_publish(&effect, NULL, NULL) == SPACE_STORE_PUBLISH_ERROR);
+    assert(changes == 1u && space_entry_added(&entry, a) == -2);
+    space_entry_close(&entry);
+    space_store_effect_dispose(&effect);
+    space_store_receipt_dispose(&receipt);
+
+    /* A rewrite of the base invalidates a prepared position in the layer. */
+    space_store_effect_init(&effect);
+    selected = cetta_malloc(sizeof(*selected));
+    selected[0] = 0u;
+    assert(space_store_effect_prepare_remove_positions(
+        &effect, &layer, selected, 1u, NULL, NULL));
+    assert(space_remove_atom_id(&base, b));
+    assert(space_store_effect_publish(&effect, NULL, &removed) == SPACE_STORE_PUBLISH_STALE);
+    assert(!removed && changes == 1u);
+    space_store_effect_dispose(&effect);
+    space_free(&layer);
+    space_free(&base);
+}
+
 static void test_store_effect_contract(TermUniverse *universe, Arena *scratch) {
     Space space;
     space_init_with_universe(&space, universe);
@@ -4438,6 +4495,7 @@ static void test_store_effect_contract(TermUniverse *universe, Arena *scratch) {
     AtomId b = store_atom(universe, b_atom);
     AtomId c = store_atom(universe, c_atom);
     AtomId d = store_atom(universe, d_atom);
+    test_overlay_position_effect(universe, a, b);
     const AtomId initial[] = {a, b, a, c};
     for (size_t i = 0u; i < sizeof(initial) / sizeof(initial[0]); i++)
         space_add_atom_id(&space, initial[i]);

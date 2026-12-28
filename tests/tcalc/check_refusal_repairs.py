@@ -36,6 +36,60 @@ CHANGES = {
     "gslt/refused_unsorted_variable": [('"Bad" .', '"Bad" . x:T')],
 }
 
+# Each shorthand negative is a named theory in a file with positive
+# controls. Keep the same selector and change just its offending row.
+SHORT = {
+    "RestBelow": ("R:", "R(r:HashBag(Term)):"),
+    "AskedOutside": ("R:", "R(t:Term):"),
+    "StepOutside": ("R:", "R(t:Term):"),
+    "EqualOutside": ("R:", "R(t:Term):"),
+    "OtherBinder": ("(Var x)", "(Var a)"),
+    "TwoSorts": ("then value(a)", "then value((Var a))"),
+    "NoSort": ("R:", "R(f:Term -> Term, a:Term, b:Term):"),
+    "NameAndBinder": ("^x.t", "^y.t"),
+    "NoSuchSign": ("s ∈ t", "s ≡ t"),
+    "TwoAlike": ("same(Term, Term) ::= _ ≡ _", "same(Term, Term) ::= _ ∈ _"),
+    "MentionedW": ("eval(p, q)", "eval(W, p, q)"),
+    "TwoChanges": ("step(p, q), step(q, r) then step(p, r)",
+                   "step(W, p, V, q), step(V, q, U, r) then step(W, p, U, r)"),
+    "ReadLater": ("step(p, q), eval(q, r) then step(p, r)",
+                  "step(W, p, V, q), eval(V, q, r) then step(W, p, V, r)"),
+    "ChangeLost": ("then eval(p, q)", "then step(p, q)"),
+    "NothingHandsOn": ("eval(p, q)", "eval((Void), p, q)"),
+    "InARewrite": ("eval(p, q)", "eval((Void), p, q)"),
+    "NoSuchPart": ("context 2", "context 1"),
+    "NoSuchWord": ("congruent", "context"),
+    "NotWritten": ("^x.P", "^x:P.P"),
+    "NotListed": ("F(a)", "F(a,b)"),
+    "NoLists": ("lists", 'Cons . P ::= P "::" P; lists'),
+    "NoLaws": (" ![flatten]", ""),
+}
+WORDS = {
+    "Mentioned": ("if p → q", "if W ⊢ p → q"),
+    "Outside": ("?k[v]", "?k[u]"),
+}
+EXTRA = {
+    "short_forms": SHORT,
+    "short_forms_in_words": WORDS,
+    "refused_inductive_cross_block_shadow": {"Vecs": CHANGES["gslt/refused_inductive_shadowing"][0]},
+}
+
+
+def repair_selectors(here, folder):
+    """Keep naming, dependencies and the default entry of each original file."""
+    for stem, edits in EXTRA.items():
+        lines = (here / f"{stem}.module").read_text().splitlines(keepends=True)
+        for key, (old, new) in edits.items():
+            if stem == "refused_inductive_cross_block_shadow":
+                places = [i for i, line in enumerate(lines) if old in line]
+            else:
+                places = [i for i, line in enumerate(lines) if line.lstrip().startswith(f"Theory {key} {{")]
+            assert len(places) == 1 and lines[places[0]].count(old) == 1, (stem, key)
+            lines[places[0]] = lines[places[0]].replace(old, new)
+        path = folder / f"{stem}.module"
+        path.write_text("".join(lines))
+        yield stem, path, set(edits)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -49,6 +103,7 @@ def main():
     (work / "Missing.module").write_text("Module Missing { Theory Supplied() { Types { Data; } } theory Supplied() }\n")
     assert CHANGES.keys() == REFUSALS.keys(), (CHANGES.keys() ^ REFUSALS.keys())
     commands = [f'!(import! &self {json.dumps(str(library))})']
+    labels = list(CHANGES)
     for key, edits in CHANGES.items():
         body = (here / "modules" / f"{key}.module").read_text()
         for old, new in edits:
@@ -57,14 +112,18 @@ def main():
         source = work / f"{Path(key).name}.module"
         source.write_text(body)
         commands.append(compile_theory(source, "", source.with_suffix(".tcalc")))
+    for stem, source, selectors in repair_selectors(here, work):
+        for selector in sorted(selectors):
+            labels.append(f"{stem}.{selector}")
+            commands.append(compile_theory(source, selector, work / f"{stem}-{selector}.tcalc"))
     script = work / "controls.metta"
     script.write_text("\n".join(commands) + "\n")
     loaded, *answers = run(args.cetta.resolve(), "--lang", "petta", script).splitlines()
-    assert loaded == "true" and len(answers) == len(CHANGES), answers
-    failures = [(name, answer) for name, answer in zip(CHANGES, answers, strict=True)
+    assert loaded == "true" and len(answers) == len(labels), answers
+    failures = [(name, answer) for name, answer in zip(labels, answers, strict=True)
                 if not answer.startswith("(compiled ")]
     assert not failures, failures
-    print(f"All {len(CHANGES)} corrected inputs compile at their original entry.")
+    print(f"All {len(labels)} corrected inputs compile at their original selectors.")
 
 
 if __name__ == "__main__":

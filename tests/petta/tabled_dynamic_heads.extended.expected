@@ -1,28 +1,14 @@
 (ran 0)
-(ran 0)
-(ran 0)
-(ran 0)
-(ran 0)
-(ran 0)
-(ran 0)
-(ran 0)
-(said 1)
 (said 1)
 (ran 7)
 (ran b)
-(ran b)
-(ran (1 2))
 (ran (1 2))
 (unsafe 1)
 (lsaid 1)
-(lsaid 1)
-(ran l)
 (ran l)
 (ran d)
 (csaid 2)
-(csaid 2)
 (joined 3)
-(ran (got 1 (yes)))
 (ran (got 1 (yes)))
 true
 true
@@ -40,9 +26,9 @@ true
 true
 (1)
 (1)
-(1 1)
+(1)
 true
-(7 7)
+(7)
 true
 (a)
 (b)
@@ -71,13 +57,23 @@ true
 (2)
 (2)
 true
-(3 5)
+(3)
 true
 true
-(3 5)
-(3 5)
+(3)
+(3)
 (3)
 true
 true
 ((got 1 (yes)))
 ((got 1 (yes)))
+true
+(a b c)
+((a b c) true)
+true
+(tea)
+(tea)
+true
+(tea jazz)
+(tea jazz)
+(a a)

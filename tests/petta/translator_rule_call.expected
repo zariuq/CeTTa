@@ -1,0 +1,67 @@
+is yes, should yes. ✅ 
+is no, should no. ✅ 
+is yes, should yes. ✅ 
+is no, should no. ✅ 
+is 25, should 25. ✅ 
+runs-once
+(runs-once 1)
+runs-twice
+runs-twice
+is 4, should 4. ✅ 
+computed-once
+(computed-once 1)
+is ((same 1 1) (same 2 2)), should ((same 1 1) (same 2 2)). ✅ 
+is ((called 1) (called 2)), should ((called 1) (called 2)). ✅ 
+is (1 2 3), should (1 2 3). ✅ 
+is 3, should 3. ✅ 
+is (+ 1 2), should (+ 1 2). ✅ 
+is (+ 1 2), should (+ 1 2). ✅ 
+is (+ 1 2), should (+ 1 2). ✅ 
+is (+ 1 2), should (+ 1 2). ✅ 
+is ((+ 1 1) (+ 1 2)), should ((+ 1 1) (+ 1 2)). ✅ 
+is (2 3), should (2 3). ✅ 
+is (+ (+ (+ 0 1) 2) 3), should (+ (+ (+ 0 1) 2) 3). ✅ 
+is (n 3), should (n 3). ✅ 
+is (n 3), should (n 3). ✅ 
+is (7 and 7), should (7 and 7). ✅ 
+is (only 1), should (only 1). ✅ 
+is (4 8), should (4 8). ✅ 
+is done, should done. ✅ 
+is done, should done. ✅ 
+true
+true
+true
+true
+true
+true
+(got true true)
+(got true true)
+true
+(pair true true)
+true
+true
+(same true true)
+(same true true)
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true

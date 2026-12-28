@@ -1,0 +1,21 @@
+Module ActingRewrites {
+  Theory Workshop() {
+    Types { Atom; Ticket; }
+    Terms {
+      "Nil" . |- "0" : Atom;
+      "Par" . ps:HashBag(Atom) |- "{" ps sep("|") "}" : Atom ![flatten, unit "Nil"];
+      "Water" . |- "water" : Atom;
+      "Tea" . |- "tea" : Atom;
+      "A" . |- "a" : Ticket;
+      "B" . |- "b" : Ticket;
+      "Submit" . k:Ticket, a:Atom, b:Atom |- "submit" k a b : Atom;
+      "Permit" . k:Ticket |- "permit" k : Atom;
+      "~>" . a:Atom, b:Atom |- "(" a "~>" b ")" : Atom;
+    }
+    Rewrites {
+      "Install" . k:Ticket, a:Atom, b:Atom |- {"Submit"(k,a,b), "Permit"(k), ...rest} ~> {(a ~> b), ...rest};
+      ParCong : if S ~> T then {S, ...rest} ~> {T, ...rest};
+    }
+  }
+  theory Workshop()
+}

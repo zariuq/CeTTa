@@ -240,6 +240,18 @@ Goal *pl_look_at_signals(Pl *p, Goal *g) {
     uint64_t waiting = pl_waiting_signals(p);
     if (p->run.steps < p->run.next_look || held_back(p, g))
         return g;
+    if (pl_alarm_due(p)) {
+        p->run.step_handler = g->handler;
+        Atom *ball = pl_expired_alarm(p);
+        Goal *send = pl_goal(p, PROPAGATE, NULL, g->handler, 0);
+        send->propagation.ball = ball;
+        send->propagation.notice = NULL;
+        send->propagation.explicit_ball = true;
+        send->propagation.selected = send->propagation.condition_threw = false;
+        return p->run.todo = send;
+    }
+    if (!waiting)
+        return g;
     int number = SIGNALS;
     while (!(waiting & bit(number)))
         number--;
@@ -269,13 +281,16 @@ double pl_seconds(void) {
     return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
 static bool comes_first(Pl *p) {
-    return p && p->heeded && pl_waiting_signals(p) && !held_back(p, p->run.todo);
+    return p && pl_waiting_event(p) && !held_back(p, p->run.todo);
 }
 /* Wait until one of the N descriptors has something, but no longer than SECONDS. The
  * result is how many have. It is -1 if a signal that P wants to look at comes first or
  * at the same time, or was there already. */
 int pl_wait(Pl *p, struct pollfd *wanted, size_t n, double seconds) {
     double end = pl_seconds() + seconds;
+    double alarm = p ? pl_wake_deadline(p) : 0;
+    if (alarm && alarm < end && !held_back(p, p->run.todo))
+        end = alarm;
     bool heeds = p && p->heeded;
     for (;;) {
         double left = fmin(fmax(end - pl_seconds(), 0), 1e9);

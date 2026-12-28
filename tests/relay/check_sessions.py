@@ -150,11 +150,11 @@ def sessions(r):
 def examples(r):
     r.check((ROOT / "examples/relay/second_opinion.metta").read_text(),
             "hedberg::Excluded",
-            "((rule route-0 (take (Start task) (Reply task zero policy::pass)) (read) "
+            "((transform route-0 (take (Start task) (Reply task zero policy::pass)) (read) "
             "(make (Returned task 0 use-first))) "
-            "(rule route-1 (take (Start task) (Reply task zero policy::veto) (Reply task (succ zero) policy::pass)) "
+            "(transform route-1 (take (Start task) (Reply task zero policy::veto) (Reply task (succ zero) policy::pass)) "
             "(read) (make (Returned task 1 use-other))) "
-            "(rule route-2 (take (Start task) (Reply task zero policy::veto) (Reply task (succ zero) policy::veto)) "
+            "(transform route-2 (take (Start task) (Reply task zero policy::veto) (Reply task (succ zero) policy::veto)) "
             "(read) (make (Returned task 2 wait-here))))",
             "no-match", "((Start task) (Reply task zero policy::veto))",
             "(Committed ((Reply task (succ zero) policy::pass)))", "(Observed (Returned task 1 use-other))",
@@ -168,7 +168,7 @@ def examples(r):
             "(Committed (Observed (Returned task selected use-other)))", "no-match", args=("--quiet",))
     r.check((ROOT / "examples/relay/checked_measurement.metta").read_text(),
             "Typed",
-            "(Transform ((step one) (rule route-0 (take (Start lab) (Reply lab reading "
+            "(Transform ((step one) (transform route-0 (take (Start lab) (Reply lab reading "
             "(Pair (succ zero) (Pair zero (Refl (succ zero)))))) "
             "(read (Reply lab ready policy::pass)) (make (Returned lab 0 (succ zero))))) (observe Returned))",
             "(Committed (Observed (Returned lab 0 (succ zero))))",

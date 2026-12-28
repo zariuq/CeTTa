@@ -320,7 +320,7 @@ static void test_ground_existence_stays_shadow_free(
 }
 
 static void test_native_fallback_index_append(Arena *arena,
-                                              TermUniverse *universe) {
+                                              TermUniverse *universe, Space *payload) {
     Space space;
     CettaIndex *candidates = NULL;
     SubstMatchSet matches;
@@ -328,7 +328,7 @@ static void test_native_fallback_index_append(Arena *arena,
     SubstTree *built_stree;
     SymbolId box_sym = symbol_intern_cstr(g_symbols, "fallback-box");
     Atom *boxed = atom_expr2(
-        arena, atom_symbol_id(arena, box_sym), atom_space(arena, universe));
+        arena, atom_symbol_id(arena, box_sym), atom_space(arena, payload));
     AtomId boxed_id = term_universe_store_atom_id(universe, NULL, boxed);
 
     assert(boxed_id != CETTA_ATOM_ID_NONE);
@@ -679,7 +679,7 @@ int main(int argc, char **argv) {
     test_ground_existence_stays_shadow_free(
         &arena, &universe, edge_sym, a_sym, b_sym, c_sym);
     test_candidate_shadow_append_is_incremental(&arena, &universe, id_ab);
-    test_native_fallback_index_append(&arena, &universe);
+    test_native_fallback_index_append(&arena, &universe, &space);
     test_ground_count_stays_shadow_free(
         &arena, &universe, edge_sym, a_sym, b_sym, c_sym);
 

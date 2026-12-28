@@ -149,7 +149,7 @@ int main(void) {
     Store s;
     size_t nmade;
 
-    TcProgram *p = program_of("(token 1) (rule move (take (token $x)) (make (got $x)))", &t, &s);
+    TcProgram *p = program_of("(token 1) (transform move (take (token $x)) (make (got $x)))", &t, &s);
     if (p) {
         TcOccurrence sel[1] = {find(t, &s, "(token 1)")};
         check(decide(p, 0, &s, sel, 1, t, &nmade) == TC_DECIDED_ADMITTED && nmade == 1,
@@ -159,7 +159,7 @@ int main(void) {
         tc_program_free(p); tc_terms_free(t);
     }
 
-    p = program_of("(other 1) (rule move (take (token $x)) (make (got $x)))", &t, &s);
+    p = program_of("(other 1) (transform move (take (token $x)) (make (got $x)))", &t, &s);
     if (p) {
         TcOccurrence sel[1] = {find(t, &s, "(other 1)")};
         check(decide(p, 0, &s, sel, 1, t, &nmade) == TC_DECIDED_DECLINED && s.commits == 0 && live_count(&s, 1),
@@ -167,7 +167,7 @@ int main(void) {
         tc_program_free(p); tc_terms_free(t);
     }
 
-    const char *absent = "(p 1) (q 1) (rule r (take (p $x)) (absent (q $x)) (make (r $x)))";
+    const char *absent = "(p 1) (q 1) (transform r (take (p $x)) (absent (q $x)) (make (r $x)))";
     p = program_of(absent, &t, &s);
     if (p) {
         TcOccurrence sel[1] = {find(t, &s, "(p 1)")};
@@ -175,28 +175,28 @@ int main(void) {
               "absence read through the store: (q 1) is present, so it declines");
         tc_program_free(p); tc_terms_free(t);
     }
-    p = program_of("(p 1) (q 2) (rule r (take (p $x)) (absent (q $x)) (make (r $x)))", &t, &s);
+    p = program_of("(p 1) (q 2) (transform r (take (p $x)) (absent (q $x)) (make (r $x)))", &t, &s);
     if (p) {
         TcOccurrence sel[1] = {find(t, &s, "(p 1)")};
         check(decide(p, 0, &s, sel, 1, t, &nmade) == TC_DECIDED_ADMITTED, "absence holds when only (q 2) is present");
         tc_program_free(p); tc_terms_free(t);
     }
 
-    p = program_of("(p 1) (q 1) (q 1) (rule c (read (p $x)) (count 2 (q $x)) (make (two $x)))", &t, &s);
+    p = program_of("(p 1) (q 1) (q 1) (transform c (read (p $x)) (count 2 (q $x)) (make (two $x)))", &t, &s);
     if (p) {
         TcOccurrence sel[1] = {find(t, &s, "(p 1)")};
         check(decide(p, 0, &s, sel, 1, t, &nmade) == TC_DECIDED_ADMITTED && live_count(&s, 4),
               "a count of two copies, read through the store; a read is not taken");
         tc_program_free(p); tc_terms_free(t);
     }
-    p = program_of("(p 1) (q 1) (rule c (read (p $x)) (count 2 (q $x)) (make (two $x)))", &t, &s);
+    p = program_of("(p 1) (q 1) (transform c (read (p $x)) (count 2 (q $x)) (make (two $x)))", &t, &s);
     if (p) {
         TcOccurrence sel[1] = {find(t, &s, "(p 1)")};
         check(decide(p, 0, &s, sel, 1, t, &nmade) == TC_DECIDED_DECLINED, "one copy is not a count of two");
         tc_program_free(p); tc_terms_free(t);
     }
 
-    p = program_of("(a 1) (a 2) (rule pair (take (a $x) (a $y)) (make (b $x $y)))", &t, &s);
+    p = program_of("(a 1) (a 2) (transform pair (take (a $x) (a $y)) (make (b $x $y)))", &t, &s);
     if (p) {
         TcOccurrence same[2] = {find(t, &s, "(a 1)"), find(t, &s, "(a 1)")};
         check(decide(p, 0, &s, same, 2, t, &nmade) == TC_DECIDED_DECLINED && s.commits == 0,
@@ -209,7 +209,7 @@ int main(void) {
         tc_program_free(p); tc_terms_free(t);
     }
 
-    p = program_of("(v 3) (v 4) (rule t (take (v $x)) (tell (= $x 3)) (make (w $x)))", &t, &s);
+    p = program_of("(v 3) (v 4) (transform t (take (v $x)) (tell (= $x 3)) (make (w $x)))", &t, &s);
     if (p) {
         TcOccurrence four[1] = {find(t, &s, "(v 4)")};
         check(decide(p, 0, &s, four, 1, t, &nmade) == TC_DECIDED_DECLINED, "a tell that cannot hold declines");
@@ -220,7 +220,7 @@ int main(void) {
     }
 
     /* the host's answers */
-    p = program_of("(token 1) (rule move (take (token $x)) (make (got $x)))", &t, &s);
+    p = program_of("(token 1) (transform move (take (token $x)) (make (got $x)))", &t, &s);
     if (p) {
         TcOccurrence sel[1] = {find(t, &s, "(token 1)")};
         s.answer = TC_COMMIT_REFUSED;

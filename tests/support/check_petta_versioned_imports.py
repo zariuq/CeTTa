@@ -20,6 +20,19 @@ def main():
     profiles = [(['--lang', 'petta'], True),
                 (['--lang', 'petta@1.1.c'], True)]
     observations = 0
+
+    def observe(options, machine, source, stdout):
+        nonlocal observations
+        environment = dict(os.environ, CETTA_PETTA_SEARCH_MACHINE=machine)
+        run = subprocess.run([str(binary), *options, str(fixtures / source)],
+                             cwd=fixtures, env=environment,
+                             capture_output=True, text=True, timeout=30)
+        actual = (run.returncode, run.stdout, run.stderr)
+        wanted = (0, stdout, '')
+        if actual != wanted:
+            raise AssertionError((options, machine, source, actual, wanted))
+        observations += 1
+
     for options, modern in profiles:
         expected = {
             'paths': 'true\ntrue\n' + ('(nested)' if modern else '(top)') + '\nouter\n',
@@ -33,17 +46,24 @@ def main():
         if options == ['--lang', 'petta']:
             expected['recovery'] = 'Error\nError\ntrue\n(recovered)\n'
         for machine in ('0', '1'):
-            environment = dict(os.environ, CETTA_PETTA_SEARCH_MACHINE=machine)
             for case, stdout in expected.items():
-                run = subprocess.run([str(binary), *options,
-                                      str(fixtures / case / 'main.metta')],
-                                     cwd=fixtures, env=environment,
-                                     capture_output=True, text=True, timeout=30)
-                actual = (run.returncode, run.stdout, run.stderr)
-                wanted = (0, stdout, '')
-                if actual != wanted:
-                    raise AssertionError((options, machine, case, actual, wanted))
-                observations += 1
+                observe(options, machine, f'{case}/main.metta', stdout)
+            # Linked imports expose the requested module, then its
+            # dependencies. Copy imports above preserve insertion order.
+            if modern:
+                observe([*options, '--petta-linked-import'], machine, 'cycles/main.metta',
+                        'is true, should true. ✅ \ntrue\ntrue\n(a b)\n')
+            # The back edge can reach either a loading module or the entry
+            # document itself. Neither may run its initializers twice.
+            setup = 'entering-even\nentering-odd\nleaving-odd\nleaving-even\n'
+            for mode in ('--no-petta-linked-import', '--petta-linked-import'):
+                observe([*options, mode], machine, 'mutual/main.metta',
+                        setup + 'true\n(true)\n(true)\ntrue\ntrue\n(false)\n(false)\n')
+                observe([*options, mode], machine, 'mutual/even.metta',
+                        setup + 'true\ntrue\ntrue\n')
+                observe([*options, mode], machine, 'mutual/odd.metta',
+                        'entering-odd\nentering-even\nleaving-even\nleaving-odd\n'
+                        'true\ntrue\ntrue\n')
     extension_assertions = 0
     extension_fixtures = Path(__file__).resolve().parents[1] / 'petta'
     for options in (['--lang', 'petta'], ['--lang', 'petta', '--profile', 'extended']):

@@ -1,0 +1,34 @@
+import "DeduktiComputation.module" as dk
+
+-- A submitted declaration is data. Publish the checked sides returned by
+-- keeps, including the scope of each variable and each guarded position.
+Module DeduktiInstallation {
+  Theory Installation() {
+    dk.Rules()
+    Types { Declaration; }
+    Terms {
+      Submit . R:Rule |- "submit" R : Declaration;
+      "~>" . l:Expr, r:Expr |- "(" l "~>" r ")" : Declaration;
+      Bind . ^x.d:[Expr -> Declaration] |- "bind" x "." d : Declaration;
+      Guard . t:Expr, ^x.d:[Expr -> Declaration] |- "guard" t "at" x "." d : Declaration;
+    }
+    Judgments {
+      publish(Rule) -> (Declaration);
+    }
+    Inferences {
+      Sides . p:Expr, q:Expr |- publish((Arrow p q), (p ~> q));
+      Scope . R:Expr -> Rule, D:Expr -> Declaration |
+        fresh x:Expr in { publish(?R[x], ?D[x]) }
+        |- publish((Variable ^x.?R[x]), (Bind ^x.?D[x]));
+      Position . t:Expr, R:Expr -> Rule, D:Expr -> Declaration |
+        fresh x:Expr in { publish(?R[x], ?D[x]) }
+        |- publish((Guarded t ^x.?R[x]), (Guard t ^x.?D[x]));
+    }
+    Rewrites {
+      Install . R:Rule, Q:Rule, d:Declaration |
+        keeps(R, (Nothing), (Nothing), Q), publish(Q, d)
+        |- (Submit R) ~> d;
+    }
+  }
+  theory Installation()
+}

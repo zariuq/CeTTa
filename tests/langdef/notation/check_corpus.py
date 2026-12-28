@@ -30,6 +30,7 @@ LIBRARY = ("tests/tcalc/modules/gslt", "tests/tcalc/modules/oslf", "native/tcalc
 # Files in other formats, which have their own readers: a page as data, the former format of pages, layouts of
 # machine words, and a language with tokens and lines
 OTHERS = re.compile(r".*\.portable\.module|langdef/(lang|layouts)/.*|langdef/python/(Lexical|Syntax)\.module|"
+                    r"tests/proof_checkers/texts/Small\.module|"
                     r"tests/(module_portable|module_values|ordered_module)/.*")
 IMPORTS = {"lib/proof/Lean.module": "LeanLogic.module",
            "tests/langdef/tensor/ScalarFixture.module": "TensorSupport",

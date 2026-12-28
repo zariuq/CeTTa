@@ -6,7 +6,7 @@
 ; and one outcome.
 (step one)
 (tm carry (cons 1 (cons 0 (cons 1 nil))) 1 nil)
-(rule one (take (tm carry (cons $l $left) 1 $right)) (make (tm carry $left $l (cons 0 $right))))
-(rule edge (take (tm carry nil 1 $right)) (make (tm carry nil blank (cons 0 $right))))
-(rule zero (take (tm carry $left 0 $right)) (make (tm done $left 1 $right)))
-(rule blank (take (tm carry $left blank $right)) (make (tm done $left 1 $right)))
+(transform one (take (tm carry (cons $l $left) 1 $right)) (make (tm carry $left $l (cons 0 $right))))
+(transform edge (take (tm carry nil 1 $right)) (make (tm carry nil blank (cons 0 $right))))
+(transform zero (take (tm carry $left 0 $right)) (make (tm done $left 1 $right)))
+(transform blank (take (tm carry $left blank $right)) (make (tm done $left 1 $right)))

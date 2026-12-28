@@ -34,7 +34,7 @@ tail waiting in_catch in_three_catches bound_in_catch thrown_term result_thrown 
 thrown_outward in_findall in_each_proof in_bagof between_groups between_open_groups in_setof
 in_negation in_condition in_disjunction in_once below_one below_many below_clause below_sub_atom
 below_atom_concat below_current_op below_retract below_fact two_values two_nested own_parts
-shared_part unread unread_in_catch unread_in_findall unread_slot unread_failure renamed_newer
+shared_part unread unread_in_catch unread_in_findall unread_slot unread_failure unread_below shared_walk renamed_newer
 renamed_older ordered older_name older_name_below older_name_in_branch older_name_twice
 older_name_elsewhere ordered_again ordered_head joined_head compared compared_apart cyclic
 cyclic_two_values cyclic_open cyclic_open_below cyclic_ring cyclic_ring_below cyclic_thrown
@@ -52,14 +52,14 @@ in_soft_condition below_soft_condition below_sub_string in_ignore in_table below
 below_dropped_table in_nested_tables below_recursive_table table_in_catch globals globals_below
 globals_failing assigned assigned_below assigned_in_catch waits_forgotten waits_below
 waits_in_stream waits_woken waits_in_failure different attribute_replaced
-attribute_replaced_below'''.split()
+attribute_replaced_below undo_each'''.split()
 CHANGES = '''
 changed changed_for_good changed_and_failed changed_and_undone changed_once changed_below
 changed_below_two changed_in_catch new_terms older_refers older_refers_below array array_below
 queue linked linked_anew linked_and_failed waits_and_changes waits_below_changes'''.split()
 SWI_GROWING = '''
 waiting_for_loop waiting_for_failures waiting_for_tests waiting_for_answers waiting_in_catch
-waiting_below waiting_handlers'''.split()
+waiting_below waiting_handlers sources keyed_reads undo_batch allowances'''.split()
 
 
 def cpu():

@@ -62,7 +62,9 @@
             (Row arrow "->" false false false false false false true)
             (Row self "&self" false false false false false false false)
             (Row search_policy "search-policy" false false false false false false false)
-            (Row order "order" false false false false false false false)
+            ; A search policy's ordering clause. It has no operation
+            ; when it stands on its own.
+            (Row order "order" false true false false false false false)
             (Row native "native" false false false false false false false)
             (Row mork_text "mork" false false false false false false false)
             (Row mork_get_atoms_syntax "mork:get-atoms" false false false false false false false)

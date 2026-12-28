@@ -8,7 +8,7 @@ import re
 import subprocess
 
 from check_contextual_gslt import run
-from guest_derivations import forms
+from guest_derivations import display, forms
 
 
 HERE = Path(__file__).resolve().parent
@@ -91,9 +91,16 @@ def main():
         f'(gslt:derive-transform-stages here (at (start) (lookup {ID} {SORT})) (library) (rounds 0 0 35000))')
     assert compiled == ["(compiled 17 0)"] * len(target), compiled
     assert hit.startswith("(found ") and "(derivation " in hit and "(observing " not in hit, hit
-    assert "(assumption " in hit and "(parents 2 4)" in hit, hit
+    programs = [p.read_text() for p in target]
+    expected = "(5 Lam (3 SortEq (11 LevelZero)) (0 Var (assumption 1)))"
+    [receipt] = forms(hit)
+    tree = receipt[-1]
+    assert identity_tree(programs[0], display(tree)) == expected, hit
     assert missing == escaped == "(not-yet 1)", (missing, escaped)
-    changed = hit.replace("(parents 2 4)", "(parents 4 2)")
+    # The domain and body can finish in either order. The root must
+    # cite them in declaration order regardless of their node numbers.
+    parents, domain_id, body_id = tree[-1][4]
+    changed = hit.replace(display(tree[-1][4]), display((parents, body_id, domain_id)))
     assert changed != hit
     ok, wrong, low = evaluate("identity-replay", base, *[
         f'(gslt:check-transform-derivation here (identity-point) {receipt} (library) {budget})'
@@ -102,10 +109,8 @@ def main():
     assert wrong.startswith("(gslt:refused "), wrong
     assert low.startswith("(TransportPending "), low
 
-    programs = [p.read_text() for p in target]
     # Each projection exposes a different finite assignment supply. The
     # proof tree records the source rule and its ordered children only.
-    expected = "(5 Lam (3 SortEq (11 LevelZero)) (0 Var (assumption 1)))"
     # One level deeper either side of Lam may be turned around or composed with
     # itself, and the body may also be converted. Turning around or composing
     # the whole proof uses the extra level at the root.
@@ -153,7 +158,11 @@ def main():
           "Each depth-4 prefix has 7 trees, 13 with Sort 0, and 14 across the three projections.")
     bad_order = programs[2].replace("mode eq (in 1 0)", "mode eq (in 0 0)")
     assert bad_order != programs[2] and "zero-based port" in native("repeated-port", bad_order, True)
-    assert "an argument here has no unknown" in native("open", programs[0] + f"\n(derive (eq $e {ID} {TYPE}))", True)
+    opened = native("open", programs[0] + f"\n(derive (eq $e {ID} {TYPE}))")
+    assert any(f"(instance ($e {ID}))" in row for row in opened if row.startswith("(answer eq ")), opened
+    [proof] = [row for row in opened if row.startswith("(derivation ") and identity_tree(programs[0], row) == expected]
+    assert native("open-replay", programs[0] + f"\n(read-judgment {proof} (conclusion {CLAIM}))")[
+        0].startswith("(judgment-proof checked ")
     # Unequal inputs make a swapped projection visible at the conclusion.
     ordered = '''(mode relates (in 1 0) (out 2) (sorts B A C))
 (result-sort a A)
@@ -262,20 +271,23 @@ def check_discovery(evaluate, native, work):
     for result in found:
         assert result.startswith("(found ") and "(observing " not in result, result
     assert '(arguments ("Start") ("Right"))' in found[0] and '("Left")' not in found[0], found[0]
-    assert "(parents 4 4)" in found[1], found[1]
+    assert re.search(r"\(parents (\d+) \1\) \(reads\) \(members\)\)\)\)$", found[1]), found[1]
     assert '(arguments ("Left") ("Right"))' in found[2], found[2]
-    assert '(arguments (lam ^0))' in found[3] and "(parents 1 4)" in found[3], found[3]
+    assert '(arguments (lam ^0))' in found[3], found[3]
     assert "(assumption " in found[4] and '(binding @0 "Point")' in found[4], found[4]
     for index, ((name, request), result) in enumerate(zip(questions, found, strict=True)):
         proof = result[result.index("(derivation "):-1]
         program = outputs[name].read_text()
+        if name == "Functions":
+            assert identity_tree(program, proof) == "(7 Wrap (6 Identity) (3 Trans (1 First) (2 Last)))", proof
         trace = native(f"direct-{index}", program + f"\n(read-judgment {proof} (conclusion {request}))")
         assert trace[0].startswith("(judgment-proof checked "), (name, trace)
     plain = outputs["Links"].read_text()
     without = native("without-middle", plain + f"\n(derive {questions[0][1]})")
     assert without[-1] == "(queried path answered)", without
     [direct] = [s for s in without if s.startswith("(derivation ")]
-    assert '(arguments ("Start") ("Right"))' in direct and '(parents 1 2)' in direct, direct
+    assert '(arguments ("Start") ("Right"))' in direct, direct
+    assert identity_tree(plain, direct) == "(3 Trans (1 First) (2 Last))", direct
     assert native("check-middle", plain + f"\n(read-judgment {direct} (conclusion {questions[0][1]}))")[
         0].startswith("(judgment-proof checked ")
     changed = direct.replace('("y" ("Right"))', '("y" ("Left"))')
@@ -338,7 +350,9 @@ def check_candidates(evaluate, native, work):
         '(gslt:derive-transform-stages visit-ops (question) LNil (rounds 2 2 2500))',
         '(gslt:derive-transform-stages late-ops (question) LNil (rounds 4 4 2500))',
         '(gslt:derive-transform-stages visit-ops (question) choose-fn LNil (rounds 3 3 2500))')
-    assert linked.startswith("(found ") and "(parents 1 2 3)" in linked, linked
+    assert linked.startswith("(found "), linked
+    tree = identity_tree(value.read_text(), linked[linked.index("(derivation "):-1])
+    assert tree == "(8 Connect (6 Identity) (6 Identity) (7 Cross))", linked
     # The grammar supplies the identity even when the first hint is a constant.
     # An increased allowance or a later visit changes only the probe address.
     assert missing.startswith("(found (probe-at 0 2500)") and "(arguments (lam ^0) (lam ^0))" in missing, missing
@@ -525,8 +539,10 @@ def check_parameters(native):
 (derive (left) (suggest A (Tag A)))
 (derive (right) (suggest B (Tag A)))'''
     attempts = native("typed-substitutions", typed)
+    # Both equalities determine their variables. Tag A cannot inhabit
+    # Tagged B, whereas finding a function involves an unbounded search.
     expected = ["(queried good answered)", "(queried bad incomplete)",
-                "(queried left answered)", "(queried right incomplete)"]
+                "(queried left answered)", "(queried right refused)"]
     assert [s for s in attempts if s.startswith("(queried ")] == expected, attempts
     automatic = native("generated-substitutions", typed.split("(derive ")[0] +
                        "\n".join(f"(derive ({j}))" for j in ("good", "bad", "left", "right")))

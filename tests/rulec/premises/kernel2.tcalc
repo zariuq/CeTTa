@@ -1,4 +1,4 @@
-(store set)
+(space set)
 (prefix "shared_premises_")
 (store-map proved)
 (signature (collection set :sort Hypotheses)

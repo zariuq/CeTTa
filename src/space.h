@@ -487,6 +487,10 @@ typedef struct Space {
     /* What being a layer has cost: the occurrences beneath that were passed over because
      * it shows them no more, and what else that took, in these terms. */
     _Atomic uint64_t layer_detours;
+    /* The base's equation and declaration revisions, added, when the overlay
+     * was made: while the sum stands, the base has the rules and declarations
+     * that the overlay shows of it (space_theory_source). */
+    uint64_t overlay_base_theory;
     uint64_t payload_owner_epoch;
     uint64_t payload_export_owner_epoch;
     /* The first imported_len logical atoms belong to modules this space
@@ -509,12 +513,6 @@ typedef struct Space {
     /* Unique stamp of changes read through the live module handles.
        Dependency appends change this, but preserve the storage prefix. */
     _Atomic uint64_t module_dependency_epoch;
-    /* Charged to the resource ledger's space gauges at initialization. */
-    bool ledger_counted;
-    /* A view import-as! made is among its dependencies: a write here that
-     * spells a name the view gives is refused
-     * (cetta_library_import_as_collision). */
-    bool links_import_as_views;
     SpaceOwner lifetime;
     /* Set when the space lives only while an arena holds an atom of it: the
        evaluator's record of those holds.  NULL for a space its owner frees. */
@@ -529,6 +527,19 @@ typedef struct Space {
     uint8_t map_policy;
     /* A replacement in place, whose leaving atom keeps its key. */
     bool map_replacing;
+    /* Charged to the resource ledger's space gauges at initialization. */
+    bool ledger_counted;
+    /* A view import-as! made is among its dependencies: a write here that
+     * spells a name the view gives is refused
+     * (cetta_library_import_as_collision). */
+    bool links_import_as_views;
+    /* The engine's own, which no program can name: what comes to it or leaves
+     * it is nobody's act, and what is read there is nobody's condition; where it is
+     * laid over another space, it is read of that one. */
+    bool inner;
+    /* A transaction's, laid over the space that it stands for there: who is in the
+     * transaction asks it for itself, and who is outside hears of that space. */
+    bool laid_by_transaction;
     /* The atoms added and removed while a reader reads the space as it
        stood when it began (space.c, "Entry reads"); NULL while none does. */
     struct SpaceJournal *journal;
@@ -567,13 +578,6 @@ typedef struct Space {
     /* Which occurrences reach a term through their parts (space_parts.h);
      * NULL until first asked, and no write of the space tends it. */
     struct SpaceContainment *containment;
-    /* The engine's own, which no program can name: what comes to it or leaves
-     * it is nobody's act, and what is read there is nobody's condition; where it is
-     * laid over another space, it is read of that one. */
-    bool inner;
-    /* A transaction's, laid over the space that it stands for there: who is in the
-     * transaction asks it for itself, and who is outside hears of that space. */
-    bool laid_by_transaction;
     /* A step's copy, which nobody else sees, of this space: what is asked of
      * the copy is asked of the space (space_look_follow). */
     struct Space *stands_for;
@@ -874,6 +878,12 @@ static inline bool space_is_read_only(const Space *s) {
     return s && s->match_backend.kind == SPACE_ENGINE_SOURCE &&
            (!s->match_backend.ops || !s->match_backend.ops->source_edits);
 }
+/* The space whose equations and declarations S reads.  An overlay that has
+ * changed none shows those of its base, while the base has changed none since
+ * the overlay was made; otherwise S reads its own view.  The base has indexes
+ * of them and the program has their plans.  A reader that asks the overlay
+ * instead passes over every atom of the base, for each evaluated payload. */
+Space *space_theory_source(const Space *s);
 static inline Space *space_mutation_target(Space *s) {
     s = s && s->module_own_view ? (Space *)s->overlay_base : s;
     if (s && !space_owner_is_current(s)) {
@@ -1000,6 +1010,9 @@ bool space_session_curried_arrows(void) __attribute__((weak));
  * evaluator, HE is not dependently typed. */
 bool space_session_he_dtt(void) __attribute__((weak));
 bool space_session_he_type_conversion(void) __attribute__((weak));
+/* Whether an ill-typed argument is typed by the type of its function, as Rust
+ * HE main reads it, rather than refusing the call with its error. */
+bool space_session_he_errors_as_types(void) __attribute__((weak));
 bool space_session_type_normal_form(Space *s, Arena *a, Atom *type,
                                     Atom **normal) __attribute__((weak));
 /* The value of a closed argument at the type its position demands, by the
@@ -1697,6 +1710,13 @@ static inline uint64_t space_global_mutation_epoch(void) {
     return atomic_load_explicit(&cetta_space_global_mutation_epoch,
                                 memory_order_acquire);
 }
+/* Count the advances made here. Across one synchronous observation the
+ * difference between global and local advances counts intervening writes
+ * by other threads. Neither counter alone licenses reusing a result. */
+uint64_t space_thread_mutation_count(void);
+/* Publish a data write, including a cell or named state assignment.
+ * Tables that track data see it. No declaration or program changed. */
+void space_global_data_epoch_advance(void);
 /* A change of meaning outside every Space (a module imported, an engine name
  * registered) advances the clock as a mutation does, and the program clock
  * below, so that a reader keyed on either sees the change. */
@@ -2465,6 +2485,15 @@ bool space_replay_rename(SpaceReplay *replay, AtomId held, AtomId known);
 /* Take S through REPLAY.  Where S is itself a copy of the calling thread's,
  * the writes of the replay are its own from now on, in their order. */
 bool space_replay_onto(Space *s, const SpaceReplay *replay);
+/* Bring COPY, made of the space (space_heap_clone_shallow) when ENTRY began,
+ * up to what others wrote to the space since: what the space gained is added
+ * to the copy and what it lost is taken out of it, beside whatever the copy
+ * has been given of its own.  In a map the copy's own atom for a key stays.
+ * False, with the copy of no further use, for a kind of space whose atoms do
+ * not tell that alone (one that keeps an order, or that reads through an
+ * imported module), when the journal does not itemize every write since, or
+ * out of memory. */
+bool space_entry_follow(const SpaceEntry *entry, Space *copy);
 
 /* Whether an occurrence of the space is ATOM, equal to it variables by name:
  * for any atom, the terms the exact index files and the others alike (an
@@ -2683,9 +2712,10 @@ void query_results_free(QueryResults *qr);
    Returns substituted RHS for each match, plus bindings. */
 void query_equations(Space *s, Atom *query, Arena *a, QueryResults *out);
 /* The function types `signature` takes in the valid typings of `call`, as
- * the static checker finds them: in he and extended, and in he-dtt. */
+ * the static checker finds them: in he and extended, where `*limited` says
+ * that there are more than HE_TYPE_SEARCH_LIMIT allows, and in he-dtt. */
 uint32_t space_he_call_types(Space *s, Arena *a, Atom *call, Atom *signature,
-                             Atom ***types);
+                             Atom ***types, bool *limited);
 uint32_t space_he_dtt_call_types(Space *s, Arena *a, Atom *call, Atom *signature,
                                  Atom ***types);
 /* Whether an equation may answer a call of HEAD: one that stands in S or in a
@@ -3056,7 +3086,8 @@ RegistryReadView *registry_read_view_enter(RegistryReadView *view,
 void registry_read_view_leave(RegistryReadView *previous);
 
 /* PeTTa's named state: the reference's global variables, whose names are
-   independent of the names bound above.  Each state owns its value's
+   independent of the names bound above. The empty list has its own entry
+   beside symbol names and has no SymbolId. Each state owns its value's
    storage, and setting a state copies the value in and releases the value
    it replaces, so a reader copies a stored value out before the state can
    next change, and never keeps it.  Where several workers use one table,
@@ -3093,6 +3124,20 @@ bool space_remove(Space *s, Atom *atom);
 /* The same, where atoms written alike, with the same names for their variables, are copies: one
  * of them goes. */
 bool space_remove_one_copy(Space *s, Atom *atom);
+/* After the exact pass, feed each alpha-equivalent occurrence in order.
+ * COPIES asks for HE's variable name and frame precedence. Stop when
+ * space_alike_settles says so. The last candidate goes iff found. */
+typedef struct {
+    bool copies;
+    bool named;
+    CettaCount count;
+} SpaceAlike;
+bool space_alike_settles(SpaceAlike *alike, const Atom *candidate, const Atom *atom);
+bool space_alike_found(const SpaceAlike *alike);
+/* Checked copy selection for a source or a read view. With RESOLVE_SPACES
+ * the names of spaces in the request are read as in the caller's view. */
+CettaMatchCompletion space_remove_one_copy_checked(Space *s, Atom *atom,
+                                                   bool resolve_spaces);
 CettaMatchCompletion space_remove_checked(Space *s, Atom *atom);
 /* Interpret comparisons while retaining the original mutable occurrence and
  * the ordinary exact-then-unique-alpha removal policy. Comparisons borrow
@@ -3371,6 +3416,18 @@ CettaIndex space_match_candidates64(Space *s, Atom *pattern, CettaIndex **out);
  * that S doesn't show are left out.  Returns how many are left. */
 CettaIndex space_layer_positions(const Space *s, CettaIndex *positions,
                                  CettaIndex count);
+/* The positions in S's view whose atoms PATTERN may match, each once and
+ * ascending: the match itself decides.  An overlay's are those that its
+ * base's index names and the overlay shows, then those of its own layer.
+ * Where no index names them, as in a strict queue or for the atoms that S's
+ * dependencies add, every position is given.  A reader that goes through the
+ * overlay instead passes over every atom of the base, for each evaluated
+ * payload.  The caller frees *OUT. */
+CettaIndex space_view_candidates64(Space *s, Atom *pattern, CettaIndex **out);
+/* Of COUNT ascending positions in the view of overlay S's base, those whose
+ * atoms S shows, each as its position in S. */
+CettaIndex space_overlay_keep_shown(const Space *s, CettaIndex *positions,
+                                    CettaIndex count);
 /* Candidates for a flat pattern given by ids of UNIVERSE, the space's own:
  * COLUMNS[0] the head, a symbol, and each later column a value's id, or
  * CETTA_ATOM_ID_NONE where the pattern holds a variable.  True when the
@@ -3392,6 +3449,9 @@ bool space_match_candidates_expression_coordinates64(
 
 uint32_t space_match_candidates(Space *s, Atom *pattern, uint32_t **out);
 Atom *space_match_candidate_at64(const Space *s, CettaIndex idx);
+/* The candidate's id.  space_get_atom_id_at64 reads the public order, which
+ * is another numbering in a space whose engine keeps its own. */
+AtomId space_match_candidate_atom_id_at64(const Space *s, CettaIndex idx);
 /* Native flat-match aggregations; false leaves the caller on ordinary search.
  * A visitor may see a prefix before a later occurrence declines, so its state must
  * be local and discarded on failure. Overlays and other backends decline
@@ -3578,23 +3638,104 @@ Atom *normalize_type_expr_head(Arena *a, Atom *ty);
 uint32_t space_he_type_answers(Space *s, Arena *a, Atom *atom,
                                Atom ***out_types);
 
-/* An exhaustive read needs every occurrence. A first-success read can
- * take the first tuple when sufficient, or try it if the full product
- * exceeds capacity. Neither truncation nor exhaustion proves rejection. */
+/* HE's typings of an atom as its checker reads them: the types of the valid
+ * ones, [%Undefined%] where it derives none, and the error of each
+ * application that fails (types.rs AtomType::application_error).  A value
+ * whose parts have several types each has a typing for every choice.  So a
+ * leading reading takes the first few typings in HE's order, without the
+ * text of the errors (NULL atoms); `more` says that HE's list may go on, and
+ * then such a reading can accept, but refute nothing.  `limited`: all of them
+ * are more than HE_TYPE_SEARCH_LIMIT, and the leading ones are given in their
+ * place.  `exhausted`: there is no memory for the list, and none is given. */
 typedef struct {
-    bool first_suffices;
-    bool all;
-    bool shortened;
+    Atom **types;
+    Atom **errors;
+    uint32_t type_count, error_count;
+    bool more;
+    bool limited;
     bool exhausted;
-} CettaHeTupleRead;
-uint32_t space_he_type_answers_for(Space *s, Arena *a, Atom *atom,
-                                   Atom ***out_types, CettaHeTupleRead *read);
+} SpaceHeTypings;
+void space_he_typings(Space *s, Arena *a, Atom *atom, bool leading,
+                      SpaceHeTypings *out);
+/* All typings of an atom as get-type observes them.  They tell more apart
+ * than the check of a call, which refuses nothing because an argument has
+ * the type Atom: with (: f (-> A B)) and (: g (-> A Atom)) the call
+ * (f (g a)) is evaluated, inside another call too, and has no type. */
+void space_he_observed_typings(Space *s, Arena *a, Atom *atom,
+                               SpaceHeTypings *out);
+void space_he_typings_free(SpaceHeTypings *typings);
+
+/* A search for typings: of each subject one that meets its type, with one
+ * value for each type variable.  It asks the parts of an expression in the
+ * place of the expression and writes no list out, so it does not matter how
+ * many typings there are, only what a variable that several parts share
+ * leaves to try.  The typings found are those on the first path of HE's own
+ * search. */
+typedef enum {
+    SPACE_HE_TYPINGS_NONE,
+    SPACE_HE_TYPINGS_FOUND,
+    /* Not decided here; a reading of all typings may decide it. */
+    SPACE_HE_TYPINGS_OPEN,
+} SpaceHeTypingsFound;
+
+typedef struct {
+    Atom *subject;
+    Atom *formal;
+    /* The subject's types, where the caller has read them all. */
+    Atom **types;
+    uint32_t type_count;
+    /* The one found, in the caller's arena. */
+    Atom *typing;
+} SpaceHeSubject;
+
+typedef struct {
+    /* How the caller compares two whole types; NULL: as the static checker
+     * does. */
+    bool (*meets)(Atom *type, Atom *formal, BindingsBuilder *bindings,
+                  Arena *arena);
+    /* The subjects are the arguments of a call, which a parameter may take
+     * as they are written, and `result`, the call's, is to meet `expected`;
+     * `tuples_checked` as in HeTypeApplicationServices. */
+    bool call;
+    Atom *result, *expected;
+    bool tuples_checked;
+} SpaceHeSearch;
+
+SpaceHeTypingsFound space_he_find_typings(Space *s, Arena *a,
+                                          const SpaceHeSearch *asked,
+                                          SpaceHeSubject *subjects,
+                                          uint32_t count);
+/* Whether HE's typing finds the application `atom` well typed, apart from
+ * the types declared for the application itself. */
+bool space_he_well_typed(Space *s, Arena *a, Atom *atom);
+/* Between the two, what HE derives in `s` for the parts of a value is kept, in
+ * `a`, for the questions that follow; nothing is declared or evaluated there.
+ * False, and nothing to close, where an inference over another program or
+ * arena is open, and in he-dtt. */
+bool space_he_inference_open(Space *s, Arena *a);
+void space_he_inference_close(void);
 /* Only for diagnosing an operator with no valid typing. The caller frees
  * the array. Rejected arrows are never get-type results. */
 bool space_he_diagnostic_arrows(Space *s, Arena *a, Atom *head,
                                     Atom ***arrows, uint32_t *count);
 uint32_t get_atom_types(Space *s, Arena *a, Atom *atom,
                         Atom ***out_types);
+/* The first of them, in their order: in HE those of the leading typings.
+ * `*more`: get_atom_types may answer others. */
+uint32_t get_atom_types_leading(Space *s, Arena *a, Atom *atom,
+                                Atom ***out_types, bool *more);
+/* The type by which HE's check of `call` reads `argument`, which has the
+ * type `type`: a space in the place of the token of `bind!` is a SpaceType,
+ * also where the profile tells spaces apart by their kinds. */
+Atom *space_he_argument_type(Arena *a, const Atom *call, const Atom *argument,
+                             Atom *type);
+
+/* The first of them alone, %Undefined% where there is none, as the check of a
+ * call reads them and as get-type observes them; and whether one of them meets
+ * `type` (match_types). */
+Atom *space_atom_first_type(Space *s, Arena *a, Atom *atom);
+Atom *space_atom_observed_type(Space *s, Arena *a, Atom *atom);
+bool space_atom_type_meets(Space *s, Arena *a, Atom *atom, Atom *type);
 
 /*
  * Return explicit `(: subject type)` declarations: own declarations before
@@ -3637,47 +3778,65 @@ bool space_scalar_types_name_no_metatype(
  * an unbudgeted HE inference of a term-stable ground expression, in an arena
  * the evaluator vouches for. */
 bool space_type_stamps_hold(Space *s, const Atom *atom);
-/* Without copying any type out: the number of `atom`'s typings (as
- * get_atom_types answers them) where the store holds or reads them by shape,
- * else -1; and whether one of them is exactly `type`. */
-int space_type_stamps_count(Space *s, Arena *a, Atom *atom);
-/* The same count for get_atom_types_structural's answers: an expression's
- * own top-level declarations do not count. */
-int space_type_stamps_structural_count(Space *s, Arena *a, Atom *atom);
 /* A prepared pure run's typing scope, read once where it enters: enter
  * returns the enclosing run's space, which leave restores. */
 const Space *space_type_stamps_run_enter(Space *s);
 void space_type_stamps_run_leave(const Space *outer);
+/* Whether one of `atom`'s typings that the store holds or reads by shape is
+ * exactly `type`. */
 bool space_type_stamps_has_type(Space *s, Arena *a, Atom *atom, Atom *type);
-/* Whether every type atom whose subject `head` heads declares `head` itself
- * (no expression subject headed by it, no open or headless occurrence). */
+/* Whether every type atom, of `s` or of a module that it imports, whose
+ * subject `head` heads declares `head` itself (no expression subject headed
+ * by it, no open or headless occurrence), and there is one. */
 bool space_type_atoms_only_declare(Space *s, SymbolId head);
-/* Whether no type atom of `s` types an expression headed by `head` (none
- * whose subject is such an expression, no open or headless occurrence): its
- * values' typings are their applications'. */
+/* Whether no type atom of `s` or of a module that it imports types an
+ * expression headed by `head` (none whose subject is such an expression, no
+ * open or headless occurrence): its values' typings are their
+ * applications'. */
 bool space_type_atoms_type_no_expression_of(Space *s, SymbolId head);
 /* Whether no expression node of `atom` has a head a type atom of `s` types
  * an expression by: HE reads such an occurrence, wherever the node sits, before the
  * node's own application.  Kept per node in the type stamp store. */
 bool space_type_atoms_free_below(Space *s, Atom *atom);
-/* Keep `type` as the one typing of this incarnation of `atom`, where the
- * store admits it (a value whose typing its parts decide). */
-void space_type_stamps_record_type(Space *s, Arena *a, Atom *atom,
-                                   Atom *type);
+/* HE types an argument as it is written, and the value that it is evaluated
+ * to may show less: a call has the range of its function, and Nil fits every
+ * list.  Such a typing is named by a number, which stays beside the value: 0
+ * where the value shows it, UNREAD where the store has no name for it.  The
+ * number stands until the store clears; it is UNREAD from then on. */
+#define SPACE_TYPE_WRITTEN_UNREAD UINT64_MAX
+/* The number of the typing `type`, against which the value beside it was
+ * checked; the one in `*kept`, where that still stands, and `*kept` is set to
+ * it (NULL: nothing is kept). */
+uint64_t space_type_stamps_written(Space *s, Atom *type, uint64_t *kept);
+/* The number of what has the typing `left` and the typing `right`, too;
+ * UNREAD where the two do not unify. */
+uint64_t space_type_stamps_both(Space *s, Arena *a, uint64_t left,
+                                uint64_t right);
+/* Whether `type` names %Undefined% anywhere. */
+bool space_type_names_undefined(const Atom *type);
+/* The number of the typings of `application`, a symbol applied to values,
+ * where argument i stands for an expression of the typing written[i]; UNREAD
+ * where none of them is valid, too. */
+uint64_t space_type_stamps_application(Space *s, Arena *a, Atom *application,
+                                       const uint64_t *written);
 /* 1 where one of `atom`'s held typings unifies with `type`, 0 where none
- * does, -1 where the store holds none of them. */
-int space_type_stamps_unifies(Space *s, Arena *a, Atom *atom, Atom *type);
-/* `range` under the unifier of `atom`'s one typing that unifies with
- * `formal`: 1 with *instance set, 0 where none or several fit, -1 where the
- * store holds none of its typings.  Kept per typing state, whose variables,
- * if it has any, the instance has for itself. */
-int space_type_stamps_instance(Space *s, Arena *a, Atom *atom, Atom *formal,
-                               Atom *range, Atom **instance);
-/* The typings the store holds for this incarnation of `atom`, borrowed
- * until the store next records or clears, and their number; -1 where it
- * holds none.  Typings with variables are an instance of them in `a`, whose
- * variables are the caller's own. */
-int space_type_stamps_types(Space *s, Arena *a, Atom *atom,
+ * does, -1 where the store does not hold them all.  The typings are those
+ * that `atom` has under the typing `written`. */
+int space_type_stamps_unifies(Space *s, Arena *a, Atom *atom, uint64_t written,
+                              Atom *type);
+/* `range` under the unifier of the one typing of `atom`, under `written`,
+ * that unifies with `formal`: 1 with *instance and its number set, 0 where
+ * none or several fit, -1 where the store does not hold all its typings.
+ * Kept per typing state, whose variables, if it has any, the instance has
+ * for itself. */
+int space_type_stamps_instance(Space *s, Arena *a, Atom *atom, uint64_t written,
+                               Atom *formal, Atom *range, Atom **instance,
+                               uint64_t *number);
+/* The types get_atom_types answers for this incarnation of `atom`, under
+ * `written`, borrowed until the store next records or clears, and their
+ * number; -1 where it does not hold them all.  Typings with variables are an
+ * instance of them in `a`, whose variables are the caller's own. */
+int space_type_stamps_types(Space *s, Arena *a, Atom *atom, uint64_t written,
                             Atom *const **types);
 /* Carry `from`'s kept typings onto `to`, a same-shaped copy, where they were
  * kept under one of `sources`' current incarnations. */

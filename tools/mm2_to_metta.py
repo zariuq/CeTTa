@@ -287,6 +287,8 @@ def gslt_support_transform_v1_accepts_exec(form: SExpr) -> bool:
     sink_shapes = {
         "+": 1,
         "-": 1,
+        "+I": 1,
+        "-I": 1,
         "head": 2,
         "tail": 2,
         "count": 3,
@@ -363,7 +365,7 @@ def compile_exec(form: SExpr) -> CompiledRule:
                 raise TranslationError(
                     "comma output contains a variable not bound by the query")
             operations.append(["mm2add", atom])
-        translated: SExpr = ["mm2ops", operations]
+        translated: SExpr = ["mm2ops", *operations]
         entry: SExpr = ["mm2write", hosted_query, translated]
     elif template[0] == "O":
         sinks = template[1:]
@@ -409,7 +411,7 @@ def compile_exec(form: SExpr) -> CompiledRule:
                         "sink output contains a variable not bound by the query")
                 operations.append(
                     ["mm2add" if operator == "+" else "mm2del", atom])
-            translated = ["mm2ops", operations]
+            translated = ["mm2ops", *operations]
             entry = ["mm2write", hosted_query, translated]
     else:
         raise TranslationError("exec template functor must be comma or O")

@@ -180,7 +180,7 @@ CASES = {
 (= (g $x) (superpose ((+ 1 1) (foo 1))))
 !(collapse (g e))""",
         '[((Error 42 (BadType Expression Number)))]\n[((foo 1))]',
-        {'he-compat': '[((chain (unify $y 42 ok no) $_ $y))]\n[((superpose ((+ 1 1) (foo 1))))]'},
+        {},
     ),
     'pair': (
         """(: colour (-> Symbol))
@@ -310,7 +310,13 @@ ROUTES = (
 
 
 def inferred_results():
-    """Only accepted results can run the continuation, once per occurrence."""
+    """Only accepted results can run the continuation, once per occurrence.
+
+    The type variable stands for Expression here, so every answer of the call
+    is checked against it.  Hyperon checks a body that is a value or a grounded
+    call, and lets through what superpose, chain or let hands back; he-compat
+    checks those answers too.
+    """
     prefix = "(: e Expression)\n(: f (-> $t $t))\n"
     writes = """
 !(collapse (f e))
@@ -318,23 +324,19 @@ def inferred_results():
 !(collapse (match &self (got $v) $v))"""
     bad = lambda n: f"(Error {n} (BadType Expression Number))"
     one = "[((foo 1))]\n[(())]\n[((foo 1))]"
-    for name, body, result, release in [
-        ("literal", "42", f"[({bad(42)})]\n[({bad(42)})]\n[()]", None),
-        ("computed", "(+ 1 1)", f"[({bad(2)})]\n[({bad(2)})]\n[()]",
-         "[((+ 1 1))]\n[(())]\n[(2)]"),
-        ("expression", "(foo 1)", one, None),
-        ("mixed", "(superpose ((+ 1 1) (foo 1)))", one,
-         "[((superpose ((+ 1 1) (foo 1))))]\n[(())]\n[(2 (foo 1))]"),
+    for name, body, result in [
+        ("literal", "42", f"[({bad(42)})]\n[({bad(42)})]\n[()]"),
+        ("computed", "(+ 1 1)", f"[({bad(2)})]\n[({bad(2)})]\n[()]"),
+        ("expression", "(foo 1)", one),
+        ("mixed", "(superpose ((+ 1 1) (foo 1)))", one),
         ("duplicates", "(superpose (42 (foo 1) (foo 1)))",
-         "[((foo 1) (foo 1))]\n[(() ())]\n[((foo 1) (foo 1))]",
-         "[((superpose (42 (foo 1) (foo 1))))]\n[(())]\n[(42 (foo 1) (foo 1))]"),
+         "[((foo 1) (foo 1))]\n[(() ())]\n[((foo 1) (foo 1))]"),
         ("rejected", "(superpose (42 43))",
-         f"[({bad(42)} {bad(43)})]\n[({bad(42)} {bad(43)})]\n[()]",
-         "[((superpose (42 43)))]\n[(())]\n[(42 43)]"),
-        ("empty", "(empty)", "[()]\n[()]\n[()]", "[((empty))]\n[(())]\n[()]"),
+         f"[({bad(42)} {bad(43)})]\n[({bad(42)} {bad(43)})]\n[()]"),
+        ("empty", "(empty)", "[()]\n[()]\n[()]"),
     ]:
         source = prefix + f"(= (f $x) {body})" + writes
-        yield "inferred-" + name, (source, result, {"he-compat": release} if release else {})
+        yield "inferred-" + name, (source, result, {})
     call = prefix + "(= (f $x) 42)\n"
     for name, consumer in [
         ("nested", "(let $u (f e) (let $r $u (add-atom &self (got $r))))"),

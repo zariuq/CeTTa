@@ -248,6 +248,7 @@ static void print_under(const TcTerms *terms, TcTerm term, TcSpelling spelling,
         for (uint32_t i = 0; i < tc_length(terms, term); ++i) {
             if (i) fputc(' ', out);
             TcTerm child = tc_item(terms, term, i);
+            if (!i && tc_length(terms, term) == 2 && tc_escape_head(terms, child)) fputc('\\', out);
             TcSpelling view = tc_spell_child(terms, spelling, i);
             print_under(terms, child, view, outer, level + 1, out);
         }
@@ -424,6 +425,9 @@ TcSpelling tc_spell_like(TcTerms *terms, TcTerm target, TcSpelling spelling,
 }
 
 static TcNormEntry spelling_norm_for(const TcTerms *terms, TcTerm head) {
+    if (terms->quote_head && terms->drop_head && (head == terms->quote_head || head == terms->drop_head))
+        return (TcNormEntry){.head = head, .norm_kind = TC_NORM_CANCEL,
+            .aux = head == terms->quote_head ? terms->drop_head : terms->quote_head};
     for (uint32_t i = 0; i < terms->norm_count; ++i) {
         TcNormEntry e = tc_norm_entry_at(terms, i);
         if (e.head == head) return e;
@@ -593,7 +597,7 @@ static TcSpelling fill_labels(TcTerms *terms, const TcDisplayBindings *slots, Tc
     }
     if (pattern == result) return style;
     uint32_t n = tc_length(terms, pattern);
-    if (terms->norm_count && n) {
+    if ((terms->norm_count || tc_flexible_patterns(terms)) && n) {
         TcNormEntry e = spelling_norm_for(terms, tc_item(terms, pattern, 0));
         if (e.norm_kind == TC_NORM_CANCEL && n == 2) {
             TcTerm pat_arg = tc_item(terms, pattern, 1);
@@ -807,7 +811,7 @@ static TcSpelling residual_names(TcTerms *terms, NameOrigin origin, const Displa
         body.scope = &substituted;
         return residual_names(terms, body, next_argument(terms, &pending), result, level + 1);
     }
-    if (terms->norm_count && !args && n) {
+    if ((terms->norm_count || tc_flexible_patterns(terms)) && !args && n) {
         TcNormEntry e = spelling_norm_for(terms, tc_item(terms, origin.term, 0));
         if (e.norm_kind == TC_NORM_CANCEL && n == 2) {
             NameOrigin arg_orig = child_origin(terms, origin, 1);

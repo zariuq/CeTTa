@@ -313,7 +313,7 @@ def main():
             ('(rewrite Foreign (at ("Vector" $A ("Zero")) $x ~> ("Nil" $B)))',
              'a rewrite uses only the variables bound by its left side'),
             ('(rewrite Foreign (at (sorts "Nat" ("Vector" ("Nat") $n)) ("Zero") ~> ("Nil" ("Nat"))))',
-             'endpoint sorts use the variables of the rule'),
+             "endpoint sorts use the variables of the rewrite's terms and premises"),
             ('(equation Foreign (at "Nat" $x = $y (when (relation "known" (sorts "Type" $A) $A $x))))',
              'a relation premise needs a name and a declared sort for each argument'),
             # A constant has one sort, so no law can hold for it at all of them.

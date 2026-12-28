@@ -6,4 +6,4 @@
 
 !(transform:outcomes (quote ((step one) (native-binder lam) (rewrite pick (box (vec $x (@rest $r))) ~> (got $x $r)) (box (vec a b a)))) "")
 
-!(transform:outcomes (quote ((step one) (native-binder lam) (Request (x. (y. (pair x y)))) (rule flip (take (Request (a. (b. (@apply $f b a))))) (make (Answer (@apply $f Left Right)))))) "")
+!(transform:outcomes (quote ((step one) (native-binder lam) (Request (x. (y. (pair x y)))) (transform flip (take (Request (a. (b. (@apply $f b a))))) (make (Answer (@apply $f Left Right)))))) "")

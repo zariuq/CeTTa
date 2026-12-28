@@ -1,24 +1,24 @@
 -- An interpretation may retain a proper step while identifying the
 -- endpoints of another one. The second image then has length zero.
 Module StepOrPath {
-  Theory States() {
+  Theory States {
     Types { State; }
     Terms {
-      Idle . |- "idle" : State;
-      Queued . |- "queued" : State;
-      Done . |- "done" : State;
+      Idle . State ::= "idle";
+      Queued . State ::= "queued";
+      Done . State ::= "done";
     }
   }
-  Theory Protocol() {
-    States()
+  Theory Protocol {
+    States
     Rewrites {
-      Submit . |- "Idle"() ~> "Queued"();
-      Complete . |- "Queued"() ~> "Done"();
+      Submit: "Idle"() ~> "Queued"();
+      Complete: "Queued"() ~> "Done"();
     }
   }
-  Theory Immediate() {
-    States()
-    Rewrites { Run . |- "Queued"() ~> "Done"(); }
+  Theory Immediate {
+    States
+    Rewrites { Run: "Queued"() ~> "Done"(); }
   }
   Family Shorten {
     a = stage("Protocol");
@@ -39,5 +39,5 @@ Module StepOrPath {
     ask erased = fixed(stagesAB), observe(declared,step,x,y);
     ask whole = fixed(stagesAB), between(x,z);
   }
-  theory Protocol()
+  theory Protocol
 }

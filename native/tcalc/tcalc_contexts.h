@@ -27,6 +27,8 @@ struct tc_context {
   size_t count;
   TcNumberSet facts;            /* the numbers of its assumptions */
   TcNumberSet names;            /* the names in its terms */
+  TcNumberSet judgments;        /* those that it assumes something of; a binding is nothing of this kind */
+  TcNumberSet input_names;      /* the names in the input of its last assumption */
   const tc_bound_name *bound;   /* the names that it binds, increasing, with their first bindings */
   size_t nbound;
   bool distinct;                /* every binding binds a name, and no two of them the same one */
@@ -36,9 +38,11 @@ struct tc_context {
 };
 
 /* The table keeps its assumptions by the numbers of their terms. It must be
- * freed, or not be used any more, before the table of terms drops one. */
+ * freed, or not be used any more, before the table of terms drops one of these. */
 typedef struct tc_contexts tc_contexts;
 tc_contexts *tc_contexts_new(tr_ctx *ctx);
+/* The table for one more user. Each of them frees it, and it goes with the last one. */
+tc_contexts *tc_contexts_shared(tc_contexts *table);
 void tc_contexts_free(tc_contexts *table);
 
 /* The sets of the table: numbers of assumptions, and names. */
@@ -73,6 +77,9 @@ typedef struct {
   const tc_context **contexts;
   TcNumberSet **names;
   size_t count;
+  /* Of an outermost question with unknowns: by answer, in the order of the report, what they are, as a tuple. */
+  tr_term *asked;
+  size_t nasked;
 } TcDerivationScopes;
 void tc_derivation_scopes_free(TcDerivationScopes *scopes);
 

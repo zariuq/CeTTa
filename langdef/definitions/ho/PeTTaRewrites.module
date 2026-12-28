@@ -1,0 +1,18 @@
+import "PeTTa.module" as petta
+
+-- The two readings of a definition. Looking at the list still exposes
+-- both arguments, including when a surrounding Any binds them.
+Module PeTTaRewrites {
+  Theory Definitions() {
+    petta.Language()
+    Terms {
+      "~>" . a:Atom, b:Atom |- "(" a "~>" b ")" : Entry;
+    }
+    Equations {
+      Definition . a:Atom, b:Atom |-
+        (One (Cons (Basic (Place (Word "="))) (Cons a (Cons b (Basic (Nil))))))
+        = (a ~> b);
+    }
+  }
+  theory Definitions()
+}

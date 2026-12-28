@@ -13,6 +13,11 @@
 (= (>= $a $b) (not (host! < $a $b)))
 (= (== $a $b) (host! == $a $b))
 (= (!= $a $b) (not (host! == $a $b)))
+(= (= $a $b) (unify! $a $b))
+(= (is-var $a) (host! is-var $a))
+(= (is-expr $a) (host! is-expr $a))
+(= (is-ground $a) (host! is-ground $a))
+(= (is-space $a) (tell! is-space $a))
 (= (not) (halt!))
 (= (not true) false)
 (= (not false) true)
@@ -38,6 +43,8 @@
 (= (car-atom $l) (case $l (((cons $x $r) $x) ($o ()))))
 (= (cdr-atom $l) (case $l (((cons $x $r) $r) ($o ()))))
 (= (size-atom $l) (or-else! (size! $l) ()))
+(= (length $l) (host! length $l))
+(= (repr $n) (tell! repr $n))
 (= (size! ()) 0)
 (= (size! (cons $x $r)) (+ 1 (size! $r)))
 (= (index-atom (cons $x $r) 0) $x)
@@ -62,6 +69,7 @@
 (= (insert! $x (cons $y $r)) (if (== (tell! order $y $x) less) (cons $y (insert! $x $r)) (cons $x (cons $y $r))))
 
 ; Spaces.  State cells and output are atoms in spaces, too.
+(= (import! $space $file) (tell! import! $space $file))
 (= (get-atoms $s) (match $s $a $a))
 (= (get-state $c) (or-else! (match &cells (cell $c $v) $v) (halt!)))
 (= (change-state! $c $v) (let $o (remove-atom &cells (cell $c $w)) (add-atom &cells (cell $c $v))))
@@ -69,7 +77,7 @@
 (= (println! $a) (add-atom &out $a))
 (= (test! $l $x)
    (let $a (case $l ((($b) $b) ($o $l)))
-      (let $ok (=alpha $a $x) (let $w (add-atom &out (test! $a $x $ok)) (if $ok true (halt!))))))
+      (let $ok (=alpha $a $x) (let $w (add-atom &out (test! $a $x $ok)) (if $ok true (exit!))))))
 
 ; Forms that are functions, too: with fewer inputs they wait for the others.
 (takes! let $a $e $b)
@@ -84,10 +92,10 @@
 
 ; What PeTTa has besides and the definition does not state.  A program that calls one of these has no derivation, nor
 ; has one in which `tell!` finds nothing.
-(unstated! tell! / min max bind! @< @> = =? @<= @>= xor implies sqrt exp log cos sin first-from-pair second-from-pair
-   alpha-unique-atom repr repra parse readln! assert mm2-exec atom_concat atom_chars copy_term term_hash foldl first last
-   append length sort member is-alpha-member exclude-item list_to_set maplist reduce import! is-var is-ground is-expr
-   is-space get-mettatype decons py-call get-type concat sread #+ #- #* #div #// #mod #min #max #< #> #= #\\= set_hook
+(arity-free! sqrt log cos sin)
+(unstated! tell! / min max bind! @< @> =? @<= @>= xor implies exp first-from-pair second-from-pair
+   alpha-unique-atom repra parse readln! assert mm2-exec atom_concat atom_chars copy_term term_hash foldl first last
+   append sort member is-alpha-member exclude-item list_to_set maplist reduce get-mettatype decons py-call get-type concat sread #+ #- #* #div #// #mod #min #max #< #> #= #\\= set_hook
    intersection-atom subtraction-atom id pow-math sqrt-math abs-math log-math trunc-math ceil-math floor-math round-math
    sin-math cos-math tan-math asin-math random-int random-float acos-math atan-math isnan-math isinf-math min-atom
    max-atom foldl-atom map-atom filter-atom current-time format-time library exists_file import_prolog_function Predicate

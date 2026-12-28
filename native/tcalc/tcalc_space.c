@@ -31,6 +31,7 @@
 
 #include "tcalc_space.h"
 #include "tcalc_binder.h"
+#include "tcalc_stable_form.h"
 #include "tcalc_cli.h"
 #include "tcalc_core.h"
 #include "tcalc_context.h"
@@ -93,6 +94,7 @@ struct SpRun {
     TcInterpretation how;
     SpaceEngine engine;
     TermUniverse universe;
+    SymbolTable local_symbols;
     Arena arena;     /* the universe's persistent arena */
     Arena scratch;   /* the patterns the space's scans read, one scan's at a time */
     Space space;
@@ -242,9 +244,8 @@ static AtomId sp_leaf_atom(SpRun *r, TcTerm term) {
         break;
     }
     case TC_BINDING: {
-        int64_t operation = tc_value(r->terms, term);
-        if (operation <= TC_BINDER_LAMBDA && operation >= TC_BINDER_APPLY)
-            id = tu_intern_stable_tag(&r->universe, CETTA_INTERNAL_TAG_TCALC_LAMBDA - 1 - operation);
+        CettaInternalTag tag = tcalc_stable_form(tc_value(r->terms, term));
+        if (tag) id = tu_intern_stable_tag(&r->universe, tag);
         break;
     }
     case TC_STRING: {
@@ -258,12 +259,27 @@ static AtomId sp_leaf_atom(SpRun *r, TcTerm term) {
     return id;
 }
 
+/* Only a conversion to a native atom or scan pattern needs the host
+ * symbols. A run can stay entirely in TcTerms, including questions
+ * answered in an empty space. Borrow an existing table when embedded. */
+static bool sp_symbols(SpRun *r) {
+    if (g_symbols) return true;
+    if (!symbol_table_try_init(&r->local_symbols)) return false;
+    if (!symbol_table_try_init_builtins(&r->local_symbols, &g_builtin_syms)) {
+        symbol_table_free(&r->local_symbols);
+        return false;
+    }
+    g_symbols = &r->local_symbols;
+    return true;
+}
+
 /* The universe term of a fixed tcalc term; CETTA_ATOM_ID_NONE for a term
  * with a local or an unknown, or when memory ran out. An expression waits
  * until its items have theirs. */
 static AtomId sp_atom(SpRun *r, TcTerm term) {
     AtomId id = sp_known_atom(r, term);
     if (id != CETTA_ATOM_ID_NONE) return id;
+    if (!sp_symbols(r)) return CETTA_ATOM_ID_NONE;
     TcTerm *open = NULL;
     AtomId *items = NULL;
     size_t n = 0, cap = 0, items_cap = 0;
@@ -277,9 +293,9 @@ static AtomId sp_atom(SpRun *r, TcTerm term) {
             size_t before = n;
             ok = sp_grow((void **)&items, &items_cap, len, sizeof *items);
             for (uint32_t i = 0; ok && i < len; ++i) {
-                TcTerm item = tc_item(r->terms, at, i);
+                TcTerm item = tc_item(r->terms, at, i);   /* none if the table has no room for the digits of a number */
                 items[i] = sp_known_atom(r, item);
-                if (items[i] == CETTA_ATOM_ID_NONE) ok = run_push_u32(realloc, &open, &n, &cap, item);
+                ok = item && (items[i] != CETTA_ATOM_ID_NONE || run_push_u32(realloc, &open, &n, &cap, item));
             }
             if (!ok || n > before) continue;
             id = tu_expr_from_ids(&r->universe, items, (CettaExprLen)len);
@@ -335,6 +351,7 @@ typedef struct {
  * unknowns are variables, each occurrence its own (the scan may offer more
  * atoms than the pattern meets; tcalc unifies). */
 static Atom *sp_pattern(SpRun *r, TcTerm term) {
+    if (!sp_symbols(r)) return NULL;
     SpOpenPattern *open = NULL;
     size_t n = 0, cap = 0;
     Atom *made = NULL;
@@ -830,6 +847,11 @@ static void sp_release(SpRun *r) {
     if (r->universe_live) term_universe_free(&r->universe);
     if (r->arena_live) arena_free(&r->arena);
     if (r->scratch_live) arena_free(&r->scratch);
+    if (g_symbols == &r->local_symbols) {
+        g_symbols = NULL;
+        symbol_table_free(&r->local_symbols);
+        g_builtin_syms = (BuiltinSyms){0};
+    }
     free(r->atom_of); free(r->term_key); free(r->term_value);
     free(r->state); free(r->pool); free(r->slot);
     free(r->held); free(r->number); free(r->next); free(r->change); free(r->built);
@@ -1166,34 +1188,20 @@ void cetta_tcalc_note_stored_atoms(uint64_t atoms) {
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_TCALC_STORE_ATOM, atoms);
 }
 
-static int run_space_file(const char *path, const char *profile, const char *version,
+static int run_space_file(const char *path, const char *profile,
                           const char *syntax, SpaceEngine engine, bool automatic) {
-    /* The run's symbols: the space's terms name theirs (its variables are
-     * made by id, and need no table of their own). */
-    SymbolTable symbols;
-    bool own_symbols = g_symbols == NULL;
-    if (own_symbols) {
-        symbol_table_init(&symbols);
-        symbol_table_init_builtins(&symbols, &g_builtin_syms);
-        g_symbols = &symbols;
-    }
     SpEnv env = {.engine = engine};
     TcalcExplorer explorer = {.runs = sp_runs, .explore = sp_explore,
         .judgments = sp_judgments, .report_free = sp_report_free, .env = &env, .automatic = automatic};
-    int status = cetta_tcalc_run_file_with(path, profile, version, syntax, &explorer);
-    if (own_symbols) {
-        g_symbols = NULL;
-        symbol_table_free(&symbols);
-    }
-    return status;
+    return cetta_tcalc_run_file_with(path, profile, syntax, &explorer);
 }
 
-int cetta_tcalc_space_run_file(const char *path, const char *profile, const char *version,
+int cetta_tcalc_space_run_file(const char *path, const char *profile,
                                const char *syntax, SpaceEngine engine) {
-    return run_space_file(path, profile, version, syntax, engine, false);
+    return run_space_file(path, profile, syntax, engine, false);
 }
 
-int cetta_tcalc_default_run_file(const char *path, const char *profile, const char *version,
+int cetta_tcalc_default_run_file(const char *path, const char *profile,
                                  const char *syntax) {
-    return run_space_file(path, profile, version, syntax, SPACE_ENGINE_NATIVE, true);
+    return run_space_file(path, profile, syntax, SPACE_ENGINE_NATIVE, true);
 }

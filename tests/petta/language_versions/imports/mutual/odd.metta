@@ -1,0 +1,5 @@
+!(println! entering-odd)
+!(import! &self ./even.metta)
+(= (is-odd zero) false)
+(= (is-odd (s $x)) (is-even $x))
+!(println! leaving-odd)

@@ -41,6 +41,10 @@ typedef TcHead (*TcHeadOf)(const void *owner, const TcTerms *terms, TcTerm term,
 typedef bool (*TcKeepsPlaces)(const TcTerms *terms, TcTerm name);
 TcHead tc_operation_head(const TcTerms *terms, TcTerm term, bool whole, TcKeepsPlaces keeps);
 
+/* Whether a term has no unknowns, names and indices and nothing is left to be computed in it. Two of these are equal
+ * only if they are one term of the table. */
+bool tc_conclusions_value(const TcTerms *terms, TcTerm term);
+
 /* `at_once`: a question always gets the same inferences, however many others have come before it. */
 TcConclusions *tc_conclusions_new(const TcTerms *terms, TcHeadOf head_of, const void *owner, bool at_once);
 void tc_conclusions_free(TcConclusions *conclusions);

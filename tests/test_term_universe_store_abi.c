@@ -897,6 +897,10 @@ CettaIndex space_match_candidates64(Space *s, Atom *pattern, CettaIndex **out) {
     return space_match_backend_candidates64(s, pattern, out);
 }
 
+CettaIndex space_view_candidates64(Space *s, Atom *pattern, CettaIndex **out) {
+    return space_match_backend_candidates64(s, pattern, out);
+}
+
 Atom *space_match_candidate_at64(const Space *s, CettaIndex idx) {
     (void)s;
     (void)idx;
@@ -1723,6 +1727,19 @@ static void test_intrinsic_variable_support_contract(void) {
     AtomId dense_id =
         term_universe_store_atom_id(&universe, NULL, dense_atom);
     assert(dense_id != CETTA_ATOM_ID_NONE);
+    /* Different qualified variables can share a source slot even when
+     * neither frame is live. Two occurrences of one variable stay tied. */
+    VarId slot = var_id_from_base(29u);
+    AtomId x = tu_intern_var(&universe, var_sym,
+        var_epoch_id(slot, (CettaFrameIdentity){17u}));
+    AtomId y = tu_intern_var(&universe, var_sym,
+        var_epoch_id(slot, (CettaFrameIdentity){29u}));
+    assert(x != CETTA_ATOM_ID_NONE && y != CETTA_ATOM_ID_NONE && x != y);
+    AtomId tied = tu_expr_from_ids(&universe, (AtomId[]){x, x}, 2u);
+    AtomId apart = tu_expr_from_ids(&universe, (AtomId[]){x, y}, 2u);
+    assert(tied != CETTA_ATOM_ID_NONE && apart != CETTA_ATOM_ID_NONE);
+    assert(!term_universe_needs_frame_slots(&universe, tied));
+    assert(term_universe_needs_frame_slots(&universe, apart));
     const CettaTermVariableSupport *dense_support = NULL;
     assert(term_universe_variable_support(
         &universe, dense_id, &dense_support));

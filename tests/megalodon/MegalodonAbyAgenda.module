@@ -17,9 +17,9 @@ Module MegalodonAbyAgenda {
       "AtomB" . |- "B" : Prop;
       "AtomC" . |- "C" : Prop;
       "False" . |- "False" : Prop;
-      "ObjX" . |- "x" : Obj;
-      "ObjY" . |- "y" : Obj;
-      "ObjZ" . |- "z" : Obj;
+      "ObjX" . |- "X" : Obj;
+      "ObjY" . |- "Y" : Obj;
+      "ObjZ" . |- "Z" : Obj;
       "Imp" . a:Prop, b:Prop |- a "=>" b : Prop;
       "And" . a:Prop, b:Prop |- a "/\\" b : Prop;
       "Or" . a:Prop, b:Prop |- a "\\/" b : Prop;

@@ -116,14 +116,21 @@ def compile_module_text(mod_text: str, work: Path, stem: str) -> tuple[bool, Pat
 
 
 def run_limited(command: list[str], seconds: int) -> subprocess.CompletedProcess:
-    """Run a program for at most this much processor time.
+    """Allow processor time per request, including requests batched in one driver.
 
-    Elapsed time depends on what else the machine is doing. It only stops a
-    program that waits without computing.
+    The generators write one directive per query at the left margin.
+    Sharing imports across queries does not change the search budget
+    of any one query. Keep a separate elapsed-time guard for stalls.
     """
+    driver = Path(command[-1])
+    if driver.suffix == ".metta" and driver.is_file():
+        with driver.open(encoding="utf-8") as lines:
+            requests = sum(line.startswith("!(") and not line.startswith("!(import!") for line in lines)
+        seconds *= max(1, requests)
     limited = ["sh", "-c", f'ulimit -S -t {seconds}; exec "$@"', "sh", *command]
     proc = subprocess.run(limited, capture_output=True, text=True, timeout=20 * seconds)
-    if proc.returncode == -signal.SIGXCPU:
+    # The HE adapter propagates a signal as a shell exit status.
+    if proc.returncode in (-signal.SIGXCPU, 128 + signal.SIGXCPU):
         raise subprocess.TimeoutExpired(command, seconds, proc.stdout, proc.stderr)
     return proc
 

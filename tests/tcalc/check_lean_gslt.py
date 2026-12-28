@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay Lean kernel expressions in the authored typed judgment and back in Lean."""
+"""Check stock source declarations and their typed equalities in the authored logic."""
 
 import argparse
 import json
@@ -9,8 +9,8 @@ import shutil
 import subprocess
 
 from check_contextual_gslt import run
-from guest_derivations import compile_source, execute, forms
-import lean_declarations
+from guest_derivations import compile_source, execute, fold_table, forms, lexical
+import lean_course
 
 
 HERE = Path(__file__).parent.resolve()
@@ -109,93 +109,24 @@ def compile_views(binary, module, work):
     return synthesize, check
 
 
-RETURN = """import Lean
-open Lean
-private def checkReturned (n : Name) (a b T : Expr) (diagonal : Bool) : CoreM Unit := do
-  let env ← getEnv
-  let .ok (.sort u) := Kernel.check env {} T | throwError "ill-formed type"
-  for term in [a, b] do
-    let .ok actual := Kernel.check env {} term | throwError "ill-typed term"
-    let .ok true := Kernel.isDefEq env {} actual T | throwError "wrong type"
-    let .ok false := Kernel.isDefEq env {} actual (mkSort .zero)
-      | throwError "changed type survived"
-  let .ok true := Kernel.isDefEq env {} a b | throwError "wrong equality"
-  let type := if diagonal then T else mkApp3 (mkConst ``Eq [u]) T a b
-  let value := if diagonal then a else mkApp2 (mkConst ``Eq.refl [u]) T a
-  if diagonal && !u.isZero then
-    addDecl (.defnDecl {name := n, type, value, levelParams := [], hints := .abbrev, safety := .safe})
-  else
-    addDecl (.thmDecl {name := n, type, value, levelParams := []})
-"""
+def normalized(term, names=()):
+    """Translate a named binder to the index counted from the innermost binder."""
+    if isinstance(term, str):
+        return "^" + str(names.index(term)) if term in names else term
+    if len(term) == 2 and isinstance(term[0], str) and term[0].endswith("."):
+        return "lam", normalized(term[1], (term[0][:-1], *names))
+    return tuple(normalized(child, names) for child in term)
 
 
-def readback(checked, index):
-    """Decode only the replayed root, keeping subterms shared in kernel code."""
+def check_root(checked, claim):
+    """Compare every argument in the replayed root with the original source."""
     [(tag, status, (mode, terms, sequent))] = forms(checked)
     assert (tag, status, mode, terms[0]) == ("judgment-proof", "checked", "shared", "terms")
     _, judgment, args, context = sequent
     assert (judgment, args[0], context) == ("0", "arguments", ("context",))
-    left, right, typ = args[1:]
-    lines = ["run_cmd Elab.Command.liftCoreM do"]
-    for i, t in enumerate(terms[1:], 1):
-        if isinstance(t, str):
-            # A symbol in the table names its enclosing constructor.
-            continue
-        if t[0] == "bound":
-            expr = f"mkBVar {int(t[1])}"
-        elif t[0] == "lam":
-            # The binder belongs to its enclosing Pi or lambda.
-            continue
-        elif t[:2] == ("app", '"Vec"'):
-            assert len(t) == 3 and terms[int(t[2])] == '"Level"'
-            continue
-        else:
-            assert t[:2] == ("app", '"@tuple"')
-            head = terms[int(t[2])]
-            operands = [int(x) for x in t[3:]]
-            if head == '"lean:zero"':
-                assert not operands
-                expr = "Level.zero"
-            elif head == '"lean:succ"':
-                [level] = operands
-                expr = f"Level.succ e{level}"
-            elif head == '"lean:sort"':
-                [level] = operands
-                expr = f"mkSort e{level}"
-            elif head == '"lean:app"':
-                f, x = operands
-                expr = f"mkApp e{f} e{x}"
-            elif head in ('"lean:lam"', '"lean:pi"'):
-                domain, body = operands
-                lam, value = terms[body]
-                assert lam == "lam"
-                op = "mkLambda" if head == '"lean:lam"' else "mkForall"
-                expr = f"{op} `x{i} .default e{domain} e{int(value)}"
-            elif head == '"lean:const"':
-                name, levels = operands
-                assert terms[levels][:2] == ("app", '"@tuple"')
-                assert terms[int(terms[levels][2])][:2] == ("app", '"Vec"')
-                instances = ", ".join(f"e{int(slot)}" for slot in terms[levels][3:])
-                expr = f"mkConst e{name} [{instances}]"
-            elif head == '"lean:anonymous"':
-                assert not operands
-                expr = "Name.anonymous"
-            elif head == '"lean:str"':
-                base, part = operands
-                assert terms[part][:2] == ("app", '"@tuple"') and len(terms[part]) == 3
-                word = terms[int(terms[part][2])]
-                assert word in ('"Nat"', '"zero"', '"id"')
-                expr = f"Name.str e{base} {word}"
-            elif head in ('"Nat"', '"zero"', '"id"') or isinstance(head, tuple):
-                # The string component and the level vector are read by their users.
-                continue
-            else:
-                raise ValueError(f"unhandled kernel expression {t}")
-        lines.append(f"  let e{i} := {expr}")
-    n = f"returned{index}"
-    lines.append(f"  checkReturned `{n} e{int(left)} e{int(right)} e{int(typ)} {str(left == right).lower()}")
-    lines.append(f"#print axioms {n}")
-    return "\n".join(lines) + "\n"
+    [expected] = forms(claim)
+    obtained = ("eq", *(fold_table(terms[1:], slot, lexical) for slot in args[1:]))
+    assert obtained == normalized(expected), (obtained, normalized(expected))
 
 
 def source_refusals(lean, build, course, work):
@@ -235,43 +166,8 @@ def main():
         "--curriculum", action="store_true", help="check the complete Lean chapter inventory"
     )
     selection.add_argument("--chapter", action="append", choices=[f"{i:02}" for i in range(1, 17)])
-    parser.add_argument(
-        "--search-budget",
-        type=int,
-        default=1900000,
-        help="Transform work for proposing a chapter declaration",
-    )
-    parser.add_argument(
-        "--kernel-fuel", type=int, default=32, help="the chapter checker's declared recursion fuel"
-    )
     parser.add_argument("--require-complete", action="store_true")
-    parser.add_argument("--certify-arithmetic", type=Path, help="directory for checked operation families")
-    parser.add_argument("--operation", action="append", help="requested natural operation, default add")
-    parser.add_argument(
-        "--typed-derivations",
-        action="store_true",
-        help="try a checked typed declaration when the bounded algorithm runs out",
-    )
-    parser.add_argument(
-        "--typed-proposals", type=Path, help="directory of per-chapter typed receipts to recheck"
-    )
     options = parser.parse_args()
-    certificates = options.certify_arithmetic
-    if options.operation and not certificates:
-        parser.error("--operation requires --certify-arithmetic")
-    inventory = (
-        options.curriculum
-        or options.chapter
-        or certificates
-        or options.typed_derivations
-        or options.typed_proposals
-    )
-    if options.typed_proposals and not options.typed_proposals.is_dir():
-        parser.error("--typed-proposals must name an existing directory")
-    if options.search_budget < 1:
-        parser.error("--search-budget must be positive")
-    if options.kernel_fuel < 0:
-        parser.error("--kernel-fuel must be a natural number")
     binary, module, work = (
         options.cetta.resolve(strict=True),
         options.module.resolve(strict=True),
@@ -285,43 +181,18 @@ def main():
     check_identifiers(binary, module.parent.parent / "tools/IdentifierSpellings.module", work)
     lean = shutil.which(options.lean)
     if not lean or not (build / "lean-toolchain").is_file() or not course.is_dir():
-        print("SKIP stock Lean, need Lean and the curriculum tree")
-        if options.require_complete or inventory:
-            raise SystemExit(1)
-        return
-
-    def stock(label, code):
-        (work / f"{label}.lean").write_text(code)
-        p = subprocess.run([lean, "--stdin"], input=code, cwd=build, capture_output=True, text=True)
-        if p.returncode:
-            raise ValueError((p.stdout + p.stderr)[-2000:])
-        return p.stdout.splitlines()
+        raise SystemExit("the source checker and the Lean curriculum are required")
 
     source_refusals(lean, build, course, work)
-    if inventory:
-        import lean_course
-
-        lean_course.run(
-            binary,
-            module.with_name("LeanKernel.module"),
-            course,
-            stock,
-            work / "course",
-            options.search_budget,
-            options.chapter,
-            options.kernel_fuel,
-            certificates,
-            options.typed_derivations,
-            options.operation,
-            options.typed_proposals,
-        )
+    checker = lean_course.Checker(binary, module.parent, work, lean, build)
+    if options.curriculum or options.chapter:
+        checker.chapters(course, options.chapter)
         return
-    exports = stock("source", source(course))
+    exports = checker.inventory("Propositions", source(course), [*KERNEL, *BLOCKS, "Quot"])
     claims = [json.loads(s.removeprefix("SOURCE ")) for s in exports if s.startswith("SOURCE ")]
     assert [record[0] for record in claims] == list(THEOREMS)
     assert [json.loads(s[5:])["label"] for s in exports if s.startswith("DECL ")] == KERNEL
     assert [json.loads(s[6:])["label"] for s in exports if s.startswith("BLOCK ")] == [*BLOCKS, "Quot"]
-    returned = RETURN
     count = 0
     for name, a, b, T in claims:
         if name == "L07.myId":
@@ -356,22 +227,14 @@ def main():
             [checked] = execute(binary, program, replay, 300000)
             [changed] = execute(binary, program, f"(read-judgment {proof} (conclusion {wrong}))", 300000)
             assert changed == "(judgment-proof invalid)", (name, ordinal, changed)
-            returned += readback(checked, count)
+            check_root(checked, claim)
             count += 1
         assert THEOREMS[name] in used, (name, used)
         print(name, sizes, "nodes per proof", "with level suggestions" if hints else "ordinary search")
-    verdict = stock("returned", returned)
-    for i in range(count):
-        assert f"'returned{i}' does not depend on any axioms" in verdict, verdict
-    print(f"Stock Lean checked {count} returned terms for {len(claims)} claims and refused every changed type.")
-    lean_declarations.replay(
-        binary,
-        module.with_name("LeanKernel.module"),
-        exports,
-        stock,
-        work / "kernel",
-        typed=options.require_complete,
-    )
+    print(f"Checked {count} native derivations for {len(claims)} source claims and refused every changed type.")
+    checker.check_inventory(KERNEL, [*BLOCKS, "Quot"])
+    checker.dependencies()
+    checker.bad_values()
 
 
 if __name__ == "__main__":

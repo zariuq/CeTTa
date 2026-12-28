@@ -1,0 +1,136 @@
+/* A domain is an ordered list of disjoint integer intervals. Adjacent
+ * intervals coalesce, so complement and intersection visit only endpoints.
+ * Enumeration descends into an interval only when a value is requested. */
+:- module(fdset, [is_fdset/1, empty_fdset/1, empty_interval/2, fdset_parts/4, fdset_interval/3,
+                  fdset_singleton/2, fdset_min/2, fdset_max/2, fdset_size/2, list_to_fdset/2,
+                  fdset_to_list/2, range_to_fdset/2, fdset_to_range/2, fdset_add_element/3,
+                  fdset_del_element/3, fdset_disjoint/2, fdset_intersect/2, fdset_intersection/3,
+                  fdset_member/2, fdset_eq/2, fdset_subset/2, fdset_subtract/3, fdset_complement/2,
+                  fdset_union/2, fdset_union/3, op(450, xfx, ..)]).
+:- autoload(library(error), [domain_error/2, instantiation_error/1, must_be/2]).
+
+/* before(A, B): the bound A is below the bound B. lower/3 and higher/3 choose between two bounds. */
+before(A, B) :-
+    ( integer(A), integer(B) -> A < B ; integer(A) -> B == sup ; A == inf -> B \== inf ; fail ).
+lower(A, B, C) :- ( before(B, A) -> C = B ; C = A ).
+higher(A, B, C) :- ( before(A, B) -> C = B ; C = A ).
+/* There is a number between the two. */
+apart(High, Low) :- integer(High), integer(Low), High+1 < Low.
+
+is_fdset(Set) :- is_list(Set), well_formed(Set, none).
+well_formed([], _).
+well_formed([I|Is], Before) :-
+    nonvar(I), I = Low-High, ( integer(Low) ; Low == inf ), ( integer(High) ; High == sup ), !,
+    \+ before(High, Low), ( Before == none -> true ; apart(Before, Low) ), well_formed(Is, High).
+
+/* range_to_fdset(+Range, -Set): a range is a number, Low..High, or a union of ranges with \/ . */
+range_to_fdset(Range, Set) :- parts(Range, Range, Parts, []), fdset_union(Parts, Set).
+parts(Range, Whole, Parts0, Parts) :-
+    (   var(Range) -> instantiation_error(Whole)
+    ;   integer(Range) -> Parts0 = [[Range-Range]|Parts]
+    ;   Range = Low..High
+    ->  ( ( var(Low) ; var(High) ) -> instantiation_error(Whole) ; true ),
+        (   ( integer(Low) ; Low == inf ), ( integer(High) ; High == sup )
+        ->  ( before(High, Low) -> Parts0 = Parts ; Parts0 = [[Low-High]|Parts] )
+        ;   domain_error(clpfd_domain, Whole)
+        )
+    ;   Range = A \/ B -> parts(A, Whole, Parts0, Parts1), parts(B, Whole, Parts1, Parts)
+    ;   domain_error(clpfd_domain, Whole)
+    ).
+fdset_to_range(Set, Range) :- is_fdset(Set), range_of(Set, Range).
+range_of([], 1..0).
+range_of([I|Is], Range) :- interval_range(I, First), range_of(Is, First, Range).
+range_of([], Range, Range).
+range_of([I|Is], Before, Range) :- interval_range(I, Next), range_of(Is, Before \/ Next, Range).
+interval_range(Low-High, Range) :- ( Low == High -> Range = Low ; Range = Low..High ).
+
+list_to_fdset(List, Set) :-
+    must_be(list, List), must_be(list(integer), List), sort(List, Sorted), of_sorted(Sorted, Set).
+of_sorted([], []).
+of_sorted([N|Ns], [N-High|Set]) :- run_of(Ns, N, High, Rest), of_sorted(Rest, Set).
+run_of([N|Ns], Before, High, Rest) :- N =:= Before+1, !, run_of(Ns, N, High, Rest).
+run_of(Ns, High, High, Ns).
+fdset_to_list(Set, List) :- fdset_size(Set, N), integer(N), findall(X, element_of(Set, X), List).
+
+/* fdset_member(?X, +Set): one after the other if X is unbound; the set has to be finite then. */
+fdset_member(X, Set) :-
+    is_fdset(Set),
+    (   integer(X) -> has_element(Set, X)
+    ;   var(X), fdset_size(Set, N), integer(N), element_of(Set, X)
+    ).
+has_element([Low-High|Is], X) :-
+    ( integer(High), X > High -> has_element(Is, X) ; Low == inf -> true ; X >= Low ).
+element_of([Low-High|Is], X) :-
+    (   Is == [] -> element_between(Low, High, X)
+    ;   ( element_between(Low, High, X) ; element_of(Is, X) )
+    ).
+element_between(Low, High, X) :- ( High == sup -> between(Low, inf, X) ; between(Low, High, X) ).
+descending(Set, X) :- reverse(Set, Intervals), down(Intervals, X).
+down([Low-High|Is], X) :-
+    ( Span is High-Low, between(0, Span, K), X is High-K ; down(Is, X) ).
+
+empty_fdset([]).
+empty_interval(Low, High) :-
+    ( ( var(Low) ; var(High) ) -> instantiation_error(Low..High) ; before(High, Low) ).
+fdset_interval([Low-High], Low, High) :- is_fdset([Low-High]).
+fdset_singleton(Set, X) :- ( integer(X) -> Set = [X-X] ; Set = [X-Y], X == Y ).
+/* fdset_parts(?Set, ?Low, ?High, ?Rest): the first interval and the others. */
+fdset_parts([Low-High|Rest], Low, High, Rest) :- is_fdset([Low-High|Rest]).
+fdset_min([Low-_|_], Low).
+fdset_max([_-High|Is], Max) :- ( Is == [] -> Max = High ; fdset_max(Is, Max) ).
+fdset_size(Set, Size) :- size_from(Set, 0, Size).
+size_from([], Size, Size).
+size_from([Low-High|Is], Size0, Size) :-
+    (   integer(Low), integer(High)
+    ->  Next is Size0+High-Low+1, size_from(Is, Next, Size)
+    ;   Size = sup
+    ).
+
+fdset_union([], Set, Set) :- !.
+fdset_union(Set, [], Set) :- !.
+fdset_union([A-B|Is], [C-D|Js], Set) :-
+    ( before(C, A) -> grown(Js, C, D, [A-B|Is], Set) ; grown(Is, A, B, [C-D|Js], Set) ).
+/* grown(+Is, +Low, +High, +Js, -Set): the first interval takes in all that touches it. */
+grown(Is, Low, High, Js, Set) :-
+    (   Js = [C-D|Js1], \+ apart(High, C) -> higher(High, D, High1), grown(Js1, Low, High1, Is, Set)
+    ;   Is = [C-D|Is1], \+ apart(High, C) -> higher(High, D, High1), grown(Is1, Low, High1, Js, Set)
+    ;   Set = [Low-High|Set1], fdset_union(Is, Js, Set1)
+    ).
+/* fdset_union(+Sets, -Set): each two of them, until one is left. */
+fdset_union([], []).
+fdset_union([S|Ss], Set) :- ( Ss == [] -> Set = S ; in_pairs([S|Ss], Ts), fdset_union(Ts, Set) ).
+in_pairs([A, B|Ss], [C|Ts]) :- !, fdset_union(A, B, C), in_pairs(Ss, Ts).
+in_pairs(Ss, Ss).
+
+fdset_intersection([], _, []) :- !.
+fdset_intersection(_, [], []) :- !.
+fdset_intersection([A-B|Is], [C-D|Js], Set) :-
+    higher(A, C, Low), lower(B, D, High),
+    ( before(High, Low) -> Set = Set1 ; Set = [Low-High|Set1] ),
+    (   before(B, D) -> fdset_intersection(Is, [C-D|Js], Set1)
+    ;   fdset_intersection([A-B|Is], Js, Set1)
+    ).
+
+fdset_complement(Set, Rest) :- gaps(Set, inf, Rest).
+gaps([], Low, [Low-sup]).
+gaps([A-B|Is], Low, Rest) :-
+    (   A == inf -> Rest = Rest1
+    ;   High is A-1, ( before(High, Low) -> Rest = Rest1 ; Rest = [Low-High|Rest1] )
+    ),
+    ( B == sup -> Rest1 = [] ; Low1 is B+1, gaps(Is, Low1, Rest1) ).
+
+fdset_subtract(A, B, Set) :- fdset_complement(B, Rest), fdset_intersection(A, Rest, Set).
+fdset_add_element(Set0, X, Set) :- integer(X), fdset_union(Set0, [X-X], Set).
+fdset_del_element(Set0, X, Set) :- ( without(Set0, X, Set1) -> Set = Set1 ; Set = Set0 ).
+/* without(+Set0, +X, -Set) fails if X is no element. */
+without([A-B|Is], X, Set) :-
+    (   integer(B), X > B -> Set = [A-B|Set1], without(Is, X, Set1)
+    ;   ( A == inf -> true ; X >= A ),
+        ( X == A -> Set = Set1 ; B1 is X-1, Set = [A-B1|Set1] ),
+        ( X == B -> Set1 = Is ; A1 is X+1, Set1 = [A1-B|Is] )
+    ).
+
+fdset_eq(A, B) :- is_fdset(A), A == B.
+fdset_subset(A, B) :- fdset_intersection(A, B, A).
+fdset_disjoint(A, B) :- fdset_intersection(A, B, []).
+fdset_intersect(A, B) :- fdset_intersection(A, B, [_|_]).

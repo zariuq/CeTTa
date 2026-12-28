@@ -178,7 +178,7 @@ static void eval_work_release_machine(EvalWork *work) {
         petta_machine_destroy(&work->machine);
     work->machine_ready = false;
     if (work->context)
-        prepared_pure_program_cache_free(&work->context->prepared_pure_cache);
+        petta_eval_machine_context_release(work->context);
     free(work->context);
     work->context = NULL;
     if (work->route == EVAL_WORK_ROUTE_GENERAL)
@@ -263,10 +263,10 @@ static bool eval_work_start_general_reopened(EvalWork *work, Arena *scratch,
 
 static bool eval_work_start_general(EvalWork *work, Arena *scratch,
                                     EvalWorkStrategy strategy) {
-    uint32_t enclosing_depth = g_petta_machine_host_depth;
-    g_petta_machine_host_depth = 0u;
+    PettaHostOperation enclosing = g_petta_machine_host_operation;
+    g_petta_machine_host_operation = (PettaHostOperation){0};
     bool started = eval_work_start_general_reopened(work, scratch, strategy);
-    g_petta_machine_host_depth = enclosing_depth;
+    g_petta_machine_host_operation = enclosing;
     return started;
 }
 
@@ -401,6 +401,7 @@ static bool eval_work_start_general_reopened(EvalWork *work, Arena *scratch,
     g_he_shared_execution_effect_free = enclosing_effect_free;
     g_he_shared_execution_rereads = enclosing_rereads;
     if (!initialized) {
+        petta_eval_machine_context_release(work->context);
         free(work->context);
         work->context = NULL;
         return false;
@@ -739,8 +740,8 @@ static void eval_work_take_depth_first(EvalWork *work, Arena *a,
 /* The flags the dialect's own driver sets around its machine, saved for
  * the enclosing evaluation. */
 typedef struct {
-    bool shared, resources, effect_free, rereads, active, raised;
-    uint32_t depth;
+    bool shared, resources, effect_free, rereads, active, raised, runs;
+    PettaHostOperation operation;
 } EvalWorkScope;
 
 /* Work admission survives longer than the thread-local authority cache.
@@ -773,10 +774,12 @@ static EvalWorkScope eval_work_enter(EvalWork *work) {
         .rereads = g_he_shared_execution_rereads,
         .active = g_active_petta_search_machine,
         .raised = g_petta_machine_run_raised,
-        .depth = g_petta_machine_host_depth,
+        .runs = g_petta_machine_runs,
+        .operation = g_petta_machine_host_operation,
     };
     bool he = work->language == CETTA_LANGUAGE_HE;
-    g_petta_machine_host_depth = 0u;
+    g_petta_machine_host_operation = (PettaHostOperation){0};
+    g_petta_machine_runs = work->language == CETTA_LANGUAGE_PETTA;
     g_he_shared_execution = he;
     g_he_shared_execution_native_resource_operations = he && work->he_plan.native_resource_operations;
     if (he) {
@@ -800,7 +803,8 @@ static void eval_work_leave(const EvalWorkScope *saved) {
     g_he_shared_execution_rereads = saved->rereads;
     g_active_petta_search_machine = saved->active;
     g_petta_machine_run_raised = saved->raised;
-    g_petta_machine_host_depth = saved->depth;
+    g_petta_machine_runs = saved->runs;
+    g_petta_machine_host_operation = saved->operation;
 }
 
 /* One take on the general machine: up to `limit` answers into `out`,

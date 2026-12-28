@@ -83,13 +83,14 @@ static bool same_metadata(const PettaPlanNode *left, const PettaPlanNode *right)
         SAME(contains_deferred_occurrence_transport) && SAME(plain_scalar_tree) &&
         SAME(relation_head_admitted) && SAME(open_template_admitted) &&
         SAME(has_equation_variable_slot) && SAME(dispatch_handler) &&
-        SAME(literal_case_default) && SAME(binder_occurrences) && SAME(value_variables) &&
+        SAME(literal_case_default) && SAME(returns) && SAME(binder_occurrences) && SAME(value_variables) &&
         SAME(comparison[0]) && SAME(comparison[1]) && SAME(structural_binding) &&
         SAME(extension_offered) && SAME(may_cut) &&
         SAME(plain_scalar_tree_operations) &&
         SAME(equation_variable_slot) && SAME(deterministic_region) &&
         SAME(region_hole_program) && SAME(child_count) &&
-        SAME(source_position) && SAME(source_debit);
+        SAME(source_position) && SAME(source_debit) &&
+        petta_data_names_equal(left->data_names, right->data_names);
 #undef SAME
 }
 
@@ -153,7 +154,7 @@ int main(void) {
     VARY(contains_deferred_occurrence_transport, true); VARY(plain_scalar_tree, true);
     VARY(relation_head_admitted, true); VARY(open_template_admitted, true);
     VARY(has_equation_variable_slot, true); VARY(dispatch_handler, true);
-    VARY(literal_case_default, true);
+    VARY(literal_case_default, true); VARY(returns, true);
     VARY(structural_binding, true); VARY(extension_offered, true);
     VARY(may_cut, true);
     for (uint8_t read = 1u; read < 4u; read++) {
@@ -163,6 +164,25 @@ int main(void) {
     arena_init(&owners);
     VARY(deterministic_region, arena_alloc(&owners, 64u));
     VARY(region_hole_program, arena_alloc(&owners, 64u));
+    SymbolId names[] = {8u, 3u, 5u, 3u};
+    VARY(data_names, petta_data_names_make(&owners, names, 0u));
+    VARY(data_names, petta_data_names_make(&owners, names, 1u));
+    VARY(data_names, petta_data_names_make(&owners, names, 4u));
+    assert(changed.data_names->count == 3u &&
+        changed.data_names->items[0] == 3u &&
+        changed.data_names->items[1] == 5u &&
+        changed.data_names->items[2] == 8u);
+    changed.deterministic_region = arena_alloc(&owners, 64u);
+    changed.region_hole_program = arena_alloc(&owners, 64u);
+    const PettaPlanNode *kept = petta_plan_copy_into(&owners, &changed, true);
+    assert(kept && kept->data_names != changed.data_names &&
+        petta_plan_content_equal(kept, &changed) == 1);
+    const PettaPlanNode *copy = petta_plan_copy_into(&owners, &changed, false);
+    assert(copy && !copy->deterministic_region && !copy->region_hole_program);
+    changed.deterministic_region = NULL;
+    changed.region_hole_program = NULL;
+    assert(copy->data_names != changed.data_names && petta_plan_content_equal(copy, &changed) == 1);
+    checks += 4u;
     compare_metadata(&base, &base);
     base = (PettaPlanNode){.role = UINT8_MAX, .execution = UINT8_MAX,
         .continuation = UINT8_MAX, .output = UINT8_MAX,

@@ -1,4 +1,4 @@
-; The same program over a bag and over a set (--profile store=multiset, store=set).
+; The same program over a bag and over a set (--profile space=multiset, space=set).
 ; A bag counts the copies of an atom. A set has an atom once, in whatever order the
 ; members of its collections are written.
 (signature (carrier set set))

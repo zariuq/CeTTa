@@ -6,17 +6,17 @@
 (Row no no) (Row yes no) (Row no yes)
 (Input done no no) (Input ask no yes) (Input act yes no)
 !(saturate &self
-  ((rule parallel
+  ((parallel
      (read (Row $l $a) (Row $r $b) (Or $l $r $n) (Or $a $b $k))
      (make (Row $n $k)))
-   (rule serial
+   (serial
      (read (Row $l $a) (Row $r $b) (Needs $a $r $o) (Or $l $o $n) (Or $a $b $k))
      (make (Row $n $k)))
-   (rule before-act
+   (before-act
      (read (Input $p $l $a) (Needs $a yes $o) (Or $l $o $n))
      (make (BeforeAct $p $n)))
-   (rule distinguish (read (BeforeAct done yes) (BeforeAct ask no)) (make (Test then-act)))
-   (rule hurry (read (Input $p $l $a) (Input $q $r $b)
+   (distinguish (read (BeforeAct done yes) (BeforeAct ask no)) (make (Test then-act)))
+   (hurry (read (Input $p $l $a) (Input $q $r $b)
                      (Needs $a $r $o) (Or $l $o no) (Or $l $r yes))
      (make (Counter $p $q))))
   4)

@@ -256,7 +256,7 @@ void term_universe_resource_hold(TermUniverse *universe, AtomId id,
             abort();
         TermUniverseResourceEdge **buckets = calloc(capacity, sizeof(*buckets));
         if (!buckets)
-            abort();
+            cetta_oom(capacity * sizeof(*buckets));
         TermUniverseResourceOwner grown = {.capacity = capacity};
         for (size_t i = 0u; i < owner->capacity; i++) {
             TermUniverseResourceEdge *edge = owner->buckets[i];
@@ -1633,6 +1633,7 @@ static void term_universe_clear_storage(TermUniverse *universe) {
     if (universe->fallbacks)
         term_universe_fallback_clear(universe);
     cetta_frame_identity_scope_clear(&universe->frame_identities);
+    universe->has_frame_variables = false;
     TermUniverseStoreFormat format = term_universe_store_format_supported(
                                          universe->store_format)
                                          ? universe->store_format
@@ -5507,6 +5508,8 @@ static bool term_universe_variable_support_build(
     if (!support)
         goto fail;
     support->count = (uint32_t)unique_len;
+    /* Each variable record was visited once, even in a shared subterm. */
+    support->shared_base = unique_len != base_len;
     support->first_base_id = base_ids[0];
     support->representation = dense
         ? CETTA_TERM_VARIABLE_SUPPORT_DENSE64
@@ -5599,6 +5602,21 @@ bool term_universe_variable_support(
     return true;
 }
 
+bool term_universe_needs_frame_slots(const TermUniverse *universe, AtomId id) {
+    if (!universe || id == CETTA_ATOM_ID_NONE)
+        return false;
+    TU_SECTION(universe);
+    if (!tu_has_vars(universe, id)) return false;
+    /* An image can carry captures of its own. For encoded rows, the
+     * spelling of the variable determines its scope, even if its issuing
+     * activation no longer has a live handle. */
+    if (!tu_hdr_held(universe, id)) return true;
+    if (!universe->has_frame_variables) return false;
+    const CettaTermVariableSupport *support = NULL;
+    return !term_universe_variable_support((TermUniverse *)universe, id, &support) ||
+           (support && support->shared_base);
+}
+
 static AtomId tu_intern_symbol_locked(TermUniverse *universe, SymbolId sym_id) {
     CettaTermHdr hdr = {0};
     hdr.tag = (uint8_t)ATOM_SYMBOL;
@@ -5612,6 +5630,13 @@ static AtomId tu_intern_symbol_locked(TermUniverse *universe, SymbolId sym_id) {
 AtomId tu_intern_symbol(TermUniverse *universe, SymbolId sym_id) {
     TU_SECTION(universe);
     return tu_intern_symbol_locked(universe, sym_id);
+}
+
+static void term_universe_note_variable(TermUniverse *universe, VarId var_id) {
+    CettaFrameIdentity frame = var_epoch_suffix(var_id);
+    if (cetta_frame_identity_is_none(frame)) return;
+    universe->has_frame_variables = true;
+    (void)cetta_frame_identity_scope_retain(&universe->frame_identities, frame);
 }
 
 static AtomId tu_intern_var_locked(TermUniverse *universe, SymbolId sym_id,
@@ -5629,9 +5654,7 @@ static AtomId tu_intern_var_locked(TermUniverse *universe, SymbolId sym_id,
         universe, &hdr, payload, sizeof(payload), &inserted);
     /* The stored record spells the epoch, so the universe holds it live for
      * as long as the record; finding the record again needs no new hold. */
-    if (inserted)
-        (void)cetta_frame_identity_scope_retain(
-            &universe->frame_identities, var_epoch_suffix(var_id));
+    if (inserted) term_universe_note_variable(universe, var_id);
     return result;
 }
 
@@ -5662,9 +5685,7 @@ static AtomId tu_intern_named_var_locked(TermUniverse *universe,
         universe, &hdr, payload, sizeof(payload), &inserted);
     /* The stored record spells the epoch, so the universe holds it live for
      * as long as the record; finding the record again needs no new hold. */
-    if (inserted)
-        (void)cetta_frame_identity_scope_retain(
-            &universe->frame_identities, var_epoch_suffix(var_id));
+    if (inserted) term_universe_note_variable(universe, var_id);
     return result;
 }
 
@@ -7777,8 +7798,10 @@ static bool term_universe_insert_ptr_id(TermUniverse *universe, AtomId id,
     return false;
 }
 
-static bool term_universe_entry_eq_atom(const TermUniverse *universe, AtomId id,
-                                        Atom *src) {
+/* A pair of a stored expression and an equal one is compared once. */
+static bool term_universe_entry_eq_atom_in(
+    const TermUniverse *universe, AtomId id, Atom *src,
+    AtomPairMemory *equal) {
     const CettaTermHdr *hdr = tu_hdr_held(universe, id);
     if (!src)
         return false;
@@ -7854,19 +7877,32 @@ static bool term_universe_entry_eq_atom(const TermUniverse *universe, AtomId id,
             return false;
         if (atom_head_symbol_id(src) != hdr->sym_or_head)
             return false;
+        AtomPair pair = {(uint64_t)id, 0u, (uint64_t)(uintptr_t)src, 0u};
+        if (atom_pair_memory_knows(equal, pair))
+            return true;
+        uint64_t begun = atom_pair_memory_begin(equal, len);
         size_t atom_id_width = term_universe_atom_id_storage_width_bytes(universe);
         for (uint32_t i = 0; i < len; i++) {
             AtomId child_id = term_universe_load_stored_atom_id(
                 universe, payload + ((size_t)i * atom_id_width));
-            if (!term_universe_entry_eq_atom(universe, child_id,
-                                             src->expr.elems[i])) {
+            if (!term_universe_entry_eq_atom_in(universe, child_id,
+                                                src->expr.elems[i], equal)) {
                 return false;
             }
         }
+        atom_pair_memory_finish(equal, pair, begun);
         return true;
     }
     }
     return false;
+}
+
+static bool term_universe_entry_eq_atom(const TermUniverse *universe, AtomId id,
+                                        Atom *src) {
+    AtomPairMemory equal = {0};
+    bool same = term_universe_entry_eq_atom_in(universe, id, src, &equal);
+    atom_pair_memory_end(&equal);
+    return same;
 }
 
 static AtomId term_universe_lookup_stable_id_probing(
@@ -8193,9 +8229,9 @@ static TermUniverseFallbackImage *term_universe_fallback_new(
     image->syntax.read_elsewhere =
         image->syntax.resource_scope != arena_current_resource_scope();
     arena_set_block_growth(&image->syntax, 256u);
-    image->root = term_universe_atom_contains_epoch_var(src)
-        ? term_universe_canonicalize_atom(&image->syntax, src)
-        : atom_deep_copy(&image->syntax, src);
+    /* The caller has already canonicalized unscoped syntax. An opaque
+     * child must not erase the variable identities of a scoped term. */
+    image->root = atom_deep_copy(&image->syntax, src);
     if (!image->root) {
         term_universe_fallback_release(image);
         return NULL;
@@ -9946,12 +9982,14 @@ static void term_universe_integer_remove(TermUniverse *universe,
     }
 }
 
-static void term_universe_variable_support_forget(TermUniverse *universe,
+/* False keeps the slot retired. Its old support is still reachable by
+ * readers and must never describe a new term placed at the same index. */
+static bool term_universe_variable_support_forget(TermUniverse *universe,
                                                   size_t index) {
     size_t block_index = index / CETTA_TERM_VARIABLE_SUPPORT_BLOCK_SIZE;
     if (!universe->variable_support_blocks ||
         block_index >= universe->variable_support_block_cap)
-        return;
+        return true;
     CettaTermVariableSupportBlock *block = atomic_load_explicit(
         &universe->variable_support_blocks[block_index],
         memory_order_relaxed);
@@ -9961,7 +9999,7 @@ static void term_universe_variable_support_forget(TermUniverse *universe,
               NULL, memory_order_relaxed)
         : NULL;
     if (!support)
-        return;
+        return true;
     if (universe->retired_support_len == universe->retired_support_cap) {
         size_t cap = universe->retired_support_cap
             ? universe->retired_support_cap * 2u : 64u;
@@ -9972,12 +10010,13 @@ static void term_universe_variable_support_forget(TermUniverse *universe,
             atomic_store_explicit(
                 &block->slots[index % CETTA_TERM_VARIABLE_SUPPORT_BLOCK_SIZE],
                 support, memory_order_relaxed);
-            return;
+            return false;
         }
         universe->retired_supports = next;
         universe->retired_support_cap = cap;
     }
     universe->retired_supports[universe->retired_support_len++] = support;
+    return true;
 }
 
 /* Close the live records over the freed bytes, in the order they lie in the
@@ -10678,7 +10717,7 @@ static void term_universe_free_entry(TermUniverse *universe, size_t index,
         term_universe_free_record_bytes(
             universe, term_universe_entry_offset(entry), (uint32_t)bytes);
     }
-    term_universe_variable_support_forget(universe, index);
+    bool reusable = term_universe_variable_support_forget(universe, index);
     if (!term_universe_entry_has_blob(entry) && entry->coordinate) {
         term_universe_fallback_remove(universe, entry->coordinate);
         /* Resource finalizers may grow the entry vector. */
@@ -10690,7 +10729,7 @@ static void term_universe_free_entry(TermUniverse *universe, size_t index,
 #if CETTA_BUILD_WITH_TERM_UNIVERSE_COLLECTION_CHECKS
     term_universe_collection_trap_set(universe, index);
 #endif
-    term_universe_give_free_slot(universe, index);
+    if (reusable) term_universe_give_free_slot(universe, index);
 }
 
 static void term_universe_counted_visit_root(void *context, AtomId id) {

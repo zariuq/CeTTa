@@ -708,6 +708,13 @@ static Atom *regex_literal(Lower *l, uint32_t cp) {
     return out;
 }
 
+/* The characters from one code point to another, both included. */
+static Atom *regex_range(Lower *l, uint32_t first, uint32_t last) {
+    Atom *from = atom_int(l->arena, first), *to = atom_int(l->arena, last);
+    Atom *points[] = {make(l->arena, "cp", &from, 1u), make(l->arena, "cp", &to, 1u)};
+    return make(l->arena, "rx-range", points, 2u);
+}
+
 static Atom *regex(Lower *l, Atom *value, uint32_t depth) {
     if (!spend(l) || depth > 512u) return NULL;
     const char *source[] = {"LbnfRegAltV1", "LbnfRegMinusV1", "LbnfRegSeqV1"};
@@ -715,11 +722,7 @@ static Atom *regex(Lower *l, Atom *value, uint32_t depth) {
     for (size_t i = 0u; i < 3u; ++i) if (form(value, source[i], 2u)) {
         Atom *left = regex(l, value->expr.elems[1], depth + 1u);
         Atom *right = regex(l, value->expr.elems[2], depth + 1u);
-        if (i == 1u && l->c_flex && form(value->expr.elems[1], "LbnfRegAnyV1", 0u)) {
-            Atom *points[] = {make(l->arena, "cp", (Atom *[]){atom_int(l->arena, 0)}, 1u),
-                             make(l->arena, "cp", (Atom *[]){atom_int(l->arena, 255)}, 1u)};
-            left = make(l->arena, "rx-range", points, 2u);
-        }
+        if (i == 1u && l->c_flex && form(value->expr.elems[1], "LbnfRegAnyV1", 0u)) left = regex_range(l, 0u, 255u);
         return regex_binary(l, target[i], left, right);
     }
     if (form(value, "LbnfRegEpsilonV1", 0u)) return atom_symbol(l->arena, "rx-eps");
@@ -737,12 +740,7 @@ static Atom *regex(Lower *l, Atom *value, uint32_t depth) {
     const char *heads[] = {"bnfc-v1:digit", "bnfc-v1:letter", "bnfc-v1:upper", "bnfc-v1:lower", "bnfc-v1:any"};
     for (size_t i = 0u; i < 5u; ++i) {
         if (form(value, classes[i], 0u)) {
-            if (!i) {
-                Atom *points[] = {make(l->arena, "cp", (Atom *[]){atom_int(l->arena, 48)}, 1u),
-                                 make(l->arena, "cp", (Atom *[]){atom_int(l->arena, 57)}, 1u)};
-                return make(l->arena, "rx-range", points, 2u);
-            }
-            return lexical_value(l, heads[i], NULL);
+            return i ? lexical_value(l, heads[i], NULL) : regex_range(l, '0', '9');
         }
     }
     bool alternatives = form(value, "LbnfRegAlternativesV1", 1u);
@@ -754,8 +752,12 @@ static Atom *regex(Lower *l, Atom *value, uint32_t depth) {
         }
         out = atom_symbol(l->arena, alternatives ? "rx-empty" : "rx-eps");
         for (size_t i = 0u; i < points.len; ++i) {
-            Atom *character = regex_literal(l, (uint32_t)points.items[i]->ground.ival);
-            out = regex_binary(l, alternatives ? "rx-alt" : "rx-seq", out, character);
+            uint32_t first = (uint32_t)points.items[i]->ground.ival, last = first;
+            /* Characters of a set that follow each other are one range. In C/Flex a range is one of bytes. */
+            while (alternatives && (!l->c_flex || last < 127u) && i + 1u < points.len &&
+                   (uint32_t)points.items[i + 1u]->ground.ival == last + 1u) { ++last; ++i; }
+            Atom *characters = last > first ? regex_range(l, first, last) : regex_literal(l, first);
+            out = regex_binary(l, alternatives ? "rx-alt" : "rx-seq", out, characters);
         }
         clear(&points); return out;
     }

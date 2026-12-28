@@ -183,7 +183,7 @@ def metta(name, inputs, route, fuel):
     for i, (head, *premises) in enumerate(RULES[name]):
         read = " ".join(map(atom, premises))
         pat = read if len(premises) == 1 else f"(, {read})"
-        rules.append(f"(rule r{i} (read {read}) (make {atom(head)}))")
+        rules.append(f"(r{i} (read {read}) (make {atom(head)}))")
         bodies.append(f"($s{i} (collapse (match &facts {pat} (add-atom &facts {atom(head)}))))")
     if route == "transform":
         lines.append(f"!(saturate &facts ({' '.join(rules)}) {fuel})")

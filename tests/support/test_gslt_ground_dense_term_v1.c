@@ -380,6 +380,44 @@ int main(void) {
     }
 
     {
+        /* A part without variables is one constant. */
+        Atom *leaf = atom_symbol(&source, "leaf");
+        Atom *parts[] = {leaf, leaf};
+        Atom *closed = expression(&source, "closed", parts, 2u);
+        Atom *open = atom_var_with_id(&source, "open-part", var_id_from_base(701u));
+        Atom *open_parts[] = {leaf, open};
+        Atom *open_view = expression(&source, "closed", open_parts, 2u);
+        Atom *other_parts[] = {leaf, atom_symbol(&source, "branch")};
+        Atom *other = expression(&source, "closed", other_parts, 2u);
+        ViewEnvironment environment = {
+            .variables = {var_id_from_base(701u)}, .values = {leaf}, .len = 1u,
+        };
+
+        cetta_gslt_ground_dense_term_program_free_v1(&rigid);
+        error[0] = '\0';
+        expect_true(
+            cetta_gslt_ground_dense_term_compile_v1(
+                &rigid, closed, var_id_from_base(1u), 0u,
+                error, sizeof(error)) &&
+                cetta_gslt_ground_dense_term_match_v1(
+                    &workspace, &rigid,
+                    expression(&target, "closed", parts, 2u), NULL) ==
+                CETTA_GSLT_GROUND_DENSE_OK_V1,
+            error[0] ? error : "a closed expression meets an equal one");
+        expect_true(
+            cetta_gslt_ground_dense_term_match_v1(
+                &workspace, &rigid, other, NULL) ==
+                CETTA_GSLT_GROUND_DENSE_MISMATCH_V1,
+            "a closed expression meets no other one");
+        expect_true(
+            cetta_gslt_ground_dense_term_match_view_v1(
+                &workspace, &rigid, open_view,
+                resolve_view_variable, &environment, NULL) ==
+                CETTA_GSLT_GROUND_DENSE_DEFER_V1,
+            "a closed expression defers on a view that is still open");
+    }
+
+    {
         Atom *consumer_slot = atom_var_with_id(&source, "capture", var_id_from_base(301u));
         Atom *open = atom_var_with_id(&source, "open-source", var_id_from_base(601u));
         Atom *open_arguments[] = {open};

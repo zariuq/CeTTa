@@ -1,0 +1,87 @@
+import "BinArithText.module" as numbers
+
+-- A nonzero finite number is m * 2^e with odd signed m. The exponent is
+-- that of the last significant bit. Zeros and overflow retain their sign.
+-- A format gives the precision and the first overflowing leading exponent.
+-- Inputs must be multiples of the least subnormal unit. Integer promotion
+-- and exact sums preserve that grid, including at the normal boundary.
+Module BinaryFloat {
+  Theory Arithmetic() {
+    numbers.ArithText()
+    Types { Format; Float; }
+    Terms {
+      binary . p:Digits, limit:Z |- "binary" p limit : Format;
+      zero . s:Bit |- "zero" s : Float;
+      dyadic . m:Z, e:Z |- "dyadic" m e : Float;
+      infinity . s:Bit |- "infinity" s : Float;
+    }
+    Judgments {
+      binary64() -> (Format);
+      roundBinary(Format, Z, Z) -> (Float);
+      roundMagnitude(Format, Bit, Digits, Z) -> (Float);
+      shorten(Cmp, Digits, Digits, Digits) -> (Digits, Z);
+      nearest(Cmp, Digits) -> (Digits);
+      stripZeros(Digits) -> (Digits, Digits);
+      packFloat(Bool, Bit, Digits, Z) -> (Float);
+      floatAdd(Format, Float, Float) -> (Float);
+      descending(Bool, Float, Float) -> (Float, Float);
+      aligned(Bool, Format, Float, Float, Z) -> (Float);
+    }
+    Inferences {
+      -- 53 bits of precision. The leading exponent must be less than 1024.
+      Binary64 . |- binary64((binary (Odd (Even (Odd (Even (Odd (Odd (Zero)))))))
+        (zPos (Even (Even (Even (Even (Even (Even (Even (Even (Even (Even (Odd (Zero)))))))))))))));
+
+      -- Round a signed integer times a power of two, once, to nearest even.
+      -- An exact cancellation gives positive zero. Adding signed zeros has
+      -- its own rule below. Check the leading exponent after any carry.
+      RoundZero . |- roundBinary(fmt, (zZero), e, (zero (Off)));
+      RoundPos . | roundMagnitude(fmt, (Off), n, e, r) |- roundBinary(fmt, (zPos n), e, r);
+      RoundNeg . | roundMagnitude(fmt, (On), n, e, r) |- roundBinary(fmt, (zNeg n), e, r);
+      RoundMagnitude . | bitLenDigits(n, width), cmpDigits(width, p, c),
+        shorten(c, n, width, p, q, drop), zAdd(e, drop, base),
+        bitLenDigits(q, bits), zAdd(base, (zPos bits), top), zLess(limit, top, overflow),
+        stripZeros(q, d, zeros), mkPos(zeros, shift), zAdd(base, shift, power),
+        packFloat(overflow, s, d, power, r)
+        |- roundMagnitude((binary p limit), s, n, e, r);
+
+      Shorter . |- shorten((cLt), n, width, p, n, (zZero));
+      ExactWidth . |- shorten((cEq), n, width, p, n, (zZero));
+      -- Compare twice the discarded part with one unit in the last place.
+      Shorten . | difference(width, p, k), shiftRDigits(n, k, q),
+        shiftLDigits(q, k, high), difference(n, high, low), doubled(low, twice),
+        shiftLDigits((Odd (Zero)), k, unit), cmpDigits(twice, unit, c), nearest(c, q, r)
+        |- shorten((cGt), n, width, p, r, (zPos k));
+      RoundDown . |- nearest((cLt), q, q);
+      RoundUp . | following(q, r) |- nearest((cGt), q, r);
+      TieDown . |- nearest((cEq), (Even n), (Even n));
+      TieUp . | following((Odd n), r) |- nearest((cEq), (Odd n), r);
+      AlreadyOdd . |- stripZeros((Odd n), (Odd n), (Zero));
+      StripZero . | stripZeros(n, d, k), following(k, next) |- stripZeros((Even n), d, next);
+      PackPositive . |- packFloat((ff), (Off), d, e, (dyadic (zPos d) e));
+      PackNegative . |- packFloat((ff), (On), d, e, (dyadic (zNeg d) e));
+      PackOverflow . |- packFloat((tt), s, d, e, (infinity s));
+
+      -- Addition of finite operands. Only two negative zeros give negative zero.
+      BothNegative . |- floatAdd(fmt, (zero (On)), (zero (On)), (zero (On)));
+      PositiveFirst . |- floatAdd(fmt, (zero (Off)), (zero s), (zero (Off)));
+      PositiveLast . |- floatAdd(fmt, (zero (On)), (zero (Off)), (zero (Off)));
+      ZeroLeft . |- floatAdd(fmt, (zero s), (dyadic n e), (dyadic n e));
+      ZeroRight . |- floatAdd(fmt, (dyadic n e), (zero s), (dyadic n e));
+      AddDyadics . | zLess(e, f, swap),
+        descending(swap, (dyadic m e), (dyadic n f), (dyadic a high), (dyadic b low)),
+        zSub(high, low, gap), doubled(p, twice), zLess((zPos twice), gap, far),
+        aligned(far, (binary p limit), (dyadic a high), (dyadic b low), gap, r)
+        |- floatAdd((binary p limit), (dyadic m e), (dyadic n f), r);
+      InOrder . |- descending((ff), a, b, a, b);
+      Swap . |- descending((tt), a, b, b, a);
+      -- For a gap greater than 2p, the smaller operand is strictly less
+      -- than half the distance to either neighbour, even at a power of two.
+      FarApart . |- aligned((tt), fmt, a, b, gap, a);
+      CloseEnough . | zShiftL(a, gap, (zSome shifted)), zAdd(shifted, b, total),
+        roundBinary(fmt, total, low, r)
+        |- aligned((ff), fmt, (dyadic a high), (dyadic b low), gap, r);
+    }
+  }
+  theory Arithmetic()
+}

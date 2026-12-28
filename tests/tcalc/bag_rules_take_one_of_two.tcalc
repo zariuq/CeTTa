@@ -4,4 +4,4 @@
 (step one)
 (tok)
 (tok)
-(rule spend (take (tok)) (make (spent)))
+(transform spend (take (tok)) (make (spent)))

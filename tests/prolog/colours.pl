@@ -4,6 +4,7 @@
 :- use_module(library(ansi_term)).
 :- discontiguous law/3.
 :- set_prolog_flag(color_term, true).
+:- set_prolog_flag(hyperlink_term, false).
 
 law(ansi_sgr(bold, S), S, ["\e[1m"]).
 law(ansi_sgr([bold, fg(red)], S), S, ["\e[1;31m"]).

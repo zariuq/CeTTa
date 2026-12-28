@@ -224,7 +224,7 @@ static bool dense_read_rows(CettaDenseQuery *query, Space *space,
     TermUniverse *universe = query->universe;
     bool ready = true;
     for (CettaIndex r = 0u; ready && r < row_count; r++) {
-        AtomId id = space_get_atom_id_at64(space, rows[r]);
+        AtomId id = space_match_candidate_atom_id_at64(space, rows[r]);
         const CettaTermHdr *header = tu_hdr(universe, id);
         if (!header || header->tag == ATOM_VAR) {
             ready = false;

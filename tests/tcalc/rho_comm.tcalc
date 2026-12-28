@@ -7,4 +7,4 @@
 (step one)
 (out c hello) (out c world)
 (in c $name (print $name))
-(rule comm (take (out $c $m) (in $c $x $body)) (tell (= $x $m)) (make $body))
+(transform comm (take (out $c $m) (in $c $x $body)) (tell (= $x $m)) (make $body))

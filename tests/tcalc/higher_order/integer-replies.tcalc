@@ -1,6 +1,6 @@
 ; The integer survives a premise and a binder. Neighboring numerals and
 ; strings with the same spelling are separate inputs.
-(store set)
+(space set)
 (native-binder lam)
 (mode lookup (in $n) (out $reply))
 (mode expose (in $f) (out $reply))

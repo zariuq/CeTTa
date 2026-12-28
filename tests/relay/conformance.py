@@ -692,7 +692,7 @@ def resources(r):
         lines = [f"!(bind! &hall (world:new (quote ({material(stock)}))))"]
         for i, (take, make) in enumerate(ops):
             lines.append(f"""!(bind! &g{i} (world:grant &hall (quote (Transform (
-              (step one) (rule event (take {material(take)}) (make {material(make)} (Seen {i})))) (observe A B Seen)))))""")
+              (step one) (transform event (take {material(take)}) (make {material(make)} (Seen {i})))) (observe A B Seen)))))""")
         lines.append("""(= (inspect-round $round)
           (let $p (propose $round)
             (case (preview $p) ((not-proposed $p) ($v $v)))))""")
@@ -743,7 +743,7 @@ def boundary(r):
     many = ["!(bind! &hall (world:new (quote ((Loan)))))"]
     for i in range(70):
         many.append(f"""!(bind! &m{i} (world:grant &hall (quote (Transform (
-            (step one) (rule borrow (take (Loan)) (make (Loan)))) (observe Loan)))))""")
+            (step one) (transform borrow (take (Loan)) (make (Loan)))) (observe Loan)))))""")
     grants = " ".join(f"&m{i}" for i in range(70))
     many.append(f"!(preview (propose (Joint (cover 70) {grants})))")
     r.check("\n".join(many), *["()"] * 71, "(Round (cover 70) (Observed (Loan)))")
@@ -1393,8 +1393,8 @@ def causal(r):
 
     r.check("""
       !(bind! &hall (world:recorded (quote ((Coin) (Coin)))))
-      !(bind! &a (world:grant &hall (quote (Transform ((step one) (rule mark (take (Coin)) (make (Done a)))) (observe Done)))))
-      !(bind! &b (world:grant &hall (quote (Transform ((step one) (rule mark (take (Coin)) (make (Done b)))) (observe Done)))))
+      !(bind! &a (world:grant &hall (quote (Transform ((step one) (transform mark (take (Coin)) (make (Done a)))) (observe Done)))))
+      !(bind! &b (world:grant &hall (quote (Transform ((step one) (transform mark (take (Coin)) (make (Done b)))) (observe Done)))))
       !(bind! &pair (Joint 4 &a &b))
       !(bind! &ticket (propose &pair))
       !(world:revoke &hall &b)
@@ -3711,8 +3711,8 @@ def private_offers(r):
     # The joint read permission is the intersection, not the union.
     source = """
         !(bind! &hall (world:recorded (quote ((Coin) (Coin) (Secret model) (Done historic)))))
-        !(bind! &a (world:grant &hall (quote (Transform ((step one) (rule mark (take (Coin)) (make (Done a)))) (observe Done)))))
-        !(bind! &b (world:grant &hall (quote (Transform ((step one) (rule mark (take (Coin)) (make (Done b))))))))
+        !(bind! &a (world:grant &hall (quote (Transform ((step one) (transform mark (take (Coin)) (make (Done a)))) (observe Done)))))
+        !(bind! &b (world:grant &hall (quote (Transform ((step one) (transform mark (take (Coin)) (make (Done b))))))))
         !(bind! &u (Joint 4 &a &b))
         !(bind! &v (Joint (cover 2) &a &b))
         !(bind! &ticket (propose &u))
@@ -3732,7 +3732,7 @@ def private_offers(r):
     r.check("""
         !(bind! &hall (world:new (quote ((Coin) (Private result)))))
         !(bind! &g (world:grant &hall (quote (Transform (
-            (step one) (rule mark (take (Coin)) (make (Done))))))))
+            (step one) (transform mark (take (Coin)) (make (Done))))))))
         !(let (Offers $p) (propose &g) (commit &g $p))
         !(world:facts &g)
         !(world:history &g)
@@ -4711,8 +4711,8 @@ def live_policy(r):
     # A single lapsed member, not the first, must stop a whole round.
     for budget, changed in product(("4", "(cover 2)"), (False, True)):
         request = base + f"""
-            !(bind! &a (world:grant &w (quote (Transform ((step one) (rule mark (take (Coin)) (make (Done a)))) (observe Done)))))
-            !(bind! &b (world:grant &w (Requires &p (quote (Transform ((step one) (rule mark (take (Coin)) (make (Done b)))) (observe Done))))))
+            !(bind! &a (world:grant &w (quote (Transform ((step one) (transform mark (take (Coin)) (make (Done a)))) (observe Done)))))
+            !(bind! &b (world:grant &w (Requires &p (quote (Transform ((step one) (transform mark (take (Coin)) (make (Done b)))) (observe Done))))))
             !(bind! &both (Joint {budget} &a &b))
             !(bind! &t (propose &both))
             !(preview &t)"""

@@ -18,11 +18,12 @@ typedef struct ImportEntry {
     SymbolId head;
     unsigned arity;
 } ImportEntry;
+enum { IMPORT_BUCKETS = 1024 };
 typedef struct {
     Pl *p;
     CettaLibPrologRuntime *owner;
     pthread_mutex_t lock;
-    _Atomic(ImportEntry *) imports[PL_PRED_BUCKETS];
+    _Atomic(ImportEntry *) imports[IMPORT_BUCKETS];
     const PettaLibplDelay *delay;
     Arena *answers;
 } Provider;
@@ -72,7 +73,7 @@ static Provider *acquire(CettaLibPrologRuntime *runtime) {
         return NULL;
     }
     r->owner = runtime;
-    for (size_t i = 0; i < PL_PRED_BUCKETS; ++i)
+    for (size_t i = 0; i < IMPORT_BUCKETS; ++i)
         atomic_init(&r->imports[i], NULL);
     Provider *empty = NULL;
     if (atomic_compare_exchange_strong(&runtime->state, &empty, r))
@@ -88,7 +89,7 @@ void cetta_lib_prolog_runtime_free(CettaLibPrologRuntime *runtime) {
     if (r) {
         cetta_prolog_free(r->p);
         pthread_mutex_destroy(&r->lock);
-        for (size_t i = 0; i < PL_PRED_BUCKETS; ++i) {
+        for (size_t i = 0; i < IMPORT_BUCKETS; ++i) {
             ImportEntry *e = r->imports[i];
             while (e) {
                 ImportEntry *next = e->next;
@@ -140,7 +141,7 @@ void petta_libpl_record_live_table_read(void) {
  * monotone, so readers can borrow an immutable prefix until session close.
  * Only the writer holds the engine lock. */
 static bool register_arity(Provider *r, SymbolId id, unsigned arity) {
-    _Atomic(ImportEntry *) *bucket = &r->imports[id % PL_PRED_BUCKETS];
+    _Atomic(ImportEntry *) *bucket = &r->imports[id % IMPORT_BUCKETS];
     ImportEntry *first = atomic_load_explicit(bucket, memory_order_relaxed);
     for (ImportEntry *e = first; e; e = e->next)
         if (e->head == id && e->arity == arity)
@@ -157,7 +158,7 @@ static bool register_arity(Provider *r, SymbolId id, unsigned arity) {
 }
 static PeTTaNamedArity arities(Provider *r, SymbolId id, CettaExprLen supplied) {
     PeTTaNamedArity result = {0};
-    ImportEntry *e = atomic_load_explicit(&r->imports[id % PL_PRED_BUCKETS],
+    ImportEntry *e = atomic_load_explicit(&r->imports[id % IMPORT_BUCKETS],
                                           memory_order_acquire);
     for (; e; e = e->next) {
         if (e->head != id)
@@ -230,6 +231,35 @@ bool petta_libpl_dynamic_rows(CettaLibPrologRuntime *runtime, SymbolId id, size_
  * wait for the engine, so they are published when a call ends and before
  * Prolog calls back. */
 enum { PREFER_RATIONALS = 2 * PL_FLOAT_UNDERFLOW, ONE_WORKER = 2 * PREFER_RATIONALS };
+
+/* Only the provider holds its predicate directory. A table directive may
+ * precede the first clause, so declaration and definition are distinct. */
+static bool publish_tables(Provider *r) {
+    CettaLibraryContext *ctx = eval_current_library_context();
+    Pl *p = r->p;
+    if (!p || !p->table_declarations_changed || !ctx || ctx->lib_prolog != r->owner ||
+        !cetta_library_petta_tabling_enabled(ctx))
+        return true;
+    CettaPettaTableDeclarations decls = {0};
+    for (Pred *pred = p->predicates.first; pred; pred = pred->later) {
+        if (pred->module || !pred->arity ||
+            (!pred->tabled && !(pred->source_modes & PL_INCREMENTAL)))
+            continue;
+        SymbolId head = symbol_intern_cstr(g_symbols, pred->name);
+        if ((pred->tabled && !cetta_library_petta_relation_add(
+                &decls.tabled, head, pred->arity - 1u)) ||
+            (pred->tabled && (pred->kept & PL_INCREMENTAL) &&
+             !cetta_library_petta_relation_add(&decls.incremental, head, pred->arity - 1u)) ||
+            ((pred->source_modes & PL_INCREMENTAL) &&
+             !cetta_library_petta_relation_add(&decls.sources, head, pred->arity))) {
+            cetta_library_petta_table_declarations_free(&decls);
+            return false;
+        }
+    }
+    cetta_library_petta_publish_tables(ctx, &decls);
+    p->table_declarations_changed = false;
+    return true;
+}
 
 static void publish_flags(Provider *r) {
     if (!r->p)
@@ -355,10 +385,9 @@ static bool register_predicates(Provider *r, SymbolId id, Name name) {
         return false;
     }
     all.operator = pl_is_operator(p, NULL, name);
-    for (size_t i = 0; i < PL_PRED_BUCKETS; i++)
-        for (const Pred *pred = p->preds[i]; pred; pred = pred->next)
-            if (pred->defined && !pred->module)
-                register_predicate(&all, pred->name, pred->arity);
+    for (const Pred *pred = p->predicates.first; pred; pred = pred->later)
+        if (pred->defined && !pred->module)
+            register_predicate(&all, pred->name, pred->arity);
     Name operation;
     unsigned arity;
     for (uint32_t at = 0; pl_next_builtin(p, &at, &operation, &arity);)
@@ -692,11 +721,13 @@ bool petta_libpl_call(CettaLibPrologRuntime *runtime, Arena *a, Atom *expression
         expression->kind != ATOM_EXPR || !expression->expr.len ||
         expression->expr.elems[0]->kind != ATOM_SYMBOL)
         return true;
-    if (!eval_current_profile_enables_cetta_extensions() &&
-        !cetta_library_petta_lib_import_enabled(eval_current_library_context()))
-        return true;
     SymbolId id = atom_symbol_current_id(expression->expr.elems[0]);
     PeTTaForm form = petta_semantics_table_form(id);
+    CettaLibraryContext *ctx = eval_current_library_context();
+    if (!eval_current_profile_enables_cetta_extensions() &&
+        !cetta_library_petta_lib_import_enabled(ctx) &&
+        !(form == PETTA_FORM_TRANSLATE_PREDICATE && cetta_library_petta_tabling_enabled(ctx)))
+        return true;
     if (form != PETTA_FORM_CALL_PREDICATE && form != PETTA_FORM_ASSERTA_PREDICATE &&
         form != PETTA_FORM_ASSERTZ_PREDICATE && form != PETTA_FORM_RETRACT_PREDICATE &&
         form != PETTA_FORM_TRANSLATE_PREDICATE && form != PETTA_FORM_IMPORT_PROLOG_FUNCTION &&
@@ -721,6 +752,8 @@ bool petta_libpl_call(CettaLibPrologRuntime *runtime, Arena *a, Atom *expression
     Request request = {r, a, expr, dest, out, known, end};
     bool ok = r->p && r->p->active ? pl_nested_query(r->p, serve, &request) : serve(&request);
     publish_flags(r);
+    if (!publish_tables(r))
+        ok = false;
     serving = previous;
     r->delay = prev;
     r->answers = outer;

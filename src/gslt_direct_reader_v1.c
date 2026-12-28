@@ -99,6 +99,10 @@ static AtomId gslt_direct_named_region(
     size_t count, used = 0u;
     if (!cetta_raw_source_variables(body, length, &names, &count)) return CETTA_ATOM_ID_NONE;
     AtomId *children = cetta_malloc((count + 2u) * sizeof(*children));
+    if (!children) {
+        free(names);
+        return CETTA_ATOM_ID_NONE;
+    }
     children[used++] = atoms->word(atoms->context, input + region->start,
                                    region->name_end - region->start + region->fence_depth);
     children[used++] = atoms->string(atoms->context, body, length);
@@ -909,8 +913,14 @@ static AtomId gslt_direct_reader_v1_parse_atom(
     uint32_t codepoint;
     size_t width;
     AtomId result;
-    if (depth == 0u || state->cursor.pos >= state->cursor.input_len)
+    if (state->cursor.pos >= state->cursor.input_len)
         return CETTA_ATOM_ID_NONE;
+    if (depth == 0u) {
+        gslt_direct_reader_v1_error(state->error_buf, state->error_buf_size,
+            "an expression is nested deeper than %u levels, the limit of this reader",
+            (unsigned)state->plan->depth_limit);
+        return CETTA_ATOM_ID_NONE;
+    }
     const GSLTDirectAtomProjectionV1 *projection = state->projection;
     if (gslt_direct_raw_region(state->plan->raw_source_regions, &state->cursor,
             &(GSLTDirectRegionAtomsV1){

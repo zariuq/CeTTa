@@ -185,6 +185,9 @@ void cetta_test_transaction_space_publication(Space *root, Arena *arena) {
         cetta_test_refuse_proof_materialization = false;
         assert(committed == (retry != 0));
         if (!committed) petta_eval_machine_transaction_rollback(&context, handle);
+        if (cetta_test_refused_proof_materializations != 1)
+            fprintf(stderr, "publication attempt %u, %u refused proof materializations\n",
+                    retry, cetta_test_refused_proof_materializations);
         assert(cetta_test_refused_proof_materializations == 1);
         assert(space_read_token_matches_live_space(version, root) == !retry);
         assert(space_read_token_matches_live_space(proof_version, &proof) == !retry);
@@ -1092,7 +1095,7 @@ static bool cetta_test_foreign_state_update_mode(Space *root, Arena *persistent,
         g_eval_completion_tracker = &failure;
         g_worker_state_value_fail_after = 1u;
         state_change_publish(root, &writer_owner->eval_arena, call,
-            reference, replacement, &empty, &empty, false, false, &updated);
+            reference, replacement, NULL, &empty, &empty, false, false, &updated);
         g_eval_completion_tracker = previous_tracker;
         StateCellSnapshot unchanged;
         assert(state_cell_snapshot_acquire(cell, &unchanged));
@@ -1107,7 +1110,7 @@ static bool cetta_test_foreign_state_update_mode(Space *root, Arena *persistent,
         state_cell_snapshot_release(&before);
     }
     state_change_publish(root, &writer_owner->eval_arena, call,
-        reference, replacement, &empty, &empty, false, false, &updated);
+        reference, replacement, NULL, &empty, &empty, false, false, &updated);
     assert(updated.len == 1u && !atom_is_error(updated.items[0].atom) &&
            updated.items[0].atom->ground.ptr == target_cell);
     outcome_set_free(&updated);
@@ -1115,7 +1118,7 @@ static bool cetta_test_foreign_state_update_mode(Space *root, Arena *persistent,
         Atom *peer_ref = atom_state(&writer_owner->eval_arena, peer_working);
         outcome_set_init(&updated);
         state_change_publish(root, &writer_owner->eval_arena, call,
-            peer_ref, replacement, &empty, &empty, false, false, &updated);
+            peer_ref, replacement, NULL, &empty, &empty, false, false, &updated);
         assert(updated.len == 1u && !atom_is_error(updated.items[0].atom));
         outcome_set_free(&updated);
         StateCellSnapshot before, peer_before;
@@ -1156,7 +1159,7 @@ static bool cetta_test_foreign_state_update_mode(Space *root, Arena *persistent,
         for (unsigned repeat = 0u; repeat < 64u; repeat++) {
             outcome_set_init(&updated);
             state_change_publish(root, &writer_owner->eval_arena, call,
-                reference, replacement, &empty, &empty, false, false, &updated);
+                reference, replacement, NULL, &empty, &empty, false, false, &updated);
             assert(updated.len == 1u && updated.items[0].atom->ground.ptr == cell);
             outcome_set_free(&updated);
             StateCellDiagnostics now = state_cell_diagnostics();

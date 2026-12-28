@@ -185,7 +185,8 @@ static void next(Reader *r) {
     const char *s = r->text + r->at;
     size_t left = r->length - r->at, n = 0;
     char c = s[0];
-    if (c == '"' || (c == '\'' && r->notation == TC_NOTATION_CHR)) {
+    if (c == '"' || (c == '\'' && (r->notation == TC_NOTATION_CHR ||
+                     (left >= 3 && (s[1] == '@' || s[1] == '*') && s[2] == '\'')))) {
         for (n = 1; n < left && s[n] != c; n++)
             if (s[n] == '\\' && n + 1 < left) n++;
         if (n >= left) { fail(r, t.line, t.column, "this quoted text is not closed"); r->token = t; return; }
@@ -194,7 +195,7 @@ static void next(Reader *r) {
         else { t.kind = TOK_QUOTED; t.text = s + 1; t.length = n - 2; }
     } else if (isdigit((unsigned char)c) || (c == '-' && left > 1 && isdigit((unsigned char)s[1]))) {
         for (n = 1; n < left && isdigit((unsigned char)s[n]); n++) {}
-        if (n + 1 < left && s[n] == '.' && isdigit((unsigned char)s[n + 1]))   /* a version: 0.1 */
+        if (n + 1 < left && s[n] == '.' && isdigit((unsigned char)s[n + 1]))
             for (n += 1; n < left && isdigit((unsigned char)s[n]); n++) {}
         t.kind = TOK_NUMBER;
         t.length = n;
@@ -463,7 +464,7 @@ struct Receive {
 
 static Term *channel(Reader *r) {
     Token t = r->token;
-    if (t.kind == TOK_WORD) { next(r); return make_term(r, 's', &t); }
+    if (t.kind == TOK_WORD || t.kind == TOK_QUOTED) { next(r); return make_term(r, 's', &t); }
     if (t.kind == TOK_VAR) { next(r); return make_term(r, 'v', &t); }
     if (is_punct(r, "@")) { next(r); return term(r); }
     return expected(r, "a channel: a name, $x or @term"), NULL;
@@ -700,7 +701,7 @@ static void put_receive_rule(Reader *r, Out *o, const Receive *x, const List *vi
     List inner = {0};   /* what the receives this body makes can see */
     for (size_t i = 0; i < visible->len; i++) push(r, &inner, visible->item[i]);
     variables_of_level(r, &inner, x);
-    put_text(o, "(rule ");
+    put_text(o, "(transform ");
     put_text(o, name);
     if (!(top && x->persists)) {   /* the receive's own atom */
         put_text(o, x->persists ? " (read " : " (take ");
@@ -895,9 +896,9 @@ static bool chr_rule(Reader *r, Out *o, Token name, List *first, size_t line, si
         next(r);
         if (!goals(r, &body)) return false;
     }
-    if (!expect(r, ".", "'.' at the end of the rule")) return false;
+    if (!expect(r, ".", "'.' at the end of the transform")) return false;
     char generated[48];
-    put_text(o, "(rule ");
+    put_text(o, "(transform ");
     if (name.length) put_bytes(o, name.text, name.length);
     else { snprintf(generated, sizeof generated, "chr_%zu_%zu", line, column); put_text(o, generated); }
     const List *heads[2] = {&removed, &kept};
@@ -940,6 +941,11 @@ static bool chr_rule(Reader *r, Out *o, Token name, List *first, size_t line, si
     return true;
 }
 
+static bool declaration_word(const char *text, size_t length) {
+    return (length == 5 && !memcmp(text, "space", 5)) ||
+           tc_policy_option_name(text, length);
+}
+
 static void chr_program(Reader *r, Out *o) {
     next(r);
     while (r->token.kind != TOK_END && !r->failed) {
@@ -949,6 +955,12 @@ static void chr_program(Reader *r, Out *o) {
             Term *d = term(r);
             if (!d || !expect(r, ".", "'.' at the end of the declaration")) return;
             if (d->kind != 'a') { fail(r, line, column, "a declaration is :- name(value, ...)."); return; }
+            /* A misspelled setting must not become a constraint. In
+             * particular, propagation relies on the requested space kind. */
+            if (!declaration_word(d->text, d->length)) {
+                fail(r, line, column, "unknown CHR directive %.*s", (int)d->length, d->text);
+                return;
+            }
             put_term(o, d);
             end_form(o, line);
             continue;
@@ -1179,6 +1191,11 @@ static void chr_variable(const Writer *w, const Sexp *x, FILE *out) {
 
 static bool write_symbol(Writer *w, const Sexp *x) {
     if (w->notation == TC_NOTATION_RHO) {
+        /* A bare @ already introduces a computed channel. */
+        if (x->length == 1 && (*x->text == '@' || *x->text == '*')) {
+            fprintf(w->out, "'%c'", *x->text);
+            return true;
+        }
         if (!rho_word(x->text, x->length))
             return fail(w->r, x->line, 1, "the symbol %.*s is no f1r3lang name", (int)x->length, x->text);
         fwrite(x->text, 1, x->length, w->out);
@@ -1334,7 +1351,7 @@ static bool write_rule(Writer *w, const Sexp *rule) {
     const Sexp *name = sexp_item(rule, 1);
     size_t takes = 0, reads = 0, makes = 0, guards = 0, tells = 0;
     if (!name || name->list)
-        return fail(w->r, rule->line, 1, "a rule is (rule NAME CLAUSE ...)");
+        return fail(w->r, rule->line, 1, "a transform is (transform NAME CLAUSE ...)");
     for (size_t i = 2; i < rule->item.len; i++) {
         const Sexp *c = rule->item.item[i];
         const Sexp *kind = sexp_item(c, 0);
@@ -1345,15 +1362,15 @@ static bool write_rule(Writer *w, const Sexp *rule) {
         else if (sexp_is(kind, "tell")) tells += n;
         else if (sexp_is(kind, "check") || sexp_is(kind, "absent") || sexp_is(kind, "count") ||
                  sexp_is(kind, "query")) guards += sexp_is(kind, "check") ? n : 1;
-        else return fail(w->r, c->line, 1, "a rule clause is take, read, tell, check, absent, count, query or make");
+        else return fail(w->r, c->line, 1, "a transform clause is take, read, tell, check, absent, count, query or make");
     }
     if (!takes && !reads)
-        return fail(w->r, rule->line, 1, "a rule with no pattern has no %s spelling",
+        return fail(w->r, rule->line, 1, "a transform with no pattern has no %s spelling",
                     w->notation == TC_NOTATION_RHO ? "receive" : "CHR head");
     FILE *o = w->out;
     if (w->notation == TC_NOTATION_RHO) {
         if (!takes)
-            return fail(w->r, rule->line, 1, "a rule that only reads has no f1r3lang spelling: a receive "
+            return fail(w->r, rule->line, 1, "a transform that only reads has no f1r3lang spelling: a receive "
                         "whose binds all read (<<-) fires once, and none persists");
         bool first = true;
         fputs("for (", o);
@@ -1400,7 +1417,7 @@ static bool write_rule(Writer *w, const Sexp *rule) {
     /* CHR: NAME @ kept \ removed <=> guard | body. */
     char rule_name[128];
     if (!chr_rule_name(name, rule_name, sizeof rule_name))
-        return fail(w->r, rule->line, 1, "the rule name %.*s is no CHR name", (int)name->length, name->text);
+        return fail(w->r, rule->line, 1, "the transform name %.*s is no CHR name", (int)name->length, name->text);
     fprintf(o, "%s @ ", rule_name);
     for (int pass = 0; pass < 2; pass++) {   /* kept (read), then removed (take) */
         bool first = true;
@@ -1451,10 +1468,6 @@ static bool write_rule(Writer *w, const Sexp *rule) {
     return true;
 }
 
-static const char *const declaration_words[] = {
-    "tcalc", "step", "ask", "store", "matches", "backend", "observe", "schedule", "budget", "region", "halt",
-    NULL};
-
 /* The first words of what is neither an atom, nor a rule, nor a setting. */
 static const char *const unwritten_words[] = {
     "mode", "host-rel", "infer", "admit", "rewrite", "equation", "context", "congruence", "collection", "native-binder",
@@ -1467,7 +1480,73 @@ static bool begins_with(const Sexp *form, const char *const *words) {
     return false;
 }
 
-static bool is_declaration(const Sexp *form) { return begins_with(form, declaration_words); }
+static bool is_declaration(const Sexp *form) {
+    const Sexp *head = sexp_item(form, 0);
+    return head && !head->list && declaration_word(head->text, head->length);
+}
+
+/* The notation writers consume a sequence of forms. Keep every term and
+ * binder from the source tree, adding just the heads that distinguish a
+ * transform or an initial atom in that sequence. */
+static bool prefixed_form(Reader *r, List *out, const char *word, Sexp *entry, bool splice) {
+    Sexp *form = grab(r, sizeof *form), *tag = grab(r, sizeof *tag);
+    if (!form || !tag) return false;
+    *form = (Sexp){.list = true, .line = entry->line};
+    *tag = (Sexp){.text = word, .length = strlen(word), .line = entry->line};
+    if (!push(r, &form->item, tag)) return false;
+    if (splice) {
+        for (size_t i = 0; i < entry->item.len; ++i)
+            if (!push(r, &form->item, entry->item.item[i])) return false;
+    } else if (!push(r, &form->item, entry)) return false;
+    return push(r, out, form);
+}
+
+static bool push_header(Reader *r, List *forms, const Sexp *section) {
+    Sexp *header = grab(r, sizeof *header);
+    if (!header) return false;
+    *header = *section;
+    header->item.len = 2;
+    return push(r, forms, header);
+}
+
+static bool notation_sections(Reader *r, List *forms, const Sexp *program) {
+    /* The native reader owns the grammar, duplicate checks and scopes. */
+    TcTerms *terms = tc_terms_new();
+    if (!terms) return no_memory(r);
+    TcDeclarations d;
+    TcProgram *p = tc_read_program(terms, r->text, r->length, &d, r->error);
+    if (!p) {
+        r->failed = true;
+        tc_terms_free(terms);
+        return false;
+    }
+    free(d.region);
+    tc_judgments_free(d.judgments);
+    tc_program_free(p);
+    tc_terms_free(terms);
+
+    forms->len = 0;
+    for (size_t i = 1; i < program->item.len; ++i) {
+        const Sexp *section = program->item.item[i];
+        const Sexp *head = sexp_item(section, 0);
+        size_t end = section->item.len;
+        if (sexp_is(head, "space")) {
+            if (!push_header(r, forms, section)) return false;
+            for (size_t j = 2; j < end; ++j)
+                if (!prefixed_form(r, forms, "put", section->item.item[j], false)) return false;
+        } else if (sexp_is(head, "transforms")) {
+            for (size_t j = 1; j < end; ++j)
+                if (!prefixed_form(r, forms, "transform", section->item.item[j], true)) return false;
+        } else if (sexp_is(head, "policy")) {
+            for (size_t j = 1; j < end; ++j)
+                if (!push(r, forms, section->item.item[j])) return false;
+        } else if (end > 1) {
+            return fail(r, section->line, 1, "the target notation cannot express a %.*s section",
+                        (int)head->length, head->text);
+        }
+    }
+    return true;
+}
 
 /* The variables of a form, each spelling once. */
 static void collect_variables(Reader *r, List *seen, const Sexp *x) {
@@ -1506,6 +1585,13 @@ bool tc_notation_write(TcNotation notation, const char *text, size_t length, FIL
         Sexp *form = sexp_read(&r);
         if (form) push(&r, &forms, form);
     }
+    for (size_t i = 0; !r.failed && i < forms.len; ++i) {
+        Sexp *form = forms.item[i];
+        if (sexp_is(sexp_item(form, 0), "tcalc")) {
+            notation_sections(&r, &forms, form);
+            break;
+        }
+    }
     for (size_t i = 0; !r.failed && i < forms.len; i++) {
         const Sexp *f = forms.item[i];
         if (begins_with(f, unwritten_words))
@@ -1517,11 +1603,11 @@ bool tc_notation_write(TcNotation notation, const char *text, size_t length, FIL
         for (size_t j = i + 1; j < forms.len; j++) {   /* names that '-' as '_' would make meet */
             const Sexp *a = forms.item[i], *b = forms.item[j];
             char na[128], nb[128];
-            if (!sexp_is(sexp_item(a, 0), "rule") || !sexp_is(sexp_item(b, 0), "rule") ||
+            if (!sexp_is(sexp_item(a, 0), "transform") || !sexp_is(sexp_item(b, 0), "transform") ||
                 !chr_rule_name(sexp_item(a, 1), na, sizeof na) ||
                 !chr_rule_name(sexp_item(b, 1), nb, sizeof nb) || strcmp(na, nb) != 0)
                 continue;
-            fail(&r, b->line, 1, "two rule names are one CHR name, %s", na);
+            fail(&r, b->line, 1, "two transform names are one CHR name, %s", na);
             break;
         }
     char *buf = NULL;
@@ -1533,9 +1619,9 @@ bool tc_notation_write(TcNotation notation, const char *text, size_t length, FIL
         bool any = false;
         for (size_t i = 0; !r.failed && i < forms.len; i++) {
             const Sexp *f = forms.item[i];
-            if (!is_declaration(f) || sexp_is(sexp_item(f, 0), "tcalc")) continue;
+            if (!is_declaration(f)) continue;
             if (sexp_is(sexp_item(f, 0), "region")) {
-                fail(&r, f->line, 1, "a region names rules, and f1r3lang receives have no names");
+                fail(&r, f->line, 1, "a region names transforms, and f1r3lang receives have no names");
                 break;
             }
             if (sexp_is(sexp_item(f, 0), "halt")) {
@@ -1571,10 +1657,10 @@ bool tc_notation_write(TcNotation notation, const char *text, size_t length, FIL
                 if (j > 1) fputs(", ", o);
                 if (!region) ok = write_term(&w, f->item.item[j]);
                 else if (chr_rule_name(f->item.item[j], rule_name, sizeof rule_name)) fputs(rule_name, o);
-                else ok = fail(&r, f->line, 1, "a region names a rule with no CHR name");
+                else ok = fail(&r, f->line, 1, "a region names a transform with no CHR name");
             }
             fputs(").\n", o);
-        } else if (sexp_is(sexp_item(f, 0), "rule")) {
+        } else if (sexp_is(sexp_item(f, 0), "transform")) {
             if (notation == TC_NOTATION_RHO && !first) fputs(" |\n", o);
             first = false;
             ok = write_rule(&w, f);

@@ -52,7 +52,11 @@ static void check_view_backing(void) {
     Atom *suffix = atom_expr_suffix(&young, source, 1u);
     Atom *again = suffix ? atom_expr_suffix(&young, suffix, 1u) : NULL;
     CHECK(suffix && again && suffix->arena_id == young.identity &&
-          (suffix->flags & ATOM_FLAG_ARENA_CLOSED) &&
+          again->arena_id == young.identity &&
+          !(suffix->flags & ATOM_FLAG_ARENA_CLOSED) &&
+          !(again->flags & ATOM_FLAG_ARENA_CLOSED) &&
+          (suffix->structural_facts & ATOM_STRUCTURAL_GENERATION_CLOSED) &&
+          (again->structural_facts & ATOM_STRUCTURAL_GENERATION_CLOSED) &&
           arena_owns_ptr(&old, suffix->expr.elems) &&
           arena_owns_ptr(&old, again->expr.elems),
           "real linked-generation suffix headers borrow their older element vectors");
@@ -60,6 +64,15 @@ static void check_view_backing(void) {
           "a young suffix cannot hide forbidden backing behind global closed children");
     CHECK(again && !excludes_atom(&old, again),
           "a suffix of that young view still retains the actual older vector");
+    /* The audit must inspect the vector even if a stale summary claims
+     * that everything the view names belongs to the young arena. */
+    if (suffix) {
+        uint32_t flags = suffix->flags;
+        suffix->flags |= ATOM_FLAG_ARENA_CLOSED;
+        CHECK(!excludes_atom(&old, suffix),
+              "a stale arena-closed flag cannot conceal borrowed backing");
+        suffix->flags = flags;
+    }
     Atom *nested = suffix ? atom_expr2(&young, &global[0], suffix) : NULL;
     Atom *named = suffix ? atom_var_with_name_key(&young, suffix, var_id_from_base(71u)) : NULL;
     CHECK(nested && !excludes_atom(&old, nested),

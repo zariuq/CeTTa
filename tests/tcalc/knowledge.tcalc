@@ -4,5 +4,5 @@
 (step one)
 (p $u)
 (q $u)
-(rule fix (read (p a)) (absent (fixed)) (make (fixed)))
-(rule guard (absent (q b)) (absent (guarded)) (make (guarded)))
+(transform fix (read (p a)) (absent (fixed)) (make (fixed)))
+(transform guard (absent (q b)) (absent (guarded)) (make (guarded)))

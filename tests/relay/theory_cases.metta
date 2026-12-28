@@ -215,6 +215,24 @@
              (endpoint (Backwards $e) IZero $f)
              (endpoint (AtArgument $h zero) IOne (App $g zero))))))
 
+(= (cases ExplicitPaths)
+   (quote ((checks (Refl Nat) (Id (Sort 1) Nat Nat))
+           (checks (fn i Nat i) (Pi n Nat Nat))
+           (elaborate (fn i Nat i) (Pi n Nat Nat) (fn i Nat i))
+           (elaborate (Refl Nat) (Id (Sort 1) Nat Nat)
+             (J (Sort 0) Nat (fn z (fn p (Id (Sort 1) Nat z))) (Refl Nat) Nat (Refl Nat))))))
+
+(= (cases RequestReplay)
+   (let* (($w (Bind zero zero EmptyTable))
+          ($next (Bind zero (succ zero) EmptyTable))
+          ($ask (quote (AskFor zero (fn x (Return x)))))
+          ($c (quote (BindFrame (fn x (AskFor zero (fn b (Guard b x Fail)))) Here))))
+     (quote ((table $w) (lookup $w zero zero)
+             (run EmptyTable Start $ask (Wait zero (fn z (Return z)) Start))
+             (review $w (Return zero) $c $next RedoConsumer)
+             (review $w $ask $c $next RedoSource)
+             (review $w Fail $c $next Reusable)))))
+
 ; A profile must pass its parents' examples in the same execution.
 (= (across $name)
    (let $path (case $name
@@ -223,6 +241,8 @@
           (Compact (Shared Compact)) (HOTG (Shared Common Foundation HOTG))
           (Dependent (Dependent Constructors Catalogue))
           (SimpleFunctions (SimpleFunctions))
+          (ExplicitPaths (ExplicitPaths))
+          (RequestReplay (RequestReplay))
           (CubicalPaths (Dependent Constructors Catalogue CubicalPaths))))
      (reverse (foldl-atom $path () $all $stage
         (foldl-atom (cases $stage) $all $rest $q (cons-atom $q $rest))))))

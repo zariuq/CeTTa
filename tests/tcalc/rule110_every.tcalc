@@ -5,11 +5,11 @@
 (right 2 0)
 (on 1)
 (on 2)
-(rule die
+(transform die
   (take (on $j))
   (read (right $i $j) (right $j $k))
   (count 1 (on $i)) (count 1 (on $k)))
-(rule born
+(transform born
   (read (right $j $k))
   (absent (on $j)) (count 1 (on $k))
   (make (on $j)))

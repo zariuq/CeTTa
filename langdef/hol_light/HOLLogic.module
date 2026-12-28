@@ -27,6 +27,7 @@ Module HOLLogic {
       Equal[A] . |- "(=)" : Fun(A,Fun(A,Bool));
       Comb[A,B] . f:Fun(A,B), x:A |- f x : B;
       Abs[A,B] . ^x.t:[A -> B] |- "\\" t : Fun(A,B);
+      priorities left Comb > Abs;
     }
     Judgments {
       theorem(Bool);
@@ -72,6 +73,7 @@ Module HOLLogic {
       Or . p:Bool, q:Bool |- p "\\/" q : Bool;
       F . |- "F" : Bool;
       Not . p:Bool |- "~" p : Bool;
+      priorities Comb > Not > right Eq > right And > right Or > right Imp > Forall, Exists, Abs;
     }
     Inferences {
       equal ::= _ ≡ _;

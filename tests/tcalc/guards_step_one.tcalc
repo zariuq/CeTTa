@@ -7,4 +7,4 @@
 (job 2)
 (job 3)
 (limit 2)
-(rule run (take (job $j)) (read (limit $n)) (check (<= $j $n) (/= $j 0)) (make (done $j)))
+(transform run (take (job $j)) (read (limit $n)) (check (<= $j $n) (/= $j 0)) (make (done $j)))

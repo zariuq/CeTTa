@@ -229,11 +229,13 @@ def main():
                     f'!(act-test:declared "{types}.cact")'], cwd=ROOT, env=env,
                     capture_output=True, text=True, timeout=90)
                 assert typed.returncode == 0, (dialect, typed.stdout, typed.stderr)
-                written, *others, added, removed = [
+                written, *others, added, removed, added_pair, removed_pair = [
                     line for line in typed.stdout.splitlines() if line.startswith("(")]
                 assert "(expression (Foo))" in written and "Pair" in written and "(curried (Curried))" in written, written
                 assert others == [written] * 3, (dialect, written, others)
                 assert (added, removed) == ("(added (Later))", "(removed (%Undefined%))"), (dialect, added, removed)
+                assert "LaterPair" in added_pair and "LaterPair" not in removed_pair, (
+                    dialect, added_pair, removed_pair)
                 checks += 1
             for snapshot, expected in [(path, '(b b)'),
                                         (Path(str(path) + '.act'), '(b)')]:

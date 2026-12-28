@@ -97,6 +97,7 @@ typedef struct {
   uint32_t hash; /* the table's hash of the head, which a new copy of a collected head has as well */
   tr_term head;  /* TR_NIL from the collection that takes it until it is made again (operator_head) */
   bool tuple;
+  int64_t form; /* stable across collection, distinct from a data symbol with the same spelling */
 } symbol;
 
 typedef struct {
@@ -114,6 +115,7 @@ typedef struct {
   tr_term memo;
   uint16_t bflags;       /* its binder forms (BF_*), filled in from the first binder, application, text
                             marker or named tuple on */
+  uint32_t binders;      /* full reach in this table, even when node.loose_bvar saturates */
 } term_record;
 
 struct tr_ctx {
@@ -460,29 +462,31 @@ static bool record(tr_ctx *c, tr_term t, tr_kind kind, uint64_t val, uint32_t na
   if (kind == TR_FRESH) nd.flags = TR_FLAG_HAS_FRESH;
   if (kind == TR_NAME) nd.maxname = NEED(val);
 #undef NEED
-  if (kind == TR_BVAR) nd.loose_bvar = val >= 65534u ? 65535u : (uint16_t)(val + 1u);
+  /* A large index can become closed after enough abstractions. Keep the
+   * full range in the reader record and project it onto the compact node
+   * only after accounting for a binder. A term table has fewer than
+   * TC_HALF terms. An index needing UINT32_MAX or more binders can never
+   * reach a binder in this table, even at its greatest possible depth. */
+  uint32_t binders = kind != TR_BVAR ? 0u : val >= UINT32_MAX ? UINT32_MAX : (uint32_t)val + 1u;
   if (kind == TR_LAM) nd.flags = TR_FLAG_HAS_LAM;
   if (kind == TR_APP && is_apply_symbol(c, (uint32_t)val))
     nd.flags = application_flags(c, nargs, args);
-  uint16_t child_lbv = 0;
   /* a number is closed, and its half is not read before somebody looks at it */
   const bool number = nargs && args[nargs - 1] >= TC_HALF;
   for (uint32_t k = number ? nargs : 0; k < nargs; k++) {
-    const tr_node *a = ND(c, args[k]);
+    const term_record *child = REC(c, args[k]);
+    const tr_node *a = &child->node;
     nd.flags |= a->flags;
     nd.maxvar = umax(nd.maxvar, a->maxvar);
     nd.maxname = umax(nd.maxname, a->maxname);
     nd.maxlocal = umax(nd.maxlocal, a->maxlocal);
-    if (a->loose_bvar > child_lbv) child_lbv = a->loose_bvar;
+    binders = umax(binders, child->binders);
   }
-  if (kind == TR_LAM) {
-    nd.loose_bvar = child_lbv == 0 ? 0u : (child_lbv == 65535u ? 65535u : (uint16_t)(child_lbv - 1u));
-  } else if (kind == TR_APP) {
-    nd.loose_bvar = child_lbv;
-  }
+  if (kind == TR_LAM && binders && binders != UINT32_MAX) --binders;
+  nd.loose_bvar = binders >= UINT16_MAX ? UINT16_MAX : (uint16_t)binders;
   nd.flags = number ? TR_FLAG_NUMBER : nd.flags & (uint8_t)~TR_FLAG_NUMBER;
   c->place[t] = (uint32_t)c->nread;
-  c->read[c->nread++] = (term_record){.node = nd, .term = t};
+  c->read[c->nread++] = (term_record){.node = nd, .term = t, .binders = binders};
   c->recorded += 1 + (uint64_t)nargs;
 #if TCALC_HAVE_X86
   if (c->nodes) {
@@ -545,7 +549,7 @@ static tr_term head_term(tr_ctx *c, const char *name, uint32_t arity) {
 static tr_term operator_head(tr_ctx *c, uint32_t op) {
   symbol *s = &c->syms[op];
   if (s->head == TR_NIL)
-    s->head = op == c->loose_sym ? form_mark(c, LOOSE_INDEX) : head_term(c, s->name, s->arity);
+    s->head = s->form ? form_mark(c, s->form) : head_term(c, s->name, s->arity);
   return s->head;
 }
 
@@ -586,6 +590,10 @@ static tr_term intern(tr_ctx *c, tr_kind kind, uint64_t val, uint32_t nargs, con
   case TR_STRING:
   case TR_BIGNAT: t = (tr_term)val; break; /* its own value: the table keeps the text */
   }
+  /* A suffix spliced while substituting changes the tuple arity. Its
+   * record must describe the result of substitution. */
+  if (t && terms->clause_patterns && kind == TR_APP && nargs && !is_read(c, t) &&
+      tc_length(terms, t) != nargs + head) return tr_term_of(c, t);
   if (t && !is_read(c, t) && !record(c, t, kind, val, nargs, nargs ? terms->node[t].start + head : 0))
     return no_term(c);
   return t;
@@ -628,7 +636,8 @@ static uint32_t symbol_entry(tr_ctx *c, const char *name, uint32_t arity, tr_ter
   size_t len = strlen(name) + 1;
   uint32_t id = (uint32_t)c->nsyms++;
   c->syms[id] = (symbol){memcpy(xrealloc(NULL, len), name, len), arity, head_hash(c, head), head,
-                         strcmp(name, TR_TUPLE) == 0};
+                         strcmp(name, TR_TUPLE) == 0,
+                         head && tc_kind(c->terms, head) == TC_BINDING ? tc_value(c->terms, head) : 0};
   return id;
 }
 
@@ -867,6 +876,9 @@ static bool term_shape(tr_ctx *c, tr_term t, bool operand, shape *out) {
   const TcNode *number = &terms->node[item[1]];
   uint64_t index = number->kind == TC_INTEGER && number->value >= 0 ? (uint64_t)number->value : UINT64_MAX;
   switch (head->value) {
+  case TC_QUOTE: case TC_ACTIVATE:
+    *out = (shape){TR_APP, operator_at(c, head->value == TC_QUOTE ? "@" : "*", 1, item[0]), 1, 1, true};
+    return true;
   case TC_BINDER_LAMBDA: *out = (shape){TR_LAM, 0, 1, 1, true}; return true;
   case TC_BINDER_TEXT: *out = (shape){TR_APP, named_operator(c, "@text", 1, item[0]), 1, 1, true}; return true;
   case TC_BINDER_INDEX: *out = (shape){TR_BVAR, index, 0, 0, true}; return index != UINT64_MAX;
@@ -1319,7 +1331,7 @@ bool tr_term_is_rigid(const tr_ctx *c, tr_term t) {
 }
 uint32_t tr_term_loose(const tr_ctx *c, tr_term t) {
   if (!has_read(c, t)) return 0;
-  return ND(c, t)->loose_bvar;
+  return REC(c, t)->binders;
 }
 
 uint32_t tr_term_names(const tr_ctx *c, tr_term t) { return has_read(c, t) ? ND(c, t)->maxname : 0; }
@@ -5020,7 +5032,7 @@ static bool nosol_closed(nosol *x, tr_term t, uint32_t under, uint32_t rd) {
   t = nosol_walk(x, t);
   const tr_node *n = ND(c, t);
   if (is_var(n)) return true;
-  if (!(n->flags & TR_FLAG_OPEN)) return n->loose_bvar <= under;
+  if (!(n->flags & TR_FLAG_OPEN)) return REC(c, t)->binders <= under;
   if (nest_past(rd)) {
     x->gave_up = true;
     return true;
@@ -6388,6 +6400,8 @@ tr_occ tr_next_present(const tr_state *s, tr_occ after, tr_term *label) {
   return s->sl[i].id;
 }
 
+tr_occ tr_last_present(const tr_state *s) { return s->last == TR_NIL ? 0 : s->sl[s->last].id; }
+
 bool tr_state_visit_terms(const tr_state *s, bool (*visit)(tr_term term, void *data), void *data) {
   bool ok = true;
   for (uint32_t i = 0; ok && i < s->nvars; ++i) ok = !s->bind[i] || visit(s->bind[i], data);
@@ -7401,7 +7415,12 @@ static void eq_cc_close_c(tr_state *s) {
     s->uf_parent[t] = t;
     s->uf_touched[t] = 0u;
   }
+  /* The table has terms that the solver has not read: the name at the head of an application, and what others have made.
+   * No equation is missed without them. The sides of the equations and all that is compared have been read, and a term is
+   * read after its arguments; what follows for terms of a set that has the arguments of each of its terms follows by
+   * steps inside the set. */
   for (uint32_t t = 1; t < nn; t++) {
+    if (!is_read(c, t)) continue;
     const tr_node *n = ND(c, t);
     if (n->kind == TR_VAR || n->kind == TR_LOCAL) {
       tr_term d = eq_deref_c(s, t);
@@ -7418,6 +7437,7 @@ static void eq_cc_close_c(tr_state *s) {
     changed = false;
     size_t napps = 0;
     for (uint32_t t = 1; t < nn; t++) {
+      if (!is_read(c, t)) continue;
       const tr_node *n = ND(c, t);
       if (n->kind != TR_APP || n->nargs == 0) continue;
       bool active = false;

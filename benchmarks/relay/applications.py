@@ -26,7 +26,7 @@ from check import bag
 
 def fixed_point(data, clauses):
     # The quoted Transform source is separate from the caller's Space.
-    rules = "(step every) (store set)\n" + clauses + "\n" + data
+    rules = "(step every) (space set)\n" + clauses + "\n" + data
     return f'!(transform:outcomes {json.dumps(rules)} "")\n'
 
 
@@ -39,13 +39,13 @@ def program(problem):
         pattern = app.parent_pattern(params["layout"])
         return fixed_point(app.family_facts(edges, params["layout"]),
                            f"""(origin {start})
-(rule parent (read (origin $c) {pattern}) (make (ancestor $c $p)))
-(rule earlier (read (ancestor $start $c) {pattern}) (make (ancestor $start $p)))""")
+(transform parent (read (origin $c) {pattern}) (make (ancestor $c $p)))
+(transform earlier (read (ancestor $start $c) {pattern}) (make (ancestor $start $p)))""")
     if family == "closure":
         _, edges = app.closure_graph(params["shape"], params["nodes"])
         return fixed_point(app.facts("edge", edges),
-                           """(rule direct (read (edge $a $b)) (make (path $a $b)))
-(rule hop (read (path $a $b) (edge $b $c)) (make (path $a $c)))""")
+                           """(transform direct (read (edge $a $b)) (make (path $a $b)))
+(transform hop (read (path $a $b) (edge $b $c)) (make (path $a $c)))""")
     if family == "arithmetic":
         return app.facts("record", app.arithmetic_records(params["records"])) + """
 !(let (Row $index $x) (match &self (record $index $x) (Row $index $x))

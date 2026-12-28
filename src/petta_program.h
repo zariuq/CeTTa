@@ -161,6 +161,26 @@ typedef struct PettaRegionHoleProgram {
     } as;
 } PettaRegionHoleProgram;
 
+/* The names that head the expressions of ground data, each once, in the
+ * order of their ids. */
+typedef struct {
+    uint64_t hash;
+    uint32_t count;
+    SymbolId items[];
+} PettaDataNames;
+static inline bool petta_data_names_have(const PettaDataNames *names,
+                                         SymbolId name) {
+    uint32_t low = 0u, high = names->count;
+    while (low < high) {
+        uint32_t middle = low + (high - low) / 2u;
+        if (names->items[middle] < name)
+            low = middle + 1u;
+        else
+            high = middle;
+    }
+    return low < names->count && names->items[low] == name;
+}
+
 /* Runtime translations share plans by content (petta_plan_node_key in
  * petta_program.c), so every field other than `children` is part of that
  * key. */
@@ -228,14 +248,22 @@ struct PettaPlanNode {
      * RHS variables supplied by the LHS and ground-query execution. */
     bool open_template_admitted;
     /* The occurrence is dispatched at run time: a call whose head is a
-     * variable or an expression, or the application `reduce` dispatches.
-     * PeTTa runs its body under an implicit handler, under which an error
-     * the body raises fails that path alone (DispatchErrorScope).  It is
-     * derived from the syntax, so every translation of the occurrence
+     * variable or a computation, or the application `reduce` dispatches; a
+     * callable that the text itself has as the head is called directly.
+     * PeTTa runs a dispatched body under an implicit handler, under which an
+     * error the body raises fails that path alone (DispatchErrorScope).  It
+     * is derived from the syntax, so every translation of the occurrence
      * carries the handler, a specialized one included.  Whoever runs the
      * occurrence drops it where the head is an application of a name that
-     * waits for more inputs (petta_plan_call_is_known). */
+     * waits for more inputs (petta_plan_call_is_known / petta_written_head). */
     bool dispatch_handler;
+    /* Of a `(function BODY)`: every way through BODY that has an answer ends
+     * at a `return`, so BODY's answers are the function's.  Of such a
+     * `(return X)`: its answer is X as it stands.  In any other body a
+     * `(return X)` at which a way ends is a held value, and the function
+     * tells it from an answer that is not returned.  Everywhere else `return`
+     * heads data. */
+    bool returns;
     /* An admitted equation occurrence may refer directly to its finite
      * activation-frame slot.  This is derived program data: source variables
      * and the exact matcher remain semantic authority. */
@@ -243,6 +271,11 @@ struct PettaPlanNode {
     /* Paired reads for == in either result or control position. */
     uint8_t comparison[2];
     uint32_t equation_variable_slot;
+    /* Of ground data that is planned as this one node, without children: the
+     * names that head its expressions.  None of them called anything when
+     * the plan was made; once one does, the data is read again as it is
+     * written.  NULL for every other node. */
+    const PettaDataNames *data_names;
     /* Separate immutable residual program compiled from this exact source
      * structure.  NULL means that this backend realization declined. */
     const PettaDeterministicRegionProgram *deterministic_region;
@@ -434,6 +467,10 @@ typedef struct PettaDeclarationBlock PettaDeclarationBlock;
 bool petta_program_retains_plan(
     const PettaProgram *program, const PettaPlanNode *plan);
 
+/* PLAN with the value of its child CHILD in that child's place, in ARENA. */
+const PettaPlanNode *petta_program_plan_with_value(
+    Arena *arena, const PettaPlanNode *plan, CettaExprIndex child);
+
 /* Intern a normalized computation using already established source roles.
  * Children are plans owned by this program. This neither looks up a
  * declaration nor reclassifies Atom syntax. */
@@ -441,6 +478,12 @@ const PettaPlanNode *petta_program_project_computation(
     PettaProgram *program, const PettaPlanNode *source,
     CettaComputationPlan computation, bool dynamic, bool relation_head_admitted,
     const PettaPlanNode *const *children, CettaExprLen child_count);
+
+/* PLAN as this program keeps it, one for each content: a goal may hold it
+ * however long it waits, and a loop that asks again gets the same one.  NULL
+ * without memory. */
+const PettaPlanNode *petta_program_keep_plan(
+    PettaProgram *program, const PettaPlanNode *plan);
 
 typedef enum {
     PETTA_RELATION_SAFETY_UNSAFE = 0,
@@ -486,6 +529,15 @@ bool petta_program_head_calls(SymbolId head, bool has_equations);
  * (petta_program_head_applies_at_any_arity), as a plan records it. */
 bool petta_program_head_calls_offered(SymbolId head, bool has_equations,
                                       bool offered);
+/* Whether ATOM is ground and has so many parts, each counted as often as it
+ * occurs, that PeTTa's plans and compiled bodies hold it as one constant
+ * where nothing in it calls.  A value shares its parts, and part by part it
+ * can be exponentially larger. */
+bool petta_program_constant_is_whole(const PettaProgram *program,
+                                     const Atom *atom);
+/* Whether ATOM is such a constant and nothing in it calls in the program as
+ * it is now. */
+bool petta_program_constant_is_data(PettaProgram *program, const Atom *atom);
 /* Declaration admission is fixed for this owned program and retained by its
  * revision views. The ordinary constructor admits only base equations. */
 PettaProgram *petta_program_new_with_rules(unsigned admitted_forms);
@@ -512,6 +564,19 @@ bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
                               CettaExprLen supplied, Arena *arena,
                               PettaTypeCall **calls, uint32_t *count,
                               bool *hold_body);
+/* An evaluator can already know whether the application is complete,
+ * including for functions whose arities belong to a foreign provider.
+ * Select from the same cached family without recording a provider decision
+ * as a fact about the program. */
+typedef enum {
+    PETTA_TYPE_ARITY_PROGRAM,
+    PETTA_TYPE_ARITY_PREFIX,
+    PETTA_TYPE_ARITY_EXACT,
+} PettaTypeArity;
+bool petta_program_type_calls_at(PettaProgram *program, Space *space, Atom *head,
+                                 CettaExprLen supplied, PettaTypeArity arity,
+                                 Arena *arena, PettaTypeCall **calls,
+                                 uint32_t *count, bool *hold_body);
 /* Whether the declarations petta_program_type_calls selects for this call
  * leave it as an undeclared call: none, or, for a full call, each translates
  * every argument unchecked and neither checks nor holds the result (every
@@ -715,9 +780,12 @@ const PettaPlanNode *petta_program_plan_dynamic_add(
     PettaProgram *program, Atom *atom);
 /* The plan of an equation the specializer derived, where each of `held`, a
  * value substituted for a parameter, is a value wherever it stands, as the
- * reference's specialized clause holds the selected term. */
+ * reference's specialized clause holds the selected term.  `callee`, unless
+ * it is SYMBOL_ID_NONE, is the one function the equation calls, whatever
+ * equations the program has for it now. */
 const PettaPlanNode *petta_program_plan_derived_add(
-    PettaProgram *program, Atom *atom, Atom *const *held, size_t held_len);
+    PettaProgram *program, Atom *atom, SymbolId callee, Atom *const *held,
+    size_t held_len);
 
 /* Prove that one successful match produces exactly one ordinary data answer
  * under PeTTa's translation-time occurrence plan.  Payload spelling is not
@@ -725,6 +793,27 @@ const PettaPlanNode *petta_program_plan_derived_add(
  * call-free DATA occurrence remains ordinary data. */
 bool petta_plan_match_template_is_single_data_answer(
     const PettaPlanNode *template_plan);
+
+/* A text that runs, and its plan, which says what each place of the text
+ * means.  A value stands at a VALUE place: however it is spelled, it is no
+ * call.  A text without a plan means what its atoms say
+ * (petta_text_by_atoms). */
+typedef struct PettaText {
+    Atom *atom;
+    const PettaPlanNode *plan;
+} PettaText;
+
+/* A text whose atoms alone say what it means: each call that is spelled in
+ * it was written there, or its values have been looked at
+ * (petta_text_needs_plan). */
+static inline PettaText petta_text_by_atoms(Atom *atom) {
+    return (PettaText){.atom = atom};
+}
+
+/* The part of TEXT, an expression, at INDEX.  The parts of a value are
+ * values, and so is a part that the plan does not describe. */
+PettaText petta_text_part(PettaText text, CettaExprIndex index);
+
 /* Whether TEXT, an occurrence with PLAN whose variables have their values,
  * reads otherwise by its atoms alone: where it is evaluated, a value that
  * READS_AS_CALL would be taken for a call, and a call written in the list
@@ -771,6 +860,7 @@ typedef struct {
 
 void petta_program_set_translator_host(PettaProgram *program,
                                        const PettaTranslatorHost *host);
+bool petta_program_translator_rule(const PettaProgram *program, SymbolId head);
 /* A rule was registered or removed (SYMBOL_ID_NONE: any rule): installed
  * equations that call it, or whose expansion read it, are expanded again.
  * A call already entered keeps the equation it selected. */
@@ -824,6 +914,11 @@ bool petta_program_replace_space(
  * source-arena pointers and current callability are not substituted for roles. */
 bool petta_program_transfer_space_roles(
     PettaProgram *program, const Space *source, Space *destination);
+/* DESTINATION is about to get the content that a transaction prepared in
+ * WORKING.  The functions that WORKING defines are callable then, also where
+ * its equations are the first ones of DESTINATION. */
+void petta_program_note_transaction(
+    PettaProgram *program, Space *destination, const Space *working);
 void petta_program_forget_space(
     PettaProgram *program, const Space *space);
 
@@ -992,6 +1087,12 @@ bool petta_program_candidate_snapshot_profiled(
     PettaProgram *program, Space *space, SymbolId head,
     PettaEquationCandidate **candidates, size_t *candidate_count,
     PettaCandidateSnapshotStats *stats);
+
+/* Earliest program revision still known to support the declared relation.
+ * TABLE_COUNT counts explicit table declarations in this program. */
+uint64_t petta_program_relation_unchanged_since(
+    PettaProgram *program, Space *space, SymbolId head, CettaExprLen arity,
+    uint32_t table_count);
 
 /*
  * Prove that every currently reachable equation body for a named relation is

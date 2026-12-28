@@ -2,7 +2,7 @@
 :- module(sort, [predsort/3, locale_sort/2]).
 :- autoload(library(error)).
 :- autoload(library(pairs)).
-:- meta_predicate predsort(3, ?, ?).
+:- meta_predicate predsort(3, +, -).
 
 /* predsort(:Order, +List, -Sorted): call(Order, Delta, A, B) gives <, > or =.
  * Of two elements that are =, the first is kept. */

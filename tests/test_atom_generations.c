@@ -166,6 +166,30 @@ int main(void) {
         assert_view_summary(&nursery, view);
     }
 
+    /* Elements that belong to no arena, below a plain head and below a tag,
+     * whose departure folds the summary afresh.  A view of a tenured list of
+     * them is settled as the list is, and not closed for the nursery alone:
+     * the element vector it shares is tenured. */
+    Atom global;
+    atom_init_symbol(&global, g_builtin_syms.equals);
+    assert(global.arena_id == 0u);
+    Atom *global_items[][4] = {
+        { &global, &global, &global, &global },
+        { atom_internal_tag(&tenured, CETTA_INTERNAL_TAG_LIST),
+          &global, &global, &global },
+    };
+    for (unsigned form = 0u; form < 2u; form++) {
+        Atom *global_list = atom_expr(&tenured, global_items[form], 4u);
+        view = global_list;
+        for (CettaExprLen step = 1u; step < global_list->expr.len; step++) {
+            view = atom_expr_suffix(&nursery, view, 1u);
+            assert(view->expr.elems == global_list->expr.elems + step);
+            assert(!atom_graph_is_closed_for_arena(&nursery, view));
+            assert(generation_closed(view));
+            assert(atom_settled_for_arena(&nursery, view));
+        }
+    }
+
     /* Views over a nursery list whose elements are closed across the
      * generations: those elements depart as neutral children. */
     Atom *atoms[] = { young, young, atom_int(&nursery, 5), young };
@@ -195,6 +219,38 @@ int main(void) {
     Atom *foreign_view = atom_expr_suffix(&nursery, foreign, 1u);
     assert(foreign_view->expr.elems != foreign->expr.elems + 1u);
     assert_view_summary(&nursery, foreign_view);
+
+    /* A caller that keeps the list may share it from any arena.  The view
+     * holds storage the nursery does not reach, so it is neither closed nor
+     * settled there, whatever its elements are, and a copy takes them. */
+    Atom *kept_lists[] = {
+        foreign, atom_expr(&elsewhere, global_items[0], 4u),
+        atom_expr(&elsewhere, global_items[1], 4u),
+    };
+    for (unsigned form = 0u; form < 3u; form++) {
+        Atom *list = kept_lists[form];
+        view = list;
+        for (CettaExprLen step = 1u; step < list->expr.len; step++) {
+            view = atom_expr_suffix_kept(&nursery, view, 1u);
+            assert(view->arena_id == nursery.identity);
+            assert(view->expr.elems == list->expr.elems + step);
+            assert(atom_eq(view, atom_expr(&nursery, list->expr.elems + step,
+                                           list->expr.len - step)));
+            assert(!atom_graph_is_closed_for_arena(&nursery, view));
+            assert(!atom_settled_for_arena(&nursery, view));
+            Atom *taken = atom_deep_copy(&nursery, view);
+            assert(atom_eq(taken, view));
+            assert(taken->expr.elems != view->expr.elems);
+            assert(atom_settled_for_arena(&nursery, taken));
+        }
+        view = atom_expr_suffix_kept(&nursery, list, list->expr.len);
+        assert(view->kind == ATOM_EXPR && view->expr.len == 0u);
+    }
+    /* From its own arenas it is the suffix every caller gets. */
+    view = atom_expr_suffix_kept(&nursery, old_list, 1u);
+    assert(view->expr.elems == old_list->expr.elems + 1u);
+    assert(atom_settled_for_arena(&nursery, view));
+    assert_view_summary(&nursery, view);
 
     arena_free(&elsewhere);
     arena_free(&nursery);

@@ -3,6 +3,6 @@
 (step one)
 (native-binder lam)
 (Start)
-(rule grow
+(transform grow
   (take (Start))
   (make (Grown (@apply (x. (@apply x x x)) (x. (@apply x x x))))))

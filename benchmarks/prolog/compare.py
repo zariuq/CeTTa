@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack
 import errno
+import math
 import os
 from pathlib import Path
 import select
@@ -62,6 +63,20 @@ unify_terms(N) :- M is N-1, T = node(K,pair(M,K),leaf(Z)),
 count = """\
 count([],A,A).
 count([_|L],A,N) :- B is A+1, count(L,B,N).
+"""
+lists = """\
+down(0, []).
+down(N, [N|T]) :- N > 0, M is N-1, down(M, T).
+twice([], []).
+twice([X|Xs], [D|Ds]) :- D is X+X, twice(Xs, Ds).
+evens([], []).
+evens([X|Xs], S) :- ( X mod 2 =:= 0 -> S = [X|Ys] ; S = Ys ), evens(Xs, Ys).
+parities([], [], []).
+parities([X|Xs], Y, Z) :-
+    ( X mod 2 =:= 0 -> Y = [X|Ys], Z = Zs ; Y = Ys, Z = [X|Zs] ),
+    parities(Xs,Ys,Zs).
+total([], S, S).
+total([X|Xs], A, S) :- B is A+X, total(Xs, B, S).
 """
 controls = """\
 :- dynamic(held/1).
@@ -125,6 +140,17 @@ lookup(I,S,X) :- lemma(node(I,tag(I)),V), V==I, !,
                  T is S+V, J is I-1, lookup(J,T,X).
 """
 part_sum = str(n * (n + 1) // 2)
+# Each value of one argument occurs in a whole row or column. The
+# requested pair determines one occurrence. Reuse the loaded grid.
+width = math.isqrt(n)
+grid = "".join(f"cell({i},{j},{i * width + j}).\n"
+               for i in range(width) for j in range(width)) + f"""
+points(0,S,S) :- !.
+points(N,A,S) :-
+    I is N mod {width}, J is (37*N) mod {width}, cell(I,J,V), !,
+    B is A+V, M is N-1, points(M,B,S).
+"""
+point_sum = str(sum((i % width) * width + (37*i) % width for i in range(1, n+1)))
 substring = count + f"""
 missing(ok) :- \\+ sub_atom('{'a' * (2*n)}',_,_,_,'{'a' * n}b').
 overlap(X) :- findall(B,sub_atom('{'a' * (2*n)}',B,_,_,'{'a' * n}'),L),count(L,0,X).
@@ -149,11 +175,17 @@ cases = [
     ("first", ancestor, "once(ancestor(alice,X))", "bob"),
     ("all", ancestor, "findall(Y,ancestor(alice,Y),X)", "[bob,david,carol]"),
     ("tail", program, f"sum({steps},0,X)", expected_sum),
+    ("list_map", lists, f"down({n},L),twice(L,D),total(D,0,X)", str(n*(n+1))),
+    ("list_filter", lists, f"down({n},L),evens(L,D),total(D,0,X)", str((n//2)*(n//2+1))),
+    ("list_partition", lists,
+     f"down({n},L),parities(L,E,O),total(E,0,A),total(O,0,B),X=A-B",
+     f"{(n//2)*(n//2+1)}-{((n+1)//2)**2}"),
     ("protected", program, f"findall(V,catch((sum({steps},0,A),throw(total(A))),"
                            "total(V),true),[X])", expected_sum),
     ("structure", program, "findall(Y,row(k(0),v(Y),Y),L), count(L,0,X)", str((n+6)//7)),
     ("nested", program, f"nested({n}),X=ok", "ok"),
     ("open_parts", parts, f"lookup({n},0,X)", part_sum),
+    ("joint_lookup", grid, f"points({n},0,X)", point_sum),
     ("substring_miss", substring, "missing(X)", "ok"),
     ("substring_overlap", substring, "overlap(X)", str(n+1)),
     ("unify", program, f"unify_terms({n}),X=ok", "ok"),

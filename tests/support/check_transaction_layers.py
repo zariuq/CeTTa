@@ -302,6 +302,35 @@ MOVED = """!(import! &self (library lib_transform))
 """
 
 
+# A constrained removal crosses from base positions to positions added by
+# the transaction. The next removal must find the remaining new occurrence.
+ADDED = """!(bind! &s (new-space))
+(= (fill $n) (if (== $n 0) done (let $_ (add-atom &s (row $n)) (fill (- $n 1)))))
+!(fill 45)
+!(add-atom &s (target 99 first))
+!(println! (transaction
+   (let* (($_1 (add-atom &s (target 99 second)))
+          ($_2 (add-atom &s (target 99 third)))
+          ($_3 (remove-atom &s (target 99 $x) 2))
+          ($left (collapse (match &s (target 99 $y) $y)))
+          ($gone (remove-atom &s (target 99 $z))))
+      (seen $left $gone))))
+!(println! (after (collapse (match &s (target 99 $w) $w))))
+"""
+
+
+def check_added(binary, directory):
+    path = os.path.join(directory, "added.metta")
+    with open(path, "w") as out:
+        out.write(ADDED)
+    for copies in (False, True):
+        code, output = run(binary, path, {}, copies)
+        if code or output.splitlines() != ["(seen (third) true)", "(after ())"]:
+            print(f"FAIL: removal across layers, copies={copies}: exit {code}, {output[:300]}")
+            return False
+    return True
+
+
 def check_midway(binary, directory):
     """A layer may go over to a copy at any moment, also between those two."""
     path = os.path.join(directory, "moved.metta")
@@ -397,6 +426,8 @@ def main():
     options = parser.parse_args()
     binary = os.path.abspath(options.binary)
     with tempfile.TemporaryDirectory() as directory:
+        if not check_added(binary, directory):
+            return 1
         spent, midway = check_cost(binary, directory), check_midway(binary, directory)
         seeds = range(options.seed, options.seed + options.programs)
         said = check_answers(binary, directory, seeds, options.blocks, options.jobs)

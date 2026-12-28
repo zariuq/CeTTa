@@ -7,6 +7,7 @@ language passes through unchanged. CETTA_ENGINE names the engine. Each call in
 HE adds a line with its program to the file HE_CALLS."""
 
 import ctypes
+from contextlib import ExitStack
 from itertools import count
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import re
 import signal
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 
 STRING = r'"(?:\\.|[^"\\])*"'
 WORD = r'(?<![^\s()])(?:{})(?![^\s()])'
@@ -21,11 +23,14 @@ WORD = r'(?<![^\s()])(?:{})(?![^\s()])'
 
 def as_he_reads(program):
     """PeTTa reads every $_ as a new variable, and true as the atom True."""
-    number = count(1)
+    # An authored $_2 may already bind the second wildcard's fallback.
+    # Reserve every numbered spelling before choosing any fresh variable.
+    taken = set(re.findall(r"\$_[0-9]+", program))
+    fresh = (name for i in count(1) if (name := f"$_{i}") not in taken)
 
     def spell(match):
         word = match[0]
-        return f"$_{next(number)}" if word == "$_" else word.capitalize() if word in ("true", "false") else word
+        return next(fresh) if word == "$_" else word.capitalize() if word in ("true", "false") else word
     return re.sub(rf'{STRING}|;[^\n]*|{WORD.format(r"[$]_|true|false")}', spell, program)
 
 
@@ -50,6 +55,11 @@ def end_with_parent():
 
 
 def main():
+    with ExitStack() as temporary:
+        return invoke(temporary)
+
+
+def invoke(temporary):
     engine, arguments = os.environ["CETTA_ENGINE"], sys.argv[1:]
     if "--lang" not in arguments:
         arguments = ["--lang", "he", *arguments]
@@ -67,8 +77,12 @@ def main():
             if inline:
                 arguments[i] = changed
             elif changed != program:
-                arguments[i] = argument.removesuffix(".metta") + ".he.metta"
-                Path(arguments[i]).write_text(changed)
+                # Preserve relative imports without overwriting another invocation's source.
+                copy = temporary.enter_context(NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=Path(argument).parent, suffix=".he.metta"))
+                copy.write(changed)
+                copy.flush()
+                arguments[i] = copy.name
     with open(os.environ["HE_CALLS"], "a") as calls:
         print("-e" if "-e" in arguments else arguments[-1], file=calls)
     result = subprocess.run([engine, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

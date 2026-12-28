@@ -856,7 +856,7 @@ def test_one_join_lang(rng: random.Random, idx: int, work: Path) -> tuple[int, l
             sym = "ClashOp"
             c_mod = (
                 'Module ClashTest {\n'
-                '  Theory S() { Types { T; U; } Terms { A . |- "a" : T; } }\n'
+                '  Theory S() { Types { T; U; } Terms { A . |- "A" : T; } }\n'
                 '  Theory C1(s:S) { s Terms { ClashOp . |- "c1" : T; } }\n'
                 '  Theory C2(s:S) { s Terms { ClashOp . |- "c2" : U; } }\n'
                 '  Theory CF(s:S) { (C1(s) \\/ C2(s)) } Theory CJ() { CF(S()) } theory CJ()\n}\n'
@@ -865,7 +865,7 @@ def test_one_join_lang(rng: random.Random, idx: int, work: Path) -> tuple[int, l
             sym = "ClashS"
             c_mod = (
                 'Module ClashTest {\n'
-                '  Theory S() { Types { T; } Terms { A . |- "a" : T; } }\n'
+                '  Theory S() { Types { T; } Terms { A . |- "A" : T; } }\n'
                 '  Theory C1(s:S) { s Types { ClashS; } }\n'
                 '  Theory C2(s:S) { s Types { ClashS(X); } }\n'
                 '  Theory CF(s:S) { (C1(s) \\/ C2(s)) } Theory CJ() { CF(S()) } theory CJ()\n}\n'
@@ -874,7 +874,7 @@ def test_one_join_lang(rng: random.Random, idx: int, work: Path) -> tuple[int, l
             sym = "clashJ"
             c_mod = (
                 'Module ClashTest {\n'
-                '  Theory S() { Types { T; } Terms { A . |- "a" : T; } }\n'
+                '  Theory S() { Types { T; } Terms { A . |- "A" : T; } }\n'
                 '  Theory C1(s:S) { s Judgments { clashJ(T); } }\n'
                 '  Theory C2(s:S) { s Judgments { clashJ(T, T); } }\n'
                 '  Theory CF(s:S) { (C1(s) \\/ C2(s)) } Theory CJ() { CF(S()) } theory CJ()\n}\n'
@@ -883,7 +883,7 @@ def test_one_join_lang(rng: random.Random, idx: int, work: Path) -> tuple[int, l
             sym = "CommonS"
             c_mod = (
                 'Module ClashTest {\n'
-                '  Theory S() { Types { T; } Terms { A . |- "a" : T; } }\n'
+                '  Theory S() { Types { T; } Terms { A . |- "A" : T; } }\n'
                 '  Theory C1P(s:S) { s Types { P1; } Terms { K1 . |- "k1" : P1; } }\n'
                 '  Theory C1(s:S) { C1P(s) Exports { T; P1 => CommonS; } }\n'
                 '  Theory C2P(s:S) { s Types { P2; } Terms { K2 . |- "k2" : P2; } }\n'
@@ -894,7 +894,7 @@ def test_one_join_lang(rng: random.Random, idx: int, work: Path) -> tuple[int, l
             sym = "CommonOp"
             c_mod = (
                 'Module ClashTest {\n'
-                '  Theory S() { Types { T; } Terms { A . |- "a" : T; } }\n'
+                '  Theory S() { Types { T; } Terms { A . |- "A" : T; } }\n'
                 '  Theory C1P(s:S) { s Terms { K1 . |- "k1" : T; } }\n'
                 '  Theory C1(s:S) { C1P(s) Replacements { K1 => CommonOp . |- "o1" : T; } }\n'
                 '  Theory C2P(s:S) { s Terms { K2 . |- "k2" : T; } }\n'
@@ -1213,9 +1213,9 @@ def test_one_combined_stack(rng: random.Random, idx: int, work: Path) -> tuple[i
   Theory Base() {{
     Types {{ Term; }}
     Terms {{
-      A . |- "a" : Term;
-      B . |- "b" : Term;
-      C . |- "c" : Term;
+      A . |- "A" : Term;
+      B . |- "B" : Term;
+      C . |- "C" : Term;
       Pair . left:Term, right:Term |- "p" left right : Term;
     }}
     Inductives {{

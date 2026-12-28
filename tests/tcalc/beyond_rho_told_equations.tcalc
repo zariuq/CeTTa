@@ -3,5 +3,5 @@
 ; (x 6). Rho has names, not unknowns with knowledge (JointFirings/Knowledge).
 (step one)
 (x $u)
-(rule set (read (x $v)) (absent (told)) (tell (= $v 5)) (make (told)))
-(rule guard (absent (x 6)) (absent (guarded)) (make (guarded)))
+(transform set (read (x $v)) (absent (told)) (tell (= $v 5)) (make (told)))
+(transform guard (absent (x 6)) (absent (guarded)) (make (guarded)))

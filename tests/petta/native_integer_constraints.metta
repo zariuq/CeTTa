@@ -53,3 +53,16 @@
        (let $_ (#< $v (+ $n 2))
          (check-bounds (- $n 1) $v))))
 !(collapse (check-bounds 512 $x))
+; The same bad operand at posting and at a later binding has different
+; diagnostics. An arithmetic expression cannot replace an integer either.
+!(outcome (catch (#> true 0)))
+!(outcome (catch (let* (($_ (#> $r 0)) ($r true)) ok)))
+!(outcome (catch (let* (($_ (#> $r 0)) ($r (quote (+ 1 2)))) ok)))
+!(outcome (catch (let* (($_ (#> $r 0)) ($r 1.5)) ok)))
+!(outcome (catch (let* (($_ (#> $r 0)) ($r $z) ($z val)) ok)))
+!(outcome (catch (let* (($_ (#< $x $y)) ($x 2) ($y oops)) ok)))
+!(outcome (catch (let* (($z (#+ 2 $x)) ($z bad)) ok)))
+!(outcome (catch (let* (($z (#+ 2 $x)) ($x bad)) ok)))
+!(outcome (catch (let* (($z (#+ 2 $x)) ($x 4)) $z)))
+!(outcome (catch (let* (($_ (#> $r 0)) ($r (bind! &cell (new-state 1)))) ok)))
+!(outcome (catch (get-state &cell)))

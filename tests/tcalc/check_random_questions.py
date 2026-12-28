@@ -5,8 +5,8 @@ usage: check_random_questions.py PROGRAM FIRST COUNT OUT [--against OTHER] [--ev
 
 PROGRAM is tcalc_random_questions.c, linked with the calculus. The theories FIRST ... FIRST+COUNT-1 come from
 random_theories.py; the claims in their answers are then asked again, some of them altered. With --against, a
-second build of the program must print the same, byte for byte. A theory that is not read counts apart. What
-differs is kept in OUT."""
+second build of the program must print the same, byte for byte. An unread theory fails the check.
+Keep unread theories and differing results in OUT."""
 import argparse
 import collections
 import concurrent.futures
@@ -147,8 +147,6 @@ def one(options, seed):
         subprocess.run([sys.executable, HERE / "random_theories.py", str(seed), folder, *["values"] * options.values], check=True)
         counts = collections.Counter()
         old, new = compare(options, seed, folder, counts)
-        if old[0] == 3:
-            return seed, "not read", counts
         if old == new and old[0] == 0:
             claims = claims_of(old[1], seed, options.claims)
             if claims:
@@ -162,7 +160,8 @@ def one(options, seed):
         shutil.copytree(folder, kept)
         (kept / "old.out").write_bytes(old[1])
         (kept / "new.out").write_bytes(new[1])
-        return seed, f"DIFFERENT exit {old[0]}/{new[0]}", counts
+        issue = "UNREAD theory" if old[0] == 3 else f"DIFFERENT exit {old[0]}/{new[0]}"
+        return seed, issue, counts
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -186,13 +185,13 @@ def main():
     verdicts, totals = collections.Counter(), collections.Counter()
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         for seed, verdict, counts in pool.map(lambda s: one(options, s), range(options.first, options.first + options.count)):
-            verdicts[verdict.split()[0] if verdict.startswith("DIFF") else verdict] += 1
+            verdicts[verdict.split()[0]] += 1
             totals.update(counts)
-            if verdict.startswith("DIFF"):
+            if verdict != "same":
                 print(seed, verdict, flush=True)
     print(dict(verdicts))
     print(", ".join(f"{name}: {number}" for name, number in sorted(totals.items())))
-    return 1 if verdicts["DIFFERENT"] else 0
+    return 0 if verdicts["same"] == options.count else 1
 
 
 if __name__ == "__main__":

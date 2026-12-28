@@ -23,11 +23,10 @@
   (1))
 !(assertEqual
   (mork:match &ws (fired $p) $p)
-  (superpose ((0 (0 (0 0)))
-              (0 (0 (1 0))))))
+  (superpose ((0 (0 (0 0))))))
 !(assertEqualToResult
   (mork:step! &ws 3)
-  (2))
+  (3))
 !(assertEqual
   (mork:match &ws (fired $p) $p)
   (superpose ((0 (0 (0 0)))

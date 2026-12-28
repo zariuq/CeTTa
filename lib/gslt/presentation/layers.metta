@@ -1,7 +1,7 @@
 ; ---- Layer: a purse beside every term of a sort, from which the rewrites take and to which they put back ----
 ; From a theory that rewrites the terms of a sort S the block
 ;
-;   Layer Paid . p:S, R:Coins |- p "|" R : Account { Comm . |- coin.R ~> R; }
+;   Layer Paid . Account ::= S "|" R:Coins { Comm: coin.R ~> R; }
 ;
 ; makes the theory that rewrites these terms beside a purse. Its head declares the constructor of the pair and names what
 ; is below in the purse. Then come rewrites of the purse, each with the name of a rewrite of the theory: they say what this
@@ -24,7 +24,8 @@
 (= (layer:declared $pair)
    (case $pair
      (((grule $label $together (LCons (psimple $term (tbase $sort)) (LCons (psimple $held $purse) LNil)) $algebra $form)
-       (layer:pair $label $sort $purse $together $held))
+       (if (str:starts-with $held "argument:") (gslt:bad "the head of a layer names what is below in the purse, R:Coins" $label)
+           (layer:pair $label $sort $purse $together $held)))
       ((grule $other $c $ps $a $r) (gslt:bad "the head of a layer declares a term of a sort and what stands beside it" $other)))))
 
 ; (Ok VALUE) or what is wrong, all of it at once
@@ -33,11 +34,26 @@
      (((layer:pair $label $sort $purse $together $held)
        (let* (($layer (layer:pair $label $sort $purse $together $held))
               ($words (case $notation (((some $items) (LCons ($label $items) LNil)) (none LNil)))))
-         (case (gslt:apply-block $inst $value (bterms (LCons $pair LNil) LNil LNil $words LNil))
-           (((Ok $larger)
-             (case (layer:read $layer $larger $tolls) (((Ok $read) (layer:over $layer $larger $read)) ($unread $unread))))
-            ($refused $refused)))))
+         (case (layer:without-sort $layer $value)
+           (((some $missing) (gslt:bad "a layer speaks of a sort that the theory does not have" ($label $missing)))
+            (none
+              (case (gslt:apply-block $inst $value (bterms (LCons $pair LNil) LNil LNil $words LNil LNil))
+                (((Ok $larger)
+                  (case (layer:read $layer $larger $tolls) (((Ok $read) (layer:over $layer $larger $read)) ($unread $unread))))
+                 ($refused $refused))))))))
       ($bad $bad))))
+(= (layer:without-sort (layer:pair $label $sort $purse $together $held) (gvalue $items $exports $instances $binary $notation))
+   (layer:first-missing (LCons $sort (gslt:base-sorts $purse)) (layer:known-sorts $items)))
+; The declared sorts, and those that the constructors have without a declaration
+(= (layer:known-sorts LNil) LNil)
+(= (layer:known-sorts (LCons (item $origin $label $body) $items))
+   (let $rest (layer:known-sorts $items)
+     (case $body
+       (((dsort $name $carrier) (LCons $name $rest))
+        ((dterm (grule $constructor $category $params $algebra $form)) (LCons $category (gslt:append (gslt:collect-fields gslt:base-sorts (gslt:argument-types $params)) $rest)))
+        ($other $rest)))))
+(= (layer:first-missing LNil $sorts) none)
+(= (layer:first-missing (LCons $name $names) $sorts) (if (gslt:member $name $sorts) (layer:first-missing $names $sorts) (some $name)))
 ; A theory that is asked for as an argument holds all its rewrites. One with a layer over it does not, so the theories
 ; below are not remembered (gslt:instance-of).
 (= (layer:over $layer (gvalue $items $exports $instances $binary $notation) $tolls)
@@ -68,7 +84,7 @@
 (= (layer:scoped (layer:scope (layer:pair $label $sort $purse $together $held) $items) (rewrite $name $own $asks $takes $leaves $vars))
    (let (layer:names $declared $other $parameters) (layer:names-of (layer:called $name $items))
      (rewrite $name (gslt:append $own (gslt:append $declared (LCons ($held $purse) (layer:unknown $other))))
-       (LCons (scoped LNil $purse $takes $leaves) $asks) $takes $leaves (if (== $vars none) $parameters $vars))))
+       (LCons (scoped LNil $purse $takes $leaves) (clause:unmarked $asks)) $takes $leaves (if (== $vars none) $parameters $vars))))
 (= (layer:unknown LNil) LNil)
 (= (layer:unknown (LCons $name $names)) (LCons ($name layer:unknown) (layer:unknown $names)))
 ; The rewrites with a name
@@ -236,7 +252,7 @@
        (layer:wrong-conditions $sort $name $standing $origin $context $premises))))
 (= (layer:elsewhere $why $name $sort LNil) LNil)
 (= (layer:elsewhere $why $name $sort (LCons $type $types))
-   (if (== $type (tbase $sort)) (layer:elsewhere $why $name $sort $types) (layer:wrong $why ($name $type (tbase $sort)))))
+   (if (== $type (tbase $sort)) (layer:elsewhere $why $name $sort $types) (layer:wrong $why ($name (gslt:show-type $type) $sort))))
 (= (layer:wrong-conditions $sort $name $standing $origin $context LNil) LNil)
 (= (layer:wrong-conditions $sort $name $standing $origin $context (LCons $premise $premises))
    (gslt:append

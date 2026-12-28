@@ -374,6 +374,52 @@ def check_library(td, closed, axioms, bad, fragment, invalid, reference):
     print("PASS Lean theories and declarations as sealed handles")
 
 
+def check_empty_export(td):
+    """A valid header-only export has zero declarations and is accepted; missing or empty headers are not."""
+    fixtures = ROOT / "tests/lean/empty_export"
+    right = fixtures / "right.ndjson"
+    wrong = fixtures / "wrong.ndjson"
+    zero = td / "zero.ndjson"
+    zero.write_bytes(b"")
+
+    ok = run_cetta(["--lang", "lean", "--profile", "open", right])
+    assert ok.returncode == 0 and ok.stdout.strip() == "(lean:accepted 0 0)" and not ok.stderr, ok
+    count = run_cetta(["--lang", "lean", "--profile", "open", "--count-only", right])
+    assert count.returncode == 0 and count.stdout.strip() == "0" and not count.stderr, count
+    report = explain("accepted", right, "--profile", "open")
+    assert (report["checked"] == 0 and report["decl_count"] == 0 and report["line"] == 1
+            and report["root"] is None and report["root_type_hash"] is None
+            and report["root_proof_hash"] is None and report["axioms"] == []), report
+    absent = run_cetta(["--lang", "lean", "--profile", "open", "--root", "Missing", right])
+    assert absent.returncode == EXITS["fault"] and "requested root absent" in absent.stderr, absent
+
+    compact = td / "empty.leanb"
+    emitted = run_cetta(["--lang", "lean", "--emit-leanb", compact, right])
+    assert emitted.returncode == 0 and emitted.stdout.strip() == "(lean:written 1)", emitted
+    rechecked = run_cetta(["--lang", "lean", "--profile", "open", compact])
+    assert rechecked.returncode == 0 and rechecked.stdout.strip() == "(lean:accepted 0 0)", rechecked
+
+    bad = run_cetta(["--lang", "lean", "--profile", "open", wrong])
+    assert bad.returncode == EXITS["rejected"] and "malformed export" in bad.stderr, bad
+    empty = run_cetta(["--lang", "lean", "--profile", "open", zero])
+    assert empty.returncode == EXITS["declined"] and "empty export" in empty.stderr, empty
+
+    program = td / "empty_export.metta"
+    for dialect in "petta", "he":
+        out = run_program(dialect, program, f"""
+!(import! &self lib_lean)
+!(HeaderOnly (lean:check-file "{right}" open)
+             (lean:check-file "{wrong}" open)
+             (let $env (lean:environment "{right}" open)
+               (Env (lean:stats $env) (lean:add $env "{right}"))))
+""")
+        for expected in ('(Checked (Root None) (Statement None) (Proof None) (Declarations 0) (Axioms ()))',
+                         '(Refused ', '"malformed export"',
+                         '(Env (LeanStats (Declarations 0) (Steps 1)) (Added (Declarations 0) (Verdicts ())))'):
+            assert expected in out, (dialect, expected, out)
+    print("PASS header-only zero-declaration exports accepted and malformed/empty rejected")
+
+
 def main():
     check_ldd()
     with tempfile.TemporaryDirectory(prefix="cetta-lean-host-") as td:
@@ -390,6 +436,7 @@ def main():
         fragment = document("fragment", ADD_FRAG_NDJSON)
         invalid = document("invalid", INVALID_NDJSON)
         reference = check_command(td, closed, axioms, bad)
+        check_empty_export(td)
         check_policies(td)
         check_names(td)
         check_refused_family(td)

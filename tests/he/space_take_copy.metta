@@ -1,0 +1,16 @@
+; Opening a stored variable changes its name. Consume one matching copy,
+; respecting head protection, multiplicity and aliases within a row.
+!(import! &self seal)
+(: __cetta_lib_space_take_copy (-> Atom Atom Atom))
+!(bind! &s (new-space))
+!(add-atom &s (vault $x))
+!(let $w (seal:seal-head &s vault vault-brand) (bind! &w (new-state $w)))
+!(collapse (__cetta_lib_space_take_copy &s (vault $y)))
+!(let $l (collapse (get-atoms &s)) (size-atom $l))
+!(bind! &q (new-space))
+!(add-atom &q (p $x $x))
+!(collapse (__cetta_lib_space_take_copy &q (p $x $y)))
+!(let $l (collapse (get-atoms &q)) (size-atom $l))
+!(add-atom &q (p $z $z))
+!(collapse (__cetta_lib_space_take_copy &q (p $x $x)))
+!(let $l (collapse (get-atoms &q)) (size-atom $l))

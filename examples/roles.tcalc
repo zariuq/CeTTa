@@ -1,0 +1,11 @@
+; The policy option, the transform and the initial atom may all be named step.
+; The quoted transform is data. The tea stays tea.
+(tcalc
+  (policy (step one))
+  (space multiset
+    (water)
+    (step 1)
+    (mode fast)
+    (@ (await (take (tea)) (make (coffee)))))
+  (transforms
+    (step (take (water) (step 1)) (make (tea)))))

@@ -234,13 +234,23 @@ static inline CettaText symbol_text(const SymbolTable *st, SymbolId id) {
  * order: a new builtin is appended, never inserted. */
 #include "generated/cetta_builtin_symbols.generated.h"
 
-#define CETTA_BUILTIN_SYMBOLS(X) CETTA_BUILTIN_SYMBOL_ROWS(X)
+#define CETTA_BUILTIN_SYMBOLS(X) \
+    CETTA_BUILTIN_SYMBOL_ROWS(X) \
+    X(match_datum_at_point, "__match-datum-at-point") \
+    X(lib_asp_well_founded, "__cetta_lib_asp_well_founded") \
+    X(lib_csp_distinct, "__cetta_lib_csp_distinct") \
+    X(lib_csp_why, "__cetta_lib_csp_why")
 #define CETTA_PETTA_ONLY_BUILTIN_SYMBOL_FIELDS(X) \
     CETTA_PETTA_ONLY_BUILTIN_SYMBOL_ROWS(X)
 #define CETTA_BUILTIN_CONSTRUCTOR_SYMBOL_FIELDS(X) \
     CETTA_BUILTIN_CONSTRUCTOR_SYMBOL_ROWS(X)
 #define CETTA_PUBLIC_LIBRARY_NATIVE_SYMBOL_FIELDS(X) \
     CETTA_PUBLIC_LIBRARY_NATIVE_SYMBOL_ROWS(X)
+
+/* Builtins whose grounded-operation capability is independent of language
+   and profile.  symbol_table_init_builtins compiles this declaration into
+   SymbolEntry flags, so evaluator dispatch reads one capability bit instead
+   of reclassifying an interned opcode by name. */
 #define CETTA_STATIC_GROUNDED_SYMBOL_FIELDS(X) \
     CETTA_STATIC_GROUNDED_SYMBOL_ROWS(X)
 #define CETTA_PURE_GROUNDED_SYMBOL_FIELDS(X) \

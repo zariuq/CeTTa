@@ -1027,7 +1027,8 @@ static CettaIndex native_query_leg_candidates(NativeQueryLoops *loops,
     for (CettaIndex r = 0u; !open && count != NATIVE_QUERY_NO_COUNT &&
          r < count && r < 16u; r++) {
         const CettaTermHdr *hdr = tu_hdr(
-            loops->universe, space_get_atom_id_at64(leg->space, atom_indices[r]));
+            loops->universe,
+            space_match_candidate_atom_id_at64(leg->space, atom_indices[r]));
         open = !hdr || (hdr->aux32 & CETTA_TERM_HDR_HAS_VARS) != 0u;
     }
     free(atom_indices);
@@ -1546,7 +1547,8 @@ static bool native_query_loops_leg(NativeQueryLoops *loops, size_t depth) {
     native_query_facts_free(&facts);
     size_t fresh[NATIVE_QUERY_VARIABLES];
     for (CettaIndex r = 0u; ok && r < atom_count; r++) {
-        AtomId id = space_get_atom_id_at64(leg->space, atom_indices[r]);
+        AtomId id =
+            space_match_candidate_atom_id_at64(leg->space, atom_indices[r]);
         if (!tu_hdr(loops->universe, id) ||
             tu_kind(loops->universe, id) == ATOM_VAR) {
             loops->declined = true;
@@ -2692,7 +2694,8 @@ static bool native_query_stream_exact(const CettaNativeQuery *query,
         space_dense_reading_end();
         bool exact = true;
         for (CettaIndex atom_index = 0u; exact && atom_index < count; atom_index++) {
-            AtomId id = space_get_atom_id_at64(leg->space, atom_indices[atom_index]);
+            AtomId id = space_match_candidate_atom_id_at64(
+                leg->space, atom_indices[atom_index]);
             const CettaTermHdr *hdr = tu_hdr(loops->universe, id);
             if (!hdr || hdr->tag == ATOM_VAR) {
                 exact = false;
@@ -2780,6 +2783,10 @@ static void native_query_spaces_open(CettaGuardSection *section,
         space_look_ask_matches(query->effects[i].target,
                                query->effects[i].data);
 }
+
+static bool native_query_space_composed(const Space *space) {
+    return space && (space->overlay_base || space_has_dependencies(space));
+}
 CettaNativeQueryStatus cetta_native_query_run(
     const CettaNativeQuery *query, Arena *arena,
     CettaNativeQueryResult *result) {
@@ -2807,15 +2814,16 @@ CettaNativeQueryStatus cetta_native_query_run(
     if (!universe)
         return CETTA_NATIVE_QUERY_DECLINED;
     /* A space with dependencies reads its own atoms, then each dependency's
-     * own atoms, as match composes them; this engine reads one space's atoms
-     * and indexes, and is not used on such a space, read or guarded. */
-    if (!query->atoms && space_has_dependencies(query->source))
+     * own atoms, as match composes them, and an overlay its base's before its
+     * own; this engine reads one space's atoms and indexes, and is not used
+     * on such a space, read or guarded. */
+    if (!query->atoms && native_query_space_composed(query->source))
         return CETTA_NATIVE_QUERY_DECLINED;
     for (size_t i = 0u; !query->atoms && query->sources &&
                         i < query->pattern_count; i++)
-        if (space_has_dependencies(query->sources[i]))
+        if (native_query_space_composed(query->sources[i]))
             return CETTA_NATIVE_QUERY_DECLINED;
-    if (query->guard_space && space_has_dependencies(query->guard_space))
+    if (native_query_space_composed(query->guard_space))
         return CETTA_NATIVE_QUERY_DECLINED;
     /* The engine reads a space's atoms as ids, which hold no type evidence:
      * a space keeping some beside its copies is read by match's scan,
@@ -3024,6 +3032,14 @@ CettaNativeQueryStatus cetta_native_query_run(
         }
         for (size_t i = 0u; i < variables.len; i++)
             variables.ids[i] = cetta_relational_plan_variable_at(plan, i);
+        /* What is added to a space whose atoms are read where they stand
+         * waits until all are read: a head that takes its relation in the
+         * meantime takes its earlier atoms out of the list, and those after
+         * them move up. */
+        for (size_t effect = 0u; cetta_relational_plan_reads_atoms(plan) &&
+             effects && effect < query->effect_count; effect++)
+            deferred |= space_mutation_target(query->effects[effect].target) ==
+                space_mutation_target(query->source);
     } else {
         /* A selective query, or one whose atoms the plan cannot key, such as
          * atoms holding variables inside a column, which the loops read one

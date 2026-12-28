@@ -1,0 +1,10 @@
+; A set that is written with an atom twice has it once. A derivation that is read back can cite each of the two places,
+; also both in one step, since a step that reads an atom leaves it there.
+(space set)
+(mode pairs (in) (out $x $y))
+(infer pairs (read (fact $x)) (read (fact $y)) --- (pairs $x $y))
+(fact a)
+(note c)
+(fact a)
+(read-judgment (derivation
+  (inference (sequent 0 arguments (arguments a a) (context)) 0 (fresh 0 0) (parents) (reads 1 3) (members))))

@@ -1,0 +1,91 @@
+-- The short forms in the notation of a language, each beside the same thing written out (short_forms.metta).
+Module ShortFormsInWords {
+  Theory Atoms {
+    Types { Atom; Basic; Name; Process; World; }
+    Terms {
+      Basic . Atom ::= Basic;
+      Word . Basic ::= Name;
+      Nil . Basic ::= "()";
+      Cons . Atom ::= Atom "::" Atom;
+      Value . Atom ::= "'" Atom;
+      Partial . Atom ::= Atom "holding" Atom;
+      Name ::= "let" | "let*" | "if";
+      New . Process ::= "new" x:Atom "." ^x.Process;
+      Eval . Process ::= x:Atom "<-" Atom "." ^x.Process;
+      Equal . Process ::= Atom "=" Atom "." Process;
+      Or . Process ::= Process "|" Process;
+      Fail . Process ::= "fail";
+      Void . World ::= "nothing";
+      Holds . World ::= World "," Basic;
+      -- (a b ...cs) is a :: b :: cs, and (a b) is a :: b :: ().
+      lists "(" Cons Nil ")";
+      priorities Value > right Cons > Partial;
+      priorities right Or;
+    }
+  }
+  Theory Judged {
+    Atoms
+    Judgments {
+      leaf([W:World], Process) -> (Process) ::= [W "⊢"] _ "→" _;
+      move([W:World], Process) -> ([V:World], Process) ::= [W "⊢"] _ "⇒" [V "⊢"] _;
+      same(Process, Process) ::= _ "~" _;
+      inside(Atom, Atom) ::= _ "in" _;
+      data(Atom);
+    }
+  }
+  Theory Short {
+    Judged
+    Rewrites { Step: if p ~ q then p | q ~> p; }
+    Inferences {
+      -- names below binders, and conditions about them
+      NewOr: new x. (p | q) → (new x. p) | (new x. q);
+      InNew: if p → q then new x. p → new x. q;
+      Cyclic: if x in a then new x. x = a. p ~ fail;
+      Bind: new x. x = a. p ~ ?p[a];
+      Coerced: v <- w. k ~ ?k[w] | ?k[()];
+      -- lists
+      Let: v <- (let a e b). k → u <- a. v <- e. u = v. v <- b. k;
+      LetMore: v <- (let* ((a e) ...bs) b). k → v <- (let a e (let* bs b)). k;
+      Values: v <- (a ...as). k → u <- a. us <- as. ?k[(u ...us)];
+      One: data((a));
+      Nested: data((('a 'b) () ('a ...b)));
+      Held: data("Partial"(a, (b c)));
+      -- what is handed on
+      Moves: if p → q then p ⇒ q;
+      First: if p ⇒ q then p | o ⇒ q | o;
+      Stores: W ⊢ v <- s. k ⇒ W, s ⊢ ?k[s] | fail;
+      Stuck: if not p → _ then p | p ⇒ p;
+      InsideFirst(s:Basic): s in s :: as;
+    }
+  }
+  Theory InFull {
+    Judged
+    Rewrites { Step: if same(p, q) then p | q ~> p; }
+    Inferences {
+      NewOr(W:World, p:Atom -> Process, q:Atom -> Process): W ⊢ new x. (?p[x] | ?q[x]) → (new x. ?p[x]) | (new x. ?q[x]);
+      InNew(W:World, p:Atom -> Process, q:Atom -> Process): if fresh x:Atom in { W ⊢ ?p[x] → ?q[x] } then W ⊢ new x. ?p[x] → new x. ?q[x];
+      Cyclic(a:Atom -> Atom, p:Atom -> Process): if fresh x:Atom in { x in ?a[x] } then new x. x = ?a[x]. ?p[x] ~ fail;
+      Bind(a:Atom, p:Atom -> Process): new x. x = a. ?p[x] ~ ?p[a];
+      Coerced(w:Atom, k:Atom -> Process): v <- w. ?k[v] ~ ?k[w] | ?k[()];
+      Let(W:World, a:Atom, e:Atom, b:Atom, k:Atom -> Process):
+        W ⊢ v <- let :: a :: e :: b :: (). ?k[v] → u <- a. v <- e. u = v. v <- b. ?k[v];
+      LetMore(W:World, a:Atom, e:Atom, bs:Atom, b:Atom, k:Atom -> Process):
+        W ⊢ v <- let* :: "Cons"(a :: e :: (), bs) :: b :: (). ?k[v] → v <- let :: a :: e :: "Cons"(let* :: bs :: b :: (), ()). ?k[v];
+      Values(W:World, a:Atom, as:Atom, k:Atom -> Process): W ⊢ v <- a :: as. ?k[v] → u <- a. us <- as. ?k[u :: us];
+      One(a:Atom): data(a :: ());
+      Nested(a:Atom, b:Atom): data("Cons"('a :: 'b :: (), () :: "Cons"('a :: b, ())));
+      Held(a:Atom, b:Atom, c:Atom): data(a holding b :: c :: ());
+      Moves(W:World, p:Process, q:Process): if W ⊢ p → q then W ⊢ p ⇒ W ⊢ q;
+      First(W:World, p:Process, V:World, q:Process, o:Process): if W ⊢ p ⇒ V ⊢ q then W ⊢ p | o ⇒ V ⊢ q | o;
+      Stores(W:World, s:Basic, k:Atom -> Process): W ⊢ v <- s. ?k[v] ⇒ W, s ⊢ ?k[s] | fail;
+      Stuck(W:World, p:Process): if not W ⊢ p → _ then W ⊢ p | p ⇒ W ⊢ p;
+      InsideFirst(s:Basic, as:Atom): s in s :: as;
+    }
+  }
+  -- An inference without a name is called what it says.
+  Theory Nameless { Judged Inferences { if p ~ q, not (p | q) → _ then p ⇒ q;  data((a ...b)); } }
+
+  -- ---- what is refused ----
+  Theory Mentioned { Judged Inferences { R: if p → q then W ⊢ p ⇒ W ⊢ q; } }
+  Theory Outside { Judged Inferences { R: v <- a. k → u <- a. ?k[v]; } }
+}

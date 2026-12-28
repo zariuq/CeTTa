@@ -516,16 +516,16 @@ static bool positive_round(Space *facts, Space *delta, Arena *a,
     return true;
 }
 
-/* A tcalc rule has any number of clauses. Collect the premises and
- * conclusions separately: even a make written first reads the bindings
- * of the entire premise. Borrow a single group's elements directly. */
-static bool positive_rule(Arena *owner, Atom *source, CettaExecDirective *rule) {
-    if (!source || source->kind != ATOM_EXPR || source->expr.len < 2 ||
-        !atom_is_symbol(source->expr.elems[0], "rule")) return false;
+/* A named transform (NAME CLAUSE ...) has any number of clauses. It is data
+ * here, so nothing says transform: that is the operation. Collect the
+ * premises and conclusions separately: even a make written first reads the
+ * bindings of the entire premise. Borrow a single group's elements directly. */
+static bool positive_transform(Arena *owner, Atom *source, CettaExecDirective *rule) {
+    if (!source || source->kind != ATOM_EXPR || source->expr.len < 1) return false;
     CettaExprLen lengths[2] = {0};
     Atom **items[2] = {NULL, NULL};
     bool join[2] = {false, false};
-    for (CettaExprIndex i = 2; i < source->expr.len; ++i) {
+    for (CettaExprIndex i = 1; i < source->expr.len; ++i) {
         Atom *group = source->expr.elems[i];
         if (!group || group->kind != ATOM_EXPR || !group->expr.len) return false;
         unsigned phase = !atom_is_symbol(group->expr.elems[0], "read");
@@ -546,7 +546,7 @@ static bool positive_rule(Arena *owner, Atom *source, CettaExecDirective *rule) 
                 ok = false; break;
             }
             size_t pos = 0;
-            for (CettaExprIndex j = 2; j < source->expr.len; ++j) {
+            for (CettaExprIndex j = 1; j < source->expr.len; ++j) {
                 Atom *group = source->expr.elems[j];
                 if (!atom_is_symbol(group->expr.elems[0], phase ? "make" : "read")) continue;
                 size_t n = group->expr.len - 1u;
@@ -564,7 +564,7 @@ static bool positive_rule(Arena *owner, Atom *source, CettaExecDirective *rule) 
     }
     cetta_var_index_free(&vars.index);
     free(vars.variables);
-    if (ok) *rule = (CettaExecDirective){source->expr.elems[1], items[0], lengths[0],
+    if (ok) *rule = (CettaExecDirective){source->expr.elems[0], items[0], lengths[0],
                                         items[1], lengths[1]};
     return ok;
 }
@@ -602,8 +602,8 @@ Atom *cetta_transform_view_rules(Arena *a, Space *facts, Atom *call, Atom *sourc
     if (!list || !rules) return atom_error(a, call, atom_symbol(a, "ViewResourceLimit"));
     for (CettaExprIndex i = 0; i < n; ++i) {
         Atom *src = sources->expr.elems[i];
-        if (!positive_rule(a, src, &rules[i]) || atom_has_vars(rules[i].key))
-            return atom_error(a, src, atom_symbol(a, "NotPositiveRule"));
+        if (!positive_transform(a, src, &rules[i]) || atom_has_vars(rules[i].key))
+            return atom_error(a, src, atom_symbol(a, "NotPositiveTransform"));
     }
     for (CettaExprIndex i = 0; i < n; ++i) {
         Atom *src = sources->expr.elems[i];
@@ -633,7 +633,7 @@ Atom *cetta_transform_view_rules(Arena *a, Space *facts, Atom *call, Atom *sourc
     }
     if (!closure_seed_admitted(facts, rules, n))
         return atom_error(a, call, atom_symbol(a, "NotPositiveFactSpace"));
-    return atom_expr2(a, atom_symbol(a, "view:rules"), atom_expr_builder_finish(a, list));
+    return atom_expr2(a, atom_symbol(a, "view:transforms"), atom_expr_builder_finish(a, list));
 }
 
 Atom *cetta_transform_saturate(Arena *answers, Space *facts, Atom *call,
@@ -644,8 +644,8 @@ Atom *cetta_transform_saturate(Arena *answers, Space *facts, Atom *call,
     CettaExecDirective *rules = arena_alloc(answers, (n ? n : 1u) * sizeof(*rules));
     if (!rules) return atom_error(answers, call, atom_symbol(answers, "SaturationResourceLimit"));
     for (CettaExprIndex i = 0; i < n; ++i)
-        if (!positive_rule(answers, sources->expr.elems[i], &rules[i]))
-            return atom_error(answers, sources->expr.elems[i], atom_symbol(answers, "NotPositiveRule"));
+        if (!positive_transform(answers, sources->expr.elems[i], &rules[i]))
+            return atom_error(answers, sources->expr.elems[i], atom_symbol(answers, "NotPositiveTransform"));
     if (!fuel) return atom_symbol(answers, "fuel-exhausted");
     ClosureProjection *plans = NULL, *projections = NULL;
     SpaceMatchProjectionPrefix before = {0};

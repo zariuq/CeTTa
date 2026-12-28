@@ -4,5 +4,5 @@
 ; first itself.
 (a)
 (b)
-(rule first (take (a)) (make (c)))
-(rule second (take (b)) (absent (c)) (make (d)))
+(transform first (take (a)) (make (c)))
+(transform second (take (b)) (absent (c)) (make (d)))

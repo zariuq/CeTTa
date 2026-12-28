@@ -1,0 +1,2 @@
+(proof-reading (derivation (terms "A" (app "@tuple" 1) (app "arguments" 2) (app "arguments") "T" (app "~>") "B" (app "@tuple" 7) (app "arguments" 5 2 6 8)) (inference (sequent 0 3 4 (context)) 0 (fresh 0 0) (parents) (reads) (members)) (computed (sequent 1 9 4 (context)) 1 (prove "T" ("A") ~> ("B") (witness (rewrite "ByOk" (at) ("B") (premises (judgment 1))))) (parents 1))))
+(proof checked (work 32))

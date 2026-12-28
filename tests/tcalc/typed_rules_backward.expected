@@ -1,4 +1,4 @@
-(interpretation (version tcalc@0.1) (step one) (ask after-tells) (store multiset) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c))
+(interpretation (step one) (ask after-tells) (space multiset) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c))
 (outcome (: a A) (: ab (→ A B)) (: bc (→ B C)) (answer (ModusPonens (ModusPonens ?0 a) (ModusPonens ?1 ab))) (goal Z (: ?0 (→ A (→ ?2 C)))) (goal Z (: ?1 (→ (→ A B) ?2))))
 (outcome (: a A) (: ab (→ A B)) (: bc (→ B C)) (answer (ModusPonens (ModusPonens ?0 a) (ModusPonens ?1 bc))) (goal Z (: ?0 (→ A (→ ?2 C)))) (goal Z (: ?1 (→ (→ B C) ?2))))
 (outcome (: a A) (: ab (→ A B)) (: bc (→ B C)) (answer (ModusPonens (ModusPonens ?0 a) (ModusPonens ab a))) (goal Z (: ?0 (→ A (→ B C)))))

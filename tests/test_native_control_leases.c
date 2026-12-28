@@ -19103,6 +19103,9 @@ static void function_preparation_transfer_cases(void) {
     if(status!=CETTA_CONTINUATION_READY)fprintf(stderr,"CALL_PREPARATION_COPY %s\n",cetta_prime_checkpoint_copy_refusal(copy));
     CHECK(status==CETTA_CONTINUATION_READY);assert(status==CETTA_CONTINUATION_READY);
     PrimeNativeControl *image=copy->image;
+    CHECK(image->lifetime_id && image->lifetime_id!=control->lifetime_id &&
+        image->root_lifetime_id==image->lifetime_id &&
+        atomic_load(&image->force_scope_epoch)==atomic_load(&control->force_scope_epoch));
     const CettaOwnedContinuation *image_retry=&image->force_retry.continuation;
     const PrimeNativeWork *image_work=image_retry->payload;
     CHECK(image->force_retry.admitted&&image_work&&image_work!=work&&
@@ -19383,6 +19386,10 @@ static void eval_retained_return_cases(void) {
   CHECK(prime_replay_compare_frame(frame,&changed,&compare));
   changed.return_retry_pending=!changed.return_retry_pending;
   CHECK(!prime_replay_compare_frame(frame,&changed,&compare));
+  changed=*frame;
+  changed.selection_order=frame->selection_order==CETTA_SEARCH_POLICY_ORDER_NATIVE
+    ? CETTA_SEARCH_POLICY_ORDER_REVERSE : CETTA_SEARCH_POLICY_ORDER_NATIVE;
+  CHECK(!prime_replay_compare_frame(frame,&changed,&compare));
 #endif
   br_weight_clone_source=NULL;br_return_realloc_owner=NULL;
   control.driver.capacity_blocked=false;frame->index=1u;
@@ -19623,13 +19630,162 @@ static void standard_library_index_controls(void) {
 }
 
 #if CETTA_BUILD_WITH_PRIME_CAUSAL_RECEIPTS
+static void checkpoint_registry_controls(void) {
+    CettaCheckpointCompare compare=br_comparison();
+    Arena values;arena_init_detached(&values);
+    Registry source,image={0},partial={0};registry_init(&source);
+    PrimeParentCopy copy={.retain_reader_contexts=true};
+    const char key[]="&checkpoint-text\0name";
+    Atom *name=atom_symbol_data_n(&values,key,sizeof(key)-1u);
+    Atom *value=atom_int(&values,17);
+    CHECK(registry_bind_symbol(&source,name,value));
+    CHECK(registry_bind_id_checked(&source,g_builtin_syms.match,value));
+    assert(source.len==2u);
+    source.entries[0].given=false;
+    source.alone=true;
+    CHECK(parent_copy_registry(&copy,&source,&image));
+    assert(image.len==2u);
+    CHECK(image.entries!=source.entries && image.index_slots!=source.index_slots &&
+        !image.entries[0].given && image.alone &&
+        registry_revision(&image)==registry_revision(&source));
+#if CETTA_MANAGED_SYMBOLS
+    CHECK(source.entries[0].text_key.hold.token && source.text_keys!=image.text_keys &&
+        source.entries[0].text_key.hold.table!=image.entries[0].text_key.hold.table &&
+        source.entries[0].text_key.bytes!=image.entries[0].text_key.bytes);
+#endif
+    CHECK(prime_replay_compare_registry(&source,&image,&compare));
+    image.entries[0].given=true;
+    CHECK(!prime_replay_compare_registry(&source,&image,&compare));
+    image.entries[0].given=false;
+    image.word_len++;
+    CHECK(!prime_replay_compare_registry(&source,&image,&compare));
+    image.word_len--;
+    image.through=&source;
+    CHECK(!prime_replay_compare_registry(&source,&image,&compare));
+    image.through=NULL;
+    source.origin=&values;
+    CHECK(!parent_copy_registry(&copy,&source,&partial));
+    source.origin=NULL;
+    /* Refuse the next key after issuing one independent borrow. */
+    source.entries[1].name_id=1u;
+    CHECK(!parent_copy_registry(&copy,&source,&partial) && partial.len==1u);
+    source.entries[1].name_id=NAME_ID_NONE;
+    registry_free(&partial);
+    CHECK(registry_lookup_symbol(&source,name)==value);
+    registry_free(&source);
+    CHECK(registry_lookup_symbol(&image,name)==value);
+    registry_free(&image);
+    arena_free(&values);
+}
+
+static void checkpoint_watch_controls(bool source_first) {
+    PrimeNativeControl source={0},image={0};
+    PrimeParentCopy copy={.source=&source,.image=&image};
+    CettaCheckpointCompare compare=br_comparison();
+    size_t before=atomic_load_explicit(&g_prime_query_watcher_count,memory_order_acquire);
+    Space other;space_init(&other);
+    source.query_read_count=1u;
+    CHECK(!parent_copy_query_reads(&copy) && !image.query_watch_linked && !image.query_reads);
+    source.query_read_count=0u;
+    CHECK(prime_native_control_record_query_read(&source,space_read_token(&other)));
+    CHECK(parent_copy_query_reads(&copy));
+    CHECK(source.query_watch_linked && image.query_watch_linked &&
+        image.query_reads!=source.query_reads &&
+        prime_replay_compare_query_reads(&source,&image,&compare));
+    CHECK(atomic_load_explicit(&g_prime_query_watcher_count,memory_order_acquire)==before+2u);
+    PrimeNativeControl *first=source_first?&source:&image;
+    PrimeNativeControl *last=source_first?&image:&source;
+    prime_native_control_query_watch_unlink(first);
+    free(first->query_reads);
+    CHECK(last->query_watch_linked && prime_native_control_query_reads_current(last));
+    eval_note_prime_control_space_end(&other);
+    CHECK(!prime_native_control_query_reads_current(last));
+    prime_native_control_query_watch_unlink(last);
+    free(last->query_reads);
+    CHECK(atomic_load_explicit(&g_prime_query_watcher_count,memory_order_acquire)==before);
+    space_free(&other);
+}
+
+static void checkpoint_plan_controls(void) {
+    Arena a,b;arena_init_detached(&a);arena_init_detached(&b);
+    Atom *equation=parse_one(&a,"(= (checkpoint-rule $x $x) $x)");
+    Atom *src=NULL,*dst=NULL;
+    BindingsFrameSchema *one=NULL,*two=NULL;
+    CHECK(he_equation_frame_syntax(&a,equation,&src,&one));
+    CHECK(he_equation_frame_syntax(&b,equation,&dst,&two));
+    assert(src && dst && one && two);
+    Atom *head=src->expr.elems[1],*other=dst->expr.elems[1];
+    CettaOpenPatternPlan *plan=cetta_open_pattern_plan_compile(&a,head,one);
+    const CettaOpenPatternPlan *image=NULL;
+    CHECK(plan && cetta_open_pattern_plan_lower_linear(&a,plan));
+    CHECK(parent_copy_selector_plan(&b,plan,head,other,two,&image));
+    assert(plan && image);
+    CHECK(plan!=image && plan->children!=image->children &&
+        plan->linear_program!=image->linear_program && image->source==other &&
+        image->variable_ids==bindings_frame_schema_source_ids(two));
+    CettaCheckpointCompare compare=br_comparison();
+    CHECK(prime_replay_compare_pattern_plan(plan,image,head,other,
+        bindings_frame_schema_source_ids(one),bindings_frame_schema_source_ids(two),&compare));
+    CettaOpenPatternPlan wrong=*image;
+    wrong.repeated_variable_mask^=1u;
+    CHECK(!prime_replay_compare_pattern_plan(plan,&wrong,head,other,
+        bindings_frame_schema_source_ids(one),bindings_frame_schema_source_ids(two),&compare));
+    bindings_frame_schema_release(one);
+    arena_free(&a);
+    CHECK(image->kind==ATOM_EXPR && image->repeated_variable_mask &&
+        image->linear_program[0].source==other);
+    bindings_frame_schema_release(two);
+    arena_free(&b);
+}
+
+static void checkpoint_merge_controls(void) {
+    checkpoint_registry_controls();
+    checkpoint_watch_controls(true);
+    checkpoint_watch_controls(false);
+    checkpoint_plan_controls();
+    PrimeNativeControl control={.owned_arena=true};
+    control.driver.arena=&control.storage;
+    PrimeNativeRefillHistory history={0};
+    const char *why=NULL;
+    control.refill_history=&history;
+    CHECK(!parent_copy_quiescent(&control,false,&why) && why && !strcmp(why,"RetainedRefillHistory"));
+    control.refill_pending=&history;
+    CHECK(!parent_copy_quiescent(&control,false,&why) && why && !strcmp(why,"PendingRefillImport"));
+    control.refill_pending=control.refill_history=NULL;
+    control.need_share_thunk=1u;
+    CHECK(!parent_copy_quiescent(&control,false,&why) && why && !strcmp(why,"RetainedProducerShareWait"));
+    CettaCheckpointCompare compare=br_comparison();
+    PrimeParentCopy copy={0};
+    OutcomeSet from,to;
+    outcome_set_init(&from);
+    outcome_set_init(&to);
+    from.len=to.len=1u;
+    from.items[0]=to.items[0]=(Outcome){.reads=1u};
+    CHECK(!parent_copy_outcomes(&copy,&from,&to) && !strcmp(copy.refusal,"OutcomeReadLog"));
+    CHECK(!prime_replay_compare_outcomes(&from,&to,&compare));
+    PrimeEvalStackDriver driver={0},changed={0};
+    CHECK(prime_replay_compare_driver(&driver,&changed,&compare));
+    changed.retain_bind_calls=true;
+    CHECK(!prime_replay_compare_driver(&driver,&changed,&compare));
+}
+
 static void checkpoint_prepared_cache_controls(void) {
     PreparedPureProgramCache source = {0}, image = {0};
     CettaCheckpointCompare compare = br_comparison();
     source.admission_revision = 3u;
     source.theory_guard.clock_known = true;
     source.theory_guard.program_clock = 7u;
-    source.decline_slots[0] = (PreparedPureDeclineSlot){
+    CHECK(prime_checkpoint_prepared_cache(&image, &source));
+    CHECK(!image.decline_slots && prime_replay_compare_prepared_cache(&source, &image, &compare));
+    PreparedPureDeclineSlot *decline = prepared_pure_decline_slot_for(&source,
+        g_builtin_syms.match, 0u, CETTA_LANGUAGE_PRIME, 1u, CETTA_GSLT_PURE_CALL_EAGER,
+        PREPARED_PURE_PROGRAM_RETAINED_CALL, false, false, PREPARED_PURE_ENTRY_INQUIRY);
+    assert(decline);
+    size_t index = (size_t)(decline - source.decline_slots);
+    CHECK(!prime_replay_compare_prepared_cache(&source, &image, &compare));
+    CHECK(!prime_replay_compare_prepared_cache(&image, &source, &compare));
+    prepared_pure_program_cache_free(&image);
+    *decline = (PreparedPureDeclineSlot){
         .stamp = 1u, .language_id = CETTA_LANGUAGE_PRIME, .profile_key = 1u,
         .head = g_builtin_syms.match, .declined = true,
         .kind = PREPARED_PURE_PROGRAM_RETAINED_CALL, .inquiry = PREPARED_PURE_ENTRY_INQUIRY};
@@ -19645,11 +19801,16 @@ static void checkpoint_prepared_cache_controls(void) {
     arena_init(&source.replay->storage);
     arena_set_hashcons(&source.replay->storage, NULL);
     source.replay->storage_ready = true;
+    source.replay->storage.read_elsewhere = true;
+    arena_set_own_symbols(&source.replay->storage, true);
     source.replay->entries[0].body = parse_one(&source.replay->storage, "(handler 7)");
     source.replay->entries[0].safe = true;
     source.replay->len = 1u;
     CHECK(prime_checkpoint_prepared_cache(&image, &source));
     assert(image.replay && image.backoff.index && image.backoff.chunk_len == 2u);
+    CHECK(image.replay->storage.read_elsewhere && image.replay->storage.own_symbols);
+    assert(image.decline_slots);
+    CHECK(image.decline_slots != source.decline_slots);
     CHECK(image.replay != source.replay && image.backoff.index != source.backoff.index &&
           image.backoff.chunks[1] != source.backoff.chunks[1]);
     CHECK(prime_replay_compare_prepared_cache(&source, &image, &compare));
@@ -19660,8 +19821,8 @@ static void checkpoint_prepared_cache_controls(void) {
 } while (0)
     CHANGE_CACHE_FIELD(theory_guard.program_clock);
     CHANGE_CACHE_FIELD(admission_revision);
-    CHANGE_CACHE_FIELD(decline_slots[0].profile_key);
-    CHANGE_CACHE_FIELD(decline_slots[0].inquiry);
+    CHANGE_CACHE_FIELD(decline_slots[index].profile_key);
+    CHANGE_CACHE_FIELD(decline_slots[index].inquiry);
     CHANGE_CACHE_FIELD(backoff.chunks[1][0].skip);
     CHANGE_CACHE_FIELD(replay->entries[0].safe);
 #undef CHANGE_CACHE_FIELD
@@ -19669,6 +19830,7 @@ static void checkpoint_prepared_cache_controls(void) {
     CHECK(atom_eq(image.replay->entries[0].body,
                   parse_one(&image.replay->storage, "(handler 7)")));
     CHECK(image.backoff.chunks[1][0].skip == PREPARED_PURE_BACKOFF_CHUNK);
+    CHECK(image.decline_slots[index].declined && image.decline_slots[index].profile_key == 1u);
     prepared_pure_program_cache_free(&image);
 }
 #endif
@@ -19682,6 +19844,7 @@ int main(int argc, char **argv) {
     VarInternTable variables;var_intern_init(&variables);g_var_intern=&variables;g_hashcons=NULL;
 #if CETTA_BUILD_WITH_PRIME_CAUSAL_RECEIPTS
     checkpoint_prepared_cache_controls();
+    checkpoint_merge_controls();
 #endif
     if (argc==2 && strcmp(argv[1],"--demand-index")==0) {
         demand_index_controls();standard_library_index_controls();

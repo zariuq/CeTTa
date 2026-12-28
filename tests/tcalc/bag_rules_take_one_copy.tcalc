@@ -4,4 +4,4 @@
 ; own outcome. bag_rules_take_two_copies fires the rule on two copies.
 (step one)
 (tok)
-(rule pair (take (tok) (tok)) (make (pair)))
+(transform pair (take (tok) (tok)) (make (pair)))

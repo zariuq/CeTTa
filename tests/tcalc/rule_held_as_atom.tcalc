@@ -8,10 +8,10 @@
 (: ab (→ A B))
 (: bc (→ B C))
 
-(rule fire
+(transform fire
   (read (rb (: $rule (-> $major $minor $conclusion))))
   (read (: $f $major) (: $x $minor))
   (make (: ($rule $f $x) $conclusion)))
 
 (step one)
-(store set)
+(space set)

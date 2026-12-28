@@ -8,6 +8,7 @@
 #include "symbol_index.h"
 #include "petta_numeric.h"
 #include "unicode_category15.h"
+#include "../native/open_memstream_v1.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1163,9 +1164,10 @@ static inline ParserWordValue parser_ground_word(Arena *a, TermUniverse *univers
             return universe ? (ParserWordValue){.id = tu_intern_symbol(universe, symbol_intern_cstr(g_symbols, "false"))}
                             : (ParserWordValue){.atom = atom_symbol(a, "false")};
         if (universe && cetta_petta_number_parse_id) {
-            AtomId number = cetta_petta_number_parse_id(universe, (const uint8_t *)tok,
-                length, CETTA_PETTA_NUMBER_SOURCE_TOKEN);
-            if (number != CETTA_ATOM_ID_NONE) return (ParserWordValue){.id = number};
+            AtomId number;
+            if (cetta_petta_number_parse_id(universe, (const uint8_t *)tok,
+                    length, CETTA_PETTA_NUMBER_SOURCE_TOKEN, &number))
+                return (ParserWordValue){.id = number};
         } else if (!universe && cetta_petta_number_parse_atom) {
             Atom *number = cetta_petta_number_parse_atom(a, (const uint8_t *)tok,
                 length, CETTA_PETTA_NUMBER_SOURCE_TOKEN);
@@ -1222,16 +1224,12 @@ static inline ParserWordValue parser_ground_word(Arena *a, TermUniverse *univers
             if (*fendp == '\0')
                 return parser_word_float(a, universe, fval);
         }
-        if (policy.rational_literals && strchr(number, '/')) {
-            ParserWordValue rational = parser_word_exact(a, universe, number, true);
-            if (universe ? rational.id != CETTA_ATOM_ID_NONE
-                         : rational.atom != NULL)
-                return rational;
-        }
-        char *canonical = cetta_bigint_canonicalize_owned(number);
+        bool rational = policy.rational_literals && strchr(number, '/');
+        char *canonical = rational ? cetta_rational_canonicalize_owned(number)
+                                   : cetta_bigint_canonicalize_owned(number);
         if (canonical) {
             free(canonical);
-            return parser_word_exact(a, universe, number, false);
+            return parser_word_exact(a, universe, number, rational);
         }
     } else {
         char *fendp;
@@ -1854,6 +1852,7 @@ bool atom_is_named_region(const Atom *atom, bool source_names) {
     if (!named || name[named - 1u] != '#') return false;
     size_t depth = named - strcspn(name, "#"), size = named + length + depth + 2u;
     char *text = cetta_malloc(size);
+    if (!text) return false;
     memcpy(text, name, named);
     text[named] = '"';
     memcpy(text + named + 1u, atom->expr.elems[1]->ground.sval, length);
@@ -2611,7 +2610,7 @@ static char *parser_render_syntax_text(Arena *a, Atom *atom,
 
     char *buffer = NULL;
     size_t length = 0u;
-    FILE *stream = open_memstream(&buffer, &length);
+    FILE *stream = cetta_open_memstream_v1(&buffer, &length, NULL);
     if (!stream) {
         free(ctx.vars);
         return NULL;

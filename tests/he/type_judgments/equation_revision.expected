@@ -1,0 +1,4 @@
+[True]
+[()]
+[()]
+[(Error (f x) (BadArgType 1 Number (T)))]

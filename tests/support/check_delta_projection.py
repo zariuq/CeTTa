@@ -8,10 +8,10 @@ import subprocess
 import sys
 
 
-RULES = """((rule initial (read (a $x)) (make (c $x) (d $x)))
-            (rule both (read (c $x) (d $y))
+RULES = """((initial (read (a $x)) (make (c $x) (d $x)))
+            (both (read (c $x) (d $y))
                (make (p $x $y $x) (q $x tag) (done)))
-            (rule result (read (p $x $y $x) (b $y)) (make (answer $x $y))))"""
+            (result (read (p $x $y $x) (b $y)) (make (answer $x $y))))"""
 
 
 def check(binary, lang, reference, nested):
@@ -54,8 +54,8 @@ def check_insertion_at_cut(binary, lang, reference):
     source = """!(bind! &left (new-space set))
 !(bind! &right (new-space set))
 (= (rounds $s $fuel)
-  (saturate $s ((rule hop (read (link $a $b)) (make (reach $a $b)))
-                (rule extend (read (reach $a $b) (link $b $c)) (make (reach $a $c)))) $fuel))
+  (saturate $s ((hop (read (link $a $b)) (make (reach $a $b)))
+                (extend (read (reach $a $b) (link $b $c)) (make (reach $a $c)))) $fuel))
 (= (observe $s) (collapse (match $s (reach $a $b) (pair $a $b))))
 !(add-atom &left (link 115 124))
 !(add-atom &left (link 124 125))

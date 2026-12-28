@@ -127,6 +127,8 @@ static bool is_closed(const TcNode *n) {
  * not known here. */
 static bool is_value(const TcNode *n) { return is_closed(n) && !(n->binder_flags & TC_INFO_HAS_LOCAL_NAME); }
 
+bool tc_conclusions_value(const TcTerms *terms, TcTerm term) { return is_value(&terms->node[term]); }
+
 static bool names_tuples(const TcTerms *terms, const TcNode *symbol) {
   return symbol->length == sizeof TR_TUPLE - 1 && !memcmp(terms->byte + symbol->start, TR_TUPLE, sizeof TR_TUPLE - 1);
 }

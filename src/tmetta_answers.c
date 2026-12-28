@@ -28,6 +28,15 @@ static Atom *publish_answers(CettaLibraryContext *context, Arena *output, TmAnsw
     return handle;
 }
 
+/* A quoted lookalike is ordinary data. A real owned handle is opaque,
+ * even if its owner has since closed the resource. */
+bool tm_handle_value(const Atom *value) {
+    return value && value->kind == ATOM_EXPR && value->expr.len == 3 &&
+        atom_is_symbol_id(value->expr.elems[0], g_builtin_syms.native_handle) &&
+        value->expr.elems[2]->kind == ATOM_GROUNDED &&
+        (value->expr.elems[2]->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID);
+}
+
 TmAnswers *tm_answers_get(CettaLibraryContext *context, Atom *value) {
     TmAnswers *answers = cetta_native_handle_get_owned(context, "tmetta-answers", value);
     return answers ? answers : cetta_native_handle_get_owned(context, "tmetta-sequence", value);
@@ -167,7 +176,13 @@ bool tm_answers_project(CettaLibraryContext *context, Arena *arena, SymbolId hea
     bool cdr = head == g_builtin_syms.cdr_atom;
     if (!tm_is_sequence_operation(head, arity)) return false;
     TmAnswers *answers = tm_answers_get(context, arguments[0]);
-    if (!answers) return false;
+    if (!answers) {
+        if (!tm_handle_value(arguments[0])) return false;
+        Atom *reason = atom_symbol(arena, "ExpectedSequence");
+        Atom *error = reason ? atom_error(arena, source, reason) : NULL;
+        *outcome = error ? cetta_call_raised(error) : cetta_call_interrupted();
+        return true;
+    }
 
     *outcome = cetta_call_interrupted();
     const char *reason = NULL;

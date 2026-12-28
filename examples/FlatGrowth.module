@@ -1,25 +1,25 @@
 Module FlatGrowth {
-  Theory Base() {
+  Theory Base {
     Types { T; }
     Terms {
-      A . |- "a" : T;
-      Bag . xs:HashBag(T) |- "{" xs sep(",") "}" : T;
-      Set . xs:HashSet(T) |- "#{" xs sep(",") "}" : T;
-      Seq . xs:Vec(T) |- "[" xs sep(",") "]" : T;
+      A . T ::= "a";
+      Bag . T ::= "{" HashBag(T) sep(",") "}";
+      Set . T ::= "#{" HashSet(T) sep(",") "}";
+      Seq . T ::= "[" Vec(T) sep(",") "]";
     }
     Rewrites {
-      DropB . x:T, xs:HashBag(T) |- "Bag"({x, ...xs}) ~> "Bag"({...xs});
-      DropS . x:T, xs:HashSet(T) |- "Set"(#{x, ...xs}) ~> "Set"(#{...xs});
-      DropV . x:T, xs:Vec(T) |- "Seq"([x, ...xs]) ~> "Seq"([...xs]);
+      DropB(x:T, xs:HashBag(T)): "Bag"({x, ...xs}) ~> "Bag"({...xs});
+      DropS(x:T, xs:HashSet(T)): "Set"(#{x, ...xs}) ~> "Set"(#{...xs});
+      DropV(x:T, xs:Vec(T)): "Seq"([x, ...xs]) ~> "Seq"([...xs]);
     }
   }
-  Theory Idle() { Base() Terms { New . |- "new" : T; } }
-  Theory Loose() {
-    Base()
-    Rewrites { Choose . x:T, xs:HashBag(T) |- "Bag"({...xs}) ~> "Bag"({x, ...xs}); }
+  Theory Idle { Base Terms { New . T ::= "new"; } }
+  Theory Loose {
+    Base
+    Rewrites { Choose(x:T, xs:HashBag(T)): "Bag"({...xs}) ~> "Bag"({x, ...xs}); }
   }
-  Theory LooseIdle() { Loose() Terms { New . |- "new" : T; } }
-  Theory Shared() { Base() Terms { Also . xs:HashBag(T) |- "also(" xs sep(",") ")" : T; } }
+  Theory LooseIdle { Loose Terms { New . T ::= "new"; } }
+  Theory Shared { Base Terms { Also . T ::= "also(" HashBag(T) sep(",") ")"; } }
   Family Drop {
     a = stage("Base");
     b = stage("Idle");
@@ -32,5 +32,5 @@ Module FlatGrowth {
          box(or(is(point("T","Set"())),is(point("T","Set"(x))))));
     ask vector = graph, «modal-question»(declared,at(a,"T","Seq"(x,"A"())),yes,box(is(point("T","Seq"("A"())))));
   }
-  theory Base()
+  theory Base
 }

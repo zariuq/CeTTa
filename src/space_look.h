@@ -79,6 +79,9 @@ void space_look_rest(CettaLook *look);
 /* LOOK is all zero again, and is told nothing more.  Called holding nothing,
  * since a space may end with the last look at it. */
 void space_look_end(CettaLook *look);
+/* Allocations held by a quiescent look. Its subjects, its enclosing
+ * look and any claims belong to their own owners. */
+void space_look_storage_census(const CettaLook *look, CettaStorageCensus *census);
 
 static inline bool space_look_told(const CettaLook *look) {
     return atomic_load_explicit(&look->told, memory_order_acquire);

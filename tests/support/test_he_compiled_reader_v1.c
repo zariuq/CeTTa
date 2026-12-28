@@ -655,6 +655,23 @@ int main(void) {
            atom_len < 0 && !ids && strstr(error, "LanguageDef"),
            "ratified GSLT rejects a bare variable marker");
 
+    {
+        /* A text of the language that is too deep for the reader is told as
+         * that, not as a text outside the language. */
+        enum { LEVELS = 5000 };
+        static uint8_t nested[2 * LEVELS + 1];
+        memset(nested, '(', LEVELS);
+        nested[LEVELS] = 'a';
+        memset(nested + LEVELS + 1, ')', LEVELS);
+        atom_len = he_compiled_reader_v1_parse_bytes_ids(
+            reader, nested, sizeof(nested), &universe, &ids,
+            &receipt, error, sizeof(error));
+        expect(&counts,
+               atom_len < 0 && !ids && strstr(error, "nested deeper than") &&
+                   !strstr(error, "LanguageDef"),
+               "the limit on nesting is told as a limit");
+    }
+
     atom_len = he_compiled_reader_v1_parse_bytes_ids(
         reader, invalid_utf8, sizeof(invalid_utf8), &universe, &ids,
         &receipt, error, sizeof(error));

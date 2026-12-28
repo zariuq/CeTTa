@@ -70,7 +70,7 @@ class Language:
     good: frozenset = frozenset()                       # the constructors of terms that are good
     rewrites: list = field(default_factory=list)
     layers: list = field(default_factory=list)
-    bag: bool = False   # whether terms are put together in a bag, where a member can step
+    bag: str = ""       # if terms are put together in a bag: how the module says that a member can step
 
 
 NAMES = ("n0", "n1")
@@ -92,7 +92,7 @@ class Drawing:
         for _ in range(rng.randint(2, 5)):
             language.rewrites.append(self.rewrite(True))
         if rng.random() < 0.5:
-            language.bag = True
+            language.bag = rng.choice(("context", "Within"))
             for _ in range(rng.randint(1, 3)):
                 language.rewrites.insert(rng.randint(0, len(language.rewrites)), self.among())
         for depth in range(rng.choice((1, 1, 2))):
@@ -232,54 +232,48 @@ def layer_text(language, depth):
     layer, letter = language.layers[depth], "AB"[depth]
     purse, held, below = f"P{depth}", f"R{depth}", "T" if depth == 0 else f"S{depth - 1}"
     kinds = {"T": "T", "N": "N", "P": "P0"}
-    text = f"    Types {{ {purse}; }}\n    Terms {{\n      E{depth} . |- \"e{depth}\" : {purse};\n"
+    text = f"    Types {{ {purse}; }}\n    Terms {{\n      E{depth} . {purse} ::= \"e{depth}\";\n"
     for coin, sorts in layer.coins.items():
-        fields = [f"a{i}:{kinds[sort]}" for i, sort in enumerate(sorts)]
-        fields = fields + [f"r:{purse}"] if coin in layer.behind else [f"r:{purse}"] + fields
-        words = " ".join(f.split(":")[0] for f in fields)
-        text += f'      {coin.upper()} . {", ".join(fields)} |- "{coin}" {words} : {purse};\n'
+        fields = [kinds[sort] for sort in sorts]
+        fields = [*fields, purse] if coin in layer.behind else [purse, *fields]
+        text += f'      {coin.upper()} . {purse} ::= "{coin}" {" ".join(fields)};\n'
     text += f"    }}\n    Judgments {{ rich{depth}({purse}); has{depth}(N, {purse}); }}\n    Inferences {{\n"
     first, named = f"{letter.lower()}0", f"{letter.lower()}n"
-    text += f"      Rich{depth} . r:{purse} |- rich{depth}({written(stacked([(first,)], layer.behind, 'r'))});\n"
-    text += f"      Has{depth} . m:N, r:{purse} |- has{depth}(m, {written(stacked([(named, 'm')], layer.behind, 'r'))});\n"
+    text += f"      Rich{depth}: rich{depth}({written(stacked([(first,)], layer.behind, 'r'))});\n"
+    text += f"      Has{depth}: has{depth}(m, {written(stacked([(named, 'm')], layer.behind, 'r'))});\n"
     for coin, sorts in layer.coins.items():
         parts = [f"a{i}" for i in range(len(sorts))]
-        fields = ", ".join(["m:N", f"r:{purse}", *(f"a{i}:{kinds[sort]}" for i, sort in enumerate(sorts))])
-        text += (f"      Below{coin.upper()} . {fields} | has{depth}(m, r) "
-                 f"|- has{depth}(m, {written(stacked([(coin, *parts)], layer.behind, 'r'))});\n")
-    text += f"    }}\n    Layer Beside{depth} . t:{below}, {held}:{purse} |- t \"beside{depth}\" {held} : S{depth} {{\n"
+        text += f"      Below{coin.upper()}: if has{depth}(m, r) then has{depth}(m, {written(stacked([(coin, *parts)], layer.behind, 'r'))});\n"
+    text += f"    }}\n    Layer Beside{depth} . S{depth} ::= {below} \"beside{depth}\" {held}:{purse} {{\n"
     for i, toll in layer.tolls.items():
         asks = [f"rich{depth}({held})" if judgment == 0 else f"has{depth}({written(name)}, {held})" for judgment, name in toll.asks]
-        text += (f"      W{i} . {'| ' + ', '.join(asks) + ' ' if asks else ''}|- "
+        text += (f"      W{i}: {'if ' + ', '.join(asks) + ' then ' if asks else ''}"
                  f"{written(stacked(toll.takes, layer.behind, held))} ~> {written(stacked(toll.leaves, layer.behind, held))};\n")
     return text + "    }\n"
 
 
 def module_text(language):
-    text = "Module Random {\n  Theory Drawn() {\n    Types { T; N; }\n    Terms {\n      N0 . |- \"n0\" : N;  N1 . |- \"n1\" : N;\n"
+    text = "Module Random {\n  Theory Drawn {\n    Types { T; N; }\n    Terms {\n      N0 . N ::= \"n0\";  N1 . N ::= \"n1\";\n"
     if language.bag:
-        text += f'      {NOTHING[0].upper()} . |- "0" : T;\n      {BAG.upper()} . ts:HashBag(T) |- "{{" ts sep("|") "}}" : T ![flatten, unit "{NOTHING[0].upper()}"];\n'
+        within = ", context" if language.bag == "context" else ""
+        text += f'      {NOTHING[0].upper()} . T ::= "0";\n      {BAG.upper()} . T ::= "{{" HashBag(T) sep("|") "}}" ![flatten, unit "{NOTHING[0].upper()}"{within}];\n'
     for label, sorts in language.constructors.items():
-        fields = [f"a{i}:{sort}" for i, sort in enumerate(sorts)]
-        text += f'      {label.upper()} . {", ".join(fields)} |- "{label}" {" ".join(f"a{i}" for i in range(len(sorts)))} : T;\n'
+        text += f'      {label.upper()} . T ::= "{label}" {" ".join(sorts)};\n'
     text += "    }\n    Judgments { good(T); }\n    Inferences {\n"
     for label in sorted(language.good):
         sorts = language.constructors[label]
-        fields = ", ".join(f"a{i}:{sort}" for i, sort in enumerate(sorts))
-        text += f"      Good{label.upper()} . {fields} |- good({written((label, *(f'a{i}' for i in range(len(sorts)))))});\n"
+        text += f"      Good{label.upper()}: good({written((label, *(f'a{i}' for i in range(len(sorts)))))});\n"
     text += "    }\n    Rewrites {\n"
     for i, rewrite in enumerate(language.rewrites):
         conditions = ", ".join(map(condition_text, rewrite.conditions))
         left, right = written(rewrite.left), written(rewrite.right)
-        # Every other rewrite leaves out the declarations of its variables.
-        if i % 2:
-            text += f"      W{i} : {f'if {conditions} then ' if conditions else ''}{left} ~> {right};\n"
-        else:
-            known = names_in(rewrite.left, "x") + [c[1] for c in rewrite.conditions if isinstance(c, tuple)]
-            fields = [f"{x}:T" for x in known] + [f"{m}:N" for m in names_in(rewrite.left, "m")]
-            text += f"      W{i} . {', '.join(fields)} {f'| {conditions} ' if conditions else ''}|- {left} ~> {right};\n"
-    if language.bag:
-        text += "      Within : if s ~> t then {s, ...rest} ~> {t, ...rest};\n"
+        # Every other rewrite declares its variables.
+        known = names_in(rewrite.left, "x") + [c[1] for c in rewrite.conditions if isinstance(c, tuple)]
+        fields = [f"{x}:T" for x in known] + [f"{m}:N" for m in names_in(rewrite.left, "m")]
+        text += f"      W{i}{'(' + ', '.join(fields) + ')' if fields and i % 2 else ''}: "
+        text += f"{f'if {conditions} then ' if conditions else ''}{left} ~> {right};\n"
+    if language.bag == "Within":
+        text += "      Within: if s ~> t then {s, ...rest} ~> {t, ...rest};\n"
     text += "    }\n" + "".join(layer_text(language, depth) for depth in range(len(language.layers)))
     top = f"S{len(language.layers) - 1}"
     return text + f"    Judgments {{ step({top}) ~> ({top}); }}\n  }}\n}}\n"
@@ -598,16 +592,16 @@ def check_growth(binary, work):
     """n messages and n receivers, each on a channel of its own, and a coin for each of them"""
     module = work / "growth.module"
     module.write_text("""Module Growth {
-  Theory Messages() {
+  Theory Messages {
     Types { P; N; Coins; }
     Terms {
-      Zero . |- "0" : P;  Bag . ps:HashBag(P) |- "{" ps sep("|") "}" : P ![flatten, unit "Zero"];
-      Send . n:N |- "send" n : P;  Get . n:N |- "get" n : P;  Done . |- "done" : P;
-      One . |- "one" : N;  Twice . n:N |- "twice" n : N;  More . n:N |- "more" n : N;
-      None . |- "none" : Coins;  Coin . r:Coins |- "coin" r : Coins;
+      Zero . P ::= "0";  Bag . P ::= "{" HashBag(P) sep("|") "}" ![flatten, unit "Zero", context];
+      Send . P ::= "send" N;  Get . P ::= "get" N;  Done . P ::= "done";
+      One . N ::= "one";  Twice . N ::= "twice" N;  More . N ::= "more" N;
+      None . Coins ::= "none";  Coin . Coins ::= "coin" Coins;
     }
-    Rewrites { Meet . |- {(Send n), (Get n)} ~> (Done);  Among : if s ~> t then {s, ...others} ~> {t, ...others}; }
-    Layer Paid . p:P, R:Coins |- p "with" R : Account { Meet . |- (Coin R) ~> R; }
+    Rewrites { Meet: {(Send n), (Get n)} ~> (Done); }
+    Layer Paid . Account ::= P "with" R:Coins { Meet: (Coin R) ~> R; }
   }
 }
 """)

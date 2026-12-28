@@ -84,4 +84,28 @@ TcMemberMode tc_member_mode(const TcTerms *terms, const ProgramView *program,
 
 bool tc_sort_terms(const TcTerms *terms, TcTerm *items, uint32_t count);
 
+/* Internal helpers exported for incremental contextual evaluation. */
+bool tc_collection_rest_term(const TcTerms *terms, TcTerm term);
+bool tc_collection_firm_head(const TcTerms *terms, const ProgramView *program, TcTerm head);
+TcTerm tc_collection_pack(TcTerms *terms, const TcTerm *items, uint32_t width,
+                          const TcCollectionLaw *law);
+TcSpelling tc_collection_assembly_names(TcTerms *terms, const ProgramView *program,
+                                        TcTerm from, TcSpelling style, TcTerm to);
+
+/* Apply a local delta to a canonical bag or set carrier in O(n + nt + nm)
+ * without re-sorting the full carrier. `taken[0..nt-1]` and `made[0..nm-1]`
+ * are sorted in tc_term_order. For bags, containment with multiplicity is
+ * enforced strictly (returns 0 if any entry of `taken` has no matching copy
+ * in `parent`). Vectors must use tc_collection_apply_vec_splice with exact
+ * (index, len) coordinates. */
+TcTerm tc_collection_apply_delta(TcTerms *terms, TcTerm parent, const TcCollectionLaw *law,
+                                 const TcTerm *taken, uint32_t nt,
+                                 const TcTerm *made, uint32_t nm);
+
+/* Apply a positional slice edit to a canonical vector carrier in O(n + nr),
+ * opening `repl[0..nr-1]` under `law` and packing via unit/singleton rules. */
+TcTerm tc_collection_apply_vec_splice(TcTerms *terms, TcTerm parent, const TcCollectionLaw *law,
+                                      uint32_t index, uint32_t len,
+                                      const TcTerm *repl, uint32_t nr);
+
 #endif

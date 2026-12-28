@@ -1,0 +1,175 @@
+-- Universal-algebra tower authored in the module-core GSLT grammar.
+-- Separate from any checked interpretation, proof transport, or carrier.
+
+Module Algebra {
+
+  Theory EmptySet() {
+    Empty
+    Exports { Elem; }
+  }
+
+  Theory Monoid(s: EmptySet) {
+    s
+    Terms {
+      One . Elem ::= "1";
+      Mult . Elem ::= "(" Elem "*" Elem ")";
+    }
+    Equations {
+      "Assoc" . x:Elem, y:Elem, z:Elem |- "Mult"("Mult"(x, y), z) = "Mult"(x, "Mult"(y, z));
+      "LeftUnit" . x:Elem |- "Mult"("One"(), x) = x;
+      "RightUnit" . x:Elem |- "Mult"(x, "One"()) = x;
+    }
+  }
+
+  -- Opposite monoid by explicit argument permutation [1, 0].
+  Theory OppositeMonoid(m: Monoid) {
+    m
+    Replacements {
+      [1, 0] Mult . Elem => OppMult . Elem ::= "(" Elem "*op" Elem ")";
+    }
+  }
+
+  -- Conservative extension adding a derivable unit-sandwich equation.
+  Theory DerivedMonoid(m: Monoid) {
+    m
+    Equations {
+      "UnitSandwich" . x:Elem |- "Mult"("Mult"("One"(), x), "One"()) = x;
+    }
+  }
+
+  -- Non-conservative extension collapsing all elements to one point.
+  Theory CollapsingMonoid(m: Monoid) {
+    m
+    Equations {
+      "Collapse" . x:Elem, y:Elem |- x = y;
+    }
+  }
+
+  -- Monoid with a second two-sided identity, for proving uniqueness of identity.
+  Theory MonoidWithUnit(m: Monoid) {
+    m
+    Terms {
+      AltOne . Elem ::= "e";
+    }
+    Equations {
+      "AltLeftUnit" . x:Elem |- "Mult"("AltOne"(), x) = x;
+      "AltRightUnit" . x:Elem |- "Mult"(x, "AltOne"()) = x;
+    }
+  }
+
+  -- Additive commutative monoid obtained by renaming One/Mult and adding Comm.
+  Theory CommutativeMonoid(m: Monoid) {
+    m
+    Replacements {
+      [] One . Elem => Zero . Elem ::= "0";
+      [0, 1] Mult . Elem => Plus . Elem ::= "(" Elem "+" Elem ")";
+    }
+    Equations {
+      "Comm" . x:Elem, y:Elem |- "Plus"(x, y) = "Plus"(y, x);
+    }
+  }
+
+  Theory CommutativeMonoidWithUnit(c: CommutativeMonoid) {
+    c
+    Terms {
+      AltZero . Elem ::= "z";
+    }
+    Equations {
+      "AltLeftUnit" . x:Elem |- "Plus"("AltZero"(), x) = x;
+      "AltRightUnit" . x:Elem |- "Plus"(x, "AltZero"()) = x;
+    }
+  }
+
+  -- Minimal five-axiom group: involution and anti-homomorphism are proved, not assumed.
+  Theory Group(m: Monoid) {
+    m
+    Terms {
+      Inv . Elem ::= "inv(" Elem ")";
+    }
+    Equations {
+      "LeftInv" . x:Elem |- "Mult"("Inv"(x), x) = "One"();
+      "RightInv" . x:Elem |- "Mult"(x, "Inv"(x)) = "One"();
+    }
+  }
+
+  Theory OppositeGroup(g: Group) {
+    g
+    Replacements {
+      [1, 0] Mult . Elem => OppMult . Elem ::= "(" Elem "*op" Elem ")";
+    }
+  }
+
+  -- Abelian group as the pushout join of Group and CommutativeMonoid over one shared Monoid.
+  Theory AbelianGroup(g: Group, c: CommutativeMonoid) {
+    g
+    Replacements {
+      [] One . Elem => Zero . Elem ::= "0";
+      [0, 1] Mult . Elem => Plus . Elem ::= "(" Elem "+" Elem ")";
+      [0] Inv . Elem => Neg . Elem ::= "(" "-" Elem ")";
+    }
+    \/ c
+  }
+
+  -- Rig built by joining an additive commutative monoid with a multiplicative monoid.
+  Theory Rig(add: CommutativeMonoid, mult: Monoid) {
+    { add \/ mult }
+    Equations {
+      "DistribL" . x:Elem, y:Elem, z:Elem |- "Mult"(x, "Plus"(y, z)) = "Plus"("Mult"(x, y), "Mult"(x, z));
+      "DistribR" . x:Elem, y:Elem, z:Elem |- "Mult"("Plus"(x, y), z) = "Plus"("Mult"(x, z), "Mult"(y, z));
+      "AnnihilL" . x:Elem |- "Mult"("Zero"(), x) = "Zero"();
+      "AnnihilR" . x:Elem |- "Mult"(x, "Zero"()) = "Zero"();
+    }
+  }
+
+  -- Closed instantiations for direct assembly.
+  Theory StdEmptySet() { EmptySet() }
+  Theory StdMonoid() { Monoid(EmptySet()) }
+  Theory StdOppositeMonoid() { OppositeMonoid(Monoid(EmptySet())) }
+  Theory StdDerivedMonoid() { DerivedMonoid(Monoid(EmptySet())) }
+  Theory StdCollapsingMonoid() { CollapsingMonoid(Monoid(EmptySet())) }
+  Theory StdMonoidWithUnit() { MonoidWithUnit(Monoid(EmptySet())) }
+  Theory StdCommutativeMonoid() { CommutativeMonoid(Monoid(EmptySet())) }
+  Theory StdCommutativeMonoidWithUnit() {
+    CommutativeMonoidWithUnit(CommutativeMonoid(Monoid(EmptySet())))
+  }
+  Theory StdGroup() { Group(Monoid(EmptySet())) }
+  Theory StdOppositeGroup() { OppositeGroup(Group(Monoid(EmptySet()))) }
+  Theory StdAbelianGroup() {
+    let s = EmptySet() in (
+    let m = Monoid(s) in (
+    AbelianGroup(Group(m), CommutativeMonoid(m))))
+  }
+
+  Theory StdRig() {
+    let s = EmptySet() in (
+    let ma = Monoid(s) in (
+    let mm = Monoid(s) in (
+    Rig(CommutativeMonoid(ma), mm))))
+  }
+
+  -- The closed interfaces specify sharing, not particular elements.
+  -- In each, both operations use the same Elem declaration. The free
+  -- parameters of Rig alone would supply two unrelated Elem origins.
+  Theory Ring(r: StdRig, add: StdAbelianGroup) { r \/ add }
+
+  Theory FreeRing() {
+    let s = EmptySet() in (
+    let madd = Monoid(s) in (
+    let mmult = Monoid(s) in (
+    let cm = CommutativeMonoid(madd) in (
+    let g = Group(madd) in (
+    let ag = AbelianGroup(g, cm) in (
+    let rg = Rig(cm, mmult) in (
+    Ring(rg, ag))))))))
+  }
+
+  -- Negative sharing control: reusing one Monoid as both additive and multiplicative
+  -- structure violates declaration identity under join.
+  Theory BadSharedRing() {
+    let s = EmptySet() in (
+    let m = Monoid(s) in (
+    Rig(CommutativeMonoid(m), m)))
+  }
+
+  theory StdAbelianGroup()
+}

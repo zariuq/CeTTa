@@ -1,0 +1,14 @@
+; The same proof, but its first step shows the condition for another term than the rule asks for: no proof of the step.
+(step one)
+(native-binder lam)
+(result-sort "A" "T")
+(result-sort "B" "T")
+(mode ok (in $v) (sorts "T"))
+(infer Ok --- (ok $x))
+(rewrite "ByOk" (at "T" ("A") ~> ("B") (when (relation "ok" (sorts "T") ("A")))))
+(read-proof (prove "T" ("A") ~> ("B")
+  (derivation (terms "A" (app "@tuple" 1) "B" (app "@tuple" 3) (app "arguments" 4) (app "arguments") "T" (app "~>")
+                     (app "arguments" 7 2 8 4))
+    (inference (sequent 0 5 6 (context)) 0 (fresh 0 0) (parents) (reads) (members))
+    (computed (sequent 1 9 6 (context)) 1
+      (prove "T" ("A") ~> ("B") (witness (rewrite "ByOk" (at) ("B") (premises (judgment 1))))) (parents 1)))))

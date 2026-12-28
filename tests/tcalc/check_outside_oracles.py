@@ -53,7 +53,7 @@ from guest_derivations import display, forms
 
 REPO = Path(__file__).resolve().parents[2]
 LIB_MODAL = REPO / "lib/tcalc_gslt_modal_maps.metta"
-LIB_DISPATCH = REPO / "lib/tcalc_gslt_dispatch.metta"
+LIB_DISPATCH = REPO / "lib/tcalc_gslt_cases.metta"
 LIB_CONTROL = REPO / "lib/tcalc_gslt_control.metta"
 LIB_CEK = REPO / "lib/tcalc_gslt_cek.metta"
 MODS_ROOT = REPO / "tests/tcalc/modules"

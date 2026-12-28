@@ -25,6 +25,7 @@ struct StateCellImage {
     bool retiring;
     bool contents_cleared;
     bool may_reference_resources;
+    bool open_value;
     StateCell **mutable_leaves;
     size_t mutable_leaf_count, mutable_leaf_capacity;
     bool mutable_leaves_complete;
@@ -84,6 +85,7 @@ static ManagedStateNode *registry;
 static ManagedStateNode *pending;
 static StateCellImage *images;
 static size_t node_count, image_count, image_bytes, pending_count;
+static _Atomic size_t open_image_count;
 static size_t dying_image_bytes, peak_image_bytes;
 static _Atomic bool reclamation_due;
 
@@ -469,6 +471,8 @@ void state_cell_image_release(StateCellImage *image) {
     if (image->next)
         image->next->link = image->link;
     image_count--;
+    if (image->open_value)
+        atomic_fetch_sub_explicit(&open_image_count, 1u, memory_order_release);
     if (image_bytes == SIZE_MAX) {
         image_bytes = 0u;
         for (StateCellImage *live = images; live; live = live->next)
@@ -738,6 +742,7 @@ StateCellImage *state_cell_image_prepare(Atom *value, Atom *content_type,
         image->mutable_leaf_capacity * sizeof(*image->mutable_leaves),
         size_add(image->syntax.reserved_bytes,
             image->syntax.external_bytes - image->syntax.retained_resource_bytes)));
+    image->open_value = atom_has_vars(image->value);
     image->may_reference_resources = atom_may_reference_resources(image->value) ||
         atom_may_reference_resources(image->content_type);
     arena_visit_retained_owners(&image->syntax, image_note_resource_owner,
@@ -749,12 +754,59 @@ StateCellImage *state_cell_image_prepare(Atom *value, Atom *content_type,
         images->link = &image->next;
     images = image;
     image_count++;
+    if (image->open_value)
+        atomic_fetch_add_explicit(&open_image_count, 1u, memory_order_release);
     image_bytes = size_add(image_bytes, image->bytes);
     size_t total = size_add(image_bytes, dying_image_bytes);
     if (total > peak_image_bytes)
         peak_image_bytes = total;
     pthread_mutex_unlock(&registry_mutex);
     return image;
+}
+
+bool state_cell_images_have_variables(void) {
+    return atomic_load_explicit(&open_image_count, memory_order_acquire) != 0u;
+}
+
+/* The directory lock protects the image syntax. Bound the total work
+ * under it, including repeated visits to a shared expression. Inspect
+ * the immutable variable summaries only, without looking through handles
+ * or acquiring any further locks. */
+static bool image_may_share(const Atom *value, const VarId *ids, size_t count,
+                            unsigned depth, unsigned *left) {
+    if (!atom_has_vars(value)) return false;
+    VarId single = atom_single_variable_id(value);
+    if (!var_id_is_none(single)) {
+        if (count > *left) return true;
+        *left -= (unsigned)count;
+        for (size_t i = 0u; i < count; ++i)
+            if (var_id_eq(single, ids[i])) return true;
+        return false;
+    }
+    if (!depth || value->kind != ATOM_EXPR || value->expr.len > *left)
+        return true;
+    *left -= (unsigned)value->expr.len;
+    for (CettaExprIndex i = 0u; i < value->expr.len; ++i)
+        if (image_may_share(value->expr.elems[i], ids, count, depth - 1u, left))
+            return true;
+    return false;
+}
+
+bool state_cell_images_may_share_variables(const VarId *ids, size_t count) {
+    if (!count || !state_cell_images_have_variables()) return false;
+    bool possible = false;
+    unsigned left = 1024u;
+    pthread_mutex_lock(&registry_mutex);
+    for (StateCellImage *image = images; image; image = image->next) {
+        if (!left || (image->open_value && !image->contents_cleared &&
+            image_may_share(image->value, ids, count, 64u, &left))) {
+            possible = true;
+            break;
+        }
+        if (left) --left;
+    }
+    pthread_mutex_unlock(&registry_mutex);
+    return possible;
 }
 
 uint64_t state_cell_image_number(const StateCellImage *image) {

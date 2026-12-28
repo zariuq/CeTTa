@@ -6,5 +6,5 @@
 ; independent firings, which needs states of fixed terms.
 (left $x)
 (right $x)
-(rule five (take (left $v)) (tell (= $v 5)) (make (five $v)))
-(rule six (take (right $v)) (tell (= $v 6)) (make (six $v)))
+(transform five (take (left $v)) (tell (= $v 5)) (make (five $v)))
+(transform six (take (right $v)) (tell (= $v 6)) (make (six $v)))

@@ -139,9 +139,13 @@ def main():
     # Move the private intermediate Criteria out of Decision. A step
     # on that representation cannot inhabit the ordinary panel slot.
     # A path premise can retain both typed moves without exposing it.
-    heading = "Theory Panel() {\n    Common()"
-    text = MODULE.read_text().replace(heading, heading + "\n    Types { Evidence; }")
-    text = text.replace("owner field reader : Decision;", "owner field reader : Evidence;")
+    heading = "Theory Panel {\n    Common"
+    source = MODULE.read_text()
+    constructor = "Criteria . Decision ::="
+    assert source.count(heading) == source.count(constructor) == 1
+    text = source.replace(heading, heading + "\n    Types { Evidence; }")
+    text = text.replace(constructor, "Criteria . Evidence ::=")
+    assert text.count("scopedStep") == 2
     step, path = work / "Step.module", work / "Path.module"
     step.write_text(text)
     path.write_text(text.replace("scopedStep", "scopedPath"))

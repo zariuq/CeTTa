@@ -4,5 +4,5 @@
 ; it alone swaps.  Fired one at a time, the first move overwrites a value the
 ; second needed, and the second never fires.
 (a 1 old) (b 2 old)
-(rule move-a (take (a $x old)) (read (b $y old)) (make (a $y new)))
-(rule move-b (take (b $y old)) (read (a $x old)) (make (b $x new)))
+(transform move-a (take (a $x old)) (read (b $y old)) (make (a $y new)))
+(transform move-b (take (b $y old)) (read (a $x old)) (make (b $x new)))

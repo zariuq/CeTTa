@@ -64,6 +64,9 @@ TcDecision tc_find_firings_in_view(TcTerms *terms, const ProgramView *program, u
 TcDecision tc_continue_firing(TcTerms *terms, const ProgramView *program, uint32_t rule,
                               const TcInterpretation *how, const TcStoreOps *ops, TcFiringPoint from,
                               uint64_t *count, uint64_t *remaining, TcFiringImage *image);
+TcDecision tc_contract_definition(TcTerms *terms, const ProgramView *program, uint32_t rule,
+                                  const TcInterpretation *how, TcTerm subject, TcOpenScope scope,
+                                  TcTerm *result, uint64_t *remaining);
 TcDecision tc_contract_at_in_view(TcTerms *terms, const ProgramView *program, uint32_t rule,
                                   const TcInterpretation *how, TcTerm subject, const uint32_t *ports,
                                   size_t depth, TcTerm *result, uint64_t *remaining);
@@ -167,6 +170,8 @@ TcContextMoves *tc_resume_firings(TcTerms *terms, const ProgramView *program, co
                                   TcFirings *firings, TcPremiseTable *table, bool witness, bool *again,
                                   uint64_t *remaining);
 bool tc_typed_rewrites(const ProgramView *program);
+TcDecision tc_check_applications(TcTerms *terms, const ProgramView *program,
+                                  const TcInterpretation *how, TcTerm term, uint64_t *remaining);
 bool tc_passive_atom(const TcTerms *terms, const ProgramView *program, TcTerm term);
 TcContextMoves *tc_state_moves(TcTerms *terms, const ProgramView *program,
                                const TcInterpretation *how, TcTerm subject, uint64_t *remaining,
@@ -191,6 +196,8 @@ TcDecision tc_proof_cursor_open(TcTerms *terms, const ProgramView *program, cons
  * and then gives what is at hand without going on again. */
 typedef enum { TC_PROOF_WHEN_NEEDED, TC_PROOF_GO_ON, TC_PROOF_AT_HAND } TcProofSearching;
 TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, TcProofSearching searching, uint64_t *remaining);
+/* List the left ends of an equation with a known right end. */
+TcProofAnswer tc_proof_cursor_sources(TcProofCursor *cursor, TcProofSearching searching, uint64_t *remaining);
 void tc_proof_cursor_free(TcProofCursor *cursor);
 TcTerm tc_close_proof_claim(TcTerms *terms, TcGoal goal, TcOpenScope scope, TcTerm witness);
 TcDecision tc_form_goal(TcTerms *terms, const ProgramView *program, TcGoal *goal,
@@ -219,5 +226,23 @@ TcDecision tc_replay_move(TcTerms *terms, const ProgramView *program, const TcIn
 bool tc_contextual_move(const TcContextMoves *moves, size_t index, TcTerm *value, uint32_t *spelling);
 TcDecision tc_contextual_status(const TcContextMoves *moves);
 void tc_contextual_free(TcContextMoves *moves);
+
+/* Incremental contextual run engine (observe=run / observe=final). */
+typedef struct TcZipperRun TcZipperRun;
+
+bool tc_zipper_run_eligible(const TcTerms *terms, const ProgramView *program,
+                            const TcInterpretation *how);
+TcZipperRun *tc_zipper_run_new(TcTerms *terms, const ProgramView *program,
+                               const TcInterpretation *how);
+void tc_zipper_run_free(TcZipperRun *run);
+/* Advance one observe=run/final step from ground subject.
+ * - TC_DECIDED_ADMITTED: *step_count > 0, *winner and *winner_spelling hold the selected successor.
+ * - TC_DECIDED_DECLINED: either quiescent (*fallback == false, *step_count == 0)
+ *                        or caller should fall back to reference expand (*fallback == true).
+ * - TC_DECIDED_INTERRUPTED / TC_DECIDED_NO_MEMORY: budget or memory exhausted. */
+TcDecision tc_zipper_run_step(TcZipperRun *run, TcTerm subject, TcSpelling subject_spelling,
+                              bool rotating, uint64_t pick_turn, uint64_t *remaining,
+                              bool *fallback, size_t *step_count,
+                              TcTerm *winner, TcSpelling *winner_spelling);
 
 #endif

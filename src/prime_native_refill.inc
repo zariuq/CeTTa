@@ -363,6 +363,7 @@ static bool prime_native_refill_execute(PrimeNativeControl *owner,
                 .occurrence=s->occurrence};
     }
     PrimeNativeRefillRun refill={.run={.library=g_library_context,
+        .import_aliases=g_cetta_import_aliases,
         .receipts=owner->policy.receipts},.task=prime_native_parallel_task_select(owner),
         .items=items,.count=count,.quantum=quantum,
         .history=history,.worker_previous=previous,.workers=workers,.metered=metered,

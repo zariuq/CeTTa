@@ -54,3 +54,18 @@
 (= (upto $i $n) (if (< $i $n) (upto (+ $i 1) $n) (empty)))
 !(select 3 (upto 0 1000))
 !(select 2 (superpose ((once (g)) (select 2 (g)) last)))
+
+; Direct matches make the same choice as calls of equations. One
+; successful body displaces an earlier error even at a bound of one.
+!(bind! &values (new-space))
+!(add-atom &values (v (/ 1 0)))
+!(add-atom &values (v 7))
+!(collapse (once (match &values (v $v) $v)))
+!(collapse (select 1 (match &values (v $v) $v)))
+!(select 2 (match &values (v $v) $v))
+!(bind! &errors (new-space))
+!(add-atom &errors (v (Error o a)))
+!(add-atom &errors (v (Error o b)))
+!(add-atom &errors (v (Error o c)))
+!(collapse (once (match &errors (v $v) $v)))
+!(select 2 (match &errors (v $v) $v))

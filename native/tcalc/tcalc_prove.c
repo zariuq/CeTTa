@@ -1540,7 +1540,33 @@ static bool wake_cursor(TcProofCursor *cursor, size_t question) {
     return (!cursor->table || tc_wake_judgment(cursor->table, question)) && wake_cursor(cursor->value, question);
 }
 
-TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, TcProofSearching searching, uint64_t *remaining) {
+/* The parent path runs from the known right end to the enumerated
+ * left one. Retain the actual rule, position and premises of each
+ * edge, reversing its direction and the order of the path. */
+static TcTerm inverse_equation(TcTerms *terms, const ProofSearch *search, size_t at) {
+    size_t count = 1;
+    for (size_t i = at; search->nodes[i].parent != SIZE_MAX; i = search->nodes[i].parent) ++count;
+    if (count > UINT32_MAX || count > SIZE_MAX / sizeof(TcTerm)) return 0;
+    TcTerm *path = calloc(count, sizeof(*path));
+    if (!path) return 0;
+    path[0] = tc_symbol(terms, "witness", 7);
+    for (size_t i = 1; i < count; ++i) {
+        TcTerm edge = search->nodes[at].edge;
+        at = search->nodes[at].parent;
+        if (symmetric_edge(terms, edge)) path[i] = tc_item(terms, edge, 2);
+        else {
+            TcTerm reverse[] = {tc_symbol(terms, "symmetry", 8), search->nodes[at].value, edge};
+            path[i] = tc_expression(terms, reverse, 3);
+        }
+        if (!path[i]) { free(path); return 0; }
+    }
+    TcTerm result = tc_expression(terms, path, (uint32_t)count);
+    free(path);
+    return result;
+}
+
+static TcProofAnswer cursor_next(TcProofCursor *cursor, TcProofSearching searching, uint64_t *remaining,
+                                 bool from_right) {
     TcTerms *terms = cursor->terms;
     TcOpenScope scope = {cursor->opened, cursor->names};
     const TcJudgmentPremises *calls = cursor->program.judgments;
@@ -1575,10 +1601,16 @@ TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, TcProofSearching searc
         goal.target = end->value;
         goal.target_sort = end->sort;
     }
-    TcTerm witness = build_witness(terms, &cursor->search, join);
+    TcTerm value = goal.target;
+    TcTerm witness;
+    if (from_right) {
+        witness = inverse_equation(terms, &cursor->search, join.source);
+        goal.target = goal.source;
+        goal.source = value;
+    } else witness = build_witness(terms, &cursor->search, join);
+    if (!witness) return (TcProofAnswer){.status = TC_DECIDED_NO_MEMORY};
     TcTerm claim = tc_close_proof_claim(terms, goal, scope, witness);
     if (!claim) return (TcProofAnswer){.status = TC_DECIDED_NO_MEMORY};
-    TcTerm value = goal.target;
     if (scope.count) {
         TcTerm closed = tc_close_premise_scope(terms, value, scope);
         if (!closed) return (TcProofAnswer){.status = TC_DECIDED_NO_MEMORY};
@@ -1588,6 +1620,15 @@ TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, TcProofSearching searc
     return (TcProofAnswer){.status = TC_DECIDED_ADMITTED, .more = !cursor->goal.target, .cut = cut,
                            .value = value, .claim = claim, .sort = goal.target_sort,
                            .spelling = cursor->search.nodes[join.source].spelling};
+}
+
+TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, TcProofSearching searching, uint64_t *remaining) {
+    return cursor_next(cursor, searching, remaining, false);
+}
+
+TcProofAnswer tc_proof_cursor_sources(TcProofCursor *cursor, TcProofSearching searching, uint64_t *remaining) {
+    if (cursor->written.step || cursor->written.target) return (TcProofAnswer){.status = TC_DECIDED_DECLINED};
+    return cursor_next(cursor, searching, remaining, true);
 }
 
 static TcTerm observation_witness(const TcTerms *terms, TcGoal goal, TcTerm claim) {
@@ -1861,6 +1902,59 @@ static TcDecision representative_at(TcTerms *terms, const ProgramView *program,
         *spelling = chosen->spelling;
     } else if (status == TC_DECIDED_ADMITTED || status == TC_DECIDED_DECLINED) status = TC_DECIDED_INTERRUPTED;
     tc_contextual_free(answers);
+    return status;
+}
+
+/* An application may discard an operand. Check formation before any
+ * contraction, including when a declaration itself is the result.
+ * An ordinary envelope (a message or a quotation, for example) has no
+ * object sort. Enter its closed subterms until a typed endpoint takes
+ * over, with its own binder context. The same subterm needs only one
+ * check, however many times it occurs in the enclosing syntax. */
+TcDecision tc_check_applications(TcTerms *terms, const ProgramView *program,
+                                  const TcInterpretation *how, TcTerm term, uint64_t *remaining) {
+    /* A signature can give domains before the first stored rewrite
+     * arrives. A collection result sort alone gives no such domain. */
+    bool typed = program->object_signature || program->equations || how->conditions || tc_typed_rewrites(program);
+    for (size_t i = 0; !typed && i < program->ports; ++i)
+        typed = program->port[i].sort && tc_constructor(program, program->port[i].head);
+    for (size_t i = 0; !typed && i < program->constructors; ++i)
+        typed = program->constructor[i].dependent;
+    if (!typed) return TC_DECIDED_ADMITTED;
+    TcTermMemo seen = {0};
+    TcTerm *stack = NULL;
+    size_t depth = 0, capacity = 0;
+    TcDecision status = TC_DECIDED_ADMITTED;
+    for (;;) {
+        TcDecision closed = tc_locally_closed(terms, term);
+        if (closed == TC_DECIDED_NO_MEMORY) { status = closed; break; }
+        bool application = tc_binder_tag(terms, term) == TC_BINDER_APPLY;
+        TcTerm sort = closed == TC_DECIDED_ADMITTED ?
+            tc_formation_sort(terms, program, term, NULL, 0, remaining) : 0;
+        if (sort || (application && closed == TC_DECIDED_ADMITTED)) {
+            bool reduces;
+            status = tc_endpoint_formation(terms, program, term, sort, (TcOpenScope){0}, &reduces, remaining);
+            if (status != TC_DECIDED_ADMITTED) break;
+        } else {
+            /* In an open abstraction, a closed argument can still
+             * disappear even though the body mentions a bound name. */
+            for (uint32_t i = 0; i < tc_length(terms, term); ++i) {
+                TcTerm child = tc_item(terms, term, i);
+                if (!(terms->node[child].binder_flags & TC_INFO_HAS_APPLICATION) &&
+                    !(application && i >= 2)) continue;
+                if (tc_memo_get(&seen, child)) continue;
+                if (!tc_memo_put(&seen, child, child) ||
+                    !tc_push_u32(realloc, &stack, &depth, &capacity, child)) {
+                    status = TC_DECIDED_NO_MEMORY;
+                    break;
+                }
+            }
+        }
+        if (!depth || status != TC_DECIDED_ADMITTED) break;
+        term = stack[--depth];
+    }
+    free(stack);
+    free(seen.slots);
     return status;
 }
 

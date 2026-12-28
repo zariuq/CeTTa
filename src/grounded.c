@@ -3134,8 +3134,6 @@ static Atom *grounded_petta_sread(Arena *a, Atom *argument) {
     }
     const char *text = NULL;
     size_t text_len = 0u;
-    char *printed = NULL;
-    size_t printed_len = 0u;
     if (argument->kind == ATOM_GROUNDED &&
         argument->ground.gkind == GV_STRING) {
         /* Every byte of the string, a NUL among them. */
@@ -3145,16 +3143,7 @@ static Atom *grounded_petta_sread(Arena *a, Atom *argument) {
         text = atom_name_cstr(argument);
         text_len = text ? strlen(text) : 0u;
     } else if (atom_is_number(argument)) {
-        FILE *stream = open_memstream(&printed, &printed_len);
-        if (!stream)
-            return NULL;
-        atom_print_petta(argument, stream);
-        if (fclose(stream) != 0) {
-            free(printed);
-            return NULL;
-        }
-        text = printed;
-        text_len = printed_len;
+        text = atom_to_parseable_bytes(a, argument, true, &text_len);
     }
     if (!text)
         return NULL;
@@ -3186,7 +3175,6 @@ static Atom *grounded_petta_sread(Arena *a, Atom *argument) {
         g_grounded_raised = true;
         parsed = petta_semantics_syntax_error(a, text);
     }
-    free(printed);
     return parsed;
 }
 
@@ -4768,6 +4756,33 @@ static Atom *grounded_dispatch_with_operand_types(Arena *a, Atom *head,
     return grounded_dispatch_open(a, head, args, nargs, checked);
 }
 
+uint32_t grounded_sequence_operands(SymbolId head_id, uint32_t nargs, bool *sequence_result) {
+    uint32_t sequences = 0u;
+    *sequence_result = false;
+    if ((head_id == g_builtin_syms.index_atom && nargs == 2u) ||
+        ((head_id == g_builtin_syms.max_atom ||
+          head_id == g_builtin_syms.min_atom) && nargs == 1u)) {
+        sequences = 1u;
+    } else if (((head_id == g_builtin_syms.unique_atom ||
+                 head_id == g_builtin_syms.sort_atom ||
+                 head_id == g_builtin_syms.sort_numbers_atom ||
+                 head_id == g_builtin_syms.unkey_atom) && nargs == 1u) ||
+               (head_id == g_builtin_syms.retain_top_k_keyed_atom &&
+                nargs == 2u)) {
+        sequences = 1u;
+        *sequence_result = true;
+    } else if ((head_id == g_builtin_syms.intersection_atom ||
+                head_id == g_builtin_syms.subtraction_atom) &&
+               nargs == 2u) {
+        sequences = 3u;
+        *sequence_result = true;
+    } else if (head_id == g_builtin_syms.remove_all_atom && nargs == 2u) {
+        sequences = 2u;
+        *sequence_result = true;
+    }
+    return sequences;
+}
+
 Atom *grounded_dispatch(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     return grounded_dispatch_with_operand_types(a, head, args, nargs, false);
 }
@@ -4839,30 +4854,8 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
      * sequence argument.  car-atom, cdr-atom and size-atom read the elements
      * directly below. */
     {
-        /* Bit i: argument i is a sequence. */
-        uint32_t sequences = 0u;
-        bool sequence_result = false;
-        if ((head_id == g_builtin_syms.index_atom && nargs == 2u) ||
-            ((head_id == g_builtin_syms.max_atom ||
-              head_id == g_builtin_syms.min_atom) && nargs == 1u)) {
-            sequences = 1u;
-        } else if (((head_id == g_builtin_syms.unique_atom ||
-                     head_id == g_builtin_syms.sort_atom ||
-                     head_id == g_builtin_syms.sort_numbers_atom ||
-                     head_id == g_builtin_syms.unkey_atom) && nargs == 1u) ||
-                   (head_id == g_builtin_syms.retain_top_k_keyed_atom &&
-                    nargs == 2u)) {
-            sequences = 1u;
-            sequence_result = true;
-        } else if ((head_id == g_builtin_syms.intersection_atom ||
-                    head_id == g_builtin_syms.subtraction_atom) &&
-                   nargs == 2u) {
-            sequences = 3u;
-            sequence_result = true;
-        } else if (head_id == g_builtin_syms.remove_all_atom && nargs == 2u) {
-            sequences = 2u;
-            sequence_result = true;
-        }
+        bool sequence_result;
+        uint32_t sequences = grounded_sequence_operands(head_id, nargs, &sequence_result);
         bool adapt = false;
         bool held = false;
         for (uint32_t i = 0u; i < nargs && i < 2u; i++) {

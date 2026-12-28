@@ -3,7 +3,7 @@
 ; decides $x = b.  Even with a set store, the two firings end in two outcomes;
 ; a single fixpoint needs ground atoms that no firing refines.
 (step one)
-(store set)
+(space set)
 (slot $x)
-(rule pick-a (read (slot a)) (make (chosen a)))
-(rule pick-b (read (slot b)) (make (chosen b)))
+(transform pick-a (read (slot a)) (make (chosen a)))
+(transform pick-b (read (slot b)) (make (chosen b)))

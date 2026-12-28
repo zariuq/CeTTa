@@ -4,4 +4,4 @@
 ; and every has no step at all, since both matches need the same occurrence.
 (inc x) (inc y)
 (count z)
-(rule bump (take (inc $i) (count $n)) (make (count (s $n)) (bumped $i)))
+(transform bump (take (inc $i) (count $n)) (make (count (s $n)) (bumped $i)))

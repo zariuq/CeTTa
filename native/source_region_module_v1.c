@@ -9,11 +9,25 @@
 #include <unistd.h>
 #include <signal.h>
 #include <pthread.h>
+#include <sys/select.h>
+#include <termios.h>
 
 static pthread_mutex_t submission_lock=PTHREAD_MUTEX_INITIALIZER;
 static volatile sig_atomic_t submission_cancelled;
 static void cancel_submission(int signal_number) {
     (void)signal_number;submission_cancelled=1;
+}
+
+/* Waits until the terminal has a line.  The wait itself lets an interrupt in,
+ * so one that comes between the prompt and the wait ends it, too. */
+static void wait_for_line(void) {
+    struct termios terminal;
+    if(tcgetattr(STDIN_FILENO,&terminal)!=0||!(terminal.c_lflag&ICANON))return;
+    sigset_t interrupt,before;sigemptyset(&interrupt);sigaddset(&interrupt,SIGINT);
+    if(pthread_sigmask(SIG_BLOCK,&interrupt,&before)!=0)return;
+    fd_set input;FD_ZERO(&input);FD_SET(STDIN_FILENO,&input);
+    if(!submission_cancelled)(void)pselect(STDIN_FILENO+1,&input,NULL,NULL,NULL,&before);
+    (void)pthread_sigmask(SIG_SETMASK,&before,NULL);
 }
 
 typedef struct {Arena *arena;Atom **items;size_t count;} Regions;
@@ -49,7 +63,8 @@ Atom *cetta_read_submission_v1(Arena *a,bool raw_enabled,bool framed,bool balanc
     bool block=false;
     for(;;) {
         if(tty){fputs(length||block?"... ":"cetta> ",stdout);fflush(stdout);}
-        errno=0;ssize_t n=getline(&line,&line_capacity,stdin);
+        wait_for_line();
+        errno=0;ssize_t n=submission_cancelled?-1:getline(&line,&line_capacity,stdin);
         if(submission_cancelled){clearerr(stdin);result=atom_symbol(a,"SourceCancelledV1");break;}
         if(n<0) {
             if(errno==EINTR){clearerr(stdin);result=atom_symbol(a,"SourceCancelledV1");}

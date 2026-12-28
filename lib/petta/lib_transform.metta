@@ -54,7 +54,7 @@
 (: tf:prepare-view (-> %Undefined% Atom %Undefined%))
 (= (view:open $space $rules)
    (case (tf:prepare-view $space $rules)
-     (((view:rules $directives)
+     (((view:transforms $directives)
        (support:open $space $directives))
       ($other $other))))
 (: transform (-> Atom Atom Atom Atom %Undefined%))

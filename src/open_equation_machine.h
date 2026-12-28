@@ -62,6 +62,7 @@ typedef enum {
 typedef struct CettaOpenEquationCursor CettaOpenEquationCursor;
 struct PettaProgram;
 struct PettaPlanNode;
+struct PettaText;
 typedef struct CettaInvocation CettaInvocation;
 
 /* A dialect may expose a subexpression of an evaluated equation body.
@@ -116,6 +117,12 @@ typedef struct {
                                uint32_t before_child);
     bool (*builtin_equations)(void *context, Space *space, SymbolId head,
                               uint32_t arity);
+    /* Whether the program's equations alone answer a call of HEAD with ARITY
+     * operands although the language provides HEAD: its operation takes
+     * another number of them, or the program may replace it.  Such a call is
+     * an ordinary one.  NULL: the language has none. */
+    bool (*call_owned)(void *context, Space *space, SymbolId head,
+                       uint32_t arity);
     /* Whether a goal of `head` with `arity` arguments may answer with goals
      * delayed on its variables (delay_service.h), as a call into the
      * embedded Prolog may.  The region moves its variables between its own
@@ -436,15 +443,15 @@ typedef struct {
     bool (*admit_atom)(void *context, Space *root, Space *target,
                               Arena *arena, Atom *call, Atom **result_out);
     /* The search machine's own path for PeTTa's named state over values:
-     * `(get-state name)` reads the value the name holds, and
+     * `(get-state name)`, without a `value`, reads what the name holds, and
      * `(change-state! name value)` makes it hold `value`; `result_out` is
      * the host's answer, built in `arena`.  False where the machine would
      * do otherwise (an unset name, which raises; a transaction; a value
-     * with an unbound cell; an override of the operation), before any
-     * effect. True commits entry even if a malformed producer omits its
+     * with an unbound cell; a dialect whose states are not named), before
+     * any effect. True commits entry even if a malformed producer omits its
      * result; the cursor faults without replaying that operation. */
-    bool (*named_state)(void *context, Space *root, Arena *arena, Atom *call,
-                        Atom **result_out);
+    bool (*named_state)(void *context, Arena *arena, const Atom *name,
+                        Atom *value, Atom **result_out);
     /* The host's search constrains an equation's destination by the
      * output its body's plan fixes before any effect of the equation, as
      * PeTTa's translation places that output in the left-hand side. */
@@ -575,9 +582,8 @@ typedef struct {
      * query path when the host admits it (petta_search_machine.h); DECLINED
      * leaves the collection to its local relation. */
     CettaNativeQueryStatus (*native_collect)(
-        void *context, Space *space, Arena *arena, Atom *query,
-        const struct PettaPlanNode *plan, bool count_only,
-        bool wrap_collection, Atom **value);
+        void *context, Space *space, Arena *arena, struct PettaText query,
+        bool count_only, bool wrap_collection, Atom **value);
     /* The space whose guards `type_guard` answers by the value's class
      * alone, read when a guard runs; NULL when that service has other
      * authorities (an analysis's type obligations).  A guard compiled with
@@ -658,6 +664,9 @@ typedef enum {
      * head's value to the others, or keep them as data, as the host's own
      * application of evaluated elements decides. */
     CETTA_OPEN_EQUATION_HOST_APPLY,
+    /* The same for a callable that the text names, or a native over values:
+     * a direct call, which opens no dispatch's handler. */
+    CETTA_OPEN_EQUATION_HOST_APPLY_DIRECT,
     /* The subject and incoming required type, already values. These run
      * the machine's existing guard continuations and preserve refinements. */
     CETTA_OPEN_EQUATION_HOST_TYPE_ACCEPT,

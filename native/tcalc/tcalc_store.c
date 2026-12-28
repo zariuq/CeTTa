@@ -927,37 +927,6 @@ static bool store_atoms(const Trie *tr, const Places *p, const TcTerms *t, uint3
 
 /* ---- Rules and programs (section 4) --------------------------------------- */
 
-struct TcProgram {
-    TcTerms *terms;
-    TcSpelling spellings;
-    TcStoredRule *rule; size_t rules, rule_cap;
-    uint32_t *term;     size_t terms_len, term_cap;   /* every rule's terms            */
-    uint64_t *check;    size_t checks_len, check_cap; /* 4 words a check: kind, left, right, count */
-    char *name;         size_t name_len, name_cap;    /* rule names, NUL-terminated    */
-    uint32_t *atom;     size_t atoms, atom_cap;       /* the initial state            */
-    uint32_t *halt;     size_t halts, halt_cap;       /* atoms a state ends at        */
-    TcContextPort *port; size_t ports, port_cap;
-    /* The declarations of one operation: a slot holds the last declaration with its hash + 1, a link the
-     * one before it. There are as many links as slots, and always more than declarations. */
-    uint32_t *port_slot, *port_link; size_t port_slots;
-    uint32_t *constructor_slot, *constructor_link; size_t constructor_slots;
-    TcCollectionLaw *collection; size_t collections;
-    TcConstructor *constructor; size_t constructors, constructor_cap;
-    TcNormCancel *norm_cancel; size_t norm_cancels;
-    TcNormCarrier *norm_carrier; size_t norm_carriers;
-    TcTerm *relation; size_t relations, relation_cap;
-    TcCancellation cancellation;
-    TcTerm object_signature;
-    uint32_t declarations;
-    TcTermFacts facts;                               /* found out by its questions    */
-    bool contextual;
-    bool equations;
-    TcRuleIndex index;                               /* its rules by their left sides */
-    FlatPlan *prepared; size_t prepared_count;      /* immutable rule-prefix plans  */
-    uint32_t *plan;     size_t plan_len, plan_cap;    /* its rules' join plans (tcalc_plan.c),
-                                                         made when first explored     */
-};
-
 TcProgram *tc_program_new(TcTerms *terms) {
     TcProgram *p = calloc(1, sizeof *p);
     if (!p) return NULL;
@@ -1063,7 +1032,10 @@ static bool norm_head_valid(const TcTerms *t, TcTerm head) {
 }
 
 TcDecision tc_program_add_norm_cancel(TcProgram *p, TcNormCancel law) {
-    if (!p || p->terms->digits) return TC_DECIDED_DECLINED;
+    if (!p || !law.outer || !law.inner) return TC_DECIDED_DECLINED;
+    if (inverse_head(p->terms, law.outer) == law.inner) return TC_DECIDED_ADMITTED;
+    if (p->terms->digits || law.outer == p->terms->quote_head || law.outer == p->terms->drop_head ||
+        law.inner == p->terms->quote_head || law.inner == p->terms->drop_head) return TC_DECIDED_DECLINED;
     if (!norm_head_valid(p->terms, law.outer) || !norm_head_valid(p->terms, law.inner) || law.outer == law.inner)
         return TC_DECIDED_DECLINED;
     if (program_has_norm_head(p, law.outer)) return TC_DECIDED_DECLINED;
@@ -1080,7 +1052,8 @@ TcDecision tc_program_add_norm_cancel(TcProgram *p, TcNormCancel law) {
 
 TcDecision tc_program_add_norm_carrier(TcProgram *p, TcNormCarrier law) {
     if (!p || p->terms->digits) return TC_DECIDED_DECLINED;
-    if (!norm_head_valid(p->terms, law.head) ||
+    if (law.head == p->terms->quote_head || law.head == p->terms->drop_head ||
+        !norm_head_valid(p->terms, law.head) ||
         (law.kind != TC_BAG && law.kind != TC_SET && law.kind != TC_VECTOR))
         return TC_DECIDED_DECLINED;
     if (law.open && (!law.flatten || law.kind == TC_VECTOR))
@@ -1393,7 +1366,7 @@ const char *tc_rule_refusal(const TcTerms *t, const TcRule *r, uint32_t *check, 
             continue; /* trial unification undoes these locals */
         else if (!locals_bound(t, c.left, bound, r->locals, false, local) ||
                  !locals_bound(t, c.right, bound, r->locals, false, local))
-            why = "a guard reads a variable that no take or read pattern of its rule binds";
+            why = "a guard reads a variable that no take or read pattern of its transform binds";
     }
     free(bound);
     if (!why) *check = UINT32_MAX;
@@ -2108,7 +2081,7 @@ static TcTerm tc_normalize_term(TcTerms *t, TcTerm root, TcSpelling *sp_io) {
         TcTerm head = out.place[base];
         TcNormEntry e = {0};
         if (!find_norm_entry(t, head, &e)) {
-            res = changed ? expression(t, out.place + base, len) : orig;
+            res = changed ? tc_expression(t, out.place + base, len) : orig;
             if (!res) { ok = false; break; }
             res_sp = want_sp && out_sp.place && tc_has_binding(t, res) ?
                 tc_spell_like(t, res, orig_sp, out_sp.place + base, len) : 0;
@@ -2248,18 +2221,18 @@ static TcDecision norm_check_subterms(const TcProgram *p, TcTerm root, bool chec
         TcTerm head = tc_read_item(t, n.start);
         TcKind hk = tc_kind(t, head);
         if (check_var_head && (hk == TC_LOCAL || hk == TC_UNKNOWN)) {
-            norm_why_text(why, why_size, "rule pattern must not have a dynamic variable head when normalization laws are active");
+            norm_why_text(why, why_size, "transform pattern must not have a dynamic variable head when normalization laws are active");
             status = TC_DECIDED_DECLINED;
             break;
         }
         if (check_var_head && tc_builtin_collection_kind(t, head) != TC_NOT_COLLECTION) {
-            norm_why_head(t, head, why, why_size, "rule pattern must not contain a builtin collection when normalization laws are active");
+            norm_why_head(t, head, why, why_size, "transform pattern must not contain a builtin collection when normalization laws are active");
             status = TC_DECIDED_DECLINED;
             break;
         }
         if (program_has_norm_head(p, head)) {
             norm_why_head(t, head, why, why_size, check_var_head ?
-                "rule pattern contains constructor with a normalization law" :
+                "transform pattern contains constructor with a normalization law" :
                 "normal-carrier unit must not contain constructor with a normalization law");
             status = TC_DECIDED_DECLINED;
             break;
@@ -2355,12 +2328,12 @@ TcDecision tc_program_check_normals(TcProgram *p, TcStore store, char *why, size
             open_idx = i;
         }
     }
-    /* 3. Strict Laws.Apart: no constructor may both cancel and be cancelled. */
+    /* The two reductions of a three-constructor overlap must agree. */
     for (size_t i = 0; i < p->norm_cancels; ++i) {
         TcNormCancel a = p->norm_cancel[i];
         for (size_t j = 0; j < p->norm_cancels; ++j) {
             TcNormCancel b = p->norm_cancel[j];
-            if (a.inner == b.outer) {
+            if (a.inner == b.outer && a.outer != b.inner) {
                 norm_why_head(p->terms, a.inner, why, why_size, "constructor both cancels and is cancelled");
                 return TC_DECIDED_DECLINED;
             }
@@ -2391,7 +2364,7 @@ TcDecision tc_program_check_normals(TcProgram *p, TcStore store, char *why, size
     for (size_t ri = 0; ri < p->rules; ++ri) {
         TcStoredRule r = p->rule[ri];
         if (r.tells > 0) {
-            norm_why_text(why, why_size, "rules with tell are not allowed when normalization laws are active");
+            norm_why_text(why, why_size, "transforms with tell are not allowed when normalization laws are active");
             return TC_DECIDED_DECLINED;
         }
         bool *bound = calloc(r.locals ? r.locals : 1, sizeof *bound);
@@ -2401,7 +2374,7 @@ TcDecision tc_program_check_normals(TcProgram *p, TcStore store, char *why, size
         for (uint32_t k = 0; st == TC_DECIDED_ADMITTED && k < r.takes + r.reads; ++k) {
             TcTerm pat = p->term[r.terms + k];
             if (open_c.open && open_c.unit && pat == open_c.unit) {
-                norm_why_text(why, why_size, "rule pattern must not match the unit of an open normal-carrier");
+                norm_why_text(why, why_size, "transform pattern must not match the unit of an open normal-carrier");
                 st = TC_DECIDED_DECLINED;
                 break;
             }

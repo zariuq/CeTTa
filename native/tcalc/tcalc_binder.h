@@ -13,7 +13,11 @@ typedef enum {
     TC_BINDER_APPLY = -4,
     TC_BINDER_BUILD_APPLY = -5,
     TC_BINDER_BUILD_FRESH = -6,
-    TC_BINDER_TEXT = -7
+    TC_BINDER_TEXT = -7,
+    /* These unary forms introduce no parameter. Their marks cannot be
+     * supplied as the head field of an ordinary application. */
+    TC_QUOTE = -8,
+    TC_ACTIVATE = -9
 } TcBinderTag;
 
 TcSpelling tc_spelling(const TcTerms *terms, TcTerm term);

@@ -35,7 +35,7 @@
 (= (start-churn $k) (churn (enqueue 0 (queue () () 0)) $k 0))
 !(start-churn 200)
 
-; foldl calls the step itself, so an error the step raises is raised.
+; foldl calls its step directly, so an error raised in a step is the fold's.
 (= (divide $item $acc) (/ $acc $item))
 (= (fold-divide $l) (foldl divide $l 60))
 !(collapse (fold-divide (2 3)))

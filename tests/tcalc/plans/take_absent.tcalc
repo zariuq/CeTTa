@@ -2,4 +2,4 @@
 ; atoms by the probe of its check, keyed by the token the take binds, and is
 ; decided as soon as the take is met.
 (step one)
-(rule move (take (at $p)) (read (edge $p $q)) (absent (blocked $p)) (make (at $q)))
+(transform move (take (at $p)) (read (edge $p $q)) (absent (blocked $p)) (make (at $q)))

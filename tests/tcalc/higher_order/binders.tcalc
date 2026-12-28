@@ -7,36 +7,36 @@
 (Compare (x. x) (y. Constant))
 (Uses (x. (@apply double x)) double)
 
-(rule nonlinear
+(transform nonlinear
   (take (Compare $f $f))
   (make Identical))
 
-(rule permute
+(transform permute
   (take (Request (a. (b. (@apply $f b a)))))
   (make (Answer (@apply $f Left Right))))
 
-(rule escape
+(transform escape
   (take (Request (a. (b. $f))))
   (make Incorrect))
 
-(rule quote-body
+(transform quote-body
   (take (Text (x. (@text $body))))
   (make (Copied (y. (@text $body)))))
 
-(rule quote-escape
+(transform quote-escape
   (take (Text (x. (@text $body))))
   (make (Incorrect $body)))
 
 ; Only @text copies the body under another binder: a bare unknown captures nothing.
-(rule quote-capture
+(transform quote-capture
   (take (Text (x. (@text $body))))
   (make (Incorrect (y. $body))))
 
 ; One function, applied under a binder and standing alone.
-(rule function
+(transform function
   (take (Uses (x. (@apply $f x)) $f))
   (make (Function $f)))
 
-(rule exposed-head
+(transform exposed-head
   (take (Seed))
   (make Normalized))

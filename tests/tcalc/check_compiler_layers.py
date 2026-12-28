@@ -2,12 +2,14 @@
 """Check public import boundaries and the scoped operations shared by both compilers."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+HE_WRAPPER = Path(__file__).resolve().with_name("he_engine.py")
 
 # Each component uses its own layer and the ones below it. Reading a module
 # interleaves scope, presentation and formation, and a question about a family
@@ -191,6 +193,13 @@ FAMILY = (
 )
 
 DEMAND = (
+    # Beta has one coverage obligation. Building its check must keep each
+    # generated transform inert even when the host can execute that head.
+    ('(let (gslt:language $lang) (gslt:read-module-in by-kind '
+     '"tests/tcalc/modules/control/CallByValue.module" "" LNil) '
+     '(case (gslt:run-checks LNil $lang) '
+     '(((Checks LNil (LCons (vpeak "Beta" "" "Term" $point) LNil) LNil LNil) True) ($_ False))))',
+     'True'),
     ('(gslt:var-depths 0 (lambda none (subst (fvar "a") '
      '(coll vec (LCons (fvar "b") LNil) (some "c")))))',
      '(LCons ("a" 1) (LCons ("b" 2) (LCons ("c" 2) LNil)))'),
@@ -248,10 +257,14 @@ def slot_cases():
 def check(binary, lang, flags, module, tests, *, also=()):
     imports = [f'!(import! &self {name})' for name in (module, *also)]
     code = [*imports, *('!' + call for call, _ in tests)]
-    output = subprocess.run([binary, "--lang", lang, *flags, "-e", "\n".join(code)], cwd=ROOT,
+    # The HE wrapper accepts PeTTa spelling and normalizes HE's answers.
+    # An explicit --lang he bypasses that conversion and its call log.
+    wrapped = binary == HE_WRAPPER
+    command = [binary] if wrapped else [binary, "--lang", lang]
+    output = subprocess.run([*command, *flags, "-e", "\n".join(code)], cwd=ROOT,
                             check=True, capture_output=True, text=True)
     expected = [v for _, v in tests]
-    if lang == "he":
+    if lang == "he" and not wrapped:
         expected = ["[()]"] * len(imports) + ["[" + v + "]" for v in expected]
     else:
         expected = ["true"] * len(imports) + [v.replace('False', 'false').replace('True', 'true') for v in expected]
@@ -487,13 +500,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
     parser.add_argument("work", type=Path, nargs="?")
-    binary = parser.parse_args().cetta.resolve(strict=True)
+    requested = parser.parse_args().cetta.resolve(strict=True)
+    # Live transaction imports and the independent PeTTa comparison
+    # always belong to PeTTa, even in a run driven by the HE wrapper.
+    native = Path(os.environ["CETTA_ENGINE"]).resolve(strict=True) if requested == HE_WRAPPER else requested
     modules = sorted((ROOT / "lib").glob("tcalc_gslt*.metta"))
     check_dependencies(modules)
     for name in ("tcalc_gslt", "tcalc_gslt_read", "tcalc_gslt_transform", "tcalc_gslt_family"):
         if ROOT / "lib" / (name + ".metta") not in modules:
             raise FileNotFoundError(name)
     for lang in ("he", "petta"):
+        binary = requested if lang == "he" else native
         for flags in ([], ["--profile","extended"]):
             check(binary, lang, flags, "(library lib_ast)", BINDING)
             # Duplicate registrations turn one answer into two in HE.
@@ -524,7 +541,7 @@ def main():
                     tests += FAMILY
                 check(binary, lang, flags, f'"lib/{path.name}"', tests)
             print(lang, flags, len(selected), "imports and scoped compiler operations passed", flush=True)
-    check_programs(binary)
+    check_programs(native)
 
 
 if __name__ == "__main__":

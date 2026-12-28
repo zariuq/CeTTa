@@ -1548,11 +1548,13 @@
 (= (gslt:receipt-with-bodies (LCons $definition $rest) $body)
    (gslt:tagged with-lemmas (LCons $definition (gslt:append $rest (LCons $body LNil)))))
 
+; A replay that a limit has ended names the limit behind its verdict.
 (= (gslt:receipt-result $items)
    (case $items
      (((LCons (parameter $name assumed) $rest) (gslt:receipt-result $rest))
       ((LCons (parameter $name checked) $rest) (gslt:receipt-result $rest))
       ((LCons (lemma $name checked) $rest) (gslt:receipt-result $rest))
+      ((LCons $verdict (LCons (limit $which) LNil)) (gslt:list-to-tuple (LCons $verdict LNil)))
       ($other (gslt:list-to-tuple $other)))))
 
 (= (gslt:read-derivation-receipt $map $program $receipt $profile)

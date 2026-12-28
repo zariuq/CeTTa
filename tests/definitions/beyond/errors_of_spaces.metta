@@ -1,0 +1,16 @@
+; What is added to a space has to be known, and of a rewrite that is removed the function, too.  A space is a word or a
+; handle.  An error of the call of a value has no result.
+(= (kept $x) (was $x))
+(a 1)
+!(collapse (let $f add-atom ($f &self $u)))
+!(collapse (let $f remove-atom ($f &self $u)))
+!(collapse (let $f remove-atom ($f &self (quote (= $c $b)))))
+!(collapse (let $f remove-atom ($f &self (quote (= ($g $x) $b)))))
+!(collapse (let $f remove-atom ($f &self (quote (= word $b)))))
+!(kept 1)
+!(collapse (let $f match ($f 5 (a $x) $x)))
+!(collapse (let $f add-atom ($f "text" (quote (a 1)))))
+!(collapse (let $f match ($f &self (a $x) $x)))
+!(println! before)
+!(add-atom (a list) (a 1))
+!(println! unreached)

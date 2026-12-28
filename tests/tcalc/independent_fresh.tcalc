@@ -5,5 +5,5 @@
 ; looked up.
 (p a)
 (q b)
-(rule mint (take (p $x)) (make (r $x $fresh)))
-(rule move (take (q $y)) (make (t $y)))
+(transform mint (take (p $x)) (make (r $x $fresh)))
+(transform move (take (q $y)) (make (t $y)))

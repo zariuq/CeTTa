@@ -73,7 +73,7 @@ Module ScopedPremises {
       FirstRule : if "Split"(x) ~> "Pair"("Box"(^v.y),y) then "First"(x) ~> y;
       SecondRule : if "Swap"(x) ~> "Pair"(y,"Box"(^v.y)) then "Second"(x) ~> y;
       ProbeAny : "Probe"(z) ~> "Yes";
-      ReadOutside : if "Probe"(x) ~> "Yes" then "Box"(^v."Request"(x)) ~> "Box"(^w."Yes");
+      ReadOutside(x:Term): if "Probe"(x) ~> "Yes" then "Box"(^v."Request"(x)) ~> "Box"(^w."Yes");
     }
   }
   theory ScopedPremises()

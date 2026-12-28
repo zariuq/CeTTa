@@ -106,9 +106,9 @@ def replay(r):
 !(wave:cover (quote ((Action apply () skip ()))) ())
 !(wave:replay &u &u (quote (Separates 1 bogus)))
 !(wave:outcomes (quote (Requires x (Transform ((step one)
-      (rule r (take (A)) (absent (B)) (make (Returned task 1 value)))) (observe Returned)))))
+      (transform r (take (A)) (absent (B)) (make (Returned task 1 value)))) (observe Returned)))))
 !(wave:outcomes (quote (Requires x (Transform ((step one)
-      (rule r (take (A)) (read (B)) (make (Extra) (Returned task 1 value)))) (observe Returned)))))
+      (transform r (take (A)) (read (B)) (make (Extra) (Returned task 1 value)))) (observe Returned)))))
 !(wave:run (quote ((+ 3 4))) () (quote (Action test () () ((+ 1 4)))))
 """, *["False"] * 8, "True", "(Outside actions)", "(Outside actions)", "False",
             "(Outside rule)", "(Outside rule)", "(Reported test ((+ 1 4) (+ 3 4)))",

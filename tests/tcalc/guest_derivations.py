@@ -271,7 +271,7 @@ def proposal_program(program):
     if None in heads:
         heads = {None: 0}
     modes = {h: "call/" + quote(json.loads(h), safe="") if h is not None else "propose" for h in heads}
-    lines = ["(store set)", "(native-binder lam)"]
+    lines = ["(space set)", "(native-binder lam)"]
     for mode in modes.values():
         lines.append(f"(mode {mode} (in $type $subject) (out $answer $proof))")
 

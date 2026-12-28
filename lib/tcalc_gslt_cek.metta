@@ -18,7 +18,7 @@
 ; (target (term "\"CekDone_<SORT>\"(V)")), while (target (term "STATE"))
 ; observes arbitrary CekState terms directly.
 !(import! &self "tcalc_gslt_observe.metta")
-!(import! &self "tcalc_gslt_dispatch.metta")
+!(import! &self "tcalc_gslt_cases.metta")
 !(import! &self "gslt/execution/cek_equality.metta")
 !(import! &self "gslt/execution/cek_premises.metta")
 !(import! &self "gslt/execution/cek.metta")

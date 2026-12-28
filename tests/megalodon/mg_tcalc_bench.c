@@ -342,22 +342,22 @@ static TcTerm encode_theory_prefix(TcTerms *terms, Syms *s, const MgTheory *th, 
  * of a .mg file in ONE tc_explore (delta_run) saturation. */
 static const char SESSION_CHAIN_RULES[] =
     "\n"
-    "(rule SESS-SEL-P-ASK (read (sess.state $k $t) (sess.sel-param $k $n $a)) (make (demand (thy.select-param $t $n $a))))\n"
-    "(rule SESS-SEL-P-STEP (read (sess.state $k $t) (sess.sel-param $k $n $a) (value (thy.select-param $t $n $a) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
-    "(rule SESS-SEL-K-ASK (read (sess.state $k $t) (sess.sel-known $k $n $p)) (make (demand (thy.select-known $t $n $p))))\n"
-    "(rule SESS-SEL-K-STEP (read (sess.state $k $t) (sess.sel-known $k $n $p) (value (thy.select-known $t $n $p) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
-    "(rule SESS-PARAM-ASK (read (sess.state $k $t) (sess.param $k $n $a)) (make (demand (thy.admit-param $t $n $a))))\n"
-    "(rule SESS-PARAM-STEP (read (sess.state $k $t) (sess.param $k $n $a) (value (thy.admit-param $t $n $a) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
-    "(rule SESS-DEF-ASK (read (sess.state $k $t) (sess.def $k $n $a $b)) (make (demand (thy.admit-def $t $n $a $b))))\n"
-    "(rule SESS-DEF-STEP (read (sess.state $k $t) (sess.def $k $n $a $b) (value (thy.admit-def $t $n $a $b) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
-    "(rule SESS-AXIOM-ASK (read (sess.state $k $t) (sess.axiom $k $n $p)) (make (demand (thy.admit-axiom $t $n $p))))\n"
-    "(rule SESS-AXIOM-STEP (read (sess.state $k $t) (sess.axiom $k $n $p) (value (thy.admit-axiom $t $n $p) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
-    "(rule SESS-HOLE-ASK (read (sess.state $k $t) (sess.hole $k $n $p)) (make (demand (thy.admit-hole $t $n $p))))\n"
-    "(rule SESS-HOLE-STEP (read (sess.state $k $t) (sess.hole $k $n $p) (value (thy.admit-hole $t $n $p) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
-    "(rule SESS-FILL-ASK (read (sess.state $k $t) (sess.fill $k $n $e)) (make (demand (thy.fill-hole $t $n $e))))\n"
-    "(rule SESS-FILL-STEP (read (sess.state $k $t) (sess.fill $k $n $e) (value (thy.fill-hole $t $n $e) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
-    "(rule SESS-THM-ASK (read (sess.state $k $t) (sess.thm $k $n $p $e)) (make (demand (thy.admit-thm $t $n $p $e))))\n"
-    "(rule SESS-THM-STEP (read (sess.state $k $t) (sess.thm $k $n $p $e) (value (thy.admit-thm $t $n $p $e) $t2)) (make (sess.state (nat.s $k) $t2)))\n";
+    "(transform SESS-SEL-P-ASK (read (sess.state $k $t) (sess.sel-param $k $n $a)) (make (demand (thy.select-param $t $n $a))))\n"
+    "(transform SESS-SEL-P-STEP (read (sess.state $k $t) (sess.sel-param $k $n $a) (value (thy.select-param $t $n $a) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
+    "(transform SESS-SEL-K-ASK (read (sess.state $k $t) (sess.sel-known $k $n $p)) (make (demand (thy.select-known $t $n $p))))\n"
+    "(transform SESS-SEL-K-STEP (read (sess.state $k $t) (sess.sel-known $k $n $p) (value (thy.select-known $t $n $p) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
+    "(transform SESS-PARAM-ASK (read (sess.state $k $t) (sess.param $k $n $a)) (make (demand (thy.admit-param $t $n $a))))\n"
+    "(transform SESS-PARAM-STEP (read (sess.state $k $t) (sess.param $k $n $a) (value (thy.admit-param $t $n $a) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
+    "(transform SESS-DEF-ASK (read (sess.state $k $t) (sess.def $k $n $a $b)) (make (demand (thy.admit-def $t $n $a $b))))\n"
+    "(transform SESS-DEF-STEP (read (sess.state $k $t) (sess.def $k $n $a $b) (value (thy.admit-def $t $n $a $b) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
+    "(transform SESS-AXIOM-ASK (read (sess.state $k $t) (sess.axiom $k $n $p)) (make (demand (thy.admit-axiom $t $n $p))))\n"
+    "(transform SESS-AXIOM-STEP (read (sess.state $k $t) (sess.axiom $k $n $p) (value (thy.admit-axiom $t $n $p) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
+    "(transform SESS-HOLE-ASK (read (sess.state $k $t) (sess.hole $k $n $p)) (make (demand (thy.admit-hole $t $n $p))))\n"
+    "(transform SESS-HOLE-STEP (read (sess.state $k $t) (sess.hole $k $n $p) (value (thy.admit-hole $t $n $p) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
+    "(transform SESS-FILL-ASK (read (sess.state $k $t) (sess.fill $k $n $e)) (make (demand (thy.fill-hole $t $n $e))))\n"
+    "(transform SESS-FILL-STEP (read (sess.state $k $t) (sess.fill $k $n $e) (value (thy.fill-hole $t $n $e) $t2)) (make (sess.state (nat.s $k) $t2)))\n"
+    "(transform SESS-THM-ASK (read (sess.state $k $t) (sess.thm $k $n $p $e)) (make (demand (thy.admit-thm $t $n $p $e))))\n"
+    "(transform SESS-THM-STEP (read (sess.state $k $t) (sess.thm $k $n $p $e) (value (thy.admit-thm $t $n $p $e) $t2)) (make (sess.state (nat.s $k) $t2)))\n";
 
 static TcInterpretation default_how(uint64_t budget, TcShortcuts sc) {
     return (TcInterpretation){

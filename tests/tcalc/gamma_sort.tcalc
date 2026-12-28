@@ -13,5 +13,5 @@
 (less two three)
 (less two four)
 (less three four)
-(rule swap (take (at $i $x) (at $j $y)) (read (less $i $j) (less $y $x))
+(transform swap (take (at $i $x) (at $j $y)) (read (less $i $j) (less $y $x))
   (make (at $i $y) (at $j $x)))

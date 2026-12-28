@@ -1,11 +1,12 @@
 /* Observations of an admitted history. The 64-bit hashes preserve
  * the established Lean export format. They are display values only.
  * Proof checking and comparison use exact terms and declaration data. */
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "lean_kernel.h"
 #include "string_ops.h"
 #include "unicode_category15.h"
 #include "utf8.h"
+#include "native/open_memstream_v1.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -429,8 +430,8 @@ LeanVerdict lean_history_check(LeanHistory *h, FILE *input, bool extend, LeanObs
     if (verdict != LEAN_ACCEPT) {
         out->attempted = lean_history_name(h, h->size);
         out->reason = k->reason;
-    } else if (!lean_history_lookup(h, NULL, &out->root) ||
-               !lean_history_axioms(h, NULL, &out->axioms, &out->naxioms)) {
+    } else if (h->size && (!lean_history_lookup(h, NULL, &out->root) ||
+                           !lean_history_axioms(h, NULL, &out->axioms, &out->naxioms))) {
         verdict = LEAN_RESOURCE;
         out->reason = "declaration observations";
     }
@@ -542,7 +543,7 @@ char *lean_history_explain(LeanHistory *h, const char *root, bool last_input, Le
     }
     char *text = NULL;
     size_t length = 0;
-    FILE *f = open_memstream(&text, &length);
+    FILE *f = cetta_open_memstream_v1(&text, &length, NULL);
     if (f) {
         fprintf(f, "{\"verdict\":\"%s\",\"line\":%zu,\"checked\":%zu,\"proofs\":%" PRIu64
                 ",\"reason\":", names[verdict], k->line, k->checked, k->proofs);

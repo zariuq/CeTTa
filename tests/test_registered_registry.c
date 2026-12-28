@@ -135,6 +135,37 @@ static void state_numeric_interop(Arena *arena) {
     puts("PASS: numbered and spelled state keys share replacement and lookup");
 }
 
+static void state_empty_list(Arena *arena) {
+    Registry registry;
+    registry_init(&registry);
+    Atom *list = atom_unit(arena);
+    Atom *word = atom_symbol_data(arena, "()");
+    Atom *other = atom_expr(arena, &word, 1u);
+    assert(!registry_state_revision(&registry, list));
+    assert(registry_state_set_symbol(&registry, list, atom_int(arena, 101)));
+    assert(registry_state_set_symbol(&registry, word, atom_int(arena, 202)));
+    assert(!registry_state_set_symbol(&registry, other, list));
+    assert(registry_state_count(&registry) == 2);
+    assert(!registry_state_lookup(&registry, SYMBOL_ID_NONE));
+    assert(!registry_state_lookup_symbol(&registry, other));
+    assert(registry_state_lookup_symbol(&registry, list)->ground.ival == 101);
+    for (unsigned i = 0; i < 32; ++i) {
+        char bytes[32];
+        int n = snprintf(bytes, sizeof(bytes), "reallocate-state-%u", i);
+        assert(registry_state_set_symbol(&registry, atom_symbol_data_n(arena, bytes, n), list));
+    }
+    assert(registry_state_set_symbol(&registry, atom_unit(arena), atom_int(arena, 303)));
+    assert(registry_state_revision(&registry, list) == 2);
+    assert(registry_state_revision(&registry, word) == 1);
+    assert(registry_state_lookup_symbol(&registry, word)->ground.ival == 202);
+    Atom *key = NULL, *value = NULL;
+    assert(registry_state_entry(&registry, 0, arena, &key, &value));
+    assert(atom_eq(key, list) && value->ground.ival == 303);
+    assert(registry_state_count(&registry) == 34);
+    registry_free(&registry);
+    puts("PASS: empty list and same-spelled word keep separate state and revisions");
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols);
@@ -147,6 +178,7 @@ int main(void) {
     registry_keys(&arena);
     registry_churn(&arena, &symbols);
     state_names(&arena, &symbols);
+    state_empty_list(&arena);
     state_numeric_interop(&arena);
     arena_free(&arena);
     symbol_table_free(&symbols);

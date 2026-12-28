@@ -18,44 +18,94 @@ Build a definition and run a program on it:
   sh tools/definition_build.sh langdef/definitions/PeTTa.module runtime/definitions/petta ./cetta
   ./cetta --lang petta --print-syntax atoms program.metta | runtime/definitions/petta/run -
 
-A definition says where it ends. A query that needs something it does not
-state, such as import!, is reported as open, with the reason. It is never
-answered by guessing.
+An import! query stays open in the top-level PeTTa.module. The
+higher-order definition below can resolve a literal import when it has a
+lookup result from the source directory. Both definitions report the
+reason when a query stays open.
 
 PeTTa in a notation of its own
 ------------------------------
 
-langdef/definitions/ho/PeTTa.module says what PeTTa does in fewer than three
-hundred clauses, written in the notation that its own terms declare. Nothing runs
-it but the calculus of docs/tcalc.md. This is the clause for let:
+langdef/definitions/ho/PeTTa.module says what PeTTa does, in the notation that
+its own terms declare. What it shares with other languages of the family, atoms,
+spaces, and processes that match, add and make equal, stands in MeTTa.module
+beside it. The calculus in docs/tcalc.md runs both definitions. Its clause for
+let reads
 
-  W ⊢ v <- let :: a :: e :: b :: (). ?k[v]  ↦  u <- a. v <- e. u = v. v <- b. ?k[v]
+  W ⊢ let :: a :: e :: b :: () gives c. p
+    ↦  new u. new v. later {q. u = v. q} a gives u. e gives v. b gives c. p
 
-In the world W, to go on with each value v of (let a e b) is to take each value
-u of the pattern a and each value v of e, to make them equal, and to go on with
-each value of b. A program is a space of atoms, a call is a match with the atoms
-(= A B) in it, and a variable is a name whose binding is its substitution. State
-cells, output and the answers of a program are atoms in spaces of their own. What
-can be written in PeTTa stands in PeTTa.prelude.metta beside it: lists, truth
-values, output, cells, new spaces.
+In the world W, the value of (let a e b) has the place c, and p comes after it.
+Let u be the value of the pattern a, v the value of e, and c the value of b. All
+three are read first, so that what is known of a value meets its place at once,
+an atom in which the results of calls are new variables. Then u and v are made
+equal, and then the calls are done, in this order. So
+
+  (let (p 1) (pair (get-state no-such-cell) 1) yes)
+
+has no result, since p never meets pair, and nobody asks for the cell.
+
+A program is a space of atoms, a call is a match with the atoms (= A B) in it,
+and a variable is a name whose binding is its substitution. State cells, output
+and the answers of a program are atoms in spaces of their own. What can be
+written in PeTTa stands in PeTTa.prelude.metta beside it: lists, truth values,
+output, cells, new spaces.
 
   python3 tests/tcalc/check_petta_definition.py ./cetta WORK
 
-runs the programs of tests/definitions/petta, beyond and open/petta by the
-definition and by the engine, compares the answers, the output and the end of each
-query, and replays the derivations. --generated N takes N generated programs as
-well. --every-clause takes away one clause at a time, which some program must
-notice.
+runs the programs of tests/definitions/petta, beyond, beyond/open and open/petta
+by the definition and by the engine, compares the answers, the output and the
+end of each query, and requires agreement on every authored program. It then
+derives so many of the agreed programs, the short ones first, that each clause
+which an answer rests on is replayed once. --generated N takes N generated
+programs as well (combining PeTTa.forms.metta and ho/PeTTa.forms.metta).
+--every-clause takes away one clause at a time, which some program must notice.
 
-A program that needs what the definition does not state has no derivation: numbers
-with a fraction, import!, the order of two different words, a declared type with a
-variable, and the functions that the prelude lists as (unstated! NAME ...). Without
-that list a function that is missing here would be taken for data.
+The definition compares words by their UTF-8 bytes and keeps the binders of a
+declared type across its inputs and result. For example, a repeated type variable
+can admit a pair of numbers and reject a number paired with a string. A function
+registered without a callable arity can return a partial application. An entry
+in (unstated! NAME ...) leaves the question open.
 
-In one respect the definition is not PeTTa yet. PeTTa joins the pattern of a let
-with what its value is known to be before it evaluates the value; the definition
-evaluates first. So (let (p 1) (pair (get-state no-such-cell) 1) yes) is an error by
-the definition, and has no result in PeTTa, where p never meets pair.
+An import receives a lookup result relative to the importing source. A missing
+file stops evaluation. Without a lookup result the definition cannot decide
+that the file is missing. Library requests have their own lookups. The driver
+supplies the forms of each available file. The definition determines when to
+enter it, what to publish and whether it has already run.
+
+BinaryFloat.module supplies binary64 addition to both languages. In a mixed
+sum the integer is rounded to binary64 first. The rules round ties to even
+and preserve negative zero when adding two negative zeros. HE returns an
+infinity on overflow and PeTTa stops. Other floating operations can remain
+open. The comparison includes both arithmetic and refusal controls. To run
+those controls alongside an explicit selection of files, use --float-controls.
+
+HE in a notation of its own
+---------------------------
+
+langdef/definitions/ho/HE.module says what HE does on top of the same shared
+MeTTa.module, with HE's own library types and definitions in HE.prelude.metta
+beside it. Types decide what is evaluated: a call goes by the first type of its
+head that describes it, an Atom input passes as written, Empty is no result, and
+errors are atoms that become results only when no non-error result is produced
+and stop the remaining queries of a program.
+
+  python3 tests/tcalc/check_he_definition.py ./cetta WORK --he-reference HE_METTA
+
+runs the programs of tests/definitions/he, beyond/he, beyond/he/open and open/he
+by the definition and by the HE reference executable (which may also be supplied
+via the HE_METTA_BIN environment variable), compares answers (omitting Empty and
+matching unstated error messages), printed output and early error termination,
+requires agreement on each authored fixture, and replays a clause-covering set of
+derivations. --generated N generates HE programs from HE.forms.metta, and
+--every-clause removes one clause at a time.
+
+A match against &self sees both the program and the public standard library.
+For example, one conjunction can read a locally declared type and the library
+declaration of Error. The execution prelude remains private. The comparison
+reads the library source from lib/src/metta/runner/stdlib/stdlib.metta at
+HE revision dba95a17. Set CETTA_HE_ROOT to the local repository, or supply
+that file with --he-library. Each row keeps its own binders and multiplicity.
 
 Comparison with the engine
 --------------------------

@@ -197,7 +197,7 @@
                      (LCons (make (settling (var 0) (var 0))) LNil)))))
           ($value (gslt:rule-text (tcrule occ-value (LCons (read (settling (var 0) (ap $done (cell (var 1) nil))))
                      (LCons (make (occ-value (var 0) (var 1))) LNil))))))
-     (gslt:formatted "(store set)\n(step every)\n{}\n{}\n{}\n{}\n{}\n{}"
+     (gslt:formatted "(space set)\n(step every)\n{}\n{}\n{}\n{}\n{}\n{}"
        ((occ:budget-text $work) $seed $value $rules $facts (occ:seeds $front)))))
 (= (occ:table $done $rules $facts $front $work)
    (let* (($text (occ:program $done $rules $facts $front $work))

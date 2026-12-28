@@ -75,9 +75,12 @@
 
 #include "abt.h"
 #include "eval.h"
+#include "fair_work_pool.h"
 #include "fallible_alloc.h"
+#include "library.h"
 #include "match.h"
 #include "parallel_executor.h"
+#include "sharded_rendezvous.h"
 #include "stats.h"
 #include "state_cell.h"
 #include "runner.h"
@@ -303,40 +306,26 @@ typedef struct {
  * supply it ran with.  While it is queued, its supply is the queue's. */
 typedef struct RhoTask RhoTask;
 struct RhoTask {
+    CettaRendezvousNode link; /* in a bucket's queue, or among the stuck */
     RhoTaskRegion *region;
     Atom *proc;
     RhoView view;
     RhoAsyncEndpointKind kind;
-    RhoTask *next;            /* in a bucket's queue, or among the stuck */
     CettaNameSupply supply;
     bool holds_supply;
 };
 
-typedef struct RhoChannelBucket RhoChannelBucket;
-struct RhoChannelBucket {
-    Atom *channel;        /* the channel, copied into the table's arena */
-    uint64_t hash;
-    pthread_mutex_t mutex;
-    RhoTask *send_head;
-    RhoTask *send_tail;
-    RhoTask *recv_head;
-    RhoTask *recv_tail;
-    RhoChannelBucket *next;
-};
-
-typedef struct {
-    pthread_mutex_t mutex;
-    RhoChannelBucket *head;
-    Arena arena;          /* the buckets' channels */
-} RhoChannelTable;
-
-/* What one worker of a threaded run keeps across its tasks: released
- * regions at hand, and the task ends it has not yet counted in the run's. */
-typedef struct {
+/* What one worker of a threaded run keeps privately for region reuse across
+ * its tasks, isolated on its own cache line. */
+typedef struct __attribute__((aligned(64))) {
+    uint32_t worker_index;
     RhoTaskRegion *stock;
     uint32_t stock_len;
     uint32_t ends;
-} RhoAsyncWorkerState;
+} RhoAsyncWorkerLocal;
+
+_Static_assert(sizeof(RhoAsyncWorkerLocal) % 64u == 0u,
+               "RhoAsyncWorkerLocal must be a multiple of cache line size");
 
 typedef struct RhoAsyncExecutor RhoAsyncExecutor;
 
@@ -345,11 +334,12 @@ struct RhoAsyncExecutor {
     RhoRuntimeProfile profile;
     const RhocalcEvalContext *eval_context;
     CettaParallelExecutor parallel;
-    RhoChannelTable channels;
-    RhoTask *stuck;                 /* the tasks that can never run again */
+    CettaFairWorkPool pool;
+    CettaShardedRendezvous channels;
+    CettaRendezvousNode *stuck;     /* the tasks that can never run again */
     pthread_mutex_t stuck_mutex;
     RhoHeadAtoms heads;
-    RhoAsyncWorkerState *workers;
+    RhoAsyncWorkerLocal *worker_locals;
     pthread_mutex_t region_mutex;
     RhoTaskRegion *region_pool;     /* released regions beyond the stocks */
     _Atomic uint64_t region_pool_len;
@@ -364,8 +354,6 @@ struct RhoAsyncExecutor {
     RhocalcThreadedTestHooks hooks;
     _Atomic uint64_t regions_made;
     _Atomic uint64_t regions_freed;
-    _Atomic uint32_t budget;
-    _Atomic uint32_t reductions_taken;
     _Atomic uint32_t branch_turn;
 };
 
@@ -386,6 +374,12 @@ static _Atomic uint64_t g_rhocalc_cost_wave_turn = 0u;
 /* ── Symbol interning and head dispatch ─────────────────────────────────── */
 
 static void rho_symbols_ensure(void) {
+    if (!g_symbols) {
+        g_rho_syms = (RhoSymbolIds){0};
+        g_rho_syms.ready = false;
+        g_rho_symbols_instance = 0u;
+        return;
+    }
     uint64_t instance = symbol_table_instance_id(g_symbols);
     if (g_rho_syms.ready && g_rho_symbols_instance == instance) return;
     g_rho_symbols_instance = instance;
@@ -414,6 +408,7 @@ static void rho_symbols_ensure(void) {
 
 static SymbolId rho_head_symbol_id(const char *head) {
     rho_symbols_ensure();
+    if (!g_rho_syms.ready) return SYMBOL_ID_NONE;
     if (strcmp(head, "rho:nil") == 0) return g_rho_syms.nil;
     if (strcmp(head, "rho:par") == 0) return g_rho_syms.par;
     if (strcmp(head, "rho:send") == 0) return g_rho_syms.send;
@@ -496,20 +491,50 @@ static bool rho_symbol_named(Atom *atom, const char *name) {
            strcmp(atom_name_cstr(atom), name) == 0;
 }
 
-static RhoView rho_view(Atom *atom) {
+static inline RhoView rho_view(Atom *atom) {
     RhoView view = {RHO_BAD, NULL, 0};
-    if (rho_symbol_named(atom, "rho:nil")) {
-        view.kind = RHO_NIL;
+    if (!atom) return view;
+    if (__builtin_expect(
+            !g_rho_async_worker_active &&
+                (!g_rho_syms.ready ||
+                 g_rho_symbols_instance != symbol_table_instance_id(g_symbols)),
+            0)) {
+        rho_symbols_ensure();
+    }
+    if (atom->kind == ATOM_SYMBOL) {
+        if (__builtin_expect(g_rho_syms.ready, 1)) {
+            if (atom_symbol_current_id(atom) == g_rho_syms.nil)
+                view.kind = RHO_NIL;
+        } else if (strcmp(atom_name_cstr(atom), "rho:nil") == 0) {
+            view.kind = RHO_NIL;
+        }
         return view;
     }
-    if (!atom || atom->kind != ATOM_EXPR || atom->expr.len == 0 ||
+    if (atom->kind != ATOM_EXPR || atom->expr.len == 0 ||
         atom->expr.elems[0]->kind != ATOM_SYMBOL) {
         return view;
     }
 
-    const char *head = atom_name_cstr(atom->expr.elems[0]);
     view.args = atom->expr.elems + 1;
     view.nargs = atom->expr.len - 1;
+    if (__builtin_expect(g_rho_syms.ready, 1)) {
+        SymbolId head = atom_symbol_current_id(atom->expr.elems[0]);
+        if (head == g_rho_syms.send) view.kind = RHO_SEND;
+        else if (head == g_rho_syms.recv) view.kind = RHO_RECV;
+        else if (head == g_rho_syms.par) view.kind = RHO_PAR;
+        else if (head == g_rho_syms.drop) view.kind = RHO_DROP;
+        else if (head == g_rho_syms.quote) view.kind = RHO_QUOTE;
+        else if (head == g_rho_syms.recv_persistent) {
+            view.kind = RHO_RECV_PERSISTENT;
+        }
+        else if (head == g_rho_syms.val) view.kind = RHO_VAL;
+        else if (head == g_rho_syms.eval_payload) {
+            view.kind = RHO_EVAL_PAYLOAD;
+        }
+        return view;
+    }
+
+    const char *head = atom_name_cstr(atom->expr.elems[0]);
     if (strcmp(head, "rho:par") == 0) view.kind = RHO_PAR;
     else if (strcmp(head, "rho:send") == 0) view.kind = RHO_SEND;
     else if (strcmp(head, "rho:recv") == 0) view.kind = RHO_RECV;
@@ -1831,6 +1856,19 @@ static int rho_name_order(Atom *a, Atom *b) {
 }
 
 static bool rho_names_equal(Atom *a, Atom *b) {
+    if (a == b) return true;
+    if (g_symbols && a && b && a->kind == ATOM_VAR && b->kind == ATOM_VAR &&
+        !a->name_key && !b->name_key) {
+        SymbolId id_a = atom_symbol_current_id(a);
+        SymbolId id_b = atom_symbol_current_id(b);
+        if (id_a != SYMBOL_ID_NONE && id_b != SYMBOL_ID_NONE) {
+            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_RHO_ORDER_VISIT);
+            if (!var_id_eq(a->var_id, b->var_id)) return false;
+            if (id_a == id_b) return true;
+            return strcmp(symbol_bytes(g_symbols, id_a),
+                          symbol_bytes(g_symbols, id_b)) == 0;
+        }
+    }
     return rho_name_order(a, b) == 0;
 }
 
@@ -2080,6 +2118,15 @@ static uint64_t rho_proc_hash(Atom *proc, RhoHashMemo *memo) {
 
 /* A name's hash, as an endpoint's channel. */
 static uint64_t rho_name_hash(Atom *name) {
+    if (name && name->kind == ATOM_VAR) {
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_RHO_HASH_VISIT);
+        const char *spelling = atom_name_cstr(name);
+        uint64_t h = RHO_HASH_FREE;
+        for (const char *p = spelling; *p; p++)
+            h = rho_hash_mix(h, (unsigned char)*p);
+        h = rho_hash_mix(h, name->var_id.base);
+        return rho_hash_mix(h, name->var_id.epoch.word);
+    }
     RhoHashEnv env = {0};
     uint64_t h = rho_hash_name_in(&env, name);
     free(env.vars);
@@ -2185,8 +2232,29 @@ static int rho_ordered_atom_cmp(const void *lhs, const void *rhs) {
 /* Sorts atoms in place by `order`, equal ones kept in their places. */
 static void rho_sort_atoms(Atom **atoms, uint32_t len, RhoAtomOrderFn order) {
     RhoOrderedAtom *items;
-    RhoAtomOrderFn outer = g_rho_sort_order;
+    RhoAtomOrderFn outer;
     if (len < 2u) return;
+    if (len == 2u) {
+        if (order(atoms[0], atoms[1]) > 0) {
+            Atom *tmp = atoms[0];
+            atoms[0] = atoms[1];
+            atoms[1] = tmp;
+        }
+        return;
+    }
+    if (len <= 16u) {
+        for (uint32_t i = 1u; i < len; i++) {
+            Atom *key = atoms[i];
+            uint32_t j = i;
+            while (j > 0u && order(atoms[j - 1u], key) > 0) {
+                atoms[j] = atoms[j - 1u];
+                j--;
+            }
+            atoms[j] = key;
+        }
+        return;
+    }
+    outer = g_rho_sort_order;
     items = cetta_malloc(sizeof(*items) * len);
     for (uint32_t i = 0; i < len; i++) {
         items[i] = (RhoOrderedAtom){atoms[i], i};
@@ -2353,112 +2421,196 @@ static Atom *rho_fresh_var_like(Arena *arena, Atom *var) {
     return atom_var_like(arena, var, id);
 }
 
-static Atom *rho_subst_proc(Arena *arena, Atom *proc,
-                            VarId var_id, Atom *replacement_name);
-static Atom *rho_subst_name(Arena *arena, Atom *name,
-                            VarId var_id, Atom *replacement_name);
-static Atom *rho_subst_name_mark(Arena *arena, Atom *name,
-                                 VarId var_id, Atom *replacement_name,
-                                 bool *matched);
-
-static Atom *rho_subst_name(Arena *arena, Atom *name,
-                            VarId var_id, Atom *replacement_name) {
-    return rho_subst_name_mark(arena, name, var_id, replacement_name, NULL);
-}
-
-static Atom *rho_subst_name_mark(Arena *arena, Atom *name,
-                                 VarId var_id, Atom *replacement_name,
-                                 bool *matched) {
-    Atom *norm = rho_normalize_name(arena, name);
+static Atom *rho_subst_name_norm(Atom *name, VarId var_id,
+                                 Atom *replacement, bool *matched) {
     if (matched) *matched = false;
-    if (norm->kind == ATOM_VAR) {
-        if (var_id_eq(norm->var_id, var_id)) {
-            if (matched) *matched = true;
-            return replacement_name;
-        }
-        return norm;
+    if (name->kind == ATOM_VAR && var_id_eq(name->var_id, var_id)) {
+        if (matched) *matched = true;
+        return rho_name_collapse(replacement);
     }
-    return norm;
+    return name;
 }
 
-static Atom *rho_subst_proc(Arena *arena, Atom *proc,
-                            VarId var_id, Atom *replacement_name) {
+/* Capture-avoiding substitution on an already-normalized process with an
+ * already-normalized replacement name.  Preserves canonical normal form
+ * inductively without recursively re-normalizing unchanged subtrees, and
+ * shares unchanged subtrees by pointer (the caller's source arena outlives
+ * `arena` or copies the result into its own region). */
+static Atom *rho_subst_proc_norm(Arena *arena, Atom *proc,
+                                 VarId var_id, Atom *norm_replacement,
+                                 bool *changed) {
     RhoView view = rho_view(proc);
     switch (view.kind) {
     case RHO_NIL:
-        return rho_nil(arena);
+        *changed = false;
+        return proc;
     case RHO_PAR: {
-        Atom **args = arena_alloc(arena, sizeof(Atom *) * view.nargs);
-        for (uint32_t i = 0; i < view.nargs; i++) {
-            args[i] = rho_subst_proc(arena, view.args[i], var_id,
-                                     replacement_name);
+        Atom *inline_args[16];
+        Atom **args = view.nargs <= 16u
+            ? inline_args
+            : cetta_malloc(sizeof(Atom *) * (size_t)view.nargs);
+        if (!args) return NULL;
+        bool any_changed = false;
+        bool needs_flatten = false;
+        for (uint32_t i = 0u; i < view.nargs; i++) {
+            bool child_changed = false;
+            Atom *sub = rho_subst_proc_norm(arena, view.args[i], var_id,
+                                            norm_replacement, &child_changed);
+            if (!sub) {
+                if (args != inline_args) free(args);
+                return NULL;
+            }
+            args[i] = sub;
+            if (child_changed) {
+                any_changed = true;
+                RhoView sv = rho_view(sub);
+                if (sv.kind == RHO_NIL || sv.kind == RHO_PAR)
+                    needs_flatten = true;
+            }
         }
-        return rho_normalize_proc(arena, rho_call(arena, "rho:par",
-                                                  args, view.nargs));
+        if (!any_changed) {
+            if (args != inline_args) free(args);
+            *changed = false;
+            return proc;
+        }
+        *changed = true;
+        Atom *out;
+        if (!needs_flatten) {
+            rho_sort_atoms(args, view.nargs, rho_proc_order);
+            out = rho_call(arena, "rho:par", args, view.nargs);
+        } else {
+            RhoAtomVec flat;
+            rho_vec_init(&flat);
+            bool ok = true;
+            for (uint32_t i = 0u; i < view.nargs && ok; i++) {
+                RhoView sv = rho_view(args[i]);
+                if (sv.kind == RHO_NIL) continue;
+                if (sv.kind == RHO_PAR) {
+                    for (uint32_t j = 0u; j < sv.nargs; j++) {
+                        if (!rho_vec_push(&flat, sv.args[j])) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                } else {
+                    if (!rho_vec_push(&flat, args[i])) {
+                        ok = false;
+                    }
+                }
+            }
+            out = ok ? rho_par_from_vec(arena, &flat) : NULL;
+            rho_vec_free(&flat);
+        }
+        if (args != inline_args) free(args);
+        return out;
     }
-    case RHO_SEND:
-        return rho_normalize_proc(arena,
-            rho_binary(arena, "rho:send",
-                       rho_subst_name(arena, view.args[0],
-                                      var_id, replacement_name),
-                       rho_subst_proc(arena, view.args[1],
-                                      var_id, replacement_name)));
+    case RHO_SEND: {
+        bool ch_changed = false;
+        bool body_changed = false;
+        Atom *ch = rho_subst_name_norm(view.args[0], var_id,
+                                       norm_replacement, &ch_changed);
+        Atom *body = rho_subst_proc_norm(arena, view.args[1], var_id,
+                                         norm_replacement, &body_changed);
+        if (!body) return NULL;
+        if (!ch_changed && !body_changed) {
+            *changed = false;
+            return proc;
+        }
+        *changed = true;
+        return rho_binary(arena, "rho:send", ch, body);
+    }
     case RHO_RECV:
     case RHO_RECV_PERSISTENT: {
         const char *head = view.kind == RHO_RECV_PERSISTENT
             ? "rho:recv-persistent" : "rho:recv";
+        bool ch_changed = false;
+        Atom *ch = rho_subst_name_norm(view.args[0], var_id,
+                                       norm_replacement, &ch_changed);
         if (view.args[1]->kind == ATOM_VAR &&
             var_id_eq(view.args[1]->var_id, var_id)) {
-            return rho_ternary(arena, head,
-                               rho_subst_name(arena, view.args[0],
-                                              var_id, replacement_name),
-                               rho_copy_var(arena, view.args[1]),
-                               rho_normalize_proc(arena, view.args[2]));
-        }
-        {
-            Atom *binder = rho_copy_var(arena, view.args[1]);
-            Atom *body = view.args[2];
-            if (binder->kind == ATOM_VAR &&
-                rho_name_has_free_var(replacement_name, binder->var_id)) {
-                /* Renaming the binder apart is substituting a fresh
-                 * variable for it: no binder captures a fresh variable,
-                 * and a variable is no quote to drop. */
-                Atom *fresh = rho_fresh_var_like(arena, binder);
-                body = rho_subst_proc(arena, body, binder->var_id, fresh);
-                binder = fresh;
+            if (!ch_changed) {
+                *changed = false;
+                return proc;
             }
-            return rho_normalize_proc(arena,
-                rho_ternary(arena, head,
-                            rho_subst_name(arena, view.args[0],
-                                           var_id, replacement_name),
-                            binder,
-                            rho_subst_proc(arena, body,
-                                           var_id, replacement_name)));
+            *changed = true;
+            return rho_ternary(arena, head, ch, view.args[1], view.args[2]);
         }
+        Atom *binder = view.args[1];
+        Atom *body = view.args[2];
+        bool renamed = false;
+        if (binder->kind == ATOM_VAR &&
+            rho_name_has_free_var(norm_replacement, binder->var_id) &&
+            rho_proc_has_free_var(body, var_id)) {
+            Atom *fresh = rho_fresh_var_like(arena, binder);
+            bool rename_changed = false;
+            body = rho_subst_proc_norm(arena, body, binder->var_id, fresh,
+                                       &rename_changed);
+            if (!body) return NULL;
+            binder = fresh;
+            renamed = true;
+        }
+        bool body_changed = false;
+        Atom *body2 = rho_subst_proc_norm(arena, body, var_id,
+                                          norm_replacement, &body_changed);
+        if (!body2) return NULL;
+        if (!ch_changed && !renamed && !body_changed) {
+            *changed = false;
+            return proc;
+        }
+        *changed = true;
+        return rho_ternary(arena, head, ch, binder, body2);
     }
     case RHO_DROP: {
-        bool matched = false;
-        Atom *name = rho_subst_name_mark(arena, view.args[0], var_id,
-                                         replacement_name, &matched);
-        RhoView name_view = rho_view(name);
-        if (matched && name_view.kind == RHO_QUOTE && name_view.nargs == 1) {
-            return rho_normalize_proc(arena, name_view.args[0]);
+        if (view.args[0]->kind != ATOM_VAR ||
+            !var_id_eq(view.args[0]->var_id, var_id)) {
+            *changed = false;
+            return proc;
         }
-        return rho_unary(arena, "rho:drop", rho_normalize_name(arena, name));
+        *changed = true;
+        RhoView repl_view = rho_view(norm_replacement);
+        if (repl_view.kind == RHO_QUOTE && repl_view.nargs == 1) {
+            return repl_view.args[0];
+        }
+        return rho_unary(arena, "rho:drop",
+                         rho_name_collapse(norm_replacement));
     }
-    case RHO_VAL:
-        return rho_value_proc(arena,
-                              rho_atom_replace_var(arena, view.args[0], var_id,
-                                                   replacement_name));
-    case RHO_EVAL_PAYLOAD:
-        return rho_unary(arena, "rho:eval-payload",
-                         rho_atom_replace_var(arena, view.args[0], var_id,
-                                              replacement_name));
+    case RHO_VAL: {
+        Atom *v2 = rho_atom_replace_var(arena, view.args[0], var_id,
+                                        norm_replacement);
+        if (v2 == view.args[0]) {
+            *changed = false;
+            return proc;
+        }
+        *changed = true;
+        return rho_value_proc(arena, v2);
+    }
+    case RHO_EVAL_PAYLOAD: {
+        Atom *v2 = rho_atom_replace_var(arena, view.args[0], var_id,
+                                        norm_replacement);
+        if (v2 == view.args[0]) {
+            *changed = false;
+            return proc;
+        }
+        *changed = true;
+        return rho_unary(arena, "rho:eval-payload", v2);
+    }
     case RHO_QUOTE:
     case RHO_BAD:
         break;
     }
+    *changed = false;
     return proc;
+}
+
+static Atom *rho_subst_proc(Arena *arena, Atom *proc,
+                            VarId var_id, Atom *replacement_name) {
+    Atom *norm_proc = rho_normalize_proc(arena, proc);
+    RhoView rv = rho_view(replacement_name);
+    Atom *repl = (rv.kind == RHO_QUOTE && rv.nargs == 1)
+        ? rho_unary(arena, "rho:quote", rho_normalize_proc(arena, rv.args[0]))
+        : rho_normalize_name(arena, replacement_name);
+    bool changed = false;
+    return rho_subst_proc_norm(arena, norm_proc, var_id, repl, &changed);
 }
 
 static bool rho_abt_scope_index(const RhoScope *scope, VarId var_id,
@@ -2880,6 +3032,7 @@ static bool rho_collect_endpoints_for_single_comm(
  * copy-on-write overlay.  Every space a payload could reach gets one, so writes
  * land in per-payload scratch and never escape to a sibling payload. */
 typedef struct {
+    const CettaLibraryContext *context; /* of the run, which may be in an import */
     Space **orig;
     Space **overlay;
     int len, cap;
@@ -3070,29 +3223,6 @@ static StateCell *rho_state_clone_for(const RhoStateCloneMap *map,
     return NULL;
 }
 
-/* Add `orig` to the map (deduped), creating its copy-on-write overlay.  Returns
- * false only on allocation failure or if the map is full. */
-static bool rho_overlay_map_add(RhoOverlayMap *map, Space *orig) {
-    Space *ov;
-    if (!orig || rho_overlay_for(map, orig))
-        return true;
-    if (!rho_overlay_map_ensure(map, map->len + 1))
-        return false;
-    ov = cetta_malloc(sizeof(Space));
-    if (!ov)
-        return false;
-    space_init_overlay(ov, orig);
-    if (!eval_payload_track_scratch_space(ov)) {
-        space_free(ov);
-        free(ov);
-        return false;
-    }
-    map->orig[map->len] = orig;
-    map->overlay[map->len] = ov;
-    map->len++;
-    return true;
-}
-
 static bool rho_overlay_map_bind_pair(RhoOverlayMap *map, Space *orig,
                                       Space *overlay) {
     if (!orig || !overlay)
@@ -3107,6 +3237,35 @@ static bool rho_overlay_map_bind_pair(RhoOverlayMap *map, Space *orig,
         return false;
     map->orig[map->len] = orig;
     map->overlay[map->len] = overlay;
+    map->len++;
+    return true;
+}
+
+/* Add `orig` to the map (deduped), creating its copy-on-write overlay.  Returns
+ * false only on allocation failure or if the map is full. */
+static bool rho_overlay_map_add(RhoOverlayMap *map, Space *orig) {
+    Space *ov;
+    if (!orig || rho_overlay_for(map, orig))
+        return true;
+    /* While a file is imported into a space, the space's contents stand in the
+     * import's work space.  Both names have the one overlay. */
+    Space *contents = cetta_library_import_execution_space(map->context, orig);
+    if (contents != orig)
+        return rho_overlay_map_add(map, contents) &&
+            rho_overlay_map_bind_pair(map, orig, rho_overlay_for(map, contents));
+    if (!rho_overlay_map_ensure(map, map->len + 1))
+        return false;
+    ov = cetta_malloc(sizeof(Space));
+    if (!ov)
+        return false;
+    space_init_overlay(ov, orig);
+    if (!eval_payload_track_scratch_space(ov)) {
+        space_free(ov);
+        free(ov);
+        return false;
+    }
+    map->orig[map->len] = orig;
+    map->overlay[map->len] = ov;
     map->len++;
     return true;
 }
@@ -3852,12 +4011,30 @@ static Atom *rho_promote_payload_atom(Arena *arena,
     return atom_expr(arena, elems, atom->expr.len);
 }
 
+static void rho_report_payload_failure(const RhocalcEvalContext *eval_context,
+                                       RhocalcPayloadFailure failure,
+                                       Atom *raised) {
+    if (eval_context->payload_failure) {
+        RhocalcPayloadFailure none = RHOCALC_PAYLOAD_FAILURE_NONE;
+        atomic_compare_exchange_strong(eval_context->payload_failure, &none,
+                                       failure);
+    }
+    RhocalcPayloadReport *report = eval_context->payload_report;
+    RhocalcPayloadFailure none = RHOCALC_PAYLOAD_FAILURE_NONE;
+    if (report &&
+        atomic_compare_exchange_strong(&report->failure, &none, failure) &&
+        raised)
+        report->raised = atom_deep_copy(report->arena, raised);
+}
+
 /* Evaluate a deferred payload against a sibling-isolated snapshot of the
  * mutable environment. Shared spaces are rebound to per-payload overlays, and
  * explicitly reachable state cells are rebound to payload-owned clones. Reads
  * see the frozen shared bases plus local scratch; writes stay local to the
  * payload and never escape to a sibling. Escaping local spaces are materialized
- * as owned results; shared bases are never implicitly committed. */
+ * as owned results; shared bases are never implicitly committed.  A payload
+ * that raises an error it does not catch has no results: the error is
+ * reported, and the run that evaluates the payload raises it. */
 static bool rho_eval_payload_results(Arena *arena,
                                      const RhocalcEvalContext *eval_context,
                                      Atom *payload_expr,
@@ -3873,12 +4050,16 @@ static bool rho_eval_payload_results(Arena *arena,
     uint64_t owner_epoch = 0;
     Atom *payload;
     bool alias_fault = false;
+    bool raised = false;
     bool redirects_started = false;
 
     if (!arena || !eval_context || !eval_context->space || !payload_expr || !out) {
         return false;
     }
 
+    map.context = eval_context->library_context;
+    const CettaImportAlias *prev_import_aliases = g_cetta_import_aliases;
+    g_cetta_import_aliases = eval_context->import_aliases;
     payload = rho_unquote_payload_atom(payload_expr);
 
     persistent = eval_context->persistent_arena
@@ -3927,6 +4108,7 @@ static bool rho_eval_payload_results(Arena *arena,
                                          owner_epoch))
         goto fail;
     for (int i = 0; i < map.len; i++) {
+        map.overlay[i]->payload_owner_epoch = owner_epoch;
         if (!rho_overlay_map_bind_pair(&map, map.orig[i], map.overlay[i]) ||
             !eval_payload_note_space_redirect(map.orig[i], map.overlay[i]))
             goto fail;
@@ -3954,8 +4136,23 @@ static bool rho_eval_payload_results(Arena *arena,
     {
         bool prev_transactional = eval_set_payload_transactional(true);
         uint64_t prev_epoch = eval_set_payload_owner_epoch(owner_epoch);
-        completion = eval_top_with_registry_completion(
-            self_overlay, arena, persistent, &local_registry, payload, out);
+        EvalPayloadStates states;
+        eval_payload_states_enter(&states, &local_registry,
+                                  eval_context->registry);
+        EvalOutcome outcome;
+        eval_outcome_init(&outcome);
+        eval_top_with_registry_outcome(self_overlay, arena, persistent,
+                                       &local_registry, payload, &outcome,
+                                       NULL, NULL);
+        completion = outcome.completion;
+        raised = outcome.petta_raise_known && outcome.petta_raised_error &&
+                 outcome.results.len != 0u;
+        /* The error is the last result, and leaves the payload as one. */
+        for (CettaCount i = raised ? outcome.results.len - 1u : 0u;
+             i < outcome.results.len; i++)
+            result_set_add(out, outcome.results.items[i]);
+        eval_outcome_free(&outcome);
+        eval_payload_states_leave(&states);
         eval_set_payload_owner_epoch(prev_epoch);
         eval_set_payload_transactional(prev_transactional);
     }
@@ -3996,13 +4193,19 @@ static bool rho_eval_payload_results(Arena *arena,
                                      &alias_fault);
         if (!out->items[r]) {
             if (alias_fault) {
-                if (eval_context->payload_failure)
-                    *eval_context->payload_failure =
-                        RHOCALC_PAYLOAD_FAILURE_OWNED_EXPORT_ALIASED;
+                rho_report_payload_failure(
+                    eval_context, RHOCALC_PAYLOAD_FAILURE_OWNED_EXPORT_ALIASED,
+                    NULL);
                 rho_validation_set("PayloadOwnedExportAliased");
             }
             goto fail;
         }
+    }
+    if (raised) {
+        rho_report_payload_failure(eval_context, RHOCALC_PAYLOAD_FAILURE_RAISED,
+                                   out->items[0]);
+        rho_validation_set("a payload raised an error");
+        goto fail;
     }
 
     rho_promoted_map_free(&promoted_spaces);
@@ -4011,9 +4214,11 @@ static bool rho_eval_payload_results(Arena *arena,
     rho_state_clone_map_free(&state_map);
     registry_free(&local_registry);
     eval_payload_redirects_end();
+    g_cetta_import_aliases = prev_import_aliases;
     return true;
 
 fail:
+    g_cetta_import_aliases = prev_import_aliases;
     rho_promoted_map_free(&promoted_spaces);
     rho_promoted_map_free(&promoted_states);
     rho_overlay_map_free(&map);
@@ -4072,12 +4277,13 @@ static bool rho_compute_comm_continuations(Arena *arena,
             Atom *replacement =
                 rho_embed_payload_result_name(arena, payload_results.items[i]);
             Atom *body;
+            bool changed = false;
             if (!replacement) {
                 result_set_free(&payload_results);
                 return false;
             }
-            body = rho_subst_proc(arena, recv.args[2], recv.args[1]->var_id,
-                                  replacement);
+            body = rho_subst_proc_norm(arena, recv.args[2], recv.args[1]->var_id,
+                                       replacement, &changed);
             if (!body || !rho_vec_push(out_bodies, body)) {
                 result_set_free(&payload_results);
                 return false;
@@ -4087,10 +4293,10 @@ static bool rho_compute_comm_continuations(Arena *arena,
         return true;
     }
 
-    Atom *replacement =
-        rho_unary(arena, "rho:quote", rho_normalize_proc(arena, send.args[1]));
-    Atom *body = rho_subst_proc(arena, recv.args[2], recv.args[1]->var_id,
-                                replacement);
+    Atom *replacement = rho_unary(arena, "rho:quote", send.args[1]);
+    bool changed = false;
+    Atom *body = rho_subst_proc_norm(arena, recv.args[2], recv.args[1]->var_id,
+                                     replacement, &changed);
     return body && rho_vec_push(out_bodies, body);
 }
 
@@ -4749,6 +4955,7 @@ static void rho_async_fail(RhoAsyncExecutor *executor, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(message, sizeof(message), fmt, ap);
     va_end(ap);
+    cetta_fair_work_pool_fail(&executor->pool);
     cetta_parallel_executor_fail(&executor->parallel, "%s", message);
 }
 
@@ -4895,17 +5102,17 @@ static void rho_task_regions_count_ends(RhoAsyncExecutor *executor,
     }
 }
 
-/* A region for a task: one at hand in STATE's stock, else one from the
+/* A region for a task: one at hand in LOCAL's stock, else one from the
  * run's pool, else a new one, whose first block it lends its arena; a
  * release resets the arena to the mark of that block (arena_lent_mark), so
- * the block stays in use.  STATE is NULL on the thread that starts and ends
+ * the block stays in use.  LOCAL is NULL on the thread that starts and ends
  * the run. */
 static RhoTaskRegion *rho_task_region_take(RhoAsyncExecutor *executor,
-                                           RhoAsyncWorkerState *state) {
-    RhoTaskRegion *region = state ? state->stock : NULL;
+                                           RhoAsyncWorkerLocal *local) {
+    RhoTaskRegion *region = local ? local->stock : NULL;
     if (region) {
-        state->stock = region->next;
-        state->stock_len--;
+        local->stock = region->next;
+        local->stock_len--;
         region->next = NULL;
         return region;
     }
@@ -4942,27 +5149,27 @@ static RhoTaskRegion *rho_task_region_take(RhoAsyncExecutor *executor,
     return region;
 }
 
-/* Release REGION: emptied into STATE's stock or the run's pool, or freed on
-   the thread that starts and ends the run (no STATE). */
+/* Release REGION: emptied into LOCAL's stock or the run's pool, or freed on
+   the thread that starts and ends the run (no LOCAL). */
 static void rho_task_region_release(RhoAsyncExecutor *executor,
-                                    RhoAsyncWorkerState *state,
+                                    RhoAsyncWorkerLocal *local,
                                     RhoTaskRegion *region) {
     if (!region)
         return;
-    if (!state) {
+    if (!local) {
         rho_task_region_free(executor, region);
         return;
     }
-    if (++state->ends == RHO_TASK_REGION_COUNT_EVERY) {
-        state->ends = 0u;
+    if (++local->ends == RHO_TASK_REGION_COUNT_EVERY) {
+        local->ends = 0u;
         rho_task_regions_count_ends(executor, RHO_TASK_REGION_COUNT_EVERY);
     }
     arena_reset(&region->arena, arena_lent_mark(region + 1));
     arena_release_spare(&region->arena, RHO_TASK_REGION_KEEP_BYTES);
-    if (state->stock_len < RHO_TASK_REGION_STOCK_MAX) {
-        region->next = state->stock;
-        state->stock = region;
-        state->stock_len++;
+    if (local->stock_len < RHO_TASK_REGION_STOCK_MAX) {
+        region->next = local->stock;
+        local->stock = region;
+        local->stock_len++;
         return;
     }
     pthread_mutex_lock(&executor->region_mutex);
@@ -5013,15 +5220,15 @@ static RhoView rho_task_view(Atom *proc) {
 /* A task of PROC, a process in normal form: a copy of PROC in a region of
  * its own, which holds its record too. */
 static RhoTask *rho_task_make(RhoAsyncExecutor *executor,
-                              RhoAsyncWorkerState *state, Atom *proc) {
-    RhoTaskRegion *region = rho_task_region_take(executor, state);
+                              RhoAsyncWorkerLocal *local, Atom *proc) {
+    RhoTaskRegion *region = rho_task_region_take(executor, local);
     if (!region)
         return NULL;
     RhoTask *task = arena_alloc(&region->arena, sizeof(*task));
     Atom *copy = task ? rho_region_copy(&executor->heads, &region->arena, proc)
                       : NULL;
     if (!copy) {
-        rho_task_region_release(executor, state, region);
+        rho_task_region_release(executor, local, region);
         return NULL;
     }
     *task = (RhoTask){.region = region, .proc = copy, .view = rho_task_view(copy)};
@@ -5030,165 +5237,96 @@ static RhoTask *rho_task_make(RhoAsyncExecutor *executor,
 
 /* TASK ends: its supply ends, handing on its clocks, and its region is
    released. */
-static void rho_task_end(RhoAsyncExecutor *executor, RhoAsyncWorkerState *state,
+static void rho_task_end(RhoAsyncExecutor *executor, RhoAsyncWorkerLocal *local,
                          RhoTask *task) {
     if (task->holds_supply) {
         cetta_name_supply_dispose(&task->supply);
         task->holds_supply = false;
     }
-    rho_task_region_release(executor, state, task->region);
+    rho_task_region_release(executor, local, task->region);
 }
 
-/* TASK, which was never run, ends with the run: its supply is the queue's. */
 static void rho_async_discard_task(void *task, void *user) {
-    rho_task_end(user, NULL, task);
+    rho_task_end((RhoAsyncExecutor *)user, NULL, (RhoTask *)task);
 }
 
-/* TASK keeps the supply it runs with, for when it waits or is stuck. */
-static void rho_task_keep_supply(RhoTask *task) {
-    task->supply = cetta_name_supply_copy(cetta_name_supply_current());
-    task->holds_supply = true;
+/* ── Channel key adapters for sharded rendezvous ── */
+
+static bool rho_channel_key_eq(const void *stored_key, const void *lookup_key,
+                               void *ctx) {
+    (void)ctx;
+    return rho_names_equal((Atom *)stored_key, (Atom *)lookup_key);
 }
 
-/* ── Channels ── */
-
-static void rho_channel_table_init(RhoChannelTable *table) {
-    pthread_mutex_init(&table->mutex, NULL);
-    table->head = NULL;
-    arena_init_detached(&table->arena);
+static void *rho_channel_key_copy(Arena *arena, const void *lookup_key,
+                                  void *ctx) {
+    const RhoHeadAtoms *heads = (const RhoHeadAtoms *)ctx;
+    return rho_region_copy(heads, arena, (Atom *)lookup_key);
 }
 
-static void rho_channel_table_free(RhoChannelTable *table) {
-    RhoChannelBucket *bucket = table->head;
-    while (bucket) {
-        RhoChannelBucket *next = bucket->next;
-        pthread_mutex_destroy(&bucket->mutex);
-        free(bucket);
-        bucket = next;
+/* Enqueue TASK (already holding its own task->supply) onto LOCAL's pool
+ * queue, or round-robin across worker queues during coordinator seeding
+ * (LOCAL == NULL). */
+static bool rho_async_enqueue_ready(RhoAsyncExecutor *executor,
+                                    RhoAsyncWorkerLocal *local,
+                                    RhoTask *task) {
+    bool queued = local
+        ? cetta_fair_work_pool_enqueue(&executor->pool,
+                                       local->worker_index, task)
+        : cetta_fair_work_pool_seed(&executor->pool, task);
+    if (!queued) {
+        rho_task_end(executor, local, task);
+        return false;
     }
-    arena_free(&table->arena);
-    pthread_mutex_destroy(&table->mutex);
-    table->head = NULL;
+    return true;
 }
 
-/* The bucket of a channel, by the structural order's equality.  The bucket
- * keeps a copy of the channel in the table's arena, since the endpoint
- * that opened it ends. */
-static RhoChannelBucket *rho_channel_table_get_or_create(RhoChannelTable *table,
-                                                         const RhoHeadAtoms *heads,
-                                                         Atom *channel) {
-    RhoChannelBucket *bucket;
-    uint64_t hash = rho_name_hash(channel);
-
-    pthread_mutex_lock(&table->mutex);
-    for (bucket = table->head; bucket; bucket = bucket->next) {
-        if (bucket->hash == hash && rho_names_equal(bucket->channel, channel)) {
-            pthread_mutex_unlock(&table->mutex);
-            return bucket;
-        }
-    }
-
-    Atom *copy = rho_region_copy(heads, &table->arena, channel);
-    bucket = copy ? cetta_malloc(sizeof(RhoChannelBucket)) : NULL;
-    if (!bucket) {
-        pthread_mutex_unlock(&table->mutex);
-        return NULL;
-    }
-    bucket->channel = copy;
-    bucket->hash = hash;
-    pthread_mutex_init(&bucket->mutex, NULL);
-    bucket->send_head = NULL;
-    bucket->send_tail = NULL;
-    bucket->recv_head = NULL;
-    bucket->recv_tail = NULL;
-    bucket->next = table->head;
-    table->head = bucket;
-    pthread_mutex_unlock(&table->mutex);
-    return bucket;
-}
-
-static void rho_async_endpoint_append(RhoTask **head, RhoTask **tail,
-                                      RhoTask *task) {
-    task->next = NULL;
-    if (*tail) {
-        (*tail)->next = task;
-    } else {
-        *head = task;
-    }
-    *tail = task;
-}
-
-static RhoTask *rho_async_endpoint_pop(RhoTask **head, RhoTask **tail) {
-    RhoTask *task = *head;
-    if (!task) return NULL;
-    *head = task->next;
-    if (!*head) *tail = NULL;
-    task->next = NULL;
-    return task;
-}
-
-static bool rho_async_try_spend_budget(RhoAsyncExecutor *executor) {
-    uint32_t old = atomic_load_explicit(&executor->budget,
-                                        memory_order_relaxed);
-    while (old != 0) {
-        if (atomic_compare_exchange_weak_explicit(&executor->budget, &old,
-                                                  old - 1u,
-                                                  memory_order_acq_rel,
-                                                  memory_order_relaxed)) {
-            atomic_fetch_add_explicit(&executor->reductions_taken, 1u,
-                                      memory_order_relaxed);
-            return true;
-        }
-    }
-    return false;
-}
-
-static void rho_async_refund_budget(RhoAsyncExecutor *executor) {
-    if (!executor)
-        return;
-    atomic_fetch_add_explicit(&executor->budget, 1u, memory_order_relaxed);
-    atomic_fetch_sub_explicit(&executor->reductions_taken, 1u,
-                              memory_order_relaxed);
-}
-
-/* Queue TASK to run with *NAMES, which the queue takes over; a task the
- * queue refuses ends at once. */
+/* Queue TASK to run with *NAMES, which the task takes over; a task that
+ * cannot be queued ends at once. */
 static bool rho_async_push(RhoAsyncExecutor *executor,
-                           RhoAsyncWorkerState *state, RhoTask *task,
+                           RhoAsyncWorkerLocal *local, RhoTask *task,
                            CettaNameSupply *names) {
-    if (cetta_parallel_executor_push_supply(&executor->parallel, task, names))
-        return true;
-    rho_task_end(executor, state, task);
-    return false;
+    task->supply = *names;
+    task->holds_supply = true;
+    return rho_async_enqueue_ready(executor, local, task);
 }
 
 /* TASK can never run again: it stays, with its region and supply, until the
  * run ends. */
 static void rho_async_add_stuck(RhoAsyncExecutor *executor, RhoTask *task) {
     pthread_mutex_lock(&executor->stuck_mutex);
-    task->next = executor->stuck;
-    executor->stuck = task;
+    task->link.prev = NULL;
+    task->link.next = executor->stuck;
+    executor->stuck = &task->link;
     pthread_mutex_unlock(&executor->stuck_mutex);
 }
 
 /* A task of the parallel composition VIEW, running with SUPPLY, spawns its
  * components, in the normal form's order, each from its balanced piece of
- * SUPPLY. */
+ * SUPPLY.  When ALLOW_INLINE is true (inside a worker), the last component
+ * is handed back for immediate inline execution to skip a queue round-trip. */
 static bool rho_async_spawn(RhoAsyncExecutor *executor,
-                            RhoAsyncWorkerState *state, const RhoView *view,
-                            const CettaNameSupply *supply) {
+                            RhoAsyncWorkerLocal *local, const RhoView *view,
+                            const CettaNameSupply *supply, bool allow_inline,
+                            RhoTask **out_next_task) {
     CettaNameSupplyPieces pieces;
     cetta_name_supply_pieces_begin(&pieces, supply, view->nargs);
     for (uint32_t i = 0; i < view->nargs; i++) {
         CettaNameSupply piece = cetta_name_supply_pieces_next(&pieces);
-        RhoTask *component = rho_task_make(executor, state, view->args[i]);
+        RhoTask *component = rho_task_make(executor, local, view->args[i]);
         if (!component) {
             cetta_name_supply_dispose(&piece);
             cetta_name_supply_pieces_end(&pieces);
             rho_async_fail(executor, "could not allocate a rho parallel component");
             return false;
         }
-        if (!rho_async_push(executor, state, component, &piece)) {
+        if (allow_inline && i + 1u == view->nargs) {
+            component->supply = piece;
+            component->holds_supply = true;
+            *out_next_task = component;
+            continue;
+        }
+        if (!rho_async_push(executor, local, component, &piece)) {
             cetta_name_supply_pieces_end(&pieces);
             rho_async_fail(executor, "could not enqueue rho parallel component");
             return false;
@@ -5201,9 +5339,10 @@ static bool rho_async_spawn(RhoAsyncExecutor *executor,
  * FINDER_KIND is the finder's side.  *KEPT says whether FINDER lives on.
  * Inlined into its one caller, the publish of an endpoint. */
 static inline __attribute__((always_inline)) bool rho_async_comm(
-    RhoAsyncExecutor *executor, RhoAsyncWorkerState *state, Arena *scratch,
-    RhoTask *finder, RhoTask *waiting, RhoAsyncEndpointKind finder_kind,
-    bool *kept) {
+    RhoAsyncExecutor *executor, RhoAsyncWorkerLocal *local, Arena *scratch,
+    CettaNameSupply *between_supply, RhoTask *finder, RhoTask *waiting,
+    RhoAsyncEndpointKind finder_kind, bool *kept, bool allow_inline,
+    RhoTask **out_next_task) {
     RhoTask *sender = finder_kind == RHO_ASYNC_ENDPOINT_SEND ? finder : waiting;
     RhoTask *receiver = finder_kind == RHO_ASYNC_ENDPOINT_SEND ? waiting : finder;
     CettaNameSupply *running = cetta_name_supply_current();
@@ -5237,16 +5376,18 @@ static inline __attribute__((always_inline)) bool rho_async_comm(
     if (!ok) {
         rho_vec_free(&bodies);
         cetta_name_supply_dispose(&placed);
-        rho_task_end(executor, state, waiting);
+        rho_task_end(executor, local, waiting);
         rho_async_fail(executor, "could not compute rho COMM continuation");
         return false;
     }
     if (bodies.len == 0) {
-        /* No continuation: both parties are stuck. */
+        /* No continuation: both parties are stuck.  Restore TLS before
+         * publishing finder into the shared stuck list. */
         rho_vec_free(&bodies);
         cetta_name_supply_dispose(&placed);
-        rho_async_refund_budget(executor);
-        rho_task_keep_supply(finder);
+        cetta_fair_work_pool_refund_budget(&executor->pool,
+                                           local->worker_index);
+        cetta_name_supply_install(between_supply);
         rho_async_add_stuck(executor, finder);
         rho_async_add_stuck(executor, waiting);
         *kept = true;
@@ -5258,148 +5399,329 @@ static inline __attribute__((always_inline)) bool rho_async_comm(
         chosen = atomic_fetch_add_explicit(&executor->branch_turn, 1u,
                                            memory_order_relaxed) % bodies.len;
     }
-    RhoTask *continuation = rho_task_make(executor, state, bodies.items[chosen]);
+    Atom *chosen_body = bodies.items[chosen];
     rho_vec_free(&bodies);
-    if (!continuation) {
+
+    /* Materialize continuation tasks BEFORE re-arming a persistent receiver so
+     * no peer can mutate or steal the receiver while unchanged subtrees in
+     * chosen_body still reference receiver->region. */
+    RhoView body_view = rho_view(chosen_body);
+    RhoTask *continuation = NULL;
+    bool cont_ready = true;
+    if (body_view.kind == RHO_NIL) {
+        if (executor->hooks.draw_each_task) {
+            CettaNameSupply *prev_draw = cetta_name_supply_install(&placed);
+            CettaGeneratedName name = cetta_name_fresh(CETTA_NAME_KIND_SPACE);
+            if (executor->hooks.drawn)
+                executor->hooks.drawn(executor->hooks.context, name);
+            cetta_name_supply_install(prev_draw);
+        }
         cetta_name_supply_dispose(&placed);
-        rho_task_end(executor, state, waiting);
-        rho_async_fail(executor, "could not allocate rho COMM continuation");
+    } else if (body_view.kind == RHO_PAR) {
+        if (executor->hooks.draw_each_task) {
+            CettaNameSupply *prev_draw = cetta_name_supply_install(&placed);
+            CettaGeneratedName name = cetta_name_fresh(CETTA_NAME_KIND_SPACE);
+            if (executor->hooks.drawn)
+                executor->hooks.drawn(executor->hooks.context, name);
+            cetta_name_supply_install(prev_draw);
+        }
+        cont_ready = rho_async_spawn(executor, local, &body_view, &placed,
+                                     allow_inline, out_next_task);
+        cetta_name_supply_dispose(&placed);
+    } else {
+        continuation = rho_task_make(executor, local, chosen_body);
+        if (!continuation) {
+            cetta_name_supply_dispose(&placed);
+            cont_ready = false;
+            rho_async_fail(executor, "could not allocate rho COMM continuation");
+        } else {
+            continuation->supply = placed;
+            continuation->holds_supply = true;
+        }
+    }
+
+    if (!cont_ready) {
+        if (*out_next_task) {
+            rho_task_end(executor, local, *out_next_task);
+            *out_next_task = NULL;
+        }
+        rho_task_end(executor, local, waiting);
         return false;
     }
+
     if (persistent) {
-        /* The receive is armed again, with its region and its supply. */
+        /* The receive is armed again with its existing region and supply.
+         * Restore TLS before re-enqueuing finder so no peer can dispose
+         * finder->supply while this thread's TLS still points to it. */
         bool rearmed;
         if (receiver == finder) {
-            CettaNameSupply names = cetta_name_supply_copy(running);
-            rearmed = rho_async_push(executor, state, finder, &names);
             *kept = true;
+            cetta_name_supply_install(between_supply);
+            rearmed = rho_async_enqueue_ready(executor, local, finder);
         } else {
-            CettaNameSupply names = waiting->supply;
-            waiting->holds_supply = false;
-            rearmed = rho_async_push(executor, state, waiting, &names);
+            rearmed = rho_async_enqueue_ready(executor, local, waiting);
         }
         if (!rearmed) {
-            /* The receive that could not be armed again has ended; the
-               send it consumed ends too (the finder's ends with its task). */
             if (receiver == finder)
-                rho_task_end(executor, state, waiting);
-            cetta_name_supply_dispose(&placed);
-            rho_task_end(executor, state, continuation);
+                rho_task_end(executor, local, waiting);
+            if (continuation)
+                rho_task_end(executor, local, continuation);
+            if (*out_next_task) {
+                rho_task_end(executor, local, *out_next_task);
+                *out_next_task = NULL;
+            }
             rho_async_fail(executor, "could not re-arm persistent rho receive");
             return false;
         }
+    } else {
+        rho_task_end(executor, local, waiting);
     }
-    if (!rho_async_push(executor, state, continuation, &placed)) {
-        if (!(persistent && receiver == waiting))
-            rho_task_end(executor, state, waiting);
-        rho_async_fail(executor, "could not enqueue rho COMM continuation");
-        return false;
+
+    if (persistent && receiver == finder)
+        rho_task_end(executor, local, waiting);
+
+    if (continuation) {
+        if (allow_inline) {
+            *out_next_task = continuation;
+        } else if (!rho_async_enqueue_ready(executor, local, continuation)) {
+            rho_async_fail(executor, "could not enqueue rho COMM continuation");
+            return false;
+        }
     }
-    if (!(persistent && receiver == waiting))
-        rho_task_end(executor, state, waiting);
     return true;
 }
 
 /* TASK publishes its endpoint on its channel: it meets a waiting endpoint
  * of the other side, or waits itself, keeping its region and supply. */
 static bool rho_async_publish(RhoAsyncExecutor *executor,
-                              RhoAsyncWorkerState *state, Arena *scratch,
-                              RhoTask *task, RhoAsyncEndpointKind kind,
-                              bool *kept) {
-    RhoChannelBucket *bucket =
-        rho_channel_table_get_or_create(&executor->channels, &executor->heads,
-                                        task->view.args[0]);
+                              RhoAsyncWorkerLocal *local, Arena *scratch,
+                              CettaNameSupply *between_supply, RhoTask *task,
+                              RhoAsyncEndpointKind kind, bool *kept,
+                              bool allow_inline, RhoTask **out_next_task) {
+    Atom *channel = task->view.args[0];
+    uint64_t hash = rho_name_hash(channel);
+    CettaShardedRendezvousShard *shard =
+        cetta_sharded_rendezvous_shard(&executor->channels, hash);
     RhoTask *opposite = NULL;
 
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_RHO_ASYNC_ENDPOINT_PUBLISH);
+    pthread_mutex_lock(&shard->mutex);
+    CettaRendezvousBucket *bucket =
+        cetta_sharded_rendezvous_get_or_create_locked(
+            shard, channel, hash, rho_channel_key_eq, rho_channel_key_copy,
+            &executor->heads);
     if (!bucket) {
+        pthread_mutex_unlock(&shard->mutex);
         rho_async_fail(executor, "could not open a rho channel");
         return false;
     }
-    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_RHO_ASYNC_ENDPOINT_PUBLISH);
-    pthread_mutex_lock(&bucket->mutex);
     if (kind == RHO_ASYNC_ENDPOINT_SEND) {
-        if (bucket->recv_head && rho_async_try_spend_budget(executor)) {
-            opposite = rho_async_endpoint_pop(&bucket->recv_head,
-                                              &bucket->recv_tail);
+        if (cetta_rendezvous_queue_nonempty(&bucket->side_b) &&
+            cetta_fair_work_pool_try_spend_budget(&executor->pool,
+                                                  local->worker_index)) {
+            CettaRendezvousNode *node =
+                cetta_rendezvous_queue_pop(&bucket->side_b);
+            opposite = CETTA_RENDEZVOUS_ENTRY(node, RhoTask, link);
         } else {
             task->kind = kind;
-            rho_task_keep_supply(task);
-            rho_async_endpoint_append(&bucket->send_head, &bucket->send_tail,
-                                      task);
+            cetta_rendezvous_queue_append(&bucket->side_a, &task->link);
             *kept = true;
+            cetta_name_supply_install(between_supply);
             cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_RHO_ASYNC_ENDPOINT_QUEUED);
         }
     } else {
-        if (bucket->send_head && rho_async_try_spend_budget(executor)) {
-            opposite = rho_async_endpoint_pop(&bucket->send_head,
-                                              &bucket->send_tail);
+        if (cetta_rendezvous_queue_nonempty(&bucket->side_a) &&
+            cetta_fair_work_pool_try_spend_budget(&executor->pool,
+                                                  local->worker_index)) {
+            CettaRendezvousNode *node =
+                cetta_rendezvous_queue_pop(&bucket->side_a);
+            opposite = CETTA_RENDEZVOUS_ENTRY(node, RhoTask, link);
         } else {
             task->kind = kind;
-            rho_task_keep_supply(task);
-            rho_async_endpoint_append(&bucket->recv_head, &bucket->recv_tail,
-                                      task);
+            cetta_rendezvous_queue_append(&bucket->side_b, &task->link);
             *kept = true;
+            cetta_name_supply_install(between_supply);
             cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_RHO_ASYNC_ENDPOINT_QUEUED);
         }
     }
-    pthread_mutex_unlock(&bucket->mutex);
+    pthread_mutex_unlock(&shard->mutex);
 
     if (!opposite) return true;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_RHO_ASYNC_ENDPOINT_MATCH);
-    return rho_async_comm(executor, state, scratch, task, opposite, kind, kept);
+    return rho_async_comm(executor, local, scratch, between_supply, task,
+                          opposite, kind, kept, allow_inline, out_next_task);
 }
 
-static bool rho_async_process_task(CettaParallelWorker *worker, void *raw_task,
-                                   void *user) {
+/* Called under pool->idle_mutex when all entered workers are idle and refunded:
+ * re-enqueue up to `budget_remaining` waiting sends across buckets that still
+ * have an enabled pair so refunded credits drain with exact conservation.
+ * Linear-only buckets cap revival to `min(send_count, recv_count, room)` to
+ * avoid churning unmatched sends, while buckets containing a persistent receive
+ * may revive up to `min(send_count, room)`.  Reports whether any enabled pairs
+ * remain so `budget_starved` is only cleared when no starved pairs are left. */
+static bool rho_async_revive_starved(CettaFairWorkPool *pool,
+                                     uint32_t worker_index,
+                                     uint32_t budget_remaining,
+                                     bool *out_revived,
+                                     bool *out_more_remaining,
+                                     void *user) {
+    RhoAsyncExecutor *executor = (RhoAsyncExecutor *)user;
+    CettaFairWorkQueue *queue = &pool->workers[worker_index].queue;
+    uint32_t revived_count = 0u;
+    bool more_remaining = false;
+
+    for (uint32_t s = 0u; s < executor->channels.shard_count; s++) {
+        CettaShardedRendezvousShard *shard = &executor->channels.shards[s];
+        for (uint32_t i = 0u; i < shard->cap; i++) {
+            for (CettaRendezvousBucket *bucket = shard->slots[i]; bucket;
+                 bucket = bucket->next) {
+                if (!bucket->side_a.head || !bucket->side_b.head)
+                    continue;
+                if (revived_count >= budget_remaining) {
+                    more_remaining = true;
+                    goto done;
+                }
+                uint32_t room = budget_remaining - revived_count;
+                uint32_t recv_count =
+                    cetta_rendezvous_queue_count(&bucket->side_b);
+                bool has_persistent = false;
+                uint32_t bucket_cap = recv_count;
+                if (recv_count > room) {
+                    bucket_cap = room;
+                } else {
+                    for (CettaRendezvousNode *rn = bucket->side_b.head; rn;
+                         rn = rn->next) {
+                        RhoTask *recv =
+                            CETTA_RENDEZVOUS_ENTRY(rn, RhoTask, link);
+                        if (recv->view.kind == RHO_RECV_PERSISTENT) {
+                            has_persistent = true;
+                            bucket_cap = room;
+                            break;
+                        }
+                    }
+                }
+                uint32_t bucket_revived = 0u;
+                while (bucket->side_a.head && bucket_revived < bucket_cap) {
+                    CettaRendezvousNode *node =
+                        cetta_rendezvous_queue_pop(&bucket->side_a);
+                    RhoTask *send = CETTA_RENDEZVOUS_ENTRY(node, RhoTask, link);
+                    if (!cetta_fair_work_queue_push(queue, send)) {
+                        cetta_rendezvous_queue_append(&bucket->side_a,
+                                                      &send->link);
+                        cetta_parallel_executor_fail(
+                            &executor->parallel,
+                            "could not revive starved rho endpoint");
+                        *out_revived = revived_count > 0u;
+                        *out_more_remaining = true;
+                        return false;
+                    }
+                    revived_count++;
+                    bucket_revived++;
+                }
+                if (bucket->side_a.head &&
+                    (has_persistent || bucket_revived < recv_count)) {
+                    more_remaining = true;
+                    goto done;
+                }
+            }
+        }
+    }
+
+done:
+    *out_revived = revived_count > 0u;
+    *out_more_remaining = more_remaining;
+    return true;
+}
+
+static bool rho_async_worker_loop(CettaParallelWorker *worker, void *raw_token,
+                                  void *user) {
+    (void)raw_token;
     RhoAsyncExecutor *executor = user;
-    RhoTask *task = raw_task;
-    RhoAsyncWorkerState *state =
-        &executor->workers[cetta_parallel_worker_index(worker)];
+    if (!cetta_fair_work_pool_worker_enter(&executor->pool))
+        return !cetta_fair_work_pool_failed(&executor->pool);
+    uint32_t self = cetta_parallel_worker_index(worker);
+    RhoAsyncWorkerLocal *local = &executor->worker_locals[self];
     Arena *scratch = cetta_parallel_worker_arena(worker);
     ArenaMark mark = arena_mark(scratch);
-    bool kept = false;
+    CettaNameSupply *between_supply = cetta_name_supply_current();
     bool ok = true;
 
-    if (executor->hooks.draw_each_task) {
-        CettaGeneratedName name = cetta_name_fresh(CETTA_NAME_KIND_SPACE);
-        if (executor->hooks.drawn)
-            executor->hooks.drawn(executor->hooks.context, name);
+    for (;;) {
+        bool next_ok = true;
+        RhoTask *task = (RhoTask *)cetta_fair_work_pool_next_or_wait(
+            &executor->pool, self, rho_async_revive_starved, executor,
+            &next_ok);
+        if (!task) {
+            if (!next_ok) {
+                rho_async_fail(executor, "rho worker pool failed");
+                ok = false;
+            }
+            break;
+        }
+
+        for (uint32_t inline_steps = 0u; ; inline_steps++) {
+            bool kept = false;
+            RhoTask *next_task = NULL;
+            bool allow_inline =
+                (inline_steps < 8u) &&
+                !cetta_fair_work_pool_is_done_relaxed(&executor->pool);
+
+            cetta_name_supply_install(&task->supply);
+            if (executor->hooks.draw_each_task) {
+                CettaGeneratedName name = cetta_name_fresh(CETTA_NAME_KIND_SPACE);
+                if (executor->hooks.drawn)
+                    executor->hooks.drawn(executor->hooks.context, name);
+            }
+            switch (task->view.kind) {
+            case RHO_NIL:
+                break;
+            case RHO_PAR:
+                ok = rho_async_spawn(executor, local, &task->view,
+                                     &task->supply, allow_inline, &next_task);
+                break;
+            case RHO_SEND:
+                ok = rho_async_publish(executor, local, scratch, between_supply,
+                                       task, RHO_ASYNC_ENDPOINT_SEND, &kept,
+                                       allow_inline, &next_task);
+                break;
+            case RHO_RECV:
+            case RHO_RECV_PERSISTENT:
+                ok = rho_async_publish(executor, local, scratch, between_supply,
+                                       task, RHO_ASYNC_ENDPOINT_RECV, &kept,
+                                       allow_inline, &next_task);
+                break;
+            case RHO_DROP:
+            case RHO_VAL:
+            case RHO_EVAL_PAYLOAD:
+                cetta_name_supply_install(between_supply);
+                rho_async_add_stuck(executor, task);
+                kept = true;
+                break;
+            case RHO_QUOTE:
+            case RHO_BAD:
+                rho_async_fail(executor, "unsupported rho task during threaded reduction");
+                ok = false;
+                break;
+            }
+            cetta_name_supply_install(between_supply);
+            /* A task that waits, is stuck or is armed again may already be in
+             * another worker's hands: it is not touched again here. */
+            if (!kept)
+                rho_task_end(executor, local, task);
+            if (!arena_at_mark(scratch, mark))
+                arena_reset(scratch, mark);
+            if (!ok) {
+                if (next_task)
+                    rho_task_end(executor, local, next_task);
+                break;
+            }
+            if (!next_task)
+                break;
+            task = next_task;
+        }
+        if (!ok) break;
     }
-    switch (task->view.kind) {
-    case RHO_NIL:
-        break;
-    case RHO_PAR:
-        ok = rho_async_spawn(executor, state, &task->view,
-                             cetta_name_supply_current());
-        break;
-    case RHO_SEND:
-        ok = rho_async_publish(executor, state, scratch, task,
-                               RHO_ASYNC_ENDPOINT_SEND, &kept);
-        break;
-    case RHO_RECV:
-    case RHO_RECV_PERSISTENT:
-        ok = rho_async_publish(executor, state, scratch, task,
-                               RHO_ASYNC_ENDPOINT_RECV, &kept);
-        break;
-    case RHO_DROP:
-    case RHO_VAL:
-    case RHO_EVAL_PAYLOAD:
-        rho_task_keep_supply(task);
-        rho_async_add_stuck(executor, task);
-        kept = true;
-        break;
-    case RHO_QUOTE:
-    case RHO_BAD:
-        rho_async_fail(executor, "unsupported rho task during threaded reduction");
-        ok = false;
-        break;
-    }
-    /* A task that waits, is stuck or is armed again may already be in
-     * another worker's hands: it is not touched again here. */
-    if (!kept)
-        rho_task_end(executor, state, task);
-    if (!arena_at_mark(scratch, mark))
-        arena_reset(scratch, mark);
+    cetta_fair_work_pool_flush_budget(&executor->pool, self);
     return ok;
 }
 
@@ -5418,44 +5740,34 @@ static void rho_async_worker_leave(CettaParallelWorker *worker, void *user) {
     bindings_thread_cache_free();
 }
 
-static bool rho_channel_table_has_enabled_pair(RhoChannelTable *table) {
-    bool found = false;
-    pthread_mutex_lock(&table->mutex);
-    for (RhoChannelBucket *bucket = table->head; bucket; bucket = bucket->next) {
-        pthread_mutex_lock(&bucket->mutex);
-        if (bucket->send_head && bucket->recv_head) found = true;
-        pthread_mutex_unlock(&bucket->mutex);
-        if (found) break;
-    }
-    pthread_mutex_unlock(&table->mutex);
-    return found;
-}
-
 /* Visit every live task at the end of a run: the stuck ones, then the
  * waiting sends and receives of each channel. */
 typedef void (*RhoAsyncLiveVisit)(RhoAsyncExecutor *executor, RhoTask *task,
                                   void *context);
 
+typedef struct {
+    RhoAsyncExecutor *executor;
+    RhoAsyncLiveVisit visit;
+    void *context;
+} RhoAsyncNodeVisitCtx;
+
+static void rho_async_node_visit_adapter(CettaRendezvousNode *node,
+                                         void *user) {
+    RhoAsyncNodeVisitCtx *ctx = (RhoAsyncNodeVisitCtx *)user;
+    ctx->visit(ctx->executor, CETTA_RENDEZVOUS_ENTRY(node, RhoTask, link),
+               ctx->context);
+}
+
 static void rho_async_visit_live(RhoAsyncExecutor *executor,
                                  RhoAsyncLiveVisit visit, void *context) {
-    for (RhoTask *task = executor->stuck; task;) {
-        RhoTask *next = task->next;
-        visit(executor, task, context);
-        task = next;
+    for (CettaRendezvousNode *node = executor->stuck; node;) {
+        CettaRendezvousNode *next = node->next;
+        visit(executor, CETTA_RENDEZVOUS_ENTRY(node, RhoTask, link), context);
+        node = next;
     }
-    for (RhoChannelBucket *bucket = executor->channels.head; bucket;
-         bucket = bucket->next) {
-        for (RhoTask *task = bucket->send_head; task;) {
-            RhoTask *next = task->next;
-            visit(executor, task, context);
-            task = next;
-        }
-        for (RhoTask *task = bucket->recv_head; task;) {
-            RhoTask *next = task->next;
-            visit(executor, task, context);
-            task = next;
-        }
-    }
+    RhoAsyncNodeVisitCtx ctx = {executor, visit, context};
+    cetta_sharded_rendezvous_visit_nodes(&executor->channels,
+                                         rho_async_node_visit_adapter, &ctx);
 }
 
 typedef struct {
@@ -5505,14 +5817,15 @@ static void rho_async_take_census(RhoAsyncExecutor *executor) {
     census.regions_given_back = atomic_load_explicit(&executor->regions_freed,
                                                      memory_order_relaxed);
     for (uint32_t i = 0; i < executor->profile.thread_count; i++) {
-        census.regions_stocked += executor->workers ? executor->workers[i].stock_len : 0u;
-        if (executor->parallel.workers)
+        census.regions_stocked += executor->worker_locals
+            ? executor->worker_locals[i].stock_len : 0u;
+        if (executor->parallel.workers && i < executor->parallel.places &&
+            executor->parallel.workers[i]) {
             census.scratch_reserved +=
                 executor->parallel.workers[i]->arena.reserved_bytes;
+        }
     }
-    for (RhoChannelBucket *bucket = executor->channels.head; bucket;
-         bucket = bucket->next)
-        census.channels++;
+    census.channels = cetta_sharded_rendezvous_total_buckets(&executor->channels);
     g_rho_threaded_census = census;
 }
 
@@ -5533,6 +5846,8 @@ static bool rho_async_executor_init(RhoAsyncExecutor *executor,
     executor->eval_context = eval_context;
     executor->hooks = g_rho_threaded_test_hooks;
     rho_symbols_ensure();
+    if (!g_rho_syms.ready)
+        return false;
     executor->heads = (RhoHeadAtoms){
         .nil = atom_symbol_canonical(g_rho_syms.nil),
         .par = atom_symbol_canonical(g_rho_syms.par),
@@ -5544,11 +5859,32 @@ static bool rho_async_executor_init(RhoAsyncExecutor *executor,
         .val = atom_symbol_canonical(g_rho_syms.val),
         .eval_payload = atom_symbol_canonical(g_rho_syms.eval_payload),
     };
-    rho_channel_table_init(&executor->channels);
+    if (!cetta_sharded_rendezvous_init(
+            &executor->channels, CETTA_SHARDED_RENDEZVOUS_DEFAULT_SHARDS))
+        return false;
+    if (!cetta_fair_work_pool_init(&executor->pool, profile->thread_count,
+                                   profile->reduction_limit, 0u)) {
+        cetta_sharded_rendezvous_free(&executor->channels);
+        return false;
+    }
     executor->stuck = NULL;
     pthread_mutex_init(&executor->stuck_mutex, NULL);
-    executor->workers = calloc(profile->thread_count,
-                               sizeof(*executor->workers));
+    executor->worker_locals = NULL;
+    if ((size_t)profile->thread_count <=
+        SIZE_MAX / sizeof(*executor->worker_locals)) {
+        size_t locals_bytes =
+            sizeof(*executor->worker_locals) * (size_t)profile->thread_count;
+        void *locals_mem = aligned_alloc(64u, locals_bytes);
+        if (locals_mem) {
+            memset(locals_mem, 0, locals_bytes);
+            executor->worker_locals = (RhoAsyncWorkerLocal *)locals_mem;
+            for (uint32_t i = 0u; i < profile->thread_count; i++) {
+                executor->worker_locals[i].worker_index = i;
+                executor->pool.workers[i].client_state =
+                    &executor->worker_locals[i];
+            }
+        }
+    }
     pthread_mutex_init(&executor->region_mutex, NULL);
     executor->region_pool = NULL;
     atomic_init(&executor->region_pool_len, 0u);
@@ -5558,26 +5894,26 @@ static bool rho_async_executor_init(RhoAsyncExecutor *executor,
     atomic_init(&executor->region_window_end, RHO_TASK_REGION_WINDOW_MIN);
     atomic_init(&executor->regions_made, 0u);
     atomic_init(&executor->regions_freed, 0u);
-    atomic_init(&executor->budget, profile->reduction_limit);
-    atomic_init(&executor->reductions_taken, 0u);
     atomic_init(&executor->branch_turn, 0u);
 
     parallel_config = (CettaParallelExecutorConfig){
         .thread_count = profile->thread_count,
         .prefer_persistent_workers = true,
         .user = executor,
-        .task_fn = rho_async_process_task,
+        .task_fn = rho_async_worker_loop,
         .worker_enter = rho_async_worker_enter,
         .worker_leave = rho_async_worker_leave,
-        .task_discard = rho_async_discard_task,
+        .task_discard = NULL,
         .worker_failure_message = "rho threaded worker failed",
     };
-    if (executor->workers &&
+    if (executor->worker_locals &&
         cetta_parallel_executor_init(&executor->parallel, &parallel_config))
         return true;
-    free(executor->workers);
+    free(executor->worker_locals);
+    executor->worker_locals = NULL;
     pthread_mutex_destroy(&executor->region_mutex);
-    rho_channel_table_free(&executor->channels);
+    cetta_fair_work_pool_free(&executor->pool, NULL, NULL);
+    cetta_sharded_rendezvous_free(&executor->channels);
     pthread_mutex_destroy(&executor->stuck_mutex);
     return false;
 }
@@ -5588,22 +5924,20 @@ static bool rho_async_executor_init(RhoAsyncExecutor *executor,
 static void rho_async_executor_free(RhoAsyncExecutor *executor) {
     rho_async_visit_live(executor, rho_async_end_visit, NULL);
     executor->stuck = NULL;
-    for (RhoChannelBucket *bucket = executor->channels.head; bucket;
-         bucket = bucket->next) {
-        bucket->send_head = bucket->send_tail = NULL;
-        bucket->recv_head = bucket->recv_tail = NULL;
-    }
+    cetta_sharded_rendezvous_clear_queues(&executor->channels);
+    cetta_fair_work_pool_free(&executor->pool, rho_async_discard_task,
+                              executor);
     cetta_parallel_executor_free(&executor->parallel);
-    if (executor->workers) {
+    if (executor->worker_locals) {
         for (uint32_t i = 0; i < executor->profile.thread_count; i++)
-            rho_task_region_list_free(executor, executor->workers[i].stock);
-        free(executor->workers);
-        executor->workers = NULL;
+            rho_task_region_list_free(executor, executor->worker_locals[i].stock);
+        free(executor->worker_locals);
+        executor->worker_locals = NULL;
     }
     rho_task_region_list_free(executor, executor->region_pool);
     executor->region_pool = NULL;
     pthread_mutex_destroy(&executor->region_mutex);
-    rho_channel_table_free(&executor->channels);
+    cetta_sharded_rendezvous_free(&executor->channels);
     pthread_mutex_destroy(&executor->stuck_mutex);
 }
 
@@ -5623,6 +5957,10 @@ static bool rhocalc_reduce_to_quiescence_threaded(
         return false;
     }
     rho_symbols_ensure();
+    if (!g_rho_syms.ready) {
+        rho_validation_set("rho threaded execution requires an active symbol table");
+        return false;
+    }
     if (!rhocalc_process_well_formed(proc, eval_context ? RHOCALC_SEMANTIC_PROFILE_RHOMETTA
                                                         : RHOCALC_SEMANTIC_PROFILE_STRICT_CORE)) {
         return false;
@@ -5652,7 +5990,8 @@ static bool rhocalc_reduce_to_quiescence_threaded(
                 if (executor.hooks.drawn)
                     executor.hooks.drawn(executor.hooks.context, name);
             }
-            ok = rho_async_spawn(&executor, NULL, &view, &first_supply);
+            ok = rho_async_spawn(&executor, NULL, &view, &first_supply,
+                                 false, NULL);
             cetta_name_supply_install(previous);
             cetta_name_supply_dispose(&first_supply);
         } else {
@@ -5667,6 +6006,20 @@ static bool rhocalc_reduce_to_quiescence_threaded(
             }
         }
         arena_free(&normal);
+    }
+
+    if (ok) {
+        for (uint32_t i = 0u; i < profile->thread_count; i++) {
+            CettaNameSupply unplaced;
+            cetta_name_supply_init_unplaced(&unplaced);
+            if (!cetta_parallel_executor_push_supply(
+                    &executor.parallel, (void *)(uintptr_t)(i + 1u),
+                    &unplaced)) {
+                rho_async_fail(&executor, "could not enqueue rho worker driver");
+                ok = false;
+                break;
+            }
+        }
     }
 
     if (ok && !cetta_parallel_executor_run(&executor.parallel)) {
@@ -5685,10 +6038,8 @@ static bool rhocalc_reduce_to_quiescence_threaded(
     }
 
     if (ok) {
-        out->reductions_taken =
-            atomic_load_explicit(&executor.reductions_taken,
-                                 memory_order_relaxed);
-        out->status = rho_channel_table_has_enabled_pair(&executor.channels)
+        out->reductions_taken = cetta_fair_work_pool_total_steps(&executor.pool);
+        out->status = cetta_sharded_rendezvous_has_matched_pair(&executor.channels)
             ? RHOCALC_REDUCTION_LIMIT_EXHAUSTED
             : RHOCALC_REDUCTION_QUIESCENT;
     }

@@ -383,3 +383,112 @@ const CettaTermEquality *cetta_term_equality_of(CettaLanguageId language) {
         return &cetta_term_equality_tcalc;
     }
 }
+
+/* The slot stores an ordinal plus one, leaving zero for an empty slot.
+ * The array of representatives stays in insertion order after a resize. */
+static bool ordinal_key(const CettaAtomOrdinals *t, Atom *a, uint32_t *key) {
+    if (!t->equality) {
+        *key = atom_hash(a);
+        return true;
+    }
+    uint64_t k;
+    if (!t->equality->key_atom(a, &k))
+        return false;
+    /* A number's significant bits may all be in the upper half. */
+    k ^= k >> 30;
+    k *= UINT64_C(0xbf58476d1ce4e5b9);
+    *key = (uint32_t)(k ^ (k >> 32));
+    return true;
+}
+
+static bool ordinal_equal(const CettaAtomOrdinals *t, Atom *a, Atom *b) {
+    return t->equality ? t->equality->equal_atoms(a, b) : atom_eq(a, b);
+}
+
+static int32_t ordinal_lookup(const CettaAtomOrdinals *t, Atom *a, uint32_t *slot) {
+    uint32_t key;
+    if (t->scan || !ordinal_key(t, a, &key)) {
+        *slot = UINT32_MAX;
+        for (uint32_t i = 0; i < t->len; i++)
+            if (ordinal_equal(t, t->items[i], a))
+                return (int32_t)i;
+        return -1;
+    }
+    *slot = t->slot_cap ? key & (t->slot_cap - 1u) : 0u;
+    if (!t->slot_cap)
+        return -1;
+    while (t->slots[*slot]) {
+        uint32_t i = t->slots[*slot] - 1u;
+        if (ordinal_equal(t, t->items[i], a))
+            return (int32_t)i;
+        *slot = (*slot + 1u) & (t->slot_cap - 1u);
+    }
+    return -1;
+}
+
+int32_t cetta_atom_find(const CettaAtomOrdinals *t, Atom *a) {
+    uint32_t slot;
+    return ordinal_lookup(t, a, &slot);
+}
+
+static bool ordinal_grow(CettaAtomOrdinals *t) {
+    if (t->slot_cap > UINT32_MAX / 2u)
+        return false;
+    uint32_t cap = t->slot_cap ? 2u * t->slot_cap : 64u;
+    uint32_t *slots = calloc(cap, sizeof(*slots));
+    if (!slots)
+        return false;
+    for (uint32_t i = 0; i < t->len; ++i) {
+        uint32_t j;
+        if (!ordinal_key(t, t->items[i], &j)) {
+            free(slots);
+            t->scan = true;
+            return true;
+        }
+        j &= cap - 1u;
+        while (slots[j])
+            j = (j + 1u) & (cap - 1u);
+        slots[j] = i + 1u;
+    }
+    free(t->slots);
+    t->slots = slots;
+    t->slot_cap = cap;
+    return true;
+}
+
+int32_t cetta_atom_intern(CettaAtomOrdinals *t, Atom *a) {
+    uint32_t slot;
+    int32_t found = ordinal_lookup(t, a, &slot);
+    if (found >= 0)
+        return found;
+    if (t->len == t->cap) {
+        if (t->cap > INT32_MAX / 2u)
+            return -1;
+        uint32_t cap = t->cap ? t->cap * 2u : 16u;
+        size_t bytes;
+        if (__builtin_mul_overflow(cap, sizeof(*t->items), &bytes))
+            return -1;
+        Atom **items = realloc(t->items, bytes);
+        if (!items)
+            return -1;
+        t->items = items;
+        t->cap = cap;
+    }
+    if (slot != UINT32_MAX && t->len >= t->slot_cap / 2u) {
+        if (!ordinal_grow(t))
+            return -1;
+        ordinal_lookup(t, a, &slot);
+    }
+    if (slot == UINT32_MAX)
+        t->scan = true;
+    else
+        t->slots[slot] = t->len + 1u;
+    t->items[t->len] = a;
+    return (int32_t)t->len++;
+}
+
+void cetta_atom_ordinals_free(CettaAtomOrdinals *t) {
+    free(t->items);
+    free(t->slots);
+    *t = (CettaAtomOrdinals){0};
+}

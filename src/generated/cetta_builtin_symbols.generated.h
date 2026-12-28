@@ -854,6 +854,7 @@
     cesta_table_apply_0(petta_sort)
 
 #define CETTA_BUILTIN_CONSTRUCTOR_SYMBOL_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(order) \
     cesta_table_apply_0(llist_nil) \
     cesta_table_apply_0(llist_cons) \
     cesta_table_apply_0(prime_data) \

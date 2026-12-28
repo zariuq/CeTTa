@@ -20,8 +20,8 @@
 ;   (Verified N)                    the kernel accepted its declarations, N of them
 ;   (Verified N (Assuming NAMES))   the same, with these axioms, which are none of the library's
 ;   (Unproved N KIND NAME)          N declarations were accepted, and this one is not proved
-;   (Refused N LINE)                N declarations were accepted, and LINE cannot be read. It is
-;                                   End if there is no declaration
+;   (Refused N LINE)                N declarations were accepted, and LINE is malformed or
+;                                   contradicts the admitted context. End means no declaration.
 ; Only the first two say that something is verified, and they are said after the last line.
 (= (check:verdict $lines $source)
    (let $_ (kernel:start)
@@ -52,7 +52,10 @@
           ((cons $goal ())
            (case (collapse (check:proof $goal $source))
              (((cons (Proved $rest) ()) (check:lines $more (+ $n 1) $rest))
-              ($_ (Unproved $n (check:kind $goal) (check:name $goal))))))
+              ((cons Refuted ()) (Refused $n $line))
+              ($_ (case (collapse (kernel:conflict $goal))
+                    (((cons true ()) (Refused $n $line))
+                     ($_ (Unproved $n (check:kind $goal) (check:name $goal)))))))))
           ($_ (Refused $n $line))))))))
 
 (= (check:end $n)
@@ -68,7 +71,7 @@
    (if (== $goal Accepted) (Proved $source)
        (let* (((Next $witness $rest) (kernel:only (collapse (witness:next $source $goal))))
               ($left (check:after $witness $goal)))
-         (check:proof $left $rest))))
+         (if (== $left Refuted) Refuted (check:proof $left $rest)))))
 
 ; What is left to be proved of GOAL after WITNESS. Nothing else is said to the kernel.
 (= (check:after $witness $goal)
@@ -77,6 +80,7 @@
       ((Laws $_name $_roles) (let $_licence (kernel:hear $witness) $goal))
       ((Types $_lines) (kernel:hear $witness))
       ((Fields $_constructors $_containers) (kernel:hear $witness))
+      ((Apart $_left $_right) (kernel:hear $witness))
       ((Proof $_type $_value $_lets) (kernel:hear $witness)))))
 
 ; What a goal is about.

@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 
-from ask_in_session import Answers, Question, nameless
+from ask_in_session import Answers, Question, forms as session_forms, nameless, output_widths
 from check_sessions import LOGIC, commands_of, derivations
 
 HERE = Path(__file__).resolve().parent
@@ -61,10 +61,13 @@ def without_errors(text):
 
 
 def without_steps(ask, page, forms):
-    """These questions have the answers and verdicts with which the program answers them when the steps are not asked for."""
+    """These questions have the answers and verdicts with which the program answers them when the steps are not asked for.
+    With an allowance the units say which of several answers comes first, and after other questions one can need fewer.
+    Then only the verdicts are the same after others, and the answers in a session that has just begun."""
     if not forms:
         return 0
-    questions, answers = [Question(form) for form in forms], Answers()
+    widths = output_widths(session_forms(page))
+    questions, answers = [Question(form, widths) for form in forms], Answers()
 
     def replies(lines):
         """The answers and the verdict of each question. In which order the answers stand says nothing."""
@@ -77,10 +80,15 @@ def without_steps(ask, page, forms):
                 reply = []
         return found
 
-    asked = ask(page, [question.command for question in questions])[0].splitlines()[-len(questions):]
-    alone = replies(line for question, said in zip(questions, asked) for line in answers.write(question, said))
-    whole = replies(ask(page, forms)[0].splitlines())
-    assert alone == whole and len(whole) == len(forms), next((q.command, a, b) for q, a, b in zip(questions, alone, whole) if a != b)
+    def session(questions):
+        asked = ask(page, [question.command for question in questions])[0].splitlines()[-len(questions):]
+        return replies(line for question, said in zip(questions, asked) for line in answers.write(question, said))
+
+    whole, said = replies(ask(page, forms)[0].splitlines()), session(questions)
+    if "(first (" in page:
+        assert [verdict for _, verdict in said] == [verdict for _, verdict in whole], (page, said, whole)
+        said = [reply for question in questions for reply in session([question])]
+    assert said == whole and len(whole) == len(forms), next((q.command, a, b) for q, a, b in zip(questions, said, whole) if a != b)
     return len(forms)
 
 
@@ -214,11 +222,33 @@ def unread_atoms(ask):
     return {"stores with an atom that is not read": 3}
 
 
+def open_answers(ask):
+    program = """(step one)
+(result-sort "a" "T") (result-sort "b" "T")
+(object-signature)
+(mode pair (in $v) (out $w) (sorts "T" "T"))
+(infer Pair (($x "T")) --- (pair $x $x))
+(mode edge (in $v) (out $w) (sorts "T" "T"))
+(infer Edge --- (edge ("a") ("b")))
+"""
+    questions = ['(pair $x)', '(pair $x $x)', '(edge $x)', '(edge $x $x)', '(edge $x ("b"))']
+    ordinary = ['(ask t (edge ("a")))', '(ask t (pair ("a")))', '(ask t (edge ("b")))']
+    output, status = ask(program, [f"(ask t {q})" for q in questions] + ordinary)
+    assert status == 0, output
+    known = '(asked answered (terms t 1) (open (arguments ("b")) (instance ($x ("a")))))'
+    general = '(asked answered (terms t 1) (open (arguments @0) (instance ($x @0)) (context (binding @0 "T"))))'
+    assert output.splitlines()[:5] == [general, general, known, '(asked refused (terms t 1))', known], output
+    # No answer-local name or component has been published in t.
+    assert output.splitlines()[5:] == ask(program, ordinary)[0].splitlines()
+    return {"questions with unknowns followed by closed calls": len(questions)}
+
+
 def main():
     tcalc, runner = sys.argv[1:3]
     with tempfile.TemporaryDirectory() as folder:
         ask = Runner(runner, folder)
-        count = {**programs(tcalc, ask), **changed_texts(ask, 6), **large_terms(ask), **unread_atoms(ask)}
+        count = {**programs(tcalc, ask), **changed_texts(ask, 6), **large_terms(ask), **unread_atoms(ask),
+                 **open_answers(ask)}
     print("PASS: the commands of a session: " + ", ".join(f"{n} {what}" for what, n in count.items()))
 
 

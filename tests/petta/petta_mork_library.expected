@@ -1,0 +1,47 @@
+true
+2
+2
+2
+((edge a b) (edge a c))
+((edge a b) (edge a c))
+true
+((edge a (+ 1 2)))
+((edge a (+ 1 2)))
+((edge a (+ 1 2)))
+(found)
+()
+1
+0
+false
+(3 196 101 100 103 101 193 97 193 98)
+((seen (+ 1 2) 2))
+((seen (+ 1 2) 2))
+(3)
+(3)
+((+ 1 2))
+((quote (+ 1 2)))
+((+ 1 2))
+((seen (+ 1 2) 3))
+((nest (+ 1 2) (quote (+ 1 2)) 2))
+(answer (+ 1 2) 7)
+()
+((pair (+ 1 2) (quote (+ 1 2))))
+((back b a) (back c a))
+(1 ((back b a) (back c a) (edge a b) (edge a c)))
+(2 3)
+((edge a b) (edge a c) (node a))
+((edge a c))
+((edge a b))
+2
+2
+(3)
+(3)
+(3)
+(true true 0)
+((edge a b) (edge a c))
+2
+2
+(Error (mork:size nothing) expected MorkSpace)
+(Error (mork:zipper-depth nothing) expected mork-cursor handle)
+((Error (mork:get-atoms nothing) expected MorkSpace))
+closed

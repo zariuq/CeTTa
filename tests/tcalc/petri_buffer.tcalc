@@ -4,5 +4,5 @@
 (step one)
 (ready) (ready)
 (slot) (slot)
-(rule produce (take (ready) (slot)) (make (item)))
-(rule consume (take (item)) (make (used) (slot)))
+(transform produce (take (ready) (slot)) (make (item)))
+(transform consume (take (item)) (make (used) (slot)))

@@ -1,4 +1,4 @@
-(store set)
+(space set)
 (native-binder lam)
 (mode pair (in $a $b) (out $r))
 (mode compare (in $f))

@@ -284,7 +284,9 @@ static tc_producer_answer next_produced(run *r, const work_item *item, void **cu
       tc_call_evidence proof = {.rule = item->rule, .input = asked->input, .output = answer.output,
         .context = asked->ctx, .ncontext = asked->nctx, .judgment = asked->judgment, .produced = answer.witness,
         .parents = table.chosen, .nparents = table.count};
-      if (record_answer(r, asked, proof, NULL, NULL, false)) table.chosen = NULL;
+      if (asked->goal) proof.output = r->views.nothing;
+      if (asked->goal ? record_end(r, item->request, proof, answer.output) : record_answer(r, asked, proof, NULL, NULL, false))
+        table.chosen = NULL;
     }
   }
   free(table.chosen);
@@ -318,7 +320,7 @@ static void advance_producer(run *r, work_item item) {
   bool wanted, more = false;
   do {
     answer = next_produced(r, &item, source ? &source->cursor : &item.cursor, &more);
-    wanted = asked->opening == item.opening; /* this answer may have been enough */
+    wanted = r->requests[item.request].opening == item.opening; /* this answer may have been enough */
   } while (more && wanted);
   if (source && !source->invalid && wanted) subscribe(r, source);
   switch (answer.status) {

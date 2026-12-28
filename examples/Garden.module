@@ -1,21 +1,21 @@
 Module Garden {
-  Theory Growing() {
+  Theory Growing {
     Types { Plant; }
     Terms {
-      Seed   . |- "seed" : Plant;
-      Bud    . x:Plant |- "bud" x : Plant;
-      Pair   . l:Plant, r:Plant |- "pair" l r : Plant;
-      Branch . ^sun.body:[Plant -> Plant] |- "branch" body : Plant;
-      Flower . |- "flower" : Plant;
-      Ash    . |- "ash" : Plant;
+      Seed . Plant ::= "seed";
+      Bud . Plant ::= "bud" Plant;
+      Pair . Plant ::= "pair" l:Plant r:Plant;
+      Branch . Plant ::= "branch" ^sun:Plant.Plant;
+      Flower . Plant ::= "flower";
+      Ash . Plant ::= "ash";
     }
     Rewrites {
-      Grow . x:Plant |- "Bud"(x) ~> "Bud"("Branch"(^sun."Pair"(sun,x)));
+      Grow(x:Plant): "Bud"(x) ~> "Bud"("Branch"(^sun."Pair"(sun,x)));
     }
   }
   Theory Spring(base:Growing) {
     base
-    Rewrites { Bloom . x:Plant |- "Bud"(x) ~> "Flower"; }
+    Rewrites { Bloom(x:Plant): "Bud"(x) ~> "Flower"; }
   }
-  theory Growing()
+  theory Growing
 }

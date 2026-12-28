@@ -1,0 +1,15 @@
+; The second inquiry can reuse the inference's sort information.
+; An unassigned parameter still needs a value for the proof to hold.
+(mode p (in))
+(infer P (($u "Void")) --- (p))
+(mode q (in))
+(infer N (absent (p)) --- (q))
+(query (q))
+(derive (q) (proofs 1))
+; With an unconditional witness the absence is definitely false.
+(mode fact (in))
+(infer Fact --- (fact))
+(mode missing (in))
+(infer Missing (absent (fact)) --- (missing))
+(query (missing))
+(derive (missing) (proofs 1))

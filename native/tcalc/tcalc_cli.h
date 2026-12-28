@@ -6,7 +6,7 @@
  *
  * The profile is a tuple of axis settings separated by ';' or ',':
  *   step=one|round|synchronous|joint|every|maximal|unique|all
- *   ask=after-tells|before-tells   store=multiset|set   matches=symmetric|keys
+ *   ask=after-tells|before-tells   space=multiset|set   matches=symmetric|keys
  *   backend=c|x86-flat             observe=outcomes|run  budget=N
  *   region=NAME+NAME...            (every, unique: the rules they range over)
  * A setting overrides the program's own declaration of that axis.  When no
@@ -24,10 +24,10 @@
 #include "tcalc_syntax.h"
 
 /* Exit status: 0 the outcomes were printed (also when a budget ran out, which
- * the output says); 2 the program, the profile or the version was refused;
+ * the output says); 2 the program or the profile was refused;
  * 1 memory ran out.  `syntax` is "tcalc", "rho" or "chr"; NULL is "tcalc". */
 int tcalc_run_text(const char *text, size_t length, const char *syntax, const char *profile,
-                   const char *version, FILE *out, FILE *err);
+                   FILE *out, FILE *err);
 /* Work available to a caller supplying a profile and no program override.
  * Invalid settings report the same diagnostic as the runner. */
 bool tcalc_profile_budget(const char *profile, uint64_t *budget, FILE *err);
@@ -43,7 +43,7 @@ int tcalc_session_command(TcalcSession *session, const char *text, size_t length
 void tcalc_session_close(TcalcSession *session);
 
 /* As tcalc_run_text on a file; a NULL syntax is the one the suffix names. */
-int cetta_tcalc_run_file(const char *path, const char *profile, const char *version,
+int cetta_tcalc_run_file(const char *path, const char *profile,
                          const char *syntax);
 
 /* An exploration done by another store than tcalc's own (tcalc_space.c: the
@@ -76,7 +76,7 @@ typedef struct {
 } TcalcExplorer;
 
 /* As cetta_tcalc_run_file, each interpretation explored by EXPLORER. */
-int cetta_tcalc_run_file_with(const char *path, const char *profile, const char *version,
+int cetta_tcalc_run_file_with(const char *path, const char *profile,
                               const char *syntax, const TcalcExplorer *explorer);
 /* One step of a program (canonical form) from a state, atoms alone in the
  * canonical form: for each interpretation, a line (successor ATOM ...) per

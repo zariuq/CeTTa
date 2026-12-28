@@ -92,10 +92,10 @@ static AtomId petta_projection_token_id(PeTTaProjectionContextV1 *context,
             universe,
             symbol_intern_cstr(g_symbols, "false"));
     }
-    AtomId number = cetta_petta_number_parse_id(
-        universe, bytes, len,
-        CETTA_PETTA_NUMBER_SOURCE_TOKEN);
-    if (number != CETTA_ATOM_ID_NONE)
+    AtomId number;
+    if (cetta_petta_number_parse_id(
+            universe, bytes, len,
+            CETTA_PETTA_NUMBER_SOURCE_TOKEN, &number))
         return number;
     if (len > UINT32_MAX)
         return CETTA_ATOM_ID_NONE;

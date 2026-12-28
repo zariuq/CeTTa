@@ -17,8 +17,8 @@ def main():
     n = args.edges
     if n < 2 or args.repetitions < 1:
         p.error('need at least two edges and one trial')
-    rules = '''((rule hop (read (edge $x $y)) (make (reach $x $y)))
-                (rule join (read (reach $x $y) (edge $y $z)) (make (reach $x $z))))'''
+    rules = '''((hop (read (edge $x $y)) (make (reach $x $y)))
+                (join (read (reach $x $y) (edge $y $z)) (make (reach $x $z))))'''
     edges = ' '.join(f'($_ (add-atom $s (edge {i} {i+1})))' for i in range(n))
     indices = ' '.join(map(str, range(32)))
     reads = f'($answers (collapse (let $i (superpose ({indices})) (let (derived $key $body) (view:why $h (reach 0 {n})) (answer $i $key)))))'

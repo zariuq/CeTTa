@@ -339,6 +339,15 @@ static inline bool petta_semantics_withdraws_read_head(
  * in the reference prelude. Dynamic classifiers remain extensible. */
 bool petta_semantics_static_builtin_definition(
     SymbolId symbol, CettaExprLen input_arity);
+/* A definition at this exact input arity takes the place of the builtin:
+ * a merge sort may be called msort. */
+bool petta_semantics_definition_replaces_builtin(
+    SymbolId symbol, CettaExprLen input_arity);
+
+/* The builtins that a definition replaces, one name and arity after the
+ * other; false behind the last. */
+bool petta_semantics_replaceable_builtin(
+    uint32_t index, SymbolId *symbol, CettaExprLen *input_arity);
 Atom *petta_semantics_builtin_definition_error(
     Arena *arena, SymbolId symbol, CettaExprLen input_arity);
 
@@ -860,6 +869,9 @@ bool petta_semantics_is_value_let(SymbolId head);
 Atom *petta_semantics_value_let_symbol(Arena *arena);
 bool petta_semantics_is_value_chain(SymbolId head);
 
+/* The generator that (forall GENERATOR TEST) runs. */
+Atom *petta_semantics_forall_generator(Arena *a, Atom *generator);
+
 /*
  * Lower syntax-local PeTTa control forms into the shared CeTTa evaluator
  * vocabulary.  A NULL result means that the form is not a syntax-local
@@ -964,6 +976,11 @@ bool petta_semantics_lambda_body(const Atom *atom, Atom **canonical_body);
 /* The number of nested one-place lambdas belonging to the same nominal
  * source occurrence. False for every other value. */
 bool petta_semantics_lambda_arity(
+    const Atom *atom, CettaExprLen *arity);
+/* Whether ATOM, a part of a program's text, is a lambda, as the text writes it
+ * (`|->`) or as the callable made of it, with or without captured variables;
+ * with the number of the operands that it takes. */
+bool petta_semantics_written_lambda_arity(
     const Atom *atom, CettaExprLen *arity);
 /* A value PeTTa applies when it heads an application: a lambda, a nullary
  * lambda or a partial application.  Each is recognized by its top level
@@ -1176,9 +1193,15 @@ CettaExprIndex petta_semantics_output_child(const Atom *body);
  * declarations for the application the head is written in (stable-fixed's
  * translator passes it through these forms): a body's output child
  * (petta_semantics_output_child), the operand of once and transaction, the
- * goal of with_mutex and the template of match.  Zero for any other
- * expression. */
+ * goal of with_mutex, the template of match and the name that quote holds.
+ * Zero for any other expression. */
 CettaExprIndex petta_semantics_head_result_child(const Atom *head);
+/* Whether the body of an equation runs although its function's declared
+ * result is `Atom`, which holds every other body as data: `function` at its
+ * head marks a body that runs to produce the atom.  A question about the body
+ * as the equation writes it, never about the value that a variable there has
+ * received. */
+bool petta_semantics_held_body_runs(const Atom *body);
 
 /*
  * A CLOSED open-cons chain denotes exactly the flat list it spells — the

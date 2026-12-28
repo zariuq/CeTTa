@@ -17,42 +17,42 @@
        (quote ((step one) (native-binder lam)
          ; Save a partial application. The original source must still
          ; match the independently supplied withdrawal under its binders.
-         (rule save
+         (transform save
            (read (Source (x. (y. (@apply $f x y)))))
            (take (Capture $v $key))
            (make (Saved (z. (@apply $f $v z))) (Withdraw $key $v)))
-         (rule edit
+         (transform edit
            (take (Withdraw $s $v) (Source $s))
            (make (Apply $v b) (Source (x. (y. (Pair y x))))))
-         (rule resume
+         (transform resume
            (take (Apply $v $u) (Saved (i. (@apply $g i))))
            (make (Old (@apply $g $u)) (Lookup $v $u)))
-         (rule lookup
+         (transform lookup
            (read (Source (x. (y. (@apply $f x y)))))
            (take (Lookup $v $u))
            (make (New (@apply $f $v $u))))
 
          ; Only a missed first arm opens the later pattern. A known
          ; excess input rejects the direct call before its operand runs.
-         (rule first (take (Case $x $x $later)) (make (Answer ok)))
-         (rule next (take (Case $x $p (i. (@apply $k i))))
+         (transform first (take (Case $x $x $later)) (make (Answer ok)))
+         (transform next (take (Case $x $p (i. (@apply $k i))))
            (check (/= $x $p)) (make (@apply $k $x)))
-         (rule excess (take (Direct $n $arity $arg $body))
+         (transform excess (take (Direct $n $arity $arg $body))
            (check (< $arity $n)) (make (ArityError)))
-         (rule exact (take (Direct $n $n $arg (i. (@apply $k i))))
+         (transform exact (take (Direct $n $n $arg (i. (@apply $k i))))
            (make (@apply $k $arg)))
 
          ; One action per call occurrence with at least one witness.
-         (rule enter (read (Accept $name $proof))
+         (transform enter (read (Accept $name $proof))
            (take (Call $name $arg (i. (@apply $k i))))
            (make (@apply $k $arg)))
-         (rule write (take (Emit $v)) (make (Wrote $v) (Answer $v)))
-         (rule same (take (Compare $x $x)) (make (Answer true)))
-         (rule different (take (Compare $x $y))
+         (transform write (take (Emit $v)) (make (Wrote $v) (Answer $v)))
+         (transform same (take (Compare $x $x)) (make (Answer true)))
+         (transform different (take (Compare $x $y))
            (check (/= $x $y)) (make (Answer false)))
 
          ; The continuation receives both bindings of the join.
-         (rule path (take (Find $a (x. (y. (@apply $k x y)))))
+         (transform path (take (Find $a (x. (y. (@apply $k x y)))))
            (read (Edge $a $b) (Edge $b $c))
            (make (@apply $k $b $c)))))
        $rules $fact (cons-atom $fact $rules))

@@ -1,0 +1,1 @@
+[(Error (accept add2) (BadArgType 1 (-> Number (-> Number Number)) (-> Number Number Number)))]

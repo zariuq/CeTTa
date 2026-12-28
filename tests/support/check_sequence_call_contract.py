@@ -133,9 +133,17 @@ def projected_data_cases(profile):
     # if read again. Consumers must observe the returned data.
     if profile == 'he-extended':
         yield 'constructed-size', """!(size (cons-atom + (1 2)))
-!(bind! &st (new-state (cdr-atom (x + 1 2))))
+!(bind! &st (new-state (cdr-atom (x frozen 1))))
+(= (frozen $n) (+ 1 $n))
 !(size (get-state &st))
-""", (0, '[3]\n[()]\n[2]\n', '')
+!(get-state &st)
+""", (0, '[3]\n[()]\n[2]\n[(frozen 1)]\n', '')
+        # Both producers build (+ 1 2). The projection demands Expression
+        # while cons-atom leaves the content type open.
+        yield 'constructed-state-range', """!(collapse (new-state (cdr-atom (x + 1 2))))
+!(collapse (new-state (cons-atom + (1 2))))
+""", (0, '[((Error (_new-state 3 (Number)) (BadType (StateMonad Expression) '
+          '(StateMonad Number))))]\n[((State 3))]\n', '')
     if profile != 'prime':
         return
     yield 'size-does-not-run-projected-code', """(= (boom) (let $_ (add-atom &self fired) (1 2 3 4)))

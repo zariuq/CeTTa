@@ -10,6 +10,11 @@ process's peak also carries what the drain grows whatever form the facts
 take (the evaluation's arenas, the universe's count table): atoms emptied
 the same way peak higher still.
 
+A space that never holds more than 200 facts takes no relation, however many
+have come and gone: a relation puts its last fact into the place of one that
+leaves, so in a space worked through like a queue the same two facts would
+have every turn.
+
 Usage: check_relation_shrink.py CETTA
 """
 import os
@@ -34,24 +39,45 @@ def program(form):
             f"!(drop 64 200000)\n!(size-atom (collapse (match &self {every} $x)))\n")
 
 
+QUEUE = """!(bind! &q (new-space))
+(= (fill $n) (if (== $n 0) filled (let $m (- $n 1) (let $_ (add-atom &q (job $m 0)) (fill $m)))))
+(= (work $n) (if (== $n 0) worked
+   (let* (($m (- $n 1)) (($x $k) (once (match &q (job $x $k) ($x $k)))) ($_1 (remove-atom &q (job $x $k)))
+          ($turns (+ $k 1)) ($_2 (add-atom &q (job $x $turns))))
+      (work $m))))
+!(fill 200)
+!(work 6000)
+!(size-atom (collapse (match &q (job $x $k) $k)))
+"""
+
+
+def run(cetta, text, mode):
+    with tempfile.NamedTemporaryFile("w", suffix=".metta", delete=False) as f:
+        f.write(text)
+    env = dict(os.environ, CETTA_SPACE_DENSE=mode, CETTA_SPACE_DENSE_TRACE="1")
+    try:
+        return subprocess.run([cetta, "--profile", "extended", "--lang", "petta",
+                               f.name], env=env, capture_output=True, text=True,
+                              timeout=900)
+    finally:
+        os.unlink(f.name)
+
+
 def main():
     cetta = sys.argv[1]
-    failed = False
+    done = run(cetta, QUEUE, "on")
+    taken = re.findall(r"space relations: job takes [^\n]*", done.stderr)
+    failed = done.returncode != 0 or taken != [] or \
+        done.stdout.split() != ["filled", "worked", "200"]
+    if failed:
+        print(f"FAIL: a space of 200 facts worked through 6,000 times: exit "
+              f"{done.returncode}, answers {done.stdout.split()}, {taken}")
+    else:
+        print("PASS: a space of 200 facts worked through 6,000 times takes no "
+              "relation")
     for form in FORMS:
         for mode in ("on", "eager"):
-            with tempfile.NamedTemporaryFile("w", suffix=".metta",
-                                             delete=False) as f:
-                f.write(program(form))
-                path = f.name
-            env = dict(os.environ, CETTA_SPACE_DENSE=mode,
-                       CETTA_SPACE_DENSE_TRACE="1")
-            try:
-                done = subprocess.run([cetta, "--profile", "extended",
-                                       "--lang", "petta", path], env=env,
-                                      capture_output=True, text=True,
-                                      timeout=900)
-            finally:
-                os.unlink(path)
+            done = run(cetta, program(form), mode)
             answers = done.stdout.split()
             trims = re.findall(r"space relations: r renumbers its ids: (\d+) "
                                r"facts in (\d+) bytes", done.stderr)

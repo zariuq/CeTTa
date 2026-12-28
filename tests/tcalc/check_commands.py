@@ -174,7 +174,7 @@ def cited(runners, folder):
     """A derivation that is read cites an atom by its place among those of the program, over a set by each place."""
     path = Path(folder) / "cited.tcalc"
     for store, number, runner in product(("set", "multiset"), range(1, 6), runners):
-        path.write_text(f"(store {store})\n(mode facts (in) (out $x))\n(infer facts (read (fact $x)) --- (facts $x))\n"
+        path.write_text(f"(space {store})\n(mode facts (in) (out $x))\n(infer facts (read (fact $x)) --- (facts $x))\n"
                         "(fact a)\n(note c)\n(fact b)\n(fact a)\n(read-judgment (derivation (inference (sequent 0 arguments "
                         f"(arguments a) (context)) 0 (fresh 0 0) (parents) (reads {number}) (members))))\n")
         done = subprocess.run([*runner, str(path)], capture_output=True, text=True, timeout=600)
@@ -193,7 +193,7 @@ def main():
             atoms = [f"({rng.choice(['fact', 'note'])} {rng.choice(VALUES)})" for _ in range(rng.randrange(8))]
             commands = [rng.choice(COMMANDS).format(rng.choice(VALUES), rng.choice(VALUES)) for _ in range(40)]
             path = Path(folder) / "commands.tcalc"
-            path.write_text("\n".join(["(store set)" if is_set else "", *atoms, PROGRAM, *commands, ""]))
+            path.write_text("\n".join(["(space set)" if is_set else "", *atoms, PROGRAM, *commands, ""]))
             store = Store([form for atom in atoms for form in forms(atom)], is_set)
             due = [store.fire(c) if c[0] == "fire" else store.ask(c) for text in commands for c in forms(text)]
             for runner in runners:

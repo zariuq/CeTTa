@@ -6,52 +6,52 @@
 -- A claim using Stage3's definition (quad) holds at Stage3 and is refused at Stage1.
 -- BrokenStage omits AddSucc, so the growth arrow from Stage1 to BrokenStage is refused.
 Module GrowingLibrary {
-  Theory CoreTerms() {
+  Theory CoreTerms {
     Types { Nat; }
     Terms {
-      Zero . |- "0" : Nat;
-      Succ . n:Nat |- "S" n : Nat;
-      Add . a:Nat, b:Nat |- a "+" b : Nat;
+      Zero . Nat ::= "0";
+      Succ . Nat ::= "S" Nat;
+      Add . Nat ::= Nat "+" Nat;
       priorities Succ > left Add;
     }
   }
-  Theory Stage1() {
-    CoreTerms()
+  Theory Stage1 {
+    CoreTerms
     Rewrites {
-      AddZero . n:Nat |- "Add"("Zero"(), n) ~> n;
-      AddSucc . m:Nat, n:Nat |- "Add"("Succ"(m), n) ~> "Succ"("Add"(m, n));
+      AddZero(n:Nat): "Add"("Zero"(), n) ~> n;
+      AddSucc(m:Nat, n:Nat): "Add"("Succ"(m), n) ~> "Succ"("Add"(m, n));
       InSucc : if P ~> Q then "Succ"(P) ~> "Succ"(Q);
       InAddL : if P ~> Q then "Add"(P, y) ~> "Add"(Q, y);
       InAddR : if P ~> Q then "Add"(x, P) ~> "Add"(x, Q);
     }
   }
-  Theory Stage2() {
-    Stage1()
+  Theory Stage2 {
+    Stage1
     Terms {
-      Double . n:Nat |- "double" n : Nat;
+      Double . Nat ::= "double" Nat;
       priorities Double > left Add;
     }
     Rewrites {
-      DefDouble . n:Nat |- "Double"(n) ~> "Add"(n, n);
+      DefDouble(n:Nat): "Double"(n) ~> "Add"(n, n);
       InDouble : if P ~> Q then "Double"(P) ~> "Double"(Q);
     }
   }
-  Theory Stage3() {
-    Stage2()
+  Theory Stage3 {
+    Stage2
     Terms {
-      Quad . n:Nat |- "quad" n : Nat;
+      Quad . Nat ::= "quad" Nat;
       priorities Quad > left Add;
     }
     Rewrites {
-      DefQuad . n:Nat |- "Quad"(n) ~> "Double"("Double"(n));
+      DefQuad(n:Nat): "Quad"(n) ~> "Double"("Double"(n));
       InQuad : if P ~> Q then "Quad"(P) ~> "Quad"(Q);
     }
   }
   -- Wrong variant: drops AddSucc so Stage1 proofs no longer carry forward.
-  Theory BrokenStage() {
-    CoreTerms()
+  Theory BrokenStage {
+    CoreTerms
     Rewrites {
-      AddZero . n:Nat |- "Add"("Zero"(), n) ~> n;
+      AddZero(n:Nat): "Add"("Zero"(), n) ~> n;
       InSucc : if P ~> Q then "Succ"(P) ~> "Succ"(Q);
     }
   }
@@ -86,5 +86,5 @@ Module GrowingLibrary {
     ask stage3DefAtStage1 = fixed(only1), between(at(s1,"Nat",quadOne), at(s1,"Nat",four));
     ask brokenStageMap = fixed(badChain), between(at(s1,"Nat",onePlusOne), at(s1,"Nat",two));
   }
-  theory Stage3()
+  theory Stage3
 }

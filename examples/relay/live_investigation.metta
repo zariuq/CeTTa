@@ -14,7 +14,7 @@
 ; A second possibility becomes available. The old ticket is stale;
 ; the old method can still find the first result and miss the new one.
 !(bind! &rev (world:grant &hall (quote (Transform ((step one)
-    (rule arrive (read (Start lab)) (make (Reply lab zero veto) (Reply lab (succ zero) pass))))))))
+    (transform arrive (read (Start lab)) (make (Reply lab zero veto) (Reply lab (succ zero) pass))))))))
 !(let (Offers $t) (propose &rev) (commit &rev $t))
 !(let (Current $g (Offers $old)) &visit (commit $g $old))
 !(let (Current $g $old) &visit (choices-now (propose $g)))

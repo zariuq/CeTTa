@@ -16,12 +16,14 @@ typedef struct {
 typedef struct {
     Space *space;
     RelayHistory *history;
+    struct RelayOrigins *origins;
     bool sealed;
 } RelayWorld;
 
 static void relay_free_world(void *p) {
     RelayWorld *world = p;
     relay_free_space(world->space);
+    free(world->origins);
     if (world->history) {
         arena_free(&world->history->arena);
         free(world->history);

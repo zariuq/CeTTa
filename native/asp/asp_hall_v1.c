@@ -225,11 +225,10 @@ AspHallMatchStats asp_hall_stats(const AspHall *h) {
     return h->stats;
 }
 
-/* An augmenting path from the unmatched bound group g0, by depth-first
- * search over the edges that hold an item not excluded: from a group to a
- * clique, from a matched clique to the group holding it.  On failure the
- * groups and cliques seen are a violator. */
-static bool augment(AspHall *h, uint32_t g0) {
+/* Search from a bound group to an unused clique. For an unmatched
+ * group repair the matching. For a matched group just test whether
+ * it could give up its clique. */
+static bool seek_spare(AspHall *h, uint32_t g0, bool repair) {
     h->stats.searches++;
     if (++h->epoch == 0u) {            /* wrapped: reset the marks */
         memset(h->seen_group, 0, sizeof(uint32_t) * (h->ngroups ? h->ngroups : 1u));
@@ -258,6 +257,8 @@ static bool augment(AspHall *h, uint32_t g0) {
         h->stack_edge[top - 1u] = e;
         uint32_t holder = h->match_group[c];
         if (holder == ASP_HALL_NONE) {
+            if (!repair)
+                return true;
             /* flip the path: each group on the stack takes its edge */
             for (uint32_t k = top; k-- > 0u;) {
                 uint32_t gk = h->stack_group[k], ek = h->stack_edge[k];
@@ -276,6 +277,32 @@ static bool augment(AspHall *h, uint32_t g0) {
     return false;
 }
 
+/* No spare was reachable. Record all reached groups and values, with
+ * just the exclusions that keep choices inside this pool. */
+static void explain(AspHall *h, AspHallWhy *why) {
+    uint32_t ns = 0u, nn = 0u, ni = 0u;
+    for (uint32_t s = 0u; s < h->ngroups; s++)
+        if (h->seen_group[s] == h->epoch)
+            h->why_groups[ns++] = s;
+    for (uint32_t c = 0u; c < h->ncliques; c++)
+        if (h->seen_clique[c] == h->epoch)
+            h->why_cliques[nn++] = c;
+    for (uint32_t k = 0u; k < ns; k++) {
+        uint32_t s = h->why_groups[k];
+        for (uint32_t j = h->group_item_start[s];
+             j < h->group_item_start[s + 1u]; j++) {
+            uint32_t i = h->group_items[j];
+            uint32_t e = h->item_edge[i];
+            if (h->excluded[i] &&
+                (e == ASP_HALL_NONE ||
+                 h->seen_clique[h->edges[e].clique] != h->epoch))
+                h->why_items[ni++] = i;
+        }
+    }
+    *why = (AspHallWhy){h->why_groups, ns, h->why_cliques, nn,
+                         h->why_items, ni};
+}
+
 bool asp_hall_feasible(AspHall *h, AspHallWhy *why) {
     h->stats.checks++;
     if (!h->dirty)
@@ -283,35 +310,105 @@ bool asp_hall_feasible(AspHall *h, AspHallWhy *why) {
     for (uint32_t g = 0u; g < h->ngroups; g++) {
         if (h->loose[g] != 0u || h->match_edge[g] != ASP_HALL_NONE)
             continue;
-        if (augment(h, g))
+        if (seek_spare(h, g, true))
             continue;
         h->stats.violations++;
-        if (why) {
-            uint32_t ns = 0u, nn = 0u, ni = 0u;
-            for (uint32_t s = 0u; s < h->ngroups; s++)
-                if (h->seen_group[s] == h->epoch)
-                    h->why_groups[ns++] = s;
-            for (uint32_t c = 0u; c < h->ncliques; c++)
-                if (h->seen_clique[c] == h->epoch)
-                    h->why_cliques[nn++] = c;
-            for (uint32_t k = 0u; k < ns; k++) {
-                uint32_t s = h->why_groups[k];
-                for (uint32_t j = h->group_item_start[s];
-                     j < h->group_item_start[s + 1u]; j++) {
-                    uint32_t i = h->group_items[j];
-                    uint32_t e = h->item_edge[i];
-                    if (h->excluded[i] &&
-                        (e == ASP_HALL_NONE ||
-                         h->seen_clique[h->edges[e].clique] != h->epoch))
-                        h->why_items[ni++] = i;
-                }
-            }
-            *why = (AspHallWhy){h->why_groups, ns, h->why_cliques, nn,
-                                 h->why_items, ni};
-        }
+        if (why)
+            explain(h, why);
         /* the matching stays as it is; the next call searches again */
         return false;
     }
     h->dirty = false;
+    return true;
+}
+
+bool asp_hall_reservation(AspHall *h, uint32_t clique, AspHallWhy *why) {
+    if (clique >= h->ncliques || !asp_hall_feasible(h, NULL))
+        return false;
+    uint32_t g = h->match_group[clique];
+    if (g == ASP_HALL_NONE || seek_spare(h, g, false))
+        return false;
+    if (why)
+        explain(h, why);
+    return true;
+}
+
+/* Alternating paths with the matched edges contracted (Régin, 1994).
+ * A group can replace its current value by one held by another group
+ * if the latter can reach a spare value or return to the first group.
+ * Add a virtual vertex for spare values, with an edge to every group.
+ * Then both cases mean membership in one strongly connected component.
+ *
+ * Component zero contains the virtual vertex. Its outgoing edges are the
+ * outer loop, so it needs no stack entry. A loose group also reaches zero.
+ * The matching is unchanged. Reuse the search workspace and the space
+ * for a failed answer, which a successful search no longer needs. */
+bool asp_hall_supports(AspHall *h, uint8_t *supported, uint8_t *reserved, AspHallWhy *why) {
+    if (!asp_hall_feasible(h, why))
+        return false;
+    uint32_t *order = h->seen_group, *component = h->why_groups;
+    uint32_t *path = h->stack_group, *cursor = h->stack_cursor, *active = h->stack_edge;
+    uint32_t time = 0u, pending = 0u, depth = 0u;
+    memset(order, 0, sizeof(*order) * h->ngroups);
+    for (uint32_t root = 0u; root < h->ngroups; ++root) {
+        if (order[root])
+            continue;
+        path[depth++] = root;
+        while (depth) {
+            uint32_t g = path[depth - 1u];
+            if (!order[g]) {
+                order[g] = ++time;
+                component[g] = h->loose[g] ? 0u : order[g];
+                cursor[g] = h->group_edge_start[g];
+                active[pending++] = g;
+            }
+            if (cursor[g] < h->group_edge_start[g + 1u]) {
+                const Edge *edge = &h->edges[cursor[g]++];
+                if (!edge->count)
+                    continue;
+                uint32_t next = h->match_group[edge->clique];
+                if (next == ASP_HALL_NONE)
+                    component[g] = 0u;
+                else if (!order[next])
+                    path[depth++] = next;
+                else if (order[next] < component[g])
+                    component[g] = order[next];
+                continue;
+            }
+            /* While active, component is the lowest reachable order.
+             * A finished component keeps its root's order as its name. */
+            if (component[g] == order[g]) {
+                uint32_t other;
+                do {
+                    other = active[--pending];
+                    component[other] = component[g];
+                    order[other] = ASP_HALL_NONE;
+                } while (other != g);
+            }
+            if (--depth) {
+                uint32_t parent = path[depth - 1u];
+                if (component[g] < component[parent])
+                    component[parent] = component[g];
+            }
+        }
+    }
+    while (pending)
+        component[active[--pending]] = 0u;
+    memset(order, 0, sizeof(*order) * h->ngroups);
+    if (reserved)
+        for (uint32_t c = 0u; c < h->ncliques; ++c) {
+            uint32_t g = h->match_group[c];
+            reserved[c] = g != ASP_HALL_NONE && component[g] != 0u;
+        }
+    if (supported)
+        for (uint32_t i = 0u; i < h->nitems; ++i) {
+            uint32_t g = h->item_group[i], e = h->item_edge[i];
+            bool open = g != ASP_HALL_NONE && !h->excluded[i];
+            if (open && e != ASP_HALL_NONE) {
+                uint32_t other = h->match_group[h->edges[e].clique];
+                open = other == ASP_HALL_NONE || component[g] == component[other];
+            }
+            supported[i] = open;
+        }
     return true;
 }

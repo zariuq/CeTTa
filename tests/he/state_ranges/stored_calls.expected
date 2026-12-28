@@ -1,0 +1,8 @@
+[(2)]
+[(2)]
+[(2)]
+[(2)]
+[((Error 2 (BadType String Number)))]
+[((Error (emit a a) IncorrectNumberOfArguments))]
+[((Error (emit "hi") (BadArgType 1 Number String)))]
+[(5)]

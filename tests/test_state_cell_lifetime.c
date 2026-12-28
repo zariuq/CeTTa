@@ -1526,6 +1526,37 @@ static void raw_resource_certificate_controls(void) {
     puts("PASS: raw legacy value/type/name-key leaves are incomplete, managed aliases remain owned, pure deep/wide data prunes, and certification budgets never reject publication");
 }
 
+static void open_images(void) {
+    Arena source;
+    arena_init_detached(&source);
+    assert(!state_cell_images_have_variables());
+    Atom *value = atom_expr2(&source, atom_symbol(&source, "use"), atom_var(&source, "$x"));
+    StateCellImage *open = state_cell_image_prepare(value, atom_unit(&source), true);
+    assert(open && state_cell_images_have_variables());
+    VarId x = value->expr.elems[1]->var_id;
+    Atom *other = atom_var(&source, "$y");
+    VarId y = other->var_id;
+    assert(state_cell_images_may_share_variables(&x, 1));
+    assert(!state_cell_images_may_share_variables(&y, 1));
+    StateCellImage *pair = state_cell_image_prepare(
+        atom_expr2(&source, value, other), atom_unit(&source), false);
+    assert(pair && state_cell_images_may_share_variables(&y, 1));
+    state_cell_image_release(pair);
+    assert(!state_cell_images_may_share_variables(&y, 1));
+    StateCell *cell = state_cell_managed_new(open);
+    StateCellSnapshot before = {0};
+    assert(cell && state_cell_snapshot_acquire(cell, &before));
+    StateCellImage *closed = state_cell_image_prepare(atom_unit(&source), atom_unit(&source), false);
+    assert(closed && state_cell_publish_prepared(cell, closed));
+    assert(state_cell_images_have_variables());
+    assert(state_cell_images_may_share_variables(&x, 1));
+    state_cell_snapshot_release(&before);
+    assert(!state_cell_images_may_share_variables(&x, 1));
+    assert(!state_cell_images_have_variables());
+    state_cell_creator_release(cell);
+    arena_free(&source);
+}
+
 int main(void) {
     _Static_assert(sizeof(StateCell) == 32u, "native StateCell ABI changed");
     SymbolTable symbols;
@@ -1534,6 +1565,7 @@ int main(void) {
     g_symbols = &symbols;
     g_hashcons = NULL;
     g_var_intern = NULL;
+    open_images();
     aliases_and_snapshots();
     revival_and_unmanaged();
     payload_owners_and_binary_strings();

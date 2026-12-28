@@ -1,25 +1,38 @@
--- The example of docs/tcalc.md, "A language's own notation".
+-- The examples of docs/tcalc.md, "Writing a module" and "A language's own notation".
 Module Guide {
-  Theory Calculus() {
+  Theory Rho {
+    Types { Proc; Name; }
+    Terms {
+      Zero . Proc ::= "0";
+      Drop . Proc ::= "*" Name;
+      Quote . Name ::= "@" Proc;
+      Par . Proc ::= "{" HashBag(Proc) sep("|") "}" ![flatten, unit "Zero", context];
+      Send . Proc ::= Name "!" "(" Proc ")";
+      Receive . Proc ::= "for" "(" x:Name "<-" Name ")" ^x.Proc;
+    }
+    Equations { QuoteDrop: @*n = n; }
+    Rewrites { Comm: {for(x <- n) p | n!(q) | ...rest} ~> {?p[@q] | ...rest}; }
+  }
+  Theory Calculus {
     Types { Term; }
     Terms {
-      One . |- "1" : Term;
-      Add . a:Term, b:Term |- a "+" b : Term;
-      Mul . a:Term, b:Term |- a "*" b : Term;
-      Call . f:Term, a:Term |- f "(" a ")" : Term;
-      Fun . ^x.b:[Term -> Term] |- "fun" x "=>" b : Term;
+      One . Term ::= "1";
+      Add . Term ::= Term "+" Term;
+      Mul . Term ::= Term "*" Term;
+      Call . Term ::= Term "(" Term ")";
+      Fun . Term ::= "fun" x:Term "=>" ^x.Term;
       priorities left Call > left Mul > left Add > Fun;
     }
-    Rewrites { Beta . b:Term -> Term, a:Term |- (fun x => ?b[x])(a) ~> ?b[a]; }
+    Rewrites { Beta: (fun x => b)(a) ~> ?b[a]; }
   }
   -- The same without an order for + and *
-  Theory Unordered() {
+  Theory Unordered {
     Types { Term; }
     Terms {
-      One . |- "1" : Term;
-      Add . a:Term, b:Term |- a "+" b : Term;
-      Mul . a:Term, b:Term |- a "*" b : Term;
+      One . Term ::= "1";
+      Add . Term ::= Term "+" Term;
+      Mul . Term ::= Term "*" Term;
     }
   }
-  theory Calculus()
+  theory Calculus
 }

@@ -5,9 +5,9 @@ Module MemberValues {
   Theory Words() {
     Types { T; Name; Void; }
     Terms {
-      A . |- "a" : T;
-      B . |- "b" : T;
-      C . |- "c" : T;
+      A . |- "A" : T;
+      B . |- "B" : T;
+      C . |- "C" : T;
       Ok . |- "ok" : T;
       Var . n:Name |- "var" n : T;
       Get . n:Name |- "get" n : T;

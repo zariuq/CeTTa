@@ -1385,6 +1385,73 @@ int main(void) {
 
     check_graph_projection(&source, &destination);
 
+    /* Item 7 regression: deep-copying an OEM old-generation growing list
+     * (ATOM_STRUCTURAL_GROWING without ATOM_STRUCTURAL_FRONT_SLACK) via
+     * atom_deep_copy_downwards must strip ATOM_STRUCTURAL_GROWING so callers
+     * never read/write elems[-1] inside the zero-slack Atom header; mapped
+     * checkpoint copies must install a non-NULL floor sentinel at elems[-1]. */
+    {
+        Arena old_gen, copied_dst, mapped_src, mapped_dst;
+        arena_init(&old_gen);
+        arena_init(&copied_dst);
+        arena_init(&mapped_src);
+        arena_init(&mapped_dst);
+
+        /* Build a genuine growing list in old_gen: front-slack buffer marked
+         * ATOM_STRUCTURAL_GROWING with FRONT_SLACK cleared (as OEM GC does). */
+        Atom *growing = atom_expr(&old_gen, NULL, 0u);
+        for (unsigned k = 0u; k < 4u; k++)
+            growing = atom_expr_prepend(&old_gen, atom_int(&old_gen, k), growing);
+        assert((growing->structural_facts & ATOM_STRUCTURAL_FRONT_SLACK) != 0u);
+        growing->structural_facts =
+            (growing->structural_facts & ~ATOM_STRUCTURAL_FRONT_SLACK) |
+            ATOM_STRUCTURAL_GROWING;
+        assert((growing->structural_facts &
+                (ATOM_STRUCTURAL_GROWING | ATOM_STRUCTURAL_FRONT_SLACK)) ==
+               ATOM_STRUCTURAL_GROWING);
+
+        /* Positive: ordinary deep copy (hits atom_deep_copy_downwards) strips
+         * ATOM_STRUCTURAL_GROWING and ATOM_STRUCTURAL_FRONT_SLACK cleanly. */
+        Atom *copied_growing = atom_deep_copy(&copied_dst, growing);
+        assert(copied_growing && atom_eq(copied_growing, growing));
+        assert((copied_growing->structural_facts &
+                (ATOM_STRUCTURAL_GROWING | ATOM_STRUCTURAL_FRONT_SLACK)) == 0u);
+        Atom *prepended_copy =
+            atom_expr_prepend(&copied_dst, atom_int(&copied_dst, 99), copied_growing);
+        assert(prepended_copy && prepended_copy->expr.len == 5u &&
+               atom_eq(prepended_copy->expr.elems[0], atom_int(&copied_dst, 99)) &&
+               atom_eq(copied_growing, growing));
+
+        /* Positive + Negative: mapped/snapshot copy preserves structural_facts
+         * verbatim while placing a non-NULL floor sentinel at elems[-1], so
+         * prepending twice never claims elems[-1] or steps into the Atom header. */
+        Atom *front_slack = atom_expr(&old_gen, NULL, 0u);
+        for (unsigned k = 0u; k < 4u; k++)
+            front_slack = atom_expr_prepend(&old_gen, atom_int(&old_gen, 10 + k), front_slack);
+        assert((front_slack->structural_facts & ATOM_STRUCTURAL_FRONT_SLACK) != 0u);
+        AtomDeepCopySession *mapped = atom_deep_copy_session_new(&mapped_src);
+        assert(mapped);
+        const AtomDeepCopyArenaPair map_pair[] = {{&old_gen, &mapped_src}};
+        assert(atom_deep_copy_session_set_arena_map(mapped, map_pair, 1u));
+        Atom *mapped_growing = atom_deep_copy_session_copy(mapped, growing);
+        Atom *mapped_slack = atom_deep_copy_session_copy(mapped, front_slack);
+        assert(mapped_growing && mapped_slack);
+        assert(mapped_growing->expr.elems[-1] != NULL);
+        assert(mapped_slack->expr.elems[-1] != NULL);
+        Atom *orig_slack_floor = mapped_slack->expr.elems[-1];
+        Atom *p1 = atom_expr_prepend(&mapped_src, atom_int(&mapped_src, 77), mapped_slack);
+        Atom *p2 = atom_expr_prepend(&mapped_src, atom_int(&mapped_src, 88), p1);
+        assert(p1 && p2 && p1->expr.elems != mapped_slack->expr.elems - 1);
+        assert(mapped_slack->expr.elems[-1] == orig_slack_floor);
+        assert(atom_eq(mapped_slack, front_slack) && p2->expr.len == 6u);
+        atom_deep_copy_session_free(mapped);
+
+        arena_free(&mapped_dst);
+        arena_free(&mapped_src);
+        arena_free(&copied_dst);
+        arena_free(&old_gen);
+    }
+
     arena_free(&destination);
     arena_free(&source);
     symbol_table_free(&symbols);

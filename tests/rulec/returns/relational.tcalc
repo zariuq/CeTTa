@@ -1,4 +1,4 @@
-(store set)
+(space set)
 (prefix "relational_")
 (store-map published)
 (store-map slot epoch-on-take)

@@ -1,5 +1,5 @@
 !(import! &self "../../../../lib/tcalc_gslt_cek_must.metta")
-!(import! &self "../../../../lib/tcalc_gslt_profile.metta")
+!(import! &self "../../../../lib/tcalc_gslt_profile_pure.metta")
 (= (local-file) "tests/tcalc/modules/cek/LocalStrategies.module")
 (= (imported-file) "tests/tcalc/modules/cek/ImportedStrategies.module")
 (= (ignored-argument) "\"App\"(\"Lam\"(^. \"Ok\"), \"App\"(\"Ok\", \"Ok\"))")

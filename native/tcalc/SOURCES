@@ -22,7 +22,8 @@ began as reference/tcalc_ref.c and reference/tcalc_subqueries.inc upstream.
 Both are maintained here. The solver has no terms of its own: it reads and
 makes them in the table of the core. The imported files under reference/ use
 the names of its headers here. tools/prepare_tcalc_vendor.py makes this
-change, and one comment edit in tcalc_engine.c.
+change, one comment edit in tcalc_engine.c, and there the word `transform`
+for the head of a form that said `rule`.
 
 The development snapshot of reference/tcalc_calls.c has its own pin in
 reference/development.sha256. It is absent from the production manifest

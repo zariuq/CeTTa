@@ -51,6 +51,11 @@ const CettaStrNative *cetta_str_native(const char *name);
  * character past ASCII as '?', which ends the text.  `out` holds `len` bytes;
  * the length written. */
 size_t cetta_python_number_ascii(const char *text, size_t len, char *out);
+
+/* Numeric value of a Unicode decimal digit, or -1. The caller chooses
+ * whether a token can combine digits from different sets. */
+int cetta_str_decimal_value(uint32_t code_point);
+
 /* A code point's lowercase (UPPER false) or uppercase first code point, where
  * it is not the code point: the first of its full case mapping, which is the
  * simple mapping unless a special casing gives more (CPython's

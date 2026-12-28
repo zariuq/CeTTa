@@ -47,6 +47,11 @@ data does not become keyword syntax. Duplicate and non-string keyword names
 are errors. Legacy py-call also accepts this keyword value and keeps its
 existing dialect-specific result conventions. py-atom and py-dot remain available.
 
+In PeTTa, (py-call ($f $x)) accepts a Python callable as well as a path.
+The arguments are evaluated once and passed to the object. A bound method
+can take no arguments, as in (py-call ($upper)). Outside a call specification
+the application ($f $x) still invokes the object directly.
+
 A collection or generator is one answer. py:to-tuple explicitly materializes
 a shallow MeTTa tuple; nested Python objects remain retained. py:iter explicitly
 requests successive answers:

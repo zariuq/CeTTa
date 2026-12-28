@@ -191,7 +191,7 @@ static bool he_compat_host_read_raw(Space *s, Arena *a, Atom *invocation,
             __attribute__((cleanup(state_target_guard_leave)))
             StateTargetGuard read_target = {0};
             state_target_guard_enter(&read_target, cell);
-            Atom *value = eval_state_read_value(a, cell);
+            Atom *value = eval_state_read_value(a, cell, &read_target);
             if (value)
                 outcome_set_add_prefixed(a, raw, value, env, outer, true);
         } else {

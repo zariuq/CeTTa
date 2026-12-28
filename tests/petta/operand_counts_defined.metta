@@ -1,0 +1,18 @@
+; An equation of the program for a name of the language gives that name its own
+; number of operands beside the declared one.
+!(bind! &box (new-state 9))
+(= (get-state $name $default) (own $name $default))
+(= (new-space $kind) (space-of $kind))
+!(get-state &box 3)
+!(get-state &box)
+!(catch (get-state &box 3 4))
+!(get-state)
+!(new-space set)
+!(bind! &space (new-space))
+!(add-atom &space (a 1))
+!(collapse (match &space (a $x) $x))
+!(catch (new-space set 2))
+(= (read-with $name $default) (get-state $name $default))
+(= (read-only $name) (get-state $name))
+!(read-with &box 4)
+!(read-only &box)

@@ -116,6 +116,27 @@ law(( compile_predicates([marked/1]), marks(marked(_), Ms) ), Ms, [[static, (mul
 law(( compile_predicates([there/1]), marks(compiled_m:there(_), Ms), findall(X, there(X), Xs) ), Ms-Xs, [[static]-[1]]).
 law(( compile_predicates([empty/0]), empty ), x, raises(existence_error(procedure, empty/0))).
 law(( assertz(later(1)), compile_predicates([later/1]), assertz(later(2)) ), x, raises(permission_error(modify, static_procedure, later/1))).
+% Its clauses stay what they are, and a search that is running through them goes on. Others
+% come and go meanwhile, often enough that their store is built anew.
+:- dynamic moved/1, running/1, churned/1.
+moved(1).
+moved(X) :- X = 2.
+moved(3).
+running(1).
+running(2).
+running(3).
+places(H, L) :-
+    findall(R-F-N, ( clause(H, _, R), clause_property(R, file(F)), clause_property(R, line_count(N)) ), L).
+churn :- forall(between(1, 3000, N), ( assertz(churned(N)), retract(churned(N)) )).
+law(( places(moved(_), L1), compile_predicates([moved/1]), churn, places(moved(_), L2), length(L1, N),
+      ( L1 == L2 -> Same = yes ; Same = no ), findall(X, moved(X), Xs) ), N-Same-Xs, [3-yes-[1, 2, 3]]).
+law(( findall(X, ( running(X), ( X =:= 1 -> compile_predicates([running/1]) ; true ), churn ), Xs), churn,
+      findall(X, running(X), Ys) ), Xs-Ys, [[1, 2, 3]-[1, 2, 3]]).
+law(( assertz((kept(X) :- atom(X), X \== b)), clause(kept(_), _, R), compile_predicates([kept/1]), churn, clause(H, B, R),
+      catch(erase(R), error(permission_error(A, T, R2), _), true), R2 == R ), (H :- B)-A-T,
+    [(kept(Y) :- atom(Y), Y \== b)-clause-erase]).
+law(( assertz(removed(1)), compile_predicates([removed/1]), abolish(removed/1), churn, assertz(removed(2)), churn,
+      findall(X, removed(X), Xs) ), Xs, [[2]]).
 law(( compile_predicates([own_static/1]), own_static(X) ), X, [1]).
 own_static(1).
 law(compile_predicates([compiled_m:shared_one/1]), x, raises(existence_error(procedure, user:compiled_m:shared_one/1))).
@@ -127,5 +148,58 @@ law(( member(L, [_, [_], [own_static/1|_], [own_static/_], [_/1]]), catch(compil
 law(( member(L, [own_static/1, [unknown_two], [a/b], [1/2], [a/(-1)]]), catch(compile_predicates(L), error(E, _), true) ), E,
     [type_error(list, own_static/1), existence_error(procedure, user:unknown_two), type_error(integer, b), type_error(atom, 1),
      domain_error(not_less_than_zero, -1)]).
+
+% Neither coordinate alone selects the cell. The calls before an edit
+% and the calls after it must respect their own occurrence orders.
+:- dynamic grid/3.
+grid_values(L) :- findall(V, grid(7,8,V), L).
+grid_ready :-
+    retractall(grid(_,_,_)),
+    forall((between(1,9,X),between(1,9,Y)), assertz(grid(X,Y,X-Y))),
+    forall(between(1,80,_), once(grid(7,8,_))),
+    asserta(grid(7,_,left)), asserta(grid(_,8,right)),
+    asserta(grid(7,8,first)), assertz(grid(7,8,7-8)), assertz(grid(_,_,last)).
+law((grid_ready,grid_values(L)), L, [[first,right,left,7-8,7-8,last]]).
+law(( grid_ready, findall(V, (grid(7,8,V),
+      ( V == first -> retractall(grid(_,_,left)), assertz(grid(7,8,new)), garbage_collect
+      ; true )), Before), grid_values(After) ), Before-After,
+    [[first,right,left,7-8,7-8,last]-[first,right,7-8,7-8,last,new]]).
+law(( grid_ready, snapshot((retractall(grid(_,_,right)), asserta(grid(7,8,top)),
+      grid_values(Inside))), grid_values(After) ), Inside-After,
+    [[top,first,left,7-8,7-8,last]-[first,right,left,7-8,7-8,last]]).
+law(( grid_ready, transaction((retract(grid(7,8,first)), assertz(grid(7,8,new)))),
+      churn, grid_values(L) ), L, [[right,left,7-8,7-8,last,new]]).
+law(( grid_ready, findall(X, grid(X,8,3-8), A), findall(Y, grid(7,Y,7-2), B) ),
+    A-B, [[3]-[2]]).
+
+% Repeated identical rows keep separate identities. The open call sees its
+% original rows while a fresh call sees the changes, even across collection.
+:- dynamic supply/3.
+offers(Vs) :- findall(V, supply(_,here,V), Vs).
+load_supply :-
+    retractall(supply(_,_,_)),
+    assertz(supply(_, here, start)),
+    forall(between(1,12,I), assertz(supply(slot(I), elsewhere, I))),
+    assertz(supply(key(a), here, repeat)), assertz(supply(key(a), here, repeat)),
+    assertz(supply(last, _, tail)).
+
+law(( load_supply,
+      findall(V-W, ( supply(_,here,V),
+              ( V == start ->
+                  forall(between(1,60,I), assertz(supply(slot(I), elsewhere, I))),
+                  asserta(supply(new, here, first)), once(retract(supply(key(a),here,repeat))),
+                  garbage_collect_clauses, offers(W)
+              ; W = later ) ), Both),
+      offers(Now) ), Both-Now,
+    [[start-[first,start,repeat,tail], repeat-later, repeat-later, tail-later]-
+       [first,start,repeat,tail]]).
+law(( load_supply, once(supply(slot(4),_,_)),
+      \+ transaction((retractall(supply(_,_,_)), assertz(supply(_,_,other)),
+                       offers([other]), fail)),
+      offers(After), findall(K, supply(slot(K),elsewhere,4), Keys) ),
+    After-Keys, [[start,repeat,repeat,tail]-[4]]).
+law(( load_supply, offers(_), retractall(supply(_,elsewhere,_)), garbage_collect_clauses,
+      asserta(supply(slot(0),here,front)), offers(After) ), After,
+    [[front,start,repeat,repeat]]).
 
 :- initialization(( check_laws(clauses), halt )).

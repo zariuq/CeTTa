@@ -1,0 +1,109 @@
+import "LeanInductive.module" as lean
+
+-- The two declaration languages. In 4.36 and 4.37 the fields decide
+-- whether one can eliminate into data. In 4.38 a declaration requests
+-- its permissions explicitly. Both use the same blocks and recursors.
+Module LeanRevisions {
+  Theory Revisions() {
+    lean.WithStructures()
+    Types { Edition; }
+    Terms {
+      FromShape . |- "FromShape" : Edition;
+      FromFeatures . |- "FromFeatures" : Edition;
+      Inferred . E:Elimination |- "Inferred" E : Elimination;
+    }
+    Judgments {
+      classSort(Edition, Level) -> (Level);
+      determined(Expr, Expr);
+      returned(Expr, Expr);
+      inferred(Elimination);
+      earlierRecord(Expr) -> (Name, Place, Expr, Expr, Level);
+      proofPart(Name, Place, Expr, Place, Place, Expr, Level) -> (Expr);
+    }
+    Inferences {
+      eq ::= _ ≡ _ : _;
+      lookup ::= _ ∈ _;
+      level ::= _ ≈ _;
+
+      -- Both the type of the quotient and the equality in Quot.sound
+      -- have to use this universe.
+      ClassesAtSource . u:Level |- classSort((FromShape), u, u);
+      ClassesAtData . u:Level |- classSort((FromFeatures), u, "lean:max"("lean:succ"("lean:zero"), u));
+
+      -- In the earlier language even a small recursor has equations.
+      EarlierInto . E:Elimination, m:Level | into(E, m) |- into((Inferred E), m);
+      EarlierEquations . E:Elimination |- equations((Inferred E));
+      EarlierPlain . E:Elimination | plain(E) |- plain((Inferred E));
+      EarlierBounded . E:Elimination | bounded(E) |- bounded((Inferred E));
+      EarlierField . u:Level, l:Level, E:Elimination | l ≈ "lean:zero", u ≈ u
+        |- below(u, l, (Inferred E));
+
+      EarlierSmall . l:Level, B:Block |- eliminates(l, B, (Inferred (Small)));
+      EarlierProposition . l:Level, B:Block | l ≈ "lean:zero"
+        |- eliminates(l, B, (Inferred (Unbounded)));
+      EarlierData . l:Level, B:Block | "lean:max"("lean:succ"("lean:zero"), l) ≈ l
+        |- eliminates(l, B, (Inferred (Large)));
+      EarlierEmpty . l:Level, T:Expr |-
+        eliminates(l, (Former T ^J.(Where (Complete (Done)))), (Inferred (Large)));
+      EarlierSingle . l:Level, T:Expr, C:Expr -> Expr |
+        fresh J:Expr with J ∈ T in { determined(J, ?C[J]) }
+        |- eliminates(l, (Former T ^J.(Where (Constructor ?C[J] (Complete (Done))))), (Inferred (Large)));
+      EarlierStructure . l:Level, T:Expr, w:Eta, C:Expr -> Expr |
+        fresh J:Expr with J ∈ T in { determined(J, ?C[J]) }
+        |- eliminates(l, (Former T ^J.(Where (Structure w (Constructor ?C[J] (Complete (Done)))))), (Inferred (Large)));
+
+      -- A saturated type supplies the parameters to its constructor.
+      -- The remaining arguments are indices and are never passed to it.
+      InferredPlain . E:Elimination |- inferred((Inferred E));
+      InferredK . E:Elimination | inferred(E) |- inferred((WithK E));
+      EarlierRecord . S:Expr, g:Head, k:Place, q:Head -> Expr, B:Block, c:Name, G:Constructors,
+          l:Level, E:Elimination, r:Recursion, I:Block, C:Expr, H:Constructors |
+        instance(S, g, k, ^d.?q[d], B), says(g, (Inductive l E r I)), inferred(E),
+        named(g, c), inside(g, (First), ^d.?q[d], B, G),
+        after(k, G, (Constructor C (Complete H)))
+        |- earlierRecord(S, c, k, ?q[(ConstructorOf (Member g k) (First))], C, l);
+      EarlierIndex . F:Expr, i:Expr, c:Name, k:Place, b:Expr, C:Expr, l:Level |
+        earlierRecord(F, c, k, b, C, l)
+        |- earlierRecord("lean:app"(F, i), c, k, b, C, l);
+      EarlierProjection . S:Expr, c:Name, k:Place, b:Expr, C:Expr, l:Level |
+        earlierRecord(S, c, k, b, C, l), "lean:max"("lean:succ"("lean:zero"), l) ≈ l
+        |- structure(S, c, k, (WithoutEta), b, C);
+
+      -- At every assignment where the receiver is a proof, the field
+      -- must be a proof too. imax m l and max m l differ exactly when
+      -- l is zero and m is positive. Only an occurrence of the skipped
+      -- variable in the rest of the telescope needs its projection.
+      ProofHere . c:Name, k:Place, e:Expr, n:Place, A:Expr, C:Expr -> Expr, l:Level, m:Level |
+        A ≡ A : "lean:sort"(m), "lean:imax"(m, l) ≈ "lean:max"(m, l)
+        |- proofPart(c, k, e, n, n, "lean:pi"(A, ^x.?C[x]), l, A);
+      ProofSkip . c:Name, k:Place, e:Expr, n:Place, i:Place, A:Expr, C:Expr, U:Expr, l:Level |
+        proofPart(c, k, e, n, (Next i), C, l, U)
+        |- proofPart(c, k, e, n, i, "lean:pi"(A, ^x.C), l, U);
+      ProofThrough . c:Name, k:Place, e:Expr, n:Place, i:Place, A:Expr, C:Expr -> Expr, U:Expr, l:Level, m:Level |
+        A ≡ A : "lean:sort"(m), "lean:imax"(m, l) ≈ "lean:max"(m, l),
+        proofPart(c, k, e, n, (Next i), ?C[(Field c k i e)], l, U)
+        |- proofPart(c, k, e, n, i, "lean:pi"(A, ^x.?C[x]), l, U);
+      EarlierFieldAt . S:Expr, c:Name, k:Place, e:Expr, n:Place, b:Expr, C:Expr, l:Level, A:Expr |
+        earlierRecord(S, c, k, b, C, l), proofPart(c, k, e, n, (First), C, l, A)
+        |- selectField(S, c, k, e, n, b, A);
+
+      -- Each field is a proof or occurs as one of the returned indices.
+      -- A proper subterm of an index does not count. The family is already
+      -- applied to its parameters, so only indices follow the head J.
+      DeterminedProof . J:Expr, A:Expr, C:Expr -> Expr |
+        A ≡ A : "lean:sort"("lean:zero"), fresh x:Expr with x ∈ A in { determined(J, ?C[x]) }
+        |- determined(J, "lean:pi"(A, ^x.?C[x]));
+      DeterminedIndex . J:Expr, A:Expr, C:Expr -> Expr |
+        fresh x:Expr with x ∈ A in { returned(x, ?C[x]), determined(J, ?C[x]) }
+        |- determined(J, "lean:pi"(A, ^x.?C[x]));
+      DeterminedHead . J:Expr |- determined(J, J);
+      DeterminedApplication . J:Expr, F:Expr, i:Expr | determined(J, F)
+        |- determined(J, "lean:app"(F, i));
+      ReturnedUnder . x:Expr, A:Expr, C:Expr -> Expr | fresh y:Expr in { returned(x, ?C[y]) }
+        |- returned(x, "lean:pi"(A, ^y.?C[y]));
+      ReturnedHere . x:Expr, F:Expr |- returned(x, "lean:app"(F, x));
+      ReturnedBefore . x:Expr, F:Expr, i:Expr | returned(x, F) |- returned(x, "lean:app"(F, i));
+    }
+  }
+  theory Revisions()
+}

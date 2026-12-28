@@ -520,7 +520,7 @@ static inline LeanTerm local_name(LeanKernel *k, uint32_t i) {
 }
 static inline LeanTerm abstract_as(LeanKernel *k, LeanTag op, LeanTerm x,
                                    LeanTerm a, LeanTerm b) {
-    LeanTerm fn = tc_binder_capture(k->terms, &x, 1, b);
+    LeanTerm fn = b ? lean_term(k, tc_binder_capture(k->terms, &x, 1, b)) : 0;
     return fn ? LEAN_NODE(k, op, a, fn) : 0;
 }
 static inline LeanTerm forall(LeanKernel *k, LeanTerm x, LeanTerm a, LeanTerm b) {

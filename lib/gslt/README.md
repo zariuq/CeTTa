@@ -52,12 +52,14 @@ compares, and every other answer is lost.
 | [tcalc_gslt_family.metta](../tcalc_gslt_family.metta) | `(gslt:run-family PATH FAMILY QUERY LIBRARY (rounds FIRST LAST WORK))` | Search across the listed stages |
 | [tcalc_gslt_proofs.metta](../tcalc_gslt_proofs.metta) | `(gslt:compile-with-proofs PATH THEORY LIBRARY)` | Program that checks proofs of the page's judgments |
 | [tcalc_gslt_computed.metta](../tcalc_gslt_computed.metta) | `(gslt:compile-computing PATH THEORY LIBRARY STRATEGY)` | Program that decides what the page's inferences conclude, with a second page computing their premises |
+| [tcalc_gslt_texts.metta](../tcalc_gslt_texts.metta) | `(gslt:compile-texts SYNTAX)` | Program that derives the trees of a page's texts from their characters |
 
 Use `""` for the default theory and `LNil` for an empty library or supply.
-HE and PeTTa share the compiler. Clients that publish to live spaces use
-PeTTa's `lib_tcalc_control`, so these load only in PeTTa: `tcalc_gslt_cek`,
-`_cek_must`, `_cek_occurrences`, `_dispatch`, `_dispatch_world`,
-`_local_words`, `_logic`, `_profile` and `_resolve`. The
+HE and PeTTa share the compiler. Use `tcalc_gslt_cases` for structural
+pattern matching in either dialect. The CEK machine and local strategies
+use that same library. Publishing to live spaces through
+`tcalc_gslt_dispatch`, `_dispatch_world`, `_logic`, `_profile` or `_resolve`
+also needs PeTTa's transactional `lib_tcalc_control`. The
 [Transform manual](../../docs/tcalc.md) describes the program formats and
 execution options.
 
@@ -79,7 +81,7 @@ every other answer, and that both dialects write the same program.
 | 6 | `families`, `observations` | Stages, cones and searches across them. Modal, behavioral and event questions |
 | 5 | `interpretation` | Images of operators, rules, equations, providers and scheduled firings. Judgments with their proofs |
 | 4 | `execution` | Strategies, CEK machines, dispatch, and observations of one run |
-| 3 | `compilation` | Scoped rules, demand clauses, and the binding specifications they need |
+| 3 | `compilation` | Scoped rules, demand clauses, the binding specifications they need, and the reading of texts |
 | 2 | `binding`, `presentation`, `formation` | Scopes, module trees, notation, signatures and sorts |
 | 1 | `syntax` | Grammar, identifiers and sequences |
 
@@ -232,3 +234,34 @@ a fresh evaluator. The compiler tests include the entire program for
 `GuardedPermutingRule.module`, where the two binders exchange positions
 and a free parameter must still reach a premise. The native corpus tests
 exercise the family behavior of `TwoVisits.module` separately.
+
+### Absence in a bag reaction
+
+`examples/IterPoll.module` describes a polling step. Given the poll,
+freshness and phase rows, a task in the room enables the human request
+and blocks each of the three fallback reactions. With no task, a notice
+allows the matching fallback and stays in the room.
+
+The compiler emits source constructor names as strings when their
+spelling could be read as Transform syntax or a generated binder.
+For example, the ordinary source constructors in `"@"("*"("B"))`
+produce `("@" ("*" (B)))`. The two heads remain data.
+
+The space compiler recognizes a negative membership question from its
+declaration and its single unconditional membership clause. The question
+must mention the whole input, including the rows being consumed, their
+multiplicities and the same remaining bag. A question about the remaining
+bag alone would miss a blocker selected by the reaction itself.
+
+This translation uses a distinct flat bag sort whose members cannot
+contain a room. It opens the input before matching. A recursive bag, an
+additional membership clause or a test whose variables escape their
+scope is refused. Renaming a binder preserves the test. Swapping which
+binder a body refers to can change it.
+
+An absence test must also agree on equivalent members. For example, an
+equation identifying `Q(D(n))` with `n` lets the same blocker be written
+as `D(Q(D(n)))` or `D(n)`. Syntactic membership alone can distinguish
+those spellings. The compiler reports `unstableGuard` when an equation
+can change a term used in a test. An unrelated constant can still be
+tested. The ordinary judgment compiler can read the original source.

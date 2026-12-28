@@ -6,5 +6,5 @@
 (v)
 (v)
 (go)
-(rule three (count 3 (v)) (absent (three)) (make (three)))
-(rule more (take (go)) (make (v)))
+(transform three (count 3 (v)) (absent (three)) (make (three)))
+(transform more (take (go)) (make (v)))

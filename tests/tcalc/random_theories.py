@@ -220,8 +220,13 @@ class Theory:
                 source = self.result(sort, 1, variables)
                 new = {}
                 target = self.pattern(sort, 1, new, (), 0.7)
-                target = target.replace("$", "$p")
-                variables.update({name.replace("$", "$p"): kind for name, kind in new.items()})
+                # Repeated premise outputs may constrain one another only
+                # at the same sort, including abstraction and carrier fields.
+                prefix = "$p"
+                while any(variables.get(prefix + v[1:], kind) != kind for v, kind in new.items()):
+                    prefix += "p"
+                target = target.replace("$", prefix)
+                variables.update({prefix + v[1:]: kind for v, kind in new.items()})
                 out.append(f"(step {q(sort)} {source} {target})")
             elif roll < 0.7:
                 out.append(f'(relation "ok" (sorts {q(sort)}) {self.result(sort, 1, variables)})')

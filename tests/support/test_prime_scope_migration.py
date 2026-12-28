@@ -137,14 +137,35 @@ def main():
         "(: unrelated (OtherVocabulary X Y))\n"
         "!(hyp:primitive-declaration &self Vocabulary)\n")
     expected = "[()]\n[(hyp:declaration A B chosen)]\n"
-    # Only argv[0] changes; both runs execute the same binary. This existing
-    # path has neither a sibling lib/ directory nor one in its parent.
+    # Only argv[0] changes. The relocated path exists with no library beside
+    # it or in its parent. An unresolved executable name also uses ./lib.
     relocated_argv0 = Path(__file__).resolve()
+    unresolved_argv0 = args.workdir.resolve() / "uninstalled" / "cetta"
     for route in ("default", "reference", "fuel"):
-        for argv0 in (binary, relocated_argv0):
+        for argv0 in (binary, relocated_argv0, unresolved_argv0):
             observed = run(binary, source, "lexical-fresh", route, argv0)
             assert observed == expected, ("library spelling", route, argv0, observed)
             checks += 1
+    # The generated dictionary spelling carries the caller's key across
+    # match. Replacing and removing one entry must leave the other intact.
+    source = args.workdir / "dictionary-keys.source.metta"
+    source.write_text(
+        f"!(import! &self {ROOT / 'lib/dict.metta'})\n"
+        "!(bind! &dictionary (dict:new))\n"
+        "!(dict:put! &dictionary left blue)\n"
+        "!(dict:put! &dictionary right red)\n"
+        "!(dict:get &dictionary left)\n"
+        "!(dict:get-or &dictionary missing absent)\n"
+        "!(dict:put! &dictionary left green)\n"
+        "!(dict:get &dictionary left)\n"
+        "!(dict:remove! &dictionary left)\n"
+        "!(collapse (dict:get &dictionary left))\n"
+        "!(dict:get &dictionary right)\n")
+    expected = "[()]\n" * 4 + "[blue]\n[absent]\n[()]\n[green]\n[()]\n[()]\n[red]\n"
+    for route in ("default", "reference", "fuel"):
+        observed = run(binary, source, "lexical-fresh", route, relocated_argv0)
+        assert observed == expected, ("dictionary keys", route, observed)
+        checks += 1
     # The same authored weight clients are also run by HE and PeTTa.
     # Their Prime companions must remain exact native-plan translations.
     for target in sorted((ROOT / "tests/prime/weights").glob("*.lexical.metta")):

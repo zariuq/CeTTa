@@ -33,7 +33,9 @@ bool cetta_module_value_v1_finish_read(
 
 /* The instance key is explicit portable data. Nested calls mint distinct
  * paths below that key; supplied presentations and let bindings retain their
- * existing origins. A catalog contains already-read module values. */
+ * existing origins. (EquationScopeV1 KEY) also qualifies each newly
+ * declared equation name by its invocation. A plain string KEY keeps
+ * the global equation namespace. A catalog contains already-read modules. */
 bool cetta_module_value_v1_assemble(
     Arena *, Atom *module, Atom *theory_path, Atom *arguments, Atom *catalog,
     CettaGsltOriginPolicyV1, Atom *instance_key, uint32_t work_limit,

@@ -1,0 +1,331 @@
+import "MeTTa.module" as metta
+
+-- HE.  A program is a space of atoms: (= A B) is a rewrite, and (: A T) gives A a type.
+--
+-- Types decide what is evaluated: `a for t gives c. p` evaluates a where the type t is expected, and goes on with p for
+-- each of its results c.  Where t is Atom, or the kind of a, a is taken as it is written.
+--
+-- An error is an atom.  A process gives it to the evaluation that it is a part of, and that one gives its errors on if it
+-- has no result.  Empty is no result.
+--
+-- What is not here is written in HE, with the operations that HE's own library uses: HE.prelude.metta.
+Module HE {
+  Theory Language() {
+    metta.Processes()
+    Types { PairsSeen; }
+    Terms {
+      -- An atom evaluated for a type; one that is not taken as it is written; a call whose inputs are evaluated; what the
+      -- call becomes, and how that goes on.
+      Eval . a:Atom, t:Atom, c:Atom, p:Process |- a "for" t "gives" c "." p : Process;
+      Typed . a:Atom, t:Atom, c:Atom, p:Process |- a "typed" "for" t "gives" c "." p : Process;
+      Called . a:Atom, t:Atom, c:Atom, p:Process |- a "called" "for" t "gives" c "." p : Process;
+      Becomes . a:Atom, c:Atom, p:Process |- a "becomes" c "." p : Process;
+      Left . r:Atom, a:Atom, t:Atom, c:Atom, p:Process |- r "left" "of" a "for" t "gives" c "." p : Process;
+      -- The same, but its errors are results; inputs, each evaluated for its type; the atoms of a list; and p if u is not Empty.
+      EvalEnds . a:Atom, t:Atom, c:Atom, p:Process |- a "for" t "ends" c "." p : Process;
+      Inputs . as:Atom, ts:Atom, us:Atom, p:Process |- as "by" ts "give" us "." p : Process;
+      Items . as:Atom, us:Atom, p:Process |- as "give" us "." p : Process;
+      Found . u:Atom, p:Process |- u "found" "." p : Process;
+      Good . u:Atom, p:Process |- "good" u "." p : Process;
+      -- An operation carried out; b with u for the variable v; the body b of a call a, and what the body of a has come to.
+      Does . a:Atom, c:Atom, p:Process |- a "does" c "." p : Process;
+      With . b:Atom, u:Atom, v:Atom, c:Atom, p:Process |- b "with" u "for" v "does" c "." p : Process;
+      Body . b:Atom, a:Atom, c:Atom, p:Process |- b "body" "of" a "does" c "." p : Process;
+      Returns . u:Atom, a:Atom, c:Atom, p:Process |- u "in" a "returns" c "." p : Process;
+      -- A type of a; one that is known; how one is found; the types of the atoms of a list; whether a type heads the type of
+      -- a list.
+      Has . a:Atom, u:Atom, p:Process |- a "has" u "." p : Process;
+      Types . es:Entries, u:Atom, p:Process |- "types" es "as" u "." p : Process;
+      Known . a:Atom, u:Atom, p:Process |- a "is" u "." p : Process;
+      Finds . a:Atom, u:Atom, p:Process |- a "finds" u "." p : Process;
+      Knowns . as:Atom, us:Atom, p:Process |- as "are" us "." p : Process;
+      Heads . u:Atom, p:Process |- u "heads" "." p : Process;
+      -- Two types agree, or there is the error e.  A type w describes a call a where t is expected, by its types ts and u;
+      -- and the inputs as of a, from the i-th on, fit.
+      Agree . t:Atom, u:Atom, e:Atom, p:Process |- t "meets" u "or" e "." p : Process;
+      Describes . w:Atom, a:Atom, t:Atom, ts:Atom, u:Atom, p:Process |- w "describes" a "for" t "by" ts "giving" u "." p : Process;
+      Fit . as:Atom, ts:Atom, i:Z, a:Atom, t:Atom, u:Atom, p:Process |- as "fit" ts "from" i "in" a "for" t "giving" u "." p : Process;
+      -- What goes on instead of all that its process does besides; what is not stated, which has no step; the rest of a
+      -- program, unless there is an error among the answers.
+      Only . p:Process |- "only" p : Process;
+      Next . es:Entries, fs:Forms |- "after" es "do" fs : Process;
+      Library . i:Z |- "library" i : Entries;
+      Token . w:Name |- "token" w : Place;
+      State . i:Z |- "ref" i : Atom;
+      Slot . i:Z |- "slot" i : Place;
+      Allocations . |- "allocations" : Place;
+      Allocate . es:Entries, a:Atom, c:Atom, p:Process |- "store" a "typed" es "in" c "." p : Process;
+      StartPairs . |- "start" : PairsSeen;
+      AddPair . i:Z, j:Z, ks:PairsSeen |- "pair" i j ks : PairsSeen;
+      -- The words that have a meaning here: truth and errors, operations, functions, and lists of words in the prelude.
+      Name ::= "True" | "False" | "Error" | "NotReducible" | "BadType" | "BadArgType" | "IncorrectNumberOfArguments" |
+        "DivisionByZero" | "NoReturn" | "SpaceType";
+      Name ::= "eval" | "evalc" | "chain" | "unify" | "function" | "return" | "cons-atom" | "decons-atom" | "metta" |
+        "context-space";
+      Name ::= "match" | "superpose" | "collapse" | "case" | "switch-minimal" | "if-equal" | "sealed" | "add-atom" |
+        "get-atoms" | "new-space" | "&spaces" | "println!" | "get-type" | "=alpha" | "_assert-results-are-equal" |
+        ">" | "<=" | ">=";
+      Name ::= "operations!" | "grounded!" | "untyped!";
+      Name ::= "size-atom" | "bind!" | "xor";
+      Name ::= "new-state" | "get-state" | "change-state!" | "StateMonad";
+      "superpose expects single expression as an argument" . |- "expectedChoices" : Name;
+      priorities right Or > Eval, Typed, Called, Becomes, Left, EvalEnds, Inputs, Items, Found, Good, Does, With, Body, Returns, Has, Types, Known, Finds, Knowns, Heads, Agree, Describes, Fit, Only;
+    }
+    Judgments {
+      form(World, Process) -> (Process);              -- a form of the language
+      passes(World, Atom, Atom); list(Atom); error(Atom); faulty(Entries); wrong(Entry); any(Atom); arrow(Atom);
+      type(Atom) -> (Atom); operation(World, Atom); closed(World, Atom); vague(Atom); body(Atom); returned(Atom);
+      replaced(Atom, Atom, Atom) -> (Atom); grounded(World, Atom); same(World, Atom, Atom); taken(World, Atom, Atom) -> (Atom);
+      count(Entries, Z) -> (Z);
+      libraryRow(Z) -> (Entry, Z); libraryEnd(Z);
+      readForm(World, Entry) -> (Entry); readAtom(World, Atom) -> (Atom);
+      latest(World, Place) -> (Entry); word(Atom);
+      observed(World, Atom, Atom, PairsSeen); compared(PairsSeen, Z, Z);
+    }
+    Inferences {
+      leaf ::= _ "⊢" _ "→" _;
+      goes ::= _ "⊢" _ "⇒" _;
+      changes ::= _ "⊢" _ "⟹" _ "⊢" _;
+      runs ::= _ "⊢" _ "⇓" _ "⊢" _ "or" _;
+      form ::= _ "⊢" _ "↦" _;
+
+      -- Read one form at a time. Token replacements affect later source,
+      -- including a future equation body, never a stored row. A replacement
+      -- is already an atom and is not tokenized a second time.
+      Facts . | readForm(W, m, n) |- W ⊢ do fact m then F ⟹ W, n in &self ⊢ do F;
+      ReadOne . | readAtom(W, a, b) |- readForm(W, <a>, <b>);
+      ReadAny . | fresh x:Atom in { readForm(W, ?E[x], ?D[x]) } |- readForm(W, all x. ?E[x], all x. ?D[x]);
+      ReadList . | readAtom(W, a, b), readAtom(W, as, bs) |- readAtom(W, a :: as, b :: bs);
+      ReadOther . | not list(a), not word(a) |- readAtom(W, a, a);
+      IsWord . w:Name |- word(w);
+      ReadWord . w:Name | not latest(W, (token w)) |- readAtom(W, w, w);
+      ReadToken . w:Name | latest(W, (token w), <b>) |- readAtom(W, w, b);
+      LatestHere . |- latest((W, m in s), s, m);
+      LatestBefore . | [Place] s /= t, latest(W, t, m) |- latest((W, n in s), t, m);
+      BindToken . w:Name |- W ⊢ bind! :: w :: a :: () becomes c. p ↦ add <a> to (token w). c = (). p;
+
+      -- A program ends at a query that has an error among its answers.
+      Queries . | readForm(W, m, n) |- W ⊢ do query m then F ⟹ W ⊢ r <- all [] of {new a. atom n is a. new v. a for %Undefined% gives v. give <v>} error stop. new u. list r is u. add <u> to &answers. after r do F;
+      GoesNext . | not faulty(M) |- W ⊢ after M do F → do F;
+      EndsHere . | faulty(M) |- W ⊢ after M do F → end;
+      FaultyFirst . | wrong(m) |- faulty((m, M));
+      FaultyLater . | faulty(M) |- faulty((m, M));
+      WrongAny . | fresh x:Atom in { wrong(?E[x]) } |- wrong(all x. ?E[x]);
+      WrongOne . | error(a) |- wrong(<a>);
+      IsError . |- error(Error :: as);
+
+      -- What goes on instead of all else.
+      Onlys . | W ⊢ p ⇒ only q |- W ⊢ p ⇓ W ⊢ only q or fail;
+      AllOnly . | W ⊢ p ⇓ V ⊢ only q or o |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ q;
+      NewOnly . |- W ⊢ new x. only ?P[x] → only new x. ?P[x];
+
+      -- Evaluation.  What passes for the type is taken as it is written.
+      Passes . | passes(W, a, t) |- W ⊢ a for t gives c. p → c = a. p;
+      Evaluates . | not passes(W, a, t) |- W ⊢ a for t gives c. p → r <- all [] of {a typed for t gives c. out p} error stop. each n in r. give n;
+      EvaluatesAll . |- W ⊢ a for t ends c. p → r <- all [] of {a for t gives c. out p} error stop. each n in r. atom n is c. p;
+      PassesAtom . |- passes(W, a, Atom);
+      PassesKind . | kind(W, a, t) |- passes(W, a, t);
+      PassesVariable . | not built(a) |- passes(W, a, t);
+      -- What is no list is its own value if one of its types is the one that is expected.
+      TypedBasic . | built(s), not list(s) |- W ⊢ s typed for t gives c. p
+        → r <- all [] of {new u. s has u. t meets u or (Error :: s :: (BadType :: t :: u :: ()) :: ()). only c = s. p} error stop. each n in r. give n;
+      -- A call goes by the first type of its function that describes it.  If there is none, the reasons are given, and if
+      -- the head has a type that is no function's, the atoms of the list are evaluated.
+      TypedList . | not listed(W, untyped!, a) |- W ⊢ a :: as typed for t gives c. p
+        → r <- all [] of {new w. a has w. new ts. new u. w describes a :: as for t by ts giving u. only new f. a for w gives f. f found. new us. as by ts give us. f :: us called for u gives c. p} error stop.
+          (n <- all [] of {new w. a has w. w heads. only new us. a :: as give us. us called for t gives c. p} error stop. fail) | each n in r. give n;
+      InputsNone . |- W ⊢ () by ts give us. p → us = (). p;
+      InputsMore . | not error(a) |- W ⊢ a :: as by t :: ts give us. p → new u. a for t gives u. new vs. us = u :: vs. as by ts give vs. p;
+      -- An error that is written is an input like any other.
+      InputsError . | error(a) |- W ⊢ a :: as by t :: ts give us. p → new vs. us = a :: vs. as by ts give vs. p;
+      ItemsNone . |- W ⊢ () give us. p → us = (). p;
+      ItemsMore . |- W ⊢ a :: as give us. p → new u. a for %Undefined% gives u. u found. new vs. us = u :: vs. as give vs. p;
+      IsFound . | [Atom] u /= Empty |- W ⊢ u found. p → p;
+      NotFound . |- W ⊢ Empty found. p → fail;
+
+      -- What a call becomes is evaluated for the same type.  One that has no rewrite, or one that says NotReducible, stays
+      -- as it is, and so does a call of a variable.
+      CalledError . | error(a) |- W ⊢ a called for t gives c. p → give <a>;
+      CalledList . | not error(a) |- W ⊢ a called for Expression gives c. p → a called for %Undefined% gives c. p;
+      Called . | not error(a), [Atom] t /= Expression |- W ⊢ a called for t gives c. p → new b. a becomes b. b left of a for t gives c. p;
+      LeftAsItWas . |- W ⊢ NotReducible left of a for t gives c. p → c = a. p;
+      LeftError . | error(b) |- W ⊢ b left of a for t gives c. p → give <b>;
+      LeftOther . | not error(b), [Atom] b /= NotReducible |- W ⊢ b left of a for t gives c. p → b found. b for t gives c. p;
+      Forms . | W ⊢ p ↦ q |- W ⊢ p → q;
+      Rewrites . | not form(W, a becomes b. p), not closed(W, a) |- W ⊢ a becomes b. p
+        → n <- all [] of {new d. ((= :: a :: d :: ()) in &self. out d body of a does b. p) | ((= :: a :: d :: ()) in &prelude. out d body of a does b. p)} error stop. b = NotReducible. p;
+      Vague . | vague(a) |- W ⊢ a :: as becomes b. p ↦ b = NotReducible. p;
+      VagueVariable . | not built(a) |- vague(a);
+      VagueCall . | vague(a) |- vague(a :: as);
+      ClosedOperation . | operation(W, a) |- closed(W, a);
+      ClosedUnstated . | listed(W, unstated!, a) |- closed(W, a :: as);
+      ClosedFloat . | openFloat(w, as) |- closed(W, w :: as);
+      OpenGreater . |- unstatedFloat(>);
+      OpenAtMost . |- unstatedFloat(<=);
+      OpenAtLeast . |- unstatedFloat(>=);
+
+      -- The operations that the library is written with.  What one gives is not evaluated any further, and what is no
+      -- operation gives itself.
+      Operates . | operation(W, a) |- W ⊢ a becomes c. p ↦ a does c. p;
+      Inert . | not operation(W, a) |- W ⊢ a does c. p → c = a. p;
+      Operation . | listed(W, operations!, a) |- operation(W, a :: as);
+      Evals . |- W ⊢ eval :: a :: () does c. p → a becomes c. p;
+      EvalsIn . |- W ⊢ evalc :: a :: &self :: () does c. p → a becomes c. p;
+      Mettas . |- W ⊢ metta :: a :: t :: &self :: () does c. p → a for t ends c. p;
+      Contexts . |- W ⊢ context-space :: () does c. p → c = &self. p;
+      Conses . | kind(W, as, Expression) |- W ⊢ cons-atom :: a :: as :: () does c. p → c = a :: as. p;
+      Deconses . |- W ⊢ decons-atom :: (a :: as) :: () does c. p → c = a :: as :: (). p;
+      -- What the message of an error says is not stated.
+      DeconsesNone . |- W ⊢ decons-atom :: () :: () does c. p → c = Error :: (decons-atom :: () :: ()) :: unstated! :: (). p;
+      Unifies . |- W ⊢ unify :: a :: b :: d :: e :: () does c. p → r <- all [] of {a = b. out c = d. p} error stop. c = e. p;
+      -- (chain a v b) puts the result of a for the variable v in b, and there only.
+      Chains . |- W ⊢ chain :: a :: v :: b :: () does c. p → new u. a does u. b with u for v does c. p;
+      Puts . | replaced(b, u, v, d) |- W ⊢ b with u for v does c. p → d does c. p;
+      ReplacedHere . | not built(v) |- replaced(v, u, v, u);
+      ReplacedNot . | [Atom] b /= v, not list(b) |- replaced(b, u, v, b);
+      ReplacedList . | replaced(b, u, v, d), replaced(bs, u, v, ds) |- replaced(b :: bs, u, v, d :: ds);
+      ListCons . |- list(a :: as);
+      -- (function b) is carried out until it says (return c).
+      Functions . |- W ⊢ function :: b :: () does c. p → function :: b :: () body of (function :: b :: ()) does c. p;
+      BodyOf . |- W ⊢ function :: b :: () body of a does c. p → new u. b does u. u in a returns c. p;
+      NoBody . | not body(b) |- W ⊢ b body of a does c. p → c = b. p;
+      IsBody . |- body(function :: as);
+      ReturnsNow . |- W ⊢ return :: b :: () in a returns c. p → c = b. p;
+      ReturnsLater . | operation(W, u) |- W ⊢ u in a returns c. p → new v. u does v. v in a returns c. p;
+      ReturnsNot . | not operation(W, u), not returned(u) |- W ⊢ u in a returns c. p → c = Error :: a :: NoReturn :: (). p;
+      Returned . |- returned(return :: b :: ());
+
+      -- The functions of the library that are not written in HE.
+      Match . | [Atom] s /= &self |- W ⊢ match :: s :: a :: b :: () becomes c. p ↦ a in s. c = b. p;
+      -- A whole conjunction sees a single snapshot, including the public
+      -- library rows. Private execution rules in &prelude stay separate.
+      MatchSelf . | atoms(W, &self, (library (zZero)), N) |- W ⊢ match :: &self :: a :: b :: () becomes c. p
+        ↦ a among N. c = b. p;
+      -- The tail of that snapshot is immutable. Open one row at a time
+      -- so that a continuation need only carry the next position.
+      LibraryEach . | libraryRow(i, m, j) |- W ⊢ each n in library i. ?k[n] → ?k[m] | each n in library j. ?k[n];
+      LibraryDone . | libraryEnd(i) |- W ⊢ each n in library i. ?k[n] → fail;
+      LibraryCandidates . | libraryRow(i, m, j), candidates((m, library j), a, N) |- candidates((library i), a, N);
+      LibraryFinished . | libraryEnd(i) |- candidates((library i), a, []);
+      GetAtoms . | [Atom] s /= &self |- W ⊢ get-atoms :: s :: () becomes c. p ↦ c in s. p;
+      NewSpace . | atoms(W, &spaces, [], M), count(M, (zZero), i) |- W ⊢ new-space :: () becomes c. p ↦ add <()> to &spaces. c = & i. p;
+      CountNone . |- count([], i, i);
+      CountMore . | zAdd(i, (zPos (Odd (Zero))), j), count(M, j, k) |- count((m, M), i, k);
+
+      -- A state retains the first type of its initial value. Mutation
+      -- changes the latest contents at that address for every alias.
+      NewState . |- W ⊢ new-state :: a :: () becomes c. p
+        ↦ r <- all [] of {new t. a has t. good t. give <t>} error stop. store a typed r in c. p;
+      Store . | atoms(W, allocations, [], M), count(M, (zZero), i)
+        |- W ⊢ store a typed (m, N) in c. p → new t. atom m is t. add <()> to allocations. add <t :: a> to (slot i). c = ref i. p;
+      GetState . | latest(W, (slot i), m)
+        |- W ⊢ get-state :: ref i :: () becomes c. p ↦ new t. atom m is (t :: c). p;
+      ChangeState . | latest(W, (slot i), m)
+        |- W ⊢ change-state! :: ref i :: a :: () becomes c. p
+          ↦ new t. new b. atom m is (t :: b). add <t :: a> to (slot i). c = ref i. p;
+      KnownState . | latest(W, (slot i), m)
+        |- W ⊢ ref i finds u. p → new t. new b. atom m is (t :: b). u = StateMonad :: t :: (). p;
+      BuiltState . |- built(ref i);
+      KindState . |- kind(W, ref i, Grounded);
+
+      -- Two distinct cells can agree now and differ after a write. Compare
+      -- their types and contents, keeping visited pairs only on this path.
+      SameCells . | identical(W, ref i, ref j) |- splits(W, ref i = ref j. p, p);
+      EqualValues . | [Atom] a /= b, observed(W, a, b, start) |- identical(W, a, b);
+      ObservedSame . |- observed(W, a, a, ks);
+      ObservedList . | observed(W, a, b, ks), observed(W, as, bs, ks)
+        |- observed(W, a :: as, b :: bs, ks);
+      ObservedPair . | compared(ks, i, j) |- observed(W, ref i, ref j, ks);
+      ObservedContents . | [Z] i /= j, not compared(ks, i, j), latest(W, (slot i), <a>),
+          latest(W, (slot j), <b>), observed(W, a, b, (pair i j ks))
+        |- observed(W, ref i, ref j, ks);
+      ComparedHere . |- compared((pair i j ks), i, j);
+      ComparedBefore . | compared(ks, i, j) |- compared((pair k l ks), i, j);
+      AddAtom . |- W ⊢ add-atom :: s :: a :: () becomes c. p ↦ add <a> to s. c = (). p;
+      Prints . |- W ⊢ println! :: a :: () becomes c. p ↦ add <a> to &out. c = (). p;
+      ChoiceNone . |- W ⊢ superpose :: () :: () becomes c. p ↦ fail;
+      ChoiceAtom . | built(a), not list(a), [Atom] a /= () |- W ⊢ superpose :: a :: () becomes c. p
+        ↦ c = Error :: (superpose :: a :: ()) :: expectedChoices :: (). p;
+      Choice . |- W ⊢ superpose :: (a :: as) :: () becomes c. p ↦ (c = a. p) | (superpose :: as :: () becomes c. p);
+      Collapse . |- W ⊢ collapse :: a :: () becomes c. p ↦ r <- all [] of {new v. a for %Undefined% gives v. v found. give <v>} error stop. list r is c. p;
+      -- The cases for a result, or the one for Empty if there is none.
+      Case . |- W ⊢ case :: a :: cs :: () becomes c. p ↦ n <- all [] of {new v. a for %Undefined% ends v. v found. out c = switch-minimal :: v :: cs :: (). p} error stop. c = switch-minimal :: Empty :: cs :: (). p;
+      GetType . |- W ⊢ get-type :: a :: () becomes c. p ↦ a has c. good c. p;
+      GoodType . | not error(u) |- W ⊢ good u. p → p;
+      BadTypeIs . | error(u) |- W ⊢ good u. p → fail;
+      AlphaEqual . |- W ⊢ =alpha :: a :: b :: () becomes c. p ↦ v <- <a> alike <b>. c = v. p;
+      SameResults . | same(W, as, bs) |- W ⊢ _assert-results-are-equal :: as :: bs :: a :: () becomes c. p ↦ c = (). p;
+      OtherResults . | not same(W, as, bs) |- W ⊢ _assert-results-are-equal :: as :: bs :: a :: () becomes c. p ↦ c = Error :: a :: unstated! :: (). p;
+      SameNone . |- same(W, (), ());
+      SameMore . | taken(W, bs, a, cs), same(W, as, cs) |- same(W, a :: as, bs);
+      TakenHere . | identical(W, a, b) |- taken(W, b :: as, a, as);
+      TakenLater . | not identical(W, a, b), taken(W, bs, a, cs) |- taken(W, b :: bs, a, b :: cs);
+      IfEqual . |- W ⊢ if-equal :: a :: b :: d :: e :: () becomes c. p ↦ v <- <a> alike <b>. if v then (c = d. p) else (c = e. p);
+      -- An atom with new variables for all but those of the list vs.
+      Seals . |- W ⊢ sealed :: vs :: a :: () becomes c. p ↦ r <- all [] of {give <vs :: a>} error stop. each n in r. new us. new b. atom n is (us :: b). us = vs. c = b. p;
+      Machine . w:Name | host(W, w, as, b) |- W ⊢ w :: as becomes c. p ↦ c = b. p;
+      SizeAtom . | lengthOf(as, i) |- host(W, size-atom, as :: (), #i);
+      ByZero . |- W ⊢ % :: #i :: #(zZero) :: () becomes c. p ↦ give <Error :: (% :: #i :: #(zZero) :: ()) :: DivisionByZero :: ()>;
+
+      -- The types of an atom: %Undefined% if none is known.  An error among them says that the atom is ill typed.
+      Has . |- W ⊢ a has u. p → r <- all [] of {new v. a finds v. give <v>} error stop. types r as u. p;
+      HasSome . |- W ⊢ types m, M as u. p → each n in m, M. atom n is u. p;
+      HasNone . |- W ⊢ types [] as u. p → u = %Undefined%. p;
+      Known . |- W ⊢ a is u. p → r <- all [] of {new v. a finds v. give <v>} error stop. each n in r. atom n is u. p;
+      KnownKind . | type(a, b) |- W ⊢ a finds u. p → u = b. p;
+      KnownWord . w:Name | not type(w) |- W ⊢ w finds u. p → ((: :: w :: u :: ()) in &self. p) | ((: :: w :: u :: ()) in &prelude. p);
+      KnownNone . |- W ⊢ () finds u. p → fail;
+      KnownVariable . | not built(a) |- W ⊢ a finds u. p → fail;
+      -- A list has the types that are lists of types of its atoms, and those that the types of its head give to a call.
+      KnownList . |- W ⊢ a :: as finds u. p
+        → ((: :: (a :: as) :: u :: ()) in &self. p)
+        | (new v. a is v. v heads. new vs. as are vs. u = v :: vs. p)
+        | (new w. a is w. r <- all [] of {new ts. w describes a :: as for %Undefined% by ts giving u. out p} error stop. each n in r. atom n is u. p);
+      KnownsNone . |- W ⊢ () are us. p → us = (). p;
+      KnownsMore . |- W ⊢ a :: as are us. p → new v. a is v. new vs. us = v :: vs. as are vs. p;
+      HeadsList . | not arrow(w), not error(w) |- W ⊢ w heads. p → p;
+      HeadsCall . | arrow(w) |- W ⊢ w heads. p → fail;
+      HeadsNone . | error(w) |- W ⊢ w heads. p → fail;
+      Arrow . |- arrow(-> :: t :: ts);
+      TypeNumber . |- type(#i, Number);
+      TypeFloat . |- type(~ x, Number);
+      TypeText . |- type($w, String);
+      TypeTrue . |- type(True, Bool);
+      TypeFalse . |- type(False, Bool);
+      TypeSelf . |- type(&self, SpaceType);
+      TypeSpace . |- type(& i, SpaceType);
+
+      -- Whether a type describes a call: the number of the inputs, a type of each, and the type of the result.
+      NoFunction . | not arrow(w), not error(w) |- W ⊢ w describes a for t by vs giving u. p → fail;
+      Mistyped . | error(w) |- W ⊢ w describes a for t by vs giving u. p → give <w>;
+      Counts . | size(ts, a :: as, same) |- W ⊢ -> :: ts describes a :: as for t by vs giving u. p → vs = ts. as fit ts from (zPos (Odd (Zero))) in a :: as for t giving u. p;
+      Miscounts . | size(ts, a, w), [Name] w /= same |- W ⊢ -> :: ts describes a for t by vs giving u. p → give <Error :: a :: IncorrectNumberOfArguments :: ()>;
+      FitResult . |- W ⊢ () fit b :: () from i in a for t giving u. p → u = b. t meets b or (Error :: a :: (BadType :: t :: b :: ()) :: ()). p;
+      FitWritten . | passes(W, d, b), zAdd(i, (zPos (Odd (Zero))), j) |- W ⊢ d :: as fit b :: ts from i in a for t giving u. p → as fit ts from j in a for t giving u. p;
+      FitTyped . | not passes(W, d, b), zAdd(i, (zPos (Odd (Zero))), j) |- W ⊢ d :: as fit b :: ts from i in a for t giving u. p
+        → new v. d has v. b meets v or (Error :: a :: (BadArgType :: #i :: b :: v :: ()) :: ()). as fit ts from j in a for t giving u. p;
+      AgreeError . | error(u) |- W ⊢ t meets u or e. p → give <u>;
+      AgreeAny . | not error(u), any(t) |- W ⊢ t meets u or e. p → p;
+      AgreeToo . | not any(t), any(u) |- W ⊢ t meets u or e. p → p;
+      Agrees . | not error(u), not any(t), not any(u) |- W ⊢ t meets u or e. p → r <- all [] of {t = u. out p} error stop. give <e>;
+      AnyType . |- any(%Undefined%);
+      AnyAtom . |- any(Atom);
+
+      -- What the machine computes besides, and the kinds of words.
+      TruthYes . |- truth((tt), True);
+      TruthNo . |- truth((ff), False);
+      PlusInfinity . | floatSum(as, (infinity s)) |- host(W, +, as, ~ (infinity s));
+      Greater . | host(W, <, #i1 :: #i :: (), a) |- host(W, >, #i :: #i1 :: (), a);
+      AtMost . | zLess(i1, i, (ff)) |- host(W, <=, #i :: #i1 :: (), True);
+      NotAtMost . | zLess(i1, i, (tt)) |- host(W, <=, #i :: #i1 :: (), False);
+      AtLeast . | host(W, <=, #i1 :: #i :: (), a) |- host(W, >=, #i :: #i1 :: (), a);
+      KindWord . w:Name | not grounded(W, w) |- kind(W, w, Symbol);
+      KindGrounded . w:Name | grounded(W, w) |- kind(W, w, Grounded);
+      KindSpace . |- kind(W, & i, Grounded);
+      KindList . |- kind(W, a :: as, Expression);
+      GroundedValue . | type(a, b) |- grounded(W, a);
+      GroundedFunction . | listed(W, grounded!, a) |- grounded(W, a);
+    }
+  }
+  theory Language()
+}

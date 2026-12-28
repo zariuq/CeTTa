@@ -63,6 +63,23 @@ extern const CettaTermEquality cetta_term_equality_tcalc;
  * otherwise. */
 const CettaTermEquality *cetta_term_equality_of(CettaLanguageId language);
 
+/* A borrowed family numbered in order of first appearance, for finite
+ * algorithms that take dense indices. A zero initialiser selects the
+ * existing atom_eq/atom_hash pair. Otherwise use the given equality
+ * throughout. A refused key falls back to comparisons. */
+typedef struct {
+    const CettaTermEquality *equality;
+    Atom **items;
+    uint32_t len, cap;
+    uint32_t *slots;
+    uint32_t slot_cap;
+    bool scan;
+} CettaAtomOrdinals;
+
+int32_t cetta_atom_find(const CettaAtomOrdinals *table, Atom *a); /* -1 if absent */
+int32_t cetta_atom_intern(CettaAtomOrdinals *table, Atom *a); /* -1 on refusal */
+void cetta_atom_ordinals_free(CettaAtomOrdinals *table);
+
 /* ── The key ───────────────────────────────────────────────────────────────
  * One structural key serves every instance: equal terms share it under each
  * dialect's equality, since each relates only terms of one shape, and the key

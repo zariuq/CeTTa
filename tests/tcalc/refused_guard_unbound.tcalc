@@ -3,4 +3,4 @@
 ; when it is loaded, at the guard.
 (step one)
 (a 1)
-(rule r (take (a $x)) (check (< $x 2) (/= $x $y)) (make (b $x $y)))
+(transform r (take (a $x)) (check (< $x 2) (/= $x $y)) (make (b $x $y)))

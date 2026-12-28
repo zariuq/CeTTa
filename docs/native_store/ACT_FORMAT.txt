@@ -27,10 +27,25 @@ child references make traversal acyclic. Traversal and construction use
 explicit stacks rather than C recursion.
 
 The generic API preserves arbitrary byte keys and values, without deciding
-what a value means. The MORK Space profile interprets keys through CeTTa's
-compact MORK expression codec and ignores the values. Each distinct encoded
-key denotes one occurrence. A deterministic digest of that key identifies the
-occurrence. This profile has the upstream set and lexical-token semantics;
+what a value means. The MORK Space profile interprets atom keys through
+CeTTa's compact MORK expression codec and ignores the values. Each distinct
+atom key denotes one occurrence. A deterministic digest of the original
+key identifies the occurrence.
+
+A symbol longer than 63 bytes occupies a 17-byte token in a compact key.
+Its first byte is FF and the following 16 bytes are the XXH3-128 hash of
+the spelling in big-endian order. A dictionary key consists of byte 40 hex,
+that token and the spelling itself. Dictionary keys contribute no occurrences.
+Each numbered token must have exactly one verified spelling in the file.
+Other tokens, including eight-byte binary numbers, retain their usual
+meaning. The expanded row must fit the configured value byte limit.
+
+The native reader verifies these hashes with xxhash.h version 0.8 or
+later when available, otherwise with the MORK bridge's stateless check.
+Without either verifier it reports unsupported for the long-symbol
+extension. Ordinary compact keys require neither verifier.
+
+This profile has the upstream set and lexical-token semantics;
 it cannot encode all typed MeTTa values. The legacy .copies protocol is not
 silently recovered: a nonempty or unreadable sidecar refuses opening. Empty
 sidecars are accepted. A successful new self-contained dump removes a stale

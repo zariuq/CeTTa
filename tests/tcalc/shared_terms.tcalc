@@ -7,5 +7,5 @@
 (keep $t)
 (open $t)
 (fuel (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s (s z)))))))))))))))))))))))))))))))
-(rule double (take (open (pair $x $x)) (fuel (s $n))) (make (open $x) (fuel $n)))
-(rule stop (take (keep $k) (fuel z)) (make (done)))
+(transform double (take (open (pair $x $x)) (fuel (s $n))) (make (open $x) (fuel $n)))
+(transform stop (take (keep $k) (fuel z)) (make (done)))

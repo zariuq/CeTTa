@@ -5,4 +5,4 @@
 ; taken once.
 (n 3) (n 1) (n 4) (n 2)
 (less 1 2) (less 1 3) (less 1 4) (less 2 3) (less 2 4) (less 3 4)
-(rule keep-larger (take (n $a) (n $b)) (read (less $a $b)) (make (n $b)))
+(transform keep-larger (take (n $a) (n $b)) (read (less $a $b)) (make (n $b)))

@@ -1,5 +1,5 @@
 (prefix "miller_")
-(store set)
+(space set)
 (native-binder lam)
 (fresh-names owned)
 (mode rotate (in $term) (out $result) export)

@@ -182,7 +182,7 @@ EOT
     case $got in
         "(tcalc:gslt-written "*)
             field marker "$1" | while read -r name pattern; do
-                printf '(rule marker.%s (read %s) (make (marker %s)))\n' "$name" "$pattern" "$name"
+                printf '(transform marker.%s (read %s) (make (marker %s)))\n' "$name" "$pattern" "$name"
             done >> "$2.tcalc"
             return 0 ;;
         *) echo "FAIL: $(basename "$2") is not compiled: $got"; return 1 ;;

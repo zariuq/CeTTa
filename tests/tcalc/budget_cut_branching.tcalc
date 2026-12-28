@@ -10,4 +10,4 @@
 (a 2)
 (b z)
 (b y)
-(rule ab (take (a $x) (b $y)) (make (c $x $y)))
+(transform ab (take (a $x) (b $y)) (make (c $x $y)))

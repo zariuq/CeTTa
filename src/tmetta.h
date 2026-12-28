@@ -47,6 +47,11 @@ typedef struct {
     size_t observed_spaces;
 } CettaTmettaFrontier;
 
+/* A snapshot for a suspended Relay directive. Does not advance or consume
+ * the frontier; a subsequent complete observation still returns all answers. */
+bool cetta_relay_preview_pending(struct CettaLibraryContext *, Atom *frontier,
+                                 Arena *output, ResultSet *values);
+
 bool cetta_tmetta_frontier_info(struct CettaLibraryContext *context, Atom *frontier,
     CettaTmettaFrontier *info);
 void cetta_tmetta_runtime_free(struct CettaTmettaRuntime *runtime);

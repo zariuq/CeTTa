@@ -13,22 +13,6 @@ from check_schema_transport import check_schemas
 from guest_derivations import display, execute, forms
 
 
-def shift_claims():
-    """Exercise zero at 2^64 and the ordinary positive branch."""
-    zero = '"num.zero"()'
-    one = '"num.pos"("pos.one"())'
-    two = '"num.pos"("pos.bit0"("pos.one"()))'
-    huge = '"num.pos"(' + '"pos.bit0"(' * 64 + '"pos.one"()' + ')' * 65
-    for value, amount, result, verdict in [
-        (zero, huge, zero, "NUM-SHIFTLEFT-ZERO"),
-        (zero, huge, one, "refused"),
-        (one, one, two, "NUM-SHIFTLEFT-POS"),
-        (one, one, zero, "refused"),
-    ]:
-        term = f'"num.shiftLeft"({value}, {amount})'
-        yield f'(prove {json.dumps(term)} "~>" {json.dumps(result)})', verdict
-
-
 CASES = {
     "SortParameters": ("Families", [
         ('(prove "(Fst \\"pr.mk\\"(Atom, Nil))" "~>" "Atom")', "First"),
@@ -46,14 +30,15 @@ CASES = {
         ('(derive "Copy" ("Atom" "Atom"))', "CopySeen"),
         ('(derive "Seen" ("Other"))', "refused"),
     ]),
-    "LeanKernel": ("Standalone", [
-        *shift_claims(),
-        ('(prove "\\"e.spine.k\\"(\\"bool.f\\"(), \\"e.sort\\"(\\"lv.zero\\"()), \\"es.nil\\"())" "~>" '
-         '"\\"pr.mk\\"(\\"e.sort\\"(\\"lv.zero\\"()), \\"es.nil\\"())")', "E-SPINE-K-OTHER"),
-        ('(prove "\\"res.map\\"(\\"res.ok\\"(\\"e.bvar\\"(\\"nat.z\\"())), \\"fn.unit\\"())" "~>" '
-         '"\\"res.ok\\"(\\"unit.mk\\"())")', "RES-MAP-OK"),
-        ('(prove "\\"res.isOk\\"[Expr](\\"res.no\\"())" "~>" "\\"bool.f\\"()")', "RES-ISOK-NO"),
-        ('(prove "\\"res.isOk\\"[Exprs](\\"res.no\\"())" "~>" "\\"bool.t\\"()")', "refused"),
+    "ApplicationSpines": ("Expressions", [
+        ('(prove "(Spine Universe Empty)" "~>" "(PairOf Universe Empty)")', "AtUniverse"),
+        ('(prove "(Spine (Apply (Apply Universe Variable) Universe) Empty)" "~>" '
+         '"(PairOf Universe (Cons Variable (Cons Universe Empty)))")', "Peel"),
+        ('(prove "(Spine (Apply (Apply Universe Variable) Universe) Empty)" "~>" '
+         '"(PairOf Universe (Cons Universe (Cons Variable Empty)))")', "refused"),
+        ('(prove "(Map (Value Variable) ^x.Done)" "~>" "(Value Done)")', "MapValue"),
+        ('(prove "\\"Present\\"[Expr](\\"Missing\\"())" "~>" "No")', "HasNone"),
+        ('(prove "\\"Present\\"[Exprs](\\"Missing\\"())" "~>" "Yes")', "refused"),
     ]),
     "ImportedSortParameters": ("Client", [
         ('(prove "Initial" "~>" "(Pack \\"pr.mk\\"(\\"nat.z\\"(), Atom))")', "Start"),
@@ -819,7 +804,7 @@ def main():
     driver = work / "claims.metta"
     driver.write_text("\n".join([
         f'!(import! &self {json.dumps(str(compiler))})',
-        *(compiler_call((source / "module" if name == "LeanKernel" else examples) / f"{name}.module",
+        *(compiler_call((source / "module" if name == "ApplicationSpines" else examples) / f"{name}.module",
                         theory, cases, work / f"{name}.tcalc")
           for name, (theory, cases) in CASES.items()),
         "",
@@ -837,7 +822,7 @@ def main():
             cons, claim, goals = goals
             assert cons == "LCons", goals
             verify(binary, program, json.loads(claim), label,
-                   work=1_000_000 if name == "LeanKernel" else 250000)
+                   work=1_000_000 if name == "ApplicationSpines" else 250000)
         assert goals == "LNil", goals
         for rule, groups in instances(program).items():
             all_groups[name, rule] = groups

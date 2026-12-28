@@ -137,6 +137,9 @@ bool grounded_op_is_sequence_constructor(SymbolId id);
 bool grounded_op_preserves_result_origin(SymbolId id);
 bool grounded_op_sequence_accepts_arity(SymbolId id, uint32_t arity);
 bool grounded_op_sequence_data_arg(SymbolId id, uint32_t argument_index);
+/* Bit i identifies a list-compatible sequence operand. The result flag
+ * says whether to preserve the input's list representation. */
+uint32_t grounded_sequence_operands(SymbolId head_id, uint32_t nargs, bool *sequence_result);
 /* The operation reads a list through its cells, and answers a truth value, a
  * count or a part of the list as it stands: a call need not flatten the list
  * for it. */

@@ -118,7 +118,7 @@ def check_authored_families(binary, work):
 
     flat_extra = work / "FlatGrowthExtra.module"
     flat_text = (root / "examples/FlatGrowth.module").read_text()
-    assert "  Family Drop {" in flat_text and "  theory Base()" in flat_text
+    assert flat_text.count("  Family Drop {") == 1 and flat_text.splitlines().count("  theory Base") == 1
     extra_theories = '''  Theory SharedIdle() { Shared() Terms { New . |- "new" : T; } }
   Theory SharedBare() { Base() Terms { Also . xs:HashBag(T) |- "also(" xs sep(",") ")" : T ![bare]; } }
   Theory SharedRuleBound() {
@@ -158,7 +158,7 @@ def check_authored_families(binary, work):
   theory Base()'''
     flat_extra.write_text(
         flat_text.replace("  Family Drop {", extra_theories, 1)
-                 .replace("  theory Base()", extra_family, 1)
+                 .replace("  theory Base\n", extra_family + "\n", 1)
     )
     extra = json.dumps(str(flat_extra))
 

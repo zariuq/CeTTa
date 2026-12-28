@@ -7,9 +7,9 @@
 ; Role-based access control: users are assigned roles, roles inherit roles,
 ; roles grant permissions.  admins and staff inherit each other (a cycle).
 (= (rbac)
-   ((rule assignment (read (assigned $u $r)) (make (has-role $u $r)))
-    (rule inherit (read (has-role $u $r) (inherits $r $q)) (make (has-role $u $q)))
-    (rule grant (read (has-role $u $r) (grants $r $p)) (make (can $u $p)))))
+   ((assignment (read (assigned $u $r)) (make (has-role $u $r)))
+    (inherit (read (has-role $u $r) (inherits $r $q)) (make (has-role $u $q)))
+    (grant (read (has-role $u $r) (grants $r $p)) (make (can $u $p)))))
 !(bind! &acl (new-space))
 !(add-atom &acl (assigned alice admins))
 !(add-atom &acl (assigned bob staff))
@@ -35,8 +35,8 @@
 !(add-atom &d (edge a b))
 !(add-atom &d (edge b c))
 !(add-atom &d (path a c))
-(= (paths) ((rule one (read (edge $x $y)) (make (path $x $y)))
-            (rule two (read (path $x $y) (edge $y $z)) (make (path $x $z)))))
+(= (paths) ((one (read (edge $x $y)) (make (path $x $y)))
+            (two (read (path $x $y) (edge $y $z)) (make (path $x $z)))))
 !(let* (($h (view:open &d (paths)))
         ((removed $gone) (view:retract $h (path a c)))
         ($why (view:why $h (path a c))))
@@ -45,8 +45,8 @@
 ; Reachability over a ring of six routers with a stub router on a one-link
 ; spur: a ring link failing changes no reachability, the spur link failing cuts
 ; the stub off, and restoring it restores the routes.
-(= (routing) ((rule hop (read (link $x $y)) (make (reach $x $y)))
-              (rule step (read (reach $x $y) (link $y $z)) (make (reach $x $z)))))
+(= (routing) ((hop (read (link $x $y)) (make (reach $x $y)))
+              (step (read (reach $x $y) (link $y $z)) (make (reach $x $z)))))
 !(bind! &net (new-space))
 !(add-atom &net (link r1 r2)) !(add-atom &net (link r2 r1))
 !(add-atom &net (link r2 r3)) !(add-atom &net (link r3 r2))

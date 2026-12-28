@@ -15,7 +15,7 @@
  *   - Sequential theory admission rules:
  *       (admit Name Premise1 ... PremiseM --- Conclusion1 ... ConclusionK)
  *     with (take ...), (read ...), (absent ...), (check ...), and judgment premises.
- *   - Plain Transform rules (rule ...) for collectors and transitive Datalog closures.
+ *   - Plain Transform rules (transform ...) for collectors and transitive Datalog closures.
  *   - SEPARATE strategy, store & step-trigger declarations (never baked into the rules):
  *       (strategy Name (kind weak-head) ...)
  *       (strategy Name (kind lazy-compare) ...)
@@ -564,10 +564,10 @@ static const TPNotation *tp_find_notation(const TPProg *P, const char *name, int
 
 static bool tp_is_reserved_notation(const TPProg *P, const char *name, int arity) {
     static const char *const always[] = {
-        "store", "native-binder", "fresh-names", "prefix", "signature", "ctor", "notation",
+        "space", "native-binder", "fresh-names", "prefix", "signature", "ctor", "notation",
         "store-map", "store-set", "rel-set", "host-rel", "state-token",
         "ignore-make", "collect-pred", "closure", "rewrite", "equation",
-        "infer", "admit", "admit-step", "rule", "strategy", "mode",
+        "infer", "admit", "admit-step", "transform", "strategy", "mode",
         "take", "read", "make", "check", "absent", "fresh",
         "fv", "lv", "@apply", "@text", "step-out", NULL
     };
@@ -1348,7 +1348,7 @@ static char *pack_collection_helpers(TPProg *P, char *source) {
     const char *cursor = source;
     Sx *form;
     while ((form = tp_sx_read(&cursor))) {
-        if (tp_head(form, "rule")) {
+        if (tp_head(form, "transform")) {
             for (int i = 2; i < form->n; i++) {
                 Sx *part = form->v[i];
                 if (part->k != SX_LIST || part->n < 2) continue;
@@ -1827,7 +1827,7 @@ static void emit_flat_rule(TPProg *P, FILE *o, const char *name,
                            Sx *const *checks, int nchecks,
                            Sx *const *absents, int nabsents,
                            Sx *const *makes, int nmakes) {
-    fprintf(o, "(rule %s", name);
+    fprintf(o, "(transform %s", name);
     if (ntakes > 0) {
         fputs(" (take", o);
         for (int i = 0; i < ntakes; i++) { fputc(' ', o); tp_print_sx(o, takes[i]); }
@@ -1876,7 +1876,7 @@ static void emit_ctor_pat(FILE *o, const TPCtor *c, const char *pfx, bool open_b
 /* A stopped head's folded answer is a property of the strategy. Only
  * the declared unfold head consults the live definition map. */
 static void emit_strategy_entry(TPProg *P, FILE *o, const TPCtor *unfold) {
-    fputs("(rule strategy-entry/folded (read (ask-strategy-entry $h))", o);
+    fputs("(transform strategy-entry/folded (read (ask-strategy-entry $h))", o);
     if (unfold) {
         fputs(" (check (/= $h ", o);
         emit_ctor_pat(o, unfold, "_folded", false, P->binder);
@@ -1885,7 +1885,7 @@ static void emit_strategy_entry(TPProg *P, FILE *o, const TPCtor *unfold) {
     fputs(" (make (strategy-entry $h none)))\n", o);
     P->emitted_flat_rules++;
     if (unfold) {
-        fputs("(rule strategy-entry/lookup (read (ask-strategy-entry ", o);
+        fputs("(transform strategy-entry/lookup (read (ask-strategy-entry ", o);
         emit_ctor_pat(o, unfold, "decl", false, P->binder);
         fputs(") (entry ", o);
         emit_ctor_pat(o, unfold, "decl", false, P->binder);
@@ -1903,7 +1903,7 @@ static void emit_weak_head_strategy(TPProg *P, FILE *o, const TPStrat *S, const 
         int rwi = map_get(&P->rw_map, S->reduces[i]);
         if (rwi < 0) die("tcalc-paper strategy %s: unknown rewrite '%s'", S->name, S->reduces[i]);
         const TPRewrite *rw = &P->rws[rwi];
-        fprintf(o, "(rule %s (read (at $r (CekReduce ", rw->name);
+        fprintf(o, "(transform %s (read (at $r (CekReduce ", rw->name);
         tp_print_sx(o, rw->lhs);
         fputs(" $k))) (make (at $r (CekEval ", o);
         tp_print_sx(o, rw->rhs);
@@ -1914,7 +1914,7 @@ static void emit_weak_head_strategy(TPProg *P, FILE *o, const TPStrat *S, const 
     for (int i = 0; i < S->nvalues; i++) {
         const TPCtor *c = tp_get_ctor(P, S->values[i]);
         if (!c) die("tcalc-paper strategy %s: unknown value ctor '%s'", S->name, S->values[i]);
-        fprintf(o, "(rule %s/cekVal (read (at $r (CekEval ", c->name);
+        fprintf(o, "(transform %s/cekVal (read (at $r (CekEval ", c->name);
         emit_ctor_pat(o, c, "v", false, P->binder);
         fputs(" $k))) (make (at $r (CekApply ", o);
         emit_ctor_pat(o, c, "v", false, P->binder);
@@ -1927,15 +1927,15 @@ static void emit_weak_head_strategy(TPProg *P, FILE *o, const TPStrat *S, const 
         if (!c || c->arity != 2 || S->focus[i].field_idx != 0)
             die("tcalc-paper strategy %s: focus currently expects binary ctor at field 0 (%s)",
                 S->name, S->focus[i].ctor);
-        fprintf(o, "(rule %s/cekFocus (read (at $r (CekEval (%s $f $x) $k))) "
+        fprintf(o, "(transform %s/cekFocus (read (at $r (CekEval (%s $f $x) $k))) "
                    "(make (at $r (CekEval $f (CekFrame_%s $x $k)))))\n",
                 c->name, c->name, c->name);
-        fprintf(o, "(rule %s/cekFinish (read (at $r (CekApply $v (CekFrame_%s $x $k)))) "
+        fprintf(o, "(transform %s/cekFinish (read (at $r (CekApply $v (CekFrame_%s $x $k)))) "
                    "(make (at $r (CekReduce (%s $v $x) $k))))\n",
                 c->name, c->name, c->name);
         P->emitted_flat_rules += 2;
         /* Unmatched head at CekReduce -> stuck */
-        fprintf(o, "(rule end/%s/unmatched (read (at $r (CekReduce (%s $h $x) $k)))", c->name, c->name);
+        fprintf(o, "(transform end/%s/unmatched (read (at $r (CekReduce (%s $h $x) $k)))", c->name, c->name);
         for (int j = 0; j < S->nreduces; j++) {
             const TPRewrite *rw = &P->rws[map_get(&P->rw_map, S->reduces[j])];
             if (rw->lhs->k == SX_LIST && rw->lhs->n == 3 && tp_is_sym(rw->lhs->v[0], c->name) &&
@@ -1954,8 +1954,8 @@ static void emit_weak_head_strategy(TPProg *P, FILE *o, const TPStrat *S, const 
         P->emitted_flat_rules++;
     }
     /* 4. Halt & done */
-    fputs("(rule cek/halt (read (at $r (CekApply $v CekHalt))) (make (at $r (CekDone $v))))\n", o);
-    fputs("(rule cek/done (read (at $r (CekDone $v))) (make (ended $r (done $v))))\n", o);
+    fputs("(transform cek/halt (read (at $r (CekApply $v CekHalt))) (make (at $r (CekDone $v))))\n", o);
+    fputs("(transform cek/done (read (at $r (CekDone $v))) (make (ended $r (done $v))))\n", o);
     P->emitted_flat_rules += 2;
     /* 5. Stuck heads */
     const TPRewrite *uf = S->unfold_rw ? &P->rws[map_get(&P->rw_map, S->unfold_rw)] : NULL;
@@ -1964,7 +1964,7 @@ static void emit_weak_head_strategy(TPProg *P, FILE *o, const TPStrat *S, const 
     emit_strategy_entry(P, o, uf_head ? tp_get_ctor(P, uf_head) : NULL);
     for (int i = 0; i < S->nstuck; i++) {
         const char *st = S->stuck[i];
-        fprintf(o, "(rule end/%s (read (at $r (CekEval (%s $x) $k))) "
+        fprintf(o, "(transform end/%s (read (at $r (CekEval (%s $x) $k))) "
                    "(make (ended $r (stuck (%s $x) $k)) (ask-strategy-entry (%s $x))))\n", st, st, st, st);
         P->emitted_flat_rules++;
     }
@@ -1972,7 +1972,7 @@ static void emit_weak_head_strategy(TPProg *P, FILE *o, const TPStrat *S, const 
     if (uf && uf->when_pred && uf->when_pred->k == SX_LIST && uf->when_pred->n == 3 &&
         strcmp(uf->when_pred->v[0]->s, "entry") != 0) {
         const char *wp = uf->when_pred->v[0]->s;
-        fprintf(o, "(rule %s (read (%s $rk ", uf->name, wp);
+        fprintf(o, "(transform %s (read (%s $rk ", uf->name, wp);
         tp_print_sx(o, uf->when_pred->v[1]);
         fputc(' ', o);
         tp_print_sx(o, uf->when_pred->v[2]);
@@ -1985,15 +1985,15 @@ static void emit_weak_head_strategy(TPProg *P, FILE *o, const TPStrat *S, const 
     }
     /* 7. Weak-head + delta unfolding judgment wrapper (if a mode binds via this strategy) */
     if (mode_pred) {
-        fprintf(o, "(rule %s/start (read (ask-%s $m)) "
+        fprintf(o, "(transform %s/start (read (ask-%s $m)) "
                    "(make (wh-watch $m (CekEval $m CekHalt)) (at (CekEval $m CekHalt) (CekEval $m CekHalt))))\n",
                 mode_pred, mode_pred);
-        fprintf(o, "(rule %s/done (read (wh-watch $m $k) (ended $k (done $v))) "
+        fprintf(o, "(transform %s/done (read (wh-watch $m $k) (ended $k (done $v))) "
                    "(make (val-%s $m $v)))\n", mode_pred, mode_pred);
-        fprintf(o, "(rule %s/unfold (read (wh-watch $m $k) (ended $k (stuck $h $sp)) (strategy-entry $h (body $rk $b))) "
+        fprintf(o, "(transform %s/unfold (read (wh-watch $m $k) (ended $k (stuck $h $sp)) (strategy-entry $h (body $rk $b))) "
                    "(make (wh-watch $m (CekEval $b $sp)) (at (CekEval $b $sp) (CekEval $b $sp))))\n",
                 mode_pred);
-        fprintf(o, "(rule %s/stuck (read (wh-watch $m $k) (ended $k (stuck $h $sp)) (strategy-entry $h none)) "
+        fprintf(o, "(transform %s/stuck (read (wh-watch $m $k) (ended $k (stuck $h $sp)) (strategy-entry $h none)) "
                    "(make (val-%s $m (stuck $h $sp))))\n", mode_pred, mode_pred);
         P->emitted_flat_rules += 4;
     }
@@ -2006,14 +2006,14 @@ static void emit_lazy_compare_strategy(TPProg *P, FILE *o, const TPStrat *L, con
     fprintf(o, "\n; ---- Derived lazy conversion comparison (strategy %s over %s) ----\n", L->name, W->name);
 
     /* Core drivers */
-    fputs("(rule cmp/same (read (compare $a $a)) (make (compared $a $a yes)))\n", o);
-    fputs("(rule cmp/ask (read (compare $a $b)) (check (/= $a $b)) "
+    fputs("(transform cmp/same (read (compare $a $a)) (make (compared $a $a yes)))\n", o);
+    fputs("(transform cmp/ask (read (compare $a $b)) (check (/= $a $b)) "
           "(make (at (CekEval $a CekHalt) (CekEval $a CekHalt)) "
           "(at (CekEval $b CekHalt) (CekEval $b CekHalt)) "
           "(wait $a $b (CekEval $a CekHalt) (CekEval $b CekHalt))))\n", o);
-    fputs("(rule cmp/meet (read (wait $a $b $x $y) (ended $x $v) (ended $y $w)) (make (meet $a $b $v $w)))\n", o);
-    fputs("(rule cmp/meet-l (read (wait-left $a $b $x $w) (ended $x $v)) (make (meet $a $b $v $w)))\n", o);
-    fputs("(rule cmp/meet-r (read (wait-right $a $b $v $y) (ended $y $w)) (make (meet $a $b $v $w)))\n", o);
+    fputs("(transform cmp/meet (read (wait $a $b $x $y) (ended $x $v) (ended $y $w)) (make (meet $a $b $v $w)))\n", o);
+    fputs("(transform cmp/meet-l (read (wait-left $a $b $x $w) (ended $x $v)) (make (meet $a $b $v $w)))\n", o);
+    fputs("(transform cmp/meet-r (read (wait-right $a $b $v $y) (ended $y $w)) (make (meet $a $b $v $w)))\n", o);
     P->emitted_flat_rules += 5;
 
     /* Same-head value decomposition & non-reduction field mismatch */
@@ -2022,7 +2022,7 @@ static void emit_lazy_compare_strategy(TPProg *P, FILE *o, const TPStrat *L, con
         /* Mismatch on syntactic (non-L->sort) fields */
         for (int f = 0; f < c->arity; f++) {
             if (f < c->nfields && !strcmp(c->fields[f].sort, L->sort)) continue;
-            fprintf(o, "(rule value/%s/differ/%d (read (meet $a $b (done ", c->name, f);
+            fprintf(o, "(transform value/%s/differ/%d (read (meet $a $b (done ", c->name, f);
             emit_ctor_pat(o, c, "x", false, P->binder);
             fputs(") (done ", o);
             emit_ctor_pat(o, c, "y", false, P->binder);
@@ -2030,7 +2030,7 @@ static void emit_lazy_compare_strategy(TPProg *P, FILE *o, const TPStrat *L, con
             P->emitted_flat_rules++;
         }
         /* Equal non-reduction fields -> pairs of reduction-sort fields */
-        fprintf(o, "(rule value/%s (read (meet $a $b (done (%s", c->name, c->name);
+        fprintf(o, "(transform value/%s (read (meet $a $b (done (%s", c->name, c->name);
         for (int f = 0; f < c->arity; f++) {
             if (f < c->nfields && c->fields[f].is_bind)
                 fprintf(o, " (%s (@apply $x%d ^0))", P->binder, f);
@@ -2070,7 +2070,7 @@ static void emit_lazy_compare_strategy(TPProg *P, FILE *o, const TPStrat *L, con
         for (int j = 0; j < W->nvalues; j++) {
             if (i == j) continue;
             const TPCtor *cj = tp_get_ctor(P, W->values[j]);
-            fprintf(o, "(rule clash/%s/%s (read (meet $a $b (done ", ci->name, cj->name);
+            fprintf(o, "(transform clash/%s/%s (read (meet $a $b (done ", ci->name, cj->name);
             emit_ctor_pat(o, ci, "x", false, P->binder);
             fputs(") (done ", o);
             emit_ctor_pat(o, cj, "y", false, P->binder);
@@ -2081,12 +2081,12 @@ static void emit_lazy_compare_strategy(TPProg *P, FILE *o, const TPStrat *L, con
 
     /* Spine reconstruction (whole) for eta equations */
     if (L->netas > 0) {
-        fputs("(rule whole/start (read (whole $h $sp)) (make (whole-go $h $sp $h $sp)))\n", o);
-        fputs("(rule whole/done (read (whole-go $h0 $sp0 $acc CekHalt)) (make (wholeres $h0 $sp0 $acc)))\n", o);
+        fputs("(transform whole/start (read (whole $h $sp)) (make (whole-go $h $sp $h $sp)))\n", o);
+        fputs("(transform whole/done (read (whole-go $h0 $sp0 $acc CekHalt)) (make (wholeres $h0 $sp0 $acc)))\n", o);
         P->emitted_flat_rules += 2;
         for (int i = 0; i < W->nfocus; i++) {
             const char *fc = W->focus[i].ctor;
-            fprintf(o, "(rule whole/%s (read (whole-go $h0 $sp0 $acc (CekFrame_%s $x $r))) "
+            fprintf(o, "(transform whole/%s (read (whole-go $h0 $sp0 $acc (CekFrame_%s $x $r))) "
                        "(make (whole-go $h0 $sp0 (%s $acc $x) $r)))\n", fc, fc, fc);
             P->emitted_flat_rules++;
         }
@@ -2111,20 +2111,20 @@ static void emit_lazy_compare_strategy(TPProg *P, FILE *o, const TPStrat *L, con
         int bidx = vc->arity - 1;
 
         /* Ask whole */
-        fprintf(o, "(rule %s/whole-r (read (meet $a $b (done ", eq->name);
+        fprintf(o, "(transform %s/whole-r (read (meet $a $b (done ", eq->name);
         emit_ctor_pat(o, vc, "v", false, P->binder);
         fputs(") (stuck $h $sp))) (make (whole $h $sp)))\n", o);
-        fprintf(o, "(rule %s/whole-l (read (meet $a $b (stuck $h $sp) (done ", eq->name);
+        fprintf(o, "(transform %s/whole-l (read (meet $a $b (stuck $h $sp) (done ", eq->name);
         emit_ctor_pat(o, vc, "v", false, P->binder);
         fputs("))) (make (whole $h $sp)))\n", o);
         /* Expand right */
-        fprintf(o, "(rule %s/right (read (meet $a $b (done ", eq->name);
+        fprintf(o, "(transform %s/right (read (meet $a $b (done ", eq->name);
         emit_ctor_pat(o, vc, "v", true, P->binder);
         fprintf(o, ") (stuck $h $sp)) (wholeres $h $sp $w)) "
                    "(make (pairs $a $b (cell (pair (@apply $v%d (fv (new $v%d $w))) (%s $w (fv (new $v%d $w)))) nil))))\n",
                 bidx, bidx, fc_nm, bidx);
         /* Expand left */
-        fprintf(o, "(rule %s/left (read (meet $a $b (stuck $h $sp) (done ", eq->name);
+        fprintf(o, "(transform %s/left (read (meet $a $b (stuck $h $sp) (done ", eq->name);
         emit_ctor_pat(o, vc, "v", true, P->binder);
         fprintf(o, ")) (wholeres $h $sp $w)) "
                    "(make (pairs $a $b (cell (pair (%s $w (fv (new $v%d $w))) (@apply $v%d (fv (new $v%d $w)))) nil))))\n",
@@ -2136,113 +2136,113 @@ static void emit_lazy_compare_strategy(TPProg *P, FILE *o, const TPStrat *L, con
     for (int i = 0; i < L->nplains; i++) {
         const TPCtor *c = tp_get_ctor(P, L->plains[i]);
         if (!c) die("tcalc-paper strategy %s: unknown plain ctor '%s'", L->name, L->plains[i]);
-        fprintf(o, "(rule unfold/%s/r (read (meet $a $b (done ", c->name);
+        fprintf(o, "(transform unfold/%s/r (read (meet $a $b (done ", c->name);
         emit_ctor_pat(o, c, "v", false, P->binder);
         fputs(") (stuck $h $sp)) (strategy-entry $h (body $rk $bd))) "
               "(make (at (CekEval $bd $sp) (CekEval $bd $sp)) (wait-right $a $b (done ", o);
         emit_ctor_pat(o, c, "v", false, P->binder);
         fputs(") (CekEval $bd $sp))))\n", o);
-        fprintf(o, "(rule unfold/%s/l (read (meet $a $b (stuck $h $sp) (done ", c->name);
+        fprintf(o, "(transform unfold/%s/l (read (meet $a $b (stuck $h $sp) (done ", c->name);
         emit_ctor_pat(o, c, "v", false, P->binder);
         fputs(")) (strategy-entry $h (body $rk $bd))) "
               "(make (at (CekEval $bd $sp) (CekEval $bd $sp)) (wait-left $a $b (CekEval $bd $sp) (done ", o);
         emit_ctor_pat(o, c, "v", false, P->binder);
         fputs("))))\n", o);
-        fprintf(o, "(rule apart/%s/r (read (meet $a $b (done ", c->name);
+        fprintf(o, "(transform apart/%s/r (read (meet $a $b (done ", c->name);
         emit_ctor_pat(o, c, "v", false, P->binder);
         fputs(") (stuck $h $sp)) (strategy-entry $h none)) (make (compared $a $b no)))\n", o);
-        fprintf(o, "(rule apart/%s/l (read (meet $a $b (stuck $h $sp) (done ", c->name);
+        fprintf(o, "(transform apart/%s/l (read (meet $a $b (stuck $h $sp) (done ", c->name);
         emit_ctor_pat(o, c, "v", false, P->binder);
         fputs(")) (strategy-entry $h none)) (make (compared $a $b no)))\n", o);
         P->emitted_flat_rules += 4;
     }
 
     /* Pairs walk */
-    fputs("(rule pairs/end (read (pairs $a $b nil)) (make (compared $a $b yes)))\n", o);
-    fputs("(rule pairs/ask (read (pairs $a $b (cell (pair $x $y) $r))) (make (compare $x $y)))\n", o);
-    fputs("(rule pairs/yes (read (pairs $a $b (cell (pair $x $y) $r)) (compared $x $y yes)) (make (pairs $a $b $r)))\n", o);
-    fputs("(rule pairs/no  (read (pairs $a $b (cell (pair $x $y) $r)) (compared $x $y no))  (make (compared $a $b no)))\n", o);
+    fputs("(transform pairs/end (read (pairs $a $b nil)) (make (compared $a $b yes)))\n", o);
+    fputs("(transform pairs/ask (read (pairs $a $b (cell (pair $x $y) $r))) (make (compare $x $y)))\n", o);
+    fputs("(transform pairs/yes (read (pairs $a $b (cell (pair $x $y) $r)) (compared $x $y yes)) (make (pairs $a $b $r)))\n", o);
+    fputs("(transform pairs/no  (read (pairs $a $b (cell (pair $x $y) $r)) (compared $x $y no))  (make (compared $a $b no)))\n", o);
     P->emitted_flat_rules += 4;
 
     /* Same stuck head -> spine walk */
-    fputs("(rule spine/head (read (meet $a $b (stuck $h $k) (stuck $h $l))) (make (spine $a $b $h $k $l $k $l)))\n", o);
-    fputs("(rule spine/end  (read (spine $a $b $h $k $l CekHalt CekHalt)) (make (compared $a $b yes)))\n", o);
+    fputs("(transform spine/head (read (meet $a $b (stuck $h $k) (stuck $h $l))) (make (spine $a $b $h $k $l $k $l)))\n", o);
+    fputs("(transform spine/end  (read (spine $a $b $h $k $l CekHalt CekHalt)) (make (compared $a $b yes)))\n", o);
     P->emitted_flat_rules += 2;
     for (int i = 0; i < W->nfocus; i++) {
         const TPCtor *fc = tp_get_ctor(P, W->focus[i].ctor);
         bool arg_is_red = (fc->nfields >= 2 && !strcmp(fc->fields[1].sort, L->sort));
         if (arg_is_red) {
-            fprintf(o, "(rule frame/%s (read (spine $a $b $h $k $l (CekFrame_%s $x $r1) (CekFrame_%s $y $r2))) "
+            fprintf(o, "(transform frame/%s (read (spine $a $b $h $k $l (CekFrame_%s $x $r1) (CekFrame_%s $y $r2))) "
                        "(make (along $a $b $h $k $l (cell (pair $x $y) nil) $r1 $r2)))\n",
                     fc->name, fc->name, fc->name);
             P->emitted_flat_rules++;
         } else {
-            fprintf(o, "(rule frame/%s/eq (read (spine $a $b $h $k $l (CekFrame_%s $x $r1) (CekFrame_%s $x $r2))) "
+            fprintf(o, "(transform frame/%s/eq (read (spine $a $b $h $k $l (CekFrame_%s $x $r1) (CekFrame_%s $x $r2))) "
                        "(make (along $a $b $h $k $l nil $r1 $r2)))\n",
                     fc->name, fc->name, fc->name);
-            fprintf(o, "(rule frame/%s/neq (read (spine $a $b $h $k $l (CekFrame_%s $x $r1) (CekFrame_%s $y $r2))) "
+            fprintf(o, "(transform frame/%s/neq (read (spine $a $b $h $k $l (CekFrame_%s $x $r1) (CekFrame_%s $y $r2))) "
                        "(check (/= $x $y)) (make (differ $a $b $h $k $l)))\n",
                     fc->name, fc->name, fc->name);
             P->emitted_flat_rules += 2;
         }
         /* Clash with CekHalt */
-        fprintf(o, "(rule spine/clash/%s-halt (read (spine $a $b $h $k $l (CekFrame_%s $x $r) CekHalt)) "
+        fprintf(o, "(transform spine/clash/%s-halt (read (spine $a $b $h $k $l (CekFrame_%s $x $r) CekHalt)) "
                    "(make (differ $a $b $h $k $l)))\n", fc->name, fc->name);
-        fprintf(o, "(rule spine/clash/halt-%s (read (spine $a $b $h $k $l CekHalt (CekFrame_%s $x $r))) "
+        fprintf(o, "(transform spine/clash/halt-%s (read (spine $a $b $h $k $l CekHalt (CekFrame_%s $x $r))) "
                    "(make (differ $a $b $h $k $l)))\n", fc->name, fc->name);
         P->emitted_flat_rules += 2;
         for (int j = 0; j < W->nfocus; j++) {
             if (i == j) continue;
             const char *gj = W->focus[j].ctor;
-            fprintf(o, "(rule spine/clash/%s-%s (read (spine $a $b $h $k $l (CekFrame_%s $x $r1) (CekFrame_%s $y $r2))) "
+            fprintf(o, "(transform spine/clash/%s-%s (read (spine $a $b $h $k $l (CekFrame_%s $x $r1) (CekFrame_%s $y $r2))) "
                        "(make (differ $a $b $h $k $l)))\n", fc->name, gj, fc->name, gj);
             P->emitted_flat_rules++;
         }
     }
-    fputs("(rule along/end (read (along $a $b $h $k $l nil $m $n)) (make (spine $a $b $h $k $l $m $n)))\n", o);
-    fputs("(rule along/ask (read (along $a $b $h $k $l (cell (pair $x $y) $r) $m $n)) (make (compare $x $y)))\n", o);
-    fputs("(rule along/yes (read (along $a $b $h $k $l (cell (pair $x $y) $r) $m $n) (compared $x $y yes)) "
+    fputs("(transform along/end (read (along $a $b $h $k $l nil $m $n)) (make (spine $a $b $h $k $l $m $n)))\n", o);
+    fputs("(transform along/ask (read (along $a $b $h $k $l (cell (pair $x $y) $r) $m $n)) (make (compare $x $y)))\n", o);
+    fputs("(transform along/yes (read (along $a $b $h $k $l (cell (pair $x $y) $r) $m $n) (compared $x $y yes)) "
           "(make (along $a $b $h $k $l $r $m $n)))\n", o);
-    fputs("(rule along/no  (read (along $a $b $h $k $l (cell (pair $x $y) $r) $m $n) (compared $x $y no)) "
+    fputs("(transform along/no  (read (along $a $b $h $k $l (cell (pair $x $y) $r) $m $n) (compared $x $y no)) "
           "(make (differ $a $b $h $k $l)))\n", o);
-    fputs("(rule differ/no (read (differ $a $b $h $k $l) (strategy-entry $h none)) (make (compared $a $b no)))\n", o);
-    fputs("(rule differ/unfold (read (differ $a $b $h $k $l) (strategy-entry $h (body $rk $bd))) "
+    fputs("(transform differ/no (read (differ $a $b $h $k $l) (strategy-entry $h none)) (make (compared $a $b no)))\n", o);
+    fputs("(transform differ/unfold (read (differ $a $b $h $k $l) (strategy-entry $h (body $rk $bd))) "
           "(make (at (CekEval $bd $k) (CekEval $bd $k)) (at (CekEval $bd $l) (CekEval $bd $l)) "
           "(wait $a $b (CekEval $bd $k) (CekEval $bd $l))))\n", o);
     P->emitted_flat_rules += 6;
 
     /* Distinct stuck heads: unfold according to later/earlier rank order */
     if (!L->unfold_earlier) {
-        fputs("(rule first/right (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
+        fputs("(transform first/right (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
               "(strategy-entry $h (body $r1 $b1)) (strategy-entry $g (body $r2 $b2))) (check (/= $h $g)) (check (< $r1 $r2)) "
               "(make (at (CekEval $b2 $l) (CekEval $b2 $l)) (wait-right $a $b (stuck $h $k) (CekEval $b2 $l))))\n", o);
-        fputs("(rule first/left  (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
+        fputs("(transform first/left  (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
               "(strategy-entry $h (body $r1 $b1)) (strategy-entry $g (body $r2 $b2))) (check (/= $h $g)) (check (< $r2 $r1)) "
               "(make (at (CekEval $b1 $k) (CekEval $b1 $k)) (wait-left  $a $b (CekEval $b1 $k) (stuck $g $l))))\n", o);
     } else {
-        fputs("(rule first/left  (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
+        fputs("(transform first/left  (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
               "(strategy-entry $h (body $r1 $b1)) (strategy-entry $g (body $r2 $b2))) (check (/= $h $g)) (check (< $r1 $r2)) "
               "(make (at (CekEval $b1 $k) (CekEval $b1 $k)) (wait-left  $a $b (CekEval $b1 $k) (stuck $g $l))))\n", o);
-        fputs("(rule first/right (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
+        fputs("(transform first/right (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
               "(strategy-entry $h (body $r1 $b1)) (strategy-entry $g (body $r2 $b2))) (check (/= $h $g)) (check (< $r2 $r1)) "
               "(make (at (CekEval $b2 $l) (CekEval $b2 $l)) (wait-right $a $b (stuck $h $k) (CekEval $b2 $l))))\n", o);
     }
-    fputs("(rule same-rank/left (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
+    fputs("(transform same-rank/left (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
           "(strategy-entry $h (body $rk $b1)) (strategy-entry $g (body $rk $b2))) (check (/= $h $g)) "
           "(make (at (CekEval $b1 $k) (CekEval $b1 $k)) (wait-left $a $b (CekEval $b1 $k) (stuck $g $l))))\n", o);
-    fputs("(rule only/right (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
+    fputs("(transform only/right (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
           "(strategy-entry $h none) (strategy-entry $g (body $rk $b2))) "
           "(make (at (CekEval $b2 $l) (CekEval $b2 $l)) (wait-right $a $b (stuck $h $k) (CekEval $b2 $l))))\n", o);
-    fputs("(rule only/left  (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
+    fputs("(transform only/left  (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
           "(strategy-entry $h (body $rk $b1)) (strategy-entry $g none)) "
           "(make (at (CekEval $b1 $k) (CekEval $b1 $k)) (wait-left  $a $b (CekEval $b1 $k) (stuck $g $l))))\n", o);
-    fputs("(rule apart/stuck (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
+    fputs("(transform apart/stuck (read (meet $a $b (stuck $h $k) (stuck $g $l)) "
           "(strategy-entry $h none) (strategy-entry $g none)) (check (/= $h $g)) (make (compared $a $b no)))\n", o);
     P->emitted_flat_rules += 6;
 
     if (mode_pred) {
-        fprintf(o, "(rule %s/ask (read (ask-%s $a $b)) (make (compare $a $b)))\n", mode_pred, mode_pred);
-        fprintf(o, "(rule %s/yes (read (ask-%s $a $b) (compared $a $b yes)) (make (ok-%s $a $b)))\n",
+        fprintf(o, "(transform %s/ask (read (ask-%s $a $b)) (make (compare $a $b)))\n", mode_pred, mode_pred);
+        fprintf(o, "(transform %s/yes (read (ask-%s $a $b) (compared $a $b yes)) (make (ok-%s $a $b)))\n",
                 mode_pred, mode_pred, mode_pred);
         P->emitted_flat_rules += 2;
     }
@@ -2261,19 +2261,19 @@ static bool sort_is_abstractable(const TPProg *P, const char *sort) {
 static void emit_generic_abstract_rules(TPProg *P, FILE *o) {
     fputs("\n; ---- Generic signature-derived linear @text abstraction ----\n", o);
     fputs("(is-bvar ^0)\n", o);
-    fprintf(o, "(rule lift/step (read (ask-lift $r)) (make (lifted-wrap $r (%s $r))))\n", P->binder);
-    fprintf(o, "(rule lift/unwrap (read (lifted-wrap $r (%s (@text $r1)))) (make (val-lift $r $r1) (is-bvar $r1)))\n",
+    fprintf(o, "(transform lift/step (read (ask-lift $r)) (make (lifted-wrap $r (%s $r))))\n", P->binder);
+    fprintf(o, "(transform lift/unwrap (read (lifted-wrap $r (%s (@text $r1)))) (make (val-lift $r $r1) (is-bvar $r1)))\n",
             P->binder);
-    fputs("(rule abs/hit  (read (ask-abs $x $r $x)) (make (val-abs $x $r $x $r)))\n", o);
-    fputs("(rule abs/miss (read (ask-abs $x $r (fv $y))) (check (/= $x (fv $y))) (make (val-abs $x $r (fv $y) (fv $y))))\n", o);
-    fputs("(rule abs/bvar (read (ask-abs $x $r $b) (is-bvar $b)) (make (val-abs $x $r $b $b)))\n", o);
+    fputs("(transform abs/hit  (read (ask-abs $x $r $x)) (make (val-abs $x $r $x $r)))\n", o);
+    fputs("(transform abs/miss (read (ask-abs $x $r (fv $y))) (check (/= $x (fv $y))) (make (val-abs $x $r (fv $y) (fv $y))))\n", o);
+    fputs("(transform abs/bvar (read (ask-abs $x $r $b) (is-bvar $b)) (make (val-abs $x $r $b $b)))\n", o);
     P->emitted_flat_rules += 5;
 
     for (int i = 0; i < P->nctors; i++) {
         const TPCtor *c = &P->ctors[i];
         if (!c->abstractable) continue;
         if (c->arity == 0) {
-            fprintf(o, "(rule abs/%s (read (ask-abs $x $r %s)) (make (val-abs $x $r %s %s)))\n",
+            fprintf(o, "(transform abs/%s (read (ask-abs $x $r %s)) (make (val-abs $x $r %s %s)))\n",
                     c->name, c->name, c->name, c->name);
             P->emitted_flat_rules++;
             continue;
@@ -2287,7 +2287,7 @@ static void emit_generic_abstract_rules(TPProg *P, FILE *o) {
             if (r && c->fields[f].is_bind) has_bind = true;
         }
         if (!has_rec) {
-            fprintf(o, "(rule abs/%s (read (ask-abs $x $r (%s", c->name, c->name);
+            fprintf(o, "(transform abs/%s (read (ask-abs $x $r (%s", c->name, c->name);
             for (int f = 0; f < c->arity; f++) fprintf(o, " $v%d", f);
             fprintf(o, "))) (make (val-abs $x $r (%s", c->name);
             for (int f = 0; f < c->arity; f++) fprintf(o, " $v%d", f);
@@ -2300,7 +2300,7 @@ static void emit_generic_abstract_rules(TPProg *P, FILE *o) {
         /* Helper lambda-style pattern print */
         if (has_bind) {
             /* ask1: lift $r + any non-binder recursive fields */
-            fprintf(o, "(rule abs/%s/ask1 (read (ask-abs $x $r (%s", c->name, c->name);
+            fprintf(o, "(transform abs/%s/ask1 (read (ask-abs $x $r (%s", c->name, c->name);
             for (int f = 0; f < c->arity; f++) {
                 if (rec_f[f] && c->fields[f].is_bind) fprintf(o, " (%s (@text $v%d))", P->binder, f);
                 else fprintf(o, " $v%d", f);
@@ -2310,7 +2310,7 @@ static void emit_generic_abstract_rules(TPProg *P, FILE *o) {
                 if (rec_f[f] && !c->fields[f].is_bind) fprintf(o, " (ask-abs $x $r $v%d)", f);
             fputs("))\n", o);
             /* ask2: binder fields with lifted $r1 */
-            fprintf(o, "(rule abs/%s/ask2 (read (ask-abs $x $r (%s", c->name, c->name);
+            fprintf(o, "(transform abs/%s/ask2 (read (ask-abs $x $r (%s", c->name, c->name);
             for (int f = 0; f < c->arity; f++) {
                 if (rec_f[f] && c->fields[f].is_bind) fprintf(o, " (%s (@text $v%d))", P->binder, f);
                 else fprintf(o, " $v%d", f);
@@ -2320,7 +2320,7 @@ static void emit_generic_abstract_rules(TPProg *P, FILE *o) {
                 if (rec_f[f] && c->fields[f].is_bind) fprintf(o, " (ask-abs $x $r1 $v%d)", f);
             fputs("))\n", o);
             /* ret */
-            fprintf(o, "(rule abs/%s/ret (read (ask-abs $x $r (%s", c->name, c->name);
+            fprintf(o, "(transform abs/%s/ret (read (ask-abs $x $r (%s", c->name, c->name);
             for (int f = 0; f < c->arity; f++) {
                 if (rec_f[f] && c->fields[f].is_bind) fprintf(o, " (%s (@text $v%d))", P->binder, f);
                 else fprintf(o, " $v%d", f);
@@ -2344,13 +2344,13 @@ static void emit_generic_abstract_rules(TPProg *P, FILE *o) {
             fputs("))))\n", o);
             P->emitted_flat_rules += 3;
         } else {
-            fprintf(o, "(rule abs/%s/ask (read (ask-abs $x $r (%s", c->name, c->name);
+            fprintf(o, "(transform abs/%s/ask (read (ask-abs $x $r (%s", c->name, c->name);
             for (int f = 0; f < c->arity; f++) fprintf(o, " $v%d", f);
             fputs("))) (make", o);
             for (int f = 0; f < c->arity; f++)
                 if (rec_f[f]) fprintf(o, " (ask-abs $x $r $v%d)", f);
             fputs("))\n", o);
-            fprintf(o, "(rule abs/%s/ret (read (ask-abs $x $r (%s", c->name, c->name);
+            fprintf(o, "(transform abs/%s/ret (read (ask-abs $x $r (%s", c->name, c->name);
             for (int f = 0; f < c->arity; f++) fprintf(o, " $v%d", f);
             fputs("))", o);
             for (int f = 0; f < c->arity; f++)
@@ -3509,8 +3509,8 @@ void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
         if (discard_step_outputs && identifier_uses(x, "step-out"))
             die("tcalc-paper: cannot discard admission outputs while the input uses step-out");
         if (x->k == SX_SYM && strcmp(x->s, ",") == 0) die("tcalc-paper: `,` is the tuple marker, not a symbol");
-        if (tp_head(x, "store") && x->n == 2) {
-            P.store_mode = xstrdup(sx_atom(x->v[1], "store"));
+        if (tp_head(x, "space") && x->n == 2) {
+            P.store_mode = xstrdup(sx_atom(x->v[1], "space"));
         } else if (tp_head(x, "native-binder") && x->n == 2) {
             P.binder = xstrdup(sx_atom(x->v[1], "binder"));
         } else if (tp_head(x, "fresh-names")) {
@@ -3577,7 +3577,7 @@ void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
                              x->n == 4 && tp_is_sym(x->v[3], "export")};
             VEC_PUSH(P.cols, P.ncols, P.colcap, col);
         } else if (tp_head(x, "closure") && x->n == 4) {
-            TPClosure cl = {xstrdup(sx_atom(x->v[1], "rule")), xstrdup(sx_atom(x->v[2], "edge")),
+            TPClosure cl = {xstrdup(sx_atom(x->v[1], "transform")), xstrdup(sx_atom(x->v[2], "edge")),
                             xstrdup(sx_atom(x->v[3], "dst"))};
             VEC_PUSH(P.closures, P.nclosures, P.clcap, cl);
         } else if (tp_head(x, "rewrite") && (x->n == 5 || x->n == 7) && tp_is_sym(x->v[3], "~>")) {
@@ -3615,7 +3615,7 @@ void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
             for (int i = 0; i < r.nconcls; i++) r.concls[i] = tp_desugar_term(&P, x->v[bar + 1 + i]);
             if (r.is_admit) n_admit++; else n_infer++;
             VEC_PUSH(P.rules, P.nrules, P.rcap, r);
-        } else if (tp_head(x, "rule")) {
+        } else if (tp_head(x, "transform")) {
             Sx *rr = tp_list_new(x->n);
             for (int i = 0; i < x->n; i++)
                 rr->v[i] = (i < 2) ? tp_clone(x->v[i]) : tp_desugar_term(&P, x->v[i]);
@@ -3703,7 +3703,7 @@ void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
     const char *bn = strrchr(input_path, '/');
     fprintf(fo, "; Flat Transform rules lowered generically by rulec --tcalc-paper from %s\n",
             bn ? bn + 1 : input_path);
-    fprintf(fo, "(store %s)\n(native-binder %s)\n", P.store_mode, P.binder);
+    fprintf(fo, "(space %s)\n(native-binder %s)\n", P.store_mode, P.binder);
 
     /* Find strategies and matching via modes. */
     bool has_wh = false, has_lc = false, has_eta = false;

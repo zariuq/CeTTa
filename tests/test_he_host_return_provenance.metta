@@ -2,9 +2,13 @@
 ; ordinary return continuation; the other HE profiles keep ready host values.
 (: plant (-> Atom Atom))
 (= (plant $x) (new-state $x))
+; Capture the producer while it is still data. A later equation makes
+; a second interpretation of that value observable.
+!(bind! &one (new-state (foo 1)))
+!(bind! &two (new-state (foo 2)))
 (= (foo $x) (bar $x))
-!(let $s (plant (foo 1)) (get-state $s))
-!(let $s (plant (foo 1)) (metta (get-state $s) %Undefined% &self))
+!(let $s &one (get-state $s))
+!(let $s &one (metta (get-state $s) %Undefined% &self))
 !(metta (get-state (plant (foo 1))) Atom &self)
 
 ; Raw refusal belongs to the post-argument invocation, including through metta.
@@ -16,7 +20,7 @@
       (NotReducible completed))))
 
 ; The same read through aliases still denotes two occurrences.
-!(let $s (plant (foo 2))
+!(let $s &two
    (let $alias $s (collapse (superpose ((get-state $s) (get-state $alias))))))
 
 ; One-root minimal evaluation exposes a raw result, without interpreting foo.
@@ -47,14 +51,15 @@
 (= (bind-read A) (value A))
 !(let $s (plant (bind-read $caller)) (let $r (get-state $s) (pair $r $caller)))
 (: number-read (-> Number Number))
+!(bind! &number (new-state (number-read 3)))
 (= (number-read $x) (+ $x 1))
-!(let $s (plant (number-read 3)) (metta (get-state $s) Number &self))
-!(let $s (plant (number-read 3))
+!(let $s &number (metta (get-state $s) Number &self))
+!(let $s &number
    (let $r (metta (get-state $s) $type &self) (pair $r $type)))
 !(let $type $alias
-   (let $s (plant (number-read 3))
+   (let $s &number
     (let $r (metta (get-state $s) $type &self) (pair $r $type $alias))))
-!(let $s (plant (number-read 3))
+!(let $s &number
    (case (metta (get-state $s) String &self)
      (((Error (get-state $s) (BadType String Number)) rejected))))
 
@@ -66,8 +71,9 @@
    (case (metta (get-state $s) String &self)
      (((Error (get-state $s) (BadType String Number)) rejected))))
 !(get-state &count)
+!(bind! &before (new-state (tick)))
 (= (tick) (let $u (change-state! &count (+ (get-state &count) 1)) ticked))
-!(let $s (plant (tick)) (pair (get-state &count) (get-state $s)))
+!(let $s &before (pair (get-state &count) (get-state $s)))
 !(get-state &count)
 
 ; Raw grounded execution reports its own error; ordinary typed application
@@ -89,3 +95,10 @@
 !(case (unify-success)
   ((yes hit)
    ($other miss)))
+
+; Once equations are present the same operands execute at creation.
+!(let $s (plant (foo 1)) (get-state $s))
+!(let $s (plant (foo 2)) (let $alias $s (collapse (superpose ((get-state $s) (get-state $alias))))))
+!(let $s (plant (number-read 3)) (metta (get-state $s) Number &self))
+!(let $s (plant (tick)) (pair (get-state &count) (get-state $s)))
+!(get-state &count)

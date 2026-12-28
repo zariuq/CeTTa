@@ -151,7 +151,8 @@ expected='(queried equal answered)
 test "$(printf '%s\n' "$result" | sed -n '/^(queried /p; /^(answer [a-z-]* (/p')" = "$expected"
 result=$("$cetta" --lang tcalc "$fixtures/collection_proposals.tcalc")
 printf '%s\n' "$result" | grep -Fxq '(queried full answered)'
-printf '%s\n' "$result" | grep -Fxq '(queried other incomplete)'
+# The only successor is the same set. Listing it exhausts the choices.
+printf '%s\n' "$result" | grep -Fxq '(queried other refused)'
 result=$("$cetta" --lang tcalc "$fixtures/collection_steps.tcalc")
 expected='(queried full answered)
 (queried full refused)
@@ -264,14 +265,15 @@ set='(queried there answered)
 copies() {
     sed -n '/^(queried /p; /^(fired /p; /^(proofs /p'
 }
-test "$("$cetta" --lang tcalc --profile store=multiset "$fixtures/copies.tcalc" | copies)" = "$bag"
-test "$("$cetta" --lang tcalc --profile store=set "$fixtures/copies.tcalc" | copies)" = "$set"
+test "$("$cetta" --lang tcalc --profile space=multiset "$fixtures/copies.tcalc" | copies)" = "$bag"
+test "$("$cetta" --lang tcalc --profile space=set "$fixtures/copies.tcalc" | copies)" = "$set"
 if [ "$#" -eq 2 ]; then
-    test "$("$2" store=multiset "$fixtures/copies.tcalc" | copies)" = "$bag"
-    test "$("$2" store=set "$fixtures/copies.tcalc" | copies)" = "$set"
+    test "$("$2" space=multiset "$fixtures/copies.tcalc" | copies)" = "$bag"
+    test "$("$2" space=set "$fixtures/copies.tcalc" | copies)" = "$set"
 fi
 # An unresolved operand may have an instance. A derivation can offer one,
 # but a negative premise cannot publish on the strength of missing evidence.
+# The equation of a check says what the instance is.
 expected='(queried possible undecided)
 (queried possible answered)
 (queried missing undecided)
@@ -279,6 +281,9 @@ expected='(queried possible undecided)
 (queried seen refused)
 (queried missing undecided)
 (fired submit undecided)
+(queried possible answered)
+(queried missing refused)
+(fired submit refused)
 (queried possible answered)
 (queried missing refused)
 (fired submit refused)

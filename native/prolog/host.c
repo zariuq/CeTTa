@@ -2,6 +2,7 @@
  * numbers, and how much time and memory it has used. */
 #define _GNU_SOURCE
 #include "activation.h"
+#include "atoms.h"
 #include "petta_runtime.h"
 #include "native_sha256.h"
 #include "utf8.h"
@@ -160,7 +161,8 @@ static pid_t await(Pl *p, pid_t pid, double limit, int *status) {
     double end = pl_seconds() + limit;
     for (double pause = 1e-4;; pause = pause < 1e-2 ? 2 * pause : pause) {
         double left = end - pl_seconds();
-        pid_t got = waitpid(pid, status, isinf(limit) && !(p && p->heeded) ? 0 : WNOHANG);
+        bool interruptible = p && (p->heeded || pl_wake_deadline(p));
+        pid_t got = waitpid(pid, status, isinf(limit) && !interruptible ? 0 : WNOHANG);
         if (got > 0 || (got < 0 && errno != EINTR) || (!got && left <= 0))
             return got;
         if (!got && pl_wait(p, NULL, 0, fmin(left, pause)) < 0) {
@@ -638,9 +640,9 @@ static bool new_random_state(Pl *p, const PlCall *call) {
 double pl_thread_cputime(void) {
     return seconds(CLOCK_THREAD_CPUTIME_ID);
 }
-/* The keys of statistics/2 with a number of things. There are no other threads and no
- * collections of atoms. */
-enum { NONE, ONE, ERRORS, WARNINGS, INFERENCES, ATOMS, MODULES, PREDICATES, CLAUSES,
+/* An atom sweep updates the session's view of live names. The backing
+ * symbol table retains their identities for other clients. */
+enum { NONE, ONE, ERRORS, WARNINGS, INFERENCES, ATOMS, SWEEPS, MODULES, PREDICATES, CLAUSES,
        TERMS, GOALS, STACKS, C_STACK, MORE_TERMS, MORE_GOALS, MORE_BINDINGS };
 static const struct {
     const char *key;
@@ -649,7 +651,7 @@ static const struct {
               {"atoms", ATOMS}, {"modules", MODULES}, {"predicates", PREDICATES},
               {"clauses", CLAUSES}, {"global", TERMS}, {"globalused", TERMS}, {"local", GOALS},
               {"localused", GOALS}, {"stack", STACKS}, {"c_stack", C_STACK}, {"threads", ONE},
-              {"engines", NONE}, {"agc", NONE}, {"agc_gained", NONE},
+              {"engines", NONE}, {"agc", SWEEPS}, {"agc_gained", NONE},
               {"global_shifts", MORE_TERMS}, {"local_shifts", MORE_GOALS},
               {"trail_shifts", MORE_BINDINGS}};
 /* By how many blocks an area is larger than at first. */
@@ -671,17 +673,17 @@ static uint64_t number_of(Pl *p, int what) {
         p->statistics.last_steps = p->run.steps;
         return p->statistics.steps + p->run.steps;
     case ATOMS: return p->symbols->entry_len - 1;
+    case SWEEPS: return p->names.sweeps;
     case MODULES: return pl_module_count(p);
     case PREDICATES:
     case CLAUSES:
-        for (size_t i = 0; i < PL_PRED_BUCKETS; ++i)
-            for (const Pred *pred = p->preds[i]; pred; pred = pred->next)
-                if (!pred->imported)
-                    n += what == CLAUSES ? pred->all.count : pred->defined;
+        for (const Pred *pred = p->predicates.first; pred; pred = pred->later)
+            if (!pred->imported)
+                n += what == CLAUSES ? pred->all.count : pred->defined;
         return n;
     case TERMS: return pl_scan_bytes(p->run.scan);
     case GOALS: return arena_accounted_live_bytes(p->heap);
-    case STACKS: return number_of(p, TERMS) + number_of(p, GOALS);
+    case STACKS: return pl_stack_bytes(p);
     case MORE_TERMS: return expansions(&p->run.scan->terms);
     case MORE_GOALS: return expansions(p->heap);
     case MORE_BINDINGS:
@@ -778,7 +780,192 @@ static bool statistics(Pl *p, const PlCall *call) {
     return meet(p, walk.rest, pl_atom_list(p, items + i, n - i, NULL));
 }
 
+/* Normalisation is an optional text operation. The reader and the
+ * predicates of library(unicode) use the same provider. Character
+ * classes for the grammar always come from CeTTa's Unicode tables. */
+#if defined(__has_include)
+#if __has_include(<utf8proc.h>) && defined(__linux__)
+#include <utf8proc.h>
+#endif
+#endif
+static bool no_unicode(Pl *p) {
+    return pl_error(p, "existence_error", "library", atom(p, "unicode"));
+}
+#ifdef UTF8PROC_VERSION_MAJOR
+static struct {
+    __typeof__(&utf8proc_decompose) decompose;
+    __typeof__(&utf8proc_reencode) encode;
+    __typeof__(&utf8proc_unicode_version) version;
+} unicode_api;
+static void find_unicode(void) {
+    void *lib = dlopen("libutf8proc.so.3", RTLD_NOW | RTLD_LOCAL);
+    if (!lib)
+        lib = dlopen("libutf8proc.so.2", RTLD_NOW | RTLD_LOCAL);
+    if (lib) {
+        unicode_api.decompose = dlsym(lib, "utf8proc_decompose");
+        unicode_api.encode = dlsym(lib, "utf8proc_reencode");
+        unicode_api.version = dlsym(lib, "utf8proc_unicode_version");
+    }
+}
+bool pl_has_unicode(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, find_unicode);
+    return unicode_api.decompose && unicode_api.encode && unicode_api.version;
+}
+/* Allocate in the caller's region. A failed symbol allocation cannot
+ * leave a normalised buffer outside the query's lifetime. */
+static const char *map_text(Pl *p, const void *input, size_t *len, int flags, Atom *options) {
+    if (*len > PTRDIFF_MAX)
+        pl_exhausted();
+    const uint8_t *bytes = *len ? input : (const void *)"";
+    ptrdiff_t n = unicode_api.decompose(bytes, *len, NULL, 0, flags);
+    if (n >= 0) {
+        if ((size_t)n > (SIZE_MAX / sizeof(int32_t)) - 1)
+            pl_exhausted();
+        int32_t *buffer = pl_raw(&p->scratch, ((size_t)n + 1) * sizeof(*buffer));
+        n = unicode_api.decompose(bytes, *len, buffer, n, flags);
+        if (n >= 0)
+            n = unicode_api.encode(buffer, n, flags);
+        if (n >= 0) {
+            uint8_t *out = (uint8_t *)buffer;
+            *len = (size_t)n;
+            if ((flags & UTF8PROC_CHARBOUND) && memchr(out, 255, *len)) {
+                /* The library uses a raw FF byte as a separator. In a
+                 * Prolog atom it denotes the character U+00FF. */
+                if (*len > SIZE_MAX / 2)
+                    pl_exhausted();
+                uint8_t *text = pl_raw(&p->scratch, 2 * *len);
+                size_t used = 0;
+                for (size_t i = 0; i < *len; ++i) {
+                    if (out[i] == 255) {
+                        text[used++] = 0xc3;
+                        text[used++] = 0xbf;
+                    } else
+                        text[used++] = out[i];
+                }
+                out = text;
+                *len = used;
+            }
+            return (const char *)out;
+        }
+    }
+    if (n == UTF8PROC_ERROR_NOMEM || n == UTF8PROC_ERROR_OVERFLOW)
+        pl_exhausted();
+    if (n == UTF8PROC_ERROR_INVALIDOPTS && options)
+        pl_atom_domain(p, "unicode_map_options", options);
+    else
+        pl_error(p, "representation_error", "encoding", NULL);
+    return NULL;
+}
+static bool unicode_map(Pl *p, const PlCall *call) {
+    static const struct { Name name; int mask; } modes[] = {
+        {"stable", UTF8PROC_STABLE}, {"compat", UTF8PROC_COMPAT},
+        {"compose", UTF8PROC_COMPOSE}, {"decompose", UTF8PROC_DECOMPOSE},
+        {"ignore", UTF8PROC_IGNORE}, {"rejectna", UTF8PROC_REJECTNA},
+        {"nlf2ls", UTF8PROC_NLF2LS}, {"nlf2ps", UTF8PROC_NLF2PS}, {"nlf2lf", UTF8PROC_NLF2LF},
+        {"stripcc", UTF8PROC_STRIPCC}, {"casefold", UTF8PROC_CASEFOLD},
+        {"charbound", UTF8PROC_CHARBOUND}, {"lump", UTF8PROC_LUMP}, {"stripmark", UTF8PROC_STRIPMARK}
+    };
+    if (!pl_has_unicode())
+        return no_unicode(p);
+    CettaText input;
+    if (!pl_argument_text(p, call->args[0], PL_TEXT_LIST, "string", &input))
+        return false;
+    int flags = 0;
+    PlListWalk walk = pl_walk_list(call->args[2]);
+    Atom *option;
+    Name name;
+    for (Atom *v; (v = pl_next_option(p, &walk, &option, &name));) {
+        size_t i = 0;
+        while (i < sizeof(modes) / sizeof(*modes) && strcmp(name, modes[i].name))
+            ++i;
+        if (i == sizeof(modes) / sizeof(*modes))
+            return pl_atom_domain(p, "unicode_mapping", option);
+        bool on;
+        if (!pl_switch(p, v, &on))
+            return false;
+        flags = on ? flags | modes[i].mask : flags & ~modes[i].mask;
+    }
+    if (p->error)
+        return false;
+    size_t n = input.len;
+    const char *out = map_text(p, input.bytes, &n, flags, call->args[2]);
+    return out && meet(p, call->args[1], pl_text_atom(p, false, out, n));
+}
+Name pl_nfc(Pl *p, Name word) {
+    if (!pl_has_unicode()) {
+        no_unicode(p);
+        return NULL;
+    }
+    ArenaMark mark = arena_mark(&p->scratch);
+    size_t n = strlen(word);
+    const char *out = map_text(p, word, &n, UTF8PROC_STABLE | UTF8PROC_COMPOSE, NULL);
+    Name value = out ? intern(p, out) : NULL;
+    arena_reset(&p->scratch, mark);
+    return value;
+}
+static bool unicode_service(Pl *p, const PlCall *call) {
+    if (!pl_has_unicode())
+        return no_unicode(p);
+    if (call->signature->arity)
+        return meet(p, call->args[0], pl_symbol_atom(p, unicode_api.version()));
+    p->normalizer_module = intern(p, "unicode");
+    p->normalize_hook = true;
+    return true;
+}
+#else
+bool pl_has_unicode(void) {
+    return false;
+}
+static bool unicode_service(Pl *p, const PlCall *call) {
+    (void)call;
+    return no_unicode(p);
+}
+#define unicode_map unicode_service
+Name pl_nfc(Pl *p, Name word) {
+    (void)word;
+    no_unicode(p);
+    return NULL;
+}
+#endif
+
+typedef struct {
+    Pl *p;
+    Atom *goal;
+} UnicodeRequest;
+
+static bool load_unicode(void *context) {
+    UnicodeRequest *r = context;
+    if (!cetta_prolog_query_atoms(r->p, r->goal, r->goal))
+        return false;
+    PlStatus status;
+    do
+        status = cetta_prolog_next(r->p, 1024);
+    while (status == PL_PENDING);
+    cetta_prolog_close(r->p);
+    return status == PL_ANSWER;
+}
+/* The policy is set before scanning. Loading its provider must neither
+ * borrow the reader's variables nor use the caller's choice points. */
+bool pl_unicode_policy(Pl *p, Name mode) {
+    if (!mode || *mode != 'n' || p->normalizer_module)
+        return true;
+    Atom *file = pl_term(p, "library", pl_symbol_atom(p, "unicode"));
+    if (!p->loading_normalizer) {
+        UnicodeRequest request = {p, pl_term(p, "use_module", file)};
+        p->loading_normalizer = true;
+        bool ok = pl_nested_query(p, load_unicode, &request);
+        p->loading_normalizer = false;
+        if (ok && p->normalizer_module)
+            return true;
+    }
+    return pl_atom_existence(p, "source_sink", file);
+}
+
 const PlSignature pl_host_operations[] = {
+    {"$unicode_register", 0, PL_COMMAND, .holds = unicode_service},
+    {"$unicode_version", 1, PL_COMMAND, .holds = unicode_service},
+    {"$unicode_map", 3, PL_COMMAND, .holds = unicode_map},
     {"statistics", 2, PL_COMMAND, .holds = statistics},
     {"$sha_hash", 3, PL_COMMAND, .holds = sha_hash},
     {"$process_create", 3, PL_COMMAND, .holds = process_create},

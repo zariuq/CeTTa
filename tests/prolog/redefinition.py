@@ -221,13 +221,17 @@ def check_protected_sources(r):
     r.checks += 1
 
 
+# The system calls it for each of its own messages, too.
+HOOKS = {("thread_message_hook", 3)}
+
+
 def check_definitions(r, builtins):
     """Every unprotected built-in and a sample of library predicates are
     defined in one user file. A clause compiled before the definition and
     one compiled after both reach it. The file defines initialization/2 too,
     so its goal comes from the command line."""
-    names = [indicator(t) for t in builtins + LIBRARY]
-    names = [n for n in names if n not in PROTECTED and n not in CONSTRUCTS]
+    names = dict.fromkeys(indicator(t) for t in builtins + LIBRARY)
+    names = [n for n in names if n not in PROTECTED and n not in CONSTRUCTS and n not in HOOKS]
     lines, goals, want = [], [], []
     for k, (name, arity) in enumerate(names):
         marker = quoted(f"{name}/{arity}")
@@ -372,6 +376,11 @@ go :- insert(other),findall(X,ask(X),Local),drop(local),
              "ping :- writeq(user_ping), nl.\n"
              "go :- use_module(meta_app), pick(ping).\n:- initialization(go, main).\n",
              ["user_ping"])
+    # The system's own modules find their libraries whatever this flag says.
+    r.expect("a message with autoloading switched off", "swi",
+             ":- set_prolog_flag(autoload, false).\n"
+             "go :- print_message(warning, format(\"seen ~w\", [1])), writeq(done), nl.\n"
+             ":- initialization(go, main).\n", ["done"], warning="seen 1")
     # Closures with extra arguments, from user code and inside a loaded module.
     r.file("closures.pl", ":- module(closures, [step/2]).\n"
            "step(X, Y) :- call(inc, X, Y).\ninc(X, Y) :- Y is X + 1.\n")

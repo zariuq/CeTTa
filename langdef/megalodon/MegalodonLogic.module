@@ -30,6 +30,7 @@ Module MegalodonLogic {
       Lam[A,B] . ^x.t:[A -> B] |- "fun" t : Fun(A,B);
       Imp . p:Prop, q:Prop |- p "->" q : Prop;
       All[A] . ^x.p:[A -> Prop] |- "forall" p : Prop;
+      priorities left Ap > right Imp > Lam, All;
     }
     Equations {
       Beta[A,B] . t:A -> B, a:A |- (Ap (Lam ^x.?t[x]) a) = ?t[a];
@@ -64,6 +65,7 @@ Module MegalodonLogic {
       Iff . p:Prop, q:Prop |- p "<->" q : Prop;
       Eq[A] . x:A, y:A |- x "=" y : Prop;
       Ex[A] . ^x.p:[A -> Prop] |- "exists" p : Prop;
+      priorities Ap > Eq > Not > left And > left Or > right Imp > Iff > Lam, All, Ex;
     }
     Equations {
       true_def . |- (True) = (All ^p.(Imp p p));
@@ -102,6 +104,7 @@ Module MegalodonLogic {
       Power_closed . U:Set |- "Power_closed" U : Prop;
       Repl_closed . U:Set |- "Repl_closed" U : Prop;
       ZF_closed . U:Set |- "ZF_closed" U : Prop;
+      priorities Ap > In, Subq > Eq > Ex, Eps_i;
     }
     Equations {
       Subq_def . X:Set, Y:Set |- (Subq X Y) = (All ^x.(Imp (In x X) (In x Y)));

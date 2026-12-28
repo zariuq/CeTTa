@@ -111,7 +111,7 @@ def check_expression_heads(binary):
 (mode before (in $x) (out $t))
 (infer before --- (before $x (($x) b)))
 """
-    published = """(store set)
+    published = """(space set)
 (mode view (in $x) (out $t))
 (infer view --- (view $x ((f) $x)))
 (admit Record (read (submit $n)) (view $n $t) --- (Result $t))

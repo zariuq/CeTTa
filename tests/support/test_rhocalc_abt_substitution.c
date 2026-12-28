@@ -323,6 +323,20 @@ static int retained_work_census(void) {
 #endif
 
 static uint64_t payload_callbacks;
+/* The retained runner asks for completion, while the direct macro runner
+ * asks for the outcome including the error that ended evaluation. Count
+ * both entry points in the allocation sweep. */
+void __real_eval_top_with_registry_outcome(
+    Space *, Arena *, Arena *, Registry *, Atom *, EvalOutcome *,
+    CettaPrimeNeedAnswerObserver, void *);
+void __wrap_eval_top_with_registry_outcome(
+    Space *space, Arena *arena, Arena *persistent, Registry *registry,
+    Atom *expression, EvalOutcome *outcome,
+    CettaPrimeNeedAnswerObserver observer, void *context) {
+    payload_callbacks++;
+    __real_eval_top_with_registry_outcome(space, arena, persistent, registry,
+                                         expression, outcome, observer, context);
+}
 CettaEvalCompletion __real_eval_top_with_registry_completion(
     Space *, Arena *, Arena *, Registry *, Atom *, ResultSet *);
 CettaEvalCompletion __wrap_eval_top_with_registry_completion(Space *space, Arena *arena, Arena *persistent,

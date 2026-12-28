@@ -24,7 +24,7 @@ def workload(n, cover):
     lines = [f"!(bind! &hall (world:new (quote ((Instrument) {jobs}))))"]
     for i in range(n):
         lines.append(f"""!(bind! &g{i} (world:grant &hall (quote (Transform (
-            (step one) (rule experiment (take (Instrument) (Job j{i}))
+            (step one) (transform experiment (take (Instrument) (Job j{i}))
                                         (make (Instrument) (Report j{i})))) (observe Instrument Report)))))""")
     cost = f"(cover {n})" if cover else str(n * 2 ** (n - 1))
     lines += [f"!(bind! &round (Joint {cost} {grants}))",

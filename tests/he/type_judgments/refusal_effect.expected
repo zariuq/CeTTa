@@ -1,0 +1,8 @@
+[((Error (Cons 1 (Cons "b" Nil)) (BadArgType 2 (List Number) (List String))))]
+[()]
+[((Error (bad "b") (BadArgType 1 Number String)))]
+[()]
+[((Error (bad "b") (BadArgType 1 Number String)))]
+[()]
+[(1)]
+[(seen)]

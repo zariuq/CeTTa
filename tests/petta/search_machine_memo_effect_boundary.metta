@@ -3,10 +3,21 @@
 !(memoize emit)
 (= (emit $x) (add-atom &self (seen $x)))
 
-; Base PeTTa follows lib_memo's static-world cache: the second call replays
-; the first result and therefore does not repeat its write.  The extended
-; profile instead declines effectful memoization and performs both writes.
+; Computing the function writes once. Replaying its result does not.
 !(emit 1)
 !(emit 1)
 !(collapse (match &self (seen 1) hit))
 !(get-memoize-stats)
+
+;; Extended observes later data writes. Both profiles replay a
+;; completed memo without repeating the generator's own effects.
+(drink tea)
+!(memoize drinks 1)
+(= (drinks $x)
+   (let $_ (add-atom &self (checked $x)) (collapse (match &self (drink $y) $y))))
+!(drinks a)
+!(drinks a)
+!(add-atom &self (drink juice))
+!(drinks a)
+!(drinks a)
+!(collapse (match &self (checked $x) $x))

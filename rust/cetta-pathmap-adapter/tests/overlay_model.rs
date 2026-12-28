@@ -1,5 +1,7 @@
-use cetta_pathmap_adapter::OverlayZipper;
-use pathmap::zipper::{Zipper, ZipperIteration, ZipperMoving, ZipperPath};
+mod common;
+
+use common::Rng;
+use pathmap::zipper::{OverlayZipper, Zipper, ZipperIteration, ZipperMoving, ZipperPath};
 use pathmap::PathMap;
 use std::collections::BTreeSet;
 
@@ -95,28 +97,25 @@ fn one_sided_descent_crosses_every_chunk_boundary() {
     }
 }
 
+// The paths of a space are encoded atoms. No encoding begins another one, so nothing continues a
+// value, and two sources part at a byte before the end of their paths.
 #[test]
-fn shared_descent_stops_at_values_on_chunk_boundaries() {
+fn shared_descent_meets_values_and_branches_on_chunk_boundaries() {
     for len in [47, 48, 49, 96, 144] {
-        let value = vec![b'x'; len];
-        let mut continuation = value.clone();
-        continuation.push(b'x');
-        for swapped in [false, true] {
-            let (base, overlay) = if swapped {
-                (
-                    vec![value.clone()],
-                    vec![value.clone(), continuation.clone()],
-                )
-            } else {
-                (
-                    vec![value.clone(), continuation.clone()],
-                    vec![value.clone()],
-                )
-            };
-            check_descent(&base, &overlay, &[], None);
-            check_descent(&base, &overlay, &[], Some(len + 1));
-            // Starting on the value permits movement to the next value.
-            check_descent(&base, &overlay, &value, None);
+        let shared = vec![b'x'; len];
+        let (mut left, mut right) = (shared.clone(), shared.clone());
+        left.push(b'a');
+        right.push(b'b');
+        for (base, overlay) in [
+            (vec![shared.clone()], vec![shared.clone()]),
+            (vec![left.clone()], vec![right.clone()]),
+            (vec![left.clone(), right.clone()], vec![left.clone()]),
+            (vec![left.clone()], vec![left.clone(), right.clone()]),
+        ] {
+            for limit in [None, Some(len), Some(len + 1)] {
+                check_descent(&base, &overlay, &[], limit);
+                check_descent(&base, &overlay, &shared, limit);
+            }
         }
     }
 }
@@ -131,34 +130,6 @@ fn branch_leaf_absent_and_empty_positions_do_not_invent_movement() {
     }
     check_descent(&[], &[], &[], None);
     check_descent(&[], &[], b"missing", None);
-}
-
-struct Rng(u64);
-impl Rng {
-    fn next(&mut self) -> usize {
-        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
-        (value ^ (value >> 31)) as usize
-    }
-
-    fn keys(&mut self) -> Vec<Vec<u8>> {
-        const BYTES: [u8; 6] = [0, 1, 2, 7, 128, 255];
-        let count = self.next() % 18;
-        (0..count)
-            .map(|_| {
-                let len = self.next() % 6;
-                let mut key: Vec<_> = (0..len).map(|_| BYTES[self.next() % BYTES.len()]).collect();
-                if self.next() % 3 == 0 {
-                    let extra = self.next() % 150;
-                    let byte = BYTES[self.next() % BYTES.len()];
-                    key.extend(std::iter::repeat_n(byte, extra));
-                }
-                key
-            })
-            .collect()
-    }
 }
 
 #[test]

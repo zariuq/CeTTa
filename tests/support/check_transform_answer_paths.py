@@ -36,10 +36,8 @@ next, and what it takes and reads has to be there often enough.
 PeTTa searches depth first. HE collects the results of an expression before it
 goes on with them.
 
-With CETTA_TRANSACTION_STEPS=1 in the environment the engine runs each firing as a
-step beside others. A function that is first asked in a step remembers nothing of
-its own there, so its results rest on the facts themselves: then the engine may say
-what the model says of a function that is asked anew each time, or less.
+An internal retry and publication of a private copy are invisible.
+The same prediction must hold both with and without CETTA_TRANSACTION_STEPS.
 """
 import itertools
 import os
@@ -51,9 +49,8 @@ from collections import Counter
 from pathlib import Path
 
 petta = True
-steps = 'CETTA_TRANSACTION_STEPS' in os.environ
 rests_on_all = ()                  # HE: the onces that rest on all that was asked in them
-asked_anew = False                 # PeTTa: a cached function is one like the others
+MODEL_WORK = 4000
 BOXES = 'stpr'                     # two spaces, the program's own, and the transform's own
 DATA_BOXES = 'str'                 # spaces whose get-atoms hold only rule data / added equations
 
@@ -984,15 +981,6 @@ class World:
                     or self.has_raise(e[3], seen) or self.has_raise(e[4], seen))
         return False
 
-    def body_of_cached(self, idx):
-        """What a cached function does with $arg."""
-        source, atom = self.cached_fns[idx][1], ('var', '$met')
-        if source[0] == 'state':
-            return ('sum', ('var', '$arg'), ('get', source[1]), .5)
-        if source[0] == 'count':
-            return ('sum', ('var', '$arg'), ('len', ('match', source[1], atom, atom, True)), .5)
-        return ('match', source[1], atom, ('sum', ('var', '$arg'), atom, .5), True)
-
     def eval_cached_body(self, idx, arg):
         key = (idx, arg)
         if key in self.cache:
@@ -1063,7 +1051,7 @@ class World:
     def run(self, e, env, path, after_cut=False, after_raise=False):
         """The dialect's order: PeTTa asks for one answer at a time."""
         self.work += 1
-        if self.work > 4000 or len(path) > 400:
+        if self.work > MODEL_WORK or len(path) > 400:
             raise TooLarge
         answers = self.search(e, env, path, after_cut, after_raise)
         return answers if petta else iter(list(answers))
@@ -1404,14 +1392,6 @@ class World:
             ok, value, after = self.first_answer(e[1], env, path, after_cut, after_raise, id(e))
             if ok:
                 yield value, after
-        elif kind == 'cached' and asked_anew:
-            seen = set()
-            for arg, after in self.run(e[2], env, path, after_cut, after_raise):
-                for value, end in self.run(self.body_of_cached(e[1]), {**env, '$arg': arg}, after,
-                                           after_cut, after_raise):
-                    if self.cached_fns[e[1]][0] != 'tabled' or (arg, value) not in seen:
-                        seen.add((arg, value))
-                        yield value, end
         elif kind == 'cached':
             idx, arg_e = e[1], e[2]
             gen_a = self.run(arg_e, env, path, after_cut, after_raise)
@@ -2114,7 +2094,7 @@ def expected(case):
         found, world.read = [], {}
         for match in world.matches(rest, begun_env, (), (), begun_met, (), world.read_now(begun_met)):
             found.append(match)
-            if len(found) > 60:
+            if len(found) > MODEL_WORK:
                 raise TooLarge
         for env, path, asked, met, read in found:
             # one that a pattern has met after the last let has not been taken away since
@@ -2227,26 +2207,12 @@ def onces(node):
             yield from onces(part)
 
 
-def as_the_engine(case, got, final, atoms):
-    """What the model says.  HE's once can rest on all that was asked in it, and not only
-    on its first answer: then a firing can be missing, and none is wrong.  Both count,
-    at each once by itself.  In a step a cached function can be one like the others, and a
-    firing can be missing then, too."""
-    global rests_on_all, asked_anew
-    said = expected(case)
+def with_once_dependencies(case, said, got, final, atoms):
+    """HE can depend on all answers inside a once, or only its first.
+    Each interpretation must give exactly the reported bag and state."""
+    global rests_on_all
     if petta:
-        have = Counter(map(str, got))
-        if not steps or have == Counter(map(str, said[0])):
-            return said
-        asked_anew = True
-        try:
-            anew = expected(case)
-        except TooLarge:
-            return said
-        finally:
-            asked_anew = False
-        want = Counter(map(str, anew[0]))
-        return said if have - want else anew if have == want else (got, final, atoms, 0)
+        return said
     here = Counter(map(str, got)), final, atoms
     places = sorted(set(onces(case[:2])))[:6]
     for some in range(1, 2 ** len(places)):
@@ -2262,6 +2228,19 @@ def as_the_engine(case, got, final, atoms):
     return said
 
 
+def check_cutoff(command, head, case, k, out):
+    """Check that the full input reaches the transform and reports exhaustion.
+    No finished answer is inferred from this bounded run."""
+    file = out / f'cutoff{k}.metta'
+    file.write_text(head + program(k, case) + '\n')
+    result = subprocess.run([*command, '--fuel', '10000', str(file)], capture_output=True, text=True,
+                            timeout=120, env=dict(os.environ, CETTA_TRANSFORM_TRACE='1'))
+    if (result.returncode != 1 or f'(tf:propose &r{k} ' not in result.stderr or
+            'error: observation incomplete: fuel-exhausted' not in result.stderr.splitlines() or
+            f'(answers{k} ' in result.stdout):
+        raise AssertionError((file, result.returncode, result.stdout[-200:], result.stderr[-200:]))
+
+
 def main():
     global petta
     engine, lang, first, count, per_file, out = (
@@ -2269,7 +2248,11 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     petta = lang == 'petta'
     head = PETTA_HEAD if petta else HE_HEAD
-    wrong = missing = other = skipped = checked = fired = refused = 0
+    command = [engine, '--lang', lang]
+    if not petta:
+        command.extend(['--profile', 'extended'])
+    wrong = missing = other = checked = fired = refused = 0
+    cutoffs = []
     seeds = list(range(first, first + count))
     for start in range(0, len(seeds), per_file):
         batch = []
@@ -2278,12 +2261,14 @@ def main():
             try:
                 batch.append((k, case, expected(case)))
             except TooLarge:
-                skipped += 1
+                check_cutoff(command, head, case, k, out)
+                cutoffs.append(k)
+        if not batch:
+            continue
         path = out / f'{lang}{start + first}.metta'
         path.write_text(head + '\n'.join(program(k, c) for k, c, _ in batch) + '\n')
-        profile = [] if petta else ['--profile', 'extended']
         try:
-            p = subprocess.run([engine, '--lang', lang, *profile, str(path)], capture_output=True, text=True, timeout=120)
+            p = subprocess.run([*command, str(path)], capture_output=True, text=True, timeout=120, check=True)
         except subprocess.TimeoutExpired:
             print('TIME LIMIT', path)
             other += len(batch)
@@ -2294,20 +2279,27 @@ def main():
                 line = line[1:-1]
             m = re.match(r'\((answers|states|boxes)(\d+) ', line)
             if m:
-                values[m[1], int(m[2])] = read(line)[1]
-        for k, case, (used, states, boxes, no) in batch:
+                key = m[1], int(m[2])
+                if key in values:
+                    raise AssertionError((path, 'duplicate output', key))
+                _, values[key] = read(line)
+        for k, case, prediction in batch:
             checked += 1
-            refused += no
             try:
-                got = [a[1] for a in values['answers', k]]
-                final = dict(zip('ab', values['states', k]))
-                atoms = {b: Counter(x) for b, x in zip(BOXES, values['boxes', k])}
-            except (KeyError, IndexError, TypeError):
+                got = []
+                for tag, answer in values['answers', k]:
+                    if tag != 'done':
+                        raise ValueError(tag)
+                    got.append(answer)
+                final = dict(zip('ab', values['states', k], strict=True))
+                atoms = {b: Counter(x) for b, x in zip(BOXES, values['boxes', k], strict=True)}
+            except (KeyError, IndexError, TypeError, ValueError):
                 other += 1
                 print('NO ANSWER', k, path, p.stderr[-200:])
                 continue
             fired += len(got)
-            used, states, boxes, _ = as_the_engine(case, got, final, atoms)
+            used, states, boxes, no = with_once_dependencies(case, prediction, got, final, atoms)
+            refused += no
             have, want = Counter(map(str, got)), Counter(map(str, used))
             if (final, atoms) != (states, boxes):
                 other += 1
@@ -2319,9 +2311,10 @@ def main():
             elif want - have:
                 missing += 1
                 print('MISSING ANSWER', k, path, '\n ', condition(k, case[0]), '\n  engine', got, '\n  model ', used)
-    print(f'{lang}: {checked} rules, {fired} matches fired, {refused} refused by the model, {skipped} too large; '
+    print(f'{lang}: {checked} rules, {fired} matches fired, {refused} refused by the model, '
+          f'{len(cutoffs)} explicit fuel cuts {cutoffs}; '
           f'{wrong} with a stale answer, {missing} with one missing, {other} otherwise different')
-    sys.exit(wrong + missing + other > 0 or fired == 0)
+    sys.exit(wrong + missing + other > 0 or checked + len(cutoffs) != count or fired == 0)
 
 
 if __name__ == '__main__':

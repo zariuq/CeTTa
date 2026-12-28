@@ -131,6 +131,22 @@
 !(list:sum-by operation (1 2 3))
 !(list:sum-by equation (1 2 3))
 
+; So it is inside a transaction: the operation is asked first, then the
+; equations; what fits nowhere leaves no effect behind.
+!(transaction (tensor:layout (mapped 2)))
+!(transaction (twin (mapped 2)))
+!(transaction (collapse (tensor:layout (leading 2))))
+!(transaction (collapse (twin (leading 2))))
+!(transaction (let 4 (tensor:layout (chosen 2)) fits))
+!(transaction (let 4 (twin (chosen 2)) fits))
+!(collapse (transaction (let 9 (tensor:layout (chosen 2)) fits)))
+!(collapse (transaction (let 9 (twin (chosen 2)) fits)))
+!(pair (times chosen) (times chosen-twin))
+!(transaction (tensor:layout (down 4000)))
+!(transaction (twin (down 4000)))
+!(transaction (tensor:layout (tensor:from-values i64 (2) (7 8))))
+!(transaction (tensor:layout (unknown 2)))
+
 ; The operation has one operand. An equation may have two; where none applies
 ; at that number, there is no answer.
 (= (tensor:layout (mapped $s) $t) (map-atom (1 2) $x (+ $x (* $s $t))))

@@ -1,0 +1,49 @@
+-- Iter chooses a new instruction from a poll, the current phase and freshness.
+-- A user task takes precedence over all three fallbacks. Notices remain in the
+-- room, and a quiet room needs no special token.
+Module IterPoll {
+  Theory IterPoll() {
+    Types { Bit; Mode; Direction; Clock; Row; Room; }
+    Terms {
+      Yes . |- "yes" : Bit;
+      No . |- "no" : Bit;
+      Focus . |- "focus" : Mode;
+      Auto . |- "auto" : Mode;
+      Direct . |- "direct" : Direction;
+      Select . |- "select" : Direction;
+      Continue . |- "continue" : Direction;
+      Explore . |- "explore" : Direction;
+      Reset . |- "reset" : Clock;
+      Advance . |- "advance" : Clock;
+      Poll . |- "poll" : Row;
+      Task . |- "task" : Row;
+      Notice . |- "notice" : Row;
+      Phase . p:Mode |- "phase" p : Row;
+      Fresh . n:Bit |- "fresh" n : Row;
+      Prepare . d:Direction, p:Mode, c:Clock |- "prepare" d p c : Row;
+      RoomBag . rows:HashBag(Row) |- "{" rows.*sep(",") "}" : Room;
+    }
+    Judgments { contains(Room, Row); }
+    Inferences {
+      Member(row:Row, tail:HashBag(Row)): contains("RoomBag"({row, ...tail}), row);
+    }
+    Rewrites {
+      Human(n:Bit, p:Mode, rest:HashBag(Row)):
+        {"Poll", "Task", "Phase"(p), "Fresh"(n), ...rest}
+        ~> {"Prepare"("Direct", "Focus", "Reset"), ...rest};
+      PollSelect(p:Mode, rest:HashBag(Row)):
+        if not contains("RoomBag"({"Poll", "Fresh"("Yes"), "Phase"(p), ...rest}), "Task")
+        then {"Poll", "Fresh"("Yes"), "Phase"(p), ...rest}
+        ~> {"Prepare"("Select", "Auto", "Advance"), ...rest};
+      PollContinue(rest:HashBag(Row)):
+        if not contains("RoomBag"({"Poll", "Fresh"("No"), "Phase"("Focus"), ...rest}), "Task")
+        then {"Poll", "Fresh"("No"), "Phase"("Focus"), ...rest}
+        ~> {"Prepare"("Continue", "Focus", "Advance"), ...rest};
+      PollExplore(rest:HashBag(Row)):
+        if not contains("RoomBag"({"Poll", "Fresh"("No"), "Phase"("Auto"), ...rest}), "Task")
+        then {"Poll", "Fresh"("No"), "Phase"("Auto"), ...rest}
+        ~> {"Prepare"("Explore", "Auto", "Advance"), ...rest};
+    }
+  }
+  theory IterPoll()
+}

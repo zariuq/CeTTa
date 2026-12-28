@@ -1,5 +1,5 @@
 !(import! &self "../../../../lib/tcalc_gslt_cek_must.metta")
-!(import! &self "../../../../lib/tcalc_gslt_profile.metta")
+!(import! &self "../../../../lib/tcalc_gslt_profile_pure.metta")
 (= (data-path) "tests/tcalc/modules/cek/RecursiveValues.module")
 (= (data-order) (strategy "RightFirst"))
 (= (finish $start $answer) (tcalc:cek-observe (observe (target (value $answer)) (fuel 9000))

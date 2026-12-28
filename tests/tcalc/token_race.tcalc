@@ -3,4 +3,4 @@
 (job a)
 (job b)
 (token)
-(rule start (take (job $j) (token)) (make (done $j)))
+(transform start (take (job $j) (token)) (make (done $j)))

@@ -16,7 +16,7 @@
 (cell 0 0 0)
 (cell 0 1 1)
 (cell 0 2 1)
-(rule tick
+(transform tick
   (read (cell $g $i $l) (cell $g $j $c) (cell $g $k $r)
         (right $i $j) (right $j $k) (next $g $h) (r110 $l $c $r $v))
   (absent (cell $h $j $w))

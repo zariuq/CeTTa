@@ -5,3 +5,8 @@ done
 300000
 (Pair (Cons 4 (Cons 3 (Cons 2 (Cons 1 ())))) 4)
 (Pair (Cons 4 (Cons 3 (Cons 2 (Cons 1 ())))) 4)
+true
+(Pair 2251500 3377250)
+(2251500 0 4503000)
+1125750
+(Pair 2251500 (item 1 2))

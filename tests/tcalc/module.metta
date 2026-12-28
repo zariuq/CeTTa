@@ -3,35 +3,35 @@
 !(import! &self tcalc)
 
 ; a program written in MeTTa: two rules race for one token
-!(tcalc:outcomes ((step one) (token 1) (rule a (take (token $x)) (make (got a $x))) (rule b (take (token $x)) (make (got b $x)))) "")
+!(tcalc:outcomes ((step one) (token 1) (transform a (take (token $x)) (make (got a $x))) (transform b (take (token $x)) (make (got b $x)))) "")
 
 ; one step from a given state
-!(tcalc:step ((rule a (take (token $x)) (make (got a $x)))) "step=one" ((token 1) (token 2)))
+!(tcalc:step ((transform a (take (token $x)) (make (got a $x)))) "step=one" ((token 1) (token 2)))
 
 ; Reading a server and recreating it give the same one-client result.
 ; Only the read lets both clients use the same server in a joint step.
-!(tcalc:step ((rule serve (read (server $x)) (take (client $x)) (make)))
+!(tcalc:step ((transform serve (read (server $x)) (take (client $x)) (make)))
     "step=one" ((server a) (client a) (client a)))
-!(tcalc:step ((rule serve (take (server $x) (client $x)) (make (server $x))))
+!(tcalc:step ((transform serve (take (server $x) (client $x)) (make (server $x))))
     "step=one" ((server a) (client a) (client a)))
-!(tcalc:step ((rule serve (read (server $x)) (take (client $x)) (make)))
+!(tcalc:step ((transform serve (read (server $x)) (take (client $x)) (make)))
     "step=bag" ((server a) (client a) (client a)))
-!(tcalc:step ((rule serve (take (server $x) (client $x)) (make (server $x))))
+!(tcalc:step ((transform serve (take (server $x) (client $x)) (make (server $x))))
     "step=bag" ((server a) (client a) (client a)))
 
 ; a program MeTTa builds keeps its variables apart: the let renames $x and
 ; $y, and they stay two variables of the rule
-!(let $p ((pair 1 2) (rule second (read (pair $x $y)) (make (got $y)))) (tcalc:outcomes $p "step=one;store=set"))
+!(let $p ((pair 1 2) (transform second (read (pair $x $y)) (make (got $y)))) (tcalc:outcomes $p "step=one;space=set"))
 
 ; a state with an unknown: reading (slot a) decides it
-!(tcalc:step ((rule pick (read (slot a)) (make (chosen a)))) "step=one;store=set" ((slot $u)))
+!(tcalc:step ((transform pick (read (slot a)) (make (chosen a)))) "step=one;space=set" ((slot $u)))
 
 ; a state is atoms: (step one) here is an atom, not a declaration
-!(tcalc:step ((rule a (take (t)) (make (u)))) "step=one" ((step one) (t)))
+!(tcalc:step ((transform a (take (t)) (make (u)))) "step=one" ((step one) (t)))
 
 ; a string keeps its characters: the letter r is no carriage return
-!(tcalc:step ((rule reads (take (text "r")) (make (letter)))) "step=one" ((text "r")))
-!(tcalc:step ((rule reads (take (text "r")) (make (letter)))) "step=one" ((text "\r")))
+!(tcalc:step ((transform reads (take (text "r")) (make (letter)))) "step=one" ((text "r")))
+!(tcalc:step ((transform reads (take (text "r")) (make (letter)))) "step=one" ((text "\r")))
 
 ; a symbol made from a text is one word of the program, or an Error
 !(import! &self str)
@@ -40,7 +40,7 @@
    (case (tcalc:outcomes ((step one) (name $name)) "") (((Error $s $m) (refused $m)) ($x $x))))
 
 ; in each outcome, the atoms a read of the pattern can select
-!(tcalc:query ((step one) (store set) (slot $u) (rule pick-a (read (slot a)) (make (chosen a))) (rule pick-b (read (slot b)) (make (chosen b)))) "" (chosen $x))
+!(tcalc:query ((step one) (space set) (slot $u) (transform pick-a (read (slot a)) (make (chosen a))) (transform pick-b (read (slot b)) (make (chosen b)))) "" (chosen $x))
 
 ; programs loaded from files in the three notations: the same race
 !(let $p (tcalc:load "tests/tcalc/chr_token_race.chr") (tcalc:outcomes $p "step=one"))
@@ -52,7 +52,7 @@
 !(case (tcalc:outcomes ((token 1)) "step=sideways") (((Error $s $m) (refused $m)) ($x $x)))
 !(case (tcalc:load "tests/tcalc/refused_rho_new.rho") (((Error $s $m) (refused $m)) ($x $x)))
 !(case (tcalc:load "tests/tcalc/plans") (((Error $s $m) (refused $m)) ($x $x)))
-!(case (tcalc:step ((rule a (take (t)) (make (u)))) "step=one" token) (((Error $s $m) (refused $m)) ($x $x)))
+!(case (tcalc:step ((transform a (take (t)) (make (u)))) "step=one" token) (((Error $s $m) (refused $m)) ($x $x)))
 !(case (tcalc:outcomes program "") (((Error $s $m) (refused $m)) ($x $x)))
 
 ; A request beyond the work counter must fail, and the next request can
@@ -121,21 +121,21 @@
 (= (steps $rules $state)
    (let $report (tcalc:step $rules "step=one" $state) (cdr-atom $report)))
 ; $u belongs to the state and stands for a closed term, which the text (g x) is not.
-!(steps "(rule same (read (Closed $z)) (take (Text (x. (@text $z)))) (make (Same)))"
+!(steps "(transform same (read (Closed $z)) (take (Text (x. (@text $z)))) (make (Same)))"
     ((Closed $u) (Text (x. (g x)))))
 ; The text of $u is $u itself.
-!(case (steps "(rule copy (take (R $u)) (make (Q (x. (@text $u)))))" ((R $u)))
+!(case (steps "(transform copy (take (R $u)) (make (Q (x. (@text $u)))))" ((R $u)))
    ((((successor (Q ($x $u))) $finished) copied) ($other $other)))
 ; An atom that stays is written out once its unknown has a value.
-!(steps "(rule name (take (Name (x. (f x)))) (make (Named)))"
+!(steps "(transform name (take (Name (x. (f x)))) (make (Named)))"
     ((Name $u) (Keep (x. (@apply $u x)))))
 ; The text of (g $u) is g and the text of $u.
-!(steps "(rule text (take (Start)) (tell (= $z (g $u)) (= (x. (@text $z)) (x. (g (h x)))))
+!(steps "(transform text (take (Start)) (tell (= $z (g $u)) (= (x. (@text $z)) (x. (g (h x)))))
     (make (Got (x. (@text $u)))))" ((Start)))
-!(steps "(rule text (take (Start $u)) (tell (= $z (g $u)))
+!(steps "(transform text (take (Start $u)) (tell (= $z (g $u)))
     (check (= (x. (@text $z)) (x. (g (@text $u))))) (make (Same)))" ((Start $s)))
 ; The first pattern holds for every $a.  The check is about the $a of the second.
-!(steps "(rule late (take (P (@apply (x. f) $a)) (Q $a)) (check (/= $a f)) (make (Got $a)))"
+!(steps "(transform late (take (P (@apply (x. f) $a)) (Q $a)) (check (/= $a f)) (make (Got $a)))"
     ((P f) (Q c)))
 
 ; An answer may leave open whether there is a step.  It may not deny a step
@@ -143,24 +143,24 @@
 (= (denied $rules $state)
    (let $answer (steps $rules $state) (== $answer ((stepped (successors 0) (finished true))))))
 ; $f is c, and $h is (y. c)
-!(denied "(rule apply (take (P (x. (@apply $f x))) (Q $f)) (make (Got $f)))"
+!(denied "(transform apply (take (P (x. (@apply $f x))) (Q $f)) (make (Got $f)))"
     ((P (x. (@apply $h x x))) (Q c)))
 ; $f is d
-!(denied "(rule apply (take (P (x. (@apply $f x))) (Q $f)) (check (= $f d)) (make (Got $f)))"
+!(denied "(transform apply (take (P (x. (@apply $f x))) (Q $f)) (check (= $f d)) (make (Got $f)))"
     ((P (x. (@apply d x))) (Q d)))
 ; (x. (g x)) is the text of no closed $f, and (x. c) is the text of c
-!(denied "(rule none (take (P (x. (@apply $f x)))) (absent (D (x. (@text $f)))) (make (Got)))"
+!(denied "(transform none (take (P (x. (@apply $f x)))) (absent (D (x. (@text $f)))) (make (Got)))"
     ((P $u) (D (x. (g x)))))
-!(denied "(rule none (take (P (x. (@apply $f x)))) (absent (D (x. (@text $f)))) (make (Got)))"
+!(denied "(transform none (take (P (x. (@apply $f x)))) (absent (D (x. (@text $f)))) (make (Got)))"
     ((P $u) (D (x. c))))
 ; $w is (h x) as text, so (g $w) below another binder is no text of a $z
 !(let ((stepped (successors $steps) $finished))
-      (steps "(rule none (take (Start)) (tell (= $z (g $u)) (= (x. (@text $z)) (x. (g $w)))
+      (steps "(transform none (take (Start)) (tell (= $z (g $u)) (= (x. (@text $z)) (x. (g $w)))
         (= (y. (@text $w)) (y. (h y)))) (make (Got (x. (@text $z)))))" ((Start)))
       $steps)
 ; Both rules match, the second at $f = (y. (z. (g z))), so neither is the only one.
 !(let ($interpretation (stepped (successors $steps) $finished))
-      (tcalc:step "(rule a (take (A)) (make (B))) (rule b (take (P (x. (@apply $f $f x)))) (make (Got $f)))"
+      (tcalc:step "(transform a (take (A)) (make (B))) (transform b (take (P (x. (@apply $f $f x)))) (make (Got $f)))"
         "step=unique" ((A) (P (x. (g x)))))
       $steps)
 ; told holds at $f = c, so its absence may not be used.

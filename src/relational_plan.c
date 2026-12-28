@@ -435,6 +435,10 @@ size_t cetta_relational_plan_variable_index(const CettaRelationalPlan *plan, Var
     return plan ? relational_variable(plan, id) : SIZE_MAX;
 }
 
+bool cetta_relational_plan_reads_atoms(const CettaRelationalPlan *plan) {
+    return plan && plan->tuples_unsorted;
+}
+
 size_t cetta_relational_plan_variable_count(const CettaRelationalPlan *plan) {
     return plan ? plan->info.variable_count : 0u;
 }

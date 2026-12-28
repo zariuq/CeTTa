@@ -45,3 +45,16 @@
 !(get-state (atom_concat managed_state_ right))
 
 !(let $nul (py-call (chr 0)) (py-call (len $nul)))
+
+; A head stored by spelling can become a callable while the row lives.
+; Two separate equal rows must both be found. A different row must survive.
+!(let $r (sread "(later-fact same)") (add-atom &later $r))
+!(let $r (sread "(later-fact other)") (add-atom &later $r))
+!(let $r (sread "(later-fact same)") (add-atom &later $r))
+!(let $r (sread "(later-fact same)") (collapse (match &later $r hit)))
+!(let $h (sread "later-fact") (add-atom &self (= ($h) 91)))
+!(let $r (sread "(later-fact same)") (collapse (match &later $r hit)))
+!(let $r (sread "(later-fact same)") (remove-atom &later $r))
+!(collapse (match &later $r $r))
+!(let $r (sread "(later-fact same)") (remove-atom &later $r))
+!(let $h (sread "later-fact") (eval ($h)))

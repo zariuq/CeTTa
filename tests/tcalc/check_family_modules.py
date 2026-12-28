@@ -157,7 +157,8 @@ def unreadable_files(binary, work):
     """A file that cannot be read gives a refusal, also where the reader answers with an Error."""
     encoded = work / "latin.module"
     encoded.write_bytes("Module { theory Größe }".encode("latin-1"))
-    files = {work: "cannot ", encoded: "invalid UTF-8"}  # a folder cannot be sized or not be read, as its file system has it
+    # Opening a directory can fail on the size check or on the read.
+    files = {work: ("cannot read", "cannot size"), encoded: ("invalid UTF-8",)}
     forms = [form for path in map(json.dumps, map(str, files)) for form in (
         f'!(gslt:compile-transform {path} "" LNil)',
         f'!(gslt:compile-transform-route {path} "A" "B" LNil)',
@@ -172,7 +173,7 @@ def unreadable_files(binary, work):
         _, *rows = proc.stdout.splitlines()
         wanted = [(reason, cause) for cause in files.values() for reason in reasons]
         for (reason, cause), row in zip(wanted, rows, strict=True):
-            assert row.lstrip("[").startswith(f'(gslt:refused "{reason}" ') and cause in row, (dialect, row)
+            assert row.lstrip("[").startswith(f'(gslt:refused "{reason}" ') and any(msg in row for msg in cause), (dialect, row)
 
 
 def run(binary, work):

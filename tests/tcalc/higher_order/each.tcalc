@@ -1,4 +1,4 @@
-(store set)
+(space set)
 (native-binder lam)
 (signature (carrier args Many) (carrier spine cons nil) (carrier set set))
 (mode allowed (in $item))

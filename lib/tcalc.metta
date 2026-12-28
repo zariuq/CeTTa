@@ -1,8 +1,10 @@
 ; The transform calculus, tcalc, as a module of MeTTa: (import! &self tcalc).
 ; tcalc is a moving target, a family of transform steps that differ in a few
 ; choices; every answer starts with the interpretation it was computed under.
-; A program is an expression of its forms as a .tcalc file writes them,
-; ((step one) (token 1) (rule a (take (token $x)) (make (got a $x)))),
+; A program can be a single sectioned expression, for example
+; (tcalc (space set (x)) (transforms (a (take (x)) (make (y))))),
+; an expression of its forms as a .tcalc file writes them,
+; ((step one) (token 1) (transform a (take (token $x)) (make (got a $x)))),
 ; or the same forms as text.
 ; A profile is a string of axis settings, as --profile takes it; "" for none.
 ; A variable in an atom is an unknown of the state; an unknown in an answer is
@@ -170,6 +172,15 @@
 (: __cetta_lib_tcalc_ask (-> Atom Atom Atom Atom))
 (= (tcalc:ask $session $table $question)
    (function (chain (eval (__cetta_lib_tcalc_ask $session $table $question)) $result (return $result))))
+
+; Why a question is refused: (refusals VERDICT (terms TABLE FIRST ENTRY ...) QUESTION ...),
+; with every question that is refused when this one is asked, once. No inference
+; derives an answer to any of them. Each is (J PART ...) with its inputs alone,
+; or (sequent (context ...) (J PART ...)).
+(: tcalc:refusals (-> %Undefined% Atom Atom Atom))
+(: __cetta_lib_tcalc_refusals (-> Atom Atom Atom Atom))
+(= (tcalc:refusals $session $table $question)
+   (function (chain (eval (__cetta_lib_tcalc_refusals $session $table $question)) $result (return $result))))
 
 ; A command in the same form: (fired VERDICT (terms TABLE FIRST ENTRY ...) PART ...)
 ; with a PART for each atom that it has published.

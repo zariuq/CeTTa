@@ -2,6 +2,7 @@
 #include "act_space.h"
 #include "atom_wire.h"
 #include "mm2_lower.h"
+#include "mork_space_bridge_runtime.h"
 #include "native_sha256.h"
 #include "space_source_overlay.h"
 #include "storage_census.h"
@@ -16,6 +17,13 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifdef __has_include
+#if __has_include(<xxhash.h>) && !defined(XXH_NO_XXH3)
+#define XXH_INLINE_ALL
+#include <xxhash.h>
+#endif
+#endif
 
 /* CACT0001: a lossless occurrence profile around an ordinary ACTree03 trie.
  * All offsets and section sizes are little-endian; trie keys use big-endian
@@ -32,7 +40,7 @@ typedef struct {
   CettaActTree *mapping, *trie;
   size_t payload_at, payload_size, maximum;
   uint64_t count;
-  bool cetta;
+  bool cetta, symbol_texts;
 } Source;
 typedef struct {
   Source *source;
@@ -46,6 +54,7 @@ typedef struct {
   ArenaMark empty;
   Atom *atom, *identity;
   SpaceOccurrenceCursorStep terminal;
+  CettaActStatus decode_error;
 } Cursor;
 static uint64_t le64(const unsigned char *p) {
   uint64_t v = 0;
@@ -224,6 +233,75 @@ static CettaActStatus decode_record(Source *s, uint64_t record, Arena *a,
   return !*identity || atom_has_vars(*identity) ? CETTA_ACT_CORRUPT
                                                 : CETTA_ACT_OK;
 }
+/* A MORK file carries each long symbol under 40 FF <128-bit number>
+ * <spelling>. The number is XXH3-128 in big-endian order. These entries
+ * form a dictionary in the same immutable trie as the compact rows. */
+enum { TEXTS = 0x40, NUMBER_MARK = 0xff, NUMBER_SIZE = 17,
+       TEXT_PREFIX = 1 + NUMBER_SIZE };
+
+static CettaActStatus check_symbol_text(CettaActBytes key, size_t maximum) {
+  if (key.size <= TEXT_PREFIX + 63 || key.data[1] != NUMBER_MARK)
+    return CETTA_ACT_CORRUPT;
+  size_t size = key.size - TEXT_PREFIX;
+  if (size > maximum || size > UINT32_MAX)
+    return CETTA_ACT_LIMIT;
+  bool matches;
+#if defined(XXH_VERSION_NUMBER) && XXH_VERSION_NUMBER >= 800 && \
+    !defined(XXH_NO_XXH3) && !defined(XXH_NO_LONG_LONG)
+  XXH128_canonical_t number;
+  XXH128_canonicalFromHash(&number, XXH3_128bits(key.data + TEXT_PREFIX, size));
+  matches = !memcmp(key.data + 2, number.digest, sizeof(number.digest));
+#else
+  if (!cetta_mork_bridge_check_symbol_text(key.data + 1, key.size - 1, &matches))
+    return CETTA_ACT_UNSUPPORTED;
+#endif
+  return matches ? CETTA_ACT_OK : CETTA_ACT_CORRUPT;
+}
+
+typedef struct {
+  Source *source;
+  CettaActCursor *text;
+  size_t remaining;
+  CettaActStatus status;
+} SymbolLookup;
+
+/* The structure pass has verified all dictionary entries and their
+ * uniqueness. Borrow each spelling only until the decoder has copied it.
+ * Charge repeated references against this row's expanded byte limit. */
+static const uint8_t *lookup_symbol(void *raw, const uint8_t *symbol,
+                                    uint32_t *length) {
+  SymbolLookup *lookup = raw;
+  if (*length != NUMBER_SIZE || symbol[0] != NUMBER_MARK)
+    return symbol;
+  unsigned char prefix[TEXT_PREFIX] = {TEXTS};
+  memcpy(prefix + 1, symbol, NUMBER_SIZE);
+  cetta_act_cursor_close(lookup->text);
+  lookup->text = NULL;
+  lookup->status = cetta_act_cursor_prefix(lookup->source->trie,
+      (CettaActBytes){prefix, sizeof(prefix)}, &lookup->text);
+  if (lookup->status != CETTA_ACT_OK)
+    return NULL;
+  CettaActBytes entry;
+  uint64_t value;
+  lookup->status = cetta_act_cursor_next(lookup->text, &entry, &value);
+  if (lookup->status == CETTA_ACT_END)
+    lookup->status = CETTA_ACT_CORRUPT;
+  if (lookup->status != CETTA_ACT_OK)
+    return NULL;
+  if (entry.size <= TEXT_PREFIX + 63 || entry.size - TEXT_PREFIX > UINT32_MAX) {
+    lookup->status = CETTA_ACT_CORRUPT;
+    return NULL;
+  }
+  size_t size = entry.size - TEXT_PREFIX;
+  if (size - NUMBER_SIZE > lookup->remaining) {
+    lookup->status = CETTA_ACT_LIMIT;
+    return NULL;
+  }
+  lookup->remaining -= size - NUMBER_SIZE;
+  *length = (uint32_t)size;
+  return entry.data + TEXT_PREFIX;
+}
+
 static void cursor_free(void *raw) {
   Cursor *c = raw;
   if (!c)
@@ -276,7 +354,18 @@ static CettaActStatus cursor_new(Source *s, Atom *pattern, Cursor **out) {
         goto failed;
     }
   }
-  if (!c->stream_count) {
+  if (s->symbol_texts) {
+    /* A dictionary lies between two disjoint ranges of atom keys.
+     * Keep the original key order, including top-level scalar atoms. */
+    unsigned char at = TEXTS, after = TEXTS + 1;
+    CettaActBytes end = {&at, 1}, begin = {&after, 1};
+    c->stream_count = 2;
+    status = cetta_act_cursor_open(s->trie, NULL, &end, &c->streams[0]);
+    if (status == CETTA_ACT_OK)
+      status = cetta_act_cursor_open(s->trie, &begin, NULL, &c->streams[1]);
+    if (status != CETTA_ACT_OK)
+      goto failed;
+  } else if (!c->stream_count) {
     c->stream_count = 1;
     unsigned char prefix = OCC;
     status = s->cetta
@@ -303,16 +392,25 @@ static SpaceOccurrenceCursorStep cursor_next(void *raw, CettaIndex *index) {
     CettaActBytes key;
     uint64_t v;
     status = cetta_act_cursor_next(c->streams[0], &key, &v);
+    if (status == CETTA_ACT_END && c->source->symbol_texts)
+      status = cetta_act_cursor_next(c->streams[1], &key, &v);
     if (status == CETTA_ACT_END) {
       c->terminal = SPACE_OCCURRENCE_CURSOR_END;
       return c->terminal;
     }
-    const char *error = NULL;
-    if (status != CETTA_ACT_OK || key.size > c->source->maximum ||
-        !cetta_mm2_bridge_expr_bytes_to_atom(&c->arena, key.data, key.size,
-                                             &c->atom, &error)) {
-      c->terminal =
-          failure(status == CETTA_ACT_OK ? CETTA_ACT_CORRUPT : status);
+    if (status == CETTA_ACT_OK && key.size > c->source->maximum)
+      status = CETTA_ACT_CORRUPT;
+    if (status == CETTA_ACT_OK) {
+      SymbolLookup lookup = {.source = c->source,
+                             .remaining = c->source->maximum - key.size};
+      if (!cetta_mm2_bridge_expr_bytes_to_atom_with_symbols(&c->arena,
+              key.data, key.size, lookup_symbol, &lookup, &c->atom, NULL))
+        status = lookup.status == CETTA_ACT_OK ? CETTA_ACT_CORRUPT : lookup.status;
+      cetta_act_cursor_close(lookup.text);
+    }
+    if (status != CETTA_ACT_OK) {
+      c->decode_error = status;
+      c->terminal = failure(status);
       return c->terminal;
     }
     char digest[65];
@@ -411,6 +509,7 @@ static bool cursor_clone(const void *raw, bool rewind, void **out) {
     copy->seen = c->seen;
     copy->last = c->last;
     copy->terminal = c->terminal;
+    copy->decode_error = c->decode_error;
     memcpy(copy->row_ids, c->row_ids, sizeof(copy->row_ids));
     memcpy(copy->records, c->records, sizeof(copy->records));
     memcpy(copy->peeked, c->peeked, sizeof(copy->peeked));
@@ -659,6 +758,14 @@ static CettaActStatus validation_step(SourceValidation *v,uint64_t work) {
     int order=n ? memcmp(v->previous.data,key.data,n) : 0;
     if (!order) order=(v->previous.len>key.size)-(v->previous.len<key.size);
     if (v->have_previous && order>=0) return CETTA_ACT_CORRUPT;
+    if (!s->cetta && key.size && key.data[0] == TEXTS) {
+      st = check_symbol_text(key, s->maximum);
+      if (st != CETTA_ACT_OK) return st;
+      if (v->previous.len >= TEXT_PREFIX &&
+          !memcmp(v->previous.data, key.data, TEXT_PREFIX))
+        return CETTA_ACT_CORRUPT;
+      s->symbol_texts = true;
+    }
     v->previous.len=0;
     if (!add(&v->previous,key.data,key.size)) return CETTA_ACT_NOMEM;
     v->have_previous=true;return CETTA_ACT_PROGRESS;
@@ -670,6 +777,8 @@ static CettaActStatus validation_step(SourceValidation *v,uint64_t work) {
       if (!s->cetta) s->count=v->rows->seen;
       v->phase=3;return CETTA_ACT_OK;
     }
+    if (step!=SPACE_OCCURRENCE_CURSOR_ITEM && v->rows->decode_error!=CETTA_ACT_OK)
+      return v->rows->decode_error;
     if (step!=SPACE_OCCURRENCE_CURSOR_ITEM)
       return step==SPACE_OCCURRENCE_CURSOR_CAPACITY ? CETTA_ACT_NOMEM : CETTA_ACT_CORRUPT;
     if (s->cetta) {

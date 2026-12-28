@@ -73,7 +73,7 @@ def right(cetta, levels):
         f"(fire put {deep})\n(fire put (\"one\"))\n", 0, f"(published (seen {deep}))", "(published (seen (\"one\")))")
     for store in ((), ("--space-engine", "native")):
         run(cetta, f"(step one)\n(go {deep} here)\n(want {deep})\n(want ({deep} {deep}))\n"
-            "(rule r (take (want $x)) (take (go $x $y)) (make (done $x $y)))\n", 0, f"(done {deep} here)", store=store)
+            "(transform r (take (want $x)) (take (go $x $y)) (make (done $x $y)))\n", 0, f"(done {deep} here)", store=store)
 
 
 def wrong(cetta, levels):
@@ -86,7 +86,7 @@ def wrong(cetta, levels):
     # an atom that differs at the bottom is another atom
     for store in ((), ("--space-engine", "native")):
         run(cetta, f"(step one)\n(go {deep})\n(want {term(levels, 'other')})\n"
-            "(rule r (take (want $x)) (take (go $x)) (make (done)))\n", 0, "(explored (states 1) ", store=store)
+            "(transform r (take (want $x)) (take (go $x)) (make (done)))\n", 0, "(explored (states 1) ", store=store)
     # brackets
     line = PAGE.count("\n") + 1
     run(cetta, "(" * levels, 2, f"error: 1:{levels}: this list is never closed")

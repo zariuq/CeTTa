@@ -1,0 +1,40 @@
+; A derive lists the derivations of its question. A limit can end the search before it is known whether there are
+; others. The question is answered then, and the line behind the verdict names the limit.
+(budget 2000)
+(native-binder lam)
+(result-sort "T" "Sort")
+(telescope "z" (result "T"))
+(telescope "s" (Pi "T" (x. (result "T"))))
+(object-signature)
+; asked of larger and larger terms, without an end
+(mode loop (in 0) (out) (sorts "T"))
+(infer loop (loop ("s" $x)) --- (loop $x))
+(mode never (in 0) (out) (sorts "T"))
+(infer never (never $x) --- (never ("s" $x)))
+; the first inference has an answer, and the second one has no premise that ends
+(mode endless (in 0) (out) (sorts "T"))
+(infer endless-here --- (endless $x))
+(infer endless-there (loop $x) --- (endless $x))
+; the second one is known to fail
+(mode one (in 0) (out) (sorts "T"))
+(infer one-here --- (one $x))
+(infer one-there (never $x) --- (one $x))
+; both have an answer
+(mode two (in 0) (out) (sorts "T"))
+(infer two-here --- (two $x))
+(infer two-there --- (two $x))
+(derive (endless ("z")))
+(derive (one ("s" ("z"))))
+(derive (two ("z")))
+; one answer is enough for a query
+(query (endless ("z")))
+; a question without an answer is incomplete
+(derive (loop ("z")))
+; a list of proofs says so in its own line
+(derive (endless ("z")) (proofs 3))
+(derive (endless ("z")) (proofs 100000))
+; below a name, and with shared terms
+(derive-sequent (context (binding @0 "T")) (endless @0))
+(derive (endless ("z")) (shared))
+; the next question is asked as usual
+(derive (one ("z")))

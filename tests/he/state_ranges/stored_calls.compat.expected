@@ -1,0 +1,8 @@
+[((Error (emit 2) (BadType Atom Number)))]
+[(2)]
+[((Error (poly 2) (BadType Atom Number)))]
+[((Error 2 (BadType Atom Number)))]
+[((Error (ct 2) (BadType Atom String)))]
+[((Error (emit a a) IncorrectNumberOfArguments))]
+[((Error (emit "hi") (BadArgType 1 Number String)))]
+[((Error 5 (BadType Atom Number)))]

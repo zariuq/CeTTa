@@ -19,6 +19,7 @@ typedef struct {
     const char      *check_mmb;
     const char      *emit_leanb;  /* write the export in its compact form instead of checking it */
     uint64_t         max_steps;
+    uint32_t         num_threads;
     bool             explain;
     bool             count_only;
     bool             no_results;

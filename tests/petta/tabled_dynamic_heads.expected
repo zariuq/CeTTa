@@ -67,3 +67,13 @@ true
 true
 ((got 1 (yes)))
 ((got 1 (yes)))
+true
+(a b c)
+((a b c) true)
+true
+(tea)
+(tea)
+true
+(tea)
+(tea)
+(a)

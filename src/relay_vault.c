@@ -5,6 +5,7 @@
 #include "library.h"
 #include "native_handle.h"
 #include "native_sha256.h"
+#include "scalar_trie.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -163,16 +164,20 @@ static const char relay_document_kind[] = "relay-document";
 typedef struct {
     int fd;
     int64_t size;
+    const uint8_t *text;
     char digest[65];
 } RelayDocument;
 
 static void close_document(void *ptr) {
     RelayDocument *d = ptr;
+#ifdef __linux__
+    if (d->text && d->size) munmap((void *)d->text, (size_t)d->size);
+#endif
     close(d->fd);
     free(d);
 }
 
-Atom *relay_open_document(CettaLibraryContext *ctx, Arena *a, const char *path) {
+Atom *relay_open_document(CettaLibraryContext *ctx, Arena *a, const char *path, bool text) {
 #if defined(__linux__) && defined(MFD_ALLOW_SEALING) && defined(F_ADD_SEALS)
     int in = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (in < 0) return NULL;
@@ -205,6 +210,16 @@ Atom *relay_open_document(CettaLibraryContext *ctx, Arena *a, const char *path) 
         fcntl(d->fd, F_ADD_SEALS,
               F_SEAL_WRITE | F_SEAL_SEAL | F_SEAL_GROW | F_SEAL_SHRINK)) goto failed;
     cetta_native_sha256_finish_hex(&hash, d->digest);
+    if (text) {
+        /* Validate exactly the sealed bytes. A nul cannot travel intact
+         * through every downstream source reader. */
+        if ((uintmax_t)d->size >= SIZE_MAX) goto failed;
+        size_t n = (size_t)d->size;
+        void *bytes_view = n ? mmap(NULL, n, PROT_READ, MAP_PRIVATE, d->fd, 0) : (void *)"";
+        if (bytes_view == MAP_FAILED) goto failed;
+        d->text = bytes_view;
+        if (memchr(d->text, 0, n) || !cetta_scalar_trie_valid_utf8(d->text, n)) goto failed;
+    }
     uint64_t id;
     if (!cetta_native_handle_alloc(ctx, relay_document_kind, d, close_document, &id)) goto failed;
     close(in);
@@ -215,9 +230,16 @@ failed:
     close(in);
     close_document(d);
 #else
-    (void)ctx; (void)a; (void)path;
+    (void)ctx; (void)a; (void)path; (void)text;
 #endif
     return NULL;
+}
+
+Atom *relay_document_text(CettaLibraryContext *ctx, Arena *a, Atom *handle, CettaEvalEpisode *episode) {
+    RelayDocument *d = cetta_native_handle_get_owned(ctx, relay_document_kind, handle);
+    if (!d || !d->text) return atom_symbol(a, "text-grant-required");
+    if (!cetta_eval_episode_step(episode, (uint64_t)d->size)) return NULL;
+    return atom_string_n(a, (const char *)d->text, (size_t)d->size);
 }
 
 Atom *relay_document(CettaLibraryContext *ctx, Arena *a, Atom *handle, bool metadata) {

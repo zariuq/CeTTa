@@ -1,5 +1,5 @@
 (step one)
 (Request (x. x))
-(rule duplicate-argument
+(transform duplicate-argument
   (take (Request (x. (@apply $f x x))))
   (make Incorrect))

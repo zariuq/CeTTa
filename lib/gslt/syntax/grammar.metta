@@ -131,19 +131,13 @@
         ("SIDelim" (LCons (gslt:notation-members (gslt:notation-place (gslt:token (gslt:child $item 0)) 0 $params)
                             (note:delimited (gslt:token (gslt:child $item 1)) (gslt:token (gslt:child $item 2)))) $rest))
         ($other (LCons (note:unknown $other) $rest))))))
-(= (gslt:rule-notation $i LNil) LNil)
-(= (gslt:rule-notation $i (LCons $item $items))
-   (if (== (gslt:label $item) "RITerminal")
-       (LCons (note:word (gslt:token (gslt:child $item 0))) (gslt:rule-notation $i $items))
-       (LCons (note:field $i) (gslt:rule-notation (+ $i 1) $items))))
 (= (gslt:declared-notation $params $items)
    (if (== $items LNil) none (some (gslt:notation-items $params $items))))
 (= (gslt:notation $atom $rule)
    (case $rule
      (((grule $l $c $params $a $r)
        (case (gslt:label $atom)
-         (("TRule" (some (gslt:rule-notation 0 (gslt:items (gslt:child $atom 2)))))
-          ("TPoly" (gslt:declared-notation $params (gslt:items (gslt:child $atom 3))))
+         (("TPoly" (gslt:declared-notation $params (gslt:items (gslt:child $atom 3))))
           ("TPolyCore" (gslt:declared-notation $params (gslt:items (gslt:child $atom 3))))
           ($_ (gslt:declared-notation $params (gslt:items (gslt:child $atom 2)))))))
       ($bad none))))
@@ -170,9 +164,9 @@
      (if (== $word "priorities") (Priorities (gslt:priority-groups (gslt:items (gslt:child $atom 1))))
          (Priorities (gslt:bad "a declaration of Terms that is no constructor and no priorities" $word)))))
 
-; a declaration of a Terms block: a constructor (Declared RULE BARE), read with its notation as
-; (Declared RULE BARE NOTATION), some constants whose names are their words (Constants SORT WORDS), the order of its
-; operators (Priorities GROUPS), or a lexical rule of labelled BNF
+; a declaration of a Terms block: a constructor (Declared RULE BARE NOTATION CONTEXTS), its parts that go on by themselves
+; (line:congruences), some constants whose names are their words (Constants SORT WORDS), the order of its
+; operators (Priorities GROUPS), lists in brackets (Lists OPEN CONS NIL SEPARATOR CLOSE), or a lexical rule of labelled BNF
 ; (Grammar LEXICAL): (lexComment S) (lexComments S T) (lexToken NAME REGEX) (lexLayout STRINGS)
 ; (lexLayoutStop STRINGS) lexLayoutToplevel, (listOf CATEGORY MINIMUM SEPARATOR KIND), (coercionsOf
 ; CATEGORY LEVELS); a token's regular expression kept as its source tokens
@@ -201,9 +195,27 @@
         ("TLayoutStop" (Grammar (lexLayoutStop (gslt:strings (gslt:items (gslt:child $atom 0))))))
         ("TLayoutTop" (Grammar lexLayoutToplevel))
         ("TPriorities" (gslt:priorities $atom))
+        ("TLists" (gslt:list-notation $atom none 4))
+        ("TListsSep" (gslt:list-notation $atom (some (gslt:token (gslt:child $atom 4))) 5))
+        ("TRule" (line:declared (gslt:token (gslt:child $atom 0)) LNil LNil (gslt:child $atom 1)))
+        ("TRuleCore" (line:declared (gslt:token (gslt:child $atom 0)) LNil LNil (gslt:child $atom 1)))
+        ("TRuleQuoted" (line:declared (gslt:token (gslt:child $atom 0)) LNil LNil (gslt:child $atom 1)))
+        ("TRulePoly" (line:declared (gslt:token (gslt:child $atom 0)) (gslt:sort-parameters $atom) LNil (gslt:child $atom 2)))
+        ("TRulePolyCore" (line:declared (gslt:token (gslt:child $atom 0)) (gslt:sort-parameters $atom) LNil (gslt:child $atom 2)))
+        ("TRuleParts" (line:declared (gslt:token (gslt:child $atom 0)) LNil (gslt:items (gslt:child $atom 1)) (gslt:child $atom 2)))
+        ("TRulePartsCore" (line:declared (gslt:token (gslt:child $atom 0)) LNil (gslt:items (gslt:child $atom 1)) (gslt:child $atom 2)))
+        ("TRulePartsQuoted" (line:declared (gslt:token (gslt:child $atom 0)) LNil (gslt:items (gslt:child $atom 1)) (gslt:child $atom 2)))
+        ("TRulePolyParts" (line:declared (gslt:token (gslt:child $atom 0)) (gslt:sort-parameters $atom) (gslt:items (gslt:child $atom 2)) (gslt:child $atom 3)))
         ("TConstants" (let $words (gslt:constant-words (gslt:items (gslt:child $atom 1))) (Constants (gslt:token (gslt:child $atom 0)) $words)))
         ($constructor (case (gslt:constructor-decl $atom)
-           (((Declared $rule $bare) (Declared $rule $bare (gslt:notation $atom $rule))))))))))
+           (((Declared $rule $bare) (Declared $rule $bare (gslt:notation $atom $rule) LNil)))))))))
+; lists "(" Cons Nil ")";
+(= (gslt:list-notation $atom $separator $close)
+   (let $word (gslt:token (gslt:child $atom 0))
+     (if (== $word "lists")
+         (Lists (gslt:token (gslt:child $atom 1)) (gslt:priority-name (gslt:child $atom 2)) (gslt:priority-name (gslt:child $atom 3)) $separator
+           (gslt:token (gslt:child $atom $close)))
+         (Lists "" (gslt:bad "a declaration of Terms that is no constructor and no lists" $word) "" none ""))))
 (= (gslt:sort-parameters $atom) (gslt:strings (gslt:items (gslt:child $atom 1))))
 (= (gslt:parameterized-constructor $label $parameters $fields $type)
    (let $category (case $type
@@ -225,8 +237,6 @@
         ("TPolyCore" (gslt:polymorphic-term $atom $label))
         ("TApplied" (gslt:applied-term $atom $label))
         ("TAppliedCore" (gslt:applied-term $atom $label))
-        ("TRule" (Declared (grule $label (gslt:token (gslt:child $atom 1)) (gslt:rule-item-params (gslt:items (gslt:child $atom 2)) 0) none bare)
-                   False))
         ($other
           (let* (($params (gslt:map-param (gslt:items (gslt:child $atom 1))))
                  ($category (gslt:token (gslt:child $atom 3))))
@@ -247,15 +257,6 @@
                ("TDeclCoreModUnit" (gslt:modified $label $category $params (gslt:child $atom 4)
                                      (some (gslt:token (gslt:child $atom 5)))))
                ($o (Declared (gslt:bad "a constructor form" $l) False))))))))))
-; a labelled BNF rule's categories are its parameters argument:0, argument:1, ...
-(= (gslt:rule-item-params LNil $i) LNil)
-(= (gslt:rule-item-params (LCons $item $items) $i)
-   (case (gslt:label $item)
-     (("RICategory" (LCons (psimple (format-args "argument:{}" ($i)) (tbase (gslt:token (gslt:child $item 0))))
-                      (gslt:rule-item-params $items (+ $i 1))))
-      ("RIList" (LCons (psimple (format-args "argument:{}" ($i)) (tcoll vec (tbase (gslt:token (gslt:child $item 0)))))
-                  (gslt:rule-item-params $items (+ $i 1))))
-      ($other (gslt:rule-item-params $items $i)))))
 (= (gslt:modified $label $category $params $words-atom $unit)
    (let $words (gslt:words (gslt:items $words-atom))
      (Declared (grule $label $category $params (gslt:algebra $words $unit) bare) (gslt:member "bare" $words))))
@@ -270,6 +271,8 @@
         ("PApp" (let* (($label (gslt:token (gslt:child $atom 0)))
                        ($args (gslt:arguments $b (gslt:items (gslt:child $atom 1)))))
                   (if (== $args LNil) (fvar $label) (apply $label $args))))
+        ("PRewrite" (apply "~>" (LCons (gslt:pattern $b (gslt:child $atom 0))
+                                      (LCons (gslt:pattern $b (gslt:child $atom 1)) LNil))))
         ("PSubst" (apply open-body (LCons (gslt:pattern $b (gslt:child $atom 0))
                                    (LCons (gslt:pattern $b (gslt:child $atom 1)) LNil))))
         ("PBag" (coll bag (gslt:elements $b (gslt:items (gslt:child $atom 0))) none))
@@ -344,10 +347,33 @@
           (if (== (gslt:token (gslt:child $atom 0)) "not") (gslt:absence-query (gslt:child $atom 1) (gslt:child $atom 2))
               (gslt:bad "an absence premise begins with not" (gslt:token (gslt:child $atom 0)))))
         ("PrNot" (gslt:absence-query (gslt:child $atom 0) (gslt:child $atom 1)))
+        ("PrSigned" (gslt:signed-query (gslt:child $atom 0)))
+        ("PrNotSigned" (let (query $sign $arguments) (gslt:signed-query (gslt:child $atom 0)) (query (absence $sign) $arguments)))
+        ("PrAbsentSigned"
+          (if (== (gslt:token (gslt:child $atom 0)) "not")
+              (let (query $sign $arguments) (gslt:signed-query (gslt:child $atom 1)) (query (absence $sign) $arguments))
+              (gslt:bad "an absence premise begins with not" (gslt:token (gslt:child $atom 0)))))
         ("PrEquation" (gslt:comparison "=" $atom))
         ("PrApart" (gslt:comparison "/=" $atom))
         ("PrForAll" (allof (gslt:token (gslt:child $atom 0)) (gslt:token (gslt:child $atom 1)) (gslt:premise (gslt:child $atom 2))))
         ($other (gslt:bad "a premise form" $l))))))
+; A judgment as its declaration writes it (handed:signed)
+(= (gslt:signed-query $signed)
+   (if (gslt:member (gslt:label $signed) (LCons "SNotation" (LCons "SAsked" LNil))) (query (note:written $signed) LNil)
+       (let (judgment $sign $arguments) (gslt:signed-judgment LNil $signed) (query $sign $arguments))))
+; Two terms with a sign between them, a third one behind a colon. (note:sign SHAPE SIGN) stands for the judgment.
+(= (gslt:signed-judgment $bound $signed)
+   (let* (($ascribed (== (gslt:label $signed) "JAscribed")) ($sign (gslt:judgment-sign (gslt:child $signed 1))))
+     (judgment (note:sign (if $ascribed ascribed binary) $sign)
+       (LCons (gslt:pattern $bound (gslt:child $signed 0))
+         (LCons (gslt:pattern $bound (gslt:child $signed 2)) (if $ascribed (LCons (gslt:pattern $bound (gslt:child $signed 3)) LNil) LNil))))))
+(= (gslt:judgment-sign $op)
+   (case (gslt:label $op)
+     (("JEquivalent" "≡")
+      ("JApprox" "≈")
+      ("JMember" "∈")
+      ("JLiteral" (gslt:token (gslt:child $op 0)))
+      ($other (gslt:bad "a judgment infix sign" $other)))))
 ; What a condition asks beside judgments (gslt/formation/conditions.metta)
 (= (gslt:absence-query $name $arguments) (query (absence (gslt:token $name)) (gslt:call-arguments LNil (gslt:items $arguments))))
 (= (gslt:comparison $sign $atom)
@@ -359,11 +385,15 @@
 (= (gslt:bindings (LCons $a $as))
    (LCons ((gslt:token (gslt:child $a 0)) (gslt:type (gslt:child $a 1))) (gslt:bindings $as)))
 
-; (Equation EQUATION NEXT) with the next number of an unnamed equation of the theory
+; (Equation EQUATION NEXT) with the next number of an unnamed equation of the theory, or (EachEquation EQUATIONS NEXT)
 (= (gslt:equation-decl $theory $n $atom)
    (let $l (gslt:label $atom)
      (case $l
-       (("EqPlain" (Equation (equation (format-args "{}:equation:{}" ($theory $n)) LNil LNil
+       (("EqNamed" (EachEquation (clause:rewritings equation (clause:heads (gslt:child $atom 0)) LNil
+                       (gslt:pattern LNil (gslt:child $atom 1)) (gslt:pattern LNil (gslt:child $atom 2))) $n))
+        ("EqNamedIf" (EachEquation (clause:rewritings equation (clause:heads (gslt:child $atom 0)) (gslt:premises (gslt:items (gslt:child $atom 1)))
+                       (gslt:pattern LNil (gslt:child $atom 2)) (gslt:pattern LNil (gslt:child $atom 3))) $n))
+        ("EqPlain" (Equation (equation (format-args "{}:equation:{}" ($theory $n)) LNil LNil
                           (gslt:pattern LNil (gslt:child $atom 0)) (gslt:pattern LNil (gslt:child $atom 1)) none) (+ $n 1)))
         ("EqIf" (Equation (equation (format-args "{}:equation:{}" ($theory $n)) LNil (gslt:premises (gslt:items (gslt:child $atom 0)))
                        (gslt:pattern LNil (gslt:child $atom 1)) (gslt:pattern LNil (gslt:child $atom 2)) none) (+ $n 1)))
@@ -387,18 +417,21 @@
           ($dst (gslt:pattern LNil (gslt:child $atom (+ $at 1))))
           ($args (parameters (gslt:sort-parameters $atom))))
      (if (== $kind equation) (equation $name $ctx $ps $src $dst $args) (rewrite $name $ctx $ps $src $dst $args))))
+; The rewrites of a declaration, one for each name
+(= (gslt:rewrites-decl $atom)
+   (let* (($l (gslt:label $atom)) ($heads (if (gslt:member $l (LCons "RwPlain" (LCons "RwLet" (LCons "RwIf" LNil)))) (clause:heads (gslt:child $atom 0)) LNil)))
+     (case $l
+       (("RwPlain" (clause:rewritings rewrite $heads LNil (gslt:pattern LNil (gslt:child $atom 1)) (gslt:pattern LNil (gslt:child $atom 2))))
+        ("RwLet" (clause:rewritings rewrite $heads
+                   (LCons (step (gslt:pattern LNil (gslt:child $atom 1)) (gslt:pattern LNil (gslt:child $atom 2))) LNil)
+                   (gslt:pattern LNil (gslt:child $atom 3)) (gslt:pattern LNil (gslt:child $atom 4))))
+        ("RwIf" (clause:rewritings rewrite $heads (gslt:premises (gslt:items (gslt:child $atom 1)))
+                  (gslt:pattern LNil (gslt:child $atom 2)) (gslt:pattern LNil (gslt:child $atom 3))))
+        ($longer (LCons (gslt:rewrite-decl $atom) LNil))))))
 (= (gslt:rewrite-decl $atom)
    (let $l (gslt:label $atom)
      (case $l
-       (("RwPlain" (rewrite (gslt:token (gslt:child $atom 0)) LNil LNil
-                     (gslt:pattern LNil (gslt:child $atom 1)) (gslt:pattern LNil (gslt:child $atom 2)) none))
-        ("RwLet" (rewrite (gslt:token (gslt:child $atom 0)) LNil
-                   (LCons (step (gslt:pattern LNil (gslt:child $atom 1))
-                                (gslt:pattern LNil (gslt:child $atom 2))) LNil)
-                   (gslt:pattern LNil (gslt:child $atom 3)) (gslt:pattern LNil (gslt:child $atom 4)) none))
-        ("RwIf" (rewrite (gslt:token (gslt:child $atom 0)) LNil (gslt:premises (gslt:items (gslt:child $atom 1)))
-                  (gslt:pattern LNil (gslt:child $atom 2)) (gslt:pattern LNil (gslt:child $atom 3)) none))
-        ("RwCorePoly" (gslt:poly-rule $atom rewrite 3))
+       (("RwCorePoly" (gslt:poly-rule $atom rewrite 3))
         ("RwCoreIfPoly" (gslt:poly-rule $atom rewrite 4))
         ("RwNamedCorePoly" (gslt:poly-rule $atom rewrite 3))
         ("RwNamedCoreIfPoly" (gslt:poly-rule $atom rewrite 4))
@@ -412,17 +445,21 @@
      (gslt:pattern LNil (gslt:child $atom $at)) (gslt:pattern LNil (gslt:child $atom (+ $at 1))) none))
 
 ; ---- the declarations of a block ----
-(= (gslt:term-decls LNil $terms $bare $grammar $written $order) (Terms $terms $bare $grammar $written $order))
-(= (gslt:term-decls (LCons $r $rs) $terms $bare $grammar $written $order)
+; (Terms RULES BARE GRAMMAR WRITTEN ORDER CONGRUENCES). Lists in brackets stand with the notations, (note:lists ..).
+(= (gslt:term-decls LNil $terms $bare $grammar $written $order $congruences) (Terms $terms $bare $grammar $written $order $congruences))
+(= (gslt:term-decls (LCons $r $rs) $terms $bare $grammar $written $order $congruences)
    (case (gslt:term-decl $r)
-     (((Declared $rule $marked $notation)
+     (((Declared $rule $marked $notation $contexts)
        (let $label (gslt:rule-label $rule)
          (gslt:term-decls $rs (LCons $rule $terms) (if $marked (LCons $label $bare) $bare) $grammar
-           (case $notation (((some $items) (LCons ($label $items) $written)) (none $written))) $order)))
+           (case $notation (((some $items) (LCons ($label $items) $written)) (none $written))) $order
+           (if (== $contexts LNil) $congruences (gslt:append $congruences (line:congruences $label $contexts (line:arguments-of $rule)))))))
       ((Constants $sort $words)
-       (gslt:term-decls $rs (gslt:constants $sort $words $terms) $bare $grammar (gslt:constant-notations $words $written) $order))
-      ((Priorities $groups) (gslt:term-decls $rs $terms $bare $grammar $written (LCons $groups $order)))
-      ((Grammar $lexical) (gslt:term-decls $rs $terms $bare (LCons $lexical $grammar) $written $order)))))
+       (gslt:term-decls $rs (gslt:constants $sort $words $terms) $bare $grammar (gslt:constant-notations $words $written) $order $congruences))
+      ((Priorities $groups) (gslt:term-decls $rs $terms $bare $grammar $written (LCons $groups $order) $congruences))
+      ((Lists $open $cons $nil $separator $close)
+       (gslt:term-decls $rs $terms $bare $grammar (LCons ((note:listing $open $cons) (note:lists $open $cons $nil $separator $close)) $written) $order $congruences))
+      ((Grammar $lexical) (gslt:term-decls $rs $terms $bare (LCons $lexical $grammar) $written $order $congruences)))))
 (= (gslt:constant-words LNil) LNil)
 (= (gslt:constant-words (LCons $word $words)) (LCons (gslt:token (gslt:child $word 0)) (gslt:constant-words $words)))
 (= (gslt:constants $sort LNil $terms) $terms)
@@ -435,9 +472,10 @@
 (= (gslt:equation-decls $theory LNil $acc $n) (Equations $acc $n))
 (= (gslt:equation-decls $theory (LCons $r $rs) $acc $n)
    (case (gslt:equation-decl $theory $n $r)
-     (((Equation $equation $n2) (gslt:equation-decls $theory $rs (LCons $equation $acc) $n2)))))
+     (((Equation $equation $n2) (gslt:equation-decls $theory $rs (LCons $equation $acc) $n2))
+      ((EachEquation $equations $n3) (gslt:equation-decls $theory $rs (gslt:reverse-onto $equations $acc) $n3)))))
 (= (gslt:rewrite-decls LNil $acc) $acc)
-(= (gslt:rewrite-decls (LCons $r $rs) $acc) (gslt:rewrite-decls $rs (LCons (gslt:rewrite-decl $r) $acc)))
+(= (gslt:rewrite-decls (LCons $r $rs) $acc) (gslt:rewrite-decls $rs (gslt:reverse-onto (gslt:rewrites-decl $r) $acc)))
 (= (gslt:nullaries LNil) LNil)
 (= (gslt:nullaries (LCons (grule $l $c $p $a $r) $rs))
    (if (== $p LNil) (LCons $l (gslt:nullaries $rs)) (gslt:nullaries $rs)))

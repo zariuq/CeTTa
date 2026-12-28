@@ -10,6 +10,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -25,6 +26,9 @@ ONLY = {program: ("extended", "ai")
         for program in ("he/branches", "petta/renamed", "petta/kept_in_order", "petta/tabled", "emptied", "laid_together")}
 # An uncaught error of PeTTa's ends the run with status 2.
 STATUS = {"petta/failing": 2}
+# In HE the error answer itself is hidden by --no-results. The CLI
+# reports that the unread print following the turn was skipped.
+HIDDEN_ERROR = "warning: an Error answer ended the run; the rest of the program was not run\n"
 
 
 def programs(language):
@@ -50,6 +54,7 @@ def text_of(program):
 
 def run(binary, language, profile, workers, program):
     name = name_of(program)
+    hidden_error = name in ("he/failing", "he/questions")
     with tempfile.TemporaryDirectory(prefix="cetta-waiting-", dir=os.environ.get("TMPDIR")) as folder:
         text = text_of(program)
         if program == PAGE or "STORE_PATH" in text:
@@ -59,9 +64,23 @@ def run(binary, language, profile, workers, program):
         command = [binary, "--lang", language, "--num-threads", str(workers), "--no-results"]
         if profile:
             command[3:3] = ["--profile", profile]
-        done = subprocess.run(command + [str(program)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True, timeout=120)
+        for _ in range(3):
+            done = subprocess.run(command + [str(program)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE if hidden_error else subprocess.STDOUT,
+                                  text=True, timeout=120)
+            if name != "outside_order" or done.returncode:
+                break
+            # A pause can give a 100 ms timer a later deadline than
+            # a 150 ms timer submitted first. Require a fresh sample
+            # only when the measured precondition failed, regardless of
+            # order. A lost event or failed second check always fails.
+            late = re.fullmatch(r"\(submission-age (\d+)\)\n\(due \(([\d ]+)\)\)\n"
+                                r"\(together in-their-order\)\n", done.stdout)
+            if not late or int(late[1]) < 50 or sorted(map(int, late[2].split())) != [50, 100, 150, 200]:
+                break
     expected = (ROOT / (name + ".expected")).read_text()
+    if hidden_error and done.stderr != HIDDEN_ERROR:
+        return f"FAIL: {name} in {profile or 'default'}: expected {HIDDEN_ERROR!r}, got {done.stderr!r}"
     if done.returncode == STATUS.get(name, 0) and done.stdout == expected:
         return None
     return (f"FAIL: {name} in {language} {profile or 'default'} on {workers} worker(s), status {done.returncode}\n"

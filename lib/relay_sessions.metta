@@ -138,7 +138,7 @@
        (let* (($title (str:string->symbol (format-args "route-{}" ($i))))
               ($take (cons-atom take (cons-atom (quote (Start $tag)) $linear)))
               ($read (cons-atom read $hold)))
-          (quote (rule $title $take $read (make (Returned $tag $i $answer))))))
+          (quote (transform $title $take $read (make (Returned $tag $i $answer))))))
       ($bad $bad))))
 
 (= (session:rules $tag $i $paths)

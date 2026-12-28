@@ -15,7 +15,7 @@ QUESTIONS = (ROOT / "tests/relay/theory_cases.metta").read_text()
 CORE = 30
 COUNTS = {"Shared": 12, "Common": 16, "Foundation": 17, "Aczel": 19,
           "Compact": 18, "HOTG": 25, "Dependent": CORE + 6, "CubicalPaths": CORE + 12,
-          "SimpleFunctions": 8}
+          "SimpleFunctions": 8, "ExplicitPaths": 4, "RequestReplay": 6}
 
 
 def run(binary, program):
@@ -219,6 +219,34 @@ def controls(binary):
 !(theory:check Dependent (quote (has (fn x Nat (Refl x)) (Pi y Nat (Id Nat y y)))) 1000)
 """, "(Checked Common)", "(Checked Common)", "(Pending replay)", "(Checked Foundation)",
                "(Rejected article)", "(Rejected article)", "(NotDerived Common)", "(Checked Dependent)")
+    # A limit can end a run that has a derivation while it looks for another one. The question is answered then.
+    n += check(binary, IMPORT + """
+!(bind! &two "(mode proves (in 0 1) (out)) (mode search (in 0) (out))
+  (infer here --- (proves $p $a)) (infer there (search $p) --- (proves $p $a))
+  (infer on (search (\\"Succ\\" $x)) --- (search $x))")
+!(let $q (quote (proves Initial (In EmptySet Infinity)))
+   (map-atom (1 10 100) $b (theory:dispatch Common $q $b Check &two (theory:goal $q))))
+""", "((Checked Common) (Checked Common) (Checked Common))")
+    # A number of 2^70 digits is a limit that no budget moves. A replay that needs it stays open and rejects nothing.
+    exponent = '("Odd" ("Zero"))'
+    for _ in range(70):
+        exponent = f'("Even" {exponent})'
+    n += check(binary, IMPORT + f"""
+!(bind! &powers "(binary-digits (\\"Zero\\") \\"Even\\" \\"Odd\\" (\\"Off\\") (\\"On\\")) (object-signature)
+  (telescope \\"Zero\\" (result \\"Digits\\")) (telescope \\"Even\\" (Pi \\"Digits\\" (n. (result \\"Digits\\"))))
+  (telescope \\"Odd\\" (Pi \\"Digits\\" (n. (result \\"Digits\\")))) (telescope \\"Off\\" (result \\"Digit\\"))
+  (telescope \\"On\\" (result \\"Digit\\"))
+  (mode power (in 0 1) (out 2) (sorts \\"Digits\\" \\"Digits\\" \\"Digits\\"))
+  (infer to-zero --- (power $a (\\"Zero\\") (\\"Odd\\" (\\"Zero\\")))) (compute (power $a $b) (power $a $b))")
+(= (replayed $b $c)
+   (let* (($two ("Even" ("Odd" ("Zero"))))
+          ($article (derivation (computed (sequent 0 (arguments $two $b $c) (context))))))
+     (map-atom (Check Explain) $mode
+        (theory:inspect Powers &powers (power $two $b $c) $article 1000 $mode))))
+!(replayed {exponent} ("Odd" ("Zero")))
+!(car-atom (replayed ("Odd" ("Zero")) ("Even" ("Odd" ("Zero")))))
+!(replayed ("Odd" ("Zero")) ("Odd" ("Zero")))
+""", "((Pending replay) (Pending replay))", "(Checked Powers)", "((Rejected article) (Rejected article))")
     return n
 
 

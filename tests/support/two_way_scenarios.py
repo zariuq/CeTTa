@@ -9,10 +9,9 @@ in that dialect.  The dialect laws, as each dialect's plain formulation (a
 space that reads its atoms in turn) answers them:
   * both dialects: unification with an occurs check;
   * PeTTa remove-atom removes every stored atom that unifies with the pattern
-    and answers true/false; HE remove-atom removes the first atom identical to
-    the pattern (never the case for a pattern with variables, whose variables
-    are the statement's own), else the one alpha-variant atom when there is
-    exactly one, answering ();
+    and answers true/false. HE remove-atom removes one copy with the same
+    written variable names and answers () whether or not a copy existed.
+    In extended HE, if no names match, a sole variant may be removed.
   * a set space keeps one atom per alpha-equivalence class;
   * a call no equation head unifies with: HE answers the call itself,
     PeTTa answers nothing;
@@ -214,8 +213,9 @@ def substitute_params(t, params, args):
 
 
 class Model:
-    def __init__(self, dialect):
+    def __init__(self, dialect, *, unique_variant=False):
         self.dialect = dialect
+        self.unique_variant = unique_variant
         self.promote = dialect == 'he'
         self.spaces = {}
         self.kinds = {}
@@ -242,19 +242,13 @@ class Model:
             removed = len(keep) != len(atoms)
             self.spaces[name] = keep
             return [S('true' if removed else 'false')]
-        # HE (space.c space_remove): the first atom identical to the pattern;
-        # failing that, the one atom that is an alpha-variant of it when there
-        # is exactly one.  Variables of different top-level statements are
-        # different variables whatever their names, so a pattern with
-        # variables is never identical to an atom added by another statement.
-        if not variables(pattern):
-            for i, r in enumerate(atoms):
-                if r == pattern:
-                    del atoms[i]
-                    return [E()]
-        alike = [i for i, r in enumerate(atoms) if alpha_eq(r, pattern)]
-        if len(alike) == 1:
-            del atoms[alike[0]]
+        # Compare the source terms before renaming them apart for matching.
+        if pattern in atoms:
+            atoms.remove(pattern)
+        elif self.unique_variant:
+            variants = [i for i, row in enumerate(atoms) if alpha_eq(pattern, row)]
+            if len(variants) == 1:
+                del atoms[variants[0]]
         return [E()]
 
     def match(self, name, pattern, template):
@@ -307,9 +301,9 @@ class Model:
         return answers
 
 
-def expected(ops, dialect):
+def expected(ops, dialect, *, unique_variant=False):
     """Tag -> (kind, expected list of answer terms)."""
-    m = Model(dialect)
+    m = Model(dialect, unique_variant=unique_variant)
     out = {}
     for op in ops:
         kind = op[0]

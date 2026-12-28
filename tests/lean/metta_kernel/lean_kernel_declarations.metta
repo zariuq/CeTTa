@@ -20,6 +20,13 @@
 (= (E-is-A) (step (Equation (name ("E")) 0 ())))
 (= (Q-is-P) (step (Equation (name ("Q")) 0 ())))
 
+; A head observation follows a returned argument, which is a strict
+; subterm. It may stop at another exposed head without normalizing it.
+!(answers "the returned argument is observed"
+  (collapse (kernel:observe (known (App (Lam (A) 0) (Const ("a2") ()))))) (known (a)))
+!(answers "a different result is exposed once"
+  (collapse (kernel:observe (known (App (Lam (A) (Const ("a2") ())) (b))))) (known (Const ("a2") ())))
+
 ; The kernel hears nothing new before a goal is proved. A test that has no right proof gives
 ; the goal up.
 (= (give-up) (change-state! &kernel:asked Nothing))
@@ -33,10 +40,18 @@
    (let* (($_goal $goal) ($found (collapse (kernel:hear $wrong))) ($_ (give-up))) (verdict $title (== $found ()))))
 
 ; ---- Names.
-!(hopeless "a name that is taken" (axiom-record ("A") 0 (P)) (Proof (line (P)) () ()))
-!(hopeless "a definition with a name that is taken" (value-record "def" ("a") 0 (A) (b)) (Proof (line (A)) (line (b)) ()))
-!(hopeless "a name of the quotient" (axiom-record ("Quot" "mk") 0 (P)) (Proof (line (P)) () ()))
-!(hopeless "another one" (value-record "def" ("Quot") 0 (A) (a)) (Proof (line (A)) (line (a)) ()))
+!(refused "a name that is taken" (collapse (axiom-record ("A") 0 (P))))
+!(refused "a definition with a name that is taken" (collapse (value-record "def" ("a") 0 (A) (b))))
+!(refused "a name of the quotient" (collapse (axiom-record ("Quot" "mk") 0 (P))))
+!(refused "another one" (collapse (value-record "def" ("Quot") 0 (A) (a))))
+; Even a pending goal placed past the reader has no right to publish these names.
+(= (pending-axiom $name) (kernel:ask (Axiom (Constant (kernel:name $name) () (known (P))) ())))
+(= (pending-def $name $value)
+   (kernel:ask (Value "def" (Constant (kernel:name $name) () (known (A))) (known $value) ())))
+!(hopeless "occupied name at publication" (pending-axiom ("A")) (Proof (line (P)) () ()))
+!(hopeless "occupied definition at publication" (pending-def ("a") (b)) (Proof (line (A)) (line (b)) ()))
+!(hopeless "reserved axiom at publication" (pending-axiom ("Quot" "mk")) (Proof (line (P)) () ()))
+!(hopeless "reserved definition at publication" (pending-def ("Quot") (a)) (Proof (line (A)) (line (a)) ()))
 !(answers "a name that only looks like it" (collapse (assume ("Quot" "other") 0 (A))) Accepted)
 
 ; ---- Kinds that are not read.
@@ -134,4 +149,102 @@
   (Proof (line (A)) () ((line (A)))) Accepted)
 !(wrong "a let in the type of a let" (value-record "def" ("m3") 0 (A) (Let (Let (Sort (Succ Zero)) (A) 0) (a) 0))
   (proof ((line (a)))) (proof ((line (a)) (line (A)))) Accepted)
+
+; Parameter, motive and minor types are shared between the
+; recursor signature and every computation equation.
+(= (common-domain $n $a $b) (kernel:shared-binders $n (known $a) (known $b)))
+!(answers "a shared dependent prefix"
+   (collapse (common-domain 2 (Pi (A) (Pi 0 (A))) (Lam (A) (Lam 0 0)))) true)
+!(answers "an altered second domain"
+   (collapse (common-domain 2 (Pi (A) (Pi 0 (A))) (Lam (A) (Lam (P) 0)))) false)
+!(answers "field domains are outside the prefix"
+   (collapse (common-domain 1 (Pi (A) (Pi 0 (A))) (Lam (A) (Lam (P) 0)))) true)
+!(answers "an auxiliary rule selects a minor under the fields"
+   (collapse (kernel:selects-minor (known (App 2 0)) 2 3)) true)
+!(answers "a field is not a minor" (collapse (kernel:selects-minor (known 1) 2 3)) false)
+!(answers "a motive is not a minor" (collapse (kernel:selects-minor (known 5) 2 3)) false)
+!(refused "a global cannot replace a minor"
+   (collapse (kernel:selects-minor (known (App (a) 2)) 2 3)))
+
+(= (minor-inputs $body)
+   (kernel:minor-arity (known (Pi (A) (Pi (Pi (A) (Pi (A) (A))) (A)))) 2 1 (known $body)))
+!(answers "a field and its recursive hypothesis" (collapse (minor-inputs (App (App 1 0) 0))) true)
+!(answers "a missing recursive hypothesis" (collapse (minor-inputs (App 1 0))) false)
+!(answers "an extra recursive hypothesis" (collapse (minor-inputs (App (App (App 1 0) 0) 0))) false)
+
+; Repeating h x x at type A. The untouched tail still refers to
+; the seed and the last value, including underneath an abstraction.
+!(answers "a binary operation" (collapse (assume ("h") 0 (Pi (A) (Pi (A) (A))))) Accepted)
+(= (apply-h $x $y) (App (App (Const ("h") ()) $x) $y))
+(= (twice $x) (apply-h $x $x))
+(= (repeat-four $body)
+   (Let (A) (a)
+     (Let (A) (twice 0)
+       (Let (A) (twice 0)
+         (Let (A) (twice 0)
+           (Let (A) (twice 0) $body))))))
+(= (fourth) (twice (twice (twice (twice (a))))))
+(= (opened-tail $body)
+   (let $_ (kernel:forget-lets)
+     (kernel:expanded () (known (repeat-four $body)))))
+!(answers "the last value and the seed"
+   (collapse (opened-tail (apply-h 0 4))) (known (apply-h (fourth) (a))))
+!(answers "an open claim and the two initial values"
+   (collapse (size-atom (get-state &kernel:claims))) 3)
+(= (first-line) (line (twice (a))))
+(= (step-line) (line (Lam (A) (twice 0))))
+!(holds "the typed step can be substituted three times"
+   (collapse (proves (step (Repeated 3 (first-line) (step-line))) (fourth) (fourth) (A))))
+!(answers "a shorter run with the same seed and step"
+   (collapse (let $_ (kernel:forget-lets)
+     (kernel:expanded () (known (Let (A) (a)
+       (Let (A) (twice 0) (Let (A) (twice 0) (Let (A) (twice 0) 0))))))))
+   (known (twice (twice (twice (a))))))
+!(holds "the second length has its own evidence"
+   (collapse (proves (step (Repeated 2 (first-line) (step-line)))
+                     (twice (twice (twice (a)))) (twice (twice (twice (a)))) (A))))
+!(holds "the first length still denotes its original result"
+   (collapse (proves (step (Repeated 3 (first-line) (step-line))) (fourth) (fourth) (A))))
+!(refused "the actual number of applications matters"
+   (collapse (step (Repeated 4 (first-line) (step-line)))))
+!(refused "a huge unobserved count does not start substitution"
+   (collapse (step (Repeated 18446744073709551616 (first-line) (step-line)))))
+!(refused "the seed differs" (collapse (step (Repeated 3 (line (a)) (step-line)))))
+!(refused "the body differs" (collapse (step (Repeated 3 (first-line) (line (Lam (A) 0))))))
+!(answers "an intermediate use keeps its own binding"
+   (collapse (opened-tail 1)) (known (twice (twice (twice (a))))))
+!(answers "a local binder is not an index into the chain"
+   (collapse (opened-tail (Lam (A) (apply-h 0 (apply-h 1 5)))))
+   (known (Lam (A) (apply-h 0 (apply-h (fourth) (a))))))
+!(answers "a local binder cannot hide an intermediate use"
+   (collapse (opened-tail (Lam (A) (apply-h 0 2))))
+   (known (Lam (A) (apply-h 0 (twice (twice (twice (a))))))))
+!(refused "an index outside the chain and the seed" (collapse (opened-tail 5)))
+!(refused "a changed inner type is not the common step"
+   (collapse (let* (($t (kernel:node (Typed (known (A)) (known (twice 0)))))
+                    ($body (known (Let (A) (twice 0) (Let (P) (twice 0) 0)))))
+               (kernel:repeat () $t $body (known (a))))))
+!(refused "a changed inner value is not the common step"
+   (collapse (let* (($t (kernel:node (Typed (known (A)) (known (twice 0)))))
+                    ($body (known (Let (A) (twice 0) (Let (A) 0 0)))))
+               (kernel:repeat () $t $body (known (a))))))
+
+(= (run-claim $name $swap)
+   (let* (($_decl (value-record "def" ($name) 0 (A) (repeat-four 0)))
+          ($i (first-line)) ($j (step-line)) ($last (step (Repeated 3 $i $j)))
+          ($ks (if $swap ($i $j (line (a))) ($j $i (line (a)))))
+          ($seen (collapse (kernel:hear (Proof (line (A)) $last $ks))))
+          ($_reset (give-up)))
+     $seen))
+!(answers "a repeated declaration has all its proofs" (collapse (run-claim "applied" false)) (Accepted))
+!(answers "swapping the seed and step claims cannot publish" (collapse (run-claim "forged" true)) ())
+!(holds "the failed declaration is still fresh" (collapse (kernel:do Fresh (kernel:name ("forged")))))
+!(refused "a seed depending on a different local assumption"
+  (collapse (step (Repeated 3 (through (first-line) 0) (step-line)))))
+!(refused "an open step cannot type a closed iteration"
+  (collapse (step (Repeated 3 (first-line) (through (step-line) 0)))))
+!(answers "a function from A to P does not give a closed step at A"
+   (collapse (kernel:diagonal-type (known (A)) (known (Pi (A) (P))) ((known 0)))) false)
+!(refused "a dependent domain cannot be treated as constant"
+   (collapse (kernel:diagonal-type (known (A)) (known (Pi (A) (Pi 0 (A)))) ((known 0) (known 0)))))
 !(summary declarations)

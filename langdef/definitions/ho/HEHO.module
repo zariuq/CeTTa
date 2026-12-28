@@ -1,0 +1,3198 @@
+import "BinArithText.module" as arith
+import "HOClause.module" as ho
+
+-- Higher-order Hyperon Experimental (HE) MeTTa evaluator.
+--
+-- Pure type-directed 6-stage HE pipeline (evalAtom -> evalAtomFiltered ->
+-- interpretExpression -> interpretFunction / interpretArgs / interpretTuple ->
+-- mettaCall -> ordinaryReturn) over native higher-order nominal variables
+-- (`HOClause`) and canonical binary arithmetic / flat-byte text (`BinArithText`).
+--
+-- Features:
+--   * Unified &self atomspace plus dynamic `new-space`, `add-atom`, `remove-atom`,
+--     `get-atoms`, with write-time nominal closure (`closeAtomToEntry`) keeping
+--     every stored space closed by invariant.
+--   * Polymorphic nominal type checking (`atomTypes`, `tupleTypes`, `applicationTypes`,
+--     `checkApplicable`, `typeCast`, `matchTypes`) using fresh nominal `Var`s.
+--   * Two-way nominal unification (`unify`, equation matching, space `match`, `case`,
+--     `chain`) with bound-variable elimination (`elimHeMatchRes` / `closeMatchRes`)
+--     keeping ground calls at zero open fresh binders and scoped nu-GC for escaping
+--     fresh variables (`pFresh`, `arFresh`, `cfFresh`, `acFresh`, `ansFresh`).
+--   * Truncated signed remainder `zRem` and division `zTruncDiv` alongside all core
+--     HE builtins, `Error` propagation, and multi-query `runProgram` stopping on Error.
+Module HEHO {
+  Theory Core() {
+    (arith.ArithText() \/ ho.Clauses())
+    Types {
+      OpenReason; Entries; Spaces; Store; EntriesOpt;
+      Answers; World;
+      Bodies; QueryResult; QueryResults;
+      VarList; FreeVarRes;
+      TypeItem; TypeItems; TypeEntryOpt;
+      Parts; Solutions; ArgsChecked; Checked; CheckedFunc;
+      Pair; Pairs; EvalRes;
+      ArgItem; ArgItems; ArgRes;
+      MatchList; NativeRes; CallKind; NumberKind;
+      EntriesRemoveRes; FoundOpen;
+    }
+    Terms {
+      -- ── Grounded values ─────────────────────────────────────────────────
+      vInt . z:Z |- "vInt" z : Value;
+      vStr . t:Text |- "vStr" t : Value;
+      vBool . b:Bool |- "vBool" b : Value;
+      vSpace . id:Z |- "vSpace" id : Value;
+      vOpaque . t:Text |- "vOpaque" t : Value;
+      vOpen . r:OpenReason |- "vOpen" r : Value;
+
+      openFloat . |- "openFloat" : OpenReason;
+      openFailedAssert . |- "openFailedAssert" : OpenReason;
+      openMalformed . |- "openMalformed" : OpenReason;
+
+      -- ── Built-in symbol names and arbitrary user names ──────────────────
+      uName . t:Text |- "uName" t : Name;
+
+      nEmptySym . |- "nEmptySym" : Name;
+      nError . |- "nError" : Name;
+      nNotReducible . |- "nNotReducible" : Name;
+      nErrorType . |- "nErrorType" : Name;
+      nBadType . |- "nBadType" : Name;
+      nBadArgType . |- "nBadArgType" : Name;
+      nIncorrectNumArgs . |- "nIncorrectNumArgs" : Name;
+      nDivisionByZero . |- "nDivisionByZero" : Name;
+
+      nAtom . |- "nAtom" : Name;
+      nSymbol . |- "nSymbol" : Name;
+      nVariable . |- "nVariable" : Name;
+      nExpression . |- "nExpression" : Name;
+      nGrounded . |- "nGrounded" : Name;
+      nNumber . |- "nNumber" : Name;
+      nString . |- "nString" : Name;
+      nBool . |- "nBool" : Name;
+      nSpaceType . |- "nSpaceType" : Name;
+      nUndefined . |- "nUndefined" : Name;
+
+      nEqDef . |- "nEqDef" : Name;
+      nColon . |- "nColon" : Name;
+      nArrow . |- "nArrow" : Name;
+      nSelf . |- "nSelf" : Name;
+
+      nAdd . |- "nAdd" : Name;
+      nSub . |- "nSub" : Name;
+      nMul . |- "nMul" : Name;
+      nDiv . |- "nDiv" : Name;
+      nMod . |- "nMod" : Name;
+      nLt . |- "nLt" : Name;
+      nLe . |- "nLe" : Name;
+      nGt . |- "nGt" : Name;
+      nGe . |- "nGe" : Name;
+      nEq . |- "nEq" : Name;
+      nNot . |- "nNot" : Name;
+      nAnd . |- "nAnd" : Name;
+      nOr . |- "nOr" : Name;
+
+      nIf . |- "nIf" : Name;
+      nLet . |- "nLet" : Name;
+      nLetStar . |- "nLetStar" : Name;
+      nCase . |- "nCase" : Name;
+      nUnify . |- "nUnify" : Name;
+      nChain . |- "nChain" : Name;
+      nSuperpose . |- "nSuperpose" : Name;
+      nCollapse . |- "nCollapse" : Name;
+      nEmpty . |- "nEmpty" : Name;
+      nQuote . |- "nQuote" : Name;
+      nUnquote . |- "nUnquote" : Name;
+      nMatch . |- "nMatch" : Name;
+      nEval . |- "nEval" : Name;
+      nEvalc . |- "nEvalc" : Name;
+
+      nConsAtom . |- "nConsAtom" : Name;
+      nDeconsAtom . |- "nDeconsAtom" : Name;
+      nCarAtom . |- "nCarAtom" : Name;
+      nCdrAtom . |- "nCdrAtom" : Name;
+      nSizeAtom . |- "nSizeAtom" : Name;
+      nGetMetatype . |- "nGetMetatype" : Name;
+      nGetType . |- "nGetType" : Name;
+      nGetTypeSpace . |- "nGetTypeSpace" : Name;
+      nNewSpace . |- "nNewSpace" : Name;
+      nAddAtom . |- "nAddAtom" : Name;
+      nRemoveAtom . |- "nRemoveAtom" : Name;
+      nGetAtoms . |- "nGetAtoms" : Name;
+      nPrintln . |- "nPrintln" : Name;
+      nAssertEqual . |- "nAssertEqual" : Name;
+      nAssertEqualToResult . |- "nAssertEqualToResult" : Name;
+      nFirstFromPair . |- "nFirstFromPair" : Name;
+
+      -- ── Store, spaces, world, and program queries ───────────────────────
+      eNil . |- "eNil" : Entries;
+      eCons . e:Entry, rest:Entries |- "eCons" e rest : Entries;
+
+      sNil . |- "sNil" : Spaces;
+      sCons . id:Z, entries:Entries, rest:Spaces |- "sCons" id entries rest : Spaces;
+
+      store . self:Entries, nextSpace:Z, spaces:Spaces |- "store" self nextSpace spaces : Store;
+
+      entNone . |- "entNone" : EntriesOpt;
+      entSome . entries:Entries |- "entSome" entries : EntriesOpt;
+
+      remNone . |- "remNone" : EntriesRemoveRes;
+      remSome . entries:Entries |- "remSome" entries : EntriesRemoveRes;
+
+      ansNil . |- "ansNil" : Answers;
+      ansCons . a:Answer, rest:Answers |- "ansCons" a rest : Answers;
+
+      world . st:Store, out:Answers |- "world" st out : World;
+
+      bsNil . |- "bsNil" : Bodies;
+      bsCons . bd:Body, rest:Bodies |- "bsCons" bd rest : Bodies;
+
+      qOk . ans:Answers, out:Answers |- "qOk" ans out : QueryResult;
+      qOpen . r:OpenReason, out:Answers |- "qOpen" r out : QueryResult;
+      qrNil . |- "qrNil" : QueryResults;
+      qrCons . qr:QueryResult, rest:QueryResults |- "qrCons" qr rest : QueryResults;
+
+      foNone . |- "foNone" : FoundOpen;
+      foSome . r:OpenReason |- "foSome" r : FoundOpen;
+
+      -- ── Nominal closure helpers ─────────────────────────────────────────
+      vlNil . |- "vlNil" : VarList;
+      vlCons . v:Var, rest:VarList |- "vlCons" v rest : VarList;
+
+      fvNone . |- "fvNone" : FreeVarRes;
+      fvSome . v:Var |- "fvSome" v : FreeVarRes;
+
+      -- ── Type checking structures ────────────────────────────────────────
+      tiType . e:Entry |- "tiType" e : TypeItem;
+      tiBad . e:Atom |- "tiBad" e : TypeItem;
+      tiBadFresh . ^y.it:[Var -> TypeItem] |- "tiBadFresh" it : TypeItem;
+
+      tiNil . |- "tiNil" : TypeItems;
+      tiCons . it:TypeItem, rest:TypeItems |- "tiCons" it rest : TypeItems;
+
+      teoNone . |- "teoNone" : TypeEntryOpt;
+      teoSome . e:Entry |- "teoSome" e : TypeEntryOpt;
+
+      parts . inputs:Atoms, output:Atom |- "parts" inputs output : Parts;
+
+      solNil . |- "solNil" : Solutions;
+      solCons . b:Bindings, rest:Solutions |- "solCons" b rest : Solutions;
+
+      acVal . sols:Solutions, errs:Atoms |- "acVal" sols errs : ArgsChecked;
+      acFresh . ^y.ac:[Var -> ArgsChecked] |- "acFresh" ac : ArgsChecked;
+
+      chkOk . sols:Solutions |- "chkOk" sols : Checked;
+      chkFail . errs:Atoms |- "chkFail" errs : Checked;
+      chkFresh . ^y.c:[Var -> Checked] |- "chkFresh" c : Checked;
+
+      cfApp . inputs:Atoms, retTy:Atom, funcTy:Atom |- "cfApp" inputs retTy funcTy : CheckedFunc;
+      cfNotApp . errs:Atoms |- "cfNotApp" errs : CheckedFunc;
+      cfFresh . ^y.cf:[Var -> CheckedFunc] |- "cfFresh" cf : CheckedFunc;
+
+      -- ── Evaluation results with scoped nominal binders ──────────────────
+      pPair . a:Atom, b:Bindings |- "pPair" a b : Pair;
+      pFresh . ^y.p:[Var -> Pair] |- "pFresh" p : Pair;
+
+      pNil . |- "pNil" : Pairs;
+      pCons . p:Pair, rest:Pairs |- "pCons" p rest : Pairs;
+
+      evalRes . w:World, ps:Pairs |- "evalRes" w ps : EvalRes;
+
+      arArgs . xs:Atoms, b:Bindings |- "arArgs" xs b : ArgItem;
+      arFail . e:Atom, b:Bindings |- "arFail" e b : ArgItem;
+      arFresh . ^y.it:[Var -> ArgItem] |- "arFresh" it : ArgItem;
+
+      arNil . |- "arNil" : ArgItems;
+      arCons . it:ArgItem, rest:ArgItems |- "arCons" it rest : ArgItems;
+
+      argRes . w:World, items:ArgItems |- "argRes" w items : ArgRes;
+
+      mrNil . |- "mrNil" : MatchList;
+      mrCons . mr:MatchRes, rest:MatchList |- "mrCons" mr rest : MatchList;
+
+      natOk . w:World, ps:Pairs |- "natOk" w ps : NativeRes;
+      natErr . w:World, msg:Atom |- "natErr" w msg : NativeRes;
+      natNoReduce . w:World |- "natNoReduce" w : NativeRes;
+
+      ckControl . |- "ckControl" : CallKind;
+      ckNative . |- "ckNative" : CallKind;
+      ckEq . |- "ckEq" : CallKind;
+
+      nkInt . |- "nkInt" : NumberKind;
+      nkOpaque . |- "nkOpaque" : NumberKind;
+      nkOther . |- "nkOther" : NumberKind;
+    }
+    Judgments {
+      -- Truncated signed remainder & division (calling BinArithText)
+      zRem(Z, Z) -> (ZOpt);
+      zTruncDiv(Z, Z) -> (ZOpt);
+
+      -- Basic helpers
+      notBool(Bool) -> (Bool);
+      derefOpt(Bindings, Atom) -> (Atom);
+      nonSpaceAtom(Atom);
+      notNilAtoms(Atoms);
+      notSingleAtoms(Atoms);
+      notPairAtoms(Atoms);
+      notTripleAtoms(Atoms);
+      notQuadAtoms(Atoms);
+      notPairOrTripleAtoms(Atoms);
+      appendAtoms(Atoms, Atoms) -> (Atoms);
+      listLenDigits(Atoms) -> (Digits);
+      listLen(Atoms) -> (Z);
+      sameLength(Atoms, Atoms) -> (Bool);
+      appendPairs(Pairs, Pairs) -> (Pairs);
+      appendArgItems(ArgItems, ArgItems) -> (ArgItems);
+      appendTypeItems(TypeItems, TypeItems) -> (TypeItems);
+      appendAnswers(Answers, Answers) -> (Answers);
+      appendEntry(Entries, Entry) -> (Entries);
+      removeOneEntry(Entry, Entries) -> (Entries);
+      removeBagEntry(Entry, Entries) -> (EntriesRemoveRes);
+      prependRemoved(Entry, EntriesRemoveRes) -> (EntriesRemoveRes);
+      sameBagEntries(Entries, Entries) -> (Bool);
+      sameBagStep(EntriesRemoveRes, Entries) -> (Bool);
+
+      -- Space read/write on closed Store
+      readSpace(Store, Z) -> (EntriesOpt);
+      readSpaceList(Spaces, Z) -> (EntriesOpt);
+      writeSpace(Store, Z, Entries) -> (Store);
+      writeSpaceList(Spaces, Z, Entries) -> (Spaces);
+      allocSpace(Store) -> (Z, Store);
+      addAtomToSpace(Store, Z, Entry) -> (Store);
+      addAtomStep(EntriesOpt, Store, Z, Entry) -> (Store);
+      removeAtomFromSpace(Store, Z, Entry) -> (Store);
+      removeAtomStep(EntriesOpt, Store, Z, Entry) -> (Store);
+      getSpaceEntries(Store, Z) -> (Entries);
+      getSpaceEntriesStep(EntriesOpt) -> (Entries);
+      appendPrintOut(World, Answer) -> (World);
+
+      -- Read-time `&self` resolution
+      asReadAtom(Atom) -> (Atom);
+      asReadAtoms(Atoms) -> (Atoms);
+      asReadEntry(Entry) -> (Entry);
+      asReadEntries(Entries) -> (Entries);
+      asReadBody(Body) -> (Body);
+
+      -- Write-time nominal closure: Atom -> closed Entry
+      varInList(VarList, Var) -> (Bool);
+      findFreeVarPick(Bool, Var) -> (FreeVarRes);
+      findFreeVar(VarList, Atom) -> (FreeVarRes);
+      findFreeVarNext(FreeVarRes, VarList, Atom) -> (FreeVarRes);
+      findFreeVarList(VarList, Atoms) -> (FreeVarRes);
+      findFreeVarListNext(FreeVarRes, VarList, Atoms) -> (FreeVarRes);
+      closeAtomToEntry(Atom) -> (Entry);
+      closeAtomIn(VarList, Atom) -> (Entry);
+      closeAtomStep(FreeVarRes, VarList, Atom) -> (Entry);
+
+      -- Scoped 2-rule nu-GC closures
+      closeAnswers(Var -> Answers) -> (Answers);
+      closeWorld(Var -> World) -> (World);
+      closePair(Var -> Pair) -> (Pair);
+      closePairs(Var -> Pairs) -> (Pairs);
+      closeEvalRes(Var -> EvalRes) -> (EvalRes);
+      closeArgItem(Var -> ArgItem) -> (ArgItem);
+      closeArgItems(Var -> ArgItems) -> (ArgItems);
+      closeArgRes(Var -> ArgRes) -> (ArgRes);
+      closeArgsChecked(Var -> ArgsChecked) -> (ArgsChecked);
+      closeChecked(Var -> Checked) -> (Checked);
+      closeCheckedFunc(Var -> CheckedFunc) -> (CheckedFunc);
+      closeTypeItem(Var -> TypeItem) -> (TypeItem);
+      closeTypeItems(Var -> TypeItems) -> (TypeItems);
+
+      -- HE predicates & metatypes
+      isEmptyAtom(Atom) -> (Bool);
+      isErrorAtom(Atom) -> (Bool);
+      isOpenValue(Value) -> (Bool);
+      isEmptyOrError(Atom) -> (Bool);
+      isEmptyPair(Pair) -> (Bool);
+      isErrorPair(Pair) -> (Bool);
+      metaType(Atom) -> (Name);
+      passes(Name, Atom) -> (Bool);
+      changedError(Atom, Atom) -> (Bool);
+      withoutEmptyPairs(Pairs) -> (Pairs);
+      withoutEmptyStep(Bool, Pair, Pairs) -> (Pairs);
+      successPairs(Pairs) -> (Pairs);
+      successStep(Bool, Pair, Pairs) -> (Pairs);
+      filteredPairs(Pairs, Pairs, Bindings) -> (Pairs);
+      isAnyType(Atom) -> (Bool);
+      isFunctionTypeAtom(Atom) -> (Bool);
+      isFunctionTypeEntry(Entry) -> (Bool);
+      partsOf(Atoms) -> (Parts);
+      withInput(Atom, Parts) -> (Parts);
+      returnType(Atom) -> (Atom);
+      numberKind(Atom) -> (NumberKind);
+      callKind(Name) -> (CallKind);
+
+      -- Bound-variable elimination without aLit (for HE equations, match, typings)
+      elimHeMatchRes(Var, MatchRes) -> (MatchRes);
+      elimHeMatchOk(LookupRes, Var, Bindings, Body) -> (MatchRes);
+      heMatchEqEntry(Entry, Atom, Bindings) -> (MatchRes);
+      heMatchEqAtom(Atom, Atom, Bindings) -> (MatchRes);
+      operationIsOpen(Bindings, Atom) -> (Bool);
+      operationIsOpenWalked(Bindings, Atom) -> (Bool);
+      operationHeadIsOpen(Bindings, Atom) -> (Bool);
+      heMatchTemplate(Entry, Atom, Atom, Bindings) -> (MatchRes);
+      heMatchTyping(Entry, Atom, Bindings) -> (MatchRes);
+      heMatchTypingAtom(Atom, Atom, Bindings) -> (MatchRes);
+      matchResToTypeEntry(MatchRes) -> (TypeEntryOpt);
+      closeTeo(Var -> TypeEntryOpt) -> (TypeEntryOpt);
+
+      -- Type system & nominal polymorphic type checking
+      builtinTypes(Name) -> (TypeItems);
+      groundedTypes(Value) -> (TypeItems);
+      annotatedEntries(Entries, Atom) -> (TypeItems);
+      annotatedStep(TypeEntryOpt, Entries, Atom) -> (TypeItems);
+      annotated(Store, Z, Atom) -> (TypeItems);
+      orUndefined(TypeItems) -> (TypeItems);
+      atomTypes(Store, Z, Atom) -> (TypeItems);
+      knownTypes(Store, Z, Atom) -> (TypeItems);
+      valueTypes(TypeItems) -> (TypeItems);
+      valueTypeStep(Bool, Entry, TypeItems) -> (TypeItems);
+      tuplesFrom(TypeItems, Store, Z, Atoms) -> (TypeItems);
+      tupleTypes(Store, Z, Atoms) -> (TypeItems);
+      eachBefore(TypeItems, TypeItems) -> (TypeItems);
+      oneBeforeEntry(Entry, TypeItems) -> (TypeItems);
+      consTupleEntries(Entry, Entry) -> (Entry);
+      consTupleAtomEntry(Atom, Entry) -> (Entry);
+      applicationTypes(TypeItems, Store, Z, Atom, Atoms) -> (TypeItems);
+      appTypeStep(Bool, Entry, TypeItems, Store, Z, Atom, Atoms) -> (TypeItems);
+      appTypeCheckEntry(Entry, Store, Z, Atom, Atoms) -> (TypeItems);
+      appTypeChecked(Checked, Atom) -> (TypeItems);
+      appTypeSols(Solutions, Atom) -> (TypeItems);
+      badOnes(Atoms) -> (TypeItems);
+
+      matchTypes(Bindings, Atom, Atom) -> (MaybeBindings);
+      matchTypesWalked(Bool, Bool, Bindings, Atom, Atom) -> (MaybeBindings);
+      matchTypesPair(Bindings, Atom, Atom) -> (MaybeBindings);
+      matchTypesList(Bindings, Atoms, Atoms) -> (MaybeBindings);
+      matchTypesListNext(MaybeBindings, Atoms, Atoms) -> (MaybeBindings);
+      matchTypeEntryBool(Atom, Entry) -> (Bool);
+      mbIsSome(MaybeBindings) -> (Bool);
+
+      fitsSome(Atom, TypeItems) -> (Bool);
+      fitsSomeStep(Bool, Atom, TypeItems) -> (Bool);
+      badTypePairs(Atom, Atom, TypeItems, Bindings) -> (Pairs);
+      badTypeEntryPair(Atom, Atom, Entry, Bindings) -> (Pair);
+      typeCast(World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      castStep(Bool, World, Bindings, Atom, Atom, TypeItems) -> (EvalRes);
+
+      argumentTypes(Store, Z, Atom, Atom) -> (TypeItems);
+      argumentTypesByAny(Bool, Store, Z, Atom, Atom) -> (TypeItems);
+      argumentTypesByMeta(Store, Z, Atom, Name, Atom) -> (TypeItems);
+
+      checkApplicable(Store, Z, Atom, Atoms, Atoms, Atom, Atom) -> (Checked);
+      checkCounted(Bool, Store, Z, Atom, Atoms, Atoms, Atom, Atom) -> (Checked);
+      checkArguments(Store, Z, Atoms, Atoms, Solutions, Atoms, Z, Atom) -> (ArgsChecked);
+      checkArgumentsNext(ArgsChecked, Store, Z, Atoms, Atoms, Atoms, Z, Atom) -> (ArgsChecked);
+      checkArgument(Solutions, Atom, TypeItems, Z, Atom) -> (ArgsChecked);
+      checkArgumentMerge(ArgsChecked, Bindings, Atom, TypeItems, Z, Atom) -> (ArgsChecked);
+      checkActual(TypeItems, Bindings, Atom, Z, Atom, ArgsChecked) -> (ArgsChecked);
+      checkActualMatched(MaybeBindings, Atom, Atom, Z, Atom, ArgsChecked) -> (ArgsChecked);
+      checkReturn(ArgsChecked, Atom, Atom, Atom) -> (Checked);
+      returnSolutions(Solutions, Atom, Atom, Atom) -> (Solutions, Atoms);
+      keptSolution(MaybeBindings, Bindings, Atom, Atom, Atom, Solutions, Atoms) -> (Solutions, Atoms);
+      returnChecked(Solutions, Atoms, Atoms) -> (Checked);
+
+      checkFuncEntry(Store, Z, Atom, Atoms, Entry, Atom) -> (CheckedFunc);
+      checkedToFunc(Checked, Atoms, Atom, Atom) -> (CheckedFunc);
+      elimFreshRetVar(Var, CheckedFunc) -> (CheckedFunc);
+      elimFreshRetStep(Bool, Var, Atoms, Atom) -> (CheckedFunc);
+      varOccursAtom(Var, Atom) -> (Bool);
+      varOccursAtoms(Var, Atoms) -> (Bool);
+      varOccursNext(Bool, Var, Atom) -> (Bool);
+      varOccursListNext(Bool, Var, Atoms) -> (Bool);
+
+      -- Core 6-stage HE evaluator
+      evalAtom(World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      evalAtomChecked(Bool, World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      evalAtomByPass(Bool, World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      evalInner(World, Z, Bindings, Atom, Atom) -> (EvalRes);
+
+      interpretExpression(World, Z, Bindings, Atom, Atoms, Atom) -> (EvalRes);
+      functionPaths(TypeItems, World, Z, Bindings, Atom, Atoms, Atom, Pairs, Bool) -> (EvalRes);
+      functionPathItem(Bool, Entry, TypeItems, World, Z, Bindings, Atom, Atoms, Atom, Pairs, Bool) -> (EvalRes);
+      applyCheckedFunc(CheckedFunc, TypeItems, World, Z, Bindings, Atom, Atoms, Atom, Pairs, Bool) -> (EvalRes);
+      errorsToPairs(Atoms, Bindings) -> (Pairs);
+      badTiToPair(TypeItem, Bindings) -> (Pair);
+      callAll(Pairs, World, Z, Atom) -> (EvalRes);
+      callOnePair(Pair, World, Z, Atom) -> (EvalRes);
+
+      interpretFunction(World, Z, Bindings, Atom, Atoms, Atom, Atoms) -> (EvalRes);
+      functionHeads(Pairs, World, Z, Atoms, Atoms) -> (EvalRes);
+      functionHeadPair(Pair, World, Z, Atoms, Atoms) -> (EvalRes);
+      functionHeadStep(Bool, Atom, Bindings, World, Z, Atoms, Atoms) -> (EvalRes);
+      withHead(Atom, ArgItems) -> (Pairs);
+      withHeadItem(Atom, ArgItem) -> (Pair);
+
+      interpretArgs(World, Z, Bindings, Atoms, Atoms) -> (ArgRes);
+      argumentHeads(Pairs, Atom, World, Z, Atoms, Atoms) -> (ArgRes);
+      argumentHeadPair(Pair, Atom, World, Z, Atoms, Atoms) -> (ArgRes);
+      argumentHeadStep(Bool, Atom, Bindings, World, Z, Atoms, Atoms) -> (ArgRes);
+      consAll(Atom, ArgItems) -> (ArgItems);
+      consAllItem(Atom, ArgItem) -> (ArgItem);
+
+      interpretTuple(World, Z, Bindings, Atoms) -> (ArgRes);
+      tupleHeads(Pairs, World, Z, Atoms) -> (ArgRes);
+      tupleHeadPair(Pair, World, Z, Atoms) -> (ArgRes);
+      tupleHeadStep(Bool, Atom, Bindings, World, Z, Atoms) -> (ArgRes);
+      tuplesOf(ArgItems) -> (Pairs);
+      tupleOfItem(ArgItem) -> (Pair);
+
+      mettaCall(World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      mettaCallNonErr(Bool, World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      callHeaded(CallKind, World, Z, Bindings, Name, Atoms, Atom) -> (EvalRes);
+      callControl(World, Z, Bindings, Name, Atoms, Atom) -> (EvalRes);
+      callNative(World, Z, Bindings, Name, Atoms, Atom) -> (EvalRes);
+      nativeResult(NativeRes, Bindings, Z, Atom, Atom) -> (EvalRes);
+      returnPairs(Pairs, World, Z, Atom, Atom) -> (EvalRes);
+      returnOnePair(Pair, World, Z, Atom, Atom) -> (EvalRes);
+      ordinaryReturn(World, Z, Bindings, Atom, Atom, Atom) -> (EvalRes);
+      ordinaryReturnNonNr(World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      ordinaryReturnByStop(Bool, World, Z, Bindings, Atom, Atom) -> (EvalRes);
+
+      -- Control instructions: unify, collapse, case, chain, eval, evalc, assertEqual*
+      unifyBranch(MaybeBindings, World, Z, Bindings, Atom, Atom, Atom) -> (EvalRes);
+      collapsePairs(Pairs, Bindings) -> (Pair);
+      collapsePairStep(Pair, Pairs, Bindings) -> (Pair);
+      consAtomIntoPair(Atom, Pair) -> (Pair);
+
+      caseOnPairs(Pairs, World, Z, Bindings, Atoms, Atom) -> (EvalRes);
+      caseEachPair(Pairs, World, Z, Atoms, Atom) -> (EvalRes);
+      caseOnePair(Pair, World, Z, Atoms, Atom) -> (EvalRes);
+      matchCaseArms(World, Z, Bindings, Atom, Atoms, Atom) -> (EvalRes);
+      matchCaseArmStep(MaybeBindings, World, Z, Bindings, Atom, Atom, Atoms, Atom) -> (EvalRes);
+
+      chainPairs(Pairs, World, Z, Atom, Atom, Atom) -> (EvalRes);
+      chainOnePair(Pair, World, Z, Atom, Atom, Atom) -> (EvalRes);
+      chainUnifyStep(MaybeBindings, World, Z, Atom, Atom) -> (EvalRes);
+
+      oneStepCall(World, Z, Bindings, Atom) -> (EvalRes);
+      oneStepNonErr(Bool, World, Z, Bindings, Atom) -> (EvalRes);
+      oneStepHeaded(CallKind, World, Z, Bindings, Name, Atoms) -> (EvalRes);
+      oneStepNativeResult(NativeRes, Bindings, Atom) -> (EvalRes);
+      oneStepEquations(World, Z, Bindings, Atom) -> (EvalRes);
+      oneStepBuiltinEq(World, Z, Bindings, Name, Atoms) -> (EvalRes);
+      oneStepIf3(World, Z, Bindings, Atom, Atom, Atom) -> (EvalRes);
+      oneStepIf2(World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      oneStepUnquote(World, Z, Bindings, Atom) -> (EvalRes);
+      nonPair(Atom);
+      pairFormatError(Atom) -> (Atom);
+      oneStepFirstFromPair(World, Z, Bindings, Atom) -> (EvalRes);
+      oneStepUserEquations(World, Z, Bindings, Atom) -> (EvalRes);
+      oneStepMatchList(MatchList, World, Bindings, Atom) -> (EvalRes);
+      oneStepMatchListRest(MatchList, Atom) -> (Pairs);
+      oneStepOneMatch(MatchRes, Atom) -> (Pair);
+      oneStepRestoreNr(Atom, Atom, Bindings) -> (Pair);
+
+      pairsToEntries(Pairs) -> (Entries);
+      pairToEntry(Pair) -> (Entry);
+      atomsToEntries(Atoms) -> (Entries);
+      atomsWithoutEmpty(Atoms) -> (Atoms);
+      assertCompare(Bool, World, Bindings, Atom) -> (EvalRes);
+
+      -- Native operations
+      execNative(World, Z, Bindings, Name, Atoms) -> (NativeRes);
+      execNumericArgs(World, Bindings, Name, Atoms) -> (NativeRes);
+      execNumeric(World, Bindings, Name, Atom, Atom) -> (NativeRes);
+      execNumericKind(NumberKind, NumberKind, World, Bindings, Name, Atom, Atom) -> (NativeRes);
+      execCompute(World, Bindings, Name, Z, Z) -> (NativeRes);
+      execZOpt(World, Bindings, ZOpt) -> (NativeRes);
+      execNot(World, Bindings, Atom) -> (NativeRes);
+      execAnd(World, Bindings, Atom, Atom) -> (NativeRes);
+      execOr(World, Bindings, Atom, Atom) -> (NativeRes);
+      execEq(World, Bindings, Atom, Atom) -> (NativeRes);
+      execSuperpose(World, Bindings, Atoms) -> (NativeRes);
+      execLetStar(World, Bindings, Atoms) -> (NativeRes);
+      execLetStarList(World, Bindings, Atoms, Atom) -> (NativeRes);
+      execMatch(World, Bindings, Atoms) -> (NativeRes);
+      execConsAtom(World, Bindings, Atoms) -> (NativeRes);
+      execDeconsAtom(World, Bindings, Atoms) -> (NativeRes);
+      execCarAtom(World, Bindings, Atoms) -> (NativeRes);
+      execCdrAtom(World, Bindings, Atoms) -> (NativeRes);
+      execSizeAtom(World, Bindings, Atoms) -> (NativeRes);
+      execGetTypeSpace(World, Bindings, Atoms) -> (NativeRes);
+      execAddAtom(World, Bindings, Atoms) -> (NativeRes);
+      execRemoveAtom(World, Bindings, Atoms) -> (NativeRes);
+      execGetAtoms(World, Bindings, Atoms) -> (NativeRes);
+      execMatchEntries(Entries, Atom, Atom, Bindings) -> (Pairs);
+      matchResToPairs(MatchRes, Pairs) -> (Pairs);
+      typeItemsToPairs(TypeItems, Bindings) -> (Pairs);
+      typeEntryToPair(Entry, Bindings) -> (Pair);
+      entriesToPairs(Entries, Bindings) -> (Pairs);
+      entryToPair(Entry, Bindings) -> (Pair);
+      atomsToPairs(Atoms, Bindings) -> (Pairs);
+
+      -- Equations (stdlib + user)
+      callEquations(World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      callBuiltinEq(World, Z, Bindings, Name, Atoms, Atom) -> (EvalRes);
+      callIf(World, Z, Bindings, Atom, Atom, Atom, Atom) -> (EvalRes);
+      callUnquote(World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      callFirstFromPair(World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      callUserEquations(World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      queryEquations(Entries, Atom, Bindings) -> (MatchList);
+      queryEquationsIf(Bool, Entries, Atom, Bindings) -> (MatchList);
+      queryEquationsScan(Entries, Atom, Bindings) -> (MatchList);
+      queryEqStep(MatchRes, Entries, Atom, Bindings) -> (MatchList);
+      evalMatchList(MatchList, World, Z, Bindings, Atom, Atom) -> (EvalRes);
+      evalMatchListNonEmpty(MatchList, World, Z, Atom, Atom) -> (EvalRes);
+      evalOneMatch(MatchRes, World, Z, Atom, Atom) -> (EvalRes);
+
+      -- Top-level query & multi-query program runner
+      pairToAnswer(Pair) -> (Answer);
+      pairsToAnswers(Pairs) -> (Answers);
+      firstOpenAnswer(Answer) -> (FoundOpen);
+      firstOpenAnswers(Answers) -> (FoundOpen);
+      firstOpenStep(FoundOpen, Answers) -> (FoundOpen);
+      isErrorAnswer(Answer) -> (Bool);
+      hasErrorAnswers(Answers) -> (Bool);
+      hasErrorStep(Bool, Answers) -> (Bool);
+      evalQueryBody(World, Z, Bindings, Body, Atom) -> (EvalRes);
+      emptyStore() -> (Store);
+      mkInitialStore(Entries) -> (Store);
+      runProgram(Store, Bodies) -> (QueryResults);
+      runProgramLoop(Store, Bodies) -> (QueryResults);
+      finishQuery(FoundOpen, Store, Answers, Answers, Bodies) -> (QueryResults);
+      afterQuery(Bool, Store, Answers, Answers, Bodies) -> (QueryResults);
+    }
+    Inferences {
+      -- ── Truncated signed remainder & division ───────────────────────────
+      ZRemByZero . a:Z |- zRem(a, (zZero), (zNone));
+      ZRemZeroPos . y:Digits |- zRem((zZero), (zPos y), (zSome (zZero)));
+      ZRemZeroNeg . y:Digits |- zRem((zZero), (zNeg y), (zSome (zZero)));
+      ZRemPosPos . x:Digits, y:Digits, q:Digits, r:Digits, out:Z |
+        divModDigits(x, y, q, r), mkPos(r, out) |- zRem((zPos x), (zPos y), (zSome out));
+      ZRemPosNeg . x:Digits, y:Digits, q:Digits, r:Digits, out:Z |
+        divModDigits(x, y, q, r), mkPos(r, out) |- zRem((zPos x), (zNeg y), (zSome out));
+      ZRemNegPos . x:Digits, y:Digits, q:Digits, r:Digits, out:Z |
+        divModDigits(x, y, q, r), mkNeg(r, out) |- zRem((zNeg x), (zPos y), (zSome out));
+      ZRemNegNeg . x:Digits, y:Digits, q:Digits, r:Digits, out:Z |
+        divModDigits(x, y, q, r), mkNeg(r, out) |- zRem((zNeg x), (zNeg y), (zSome out));
+
+      ZTruncDivByZero . a:Z |- zTruncDiv(a, (zZero), (zNone));
+      ZTruncDivZeroPos . y:Digits |- zTruncDiv((zZero), (zPos y), (zSome (zZero)));
+      ZTruncDivZeroNeg . y:Digits |- zTruncDiv((zZero), (zNeg y), (zSome (zZero)));
+      ZTruncDivPosPos . x:Digits, y:Digits, q:Digits, r:Digits, out:Z |
+        divModDigits(x, y, q, r), mkPos(q, out) |- zTruncDiv((zPos x), (zPos y), (zSome out));
+      ZTruncDivNegNeg . x:Digits, y:Digits, q:Digits, r:Digits, out:Z |
+        divModDigits(x, y, q, r), mkPos(q, out) |- zTruncDiv((zNeg x), (zNeg y), (zSome out));
+      ZTruncDivPosNeg . x:Digits, y:Digits, q:Digits, r:Digits, out:Z |
+        divModDigits(x, y, q, r), mkNeg(q, out) |- zTruncDiv((zPos x), (zNeg y), (zSome out));
+      ZTruncDivNegPos . x:Digits, y:Digits, q:Digits, r:Digits, out:Z |
+        divModDigits(x, y, q, r), mkNeg(q, out) |- zTruncDiv((zNeg x), (zPos y), (zSome out));
+
+      -- ── Basic helpers ───────────────────────────────────────────────────
+      NotBoolTt . |- notBool((tt), (ff));
+      NotBoolFf . |- notBool((ff), (tt));
+
+      DerefOptNil . a:Atom |- derefOpt((bNil), a, a);
+      DerefOptCons . v:Var, val:Atom, rest:Bindings, a:Atom, a1:Atom |
+        derefAtom((bCons v val rest), a, a1) |- derefOpt((bCons v val rest), a, a1);
+
+      NonSpaceSym . n:Name |- nonSpaceAtom((sym n));
+      NonSpaceVar . v:Var |- nonSpaceAtom((var v));
+      NonSpaceExpr . xs:Atoms |- nonSpaceAtom((expr xs));
+      NonSpaceCons . h:Atom, t:Atom |- nonSpaceAtom((consCell h t));
+      NonSpaceLit . a:Atom |- nonSpaceAtom((aLit a));
+      NonSpaceInt . z:Z |- nonSpaceAtom((val (vInt z)));
+      NonSpaceStr . t:Text |- nonSpaceAtom((val (vStr t)));
+      NonSpaceBool . b:Bool |- nonSpaceAtom((val (vBool b)));
+      NonSpaceOpaque . t:Text |- nonSpaceAtom((val (vOpaque t)));
+      NonSpaceOpen . r:OpenReason |- nonSpaceAtom((val (vOpen r)));
+
+      NotNilAtomsCons . x:Atom, xs:Atoms |- notNilAtoms((aCons x xs));
+
+      NotSingleAtomsNil . |- notSingleAtoms((aNil));
+      NotSingleAtomsMany . x:Atom, y:Atom, xs:Atoms |- notSingleAtoms((aCons x (aCons y xs)));
+
+      NotPairAtomsNil . |- notPairAtoms((aNil));
+      NotPairAtomsOne . x:Atom |- notPairAtoms((aCons x (aNil)));
+      NotPairAtomsMany . x:Atom, y:Atom, z:Atom, xs:Atoms |- notPairAtoms((aCons x (aCons y (aCons z xs))));
+
+      NotTripleAtomsNil . |- notTripleAtoms((aNil));
+      NotTripleAtomsOne . x:Atom |- notTripleAtoms((aCons x (aNil)));
+      NotTripleAtomsTwo . x:Atom, y:Atom |- notTripleAtoms((aCons x (aCons y (aNil))));
+      NotTripleAtomsMany . x:Atom, y:Atom, z:Atom, u:Atom, xs:Atoms |-
+        notTripleAtoms((aCons x (aCons y (aCons z (aCons u xs)))));
+
+      NotQuadAtomsNil . |- notQuadAtoms((aNil));
+      NotQuadAtomsOne . x:Atom |- notQuadAtoms((aCons x (aNil)));
+      NotQuadAtomsTwo . x:Atom, y:Atom |- notQuadAtoms((aCons x (aCons y (aNil))));
+      NotQuadAtomsThree . x:Atom, y:Atom, z:Atom |- notQuadAtoms((aCons x (aCons y (aCons z (aNil)))));
+      NotQuadAtomsMany . x:Atom, y:Atom, z:Atom, u:Atom, v:Atom, xs:Atoms |-
+        notQuadAtoms((aCons x (aCons y (aCons z (aCons u (aCons v xs))))));
+
+      NotPTAtomsNil . |- notPairOrTripleAtoms((aNil));
+      NotPTAtomsOne . x:Atom |- notPairOrTripleAtoms((aCons x (aNil)));
+      NotPTAtomsMany . x:Atom, y:Atom, z:Atom, u:Atom, xs:Atoms |-
+        notPairOrTripleAtoms((aCons x (aCons y (aCons z (aCons u xs)))));
+
+      AppAtomsNil . ys:Atoms |- appendAtoms((aNil), ys, ys);
+      AppAtomsCons . x:Atom, xs:Atoms, ys:Atoms, zs:Atoms |
+        appendAtoms(xs, ys, zs) |- appendAtoms((aCons x xs), ys, (aCons x zs));
+
+      ListLenNil . |- listLenDigits((aNil), (Zero));
+      ListLenCons . x:Atom, xs:Atoms, n:Digits, m:Digits |
+        listLenDigits(xs, n), following(n, m) |- listLenDigits((aCons x xs), m);
+      ListLen . xs:Atoms, n:Digits, z:Z |
+        listLenDigits(xs, n), mkPos(n, z) |- listLen(xs, z);
+
+      SameLenNilNil . |- sameLength((aNil), (aNil), (tt));
+      SameLenConsNil . x:Atom, xs:Atoms |- sameLength((aCons x xs), (aNil), (ff));
+      SameLenNilCons . y:Atom, ys:Atoms |- sameLength((aNil), (aCons y ys), (ff));
+      SameLenConsCons . x:Atom, xs:Atoms, y:Atom, ys:Atoms, r:Bool |
+        sameLength(xs, ys, r) |- sameLength((aCons x xs), (aCons y ys), r);
+
+      AppPairsNil . ys:Pairs |- appendPairs((pNil), ys, ys);
+      AppPairsCons . p:Pair, xs:Pairs, ys:Pairs, zs:Pairs |
+        appendPairs(xs, ys, zs) |- appendPairs((pCons p xs), ys, (pCons p zs));
+
+      AppArgItemsNil . ys:ArgItems |- appendArgItems((arNil), ys, ys);
+      AppArgItemsCons . it:ArgItem, xs:ArgItems, ys:ArgItems, zs:ArgItems |
+        appendArgItems(xs, ys, zs) |- appendArgItems((arCons it xs), ys, (arCons it zs));
+
+      AppTiNil . ys:TypeItems |- appendTypeItems((tiNil), ys, ys);
+      AppTiCons . it:TypeItem, xs:TypeItems, ys:TypeItems, zs:TypeItems |
+        appendTypeItems(xs, ys, zs) |- appendTypeItems((tiCons it xs), ys, (tiCons it zs));
+
+      AppAnsNil . ys:Answers |- appendAnswers((ansNil), ys, ys);
+      AppAnsCons . a:Answer, xs:Answers, ys:Answers, zs:Answers |
+        appendAnswers(xs, ys, zs) |- appendAnswers((ansCons a xs), ys, (ansCons a zs));
+
+      AppEntryNil . e:Entry |- appendEntry((eNil), e, (eCons e (eNil)));
+      AppEntryCons . x:Entry, xs:Entries, e:Entry, ys:Entries |
+        appendEntry(xs, e, ys) |- appendEntry((eCons x xs), e, (eCons x ys));
+
+      RemOneNil . e:Entry |- removeOneEntry(e, (eNil), (eNil));
+      RemOneHit . e:Entry, xs:Entries |- removeOneEntry(e, (eCons e xs), xs);
+      RemOneMiss . e:Entry, x:Entry, xs:Entries, ys:Entries |
+        [Entry] x /= e, removeOneEntry(e, xs, ys)
+        |- removeOneEntry(e, (eCons x xs), (eCons x ys));
+
+      RemBagNil . e:Entry |- removeBagEntry(e, (eNil), (remNone));
+      RemBagHit . e:Entry, xs:Entries |- removeBagEntry(e, (eCons e xs), (remSome xs));
+      RemBagMiss . e:Entry, x:Entry, xs:Entries, r:EntriesRemoveRes, out:EntriesRemoveRes |
+        [Entry] x /= e, removeBagEntry(e, xs, r), prependRemoved(x, r, out)
+        |- removeBagEntry(e, (eCons x xs), out);
+
+      PrependRemNone . x:Entry |- prependRemoved(x, (remNone), (remNone));
+      PrependRemSome . x:Entry, xs:Entries |- prependRemoved(x, (remSome xs), (remSome (eCons x xs)));
+
+      SameBagNilNil . |- sameBagEntries((eNil), (eNil), (tt));
+      SameBagNilCons . y:Entry, ys:Entries |- sameBagEntries((eNil), (eCons y ys), (ff));
+      SameBagCons . x:Entry, xs:Entries, ys:Entries, r:EntriesRemoveRes, out:Bool |
+        removeBagEntry(x, ys, r), sameBagStep(r, xs, out)
+        |- sameBagEntries((eCons x xs), ys, out);
+      SameBagStepNone . xs:Entries |- sameBagStep((remNone), xs, (ff));
+      SameBagStepSome . zs:Entries, xs:Entries, out:Bool |
+        sameBagEntries(xs, zs, out) |- sameBagStep((remSome zs), xs, out);
+
+      -- ── Store & space operations ────────────────────────────────────────
+      ReadSpaceSelf . self:Entries, nxt:Z, sps:Spaces |-
+        readSpace((store self nxt sps), (zZero), (entSome self));
+      ReadSpaceOther . self:Entries, nxt:Z, sps:Spaces, id:Z, out:EntriesOpt |
+        [Z] id /= (zZero), readSpaceList(sps, id, out)
+        |- readSpace((store self nxt sps), id, out);
+
+      ReadSpaceListNil . id:Z |- readSpaceList((sNil), id, (entNone));
+      ReadSpaceListHit . id:Z, es:Entries, rest:Spaces |-
+        readSpaceList((sCons id es rest), id, (entSome es));
+      ReadSpaceListMiss . k:Z, es:Entries, rest:Spaces, id:Z, out:EntriesOpt |
+        [Z] k /= id, readSpaceList(rest, id, out)
+        |- readSpaceList((sCons k es rest), id, out);
+
+      WriteSpaceSelf . self:Entries, nxt:Z, sps:Spaces, es:Entries |-
+        writeSpace((store self nxt sps), (zZero), es, (store es nxt sps));
+      WriteSpaceOther . self:Entries, nxt:Z, sps:Spaces, id:Z, es:Entries, sps2:Spaces |
+        [Z] id /= (zZero), writeSpaceList(sps, id, es, sps2)
+        |- writeSpace((store self nxt sps), id, es, (store self nxt sps2));
+
+      WriteSpaceListNil . id:Z, es:Entries |-
+        writeSpaceList((sNil), id, es, (sCons id es (sNil)));
+      WriteSpaceListHit . id:Z, old:Entries, rest:Spaces, es:Entries |-
+        writeSpaceList((sCons id old rest), id, es, (sCons id es rest));
+      WriteSpaceListMiss . k:Z, old:Entries, rest:Spaces, id:Z, es:Entries, rest2:Spaces |
+        [Z] k /= id, writeSpaceList(rest, id, es, rest2)
+        |- writeSpaceList((sCons k old rest), id, es, (sCons k old rest2));
+
+      AllocSpace . self:Entries, nxt:Z, sps:Spaces, nxt1:Z |
+        zAdd(nxt, (zPos (Odd (Zero))), nxt1)
+        |- allocSpace((store self nxt sps), nxt, (store self nxt1 (sCons nxt (eNil) sps)));
+
+      AddAtomToSpace . st:Store, id:Z, e:Entry, found:EntriesOpt, st2:Store |
+        readSpace(st, id, found), addAtomStep(found, st, id, e, st2)
+        |- addAtomToSpace(st, id, e, st2);
+      AddAtomStepNone . st:Store, id:Z, e:Entry |- addAtomStep((entNone), st, id, e, st);
+      AddAtomStepSome . es:Entries, st:Store, id:Z, e:Entry, es2:Entries, st2:Store |
+        appendEntry(es, e, es2), writeSpace(st, id, es2, st2)
+        |- addAtomStep((entSome es), st, id, e, st2);
+
+      RemAtomFromSpace . st:Store, id:Z, e:Entry, found:EntriesOpt, st2:Store |
+        readSpace(st, id, found), removeAtomStep(found, st, id, e, st2)
+        |- removeAtomFromSpace(st, id, e, st2);
+      RemAtomStepNone . st:Store, id:Z, e:Entry |- removeAtomStep((entNone), st, id, e, st);
+      RemAtomStepSome . es:Entries, st:Store, id:Z, e:Entry, es2:Entries, st2:Store |
+        removeOneEntry(e, es, es2), writeSpace(st, id, es2, st2)
+        |- removeAtomStep((entSome es), st, id, e, st2);
+
+      GetSpaceEntries . st:Store, id:Z, found:EntriesOpt, es:Entries |
+        readSpace(st, id, found), getSpaceEntriesStep(found, es)
+        |- getSpaceEntries(st, id, es);
+      GetSpaceEntriesNone . |- getSpaceEntriesStep((entNone), (eNil));
+      GetSpaceEntriesSome . es:Entries |- getSpaceEntriesStep((entSome es), es);
+
+      AppendPrintOut . st:Store, out:Answers, a:Answer, out2:Answers |
+        appendAnswers(out, (ansCons a (ansNil)), out2)
+        |- appendPrintOut((world st out), a, (world st out2));
+
+      -- ── Read-time `&self` resolution ────────────────────────────────────
+      AsReadSelf . |- asReadAtom((sym (nSelf)), (val (vSpace (zZero))));
+      AsReadSym . n:Name | [Name] n /= (nSelf) |- asReadAtom((sym n), (sym n));
+      AsReadVar . v:Var |- asReadAtom((var v), (var v));
+      AsReadVal . k:Value |- asReadAtom((val k), (val k));
+      AsReadExpr . xs:Atoms, ys:Atoms | asReadAtoms(xs, ys) |- asReadAtom((expr xs), (expr ys));
+      AsReadCons . h:Atom, t:Atom, h2:Atom, t2:Atom |
+        asReadAtom(h, h2), asReadAtom(t, t2) |- asReadAtom((consCell h t), (consCell h2 t2));
+      AsReadLit . a:Atom, a2:Atom | asReadAtom(a, a2) |- asReadAtom((aLit a), (aLit a2));
+
+      AsReadAtomsNil . |- asReadAtoms((aNil), (aNil));
+      AsReadAtomsCons . x:Atom, xs:Atoms, y:Atom, ys:Atoms |
+        asReadAtom(x, y), asReadAtoms(xs, ys) |- asReadAtoms((aCons x xs), (aCons y ys));
+
+      AsReadEntryItem . a:Atom, a2:Atom | asReadAtom(a, a2) |- asReadEntry((item a), (item a2));
+      AsReadEntryBind . e:Var -> Entry, e2:Var -> Entry |
+        fresh z:Var in { asReadEntry(?e[z], ?e2[z]) }
+        |- asReadEntry((itemBind ^z.?e[z]), (itemBind ^z.?e2[z]));
+
+      AsReadEntriesNil . |- asReadEntries((eNil), (eNil));
+      AsReadEntriesCons . e:Entry, es:Entries, e2:Entry, es2:Entries |
+        asReadEntry(e, e2), asReadEntries(es, es2)
+        |- asReadEntries((eCons e es), (eCons e2 es2));
+
+      AsReadBodyAtom . a:Atom, a2:Atom | asReadAtom(a, a2) |- asReadBody((body a), (body a2));
+      AsReadBodyFresh . b:Var -> Body, b2:Var -> Body |
+        fresh y:Var in { asReadBody(?b[y], ?b2[y]) }
+        |- asReadBody((bodyFresh ^y.?b[y]), (bodyFresh ^y.?b2[y]));
+
+      -- ── Write-time nominal closure: Atom -> closed Entry ────────────────
+      VarInListNil . v:Var |- varInList((vlNil), v, (ff));
+      VarInListHit . v:Var, rest:VarList |- varInList((vlCons v rest), v, (tt));
+      VarInListMiss . w:Var, rest:VarList, v:Var, r:Bool |
+        [Var] w /= v, varInList(rest, v, r) |- varInList((vlCons w rest), v, r);
+
+      FvPickBound . v:Var |- findFreeVarPick((tt), v, (fvNone));
+      FvPickFree . v:Var |- findFreeVarPick((ff), v, (fvSome v));
+
+      FvSym . bound:VarList, n:Name |- findFreeVar(bound, (sym n), (fvNone));
+      FvVal . bound:VarList, k:Value |- findFreeVar(bound, (val k), (fvNone));
+      FvBinder . bound:VarList, b:Atom | binderVar(b) |- findFreeVar(bound, b, (fvNone));
+      FvVar . bound:VarList, v:Var, seen:Bool, out:FreeVarRes |
+        varInList(bound, v, seen), findFreeVarPick(seen, v, out)
+        |- findFreeVar(bound, (var v), out);
+      FvExpr . bound:VarList, xs:Atoms, out:FreeVarRes |
+        findFreeVarList(bound, xs, out) |- findFreeVar(bound, (expr xs), out);
+      FvCons . bound:VarList, h:Atom, t:Atom, f1:FreeVarRes, out:FreeVarRes |
+        findFreeVar(bound, h, f1), findFreeVarNext(f1, bound, t, out)
+        |- findFreeVar(bound, (consCell h t), out);
+      FvLit . bound:VarList, a:Atom, out:FreeVarRes |
+        findFreeVar(bound, a, out) |- findFreeVar(bound, (aLit a), out);
+
+      FvNextSome . v:Var, bound:VarList, a:Atom |- findFreeVarNext((fvSome v), bound, a, (fvSome v));
+      FvNextNone . bound:VarList, a:Atom, out:FreeVarRes |
+        findFreeVar(bound, a, out) |- findFreeVarNext((fvNone), bound, a, out);
+
+      FvListNil . bound:VarList |- findFreeVarList(bound, (aNil), (fvNone));
+      FvListCons . bound:VarList, x:Atom, xs:Atoms, f1:FreeVarRes, out:FreeVarRes |
+        findFreeVar(bound, x, f1), findFreeVarListNext(f1, bound, xs, out)
+        |- findFreeVarList(bound, (aCons x xs), out);
+      FvListNextSome . v:Var, bound:VarList, xs:Atoms |-
+        findFreeVarListNext((fvSome v), bound, xs, (fvSome v));
+      FvListNextNone . bound:VarList, xs:Atoms, out:FreeVarRes |
+        findFreeVarList(bound, xs, out) |- findFreeVarListNext((fvNone), bound, xs, out);
+
+      CloseAtomToEntry . a:Atom, out:Entry |
+        closeAtomIn((vlNil), a, out) |- closeAtomToEntry(a, out);
+      CloseAtomIn . bound:VarList, a:Atom, fv:FreeVarRes, out:Entry |
+        findFreeVar(bound, a, fv), closeAtomStep(fv, bound, a, out)
+        |- closeAtomIn(bound, a, out);
+      CloseAtomNone . bound:VarList, a:Atom |-
+        closeAtomStep((fvNone), bound, a, (item a));
+      CloseAtomSome . v:Var, bound:VarList, a:Atom, a2:Var -> Atom, e:Var -> Entry |
+        fresh z:Var in {
+          substVarAtom(v, (var z), a, ?a2[z]),
+          closeAtomIn((vlCons z bound), ?a2[z], ?e[z])
+        }
+        |- closeAtomStep((fvSome v), bound, a, (itemBind ^z.?e[z]));
+
+      -- ── Deterministic 2-rule nu-GC closures ─────────────────────────────
+      CloseAnsDrop . xs:Answers |- closeAnswers(^y.xs, xs);
+      CloseAnsKeep . a:Var -> Answer, rest:Var -> Answers, a2:Answer, rest2:Answers |
+        fresh u:Var in { fresh v:Var in { [Answers] (ansCons ?a[u] ?rest[u]) /= (ansCons ?a[v] ?rest[v]) } },
+        closeFresh(^y.?a[y], a2), closeAnswers(^y.?rest[y], rest2)
+        |- closeAnswers(^y.(ansCons ?a[y] ?rest[y]), (ansCons a2 rest2));
+
+      CloseWorld . st:Store, out:Var -> Answers, out2:Answers |
+        closeAnswers(^y.?out[y], out2)
+        |- closeWorld(^y.(world st ?out[y]), (world st out2));
+
+      ClosePairDrop . p:Pair |- closePair(^y.p, p);
+      ClosePairKeep . f:Var -> Pair |
+        fresh u:Var in { fresh v:Var in { [Pair] ?f[u] /= ?f[v] } }
+        |- closePair(^y.?f[y], (pFresh ^y.?f[y]));
+
+      ClosePairsDrop . ps:Pairs |- closePairs(^y.ps, ps);
+      ClosePairsKeep . p:Var -> Pair, rest:Var -> Pairs, p2:Pair, rest2:Pairs |
+        fresh u:Var in { fresh v:Var in { [Pairs] (pCons ?p[u] ?rest[u]) /= (pCons ?p[v] ?rest[v]) } },
+        closePair(^y.?p[y], p2), closePairs(^y.?rest[y], rest2)
+        |- closePairs(^y.(pCons ?p[y] ?rest[y]), (pCons p2 rest2));
+
+      CloseEvalRes . w:Var -> World, ps:Var -> Pairs, w2:World, ps2:Pairs |
+        closeWorld(^y.?w[y], w2), closePairs(^y.?ps[y], ps2)
+        |- closeEvalRes(^y.(evalRes ?w[y] ?ps[y]), (evalRes w2 ps2));
+
+      CloseArgItemDrop . it:ArgItem |- closeArgItem(^y.it, it);
+      CloseArgItemKeep . f:Var -> ArgItem |
+        fresh u:Var in { fresh v:Var in { [ArgItem] ?f[u] /= ?f[v] } }
+        |- closeArgItem(^y.?f[y], (arFresh ^y.?f[y]));
+
+      CloseArgItemsDrop . xs:ArgItems |- closeArgItems(^y.xs, xs);
+      CloseArgItemsKeep . it:Var -> ArgItem, rest:Var -> ArgItems, it2:ArgItem, rest2:ArgItems |
+        fresh u:Var in { fresh v:Var in { [ArgItems] (arCons ?it[u] ?rest[u]) /= (arCons ?it[v] ?rest[v]) } },
+        closeArgItem(^y.?it[y], it2), closeArgItems(^y.?rest[y], rest2)
+        |- closeArgItems(^y.(arCons ?it[y] ?rest[y]), (arCons it2 rest2));
+
+      CloseArgRes . w:Var -> World, xs:Var -> ArgItems, w2:World, xs2:ArgItems |
+        closeWorld(^y.?w[y], w2), closeArgItems(^y.?xs[y], xs2)
+        |- closeArgRes(^y.(argRes ?w[y] ?xs[y]), (argRes w2 xs2));
+
+      CloseAcDrop . ac:ArgsChecked |- closeArgsChecked(^y.ac, ac);
+      CloseAcKeep . f:Var -> ArgsChecked |
+        fresh u:Var in { fresh v:Var in { [ArgsChecked] ?f[u] /= ?f[v] } }
+        |- closeArgsChecked(^y.?f[y], (acFresh ^y.?f[y]));
+
+      CloseChkDrop . c:Checked |- closeChecked(^y.c, c);
+      CloseChkKeep . f:Var -> Checked |
+        fresh u:Var in { fresh v:Var in { [Checked] ?f[u] /= ?f[v] } }
+        |- closeChecked(^y.?f[y], (chkFresh ^y.?f[y]));
+
+      CloseCfDrop . cf:CheckedFunc |- closeCheckedFunc(^y.cf, cf);
+      CloseCfKeep . f:Var -> CheckedFunc |
+        fresh u:Var in { fresh v:Var in { [CheckedFunc] ?f[u] /= ?f[v] } }
+        |- closeCheckedFunc(^y.?f[y], (cfFresh ^y.?f[y]));
+
+      CloseTiDrop . it:TypeItem |- closeTypeItem(^y.it, it);
+      CloseTiKeep . f:Var -> TypeItem |
+        fresh u:Var in { fresh v:Var in { [TypeItem] ?f[u] /= ?f[v] } }
+        |- closeTypeItem(^y.?f[y], (tiBadFresh ^y.?f[y]));
+
+      CloseTisDrop . xs:TypeItems |- closeTypeItems(^y.xs, xs);
+      CloseTisKeep . it:Var -> TypeItem, rest:Var -> TypeItems, it2:TypeItem, rest2:TypeItems |
+        fresh u:Var in { fresh v:Var in { [TypeItems] (tiCons ?it[u] ?rest[u]) /= (tiCons ?it[v] ?rest[v]) } },
+        closeTypeItem(^y.?it[y], it2), closeTypeItems(^y.?rest[y], rest2)
+        |- closeTypeItems(^y.(tiCons ?it[y] ?rest[y]), (tiCons it2 rest2));
+
+      -- ── Predicates, metatypes, and classification ───────────────────────
+      IsEmptySymHit . |- isEmptyAtom((sym (nEmptySym)), (tt));
+      IsEmptySymMiss . n:Name | [Name] n /= (nEmptySym) |- isEmptyAtom((sym n), (ff));
+      IsEmptyVar . v:Var |- isEmptyAtom((var v), (ff));
+      IsEmptyVal . k:Value |- isEmptyAtom((val k), (ff));
+      IsEmptyExpr . xs:Atoms |- isEmptyAtom((expr xs), (ff));
+      IsEmptyCons . h:Atom, t:Atom |- isEmptyAtom((consCell h t), (ff));
+      IsEmptyLit . a:Atom |- isEmptyAtom((aLit a), (ff));
+
+      IsErrSym . n:Name |- isErrorAtom((sym n), (ff));
+      IsErrVar . v:Var |- isErrorAtom((var v), (ff));
+      IsErrVal . k:Value |- isErrorAtom((val k), (ff));
+      IsErrExprNil . |- isErrorAtom((expr (aNil)), (ff));
+      IsErrExprHit . xs:Atoms |- isErrorAtom((expr (aCons (sym (nError)) xs)), (tt));
+      IsErrExprMiss . x:Atom, xs:Atoms | [Atom] x /= (sym (nError)) |- isErrorAtom((expr (aCons x xs)), (ff));
+      IsErrCons . h:Atom, t:Atom |- isErrorAtom((consCell h t), (ff));
+      IsErrLit . a:Atom |- isErrorAtom((aLit a), (ff));
+
+      IsOpenYes . r:OpenReason |- isOpenValue((vOpen r), (tt));
+      IsOpenInt . z:Z |- isOpenValue((vInt z), (ff));
+      IsOpenStr . t:Text |- isOpenValue((vStr t), (ff));
+      IsOpenBool . b:Bool |- isOpenValue((vBool b), (ff));
+      IsOpenSpace . id:Z |- isOpenValue((vSpace id), (ff));
+      IsOpenOpaque . t:Text |- isOpenValue((vOpaque t), (ff));
+
+      IsEoeEmpty . |- isEmptyOrError((sym (nEmptySym)), (tt));
+      IsEoeSym . n:Name | [Name] n /= (nEmptySym) |- isEmptyOrError((sym n), (ff));
+      IsEoeVar . v:Var |- isEmptyOrError((var v), (ff));
+      IsEoeVal . k:Value, r:Bool | isOpenValue(k, r) |- isEmptyOrError((val k), r);
+      IsEoeExprNil . |- isEmptyOrError((expr (aNil)), (ff));
+      IsEoeExprErr . xs:Atoms |- isEmptyOrError((expr (aCons (sym (nError)) xs)), (tt));
+      IsEoeExprOther . x:Atom, xs:Atoms | [Atom] x /= (sym (nError)) |- isEmptyOrError((expr (aCons x xs)), (ff));
+      IsEoeCons . h:Atom, t:Atom |- isEmptyOrError((consCell h t), (ff));
+      IsEoeLit . a:Atom |- isEmptyOrError((aLit a), (ff));
+
+      IsEmptyPairVal . a:Atom, b:Bindings, r:Bool | isEmptyAtom(a, r) |- isEmptyPair((pPair a b), r);
+      IsEmptyPairFresh . f:Var -> Pair, r:Bool |
+        fresh y:Var in { isEmptyPair(?f[y], r) } |- isEmptyPair((pFresh ^y.?f[y]), r);
+
+      IsErrPairVal . a:Atom, b:Bindings, r:Bool | isErrorAtom(a, r) |- isErrorPair((pPair a b), r);
+      IsErrPairFresh . f:Var -> Pair, r:Bool |
+        fresh y:Var in { isErrorPair(?f[y], r) } |- isErrorPair((pFresh ^y.?f[y]), r);
+
+      MetaSym . n:Name |- metaType((sym n), (nSymbol));
+      MetaVar . v:Var |- metaType((var v), (nVariable));
+      MetaVal . k:Value |- metaType((val k), (nGrounded));
+      MetaExpr . xs:Atoms |- metaType((expr xs), (nExpression));
+      MetaCons . h:Atom, t:Atom |- metaType((consCell h t), (nExpression));
+      MetaLit . a:Atom, m:Name | metaType(a, m) |- metaType((aLit a), m);
+
+      PassesVar . t:Atom |- passes((nVariable), t, (tt));
+      PassesAtom . m:Name | [Name] m /= (nVariable) |- passes(m, (sym (nAtom)), (tt));
+      PassesSame . m:Name | [Name] m /= (nVariable), [Name] m /= (nAtom) |- passes(m, (sym m), (tt));
+      PassesOther . m:Name, t:Atom |
+        [Name] m /= (nVariable), [Atom] t /= (sym (nAtom)), [Atom] t /= (sym m)
+        |- passes(m, t, (ff));
+
+      ChangedErrSame . a:Atom |- changedError(a, a, (ff));
+      ChangedErrOther . h:Atom, a:Atom, r:Bool |
+        [Atom] h /= a, isEmptyOrError(h, r) |- changedError(h, a, r);
+
+      WithoutEmptyNil . |- withoutEmptyPairs((pNil), (pNil));
+      WithoutEmptyCons . p:Pair, ps:Pairs, e:Bool, out:Pairs |
+        isEmptyPair(p, e), withoutEmptyStep(e, p, ps, out)
+        |- withoutEmptyPairs((pCons p ps), out);
+      WithoutEmptyDrop . p:Pair, ps:Pairs, out:Pairs |
+        withoutEmptyPairs(ps, out) |- withoutEmptyStep((tt), p, ps, out);
+      WithoutEmptyKeep . p:Pair, ps:Pairs, out:Pairs |
+        withoutEmptyPairs(ps, out) |- withoutEmptyStep((ff), p, ps, (pCons p out));
+
+      SuccessPairsNil . |- successPairs((pNil), (pNil));
+      SuccessPairsCons . p:Pair, ps:Pairs, e:Bool, out:Pairs |
+        isErrorPair(p, e), successStep(e, p, ps, out)
+        |- successPairs((pCons p ps), out);
+      SuccessDropErr . p:Pair, ps:Pairs, out:Pairs |
+        successPairs(ps, out) |- successStep((tt), p, ps, out);
+      SuccessKeepOk . p:Pair, ps:Pairs, out:Pairs |
+        successPairs(ps, out) |- successStep((ff), p, ps, (pCons p out));
+
+      FilteredOk . s:Pair, ss:Pairs, all:Pairs, b:Bindings |-
+        filteredPairs((pCons s ss), all, b, (pCons s ss));
+      FilteredErr . r:Pair, rs:Pairs, b:Bindings |-
+        filteredPairs((pNil), (pCons r rs), b, (pCons r rs));
+      FilteredEmpty . b:Bindings |-
+        filteredPairs((pNil), (pNil), b, (pCons (pPair (sym (nEmptySym)) b) (pNil)));
+
+      IsAnyUndef . |- isAnyType((sym (nUndefined)), (tt));
+      IsAnyAtom . |- isAnyType((sym (nAtom)), (tt));
+      IsAnyOther . t:Atom |
+        [Atom] t /= (sym (nUndefined)), [Atom] t /= (sym (nAtom))
+        |- isAnyType(t, (ff));
+
+      IsFnAtomYes . t:Atom, us:Atoms |- isFunctionTypeAtom((expr (aCons (sym (nArrow)) (aCons t us))), (tt));
+      IsFnAtomNil . |- isFunctionTypeAtom((expr (aNil)), (ff));
+      IsFnAtomOne . x:Atom |- isFunctionTypeAtom((expr (aCons x (aNil))), (ff));
+      IsFnAtomOtherHead . x:Atom, y:Atom, ys:Atoms |
+        [Atom] x /= (sym (nArrow)) |- isFunctionTypeAtom((expr (aCons x (aCons y ys))), (ff));
+      IsFnAtomNonExpr . a:Atom | nonExpr(a) |- isFunctionTypeAtom(a, (ff));
+
+      IsFnEntryItem . a:Atom, r:Bool | isFunctionTypeAtom(a, r) |- isFunctionTypeEntry((item a), r);
+      IsFnEntryBind . e:Var -> Entry, r:Bool |
+        fresh z:Var in { isFunctionTypeEntry(?e[z], r) }
+        |- isFunctionTypeEntry((itemBind ^z.?e[z]), r);
+
+      PartsLast . t:Atom |- partsOf((aCons t (aNil)), (parts (aNil) t));
+      PartsMore . t:Atom, u:Atom, us:Atoms, p:Parts, q:Parts |
+        partsOf((aCons u us), p), withInput(t, p, q)
+        |- partsOf((aCons t (aCons u us)), q);
+      WithInput . t:Atom, us:Atoms, r:Atom |- withInput(t, (parts us r), (parts (aCons t us) r));
+
+      RetTypeExpr . |- returnType((sym (nExpression)), (sym (nUndefined)));
+      RetTypeOther . t:Atom | [Atom] t /= (sym (nExpression)) |- returnType(t, t);
+
+      NkInt . z:Z |- numberKind((val (vInt z)), (nkInt));
+      NkOpaque . t:Text |- numberKind((val (vOpaque t)), (nkOpaque));
+      NkStr . t:Text |- numberKind((val (vStr t)), (nkOther));
+      NkBool . b:Bool |- numberKind((val (vBool b)), (nkOther));
+      NkSpace . id:Z |- numberKind((val (vSpace id)), (nkOther));
+      NkOpen . r:OpenReason |- numberKind((val (vOpen r)), (nkOther));
+      NkSym . n:Name |- numberKind((sym n), (nkOther));
+      NkVar . v:Var |- numberKind((var v), (nkOther));
+      NkExpr . xs:Atoms |- numberKind((expr xs), (nkOther));
+      NkCons . h:Atom, t:Atom |- numberKind((consCell h t), (nkOther));
+      NkLit . a:Atom |- numberKind((aLit a), (nkOther));
+
+      -- O(1) CallKind dispatch on Name
+      CkUnify . |- callKind((nUnify), (ckControl));
+      CkCollapse . |- callKind((nCollapse), (ckControl));
+      CkCase . |- callKind((nCase), (ckControl));
+      CkChain . |- callKind((nChain), (ckControl));
+      CkEval . |- callKind((nEval), (ckControl));
+      CkEvalc . |- callKind((nEvalc), (ckControl));
+      CkAssertEq . |- callKind((nAssertEqual), (ckControl));
+      CkAssertEqRes . |- callKind((nAssertEqualToResult), (ckControl));
+
+      CkSuperpose . |- callKind((nSuperpose), (ckNative));
+      CkQuote . |- callKind((nQuote), (ckNative));
+      CkLetStar . |- callKind((nLetStar), (ckNative));
+      CkMatch . |- callKind((nMatch), (ckNative));
+      CkAdd . |- callKind((nAdd), (ckNative));
+      CkSub . |- callKind((nSub), (ckNative));
+      CkMul . |- callKind((nMul), (ckNative));
+      CkDiv . |- callKind((nDiv), (ckNative));
+      CkMod . |- callKind((nMod), (ckNative));
+      CkLt . |- callKind((nLt), (ckNative));
+      CkLe . |- callKind((nLe), (ckNative));
+      CkGt . |- callKind((nGt), (ckNative));
+      CkGe . |- callKind((nGe), (ckNative));
+      CkEq . |- callKind((nEq), (ckNative));
+      CkNot . |- callKind((nNot), (ckNative));
+      CkAnd . |- callKind((nAnd), (ckNative));
+      CkOr . |- callKind((nOr), (ckNative));
+      CkConsAtom . |- callKind((nConsAtom), (ckNative));
+      CkDeconsAtom . |- callKind((nDeconsAtom), (ckNative));
+      CkCarAtom . |- callKind((nCarAtom), (ckNative));
+      CkCdrAtom . |- callKind((nCdrAtom), (ckNative));
+      CkSizeAtom . |- callKind((nSizeAtom), (ckNative));
+      CkGetMetatype . |- callKind((nGetMetatype), (ckNative));
+      CkGetType . |- callKind((nGetType), (ckNative));
+      CkGetTypeSpace . |- callKind((nGetTypeSpace), (ckNative));
+      CkNewSpace . |- callKind((nNewSpace), (ckNative));
+      CkAddAtom . |- callKind((nAddAtom), (ckNative));
+      CkRemoveAtom . |- callKind((nRemoveAtom), (ckNative));
+      CkGetAtoms . |- callKind((nGetAtoms), (ckNative));
+      CkPrintln . |- callKind((nPrintln), (ckNative));
+
+      CkUser . t:Text |- callKind((uName t), (ckEq));
+      CkEmptySym . |- callKind((nEmptySym), (ckEq));
+      CkError . |- callKind((nError), (ckEq));
+      CkNotReducible . |- callKind((nNotReducible), (ckEq));
+      CkErrorType . |- callKind((nErrorType), (ckEq));
+      CkBadType . |- callKind((nBadType), (ckEq));
+      CkBadArgType . |- callKind((nBadArgType), (ckEq));
+      CkIncorrectNumArgs . |- callKind((nIncorrectNumArgs), (ckEq));
+      CkDivisionByZero . |- callKind((nDivisionByZero), (ckEq));
+      CkAtom . |- callKind((nAtom), (ckEq));
+      CkSymbol . |- callKind((nSymbol), (ckEq));
+      CkVariable . |- callKind((nVariable), (ckEq));
+      CkExpression . |- callKind((nExpression), (ckEq));
+      CkGrounded . |- callKind((nGrounded), (ckEq));
+      CkNumber . |- callKind((nNumber), (ckEq));
+      CkString . |- callKind((nString), (ckEq));
+      CkBool . |- callKind((nBool), (ckEq));
+      CkSpaceType . |- callKind((nSpaceType), (ckEq));
+      CkUndefined . |- callKind((nUndefined), (ckEq));
+      CkEqDef . |- callKind((nEqDef), (ckEq));
+      CkColon . |- callKind((nColon), (ckEq));
+      CkArrow . |- callKind((nArrow), (ckEq));
+      CkSelf . |- callKind((nSelf), (ckEq));
+      CkIf . |- callKind((nIf), (ckEq));
+      CkLet . |- callKind((nLet), (ckEq));
+      CkEmpty . |- callKind((nEmpty), (ckEq));
+      CkUnquote . |- callKind((nUnquote), (ckEq));
+      CkFirstFromPair . |- callKind((nFirstFromPair), (ckEq));
+
+      -- ── HE bound-variable elimination (no aLit wrapping) ────────────────
+      ElimHeMrNone . z:Var |- elimHeMatchRes(z, (mrNone), (mrNone));
+      ElimHeMrFresh . z:Var, f:Var -> MatchRes, f2:Var -> MatchRes |
+        fresh y:Var in { elimHeMatchRes(z, ?f[y], ?f2[y]) }
+        |- elimHeMatchRes(z, (mrFresh ^y.?f[y]), (mrFresh ^y.?f2[y]));
+      ElimHeMrOk . z:Var, b:Bindings, bd:Body, lu:LookupRes, out:MatchRes |
+        lookupVar(b, z, lu), elimHeMatchOk(lu, z, b, bd, out)
+        |- elimHeMatchRes(z, (mrOk b bd), out);
+      ElimHeMrOkNone . z:Var, b:Bindings, bd:Body |-
+        elimHeMatchOk((luNone), z, b, bd, (mrOk b bd));
+      ElimHeMrOkSome . a:Atom, z:Var, b:Bindings, bd:Body, valD:Atom, b2:Bindings, bd2:Body |
+        derefAtom(b, a, valD), elimVarBindings(z, valD, b, b2), substVarBody(z, valD, bd, bd2)
+        |- elimHeMatchOk((luSome a), z, b, bd, (mrOk b2 bd2));
+
+      HeMatchEqItem . a:Atom, call:Atom, b:Bindings, out:MatchRes |
+        heMatchEqAtom(a, call, b, out) |- heMatchEqEntry((item a), call, b, out);
+      HeMatchEqBind . e:Var -> Entry, call:Atom, b:Bindings,
+          r:Var -> MatchRes, r2:Var -> MatchRes, out:MatchRes |
+        fresh z:Var in {
+          heMatchEqEntry(?e[z], call, b, ?r[z]),
+          elimHeMatchRes(z, ?r[z], ?r2[z])
+        },
+        closeMatchRes(^z.?r2[z], out)
+        |- heMatchEqEntry((itemBind ^z.?e[z]), call, b, out);
+
+      HeMatchEqHit . lhs:Atom, rhs:Atom, call:Atom, b:Bindings, mb:MaybeBindings, out:MatchRes |
+        unify(lhs, call, b, mb), mkMatchRes(mb, (body rhs), out)
+        |- heMatchEqAtom((expr (aCons (sym (nEqDef)) (aCons lhs (aCons rhs (aNil))))), call, b, out);
+
+      OpOpenWalk . b:Bindings, call:Atom, c1:Atom, out:Bool |
+        walk(b, call, c1), operationIsOpenWalked(b, c1, out)
+        |- operationIsOpen(b, call, out);
+      OpOpenExpr . b:Bindings, h:Atom, args:Atoms, h1:Atom, out:Bool |
+        walk(b, h, h1), operationHeadIsOpen(b, h1, out)
+        |- operationIsOpenWalked(b, (expr (aCons h args)), out);
+      OpOpenNil . b:Bindings |- operationIsOpenWalked(b, (expr (aNil)), (ff));
+      OpOpenNonExpr . b:Bindings, a:Atom | nonExpr(a) |- operationIsOpenWalked(b, a, (ff));
+
+      OpHeadOpenVar . b:Bindings, v:Var |- operationHeadIsOpen(b, (var v), (tt));
+      OpHeadOpenExpr . b:Bindings, h:Atom, args:Atoms, h1:Atom, out:Bool |
+        walk(b, h, h1), operationHeadIsOpen(b, h1, out)
+        |- operationHeadIsOpen(b, (expr (aCons h args)), out);
+      OpHeadOpenNil . b:Bindings |- operationHeadIsOpen(b, (expr (aNil)), (ff));
+      OpHeadOpenOther . b:Bindings, a:Atom, tg:AtomTag |
+        atomTag(a, tg), [AtomTag] tg /= (tgVar), [AtomTag] tg /= (tgExpr)
+        |- operationHeadIsOpen(b, a, (ff));
+      HeMatchEqExprNil . call:Atom, b:Bindings |- heMatchEqAtom((expr (aNil)), call, b, (mrNone));
+      HeMatchEqExprOne . x:Atom, call:Atom, b:Bindings |- heMatchEqAtom((expr (aCons x (aNil))), call, b, (mrNone));
+      HeMatchEqExprTwo . x:Atom, y:Atom, call:Atom, b:Bindings |-
+        heMatchEqAtom((expr (aCons x (aCons y (aNil)))), call, b, (mrNone));
+      HeMatchEqExprLong . x:Atom, y:Atom, z:Atom, w:Atom, xs:Atoms, call:Atom, b:Bindings |-
+        heMatchEqAtom((expr (aCons x (aCons y (aCons z (aCons w xs))))), call, b, (mrNone));
+      HeMatchEqExprOtherHead . h:Atom, lhs:Atom, rhs:Atom, call:Atom, b:Bindings |
+        [Atom] h /= (sym (nEqDef))
+        |- heMatchEqAtom((expr (aCons h (aCons lhs (aCons rhs (aNil))))), call, b, (mrNone));
+      HeMatchEqNonExpr . a:Atom, call:Atom, b:Bindings | nonExpr(a) |- heMatchEqAtom(a, call, b, (mrNone));
+
+      HeMatchTmplItem . a:Atom, pat:Atom, tmpl:Atom, b:Bindings, mb:MaybeBindings, out:MatchRes |
+        unify(a, pat, b, mb), mkMatchRes(mb, (body tmpl), out)
+        |- heMatchTemplate((item a), pat, tmpl, b, out);
+      HeMatchTmplBind . e:Var -> Entry, pat:Atom, tmpl:Atom, b:Bindings,
+          r:Var -> MatchRes, r2:Var -> MatchRes, out:MatchRes |
+        fresh z:Var in {
+          heMatchTemplate(?e[z], pat, tmpl, b, ?r[z]),
+          elimHeMatchRes(z, ?r[z], ?r2[z])
+        },
+        closeMatchRes(^z.?r2[z], out)
+        |- heMatchTemplate((itemBind ^z.?e[z]), pat, tmpl, b, out);
+
+      HeMatchTyItem . a:Atom, target:Atom, b:Bindings, out:MatchRes |
+        heMatchTypingAtom(a, target, b, out) |- heMatchTyping((item a), target, b, out);
+      HeMatchTyBind . e:Var -> Entry, target:Atom, b:Bindings,
+          r:Var -> MatchRes, r2:Var -> MatchRes, out:MatchRes |
+        fresh z:Var in {
+          heMatchTyping(?e[z], target, b, ?r[z]),
+          elimHeMatchRes(z, ?r[z], ?r2[z])
+        },
+        closeMatchRes(^z.?r2[z], out)
+        |- heMatchTyping((itemBind ^z.?e[z]), target, b, out);
+
+      HeMatchTyHit . subj:Atom, ty:Atom, target:Atom, b:Bindings, mb:MaybeBindings, out:MatchRes |
+        unify(subj, target, b, mb), mkMatchRes(mb, (body ty), out)
+        |- heMatchTypingAtom((expr (aCons (sym (nColon)) (aCons subj (aCons ty (aNil))))), target, b, out);
+      HeMatchTyExprNil . target:Atom, b:Bindings |- heMatchTypingAtom((expr (aNil)), target, b, (mrNone));
+      HeMatchTyExprOne . x:Atom, target:Atom, b:Bindings |- heMatchTypingAtom((expr (aCons x (aNil))), target, b, (mrNone));
+      HeMatchTyExprTwo . x:Atom, y:Atom, target:Atom, b:Bindings |-
+        heMatchTypingAtom((expr (aCons x (aCons y (aNil)))), target, b, (mrNone));
+      HeMatchTyExprLong . x:Atom, y:Atom, z:Atom, w:Atom, xs:Atoms, target:Atom, b:Bindings |-
+        heMatchTypingAtom((expr (aCons x (aCons y (aCons z (aCons w xs))))), target, b, (mrNone));
+      HeMatchTyExprOtherHead . h:Atom, subj:Atom, ty:Atom, target:Atom, b:Bindings |
+        [Atom] h /= (sym (nColon))
+        |- heMatchTypingAtom((expr (aCons h (aCons subj (aCons ty (aNil))))), target, b, (mrNone));
+      HeMatchTyNonExpr . a:Atom, target:Atom, b:Bindings | nonExpr(a) |- heMatchTypingAtom(a, target, b, (mrNone));
+
+      MrToTeoNone . |- matchResToTypeEntry((mrNone), (teoNone));
+      MrToTeoOkNil . ty:Atom |- matchResToTypeEntry((mrOk (bNil) (body ty)), (teoSome (item ty)));
+      MrToTeoOkBound . v:Var, a:Atom, rest:Bindings, bd:Body |-
+        matchResToTypeEntry((mrOk (bCons v a rest) bd), (teoNone));
+      MrToTeoFresh . f:Var -> MatchRes, r:Var -> TypeEntryOpt, out:TypeEntryOpt |
+        fresh z:Var in { matchResToTypeEntry(?f[z], ?r[z]) },
+        closeTeo(^z.?r[z], out)
+        |- matchResToTypeEntry((mrFresh ^z.?f[z]), out);
+
+      CloseTeoNone . |- closeTeo(^z.(teoNone), (teoNone));
+      CloseTeoSomeDrop . e:Entry |- closeTeo(^z.(teoSome e), (teoSome e));
+      CloseTeoSomeKeep . f:Var -> Entry |
+        fresh u:Var in { fresh v:Var in { [Entry] ?f[u] /= ?f[v] } }
+        |- closeTeo(^z.(teoSome ?f[z]), (teoSome (itemBind ^z.?f[z])));
+
+      -- ── O(1) Builtin type declarations (exact HE stdlib types) ──────────
+      BtAdd . |- builtinTypes((nAdd), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aNil)))))))) (tiNil)));
+      BtSub . |- builtinTypes((nSub), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aNil)))))))) (tiNil)));
+      BtMul . |- builtinTypes((nMul), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aNil)))))))) (tiNil)));
+      BtDiv . |- builtinTypes((nDiv), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aNil)))))))) (tiNil)));
+      BtMod . |- builtinTypes((nMod), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aNil)))))))) (tiNil)));
+      BtLt . |- builtinTypes((nLt), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aCons (sym (nBool)) (aNil)))))))) (tiNil)));
+      BtLe . |- builtinTypes((nLe), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aCons (sym (nBool)) (aNil)))))))) (tiNil)));
+      BtGt . |- builtinTypes((nGt), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aCons (sym (nBool)) (aNil)))))))) (tiNil)));
+      BtGe . |- builtinTypes((nGe), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nNumber)) (aCons (sym (nNumber)) (aCons (sym (nBool)) (aNil)))))))) (tiNil)));
+      BtEq . |- builtinTypes((nEq), (tiCons (tiType (itemBind ^t.(item (expr (aCons (sym (nArrow)) (aCons (var t) (aCons (var t) (aCons (sym (nBool)) (aNil))))))))) (tiNil)));
+      BtAnd . |- builtinTypes((nAnd), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nBool)) (aCons (sym (nBool)) (aCons (sym (nBool)) (aNil)))))))) (tiNil)));
+      BtOr . |- builtinTypes((nOr), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nBool)) (aCons (sym (nBool)) (aCons (sym (nBool)) (aNil)))))))) (tiNil)));
+      BtNot . |- builtinTypes((nNot), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nBool)) (aCons (sym (nBool)) (aNil))))))) (tiNil)));
+      BtEqDef . |- builtinTypes((nEqDef), (tiCons (tiType (itemBind ^t.(item (expr (aCons (sym (nArrow)) (aCons (var t) (aCons (var t) (aCons (sym (nUndefined)) (aNil))))))))) (tiNil)));
+      BtIf . |- builtinTypes((nIf), (tiCons (tiType (itemBind ^t.(item (expr (aCons (sym (nArrow)) (aCons (sym (nBool)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aCons (var t) (aNil)))))))))) (tiNil)));
+      BtLet . |- builtinTypes((nLet), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nUndefined)) (aCons (sym (nAtom)) (aCons (sym (nUndefined)) (aNil))))))))) (tiNil)));
+      BtLetStar . |- builtinTypes((nLetStar), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nExpression)) (aCons (sym (nAtom)) (aCons (sym (nUndefined)) (aNil)))))))) (tiNil)));
+      BtCase . |- builtinTypes((nCase), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nExpression)) (aCons (sym (nUndefined)) (aNil)))))))) (tiNil)));
+      BtUnify . |- builtinTypes((nUnify), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aCons (sym (nUndefined)) (aNil)))))))))) (tiNil)));
+      BtChain . |- builtinTypes((nChain), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nVariable)) (aCons (sym (nAtom)) (aCons (sym (nUndefined)) (aNil))))))))) (tiNil)));
+      BtSuperpose . |- builtinTypes((nSuperpose), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nExpression)) (aCons (sym (nUndefined)) (aNil))))))) (tiNil)));
+      BtCollapse . |- builtinTypes((nCollapse), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aNil))))))) (tiNil)));
+      BtQuote . |- builtinTypes((nQuote), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aNil))))))) (tiNil)));
+      BtUnquote . |- builtinTypes((nUnquote), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nUndefined)) (aNil))))))) (tiNil)));
+      BtMatch . |- builtinTypes((nMatch), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nSpaceType)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aCons (sym (nUndefined)) (aNil))))))))) (tiNil)));
+      BtEval . |- builtinTypes((nEval), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aNil))))))) (tiNil)));
+      BtEvalc . |- builtinTypes((nEvalc), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nSpaceType)) (aCons (sym (nAtom)) (aNil)))))))) (tiNil)));
+      BtConsAtom . |- builtinTypes((nConsAtom), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nExpression)) (aCons (sym (nAtom)) (aNil)))))))) (tiNil)));
+      BtDeconsAtom . |- builtinTypes((nDeconsAtom), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nExpression)) (aCons (sym (nAtom)) (aNil))))))) (tiNil)));
+      BtCarAtom . |- builtinTypes((nCarAtom), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nExpression)) (aCons (sym (nUndefined)) (aNil))))))) (tiNil)));
+      BtCdrAtom . |- builtinTypes((nCdrAtom), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nExpression)) (aCons (sym (nExpression)) (aNil))))))) (tiNil)));
+      BtSizeAtom . |- builtinTypes((nSizeAtom), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nExpression)) (aCons (sym (nNumber)) (aNil))))))) (tiNil)));
+      BtGetMetatype . |- builtinTypes((nGetMetatype), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aNil))))))) (tiNil)));
+      BtGetType . |- builtinTypes((nGetType), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nUndefined)) (aNil))))))) (tiNil)));
+      BtGetTypeSpace . |- builtinTypes((nGetTypeSpace), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nSpaceType)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aNil)))))))) (tiNil)));
+      BtNewSpace . |- builtinTypes((nNewSpace), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nSpaceType)) (aNil)))))) (tiNil)));
+      BtAddAtom . |- builtinTypes((nAddAtom), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nSpaceType)) (aCons (sym (nAtom)) (aCons (expr (aCons (sym (nArrow)) (aNil))) (aNil)))))))) (tiNil)));
+      BtRemoveAtom . |- builtinTypes((nRemoveAtom), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nSpaceType)) (aCons (sym (nAtom)) (aCons (expr (aCons (sym (nArrow)) (aNil))) (aNil)))))))) (tiNil)));
+      BtGetAtoms . |- builtinTypes((nGetAtoms), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nSpaceType)) (aCons (sym (nAtom)) (aNil))))))) (tiNil)));
+      BtPrintln . |- builtinTypes((nPrintln), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nUndefined)) (aCons (expr (aCons (sym (nArrow)) (aNil))) (aNil))))))) (tiNil)));
+      BtError . |- builtinTypes((nError), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aCons (sym (nErrorType)) (aNil)))))))) (tiNil)));
+      BtAssertEq . |- builtinTypes((nAssertEqual), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aCons (expr (aCons (sym (nArrow)) (aNil))) (aNil)))))))) (tiNil)));
+      BtAssertEqRes . |- builtinTypes((nAssertEqualToResult), (tiCons (tiType (item (expr (aCons (sym (nArrow)) (aCons (sym (nAtom)) (aCons (sym (nAtom)) (aCons (expr (aCons (sym (nArrow)) (aNil))) (aNil)))))))) (tiNil)));
+
+      BtUser . t:Text |- builtinTypes((uName t), (tiNil));
+      BtEmptySym . |- builtinTypes((nEmptySym), (tiNil));
+      BtNotReducible . |- builtinTypes((nNotReducible), (tiNil));
+      BtErrorType . |- builtinTypes((nErrorType), (tiNil));
+      BtBadType . |- builtinTypes((nBadType), (tiNil));
+      BtBadArgType . |- builtinTypes((nBadArgType), (tiNil));
+      BtIncorrectNumArgs . |- builtinTypes((nIncorrectNumArgs), (tiNil));
+      BtDivisionByZero . |- builtinTypes((nDivisionByZero), (tiNil));
+      BtAtom . |- builtinTypes((nAtom), (tiNil));
+      BtSymbol . |- builtinTypes((nSymbol), (tiNil));
+      BtVariable . |- builtinTypes((nVariable), (tiNil));
+      BtExpression . |- builtinTypes((nExpression), (tiNil));
+      BtGrounded . |- builtinTypes((nGrounded), (tiNil));
+      BtNumber . |- builtinTypes((nNumber), (tiNil));
+      BtString . |- builtinTypes((nString), (tiNil));
+      BtBool . |- builtinTypes((nBool), (tiNil));
+      BtSpaceType . |- builtinTypes((nSpaceType), (tiNil));
+      BtUndefined . |- builtinTypes((nUndefined), (tiNil));
+      BtColon . |- builtinTypes((nColon), (tiNil));
+      BtArrow . |- builtinTypes((nArrow), (tiNil));
+      BtSelf . |- builtinTypes((nSelf), (tiNil));
+      BtEmpty . |- builtinTypes((nEmpty), (tiNil));
+      BtFirstFromPair . |- builtinTypes((nFirstFromPair), (tiNil));
+
+      -- ── Grounded & space type lookup ────────────────────────────────────
+      GtInt . z:Z |- groundedTypes((vInt z), (tiCons (tiType (item (sym (nNumber)))) (tiNil)));
+      GtOpaque . t:Text |- groundedTypes((vOpaque t), (tiCons (tiType (item (sym (nNumber)))) (tiNil)));
+      GtStr . t:Text |- groundedTypes((vStr t), (tiCons (tiType (item (sym (nString)))) (tiNil)));
+      GtBool . b:Bool |- groundedTypes((vBool b), (tiCons (tiType (item (sym (nBool)))) (tiNil)));
+      GtSpace . id:Z |- groundedTypes((vSpace id), (tiCons (tiType (item (sym (nSpaceType)))) (tiNil)));
+      GtOpen . r:OpenReason |- groundedTypes((vOpen r), (tiNil));
+
+      AnnotatedNil . a:Atom |- annotatedEntries((eNil), a, (tiNil));
+      AnnotatedCons . e:Entry, es:Entries, a:Atom, mr:MatchRes, teo:TypeEntryOpt, out:TypeItems |
+        heMatchTyping(e, a, (bNil), mr), matchResToTypeEntry(mr, teo),
+        annotatedStep(teo, es, a, out)
+        |- annotatedEntries((eCons e es), a, out);
+      AnnotatedStepNone . es:Entries, a:Atom, out:TypeItems |
+        annotatedEntries(es, a, out) |- annotatedStep((teoNone), es, a, out);
+      AnnotatedStepSome . te:Entry, es:Entries, a:Atom, rest:TypeItems |
+        annotatedEntries(es, a, rest)
+        |- annotatedStep((teoSome te), es, a, (tiCons (tiType te) rest));
+
+      AnnotatedSym . st:Store, sp:Z, n:Name, bt:TypeItems, es:Entries, ut:TypeItems, all:TypeItems |
+        builtinTypes(n, bt), getSpaceEntries(st, sp, es),
+        annotatedEntries(es, (sym n), ut), appendTypeItems(bt, ut, all)
+        |- annotated(st, sp, (sym n), all);
+      AnnotatedOther . st:Store, sp:Z, a:Atom, tg:AtomTag, es:Entries, ut:TypeItems |
+        atomTag(a, tg), [AtomTag] tg /= (tgSym),
+        getSpaceEntries(st, sp, es), annotatedEntries(es, a, ut)
+        |- annotated(st, sp, a, ut);
+
+      OrUndefNil . |- orUndefined((tiNil), (tiCons (tiType (item (sym (nUndefined)))) (tiNil)));
+      OrUndefCons . it:TypeItem, xs:TypeItems |- orUndefined((tiCons it xs), (tiCons it xs));
+
+      AtomTypes . st:Store, sp:Z, a:Atom, us:TypeItems, vs:TypeItems |
+        knownTypes(st, sp, a, us), orUndefined(us, vs) |- atomTypes(st, sp, a, vs);
+
+      KnownVar . st:Store, sp:Z, v:Var |- knownTypes(st, sp, (var v), (tiNil));
+      KnownVal . st:Store, sp:Z, k:Value, us:TypeItems |
+        groundedTypes(k, us) |- knownTypes(st, sp, (val k), us);
+      KnownSym . st:Store, sp:Z, n:Name, us:TypeItems |
+        annotated(st, sp, (sym n), us) |- knownTypes(st, sp, (sym n), us);
+      KnownUnit . st:Store, sp:Z |- knownTypes(st, sp, (expr (aNil)), (tiNil));
+      KnownExpr . st:Store, sp:Z, x:Atom, xs:Atoms, us:TypeItems, fs:TypeItems,
+          as1:TypeItems, ps:TypeItems, vs:TypeItems, ws:TypeItems, all:TypeItems |
+        annotated(st, sp, (expr (aCons x xs)), us),
+        knownTypes(st, sp, x, fs),
+        applicationTypes(fs, st, sp, x, xs, as1),
+        valueTypes(fs, ps),
+        tuplesFrom(ps, st, sp, xs, vs),
+        appendTypeItems(us, as1, ws),
+        appendTypeItems(vs, ws, all)
+        |- knownTypes(st, sp, (expr (aCons x xs)), all);
+      KnownCons . st:Store, sp:Z, h:Atom, t:Atom |- knownTypes(st, sp, (consCell h t), (tiNil));
+      KnownLit . st:Store, sp:Z, a:Atom, us:TypeItems |
+        knownTypes(st, sp, a, us) |- knownTypes(st, sp, (aLit a), us);
+
+      ValTypesNil . |- valueTypes((tiNil), (tiNil));
+      ValTypesBad . e:Atom, fs:TypeItems, us:TypeItems |
+        valueTypes(fs, us) |- valueTypes((tiCons (tiBad e) fs), us);
+      ValTypesBadFresh . f:Var -> TypeItem, fs:TypeItems, us:TypeItems |
+        valueTypes(fs, us) |- valueTypes((tiCons (tiBadFresh ^y.?f[y]) fs), us);
+      ValTypesType . e:Entry, fs:TypeItems, isFn:Bool, out:TypeItems |
+        isFunctionTypeEntry(e, isFn), valueTypeStep(isFn, e, fs, out)
+        |- valueTypes((tiCons (tiType e) fs), out);
+      ValTypeStepFn . e:Entry, fs:TypeItems, us:TypeItems |
+        valueTypes(fs, us) |- valueTypeStep((tt), e, fs, us);
+      ValTypeStepVal . e:Entry, fs:TypeItems, us:TypeItems |
+        valueTypes(fs, us) |- valueTypeStep((ff), e, fs, (tiCons (tiType e) us));
+
+      TuplesFromNil . st:Store, sp:Z, xs:Atoms |- tuplesFrom((tiNil), st, sp, xs, (tiNil));
+      TuplesFromCons . u:TypeItem, us:TypeItems, st:Store, sp:Z, xs:Atoms, ps:TypeItems, vs:TypeItems |
+        tupleTypes(st, sp, xs, ps), eachBefore((tiCons u us), ps, vs)
+        |- tuplesFrom((tiCons u us), st, sp, xs, vs);
+
+      TupleTypesNil . st:Store, sp:Z |-
+        tupleTypes(st, sp, (aNil), (tiCons (tiType (item (expr (aNil)))) (tiNil)));
+      TupleTypesCons . st:Store, sp:Z, x:Atom, xs:Atoms, us:TypeItems, ps:TypeItems, qs:TypeItems |
+        knownTypes(st, sp, x, us), tupleTypes(st, sp, xs, ps), eachBefore(us, ps, qs)
+        |- tupleTypes(st, sp, (aCons x xs), qs);
+
+      EachBeforeNil . ps:TypeItems |- eachBefore((tiNil), ps, (tiNil));
+      EachBeforeBad . e:Atom, us:TypeItems, ps:TypeItems, qs:TypeItems |
+        eachBefore(us, ps, qs) |- eachBefore((tiCons (tiBad e) us), ps, qs);
+      EachBeforeBadFresh . f:Var -> TypeItem, us:TypeItems, ps:TypeItems, qs:TypeItems |
+        eachBefore(us, ps, qs) |- eachBefore((tiCons (tiBadFresh ^y.?f[y]) us), ps, qs);
+      EachBeforeType . e:Entry, us:TypeItems, ps:TypeItems, qs:TypeItems, rs:TypeItems, all:TypeItems |
+        eachBefore(us, ps, qs), oneBeforeEntry(e, ps, rs), appendTypeItems(rs, qs, all)
+        |- eachBefore((tiCons (tiType e) us), ps, all);
+
+      OneBeforeNil . e:Entry |- oneBeforeEntry(e, (tiNil), (tiNil));
+      OneBeforeBad . e:Entry, err:Atom, ps:TypeItems, qs:TypeItems |
+        oneBeforeEntry(e, ps, qs) |- oneBeforeEntry(e, (tiCons (tiBad err) ps), qs);
+      OneBeforeBadFresh . e:Entry, f:Var -> TypeItem, ps:TypeItems, qs:TypeItems |
+        oneBeforeEntry(e, ps, qs) |- oneBeforeEntry(e, (tiCons (tiBadFresh ^y.?f[y]) ps), qs);
+      OneBeforeType . e:Entry, p:Entry, ps:TypeItems, c:Entry, qs:TypeItems |
+        consTupleEntries(e, p, c), oneBeforeEntry(e, ps, qs)
+        |- oneBeforeEntry(e, (tiCons (tiType p) ps), (tiCons (tiType c) qs));
+
+      ConsTupleItem . u:Atom, p:Entry, out:Entry |
+        consTupleAtomEntry(u, p, out) |- consTupleEntries((item u), p, out);
+      ConsTupleBind . f:Var -> Entry, p:Entry, out:Var -> Entry |
+        fresh z:Var in { consTupleEntries(?f[z], p, ?out[z]) }
+        |- consTupleEntries((itemBind ^z.?f[z]), p, (itemBind ^z.?out[z]));
+
+      ConsTupleAtomItem . u:Atom, xs:Atoms |-
+        consTupleAtomEntry(u, (item (expr xs)), (item (expr (aCons u xs))));
+      ConsTupleAtomBind . u:Atom, p:Var -> Entry, out:Var -> Entry |
+        fresh z:Var in { consTupleAtomEntry(u, ?p[z], ?out[z]) }
+        |- consTupleAtomEntry(u, (itemBind ^z.?p[z]), (itemBind ^z.?out[z]));
+
+      AppTypesNil . st:Store, sp:Z, x:Atom, xs:Atoms |- applicationTypes((tiNil), st, sp, x, xs, (tiNil));
+      AppTypesBad . e:Atom, fs:TypeItems, st:Store, sp:Z, x:Atom, xs:Atoms, us:TypeItems |
+        applicationTypes(fs, st, sp, x, xs, us)
+        |- applicationTypes((tiCons (tiBad e) fs), st, sp, x, xs, us);
+      AppTypesBadFresh . f:Var -> TypeItem, fs:TypeItems, st:Store, sp:Z, x:Atom, xs:Atoms, us:TypeItems |
+        applicationTypes(fs, st, sp, x, xs, us)
+        |- applicationTypes((tiCons (tiBadFresh ^y.?f[y]) fs), st, sp, x, xs, us);
+      AppTypesType . e:Entry, fs:TypeItems, st:Store, sp:Z, x:Atom, xs:Atoms, isFn:Bool, out:TypeItems |
+        isFunctionTypeEntry(e, isFn), appTypeStep(isFn, e, fs, st, sp, x, xs, out)
+        |- applicationTypes((tiCons (tiType e) fs), st, sp, x, xs, out);
+      AppTypeStepNo . e:Entry, fs:TypeItems, st:Store, sp:Z, x:Atom, xs:Atoms, us:TypeItems |
+        applicationTypes(fs, st, sp, x, xs, us)
+        |- appTypeStep((ff), e, fs, st, sp, x, xs, us);
+      AppTypeStepYes . e:Entry, fs:TypeItems, st:Store, sp:Z, x:Atom, xs:Atoms,
+          us:TypeItems, vs:TypeItems, all:TypeItems |
+        appTypeCheckEntry(e, st, sp, x, xs, vs),
+        applicationTypes(fs, st, sp, x, xs, us),
+        appendTypeItems(vs, us, all)
+        |- appTypeStep((tt), e, fs, st, sp, x, xs, all);
+
+      AppTypeCheckItem . ds:Atoms, st:Store, sp:Z, x:Atom, xs:Atoms,
+          inputs:Atoms, r:Atom, c:Checked, out:TypeItems |
+        partsOf(ds, (parts inputs r)),
+        checkApplicable(st, sp, (expr (aCons x xs)), xs, inputs, r, (sym (nUndefined)), c),
+        appTypeChecked(c, r, out)
+        |- appTypeCheckEntry((item (expr (aCons (sym (nArrow)) ds))), st, sp, x, xs, out);
+      AppTypeCheckBind . f:Var -> Entry, st:Store, sp:Z, x:Atom, xs:Atoms,
+          tis:Var -> TypeItems, out:TypeItems |
+        fresh z:Var in { appTypeCheckEntry(?f[z], st, sp, x, xs, ?tis[z]) },
+        closeTypeItems(^z.?tis[z], out)
+        |- appTypeCheckEntry((itemBind ^z.?f[z]), st, sp, x, xs, out);
+
+      AppTypeChkFail . es:Atoms, r:Atom, bs:TypeItems |
+        badOnes(es, bs) |- appTypeChecked((chkFail es), r, bs);
+      AppTypeChkOk . sols:Solutions, r:Atom, out:TypeItems |
+        appTypeSols(sols, r, out) |- appTypeChecked((chkOk sols), r, out);
+      AppTypeChkFresh . f:Var -> Checked, r:Atom, tis:Var -> TypeItems, out:TypeItems |
+        fresh z:Var in { appTypeChecked(?f[z], r, ?tis[z]) },
+        closeTypeItems(^z.?tis[z], out)
+        |- appTypeChecked((chkFresh ^z.?f[z]), r, out);
+
+      AppTypeSolsNil . r:Atom |- appTypeSols((solNil), r, (tiNil));
+      AppTypeSolsCons . b:Bindings, bs:Solutions, r:Atom, r1:Atom, ent:Entry, rest:TypeItems |
+        derefAtom(b, r, r1), closeAtomToEntry(r1, ent), appTypeSols(bs, r, rest)
+        |- appTypeSols((solCons b bs), r, (tiCons (tiType ent) rest));
+
+      BadOnesNil . |- badOnes((aNil), (tiNil));
+      BadOnesCons . e:Atom, es:Atoms, rest:TypeItems |
+        badOnes(es, rest) |- badOnes((aCons e es), (tiCons (tiBad e) rest));
+
+      -- ── Nominal type matching & casting ─────────────────────────────────
+      MatchTypes . tb:Bindings, x:Atom, y:Atom, x1:Atom, y1:Atom, a1:Bool, a2:Bool, out:MaybeBindings |
+        walk(tb, x, x1), walk(tb, y, y1), isAnyType(x1, a1), isAnyType(y1, a2),
+        matchTypesWalked(a1, a2, tb, x1, y1, out)
+        |- matchTypes(tb, x, y, out);
+
+      MatchTypesAnyL . a2:Bool, tb:Bindings, x1:Atom, y1:Atom |-
+        matchTypesWalked((tt), a2, tb, x1, y1, (mbSome tb));
+      MatchTypesAnyR . tb:Bindings, x1:Atom, y1:Atom |-
+        matchTypesWalked((ff), (tt), tb, x1, y1, (mbSome tb));
+      MatchTypesBoth . tb:Bindings, x1:Atom, y1:Atom, out:MaybeBindings |
+        matchTypesPair(tb, x1, y1, out)
+        |- matchTypesWalked((ff), (ff), tb, x1, y1, out);
+
+      MatchTypesExprExpr . tb:Bindings, xs:Atoms, ys:Atoms, out:MaybeBindings |
+        matchTypesList(tb, xs, ys, out)
+        |- matchTypesPair(tb, (expr xs), (expr ys), out);
+      MatchTypesExprOther . tb:Bindings, xs:Atoms, y:Atom, out:MaybeBindings |
+        nonExpr(y), unify((expr xs), y, tb, out)
+        |- matchTypesPair(tb, (expr xs), y, out);
+      MatchTypesNonExpr . tb:Bindings, x:Atom, y:Atom, out:MaybeBindings |
+        nonExpr(x), unify(x, y, tb, out)
+        |- matchTypesPair(tb, x, y, out);
+
+      MatchTypesListNilNil . tb:Bindings |- matchTypesList(tb, (aNil), (aNil), (mbSome tb));
+      MatchTypesListNilCons . tb:Bindings, y:Atom, ys:Atoms |-
+        matchTypesList(tb, (aNil), (aCons y ys), (mbNone));
+      MatchTypesListConsNil . tb:Bindings, x:Atom, xs:Atoms |-
+        matchTypesList(tb, (aCons x xs), (aNil), (mbNone));
+      MatchTypesListConsCons . tb:Bindings, x:Atom, xs:Atoms, y:Atom, ys:Atoms,
+          mb1:MaybeBindings, out:MaybeBindings |
+        matchTypes(tb, x, y, mb1), matchTypesListNext(mb1, xs, ys, out)
+        |- matchTypesList(tb, (aCons x xs), (aCons y ys), out);
+      MatchTypesListNextNone . xs:Atoms, ys:Atoms |- matchTypesListNext((mbNone), xs, ys, (mbNone));
+      MatchTypesListNextSome . tb1:Bindings, xs:Atoms, ys:Atoms, out:MaybeBindings |
+        matchTypesList(tb1, xs, ys, out) |- matchTypesListNext((mbSome tb1), xs, ys, out);
+
+      MbIsSomeYes . b:Bindings |- mbIsSome((mbSome b), (tt));
+      MbIsSomeNo . |- mbIsSome((mbNone), (ff));
+
+      MatchTyEntryItem . t:Atom, u:Atom, mb:MaybeBindings, r:Bool |
+        matchTypes((bNil), t, u, mb), mbIsSome(mb, r)
+        |- matchTypeEntryBool(t, (item u), r);
+      MatchTyEntryBind . t:Atom, e:Var -> Entry, r:Bool |
+        fresh z:Var in { matchTypeEntryBool(t, ?e[z], r) }
+        |- matchTypeEntryBool(t, (itemBind ^z.?e[z]), r);
+
+      FitsSomeNil . t:Atom |- fitsSome(t, (tiNil), (ff));
+      FitsSomeBad . t:Atom, e:Atom, us:TypeItems, r:Bool |
+        fitsSome(t, us, r) |- fitsSome(t, (tiCons (tiBad e) us), r);
+      FitsSomeBadFresh . t:Atom, f:Var -> TypeItem, us:TypeItems, r:Bool |
+        fitsSome(t, us, r) |- fitsSome(t, (tiCons (tiBadFresh ^y.?f[y]) us), r);
+      FitsSomeType . t:Atom, e:Entry, us:TypeItems, hit:Bool, out:Bool |
+        matchTypeEntryBool(t, e, hit), fitsSomeStep(hit, t, us, out)
+        |- fitsSome(t, (tiCons (tiType e) us), out);
+      FitsSomeHit . t:Atom, us:TypeItems |- fitsSomeStep((tt), t, us, (tt));
+      FitsSomeMiss . t:Atom, us:TypeItems, r:Bool |
+        fitsSome(t, us, r) |- fitsSomeStep((ff), t, us, r);
+
+      BadTypePairsNil . a:Atom, t:Atom, b:Bindings |- badTypePairs(a, t, (tiNil), b, (pNil));
+      BadTypePairsBad . a:Atom, t:Atom, e:Atom, us:TypeItems, b:Bindings, rest:Pairs |
+        badTypePairs(a, t, us, b, rest)
+        |- badTypePairs(a, t, (tiCons (tiBad e) us), b, rest);
+      BadTypePairsBadFresh . a:Atom, t:Atom, f:Var -> TypeItem, us:TypeItems, b:Bindings, rest:Pairs |
+        badTypePairs(a, t, us, b, rest)
+        |- badTypePairs(a, t, (tiCons (tiBadFresh ^y.?f[y]) us), b, rest);
+      BadTypePairsType . a:Atom, t:Atom, e:Entry, us:TypeItems, b:Bindings, p:Pair, rest:Pairs |
+        badTypeEntryPair(a, t, e, b, p), badTypePairs(a, t, us, b, rest)
+        |- badTypePairs(a, t, (tiCons (tiType e) us), b, (pCons p rest));
+
+      BadTypeEntryItem . a:Atom, t:Atom, u:Atom, b:Bindings |-
+        badTypeEntryPair(a, t, (item u), b,
+          (pPair (expr (aCons (sym (nError)) (aCons a (aCons (expr (aCons (sym (nBadType)) (aCons t (aCons u (aNil))))) (aNil))))) b));
+      BadTypeEntryBind . a:Atom, t:Atom, e:Var -> Entry, b:Bindings, p:Var -> Pair, out:Pair |
+        fresh z:Var in { badTypeEntryPair(a, t, ?e[z], b, ?p[z]) },
+        closePair(^z.?p[z], out)
+        |- badTypeEntryPair(a, t, (itemBind ^z.?e[z]), b, out);
+
+      TypeCast . st:Store, outLog:Answers, sp:Z, b:Bindings, a:Atom, t:Atom,
+          us:TypeItems, f:Bool, res:EvalRes |
+        atomTypes(st, sp, a, us), fitsSome(t, us, f),
+        castStep(f, (world st outLog), b, a, t, us, res)
+        |- typeCast((world st outLog), sp, b, a, t, res);
+      CastFits . w:World, b:Bindings, a:Atom, t:Atom, us:TypeItems |-
+        castStep((tt), w, b, a, t, us, (evalRes w (pCons (pPair a b) (pNil))));
+      CastFails . w:World, b:Bindings, a:Atom, t:Atom, us:TypeItems, ps:Pairs |
+        badTypePairs(a, t, us, b, ps)
+        |- castStep((ff), w, b, a, t, us, (evalRes w ps));
+
+      -- ── Function applicability checking ─────────────────────────────────
+      ArgTypes . st:Store, sp:Z, x:Atom, u:Atom, isAny:Bool, out:TypeItems |
+        isAnyType(u, isAny), argumentTypesByAny(isAny, st, sp, x, u, out)
+        |- argumentTypes(st, sp, x, u, out);
+      ArgTypesAnyYes . st:Store, sp:Z, x:Atom, u:Atom |-
+        argumentTypesByAny((tt), st, sp, x, u, (tiCons (tiType (item (sym (nUndefined)))) (tiNil)));
+      ArgTypesAnyNo . st:Store, sp:Z, x:Atom, u:Atom, m:Name, out:TypeItems |
+        metaType(x, m), argumentTypesByMeta(st, sp, x, m, u, out)
+        |- argumentTypesByAny((ff), st, sp, x, u, out);
+      ArgTypesMetaHit . st:Store, sp:Z, x:Atom, m:Name |-
+        argumentTypesByMeta(st, sp, x, m, (sym m), (tiCons (tiType (item (sym (nUndefined)))) (tiNil)));
+      ArgTypesMetaMiss . st:Store, sp:Z, x:Atom, m:Name, u:Atom, vs:TypeItems |
+        [Atom] u /= (sym m), atomTypes(st, sp, x, vs)
+        |- argumentTypesByMeta(st, sp, x, m, u, vs);
+
+      CheckApp . st:Store, sp:Z, call:Atom, args:Atoms, inputs:Atoms, output:Atom, expTy:Atom,
+          same:Bool, out:Checked |
+        sameLength(args, inputs, same),
+        checkCounted(same, st, sp, call, args, inputs, output, expTy, out)
+        |- checkApplicable(st, sp, call, args, inputs, output, expTy, out);
+
+      CheckCountNo . st:Store, sp:Z, call:Atom, args:Atoms, inputs:Atoms, output:Atom, expTy:Atom |-
+        checkCounted((ff), st, sp, call, args, inputs, output, expTy,
+          (chkFail (aCons (expr (aCons (sym (nError)) (aCons call (aCons (sym (nIncorrectNumArgs)) (aNil))))) (aNil))));
+      CheckCountYes . st:Store, sp:Z, call:Atom, args:Atoms, inputs:Atoms, output:Atom, expTy:Atom,
+          ac:ArgsChecked, out:Checked |
+        checkArguments(st, sp, args, inputs, (solCons (bNil) (solNil)), (aNil), (zPos (Odd (Zero))), call, ac),
+        checkReturn(ac, output, expTy, call, out)
+        |- checkCounted((tt), st, sp, call, args, inputs, output, expTy, out);
+
+      CheckArgsNil . st:Store, sp:Z, sols:Solutions, es:Atoms, i:Z, call:Atom |-
+        checkArguments(st, sp, (aNil), (aNil), sols, es, i, call, (acVal sols es));
+      CheckArgsCons . st:Store, sp:Z, x:Atom, xs:Atoms, u:Atom, us:Atoms, sols:Solutions,
+          es:Atoms, i:Z, call:Atom, vs:TypeItems, ac1:ArgsChecked, out:ArgsChecked |
+        argumentTypes(st, sp, x, u, vs),
+        checkArgument(sols, u, vs, i, call, ac1),
+        checkArgumentsNext(ac1, st, sp, xs, us, es, i, call, out)
+        |- checkArguments(st, sp, (aCons x xs), (aCons u us), sols, es, i, call, out);
+
+      CheckArgsNextVal . cs:Solutions, fs:Atoms, st:Store, sp:Z, xs:Atoms, us:Atoms,
+          es:Atoms, i:Z, call:Atom, gs:Atoms, j:Z, out:ArgsChecked |
+        appendAtoms(es, fs, gs), zAdd(i, (zPos (Odd (Zero))), j),
+        checkArguments(st, sp, xs, us, cs, gs, j, call, out)
+        |- checkArgumentsNext((acVal cs fs), st, sp, xs, us, es, i, call, out);
+      CheckArgsNextFresh . f:Var -> ArgsChecked, st:Store, sp:Z, xs:Atoms, us:Atoms,
+          es:Atoms, i:Z, call:Atom, r:Var -> ArgsChecked, out:ArgsChecked |
+        fresh w:Var in { checkArgumentsNext(?f[w], st, sp, xs, us, es, i, call, ?r[w]) },
+        closeArgsChecked(^w.?r[w], out)
+        |- checkArgumentsNext((acFresh ^w.?f[w]), st, sp, xs, us, es, i, call, out);
+
+      CheckArgNil . u:Atom, vs:TypeItems, i:Z, call:Atom |-
+        checkArgument((solNil), u, vs, i, call, (acVal (solNil) (aNil)));
+      CheckArgCons . tb:Bindings, rest:Solutions, u:Atom, vs:TypeItems, i:Z, call:Atom,
+          later:ArgsChecked, out:ArgsChecked |
+        checkArgument(rest, u, vs, i, call, later),
+        checkArgumentMerge(later, tb, u, vs, i, call, out)
+        |- checkArgument((solCons tb rest), u, vs, i, call, out);
+
+      CheckArgMergeVal . cs:Solutions, es:Atoms, tb:Bindings, u:Atom, vs:TypeItems,
+          i:Z, call:Atom, out:ArgsChecked |
+        checkActual(vs, tb, u, i, call, (acVal cs es), out)
+        |- checkArgumentMerge((acVal cs es), tb, u, vs, i, call, out);
+      CheckArgMergeFresh . f:Var -> ArgsChecked, tb:Bindings, u:Atom, vs:TypeItems,
+          i:Z, call:Atom, r:Var -> ArgsChecked, out:ArgsChecked |
+        fresh w:Var in { checkArgumentMerge(?f[w], tb, u, vs, i, call, ?r[w]) },
+        closeArgsChecked(^w.?r[w], out)
+        |- checkArgumentMerge((acFresh ^w.?f[w]), tb, u, vs, i, call, out);
+
+      CheckActualNil . tb:Bindings, u:Atom, i:Z, call:Atom, later:ArgsChecked |-
+        checkActual((tiNil), tb, u, i, call, later, later);
+      CheckActualBad . e:Atom, vs:TypeItems, tb:Bindings, u:Atom, i:Z, call:Atom,
+          later:ArgsChecked, ac1:ArgsChecked, out:ArgsChecked |
+        checkActual(vs, tb, u, i, call, later, ac1),
+        checkActualMatched((mbNone), u, e, (zZero), call, ac1, out)
+        |- checkActual((tiCons (tiBad e) vs), tb, u, i, call, later, out);
+      CheckActualBadFresh . f:Var -> TypeItem, vs:TypeItems, tb:Bindings, u:Atom, i:Z,
+          call:Atom, later:ArgsChecked, r:Var -> ArgsChecked, out:ArgsChecked |
+        fresh w:Var in { checkActual((tiCons ?f[w] vs), tb, u, i, call, later, ?r[w]) },
+        closeArgsChecked(^w.?r[w], out)
+        |- checkActual((tiCons (tiBadFresh ^w.?f[w]) vs), tb, u, i, call, later, out);
+      CheckActualTypeItem . v:Atom, vs:TypeItems, tb:Bindings, u:Atom, i:Z, call:Atom,
+          later:ArgsChecked, ac1:ArgsChecked, mb:MaybeBindings, u1:Atom, out:ArgsChecked |
+        checkActual(vs, tb, u, i, call, later, ac1),
+        matchTypes(tb, u, v, mb), derefAtom(tb, u, u1),
+        checkActualMatched(mb, u1, v, i, call, ac1, out)
+        |- checkActual((tiCons (tiType (item v)) vs), tb, u, i, call, later, out);
+      CheckActualTypeBind . e:Var -> Entry, vs:TypeItems, tb:Bindings, u:Atom, i:Z, call:Atom,
+          later:ArgsChecked, r:Var -> ArgsChecked, out:ArgsChecked |
+        fresh w:Var in { checkActual((tiCons (tiType ?e[w]) vs), tb, u, i, call, later, ?r[w]) },
+        closeArgsChecked(^w.?r[w], out)
+        |- checkActual((tiCons (tiType (itemBind ^w.?e[w])) vs), tb, u, i, call, later, out);
+
+      -- When i == zZero, v is already a propagated tiBad error atom; otherwise build BadArgType
+      ActualMatchedYes . tb1:Bindings, u1:Atom, v:Atom, i:Z, call:Atom, bs:Solutions, es:Atoms |-
+        checkActualMatched((mbSome tb1), u1, v, i, call, (acVal bs es), (acVal (solCons tb1 bs) es));
+      ActualMatchedYesFresh . tb1:Bindings, u1:Atom, v:Atom, i:Z, call:Atom,
+          f:Var -> ArgsChecked, r:Var -> ArgsChecked, out:ArgsChecked |
+        fresh w:Var in { checkActualMatched((mbSome tb1), u1, v, i, call, ?f[w], ?r[w]) },
+        closeArgsChecked(^w.?r[w], out)
+        |- checkActualMatched((mbSome tb1), u1, v, i, call, (acFresh ^w.?f[w]), out);
+      ActualMatchedNoBad . u1:Atom, e:Atom, call:Atom, bs:Solutions, es:Atoms |-
+        checkActualMatched((mbNone), u1, e, (zZero), call, (acVal bs es), (acVal bs (aCons e es)));
+      ActualMatchedNoBadFresh . u1:Atom, e:Atom, call:Atom,
+          f:Var -> ArgsChecked, r:Var -> ArgsChecked, out:ArgsChecked |
+        fresh w:Var in { checkActualMatched((mbNone), u1, e, (zZero), call, ?f[w], ?r[w]) },
+        closeArgsChecked(^w.?r[w], out)
+        |- checkActualMatched((mbNone), u1, e, (zZero), call, (acFresh ^w.?f[w]), out);
+      ActualMatchedNoArg . u1:Atom, v:Atom, i:Z, call:Atom, bs:Solutions, es:Atoms |
+        [Z] i /= (zZero)
+        |- checkActualMatched((mbNone), u1, v, i, call, (acVal bs es),
+            (acVal bs (aCons (expr (aCons (sym (nError)) (aCons call (aCons (expr (aCons (sym (nBadArgType)) (aCons (val (vInt i)) (aCons u1 (aCons v (aNil)))))) (aNil))))) es)));
+      ActualMatchedNoArgFresh . u1:Atom, v:Atom, i:Z, call:Atom,
+          f:Var -> ArgsChecked, r:Var -> ArgsChecked, out:ArgsChecked |
+        [Z] i /= (zZero),
+        fresh w:Var in { checkActualMatched((mbNone), u1, v, i, call, ?f[w], ?r[w]) },
+        closeArgsChecked(^w.?r[w], out)
+        |- checkActualMatched((mbNone), u1, v, i, call, (acFresh ^w.?f[w]), out);
+
+      CheckRetNone . es:Atoms, r:Atom, expTy:Atom, call:Atom |-
+        checkReturn((acVal (solNil) es), r, expTy, call, (chkFail es));
+      CheckRetSome . tb:Bindings, bs:Solutions, es:Atoms, r:Atom, expTy:Atom, call:Atom,
+          cs:Solutions, retErrs:Atoms, out:Checked |
+        returnSolutions((solCons tb bs), r, expTy, call, cs, retErrs),
+        returnChecked(cs, es, retErrs, out)
+        |- checkReturn((acVal (solCons tb bs) es), r, expTy, call, out);
+      CheckRetFresh . f:Var -> ArgsChecked, r:Atom, expTy:Atom, call:Atom,
+          c:Var -> Checked, out:Checked |
+        fresh w:Var in { checkReturn(?f[w], r, expTy, call, ?c[w]) },
+        closeChecked(^w.?c[w], out)
+        |- checkReturn((acFresh ^w.?f[w]), r, expTy, call, out);
+
+      RetSolsNil . r:Atom, expTy:Atom, call:Atom |-
+        returnSolutions((solNil), r, expTy, call, (solNil), (aNil));
+      RetSolsCons . tb:Bindings, bs:Solutions, r:Atom, expTy:Atom, call:Atom,
+          cs:Solutions, resErrs:Atoms, mb:MaybeBindings, ds:Solutions, outErrs:Atoms |
+        returnSolutions(bs, r, expTy, call, cs, resErrs),
+        matchTypes(tb, expTy, r, mb),
+        keptSolution(mb, tb, r, expTy, call, cs, resErrs, ds, outErrs)
+        |- returnSolutions((solCons tb bs), r, expTy, call, ds, outErrs);
+      KeptSolYes . tb2:Bindings, tb:Bindings, r:Atom, expTy:Atom, call:Atom,
+          cs:Solutions, resErrs:Atoms |-
+        keptSolution((mbSome tb2), tb, r, expTy, call, cs, resErrs,
+          (solCons tb2 cs), resErrs);
+      KeptSolNo . tb:Bindings, r:Atom, expTy:Atom, call:Atom,
+          cs:Solutions, resErrs:Atoms, rD:Atom, expD:Atom |
+        derefAtom(tb, r, rD), derefAtom(tb, expTy, expD)
+        |- keptSolution((mbNone), tb, r, expTy, call, cs, resErrs,
+            cs,
+            (aCons (expr (aCons (sym (nError)) (aCons call (aCons (expr (aCons (sym (nBadType)) (aCons expD (aCons rD (aNil))))) (aNil))))) resErrs));
+
+      RetChkNone . es:Atoms, retErrs:Atoms, fs:Atoms |
+        appendAtoms(es, retErrs, fs)
+        |- returnChecked((solNil), es, retErrs, (chkFail fs));
+      RetChkSome . tb:Bindings, bs:Solutions, es:Atoms, retErrs:Atoms |-
+        returnChecked((solCons tb bs), es, retErrs, (chkOk (solCons tb bs)));
+
+      CheckFuncItem . ds:Atoms, st:Store, sp:Z, call:Atom, args:Atoms, expTy:Atom,
+          inputs:Atoms, output:Atom, chk:Checked, out:CheckedFunc |
+        partsOf(ds, (parts inputs output)),
+        checkApplicable(st, sp, call, args, inputs, output, expTy, chk),
+        checkedToFunc(chk, inputs, output, (expr (aCons (sym (nArrow)) ds)), out)
+        |- checkFuncEntry(st, sp, call, args, (item (expr (aCons (sym (nArrow)) ds))), expTy, out);
+      CheckFuncBind . st:Store, sp:Z, call:Atom, args:Atoms, e:Var -> Entry, expTy:Atom,
+          cf:Var -> CheckedFunc, cf2:Var -> CheckedFunc, out:CheckedFunc |
+        fresh z:Var in {
+          checkFuncEntry(st, sp, call, args, ?e[z], expTy, ?cf[z]),
+          elimFreshRetVar(z, ?cf[z], ?cf2[z])
+        },
+        closeCheckedFunc(^z.?cf2[z], out)
+        |- checkFuncEntry(st, sp, call, args, (itemBind ^z.?e[z]), expTy, out);
+
+      ElimFreshRetNotApp . z:Var, es:Atoms |- elimFreshRetVar(z, (cfNotApp es), (cfNotApp es));
+      ElimFreshRetFresh . z:Var, f:Var -> CheckedFunc, f2:Var -> CheckedFunc |
+        fresh w:Var in { elimFreshRetVar(z, ?f[w], ?f2[w]) }
+        |- elimFreshRetVar(z, (cfFresh ^w.?f[w]), (cfFresh ^w.?f2[w]));
+      ElimFreshRetHit . z:Var, inputs:Atoms, fTy:Atom, hasZ:Bool, out:CheckedFunc |
+        varOccursAtoms(z, inputs, hasZ), elimFreshRetStep(hasZ, z, inputs, fTy, out)
+        |- elimFreshRetVar(z, (cfApp inputs (var z) fTy), out);
+      ElimFreshRetOther . z:Var, inputs:Atoms, r:Atom, fTy:Atom |
+        [Atom] r /= (var z)
+        |- elimFreshRetVar(z, (cfApp inputs r fTy), (cfApp inputs r fTy));
+
+      ElimFreshRetKeep . z:Var, inputs:Atoms, fTy:Atom |-
+        elimFreshRetStep((tt), z, inputs, fTy, (cfApp inputs (var z) fTy));
+      ElimFreshRetDrop . z:Var, inputs:Atoms, fTy:Atom, fTy2:Atom |
+        substVarAtom(z, (sym (nUndefined)), fTy, fTy2)
+        |- elimFreshRetStep((ff), z, inputs, fTy, (cfApp inputs (sym (nUndefined)) fTy2));
+
+      VarOccSym . z:Var, n:Name |- varOccursAtom(z, (sym n), (ff));
+      VarOccVal . z:Var, k:Value |- varOccursAtom(z, (val k), (ff));
+      VarOccHit . z:Var |- varOccursAtom(z, (var z), (tt));
+      VarOccMiss . z:Var, w:Var | [Var] w /= z |- varOccursAtom(z, (var w), (ff));
+      VarOccExpr . z:Var, xs:Atoms, r:Bool | varOccursAtoms(z, xs, r) |- varOccursAtom(z, (expr xs), r);
+      VarOccCons . z:Var, h:Atom, t:Atom, r1:Bool, out:Bool |
+        varOccursAtom(z, h, r1), varOccursNext(r1, z, t, out)
+        |- varOccursAtom(z, (consCell h t), out);
+      VarOccLit . z:Var, a:Atom, r:Bool | varOccursAtom(z, a, r) |- varOccursAtom(z, (aLit a), r);
+      VarOccNextYes . z:Var, t:Atom |- varOccursNext((tt), z, t, (tt));
+      VarOccNextNo . z:Var, t:Atom, r:Bool | varOccursAtom(z, t, r) |- varOccursNext((ff), z, t, r);
+      VarOccListNil . z:Var |- varOccursAtoms(z, (aNil), (ff));
+      VarOccListCons . z:Var, x:Atom, xs:Atoms, r1:Bool, out:Bool |
+        varOccursAtom(z, x, r1), varOccursListNext(r1, z, xs, out)
+        |- varOccursAtoms(z, (aCons x xs), out);
+      VarOccListYes . z:Var, xs:Atoms |- varOccursListNext((tt), z, xs, (tt));
+      VarOccListNo . z:Var, xs:Atoms, r:Bool | varOccursAtoms(z, xs, r) |- varOccursListNext((ff), z, xs, r);
+
+      ChkToFuncFail . es:Atoms, inputs:Atoms, output:Atom, fTy:Atom |-
+        checkedToFunc((chkFail es), inputs, output, fTy, (cfNotApp es));
+      ChkToFuncOk . tb:Bindings, bs:Solutions, inputs:Atoms, output:Atom, fTy:Atom,
+          r:Atom, r1:Atom, in1:Atoms, f1:Atom |
+        returnType(output, r), derefAtom(tb, r, r1),
+        derefAtoms(tb, inputs, in1), derefAtom(tb, fTy, f1)
+        |- checkedToFunc((chkOk (solCons tb bs)), inputs, output, fTy, (cfApp in1 r1 f1));
+      ChkToFuncFresh . c:Var -> Checked, inputs:Atoms, output:Atom, fTy:Atom,
+          cf:Var -> CheckedFunc, out:CheckedFunc |
+        fresh w:Var in { checkedToFunc(?c[w], inputs, output, fTy, ?cf[w]) },
+        closeCheckedFunc(^w.?cf[w], out)
+        |- checkedToFunc((chkFresh ^w.?c[w]), inputs, output, fTy, out);
+
+      -- ── Stage 1 & 2: EvalAtom & EvalAtomFiltered ────────────────────────
+      EvalAtom . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom, a1:Atom, ty1:Atom,
+          eoe:Bool, out:EvalRes |
+        derefOpt(b, a, a1), derefOpt(b, ty, ty1),
+        isEmptyOrError(a1, eoe),
+        evalAtomChecked(eoe, w, sp, b, a1, ty1, out)
+        |- evalAtom(w, sp, b, a, ty, out);
+
+      EvalAtomEoe . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom |-
+        evalAtomChecked((tt), w, sp, b, a, ty, (evalRes w (pCons (pPair a b) (pNil))));
+      EvalAtomNotEoe . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom, m:Name, p:Bool, out:EvalRes |
+        metaType(a, m), passes(m, ty, p), evalAtomByPass(p, w, sp, b, a, ty, out)
+        |- evalAtomChecked((ff), w, sp, b, a, ty, out);
+
+      EvalAtomPass . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom |-
+        evalAtomByPass((tt), w, sp, b, a, ty, (evalRes w (pCons (pPair a b) (pNil))));
+      EvalAtomGoInner . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom, out:EvalRes |
+        evalInner(w, sp, b, a, ty, out)
+        |- evalAtomByPass((ff), w, sp, b, a, ty, out);
+
+      EvalInnerSym . w:World, sp:Z, b:Bindings, n:Name, ty:Atom, out:EvalRes |
+        typeCast(w, sp, b, (sym n), ty, out)
+        |- evalInner(w, sp, b, (sym n), ty, out);
+      EvalInnerVal . w:World, sp:Z, b:Bindings, k:Value, ty:Atom, out:EvalRes |
+        typeCast(w, sp, b, (val k), ty, out)
+        |- evalInner(w, sp, b, (val k), ty, out);
+      EvalInnerUnit . w:World, sp:Z, b:Bindings, ty:Atom, out:EvalRes |
+        typeCast(w, sp, b, (expr (aNil)), ty, out)
+        |- evalInner(w, sp, b, (expr (aNil)), ty, out);
+      EvalInnerExpr . w:World, sp:Z, b:Bindings, op:Atom, args:Atoms, ty:Atom,
+          w1:World, ps:Pairs, ns:Pairs, ss:Pairs, rs:Pairs |
+        interpretExpression(w, sp, b, op, args, ty, (evalRes w1 ps)),
+        withoutEmptyPairs(ps, ns), successPairs(ns, ss), filteredPairs(ss, ns, b, rs)
+        |- evalInner(w, sp, b, (expr (aCons op args)), ty, (evalRes w1 rs));
+      EvalInnerVar . w:World, sp:Z, b:Bindings, v:Var, ty:Atom |-
+        evalInner(w, sp, b, (var v), ty, (evalRes w (pCons (pPair (var v) b) (pNil))));
+      EvalInnerCons . w:World, sp:Z, b:Bindings, h:Atom, t:Atom, ty:Atom |-
+        evalInner(w, sp, b, (consCell h t), ty, (evalRes w (pCons (pPair (consCell h t) b) (pNil))));
+      EvalInnerLit . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom, out:EvalRes |
+        evalInner(w, sp, b, a, ty, out) |- evalInner(w, sp, b, (aLit a), ty, out);
+
+      -- ── Stage 3: InterpretExpression ────────────────────────────────────
+      InterpExpr . st:Store, outLog:Answers, sp:Z, b:Bindings, op:Atom, args:Atoms, ty:Atom,
+          us:TypeItems, res:EvalRes |
+        atomTypes(st, sp, op, us),
+        functionPaths(us, (world st outLog), sp, b, op, args, ty, (pNil), (ff), res)
+        |- interpretExpression((world st outLog), sp, b, op, args, ty, res);
+
+      FnPathsNilTuple . w:World, sp:Z, b:Bindings, op:Atom, args:Atoms, ty:Atom, errs:Pairs,
+          w1:World, items:ArgItems, xs:Pairs, w2:World, ys:Pairs, all:Pairs |
+        interpretTuple(w, sp, b, (aCons op args), (argRes w1 items)),
+        tuplesOf(items, xs),
+        callAll(xs, w1, sp, ty, (evalRes w2 ys)),
+        appendPairs(ys, errs, all)
+        |- functionPaths((tiNil), w, sp, b, op, args, ty, errs, (tt), (evalRes w2 all));
+      FnPathsNilErr . w:World, sp:Z, b:Bindings, op:Atom, args:Atoms, ty:Atom, errs:Pairs |-
+        functionPaths((tiNil), w, sp, b, op, args, ty, errs, (ff), (evalRes w errs));
+
+      FnPathsBad . e:Atom, us:TypeItems, w:World, sp:Z, b:Bindings, op:Atom, args:Atoms,
+          ty:Atom, errs:Pairs, hasTup:Bool, out:EvalRes |
+        functionPaths(us, w, sp, b, op, args, ty, (pCons (pPair e b) errs), hasTup, out)
+        |- functionPaths((tiCons (tiBad e) us), w, sp, b, op, args, ty, errs, hasTup, out);
+      FnPathsBadFresh . f:Var -> TypeItem, us:TypeItems, w:World, sp:Z, b:Bindings,
+          op:Atom, args:Atoms, ty:Atom, errs:Pairs, hasTup:Bool, p:Pair, out:EvalRes |
+        badTiToPair((tiBadFresh ^y.?f[y]), b, p),
+        functionPaths(us, w, sp, b, op, args, ty, (pCons p errs), hasTup, out)
+        |- functionPaths((tiCons (tiBadFresh ^y.?f[y]) us), w, sp, b, op, args, ty, errs, hasTup, out);
+      FnPathsType . e:Entry, us:TypeItems, w:World, sp:Z, b:Bindings, op:Atom, args:Atoms,
+          ty:Atom, errs:Pairs, hasTup:Bool, isFn:Bool, out:EvalRes |
+        isFunctionTypeEntry(e, isFn),
+        functionPathItem(isFn, e, us, w, sp, b, op, args, ty, errs, hasTup, out)
+        |- functionPaths((tiCons (tiType e) us), w, sp, b, op, args, ty, errs, hasTup, out);
+
+      FnPathItemTuple . e:Entry, us:TypeItems, w:World, sp:Z, b:Bindings, op:Atom, args:Atoms,
+          ty:Atom, errs:Pairs, hasTup:Bool, out:EvalRes |
+        functionPaths(us, w, sp, b, op, args, ty, errs, (tt), out)
+        |- functionPathItem((ff), e, us, w, sp, b, op, args, ty, errs, hasTup, out);
+      FnPathItemFn . e:Entry, us:TypeItems, st:Store, outLog:Answers, sp:Z, b:Bindings,
+          op:Atom, args:Atoms, ty:Atom, errs:Pairs, hasTup:Bool, cf:CheckedFunc, out:EvalRes |
+        checkFuncEntry(st, sp, (expr (aCons op args)), args, e, ty, cf),
+        applyCheckedFunc(cf, us, (world st outLog), sp, b, op, args, ty, errs, hasTup, out)
+        |- functionPathItem((tt), e, us, (world st outLog), sp, b, op, args, ty, errs, hasTup, out);
+
+      ApplyCfApp . inputs:Atoms, retTy:Atom, fTy:Atom, us:TypeItems, w:World, sp:Z, b:Bindings,
+          op:Atom, args:Atoms, ty:Atom, errs:Pairs, hasTup:Bool, w1:World, xs:Pairs, out:EvalRes |
+        interpretFunction(w, sp, b, op, args, fTy, inputs, (evalRes w1 xs)),
+        callAll(xs, w1, sp, retTy, out)
+        |- applyCheckedFunc((cfApp inputs retTy fTy), us, w, sp, b, op, args, ty, errs, hasTup, out);
+      ApplyCfNotApp . es:Atoms, us:TypeItems, w:World, sp:Z, b:Bindings, op:Atom, args:Atoms,
+          ty:Atom, errs:Pairs, hasTup:Bool, ps:Pairs, allErrs:Pairs, out:EvalRes |
+        errorsToPairs(es, b, ps), appendPairs(ps, errs, allErrs),
+        functionPaths(us, w, sp, b, op, args, ty, allErrs, hasTup, out)
+        |- applyCheckedFunc((cfNotApp es), us, w, sp, b, op, args, ty, errs, hasTup, out);
+      ApplyCfFresh . cf:Var -> CheckedFunc, us:TypeItems, w:World, sp:Z, b:Bindings,
+          op:Atom, args:Atoms, ty:Atom, errs:Pairs, hasTup:Bool,
+          res:Var -> EvalRes, out:EvalRes |
+        fresh z:Var in {
+          applyCheckedFunc(?cf[z], us, w, sp, b, op, args, ty, errs, hasTup, ?res[z])
+        },
+        closeEvalRes(^z.?res[z], out)
+        |- applyCheckedFunc((cfFresh ^z.?cf[z]), us, w, sp, b, op, args, ty, errs, hasTup, out);
+
+      ErrsToPairsNil . b:Bindings |- errorsToPairs((aNil), b, (pNil));
+      ErrsToPairsCons . e:Atom, es:Atoms, b:Bindings, rest:Pairs |
+        errorsToPairs(es, b, rest) |- errorsToPairs((aCons e es), b, (pCons (pPair e b) rest));
+
+      BadTiPairVal . e:Atom, b:Bindings |- badTiToPair((tiBad e), b, (pPair e b));
+      BadTiPairFresh . f:Var -> TypeItem, b:Bindings, p:Var -> Pair, out:Pair |
+        fresh z:Var in { badTiToPair(?f[z], b, ?p[z]) },
+        closePair(^z.?p[z], out)
+        |- badTiToPair((tiBadFresh ^z.?f[z]), b, out);
+
+      CallAllNil . w:World, sp:Z, ty:Atom |- callAll((pNil), w, sp, ty, (evalRes w (pNil)));
+      CallAllCons . p:Pair, ps:Pairs, w:World, sp:Z, ty:Atom,
+          w1:World, rs:Pairs, w2:World, ss:Pairs, all:Pairs |
+        callOnePair(p, w, sp, ty, (evalRes w1 rs)),
+        callAll(ps, w1, sp, ty, (evalRes w2 ss)),
+        appendPairs(rs, ss, all)
+        |- callAll((pCons p ps), w, sp, ty, (evalRes w2 all));
+      CallOneVal . a:Atom, b:Bindings, w:World, sp:Z, ty:Atom, out:EvalRes |
+        mettaCall(w, sp, b, a, ty, out) |- callOnePair((pPair a b), w, sp, ty, out);
+      CallOneFresh . f:Var -> Pair, w:World, sp:Z, ty:Atom, res:Var -> EvalRes, out:EvalRes |
+        fresh z:Var in { callOnePair(?f[z], w, sp, ty, ?res[z]) },
+        closeEvalRes(^z.?res[z], out)
+        |- callOnePair((pFresh ^z.?f[z]), w, sp, ty, out);
+
+      -- ── Stage 4: InterpretFunction, InterpretArgs, InterpretTuple ───────
+      InterpFunc . w:World, sp:Z, b:Bindings, op:Atom, args:Atoms, fTy:Atom, inputs:Atoms,
+          w1:World, hs:Pairs, out:EvalRes |
+        evalAtom(w, sp, b, op, fTy, (evalRes w1 hs)),
+        functionHeads(hs, w1, sp, args, inputs, out)
+        |- interpretFunction(w, sp, b, op, args, fTy, inputs, out);
+
+      FnHeadsNil . w:World, sp:Z, args:Atoms, inputs:Atoms |-
+        functionHeads((pNil), w, sp, args, inputs, (evalRes w (pNil)));
+      FnHeadsCons . p:Pair, ps:Pairs, w:World, sp:Z, args:Atoms, inputs:Atoms,
+          w1:World, rs:Pairs, w2:World, ss:Pairs, all:Pairs |
+        functionHeadPair(p, w, sp, args, inputs, (evalRes w1 rs)),
+        functionHeads(ps, w1, sp, args, inputs, (evalRes w2 ss)),
+        appendPairs(rs, ss, all)
+        |- functionHeads((pCons p ps), w, sp, args, inputs, (evalRes w2 all));
+
+      FnHeadPairVal . h:Atom, b:Bindings, w:World, sp:Z, args:Atoms, inputs:Atoms,
+          eoe:Bool, out:EvalRes |
+        isEmptyOrError(h, eoe), functionHeadStep(eoe, h, b, w, sp, args, inputs, out)
+        |- functionHeadPair((pPair h b), w, sp, args, inputs, out);
+      FnHeadPairFresh . f:Var -> Pair, w:World, sp:Z, args:Atoms, inputs:Atoms,
+          res:Var -> EvalRes, out:EvalRes |
+        fresh z:Var in { functionHeadPair(?f[z], w, sp, args, inputs, ?res[z]) },
+        closeEvalRes(^z.?res[z], out)
+        |- functionHeadPair((pFresh ^z.?f[z]), w, sp, args, inputs, out);
+
+      FnHeadErr . h:Atom, b:Bindings, w:World, sp:Z, args:Atoms, inputs:Atoms |-
+        functionHeadStep((tt), h, b, w, sp, args, inputs, (evalRes w (pCons (pPair h b) (pNil))));
+      FnHeadOk . h:Atom, b:Bindings, w:World, sp:Z, args:Atoms, inputs:Atoms,
+          w1:World, items:ArgItems, ps:Pairs |
+        interpretArgs(w, sp, b, args, inputs, (argRes w1 items)),
+        withHead(h, items, ps)
+        |- functionHeadStep((ff), h, b, w, sp, args, inputs, (evalRes w1 ps));
+
+      WithHeadNil . h:Atom |- withHead(h, (arNil), (pNil));
+      WithHeadCons . h:Atom, it:ArgItem, rest:ArgItems, p:Pair, ps:Pairs |
+        withHeadItem(h, it, p), withHead(h, rest, ps)
+        |- withHead(h, (arCons it rest), (pCons p ps));
+      WithHeadArgs . h:Atom, xs:Atoms, b:Bindings |-
+        withHeadItem(h, (arArgs xs b), (pPair (expr (aCons h xs)) b));
+      WithHeadFail . h:Atom, e:Atom, b:Bindings |-
+        withHeadItem(h, (arFail e b), (pPair e b));
+      WithHeadFresh . h:Atom, f:Var -> ArgItem, p:Var -> Pair, out:Pair |
+        fresh z:Var in { withHeadItem(h, ?f[z], ?p[z]) },
+        closePair(^z.?p[z], out)
+        |- withHeadItem(h, (arFresh ^z.?f[z]), out);
+
+      InterpArgsNil . w:World, sp:Z, b:Bindings |-
+        interpretArgs(w, sp, b, (aNil), (aNil), (argRes w (arCons (arArgs (aNil) b) (arNil))));
+      InterpArgsCons . w:World, sp:Z, b:Bindings, a:Atom, as1:Atoms, t:Atom, ts:Atoms,
+          w1:World, hs:Pairs, out:ArgRes |
+        evalAtom(w, sp, b, a, t, (evalRes w1 hs)),
+        argumentHeads(hs, a, w1, sp, as1, ts, out)
+        |- interpretArgs(w, sp, b, (aCons a as1), (aCons t ts), out);
+
+      ArgHeadsNil . a:Atom, w:World, sp:Z, as1:Atoms, ts:Atoms |-
+        argumentHeads((pNil), a, w, sp, as1, ts, (argRes w (arNil)));
+      ArgHeadsCons . p:Pair, ps:Pairs, a:Atom, w:World, sp:Z, as1:Atoms, ts:Atoms,
+          w1:World, it1:ArgItems, w2:World, it2:ArgItems, all:ArgItems |
+        argumentHeadPair(p, a, w, sp, as1, ts, (argRes w1 it1)),
+        argumentHeads(ps, a, w1, sp, as1, ts, (argRes w2 it2)),
+        appendArgItems(it1, it2, all)
+        |- argumentHeads((pCons p ps), a, w, sp, as1, ts, (argRes w2 all));
+
+      ArgHeadPairVal . h:Atom, b:Bindings, a:Atom, w:World, sp:Z, as1:Atoms, ts:Atoms,
+          ch:Bool, out:ArgRes |
+        changedError(h, a, ch), argumentHeadStep(ch, h, b, w, sp, as1, ts, out)
+        |- argumentHeadPair((pPair h b), a, w, sp, as1, ts, out);
+      ArgHeadPairFresh . f:Var -> Pair, a:Atom, w:World, sp:Z, as1:Atoms, ts:Atoms,
+          res:Var -> ArgRes, out:ArgRes |
+        fresh z:Var in { argumentHeadPair(?f[z], a, w, sp, as1, ts, ?res[z]) },
+        closeArgRes(^z.?res[z], out)
+        |- argumentHeadPair((pFresh ^z.?f[z]), a, w, sp, as1, ts, out);
+
+      ArgHeadChangedErr . h:Atom, b:Bindings, w:World, sp:Z, as1:Atoms, ts:Atoms |-
+        argumentHeadStep((tt), h, b, w, sp, as1, ts, (argRes w (arCons (arFail h b) (arNil))));
+      ArgHeadOk . h:Atom, b:Bindings, w:World, sp:Z, as1:Atoms, ts:Atoms,
+          w1:World, items:ArgItems, items2:ArgItems |
+        interpretArgs(w, sp, b, as1, ts, (argRes w1 items)),
+        consAll(h, items, items2)
+        |- argumentHeadStep((ff), h, b, w, sp, as1, ts, (argRes w1 items2));
+
+      ConsAllNil . h:Atom |- consAll(h, (arNil), (arNil));
+      ConsAllCons . h:Atom, it:ArgItem, rest:ArgItems, it2:ArgItem, rest2:ArgItems |
+        consAllItem(h, it, it2), consAll(h, rest, rest2)
+        |- consAll(h, (arCons it rest), (arCons it2 rest2));
+      ConsAllArgs . h:Atom, xs:Atoms, b:Bindings |-
+        consAllItem(h, (arArgs xs b), (arArgs (aCons h xs) b));
+      ConsAllFail . h:Atom, e:Atom, b:Bindings |-
+        consAllItem(h, (arFail e b), (arFail e b));
+      ConsAllFresh . h:Atom, f:Var -> ArgItem, it:Var -> ArgItem, out:ArgItem |
+        fresh z:Var in { consAllItem(h, ?f[z], ?it[z]) },
+        closeArgItem(^z.?it[z], out)
+        |- consAllItem(h, (arFresh ^z.?f[z]), out);
+
+      InterpTupNil . w:World, sp:Z, b:Bindings |-
+        interpretTuple(w, sp, b, (aNil), (argRes w (arCons (arArgs (aNil) b) (arNil))));
+      InterpTupCons . w:World, sp:Z, b:Bindings, x:Atom, xs:Atoms, w1:World, hs:Pairs, out:ArgRes |
+        evalAtom(w, sp, b, x, (sym (nUndefined)), (evalRes w1 hs)),
+        tupleHeads(hs, w1, sp, xs, out)
+        |- interpretTuple(w, sp, b, (aCons x xs), out);
+
+      TupHeadsNil . w:World, sp:Z, xs:Atoms |- tupleHeads((pNil), w, sp, xs, (argRes w (arNil)));
+      TupHeadsCons . p:Pair, ps:Pairs, w:World, sp:Z, xs:Atoms,
+          w1:World, it1:ArgItems, w2:World, it2:ArgItems, all:ArgItems |
+        tupleHeadPair(p, w, sp, xs, (argRes w1 it1)),
+        tupleHeads(ps, w1, sp, xs, (argRes w2 it2)),
+        appendArgItems(it1, it2, all)
+        |- tupleHeads((pCons p ps), w, sp, xs, (argRes w2 all));
+
+      TupHeadPairVal . h:Atom, b:Bindings, w:World, sp:Z, xs:Atoms, eoe:Bool, out:ArgRes |
+        isEmptyOrError(h, eoe), tupleHeadStep(eoe, h, b, w, sp, xs, out)
+        |- tupleHeadPair((pPair h b), w, sp, xs, out);
+      TupHeadPairFresh . f:Var -> Pair, w:World, sp:Z, xs:Atoms, res:Var -> ArgRes, out:ArgRes |
+        fresh z:Var in { tupleHeadPair(?f[z], w, sp, xs, ?res[z]) },
+        closeArgRes(^z.?res[z], out)
+        |- tupleHeadPair((pFresh ^z.?f[z]), w, sp, xs, out);
+
+      TupHeadErr . h:Atom, b:Bindings, w:World, sp:Z, xs:Atoms |-
+        tupleHeadStep((tt), h, b, w, sp, xs, (argRes w (arCons (arFail h b) (arNil))));
+      TupHeadOk . h:Atom, b:Bindings, w:World, sp:Z, xs:Atoms,
+          w1:World, items:ArgItems, items2:ArgItems |
+        interpretTuple(w, sp, b, xs, (argRes w1 items)),
+        consAll(h, items, items2)
+        |- tupleHeadStep((ff), h, b, w, sp, xs, (argRes w1 items2));
+
+      TuplesOfNil . |- tuplesOf((arNil), (pNil));
+      TuplesOfCons . it:ArgItem, rest:ArgItems, p:Pair, ps:Pairs |
+        tupleOfItem(it, p), tuplesOf(rest, ps)
+        |- tuplesOf((arCons it rest), (pCons p ps));
+      TupleOfArgs . xs:Atoms, b:Bindings |- tupleOfItem((arArgs xs b), (pPair (expr xs) b));
+      TupleOfFail . e:Atom, b:Bindings |- tupleOfItem((arFail e b), (pPair e b));
+      TupleOfFresh . f:Var -> ArgItem, p:Var -> Pair, out:Pair |
+        fresh z:Var in { tupleOfItem(?f[z], ?p[z]) },
+        closePair(^z.?p[z], out)
+        |- tupleOfItem((arFresh ^z.?f[z]), out);
+
+      -- ── Stage 5 & 6: MettaCall & OrdinaryCallReturn ─────────────────────
+      MettaCall . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom, a1:Atom, err:Bool, out:EvalRes |
+        derefOpt(b, a, a1), isErrorAtom(a1, err),
+        mettaCallNonErr(err, w, sp, b, a1, ty, out)
+        |- mettaCall(w, sp, b, a, ty, out);
+
+      MettaCallErrPass . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom |-
+        mettaCallNonErr((tt), w, sp, b, a, ty, (evalRes w (pCons (pPair a b) (pNil))));
+      MettaCallHeaded . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, ty:Atom,
+          ck:CallKind, out:EvalRes |
+        callKind(h, ck), callHeaded(ck, w, sp, b, h, args, ty, out)
+        |- mettaCallNonErr((ff), w, sp, b, (expr (aCons (sym h) args)), ty, out);
+      MettaCallUnheaded . w:World, sp:Z, b:Bindings, x:Atom, tg:AtomTag, args:Atoms,
+          ty:Atom, out:EvalRes |
+        atomTag(x, tg), [AtomTag] tg /= (tgSym),
+        callEquations(w, sp, b, (expr (aCons x args)), ty, out)
+        |- mettaCallNonErr((ff), w, sp, b, (expr (aCons x args)), ty, out);
+      MettaCallUnit . w:World, sp:Z, b:Bindings, ty:Atom, out:EvalRes |
+        callEquations(w, sp, b, (expr (aNil)), ty, out)
+        |- mettaCallNonErr((ff), w, sp, b, (expr (aNil)), ty, out);
+      MettaCallSym . w:World, sp:Z, b:Bindings, n:Name, ty:Atom, out:EvalRes |
+        callEquations(w, sp, b, (sym n), ty, out)
+        |- mettaCallNonErr((ff), w, sp, b, (sym n), ty, out);
+      MettaCallVal . w:World, sp:Z, b:Bindings, k:Value, ty:Atom |-
+        mettaCallNonErr((ff), w, sp, b, (val k), ty, (evalRes w (pCons (pPair (val k) b) (pNil))));
+      MettaCallVar . w:World, sp:Z, b:Bindings, v:Var, ty:Atom |-
+        mettaCallNonErr((ff), w, sp, b, (var v), ty, (evalRes w (pCons (pPair (var v) b) (pNil))));
+      MettaCallCons . w:World, sp:Z, b:Bindings, h:Atom, t:Atom, ty:Atom |-
+        mettaCallNonErr((ff), w, sp, b, (consCell h t), ty, (evalRes w (pCons (pPair (consCell h t) b) (pNil))));
+      MettaCallLit . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom, out:EvalRes |
+        mettaCall(w, sp, b, a, ty, out)
+        |- mettaCallNonErr((ff), w, sp, b, (aLit a), ty, out);
+
+      CallHeadedCtrl . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, ty:Atom, out:EvalRes |
+        callControl(w, sp, b, h, args, ty, out)
+        |- callHeaded((ckControl), w, sp, b, h, args, ty, out);
+      CallHeadedNat . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, ty:Atom, out:EvalRes |
+        callNative(w, sp, b, h, args, ty, out)
+        |- callHeaded((ckNative), w, sp, b, h, args, ty, out);
+      CallHeadedEq . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, ty:Atom, out:EvalRes |
+        callEquations(w, sp, b, (expr (aCons (sym h) args)), ty, out)
+        |- callHeaded((ckEq), w, sp, b, h, args, ty, out);
+
+      CallNative . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, ty:Atom,
+          nr:NativeRes, out:EvalRes |
+        execNative(w, sp, b, h, args, nr),
+        nativeResult(nr, b, sp, (expr (aCons (sym h) args)), ty, out)
+        |- callNative(w, sp, b, h, args, ty, out);
+
+      NatResEmpty . w:World, b:Bindings, sp:Z, orig:Atom, ty:Atom |-
+        nativeResult((natOk w (pNil)), b, sp, orig, ty, (evalRes w (pCons (pPair (sym (nEmptySym)) b) (pNil))));
+      NatResOk . w:World, p:Pair, ps:Pairs, b:Bindings, sp:Z, orig:Atom, ty:Atom, out:EvalRes |
+        returnPairs((pCons p ps), w, sp, orig, ty, out)
+        |- nativeResult((natOk w (pCons p ps)), b, sp, orig, ty, out);
+      NatResErr . w:World, msg:Atom, b:Bindings, sp:Z, orig:Atom, ty:Atom |-
+        nativeResult((natErr w msg), b, sp, orig, ty,
+          (evalRes w (pCons (pPair (expr (aCons (sym (nError)) (aCons orig (aCons msg (aNil))))) b) (pNil))));
+      NatResNoRed . w:World, b:Bindings, sp:Z, orig:Atom, ty:Atom |-
+        nativeResult((natNoReduce w), b, sp, orig, ty, (evalRes w (pCons (pPair orig b) (pNil))));
+
+      RetPairsNil . w:World, sp:Z, orig:Atom, ty:Atom |-
+        returnPairs((pNil), w, sp, orig, ty, (evalRes w (pNil)));
+      RetPairsCons . p:Pair, ps:Pairs, w:World, sp:Z, orig:Atom, ty:Atom,
+          w1:World, rs:Pairs, w2:World, ss:Pairs, all:Pairs |
+        returnOnePair(p, w, sp, orig, ty, (evalRes w1 rs)),
+        returnPairs(ps, w1, sp, orig, ty, (evalRes w2 ss)),
+        appendPairs(rs, ss, all)
+        |- returnPairs((pCons p ps), w, sp, orig, ty, (evalRes w2 all));
+      RetOneVal . a:Atom, b:Bindings, w:World, sp:Z, orig:Atom, ty:Atom, out:EvalRes |
+        ordinaryReturn(w, sp, b, orig, a, ty, out)
+        |- returnOnePair((pPair a b), w, sp, orig, ty, out);
+      RetOneFresh . f:Var -> Pair, w:World, sp:Z, orig:Atom, ty:Atom, res:Var -> EvalRes, out:EvalRes |
+        fresh z:Var in { returnOnePair(?f[z], w, sp, orig, ty, ?res[z]) },
+        closeEvalRes(^z.?res[z], out)
+        |- returnOnePair((pFresh ^z.?f[z]), w, sp, orig, ty, out);
+
+      OrdRetNotRed . w:World, sp:Z, b:Bindings, orig:Atom, ty:Atom |-
+        ordinaryReturn(w, sp, b, orig, (sym (nNotReducible)), ty, (evalRes w (pCons (pPair orig b) (pNil))));
+      OrdRetOther . w:World, sp:Z, b:Bindings, orig:Atom, val:Atom, ty:Atom, out:EvalRes |
+        [Atom] val /= (sym (nNotReducible)),
+        ordinaryReturnNonNr(w, sp, b, val, ty, out)
+        |- ordinaryReturn(w, sp, b, orig, val, ty, out);
+      OrdRetNonNr . w:World, sp:Z, b:Bindings, val:Atom, ty:Atom, eoe:Bool, out:EvalRes |
+        isEmptyOrError(val, eoe), ordinaryReturnByStop(eoe, w, sp, b, val, ty, out)
+        |- ordinaryReturnNonNr(w, sp, b, val, ty, out);
+      OrdRetStop . w:World, sp:Z, b:Bindings, val:Atom, ty:Atom |-
+        ordinaryReturnByStop((tt), w, sp, b, val, ty, (evalRes w (pCons (pPair val b) (pNil))));
+      OrdRetEval . w:World, sp:Z, b:Bindings, val:Atom, ty:Atom, out:EvalRes |
+        evalAtom(w, sp, b, val, ty, out)
+        |- ordinaryReturnByStop((ff), w, sp, b, val, ty, out);
+
+      -- ── Control instructions ────────────────────────────────────────────
+      -- unify
+      CtrlUnify . w:World, sp:Z, b:Bindings, target:Atom, pat:Atom, yes:Atom, no:Atom,
+          ty:Atom, mb:MaybeBindings, out:EvalRes |
+        unify(target, pat, b, mb), unifyBranch(mb, w, sp, b, yes, no, ty, out)
+        |- callControl(w, sp, b, (nUnify), (aCons target (aCons pat (aCons yes (aCons no (aNil))))), ty, out);
+      CtrlUnifyBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notQuadAtoms(args)
+        |- callControl(w, sp, b, (nUnify), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nError)) (aCons (expr (aCons (sym (nUnify)) args)) (aCons (sym (nIncorrectNumArgs)) (aNil))))) b) (pNil))));
+      UnifyBranchYes . b2:Bindings, w:World, sp:Z, b:Bindings, yes:Atom, no:Atom, ty:Atom, out:EvalRes |
+        evalAtom(w, sp, b2, yes, ty, out) |- unifyBranch((mbSome b2), w, sp, b, yes, no, ty, out);
+      UnifyBranchNo . w:World, sp:Z, b:Bindings, yes:Atom, no:Atom, ty:Atom, out:EvalRes |
+        evalAtom(w, sp, b, no, ty, out) |- unifyBranch((mbNone), w, sp, b, yes, no, ty, out);
+
+      -- collapse
+      CtrlCollapse . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom,
+          w1:World, ps:Pairs, ns:Pairs, cp:Pair |
+        evalAtom(w, sp, b, a, (sym (nUndefined)), (evalRes w1 ps)),
+        withoutEmptyPairs(ps, ns), collapsePairs(ns, b, cp)
+        |- callControl(w, sp, b, (nCollapse), (aCons a (aNil)), ty, (evalRes w1 (pCons cp (pNil))));
+      CtrlCollapseBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notSingleAtoms(args)
+        |- callControl(w, sp, b, (nCollapse), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nCollapse)) args)) b) (pNil))));
+
+      CollapseNil . b:Bindings |- collapsePairs((pNil), b, (pPair (expr (aNil)) b));
+      CollapseCons . p:Pair, ps:Pairs, b:Bindings, out:Pair |
+        collapsePairStep(p, ps, b, out) |- collapsePairs((pCons p ps), b, out);
+      CollapseStepVal . a:Atom, b1:Bindings, aD:Atom, ps:Pairs, b:Bindings, rest:Pair, out:Pair |
+        derefAtom(b1, a, aD), collapsePairs(ps, b, rest), consAtomIntoPair(aD, rest, out)
+        |- collapsePairStep((pPair a b1), ps, b, out);
+      CollapseStepFresh . f:Var -> Pair, ps:Pairs, b:Bindings, r:Var -> Pair, out:Pair |
+        fresh z:Var in { collapsePairStep(?f[z], ps, b, ?r[z]) },
+        closePair(^z.?r[z], out)
+        |- collapsePairStep((pFresh ^z.?f[z]), ps, b, out);
+
+      ConsIntoPairVal . a:Atom, xs:Atoms, b:Bindings |-
+        consAtomIntoPair(a, (pPair (expr xs) b), (pPair (expr (aCons a xs)) b));
+      ConsIntoPairFresh . a:Atom, f:Var -> Pair, r:Var -> Pair, out:Pair |
+        fresh z:Var in { consAtomIntoPair(a, ?f[z], ?r[z]) },
+        closePair(^z.?r[z], out)
+        |- consAtomIntoPair(a, (pFresh ^z.?f[z]), out);
+
+      -- case
+      CtrlCase . w:World, sp:Z, b:Bindings, scrut:Atom, arms:Atoms, ty:Atom,
+          w1:World, ps:Pairs, ns:Pairs, out:EvalRes |
+        evalAtom(w, sp, b, scrut, (sym (nUndefined)), (evalRes w1 ps)),
+        withoutEmptyPairs(ps, ns), caseOnPairs(ns, w1, sp, b, arms, ty, out)
+        |- callControl(w, sp, b, (nCase), (aCons scrut (aCons (expr arms) (aNil))), ty, out);
+      CtrlCaseNonExpr . w:World, sp:Z, b:Bindings, scrut:Atom, armsAtom:Atom, ty:Atom,
+          w1:World, ps:Pairs |
+        nonExpr(armsAtom),
+        evalAtom(w, sp, b, scrut, (sym (nUndefined)), (evalRes w1 ps))
+        |- callControl(w, sp, b, (nCase), (aCons scrut (aCons armsAtom (aNil))), ty,
+            (evalRes w1 (pCons (pPair (sym (nEmptySym)) b) (pNil))));
+      CtrlCaseBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notPairAtoms(args)
+        |- callControl(w, sp, b, (nCase), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nCase)) args)) b) (pNil))));
+
+      CaseOnNil . w:World, sp:Z, b:Bindings, arms:Atoms, ty:Atom, out:EvalRes |
+        matchCaseArms(w, sp, b, (sym (nEmptySym)), arms, ty, out)
+        |- caseOnPairs((pNil), w, sp, b, arms, ty, out);
+      CaseOnSome . p:Pair, ps:Pairs, w:World, sp:Z, b:Bindings, arms:Atoms, ty:Atom, out:EvalRes |
+        caseEachPair((pCons p ps), w, sp, arms, ty, out)
+        |- caseOnPairs((pCons p ps), w, sp, b, arms, ty, out);
+
+      CaseEachNil . w:World, sp:Z, arms:Atoms, ty:Atom |-
+        caseEachPair((pNil), w, sp, arms, ty, (evalRes w (pNil)));
+      CaseEachCons . p:Pair, ps:Pairs, w:World, sp:Z, arms:Atoms, ty:Atom,
+          w1:World, rs:Pairs, w2:World, ss:Pairs, all:Pairs |
+        caseOnePair(p, w, sp, arms, ty, (evalRes w1 rs)),
+        caseEachPair(ps, w1, sp, arms, ty, (evalRes w2 ss)),
+        appendPairs(rs, ss, all)
+        |- caseEachPair((pCons p ps), w, sp, arms, ty, (evalRes w2 all));
+      CaseOneVal . a:Atom, b:Bindings, w:World, sp:Z, arms:Atoms, ty:Atom, out:EvalRes |
+        matchCaseArms(w, sp, b, a, arms, ty, out)
+        |- caseOnePair((pPair a b), w, sp, arms, ty, out);
+      CaseOneFresh . f:Var -> Pair, w:World, sp:Z, arms:Atoms, ty:Atom,
+          res:Var -> EvalRes, out:EvalRes |
+        fresh z:Var in { caseOnePair(?f[z], w, sp, arms, ty, ?res[z]) },
+        closeEvalRes(^z.?res[z], out)
+        |- caseOnePair((pFresh ^z.?f[z]), w, sp, arms, ty, out);
+
+      MatchCaseNil . w:World, sp:Z, b:Bindings, val:Atom, ty:Atom |-
+        matchCaseArms(w, sp, b, val, (aNil), ty, (evalRes w (pCons (pPair (sym (nEmptySym)) b) (pNil))));
+      MatchCaseCons . w:World, sp:Z, b:Bindings, val:Atom, pat:Atom, rhs:Atom, rest:Atoms,
+          ty:Atom, mb:MaybeBindings, out:EvalRes |
+        unify(val, pat, b, mb),
+        matchCaseArmStep(mb, w, sp, b, val, rhs, rest, ty, out)
+        |- matchCaseArms(w, sp, b, val, (aCons (expr (aCons pat (aCons rhs (aNil)))) rest), ty, out);
+      MatchCaseSkipNonExpr . w:World, sp:Z, b:Bindings, val:Atom, arm:Atom, rest:Atoms,
+          ty:Atom, out:EvalRes |
+        nonExpr(arm), matchCaseArms(w, sp, b, val, rest, ty, out)
+        |- matchCaseArms(w, sp, b, val, (aCons arm rest), ty, out);
+      MatchCaseSkipNil . w:World, sp:Z, b:Bindings, val:Atom, rest:Atoms, ty:Atom, out:EvalRes |
+        matchCaseArms(w, sp, b, val, rest, ty, out)
+        |- matchCaseArms(w, sp, b, val, (aCons (expr (aNil)) rest), ty, out);
+      MatchCaseSkipOne . w:World, sp:Z, b:Bindings, val:Atom, x:Atom, rest:Atoms,
+          ty:Atom, out:EvalRes |
+        matchCaseArms(w, sp, b, val, rest, ty, out)
+        |- matchCaseArms(w, sp, b, val, (aCons (expr (aCons x (aNil))) rest), ty, out);
+      MatchCaseSkipLong . w:World, sp:Z, b:Bindings, val:Atom, x:Atom, y:Atom, z:Atom, zs:Atoms,
+          rest:Atoms, ty:Atom, out:EvalRes |
+        matchCaseArms(w, sp, b, val, rest, ty, out)
+        |- matchCaseArms(w, sp, b, val, (aCons (expr (aCons x (aCons y (aCons z zs)))) rest), ty, out);
+      MatchCaseHit . b2:Bindings, w:World, sp:Z, b:Bindings, val:Atom, rhs:Atom,
+          rest:Atoms, ty:Atom, out:EvalRes |
+        evalAtom(w, sp, b2, rhs, ty, out)
+        |- matchCaseArmStep((mbSome b2), w, sp, b, val, rhs, rest, ty, out);
+      MatchCaseMiss . w:World, sp:Z, b:Bindings, val:Atom, rhs:Atom, rest:Atoms,
+          ty:Atom, out:EvalRes |
+        matchCaseArms(w, sp, b, val, rest, ty, out)
+        |- matchCaseArmStep((mbNone), w, sp, b, val, rhs, rest, ty, out);
+
+      -- chain (minimal instruction: binds Empty directly without filtering)
+      CtrlChain . w:World, sp:Z, b:Bindings, e:Atom, v:Atom, tmpl:Atom, ty:Atom,
+          w1:World, ps:Pairs, out:EvalRes |
+        evalAtom(w, sp, b, e, (sym (nUndefined)), (evalRes w1 ps)),
+        chainPairs(ps, w1, sp, v, tmpl, ty, out)
+        |- callControl(w, sp, b, (nChain), (aCons e (aCons v (aCons tmpl (aNil)))), ty, out);
+      CtrlChainBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notTripleAtoms(args)
+        |- callControl(w, sp, b, (nChain), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nError)) (aCons (expr (aCons (sym (nChain)) args)) (aCons (sym (nIncorrectNumArgs)) (aNil))))) b) (pNil))));
+
+      ChainPairsNil . w:World, sp:Z, v:Atom, tmpl:Atom, ty:Atom |-
+        chainPairs((pNil), w, sp, v, tmpl, ty, (evalRes w (pNil)));
+      ChainPairsCons . p:Pair, ps:Pairs, w:World, sp:Z, v:Atom, tmpl:Atom, ty:Atom,
+          w1:World, rs:Pairs, w2:World, ss:Pairs, all:Pairs |
+        chainOnePair(p, w, sp, v, tmpl, ty, (evalRes w1 rs)),
+        chainPairs(ps, w1, sp, v, tmpl, ty, (evalRes w2 ss)),
+        appendPairs(rs, ss, all)
+        |- chainPairs((pCons p ps), w, sp, v, tmpl, ty, (evalRes w2 all));
+      ChainOneVal . a:Atom, b:Bindings, w:World, sp:Z, v:Atom, tmpl:Atom, ty:Atom,
+          mb:MaybeBindings, out:EvalRes |
+        unify(v, a, b, mb), chainUnifyStep(mb, w, sp, tmpl, ty, out)
+        |- chainOnePair((pPair a b), w, sp, v, tmpl, ty, out);
+      ChainOneFresh . f:Var -> Pair, w:World, sp:Z, v:Atom, tmpl:Atom, ty:Atom,
+          res:Var -> EvalRes, out:EvalRes |
+        fresh z:Var in { chainOnePair(?f[z], w, sp, v, tmpl, ty, ?res[z]) },
+        closeEvalRes(^z.?res[z], out)
+        |- chainOnePair((pFresh ^z.?f[z]), w, sp, v, tmpl, ty, out);
+      ChainUnifyYes . b2:Bindings, w:World, sp:Z, tmpl:Atom, ty:Atom, out:EvalRes |
+        evalAtom(w, sp, b2, tmpl, ty, out) |- chainUnifyStep((mbSome b2), w, sp, tmpl, ty, out);
+      ChainUnifyNo . w:World, sp:Z, tmpl:Atom, ty:Atom |-
+        chainUnifyStep((mbNone), w, sp, tmpl, ty, (evalRes w (pNil)));
+
+      -- eval & evalc (one-step reduction without recursive evalAtom)
+      CtrlEval . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom, out:EvalRes |
+        oneStepCall(w, sp, b, a, out)
+        |- callControl(w, sp, b, (nEval), (aCons a (aNil)), ty, out);
+      CtrlEvalBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notSingleAtoms(args)
+        |- callControl(w, sp, b, (nEval), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nError)) (aCons (expr (aCons (sym (nEval)) args)) (aCons (sym (nIncorrectNumArgs)) (aNil))))) b) (pNil))));
+      CtrlEvalc . w:World, sp:Z, b:Bindings, a:Atom, targetSp:Z, ty:Atom, out:EvalRes |
+        oneStepCall(w, targetSp, b, a, out)
+        |- callControl(w, sp, b, (nEvalc), (aCons a (aCons (val (vSpace targetSp)) (aNil))), ty, out);
+      CtrlEvalcNonSpace . w:World, sp:Z, b:Bindings, a:Atom, badSp:Atom, ty:Atom |
+        nonSpaceAtom(badSp)
+        |- callControl(w, sp, b, (nEvalc), (aCons a (aCons badSp (aNil))), ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nError)) (aCons (expr (aCons (sym (nEvalc)) (aCons a (aCons badSp (aNil))))) (aCons (sym (nBadArgType)) (aNil))))) b) (pNil))));
+      CtrlEvalcBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notPairAtoms(args)
+        |- callControl(w, sp, b, (nEvalc), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nError)) (aCons (expr (aCons (sym (nEvalc)) args)) (aCons (sym (nIncorrectNumArgs)) (aNil))))) b) (pNil))));
+
+      OneStepCall . w:World, sp:Z, b:Bindings, a:Atom, a1:Atom, err:Bool, out:EvalRes |
+        derefOpt(b, a, a1), isErrorAtom(a1, err), oneStepNonErr(err, w, sp, b, a1, out)
+        |- oneStepCall(w, sp, b, a, out);
+      OneStepErr . w:World, sp:Z, b:Bindings, a:Atom |-
+        oneStepNonErr((tt), w, sp, b, a, (evalRes w (pCons (pPair a b) (pNil))));
+      OneStepHeaded . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, ck:CallKind, out:EvalRes |
+        callKind(h, ck), oneStepHeaded(ck, w, sp, b, h, args, out)
+        |- oneStepNonErr((ff), w, sp, b, (expr (aCons (sym h) args)), out);
+      OneStepUnheaded . w:World, sp:Z, b:Bindings, x:Atom, tg:AtomTag, args:Atoms, out:EvalRes |
+        atomTag(x, tg), [AtomTag] tg /= (tgSym),
+        oneStepEquations(w, sp, b, (expr (aCons x args)), out)
+        |- oneStepNonErr((ff), w, sp, b, (expr (aCons x args)), out);
+      OneStepUnit . w:World, sp:Z, b:Bindings, out:EvalRes |
+        oneStepEquations(w, sp, b, (expr (aNil)), out)
+        |- oneStepNonErr((ff), w, sp, b, (expr (aNil)), out);
+      OneStepSym . w:World, sp:Z, b:Bindings, n:Name, out:EvalRes |
+        oneStepEquations(w, sp, b, (sym n), out)
+        |- oneStepNonErr((ff), w, sp, b, (sym n), out);
+      OneStepVal . w:World, sp:Z, b:Bindings, k:Value |-
+        oneStepNonErr((ff), w, sp, b, (val k), (evalRes w (pCons (pPair (val k) b) (pNil))));
+      OneStepVar . w:World, sp:Z, b:Bindings, v:Var |-
+        oneStepNonErr((ff), w, sp, b, (var v), (evalRes w (pCons (pPair (var v) b) (pNil))));
+      OneStepCons . w:World, sp:Z, b:Bindings, h:Atom, t:Atom |-
+        oneStepNonErr((ff), w, sp, b, (consCell h t), (evalRes w (pCons (pPair (consCell h t) b) (pNil))));
+      OneStepLit . w:World, sp:Z, b:Bindings, a:Atom, out:EvalRes |
+        oneStepCall(w, sp, b, a, out) |- oneStepNonErr((ff), w, sp, b, (aLit a), out);
+
+      OneStepHeadCtrl . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, out:EvalRes |
+        callControl(w, sp, b, h, args, (sym (nAtom)), out)
+        |- oneStepHeaded((ckControl), w, sp, b, h, args, out);
+      OneStepHeadNat . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, nr:NativeRes, out:EvalRes |
+        execNative(w, sp, b, h, args, nr),
+        oneStepNativeResult(nr, b, (expr (aCons (sym h) args)), out)
+        |- oneStepHeaded((ckNative), w, sp, b, h, args, out);
+      OneStepHeadEq . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, out:EvalRes |
+        oneStepEquations(w, sp, b, (expr (aCons (sym h) args)), out)
+        |- oneStepHeaded((ckEq), w, sp, b, h, args, out);
+
+      OneStepNatEmpty . w:World, b:Bindings, orig:Atom |-
+        oneStepNativeResult((natOk w (pNil)), b, orig, (evalRes w (pCons (pPair (sym (nEmptySym)) b) (pNil))));
+      OneStepNatOk . w:World, p:Pair, ps:Pairs, b:Bindings, orig:Atom |-
+        oneStepNativeResult((natOk w (pCons p ps)), b, orig, (evalRes w (pCons p ps)));
+      OneStepNatErr . w:World, msg:Atom, b:Bindings, orig:Atom |-
+        oneStepNativeResult((natErr w msg), b, orig,
+          (evalRes w (pCons (pPair (expr (aCons (sym (nError)) (aCons orig (aCons msg (aNil))))) b) (pNil))));
+      OneStepNatNoRed . w:World, b:Bindings, orig:Atom |-
+        oneStepNativeResult((natNoReduce w), b, orig, (evalRes w (pCons (pPair orig b) (pNil))));
+
+      OneStepEqHeaded . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, out:EvalRes |
+        oneStepBuiltinEq(w, sp, b, h, args, out)
+        |- oneStepEquations(w, sp, b, (expr (aCons (sym h) args)), out);
+      OneStepEqUnheaded . w:World, sp:Z, b:Bindings, x:Atom, tg:AtomTag, args:Atoms, out:EvalRes |
+        atomTag(x, tg), [AtomTag] tg /= (tgSym),
+        oneStepUserEquations(w, sp, b, (expr (aCons x args)), out)
+        |- oneStepEquations(w, sp, b, (expr (aCons x args)), out);
+      OneStepEqUnit . w:World, sp:Z, b:Bindings, out:EvalRes |
+        oneStepUserEquations(w, sp, b, (expr (aNil)), out)
+        |- oneStepEquations(w, sp, b, (expr (aNil)), out);
+      OneStepEqNonExpr . w:World, sp:Z, b:Bindings, a:Atom, out:EvalRes |
+        nonExpr(a), oneStepUserEquations(w, sp, b, a, out)
+        |- oneStepEquations(w, sp, b, a, out);
+
+      OneStepBiIf3 . w:World, sp:Z, b:Bindings, cond:Atom, yes:Atom, no:Atom, out:EvalRes |
+        oneStepIf3(w, sp, b, cond, yes, no, out)
+        |- oneStepBuiltinEq(w, sp, b, (nIf), (aCons cond (aCons yes (aCons no (aNil)))), out);
+      OneStepBiIf2 . w:World, sp:Z, b:Bindings, cond:Atom, yes:Atom, out:EvalRes |
+        oneStepIf2(w, sp, b, cond, yes, out)
+        |- oneStepBuiltinEq(w, sp, b, (nIf), (aCons cond (aCons yes (aNil))), out);
+      OneStepBiIfBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notPairOrTripleAtoms(args)
+        |- oneStepBuiltinEq(w, sp, b, (nIf), args,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nIf)) args)) b) (pNil))));
+
+      OneStepIf3True . w:World, sp:Z, b:Bindings, yes:Atom, no:Atom |-
+        oneStepIf3(w, sp, b, (val (vBool (tt))), yes, no,
+          (evalRes w (pCons (pPair yes b) (pNil))));
+      OneStepIf3False . w:World, sp:Z, b:Bindings, yes:Atom, no:Atom |-
+        oneStepIf3(w, sp, b, (val (vBool (ff))), yes, no,
+          (evalRes w (pCons (pPair no b) (pNil))));
+      OneStepIf3Var . w:World, sp:Z, b:Bindings, v:Var, yes:Atom, no:Atom |-
+        oneStepIf3(w, sp, b, (var v), yes, no,
+          (evalRes w (pCons (pPair yes (bCons v (val (vBool (tt))) b))
+                       (pCons (pPair no (bCons v (val (vBool (ff))) b)) (pNil)))));
+      OneStepIf3Other . w:World, sp:Z, b:Bindings, cond:Atom, tg:AtomTag, yes:Atom, no:Atom |
+        atomTag(cond, tg), [AtomTag] tg /= (tgVar),
+        [Atom] cond /= (val (vBool (tt))), [Atom] cond /= (val (vBool (ff)))
+        |- oneStepIf3(w, sp, b, cond, yes, no,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nIf)) (aCons cond (aCons yes (aCons no (aNil)))))) b) (pNil))));
+
+      OneStepIf2True . w:World, sp:Z, b:Bindings, yes:Atom |-
+        oneStepIf2(w, sp, b, (val (vBool (tt))), yes,
+          (evalRes w (pCons (pPair yes b) (pNil))));
+      OneStepIf2False . w:World, sp:Z, b:Bindings, yes:Atom |-
+        oneStepIf2(w, sp, b, (val (vBool (ff))), yes,
+          (evalRes w (pCons (pPair (expr (aCons (sym (nEmpty)) (aNil))) b) (pNil))));
+      OneStepIf2Var . w:World, sp:Z, b:Bindings, v:Var, yes:Atom |-
+        oneStepIf2(w, sp, b, (var v), yes,
+          (evalRes w (pCons (pPair yes (bCons v (val (vBool (tt))) b))
+                       (pCons (pPair (expr (aCons (sym (nEmpty)) (aNil))) (bCons v (val (vBool (ff))) b)) (pNil)))));
+      OneStepIf2Other . w:World, sp:Z, b:Bindings, cond:Atom, tg:AtomTag, yes:Atom |
+        atomTag(cond, tg), [AtomTag] tg /= (tgVar),
+        [Atom] cond /= (val (vBool (tt))), [Atom] cond /= (val (vBool (ff)))
+        |- oneStepIf2(w, sp, b, cond, yes,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nIf)) (aCons cond (aCons yes (aNil))))) b) (pNil))));
+
+      OneStepBiLet . w:World, sp:Z, b:Bindings, pat:Atom, a:Atom, tmpl:Atom |-
+        oneStepBuiltinEq(w, sp, b, (nLet), (aCons pat (aCons a (aCons tmpl (aNil)))),
+          (evalRes w (pCons (pPair (expr (aCons (sym (nUnify)) (aCons a (aCons pat (aCons tmpl (aCons (sym (nEmptySym)) (aNil))))))) b) (pNil))));
+      OneStepBiLetBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notTripleAtoms(args)
+        |- oneStepBuiltinEq(w, sp, b, (nLet), args,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nLet)) args)) b) (pNil))));
+
+      OneStepBiEmpty . w:World, sp:Z, b:Bindings |-
+        oneStepBuiltinEq(w, sp, b, (nEmpty), (aNil),
+          (evalRes w (pCons (pPair (sym (nEmptySym)) b) (pNil))));
+      OneStepBiEmptyBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notNilAtoms(args)
+        |- oneStepBuiltinEq(w, sp, b, (nEmpty), args,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nEmpty)) args)) b) (pNil))));
+
+      OneStepBiUnquote . w:World, sp:Z, b:Bindings, a:Atom, out:EvalRes |
+        oneStepUnquote(w, sp, b, a, out)
+        |- oneStepBuiltinEq(w, sp, b, (nUnquote), (aCons a (aNil)), out);
+      OneStepBiUnquoteBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notSingleAtoms(args)
+        |- oneStepBuiltinEq(w, sp, b, (nUnquote), args,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nUnquote)) args)) b) (pNil))));
+      OneStepUnquoteHit . w:World, sp:Z, b:Bindings, x:Atom |-
+        oneStepUnquote(w, sp, b, (expr (aCons (sym (nQuote)) (aCons x (aNil)))),
+          (evalRes w (pCons (pPair x b) (pNil))));
+      OneStepUnquoteVar . w:World, sp:Z, b:Bindings, v:Var |-
+        oneStepUnquote(w, sp, b, (var v),
+          (evalRes w (pCons (pFresh ^y.(pPair (var y) (bCons v (expr (aCons (sym (nQuote)) (aCons (var y) (aNil)))) b))) (pNil))));
+      OneStepUnquoteNil . w:World, sp:Z, b:Bindings |-
+        oneStepUnquote(w, sp, b, (expr (aNil)),
+          (evalRes w (pCons (pPair (expr (aCons (sym (nUnquote)) (aCons (expr (aNil)) (aNil)))) b) (pNil))));
+      OneStepUnquoteOne . w:World, sp:Z, b:Bindings, x:Atom |-
+        oneStepUnquote(w, sp, b, (expr (aCons x (aNil))),
+          (evalRes w (pCons (pPair (expr (aCons (sym (nUnquote)) (aCons (expr (aCons x (aNil))) (aNil)))) b) (pNil))));
+      OneStepUnquoteOtherH . w:World, sp:Z, b:Bindings, h:Atom, x:Atom |
+        [Atom] h /= (sym (nQuote))
+        |- oneStepUnquote(w, sp, b, (expr (aCons h (aCons x (aNil)))),
+            (evalRes w (pCons (pPair (expr (aCons (sym (nUnquote)) (aCons (expr (aCons h (aCons x (aNil)))) (aNil)))) b) (pNil))));
+      OneStepUnquoteLong . w:World, sp:Z, b:Bindings, h:Atom, x:Atom, y:Atom, xs:Atoms |-
+        oneStepUnquote(w, sp, b, (expr (aCons h (aCons x (aCons y xs)))),
+          (evalRes w (pCons (pPair (expr (aCons (sym (nUnquote)) (aCons (expr (aCons h (aCons x (aCons y xs)))) (aNil)))) b) (pNil))));
+      OneStepUnquoteNonExpr . w:World, sp:Z, b:Bindings, a:Atom, tg:AtomTag |
+        atomTag(a, tg), [AtomTag] tg /= (tgExpr), [AtomTag] tg /= (tgVar)
+        |- oneStepUnquote(w, sp, b, a,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nUnquote)) (aCons a (aNil)))) b) (pNil))));
+
+      OneStepBiFirstPair . w:World, sp:Z, b:Bindings, a:Atom, out:EvalRes |
+        oneStepFirstFromPair(w, sp, b, a, out)
+        |- oneStepBuiltinEq(w, sp, b, (nFirstFromPair), (aCons a (aNil)), out);
+      OneStepBiFirstPairBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notSingleAtoms(args)
+        |- oneStepBuiltinEq(w, sp, b, (nFirstFromPair), args,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nFirstFromPair)) args)) b) (pNil))));
+      OneStepFfpHit . w:World, sp:Z, b:Bindings, x:Atom, y:Atom |-
+        oneStepFirstFromPair(w, sp, b, (expr (aCons x (aCons y (aNil)))),
+          (evalRes w (pCons (pPair x b) (pNil))));
+      OneStepFfpVar . w:World, sp:Z, b:Bindings, v:Var |-
+        oneStepFirstFromPair(w, sp, b, (var v),
+          (evalRes w (pCons (pFresh ^x.(pFresh ^y.(pPair (var x) (bCons v (expr (aCons (var x) (aCons (var y) (aNil)))) b)))) (pNil))));
+      -- The argument of first-from-pair must be a pair. A variable can
+      -- still become a pair. All other shapes share the same error term
+      -- for a single step and for evaluation to an answer.
+      NonPairNil . |- nonPair((expr (aNil)));
+      NonPairOne . x:Atom |- nonPair((expr (aCons x (aNil))));
+      NonPairLong . x:Atom, y:Atom, z:Atom, zs:Atoms |-
+        nonPair((expr (aCons x (aCons y (aCons z zs)))));
+      NonPairLeaf . a:Atom, tg:AtomTag |
+        atomTag(a, tg), [AtomTag] tg /= (tgExpr), [AtomTag] tg /= (tgVar)
+        |- nonPair(a);
+      -- The public diagnostic is the text "incorrect pair format".
+      PairFormatError . a:Atom | nonPair(a)
+        |- pairFormatError(a,
+          (expr (aCons (sym (nError))
+            (aCons (expr (aCons (sym (nFirstFromPair)) (aCons a (aNil))))
+              (aCons (val (vStr
+                (tCons (byte (Off) (On) (On) (Off) (On) (Off) (Off) (On))
+                (tCons (byte (Off) (On) (On) (Off) (On) (On) (On) (Off))
+                (tCons (byte (Off) (On) (On) (Off) (Off) (Off) (On) (On))
+                (tCons (byte (Off) (On) (On) (Off) (On) (On) (On) (On))
+                (tCons (byte (Off) (On) (On) (On) (Off) (Off) (On) (Off))
+                (tCons (byte (Off) (On) (On) (On) (Off) (Off) (On) (Off))
+                (tCons (byte (Off) (On) (On) (Off) (Off) (On) (Off) (On))
+                (tCons (byte (Off) (On) (On) (Off) (Off) (Off) (On) (On))
+                (tCons (byte (Off) (On) (On) (On) (Off) (On) (Off) (Off))
+                (tCons (byte (Off) (Off) (On) (Off) (Off) (Off) (Off) (Off))
+                (tCons (byte (Off) (On) (On) (On) (Off) (Off) (Off) (Off))
+                (tCons (byte (Off) (On) (On) (Off) (Off) (Off) (Off) (On))
+                (tCons (byte (Off) (On) (On) (Off) (On) (Off) (Off) (On))
+                (tCons (byte (Off) (On) (On) (On) (Off) (Off) (On) (Off))
+                (tCons (byte (Off) (Off) (On) (Off) (Off) (Off) (Off) (Off))
+                (tCons (byte (Off) (On) (On) (Off) (Off) (On) (On) (Off))
+                (tCons (byte (Off) (On) (On) (Off) (On) (On) (On) (On))
+                (tCons (byte (Off) (On) (On) (On) (Off) (Off) (On) (Off))
+                (tCons (byte (Off) (On) (On) (Off) (On) (On) (Off) (On))
+                (tCons (byte (Off) (On) (On) (Off) (Off) (Off) (Off) (On))
+                (tCons (byte (Off) (On) (On) (On) (Off) (On) (Off) (Off)) (tNil))))))))))))))))))))))
+              )) (aNil))))));
+      OneStepFfpError . w:World, sp:Z, b:Bindings, a:Atom, reason:Atom |
+        pairFormatError(a, reason)
+        |- oneStepFirstFromPair(w, sp, b, a,
+          (evalRes w (pCons (pPair reason b) (pNil))));
+
+      OneStepBiUser . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, out:EvalRes |
+        [Name] h /= (nIf), [Name] h /= (nLet), [Name] h /= (nEmpty),
+        [Name] h /= (nUnquote), [Name] h /= (nFirstFromPair),
+        oneStepUserEquations(w, sp, b, (expr (aCons (sym h) args)), out)
+        |- oneStepBuiltinEq(w, sp, b, h, args, out);
+
+      OneStepUserEqs . st:Store, outLog:Answers, sp:Z, b:Bindings, call:Atom,
+          es:Entries, ms:MatchList, out:EvalRes |
+        getSpaceEntries(st, sp, es), queryEquations(es, call, b, ms),
+        oneStepMatchList(ms, (world st outLog), b, call, out)
+        |- oneStepUserEquations((world st outLog), sp, b, call, out);
+
+      OneStepMlNil . w:World, b:Bindings, orig:Atom |-
+        oneStepMatchList((mrNil), w, b, orig, (evalRes w (pCons (pPair orig b) (pNil))));
+      OneStepMlCons . mr:MatchRes, rest:MatchList, w:World, b:Bindings, orig:Atom,
+          p:Pair, ps:Pairs |
+        oneStepOneMatch(mr, orig, p), oneStepMatchListRest(rest, orig, ps)
+        |- oneStepMatchList((mrCons mr rest), w, b, orig, (evalRes w (pCons p ps)));
+
+      OneStepMlRestNil . orig:Atom |- oneStepMatchListRest((mrNil), orig, (pNil));
+      OneStepMlRestCons . mr:MatchRes, rest:MatchList, orig:Atom, p:Pair, ps:Pairs |
+        oneStepOneMatch(mr, orig, p), oneStepMatchListRest(rest, orig, ps)
+        |- oneStepMatchListRest((mrCons mr rest), orig, (pCons p ps));
+
+      OneStepOneOk . b1:Bindings, rhs:Atom, orig:Atom, p:Pair |
+        oneStepRestoreNr(orig, rhs, b1, p)
+        |- oneStepOneMatch((mrOk b1 (body rhs)), orig, p);
+      OneStepOneFresh . f:Var -> MatchRes, orig:Atom, p:Var -> Pair, out:Pair |
+        fresh z:Var in { oneStepOneMatch(?f[z], orig, ?p[z]) },
+        closePair(^z.?p[z], out)
+        |- oneStepOneMatch((mrFresh ^z.?f[z]), orig, out);
+
+      OneStepRestoreHit . orig:Atom, b1:Bindings |-
+        oneStepRestoreNr(orig, (sym (nNotReducible)), b1, (pPair orig b1));
+      OneStepRestoreOther . orig:Atom, rhs:Atom, b1:Bindings |
+        [Atom] rhs /= (sym (nNotReducible)) |- oneStepRestoreNr(orig, rhs, b1, (pPair rhs b1));
+
+      -- assertEqual & assertEqualToResult
+      CtrlAssertEq . w:World, sp:Z, b:Bindings, e1:Atom, e2:Atom, ty:Atom,
+          w1:World, ps1:Pairs, ns1:Pairs, w2:World, ps2:Pairs, ns2:Pairs,
+          es1:Entries, es2:Entries, same:Bool, out:EvalRes |
+        evalAtom(w, sp, b, e1, (sym (nUndefined)), (evalRes w1 ps1)),
+        withoutEmptyPairs(ps1, ns1),
+        evalAtom(w1, sp, b, e2, (sym (nUndefined)), (evalRes w2 ps2)),
+        withoutEmptyPairs(ps2, ns2),
+        pairsToEntries(ns1, es1), pairsToEntries(ns2, es2),
+        sameBagEntries(es1, es2, same),
+        assertCompare(same, w2, b, (expr (aCons (sym (nAssertEqual)) (aCons e1 (aCons e2 (aNil))))), out)
+        |- callControl(w, sp, b, (nAssertEqual), (aCons e1 (aCons e2 (aNil))), ty, out);
+      CtrlAssertEqBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notPairAtoms(args)
+        |- callControl(w, sp, b, (nAssertEqual), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nAssertEqual)) args)) b) (pNil))));
+
+      CtrlAssertEqRes . w:World, sp:Z, b:Bindings, e1:Atom, exp:Atoms, ty:Atom,
+          w1:World, ps1:Pairs, ns1:Pairs, expClean:Atoms,
+          es1:Entries, es2:Entries, same:Bool, out:EvalRes |
+        evalAtom(w, sp, b, e1, (sym (nUndefined)), (evalRes w1 ps1)),
+        withoutEmptyPairs(ps1, ns1),
+        atomsWithoutEmpty(exp, expClean),
+        pairsToEntries(ns1, es1), atomsToEntries(expClean, es2),
+        sameBagEntries(es1, es2, same),
+        assertCompare(same, w1, b, (expr (aCons (sym (nAssertEqualToResult)) (aCons e1 (aCons (expr exp) (aNil))))), out)
+        |- callControl(w, sp, b, (nAssertEqualToResult), (aCons e1 (aCons (expr exp) (aNil))), ty, out);
+      CtrlAssertEqResNonExpr . w:World, sp:Z, b:Bindings, e1:Atom, expAtom:Atom, ty:Atom,
+          w1:World, ps1:Pairs |
+        nonExpr(expAtom),
+        evalAtom(w, sp, b, e1, (sym (nUndefined)), (evalRes w1 ps1))
+        |- callControl(w, sp, b, (nAssertEqualToResult), (aCons e1 (aCons expAtom (aNil))), ty,
+            (evalRes w1 (pCons (pPair (val (vOpen (openFailedAssert))) b) (pNil))));
+      CtrlAssertEqResBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notPairAtoms(args)
+        |- callControl(w, sp, b, (nAssertEqualToResult), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nAssertEqualToResult)) args)) b) (pNil))));
+
+      PairsToEntNil . |- pairsToEntries((pNil), (eNil));
+      PairsToEntCons . p:Pair, ps:Pairs, e:Entry, es:Entries |
+        pairToEntry(p, e), pairsToEntries(ps, es)
+        |- pairsToEntries((pCons p ps), (eCons e es));
+      PairToEntVal . a:Atom, b:Bindings, aD:Atom, e:Entry |
+        derefAtom(b, a, aD), closeAtomToEntry(aD, e)
+        |- pairToEntry((pPair a b), e);
+      PairToEntFresh . f:Var -> Pair, e:Entry |
+        fresh z:Var in { pairToEntry(?f[z], e) }
+        |- pairToEntry((pFresh ^z.?f[z]), e);
+
+      AtomsWithoutEmptyNil . |- atomsWithoutEmpty((aNil), (aNil));
+      AtomsWithoutEmptyDrop . xs:Atoms, ys:Atoms |
+        atomsWithoutEmpty(xs, ys) |- atomsWithoutEmpty((aCons (sym (nEmptySym)) xs), ys);
+      AtomsWithoutEmptyKeep . x:Atom, xs:Atoms, ys:Atoms |
+        [Atom] x /= (sym (nEmptySym)), atomsWithoutEmpty(xs, ys)
+        |- atomsWithoutEmpty((aCons x xs), (aCons x ys));
+
+      AtomsToEntNil . |- atomsToEntries((aNil), (eNil));
+      AtomsToEntCons . x:Atom, xs:Atoms, e:Entry, es:Entries |
+        closeAtomToEntry(x, e), atomsToEntries(xs, es)
+        |- atomsToEntries((aCons x xs), (eCons e es));
+
+      AssertOk . w:World, b:Bindings, call:Atom |-
+        assertCompare((tt), w, b, call, (evalRes w (pCons (pPair (expr (aNil)) b) (pNil))));
+      AssertFail . w:World, b:Bindings, call:Atom |-
+        assertCompare((ff), w, b, call, (evalRes w (pCons (pPair (val (vOpen (openFailedAssert))) b) (pNil))));
+
+      -- ── Native operations ───────────────────────────────────────────────
+      NatSuperpose . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execSuperpose(w, b, args, out) |- execNative(w, sp, b, (nSuperpose), args, out);
+      ExecSuperposeExpr . w:World, b:Bindings, xs:Atoms, ps:Pairs |
+        atomsToPairs(xs, b, ps) |- execSuperpose(w, b, (aCons (expr xs) (aNil)), (natOk w ps));
+      ExecSuperposeNonExpr . w:World, b:Bindings, x:Atom |
+        nonExpr(x) |- execSuperpose(w, b, (aCons x (aNil)), (natNoReduce w));
+      ExecSuperposeBadArity . w:World, b:Bindings, args:Atoms |
+        notSingleAtoms(args) |- execSuperpose(w, b, args, (natNoReduce w));
+
+      NatQuote . w:World, sp:Z, b:Bindings, xs:Atoms |-
+        execNative(w, sp, b, (nQuote), xs, (natNoReduce w));
+
+      NatLetStar . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execLetStar(w, b, args, out) |- execNative(w, sp, b, (nLetStar), args, out);
+      ExecLetStarExpr . w:World, b:Bindings, ps:Atoms, bd:Atom, out:NativeRes |
+        execLetStarList(w, b, ps, bd, out)
+        |- execLetStar(w, b, (aCons (expr ps) (aCons bd (aNil))), out);
+      ExecLetStarVar . w:World, b:Bindings, v:Var, bd:Atom |-
+        execLetStar(w, b, (aCons (var v) (aCons bd (aNil))),
+          (natOk w (pCons (pPair bd b) (pNil))));
+      ExecLetStarNonExpr . w:World, b:Bindings, x:Atom, tg:AtomTag, bd:Atom |
+        atomTag(x, tg), [AtomTag] tg /= (tgExpr), [AtomTag] tg /= (tgVar)
+        |- execLetStar(w, b, (aCons x (aCons bd (aNil))), (natNoReduce w));
+      ExecLetStarBadArity . w:World, b:Bindings, args:Atoms |
+        notPairAtoms(args) |- execLetStar(w, b, args, (natNoReduce w));
+      ExecLetStarNil . w:World, b:Bindings, bd:Atom |-
+        execLetStarList(w, b, (aNil), bd, (natOk w (pCons (pPair bd b) (pNil))));
+      ExecLetStarCons . w:World, b:Bindings, pat:Atom, val:Atom, rest:Atoms, bd:Atom |-
+        execLetStarList(w, b, (aCons (expr (aCons pat (aCons val (aNil)))) rest), bd,
+          (natOk w (pCons (pPair (expr (aCons (sym (nLet)) (aCons pat (aCons val (aCons (expr (aCons (sym (nLetStar)) (aCons (expr rest) (aCons bd (aNil))))) (aNil)))))) b) (pNil))));
+      ExecLetStarBadNonExpr . w:World, b:Bindings, x:Atom, rest:Atoms, bd:Atom |
+        nonExpr(x) |- execLetStarList(w, b, (aCons x rest), bd, (natErr w (sym (nBadArgType))));
+      ExecLetStarBadNil . w:World, b:Bindings, rest:Atoms, bd:Atom |-
+        execLetStarList(w, b, (aCons (expr (aNil)) rest), bd, (natErr w (sym (nBadArgType))));
+      ExecLetStarBadOne . w:World, b:Bindings, x:Atom, rest:Atoms, bd:Atom |-
+        execLetStarList(w, b, (aCons (expr (aCons x (aNil))) rest), bd, (natErr w (sym (nBadArgType))));
+      ExecLetStarBadLong . w:World, b:Bindings, x:Atom, y:Atom, z:Atom, zs:Atoms, rest:Atoms, bd:Atom |-
+        execLetStarList(w, b, (aCons (expr (aCons x (aCons y (aCons z zs)))) rest), bd, (natErr w (sym (nBadArgType))));
+
+      NatMatch . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execMatch(w, b, args, out) |- execNative(w, sp, b, (nMatch), args, out);
+      ExecMatchSpace . st:Store, outLog:Answers, b:Bindings, targetSp:Z, pat:Atom, tmpl:Atom,
+          es:Entries, ps:Pairs |
+        getSpaceEntries(st, targetSp, es),
+        execMatchEntries(es, pat, tmpl, b, ps)
+        |- execMatch((world st outLog), b,
+            (aCons (val (vSpace targetSp)) (aCons pat (aCons tmpl (aNil)))),
+            (natOk (world st outLog) ps));
+      ExecMatchNonSpace . w:World, b:Bindings, x:Atom, pat:Atom, tmpl:Atom |
+        nonSpaceAtom(x)
+        |- execMatch(w, b, (aCons x (aCons pat (aCons tmpl (aNil)))), (natErr w (sym (nBadArgType))));
+      ExecMatchBadArity . w:World, b:Bindings, args:Atoms |
+        notTripleAtoms(args) |- execMatch(w, b, args, (natNoReduce w));
+
+      ExecMatchNil . pat:Atom, tmpl:Atom, b:Bindings |-
+        execMatchEntries((eNil), pat, tmpl, b, (pNil));
+      ExecMatchCons . e:Entry, es:Entries, pat:Atom, tmpl:Atom, b:Bindings,
+          mr:MatchRes, rest:Pairs, all:Pairs |
+        heMatchTemplate(e, pat, tmpl, b, mr),
+        execMatchEntries(es, pat, tmpl, b, rest),
+        matchResToPairs(mr, rest, all)
+        |- execMatchEntries((eCons e es), pat, tmpl, b, all);
+
+      MrToPairsNone . rest:Pairs |- matchResToPairs((mrNone), rest, rest);
+      MrToPairsOk . b:Bindings, a:Atom, rest:Pairs |-
+        matchResToPairs((mrOk b (body a)), rest, (pCons (pPair a b) rest));
+      MrToPairsFresh . f:Var -> MatchRes, rest:Pairs, ps:Var -> Pairs, out:Pairs |
+        fresh z:Var in { matchResToPairs(?f[z], rest, ?ps[z]) },
+        closePairs(^z.?ps[z], out)
+        |- matchResToPairs((mrFresh ^z.?f[z]), rest, out);
+
+      -- Arithmetic & comparisons (mutually exclusive kind dispatch)
+      NatAdd . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execNumericArgs(w, b, (nAdd), args, out) |- execNative(w, sp, b, (nAdd), args, out);
+      NatSub . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execNumericArgs(w, b, (nSub), args, out) |- execNative(w, sp, b, (nSub), args, out);
+      NatMul . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execNumericArgs(w, b, (nMul), args, out) |- execNative(w, sp, b, (nMul), args, out);
+      NatDiv . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execNumericArgs(w, b, (nDiv), args, out) |- execNative(w, sp, b, (nDiv), args, out);
+      NatMod . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execNumericArgs(w, b, (nMod), args, out) |- execNative(w, sp, b, (nMod), args, out);
+      NatLt . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execNumericArgs(w, b, (nLt), args, out) |- execNative(w, sp, b, (nLt), args, out);
+      NatLe . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execNumericArgs(w, b, (nLe), args, out) |- execNative(w, sp, b, (nLe), args, out);
+      NatGt . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execNumericArgs(w, b, (nGt), args, out) |- execNative(w, sp, b, (nGt), args, out);
+      NatGe . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execNumericArgs(w, b, (nGe), args, out) |- execNative(w, sp, b, (nGe), args, out);
+
+      ExecNumArgsPair . w:World, b:Bindings, h:Name, x:Atom, y:Atom, out:NativeRes |
+        execNumeric(w, b, h, x, y, out)
+        |- execNumericArgs(w, b, h, (aCons x (aCons y (aNil))), out);
+      ExecNumArgsBadArity . w:World, b:Bindings, h:Name, args:Atoms |
+        notPairAtoms(args) |- execNumericArgs(w, b, h, args, (natNoReduce w));
+
+      ExecNum . w:World, b:Bindings, h:Name, x:Atom, y:Atom,
+          kx:NumberKind, ky:NumberKind, out:NativeRes |
+        numberKind(x, kx), numberKind(y, ky),
+        execNumericKind(kx, ky, w, b, h, x, y, out)
+        |- execNumeric(w, b, h, x, y, out);
+
+      ExecNumKindInts . w:World, b:Bindings, h:Name, x:Z, y:Z, out:NativeRes |
+        execCompute(w, b, h, x, y, out)
+        |- execNumericKind((nkInt), (nkInt), w, b, h, (val (vInt x)), (val (vInt y)), out);
+      ExecNumOtherL . ky:NumberKind, w:World, b:Bindings, h:Name, x:Atom, y:Atom |-
+        execNumericKind((nkOther), ky, w, b, h, x, y, (natNoReduce w));
+      ExecNumOtherRInt . w:World, b:Bindings, h:Name, x:Atom, y:Atom |-
+        execNumericKind((nkInt), (nkOther), w, b, h, x, y, (natNoReduce w));
+      ExecNumOtherROp . w:World, b:Bindings, h:Name, x:Atom, y:Atom |-
+        execNumericKind((nkOpaque), (nkOther), w, b, h, x, y, (natNoReduce w));
+      ExecNumFloatL . w:World, b:Bindings, h:Name, x:Atom, y:Atom |-
+        execNumericKind((nkOpaque), (nkInt), w, b, h, x, y, (natOk w (pCons (pPair (val (vOpen (openFloat))) b) (pNil))));
+      ExecNumFloatR . w:World, b:Bindings, h:Name, x:Atom, y:Atom |-
+        execNumericKind((nkInt), (nkOpaque), w, b, h, x, y, (natOk w (pCons (pPair (val (vOpen (openFloat))) b) (pNil))));
+      ExecNumFloatBoth . w:World, b:Bindings, h:Name, x:Atom, y:Atom |-
+        execNumericKind((nkOpaque), (nkOpaque), w, b, h, x, y, (natOk w (pCons (pPair (val (vOpen (openFloat))) b) (pNil))));
+
+      CompAdd . w:World, b:Bindings, x:Z, y:Z, z:Z |
+        zAdd(x, y, z) |- execCompute(w, b, (nAdd), x, y, (natOk w (pCons (pPair (val (vInt z)) b) (pNil))));
+      CompSub . w:World, b:Bindings, x:Z, y:Z, z:Z |
+        zSub(x, y, z) |- execCompute(w, b, (nSub), x, y, (natOk w (pCons (pPair (val (vInt z)) b) (pNil))));
+      CompMul . w:World, b:Bindings, x:Z, y:Z, z:Z |
+        zMul(x, y, z) |- execCompute(w, b, (nMul), x, y, (natOk w (pCons (pPair (val (vInt z)) b) (pNil))));
+      CompDiv . w:World, b:Bindings, x:Z, y:Z, zo:ZOpt, out:NativeRes |
+        zTruncDiv(x, y, zo), execZOpt(w, b, zo, out) |- execCompute(w, b, (nDiv), x, y, out);
+      CompMod . w:World, b:Bindings, x:Z, y:Z, zo:ZOpt, out:NativeRes |
+        zRem(x, y, zo), execZOpt(w, b, zo, out) |- execCompute(w, b, (nMod), x, y, out);
+      CompLt . w:World, b:Bindings, x:Z, y:Z, r:Bool |
+        zLess(x, y, r) |- execCompute(w, b, (nLt), x, y, (natOk w (pCons (pPair (val (vBool r)) b) (pNil))));
+      CompGt . w:World, b:Bindings, x:Z, y:Z, r:Bool |
+        zLess(y, x, r) |- execCompute(w, b, (nGt), x, y, (natOk w (pCons (pPair (val (vBool r)) b) (pNil))));
+      CompLe . w:World, b:Bindings, x:Z, y:Z, r:Bool, s:Bool |
+        zLess(y, x, r), notBool(r, s)
+        |- execCompute(w, b, (nLe), x, y, (natOk w (pCons (pPair (val (vBool s)) b) (pNil))));
+      CompGe . w:World, b:Bindings, x:Z, y:Z, r:Bool, s:Bool |
+        zLess(x, y, r), notBool(r, s)
+        |- execCompute(w, b, (nGe), x, y, (natOk w (pCons (pPair (val (vBool s)) b) (pNil))));
+
+      ExecZOptNone . w:World, b:Bindings |- execZOpt(w, b, (zNone), (natErr w (sym (nDivisionByZero))));
+      ExecZOptSome . w:World, b:Bindings, z:Z |-
+        execZOpt(w, b, (zSome z), (natOk w (pCons (pPair (val (vInt z)) b) (pNil))));
+
+      -- Boolean & structural equality
+      NatEq . w:World, sp:Z, b:Bindings, x:Atom, y:Atom, out:NativeRes |
+        execEq(w, b, x, y, out) |- execNative(w, sp, b, (nEq), (aCons x (aCons y (aNil))), out);
+      NatEqBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notPairAtoms(args) |- execNative(w, sp, b, (nEq), args, (natNoReduce w));
+      ExecEqSame . w:World, b:Bindings, x:Atom |-
+        execEq(w, b, x, x, (natOk w (pCons (pPair (val (vBool (tt))) b) (pNil))));
+      ExecEqDiff . w:World, b:Bindings, x:Atom, y:Atom |
+        [Atom] x /= y |- execEq(w, b, x, y, (natOk w (pCons (pPair (val (vBool (ff))) b) (pNil))));
+
+      NatNot . w:World, sp:Z, b:Bindings, x:Atom, out:NativeRes |
+        execNot(w, b, x, out) |- execNative(w, sp, b, (nNot), (aCons x (aNil)), out);
+      NatNotBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notSingleAtoms(args) |- execNative(w, sp, b, (nNot), args, (natErr w (sym (nIncorrectNumArgs))));
+      ExecNotBool . w:World, b:Bindings, p:Bool, q:Bool |
+        notBool(p, q) |- execNot(w, b, (val (vBool p)), (natOk w (pCons (pPair (val (vBool q)) b) (pNil))));
+      ExecNotOther . w:World, b:Bindings, x:Atom |
+        [Atom] x /= (val (vBool (tt))), [Atom] x /= (val (vBool (ff)))
+        |- execNot(w, b, x, (natNoReduce w));
+
+      NatAnd . w:World, sp:Z, b:Bindings, x:Atom, y:Atom, out:NativeRes |
+        execAnd(w, b, x, y, out) |- execNative(w, sp, b, (nAnd), (aCons x (aCons y (aNil))), out);
+      NatAndBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notPairAtoms(args) |- execNative(w, sp, b, (nAnd), args, (natErr w (sym (nIncorrectNumArgs))));
+      ExecAndTt . w:World, b:Bindings, q:Bool |-
+        execAnd(w, b, (val (vBool (tt))), (val (vBool q)), (natOk w (pCons (pPair (val (vBool q)) b) (pNil))));
+      ExecAndFf . w:World, b:Bindings, q:Bool |-
+        execAnd(w, b, (val (vBool (ff))), (val (vBool q)), (natOk w (pCons (pPair (val (vBool (ff))) b) (pNil))));
+      ExecAndOtherL . w:World, b:Bindings, x:Atom, y:Atom |
+        [Atom] x /= (val (vBool (tt))), [Atom] x /= (val (vBool (ff)))
+        |- execAnd(w, b, x, y, (natNoReduce w));
+      ExecAndOtherR . w:World, b:Bindings, p:Bool, y:Atom |
+        [Atom] y /= (val (vBool (tt))), [Atom] y /= (val (vBool (ff)))
+        |- execAnd(w, b, (val (vBool p)), y, (natNoReduce w));
+
+      NatOr . w:World, sp:Z, b:Bindings, x:Atom, y:Atom, out:NativeRes |
+        execOr(w, b, x, y, out) |- execNative(w, sp, b, (nOr), (aCons x (aCons y (aNil))), out);
+      NatOrBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notPairAtoms(args) |- execNative(w, sp, b, (nOr), args, (natErr w (sym (nIncorrectNumArgs))));
+      ExecOrTt . w:World, b:Bindings, q:Bool |-
+        execOr(w, b, (val (vBool (tt))), (val (vBool q)), (natOk w (pCons (pPair (val (vBool (tt))) b) (pNil))));
+      ExecOrFf . w:World, b:Bindings, q:Bool |-
+        execOr(w, b, (val (vBool (ff))), (val (vBool q)), (natOk w (pCons (pPair (val (vBool q)) b) (pNil))));
+      ExecOrOtherL . w:World, b:Bindings, x:Atom, y:Atom |
+        [Atom] x /= (val (vBool (tt))), [Atom] x /= (val (vBool (ff)))
+        |- execOr(w, b, x, y, (natNoReduce w));
+      ExecOrOtherR . w:World, b:Bindings, p:Bool, y:Atom |
+        [Atom] y /= (val (vBool (tt))), [Atom] y /= (val (vBool (ff)))
+        |- execOr(w, b, (val (vBool p)), y, (natNoReduce w));
+
+      -- Atom / expression ops
+      NatConsAtom . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execConsAtom(w, b, args, out) |- execNative(w, sp, b, (nConsAtom), args, out);
+      ExecConsAtomExpr . w:World, b:Bindings, x:Atom, xs:Atoms |-
+        execConsAtom(w, b, (aCons x (aCons (expr xs) (aNil))),
+          (natOk w (pCons (pPair (expr (aCons x xs)) b) (pNil))));
+      ExecConsAtomOther . w:World, b:Bindings, x:Atom, y:Atom |
+        nonExpr(y) |- execConsAtom(w, b, (aCons x (aCons y (aNil))), (natNoReduce w));
+      ExecConsAtomBadArity . w:World, b:Bindings, args:Atoms |
+        notPairAtoms(args) |- execConsAtom(w, b, args, (natErr w (sym (nIncorrectNumArgs))));
+
+      NatDeconsAtom . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execDeconsAtom(w, b, args, out) |- execNative(w, sp, b, (nDeconsAtom), args, out);
+      ExecDeconsCons . w:World, b:Bindings, x:Atom, xs:Atoms |-
+        execDeconsAtom(w, b, (aCons (expr (aCons x xs)) (aNil)),
+          (natOk w (pCons (pPair (expr (aCons x (aCons (expr xs) (aNil)))) b) (pNil))));
+      ExecDeconsNil . w:World, b:Bindings |-
+        execDeconsAtom(w, b, (aCons (expr (aNil)) (aNil)), (natErr w (sym (nBadArgType))));
+      ExecDeconsOther . w:World, b:Bindings, x:Atom |
+        nonExpr(x) |- execDeconsAtom(w, b, (aCons x (aNil)), (natNoReduce w));
+      ExecDeconsBadArity . w:World, b:Bindings, args:Atoms |
+        notSingleAtoms(args) |- execDeconsAtom(w, b, args, (natErr w (sym (nIncorrectNumArgs))));
+
+      NatCarAtom . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execCarAtom(w, b, args, out) |- execNative(w, sp, b, (nCarAtom), args, out);
+      ExecCarCons . w:World, b:Bindings, x:Atom, xs:Atoms |-
+        execCarAtom(w, b, (aCons (expr (aCons x xs)) (aNil)), (natOk w (pCons (pPair x b) (pNil))));
+      ExecCarNil . w:World, b:Bindings |-
+        execCarAtom(w, b, (aCons (expr (aNil)) (aNil)), (natErr w (sym (nBadArgType))));
+      ExecCarOther . w:World, b:Bindings, x:Atom |
+        nonExpr(x) |- execCarAtom(w, b, (aCons x (aNil)), (natNoReduce w));
+      ExecCarBadArity . w:World, b:Bindings, args:Atoms |
+        notSingleAtoms(args) |- execCarAtom(w, b, args, (natNoReduce w));
+
+      NatCdrAtom . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execCdrAtom(w, b, args, out) |- execNative(w, sp, b, (nCdrAtom), args, out);
+      ExecCdrCons . w:World, b:Bindings, x:Atom, xs:Atoms |-
+        execCdrAtom(w, b, (aCons (expr (aCons x xs)) (aNil)), (natOk w (pCons (pPair (expr xs) b) (pNil))));
+      ExecCdrNil . w:World, b:Bindings |-
+        execCdrAtom(w, b, (aCons (expr (aNil)) (aNil)), (natErr w (sym (nBadArgType))));
+      ExecCdrOther . w:World, b:Bindings, x:Atom |
+        nonExpr(x) |- execCdrAtom(w, b, (aCons x (aNil)), (natNoReduce w));
+      ExecCdrBadArity . w:World, b:Bindings, args:Atoms |
+        notSingleAtoms(args) |- execCdrAtom(w, b, args, (natNoReduce w));
+
+      NatSizeAtom . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execSizeAtom(w, b, args, out) |- execNative(w, sp, b, (nSizeAtom), args, out);
+      ExecSizeExpr . w:World, b:Bindings, xs:Atoms, z:Z |
+        listLen(xs, z)
+        |- execSizeAtom(w, b, (aCons (expr xs) (aNil)), (natOk w (pCons (pPair (val (vInt z)) b) (pNil))));
+      ExecSizeOther . w:World, b:Bindings, x:Atom |
+        nonExpr(x) |- execSizeAtom(w, b, (aCons x (aNil)), (natNoReduce w));
+      ExecSizeBadArity . w:World, b:Bindings, args:Atoms |
+        notSingleAtoms(args) |- execSizeAtom(w, b, args, (natNoReduce w));
+
+      -- Reflection: get-metatype, get-type, get-type-space
+      NatGetMetatype . w:World, sp:Z, b:Bindings, a:Atom, m:Name |
+        metaType(a, m)
+        |- execNative(w, sp, b, (nGetMetatype), (aCons a (aNil)),
+            (natOk w (pCons (pPair (sym m) b) (pNil))));
+      NatGetMetatypeBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notSingleAtoms(args)
+        |- execNative(w, sp, b, (nGetMetatype), args, (natErr w (sym (nIncorrectNumArgs))));
+      NatGetType . st:Store, outLog:Answers, sp:Z, b:Bindings, a:Atom, tis:TypeItems, ps:Pairs |
+        atomTypes(st, sp, a, tis), typeItemsToPairs(tis, b, ps)
+        |- execNative((world st outLog), sp, b, (nGetType), (aCons a (aNil)),
+            (natOk (world st outLog) ps));
+      NatGetTypeBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notSingleAtoms(args) |- execNative(w, sp, b, (nGetType), args, (natNoReduce w));
+      NatGetTypeSpace . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execGetTypeSpace(w, b, args, out) |- execNative(w, sp, b, (nGetTypeSpace), args, out);
+      ExecGetTypeSpaceHit . st:Store, outLog:Answers, b:Bindings, targetSp:Z, a:Atom,
+          tis:TypeItems, ps:Pairs |
+        atomTypes(st, targetSp, a, tis), typeItemsToPairs(tis, b, ps)
+        |- execGetTypeSpace((world st outLog), b, (aCons (val (vSpace targetSp)) (aCons a (aNil))),
+            (natOk (world st outLog) ps));
+      ExecGetTypeSpaceNonSpace . w:World, b:Bindings, x:Atom, a:Atom |
+        nonSpaceAtom(x)
+        |- execGetTypeSpace(w, b, (aCons x (aCons a (aNil))), (natErr w (sym (nBadArgType))));
+      ExecGetTypeSpaceBadArity . w:World, b:Bindings, args:Atoms |
+        notPairAtoms(args) |- execGetTypeSpace(w, b, args, (natNoReduce w));
+
+      TisToPairsNil . b:Bindings |- typeItemsToPairs((tiNil), b, (pNil));
+      TisToPairsBad . e:Atom, rest:TypeItems, b:Bindings, ps:Pairs |
+        typeItemsToPairs(rest, b, ps) |- typeItemsToPairs((tiCons (tiBad e) rest), b, ps);
+      TisToPairsBadFresh . f:Var -> TypeItem, rest:TypeItems, b:Bindings, ps:Pairs |
+        typeItemsToPairs(rest, b, ps) |- typeItemsToPairs((tiCons (tiBadFresh ^y.?f[y]) rest), b, ps);
+      TisToPairsType . e:Entry, rest:TypeItems, b:Bindings, p:Pair, ps:Pairs |
+        typeEntryToPair(e, b, p), typeItemsToPairs(rest, b, ps)
+        |- typeItemsToPairs((tiCons (tiType e) rest), b, (pCons p ps));
+      TypeEntToPairItem . a:Atom, b:Bindings |- typeEntryToPair((item a), b, (pPair a b));
+      TypeEntToPairBind . f:Var -> Entry, b:Bindings, p:Var -> Pair, out:Pair |
+        fresh z:Var in { typeEntryToPair(?f[z], b, ?p[z]) },
+        closePair(^z.?p[z], out)
+        |- typeEntryToPair((itemBind ^z.?f[z]), b, out);
+
+      -- Space mutation & printing
+      NatNewSpace . st:Store, outLog:Answers, sp:Z, b:Bindings, id:Z, st2:Store |
+        allocSpace(st, id, st2)
+        |- execNative((world st outLog), sp, b, (nNewSpace), (aNil),
+            (natOk (world st2 outLog) (pCons (pPair (val (vSpace id)) b) (pNil))));
+      NatNewSpaceBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notNilAtoms(args) |- execNative(w, sp, b, (nNewSpace), args, (natNoReduce w));
+
+      NatAddAtom . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execAddAtom(w, b, args, out) |- execNative(w, sp, b, (nAddAtom), args, out);
+      ExecAddAtomSpace . st:Store, outLog:Answers, b:Bindings, targetSp:Z, a:Atom,
+          ent:Entry, st2:Store |
+        closeAtomToEntry(a, ent), addAtomToSpace(st, targetSp, ent, st2)
+        |- execAddAtom((world st outLog), b, (aCons (val (vSpace targetSp)) (aCons a (aNil))),
+            (natOk (world st2 outLog) (pCons (pPair (expr (aNil)) b) (pNil))));
+      ExecAddAtomNonSpace . w:World, b:Bindings, x:Atom, a:Atom |
+        nonSpaceAtom(x)
+        |- execAddAtom(w, b, (aCons x (aCons a (aNil))), (natErr w (sym (nBadArgType))));
+      ExecAddAtomBadArity . w:World, b:Bindings, args:Atoms |
+        notPairAtoms(args) |- execAddAtom(w, b, args, (natNoReduce w));
+
+      NatRemoveAtom . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execRemoveAtom(w, b, args, out) |- execNative(w, sp, b, (nRemoveAtom), args, out);
+      ExecRemoveAtomSpace . st:Store, outLog:Answers, b:Bindings, targetSp:Z, a:Atom,
+          ent:Entry, st2:Store |
+        closeAtomToEntry(a, ent), removeAtomFromSpace(st, targetSp, ent, st2)
+        |- execRemoveAtom((world st outLog), b, (aCons (val (vSpace targetSp)) (aCons a (aNil))),
+            (natOk (world st2 outLog) (pCons (pPair (expr (aNil)) b) (pNil))));
+      ExecRemoveAtomNonSpace . w:World, b:Bindings, x:Atom, a:Atom |
+        nonSpaceAtom(x)
+        |- execRemoveAtom(w, b, (aCons x (aCons a (aNil))), (natErr w (sym (nBadArgType))));
+      ExecRemoveAtomBadArity . w:World, b:Bindings, args:Atoms |
+        notPairAtoms(args) |- execRemoveAtom(w, b, args, (natNoReduce w));
+
+      NatGetAtoms . w:World, sp:Z, b:Bindings, args:Atoms, out:NativeRes |
+        execGetAtoms(w, b, args, out) |- execNative(w, sp, b, (nGetAtoms), args, out);
+      ExecGetAtomsSpace . st:Store, outLog:Answers, b:Bindings, targetSp:Z,
+          es:Entries, ps:Pairs |
+        getSpaceEntries(st, targetSp, es), entriesToPairs(es, b, ps)
+        |- execGetAtoms((world st outLog), b, (aCons (val (vSpace targetSp)) (aNil)),
+            (natOk (world st outLog) ps));
+      ExecGetAtomsNonSpace . w:World, b:Bindings, x:Atom |
+        nonSpaceAtom(x) |- execGetAtoms(w, b, (aCons x (aNil)), (natNoReduce w));
+      ExecGetAtomsBadArity . w:World, b:Bindings, args:Atoms |
+        notSingleAtoms(args) |- execGetAtoms(w, b, args, (natNoReduce w));
+
+      NatPrintln . w:World, sp:Z, b:Bindings, a:Atom, w2:World |
+        appendPrintOut(w, (ansVal a), w2)
+        |- execNative(w, sp, b, (nPrintln), (aCons a (aNil)),
+            (natOk w2 (pCons (pPair (expr (aNil)) b) (pNil))));
+      NatPrintlnBadArity . w:World, sp:Z, b:Bindings, args:Atoms |
+        notSingleAtoms(args)
+        |- execNative(w, sp, b, (nPrintln), args, (natErr w (sym (nIncorrectNumArgs))));
+
+      EntriesToPairsNil . b:Bindings |- entriesToPairs((eNil), b, (pNil));
+      EntriesToPairsCons . e:Entry, es:Entries, b:Bindings, p:Pair, ps:Pairs |
+        entryToPair(e, b, p), entriesToPairs(es, b, ps)
+        |- entriesToPairs((eCons e es), b, (pCons p ps));
+      EntryToPairItem . a:Atom, b:Bindings |- entryToPair((item a), b, (pPair a b));
+      EntryToPairBind . f:Var -> Entry, b:Bindings, p:Var -> Pair, out:Pair |
+        fresh z:Var in { entryToPair(?f[z], b, ?p[z]) },
+        closePair(^z.?p[z], out)
+        |- entryToPair((itemBind ^z.?f[z]), b, out);
+
+      AtomsToPairsNil . b:Bindings |- atomsToPairs((aNil), b, (pNil));
+      AtomsToPairsCons . x:Atom, xs:Atoms, b:Bindings, ps:Pairs |
+        atomsToPairs(xs, b, ps) |- atomsToPairs((aCons x xs), b, (pCons (pPair x b) ps));
+
+      -- ── Equations (O(1) stdlib equations + unified space equations) ─────
+      CallEqsHeaded . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, ty:Atom, out:EvalRes |
+        callBuiltinEq(w, sp, b, h, args, ty, out)
+        |- callEquations(w, sp, b, (expr (aCons (sym h) args)), ty, out);
+      CallEqsUnheaded . w:World, sp:Z, b:Bindings, x:Atom, tg:AtomTag, args:Atoms, ty:Atom, out:EvalRes |
+        atomTag(x, tg), [AtomTag] tg /= (tgSym),
+        callUserEquations(w, sp, b, (expr (aCons x args)), ty, out)
+        |- callEquations(w, sp, b, (expr (aCons x args)), ty, out);
+      CallEqsUnit . w:World, sp:Z, b:Bindings, ty:Atom, out:EvalRes |
+        callUserEquations(w, sp, b, (expr (aNil)), ty, out)
+        |- callEquations(w, sp, b, (expr (aNil)), ty, out);
+      CallEqsNonExpr . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom, out:EvalRes |
+        nonExpr(a), callUserEquations(w, sp, b, a, ty, out)
+        |- callEquations(w, sp, b, a, ty, out);
+
+      CallEqIf . w:World, sp:Z, b:Bindings, cond:Atom, yes:Atom, no:Atom, ty:Atom, out:EvalRes |
+        callIf(w, sp, b, cond, yes, no, ty, out)
+        |- callBuiltinEq(w, sp, b, (nIf), (aCons cond (aCons yes (aCons no (aNil)))), ty, out);
+      CallEqIfBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notTripleAtoms(args)
+        |- callBuiltinEq(w, sp, b, (nIf), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nIf)) args)) b) (pNil))));
+      CallIfTt . w:World, sp:Z, b:Bindings, yes:Atom, no:Atom, ty:Atom, out:EvalRes |
+        ordinaryReturn(w, sp, b, (expr (aCons (sym (nIf)) (aCons (val (vBool (tt))) (aCons yes (aCons no (aNil)))))), yes, ty, out)
+        |- callIf(w, sp, b, (val (vBool (tt))), yes, no, ty, out);
+      CallIfFf . w:World, sp:Z, b:Bindings, yes:Atom, no:Atom, ty:Atom, out:EvalRes |
+        ordinaryReturn(w, sp, b, (expr (aCons (sym (nIf)) (aCons (val (vBool (ff))) (aCons yes (aCons no (aNil)))))), no, ty, out)
+        |- callIf(w, sp, b, (val (vBool (ff))), yes, no, ty, out);
+      CallIfVar . w:World, sp:Z, b:Bindings, v:Var, yes:Atom, no:Atom, ty:Atom,
+          w1:World, rs:Pairs, w2:World, ss:Pairs, all:Pairs |
+        ordinaryReturn(w, sp, (bCons v (val (vBool (tt))) b),
+          (expr (aCons (sym (nIf)) (aCons (var v) (aCons yes (aCons no (aNil)))))), yes, ty, (evalRes w1 rs)),
+        ordinaryReturn(w1, sp, (bCons v (val (vBool (ff))) b),
+          (expr (aCons (sym (nIf)) (aCons (var v) (aCons yes (aCons no (aNil)))))), no, ty, (evalRes w2 ss)),
+        appendPairs(rs, ss, all)
+        |- callIf(w, sp, b, (var v), yes, no, ty, (evalRes w2 all));
+      CallIfOther . w:World, sp:Z, b:Bindings, cond:Atom, tg:AtomTag, yes:Atom, no:Atom, ty:Atom |
+        atomTag(cond, tg), [AtomTag] tg /= (tgVar),
+        [Atom] cond /= (val (vBool (tt))), [Atom] cond /= (val (vBool (ff)))
+        |- callIf(w, sp, b, cond, yes, no, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nIf)) (aCons cond (aCons yes (aCons no (aNil)))))) b) (pNil))));
+
+      CallEqLet . w:World, sp:Z, b:Bindings, pat:Atom, a:Atom, tmpl:Atom, ty:Atom, out:EvalRes |
+        ordinaryReturn(w, sp, b,
+          (expr (aCons (sym (nLet)) (aCons pat (aCons a (aCons tmpl (aNil)))))),
+          (expr (aCons (sym (nUnify)) (aCons a (aCons pat (aCons tmpl (aCons (sym (nEmptySym)) (aNil))))))),
+          ty, out)
+        |- callBuiltinEq(w, sp, b, (nLet), (aCons pat (aCons a (aCons tmpl (aNil)))), ty, out);
+      CallEqLetBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notTripleAtoms(args)
+        |- callBuiltinEq(w, sp, b, (nLet), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nLet)) args)) b) (pNil))));
+
+      CallEqEmpty . w:World, sp:Z, b:Bindings, ty:Atom |-
+        callBuiltinEq(w, sp, b, (nEmpty), (aNil), ty,
+          (evalRes w (pCons (pPair (sym (nEmptySym)) b) (pNil))));
+      CallEqEmptyBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notNilAtoms(args)
+        |- callBuiltinEq(w, sp, b, (nEmpty), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nEmpty)) args)) b) (pNil))));
+
+      CallEqUnquote . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom, out:EvalRes |
+        callUnquote(w, sp, b, a, ty, out)
+        |- callBuiltinEq(w, sp, b, (nUnquote), (aCons a (aNil)), ty, out);
+      CallEqUnquoteBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notSingleAtoms(args)
+        |- callBuiltinEq(w, sp, b, (nUnquote), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nUnquote)) args)) b) (pNil))));
+      CallUnquoteHit . w:World, sp:Z, b:Bindings, x:Atom, ty:Atom, out:EvalRes |
+        ordinaryReturn(w, sp, b,
+          (expr (aCons (sym (nUnquote)) (aCons (expr (aCons (sym (nQuote)) (aCons x (aNil)))) (aNil)))),
+          x, ty, out)
+        |- callUnquote(w, sp, b, (expr (aCons (sym (nQuote)) (aCons x (aNil)))), ty, out);
+      CallUnquoteVar . w:World, sp:Z, b:Bindings, v:Var, ty:Atom,
+          res:Var -> EvalRes, out:EvalRes |
+        fresh y:Var in {
+          ordinaryReturn(w, sp,
+            (bCons v (expr (aCons (sym (nQuote)) (aCons (var y) (aNil)))) b),
+            (expr (aCons (sym (nUnquote)) (aCons (var v) (aNil)))),
+            (var y), ty, ?res[y])
+        },
+        closeEvalRes(^y.?res[y], out)
+        |- callUnquote(w, sp, b, (var v), ty, out);
+      CallUnquoteNil . w:World, sp:Z, b:Bindings, ty:Atom |-
+        callUnquote(w, sp, b, (expr (aNil)), ty,
+          (evalRes w (pCons (pPair (expr (aCons (sym (nUnquote)) (aCons (expr (aNil)) (aNil)))) b) (pNil))));
+      CallUnquoteOne . w:World, sp:Z, b:Bindings, x:Atom, ty:Atom |-
+        callUnquote(w, sp, b, (expr (aCons x (aNil))), ty,
+          (evalRes w (pCons (pPair (expr (aCons (sym (nUnquote)) (aCons (expr (aCons x (aNil))) (aNil)))) b) (pNil))));
+      CallUnquoteOtherH . w:World, sp:Z, b:Bindings, h:Atom, x:Atom, ty:Atom |
+        [Atom] h /= (sym (nQuote))
+        |- callUnquote(w, sp, b, (expr (aCons h (aCons x (aNil)))), ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nUnquote)) (aCons (expr (aCons h (aCons x (aNil)))) (aNil)))) b) (pNil))));
+      CallUnquoteLong . w:World, sp:Z, b:Bindings, h:Atom, x:Atom, y:Atom, xs:Atoms, ty:Atom |-
+        callUnquote(w, sp, b, (expr (aCons h (aCons x (aCons y xs)))), ty,
+          (evalRes w (pCons (pPair (expr (aCons (sym (nUnquote)) (aCons (expr (aCons h (aCons x (aCons y xs)))) (aNil)))) b) (pNil))));
+      CallUnquoteNonExpr . w:World, sp:Z, b:Bindings, a:Atom, tg:AtomTag, ty:Atom |
+        atomTag(a, tg), [AtomTag] tg /= (tgExpr), [AtomTag] tg /= (tgVar)
+        |- callUnquote(w, sp, b, a, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nUnquote)) (aCons a (aNil)))) b) (pNil))));
+
+      CallEqFirstPair . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom, out:EvalRes |
+        callFirstFromPair(w, sp, b, a, ty, out)
+        |- callBuiltinEq(w, sp, b, (nFirstFromPair), (aCons a (aNil)), ty, out);
+      CallEqFirstPairBadArity . w:World, sp:Z, b:Bindings, args:Atoms, ty:Atom |
+        notSingleAtoms(args)
+        |- callBuiltinEq(w, sp, b, (nFirstFromPair), args, ty,
+            (evalRes w (pCons (pPair (expr (aCons (sym (nFirstFromPair)) args)) b) (pNil))));
+      CallFfpHit . w:World, sp:Z, b:Bindings, x:Atom, y:Atom, ty:Atom, out:EvalRes |
+        ordinaryReturn(w, sp, b,
+          (expr (aCons (sym (nFirstFromPair)) (aCons (expr (aCons x (aCons y (aNil)))) (aNil)))),
+          x, ty, out)
+        |- callFirstFromPair(w, sp, b, (expr (aCons x (aCons y (aNil)))), ty, out);
+      CallFfpVar . w:World, sp:Z, b:Bindings, v:Var, ty:Atom |-
+        callFirstFromPair(w, sp, b, (var v), ty,
+          (evalRes w (pCons (pFresh ^x.(pFresh ^y.(pPair (var x) (bCons v (expr (aCons (var x) (aCons (var y) (aNil)))) b)))) (pNil))));
+      CallFfpError . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom, reason:Atom |
+        pairFormatError(a, reason)
+        |- callFirstFromPair(w, sp, b, a, ty,
+          (evalRes w (pCons (pPair reason b) (pNil))));
+
+      CallEqUserExpr . w:World, sp:Z, b:Bindings, h:Name, args:Atoms, ty:Atom, out:EvalRes |
+        [Name] h /= (nIf), [Name] h /= (nLet), [Name] h /= (nEmpty),
+        [Name] h /= (nUnquote), [Name] h /= (nFirstFromPair),
+        callUserEquations(w, sp, b, (expr (aCons (sym h) args)), ty, out)
+        |- callBuiltinEq(w, sp, b, h, args, ty, out);
+
+      CallUserEqs . st:Store, outLog:Answers, sp:Z, b:Bindings, call:Atom, ty:Atom,
+          es:Entries, ms:MatchList, out:EvalRes |
+        getSpaceEntries(st, sp, es), queryEquations(es, call, b, ms),
+        evalMatchList(ms, (world st outLog), sp, b, call, ty, out)
+        |- callUserEquations((world st outLog), sp, b, call, ty, out);
+
+      QueryEqDispatch . es:Entries, call:Atom, b:Bindings, isOpen:Bool, out:MatchList |
+        operationIsOpen(b, call, isOpen), queryEquationsIf(isOpen, es, call, b, out)
+        |- queryEquations(es, call, b, out);
+      QueryEqOpen . es:Entries, call:Atom, b:Bindings |-
+        queryEquationsIf((tt), es, call, b, (mrNil));
+      QueryEqClosed . es:Entries, call:Atom, b:Bindings, out:MatchList |
+        queryEquationsScan(es, call, b, out)
+        |- queryEquationsIf((ff), es, call, b, out);
+
+      QueryEqScanNil . call:Atom, b:Bindings |- queryEquationsScan((eNil), call, b, (mrNil));
+      QueryEqScanCons . e:Entry, es:Entries, call:Atom, b:Bindings, mr:MatchRes, out:MatchList |
+        heMatchEqEntry(e, call, b, mr), queryEqStep(mr, es, call, b, out)
+        |- queryEquationsScan((eCons e es), call, b, out);
+      QueryEqStepNone . es:Entries, call:Atom, b:Bindings, out:MatchList |
+        queryEquationsScan(es, call, b, out) |- queryEqStep((mrNone), es, call, b, out);
+      QueryEqStepOk . b1:Bindings, bd:Body, es:Entries, call:Atom, b:Bindings, rest:MatchList |
+        queryEquationsScan(es, call, b, rest)
+        |- queryEqStep((mrOk b1 bd), es, call, b, (mrCons (mrOk b1 bd) rest));
+      QueryEqStepFresh . f:Var -> MatchRes, es:Entries, call:Atom, b:Bindings, rest:MatchList |
+        queryEquationsScan(es, call, b, rest)
+        |- queryEqStep((mrFresh ^z.?f[z]), es, call, b, (mrCons (mrFresh ^z.?f[z]) rest));
+
+      EvalMlEmpty . w:World, sp:Z, b:Bindings, orig:Atom, ty:Atom |-
+        evalMatchList((mrNil), w, sp, b, orig, ty, (evalRes w (pCons (pPair orig b) (pNil))));
+      EvalMlSome . mr:MatchRes, rest:MatchList, w:World, sp:Z, b:Bindings, orig:Atom,
+          ty:Atom, out:EvalRes |
+        evalMatchListNonEmpty((mrCons mr rest), w, sp, orig, ty, out)
+        |- evalMatchList((mrCons mr rest), w, sp, b, orig, ty, out);
+
+      EvalMlNeNil . w:World, sp:Z, orig:Atom, ty:Atom |-
+        evalMatchListNonEmpty((mrNil), w, sp, orig, ty, (evalRes w (pNil)));
+      EvalMlNeCons . mr:MatchRes, rest:MatchList, w:World, sp:Z, orig:Atom, ty:Atom,
+          w1:World, rs:Pairs, w2:World, ss:Pairs, all:Pairs |
+        evalOneMatch(mr, w, sp, orig, ty, (evalRes w1 rs)),
+        evalMatchListNonEmpty(rest, w1, sp, orig, ty, (evalRes w2 ss)),
+        appendPairs(rs, ss, all)
+        |- evalMatchListNonEmpty((mrCons mr rest), w, sp, orig, ty, (evalRes w2 all));
+
+      EvalOneMatchOk . b1:Bindings, rhs:Atom, w:World, sp:Z, orig:Atom, ty:Atom, out:EvalRes |
+        ordinaryReturn(w, sp, b1, orig, rhs, ty, out)
+        |- evalOneMatch((mrOk b1 (body rhs)), w, sp, orig, ty, out);
+      EvalOneMatchFresh . f:Var -> MatchRes, w:World, sp:Z, orig:Atom, ty:Atom,
+          res:Var -> EvalRes, out:EvalRes |
+        fresh z:Var in { evalOneMatch(?f[z], w, sp, orig, ty, ?res[z]) },
+        closeEvalRes(^z.?res[z], out)
+        |- evalOneMatch((mrFresh ^z.?f[z]), w, sp, orig, ty, out);
+
+      -- ── Top-level query & multi-query program runner ────────────────────
+      PairToAnsVal . a:Atom, b:Bindings, aD:Atom |
+        derefAtom(b, a, aD) |- pairToAnswer((pPair a b), (ansVal aD));
+      PairToAnsFresh . f:Var -> Pair, a:Var -> Answer, out:Answer |
+        fresh z:Var in { pairToAnswer(?f[z], ?a[z]) },
+        closeFresh(^z.?a[z], out)
+        |- pairToAnswer((pFresh ^z.?f[z]), out);
+
+      PairsToAnsNil . |- pairsToAnswers((pNil), (ansNil));
+      PairsToAnsCons . p:Pair, ps:Pairs, a:Answer, rest:Answers |
+        pairToAnswer(p, a), pairsToAnswers(ps, rest)
+        |- pairsToAnswers((pCons p ps), (ansCons a rest));
+
+      FirstOpenAnsOpen . r:OpenReason |- firstOpenAnswer((ansVal (val (vOpen r))), (foSome r));
+      FirstOpenAnsInt . z:Z |- firstOpenAnswer((ansVal (val (vInt z))), (foNone));
+      FirstOpenAnsStr . t:Text |- firstOpenAnswer((ansVal (val (vStr t))), (foNone));
+      FirstOpenAnsBool . b:Bool |- firstOpenAnswer((ansVal (val (vBool b))), (foNone));
+      FirstOpenAnsSpace . id:Z |- firstOpenAnswer((ansVal (val (vSpace id))), (foNone));
+      FirstOpenAnsOpaque . t:Text |- firstOpenAnswer((ansVal (val (vOpaque t))), (foNone));
+      FirstOpenAnsSym . n:Name |- firstOpenAnswer((ansVal (sym n)), (foNone));
+      FirstOpenAnsVar . v:Var |- firstOpenAnswer((ansVal (var v)), (foNone));
+      FirstOpenAnsExpr . xs:Atoms |- firstOpenAnswer((ansVal (expr xs)), (foNone));
+      FirstOpenAnsCons . h:Atom, t:Atom |- firstOpenAnswer((ansVal (consCell h t)), (foNone));
+      FirstOpenAnsLit . a:Atom |- firstOpenAnswer((ansVal (aLit a)), (foNone));
+      FirstOpenAnsFresh . f:Var -> Answer, out:FoundOpen |
+        fresh z:Var in { firstOpenAnswer(?f[z], out) }
+        |- firstOpenAnswer((ansFresh ^z.?f[z]), out);
+
+      FirstOpenNil . |- firstOpenAnswers((ansNil), (foNone));
+      FirstOpenCons . a:Answer, rest:Answers, f1:FoundOpen, out:FoundOpen |
+        firstOpenAnswer(a, f1), firstOpenStep(f1, rest, out)
+        |- firstOpenAnswers((ansCons a rest), out);
+      FirstOpenHit . r:OpenReason, rest:Answers |- firstOpenStep((foSome r), rest, (foSome r));
+      FirstOpenMiss . rest:Answers, out:FoundOpen |
+        firstOpenAnswers(rest, out) |- firstOpenStep((foNone), rest, out);
+
+      IsErrAnsVal . a:Atom, r:Bool | isErrorAtom(a, r) |- isErrorAnswer((ansVal a), r);
+      IsErrAnsFresh . f:Var -> Answer, r:Bool |
+        fresh z:Var in { isErrorAnswer(?f[z], r) }
+        |- isErrorAnswer((ansFresh ^z.?f[z]), r);
+
+      HasErrNil . |- hasErrorAnswers((ansNil), (ff));
+      HasErrCons . a:Answer, rest:Answers, e:Bool, out:Bool |
+        isErrorAnswer(a, e), hasErrorStep(e, rest, out)
+        |- hasErrorAnswers((ansCons a rest), out);
+      HasErrHit . rest:Answers |- hasErrorStep((tt), rest, (tt));
+      HasErrMiss . rest:Answers, out:Bool | hasErrorAnswers(rest, out) |- hasErrorStep((ff), rest, out);
+
+      EvalQueryBodyAtom . w:World, sp:Z, b:Bindings, a:Atom, ty:Atom, out:EvalRes |
+        evalAtom(w, sp, b, a, ty, out)
+        |- evalQueryBody(w, sp, b, (body a), ty, out);
+      EvalQueryBodyFresh . w:World, sp:Z, b:Bindings, f:Var -> Body, ty:Atom,
+          res:Var -> EvalRes, out:EvalRes |
+        fresh z:Var in { evalQueryBody(w, sp, b, ?f[z], ty, ?res[z]) },
+        closeEvalRes(^z.?res[z], out)
+        |- evalQueryBody(w, sp, b, (bodyFresh ^z.?f[z]), ty, out);
+
+      EmptyStore . |- emptyStore((store (eNil) (zPos (Odd (Zero))) (sNil)));
+      MkInitStore . es:Entries, es1:Entries |
+        asReadEntries(es, es1)
+        |- mkInitialStore(es, (store es1 (zPos (Odd (Zero))) (sNil)));
+
+      RunProg . self:Entries, nxt:Z, sps:Spaces, qs:Bodies, self1:Entries, res:QueryResults |
+        asReadEntries(self, self1),
+        runProgramLoop((store self1 nxt sps), qs, res)
+        |- runProgram((store self nxt sps), qs, res);
+
+      RunProgLoopNil . st:Store |- runProgramLoop(st, (bsNil), (qrNil));
+      RunProgLoopCons . st:Store, bd:Body, rest:Bodies, bd1:Body,
+          st1:Store, qOut:Answers, ps:Pairs, ns:Pairs, ans:Answers,
+          fo:FoundOpen, res:QueryResults |
+        asReadBody(bd, bd1),
+        evalQueryBody((world st (ansNil)), (zZero), (bNil), bd1, (sym (nUndefined)), (evalRes (world st1 qOut) ps)),
+        withoutEmptyPairs(ps, ns),
+        pairsToAnswers(ns, ans),
+        firstOpenAnswers(ans, fo),
+        finishQuery(fo, st1, ans, qOut, rest, res)
+        |- runProgramLoop(st, (bsCons bd rest), res);
+
+      FinishQueryOpen . r:OpenReason, st1:Store, ans:Answers, qOut:Answers, rest:Bodies |-
+        finishQuery((foSome r), st1, ans, qOut, rest, (qrCons (qOpen r qOut) (qrNil)));
+      FinishQueryAns . st1:Store, ans:Answers, qOut:Answers, rest:Bodies,
+          hasErr:Bool, res:QueryResults |
+        hasErrorAnswers(ans, hasErr),
+        afterQuery(hasErr, st1, ans, qOut, rest, res)
+        |- finishQuery((foNone), st1, ans, qOut, rest, res);
+
+      AfterQueryErr . st1:Store, ans:Answers, qOut:Answers, rest:Bodies |-
+        afterQuery((tt), st1, ans, qOut, rest, (qrCons (qOk ans qOut) (qrNil)));
+      AfterQueryOk . st1:Store, ans:Answers, qOut:Answers, rest:Bodies, restRes:QueryResults |
+        runProgramLoop(st1, rest, restRes)
+        |- afterQuery((ff), st1, ans, qOut, rest, (qrCons (qOk ans qOut) restRes));
+    }
+  }
+  theory Core()
+}

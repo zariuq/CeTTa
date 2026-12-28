@@ -255,6 +255,102 @@ int main(void) {
     space_occurrence_cursor_release(&by_f);
     space_occurrence_cursor_release(&by_e);
 
+    /* Regression B.1: dropping a data row inside a module's imported prefix
+     * resets imported_len to 0, promoting previously imported type declarations
+     * into the module's own declarations. The replacement must advance
+     * declaration/equation revisions so importers do not keep stale cached
+     * negative answers in space_head_declares_stored_type. */
+    {
+        SymbolId promoted = symbol_intern_cstr(g_symbols, "promoted_head");
+        Atom *decl_items[3] = {atom_symbol(&scratch, ":"),
+                               atom_symbol_id(&scratch, promoted),
+                               atom_symbol(&scratch, "PromotedType")};
+        Atom *decl = atom_expr(&scratch, decl_items, 3u);
+        Space dep, importer;
+        space_init_with_universe(&dep, &universe);
+        space_init_with_universe(&importer, &universe);
+        space_add_atom_id(&dep, store(&universe, fact(&scratch, "marker", 1)));
+        space_add_atom_id(&dep, store(&universe, decl));
+        assert(space_mark_imported_prefix(&dep));
+        assert(dep.imported_len == 2u);
+        assert(space_add_dependency(&importer, &dep));
+        /* Warm the importer's negative head-declaration cache while the
+         * declaration still sits inside dep's imported prefix. */
+        assert(!space_head_declares_stored_type(&importer, promoted));
+        uint64_t before_decl_rev = space_declaration_revision(&importer);
+        /* Replace dep with contents that drop (marker 1) from index 0, so
+         * dep's imported prefix no longer matches and imported_len drops to 0. */
+        Space rebuilt;
+        space_init_with_universe(&rebuilt, &universe);
+        space_add_atom_id(&rebuilt, store(&universe, decl));
+        assert(space_replace_contents(&dep, &rebuilt));
+        assert(dep.imported_len == 0u);
+        assert(space_declaration_revision(&importer) > before_decl_rev);
+        assert(space_head_declares_stored_type(&importer, promoted));
+        space_free(&rebuilt);
+        space_free(&importer);
+        space_free(&dep);
+    }
+
+    /* Regression E.1: replacing a native space with a native overlay over a
+     * subtype-declaring base must preserve dst->declares_subtypes (including
+     * when that space is later replaced into another native space). */
+    {
+        Atom *sub_items[3] = {atom_symbol(&scratch, ":<"),
+                              atom_symbol(&scratch, "SubA"),
+                              atom_symbol(&scratch, "SuperA")};
+        Atom *sub = atom_expr(&scratch, sub_items, 3u);
+        Space sub_base, ov, dst, dst2, imp;
+        space_init_with_universe(&sub_base, &universe);
+        space_add_atom_id(&sub_base, store(&universe, sub));
+        assert(sub_base.declares_subtypes);
+        space_init_overlay(&ov, &sub_base);
+        assert(!ov.declares_subtypes);
+        space_init_with_universe(&dst, &universe);
+        space_init_with_universe(&imp, &universe);
+        assert(space_add_dependency(&imp, &dst));
+        SpaceReplacement rep = {.destination = &dst, .source = &ov,
+                                .overlay_base = &sub_base};
+        assert(space_prepare_replacements(&rep, 1u, NULL, NULL));
+        space_commit_replacement(&rep);
+        assert(dst.declares_subtypes);
+        assert(space_declares_subtypes(&dst));
+        assert(space_declares_subtypes(&imp));
+        /* A second replacement from dst (carrying its overlay_base) keeps
+         * declares_subtypes intact on the new destination as well. */
+        space_init_with_universe(&dst2, &universe);
+        SpaceReplacement rep2 = {.destination = &dst2, .source = &dst,
+                                 .overlay_base = &sub_base};
+        assert(space_prepare_replacements(&rep2, 1u, NULL, NULL));
+        space_commit_replacement(&rep2);
+        assert(dst2.declares_subtypes);
+        assert(space_declares_subtypes(&dst2));
+        space_free(&imp);
+        space_free(&dst2);
+        space_free(&dst);
+        space_free(&ov);
+        space_free(&sub_base);
+    }
+
+    /* Regression D: an unsynced non-native bridge backend (bridge_active &&
+     * !native_shadow_synced, even with ty_idx_dirty == false) must not answer
+     * negative declaration-index shortcuts from its empty native shadow. */
+    {
+        SymbolId probe = symbol_intern_cstr(g_symbols, "unsynced_probe");
+        Space unsynced;
+        space_init_with_universe(&unsynced, &universe);
+        assert(space_type_atoms_type_no_expression_of(&unsynced, probe));
+        unsynced.match_backend.kind = SPACE_ENGINE_PATHMAP;
+        unsynced.match_backend.pathmap.bridge.bridge_active = true;
+        unsynced.match_backend.pathmap.bridge.native_shadow_synced = false;
+        unsynced.native.ty_idx_dirty = false;
+        assert(!space_type_atoms_type_no_expression_of(&unsynced, probe));
+        assert(!space_type_atoms_only_declare(&unsynced, probe));
+        unsynced.match_backend.pathmap.bridge.bridge_active = false;
+        unsynced.match_backend.kind = SPACE_ENGINE_NATIVE;
+        space_free(&unsynced);
+    }
+
     space_free(&composed);
     space_free(&related);
     space_free(&after);

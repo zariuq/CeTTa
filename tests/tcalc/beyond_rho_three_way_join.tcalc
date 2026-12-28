@@ -5,4 +5,4 @@
 (seat 1)
 (seat 2)
 (seat 3)
-(rule elect (take (seat $x) (seat $y) (seat $z)) (make (leader $x)))
+(transform elect (take (seat $x) (seat $y) (seat $z)) (make (leader $x)))

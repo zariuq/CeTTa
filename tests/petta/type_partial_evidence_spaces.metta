@@ -28,6 +28,24 @@
 !(bind! &mapped (new-space))
 !(let $c (map-atom (part-mark part-late) $m (mapped $m (part-evidence-three $m))) (add-atoms &mapped $c))
 
+; Among thousands of facts of the same head: stored before they come, after
+; them, and in one batch with them.
+(= (part-fill $s $i $n)
+   (if (== $i $n) done (let $_ (add-atom $s (held $i (some $i))) (part-fill $s (+ $i 1) $n))))
+(= (part-facts $i $n) (if (== $i $n) () (cons (held $i (some $i)) (part-facts (+ $i 1) $n))))
+!(bind! &before (new-space))
+!(let $p (part-evidence-three part-mark) (add-atom &before (held mark (some $p))))
+!(let $p (part-evidence-three part-late) (add-atom &before (held late (some $p))))
+!(part-fill &before 0 5000)
+!(bind! &after (new-space))
+!(part-fill &after 0 5000)
+!(let $p (part-evidence-three part-mark) (add-atom &after (held mark (some $p))))
+!(let $p (part-evidence-three part-late) (add-atom &after (held late (some $p))))
+!(bind! &among (new-space))
+!(let* (($p (part-evidence-three part-mark)) ($q (part-evidence-three part-late)) ($facts (part-facts 0 5000))
+        ($more (append $facts ((held late (some $q))))) ($all (cons (held mark (some $p)) $more)))
+   (add-atoms &among $all))
+
 ; &self copied whole: by a transaction and by the import that writes it.
 ; The same term is stored twice, once with evidence and once without.
 !(let $p (part-evidence-three part-mark) (add-atom &self (self-mark $p)))
@@ -50,6 +68,10 @@
 !(Batch (collapse (match &batch (batch-mark $p) ($p part-witness 0))) (collapse (match &batch (batch-late $p) ($p part-witness 0))))
 !(Bound (collapse (match &bound (batch-mark $p) ($p part-witness 0))) (collapse (match &bound (batch-late $p) ($p part-witness 0))))
 !(Mapped (collapse (match &mapped (mapped part-mark $p) ($p part-witness 0))) (collapse (match &mapped (mapped part-late $p) ($p part-witness 0))))
+!(Before (collapse (match &before (held mark (some $p)) ($p part-witness 0))) (collapse (match &before (held late (some $p)) ($p part-witness 0))))
+!(After (collapse (match &after (held mark (some $p)) ($p part-witness 0))) (collapse (match &after (held late (some $p)) ($p part-witness 0))))
+!(Among (collapse (match &among (held mark (some $p)) ($p part-witness 0))) (collapse (match &among (held late (some $p)) ($p part-witness 0))))
+!(Facts (size-atom (collapse (get-atoms &before))) (size-atom (collapse (match &after (held $k (some $p)) $k))) (size-atom (collapse (get-atoms &among))) (collapse (match &among (held 77 (some $n)) $n)))
 !(Self (collapse (match &self (self-mark $p) ($p part-witness 0))) (collapse (match &self (self-late $p) ($p part-witness 0))))
 !(Both (collapse (match &self (self-both $p) ($p part-witness 0))))
 !(Module (collapse (match &self (mod-held-mark $p) ($p mod-witness 0))) (collapse (match &self (mod-held-late $p) ($p mod-witness 0))))

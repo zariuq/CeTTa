@@ -135,6 +135,16 @@ static bool parent_copy_environment(PrimeParentCopy *copy,
 }
 static bool parent_copy_outcomes(PrimeParentCopy *copy, const OutcomeSet *source,
     OutcomeSet *image) {
+    /* A read path is an index in the observer's log. Only a loan
+     * within that episode can retain the index without its log. */
+    if (!source || !source->items || source->len > source->cap ||
+        source->cap > SIZE_MAX / sizeof(Outcome) ||
+        (source->items == source->inline_items && source->cap != 1u))
+        return parent_copy_refuse(copy, "OutcomeExtent");
+    if (!copy->retain_reader_contexts)
+        for (CettaCount i = 0u; i < source->len; ++i)
+            if (source->items[i].reads)
+                return parent_copy_refuse(copy, "OutcomeReadLog");
     Arena *storage=parent_copy_image_storage(copy);
     return (storage && (copy->retain_reader_contexts
         ? outcome_set_copy_to_episode(source,image,storage,copy->atoms)
@@ -160,33 +170,68 @@ static bool parent_copy_allocation_owner(PrimeParentCopy *copy, Arena **owner) {
 #define PC_ARRAY(d,s,f,n) do { if (!parent_copy_array(copy,(void **)&(d)->f,(s)->f,(n),sizeof(*(s)->f))) return false; } while (0)
 #define PC_EDGE(d,s,f,k) do { if (!parent_copy_edge(copy,&(k),(s)->f,sizeof(*(s)->f),(void **)&(d)->f)) return false; } while (0)
 
-/* Initial and consulted symbol tables retain order, capacity and absent reads.
- * Structural-key tables need their own owner graph; this first profile refuses
- * them rather than re-interning equal keys and claiming identity preservation. */
+/* A captured read view owns its tables. A live branch, a borrowed table
+ * or a change-notification subject needs a separate owner mapping. */
+static bool parent_registry_owned(const Registry *r) {
+    return r && !r->states && !r->through && !r->borrowed && !r->origin &&
+        !r->shared && !r->shared_taken && !r->shared_owner && !r->adopts &&
+        !name_key_count(r->name_keys) && r->len <= r->cap && r->entries &&
+        r->index_slots && r->index_cap && !(r->index_cap & (r->index_cap - 1u)) &&
+        (r->entries != r->inline_entries || r->cap == 16u) &&
+        (r->index_slots != r->inline_index_slots || r->index_cap == 32u);
+}
+
+/* Runtime text keys are borrows in a table-local namespace. Reissue the
+ * hold in the destination before publishing the entry. This profile
+ * retains the original slot index, which hashes the token but not the
+ * table identity. A sparse token sequence cannot reuse that index. */
+static bool parent_copy_registry_text(PrimeParentCopy *copy,Registry *image,
+    const RegisteredSymbolBorrow *source,RegisteredSymbolBorrow *out) {
+    RegisteredSymbol local;
+    if (!source->hold.table || !source->bytes || !image->text_keys ||
+        !registered_symbol_acquire(image->text_keys,source->bytes,source->length,&local))
+        return parent_copy_refuse(copy,"RegistryTextKey");
+    bool same = local.token == source->hold.token &&
+        registered_symbol_borrow(image->text_keys,local,out);
+    if (!registered_symbol_release(image->text_keys,&local)) abort();
+    if (!same) return parent_copy_refuse(copy,"RegistryTextIndex");
+    return true;
+}
+
 static bool parent_copy_registry(PrimeParentCopy *copy, const Registry *source,
     Registry *image) {
-    if (source->states || name_key_count(source->name_keys) ||
-        source->len > source->cap || !source->entries || !source->index_slots)
-        return parent_copy_refuse(copy, "RegistryOwner");
+    if (!parent_registry_owned(source) || source == image)
+        return parent_copy_refuse(copy,"RegistryOwner");
     if (!registry_try_init(image))
-        return parent_copy_refuse(copy, "Allocation");
-    if (source->entries == source->inline_entries) {
-        if (source->cap != 16u) return parent_copy_refuse(copy,"RegistryExtent");
-        memcpy(image->inline_entries,source->inline_entries,sizeof(source->inline_entries));
-    } else {
-        PC_ARRAY(image,source,entries,source->cap);
+        return parent_copy_refuse(copy,"Allocation");
+    if (source->entries != source->inline_entries) {
+        image->entries=calloc(source->cap,sizeof(*image->entries));
+        if (!image->entries) return parent_copy_refuse(copy,"Allocation");
     }
-    if (source->index_slots == source->inline_index_slots) {
-        if (source->index_cap != 32u) return parent_copy_refuse(copy,"RegistryExtent");
+    if (source->index_slots == source->inline_index_slots)
         memcpy(image->inline_index_slots,source->inline_index_slots,sizeof(source->inline_index_slots));
-    } else {
+    else {
         PC_ARRAY(image,source,index_slots,source->index_cap);
     }
-    image->len=source->len; image->cap=source->cap; image->index_cap=source->index_cap;
-    for (uint32_t i=0u;i<image->len;i++) {
-        if (image->entries[i].key==SYMBOL_ID_NONE)
+    if (source->text_keys && !(image->text_keys=registered_symbols_new()))
+        return parent_copy_refuse(copy,"Allocation");
+    image->cap=source->cap; image->index_cap=source->index_cap;
+    image->word_len=source->word_len;
+    image->space_spelled_len=source->space_spelled_len;
+    image->binds_values=source->binds_values;
+    image->alone=source->alone;
+    atomic_store_explicit(&image->revision,registry_revision(source),memory_order_release);
+    for (uint32_t i=0u;i<source->len;i++) {
+        const RegistryEntry *from=&source->entries[i];
+        bool text=from->text_key.hold.token!=0;
+        if (from->name_id!=NAME_ID_NONE || text!=(from->key==SYMBOL_ID_NONE))
             return parent_copy_refuse(copy,"StructuralRegistryKey");
-        PC_ATOM(&image->entries[i],value);
+        RegistryEntry entry={.key=from->key,.value=from->value,.given=from->given};
+        if (!parent_copy_atom(copy,&entry.value)) return false;
+        if (text && !parent_copy_registry_text(copy,image,&from->text_key,&entry.text_key))
+            return false;
+        /* On a later refusal registry_free releases only our own borrows. */
+        image->entries[image->len++]=entry;
     }
     return true;
 }
@@ -794,6 +839,13 @@ static bool parent_copy_quiescent_in_profile(const PrimeNativeControl *source,
         if(refusal)*refusal="ActiveSourceServices";
         return false;
     }
+    /* A pending import belongs to its original account chain. The
+     * retained schedule also carries pointers to its own segment ledgers.
+     * Neither can be transferred by this checkpoint profile. */
+    if (source->refill_pending || source->refill_history) {
+        if (refusal) *refusal = source->refill_pending ? "PendingRefillImport" : "RetainedRefillHistory";
+        return false;
+    }
     if (source->interaction_selection || source->resume_choice) {
         if (refusal) *refusal = "SelectedInteractionOwner";
         return false;
@@ -826,7 +878,7 @@ static bool parent_copy_quiescent_in_profile(const PrimeNativeControl *source,
         if (refusal) *refusal = "RetainedProducerClaims";
         return false;
     }
-    if (source->need_share_waiting) {
+    if (source->need_share_waiting || source->need_share_thunk) {
         if (refusal) *refusal = "RetainedProducerShareWait";
         return false;
     }
@@ -922,8 +974,14 @@ static bool parent_copy_episode_admitted(const PrimeNativeControl *control) {
     return true;
 }
 
+static void parent_copy_arena_policy(Arena *image, const Arena *source) {
+    arena_set_own_symbols(image, source->own_symbols);
+    image->read_elsewhere = source->read_elsewhere;
+}
+
 static void parent_copy_episode_arena(Arena *image, const Arena *source) {
     arena_init_detached(image);
+    parent_copy_arena_policy(image, source);
     arena_set_block_capacity(image, source->block_capacity);
     image->block_growth = source->block_growth;
     arena_set_runtime_kind(image, source->runtime_kind);
@@ -1182,6 +1240,22 @@ static bool parent_copy_selectors_live(const PrimeNativeControl *source,
     return parent_copy_selector_union_at(source,services,images->count) == NULL;
 }
 
+/* Plans borrow both the compiled pattern and the schema's variable
+ * inventory. Rebuild them only after both owners have reached the image.
+ * A declined plan is part of the selected path and stays declined. */
+static bool parent_copy_selector_plan(Arena *owner,const CettaOpenPatternPlan *source,
+    const Atom *pattern,Atom *image,const BindingsFrameSchema *schema,
+    const CettaOpenPatternPlan **out) {
+    *out=NULL;
+    if (!source) return true;
+    if (!pattern || source->source!=pattern || !image || !schema) return false;
+    CettaOpenPatternPlan *plan=cetta_open_pattern_plan_compile(owner,image,schema);
+    if (!plan || (source->linear_program && !cetta_open_pattern_plan_lower_linear(owner,plan)) ||
+        plan->linear_program_len!=source->linear_program_len) return false;
+    *out=plan;
+    return true;
+}
+
 static bool parent_copy_selector_capture(const EquationMatchDecisionCacheSlot *s,
     EquationMatchDecisionCacheSlot *d, AtomDeepCopySession *atoms) {
     if (!s || !d || s == d || d->valid || d->decision || d->plans ||
@@ -1212,6 +1286,15 @@ static bool parent_copy_selector_capture(const EquationMatchDecisionCacheSlot *s
             q->frame_schema=bindings_frame_schema_copy_with_session(p->frame_schema,atoms);
             if(!q->frame_schema)return false;
         }
+        if(!parent_copy_selector_plan(&d->pattern_arena,p->refinement_fallback_plan,
+            p->refinement_fallback_pattern,q->refinement_fallback_pattern,q->frame_schema,
+            &q->refinement_fallback_plan))return false;
+        if(p->match_plan && p->match_plan==p->refinement_fallback_plan) {
+            if(p->match_pattern!=p->refinement_fallback_pattern ||
+               q->match_pattern!=q->refinement_fallback_pattern)return false;
+            q->match_plan=q->refinement_fallback_plan;
+        } else if(!parent_copy_selector_plan(&d->pattern_arena,p->match_plan,
+            p->match_pattern,q->match_pattern,q->frame_schema,&q->match_plan))return false;
     }
     d->decision=cetta_match_decision_copy_with_session(s->decision,atoms);
     if(!d->decision)return false;
@@ -1280,11 +1363,20 @@ static bool prime_checkpoint_prepared_cache(PreparedPureProgramCache *out,
         return false;
     *out = *source;
     out->replay = NULL;
+    out->decline_slots = NULL;
     PreparedPureBackoffTable *to = &out->backoff;
     const PreparedPureBackoffTable *from = &source->backoff;
     to->chunks = NULL;
     to->chunk_len = 0u;
     to->index = NULL;
+    /* The refusal table is allocated on first use. A checkpoint that
+     * has one must be able to update it and release it independently. */
+    if (source->decline_slots) {
+        size_t bytes = sizeof(*source->decline_slots) * PREPARED_PURE_DECLINE_SLOTS;
+        out->decline_slots = malloc(bytes);
+        if (!out->decline_slots) goto fail;
+        memcpy(out->decline_slots, source->decline_slots, bytes);
+    }
     if (from->chunk_len) {
         to->chunks = calloc(from->chunk_len, sizeof(*to->chunks));
         if (!to->chunks) goto fail;
@@ -1310,6 +1402,7 @@ static bool prime_checkpoint_prepared_cache(PreparedPureProgramCache *out,
         out->replay = copy;
         if (old->storage_ready) {
             arena_init(&copy->storage);
+            parent_copy_arena_policy(&copy->storage, &old->storage);
             arena_set_hashcons(&copy->storage, NULL);
             copy->storage_ready = true;
         }
@@ -1329,6 +1422,31 @@ fail:
     return false;
 }
 
+/* A space may close while a control is quiescent. Snapshot its read
+ * tokens and enroll the new observer under the same lock as retirement.
+ * Do not publish the source's intrusive links, even on a failed copy. */
+static bool parent_copy_query_reads(PrimeParentCopy *copy) {
+    const PrimeNativeControl *source=copy->source;
+    PrimeNativeControl *image=copy->image;
+    pthread_mutex_lock(&g_prime_query_watch_mutex);
+    size_t n=source->query_read_count, cap=source->query_read_capacity;
+    bool ok=n<=cap && cap<=SIZE_MAX/sizeof(*image->query_reads) &&
+        (!cap || source->query_reads) && (!n || source->query_watch_linked);
+    if (ok && cap) {
+        image->query_reads=calloc(cap,sizeof(*image->query_reads));
+        ok=image->query_reads!=NULL;
+    }
+    if (ok) {
+        if (n) memcpy(image->query_reads,source->query_reads,n*sizeof(*image->query_reads));
+        image->query_read_count=n;
+        image->query_read_capacity=cap;
+        if (source->query_watch_linked)
+            prime_native_control_query_watch_link_locked(image);
+    }
+    pthread_mutex_unlock(&g_prime_query_watch_mutex);
+    return ok || parent_copy_refuse(copy,"QueryReadStorage");
+}
+
 static bool prime_native_parent_copy_with_session_profile(const PrimeNativeControl *source,
     PrimeNativeControl *image, AtomDeepCopySession *atoms, bool source_reserved,
     SpaceCheckpointBudget *transaction,const void *driver_owner,
@@ -1343,6 +1461,11 @@ static bool prime_native_parent_copy_with_session_profile(const PrimeNativeContr
     if(!source||!image||source==image||!source_storage||!image_storage||
         !atom_deep_copy_session_targets(atoms,image_storage)||
         !atom_deep_copy_session_maps_arena(atoms,source_storage,image_storage))return false;
+    if (source_storage->own_symbols != image_storage->own_symbols ||
+        source_storage->read_elsewhere != image_storage->read_elsewhere) {
+        if (refusal) *refusal = "ArenaOwnershipPolicy";
+        return false;
+    }
     if (transaction ? !parent_copy_transaction_admitted(source,source_reserved,transaction,refusal)
                     : !parent_copy_quiescent_in_profile(source,source_reserved,
                         false,driver_owner,refusal)) return false;
@@ -1371,7 +1494,18 @@ static bool prime_native_parent_copy_with_session_profile(const PrimeNativeContr
     }
     Arena destination=image->storage;
     PrimeNativeSourceServices *services=image->source_services;
-    *image=*source;image->storage=destination;image->source_services=services;
+    pthread_mutex_lock(&g_prime_query_watch_mutex);
+    *image=*source;
+    image->query_reads=NULL;
+    image->query_read_count=image->query_read_capacity=0u;
+    image->query_watch_linked=false;
+    image->query_watch_prev=NULL;
+    image->query_watch_next=NULL;
+    pthread_mutex_unlock(&g_prime_query_watch_mutex);
+    image->storage=destination;image->source_services=services;
+    image->refill_history=NULL;image->refill_pending=NULL;
+    atomic_init(&image->force_scope_epoch,
+        atomic_load_explicit(&source->force_scope_epoch,memory_order_acquire));
     image->force_retry=(PrimeNativeForceRetry){0};
     image->need_claims=NULL;image->need_claim_count=0u;image->need_claim_cap=0u;
     image->need_claim_mu_ready=false;
@@ -1389,7 +1523,9 @@ static bool prime_native_parent_copy_with_session_profile(const PrimeNativeContr
     image->parked=NULL;image->parked_count=0;image->parallel_inflight=NULL;
     image->next_pick=NULL;image->selected=NULL;image->costs=NULL;image->delivered=NULL;
     image->consumer_revisions=NULL;image->parallel_waves=NULL;image->effect_barriers=NULL;image->need_barriers=NULL;
-    image->receipt_intervals=NULL;image->query_reads=NULL;
+    image->receipt_intervals=NULL;
+    image->lifetime_id=prime_native_next_control_lifetime_id();
+    image->root_lifetime_id=image->lifetime_id;
 #if CETTA_BUILD_WITH_PRIME_CAUSAL_RECEIPTS
     image->history.group=NULL;image->history.entries=NULL;image->history.active=NULL;
     if (erase_recording || source->history.forgotten) {
@@ -1534,7 +1670,7 @@ static bool prime_native_parent_copy_with_session_profile(const PrimeNativeContr
     PAR(frame_index,source->frame_index_capacity);
     if(ok&&image->frame_index){memset(image->frame_index,0,source->frame_index_capacity*sizeof(*image->frame_index));for(size_t i=0;i<source->frame_index_capacity;i++)if(source->frame_index[i]){
         PrimeEvalStackFrame *f=NULL;if(!parent_copy_edge(copy,&parent_copy_frame_kind,source->frame_index[i],sizeof(*f),(void **)&f)){ok=false;break;}prime_native_frame_index_place(image->frame_index,source->frame_index_capacity,f);}}
-    PAR(query_reads,source->query_read_capacity);PAR(delivered,source->delivered_capacity);
+    PAR(delivered,source->delivered_capacity);
     if(source->next_pick) {PAR(next_pick,source->goal_size);}
     PAR(selected,source->selected_length);PAR(costs,source->costs_capacity);PAR(consumer_revisions,source->consumer_revision_count);
     PAR(parallel_waves,source->parallel_wave_count);PAR(effect_barriers,source->effect_barrier_count);PAR(need_barriers,source->need_barrier_count);
@@ -1576,6 +1712,7 @@ static bool prime_native_parent_copy_with_session_profile(const PrimeNativeContr
     }
     for(size_t i=0;i<count&&transport;i++)cetta_owned_continuation_destroy(&transport[i].prepared);
     free(transport);
+    if (ok) ok=parent_copy_query_reads(copy);
 #if CETTA_BUILD_WITH_PRIME_CAUSAL_RECEIPTS
     /* Publish the direct ownership reference only after every parent edge
      * and carrier has been copied. Refusal leaves it in the staged owner. */
@@ -1595,6 +1732,7 @@ static bool prime_native_parent_copy_with_session_profile(const PrimeNativeContr
         }
         else parent_copy_refuse(copy, "EpisodeOwnership");
     }
+    if (!ok) prime_native_control_query_watch_unlink(image);
     if(refusal)*refusal=state.refusal;
     return ok;
 }
@@ -1738,6 +1876,7 @@ static CettaPrimeCheckpointCopy *prime_checkpoint_copy_new_profile(
     }
     arena_init(&copy->holder);
     arena_init(&image->storage);
+    parent_copy_arena_policy(&image->storage, &source->storage);
     image->owned_arena = true;
     outcome_set_init(&image->output);
     copy->context = context;

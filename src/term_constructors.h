@@ -37,6 +37,13 @@ static inline Atom *cetta_term_nil(Arena *pool, CettaTermConstructors syntax) {
 uint32_t term_graph_variant_hash(Atom *atom, CettaTermConstructors syntax,
                                  uint32_t (*leaf_hash)(Atom *));
 
+/* Decide a variant without exporting the renaming. The caller supplies
+ * well-formed constructor terms and a reflexive equality on rigid leaves.
+ * Closed shared subterms can be skipped. Shared open subterms still
+ * constrain the same renaming as their siblings. */
+CettaTermMatchStatus term_graph_variants(Atom *left, Atom *right,
+    CettaTermConstructors constructors, bool (*leaf_eq)(Atom *, Atom *));
+
 /* Same protected-subject and lifetime contract as term_graph_match_many.
  * The caller supplies well-formed symbol-headed compounds and chooses
  * leaf equality independently of constructor syntax and direction. */
@@ -63,6 +70,12 @@ CettaTermMatchStatus term_graph_compound_variables(
 /* Number of cells before nil or a variable. An improper or cyclic
  * spine is a mismatch. A cycle through an element is immaterial. */
 CettaTermMatchStatus term_graph_compound_list(
+    Atom *list, CettaTermConstructors constructors, size_t *length, bool *partial);
+
+/* A prefix visiting every element, in order of first visit. On a
+ * periodic spine it can include repeats and is not a cardinality.
+ * Only consumers insensitive to later repetitions can use this bound. */
+CettaTermMatchStatus term_graph_compound_list_cover(
     Atom *list, CettaTermConstructors constructors, size_t *length, bool *partial);
 
 /* Rigid equality uses the same constructor presentation as matching.

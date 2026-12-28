@@ -112,6 +112,14 @@ TcDecision tc_inhabitant_formed(TcTerms *terms, const ProgramView *program, TcTe
 void tc_term_supply_free(TcTermSupply *supply);
 TcDecision tc_term_at(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
                        size_t rank, TcTerm sort, bool contextual, TcTerm *value, uint64_t *remaining);
+/* A closed term of the sort, a small one. It is made from the declarations, without looking for it. DECLINED if that
+ * gives none, although a sort that depends on terms can have one. */
+TcDecision tc_some_term(TcTerms *terms, const ProgramView *program, TcTermSupply **supply, TcTerm sort, TcTerm *value,
+                        uint64_t *remaining);
+/* Complete constructor products in a closed, name-free fragment. A
+ * declined or interrupted computation says nothing about exhaustion. */
+TcDecision tc_finite_terms(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
+                           TcTerm sort, TcTerm *values, uint64_t *remaining);
 TcDecision tc_term_prefix(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
                           TcOpenScope scope, TcTerm goal, TcTerm later,
                           size_t count, TcTerm **values, uint64_t *remaining);

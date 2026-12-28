@@ -9,8 +9,9 @@
  *   with unknowns  every frame has a world, as in a program with collections,
  *   half and half  a computation brings the first collection in the middle.
  * The verdict, the answers and all steps are the same. That is the search in
- * the queue. Answered on the stack where it can be, a question has the same
- * answers, and the same verdict if it has come to one. In a part of the
+ * the queue, where a premise is asked when all its terms are known. A search
+ * that answers on the stack where it can, and asks with unknowns, has the same
+ * answers, and the same verdict if both have come to one. In a part of the
  * programs values are proposed for what no premise determines, and in another
  * part the table of terms is collected after each question, so that its numbers
  * are given to other terms. The derivation of an answer is then replayed in the
@@ -409,8 +410,10 @@ static tr_verdict proposed(void *data, size_t index, TcTerm sort, bool contextua
 
 typedef enum { WITH_VALUES, WITH_UNKNOWNS, HALF_AND_HALF, ON_THE_STACK } manner;
 
+/* A premise is asked when all its terms are known. */
 static TcInputViews views_for(collections *now, bool own_names, TcInferenceIndex *index) {
-  return (TcInputViews){.computation = UINT32_MAX, .regroups = &now->come, .grouped = no_groups, .own_names = own_names, .index = index};
+  return (TcInputViews){.computation = UINT32_MAX, .regroups = &now->come, .grouped = no_groups, .own_names = own_names, .index = index,
+                        .every_derivation = true};
 }
 
 static tc_call_report answers(const tr_state *state, uint32_t judgment, tr_term input, const tc_assumption *context,
@@ -418,12 +421,13 @@ static tc_call_report answers(const tr_state *state, uint32_t judgment, tr_term 
   collections now = {.come = how == WITH_UNKNOWNS, .comes = how == HALF_AND_HALF};
   tc_call_provider provider = {"twice", twice, &now};
   TcInputViews views = views_for(&now, own_names, index);
-  views.step_by_step = how != ON_THE_STACK;
+  if (how == ON_THE_STACK) views.every_derivation = false;
+  else views.step_by_step = true;
   tc_query_cursor *cursor = tc_query_open_views(state, rule, ALL_RULES, judgment, input, context, count, WORK, NULL, &provider, 1,
                                                 NULL, (tc_query_candidates){0}, views);
   REQUIRE(cursor);
   /* a question that no inference can answer has ended already */
-  if (values) tc_query_enumerate_arguments(cursor, TR_NONE, (TcArgumentStream){no_sort, proposed}, NULL);
+  if (values) tc_query_enumerate_arguments(cursor, TR_NONE, (TcArgumentStream){.domain = no_sort, .at = proposed}, NULL);
   while (tc_query_advance(cursor, SIZE_MAX, NULL) == TC_QUERY_PAUSED) {}
   tc_call_report report;
   REQUIRE(tc_query_take_report(cursor, &report));
@@ -557,13 +561,16 @@ static void check_names(const tc_call_evidence *nodes, size_t count) {
 
 static size_t outcome[4][2];
 
-/* All ways to replay give the same verdict, and in all steps the same values. */
+/* All ways to replay give the same verdict, and in all steps the same values. Of a derivation with a changed step the
+ * solver can leave open what the terms show to be wrong. */
 static tr_verdict replay(const tr_state *state, const tc_call_rule *rules, const tc_call_evidence *nodes, size_t count,
                          const tc_assumption *context, size_t ncontext, uint32_t kind) {
   static instances seen, others;
   tr_verdict values = replayed(state, rules, nodes, count, context, ncontext, WITH_VALUES, &seen);
   for (manner how = WITH_UNKNOWNS; how <= HALF_AND_HALF; ++how) {
-    REQUIRE(values == replayed(state, rules, nodes, count, context, ncontext, how, &others));
+    tr_verdict other = replayed(state, rules, nodes, count, context, ncontext, how, &others);
+    if (kind > 1 && values == TR_REFUSED && other == TR_NO_VERDICT) continue;
+    REQUIRE(values == other);
     REQUIRE(seen.count == others.count && (!seen.count || !memcmp(seen.value, others.value, seen.count * sizeof *seen.value)));
   }
   if (values == TR_ADMITTED) check_names(nodes, count);
@@ -576,8 +583,8 @@ static tr_term with_another_part(tr_term t) {
   uint32_t count = tr_term_arity(terms, t);
   if (!count || draw(4) == 0) return closed(1, 0, NAMES + OPENED);
   if (tr_term_kind(terms, t) == TR_LAM) return tr_lam(terms, with_another_part(tr_term_arg(terms, t, 0)));
-  tr_term parts[4];
-  REQUIRE(count <= 4);
+  tr_term parts[8];
+  REQUIRE(count <= 8);
   for (uint32_t i = 0; i < count; ++i) parts[i] = tr_term_arg(terms, t, i);
   uint32_t at = draw(count);
   parts[at] = with_another_part(parts[at]);

@@ -820,7 +820,7 @@
           (none (gslt:refused
             (if (or (gslt:grouped-root $lhs) (gslt:grouped-root $rhs))
                 "no grouped formation was found with a homogeneous domain and a result independent of the block"
-                "the rewrite needs a source formation for its carrier occurrences") $name)))))
+                "the sorts in this rewrite do not fit, or a name in it has none") $name)))))
       ($cases
        (case (gslt:bad-in $cases)
          ((none (Rewrite (gslt:declaration-line (ScopedRule $name $cases))))
@@ -872,7 +872,9 @@
 (= (gslt:transform-carrier-options $all $category $element $algebra)
    (case $algebra
      (((algebra $flatten $unit)
-       (if (== $element (tbase $category))
+       ; Flattening splices a carrier into its own elements. Naming the
+       ; empty collection needs only a unit of the result sort.
+       (if (or (not $flatten) (== $element (tbase $category)))
            (case (gslt:transform-unit $all $category $unit)
              (((Unit $checked) (Options $flatten $checked))
               ($refused $refused)))
@@ -998,7 +1000,7 @@
    (let $instances (gslt:dedup (gslt:tuple-list (collapse
                     (gslt:equation-instance $language $name $types $premises $lhs $rhs $binding))))
      (case $instances
-       ((LNil (gslt:refused "an equation needs a scoped formation" $name))
+       ((LNil (gslt:refused "the sorts in this equation do not fit, or a name in it has none" $name))
         ($cases (case (gslt:bad-in $cases)
           ((none (gslt:equation-roles $formations $cases))
            ((some (gslt:bad $reason $detail)) (gslt:refused $reason ($name $detail))))))))))

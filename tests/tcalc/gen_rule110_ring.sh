@@ -45,7 +45,7 @@ while [ "$i" -lt "$w" ]; do
     i=$((i + 1))
 done
 cat <<'EOF'
-(rule tick (read (cell $g $i $l) (cell $g $j $c) (cell $g $k $r) (right $i $j) (right $j $k)
+(transform tick (read (cell $g $i $l) (cell $g $j $c) (cell $g $k $r) (right $i $j) (right $j $k)
                  (next $g $h) (r110 $l $c $r $v))
   (absent (cell $h $j $w))
   (make (cell $h $j $v)))

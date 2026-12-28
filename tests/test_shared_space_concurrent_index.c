@@ -785,7 +785,11 @@ static void check_read_view_topology_race(TermUniverse *universe) {
         assert(view.bases[0].space==&left || view.bases[0].space==&right);
         (void)space_read_view_is_current(&view);
         {
-            CETTA_SCOPED_SHARED_TRANSITION(inspection);
+            /* Compare the two observations at one instant. The writer
+             * selects storage under the view's guard, independently of
+             * the world channel. Keep the validation above lock-free. */
+            CETTA_SCOPED_SPACE_OBSERVE(inspection, &own);
+            assert(space_guard_held(&own));
             bool same=space_read_token_is_current(view.root) &&
                 own.overlay_base==view.bases[0].space &&
                 space_read_token_is_current(view.bases[0]);
@@ -940,8 +944,11 @@ int main(void) {
     assert_concurrent_snapshot(
         &concurrent_space, &construction, query, true);
 
-    /* Beside a trie the readers' queries pay for the tree: they meet it
-     * absent, and stale after a write. */
+    /* A snapshot query can already have built the tree. Start with a
+     * fresh space so the readers really race to initialize it, then
+     * refresh it after a write. */
+    space_free(&concurrent_space);
+    seed_space(&concurrent_space, &universe, base_ids, optional_id);
     space_match_native_ensure_trie(&concurrent_space);
     assert(concurrent_space.match_backend.native.stree == NULL);
     assert(pthread_barrier_init(&start, NULL, READER_COUNT + 1u) == 0);

@@ -1,5 +1,7 @@
-; A table answers for the spaces that its answers were found in.  It keeps them for as long
-; as it stands, also where nobody else does, and when its store is made smaller.
+; Default tables keep the space in which the answer was found even
+; after its last external reference goes away and the table shrinks.
+; Extended tables recompute after data writes. Test both a missing
+; space and a replacement with a different answer.
 !(import! &self (library lib_transform))
 !(import! &self (library lib_tabling))
 !(import! &self (library lib_memo))
@@ -20,3 +22,5 @@
 !(println! (its-space-is-gone (others 50) (asked)))
 !(map-atom (1 2 3 4 5) $n (twice $n))
 !(println! (its-store-is-smaller (others 50) (asked)))
+!(change-state! &cell (space-with 9))
+!(println! (its-space-is-replaced (asked)))

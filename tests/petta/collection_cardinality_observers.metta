@@ -25,3 +25,8 @@
 !(fault (catch (let $v (+ 1 2) (length $v))))
 !(fault (catch (count-built 1 a)))
 !(let $v (+ 1 2) (size-atom $v))
+; A computed cons constructs a list. A quoted one retains all three fields.
+(= (one-cell) (cons 5 ()))
+!(let $v (one-cell) (length $v))
+!(let* (($v (one-cell))) (length $v))
+!(let $v (quote (cons 5 ())) (length $v))

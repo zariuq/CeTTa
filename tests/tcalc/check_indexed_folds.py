@@ -54,7 +54,7 @@ def check_methods(binary, work, fixtures, opening, imports, notation, vector):
     driver.write_text("\n".join(code) + "\n")
     _, accepted, *rejected = run(binary, driver).splitlines()
     assert accepted == "(accepted 0)" and len(rejected) == 5, (accepted, rejected)
-    assert all(r == '(gslt:refused "an equation needs a scoped formation" "AllFoldBody")'
+    assert all(r == '(gslt:refused "the sorts in this equation do not fit, or a name in it has none" "AllFoldBody")'
                for r in rejected), rejected
     verify(program.read_text())
 

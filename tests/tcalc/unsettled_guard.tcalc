@@ -1,0 +1,8 @@
+; There is no declared domain to enumerate. The open question has
+; both a failing and a successful instance, so it remains undecided.
+(step one)
+(mode other (in $x))
+(infer diff (check (apart $x a)) --- (other $x))
+(query other $a)
+(query other a)
+(query other b)

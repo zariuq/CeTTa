@@ -116,7 +116,8 @@ static CettaEvalQuery *eval_query_open_internal(Space *space, Arena *persistent,
         return NULL;
     }
     const PettaPlanNode *plan = captured_plan ? captured_plan : !values && owned && query->library->petta_program &&
-        eval_current_language_id() == CETTA_LANGUAGE_PETTA
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA &&
+        petta_program_synchronize_space(query->library->petta_program, space)
         ? petta_program_plan_current_in(query->library->petta_program,
               &query->storage, owned) : NULL;
     if (values) {

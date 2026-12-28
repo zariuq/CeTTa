@@ -2,7 +2,7 @@
 ; program are counted as they are written, then those that commands make in
 ; their order. An atom keeps its number while others come and go, and no number
 ; is given twice. A set that is written with an atom twice cites the first one.
-(store set)
+(space set)
 (mode facts (in) (out $x))
 (infer facts (read (fact $x)) --- (facts $x))
 (admit adds (read (add $x)) --- (fact $x))

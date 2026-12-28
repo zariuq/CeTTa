@@ -51,7 +51,7 @@ INPUT = {
     "megalodon_import": ((3,), (1,), ()),
     "megalodon_load-library": ((3,), (1,), ()),
 }
-UNEXPOSED = {"lean_check-authored", "lean_write-derivations", "megalodon_save-library", "hol_tcalc"}
+UNEXPOSED = {"megalodon_save-library", "hol_tcalc"}
 
 
 def mask(positions):
@@ -118,7 +118,8 @@ def dedukti():
     output = ["; Generated from the Dedukti syntax and dk_source.metta by tools/relay_proof_ports.py.",
               "!(import! &self tcalc)", "!(import! &self reader)", "!(import! &self langdef)",
               "(= (dk:source-parser) (reader:compile \"dk\" \"Dedukti\" \"DkFile\" "
-              + json.dumps(syntax, ensure_ascii=False) + "))"]
+              + json.dumps(syntax, ensure_ascii=False) + "))",
+              "(= (checker:parse $parser $text) (langdef:parser-parse-text $parser $text))"]
     for form in forms:
         if not (isinstance(form, list) and len(form) == 3 and form[0] == "="):
             continue

@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 
-DECLARATIONS = b"""(store set)
+DECLARATIONS = b"""(space set)
 (native-binder lam)
 (mode owners (in $f))
 (infer body --- (owners (u. (v. (Tuple u v)))))
@@ -142,24 +142,24 @@ def displays(binary):
         ('(Wrap (x. x)) (Wrap (y. y))', '(Wrap (x. x)) (Wrap (y. y))'),
         ('(Wrap (x. (x. (Pair ^1 ^0))))', '(Wrap (x. (x_1. (Pair x x_1))))'),
         ('(Wrap (x. (x. x)))', '(Wrap (x. (x. x)))'),
-        ('(Wrap (x. x) (y. y)) (rule swap (take (Wrap $a $b)) (make (Done $b $a)))',
+        ('(Wrap (x. x) (y. y)) (transform swap (take (Wrap $a $b)) (make (Done $b $a)))',
          '(Done (y. y) (x. x))'),
-        ('(Wrap (x. x) (lam ^0)) (rule copy (take (Wrap $a $b)) (make (Copied $a $b)))',
+        ('(Wrap (x. x) (lam ^0)) (transform copy (take (Wrap $a $b)) (make (Copied $a $b)))',
          '(Copied (x. x) (lam ^0))'),
-        ('(Wrap (α. α)) (rule pass (take (Wrap $p)) (make (Done $p)))', '(Done (α. α))'),
-        ('(Wrap (x. x)) (Wrap (y. y)) (rule pass (take (Wrap $p)) (make (Done $p)))',
+        ('(Wrap (α. α)) (transform pass (take (Wrap $p)) (make (Done $p)))', '(Done (α. α))'),
+        ('(Wrap (x. x)) (Wrap (y. y)) (transform pass (take (Wrap $p)) (make (Done $p)))',
          '(Done (x. x)) (Done (y. y))'),
-        ('(Wrap (Pair (x. x) (y. y))) (rule r (take (Wrap $p)) (make (Temp $p))) '
-         '(rule s (take (Temp (Pair $a $b))) (make (Out $a $b)))', '(Out (x. x) (y. y))'),
-        ('(Wrap (x. x)) (rule r (take (Wrap $p)) (make (Done (y. y)) (Done (z. z))))',
+        ('(Wrap (Pair (x. x) (y. y))) (transform r (take (Wrap $p)) (make (Temp $p))) '
+         '(transform s (take (Temp (Pair $a $b))) (make (Out $a $b)))', '(Out (x. x) (y. y))'),
+        ('(Wrap (x. x)) (transform r (take (Wrap $p)) (make (Done (y. y)) (Done (z. z))))',
          '(Done (y. y)) (Done (z. z))'),
-        ('(Wrap (x. x)) (rule r (take (Wrap (v. (@text $b)))) (make (Done (y. (@text $b)))))',
+        ('(Wrap (x. x)) (transform r (take (Wrap (v. (@text $b)))) (make (Done (y. (@text $b)))))',
          '(Done (y. y))'),
-        ('(Wrap x) (rule r (take (Wrap $a)) (make (Done (x. (Pair x $a)))))',
+        ('(Wrap x) (transform r (take (Wrap $a)) (make (Done (x. (Pair x $a)))))',
          '(Done (x_1. (Pair x_1 x)))'),
-        ('(Wrap x) (rule r (take (Wrap $a)) (make (Done (@apply (s. (x. (Pair x s))) $a))))',
+        ('(Wrap x) (transform r (take (Wrap $a)) (make (Done (@apply (s. (x. (Pair x s))) $a))))',
          '(Done (x_1. (Pair x_1 x)))'),
-        ('(Wrap (@apply (a. (x. (Pair x a))) x)) (rule r (take (Wrap $p)) (make (Done $p)))',
+        ('(Wrap (@apply (a. (x. (Pair x a))) x)) (transform r (take (Wrap $p)) (make (Done $p)))',
          '(Done (x_1. (Pair x_1 x)))'),
     ):
         assert outcomes(binary, source) == [f"(outcome {expected})"], (source, outcomes(binary, source))
@@ -175,7 +175,7 @@ def displays(binary):
         for text in (source, expected):
             assert outcomes(binary, f"(Wrap {text})") == [f"(outcome (Wrap {expected}))"], (count, free)
     # Spelling cannot multiply the number of elements of a set.
-    assert outcomes(binary, "(store set) (Wrap (x. x)) (Wrap (y. y))") in (
+    assert outcomes(binary, "(space set) (Wrap (x. x)) (Wrap (y. y))") in (
         ["(outcome (Wrap (x. x)))"], ["(outcome (Wrap (y. y)))"])
 
 

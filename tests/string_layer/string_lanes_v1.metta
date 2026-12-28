@@ -16,8 +16,8 @@
 !(lanes:is (== (str:compare (lanes:nul-b) (lanes:nul-c)) -1))
 
 ; It prints and reads back exactly.
-!(let $b (lanes:nul-b) (lanes:is (== (parse (repr $b)) $b)))
-!(let $b (lanes:nul-b) (let $c (lanes:nul-c) (lanes:is (== (== (parse (repr $b)) $c) False))))
+!(let $b (lanes:nul-b) (let $read (parse (repr $b)) (lanes:is (== $read $b))))
+!(let $b (lanes:nul-b) (let $c (lanes:nul-c) (let $read (parse (repr $b)) (lanes:is (== (== $read $c) False)))))
 
 ; Stored and matched, it is found by all its bytes and only by them.
 !(let $b (lanes:nul-b) (add-atom &self (lanes:entry $b left)))

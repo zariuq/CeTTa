@@ -2352,7 +2352,7 @@ class PrincipalTests(unittest.TestCase):
         owner = self.connect()
         call = E("println!", "run")
         parts = {"text": ("m", "writer", call), "sender": ("m", call, "text"), "ident": (call, "writer", "text")}
-        for lang in ("petta", "he", "prime"):
+        for lang in languages(CETTA, ("petta", "he", "prime")):
             for part, (ident, sender, body) in parts.items():
                 with self.subTest(lang=lang, part=part):
                     name = f"{lang}-{part}"

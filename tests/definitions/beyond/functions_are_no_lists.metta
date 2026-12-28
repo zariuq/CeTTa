@@ -7,3 +7,6 @@
 !(let $f (add 1) (== $f (add 2)))
 !(let (partial $f $a) (add 1) $f)
 !(let $f (add 1) (collapse ($f 2)))
+!(let (add $x) (add 1) $x)
+!(collapse (let (add 1) (add 2) equal))
+!(((k 1) (add 1)) 2)

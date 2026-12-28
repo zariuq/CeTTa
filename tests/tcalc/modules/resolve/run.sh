@@ -6,6 +6,20 @@ set -eu
 
 bin="${1:-./cetta}"
 root=$(pwd)
+
+is_he=0
+case "$(basename "$bin")" in
+    he_engine.py|metta-repl*) is_he=1 ;;
+esac
+if [ "${TCALC_SCRIPT_LANGUAGE:-}" = "he" ]; then
+    is_he=1
+fi
+if [ "$is_he" -eq 1 ]; then
+    resolve_lib="$root/lib/tcalc_gslt_profile_pure.metta"
+else
+    resolve_lib="$root/lib/tcalc_gslt_resolve.metta"
+fi
+
 ctrl="$root/tests/tcalc/modules/control"
 cek="$root/tests/tcalc/modules/cek"
 logic="$root/tests/tcalc/modules/logic"
@@ -26,6 +40,20 @@ trap '[ "$cleanup" -eq 1 ] && rm -rf "$work"' EXIT
 PASS=0
 FAIL=0
 
+strip_preamble() {
+    raw_in=$1
+    body_in=$2
+    out=$(printf '%s\n' "$raw_in" | sed '1{/^true$/d;}')
+    if [ "$is_he" -eq 1 ]; then
+        binds=$(printf '%s\n' "$body_in" | grep -c '^!(bind! ' || true)
+        while [ "$binds" -gt 0 ]; do
+            out=$(printf '%s\n' "$out" | sed '1{/^()$/d;}')
+            binds=$((binds - 1))
+        done
+    fi
+    printf '%s\n' "$out"
+}
+
 run_prog() {
     name=$1
     expected=$2
@@ -37,7 +65,7 @@ run_prog() {
         FAIL=$((FAIL + 1))
         return
     }
-    got=$(printf '%s\n' "$raw" | sed '1{/^true$/d;}')
+    got=$(strip_preamble "$raw" "$body")
     lines=$(printf '%s\n' "$got" | wc -l)
     if [ "$lines" -ne 1 ]; then
         echo "FAIL [$name]: expected 1 deterministic result, got $lines lines:"
@@ -66,7 +94,7 @@ run_prefix() {
         FAIL=$((FAIL + 1))
         return
     }
-    got=$(printf '%s\n' "$raw" | sed '1{/^true$/d;}')
+    got=$(strip_preamble "$raw" "$body")
     case "$got" in
         "$prefix"*)
             PASS=$((PASS + 1))
@@ -90,50 +118,50 @@ MS='(evaluation (values "True" "False" "Zero" "One" "Lam") (strict "And" 0) (str
 # 1a. Powerset is idempotent yet NOT totally ordered -> argmax MUST be refused!
 run_prefix "refused_powerset_argmax" \
   "(tcalc:resolve-refused \"point selection requires a totally ordered valuation\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve-check (profile (valuation powerset) (resolver argmax)))"
 
 # 1b. Stochastic weighted sum is NOT point-selectable -> bare argmax MUST be refused!
 run_prefix "refused_stochastic_argmax" \
   "(tcalc:resolve-refused \"weighted sum on stochastic measure is not point-selectable; use distribution, (sample SEED), or explicit map-mode\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve-check (profile (valuation stochastic) (resolver argmax)))"
 
 # 1c. Raw 2D PLN STV is partially ordered -> bare argmax MUST be refused!
 run_prefix "refused_raw_pln_argmax" \
   "(tcalc:resolve-refused \"point selection on raw PLN truth values requires a scalarizing valuation (pln-scalar expected-utility)\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve-check (profile (valuation pln) (resolver argmax)))"
 
 # 1d. Tropical-min with argmax refused (wrong polarity)
 run_prefix "refused_tropical_min_argmax" \
   "(tcalc:resolve-refused \"tropical-min optimizes minimum cost; use argmin or tropical-max\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve-check (profile (valuation tropical-min) (resolver argmax)))"
 
 # 1e. Floor on non-stochastic valuation refused
 run_prefix "refused_floor_on_boolean" \
   "(tcalc:resolve-refused \"floor is only valid on stochastic valuation\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve-check (profile (valuation boolean) (resolver argmax) (floor 0.1)))"
 
 # 1f. Non-empty effect plan refused under lifted aggregator (distribution) and pure effects
 run_prefix "refused_effect_plan_under_lifted_dist" \
   "(tcalc:resolve-refused \"non-empty effect plan refused under pure or lifted-aggregator resolver\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(bind! &s (new-space))
 !(tcalc:resolve (profile (valuation stochastic) (resolver distribution))
    ((cand a (verdict (observed yes)) (Weight 1.0) ((make &s (x))) a)))"
 
 run_prefix "refused_negative_stochastic_weight" \
   "(tcalc:resolve-refused \"stochastic weight must be non-negative\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation stochastic) (resolver distribution))
    ((cand a (verdict (observed yes)) (Weight -0.5) () a)))"
 
 run_prefix "refused_out_of_range_pln_stv" \
   "(tcalc:resolve-refused \"PLN STV strength and confidence must lie in [0, 1]\"" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation pln) (resolver collapse-evidence))
    ((cand a (verdict (observed yes)) (STV 1.5 0.5) () a)))"
 
@@ -143,7 +171,7 @@ run_prefix "refused_out_of_range_pln_stv" \
 
 # 2a. Boolean argmax picks True over False (and preserves first-maximum on ties!)
 run_prog "boolean_argmax_picks_true" "(resolved b okB true ())" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation boolean) (resolver argmax) (effects pure))
    ((cand a (verdict (observed yes)) False () okA)
     (cand b (verdict (observed yes)) True () okB)
@@ -153,7 +181,7 @@ run_prog "boolean_argmax_picks_true" "(resolved b okB true ())" \
 #     a: raw 1 + offset 10 = 11; b: raw 4 + offset 2 = 6 (wins!); c: raw 3 + offset 3 = 6 (tie, b stays first!)
 run_prog "tropical_min_adjusted_vs_raw_and_tie_order" \
   "(resolved b okB (Adjusted 6 raw 4 offset 2) ())" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation tropical-min) (resolver argmin) (effects pure))
    ((cand a (verdict (observed yes)) (CostOffset 1 10) () okA)
     (cand b (verdict (observed yes)) (CostOffset 4 2) () okB)
@@ -162,10 +190,12 @@ run_prog "tropical_min_adjusted_vs_raw_and_tie_order" \
 # 2c. Singleton tropical-min offset distinguishes adjusted score from raw payoff (w8 ResolverAttainment check!)
 run_prog "tropical_min_singleton_preserves_offset" \
   "(resolved only ans (Adjusted 7 raw 2 offset 5) ())" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation tropical-min) (resolver argmin) (effects pure))
    ((cand only (verdict (observed yes)) (CostOffset 2 5) () ans)))"
 
+# 2d-2e. Live transactional tropical-max commits & rollback (PeTTa)
+if [ "$is_he" -eq 0 ]; then
 # 2d. Tropical-max argmax with real transactional space commit (highest utility commits!)
 run_prog "tropical_max_commits_best_plan" \
   "(result (resolved hi win (Adjusted 15 raw 10 offset 5) ()) () ((chosen hi)))" \
@@ -197,11 +227,12 @@ run_prog "tropical_max_stop_does_not_retry_and_rolls_back" \
             ((cand top (verdict (observed yes)) (Score 10) ((make &log (tentative top)) (fail)) okTop)
              (cand mid (verdict (observed yes)) (Score 7) ((make &log (ok mid))) okMid)))
    (result \$r (collapse (get-atoms &log))))"
+fi
 
 # 2f. PLN scalarized expected-utility: (STV 0.9 0.2) -> 0.18 vs (STV 0.7 0.9) -> 0.63 (high confidence wins!)
 run_prog "pln_scalar_expected_utility_argmax" \
   "(resolved solid ansB (Utility 0.63 from (STV 0.7 0.9)) ())" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation (pln-scalar expected-utility)) (resolver argmax) (effects pure))
    ((cand speculative (verdict (observed yes)) (STV 0.9 0.2) () ansA)
     (cand solid       (verdict (observed yes)) (STV 0.7 0.9) () ansB)))"
@@ -209,7 +240,7 @@ run_prog "pln_scalar_expected_utility_argmax" \
 # 2g. PLN scalarized expected-utility from raw (Ev P N) counts: Ev(3,0)->STV(1.0,0.75)->0.75 beats Ev(1,0)->STV(1.0,0.5)->0.5
 run_prog "pln_scalar_from_evidence_counts" \
   "(resolved strong ansS (Utility 0.75 from (STV 1.0 0.75)) ())" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation (pln-scalar expected-utility)) (resolver argmax) (effects pure))
    ((cand single (verdict (observed yes)) (Ev 1.0 0.0) () ans1)
     (cand strong (verdict (observed yes)) (Ev 3.0 0.0) () ansS)))"
@@ -221,7 +252,7 @@ run_prog "pln_scalar_from_evidence_counts" \
 # 3a. Powerset collect-join computes exact set union (admitted where argmax was refused!)
 run_prog "powerset_collect_join_union" \
   "(resolved-join (Set (a b c)) (arm1 arm2))" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation powerset) (resolver collect-join) (effects pure))
    ((cand arm1 (verdict (observed yes)) (Set (a b)) () a1)
     (cand off  (verdict (observed no))  (Set (z))   () off)
@@ -230,7 +261,7 @@ run_prog "powerset_collect_join_union" \
 # 3b. Stochastic distribution normalizes weights cleanly
 run_prog "stochastic_distribution_normalized" \
   "(resolved-dist ((fast 0.75) (slow 0.25)) 4.0)" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation stochastic) (resolver distribution) (effects pure))
    ((cand fast (verdict (observed yes)) (Weight 3.0) () f)
     (cand dead (verdict (observed no))  (Weight 9.0) () d)
@@ -239,18 +270,19 @@ run_prog "stochastic_distribution_normalized" \
 # 3c. Zero-weight starvation prevented by (floor 0.5) vs zero probability with default (floor 0.0)
 run_prog "stochastic_floor_prevents_zero_starvation" \
   "(resolved-dist ((starved 0.25) (heavy 0.75)) 2.0)" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation stochastic) (resolver distribution) (floor 0.5) (effects pure))
    ((cand starved (verdict (observed yes)) (Weight 0.0) () s)
     (cand heavy   (verdict (observed yes)) (Weight 1.0) () h)))"
 
 run_prog "stochastic_all_zero_no_floor_exhausts" "(resolve-exhausted zero-weight)" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation stochastic) (resolver distribution) (effects pure))
    ((cand z1 (verdict (observed yes)) (Weight 0.0) () a)
     (cand z2 (verdict (observed yes)) (Weight 0.0) () b)))"
 
-# 3d. Deterministic inverse-CDF Gillespie sampling selects distinct arms across seeds + commits space!
+# 3d. Deterministic inverse-CDF Gillespie sampling selects distinct arms across seeds + commits space! (PeTTa)
+if [ "$is_he" -eq 0 ]; then
 run_prog "stochastic_sample_deterministic_seeds" \
   "(result (resolved-sample low ansL (Prob 0.25) ()) (resolved-sample high ansH (Prob 0.75) ()) ((hit low) (hit high)))" \
 "!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
@@ -262,11 +294,12 @@ run_prog "stochastic_sample_deterministic_seeds" \
                ((cand low  (verdict (observed yes)) (Weight 1.0) ((make &hits (hit low)))  ansL)
                 (cand high (verdict (observed yes)) (Weight 3.0) ((make &hits (hit high))) ansH)))))
    (result \$r1 \$r2 (collapse (get-atoms &hits))))"
+fi
 
 # 3d-2. Floor enables sampling an otherwise zero-weight candidate; without floor same seed never picks it
 run_prog "stochastic_sample_floor_vs_starved" \
   "(result (resolved-sample starved ansS (Prob 0.25) ()) (resolved-sample heavy ansH (Prob 1.0) ()))" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(let* ((\$withFloor (tcalc:resolve (profile (valuation stochastic) (resolver (sample 2)) (floor 0.5) (effects pure))
                       ((cand starved (verdict (observed yes)) (Weight 0.0) () ansS)
                        (cand heavy   (verdict (observed yes)) (Weight 1.0) () ansH))))
@@ -277,7 +310,7 @@ run_prog "stochastic_sample_floor_vs_starved" \
 
 # 3e. Explicit map-mode on stochastic selects highest rate cleanly
 run_prog "stochastic_explicit_map_mode" "(resolved fast f (Weight 3.0) ())" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation stochastic) (resolver map-mode) (effects pure))
    ((cand slow (verdict (observed yes)) (Weight 1.0) () s)
     (cand fast (verdict (observed yes)) (Weight 3.0) () f)))"
@@ -285,14 +318,14 @@ run_prog "stochastic_explicit_map_mode" "(resolved fast f (Weight 3.0) ())" \
 # 3f. PLN lifted collapse-evidence pools positive/negative evidence counts & handles n0=0 safely
 run_prog "pln_collapse_evidence_revision" \
   "(resolved-evidence (Ev 3.0 1.0) (STV 0.75 0.8) (src1 src2))" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation pln) (resolver collapse-evidence) (effects pure))
    ((cand src1 (verdict (observed yes)) (Ev 2.0 0.0) () s1)
     (cand src2 (verdict (observed yes)) (Ev 1.0 1.0) () s2)))"
 
 run_prog "pln_collapse_zero_evidence_safe" \
   "(resolved-evidence (Ev 0.0 0.0) (STV 0.5 0.0) (emptySrc))" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation pln) (resolver collapse-evidence) (effects pure))
    ((cand emptySrc (verdict (observed yes)) (Ev 0.0 0.0) () e)))"
 
@@ -302,21 +335,21 @@ run_prog "pln_collapse_zero_evidence_safe" \
 
 # 4a. Global argmax hits LEST budget=1 with 2 candidates -> honest (resolve-unknown budget (a))!
 run_prog "lest_budget_stops_global_argmax_honestly" "(resolve-unknown budget (a))" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation tropical-max) (resolver argmax) (effects pure) (budget 1))
    ((cand a (verdict (observed yes)) (Score 5) () okA)
     (cand b (verdict (observed yes)) (Score 9) () okB)))"
 
 # 4b. Ordered first-commit with budget=1 commits candidate 1 WITHOUT spending budget on candidate 2!
 run_prog "lest_budget_first_commit_short_circuits" "(resolved a okA (Adjusted 5 raw 5 offset 0) ())" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation tropical-max) (resolver first-commit) (effects pure) (budget 1))
    ((cand a (verdict (observed yes)) (Score 5) () okA)
     (cand b (verdict (observed yes)) (Score 9) () okB)))"
 
 # 4c. Pending guard inside global argmax MUST NOT be silently dropped -> (resolve-pending unc unknown)!
 run_prog "global_argmax_preserves_pending_guard" "(resolve-pending unc unknown)" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation tropical-max) (resolver argmax) (effects pure))
    ((cand ok  (verdict (observed yes))     (Score 5)  () okAns)
     (cand unc (verdict (observed unknown)) (Score 99) () uncAns)))"
@@ -325,7 +358,8 @@ run_prog "global_argmax_preserves_pending_guard" "(resolve-pending unc unknown)"
 # 5. End-to-End Cross-Layer Integration: All Focus (F) Engines Feeding (V, R)!
 # ==============================================================================
 
-# 5a. Agenda (control) + Flat CEK + Moded Logic guards competing in ONE tropical-max argmax profile!
+# 5a. Agenda (control) + Flat CEK + Moded Logic guards competing in ONE tropical-max argmax profile! (PeTTa)
+if [ "$is_he" -eq 0 ]; then
 run_prog "cross_focus_agenda_cek_logic_in_one_resolver" \
   "(result (resolved logicPath winLogic (Adjusted 10 raw 10 offset 0) ((\"x\" \"\\\"C\\\"\"))) ((won logic)))" \
 "!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
@@ -341,24 +375,26 @@ run_prog "cross_focus_agenda_cek_logic_in_one_resolver" \
                 (obs-logic \"$rel\" \"\" LNil $LDECL (\"\\\"Good\\\"(x)\" \"\\\"Path\\\"(\\\"A\\\", x)\"))
                 (Score 10) ((make &out (won logic))) winLogic)))
    (result \$r (collapse (get-atoms &out))))"
+fi
 
 # 5b. Floundered logic guard inside global stochastic distribution keeps resolver pending!
 run_prog "cross_focus_floundered_logic_suspends_distribution" "(resolve-pending flound floundered)" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation stochastic) (resolver distribution) (effects pure))
    ((cand proved (obs-logic \"$rel\" \"\" LNil $LDECL (\"\\\"GoodScope\\\"\")) (Weight 2.0) () p)
     (cand flound (obs-logic \"$rel\" \"\" LNil $LDECL (\"\\\"Good\\\"(x)\"))   (Weight 3.0) () f)))"
 
 # 5c. Fuel-unknown agenda guard suspends ordered first-commit without firing later arm!
 run_prog "cross_focus_fuel_unknown_agenda_suspends_first_commit" "(resolve-pending a1 unknown)" \
-"!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
+"!(import! &self \"$resolve_lib\")
 !(tcalc:resolve (profile (valuation boolean) (resolver first-commit) (effects pure))
    ((cand a1
       (obs-control (observe (fuel 1)) \"$scoped\" \"\" LNil (agenda (judgment \"Proves\") (holds \"Yes\")) \"Judgment\" \"\\\"Proves\\\"(\\\"Empty\\\", \\\"Imp\\\"(\\\"P\\\", \\\"P\\\"))\")
       True () ans1)
     (cand a2 (verdict (observed yes)) True () ans2)))"
 
-# 5d. Rollback vs immediate-once discriminator inside first-commit
+# 5d. Rollback vs immediate-once discriminator inside first-commit (PeTTa)
+if [ "$is_he" -eq 0 ]; then
 run_prog "resolve_first_commit_rollback_vs_immediate_once" \
   "(result (resolved b okB true ()) ((b)) (resolved b okB true ()) ((tried a) (b)))" \
 "!(import! &self \"$root/lib/tcalc_gslt_resolve.metta\")
@@ -371,6 +407,7 @@ run_prog "resolve_first_commit_rollback_vs_immediate_once" \
                ((cand a (verdict (observed yes)) True ((make &l2 (tried a)) (fail)) okA)
                 (cand b (verdict (observed yes)) True ((make &l2 (b))) okB)))))
    (result \$r1 (collapse (get-atoms &l1)) \$r2 (collapse (get-atoms &l2))))"
+fi
 
 if [ "$FAIL" -ne 0 ]; then
     echo "FAIL: parametric valuation and resolver suite ($PASS passed, $FAIL failed)"

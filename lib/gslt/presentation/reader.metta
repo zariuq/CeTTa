@@ -314,6 +314,21 @@
       ((Error $operation $why)
        (gslt:bad "a module that does not parse" ($path (quote (Error $operation $why)))))
       ($rejected (written:page $path $rejected)))))
+; Where a module stops to be one, for its author: line and column, what stands there and what could
+(= (gslt:rejection $path $rejected)
+   (case $rejected
+     (((LangDef:AuthoredParseRejected $grammar $h1 $h2 $byte $expected)
+       (gslt:stops-at $path $byte (concrete:expected-words (gslt:tuple-list $expected))))
+      ((LangDef:AuthoredLexicalRefusedV1 $grammar2 $h3 $h4 $policy (ParserLexicalWitnessV1 $n $scalar $byte2 $why)) (gslt:stops-at $path $byte2 LNil))
+      ($other $other))))
+(= (gslt:stops-at $path $byte $words)
+   (let* (($file (fs:read-text $path)) ($before (str:byte-slice $file 0 $byte)) ($behind (str:byte-slice $file $byte (str:byte-length $file)))
+          ($skipped (concrete:after-blanks $behind 0)) ($name (concrete:name-at $behind $skipped))
+          ($found (if (== $name "") (str:char-slice $behind $skipped (+ $skipped 1)) $name))
+          ($lines (gslt:tuple-list (str:split "\n" (str:concat $before (str:char-slice $behind 0 $skipped))))) ($last (gslt:last-or $lines "")))
+     ; A long list of words says nothing to a reader.
+     (note:at (note:line (gslt:length $lines)) (note:column (+ (str:char-length $last) 1)) (note:found (if (== $found "") the-end $found))
+       (if (> (gslt:length $words) 12) (note:expected something else) (note:expected (gslt:list-to-tuple $words))))))
 ; a module file parsed and decoded: (gslt:parsed MODULE) or the refusal.
 (= (gslt:parse-document-file $parser $path)
    (case (gslt:page-tree $parser $path) (((Ok $tree) (gslt:decode-document $tree)) ($bad $bad))))
@@ -457,7 +472,7 @@
             (((gslt:parsed-document $module $blocks)
               (case (gslt:elaborate-entry $parser $library $key $module $theory)
                 (((gslt:theory-value $name $value) (gslt:theory-document $name $value $blocks)) ($bad $bad))))
-             ((gslt:bad "a module that does not parse" ($p $rejected)) (gslt:refused "the module does not parse" $rejected))
+             ((gslt:bad "a module that does not parse" ($p $place)) (gslt:refused "the module does not parse" $place))
              ($bad $bad))))
           ($closed (if $close (langdef:close-authored-parser $parser) done)))
      (case $result (((gslt:bad $reason $detail) (gslt:refused $reason $detail)) ($answer $answer)))))

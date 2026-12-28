@@ -63,7 +63,7 @@ Unversioned language names retain their existing defaults.
   prime@0.0.1    The Prime runtime in this revision and its named profiles.
                  The build enables Prime by default. ENABLE_LANG_PRIME=0
                  omits the language.
-  tcalc@0.1      Transform programs. The step interpretation belongs to
+  tcalc          Transform programs have no version suffix. The step interpretation belongs to
                  the profile. See docs/tcalc.md for its parameters.
   relay@0.1      MeTTa Relay. See docs/relay.txt for the available source
                  notations and live search operations.

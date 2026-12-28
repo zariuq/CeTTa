@@ -1,18 +1,18 @@
 -- Each index denotes a different occurrence of the same theory.
 -- The two legs in Pair become equal by the written index equation.
 Module IndexedVisits {
-  Theory Base() {
+  Theory Base {
     Types { Nat; }
     Terms {
-      Zero . |- "zero" : Nat;
-      Alias . |- "alias" : Nat;
+      Zero . Nat ::= "zero";
+      Alias . Nat ::= "alias";
     }
     Judgments { nat(Nat); ok(Nat); }
-    Inferences { FromNat . x:Nat | nat(x) |- ok(x); }
+    Inferences { FromNat(x:Nat): if nat(x) then ok(x); }
   }
-  Theory Original() {
-    Base()
-    Rewrites { Reduce . |- "Alias"() ~> "Zero"(); }
+  Theory Original {
+    Base
+    Rewrites { Reduce: "Alias"() ~> "Zero"(); }
   }
 
   Family Chain {
@@ -70,5 +70,5 @@ Module IndexedVisits {
                    «modal-question»(declared,at(base,"Nat","Zero"()),no,dia(top));
     ask single = fixed(d), observe(declared,step,p,q);
   }
-  theory Base()
+  theory Base
 }

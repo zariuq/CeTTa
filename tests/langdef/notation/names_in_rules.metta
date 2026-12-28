@@ -40,11 +40,25 @@
      (print-each $c $value $items)))
 !(print-rules "mixed_names" "Before")
 
-; A name that nothing declares and that is written like a constant is this constant. Where the format alone reads a page,
-; it is a variable, but it is refused if nothing binds it.
+; A name that nothing declares and that is written like a constant is this constant. The format alone does not know how a
+; constant is written, so there such a name is refused.
 !(println! (a-constant (rules-of "mixed_names" "Undeclared")))
-!(println! (a-variable (rules-of "plain_names" "Undeclared")))
-!(println! (unbound (rules-of "plain_names" "Unbound")))
+!(println! (not-known (rules-of "plain_names" "Undeclared")))
+
+; A premise can name a binder of the pattern, which has this name in the text, too. With another one the text is
+; another rule, although the names of bound variables do not count elsewhere.
+!(print-rules "named_binders" "Named")
+(= (rule-named $name (LCons $body $rules))
+   (case $body
+     (((drewrite (rewrite $name $c $ps $l $r $b)) (rewrite $name $c $ps $l $r $b))
+      ($other (rule-named $name $rules)))))
+(= (is-text $text $name)
+   (let* (($c (written:notation (value-of "named_binders" "Named") LNil))
+          ($rule (rule-named $name (rules-of "named_binders" "Named"))))
+     (println! ($name (if (written:reads-as $c "BRewrites" $text $rule $rule) (the same rule) (another rule))))))
+!(is-text "One . p:Term | p ~> var(w) |- lam w. p ~> ok;" "One")
+!(is-text "One . p:Term | p ~> var(w) |- lam v. p ~> ok;" "One")
+!(is-text "Below . p:Term | p ~> lam x. pair(var(x), var(w)) |- lam w. p ~> ok;" "Below")
 
 ; So it is in terms: a bound name hides the constant, which is printed by its own name then.
 !(lang:use names "tests/langdef/notation/mixed_names.module" "Calculus")

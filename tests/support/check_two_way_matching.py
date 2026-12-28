@@ -46,6 +46,7 @@ from two_way_terms import bag, parse_line, show  # noqa: E402
 # alike; --pretty-vars keeps distinct variables apart.
 CONFIGS = {
     'he': ('he', ['--profile', 'extended', '--pretty-vars'], {}),
+    'he-default': ('he', ['--pretty-vars'], {}),
     'petta-machine-off': ('petta', ['--profile', 'extended'],
                           {'CETTA_PETTA_SEARCH_MACHINE': '0'}),
     'petta-machine-on': ('petta', ['--profile', 'extended'],
@@ -266,6 +267,12 @@ def main():
             dialect = CONFIGS[config][0]
             if name.startswith('memo') and dialect == 'he':
                 continue  # lib_memo is a PeTTa library
+            # Compare both removal policies on every ordinary-space
+            # scenario with a removal. The other kinds require extended.
+            if config == 'he-default' and (
+                    not any(op[0] == 'remove' for op in ops) or
+                    any(op[0] == 'space' and op[2] != 'atom' and op[1] != '&self' for op in ops)):
+                continue
             text = scenarios.program(ops, transform_lib=needs_transform,
                                      checks=True)
             meta[(name, config)] = (ops, dialect, needs_transform)
@@ -284,7 +291,7 @@ def main():
             code, stdout, _ = results[key]
             flavour = name.split('-')[0]
             exits[(config, code)] += 1
-            expected = scenarios.expected(ops, dialect)
+            expected = scenarios.expected(ops, dialect, unique_variant=config == 'he')
             checked[(flavour, config)] += len(expected)
             observed[(flavour, config)] += 2 * len(checked_tags(ops))
             diffs = compare(expected, parse_answers(stdout), checked_tags(ops))
@@ -315,7 +322,7 @@ def main():
         code, _, stderr = results[key]
         _, plain_stdout, _ = plain_results[key]
         plain_diffs = {(d[0], observation(d[1])) for d in compare(
-            scenarios.expected(plain_ops[key], dialect),
+            scenarios.expected(plain_ops[key], dialect, unique_variant=config == 'he'),
             parse_answers(plain_stdout), checked_tags(plain_ops[key]))}
         flavour = name.split('-')[0]
         for tag, kind, want, have in diffs:

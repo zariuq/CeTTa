@@ -177,7 +177,7 @@ PlValueUse pl_assign(Pl *p, Name op, Atom *const *args) {
     if (n >= t->expr.len)
         return false;
     Name name = pl_symbol_spelling(p, atom_symbol_current_id(t->expr.elems[0]));
-    if (!pl_assigned(p, name, t->expr.len - 1)) {
+    if (!pl_assigned_before(p, pl_assigned_by_now(p), name, t->expr.len - 1, atom_has_vars(t))) {
         if (p->assigned.all)
             return pl_error(p, "system_error", NULL, NULL);
         pl_note_assigned(p, name, t->expr.len - 1);

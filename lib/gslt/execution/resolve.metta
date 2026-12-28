@@ -282,16 +282,21 @@
       ($refused $refused))))
 
 ; ---- plan execution under effects policy ----
-; Returns: (PlanOk VAL) | PlanFail
-(= (res:exec-plan pure $plan $answer) (PlanOk $answer))
-(= (res:exec-plan speculative-commit $plan $answer)
-   (let $got (collapse (once (tcalc:commit-first $plan $answer)))
-     (if (== $got ()) PlanFail (let ($first $more) (decons-atom $got) (PlanOk $first)))))
-(= (res:exec-plan immediate-once $plan $answer)
-   (if (tc-control:valid $plan)
-       (let $got (collapse (once (logic:imm-walk $plan $answer)))
-         (if (== $got ()) PlanFail (let ($first $more) (decons-atom $got) (PlanOk $first))))
-       (Error $plan InvalidTransformPlan)))
+; Pure mode handles (effects pure) directly and fails closed on live effect
+; policies unless resolve_plans.metta (PeTTa lib_tcalc_control) is loaded.
+; Returns: (PlanOk VAL) | PlanFail | (PlanUnavailable EFF)
+(= (res:exec-live-plan pure $plan $answer) (PlanOk $answer))
+(= (res:exec-plan $eff $plan $answer)
+   (if (== $eff pure)
+       (PlanOk $answer)
+       (let $got (collapse (res:exec-live-plan $eff $plan $answer))
+         (if (== $got ())
+             (PlanUnavailable $eff)
+             (let ($first $more) (decons-atom $got)
+               (case $first
+                 (((PlanOk $v) (PlanOk $v))
+                  (PlanFail PlanFail)
+                  ($unreduced (PlanUnavailable $eff)))))))))
 
 ; ---- ordered first-commit ----
 (= (res:run-first $eff LNil $bud $decided) (resolve-exhausted none))
@@ -302,7 +307,9 @@
          (((GYes $w)
            (case (res:exec-plan $eff $plan $answer)
              (((PlanOk $val) (resolved $name $val $ng $w))
-              (PlanFail (res:run-first $eff $more (- $bud 1) (LCons $name $decided))))))
+              (PlanFail (res:run-first $eff $more (- $bud 1) (LCons $name $decided)))
+              ((PlanUnavailable $unavail)
+               (res:refused "live effect policy requires PeTTa transactional lib_tcalc_control" $unavail)))))
           ((GNo) (res:run-first $eff $more (- $bud 1) (LCons $name $decided)))
           ((GPending $why) (resolve-pending $name $why))
           ($refused $refused)))))
@@ -355,7 +362,9 @@
       (PlanFail
        (if (== $onfail retry-next)
            (if (== $more LNil) (resolve-commit-failed $name) (res:commit-ranked $eff $onfail $more))
-           (resolve-commit-failed $name))))))
+           (resolve-commit-failed $name)))
+      ((PlanUnavailable $unavail)
+       (res:refused "live effect policy requires PeTTa transactional lib_tcalc_control" $unavail)))))
 
 ; ---- lifted aggregators ----
 (= (res:enabled-names LNil) LNil)
@@ -435,7 +444,9 @@
              (((PickedS (Enabled $n $g $p $a $w) $prob)
                (case (res:exec-plan $eff $p $a)
                  (((PlanOk $val) (resolved-sample $n $val (Prob $prob) $w))
-                  (PlanFail (resolve-commit-failed $n)))))))))))
+                  (PlanFail (resolve-commit-failed $n))
+                  ((PlanUnavailable $unavail)
+                   (res:refused "live effect policy requires PeTTa transactional lib_tcalc_control" $unavail)))))))))))
 
 ; PLN evidence pooling / revision (supports (Ev P N) and converts (STV S C) via k=1)
 (= (res:to-ev $g)

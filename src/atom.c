@@ -22,6 +22,7 @@
 #include "stats.h"
 #include "binding/name_space.h"
 #include "generated/cetta_execution_contracts.generated.h"
+#include "../native/open_memstream_v1.h"
 #include <assert.h>
 #include <ctype.h>
 #include <errno.h>
@@ -3081,6 +3082,7 @@ static inline uint64_t hashcons_slot_hash(Atom *atom) {
         h = hashcons_index_mix(h, atom->ground.gkind);
         switch (atom->ground.gkind) {
         case GV_INT:
+        case GV_INTERNAL_TAG:
             h = hashcons_index_mix(h, (uint64_t)atom->ground.ival);
             break;
         case GV_FLOAT: {
@@ -3116,7 +3118,6 @@ static inline uint64_t hashcons_slot_hash(Atom *atom) {
         case GV_TERM_GRAPH:
         case GV_PRIME_NEED_CAPABILITY:
         case GV_PRIME_CONTEXT:
-        case GV_INTERNAL_TAG:
         case GV_STRUCTURAL:
         case GV_SEAL:
             h = hashcons_index_mix(
@@ -3274,7 +3275,7 @@ static inline int atom_intern_leaf_compare(Atom *a, Atom *b) {
     case ATOM_GROUNDED:
         if (a->ground.gkind != b->ground.gkind)
             return 0;
-        if (a->ground.gkind == GV_INT)
+        if (a->ground.gkind == GV_INT || a->ground.gkind == GV_INTERNAL_TAG)
             return a->ground.ival == b->ground.ival;
         if (a->ground.gkind == GV_FLOAT)
             return memcmp(&a->ground.fval, &b->ground.fval,
@@ -5098,6 +5099,7 @@ static inline __attribute__((always_inline)) uint32_t atom_summary_finish(
                                       ATOM_STRUCTURAL_GENERATION_CLOSED |
                                       ATOM_STRUCTURAL_OWNER_CLOSED |
                                       ATOM_STRUCTURAL_FRONT_SLACK |
+                                      ATOM_STRUCTURAL_GROWING |
                                       ATOM_STRUCTURAL_STRING_STORAGE |
                                       ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE |
                                       ATOM_STRUCTURAL_OF_EVERY_CHILD |
@@ -6605,23 +6607,28 @@ Atom *atom_internal_tag(Arena *a, CettaInternalTag tag) {
         return &g_atom_own_tag;
     if (!a || tag == 0)
         return NULL;
-    Atom *at = arena_alloc(a, sizeof(*at));
-    if (!at) return NULL;
-    at->kind = ATOM_GROUNDED;
-    at->flags = atom_flags_for_grounded_kind(GV_INTERNAL_TAG);
-    at->var_id = VAR_ID_NONE;
-    at->symbol_number = SYMBOL_ID_NONE;
-    at->arena_id = a->identity;
-    at->name_key = NULL;
-    at->hash_cache = 0u;
     if (tag == CETTA_INTERNAL_TAG_PETTA_OPEN_CONS &&
         !atomic_load_explicit(&g_atom_list_carrier_built, memory_order_relaxed)) {
         atomic_store_explicit(&g_atom_list_carrier_built, true,
                               memory_order_release);
     }
-    at->structural_facts = atom_structural_facts_for_internal_tag((int64_t)tag);
-    at->ground.gkind = GV_INTERNAL_TAG;
-    at->ground.ival = (int64_t)tag;
+    Atom temp = {
+        .kind = ATOM_GROUNDED,
+        .flags = atom_flags_for_internal_tag((int64_t)tag),
+        .var_id = VAR_ID_NONE,
+        .symbol_number = SYMBOL_ID_NONE,
+        .arena_id = a->identity,
+        .name_key = NULL,
+        .hash_cache = 0u,
+        .structural_facts = atom_structural_facts_for_internal_tag((int64_t)tag),
+        .ground = {.gkind = GV_INTERNAL_TAG, .ival = (int64_t)tag},
+    };
+    Atom *shared = atom_maybe_hashcons(a, &temp);
+    if (shared)
+        return shared;
+    Atom *at = arena_alloc(a, sizeof(*at));
+    if (!at) return NULL;
+    *at = temp;
     return at;
 }
 
@@ -7678,7 +7685,8 @@ bool atom_expr_borrowed_view_init(AtomExprBorrowedView *out,
         return false;
     flags &= ~(ATOM_FLAG_ARENA_CLOSED | ATOM_FLAG_HASHCONS_ELIGIBLE);
     facts &= ~(ATOM_STRUCTURAL_OWNER_CLOSED |
-               ATOM_STRUCTURAL_GENERATION_CLOSED | ATOM_STRUCTURAL_FRONT_SLACK);
+               ATOM_STRUCTURAL_GENERATION_CLOSED | ATOM_STRUCTURAL_FRONT_SLACK |
+               ATOM_STRUCTURAL_GROWING);
     out->root = (Atom){
         .kind = ATOM_EXPR, .flags = flags, .structural_facts = facts,
         .var_id = atom_single_variable_id_of(flags, elems, len),
@@ -7793,7 +7801,8 @@ static bool atom_expr_vector_in_own_arena(const Atom *expression) {
            (expression->structural_facts & ATOM_STRUCTURAL_FRONT_SLACK) != 0u;
 }
 
-Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
+static Atom *atom_expr_suffix_in(Arena *a, Atom *expression,
+                                 CettaExprLen offset, bool kept) {
     if (!a || !expression || expression->kind != ATOM_EXPR ||
         offset > expression->expr.len)
         return NULL;
@@ -7801,11 +7810,13 @@ Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
     Atom **elems = len > 0u ? expression->expr.elems + offset : NULL;
     /* An arena that interns its expressions takes the interned copy, and
      * storage the suffix could outlive is copied: storage in the arena, in
-     * its older generation, or never released is shared. */
-    if (len == 0u || a->hashcons ||
-        (expression->arena_id != a->identity && expression->arena_id != 0u &&
-         (a->older_identity == 0u ||
-          expression->arena_id != a->older_identity)))
+     * its older generation, never released, or kept by the caller is
+     * shared. */
+    const bool elsewhere =
+        expression->arena_id != a->identity && expression->arena_id != 0u;
+    const bool older = elsewhere && a->older_identity != 0u &&
+        expression->arena_id == a->older_identity;
+    if (len == 0u || a->hashcons || (elsewhere && !older && !kept))
         return atom_expr(a, elems, len);
     Atom *suffix = arena_alloc(a, sizeof(Atom));
     if (!suffix) return NULL;
@@ -7834,11 +7845,13 @@ Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
     uint32_t departed_facts = 0u;
     uint32_t departed_lacks_facts = 0u;
     bool departed_known = true;
-    /* A list in the older generation is closed for that arena, not this
-     * one, so the view's closure is folded afresh for this arena. */
-    bool closure_inherits =
-        expression->arena_id == a->identity || expression->arena_id == 0u;
+    /* A list of another arena is closed there at most, so its view counts
+     * as open here, and is admitted by the generations when the list is
+     * closed in the older one.  Neither answer looks at the elements that
+     * remain, so one list can be taken apart any number of times. */
+    bool closure_inherits = true;
     bool generation_inherits = true;
+    bool owner_inherits = true;
     for (CettaExprIndex index = 0u; index < offset; index++) {
         Atom *departed = expression->expr.elems[index];
         if (!departed) {
@@ -7853,6 +7866,8 @@ Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
             atom_summary_closed_child(departed, a->identity);
         generation_inherits = generation_inherits &&
             atom_generation_admits(a->identity, a->older_identity, departed);
+        owner_inherits = owner_inherits &&
+            atom_graph_is_owner_closed_for_arena(a, departed);
     }
     /* A symbolic term is one whose every element is, and so an exact one:
      * a fact the suffix holds when no remaining element lacks it, as a
@@ -7862,6 +7877,7 @@ Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
                                  ATOM_STRUCTURAL_GENERATION_CLOSED |
                                  ATOM_STRUCTURAL_OWNER_CLOSED |
                                  ATOM_STRUCTURAL_FRONT_SLACK |
+                                 ATOM_STRUCTURAL_GROWING |
                                  ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT |
                                  facts_all);
     const uint32_t owner_evidence = ATOM_STRUCTURAL_FACTS_VALID |
@@ -7876,6 +7892,7 @@ Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
                          ~(ATOM_STRUCTURAL_GENERATION_CLOSED |
                            ATOM_STRUCTURAL_OWNER_CLOSED |
                            ATOM_STRUCTURAL_FRONT_SLACK |
+                           ATOM_STRUCTURAL_GROWING |
                            ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT);
         uint32_t find_any = departed_any & flags & ATOM_SUMMARY_INHERITED;
         uint32_t find_facts = departed_facts & facts & facts_any;
@@ -7896,7 +7913,9 @@ Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
         flags |= find_all;
         facts |= find_all_facts;
         flags = atom_summary_head_adjust(elems[0], flags);
-        if (!closure_inherits) {
+        if (elsewhere) {
+            flags &= ~ATOM_FLAG_ARENA_CLOSED;
+        } else if (!closure_inherits) {
             /* A departed child was open for the arena, so closure is folded
              * afresh, up to the first open child that remains.  Each child
              * ends at most one such fold over a walk by suffixes. */
@@ -7918,7 +7937,10 @@ Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
         if (a->older_identity != 0u &&
             (flags & ATOM_FLAG_ARENA_CLOSED) == 0u) {
             bool generation = true;
-            if (generation_inherits) {
+            if (elsewhere) {
+                generation = older &&
+                    (expression->flags & ATOM_FLAG_ARENA_CLOSED) != 0u;
+            } else if (generation_inherits) {
                 generation = expression->arena_id == a->identity
                     ? atom_generation_closed(expression)
                     : (expression->flags & ATOM_FLAG_ARENA_CLOSED) != 0u;
@@ -7939,12 +7961,13 @@ Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
          * of a view keeps borrowing it, and dropping children never moves
          * it.  So the evidence is inherited from a list in this arena and
          * recomputed from the remaining children only when the list's
-         * vector is its own arena's storage. */
-        if ((flags & ATOM_FLAG_ARENA_CLOSED) == 0u &&
-            (expression->arena_id == 0u || expression->arena_id == a->identity)) {
+         * vector is its own arena's storage and a departed child had none:
+         * otherwise a remaining child has none either. */
+        if ((flags & ATOM_FLAG_ARENA_CLOSED) == 0u && !elsewhere) {
             bool owner_closed =
                 (expression->structural_facts & owner_evidence) == owner_evidence;
-            if (!owner_closed && atom_expr_vector_in_own_arena(expression)) {
+            if (!owner_closed && !owner_inherits &&
+                atom_expr_vector_in_own_arena(expression)) {
                 owner_closed = true;
                 for (CettaExprIndex index = 0u; index < len; index++) {
                     if (!atom_graph_is_owner_closed_for_arena(a, elems[index])) {
@@ -7995,17 +8018,33 @@ Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
             a->identity, a->older_identity, elems, len,
             &suffix->structural_facts);
         /* The fold sees the children, not the vector they sit in: the
-         * evidence stands only where the list vouches for that vector, as
-         * in the inherited summary above. */
-        if ((expression->arena_id != 0u &&
-             expression->arena_id != a->identity) ||
-            ((expression->structural_facts & owner_evidence) != owner_evidence &&
-             !atom_expr_vector_in_own_arena(expression)))
+         * evidence stands only where the list vouches for that vector, and
+         * closure over another arena's vector only across the generations,
+         * as in the inherited summary above. */
+        if (elsewhere) {
+            const bool admitted = older && atom_generation_closed(suffix);
+            suffix->flags &= ~ATOM_FLAG_ARENA_CLOSED;
+            suffix->structural_facts &= ~(ATOM_STRUCTURAL_OWNER_CLOSED |
+                                          ATOM_STRUCTURAL_GENERATION_CLOSED);
+            if (admitted)
+                suffix->structural_facts |= ATOM_STRUCTURAL_GENERATION_CLOSED;
+        } else if ((expression->structural_facts & owner_evidence) !=
+                       owner_evidence &&
+                   !atom_expr_vector_in_own_arena(expression)) {
             suffix->structural_facts &= ~ATOM_STRUCTURAL_OWNER_CLOSED;
+        }
         suffix->var_id = atom_single_variable_id_of(
             suffix->flags, elems, len);
     }
     return suffix;
+}
+
+Atom *atom_expr_suffix(Arena *a, Atom *expression, CettaExprLen offset) {
+    return atom_expr_suffix_in(a, expression, offset, false);
+}
+
+Atom *atom_expr_suffix_kept(Arena *a, Atom *expression, CettaExprLen offset) {
+    return atom_expr_suffix_in(a, expression, offset, true);
 }
 
 Atom *atom_expr_view_rehome(Arena *a, const Atom *view, Atom **elems) {
@@ -8027,7 +8066,7 @@ Atom *atom_expr_view_rehome(Arena *a, const Atom *view, Atom **elems) {
         .hash_cache = 0u,
         .structural_facts = view->structural_facts &
             ~(ATOM_STRUCTURAL_GENERATION_CLOSED | ATOM_STRUCTURAL_OWNER_CLOSED |
-              ATOM_STRUCTURAL_FRONT_SLACK |
+              ATOM_STRUCTURAL_FRONT_SLACK | ATOM_STRUCTURAL_GROWING |
               ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT),
         .expr = {
             .elems = elems,
@@ -8053,7 +8092,10 @@ static VarId atom_single_variable_join(const Atom *left, const Atom *right) {
     return var_id_eq(single, atom_single_variable_id(right)) ? single : VAR_ID_NONE;
 }
 
-Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
+/* `older`: the list's buffer lies in an older generation than `a`, whose
+ * owner has recorded the free slot that `head` takes. */
+static inline __attribute__((always_inline)) Atom *atom_expr_prepend_in(
+    Arena *a, Atom *head, Atom *list, const bool older) {
     if (!a || !head || !list || list->kind != ATOM_EXPR)
         return NULL;
     CettaExprLen len = list->expr.len;
@@ -8078,9 +8120,10 @@ Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
      * is free (PrefixBuffer.claimable_iff_free_below); claiming it lowers the
      * front, and no view of the buffer ever reads that slot again. */
     Atom **elems = NULL;
-    if ((list->structural_facts & ATOM_STRUCTURAL_FRONT_SLACK) != 0u &&
-        list->arena_id == a->identity && len > 0u &&
-        list->expr.elems[-1] == NULL) {
+    const bool here = list->arena_id == a->identity;
+    if (older ||
+        ((list->structural_facts & ATOM_STRUCTURAL_FRONT_SLACK) != 0u &&
+         here && len > 0u && list->expr.elems[-1] == NULL)) {
         elems = list->expr.elems - 1;
         elems[0] = head;
     } else {
@@ -8113,7 +8156,12 @@ Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
     };
     const uint32_t generation = ATOM_STRUCTURAL_FACTS_VALID |
                                 ATOM_STRUCTURAL_GENERATION_CLOSED;
-    bool list_folded = len > 0u && list->arena_id == a->identity &&
+    const uint32_t front = older ? ATOM_STRUCTURAL_GROWING
+        : ATOM_STRUCTURAL_FRONT_SLACK |
+              (list->structural_facts & ATOM_STRUCTURAL_GROWING);
+    /* A list of the older generation is folded as well as one of this
+     * arena, except for its closure, which is of that generation. */
+    bool list_folded = len > 0u && (here || older) &&
         !atom_summary_head_adjusts(list->expr.elems[0]) &&
         (list->structural_facts & ATOM_STRUCTURAL_FACTS_VALID) != 0u &&
         (head->structural_facts & ATOM_STRUCTURAL_FACTS_VALID) != 0u;
@@ -8127,7 +8175,7 @@ Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
         flags |= head->flags & ATOM_SUMMARY_INHERITED;
         flags &= head->flags | ~ATOM_SUMMARY_REQUIRED;
         bool head_closed = atom_summary_closed_child(head, a->identity);
-        if (!head_closed)
+        if (!head_closed || !here)
             flags &= ~ATOM_FLAG_ARENA_CLOSED;
         flags = atom_summary_head_adjust(head, flags);
         /* The facts are the list's and the head's, as a fold gives them:
@@ -8138,11 +8186,13 @@ Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
             (list->structural_facts & ~(ATOM_STRUCTURAL_GENERATION_CLOSED |
                                         ATOM_STRUCTURAL_OWNER_CLOSED |
                                         ATOM_STRUCTURAL_FRONT_SLACK |
+                                        ATOM_STRUCTURAL_GROWING |
                                         ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT)) |
             (head->structural_facts & ~(ATOM_STRUCTURAL_FACTS_VALID |
                                         ATOM_STRUCTURAL_GENERATION_CLOSED |
                                         ATOM_STRUCTURAL_OWNER_CLOSED |
                                         ATOM_STRUCTURAL_FRONT_SLACK |
+                                        ATOM_STRUCTURAL_GROWING |
                                         ATOM_STRUCTURAL_STRING_STORAGE |
                                         ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE |
                                         ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT));
@@ -8155,7 +8205,7 @@ Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
         /* Every child is admitted by the generations when the list's are,
          * which its closure or its own generation bit says, and the head is
          * too. */
-        if (a->older_identity != 0u &&
+        if (a->older_identity != 0u && here &&
             (flags & ATOM_FLAG_ARENA_CLOSED) == 0u &&
             ((list->flags & ATOM_FLAG_ARENA_CLOSED) != 0u ||
              (list->structural_facts & generation) == generation) &&
@@ -8163,16 +8213,24 @@ Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
              atom_generation_admits(a->identity, a->older_identity, head)))
             facts |= ATOM_STRUCTURAL_GENERATION_CLOSED;
         at->flags = flags;
-        at->structural_facts = facts | ATOM_STRUCTURAL_FRONT_SLACK;
+        at->structural_facts = facts | front;
         at->var_id = atom_single_variable_join(head, list);
     } else {
         uint32_t facts = 0u;
         at->flags = atom_flags_from_children(
             a->identity, a->older_identity, elems, count, &facts);
-        at->structural_facts = facts | ATOM_STRUCTURAL_FRONT_SLACK;
+        at->structural_facts = facts | front;
         at->var_id = atom_single_variable_id_of(at->flags, elems, count);
     }
     return at;
+}
+
+Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
+    return atom_expr_prepend_in(a, head, list, false);
+}
+
+Atom *atom_expr_prepend_older(Arena *a, Atom *head, Atom *list) {
+    return atom_expr_prepend_in(a, head, list, true);
 }
 
 Atom *atom_expr_builder_begin(Arena *a, CettaExprLen len) {
@@ -8742,7 +8800,7 @@ static inline __attribute__((always_inline)) bool atom_walk_any(
             !fault && !atom_visit_set_add(&seen, node, &fault) && !fault)
             continue;
         if (fault) {
-            if (complete)
+            if (complete || (cetta_native_memory_recover && cetta_native_memory_recover()))
                 goto incomplete;
             /* Exact graph queries cannot fall back to a tree traversal:
              * a non-root cycle would no longer have a termination guard. */
@@ -8881,6 +8939,23 @@ static bool atom_short_any(const Atom *atom, AtomTreePredicate predicate,
             return true;
     }
     return false;
+}
+
+static bool atom_tree_exceeds_left(const Atom *atom, uint32_t *left) {
+    if (*left == 0u)
+        return true;
+    --*left;
+    if (atom->kind != ATOM_EXPR)
+        return false;
+    for (CettaExprIndex index = 0u; index < atom->expr.len; index++) {
+        if (atom_tree_exceeds_left(atom->expr.elems[index], left))
+            return true;
+    }
+    return false;
+}
+
+bool atom_tree_exceeds(const Atom *atom, uint32_t parts) {
+    return atom_tree_exceeds_left(atom, &parts);
 }
 
 bool atom_shared_any(const Atom *root, AtomTreePredicate predicate,
@@ -9182,7 +9257,10 @@ static inline __attribute__((always_inline)) bool atom_eq_decided(
 /* Most comparisons visit only symbols, variables, integers and a few
  * expression levels. Try those with a fixed, bounded stack; unusual leaves,
  * rational views and deeper terms go through the complete heap-framed
- * driver. The trial cannot make a speculative equality decision. */
+ * driver, and so do many expression pairs, which may be a few shared ones met
+ * again and again. The trial cannot make a speculative equality decision. */
+enum { ATOM_EQ_SMALL_TREE_PAIRS = 1024 };
+
 static int atom_eq_small_tree(Atom *left, Atom *right) {
     typedef struct {
         Atom *left;
@@ -9191,6 +9269,7 @@ static int atom_eq_small_tree(Atom *left, Atom *right) {
     } Frame;
     Frame frames[16];
     Frame *top = frames;
+    uint32_t pairs = 0u;
     for (;;) {
         if (left != right || atom_structural_may_have_nan(left)) {
             if (left->kind != right->kind) {
@@ -9220,7 +9299,8 @@ static int atom_eq_small_tree(Atom *left, Atom *right) {
                     return -1;
                 if (left->expr.len != right->expr.len)
                     return 0;
-                if (top == frames + 16u)
+                if (top == frames + 16u ||
+                    ++pairs > ATOM_EQ_SMALL_TREE_PAIRS)
                     return -1;
                 *top++ = (Frame){left, right, 0u};
                 break;
@@ -10936,6 +11016,7 @@ static inline __attribute__((always_inline)) AtomDeepCopyStep atom_deep_copy_run
         copy_tail->arena_id = copy_destination->identity; \
         Atom **storage = (Atom **)(copy_tail + 1); \
         memset(storage, 0, ((size_t)child_count + 1u) * sizeof(Atom *)); \
+        storage[0] = (Atom *)&atom_front_slack_floor; \
         copy_elems = child_count ? storage + 1u : NULL; \
         copy_tail->expr.elems = copy_elems; \
         if (!atom_deep_copy_record(memo, copy_source, copy_tail)) { \
@@ -11267,7 +11348,8 @@ static Atom *atom_deep_copy_downwards(
                 .symbol_number = SYMBOL_ID_NONE,
                 .arena_id = dst->identity,
                 .structural_facts = src->structural_facts &
-                    ~(ATOM_STRUCTURAL_GENERATION_CLOSED | ATOM_STRUCTURAL_OWNER_CLOSED),
+                    ~(ATOM_STRUCTURAL_GENERATION_CLOSED | ATOM_STRUCTURAL_OWNER_CLOSED |
+                      ATOM_STRUCTURAL_FRONT_SLACK | ATOM_STRUCTURAL_GROWING),
                 .expr = {.len = len, .elems = elems},
             };
             if (count) {
@@ -13485,27 +13567,30 @@ void atom_print_petta(Atom *a, FILE *out) {
 }
 
 /* The printed text of an atom and its length.  As a C string (`c_text`) it
- * cannot hold NUL, so NUL a lane writes raw is written \x00 there. */
+ * cannot hold NUL, so NUL a lane writes raw is written \x00 there.  Without
+ * memory for the whole text the process ends, or an embedding takes note. */
 static char *atom_print_to_text(Arena *a, Atom *atom, bool petta, bool c_text,
                                 bool source_names, size_t *len_out) {
     char *buffer = NULL;
     size_t length = 0u;
-    FILE *memory = open_memstream(&buffer, &length);
+    FILE *memory = cetta_open_memstream_v1(&buffer, &length, NULL);
     if (len_out)
         *len_out = 0u;
-    if (!memory)
-        return NULL;
-    bool previous = atom_print_set_c_text(c_text);
-    if (source_names)
-        atom_print_mode(atom, memory, petta, NULL);
-    else if (petta)
-        atom_print_petta(atom, memory);
-    else
-        atom_print(atom, memory);
-    int closed = fclose(memory);
-    atom_print_set_c_text(previous);
-    if (closed || length == SIZE_MAX || !arena_try_reserve(a, length + 1u)) {
+    bool whole = false;
+    if (memory) {
+        bool previous = atom_print_set_c_text(c_text);
+        if (source_names)
+            atom_print_mode(atom, memory, petta, NULL);
+        else if (petta)
+            atom_print_petta(atom, memory);
+        else
+            atom_print(atom, memory);
+        whole = !fclose(memory) && length != SIZE_MAX && arena_try_reserve(a, length + 1u);
+        atom_print_set_c_text(previous);
+    }
+    if (!whole) {
         free(buffer);
+        if (!(cetta_native_memory_recover && cetta_native_memory_recover())) cetta_oom(length);
         return NULL;
     }
     char *result = arena_alloc(a, length + 1u);
@@ -13932,7 +14017,14 @@ bool atom_checkpoint_internal_tag_admitted(int64_t tag) {
     case CETTA_INTERNAL_TAG_PRIME_CODE_BINDER:
     case CETTA_INTERNAL_TAG_HE_DTT_TAKES:
     case CETTA_INTERNAL_TAG_HE_DTT_AT_VALUES:
-    case CETTA_INTERNAL_TAG_HE_DTT_RESULT_AT_VALUES:return true;
+    case CETTA_INTERNAL_TAG_HE_DTT_RESULT_AT_VALUES:
+    case CETTA_INTERNAL_TAG_PETTA_TYPE_EVIDENCE:
+    case CETTA_INTERNAL_TAG_TCALC_LAMBDA:
+    case CETTA_INTERNAL_TAG_TCALC_BOUND:
+    case CETTA_INTERNAL_TAG_TCALC_NAME:
+    case CETTA_INTERNAL_TAG_TCALC_APPLY:
+    case CETTA_INTERNAL_TAG_TCALC_QUOTE:
+    case CETTA_INTERNAL_TAG_TCALC_ACTIVATE:return true;
     default:return false;
     }
 }

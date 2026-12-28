@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -30,9 +31,9 @@ def compile_and_check(binary, work):
     # Turn the ticket provider's one step into two, via Red. The map
     # still carries paths but it no longer implements the ticket service.
     slow = work / "Slow.module"
-    change = MODULE.read_text().replace("Enabled(Vocabulary())", '''Vocabulary()
-    Equations { Wake . x:Term, y:Term |- "Request"(x,y) = "Job"(x,y); }
-    Rewrites { Unlock . |- "Red"("Zero"()) ~> "Green"("Zero"()); }''')
+    change = MODULE.read_text().replace("Enabled(Vocabulary)", '''Vocabulary
+    Equations { Wake(x:Term, y:Term): "Request"(x,y) = "Job"(x,y); }
+    Rewrites { Unlock: "Red"("Zero"()) ~> "Green"("Zero"()); }''')
     assert "Unlock" in change
     slow.write_text(change)
     receiver = json.dumps(str(slow))
@@ -147,17 +148,27 @@ def observed(binary, program, lang, *, history=True):
                     counts = dict(re.findall(r'\(Counter "(worker-dispatch|worker-join)" (\d+)\)', cost))
                     assert counts["worker-dispatch"] == counts["worker-join"], counts
                     assert (int(counts["worker-dispatch"]) > 0) == (threads > 1), counts
+                else:
+                    assert "cost" not in fields, fields
                 if log and history:
                     assert fields["history"][0] == "History"
-                    statuses.add(next(value[1] for value in fields["history"][1:] if value[0] == "status"))
-    [early] = issues(4, f"(budget 3) {costs} {record}")
-    assert early[1] == () and ("status", "suspended") in early, early[:3]
-    [limited] = issues(2, f"(budget 10000) {costs} {record}", 1)
-    # A completed host call may report a suspended proof search.
-    assert Counter(row[-1][:2] for row in limited[1]) == {("proof", "unfinished"): 2, ("queried", "finish"): 2}
-    assert all(row[-1][-1] == "incomplete" for row in limited[1] if row[-1][0] == "queried")
+                    status = next(value[1] for value in fields["history"][1:] if value[0] == "status")
+                    assert status in {"Complete", "Incomplete"}, (threads, status)
+                    statuses.add(status)
+                elif not log:
+                    assert "history" not in fields, fields
+    if history:
+        assert statuses and statuses <= {"Complete", "Incomplete"}, statuses
+    for threads in (1, 2, 4):
+        for opts in ("", f"{costs} {record}"):
+            [early] = issues(threads, f"(budget 3) {opts}")
+            assert early[1] == () and ("status", "suspended") in early, (threads, opts, early[:3])
+            [limited] = issues(threads, f"(budget 10000) {opts}", 1)
+            # A completed host call may report a suspended proof search, never a manufactured proof.
+            assert Counter(row[-1][:2] for row in limited[1]) == {("proof", "unfinished"): 2, ("queried", "finish"): 2}, (threads, opts, limited[1])
+            assert all(row[-1][-1] == "incomplete" for row in limited[1] if row[-1][0] == "queried"), (threads, opts, limited[1])
     report = f"History reported {sorted(statuses)}." if history else "History disabled at build time."
-    print(f"{lang} agreed across 12 policies and two budget cuts. {report}")
+    print(f"{lang} agreed across 12 policies and two budget cuts at 1, 2 and 4 workers. {report}")
     return ordinary
 
 
@@ -171,6 +182,10 @@ def main():
     binary = args.cetta.resolve()
     program = compile_and_check(binary, args.work.resolve())
     control_programs(binary, program)
+    # The compiler above runs in the selected dialect. Observe each
+    # dialect through its own reader, with its native Boolean spelling.
+    if binary == Path(__file__).resolve().with_name("he_engine.py"):
+        binary = Path(os.environ["CETTA_ENGINE"]).resolve(strict=True)
     petta = observed(binary, program, "petta", history=not args.without_history)
     assert petta == observed(binary, program, "he", history=not args.without_history)
 

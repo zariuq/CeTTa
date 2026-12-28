@@ -2141,7 +2141,260 @@ static void allocator_domain_cases(void) {
  arena_free(&unrelated);arena_free(&image);arena_free(&source);
 }
 
+static bool space_delta_cmp_scalar(void *ctx,const char *site,uint64_t a,uint64_t b) {
+ (void)site;if(a!=b)(*(size_t *)ctx)++;return true;
+}
+static bool space_delta_cmp_identity(void *ctx,const char *site,
+ CettaCheckpointIdentityRole role,uint64_t a,uint64_t b) {
+ (void)ctx;(void)site;(void)role;(void)a;(void)b;return true;
+}
+static bool space_delta_cmp_address(void *ctx,const char *site,const void *a,const void *b) {
+ (void)ctx;(void)site;(void)a;(void)b;return true;
+}
+static bool space_delta_cmp_arena(void *ctx,const char *site,const Arena *a,const Arena *b) {
+ (void)ctx;(void)site;return a==b;
+}
+static bool space_delta_cmp_atom(void *ctx,const char *site,const Atom *a,const Atom *b) {
+ (void)ctx;(void)site;return a==b||(a&&b&&atom_eq((Atom *)a,(Atom *)b));
+}
+static bool space_delta_cmp_physical(void *ctx,const char *site,uint64_t a,uint64_t b) {
+ (void)ctx;(void)site;(void)a;(void)b;return true;
+}
+static bool space_delta_cmp_bytes(void *ctx,const char *site,
+ const void *a,size_t n,const void *b,size_t m) {
+ (void)site;if(!(n==m&&(!n||memcmp(a,b,n)==0)))(*(size_t *)ctx)++;return true;
+}
+static bool space_delta_cmp_service(void *ctx,const char *site,size_t work,size_t bytes) {
+ (void)ctx;(void)site;(void)work;(void)bytes;return true;
+}
+static void space_delta_dummy_observer(Space *s,void *ctx) {(void)s;(void)ctx;}
+
+/* Items 1 + 5 behavioral regression: Space checkpoint preserves derived-cache
+ * support (path_directory/path_shapes/mark_stamps/alias_table/closed journal)
+ * without shallow-aliasing source heap memory, copies representable metadata,
+ * and refuses live frozen views and non-representable attached authorities. */
+static void space_checkpoint_native_delta_cases(void) {
+ unsigned client=900u,cut=0u;
+ Arena arena;arena_init(&arena);
+ TermUniverse universe;term_universe_init(&universe);
+ term_universe_set_persistent_arena(&universe,&arena);
+
+ /* Positive: warm path_directory/path_shapes, completed frozen view (retaining
+  * mark_stamps with frozen == NULL), warmed alias_table, closed entry journal,
+  * inner and dense_from_first flags (without promoting dense storage or
+  * warming an equation bucket trie). */
+ for(unsigned free_source_first=0u;free_source_first<2u;free_source_first++) {
+  cut=free_source_first;
+  Space src={0},img={0};
+  space_init_with_universe(&src,&universe);
+  src.inner=true;
+  for(int i=0;i<16;i++) {
+   Atom *row=atom_expr3(&arena,atom_symbol(&arena,"edge"),
+    atom_int(&arena,i%4),atom_int(&arena,i));
+   space_add(&src,row);
+  }
+  space_add(&src,parse(&arena,"(=e alpha beta)"));
+  /* Warm alias_table from the =e row (without building an eq_idx trie). */
+  CHECK(space_alias_head_affected(&src,symbol_intern_cstr(g_symbols,"alpha")));
+  CHECK(src.alias_table!=NULL);
+  /* Warm path_indexes / path_directory / path_shapes via real path offers. */
+  Atom *pat1=parse(&arena,"(edge 1 $v)");
+  Atom *pat2=parse(&arena,"(edge $k 5)");
+  space_path_index_rent(&src,space_length64(&src)+1u);
+  CettaCount price=0u;bool wanted=false;
+  CettaSpacePathDemand *d1=space_path_index_offer(&src,pat1,&price,&wanted);
+  free(d1);
+  space_path_index_rent(&src,space_length64(&src)+1u);
+  CettaSpacePathDemand *d2=space_path_index_offer(&src,pat2,&price,&wanted);
+  free(d2);
+  CHECK(src.match_backend.native.path_directory!=NULL);
+  CHECK(src.match_backend.native.path_indexes!=NULL);
+  /* Trigger a real frozen view via mark-based removal (allocating mark_stamps),
+   * check refusal while live, then release cursor so frozen == NULL while
+   * mark_stamps stays allocated. */
+  SpaceOccurrenceCursor cur;
+  space_occurrence_cursor_init_empty(&cur);
+  CHECK(space_occurrence_cursor_init_scan(&src,&cur));
+  CettaIndex first_idx=0u;
+  CHECK(space_occurrence_cursor_next(&cur,&first_idx,NULL)==SPACE_OCCURRENCE_CURSOR_ITEM);
+  CettaIndex rm_pos=0u;
+  CHECK(space_remove_logical_positions(&src,&rm_pos,1u));
+  CHECK(src.match_backend.native.frozen!=NULL);
+  CHECK(src.match_backend.native.mark_stamps!=NULL);
+  SpaceCheckpointBudget refused={.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&src,&refused));
+  CHECK(refused.refusal&&!strcmp(refused.refusal,"WorldOpaqueMatchIndex"));
+  space_occurrence_cursor_release(&cur);
+  CHECK(src.match_backend.native.frozen==NULL);
+  CHECK(src.match_backend.native.mark_stamps!=NULL);
+  /* Open and close a journal entry: live reader must refuse, closed admits. */
+  SpaceEntry entry={0};
+  CHECK(space_entry_open(&src,&entry));
+  refused=(SpaceCheckpointBudget){.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&src,&refused));
+  CHECK(refused.refusal&&!strcmp(refused.refusal,"WorldAttachedAuthority"));
+  space_entry_close(&entry);
+  CHECK(src.journal!=NULL);
+  /* Set dense_from_first after population so metadata transport is tested
+   * without promoting dense storage. */
+  src.dense_from_first=true;
+
+  /* Positive copy & compare (bail cleanly if copy ever fails). */
+  bool ready=false;
+  SpaceCheckpointBudget budget={.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  bool copied=space_checkpoint_native_copy(&src,&img,&ready,&budget);
+  CHECK(copied&&ready&&!budget.refusal);
+  if(!copied||!ready) {
+   if(ready)space_free(&img);
+   space_free(&src);
+   continue;
+  }
+  CHECK(img.match_backend.native.path_indexes==NULL);
+  CHECK(img.match_backend.native.path_directory==NULL);
+  CHECK(img.match_backend.native.path_shapes==NULL);
+  CHECK(img.match_backend.native.path_rent==0u);
+  CHECK(img.match_backend.native.path_query_depth==0u);
+  CHECK(img.match_backend.native.head_index==NULL);
+  CHECK(img.match_backend.native.stale_head_indexes==NULL);
+  CHECK(img.match_backend.native.head_count_scanned==SYMBOL_ID_NONE);
+  CHECK(img.match_backend.native.frozen==NULL);
+  CHECK(img.match_backend.native.mark_stamps==NULL);
+  CHECK(img.match_backend.native.mark_stamp_cap==0u);
+  CHECK(img.match_backend.native.mark_serial==0u);
+  CHECK(img.alias_table==NULL&&img.containment==NULL&&img.journal==NULL);
+  CHECK(img.dense_from_first==src.dense_from_first&&img.inner==src.inner);
+  CHECK(space_has_user_theory(&img)==space_has_user_theory(&src));
+  CHECK(space_theory_revision(&img)==space_theory_revision(&src));
+  CHECK(space_equational_revision(&img)==space_equational_revision(&src));
+
+  size_t mismatches=0u;
+  CettaCheckpointCompare cmp={
+   .context=&mismatches,.scalar=space_delta_cmp_scalar,
+   .identity=space_delta_cmp_identity,.address=space_delta_cmp_address,
+   .arena=space_delta_cmp_arena,.atom=space_delta_cmp_atom,
+   .physical=space_delta_cmp_physical,.bytes=space_delta_cmp_bytes,
+   .service=space_delta_cmp_service};
+  SpaceCheckpointBudget cmp_budget={.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(space_checkpoint_native_compare(&src,&img,&cmp,&cmp_budget));
+  CHECK(mismatches==0u);
+
+  if(free_source_first) {
+   space_free(&src);
+   /* Image must operate independently after source retirement. */
+   CHECK(space_alias_same(&img,&arena,atom_symbol(&arena,"alpha"),
+    atom_symbol(&arena,"beta")));
+   space_path_index_rent(&img,space_length64(&img)+1u);
+   CettaSpacePathDemand *di=space_path_index_offer(&img,pat1,&price,&wanted);
+   free(di);
+   space_free(&img);
+  } else {
+   space_free(&img);
+   CHECK(space_alias_same(&src,&arena,atom_symbol(&arena,"alpha"),
+    atom_symbol(&arena,"beta")));
+   space_free(&src);
+  }
+ }
+
+ /* Negative: each non-representable attached authority must be refused. */
+ {
+  Space s;space_init_with_universe(&s,&universe);
+  s.match_backend.native.path_query_depth=1u;
+  SpaceCheckpointBudget b={.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&s,&b)&&b.refusal&&
+   !strcmp(b.refusal,"WorldOpaqueMatchIndex"));
+  s.match_backend.native.path_query_depth=0u;
+  b=(SpaceCheckpointBudget){.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(space_checkpoint_native_admitted(&s,&b));
+
+  /* Seal / head_clocks. */
+  CHECK(space_theory_seal_head(&s,symbol_intern_cstr(g_symbols,"sealed-fn"),
+   SPACE_THEORY_ROLE_ALL));
+  b=(SpaceCheckpointBudget){.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&s,&b)&&b.refusal&&
+   !strcmp(b.refusal,"WorldAttachedAuthority"));
+  space_free(&s);
+ }
+ {
+  /* A compiled substitution index belongs to the equations that
+   * created it. This checkpoint profile has no copy of that owner. */
+  Space s;space_init_with_universe(&s,&universe);
+  space_add(&s,parse(&arena,"(= (f $x) $x)"));
+  CHECK(space_equations_may_match_known_head(&s,symbol_intern_cstr(g_symbols,"f")));
+  SpaceCheckpointBudget b={.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&s,&b)&&b.refusal&&
+   !strcmp(b.refusal,"WorldOpaqueEquationIndex"));
+  space_free(&s);
+ }
+ {
+  /* Decorations (PeTTa partial with type evidence). */
+  Space s;space_init_with_universe(&s,&universe);
+  Atom *ev=atom_petta_partial_tag_with_evidence(&arena,atom_int(&arena,42));
+  Atom *cap=atom_expr(&arena,(Atom *[]){atom_int(&arena,1)},1u);
+  Atom *decorated=atom_expr3(&arena,ev,atom_symbol(&arena,"fn"),cap);
+  space_add(&s,decorated);
+  CHECK(s.native.decorations!=NULL);
+  SpaceCheckpointBudget b={.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&s,&b)&&b.refusal&&
+   !strcmp(b.refusal,"WorldAttachedAuthority"));
+  space_free(&s);
+ }
+ {
+  /* Change observer, links_import_as_views, laid_by_transaction, stands_for. */
+  Space s,other;
+  space_init_with_universe(&s,&universe);
+  space_init_with_universe(&other,&universe);
+  space_set_change_observer(&s,space_delta_dummy_observer,NULL,&other);
+  SpaceCheckpointBudget b={.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&s,&b)&&b.refusal&&
+   !strcmp(b.refusal,"WorldAttachedAuthority"));
+  space_set_change_observer(&s,NULL,NULL,NULL);
+  s.links_import_as_views=true;
+  b=(SpaceCheckpointBudget){.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&s,&b)&&b.refusal&&
+   !strcmp(b.refusal,"WorldAttachedAuthority"));
+  s.links_import_as_views=false;
+  s.laid_by_transaction=true;
+  b=(SpaceCheckpointBudget){.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&s,&b)&&b.refusal&&
+   !strcmp(b.refusal,"WorldAttachedAuthority"));
+  s.laid_by_transaction=false;
+  s.stands_for=&other;
+  b=(SpaceCheckpointBudget){.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&s,&b)&&b.refusal&&
+   !strcmp(b.refusal,"WorldAttachedAuthority"));
+  s.stands_for=NULL;
+  /* Diverged prefix_epoch vs own_prefix_epoch cannot preserve 1:1 identity bijection. */
+  uint64_t saved_own=space_own_prefix_epoch(&s);
+  atomic_store_explicit(&s.own_prefix_epoch,saved_own+1u,memory_order_relaxed);
+  b=(SpaceCheckpointBudget){.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&s,&b)&&b.refusal&&
+   !strcmp(b.refusal,"WorldAttachedAuthority"));
+  atomic_store_explicit(&s.own_prefix_epoch,saved_own,memory_order_relaxed);
+  /* Waiting rules attached. */
+  CHECK(space_waiting_list(&s,&universe)!=NULL);
+  b=(SpaceCheckpointBudget){.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&s,&b)&&b.refusal&&
+   !strcmp(b.refusal,"WorldAttachedAuthority"));
+  space_free(&s);
+  /* Module own view. */
+  Space view;
+  CHECK(space_init_module_own_view(&view,&other));
+  b=(SpaceCheckpointBudget){.work_limit=SIZE_MAX/2u,.byte_limit=SIZE_MAX/2u};
+  CHECK(!space_checkpoint_native_admitted(&view,&b)&&b.refusal&&
+   !strcmp(b.refusal,"WorldAttachedAuthority"));
+  space_free(&view);
+  space_free(&other);
+ }
+ term_universe_free(&universe);
+ arena_free(&arena);
+}
+
 int main(int argc,char **argv){SymbolTable syms;symbol_table_init(&syms);symbol_table_init_builtins(&syms,&g_builtin_syms);g_symbols=&syms;VarInternTable vars;var_intern_init(&vars);g_var_intern=&vars;g_hashcons=NULL;
+ if(argc==2&&!strcmp(argv[1],"--space-checkpoint-deltas")) {
+  space_checkpoint_native_delta_cases();
+  eval_release_temporary_spaces();eval_match_decision_cache_free_for_current_thread();var_intern_free(&vars);g_var_intern=NULL;
+  symbol_table_free(&syms);g_symbols=NULL;printf("CHECKS %zu FAILURES %zu\n",checks,failures);return failures?1:0;
+ }
  if(argc==2&&!strcmp(argv[1],"--service-refusals")) {
   checkpoint_execution_shell_cases();
   checkpoint_selector_owner_cases();
@@ -2197,6 +2450,7 @@ int main(int argc,char **argv){SymbolTable syms;symbol_table_init(&syms);symbol_
   eval_release_temporary_spaces();eval_match_decision_cache_free_for_current_thread();var_intern_free(&vars);g_var_intern=NULL;
   symbol_table_free(&syms);g_symbols=NULL;printf("CHECKS %zu FAILURES %zu\n",checks,failures);return failures?1:0;
  }
+ space_checkpoint_native_delta_cases();
  checkpoint_execution_shell_cases();
  checkpoint_selector_owner_cases();
  allocator_domain_cases();

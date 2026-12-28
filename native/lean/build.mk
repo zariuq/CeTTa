@@ -12,17 +12,20 @@ $(LEAN_MM0_INCLUDE): $(JSON_SOURCE_EMBED_TOOL_V1) lib/proof/Lean.mm0 lib/proof/L
 	$(JSON_SOURCE_EMBED_TOOL_V1) "$$tmp" lean_mm0 lib/proof/Lean.mm0 lean_mmb lib/proof/Lean.mmb; \
 	mv "$$tmp" "$@"
 $(foreach variant,o stage0.o runtime-stats.o,native/lean/lean_receipt.$(BUILD_OBJ_TAG).$(variant)): $(LEAN_MM0_INCLUDE)
-SRC += native/lean/lean_cetta_module.c native/lean/lean_authored.c \
+SRC += native/lean/lean_cetta_module.c \
        native/lean/lean_expr.c native/lean/lean_level.c native/lean/lean_ndjson.c native/lean/lean_qdag.c \
        native/lean/lean_input.c native/lean/lean_history.c \
        native/lean/lean_admit.c native/lean/lean_diagnose.c native/lean/lean_inductive.c native/lean/lean_literal.c \
        native/lean/lean_eval.c native/lean/lean_reduce.c native/lean/lean_evidence.c \
-       native/lean/lean_observe.c native/lean/lean_search.c
+       native/lean/lean_observe.c native/lean/lean_search.c \
+       native/lean/lean_fast_core.c native/lean/lean_fast_check.c native/lean/lean_fast_inductive.c \
+       native/lean/lean_fast_lit.c native/lean/lean_fast_observe.c native/lean/lean_fast_diagnose.c \
+       native/lean/lean_fast_explain.c native/lean/lean_fast_parse.c native/lean/lean_fast_trace.c
 SRC += native/lean/lean_receipt.c native/lean/lean_encoding.c native/lean/lean_mm0_world.c \
        native/lean/lean_mm0_proof.c native/lean/lean_mm0_binding.c native/lean/lean_mm0_levels.c \
        native/lean/lean_mm0_projection.c native/lean/lean_mm0_literal.c
 
-.PHONY: test-lean-authored test-lean-authored-nested test-lean-perf-ladder test-lean-evidence test-lean-kernel test-lean-receipts
+.PHONY: test-lean-computed-controls test-lean-computed-controls-nested test-lean-perf-ladder test-lean-evidence test-lean-kernel test-lean-receipts
 .PHONY: test-lean-metta-kernel test-lean-metta-kernel-faults test-lean-metta-definition
 .PHONY: test-lean-metta-proof lean-petta-definition-runner test-native-lean-host regenerate-lean-receipt-theory
 LEAN_EVIDENCE_CHECK = $(LEAN_BUILD_DIR)/kernel-evidence.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,)
@@ -48,6 +51,7 @@ test-lean-evidence: $(BIN)
 	python3 tests/lean/check_evidence.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)"
 
 test-lean-metta-kernel: $(BIN)
+	python3 -B tests/lean/metta_kernel/test_export_verdicts.py
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/lean/metta_kernel/check_lean_text.py
 	python3 tests/lean/metta_kernel/check_lean_kernel.py "$(abspath $(BIN))"
 
@@ -63,15 +67,15 @@ test-lean-metta-kernel-faults: $(BIN)
 	python3 tests/lean/metta_kernel/check_lean_kernel.py "$(abspath $(BIN))" \
 		--model "$(abspath $(METTAPEDIA_LEAN_CHECKOUT))/.lake/build/bin/pettaRun"
 
-test-lean-authored-nested: $(BIN)
-	python3 tests/lean/check_authored.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" --nested --telescopes
+test-lean-computed-controls-nested: $(BIN)
+	python3 tests/lean/check_computed_controls.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" --nested --telescopes
 
-test-lean-authored: $(BIN)
-	python3 tests/lean/check_authored.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" --quotients --literals \
-		$(if $(LEAN_ARENA_TUTORIALS),--tutorials "$(LEAN_ARENA_TUTORIALS)")
+test-lean-computed-controls: $(BIN)
+	python3 tests/lean/check_computed_controls.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" --quotients --literals
 
 test-lean-perf-ladder: $(BIN)
 	python3 tests/lean/perf_ladder.py "$(abspath $(BIN))" "$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../..)" \
+		$(if $(LEAN_ARENA_CHECKER),--archive-leanchecker "$(LEAN_ARENA_CHECKER)") \
 		$(if $(LEAN_ARENA_ARCHIVE),--archive "$(LEAN_ARENA_ARCHIVE)",$(if $(LEAN_ARENA_TUTORIALS),--archive "$(LEAN_ARENA_TUTORIALS)"))
 
 # The reader that states the declarations of an export, and the axioms on which they rest.

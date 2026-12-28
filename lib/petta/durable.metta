@@ -2,14 +2,10 @@
 ; do not edit.  The PeTTa spelling of the library: the same program with the
 ; HE-only native wrappers spelled as PeTTa calls.
 
-(: durable:open (-> String Expression))
-(: durable:read (-> String Expression))
+(: __cetta_lib_durable_commit (-> Atom Atom Atom Expression))
 (: durable:commit (-> String Number Atom Expression))
 (: durable:checkpoint (-> Expression))
 (: durable:close (-> Expression))
-(: durable:attach (-> String Expression))
-(: durable:read-key (-> String String Expression))
-(: durable:read-prefix (-> String String Expression))
 (= (durable:open $path) (__cetta_lib_durable_open $path))
 (= (durable:read $space) (__cetta_lib_durable_read $space))
 (= (durable:commit $epoch $revision $operations) (__cetta_lib_durable_commit $epoch $revision $operations))

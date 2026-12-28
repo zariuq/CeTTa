@@ -12,6 +12,7 @@
  * they tell it. */
 typedef struct {
     CettaLibraryContext *library_context;
+    const CettaImportAlias *import_aliases;
     const PettaProgramPrivateScope *program_scope;
     /* PeTTa: what the caller derived, for their changes to end; and the names
      * they give. */
@@ -28,6 +29,7 @@ static void eval_lent_init(EvalLent *lent, const Registry *program,
                            TermUniverse *universe) {
     *lent = (EvalLent){
         .library_context = g_library_context,
+        .import_aliases = g_cetta_import_aliases,
         .program_scope = petta_program_private_scope_current(),
         .derivations = petta_specializer_lend(),
     };
@@ -84,6 +86,7 @@ typedef struct {
     const PettaProgramPrivateScope *program_scope;
     const PettaSpecializationRecords *derivations;
     CettaLibraryContext *library_context;
+    const CettaImportAlias *import_aliases;
     HashConsTable *hashcons;
     _Atomic bool *unsafe_result;
     CettaEvalCancellationScope cancellation;
@@ -103,6 +106,7 @@ static void eval_worker_begin(EvalWorker *worker, EvalLent *lent, uint32_t share
         .program_scope = petta_program_private_scope_swap(lent->program_scope),
         .derivations = petta_specializer_borrow(lent->derivations),
         .library_context = g_library_context,
+        .import_aliases = g_cetta_import_aliases,
         .hashcons = g_hashcons,
         .unsafe_result =
             eval_set_hyperpose_thread_unsafe_token(&lent->unsafe_result),
@@ -116,6 +120,7 @@ static void eval_worker_begin(EvalWorker *worker, EvalLent *lent, uint32_t share
     }
     if (g_library_context != lent->library_context)
         (void)eval_swap_library_context(lent->library_context);
+    g_cetta_import_aliases = lent->import_aliases;
     g_hashcons = NULL;
     /* What it compiles of the program serves its next tasks too, where all work
      * in the program's own space. */
@@ -137,6 +142,7 @@ static void eval_worker_end(EvalWorker *worker) {
     cetta_prepared_programs_free(&worker->prepared);
     eval_cancellation_leave(&worker->cancellation);
     g_hashcons = worker->hashcons;
+    g_cetta_import_aliases = worker->import_aliases;
     if (g_library_context != worker->library_context)
         (void)eval_swap_library_context(worker->library_context);
     (void)eval_set_hyperpose_thread_unsafe_token(worker->unsafe_result);

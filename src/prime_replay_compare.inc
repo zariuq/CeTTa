@@ -67,6 +67,8 @@ static bool prime_replay_compare_outcomes(const OutcomeSet *a,const OutcomeSet *
     RC_F("outcomes.item_storage",(uintptr_t)a->items,(uintptr_t)b->items);
     for(CettaCount i=0u;i<a->len;i++) {
         const Outcome *x=&a->items[i],*y=&b->items[i];
+        /* Even equal indices need their original read logs. */
+        if(x->reads || y->reads)return false;
         RC_S("outcomes.index",i,i);RC_S("outcome.kind",x->kind,y->kind);
         RC_S("outcome.result_form",x->result_form,y->result_form);
         if ((x->result_form != CETTA_CALL_RESULT_EXPRESSION &&
@@ -264,7 +266,7 @@ static bool prime_replay_compare_frame(const PrimeEvalStackFrame *a,const PrimeE
     RF(normalization_value_ready);RF(normalization_return_value_ready);RF(normalization_result_form);
     RF(strict_argument);RF(strict_mode);RF(strict_error_is_data);RF(weight_index);RF(weight_ownership_parked);
     RF(source_argument_universal_demand);RF(stream_forwarded);RF(control_shell_refs);
-    RF(shared_need_wait);RF(force_empty_lexical_env);RF(ordinary_ordered);
+    RF(shared_need_wait);RF(force_empty_lexical_env);RF(ordinary_ordered);RF(selection_order);
 #undef RF
     _Static_assert(offsetof(PrimeEvalStackFrame,continuation)==0u,
         "frame continuation identifies its enclosing frame");
@@ -347,16 +349,36 @@ static bool prime_replay_compare_program(SpaceTheoryToken a,SpaceTheoryToken b,
 }
 static bool prime_replay_compare_registry(const Registry *a,const Registry *b,
     const CettaCheckpointCompare *read) {
-    if(a->states||b->states||name_key_count(a->name_keys)||name_key_count(b->name_keys)||
+    if(!parent_registry_owned(a)||!parent_registry_owned(b)||
         !cetta_checkpoint_extent(a->entries,a->len,a->cap,b->entries,b->len,b->cap)||
         a->index_cap!=b->index_cap||(a->index_cap&&(!a->index_slots||!b->index_slots)))return false;
     RC_S("registry.length",a->len,b->len);RC_F("registry.capacity",a->cap,b->cap);
     RC_F("registry.entries",(uintptr_t)a->entries,(uintptr_t)b->entries);
     RC_S("registry.index_capacity",a->index_cap,b->index_cap);
     RC_P("registry.states",a->states,b->states);
+    RC_P("registry.text_keys",a->text_keys,b->text_keys);
+    RC_S("registry.revision",registry_revision(a),registry_revision(b));
+    RC_S("registry.words",a->word_len,b->word_len);
+    RC_S("registry.space_names",a->space_spelled_len,b->space_spelled_len);
+    RC_S("registry.binds_values",a->binds_values,b->binds_values);
+    RC_S("registry.alone",a->alone,b->alone);
     for(size_t i=0u;i<a->len;i++) {
         RC_S("registry.index",i,i);RC_S("registry.key",a->entries[i].key,b->entries[i].key);
         RC_S("registry.name",a->entries[i].name_id,b->entries[i].name_id);
+        RC_S("registry.given",a->entries[i].given,b->entries[i].given);
+        const RegisteredSymbolBorrow *x=&a->entries[i].text_key,*y=&b->entries[i].text_key;
+        if(a->entries[i].name_id!=NAME_ID_NONE || b->entries[i].name_id!=NAME_ID_NONE ||
+           (x->hold.token!=0)!=(a->entries[i].key==SYMBOL_ID_NONE) ||
+           (y->hold.token!=0)!=(b->entries[i].key==SYMBOL_ID_NONE))return false;
+        RC_S("registry.text_token",x->hold.token,y->hold.token);
+        if(x->hold.token || y->hold.token) {
+            if(!a->text_keys||!b->text_keys||!x->hold.table||!y->hold.table||
+               !x->bytes||!y->bytes||x->length!=y->length)return false;
+            RC_F("registry.text_table",x->hold.table,y->hold.table);
+            RC_S("registry.text_hash",x->hash,y->hash);
+            if(!read->bytes(read->context,"registry.text",x->bytes,x->length,y->bytes,y->length))
+                return false;
+        }
         if(read->retained_atom) {
             if(!read->retained_atom(read->context,"registry.value",
                 CETTA_CHECKPOINT_REGISTRY_ATTACHMENT,
@@ -464,6 +486,8 @@ static bool prime_replay_compare_arena(const Arena *a,const Arena *b,
     RC_I("arena.older",CETTA_CHECKPOINT_ARENA,a->older_identity,b->older_identity);
     RC_S("arena.runtime_kind",a->runtime_kind,b->runtime_kind);
     RC_S("arena.scalar_cache",a->scalar_cache,b->scalar_cache);
+    RC_S("arena.own_symbols",a->own_symbols,b->own_symbols);
+    RC_S("arena.read_elsewhere",a->read_elsewhere,b->read_elsewhere);
 #define AP(f) RC_F("arena."#f,a->f,b->f)
     AP(persistent_bytes);AP(live_bytes);AP(external_bytes);AP(reserved_bytes);AP(spare_bytes);
     AP(block_count);AP(spare_block_count);AP(block_capacity);AP(block_growth);AP(reset_epoch);
@@ -682,6 +706,9 @@ static bool prime_replay_compare_prepared_cache(const PreparedPureProgramCache *
 #undef PR
         }
     }
+    if ((a->decline_slots != NULL) != (b->decline_slots != NULL)) return false;
+    RC_P("prepared.decline_slots",a->decline_slots,b->decline_slots);
+    if (!a->decline_slots) return true;
     for(size_t i=0u;i<PREPARED_PURE_DECLINE_SLOTS;i++) {
         const PreparedPureDeclineSlot *p=&a->decline_slots[i],*q=&b->decline_slots[i];
         RC_S("prepared.decline_index",i,i);RC_S("prepared.stamp",p->stamp,q->stamp);
@@ -711,7 +738,7 @@ static bool prime_replay_compare_driver(const PrimeEvalStackDriver *a,
     RC_P("driver.root_target",a->root_target,b->root_target);
     RC_P("driver.stream_pending",a->stream_pending,b->stream_pending);
 #define DD(f) RC_FIELDS("driver",a,b,f)
-    DD(task_ready);DD(raw_call_depth);DD(bind_depth);DD(poison_depth);DD(running_bind_task);
+    DD(task_ready);DD(raw_call_depth);DD(bind_depth);DD(poison_depth);DD(running_bind_task);DD(retain_bind_calls);
     DD(pure_authority);DD(running_task);DD(heap_phase);DD(collection_admitted);DD(failed);DD(capacity_blocked);
     DD(ownership_parked);DD(streaming);DD(answer_limit);DD(nested);DD(root_call_running);DD(frame_depth);
     DD(gc_survivor_floor_bytes);DD(continuation_generation);
@@ -753,6 +780,41 @@ static bool prime_replay_compare_history(const PrimeNativeHistory *a,const Prime
     return true;
 }
 
+/* The source atoms and the schema itself have already been compared.
+ * Every node must point back to the corresponding occurrence and to
+ * its own schema's support inventory. */
+static bool prime_replay_compare_pattern_plan(
+    const CettaOpenPatternPlan *x,const CettaOpenPatternPlan *y,
+    const Atom *p,const Atom *q,const VarId *left,const VarId *right,
+    const CettaCheckpointCompare *read) {
+    RC_P("selector_plan.node",x,y);
+    if(!x||!y)return !x&&!y;
+    if(!p||!q||x->source!=p||y->source!=q||x->kind!=p->kind||y->kind!=q->kind||
+        x->variable_ids!=left||y->variable_ids!=right||
+        x->child_count!=y->child_count||
+        x->child_count!=(p->kind==ATOM_EXPR?p->expr.len:0u)||
+        y->child_count!=(q->kind==ATOM_EXPR?q->expr.len:0u)||
+        (x->child_count&&(!x->children||!y->children||!p->expr.elems||!q->expr.elems))||
+        x->linear_program_len!=y->linear_program_len||
+        (x->linear_program_len&&(!x->linear_program||!y->linear_program)))return false;
+    RC_S("selector_plan.kind",x->kind,y->kind);
+    RC_S("selector_plan.variable_mask",x->variable_mask,y->variable_mask);
+    RC_S("selector_plan.repeated",x->repeated_variable_mask,y->repeated_variable_mask);
+    RC_S("selector_plan.arity",x->child_count,y->child_count);
+    RC_S("selector_plan.instructions",x->linear_program_len,y->linear_program_len);
+    RC_P("selector_plan.linear",x->linear_program,y->linear_program);
+    for(uint32_t i=0u;i<x->linear_program_len;i++) {
+        const CettaOpenPatternInstruction *u=&x->linear_program[i],*v=&y->linear_program[i];
+        RC_A("selector_plan.instruction",u->source,v->source);
+        RC_S("selector_plan.mask",u->variable_mask,v->variable_mask);
+        RC_S("selector_plan.span",u->subtree_span,v->subtree_span);
+    }
+    for(CettaExprIndex i=0u;i<x->child_count;i++)
+        if(!prime_replay_compare_pattern_plan(&x->children[i],&y->children[i],
+            p->expr.elems[i],q->expr.elems[i],left,right,read))return false;
+    return true;
+}
+
 static bool prime_replay_compare_selector(const EquationMatchDecisionCacheSlot *x,
     const EquationMatchDecisionCacheSlot *y,const CettaCheckpointCompare *read) {
     RC_P("selector_owner",x,y);
@@ -766,6 +828,7 @@ static bool prime_replay_compare_selector(const EquationMatchDecisionCacheSlot *
     RC_S("selector_owner.pattern_ready",x->pattern_arena_initialized,y->pattern_arena_initialized);
     RC_S("selector_owner.head",x->head,y->head);RC_S("selector_owner.mode",x->mode,y->mode);
     RC_S("selector_owner.rows",x->equation_count,y->equation_count);
+    RC_S("selector_owner.refinements",x->guard_refinement_count,y->guard_refinement_count);
     const SpaceEquationToken *p=&x->equation_projection,*q=&y->equation_projection;
     if(p->space!=q->space||p->projection_dependency!=q->projection_dependency)return false;
     RC_P("selector_owner.source",p->space,q->space);
@@ -784,7 +847,18 @@ static bool prime_replay_compare_selector(const EquationMatchDecisionCacheSlot *
         SP(equation);SP(match_pattern);SP(result_template);
         SP(refinement_fallback_pattern);SP(refinement_fallback_template);
 #undef SP
+        RC_S("selector_plan.consumed",s->consumed_guard_count,t->consumed_guard_count);
+        RC_S("selector_plan.shared",s->match_plan==s->refinement_fallback_plan,
+            t->match_plan==t->refinement_fallback_plan);
         if(!bindings_frame_schema_compare(s->frame_schema,t->frame_schema,read))return false;
+        const VarId *left=s->frame_schema && bindings_frame_schema_len(s->frame_schema)<=64u
+            ? bindings_frame_schema_source_ids(s->frame_schema) : NULL;
+        const VarId *right=t->frame_schema && bindings_frame_schema_len(t->frame_schema)<=64u
+            ? bindings_frame_schema_source_ids(t->frame_schema) : NULL;
+        if(!prime_replay_compare_pattern_plan(s->match_plan,t->match_plan,
+                s->match_pattern,t->match_pattern,left,right,read)||
+           !prime_replay_compare_pattern_plan(s->refinement_fallback_plan,t->refinement_fallback_plan,
+                s->refinement_fallback_pattern,t->refinement_fallback_pattern,left,right,read))return false;
     }
     return true;
 }
@@ -892,6 +966,33 @@ static bool prime_replay_compare_advice(const PrimeNativeAdvice *a,
     return !a&&!b;
 }
 
+/* A space retirement can invalidate both read sets concurrently.
+ * Take one consistent cut, then call the visitor outside the watch lock. */
+static bool prime_replay_compare_query_reads(const PrimeNativeControl *a,
+    const PrimeNativeControl *b,const CettaCheckpointCompare *read) {
+    SpaceReadToken small[16],*rows=small;
+    pthread_mutex_lock(&g_prime_query_watch_mutex);
+    size_t n=a->query_read_count,ac=a->query_read_capacity,bc=b->query_read_capacity;
+    bool ok=cetta_checkpoint_extent(a->query_reads,n,ac,b->query_reads,b->query_read_count,bc) &&
+        (!n || (a->query_watch_linked && b->query_watch_linked)) &&
+        n<=SIZE_MAX/2u/sizeof(*rows);
+    if(ok && n>sizeof(small)/sizeof(*small)/2u) {
+        rows=malloc(2u*n*sizeof(*rows));
+        ok=rows!=NULL;
+    }
+    if(ok && n) {
+        memcpy(rows,a->query_reads,n*sizeof(*rows));
+        memcpy(rows+n,b->query_reads,n*sizeof(*rows));
+    }
+    pthread_mutex_unlock(&g_prime_query_watch_mutex);
+    if(ok)ok=read->scalar(read->context,"control.query_count",n,n) &&
+        read->physical(read->context,"control.query_capacity",ac,bc);
+    for(size_t i=0u;ok&&i<n;i++)
+        ok=prime_replay_compare_read(rows[i],rows[n+i],read);
+    if(rows!=small)free(rows);
+    return ok;
+}
+
 static bool prime_replay_compare_control_fields_in(const PrimeNativeControl *a,
     const PrimeNativeControl *b,const CettaCheckpointCompare *read,
     SpaceCheckpointBudget *transaction,const AtomDeepCopySession *origin) {
@@ -921,7 +1022,13 @@ static bool prime_replay_compare_control_fields_in(const PrimeNativeControl *a,
     CC(frame_sequence);CC(open_source_frames);CC(active_allowance);CC(active_spent);
     CC(key_generation);CC(active_scoring);CC(pure_authority);CC(worker_execution);
     CC(effect_pending);CC(need_pending);CC(open_frames);CC(failed);CC(invalidated);
-    CC(reclaims_frames);
+    CC(reclaims_frames);CC(collects);CC(collect_consulted);CC(receipts_started);
+    CC(force_service_enabled);CC(force_service_retiring);CC(force_service_slice);
+    CC(force_service_visits);CC(force_service_administration);CC(force_service_park_reservations);
+    RC_S("control.force_scope_epoch",atomic_load_explicit(&a->force_scope_epoch,memory_order_acquire),
+        atomic_load_explicit(&b->force_scope_epoch,memory_order_acquire));
+    RC_F("control.lifetime",a->lifetime_id,b->lifetime_id);
+    RC_F("control.root_lifetime",a->root_lifetime_id,b->root_lifetime_id);
     CC(completion);CC(owned_arena);CC(resource_pending);CC(cost_enabled);
     CC(breakpoint_hit);CC(breakpoint_incomplete);CC(breakpoint_operation);CC(breakpoint_checks);
     CC(breakpoint_resource_commit);
@@ -982,15 +1089,10 @@ static bool prime_replay_compare_control_fields_in(const PrimeNativeControl *a,
     RC_F("frame_index.storage",(uintptr_t)a->frame_index,(uintptr_t)b->frame_index);
     if(!cetta_checkpoint_extent(a->changed_frames,a->changed_count,a->changed_capacity,
         b->changed_frames,b->changed_count,b->changed_capacity)||
-        !cetta_checkpoint_extent(a->query_reads,a->query_read_count,a->query_read_capacity,
-        b->query_reads,b->query_read_count,b->query_read_capacity))return false;
+        !prime_replay_compare_query_reads(a,b,read))return false;
     RC_S("control.changed_count",a->changed_count,b->changed_count);
     RC_F("control.changed_capacity",a->changed_capacity,b->changed_capacity);
     for(size_t i=0u;i<a->changed_count;i++)RC_P("control.changed_frame",a->changed_frames[i],b->changed_frames[i]);
-    RC_S("control.query_count",a->query_read_count,b->query_read_count);
-    RC_F("control.query_capacity",a->query_read_capacity,b->query_read_capacity);
-    for(size_t i=0u;i<a->query_read_count;i++)
-        if(!prime_replay_compare_read(a->query_reads[i],b->query_reads[i],read))return false;
     if(a->output.len!=b->output.len||a->published>a->output.len||b->published>b->output.len||
         a->delivered_count>a->output.len||b->delivered_count>b->output.len||
         (a->delivered_capacity&&!a->delivered)||(b->delivered_capacity&&!b->delivered))return false;

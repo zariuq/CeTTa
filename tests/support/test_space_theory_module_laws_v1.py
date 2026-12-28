@@ -419,6 +419,33 @@ def test_removal_and_cycles(cetta: Path, work: Path):
     check_eq("cycle PeTTa rc", (rc, err), (0, ""))
     check_eq("cycle PeTTa loads both", lines[-4:], ["a-ok", "b-ok", "(1)", "(2)"])
 
+    # A linked back edge to &self succeeds without exposing the half-loaded
+    # module. Asking for an actual handle or a link into a different space
+    # still requires a completed module, and a missing source still raises.
+    guarded = {
+        "main.metta": (
+            "!(import! &self na)\n"
+            "!(collapse (match &self (after $x) $x))\n"
+        ),
+        "na.metta": "(during private)\n!(import! &self nb)\n(after ok)\n",
+        "nb.metta": (
+            "!(println! (catch (import! &fresh ./na.metta)))\n"
+            "!(bind! &other (new-space))\n"
+            "!(println! (catch (import! &other ./na.metta)))\n"
+            "!(println! (catch (import! &self ./absent.metta)))\n"
+            "!(println! (catch (import! &self ./na.metta)))\n"
+            "!(println! (collapse (match &self (during $x) $x)))\n"
+        ),
+    }
+    rc, lines, err = run_metta(cetta, work, guarded, ["--lang", "petta", "--petta-linked-import"])
+    check_eq("cycle PeTTa-linked rc", (rc, err), (0, ""))
+    check_eq("cycle PeTTa-linked boundaries", lines, [
+        '(Error (import! &fresh ./na.metta) (ModuleImportCycle "na.metta"))',
+        '(Error (import! &other ./na.metta) (ModuleImportCycle "na.metta"))',
+        "(Error (existence_error source_sink ./absent.metta) (context import! ./absent.metta))",
+        "true", "()", "true", "(ok)",
+    ])
+
 
 def test_equations_across_modules(cetta: Path, work: Path):
     # 3-module chain joining classes, composing preferences, cross-module head

@@ -1,4 +1,4 @@
-(store set)
+(space set)
 (prefix "scoped_")
 (signature
   (ctor Box 1 :sort Expr :fields (Expr) :abs)

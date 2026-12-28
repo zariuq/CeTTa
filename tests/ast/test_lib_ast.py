@@ -373,9 +373,6 @@ SUITE_BODY = r'''
       (ast-test:check "abt_sig_non_expr_fields" (is-fault $f-fields-int))
       (ast-test:check "abt_sig_bad_lang" (is-fault $f-lang)))))
 
-(= (ast-test:lines LNil) "")
-(= (ast-test:lines (LCons $form $forms))
-   (let* (($line (repr $form)) ($rest (ast-test:lines $forms))) (format-args "{}\n{}" ($line $rest))))
 !(let* (($prog (ast:tcalc-program-forms
                  (LCons (step one) LNil)
                  (LCons (tcrule inc
@@ -384,7 +381,8 @@ SUITE_BODY = r'''
                           (LCons (make (done (var 0))) LNil))))
                         LNil)
                  (LCons (num 3) (LCons (num 9) LNil))))
-        ($text (ast-test:lines (ast:tuple->list $prog)))
+        ($items (ast:tuple->list $prog))
+        ($text (str:join "\n" (ast:list->tuple (ast:repr-lines $items))))
         ($res (tcalc:outcomes $text "")))
    (ast-test:check "tcalc_direct_forms"
      (== (index-atom $res 1) (outcome (done 3) (num 9)))))
@@ -402,7 +400,7 @@ SUITE_BODY = r'''
    (let $chk (index-atom $rf 3)
      (let $cmp (index-atom $chk 1)
        (ast-test:check "tcalc_rule_literal_lt_inert"
-         (and (== (size-atom $rf) 5)
+         (and (and (== (size-atom $rf) 5) (== (index-atom $rf 0) transform))
            (and (== (index-atom $chk 0) check)
                 (check-inert-lt $cmp)))))))
 !(ast-test:check "tcalc_rule_malformed" (is-fault (ast:tcalc-rule-form (not-a-rule foo))))

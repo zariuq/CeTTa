@@ -27,3 +27,13 @@ true
 "KEPT LEFT"
 "KEPT RIGHT"
 1
+true
+true
+true
+(hit hit)
+true
+(hit hit)
+true
+((later-fact other))
+false
+91

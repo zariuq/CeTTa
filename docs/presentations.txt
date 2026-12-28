@@ -327,4 +327,7 @@ The atoms view can be read with --syntax atoms. A variable records its
 spelling and its zero-based first-occurrence ordinal in the statement.
 Execution is marked by an outer (run ...). A module source is not an
 image of the heap; resource handles are not restored by reading text.
+A zero character inside a string is written \x00 in this view, which
+--syntax atoms does not read; the other presentations have no spelling
+for such a string and refuse the document.
 See docs/relay.txt for the programming interface.

@@ -99,6 +99,9 @@ static PrimeNativeControl *prime_native_parallel_claim_owner(PrimeNativeControl 
 
 typedef struct {
     CettaLibraryContext *library;
+    /* Borrowed only for a joined wave. A retained child can outlive
+     * the import that lent its parent a private view. */
+    const CettaImportAlias *import_aliases;
     bool coordinator;
     bool descendants;
     uint32_t descendant_workers;
@@ -711,6 +714,7 @@ static bool prime_native_parallel_prepare(PrimeNativeControl *owner,
     }
     child->pure_authority = owner->pure_authority || work->scoring || task->pure_authority;
     child->parallel_owner = parallel;
+    child->root_lifetime_id = owner->root_lifetime_id;
     PrimeNativeWork *root = cetta_continuation_hub_at(&child->hub, 0u)->payload;
     /* The child is a new control. Its root task must keep the publication
      * overlay the parent work already carries; a null TLS at prepare time
@@ -1389,10 +1393,17 @@ static inline __attribute__((always_inline)) bool prime_native_resource_match_ta
 }
 
 
+static inline void prime_native_restore_imports(const CettaImportAlias **previous) {
+    g_cetta_import_aliases = *previous;
+}
+
 static inline __attribute__((always_inline)) bool prime_native_parallel_task_kernel(
     CettaParallelWorker *worker, void *raw, void *context, bool receipts) {
     PrimeNativeParallel *parallel = raw;
     PrimeNativeParallelRun *run = context;
+    __attribute__((cleanup(prime_native_restore_imports)))
+    const CettaImportAlias *previous_imports = g_cetta_import_aliases;
+    g_cetta_import_aliases = run->import_aliases;
     if(parallel->resource_provider)
         return prime_native_resource_match_task_kernel(worker,parallel,run,receipts);
     if (parallel->execution.profile != PRIME_NATIVE_EXECUTION_NONE)
@@ -1696,14 +1707,30 @@ static inline __attribute__((always_inline)) bool prime_native_parallel_publish_
     /* Ordinary source borrowing also retains the library service context.
      * Only that context's exact checker space has a known external owner.
      * Keep every read token; unrelated dependencies remain pending refusals. */
-    if (parallel->borrowed_source.root.space) {
+    if (parallel->borrowed_source.root.space &&
+        (parallel->child->query_watch_linked || parallel->child->query_read_count)) {
+        pthread_mutex_lock(&g_prime_query_watch_mutex);
+        bool borrowed_ok = true;
         for (size_t i=0u;i<parallel->child->query_read_count;i++)
             if (!prime_native_parallel_borrowed_query_current(
                     parallel,parallel->child->query_reads[i])) {
-                owner->driver.capacity_blocked=true;return false;
+                borrowed_ok = false;
+                break;
             }
+        pthread_mutex_unlock(&g_prime_query_watch_mutex);
+        if (!borrowed_ok) {
+            owner->driver.capacity_blocked=true;return false;
+        }
     }
-    if (parallel->child->query_read_count) {
+    bool child_has_reads = false;
+    if (parallel->child->query_watch_linked) {
+        pthread_mutex_lock(&g_prime_query_watch_mutex);
+        child_has_reads = parallel->child->query_read_count > 0u;
+        pthread_mutex_unlock(&g_prime_query_watch_mutex);
+    } else {
+        child_has_reads = parallel->child->query_read_count > 0u;
+    }
+    if (child_has_reads) {
         /* Owned executor resources need the child retained with the token.
          * The borrowed checker instead lives in the enclosing library owner. */
         if (!parallel->borrowed_source.root.space &&
@@ -1712,11 +1739,8 @@ static inline __attribute__((always_inline)) bool prime_native_parallel_publish_
                 prime_native_parallel_owner_storage)) {
             owner->driver.capacity_blocked=true;return false;
         }
-        for (size_t i=0u;i<parallel->child->query_read_count;i++)
-            if (!prime_native_control_record_query_read(owner,parallel->child->query_reads[i])) {
-                if (!owner->invalidated) owner->driver.capacity_blocked=true;
-                return false;
-            }
+        if (!prime_native_control_forward_query_reads(owner, parallel->child))
+            return false;
     }
     while (parallel->forwarded < parallel->child->published) {
         Outcome *item = &parallel->child->output.items[parallel->forwarded];
@@ -2136,6 +2160,7 @@ static void prime_native_parallel_single(PrimeNativeControl *owner,
     owner->active_spent=0u;
     if (!work->prepared_publication) {
         PrimeNativeParallelRun run={.library=g_library_context,.coordinator=true,
+            .import_aliases=g_cetta_import_aliases,
             .receipts=owner->policy.receipts,.descendants=descendant_grant!=0u,
             .descendant_workers=owner->policy.workers?owner->policy.workers:eval_current_num_threads(),
             .descendant_quantum=owner->policy.worker_quantum};
@@ -2178,7 +2203,8 @@ static uint64_t prime_native_parallel_execute(PrimeNativeControl *owner,
         return refill_spent;
     bool metered = cetta_native_cost_account_scope() != NULL;
     CettaNativeCostLedger **slices = metered ? cetta_malloc(count*sizeof(*slices)) : NULL;
-    PrimeNativeParallelRun run = {.library = g_library_context, .receipts = owner->policy.receipts};
+    PrimeNativeParallelRun run = {.library = g_library_context, .import_aliases = g_cetta_import_aliases,
+                                  .receipts = owner->policy.receipts};
     CettaParallelTaskFn task = prime_native_parallel_task_select(owner);
     CettaParallelExecutor executor;
     CettaParallelExecutorConfig config = {

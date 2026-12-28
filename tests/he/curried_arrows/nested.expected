@@ -1,0 +1,8 @@
+[(15)]
+[(((MyFn3 Number) Number Number) Number)]
+[((Error (((h 1) 2) "bad") (BadArgType 1 Number String)) (Error (add3 10 2 "bad") (BadArgType 3 Number String)))]
+[((held 10 (tick)))]
+[()]
+[(((More Number) Number) (-> Number Number))]
+[((Error ((f 1) "bad") (BadArgType 1 Number String)) (Error (add3 1 "bad") (BadArgType 2 Number String)))]
+[((Callable Number))]

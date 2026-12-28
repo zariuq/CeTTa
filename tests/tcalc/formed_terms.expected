@@ -22,4 +22,4 @@
 (evidence 1 mark (parents))
 (evidence 2 some (parents 1))
 (queried holds answered)
-(queried holds incomplete)
+(queried holds refused)

@@ -4,4 +4,4 @@
 (step every)
 (p z)
 (next z (s z)) (next (s z) (s (s z)))
-(rule grow (read (p $x) (next $x $y)) (absent (p $y)) (make (p $y)))
+(transform grow (read (p $x) (next $x $y)) (absent (p $y)) (make (p $y)))

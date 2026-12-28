@@ -85,7 +85,7 @@ static void find_marks(void) {
     for (size_t i = 0; i < 3; i++)
         unicode_v1_property("General_Category", categories[i], &marks[i]);
 }
-static unsigned width(uint32_t c) {
+unsigned pl_character_width(uint32_t c) {
     static pthread_once_t found = PTHREAD_ONCE_INIT;
     if (c < 0x300)
         return c >= ' ' && (c < 0x7f || c >= 0xa0);
@@ -136,7 +136,7 @@ uint64_t pl_next_column(uint64_t column, uint8_t *escape, uint32_t c) {
     case '\r': return 0;
     case '\b': return column - (column > 0);
     case '\t': return (column | 7) + 1;
-    default: return column + width(c);
+    default: return column + pl_character_width(c);
     }
 }
 void pl_count_character(PlPosition *at, uint32_t c) {

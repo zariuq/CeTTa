@@ -12,3 +12,5 @@
 (= (first-of $k) (once (hyperpose ((loop 0) $k))))
 !(println! (in-a-body (first-of 7)))
 !(println! (bound-there (let $v (first-of $x) (progn (= $x 8) $v))))
+; The winning branch may have a race of its own.
+!(println! (once (hyperpose ((hyperpose ((loop 0) nested)) (empty)))))

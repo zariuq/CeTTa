@@ -79,3 +79,17 @@
    (let $_ (#< $x 3) (case $key ($arm ($z other)))))
 !(delayed-arm (a) (quote ((cons a ()) first)))
 !(delayed-arm (quote (cons a ())) (quote ((cons a ()) first)))
+
+; Closed patterns retain their list meaning inside prepared calls.
+(= (closed-list $v) (case $v (((cons (F a) ()) yes) ($_ no))))
+(= (nested-list $v) (case $v (((box (cons (F a) ())) yes) ($_ no))))
+(= (bound-list $v) (let (cons (F a) ()) $v yes))
+(= (headed-list (cons (F a) ())) yes)
+!(closed-list ((F a)))
+!(closed-list (quote (cons (F a) ())))
+!(nested-list (box ((F a))))
+!(nested-list (quote (box (cons (F a) ()))))
+!(collapse (bound-list ((F a))))
+!(collapse (bound-list (quote (cons (F a) ()))))
+!(collapse (headed-list ((F a))))
+!(collapse (headed-list (quote (cons (F a) ()))))

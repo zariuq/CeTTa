@@ -5,6 +5,6 @@
 ; reported through it.
 (x)
 (p)
-(rule a (take (x)) (make (y)))
-(rule b (take (p)) (make (q)))
-(rule c (take (y) (q)) (make (x) (q)))
+(transform a (take (x)) (make (y)))
+(transform b (take (p)) (make (q)))
+(transform c (take (y) (q)) (make (x) (q)))

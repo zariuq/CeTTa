@@ -52,3 +52,18 @@
 !(match &self (fact c 3) yes)
 !(remove-atom &self $anything)
 !(match &self (fact c 3) yes)
+
+;; HE removes one same-spelling copy. A different variable and a fresh
+;; variable opened by a call leave the sole variant in place.
+!(bind! &open-rows (new-space))
+!(add-atom &open-rows (copy $x $x))
+!(remove-atom &open-rows (copy $y $y))
+!(match &open-rows (copy 1 1) present)
+!(add-atom &open-rows (copy $x $x))
+!(remove-atom &open-rows (copy $x $x))
+!(match &open-rows (copy 1 1) survivor)
+(= (fresh-copy) (copy $x $x))
+!(let $t (fresh-copy) (remove-atom &open-rows $t))
+!(match &open-rows (copy 1 1) private)
+!(remove-atom &open-rows (copy $x $x))
+!(match &open-rows (copy 1 1) gone)

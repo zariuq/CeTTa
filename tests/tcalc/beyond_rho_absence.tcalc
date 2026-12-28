@@ -6,5 +6,5 @@
 (step one)
 (req)
 (go)
-(rule serve (take (req)) (absent (busy)) (make (served)))
-(rule block (take (go)) (make (busy)))
+(transform serve (take (req)) (absent (busy)) (make (served)))
+(transform block (take (go)) (make (busy)))

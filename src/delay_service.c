@@ -404,9 +404,24 @@ bool cetta_delay_bound(CettaDelayService *service, uint32_t trail_mark,
     if (service->owner && service->owner_ops.watches(service->owner, var) &&
         !service->owner_ops.bound(service->owner, trail_mark, var))
         return false;
+    return cetta_delay_notify(service, trail_mark, var, NULL, NULL);
+}
+
+bool cetta_delay_notify(CettaDelayService *service, uint32_t trail_mark, VarId var,
+                        CettaDelaySelect select, void *context) {
+    if (!service || !service->suspended)
+        return true;
     uint32_t count = 0u;
     if (!delay_gather(service, var, &count))
         return false;
+    if (select && count) {
+        uint32_t *items = service->queue + service->queue_len;
+        uint32_t used = 0u;
+        for (uint32_t i = 0u; i < count; ++i)
+            if (select(context, &service->goals[items[i]].goal))
+                items[used++] = items[i];
+        count = used;
+    }
     if (!count)
         return true;
     /* Remove a batch in index order, newest first. Rolling it back

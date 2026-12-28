@@ -6,6 +6,7 @@
 #include "grounded.h"
 #include "he_typing.h"
 #include "library.h"
+#include "space_look.h"
 #include "parser.h"
 #include "parallel_executor.h"
 #include "shared_transition.h"
@@ -1380,6 +1381,62 @@ static void test_type_call_facts(Arena *arena) {
     assert(petta_type_call_argument(&wide, 64u, false).demand == PETTA_TYPE_TRANSLATE);
     assert(petta_type_call_argument(&wide, 65u, false).demand == PETTA_TYPE_RAW);
     puts("PASS: compiled PeTTa signature facts preserve fresh sharing, owners, overlays and retired activations");
+}
+
+static void test_table_sources(void) {
+    CettaLibraryContext *ctx = malloc(sizeof(*ctx));
+    assert(ctx);
+    cetta_library_context_init_for_language_profile(ctx, CETTA_LANGUAGE_PETTA, NULL);
+    SymbolId head = symbol_intern_cstr(g_symbols, "table-source");
+    CettaPettaRelationKey *keys = malloc(3u * sizeof(*keys));
+    assert(keys);
+    keys[0] = keys[2] = (CettaPettaRelationKey){head, 3u};
+    keys[1] = (CettaPettaRelationKey){head, 1u};
+    assert(!cetta_library_petta_tabled_relation_contains(ctx, head, 3u));
+    cetta_library_petta_prolog_tables(ctx, keys, 3u);
+    assert(cetta_library_petta_tabled_relation_contains(ctx, head, 3u));
+    assert(cetta_library_petta_tabled_relation_contains(ctx, head, 1u));
+    assert(!cetta_library_petta_tabled_relation_contains(ctx, head, 2u));
+    uint64_t before = cetta_library_petta_admission_revision(ctx);
+    keys = malloc(2u * sizeof(*keys));
+    assert(keys);
+    keys[0] = (CettaPettaRelationKey){head, 1u};
+    keys[1] = (CettaPettaRelationKey){head, 3u};
+    cetta_library_petta_prolog_tables(ctx, keys, 2u);
+    assert(cetta_library_petta_admission_revision(ctx) == before);
+    assert(cetta_library_petta_tabled_relation_set(ctx, head, 1u, true));
+    before = cetta_library_petta_admission_revision(ctx);
+    cetta_library_petta_prolog_tables(ctx, NULL, 0u);
+    assert(cetta_library_petta_admission_revision(ctx) != before);
+    assert(cetta_library_petta_tabled_relation_contains(ctx, head, 1u));
+    assert(!cetta_library_petta_tabled_relation_contains(ctx, head, 3u));
+    cetta_library_context_free(ctx);
+    free(ctx);
+    puts("PASS: Prolog and local table declarations keep their own arities and revisions");
+}
+
+static void test_look_storage(void) {
+    CettaLook look = {0};
+    CettaStorageCensus c = {0};
+    int names[12] = {0};
+    space_look_storage_census(&look, &c);
+    assert(c.bytes == 0);
+    space_look_read(&look);
+    for (size_t n = 0u; n < 12u; ++n)
+        space_look_ask_name(&names[n], g_builtin_syms.match);
+    space_look_rest(&look);
+    space_look_storage_census(&look, &c);
+    size_t bytes = c.bytes;
+    assert(look.slots && bytes > look.slots * sizeof(*look.by_space));
+    space_look_storage_census(&look, &c);
+    assert(c.bytes == bytes && !c.incomplete);
+    cetta_storage_census_free(&c);
+    space_look_end(&look);
+    c = (CettaStorageCensus){0};
+    space_look_storage_census(&look, &c);
+    assert(c.bytes == 0 && !c.incomplete);
+    cetta_storage_census_free(&c);
+    puts("PASS: retained space questions are counted once and released together");
 }
 
 static void test_library_context_initialization(void) {
@@ -5578,10 +5635,31 @@ static void test_constructor_slot_frame_plans(
     const PettaPlanNode *deep_plan =
         petta_program_plan_current(program, deep_data);
     assert(deep_plan);
+    /* A large closed constructor is one piece of data. Every head that
+     * could become callable is recorded once, however often it occurs. */
+    assert(petta_program_constant_is_whole(program, deep_data));
+    assert(petta_program_constant_is_data(program, deep_data));
+    assert(deep_plan->role == PETTA_PLAN_DATA);
+    assert(deep_plan->computation.control.operation == CETTA_CONTROL_CONSTRUCT);
+    assert(deep_plan->output == PETTA_PLAN_OUTPUT_VALUE);
     assert(!deep_plan->contains_call);
-    const PettaPlanNode *deep_cursor = deep_plan;
+    assert(deep_plan->child_count == 0u && !deep_plan->children);
+    assert(deep_plan->data_names && deep_plan->data_names->count == 1u);
+    assert(petta_data_names_have(
+        deep_plan->data_names, atom_symbol_current_id(deep_plan_head)));
+    assert(!petta_data_names_have(
+        deep_plan->data_names, atom_symbol_current_id(deep_plan_leaf)));
+
+    /* A variable at the bottom needs its slot through every level. */
+    Atom *deep_open = test_nest_unary(
+        persistent, deep_plan_head, parse_one(persistent, "$deep-leaf"), 4096u);
+    assert(!petta_program_constant_is_whole(program, deep_open));
+    const PettaPlanNode *deep_cursor =
+        petta_program_plan_current(program, deep_open);
+    assert(deep_cursor && !deep_cursor->contains_call);
     for (size_t depth = 0u; depth < 4096u; depth++) {
         assert(deep_cursor->role == PETTA_PLAN_DATA);
+        assert(!deep_cursor->data_names);
         assert(deep_cursor->child_count == 2u);
         assert(deep_cursor->children);
         assert(deep_cursor->children[0u].role == PETTA_PLAN_VALUE);
@@ -5592,6 +5670,15 @@ static void test_constructor_slot_frame_plans(
 
     Atom *pure_grounded = parse_one(
         persistent, "(+ 1 2)");
+    /* Groundness alone cannot hide a computation below the constructors. */
+    Atom *deep_call = test_nest_unary(
+        persistent, deep_plan_head, pure_grounded, 4096u);
+    assert(petta_program_constant_is_whole(program, deep_call));
+    assert(!petta_program_constant_is_data(program, deep_call));
+    const PettaPlanNode *deep_call_plan =
+        petta_program_plan_current(program, deep_call);
+    assert(deep_call_plan && deep_call_plan->contains_call);
+    assert(!deep_call_plan->data_names && deep_call_plan->child_count == 2u);
     const PettaPlanNode *pure_grounded_plan =
         petta_program_plan_current(program, pure_grounded);
     assert(pure_grounded_plan);
@@ -8218,7 +8305,7 @@ static void test_typed_data_purity_boundary(
         "     (id $left)))");
     add_compiled_program_equation(
         program, &typed_space, persistent,
-        "(= (let-star-pattern-is-data $x)"
+        "(= (effectful-let-star-pattern $state $x)"
         "   (let* (((change-state! $state $value)"
         "            (pair inert $x)))"
         "     ok))");
@@ -8240,10 +8327,11 @@ static void test_typed_data_purity_boundary(
     assert(petta_program_relation_table_safe(
         program, &typed_space,
         symbol_intern_cstr(g_symbols, "safe-let-star"), 1u));
-    assert(petta_program_relation_table_safe(
+    /* A call in the pattern runs, too. */
+    assert(!petta_program_relation_table_safe(
         program, &typed_space,
         symbol_intern_cstr(
-            g_symbols, "let-star-pattern-is-data"), 1u));
+            g_symbols, "effectful-let-star-pattern"), 2u));
     assert(!petta_program_relation_table_safe(
         program, &typed_space,
         symbol_intern_cstr(g_symbols, "effectful-let-star"), 2u));
@@ -12826,13 +12914,19 @@ static void test_owned_continuation_transfer(
         assert(restore_relational_continuation(&target, &image) == CETTA_CONTINUATION_UNSUPPORTED);
         if (budget == 0u) {
             petta_machine_destroy(&target);
-            target_host.empty_symbol_is_no_result = true;
-            assert(petta_machine_init(&target, space, answers, query, NULL, &target_host));
-            assert(petta_machine_transfer_continuation(&target, &source, &image) ==
-                CETTA_CONTINUATION_UNSUPPORTED);
-            assert(image.payload == original_payload);
-            petta_machine_destroy(&target);
-            target_host.empty_symbol_is_no_result = false;
+            PettaMachineHost changed[] = {target_host, target_host, target_host, target_host, target_host};
+            changed[0].empty_symbol_is_no_result = true;
+            changed[1].case_switches_on_empty = true;
+            changed[2].unmatched_call_is_value = true;
+            changed[3].pattern_variables_visible = true;
+            changed[4].once_observes_firing = true;
+            for (size_t i = 0u; i < sizeof(changed) / sizeof(*changed); ++i) {
+                assert(petta_machine_init(&target, space, answers, query, NULL, &changed[i]));
+                assert(petta_machine_transfer_continuation(&target, &source, &image) ==
+                    CETTA_CONTINUATION_UNSUPPORTED);
+                assert(image.payload == original_payload);
+                petta_machine_destroy(&target);
+            }
             target_host.project_environment = NULL;
             assert(petta_machine_init(&target, space, answers, query, NULL, &target_host));
             assert(petta_machine_transfer_continuation(&target, &source, &image) ==
@@ -14699,6 +14793,7 @@ static void test_sequence_projection_views(Arena *arena) {
  * violates the producer protocol. Budget suspension retains that same entry. */
 typedef struct {
     unsigned mode, attempts, effects, host_evaluations;
+    Space *root;
     CettaOpenEquationCursor *cursor;
     const CettaOpenEquationProgram *program;
     CettaOpenEquationRead read;
@@ -14742,10 +14837,12 @@ static bool test_service_admit(void *opaque, Space *root, Space *target,
     return test_service_effect(opaque, target, arena, result);
 }
 
-static bool test_service_state(void *opaque, Space *root, Arena *arena,
-                                 Atom *call, Atom **result) {
-    (void)call;
-    return test_service_effect(opaque, root, arena, result);
+static bool test_service_state(void *opaque, Arena *arena, const Atom *name,
+                               Atom *value, Atom **result) {
+    (void)name;
+    (void)value;
+    return test_service_effect(opaque, ((ServiceReturnFixture *)opaque)->root,
+                               arena, result);
 }
 
 static bool test_service_ordinary_admit(void *opaque, Space *space,
@@ -14812,7 +14909,7 @@ static void test_entered_service_returns(TermUniverse *universe, Arena *arena) {
                 Arena answers;
                 arena_init(&answers);
                 ServiceReturnFixture fixture = {
-                    .mode = mode, .program = compiled,
+                    .mode = mode, .root = &space, .program = compiled,
                     .read = cetta_open_equation_program_read(compiled),
                 };
                 CettaOpenEquationRuntime runtime = {
@@ -16119,8 +16216,14 @@ int main(int argc, char **argv) {
     if (source_only || safety_only || revision_only)
         goto release_owners;
     test_resume_contract(&universe, &answers);
-    if (resume_only)
+    test_table_sources();
+    test_look_storage();
+    if (resume_only) {
+        space_init_with_universe(&space, &universe);
+        test_owned_continuation_transfer(&space, &persistent, &answers);
+        space_free(&space);
         goto release_owners;
+    }
     test_transient_value_plan_lifetime();
     test_transient_plan_keys_own_their_storage();
     test_type_policy_component(&answers);

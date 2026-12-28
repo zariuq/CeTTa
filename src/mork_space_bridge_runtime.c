@@ -120,6 +120,7 @@ extern CettaMorkStatus mork_space_clear(CettaMorkSpaceHandle *space);
 extern CettaMorkStatus mork_space_add_sexpr(CettaMorkSpaceHandle *space,
                                             const uint8_t *text,
                                             size_t len);
+extern CettaMorkStatus mork_check_symbol_text(const uint8_t *entry, size_t len);
 extern CettaMorkBuffer mork_space_normalize_expr_packet(
     CettaMorkSpaceHandle *space,
     const uint8_t *packet,
@@ -513,6 +514,12 @@ bool cetta_mork_bridge_space_add_sexpr(CettaMorkSpaceHandle *space,
                                     mork_space_add_sexpr(space, text, len),
                                     out_added,
                                     bridge_free_bytes);
+}
+
+bool cetta_mork_bridge_check_symbol_text(const uint8_t *entry, size_t len,
+                                         bool *matches) {
+    return bridge_take_status_bool("mork_check_symbol_text failed: ",
+        mork_check_symbol_text(entry, len), matches, bridge_free_bytes);
 }
 
 bool cetta_mork_bridge_space_normalize_expr_packet(
@@ -2270,6 +2277,7 @@ typedef struct CettaMorkBridgeApi {
     CettaMorkStatus (*space_add_sexpr)(CettaMorkSpaceHandle *space,
                                        const uint8_t *text,
                                        size_t len);
+    CettaMorkStatus (*check_symbol_text)(const uint8_t *entry, size_t len);
     CettaMorkBuffer (*space_normalize_expr_packet)(
         CettaMorkSpaceHandle *space,
         const uint8_t *packet,
@@ -2684,6 +2692,8 @@ static bool bridge_load_api(void) {
     bridge_resolve_symbol_optional(
         (void **)&g_mork_bridge_api.space_dump_contextual_exact_rows,
         "mork_space_dump_contextual_exact_rows");
+    bridge_resolve_symbol_optional(
+        (void **)&g_mork_bridge_api.check_symbol_text, "mork_check_symbol_text");
     bridge_resolve_symbol_optional(
         (void **)&g_mork_bridge_api.space_normalize_expr_packet,
         "mork_space_normalize_expr_packet");
@@ -3113,6 +3123,14 @@ bool cetta_mork_bridge_space_add_sexpr(CettaMorkSpaceHandle *space,
                                     g_mork_bridge_api.space_add_sexpr(space, text, len),
                                     out_added,
                                     bridge_free_bytes);
+}
+
+bool cetta_mork_bridge_check_symbol_text(const uint8_t *entry, size_t len,
+                                         bool *matches) {
+    if (!bridge_load_api() || !g_mork_bridge_api.check_symbol_text)
+        return false;
+    return bridge_take_status_bool("mork_check_symbol_text failed: ",
+        g_mork_bridge_api.check_symbol_text(entry, len), matches, bridge_free_bytes);
 }
 
 bool cetta_mork_bridge_space_normalize_expr_packet(

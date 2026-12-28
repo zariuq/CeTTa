@@ -28,13 +28,15 @@
  *   (tcalc:line SESSION LABEL)                   (line LABEL STATEMENT), or none for it
  *   (tcalc:ask SESSION TABLE QUESTION)           (asked VERDICT (terms TABLE FIRST ENTRY ...)
  *                                                ANSWER ...), values as entries
+ *   (tcalc:refusals SESSION TABLE QUESTION)      (refusals VERDICT (terms TABLE FIRST ENTRY ...)
+ *                                                QUESTION ...), what is refused on the way
  *   (tcalc:fire SESSION TABLE COMMAND)           the same for a command: (fired ...)
  *   (tcalc:command SESSION FORM)                 (ANSWER ...) of a question or a command
  *   (tcalc:facts SESSION)                        (ATOM ...), the store
  *
- * PROGRAM is an expression of the program's forms as a .tcalc file writes them,
- * ((step one) (token 1) (rule a ...)), so a program is MeTTa data that MeTTa
- * can build and take apart.  PROFILE is a string of axis settings, "" for none.
+ * PROGRAM is a sectioned (tcalc ...) expression or a sequence of forms
+ * such as ((step one) (token 1) (transform a ...)). MeTTa can build and take
+ * apart either. PROFILE is a string of axis settings, "" for none.
  * A variable in an atom is an unknown of the state; an unknown in an answer is
  * the variable $uN.  A refusal is an Error holding the runner's message.
  *
@@ -45,6 +47,7 @@
 #include "tcalc_cetta_module.h"
 #include "native/regular_token_compiler_v1.h"
 #include "tcalc_binder.h"
+#include "tcalc_stable_form.h"
 #include "tcalc_cli.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
@@ -157,13 +160,15 @@ static char *written_text(FILE *f, char **text, const char *fault, char *error, 
     return NULL;
 }
 
-/* Text the runner reads: each item of an expression on a line of its own,
- * each written as (put ITEM) when `state`. */
+/* Keep a sectioned program together. A state always supplies individual
+ * atoms, even if the first is named tcalc. */
 static char *lines_of(Atom *items, bool state, size_t *length, char *error, size_t capacity) {
     char *buf = NULL;
     *length = 0;
     FILE *f = tc_text_open(&buf, length);
     if (!f) { snprintf(error, capacity, "out of memory"); return NULL; }
+    if (!state && items->expr.len && atom_is_symbol(items->expr.elems[0], "tcalc"))
+        return written_text(f, &buf, print_form(items, f), error, capacity);
     const char *fault = NULL;
     for (CettaExprLen i = 0; !fault && i < items->expr.len; i++) {
         if (state) fputs("(put ", f);
@@ -569,7 +574,7 @@ static char *load_text(const char *path, char *message, size_t message_size) {
  *     graph for exact cycle detection, and a linear bottom-up semiring pass
  *     computes exact MeTTa answer multiplicities while keeping tabling speed.
  *   - Presence-only (set store, e.g. inside `unique`): runs under
- *     `(store set) (step every)` directly without derivation counting so
+ *     `(space set) (step every)` directly without derivation counting so
  *     cyclic relations terminate and deduplicate.
  *
  * Every compiled entry is cached per (space, entry_head, presence_only) under
@@ -1297,10 +1302,8 @@ static Atom *tcalc_tc_to_atom(const TcTerms *terms, TcTerm bool_sym,
     case TC_INTEGER:
         return atom_int(a, tc_value(terms, t));
     case TC_BINDING: {
-        int64_t operation = tc_value(terms, t);
-        if (operation <= TC_BINDER_LAMBDA && operation >= TC_BINDER_APPLY)
-            return atom_internal_tag(a, (CettaInternalTag)(CETTA_INTERNAL_TAG_TCALC_LAMBDA - 1 - operation));
-        return NULL;
+        CettaInternalTag tag = tcalc_stable_form(tc_value(terms, t));
+        return tag ? atom_internal_tag(a, tag) : NULL;
     }
     case TC_BIG_INTEGER:
     case TC_STRING: {
@@ -4730,7 +4733,7 @@ static Atom *tcalc_space_build_program_atom(const TcalcSpaceCacheEntry *entry,
     Atom **forms = malloc(total * sizeof(*forms));
     if (!forms) return NULL;
     Atom *store_pair[2] = {
-        atom_symbol(a, "store"),
+        atom_symbol(a, "space"),
         atom_symbol(a, entry->presence_only ? "set" : "multiset"),
     };
     Atom *step_pair[2] = {atom_symbol(a, "step"), atom_symbol(a, "every")};
@@ -4758,7 +4761,7 @@ static Atom *tcalc_space_build_program_atom(const TcalcSpaceCacheEntry *entry,
         Atom *make_form = makes_ok
             ? atom_expr(a, make_items, (CettaExprLen)(1u + r->makes)) : NULL;
         Atom *rule_items[4] = {
-            atom_symbol(a, "rule"),
+            atom_symbol(a, "transform"),
             atom_symbol(a, r->name),
             read_form,
             make_form,
@@ -4940,12 +4943,12 @@ static SessionHandle *session_of(const Atom *a) {
 }
 
 typedef enum { SESSION_OPEN, SESSION_TERMS, SESSION_RELEASE, SESSION_GIVEN, SESSION_EXTEND, SESSION_LEMMA, SESSION_PROVE,
-               SESSION_SUBMIT, SESSION_LINE, SESSION_ASK, SESSION_FIRE, SESSION_COMMAND, SESSION_FACTS,
+               SESSION_SUBMIT, SESSION_LINE, SESSION_ASK, SESSION_REFUSALS, SESSION_FIRE, SESSION_COMMAND, SESSION_FACTS,
                SESSION_OPERATIONS } SessionOperation;
 static const struct { const char *name; uint32_t arity; } session_operations[SESSION_OPERATIONS] = {
     [SESSION_OPEN] = {"open", 2}, [SESSION_TERMS] = {"terms", 4}, [SESSION_RELEASE] = {"release", 3}, [SESSION_GIVEN] = {"given", 3},
     [SESSION_EXTEND] = {"extend", 3}, [SESSION_LEMMA] = {"lemma", 3}, [SESSION_PROVE] = {"prove", 3}, [SESSION_SUBMIT] = {"submit", 4},
-    [SESSION_LINE] = {"line", 2}, [SESSION_ASK] = {"ask", 3}, [SESSION_FIRE] = {"fire", 3},
+    [SESSION_LINE] = {"line", 2}, [SESSION_ASK] = {"ask", 3}, [SESSION_REFUSALS] = {"refusals", 3}, [SESSION_FIRE] = {"fire", 3},
     [SESSION_COMMAND] = {"command", 2}, [SESSION_FACTS] = {"facts", 1}};
 
 static SessionOperation session_operation(const char *name) {
@@ -5050,6 +5053,7 @@ static Atom *session_answer(Arena *a, SessionOperation op, TcJudgmentSession *se
         break;
     case SESSION_FACTS:
     case SESSION_ASK:
+    case SESSION_REFUSALS:
     case SESSION_FIRE:
     case SESSION_COMMAND:
         out = tc_text_open(&written, &length);
@@ -5057,9 +5061,10 @@ static Atom *session_answer(Arena *a, SessionOperation op, TcJudgmentSession *se
         if (out && err)
             ok = (op == SESSION_FACTS ? tc_session_facts(session, out, err) :
                   op == SESSION_COMMAND ? tc_session_command(session, text[1], out, err, &fault) :
-                  tc_session_ask(session, text[1], text[2], op == SESSION_FIRE, out, err, &fault)) == 0;
+                  tc_session_ask(session, text[1], text[2], op == SESSION_ASK ? TC_ASK_ANSWERS :
+                                 op == SESSION_REFUSALS ? TC_ASK_REFUSED : TC_ASK_ATOMS, out, err, &fault)) == 0;
         if (out && tc_text_close(out) && ok)
-            answer = op == SESSION_ASK || op == SESSION_FIRE ? output_atom(a, written, length) :
+            answer = op == SESSION_ASK || op == SESSION_REFUSALS || op == SESSION_FIRE ? output_atom(a, written, length) :
                      output_atoms(a, written, length);
         if (err && tc_text_close(err) && !ok) snprintf(error, capacity, "%s", refused);
         break;
@@ -5339,7 +5344,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     int status = 1;
     if (program && result && error && (op == OP_OUTCOMES || third)) {
         if (op == OP_OUTCOMES)
-            status = tcalc_run_text(program, program_length, "tcalc", profile, NULL, result, error);
+            status = tcalc_run_text(program, program_length, "tcalc", profile, result, error);
         else if (op == OP_STEP)
             status = tcalc_step_text(program, program_length, third, third_length, profile, result, error);
         else

@@ -3,4 +3,4 @@
 (step one)
 (halt (n (s $k)))
 (n z)
-(rule up (take (n $k)) (make (n (s $k))))
+(transform up (take (n $k)) (make (n (s $k))))

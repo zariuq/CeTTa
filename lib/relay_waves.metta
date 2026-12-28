@@ -132,7 +132,7 @@
 
 (= (wave:entry $row)
    (case $row
-     (((rule $name $take $read (make (Returned $tag $index $answer)))
+     (((transform $name $take $read (make (Returned $tag $index $answer)))
         (if (and (wave:port take $take) (wave:port read $read))
           (let* (($ts (cdr-atom $take)) ($rs (cdr-atom $read)))
             (quote (Action (Returned $tag $answer) $ts $rs ((Returned $tag outcome $answer)))))

@@ -34,6 +34,11 @@ bool cetta_eval_transform_admit_call(Space *space, Arena *a, Atom *head,
                                      Atom **args, uint32_t nargs,
                                      CettaCallOutcome *out);
 
+/* The HE library has already chosen the row. Consume one copy up to
+ * renaming under the same write contract as a single Transform take. */
+bool cetta_eval_space_take_copy(Space *space, Arena *a, Atom *ref, Atom *row,
+                                CettaCallOutcome *out);
+
 /* (__cetta_lib_part OP ARGS...): the operations of the module part, for a
  * session that imported it: at, replace, count and containing, which its
  * equations name part:at and so on; and for the transform libraries written

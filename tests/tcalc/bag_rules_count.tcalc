@@ -4,4 +4,4 @@
 (step one)
 (v)
 (v)
-(rule two (count 2 (v)) (absent (counted)) (make (counted)))
+(transform two (count 2 (v)) (absent (counted)) (make (counted)))

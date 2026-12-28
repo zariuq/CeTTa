@@ -7,3 +7,14 @@ true
 true
 true
 (found)
+true
+true
+true
+true
+true
+true
+((hit a b) (hit a c))
+2
+((hit a a b) (hit a a c))
+(seen seen)
+((hit stored stored))

@@ -868,8 +868,7 @@ Module PeTTa {
       "symbolKind.data". es:Definitions, ts:Signatures, h:Name |
         "registered"(h) ~> "ff"(), "hasEquation"(es, h) ~> "ff"() |- "symbolKind"("program"(es, ts), h) ~> "Symbol"();
       "registered.primitive". h:Name, held:Held, o:Operation |
-        "distinct"(h, "new-space"()), "kindOf"(h) ~> "primitive"(held, o) |- "registered"(h) ~> "tt"();
-      "registered.space". |- "registered"("new-space"()) ~> "ff"();
+        "kindOf"(h) ~> "primitive"(held, o) |- "registered"(h) ~> "tt"();
       "registered.io". h:Name | "kindOf"(h) ~> "input-output"() |- "registered"(h) ~> "tt"();
       "registered.let". |- "registered"("let"()) ~> "tt"();
       "registered.let*". |- "registered"("let*"()) ~> "tt"();

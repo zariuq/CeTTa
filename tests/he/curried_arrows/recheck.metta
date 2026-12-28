@@ -1,0 +1,16 @@
+; A call admitted with a curried reading must be checked again after the
+; setting is switched off, even if its value was retained.
+(: add2 (-> Number Number Number))
+(= (add2 $x $y) (+ $x $y))
+(: accept (-> (-> Number (-> Number Number)) Res))
+(: cycle (-> Atom %Undefined%))
+(= (cycle $e)
+   (let $before (collapse (get-type (accept add2)))
+     (let $_1 (pragma! curried-arrows on)
+       (let $during (collapse (get-type (accept add2)))
+         (let $v (collapse (metta $e Res &self))
+           (let $_2 (pragma! curried-arrows off)
+             (let $after (collapse (get-type (accept add2)))
+               (let $w (collapse (metta $e Res &self))
+                 (record $before $during $v $after $w)))))))))
+!(cycle (accept add2))

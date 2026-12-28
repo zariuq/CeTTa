@@ -1,7 +1,7 @@
 :- module(pairs, [group_pairs_by_key/2, pairs_values/2, pairs_keys/2, pairs_keys_values/3,
                   transpose_pairs/2, map_list_to_pairs/3]).
 
-:- meta_predicate map_list_to_pairs(2,?,?).
+:- meta_predicate map_list_to_pairs(2,+,-).
 
 pairs_values([], []).
 pairs_values([_-V|Ps], [V|Vs]) :- pairs_values(Ps, Vs).

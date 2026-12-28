@@ -4,6 +4,7 @@
 #include "tcalc_calls.h"
 #include "tcalc_contexts.h"
 #include "tcalc_core.h"
+#include "tcalc_term_memo.h"
 
 /* Compute an operand domain once at its suspended choice. A zero domain
  * means some required input is still open. The grammar still owns the
@@ -13,6 +14,13 @@ typedef struct {
                          const tr_term *locals, uint32_t before, size_t *work, TcTerm *sort);
     tr_verdict (*at)(void *data, size_t index, TcTerm sort, bool contextual,
                      size_t *work, tr_term *closed);
+    /* Any closed term of the sort. REFUSED if none is known. */
+    tr_verdict (*some)(void *data, TcTerm sort, size_t *work, tr_term *closed);
+    /* A nonempty tuple containing every closed value, when available. */
+    tr_verdict (*finite)(void *data, TcTerm sort, tr_term parent, uint32_t field, size_t *work, tr_term *all);
+    /* Discard the work already paid for by a search whose entire
+     * allowance is being restored. A stateless listing needs no reset. */
+    void (*restart)(void *data);
 } TcArgumentStream;
 /* With TR_NONE, enumerate operands for all endpoints of a listing. */
 bool tc_query_enumerate_arguments(tc_query_cursor *cursor, tr_term target,
@@ -53,6 +61,35 @@ void tc_inference_index_shorten(TcInferenceIndex *index, size_t count, size_t be
 /* In place of an inference: the answer is computed, see `computed`. The step has no premises, and a replay computes the
  * answer again. */
 #define TC_CALL_COMPUTED (SIZE_MAX - 2)
+
+/* The stack of a run drops the terms that it has made and that nobody needs any more (tcalc_stack_drops.inc). This says
+ * how many of them may stay. All runs of an operation have the same one. The caller gives each operation a new one, with
+ * its size and its credit. */
+typedef struct {
+    size_t bytes;   /* all calls of a stack together may leave so many without need, until that turns out to be too few */
+    size_t needed;  /* or twice as many as the table has needed at one time without these (free_room) */
+    size_t behind;  /* they have left so many */
+    size_t credit;  /* a run gets the units of the questions back that are dropped: so many can still be given back */
+    size_t dropped; /* so much work was in these questions */
+    size_t again;   /* and about so much in those that were asked again, as a sample tells */
+    size_t passed;  /* the work since the last question of the sample */
+} TcTermRoom;
+
+/* The questions of a search that have no answer, without doubt, each once. The inferences derive none of them. What an
+ * absence asks is among them, too, although it holds then. The question of a premise has the names and the assumptions that
+ * it can reach, see `own_names` below. */
+typedef struct {
+    uint32_t judgment;
+    tr_term input;
+    tc_assumption *context;
+    size_t ncontext;
+} TcRefusedQuestion;
+typedef struct {
+    TcRefusedQuestion *question;
+    size_t count, capacity;
+    TcTripleMemo known; /* the place of each, + 1, by its judgment, its input and the number of its context */
+} TcRefusedQuestions;
+void tc_refused_questions_free(TcRefusedQuestions *);
 
 /* The terms of a judgment are values: each collection has its canonical
  * form. A claim that is to be computed keeps its written form, in which
@@ -112,9 +149,23 @@ typedef struct {
      * view every step is checked. */
     bool (*keeps_sorts)(void *data, size_t rule);
     uint32_t asks_nothing;
+    /* The outermost question can have unknowns: so many, the locals 0, 1, ... of its input and of what is asked of its
+     * output, `expected`, or NONE. An answer then has what they are in the input of its step. What is left unknown
+     * there is a name for every value of its sort, and the context of the step binds it. */
+    uint32_t unknowns;
+    tr_term expected;
+    /* The sorts that a statement gives to some of the names in it, each as the assumption that binds the name. */
+    tr_verdict (*binds)(void *data, const tc_context *context, const tc_assumption *stated, const tr_term *names,
+                        uint32_t count, tc_assumption *bindings, size_t *work);
     /* The output of a question that has nothing to return. One such answer is
      * enough. With zero every question keeps all its answers. */
     tr_term nothing;
+    /* The source of proofs can be asked with an unknown end. Its answers are then claims with the ends that it finds. */
+    bool lists_ends;
+    /* Terms to choose from for an unknown that nothing determines and that has to have a value in a derivation. */
+    TcArgumentStream values;
+    /* Each derivation counts, also of the questions inside, and not only what they answer. */
+    bool every_derivation;
     /* Whether the first answer to questions of this judgment is enough, their
      * inferences being taken in the order of the program. Such an answer is
      * one of those that the question has without this. Where another one could
@@ -154,9 +205,19 @@ typedef struct {
      * they cannot be replayed, and one that does not tell its inference has TC_INFERENCE_NOT_KEPT in its place. A
      * producer that asks questions can read the proofs of the answers: with one of these all steps are written. */
     bool only_answers;
+    /* If this is given, the search tells it what it has refused. Then it may not have `only_answers`: a search that takes
+     * what earlier ones have found does not ask the questions behind it. */
+    TcRefusedQuestions *refused;
     /* The index of the inferences that the caller keeps for all questions over
      * them. Without it each question makes its own. */
     TcInferenceIndex *index;
+    /* A number for all else that these views say. As long as a caller gives the same one with the same `index`, its
+     * questions take what the ones before have found, as far as the inferences and the atoms that have come or gone
+     * leave it. Views with and without `first` and `asks` can have one number. Nothing is kept with zero, or where all
+     * steps are written. A question that is still open with what others have found, or at the end of its units, is asked
+     * once more without it, with as many units as at first: so its verdict is that of a question before which there was
+     * none. But where one answer is enough, it can be another one of several. */
+    uint64_t edition;
     /* So many inferences at the end of the list are lines that a session has
      * added. A step with one of them has the values of all its parameters.
      * Whether a line, counted among all inferences from zero, can only be
@@ -166,6 +227,8 @@ typedef struct {
     /* Whether the proof behind this inference uses this premise, counted among
      * its goals, below more assumptions or names than the inference has. */
     bool (*deeper)(void *data, size_t inference, size_t premise);
+    /* NULL: the table keeps all terms as long as a run goes on. */
+    TcTermRoom *room;
 } TcInputViews;
 
 /* A cursor reads its inputs through these views from its first question on: they decide which

@@ -13,6 +13,7 @@ static void clear_frame(frame *f) {
   free(f->bindings);
   free(f->parents);
   free(f->parent_names);
+  free(f->given);
   free(f->scope_uses);
   free(f->reads);
   free(f->member_reads);
@@ -46,6 +47,10 @@ static frame *fork_frame(const tc_call_rule *rule, const frame *waiting) {
   if (f->parent_names) {
     f->parent_names = resize(NULL, waiting->parent_cap, sizeof *f->parent_names);
     memcpy(f->parent_names, waiting->parent_names, f->nparents * sizeof *f->parent_names);
+  }
+  if (f->given) {
+    f->given = resize(NULL, waiting->parent_cap, sizeof *f->given);
+    memcpy(f->given, waiting->given, f->nparents * sizeof *f->given);
   }
   if (f->nscope_uses) {
     f->scope_uses = resize(NULL, f->scope_use_cap, sizeof *f->scope_uses);
@@ -101,6 +106,7 @@ static void end_task(run *r, size_t id, size_t rule, uint32_t opening) {
   --q->tasks;
   if (laid_aside(q, rule)) --q->shares->laid;
   else if (q->tasks == q->tied + tasks_aside(q)) PUSH(r->quiet, r->nquiet, r->quiet_cap, id);
+  else PUSH(r->hushed, r->nhushed, r->hushed_cap, id);
 }
 
 static frame *new_frame(run *r, size_t id, size_t rule) {
@@ -111,11 +117,25 @@ static frame *new_frame(run *r, size_t id, size_t rule) {
 }
 
 static frame *copy_frame(run *r, const frame *f) {
+  if (f->choice) ++r->choosing[f->choice - 1].frames;
   begin_task(&r->requests[f->request], f->rule);
   return fork_frame(&r->rules[f->rule], f);
 }
 
+/* The derivation says what this local is, once. */
+static void note_local(frame *f, uint32_t local, tr_term value) {
+  for (size_t i = 0; i < f->nbindings; ++i)
+    if (f->bindings[i].local == local) return;
+  tc_call_binding binding = {local, value};
+  PUSH(f->bindings, f->nbindings, f->binding_cap, binding);
+}
+
 static void drop_frame(run *r, frame *f) {
+  if (f->choice) {
+    value_choice *of = &r->choosing[f->choice - 1];
+    /* a value that was not tried can do */
+    if (!--of->frames && !of->found) r->requests[f->request].doubt = true;
+  }
   end_task(r, f->request, f->rule, f->opening);
   free_frame(f);
 }
@@ -200,10 +220,11 @@ static void enqueue(run *r, frame *waiting, size_t evidence) {
  * it has. False if none is there and none can come. */
 static bool await(run *r, frame *f, size_t asked) {
   const request *q = &r->requests[asked], *own = &r->requests[f->request];
-  if (q->ended && !q->answered && q->doubt) r->undecided = true;
+  if ((q->ended && !q->answered && q->doubt) || (asked == r->root && r->lacks_answers)) r->undecided = true;
   link_frame(r, f, asked);
   if (!q->ended && rests(r, q) && !rests(r, own) && !laid_aside(own, f->rule)) go_on(r, asked);
   for (size_t i = 0; i < q->nanswers; ++i) enqueue(r, f, q->answers[i]);
+  if (!q->ended && !f->coming) PUSH(r->hushed, r->nhushed, r->hushed_cap, f->request);
   if (!q->ended || f->coming) return true;
   unlink_frame(r, f);
   return false;
@@ -371,8 +392,6 @@ static bool untie(run *r) {
 #define WANTED(r) ((r)->round)
 #define MOVING(r) ((r)->round + 1)
 
-typedef struct { size_t *items, count, cap; } id_stack;
-
 static void mark(run *r, id_stack *todo, size_t id, uint64_t with) {
   r->requests[id].round = with;
   PUSH(todo->items, todo->count, todo->cap, id);
@@ -418,6 +437,55 @@ static bool moves(const request *q) {
   return q->tasks > waiting;
 }
 
+/* Whether a question waits in a knot: nothing is under way for it nor for those that it waits for, by way of others,
+ * beside what is laid aside. All of them are in `near` then. False as well if they have more than so many tasks. */
+static bool near_knot(run *r, size_t id, size_t *tasks) {
+  id_stack *near = &r->near;
+  near->count = 0;
+  r->round += 2;
+  mark(r, near, id, WANTED(r));
+  for (size_t i = 0; i < near->count; ++i) {
+    const request *q = &r->requests[near->items[i]];
+    if (q->tasks > *tasks || moves(q)) return false;
+    *tasks -= q->tasks;
+    for (const frame *f = q->own; f; f = f->after_own) {
+      const request *asked = laid_aside(q, f->rule) ? NULL : not_ended(r, f);
+      if (asked && asked->round != WANTED(r)) mark(r, near, f->asked, WANTED(r));
+    }
+  }
+  return true;
+}
+
+/* Leave the small knots that have come into being while the queue goes on. A survey finds the larger ones, too, but
+ * beside a part without an end each survey is due after twice as many turns as the one before, and so every knot that a
+ * question meets would double its cost. A look from a question that has begun to wait costs a constant.
+ * Of the questions in a knot that have another inference, the one that was asked last takes it. If there is none, those
+ * that wait for them get nothing from them either, and it is looked at from there. */
+static void leave_near_knots(run *r) {
+  enum { TASKS = 256 };
+  if (r->now == r->npending) return; /* see untie */
+  size_t begun = r->nhushed + 1, tasks = 0;
+  while (r->nhushed) {
+    if (r->nhushed < begun) {
+      begun = r->nhushed;
+      tasks = TASKS;
+    }
+    size_t id = r->hushed[--r->nhushed], last = SIZE_MAX;
+    const request *q = &r->requests[id];
+    if (!r->nchoices || !q->open || q->ended || !q->tasks || !near_knot(r, id, &tasks)) continue;
+    for (size_t i = 0; i < r->near.count; ++i)
+      if (has_choice(r, r->near.items[i]) && (last == SIZE_MAX || r->near.items[i] > last)) last = r->near.items[i];
+    if (last != SIZE_MAX) {
+      leave_knot(r, last);
+      continue;
+    }
+    for (size_t i = 0; i < r->near.count; ++i)
+      for (const frame *f = r->requests[r->near.items[i]].waiting; f && tasks; f = f->after_there, --tasks)
+        if (!laid_aside(&r->requests[f->request], f->rule) && r->requests[f->request].round != WANTED(r))
+          PUSH(r->hushed, r->nhushed, r->hushed_cap, f->request);
+  }
+}
+
 /* Stop the questions that wait only for each other while nothing else waits
  * for them, and leave the knots beside which something goes on. This looks at
  * every question and every waiting frame. It is due after as many turns as
@@ -458,6 +526,25 @@ static bool survey_due(const run *r) {
 static void note_doubt(run *r, size_t id) {
   if (r->undecided || r->chosen) r->requests[id].doubt = true;
   r->undecided = r->chosen = false;
+}
+
+/* Mark the questions that can still get an answer, or have an inference that
+ * stayed undecided, and those that wait for one of them. When nothing is left
+ * to do, all others have all their answers. Questions in a circle, which wait
+ * for each other, do not end by themselves. */
+static void mark_unsettled(run *r) {
+  id_stack todo = {0};
+  r->round += 2;
+  for (size_t id = 0; id < r->nrequests; ++id) {
+    const request *q = &r->requests[id];
+    if (!q->ended && (!q->open || q->next_rule || q->doubt)) mark(r, &todo, id, WANTED(r));
+  }
+  while (todo.count) {
+    const request *q = &r->requests[todo.items[--todo.count]];
+    for (const frame *f = q->waiting; f; f = f->after_there)
+      if (r->requests[f->request].round != WANTED(r)) mark(r, &todo, f->request, WANTED(r));
+  }
+  free(todo.items);
 }
 
 /* Whether the outermost question can have an answer that was not found, or an

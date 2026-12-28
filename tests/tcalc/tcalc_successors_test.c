@@ -51,7 +51,7 @@ int main(void) {
     TcTerm atoms[16];
     size_t n;
 
-    const char *race = "(token) (rule a (take (token)) (make (got a))) (rule b (take (token)) (make (got b)))";
+    const char *race = "(token) (transform a (take (token)) (make (got a))) (transform b (take (token)) (make (got b)))";
     TcOutcomes *o = step_of(race, interpretation(TC_STEP_ONE, TC_STORE_MULTISET), &terms, &program, atoms, &n, 16);
     check(o && tc_outcomes_finished(o) && tc_outcomes_count(o) == 2, "a race has two successors");
     if (o && tc_outcomes_count(o) == 2) {   /* each successor is quiescent */
@@ -106,7 +106,7 @@ int main(void) {
     free(s); free(m);
     tc_terms_free(terms);
 
-    const char *again = "(p) (rule copy (read (p)) (make (p)))";
+    const char *again = "(p) (transform copy (read (p)) (make (p)))";
     o = step_of(again, interpretation(TC_STEP_ONE, TC_STORE_SET), &terms, &program, atoms, &n, 16);
     check(o && tc_outcomes_count(o) == 0, "a set store's firing that changes nothing is no step");
     tc_outcomes_free(o);
@@ -119,15 +119,46 @@ int main(void) {
     tc_program_free(program);
     tc_terms_free(terms);
 
-    const char *counter = "(at loop) (c) (c) (c) (rule decrement (take (at loop) (c)) (make (at add)))";
+    const char *counter = "(at loop) (c) (c) (c) (transform decrement (take (at loop) (c)) (make (at add)))";
     o = step_of(counter, interpretation(TC_STEP_ONE, TC_STORE_MULTISET), &terms, &program, atoms, &n, 16);
     check(o && tc_outcomes_count(o) == 1, "three identical atoms: three matches, one successor");
     tc_outcomes_free(o);
     tc_program_free(program);
     tc_terms_free(terms);
 
+    /* The question supplies atoms which were unknown when the program
+     * was built. A second question must neither inherit nor lose them. */
+    terms = tc_terms_new();
+    TcSyntaxError error;
+    TcDeclarations declarations;
+    const char *prefix = "(transform start (read (seed)) (make (water)))";
+    program = tc_read_program(terms, prefix, strlen(prefix), &declarations, &error);
+    free(declarations.region);
+    TcInterpretation every = interpretation(TC_STEP_EVERY, TC_STORE_SET);
+    check(program && tc_explore_by_delta(program, &every), "a fixed growing set can run by delta");
+    const char *later = "(await (take (water)) (make (tea))) (water)";
+    TcProgram *supplied = tc_read_program(terms, later, strlen(later), &declarations, &error);
+    free(declarations.region);
+    const TcTerm *fresh = tc_program_atoms(supplied, &n);
+    check(program && tc_explore_by_delta(program, &every), "a different space sharing the term table cannot change the plan");
+    check(supplied && !tc_explore_by_delta(supplied, &every), "a late take invalidates the static delta choice");
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        o = tc_successors(program, &one, fresh, n);
+        size_t size = 0;
+        const TcTerm *end = o && tc_outcomes_count(o) == 1 ? tc_outcome_atoms(o, 0, &size) : NULL;
+        TcTerm tea = tc_symbol(terms, "tea", 3);
+        check(end && size == 1 && end[0] == tc_expression(terms, &tea, 1),
+              "the supplied transform acts in its own question");
+        tc_outcomes_free(o);
+        check(tc_program_rules(program) == 1, "the fixed program has not grown");
+        check(tc_quiescent(program, &one, fresh + 1, n - 1) == 1, "a later question cannot see a removed transform");
+    }
+    tc_program_free(supplied);
+    tc_program_free(program);
+    tc_terms_free(terms);
+
     if (!failures)
-        printf("PASS: tc_successors (one step from a given state): 7; tc_quiescent: 4; "
-               "tc_canonical_key: 3\n");
+        printf("PASS: tc_successors (one step from a given state): 9; tc_quiescent: 6; "
+               "tc_canonical_key: 3; delta eligibility: 3; fixed program: 2\n");
     return failures ? 1 : 0;
 }

@@ -95,11 +95,13 @@ def main():
         if packet[1] == Symbol("effects::Program"):
             op, key, (d, n, kind, (cs, *ctors)) = packet
             ask, body, positions = ctors[-1]
-            assert ask == Symbol("effects::AskFor")
+            if ask != Symbol("effects::AskFor"):
+                raise AssertionError(("expected AskFor constructor", ask))
             # Substitute the result type A for Q in the request slot.
             # The binder typing R q no longer has the right argument.
             pi, domain_q, (_, domain_r, (_, domain_a, (_, q, k))) = body
-            assert q == (Symbol("idx"), 2)
+            if q != (Symbol("idx"), 2):
+                raise AssertionError(("unexpected request binder", q))
             altered = (pi, domain_q, (pi, domain_r, (pi, domain_a, (pi, (Symbol("idx"), 0), k))))
             ctors[-1] = (ask, altered, positions)
             other = op, key, (d, n, kind, (cs, *ctors))
@@ -108,7 +110,8 @@ def main():
             # Snd refers to the child, not to the field holding the index.
             # The structural path check alone cannot tell the difference.
             other = pair_projection(packet)
-            assert packet != other
+            if packet == other:
+                raise AssertionError("child-index control did not change the packet")
             checks.append(("child-index", other, "Outside" if args.material else "Established"))
         for item in alterations(packet):
             if item[0] == "escape":

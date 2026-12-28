@@ -38,7 +38,7 @@
 (= (desk:assign $world $report $job)
    (world:grant $world
      (quote (Transform ((step one)
-          (rule mark (read (Finding $report)) (take (Slot)) (make (Assigned $job))))
+          (transform mark (read (Finding $report)) (take (Slot)) (make (Assigned $job))))
         (observe Assigned)))))
 
 ; Check the intended conclusion, not just some contradiction in this

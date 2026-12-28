@@ -96,7 +96,7 @@ LOOP = program("(step one)", "(result-sort A T)", "(result-sort B T)",
                "(rewrite Stay (at T (A) ~> (A)))", "(rewrite Leave (at T (A) ~> (B)))")
 WORDS = program("(mode letter (in $v))", "(mode word (in $v))", "(infer First --- (letter A))",
                 "(infer Second --- (letter A))", "(infer Repeat (letter $x) (letter $x) --- (word $x))")
-CHOICE = program("(store set)", "(native-binder lam)", "(telescope A (result T))", "(telescope B (result T))",
+CHOICE = program("(space set)", "(native-binder lam)", "(telescope A (result T))", "(telescope B (result T))",
                  "(mode leaf (in $x) (sorts T))", "(mode choice (in))", "(infer E --- (leaf A))",
                  "(infer F --- (leaf B))", "(infer Choice (($x T)) (leaf $x) --- (choice))")
 UNKNOWN = program("(native-binder lam)", "(telescope A (result T))", "(telescope B (result T))",

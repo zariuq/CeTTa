@@ -5,8 +5,8 @@
 ; So one match at a time can reach (seen), and a step that spends both
 ; tokens at once never can: an observer tells the bag from every run of its
 ; members.  The set store keeps the read-only neighbour from repeating.
-(store set)
+(space set)
 (token a)
 (token b)
-(rule spend (take (token $t)) (make (spent $t)))
-(rule peek (read (token $x) (spent $y)) (make (seen)))
+(transform spend (take (token $t)) (make (spent $t)))
+(transform peek (read (token $x) (spent $y)) (make (seen)))

@@ -28,7 +28,7 @@ static int resident_allocation_checks(void) {
         for (unsigned i=0;i<9;++i) {
             size_t n=strlen(text);snprintf(text+n,sizeof text-n,"(p v%u) ",i);
         }
-        strcat(text,"(rule product (read (p $x) (p $y)) (make (out $x $y)))");
+        strcat(text,"(transform product (read (p $x) (p $y)) (make (out $x $y)))");
         TcTerms *t=tc_terms_new();assert(t);TcDeclarations decl;TcSyntaxError error;
         TcProgram *p=tc_read_program(t,text,strlen(text),&decl,&error);assert(p);free(decl.region);
         size_t count=0;const TcTerm *atoms=tc_program_atoms(p,&count);assert(count==9);
@@ -68,7 +68,7 @@ static void constraint_bundle_checks(void) {
         n=strlen(output);snprintf(output+n,sizeof output-n," $v%u",i);
     }
     strcat(cell,")");strcat(pattern,")");strcat(answer,")");strcat(output,")");
-    char text[4096];snprintf(text,sizeof text,"%s (rule bundle (take %s) (make %s))",cell,pattern,output);
+    char text[4096];snprintf(text,sizeof text,"%s (transform bundle (take %s) (make %s))",cell,pattern,output);
     TcTerms *terms;Store store;size_t made;
     TcProgram *p=program_of(text,&terms,&store);
     if (p) {
@@ -79,8 +79,8 @@ static void constraint_bundle_checks(void) {
               "the complete binding bundle constructs one output and commits once");
         tc_program_free(p);tc_terms_free(terms);
     }
-    p=program_of("(cell 1 2) (rule repeated (take (cell $x $x)) (make bad)) "
-                 "(rule retry (take (cell $x $y)) (make (out $x $y)))",&terms,&store);
+    p=program_of("(cell 1 2) (transform repeated (take (cell $x $x)) (make bad)) "
+                 "(transform retry (take (cell $x $y)) (make (out $x $y)))",&terms,&store);
     if (p) {
         TcOccurrence selected[]={find(terms,&store,"(cell 1 2)")};
         check(decide(p,0,&store,selected,1,terms,&made)==TC_DECIDED_DECLINED && !store.commits,
@@ -90,7 +90,7 @@ static void constraint_bundle_checks(void) {
               "a refused bundle does not poison a subsequent firing");
         tc_program_free(p);tc_terms_free(terms);
     }
-    p=program_of("(token) (rule cycle (take (token)) "
+    p=program_of("(token) (transform cycle (take (token)) "
                  "(tell (= (pair $x $y) (pair (f $y) (f $x)))) (make bad))",&terms,&store);
     if (p) {
         TcOccurrence selected[]={0};
@@ -106,7 +106,7 @@ static void resident_pool_checks(CettaKernelMode mode) {
     for (unsigned i=0;i<20;++i) {
         size_t n=strlen(text);snprintf(text+n,sizeof text-n,"(p v%u) ",i);
     }
-    strcat(text,"(rule product (read (p $x) (p $y)) (make (out $x $y)))");
+    strcat(text,"(transform product (read (p $x) (p $y)) (make (out $x $y)))");
     TcTerms *t=tc_terms_new();assert(t);TcDeclarations decl;TcSyntaxError error;
     TcProgram *p=tc_read_program(t,text,strlen(text),&decl,&error);assert(p);free(decl.region);
     size_t count=0;const TcTerm *atoms=tc_program_atoms(p,&count);assert(count==20);
@@ -156,7 +156,7 @@ static int resident_benchmark(CettaKernelMode mode,bool product,bool all) {
         for (unsigned i=0;i<20;++i) {
             size_t n=strlen(source);snprintf(source+n,sizeof source-n,"(p v%u) ",i);
         }
-        strcat(source,"(rule product (read (p $x) (p $y)) (make (out $x $y)))");size=strlen(source);
+        strcat(source,"(transform product (read (p $x) (p $y)) (make (out $x $y)))");size=strlen(source);
     } else {
         FILE *file=fopen("tests/tcalc/tiles_2x3.tcalc","rb");assert(file);
         size=fread(source,1,sizeof source,file);assert(!ferror(file) && feof(file));fclose(file);

@@ -52,10 +52,10 @@ void emit_tcalc_step(const char *judgment, const char *path) {
 
     FILE *out = fopen(path, "w");
     if (!out) die("cannot write %s", path);
-    fputs("(tcalc 0.1)\n(step one)\n(store multiset)\n", out);
+    fputs("(step one)\n(space multiset)\n", out);
     for (int i = 0; i < nrules; i++) {
         const Rule *r = &rules[i];
-        fprintf(out, "(rule %s (take ", r->label);
+        fprintf(out, "(transform %s (take ", r->label);
         tcalc_term(out, r->lhs->k[0]);
         fputs(") (make ", out);
         tcalc_term(out, r->rhs);

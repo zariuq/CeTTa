@@ -206,6 +206,11 @@ static bool native_dialect_capture_resource(void *raw, const Atom *atom,
         SpaceHold *hold = space->arena_hold;
         if (hold && hold->space == space &&
             hold->petta_program == library->petta_program) {
+            if (hold->creator_control_count > 0u &&
+                !atomic_load_explicit(&hold->escaped_creator, memory_order_relaxed) &&
+                (!owner->control ||
+                 !space_hold_born_in_control(hold, owner->control->root_lifetime_id)))
+                atomic_store_explicit(&hold->escaped_creator, true, memory_order_release);
             *lease = (PettaMachineResourceLease){
                 .scope = library, .owner = hold,
                 .retain = space_hold_retain, .release = space_hold_release,
@@ -1383,6 +1388,7 @@ static bool native_dialect_parallel_prepare(PrimeNativeControl *control,
     if (!root->dialect) {prime_native_parallel_destroy(parallel); return false;}
     NativeDialectOwner *destination = root->dialect->machine;
     child->pure_authority = control->pure_authority || work->scoring || job->pure;
+    child->root_lifetime_id = control->root_lifetime_id;
     child->parallel_owner = parallel;
     root->scoring = work->scoring;
     root->dialect->pure = job->pure;

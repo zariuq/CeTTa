@@ -22,6 +22,7 @@ typedef struct {
 #define UNORDERED_NAMES UINT32_MAX
 
 struct tc_contexts {
+  size_t users;
   tr_ctx *ctx;
   TcNumbers *numbers;
   TcNames *names;
@@ -35,9 +36,8 @@ struct tc_contexts {
   /* The assumptions among the first `indexed` lists, by what a question can
    * have in common with them (index_facts). */
   size_t indexed;
-  TcNumberSet plain, bindings, judgments;
-  TcTermMemo binding, answering, of_judgment, of_family;
-  TcTermMemo usable;                      /* by a set of assumptions and one of judgments */
+  TcNumberSet bindings, judgments;
+  TcTermMemo binding, answering, of_family;
   TcTermMemo ranked, placed, placed_sets; /* by names and an assumption, or a context */
   TcTripleMemo owned;                     /* the place in `own`, and one more */
   own_context *own;
@@ -147,14 +147,19 @@ static const tc_context *add_context(tc_contexts *t, context_node made) {
 
 tc_contexts *tc_contexts_new(tr_ctx *ctx) {
   tc_contexts *t = resize(NULL, 1, sizeof *t);
-  *t = (tc_contexts){.ctx = ctx, .numbers = tc_numbers_new()};
+  *t = (tc_contexts){.users = 1, .ctx = ctx, .numbers = tc_numbers_new()};
   t->names = tc_names_new(tr_ctx_table(ctx), t->numbers);
   add_context(t, (context_node){.value = {.closed = true, .distinct = true, .sorts_of_terms = true}});
   return t;
 }
 
+tc_contexts *tc_contexts_shared(tc_contexts *t) {
+  ++t->users;
+  return t;
+}
+
 void tc_contexts_free(tc_contexts *t) {
-  if (!t) return;
+  if (!t || --t->users) return;
   for (size_t i = 0; i < t->count; ++i) free(t->nodes[i]);
   for (size_t i = 0; i < t->narrays; ++i) {
     free(t->arrays[i]->items);
@@ -163,8 +168,8 @@ void tc_contexts_free(tc_contexts *t) {
   free(t->nodes);
   free(t->arrays);
   free(t->index);
-  TcTermMemo *memos[] = {&t->lists, &t->binding, &t->answering, &t->of_judgment, &t->of_family, &t->usable,
-                         &t->ranked, &t->placed, &t->placed_sets};
+  TcTermMemo *memos[] = {&t->lists, &t->binding, &t->answering, &t->of_family, &t->ranked,
+                         &t->placed, &t->placed_sets};
   for (size_t i = 0; i < sizeof memos / sizeof *memos; ++i) free(memos[i]->slots);
   free(t->owned.slots);
   free(t->own);
@@ -193,9 +198,12 @@ static const tc_context *extended_context(tc_contexts *t, const tc_context *oute
   if (last) {
     made.value.facts = tc_numbers_add(t->numbers, outer->facts, last->number);
     made.value.names = tc_numbers_union(t->numbers, outer->names, last->names);
+    made.value.input_names = last->input_names;
   } else {
-    made.value.names = tc_numbers_union(t->numbers, tc_names_of(t->names, a->input), tc_names_of(t->names, a->output));
+    made.value.input_names = tc_names_of(t->names, a->input);
+    made.value.names = tc_numbers_union(t->numbers, made.value.input_names, tc_names_of(t->names, a->output));
   }
+  if (a->family != TC_CALL_BINDING) made.value.judgments = tc_numbers_add(t->numbers, outer->judgments, a->judgment);
   add_binding(t, &made, &made.value.entries[outer->count]);
   return add_context(t, made);
 }
@@ -262,7 +270,6 @@ static void index_facts(tc_contexts *t) {
     const tc_context *fact = &t->nodes[t->indexed]->value;
     if (fact->last != fact) continue;
     const tc_assumption *a = fact->entries;
-    if (!fact->names) t->plain = tc_numbers_add(t->numbers, t->plain, fact->number);
     if (a->family == TC_CALL_BINDING) {
       TcNumberSet bound = tc_names_of(t->names, a->input);
       for (uint32_t i = 0, n = tc_numbers_count(t->numbers, bound); i < n; ++i)
@@ -272,26 +279,8 @@ static void index_facts(tc_contexts *t) {
     }
     t->judgments = tc_numbers_add(t->numbers, t->judgments, a->judgment);
     add_to(t, &t->answering, question_key(a->judgment, a->input), fact->number);
-    add_to(t, &t->of_judgment, a->judgment, fact->number);
     add_to(t, &t->of_family, a->family, fact->number);
   }
-}
-
-/* Of a set of assumptions the bindings, and those of the judgments in a set of
- * another table. */
-static TcNumberSet usable_facts(tc_contexts *t, TcNumberSet facts, const TcNumbers *other, TcNumberSet judgments) {
-  index_facts(t);
-  TcNumberSet used = tc_numbers_shared(t->numbers, t->judgments, other, judgments);
-  uint64_t key = (uint64_t)facts << 32 | used;
-  uint32_t known = tc_memo_get(&t->usable, key);
-  if (known) return known - 1;
-  TcNumberSet usable = tc_numbers_common(t->numbers, facts, t->bindings);
-  for (uint32_t i = 0, n = tc_numbers_count(t->numbers, used); i < n; ++i) {
-    TcNumberSet of = tc_memo_get(&t->of_judgment, tc_numbers_at(t->numbers, used, i));
-    usable = tc_numbers_union(t->numbers, usable, tc_numbers_common(t->numbers, facts, of));
-  }
-  remember(&t->usable, key, usable + 1);
-  return usable;
 }
 
 /* Whether the context has no assumption of the families of the goal. */
@@ -377,77 +366,64 @@ static bool placed_facts(tc_contexts *t, TcNumberSet names, const tc_context *co
  * than what has been paid. */
 typedef struct {
   const uint32_t *fact; /* the numbers of the assumptions */
-  bool *reached;
-  uint64_t *counts;     /* whether a name counts, for 64 names in a word */
+  uint64_t *counts;     /* the names that count, see tc_numbers_put */
   uint32_t *waiting;    /* by name: the first assumption that waits for it, as its place in `fact` and one more */
   uint32_t *next;       /* the one that waits behind an assumption, in the same way */
   uint32_t *todo, ntodo;
+  bool *reached, wait;  /* whether some assumption has had to wait */
 } fact_search;
 
-static void *cleared(size_t count, size_t size) {
-  void *p = tc_memory_zero(count, size);
-  if (!p) tc_out_of_memory();
-  return p;
-}
-
-static void count_names(const tc_contexts *t, fact_search *s, TcNumberSet names) {
-  for (TcNumbersWalk w = tc_numbers_walk(names); tc_numbers_step(t->numbers, &w);) {
-    uint64_t more = w.bits & ~s->counts[w.word];
-    s->counts[w.word] |= more;
-    for (; more; more &= more - 1)
-      for (uint32_t *first = &s->waiting[w.word * 64 + tc_low_bit(more)]; *first; *first = s->next[*first - 1])
-        s->todo[s->ntodo++] = *first - 1;
-  }
-}
-
-/* An assumption is reached with the last name of its input. As long as one is
- * missing it waits for this one. */
-static void look_at_fact(tc_contexts *t, fact_search *s, uint32_t place) {
+/* An assumption is reached when all names of its input count, and then those of its output count, too. As long as one
+ * is missing it waits for this one. */
+static void look_at_fact(const tc_contexts *t, fact_search *s, uint32_t place) {
   const tc_context *fact = numbered_context(t, s->fact[place]);
-  for (TcNumbersWalk w = tc_numbers_walk(tc_names_of(t->names, fact->entries->input)); tc_numbers_step(t->numbers, &w);) {
-    uint64_t missing = w.bits & ~s->counts[w.word];
-    if (!missing) continue;
-    uint32_t *first = &s->waiting[w.word * 64 + tc_low_bit(missing)];
-    s->next[place] = *first;
-    *first = place + 1;
+  uint32_t missing;
+  if (!tc_numbers_covered(t->numbers, fact->input_names, s->counts, &missing)) {
+    s->next[place] = s->waiting[missing];
+    s->waiting[missing] = place + 1;
+    s->wait = true;
     return;
   }
   s->reached[place] = true;
-  count_names(t, s, fact->names);
-}
-
-static size_t names_end(const TcNumbers *n, TcNumberSet names) {
-  return names ? (size_t)tc_numbers_at(n, names, tc_numbers_count(n, names) - 1) + 1 : 0;
+  if (s->wait)
+    for (TcNumbersWalk w = tc_numbers_walk(fact->names); tc_numbers_step(t->numbers, &w);)
+      for (uint64_t more = w.bits & ~s->counts[w.word]; more; more &= more - 1)
+        for (uint32_t *first = &s->waiting[w.word * 64 + tc_low_bit(more)]; *first; *first = s->next[*first - 1])
+          s->todo[s->ntodo++] = *first - 1;
+  tc_numbers_put(t->numbers, fact->names, s->counts);
 }
 
 /* Keep those of the assumptions that a question with these names can reach, or
- * all of them, in their order. `names` becomes the set of the names that count. */
+ * all of them, in their order. `names` becomes the set of the names that count.
+ * A name is mostly bound before others have it in their sorts, so the search
+ * begins with the last assumption, and hardly any one has to wait. */
 static uint32_t reached_facts(tc_contexts *t, bool whole, uint32_t *fact, uint32_t count, TcNumberSet *names) {
-  size_t end = names_end(t->numbers, *names);
+  uint64_t end = tc_numbers_end(t->numbers, *names);
   for (uint32_t i = 0; i < count; ++i) {
-    size_t last = names_end(t->numbers, numbered_context(t, fact[i])->names);
+    uint64_t last = tc_numbers_end(t->numbers, numbered_context(t, fact[i])->names);
     if (end < last) end = last;
   }
-  fact_search s = {.fact = fact, .reached = cleared(count, sizeof *s.reached), .counts = cleared(end / 64 + 1, sizeof *s.counts),
-                   .waiting = cleared(end, sizeof *s.waiting), .next = cleared(count, sizeof *s.next),
-                   .todo = cleared(count, sizeof *s.todo)};
-  count_names(t, &s, *names);
-  for (uint32_t i = 0; i < count; ++i) {
-    if (whole) count_names(t, &s, numbered_context(t, fact[i])->names);
+  size_t words = (size_t)(end / 64) + 1, places = words + count;
+  if (places < words || places > SIZE_MAX / 1024) tc_out_of_memory();
+  size_t bytes = words * (sizeof(uint64_t) + 64 * sizeof(uint32_t)) + count * (2 * sizeof(uint32_t) + sizeof(bool));
+  uint64_t few[128], *room = few;
+  if (bytes <= sizeof few) memset(few, 0, bytes);
+  else if (!(room = tc_memory_zero(bytes, 1))) tc_out_of_memory();
+  fact_search s = {.fact = fact, .counts = room, .waiting = (uint32_t *)(room + words)};
+  s.next = s.waiting + 64 * words;
+  s.todo = s.next + count;
+  s.reached = (bool *)(s.todo + count);
+  tc_numbers_put(t->numbers, *names, s.counts);
+  for (uint32_t i = count; i--;) {
+    if (whole) tc_numbers_put(t->numbers, numbered_context(t, fact[i])->names, s.counts);
     else look_at_fact(t, &s, i);
     while (s.ntodo) look_at_fact(t, &s, s.todo[--s.ntodo]);
   }
-  uint32_t kept = 0, found = 0;
+  uint32_t kept = 0;
   for (uint32_t i = 0; i < count; ++i)
     if (whole || s.reached[i]) fact[kept++] = fact[i];
-  for (size_t word = 0; word <= end / 64; ++word)
-    for (uint64_t bits = s.counts[word]; bits; bits &= bits - 1) s.waiting[found++] = (uint32_t)word * 64 + tc_low_bit(bits);
-  *names = tc_numbers_of(t->numbers, s.waiting, found);
-  free(s.reached);
-  free(s.counts);
-  free(s.waiting);
-  free(s.next);
-  free(s.todo);
+  *names = tc_numbers_from(t->numbers, s.counts, words);
+  if (room != few) free(room);
   return kept;
 }
 
@@ -456,41 +432,57 @@ static int number_order(const void *a, const void *b) {
   return (x > y) - (x < y);
 }
 
+/* The set of these numbers, of which none comes twice. */
+static TcNumberSet set_of(TcNumbers *n, uint32_t *number, size_t count) {
+  for (size_t i = 1; i < count; ++i)
+    if (number[i - 1] > number[i]) {
+      qsort(number, count, sizeof *number, number_order);
+      break;
+    }
+  return tc_numbers_of(n, number, count);
+}
+
 /* A question under names of its own. What an inference can find out about it
  * starts from its input: an assumption answers questions about its own input
  * only, and a question that comes from this one has names of it, names that
  * assumptions have given to it, and names that were opened for it. So of the
- * assumptions count those of which every name in the input counts; the names in
- * their outputs count, too. The rest of the context cannot be reached, and it is
- * left out. With `whole` everything counts.
+ * assumptions of these judgments, and of the bindings, count those of which
+ * every name in the input counts; the names in their outputs count, too. The
+ * rest of the context cannot be reached, and it is left out. With `whole`
+ * everything counts.
  *
  * The question then gets the numbers 0, 1, 2, ... for the names that count, in
  * the same order. Two questions that differ in their names, or in what they
  * cannot reach, are the same question. `names` in the result is the set of the
  * names that count, so its i-th name is the name i of the question. It is zero
  * if nothing changes. */
-static own_context owned_context(tc_contexts *t, bool whole, TcNumberSet facts, TcNumberSet names) {
-  uint32_t known = tc_triple_get(&t->owned, whole, facts, names);
+static own_context owned_context(tc_contexts *t, bool whole, TcNumberSet judgments, TcNumberSet facts, TcNumberSet names) {
+  uint32_t by = whole ? UINT32_MAX : judgments;
+  uint32_t known = tc_triple_get(&t->owned, by, facts, names);
   if (known) return t->own[known - 1];
-  index_facts(t);
   TcNumbers *n = t->numbers;
-  TcNumberSet plain = tc_numbers_common(n, facts, t->plain), local = tc_numbers_without(n, facts, t->plain), counted = names;
-  uint32_t count = 0, *fact = resize(NULL, (size_t)tc_numbers_count(n, local) + 1, sizeof *fact);
-  for (TcNumbersWalk w = tc_numbers_walk(local); tc_numbers_step(n, &w);)
-    for (; w.bits; w.bits &= w.bits - 1) fact[count++] = w.word * 64 + tc_low_bit(w.bits);
+  /* those with a name first, the others from the end on */
+  uint32_t all = tc_numbers_count(n, facts), count = 0, plain = all, *fact = resize(NULL, (size_t)all + 1, sizeof *fact);
+  for (TcNumbersWalk w = tc_numbers_walk(facts); tc_numbers_step(n, &w);)
+    for (; w.bits; w.bits &= w.bits - 1) {
+      const tc_context *f = numbered_context(t, w.word * 64 + tc_low_bit(w.bits));
+      if (!whole && f->judgments && !tc_numbers_has(n, judgments, f->entries->judgment)) continue;
+      if (f->names) fact[count++] = f->number;
+      else fact[--plain] = f->number;
+    }
+  TcNumberSet counted = names;
   if (count) count = reached_facts(t, whole, fact, count, &counted);
   own_context own = {.count = tc_numbers_count(n, counted)};
   if (tc_numbers_gap(n, counted, 0) != own.count) own.names = counted;
-  if (own.names) {
-    for (uint32_t i = 0; i < count; ++i) fact[i] = renamed_fact(t, own.names, fact[i], false);
-    qsort(fact, count, sizeof *fact, number_order);
-  }
+  bool known_facts = true;
+  for (uint32_t i = 0; own.names && i < count; ++i) known_facts &= (fact[i] = renamed_fact(t, own.names, fact[i], false)) != 0;
   /* no memory for the terms of one: the question can always be asked as it stands */
-  if (count && !fact[0]) own = (own_context){.context = context_of_facts(t, facts), .count = UNORDERED_NAMES};
+  if (!known_facts) own = (own_context){.context = context_of_facts(t, facts), .count = UNORDERED_NAMES};
   else {
-    own.context = context_of_facts(t, tc_numbers_union(n, plain, tc_numbers_of(n, fact, count)));
+    memmove(fact + count, fact + plain, (all - plain) * sizeof *fact);
+    own.context = context_of_facts(t, set_of(n, fact, count + (all - plain)));
     PUSH(t->own, t->nown, t->own_cap, own);
-    if (t->nown > UINT32_MAX || !tc_triple_put(&t->owned, whole, facts, names, (uint32_t)t->nown)) tc_out_of_memory();
+    if (t->nown > UINT32_MAX || !tc_triple_put(&t->owned, by, facts, names, (uint32_t)t->nown)) tc_out_of_memory();
   }
   free(fact);
   return own;
@@ -500,6 +492,7 @@ void tc_derivation_scopes_free(TcDerivationScopes *scopes) {
   for (size_t i = 0; i < scopes->count; ++i) free(scopes->names[i]);
   free(scopes->names);
   free((void *)scopes->contexts);
+  free(scopes->asked);
   tc_contexts_free(scopes->table);
   *scopes = (TcDerivationScopes){0};
 }

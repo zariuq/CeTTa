@@ -4,6 +4,7 @@
 #include "tcalc_collection.h"
 #include "tcalc_conclusions.h"
 #include "tcalc_derivation.h"
+#include "tcalc_digits.h"
 #include "tcalc_formation.h"
 #include "tcalc_records.h"
 #include "tcalc_scoped.h"
@@ -1352,7 +1353,9 @@ static TcTerm fixed_head(const TcTerms *terms, const ProgramView *program, TcTer
     TcTerm head = tc_item(terms, term, 0);
     if (tc_kind(terms, head) != TC_STRING && tc_kind(terms, head) != TC_SYMBOL &&
         !(tc_ground(terms, head) && tc_builtin_collection_kind(terms, head))) return 0;
-    if (head == program->cancellation.outer) return 0;
+    if (head == program->cancellation.outer ||
+        (tc_flexible_patterns(terms) && !tc_ground(terms, term) &&
+         (head == terms->quote_head || head == terms->drop_head))) return 0;
     const TcCollectionLaw *law = tc_collection_law(program->collection, program->collections, head);
     return law && (law->flatten || law->unit) ? 0 : head;
 }
@@ -1397,24 +1400,112 @@ static TcHead rule_head(const void *owner, const TcTerms *terms, TcTerm term, bo
         (TcHead){true, term, TC_WHOLE_TERM, 0};
 }
 
-static void free_left_sides(void *left) { tc_conclusions_free(left); }
+typedef enum {
+    TC_PLAN_SINGLE,
+    TC_PLAN_JOIN,
+    TC_PLAN_GENERAL
+} TcCarrierRuleKind;
+
+enum { TC_KEY_MAX_DEPTH = 4, TC_JOIN_MAX_SLOTS = 8 };
+
+typedef enum {
+    TC_KEY_CONST,
+    TC_KEY_DIRECT,
+    TC_KEY_NESTED_CARRIER
+} TcKeyMode;
+
+typedef struct {
+    TcKeyMode mode;
+    TcTerm outer_head;
+    uint32_t outer_arity;
+    uint8_t outer_len;
+    uint16_t outer_path[TC_KEY_MAX_DEPTH];
+    TcTerm outer_heads[TC_KEY_MAX_DEPTH];
+    uint32_t outer_arities[TC_KEY_MAX_DEPTH];
+    uint32_t inner_law_idx;
+    TcTerm inner_head;
+    uint32_t inner_arity;
+    uint8_t inner_len;
+    uint16_t inner_path[TC_KEY_MAX_DEPTH];
+    TcTerm inner_heads[TC_KEY_MAX_DEPTH];
+    uint32_t inner_arities[TC_KEY_MAX_DEPTH];
+} TcKeyExtractor;
+
+typedef struct {
+    uint32_t rule;
+    TcCarrierRuleKind kind;
+    bool passes_rest;
+    bool allows_cuts;
+    bool has_nested_collection_in_lhs;
+    bool has_shared_key;
+    uint32_t arity;
+    TcTerm rest_local;
+    TcTerm join_local;
+    TcKeyExtractor slot[TC_JOIN_MAX_SLOTS];
+} TcCarrierRulePlan;
+
+typedef struct {
+    uint32_t law_idx;
+    TcTerm head;
+    TcCollectionKind kind;
+    bool flatten;
+    bool allows_cuts;
+    bool descend_all;
+    bool descend_any;
+    TcCarrierRulePlan *rules;
+    size_t rule_count;
+    size_t general_count;
+} TcCarrierPlan;
+
+typedef struct {
+    TcConclusions *conclusions;
+    TcCarrierPlan *carriers;
+    size_t carrier_count;
+    uint64_t collections;
+} TcRuleLeft;
+
+static bool build_carrier_plans(const TcTerms *terms, const ProgramView *program, TcRuleLeft *left);
+static void free_carrier_plans(TcRuleLeft *left);
+
+static void free_left_sides(void *raw) {
+    TcRuleLeft *left = raw;
+    if (!left) return;
+    tc_conclusions_free(left->conclusions);
+    free_carrier_plans(left);
+    free(left);
+}
 
 /* A question does not change the rules, so a view of them keeps their index
  * as constant. Null for a view with other rules, and while memory is refused. */
 static const TcRuleIndex *rule_index(const TcTerms *terms, const ProgramView *program) {
+    /* Nested argument heads can disappear on substitution. These indexes
+     * only know the rigid constructor paths. */
+    if (tc_flexible_patterns(terms)) return NULL;
     TcRuleIndex *index = (TcRuleIndex *)program->index;
     if (!index) return NULL;
     index->program = program;
     TcTerm law = index->law;
     if (index->left && index->rules == program->rules && index->collections == program->collections &&
-        index->cancelled == law) return index;
+        index->cancelled == law) {
+        TcRuleLeft *existing = index->left;
+        if (existing->collections != terms->collections) {
+            tc_conclusions_forget(existing->conclusions);
+            existing->collections = terms->collections;
+        }
+        return index;
+    }
     if (index->left) index->free_left(index->left);
     free(index->open);
-    TcConclusions *left = tc_conclusions_new(terms, rule_head, index, true);
-    bool *open = left ? calloc(program->rules + 1, sizeof(*open)) : NULL;
-    *index = (TcRuleIndex){.left = left, .free_left = free_left_sides, .open = open, .rules = program->rules,
+    TcRuleLeft *box = calloc(1, sizeof(*box));
+    TcConclusions *conclusions = box ? tc_conclusions_new(terms, rule_head, index, true) : NULL;
+    bool *open = conclusions ? calloc(program->rules + 1, sizeof(*open)) : NULL;
+    if (box) {
+        box->conclusions = conclusions;
+        box->collections = terms->collections;
+    }
+    *index = (TcRuleIndex){.left = box, .free_left = free_left_sides, .open = open, .rules = program->rules,
                            .collections = program->collections, .law = law, .cancelled = law, .program = program};
-    bool ok = open;
+    bool ok = open != NULL;
     for (size_t i = 0; ok && i < program->rules; ++i) {
         TcStoredRule rule = program->rule[i];
         if (!rule.contextual) continue;
@@ -1423,10 +1514,11 @@ static const TcRuleIndex *rule_index(const TcTerms *terms, const ProgramView *pr
         index->any[equational] = true;
         index->premised[equational] |= rule.reads != 0;
         open[i] = !pattern || !rule_head(index, terms, pattern, false).given;
-        ok = tc_conclusions_add(left, equational, pattern, i + 1);
+        ok = tc_conclusions_add(conclusions, equational, pattern, i + 1);
     }
+    if (ok) ok = build_carrier_plans(terms, program, box);
     if (ok) return index;
-    tc_conclusions_free(left);
+    free_left_sides(box);
     free(open);
     *index = (TcRuleIndex){.law = law};
     return NULL;
@@ -1434,7 +1526,10 @@ static const TcRuleIndex *rule_index(const TcTerms *terms, const ProgramView *pr
 
 static RulesAt rules_at(const TcTerms *terms, const ProgramView *program, TcTerm part, bool equational) {
     RulesAt rules = {.program = program, .index = rule_index(terms, program), .equational = equational};
-    if (rules.index) rules.number = tc_conclusions_for(rules.index->left, equational, part, &rules.count);
+    if (rules.index) {
+        const TcRuleLeft *box = rules.index->left;
+        rules.number = tc_conclusions_for(box->conclusions, equational, part, &rules.count);
+    }
     return rules;
 }
 
@@ -2332,6 +2427,11 @@ static void align(TcTerms *terms, const ProgramView *program, TcTerm pattern, Tc
     if (count && (tc_collection_law(program->collection, program->collections, head) ||
                   (terms->node[head].kind != TC_STRING && tc_builtin_collection_kind(terms, head))))
         read->rearranged = true;
+    if (tc_flexible_patterns(terms) && count == 2 && !tc_ground(terms, pattern) &&
+        (head == terms->quote_head || head == terms->drop_head)) {
+        read->open = true;
+        return;
+    }
     if (tag == TC_BINDER_APPLY || mark == TC_BINDER_APPLY) read->open = true;
     else if ((head != other || count != width) && !read->open && tag == TC_SYNTAX && mark == TC_SYNTAX &&
              constant(terms->node + head) && constant(terms->node + other)) read->differ = true;
@@ -3393,11 +3493,11 @@ static TcDecision contract_at(TcTerms *terms, const ProgramView *program, uint32
 
 static TcDecision contract_one(TcTerms *terms, const ProgramView *program, uint32_t rule,
                                const TcInterpretation *how, TcTerm subject, const TcContextSelector *path,
-                               size_t depth, TcTerm premises, TcContextMove *result, uint64_t *remaining) {
+                               size_t depth, TcTerm premises, TcOpenScope scope, TcContextMove *result, uint64_t *remaining) {
     TcContextMoves *moves = calloc(1, sizeof(*moves));
     if (!moves) return TC_DECIDED_NO_MEMORY;
     TcDecision status = contract_at(terms, program, rule, how, subject, path, depth, false, 0, false, 0, 0,
-                                    TC_DECLARED_PLACES, NULL, premises, (TcOpenScope){0}, NULL, &moves, remaining);
+                                    TC_DECLARED_PLACES, NULL, premises, scope, NULL, &moves, remaining);
     if (status == TC_DECIDED_ADMITTED) {
         if (moves->count == 1) *result = moves->move[0];
         else status = TC_DECIDED_INTERRUPTED;
@@ -3424,7 +3524,18 @@ TcDecision tc_contract_root(TcTerms *terms, const ProgramView *program, uint32_t
         TcDecision status = tc_formed_at(terms, program, subject, schema.sort, remaining);
         if (status != TC_DECIDED_ADMITTED) return status;
     }
-    return contract_one(terms, program, rule, how, subject, NULL, 0, premises, result, remaining);
+    return contract_one(terms, program, rule, how, subject, NULL, 0, premises, (TcOpenScope){0}, result, remaining);
+}
+
+TcDecision tc_contract_definition(TcTerms *terms, const ProgramView *program, uint32_t rule,
+                                  const TcInterpretation *how, TcTerm subject, TcOpenScope scope,
+                                  TcTerm *result, uint64_t *remaining) {
+    if (rule >= program->rules || program->rule[rule].direction == TC_REWRITE ||
+        program->rule[rule].reads) return TC_DECIDED_DECLINED;
+    TcContextMove selected = {0};
+    TcDecision status = contract_one(terms, program, rule, how, subject, NULL, 0, 0, scope, &selected, remaining);
+    *result = selected.value;
+    return status;
 }
 
 TcDecision tc_contract_at_in_view(TcTerms *terms, const ProgramView *program, uint32_t rule,
@@ -3438,7 +3549,7 @@ TcDecision tc_contract_at_in_view(TcTerms *terms, const ProgramView *program, ui
     if (!path) return TC_DECIDED_NO_MEMORY;
     for (size_t i = 0; i < depth; ++i) path[i] = (TcContextSelector){.port = ports[i]};
     TcContextMove selected = {0};
-    TcDecision status = contract_one(terms, program, rule, how, subject, path, depth, 0, &selected, remaining);
+    TcDecision status = contract_one(terms, program, rule, how, subject, path, depth, 0, (TcOpenScope){0}, &selected, remaining);
     if (path != local) free(path);
     *result = selected.value;
     return status;
@@ -3660,10 +3771,16 @@ TcDecision tc_replay_move(TcTerms *terms, const ProgramView *program, const TcIn
  * malformed application of a declared head still needs a verdict. */
 bool tc_passive_atom(const TcTerms *terms, const ProgramView *program, TcTerm term) {
     if (!tc_ground(terms, term)) return false;
+    /* The outer scope of a declaration and the two inverse forms
+     * need no object sort of their own. An unsorted contextual
+     * rewrite can still mention the whole form explicitly. */
+    TcBinderTag form = tc_binder_tag(terms, term);
+    bool external = form == TC_QUOTE || form == TC_ACTIVATE ||
+        (form == TC_BINDER_LAMBDA && terms->rewrite_label && tc_constructor(program, terms->rewrite_label));
     TcTerm head = tc_kind(terms, term) == TC_EXPRESSION && tc_length(terms, term) ?
                   tc_item(terms, term, 0) : term;
     TcKind kind = tc_kind(terms, head);
-    if ((kind != TC_SYMBOL && kind != TC_STRING && kind != TC_INTEGER) ||
+    if ((!external && kind != TC_SYMBOL && kind != TC_STRING && kind != TC_INTEGER) ||
         tc_constructor(program, head) || tc_builtin_collection_kind(terms, head) ||
         tc_collection_law(program->collection, program->collections, head)) return false;
     for (size_t i = 0; i < program->ports; ++i)
@@ -3687,7 +3804,7 @@ bool tc_typed_rewrites(const ProgramView *program) {
     return typed;
 }
 
-TcContextMoves *tc_state_moves(TcTerms *terms, const ProgramView *program,
+static TcContextMoves *state_moves(TcTerms *terms, const ProgramView *program,
                                const TcInterpretation *how, TcTerm subject, uint64_t *remaining,
                                const TcTerm *atoms, size_t count) {
     TcTerm declared = tc_formation_sort(terms, program, subject, NULL, 0, remaining);
@@ -3703,11 +3820,49 @@ TcContextMoves *tc_state_moves(TcTerms *terms, const ProgramView *program,
         TcDecision status = tc_formed_at(terms, program, subject, sort, remaining);
         if (status != TC_DECIDED_ADMITTED) {
             TcContextMoves *moves = calloc(1, sizeof(*moves));
-            if (moves) moves->status = status == TC_DECIDED_DECLINED ? TC_DECIDED_INTERRUPTED : status;
+            bool code = tc_length(terms, subject) && tc_item(terms, subject, 0) == terms->rewrite_label;
+            if (moves) moves->status = status == TC_DECIDED_DECLINED && !code ? TC_DECIDED_INTERRUPTED : status;
             return moves;
         }
     }
     return tc_labeled_moves(terms, program, how, subject, sort, false, false, remaining);
+}
+
+/* Contextual steps replace one occurrence. Discharge the extra read
+ * against the same entry space, keeping the subject distinct. Each
+ * admitted rewrite then has exactly the ordinary contextual interface
+ * (one left side, its premises, one right side). Preserve rule numbers
+ * for nested premises and never publish this selection in a shared index. */
+TcContextMoves *tc_state_moves(TcTerms *terms, const ProgramView *program,
+                               const TcInterpretation *how, TcTerm subject, uint64_t *remaining,
+                               const TcTerm *atoms, size_t count) {
+    if (!program->stored_contexts)
+        return state_moves(terms, program, how, subject, remaining, atoms, count);
+    TcStoredRule *rules = malloc(program->rules * sizeof *rules);
+    TcTerm *fields = malloc(program->terms * sizeof *fields);
+    if (!rules || !fields) { free(rules); free(fields); return NULL; }
+    memcpy(rules, program->rule, program->rules * sizeof *rules);
+    memcpy(fields, program->term, program->terms * sizeof *fields);
+    for (size_t i = 0; i < program->rules; ++i) {
+        TcStoredRule *r = rules + i;
+        if (!r->contextual || !r->self) continue;
+        TcTerm code = fields[r->terms + 1];
+        size_t needed = code == subject ? 2 : 1;
+        for (size_t k = 0; needed && k < count; ++k)
+            if (atoms[k] == code) --needed;
+        r->contextual = needed == 0;
+        r->self = r->reads = 0;
+        fields[r->terms + 1] = fields[r->terms + 2];
+    }
+    ProgramView selected = *program;
+    selected.rule = rules;
+    selected.term = fields;
+    selected.index = NULL;
+    selected.stored_contexts = false;
+    TcContextMoves *moves = state_moves(terms, &selected, how, subject, remaining, atoms, count);
+    free(fields);
+    free(rules);
+    return moves;
 }
 
 TcContextMoves *tc_labeled_moves(TcTerms *terms, const ProgramView *program,
@@ -4141,4 +4296,5106 @@ done:
     moves->status = incomplete && (status == TC_DECIDED_ADMITTED || status == TC_DECIDED_DECLINED) ?
         TC_DECIDED_INTERRUPTED : status;
     return moves;
+}
+
+/* ============================================================================
+ * Incremental Contextual Run Engine (Zipper-DeltaRun)
+ * ============================================================================ */
+
+static bool z_has_collection_inside(const TcTerms *terms, const ProgramView *program, TcTerm term) {
+    if (!term || tc_kind(terms, term) != TC_EXPRESSION) return false;
+    uint32_t n = tc_length(terms, term);
+    if (!n) return false;
+    TcTerm head = tc_item(terms, term, 0);
+    if (head == program->cancellation.outer ||
+        tc_collection_law(program->collection, program->collections, head) != NULL ||
+        (tc_kind(terms, head) != TC_STRING && tc_builtin_collection_kind(terms, head) != TC_NOT_COLLECTION))
+        return true;
+    for (uint32_t i = 1; i < n; ++i)
+        if (z_has_collection_inside(terms, program, tc_item(terms, term, i))) return true;
+    return false;
+}
+
+typedef struct {
+    TcTerm local;
+    TcKeyExtractor ext;
+} ZKeyCandidate;
+
+typedef struct {
+    ZKeyCandidate *items;
+    size_t count, cap;
+} ZKeyCandList;
+
+static bool z_key_cand_push(ZKeyCandList *list, ZKeyCandidate cand) {
+    if (list->count == list->cap) {
+        size_t next = list->cap ? list->cap * 2 : 8;
+        if (next > SIZE_MAX / sizeof(*list->items)) return false;
+        ZKeyCandidate *grown = realloc(list->items, next * sizeof(*grown));
+        if (!grown) return false;
+        list->items = grown;
+        list->cap = next;
+    }
+    list->items[list->count++] = cand;
+    return true;
+}
+
+static bool z_unit_can_match_head(const TcTerms *terms, const TcCollectionLaw *law, TcTerm head) {
+    if (!law || !law->unit) return false;
+    if (law->unit == head) return true;
+    if (tc_kind(terms, law->unit) == TC_EXPRESSION && tc_length(terms, law->unit) > 0)
+        return tc_item(terms, law->unit, 0) == head;
+    return false;
+}
+
+static bool z_collect_inner_keys(const TcTerms *terms, const ProgramView *program,
+                                 TcTerm cur, TcKeyExtractor base, uint8_t depth,
+                                 ZKeyCandList *out) {
+    if (tc_kind(terms, cur) == TC_LOCAL) {
+        if (depth == 0) return true;
+        base.inner_len = depth;
+        return z_key_cand_push(out, (ZKeyCandidate){.local = cur, .ext = base});
+    }
+    if (depth >= TC_KEY_MAX_DEPTH || tc_kind(terms, cur) != TC_EXPRESSION ||
+        tc_binder_tag(terms, cur) != TC_SYNTAX)
+        return true;
+    uint32_t n = tc_length(terms, cur);
+    if (n < 2) return true;
+    TcTerm head = tc_item(terms, cur, 0);
+    if (!tc_collection_firm_head(terms, program, head)) return true;
+    if (depth == 0) {
+        base.inner_head = head;
+        base.inner_arity = n;
+    }
+    base.inner_heads[depth] = head;
+    base.inner_arities[depth] = n;
+    for (uint32_t i = 1; i < n && i <= UINT16_MAX; ++i) {
+        base.inner_path[depth] = (uint16_t)i;
+        if (!z_collect_inner_keys(terms, program, tc_item(terms, cur, i), base,
+                                  (uint8_t)(depth + 1), out))
+            return false;
+    }
+    return true;
+}
+
+static bool z_collect_field_keys(const TcTerms *terms, const ProgramView *program,
+                                 TcTerm cur, TcKeyExtractor base, uint8_t depth,
+                                 ZKeyCandList *out) {
+    if (tc_kind(terms, cur) == TC_LOCAL) {
+        if (depth == 0) return true;
+        base.mode = TC_KEY_DIRECT;
+        base.outer_len = depth;
+        return z_key_cand_push(out, (ZKeyCandidate){.local = cur, .ext = base});
+    }
+    if (tc_kind(terms, cur) != TC_EXPRESSION || tc_binder_tag(terms, cur) != TC_SYNTAX)
+        return true;
+    uint32_t n = tc_length(terms, cur);
+    if (n < 2) return true;
+    TcTerm head = tc_item(terms, cur, 0);
+    /* Check if this expression is a nested declared collection carrier (1-nested-carrier path). */
+    const TcCollectionLaw *inner_law = tc_collection_law(program->collection, program->collections, head);
+    if (inner_law) {
+        uint32_t inner_idx = (uint32_t)(inner_law - program->collection);
+        TcKeyExtractor nested = base;
+        nested.mode = TC_KEY_NESTED_CARRIER;
+        nested.outer_len = depth;
+        nested.inner_law_idx = inner_idx;
+        for (uint32_t j = 1; j < n; ++j) {
+            TcTerm inner_f = tc_item(terms, cur, j);
+            if (tc_collection_rest_term(terms, inner_f)) continue;
+            if (tc_member_mode(terms, program, inner_f, inner_law) != TC_FIXED_MEMBER) continue;
+            if (tc_kind(terms, inner_f) != TC_EXPRESSION || tc_length(terms, inner_f) < 2 ||
+                tc_binder_tag(terms, inner_f) != TC_SYNTAX)
+                continue;
+            TcTerm ih = tc_item(terms, inner_f, 0);
+            if (!tc_collection_firm_head(terms, program, ih)) continue;
+            if (z_unit_can_match_head(terms, inner_law, ih)) continue;
+            if (!z_collect_inner_keys(terms, program, inner_f, nested, 0, out)) return false;
+        }
+        return true;
+    }
+    if (depth >= TC_KEY_MAX_DEPTH || !tc_collection_firm_head(terms, program, head)) return true;
+    if (depth == 0) {
+        base.outer_head = head;
+        base.outer_arity = n;
+    }
+    base.outer_heads[depth] = head;
+    base.outer_arities[depth] = n;
+    for (uint32_t i = 1; i < n && i <= UINT16_MAX; ++i) {
+        base.outer_path[depth] = (uint16_t)i;
+        if (!z_collect_field_keys(terms, program, tc_item(terms, cur, i), base,
+                                  (uint8_t)(depth + 1), out))
+            return false;
+    }
+    return true;
+}
+
+static TcKeyExtractor z_const_extractor(const TcTerms *terms, const ProgramView *program, TcTerm field) {
+    TcKeyExtractor ext = {.mode = TC_KEY_CONST, .outer_arity = UINT32_MAX};
+    TcKind k = tc_kind(terms, field);
+    if (k == TC_SYMBOL || k == TC_STRING || k == TC_INTEGER) {
+        if (tc_collection_firm_head(terms, program, field)) {
+            ext.outer_head = field;
+            ext.outer_arity = 0;
+        }
+        return ext;
+    }
+    if (k == TC_EXPRESSION && tc_length(terms, field) > 0 && tc_binder_tag(terms, field) == TC_SYNTAX) {
+        TcTerm h = tc_item(terms, field, 0);
+        if (tc_collection_firm_head(terms, program, h)) {
+            ext.outer_head = h;
+            ext.outer_arity = tc_length(terms, field);
+        } else {
+            const TcCollectionLaw *claw = tc_collection_law(program->collection, program->collections, h);
+            if (claw && !claw->flatten && !claw->unit) {
+                ext.outer_head = h;
+                ext.outer_arity = UINT32_MAX;
+            }
+        }
+    }
+    return ext;
+}
+
+static void free_carrier_plans(TcRuleLeft *left) {
+    if (!left || !left->carriers) return;
+    for (size_t i = 0; i < left->carrier_count; ++i) free(left->carriers[i].rules);
+    free(left->carriers);
+    left->carriers = NULL;
+    left->carrier_count = 0;
+}
+
+static bool build_carrier_plans(const TcTerms *terms, const ProgramView *program, TcRuleLeft *left) {
+    free_carrier_plans(left);
+    if (!program->collections) return true;
+    TcCarrierPlan *carriers = calloc(program->collections, sizeof(*carriers));
+    if (!carriers) return false;
+    left->carriers = carriers;
+    left->carrier_count = program->collections;
+    for (size_t ci = 0; ci < program->collections; ++ci) {
+        const TcCollectionLaw *law = &program->collection[ci];
+        TcCarrierPlan *cp = &carriers[ci];
+        cp->law_idx = (uint32_t)ci;
+        cp->head = law->head;
+        cp->kind = law->kind;
+        cp->flatten = law->flatten;
+        for (size_t pi = 0; pi < program->ports; ++pi) {
+            TcContextPort p = program->port[pi];
+            if (p.equational || p.head != law->head) continue;
+            cp->descend_any = true;
+            if (!p.body && p.port == UINT32_MAX) cp->descend_all = true;
+        }
+        cp->allows_cuts = law->flatten && (law->kind == TC_VECTOR ? cp->descend_any : cp->descend_all);
+        size_t cap = 0;
+        for (size_t ri = 0; ri < program->rules; ++ri) {
+            const TcStoredRule *stored = &program->rule[ri];
+            if (!stored->contextual || stored->direction != TC_REWRITE) continue;
+            TcTerm pat = stored->takes ? program->term[stored->terms] : 0;
+            TcTerm fh = pat ? fixed_head(terms, program, pat) : 0;
+            if (fh && fh != law->head) {
+                TcTerm unit_h = law->unit ? fixed_head(terms, program, law->unit) : 0;
+                if (!law->unit || (unit_h && unit_h != fh)) continue;
+            }
+            if (cp->rule_count == cap) {
+                size_t next = cap ? cap * 2 : 8;
+                if (next > SIZE_MAX / sizeof(*cp->rules)) { free_carrier_plans(left); return false; }
+                TcCarrierRulePlan *grown = realloc(cp->rules, next * sizeof(*grown));
+                if (!grown) { free_carrier_plans(left); return false; }
+                cp->rules = grown;
+                cap = next;
+            }
+            TcCarrierRulePlan rp = {.rule = (uint32_t)ri, .kind = TC_PLAN_GENERAL, .allows_cuts = cp->allows_cuts};
+            bool pat_carrier = pat && tc_kind(terms, pat) == TC_EXPRESSION &&
+                               tc_length(terms, pat) >= 2 && tc_item(terms, pat, 0) == law->head;
+            bool simple_rule = pat_carrier && (law->kind == TC_BAG || law->kind == TC_SET) &&
+                               stored->takes == 1 && stored->makes == 1 &&
+                               stored->reads == 0 && stored->tells == 0 && stored->check_count == 0 &&
+                               !uses_sort_scheme(terms, stored) && !stored->open_sort &&
+                               stored->sort == stored->target_sort;
+            if (simple_rule) {
+                uint32_t plen = tc_length(terms, pat);
+                bool has_rest = tc_collection_rest_term(terms, tc_item(terms, pat, plen - 1));
+                uint32_t k = plen - 1 - (uint32_t)has_rest;
+                bool all_fixed = k >= 1 && k <= TC_JOIN_MAX_SLOTS;
+                for (uint32_t fi = 1; all_fixed && fi <= k; ++fi) {
+                    TcTerm fld = tc_item(terms, pat, fi);
+                    if (tc_collection_rest_term(terms, fld) ||
+                        tc_member_mode(terms, program, fld, law) != TC_FIXED_MEMBER)
+                        all_fixed = false;
+                }
+                bool pr = has_rest && passes_rest(terms, program, (uint32_t)ri, law);
+                if (all_fixed && k == 1 && pr) {
+                    rp.kind = TC_PLAN_SINGLE;
+                    rp.passes_rest = true;
+                    rp.arity = 1;
+                    rp.rest_local = tc_item(terms, tc_item(terms, pat, plen - 1), 1);
+                    rp.slot[0] = z_const_extractor(terms, program, tc_item(terms, pat, 1));
+                    rp.has_nested_collection_in_lhs = z_has_collection_inside(terms, program, tc_item(terms, pat, 1));
+                } else if (all_fixed && k >= 2 && (pr || (!has_rest && cp->allows_cuts))) {
+                    ZKeyCandList cands[TC_JOIN_MAX_SLOTS] = {{0}};
+                    bool ok_c = true;
+                    for (uint32_t si = 0; ok_c && si < k; ++si) {
+                        TcKeyExtractor init = {0};
+                        ok_c = z_collect_field_keys(terms, program, tc_item(terms, pat, 1 + si), init, 0, &cands[si]);
+                    }
+                    if (!ok_c) {
+                        for (uint32_t si = 0; si < k; ++si) free(cands[si].items);
+                        free_carrier_plans(left);
+                        return false;
+                    }
+                    TcTerm best_local = 0;
+                    uint32_t best_slots = 0, best_direct = 0;
+                    for (uint32_t si = 0; si < k; ++si) {
+                        for (size_t cj = 0; cj < cands[si].count; ++cj) {
+                            TcTerm loc = cands[si].items[cj].local;
+                            uint32_t covered = 0, directs = 0;
+                            for (uint32_t sj = 0; sj < k; ++sj) {
+                                bool has_any = false, has_dir = false;
+                                for (size_t ck = 0; ck < cands[sj].count; ++ck) {
+                                    if (cands[sj].items[ck].local == loc) {
+                                        has_any = true;
+                                        if (cands[sj].items[ck].ext.mode == TC_KEY_DIRECT) has_dir = true;
+                                    }
+                                }
+                                if (has_any) ++covered;
+                                if (has_dir) ++directs;
+                            }
+                            if (covered >= 2 &&
+                                (covered > best_slots || (covered == best_slots && directs > best_direct))) {
+                                best_local = loc;
+                                best_slots = covered;
+                                best_direct = directs;
+                            }
+                        }
+                    }
+                    bool all_indexed = true;
+                    for (uint32_t si = 0; si < k; ++si) {
+                        bool matched_loc = false;
+                        if (best_local) {
+                            size_t pick = SIZE_MAX;
+                            for (size_t cj = 0; cj < cands[si].count; ++cj) {
+                                if (cands[si].items[cj].local != best_local) continue;
+                                if (pick == SIZE_MAX ||
+                                    (cands[si].items[cj].ext.mode == TC_KEY_DIRECT &&
+                                     cands[si].items[pick].ext.mode != TC_KEY_DIRECT))
+                                    pick = cj;
+                            }
+                            if (pick != SIZE_MAX) {
+                                rp.slot[si] = cands[si].items[pick].ext;
+                                matched_loc = true;
+                            }
+                        }
+                        if (!matched_loc) {
+                            rp.slot[si] = z_const_extractor(terms, program, tc_item(terms, pat, 1 + si));
+                            if (!best_local && !rp.slot[si].outer_head) all_indexed = false;
+                        }
+                    }
+                    for (uint32_t si = 0; si < k; ++si) free(cands[si].items);
+                    if (best_local || all_indexed) {
+                        rp.kind = TC_PLAN_JOIN;
+                        rp.passes_rest = pr;
+                        rp.arity = k;
+                        rp.join_local = best_local;
+                        rp.has_shared_key = best_local != 0;
+                        if (pr) {
+                            rp.rest_local = tc_item(terms, tc_item(terms, pat, plen - 1), 1);
+                        }
+                        for (uint32_t si = 0; si < k; ++si)
+                            if (z_has_collection_inside(terms, program, tc_item(terms, pat, 1 + si)))
+                                rp.has_nested_collection_in_lhs = true;
+                    }
+                }
+            }
+            if (rp.kind == TC_PLAN_GENERAL) ++cp->general_count;
+            cp->rules[cp->rule_count++] = rp;
+        }
+    }
+    return true;
+}
+
+/* ---- ZipperLexDelta C Engine ----------------------------------------------- */
+
+typedef enum {
+    TC_ZFRAME_RIGID,
+    TC_ZFRAME_LAM,
+    TC_ZFRAME_BAG,
+    TC_ZFRAME_SET,
+    TC_ZFRAME_VEC
+} TcZFrameKind;
+
+typedef struct {
+    TcZFrameKind kind;
+    TcTerm parent;
+    TcTerm hole_old;
+    uint32_t item;
+    uint32_t law_idx;
+    bool keep;
+} TcZipperFrame;
+
+typedef enum {
+    TC_EDIT_TERM,
+    TC_EDIT_BAG,
+    TC_EDIT_SET,
+    TC_EDIT_VEC
+} TcEditKind;
+
+enum { TC_EDIT_INLINE = 4 };
+
+typedef struct {
+    TcEditKind kind;
+    uint32_t law_idx;
+    TcTerm old_term;
+    TcTerm new_term;
+    uint32_t vec_index;
+    uint32_t vec_len;
+    uint32_t nt, nm;
+    uint32_t t_off, m_off;
+    TcTerm t_inline[TC_EDIT_INLINE];
+    TcTerm m_inline[TC_EDIT_INLINE];
+} TcLocalEdit;
+
+typedef struct {
+    uint32_t frame_off;
+    uint32_t depth;
+    TcLocalEdit edit;
+    uint32_t orig_path_off;
+    uint32_t orig_depth;
+    uint32_t rule;
+    uint8_t phase;      /* 0=unit, 1=whole, 2=cut, 3=singleton */
+    bool is_cut;
+    bool from_join;
+    uint32_t join_plan_idx;
+    uint32_t join_law_idx;
+    uint8_t match_k;
+    TcTerm match_tuple[TC_JOIN_MAX_SLOTS];
+    uint32_t retain_mask;
+    uint32_t local_move_idx;
+    TcTerm raw_rhs_term;
+    TcSpelling local_spelling;
+} TcZipperMove;
+
+typedef struct {
+    TcTerm *terms_buf;
+    size_t terms_len, terms_cap;
+    TcZipperFrame *frames_buf;
+    size_t frames_len, frames_cap;
+    TcContextSelector *sels_buf;
+    size_t sels_len, sels_cap;
+} ZMoveArena;
+
+static void z_arena_reset(ZMoveArena *a) {
+    a->terms_len = 0;
+    a->frames_len = 0;
+    a->sels_len = 0;
+}
+
+static void z_arena_free(ZMoveArena *a) {
+    free(a->terms_buf);
+    free(a->frames_buf);
+    free(a->sels_buf);
+    *a = (ZMoveArena){0};
+}
+
+static bool z_arena_push_terms(ZMoveArena *a, const TcTerm *src, uint32_t n, uint32_t *out_off) {
+    if (!n) { *out_off = 0; return true; }
+    if (a->terms_len > UINT32_MAX - n) return false;
+    if (a->terms_len + n > a->terms_cap) {
+        size_t cap = a->terms_cap ? a->terms_cap * 2 : 64;
+        while (cap < a->terms_len + n) {
+            if (cap > SIZE_MAX / 2 / sizeof(*a->terms_buf)) return false;
+            cap *= 2;
+        }
+        TcTerm *grown = realloc(a->terms_buf, cap * sizeof(*grown));
+        if (!grown) return false;
+        a->terms_buf = grown;
+        a->terms_cap = cap;
+    }
+    *out_off = (uint32_t)a->terms_len;
+    memcpy(a->terms_buf + a->terms_len, src, (size_t)n * sizeof(*src));
+    a->terms_len += n;
+    return true;
+}
+
+static bool z_arena_push_frames(ZMoveArena *a, const TcZipperFrame *src, uint32_t n, uint32_t *out_off) {
+    if (!n) { *out_off = 0; return true; }
+    if (a->frames_len > UINT32_MAX - n) return false;
+    if (a->frames_len + n > a->frames_cap) {
+        size_t cap = a->frames_cap ? a->frames_cap * 2 : 64;
+        while (cap < a->frames_len + n) {
+            if (cap > SIZE_MAX / 2 / sizeof(*a->frames_buf)) return false;
+            cap *= 2;
+        }
+        TcZipperFrame *grown = realloc(a->frames_buf, cap * sizeof(*grown));
+        if (!grown) return false;
+        a->frames_buf = grown;
+        a->frames_cap = cap;
+    }
+    *out_off = (uint32_t)a->frames_len;
+    memcpy(a->frames_buf + a->frames_len, src, (size_t)n * sizeof(*src));
+    a->frames_len += n;
+    return true;
+}
+
+static bool z_arena_push_sels(ZMoveArena *a, const TcContextSelector *src, uint32_t n, uint32_t *out_off) {
+    if (!n) { *out_off = 0; return true; }
+    if (a->sels_len > UINT32_MAX - n) return false;
+    if (a->sels_len + n > a->sels_cap) {
+        size_t cap = a->sels_cap ? a->sels_cap * 2 : 64;
+        while (cap < a->sels_len + n) {
+            if (cap > SIZE_MAX / 2 / sizeof(*a->sels_buf)) return false;
+            cap *= 2;
+        }
+        TcContextSelector *grown = realloc(a->sels_buf, cap * sizeof(*grown));
+        if (!grown) return false;
+        a->sels_buf = grown;
+        a->sels_cap = cap;
+    }
+    *out_off = (uint32_t)a->sels_len;
+    memcpy(a->sels_buf + a->sels_len, src, (size_t)n * sizeof(*src));
+    a->sels_len += n;
+    return true;
+}
+
+static inline const TcTerm *z_edit_t(const ZMoveArena *a, const TcLocalEdit *e) {
+    return e->nt <= TC_EDIT_INLINE ? e->t_inline : (a->terms_buf + e->t_off);
+}
+
+static inline const TcTerm *z_edit_m(const ZMoveArena *a, const TcLocalEdit *e) {
+    return e->nm <= TC_EDIT_INLINE ? e->m_inline : (a->terms_buf + e->m_off);
+}
+
+static bool z_edit_set_tm(ZMoveArena *a, TcLocalEdit *e,
+                          const TcTerm *t, uint32_t nt, const TcTerm *m, uint32_t nm) {
+    e->nt = nt;
+    e->nm = nm;
+    e->t_off = e->m_off = 0;
+    if (nt <= TC_EDIT_INLINE) {
+        if (nt) memcpy(e->t_inline, t, (size_t)nt * sizeof(*t));
+    } else if (!z_arena_push_terms(a, t, nt, &e->t_off)) {
+        return false;
+    }
+    if (nm <= TC_EDIT_INLINE) {
+        if (nm) memcpy(e->m_inline, m, (size_t)nm * sizeof(*m));
+    } else if (!z_arena_push_terms(a, m, nm, &e->m_off)) {
+        return false;
+    }
+    return true;
+}
+
+static inline TcKind z_norm_kind(TcKind k) {
+    return k == TC_BIG_INTEGER ? TC_INTEGER : k;
+}
+
+static inline void z_carrier_members(const TcTerms *terms, TcTerm carrier, const TcCollectionLaw *law,
+                                     uint32_t *out_count, bool *out_is_carrier) {
+    if (tc_kind(terms, carrier) == TC_EXPRESSION && tc_length(terms, carrier) > 0 &&
+        tc_item(terms, carrier, 0) == law->head) {
+        *out_is_carrier = true;
+        *out_count = tc_length(terms, carrier) - 1;
+    } else if (law->unit && carrier == law->unit) {
+        *out_is_carrier = false;
+        *out_count = 0;
+    } else if (law->flatten) {
+        *out_is_carrier = false;
+        *out_count = 1;
+    } else {
+        *out_is_carrier = false;
+        *out_count = 0;
+    }
+}
+
+static inline TcTerm z_carrier_at(const TcTerms *terms, TcTerm carrier, bool is_carrier, uint32_t idx) {
+    return is_carrier ? tc_item(terms, carrier, 1 + idx) : carrier;
+}
+
+static uint32_t z_sorted_find_first(const TcTerms *terms, TcTerm carrier, bool is_carrier,
+                                    uint32_t n, TcTerm target, bool *found) {
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        TcTerm val = z_carrier_at(terms, carrier, is_carrier, mid);
+        if (tc_term_order(terms, val, target) < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < n && z_carrier_at(terms, carrier, is_carrier, lo) == target) {
+        if (found) *found = true;
+        return lo;
+    }
+    if (found) *found = false;
+    return lo;
+}
+
+static bool z_set_contains(const TcTerms *terms, TcTerm parent_set, bool is_carrier,
+                           uint32_t n, TcTerm target) {
+    bool found = false;
+    (void)z_sorted_find_first(terms, parent_set, is_carrier, n, target, &found);
+    return found;
+}
+
+/* Exact bagDeltaCmp: 4-way merge over (T1, M1, T2, M2) + O(|T|) backward upper-tail scan on B. */
+static int z_bag_delta_cmp(const TcTerms *terms, TcTerm parent_bag, const TcCollectionLaw *law,
+                           const TcTerm *t1, uint32_t nt1, const TcTerm *m1, uint32_t nm1,
+                           const TcTerm *t2, uint32_t nt2, const TcTerm *m2, uint32_t nm2) {
+    uint32_t im1 = 0, it2 = 0, im2 = 0, it1 = 0;
+    uint32_t np = 0;
+    bool is_carrier = false;
+    bool have_parent = false;
+    while (im1 < nm1 || it2 < nt2 || im2 < nm2 || it1 < nt1) {
+        TcTerm cur = 0;
+        if (im1 < nm1) cur = m1[im1];
+        if (it2 < nt2 && (!cur || tc_term_order(terms, t2[it2], cur) < 0)) cur = t2[it2];
+        if (im2 < nm2 && (!cur || tc_term_order(terms, m2[im2], cur) < 0)) cur = m2[im2];
+        if (it1 < nt1 && (!cur || tc_term_order(terms, t1[it1], cur) < 0)) cur = t1[it1];
+        uint32_t pos = 0, neg = 0;
+        while (im1 < nm1 && m1[im1] == cur) { ++im1; ++pos; }
+        while (it2 < nt2 && t2[it2] == cur) { ++it2; ++pos; }
+        while (im2 < nm2 && m2[im2] == cur) { ++im2; ++neg; }
+        while (it1 < nt1 && t1[it1] == cur) { ++it1; ++neg; }
+        if (pos == neg) continue;
+        if (!have_parent) {
+            z_carrier_members(terms, parent_bag, law, &np, &is_carrier);
+            have_parent = true;
+        }
+        if (pos > neg) {
+            if (nm2 > 0 && tc_term_order(terms, m2[nm2 - 1], cur) > 0) return -1;
+            uint32_t it2_b = nt2, bi = np;
+            while (bi > 0) {
+                TcTerm bval = z_carrier_at(terms, parent_bag, is_carrier, bi - 1);
+                if (tc_term_order(terms, bval, cur) <= 0) break;
+                while (it2_b > 0 && tc_term_order(terms, t2[it2_b - 1], bval) > 0) --it2_b;
+                uint32_t t2_c = 0;
+                while (it2_b > 0 && t2[it2_b - 1] == bval) { --it2_b; ++t2_c; }
+                uint32_t b_c = 0;
+                while (bi > 0 && z_carrier_at(terms, parent_bag, is_carrier, bi - 1) == bval) {
+                    --bi;
+                    if (++b_c > t2_c) return -1;
+                }
+            }
+            return 1;
+        }
+        if (nm1 > 0 && tc_term_order(terms, m1[nm1 - 1], cur) > 0) return 1;
+        uint32_t it1_b = nt1, bi = np;
+        while (bi > 0) {
+            TcTerm bval = z_carrier_at(terms, parent_bag, is_carrier, bi - 1);
+            if (tc_term_order(terms, bval, cur) <= 0) break;
+            while (it1_b > 0 && tc_term_order(terms, t1[it1_b - 1], bval) > 0) --it1_b;
+            uint32_t t1_c = 0;
+            while (it1_b > 0 && t1[it1_b - 1] == bval) { --it1_b; ++t1_c; }
+            uint32_t b_c = 0;
+            while (bi > 0 && z_carrier_at(terms, parent_bag, is_carrier, bi - 1) == bval) {
+                --bi;
+                if (++b_c > t1_c) return 1;
+            }
+        }
+        return -1;
+    }
+    return 0;
+}
+
+/* Exact setDeltaCmp: 4-way merge + O(log n) membership + O(|T|) backward upper-tail scan on S. */
+static int z_set_delta_cmp(const TcTerms *terms, TcTerm parent_set, const TcCollectionLaw *law,
+                           const TcTerm *t1, uint32_t nt1, const TcTerm *m1, uint32_t nm1,
+                           const TcTerm *t2, uint32_t nt2, const TcTerm *m2, uint32_t nm2) {
+    uint32_t ns = 0;
+    bool is_carrier = false;
+    z_carrier_members(terms, parent_set, law, &ns, &is_carrier);
+    uint32_t it1 = 0, im1 = 0, it2 = 0, im2 = 0;
+    while (it1 < nt1 || im1 < nm1 || it2 < nt2 || im2 < nm2) {
+        TcTerm cur = 0;
+        if (it1 < nt1) cur = t1[it1];
+        if (im1 < nm1 && (!cur || tc_term_order(terms, m1[im1], cur) < 0)) cur = m1[im1];
+        if (it2 < nt2 && (!cur || tc_term_order(terms, t2[it2], cur) < 0)) cur = t2[it2];
+        if (im2 < nm2 && (!cur || tc_term_order(terms, m2[im2], cur) < 0)) cur = m2[im2];
+        bool in_t1 = false, in_m1 = false, in_t2 = false, in_m2 = false;
+        while (it1 < nt1 && t1[it1] == cur) { ++it1; in_t1 = true; }
+        while (im1 < nm1 && m1[im1] == cur) { ++im1; in_m1 = true; }
+        while (it2 < nt2 && t2[it2] == cur) { ++it2; in_t2 = true; }
+        while (im2 < nm2 && m2[im2] == cur) { ++im2; in_m2 = true; }
+        bool need_s = (!in_m1 && !in_t1) || (!in_m2 && !in_t2);
+        bool in_s = need_s ? z_set_contains(terms, parent_set, is_carrier, ns, cur) : false;
+        bool s1 = in_m1 || (in_s && !in_t1);
+        bool s2 = in_m2 || (in_s && !in_t2);
+        if (s1 == s2) continue;
+        if (s1 && !s2) {
+            if (nm2 > 0 && tc_term_order(terms, m2[nm2 - 1], cur) > 0) return -1;
+            uint32_t it2_b = nt2, si = ns;
+            while (si > 0) {
+                TcTerm sval = z_carrier_at(terms, parent_set, is_carrier, si - 1);
+                if (tc_term_order(terms, sval, cur) <= 0) break;
+                --si;
+                while (it2_b > 0 && tc_term_order(terms, t2[it2_b - 1], sval) > 0) --it2_b;
+                bool removed = false;
+                while (it2_b > 0 && t2[it2_b - 1] == sval) { --it2_b; removed = true; }
+                if (!removed) return -1;
+            }
+            return 1;
+        }
+        if (nm1 > 0 && tc_term_order(terms, m1[nm1 - 1], cur) > 0) return 1;
+        uint32_t it1_b = nt1, si = ns;
+        while (si > 0) {
+            TcTerm sval = z_carrier_at(terms, parent_set, is_carrier, si - 1);
+            if (tc_term_order(terms, sval, cur) <= 0) break;
+            --si;
+            while (it1_b > 0 && tc_term_order(terms, t1[it1_b - 1], sval) > 0) --it1_b;
+            bool removed = false;
+            while (it1_b > 0 && t1[it1_b - 1] == sval) { --it1_b; removed = true; }
+            if (!removed) return 1;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+static inline TcTerm z_vec_window_at(const TcTerms *terms, TcTerm parent_vec, bool is_carrier,
+                                     uint32_t p, uint32_t idx, uint32_t len,
+                                     const TcTerm *repl, uint32_t nr, uint32_t q, uint32_t k) {
+    uint32_t pre = idx - p;
+    if (k < pre) return z_carrier_at(terms, parent_vec, is_carrier, p + k);
+    k -= pre;
+    if (k < nr) return repl[k];
+    k -= nr;
+    uint32_t post = q - (idx + len);
+    if (k < post) return z_carrier_at(terms, parent_vec, is_carrier, idx + len + k);
+    return z_carrier_at(terms, parent_vec, is_carrier, q + (k - post));
+}
+
+/* Exact vecDeltaCmp via virtual 3-segment cursor without allocation. */
+static int z_vec_delta_cmp(const TcTerms *terms, TcTerm parent_vec, const TcCollectionLaw *law,
+                           uint32_t i1, uint32_t l1, const TcTerm *r1, uint32_t nr1,
+                           uint32_t i2, uint32_t l2, const TcTerm *r2, uint32_t nr2) {
+    uint32_t n = 0;
+    bool is_carrier = false;
+    z_carrier_members(terms, parent_vec, law, &n, &is_carrier);
+    uint32_t p = i1 < i2 ? i1 : i2;
+    uint32_t e1 = i1 + l1, e2 = i2 + l2;
+    uint32_t q = e1 > e2 ? e1 : e2;
+    uint32_t m1_len = (i1 - p) + nr1 + (q - e1);
+    uint32_t m2_len = (i2 - p) + nr2 + (q - e2);
+    uint32_t suf = n - q;
+    uint32_t tot1 = m1_len + suf, tot2 = m2_len + suf;
+    uint32_t k = 0;
+    while (k < tot1 && k < tot2) {
+        if (k >= m1_len && k >= m2_len && (k - m1_len) == (k - m2_len)) return 0;
+        TcTerm a = z_vec_window_at(terms, parent_vec, is_carrier, p, i1, l1, r1, nr1, q, k);
+        TcTerm b = z_vec_window_at(terms, parent_vec, is_carrier, p, i2, l2, r2, nr2, q, k);
+        int c = tc_term_order(terms, a, b);
+        if (c) return c;
+        ++k;
+    }
+    return tot1 < tot2 ? -1 : tot1 > tot2 ? 1 : 0;
+}
+
+static bool z_may_collapse_len(const TcCollectionLaw *law, uint32_t len) {
+    return (law->flatten && len <= 1) || (!law->flatten && len == 0 && law->unit != 0);
+}
+
+static bool z_triggers_carrier(const TcTerms *terms, const TcCollectionLaw *law, TcTerm val) {
+    if (law->unit && val == law->unit) return true;
+    return law->flatten && tc_kind(terms, val) == TC_EXPRESSION &&
+           tc_length(terms, val) > 0 && tc_item(terms, val, 0) == law->head;
+}
+
+static int z_edit_direction(const TcTerms *terms, const ProgramView *program,
+                            const ZMoveArena *arena, const TcLocalEdit *e) {
+    switch (e->kind) {
+    case TC_EDIT_TERM:
+        return tc_term_order(terms, e->new_term, e->old_term);
+    case TC_EDIT_BAG:
+        return z_bag_delta_cmp(terms, e->old_term, &program->collection[e->law_idx],
+                               z_edit_t(arena, e), e->nt, z_edit_m(arena, e), e->nm,
+                               NULL, 0, NULL, 0);
+    case TC_EDIT_SET:
+        return z_set_delta_cmp(terms, e->old_term, &program->collection[e->law_idx],
+                               z_edit_t(arena, e), e->nt, z_edit_m(arena, e), e->nm,
+                               NULL, 0, NULL, 0);
+    case TC_EDIT_VEC:
+        return z_vec_delta_cmp(terms, e->old_term, &program->collection[e->law_idx],
+                               e->vec_index, e->vec_len, z_edit_m(arena, e), e->nm,
+                               e->vec_index, 0, NULL, 0);
+    }
+    return 0;
+}
+
+static TcTerm z_materialize_edit(TcTerms *terms, const ProgramView *program,
+                                 const ZMoveArena *arena, const TcLocalEdit *e) {
+    switch (e->kind) {
+    case TC_EDIT_TERM:
+        return e->new_term;
+    case TC_EDIT_BAG:
+    case TC_EDIT_SET:
+        return tc_collection_apply_delta(terms, e->old_term, &program->collection[e->law_idx],
+                                         z_edit_t(arena, e), e->nt, z_edit_m(arena, e), e->nm);
+    case TC_EDIT_VEC:
+        return tc_collection_apply_vec_splice(terms, e->old_term, &program->collection[e->law_idx],
+                                              e->vec_index, e->vec_len, z_edit_m(arena, e), e->nm);
+    }
+    return 0;
+}
+
+static TcTerm z_raw_plug_frame(TcTerms *terms, const ProgramView *program,
+                               const TcZipperFrame *f, TcTerm child) {
+    switch (f->kind) {
+    case TC_ZFRAME_LAM:
+        return tc_binding_form(terms, TC_BINDER_LAMBDA, &child, 1);
+    case TC_ZFRAME_RIGID: {
+        uint32_t n = tc_length(terms, f->parent);
+        TcTerm local[8];
+        TcTerm *args = n <= 8 ? local : malloc((size_t)n * sizeof(*args));
+        if (!args) return 0;
+        for (uint32_t i = 0; i < n; ++i)
+            args[i] = i == f->item ? child : tc_item(terms, f->parent, i);
+        TcTerm res = tc_expression(terms, args, n);
+        if (args != local) free(args);
+        return res;
+    }
+    case TC_ZFRAME_BAG:
+    case TC_ZFRAME_SET: {
+        const TcCollectionLaw *law = &program->collection[f->law_idx];
+        TcTerm taken = f->hole_old;
+        return tc_collection_apply_delta(terms, f->parent, law, &taken, f->keep ? 0 : 1, &child, 1);
+    }
+    case TC_ZFRAME_VEC:
+        return tc_collection_apply_vec_splice(terms, f->parent, &program->collection[f->law_idx],
+                                              f->item - 1, 1, &child, 1);
+    }
+    return 0;
+}
+
+static TcTerm z_plug_suffix_new(TcTerms *terms, const ProgramView *program,
+                                const ZMoveArena *arena,
+                                const TcZipperFrame *frames, uint32_t start, uint32_t depth,
+                                const TcLocalEdit *e) {
+    TcTerm cur = z_materialize_edit(terms, program, arena, e);
+    for (uint32_t i = depth; cur && i > start; --i)
+        cur = z_raw_plug_frame(terms, program, &frames[i - 1], cur);
+    return cur;
+}
+
+/* Streaming comparison of an existing expression `expr` (whose head matches law->head)
+ * against a virtual bag/set/vec delta without materializing the delta. */
+static int z_cmp_expr_vs_bag_delta(const TcTerms *terms, TcTerm expr, TcTerm parent_bag,
+                                   const TcCollectionLaw *law,
+                                   const TcTerm *taken, uint32_t nt,
+                                   const TcTerm *made, uint32_t nm) {
+    uint32_t en = tc_length(terms, expr) - 1;
+    uint32_t np = 0;
+    bool is_carrier = false;
+    z_carrier_members(terms, parent_bag, law, &np, &is_carrier);
+    uint32_t ei = 0, ip = 0, it = 0, im = 0;
+    for (;;) {
+        while (ip < np) {
+            TcTerm p = z_carrier_at(terms, parent_bag, is_carrier, ip);
+            while (it < nt && tc_term_order(terms, taken[it], p) < 0) ++it;
+            if (it < nt && taken[it] == p) { ++ip; ++it; continue; }
+            break;
+        }
+        bool has_d = (ip < np || im < nm);
+        if (!has_d) return ei < en ? 1 : 0;
+        if (ei >= en) return -1;
+        TcTerm dval;
+        if (ip < np && im < nm) {
+            TcTerm p = z_carrier_at(terms, parent_bag, is_carrier, ip);
+            if (tc_term_order(terms, p, made[im]) <= 0) { dval = p; ++ip; }
+            else { dval = made[im++]; }
+        } else if (ip < np) {
+            dval = z_carrier_at(terms, parent_bag, is_carrier, ip++);
+        } else {
+            dval = made[im++];
+        }
+        int c = tc_term_order(terms, tc_item(terms, expr, 1 + ei), dval);
+        if (c) return c;
+        ++ei;
+    }
+}
+
+static int z_cmp_expr_vs_set_delta(const TcTerms *terms, TcTerm expr, TcTerm parent_set,
+                                   const TcCollectionLaw *law,
+                                   const TcTerm *taken, uint32_t nt,
+                                   const TcTerm *made, uint32_t nm) {
+    uint32_t en = tc_length(terms, expr) - 1;
+    uint32_t ns = 0;
+    bool is_carrier = false;
+    z_carrier_members(terms, parent_set, law, &ns, &is_carrier);
+    uint32_t ei = 0, ip = 0, it = 0, im = 0;
+    TcTerm last = 0;
+    bool has_last = false;
+    for (;;) {
+        while (ip < ns) {
+            TcTerm p = z_carrier_at(terms, parent_set, is_carrier, ip);
+            while (it < nt && tc_term_order(terms, taken[it], p) < 0) ++it;
+            if (it < nt && taken[it] == p) { ++ip; continue; }
+            break;
+        }
+        TcTerm dval = 0;
+        if (ip < ns && im < nm) {
+            TcTerm p = z_carrier_at(terms, parent_set, is_carrier, ip);
+            if (tc_term_order(terms, p, made[im]) <= 0) { dval = p; ++ip; }
+            else { dval = made[im++]; }
+        } else if (ip < ns) {
+            dval = z_carrier_at(terms, parent_set, is_carrier, ip++);
+        } else if (im < nm) {
+            dval = made[im++];
+        } else {
+            return ei < en ? 1 : 0;
+        }
+        if (has_last && dval == last) continue;
+        last = dval;
+        has_last = true;
+        if (ei >= en) return -1;
+        int c = tc_term_order(terms, tc_item(terms, expr, 1 + ei), dval);
+        if (c) return c;
+        ++ei;
+    }
+}
+
+static int z_cmp_expr_vs_vec_delta(const TcTerms *terms, TcTerm expr, TcTerm parent_vec,
+                                   const TcCollectionLaw *law,
+                                   uint32_t idx, uint32_t len, const TcTerm *repl, uint32_t nr) {
+    uint32_t en = tc_length(terms, expr) - 1;
+    uint32_t n = 0;
+    bool is_carrier = false;
+    z_carrier_members(terms, parent_vec, law, &n, &is_carrier);
+    uint32_t tot = (n - len) + nr;
+    uint32_t k = 0;
+    while (k < en && k < tot) {
+        TcTerm dval;
+        if (k < idx) dval = z_carrier_at(terms, parent_vec, is_carrier, k);
+        else if (k < idx + nr) dval = repl[k - idx];
+        else dval = z_carrier_at(terms, parent_vec, is_carrier, idx + len + (k - idx - nr));
+        int c = tc_term_order(terms, tc_item(terms, expr, 1 + k), dval);
+        if (c) return c;
+        ++k;
+    }
+    return en < tot ? -1 : en > tot ? 1 : 0;
+}
+
+static int z_cmp_term_vs_edit(TcTerms *terms, const ProgramView *program,
+                              const ZMoveArena *arena, TcTerm t, const TcLocalEdit *e) {
+    if (e->kind == TC_EDIT_TERM) return tc_term_order(terms, t, e->new_term);
+    TcKind tk = z_norm_kind(tc_kind(terms, t));
+    if (tk != TC_EXPRESSION) return tk < TC_EXPRESSION ? -1 : 1;
+    if (tc_length(terms, t) == 0) return -1;
+    const TcCollectionLaw *law = &program->collection[e->law_idx];
+    if (tc_is_number(terms, t) && tc_digits_name(terms, law->head)) {
+        TcTerm mat = z_materialize_edit(terms, program, arena, e);
+        return mat ? tc_term_order(terms, t, mat) : 0;
+    }
+    int hc = tc_term_order(terms, tc_item(terms, t, 0), law->head);
+    if (hc) return hc;
+    if (e->kind == TC_EDIT_BAG)
+        return z_cmp_expr_vs_bag_delta(terms, t, e->old_term, law,
+                                       z_edit_t(arena, e), e->nt, z_edit_m(arena, e), e->nm);
+    if (e->kind == TC_EDIT_SET)
+        return z_cmp_expr_vs_set_delta(terms, t, e->old_term, law,
+                                       z_edit_t(arena, e), e->nt, z_edit_m(arena, e), e->nm);
+    return z_cmp_expr_vs_vec_delta(terms, t, e->old_term, law,
+                                   e->vec_index, e->vec_len, z_edit_m(arena, e), e->nm);
+}
+
+static int z_cmp_term_vs_path(TcTerms *terms, const ProgramView *program,
+                              const ZMoveArena *arena, TcTerm t,
+                              const TcZipperFrame *frames, uint32_t pos, uint32_t depth,
+                              const TcLocalEdit *e) {
+    if (pos == depth) return z_cmp_term_vs_edit(terms, program, arena, t, e);
+    const TcZipperFrame *f = &frames[pos];
+    TcKind tk = z_norm_kind(tc_kind(terms, t));
+    if (tk != TC_EXPRESSION) return tk < TC_EXPRESSION ? -1 : 1;
+    uint32_t tn = tc_length(terms, t);
+    if (tn == 0) return -1;
+    TcTerm fhead = tc_item(terms, f->parent, 0);
+    if (tc_is_number(terms, t) && tc_digits_name(terms, fhead)) {
+        TcTerm mat = z_plug_suffix_new(terms, program, arena, frames, pos, depth, e);
+        return mat ? tc_term_order(terms, t, mat) : 0;
+    }
+    int hc = tc_term_order(terms, tc_item(terms, t, 0), fhead);
+    if (hc) return hc;
+    if (f->kind == TC_ZFRAME_LAM) {
+        if (tn < 2) return -1;
+        int bc = z_cmp_term_vs_path(terms, program, arena, tc_item(terms, t, 1), frames, pos + 1, depth, e);
+        if (bc) return bc;
+        return tn > 2 ? 1 : 0;
+    }
+    if (f->kind == TC_ZFRAME_RIGID || f->kind == TC_ZFRAME_VEC) {
+        uint32_t pn = tc_length(terms, f->parent);
+        uint32_t lim = tn < pn ? tn : pn;
+        for (uint32_t i = 1; i < lim; ++i) {
+            int c;
+            if (i == f->item)
+                c = z_cmp_term_vs_path(terms, program, arena, tc_item(terms, t, i), frames, pos + 1, depth, e);
+            else
+                c = tc_term_order(terms, tc_item(terms, t, i), tc_item(terms, f->parent, i));
+            if (c) return c;
+        }
+        return tn < pn ? -1 : tn > pn ? 1 : 0;
+    }
+    TcTerm new_child = z_plug_suffix_new(terms, program, arena, frames, pos + 1, depth, e);
+    if (!new_child) return 0;
+    const TcCollectionLaw *law = &program->collection[f->law_idx];
+    TcTerm old_child = f->hole_old;
+    if (f->kind == TC_ZFRAME_BAG)
+        return z_cmp_expr_vs_bag_delta(terms, t, f->parent, law, &old_child, 1, &new_child, 1);
+    return z_cmp_expr_vs_set_delta(terms, t, f->parent, law, &old_child, 1, &new_child, 1);
+}
+
+static int z_compare_same_site(TcTerms *terms, const ProgramView *program,
+                               const ZMoveArena *a1, const TcLocalEdit *e1,
+                               const ZMoveArena *a2, const TcLocalEdit *e2) {
+    if (e1->kind == TC_EDIT_TERM)
+        return z_cmp_term_vs_edit(terms, program, a2, e1->new_term, e2);
+    if (e2->kind == TC_EDIT_TERM)
+        return -z_cmp_term_vs_edit(terms, program, a1, e2->new_term, e1);
+    if (e1->kind == TC_EDIT_BAG && e2->kind == TC_EDIT_BAG)
+        return z_bag_delta_cmp(terms, e1->old_term, &program->collection[e1->law_idx],
+                               z_edit_t(a1, e1), e1->nt, z_edit_m(a1, e1), e1->nm,
+                               z_edit_t(a2, e2), e2->nt, z_edit_m(a2, e2), e2->nm);
+    if (e1->kind == TC_EDIT_SET && e2->kind == TC_EDIT_SET)
+        return z_set_delta_cmp(terms, e1->old_term, &program->collection[e1->law_idx],
+                               z_edit_t(a1, e1), e1->nt, z_edit_m(a1, e1), e1->nm,
+                               z_edit_t(a2, e2), e2->nt, z_edit_m(a2, e2), e2->nm);
+    if (e1->kind == TC_EDIT_VEC && e2->kind == TC_EDIT_VEC)
+        return z_vec_delta_cmp(terms, e1->old_term, &program->collection[e1->law_idx],
+                               e1->vec_index, e1->vec_len, z_edit_m(a1, e1), e1->nm,
+                               e2->vec_index, e2->vec_len, z_edit_m(a2, e2), e2->nm);
+    return 0;
+}
+
+static int z_compare_ancestor_descendant(TcTerms *terms, const ProgramView *program,
+                                         const ZMoveArena *a1, const TcLocalEdit *e1,
+                                         const ZMoveArena *a2, const TcZipperFrame *f2s,
+                                         uint32_t pos2, uint32_t depth2, const TcLocalEdit *e2) {
+    if (e1->kind == TC_EDIT_TERM)
+        return z_cmp_term_vs_path(terms, program, a2, e1->new_term, f2s, pos2, depth2, e2);
+    const TcZipperFrame *f2 = &f2s[pos2];
+    TcTerm new2 = z_plug_suffix_new(terms, program, a2, f2s, pos2 + 1, depth2, e2);
+    if (!new2) return 0;
+    if (e1->kind == TC_EDIT_BAG && f2->kind == TC_ZFRAME_BAG) {
+        TcTerm old2 = f2->hole_old;
+        return z_bag_delta_cmp(terms, e1->old_term, &program->collection[e1->law_idx],
+                               z_edit_t(a1, e1), e1->nt, z_edit_m(a1, e1), e1->nm,
+                               &old2, 1, &new2, 1);
+    }
+    if (e1->kind == TC_EDIT_SET && f2->kind == TC_ZFRAME_SET) {
+        TcTerm old2 = f2->hole_old;
+        return z_set_delta_cmp(terms, e1->old_term, &program->collection[e1->law_idx],
+                               z_edit_t(a1, e1), e1->nt, z_edit_m(a1, e1), e1->nm,
+                               &old2, 1, &new2, 1);
+    }
+    if (e1->kind == TC_EDIT_VEC && f2->kind == TC_ZFRAME_VEC)
+        return z_vec_delta_cmp(terms, e1->old_term, &program->collection[e1->law_idx],
+                               e1->vec_index, e1->vec_len, z_edit_m(a1, e1), e1->nm,
+                               f2->item - 1, 1, &new2, 1);
+    return 0;
+}
+
+/* Exact liftedDeltaCmp over outermost-first lifted spines. */
+static int z_lifted_delta_cmp(TcTerms *terms, const ProgramView *program,
+                              const ZMoveArena *a1, const TcZipperMove *m1,
+                              const ZMoveArena *a2, const TcZipperMove *m2) {
+    const TcZipperFrame *f1s = m1->depth ? (a1->frames_buf + m1->frame_off) : NULL;
+    const TcZipperFrame *f2s = m2->depth ? (a2->frames_buf + m2->frame_off) : NULL;
+    uint32_t d = 0;
+    while (d < m1->depth && d < m2->depth) {
+        const TcZipperFrame *f1 = &f1s[d];
+        const TcZipperFrame *f2 = &f2s[d];
+        if (f1->kind == TC_ZFRAME_LAM && f2->kind == TC_ZFRAME_LAM) {
+            ++d;
+            continue;
+        }
+        if ((f1->kind == TC_ZFRAME_RIGID && f2->kind == TC_ZFRAME_RIGID) ||
+            (f1->kind == TC_ZFRAME_VEC && f2->kind == TC_ZFRAME_VEC)) {
+            if (f1->item == f2->item) { ++d; continue; }
+            if (f1->item < f2->item) {
+                int dir1 = z_edit_direction(terms, program, a1, &m1->edit);
+                if (dir1) return dir1;
+                return -z_edit_direction(terms, program, a2, &m2->edit);
+            }
+            int dir2 = z_edit_direction(terms, program, a2, &m2->edit);
+            if (dir2) return -dir2;
+            return z_edit_direction(terms, program, a1, &m1->edit);
+        }
+        if (f1->kind == TC_ZFRAME_BAG && f2->kind == TC_ZFRAME_BAG) {
+            if (f1->hole_old == f2->hole_old) { ++d; continue; }
+            TcTerm old1 = f1->hole_old, old2 = f2->hole_old;
+            TcTerm new1 = z_plug_suffix_new(terms, program, a1, f1s, d + 1, m1->depth, &m1->edit);
+            TcTerm new2 = z_plug_suffix_new(terms, program, a2, f2s, d + 1, m2->depth, &m2->edit);
+            if (!new1 || !new2) return 0;
+            return z_bag_delta_cmp(terms, f1->parent, &program->collection[f1->law_idx],
+                                   &old1, 1, &new1, 1, &old2, 1, &new2, 1);
+        }
+        if (f1->kind == TC_ZFRAME_SET && f2->kind == TC_ZFRAME_SET) {
+            if (f1->hole_old == f2->hole_old) { ++d; continue; }
+            TcTerm old1 = f1->hole_old, old2 = f2->hole_old;
+            TcTerm new1 = z_plug_suffix_new(terms, program, a1, f1s, d + 1, m1->depth, &m1->edit);
+            TcTerm new2 = z_plug_suffix_new(terms, program, a2, f2s, d + 1, m2->depth, &m2->edit);
+            if (!new1 || !new2) return 0;
+            return z_set_delta_cmp(terms, f1->parent, &program->collection[f1->law_idx],
+                                   &old1, 1, &new1, 1, &old2, 1, &new2, 1);
+        }
+        return 0;
+    }
+    if (d == m1->depth && d == m2->depth)
+        return z_compare_same_site(terms, program, a1, &m1->edit, a2, &m2->edit);
+    if (d == m1->depth)
+        return z_compare_ancestor_descendant(terms, program, a1, &m1->edit, a2, f2s, d, m2->depth, &m2->edit);
+    return -z_compare_ancestor_descendant(terms, program, a2, &m2->edit, a1, f1s, d, m1->depth, &m1->edit);
+}
+
+static bool z_open_terms_to_buf(const TcTerms *terms, const TcCollectionLaw *law,
+                                const TcTerm *src, uint32_t n, bool sort_and_dedup,
+                                TcTerm **out, uint32_t *out_n) {
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        TcMemberSpan sp = tc_member_span(terms, law, src[i]);
+        if (sp.count > UINT32_MAX - total) return false;
+        total += sp.count;
+    }
+    if (!total) { *out = NULL; *out_n = 0; return true; }
+    TcTerm *buf = malloc((size_t)total * sizeof(*buf));
+    if (!buf) return false;
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        TcMemberSpan sp = tc_member_span(terms, law, src[i]);
+        if (sp.splice) {
+            for (uint32_t j = 0; j < sp.count; ++j) buf[k++] = tc_item(terms, src[i], j + 1);
+        } else if (sp.count) {
+            buf[k++] = src[i];
+        }
+    }
+    if (sort_and_dedup && k > 1) {
+        if (!tc_sort_terms(terms, buf, k)) { free(buf); return false; }
+        if (law->kind == TC_SET) {
+            uint32_t kept = 0;
+            for (uint32_t i = 0; i < k; ++i)
+                if (!kept || buf[kept - 1] != buf[i]) buf[kept++] = buf[i];
+            k = kept;
+        }
+    }
+    *out = buf;
+    *out_n = k;
+    return true;
+}
+
+static bool z_lift_term(TcTerms *terms, const ProgramView *program, ZMoveArena *arena,
+                        TcZipperFrame *frames, uint32_t *io_depth,
+                        TcTerm old_term, TcTerm new_term, TcLocalEdit *out_edit) {
+    uint32_t depth = *io_depth;
+    while (depth > 0) {
+        const TcZipperFrame *f = &frames[depth - 1];
+        if (f->kind == TC_ZFRAME_LAM) break;
+        if (f->kind == TC_ZFRAME_RIGID) {
+            if (program->cancellation.outer != 0 &&
+                tc_length(terms, f->parent) == 2 &&
+                tc_item(terms, f->parent, 0) == program->cancellation.outer &&
+                tc_kind(terms, new_term) == TC_EXPRESSION &&
+                tc_length(terms, new_term) == 2 &&
+                tc_item(terms, new_term, 0) == program->cancellation.inner) {
+                old_term = f->parent;
+                new_term = tc_item(terms, new_term, 1);
+                --depth;
+                continue;
+            }
+            break;
+        }
+        const TcCollectionLaw *law = &program->collection[f->law_idx];
+        if (f->kind == TC_ZFRAME_BAG) {
+            if (!z_triggers_carrier(terms, law, new_term)) break;
+            TcTerm *mbuf = NULL;
+            uint32_t nm = 0;
+            if (!z_open_terms_to_buf(terms, law, &new_term, 1, true, &mbuf, &nm)) return false;
+            uint32_t np = 0;
+            bool is_c = false;
+            z_carrier_members(terms, f->parent, law, &np, &is_c);
+            uint32_t est = (np > 0 ? np - 1 : 0) + nm;
+            if (z_may_collapse_len(law, est)) {
+                TcTerm col = tc_collection_apply_delta(terms, f->parent, law, &old_term, 1, mbuf, nm);
+                if (!col) { free(mbuf); return false; }
+                if (tc_kind(terms, col) != TC_EXPRESSION || !tc_length(terms, col) ||
+                    tc_item(terms, col, 0) != law->head) {
+                    free(mbuf);
+                    old_term = f->parent;
+                    new_term = col;
+                    --depth;
+                    continue;
+                }
+            }
+            *out_edit = (TcLocalEdit){.kind = TC_EDIT_BAG, .law_idx = f->law_idx, .old_term = f->parent};
+            bool ok = z_edit_set_tm(arena, out_edit, &old_term, 1, mbuf, nm);
+            free(mbuf);
+            if (!ok) return false;
+            *io_depth = depth - 1;
+            return true;
+        }
+        if (f->kind == TC_ZFRAME_SET) {
+            uint32_t ns = 0;
+            bool is_c = false;
+            z_carrier_members(terms, f->parent, law, &ns, &is_c);
+            bool collides = (new_term != old_term) && z_set_contains(terms, f->parent, is_c, ns, new_term);
+            if (!z_triggers_carrier(terms, law, new_term) && !collides) break;
+            TcTerm *mbuf = NULL;
+            uint32_t nm = 0;
+            if (!z_open_terms_to_buf(terms, law, &new_term, 1, true, &mbuf, &nm)) return false;
+            uint32_t rest_card = ns > 0 ? ns - 1 : 0;
+            uint32_t est = rest_card > nm ? rest_card : nm;
+            if (z_may_collapse_len(law, est)) {
+                TcTerm col = tc_collection_apply_delta(terms, f->parent, law, &old_term, 1, mbuf, nm);
+                if (!col) { free(mbuf); return false; }
+                if (tc_kind(terms, col) != TC_EXPRESSION || !tc_length(terms, col) ||
+                    tc_item(terms, col, 0) != law->head) {
+                    free(mbuf);
+                    old_term = f->parent;
+                    new_term = col;
+                    --depth;
+                    continue;
+                }
+            }
+            *out_edit = (TcLocalEdit){.kind = TC_EDIT_SET, .law_idx = f->law_idx, .old_term = f->parent};
+            bool ok = z_edit_set_tm(arena, out_edit, &old_term, 1, mbuf, nm);
+            free(mbuf);
+            if (!ok) return false;
+            *io_depth = depth - 1;
+            return true;
+        }
+        if (f->kind == TC_ZFRAME_VEC) {
+            if (!z_triggers_carrier(terms, law, new_term)) break;
+            TcTerm *rbuf = NULL;
+            uint32_t nr = 0;
+            if (!z_open_terms_to_buf(terms, law, &new_term, 1, false, &rbuf, &nr)) return false;
+            uint32_t n = 0;
+            bool is_c = false;
+            z_carrier_members(terms, f->parent, law, &n, &is_c);
+            uint32_t est = (n > 0 ? n - 1 : 0) + nr;
+            if (z_may_collapse_len(law, est)) {
+                TcTerm col = tc_collection_apply_vec_splice(terms, f->parent, law, f->item - 1, 1, rbuf, nr);
+                if (!col) { free(rbuf); return false; }
+                if (tc_kind(terms, col) != TC_EXPRESSION || !tc_length(terms, col) ||
+                    tc_item(terms, col, 0) != law->head) {
+                    free(rbuf);
+                    old_term = f->parent;
+                    new_term = col;
+                    --depth;
+                    continue;
+                }
+            }
+            *out_edit = (TcLocalEdit){.kind = TC_EDIT_VEC, .law_idx = f->law_idx,
+                                      .old_term = f->parent, .vec_index = f->item - 1, .vec_len = 1};
+            bool ok = z_edit_set_tm(arena, out_edit, NULL, 0, rbuf, nr);
+            free(rbuf);
+            if (!ok) return false;
+            *io_depth = depth - 1;
+            return true;
+        }
+        break;
+    }
+    *out_edit = (TcLocalEdit){.kind = TC_EDIT_TERM, .old_term = old_term, .new_term = new_term};
+    *io_depth = depth;
+    return true;
+}
+
+static bool z_has_set_frame(const TcZipperFrame *frames, uint32_t depth) {
+    for (uint32_t i = 0; i < depth; ++i)
+        if (frames[i].kind == TC_ZFRAME_SET) return true;
+    return false;
+}
+
+/* Full spine-ascent lifting: keep==true outer set lift -> liftLocalEdit -> liftSetCollisions. */
+static TcDecision z_lift_move(TcTerms *terms, const ProgramView *program, ZMoveArena *arena,
+                              const TcZipperFrame *in_frames, uint32_t in_depth,
+                              const TcLocalEdit *in_edit,
+                              TcZipperFrame *work_frames, uint32_t *out_depth, TcLocalEdit *out_edit,
+                              uint64_t *remaining) {
+    if (in_depth) memcpy(work_frames, in_frames, (size_t)in_depth * sizeof(*in_frames));
+    uint32_t depth = in_depth;
+    TcLocalEdit edit = *in_edit;
+    /* Immediate lift to outermost keep == true TC_ZFRAME_SET frame, if any. */
+    for (uint32_t k = 0; k < depth; ++k) {
+        if (work_frames[k].kind == TC_ZFRAME_SET && work_frames[k].keep) {
+            TcTerm sub_new = z_plug_suffix_new(terms, program, arena, work_frames, k + 1, depth, &edit);
+            if (!sub_new) return TC_DECIDED_NO_MEMORY;
+            if (depth > k + 1) {
+                TcDecision nst = tc_normalize_value(terms, sub_new, false, program, &sub_new, remaining);
+                if (nst != TC_DECIDED_ADMITTED) return nst;
+            }
+            const TcCollectionLaw *law = &program->collection[work_frames[k].law_idx];
+            TcTerm *mbuf = NULL;
+            uint32_t nm = 0;
+            if (!z_open_terms_to_buf(terms, law, &sub_new, 1, true, &mbuf, &nm))
+                return TC_DECIDED_NO_MEMORY;
+            edit = (TcLocalEdit){.kind = TC_EDIT_SET, .law_idx = work_frames[k].law_idx,
+                                 .old_term = work_frames[k].parent};
+            bool ok = z_edit_set_tm(arena, &edit, NULL, 0, mbuf, nm);
+            free(mbuf);
+            if (!ok) return TC_DECIDED_NO_MEMORY;
+            depth = k;
+            break;
+        }
+    }
+    /* liftLocalEdit */
+    if (edit.kind == TC_EDIT_TERM) {
+        if (!z_lift_term(terms, program, arena, work_frames, &depth, edit.old_term, edit.new_term, &edit))
+            return TC_DECIDED_NO_MEMORY;
+    } else if (edit.kind == TC_EDIT_BAG) {
+        const TcCollectionLaw *law = &program->collection[edit.law_idx];
+        uint32_t np = 0;
+        bool is_c = false;
+        z_carrier_members(terms, edit.old_term, law, &np, &is_c);
+        uint32_t est = (np >= edit.nt ? np - edit.nt : 0) + edit.nm;
+        if (z_may_collapse_len(law, est)) {
+            TcTerm col = z_materialize_edit(terms, program, arena, &edit);
+            if (!col) return TC_DECIDED_NO_MEMORY;
+            if (tc_kind(terms, col) != TC_EXPRESSION || !tc_length(terms, col) ||
+                tc_item(terms, col, 0) != law->head) {
+                if (!z_lift_term(terms, program, arena, work_frames, &depth, edit.old_term, col, &edit))
+                    return TC_DECIDED_NO_MEMORY;
+            }
+        }
+    } else if (edit.kind == TC_EDIT_SET) {
+        const TcCollectionLaw *law = &program->collection[edit.law_idx];
+        uint32_t ns = 0;
+        bool is_c = false;
+        z_carrier_members(terms, edit.old_term, law, &ns, &is_c);
+        uint32_t rem = ns >= edit.nt ? ns - edit.nt : 0;
+        uint32_t est = rem > edit.nm ? rem : edit.nm;
+        if (z_may_collapse_len(law, est)) {
+            TcTerm col = z_materialize_edit(terms, program, arena, &edit);
+            if (!col) return TC_DECIDED_NO_MEMORY;
+            if (tc_kind(terms, col) != TC_EXPRESSION || !tc_length(terms, col) ||
+                tc_item(terms, col, 0) != law->head) {
+                if (!z_lift_term(terms, program, arena, work_frames, &depth, edit.old_term, col, &edit))
+                    return TC_DECIDED_NO_MEMORY;
+            }
+        }
+    } else if (edit.kind == TC_EDIT_VEC) {
+        const TcCollectionLaw *law = &program->collection[edit.law_idx];
+        uint32_t n = 0;
+        bool is_c = false;
+        z_carrier_members(terms, edit.old_term, law, &n, &is_c);
+        uint32_t est = (n >= edit.vec_len ? n - edit.vec_len : 0) + edit.nm;
+        if (z_may_collapse_len(law, est)) {
+            TcTerm col = z_materialize_edit(terms, program, arena, &edit);
+            if (!col) return TC_DECIDED_NO_MEMORY;
+            if (tc_kind(terms, col) != TC_EXPRESSION || !tc_length(terms, col) ||
+                tc_item(terms, col, 0) != law->head) {
+                if (!z_lift_term(terms, program, arena, work_frames, &depth, edit.old_term, col, &edit))
+                    return TC_DECIDED_NO_MEMORY;
+            }
+        }
+    }
+    /* liftSetCollisions: O(1) instant bypass when no TC_ZFRAME_SET exists on the spine. */
+    while (z_has_set_frame(work_frames, depth)) {
+        if (!*remaining) return TC_DECIDED_INTERRUPTED;
+        TcTerm cur_old = edit.old_term;
+        TcTerm cur_new = z_materialize_edit(terms, program, arena, &edit);
+        if (!cur_new) return TC_DECIDED_NO_MEMORY;
+        bool collided = false;
+        for (uint32_t idx = depth; idx > 0; --idx) {
+            const TcZipperFrame *f = &work_frames[idx - 1];
+            if (f->kind == TC_ZFRAME_SET) {
+                const TcCollectionLaw *law = &program->collection[f->law_idx];
+                uint32_t ns = 0;
+                bool is_c = false;
+                z_carrier_members(terms, f->parent, law, &ns, &is_c);
+                if (cur_new != cur_old && z_set_contains(terms, f->parent, is_c, ns, cur_new)) {
+                    uint32_t next_depth = idx;
+                    if (!z_lift_term(terms, program, arena, work_frames, &next_depth, cur_old, cur_new, &edit))
+                        return TC_DECIDED_NO_MEMORY;
+                    depth = next_depth;
+                    collided = true;
+                    break;
+                }
+            }
+            cur_old = f->parent;
+            cur_new = z_raw_plug_frame(terms, program, f, cur_new);
+            if (!cur_new) return TC_DECIDED_NO_MEMORY;
+        }
+        if (!collided) break;
+    }
+    *out_depth = depth;
+    *out_edit = edit;
+    return TC_DECIDED_ADMITTED;
+}
+
+/* Exact tc_labeled_moves_in traversal tie-break for equal successors (TcSpelling parity). */
+static int z_orig_order_cmp(const TcTerms *terms, const ZMoveArena *a1, const TcZipperMove *m1,
+                            const ZMoveArena *a2, const TcZipperMove *m2) {
+    const TcContextSelector *p1 = m1->orig_depth ? (a1->sels_buf + m1->orig_path_off) : NULL;
+    const TcContextSelector *p2 = m2->orig_depth ? (a2->sels_buf + m2->orig_path_off) : NULL;
+    uint32_t lim = m1->orig_depth < m2->orig_depth ? m1->orig_depth : m2->orig_depth;
+    for (uint32_t i = 0; i < lim; ++i) {
+        if (p1[i].port != p2[i].port) return p1[i].port < p2[i].port ? -1 : 1;
+        if (p1[i].keep != p2[i].keep) return !p1[i].keep ? -1 : 1;
+    }
+    if (m1->orig_depth != m2->orig_depth) return m1->orig_depth < m2->orig_depth ? -1 : 1;
+    if (m1->rule != m2->rule) return m1->rule < m2->rule ? -1 : 1;
+    if (m1->phase != m2->phase) return m1->phase < m2->phase ? -1 : 1;
+    if (m1->from_join && m2->from_join && m1->match_k == m2->match_k) {
+        for (uint8_t i = 0; i < m1->match_k; ++i) {
+            if (m1->match_tuple[i] != m2->match_tuple[i]) {
+                int c = tc_term_order(terms, m1->match_tuple[i], m2->match_tuple[i]);
+                if (c) return m1->is_cut ? -c : c;
+            }
+        }
+        if (m1->retain_mask != m2->retain_mask)
+            return m1->retain_mask < m2->retain_mask ? -1 : 1;
+    }
+    if (m1->edit.kind == TC_EDIT_VEC && m2->edit.kind == TC_EDIT_VEC) {
+        if (m1->edit.vec_index != m2->edit.vec_index)
+            return m1->edit.vec_index < m2->edit.vec_index ? -1 : 1;
+        if (m1->edit.vec_len != m2->edit.vec_len)
+            return m1->edit.vec_len < m2->edit.vec_len ? -1 : 1;
+    }
+    if (!m1->from_join && !m2->from_join && m1->local_move_idx != m2->local_move_idx)
+        return m1->local_move_idx < m2->local_move_idx ? -1 : 1;
+    return 0;
+}
+
+/* ---- Per-Bag Incremental Cache & Subtree Cache ----------------------------- */
+
+enum {
+    Z_MAX_BAG_CACHE = 256,
+    Z_MAX_SUBTREE_CACHE = 4096,
+    Z_MAX_CACHED_SUB_MOVES = 64,
+    Z_MAX_SCOPE_BINDERS = 32
+};
+
+typedef struct {
+    TcTerm member;
+    uint32_t count;
+    uint32_t match_head;      /* 1-based head in inv_nodes, 0 = empty */
+    uint32_t active_mem_pos;  /* position in active_members[], UINT32_MAX if inert */
+    bool active_checked;
+    bool active_opens_body;
+    bool occupied;
+} ZBagMemberSlot;
+
+typedef struct {
+    uint32_t match_idx;
+    uint32_t next; /* 1-based next in inv_nodes (or free list), 0 = end */
+    uint64_t gen;
+} ZInvNode;
+
+typedef struct {
+    TcTerm member;
+    uint32_t count;
+} ZBucketItem;
+
+typedef struct {
+    uint32_t plan_idx;
+    uint32_t slot;
+    TcTerm key;
+    ZBucketItem *items;
+    uint32_t count, cap;
+    bool occupied;
+} ZKeyBucket;
+
+typedef struct {
+    uint32_t plan_idx;
+    uint32_t rule;
+    bool is_cut;
+    bool dead;
+    uint8_t k;
+    uint8_t distinct_k;
+    uint64_t gen;
+    TcTerm tuple[TC_JOIN_MAX_SLOTS];
+    uint32_t nt, nm;
+    TcTerm taken[TC_JOIN_MAX_SLOTS];
+    TcTerm made_inline[TC_EDIT_INLINE];
+    TcTerm *made_heap;
+    TcTerm raw_rhs_term;
+    uint32_t retain_mask;
+    uint32_t active_pos; /* index in active_matches[] */
+} ZCachedJoinMatch;
+
+typedef struct {
+    uint32_t plan_idx;
+    uint8_t k;
+    TcTerm tuple[TC_JOIN_MAX_SLOTS];
+    bool occupied;
+} ZTupleSeenSlot;
+
+typedef struct {
+    TcTerm bag_term;
+    TcTerm sort;
+    uint32_t law_idx;
+    uint32_t scope_hash;
+    uint32_t scope_len;
+    TcTerm scope_sorts[Z_MAX_SCOPE_BINDERS];
+    uint32_t total_members;
+    /* Open-addressed member multiplicity & inverted-list table */
+    ZBagMemberSlot *mem_slots;
+    size_t mem_cap, mem_used;
+    /* Inverted list node pool with generation tags & free-list recycling */
+    ZInvNode *inv_nodes;
+    size_t inv_len, inv_cap;
+    uint32_t inv_free_head;
+    uint32_t inv_free_count;
+    uint32_t inv_stale_count;
+    uint64_t next_match_gen;
+    /* Active (non-inert) distinct members */
+    TcTerm *active_members;
+    bool *active_opens;
+    uint32_t active_mem_count, active_mem_cap;
+    /* Open-addressed key buckets: (plan_idx, slot, key) -> ZBucketItem[] */
+    ZKeyBucket *buckets;
+    size_t bucket_cap, bucket_used;
+    /* Cached join/single matches + compact live list + free list */
+    ZCachedJoinMatch *matches;
+    uint32_t matches_len, matches_cap;
+    uint32_t *active_matches;
+    uint32_t active_match_count, active_match_cap;
+    uint32_t *free_matches;
+    uint32_t free_match_count, free_match_cap;
+    /* Deduplication set for (plan_idx, tuple) */
+    ZTupleSeenSlot *seen_tuples;
+    size_t seen_cap, seen_used;
+} ZBagCacheEntry;
+
+typedef struct {
+    TcTerm subterm;
+    TcTerm sort;
+    uint32_t scope_hash;
+    uint32_t scope_len;
+    TcTerm scope_sorts[Z_MAX_SCOPE_BINDERS];
+    bool opens_body;
+    bool has_moves;
+    bool moves_cached;
+    bool occupied;
+    TcZipperMove *moves;
+    uint32_t move_count;
+    ZMoveArena arena;
+} ZSubtreeEntry;
+
+typedef struct {
+    TcTerm mini_lhs;
+    TcTerm mini_rhs;
+    TcSpelling mini_products;
+    uint32_t rest_rhs_pos;
+    bool built;
+    bool products_built;
+    bool empty_rhs;
+} ZRuleMini;
+
+typedef struct {
+    TcTerm bag_prev;
+    TcTerm bag_next;
+    TcTerm sort;
+    uint32_t law_idx;
+    uint32_t scope_hash;
+    uint32_t scope_len;
+    TcTerm scope_sorts[Z_MAX_SCOPE_BINDERS];
+    uint32_t nt, nm;
+    TcTerm *taken;
+    TcTerm *made;
+} ZSpineBagDelta;
+
+struct TcZipperRun {
+    TcTermReader reader;
+    TcTerms *terms;
+    ProgramView program;
+    TcInterpretation how;
+    uint64_t collections;
+    TcTerm tuple_head;
+    TcBinder *binder;
+    TcRuleLeft owned_left;
+    bool uses_owned_left;
+    bool typed_rewrites;
+    bool has_unit_rules;
+    bool has_singleton_laws;
+    bool *rule_matches_unit;
+    bool unit_checked;
+    ZRuleMini *rule_mini;
+    size_t rule_mini_count;
+    bool initial_formed_ok;
+    TcTerm last_root;
+    TcTerm last_root_sort;
+    /* Reusable private names for binder depths 0..Z_MAX_SCOPE_BINDERS-1 */
+    TcTerm binder_vars[Z_MAX_SCOPE_BINDERS];
+    uint32_t binder_var_count;
+    /* Bag cache (flat hash table of pointers; bag_table_used tracks live + tombstones) */
+    ZBagCacheEntry **bag_table;
+    size_t bag_table_cap, bag_table_count, bag_table_used;
+    /* Subtree cache */
+    ZSubtreeEntry *sub_table;
+    size_t sub_table_cap, sub_table_count;
+    /* Per-step execution scratch & schedule state */
+    bool step_rotating;
+    bool step_fallback;
+    bool step_oom;
+    bool step_interrupted;
+    TcTerm cur_subject;
+    TcSpelling cur_subject_sp;
+    TcTerm cur_root_sort;
+    /* Canonical best-slot with dual-arena swap (O(1) peak memory) */
+    bool has_best;
+    TcZipperMove best_move;
+    ZMoveArena best_arena;
+    ZMoveArena cand_arena;
+    /* Rotating candidate list */
+    TcZipperMove *rot_moves;
+    size_t rot_count, rot_cap;
+    size_t *rot_order;
+    size_t rot_order_cap;
+    ZMoveArena rot_arena;
+    /* Active DFS stacks (outermost-first) */
+    TcZipperFrame *dfs_frames;
+    TcContextSelector *dfs_sels;
+    TcZipperFrame *lift_work;
+    size_t dfs_cap;
+    /* Open binder scope during DFS */
+    TcSortEntry open_scope[Z_MAX_SCOPE_BINDERS];
+    uint32_t open_scope_count;
+    TcTerm scope_sorts[Z_MAX_SCOPE_BINDERS];
+    uint32_t scope_depth;
+    uint32_t scope_hash;
+    /* Spine bag deltas collected during single-winner materialization */
+    ZSpineBagDelta *spine_deltas;
+    size_t spine_delta_count, spine_delta_cap;
+};
+
+static inline uint64_t z_mix64(uint64_t x) {
+    x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
+    return x ^ (x >> 31);
+}
+
+static uint32_t z_hash_scope(const TcTerm *sorts, uint32_t len) {
+    uint64_t h = UINT64_C(0x517cc1b727220a95) ^ len;
+    for (uint32_t i = 0; i < len; ++i)
+        h = z_mix64(h ^ sorts[i]);
+    return (uint32_t)(h ^ (h >> 32));
+}
+
+static bool z_scope_eq(const TcTerm *a, uint32_t alen, const TcTerm *b, uint32_t blen) {
+    if (alen != blen) return false;
+    for (uint32_t i = 0; i < alen; ++i)
+        if (a[i] != b[i]) return false;
+    return true;
+}
+
+static const TcRuleLeft *z_get_rule_left(TcZipperRun *run) {
+    const TcRuleIndex *idx = rule_index(run->terms, &run->program);
+    if (idx && idx->left) return idx->left;
+    if (!run->uses_owned_left) {
+        if (!build_carrier_plans(run->terms, &run->program, &run->owned_left)) return NULL;
+        run->uses_owned_left = true;
+    }
+    return &run->owned_left;
+}
+
+static const TcCarrierPlan *z_find_carrier_plan(TcZipperRun *run, TcTerm head) {
+    const TcRuleLeft *rl = z_get_rule_left(run);
+    if (!rl) return NULL;
+    for (size_t i = 0; i < rl->carrier_count; ++i)
+        if (rl->carriers[i].head == head) return &rl->carriers[i];
+    return NULL;
+}
+
+/* ---- ZBagCacheEntry memory management & table ops -------------------------- */
+
+static void z_bag_entry_free(ZBagCacheEntry *e) {
+    if (!e) return;
+    free(e->mem_slots);
+    free(e->inv_nodes);
+    free(e->active_members);
+    free(e->active_opens);
+    if (e->buckets) {
+        for (size_t i = 0; i < e->bucket_cap; ++i) free(e->buckets[i].items);
+        free(e->buckets);
+    }
+    if (e->matches) {
+        for (uint32_t i = 0; i < e->matches_len; ++i) free(e->matches[i].made_heap);
+        free(e->matches);
+    }
+    free(e->active_matches);
+    free(e->free_matches);
+    free(e->seen_tuples);
+    free(e);
+}
+
+static void z_clear_bag_cache(TcZipperRun *run) {
+    if (run->bag_table) {
+        for (size_t i = 0; i < run->bag_table_cap; ++i) {
+            if (run->bag_table[i] && run->bag_table[i] != (ZBagCacheEntry *)(uintptr_t)1)
+                z_bag_entry_free(run->bag_table[i]);
+            run->bag_table[i] = NULL;
+        }
+    }
+    run->bag_table_count = 0;
+    run->bag_table_used = 0;
+}
+
+static void z_clear_subtree_cache(TcZipperRun *run) {
+    if (run->sub_table) {
+        for (size_t i = 0; i < run->sub_table_cap; ++i) {
+            if (run->sub_table[i].occupied) {
+                free(run->sub_table[i].moves);
+                z_arena_free(&run->sub_table[i].arena);
+                run->sub_table[i] = (ZSubtreeEntry){0};
+            }
+        }
+    }
+    run->sub_table_count = 0;
+}
+
+static void z_clear_spine_deltas(TcZipperRun *run) {
+    for (size_t i = 0; i < run->spine_delta_count; ++i) {
+        free(run->spine_deltas[i].taken);
+        free(run->spine_deltas[i].made);
+    }
+    run->spine_delta_count = 0;
+}
+
+static void z_run_clear_term_caches(TcZipperRun *run) {
+    z_clear_bag_cache(run);
+    z_clear_subtree_cache(run);
+    z_clear_spine_deltas(run);
+    run->tuple_head = 0;
+    run->last_root = 0;
+    run->last_root_sort = 0;
+    run->initial_formed_ok = false;
+    run->binder_var_count = 0;
+    run->unit_checked = false;
+    if (run->rule_mini) {
+        for (size_t i = 0; i < run->rule_mini_count; ++i)
+            run->rule_mini[i] = (ZRuleMini){0};
+    }
+    if (run->binder) tc_binder_forget_recycled(run->binder);
+}
+
+static void z_run_collected(TcTermReader *reader) {
+    TcZipperRun *run = (TcZipperRun *)reader;
+    z_run_clear_term_caches(run);
+    run->collections = run->terms->collections;
+}
+
+static uint64_t z_bag_key_hash(TcTerm bag_term, uint32_t law_idx, TcTerm sort, uint32_t scope_hash) {
+    return z_mix64(((uint64_t)bag_term << 32) | law_idx) ^
+           z_mix64(((uint64_t)sort << 32) | scope_hash);
+}
+
+static bool z_bag_table_rehash(TcZipperRun *run, size_t new_cap) {
+    ZBagCacheEntry **tbl = calloc(new_cap, sizeof(*tbl));
+    if (!tbl) return false;
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < run->bag_table_cap; ++i) {
+        ZBagCacheEntry *e = run->bag_table[i];
+        if (!e || e == (ZBagCacheEntry *)(uintptr_t)1) continue;
+        size_t pos = (size_t)z_bag_key_hash(e->bag_term, e->law_idx, e->sort, e->scope_hash) & mask;
+        while (tbl[pos]) pos = (pos + 1) & mask;
+        tbl[pos] = e;
+    }
+    free(run->bag_table);
+    run->bag_table = tbl;
+    run->bag_table_cap = new_cap;
+    run->bag_table_used = run->bag_table_count;
+    return true;
+}
+
+static ZBagCacheEntry *z_bag_cache_get(const TcZipperRun *run, TcTerm bag_term, uint32_t law_idx,
+                                       TcTerm sort, uint32_t scope_hash,
+                                       const TcTerm *scope_sorts, uint32_t scope_len) {
+    if (!run->bag_table_cap || !run->bag_table_count) return NULL;
+    size_t mask = run->bag_table_cap - 1;
+    size_t pos = (size_t)z_bag_key_hash(bag_term, law_idx, sort, scope_hash) & mask;
+    for (;;) {
+        ZBagCacheEntry *e = run->bag_table[pos];
+        if (!e) return NULL;
+        if (e != (ZBagCacheEntry *)(uintptr_t)1 &&
+            e->bag_term == bag_term && e->law_idx == law_idx && e->sort == sort &&
+            e->scope_hash == scope_hash &&
+            z_scope_eq(e->scope_sorts, e->scope_len, scope_sorts, scope_len))
+            return e;
+        pos = (pos + 1) & mask;
+    }
+}
+
+static ZBagCacheEntry *z_bag_cache_take(TcZipperRun *run, TcTerm bag_term, uint32_t law_idx,
+                                        TcTerm sort, uint32_t scope_hash,
+                                        const TcTerm *scope_sorts, uint32_t scope_len) {
+    if (!run->bag_table_cap || !run->bag_table_count) return NULL;
+    size_t mask = run->bag_table_cap - 1;
+    size_t pos = (size_t)z_bag_key_hash(bag_term, law_idx, sort, scope_hash) & mask;
+    for (;;) {
+        ZBagCacheEntry *e = run->bag_table[pos];
+        if (!e) return NULL;
+        if (e != (ZBagCacheEntry *)(uintptr_t)1 &&
+            e->bag_term == bag_term && e->law_idx == law_idx && e->sort == sort &&
+            e->scope_hash == scope_hash &&
+            z_scope_eq(e->scope_sorts, e->scope_len, scope_sorts, scope_len)) {
+            run->bag_table[pos] = (ZBagCacheEntry *)(uintptr_t)1;
+            --run->bag_table_count;
+            return e;
+        }
+        pos = (pos + 1) & mask;
+    }
+}
+
+static bool z_bag_cache_put(TcZipperRun *run, ZBagCacheEntry *e) {
+    if (run->bag_table_count >= Z_MAX_BAG_CACHE) z_clear_bag_cache(run);
+    if (!run->bag_table_cap || (run->bag_table_used + 1) * 2 >= run->bag_table_cap) {
+        size_t cap = !run->bag_table_cap ? 32 :
+                     (run->bag_table_count * 4 < run->bag_table_cap
+                          ? run->bag_table_cap
+                          : run->bag_table_cap * 2);
+        if (!z_bag_table_rehash(run, cap)) return false;
+    }
+    size_t mask = run->bag_table_cap - 1;
+    size_t pos = (size_t)z_bag_key_hash(e->bag_term, e->law_idx, e->sort, e->scope_hash) & mask;
+    size_t first_tomb = SIZE_MAX;
+    for (;;) {
+        ZBagCacheEntry *cur = run->bag_table[pos];
+        if (!cur) {
+            if (first_tomb != SIZE_MAX) {
+                pos = first_tomb;
+            } else {
+                ++run->bag_table_used;
+            }
+            run->bag_table[pos] = e;
+            ++run->bag_table_count;
+            return true;
+        }
+        if (cur == (ZBagCacheEntry *)(uintptr_t)1) {
+            if (first_tomb == SIZE_MAX) first_tomb = pos;
+        } else if (cur->bag_term == e->bag_term && cur->law_idx == e->law_idx &&
+                   cur->sort == e->sort && cur->scope_hash == e->scope_hash &&
+                   z_scope_eq(cur->scope_sorts, cur->scope_len, e->scope_sorts, e->scope_len)) {
+            if (cur != e) z_bag_entry_free(cur);
+            run->bag_table[pos] = e;
+            return true;
+        }
+        pos = (pos + 1) & mask;
+    }
+}
+
+/* ---- Per-Bag member_counts, buckets, tuple_seen, and match ops ------------- */
+
+static ZBagMemberSlot *z_bag_member_find(ZBagCacheEntry *e, TcTerm m, bool create) {
+    if (!e->mem_cap || (create && (e->mem_used + 1) * 2 >= e->mem_cap)) {
+        size_t new_cap = e->mem_cap ? e->mem_cap * 2 : 32;
+        ZBagMemberSlot *ns = calloc(new_cap, sizeof(*ns));
+        if (!ns) return NULL;
+        size_t mask = new_cap - 1;
+        for (size_t i = 0; i < e->mem_cap; ++i) {
+            if (!e->mem_slots[i].occupied) continue;
+            size_t p = (size_t)z_mix64(e->mem_slots[i].member) & mask;
+            while (ns[p].occupied) p = (p + 1) & mask;
+            ns[p] = e->mem_slots[i];
+        }
+        free(e->mem_slots);
+        e->mem_slots = ns;
+        e->mem_cap = new_cap;
+    }
+    size_t mask = e->mem_cap - 1;
+    size_t p = (size_t)z_mix64(m) & mask;
+    for (;;) {
+        if (!e->mem_slots[p].occupied) {
+            if (!create) return NULL;
+            e->mem_slots[p] = (ZBagMemberSlot){.member = m, .active_mem_pos = UINT32_MAX, .occupied = true};
+            ++e->mem_used;
+            return &e->mem_slots[p];
+        }
+        if (e->mem_slots[p].member == m) return &e->mem_slots[p];
+        p = (p + 1) & mask;
+    }
+}
+
+static uint32_t z_bag_member_count(ZBagCacheEntry *e, TcTerm m) {
+    ZBagMemberSlot *s = z_bag_member_find(e, m, false);
+    return s ? s->count : 0;
+}
+
+static bool z_bag_active_mem_add(ZBagCacheEntry *e, ZBagMemberSlot *s, bool opens_body) {
+    if (s->active_mem_pos != UINT32_MAX) return true;
+    if (e->active_mem_count == e->active_mem_cap) {
+        uint32_t cap = e->active_mem_cap ? e->active_mem_cap * 2 : 8;
+        TcTerm *am = realloc(e->active_members, (size_t)cap * sizeof(*am));
+        bool *ao = am ? realloc(e->active_opens, (size_t)cap * sizeof(*ao)) : NULL;
+        if (!am || !ao) {
+            if (am) e->active_members = am;
+            return false;
+        }
+        e->active_members = am;
+        e->active_opens = ao;
+        e->active_mem_cap = cap;
+    }
+    uint32_t pos = e->active_mem_count++;
+    e->active_members[pos] = s->member;
+    e->active_opens[pos] = opens_body;
+    s->active_mem_pos = pos;
+    s->active_opens_body = opens_body;
+    return true;
+}
+
+static void z_bag_active_mem_remove(ZBagCacheEntry *e, ZBagMemberSlot *s) {
+    uint32_t pos = s->active_mem_pos;
+    if (pos == UINT32_MAX) return;
+    uint32_t last = --e->active_mem_count;
+    if (pos != last) {
+        TcTerm moved = e->active_members[last];
+        bool moved_open = e->active_opens[last];
+        e->active_members[pos] = moved;
+        e->active_opens[pos] = moved_open;
+        ZBagMemberSlot *ms = z_bag_member_find(e, moved, false);
+        if (ms) ms->active_mem_pos = pos;
+    }
+    s->active_mem_pos = UINT32_MAX;
+}
+
+static uint64_t z_bucket_hash(uint32_t plan_idx, uint32_t slot, TcTerm key) {
+    return z_mix64(((uint64_t)plan_idx << 32) | slot) ^ z_mix64(key);
+}
+
+static ZKeyBucket *z_bucket_find(ZBagCacheEntry *e, uint32_t plan_idx, uint32_t slot,
+                                 TcTerm key, bool create) {
+    if (!e->bucket_cap || (create && (e->bucket_used + 1) * 2 >= e->bucket_cap)) {
+        size_t new_cap = e->bucket_cap ? e->bucket_cap * 2 : 32;
+        ZKeyBucket *nb = calloc(new_cap, sizeof(*nb));
+        if (!nb) return NULL;
+        size_t mask = new_cap - 1;
+        for (size_t i = 0; i < e->bucket_cap; ++i) {
+            if (!e->buckets[i].occupied) continue;
+            size_t p = (size_t)z_bucket_hash(e->buckets[i].plan_idx, e->buckets[i].slot,
+                                             e->buckets[i].key) & mask;
+            while (nb[p].occupied) p = (p + 1) & mask;
+            nb[p] = e->buckets[i];
+        }
+        free(e->buckets);
+        e->buckets = nb;
+        e->bucket_cap = new_cap;
+    }
+    size_t mask = e->bucket_cap - 1;
+    size_t p = (size_t)z_bucket_hash(plan_idx, slot, key) & mask;
+    for (;;) {
+        if (!e->buckets[p].occupied) {
+            if (!create) return NULL;
+            e->buckets[p] = (ZKeyBucket){.plan_idx = plan_idx, .slot = slot, .key = key, .occupied = true};
+            ++e->bucket_used;
+            return &e->buckets[p];
+        }
+        if (e->buckets[p].plan_idx == plan_idx && e->buckets[p].slot == slot &&
+            e->buckets[p].key == key)
+            return &e->buckets[p];
+        p = (p + 1) & mask;
+    }
+}
+
+static bool z_bucket_set_member(ZKeyBucket *b, TcTerm m, uint32_t count) {
+    for (uint32_t i = 0; i < b->count; ++i) {
+        if (b->items[i].member == m) {
+            if (count == 0) {
+                b->items[i] = b->items[--b->count];
+            } else {
+                b->items[i].count = count;
+            }
+            return true;
+        }
+    }
+    if (count == 0) return true;
+    if (b->count == b->cap) {
+        uint32_t cap = b->cap ? b->cap * 2 : 4;
+        ZBucketItem *grown = realloc(b->items, (size_t)cap * sizeof(*grown));
+        if (!grown) return false;
+        b->items = grown;
+        b->cap = cap;
+    }
+    b->items[b->count++] = (ZBucketItem){.member = m, .count = count};
+    return true;
+}
+
+static uint64_t z_tuple_hash(uint32_t plan_idx, const TcTerm *tuple, uint8_t k) {
+    uint64_t h = z_mix64(((uint64_t)plan_idx << 8) | k);
+    for (uint8_t i = 0; i < k; ++i) h = z_mix64(h ^ tuple[i]);
+    return h;
+}
+
+static bool z_tuple_seen_rehash(ZBagCacheEntry *e, size_t new_cap) {
+    ZTupleSeenSlot *ns = calloc(new_cap, sizeof(*ns));
+    if (!ns) return false;
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < e->seen_cap; ++i) {
+        if (!e->seen_tuples[i].occupied) continue;
+        size_t p = (size_t)z_tuple_hash(e->seen_tuples[i].plan_idx, e->seen_tuples[i].tuple,
+                                        e->seen_tuples[i].k) & mask;
+        while (ns[p].occupied) p = (p + 1) & mask;
+        ns[p] = e->seen_tuples[i];
+    }
+    free(e->seen_tuples);
+    e->seen_tuples = ns;
+    e->seen_cap = new_cap;
+    return true;
+}
+
+static bool z_tuple_seen_insert(ZBagCacheEntry *e, uint32_t plan_idx, const TcTerm *tuple,
+                                uint8_t k, bool *already) {
+    if (!e->seen_cap || (e->seen_used + 1) * 2 >= e->seen_cap) {
+        if (!z_tuple_seen_rehash(e, e->seen_cap ? e->seen_cap * 2 : 32)) return false;
+    }
+    size_t mask = e->seen_cap - 1;
+    size_t p = (size_t)z_tuple_hash(plan_idx, tuple, k) & mask;
+    for (;;) {
+        if (!e->seen_tuples[p].occupied) {
+            ZTupleSeenSlot slot = {.plan_idx = plan_idx, .k = k, .occupied = true};
+            memcpy(slot.tuple, tuple, (size_t)k * sizeof(*tuple));
+            e->seen_tuples[p] = slot;
+            ++e->seen_used;
+            *already = false;
+            return true;
+        }
+        if (e->seen_tuples[p].plan_idx == plan_idx && e->seen_tuples[p].k == k &&
+            memcmp(e->seen_tuples[p].tuple, tuple, (size_t)k * sizeof(*tuple)) == 0) {
+            *already = true;
+            return true;
+        }
+        p = (p + 1) & mask;
+    }
+}
+
+static void z_tuple_seen_clear(ZBagCacheEntry *e) {
+    if (e->seen_tuples && e->seen_cap)
+        memset(e->seen_tuples, 0, e->seen_cap * sizeof(*e->seen_tuples));
+    e->seen_used = 0;
+}
+
+static void z_bag_sweep_inv_nodes(ZBagCacheEntry *e) {
+    for (size_t i = 0; i < e->mem_cap; ++i) {
+        if (!e->mem_slots[i].occupied) continue;
+        uint32_t *link = &e->mem_slots[i].match_head;
+        while (*link) {
+            uint32_t nid = *link;
+            ZInvNode *nd = &e->inv_nodes[nid - 1];
+            uint32_t mid = nd->match_idx;
+            if (e->matches[mid].dead || e->matches[mid].gen != nd->gen) {
+                *link = nd->next;
+                nd->next = e->inv_free_head;
+                e->inv_free_head = nid;
+                ++e->inv_free_count;
+            } else {
+                link = &nd->next;
+            }
+        }
+    }
+    e->inv_stale_count = 0;
+}
+
+static bool z_bag_add_match(ZBagCacheEntry *e, const ZCachedJoinMatch *src, const TcTerm *made) {
+    /* Collect distinct tuple members up front. */
+    TcTerm distinct_mems[TC_JOIN_MAX_SLOTS];
+    uint8_t distinct_k = 0;
+    for (uint8_t i = 0; i < src->k; ++i) {
+        TcTerm mem = src->tuple[i];
+        bool dup = false;
+        for (uint8_t j = 0; j < distinct_k; ++j)
+            if (distinct_mems[j] == mem) { dup = true; break; }
+        if (!dup) distinct_mems[distinct_k++] = mem;
+    }
+    /* Pre-allocate ALL resources BEFORE mutating match count, free list, or inverted lists (OOM-safe). */
+    if (e->free_match_count == 0 && e->matches_len == e->matches_cap) {
+        if (e->matches_cap > UINT32_MAX / 2) return false;
+        uint32_t cap = e->matches_cap ? e->matches_cap * 2 : 16;
+        ZCachedJoinMatch *gm = realloc(e->matches, (size_t)cap * sizeof(*gm));
+        if (!gm) return false;
+        memset(gm + e->matches_cap, 0, (size_t)(cap - e->matches_cap) * sizeof(*gm));
+        e->matches = gm;
+        e->matches_cap = cap;
+    }
+    if (e->active_match_count == e->active_match_cap) {
+        if (e->active_match_cap > UINT32_MAX / 2) return false;
+        uint32_t cap = e->active_match_cap ? e->active_match_cap * 2 : 16;
+        uint32_t *ga = realloc(e->active_matches, (size_t)cap * sizeof(*ga));
+        if (!ga) return false;
+        e->active_matches = ga;
+        e->active_match_cap = cap;
+    }
+    for (uint8_t i = 0; i < distinct_k; ++i) {
+        if (!z_bag_member_find(e, distinct_mems[i], true)) return false;
+    }
+    if (e->inv_free_count < distinct_k) {
+        size_t need_new = (size_t)(distinct_k - e->inv_free_count);
+        if (e->inv_len + need_new > e->inv_cap &&
+            e->inv_stale_count >= e->mem_cap && e->inv_stale_count * 2 >= e->inv_len) {
+            z_bag_sweep_inv_nodes(e);
+        }
+        if (e->inv_free_count < distinct_k) {
+            need_new = (size_t)(distinct_k - e->inv_free_count);
+            if (e->inv_len + need_new > e->inv_cap) {
+                size_t cap = e->inv_cap ? e->inv_cap * 2 : 32;
+                while (cap < e->inv_len + need_new) {
+                    if (cap > SIZE_MAX / 2 / sizeof(*e->inv_nodes)) return false;
+                    cap *= 2;
+                }
+                ZInvNode *gi = realloc(e->inv_nodes, cap * sizeof(*gi));
+                if (!gi) return false;
+                e->inv_nodes = gi;
+                e->inv_cap = cap;
+            }
+        }
+    }
+    TcTerm *made_heap = NULL;
+    if (src->nm > TC_EDIT_INLINE) {
+        made_heap = malloc((size_t)src->nm * sizeof(*made));
+        if (!made_heap) return false;
+        memcpy(made_heap, made, (size_t)src->nm * sizeof(*made));
+    }
+    /* Infallible commit: zero allocations below this point. */
+    uint32_t mid = e->free_match_count > 0 ? e->free_matches[--e->free_match_count] : e->matches_len++;
+    uint64_t mgen = ++e->next_match_gen;
+    ZCachedJoinMatch m = *src;
+    m.dead = false;
+    m.gen = mgen;
+    m.distinct_k = distinct_k;
+    m.made_heap = made_heap;
+    if (m.nm <= TC_EDIT_INLINE && m.nm)
+        memcpy(m.made_inline, made, (size_t)m.nm * sizeof(*made));
+    m.active_pos = e->active_match_count;
+    e->active_matches[e->active_match_count++] = mid;
+    e->matches[mid] = m;
+    for (uint8_t i = 0; i < distinct_k; ++i) {
+        ZBagMemberSlot *ms = z_bag_member_find(e, distinct_mems[i], false);
+        uint32_t node_id;
+        if (e->inv_free_head) {
+            node_id = e->inv_free_head;
+            e->inv_free_head = e->inv_nodes[node_id - 1].next;
+            --e->inv_free_count;
+        } else {
+            node_id = (uint32_t)e->inv_len + 1;
+            ++e->inv_len;
+        }
+        e->inv_nodes[node_id - 1] = (ZInvNode){.match_idx = mid, .next = ms->match_head, .gen = mgen};
+        ms->match_head = node_id;
+    }
+    return true;
+}
+
+static bool z_bag_kill_match(ZBagCacheEntry *e, uint32_t mid) {
+    ZCachedJoinMatch *m = &e->matches[mid];
+    if (m->dead) return true;
+    m->dead = true;
+    e->inv_stale_count += m->distinct_k;
+    free(m->made_heap);
+    m->made_heap = NULL;
+    uint32_t pos = m->active_pos;
+    uint32_t last = --e->active_match_count;
+    if (pos != last) {
+        uint32_t moved_id = e->active_matches[last];
+        e->active_matches[pos] = moved_id;
+        e->matches[moved_id].active_pos = pos;
+    }
+    if (e->free_match_count == e->free_match_cap) {
+        uint32_t cap = e->free_match_cap ? e->free_match_cap * 2 : 16;
+        uint32_t *gf = realloc(e->free_matches, (size_t)cap * sizeof(*gf));
+        if (!gf) return false;
+        e->free_matches = gf;
+        e->free_match_cap = cap;
+    }
+    e->free_matches[e->free_match_count++] = mid;
+    return true;
+}
+
+/* ---- Generic Key Extraction (Direct / 1-Nested-Carrier / Const) ------------ */
+
+static bool z_key_is_rigid(TcTerms *terms, TcTerm key, uint32_t binders) {
+    if (!tc_ground(terms, key)) return false;
+    if (!tc_has_binding(terms, key)) return true;
+    if (!tc_indices_within(terms, key, binders)) return false;
+    uint8_t flags = terms->node[key].binder_flags;
+    return (flags & TC_INFO_KNOWN) != 0 &&
+           !(flags & (TC_INFO_HAS_APPLICATION | TC_INFO_HAS_BUILDER));
+}
+
+typedef struct {
+    TcTerm local[8];
+    TcTerm *heap;
+    uint32_t count, cap;
+} ZKeyList;
+
+static void z_key_list_free(ZKeyList *kl) {
+    free(kl->heap);
+    kl->heap = NULL;
+    kl->count = kl->cap = 0;
+}
+
+static inline const TcTerm *z_key_list_data(const ZKeyList *kl) {
+    return kl->heap ? kl->heap : kl->local;
+}
+
+static bool z_key_list_add_unique(ZKeyList *kl, TcTerm k) {
+    const TcTerm *data = z_key_list_data(kl);
+    for (uint32_t i = 0; i < kl->count; ++i)
+        if (data[i] == k) return true;
+    if (!kl->heap && kl->count < 8) {
+        kl->local[kl->count++] = k;
+        return true;
+    }
+    if (!kl->heap) {
+        kl->cap = 16;
+        kl->heap = malloc((size_t)kl->cap * sizeof(*kl->heap));
+        if (!kl->heap) return false;
+        memcpy(kl->heap, kl->local, 8 * sizeof(*kl->heap));
+    } else if (kl->count == kl->cap) {
+        uint32_t cap = kl->cap * 2;
+        TcTerm *grown = realloc(kl->heap, (size_t)cap * sizeof(*grown));
+        if (!grown) return false;
+        kl->heap = grown;
+        kl->cap = cap;
+    }
+    kl->heap[kl->count++] = k;
+    return true;
+}
+
+static bool z_follow_rigid_path(const TcTerms *terms, TcTerm start,
+                                const TcTerm *heads, const uint32_t *arities,
+                                const uint16_t *path, uint8_t len, TcTerm *out) {
+    TcTerm cur = start;
+    for (uint8_t d = 0; d < len; ++d) {
+        if (tc_kind(terms, cur) != TC_EXPRESSION || tc_binder_tag(terms, cur) != TC_SYNTAX)
+            return false;
+        uint32_t n = tc_length(terms, cur);
+        if (n != arities[d] || tc_item(terms, cur, 0) != heads[d] || path[d] >= n)
+            return false;
+        cur = tc_item(terms, cur, path[d]);
+    }
+    *out = cur;
+    return true;
+}
+
+static bool z_extract_keys(TcZipperRun *run, const TcKeyExtractor *ext, TcTerm member,
+                           uint32_t binders, ZKeyList *out, bool *non_rigid) {
+    const TcTerms *terms = run->terms;
+    if (ext->mode == TC_KEY_CONST) {
+        if (ext->outer_head == 0) return z_key_list_add_unique(out, 0);
+        if (ext->outer_arity == 0) {
+            return member == ext->outer_head ? z_key_list_add_unique(out, 0) : true;
+        }
+        if (tc_kind(terms, member) != TC_EXPRESSION || tc_length(terms, member) == 0 ||
+            tc_binder_tag(terms, member) != TC_SYNTAX)
+            return true;
+        if (tc_item(terms, member, 0) != ext->outer_head) return true;
+        if (ext->outer_arity != UINT32_MAX && tc_length(terms, member) != ext->outer_arity)
+            return true;
+        return z_key_list_add_unique(out, 0);
+    }
+    if (ext->mode == TC_KEY_DIRECT) {
+        TcTerm key = 0;
+        if (!z_follow_rigid_path(terms, member, ext->outer_heads, ext->outer_arities,
+                                 ext->outer_path, ext->outer_len, &key))
+            return true;
+        if (!z_key_is_rigid(run->terms, key, binders)) { *non_rigid = true; return true; }
+        return z_key_list_add_unique(out, key);
+    }
+    /* TC_KEY_NESTED_CARRIER */
+    TcTerm inner_term = member;
+    if (ext->outer_len > 0) {
+        if (!z_follow_rigid_path(terms, member, ext->outer_heads, ext->outer_arities,
+                                 ext->outer_path, ext->outer_len, &inner_term))
+            return true;
+    }
+    const TcCollectionLaw *ilaw = &run->program.collection[ext->inner_law_idx];
+    uint32_t in_count = 0;
+    bool in_is_c = false;
+    z_carrier_members(terms, inner_term, ilaw, &in_count, &in_is_c);
+    for (uint32_t j = 0; j < in_count; ++j) {
+        TcTerm im = z_carrier_at(terms, inner_term, in_is_c, j);
+        TcTerm key = 0;
+        if (!z_follow_rigid_path(terms, im, ext->inner_heads, ext->inner_arities,
+                                 ext->inner_path, ext->inner_len, &key))
+            continue;
+        if (!z_key_is_rigid(run->terms, key, binders)) { *non_rigid = true; return true; }
+        if (!z_key_list_add_unique(out, key)) return false;
+    }
+    return true;
+}
+
+/* ---- Mini-Rule Builder & Tuple Firing -------------------------------------- */
+
+static bool z_ensure_tuple_head(TcZipperRun *run) {
+    if (run->tuple_head) return true;
+    run->tuple_head = tc_symbol(run->terms, "@zipper_join", 12);
+    return run->tuple_head != 0;
+}
+
+static bool z_ensure_binder_var(TcZipperRun *run, uint32_t level) {
+    if (level >= Z_MAX_SCOPE_BINDERS) return false;
+    while (run->binder_var_count <= level) {
+        TcTerm v = tc_private_name(run->terms);
+        if (!v) return false;
+        run->binder_vars[run->binder_var_count++] = v;
+    }
+    return true;
+}
+
+static TcTerm z_open_under_binders_spelled(TcZipperRun *run, TcTerm term_db, uint32_t b,
+                                           TcSpelling *io_sp, uint64_t *remaining,
+                                           TcDecision *status) {
+    *status = TC_DECIDED_ADMITTED;
+    if (!b || !tc_has_binding(run->terms, term_db)) return term_db;
+    if (!run->binder) run->binder = tc_binder_new(run->terms);
+    if (!run->binder) { *status = TC_DECIDED_NO_MEMORY; return 0; }
+    TcTerm opened = tc_binder_instantiate(run->binder, term_db, run->binder_vars, b);
+    if (!opened) { *status = TC_DECIDED_NO_MEMORY; return 0; }
+    if (io_sp && *io_sp) tc_remember_spelling(run->terms, opened, *io_sp);
+    if (run->program.collections > 0 || run->program.cancellation.outer) {
+        TcTerm norm = 0;
+        *status = tc_normalize_presented(run->terms, opened, false, &run->program,
+                                         &norm, io_sp, remaining);
+        if (*status != TC_DECIDED_ADMITTED) return 0;
+        if (io_sp && *io_sp) tc_remember_spelling(run->terms, norm, *io_sp);
+        return norm;
+    }
+    return opened;
+}
+
+static TcTerm z_open_under_binders(TcZipperRun *run, TcTerm term_db, uint32_t b,
+                                   uint64_t *remaining, TcDecision *status) {
+    return z_open_under_binders_spelled(run, term_db, b, NULL, remaining, status);
+}
+
+static TcTerm z_capture_under_binders_spelled(TcZipperRun *run, TcTerm term_open, uint32_t b,
+                                              TcSpelling *io_sp, uint64_t *remaining,
+                                              TcDecision *status) {
+    *status = TC_DECIDED_ADMITTED;
+    if (!b) return term_open;
+    TcTerm cap = tc_binder_capture(run->terms, run->binder_vars, b, term_open);
+    if (!cap) { *status = TC_DECIDED_NO_MEMORY; return 0; }
+    for (uint32_t i = 0; i < b; ++i) cap = tc_item(run->terms, cap, 1);
+    if (run->program.collections > 0 || run->program.cancellation.outer) {
+        TcTerm norm = 0;
+        *status = tc_normalize_presented(run->terms, cap, false, &run->program,
+                                         &norm, io_sp, remaining);
+        if (*status != TC_DECIDED_ADMITTED) return 0;
+        return norm;
+    }
+    return cap;
+}
+
+static TcTerm z_capture_under_binders(TcZipperRun *run, TcTerm term_open, uint32_t b,
+                                      uint64_t *remaining, TcDecision *status) {
+    return z_capture_under_binders_spelled(run, term_open, b, NULL, remaining, status);
+}
+
+static bool z_ensure_rule_mini(TcZipperRun *run, const TcCarrierRulePlan *rp,
+                               const TcCollectionLaw *law, ZRuleMini *out) {
+    ZRuleMini *slot = &run->rule_mini[rp->rule];
+    if (slot->built && (!run->terms->spelling || !rp->passes_rest || slot->empty_rhs || slot->products_built)) {
+        *out = *slot;
+        return true;
+    }
+    if (!z_ensure_tuple_head(run)) return false;
+    const TcStoredRule *stored = &run->program.rule[rp->rule];
+    TcTerm pat = run->program.term[stored->terms];
+    TcTerm rhs = run->program.term[stored->terms + 1];
+    TcTerm mini_lhs = slot->built ? slot->mini_lhs : 0;
+    if (!mini_lhs) {
+        TcTerm lhs_args[1 + TC_JOIN_MAX_SLOTS];
+        lhs_args[0] = run->tuple_head;
+        for (uint32_t i = 0; i < rp->arity; ++i)
+            lhs_args[1 + i] = tc_item(run->terms, pat, 1 + i);
+        mini_lhs = tc_expression(run->terms, lhs_args, 1 + rp->arity);
+        if (!mini_lhs) return false;
+    }
+    TcTerm mini_rhs = rhs;
+    bool empty_rhs = false;
+    uint32_t rest_rhs_pos = 1;
+    TcSpelling mini_products = 0;
+    bool products_built = false;
+    if (rp->passes_rest) {
+        uint32_t rn = tc_length(run->terms, rhs);
+        TcTerm local[16];
+        TcTerm *rargs = rn <= 16 ? local : malloc((size_t)rn * sizeof(*rargs));
+        if (!rargs) return false;
+        rargs[0] = law->head;
+        uint32_t out_r = 1;
+        TcSpelling rhs_prod = run->terms->spelling
+            ? tc_spell_get(run->terms, stored->products, 0, 0, tc_spelling(run->terms, rhs))
+            : 0;
+        TcSpelling sp_local[16];
+        TcSpelling *msp = NULL;
+        if (rhs_prod) {
+            msp = rn <= 16 ? sp_local : malloc((size_t)rn * sizeof(*msp));
+            if (!msp) { if (rargs != local) free(rargs); return false; }
+            msp[0] = tc_spell_child(run->terms, rhs_prod, 0);
+        }
+        bool found_rest = false;
+        for (uint32_t i = 1; i < rn; ++i) {
+            TcTerm c = tc_item(run->terms, rhs, i);
+            if (!found_rest && tc_collection_rest_term(run->terms, c) &&
+                tc_item(run->terms, c, 1) == rp->rest_local) {
+                rest_rhs_pos = out_r;
+                found_rest = true;
+                continue;
+            }
+            if (msp) msp[out_r] = tc_spell_child(run->terms, rhs_prod, i);
+            rargs[out_r++] = c;
+        }
+        if (!found_rest) rest_rhs_pos = out_r;
+        if (out_r == 1) {
+            empty_rhs = true;
+            mini_rhs = law->unit ? law->unit : tc_expression(run->terms, rargs, 1);
+        } else {
+            mini_rhs = tc_expression(run->terms, rargs, out_r);
+            if (mini_rhs && msp) {
+                TcSpelling mr_sp = tc_spell_like(run->terms, mini_rhs, rhs_prod, msp, out_r);
+                if (mr_sp) mini_products = tc_spell_cons(run->terms, 0, 0, mr_sp);
+            }
+        }
+        products_built = run->terms->spelling != NULL;
+        if (msp && msp != sp_local) free(msp);
+        if (rargs != local) free(rargs);
+        if (!mini_rhs || run->terms->failed) return false;
+    }
+    *slot = (ZRuleMini){.mini_lhs = mini_lhs, .mini_rhs = mini_rhs,
+                        .mini_products = mini_products, .rest_rhs_pos = rest_rhs_pos,
+                        .built = true, .products_built = products_built, .empty_rhs = empty_rhs};
+    *out = *slot;
+    return true;
+}
+
+static TcDecision z_fire_join_tuple(TcZipperRun *run, ZBagCacheEntry *entry,
+                                    const TcCarrierPlan *cp, uint32_t plan_idx,
+                                    const TcTerm *tuple, uint64_t *remaining) {
+    if (!*remaining) return TC_DECIDED_INTERRUPTED;
+    const TcCarrierRulePlan *rp = &cp->rules[plan_idx];
+    const TcCollectionLaw *law = &run->program.collection[cp->law_idx];
+    const TcStoredRule *stored = &run->program.rule[rp->rule];
+    TcOpenScope open_sc = {run->open_scope, run->open_scope_count};
+    TcTerm place_sort = entry->sort;
+    if (stored->sort) {
+        if (!place_sort) {
+            TcDecision ost = TC_DECIDED_ADMITTED;
+            TcTerm bag_open = z_open_under_binders(run, entry->bag_term, run->scope_depth, remaining, &ost);
+            if (ost != TC_DECIDED_ADMITTED) return ost;
+            place_sort = tc_formation_sort(run->terms, &run->program, bag_open,
+                                           open_sc.name, open_sc.count, remaining);
+        }
+        if (place_sort && stored->sort != place_sort) return TC_DECIDED_DECLINED;
+    }
+    uint8_t k = (uint8_t)rp->arity;
+    bool already = false;
+    if (!z_tuple_seen_insert(entry, plan_idx, tuple, k, &already)) return TC_DECIDED_NO_MEMORY;
+    if (already) return TC_DECIDED_DECLINED;
+    ZRuleMini mini = {0};
+    if (!z_ensure_rule_mini(run, rp, law, &mini)) return TC_DECIDED_NO_MEMORY;
+    TcTerm subj_args[1 + TC_JOIN_MAX_SLOTS];
+    subj_args[0] = run->tuple_head;
+    TcDecision status = TC_DECIDED_ADMITTED;
+    for (uint8_t i = 0; i < k; ++i) {
+        subj_args[1 + i] = z_open_under_binders(run, tuple[i], run->scope_depth, remaining, &status);
+        if (status != TC_DECIDED_ADMITTED) return status;
+    }
+    TcTerm subj_tuple = tc_expression(run->terms, subj_args, 1u + k);
+    if (!subj_tuple) return TC_DECIDED_NO_MEMORY;
+    TcTerm rule_terms[2] = {mini.mini_lhs, mini.mini_rhs};
+    TcStoredRule mini_rule = *stored;
+    mini_rule.terms = 0;
+    mini_rule.same = 0;
+    mini_rule.products = rp->passes_rest ? mini.mini_products : stored->products;
+    ProgramView view_prog = run->program;
+    view_prog.rule = &mini_rule;
+    view_prog.rules = 1;
+    view_prog.index = NULL;
+    view_prog.term = rule_terms;
+    view_prog.terms = 2;
+    TcCollectionSearch search = {0};
+    bool did_one = false;
+    TcDecision overall = TC_DECIDED_DECLINED;
+    for (;;) {
+        TcTerm matched_view = 0;
+        if (!rp->has_nested_collection_in_lhs) {
+            if (did_one) break;
+            did_one = true;
+            matched_view = subj_tuple;
+        } else {
+            status = tc_collection_next(run->terms, &search, mini.mini_lhs, subj_tuple,
+                                        &run->program, open_sc.name, open_sc.count,
+                                        &matched_view, remaining);
+            if (status == TC_DECIDED_DECLINED) break;
+            if (status != TC_DECIDED_ADMITTED) { overall = status; break; }
+            if (search.needs_formation) {
+                run->step_fallback = true;
+                overall = TC_DECIDED_DECLINED;
+                break;
+            }
+        }
+        PartStore store = {.part = matched_view, .program = &view_prog, .scope = open_sc,
+                           .how = &run->how, .locals = stored->locals};
+        TcStoreOps ops = {.store = &store, .open = part_open, .next = part_next,
+                          .close = part_close, .import = part_import, .commit = part_commit};
+        uint64_t fcount = 0;
+        status = tc_find_firings_in_view(run->terms, &view_prog, 0, &run->how, &ops, false,
+                                         &fcount, remaining, NULL);
+        if (status == TC_DECIDED_INTERRUPTED) {
+            if (!*remaining) { overall = TC_DECIDED_INTERRUPTED; break; }
+            run->step_fallback = true;
+            break;
+        }
+        if (status == TC_DECIDED_NO_MEMORY || status == TC_DECIDED_HOST_ERROR ||
+            status == TC_DECIDED_INVALIDATED || run->terms->failed) {
+            overall = TC_DECIDED_NO_MEMORY;
+            break;
+        }
+        if (status != TC_DECIDED_ADMITTED || fcount == 0) continue;
+        if (stored->sort && !place_sort) {
+            run->step_fallback = true;
+            overall = TC_DECIDED_DECLINED;
+            break;
+        }
+        TcTerm raw_made = store.replacement;
+        if (!tc_ground(run->terms, raw_made)) {
+            run->step_fallback = true;
+            break;
+        }
+        TcTerm norm_made = 0;
+        status = tc_normalize_value(run->terms, raw_made, true, &run->program, &norm_made, remaining);
+        if (status == TC_DECIDED_DECLINED) continue;
+        if (status != TC_DECIDED_ADMITTED) { overall = status; break; }
+        TcTerm t_sort = stored->target_sort ? stored->target_sort : stored->sort;
+        if (t_sort && !(rp->passes_rest && mini.empty_rhs && !law->unit)) {
+            if (rp->passes_rest) {
+                TcDecision ost = TC_DECIDED_ADMITTED;
+                TcTerm bag_open = z_open_under_binders(run, entry->bag_term, run->scope_depth,
+                                                       remaining, &ost);
+                if (ost != TC_DECIDED_ADMITTED) { overall = ost; break; }
+                TcTerm head_sort = tc_formation_sort(run->terms, &run->program, bag_open,
+                                                     open_sc.name, open_sc.count, remaining);
+                if (head_sort != t_sort) {
+                    run->step_fallback = true;
+                    overall = TC_DECIDED_DECLINED;
+                    break;
+                }
+            }
+            status = tc_formed_in(run->terms, &run->program, norm_made, t_sort, open_sc, remaining);
+            if (status == TC_DECIDED_DECLINED) continue;
+            if (status == TC_DECIDED_INTERRUPTED) {
+                if (!*remaining) { overall = TC_DECIDED_INTERRUPTED; break; }
+                run->step_fallback = true;
+                break;
+            }
+            if (status != TC_DECIDED_ADMITTED) { overall = status; break; }
+        }
+        TcTerm norm_db = z_capture_under_binders(run, norm_made, run->scope_depth, remaining, &status);
+        if (status != TC_DECIDED_ADMITTED) { overall = status; break; }
+        TcTerm *mbuf = NULL;
+        uint32_t nm = 0;
+        if (rp->passes_rest && mini.empty_rhs) {
+            nm = 0;
+        } else if (rp->passes_rest) {
+            /* Unwrap synthetic outer law->head directly (handles both flattening and non-flattening!). */
+            if (law->unit && norm_db == law->unit) {
+                nm = 0;
+            } else if (tc_kind(run->terms, norm_db) == TC_EXPRESSION &&
+                       tc_length(run->terms, norm_db) >= 1 &&
+                       tc_item(run->terms, norm_db, 0) == law->head) {
+                nm = tc_length(run->terms, norm_db) - 1;
+                if (nm > 0) {
+                    mbuf = malloc((size_t)nm * sizeof(*mbuf));
+                    if (!mbuf) { overall = TC_DECIDED_NO_MEMORY; break; }
+                    for (uint32_t j = 0; j < nm; ++j)
+                        mbuf[j] = tc_item(run->terms, norm_db, 1 + j);
+                }
+            } else {
+                mbuf = malloc(sizeof(*mbuf));
+                if (!mbuf) { overall = TC_DECIDED_NO_MEMORY; break; }
+                mbuf[0] = norm_db;
+                nm = 1;
+            }
+        } else if (!z_open_terms_to_buf(run->terms, law, &norm_db, 1, true, &mbuf, &nm)) {
+            overall = TC_DECIDED_NO_MEMORY;
+            break;
+        }
+        if (law->kind == TC_BAG) {
+            ZCachedJoinMatch jm = {.plan_idx = plan_idx, .rule = rp->rule,
+                                   .is_cut = !rp->passes_rest, .k = k, .nt = k, .nm = nm,
+                                   .raw_rhs_term = norm_db, .retain_mask = 0};
+            memcpy(jm.tuple, tuple, (size_t)k * sizeof(*tuple));
+            memcpy(jm.taken, tuple, (size_t)k * sizeof(*tuple));
+            if (k > 1 && !tc_sort_terms(run->terms, jm.taken, k)) {
+                free(mbuf);
+                overall = TC_DECIDED_NO_MEMORY;
+                break;
+            }
+            if (!z_bag_add_match(entry, &jm, mbuf)) {
+                free(mbuf);
+                overall = TC_DECIDED_NO_MEMORY;
+                break;
+            }
+            overall = TC_DECIDED_ADMITTED;
+        } else {
+            /* TC_SET: unique sorted elements U of tuple; emit all 2^|U| retention masks. */
+            TcTerm uniq[TC_JOIN_MAX_SLOTS];
+            memcpy(uniq, tuple, (size_t)k * sizeof(*tuple));
+            if (k > 1 && !tc_sort_terms(run->terms, uniq, k)) {
+                free(mbuf);
+                overall = TC_DECIDED_NO_MEMORY;
+                break;
+            }
+            uint32_t nu = 0;
+            for (uint8_t i = 0; i < k; ++i)
+                if (!nu || uniq[nu - 1] != uniq[i]) uniq[nu++] = uniq[i];
+            if (!rp->passes_rest && nu == 1 && entry->total_members > 1) {
+                free(mbuf);
+                continue;
+            }
+            uint32_t masks = UINT32_C(1) << nu;
+            for (uint32_t rmask = 0; rmask < masks; ++rmask) {
+                ZCachedJoinMatch jm = {.plan_idx = plan_idx, .rule = rp->rule,
+                                       .is_cut = !rp->passes_rest, .k = k, .nm = nm,
+                                       .raw_rhs_term = norm_db, .retain_mask = rmask};
+                memcpy(jm.tuple, tuple, (size_t)k * sizeof(*tuple));
+                uint32_t nt_sub = 0;
+                for (uint32_t ui = 0; ui < nu; ++ui)
+                    if (!(rmask & (UINT32_C(1) << ui))) jm.taken[nt_sub++] = uniq[ui];
+                jm.nt = nt_sub;
+                if (!z_bag_add_match(entry, &jm, mbuf)) {
+                    free(mbuf);
+                    overall = TC_DECIDED_NO_MEMORY;
+                    goto done;
+                }
+            }
+            overall = TC_DECIDED_ADMITTED;
+        }
+        free(mbuf);
+    }
+done:
+    tc_collection_search_free(&search);
+    return overall;
+}
+
+static TcDecision z_probe_join_slots(TcZipperRun *run, ZBagCacheEntry *entry,
+                                     const TcCarrierPlan *cp, uint32_t plan_idx,
+                                     uint32_t fixed_slot, TcTerm fixed_mem, uint32_t fixed_old_cnt,
+                                     TcTerm shared_key, uint32_t cur_slot, TcTerm *cur_tuple,
+                                     uint64_t *remaining) {
+    const TcCarrierRulePlan *rp = &cp->rules[plan_idx];
+    if (cur_slot == rp->arity) {
+        if (fixed_slot != UINT32_MAX) {
+            uint32_t copies = 0;
+            for (uint32_t i = 0; i < rp->arity; ++i)
+                if (cur_tuple[i] == fixed_mem) ++copies;
+            if (cp->kind == TC_BAG && copies <= fixed_old_cnt) return TC_DECIDED_DECLINED;
+        }
+        return z_fire_join_tuple(run, entry, cp, plan_idx, cur_tuple, remaining);
+    }
+    if (cur_slot == fixed_slot) {
+        cur_tuple[cur_slot] = fixed_mem;
+        if (cp->kind == TC_BAG) {
+            uint32_t used = 0;
+            for (uint32_t i = 0; i <= cur_slot; ++i)
+                if (cur_tuple[i] == fixed_mem) ++used;
+            if (used > z_bag_member_count(entry, fixed_mem)) return TC_DECIDED_DECLINED;
+        }
+        return z_probe_join_slots(run, entry, cp, plan_idx, fixed_slot, fixed_mem,
+                                  fixed_old_cnt, shared_key, cur_slot + 1, cur_tuple, remaining);
+    }
+    TcTerm lookup_key = rp->slot[cur_slot].mode == TC_KEY_CONST ? 0 : shared_key;
+    ZKeyBucket *b = z_bucket_find(entry, plan_idx, cur_slot, lookup_key, false);
+    if (!b || !b->count) return TC_DECIDED_DECLINED;
+    /* Snapshot bucket members on stack/heap so any bucket table growth can never invalidate pointers. */
+    TcTerm local_items[16];
+    uint32_t n = b->count;
+    TcTerm *snap = n <= 16 ? local_items : malloc((size_t)n * sizeof(*snap));
+    if (!snap) return TC_DECIDED_NO_MEMORY;
+    for (uint32_t i = 0; i < n; ++i) snap[i] = b->items[i].member;
+    TcDecision overall = TC_DECIDED_DECLINED;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!*remaining) { overall = TC_DECIDED_INTERRUPTED; break; }
+        TcTerm cand = snap[i];
+        if (fixed_slot != UINT32_MAX && fixed_old_cnt == 0 && cur_slot < fixed_slot && cand == fixed_mem)
+            continue;
+        if (cp->kind == TC_BAG) {
+            uint32_t used = 1;
+            for (uint32_t j = 0; j < cur_slot; ++j)
+                if (cur_tuple[j] == cand) ++used;
+            if (used > z_bag_member_count(entry, cand)) continue;
+        }
+        cur_tuple[cur_slot] = cand;
+        TcDecision st = z_probe_join_slots(run, entry, cp, plan_idx, fixed_slot, fixed_mem,
+                                           fixed_old_cnt, shared_key, cur_slot + 1, cur_tuple, remaining);
+        if (st == TC_DECIDED_NO_MEMORY || st == TC_DECIDED_INTERRUPTED) { overall = st; break; }
+        if (run->step_fallback) break;
+        if (st == TC_DECIDED_ADMITTED) overall = TC_DECIDED_ADMITTED;
+    }
+    if (snap != local_items) free(snap);
+    return overall;
+}
+
+static TcDecision z_bag_index_member_buckets(TcZipperRun *run, ZBagCacheEntry *entry,
+                                             const TcCarrierPlan *cp, TcTerm m, uint32_t new_count) {
+    for (size_t pi = 0; pi < cp->rule_count; ++pi) {
+        const TcCarrierRulePlan *rp = &cp->rules[pi];
+        if (rp->kind == TC_PLAN_GENERAL) continue;
+        for (uint32_t si = 0; si < rp->arity; ++si) {
+            ZKeyList kl = {0};
+            bool non_rigid = false;
+            if (!z_extract_keys(run, &rp->slot[si], m, run->scope_depth, &kl, &non_rigid)) {
+                z_key_list_free(&kl);
+                return TC_DECIDED_NO_MEMORY;
+            }
+            if (non_rigid) {
+                z_key_list_free(&kl);
+                run->step_fallback = true;
+                return TC_DECIDED_DECLINED;
+            }
+            const TcTerm *keys = z_key_list_data(&kl);
+            for (uint32_t ki = 0; ki < kl.count; ++ki) {
+                ZKeyBucket *b = z_bucket_find(entry, (uint32_t)pi, si, keys[ki], new_count > 0);
+                if (!b && new_count > 0) { z_key_list_free(&kl); return TC_DECIDED_NO_MEMORY; }
+                if (b && !z_bucket_set_member(b, m, new_count)) {
+                    z_key_list_free(&kl);
+                    return TC_DECIDED_NO_MEMORY;
+                }
+            }
+            z_key_list_free(&kl);
+        }
+    }
+    return TC_DECIDED_ADMITTED;
+}
+
+static TcDecision z_bag_probe_member(TcZipperRun *run, ZBagCacheEntry *entry,
+                                     const TcCarrierPlan *cp, TcTerm m, uint32_t old_count,
+                                     uint64_t *remaining) {
+    for (size_t pi = 0; pi < cp->rule_count; ++pi) {
+        if (!*remaining) return TC_DECIDED_INTERRUPTED;
+        const TcCarrierRulePlan *rp = &cp->rules[pi];
+        if (rp->kind == TC_PLAN_GENERAL) continue;
+        if (rp->kind == TC_PLAN_SINGLE) {
+            if (old_count > 0) continue;
+            ZKeyList kl = {0};
+            bool non_rigid = false;
+            if (!z_extract_keys(run, &rp->slot[0], m, run->scope_depth, &kl, &non_rigid)) {
+                z_key_list_free(&kl);
+                return TC_DECIDED_NO_MEMORY;
+            }
+            bool matches_slot = kl.count > 0;
+            z_key_list_free(&kl);
+            if (non_rigid) { run->step_fallback = true; return TC_DECIDED_DECLINED; }
+            if (!matches_slot) continue;
+            TcTerm one[1] = {m};
+            TcDecision st = z_fire_join_tuple(run, entry, cp, (uint32_t)pi, one, remaining);
+            if (st == TC_DECIDED_NO_MEMORY || st == TC_DECIDED_INTERRUPTED) return st;
+            if (run->step_fallback) return TC_DECIDED_DECLINED;
+            continue;
+        }
+        /* TC_PLAN_JOIN */
+        for (uint32_t si = 0; si < rp->arity; ++si) {
+            if (!*remaining) return TC_DECIDED_INTERRUPTED;
+            ZKeyList kl = {0};
+            bool non_rigid = false;
+            if (!z_extract_keys(run, &rp->slot[si], m, run->scope_depth, &kl, &non_rigid)) {
+                z_key_list_free(&kl);
+                return TC_DECIDED_NO_MEMORY;
+            }
+            if (non_rigid) { z_key_list_free(&kl); run->step_fallback = true; return TC_DECIDED_DECLINED; }
+            const TcTerm *keys = z_key_list_data(&kl);
+            for (uint32_t ki = 0; ki < kl.count; ++ki) {
+                if (!*remaining) { z_key_list_free(&kl); return TC_DECIDED_INTERRUPTED; }
+                TcTerm cur_tuple[TC_JOIN_MAX_SLOTS];
+                TcTerm skey = keys[ki];
+                if (rp->slot[si].mode == TC_KEY_CONST && rp->has_shared_key) {
+                    uint32_t key_slot = 0;
+                    while (key_slot < rp->arity && rp->slot[key_slot].mode == TC_KEY_CONST) ++key_slot;
+                    if (key_slot < rp->arity) {
+                        for (size_t bi = 0; bi < entry->bucket_cap; ++bi) {
+                            if (!entry->buckets[bi].occupied || entry->buckets[bi].plan_idx != (uint32_t)pi ||
+                                entry->buckets[bi].slot != key_slot || !entry->buckets[bi].count)
+                                continue;
+                            if (!*remaining) { z_key_list_free(&kl); return TC_DECIDED_INTERRUPTED; }
+                            TcTerm bkey = entry->buckets[bi].key;
+                            TcDecision st = z_probe_join_slots(run, entry, cp, (uint32_t)pi, si, m,
+                                                               old_count, bkey, 0, cur_tuple, remaining);
+                            if (st == TC_DECIDED_NO_MEMORY || st == TC_DECIDED_INTERRUPTED) {
+                                z_key_list_free(&kl);
+                                return st;
+                            }
+                            if (run->step_fallback) { z_key_list_free(&kl); return TC_DECIDED_DECLINED; }
+                        }
+                    }
+                } else {
+                    TcDecision st = z_probe_join_slots(run, entry, cp, (uint32_t)pi, si, m,
+                                                       old_count, skey, 0, cur_tuple, remaining);
+                    if (st == TC_DECIDED_NO_MEMORY || st == TC_DECIDED_INTERRUPTED) {
+                        z_key_list_free(&kl);
+                        return st;
+                    }
+                    if (run->step_fallback) { z_key_list_free(&kl); return TC_DECIDED_DECLINED; }
+                }
+            }
+            z_key_list_free(&kl);
+        }
+    }
+    return TC_DECIDED_ADMITTED;
+}
+
+static TcDecision z_bag_build_cold(TcZipperRun *run, const TcCarrierPlan *cp, TcTerm bag_term,
+                                   TcTerm sort, uint64_t *remaining, ZBagCacheEntry **out_entry) {
+    if (!*remaining) return TC_DECIDED_INTERRUPTED;
+    ZBagCacheEntry *e = calloc(1, sizeof(*e));
+    if (!e) return TC_DECIDED_NO_MEMORY;
+    e->bag_term = bag_term;
+    e->sort = sort;
+    e->law_idx = cp->law_idx;
+    e->scope_hash = run->scope_hash;
+    e->scope_len = run->scope_depth;
+    if (run->scope_depth)
+        memcpy(e->scope_sorts, run->scope_sorts, (size_t)run->scope_depth * sizeof(*e->scope_sorts));
+    const TcCollectionLaw *law = &run->program.collection[cp->law_idx];
+    uint32_t n = 0;
+    bool is_c = false;
+    z_carrier_members(run->terms, bag_term, law, &n, &is_c);
+    e->total_members = n;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!*remaining) { z_bag_entry_free(e); return TC_DECIDED_INTERRUPTED; }
+        --*remaining;
+        TcTerm m = z_carrier_at(run->terms, bag_term, is_c, i);
+        ZBagMemberSlot *ms = z_bag_member_find(e, m, true);
+        if (!ms) { z_bag_entry_free(e); return TC_DECIDED_NO_MEMORY; }
+        ++ms->count;
+    }
+    for (size_t i = 0; i < e->mem_cap; ++i) {
+        if (!e->mem_slots[i].occupied || !e->mem_slots[i].count) continue;
+        if (!*remaining) { z_bag_entry_free(e); return TC_DECIDED_INTERRUPTED; }
+        TcDecision st = z_bag_index_member_buckets(run, e, cp, e->mem_slots[i].member, e->mem_slots[i].count);
+        if (st != TC_DECIDED_ADMITTED) { z_bag_entry_free(e); return st; }
+    }
+    /* Probe all TC_PLAN_SINGLE and TC_PLAN_JOIN rules once on initial build. */
+    for (size_t pi = 0; pi < cp->rule_count; ++pi) {
+        if (!*remaining) { z_bag_entry_free(e); return TC_DECIDED_INTERRUPTED; }
+        const TcCarrierRulePlan *rp = &cp->rules[pi];
+        if (rp->kind == TC_PLAN_GENERAL) continue;
+        if (rp->kind == TC_PLAN_SINGLE) {
+            ZKeyBucket *b = z_bucket_find(e, (uint32_t)pi, 0, 0, false);
+            if (!b || !b->count) continue;
+            TcTerm local_snap[16];
+            uint32_t bn = b->count;
+            TcTerm *snap = bn <= 16 ? local_snap : malloc((size_t)bn * sizeof(*snap));
+            if (!snap) { z_bag_entry_free(e); return TC_DECIDED_NO_MEMORY; }
+            for (uint32_t j = 0; j < bn; ++j) snap[j] = b->items[j].member;
+            for (uint32_t j = 0; j < bn; ++j) {
+                if (!*remaining) {
+                    if (snap != local_snap) free(snap);
+                    z_bag_entry_free(e);
+                    return TC_DECIDED_INTERRUPTED;
+                }
+                TcTerm one[1] = {snap[j]};
+                TcDecision st = z_fire_join_tuple(run, e, cp, (uint32_t)pi, one, remaining);
+                if (st == TC_DECIDED_NO_MEMORY || st == TC_DECIDED_INTERRUPTED) {
+                    if (snap != local_snap) free(snap);
+                    z_bag_entry_free(e);
+                    return st;
+                }
+                if (run->step_fallback) {
+                    if (snap != local_snap) free(snap);
+                    z_bag_entry_free(e);
+                    return TC_DECIDED_DECLINED;
+                }
+            }
+            if (snap != local_snap) free(snap);
+            continue;
+        }
+        /* TC_PLAN_JOIN: iterate distinct keys of the primary keyed slot (or slot 0 if const). */
+        uint32_t key_slot = 0;
+        if (rp->has_shared_key) {
+            while (key_slot < rp->arity && rp->slot[key_slot].mode == TC_KEY_CONST) ++key_slot;
+            if (key_slot >= rp->arity) key_slot = 0;
+        }
+        for (size_t bi = 0; bi < e->bucket_cap; ++bi) {
+            if (!e->buckets[bi].occupied || e->buckets[bi].plan_idx != (uint32_t)pi ||
+                e->buckets[bi].slot != key_slot || !e->buckets[bi].count)
+                continue;
+            if (!*remaining) { z_bag_entry_free(e); return TC_DECIDED_INTERRUPTED; }
+            TcTerm bkey = e->buckets[bi].key;
+            TcTerm cur_tuple[TC_JOIN_MAX_SLOTS];
+            TcDecision st = z_probe_join_slots(run, e, cp, (uint32_t)pi, UINT32_MAX, 0, 0,
+                                               bkey, 0, cur_tuple, remaining);
+            if (st == TC_DECIDED_NO_MEMORY || st == TC_DECIDED_INTERRUPTED) {
+                z_bag_entry_free(e);
+                return st;
+            }
+            if (run->step_fallback) { z_bag_entry_free(e); return TC_DECIDED_DECLINED; }
+        }
+    }
+    z_tuple_seen_clear(e);
+    if (!z_bag_cache_put(run, e)) { z_bag_entry_free(e); return TC_DECIDED_NO_MEMORY; }
+    *out_entry = e;
+    return TC_DECIDED_ADMITTED;
+}
+
+/* Incremental parent-to-child update (ZipperBagMatches.lean):
+ * Drop invalidated matches on T_eff, zero new probes when M_eff == empty! */
+static TcDecision z_bag_apply_incremental(TcZipperRun *run, ZBagCacheEntry *e,
+                                          const TcCarrierPlan *cp, TcTerm bag_next,
+                                          const TcTerm *taken, uint32_t nt,
+                                          const TcTerm *made, uint32_t nm,
+                                          uint64_t *remaining) {
+    /* Cancel common elements between sorted taken and sorted made. */
+    TcTerm t_local[16], m_local[16];
+    TcTerm *t_eff = nt <= 16 ? t_local : malloc((size_t)(nt ? nt : 1) * sizeof(*t_eff));
+    TcTerm *m_eff = nm <= 16 ? m_local : malloc((size_t)(nm ? nm : 1) * sizeof(*m_eff));
+    if (!t_eff || !m_eff) {
+        if (t_eff != t_local) free(t_eff);
+        if (m_eff != m_local) free(m_eff);
+        return TC_DECIDED_NO_MEMORY;
+    }
+    uint32_t nte = 0, nme = 0;
+    if (cp->kind == TC_SET) {
+        /* Set idempotence: T_eff = {x in T | x in S and x not in M}; M_eff = {x in M | x not in S \ T_eff}. */
+        uint32_t it = 0, im = 0;
+        while (it < nt) {
+            TcTerm x = taken[it++];
+            while (it < nt && taken[it] == x) ++it;
+            while (im < nm && tc_term_order(run->terms, made[im], x) < 0) ++im;
+            bool in_m = (im < nm && made[im] == x);
+            if (!in_m && z_bag_member_count(e, x) > 0) t_eff[nte++] = x;
+        }
+        im = 0;
+        while (im < nm) {
+            TcTerm x = made[im++];
+            while (im < nm && made[im] == x) ++im;
+            if (z_bag_member_count(e, x) == 0) m_eff[nme++] = x;
+        }
+    } else {
+        uint32_t it = 0, im = 0;
+        while (it < nt && im < nm) {
+            int c = tc_term_order(run->terms, taken[it], made[im]);
+            if (c == 0) { ++it; ++im; }
+            else if (c < 0) t_eff[nte++] = taken[it++];
+            else m_eff[nme++] = made[im++];
+        }
+        while (it < nt) t_eff[nte++] = taken[it++];
+        while (im < nm) m_eff[nme++] = made[im++];
+    }
+    /* Drop phase: O(|T_eff| + invalidated matches), checking generation & bag multiplicity. */
+    uint32_t ti = 0;
+    while (ti < nte) {
+        if (!*remaining) {
+            if (t_eff != t_local) free(t_eff);
+            if (m_eff != m_local) free(m_eff);
+            return TC_DECIDED_INTERRUPTED;
+        }
+        TcTerm x = t_eff[ti];
+        uint32_t rem = 0;
+        while (ti < nte && t_eff[ti] == x) { ++ti; ++rem; }
+        ZBagMemberSlot *ms = z_bag_member_find(e, x, false);
+        if (!ms || ms->count < rem) {
+            if (t_eff != t_local) free(t_eff);
+            if (m_eff != m_local) free(m_eff);
+            return TC_DECIDED_DECLINED;
+        }
+        ms->count -= rem;
+        e->total_members -= rem;
+        uint32_t new_cnt = ms->count;
+        /* Walk ONLY x's inverted list; unlink dead/gen-mismatched/stale nodes into inv_free_head. */
+        uint32_t *link = &ms->match_head;
+        while (*link) {
+            uint32_t nid = *link;
+            ZInvNode *nd = &e->inv_nodes[nid - 1];
+            uint32_t mid = nd->match_idx;
+            if (e->matches[mid].dead || e->matches[mid].gen != nd->gen) {
+                *link = nd->next;
+                nd->next = e->inv_free_head;
+                e->inv_free_head = nid;
+                ++e->inv_free_count;
+                if (e->inv_stale_count) --e->inv_stale_count;
+                continue;
+            }
+            uint32_t needed = 0;
+            for (uint8_t k = 0; k < e->matches[mid].k; ++k)
+                if (e->matches[mid].tuple[k] == x) ++needed;
+            if (needed == 0) {
+                *link = nd->next;
+                nd->next = e->inv_free_head;
+                e->inv_free_head = nid;
+                ++e->inv_free_count;
+                continue;
+            }
+            bool survives = (cp->kind == TC_SET) ? (new_cnt > 0) : (new_cnt >= needed);
+            if (!survives) {
+                if (!z_bag_kill_match(e, mid)) {
+                    if (t_eff != t_local) free(t_eff);
+                    if (m_eff != m_local) free(m_eff);
+                    return TC_DECIDED_NO_MEMORY;
+                }
+                *link = nd->next;
+                nd->next = e->inv_free_head;
+                e->inv_free_head = nid;
+                ++e->inv_free_count;
+                if (e->inv_stale_count) --e->inv_stale_count;
+            } else {
+                link = &nd->next;
+            }
+        }
+        if (new_cnt == 0) {
+            z_bag_active_mem_remove(e, ms);
+            ms->active_checked = false;
+        }
+        TcDecision st = z_bag_index_member_buckets(run, e, cp, x, new_cnt);
+        if (st != TC_DECIDED_ADMITTED) {
+            if (t_eff != t_local) free(t_eff);
+            if (m_eff != m_local) free(m_eff);
+            return st;
+        }
+    }
+    /* Update bag_term before probing so sort lookup sees bag_next. */
+    e->bag_term = bag_next;
+    /* Probe phase: ZERO new probes when nme == 0! */
+    TcDecision status = TC_DECIDED_ADMITTED;
+    if (nme > 0) {
+        z_tuple_seen_clear(e);
+        uint32_t mi = 0;
+        while (mi < nme) {
+            if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
+            TcTerm x = m_eff[mi];
+            uint32_t add = 0;
+            while (mi < nme && m_eff[mi] == x) { ++mi; ++add; }
+            ZBagMemberSlot *ms = z_bag_member_find(e, x, true);
+            if (!ms) { status = TC_DECIDED_NO_MEMORY; break; }
+            uint32_t old_cnt = ms->count;
+            uint32_t new_cnt = cp->kind == TC_SET ? 1u : (old_cnt + add);
+            e->total_members += (new_cnt - old_cnt);
+            ms->count = new_cnt;
+            status = z_bag_index_member_buckets(run, e, cp, x, new_cnt);
+            if (status != TC_DECIDED_ADMITTED) break;
+            status = z_bag_probe_member(run, e, cp, x, old_cnt, remaining);
+            if (status == TC_DECIDED_NO_MEMORY || status == TC_DECIDED_INTERRUPTED || run->step_fallback)
+                break;
+            status = TC_DECIDED_ADMITTED;
+        }
+        z_tuple_seen_clear(e);
+    }
+    if (t_eff != t_local) free(t_eff);
+    if (m_eff != m_local) free(m_eff);
+    if (status != TC_DECIDED_ADMITTED || run->step_fallback) return status;
+    return TC_DECIDED_ADMITTED;
+}
+
+/* ---- Subtree Cache --------------------------------------------------------- */
+
+static uint64_t z_sub_hash(TcTerm subterm, TcTerm sort, uint32_t scope_hash, bool opens_body) {
+    return z_mix64(((uint64_t)subterm << 32) | sort) ^
+           z_mix64(((uint64_t)scope_hash << 1) | (uint64_t)opens_body);
+}
+
+static ZSubtreeEntry *z_sub_cache_get(const TcZipperRun *run, TcTerm subterm, TcTerm sort,
+                                      uint32_t scope_hash, const TcTerm *scope_sorts,
+                                      uint32_t scope_len, bool opens_body) {
+    if (!run->sub_table_cap || !run->sub_table_count) return NULL;
+    size_t mask = run->sub_table_cap - 1;
+    size_t pos = (size_t)z_sub_hash(subterm, sort, scope_hash, opens_body) & mask;
+    for (;;) {
+        const ZSubtreeEntry *e = &run->sub_table[pos];
+        if (!e->occupied) return NULL;
+        if (e->subterm == subterm && e->sort == sort && e->opens_body == opens_body &&
+            e->scope_hash == scope_hash &&
+            z_scope_eq(e->scope_sorts, e->scope_len, scope_sorts, scope_len))
+            return &run->sub_table[pos];
+        pos = (pos + 1) & mask;
+    }
+}
+
+static bool z_sub_table_rehash(TcZipperRun *run, size_t new_cap) {
+    ZSubtreeEntry *nt = calloc(new_cap, sizeof(*nt));
+    if (!nt) return false;
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < run->sub_table_cap; ++i) {
+        if (!run->sub_table[i].occupied) continue;
+        size_t pos = (size_t)z_sub_hash(run->sub_table[i].subterm, run->sub_table[i].sort,
+                                        run->sub_table[i].scope_hash, run->sub_table[i].opens_body) & mask;
+        while (nt[pos].occupied) pos = (pos + 1) & mask;
+        nt[pos] = run->sub_table[i];
+    }
+    free(run->sub_table);
+    run->sub_table = nt;
+    run->sub_table_cap = new_cap;
+    return true;
+}
+
+static ZSubtreeEntry *z_sub_cache_alloc(TcZipperRun *run, TcTerm subterm, TcTerm sort,
+                                        uint32_t scope_hash, const TcTerm *scope_sorts,
+                                        uint32_t scope_len, bool opens_body) {
+    if (run->sub_table_count >= Z_MAX_SUBTREE_CACHE) z_clear_subtree_cache(run);
+    if (!run->sub_table_cap || (run->sub_table_count + 1) * 2 >= run->sub_table_cap) {
+        if (!z_sub_table_rehash(run, run->sub_table_cap ? run->sub_table_cap * 2 : 128)) return NULL;
+    }
+    size_t mask = run->sub_table_cap - 1;
+    size_t pos = (size_t)z_sub_hash(subterm, sort, scope_hash, opens_body) & mask;
+    for (;;) {
+        ZSubtreeEntry *e = &run->sub_table[pos];
+        if (!e->occupied) {
+            *e = (ZSubtreeEntry){.subterm = subterm, .sort = sort, .scope_hash = scope_hash,
+                                 .scope_len = scope_len, .opens_body = opens_body, .occupied = true};
+            if (scope_len) memcpy(e->scope_sorts, scope_sorts, (size_t)scope_len * sizeof(*scope_sorts));
+            ++run->sub_table_count;
+            return e;
+        }
+        if (e->subterm == subterm && e->sort == sort && e->opens_body == opens_body &&
+            e->scope_hash == scope_hash &&
+            z_scope_eq(e->scope_sorts, e->scope_len, scope_sorts, scope_len)) {
+            free(e->moves);
+            z_arena_free(&e->arena);
+            e->moves = NULL;
+            e->move_count = 0;
+            e->has_moves = false;
+            e->moves_cached = false;
+            return e;
+        }
+        pos = (pos + 1) & mask;
+    }
+}
+
+/* ---- Candidate Recording (Streaming Canonical / Collecting Rotating) ------- */
+
+typedef struct {
+    bool recording;
+    bool overflow;
+    bool saw_root_override;
+    uint32_t base_depth;
+    TcZipperMove *moves;
+    uint32_t count, cap;
+    ZMoveArena arena;
+} ZSubRecorder;
+
+static bool z_sub_record(ZSubRecorder *rec, const ZMoveArena *src_arena,
+                         const TcZipperFrame *raw_frames, uint32_t raw_depth,
+                         const TcContextSelector *orig_sels, uint32_t orig_depth,
+                         const TcLocalEdit *raw_edit, const TcZipperMove *meta) {
+    if (!rec || !rec->recording) return true;
+    if (orig_depth < rec->base_depth || raw_depth < rec->base_depth) {
+        rec->saw_root_override = true;
+        return true;
+    }
+    if (rec->count >= Z_MAX_CACHED_SUB_MOVES) {
+        rec->overflow = true;
+        return true;
+    }
+    if (rec->count == rec->cap) {
+        uint32_t cap = rec->cap ? rec->cap * 2 : 8;
+        TcZipperMove *gm = realloc(rec->moves, (size_t)cap * sizeof(*gm));
+        if (!gm) return false;
+        rec->moves = gm;
+        rec->cap = cap;
+    }
+    uint32_t rel_f = raw_depth - rec->base_depth;
+    uint32_t rel_o = orig_depth - rec->base_depth;
+    TcZipperMove rm = *meta;
+    rm.depth = rel_f;
+    rm.orig_depth = rel_o;
+    rm.frame_off = 0;
+    rm.orig_path_off = 0;
+    if (rel_f && !z_arena_push_frames(&rec->arena, raw_frames + rec->base_depth, rel_f, &rm.frame_off))
+        return false;
+    if (rel_o && !z_arena_push_sels(&rec->arena, orig_sels + rec->base_depth, rel_o, &rm.orig_path_off))
+        return false;
+    rm.edit = *raw_edit;
+    if (!z_edit_set_tm(&rec->arena, &rm.edit, z_edit_t(src_arena, raw_edit), raw_edit->nt,
+                       z_edit_m(src_arena, raw_edit), raw_edit->nm))
+        return false;
+    rec->moves[rec->count++] = rm;
+    return true;
+}
+
+static bool z_ensure_dfs_cap(TcZipperRun *run, size_t need) {
+    if (need <= run->dfs_cap) return true;
+    size_t cap = run->dfs_cap ? run->dfs_cap * 2 : 32;
+    while (cap < need) cap *= 2;
+    TcZipperFrame *df = realloc(run->dfs_frames, cap * sizeof(*df));
+    TcContextSelector *ds = df ? realloc(run->dfs_sels, cap * sizeof(*ds)) : NULL;
+    TcZipperFrame *lw = ds ? realloc(run->lift_work, cap * sizeof(*lw)) : NULL;
+    if (!df || !ds || !lw) {
+        if (df) run->dfs_frames = df;
+        if (ds) run->dfs_sels = ds;
+        if (lw) run->lift_work = lw;
+        return false;
+    }
+    run->dfs_frames = df;
+    run->dfs_sels = ds;
+    run->lift_work = lw;
+    run->dfs_cap = cap;
+    return true;
+}
+
+/* Submit a raw un-lifted candidate move: lifts it, filters TC_STORE_SET no-ops,
+ * and folds into streaming best_move (canonical) or appends to rot_moves (rotating). */
+static TcDecision z_submit_move(TcZipperRun *run, const TcZipperFrame *raw_frames, uint32_t raw_depth,
+                                const TcContextSelector *orig_sels, uint32_t orig_depth,
+                                const TcLocalEdit *raw_edit, const TcZipperMove *meta,
+                                const ZMoveArena *raw_edit_arena, ZSubRecorder *rec,
+                                bool *emitted, uint64_t *remaining) {
+    if (rec && rec->recording) {
+        if (!z_sub_record(rec, raw_edit_arena, raw_frames, raw_depth, orig_sels, orig_depth,
+                          raw_edit, meta)) {
+            run->step_oom = true;
+            return TC_DECIDED_NO_MEMORY;
+        }
+    }
+    if (emitted) *emitted = true;
+    bool frames_is_dfs = raw_frames != NULL && raw_frames == run->dfs_frames;
+    bool sels_is_dfs = orig_sels != NULL && orig_sels == run->dfs_sels;
+    size_t need_dfs = (size_t)(raw_depth > orig_depth ? raw_depth : orig_depth) + 2;
+    if (!z_ensure_dfs_cap(run, need_dfs)) { run->step_oom = true; return TC_DECIDED_NO_MEMORY; }
+    if (frames_is_dfs) raw_frames = run->dfs_frames;
+    if (sels_is_dfs) orig_sels = run->dfs_sels;
+    ZMoveArena *target_arena = run->step_rotating ? &run->rot_arena : &run->cand_arena;
+    if (!run->step_rotating) z_arena_reset(target_arena);
+    TcLocalEdit copied_edit = *raw_edit;
+    if (!z_edit_set_tm(target_arena, &copied_edit, z_edit_t(raw_edit_arena, raw_edit), raw_edit->nt,
+                       z_edit_m(raw_edit_arena, raw_edit), raw_edit->nm)) {
+        run->step_oom = true;
+        return TC_DECIDED_NO_MEMORY;
+    }
+    uint32_t lifted_depth = 0;
+    TcLocalEdit lifted_edit = {0};
+    TcDecision lst = z_lift_move(run->terms, &run->program, target_arena, raw_frames, raw_depth,
+                                 &copied_edit, run->lift_work, &lifted_depth, &lifted_edit, remaining);
+    if (lst == TC_DECIDED_INTERRUPTED) {
+        run->step_interrupted = true;
+        return TC_DECIDED_INTERRUPTED;
+    }
+    if (lst == TC_DECIDED_DECLINED) {
+        run->step_fallback = true;
+        return TC_DECIDED_DECLINED;
+    }
+    if (lst != TC_DECIDED_ADMITTED) {
+        run->step_oom = true;
+        return TC_DECIDED_NO_MEMORY;
+    }
+    if (run->how.store == TC_STORE_SET &&
+        z_edit_direction(run->terms, &run->program, target_arena, &lifted_edit) == 0) {
+        return TC_DECIDED_ADMITTED;
+    }
+    TcZipperMove cand = *meta;
+    cand.depth = lifted_depth;
+    cand.edit = lifted_edit;
+    cand.orig_depth = orig_depth;
+    cand.frame_off = 0;
+    cand.orig_path_off = 0;
+    if (lifted_depth && !z_arena_push_frames(target_arena, run->lift_work, lifted_depth, &cand.frame_off)) {
+        run->step_oom = true;
+        return TC_DECIDED_NO_MEMORY;
+    }
+    if (orig_depth && !z_arena_push_sels(target_arena, orig_sels, orig_depth, &cand.orig_path_off)) {
+        run->step_oom = true;
+        return TC_DECIDED_NO_MEMORY;
+    }
+    if (!run->step_rotating) {
+        bool take = !run->has_best;
+        if (!take) {
+            int cmp = z_lifted_delta_cmp(run->terms, &run->program,
+                                         target_arena, &cand, &run->best_arena, &run->best_move);
+            if (cmp < 0) take = true;
+            else if (cmp == 0 && run->terms->spelling) {
+                if (z_orig_order_cmp(run->terms, target_arena, &cand,
+                                     &run->best_arena, &run->best_move) < 0)
+                    take = true;
+            }
+        }
+        if (take) {
+            ZMoveArena tmp = run->best_arena;
+            run->best_arena = run->cand_arena;
+            run->cand_arena = tmp;
+            run->best_move = cand;
+            run->has_best = true;
+        }
+        return TC_DECIDED_ADMITTED;
+    }
+    if (run->rot_count == run->rot_cap) {
+        size_t cap = run->rot_cap ? run->rot_cap * 2 : 32;
+        if (cap > SIZE_MAX / sizeof(*run->rot_moves)) { run->step_oom = true; return TC_DECIDED_NO_MEMORY; }
+        TcZipperMove *gm = realloc(run->rot_moves, cap * sizeof(*gm));
+        if (!gm) { run->step_oom = true; return TC_DECIDED_NO_MEMORY; }
+        run->rot_moves = gm;
+        run->rot_cap = cap;
+    }
+    run->rot_moves[run->rot_count++] = cand;
+    return TC_DECIDED_ADMITTED;
+}
+
+/* ---- Precomputation of unit-matching rules & singleton guards -------------- */
+
+static TcDecision z_ensure_unit_checks(TcZipperRun *run, uint64_t *remaining) {
+    if (run->unit_checked) return TC_DECIDED_ADMITTED;
+    run->has_unit_rules = false;
+    run->has_singleton_laws = false;
+    for (size_t ci = 0; ci < run->program.collections; ++ci) {
+        const TcCollectionLaw *law = &run->program.collection[ci];
+        if ((law->flatten && law->kind == TC_SET) || (!law->flatten && law->unit != 0))
+            run->has_singleton_laws = true;
+    }
+    if (!run->program.collections) {
+        run->unit_checked = true;
+        return TC_DECIDED_ADMITTED;
+    }
+    if (!run->rule_matches_unit && run->program.rules > 0) {
+        run->rule_matches_unit = calloc(run->program.rules, sizeof(*run->rule_matches_unit));
+        if (!run->rule_matches_unit) return TC_DECIDED_NO_MEMORY;
+    }
+    for (size_t ri = 0; ri < run->program.rules; ++ri) {
+        run->rule_matches_unit[ri] = false;
+        const TcStoredRule *stored = &run->program.rule[ri];
+        if (!stored->contextual || stored->direction != TC_REWRITE || !stored->takes) continue;
+        TcTerm pat = run->program.term[stored->terms];
+        TcTerm rigid = fixed_head(run->terms, &run->program, pat);
+        for (size_t ci = 0; ci < run->program.collections; ++ci) {
+            const TcCollectionLaw *law = &run->program.collection[ci];
+            if (!law->unit && !law->flatten) continue;
+            if (!descends(&run->program, law->head)) continue;
+            if (!*remaining) return TC_DECIDED_INTERRUPTED;
+            TcTerm zero = law->unit ? law->unit : tc_expression(run->terms, &law->head, 1);
+            if (!zero) return TC_DECIDED_NO_MEMORY;
+            TcTerm zh = fixed_head(run->terms, &run->program, zero);
+            if (rigid && (!law->unit || (zh && rigid != zh))) continue;
+            TcCollectionSearch probe = {0};
+            TcTerm view = 0;
+            uint64_t start_fuel = *remaining < 4096 ? *remaining : 4096;
+            uint64_t probe_fuel = start_fuel;
+            TcDecision st = tc_collection_next(run->terms, &probe, pat, zero, &run->program,
+                                               NULL, 0, &view, &probe_fuel);
+            tc_collection_search_free(&probe);
+            *remaining -= (start_fuel - probe_fuel);
+            if (st == TC_DECIDED_NO_MEMORY) return TC_DECIDED_NO_MEMORY;
+            if (st == TC_DECIDED_INTERRUPTED && !*remaining) return TC_DECIDED_INTERRUPTED;
+            if (st == TC_DECIDED_ADMITTED || st == TC_DECIDED_INTERRUPTED) {
+                run->rule_matches_unit[ri] = true;
+                run->has_unit_rules = true;
+                break;
+            }
+        }
+    }
+    run->unit_checked = true;
+    return TC_DECIDED_ADMITTED;
+}
+
+static bool z_needs_singleton_at_path(const TcZipperRun *run, const TcZipperFrame *frames,
+                                      uint32_t depth, TcTerm part) {
+    if (!run->has_singleton_laws) return false;
+    if (run->program.collections > 1) return true;
+    const TcCollectionLaw *law = &run->program.collection[0];
+    if (!law->flatten) {
+        if (part == law->unit) return true;
+        for (uint32_t i = 0; i < depth; ++i)
+            if (frames[i].parent == law->unit) return true;
+        return false;
+    }
+    /* Single flattening set law: skipped when every site is either headed by law->head or child of law->head. */
+    if (depth == 0) {
+        return !(tc_kind(run->terms, part) == TC_EXPRESSION && tc_length(run->terms, part) > 0 &&
+                 tc_item(run->terms, part, 0) == law->head);
+    }
+    for (uint32_t i = 0; i < depth; ++i) {
+        if (frames[i].kind != TC_ZFRAME_SET) return true;
+    }
+    return false;
+}
+
+static TcDecision z_run_context_helper(TcZipperRun *run, uint32_t rule, TcTerm part,
+                                       uint32_t depth, bool is_unit, ZSubRecorder *rec,
+                                       bool *any_emitted, uint64_t *remaining) {
+    PartVisit local_v[16];
+    PartVisit *visits = depth <= 16 ? local_v : calloc(depth ? depth : 1, sizeof(*visits));
+    if (!visits) return TC_DECIDED_NO_MEMORY;
+    for (uint32_t i = 0; i < depth; ++i)
+        visits[i] = (PartVisit){.part = run->dfs_frames[i].parent};
+    TcContextMoves *moves = calloc(1, sizeof(*moves));
+    if (!moves) { if (visits != local_v) free(visits); return TC_DECIDED_NO_MEMORY; }
+    ProgramView pv = run->program;
+    pv.displayed = run->cur_subject;
+    pv.spelling = run->cur_subject_sp;
+    TcOpenScope root_sc = {0};
+    TcDecision st = is_unit
+        ? unit_contexts(run->terms, &pv, &run->how, run->cur_subject, run->cur_root_sort,
+                        rule, visits, part, run->dfs_sels, depth, TC_DECLARED_PLACES,
+                        NULL, root_sc, &moves, remaining)
+        : singleton_contexts(run->terms, &pv, &run->how, run->cur_subject, run->cur_root_sort,
+                             rule, visits, part, run->dfs_sels, depth, TC_DECLARED_PLACES,
+                             NULL, root_sc, &moves, remaining);
+    if (visits != local_v) free(visits);
+    if (st == TC_DECIDED_INTERRUPTED) {
+        tc_contextual_free(moves);
+        if (!*remaining) return TC_DECIDED_INTERRUPTED;
+        run->step_fallback = true;
+        return TC_DECIDED_DECLINED;
+    }
+    if (st == TC_DECIDED_NO_MEMORY) { tc_contextual_free(moves); return st; }
+    ZMoveArena empty_a = {0};
+    for (size_t i = 0; i < moves->count; ++i) {
+        TcContextMove mv = moves->move[i];
+        TcLocalEdit ed = {.kind = TC_EDIT_TERM, .old_term = run->cur_subject, .new_term = mv.value};
+        TcZipperMove meta = {.rule = rule, .phase = is_unit ? 0 : 3, .local_spelling = mv.spelling};
+        if (rec) rec->saw_root_override = true;
+        TcDecision sst = z_submit_move(run, NULL, 0, run->dfs_sels, depth, &ed, &meta,
+                                       &empty_a, NULL, any_emitted, remaining);
+        if (sst != TC_DECIDED_ADMITTED) {
+            tc_contextual_free(moves);
+            return sst;
+        }
+    }
+    tc_contextual_free(moves);
+    return TC_DECIDED_ADMITTED;
+}
+
+/* Execute a single rule at `part` (whole part, plus cuts if `with_cuts` is true) via contract_place. */
+static TcDecision z_exec_general_rule(TcZipperRun *run, uint32_t rule, TcTerm part, TcTerm sort,
+                                      uint32_t depth, bool with_cuts, const TcCollectionLaw *vec_law,
+                                      uint32_t vec_law_idx, ZSubRecorder *rec, bool *any_emitted,
+                                      uint64_t *remaining) {
+    TcDecision st = TC_DECIDED_ADMITTED;
+    TcTerm part_open = z_open_under_binders(run, part, run->scope_depth, remaining, &st);
+    if (st != TC_DECIDED_ADMITTED) return st;
+    Place *place = calloc(1, sizeof(*place));
+    if (!place) return TC_DECIDED_NO_MEMORY;
+    place->users = 1;
+    place->focus.path = place->path = place->few_ports;
+    place->focus.frames = place->few_frames;
+    place->opened = place->few_sorts;
+    place->focus.depth = 0;
+    place->focus.sort = sort;
+    place->focus.root_sort = run->cur_root_sort;
+    place->focus.scope = (TcOpenScope){run->open_scope, run->open_scope_count};
+    place->part = part_open;
+    place->carrier = part_open;
+    TcContextMoves *moves = calloc(1, sizeof(*moves));
+    if (!moves) { close_place(place); return TC_DECIDED_NO_MEMORY; }
+    moves->witness = vec_law != NULL && run->scope_depth == 0;
+    /* Guard sort-changing rules when nested (depth > 0). */
+    const TcStoredRule *stored = &run->program.rule[rule];
+    if (depth > 0 && !uses_sort_scheme(run->terms, stored) && stored->target_sort != stored->sort) {
+        tc_contextual_free(moves);
+        close_place(place);
+        return TC_DECIDED_DECLINED;
+    }
+    st = contract_place(run->terms, &run->program, rule, &run->how, place, with_cuts, 0,
+                        false, 0, TC_DECLARED_PLACES, &moves, remaining);
+    close_place(place);
+    if (st == TC_DECIDED_INTERRUPTED) {
+        tc_contextual_free(moves);
+        if (!*remaining) return TC_DECIDED_INTERRUPTED;
+        run->step_fallback = true;
+        return TC_DECIDED_DECLINED;
+    }
+    if (st == TC_DECIDED_NO_MEMORY || st == TC_DECIDED_HOST_ERROR || st == TC_DECIDED_INVALIDATED) {
+        tc_contextual_free(moves);
+        return TC_DECIDED_NO_MEMORY;
+    }
+    bool fired_here = moves->count > 0;
+    ZMoveArena tmp_a = {0};
+    for (size_t i = 0; i < moves->count; ++i) {
+        TcContextMove mv = moves->move[i];
+        TcTerm new_db = z_capture_under_binders(run, mv.value, run->scope_depth, remaining, &st);
+        if (st != TC_DECIDED_ADMITTED) { z_arena_free(&tmp_a); tc_contextual_free(moves); return st; }
+        TcLocalEdit ed = {.kind = TC_EDIT_TERM, .old_term = part, .new_term = new_db};
+        if (vec_law && mv.cut && run->scope_depth == 0 &&
+            tc_form_head(run->terms, mv.cut, "segment") && tc_length(run->terms, mv.cut) == 3) {
+            int64_t v_start = tc_value(run->terms, tc_item(run->terms, mv.cut, 1));
+            int64_t v_len = tc_value(run->terms, tc_item(run->terms, mv.cut, 2));
+            if (v_start >= 0 && v_len >= 0 && mv.instance) {
+                TcTerm inst_norm = 0;
+                TcDecision nst = tc_normalize_value(run->terms, mv.instance, true,
+                                                    &run->program, &inst_norm, remaining);
+                if (nst == TC_DECIDED_INTERRUPTED || nst == TC_DECIDED_NO_MEMORY) {
+                    z_arena_free(&tmp_a);
+                    tc_contextual_free(moves);
+                    return nst;
+                }
+                if (nst == TC_DECIDED_ADMITTED) {
+                    TcTerm *rbuf = NULL;
+                    uint32_t nr = 0;
+                    if (z_open_terms_to_buf(run->terms, vec_law, &inst_norm, 1, false, &rbuf, &nr)) {
+                        z_arena_reset(&tmp_a);
+                        TcLocalEdit ved = {.kind = TC_EDIT_VEC, .law_idx = vec_law_idx,
+                                           .old_term = part, .vec_index = (uint32_t)v_start,
+                                           .vec_len = (uint32_t)v_len};
+                        if (z_edit_set_tm(&tmp_a, &ved, NULL, 0, rbuf, nr)) ed = ved;
+                        free(rbuf);
+                    }
+                }
+            }
+        }
+        TcZipperMove meta = {.rule = rule, .phase = mv.cut ? 2 : 1, .is_cut = mv.cut != 0 || with_cuts,
+                             .local_move_idx = (uint32_t)i, .raw_rhs_term = new_db};
+        TcDecision sst = z_submit_move(run, run->dfs_frames, depth, run->dfs_sels, depth,
+                                       &ed, &meta, &tmp_a, rec, any_emitted, remaining);
+        if (sst != TC_DECIDED_ADMITTED) {
+            z_arena_free(&tmp_a);
+            tc_contextual_free(moves);
+            return sst;
+        }
+    }
+    z_arena_free(&tmp_a);
+    tc_contextual_free(moves);
+    if (fired_here && z_needs_singleton_at_path(run, run->dfs_frames, depth, part)) {
+        st = z_run_context_helper(run, rule, part, depth, false, rec, any_emitted, remaining);
+        if (st != TC_DECIDED_ADMITTED) return st;
+    }
+    return TC_DECIDED_ADMITTED;
+}
+
+/* ---- Main Recursive Traversal (Bag Cache + Subtree Cache + Binders) -------- */
+
+static bool z_is_builtin_collection(const TcTerms *terms, const ProgramView *program, TcTerm head) {
+    if (!head) return false;
+    if (tc_collection_law(program->collection, program->collections, head)) return false;
+    if (tc_kind(terms, head) == TC_STRING) return false;
+    return tc_builtin_collection_kind(terms, head) != TC_NOT_COLLECTION;
+}
+
+static bool z_term_has_builtin_collection(const TcTerms *terms, const ProgramView *program, TcTerm term) {
+    if (!term || tc_kind(terms, term) != TC_EXPRESSION) return false;
+    uint32_t n = tc_length(terms, term);
+    if (!n) return false;
+    if (tc_binder_tag(terms, term) == TC_SYNTAX &&
+        z_is_builtin_collection(terms, program, tc_item(terms, term, 0)))
+        return true;
+    for (uint32_t i = 0; i < n; ++i)
+        if (z_term_has_builtin_collection(terms, program, tc_item(terms, term, i))) return true;
+    return false;
+}
+
+static TcDecision z_visit_node(TcZipperRun *run, TcTerm part, TcTerm sort, uint32_t depth,
+                               bool opens_body, ZSubRecorder *rec, bool *any_emitted,
+                               uint64_t *remaining);
+
+static TcDecision z_replay_subtree_entry(TcZipperRun *run, const ZSubtreeEntry *se,
+                                         uint32_t depth, ZSubRecorder *rec, bool *any_emitted,
+                                         uint64_t *remaining) {
+    if (!se->has_moves) return TC_DECIDED_ADMITTED;
+    for (uint32_t i = 0; i < se->move_count; ++i) {
+        const TcZipperMove *rm = &se->moves[i];
+        uint32_t total_f = depth + rm->depth;
+        uint32_t total_o = depth + rm->orig_depth;
+        if (!z_ensure_dfs_cap(run, (size_t)(total_f > total_o ? total_f : total_o) + 2))
+            return TC_DECIDED_NO_MEMORY;
+        if (rm->depth)
+            memcpy(run->dfs_frames + depth, se->arena.frames_buf + rm->frame_off,
+                   (size_t)rm->depth * sizeof(*run->dfs_frames));
+        if (rm->orig_depth)
+            memcpy(run->dfs_sels + depth, se->arena.sels_buf + rm->orig_path_off,
+                   (size_t)rm->orig_depth * sizeof(*run->dfs_sels));
+        TcDecision sst = z_submit_move(run, run->dfs_frames, total_f, run->dfs_sels, total_o,
+                                       &rm->edit, rm, &se->arena, rec, any_emitted, remaining);
+        if (sst != TC_DECIDED_ADMITTED) return sst;
+    }
+    return TC_DECIDED_ADMITTED;
+}
+
+/* Compute or look up whether a bag member `m` is inert (has_moves == false). */
+static TcDecision z_check_member_active(TcZipperRun *run, ZBagCacheEntry *entry,
+                                        ZBagMemberSlot *ms, TcTerm bag_term,
+                                        const TcCarrierPlan *cp, uint32_t depth,
+                                        uint64_t *remaining) {
+    if (ms->active_checked) return TC_DECIDED_ADMITTED;
+    TcTerm m = ms->member;
+    if (tc_collection_rest_term(run->terms, m)) {
+        ms->active_checked = true;
+        return TC_DECIDED_ADMITTED;
+    }
+    bool child_opens = false;
+    bool is_binder = (tc_binder_tag(run->terms, m) == TC_BINDER_LAMBDA && tc_length(run->terms, m) == 2) ||
+                     tc_form_head(run->terms, m, "@bind");
+    if (!permits(&run->program, cp->head, 0, is_binder, false, &child_opens)) {
+        ms->active_checked = true;
+        return TC_DECIDED_ADMITTED;
+    }
+    const TcContextPort *field = tc_port(&run->program, cp->head, 0, true);
+    TcTerm csort = field ? field->sort : tc_element_sort(run->terms, &run->program, cp->head);
+    ZSubtreeEntry *se = z_sub_cache_get(run, m, csort, run->scope_hash, run->scope_sorts,
+                                        run->scope_depth, child_opens);
+    if (se) {
+        ms->active_checked = true;
+        if (se->has_moves && !z_bag_active_mem_add(entry, ms, child_opens))
+            return TC_DECIDED_NO_MEMORY;
+        return TC_DECIDED_ADMITTED;
+    }
+    /* Not yet cached in TcSubtreeCache: mark provisionally active so z_visit_carrier visits it
+     * and populates TcSubtreeCache (after which inert members are pruned!). */
+    (void)bag_term;
+    (void)depth;
+    (void)remaining;
+    if (!z_bag_active_mem_add(entry, ms, child_opens)) return TC_DECIDED_NO_MEMORY;
+    return TC_DECIDED_ADMITTED;
+}
+
+static TcDecision z_visit_carrier(TcZipperRun *run, const TcCarrierPlan *cp, TcTerm bag_term,
+                                  TcTerm sort, uint32_t depth, ZSubRecorder *rec,
+                                  bool *any_emitted, uint64_t *remaining) {
+    const TcCollectionLaw *law = &run->program.collection[cp->law_idx];
+    if (cp->kind == TC_VECTOR) {
+        /* Vector carrier: run rules via general handler (producing TC_EDIT_VEC for cuts) then descend. */
+        for (size_t pi = 0; pi < cp->rule_count; ++pi) {
+            uint32_t rule = cp->rules[pi].rule;
+            if (run->has_unit_rules && run->rule_matches_unit[rule]) {
+                TcDecision st = z_run_context_helper(run, rule, bag_term, depth, true, rec, any_emitted, remaining);
+                if (st != TC_DECIDED_ADMITTED) return st;
+                if (run->step_fallback) return TC_DECIDED_DECLINED;
+            }
+            TcDecision st = z_exec_general_rule(run, rule, bag_term, sort, depth, true,
+                                                law, cp->law_idx, rec, any_emitted, remaining);
+            if (st != TC_DECIDED_ADMITTED && st != TC_DECIDED_DECLINED) return st;
+            if (run->step_fallback) return TC_DECIDED_DECLINED;
+        }
+        uint32_t n = tc_length(run->terms, bag_term);
+        if (!z_ensure_dfs_cap(run, (size_t)depth + 2)) return TC_DECIDED_NO_MEMORY;
+        for (uint32_t item = 1; item < n; ++item) {
+            bool child_opens = false;
+            if (!child_allowed(run->terms, &run->program, bag_term, item, false,
+                               TC_DECLARED_PLACES, false, &child_opens))
+                continue;
+            if (!*remaining) return TC_DECIDED_INTERRUPTED;
+            --*remaining;
+            TcTerm child = tc_item(run->terms, bag_term, item);
+            const TcContextPort *field = tc_port(&run->program, cp->head, item - 1, true);
+            TcTerm csort = field ? field->sort : tc_element_sort(run->terms, &run->program, cp->head);
+            run->dfs_frames[depth] = (TcZipperFrame){.kind = TC_ZFRAME_VEC, .parent = bag_term,
+                                                     .hole_old = child, .item = item,
+                                                     .law_idx = cp->law_idx, .keep = false};
+            run->dfs_sels[depth] = (TcContextSelector){.port = item - 1, .keep = false};
+            TcDecision st = z_visit_node(run, child, csort, depth + 1, child_opens, rec, any_emitted, remaining);
+            if (st != TC_DECIDED_ADMITTED) return st;
+            if (run->step_fallback) return TC_DECIDED_DECLINED;
+        }
+        return TC_DECIDED_ADMITTED;
+    }
+    /* TC_BAG or TC_SET: look up or cold-build ZBagCacheEntry. */
+    ZBagCacheEntry *entry = z_bag_cache_get(run, bag_term, cp->law_idx, sort, run->scope_hash,
+                                            run->scope_sorts, run->scope_depth);
+    if (!entry) {
+        TcDecision st = z_bag_build_cold(run, cp, bag_term, sort, remaining, &entry);
+        if (st != TC_DECIDED_ADMITTED) return st;
+        if (run->step_fallback) return TC_DECIDED_DECLINED;
+    }
+    /* 1. Unit rules at this bag/set (if any exist in program). */
+    if (run->has_unit_rules) {
+        for (size_t pi = 0; pi < cp->rule_count; ++pi) {
+            uint32_t rule = cp->rules[pi].rule;
+            if (!run->rule_matches_unit[rule]) continue;
+            TcDecision st = z_run_context_helper(run, rule, bag_term, depth, true, rec, any_emitted, remaining);
+            if (st != TC_DECIDED_ADMITTED) return st;
+            if (run->step_fallback) return TC_DECIDED_DECLINED;
+        }
+    }
+    /* 2. Emit all live cached TC_PLAN_SINGLE / TC_PLAN_JOIN matches in O(live_matches). */
+    ZMoveArena local_a = {0};
+    bool need_sing = z_needs_singleton_at_path(run, run->dfs_frames, depth, bag_term);
+    bool *sing_done = (need_sing && cp->rule_count) ? calloc(cp->rule_count, sizeof(*sing_done)) : NULL;
+    if (need_sing && cp->rule_count && !sing_done) return TC_DECIDED_NO_MEMORY;
+    for (uint32_t ai = 0; ai < entry->active_match_count; ++ai) {
+        if (!*remaining) { free(sing_done); z_arena_free(&local_a); return TC_DECIDED_INTERRUPTED; }
+        --*remaining;
+        const ZCachedJoinMatch *jm = &entry->matches[entry->active_matches[ai]];
+        /* Enforce strict bag containment-with-multiplicity before emitting any cached selection. */
+        if (cp->kind == TC_BAG) {
+            uint32_t ti = 0;
+            while (ti < jm->nt) {
+                TcTerm x = jm->taken[ti];
+                uint32_t need = 0;
+                while (ti < jm->nt && jm->taken[ti] == x) { ++ti; ++need; }
+                if (z_bag_member_count(entry, x) < need) {
+                    run->step_fallback = true;
+                    free(sing_done);
+                    z_arena_free(&local_a);
+                    return TC_DECIDED_DECLINED;
+                }
+            }
+        }
+        const TcTerm *made_ptr = jm->nm <= TC_EDIT_INLINE ? jm->made_inline : jm->made_heap;
+        z_arena_reset(&local_a);
+        TcLocalEdit ed = {.kind = cp->kind == TC_BAG ? TC_EDIT_BAG : TC_EDIT_SET,
+                          .law_idx = cp->law_idx, .old_term = bag_term};
+        if (!z_edit_set_tm(&local_a, &ed, jm->taken, jm->nt, made_ptr, jm->nm)) {
+            free(sing_done);
+            z_arena_free(&local_a);
+            return TC_DECIDED_NO_MEMORY;
+        }
+        TcZipperMove meta = {.rule = jm->rule, .phase = jm->is_cut ? 2 : 1, .is_cut = jm->is_cut,
+                             .from_join = true, .join_plan_idx = jm->plan_idx,
+                             .join_law_idx = cp->law_idx, .match_k = jm->k,
+                             .retain_mask = jm->retain_mask, .raw_rhs_term = jm->raw_rhs_term};
+        memcpy(meta.match_tuple, jm->tuple, (size_t)jm->k * sizeof(*jm->tuple));
+        TcDecision sst = z_submit_move(run, run->dfs_frames, depth, run->dfs_sels, depth,
+                                       &ed, &meta, &local_a, rec, any_emitted, remaining);
+        if (sst != TC_DECIDED_ADMITTED) {
+            free(sing_done);
+            z_arena_free(&local_a);
+            return sst;
+        }
+        if (sing_done && !sing_done[jm->plan_idx]) {
+            sing_done[jm->plan_idx] = true;
+            TcDecision st = z_run_context_helper(run, jm->rule, bag_term, depth, false,
+                                                 rec, any_emitted, remaining);
+            if (st != TC_DECIDED_ADMITTED) {
+                free(sing_done);
+                z_arena_free(&local_a);
+                return st;
+            }
+            if (run->step_fallback) {
+                free(sing_done);
+                z_arena_free(&local_a);
+                return TC_DECIDED_DECLINED;
+            }
+        }
+    }
+    free(sing_done);
+    z_arena_free(&local_a);
+    /* 3. Execute TC_PLAN_GENERAL rules on this bag/set (if any exist). */
+    if (cp->general_count > 0) {
+        for (size_t pi = 0; pi < cp->rule_count; ++pi) {
+            if (cp->rules[pi].kind != TC_PLAN_GENERAL) continue;
+            TcDecision st = z_exec_general_rule(run, cp->rules[pi].rule, bag_term, sort, depth,
+                                                true, NULL, 0, rec, any_emitted, remaining);
+            if (st != TC_DECIDED_ADMITTED && st != TC_DECIDED_DECLINED) return st;
+            if (run->step_fallback) return TC_DECIDED_DECLINED;
+        }
+    }
+    /* 4. Descend into permitted children (skipping inert members in O(0) when descend_all!). */
+    if (!cp->descend_any) return TC_DECIDED_ADMITTED;
+    uint32_t np = 0;
+    bool is_c = false;
+    z_carrier_members(run->terms, bag_term, law, &np, &is_c);
+    if (!z_ensure_dfs_cap(run, (size_t)depth + 2)) return TC_DECIDED_NO_MEMORY;
+    if (cp->descend_all) {
+        /* First ensure any unchecked members in entry->mem_slots are checked once. */
+        for (size_t mi = 0; mi < entry->mem_cap; ++mi) {
+            if (!entry->mem_slots[mi].occupied || !entry->mem_slots[mi].count ||
+                entry->mem_slots[mi].active_checked)
+                continue;
+            TcDecision st = z_check_member_active(run, entry, &entry->mem_slots[mi], bag_term,
+                                                  cp, depth, remaining);
+            if (st != TC_DECIDED_ADMITTED) return st;
+        }
+        /* Iterate ONLY active (or newly unchecked) members! Snapshot list in case sub-visits rehash. */
+        uint32_t am_n = entry->active_mem_count;
+        TcTerm am_local[16];
+        bool ao_local[16];
+        TcTerm *am_snap = am_n <= 16 ? am_local : malloc((size_t)am_n * sizeof(*am_snap));
+        bool *ao_snap = am_n <= 16 ? ao_local : malloc((size_t)am_n * sizeof(*ao_snap));
+        if (!am_snap || !ao_snap) {
+            if (am_snap != am_local) free(am_snap);
+            if (ao_snap != ao_local) free(ao_snap);
+            return TC_DECIDED_NO_MEMORY;
+        }
+        for (uint32_t i = 0; i < am_n; ++i) {
+            am_snap[i] = entry->active_members[i];
+            ao_snap[i] = entry->active_opens[i];
+        }
+        const TcContextPort *field = tc_port(&run->program, cp->head, 0, true);
+        TcTerm csort = field ? field->sort : tc_element_sort(run->terms, &run->program, cp->head);
+        TcZFrameKind fk = cp->kind == TC_BAG ? TC_ZFRAME_BAG : TC_ZFRAME_SET;
+        TcDecision st = TC_DECIDED_ADMITTED;
+        for (uint32_t i = 0; i < am_n; ++i) {
+            TcTerm child = am_snap[i];
+            bool child_opens = ao_snap[i];
+            bool found = false;
+            uint32_t first_idx = z_sorted_find_first(run->terms, bag_term, is_c, np, child, &found);
+            if (!found) continue;
+            uint32_t item = first_idx + 1;
+            bool child_had_move = false;
+            for (unsigned pass = 0; pass < (cp->kind == TC_SET ? 2u : 1u); ++pass) {
+                bool keep = pass == 1;
+                if (!*remaining) { st = TC_DECIDED_INTERRUPTED; break; }
+                --*remaining;
+                run->dfs_frames[depth] = (TcZipperFrame){.kind = fk, .parent = bag_term,
+                                                         .hole_old = child, .item = item,
+                                                         .law_idx = cp->law_idx, .keep = keep};
+                run->dfs_sels[depth] = (TcContextSelector){.port = item - 1, .keep = keep};
+                bool pass_emitted = false;
+                st = z_visit_node(run, child, csort, depth + 1, child_opens, rec, &pass_emitted, remaining);
+                if (st != TC_DECIDED_ADMITTED || run->step_fallback) break;
+                if (pass_emitted) {
+                    child_had_move = true;
+                    if (any_emitted) *any_emitted = true;
+                }
+                if (pass == 0 && !child_had_move) break; /* inert child also has 0 moves with keep=true! */
+            }
+            if (st != TC_DECIDED_ADMITTED || run->step_fallback) break;
+            /* Re-fetch entry in case cache cleared/rehashed during deep recursion. */
+            ZBagCacheEntry *cur_e = z_bag_cache_get(run, bag_term, cp->law_idx, sort, run->scope_hash,
+                                                    run->scope_sorts, run->scope_depth);
+            if (cur_e) {
+                ZBagMemberSlot *ms = z_bag_member_find(cur_e, child, false);
+                if (ms) {
+                    ms->active_checked = true;
+                    if (!child_had_move) z_bag_active_mem_remove(cur_e, ms);
+                }
+            }
+        }
+        if (am_snap != am_local) free(am_snap);
+        if (ao_snap != ao_local) free(ao_snap);
+        return st;
+    }
+    /* Specific numeric ports on a bag/set carrier. */
+    TcZFrameKind fk = cp->kind == TC_BAG ? TC_ZFRAME_BAG : TC_ZFRAME_SET;
+    for (uint32_t i = 0; i < np; ++i) {
+        uint32_t item = i + 1;
+        bool child_opens = false;
+        if (!child_allowed(run->terms, &run->program, bag_term, item, false,
+                           TC_DECLARED_PLACES, false, &child_opens))
+            continue;
+        TcTerm child = z_carrier_at(run->terms, bag_term, is_c, i);
+        const TcContextPort *field = tc_port(&run->program, cp->head, i, true);
+        TcTerm csort = field ? field->sort : tc_element_sort(run->terms, &run->program, cp->head);
+        for (unsigned pass = 0; pass < (cp->kind == TC_SET ? 2u : 1u); ++pass) {
+            bool keep = pass == 1;
+            if (!*remaining) return TC_DECIDED_INTERRUPTED;
+            --*remaining;
+            run->dfs_frames[depth] = (TcZipperFrame){.kind = fk, .parent = bag_term,
+                                                     .hole_old = child, .item = item,
+                                                     .law_idx = cp->law_idx, .keep = keep};
+            run->dfs_sels[depth] = (TcContextSelector){.port = i, .keep = keep};
+            TcDecision st = z_visit_node(run, child, csort, depth + 1, child_opens, rec, any_emitted, remaining);
+            if (st != TC_DECIDED_ADMITTED || run->step_fallback) return st;
+        }
+    }
+    return TC_DECIDED_ADMITTED;
+}
+
+static TcDecision z_visit_node(TcZipperRun *run, TcTerm part, TcTerm sort, uint32_t depth,
+                               bool opens_body, ZSubRecorder *parent_rec, bool *any_emitted,
+                               uint64_t *remaining) {
+    if (!*remaining) return TC_DECIDED_INTERRUPTED;
+    if (tc_form_head(run->terms, part, "@bind")) {
+        run->step_fallback = true;
+        return TC_DECIDED_DECLINED;
+    }
+    bool need_sing = z_needs_singleton_at_path(run, run->dfs_frames, depth, part);
+    bool can_use_subcache = depth > 0 && !run->has_unit_rules && !need_sing &&
+                            (!parent_rec || !parent_rec->recording);
+    if (can_use_subcache) {
+        ZSubtreeEntry *se = z_sub_cache_get(run, part, sort, run->scope_hash,
+                                            run->scope_sorts, run->scope_depth, opens_body);
+        if (se && (!se->has_moves || se->moves_cached)) {
+            if (!se->has_moves) return TC_DECIDED_ADMITTED;
+            return z_replay_subtree_entry(run, se, depth, parent_rec, any_emitted, remaining);
+        }
+    }
+    ZSubRecorder local_rec = {.recording = can_use_subcache, .base_depth = depth};
+    ZSubRecorder *active_rec = local_rec.recording ? &local_rec : parent_rec;
+    bool local_emitted = false;
+    TcDecision st = TC_DECIDED_ADMITTED;
+    /* Check if `part` is headed by a declared collection carrier or built-in collection. */
+    const TcCarrierPlan *cp = NULL;
+    if (!opens_body && tc_kind(run->terms, part) == TC_EXPRESSION && tc_length(run->terms, part) > 0 &&
+        tc_binder_tag(run->terms, part) == TC_SYNTAX) {
+        TcTerm phead = tc_item(run->terms, part, 0);
+        cp = z_find_carrier_plan(run, phead);
+        if (!cp && z_is_builtin_collection(run->terms, &run->program, phead)) {
+            run->step_fallback = true;
+            st = TC_DECIDED_DECLINED;
+            goto done;
+        }
+    }
+    if (cp) {
+        st = z_visit_carrier(run, cp, part, sort, depth, active_rec, &local_emitted, remaining);
+    } else {
+        /* 1. Try local rules at non-carrier node `part`. */
+        if (!opens_body) {
+            RulesAt rules = rules_at(run->terms, &run->program, part, false);
+            uint32_t rule = 0;
+            bool open_flag = false;
+            while (next_rule(&rules, &rule, &open_flag)) {
+                if (run->has_unit_rules && open_flag && run->rule_matches_unit[rule]) {
+                    st = z_run_context_helper(run, rule, part, depth, true, active_rec, &local_emitted, remaining);
+                    if (st != TC_DECIDED_ADMITTED || run->step_fallback) goto done;
+                }
+                st = z_exec_general_rule(run, rule, part, sort, depth, false, NULL, 0,
+                                         active_rec, &local_emitted, remaining);
+                if (st != TC_DECIDED_ADMITTED && st != TC_DECIDED_DECLINED) goto done;
+                if (run->step_fallback) goto done;
+                st = TC_DECIDED_ADMITTED;
+            }
+        }
+        /* 2. Descend into permitted children (TC_ZFRAME_LAM or TC_ZFRAME_RIGID). */
+        if (tc_kind(run->terms, part) == TC_EXPRESSION) {
+            uint32_t cnt = tc_length(run->terms, part);
+            TcBinderTag btag = tc_binder_tag(run->terms, part);
+            if (!z_ensure_dfs_cap(run, (size_t)depth + 2)) { st = TC_DECIDED_NO_MEMORY; goto done; }
+            if (btag == TC_BINDER_LAMBDA) {
+                bool child_opens = false;
+                if (cnt == 2 && child_allowed(run->terms, &run->program, part, 1, false,
+                                              TC_DECLARED_PLACES, opens_body, &child_opens)) {
+                    if (!*remaining) { st = TC_DECIDED_INTERRUPTED; goto done; }
+                    --*remaining;
+                    if (run->scope_depth >= Z_MAX_SCOPE_BINDERS) {
+                        run->step_fallback = true;
+                        st = TC_DECIDED_DECLINED;
+                        goto done;
+                    }
+                    if (!z_ensure_binder_var(run, run->scope_depth)) { st = TC_DECIDED_NO_MEMORY; goto done; }
+                    TcTerm var = run->binder_vars[run->scope_depth];
+                    TcTerm domain = 0, range = 0;
+                    if (!run->binder) run->binder = tc_binder_new(run->terms);
+                    TcDecision ftype = tc_function_scope(run->terms, &run->binder, sort, var,
+                                                         &domain, &range, remaining);
+                    if (ftype == TC_DECIDED_DECLINED) {
+                        if (depth > 0) {
+                            ContextFrame prev = {.parent = run->dfs_frames[depth - 1].parent,
+                                                 .item = run->dfs_frames[depth - 1].item};
+                            domain = opening_sort(run->terms, &run->program, &prev);
+                        }
+                        range = 0;
+                    } else if (ftype != TC_DECIDED_ADMITTED) {
+                        st = ftype;
+                        goto done;
+                    }
+                    TcTerm body_db = tc_item(run->terms, part, 1);
+                    uint32_t old_sd = run->scope_depth;
+                    uint32_t old_osc = run->open_scope_count;
+                    uint32_t old_sh = run->scope_hash;
+                    if (domain) run->open_scope[run->open_scope_count++] = (TcSortEntry){var, domain};
+                    run->scope_sorts[old_sd] = domain;
+                    run->scope_depth = old_sd + 1;
+                    run->scope_hash = z_hash_scope(run->scope_sorts, run->scope_depth);
+                    run->dfs_frames[depth] = (TcZipperFrame){.kind = TC_ZFRAME_LAM, .parent = part,
+                                                             .hole_old = body_db, .item = 1,
+                                                             .law_idx = UINT32_MAX, .keep = false};
+                    run->dfs_sels[depth] = (TcContextSelector){.port = 0, .keep = false};
+                    st = z_visit_node(run, body_db, range, depth + 1, child_opens,
+                                      active_rec, &local_emitted, remaining);
+                    run->scope_depth = old_sd;
+                    run->open_scope_count = old_osc;
+                    run->scope_hash = old_sh;
+                }
+            } else if (btag == TC_SYNTAX) {
+                TcTerm phead = cnt ? tc_item(run->terms, part, 0) : 0;
+                for (uint32_t item = 1; item < cnt; ++item) {
+                    bool child_opens = false;
+                    if (!child_allowed(run->terms, &run->program, part, item, false,
+                                       TC_DECLARED_PLACES, opens_body, &child_opens))
+                        continue;
+                    if (!*remaining) { st = TC_DECIDED_INTERRUPTED; goto done; }
+                    --*remaining;
+                    TcTerm child = tc_item(run->terms, part, item);
+                    const TcContextPort *field = tc_port(&run->program, phead, item - 1, true);
+                    TcTerm csort = field ? field->sort : tc_element_sort(run->terms, &run->program, phead);
+                    run->dfs_frames[depth] = (TcZipperFrame){.kind = TC_ZFRAME_RIGID, .parent = part,
+                                                             .hole_old = child, .item = item,
+                                                             .law_idx = UINT32_MAX, .keep = false};
+                    run->dfs_sels[depth] = (TcContextSelector){.port = item - 1, .keep = false};
+                    st = z_visit_node(run, child, csort, depth + 1, child_opens,
+                                      active_rec, &local_emitted, remaining);
+                    if (st != TC_DECIDED_ADMITTED || run->step_fallback) goto done;
+                }
+            }
+        }
+    }
+done:
+    if (local_emitted && any_emitted) *any_emitted = true;
+    if (st == TC_DECIDED_ADMITTED && !run->step_fallback && local_rec.recording) {
+        ZSubtreeEntry *se = z_sub_cache_alloc(run, part, sort, run->scope_hash,
+                                              run->scope_sorts, run->scope_depth, opens_body);
+        if (se) {
+            se->has_moves = local_emitted;
+            if (local_emitted && !local_rec.overflow && !local_rec.saw_root_override) {
+                se->moves = local_rec.moves;
+                se->move_count = local_rec.count;
+                se->arena = local_rec.arena;
+                se->moves_cached = true;
+                local_rec.moves = NULL;
+                local_rec.arena = (ZMoveArena){0};
+            }
+        }
+    }
+    free(local_rec.moves);
+    z_arena_free(&local_rec.arena);
+    return st;
+}
+
+/* ---- Single-Winner Materialization, Spine Transfer & O(n) Spelling --------- */
+
+static bool z_push_spine_delta(TcZipperRun *run, TcTerm bag_prev, TcTerm bag_next,
+                               uint32_t law_idx, TcTerm sort, const TcTerm *scope_sorts,
+                               uint32_t scope_len, const TcTerm *taken, uint32_t nt,
+                               const TcTerm *made, uint32_t nm) {
+    if (run->spine_delta_count == run->spine_delta_cap) {
+        size_t cap = run->spine_delta_cap ? run->spine_delta_cap * 2 : 8;
+        ZSpineBagDelta *gs = realloc(run->spine_deltas, cap * sizeof(*gs));
+        if (!gs) return false;
+        run->spine_deltas = gs;
+        run->spine_delta_cap = cap;
+    }
+    ZSpineBagDelta d = {.bag_prev = bag_prev, .bag_next = bag_next, .sort = sort,
+                        .law_idx = law_idx,
+                        .scope_hash = z_hash_scope(scope_sorts, scope_len),
+                        .scope_len = scope_len, .nt = nt, .nm = nm};
+    if (scope_len) memcpy(d.scope_sorts, scope_sorts, (size_t)scope_len * sizeof(*scope_sorts));
+    if (nt) {
+        d.taken = malloc((size_t)nt * sizeof(*taken));
+        if (!d.taken) return false;
+        memcpy(d.taken, taken, (size_t)nt * sizeof(*taken));
+    }
+    if (nm) {
+        d.made = malloc((size_t)nm * sizeof(*made));
+        if (!d.made) { free(d.taken); return false; }
+        memcpy(d.made, made, (size_t)nm * sizeof(*made));
+    }
+    run->spine_deltas[run->spine_delta_count++] = d;
+    return true;
+}
+
+/* O(n) linear spelling merge for a bag or set carrier.
+ * When `m_after_rest` is non-NULL, ties order [before_rest, parent, after_rest];
+ * otherwise ties order [parent[0..insert_before_idx-1], made, parent[insert_before_idx..np-1]]. */
+static TcSpelling z_merge_carrier_spelling(TcTerms *terms, TcTerm parent, TcSpelling parent_sp,
+                                           TcTerm result, const TcCollectionLaw *law,
+                                           const bool *consumed, uint32_t np, bool is_c,
+                                           const TcTerm *m_terms, const TcSpelling *m_sps,
+                                           const bool *m_after_rest, uint32_t nm,
+                                           uint32_t insert_before_idx) {
+    if (!terms->spelling || !tc_has_binding(terms, result)) return 0;
+    uint32_t rlen = tc_kind(terms, result) == TC_EXPRESSION ? tc_length(terms, result) : 0;
+    bool res_is_carrier = rlen > 0 && tc_item(terms, result, 0) == law->head;
+    if (!res_is_carrier) {
+        /* Collapsed to unit or flattened singleton: preserve exact first-copy order. */
+        if (law->unit && result == law->unit) return tc_spelling(terms, result);
+        if (m_after_rest) {
+            for (uint32_t i = 0; i < nm; ++i)
+                if (!m_after_rest[i] && m_terms[i] == result) return m_sps[i];
+            for (uint32_t j = 0; j < np; ++j)
+                if (!consumed[j] && z_carrier_at(terms, parent, is_c, j) == result)
+                    return is_c ? tc_spell_child(terms, parent_sp, 1 + j) : parent_sp;
+            for (uint32_t i = 0; i < nm; ++i)
+                if (m_after_rest[i] && m_terms[i] == result) return m_sps[i];
+        } else {
+            for (uint32_t j = 0; j < np && j < insert_before_idx; ++j)
+                if (!consumed[j] && z_carrier_at(terms, parent, is_c, j) == result)
+                    return is_c ? tc_spell_child(terms, parent_sp, 1 + j) : parent_sp;
+            for (uint32_t i = 0; i < nm; ++i)
+                if (m_terms[i] == result) return m_sps[i];
+            for (uint32_t j = insert_before_idx; j < np; ++j)
+                if (!consumed[j] && z_carrier_at(terms, parent, is_c, j) == result)
+                    return is_c ? tc_spell_child(terms, parent_sp, 1 + j) : parent_sp;
+        }
+        return tc_spelling(terms, result);
+    }
+    TcSpelling local[32];
+    TcSpelling *out_sp = rlen <= 32 ? local : calloc(rlen, sizeof(*out_sp));
+    if (!out_sp) { terms->failed = true; return 0; }
+    out_sp[0] = 0;
+    uint32_t out_n = 1;
+    uint32_t ip = 0, im = 0;
+    TcTerm last_term = 0;
+    bool has_last = false;
+    for (;;) {
+        while (ip < np && consumed[ip]) ++ip;
+        TcTerm pick_t = 0;
+        TcSpelling pick_sp = 0;
+        if (ip < np && im < nm) {
+            TcTerm pt = z_carrier_at(terms, parent, is_c, ip);
+            TcTerm mt = m_terms[im];
+            int c = tc_term_order(terms, pt, mt);
+            bool take_p = (c < 0) ||
+                          (c == 0 && (m_after_rest ? m_after_rest[im] : (ip < insert_before_idx)));
+            if (take_p) {
+                pick_t = pt;
+                pick_sp = is_c ? tc_spell_child(terms, parent_sp, 1 + ip) : parent_sp;
+                ++ip;
+            } else {
+                pick_t = mt;
+                pick_sp = m_sps[im++];
+            }
+        } else if (ip < np) {
+            pick_t = z_carrier_at(terms, parent, is_c, ip);
+            pick_sp = is_c ? tc_spell_child(terms, parent_sp, 1 + ip) : parent_sp;
+            ++ip;
+        } else if (im < nm) {
+            pick_t = m_terms[im];
+            pick_sp = m_sps[im++];
+        } else {
+            break;
+        }
+        if (law->kind == TC_SET && has_last && pick_t == last_term) continue;
+        last_term = pick_t;
+        has_last = true;
+        if (out_n < rlen) out_sp[out_n++] = pick_sp;
+    }
+    TcSpelling ans = tc_spell_like(terms, result, parent_sp, out_sp, rlen);
+    if (out_sp != local) free(out_sp);
+    return ans;
+}
+
+typedef struct {
+    TcTerm term;
+    TcSpelling sp;
+    bool after_rest;
+} ZMadeSpItem;
+
+static bool z_made_sp_push(ZMadeSpItem **items, uint32_t *count, uint32_t *cap,
+                           ZMadeSpItem *local_buf, uint32_t local_cap, ZMadeSpItem item) {
+    if (*count == *cap) {
+        if (*cap > UINT32_MAX / 2) return false;
+        uint32_t next = *cap ? *cap * 2 : 16;
+        ZMadeSpItem *grown;
+        if (*items == local_buf) {
+            grown = malloc((size_t)next * sizeof(*grown));
+            if (!grown) return false;
+            memcpy(grown, local_buf, (size_t)local_cap * sizeof(*grown));
+        } else {
+            grown = realloc(*items, (size_t)next * sizeof(*grown));
+            if (!grown) return false;
+        }
+        *items = grown;
+        *cap = next;
+    }
+    (*items)[(*count)++] = item;
+    return true;
+}
+
+static void z_made_sp_stable_sort(const TcTerms *terms, ZMadeSpItem *items, uint32_t n) {
+    /* Stable insertion sort by (tc_term_order(term), after_rest); preserves relative order on ties. */
+    for (uint32_t i = 1; i < n; ++i) {
+        ZMadeSpItem key = items[i];
+        uint32_t j = i;
+        while (j > 0) {
+            int c = tc_term_order(terms, items[j - 1].term, key.term);
+            if (c < 0 || (c == 0 && (int)items[j - 1].after_rest <= (int)key.after_rest))
+                break;
+            items[j] = items[j - 1];
+            --j;
+        }
+        items[j] = key;
+    }
+}
+
+static TcDecision z_reconstruct_winner_spelling(TcZipperRun *run, const ZMoveArena *arena,
+                                                const TcZipperMove *win, TcTerm subject,
+                                                TcSpelling root_sp, TcTerm winner_term,
+                                                TcSpelling *out_sp, uint64_t *remaining) {
+    *out_sp = 0;
+    if (!run->terms->spelling || !tc_has_binding(run->terms, winner_term)) return TC_DECIDED_ADMITTED;
+    if (win->phase == 0 || win->phase == 3) {
+        *out_sp = win->local_spelling;
+        return TC_DECIDED_ADMITTED;
+    }
+    /* Walk original path from (subject, root_sp) to firing site, tracking exact scope & place sort. */
+    uint32_t od = win->orig_depth;
+    const TcContextSelector *sels = od ? (arena->sels_buf + win->orig_path_off) : NULL;
+    typedef struct {
+        TcTerm parent;
+        uint32_t item;
+        bool keep;
+        bool is_lam;
+        TcSpelling sp;
+    } ZOrigFrame;
+    ZOrigFrame local_of[16];
+    ZOrigFrame *of = od <= 16 ? local_of : calloc(od, sizeof(*of));
+    if (!of) return TC_DECIDED_NO_MEMORY;
+    TcTerm part = subject;
+    TcSpelling part_sp = root_sp;
+    TcTerm cur_sort = run->cur_root_sort;
+    TcSortEntry rec_scope[Z_MAX_SCOPE_BINDERS];
+    uint32_t rec_openings = 0;
+    uint32_t nb = 0;
+    for (uint32_t i = 0; i < od; ++i) {
+        bool is_lam = tc_binder_tag(run->terms, part) == TC_BINDER_LAMBDA;
+        uint32_t item = sels[i].port + 1;
+        of[i] = (ZOrigFrame){.parent = part, .item = item, .keep = sels[i].keep,
+                             .is_lam = is_lam, .sp = part_sp};
+        part_sp = tc_spell_child(run->terms, part_sp, item);
+        part = tc_item(run->terms, part, item);
+        if (is_lam) {
+            if (nb >= Z_MAX_SCOPE_BINDERS || !z_ensure_binder_var(run, nb)) {
+                if (of != local_of) free(of);
+                return TC_DECIDED_NO_MEMORY;
+            }
+            TcTerm var = run->binder_vars[nb++];
+            TcTerm domain = 0, range = 0;
+            if (!run->binder) run->binder = tc_binder_new(run->terms);
+            if (!run->binder) { if (of != local_of) free(of); return TC_DECIDED_NO_MEMORY; }
+            TcDecision ft = tc_function_scope(run->terms, &run->binder, cur_sort, var,
+                                              &domain, &range, remaining);
+            if (ft == TC_DECIDED_DECLINED) {
+                if (i > 0) {
+                    ContextFrame prev = {.parent = of[i - 1].parent, .item = of[i - 1].item};
+                    domain = opening_sort(run->terms, &run->program, &prev);
+                }
+                range = 0;
+            } else if (ft != TC_DECIDED_ADMITTED) {
+                if (of != local_of) free(of);
+                return ft;
+            }
+            if (domain) rec_scope[rec_openings++] = (TcSortEntry){var, domain};
+            cur_sort = range;
+        } else {
+            TcTerm phead = tc_item(run->terms, of[i].parent, 0);
+            const TcContextPort *field = tc_port(&run->program, phead, sels[i].port, true);
+            cur_sort = field ? field->sort : tc_element_sort(run->terms, &run->program, phead);
+        }
+    }
+    TcOpenScope rec_sc = {rec_scope, rec_openings};
+    TcTerm cur_new = 0;
+    TcSpelling cur_sp = 0;
+    TcDecision st = TC_DECIDED_ADMITTED;
+    if (win->from_join) {
+        const TcCollectionLaw *law = &run->program.collection[win->join_law_idx];
+        const TcCarrierPlan *cp = z_find_carrier_plan(run, law->head);
+        const TcCarrierRulePlan *rp = cp ? &cp->rules[win->join_plan_idx] : NULL;
+        if (!rp) { if (of != local_of) free(of); return TC_DECIDED_NO_MEMORY; }
+        uint32_t np = 0;
+        bool is_c = false;
+        z_carrier_members(run->terms, part, law, &np, &is_c);
+        bool local_cons[64];
+        bool *consumed = np <= 64 ? local_cons : calloc(np ? np : 1, sizeof(*consumed));
+        if (!consumed) { if (of != local_of) free(of); return TC_DECIDED_NO_MEMORY; }
+        if (np <= 64 && np) memset(consumed, 0, np * sizeof(*consumed));
+        uint32_t m_idx[TC_JOIN_MAX_SLOTS];
+        uint8_t k = win->match_k;
+        if (law->kind == TC_BAG) {
+            bool local_used[64];
+            bool *used = np <= 64 ? local_used : calloc(np ? np : 1, sizeof(*used));
+            if (!used) {
+                if (consumed != local_cons) free(consumed);
+                if (of != local_of) free(of);
+                return TC_DECIDED_NO_MEMORY;
+            }
+            if (np <= 64 && np) memset(used, 0, np * sizeof(*used));
+            if (!win->is_cut) {
+                for (uint8_t s = 0; s < k; ++s) {
+                    m_idx[s] = 0;
+                    for (uint32_t j = 0; j < np; ++j) {
+                        if (!used[j] && z_carrier_at(run->terms, part, is_c, j) == win->match_tuple[s]) {
+                            used[j] = true;
+                            consumed[j] = true;
+                            m_idx[s] = j;
+                            break;
+                        }
+                    }
+                }
+            } else {
+                for (uint8_t s = k; s-- > 0;) {
+                    for (uint32_t j = np; j-- > 0;) {
+                        if (!used[j] && z_carrier_at(run->terms, part, is_c, j) == win->match_tuple[s]) {
+                            used[j] = true;
+                            consumed[j] = true;
+                            break;
+                        }
+                    }
+                }
+                if (np) memset(used, 0, np * sizeof(*used));
+                for (uint8_t s = 0; s < k; ++s) {
+                    m_idx[s] = 0;
+                    for (uint32_t j = 0; j < np; ++j) {
+                        if (consumed[j] && !used[j] &&
+                            z_carrier_at(run->terms, part, is_c, j) == win->match_tuple[s]) {
+                            used[j] = true;
+                            m_idx[s] = j;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (used != local_used) free(used);
+        } else {
+            TcTerm uniq[TC_JOIN_MAX_SLOTS];
+            memcpy(uniq, win->match_tuple, (size_t)k * sizeof(*uniq));
+            if (k > 1 && !tc_sort_terms(run->terms, uniq, k)) {
+                if (consumed != local_cons) free(consumed);
+                if (of != local_of) free(of);
+                return TC_DECIDED_NO_MEMORY;
+            }
+            uint32_t nu = 0;
+            for (uint8_t s = 0; s < k; ++s)
+                if (!nu || uniq[nu - 1] != uniq[s]) uniq[nu++] = uniq[s];
+            for (uint8_t s = 0; s < k; ++s) {
+                bool found = false;
+                m_idx[s] = z_sorted_find_first(run->terms, part, is_c, np, win->match_tuple[s], &found);
+            }
+            for (uint32_t ui = 0; ui < nu; ++ui) {
+                if (!(win->retain_mask & (UINT32_C(1) << ui))) {
+                    bool found = false;
+                    uint32_t idx_u = z_sorted_find_first(run->terms, part, is_c, np, uniq[ui], &found);
+                    if (found) consumed[idx_u] = true;
+                }
+            }
+        }
+        /* Re-fire ONLY the single winning mini-tuple with spelling & scope enabled! */
+        ZRuleMini mini = {0};
+        if (!z_ensure_rule_mini(run, rp, law, &mini)) {
+            if (consumed != local_cons) free(consumed);
+            if (of != local_of) free(of);
+            return TC_DECIDED_NO_MEMORY;
+        }
+        TcTerm subj_args[1 + TC_JOIN_MAX_SLOTS];
+        TcSpelling tuple_sps[1 + TC_JOIN_MAX_SLOTS];
+        subj_args[0] = run->tuple_head;
+        tuple_sps[0] = 0;
+        for (uint8_t s = 0; s < k; ++s) {
+            TcSpelling msp = is_c ? tc_spell_child(run->terms, part_sp, 1 + m_idx[s]) : part_sp;
+            subj_args[1 + s] = z_open_under_binders_spelled(run, win->match_tuple[s], nb,
+                                                            &msp, remaining, &st);
+            if (st != TC_DECIDED_ADMITTED) {
+                if (consumed != local_cons) free(consumed);
+                if (of != local_of) free(of);
+                return st;
+            }
+            tuple_sps[1 + s] = msp;
+        }
+        TcTerm subj_tuple = tc_expression(run->terms, subj_args, 1u + k);
+        TcSpelling view_sp = tc_spell(run->terms, 0, NULL, 0, tuple_sps, 1u + k);
+        if (!subj_tuple || run->terms->failed) {
+            if (consumed != local_cons) free(consumed);
+            if (of != local_of) free(of);
+            return TC_DECIDED_NO_MEMORY;
+        }
+        TcTerm rule_terms[2] = {mini.mini_lhs, mini.mini_rhs};
+        const TcStoredRule *stored = &run->program.rule[win->rule];
+        TcStoredRule mini_rule = *stored;
+        mini_rule.terms = 0;
+        mini_rule.same = 0;
+        mini_rule.products = rp->passes_rest ? mini.mini_products : stored->products;
+        ProgramView view_prog = run->program;
+        view_prog.rule = &mini_rule;
+        view_prog.rules = 1;
+        view_prog.index = NULL;
+        view_prog.term = rule_terms;
+        view_prog.terms = 2;
+        TcSpelling rhs_sp = 0;
+        TcTerm win_raw_repl = 0;
+        TcSpelling win_raw_sp = 0;
+        bool found_rhs = (rp->passes_rest && mini.empty_rhs);
+        TcTerm norm_rhs_db = win->raw_rhs_term;
+        if (!found_rhs) {
+            TcCollectionSearch search = {.source_names = view_sp};
+            bool did_one = false;
+            TcDecision loop_err = TC_DECIDED_ADMITTED;
+            for (;;) {
+                TcTerm mv_term = 0;
+                TcSpelling mv_sp = view_sp;
+                if (!rp->has_nested_collection_in_lhs) {
+                    if (did_one) break;
+                    did_one = true;
+                    mv_term = subj_tuple;
+                } else {
+                    st = tc_collection_next(run->terms, &search, mini.mini_lhs, subj_tuple,
+                                            &run->program, rec_sc.name, rec_sc.count,
+                                            &mv_term, remaining);
+                    if (st == TC_DECIDED_DECLINED) break;
+                    if (st != TC_DECIDED_ADMITTED) { loop_err = st; break; }
+                    mv_sp = search.view_names;
+                }
+                PartStore store = {.part = mv_term, .program = &view_prog, .scope = rec_sc,
+                                   .how = &run->how, .locals = stored->locals};
+                store.image.port_names = tc_spell_cons(run->terms, 0, 0, mv_sp);
+                if (run->terms->failed) { loop_err = TC_DECIDED_NO_MEMORY; break; }
+                TcStoreOps ops = {.store = &store, .open = part_open, .next = part_next,
+                                  .close = part_close, .import = part_import, .commit = part_commit};
+                uint64_t fcount = 0;
+                TcDecision fst = tc_find_firings_in_view(run->terms, &view_prog, 0, &run->how, &ops,
+                                                         false, &fcount, remaining, &store.image);
+                if (fst == TC_DECIDED_INTERRUPTED) {
+                    loop_err = !*remaining ? TC_DECIDED_INTERRUPTED : TC_DECIDED_DECLINED;
+                    if (*remaining) run->step_fallback = true;
+                    break;
+                }
+                if (fst == TC_DECIDED_NO_MEMORY || fst == TC_DECIDED_HOST_ERROR ||
+                    fst == TC_DECIDED_INVALIDATED || run->terms->failed) {
+                    loop_err = TC_DECIDED_NO_MEMORY;
+                    break;
+                }
+                if (fst != TC_DECIDED_ADMITTED || fcount == 0) continue;
+                TcTerm norm_m = 0;
+                TcSpelling raw_sp = tc_spell_get(run->terms, store.image.output_names, 0, 0, 0);
+                TcSpelling cand_sp = raw_sp;
+                fst = tc_normalize_presented(run->terms, store.replacement, true, &run->program,
+                                             &norm_m, &cand_sp, remaining);
+                if (fst == TC_DECIDED_INTERRUPTED || fst == TC_DECIDED_NO_MEMORY) {
+                    loop_err = fst;
+                    break;
+                }
+                if (fst != TC_DECIDED_ADMITTED) continue;
+                TcTerm cap_m = z_capture_under_binders_spelled(run, norm_m, nb, &cand_sp,
+                                                               remaining, &fst);
+                if (fst == TC_DECIDED_INTERRUPTED || fst == TC_DECIDED_NO_MEMORY) {
+                    loop_err = fst;
+                    break;
+                }
+                if (fst != TC_DECIDED_ADMITTED) continue;
+                if (cap_m == norm_rhs_db) {
+                    rhs_sp = cand_sp;
+                    win_raw_repl = store.replacement;
+                    win_raw_sp = raw_sp;
+                    found_rhs = true;
+                    break;
+                }
+            }
+            tc_collection_search_free(&search);
+            if (loop_err != TC_DECIDED_ADMITTED) {
+                if (consumed != local_cons) free(consumed);
+                if (of != local_of) free(of);
+                return loop_err;
+            }
+            if (!found_rhs) {
+                if (consumed != local_cons) free(consumed);
+                if (of != local_of) free(of);
+                if (!*remaining) return TC_DECIDED_INTERRUPTED;
+                if (run->terms->failed) return TC_DECIDED_NO_MEMORY;
+                run->step_fallback = true;
+                return TC_DECIDED_DECLINED;
+            }
+        }
+        /* Open made members & per-member spellings (and per-member after_rest order for passes_rest). */
+        TcTerm m_local[16];
+        TcSpelling msp_local[16];
+        bool maft_local[16];
+        uint32_t nm = 0;
+        TcTerm *m_terms = m_local;
+        TcSpelling *m_sps = msp_local;
+        bool *m_after = NULL;
+        if (!(rp->passes_rest && mini.empty_rhs)) {
+            if (rp->passes_rest && tc_kind(run->terms, win_raw_repl) == TC_EXPRESSION &&
+                tc_length(run->terms, win_raw_repl) >= 1 &&
+                tc_item(run->terms, win_raw_repl, 0) == law->head) {
+                ZMadeSpItem sp_local_items[16];
+                ZMadeSpItem *sp_items = sp_local_items;
+                uint32_t sp_count = 0, sp_cap = 16;
+                uint32_t raw_n = tc_length(run->terms, win_raw_repl);
+                TcDecision c_err = TC_DECIDED_ADMITTED;
+                for (uint32_t ci = 1; ci < raw_n; ++ci) {
+                    bool is_after = (ci >= mini.rest_rhs_pos);
+                    TcTerm raw_c = tc_item(run->terms, win_raw_repl, ci);
+                    TcSpelling c_sp = tc_spell_child(run->terms, win_raw_sp, ci);
+                    bool child_rest = tc_collection_rest_term(run->terms, raw_c);
+                    if (child_rest) {
+                        raw_c = tc_item(run->terms, raw_c, 1);
+                        c_sp = tc_spell_child(run->terms, c_sp, 1);
+                    }
+                    TcTerm c_norm = 0;
+                    TcDecision nst = tc_normalize_presented(run->terms, raw_c, true, &run->program,
+                                                            &c_norm, &c_sp, remaining);
+                    if (nst != TC_DECIDED_ADMITTED) { c_err = nst; break; }
+                    TcTerm c_db = z_capture_under_binders_spelled(run, c_norm, nb, &c_sp,
+                                                                  remaining, &nst);
+                    if (nst != TC_DECIDED_ADMITTED) { c_err = nst; break; }
+                    if (law->unit && c_db == law->unit) continue;
+                    bool splice_c = (child_rest || law->flatten) &&
+                                    tc_kind(run->terms, c_db) == TC_EXPRESSION &&
+                                    tc_length(run->terms, c_db) >= 1 &&
+                                    tc_item(run->terms, c_db, 0) == law->head;
+                    if (splice_c) {
+                        uint32_t cn = tc_length(run->terms, c_db) - 1;
+                        for (uint32_t j = 0; j < cn; ++j) {
+                            ZMadeSpItem it = {.term = tc_item(run->terms, c_db, 1 + j),
+                                              .sp = tc_spell_child(run->terms, c_sp, 1 + j),
+                                              .after_rest = is_after};
+                            if (!z_made_sp_push(&sp_items, &sp_count, &sp_cap, sp_local_items, 16, it)) {
+                                c_err = TC_DECIDED_NO_MEMORY;
+                                break;
+                            }
+                        }
+                        if (c_err != TC_DECIDED_ADMITTED) break;
+                    } else {
+                        ZMadeSpItem it = {.term = c_db, .sp = c_sp, .after_rest = is_after};
+                        if (!z_made_sp_push(&sp_items, &sp_count, &sp_cap, sp_local_items, 16, it)) {
+                            c_err = TC_DECIDED_NO_MEMORY;
+                            break;
+                        }
+                    }
+                }
+                if (c_err != TC_DECIDED_ADMITTED) {
+                    if (sp_items != sp_local_items) free(sp_items);
+                    if (consumed != local_cons) free(consumed);
+                    if (of != local_of) free(of);
+                    return c_err;
+                }
+                if (sp_count > 1) z_made_sp_stable_sort(run->terms, sp_items, sp_count);
+                nm = sp_count;
+                m_after = nm <= 16 ? maft_local : malloc((size_t)nm * sizeof(*m_after));
+                if (nm > 16) {
+                    m_terms = malloc((size_t)nm * sizeof(*m_terms));
+                    m_sps = malloc((size_t)nm * sizeof(*m_sps));
+                }
+                if (!m_terms || !m_sps || (nm > 16 && !m_after)) {
+                    if (sp_items != sp_local_items) free(sp_items);
+                    if (m_terms != m_local) free(m_terms);
+                    if (m_sps != msp_local) free(m_sps);
+                    if (m_after && m_after != maft_local) free(m_after);
+                    if (consumed != local_cons) free(consumed);
+                    if (of != local_of) free(of);
+                    return TC_DECIDED_NO_MEMORY;
+                }
+                for (uint32_t j = 0; j < nm; ++j) {
+                    m_terms[j] = sp_items[j].term;
+                    m_sps[j] = sp_items[j].sp;
+                    m_after[j] = sp_items[j].after_rest;
+                }
+                if (sp_items != sp_local_items) free(sp_items);
+            } else {
+                TcMemberSpan span = tc_member_span(run->terms, law, norm_rhs_db);
+                nm = span.count;
+                if (nm > 16) {
+                    m_terms = malloc((size_t)nm * sizeof(*m_terms));
+                    m_sps = malloc((size_t)nm * sizeof(*m_sps));
+                }
+                if (!m_terms || !m_sps) {
+                    if (m_terms != m_local) free(m_terms);
+                    if (m_sps != msp_local) free(m_sps);
+                    if (consumed != local_cons) free(consumed);
+                    if (of != local_of) free(of);
+                    return TC_DECIDED_NO_MEMORY;
+                }
+                if (span.splice) {
+                    for (uint32_t j = 0; j < nm; ++j) {
+                        m_terms[j] = tc_item(run->terms, norm_rhs_db, 1 + j);
+                        m_sps[j] = tc_spell_child(run->terms, rhs_sp, 1 + j);
+                    }
+                } else if (nm == 1) {
+                    m_terms[0] = norm_rhs_db;
+                    m_sps[0] = rhs_sp;
+                }
+            }
+        }
+        /* Compute local result term at `part` and merge spellings in O(n). */
+        TcTerm t_taken[TC_JOIN_MAX_SLOTS];
+        uint32_t nt_taken = 0;
+        for (uint32_t j = 0; j < np; ++j)
+            if (consumed[j]) t_taken[nt_taken++] = z_carrier_at(run->terms, part, is_c, j);
+        cur_new = tc_collection_apply_delta(run->terms, part, law, t_taken, nt_taken, m_terms, nm);
+        cur_sp = cur_new ? z_merge_carrier_spelling(run->terms, part, part_sp, cur_new, law,
+                                                    consumed, np, is_c, m_terms, m_sps,
+                                                    m_after, nm, 0)
+                         : 0;
+        if (m_terms != m_local) free(m_terms);
+        if (m_sps != msp_local) free(m_sps);
+        if (m_after && m_after != maft_local) free(m_after);
+        if (consumed != local_cons) free(consumed);
+    } else {
+        /* Non-join winning move: re-fire single winning rule at (part, part_sp) with exact scope & sort. */
+        TcSpelling open_part_sp = part_sp;
+        TcTerm part_open = z_open_under_binders_spelled(run, part, nb, &open_part_sp, remaining, &st);
+        if (st != TC_DECIDED_ADMITTED) { if (of != local_of) free(of); return st; }
+        Place *place = calloc(1, sizeof(*place));
+        if (!place) { if (of != local_of) free(of); return TC_DECIDED_NO_MEMORY; }
+        place->users = 1;
+        place->focus.path = place->path = place->few_ports;
+        place->focus.frames = place->few_frames;
+        place->opened = place->few_sorts;
+        place->focus.depth = 0;
+        place->focus.sort = cur_sort;
+        place->focus.root_sort = run->cur_root_sort;
+        place->focus.scope = rec_sc;
+        place->focus.spelling = open_part_sp;
+        place->part = part_open;
+        place->carrier = part_open;
+        place->carrier_names = open_part_sp;
+        TcContextMoves *moves = calloc(1, sizeof(*moves));
+        if (!moves) { close_place(place); if (of != local_of) free(of); return TC_DECIDED_NO_MEMORY; }
+        TcDecision fst = contract_place(run->terms, &run->program, win->rule, &run->how, place,
+                                        win->is_cut, 0, false, 0, TC_DECLARED_PLACES, &moves, remaining);
+        close_place(place);
+        if (fst == TC_DECIDED_INTERRUPTED) {
+            tc_contextual_free(moves);
+            if (of != local_of) free(of);
+            if (!*remaining) return TC_DECIDED_INTERRUPTED;
+            run->step_fallback = true;
+            return TC_DECIDED_DECLINED;
+        }
+        if (fst == TC_DECIDED_NO_MEMORY || fst == TC_DECIDED_HOST_ERROR ||
+            fst == TC_DECIDED_INVALIDATED || run->terms->failed) {
+            tc_contextual_free(moves);
+            if (of != local_of) free(of);
+            return TC_DECIDED_NO_MEMORY;
+        }
+        /* Match the exact local term recorded before lifting (works even when win->depth < od!). */
+        TcTerm expected_local = win->raw_rhs_term;
+        if (!expected_local && win->depth == od)
+            expected_local = z_materialize_edit(run->terms, &run->program, arena, &win->edit);
+        if (fst == TC_DECIDED_ADMITTED || fst == TC_DECIDED_DECLINED) {
+            bool matched_exact = false;
+            for (size_t i = 0; i < moves->count; ++i) {
+                TcSpelling mv_sp = moves->move[i].spelling;
+                TcTerm cap_v = z_capture_under_binders_spelled(run, moves->move[i].value, nb,
+                                                               &mv_sp, remaining, &st);
+                if (st != TC_DECIDED_ADMITTED) {
+                    tc_contextual_free(moves);
+                    if (of != local_of) free(of);
+                    return st;
+                }
+                if (expected_local && cap_v != expected_local) continue;
+                cur_new = cap_v;
+                cur_sp = mv_sp;
+                matched_exact = true;
+                if (i == (size_t)win->local_move_idx) break;
+            }
+            if (!matched_exact && moves->count > 0 && !expected_local) {
+                TcSpelling mv_sp = moves->move[0].spelling;
+                cur_new = z_capture_under_binders_spelled(run, moves->move[0].value, nb,
+                                                          &mv_sp, remaining, &st);
+                if (st != TC_DECIDED_ADMITTED) {
+                    tc_contextual_free(moves);
+                    if (of != local_of) free(of);
+                    return st;
+                }
+                cur_sp = mv_sp;
+            }
+        }
+        tc_contextual_free(moves);
+    }
+    if (!cur_new) {
+        if (of != local_of) free(of);
+        if (!*remaining) return TC_DECIDED_INTERRUPTED;
+        if (run->terms->failed) return TC_DECIDED_NO_MEMORY;
+        run->step_fallback = true;
+        return TC_DECIDED_DECLINED;
+    }
+    /* Walk UP orig_frames[od - 1 .. 0] updating (cur_new, cur_sp) in O(n) per carrier frame. */
+    for (uint32_t i = od; i > 0; --i) {
+        const ZOrigFrame *f = &of[i - 1];
+        if (f->is_lam) {
+            TcTerm wrapped = tc_binding_form(run->terms, TC_BINDER_LAMBDA, &cur_new, 1);
+            if (!wrapped) { if (of != local_of) free(of); return TC_DECIDED_NO_MEMORY; }
+            cur_sp = tc_spell_plug(run->terms, f->sp, 1, wrapped, cur_sp);
+            cur_new = wrapped;
+            continue;
+        }
+        TcTerm fhead = tc_item(run->terms, f->parent, 0);
+        const TcCollectionLaw *flaw = tc_collection_law(run->program.collection,
+                                                        run->program.collections, fhead);
+        if (flaw && (flaw->kind == TC_BAG || flaw->kind == TC_SET)) {
+            uint32_t np = 0;
+            bool is_c = false;
+            z_carrier_members(run->terms, f->parent, flaw, &np, &is_c);
+            bool local_cons[64];
+            bool *consumed = np <= 64 ? local_cons : calloc(np ? np : 1, sizeof(*consumed));
+            if (!consumed) { if (of != local_of) free(of); return TC_DECIDED_NO_MEMORY; }
+            if (np <= 64 && np) memset(consumed, 0, np * sizeof(*consumed));
+            TcTerm taken_one = 0;
+            uint32_t nt_one = 0;
+            if (!f->keep && f->item - 1 < np) {
+                consumed[f->item - 1] = true;
+                taken_one = z_carrier_at(run->terms, f->parent, is_c, f->item - 1);
+                nt_one = 1;
+            }
+            TcMemberSpan span = tc_member_span(run->terms, flaw, cur_new);
+            TcTerm m_local[16];
+            TcSpelling msp_local[16];
+            TcTerm *mt = span.count <= 16 ? m_local : malloc((size_t)span.count * sizeof(*mt));
+            TcSpelling *ms = span.count <= 16 ? msp_local : malloc((size_t)span.count * sizeof(*ms));
+            if ((span.count && (!mt || !ms))) {
+                if (mt != m_local) free(mt);
+                if (ms != msp_local) free(ms);
+                if (consumed != local_cons) free(consumed);
+                if (of != local_of) free(of);
+                return TC_DECIDED_NO_MEMORY;
+            }
+            if (span.splice) {
+                for (uint32_t j = 0; j < span.count; ++j) {
+                    mt[j] = tc_item(run->terms, cur_new, 1 + j);
+                    ms[j] = tc_spell_child(run->terms, cur_sp, 1 + j);
+                }
+            } else if (span.count == 1) {
+                mt[0] = cur_new;
+                ms[0] = cur_sp;
+            }
+            TcTerm next_t = tc_collection_apply_delta(run->terms, f->parent, flaw,
+                                                      &taken_one, nt_one, mt, span.count);
+            uint32_t ins_before = f->keep ? np : (f->item - 1);
+            cur_sp = next_t ? z_merge_carrier_spelling(run->terms, f->parent, f->sp, next_t, flaw,
+                                                       consumed, np, is_c, mt, ms, NULL, span.count, ins_before)
+                            : 0;
+            cur_new = next_t;
+            if (mt != m_local) free(mt);
+            if (ms != msp_local) free(ms);
+            if (consumed != local_cons) free(consumed);
+            if (!cur_new) { if (of != local_of) free(of); return TC_DECIDED_NO_MEMORY; }
+            continue;
+        }
+        if (flaw && flaw->kind == TC_VECTOR) {
+            TcMemberSpan span = tc_member_span(run->terms, flaw, cur_new);
+            TcTerm next_t = tc_collection_apply_vec_splice(run->terms, f->parent, flaw,
+                                                           f->item - 1, 1, &cur_new, 1);
+            if (!next_t) { if (of != local_of) free(of); return TC_DECIDED_NO_MEMORY; }
+            uint32_t rlen = tc_kind(run->terms, next_t) == TC_EXPRESSION ? tc_length(run->terms, next_t) : 0;
+            if (rlen > 0 && tc_item(run->terms, next_t, 0) == flaw->head) {
+                TcSpelling local_vs[32];
+                TcSpelling *vs = rlen <= 32 ? local_vs : calloc(rlen, sizeof(*vs));
+                if (!vs) { if (of != local_of) free(of); return TC_DECIDED_NO_MEMORY; }
+                vs[0] = 0;
+                uint32_t pos = 1;
+                uint32_t pn = tc_length(run->terms, f->parent);
+                for (uint32_t j = 1; j < f->item && pos < rlen; ++j)
+                    vs[pos++] = tc_spell_child(run->terms, f->sp, j);
+                if (span.splice) {
+                    for (uint32_t j = 0; j < span.count && pos < rlen; ++j)
+                        vs[pos++] = tc_spell_child(run->terms, cur_sp, 1 + j);
+                } else if (span.count == 1 && pos < rlen) {
+                    vs[pos++] = cur_sp;
+                }
+                for (uint32_t j = f->item + 1; j < pn && pos < rlen; ++j)
+                    vs[pos++] = tc_spell_child(run->terms, f->sp, j);
+                cur_sp = tc_spell_like(run->terms, next_t, f->sp, vs, rlen);
+                if (vs != local_vs) free(vs);
+            } else if (flaw->unit && next_t == flaw->unit) {
+                cur_sp = tc_spelling(run->terms, next_t);
+            } else {
+                uint32_t pn = tc_length(run->terms, f->parent);
+                if (span.count == 1 && next_t == cur_new) { /* keep cur_sp */ }
+                else if (span.splice && span.count == 1) cur_sp = tc_spell_child(run->terms, cur_sp, 1);
+                else {
+                    for (uint32_t j = 1; j < pn; ++j) {
+                        if (j != f->item && tc_item(run->terms, f->parent, j) == next_t) {
+                            cur_sp = tc_spell_child(run->terms, f->sp, j);
+                            break;
+                        }
+                    }
+                }
+            }
+            cur_new = next_t;
+            continue;
+        }
+        /* Rigid frame (including unary cancellation). */
+        if (run->program.cancellation.outer != 0 &&
+            tc_length(run->terms, f->parent) == 2 &&
+            fhead == run->program.cancellation.outer &&
+            tc_kind(run->terms, cur_new) == TC_EXPRESSION &&
+            tc_length(run->terms, cur_new) == 2 &&
+            tc_item(run->terms, cur_new, 0) == run->program.cancellation.inner) {
+            cur_new = tc_item(run->terms, cur_new, 1);
+            cur_sp = tc_spell_child(run->terms, cur_sp, 1);
+        } else {
+            ContextFrame cf = {.parent = f->parent, .item = f->item, .keep = f->keep};
+            TcTerm next_t = fill(run->terms, &cf, cur_new);
+            if (!next_t) { if (of != local_of) free(of); return TC_DECIDED_NO_MEMORY; }
+            cur_sp = tc_spell_plug(run->terms, f->sp, f->item, next_t, cur_sp);
+            cur_new = next_t;
+        }
+    }
+    if (of != local_of) free(of);
+    *out_sp = cur_sp;
+    return run->terms->failed ? TC_DECIDED_NO_MEMORY : TC_DECIDED_ADMITTED;
+}
+
+/* Materialize ONLY the 1 winning move, record spine bag deltas, transfer bag cache entries in place! */
+static TcDecision z_materialize_winner(TcZipperRun *run, const ZMoveArena *arena,
+                                       const TcZipperMove *win, TcTerm subject, TcSpelling root_sp,
+                                       TcTerm *out_winner, TcSpelling *out_sp, uint64_t *remaining) {
+    z_clear_spine_deltas(run);
+    const TcZipperFrame *frames = win->depth ? (arena->frames_buf + win->frame_off) : NULL;
+    /* Compute enclosing binder domain sort stack & place sort along the lifted spine 0..win->depth-1. */
+    TcTerm spine_sorts[Z_MAX_SCOPE_BINDERS];
+    uint32_t local_fsl[64];
+    TcTerm local_fsort[64];
+    uint32_t *frame_scope_len = win->depth <= 64 ? local_fsl : malloc((size_t)win->depth * sizeof(*frame_scope_len));
+    TcTerm *frame_sort = win->depth <= 64 ? local_fsort : malloc((size_t)win->depth * sizeof(*frame_sort));
+    if (win->depth > 64 && (!frame_scope_len || !frame_sort)) {
+        if (frame_scope_len != local_fsl) free(frame_scope_len);
+        if (frame_sort != local_fsort) free(frame_sort);
+        return TC_DECIDED_NO_MEMORY;
+    }
+    uint32_t cur_sd = 0;
+    TcTerm cur_sort = run->cur_root_sort;
+    for (uint32_t i = 0; i < win->depth; ++i) {
+        frame_scope_len[i] = cur_sd;
+        frame_sort[i] = cur_sort;
+        const TcZipperFrame *f = &frames[i];
+        if (f->kind == TC_ZFRAME_LAM) {
+            TcTerm dom = 0, rng = 0;
+            if (cur_sd >= Z_MAX_SCOPE_BINDERS || !z_ensure_binder_var(run, cur_sd)) {
+                if (frame_scope_len != local_fsl) free(frame_scope_len);
+                if (frame_sort != local_fsort) free(frame_sort);
+                return TC_DECIDED_NO_MEMORY;
+            }
+            if (!run->binder) run->binder = tc_binder_new(run->terms);
+            if (!run->binder) {
+                if (frame_scope_len != local_fsl) free(frame_scope_len);
+                if (frame_sort != local_fsort) free(frame_sort);
+                return TC_DECIDED_NO_MEMORY;
+            }
+            TcDecision ft = tc_function_scope(run->terms, &run->binder, cur_sort,
+                                              run->binder_vars[cur_sd], &dom, &rng, remaining);
+            if (ft == TC_DECIDED_DECLINED) {
+                if (i > 0) {
+                    ContextFrame prev = {.parent = frames[i - 1].parent, .item = frames[i - 1].item};
+                    dom = opening_sort(run->terms, &run->program, &prev);
+                }
+                rng = 0;
+            } else if (ft != TC_DECIDED_ADMITTED) {
+                if (frame_scope_len != local_fsl) free(frame_scope_len);
+                if (frame_sort != local_fsort) free(frame_sort);
+                return ft;
+            }
+            spine_sorts[cur_sd++] = dom;
+            cur_sort = rng;
+        } else {
+            TcTerm fhead = tc_item(run->terms, f->parent, 0);
+            const TcContextPort *field = tc_port(&run->program, fhead, f->item - 1, true);
+            cur_sort = field ? field->sort : tc_element_sort(run->terms, &run->program, fhead);
+        }
+    }
+    TcTerm cur = z_materialize_edit(run->terms, &run->program, arena, &win->edit);
+    if (!cur) {
+        if (frame_scope_len != local_fsl) free(frame_scope_len);
+        if (frame_sort != local_fsort) free(frame_sort);
+        return TC_DECIDED_NO_MEMORY;
+    }
+    if ((win->edit.kind == TC_EDIT_BAG || win->edit.kind == TC_EDIT_SET) && cur_sd <= Z_MAX_SCOPE_BINDERS) {
+        const TcCollectionLaw *law = &run->program.collection[win->edit.law_idx];
+        if (tc_kind(run->terms, cur) == TC_EXPRESSION && tc_length(run->terms, cur) > 0 &&
+            tc_item(run->terms, cur, 0) == law->head) {
+            (void)z_push_spine_delta(run, win->edit.old_term, cur, win->edit.law_idx,
+                                     cur_sort, spine_sorts, cur_sd,
+                                     z_edit_t(arena, &win->edit), win->edit.nt,
+                                     z_edit_m(arena, &win->edit), win->edit.nm);
+        }
+    }
+    for (uint32_t i = win->depth; i > 0; --i) {
+        const TcZipperFrame *f = &frames[i - 1];
+        TcTerm prev_child = cur;
+        cur = z_raw_plug_frame(run->terms, &run->program, f, cur);
+        if (!cur) {
+            if (frame_scope_len != local_fsl) free(frame_scope_len);
+            if (frame_sort != local_fsort) free(frame_sort);
+            return TC_DECIDED_NO_MEMORY;
+        }
+        if (f->kind == TC_ZFRAME_BAG || f->kind == TC_ZFRAME_SET) {
+            const TcCollectionLaw *law = &run->program.collection[f->law_idx];
+            if (tc_kind(run->terms, cur) == TC_EXPRESSION && tc_length(run->terms, cur) > 0 &&
+                tc_item(run->terms, cur, 0) == law->head) {
+                TcTerm t_one = f->hole_old;
+                (void)z_push_spine_delta(run, f->parent, cur, f->law_idx,
+                                         frame_sort[i - 1], spine_sorts, frame_scope_len[i - 1],
+                                         &t_one, 1, &prev_child, 1);
+            }
+        }
+    }
+    if (frame_scope_len != local_fsl) free(frame_scope_len);
+    if (frame_sort != local_fsort) free(frame_sort);
+    /* Transfer & incrementally update cached spine bag entries in place! */
+    TcDecision transfer_err = TC_DECIDED_ADMITTED;
+    for (size_t si = 0; si < run->spine_delta_count; ++si) {
+        const ZSpineBagDelta *d = &run->spine_deltas[si];
+        if (d->bag_prev == d->bag_next) continue;
+        if (z_bag_cache_get(run, d->bag_next, d->law_idx, d->sort, d->scope_hash,
+                            d->scope_sorts, d->scope_len))
+            continue;
+        ZBagCacheEntry *e = z_bag_cache_take(run, d->bag_prev, d->law_idx, d->sort,
+                                             d->scope_hash, d->scope_sorts, d->scope_len);
+        if (!e) continue;
+        const TcCarrierPlan *cp = z_find_carrier_plan(run, run->program.collection[d->law_idx].head);
+        if (!cp) { z_bag_entry_free(e); continue; }
+        /* Set run->scope for binder opening during probe phase. */
+        uint32_t saved_sd = run->scope_depth;
+        uint32_t saved_osc = run->open_scope_count;
+        uint32_t saved_sh = run->scope_hash;
+        TcSortEntry saved_open[Z_MAX_SCOPE_BINDERS];
+        TcTerm saved_sorts[Z_MAX_SCOPE_BINDERS];
+        if (saved_osc) memcpy(saved_open, run->open_scope, (size_t)saved_osc * sizeof(*saved_open));
+        if (saved_sd) memcpy(saved_sorts, run->scope_sorts, (size_t)saved_sd * sizeof(*saved_sorts));
+        bool scope_ok = d->scope_len <= Z_MAX_SCOPE_BINDERS;
+        uint32_t osc = 0;
+        for (uint32_t bi = 0; scope_ok && bi < d->scope_len; ++bi) {
+            if (!z_ensure_binder_var(run, bi)) { scope_ok = false; break; }
+            if (d->scope_sorts[bi])
+                run->open_scope[osc++] = (TcSortEntry){run->binder_vars[bi], d->scope_sorts[bi]};
+            run->scope_sorts[bi] = d->scope_sorts[bi];
+        }
+        if (scope_ok) {
+            run->scope_depth = d->scope_len;
+            run->open_scope_count = osc;
+            run->scope_hash = d->scope_hash;
+            bool saved_fb = run->step_fallback;
+            run->step_fallback = false;
+            uint64_t inc_rem = *remaining;
+            TcDecision ist = z_bag_apply_incremental(run, e, cp, d->bag_next,
+                                                     d->taken, d->nt, d->made, d->nm, &inc_rem);
+            *remaining = inc_rem;
+            if (ist == TC_DECIDED_ADMITTED && !run->step_fallback && z_bag_cache_put(run, e)) {
+                /* transferred cleanly */
+            } else {
+                z_bag_entry_free(e);
+                if (ist == TC_DECIDED_NO_MEMORY || run->terms->failed) {
+                    transfer_err = TC_DECIDED_NO_MEMORY;
+                } else if (ist == TC_DECIDED_INTERRUPTED && !*remaining) {
+                    transfer_err = TC_DECIDED_INTERRUPTED;
+                }
+            }
+            run->step_fallback = saved_fb;
+        } else {
+            z_bag_entry_free(e);
+            transfer_err = TC_DECIDED_NO_MEMORY;
+        }
+        run->scope_depth = saved_sd;
+        run->open_scope_count = saved_osc;
+        run->scope_hash = saved_sh;
+        if (saved_osc) memcpy(run->open_scope, saved_open, (size_t)saved_osc * sizeof(*saved_open));
+        if (saved_sd) memcpy(run->scope_sorts, saved_sorts, (size_t)saved_sd * sizeof(*saved_sorts));
+        if (transfer_err != TC_DECIDED_ADMITTED) break;
+    }
+    z_clear_spine_deltas(run);
+    if (transfer_err != TC_DECIDED_ADMITTED) return transfer_err;
+    *out_winner = cur;
+    return z_reconstruct_winner_spelling(run, arena, win, subject, root_sp, cur, out_sp, remaining);
+}
+
+/* ---- Rotating Schedule Sort + Adjacent Deduplication ----------------------- */
+
+static int z_rot_cmp(TcZipperRun *run, size_t a, size_t b) {
+    const TcZipperMove *ma = &run->rot_moves[a], *mb = &run->rot_moves[b];
+    int c = z_lifted_delta_cmp(run->terms, &run->program, &run->rot_arena, ma, &run->rot_arena, mb);
+    if (c) return c;
+    return z_orig_order_cmp(run->terms, &run->rot_arena, ma, &run->rot_arena, mb);
+}
+
+static bool z_rot_sort_and_dedup(TcZipperRun *run, size_t *out_unique) {
+    size_t n = run->rot_count;
+    if (n > run->rot_order_cap) {
+        size_t cap = run->rot_order_cap ? run->rot_order_cap * 2 : 64;
+        while (cap < n) cap *= 2;
+        size_t *go = realloc(run->rot_order, cap * sizeof(*go));
+        if (!go) return false;
+        run->rot_order = go;
+        run->rot_order_cap = cap;
+    }
+    size_t *tmp = malloc(n * sizeof(*tmp));
+    if (!tmp) return false;
+    for (size_t i = 0; i < n; ++i) run->rot_order[i] = i;
+    for (size_t w = 1; w < n; w *= 2) {
+        for (size_t lo = 0; lo < n; lo += 2 * w) {
+            size_t mid = lo + w < n ? lo + w : n;
+            size_t hi = lo + 2 * w < n ? lo + 2 * w : n;
+            size_t i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) {
+                if (z_rot_cmp(run, run->rot_order[i], run->rot_order[j]) <= 0)
+                    tmp[k++] = run->rot_order[i++];
+                else
+                    tmp[k++] = run->rot_order[j++];
+            }
+            while (i < mid) tmp[k++] = run->rot_order[i++];
+            while (j < hi) tmp[k++] = run->rot_order[j++];
+        }
+        memcpy(run->rot_order, tmp, n * sizeof(*tmp));
+    }
+    free(tmp);
+    /* Deduplicate adjacent equal moves, keeping earliest orig_order_cmp tie-break. */
+    size_t uniq = 0;
+    for (size_t i = 0; i < n; ++i) {
+        size_t cur = run->rot_order[i];
+        if (uniq > 0) {
+            size_t prev = run->rot_order[uniq - 1];
+            if (z_lifted_delta_cmp(run->terms, &run->program,
+                                   &run->rot_arena, &run->rot_moves[prev],
+                                   &run->rot_arena, &run->rot_moves[cur]) == 0)
+                continue;
+        }
+        run->rot_order[uniq++] = cur;
+    }
+    *out_unique = uniq;
+    return true;
+}
+
+/* ---- Public Zipper-DeltaRun API -------------------------------------------- */
+
+bool tc_zipper_run_eligible(const TcTerms *terms, const ProgramView *program,
+                            const TcInterpretation *how) {
+    if (!terms || !program || !how) return false;
+    if (how->step != TC_STEP_ONE || how->backend != TC_BACKEND_C ||
+        how->shortcuts == TC_SHORTCUTS_NONE)
+        return false;
+    if (!program->contextual) return false;
+    if (program->norm_cancels || program->norm_carriers || terms->norm_count) return false;
+    if (program->equations && !program->cancellation.outer) return false;
+    if (how->conditions || program->judgments) return false;
+    if (program->proof_alternatives || program->proof_occurrences ||
+        program->proof_selections || program->proof_assumptions)
+        return false;
+    for (size_t ci = 0; ci < program->constructors; ++ci)
+        if (program->constructor[ci].dependent) return false;
+    for (size_t pi = 0; pi < program->ports; ++pi) {
+        if (!program->port[pi].equational &&
+            z_is_builtin_collection(terms, program, program->port[pi].head))
+            return false;
+    }
+    for (size_t ri = 0; ri < program->rules; ++ri) {
+        const TcStoredRule *r = &program->rule[ri];
+        if (!r->contextual) return false;
+        if (r->direction != TC_REWRITE) continue;
+        if (r->reads != 0 || r->tells != 0 || r->check_count != 0 ||
+            r->takes != 1 || r->makes != 1)
+            return false;
+        if (z_term_has_builtin_collection(terms, program, program->term[r->terms]) ||
+            z_term_has_builtin_collection(terms, program, program->term[r->terms + 1]))
+            return false;
+    }
+    return true;
+}
+
+static void z_update_root_after_step(TcZipperRun *run, const TcZipperMove *win, TcTerm next_root) {
+    run->last_root = next_root;
+    if (win->phase == 0 || win->phase == 3) {
+        run->initial_formed_ok = false;
+        run->last_root_sort = 0;
+        return;
+    }
+    if (win->orig_depth == 0) {
+        const TcStoredRule *wr = &run->program.rule[win->rule];
+        if (uses_sort_scheme(run->terms, wr)) {
+            run->initial_formed_ok = false;
+            run->last_root_sort = 0;
+            return;
+        }
+        if (wr->target_sort && wr->target_sort != wr->sort) {
+            if (tc_ground(run->terms, wr->target_sort) &&
+                !tc_has_binding(run->terms, wr->target_sort)) {
+                run->last_root_sort = run->typed_rewrites ? wr->target_sort : 0;
+            } else {
+                run->initial_formed_ok = false;
+                run->last_root_sort = 0;
+            }
+            return;
+        }
+        if (wr->sort && !wr->target_sort) {
+            run->initial_formed_ok = false;
+            run->last_root_sort = 0;
+            return;
+        }
+    }
+}
+
+TcZipperRun *tc_zipper_run_new(TcTerms *terms, const ProgramView *program,
+                               const TcInterpretation *how) {
+    if (!terms || !program || !how) return NULL;
+    TcZipperRun *run = calloc(1, sizeof(*run));
+    if (!run) return NULL;
+    run->terms = terms;
+    run->program = *program;
+    run->how = *how;
+    run->collections = terms->collections;
+    run->typed_rewrites = tc_typed_rewrites(program);
+    if (program->rules > 0) {
+        run->rule_mini = calloc(program->rules, sizeof(*run->rule_mini));
+        if (!run->rule_mini) { free(run); return NULL; }
+        run->rule_mini_count = program->rules;
+    }
+    run->reader = (TcTermReader){terms->readers, z_run_collected};
+    terms->readers = &run->reader;
+    return run;
+}
+
+void tc_zipper_run_free(TcZipperRun *run) {
+    if (!run) return;
+    TcTermReader **at = &run->terms->readers;
+    while (*at && *at != &run->reader) at = &(*at)->next;
+    if (*at == &run->reader) *at = run->reader.next;
+    z_clear_bag_cache(run);
+    free(run->bag_table);
+    z_clear_subtree_cache(run);
+    free(run->sub_table);
+    z_clear_spine_deltas(run);
+    free(run->spine_deltas);
+    free_carrier_plans(&run->owned_left);
+    free(run->rule_matches_unit);
+    free(run->rule_mini);
+    tc_binder_free(run->binder);
+    z_arena_free(&run->best_arena);
+    z_arena_free(&run->cand_arena);
+    z_arena_free(&run->rot_arena);
+    free(run->rot_moves);
+    free(run->rot_order);
+    free(run->dfs_frames);
+    free(run->dfs_sels);
+    free(run->lift_work);
+    free(run);
+}
+
+TcDecision tc_zipper_run_step(TcZipperRun *run, TcTerm subject, TcSpelling subject_spelling,
+                              bool rotating, uint64_t pick_turn, uint64_t *remaining,
+                              bool *fallback, size_t *step_count,
+                              TcTerm *winner, TcSpelling *winner_spelling) {
+    if (fallback) *fallback = false;
+    if (step_count) *step_count = 0;
+    if (winner) *winner = 0;
+    if (winner_spelling) *winner_spelling = 0;
+    if (!run || !remaining || !fallback || !step_count || !winner || !winner_spelling)
+        return TC_DECIDED_DECLINED;
+    if (run->collections != run->terms->collections) {
+        z_run_clear_term_caches(run);
+        run->collections = run->terms->collections;
+    }
+    if (!subject || !tc_ground(run->terms, subject)) {
+        *fallback = true;
+        return TC_DECIDED_DECLINED;
+    }
+    TcDecision ust = z_ensure_unit_checks(run, remaining);
+    if (ust != TC_DECIDED_ADMITTED) return ust;
+    /* Subject-reduction formation guard: full tc_formed_at on initial q_0 once! */
+    TcTerm sort = 0;
+    if (run->initial_formed_ok && subject == run->last_root) {
+        sort = run->last_root_sort;
+    } else {
+        if (!*remaining) return TC_DECIDED_INTERRUPTED;
+        TcTerm declared = tc_formation_sort(run->terms, &run->program, subject, NULL, 0, remaining);
+        if (!declared && !*remaining) return TC_DECIDED_INTERRUPTED;
+        if (!declared && tc_passive_atom(run->terms, &run->program, subject)) {
+            return TC_DECIDED_DECLINED;
+        }
+        sort = run->typed_rewrites ? declared : 0;
+        if (sort) {
+            TcDecision fst = tc_formed_at(run->terms, &run->program, subject, sort, remaining);
+            if (fst == TC_DECIDED_DECLINED) {
+                *fallback = true;
+                return TC_DECIDED_DECLINED;
+            }
+            if (fst != TC_DECIDED_ADMITTED) return fst;
+        }
+        run->initial_formed_ok = true;
+        run->last_root = subject;
+        run->last_root_sort = sort;
+    }
+    TcSpelling root_sp = run->terms->spelling
+        ? (subject_spelling ? subject_spelling : tc_spelling(run->terms, subject))
+        : 0;
+    run->step_rotating = rotating;
+    run->step_fallback = false;
+    run->step_oom = false;
+    run->step_interrupted = false;
+    run->cur_subject = subject;
+    run->cur_subject_sp = root_sp;
+    run->cur_root_sort = sort;
+    run->has_best = false;
+    z_arena_reset(&run->best_arena);
+    z_arena_reset(&run->cand_arena);
+    z_arena_reset(&run->rot_arena);
+    run->rot_count = 0;
+    run->scope_depth = 0;
+    run->open_scope_count = 0;
+    run->scope_hash = z_hash_scope(NULL, 0);
+    TcDecision st = z_visit_node(run, subject, sort, 0, false, NULL, NULL, remaining);
+    if (run->step_oom || st == TC_DECIDED_NO_MEMORY || run->terms->failed)
+        return TC_DECIDED_NO_MEMORY;
+    if (run->step_interrupted || st == TC_DECIDED_INTERRUPTED) return TC_DECIDED_INTERRUPTED;
+    if (run->step_fallback) {
+        *fallback = true;
+        return TC_DECIDED_DECLINED;
+    }
+    if (!rotating) {
+        if (!run->has_best) return TC_DECIDED_DECLINED; /* quiescent */
+        TcDecision mst = z_materialize_winner(run, &run->best_arena, &run->best_move,
+                                              subject, root_sp, winner, winner_spelling, remaining);
+        if (mst == TC_DECIDED_DECLINED && run->step_fallback) {
+            *fallback = true;
+            *winner = 0;
+            *winner_spelling = 0;
+            return TC_DECIDED_DECLINED;
+        }
+        if (mst != TC_DECIDED_ADMITTED) {
+            *winner = 0;
+            *winner_spelling = 0;
+            return mst;
+        }
+        *step_count = 1;
+        z_update_root_after_step(run, &run->best_move, *winner);
+        return TC_DECIDED_ADMITTED;
+    }
+    if (!run->rot_count) return TC_DECIDED_DECLINED; /* quiescent */
+    size_t uniq = 0;
+    if (!z_rot_sort_and_dedup(run, &uniq)) return TC_DECIDED_NO_MEMORY;
+    if (!uniq) return TC_DECIDED_DECLINED;
+    size_t pick = (size_t)(pick_turn % uniq);
+    const TcZipperMove *chosen = &run->rot_moves[run->rot_order[pick]];
+    TcDecision mst = z_materialize_winner(run, &run->rot_arena, chosen,
+                                          subject, root_sp, winner, winner_spelling, remaining);
+    if (mst == TC_DECIDED_DECLINED && run->step_fallback) {
+        *fallback = true;
+        *winner = 0;
+        *winner_spelling = 0;
+        return TC_DECIDED_DECLINED;
+    }
+    if (mst != TC_DECIDED_ADMITTED) {
+        *winner = 0;
+        *winner_spelling = 0;
+        return mst;
+    }
+    *step_count = uniq;
+    z_update_root_after_step(run, chosen, *winner);
+    return TC_DECIDED_ADMITTED;
 }

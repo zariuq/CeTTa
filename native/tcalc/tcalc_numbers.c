@@ -284,6 +284,39 @@ uint32_t tc_numbers_at(const TcNumbers *t, TcNumberSet set, uint32_t rank) {
   return n->prefix * 64 + tc_low_bit(bits);
 }
 
+uint64_t tc_numbers_end(const TcNumbers *t, TcNumberSet set) {
+  const numbers_node *n = &t->node[set];
+  while (n->bit) n = &t->node[n->as.side[1]];
+  uint64_t bits = n->as.bits, end = (uint64_t)n->prefix * 64;
+  for (unsigned step = 32; step; step /= 2)
+    if (bits >> step) {
+      bits >>= step;
+      end += step;
+    }
+  return end + bits;
+}
+
+void tc_numbers_put(const TcNumbers *t, TcNumberSet set, uint64_t *words) {
+  const numbers_node *n = &t->node[set];
+  for (; n->bit; n = &t->node[n->as.side[1]]) tc_numbers_put(t, n->as.side[0], words);
+  if (n->as.bits) words[n->prefix] |= n->as.bits;
+}
+
+bool tc_numbers_covered(const TcNumbers *t, TcNumberSet set, const uint64_t *words, uint32_t *missing) {
+  const numbers_node *n = &t->node[set];
+  for (; n->bit; n = &t->node[n->as.side[1]])
+    if (!tc_numbers_covered(t, n->as.side[0], words, missing)) return false;
+  uint64_t bits = n->as.bits ? n->as.bits & ~words[n->prefix] : 0;
+  if (bits) *missing = n->prefix * 64 + tc_low_bit(bits);
+  return !bits;
+}
+
+TcNumberSet tc_numbers_from(TcNumbers *t, const uint64_t *words, size_t count) {
+  TcNumberSet set = 0;
+  for (size_t i = 0; i < count; ++i) set = combined(t, UNION, set, leaf(t, (uint32_t)i, words[i]));
+  return set;
+}
+
 TcNumbersWalk tc_numbers_walk(TcNumberSet set) {
   TcNumbersWalk walk;
   walk.left[0] = set;

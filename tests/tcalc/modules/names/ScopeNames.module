@@ -4,7 +4,7 @@ Module ScopeNames {
     Types { Name; Term; }
     Terms {
       "Ok" . |- "ok" : Term;
-      "A" . |- "a" : Term;
+      "A" . |- "A" : Term;
       "Var" . n:Name |- "var" n : Term;
       "Pair" . u:Term, v:Term |- "pair" u v : Term;
       "Lam" . ^x.p:[Name -> Term] |- "lam" p : Term;

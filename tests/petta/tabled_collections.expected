@@ -1,0 +1,12 @@
+true
+true
+((zero))
+(zero)
+(((zero)))
+true
+true
+(yes)
+(no)
+true
+((yes) () (yes) ())
+(() (yes) () (yes))

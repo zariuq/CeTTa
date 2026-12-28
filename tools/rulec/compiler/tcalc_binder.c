@@ -990,7 +990,7 @@ static void read_binder_bindings(BProg *P, const char *p, const char *source_nam
             VEC_PUSH(P->cols, P->ncols, P->ccap, cl);
         } else if (sx_head(x, "closure") && x->n == 4) {
             BClosure cl = {
-                xstrdup(sx_atom(x->v[1], "rule")),
+                xstrdup(sx_atom(x->v[1], "transform")),
                 xstrdup(sx_atom(x->v[2], "edge_pred")),
                 xstrdup(sx_atom(x->v[3], "dst_rel"))
             };
@@ -1015,7 +1015,7 @@ static void read_binder_bindings(BProg *P, const char *p, const char *source_nam
             char *nm = xstrdup(sx_atom(x->v[1], "pred"));
             VEC_PUSH(P->ignored_makes, P->nign, P->igncap, nm);
         } else if (sx_head(x, "ignore-rule") && x->n == 2) {
-            char *nm = xstrdup(sx_atom(x->v[1], "rule"));
+            char *nm = xstrdup(sx_atom(x->v[1], "transform"));
             VEC_PUSH(P->ignored_rules, P->nignr, P->ignrcap, nm);
         } else {
             die("tcalc-binder: unknown binding entry in %s", source_name);
@@ -3574,14 +3574,14 @@ static void read_binder_forms(BProg *P, const char *p, const char *source_name) 
     for (;;) {
         Sx *x = tb_sx_read(&p);
         if (!x) break;
-        if (sx_head(x, "tcalc") || sx_head(x, "store") || sx_head(x, "step")) continue;
+        if (sx_head(x, "tcalc") || sx_head(x, "space") || sx_head(x, "step")) continue;
         if (sx_head(x, "native-binder")) {
             if (x->n != 2) die("tcalc-binder: malformed native-binder");
             free(P->binder_name);
             P->binder_name = xstrdup(sx_atom(x->v[1], "binder"));
             continue;
         }
-        if (!sx_head(x, "rule")) {
+        if (!sx_head(x, "transform")) {
             if (x->k != SX_LIST || x->n < 1 || x->v[0]->k != SX_SYM)
                 die("tcalc-binder: malformed initial atom in %s", source_name);
             /* Pre-register symbols inside ground initial facts. */
@@ -3596,7 +3596,7 @@ static void read_binder_forms(BProg *P, const char *p, const char *source_name) 
         }
         if (x->n < 4) die("tcalc-binder: malformed rule in %s", source_name);
         BRule r = {0};
-        r.label = xstrdup(sx_atom(x->v[1], "rule label"));
+        r.label = xstrdup(sx_atom(x->v[1], "transform label"));
         int tcap = 0, rcap = 0, ccap = 0, acap = 0, mcap = 0;
         for (int i = 2; i < x->n; i++) {
             Sx *cl = x->v[i];

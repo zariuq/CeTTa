@@ -215,6 +215,10 @@ CASES = [
      "!(let $n (/ 0.0 0.0) "
      "(let $s (new-state $n) (== (foo $s) (foo $s))))\n",
      "[False]\n[NaN]\n[False]\n", False),
+    ("unrelated-open-state", "!(bind! &other (new-state (open $x)))\n"
+     "!(let $n (/ 0.0 0.0) (let $s (new-state $n) (== $s $s)))\n"
+     "!(let $n (/ 0.0 0.0) (let $s (new-state $n) (get-state $s)))\n",
+     "[()]\n[False]\n[NaN]\n", False),
     ("state-alternatives", "!(bind! &cell (new-state 0))\n"
      "(= (refs) &cell)\n(= (refs) &cell)\n"
      "(= (values) 1)\n(= (values) 2)\n(= (values) 2)\n"
@@ -423,15 +427,15 @@ CASES.extend([
         True,
     ),
     (
-        'native-state-payload-stays-syntax',
-        '(= (state-syntax) (new-state (+ 1 2)))\n'
-        '(= (state-error-syntax) (new-state (+ 1 "S")))\n'
-        '(= (state-nested-syntax) (new-state (new-state 7)))\n'
-        '!(get-state (state-syntax))\n'
-        '!(let $drop (state-error-syntax) done)\n'
-        '!(get-state (state-nested-syntax))\n',
-        '[(+ 1 2)]\n[done]\n[(new-state 7)]\n',
-        True,
+        'native-state-payload-is-evaluated',
+        '(= (state-sum) (new-state (+ 1 2)))\n'
+        '(= (state-nested) (new-state (new-state 7)))\n'
+        '(= (state-error) (new-state (+ 1 "S")))\n'
+        '!(get-state (state-sum))\n'
+        '!(get-state (state-nested))\n'
+        '!(let $drop (state-error) done)\n',
+        '[3]\n[(State 7)]\n[(Error (+ 1 "S") (BadArgType 2 Number String))]\n',
+        False,
     ),
     (
         'native-state-reread-completes-once',
@@ -495,10 +499,10 @@ CASES.extend([
     (
         'native-state-payload-resource-barrier',
         '(= (state-payload-effect)\n'
-        ' (let $drop (new-state (add-atom &self (not-executed 7))) done))\n'
+        ' (let $drop (new-state (add-atom &self (executed 7))) done))\n'
         '!(state-payload-effect)\n'
-        '!(match &self (not-executed $x) $x)\n!(+ 20 22)\n',
-        '[done]\n[42]\n',
+        '!(match &self (executed $x) $x)\n!(+ 20 22)\n',
+        '[done]\n[7]\n[42]\n',
         False,
     ),
     (
@@ -552,7 +556,11 @@ CASES.extend([
     ('completed-constructor-after-child-reduction', '(= (make) (Box (+ 1 2)))\n!(let $value (make) (let $write (add-atom &self (= (Box 3) 9)) $value))\n', '[(Box 3)]\n', False),
     ('completed-constructor-call-remains-computation', '(= (Box $n) (+ $n 1))\n(= (make) (Box 1))\n!(make)\n', '[2]\n', False),
     ('raw-collection-return-still-computes', '(= (raw-group) (collapse (superpose (Box 1))))\n!(let $value (raw-group) (let $write (add-atom &self (= (Box 1) 9)) $value))\n', '[9]\n', True),
-    ('raw-state-return-stays-syntax', '(= (stored-code) (new-state (+ 1 2)))\n!(get-state (stored-code))\n', '[(+ 1 2)]\n', True),
+    # A call inside new-state needs canonical argument evaluation. With
+    # a bound value the shared machine itself must preserve that value.
+    ('state-return-holds-computed-value', '(= (stored-code $x) (new-state $x))\n!(get-state (stored-code (+ 1 2)))\n', '[3]\n', True),
+    ('state-return-after-rule', '(= (stored-code) (new-state (Box 3)))\n!(let $s (stored-code) (let $write (add-atom &self (= (Box 3) 9)) (get-state $s)))\n', '[(Box 3)]\n', True),
+    ('native-state-inline-operand', '(= (stored-code) (new-state (+ 1 2)))\n!(get-state (stored-code))\n', '[3]\n', False),
     ('mixed-completion-keeps-canonical-prefix', '(= (mixed $which) (let $write (add-atom &self (completed-prefix $which)) (case $which ((left (Box 1)) (right (collapse (superpose (Box 1))))))))\n!(let $value (mixed left) (let $write (add-atom &self (= (Box 1) 9)) $value))\n!(match &self (completed-prefix $which) $which)\n', '[(Box 1)]\n[left]\n', False),
     ('case-completed-constructor-survives-rule', '(= (choose-box $which) (case $which ((left (Box 1)) (right (Box 2)))))\n!(let $value (choose-box left) (let $write (add-atom &self (= (Box 1) 9)) $value))\n', '[(Box 1)]\n', True),
 ])
@@ -574,6 +582,8 @@ NATIVE_CONSTRUCTOR_BARRIERS = {
     'native-state-type-barrier',
     'native-state-fresh-variable-barrier',
     'native-state-payload-resource-barrier',
+    'native-state-payload-is-evaluated',
+    'native-state-inline-operand',
     'native-state-write-computed-value-barrier',
     'native-state-write-computed-reference-barrier',
     'native-state-write-nondeterminism-barrier',
@@ -582,12 +592,10 @@ NATIVE_CONSTRUCTOR_BARRIERS = {
 }
 
 # Complete host counts detect constructor/write contraction, duplication and
-# replay. The error-prefix fixture also includes one native add-atom call;
-# the syntax fixture includes an inert, unexecuted nested constructor.
+# replay. The error-prefix fixture also includes one native add-atom call.
 NATIVE_STATE_HOST_CALLS = {
     'native-state-drop-loop': 32,
     'native-state-retained-alias': 34,
-    'native-state-payload-stays-syntax': 3,
     'native-state-reread-completes-once': 1,
     'native-state-duplicates': 3,
     'native-state-definition-invalidation': 1,
@@ -837,10 +845,12 @@ COMPLETED_RETURN_CONTROLS = {
     'completed-constructor-after-child-reduction',
     'completed-constructor-call-remains-computation',
     'raw-collection-return-still-computes',
-    'raw-state-return-stays-syntax',
+    'state-return-holds-computed-value',
+    'state-return-after-rule',
 }
 HEAD_AUTHORITY_CASES.extend((name, source, expected)
-    for name, source, expected, _ in CASES if name in COMPLETED_RETURN_CONTROLS)
+    for name, source, expected, _ in CASES
+    if name in COMPLETED_RETURN_CONTROLS or name == 'native-state-inline-operand')
 
 def main():
     parser = argparse.ArgumentParser()

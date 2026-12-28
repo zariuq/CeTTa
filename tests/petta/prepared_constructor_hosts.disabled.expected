@@ -1,0 +1,8 @@
+true
+(process_metta_string "(+ 1 2)")
+(tabled (constructor-host-pending 1))
+(import_prolog_function process_metta_string)
+(process_metta_string "(= (constructor-host-added) 31)")
+(constructor-host-added)
+true
+true

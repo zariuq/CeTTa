@@ -98,6 +98,18 @@ class SuiteReadinessTests(unittest.TestCase):
         for gate in ("test-same", "test-dry", "test-kept", "test-a"):
             self.assertEqual(runner.stats_runs(database, stats, gate), [], gate)
 
+    def test_mixed_prime_aggregate(self):
+        with (self.root / "Makefile").open("a") as out:
+            out.write("""
+prime-build/%: ; @$(MAKE) -s ENABLE_LANG_PRIME=1 $*
+test-mixed: prime-build/test-reader test-digest
+test-with-file: prime-build/test-reader test-digest lib/table
+""")
+        database = runner.make_database(self.root)
+        self.assertEqual(
+            runner.expand_aggregates(["test-mixed", "test-with-file"], database),
+            ["prime-build/test-reader", "test-digest", "test-with-file"])
+
     def test_prime_gates_of_a_build_without_prime(self):
         import cetta_suite_scope as scope
         with (self.root / "Makefile").open("a") as out:

@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 
@@ -74,7 +75,10 @@ def main():
     binary, work = args.cetta.resolve(strict=True), args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     # Compare each executable with its own checkout, including the public ./cetta.
-    root = binary.parent.parent if binary.parent.name == "runtime" else binary.parent
+    engine = binary
+    if binary == Path(__file__).resolve().with_name("he_engine.py"):
+        engine = Path(os.environ["CETTA_ENGINE"]).resolve(strict=True)
+    root = engine.parent.parent if engine.parent.name == "runtime" else engine.parent
     lib = (root / "lib/tcalc_gslt_ind.metta").resolve(strict=True)
     opening = f'!(import! &self {json.dumps(str(lib))})\n'
 

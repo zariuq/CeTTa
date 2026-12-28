@@ -12,9 +12,9 @@
 (: cd (-> C D))
 (: Deduction (-> (-> $p $q) (-> (-> $q $r) (-> $p $r))))
 
-(rule apply
+(transform apply
   (read (: $f (-> $a $b)) (: $x $a))
   (make (: ($f $x) $b)))
 
 (step one)
-(store set)
+(space set)

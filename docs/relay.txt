@@ -154,6 +154,21 @@ The first two queries yield 49 and 42. The last has three answer
 occurrences. An unrecognized head may remain as a term. An empty
 enumeration is not evidence that a proposition is false.
 
+    !(amb (+ 1 2) 5)
+    !(superpose ((+ 1 2) 5))
+    !(emit ((+ 1 2) 5))
+    !(let $xs (quote ((+ 1 2) 5)) (superpose $xs))
+
+The first two run written alternatives and give 3 and 5. The last two
+emit values, (+ 1 2) and 5. Use amb for computations, emit for a
+literal tuple of data, and reflect to reopen a computed sequence or
+answer bag with its bindings. For a literal application-shaped tuple,
+superpose uses the same branches as amb. Variables and quoted tuples
+supply data. A producer such as (reify ...) is evaluated before its
+results are opened. For an unambiguous choice of computations use amb:
+a tuple whose head is itself a special form can denote a producer.
+No alternative is obtained by running the contents of a received list.
+
 $variables are schematic. A named object variable in (fn x body) or
 (fn x Domain body) has lexical scope. In (Pi x A B) and (Sigma x A B),
 x is bound in B, not A. Internal Lam and idx forms are scoped terms,
@@ -254,6 +269,22 @@ fields can nest through dependent pairs, including a pair's second
 component whose index depends on the first. A function input must be
 free of the family. This is not a mutual inductive package. A report
 with a field inside an unknown type former may remain residual.
+The limit_fan.metta example uses the recursive hypotheses at all
+natural positions of one constructor, observing one position at a time.
+
+For literal indices, import sketch and use
+
+    !(sketch:indices &m 16 (quote (Vec Bool 3)))
+
+with a frozen mathematical module &m. This elaborates the closed
+family application, substituting earlier arguments into later domains.
+Only a domain that reads as Nat licenses a nonnegative integer literal.
+The allowance bounds the number of inserted successors. NeedsExpansion
+reports a shortfall; Needs gives the position and type of a missing
+argument. The receiver checks the expanded application as a type.
+This changes neither raw quotation nor ordinary numerical expressions.
+See examples/relay/natural_indices.metta.
+
 Two scoped extensions live outside the checker. level:instance in
 module level builds a fresh mathematical module with the explicit
 sort levels displaced by a nonnegative amount. It checks both the
@@ -856,6 +887,43 @@ at a wider carrier without inserting a term. The independent theory
 does not have this additional subtyping rule. It rechecks Refl at
 the new carrier but needs the explicit action on a variable.
 
+    ./cetta --quiet --lang relay examples/relay/explicit_paths.metta
+
+Import judgment and pass a frozen mathematics module from math:freeze.
+For a closed request (Has term type), judgment:expand returns the
+signature, original question, proposed term at that type, derivation
+of the elaboration and a smaller checked question. Ask judgment:explicit
+for the short Has alone. For instance:
+
+    !(import! &self judgment)
+    !(import-as! &self mathematics math)
+    !(bind! &m (math:freeze))
+    !(judgment:explicit &m (quote
+       (Has (fn p (Id (Sort 0) Nat Nat) p)
+            (Pi p (Id (Sort 0) Nat Nat) (Id (Sort 1) Nat Nat)))) 500000)
+
+The inserted action is J. Substituting reflexivity computes to
+reflexivity. An uninstantiated action need not be convertible to the
+input term. The detailed operation can give two routes at the same
+normal form. The short operation projects to distinct displayed terms;
+it does not assert proof irrelevance or forget the evidence in expand.
+The article proves the explicit elaboration, not the native normalization.
+
+ExplicitPaths shares the Dependent typing rules except for implicit
+inclusion of identity evidence. It admits reintroduction of Refl and
+checks generated actions at the target. It can insert at a result, in
+a dependent pair, under a lambda, at an annotation and in an application.
+The second projection must use the translated first projection. A proof
+about a moved endpoint needs an action on that proof too. The two
+projections in the example exercise this case.
+
+These are rules for the authored syntax, not a translation of arbitrary
+native definitions. They do not search all conversions or normalize
+arbitrary motives before planning a repair. NotDerived is relative to
+those rules; Pending is not a rejection. Each call to the theory service
+uses the requested budget. Check a proposed article at the full
+elaborate question, never by its tag.
+
     PYTHONPATH=python python3 -B tests/relay/check_lean_paths.py --lean-project PROJECT
 
 BadShape, Conflict and UnknownName distinguish malformed structure,
@@ -981,6 +1049,198 @@ The benchmark includes setup and proof review:
 Retaining work
 --------------
 
+If a Relay directive suspends, the ordinary reader shows the answers
+already returned and continues with subsequent directives. The diagnostic
+on stderr marks the observation incomplete. A batch exits with status 1
+in this case. --count-only omits that directive's unfinished count. The
+REPL can accept further input. Neither driver guesses missing values;
+retain a search explicitly to resume it. A nested count still waits for
+its own complete bag.
+
+    !(let* (($h (search (amb one (let 3 (+ $x 1) $x))))
+            ($first (take $h 8))
+            ($view (work:obligations $h))
+            ($n (work:input $h $x 2)))
+       (Result $first $view $n (take $h 8)))
+
+The first page contains one and is waiting. The view shows a Conditional
+candidate with the test (Matches 3 (+ $x 1)). The last page contains 2
+alone. Supply 4 instead and the last page is complete with no new answer.
+Variables in the view are fresh per alternative. Using one as the input
+key does not resume the search. Use the original variable and the owner.
+There are two conditional forms: a final closed let pattern returning a
+variable, and a root match whose template waits on contextual equations.
+The latter shows (Conditional template (Equations ((left right) ...))).
+A variable shared by template and equations stays shared in the copy.
+Each pair is kept under its binders; for example F(x,x) = x does not
+give permission to choose either projection. Needs shows a wake condition,
+not a result; Equations alone shows outstanding unification without an
+answer template. Live, isolated and internal work can be protected.
+An empty list of waits does not imply completion: runnable work may remain.
+
+What happens after the missing value arrives?
+
+    !(let* (($h (search (+ 1 (let 3 (+ $x 1) $x))))
+            ($_ (take $h 8)) ($v (work:obligations $h)))
+        $v)
+
+    ((Residual (Needs (+ $slot0 1))
+        (Then (Bind 3 $slot0) (Apply + (1) ())) (Given)))
+
+The display omits fresh variable suffixes. Read Then from left to right.
+The reply to the inner addition must match 3. If it does, return the
+original input to the outer addition. In Apply, the values to the left
+of the hole have already been computed. On the right is unentered code.
+Test holds both alternatives. Reflect opens a sequence or answer space;
+it does not run code found there. Check, Count and IsEmpty are checks
+or observations still to be made. For a suspended contextual match,
+Equations and the first Yield share the same variables.
+
+Given pairs a local slot with the value it already holds. In
+examples/relay/unfinished_thoughts.metta the value (fire) and the call
+(fire) occur side by side. Only the call runs. Equal values need not
+be the same slot. A nested binder can shadow an earlier one.
+
+Remember names the local cell that will store the incoming answer.
+Direct references to that same pending cell use the same name, even
+through a second variable. This is a binder in the description, not a
+cell you can force. Other private cells in the environment stay protected.
+
+Residual is a description, not a result, a checkpoint or a program to
+eval. Use the original work handle to continue. Only a supported stack
+is shown in full. An unrepresented frame (e.g. custom argument order)
+leaves just the wake condition; private work and
+captured handles can return Protected.
+
+One reply and a joint refinement are different operations. work:input
+delivers to the current subscribers; the first delivery may dequeue a
+branch. To constrain the remaining search by several facts together:
+
+    !(let* (($h (search (amb done (+ $x $y) (+ $x $y))))
+            ($first (take $h 8))
+            ($change (work:refine $h (quote (($x 1) ($y 2))))))
+       (Result $first $change (take $h 8)))
+
+    (Result (Page (done) waiting) (Refined 2 0 0) (Page (3 3) complete))
+
+Refined counts branches scheduled to continue, still suspended, and
+rejected by the conjunction, in that order. These are not answer counts.
+Pull the next page before telling more: even a rejection can make a
+fallback runnable. A fact for an unrequested input is remembered without
+rushing a suspended reader. Earlier pages are not retracted or repeated.
+The packet restricts existing alternatives; it cannot restore pruned ones.
+
+Use the owner of a read-only search at a waiting cut with no undelivered
+answers. A runnable or finished search says not-waiting. Live, isolated,
+provider or closing states can say protected. A packet is a
+nonempty sequence of (variable closed-data) pairs, one per original slot.
+Malformed pairs, open terms and handles give invalid-input; a foreign
+key gives outside-scope; a repeated key gives duplicate-input. None of
+these installs even a prefix. In contrast, two different variables
+may already be equal in one alternative: incompatible values reject
+that alternative. See examples/relay/joint_refinement.metta.
+
+While a count, collapse or reify is still waiting, completed private
+rows are not published results. work:refine restricts their bindings
+as well as the callers and suspended branches. If two rows return yes
+under x=1 and x=2 respectively, telling x=1 retains only the first.
+The receipt counts suspended branches, not these private rows. Ruling
+out the last child can leave a count of zero. Ruling out the parent
+removes the count itself. If a new equation on a private result cannot
+be resolved, the packet is refused as protected. A previously observed
+aggregate is not recomputed. The operation restricts a waiting search;
+it does not assert that re-executing every earlier choice is equivalent.
+
+In examples/relay/shared_sensor.metta a producer may reply Retry before
+succeeding. One delayed sensor read twice gives correlated observations.
+Two allocations allow independent ones. Retry is an application reply,
+not an instruction to swallow errors. The search over possible retry
+lengths returns successive pages with more work, while a single always
+retrying policy pauses without an answer. The last query refines both
+stored hypotheses and a still-sleeping sensor under an unfinished count.
+
+For typed request programs, import open. open:run takes a partial table
+of (question reply) pairs and a quoted effects:Program. At a requested
+key conflicting replies are refused and replies are checked at the
+dependent reply type. open:view shows the question, its expected type
+and earlier reads. open:resume takes an updated table and one Pending
+row, rechecks its reads and runs the residual program. Use a fixed
+signature and normal keys. Rows are data for pure simulation, not
+authenticated evidence that an earlier computation took place. They
+carry no permission to act. See examples/relay/unfinished.metta.
+
+The corresponding higher-order request rules in
+langdef/definitions/Relay.module have explicit failure, choice, return
+and waiting leaves. The RequestTables interpretation uses natural
+questions and replies. The judgment revisit checks a claimed frontier
+against the original program, then checks the reads again in the new
+table. A failed branch also retains its reads. The table version refuses
+conflicting replies at the same key; conflict is not a missing key.
+
+DemandPolicies extends the same judgments. Forcing a nested operand runs
+it to a frontier; deliver feeds its answers to the client and puts that
+client under any waiting reply binder. It does not need a case for each
+kind of producer. repeats(client,value) witnesses a path demanding again
+after this first reply; two separate arms demanding once do not qualify.
+Sampling and Sharing differ at just one rule, the default for Consult.
+The test-relay-open target compiles both and supplies the images to
+examples/relay/guest_revision.metta. The example replays a proof, checks
+its old conclusion anew, then asks what happens when the guest wakes.
+A proof of a wait can survive without its two futures agreeing.
+
+    ./cetta --quiet --lang relay examples/relay/where_to_resume.metta
+
+The theory module installs RequestReplay from the same Relay.module.
+Inside runs a producer with a stack of BindFrame continuations ending
+in Here. A suspended question keeps the stack below its reply binder.
+Guard compares two data; a mismatch fails without reading its body.
+
+    !(import! &self theory)
+    !(theory:infer RequestReplay
+        (quote (review (Bind zero zero EmptyTable)
+                       (Return zero)
+                       (BindFrame (fn x (AskFor zero (fn b (Return x)))) Here)
+                       EmptyTable)) 60000)
+
+The last field of the inferred judgment is RedoConsumer. The value
+zero is still available, but its consumer used a deleted reply.
+RedoSource means the producer itself lost a read. Reusable means
+all reads still hold, even those on failed paths. A waiting leaf
+has not yet used the outstanding reply. Conflicting assignments
+are not a table; NotDerived and Pending are not replay decisions.
+These are judgments about the request language, not certification
+or authorization of a live VM task.
+
+Module fd projects a finite table of distinct-valued rows onto one
+zero-based question. Apart requires an injective selection; Free drops
+that condition. Decided requires a solution. fd:hall finds the pool
+reserved by a supplied group; fd:refine rechecks it against the current
+domains before pruning. Narrowed is not a proof of feasibility.
+See examples/relay/chairs.metta.
+In chair_request.metta a determined answer supplies the index of the
+next request. Removing Apart leaves that value possible but no longer
+determined, so the prior read cannot be reused. A proof at the right
+index checks the second reply, not the solver's decision.
+
+Sequence operations require an explicit order on answer bags. Use
+(serialize canonical (collapse ...)) for orderable answers, or
+(answers:values (collapse ...)) for closed plain values. Whole-sequence
+map, filter, fold, cons, decons, union, sorting and set operations reject
+projections that would forget substitutions. Use reflect for
+binding-sensitive alternatives.
+
+RequestTables extends to DemandPolicies in the same GSLT. Use takes
+a policy, a request-language operand, and a client which may finish,
+branch or demand a value. ByName evaluates the operand for every
+demand, ByNeed shares the first result on that path, and Eager
+evaluates before entering the client. A wait during evaluation
+preserves the policy under the reply binder.
+
+Run make test-relay-open for the driver and request-theory examples.
+With a built MeTTapedia Lean project (including relayTheoryCheck), run
+make test-relay-lean RELAY_LEAN_ROOT=PROJECT for all external comparisons,
+or add RELAY_COMPARISONS="typing induction" to select drivers.
+
     !(bind! &frontier (search (amb a b b c)))
     !(take &frontier 1)
     !(take &frontier 10)
@@ -998,6 +1258,14 @@ unrelated home edit can invalidate a search. Use module:search for an
 immutable theory. Work is moved by work:transfer, stopped by
 work:cancel, and forked only at exposed read-only cuts. A quota or a
 cancelled search cannot be turned into a negative proof.
+
+    (= (zeros) (amb (amb) (zeros)))
+    !(let* (($h (search (amb (zeros) 42))) ($a (take $h 1 80)))
+       (Pair $a (take $h 1 80)))
+
+The first page contains 42 and says more: there is work, not a promise
+of another answer. The next page is empty and paused. Its unproductive
+branch has not been exhausted. Compare (amb), which has no branches.
 
     ./cetta --lang relay examples/relay/retained_readings.metta
 
@@ -1024,7 +1292,11 @@ read if it has another head or another number of fields, whatever it
 contains, or if it is flat and ground and has another value where the
 read had one. An atom that shows its head only when it is opened, such
 as (ctx ...), can meet every read. A repeated variable can be treated as
-a wildcard, so some harmless edits are refused. A full enumeration, an
+a wildcard, so some harmless edits are refused. For a non-flat pattern
+such as (f (fn t (ctx $F t t))) a stable outer constructor alone can
+exclude a flat ground addition with a different head or arity. Otherwise
+this coarse test refuses the edit. It never uses the unresolved function
+as an index or assumes which projection it will become. A full enumeration, an
 overlay or a Space entered as a language can also prevent revalidation.
 Removing an atom and putting back identical text cannot reconstitute the
 original prefix. Refusal does not assert that a fresh query would give a
@@ -1039,16 +1311,23 @@ A match on a bag does not promise insertion order. For example:
     !(take (search (match &self (, (edge a $y) (edge $y $z)) (via $y $z))) 8)
 
 The four ways through b give four occurrences of (via b c). A complete
-scan of the first leg lets later legs look up keys bound by that
-particular branch, in linked modules too, if the atoms with their heads
-are ground and contain no nested terms. Other atoms, such as equations,
-do not matter. The index supplies candidate positions in the current
-scan order. Matching still checks the original pattern, including
-repeated variables. A stored contextual application can open under a
-different head; that source keeps the full scan. This decision does not
-carry over to another query or extend a search across an edit.
+scan can establish that a rigid lookup is safe for later matches, even
+on their first leg. The index supplies candidate positions in scan order;
+the original pattern still checks every candidate, including repeated
+variables. A contextual application can open under a different head.
+Where the affected keys cannot be isolated the reader keeps a full scan.
+This optimization remembers eligibility, not answers. It checks the space
+identity, revision and linked dependencies and can inspect just the new
+tail of an intact prefix. This does not revalidate a retained search.
 If the choice of a first witness matters, specify an order or selection
 policy: another layout of the same bag can expose another first answer.
+
+The same eligibility test can narrow a Transform read or take in a
+plain native bag. Pure read/take/absent plans can borrow the entry
+view until their first write. A write still prepares an isolated
+successor. User evaluation during selection requires the full staging
+path. A match observes all witnesses without publishing its template;
+an ordinary transform selects a firing and publishes data.
 
 work:view reports delivered, pending and suspended counts, the queue
 discipline and work charged in this session. work:choices returns a
@@ -1057,6 +1336,15 @@ work:replace cannot edit a protected continuation. work:schedule selects
 fifo or dfs. The functions in relay.metta can score alternatives or
 control sharing: evaluate eager, evaluate name, evaluate need. Strategies
 are observable. See focus.metta and languages.metta.
+
+Ordinary calls take values. A type annotation does not select a demand
+strategy. Import with-demand from relay to set a policy once for a client
+or a group of clients. For example (with-demand need report) passes a
+local evaluator to report. Apply it to quoted code, then to a function
+whose argument is the demand. The same client can run under name or
+eager; a nested scope can override it without editing any declarations.
+This is explicit parameter passing, not a mutable ambient switch.
+See examples/relay/scoped_demand.metta.
 
 A module:search has an immutable source and no caller registry.
 work:freeze preserves pending branches and eligible argument, dispatch
@@ -1074,6 +1362,20 @@ a rule, or revoke a grant. propose prepares without publishing. preview
 is descriptive; commit requires both the original grant and a pending
 proposal. A modified world invalidates the old proposal. Reinstalling
 a rule does not resurrect revoked authority. See permission.metta.
+In before_sending.metta two jobs wait for separate inputs. Their equal
+replies arrive in reverse order. A simulated delivery, a policy edit
+and revocation leave the original slot free for one authorized action.
+
+The funded module checks reachability in a supplied environment.
+Give it a stable, single-valued successor function listing all labelled
+steps and a stable Boolean target. funded:check reads a trace, a closed
+region, bounded layers or an unfinished search against those functions.
+Only closure with no target establishes MustNot. funded:resume takes
+the current successor function, original start, target, old report and
+additional search budget. It does not infer a starting state from the
+order of a region. Use funded:check-within for depth-limited claims.
+See examples/relay/funded_race.metta for a neighbour who changes
+what can happen by lending three coins.
 
 Ordinary grants are independent of later edits to the issuer's theory.
 To require a live checked premise, use
@@ -1141,6 +1443,86 @@ fragment. Only the latter uses the stock bound and one serial witness.
 Interleaving is not simultaneous disjoint consumption. In particular,
 a loan may be returned before the next use. See rounds.metta and
 borrow.metta. Neither checker declares a pairwise test sufficient.
+
+Simultaneous participants
+-------------------------
+
+To select one firing from a common entry store, the owner can issue
+roles instead. A participant is a separate kind of grant; neither an
+ordinary Rule nor a Transform implicitly authorizes participation.
+
+    !(bind! &hall (world:new (quote ((A 1) (A 2) (B 2)))))
+    !(bind! &a (world:grant &hall (quote
+        (Participant (Team visit left right) left (Ports (seat $x))
+          (Rule (take (A $x)) (FromA $x))))))
+    !(bind! &b (world:grant &hall (quote
+        (Participant (Team visit left right) right (Ports (seat $y))
+          (Rule (take (B $y)) (FromB $y))))))
+    !(bind! &both (Together &a &b))
+    !(bind! &p (propose &both))
+    !(preview &p)
+    !(commit &both &p)
+    !(world:facts &hall)
+
+The shared seat must be 2. Preview gives
+
+    (Firing visit (left (FromA 2)) (right (FromB 2)))
+
+Commit consumes both selected copies and inserts both makes. The unused
+(A 1) survives. A preview is not a ticket. In together.metta the roles
+agree on both a channel and a function under a binder. Revocation of the
+witness blocks both effects. Reissuing the same role does not transfer
+the old ticket. An independently prepared read-only proposal may remain
+valid after another read-only commit; the same ticket cannot fire twice.
+
+Team gives a symbol and two or more distinct role symbols. Supply one
+grant per role in that order, from the same world and declaring the same
+roster. Use (Ports) for a participant with no shared names. Each entry
+is a symbol and one variable occurring in a positive pattern. Names and
+variables are unique within that list. Each port name must occur in at
+least two roles. Other variables are private, even with the same spelling.
+An individual role gives requires-team. A mismatched roster or an export
+with no partner gives wrong-team or unlinked-port. The proposal is bound
+to the particular ordered grant instances, not just the role names.
+
+Sources are an explicit (take PATTERN), (read PATTERN), (absent PATTERN)
+or a comma group of these, with positive patterns before absence tests
+within each role. They refer to this world only. One ordinary scoped
+Transform search selects a joint witness. Negative conditions inspect the
+pre-state; outputs cannot feed this same firing. Takes are distinct, and
+reads may share only untaken occurrences. Use a comma template to make
+several facts, (,) for none. As for an ordinary Rule, the explicit makes
+are disclosed on preview. No extra visibility into the store is granted.
+This operation selects one witness; it does not enumerate all witnesses
+or run parallel operating-system threads. Store edits make commit stale.
+
+    !(world:revalidate &both &p)
+
+For a Together proposal only, try the same selected occurrences at the
+new cut. A surviving selection gets revalidated, or current if the cut
+did not change. This refreshes the same ticket without spending it.
+Commit checks the stamp and permissions again. Removed input copies
+give lost-occurrence even if equal copies remain. Whole replacements
+without a survivor map start fresh identities. A blocker gives blocked;
+removing it can allow a later retry. Single-row absence checks may use
+only the new suffix. Joint guards may mix old and new and are rechecked
+in full. Revalidation requires the same program theory. It never uses a
+preview as authority or reinstalls the old whole successor.
+
+    !(import! &self relay (after-commit))
+    !(after-commit &both &p (fn receipt (Sent receipt)))
+
+Pass a function, not an already running effect. On refusal the function
+is not called. On success it receives the committed data, and a failure
+in that later computation does not undo the commit. The function can
+return zero, one or several results. See letter_and_handler.metta.
+
+For repeated simple patterns a preliminary shortage check counts possible
+occurrences for one group, reserving one survivor if any reader needs it.
+It can only rule out a firing. See benchmarks/relay/participant_stock.py
+for successful and unsuccessful fuel measurements, and run
+tests/relay/check_together.py --binary ./cetta with Python for the slot
+comparisons, suspended commits and permission controls.
 
 Modules
 -------
@@ -2143,6 +2525,83 @@ another constructor may still pass the general typing review; it
 does not acquire this interpretation. Unresolved never refutes
 the existence of another witness.
 
+Developments
+------------
+
+    ./cetta --quiet --lang relay examples/relay/developments.metta
+
+Import develop (develop). A development is a list of items, read in
+order into the Space that is given first:
+
+    !(develop &self (quote (
+      (given (A : Type))
+      (data (List (T : Type)) nil (cons T (List T)))
+      (append : List A -> List A -> List A)
+      (= (append nil $ys) $ys)
+      (= (append (cons $x $xs) $ys) (cons $x (append $xs $ys)))
+      (theorem append-assoc (xs ys zs : List A)
+        (== (append (append xs ys) zs) (append xs (append ys zs)))
+        (induction xs)))))
+
+(xs ys : T) gives several names one type. After the colon and between
+arrows an application needs no parentheses of its own. The plain forms
+(: x T) and (-> A B C) are read as well.
+
+given names variables with their types; every later item takes the ones
+that it uses as its first arguments. data declares a family with its
+constructors, and known gives the shape of one that the signature has
+already, such as Nat. A field that later fields speak of is written
+(q : Q). A function has a type and equations; one argument may be taken
+apart, and the others may change in recursive calls. (\ x BODY) is a
+function. A theorem is an equation; (induction c) names the variable to
+take apart, (induction c d) proves it for every d at once, and
+(using NAMES) lets the proof use earlier theorems.
+
+What is left out is found and written into full terms: the variables, a
+constructor's parameters, the cases of the induction and the proof of
+each case. A case is proved by computing both sides and rewriting with
+the hypotheses and the named theorems, each only where it makes a term
+smaller. The full terms are added to the Space and judged by the checker
+like any others. Accepted is its verdict, and the library is not trusted.
+
+    (nothing-changes (Left ((one (to-show (sum (one y.1) (one y.1)) (one y.1))))))
+
+says that the case of the constructor one is open, and what would have
+to be shown there; y.1 is that constructor's first argument. It does
+not say that the theorem is false. NoDefinition means that a case has no
+equation, or that a call is not on a part of the argument. The reading
+stops there. Look at a statement as it was understood with
+
+    !(type:infer (Ref append-assoc))
+
+An accepted function also runs as it was written, without types:
+
+    !(append (cons 1 (cons 2 nil)) (cons 3 nil))
+    !(let (cons 1 (cons 2 nil)) (append $a $b) (Join $a $b))
+    !(let $h (search (let (cons 1 (cons 2 nil)) (append $a $b) (Join $a $b)))
+       (take $h 3))
+
+The two inverse queries ask which lists join to the given one. Each
+gives the three splits and completes. The first returns the answers
+directly. The second keeps the search as a separate object. In a
+direct open call with a passive result, or in a read-only search,
+a closed let pattern
+can rule out a recursive constructor branch. Demand passes down the
+last field of a known inert constructor. This optimization covers a
+variable result or a constructor with variable fields and an optional
+final call to the same function on variables. It is not a general
+decision procedure for backwards execution. A function that was not
+accepted gets no equations in the Space.
+
+The names p.1, y.1, h.1, z.1 and so on, code and ?e are used for the
+binders of the full terms. Families with indices, induction on two
+arguments at once, and equations between functions are not covered.
+
+    python3 -B tests/relay/check_developments.py --binary ./cetta
+
+compares statements with types written by hand, and random equations with
+their values on small numbers.
+
 Proof sketches
 --------------
 
@@ -3034,6 +3493,456 @@ time, guaranteed physical resources, a scheduling policy or future edits.
 No live operation, data lookup, open variable or permission is inferred
 from the model.
 
+What a search has shown
+-----------------------
+
+    ./cetta --quiet --lang relay examples/relay/road_to_the_sea.metta
+    python3 -B tests/relay/check_minds.py
+
+Import reach. A map is a tuple of roads (Road FROM TO). Places are
+terms, and a road with variables is a schema: (Road (km $n) (km (s $n)))
+leads from every milestone to the next one.
+
+    !(reach:explore ROADS START GOAL BUDGET)
+
+searches in breadth and returns evidence, not a truth value:
+
+    (Path PLACE ...)        a walk to the goal
+    (Explored (At P Q) ...) every place that can be reached, the newest
+                            first, with the place from which it was
+                            entered; the goal is not among them
+    (Unfinished SEEN NEXT)  the budget ran out
+    (Unbound PLACE)         a road from here has an open end, as in
+                            (Road here (km $n)); it leads to more places
+                            than a search can list. A start or a goal
+                            with a variable gives (Unbound (START GOAL))
+
+What is no tuple of roads gives (Malformed ATOM). An unfinished search
+shows nothing about the goal; reach:resume goes on with it. If the start
+leads to an endless road, every search that does not meet the goal stays
+unfinished. There a region can show what no search can:
+
+    (Fence PATTERN ...)     the start lies in one of the patterns, every
+                            road that starts inside ends inside, and the
+                            goal is outside
+
+Explored says more than that: each of its places can really be reached,
+in the way that its entries show. A set of places with a wrong way to
+one of them is no such report, but it may still be a good Fence.
+
+    !(reach:check ROADS START GOAL REPORT)
+
+reads a report against the map given to it and believes nothing else.
+Path gives Reachable, Explored and Fence give Unreachable, Unfinished
+and Unbound give Unknown. A report that is wrong about this map, or no
+report at all, is Rejected with the reason. A region that does not show
+the absence gives (DoesNotFit REASON): a road that leaves the region,
+(Misses START), or (Contains GOAL). That is not a statement about the
+goal: another region may do. A goal with variables stands for all its
+instances: Reachable says that one of them can be reached, Unreachable
+that none can. A start with variables also stands for all its instances;
+only a region can speak about it.
+
+Explored and Fence are evidence about one map. After the map has
+changed, check them again. reach:resume also goes on from a finished
+exploration, on a map with new roads or without some of the old ones. It
+takes the report as a hint only: an entry that no road of the present
+map explains is dropped, and the search looks again wherever a road
+leads to a place that it does not know. The budget counts the places
+whose roads it follows, so a search that goes on with N more has come as
+far as one that had both budgets at once.
+
+A map can also be one that has to be asked: (Asked LOOK), where LOOK is a
+function from a place to the tuple of places to which its roads lead.
+Whoever supplies LOOK sees every look; reach:asked ROADS NOTE is such a
+map over known roads, and NOTE is told each place that is looked at. A
+search looks at no place twice; the check of a way looks at a place each
+time the way leaves it. If LOOK gives anything but a tuple, nothing is
+concluded about what lies behind. A fence speaks about all roads, so on
+such a map it is Unknown.
+
+Intentions that carry themselves out
+------------------------------------
+
+    ./cetta --quiet --lang relay examples/relay/intentions.metta
+
+An agent need not think at every step. It can say what to do about each
+thing that may be seen, and let that run:
+
+    (= (climb Clear) (Go up))
+    (= (climb Wall) (Go right))
+    !(carry-out climb garden (At (1 1) Clear))
+    [(Back (2 4) (climb Exit))]
+
+Nothing was said about an exit, so (climb Exit) stays as it is, and it
+goes back to the agent with the place. A surprise needs no line of its
+own. The agent thinks once, adds a line if the case is worth one, and the
+intention goes on from that place.
+
+The same step can be explored instead of carried out, with reach over a
+map that is asked. A path to the end shows that the intention will come
+back, with all it will do on the way. If everything that can happen has
+been seen and there is no end among it, the intention would run in a
+circle for ever:
+
+    !(returns? climb garden (At (1 1) Clear))   ; Reachable
+    !(returns? climb yard (At (1 1) Clear))     ; Unreachable
+
+That holds for the land that was explored. Where the land is not known in
+advance, only carrying it out shows what comes.
+
+What a coherent view costs
+--------------------------
+
+    ./cetta --quiet --lang relay examples/relay/minds_and_worlds.metta
+
+Import minds. There are yes/no questions 0, 1, 2, ... A view answers all
+of them. A law (Never ((Q B) ...)) forbids one combination of answers. A
+source speaks in steps, counted from 0: (Tell LAW), (TakeBack N) for the
+law of the earlier step N, or Quiet. The same law told twice stands until
+both steps are taken back, and what a later step will tell cannot be
+taken back in advance. An agent holds one definite view of the laws that
+stand; minds:standing-at STEPS lists them with their steps.
+
+    !(minds:play AGENT SOURCE ROUNDS)
+    !(minds:account PLAY)
+
+An agent is a function from the standing laws to a view. A source is a
+function from its steps so far to a function from the present view to
+the next step, so it may react to the agent. Both can be any functions
+of the program. minds:holding ORDER keeps the first lawful view of an
+order; minds:specialists M GROUPS answers each group of questions on its
+own; minds:shown VIEWS answers a question only when all lawful views
+agree on it, and otherwise says Undecided, also if no view is lawful.
+minds:contrary VIEWS waits
+until the agent has answered all questions and forbids these answers as
+long as something else is left; minds:listed LIST says a fixed list.
+
+The play records every step and every view. The account is computed from
+that record, wherever it comes from: how often the view changed, how
+often each answer changed, and whether the last view is Lawful. If not,
+it says (Breaks LAW), (Unanswered LAW) for a law about questions that the
+view does not have, or NoCompletion if the laws leave no way to answer
+its Undecided questions. A record of another form is Malformed. With the
+order minds:reflected M, answer Q changes at most 2^Q times as long as
+some view is lawful and no law is taken back. Against the contrary
+source every agent that answers M questions and ends lawful changes its
+view at least 2^M - 1 times, if the play has that many rounds. If the
+questions are asked in another order, the one in place P changes 2^P
+times; so two people who share a world share this price by who goes
+first. If only some views are possible, the least price is the length of
+the shortest walk through them, counted in changed answers.
+
+An order of the views drawn at random (minds:drawn SEED VIEWS)
+does not help there. Against a fixed list it does: if the list takes
+nothing back and leaves a lawful view, the average number of changes
+over all orders is at most 1/2 + 1/3 + ... + 1/2^M. What minds:shown has
+said changes no more, as long as some view is lawful and no law is taken
+back.
+
+minds:credence VIEWS LAWS Q counts the lawful views that answer yes to
+Q, and all lawful views; (0 0) says that the laws contradict each other.
+This keeps every possibility and decides nothing. The share can swing for
+ever while one view stays lawful.
+
+What if the source sees something of the view that is held? A glance is a
+function from the views held so far to a signal: minds:sealed shows
+nothing, (minds:glance LABEL) the label of the present view, and
+(minds:late N GLANCE) the same N rounds later.
+
+    !(minds:watched AGENT SOURCE GLANCE ROUNDS)
+
+plays the agent against a source that gets its own steps and all signals
+so far. (minds:hunter VIEWS FITS) excludes a view that fits the last
+signal; a source that sees late should be (minds:patient N SOURCE) and
+speak only after N quiet rounds, or it hunts for views that nobody holds
+any more. Whoever goes through classes of sizes N1, N2, ... one after the
+other, in a hidden order within each class, changes H(N1) + H(N2) + ... - 1
+times on average, with H(N) = 1 + 1/2 + ... + 1/N, however late the class
+is seen, and against the best source nobody does better.
+
+    !(minds:why PLAY GLANCE FITS VIEWS N)
+
+says why the view was given up at step N: which law it was, or Nothing if
+the view was still lawful, what the source had been shown, among how many
+views it could look for the held one, and among how many if it had been
+shown nothing.
+
+If more must be public, let it move with the laws. minds:refill keeps N
+slots that everybody can work out from what all know: a view stands in its
+slot as long as it is possible, and an emptied slot gets the first
+possible view that stands in none. (minds:behind VIEWS N ORDER) is a mind
+that keeps only its ORDER of the slots to itself. Against N slots over M
+views, with N at most M, a source gets 1/2 + ... + 1/N + (M - N)/N changes
+on average, and no mind whose private state has N values does better. More
+slots than views change nothing. minds:spread does
+without secrets: a group stands openly at different views, as evenly as
+can be. B members then move ceil(B/2) + ... + ceil(B/M) times altogether,
+and again no open group does better. But the source chooses who pays.
+
+All these functions try the views one by one, so time and memory grow
+at least as fast as 2^M. They are meant for small M.
+
+What each can bring about
+-------------------------
+
+    ./cetta --quiet --lang relay examples/relay/right_to_leave.metta
+
+Import bonds. An arena (Arena PEOPLE STATES ACTS NEXT) says who takes
+part, which states there are, what each can do in each state, and what
+comes of it when all act at the same time. ACTS is a function from a
+person to a function from a state to the tuple of acts, NEXT one from a
+state to a function from the acts of all to the next state.
+
+    !(bonds:forces ARENA GROUP GOAL START)
+    !(bonds:again ARENA GROUP GOAL START)
+    !(bonds:check ARENA GROUP GOAL START REPORT)
+
+GOAL is a function from states to True or False. The first asks if the
+group can bring the goal about whatever the others do. Its report is
+(Forced (At STATE RANK ACTS) ...), where the acts lower the rank until the
+goal is reached, or (Kept STATE ...), a region without the goal in which
+the others can stay whatever the group does. The second asks if the group
+can bring the goal about again and again. bonds:check reads a report
+against the arena: Can, CanAgain, Cannot, or Rejected with the reason. To
+have found no way is no evidence, and only Kept shows Cannot.
+
+(bonds:habitual ARENA GROUP HABIT) lets all others follow a habit, a
+function from a person to a function from a state to an act that the arena
+offers there (with any other act nothing comes about), and
+(bonds:least ARENA HABIT GOAL START) names a smallest group that can then
+reach the goal. The example has two houses with the same past: in one a
+single "go" ends the bond, in the other it does not. Only an allowed step
+shows the difference, and the certificates say it before anybody tries.
+
+    ./cetta --quiet --lang relay examples/relay/who_knows.metta
+
+In an arena the acts may depend on the state. If the group does not see
+the state, then a right act for each state is no guarantee, since nobody
+knows which one is right.
+
+    !(bonds:unseen ARENA GROUP TOGETHER OWN POSSIBLE)
+
+is the arena for people who do not see everything. TOGETHER is a function
+from a state to what all members see, OWN one from a person to a function
+from a state to what this member sees alone, now, and POSSIBLE the tuple
+of states that can be the first one, which must look alike to the group.
+Its states are (Maybe STATE ...), all states that fit what the group has
+seen together so far. The act of a member is a plan, (Plan (If SIGHT ACT)
+...), one act for each (Sees OWN ACTS), where ACTS are those that one can
+choose from there; and all others are one person, Others. With the goal
+(bonds:surely GOAL), which holds if GOAL does in every state that is
+possible, bonds:forces finds what the group can be sure of, and the plans
+for it; bonds:check reads the report. If the group can see when the goal
+is reached, no way to act does better that uses what the group has seen
+together and what each member sees now. What a member saw alone before
+does not count: write it into the state if it is to be remembered, or, if
+the group is one person, let TOGETHER show all that this person sees. If
+somebody has no act in one of the states that are possible, the group can
+be sure of nothing there. No person may be called Others. In
+the example ann knows which of N doors leads out and bo has the key: with M
+words and K tries they can be sure of it exactly if N is at most M * K.
+
+Keeping proofs while the map changes
+------------------------------------
+
+    ./cetta --quiet --lang relay examples/relay/crossing_together.metta
+    python3 -B tests/relay/check_community.py
+
+Import keep. A service answers (Ask GOAL) about the places that can be
+reached from a start, round after round, while the map changes with
+(Edit MAP). What it keeps between rounds is a search or a part of one,
+and never more than a hint: a kept way is walked again on the present map
+before it is told, and if it is broken, the search goes on from what the
+map still explains. Each answer is (Answer REPORT); who receives it reads
+it with reach:check.
+
+    !(keep:run POLICY (keep:start POLICY) MAP START BUDGET EVENTS)
+
+gives (Run ROUNDS SERVICE MAP). Every round is a pair of the reply and
+(Held N), the number of entries that are kept until the next one. The
+service can be printed and can go on in another process; keep:under
+POLICY SERVICE puts it under another policy. With a budget of 0 nothing
+can be searched, and only kept ways can be walked. Any other event is a
+quiet round.
+
+A policy (Policy MEMORY STEP) is a value: STEP is a function from its
+memory to a function from ask, edit or quiet to (Keep PART MEMORY) or
+(Drop MEMORY). It sees neither the map nor the goals. keep:retain,
+keep:cold, keep:partly, (keep:patience LIMIT REPAIR), (keep:learning
+RATE), (keep:at-most N PART POLICY) and (keep:controlled CONTROLLER) are
+some. The third counts one unit for each round in which the search is
+held, and REPAIR more if the map was edited; it lets go when this would
+cost more than LIMIT since the last question. If a search is worth D
+quiet rounds and D and REPAIR are whole numbers, LIMIT = D - 1 never pays
+more than 2 - 1/D times what somebody pays who knows the future, and no
+policy without a lot does better. If a search can cost anything from A to
+B quiet rounds, (keep:limit-within A B) is the best limit, and never pays
+more than 1 + sqrt((B - 1)/A) times the least cost; the limit for a value
+in the middle can be far worse. (keep:limit D DRAW) gives the best
+lot: DRAW is a number from 0 to below 1 that nobody else knows, and the
+average cost is then at most 1/(1 - (1 - 1/D)^D) times the least one.
+(keep:typed M FIRST STEP) takes a policy from somebody else: FIRST has to
+be a term of type M and STEP one of type
+
+    (Pi m M (Pi e keep:Event (keep:Choice M)))
+
+Such a term always decides, and it can use nothing but its memory and
+the kind of the event; anything else is NotTyped, with the reason.
+There is no meter: give a map from reach:asked, and its log shows what a
+service costs. To check a way costs a look for each step, to find one
+often many more, and to show that there is none as many as to search. So
+keeping pays where ways are short and the map is broad, and not on a map
+that is nearly a line.
+
+In the example three travellers hide behind public slots or do not, ask
+the map, and are watched; a watcher closes the bridge at which it expects
+most of them, from the log alone. One leaves and takes a private road
+along, an outsider offers another one, and each report is checked again
+by those who rely on it.
+
+Processes that meet on channels
+-------------------------------
+
+    ./cetta --quiet --lang relay examples/relay/one_token.metta
+
+Import soup. A soup is one quoted term: (Send C V), (Recv C (x. P)),
+(New (c. P)) with a private channel, (Par P Q ...), and signs such as
+(Got ann 1). A value can be a channel, or a process with a hole. The one
+event is that a message meets a receiver on its channel; it is a step of
+the transform calculus with its native binders, so a private channel is
+another one than an outer channel of the same name, and it can be handed
+on.
+
+    !(soup:may RULES OBSERVER SOUP SIGN BUDGET)
+    !(soup:must RULES OBSERVER SOUP SIGN BUDGET)
+
+An observer is a function from the parts of a soup to a tuple of signs:
+soup:named sees who got what, soup:anonymous does not see who,
+soup:meetings counts the meetings that are possible now, each occurrence
+by itself. (soup:parts SOUP) gives an observer the parts with the private
+channels as (Private 1), (Private 2) and so on: one number is one channel,
+and which one it has means nothing. soup:named says only Private, so (Got
+ann Private) means that ann got some private channel. A soup or a rule
+that uses the words Private or Sign itself is refused.
+
+The first question asks if a sign can ever be seen. The answer
+is a report of module reach, a run that shows it or an exploration of all
+soups that can come. The second asks if every run shows it, whoever
+decides what happens next. The answer is a report of module bonds, where
+nobody helps and the scheduler is the opponent. So "somebody gets the
+token" can be certain when "ann gets it" is not. soup:check and
+soup:check-must read the reports; a step that the calculus does not
+finish shows nothing. RULES can name the work for one step with (budget
+N), here as in module alike. soup:run follows a scheduler that is given
+as a function, and what it leads to holds for that scheduler.
+
+    !(soup:cost-history PROGRAM FROM TO HOPS BUDGET)
+
+For a signed communication theory such as RhoCost, PROGRAM is the
+receiver's compiled Transform text. HOPS is a nonempty tuple of
+(Hop NEXT DERIVATION). Each derivation is replayed at (step CURRENT NEXT)
+with the given budget per replay; the last NEXT must equal TO. The answer
+(History (Steps N) (Inferences K) LOG) counts transitions and checked rule
+instances, not processor time or the value of the purse. LOG keeps the
+instances of each step, including the funding assignments. Only History
+is a successful replay. Use the same rule text on every link.
+
+What can never be seen in a soup can be brought about by an outsider who
+takes part. (soup:sealed SOUPS) holds if every message and every receiver
+in all these soups uses a private channel; then nobody outside can take
+part. It is read off the scopes, and a channel that is only called Private
+does not count.
+
+Terms with many places that are alike
+--------------------------------------
+
+    ./cetta --quiet --lang relay examples/relay/many_hands.metta
+
+Import alike. RULES is a tuple of forms of the transform calculus, for
+instance what the compiler writes for a presentation, and START and GOAL
+are terms with their own binders and collections. If many places of a term
+wait for the same rules, a search tries them in every order. This module
+finds out from the forms which places are alike, and searches only once
+for each number of them.
+
+    !(bind! &plan (alike:plan RULES START))
+    !(alike:search &plan START GOAL BUDGET)
+    !(alike:check RULES START GOAL REPORT)
+    !(alike:lift RULES START REPORT)
+
+A place is a subterm (P $x ...) that a rule turns into (Q $x ...). For the
+search, what the rules can see of a place goes into a bag, and a hole stays
+where it was. The rules for places become rules for the bag, so this is a
+program of the calculus again, and its steps are the calculus's own. The
+answer is a report of module reach about terms up to an exchange of places
+that are alike. alike:lift takes the way with the term itself, by steps of
+the program as it was given, and ends in the goal up to such an exchange.
+
+Places are alike if the rules treat them alike: no rule starts at anything
+that holds them, steps are let through all the way down, a rule changes
+the head only, and a premise does not mention the arguments. If it does,
+only places with the same arguments are alike. Rules for the members of a
+bag, such as a worker who takes a tool, make places alike within one such
+bag. What does not fit keeps its identity, and the search is longer: a
+head that such a rule asks for by name, a rule for the whole bag, a place
+that can become the empty bag of a collection that drops it, a constructor
+from which rules start with two numbers of arguments. Equal members of a
+set are one, and places in a set are left alone.
+
+In a program with sorts an equation may define a word: (P $x ...) = T, on
+either side, where T is a term with the same variables and without P, and
+no sort contains P. T can bind names, repeat its parts and use other
+words, and a part of P can be a function, written (z. (@apply $f z)), if
+the sorts leave no function that is no abstraction. The definition is
+written out in the rules and in every term, so a rule for P applies to
+whatever T describes. Without sorts the calculus does not come to an end
+with an equation, and such a program is refused.
+
+Whatever the module does not understand completely refuses the program,
+(Refused WHY), since a form that is passed over could be the one that
+matters: rules for every term or every abstraction, equations that are no
+definitions or hold on a condition, a frame of the word that is defined
+unless it is only another name for a head with sorts, two collections with
+laws of their own, a rule that makes something of a sort in which it
+cannot stay, unknown forms, and whatever the calculus does not accept as
+a program itself.
+Terms and programs are refused with (Refused Names) if they use words that
+are made here (alike_0 and texts such as "is P" and "hole of P"), the word
+that is declared for abstractions, bound variables written as numbers, a
+bound name at the head of a term, or the number -0.0; and terms if an
+@apply is still to be performed. A term that is none by the sorts of the
+program is (Refused Program). The checks refuse what the searches refuse,
+so no report gives a verdict there. A telescope whose later fields and
+result do not depend on earlier arguments supplies ordinary port sorts;
+its original declaration stays in the program. If dependent constructors
+participate in the decomposition, both searches keep the whole indexed
+term as one state and ask the calculus for its successors. This preserves
+index constraints across siblings but can require more search. A step
+that did not finish does not establish absence.
+
+Whether the term itself can be reached, with each place where it is, is
+another question. Nothing is exchanged then, and no search through all
+terms is needed either: what holds the parts lets each go its own way.
+
+    !(alike:exact &plan START GOAL BUDGET)
+    !(alike:check-exact RULES START GOAL REPORT)
+
+The answer is (Path TERM ...), or (Never PAIR ...), or Unknown: BUDGET
+places were not enough for some part, or a step did not finish. A pair
+(Not UNDER HERE PART WISH) says that a part never becomes what is wished
+there. UNDER has the sorts of the names that are bound above it, or Any
+for each name if the program has no sorts. HERE says what happens if the
+part becomes an abstraction: with None it stays as it is, and otherwise
+steps go on below it, as they do directly below other bound names, and
+HERE is its sort or Any. The list is closed: every
+step of a part leads to a pair of the list, and if no rule starts at a
+part, one of its own parts is in the list, or some members of a bag are
+more than the places that they could take. So a finite list can settle a
+question about a term that grows for ever, which alike:search leaves
+unfinished. Both checks read the program themselves and do not trust the
+plan.
+
 Cooperative proof and table search
 ----------------------------------
 
@@ -3601,6 +4510,95 @@ recall.metta and perception.metta use module recall. Scores order
 candidates, with the input occurrence breaking ties. A hit does not
 license a proof. Incompatible dimensions or incomplete evidence do not
 count as negative observations.
+
+Equational algebra and granted input
+-------------------------------------
+
+    ./cetta --quiet --lang relay examples/relay/math/monoid_words.metta
+    ./cetta --quiet --lang relay examples/relay/math/algebra_tower.metta
+    ./cetta --quiet --lang relay \
+      --relay-text laws langdef/relay/math/Algebra.module \
+      examples/relay/math/inverse_product.metta
+    ./cetta --quiet --lang relay \
+      --relay-text laws langdef/relay/math/Algebra.module \
+      --relay-text experiment examples/relay/math/residues.json \
+      examples/relay/math/residues.metta
+
+The last program assembles a ring signature. It checks all operations
+and laws on the residues modulo three, then tries addition in place of
+multiplication. The second test fails at 1 * 0 = 0. FreeRing names a
+presentation with no specified elements beyond its constants; assembling
+it does not construct an initial algebra.
+
+    ./cetta --quiet --lang relay --relay-text laws langdef/relay/math/Algebra.module examples/relay/math/paths.metta
+
+The path example uses all sixteen binary relations on two points.
+Union is addition. Multiplication follows one edge and then another:
+0 to 1 followed by 1 to 0 gives the loop at 0. Exchanging the steps
+gives the loop at 1. In relations.metta a generic calculation proves
+(x + 1)y = xy + y and transports it to the opposite multiplication.
+The same input file supplies both programs' laws.
+
+algebra:check-finite-model checks each operation on every tuple before
+checking equations. Each call must have exactly one closed result in
+the carrier. Laws then run on columns of the frozen table. Duplicate
+positions remain assignments, but equal values have the same code.
+The first counterexample uses declaration order, filling unused
+variables with the first domain value. ModelStats counts laws and
+coverage (operation rows plus all declared assignments), not work
+performed. Empty carriers are possible only without constants.
+benchmarks/relay/equation_columns.py compares this with the scalar
+equation evaluator using the same definitions and validation rules.
+
+The inverse-product example asks module rewrite for a proof that two
+actions are undone in reverse order. The proof is checked again against
+the requested group theory. It then builds the six symmetries of a
+triangle and exhibits a rotation and a reflection for which the other
+order is wrong. NotJoined only reports that the procedure did not bring
+two sides together. It is not a counterexample. OutOfFuel is separate.
+
+Import algebra. algebra:theory uses global law names. With
+algebra:instance-theory, each declaration of an equation gets a name
+qualified by its introducing theory invocation. The underlying option
+to module:assemble is (EquationScopeV1 KEY) in the instance position.
+Two Monoid calls supply distinct Assoc laws. Two references to the same
+Monoid still share; conflicting views of that law refuse the join.
+Changing a term name does not change the law's origin. Use the actual
+keys returned by algebra:theory-eqs, not a guessed invocation number.
+
+The proof language uses Var, App, Refl, Axiom, Sym, Trans and Cong.
+algebra:transport checks the map, the source theorem and the translated
+proof. These are equations of the declared signature. Carrier checking
+currently uses one sort. Keep these observations distinct:
+
+  CheckedFiniteModel  a table with one value per input tuple, closed on
+                      the supplied finite domain and satisfying the laws
+  CheckedLaws         checked dependent goals and proofs at this revision
+  CarrierTested       number of sample assignments tested, not a proof
+
+algebra:check-laws takes the theory, Carrier, type parameter telescope,
+carrier type and named proofs. It builds goals from the operation list
+of the Carrier itself. Constants name constructors; other operations
+name Ref definitions applied to the type parameters and then operands.
+Nothing establishes that every future executable clause with that name
+implements the definition. A missing definition can give ModelProofOpen.
+An empty sample producing no assignments gives NoAssignments.
+
+Use --relay-text NAME FILE for an immutable document whose bytes the
+program may read with (document:text &NAME). This also permits the
+ordinary document operations. The text must be UTF-8 without a nul.
+The host validates the sealed bytes before entry. Reading costs a fuel
+unit per byte in addition to normal evaluation. A proof-only
+--relay-input, a filename and a reconstructed token cannot grant text
+access. The grant is for a snapshot, not for future contents of a path.
+
+    !(import! &self json)
+    !(json:get-all (json:parse "{\"site\":2,\"site\":3}") "site")
+
+In a JSON-enabled build this returns (JsonMatchesV1 (2 3)). Use
+json:parse-reference for the reference reader and json:stringify to
+produce JSON text. A text grant gives data, not a request to execute it.
+Run make test-relay-algebra for the theory and document controls.
 
 Proof services and guest languages
 ----------------------------------

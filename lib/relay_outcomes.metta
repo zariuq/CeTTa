@@ -5,7 +5,7 @@
 !(import-as! &self evidence ev)
 !(import! &self relay (reverse))
 
-(= (outcome:item (rule $name $take $read (make (Returned $tag $i $answer))))
+(= (outcome:item (transform $name $take $read (make (Returned $tag $i $answer))))
    (let* (($linear (sort-atom (cdr-atom $take))) ($hold (cdr-atom $read)))
      (quote (Effect $name $linear $hold (Returned $tag outcome $answer)))))
 
@@ -19,7 +19,7 @@
 
 (= (outcome:rule (Effect $name $linear $hold $returned))
    (let* (($take (cons-atom take $linear)) ($read (cons-atom read $hold)))
-     (quote (rule $name $take $read (make $returned)))))
+     (quote (transform $name $take $read (make $returned)))))
 
 (= (outcome:rules $rs)
    (let $keep (foldl-atom $rs () $acc $row (outcome:insert $acc (outcome:item $row)))

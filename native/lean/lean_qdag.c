@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #include "lean_qdag.h"
 #include "native/mam/cetta_qdag_bank.h"
+#include "native/open_memstream_v1.h"
 #include "native/prepared_artifact_v1.h"
 #include "record_index.h"
 #include "scalar_trie.h"
@@ -488,6 +489,8 @@ LeanSource *lean_qdag_open(LeanKernel *k, FILE *input, const LeanReceiver *recei
 typedef struct { void *at; size_t size, room; } List;
 enum { KINDS, WORDS, CHARACTERS, LISTS };
 
+typedef struct { size_t kind, word, text; } ExprPlace;
+
 typedef struct Copy {
     LeanKernel *kernel;
     const struct Copy *earlier;
@@ -497,8 +500,12 @@ typedef struct Copy {
     uint32_t count[SORTS];
     List uses[SORTS];
     List stacked;            /* expressions that can go over the stack */
+    List expr_places;        /* offset in lists of each expression, for metadata erasure */
     List terms, constants;   /* names as terms, and whether a constant has this name */
 } Copy;
+
+typedef struct { const uint8_t *kind; const uint32_t *word; const char *text; } Place;
+static LeanEntry next_entry(Place *p);
 
 _Static_assert(L_TAGS <= 32, "a tag and the kind of a binder in one byte");
 
@@ -596,11 +603,11 @@ static bool copy_header(void *to, const char *format, const char *release, const
         lean_fail(c->kernel, LEAN_RESOURCE, "export record");
 }
 
-static LeanRef copy_entry(void *to, const LeanEntry *e) {
-    Copy *c = to;
+static LeanRef copy_normalized(Copy *c, const LeanEntry *e, bool from_self, size_t levels_off, size_t text_off) {
     LeanKernel *k = c->kernel;
     unsigned sort = EXPRS;
     LeanTerm term = 0;
+    ExprPlace place = {c->lists[KINDS].size, c->lists[WORDS].size, c->lists[CHARACTERS].size};
     bool ok = kind_of_record(c, e->tag | (unsigned)(e->tag == L_LET ? e->nondep : e->binder) << 5);
     switch (e->tag) {
     case L_NAME: case L_NUMBER:
@@ -618,7 +625,10 @@ static LeanRef copy_entry(void *to, const LeanEntry *e) {
     case L_SORT: ok = ok && mention(c, LEVELS, e->left, false); break;
     case L_CONST:
         ok = ok && mention(c, NAMES, e->name, false) && word(c, e->count);
-        for (uint32_t i = 0; ok && i < e->count; ++i) ok = mention(c, LEVELS, e->levels[i], false);
+        for (uint32_t i = 0; ok && i < e->count; ++i) {
+            LeanRef u = from_self ? ((const uint32_t *)c->lists[WORDS].at)[levels_off + i] : e->levels[i];
+            ok = mention(c, LEVELS, u, false);
+        }
         if (ok && !c->earlier) ((uint8_t *)c->constants.at)[e->name - 1] = 1;
         break;
     case L_APP: ok = ok && mention(c, EXPRS, e->left, true) && mention(c, EXPRS, e->right, true); break;
@@ -633,9 +643,35 @@ static LeanRef copy_entry(void *to, const LeanEntry *e) {
     case L_PROJ:
         ok = ok && mention(c, NAMES, e->name, false) && word(c, e->index) && mention(c, EXPRS, e->left, true);
         break;
-    default: ok = ok && characters(c, e->text, e->length);
+    default:
+        if (from_self) {
+            char *at = word(c, e->length) ? append(k, &c->lists[CHARACTERS], e->length, 1) : NULL;
+            if (at && e->length) memcpy(at, (const char *)c->lists[CHARACTERS].at + text_off, e->length);
+            ok = ok && (at || !k->status);
+        } else ok = ok && characters(c, e->text, e->length);
     }
-    return ok && repeated(c) ? numbered(c, sort, term) : 0;
+    if (!ok || !repeated(c)) return 0;
+    if (sort == EXPRS && !c->earlier) {
+        ExprPlace *slot = append(k, &c->expr_places, 1, sizeof *slot);
+        if (!slot) return 0;
+        *slot = place;
+    }
+    return numbered(c, sort, term);
+}
+
+static LeanRef copy_entry(void *to, const LeanEntry *e) {
+    Copy *c = to;
+    if (!e->alias) return copy_normalized(c, e, false, 0, 0);
+    if (c->earlier || !e->left || e->left > c->count[EXPRS]) {
+        lean_fail(c->kernel, LEAN_FAULT, "compact export");
+        return 0;
+    }
+    ExprPlace ep = ((const ExprPlace *)c->expr_places.at)[e->left - 1];
+    Place p = {(const uint8_t *)c->lists[KINDS].at + ep.kind,
+               c->lists[WORDS].at ? (const uint32_t *)c->lists[WORDS].at + ep.word : NULL,
+               c->lists[CHARACTERS].at ? (const char *)c->lists[CHARACTERS].at + ep.text : NULL};
+    LeanEntry target = next_entry(&p);
+    return copy_normalized(c, &target, true, ep.word + 2, ep.text);
 }
 
 static bool copy_span(Copy *c, unsigned sort, const LeanBlockForm *block, LeanSpan span) {
@@ -678,6 +714,7 @@ static void close_copy(Copy *c) {
     for (int i = 0; i < LISTS; ++i) free(c->lists[i].at);
     for (int i = 0; i < SORTS; ++i) free(c->uses[i].at);
     free(c->stacked.at);
+    free(c->expr_places.at);
     free(c->terms.at);
     free(c->constants.at);
     free(c->format);
@@ -685,8 +722,6 @@ static void close_copy(Copy *c) {
 }
 
 /* A place in a copy. */
-typedef struct { const uint8_t *kind; const uint32_t *word; const char *text; } Place;
-
 static Place start_of(const Copy *c) {
     return (Place){c->lists[KINDS].at, c->lists[WORDS].at, c->lists[CHARACTERS].at};
 }
@@ -1000,7 +1035,7 @@ static bool put_frames(Writer *w, char **file, size_t *size) {
         h.max_stack[i] = w->sorts[i].peak_sp;
         h.max_slots[i] = w->sorts[i].peak_slots;
     }
-    FILE *out = open_memstream(file, size);
+    FILE *out = cetta_open_memstream_v1(file, size, NULL);
     if (!out) return lean_fail(c->kernel, LEAN_RESOURCE, "compact export");
     CettaQdagFrameWriter frames;
     cetta_qdag_fw_open(&frames, out, &h, CETTA_QDAG_DEFAULT_FRAME_BYTES);

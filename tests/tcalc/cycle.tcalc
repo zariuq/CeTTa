@@ -2,4 +2,4 @@
 ; reported as a cycle; there is no outcome.
 (step one)
 (light)
-(rule toggle (take (light)) (make (light)))
+(transform toggle (take (light)) (make (light)))

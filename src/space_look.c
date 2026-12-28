@@ -243,7 +243,7 @@ static bool question_begins(const Question *q, const Question *head) {
 /* Some atoms of a space: all that meet one of its questions, those that make
  * its definitions, or everything.  Or some NAMES of a table. */
 typedef struct {
-    bool whole, definitions, names;
+    bool whole, definitions, names, checks;
     uint32_t len, cap;
     AskedWhen when;     /* where it is everything */
     Question **items;
@@ -256,7 +256,7 @@ static void set_free(QuestionSet *set) {
         free(set->items[i]);
     free(set->items);
     free(set->places);
-    *set = (QuestionSet){.names = set->names};
+    *set = (QuestionSet){.names = set->names, .checks = set->checks};
 }
 
 /* The place of QUESTION, or the free one where it would be. */
@@ -334,7 +334,7 @@ static Question *set_everything(QuestionSet *set, SpaceWatch *waits) {
  * with everything for NULL. */
 static Question *set_add(QuestionSet *set, const Question *question,
                          SpaceWatch *waits) {
-    if (set->len == SET_QUESTIONS && !set->names) {
+    if (set->len == SET_QUESTIONS && !set->names && !set->checks) {
         set_keep_heads(set, waits);
         Question head;
         memcpy(&head, question, question_size(question));
@@ -894,6 +894,9 @@ static SpaceWatch *look_watch(CettaLook *look, const void *subject, bool names) 
     watch->look = look;
     watch->place = watch_place(subject);
     watch->names = watch->asked.names = watch->waited.names = names;
+    /* Each reported lookup must cover the question that was actually
+     * asked. Combining many lookups by head would invent a broader one. */
+    watch->asked.checks = look->checks;
     watch->pin = !names && !look->rule && space_lifetime_pin
         ? space_lifetime_pin((Space *)subject) : NULL;
     watch->older = look->watches;
@@ -1289,6 +1292,32 @@ typedef struct LookRest {
     CettaClaim *claim;          /* NULL: it is told */
     struct LookRest *next, *before; /* of the claim */
 } LookRest;
+
+static void set_storage_census(const QuestionSet *set, CettaStorageCensus *census) {
+    cetta_storage_array(census, set->items, set->cap, sizeof(*set->items), 0u);
+    cetta_storage_array(census, set->places, 2u * (size_t)set->cap, sizeof(*set->places), 0u);
+    for (uint32_t i = 0u; i < set->len; i++)
+        cetta_storage_object(census, set->items[i], question_size(set->items[i]), CETTA_STORAGE_BLOCK);
+}
+
+void space_look_storage_census(const CettaLook *look, CettaStorageCensus *census) {
+    cetta_storage_array(census, look->by_space, look->slots, sizeof(*look->by_space), 0u);
+    for (const LookRest *rest = look->rests; rest; rest = rest->older)
+        cetta_storage_object(census, rest, sizeof(*rest), CETTA_STORAGE_BLOCK);
+    for (const SpaceWatch *watch = look->watches; watch; watch = watch->older) {
+        if (!cetta_storage_object(census, watch, sizeof(*watch), CETTA_STORAGE_BLOCK)) continue;
+        WATCH_PLACE_SECTION(section, watch->place);
+        set_storage_census(&watch->asked, census);
+        set_storage_census(&watch->waited, census);
+        set_storage_census(&watch->passed, census);
+        const LookChanges *changes = &watch->changes;
+        cetta_storage_array(census, changes->items, changes->cap, sizeof(*changes->items), 0u);
+        for (uint32_t i = 0u; i < changes->len; i++) {
+            const Question *q = changes->items[i].what;
+            if (q) cetta_storage_object(census, q, question_size(q), CETTA_STORAGE_BLOCK);
+        }
+    }
+}
 
 struct CettaClaim {
     CettaClaim *next, *before;  /* in the line, as they came */

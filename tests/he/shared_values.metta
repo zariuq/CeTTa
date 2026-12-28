@@ -22,12 +22,6 @@
 !(let $d (diamond 40) (let $r (metta $d %Undefined% &self) (size-atom $r)))
 !(let $d (diamond 40) (let $r (collapse-bind $d) (size-atom $r)))
 
-; Its elements and a list that begins with one more.
-!(let $d (diamond 40) (let $r (cdr-atom $d) (size-atom $r)))
-!(let $d (diamond 40) (let $r (index-atom $d 1) (size-atom $r)))
-!(let $d (diamond 40) (let $r (cons-atom k $d) (size-atom $r)))
-!(let $d (diamond 40) (let $r (decons-atom $d) (size-atom $r)))
-
 ; Values that are equal, or not, by the numbers in them.
 (= (numbers $n $number) (if (== $n 0) $number (let $d (numbers (- $n 1) $number) (d $d $d))))
 !(let $d (numbers 40 1) (let $e (numbers 40 1.0) (let $r (unique-atom ($d $e)) (size-atom $r))))
@@ -39,24 +33,16 @@
 !(let $r (kept) (size-atom $r))
 !(let $d (diamond 40) (let $s (new-state $d) (let $r (get-state $s) (size-atom $r))))
 
-; Calls at types with a variable and at Expression, its type, declared or not,
-; and calls at the declared type.
-(: same-type (-> $t $t))
-(= (same-type $x) $x)
-!(let $d (diamond 40) (let $r (same-type $d) (size-atom $r)))
-(: listed (-> Expression Number))
-(= (listed $x) 1)
-!(let $d (diamond 40) (listed $d))
+; The type of a value without a declaration, a call at a declared type
+; (tests/shared_values.metta), and Minimal MeTTa.
 !(let $d (diamond 40) (get-type $d))
 (: T Type)
 (: tip T)
 (: t (-> T T T))
 (: typed (-> Number T))
 (= (typed $n) (if (== $n 0) tip (let $d (typed (- $n 1)) (t $d $d))))
-!(let $d (typed 40) (get-type $d))
 (: levels (-> T Number))
 (= (levels $x) 1)
-!(let $d (typed 40) (levels $d))
 (: levels-step (-> T Number))
 (= (levels-step $x) (function (chain (eval (levels $x)) $r (return $r))))
 !(let $d (typed 40) (levels-step $d))

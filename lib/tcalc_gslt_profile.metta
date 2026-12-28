@@ -18,9 +18,7 @@
 ;   !(tcalc:eval-linear-observe OBSERVATION PATH THEORY LIBRARY EVAL-DECL SORT START)
 ;       ; (observed VERDICT ...) | refusal
 ; The resolver calls back into the selected observation profile.
-!(import! &self "tcalc_gslt_control.metta")
-!(import! &self "tcalc_gslt_cek.metta")
+!(import! &self "tcalc_gslt_profile_pure.metta")
 !(import! &self "tcalc_gslt_logic.metta")
-!(import! &self "gslt/execution/resolve.metta")
 !(import! &self "tcalc_gslt_dispatch.metta")
-!(import! &self "gslt/execution/profile.metta")
+!(import! &self "gslt/execution/resolve_plans.metta")

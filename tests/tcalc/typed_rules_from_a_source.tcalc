@@ -12,25 +12,25 @@
 (: ab (→ A B))
 (: bc (→ B C))
 
-(rule ModusPonens
+(transform ModusPonens
   (take (focus (: $f (→ $p $q))))
   (read (: $x $p))
   (make (focus (: (ModusPonens $f $x) $q))))
-(rule ModusPonens′
+(transform ModusPonens′
   (take (focus (: $x $p)))
   (read (: $f (→ $p $q)))
   (make (focus (: (ModusPonens $f $x) $q))))
 
-(rule Deduction
+(transform Deduction
   (take (focus (: $f (→ $p $q))))
   (read (: $g (→ $q $r)))
   (make (focus (: (Deduction $f $g) (→ $p $r)))))
-(rule Deduction′
+(transform Deduction′
   (take (focus (: $g (→ $q $r))))
   (read (: $f (→ $p $q)))
   (make (focus (: (Deduction $f $g) (→ $p $r)))))
 
-(rule stop
+(transform stop
   (take (focus $proof))
   (make (reached $proof)))
 

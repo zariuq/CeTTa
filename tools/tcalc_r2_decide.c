@@ -202,7 +202,7 @@ int main(int argc,char **argv){
         TcTerm mode=part(t,before,1u),rule=decode(t,part(t,before,3u));
         const char *why=unsupported(t,rule,mode);
         if(why){unported++;printf("(R2Unported ");tc_print(t,part(t,x,1u),stdout);
-            printf(" (rule ");tc_print(t,part(t,before,2u),stdout);printf(") %s)\n",why);continue;}
+            printf(" (transform ");tc_print(t,part(t,before,2u),stdout);printf(") %s)\n",why);continue;}
         TcRule r={.name="selected-r2-call"};
         r.locals=tc_length(t,field(t,rule,"holes"))-1u;
         TcTerm *take=patterns(t,field(t,rule,"take"),&r.takes),
@@ -228,7 +228,7 @@ int main(int argc,char **argv){
         if(ask_ct)for(uint32_t i=1;i<tc_length(t,ct);i++){
             TcTerm p=part(t,ct,i),xs[2]={part(t,p,0u),part(t,p,1u)};
             checks[at++]=(TcCheck){.kind=TC_CHECK_COUNT,.left=placed(t,tc_expression(t,xs,2u)),.count=integer(t,part(t,p,2u))};}
-        Store store={0};occurrences(t,&store,part(t,before,5u));occurrences(t,&store,part(t,before,6u));
+        Store space={0};occurrences(t,&store,part(t,before,5u));occurrences(t,&store,part(t,before,6u));
         TcTerm ids=part(t,before,4u);size_t ns=tc_length(t,ids);TcOccurrence *selection=room(ns,sizeof *selection);
         for(size_t i=0;i<ns;i++)selection[i]=integer(t,part(t,ids,(uint32_t)i));
         store.expected_taken=selection;store.expected_ntake=ns>=r.takes?r.takes:SIZE_MAX;
@@ -257,7 +257,7 @@ int main(int argc,char **argv){
         calls++;if(headed(t,request,"lemma-step"))lemma_steps++;
         if(actual)admitted++;else declined++;
         if(!same){differ++;printf("(R2Difference ");tc_print(t,part(t,x,1u),stdout);
-            printf(" (event %zu) (rule ",receipt);tc_print(t,part(t,before,2u),stdout);
+            printf(" (event %zu) (transform ",receipt);tc_print(t,part(t,before,2u),stdout);
             printf(") (decision %d) (native ",decision);tc_print(t,answer,stdout);printf(") (made");
             for(size_t i=0;i<nm;i++){putchar(' ');tc_print(t,made[i],stdout);}puts("))");}
         free(expected);free(selection);free(store.occurrences);free(store.committed);free(checks);free(tell);free(take);free(read);free(make);tc_program_free(program);

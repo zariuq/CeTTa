@@ -740,13 +740,13 @@ size_t tc_read_rule(tr_ctx *ctx, const char *binder, const char *text, tc_rule_f
   char *msg = NULL;
   *out = NULL;
   rf_node *nd = rf_of_text(text);
-  if (!nd || !rf_is_list(nd, "rule")) {
+  if (!nd || !rf_is_list(nd, "transform")) {
     if (nd) {
       rf_pool p0 = {0};
       rf_keep_tree(&p0, nd);
       rf_pool_free(&p0);
     }
-    if (err) *err = estrdup("not a (rule ...) form");
+    if (err) *err = estrdup("not a (transform ...) form");
     return 0;
   }
   rf_pool pool = {0};

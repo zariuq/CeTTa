@@ -127,7 +127,8 @@ def expand_aggregates(gates, database):
     def add(gate):
         parts = prerequisites.get(gate, ())
         if (parts and not recipes.get(gate) and gate not in serial
-                and all(part.startswith(("test-", "check-")) for part in parts)):
+                and all(part.removeprefix(PRIME_BUILD).startswith(("test-", "check-"))
+                        for part in parts)):
             for part in dict.fromkeys(parts):
                 add(part)
         elif gate not in expanded:

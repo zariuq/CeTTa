@@ -15,7 +15,22 @@
  * questions are nested, and an inference that does not end hides no answer.
  * An allowance decides which work comes first. Nothing is dropped or done
  * twice. When the later inferences have ended without an answer, what was laid
- * aside for them goes on as before. */
+ * aside for them goes on as before.
+ *
+ * But the part of each question in these turns gets smaller as long as others
+ * are laid aside, too. An inference that has only a few steps left can wait for
+ * a very long time then. So the outermost question with something laid aside is
+ * tried in the plain order as well: from its beginning, and each inference until
+ * it has ended, as if none had an allowance (try_in_order in tcalc_stack.inc).
+ * Only what the stack does not decide has no try, above all a question that has
+ * an answer and can get further ones from itself, by way of others (NO_TRY).
+ * The first try has as many units as the allowance that was used up, and each
+ * one has twice as many as the one before. All tries together have a quarter of
+ * the units since something was laid aside. So
+ * - where the stack comes to an end in this order, the question ends after at most
+ *   sixteen times as many units, whatever the others do (or as many allowances,
+ *   if that is more), and
+ * - where it does not, all else takes at most a third more than without tries. */
 
 static shares *shares_of(request *q) {
   if (!q->shares) {
@@ -31,7 +46,7 @@ static void set_limit(run *r, size_t id, size_t rule) {
   const request *q = &r->requests[id];
   size_t units = r->views.allowance(r->views.data, rule), i = r->nlimits;
   if (!units || units >= r->work) return;
-  limit own = {.at = r->work - units, .request = id, .next = q->next_rule, .opening = q->opening};
+  limit own = {.at = r->work - units, .request = id, .next = q->next_rule, .units = units, .opening = q->opening};
   PUSH(r->limits, r->nlimits, r->limit_cap, own);
   for (; i && r->limits[(i - 1) / 2].at < own.at; i = (i - 1) / 2) r->limits[i] = r->limits[(i - 1) / 2];
   r->limits[i] = own;
@@ -120,6 +135,12 @@ static void forget_shares(run *r, request *q) {
 /* One unit pays for so many questions and frames that are gone through. */
 enum { SEEN_FOR_ONE_UNIT = 64 };
 
+static void pay_for_look(run *r, size_t seen) {
+  size_t cost = seen / SEEN_FOR_ONE_UNIT;
+  r->looked = seen % SEEN_FOR_ONE_UNIT;
+  r->work -= cost < r->work ? cost : r->work;
+}
+
 /* The question goes on, and with it those that are asked for it. */
 static void go_on(run *r, size_t id) {
   id_stack todo = {0};
@@ -139,15 +160,15 @@ static void go_on(run *r, size_t id) {
     }
   }
   free(todo.items);
-  size_t cost = seen / SEEN_FOR_ONE_UNIT;
-  r->looked = seen % SEEN_FOR_ONE_UNIT;
-  r->work -= cost < r->work ? cost : r->work;
+  pay_for_look(r, seen);
 }
 
 /* The present inference of the question has used what it may. */
-static void lay_aside(run *r, size_t id) {
+static void lay_aside(run *r, const limit *reached) {
+  size_t id = reached->request;
   request *q = &r->requests[id];
   shares *s = shares_of(q);
+  if (!s->next_try) s->next_try = reached->units;
   bool rested = rests(r, q);
   if (!r->look) r->counted = r->work;
   s->split = q->next_rule - 1;
@@ -168,22 +189,81 @@ static void take_up(run *r, size_t id) {
   if (!rests(r, q)) go_on(r, id);
 }
 
-/* Lay aside the inferences that have reached their limits, but for those that have ended since. */
+/* Whether an inference has reached its limit. It has none any more when its question has ended or has begun another. */
+static bool limit_reached(run *r) {
+  for (; r->nlimits && r->work <= r->limits[0].at; take_limit(r)) {
+    const limit *l = &r->limits[0];
+    const request *q = &r->requests[l->request];
+    if (q->open && !q->ended && q->opening == l->opening && q->next_rule == l->next) return true;
+  }
+  return false;
+}
+
 static void reach_limits(run *r) {
-  while (r->nlimits && r->work <= r->limits[0].at) {
-    limit l = take_limit(r);
-    const request *q = &r->requests[l.request];
-    if (q->open && !q->ended && q->opening == l.opening && q->next_rule == l.next) lay_aside(r, l.request);
+  while (limit_reached(r)) {
+    limit reached = take_limit(r);
+    lay_aside(r, &reached);
   }
 }
 
-/* Whether the next turn is for what is laid aside. The units since the last one are those of what had it. While
- * nothing goes on, what is laid aside runs up no debt. */
+/* The units since the last turn are those of what had it. */
+static void count_turn(run *r) {
+  size_t units = r->counted - r->work;
+  r->used[r->aside] += units;
+  r->shared += units;
+  r->counted = r->work;
+}
+
+/* The stack cannot decide the question in the plain order, however many units it has. */
+#define NO_TRY SIZE_MAX
+
+/* The outermost question that can have a try, or SIZE_MAX if there is none. */
+static size_t to_be_tried(run *r) {
+  id_stack todo = {0};
+  size_t found = SIZE_MAX, seen = r->looked;
+  r->round += 2;
+  mark(r, &todo, r->root, WANTED(r));
+  for (size_t i = 0; i < todo.count && found == SIZE_MAX; ++i, ++seen) {
+    const request *q = &r->requests[todo.items[i]];
+    if (q->shares && q->shares->next_try && q->shares->next_try != NO_TRY) found = todo.items[i];
+    for (const frame *f = q->own; f && found == SIZE_MAX; f = f->after_own, ++seen) {
+      const request *asked = not_ended(r, f);
+      if (asked && asked->round != WANTED(r)) mark(r, &todo, f->asked, WANTED(r));
+    }
+  }
+  free(todo.items);
+  pay_for_look(r, seen);
+  return found;
+}
+
+static bool try_in_order(run *r, size_t id, size_t units, size_t *used);
+
+/* One try in the plain order, if it is due. */
+static bool try_outermost(run *r) {
+  enum { UNITS_OF_OTHERS = 3 };
+  if (!r->look) return false;
+  count_turn(r);
+  if (r->shared < r->try_due) return false;
+  size_t id = to_be_tried(r);
+  if (id == SIZE_MAX) {
+    r->try_due = 2 * r->shared + 1;
+    return false;
+  }
+  size_t units = r->requests[id].shares->next_try, used;
+  bool possible = units < r->work && units < SIZE_MAX / (2 * UNITS_OF_OTHERS) - r->tried;
+  r->try_due = possible ? UNITS_OF_OTHERS * (r->tried + units) : SIZE_MAX;
+  if (r->shared < r->try_due) return false;
+  bool longer = try_in_order(r, id, units, &used);
+  r->tried += used;
+  if (!r->requests[id].ended) r->requests[id].shares->next_try = longer ? 2 * units : NO_TRY;
+  return true;
+}
+
+/* Whether the next turn is for what is laid aside. While nothing goes on, what is laid aside runs up no debt. */
 static bool turn_beside(run *r) {
   if (!r->look) return false;
   if (r->now < r->npending || r->next_proposal < r->nproposals) r->idle = false;
-  r->used[r->aside] += r->counted - r->work;
-  r->counted = r->work;
+  count_turn(r);
   if (r->idle && r->used[false] < r->used[true]) r->used[false] = r->used[true];
   r->aside = (r->idle || r->used[true] < r->used[false]) && waits_beside(r);
   return r->aside;

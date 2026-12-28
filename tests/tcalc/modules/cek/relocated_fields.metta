@@ -1,5 +1,5 @@
 !(import! &self "../../../../lib/tcalc_gslt_cek_must.metta")
-!(import! &self "../../../../lib/tcalc_gslt_profile.metta")
+!(import! &self "../../../../lib/tcalc_gslt_profile_pure.metta")
 (= (relocated-module) "tests/tcalc/modules/cek/RelocatedFields.module")
 (= (relocated-value $side $key $start $end)
    (tcalc:cek-observe (observe (target (value $end)) (fuel 9000))

@@ -1,0 +1,25 @@
+; Constrained destinations (dif, freeze, CLP(FD)) unify with true before
+; bind!/2 or change-state!/2 writes state or validates the state name.
+(= (mk-state $n) (new-state $n))
+(= (err-kind $e)
+   (case $e
+     (((Error $kind $ctx) (err $kind))
+      ($other (ok $other)))))
+
+!(dif-bind (collapse (let* (($_ (translatePredicate (dif $r true))) ($r (bind! &df1 (mk-state 1)))) ok)))
+!(dif-bind-read (collapse (err-kind (catch (get-state &df1)))))
+!(dif-bind-bad-name (collapse (catch (let* (($_ (translatePredicate (dif $r true))) ($r (bind! 5 (mk-state 1)))) ok))))
+!(dif-chg (collapse (let $_ (bind! &df2 (new-state init)) (let* (($_ (translatePredicate (dif $r true))) ($r (change-state! &df2 after))) ok))))
+!(dif-chg-read (get-state &df2))
+!(dif-chg-bad-name (collapse (catch (let* (($_ (translatePredicate (dif $r true))) ($r (change-state! 5 after))) ok))))
+!(dif-ok-bind (collapse (let* (($_ (translatePredicate (dif $r false))) ($r (bind! &df3 (mk-state 7)))) ($r (get-state &df3)))))
+!(freeze-bind (collapse (let* (($_ (translatePredicate (freeze $r (Predicate (fail))))) ($r (bind! &fz1 (mk-state 1)))) ok)))
+!(freeze-bind-read (collapse (err-kind (catch (get-state &fz1)))))
+!(freeze-chg (collapse (let $_ (bind! &fz2 (new-state init)) (let* (($_ (translatePredicate (freeze $r (Predicate (fail))))) ($r (change-state! &fz2 after))) ok))))
+!(freeze-chg-read (get-state &fz2))
+!(freeze-bad-name (collapse (catch (let* (($_ (translatePredicate (freeze $r (Predicate (fail))))) ($r (bind! 5 (mk-state 1)))) ok))))
+!(clpfd-bind-err (collapse (car-atom (catch (let* (($_ (#> $r 0)) ($r (bind! &cl1 (mk-state 1)))) ok)))))
+!(clpfd-bind-read (collapse (err-kind (catch (get-state &cl1)))))
+!(clpfd-chg-err (collapse (let $_ (bind! &cl2 (new-state init)) (car-atom (catch (let* (($_ (#> $r 0)) ($r (change-state! &cl2 after))) ok))))))
+!(clpfd-chg-read (get-state &cl2))
+!(clpfd-bad-name (collapse (let $e (catch (let* (($_ (#> $r 0)) ($r (bind! 5 (mk-state 1)))) ok)) (not (== (err-kind $e) (err (type_error atom 5)))))))

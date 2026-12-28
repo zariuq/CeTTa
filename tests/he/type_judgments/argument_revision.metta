@@ -1,0 +1,12 @@
+; Only the argument declaration changes. If a cached judgment for (f x)
+; survives, the error blames the outer call instead of the inner one.
+(: f (-> Number (-> Number Bool)))
+(: ok (-> Number Bool))
+(= (ok $y) True)
+(= (f $n) ok)
+(: (f dummy) Dummy)
+(: x Number)
+!((f x) 1)
+!(remove-atom &self (: x Number))
+!(add-atom &self (: x String))
+!((f x) "wrong")

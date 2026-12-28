@@ -1,6 +1,6 @@
 import "IndexedVisits.module" as Imported
 Module LinkedVisits {
-  Theory Here() { Imported.Original() }
+  Theory Here { Imported.Original }
 
   Family Linked {
     x = stage("IndexedVisits.module","Original");
@@ -18,5 +18,5 @@ Module LinkedVisits {
     ask ticket = only, «judgment-at»(at(d,check));
   }
 
-  theory Here()
+  theory Here
 }

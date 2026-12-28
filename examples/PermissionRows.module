@@ -1,15 +1,15 @@
 -- The same rule sees two different tables. Only the first has a row
 -- establishing the premise at the displayed argument.
 Module PermissionRows {
-  Theory Gate() {
+  Theory Gate {
     Types { T; }
     Terms {
-      A . |- "a" : T;
-      B . |- "b" : T;
-      Ask . x:T |- "ask" x : T;
+      A . T ::= "a";
+      B . T ::= "b";
+      Ask . T ::= "ask" T;
     }
     Rewrites {
-      Pass . x:T | "Allowed"(x) |- "Ask"(x) ~> x;
+      Pass(x:T): if "Allowed"(x) then "Ask"(x) ~> x;
     }
   }
   Family Permissions {
@@ -23,5 +23,5 @@ Module PermissionRows {
     ask after = right, between(at(b,"T","Ask"("A"())),at(b,"T","A"()));
     ask alternative = right, between(at(b,"T","Ask"("B"())),at(b,"T","B"()));
   }
-  theory Gate()
+  theory Gate
 }

@@ -153,7 +153,42 @@ struct TcTerms {
     void (*free_solver)(void *);
     /* The natural numbers, once a program has named their constructors (tcalc_digits.c). */
     void *digits;
+    TcTerm await_head, whenever_head, rewrite_head, rewrite_label, quote_head, drop_head;
+    TcTerm clauses_head, rest_head;
+    bool inverse_patterns, clause_patterns;
 };
+
+/* A literal data head that would be read as a unary form needs
+ * one more backslash. Prefixes already containing escapes round-trip. */
+static inline bool tc_escape_form(const char *text, size_t length) {
+    if (!length || (text[length - 1] != '@' && text[length - 1] != '*')) return false;
+    for (size_t i = 0; i + 1 < length; ++i)
+        if (text[i] != '\\') return false;
+    return true;
+}
+
+static inline bool tc_escape_head(const TcTerms *terms, TcTerm head) {
+    TcNode node = terms->node[head];
+    return node.kind == TC_SYMBOL && node.length && tc_escape_form(terms->byte + node.start, node.length);
+}
+
+static inline bool tc_flexible_patterns(const TcTerms *t) {
+    return t->inverse_patterns || t->clause_patterns;
+}
+
+static inline bool tc_clause_sequence(const TcTerms *t, TcTerm head) {
+    return head && (head == t->clauses_head || head == t->await_head || head == t->whenever_head);
+}
+
+static inline bool tc_clause_rest(const TcTerms *t, TcTerm last) {
+    return t->rest_head && tc_length(t, last) == 2 && tc_item(t, last, 0) == t->rest_head;
+}
+
+TcTerm tc_splice_clauses(TcTerms *terms, const TcTerm *items, uint32_t count);
+
+static inline bool tc_dynamic_terms(const TcTerms *t) {
+    return t->await_head || t->whenever_head || t->rewrite_head || t->rewrite_label || tc_flexible_patterns(t);
+}
 
 static inline TcNormEntry tc_norm_entry_at(const TcTerms *t, uint32_t i) {
     return i < TC_NORM_INLINE ? t->norm_inline[i] : t->norm_extra[i - TC_NORM_INLINE];
@@ -176,6 +211,11 @@ __attribute__((cold)) TcTerm tc_digit_on(TcTerms *, const TcTerm *items);
 /* After a collection: the entries of numbers that are gone are free, and halves that are gone are made again when
  * somebody looks at them. */
 void tc_digits_collected(TcTerms *);
+/* The bytes that the digits of all numbers take, and those of one after the other: digits that several of them share
+ * count once in each count. */
+size_t tc_digits_size(const TcTerms *);
+void tc_digits_begin_count(TcTerms *);
+size_t tc_digits_of(const TcTerms *, TcTerm number);
 void tc_digits_free(void *);
 /* The node of a number that the table does not have, with this hash in the index. The table has room for the node and
  * its items if somebody only `looked_at` a term. Zero without memory. */
@@ -220,7 +260,9 @@ static inline TcTerm tc_largest_item(const TcTerm *items, uint32_t n) {
 }
 
 /* Equal tuples choose the same child. Its first parent can be indexed in
- * the child itself; further parents go through the regular content table. */
+ * the child itself; further parents go through the regular content table.
+ * A child that stands there itself has none now, but the content table can
+ * have some: no expression is a part of itself, so it never matches. */
 static inline TcTerm tc_parent_anchor(const TcTerms *t, const TcTerm *items, uint32_t n) {
     TcTerm largest = tc_largest_item(items, n);
     return t->node[largest].kind == TC_EXPRESSION ? largest : 0;
@@ -247,6 +289,7 @@ typedef struct {
     TcDirection direction;
     TcTerm sort, target_sort;
     bool open_sort;       /* the left side can leave a variable of the sort open */
+    uint32_t self;        /* one-based position of the acting atom, or zero */
     uint32_t products;    /* display labels indexed by make position */
 } TcStoredRule;
 
@@ -284,6 +327,37 @@ typedef struct {
     const void *program;             /* the view of the question that asks last */
 } TcRuleIndex;
 
+struct TcProgram {
+    TcTerms *terms;
+    TcSpelling spellings;
+    TcStoredRule *rule; size_t rules, rule_cap;
+    uint32_t *term;     size_t terms_len, term_cap;   /* every rule's terms            */
+    uint64_t *check;    size_t checks_len, check_cap; /* 4 words a check: kind, left, right, count */
+    char *name;         size_t name_len, name_cap;    /* rule names, NUL-terminated    */
+    uint32_t *atom;     size_t atoms, atom_cap;       /* the initial state            */
+    uint32_t *halt;     size_t halts, halt_cap;       /* atoms a state ends at        */
+    TcContextPort *port; size_t ports, port_cap;
+    /* The declarations of one operation: a slot holds the last declaration with its hash + 1, a link the
+     * one before it. There are as many links as slots, and always more than declarations. */
+    uint32_t *port_slot, *port_link; size_t port_slots;
+    uint32_t *constructor_slot, *constructor_link; size_t constructor_slots;
+    TcCollectionLaw *collection; size_t collections;
+    TcConstructor *constructor; size_t constructors, constructor_cap;
+    TcNormCancel *norm_cancel; size_t norm_cancels;
+    TcNormCarrier *norm_carrier; size_t norm_carriers;
+    TcTerm *relation; size_t relations, relation_cap;
+    TcCancellation cancellation;
+    TcTerm object_signature;
+    uint32_t declarations;
+    TcTermFacts facts;                               /* found out by its questions    */
+    bool contextual;
+    bool equations;
+    TcRuleIndex index;                               /* its rules by their left sides */
+    struct FlatPlan *prepared; size_t prepared_count;      /* immutable rule-prefix plans  */
+    uint32_t *plan;     size_t plan_len, plan_cap;    /* its rules' join plans (tcalc_plan.c),
+                                                         made when first explored     */
+};
+
 /* A borrowed view of the declarations, separate from the term table they
  * are interpreted in. */
 typedef struct {
@@ -293,6 +367,7 @@ typedef struct {
     const char *name;
     const struct FlatPlan *prepared; size_t prepared_count;
     const uint32_t *plan; size_t plan_len;
+    const uint32_t *plan_rules;  /* growing program only, offsets into plan */
     const TcTerm *halt; size_t halts;
     const TcContextPort *port; size_t ports;
     /* The declarations of one operation: a slot holds the last one with its hash + 1, a link the one before it. */
@@ -307,6 +382,7 @@ typedef struct {
     uint32_t declarations;   /* the number of these ports, laws, constructors and literals, or zero */
     bool contextual;
     bool equations;
+    bool stored_contexts;       /* contextual moves read a stored rewrite */
     bool binding_free;          /* closed under the initial terms and all rule products */
     const TcTerm *relation; size_t relations;
     TcTerm displayed; uint32_t spelling;  /* presentation of the selected occurrence */
@@ -326,6 +402,57 @@ typedef struct {
     const TcTermFacts *facts;  /* what the program has found out about single terms */
     const TcRuleIndex *index;
 } ProgramView;
+
+typedef struct { uint64_t key; TcTerm value; } TcTermEntry;
+typedef struct TcTermMemo {
+    TcTermEntry *slots;
+    size_t capacity, used;
+} TcTermMemo;
+
+typedef struct {
+    uint32_t *word; size_t words, word_cap;          /* the pool being written                 */
+    uint32_t *probe; size_t probes, probe_cap;       /* 2 words a probe written: its offset, its
+                                                        search + 1 (0: none)                   */
+    uint32_t *search; size_t searches, search_cap;   /* SEARCH words a search (below)          */
+    uint32_t *path; size_t paths, path_cap;          /* the searches' paths, each sorted       */
+    uint32_t *op; size_t ops, op_cap;                /* the plan being chosen: 4 words an op   */
+    uint32_t *pending; size_t pendings, pending_cap; /* its probes: 4 words, term, head,
+                                                        length, search + 1                     */
+    uint32_t *chain; size_t chains, chain_cap;       /* the indexes chosen: 2 words, the first
+                                                        of their searches in `member`, their
+                                                        searches                               */
+    uint32_t *member; size_t members, member_cap;    /* each index's searches, smallest first  */
+} TcPlanner;
+
+void tc_planner_free(TcPlanner *pl);
+
+typedef struct TcReflection {
+    TcPlanner planner;
+    TcStoredRule *rule; size_t rules, rule_cap;
+    uint32_t *term;     size_t terms_len, term_cap;   /* every rule's terms            */
+    uint64_t *check;    size_t checks_len, check_cap; /* 4 words a check: kind, left, right, count */
+    char *name;         size_t name_len, name_cap;    /* rule names, NUL-terminated    */
+    uint32_t *plan; size_t plan_len, plan_cap;
+    uint32_t *plan_rules; size_t planned, planned_cap;
+    size_t fixed;
+    bool needs_scan, full_plans;
+    TcRuleIndex index;
+    bool copied;
+    TcTermMemo seen;
+    TcTerm *pending;
+    size_t count, capacity;
+} TcReflection;
+TcOutcomes *tc_probe_atom(TcProgram *reader, const TcInterpretation *how, TcTerm atom);
+bool tc_dynamic_program(const TcProgram *program, const TcTerm *atoms, size_t count);
+void tc_reflection_free(TcReflection *run);
+bool tc_align_patterns(TcTerms *terms, TcTerm *left, TcTerm *right);
+bool tc_reflection_note(TcReflection *run, TcTerm atom);
+bool tc_extend_plans(TcReflection *run, const TcProgram *program);
+uint32_t tc_reflection_rule(const TcReflection *run, TcTerm atom);
+TcDecision tc_reflection_prepare(TcReflection *run, TcTerms *terms, ProgramView *view, uint64_t *remaining);
+TcDecision tc_reflection_question(TcReflection *run, TcTerms *terms, ProgramView *view,
+                                  const TcTerm *atoms, size_t count, const TcInterpretation *how,
+                                  uint64_t *remaining);
 
 static inline size_t tc_head_place(TcTerm head, size_t slots) {
     return (size_t)(((uint64_t)head * 0x9e3779b97f4a7c15u) >> 32) & (slots - 1);

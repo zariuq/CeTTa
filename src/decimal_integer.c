@@ -421,8 +421,11 @@ bool cetta_decint_mul_2exp(CettaDecInt *out, const CettaDecInt *a, uint64_t n) {
 }
 
 bool cetta_decint_fdiv_2exp(CettaDecInt *out, const CettaDecInt *a, uint64_t n) {
+    uint64_t bits;
+    if (!cetta_decint_bit_length(a, &bits))
+        return false;
     /* Past the magnitude's bits the quotient is 0, or -1 for a negative. */
-    if (n >= cetta_decint_bit_length(a))
+    if (n >= bits)
         return cetta_decint_set_i64(out, a->neg ? -1 : 0);
     CettaDecInt two, p;
     cetta_decint_init(&two);
@@ -488,16 +491,14 @@ bool cetta_decint_set_words(CettaDecInt *x, const uint32_t *words, size_t count,
     return true;
 }
 
-uint64_t cetta_decint_bit_length(const CettaDecInt *a) {
+bool cetta_decint_bit_length(const CettaDecInt *a, uint64_t *bits) {
     uint32_t *w;
     size_t n;
-    if (!cetta_decint_words(a, &w, &n) || n == 0u) {
-        free(w);
-        return 0u;
-    }
-    uint64_t bits = (uint64_t)(n - 1u) * 32u + (32u - (unsigned)__builtin_clz(w[n - 1u]));
+    if (!cetta_decint_words(a, &w, &n))
+        return false;
+    *bits = n == 0u ? 0u : (uint64_t)(n - 1u) * 32u + (32u - (unsigned)__builtin_clz(w[n - 1u]));
     free(w);
-    return bits;
+    return true;
 }
 
 /* The two's complement words of x over n words, and the word its extension
@@ -656,8 +657,8 @@ bool cetta_decint_root(CettaDecInt *out, const CettaDecInt *a, uint64_t n, bool 
     } else if (ok && n == 1u) {
         ok = cetta_decint_set(&x, &m);
     } else if (ok) {
-        uint64_t bits = cetta_decint_bit_length(&m);
-        ok = cetta_decint_set_i64(&t, 1) &&
+        uint64_t bits;
+        ok = cetta_decint_bit_length(&m, &bits) && cetta_decint_set_i64(&t, 1) &&
              cetta_decint_mul_2exp(&x, &t, (bits + n - 1u) / n);
         while (ok) {
             ok = cetta_decint_pow(&p, &x, n - 1u) &&
@@ -882,16 +883,18 @@ double cetta_decrat_get_d(const CettaDecRat *q) {
     cetta_decint_init(&n);
     cetta_decint_init(&d);
     cetta_decint_init(&quo);
-    int64_t shift = 54 + (int64_t)cetta_decint_bit_length(&q->den) -
-                    (int64_t)cetta_decint_bit_length(&q->num);
-    bool ok = cetta_decint_abs(&n, &q->num) && cetta_decint_set(&d, &q->den) &&
-              (shift >= 0 ? cetta_decint_mul_2exp(&n, &n, (uint64_t)shift)
-                          : cetta_decint_mul_2exp(&d, &d, (uint64_t)-shift)) &&
-              cetta_decint_fdivmod(&quo, NULL, &n, &d);
+    uint64_t above = 0u, below = 0u;
+    bool ok = cetta_decint_bit_length(&q->num, &above) && cetta_decint_bit_length(&q->den, &below);
+    int64_t shift = 54 + (int64_t)below - (int64_t)above;
+    ok = ok && cetta_decint_abs(&n, &q->num) && cetta_decint_set(&d, &q->den) &&
+         (shift >= 0 ? cetta_decint_mul_2exp(&n, &n, (uint64_t)shift)
+                     : cetta_decint_mul_2exp(&d, &d, (uint64_t)-shift)) &&
+         cetta_decint_fdivmod(&quo, NULL, &n, &d);
     double out = 0.0;
     if (ok) {
-        uint64_t bits = cetta_decint_bit_length(&quo);
-        if (bits > 53u) {
+        uint64_t bits;
+        ok = cetta_decint_bit_length(&quo, &bits);
+        if (ok && bits > 53u) {
             ok = cetta_decint_fdiv_2exp(&quo, &quo, bits - 53u);
             shift -= (int64_t)(bits - 53u);
         }

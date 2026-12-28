@@ -102,31 +102,20 @@ static bool contract_memo_symbol(ContractSymbolMemo *memo, Space *space,
     return true;
 }
 
+typedef struct {
+    ContractSymbolMemo *memo;
+    Space *space;
+    Arena *scratch;
+} ContractSymbolQuestion;
+
 /* Variables carry no symbol; every symbol must be uninterpreted. */
-static bool contract_atom_uninterpreted(ContractSymbolMemo *memo, Space *space,
-                                        Arena *scratch, const Atom *atom,
-                                        uint32_t depth) {
-    if (!atom || depth > 4096u)
-        return false;
-    switch (atom->kind) {
-    case ATOM_VAR:
-    case ATOM_GROUNDED:
-        return true;
-    case ATOM_SYMBOL: {
-        bool uninterpreted = false;
-        return contract_memo_symbol(memo, space, scratch, atom_symbol_current_id(atom),
-                                    &uninterpreted) && uninterpreted;
-    }
-    case ATOM_EXPR:
-        for (CettaExprIndex i = 0u; i < atom->expr.len; i++) {
-            if (!contract_atom_uninterpreted(memo, space, scratch,
-                                             atom->expr.elems[i], depth + 1u))
-                return false;
-        }
-        return true;
-    default:
-        return false;
-    }
+static bool contract_part_interpreted(const Atom *atom, void *context) {
+    ContractSymbolQuestion *question = context;
+    bool uninterpreted = false;
+    return atom->kind == ATOM_SYMBOL &&
+        !(contract_memo_symbol(question->memo, question->space,
+                               question->scratch, atom_symbol_current_id(atom),
+                               &uninterpreted) && uninterpreted);
 }
 
 bool petta_contract_space_uninterpreted(Space *program_space, Space *data) {
@@ -135,12 +124,13 @@ bool petta_contract_space_uninterpreted(Space *program_space, Space *data) {
     Arena scratch;
     arena_init(&scratch);
     ContractSymbolMemo memo = {0};
+    ContractSymbolQuestion question = {&memo, program_space, &scratch};
     bool ok = true;
     CettaCount length = space_length64(data);
     for (CettaIndex index = 0u; ok && index < length; index++) {
         Atom *atom = space_get_at64(data, index);
-        ok = !atom || contract_atom_uninterpreted(&memo, program_space,
-                                                  &scratch, atom, 0u);
+        ok = !atom_shared_any(atom, contract_part_interpreted, NULL,
+                              &question);
     }
     contract_memo_free(&memo);
     arena_free(&scratch);
@@ -584,7 +574,7 @@ static bool contract_mark(ContractScan *scan, Atom *pattern, bool ground,
         fact->uninterpreted = fact->uninterpreted || uninterpreted;
         return true;
     }
-    if (pattern->kind != ATOM_EXPR)
+    if (pattern->kind != ATOM_EXPR || !atom_has_vars(pattern))
         return true;
     for (CettaExprIndex i = 0u; i < pattern->expr.len; i++) {
         if (!contract_mark(scan, pattern->expr.elems[i], ground, uninterpreted,
@@ -615,6 +605,7 @@ static bool contract_invert(ContractScan *scan, Atom *pattern, Atom *type,
         return true;
     }
     if (pattern->kind != ATOM_EXPR || pattern->expr.len < 2u ||
+        !atom_has_vars(pattern) ||
         !contract_named_type(type) || contract_metatype_name(type) ||
         pattern->expr.elems[0]->kind != ATOM_SYMBOL)
         return true;
@@ -650,29 +641,20 @@ static bool contract_invert(ContractScan *scan, Atom *pattern, Atom *type,
 /* Every symbol of `pattern` is uninterpreted and so is every variable a
  * fact describes: unification with an uninterpreted value then binds only
  * uninterpreted terms on either side. */
-static bool contract_pattern_uninterpreted(ContractScan *scan, Atom *pattern,
-                                           uint32_t depth) {
-    if (!pattern || depth > 256u)
-        return false;
-    switch (pattern->kind) {
-    case ATOM_VAR: {
-        ContractFact *fact = contract_fact(scan, pattern->var_id);
-        return !fact || fact->uninterpreted;
+static bool contract_pattern_part_interpreted(const Atom *atom,
+                                              void *context) {
+    ContractScan *scan = context;
+    if (atom->kind == ATOM_VAR) {
+        ContractFact *fact = contract_fact(scan, atom->var_id);
+        return fact && !fact->uninterpreted;
     }
-    case ATOM_GROUNDED:
-        return true;
-    case ATOM_SYMBOL:
-        return contract_symbol(scan, atom_symbol_current_id(pattern));
-    case ATOM_EXPR:
-        for (CettaExprIndex i = 0u; i < pattern->expr.len; i++) {
-            if (!contract_pattern_uninterpreted(scan, pattern->expr.elems[i],
-                                                depth + 1u))
-                return false;
-        }
-        return true;
-    default:
-        return false;
-    }
+    return atom->kind == ATOM_SYMBOL && !contract_symbol(scan, atom_symbol_current_id(atom));
+}
+
+static bool contract_pattern_uninterpreted(ContractScan *scan, Atom *pattern) {
+    return pattern &&
+        !atom_shared_any(pattern, contract_pattern_part_interpreted, NULL,
+                         scan);
 }
 
 /* Unify `pattern`, an uninterpreted pattern, with a value: its new
@@ -680,29 +662,24 @@ static bool contract_pattern_uninterpreted(ContractScan *scan, Atom *pattern,
 static bool contract_bind(ContractScan *scan, Atom *pattern,
                           ContractValue value) {
     if (!value.uninterpreted ||
-        !contract_pattern_uninterpreted(scan, pattern, 0u))
+        !contract_pattern_uninterpreted(scan, pattern))
         return false;
     return contract_mark(scan, pattern, value.ground, true, 0u);
 }
 
 /* Whether no variable of `pattern` claims to be uninterpreted while open:
  * unifying it with any value keeps every claim a fact makes. */
-static bool contract_pattern_keeps_claims(ContractScan *scan, Atom *pattern,
-                                          uint32_t depth) {
-    if (!pattern || depth > 256u)
+static bool contract_variable_claims_open(const Atom *atom, void *context) {
+    if (atom->kind != ATOM_VAR)
         return false;
-    if (pattern->kind == ATOM_VAR) {
-        ContractFact *fact = contract_fact(scan, pattern->var_id);
-        return !fact || fact->ground || !fact->uninterpreted;
-    }
-    if (pattern->kind != ATOM_EXPR)
-        return true;
-    for (CettaExprIndex i = 0u; i < pattern->expr.len; i++) {
-        if (!contract_pattern_keeps_claims(scan, pattern->expr.elems[i],
-                                           depth + 1u))
-            return false;
-    }
-    return true;
+    ContractFact *fact = contract_fact(context, atom->var_id);
+    return fact && !fact->ground && fact->uninterpreted;
+}
+
+static bool contract_pattern_keeps_claims(ContractScan *scan, Atom *pattern) {
+    return pattern &&
+        !atom_shared_any(pattern, contract_variable_claims_open,
+                         atom_is_closed, scan);
 }
 
 /* Unify `pattern` with any value: an uninterpreted value as contract_bind
@@ -719,7 +696,7 @@ static bool contract_bind_any(ContractScan *scan, Atom *pattern,
      * no variables to bind. */
     if (value.uninterpreted && !value.ground)
         return false;
-    return contract_pattern_keeps_claims(scan, pattern, 0u) &&
+    return contract_pattern_keeps_claims(scan, pattern) &&
         contract_mark(scan, pattern, value.ground && !value.bottom, false, 0u);
 }
 
@@ -1282,6 +1259,9 @@ static bool contract_eval(ContractScan *scan, Atom *expr,
     return ok;
 }
 
+/* Up to how many parts the types in a constant are read. */
+enum { CONTRACT_CONSTANT_PARTS = 1024u };
+
 /* contract_eval's reading of a match, a call of another function, or data:
  * none of whose parts is in a tail position. */
 static bool contract_eval_parts(ContractScan *scan, Atom *expr,
@@ -1301,6 +1281,14 @@ static bool contract_eval_parts(ContractScan *scan, Atom *expr,
             scan->declined = expr;
         return false;
     }
+    /* A constant that is planned as one node is data in every part. */
+    if (plan->data_names && atom_tree_exceeds(expr, CONTRACT_CONSTANT_PARTS)) {
+        *out = (ContractValue){
+            .ground = true,
+            .uninterpreted = contract_pattern_uninterpreted(scan, expr),
+        };
+        return true;
+    }
     /* Data, or an application whose head is a variable: with every part
      * uninterpreted, dispatch finds nothing to run and the value is the
      * expression itself. */
@@ -1310,7 +1298,9 @@ static bool contract_eval_parts(ContractScan *scan, Atom *expr,
     for (CettaExprIndex i = 0u; i < expr->expr.len; i++) {
         ContractValue part = {0};
         if (!contract_eval(scan, expr->expr.elems[i],
-                           petta_plan_child(plan, i), depth + 1u, &part))
+                           plan->data_names ? plan
+                                            : petta_plan_child(plan, i),
+                           depth + 1u, &part))
             return false;
         if (part.bottom) {
             *out = part;
@@ -1448,49 +1438,45 @@ static bool contract_equation(ContractScan *scan, Atom *lhs, Atom *rhs,
 }
 
 /* A space parameter: the first operand of a match in some equation. */
-static bool contract_reads_space(Atom *expr, VarId var, uint32_t depth) {
-    if (!expr || expr->kind != ATOM_EXPR || depth > 256u)
-        return false;
-    if (expr->expr.len == 4u &&
-        atom_is_symbol_id(expr->expr.elems[0], g_builtin_syms.match) &&
-        expr->expr.elems[1]->kind == ATOM_VAR &&
-        var_id_eq(expr->expr.elems[1]->var_id, var))
-        return true;
-    for (CettaExprIndex i = 0u; i < expr->expr.len; i++) {
-        if (contract_reads_space(expr->expr.elems[i], var, depth + 1u))
-            return true;
-    }
-    return false;
+static bool contract_part_reads_space(const Atom *atom, void *context) {
+    const VarId *var = context;
+    return atom->kind == ATOM_EXPR && atom->expr.len == 4u &&
+        atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.match) &&
+        atom->expr.elems[1]->kind == ATOM_VAR &&
+        var_id_eq(atom->expr.elems[1]->var_id, *var);
 }
 
-/* The function name every call of the relation to itself in `expr` passes
- * at parameter `index`: *constant stays SYMBOL_ID_NONE until a call names
- * one; a call passing the parameter's own variable `self` keeps it.  False
- * when two calls disagree or a call passes anything else. */
-static bool contract_self_constant(ContractScan *scan, Atom *expr,
-                                   uint32_t index, VarId self,
-                                   SymbolId *constant, uint32_t depth) {
-    if (!expr || expr->kind != ATOM_EXPR || depth > 256u)
+static bool contract_reads_space(const Atom *expr, VarId var) {
+    return atom_shared_any(expr, contract_part_reads_space, atom_is_closed,
+                           &var);
+}
+
+/* The function name every call of the relation to itself passes at parameter
+ * `index`: `constant` stays SYMBOL_ID_NONE until a call names one; a call
+ * passing the parameter's own variable `self` keeps it. */
+typedef struct {
+    const ContractScan *scan;
+    uint32_t index;
+    VarId self;
+    SymbolId constant;
+} ContractSelfConstant;
+
+/* Whether two calls disagree or a call passes anything else. */
+static bool contract_part_is_no_constant(const Atom *atom, void *context) {
+    ContractSelfConstant *found = context;
+    if (atom->kind != ATOM_EXPR ||
+        atom->expr.len != found->scan->arity + 1u ||
+        !atom_is_symbol_id(atom->expr.elems[0], found->scan->head))
+        return false;
+    const Atom *argument = atom->expr.elems[found->index + 1u];
+    if (argument->kind == ATOM_VAR && var_id_eq(argument->var_id, found->self))
+        return false;
+    if (argument->kind != ATOM_SYMBOL ||
+        (found->constant != SYMBOL_ID_NONE &&
+         found->constant != atom_symbol_current_id(argument)))
         return true;
-    if (expr->expr.len == scan->arity + 1u &&
-        atom_is_symbol_id(expr->expr.elems[0], scan->head)) {
-        Atom *argument = expr->expr.elems[index + 1u];
-        if (argument->kind == ATOM_VAR && var_id_eq(argument->var_id, self)) {
-            /* passes the parameter through */
-        } else if (argument->kind == ATOM_SYMBOL &&
-                   (*constant == SYMBOL_ID_NONE ||
-                    *constant == atom_symbol_current_id(argument))) {
-            *constant = atom_symbol_current_id(argument);
-        } else {
-            return false;
-        }
-    }
-    for (CettaExprIndex i = 0u; i < expr->expr.len; i++) {
-        if (!contract_self_constant(scan, expr->expr.elems[i], index, self,
-                                    constant, depth + 1u))
-            return false;
-    }
-    return true;
+    found->constant = atom_symbol_current_id(argument);
+    return false;
 }
 
 /* Every type variable of `formal` names, after unification with a
@@ -1544,14 +1530,20 @@ static bool contract_entry_facts(ContractScan *scan,
             !atom_is_symbol_id(formal->expr.elems[0], g_builtin_syms.arrow) ||
             !atom_has_vars(formal))
             continue;
-        SymbolId name = SYMBOL_ID_NONE;
+        ContractSelfConstant found = {.scan = scan, .index = i,
+                                      .constant = SYMBOL_ID_NONE};
         for (size_t e = 0u; ok && e < count; e++) {
             Atom *equation = candidates[e].equation;
             Atom *pattern = equation->expr.elems[1]->expr.elems[i + 1u];
-            ok = pattern->kind == ATOM_VAR &&
-                contract_self_constant(scan, equation->expr.elems[2], i,
-                                       pattern->var_id, &name, 0u);
+            ok = pattern->kind == ATOM_VAR;
+            if (ok) {
+                found.self = pattern->var_id;
+                ok = !atom_shared_any(equation->expr.elems[2],
+                                      contract_part_is_no_constant, NULL,
+                                      &found);
+            }
         }
+        SymbolId name = found.constant;
         /* The name's type is the one the guard reads, never a raw atom. */
         Atom *declaration = ok && name != SYMBOL_ID_NONE
             ? contract_effective_type(scan, atom_symbol_id(arena, name))
@@ -1648,7 +1640,7 @@ static bool contract_entry_facts(ContractScan *scan,
                 Atom *pattern = lhs->expr.elems[i + 1u];
                 if (pattern->kind == ATOM_VAR &&
                     contract_reads_space(equation->expr.elems[2],
-                                         pattern->var_id, 0u))
+                                         pattern->var_id))
                     fact = PETTA_CONTRACT_ENTRY_UNINTERPRETED_SPACE;
             }
         }

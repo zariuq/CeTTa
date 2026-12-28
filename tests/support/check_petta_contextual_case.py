@@ -444,12 +444,13 @@ def main():
                             result.stdout, EXPECTED[name][lang])
                         count += 1
         # Representation changes preserve the finite-fuel observation too.
-        # The unconditional closed-IF prototype incorrectly completed at 21.
+        # Pin both sides of the fuel boundary and check the same answers
+        # under every representation of the equation body.
         path = Path(directory) / "if-fuel.metta"
         path.write_text(CASES["if-sharing"])
         for ordinary in (False, True):
             for reference in (False, True):
-                for fuel in (21, 144):
+                for fuel in (1, 13, 14, 21, 144):
                     env = dict(base_env,
                                CETTA_OPEN_EQUATIONS_REFERENCE=str(int(ordinary)),
                                CETTA_PREPARED_PURE_REFERENCE=str(int(ordinary)),
@@ -457,7 +458,7 @@ def main():
                     result = subprocess.run(
                         [str(binary), "--lang", "petta", "--fuel", str(fuel), str(path)],
                         env=env, text=True, capture_output=True, timeout=30)
-                    if fuel == 21:
+                    if fuel < 14:
                         assert result.returncode == 1 and not result.stdout
                         assert result.stderr == "error: observation incomplete: fuel-exhausted\n"
                     else:
@@ -470,7 +471,7 @@ def main():
         path.write_text(CASES["rigid-call-data-and-effects"])
         for ordinary in (False, True):
             for arm_mode, arm_env in petta_arm_modes:
-                for fuel in (33, 34):
+                for fuel in (11, 12, 19, 20, 29, 30, 33, 34):
                     env = dict(base_env,
                                CETTA_OPEN_EQUATIONS_REFERENCE=str(int(ordinary)),
                                CETTA_PREPARED_PURE_REFERENCE=str(int(ordinary)),
@@ -478,8 +479,9 @@ def main():
                     result = subprocess.run(
                         [str(binary), "--lang", "petta", "--fuel", str(fuel), str(path)],
                         env=env, text=True, capture_output=True, timeout=30)
-                    if fuel == 33:
-                        assert result.returncode == 1 and result.stdout == "key\narm-tag\n", (
+                    if fuel < 30:
+                        prefix = "" if fuel < 12 else "key\n" if fuel < 20 else "key\narm-tag\n"
+                        assert result.returncode == 1 and result.stdout == prefix, (
                             ordinary, arm_mode, fuel, result)
                         assert result.stderr == "error: observation incomplete: fuel-exhausted\n", (
                             ordinary, arm_mode, fuel, result)
@@ -496,7 +498,7 @@ def main():
             recur="(let $_ (println! entered) (walk $rest $f $argument $payload))") + """
 !(let $h (work-new (walk (Link (Link (Link (Link Nil)))) accept-pair (Pair $same $same) (Box $same)))
       (add-atom &self (held $h)))
-!(match &self (held $h) (let $_ (work-budget $h 24) (work-take $h 1)))
+!(match &self (held $h) (let $_ (work-budget $h 14) (work-take $h 1)))
 !(println! cut)
 !(match &self (held $h) (let $_ (work-budget $h 100000) (work-take $h 1)))
 !(match &self (held $h) (work-take $h 1))

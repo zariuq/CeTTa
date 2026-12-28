@@ -8,6 +8,7 @@ import re
 
 from check_authored_judgments import compile_theory, query
 from check_contextual_gslt import refuses_calls, run
+from guest_derivations import forms
 
 
 def check_shared_parameter(binary, work, fixtures, opening):
@@ -27,24 +28,31 @@ def check_shared_parameter(binary, work, fixtures, opening):
                  (gslt:tuple-list (gslt:run-stage-goal $source $ask "budget=32000"))))
           ((Transported $q) (gslt:transport-theory-proof $map $p "budget=32000"))
           ((derivation $first $second $root) $q)
+          ((inference $claim $site $fresh (parents $left $right) $reads $members) $root)
           ($premises (derivation $first $second))
           ($check (gslt:run-stage-goal $target
             (read-judgment $q (instances scopes)) "budget=32000")))
      (checked-links $q $check
         (gslt:instantiate-transform-image $map "Trans"
-            (("Start") ("Right") ("Finish")) $premises (1 2) "budget=32000")
+            (("Start") ("Right") ("Finish")) $premises ($left $right) "budget=32000")
         (gslt:instantiate-transform-image $map "Trans"
-            (("Start") ("Left") ("Finish")) $premises (1 2) "budget=32000"))))
+            (("Start") ("Right") ("Finish")) $premises ($right $left) "budget=32000")
+        (gslt:instantiate-transform-image $map "Trans"
+            (("Start") ("Left") ("Finish")) $premises ($left $right) "budget=32000"))))
 !(move-links "Links")
 !(move-links "ScopedLinks")
 ''')
     loaded, unchanged, extended = run(binary, driver).splitlines()
     assert loaded == "true"
     for row in (unchanged, extended):
-        assert row.startswith("(checked-links (derivation ") and "(parents 1 2)" in row, row
+        [(tag, proof, checked, good, swapped, wrong)] = forms(row)
+        assert tag == "checked-links" and proof[0] == "derivation", row
+        _, left, right = proof[-1][4]
+        assert [proof[int(i)][2] for i in (left, right)] == ["1", "2"], row
         assert "(judgment-proof checked " in row and '("y" ("Right"))' in row, row
-        assert '(Transported (derivation ' in row, row
-        assert '(gslt:refused "the target does not replay the image instance" ((judgment-proof invalid)))' in row, row
+        assert good[0] == "Transported" and good[1][0] == "derivation", row
+        assert swapped == wrong == ('gslt:refused', '"the target does not replay the image instance"',
+                                     (('judgment-proof', 'invalid'),)), row
     print("Both maps carried the shared middle point. A different middle point was refused.")
 
 
@@ -352,6 +360,37 @@ def check_map_syntax(binary, work, opening, source):
                       "(interpret (sorts) (operators) (judgments))", "(sorts)")
 
 
+def check_limits(binary, work, open_module):
+    """A replay that no budget can finish stays open: it needs a number with 2^70 digits."""
+    program = '''(binary-digits ("Zero") "Even" "Odd" ("Off") ("On"))
+(object-signature)
+(telescope "Zero" (result "Digits"))
+(telescope "Even" (Pi "Digits" (n. (result "Digits"))))
+(telescope "Odd" (Pi "Digits" (n. (result "Digits"))))
+(telescope "Off" (result "Digit"))
+(telescope "On" (result "Digit"))
+(mode power (in 0 1) (out 2) (sorts "Digits" "Digits" "Digits"))
+(infer to-zero --- (power $a ("Zero") ("Odd" ("Zero"))))
+(compute (power $a $b) (power $a $b))
+'''
+    one = '("Odd" ("Zero"))'
+    two = f'("Even" {one})'
+    exponent = one
+    for _ in range(70):
+        exponent = f'("Even" {exponent})'
+    def proof(power, result):
+        return f"(derivation (computed (sequent 0 (arguments {two} {power} {result}) (context))))"
+    script = work / "replay-limits.metta"
+    script.write_text("\n".join([open_module, *(
+        f'!(gslt:check-receiving-proof {json.dumps(program)} {proof(power, result)} "")'
+        for power, result in ((exponent, one), (one, two), (one, one))), ""]))
+    loaded, limited, right, wrong = run(binary, script).splitlines()
+    assert loaded == "true"
+    assert limited == f"(TransportPending target {proof(exponent, one)})", limited
+    assert right == f"(Transported {proof(one, two)})", right
+    assert wrong.startswith('(gslt:refused "the target does not replay the image instance" ((judgment-proof invalid'), wrong
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -368,6 +407,7 @@ def main():
     open_module = f'!(import! &self {json.dumps(str(library))})'
     check_map_syntax(binary, work, open_module, source_path)
     check_renamed_formals(binary, work, fixtures, open_module)
+    check_limits(binary, work, open_module)
     # OneName's impossible premise blocks every use. Its declaration
     # still has a direct image, just like the inhabited TwoNames.
     points = json.dumps(str(fixtures / "judgment_apartness.module"))

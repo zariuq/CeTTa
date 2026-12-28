@@ -1,0 +1,35 @@
+((1 (2)) (own (1 2)))
+(false (own true false))
+((2 1) (own (1 2)))
+(1 (own (1 2)))
+((own 1))
+((own ()))
+((own 1 2))
+((own 1))
+((seen (own 1)))
+((own 1))
+((own 1 2))
+(((own 1) (own 2)))
+(partial implies (true))
+(false (own true false))
+(SPACE (custom-zero))
+(SPACE (custom-one set))
+(SPACE (custom-two map replace))
+(SPACE (custom-three map refuse strict))
+(SPACE (custom-one stack))
+()
+true
+true
+(1)
+()
+(1)
+(1)
+true
+true
+(in-txn (6))
+(out-alias (6))
+(out-old (6))
+true
+()
+0
+((Error (new-space invalid-kind) UnknownSpaceKind))

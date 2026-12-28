@@ -161,11 +161,16 @@
               ($other $other)))))))))
 (= (theory:derive $name $claim $budget)
    (theory:result $name $claim (theory:try $name $claim $budget)))
+; A run that a limit has ended names the limit behind its verdict.
+(= (theory:verdict $trace)
+   (case (index-atom $trace (- (size-atom $trace) 1))
+      (((limit $which) (index-atom $trace (- (size-atom $trace) 2)))
+       ($verdict $verdict))))
 (= (theory:result $name $claim $raw)
    (case $raw
       (((Outside $reason) (Outside $reason))
        ((Pending $reason) (Pending $reason))
-       ($trace (case (index-atom $trace (- (size-atom $trace) 1))
+       ($trace (case (theory:verdict $trace)
           (((queried $j answered)
              (let $proof (index-atom $trace 1)
                (if (== (car-atom $proof) derivation)
@@ -190,6 +195,7 @@
                  ($unknown (Outside operation)))))
             (((judgment-proof invalid)) (Rejected article))
             (((judgment-proof incomplete)) (Pending replay))
+            (((judgment-proof incomplete) (limit $which)) (Pending replay))
             ((Outside $why) (Outside $why))
             ($other (Outside response))))
          (Outside article))
@@ -204,6 +210,7 @@
       (((judgment-proof checked $answer) $table)
         (quote (Evidence $name $goal $article $table)))
       (((judgment-proof incomplete)) (Pending replay))
+      (((judgment-proof incomplete) (limit $which)) (Pending replay))
       ($other (Outside response)))))
 
 (= (theory:replay $name $claim $article $budget)

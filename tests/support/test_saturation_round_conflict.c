@@ -33,7 +33,7 @@ int main(void) {
     Space facts;
     space_init_with_universe(&facts, &universe);
     Atom **forms = NULL;
-    assert(parse_metta_text("((rule start (make (first)) (make (second)))) "
+    assert(parse_metta_text("((start (make (first)) (make (second)))) "
                             "(external) (first) (second)", &arena, &forms) == 4);
     intervening = forms[1];
     Atom *result = cetta_transform_saturate(&arena, &facts, forms[0], forms[0], 1, check_write);

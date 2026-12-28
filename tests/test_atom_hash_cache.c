@@ -170,6 +170,145 @@ static void test_borrowed_symbol(Arena *arena) {
     }
 }
 
+static bool tag_cmp_scalar(void *ctx, const char *site, uint64_t a, uint64_t b) {
+    (void)ctx; (void)site;
+    return a == b;
+}
+static bool tag_cmp_identity(void *ctx, const char *site,
+                             CettaCheckpointIdentityRole role,
+                             uint64_t a, uint64_t b) {
+    (void)ctx; (void)site; (void)role;
+    return a == b;
+}
+static bool tag_cmp_address(void *ctx, const char *site,
+                            const void *a, const void *b) {
+    (void)ctx; (void)site; (void)a; (void)b;
+    return true;
+}
+static bool tag_cmp_arena(void *ctx, const char *site,
+                          const Arena *a, const Arena *b) {
+    (void)ctx; (void)site;
+    return a == b;
+}
+static bool tag_cmp_atom(void *ctx, const char *site,
+                         const Atom *a, const Atom *b) {
+    (void)ctx; (void)site;
+    return a == b || (a && b && atom_eq((Atom *)a, (Atom *)b));
+}
+static bool tag_cmp_physical(void *ctx, const char *site, uint64_t a, uint64_t b) {
+    (void)ctx; (void)site; (void)a; (void)b;
+    return true;
+}
+static bool tag_cmp_bytes(void *ctx, const char *site,
+                          const void *a, size_t n, const void *b, size_t m) {
+    (void)ctx; (void)site;
+    return n == m && (!n || memcmp(a, b, n) == 0);
+}
+static bool tag_cmp_service(void *ctx, const char *site, size_t work, size_t bytes) {
+    (void)ctx; (void)site; (void)work; (void)bytes;
+    return true;
+}
+
+static void test_internal_tag_flags_and_checkpoint_admission(Arena *arena) {
+    /* Item 9: checkpoint admission covers every declared tag (1..26) and
+     * rejects undeclared / out-of-range tags. */
+    for (int64_t tag = 1; tag <= (int64_t)CETTA_INTERNAL_TAG_TCALC_ACTIVATE; tag++)
+        assert(atom_checkpoint_internal_tag_admitted(tag));
+    assert(!atom_checkpoint_internal_tag_admitted(0));
+    assert(!atom_checkpoint_internal_tag_admitted(-1));
+    assert(!atom_checkpoint_internal_tag_admitted(
+        (int64_t)CETTA_INTERNAL_TAG_TCALC_ACTIVATE + 1));
+
+    CettaCheckpointCompare cmp = {
+        .context = NULL,
+        .scalar = tag_cmp_scalar,
+        .identity = tag_cmp_identity,
+        .address = tag_cmp_address,
+        .arena = tag_cmp_arena,
+        .atom = tag_cmp_atom,
+        .physical = tag_cmp_physical,
+        .bytes = tag_cmp_bytes,
+        .service = tag_cmp_service,
+    };
+    const CettaInternalTag new_tags[] = {
+        CETTA_INTERNAL_TAG_PETTA_TYPE_EVIDENCE,
+        CETTA_INTERNAL_TAG_TCALC_LAMBDA,
+        CETTA_INTERNAL_TAG_TCALC_BOUND,
+        CETTA_INTERNAL_TAG_TCALC_NAME,
+        CETTA_INTERNAL_TAG_TCALC_APPLY,
+        CETTA_INTERNAL_TAG_TCALC_QUOTE,
+        CETTA_INTERNAL_TAG_TCALC_ACTIVATE,
+    };
+    for (size_t i = 0u; i < sizeof(new_tags) / sizeof(new_tags[0]); i++) {
+        Atom *a = atom_internal_tag(arena, new_tags[i]);
+        Atom *b = atom_internal_tag(arena, new_tags[i]);
+        assert(a && b && atom_checkpoint_leaf_compare(a, b, &cmp));
+    }
+    /* Negative: an unknown internal tag value must be refused by leaf compare. */
+    Atom bad = *atom_internal_tag(arena, CETTA_INTERNAL_TAG_TCALC_ACTIVATE);
+    bad.ground.ival = (int64_t)CETTA_INTERNAL_TAG_TCALC_ACTIVATE + 1;
+    assert(!atom_checkpoint_leaf_compare(&bad, &bad, &cmp));
+
+    /* Item 10: heap-allocated term-stable internal tags carry HASH_STABLE and
+     * HASHCONS_ELIGIBLE flags and intern through hashcons; non-stable tags and
+     * evidence-bearing partial tags stay out of the hashcons. */
+    HashConsTable hc;
+    hashcons_init(&hc);
+    Arena hc_arena;
+    arena_init(&hc_arena);
+    arena_set_hashcons(&hc_arena, &hc);
+
+    const CettaInternalTag stable_tags[] = {
+        CETTA_INTERNAL_TAG_PETTA_PARTIAL,
+        CETTA_INTERNAL_TAG_PETTA_CALLABLE_IDENTITY,
+        CETTA_INTERNAL_TAG_PETTA_NULLARY_CALLABLE,
+        CETTA_INTERNAL_TAG_TCALC_LAMBDA,
+        CETTA_INTERNAL_TAG_TCALC_BOUND,
+        CETTA_INTERNAL_TAG_TCALC_NAME,
+        CETTA_INTERNAL_TAG_TCALC_APPLY,
+        CETTA_INTERNAL_TAG_TCALC_QUOTE,
+        CETTA_INTERNAL_TAG_TCALC_ACTIVATE,
+    };
+    const uint32_t expected_stable =
+        ATOM_FLAG_HASH_STABLE | ATOM_FLAG_HASHCONS_ELIGIBLE |
+        ATOM_FLAG_ARENA_CLOSED;
+    for (size_t i = 0u; i < sizeof(stable_tags) / sizeof(stable_tags[0]); i++) {
+        Atom *plain = atom_internal_tag(arena, stable_tags[i]);
+        assert(plain && plain->flags == expected_stable);
+        Atom *interned1 = atom_internal_tag(&hc_arena, stable_tags[i]);
+        Atom *interned2 = atom_internal_tag(&hc_arena, stable_tags[i]);
+        Atom *via_get = hashcons_get(&hc, plain);
+        assert(interned1 && interned1 == interned2 && interned1 == via_get);
+        assert(interned1->arena_id == 0u && interned1->flags == expected_stable);
+        Atom *expr1 = atom_expr2(&hc_arena, interned1, atom_symbol(&hc_arena, "x"));
+        Atom *expr2 = atom_expr2(&hc_arena, interned2, atom_symbol(&hc_arena, "x"));
+        assert(expr1 && expr1 == expr2 && expr1->arena_id == 0u);
+    }
+
+    const CettaInternalTag nonstable_tags[] = {
+        CETTA_INTERNAL_TAG_PETTA_PROLOG_COMPOUND,
+        CETTA_INTERNAL_TAG_PETTA_OPEN_CONS,
+        CETTA_INTERNAL_TAG_HE_DTT_TAKES,
+        CETTA_INTERNAL_TAG_PETTA_TYPE_EVIDENCE,
+    };
+    for (size_t i = 0u; i < sizeof(nonstable_tags) / sizeof(nonstable_tags[0]); i++) {
+        Atom *t1 = atom_internal_tag(&hc_arena, nonstable_tags[i]);
+        Atom *t2 = atom_internal_tag(&hc_arena, nonstable_tags[i]);
+        assert(t1 && t2 && t1 != t2 && t1->arena_id == hc_arena.identity);
+        assert((t1->flags & (ATOM_FLAG_HASH_STABLE | ATOM_FLAG_HASHCONS_ELIGIBLE)) == 0u);
+        assert(hashcons_get(&hc, t1) == t1);
+    }
+
+    /* Evidence-bearing partial tag must remain outside hashcons despite
+     * carrying the PETTA_PARTIAL tag value. */
+    Atom *ev_tag = atom_petta_partial_tag_with_evidence(&hc_arena, atom_int(&hc_arena, 7));
+    assert(ev_tag && ev_tag->arena_id == hc_arena.identity);
+    assert(hashcons_get(&hc, ev_tag) == ev_tag);
+
+    arena_free(&hc_arena);
+    hashcons_free(&hc);
+}
+
 int main(void) {
     SymbolTable symbols;
     Arena arena;
@@ -185,6 +324,7 @@ int main(void) {
     test_shared_hashing(&arena);
     test_number_halves(&arena);
     test_borrowed_symbol(&arena);
+    test_internal_tag_flags_and_checkpoint_admission(&arena);
 
     arena_free(&arena);
     symbol_table_free(&symbols);

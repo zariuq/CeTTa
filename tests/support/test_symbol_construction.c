@@ -89,11 +89,12 @@ int main(void) {
     }
 
     /* Leave room for Empty, then refuse the next builtin's spelling chunk.
-     * The table owns the successful prefix; the descriptor stays unusable. */
+     * The table owns the successful prefix; the descriptor stays unusable.
+     * A text shorter than CETTA_TEXT_LONG takes its bytes and a NUL. */
     begin(SIZE_MAX);
     assert(symbol_table_try_init(&table));
     symbol_intern_cstr(&table, "seed");
-    char padding[8192];
+    char padding[CETTA_TEXT_LONG];
     unsigned part = 0;
     while (table.spelling_left > sizeof("Empty")) {
         size_t bytes = table.spelling_left - sizeof("Empty");

@@ -2,5 +2,5 @@
 (step one)
 (observe final)
 (wait)
-(rule stay (take (wait)) (make (wait)))
-(rule wake (take (wait)) (make (wake)))
+(transform stay (take (wait)) (make (wait)))
+(transform wake (take (wait)) (make (wake)))

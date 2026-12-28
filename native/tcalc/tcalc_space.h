@@ -19,9 +19,9 @@ struct TcJudgmentRead;
 CettaContinuationMachine cetta_tcalc_judgment_machine(struct TcJudgmentRead **slot);
 
 /* Exit status as cetta_tcalc_run_file's.  ENGINE is a native engine. */
-int cetta_tcalc_space_run_file(const char *path, const char *profile, const char *version,
+int cetta_tcalc_space_run_file(const char *path, const char *profile,
                                const char *syntax, SpaceEngine engine);
-int cetta_tcalc_default_run_file(const char *path, const char *profile, const char *version,
+int cetta_tcalc_default_run_file(const char *path, const char *profile,
                                  const char *syntax);
 
 #endif

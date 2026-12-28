@@ -11,13 +11,12 @@ members = [
 edition = "2024"
 
 [workspace.dependencies]
-fast-slice-utils = "0.1.2"
 smallvec = "1"
 pathmap = { path = "../../PathMap", version = "0.4.0", features = ["jemalloc", "arena_compact", "nightly"] }
 mork = { path = "../../MORK/kernel" }
 mork-expr = { path = "../../MORK/expr" }
 mork-frontend = { path = "../../MORK/frontend" }
-mork-interning = { path = "../../MORK/interning" }
+xxhash-rust = "0.8.15"
 cetta-space = { path = "cetta-space" }
 cetta-pathmap-adapter = { path = "cetta-pathmap-adapter" }
 cetta-mork-adapter = { path = "cetta-mork-adapter" }

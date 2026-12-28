@@ -356,9 +356,19 @@ static const char *line_after(const char *line) {
     return line + (*line == '\n');
 }
 
+/* A verdict on a proof says how much work it took, and that is more where a table that saves work had no room. */
+static char *without_work(char *text) {
+    for (char *line = text; *line; line = (char *)line_after(line)) {
+        char *work = strncmp(line, "(proof ", 7) ? NULL : strstr(line, " (work ");
+        if (work && work < line_after(line)) memmove(work, strchr(work, ')') + 1, strlen(strchr(work, ')')));
+    }
+    return text;
+}
+
 /* The line that ends the first question in the text, or the end of the text. */
 static const char *verdict_line(const char *text) {
-    while (*text && strncmp(text, "(queried ", 9) && strncmp(text, "(fired ", 7) && strncmp(text, "(judgment-proof ", 16))
+    while (*text && strncmp(text, "(queried ", 9) && strncmp(text, "(fired ", 7) && strncmp(text, "(judgment-proof ", 16) &&
+           strncmp(text, "(proof ", 7))
         text = line_after(text);
     return text;
 }
@@ -371,7 +381,8 @@ static const char *behind_verdict(const char *verdict) {
 
 /* Whether a question that has ended early says so, or has an answer and lists only some of the others. */
 static bool ended_early(const char *text, const char *verdict, const char *expected, const char *undisturbed) {
-    const char *unknown = " incomplete)\n", *answered = " answered)\n";
+    const char *unknown = " incomplete)\n", *answered = " answered)\n", *cut = "(proof unfinished)\n";
+    if (!strncmp(verdict, cut, strlen(cut))) return text == verdict && !strncmp(undisturbed, cut, strlen("(proof "));
     const char *end = line_after(verdict), *other_end = line_after(undisturbed);
     size_t length = (size_t)(end - verdict);
     if (length < strlen(unknown)) return false;
@@ -428,6 +439,7 @@ static size_t check_answers(const char *title, const char *page, size_t most, si
     assert(out);
     int status = answer(page, SIZE_MAX, out, out);
     fclose(out);
+    without_work(expected);
     size_t requests = status || !length ? 0 : allocation_calls, tried = 0;
     size_t before = most < requests ? requests - most : 0, apart = 1 + (requests - before) / REQUESTS_OF_A_PAGE;
     for (size_t at = 2 * before; at < 2 * requests; at += apart) {
@@ -435,7 +447,7 @@ static size_t check_answers(const char *title, const char *page, size_t most, si
         fails_from_then_on = at / apart % 2;
         ++tried;
         int ended;
-        char *text = answer_apart(page, failure, &ended);
+        char *text = without_work(answer_apart(page, failure, &ended));
         char *report = strstr(text, "out of memory\n");
         bool told = report && !report[strlen("out of memory\n")];
         if (told) {
@@ -515,21 +527,21 @@ int main(int count, char **arguments) {
     if (count > 1) return check_pages(arguments + 1);
     size_t failures = check_questions() + check_failures(TC_STEP_ONE, TC_STORE_MULTISET,
         "(token 1) (token 2) "
-        "(rule move-one (take (token 1)) (make (got 1))) "
-        "(rule move-two (take (token 2)) (make (got 2)))");
+        "(transform move-one (take (token 1)) (make (got 1))) "
+        "(transform move-two (take (token 2)) (make (got 2)))");
     failures += check_failures(TC_STEP_ONE, TC_STORE_MULTISET,
-        "$r (rule start (take (job $j)) (make (started $j)))");
+        "$r (transform start (take (job $j)) (make (started $j)))");
     failures += check_failures(TC_STEP_ONE, TC_STORE_MULTISET,
-        "(a) (rule go (take (a)) (make (b))) (rule back (take (b)) (make (a)))");
+        "(a) (transform go (take (a)) (make (b))) (transform back (take (b)) (make (a)))");
     failures += check_failures(TC_STEP_EVERY, TC_STORE_SET,
         "(at a) (edge a b) (edge b c) (edge c d) "
-        "(rule walk (read (at $x)) (read (edge $x $y)) (make (at $y)))");
+        "(transform walk (read (at $x)) (read (edge $x $y)) (make (at $y)))");
     failures += check_failures(TC_STEP_BAG, TC_STORE_MULTISET,
         "(x $u) (a) (b) "
-        "(rule left (take (a)) (read (x $v)) (tell (= $v (pair a $y))) (make (did a))) "
-        "(rule right (take (b)) (read (x $v)) (tell (= $v (pair $x b))) (make (did b)))");
+        "(transform left (take (a)) (read (x $v)) (tell (= $v (pair a $y))) (make (did a))) "
+        "(transform right (take (b)) (read (x $v)) (tell (= $v (pair $x b))) (make (did b)))");
     failures += check_failures(TC_STEP_ONE, TC_STORE_MULTISET,
-        "(halt (n (s (s z)))) (halt (m z)) (n z) (rule up (take (n $k)) (make (n (s $k))))");
+        "(halt (n (s (s z)))) (halt (m z)) (n z) (transform up (take (n $k)) (make (n (s $k))))");
     printf("PASS: %zu allocation failures preserve incomplete-memory reporting, real outcomes and nullable destruction\n",
            failures);
     return 0;

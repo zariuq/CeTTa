@@ -8,8 +8,8 @@ import subprocess
 import tempfile
 
 
-RULES = '''((rule direct (read (edge $x $y)) (make (path $x $y)))
-            (rule extend (read (path $x $y) (edge $y $z)) (make (path $x $z))))'''
+RULES = '''((direct (read (edge $x $y)) (make (path $x $y)))
+            (extend (read (path $x $y) (edge $y $z)) (make (path $x $z))))'''
 
 
 def graph_case(edges, budgets):
@@ -111,8 +111,8 @@ def linked_reads(binary):
 def founded_witness(binary):
     source = '''!(import! &self (library lib_transform))
 !(let* (($s (new-space)) ($_ (add-atom $s (seed a)))
-        ($h (view:open $s ((rule circular (read (p $x)) (make (p $x)))
-                           (rule basis (read (seed $x)) (make (p $x))))))
+        ($h (view:open $s ((circular (read (p $x)) (make (p $x)))
+                           (basis (read (seed $x)) (make (p $x))))))
         ($why (view:why $h (p a)))
         ((removed $gone) (view:retract $h (seed a)))
         ($left (collapse (get-atoms $s))))
@@ -145,15 +145,15 @@ def view_import_identity(binary):
 
 
 def tcalc_clause_groups(binary):
-    """Feed exactly the same rule atoms to the tcalc reader and both clients."""
-    rules = '''(rule start (make (seed b)) (make (seed a)))
-       (rule join (make (pair $x $y)) (read (seed $x))
+    """The same named transforms for the calculus, which writes transform before each, and as data for both dialects."""
+    rules = '''(start (make (seed b)) (make (seed a)))
+       (join (make (pair $x $y)) (read (seed $x))
                   (make (witness $y)) (read (link $x $y)))
-       (rule passive (read (pair $x $y)))'''
+       (passive (read (pair $x $y)))'''
     expected = sorted(['(link a c)', '(seed b)', '(seed a)', '(pair a c)', '(witness c)'])
     with tempfile.TemporaryDirectory() as work:
         source = Path(work) / 'positive.tcalc'
-        source.write_text('(step every) (store set) (link a c)\n' + rules, encoding='utf-8')
+        source.write_text('(step every) (space set) (link a c)\n' + re.sub(r'(?m)^( *)\((?=start|join|passive)', r'\1(transform ', rules), encoding='utf-8')
         run = subprocess.run([binary, '--lang', 'tcalc', source], capture_output=True,
                              text=True, timeout=30, check=True)
     outcomes = [line for line in run.stdout.splitlines() if line.startswith('(outcome ')]
@@ -199,8 +199,8 @@ def main():
               for _ in range(8)]
     cases += [
         ('''!(let* (($s (new-space))
-          ($_ (add-atom $s (active (rule chosen (make (got $x)) (read (seed $x))))))
-          ($_ (add-atom $s (inactive (rule other (make (unasked))))))
+          ($_ (add-atom $s (active (chosen (make (got $x)) (read (seed $x))))))
+          ($_ (add-atom $s (inactive (other (make (unasked))))))
           ($_ (add-atom $s (seed a)))
           ($before (collapse (match $s (got $x) $x)))
           ($rules (collapse (match $s (active $r) $r)))
@@ -208,8 +208,8 @@ def main():
           ($unasked (collapse (match $s (unasked) found))))
           (if (== ($before $done $after $unasked) (() complete (a) ())) ok wrong))''', 'ok'),
         ('''!(let* (($s (new-space set))
-          ($r (saturate $s ((rule seed (read) (make (n 0)))
-                  (rule grow (read (n $x)) (make (n (next $x))))) 3))
+          ($r (saturate $s ((seed (read) (make (n 0)))
+                  (grow (read (n $x)) (make (n (next $x))))) 3))
           ($atoms (collapse (get-atoms $s)))
           ($one (collapse (match $s (n (next 0)) present)))
           ($two (collapse (match $s (n (next (next 0))) present)))
@@ -234,17 +234,17 @@ def main():
                     result = (found[1].split(),sorted((int(x),int(y)) for x,y in re.findall(r'\(path (\d+) (\d+)\)',found[2])),int(found[3]))
                 if result != expected: raise AssertionError((dialect,reference,result,expected))
             print(f'PASS {dialect}: {len(cases)} bounded closure controls, reference={reference}')
-            for rule, reason in [('(rule bad (take (p)) (make (q)))','NotPositiveRule'),
-                                 ('(rule free (read) (make (unbound $y)))','NotPositiveRule'),
-                                 ('(rule free (make (unbound $z)) (read (p $x)) (read (q $y)))','NotPositiveRule'),
-                                 ('(rule absent (make (x)) (absent (missing)))','NotPositiveRule'),
-                                 ('(rule edits (read) (make (= (f) 0)))','NotPositiveRule'),
-                                 ('(rule sealed (read) (make (blocked)))','SealFault head-sealed')]:
+            for rule, reason in [('(bad (take (p)) (make (q)))','NotPositiveTransform'),
+                                 ('(free (read) (make (unbound $y)))','NotPositiveTransform'),
+                                 ('(free (make (unbound $z)) (read (p $x)) (read (q $y)))','NotPositiveTransform'),
+                                 ('(absent (make (x)) (absent (missing)))','NotPositiveTransform'),
+                                 ('(edits (read) (make (= (f) 0)))','NotPositiveTransform'),
+                                 ('(sealed (read) (make (blocked)))','SealFault head-sealed')]:
                 script = f'''!(import! &self lib_transform)
 !(import! &self seal)
 !(bind! &trial (new-space))
 !(seal:seal-head &trial blocked owner)
-!(collapse (catch (saturate &trial ((rule good (read) (make (allowed))) {rule}) 1)))
+!(collapse (catch (saturate &trial ((good (read) (make (allowed))) {rule}) 1)))
 !(collapse (get-atoms &trial))'''
                 p = subprocess.run([binary,'--lang',dialect,'--profile','extended','-e',script],
                     capture_output=True,text=True,timeout=30,env=dict(os.environ,CETTA_EXEC_SATURATION_REFERENCE=str(int(reference))))
@@ -254,7 +254,7 @@ def main():
             for kind in ('queue', 'stack'):
                 script = f'''!(import! &self lib_transform)
 !(bind! &trial (new-space {kind})) !(add-atom &trial (seed a))
-!(collapse (catch (saturate &trial ((rule seed (make (consequence)))) 1)))
+!(collapse (catch (saturate &trial ((seed (make (consequence)))) 1)))
 !(collapse (get-atoms &trial))'''
                 p = subprocess.run([binary, '--lang', dialect, '--profile','extended','-e',script],
                     capture_output=True,text=True,timeout=30,check=True,

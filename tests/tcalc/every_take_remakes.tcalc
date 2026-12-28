@@ -3,8 +3,8 @@
 ; step before, still counts: take-c takes the (c) it made, and make-c makes it
 ; again in the same step.  Meeting only the matches that read a fresh atom would
 ; lose (c), so this program's steps meet every match.
-(store set)
+(space set)
 (step every)
 (a)
-(rule make-c (read (a)) (make (c)))
-(rule take-c (take (c)) (make (d)))
+(transform make-c (read (a)) (make (c)))
+(transform take-c (take (c)) (make (d)))

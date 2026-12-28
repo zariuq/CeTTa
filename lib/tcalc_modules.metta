@@ -159,7 +159,7 @@
 ; the rules of premises I.. given stage I-1's atom text PREV and its targets text TS
 (= (tcalc-module:steps $l $i $d LNil $prev $ts $r)
    (let $rt (tcalc-module:text $r)
-     (format-args "(rule {} (read {}) (make (value {} {})))\n" ($l $prev $d $rt))))
+     (format-args "(transform {} (read {}) (make (value {} {})))\n" ($l $prev $d $rt))))
 (= (tcalc-module:steps $l $i $d (LCons $p $rest) $prev $ts $r)
    (case $p
      (((Call $call $t)
@@ -167,8 +167,8 @@
               ($tt (tcalc-module:text $t))
               ($ts2 (tcalc-module:join $ts $tt))
               ($next (tcalc-module:stage $l $i $d $ts2))
-              ($ask (format-args "(rule {}/{}.ask (read {}) (make (demand {})))\n" ($l $i $prev $ct)))
-              ($got (format-args "(rule {}/{} (read {} (value {} {})) (make {}))\n" ($l $i $prev $ct $tt $next)))
+              ($ask (format-args "(transform {}/{}.ask (read {}) (make (demand {})))\n" ($l $i $prev $ct)))
+              ($got (format-args "(transform {}/{} (read {} (value {} {})) (make {}))\n" ($l $i $prev $ct $tt $next)))
               ($i2 (+ $i 1))
               ($tail (tcalc-module:steps $l $i2 $d $rest $next $ts2 $r)))
          (format-args "{}{}{}" ($ask $got $tail))))
@@ -176,7 +176,7 @@
        (let* (($qt (tcalc-module:text $q))
               ($ts2 (tcalc-module:join $ts $qt))
               ($next (tcalc-module:stage $l $i $d $ts2))
-              ($got (format-args "(rule {}/{} (read {} {}) (make {}))\n" ($l $i $prev $qt $next)))
+              ($got (format-args "(transform {}/{} (read {} {}) (make {}))\n" ($l $i $prev $qt $next)))
               ($i2 (+ $i 1))
               ($tail (tcalc-module:steps $l $i2 $d $rest $next $ts2 $r)))
          (format-args "{}{}" ($got $tail)))))))
@@ -218,7 +218,7 @@
            (if (or (tcalc-module:member "demand" $rels) (tcalc-module:member "value" $rels))
              (tcalc:module-refused "a relation named demand or value would read the reading's own atoms" $rels)
            (case $refused
-             ((LNil (format-args "; module {}, theory {}, read by demand\n(store set)\n(step every)\n{}" ($name $theory $body)))
+             ((LNil (format-args "; module {}, theory {}, read by demand\n(space set)\n(step every)\n{}" ($name $theory $body)))
               ($some (tcalc:module-refused "rules the reading does not have" $some)))))))
         ((gslt:language (language $name $types $terms $eqs $rws)) (tcalc:module-refused "the core has equations" $eqs))
         ((gslt:refused $why $what) (tcalc:module-refused $why $what)))))

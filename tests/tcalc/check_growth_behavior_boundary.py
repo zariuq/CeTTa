@@ -40,6 +40,82 @@ MODULE_TEXT = """Module GrowthBoundary {
 """
 
 
+# A new name on a left side or in a required premise result can
+# establish that a new rule is unreachable from an old point.
+COVERS = (
+    ('Base', 'SharedWithAlsoRule', None),
+    ('Base', 'MultiNewRules', None),
+    ('Base', 'SharedRuleUnboundOneHop', None),
+    ('BaseRigid', 'RigidNewCtorRule', None),
+    ('BaseRigid', 'RigidNestedNewInOld', None),
+    ('BaseRigid', 'RigidPremStepNew', None),
+    ('BaseRigid', 'RigidPremPathNew', None),
+    ('BaseRigid', 'RigidChainPremNew', None),
+    ('BaseRigid', 'RigidNewSortVarRule', None),
+    ('BaseRigid', 'RigidNewSortCtorRule', None),
+    ('BaseLam', 'LamNewUnderBinder', None),
+    ('BaseLam', 'LamNewCtorWithBinder', None),
+    ('BaseNullary', 'NullaryPlusBagAndRule', None),
+    ('BaseRigid', 'RigidShorthandPremNew', None),
+    ('BaseRigid', 'BadRhsOnly', 'an added rewrite rule does not require an added name on its left side or a premise result'),
+    ('Base', 'Loose', 'an added rewrite rule does not require an added name on its left side or a premise result'),
+    ('Base', 'SharedBagRule', 'an added rewrite rule does not require an added name on its left side or a premise result'),
+    ('BaseRigid', 'BadOldCong', 'an added rewrite rule does not require an added name on its left side or a premise result'),
+    ('BaseRigid', 'BadPremUnboundStart', 'an added rewrite rule premise start is not determined by old names and matched variables'),
+    ('BaseRigid', 'BadPremNewStart', 'an added rewrite rule premise start is not determined by old names and matched variables'),
+    ('BaseRigid', 'BadPremNewStartAndEnd', 'an added rewrite rule premise start is not determined by old names and matched variables'),
+    ('BaseLam', 'SneakyBeta', 'an added rewrite rule does not require an added name on its left side or a premise result'),
+    ('BaseRigid', 'BadOneOfTwo', 'an added rewrite rule does not require an added name on its left side or a premise result'),
+    ('BaseRigid', 'RigidPlusUnitAlg', 'an added constructor must not declare a collection law or scheme'),
+    ('BaseRigid', 'RigidPlusUnitAlgAndRule', 'an added constructor must not declare a collection law or scheme'),
+    ('Base', 'SharedEq', 'conservative growth cannot add an equation'),
+    ('BaseEq', 'BaseEqPlusNewRule', 'conservative growth with added rules requires an equation-free theory'),
+    ('Loose', 'LooseIdle', 'a source rewrite rule has an unbound variable'),
+    ('BaseRigid', 'SneakyBarePremise', 'an added rewrite rule premise start is not determined by old names and matched variables'),
+    ('BaseRigid', 'SneakyEmptyCollPremise', 'an added rewrite rule premise start is not determined by old names and matched variables'),
+    ('BaseFresh', 'BadPremFreshBeforeNew', 'an added rewrite rule has an unsupported premise before requiring an added name'),
+    ('BaseFresh', 'BadPremFreshAfterNew', 'an added rewrite rule has an unsupported premise'),
+    ('BaseRigid', 'RenameTarget', 'a conservative cover requires an inclusion arrow that keeps every name'),
+    ('BaseNullary', 'BadNullaryPlusAlg', 'an added constructor must not declare a collection law or scheme'),
+)
+
+
+def check_successors(binary, work):
+    here = Path(__file__).resolve().parent
+    library = json.dumps(str(here.parents[1] / "lib/tcalc_gslt_family.metta"))
+    module = json.dumps(str(here / "SuccessorCoverage.module"))
+    script = work / "successors.metta"
+    lines = [f'!(import! &self {library})', f'(= (mod) {module})',
+             """(= (cover $a $b $operators $providers)
+   (let* (($start (stage (mod) $a $providers))
+          ($end (stage (mod) $b $providers))
+          ($hop (to $end (interpret (sorts) $operators (judgments))))
+          ($work (gslt:stage-allowance 30000 presentation)))
+     (bs:validate-cover-hop $start $hop LNil $work)))"""]
+    for a, b, _ in COVERS:
+        image = r'(operators ("B" "\"A\"()"))' if b == "RenameTarget" else "(operators)"
+        lines.append(f'!(cover "{a}" "{b}" {image} (relations))')
+    lines.append('!(cover "BaseRigid" "RigidNewCtorRule" (operators) '
+                 '(relations (relation-table "Enabled" (sorts "T") (tuple ("A")))))')
+    for query in ("bag", "bag_comp"):
+        lines.append(f'!(gslt:run-family (mod) "DropAlsoFam" "{query}" LNil (rounds 0 1 30000))')
+    script.write_text("\n".join(lines) + "\n")
+    for lang in ("petta", "he"):
+        answers = run(binary, "--lang", lang, script).splitlines()
+        assert len(answers) == len(COVERS) + 4, (lang, answers)
+        rows = [s[1:-1] if lang == "he" else s for s in answers[1:]]
+        for (a, b, why), result in zip(COVERS, rows[:-3], strict=True):
+            if why:
+                assert result.startswith(f'(gslt:refused "{why}" '), (lang, a, b, result)
+            else:
+                assert result.startswith(f'(Ok (stage {module} "{b}"'), (lang, a, b, result)
+        assert rows[-3].startswith('(gslt:refused "conservative growth with added rules does not support relation providers" '), rows[-3]
+        for reading, result in zip(("declared", "compatible"), rows[-2:], strict=True):
+            assert result.startswith(f"(Ok (modal yes (question {reading} "), (lang, result)
+            assert "SharedWithAlsoRule" in result and "(coverage " in result, result
+        print(f"{lang} verified 14 conservative extensions, 21 refusals and two modal questions.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -177,6 +253,7 @@ def main():
     assert '(gslt:refused "the probe is absent from the supplied listing"' in fam_quiet_cov_bundle, fam_quiet_cov_bundle
     assert '(gslt:refused "a target successor at this image has no source lift"' in fam_quiet_cov_bundle, fam_quiet_cov_bundle
     assert local_bundle.count("(found ") == 2 and "(Ok (observed declared behavior " in local_bundle, local_bundle
+    check_successors(cetta, work)
     print("Growing GSLTs distinguish monotone reachability from non-monotone behavior and step-covering observations.")
 
 

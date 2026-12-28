@@ -24,6 +24,7 @@ typedef struct {
     Name errors;    /* what to do about a syntax error */
     bool cycles;    /* @(Template, Equations) stands for a term that contains itself */
     bool may_be_empty;
+    Atom *warning;
     Wanted *wanted;
     size_t n, room;
 } Request;
@@ -65,11 +66,13 @@ static bool swi_options(Pl *p, Atom *list, Request *q) {
         Name name, values;
     } choices[] = {{"double_quotes", "atom codes chars string"},
                    {"back_quotes", "codes chars string symbol_char"},
+                   {"unicode_atoms", "accept reject error nfc"},
                    {"syntax_errors", NULL},
                    {"module", NULL}};
     enum { CHOICES = sizeof(choices) / sizeof(*choices) };
     PlSyntax *syntax = &q->reading.syntax;
-    Name *fields[CHOICES] = {&syntax->double_quotes, &syntax->back_quotes, &q->errors, NULL};
+    Name *fields[CHOICES] = {&syntax->double_quotes, &syntax->back_quotes,
+                             &syntax->unicode_atoms, &q->errors, NULL};
     Atom *chosen[CHOICES] = {0}, *option, *v;
     PlListWalk walk = pl_walk_list(list);
     Name name;
@@ -86,8 +89,7 @@ static bool swi_options(Pl *p, Atom *list, Request *q) {
             if (!strcmp(name, parts[part])) {
                 if (pl_value(p, option)->kind == ATOM_SYMBOL)
                     return pl_atom_type(p, "option", option);
-                if (part != SINGLETONS || !pl_has(v, "warning", 0))
-                    want(p, q, part, v);
+                want(p, q, part, v);
             }
         for (size_t i = 0; i < CHOICES; i++)
             if (!strcmp(name, choices[i].name)) {
@@ -105,9 +107,15 @@ static bool swi_options(Pl *p, Atom *list, Request *q) {
         else if (word)
             q->reading.module = pl_module_name(p, chosen[i]);
     }
+    if (p->error || !pl_unicode_policy(p, syntax->unicode_atoms))
+        return false;
     for (size_t i = 0; i < q->n; i++) {
         q->reading.places |= q->wanted[i].part == POSITIONS;
         q->reading.comments |= q->wanted[i].part == COMMENTS;
+        if (q->wanted[i].part == SINGLETONS && pl_has(q->wanted[i].to, "warning", 0)) {
+            q->warning = pl_new_variable(p, &p->run.scan->terms, &(PlMade){0});
+            q->wanted[i].to = q->warning;
+        }
     }
     return !p->error;
 }
@@ -134,7 +142,13 @@ static bool solved(Pl *p, Term **term) {
 /* What was read besides the term, or NULL where nothing can be said. */
 static Term *found(Pl *p, const Request *q, const Vars *vars, bool text, Part part) {
     switch (part) {
-    case POSITION: return text ? NULL : pl_position(p, q->reading.at);
+    case POSITION:
+        if (!text)
+            return pl_position(p, q->reading.at);
+        if (!q->reading.places || q->reading.at[1] <= 1)
+            return NULL;
+        return pl_position(p, (uint64_t[]){q->reading.at[0], q->reading.at[1] - 1,
+                                           q->reading.at[2], q->reading.at[3]});
     case POSITIONS: return q->reading.place;
     case COMMENTS: return q->reading.found;
     case QUOTATIONS: return nil(p);
@@ -169,10 +183,22 @@ static bool read_into(Pl *p, Stream *s, Input *in, Request *q, Atom *to) {
     bool failed = s && s->buffer.failed;
     if (failed)
         p->error = NULL;
+    if (!s)
+        q->reading.at[3] = q->reading.at[0];
     if (failed || (!value && !p->error && !in->error_line)) {
-        if (s ? pl_end_reading(p, s, true) : q->may_be_empty)
+        if (s ? pl_end_reading(p, s, true) : q->may_be_empty) {
             value = atom(p, "end_of_file");
-        else if (!s)
+            /* SWI locates the synthetic token at the last character.
+             * The byte offset is the position after the input. */
+            if (pl_swi(p)) {
+                int64_t start = (int64_t)q->reading.at[0] - 1;
+                q->reading.at[0] = (uint64_t)start;
+                --q->reading.at[2];
+                if (q->reading.places)
+                    q->reading.place = binary(p, "-", integer(p, start),
+                                              integer(p, start + (int64_t)strlen("end_of_file")));
+            }
+        } else if (!s)
             p->error = binary(p, "error", unary(p, "syntax_error", atom(p, "end_of_string")),
                               binary(p, "string", pl_string_text(p, ""), integer(p, 0)));
     }
@@ -196,6 +222,15 @@ static bool read_into(Pl *p, Stream *s, Input *in, Request *q, Atom *to) {
         pl_reset(p, before);
     return ok;
 }
+/* Run the message hooks on the actual term and its named variables.
+ * The parser has released its temporary syntax before any hook runs. */
+static bool reported(Pl *p, const PlCall *call, Request *q, Atom *term, bool ok) {
+    if (ok && q->warning && !cetta_term_is_nil(pl_scan_resolve(p, q->warning), p->lists)) {
+        Atom *notice = pl_term(p, "$singleton_warning", term, q->warning);
+        return pl_replace_call(p, call, notice);
+    }
+    return ok;
+}
 /* read/1,2, and with a variant read_term/2,3, which have options. */
 bool pl_read_term(Pl *p, const PlCall *call) {
     bool options = call->signature->variant, given = call->signature->arity > 1u + options;
@@ -204,9 +239,11 @@ bool pl_read_term(Pl *p, const PlCall *call) {
     if (!s || !pl_begin_reading(p, s, x, true))
         return false;
     Request q = plain(p);
+    if (s->unicode_atoms)
+        q.reading.syntax.unicode_atoms = s->unicode_atoms;
     bool ok = (!options || read_options(p, args[1], &q)) && read_into(p, s, &s->input, &q, args[0]);
     pl_drop(q.wanted);
-    return ok;
+    return reported(p, call, &q, args[0], ok);
 }
 
 /* A text needs no full stop. */
@@ -231,8 +268,10 @@ static bool term_from_atom(Pl *p, const PlCall *call) {
     CettaText text;
     if (!pl_argument_text(p, call->args[0], PL_TEXT_LIST, "string", &text))
         return false;
-    if (read_options(p, call->args[2], &q))
-        return read_text(p, text, &q, call->args[1]);
+    if (read_options(p, call->args[2], &q)) {
+        bool ok = read_text(p, text, &q, call->args[1]);
+        return reported(p, call, &q, call->args[1], ok);
+    }
     pl_drop(q.wanted);
     return false;
 }
@@ -261,7 +300,7 @@ static bool term_text(Pl *p, const PlCall *call) {
 }
 const PlSignature pl_reading_operations[] = {
     {"atom_to_term", 3, PL_COMMAND, .holds = atom_to_term},
-    {"read_term_from_atom", 3, PL_COMMAND, .holds = term_from_atom},
+    {"read_term_from_atom", 3, PL_PAUSES, .holds = term_from_atom},
     {"term_to_atom", 2, PL_COMMAND, .holds = term_text},
     {"term_string", 2, PL_COMMAND, .holds = term_text, .variant = 1},
     {0}};

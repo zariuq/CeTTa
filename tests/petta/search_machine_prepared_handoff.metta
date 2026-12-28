@@ -16,8 +16,8 @@
 (= (prepared-store $value)
   (if (prepared-choice $value)
     (let $batch
-      (tcalc:step ((rule tick (take (todo $i)) (make (done $i))))
-        "step=every;store=set" ((todo 0) (todo 1)))
+      (tcalc:step ((transform tick (take (todo $i)) (make (done $i))))
+        "step=every;space=set" ((todo 0) (todo 1)))
       (let $_ (add-atom &self (PreparedTcalc $batch)) $batch))
     (empty)))
 !(prepared-store 2)

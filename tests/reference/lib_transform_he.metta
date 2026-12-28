@@ -1,7 +1,8 @@
 ; transform, written in ordinary MeTTa for HE: the operation that docs/transform.txt describes, with HE's own
 ; evaluation.  CeTTa has the operation natively and compares it with this one.
 ;
-; HE's remove-atom takes away one copy of an atom, so a firing removes exactly the copies that it takes.
+; A match opens stored variables with fresh names. A firing removes a
+; ground row by remove-atom and an open row by the store's copy operation.
 ;
 ; Before a firing writes anything it asks for each write whether it would be refused.  A host that can say so
 ; without writing (CeTTa, by __cetta_lib_transform_admit) answers with the Error, which is then the result of the
@@ -50,7 +51,10 @@
 (: tf:add-new (-> Atom Atom %Undefined%))
 (: tf:every-copy-onto (-> Atom Atom Atom %Undefined%))
 (: tf:copies-onto (-> Atom Atom Atom Atom %Undefined%))
-(: tf:distinct-tuples (-> Atom Atom %Undefined%))
+(: tf:row (-> Atom Atom %Undefined%))
+(: tf:rows (-> Atom Atom %Undefined%))
+(: tf:matched (-> Atom Atom %Undefined%))
+(: tf:split-matches (-> Atom Atom Atom %Undefined%))
 (: tf:fits (-> Atom Atom Atom %Undefined%))
 (: tf:occurrences (-> Atom Atom %Undefined%))
 (: tf:run (-> Atom Atom Atom Atom %Undefined%))
@@ -120,6 +124,7 @@
 (: tf:admit-together (-> Atom Atom Atom %Undefined%))
 (: tf:taken-from (-> Atom %Undefined%))
 (: __cetta_lib_transform_admit (-> Atom Atom Atom Atom))
+(: __cetta_lib_space_take_copy (-> Atom Atom Atom))
 (: tf:take-all (-> Atom Atom %Undefined%))
 (: tf:add-each (-> Atom %Undefined%))
 (: tf:make-all (-> Atom Atom Atom Atom %Undefined%))
@@ -553,10 +558,11 @@
                    (tf:extensions $space $kernel $next $done)))))
             ($bad $bad))))))
 
-; (tf:as P A): the branch's pattern P is the atom A its proposal matched.
+; Replay a match against a fresh copy. The proposal keeps the original row.
 (= (tf:as-conj $space $c $rest $fp $template $phase)
    (let (tf:p3 $_as $p $a) (tf:parts $c)
-     (unify $p $a (tf:walk $space $rest $fp $template $phase) (empty))))
+     (let (tf:held $fresh) (sealed () (tf:held $a))
+       (unify $p $fresh (tf:walk $space $rest $fp $template $phase) (empty)))))
 
 (= (tf:let $space $c $rest $fp $template $phase)
    (if (== (size-atom $c) 4)
@@ -653,18 +659,40 @@
                (let $next (- $rank 1) (tf:answer-at $next $wanted $rest)))
            (tf:answer-at $rank $wanted $rest)))))
 
+; Keep both the instance answering the pattern and the row that supplied
+; it. A match against a fresh copy leaves the row's variables untouched.
+(= (tf:row $s $p)
+   (match $s $row
+     (let (tf:held $fresh) (sealed () (tf:held $row))
+       (unify $p $fresh (tf:met $p $row) (empty)))))
+
+(= (tf:rows $s $ps)
+   (if (tf:nil $ps) (tf:met () ())
+     (let ($p $more) (decons-atom $ps)
+       (let (tf:met $value $row) (tf:row $s $p)
+         (let (tf:met $values $rows) (tf:rows $s $more)
+           (let $vs (cons-atom $value $values)
+             (let $rs (cons-atom $row $rows) (tf:met $vs $rs))))))))
+
+(= (tf:matched $s $p)
+   (if (tf:comma $p)
+       (let ($_comma $ps) (decons-atom $p)
+         (let (tf:met $values $rows) (tf:rows $s $ps)
+           (let $vs (cons-atom , $values)
+             (let $rs (cons-atom , $rows) (tf:met $vs $rs)))))
+       (tf:row $s $p)))
+
 (= (tf:unique $space $c $rest $fp $template $phase)
    (let ($_u $args) (decons-atom $c)
      (let ($inner $_none) (decons-atom $args)
        (let (tf:at $mode $s $p) (tf:locate $space $inner)
          (let $joint (tf:comma $p)
-           (let $found (collapse (match $s $p $p))
+           (let $found (collapse (tf:matched $s $p))
              (if (== (size-atom $found) 1)
                  (let $asked (tf:asked tf:asked-unique $s $p $phase $fp)
-                   (let ($one $_none) (decons-atom $found)
-                     (let $p $one
-                       (let $fp2 (tf:entries-onto $mode $s $one $joint $asked)
-                         (tf:walk $space $rest $fp2 $template $phase)))))
+                   (let ((tf:met $one $row) $_none) (decons-atom $found)
+                     (let $fp2 (tf:entries-onto $mode $s $row $joint $asked)
+                       (unify $p $one (tf:walk $space $rest $fp2 $template $phase) (empty)))))
                  (empty))))))))
 
 ; The footprint FP, with the condition KIND (tf:asked-absent, tf:asked-unique,
@@ -696,15 +724,17 @@
 
 (= (tf:asks-on $e $s $p $m $tail)
    (if (tf:entry-valid-now $e ()) (cons-atom $e $tail)
-     (let $now (tf:collected $s $p $m)
+     (let (tf:collection $now $_rows) (tf:collected $s $p $m)
        (let $question (tf:p3 $p $m $now)
          (tf:asked tf:asked-collect $s $question tf:kernel $tail)))))
 
 ; The matches a collect of P in S collects: a take-mode joint one keeps the tuples
 ; whose take positions are distinct occurrences.
 (= (tf:collected $s $p $mode)
-   (let $all (collapse (match $s $p $p))
-     (if (if (== $mode take) (tf:comma $p) False) (tf:distinct-tuples $s $all) $all)))
+   (if (== $mode take)
+       (let $all (collapse (tf:matched $s $p))
+         (let $joint (tf:comma $p) (tf:split-matches $s $joint $all)))
+       (let $values (collapse (match $s $p $p)) (tf:collection $values ()))))
 
 ; A match of a pattern headed by ',' is a joint match: its footprint is each atom of
 ; the tuple, pushed in order onto the (newest-first) footprint.
@@ -723,12 +753,12 @@
    (let (tf:p3 $_a $inner $collection) (tf:parts $c)
      (let (tf:at $mode $s $p) (tf:locate $space $inner)
        (let $joint (tf:comma $p)
-         (let $found (tf:collected $s $p $mode)
+         (let (tf:collection $found $rows) (tf:collected $s $p $mode)
            (let $question (tf:p3 $p $mode $found)
              (let $asked (tf:asked tf:asked-collect $s $question $phase $fp)
                (let $collection $found
                  (let $fp2 (if (if (== $mode take) (not (== $phase tf:propose)) False)
-                               (tf:takes-onto $s $found $joint $asked) $asked)
+                               (tf:takes-onto $s $rows $joint $asked) $asked)
                    (tf:walk $space $rest $fp2 $template $phase))))))))))
 
 ; A take-mode collect's footprint: for one pattern, each matched occurrence; over a
@@ -768,12 +798,16 @@
 
 ; The joint matches whose take positions are distinct occurrences: no atom more
 ; often in the tuple than it is stored.
-(= (tf:distinct-tuples $s $tuples)
-   (if (tf:nil $tuples) ()
-     (let ($t $more) (decons-atom $tuples)
-       (let $tail (tf:distinct-tuples $s $more)
-         (let ($_comma $atoms) (decons-atom $t)
-           (if (tf:fits $s $atoms $atoms) (cons-atom $t $tail) $tail))))))
+(= (tf:split-matches $s $joint $matches)
+   (if (tf:nil $matches) (tf:collection () ())
+     (let ((tf:met $value $row) $more) (decons-atom $matches)
+       (let (tf:collection $values $rows) (tf:split-matches $s $joint $more)
+         (if (if $joint
+                 (let ($_comma $atoms) (decons-atom $row) (tf:fits $s $atoms $atoms))
+                 True)
+             (let $vs (cons-atom $value $values)
+               (let $rs (cons-atom $row $rows) (tf:collection $vs $rs)))
+             (tf:collection $values $rows))))))
 
 (= (tf:fits $s $atoms $all)
    (if (tf:nil $atoms) True
@@ -793,8 +827,8 @@
              (tf:walk $space $rest $asked $template $phase))
            (empty)))))
 
-; Read sources hold no pattern headed by ',' here, so one is an atom a branch
-; accesses exactly, which is data: matched as ($h a1 ... an) with $h then ','.
+; The footprint holds the row before unification. A stored comma here is
+; data, so it too is received through the row variable.
 (= (tf:match $space $c $rest $fp $template $phase)
    (let (tf:at $mode $s $p) (tf:locate $space $c)
      (if (tf:part-pattern $p)
@@ -809,19 +843,13 @@
                (let $fp2 (cons-atom $entry $fp)
                  (tf:walk $space $rest $fp2 $template $phase)))
              (empty))
-     (if (tf:comma $p)
-         (let ($_comma $args) (decons-atom $p)
-           (let $q (cons-atom $h $args)
-             (match $s $q
-               (if (=alpha $h ,)
-                   (let $entry (tf:triple $mode $s $p)
-                     (let $fp2 (cons-atom $entry $fp)
-                       (tf:walk $space $rest $fp2 $template $phase)))
-                   (empty)))))
-         (match $s $p
-           (let $entry (tf:triple $mode $s $p)
+     (match $s $row
+       (let (tf:held $fresh) (sealed () (tf:held $row))
+         (unify $p $fresh
+           (let $entry (tf:triple $mode $s $row)
              (let $fp2 (cons-atom $entry $fp)
-               (tf:walk $space $rest $fp2 $template $phase)))))))))
+               (tf:walk $space $rest $fp2 $template $phase)))
+           (empty))))))))
 
 ;; ---- parts ------------------------------------------------------------------------
 
@@ -966,11 +994,8 @@
          (if (=alpha $e $entry) (+ $n 1) $n)))))
 
 (= (tf:stored $s $a)
-   (if (tf:comma $a)
-       (let ($_comma $args) (decons-atom $a)
-         (let $q (cons-atom $h $args)
-           (let $found (collapse (match $s $q (if (=alpha $h ,) found (empty)))) (size-atom $found))))
-       (let $found (collapse (match $s $a found)) (size-atom $found))))
+   (let $found (collapse (match $s $row (if (=alpha $a $row) found (empty))))
+     (size-atom $found)))
 
 (= (tf:valid $all $todo)
    (if (tf:nil $todo) True
@@ -1079,7 +1104,7 @@
         (tf:asked-unique (let $found (collapse (match $s $a found)) (== (size-atom $found) 1)))
         (tf:asked-collect
           (let (tf:p3 $p $m $found) $a
-            (let $now (tf:collected $s $p $m) (=alpha $now $found))))
+            (let (tf:collection $now $_rows) (tf:collected $s $p $m) (=alpha $now $found))))
         ($_other True)))))
 
 ;; ---- the commit -------------------------------------------------------------------
@@ -1307,7 +1332,8 @@
    (if (tf:nil $takes) tf:took
      (let ($e $more) (decons-atom $takes)
        (let (tf:p3 $_m $s $a) (tf:parts $e)
-         (let ($removed) (collapse (remove-atom $s $a))
+         (let ($removed) (collapse (if (tf:ground $a) (remove-atom $s $a)
+                                         (__cetta_lib_space_take_copy $s $a)))
            (if-error $removed
              (let $order (tf:rev-onto $done ())
                (let $_back (tf:add-each $order) $removed))

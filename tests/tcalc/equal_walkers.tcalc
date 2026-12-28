@@ -2,5 +2,5 @@
 ; are 45 states, one for each way to share eight among three, and not the 3^8 = 6561 of walkers with names.
 (step one)
 (at a) (at a) (at a) (at a) (at a) (at a) (at a) (at a)
-(rule first (take (at a)) (make (at b)))
-(rule second (take (at b)) (make (at c)))
+(transform first (take (at a)) (make (at b)))
+(transform second (take (at b)) (make (at c)))

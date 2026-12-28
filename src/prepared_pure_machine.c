@@ -127,6 +127,7 @@ typedef struct {
     /* An admitted first-order equality pattern, without cons/list views.
      * Closed subtrees compare literally and cannot add bindings. */
     bool first_order;
+    bool view_free;
     /* Distinct fresh variables only, the head among them: element i binds
      * bind_vars[first_var + i]. */
     bool fresh_tuple;
@@ -216,6 +217,7 @@ typedef struct {
      * match_register_count registers, the first `arity` holding the
      * arguments. */
     bool compiled_match;
+    bool view_free;
     uint32_t first_match_op;
     uint32_t match_op_count;
     uint32_t match_register_count;
@@ -454,6 +456,16 @@ typedef struct {
      * over a parameter with fields of it: every activation computes that
      * instance. */
     bool range_meets_tail;
+    /* HE: the value of a call may show less than the typing that the call has
+     * as it is written (prepared_pure_node_hides_type). */
+    bool hides_type;
+    /* HE: one above the parameter that the head answers as it is given, and
+     * whose type variable is its range: a call has its argument's typing.
+     * 0 for none. */
+    uint32_t answers_parameter;
+    /* The number of a closed range_formal, once a call has asked for it
+     * (space_type_stamps_written). */
+    uint64_t range_typing;
     /* The structural positions whose formals share a variable with an open
      * range_formal, as bits: a call's range instance types each of these
      * arguments once (prepared_pure_he_range_instance), which is their
@@ -576,6 +588,12 @@ typedef enum {
     /* No answer here: the program declines. */
     PREPARED_PURE_CODE_DECLINE,
     PREPARED_PURE_CODE_FAIL,
+    /* What `destination` takes next shows its typing itself, unless the
+     * instruction that computes it says more (keeps_typing). */
+    PREPARED_PURE_CODE_TYPING,
+    /* HE's typing of an equality takes the two operands, some of which have
+     * typings beside them; the program declines where it does not. */
+    PREPARED_PURE_CODE_SAME_TYPE,
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
     /* Enter a checked C interval at target with the locals of head auxiliary. */
     PREPARED_PURE_CODE_SCALAR_ENTRY,
@@ -590,8 +608,32 @@ static bool prepared_pure_scalar_slots_enabled(void);
 #define PREPARED_PURE_SCALAR_LITERAL UINT32_C(0x80000000)
 #define PREPARED_PURE_SCALAR_LOCAL UINT32_C(0x40000000)
 
+/* The operands whose typings an instruction reads beside their values. */
+enum { PREPARED_PURE_TYPED_OPERANDS = 8u };
+
+enum {
+    /* Nothing reads the typing, or the value shows it. */
+    PREPARED_PURE_TYPING_SHOWN = 0u,
+    /* What the body answers has its typing from this one: it is kept where
+     * a check waits for the answer (prepared_pure_typing_awaited). */
+    PREPARED_PURE_TYPING_HANDED_UP,
+    /* A check in the body reads it. */
+    PREPARED_PURE_TYPING_READ,
+};
+
 typedef struct {
     uint8_t kind;
+    /* HE types an argument as it is written, and its value may show less.
+     * keeps_typing: whether the typing of this call or application goes
+     * beside its value (CettaPreparedPureProgram.typings), or, where the body
+     * ends in it, beside the value of the call that waits for the body
+     * (PREPARED_PURE_TYPING_*).  typed_operands: the operands, as bits, that
+     * such an instruction computed, and whose typings this one reads.
+     * typed: whether HE's typing has a part here, by one of these or as the
+     * check of a declared constructor. */
+    uint8_t keeps_typing;
+    uint8_t typed_operands;
+    bool typed;
     uint32_t destination;
     uint32_t auxiliary;
     uint32_t first_operand;
@@ -642,6 +684,9 @@ typedef struct {
      * value at return (PreparedPureHead.checks_return), kept through the
      * tail calls that re-enter in its place. */
     uint8_t return_class;
+    /* Written where the waiting call keeps_typing: whether what this
+     * activation answers can say more of its typing than the call does. */
+    bool hands_typing;
     /* The HE head whose structural range its value must have when it
      * returns, or UINT32_MAX, kept through tail calls as return_class is. */
     uint32_t return_head;
@@ -1075,20 +1120,20 @@ struct CettaPreparedPureProgram {
     Arena gc_survivor;
     bool gc_survivor_ready;
     size_t gc_survivor_bytes;
-    /* A checked build whose typing its children's known types decide
-     * (prepared_pure_static_type): that type, by node, in the syntax arena;
-     * its code skips the check. */
-    Atom **node_static_types;
     /* Typings inferred for untyped heads (PreparedPureHead.first_inferred). */
     struct PreparedPureTypeSet *inferred_sets;
     size_t inferred_len;
-    /* The value the run's latest such build made, and its type, until a
-     * collection moves values: where the run answers that value, its
-     * typing is kept for it (prepared_pure_keep_result_typing). */
-    Atom *built_last;
-    Atom *built_last_type;
     /* Whether some HE head owes a structural range. */
     bool he_range_checks;
+    /* Whether some HE head checks a structural argument or range, so that
+     * the typing of an argument as it is written matters. */
+    bool he_reads_typings;
+    /* Beside each register that an instruction with keeps_typing writes: the
+     * number of that typing (space_type_stamps_written). */
+    uint64_t *typings;
+    size_t typing_cap;
+    /* The number of the range instance that the last call has read. */
+    uint64_t range_typing;
     /* PeTTa's ai profile: the declarations are functional and rigid in head,
      * so a call whose head's declared result has another head path than the
      * checked type it feeds answers nothing (SealedJudgments.refute_version,
@@ -1126,6 +1171,9 @@ struct CettaPreparedPureProgram {
     bool read_heads_complete;
     bool source_read_withdrawn_head;
     bool read_depends_on_all_decls;
+    /* Whether a type atom types an application of a head the program read
+     * was asked (prepared_pure_arguments_typed_whole). */
+    bool read_depends_on_typed_applications;
     SpaceHeadSetStamp head_stamp;
 #ifdef CETTA_PREPARED_RULEC
     const CettaPreparedRulecWorker *rulec_worker;
@@ -1271,8 +1319,6 @@ bool cetta_prepared_pure_he_checked_constructor(Space *space, SymbolId head,
 static bool prepared_pure_value_typing_nests_undefined(
     CettaPreparedPureProgram *program, Arena *arena, Atom *value);
 
-static bool prepared_pure_types_unfinished(void);
-
 static bool prepared_pure_typed_build_holds(CettaPreparedPureProgram *program,
                                             Arena *arena, Atom *built) {
     /* Typing a value at run time reads the space's declarations: one
@@ -1284,27 +1330,42 @@ static bool prepared_pure_typed_build_holds(CettaPreparedPureProgram *program,
         if (prepared_pure_value_typing_nests_undefined(program, arena,
                                                        built->expr.elems[i]))
             return false;
-    int known = space_type_stamps_count(program->space, arena, built);
-    if (known >= 0)
-        return known > 0;
-    Atom **types = NULL;
-    uint32_t count = get_atom_types(program->space, arena, built, &types);
-    free(types);
-    return count > 0u && !prepared_pure_types_unfinished();
+    return space_he_well_typed(program->space, arena, built);
 }
 
 /* Whether `type` names %Undefined% anywhere. */
+static bool prepared_pure_is_undefined_type(const Atom *type, void *context) {
+    (void)context;
+    return type->kind == ATOM_SYMBOL &&
+        atom_symbol_current_id(type) == g_builtin_syms.undefined_type;
+}
+
 static bool prepared_pure_type_names_undefined(const Atom *type) {
-    if (!type)
-        return false;
-    if (type->kind == ATOM_SYMBOL)
-        return atom_symbol_current_id(type) == g_builtin_syms.undefined_type;
-    if (type->kind != ATOM_EXPR)
-        return false;
-    for (CettaExprIndex i = 0u; i < type->expr.len; i++)
-        if (prepared_pure_type_names_undefined(type->expr.elems[i]))
-            return true;
-    return false;
+    return type && atom_graph_any(type, prepared_pure_is_undefined_type, NULL);
+}
+
+/* The types HE's typing gives `value` under the typing beside it: where the
+ * store keeps them, borrowed from it, else in `*owned`, which the caller
+ * frees.  -1 where more of them may follow than are read here: a check that
+ * these do not settle is HE's. */
+static bool prepared_pure_types_unfinished(void);
+static bool prepared_pure_uses_scoped_types(void) {
+    return space_session_he_dtt && space_session_he_dtt();
+}
+
+static int prepared_pure_value_types(CettaPreparedPureProgram *program,
+                                     Arena *arena, Atom *value, uint64_t typing,
+                                     Atom *const **types, Atom ***owned) {
+    *owned = NULL;
+    int count = prepared_pure_uses_scoped_types() ? -1
+        : space_type_stamps_types(program->space, arena, value, typing, types);
+    if (count >= 0 || typing)
+        return count;
+    bool more = false;
+    count = (int)get_atom_types_leading(program->space, arena, value, owned,
+                                        &more);
+    *types = *owned;
+    return more || prepared_pure_types_unfinished() ? -1 : count;
 }
 
 /* Whether one of `value`'s typings names %Undefined% below its top, where
@@ -1313,30 +1374,19 @@ static bool prepared_pure_value_typing_nests_undefined(
     CettaPreparedPureProgram *program, Arena *arena, Atom *value) {
     if (!value || (value->kind != ATOM_EXPR && value->kind != ATOM_SYMBOL))
         return false;
-    Atom *const *held = NULL;
-    int count = space_type_stamps_types(program->space, arena, value, &held);
-    Atom **types = NULL;
-    if (count < 0) {
-        count = (int)get_atom_types(program->space, arena, value, &types);
-        held = types;
-        /* Typings left unfinished may nest it further on. */
-        if (prepared_pure_types_unfinished()) {
-            free(types);
-            return true;
-        }
-    }
-    bool nests = false;
+    Atom *const *types = NULL;
+    Atom **owned = NULL;
+    int count = prepared_pure_value_types(program, arena, value, 0u, &types,
+                                          &owned);
+    /* Typings that are not read may nest it further on. */
+    bool nests = count < 0;
     for (int i = 0; !nests && i < count; i++)
-        nests = held[i] && held[i]->kind == ATOM_EXPR &&
-            prepared_pure_type_names_undefined(held[i]);
-    free(types);
+        nests = types[i] && types[i]->kind == ATOM_EXPR &&
+            prepared_pure_type_names_undefined(types[i]);
+    free(owned);
     return nests;
 }
 
-/* Whether HE's typing gives `value` a type that matches the closed formal
- * `formal`, as HE's argument check reads it: one of the value's types
- * unifies with the formal (an untyped value's %Undefined% does).  A typing
- * naming %Undefined% below its top is HE's to read. */
 /* Whether a type atom may type an expression node of `value`: HE checks
  * such a value at a formal by the first typing that unifies, which an atom
  * may give, and then checks the node's own application at that instance. */
@@ -1344,10 +1394,6 @@ static bool prepared_pure_value_atom_typed(const CettaPreparedPureProgram *progr
                                           Atom *value) {
     return value && value->kind == ATOM_EXPR &&
         !space_type_atoms_free_below(program->space, value);
-}
-
-static bool prepared_pure_uses_scoped_types(void) {
-    return space_session_he_dtt && space_session_he_dtt();
 }
 
 /* he-dtt: whether the type query just made was left unfinished by the bound
@@ -1364,12 +1410,20 @@ static bool prepared_pure_match_types(Space *space, Arena *a, Atom *actual,
         : match_types(actual, formal, bindings, a);
 }
 
+/* Whether HE's typing gives `value`, under the typing beside it, a type that
+ * matches the closed formal `formal`, as HE's argument check reads it: one of
+ * the value's types unifies with the formal (an untyped value's %Undefined%
+ * does).  A typing naming %Undefined% below its top is HE's to read, and so
+ * is one that the store cannot say. */
 static bool prepared_pure_he_value_has_type(
     CettaPreparedPureProgram *program, Arena *arena, Atom *value,
-    Atom *formal) {
+    uint64_t typing, Atom *formal) {
     /* Typing a value at run time reads the space's declarations: one
      * observation of the shared space. */
-    CETTA_SCOPED_SPACE_DEFINITIONS(typing, program->space);
+    CETTA_SCOPED_SPACE_DEFINITIONS(reading, program->space);
+    if (typing)
+        return value && formal && space_type_stamps_unifies(
+            program->space, arena, value, typing, formal) > 0;
     if (!value || !formal ||
         prepared_pure_value_typing_nests_undefined(program, arena, value))
         return false;
@@ -1378,27 +1432,26 @@ static bool prepared_pure_he_value_has_type(
     if (space_type_stamps_has_type(program->space, arena, value, formal))
         return true;
     if (!prepared_pure_uses_scoped_types()) {
-        int unifies = space_type_stamps_unifies(program->space, arena, value, formal);
+        int unifies = space_type_stamps_unifies(program->space, arena, value,
+                                                0u, formal);
         if (unifies >= 0)
             return unifies > 0;
     }
     if (prepared_pure_value_atom_typed(program, value))
         return false;
-    Atom **types = NULL;
-    uint32_t count = get_atom_types(program->space, arena, value, &types);
-    if (prepared_pure_types_unfinished()) {
-        free(types);
-        return false;
-    }
+    Atom *const *types = NULL;
+    Atom **owned = NULL;
+    int count = prepared_pure_value_types(program, arena, value, 0u, &types,
+                                          &owned);
     bool found = false;
-    for (uint32_t i = 0u; !found && i < count; i++) {
+    for (int i = 0; !found && i < count; i++) {
         Bindings bindings;
         bindings_init(&bindings);
         found = types[i] && prepared_pure_match_types(
             program->space, arena, types[i], formal, &bindings);
         bindings_free(&bindings);
     }
-    free(types);
+    free(owned);
     return found;
 }
 
@@ -1470,17 +1523,25 @@ static void prepared_pure_note_read_head(CettaPreparedPureProgram *program,
 /* The heads of a source occurrence a translation decided is no call (a
  * value or data): a head without equations is part of what the program
  * read, so its first definition retires the program (the live reading,
- * P-DEF-4). */
+ * P-DEF-4).  A value's parts can be shared: past a small one's, each is
+ * read once. */
 static void prepared_pure_note_source_heads(CettaPreparedPureProgram *program,
                                             const Atom *source) {
-    const Atom *inline_stack[32];
+    enum { SMALL = 32u };
+    const Atom *inline_stack[SMALL];
     const Atom **stack = inline_stack;
-    size_t len = 0u, cap = 32u;
+    size_t len = 0u, cap = SMALL;
+    size_t steps = 0u;
+    AtomVisitSet seen = {0};
+    bool fault = false;
     if (source)
         stack[len++] = source;
     while (len > 0u) {
         const Atom *atom = stack[--len];
         if (!atom || atom->kind != ATOM_EXPR || atom->expr.len == 0u)
+            continue;
+        if (++steps > SMALL && !fault &&
+            !atom_visit_set_add(&seen, atom, &fault) && !fault)
             continue;
         if (atom->expr.elems[0]->kind == ATOM_SYMBOL)
             prepared_pure_note_read_head(program, atom_symbol_current_id(atom->expr.elems[0]));
@@ -1506,6 +1567,7 @@ static void prepared_pure_note_source_heads(CettaPreparedPureProgram *program,
     }
     if (stack != inline_stack)
         free((void *)stack);
+    atom_visit_set_free(&seen);
 }
 
 static int prepared_pure_read_head_compare(const void *left,
@@ -2937,14 +2999,6 @@ static void prepared_pure_gc_collect(
     if (!prepared_pure_memo_rebuild_buckets(
             program, program->memo_len))
         goto copy_failed;
-    /* The noted build moves with the roots that keep it; a build they do
-     * not keep is forgotten. */
-    if (program->built_last)
-        program->built_last =
-            atom_deep_copy_session_settled(session, program->built_last)
-                ? program->built_last
-                : atom_deep_copy_session_forwarded(session,
-                                                   program->built_last);
     goto copy_finished;
 copy_failed:
     copied = false;
@@ -3671,6 +3725,27 @@ static bool prepared_pure_pattern_needs_host(const Atom *pattern) {
          prime_semantics_pattern_takes_code_apart(pattern));
 }
 
+/* A closed pattern can still request a language-specific decomposition,
+ * even under an ordinary constructor. Probe each shared node as the match
+ * compiler does. An incomplete inspection never licenses equality. */
+static bool prepared_pure_uses_view(const Atom *part, void *context) {
+    CettaPreparedPureProgram *program = context;
+    CettaPreparedPurePatternView view = {0};
+    return part->kind != ATOM_VAR &&
+        program->pattern_view(part, part, &view) !=
+            CETTA_PREPARED_PURE_PATTERN_VIEW_NOT_APPLICABLE;
+}
+
+static bool prepared_pure_view_free(
+    CettaPreparedPureProgram *program, const Atom *pattern) {
+    if (!program->pattern_view || pattern->kind != ATOM_EXPR)
+        return true;
+    bool complete = false;
+    bool uses = atom_graph_any_checked(pattern, prepared_pure_uses_view,
+        NULL, program, SIZE_MAX, &complete);
+    return complete && !uses;
+}
+
 /* Compile a binder pattern into positional slot actions.  A variable already
  * visible at the binder is a rigid reference; the first occurrence of a fresh
  * variable allocates a slot, and later occurrences share that same slot. */
@@ -3812,6 +3887,7 @@ static bool prepared_pure_compile_bind_pattern(
             .first_var = first_var,
             .var_count = (uint32_t)count_size,
             .flat_fresh_fields = flat,
+            .view_free = prepared_pure_view_free(program, pattern),
             .fresh_tuple = fresh_tuple,
         };
     return true;
@@ -4145,6 +4221,20 @@ static bool prepared_pure_head_answers_parameter(
         lhs->expr.elems[index + 1u]->kind == ATOM_VAR &&
         rhs->kind == ATOM_VAR &&
         var_id_eq(rhs->var_id, lhs->expr.elems[index + 1u]->var_id);
+}
+
+/* One above the parameter that `head` answers as it is given and whose type
+ * variable is its declared range; 0 for none. */
+static uint32_t prepared_pure_range_answers_parameter(
+    Space *space, SymbolId head, CettaExprLen arity) {
+    const Atom *type = space_single_symbol_declaration(space, head);
+    if (!type || type->kind != ATOM_EXPR || type->expr.len != arity + 2u)
+        return 0u;
+    for (CettaExprLen i = 0u; i < arity; i++)
+        if (prepared_pure_parameter_range_variable(type, arity, i) &&
+            prepared_pure_head_answers_parameter(space, head, arity, i))
+            return (uint32_t)i + 1u;
+    return 0u;
 }
 
 /* A head's one signature, when it is an arrow of `arity` parameters whose
@@ -4489,7 +4579,7 @@ static bool prepared_pure_check_named_functions(
             !atom_has_vars(formals[i]) &&
             prepared_pure_he_value_has_type(
                 program, &scratch, atom_symbol_id(&scratch, functions->id[i]),
-                formals[i]))
+                0u, formals[i]))
             classes[i] = PREPARED_PURE_VALUE_UNDEFINED;
     arena_free(&scratch);
     return true;
@@ -4557,11 +4647,16 @@ static bool prepared_pure_head_call_policy(
         ? formals[arity] : NULL;
     head->range_shown = false;
     head->range_meets_tail = false;
+    head->answers_parameter = language == CETTA_LANGUAGE_HE &&
+            classes[arity] == PREPARED_PURE_VALUE_UNDEFINED
+        ? prepared_pure_range_answers_parameter(program->space, head->head,
+                                                arity) : 0u;
     if (head->self_trusted && eval_current_language_id &&
         eval_current_language_id() == CETTA_LANGUAGE_HE) {
         head->self_trusted = false;
         head->petta_range = NULL;
         head->he_structural = true;
+        program->he_reads_typings = true;
         head->range_formal = classes[arity] == PREPARED_PURE_VALUE_STRUCTURAL
             ? formals[arity] : NULL;
         program->he_range_checks = program->he_range_checks ||
@@ -4616,14 +4711,23 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_typed_arguments_accepted(
 static bool prepared_pure_types_share_var(const Atom *left, const Atom *right,
                                           uint32_t depth);
 
+/* The typing beside operand `i`, of `typings`, which is NULL where every
+ * operand shows its own. */
+static inline uint64_t prepared_pure_operand_typing(const uint64_t *typings,
+                                                    uint32_t i) {
+    return typings && i < PREPARED_PURE_TYPED_OPERANDS ? typings[i] : 0u;
+}
+
 /* The instance of an HE head's open range at a call: each argument at a
  * structural formal sharing a variable with the range has exactly one
  * typing that unifies with the formal (formals share no variable), and the
  * range is read under those unifiers.  NULL where an argument has none or
- * several: the canonical evaluator then answers the call. */
+ * several: the canonical evaluator then answers the call.  `*number`, where
+ * it is asked for, is the instance's (space_type_stamps_written). */
 static Atom *prepared_pure_he_range_instance(
     CettaPreparedPureProgram *program, Arena *scratch, uint32_t head_index,
-    Atom *const *arguments, uint32_t arity) {
+    Atom *const *arguments, const uint64_t *typings, uint32_t arity,
+    uint64_t *number) {
     /* Typing a value at run time reads the space's declarations: one
      * observation of the shared space. */
     CETTA_SCOPED_SPACE_DEFINITIONS(typing, program->space);
@@ -4634,17 +4738,20 @@ static Atom *prepared_pure_he_range_instance(
 
     /* One argument decides the instance: the store keeps it per typing
      * state. */
-    bool scoped = prepared_pure_uses_scoped_types();
-    if (!scoped && head->instance_formals &&
+    if (!prepared_pure_uses_scoped_types() && head->instance_formals &&
         (head->instance_formals & (head->instance_formals - 1u)) == 0u) {
         uint32_t i = (uint32_t)__builtin_ctzll(head->instance_formals);
         Atom *instance = NULL;
+        uint64_t named = 0u;
         int kept = i < arity ? space_type_stamps_instance(program->space,
-            scratch, arguments[i],
+            scratch, arguments[i], prepared_pure_operand_typing(typings, i),
             program->value_formals[head->first_value_class + i], range,
-            &instance) : -1;
-        if (kept >= 0)
+            &instance, &named) : -1;
+        if (kept >= 0) {
+            if (number)
+                *number = named;
             return kept ? instance : NULL;
+        }
     }
     const uint8_t *classes = &program->value_classes[head->first_value_class];
     Atom *const *formals = &program->value_formals[head->first_value_class];
@@ -4658,23 +4765,15 @@ static Atom *prepared_pure_he_range_instance(
             continue;
         Atom *const *types = NULL;
         Atom **owned = NULL;
-        int count = scoped ? -1 : space_type_stamps_types(
-            program->space, scratch, arguments[i], &types);
-        if (count < 0) {
-            /* A value the store keeps no typing for may hold a node an atom
-             * types as an expression, which is HE's to check. */
-            if (prepared_pure_value_atom_typed(program, arguments[i])) {
-                ok = false;
-                break;
-            }
-            count = (int)get_atom_types(program->space, scratch, arguments[i],
-                                        &owned);
-            types = owned;
-            if (prepared_pure_types_unfinished()) {
-                free(owned);
-                ok = false;
-                break;
-            }
+        int count = prepared_pure_value_types(program, scratch, arguments[i],
+            prepared_pure_operand_typing(typings, i), &types, &owned);
+        /* A value the store keeps no typing for may hold a node an atom
+         * types as an expression, which is HE's to check. */
+        if (count < 0 || (owned &&
+                          prepared_pure_value_atom_typed(program, arguments[i]))) {
+            free(owned);
+            ok = false;
+            break;
         }
         uint32_t fits = 0u;
         Bindings chosen;
@@ -4703,6 +4802,8 @@ static Atom *prepared_pure_he_range_instance(
     Atom *instance = ok ? bindings_apply_if_vars(&unifier, scratch, range)
                         : NULL;
     bindings_free(&unifier);
+    if (number)
+        *number = space_type_stamps_written(program->space, instance, NULL);
     return instance;
 }
 
@@ -4743,14 +4844,10 @@ static Atom *prepared_pure_witness_keep(CettaPreparedPureProgram *program,
     return atom_deep_copy(&program->witness, copy);
 }
 
-static bool prepared_pure_he_value_has_type(
-    CettaPreparedPureProgram *program, Arena *arena, Atom *value,
-    Atom *formal);
-
 static bool prepared_pure_structural_arguments_accepted(
     CettaPreparedPureProgram *program, Arena *arena, uint32_t head_index,
-    Atom *const *arguments, uint32_t arity, bool self_call,
-    uint8_t discharged) {
+    Atom *const *arguments, const uint64_t *typings, uint32_t arity,
+    bool self_call, uint8_t discharged) {
     /* Typing a value at run time reads the space's declarations: one
      * observation of the shared space. */
     CETTA_SCOPED_SPACE_DEFINITIONS(typing, program->space);
@@ -4766,8 +4863,8 @@ static bool prepared_pure_structural_arguments_accepted(
             if (classes[i] == PREPARED_PURE_VALUE_STRUCTURAL &&
                 !(i < 64u && (head->instance_formals >> i) & 1u) &&
                 !(i < 8u && (discharged >> i) & 1u) &&
-                !prepared_pure_he_value_has_type(program, arena,
-                                                 arguments[i], formals[i]))
+                !prepared_pure_he_value_has_type(program, arena, arguments[i],
+                    prepared_pure_operand_typing(typings, i), formals[i]))
                 return false;
         }
         return true;
@@ -5013,6 +5110,17 @@ static CettaPreparedPureSourceRole prepared_pure_source_role(
     if (operation == CETTA_CONTROL_CONSTRUCT)
         return CETTA_PREPARED_PURE_SOURCE_DATA;
     return role;
+}
+
+/* The role of the occurrence SOURCE, which may have no view. */
+static CettaPreparedPureSourceRole prepared_pure_occurrence_role(
+        const CettaPreparedPureProgram *program, const Atom *source,
+        const void *source_view) {
+    return !source_view && program->source_view.constant_is_value &&
+            program->source_view.constant_is_value(
+                program->source_view.context, source)
+        ? CETTA_PREPARED_PURE_SOURCE_VALUE
+        : prepared_pure_source_role(program, source_view);
 }
 
 static const void *prepared_pure_source_child(
@@ -5356,6 +5464,32 @@ prepared_pure_compile_guarded_equation(
     return PREPARED_PURE_GUARDED_EQUATION_READY;
 }
 
+/* HE reads the typings of an argument as it is written, and evaluates it at
+ * the first that fits its place.  A type atom of the program may type an
+ * application whole, beside the range of its head or where the head has no
+ * type; the machine knows ranges and the typings of values.  Whether one of
+ * `arguments` is such an application, which leaves its call to HE. */
+static bool prepared_pure_arguments_typed_whole(
+    CettaPreparedPureProgram *program, Atom *const *arguments,
+    CettaExprLen count) {
+    if (!eval_current_language_id ||
+        eval_current_language_id() != CETTA_LANGUAGE_HE)
+        return false;
+    for (CettaExprLen i = 0u; i < count; i++) {
+        const Atom *argument = arguments[i];
+        if (argument->kind != ATOM_EXPR || argument->expr.len == 0u ||
+            argument->expr.elems[0]->kind != ATOM_SYMBOL)
+            continue;
+        SymbolId argument_head = atom_symbol_current_id(argument->expr.elems[0]);
+        prepared_pure_note_read_head(program, argument_head);
+        program->read_depends_on_typed_applications = true;
+        if (!space_type_atoms_type_no_expression_of(
+                program->space, argument_head))
+            return true;
+    }
+    return false;
+}
+
 static bool prepared_pure_compile_children(
     CettaPreparedPureProgram *program,
     PreparedPureCompileContext *context,
@@ -5471,11 +5605,12 @@ static bool prepared_pure_template_head_is_inert(
  * (prepared_pure_compile_eval's eager build): the rule policy admits the
  * head, it names nothing the program can call, and outside PeTTa no
  * declaration types it.  Any other head makes the application a call, which
- * the program leaves to the evaluator. */
+ * the program leaves to the evaluator, as it does an application that is no
+ * finite tree: whether that is an answer, the dispatch decides. */
 static bool prepared_pure_bound_head_builds_data(
     CettaPreparedPureProgram *program, Atom *built) {
     if (!program || !built || built->kind != ATOM_EXPR ||
-        built->expr.len == 0u)
+        built->expr.len == 0u || atom_structural_has_rational(built))
         return false;
     Atom *head = built->expr.elems[0];
     if (prepared_pure_data_head_value(head))
@@ -5538,6 +5673,9 @@ static bool prepared_pure_compile_template_in_source(
     Atom *source, const void *source_view,
     uint32_t depth, bool require_inert_head,
     uint32_t *node_out);
+
+static bool prepared_pure_ground_data(CettaPreparedPureProgram *program,
+                                      Atom *source);
 
 static bool prepared_pure_compile_template(
     CettaPreparedPureProgram *program,
@@ -5619,7 +5757,7 @@ static bool prepared_pure_compile_template_in_source(
             NULL, 0u, node_out);
     }
     CettaPreparedPureSourceRole source_role =
-        prepared_pure_source_role(program, source_view);
+        prepared_pure_occurrence_role(program, source, source_view);
     if (source_role == CETTA_PREPARED_PURE_SOURCE_DYNAMIC_CALL ||
         source_role == CETTA_PREPARED_PURE_SOURCE_DECLINE)
         return prepared_pure_reject(
@@ -5652,6 +5790,18 @@ static bool prepared_pure_compile_template_in_source(
              source->expr.len > 0u &&
              source->expr.elems[0]->kind == ATOM_SYMBOL)
         prepared_pure_note_read_head(program, atom_symbol_current_id(source->expr.elems[0]));
+    /* A closed value is the constant it is.  Built part by part, a value
+     * that shares its parts would be built once per path to each. */
+    if ((source_role == CETTA_PREPARED_PURE_SOURCE_VALUE &&
+         !atom_has_vars(source)) ||
+        prepared_pure_ground_data(program, source))
+        return prepared_pure_add_node(
+            program,
+            (PreparedPureNode){
+                .kind = PREPARED_PURE_LITERAL,
+                .atom = source,
+            },
+            NULL, 0u, node_out);
     bool source_head_is_inert =
         source_role == CETTA_PREPARED_PURE_SOURCE_VALUE ||
         source_role == CETTA_PREPARED_PURE_SOURCE_DATA ||
@@ -5739,7 +5889,8 @@ static bool prepared_pure_bind_pattern_is_inert(
         (role == CETTA_PREPARED_PURE_SOURCE_DYNAMIC_CALL && !unbound_head) ||
         role == CETTA_PREPARED_PURE_SOURCE_DECLINE)
         return false;
-    if (pattern->kind != ATOM_EXPR)
+    if (pattern->kind != ATOM_EXPR ||
+        (role == CETTA_PREPARED_PURE_SOURCE_VALUE && !atom_has_vars(pattern)))
         return true;
     if (depth > PREPARED_PURE_MAX_COMPILE_DEPTH ||
         (role == CETTA_PREPARED_PURE_SOURCE_UNSPECIFIED &&
@@ -5772,6 +5923,9 @@ static bool prepared_pure_compile_inert_bind_pattern(
                                              source_view, 0u))
         return prepared_pure_reject(
             program, "binding pattern requires source evaluation", pattern);
+    /* The plan's data is data while its heads have no equations. */
+    if (program->source_view.role)
+        prepared_pure_note_source_heads(program, pattern);
     if (!prepared_pure_compile_bind_pattern(
             program, context, pattern, pattern_index_out))
         return false;
@@ -7903,6 +8057,8 @@ static bool prepared_pure_compile_eval_with_role_in_source(
         return prepared_pure_reject(
             program, "a Prime meta-argument is read by the core or equations",
             source);
+    if (!source_view && source_role == CETTA_PREPARED_PURE_SOURCE_UNSPECIFIED)
+        source_role = prepared_pure_occurrence_role(program, source, NULL);
     CettaControlOperationPlan control = prepared_pure_control_plan(
         program, source, source_view);
     if (source_role != CETTA_PREPARED_PURE_SOURCE_DYNAMIC_CALL &&
@@ -8249,6 +8405,11 @@ static bool prepared_pure_compile_eval_with_role_in_source(
               head_atom->ground.gkind == GV_FOREIGN))) {
             return false;
         }
+        /* A tuple has the types of its parts. */
+        if (prepared_pure_arguments_typed_whole(
+                program, source->expr.elems, source->expr.len))
+            return prepared_pure_reject(program,
+                "a type atom types a part of a tuple", source);
         uint32_t *children = NULL;
         if (!prepared_pure_compile_children(
                 program, context, source->expr.elems, source->expr.len,
@@ -8543,6 +8704,10 @@ static bool prepared_pure_compile_eval_with_role_in_source(
                 prepared_pure_control_two_armed_branch(control, arity);
             if (!two_armed && !prepared_pure_control_three_places(control, arity))
                 return false;
+            if (prepared_pure_arguments_typed_whole(
+                    program, &source->expr.elems[control.source + 1u], 1u))
+                return prepared_pure_reject(program,
+                    "a type atom types the condition", source);
             CettaExprIndex places[] = {(CettaExprIndex)control.source + 1u,
                 (CettaExprIndex)control.first + 1u,
                 two_armed ? 0u : (CettaExprIndex)control.last + 1u};
@@ -8695,6 +8860,10 @@ static bool prepared_pure_compile_eval_with_role_in_source(
             "the space authors equations for a builtin head", source);
     if (prepared_pure_register_program(program,
             head, arity, &result_kind, &instruction)) {
+        if (prepared_pure_arguments_typed_whole(
+                program, &source->expr.elems[1], arity))
+            return prepared_pure_reject(program,
+                "a type atom types an argument", source);
         uint32_t *children = NULL;
         if (!prepared_pure_compile_children(
                 program, context, &source->expr.elems[1], arity,
@@ -8721,6 +8890,10 @@ static bool prepared_pure_compile_eval_with_role_in_source(
     if (prepared_pure_program_intrinsic_row(
             program, head, arity, &intrinsic_discipline,
             &intrinsic_instruction)) {
+        if (prepared_pure_arguments_typed_whole(
+                program, &source->expr.elems[1], arity))
+            return prepared_pure_reject(program,
+                "a type atom types an argument", source);
         uint32_t operand_discipline = PREPARED_PURE_INTRINSIC_STRICT;
         if (intrinsic_discipline ==
                 CETTA_GSLT_PREPARED_PURE_INTRINSIC_OPERANDS_SHORT_CIRCUIT) {
@@ -8807,13 +8980,18 @@ static bool prepared_pure_compile_eval_with_role_in_source(
         uint8_t signature[66];
         CettaLanguageId language = eval_current_language_id
             ? eval_current_language_id() : CETTA_LANGUAGE_PETTA;
-        if (!cetta_call_untyped(program->space, language, head, arity) &&
-            (prepared_pure_wants_answers(program) ||
-             program->call_mode != CETTA_GSLT_PURE_CALL_EAGER ||
-             !prepared_pure_value_signature(
-                 program->space, head, arity, signature)))
-            return prepared_pure_reject(
-                program, "call policy is unsupported", source);
+        if (!cetta_call_untyped(program->space, language, head, arity)) {
+            if (prepared_pure_wants_answers(program) ||
+                program->call_mode != CETTA_GSLT_PURE_CALL_EAGER ||
+                !prepared_pure_value_signature(
+                    program->space, head, arity, signature))
+                return prepared_pure_reject(
+                    program, "call policy is unsupported", source);
+            if (prepared_pure_arguments_typed_whole(
+                    program, &source->expr.elems[1], arity))
+                return prepared_pure_reject(program,
+                    "a type atom types an argument", source);
+        }
         uint32_t head_index = 0u;
         if (!prepared_pure_called_head_index(
                 program, head, source->expr.elems + 1u, arity, &head_index))
@@ -8918,6 +9096,10 @@ static bool prepared_pure_compile_eval_with_role_in_source(
             return prepared_pure_reject(
                 program, "declared constructor signature decides argument demand",
                 source);
+        if (prepared_pure_arguments_typed_whole(
+                program, &source->expr.elems[1], arity))
+            return prepared_pure_reject(program,
+                "a type atom types an argument", source);
         program->read_depends_on_all_decls = true;
         uint32_t *children = NULL;
         if (!prepared_pure_compile_children(
@@ -8932,6 +9114,11 @@ static bool prepared_pure_compile_eval_with_role_in_source(
         return ok;
     }
     if (program->call_mode == CETTA_GSLT_PURE_CALL_EAGER) {
+        if (space_head_declares_type(program->space, head) &&
+            prepared_pure_arguments_typed_whole(
+                program, &source->expr.elems[1], arity))
+            return prepared_pure_reject(program,
+                "a type atom types a part of a tuple", source);
         uint32_t *children = NULL;
         if (!prepared_pure_compile_children(
                 program, context, source->expr.elems, source->expr.len,
@@ -8995,7 +9182,7 @@ static bool prepared_pure_bind_pattern_vars(
             }
             continue;
         }
-        if (current->kind != ATOM_EXPR)
+        if (current->kind != ATOM_EXPR || !atom_has_vars(current))
             continue;
         if (!prepared_pure_reserve(
                 (void **)&stack, sizeof(*stack), &cap,
@@ -9941,8 +10128,13 @@ static bool prepared_pure_record_argument_slots(
     equation->variable_arguments = false;
     for (uint32_t i = 0u; i < equation->arity; i++) {
         Atom *pattern = equation->lhs->expr.elems[i + 1u];
-        if (!pattern || pattern->kind != ATOM_VAR)
-            return prepared_pure_record_match_program(program, equation);
+        if (!pattern || pattern->kind != ATOM_VAR) {
+            if (!prepared_pure_record_match_program(program, equation))
+                return false;
+            equation->view_free = equation->compiled_match ||
+                prepared_pure_view_free(program, equation->lhs);
+            return true;
+        }
     }
     if (program->argument_slot_len > UINT32_MAX - equation->arity ||
         !prepared_pure_reserve(
@@ -10974,6 +11166,16 @@ static PreparedPureMatchState prepared_pure_match_same_value(
     return prepared_pure_match_spelled_lists(bound, value);
 }
 
+/* Whether PATTERN and VALUE are both closed first-order data: these meet
+ * when they are equal, which is decided once for each pair of parts however
+ * often it occurs. */
+static bool prepared_pure_meet_is_equality(bool view_free, const Atom *pattern,
+                                           const Atom *value) {
+    return view_free && pattern->kind == ATOM_EXPR &&
+        prepared_pure_closed_first_order(pattern) &&
+        prepared_pure_closed_first_order(value);
+}
+
 static PreparedPureMatchState prepared_pure_match_mismatch(
     CettaPreparedPureProgram *program, Atom *value,
     uint32_t argument, uint64_t ready_arguments,
@@ -11452,6 +11654,14 @@ prepared_pure_match_into(
             mismatch = PREPARED_PURE_MISMATCH_AFTER_BIND;
             continue;
         }
+        if (pair.argument < 64u &&
+            (ready_arguments & (UINT64_C(1) << pair.argument)) != 0u &&
+            prepared_pure_meet_is_equality(equation->view_free, pattern, value)) {
+            if (!atom_eq(pattern, value))
+                return prepared_pure_count_match(
+                    PREPARED_PURE_MATCH_MISMATCH, mismatch);
+            continue;
+        }
         if (program->pattern_view) {
             CettaPreparedPurePatternView view = {0};
             CettaPreparedPurePatternViewState view_state =
@@ -11779,7 +11989,7 @@ static PreparedPureMatchState prepared_pure_match_bind_pattern_into(
                 program->match_values[index] = candidate;
                 continue;
             }
-        } else if (descriptor->first_order && !atom_has_vars(pattern)) {
+        } else if (descriptor->view_free && descriptor->first_order && !atom_has_vars(pattern)) {
             known = pattern;
         }
         if (known) {
@@ -11790,6 +12000,13 @@ static PreparedPureMatchState prepared_pure_match_bind_pattern_into(
                 : prepared_pure_match_spelled_lists(known, candidate);
             if (same != PREPARED_PURE_MATCH_MATCHED)
                 return same;
+            continue;
+        }
+        if (prepared_pure_meet_is_equality(descriptor->view_free, pattern, candidate)) {
+            if (!atom_eq(pattern, candidate))
+                return !prepared_pure_values_finished(program, pattern, candidate)
+                    ? PREPARED_PURE_MATCH_ERROR
+                    : PREPARED_PURE_MATCH_MISMATCH;
             continue;
         }
         if (program->pattern_view) {
@@ -15663,6 +15880,12 @@ typedef struct {
     /* Per local: the node a let in scope binds it to as a whole, or
      * UINT32_MAX (prepared_pure_static_type reads its type there). */
     uint32_t *bound_by;
+    /* Who reads the typing of the node lowered next
+     * (PREPARED_PURE_TYPING_*). */
+    uint8_t keeps_typing;
+    /* HE: a call of the head says nothing of its answer's type, or no more
+     * than an open range does, so what its body ends in says the rest. */
+    bool hands_up;
 } PreparedPureCodeLowering;
 
 static bool prepared_pure_code_emit(
@@ -15681,6 +15904,7 @@ static bool prepared_pure_code_emit(
         return false;
     code.first_operand = (uint32_t)program->code_operand_len;
     code.operand_count = operand_count;
+    code.typed |= code.keeps_typing || code.typed_operands;
     if (operand_count > 0u)
         memcpy(&program->code_operands[program->code_operand_len],
                operands, sizeof(*operands) * operand_count);
@@ -15774,6 +15998,14 @@ static bool prepared_pure_code_operand(
     if (lowering->next_register >= PREPARED_PURE_MAX_SLOTS)
         return false;
     uint32_t reg = lowering->next_register++;
+    /* Not every way through a branch or a let ends in an instruction that
+     * says more than its value shows. */
+    if (lowering->keeps_typing &&
+        (node->kind == PREPARED_PURE_IF || node->kind == PREPARED_PURE_BIND) &&
+        !prepared_pure_code_emit(
+            program, (PreparedPureCode){.kind = PREPARED_PURE_CODE_TYPING,
+                                        .destination = reg}, NULL, 0u, NULL))
+        return false;
     if (!prepared_pure_code_node(lowering, node_index, false, reg, depth))
         return false;
     *operand_out = reg;
@@ -15851,10 +16083,206 @@ static bool prepared_pure_scalar_registers(CettaPreparedPureProgram *program,
     return height == 1u && *operations > 0u;
 }
 
-/* The operands of a node's children, left to right, in a new array. */
+static Atom *prepared_pure_constructor_type(
+    const CettaPreparedPureProgram *program, Arena *scratch, Atom *head,
+    size_t length);
+
+/* Whether the range that HE's typing gives the operation at `node` is the
+ * type of a grounded value, which that value shows. */
+static bool prepared_pure_operation_shows_type(
+    const CettaPreparedPureProgram *program, const PreparedPureNode *node) {
+    if (!node->atom || node->atom->kind != ATOM_SYMBOL)
+        return false;
+    Arena scratch;
+    arena_init(&scratch);
+    Atom **types = NULL;
+    uint32_t count = get_atom_types(program->space, &scratch, node->atom, &types);
+    bool shows = count > 0u;
+    for (uint32_t i = 0u; shows && i < count; i++) {
+        uint8_t class = PREPARED_PURE_VALUE_UNDEFINED;
+        shows = types[i]->kind == ATOM_EXPR && types[i]->expr.len >= 2u &&
+            atom_is_symbol_id(types[i]->expr.elems[0], g_builtin_syms.arrow) &&
+            prepared_pure_type_value_class(
+                types[i]->expr.elems[types[i]->expr.len - 1u], &class) &&
+            class != PREPARED_PURE_VALUE_UNDEFINED;
+    }
+    free(types);
+    arena_free(&scratch);
+    return shows;
+}
+
+/* Whether the value of the term at a node may show less than HE's typing of
+ * the term as it is written: the call of a head that declares a structural
+ * range, or whose body ends in such a term; the call of a head that answers
+ * such an argument; an operation whose answer is not grounded; and a declared
+ * constructor, or a tuple, around such a term. */
+static bool prepared_pure_node_hides_type(
+    const CettaPreparedPureProgram *program, uint32_t node_index,
+    uint32_t depth) {
+    if (node_index >= program->node_len ||
+        depth > PREPARED_PURE_MAX_COMPILE_DEPTH)
+        return true;
+    const PreparedPureNode *node = &program->nodes[node_index];
+    if (node->first_child > program->child_len ||
+        node->child_count > program->child_len - node->first_child)
+        return true;
+    /* The children whose typings may be the node's. */
+    uint32_t first = node->kind == PREPARED_PURE_BUILD ? 0u : 1u;
+    uint32_t end = node->child_count;
+    switch (node->kind) {
+    case PREPARED_PURE_CALL:
+        if (node->auxiliary >= program->head_len ||
+            program->heads[node->auxiliary].hides_type)
+            return true;
+        end = program->heads[node->auxiliary].answers_parameter;
+        first = end > 0u ? end - 1u : 0u;
+        break;
+    case PREPARED_PURE_IF:
+    case PREPARED_PURE_BIND:
+    case PREPARED_PURE_TYPED_BUILD:
+    case PREPARED_PURE_BUILD:
+        break;
+    case PREPARED_PURE_INTRINSIC:
+        return !prepared_pure_operation_shows_type(program, node);
+    case PREPARED_PURE_OBSERVE:
+        return node->auxiliary == PREPARED_PURE_OBSERVE_HE_METATYPE;
+    default:
+        return false;
+    }
+    bool hides = false;
+    for (uint32_t i = first; !hides && i < end && i < node->child_count; i++)
+        hides = prepared_pure_node_hides_type(
+            program, program->children[node->first_child + i], depth + 1u);
+    if (!hides || (node->kind != PREPARED_PURE_TYPED_BUILD &&
+                   node->kind != PREPARED_PURE_BUILD))
+        return hides;
+    Arena scratch;
+    arena_init(&scratch);
+    if (node->kind == PREPARED_PURE_TYPED_BUILD) {
+        /* A constructor whose range names no variable shows it. */
+        Atom *type = prepared_pure_constructor_type(program, &scratch,
+            atom_symbol_id(&scratch, node->head), node->child_count);
+        hides = !type || atom_has_vars(type->expr.elems[type->expr.len - 1u]);
+    } else {
+        /* A tuple headed by a symbol without a type has none. */
+        const PreparedPureNode *head =
+            &program->nodes[program->children[node->first_child]];
+        Atom **types = NULL;
+        uint32_t count = head->kind == PREPARED_PURE_LITERAL && head->atom &&
+                head->atom->kind == ATOM_SYMBOL
+            ? get_atom_types(program->space, &scratch, head->atom, &types) : 0u;
+        hides = count != 1u ||
+            !atom_is_symbol_id(types[0], g_builtin_syms.undefined_type);
+        free(types);
+    }
+    arena_free(&scratch);
+    return hides;
+}
+
+/* The HE heads whose calls may hide a type: those that declare a structural
+ * range, and those that no value class types and whose bodies end in a term
+ * that may.  Callees come after their callers, so the last head first. */
+static void prepared_pure_he_hiding_heads(CettaPreparedPureProgram *program) {
+    bool changed = program->he_reads_typings;
+    while (changed) {
+        changed = false;
+        for (size_t h = program->head_len; h-- > 0u;) {
+            PreparedPureHead *head = &program->heads[h];
+            if (head->hides_type || !head->compiled || head->answers_parameter ||
+                (head->typed && !head->range_formal &&
+                 head->range_class != PREPARED_PURE_VALUE_UNDEFINED) ||
+                head->first_equation > program->equation_len ||
+                head->equation_count >
+                    program->equation_len - head->first_equation)
+                continue;
+            bool hides = head->he_structural && head->range_formal;
+            for (uint32_t i = 0u; !hides && i < head->equation_count; i++)
+                hides = prepared_pure_node_hides_type(program,
+                    program->equations[head->first_equation + i].body.root, 0u);
+            head->hides_type = hides;
+            changed |= hides;
+        }
+    }
+}
+
+/* The children of `node`, as bits, that may hide a type which HE's check of
+ * the node reads, or which is the node's own where it `keeps` its typing:
+ *   - of a call, an argument at a structural formal which compilation has not
+ *     decided (`discharged`) or which types an open range, and the argument
+ *     that the head answers;
+ *   - of a constructor or a tuple, every one, unless compilation has decided
+ *     the check;
+ *   - both sides of an equality.
+ * `*reading` says who reads their typings.  False where one of them has no
+ * bit. */
+static bool prepared_pure_typed_operands(
+    const CettaPreparedPureProgram *program, const PreparedPureNode *node,
+    uint8_t discharged, uint8_t keeps, bool tail, uint8_t *operands,
+    uint8_t *reading) {
+    *operands = 0u;
+    *reading = keeps;
+    if (!program->he_reads_typings)
+        return true;
+    if (node->first_child > program->child_len ||
+        node->child_count > program->child_len - node->first_child)
+        return false;
+    const PreparedPureHead *callee = NULL;
+    switch (node->kind) {
+    case PREPARED_PURE_CALL:
+        callee = &program->heads[node->auxiliary];
+        break;
+    case PREPARED_PURE_TYPED_BUILD:
+        if (discharged && !keeps)
+            return true;
+        if (!discharged)
+            *reading = PREPARED_PURE_TYPING_READ;
+        break;
+    case PREPARED_PURE_BUILD:
+        if (!keeps)
+            return true;
+        break;
+    case PREPARED_PURE_REGISTER:
+        if (node->head != g_builtin_syms.op_eq)
+            return true;
+        *reading = PREPARED_PURE_TYPING_READ;
+        break;
+    default:
+        return true;
+    }
+    for (uint32_t i = 0u; i < node->child_count; i++) {
+        bool answers = false;
+        if (callee) {
+            /* What a tail call's head answers meets the range that the
+             * activation owes, too. */
+            bool answered = (keeps || tail) &&
+                callee->answers_parameter == i + 1u;
+            bool checked = callee->he_structural && i < callee->typed_arity &&
+                program->value_classes[callee->first_value_class + i] ==
+                    PREPARED_PURE_VALUE_STRUCTURAL &&
+                (i >= 8u || !((discharged >> i) & 1u) ||
+                 ((callee->instance_formals >> i) & 1u));
+            if (!answered && !checked)
+                continue;
+            answers = !checked;
+        }
+        if (!prepared_pure_node_hides_type(
+                program, program->children[node->first_child + i], 0u))
+            continue;
+        if (i >= PREPARED_PURE_TYPED_OPERANDS)
+            return false;
+        *operands |= (uint8_t)(1u << i);
+        if (callee && (tail || !answers))
+            *reading = PREPARED_PURE_TYPING_READ;
+    }
+    return true;
+}
+
+/* The operands of a node's children, left to right, in a new array; the
+ * typings of those of `typed` have the reader `reading`. */
 static bool prepared_pure_code_operands(
     PreparedPureCodeLowering *lowering, uint32_t first_child,
-    uint32_t child_count, uint32_t depth, uint32_t **operands_out) {
+    uint32_t child_count, uint32_t depth, uint8_t typed, uint8_t reading,
+    uint32_t **operands_out) {
     CettaPreparedPureProgram *program = lowering->program;
     if (first_child > program->child_len ||
         child_count > program->child_len - first_child)
@@ -15864,6 +16292,9 @@ static bool prepared_pure_code_operands(
     if (!operands)
         return false;
     for (uint32_t i = 0u; i < child_count; i++) {
+        lowering->keeps_typing =
+            i < PREPARED_PURE_TYPED_OPERANDS && ((typed >> i) & 1u)
+                ? reading : PREPARED_PURE_TYPING_SHOWN;
         if (!prepared_pure_code_operand(
                 lowering, program->children[first_child + i], depth + 1u,
                 &operands[i])) {
@@ -16066,11 +16497,6 @@ static Atom *prepared_pure_static_type_any(
     if (prepared_pure_inferred_site(lowering, node)) {
         PreparedPureTypeSet set;
         bool checked = true;
-        if (node->kind == PREPARED_PURE_CALL) {
-            const PreparedPureTypeSet *answer = prepared_pure_inferred(program,
-                node->auxiliary, program->heads[node->auxiliary].inferred_arity);
-            return prepared_pure_type_set_closed(answer);
-        }
         prepared_pure_static_types(lowering, scratch, node_index, depth + 1u,
                                    &set, &checked);
         return prepared_pure_type_set_closed(&set);
@@ -16313,7 +16739,74 @@ static void prepared_pure_static_build_types(
     *checked = all && out->known;
 }
 
-/* The typings a value at node `node_index` may have: the single static type
+/* The typings of a call of an HE head with an open structural range.  HE
+ * reads the range under the arguments' typings, and the answer has that type
+ * beside its own: a member is the range under one choice of the arguments'
+ * typings, met with a typing of the callee's answer.  A choice that gives
+ * none proves nothing, for its members may say more than the values they
+ * stand for: any typing is possible then. */
+static void prepared_pure_static_call_types(
+    const PreparedPureCodeLowering *lowering, Arena *scratch,
+    const PreparedPureNode *node, uint32_t depth, PreparedPureTypeSet *out) {
+    const CettaPreparedPureProgram *program = lowering->program;
+    const PreparedPureHead *callee = &program->heads[node->auxiliary];
+    const PreparedPureTypeSet *answer = prepared_pure_inferred(
+        program, node->auxiliary, callee->inferred_arity);
+    prepared_pure_type_set_any(out);
+    if (!answer || !answer->known || node->child_count != callee->typed_arity ||
+        node->first_child > program->child_len ||
+        node->child_count > program->child_len - node->first_child)
+        return;
+    /* No answer yet is none: the fixpoint has not reached one. */
+    uint32_t combinations = answer->count, count = 0u;
+    PreparedPureTypeSet arguments[PREPARED_PURE_TYPE_SET_MAX];
+    Atom *formals[PREPARED_PURE_TYPE_SET_MAX + 1u];
+    for (uint32_t i = 0u; i < node->child_count && i < 64u; i++) {
+        if (!((callee->instance_formals >> i) & 1u))
+            continue;
+        bool checked = true;
+        if (count == PREPARED_PURE_TYPE_SET_MAX)
+            return;
+        prepared_pure_static_types(lowering, scratch,
+            program->children[node->first_child + i], depth + 1u,
+            &arguments[count], &checked);
+        if (!arguments[count].known)
+            return;
+        combinations *= arguments[count].count;
+        if (combinations > PREPARED_PURE_TYPE_COMBINATIONS)
+            return;
+        formals[count++] = program->value_formals[callee->first_value_class + i];
+    }
+    formals[count] = callee->range_formal;
+    Atom *signature = atom_expr(scratch, formals, count + 1u);
+    out->known = signature != NULL;
+    for (uint32_t c = 0u; c < combinations && out->known; c++) {
+        Atom *fresh = cetta_instantiate_frame_syntax(scratch, signature);
+        Atom *own = cetta_instantiate_frame_syntax(
+            scratch, answer->types[c % answer->count]);
+        uint32_t rest = c / answer->count;
+        Bindings unifier;
+        bindings_init(&unifier);
+        bool ok = fresh && own;
+        for (uint32_t i = 0u; ok && i < count; i++) {
+            Atom *member = cetta_instantiate_frame_syntax(
+                scratch, arguments[i].types[rest % arguments[i].count]);
+            rest /= arguments[i].count;
+            ok = member && prepared_pure_match_types(program->space, scratch,
+                member, fresh->expr.elems[i], &unifier);
+        }
+        if (ok && prepared_pure_match_types(program->space, scratch, own,
+                                            fresh->expr.elems[count], &unifier))
+            prepared_pure_type_set_add(scratch, out, bindings_apply_if_vars(
+                &unifier, scratch, fresh->expr.elems[count]));
+        else
+            prepared_pure_type_set_any(out);
+        bindings_free(&unifier);
+    }
+}
+
+/* The typings a value at node `node_index` may have, each at least as
+ * special as the typing that HE gives the term there: the single static type
  * where prepared_pure_static_type knows it; an untyped head's inferred
  * parameter (a whole argument, or a field by inversion of its matched
  * constructor's only declaration) and answer; a literal's one typing, open
@@ -16352,6 +16845,14 @@ static void prepared_pure_static_types(const PreparedPureCodeLowering *lowering,
         *checked = *checked && built;
         return;
     }
+    if (node->kind == PREPARED_PURE_SLOT && lowering->bound_by &&
+        node->auxiliary < lowering->local_count &&
+        lowering->bound_by[node->auxiliary] != UINT32_MAX) {
+        /* A let's variable is its bound value. */
+        prepared_pure_static_types(lowering, scratch,
+            lowering->bound_by[node->auxiliary], depth + 1u, out, checked);
+        return;
+    }
     /* An untyped head's argument or answer is read from its inferred set
      * here, not through the single static type, which reads it here. */
     bool inferred_site = prepared_pure_inferred_site(lowering, node);
@@ -16364,12 +16865,6 @@ static void prepared_pure_static_types(const PreparedPureCodeLowering *lowering,
     }
     switch (node->kind) {
     case PREPARED_PURE_SLOT: {
-        if (lowering->bound_by && node->auxiliary < lowering->local_count &&
-            lowering->bound_by[node->auxiliary] != UINT32_MAX) {
-            prepared_pure_static_types(lowering, scratch,
-                lowering->bound_by[node->auxiliary], depth + 1u, out, checked);
-            return;
-        }
         uint32_t source = 0u, field = 0u;
         const PreparedPureEquation *equation = lowering->equation;
         if (!equation || !prepared_pure_slot_field(program, equation,
@@ -16434,6 +16929,12 @@ static void prepared_pure_static_types(const PreparedPureCodeLowering *lowering,
         return;
     }
     case PREPARED_PURE_CALL: {
+        if (node->auxiliary < program->head_len &&
+            program->heads[node->auxiliary].he_structural &&
+            program->heads[node->auxiliary].range_formal) {
+            prepared_pure_static_call_types(lowering, scratch, node, depth, out);
+            return;
+        }
         const PreparedPureTypeSet *answer = node->auxiliary < program->head_len
             ? prepared_pure_inferred(program, node->auxiliary,
                   program->heads[node->auxiliary].inferred_arity)
@@ -16662,87 +17163,18 @@ static void prepared_pure_infer_untyped(CettaPreparedPureProgram *program) {
     }
 }
 
-/* Whether node `node_index`'s static type is its value's exact typing: a
- * literal's one typing, a register's result class, an argument at a
- * value-class formal, a checked build over such children.  Every other
- * static type is one the value's typing is at least as general as. */
-static bool prepared_pure_static_type_exact(
-    const PreparedPureCodeLowering *lowering, uint32_t node_index,
-    uint32_t depth) {
-    const CettaPreparedPureProgram *program = lowering->program;
-    if (node_index >= program->node_len || depth > 32u)
-        return false;
-    const PreparedPureNode *node = &program->nodes[node_index];
-    switch (node->kind) {
-    case PREPARED_PURE_LITERAL:
-    case PREPARED_PURE_REGISTER:
-        return true;
-    case PREPARED_PURE_SLOT: {
-        if (lowering->bound_by && node->auxiliary < lowering->local_count &&
-            lowering->bound_by[node->auxiliary] != UINT32_MAX)
-            return prepared_pure_static_type_exact(lowering,
-                lowering->bound_by[node->auxiliary], depth + 1u);
-        uint32_t source = 0u, field = 0u;
-        if (!lowering->equation || lowering->head >= program->head_len ||
-            !prepared_pure_slot_field(program, lowering->equation,
-                                      node->auxiliary, &source, &field) ||
-            field != UINT32_MAX)
-            return false;
-        const PreparedPureHead *caller = &program->heads[lowering->head];
-        if (!caller->typed || source >= caller->typed_arity)
-            return false;
-        uint8_t class = program->value_classes[caller->first_value_class + source];
-        return class == PREPARED_PURE_VALUE_NUMBER ||
-            class == PREPARED_PURE_VALUE_STRING ||
-            class == PREPARED_PURE_VALUE_BOOL;
-    }
-    case PREPARED_PURE_TYPED_BUILD:
-        if (node->first_child > program->child_len ||
-            node->child_count > program->child_len - node->first_child)
-            return false;
-        for (uint32_t i = 1u; i < node->child_count; i++)
-            if (!prepared_pure_static_type_exact(lowering,
-                    program->children[node->first_child + i], depth + 1u))
-                return false;
-        return true;
-    default:
-        return false;
-    }
-}
-
-/* Whether a checked build's own typing is decided by its children's known
- * types: its code then skips the check, and the type is kept for the node
- * in the syntax arena. */
-static bool prepared_pure_static_build_type(
+/* Whether every combination of a checked build's children's known types
+ * passes its check, which its code then skips. */
+static bool prepared_pure_static_build_holds(
     const PreparedPureCodeLowering *lowering, uint32_t node_index) {
-    CettaPreparedPureProgram *program = lowering->program;
     Arena scratch;
     arena_init(&scratch);
     PreparedPureTypeSet set;
     bool checked = true;
     prepared_pure_static_types(lowering, &scratch, node_index, 0u, &set,
                                &checked);
-    /* Every combination of its children's typings passes: no check; a
-     * typing is kept where they give one closed type. */
-    bool passes = checked && set.known;
-    /* The type kept for the answer is its exact typing only. */
-    Atom *type = prepared_pure_static_type_exact(lowering, node_index, 0u)
-        ? prepared_pure_type_set_closed(&set) : NULL;
-    bool kept = passes && !type;
-    if (passes && type) {
-        Arena *syntax = prepared_pure_syntax_arena(program);
-        if (syntax && !program->node_static_types)
-            program->node_static_types =
-                calloc(program->node_len, sizeof(*program->node_static_types));
-        Atom *copy = syntax && program->node_static_types
-            ? atom_deep_copy(syntax, type) : NULL;
-        if (copy) {
-            program->node_static_types[node_index] = copy;
-            kept = true;
-        }
-    }
     arena_free(&scratch);
-    return kept;
+    return checked && set.known;
 }
 
 /* PeTTa: whether node `child` is known to pass PeTTa's check at the closed
@@ -17051,6 +17483,9 @@ static bool prepared_pure_code_node(
         depth > PREPARED_PURE_MAX_COMPILE_DEPTH)
         return false;
     PreparedPureNode node = program->nodes[node_index];
+    uint8_t keeps = lowering->keeps_typing;
+    lowering->keeps_typing = PREPARED_PURE_TYPING_SHOWN;
+    uint8_t typed = 0u, reading = 0u;
     switch (node.kind) {
     case PREPARED_PURE_ZERO:
         return prepared_pure_code_emit(
@@ -17117,10 +17552,18 @@ static bool prepared_pure_code_node(
                         .returns = tail}, locals, count, NULL);
             }
         }
+        if (tail && program->he_reads_typings)
+            keeps = PREPARED_PURE_TYPING_HANDED_UP;
+        if (keeps && !prepared_pure_node_hides_type(program, node_index, 0u))
+            keeps = PREPARED_PURE_TYPING_SHOWN;
+        bool discharged = node.kind == PREPARED_PURE_TYPED_BUILD &&
+            prepared_pure_static_build_holds(lowering, node_index);
         uint32_t *operands = NULL;
-        if (!prepared_pure_code_operands(
-                lowering, node.first_child, node.child_count, depth,
-                &operands))
+        if (!prepared_pure_typed_operands(program, &node, discharged, keeps,
+                                          tail, &typed, &reading) ||
+            !prepared_pure_code_operands(
+                lowering, node.first_child, node.child_count, depth, typed,
+                reading, &operands))
             return false;
         const PreparedPureNode *head =
             node.child_count > 0u
@@ -17156,7 +17599,15 @@ static bool prepared_pure_code_node(
             head_index = (uint32_t)program->code_head_len++;
             atom_expr_head_init(&program->code_heads[head_index], head->atom);
         }
-        bool ok = prepared_pure_code_emit(
+        bool ok = true;
+        if (node.kind == PREPARED_PURE_REGISTER && typed) {
+            ok = prepared_pure_code_emit(
+                program, (PreparedPureCode){.kind = PREPARED_PURE_CODE_SAME_TYPE,
+                                            .typed_operands = typed},
+                operands, node.child_count, NULL);
+            typed = 0u;
+        }
+        ok = ok && prepared_pure_code_emit(
             program,
             (PreparedPureCode){
                 .kind = kind,
@@ -17164,8 +17615,10 @@ static bool prepared_pure_code_node(
                 .auxiliary = node_index,
                 .target = head_index,
                 .returns = tail,
-                .discharged = node.kind == PREPARED_PURE_TYPED_BUILD &&
-                    prepared_pure_static_build_type(lowering, node_index),
+                .discharged = discharged,
+                .keeps_typing = keeps,
+                .typed_operands = typed,
+                .typed = node.kind == PREPARED_PURE_TYPED_BUILD,
             },
             operands, node.child_count, NULL);
         free(operands);
@@ -17208,9 +17661,17 @@ static bool prepared_pure_code_node(
             /* The condition's register operation and the branch on its
              * value, as one instruction. */
             uint32_t *operands = NULL;
-            emitted = prepared_pure_code_operands(
+            emitted = prepared_pure_typed_operands(program, condition, 0u,
+                          PREPARED_PURE_TYPING_SHOWN, false, &typed,
+                          &reading) &&
+                prepared_pure_code_operands(
                           lowering, condition->first_child, 2u, depth + 1u,
-                          &operands) &&
+                          typed, reading, &operands) &&
+                (!typed || prepared_pure_code_emit(
+                    program,
+                    (PreparedPureCode){.kind = PREPARED_PURE_CODE_SAME_TYPE,
+                                       .typed_operands = typed},
+                    operands, 2u, NULL)) &&
                 prepared_pure_code_emit(
                     program,
                     (PreparedPureCode){
@@ -17230,6 +17691,7 @@ static bool prepared_pure_code_node(
                     (PreparedPureCode){.kind = PREPARED_PURE_CODE_BRANCH},
                     &value, 1u, &branch);
         }
+        lowering->keeps_typing = keeps;
         if (!emitted ||
             !prepared_pure_code_node(
                 lowering, then_node, tail, destination, depth + 1u) ||
@@ -17240,6 +17702,7 @@ static bool prepared_pure_code_node(
                  NULL, 0u, &join)))
             return false;
         program->code[branch].target = (uint32_t)program->code_len;
+        lowering->keeps_typing = keeps;
         if (!prepared_pure_code_node(
                 lowering, else_node, tail, destination, depth + 1u))
             return false;
@@ -17291,6 +17754,7 @@ static bool prepared_pure_code_node(
             outer = lowering->bound_by[local];
             lowering->bound_by[local] = program->children[node.first_child];
         }
+        lowering->keeps_typing = keeps;
         bool ok = prepared_pure_code_node(
             lowering, program->children[node.first_child + 1u], tail,
             destination, depth + 1u);
@@ -17319,13 +17783,24 @@ static bool prepared_pure_code_node(
                 program, (PreparedPureCode){.kind = PREPARED_PURE_CODE_FAIL},
                 NULL, 0u, NULL);
         }
-        uint32_t *operands = NULL;
-        if (!prepared_pure_code_operands(
-                lowering, node.first_child, node.child_count, depth,
-                &operands))
-            return false;
         uint8_t discharged = prepared_pure_discharged_arguments(
             lowering, &node);
+        const PreparedPureHead *callee = &program->heads[node.auxiliary];
+        uint32_t *operands = NULL;
+        if (!prepared_pure_typed_operands(program, &node, discharged, keeps,
+                                          tail, &typed, &reading) ||
+            !prepared_pure_code_operands(
+                lowering, node.first_child, node.child_count, depth, typed,
+                reading, &operands))
+            return false;
+        /* A tail call says more than the body that it ends where its head
+         * declares a structural range, or answers an argument that does. */
+        if (tail)
+            keeps = lowering->hands_up &&
+                    (callee->answers_parameter
+                         ? (typed >> (callee->answers_parameter - 1u)) & 1u
+                         : callee->he_structural && callee->range_formal)
+                ? PREPARED_PURE_TYPING_HANDED_UP : PREPARED_PURE_TYPING_SHOWN;
         bool ok = prepared_pure_code_emit(
             program,
             (PreparedPureCode){
@@ -17334,6 +17809,8 @@ static bool prepared_pure_code_node(
                 .destination = destination,
                 .auxiliary = node.auxiliary,
                 .discharged = discharged,
+                .keeps_typing = keeps,
+                .typed_operands = typed,
                 .typed_arguments_known =
                     prepared_pure_typed_arguments_known(program, &node),
                 .structural_arguments_known =
@@ -17799,6 +18276,11 @@ static bool prepared_pure_lower_code_body(
         .head = head,
         .bound_by = local_count > 0u
             ? malloc(sizeof(uint32_t) * local_count) : NULL,
+        .hands_up = program->he_reads_typings && head < program->head_len &&
+            (!program->heads[head].typed ||
+             program->heads[head].range_class == PREPARED_PURE_VALUE_UNDEFINED ||
+             (program->heads[head].range_formal &&
+              atom_has_vars(program->heads[head].range_formal))),
     };
     if (local_count > 0u && !lowering.bound_by)
         return false;
@@ -18550,6 +19032,7 @@ static bool prepared_pure_lower_code(CettaPreparedPureProgram *program) {
         return false;
     prepared_pure_infer_untyped(program);
     prepared_pure_he_ranges_shown(program);
+    prepared_pure_he_hiding_heads(program);
     program->refutes_by_shape = program->space &&
         eval_petta_sealed_sorts && eval_petta_sealed_sorts() &&
         space_type_annotations_functional(program->space) &&
@@ -18762,7 +19245,7 @@ static void prepared_pure_code_dump(const CettaPreparedPureProgram *program,
         "MOVE", "BUILD", "BUILD_EXPRESSION", "REGISTER", "SCALAR_TREE",
         "INTRINSIC", "OBSERVE", "BRANCH", "BRANCH_REGISTER", "JUMP", "MATCH",
         "MATCH_ELSE", "DECONS_MATCH", "CALL", "TAIL_CALL", "RETURN",
-        "DECLINE", "FAIL",
+        "DECLINE", "FAIL", "TYPING", "SAME_TYPE",
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
         "SCALAR_ENTRY",
 #endif
@@ -18805,8 +19288,12 @@ static void prepared_pure_code_dump(const CettaPreparedPureProgram *program,
             prepared_pure_code_dump_operand(
                 program, program->code_operands[code->first_operand + i], out);
         }
-        fprintf(out, " aux %u target %u%s\n", code->auxiliary, code->target,
+        fprintf(out, " aux %u target %u%s", code->auxiliary, code->target,
                 code->returns ? " returns" : "");
+        if (code->keeps_typing || code->typed_operands)
+            fprintf(out, " typing %s, operands %x",
+                    code->keeps_typing ? "kept" : "shown", code->typed_operands);
+        fputc('\n', out);
     }
 }
 
@@ -19443,7 +19930,8 @@ bool cetta_prepared_pure_program_refresh(
                     return false;
                 break;
             case SPACE_THEORY_ATOM_TYPE_ASSIGNMENT:
-                if (compound_subject)
+                if (compound_subject &&
+                    !program->read_depends_on_typed_applications)
                     continue;
                 if (head == SYMBOL_ID_NONE ||
                     prepared_pure_reads_head(program, head))
@@ -23260,6 +23748,213 @@ static bool prepared_pure_code_enter_frontier(CettaPreparedPureAnswerCursor *cur
     return true;
 }
 
+/* Keeps `typing` beside register `slot`; false without room for it. */
+static bool prepared_pure_keep_typing(CettaPreparedPureProgram *program,
+                                      size_t slot, uint64_t typing) {
+    if (!prepared_pure_reserve(
+            (void **)&program->typings, sizeof(*program->typings),
+            &program->typing_cap, slot + 1u))
+        return false;
+    program->typings[slot] = typing;
+    return true;
+}
+
+/* The typings beside the operands of `code`, in `into`; NULL where every
+ * operand shows its own. */
+static const uint64_t *prepared_pure_code_typings(
+    const CettaPreparedPureProgram *program, const PreparedPureCode *code,
+    uint32_t base, uint64_t into[PREPARED_PURE_TYPED_OPERANDS]) {
+    if (!code->typed_operands)
+        return NULL;
+    const uint32_t *operands = &program->code_operands[code->first_operand];
+    for (uint32_t i = 0u; i < PREPARED_PURE_TYPED_OPERANDS; i++)
+        into[i] = (code->typed_operands >> i) & 1u
+            ? program->typings[(size_t)base + operands[i]] : 0u;
+    return into;
+}
+
+/* The register of the call that waits for the answer of the activation
+ * `frame`, where the call keeps its typing and the answer can say more of it;
+ * SIZE_MAX otherwise. */
+static size_t prepared_pure_waiting_typing(
+    const CettaPreparedPureProgram *program,
+    const PreparedPureCodeFrame *frame) {
+    if (frame == program->code_frames)
+        return SIZE_MAX;
+    const PreparedPureCode *waiting = &program->code[frame[-1].pc - 1u];
+    return waiting->keeps_typing && frame->hands_typing
+        ? (size_t)frame[-1].base + waiting->destination : SIZE_MAX;
+}
+
+/* Whether a check waits for the typing of what the activation `frame`
+ * answers. */
+static bool prepared_pure_typing_awaited(
+    const CettaPreparedPureProgram *program,
+    const PreparedPureCodeFrame *frame) {
+    return frame->return_head != UINT32_MAX ||
+        prepared_pure_waiting_typing(program, frame) != SIZE_MAX;
+}
+
+/* The number of HE's typing of `application`, whose operands, the head
+ * first, have `typings` beside them; UNREAD where HE does not take it, or
+ * where that is HE's to say.  `arena` holds what the reading builds. */
+static uint64_t prepared_pure_application_typing(
+    CettaPreparedPureProgram *program, Arena *arena, Atom *application,
+    const uint64_t *typings) {
+    /* Typing a value at run time reads the space's declarations: one
+     * observation of the shared space. */
+    CETTA_SCOPED_SPACE_OBSERVE(reading, program->space);
+    if (!application || application->kind != ATOM_EXPR ||
+        prepared_pure_operand_typing(typings, 0u))
+        return SPACE_TYPE_WRITTEN_UNREAD;
+    /* A child typed with %Undefined% below its top is HE's to read. */
+    for (CettaExprIndex i = 1u; i < application->expr.len; i++)
+        if (!prepared_pure_operand_typing(typings, i) &&
+            prepared_pure_value_typing_nests_undefined(
+                program, arena, application->expr.elems[i]))
+            return SPACE_TYPE_WRITTEN_UNREAD;
+    return application->expr.len <= PREPARED_PURE_TYPED_OPERANDS
+        ? space_type_stamps_application(program->space, arena, application,
+                                        typings + 1u)
+        : SPACE_TYPE_WRITTEN_UNREAD;
+}
+
+/* Whether HE's typing of an equality takes its two operands, which have
+ * `typings` beside them. */
+static __attribute__((noinline)) bool prepared_pure_equality_typed(
+    CettaPreparedPureProgram *program, Atom *const *values,
+    const uint64_t *typings) {
+    Arena *scratch = &program->witness_scratch;
+    Atom *elems[3] = {atom_symbol_canonical(g_builtin_syms.op_eq), values[0],
+                      values[1]};
+    const uint64_t beside[PREPARED_PURE_TYPED_OPERANDS] = {
+        0u, typings[0], typings[1]};
+    bool typed = prepared_pure_application_typing(
+        program, scratch, atom_expr(scratch, elems, 3u), beside) !=
+        SPACE_TYPE_WRITTEN_UNREAD;
+    arena_reset(scratch, program->witness_scratch_base);
+    return typed;
+}
+
+/* Whether HE takes `value`, which `code` built: the arguments of a declared
+ * constructor fit its type.  Keeps its typing where one is read
+ * (prepared_pure_built_typing). */
+static bool prepared_pure_built_typing(
+    CettaPreparedPureProgram *program, const PreparedPureCode *code,
+    const PreparedPureCodeFrame *frame, Atom *value, uint64_t *returned);
+static __attribute__((noinline)) bool prepared_pure_build_admitted(
+    CettaPreparedPureProgram *program, Arena *arena,
+    const PreparedPureCode *code, const PreparedPureCodeFrame *frame,
+    Atom *value, uint64_t *returned) {
+    bool constructor =
+        program->nodes[code->auxiliary].kind == PREPARED_PURE_TYPED_BUILD;
+    if (!value)
+        return !constructor && !code->typed_operands;
+    if (code->typed_operands)
+        return prepared_pure_built_typing(program, code, frame, value, returned);
+    return !constructor || code->discharged ||
+        prepared_pure_typed_build_holds(program, arena, value);
+}
+
+/* The typing of `value`, which an operation gave whose range HE's typing
+ * says and the store is not asked for: a grounded value shows it. */
+static __attribute__((noinline)) bool prepared_pure_operation_typing(
+    CettaPreparedPureProgram *program, const PreparedPureCode *code,
+    const PreparedPureCodeFrame *frame, const Atom *value,
+    uint64_t *returned) {
+    uint64_t typing = value->kind == ATOM_GROUNDED
+        ? 0u : SPACE_TYPE_WRITTEN_UNREAD;
+    if (code->returns)
+        *returned = typing;
+    return code->returns || !code->keeps_typing ||
+        prepared_pure_keep_typing(
+            program, (size_t)frame->base + code->destination, typing);
+}
+
+/* Whether a check reads the typing of the value of the call `code`, which the
+ * activation `frame` makes. */
+static bool prepared_pure_call_typing_read(
+    const CettaPreparedPureProgram *program, const PreparedPureCode *code,
+    const PreparedPureCodeFrame *frame) {
+    return code->keeps_typing == PREPARED_PURE_TYPING_READ ||
+        (code->keeps_typing && prepared_pure_typing_awaited(program, frame));
+}
+
+/* Where the call `code` has entered its callee with `arguments`: what the
+ * call says of its value's type, the typing of the argument that the head
+ * answers, or its range, is kept beside that value.  An argument that a tail
+ * call's head answers is what the activation answers.  NULL, or why the
+ * program declines. */
+static __attribute__((noinline)) const char *prepared_pure_call_typing(
+    CettaPreparedPureProgram *program, Arena *arena,
+    const PreparedPureCode *code, Atom *const *arguments) {
+    PreparedPureHead *callee = &program->heads[code->auxiliary];
+    PreparedPureCodeFrame *frame =
+        &program->code_frames[program->code_frame_len - 1u];
+    bool tail = code->kind == PREPARED_PURE_CODE_TAIL_CALL;
+    const PreparedPureCodeFrame *caller = tail ? frame : frame - 1;
+    uint64_t beside[PREPARED_PURE_TYPED_OPERANDS];
+    const uint64_t *typings =
+        prepared_pure_code_typings(program, code, caller->base, beside);
+    uint32_t answered = callee->answers_parameter;
+    if (tail && typings && answered && frame->expected &&
+        !prepared_pure_he_value_has_type(
+            program, arena, arguments[answered - 1u],
+            prepared_pure_operand_typing(typings, answered - 1u),
+            frame->expected))
+        return "a tail call's range does not meet its caller's";
+    if (!code->keeps_typing)
+        return NULL;
+    size_t slot = tail ? prepared_pure_waiting_typing(program, frame)
+                       : (size_t)caller->base + code->destination;
+    bool read = tail ? slot != SIZE_MAX
+                     : prepared_pure_call_typing_read(program, code, caller);
+    uint64_t typing = 0u;
+    if (read && answered)
+        typing = prepared_pure_operand_typing(typings, answered - 1u);
+    else if (read && callee->he_structural && callee->range_formal)
+        typing = atom_has_vars(callee->range_formal) ? program->range_typing
+            : space_type_stamps_written(program->space, callee->range_formal,
+                                        &callee->range_typing);
+    if (tail && read)
+        program->typings[slot] = space_type_stamps_both(
+            program->space, arena, program->typings[slot], typing);
+    else if (!tail && !prepared_pure_keep_typing(program, slot, typing))
+        return "cannot keep a typing";
+    /* A closed type that the activation owes is what its answer has. */
+    frame->hands_typing = read &&
+        !(frame->expected && !atom_has_vars(frame->expected));
+    return NULL;
+}
+
+/* The check and the typing of `value`, which `code` built of arguments that
+ * have typings beside them: false where HE does not take it, or where that is
+ * HE's to say.  Its typing goes beside its register, or into `*returned`
+ * where the body ends in it, if a check waits for it there. */
+static bool prepared_pure_built_typing(
+    CettaPreparedPureProgram *program, const PreparedPureCode *code,
+    const PreparedPureCodeFrame *frame, Atom *value, uint64_t *returned) {
+    bool checked = !code->discharged &&
+        program->nodes[code->auxiliary].kind == PREPARED_PURE_TYPED_BUILD;
+    bool kept = code->keeps_typing == PREPARED_PURE_TYPING_READ ||
+        (code->keeps_typing && prepared_pure_typing_awaited(program, frame));
+    uint64_t typing = 0u;
+    if (checked || kept) {
+        uint64_t beside[PREPARED_PURE_TYPED_OPERANDS];
+        typing = prepared_pure_application_typing(
+            program, &program->witness_scratch, value,
+            prepared_pure_code_typings(program, code, frame->base, beside));
+        arena_reset(&program->witness_scratch, program->witness_scratch_base);
+        if (checked && typing == SPACE_TYPE_WRITTEN_UNREAD)
+            return false;
+    }
+    if (code->returns)
+        *returned = kept ? typing : 0u;
+    return code->returns || !code->keeps_typing ||
+        prepared_pure_keep_typing(
+            program, (size_t)frame->base + code->destination, typing);
+}
+
 /* Run the program's register code from its root.  Activations are on
  * code_frames and their registers on the slots, each activation's above its
  * caller's.  A call reads its arguments before its callee's registers are
@@ -23299,7 +23994,6 @@ static void prepared_pure_init_root_code_frame(
         .witness_slot = UINT32_MAX,
     };
     program->code_frame_len = 1u;
-    program->built_last = NULL;
 }
 
 static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
@@ -23337,6 +24031,10 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
     Atom **registers = &program->slots[frame->base];
     Atom *inline_operands[PREPARED_PURE_CODE_INLINE_OPERANDS];
     Atom *returned = NULL;
+    /* HE's typing of `returned` as the body writes it; 0 where the value
+     * shows it, or no check waits for it. */
+    uint64_t returned_typing = 0u;
+    uint64_t beside[PREPARED_PURE_TYPED_OPERANDS];
     Atom *result = NULL;
     const char *decline = NULL;
     const PreparedPureNode *decline_node = NULL;
@@ -23391,6 +24089,27 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
             registers[code->destination] =
                 prepared_pure_code_value(program, registers, operands[0]);
             continue;
+        case PREPARED_PURE_CODE_TYPING:
+            if (!prepared_pure_keep_typing(
+                    program, (size_t)frame->base + code->destination, 0u)) {
+                decline = "cannot keep a typing";
+                goto declined;
+            }
+            continue;
+        case PREPARED_PURE_CODE_SAME_TYPE: {
+            Atom *values[2] = {
+                prepared_pure_code_value(program, registers, operands[0]),
+                prepared_pure_code_value(program, registers, operands[1]),
+            };
+            if (!prepared_pure_equality_typed(
+                    program, values,
+                    prepared_pure_code_typings(program, code, frame->base,
+                                               beside))) {
+                decline = "an equality's operands are of different types";
+                goto declined;
+            }
+            continue;
+        }
         case PREPARED_PURE_CODE_BUILD_EXPRESSION: {
             uint32_t count = code->operand_count;
             const AtomExprHead *head = &program->code_heads[code->target];
@@ -23437,20 +24156,18 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                     program, registers, operands[i]);
             value = atom_expr_headed(arena, head, values, count);
         built:
-            /* A build whose typing is known needs no check; the run notes
-             * it, in case the run answers this value. */
-            if (code->discharged && value &&
-                program->nodes[code->auxiliary].kind ==
-                    PREPARED_PURE_TYPED_BUILD) {
-                program->built_last = value;
-                program->built_last_type = program->node_static_types
-                    ? program->node_static_types[code->auxiliary] : NULL;
-            } else if (program->nodes[code->auxiliary].kind == PREPARED_PURE_TYPED_BUILD &&
-                (!value ||
-                 !prepared_pure_typed_build_holds(program, arena, value))) {
-                decline_node = &program->nodes[code->auxiliary];
-                decline = "a constructor's arguments are outside its declared type";
-                goto declined;
+            if (code->typed) {
+                if ((!value || !code->discharged || code->typed_operands) &&
+                    !prepared_pure_build_admitted(program, arena, code, frame,
+                                                  value, &returned_typing)) {
+                    decline_node = &program->nodes[code->auxiliary];
+                    decline = "a constructor's arguments are outside its declared type";
+                    goto declined;
+                }
+                if (returned_typing) {
+                    returned = value;
+                    goto return_typed;
+                }
             }
             if (code->returns) {
                 returned = value;
@@ -23501,11 +24218,15 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                     decline = "a bound head is not data";
                     goto declined;
                 }
-                if (node->kind == PREPARED_PURE_TYPED_BUILD &&
-                    (!value ||
-                     !prepared_pure_typed_build_holds(program, arena, value))) {
+                if (code->typed &&
+                    !prepared_pure_build_admitted(program, arena, code, frame,
+                                                  value, &returned_typing)) {
                     decline = "a constructor's arguments are outside its declared type";
                     goto declined;
+                }
+                if (code->typed && returned_typing) {
+                    returned = value;
+                    goto return_typed;
                 }
             } else if (code->kind == PREPARED_PURE_CODE_REGISTER) {
                 value = prepared_pure_ready_register(
@@ -23539,6 +24260,14 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                     if (!cursor || node->intrinsic_instruction !=
                             CETTA_GSLT_PREPARED_PURE_INTRINSIC_LIBRARY_VALUE_DISPATCH)
                         value = NULL;
+                if (__builtin_expect(code->typed, 0) && value) {
+                    if (!prepared_pure_operation_typing(program, code, frame,
+                                                        value, &returned_typing))
+                        value = NULL;
+                    returned = value;
+                    if (returned_typing)
+                        goto return_typed;
+                }
             } else if ((node->auxiliary &
                         PREPARED_PURE_OBSERVE_PATTERN_TEST) != 0u) {
                 uint32_t pattern =
@@ -23563,6 +24292,14 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                     : NULL;
             } else if (node->auxiliary == PREPARED_PURE_OBSERVE_HE_METATYPE) {
                 value = count == 1u ? prepared_pure_he_metatype(arena, values[0]) : NULL;
+                if (__builtin_expect(code->typed, 0) && value) {
+                    if (!prepared_pure_operation_typing(program, code, frame,
+                                                        value, &returned_typing))
+                        value = NULL;
+                    returned = value;
+                    if (returned_typing)
+                        goto return_typed;
+                }
             } else {
                 if ((node->auxiliary !=
                          CETTA_PREPARED_PURE_OBSERVE_IS_EXPRESSION &&
@@ -23817,8 +24554,10 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
             }
             if (!code->structural_arguments_known &&
                 !prepared_pure_structural_arguments_accepted(
-                    program, arena, code->auxiliary, arguments, arity,
-                    frame->head == code->auxiliary, code->discharged)) {
+                    program, arena, code->auxiliary, arguments,
+                    prepared_pure_code_typings(program, code, frame->base,
+                                               beside),
+                    arity, frame->head == code->auxiliary, code->discharged)) {
                 decline = "a structural argument is not of its formal's type";
                 goto call_refused;
             }
@@ -23826,7 +24565,8 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
              * value meets the range class its head checks; an activation
              * owing a structural type runs its equations. */
             if (program->heads[code->auxiliary].fold_op && !cursor &&
-                arity == 1u && !program->heads[code->auxiliary].range_formal) {
+                arity == 1u && !code->keeps_typing &&
+                !program->heads[code->auxiliary].range_formal) {
                 const PreparedPureHead *folded = &program->heads[code->auxiliary];
                 /* A sealed fold's ground argument has passed the head's
                  * check here, been discharged by its producer's range, or
@@ -23890,13 +24630,16 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
             /* An open range's instance is wanted where the activation
              * checks its answer (a range not shown), where it is shown by
              * a tail call, which meets the callee's range with it, where a
-             * tail call meets the type its caller owes, or where an
-             * argument it types is not known to pass its formal. */
+             * tail call meets the type its caller owes, where the call's
+             * typing is kept beside its value, or where an argument it types
+             * is not known to pass its formal. */
             bool instance_wanted = callee->he_structural &&
                 callee->range_formal && atom_has_vars(callee->range_formal) &&
                 (!callee->range_shown || callee->range_meets_tail ||
                  (tail && frame->expected) ||
-                 (callee->instance_formals & ~(uint64_t)code->discharged) != 0u);
+                 prepared_pure_call_typing_read(program, code, frame) ||
+                 (callee->instance_formals &
+                  (~(uint64_t)code->discharged | code->typed_operands)) != 0u);
             if (callee->he_structural && callee->range_formal &&
                 atom_has_vars(callee->range_formal) && !instance_wanted) {
                 /* Shown, owed by no caller, its arguments known: no
@@ -23907,7 +24650,11 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                 if (atom_has_vars(expected)) {
                     expected = prepared_pure_he_range_instance(
                         program, &program->witness_scratch, code->auxiliary,
-                        arguments, arity);
+                        arguments,
+                        prepared_pure_code_typings(program, code, frame->base,
+                                                   beside),
+                        arity, code->keeps_typing ? &program->range_typing
+                                                  : NULL);
                     if (!expected) {
                         arena_reset(&program->witness_scratch,
                                     program->witness_scratch_base);
@@ -24091,16 +24838,20 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                 cetta_runtime_stats_inc(
                     CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_TAIL_REENTRY);
             frame = &program->code_frames[program->code_frame_len - 1u];
-            *frame = (PreparedPureCodeFrame){
-                .pc = equation->body.first_code,
-                .base = base,
-                .head = code->auxiliary,
-                .return_class = return_class,
-                .return_head = return_head,
-                .expected = expected,
-                .witness_slot = witness_slot,
-            };
+            frame->pc = equation->body.first_code;
+            frame->base = base;
+            frame->head = code->auxiliary;
+            frame->return_class = return_class;
+            frame->return_head = return_head;
+            frame->expected = expected;
+            frame->witness_slot = witness_slot;
             registers = &program->slots[base];
+            if (__builtin_expect(code->typed, 0)) {
+                decline = prepared_pure_call_typing(program, arena, code,
+                                                    arguments);
+                if (decline)
+                    goto declined;
+            }
             continue;
         call_refused:
             if (cursor) {
@@ -24132,6 +24883,22 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
             decline = "unknown code instruction";
             goto declined;
         }
+    return_typed:
+        /* HE's typing of the answer is beside it: the check of the range
+         * reads it, and it goes beside the value of the call that waits. */
+        if (frame->return_head != UINT32_MAX &&
+            !prepared_pure_he_value_has_type(
+                program, arena, returned, returned_typing, frame->expected)) {
+            decline = "a typed result is outside its range's type";
+            goto declined;
+        }
+        frame->return_head = UINT32_MAX;
+        size_t waiting = prepared_pure_waiting_typing(program, frame);
+        if (waiting != SIZE_MAX)
+            program->typings[waiting] = space_type_stamps_both(
+                program->space, arena, program->typings[waiting],
+                returned_typing);
+        returned_typing = 0u;
     return_value:
         /* The body answers `returned`: into its caller's destination, or
          * as the program's value, once it meets the class its activation
@@ -24143,7 +24910,7 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
         }
         if (frame->return_head != UINT32_MAX &&
             !prepared_pure_he_value_has_type(
-                program, arena, returned, frame->expected)) {
+                program, arena, returned, 0u, frame->expected)) {
             decline = "a typed result is outside its range's type";
             goto declined;
         }
@@ -24182,13 +24949,6 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
     }
 finished:
     program->code_frame_len = 0u;
-    /* Values in the run keep no typing, their code knowing their types; the
-     * answer, which a check outside may read, keeps the typing of the build
-     * that made it. */
-    if (result && result == program->built_last)
-        space_type_stamps_record_type(program->space, arena, result,
-                                      program->built_last_type);
-    program->built_last = NULL;
     if (!result ||
         !prepared_pure_memo_complete_deferred(program, result)) {
         decline="code did not produce one value";goto declined;
@@ -25311,7 +26071,7 @@ static PreparedPureNativeOutcome prepared_pure_run_native(
         const PreparedPureCode *call = prepared_pure_native_entry_call(program);
         if (call && !call->structural_arguments_known &&
             !prepared_pure_structural_arguments_accepted(
-                program, arena, call->auxiliary, arguments, arity, false,
+                program, arena, call->auxiliary, arguments, NULL, arity, false,
                 call->discharged))
             return PREPARED_PURE_NATIVE_NOT_RUN;
     }
@@ -27636,7 +28396,6 @@ void cetta_prepared_pure_program_free(
     free(program->scalar_guard_arguments);
     free(program->value_classes);
     free(program->value_formals);
-    free(program->node_static_types);
     free(program->inferred_sets);
     if (program->witness_ready) {
         arena_free(&program->witness);
@@ -27677,6 +28436,7 @@ void cetta_prepared_pure_program_free(
     free(program->code_frames);
     free(program->values);
     free(program->slots);
+    free(program->typings);
     free(program->slot_live);
     free(program->match_values);
     free(program->selected_values);

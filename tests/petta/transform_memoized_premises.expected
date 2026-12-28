@@ -8,6 +8,27 @@
 (table-first 0)
 (table ((was 0 1 1) (was 0 2 2)) ())
 (plain ((was 0 1)) ((job 2)))
+(own-before ((own1 12 1) (own1 12 2)) 1 1)
+(own-after-warm 23)
+(own-after ((own2 23 1) (own2 23 2)) 1 1)
+(sib-acted-warm 31)
+(sib-acted ((sib1 31 first)) 1 1 1)
+(sib-body-warm 41)
+(sib-body ((sib2 41 1)) ((job 2)) 1 1 1)
+(sib-pure-warm 51)
+(sib-pure ((sib3 51 first)) 1 100)
+(sib-later-warm 61)
+(sib-later ((sib4 61 second)) 1 1 1)
+(sib-rewrite-order ((sib5 (pair second 82))) 2 1 1)
+(retry-self-state-warm 11)
+(retry-self-state ((got 11)) (1) 1 1)
+(retry-self-state-after 100 2)
+(retry-self-space-warm 1)
+(retry-self-space ((got 1)) (1) 1 1)
+(retry-self-space-after 2 2)
+(retry-aborted-warm 71)
+(retry-aborted () 2 1 1 71)
+(retry-aborted-after 1000 2)
 true
 true
 true
@@ -30,4 +51,69 @@ true
 true
 true
 ()
+true
+()
+true
+true
+true
+true
+()
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+()
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
 true

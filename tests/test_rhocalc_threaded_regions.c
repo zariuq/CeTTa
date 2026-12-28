@@ -40,9 +40,11 @@
 #endif
 
 #include "atom.h"
+#include "fair_work_pool.h"
 #include "parallel_executor.h"
 #include "rhocalc_core.h"
 #include "rhocalc_syntax.h"
+#include "sharded_rendezvous.h"
 #include "symbol.h"
 
 /* A sanitizer keeps memory of its own: AddressSanitizer quarantines what is
@@ -90,8 +92,10 @@ static Atom *parse(const char *text) {
     return parse_as(text, RHOCALC_SEMANTIC_PROFILE_STRICT_CORE);
 }
 
-static bool run(Atom *proc, uint32_t threads, uint32_t limit,
-                RhoReductionResult *out) {
+static bool run_profile(Atom *proc, RhocalcSemanticProfileId semantic_profile,
+                        const RhocalcEvalContext *eval_context,
+                        uint32_t threads, uint32_t limit,
+                        RhoReductionResult *out) {
     RhoRuntimeProfile profile = {
         .scheduler_policy = RUN_SCHEDULE_CANONICAL,
         .reduction_limit = limit,
@@ -100,11 +104,17 @@ static bool run(Atom *proc, uint32_t threads, uint32_t limit,
     };
     *out = (RhoReductionResult){0};
     bool ok = rhocalc_reduce_to_quiescence(
-        &g_arena, proc, RHOCALC_SEMANTIC_PROFILE_STRICT_CORE, &profile, NULL, out);
+        &g_arena, proc, semantic_profile, &profile, eval_context, out);
     if (!ok)
         fprintf(stderr, "run failed: %s\n",
                 rhocalc_last_validation_error() ? rhocalc_last_validation_error() : "");
     return ok;
+}
+
+static bool run(Atom *proc, uint32_t threads, uint32_t limit,
+                RhoReductionResult *out) {
+    return run_profile(proc, RHOCALC_SEMANTIC_PROFILE_STRICT_CORE, NULL,
+                       threads, limit, out);
 }
 
 /* D(x) = for (y <- x) (*y | x!(*y)) on X, and the loop x!(D(x)) | D(x). */
@@ -670,6 +680,591 @@ static void test_nested(Atom *loop) {
     if (ready) cetta_parallel_executor_free(&executor);
 }
 
+/* ── Direct deterministic CettaFairWorkPool & CettaShardedRendezvous tests ─ */
+
+typedef struct {
+    int kind;   /* 0 = drain-and-starve, 1 = hold-lease, 2 = spend, 3 = refund */
+    int id;
+} PoolUnitTask;
+
+typedef struct {
+    CettaFairWorkPool *pool;
+    pthread_mutex_t sync_mutex;
+    pthread_cond_t sync_cond;
+    bool w1_leased;
+    bool w0_starved;
+    PoolUnitTask starved[8];
+    uint32_t starved_head;
+    uint32_t starved_tail;
+    uint32_t revive_calls;
+    uint32_t items_revived;
+    bool fail_revival;
+    bool worker_ok[3];
+    bool worker_checks_ok[3];
+    uint32_t drained_count;
+    _Atomic uint32_t completed_revived;
+} PoolRevivalTestCtx;
+
+typedef struct {
+    PoolRevivalTestCtx *ctx;
+    uint32_t worker_index;
+} PoolWorkerArg;
+
+static bool pool_test_revive(CettaFairWorkPool *pool,
+                             uint32_t worker_index,
+                             uint32_t budget_remaining,
+                             bool *out_revived,
+                             bool *out_more_remaining,
+                             void *user) {
+    PoolRevivalTestCtx *ctx = (PoolRevivalTestCtx *)user;
+    ctx->revive_calls++;
+    if (ctx->fail_revival) {
+        *out_revived = false;
+        *out_more_remaining = true;
+        return false;
+    }
+    uint32_t revived = 0u;
+    while (ctx->starved_head < ctx->starved_tail &&
+           revived < budget_remaining) {
+        PoolUnitTask *task = &ctx->starved[ctx->starved_head++];
+        if (!cetta_fair_work_queue_push(&pool->workers[worker_index].queue,
+                                        task)) {
+            ctx->starved_head--;
+            *out_revived = revived > 0u;
+            *out_more_remaining = true;
+            return false;
+        }
+        revived++;
+        ctx->items_revived++;
+    }
+    *out_revived = revived > 0u;
+    *out_more_remaining = ctx->starved_head < ctx->starved_tail;
+    return true;
+}
+
+static void *pool_revival_worker(void *raw) {
+    PoolWorkerArg *arg = (PoolWorkerArg *)raw;
+    PoolRevivalTestCtx *ctx = arg->ctx;
+    uint32_t idx = arg->worker_index;
+    bool checks_ok = true;
+
+    if (!cetta_fair_work_pool_worker_enter(ctx->pool)) {
+        ctx->worker_ok[idx] = !cetta_fair_work_pool_failed(ctx->pool);
+        ctx->worker_checks_ok[idx] = true;
+        return NULL;
+    }
+
+    for (;;) {
+        bool next_ok = true;
+        PoolUnitTask *task = (PoolUnitTask *)cetta_fair_work_pool_next_or_wait(
+            ctx->pool, idx, pool_test_revive, ctx, &next_ok);
+        if (!task) {
+            ctx->worker_ok[idx] = next_ok;
+            break;
+        }
+        if (task->kind == 1) {
+            /* Lease 4 credits (`15 -> 11`), hold 3 unused credits until peer
+               drains global budget to 0 and starves, then return to
+               `next_or_wait` so flush refunds the 3 unused credits. */
+            if (!cetta_fair_work_pool_try_spend_budget(ctx->pool, idx))
+                checks_ok = false;
+            pthread_mutex_lock(&ctx->sync_mutex);
+            ctx->w1_leased = true;
+            pthread_cond_broadcast(&ctx->sync_cond);
+            while (!ctx->w0_starved)
+                pthread_cond_wait(&ctx->sync_cond, &ctx->sync_mutex);
+            pthread_mutex_unlock(&ctx->sync_mutex);
+        } else if (task->kind == 0) {
+            /* Wait until peer holds its 3-credit lease (`budget == 11`), then
+               drain all 11 remaining credits (`budget -> 0`), hit starvation
+               (`try_spend_budget == false`), and signal peer. */
+            pthread_mutex_lock(&ctx->sync_mutex);
+            while (!ctx->w1_leased)
+                pthread_cond_wait(&ctx->sync_cond, &ctx->sync_mutex);
+            pthread_mutex_unlock(&ctx->sync_mutex);
+
+            uint32_t drained = 0u;
+            while (cetta_fair_work_pool_try_spend_budget(ctx->pool, idx))
+                drained++;
+            if (drained != 11u) checks_ok = false;
+            pthread_mutex_lock(&ctx->sync_mutex);
+            ctx->drained_count = drained;
+            ctx->w0_starved = true;
+            pthread_cond_broadcast(&ctx->sync_cond);
+            pthread_mutex_unlock(&ctx->sync_mutex);
+        } else if (task->kind == 2) {
+            if (!cetta_fair_work_pool_try_spend_budget(ctx->pool, idx))
+                checks_ok = false;
+            atomic_fetch_add_explicit(&ctx->completed_revived, 1u,
+                                      memory_order_relaxed);
+        } else if (task->kind == 3) {
+            /* Simulates a COMM that spends a credit and refunds it (e.g. zero
+               continuations), returning credits to global budget on idle
+               WITHOUT triggering a new budget==0 failure. */
+            if (cetta_fair_work_pool_try_spend_budget(ctx->pool, idx))
+                cetta_fair_work_pool_refund_budget(ctx->pool, idx);
+            else
+                checks_ok = false;
+            atomic_fetch_add_explicit(&ctx->completed_revived, 1u,
+                                      memory_order_relaxed);
+        } else if (task->kind == 4) {
+            /* External pool failure trigger. */
+            cetta_fair_work_pool_fail(ctx->pool);
+        }
+    }
+    ctx->worker_checks_ok[idx] = checks_ok;
+    cetta_fair_work_pool_flush_budget(ctx->pool, idx);
+    return NULL;
+}
+
+static bool uptr_key_eq(const void *stored_key, const void *lookup_key,
+                        void *ctx) {
+    (void)ctx;
+    return stored_key == lookup_key;
+}
+
+/* Deterministic direct unit test for CettaFairWorkPool & CettaShardedRendezvous:
+ * 1. Multi-round budget-starvation revival (`*out_more_remaining == true`
+ *    keeps `budget_starved` set across rounds when Round 1 revives 3 of 5
+ *    starved items and refunds 2 credits without failing `try_spend_budget`,
+ *    so Round 2 MUST fire and revive the remaining 2 items).
+ * 2. Uniform `*out_ok == false` across all workers on revival OOM (`return
+ *    false`) and `cetta_fair_work_pool_fail`.
+ * 3. `NULL` task rejection and heap (`calloc`) embeddability of
+ *    `CettaFairWorkPool`.
+ * 4. `CettaShardedRendezvous`: read-only `lookup_locked`, `copy_fn == NULL`
+ *    (no arena init), doubly-linked O(1) `queue_remove` + `count` + `is_empty`,
+ *    and bounds-checked `lock_shards` / `unlock_shards`. */
+static void test_fair_work_pool_multi_round_revival(void) {
+    /* 1. Multi-round revival on a calloc-allocated CettaFairWorkPool.
+     *    worker_count = 2, lease_chunk = 4 (reserve = 8), budget = 15:
+     *    - Worker 1 leases 4 (`15 -> 11`), holds 3 unused credits.
+     *    - Worker 0 leases 4 (`11 -> 7`) + spends 3 local + 7 global -> 0,
+     *      fails `try_spend_budget` (`budget_starved = true`).
+     *    - 5 starved items sit in bucket: [spend, refund, refund, spend, spend].
+     *    - Worker 1 flushes 3 credits -> Round 1 revives 3 items (`more_remaining
+     *      = true`). Those 3 run: 1 spends, 2 refund -> `budget == 2`, NO new
+     *      starvation failure occurs!
+     *    - Because `budget_starved` stayed `true`, Round 2 revives the final
+     *      2 items (`more_remaining = false`), draining `budget` to 0 and
+     *      reaching total_steps == 15 (1 + 11 + 1 + 2). */
+    CettaFairWorkPool *pool = calloc(1u, sizeof(*pool));
+    CHECK(pool != NULL, "calloc CettaFairWorkPool succeeds");
+    if (!pool) return;
+    CHECK(cetta_fair_work_pool_init(pool, 2u, 15u, 4u),
+          "fair work pool init succeeds");
+
+    /* NULL task rejection checks. */
+    CHECK(!cetta_fair_work_queue_push(&pool->workers[0].queue, NULL),
+          "queue_push rejects NULL task");
+    CHECK(!cetta_fair_work_pool_seed(pool, NULL),
+          "pool_seed rejects NULL task");
+    CHECK(!cetta_fair_work_pool_enqueue(pool, 0u, NULL),
+          "pool_enqueue rejects NULL task");
+
+    PoolRevivalTestCtx ctx = {
+        .pool = pool,
+        .starved = {
+            {.kind = 2, .id = 0}, /* Round 1: spend  (net -1) */
+            {.kind = 3, .id = 1}, /* Round 1: refund (net  0) */
+            {.kind = 3, .id = 2}, /* Round 1: refund (net  0) */
+            {.kind = 2, .id = 3}, /* Round 2: spend  (net -1) */
+            {.kind = 2, .id = 4}, /* Round 2: spend  (net -1) */
+        },
+        .starved_head = 0u,
+        .starved_tail = 5u,
+    };
+    pthread_mutex_init(&ctx.sync_mutex, NULL);
+    pthread_cond_init(&ctx.sync_cond, NULL);
+
+    PoolUnitTask init_w0 = {.kind = 0, .id = 100};
+    PoolUnitTask init_w1 = {.kind = 1, .id = 101};
+    CHECK(cetta_fair_work_queue_push(&pool->workers[0].queue, &init_w0),
+          "push initial drainer task");
+    CHECK(cetta_fair_work_queue_push(&pool->workers[1].queue, &init_w1),
+          "push initial lease-holder task");
+
+    pthread_t threads[2];
+    PoolWorkerArg args[2] = {{&ctx, 0u}, {&ctx, 1u}};
+    CHECK(pthread_create(&threads[0], NULL, pool_revival_worker, &args[0]) == 0,
+          "spawn worker 0");
+    CHECK(pthread_create(&threads[1], NULL, pool_revival_worker, &args[1]) == 0,
+          "spawn worker 1");
+    pthread_join(threads[0], NULL);
+    pthread_join(threads[1], NULL);
+
+    uint32_t total_steps = cetta_fair_work_pool_total_steps(pool);
+    CHECK(ctx.worker_checks_ok[0] && ctx.worker_checks_ok[1] &&
+              ctx.drained_count == 11u,
+          "worker step assertions succeeded (drained=%u)", ctx.drained_count);
+    CHECK(ctx.revive_calls == 2u,
+          "multi-round revival fired 2 rounds (got %u)", ctx.revive_calls);
+    CHECK(ctx.items_revived == 5u && ctx.starved_head == ctx.starved_tail,
+          "multi-round revival drained all 5 starved items (got %u)",
+          ctx.items_revived);
+    CHECK(atomic_load(&ctx.completed_revived) == 5u,
+          "all 5 revived tasks executed (got %u)",
+          atomic_load(&ctx.completed_revived));
+    CHECK(total_steps == 15u,
+          "exact step budget conservation across multi-round revival (%u == 15)",
+          total_steps);
+    CHECK(ctx.worker_ok[0] && ctx.worker_ok[1] &&
+              !cetta_fair_work_pool_failed(pool),
+          "both workers observe clean quiescence");
+
+    pthread_cond_destroy(&ctx.sync_cond);
+    pthread_mutex_destroy(&ctx.sync_mutex);
+    cetta_fair_work_pool_free(pool, NULL, NULL);
+    free(pool);
+
+    /* 2. Uniform `*out_ok == false` across all workers on revival OOM. */
+    CettaFairWorkPool oom_pool;
+    CHECK(cetta_fair_work_pool_init(&oom_pool, 3u, 15u, 4u),
+          "init OOM revival pool");
+    PoolRevivalTestCtx oom_ctx = {
+        .pool = &oom_pool,
+        .starved = {{.kind = 2, .id = 0}},
+        .starved_head = 0u,
+        .starved_tail = 1u,
+        .fail_revival = true,
+        .worker_ok = {true, true, true},
+    };
+    pthread_mutex_init(&oom_ctx.sync_mutex, NULL);
+    pthread_cond_init(&oom_ctx.sync_cond, NULL);
+
+    /* With 3 workers, lease_chunk=4 -> reserve=12, budget=15:
+       W1 leases 4 (`15 -> 11 <= 12`, holds 3 unused);
+       W0 takes 11 single credits (`11 -> 0`) and starves;
+       W2 parks idle in `next_or_wait` waiting on condvar;
+       W1 flushes 3 -> `revive_fn` returns `false` -> ALL 3 workers must
+       exit with `worker_ok == false`. */
+    PoolUnitTask oom_w0 = {.kind = 0, .id = 200};
+    PoolUnitTask oom_w1 = {.kind = 1, .id = 201};
+    CHECK(cetta_fair_work_queue_push(&oom_pool.workers[0].queue, &oom_w0),
+          "push OOM drainer");
+    CHECK(cetta_fair_work_queue_push(&oom_pool.workers[1].queue, &oom_w1),
+          "push OOM lease holder");
+
+    pthread_t oom_threads[3];
+    PoolWorkerArg oom_args[3] = {
+        {&oom_ctx, 0u}, {&oom_ctx, 1u}, {&oom_ctx, 2u},
+    };
+    for (uint32_t i = 0u; i < 3u; i++) {
+        CHECK(pthread_create(&oom_threads[i], NULL, pool_revival_worker,
+                             &oom_args[i]) == 0,
+              "spawn OOM worker %u", i);
+    }
+    for (uint32_t i = 0u; i < 3u; i++)
+        pthread_join(oom_threads[i], NULL);
+
+    CHECK(oom_ctx.worker_checks_ok[0] && oom_ctx.worker_checks_ok[1] &&
+              oom_ctx.worker_checks_ok[2] && oom_ctx.drained_count == 11u,
+          "OOM test worker step assertions succeeded");
+    CHECK(oom_ctx.revive_calls == 1u,
+          "OOM revival called once (got %u)", oom_ctx.revive_calls);
+    CHECK(!oom_ctx.worker_ok[0] && !oom_ctx.worker_ok[1] &&
+              !oom_ctx.worker_ok[2] && cetta_fair_work_pool_failed(&oom_pool),
+          "all 3 workers uniformly observe *out_ok == false on revival OOM");
+    pthread_cond_destroy(&oom_ctx.sync_cond);
+    pthread_mutex_destroy(&oom_ctx.sync_mutex);
+    cetta_fair_work_pool_free(&oom_pool, NULL, NULL);
+
+    /* 2b. Uniform `*out_ok == false` across all workers on pool_fail(). */
+    CettaFairWorkPool fail_pool;
+    CHECK(cetta_fair_work_pool_init(&fail_pool, 2u, 10u, 4u),
+          "init external fail pool");
+    PoolRevivalTestCtx fail_ctx = {
+        .pool = &fail_pool,
+        .worker_ok = {true, true, true},
+    };
+    pthread_mutex_init(&fail_ctx.sync_mutex, NULL);
+    pthread_cond_init(&fail_ctx.sync_cond, NULL);
+    PoolUnitTask fail_task = {.kind = 4, .id = 300};
+    CHECK(cetta_fair_work_pool_seed(&fail_pool, &fail_task),
+          "seed external fail task");
+    pthread_t fail_threads[2];
+    PoolWorkerArg fail_args[2] = {{&fail_ctx, 0u}, {&fail_ctx, 1u}};
+    CHECK(pthread_create(&fail_threads[0], NULL, pool_revival_worker,
+                         &fail_args[0]) == 0 &&
+              pthread_create(&fail_threads[1], NULL, pool_revival_worker,
+                             &fail_args[1]) == 0,
+          "spawn external fail workers");
+    pthread_join(fail_threads[0], NULL);
+    pthread_join(fail_threads[1], NULL);
+    CHECK(!fail_ctx.worker_ok[0] && !fail_ctx.worker_ok[1] &&
+              cetta_fair_work_pool_failed(&fail_pool),
+          "both workers uniformly observe *out_ok == false on pool_fail");
+    pthread_cond_destroy(&fail_ctx.sync_cond);
+    pthread_mutex_destroy(&fail_ctx.sync_mutex);
+    cetta_fair_work_pool_free(&fail_pool, NULL, NULL);
+
+    /* 3. CettaShardedRendezvous Client #2 readiness checks. */
+    CettaShardedRendezvous table;
+    CHECK(cetta_sharded_rendezvous_init(&table, 8u),
+          "sharded rendezvous init with 8 shards");
+
+    /* Out-of-bounds lock rejection + canonical deduplicated multi-shard lock. */
+    uint32_t bad_shards[2] = {1u, 8u};
+    uint32_t locked = 99u;
+    CHECK(!cetta_sharded_rendezvous_lock_shards(&table, bad_shards, 2u, &locked) &&
+              locked == 0u,
+          "lock_shards rejects out-of-bounds shard index without locking");
+
+    uint32_t multi_shards[5] = {5u, 1u, 5u, 3u, 1u};
+    CHECK(cetta_sharded_rendezvous_lock_shards(&table, multi_shards, 5u,
+                                               &locked) &&
+              locked == 3u && multi_shards[0] == 1u &&
+              multi_shards[1] == 3u && multi_shards[2] == 5u,
+          "lock_shards sorts and deduplicates valid shard indices");
+
+    /* Read-only lookup_locked misses without allocating slots or arena. */
+    CettaShardedRendezvousShard *sh = &table.shards[1];
+    void *direct_key = (void *)(uintptr_t)0x1234u;
+    CHECK(cetta_sharded_rendezvous_lookup_locked(sh, direct_key, 42u,
+                                                 uptr_key_eq, NULL) == NULL &&
+              sh->cap == 0u && !sh->arena_ready,
+          "lookup_locked misses without allocating slots or arena");
+
+    /* copy_fn == NULL inserts bucket without initializing shard->arena. */
+    CettaRendezvousBucket *b = cetta_sharded_rendezvous_get_or_create_locked(
+        sh, direct_key, 42u, uptr_key_eq, NULL, NULL);
+    CHECK(b != NULL && b->key == direct_key && !sh->arena_ready &&
+              cetta_sharded_rendezvous_lookup_locked(sh, direct_key, 42u,
+                                                     uptr_key_eq, NULL) == b,
+          "get_or_create_locked with copy_fn == NULL skips arena init");
+
+    /* Doubly-linked intrusive queue: append, O(1) remove (middle/head/tail/
+       unlinked/sole), pop, is_empty, count. */
+    CettaRendezvousNode nodes[4] = {{0}, {0}, {0}, {0}};
+    for (unsigned i = 0u; i < 4u; i++)
+        cetta_rendezvous_queue_append(&b->side_a, &nodes[i]);
+    CHECK(!cetta_rendezvous_queue_is_empty(&b->side_a) &&
+              cetta_rendezvous_queue_count(&b->side_a) == 4u,
+          "queue count is 4 after 4 appends");
+    CHECK(cetta_rendezvous_queue_remove(&b->side_a, &nodes[1]) &&
+              cetta_rendezvous_queue_count(&b->side_a) == 3u,
+          "O(1) remove middle node");
+    CHECK(!cetta_rendezvous_queue_remove(&b->side_a, &nodes[1]) &&
+              cetta_rendezvous_queue_count(&b->side_a) == 3u,
+          "removing already-unlinked node returns false without corruption");
+    CHECK(cetta_rendezvous_queue_remove(&b->side_a, &nodes[0]) &&
+              b->side_a.head == &nodes[2] &&
+              cetta_rendezvous_queue_count(&b->side_a) == 2u,
+          "O(1) remove head node");
+    CHECK(cetta_rendezvous_queue_remove(&b->side_a, &nodes[3]) &&
+              b->side_a.tail == &nodes[2] &&
+              cetta_rendezvous_queue_count(&b->side_a) == 1u,
+          "O(1) remove tail node");
+    CHECK(cetta_rendezvous_queue_pop(&b->side_a) == &nodes[2] &&
+              cetta_rendezvous_queue_is_empty(&b->side_a) &&
+              cetta_rendezvous_queue_count(&b->side_a) == 0u,
+          "pop final remaining node empties queue");
+    cetta_rendezvous_queue_append(&b->side_a, &nodes[0]);
+    CHECK(cetta_rendezvous_queue_remove(&b->side_a, &nodes[0]) &&
+              cetta_rendezvous_queue_is_empty(&b->side_a) &&
+              b->side_a.head == NULL && b->side_a.tail == NULL &&
+              cetta_rendezvous_queue_count(&b->side_a) == 0u,
+          "O(1) remove sole node leaves empty queue");
+
+    cetta_sharded_rendezvous_unlock_shards(&table, multi_shards, locked);
+    cetta_sharded_rendezvous_free(&table);
+
+    printf("PASS: fair_work_pool multi-round revival, uniform OOM failure, "
+           "NULL rejection, and sharded_rendezvous O(1) remove/lookup/bounds\n");
+}
+
+/* Budget-lease starvation revival on finite Rho programs (NO infinite loops):
+ *
+ * Exact lease arithmetic (`lease_chunk = 64`, `reserve = threads * 64`):
+ * - `t = 2` (`reserve = 128`):
+ *   - Linear finite workload: 150-step relay on `$r0..$r150` + 35 linear pairs
+ *     on `$c` = 185 total COMMs.
+ *     At `limit = 193`: W0 leases 64 (`193 -> 129 > 128`), W1 leases 64
+ *     (`129 -> 65 <= 128`), then single-credit takes drain `65 -> 0`. Whenever
+ *     either worker holds `u >= 9` unused local credits while its peer drains
+ *     global `budget` to `0`, enabled pairs on `$c` starve until idle refund
+ *     triggers revival.  At `limit = 190`: W0 leases 64 (`190 -> 126 <= 128`),
+ *     leaving 126 global credits; if W0 holds `u >= 6` unused credits, global
+ *     `budget` reaches `0` before all 185 COMMs finish!
+ *     Because there is NO infinite loop, reaching `QUIESCENT` with
+ *     `reductions_taken == 185` proves EVERY linear pair was revived and
+ *     consumed; running the same program at `limit = 150` verifies exact
+ *     `LIMIT_EXHAUSTED` at `150`.
+ *   - Persistent-recv finite workload (rhometta): 140-step relay + 1 persistent
+ *     recv on `$p` + 30 sends on `$p` = 170 total COMMs.
+ *     At `limit = 175` (`> reserve = 128`): W0 leases 64 (`175 -> 111`), so
+ *     any worker holding `u >= 6` unused credits drains global `budget` to `0`
+ *     before all 170 COMMs complete; reaching `QUIESCENT` with `170` COMMs
+ *     proves all 30 persistent-recv sends were revived.
+ * - `t = 4` (`reserve = 256`):
+ *   - Linear finite workload (230-step relay + 35 linear pairs = 265 COMMs)
+ *     at `limit = 270` (`270 -> 206` after 1 lease of 64) and `limit = 385`
+ *     (`385 -> 321 -> 257 -> 193` after 3 leases of 64), plus `limit = 200`
+ *     (`LIMIT_EXHAUSTED`).
+ *   - Persistent-recv finite workload (230-step relay + 1 persistent recv on
+ *     `$p` + 30 sends on `$p` = 260 COMMs) at `limit = 265` (`265 -> 201`
+ *     after 1 lease of 64) and `limit = 200` (`LIMIT_EXHAUSTED`). */
+static Atom *build_finite_linear_starvation_proc(unsigned relay_steps,
+                                                 unsigned linear_pairs) {
+    size_t cap = (size_t)relay_steps * 96u + (size_t)linear_pairs * 64u + 128u;
+    char *text = malloc(cap);
+    if (!text) return NULL;
+    size_t len = (size_t)snprintf(text, cap, "(rho:par (rho:send $r0 rho:nil)");
+    for (unsigned i = 0u; i < relay_steps; i++) {
+        len += (size_t)snprintf(
+            text + len, cap - len,
+            " (rho:recv $r%u $x (rho:send $r%u (rho:drop $x)))", i, i + 1u);
+    }
+    for (unsigned i = 0u; i < linear_pairs; i++) {
+        len += (size_t)snprintf(
+            text + len, cap - len,
+            " (rho:send $c rho:nil) (rho:recv $c $x rho:nil)");
+    }
+    snprintf(text + len, cap - len, ")");
+    Atom *proc = parse(text);
+    free(text);
+    return proc;
+}
+
+static Atom *build_finite_persistent_starvation_proc(unsigned relay_steps,
+                                                     unsigned persistent_sends) {
+    size_t cap = (size_t)relay_steps * 96u +
+                 (size_t)persistent_sends * 32u + 160u;
+    char *text = malloc(cap);
+    if (!text) return NULL;
+    size_t len = (size_t)snprintf(
+        text, cap,
+        "(rho:par (rho:send $r0 rho:nil) (rho:recv-persistent $p $x rho:nil)");
+    for (unsigned i = 0u; i < relay_steps; i++) {
+        len += (size_t)snprintf(
+            text + len, cap - len,
+            " (rho:recv $r%u $x (rho:send $r%u (rho:drop $x)))", i, i + 1u);
+    }
+    for (unsigned i = 0u; i < persistent_sends; i++) {
+        len += (size_t)snprintf(text + len, cap - len,
+                                " (rho:send $p rho:nil)");
+    }
+    snprintf(text + len, cap - len, ")");
+    Atom *proc = parse_as(text, RHOCALC_SEMANTIC_PROFILE_RHOMETTA);
+    free(text);
+    return proc;
+}
+
+static void test_budget_starvation_revival(void) {
+    enum { LINEAR_PAIRS = 35u, PERSISTENT_SENDS = 30u, REPEATS = 16u };
+
+    Atom *linear_t2 = build_finite_linear_starvation_proc(150u, LINEAR_PAIRS);
+    Atom *linear_t4 = build_finite_linear_starvation_proc(230u, LINEAR_PAIRS);
+    Atom *persistent_t2 =
+        build_finite_persistent_starvation_proc(140u, PERSISTENT_SENDS);
+    Atom *persistent_t4 =
+        build_finite_persistent_starvation_proc(230u, PERSISTENT_SENDS);
+
+    RhocalcEvalContext rhometta_ctx = {.persistent_arena = &g_arena};
+    bool linear_t2_ok = linear_t2 != NULL;
+    bool linear_t4_ok = linear_t4 != NULL;
+    bool persistent_t2_ok = persistent_t2 != NULL;
+    bool persistent_t4_ok = persistent_t4 != NULL;
+
+    /* t = 2 linear finite (185 COMMs): QUIESCENT at 190 and 193, LIMIT_EXHAUSTED at 150. */
+    static const uint32_t t2_linear_quiescent_limits[2] = {190u, 193u};
+    for (unsigned li = 0u; li < 2u; li++) {
+        for (unsigned r = 0u; linear_t2_ok && r < REPEATS; r++) {
+            RhoReductionResult result;
+            bool ok = run(linear_t2, 2u, t2_linear_quiescent_limits[li], &result);
+            if (!ok || result.reductions_taken != 150u + LINEAR_PAIRS ||
+                result.status != RHOCALC_REDUCTION_QUIESCENT) {
+                linear_t2_ok = false;
+            }
+        }
+    }
+    for (unsigned r = 0u; linear_t2_ok && r < REPEATS; r++) {
+        RhoReductionResult result;
+        bool ok = run(linear_t2, 2u, 150u, &result);
+        if (!ok || result.reductions_taken != 150u ||
+            result.status != RHOCALC_REDUCTION_LIMIT_EXHAUSTED) {
+            linear_t2_ok = false;
+        }
+    }
+
+    /* t = 4 linear finite (265 COMMs): QUIESCENT at 270 and 385, LIMIT_EXHAUSTED at 200. */
+    static const uint32_t t4_linear_quiescent_limits[2] = {270u, 385u};
+    for (unsigned li = 0u; li < 2u; li++) {
+        for (unsigned r = 0u; linear_t4_ok && r < REPEATS; r++) {
+            RhoReductionResult result;
+            bool ok = run(linear_t4, 4u, t4_linear_quiescent_limits[li], &result);
+            if (!ok || result.reductions_taken != 230u + LINEAR_PAIRS ||
+                result.status != RHOCALC_REDUCTION_QUIESCENT) {
+                linear_t4_ok = false;
+            }
+        }
+    }
+    for (unsigned r = 0u; linear_t4_ok && r < REPEATS; r++) {
+        RhoReductionResult result;
+        bool ok = run(linear_t4, 4u, 200u, &result);
+        if (!ok || result.reductions_taken != 200u ||
+            result.status != RHOCALC_REDUCTION_LIMIT_EXHAUSTED) {
+            linear_t4_ok = false;
+        }
+    }
+
+    /* t = 2 persistent finite (170 COMMs): QUIESCENT at 175, LIMIT_EXHAUSTED at 150. */
+    for (unsigned r = 0u; persistent_t2_ok && r < REPEATS; r++) {
+        RhoReductionResult result;
+        bool ok = run_profile(persistent_t2, RHOCALC_SEMANTIC_PROFILE_RHOMETTA,
+                              &rhometta_ctx, 2u, 175u, &result);
+        if (!ok || result.reductions_taken != 140u + PERSISTENT_SENDS ||
+            result.status != RHOCALC_REDUCTION_QUIESCENT) {
+            persistent_t2_ok = false;
+        }
+    }
+    for (unsigned r = 0u; persistent_t2_ok && r < REPEATS; r++) {
+        RhoReductionResult result;
+        bool ok = run_profile(persistent_t2, RHOCALC_SEMANTIC_PROFILE_RHOMETTA,
+                              &rhometta_ctx, 2u, 150u, &result);
+        if (!ok || result.reductions_taken != 150u ||
+            result.status != RHOCALC_REDUCTION_LIMIT_EXHAUSTED) {
+            persistent_t2_ok = false;
+        }
+    }
+
+    /* t = 4 persistent finite (260 COMMs): QUIESCENT at 265, LIMIT_EXHAUSTED at 200. */
+    for (unsigned r = 0u; persistent_t4_ok && r < REPEATS; r++) {
+        RhoReductionResult result;
+        bool ok = run_profile(persistent_t4, RHOCALC_SEMANTIC_PROFILE_RHOMETTA,
+                              &rhometta_ctx, 4u, 265u, &result);
+        if (!ok || result.reductions_taken != 230u + PERSISTENT_SENDS ||
+            result.status != RHOCALC_REDUCTION_QUIESCENT) {
+            persistent_t4_ok = false;
+        }
+    }
+    for (unsigned r = 0u; persistent_t4_ok && r < REPEATS; r++) {
+        RhoReductionResult result;
+        bool ok = run_profile(persistent_t4, RHOCALC_SEMANTIC_PROFILE_RHOMETTA,
+                              &rhometta_ctx, 4u, 200u, &result);
+        if (!ok || result.reductions_taken != 200u ||
+            result.status != RHOCALC_REDUCTION_LIMIT_EXHAUSTED) {
+            persistent_t4_ok = false;
+        }
+    }
+
+    CHECK(linear_t2_ok,
+          "finite linear starvation revival reaches exact 185-COMM quiescence "
+          "(and 150-COMM bound) on 2 workers");
+    CHECK(linear_t4_ok,
+          "finite linear starvation revival reaches exact 265-COMM quiescence "
+          "(and 200-COMM bound) on 4 workers");
+    CHECK(persistent_t2_ok,
+          "finite persistent-recv starvation revival reaches exact 170-COMM "
+          "quiescence (and 150-COMM bound) on 2 workers");
+    CHECK(persistent_t4_ok,
+          "finite persistent-recv starvation revival reaches exact 260-COMM "
+          "quiescence (and 200-COMM bound) on 4 workers");
+    printf("PASS: finite budget starvation revival reaches exact quiescence "
+           "and exact step bounds across linear pairs and persistent receives "
+           "on 2 and 4 workers\n");
+}
+
 int main(void) {
     SymbolTable symbols;
     VarInternTable vars;
@@ -695,6 +1290,8 @@ int main(void) {
     Atom *loop = parse(loop_text);
     if (loop) {
         test_nested(loop);
+        test_fair_work_pool_multi_round_revival();
+        test_budget_starvation_revival();
         test_memory(loop);
         test_memory_peak_falls();
         test_placement(&observed);

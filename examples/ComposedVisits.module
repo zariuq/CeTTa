@@ -1,13 +1,13 @@
 -- Map X to Y and Y to Z. A direct map and the two successive
 -- maps agree on every operation, including the unused ones.
 Module ComposedVisits {
-  Theory Base() {
+  Theory Base {
     Types { T; }
     Terms {
-      X . |- "x" : T;
-      Y . |- "y" : T;
-      Z . |- "z" : T;
-      Other . |- "o" : T;
+      X . T ::= "x";
+      Y . T ::= "y";
+      Z . T ::= "z";
+      Other . T ::= "o";
     }
   }
   Family Compare {
@@ -49,5 +49,5 @@ Module ComposedVisits {
     projected = «then-map»(front,back);
     ask indirect = fixed(projected), between(x,z);
   }
-  theory Base()
+  theory Base
 }

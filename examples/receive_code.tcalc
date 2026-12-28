@@ -1,0 +1,8 @@
+; The first message carries a quoted transform. Dropping its quotation
+; makes a receiver for the next step. There are no fixed transforms.
+(tcalc
+  (space multiset
+    (send install (@ (await (take (send water $x)) (make (cup $x)))))
+    (await (take (send install $p)) (make (* $p)))
+    (send water spring))
+  (policy (step one) (observe run)))

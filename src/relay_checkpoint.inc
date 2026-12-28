@@ -107,7 +107,7 @@ static Atom *relay_freeze(TmMachine *parent, RelayWork *w) {
     TmMachine *m = &w->machine;
     RelayModule *module = w->isolated ?
         cetta_native_handle_get_owned(parent->context, relay_module_kind, w->module) : NULL;
-    if (!module || !m->read_only || m->suspended || m->error || m->root.answers.len ||
+    if (!module || !m->read_only || m->suspended || m->error || m->output.len ||
         !m->pending || m->space != m->home || !space_read_token_matches_live_space(m->checkpoint, m->home))
         return atom_symbol(a, "protected");
     Atom *bytes = relay_source(parent->context, a, true, atom_symbol(a, "atoms"), module->source);

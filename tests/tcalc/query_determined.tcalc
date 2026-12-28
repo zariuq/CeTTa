@@ -5,5 +5,5 @@
 (step one)
 (item a) (item $v)
 (token)
-(rule tally (query (item a)) (absent (tallied)) (make (tallied)))
-(rule fix (take (token)) (read (item b)) (make (fixed)))
+(transform tally (query (item a)) (absent (tallied)) (make (tallied)))
+(transform fix (take (token)) (read (item b)) (make (fixed)))

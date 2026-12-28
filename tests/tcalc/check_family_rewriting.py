@@ -16,6 +16,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from guest_derivations import forms as read_forms
 
 C = Path(__file__).resolve().parents[2]
 FILES = ['examples/IndexedVisits.module', 'examples/TwoVisits.module', 'examples/LinkedVisits.module', 'examples/PermissionRows.module',
@@ -303,35 +304,57 @@ def run(engine, path, wanted, out, unit, high):
     forms = [f'!(gslt:run-family {json.dumps(str(path))} "{a}" "{b}" LNil (rounds 0 {high} {unit}))' for a, b in wanted]
     text = '!(import! &self "lib/tcalc_gslt_family.metta")\n' + '\n'.join(forms) + '\n'
     started = time.time()
-    try:
-        p = subprocess.run([engine, '--lang', 'petta', '-e', text], cwd=C, capture_output=True, text=True, timeout=LIMIT)
-        lines, note = p.stdout.splitlines()[1:], p.stderr[-300:]
-    except subprocess.TimeoutExpired as e:
-        lines, note = ((e.stdout or b'').decode(errors='replace') if isinstance(e.stdout, bytes) else (e.stdout or '')).splitlines()[1:], 'time limit'
-    out.write_text('\n'.join(lines) + '\n' + note)
-    return lines + ['no answer'] * (len(forms) - len(lines)), round(time.time() - started), note
+    p = subprocess.run([engine, '--lang', 'petta', '-e', text], cwd=C, capture_output=True, text=True, timeout=LIMIT)
+    lines = p.stdout.splitlines()
+    out.write_text('\n'.join(lines[1:]) + '\n' + p.stderr)
+    if p.returncode or lines[:1] != ['true'] or len(lines) != 1 + len(forms):
+        raise ValueError(f"{path}: expected import and {len(forms)} answers, got {len(lines)} lines, exit {p.returncode}: {p.stderr[-300:]}")
+    return lines[1:], round(time.time() - started), p.stderr[-300:]
 
 
-def read_back(line, back):
-    return bound_by_depth(re.sub(r"[A-Za-z_][\w']*", lambda m: back.get(m.group(0), m.group(0)), line))
+def read_back(line, back, path):
+    """Compare lexical scope, proof order, and every occurrence of every covered edge."""
+    def visit(t, scope):
+        if isinstance(t, str):
+            if t in scope:
+                return ('bound', scope.index(t))
+            return re.sub(r"[A-Za-z_][\w']*", lambda m: back.get(m[0], m[0]), t)
+        if len(t) == 2 and isinstance(t[0], str) and t[0].endswith('.') and NAME.fullmatch(t[0][:-1]):
+            return ('binder', visit(t[1], (t[0][:-1], *scope)))
+        if len(t) == 3 and t[:2] == ('stage', json.dumps(str(path))):
+            return ('stage', None, visit(t[2], scope))
+        if len(t) == 2 and t[0] == 'coverage':
+            edges, rows = [], t[1]
+            while isinstance(rows, tuple) and len(rows) == 3 and rows[0] == 'LCons':
+                edges.append(visit(rows[1], scope))
+                rows = rows[2]
+            if rows != 'LNil':
+                raise ValueError(f"incomplete coverage list {rows!r}")
+            return ('coverage', tuple(sorted(edges, key=repr)))
+        return tuple(visit(x, scope) for x in t)
+
+    [answer] = read_forms(line)
+    if not isinstance(answer, tuple) or len(answer) < 2 or answer[0] not in ('Ok', 'not-yet'):
+        raise ValueError(f"unrecognized answer {line[:160]}")
+    return visit(answer, ())
 
 
-def bound_by_depth(line):
-    """The names of bound variables are not part of an answer: (x. body) becomes (^k. body), k counting the binders around it."""
-    out, scopes = [], []
-    for token in re.findall(r'"(?:[^"\\]|\\.)*"|\(|\)|[^\s()"]+|\s+', line):
-        if token == '(': scopes.append({}); out.append(token)
-        elif token == ')':
-            if scopes: scopes.pop()
-            out.append(token)
-        elif scopes and out[-1] == '(' and re.fullmatch(r"[A-Za-z_][\w']*\.", token):
-            depth = sum(map(len, scopes)); scopes[-1][token[:-1]] = f'^{depth}'; out.append(f'^{depth}.')
-        else: out.append(next((s[token] for s in reversed(scopes) if token in s), token))
-    return ''.join(out)
+def controls():
+    def read(x):
+        return read_back('(Ok ' + x + ')', {}, 'current.module')
+    assert read('(x. (y. x))') == read('(a. (b. a))')
+    assert read('(x. (y. x))') != read('(a. (a. a))')
+    assert read('(x. free)') != read('(x. x)')
+    assert read('(stage "current.module" "Base")') != read('(stage "other.module" "Base")')
+    orders = ['(LCons a (LCons b LNil))', '(LCons b (LCons a LNil))', '(LCons b LNil)']
+    a, b, shorter = [read('(coverage ' + x + ')') for x in orders]
+    assert a == b and a != shorter and a != read('(coverage (LCons a (LCons a (LCons b LNil))))')
+    assert read(orders[0]) != read(orders[1])
 
 
-LIMIT = int(os.environ.get('LIMIT', '900'))
+LIMIT = float(os.environ['LIMIT']) if 'LIMIT' in os.environ else None
 if __name__ == '__main__':
+    controls()
     engine, out, seeds, workers = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), int(sys.argv[3]), int(sys.argv[4])
     files = sys.argv[5:] or FILES; kinds = os.environ.get('KINDS', ' '.join(KINDS)).split()
     unit, high = int(os.environ.get('UNIT', '12000')), int(os.environ.get('HIGH', '3'))
@@ -354,17 +377,20 @@ if __name__ == '__main__':
         path = place / (f'{kind}{seed}.module' if kind else 'original.module')
         path.write_text(text)
         answers, took, note = run(engine, path, list(question.values()), path.with_suffix('.out'), unit, high)
-        return file, kind, seed, {q: read_back(a.replace(str(path), 'FILE'), back) for q, a in zip(question, answers)}, took, note
+        return file, kind, seed, {q: read_back(a, back, path) for q, a in zip(question, answers, strict=True)}, took, note
 
     with ThreadPoolExecutor(workers) as pool: results = list(pool.map(one, jobs))
     first = {r[0]: r for r in results if r[1] is None}
     bad = total = 0
     for file, r in first.items():
-        print(file, r[4], 's', {('.'.join(q)): a[:46] for q, a in r[3].items()}, r[5][:200].replace('\n', ' '))
+        print(file, r[4], 's', {('.'.join(q)): a[0] for q, a in r[3].items()}, r[5][:200].replace('\n', ' '))
     for file, kind, seed, answers, took, note in results:
         if kind is None: continue
+        if set(answers) != set(first[file][3]):
+            raise ValueError(f"{file}: changed question inventory")
         for q, a in answers.items():
             total += 1; expected = first[file][3][q]
             if a != expected:
-                bad += 1; print('DIFFERENT', file, kind, seed, '.'.join(q), took, 's\n   was', expected[:260], '\n   now', a[:260], '\n  ', note[:200].replace('\n', ' '))
+                bad += 1; print('DIFFERENT', file, kind, seed, '.'.join(q), took, 's\n   was', repr(expected)[:260], '\n   now', repr(a)[:260], '\n  ', note[:200].replace('\n', ' '))
     print('answers compared', total, 'different', bad)
+    sys.exit(int(bool(bad) or not total))

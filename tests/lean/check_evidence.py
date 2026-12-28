@@ -8,6 +8,7 @@ uses arenaMM0, mm0-rs and stock mm0-c. --mmb-tcalc adds Transform replay.
 import argparse
 from copy import deepcopy
 from collections import Counter
+import hashlib
 import json
 import math
 import os
@@ -17,17 +18,59 @@ import resource
 import select
 import signal
 import statistics
+import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests/tcalc"))
-from lean_gslt import claim_count, prepare_library, require
-from check_authored import arena_members, inventory
+from lean_evidence import claim_count, prepare_library, require
 from check_lean_mmb import check_cetta
+
+
+def inventory(proof, spec):
+    """The sorts, terms and theorems of a proof file. Theorems that the specification
+    does not state are local lemmas. Everything else it has to state."""
+    text = spec.read_text()
+    sorts, terms, public = (len(re.findall(rf"^\s*(?:{kind}) ", text, re.M)) for kind in
+                            ("(?:(?:strict|pure|provable|free) )*sort", "term|def", "axiom|theorem"))
+    _, _, *counts = struct.unpack_from("<4sBBxxII", proof.read_bytes())
+    require(counts[:2] == [sorts, terms] and counts[2] >= public, (counts, sorts, terms, public))
+    return tuple(counts)
+
+
+def arena_members(archive, example, *, tutorials, leanchecker=None):
+    with archive.open("rb") as f:
+        print("Arena archive", hashlib.file_digest(f, "sha256").hexdigest(), flush=True)
+    seen = set()
+    with tarfile.open(archive, "r:*") as corpus:
+        for member in corpus:
+            path = Path(member.name)
+            if (not member.isfile() or path.suffix != ".ndjson" or len(path.parts) < 2
+                    or path.parts[0] not in ("good", "bad")):
+                continue
+            if tutorials and path.parts[1] != "tutorial":
+                continue
+            require(path not in seen, path)
+            seen.add(path)
+            data = corpus.extractfile(member).read()
+            if leanchecker:
+                stock = subprocess.run([leanchecker, "--from-export", "/dev/stdin"],
+                                       input=data, capture_output=True)
+                reply = stock.stdout + stock.stderr
+                if path.parts[0] == "good":
+                    require(stock.returncode == 0 and b"accepts the solution" in reply, path)
+                else:
+                    require(stock.returncode == 1 and (b"rejects the solution" in reply or
+                            b"Duplicate declaration:" in reply), path)
+            if path.name == example.name:
+                require(data == example.read_bytes(), "tutorial 013 differs from reference")
+            yield path, data
+    require(Path("good/tutorial", example.name) in seen, "wrong or incomplete tutorial archive")
 
 
 def run(cmd, *, cwd=ROOT, stdin=None, expect=0, contains=None, env=None):
@@ -247,7 +290,7 @@ def literal_controls(binary, source, reader, repo):
     actual = {name[-1]: [step[1:4] for step in value if step[0] == "NatOp"]
               for name, _, _, value, *_ in graphs if name[:2] == ["Evidence", "Numerals"]}
     require(all(step in actual[name] for name, step in arithmetic.items()), actual)
-    driver = [sys.executable, ROOT / "tools/lean_gslt.py", binary, repo, "-", "--evaluate", "--work", "9000"]
+    driver = [sys.executable, ROOT / "tools/lean_evidence.py", binary, repo, "-", "--work", "9000"]
     run(driver, stdin=data, contains=f"VERIFIED {len(graphs)} declarations".encode())
     for tag, operand in (("NatOp", 3), ("NatLit", 1)):
         altered = deepcopy(graphs)
@@ -614,7 +657,7 @@ def installed_controls(replay, source, app, folder):
 
 
 def telescope_controls(binary, package, replay, folder, emit, transform):
-    """Use the same kernel exports and mutations as the authored checker."""
+    """Use the same kernel exports and mutations as the native checker."""
     from inductive_telescope_controls import exports, cases
 
     tools = toolchain(package)

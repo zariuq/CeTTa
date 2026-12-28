@@ -17,10 +17,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The version of the calculus this core implements: RuleSyntax/Core.lean at one
- * frame, with the step disciplines of RuleSyntax/JointFirings (source hashes in
- * docs/tcalc.md). */
-#define TCALC_VERSION "0.1"
 #define TCALC_DEFAULT_BUDGET UINT64_C(100000)
 
 typedef struct {
@@ -67,7 +63,7 @@ static bool parse_profile(const char *text, Profile *p, FILE *err) {
             } else if (klen == 3 && memcmp(at, "ask", 3) == 0) {
                 twice = p->has_ask;
                 ok = p->has_ask = tc_ask_from_name(v, vlen, &p->ask);
-            } else if (klen == 5 && memcmp(at, "store", 5) == 0) {
+            } else if (klen == 5 && memcmp(at, "space", 5) == 0) {
                 twice = p->has_store;
                 ok = p->has_store = tc_store_from_name(v, vlen, &p->store);
             } else if (klen == 7 && memcmp(at, "matches", 7) == 0) {
@@ -132,7 +128,7 @@ static bool resolve_region(const TcProgram *program, const Profile *p, uint32_t 
             if (strlen(name) == (size_t)(end - at) && memcmp(name, at, (size_t)(end - at)) == 0) found = k;
         }
         if (found == UINT32_MAX) {
-            fprintf(err, "error: the profile's region names no rule %.*s\n", (int)(end - at), at);
+            fprintf(err, "error: the profile's region names no transform %.*s\n", (int)(end - at), at);
             free(*out);
             return false;
         }
@@ -197,8 +193,8 @@ static char *atoms_text(const TcTerms *terms, const TcTerm *atoms, size_t n, TcN
  * nobody named.  The region is a choice of every and unique, the schedule of
  * a run, and are printed where they are made. */
 static void print_interpretation(TcProgram *program, const TcInterpretation *how, FILE *out) {
-    fprintf(out, "(interpretation (version tcalc@%s) (step %s) (ask %s) (store %s)",
-            TCALC_VERSION, tc_step_name(how->step), tc_ask_name(how->ask), tc_store_name(how->store));
+    fprintf(out, "(interpretation (step %s) (ask %s) (space %s)",
+            tc_step_name(how->step), tc_ask_name(how->ask), tc_store_name(how->store));
     if (how->step == TC_STEP_EVERY || how->step == TC_STEP_UNIQUE) {
         fputs(" (region", out);
         if (!how->regions) fputs(" all", out);
@@ -406,7 +402,7 @@ static void run_close(Run *run) {
  * a refusal (2) or of memory running out (1) with the reason written to err,
  * the run then closed already. */
 static int run_open(Run *run, const char *text, size_t length, const char *syntax,
-                    const char *profile_text, const char *version, FILE *err) {
+                    const char *profile_text, FILE *err) {
     memset(run, 0, sizeof *run);
     if (syntax && !tc_notation_from_name(syntax, &run->notation)) {
         fprintf(err, "error: tcalc reads the syntaxes tcalc, rho and chr, not %s\n", syntax);
@@ -415,10 +411,6 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
     Profile profile;
     if (!parse_profile(profile_text, &profile, err))
         return 2;
-    if (version && *version && strcmp(version, TCALC_VERSION) != 0) {
-        fprintf(err, "error: this core implements tcalc@%s, not tcalc@%s\n", TCALC_VERSION, version);
-        return 2;
-    }
     if (!(run->terms = tc_terms_new())) {
         fputs("error: out of memory\n", err);
         return 1;
@@ -433,11 +425,6 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
     const TcDeclarations *d = &run->d;
     if (profile.internal == TC_INTERNAL_PRESENTED && !d->presentations) {
         fputs("error: internal=presented needs a presentations declaration\n", err);
-        status = 2;
-    }
-    if (d->has_version && strcmp(d->version, TCALC_VERSION) != 0) {
-        fprintf(err, "error: the program is written for tcalc@%s; this core implements tcalc@%s\n",
-                d->version, TCALC_VERSION);
         status = 2;
     }
     uint32_t *region = d->region, regions = d->regions;
@@ -495,6 +482,7 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
             status = 2;
         }
     }
+    if (tc_dynamic_program(run->program, run->program->atom, run->program->atoms)) run->how.backend = TC_BACKEND_C;
     if (!status && run->how.backend == TC_BACKEND_X86_FLAT) {   /* a flat decider decides single firings */
         char why[200];
         if (cetta_kernel_requested() != CETTA_KERNEL_C) {
@@ -554,8 +542,11 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
         !tc_has_binding(run->terms, goal.witness) && !tc_has_binding(run->terms, run->d.proof_claim) &&
         !tc_has_binding(run->terms, program.proof_suggestions) &&
         !tc_has_binding(run->terms, program.proof_assumptions);
-    TcDecision status;
-    if (run->d.proof_claim) {
+    size_t count;
+    const TcTerm *atoms = tc_program_atoms(run->program, &count);
+    TcReflection reflection = {0};
+    TcDecision status = tc_reflection_question(&reflection, run->terms, &program, atoms, count, &run->how, &remaining);
+    if (status == TC_DECIDED_ADMITTED && run->d.proof_claim) {
         TcTerm reading;
         status = tc_check_proof_claim(run->terms, &program, &run->how, run->d.proof_claim,
                                       &remaining, run->d.check_proof ? NULL : &reading,
@@ -566,7 +557,10 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
             fputs(")\n", out);
             if (ferror(out)) status = TC_DECIDED_HOST_ERROR;
         }
-    } else status = tc_prove_in_view(run->terms, &program, &run->how, goal, &remaining, out);
+    } else if (status == TC_DECIDED_ADMITTED) {
+        status = tc_prove_in_view(run->terms, &program, &run->how, goal, &remaining, out);
+    }
+    tc_reflection_free(&reflection);
     const char *answer;
     switch (status) {
     case TC_DECIDED_ADMITTED: answer = listing ? "complete" : canonical || checking ? "checked" : "proved"; break;
@@ -582,9 +576,9 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
 }
 
 int tcalc_run_text(const char *text, size_t length, const char *syntax, const char *profile_text,
-                   const char *version, FILE *out, FILE *err) {
+                   FILE *out, FILE *err) {
     Run run;
-    int status = run_open(&run, text, length, syntax, profile_text, version, err);
+    int status = run_open(&run, text, length, syntax, profile_text, err);
     if (status) return status;
     status = (run.d.goal.sort || run.d.proof_claim) ? prove_goal(&run, out, err) :
              run.commands ? tc_judgments_run(run.d.judgments, run.program, &run.how, out, err)
@@ -613,7 +607,7 @@ TcalcSession *tcalc_session_open(const char *text, size_t length, const char *pr
         return NULL;
     }
     Run *run = &session->run;
-    if ((*status = run_open(run, text, length, "tcalc", profile, NULL, err))) {
+    if ((*status = run_open(run, text, length, "tcalc", profile, err))) {
         free(session);
         return NULL;
     }
@@ -658,10 +652,10 @@ void tcalc_session_close(TcalcSession *session) {
  * store holds its run, and by tcalc's own store otherwise; the lines printed
  * are the same either way. */
 static int tcalc_run_text_with(const char *text, size_t length, const char *syntax,
-                               const char *profile_text, const char *version,
+                               const char *profile_text,
                                const TcalcExplorer *explorer, FILE *out, FILE *err) {
     Run run;
-    int status = run_open(&run, text, length, syntax, profile_text, version, err);
+    int status = run_open(&run, text, length, syntax, profile_text, err);
     if (status) return status;
     if (run.d.goal.sort || run.d.proof_claim) {
         status = prove_goal(&run, out, err);
@@ -675,8 +669,8 @@ static int tcalc_run_text_with(const char *text, size_t length, const char *synt
         run_close(&run);
         return status;
     }
-    if (explorer->automatic &&
-        (!tc_program_has_binding(run.program) || run.every_step || !explorer->runs(explorer->env, run.program, &run.how))) {
+    if (tc_dynamic_program(run.program, run.program->atom, run.program->atoms) || (explorer->automatic &&
+        (!tc_program_has_binding(run.program) || run.every_step || !explorer->runs(explorer->env, run.program, &run.how)))) {
         status = each_step(&run, outcomes_action, err, out);
         run_close(&run);
         return status;
@@ -707,13 +701,13 @@ static TcProgram *read_state(Run *run, const char *text, size_t length, FILE *er
         *status = e.line ? 2 : 1;
         return NULL;
     }
-    bool declared = d.has_version || d.has_step || d.has_ask || d.has_store || d.has_matches ||
+    bool declared = d.has_step || d.has_ask || d.has_store || d.has_matches ||
                     d.has_backend || d.has_observe || d.has_schedule || d.has_budget || d.has_region ||
                     d.judgments || d.goal.sort || d.proof_claim;
     free(d.region);
     tc_judgments_free(d.judgments);
     if (declared || tc_program_has_contexts(state) || tc_program_has_normals(state) || tc_program_rules(state) > 0) {
-        fprintf(err, "error: a state is atoms alone, with no rule or declaration\n");
+        fprintf(err, "error: a state is atoms alone, with no transform or declaration\n");
         tc_program_free(state);
         *status = 2;
         return NULL;
@@ -757,7 +751,7 @@ static bool step_action(Run *run, void *env, FILE *out) {
 int tcalc_step_text(const char *program, size_t length, const char *state, size_t state_length,
                     const char *profile, FILE *out, FILE *err) {
     Run run;
-    int status = run_open(&run, program, length, "tcalc", profile, NULL, err);
+    int status = run_open(&run, program, length, "tcalc", profile, err);
     if (status) return status;
     if (run.commands) {
         fputs("error: a premised program uses query and fire commands\n", err);
@@ -797,7 +791,7 @@ static bool query_action(Run *run, void *env, FILE *out) {
         size_t k = 0;
         ok = chosen != NULL;
         for (size_t j = 0; ok && j < m; j++) {
-            TcOutcomes *s = tc_successors(reader, &one, &atoms[j], 1);
+            TcOutcomes *s = tc_probe_atom(reader, &one, atoms[j]);
             ok = s != NULL && tc_outcomes_complete_memory(s);
             if (ok && tc_outcomes_count(s) > 0) chosen[k++] = atoms[j];
             if (ok && !tc_outcomes_finished(s)) finished = false;
@@ -832,7 +826,7 @@ static bool query_action(Run *run, void *env, FILE *out) {
 int tcalc_query_text(const char *program, size_t length, const char *pattern, size_t pattern_length,
                      const char *profile, FILE *out, FILE *err) {
     Run run;
-    int status = run_open(&run, program, length, "tcalc", profile, NULL, err);
+    int status = run_open(&run, program, length, "tcalc", profile, err);
     if (status) return status;
     if (run.commands) {
         fputs("error: query a premised judgment with (query J INPUT ...) in its program\n", err);
@@ -840,7 +834,7 @@ int tcalc_query_text(const char *program, size_t length, const char *pattern, si
         return 2;
     }
     /* the reading rule, in the run's terms: its unknowns are the pattern's */
-    const char *head = "(rule tcalc-query (read ", *tail = "))";
+    const char *head = "(transform tcalc-query (read ", *tail = "))";
     size_t size = strlen(head) + pattern_length + strlen(tail) + 1;
     char *text = malloc(size);
     TcProgram *reader = NULL;
@@ -904,12 +898,12 @@ static char *read_file(const char *path, size_t *length, int *status) {
     return text;
 }
 
-int cetta_tcalc_run_file(const char *path, const char *profile, const char *version,
+int cetta_tcalc_run_file(const char *path, const char *profile,
                          const char *syntax) {
-    return cetta_tcalc_run_file_with(path, profile, version, syntax, NULL);
+    return cetta_tcalc_run_file_with(path, profile, syntax, NULL);
 }
 
-int cetta_tcalc_run_file_with(const char *path, const char *profile, const char *version,
+int cetta_tcalc_run_file_with(const char *path, const char *profile,
                               const char *syntax, const TcalcExplorer *explorer) {
     size_t length;
     int status;
@@ -918,8 +912,8 @@ int cetta_tcalc_run_file_with(const char *path, const char *profile, const char 
     if (!text) return status;
     if (!syntax) syntax = tc_notation_name(tc_notation_of_path(path));
     status = explorer
-        ? tcalc_run_text_with(text, length, syntax, profile, version, explorer, stdout, stderr)
-        : tcalc_run_text(text, length, syntax, profile, version, stdout, stderr);
+        ? tcalc_run_text_with(text, length, syntax, profile, explorer, stdout, stderr)
+        : tcalc_run_text(text, length, syntax, profile, stdout, stderr);
     free(text);
     if (!fflush(stdout) && !ferror(stdout)) return status;
     fputs("error: cannot write the answers\n", stderr);
@@ -974,7 +968,7 @@ static void plans_print(TcProgram *program, const uint32_t *w, FILE *out) {
     for (uint32_t r = 0; r < rules; r++) {
         fprintf(out, "(plans %s", tc_program_rule_name(program, r));
         uint32_t record = w[2 + r];
-        if (!record) { fputs(" (as an earlier rule))\n", out); continue; }
+        if (!record) { fputs(" (as an earlier transform))\n", out); continue; }
         for (uint32_t e = 0; e < w[record]; e++) {
             if (e + 1 < w[record]) fprintf(out, "\n  (enter %u", e); else fputs("\n  (every", out);
             uint32_t plan = w[record + 1 + e];
@@ -997,7 +991,7 @@ int cetta_tcalc_plans_file(const char *path, const char *syntax) {
     if (!text) return status;
     if (!syntax) syntax = tc_notation_name(tc_notation_of_path(path));
     Run run;
-    status = run_open(&run, text, length, syntax, NULL, NULL, stderr);
+    status = run_open(&run, text, length, syntax, NULL, stderr);
     free(text);
     if (status) return status;
     size_t words = 0;

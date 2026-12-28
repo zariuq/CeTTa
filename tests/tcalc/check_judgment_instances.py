@@ -436,14 +436,28 @@ def main():
         assert "(instance " in proof
         result = evaluate(f"absence-{i}", source,
                           "(query (p))\n(derive (np))\n(fire firePositive)\n(fire fireNegative)")
-        # A query with all ports supplied can find the same positive
-        # instance as derive. It does not publish that answer as a fact.
-        assert result == ["(answer p arguments (evidence 1))", "(evidence 1 Instance (parents))",
-                          "(queried p answered)", "(queried np undecided)",
-                          "(fired firePositive undecided)", "(fired fireNegative undecided)"], (i, result)
-        limited = evaluate(f"guard-limit-{i}", source, "(query (p))\n(derive (np))", 2)
-        assert not any(line.startswith("(answer ") for line in limited), (i, limited)
-        assert any(line.startswith("(queried p incomplete)") for line in limited), (i, limited)
+        # A query can try candidates. Publication and negation need an
+        # independently established premise. Equality supplies its own
+        # witness, whereas the untyped disequality still needs a guess.
+        needs_guess = body == "(check (/= $y A))"
+        assert result[:3] == ["(answer p arguments (evidence 1))", "(evidence 1 Instance (parents))",
+                              "(queried p answered)"], (i, result)
+        if needs_guess:
+            assert result[3:] == ["(queried np undecided)", "(fired firePositive undecided)",
+                                  "(fired fireNegative undecided)"], (i, result)
+        else:
+            assert result[3:] == ["(queried np refused)", "(published Positive)",
+                                  "(answer firePositive (arguments Positive) (evidence 2))",
+                                  "(evidence 1 Instance (parents))", "(evidence 2 StorePositive (parents 1))",
+                                  "(fired firePositive published)", "(fired fireNegative refused)"], (i, result)
+        queries = "(query (p))\n(derive (np))"
+        pending = ["(queried p incomplete)", "(queried np incomplete)"]
+        limited = evaluate(f"guard-limit-{i}", source, queries, 1)
+        assert limited == pending, (i, limited)
+        limited = evaluate(f"guard-two-{i}", source, queries, 2)
+        # A direct untyped equality finishes in the second turn.
+        expected = result[:3] + pending[1:] if body == "(check (= $y A))" else pending
+        assert limited == expected, (i, limited)
         # Replacing the guard by a closed false test justifies the
         # negative judgment. It cannot be cited in the original theory.
         closed = GUARDS + "(infer Impossible (check (= A B)) --- (p))"
@@ -452,7 +466,7 @@ def main():
             writes = evaluate("closed-write", closed, "(fire fireNegative)")
             assert "(published Negative)" in writes, writes
         replay = evaluate(f"absence-{i}-replay", source, f"(read-judgment {absence})")
-        assert replay == ["(judgment-proof undecided)"], (i, replay)
+        assert replay == ["(judgment-proof undecided)" if needs_guess else "(judgment-proof invalid)"], (i, replay)
 
     # In a later sibling, an existential answer can use this sibling's
     # fresh name. A shared variable can use only their common ancestors.

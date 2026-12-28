@@ -3,9 +3,8 @@
 ; A parallel composition is the space: its processes are the atoms. A step
 ; takes two of them at the same name and leaves the others where they are, so
 ; the congruence of | needs no transform of its own.
-(tcalc 0.1)
 (step one)
-(store multiset)
+(space multiset)
 
 ; { P | Q | ... } is flat, Nil is none of its members, and the members of an
 ; outermost one are atoms of the space.
@@ -15,7 +14,7 @@
 
 ; for(x <- n) P | n!(Q)  becomes  P, with the name @Q for x and Q for *x.
 ; The body P binds both, so an unquoted x is the process at once.
-(rule Comm
+(transform Comm
   (take (For $n (x. (px. (@apply $p x px)))) (Send $n $q))
   (make (@apply $p (Quote $q) $q)))
 

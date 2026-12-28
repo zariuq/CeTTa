@@ -143,42 +143,49 @@ def outcomes(store, sources, template, published):
     prefix, rest = sources[:split], sources[split:]
     visits = list(candidates(store, prefix, {}, []))
     found, seen = set(), set()
-    work = [0]
 
     def key(s):
         return frozenset((a, n) for a, n in s.items() if n > 0)
 
     def fire_all(s, group, answers, left):
-        work[0] += 1
-        if work[0] > 3000:
-            raise OverflowError
-        if not group:
-            step(s, answers, left)
-            return
-        tried = set()
-        for i, (env, fp) in enumerate(group):
-            tag = (tuple(sorted(env.items(), key=str)), tuple(fp))
-            if tag in tried:
-                continue
-            tried.add(tag)
-            others = group[:i] + group[i + 1:]
-            if holds(s, fp):
-                t = Counter(s)
-                t.subtract(Counter(f[1] for f in fp if f[0] == 'take'))
-                made = substitute(template, env)
-                if published:
-                    t[made] += 1
-                fire_all(t, others, tuple(sorted(answers + (made,), key=str)), left)
-            else:
-                fire_all(s, others, answers, left)
+        # Once the visit has asked its question, each candidate needs
+        # only its footprint and result. Two orders with the same bag of
+        # pending candidates, answers and store have the same futures.
+        # Keep every copy. A skipped candidate consumes just its own turn.
+        pending = Counter((tuple(fp), substitute(template, env)) for env, fp in group)
+        seen_orders = set()
+
+        def visit(current, given):
+            state = (key(current), given, frozenset(pending.items()))
+            if state in seen_orders:
+                return
+            seen_orders.add(state)
+            enabled = {c for c in pending if holds(current, c[0])}
+            if not enabled:
+                step(current, given, left)
+                return
+            for candidate in tuple(pending):
+                fp, made = candidate
+                pending[candidate] -= 1
+                if not pending[candidate]:
+                    del pending[candidate]
+                if candidate in enabled:
+                    t = Counter(current)
+                    t.subtract(f[1] for f in fp if f[0] == 'take')
+                    if published:
+                        t[made] += 1
+                    visit(t, tuple(sorted(given + (made,), key=str)))
+                else:
+                    visit(current, given)
+                pending[candidate] += 1
+
+        visit(s, answers)
 
     def step(s, answers, left):
         state = (key(s), answers, tuple(sorted(map(repr, left))))
         if state in seen:
             return
         seen.add(state)
-        if len(seen) > 1000:
-            raise OverflowError
         if not left:
             found.add((answers, key(s)))
             return
@@ -286,4 +293,4 @@ for start in range(0, len(seeds), per_file):
                   '\n  model ', sorted(possible, key=str)[:3], len(possible))
 print(f'{lang}: {checked} rules, {fired} firings, {several} with several possible results, '
       f'{skipped} too large for the model, {bad} wrong')
-sys.exit(bad > 0 or fired == 0)
+sys.exit(bad > 0 or skipped > 0 or fired == 0)

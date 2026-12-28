@@ -2,13 +2,13 @@
 ; another uses it. The reports may be published as a single round.
 !(bind! &lab (world:new (quote ((Instrument) (Job a) (Job b) (Job c)))))
 !(bind! &a (world:grant &lab (quote (Transform
-  ((step one) (rule experiment (take (Instrument) (Job a))
+  ((step one) (transform experiment (take (Instrument) (Job a))
                               (make (Instrument) (Report a)))) (observe Instrument Job Report)))))
 !(bind! &b (world:grant &lab (quote (Transform
-  ((step one) (rule experiment (take (Instrument) (Job b))
+  ((step one) (transform experiment (take (Instrument) (Job b))
                               (make (Instrument) (Report b)))) (observe Instrument Job Report)))))
 !(bind! &c (world:grant &lab (quote (Transform
-  ((step one) (rule experiment (take (Instrument) (Job c))
+  ((step one) (transform experiment (take (Instrument) (Job c))
                               (make (Instrument) (Report c)))) (observe Instrument Job Report)))))
 
 ; Inspect both certificates. They have different check counts and

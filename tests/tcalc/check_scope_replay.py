@@ -64,7 +64,7 @@ LATE = """(native-binder lam)
 """
 
 
-WORD = """(store set)
+WORD = """(space set)
 (mode letter (in $v))
 (mode word (in $v))
 (infer First --- (letter A))
@@ -72,13 +72,13 @@ WORD = """(store set)
 (infer Repeat (letter $x) (letter $x) --- (word $x))
 """
 
-CYCLE = """(store set)
+CYCLE = """(space set)
 (mode recognize (in $v))
 (infer Start --- (recognize A))
 (infer Again (recognize $x) --- (recognize $x))
 """
 
-HYPOTHESES = """(store set)
+HYPOTHESES = """(space set)
 (native-binder lam)
 (mode letter (in $v))
 (family local letter)
@@ -246,7 +246,7 @@ def check_inert_declarations(run):
 (result-sort "C" "T")
 (equation "Eq" (at "T" ("B") = ("C")))
 (rewrite "R1" (at "T" ("A") ~> ("B")))
-(rule Catch (take ("B")) (make Caught))
+(transform Catch (take ("B")) (make Caught))
 ("A")
 """
     assert run(catch, "")[1:-1] == ['(outcome ("C"))', '(outcome Caught)']
@@ -268,7 +268,7 @@ def check_inert_declarations(run):
 (infer CJ --- (J))
 (lemma U (context) (derivation (inference (sequent 0 arguments arguments (context)) 0 (fresh 0 0) (parents) (reads) (members))))
 """
-    for theory in ("", "(rule R (absent Done) (make Done))", "(rewrite R (Z) ~> (Done)) (Z)",
+    for theory in ("", "(transform R (absent Done) (make Done))", "(rewrite R (Z) ~> (Done)) (Z)",
                    fixed + '("Ready")', catch.removeprefix("(step one)")):
         base = "(step one)\n" + theory
         for addition in (unused, lemma):
@@ -299,7 +299,7 @@ def check_state_readings(run):
 (equation "Activate" (at "T" ("Cold") = ("Ready") (when (relation "permit" (sorts)))))
 (rewrite "Finish" (at "T" ("Ready") ~> ("Done")))
 """
-    drop = "(rule Drop (take Pass))"
+    drop = "(transform Drop (take Pass))"
     cold, ready, done = '("Cold")', '("Ready")', '("Done")'
     for guard in ("(infer Direct (read Pass) --- (permit))",
                   "(mode Seen (in))\n(infer Indirect (Seen) --- (permit))\n(infer Read (read Pass) --- (Seen))"):
@@ -319,7 +319,7 @@ def check_state_readings(run):
     plain = base.replace('(mode permit (in) (out) (sorts))', '').replace(
         ' (when (relation "permit" (sorts)))', '')
     for theory in (plain, base + "(infer Seed --- (permit))"):
-        take = theory + '\n(result-sort "Pass" "T")\n(rule Take (take ("Ready")) (make ("Pass")))'
+        take = theory + '\n(result-sort "Pass" "T")\n(transform Take (take ("Ready")) (make ("Pass")))'
         outcomes(take, ready, [done, '("Pass")'])
         outcomes(take, cold, [done])
         outcomes(theory + f"\n(halt {ready})", ready, [ready])
@@ -694,7 +694,7 @@ def check_families(run, derive):
 
     # Nullary symbols have just one representation in a call. A repeated
     # hint also offers only one instance of a single declared rule.
-    projection = """(store set)
+    projection = """(space set)
 (native-binder lam)
 (telescope A (result T))
 (telescope B (result T))
@@ -728,6 +728,157 @@ def check_families(run, derive):
     assert run(FORMATION, f"(read-judgment {absence})") == ["(judgment-proof invalid)"]
 
 
+def check_delayed_input(run):
+    # Other's guard depends on an input unknown supplied by Some. There
+    # are two witnesses. Neither proves Other for every value of y.
+    program = """(step one)
+(result-sort "a" "S") (result-sort "b" "S") (result-sort "q" "S")
+(object-signature)
+(mode other (in $x) (sorts "S"))
+(infer Other (($x "S")) (check (apart $x ("q"))) --- (other $x))
+(mode some (in $x) (sorts "S"))
+(infer Some (($x "S") ($y "S")) (other $y) --- (some $x))
+"""
+    for request in ('(query some ("q"))', '(query (some ("q")))'):
+        assert run(program, request)[-1] == "(queried some answered)"
+    assert run(program, '(query other ("q"))') == ["(queried other refused)"]
+    result = run(program, "(query other $x)")
+    assert result[-1] == "(queried other answered)", result
+    assert sorted(s.split(" (evidence")[0] for s in result if s.startswith("(answer ")) == [
+        f'(answer other arguments (instance ($x ("{v}")))' for v in ("a", "b")], result
+    # A cycle makes the same product unbounded. A finite list of
+    # suggestions cannot certify that this was the last answer.
+    recursive = program + '(result-sort "f" "S") (congruence "f" 0 "S")\n'
+    previous = set()
+    for fuel in (1500, 4000):
+        prefix = run(f"(budget {fuel})\n" + recursive, "(query other $x)")
+        assert prefix[-1] == "(queried other incomplete)", prefix
+        rows = [s.split(" (evidence")[0] for s in prefix if s.startswith("(answer ")]
+        # Exactly the initial values of the unary grammar, excluding q itself.
+        layer = ['("a")', '("b")', '("q")']
+        expected = []
+        while len(expected) < len(rows):
+            expected.extend(f'(answer other arguments (instance ($x {t}))' for t in layer if t != '("q")')
+            layer = [f'("f" {t})' for t in layer]
+        assert rows == expected[:len(rows)] and len(rows) >= 5 and previous < set(rows), prefix
+        previous = set(rows)
+    result = run(program, '(derive some ("q"))')
+    assert result[-1] == "(queried some answered)", result
+    proofs = [line for line in result if line.startswith("(derivation ")]
+    assert len(proofs) == 2, result
+    for value in ('("a")', '("b")'):
+        [proof] = [p for p in proofs if f'("y" {value})' in p]
+        [ok] = run(program, f'(read-judgment {proof} (conclusion (some ("q"))))')
+        assert ok.startswith("(judgment-proof checked "), ok
+        bad = proof.replace(value, '("q")')
+        assert run(program, f"(read-judgment {bad})") == ["(judgment-proof invalid)"]
+
+
+def check_endpoints(run):
+    program = """(step one)
+(native-binder lam)
+(result-sort "A" "P") (result-sort "B" "P") (result-sort "C" "P")
+(rewrite "AB" (at "P" ("A") ~> ("B")))
+(rewrite "BC" (at "P" ("B") ~> ("C")))
+(object-signature)
+(mode one (in $x) (out $y) (sorts "P" "P"))
+(mode reaches (in $x) (out $y) (sorts "P" "P"))
+(mode ends (in $x) (sorts "P"))
+(mode avoids (in $x $y) (sorts "P" "P"))
+(infer One (($x "P") ($y "P")) (prove "P" $x ~> $y) --- (one $x $y))
+(infer Path (($x "P") ($y "P")) (prove "P" $x ~>* $y) --- (reaches $x $y))
+(infer End (($x "P") ($y "P")) (absent (prove "P" $x ~> $y)) --- (ends $x))
+(infer Avoid (($x "P") ($y "P")) (absent (prove "P" $x ~> $y)) --- (avoids $x $y))
+"""
+    def proofs(theory, relation, dests):
+        trace = run(theory, f'(derive {relation} ("A"))')
+        answers = [s.split(" (evidence")[0] for s in trace if s.startswith("(answer ")]
+        assert sorted(answers) == [f'(answer {relation} (arguments ("{d}"))' for d in dests], trace
+        assert trace[-1] == f"(queried {relation} answered)", trace
+        steps = [s for s in trace if s.startswith("(derivation ")]
+        assert len(steps) == len(dests)
+        for proof in steps:
+            [ok] = run(theory, f"(read-judgment {proof})")
+            assert ok.startswith("(judgment-proof checked "), ok
+
+    proofs(program, "one", "B")
+    proofs(program, "reaches", "ABC")
+    proofs(program + '(rewrite "AC" (at "P" ("A") ~> ("C")))', "one", "BC")
+    assert run(program, '(query one ("C"))') == ["(queried one refused)"]
+    assert run(program, '(query ends ("A"))') == ["(queried ends refused)"]
+    assert run(program, '(query avoids ("A") ("B"))') == ["(queried avoids refused)"]
+    assert run(program, '(query avoids ("A") ("C"))')[-1] == "(queried avoids answered)"
+    # An irrelevant witness in an instance must never turn a universal
+    # absence into absence of the one edge to that witness.
+    trace = run(program, '(derive ends ("C"))')
+    assert trace[-1] == "(queried ends answered)", trace
+    [proof] = [s for s in trace if s.startswith("(derivation ")]
+    assert run(program, f"(read-judgment {proof})")[0].startswith("(judgment-proof checked ")
+    for dest in "AB":
+        grown = program + f'(rewrite "new" (at "P" ("C") ~> ("{dest}")))'
+        assert run(grown, f"(read-judgment {proof})") == ["(judgment-proof invalid)"]
+
+
+def check_unknown_sources(run):
+    """Reverse equality evidence only. Directed goals require actual predecessors."""
+    data = """(step one)
+(native-binder lam)
+(result-sort "A" "P") (result-sort "B" "P") (result-sort "C" "P")
+(object-signature)
+"""
+    equations = data + """(result-sort "F" "P") (congruence "F" 0 "P")
+(result-sort "Wrap" "P") (congruence "Wrap" 0 (Arrow "P" "P"))
+(equation "AB" (at "P" ("A") = ("B")))
+(equation "BC" (at "P" ("B") = ("C")))
+(mode inputs (in $v) (out $u) (sorts "P" "P"))
+(infer Inputs (($u "P") ($v "P")) (prove "P" $u = $v) --- (inputs $v $u))
+(mode fixed (in $v) (out $u) (sorts "P" "P"))
+(infer Fixed (($u "P") ($v "P")) (prove "P" ("F" $u) = $v) --- (fixed $v $u))
+"""
+    directed = data + """(rewrite "AB" (at "P" ("A") ~> ("B")))
+(rewrite "BC" (at "P" ("B") ~> ("C")))
+(mode inputs (in $v) (out $u) (sorts "P" "P"))
+(infer Inputs (($u "P") ($v "P")) (prove "P" $u ~> $v) --- (inputs $v $u))
+(mode prior (in $v) (out $u) (sorts "P" "P"))
+(infer Prior (($u "P") ($v "P")) (prove "P" $u ~>* $v) --- (prior $v $u))
+"""
+
+    def answers(source, command, names, fmt='("{}")'):
+        kind = command.split()[0]
+        result = run(source, f"(derive {command})")
+        status = "answered" if names else "refused"
+        assert result[-1] == f"(queried {kind} {status})", result
+        rows = [r.split(" (evidence")[0] for r in result if r.startswith("(answer ")]
+        assert sorted(rows) == [f"(answer {kind} (arguments {fmt.format(n)})" for n in names], result
+        proofs = [r for r in result if r.startswith("(derivation ")]
+        assert len(proofs) == len(names), result
+        for proof in proofs:
+            [ok] = run(source, f"(read-judgment {proof})")
+            assert ok.startswith("(judgment-proof checked "), ok
+            if "(symmetry " in proof:
+                # The same endpoints still hold, but this citation no longer does.
+                changed = proof.replace('"AB"', '"BC"', 1) if '"AB"' in proof else proof.replace('"BC"', '"AB"', 1)
+                assert changed != proof
+                assert run(source, f"(read-judgment {changed})") == ["(judgment-proof invalid)"]
+
+    for v in "ABC":
+        answers(equations, f'inputs ("{v}")', "ABC")
+        answers(equations, f'fixed ("F" ("{v}"))', "ABC")
+        answers(equations, f'inputs ("Wrap" (x. ("F" ("{v}"))))', "ABC", '("Wrap" (lam ("F" ("{}"))))')
+    for v, before, earlier in [("A", "", "A"), ("B", "A", "AB"), ("C", "B", "ABC")]:
+        answers(directed, f'inputs ("{v}")', before)
+        answers(directed, f'prior ("{v}")', earlier)
+    # Adding a recursive constructor prevents a finite source listing.
+    # Genuine predecessors must still be found in the enumerated prefix.
+    recursive = '(budget 3500)\n' + directed.replace(
+        '(object-signature)', '(result-sort "f" "P") (congruence "f" 0 "P") (object-signature)')
+    for relation, names in [("inputs", "B"), ("prior", "ABC")]:
+        rows = run(recursive, f'(query {relation} ("C"))')
+        assert rows[-1] == f"(queried {relation} incomplete)", rows
+        assert sorted(r.split(" (evidence")[0] for r in rows if r.startswith("(answer ")) == [
+            f'(answer {relation} (arguments ("{n}"))' for n in names], rows
+
+
 def check(command, path):
     def run(program, commands):
         path.write_text(program + "\n" + commands + "\n")
@@ -749,6 +900,9 @@ def check(command, path):
     check_state_readings(run)
     check_observations(run)
     check_families(run, derive)
+    check_delayed_input(run)
+    check_endpoints(run)
+    check_unknown_sources(run)
 
     # A complete request is independent of the two ways to write a
     # nullary result. The success requires finding Give's argument.
@@ -765,8 +919,14 @@ def check(command, path):
     for request in ("(derive test)", "(derive test (out))"):
         trace = run(outputless, request)
         assert trace[-1] == "(queried test answered)" and expected in trace, trace
-    # A judgment with a genuine output still has no fixed target.
-    assert run(outputless, "(derive give)")[-1] == "(queried give undecided)"
+    # Give has an answer for every Nat. Replay needs its typed context.
+    answer, proof, evidence, status = run(outputless, "(derive give)")
+    context = '(context (binding @0 "Nat"))'
+    assert answer == f"(answer give (arguments @0) {context} (evidence 1))", answer
+    assert evidence == "(evidence 1 Give (parents))" and status == "(queried give answered)"
+    [ok] = run(outputless, f"(read-sequent {context} {proof})")
+    assert ok.startswith("(sequent-proof checked "), ok
+    assert run(outputless, f"(read-sequent (context) {proof})") == ["(sequent-proof invalid)"]
 
     # A closed argument can share a formation proof at its own sort
     # within this derivation. A change to either sort requires a new proof.
@@ -862,8 +1022,15 @@ def check(command, path):
 
     closed = NEGATIVE + "(infer Test (check (= A B)) --- (possible))"
     proof = derive(closed, "missing")
-    for guard in ("(= $x A)", "(/= $x B)", "(apart $x B)", "(< $x 2)",
-                  "(<= 1 $x)", "(kind $x name)", "(= (Box $x) (Box A))"):
+    # Equality determines x. A witness for possible invalidates the
+    # earlier negative proof and prevents publication.
+    for guard in ("(= $x A)", "(= (Box $x) (Box A))"):
+        program = NEGATIVE + f"(infer Test (check {guard}) --- (possible))"
+        result = run(program, "(query possible)\n(query missing)\n(fire publish)")
+        assert result == ["(answer possible arguments (evidence 1))", "(evidence 1 Test (parents))",
+                          "(queried possible answered)", "(queried missing refused)", "(fired publish refused)"], result
+        assert run(program, f"(read-judgment {proof})") == ["(judgment-proof invalid)"]
+    for guard in ("(/= $x B)", "(apart $x B)", "(< $x 2)", "(<= 1 $x)", "(kind $x name)"):
         program = NEGATIVE + f"(infer Test (check {guard}) --- (possible))"
         result = run(program, "(query possible)\n(query missing)\n(fire publish)")
         assert result == ["(queried possible undecided)", "(queried missing undecided)",

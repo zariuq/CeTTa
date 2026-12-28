@@ -1,5 +1,5 @@
-; An unknown with a declared sort takes no free atom that the question does not have, also where a question comes back to
-; itself, so that the stack leaves it to the queue.
+; An unknown with a declared sort takes no free atom that the question does not have, also where the queue has begun
+; with its inference before the first such atom is met.
 (budget 100000)
 (native-binder lam)
 (telescope "a" (result "S"))
@@ -7,12 +7,17 @@
 (object-signature)
 (mode free (in 0) (out 1) (sorts "S" "S"))
 (infer free --- (free ("f" $x) ((Free "S") "u")))
+; The stack takes a value for an unknown from a term, never from another unknown. So the queue takes this question, and
+; with it the one that asks it again.
+(mode asks (in 0) (out) (sorts "S"))
+(infer asks-same (($x "S") ($y "S") ($z "S")) (= $y $z) (= $y ("a")) (= $z ("f" ("a"))) --- (asks $x))
+(infer asks (($x "S")) (uses $x) --- (asks $x))
 (mode uses (in 0) (out) (sorts "S"))
-(infer uses-itself (($x "S")) (uses $x) --- (uses $x))
+(infer uses-asks (($x "S")) (asks $x) --- (uses $x))
 (infer uses (($x "S") ($y "S")) (free $x $y) --- (uses $x))
-; The inference is used twice before the first atom is met, and that happens below its third use.
-(query (uses ("a")))
-(query (uses ("a")))
-(query (uses ("f" ("a"))))
-(query (uses ("f" ((Free "S") "u"))))
-(query (uses ("f" ((Free "S") "v"))))
+; The last inference has two turns before the first atom is met, and that happens below its third one.
+(query (asks ("a")))
+(query (asks ("a")))
+(query (asks ("f" ("a"))))
+(query (asks ("f" ((Free "S") "u"))))
+(query (asks ("f" ((Free "S") "v"))))

@@ -335,12 +335,42 @@ static bool allow_native_pattern(void) {
     return v != 0;
 }
 
+/* Substitution can expose an inverse pair even below a binder. Compute
+ * applications before comparing heads, so the rebuilt terms see the same
+ * constructor equations as products. An open application keeps its spine.
+ * Spend from the original question's allowance, including on refusal. */
+static TcScopedVerdict comparison_sides(TcTerms *terms, TcTerm *left, TcTerm *right, uint64_t *fuel) {
+    if (!terms->quote_head && !terms->drop_head && !terms->clause_patterns) return TC_SCOPED_ADMITTED;
+    TcTerm *sides[] = {left, right};
+    TcBinder *binder = NULL;
+    TcDecision status = TC_DECIDED_ADMITTED;
+    for (size_t i = 0; i < 2; ++i) {
+        TcTerm term = *sides[i];
+        if (!tc_has_binding(terms, term) ||
+            (terms->node[term].binder_flags & (TC_INFO_KNOWN | TC_INFO_HAS_APPLICATION)) == TC_INFO_KNOWN)
+            continue;
+        if (!binder && !(binder = tc_binder_new(terms))) return TC_SCOPED_NO_MEMORY;
+        status = tc_binder_compute(binder, term, fuel, sides[i]);
+        if (status != TC_DECIDED_ADMITTED) break;
+    }
+    tc_binder_free(binder);
+    if (status == TC_DECIDED_NO_MEMORY || terms->failed) return TC_SCOPED_NO_MEMORY;
+    if (status == TC_DECIDED_INTERRUPTED || !*fuel) return TC_SCOPED_EXHAUSTED;
+    if (status != TC_DECIDED_ADMITTED) return TC_SCOPED_UNDECIDED;
+    if (tc_flexible_patterns(terms) && !tc_align_patterns(terms, left, right)) return TC_SCOPED_NO_MEMORY;
+    return TC_SCOPED_ADMITTED;
+}
+
 TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
                                   TcTerm left, TcTerm right, uint32_t unknowns,
                                   TcTerm *values, uint32_t *total, uint64_t *fuel) {
     if (!*fuel) return TC_SCOPED_EXHAUSTED;
     if (unknowns >= INT32_MAX) return TC_SCOPED_UNDECIDED;
     bool solve = request == TC_SCOPED_SOLVE, normalize = request == TC_SCOPED_NORMALIZE || request == TC_SCOPED_MAKE;
+    if (!normalize && left && right) {
+        TcScopedVerdict aligned = comparison_sides(terms, &left, &right, fuel);
+        if (aligned != TC_SCOPED_ADMITTED) return aligned;
+    }
     if (solve && unknowns && right && left && tc_has_binding(terms, left)) {
         /* Respect explicit comparison and strict kernel requests. */
         if (allow_native_pattern() &&

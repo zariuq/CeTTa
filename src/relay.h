@@ -11,7 +11,8 @@ Atom *relay_scope(const AbtSignature *, Arena *, Atom *, Atom **error);
 Atom *relay_record_view(const AbtSignature *, Arena *, Atom *);
 Atom *relay_source(struct CettaLibraryContext *, Arena *, bool write, Atom *view, Atom *value);
 Atom *relay_open_vault(struct CettaLibraryContext *, Arena *, const char *path, bool writable);
-Atom *relay_open_document(struct CettaLibraryContext *, Arena *, const char *path);
+Atom *relay_open_document(struct CettaLibraryContext *, Arena *, const char *path, bool text);
+Atom *relay_document_text(struct CettaLibraryContext *, Arena *, Atom *, CettaEvalEpisode *);
 Atom *relay_document(struct CettaLibraryContext *, Arena *, Atom *handle, bool metadata);
 Atom *relay_vault(struct CettaLibraryContext *, Arena *, bool put, Atom *handle, Atom *input);
 Atom *relay_replay(struct CettaLibraryContext *, Arena *, CettaEvalEpisode *,

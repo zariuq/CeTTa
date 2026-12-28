@@ -12,7 +12,7 @@
  * a run that chooses values, since a choice goes through all names of the
  * question. */
 
-static bool enumerating(const run *r) { return r->candidate_at || r->arguments.at; }
+static bool enumerating(const run *r) { return r->candidate_at || r->enumerates; }
 
 /* Walks through the terms of an inference. A statement can nest deeply and have
  * very many equal parts: each is looked at once in a walk, by a loop. */
@@ -154,6 +154,113 @@ static bool can_choose(const tr_ctx *ctx, const tc_call_rule *rule) {
   return !ready;
 }
 
+/* The locals of the inference that a step does not show: neither its input does, nor what it cites, reads or computes.
+ * A derivation gives their values. The set has their numbers. */
+static TcNumberSet not_shown(TcNumbers *numbers, const tr_ctx *ctx, const tc_call_rule *rule) {
+  bool *known = resize(NULL, (size_t)rule->locals + 1, sizeof *known);
+  memset(known, 0, ((size_t)rule->locals + 1) * sizeof *known);
+  value_walk w = {.ctx = ctx, .rule = rule, .known = known};
+  determine(&w, rule->input);
+  for (size_t i = 0; rule->goals && i < rule->ngoals; ++i) {
+    const tc_call_goal *g = &rule->goals[i];
+    switch (g->kind) {
+    case TC_CALL_PREMISE:
+      determine(&w, g->as.call.input);
+      determine(&w, g->as.call.output);
+      break;
+    case TC_CALL_READ: determine(&w, g->as.read.pattern); break;
+    case TC_CALL_READ_MEMBER: determine(&w, g->as.member.pattern); break;
+    case TC_CALL_COMPUTE: determine(&w, g->as.compute.output); break;
+    default: break;
+    }
+  }
+  TcNumberSet set = 0;
+  for (uint32_t i = 0; i < rule->locals; ++i)
+    if (!known[i]) set = tc_numbers_add(numbers, set, i);
+  free(known);
+  free(w.todo.items);
+  free(w.seen.slots);
+  return set;
+}
+
+/* All locals of a term get values. */
+static void give_values(value_walk *w, tr_term term) {
+  for (begin_walk(w, term); w->todo.count;) {
+    tr_term t = w->todo.items[--w->todo.count];
+    if (tr_term_kind(w->ctx, t) == TR_LOCAL) w->known[tr_term_index(w->ctx, t)] = true;
+    walk_to_parts(w, t);
+  }
+}
+
+/* The locals that have values when the inference comes to this goal, if its question and all answers before it have no
+ * unknowns. What a condition is about counts, since a derivation says it (note_condition). What an EACH expects of its
+ * answers does not: there can be no members. The set has their numbers. */
+static TcNumberSet determined_before(TcNumbers *numbers, const tr_ctx *ctx, const tc_call_rule *rule, size_t goal) {
+  bool *known = resize(NULL, (size_t)rule->locals + 1, sizeof *known);
+  memset(known, 0, ((size_t)rule->locals + 1) * sizeof *known);
+  value_walk w = {.ctx = ctx, .rule = rule, .known = known};
+  determine(&w, rule->input);
+  for (size_t i = 0; i < goal; ++i) {
+    const tc_call_goal *g = &rule->goals[i];
+    switch (g->kind) {
+    case TC_CALL_PREMISE:
+      determine(&w, g->as.call.input);
+      determine(&w, g->as.call.output);
+      break;
+    case TC_CALL_ABSENT:
+      give_values(&w, g->as.call.input);
+      for (size_t k = 0; g->as.call.scope && k < g->as.call.nscope; ++k) {
+        if (g->as.call.scope[k].kind != TC_SCOPE_WITH) continue;
+        give_values(&w, g->as.call.scope[k].with.input);
+        give_values(&w, g->as.call.scope[k].with.output);
+      }
+      break;
+    case TC_CALL_EACH: {
+      bool member = known[g->as.each.member];
+      determine(&w, g->as.each.input);
+      known[g->as.each.member] = member;
+      break;
+    }
+    case TC_CALL_EQUATION:
+      if (has_values(&w, g->as.equation.left)) determine(&w, g->as.equation.right);
+      else if (has_values(&w, g->as.equation.right)) determine(&w, g->as.equation.left);
+      break;
+    case TC_CALL_APART:
+      give_values(&w, g->as.equation.left);
+      give_values(&w, g->as.equation.right);
+      break;
+    case TC_CALL_GUARD:
+      give_values(&w, g->as.test.guard.a);
+      give_values(&w, g->as.test.guard.b);
+      break;
+    case TC_CALL_TERM_KIND: give_values(&w, g->as.shape.term); break;
+    case TC_CALL_READ: determine(&w, g->as.read.pattern); break;
+    case TC_CALL_READ_MEMBER: determine(&w, g->as.member.pattern); break;
+    case TC_CALL_COMPUTE: determine(&w, g->as.compute.output); break;
+    default: break;
+    }
+  }
+  TcNumberSet set = 0;
+  for (uint32_t i = 0; i < rule->locals; ++i)
+    if (known[i]) set = tc_numbers_add(numbers, set, i);
+  free(known);
+  free(w.todo.items);
+  free(w.seen.slots);
+  return set;
+}
+
+/* Whether these locals are all that the term has. */
+static bool determines(const tr_ctx *ctx, const tc_call_rule *rule, const TcNumbers *numbers, TcNumberSet determined, tr_term term) {
+  bool *known = resize(NULL, (size_t)rule->locals + 1, sizeof *known);
+  for (uint32_t i = 0; i < rule->locals; ++i) known[i] = tc_numbers_has(numbers, determined, i);
+  value_walk w = {.ctx = ctx, .rule = rule, .known = known};
+  bool all = has_values(&w, term);
+  free(known);
+  free(w.todo.items);
+  free(w.seen.slots);
+  return all;
+}
+
 /* The judgment that a goal asks. */
 static bool asked_judgment(const tc_call_goal *g, uint32_t *judgment) {
   switch (g->kind) {
@@ -162,6 +269,19 @@ static bool asked_judgment(const tc_call_goal *g, uint32_t *judgment) {
   case TC_CALL_EACH: *judgment = g->as.each.judgment; return true;
   default: return false;
   }
+}
+
+typedef struct owned_question {
+  uint32_t judgment, how;
+  TcNumberSet facts, names;
+  own_context own; /* without a context where nothing is kept */
+} owned_question;
+enum { OWNED_PLACES = 1024 };
+
+/* A context that was found is right as long as the inferences for no judgment say something new and the table of contexts
+ * stays. */
+static void forget_owned(TcInferenceIndex *x) {
+  if (x->owned) memset(x->owned, 0, OWNED_PLACES * sizeof *x->owned);
 }
 
 static judgment_dependency *dependency_at(TcInferenceIndex *x, uint32_t judgment) {
@@ -180,8 +300,11 @@ static void add_dependency(TcInferenceIndex *x, uint32_t judgment, judgment_depe
   of->chooses |= more.chooses;
   of->hidden |= more.hidden;
   of->given |= more.given;
+  of->grows_context |= more.grows_context;
+  if (of->calls != before.calls) of->used = of->among = 0;
   if (of->changed || (of->calls == before.calls && of->whole == before.whole && of->chooses == before.chooses &&
-                      of->hidden == before.hidden && of->given == before.given)) return;
+                      of->hidden == before.hidden && of->given == before.given &&
+                      of->grows_context == before.grows_context)) return;
   of->changed = true;
   PUSH(x->changed, x->nchanged, x->changed_cap, judgment);
 }
@@ -195,21 +318,29 @@ static void add_call(TcInferenceIndex *x, uint32_t judgment, uint32_t asked) {
 
 static void add_dependencies(TcInferenceIndex *x, const tr_ctx *ctx, const tc_call_rule *rule, bool given) {
   judgment_dependency of = {.whole = rule->producer != NULL, .chooses = can_choose(ctx, rule), .given = given};
+  of.grows_context = rule->fresh != 0;
   const tc_call_producer *p = rule->producer;
   if (p && p->calls)
-    for (size_t i = 0; i < p->ncalls; ++i) add_call(x, rule->judgment, p->calls[i]);
+    for (size_t i = 0; i < p->ncalls; ++i) {
+      add_call(x, rule->judgment, p->calls[i]);
+      x->of[p->calls[i]].read_by_producer = true;
+    }
   else of.hidden = p && p->ncalls;
   uint32_t asked;
   for (size_t i = 0; rule->goals && i < rule->ngoals; ++i) {
     const tc_call_goal *g = &rule->goals[i];
     of.whole |= g->kind == TC_CALL_ABSENT || g->kind == TC_CALL_EMPTY;
+    if (g->kind == TC_CALL_PREMISE) of.grows_context |= g->as.call.nscope != 0;
+    if (g->kind == TC_CALL_EACH) of.grows_context |= g->as.each.nscope != 0;
     if (asked_judgment(g, &asked)) add_call(x, rule->judgment, asked);
   }
   add_dependency(x, rule->judgment, of);
+  x->of[rule->judgment].produced |= rule->producer != NULL;
 }
 
 /* Tell those that ask a judgment what has come to it, until all know. */
 static void spread_dependencies(TcInferenceIndex *x) {
+  if (x->nchanged) forget_owned(x);
   while (x->nchanged) {
     judgment_dependency *at = &x->of[x->changed[--x->nchanged]], of = *at;
     at->changed = false;
@@ -233,6 +364,7 @@ static TcInferenceIndex *rule_index(run *r) {
   for (; x->count < r->nrules; ++x->count) {
     if (r->views.only_cited && r->views.only_cited(r->views.data, x->count)) continue;
     const tc_call_rule *rule = &r->rules[x->count];
+    meet_inference(x, tr_ctx_table(ctx), rule);
     if (!tc_conclusions_add(x->conclusions, rule->judgment, rule->input, x->count + 1)) tc_out_of_memory();
     add_dependencies(x, ctx, rule, x->count + r->views.lines >= r->nrules);
     x->sought = x->count + 1;
@@ -250,32 +382,44 @@ static judgment_dependency dependency_of(run *r, uint32_t judgment) {
   TcInferenceIndex *x = rule_index(r);
   judgment_dependency of = judgment < x->judgments ? x->of[judgment] :
                            (judgment_dependency){.calls = tc_numbers_add(x->numbers, 0, judgment)};
-  const tr_state *s = r->snapshot;
-  of.whole |= !compares_as_written(s) || tr_state_rational(s) || (of.chooses && values_offered(r));
+  of.whole |= r->whole || (of.chooses && values_offered(r));
   return of;
+}
+
+/* The judgments that a question of this one can come to ask, as far as something has been assumed about them: a set of
+ * the table of contexts. It is found again when something is assumed about another one. */
+static TcNumberSet usable_judgments(run *r, uint32_t judgment) {
+  TcInferenceIndex *x = rule_index(r);
+  tc_contexts *t = r->contexts;
+  index_facts(t);
+  judgment_dependency *of = dependency_at(x, judgment);
+  if (t != x->contexts) return tc_numbers_shared(t->numbers, t->judgments, x->numbers, of->calls);
+  if (of->among != t->judgments) {
+    of->used = tc_numbers_shared(t->numbers, t->judgments, x->numbers, of->calls);
+    of->among = t->judgments;
+  }
+  return of->used;
 }
 
 /* Whether something is assumed that an answer to a question of the judgment could come from: about the judgment itself,
  * or about one that its inferences can come to ask. A binding is nothing of this kind. */
-static bool uses_context(run *r, uint32_t judgment, TcNumberSet facts) {
-  if (!facts) return false;
-  TcInferenceIndex *x = rule_index(r);
-  judgment_dependency of = *dependency_at(x, judgment);
-  tc_contexts *t = r->contexts;
-  TcNumberSet usable = usable_facts(t, facts, x->numbers, of.calls);
-  return of.whole || usable != tc_numbers_common(t->numbers, facts, t->bindings);
+static bool uses_context(run *r, uint32_t judgment, const tc_context *context) {
+  if (!context->count) return false;
+  const judgment_dependency *of = dependency_at(rule_index(r), judgment);
+  return of->whole || tc_numbers_shared(r->contexts->numbers, context->judgments, r->index->numbers, of->calls);
 }
 
 /* Whether questions of the judgment are answered without an inference where this is assumed. What is assumed, or a line
  * that was given, can say more than the inferences. */
-static bool computes_under(run *r, uint32_t judgment, TcNumberSet facts) {
+static bool computes_under(run *r, uint32_t judgment, const tc_context *context) {
   return r->views.computed && r->views.computes(r->views.data, judgment, TR_NONE) &&
-         !dependency_at(rule_index(r), judgment)->given && !uses_context(r, judgment, facts);
+         !dependency_at(rule_index(r), judgment)->given && !uses_context(r, judgment, context);
 }
 
 /* Whether an inference ends at its first premise: there is no inference for what that asks, and the question has no
- * assumption about it. */
-static bool ends_at_once(run *r, const tc_context *context, const tc_call_rule *rule) {
+ * assumption about it. Where terms are compared as they are written, `input` is that of the question. If the premise
+ * asks about the same, then only an assumption about this answers it. */
+static bool ends_at_once(run *r, const tc_context *context, const tc_call_rule *rule, tr_term input) {
   if (!rule->ngoals || !rule->goals || rule->goals[0].kind != TC_CALL_PREMISE) return false;
   const tc_call_goal *first = rule->goals;
   uint32_t asked = first->as.call.judgment;
@@ -283,8 +427,10 @@ static bool ends_at_once(run *r, const tc_context *context, const tc_call_rule *
   for (size_t i = 0; i < first->as.call.nscope; ++i)
     if (!first->as.call.scope || first->as.call.scope[i].kind != TC_SCOPE_RESET) return false;
   tc_contexts *t = r->contexts;
+  if (!tc_numbers_has(t->numbers, context->judgments, asked)) return true;
+  if (!input || first->as.call.input != rule->input) return false;
   index_facts(t);
-  return !tc_numbers_common(t->numbers, context->facts, tc_memo_get(&t->of_judgment, asked));
+  return !tc_numbers_shared(t->numbers, context->facts, t->numbers, tc_memo_get(&t->answering, question_key(asked, input)));
 }
 
 /* A question that must have no answer is decided before the one that asks it:
@@ -304,31 +450,24 @@ static bool descends(run *r, uint32_t from, uint32_t to) {
   return true;
 }
 
-/* The context of a question. Its judgment, the names in its input, the assumptions around it and whether values are
- * offered decide it: a run always has the same inferences. The premises of one part of a search have the same few of
- * them again and again, so a run keeps the last one for each place of a small table. */
-typedef struct owned_question {
-  uint32_t judgment;
-  bool offered;
-  TcNumberSet facts, names;
-  own_context own; /* without a context where nothing is kept */
-} owned_question;
-
+/* The context of a question. Its judgment, the names in its input, the assumptions around it, whether values are
+ * offered and whether the state compares terms as they are written decide it, with the inferences. Questions have the
+ * same few of them again and again, so the index keeps the last one for each place of a small table. */
 static own_context context_of_question(run *r, uint32_t judgment, TcNumberSet facts, TcNumberSet names) {
-  enum { OWNED_PLACES = 1024 };
-  if (!r->owned) {
-    r->owned = tc_memory_zero(OWNED_PLACES, sizeof *r->owned);
-    if (!r->owned) tc_out_of_memory();
-  }
-  uint32_t mixed = (judgment * UINT32_C(0x9e3779b1) ^ facts) * UINT32_C(0x85ebca77) ^ names * UINT32_C(0xc2b2ae3d);
-  owned_question *kept = &r->owned[(mixed ^ mixed >> 15) % OWNED_PLACES];
-  bool offered = values_offered(r);
-  if (kept->own.context && kept->judgment == judgment && kept->facts == facts && kept->names == names &&
-      kept->offered == offered) return kept->own;
+  TcInferenceIndex *x = rule_index(r);
   tc_contexts *t = r->contexts;
-  judgment_dependency of = dependency_of(r, judgment);
-  own_context own = owned_context(t, of.whole, of.whole ? facts : usable_facts(t, facts, r->index->numbers, of.calls), names);
-  if (own.count != UNORDERED_NAMES) *kept = (owned_question){judgment, offered, facts, names, own};
+  uint32_t mixed = (judgment * UINT32_C(0x9e3779b1) ^ facts) * UINT32_C(0x85ebca77) ^ names * UINT32_C(0xc2b2ae3d);
+  owned_question *kept = NULL;
+  uint32_t how = values_offered(r) | (uint32_t)r->whole << 1;
+  if (t == x->contexts) {
+    if (!x->owned && !(x->owned = tc_memory_zero(OWNED_PLACES, sizeof *x->owned))) tc_out_of_memory();
+    kept = &x->owned[(mixed ^ mixed >> 15) % OWNED_PLACES];
+    if (kept->own.context && kept->judgment == judgment && kept->facts == facts && kept->names == names && kept->how == how)
+      return kept->own;
+  }
+  bool whole = dependency_of(r, judgment).whole;
+  own_context own = owned_context(t, whole, whole ? 0 : usable_judgments(r, judgment), facts, names);
+  if (kept && own.count != UNORDERED_NAMES) *kept = (owned_question){judgment, how, facts, names, own};
   return own;
 }
 
@@ -349,18 +488,44 @@ static own_context own_question(run *r, uint32_t judgment, tr_term *input, TcNum
 
 /* All that was found out about the inferences. */
 static void forget_inferences(TcInferenceIndex *x) {
+  forget_kept(x);
   tc_numbers_free(x->numbers);
   free(x->of);
   free(x->changed);
   tc_conclusions_free(x->conclusions);
   free(x->arity);
+  free(x->unseen.slots);
+  free(x->before.slots);
   free_stack_program(x->stack);
-  *x = (TcInferenceIndex){.closed = x->closed, .collections = x->collections};
+  forget_owned(x);
+  *x = (TcInferenceIndex){.reader = x->reader, .terms = x->terms, .closed = x->closed, .contexts = x->contexts,
+                          .owned = x->owned, .kept = x->kept};
+}
+
+/* The table of contexts for the runs over these inferences. What a context is does not depend on a run, so the next one
+ * finds it again. A table that has become large is let go. */
+static tc_contexts *lasting_contexts(TcInferenceIndex *x, tr_ctx *ctx) {
+  enum { MOST_CONTEXTS = 1 << 16 };
+  if (x->contexts && x->contexts->count > MOST_CONTEXTS) let_go_of_contexts(x);
+  if (!x->contexts) x->contexts = tc_contexts_new(ctx);
+  return tc_contexts_shared(x->contexts);
+}
+
+static void let_go_of_contexts(TcInferenceIndex *x) {
+  forget_kept(x);
+  tc_contexts_free(x->contexts);
+  x->contexts = NULL;
+  forget_owned(x);
+  for (size_t i = 0; i < x->judgments; ++i) x->of[i].used = x->of[i].among = 0;
 }
 
 static void clear_index(TcInferenceIndex *x) {
+  let_go_of_contexts(x);
+  free(x->owned);
+  x->owned = NULL;
   forget_inferences(x);
   tc_closed_free(x->closed);
+  if (x->terms) tc_remove_reader(x->terms, &x->reader);
 }
 
 /* An inference that no question looks for has been passed over, and only its arity can be known. If one of the others

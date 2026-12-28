@@ -2,25 +2,25 @@
 -- At Gate(k) one can always drift to Gate(k+1). A search that stays
 -- on that branch forever misses the first stage granting k.
 Module EffectiveGrowth {
-  Theory Machine() {
+  Theory Machine {
     Types { Nat; State; }
     Terms {
-      Zero . |- "0" : Nat;
-      S . n:Nat |- "s" n : Nat;
-      Down . n:Nat, k:Nat |- "down" n k : State;
-      Gate . k:Nat |- "gate" k : State;
-      Open . |- "open" : State;
+      Zero . Nat ::= "0";
+      S . Nat ::= "s" n:Nat;
+      Down . State ::= "down" Nat Nat;
+      Gate . State ::= "gate" Nat;
+      Open . State ::= "open";
     }
     Rewrites {
-      Step . n:Nat, k:Nat |- "Down"("S"(n),k) ~> "Down"(n,k);
-      Arrive . k:Nat |- "Down"("Zero"(),k) ~> "Gate"(k);
-      Drift . k:Nat |- "Gate"(k) ~> "Gate"("S"(k));
+      Step(n:Nat, k:Nat): "Down"("S"(n),k) ~> "Down"(n,k);
+      Arrive(k:Nat): "Down"("Zero"(),k) ~> "Gate"(k);
+      Drift(k:Nat): "Gate"(k) ~> "Gate"("S"(k));
     }
   }
-  Theory Client() { Machine() Terms { Key . |- "key" : Nat; } }
-  Theory Vault() {
-    Machine()
-    Rewrites { Unlock . k:Nat | "Allowed"(k) |- "Gate"(k) ~> "Open"(); }
+  Theory Client { Machine Terms { Key . Nat ::= "key"; } }
+  Theory Vault {
+    Machine
+    Rewrites { Unlock(k:Nat): if "Allowed"(k) then "Gate"(k) ~> "Open"(); }
   }
   Family GrowingVault {
     empty = «relation-table»("Allowed",sorts("Nat"));
@@ -70,5 +70,5 @@ Module EffectiveGrowth {
     ask repeated = representatives(origin,choices,target), between(run,end);
     ask switched = representatives(origin,revised,target), between(run,end);
   }
-  theory Client()
+  theory Client
 }

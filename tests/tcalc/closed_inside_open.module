@@ -1,0 +1,58 @@
+-- Minimal contrast for closed-term formation caching under a live fresh name.
+-- Compares the same 150-step traversal on a closed Tree in three forms:
+--   runClosed : purely closed (no fresh name live)
+--   runSep    : live fresh Tag carried in a separate argument
+--   runOpen   : closed Tree wrapped inside an open term (open v t)
+Module ClosedInsideOpen {
+  Theory ClosedInsideOpen() {
+    Types {
+      Tag;
+      Nat;
+      Tree;
+      Box;
+    }
+    Terms {
+      z . |- "z" : Nat;
+      s . n:Nat |- "s" n : Nat;
+      leaf . |- "leaf" : Tree;
+      node . l:Tree, r:Tree |- "node" l r : Tree;
+      closed . t:Tree |- "closed" t : Box;
+      open . v:Tag, t:Tree |- "open" v t : Box;
+    }
+    Judgments {
+      step(Nat, Nat, Box);
+      runClosed(Nat, Tree);
+      runOpen(Nat, Tree);
+      stepSep(Tag, Nat, Nat, Tree);
+      runSep(Nat, Tree);
+    }
+    Inferences {
+      StepZ . b:Box |- step((z), (z), b);
+      StepLo . hi:Nat, lo:Nat, b:Box |
+        step(hi, lo, b)
+        |- step(hi, (s lo), b);
+      StepHi . hi:Nat, b:Box |
+        step(hi, (s (s (s (s (s (s (s (s (s (z)))))))))), b)
+        |- step((s hi), (z), b);
+
+      RunClosed . hi:Nat, t:Tree |
+        step(hi, (z), (closed t))
+        |- runClosed(hi, t);
+      RunOpen . hi:Nat, t:Tree |
+        fresh v:Tag in { step(hi, (z), (open v t)) }
+        |- runOpen(hi, t);
+
+      SepZ . v:Tag, t:Tree |- stepSep(v, (z), (z), t);
+      SepLo . v:Tag, hi:Nat, lo:Nat, t:Tree |
+        stepSep(v, hi, lo, t)
+        |- stepSep(v, hi, (s lo), t);
+      SepHi . v:Tag, hi:Nat, t:Tree |
+        stepSep(v, hi, (s (s (s (s (s (s (s (s (s (z)))))))))), t)
+        |- stepSep(v, (s hi), (z), t);
+      RunSep . hi:Nat, t:Tree |
+        fresh v:Tag in { stepSep(v, hi, (z), t) }
+        |- runSep(hi, t);
+    }
+  }
+  theory ClosedInsideOpen()
+}

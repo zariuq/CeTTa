@@ -61,8 +61,10 @@ static double fraction(Number x) {
     cetta_decint_init(&rest);
     if (!load_ratio(&q, x))
         pl_exhausted();
-    int64_t shift = (int64_t)cetta_decint_bit_length(&q.den) -
-                    (int64_t)cetta_decint_bit_length(&q.num) + 64;
+    uint64_t above, below;
+    if (!cetta_decint_bit_length(&q.num, &above) || !cetta_decint_bit_length(&q.den, &below))
+        pl_exhausted();
+    int64_t shift = (int64_t)below - (int64_t)above + 64;
     bool ok = shift >= 0 ? cetta_decint_mul_2exp(&q.num, &q.num, (uint64_t)shift)
                          : cetta_decint_mul_2exp(&q.den, &q.den, (uint64_t)-shift);
     uint32_t *words = NULL;
@@ -88,8 +90,28 @@ static double fraction(Number x) {
     return (double)ldexpl(value, (int)(-shift));
 }
 static double numeric(Number x) {
-    if (x.kind == GV_BIGINT)
-        return strtod(digits(x), NULL);
+    if (x.kind == GV_BIGINT) {
+        Name decimal = digits(x);
+        double value = strtod(decimal, NULL);
+        /* In a directed mode strtod may saturate at the largest finite
+         * number. SWI overflows in every direction once the integer
+         * itself needs an exponent outside the floating point range. */
+        if (fabs(value) == DBL_MAX) {
+            if (strlen(decimal + (*decimal == '-')) > DBL_MAX_10_EXP + 1u)
+                return copysign(INFINITY, value);
+            CettaBigInteger integer;
+            cetta_big_init(&integer);
+            uint64_t bits;
+            bool ok = cetta_big_set_atom(&integer, x.as.big) &&
+                      cetta_big_bit_length(&integer, &bits);
+            cetta_big_free(&integer);
+            if (!ok)
+                pl_exhausted();
+            if (bits > DBL_MAX_EXP)
+                return copysign(INFINITY, value);
+        }
+        return value;
+    }
     if (x.kind == GV_RATIONAL)
         return fraction(x);
     return integral(x) ? (double)x.as.integer : x.as.floating;
@@ -257,6 +279,37 @@ static int numeric_order(Number x, Number y) {
 static bool load_wide(CettaBigInteger *dest, Number x) {
     return integral(x) ? cetta_big_set_i64(dest, x.as.integer) : cetta_big_set_atom(dest, x.as.big);
 }
+/* The limit belongs to this evaluation. Never change the allocator of
+ * another session. Count the same magnitude words as term_size/2. */
+static uint64_t magnitude_words(uint64_t bits) {
+    return bits / 64 + (bits % 64 != 0);
+}
+static bool integer_tripwire(Pl *p) {
+    Term *limit = integer(p, (int64_t)p->max_integer_size);
+    Term *reason = binary(p, "tripwire", atom(p, "max_integer_size"), limit);
+    return pl_fault(p, unary(p, "resource_error", reason));
+}
+/* A short expression can request an arbitrarily large shift or power.
+ * Test the shifted allocation including its carry word. For powers use
+ * |x| >= 2^(bits-1) before evaluation, then check the exact magnitude. */
+static bool exceeds_integer_size(const Pl *p, uint64_t bits, uint64_t other,
+                                 Function op, int64_t exponent) {
+    uint64_t room = p->max_integer_size / sizeof(uint64_t);
+    uint64_t a = magnitude_words(bits), b = magnitude_words(other);
+    if (a > room || b > room)
+        return true;
+    if (!bits)
+        return false;
+    if (op == F_MULTIPLY)
+        return a + b > room;
+    if (op == F_POWER || op == F_POWER_FLOAT)
+        return bits > 1 && (__uint128_t)(bits - 1) * (uint64_t)exponent >= (__uint128_t)room * 64;
+    if ((op == F_LEFT && exponent > 0) || (op == F_RIGHT && exponent < 0)) {
+        uint64_t shift = exponent < 0 ? 0 - (uint64_t)exponent : (uint64_t)exponent;
+        return a + shift / 64 + 1 > room;
+    }
+    return false;
+}
 static bool wide(Pl *p, Number *out, Function op, Number x, Number y) {
     bool power = op == F_POWER || op == F_POWER_FLOAT;
     bool shift = op == F_LEFT || op == F_RIGHT;
@@ -275,15 +328,22 @@ static bool wide(Pl *p, Number *out, Function op, Number x, Number y) {
     cetta_big_init(&z);
     bool ok = load_wide(&a, x) && load_wide(&b, y);
     bool zero = false, large = false;
+    uint64_t bits = 0, other = 0;
+    if (ok && (power || shift || p->max_integer_size))
+        ok = cetta_big_bit_length(&a, &bits);
+    if (ok && p->max_integer_size)
+        ok = cetta_big_bit_length(&b, &other);
+    bool limited = ok && p->max_integer_size &&
+                   exceeds_integer_size(p, bits, other, op, integral(y) ? y.as.integer : 0);
+    ok = ok && !limited;
     if (ok && (power || shift)) {
         int64_t n = y.as.integer;
         uint64_t count = n < 0 ? 0 - (uint64_t)n : (uint64_t)n;
-        uint64_t bits = cetta_big_bit_length(&a);
         bool right = shift && ((op == F_RIGHT) != (n < 0));
         /* Do not pass an unrepresentable result size to an allocator. */
         large = power ? (bits > 1 && count > CETTA_STRING_BYTES_MAX / bits)
                       : !right && bits && count > CETTA_STRING_BYTES_MAX;
-        if (!large)
+        if (ok && !large)
             ok = power   ? cetta_big_pow(&z, &a, count)
                  : right ? cetta_big_fdiv_2exp(&z, &a, count)
                          : cetta_big_mul_2exp(&z, &a, count);
@@ -303,10 +363,16 @@ static bool wide(Pl *p, Number *out, Function op, Number x, Number y) {
         zero = code >= CETTA_EXACT_INTEGER_V1_TQUOT && !cetta_big_sign(&b);
         ok = !zero && cetta_big_operation(code, &z, &a, &b);
     }
-    Atom *value = ok && !large ? cetta_big_atom(p->heap, &z) : NULL;
+    if (ok && !large && p->max_integer_size) {
+        ok = cetta_big_bit_length(&z, &bits);
+        limited = ok && magnitude_words(bits) > p->max_integer_size / sizeof(uint64_t);
+    }
+    Atom *value = ok && !large && !limited ? cetta_big_atom(p->heap, &z) : NULL;
     cetta_big_free(&a);
     cetta_big_free(&b);
     cetta_big_free(&z);
+    if (limited)
+        return integer_tripwire(p);
     if (zero)
         return eval_error(p, "zero_divisor");
     if (large)
@@ -384,20 +450,31 @@ static bool int_op(Pl *p, Function op, Number x, Number y, Number *out) {
 }
 
 /* An operation on exact numbers, at least one of them a fraction. */
+static bool ratio_too_large(const Pl *p, const CettaDecRat *q, bool *ok) {
+    uint64_t num, den, room = p->max_integer_size / sizeof(uint64_t);
+    *ok = cetta_decint_bit_length(&q->num, &num) && cetta_decint_bit_length(&q->den, &den);
+    return *ok && (magnitude_words(num) > room || magnitude_words(den) > room);
+}
 static bool ratio(Pl *p, Number *out, char op, Number x, Number y) {
     CettaDecRat a, b;
     cetta_decrat_init(&a);
     cetta_decrat_init(&b);
     bool ok = load_ratio(&a, x) && load_ratio(&b, y);
     bool zero = ok && op == '/' && !cetta_decrat_sign(&b);
-    if (ok && !zero)
+    bool limited = ok && p->max_integer_size &&
+                   (ratio_too_large(p, &a, &ok) || (ok && ratio_too_large(p, &b, &ok)));
+    if (ok && !zero && !limited)
         ok = op == '+'   ? cetta_decrat_add(&a, &a, &b)
              : op == '-' ? cetta_decrat_sub(&a, &a, &b)
              : op == '*' ? cetta_decrat_mul(&a, &a, &b)
                          : cetta_decrat_div(&a, &a, &b);
-    Atom *value = ok && !zero ? cetta_decrat_atom(p->heap, &a) : NULL;
+    if (ok && !zero && !limited && p->max_integer_size)
+        limited = ratio_too_large(p, &a, &ok);
+    Atom *value = ok && !zero && !limited ? cetta_decrat_atom(p->heap, &a) : NULL;
     cetta_decrat_free(&a);
     cetta_decrat_free(&b);
+    if (limited)
+        return integer_tripwire(p);
     if (zero)
         return eval_error(p, "zero_divisor");
     if (!number_atom(value, out))
@@ -703,8 +780,40 @@ static bool random_integer(Pl *p, Number bound, Number *out) {
 static double log_gamma(double x) {
     return x <= 0 ? INFINITY : lgamma(x);
 }
+/* The SWI arithmetic contract for transcendental functions evaluates
+ * the library function to nearest and steps one representable number
+ * towards the requested bound. The step is made on the signed result.
+ * The elementary operations and sqrt use hardware rounding directly. */
+static int nearest_libm(const Pl *p) {
+    int direction = pl_swi(p) ? fegetround() : FE_TONEAREST;
+    if (direction != FE_TONEAREST)
+        fesetround(FE_TONEAREST);
+    return direction;
+}
+static double restore_bound(int direction, double value) {
+    if (direction == FE_TONEAREST)
+        return value;
+    fesetround(direction);
+    if (!isfinite(value))
+        return value;
+    double toward = direction == FE_UPWARD ? INFINITY : direction == FE_DOWNWARD ? -INFINITY : 0.0;
+    return nextafter(value, toward);
+}
 static bool float_value(Pl *p, Number *out, double (*f)(double), Number x) {
-    return checked_float(p, out, f(numeric(x)));
+    double a = numeric(x);
+    if (f == sqrt || f == asinh || f == acosh || f == atanh || f == erfc)
+        return checked_float(p, out, f(a));
+    int direction = nearest_libm(p);
+    double result = restore_bound(direction, f(a));
+    if (direction != FE_TONEAREST) {
+        if ((f == sin || f == cos || f == tanh || f == erf) && fabs(result) > 1.0)
+            result = copysign(1.0, result);
+        if (f == cosh && result < 1.0)
+            result = 1.0;
+        if (f == exp && result < 0.0)
+            result = 0.0;
+    }
+    return checked_float(p, out, result);
 }
 static bool unary_value(Pl *p, Function op, Number x, Number *out) {
     errno = 0;
@@ -752,8 +861,9 @@ static bool unary_value(Pl *p, Function op, Number x, Number *out) {
             *out = part;
             return !fractional || sum_product(p, '-', x, part, out);
         }
-        double a = x.as.floating;
-        return checked_float(p, out, !fractional ? trunc(a) : isinf(a) ? 0.0 : a - trunc(a));
+        double whole_part;
+        double remainder = modf(x.as.floating, &whole_part);
+        return checked_float(p, out, fractional ? remainder : whole_part);
     }
     case F_MSB:
     case F_LSB:
@@ -791,21 +901,32 @@ static bool unary_value(Pl *p, Function op, Number x, Number *out) {
 /* A float raised to an integer exponent that is no float keeps the
  * exponent's parity, even beyond 2^53. */
 static bool float_power(Pl *p, double a, Number y, Number *out) {
-    double b = numeric(y);
-    if (a == 0 && b < 0)
-        return pl_swi(p) ? zero_division(p, out, pow(a, b)) : eval_error(p, "undefined");
     bool odd = integral(y) ? y.as.integer & 1
                            : y.kind == GV_BIGINT && (digits(y)[strlen(digits(y)) - 1] & 1);
+    bool negate = false;
     if (y.kind == GV_RATIONAL && a < 0) {
-        /* An odd root of a negative number is negative. */
-        Number q, r;
-        part_of_ratio(p, y, false, &q);
-        if (digits(y)[strlen(digits(y)) - 1] & 1) {
-            part_of_ratio(p, y, true, &r);
-            odd = integral(r) ? r.as.integer & 1 : digits(r)[strlen(digits(r)) - 1] & 1;
-            return checked_float(p, out, odd ? -pow(-a, b) : pow(-a, b));
+        /* In a reduced fraction the denominator decides whether a
+         * real root exists. The numerator decides the result's sign. */
+        Name parts = digits(y);
+        if (parts[strlen(parts) - 1] & 1) {
+            negate = parts[strcspn(parts, "r/") - 1] & 1;
+            a = -a;
         }
     }
+    int direction = pl_swi(p) ? fegetround() : FE_TONEAREST;
+    /* As a function of its exponent, a^x is decreasing below one.
+     * Negating the result reverses monotonicity once more. */
+    bool reverse = y.kind == GV_RATIONAL && ((a < 1.0) != negate) &&
+                   (direction == FE_UPWARD || direction == FE_DOWNWARD);
+    if (reverse)
+        fesetround(direction == FE_UPWARD ? FE_DOWNWARD : FE_UPWARD);
+    double b = numeric(y);
+    if (reverse)
+        fesetround(direction);
+    if (a == 0 && b < 0)
+        return pl_swi(p) ? zero_division(p, out, pow(a, b)) : eval_error(p, "undefined");
+    if (a == 1.0 && y.kind != GV_RATIONAL)
+        return floating(out, 1.0);
     if (is_exact(y) && y.kind != GV_RATIONAL && fabs(b) >= 0x1p53) {
         long double exponent = integral(y) ? (long double)y.as.integer : (long double)b;
         long double magnitude = powl(fabsl((long double)a), exponent);
@@ -814,7 +935,9 @@ static bool float_power(Pl *p, double a, Number y, Number *out) {
             return eval_error(p, "underflow");
         return checked_float(p, out, signbit(a) && odd ? -result : result);
     }
-    return checked_float(p, out, pow(a, b));
+    direction = nearest_libm(p);
+    double result = pow(a, b);
+    return checked_float(p, out, restore_bound(direction, negate ? -result : result));
 }
 /* An exact number to an integer power, by powers of its two terms. */
 static bool ratio_power(Pl *p, Number x, int64_t n, Number *out) {
@@ -992,8 +1115,10 @@ static bool binary_value(Pl *p, Function op, Number x, Number y, Number *out) {
     case F_ATAN2:
     case F_ATAN_2: {
         double a = numeric(x), b = numeric(y);
-        return !a && !b && !pl_swi(p) ? eval_error(p, "undefined")
-                                      : checked_float(p, out, atan2(a, b));
+        if (!a && !b && !pl_swi(p))
+            return eval_error(p, "undefined");
+        int direction = nearest_libm(p);
+        return checked_float(p, out, restore_bound(direction, atan2(a, b)));
     }
     case F_MAX:
     case F_MIN:
@@ -1096,10 +1221,10 @@ static Term *observed(Evaluation *state, Expression t) {
     Pl *p = state->p;
     if (t.kind == LIVE)
         return deref(t.cell);
-    if (t.kind == TEMPLATE_SLOT)
-        t.atom = pl_tag(t.cell) == VARIABLE
-                     ? state->frame->slots[pl_variable_id(t.cell)]
-                     : pl_frame_atom(p, &p->run.scan->terms, t.cell, state->frame);
+    if (t.kind == TEMPLATE_SLOT) {
+        pl_complete_slots(p->run.scan, state->frame);
+        t.atom = pl_frame_atom(p, &p->run.scan->terms, t.cell, state->frame);
+    }
     return t.atom ? pl_observe_term(p, p->run.scan->projection, t.atom) : variable(p);
 }
 static bool no_character(Pl *p, Term *x) {
@@ -1112,10 +1237,16 @@ static bool character_value(Pl *p, Name text, Term *x, Number *out) {
 }
 static bool constant(Pl *p, Function op, Number *out) {
     switch (op) {
-    case F_PI: return floating(out, acos(-1.0));
+    case F_PI:
+    case F_E: {
+        /* Both nearest binary64 constants are below the exact value. */
+        double value = op == F_PI ? 0x1.921fb54442d18p1 : 0x1.5bf0a8b145769p1;
+        if (pl_swi(p) && fegetround() == FE_UPWARD)
+            value = nextafter(value, INFINITY);
+        return floating(out, value);
+    }
     case F_INF: return floating(out, INFINITY);
     case F_NAN: return floating(out, NAN);
-    case F_E: return floating(out, exp(1.0));
     case F_EPSILON: return floating(out, 0x1p-52);
     case F_CPUTIME: return floating(out, pl_thread_cputime());
     case F_RANDOM_FLOAT:
@@ -1637,9 +1768,11 @@ size_t pl_number_words(Pl *p, Atom *x) {
     cetta_big_init(&digits);
     for (int i = number.kind == GV_RATIONAL; i >= 0; --i) {
         Number part = number;
-        if (!part_of_ratio(p, number, !i, &part) || !load_wide(&digits, part))
+        uint64_t bits;
+        if (!part_of_ratio(p, number, !i, &part) || !load_wide(&digits, part) ||
+            !cetta_big_bit_length(&digits, &bits))
             pl_exhausted();
-        words += (cetta_big_bit_length(&digits) + 63) / 64;
+        words += magnitude_words(bits);
     }
     cetta_big_free(&digits);
     return words;

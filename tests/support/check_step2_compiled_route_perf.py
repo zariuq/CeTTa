@@ -387,7 +387,7 @@ def verify_compiled_program(cetta: str, lang: str, head: str, code: str) -> None
     _, lines = run_timed(cetta, lang, check_code, {}, trials=1)
     if lang == "petta" and lines and lines[0] == "true":
         lines = lines[1:]
-    if not lines or lines[-1] != "(store multiset)":
+    if not lines or lines[-1] != "(space multiset)":
         raise AssertionError(
             f"{lang} head '{head}' did NOT compile under tcalc:space-program: {lines}"
         )

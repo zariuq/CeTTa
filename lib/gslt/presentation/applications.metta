@@ -79,7 +79,12 @@
 (= (gslt:eval $env (gscope $theories $values) $inst $expr $next)
    (case $expr
      (((eref $name)
-       (case (gslt:lookup-value $values $name) (((some $v) (Val $v $next)) (none (gslt:bad "an unknown name" $name)))))
+       ; A name that is no parameter is a theory without parameters: Rho is Rho().
+       (case (gslt:lookup-value $values $name)
+         (((some $v) (Val $v $next))
+          (none
+            (case (gslt:lookup-theory $theories (LCons $name LNil))
+              (((some $closure) (gslt:run-closure $env $closure LNil $next)) (none (gslt:bad "an unknown name" $name))))))))
       ((eapply $path $args)
        (case (gslt:lookup-theory $theories $path)
          (((some $closure)

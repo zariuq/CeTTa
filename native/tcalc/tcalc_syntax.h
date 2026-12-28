@@ -1,21 +1,22 @@
 /* tcalc_syntax.h - the reader of .tcalc programs.
  *
- * A program is a sequence of S-expressions in MeTTa's lexical conventions
- * (';' starts a comment).  The forms whose head is one of the reserved words
- * below are declarations; every other top-level form is an atom of the initial
- * state, exactly as in a MeTTa file.
+ * A program uses S-expressions in MeTTa's lexical conventions. A single
+ * (tcalc SECTION ...) separates roles by position. Its sections are
+ * (space KIND ATOM ...), (transforms (NAME CLAUSE ...) ...), (theory DECL ...),
+ * (policy OPTION ...) and (queries GOAL ...). Only the space supplies initial atoms.
+ * In the flat form, declarations have the heads below and any other
+ * top-level expression is an initial atom.
  *
- *   (tcalc 0.1)            the version of the calculus the program is written for
  *   (step one)             one round synchronous bag every maximal unique
  *   (ask after-tells)      or before-tells
- *   (store multiset)       or set
+ *   (space multiset)       or set
  *   (matches symmetric)    or keys
  *   (backend c)            or x86-flat
  *   (observe outcomes)     or run
  *   (schedule canonical)   run: how its steps are chosen
  *   (budget N)             units of work for the exploration
  *   (region NAME ...)      every and unique: the rules they range over
- *   (rule NAME CLAUSE ...) a rule; its clauses, each any number of times:
+ *   (transform NAME CLAUSE ...) a transform with any number of clauses
  *        (take P ...) (read P ...) (make P ...)
  *        (tell (= A B) ...)  (absent P)  (count N P)  (query P)
  *        (check C ...), each C an equation (= A B) or a guard (/= A B), (< A B),
@@ -85,9 +86,8 @@ typedef struct {
 } TcJudgmentStore;
 
 typedef struct {
-    bool has_version, has_step, has_ask, has_store, has_matches, has_backend, has_observe,
+    bool has_step, has_ask, has_store, has_matches, has_backend, has_observe,
         has_schedule, has_budget, has_region;
-    char version[32];
     TcStep step;
     TcAsk ask;
     TcStore store;
@@ -113,6 +113,9 @@ typedef struct {
     size_t line, column;   /* 1-based position of the offending form */
     char message[200];
 } TcSyntaxError;
+
+/* Run settings shared by the program reader and the notation adapters. */
+bool tc_policy_option_name(const char *text, size_t length);
 
 /* Reads a program.  NULL on a syntax error (described in *error) or when memory
  * runs out (error->line is then 0). */
@@ -185,10 +188,12 @@ bool tc_session_terms(TcJudgmentSession *session, TcText table, TcText first, Tc
  * now on. Their numbers stay taken, and what was made with them stays. */
 bool tc_session_release(TcJudgmentSession *session, TcText table, TcText numbers, TcSyntaxError *error);
 /* The answers to a question, which is a judgment or (sequent CONTEXT JUDGMENT)
- * with or without the outputs of the judgment, or to a command. The values are
- * entries of this table, and `out` gets the verdict, the new entries and the
- * place of each value. The exit status as for tc_session_command. */
-int tc_session_ask(TcJudgmentSession *session, TcText table, TcText question, bool command, FILE *out, FILE *err,
+ * with or without the outputs of the judgment, or to a command, or the questions
+ * that are refused when this one is asked. The values are entries of this table,
+ * and `out` gets the verdict, the new entries and the place of each value. The
+ * exit status as for tc_session_command. */
+typedef enum { TC_ASK_ANSWERS, TC_ASK_ATOMS, TC_ASK_REFUSED } TcAsked;
+int tc_session_ask(TcJudgmentSession *session, TcText table, TcText question, TcAsked asked, FILE *out, FILE *err,
                    TcSyntaxError *error);
 /* A judgment without names, or (sequent CONTEXT JUDGMENT). */
 bool tc_session_given(TcJudgmentSession *session, TcText label, TcText statement, TcSyntaxError *error);

@@ -118,7 +118,7 @@ FORMS = """(native-binder lam)
 (infer ok (($f (Arrow "T" "T"))) (short $f) --- (ok ("all" (x. (@apply $f x)))))
 """
 
-PAIR = """(store set)
+PAIR = """(space set)
 (native-binder lam)
 (mode pair (in $u $v) (out $r))
 (mode unit (in $x))
@@ -126,7 +126,7 @@ PAIR = """(store set)
 (infer pair (unit $a) (unit $b) (unit $a) --- (pair $a $b (Pair $a $b)))
 """
 
-SCOPE = """(store set)
+SCOPE = """(space set)
 (native-binder lam)
 (mode given (in 0 1) (telescope (Pi Nat (n. (Pi (Tagged n) (v. (result Claim)))))))
 (mode doubled (in 0 1) (telescope (Pi Nat (n. (Pi (Tagged n) (v. (result Claim)))))))
@@ -323,6 +323,17 @@ def main():
         trace = run(label, f"{theory}(read-judgment {proof} {observation})")
         assert trace.startswith(f"(judgment-proof {status}"), (label, trace[:300])
         return trace
+
+    # The outermost binder closes index 65535. One index farther is
+    # loose. A closed term still has to be a proof to earn acceptance.
+    def deeply_bound(index):
+        depth = 1 << 16
+        bodies = ' '.join(f'(lam {k})' for k in range(1, depth + 1))
+        return ('(step one) (native-binder lam) '
+                f'(check-proof (shared (terms (bound {index}) {bodies}) {depth + 1}))')
+
+    assert "(proof invalid-witness " in run("deep-bound", deeply_bound(65535))
+    run("deep-loose", deeply_bound(65536), malformed=True)
 
     x = "(x. (Pair x 99999999999999999999))"
     y = '"99999999999999999999"'

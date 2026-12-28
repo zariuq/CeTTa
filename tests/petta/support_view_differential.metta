@@ -18,17 +18,17 @@
 ; base relation itself, two templates, a three-way join, a constant in a
 ; pattern, nested heads, a self-justifying rule, and a key two directives share.
 (= (menu)
-   (((rule one (read (e $x $y)) (make (p $x $y)))
-     (rule two (read (p $x $y) (e $y $z)) (make (p $x $z))))
-    ((rule sym (read (e $x $y)) (make (e $y $x))))
-    ((rule trans (read (e $x $y) (e $y $z)) (make (e $x $z))))
-    ((rule paint (read (p $x $y) (l $y $c)) (make (c $x $c) (seen $c))))
-    ((rule tri (read (e $x $y) (e $y $z) (e $z $x)) (make (tri $x $y $z))))
-    ((rule keep (read (seen $c)) (make (seen $c))))
-    ((rule one (read (l $x $c)) (make (p $x $x))))
-    ((rule nest (read (e $x $y)) (make (f (g $x) $y))))
-    ((rule from (read (e a $y)) (make (from-a $y))))
-    ((rule right (read (e $x $y) (p $y $z)) (make (p $x $z))))))
+   (((one (read (e $x $y)) (make (p $x $y)))
+     (two (read (p $x $y) (e $y $z)) (make (p $x $z))))
+    ((sym (read (e $x $y)) (make (e $y $x))))
+    ((trans (read (e $x $y) (e $y $z)) (make (e $x $z))))
+    ((paint (read (p $x $y) (l $y $c)) (make (c $x $c) (seen $c))))
+    ((tri (read (e $x $y) (e $y $z) (e $z $x)) (make (tri $x $y $z))))
+    ((keep (read (seen $c)) (make (seen $c))))
+    ((one (read (l $x $c)) (make (p $x $x))))
+    ((nest (read (e $x $y)) (make (f (g $x) $y))))
+    ((from (read (e a $y)) (make (from-a $y))))
+    ((right (read (e $x $y) (p $y $z)) (make (p $x $z))))))
 
 (= (cat $xs $ys)
    (if (== $xs ()) $ys

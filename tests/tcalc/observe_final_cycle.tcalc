@@ -2,4 +2,4 @@
 (step one)
 (observe final)
 (light)
-(rule toggle (take (light)) (make (light)))
+(transform toggle (take (light)) (make (light)))

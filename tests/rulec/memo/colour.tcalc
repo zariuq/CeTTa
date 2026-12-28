@@ -1,4 +1,4 @@
-(store set)
+(space set)
 (prefix "memo_colour_")
 (store-map colour)
 (store-map alias)

@@ -360,15 +360,23 @@ static bool match_dag_hash_grow(void) {
  * Same-pointer identity does not need a stamp hash: Loowoz pays that hash
  * on every commit (match_dag_set_color was 3.13 G).  Depth-0/1/2 ground
  * constructors are certified by a child peek; deeper terms use the ancestor
- * stack as gray (diamonds re-walk; 1-cycles and k-cycles still fail).
+ * stack as gray (diamonds re-walk; 1-cycles and k-cycles still fail).  When
+ * that is more than a little work, for a deep term with many ancestors or
+ * one whose shared parts have far more paths to them than there are parts,
+ * the hash DFS below takes over.
  * Copy-equality keeps the hash DFS below: J1 spines are long enough that
  * O(n^2) gray scans would dominate atom_eq.
  */
+enum { MATCH_IDENTITY_FINITE_WORK = 8192u };
+
+static bool match_occurrence_is_finite_dag(const Atom *root);
+
 static bool match_occurrence_identity_finite(const Atom *root) {
     CettaExprIndex i;
     CettaExprIndex j;
     bool deeper = false;
     uint32_t sp;
+    uint32_t work = 0u;
     if (!root)
         return false;
     if (root->kind != ATOM_EXPR)
@@ -416,6 +424,9 @@ static bool match_occurrence_identity_finite(const Atom *root) {
         child = atom->expr.elems[frame->next_child++];
         if (!child || child->kind != ATOM_EXPR)
             continue;
+        work += sp;
+        if (work > MATCH_IDENTITY_FINITE_WORK)
+            return match_occurrence_is_finite_dag(root);
         for (k = 0u; k < sp; k++) {
             if (g_match_dag_stack[k].atom == child)
                 return false;
@@ -6942,8 +6953,9 @@ static BindingApplyGraphEntry *bindings_apply_graph_enter(
         return NULL;
     BindingApplyGraph grown = {.cap = capacity, .len = graph->len,
                                .active_path = graph->active_path};
-    grown.entries = calloc(capacity, sizeof(*grown.entries));
+    grown.entries = cetta_malloc(capacity * sizeof(*grown.entries));
     if (!grown.entries) return NULL;
+    memset(grown.entries, 0, capacity * sizeof(*grown.entries));
     for (size_t i = 0u; i < graph->cap; ++i) {
         BindingApplyGraphEntry entry = graph->entries[i];
         if (entry.source)
@@ -7144,7 +7156,7 @@ static bool bindings_read_enter(BindingsRead *r, Atom *atom, Atom **image) {
     if (r->depth == r->room) {
         size_t room = r->room * 2u;
         BindingsReadFrame *grown = room <= SIZE_MAX / sizeof(*grown)
-            ? realloc(r->frames == r->few ? NULL : r->frames, room * sizeof(*grown)) : NULL;
+            ? cetta_realloc(r->frames == r->few ? NULL : r->frames, room * sizeof(*grown)) : NULL;
         if (!grown)
             return false;
         if (r->frames == r->few)
@@ -7199,7 +7211,7 @@ static BindingsReadResult bindings_read_image(Bindings *b, Arena *a, Atom *atom,
                         goto done;
                     grown_room *= 2u;
                 }
-                Atom **grown = realloc(parts == few ? NULL : parts, grown_room * sizeof(*grown));
+                Atom **grown = cetta_realloc(parts == few ? NULL : parts, grown_room * sizeof(*grown));
                 if (!grown)
                     goto done;
                 if (parts == few)
@@ -8537,7 +8549,7 @@ static bool freshen_epoch_memo_grow(FreshenEpochMemo *memo) {
     bool old_inline = old_slots == memo->inline_slots;
     uint64_t old_inline_occupied = memo->inline_occupied;
     FreshenEpochMemoSlot *new_slots =
-        malloc(sizeof(FreshenEpochMemoSlot) * new_cap);
+        cetta_malloc(sizeof(FreshenEpochMemoSlot) * new_cap);
     if (!new_slots)
         return false;
     freshen_epoch_memo_clear(new_slots, new_cap);
@@ -8658,8 +8670,8 @@ static Atom *rename_vars_walk(Arena *a, Atom *root, RenameVariable rename,
                             goto fail;
                         size_t next_cap = cap * 2u;
                         RenameVarsFrame *next = frames == inline_frames
-                            ? malloc(sizeof(*next) * next_cap)
-                            : realloc(frames, sizeof(*next) * next_cap);
+                            ? cetta_malloc(sizeof(*next) * next_cap)
+                            : cetta_realloc(frames, sizeof(*next) * next_cap);
                         if (!next)
                             goto fail;
                         if (frames == inline_frames)
@@ -14020,7 +14032,7 @@ bool bindings_project_reachable_with_epoch_roots_and_entry_marks(
         }
         uint64_t prefix_count = (uint64_t)last + 1u;
         uint32_t *prefix = prefix_count <= SIZE_MAX / sizeof(*prefix)
-            ? malloc((size_t)prefix_count * sizeof(*prefix)) : NULL;
+            ? cetta_malloc((size_t)prefix_count * sizeof(*prefix)) : NULL;
         if (!prefix) {
             bindings_free(&projected);
             free(keep_entries);
@@ -14273,7 +14285,7 @@ bool bindings_builder_compact_reachable_with_epoch_roots_and_entry_marks(
         }
     }
     if (valid && entry_mark_count > 0u) {
-        next_entry_marks = malloc(
+        next_entry_marks = cetta_malloc(
             entry_mark_count * sizeof(*next_entry_marks));
         if (!next_entry_marks) {
             valid = false;
@@ -15260,15 +15272,6 @@ static bool is_named_symbol(Atom *atom, const char *name) {
     return atom_is_symbol(atom, name);
 }
 
-bool type_match_uses_space_class_bridge(Atom *actual, Atom *expected);
-
-static bool is_space_value_type(Atom *atom) {
-    return atom &&
-           atom->kind == ATOM_EXPR &&
-           atom->expr.len == 2 &&
-           is_named_symbol(atom->expr.elems[0], "Space");
-}
-
 /* Syntax is borrowed for the duration of a match; lexical interpretation is
  * owned by the value.  The dense frame is a borrowed accelerator, not an
  * authority for context identity or lifetime. */
@@ -15368,6 +15371,8 @@ static size_t match_path_hash(MatchTerm left, MatchTerm right) {
     return (size_t)x;
 }
 
+/* A matcher says no when it cannot enter a pair. So a table that finds no room ends the process, or an embedding takes
+ * note of it: it is never "no match". The same holds for the name pairs and the frames below. */
 static bool match_path_reserve_entries(MatchPathSet *path) {
     if (path->len < path->entry_cap)
         return true;
@@ -15376,7 +15381,7 @@ static bool match_path_reserve_entries(MatchPathSet *path) {
     size_t new_cap = path->entry_cap * 2u;
     if (new_cap > SIZE_MAX / sizeof(*path->entries))
         return false;
-    MatchPathEntry *next = malloc(
+    MatchPathEntry *next = cetta_malloc(
         sizeof(*next) * new_cap);
     if (!next)
         return false;
@@ -15398,7 +15403,7 @@ static bool match_path_grow_buckets(MatchPathSet *path) {
     if (new_cap > SIZE_MAX / sizeof(*path->buckets) ||
         path->len > UINT32_MAX)
         return false;
-    uint32_t *next = malloc(sizeof(*next) * new_cap);
+    uint32_t *next = cetta_malloc(sizeof(*next) * new_cap);
     if (!next)
         return false;
     memset(next, 0, sizeof(*next) * new_cap);
@@ -15553,7 +15558,7 @@ static bool alpha_add_pair(AlphaPairSet *pairs, VarId left, VarId right) {
         uint32_t next_cap = pairs->cap ? pairs->cap * 2u : 8u;
         if (!cetta_expr_len_mul_fits_size(next_cap, sizeof(*pairs->items)))
             return false;
-        AlphaPair *next = realloc(pairs->items, sizeof(*next) * next_cap);
+        AlphaPair *next = cetta_realloc(pairs->items, sizeof(*next) * next_cap);
         if (!next)
             return false;
         pairs->items = next;
@@ -15871,8 +15876,8 @@ static CettaMatchCompletion atom_pair_walk(Atom *left, Atom *right, Bindings *bi
                             goto done;
                         size_t next_cap = cap * 2u;
                         AtomPairFrame *next = frames == inline_frames
-                            ? malloc(sizeof(*next) * next_cap)
-                            : realloc(frames, sizeof(*next) * next_cap);
+                            ? cetta_malloc(sizeof(*next) * next_cap)
+                            : cetta_realloc(frames, sizeof(*next) * next_cap);
                         if (!next)
                             goto done;
                         if (frames == inline_frames)
@@ -15893,7 +15898,7 @@ native_pair_frame:
             if (len==cap) {
                 if (cap>SIZE_MAX/2u || cap*2u>SIZE_MAX/sizeof(*frames)) goto done;
                 size_t next_cap=cap*2u;
-                AtomPairFrame *next=frames==inline_frames ? malloc(sizeof(*next)*next_cap) : realloc(frames,sizeof(*next)*next_cap);
+                AtomPairFrame *next=frames==inline_frames ? cetta_malloc(sizeof(*next)*next_cap) : cetta_realloc(frames,sizeof(*next)*next_cap);
                 if (!next) goto done;
                 if (frames==inline_frames) memcpy(next,inline_frames,sizeof(*next)*len);
                 frames=next;cap=next_cap;
@@ -16781,16 +16786,59 @@ static bool match_decoded_atoms_worklist_checked(
             false);
 }
 
+/* `type` at its root: a type variable as what it stands for. */
+static BindingValue type_match_root(BindingValue type,
+                                    const Bindings *bindings) {
+    BindingValue root;
+    return type.skeleton && type.skeleton->kind == ATOM_VAR &&
+            bindings_resolve_value_preview((Bindings *)bindings, type, &root)
+        ? root : type;
+}
+
+static bool is_space_type(Atom *type, const Bindings *bindings) {
+    return is_named_symbol(
+        type_match_root(binding_value_from_atom(type), bindings).skeleton,
+        "SpaceType");
+}
+
+static bool is_space_value_type(Atom *type, const Bindings *bindings) {
+    BindingValue root = type_match_root(binding_value_from_atom(type), bindings);
+    if (!root.skeleton || root.skeleton->kind != ATOM_EXPR ||
+        root.skeleton->expr.len != 2)
+        return false;
+    root.skeleton = root.skeleton->expr.elems[0];
+    return is_named_symbol(type_match_root(root, bindings).skeleton, "Space");
+}
+
 /* The public SpaceType name and a concrete (Space discipline) value type
  * inhabit one runtime space class.  Negative type decisions must consult
  * this positive relation: it is not derivable from structural consistency
  * alone. */
+static bool type_space_class_bridge(Atom *actual, Atom *expected,
+                                    const Bindings *bindings) {
+    return (is_space_type(actual, bindings) &&
+            is_space_value_type(expected, bindings)) ||
+           (is_space_type(expected, bindings) &&
+            is_space_value_type(actual, bindings));
+}
+
 bool type_match_uses_space_class_bridge(Atom *actual, Atom *expected) {
-    return
-        (is_named_symbol(actual, "SpaceType") &&
-         is_space_value_type(expected)) ||
-        (is_named_symbol(expected, "SpaceType") &&
-         is_space_value_type(actual));
+    return type_space_class_bridge(actual, expected, NULL);
+}
+
+/* HE's extended profile types a space by its discipline, while the operations
+ * on spaces are declared with SpaceType: a type variable that a space has
+ * filled takes the answer of such an operation, too, and the other way round.
+ * In HE's other profiles every space has the type SpaceType, and a variable
+ * that a program's own (Space x) has filled takes no space, as in Hyperon. */
+bool type_match_shares_space_class(Atom *actual, Atom *expected,
+                                   const Bindings *bindings) {
+    return type_space_class_bridge(actual, expected, bindings) &&
+        (type_match_uses_space_class_bridge(actual, expected) ||
+         (eval_current_language_id &&
+          eval_current_language_id() == CETTA_LANGUAGE_HE &&
+          eval_current_profile_enables_cetta_extensions &&
+          eval_current_profile_enables_cetta_extensions()));
 }
 
 /* A held value, typed (Data ...), is an atom, and its payload has a syntax
@@ -16824,7 +16872,7 @@ bool match_types(Atom *actual, Atom *expected, Bindings *b, Arena *a) {
     if (atom_is_symbol_id(expected, g_builtin_syms.atom) ||
         (eval_current_language_id && eval_current_language_id()==CETTA_LANGUAGE_PRIME &&
             atom_is_symbol_id(expected,g_builtin_syms.prime_proc))) return true;
-    if (type_match_uses_space_class_bridge(actual, expected)) {
+    if (type_match_shares_space_class(actual, expected, b)) {
         return true;
     }
     return match_decoded_atoms_worklist(
@@ -16838,7 +16886,8 @@ bool match_types_builder(Atom *actual, Atom *expected, BindingsBuilder *bb,
     if (atom_is_symbol_id(expected, g_builtin_syms.atom) ||
         (eval_current_language_id && eval_current_language_id()==CETTA_LANGUAGE_PRIME &&
             atom_is_symbol_id(expected,g_builtin_syms.prime_proc))) return true;
-    if (type_match_uses_space_class_bridge(actual, expected)) {
+    if (type_match_shares_space_class(actual, expected,
+                                      bindings_builder_bindings(bb))) {
         return true;
     }
     return match_decoded_atoms_worklist(
@@ -16848,7 +16897,10 @@ bool match_types_builder(Atom *actual, Atom *expected, BindingsBuilder *bb,
 
 /* ── Bidirectional matching (match_atoms from HE spec metta.md:577-617) ── */
 
-enum { CETTA_OPEN_PATTERN_PLAN_DEPTH_LIMIT = 256u };
+/* A pattern with more parts than this, each counted as often as it occurs,
+ * is matched without a plan. */
+enum { CETTA_OPEN_PATTERN_PLAN_DEPTH_LIMIT = 256u,
+       CETTA_OPEN_PATTERN_PLAN_PART_LIMIT = 4096u };
 
 typedef struct {
     Arena *owner;
@@ -17011,7 +17063,8 @@ bool cetta_open_pattern_plan_lower_linear(
 CettaOpenPatternPlan *cetta_open_pattern_plan_compile(
         Arena *owner, Atom *source, const BindingsFrameSchema *schema) {
     /* A list is matched through its logical elements and rest. */
-    if (!owner || !source || !schema || atom_structural_may_have_list(source))
+    if (!owner || !source || !schema || atom_structural_may_have_list(source) ||
+        atom_tree_exceeds(source, CETTA_OPEN_PATTERN_PLAN_PART_LIMIT))
         return NULL;
     CettaOpenPatternPlan *plan = arena_alloc(owner, sizeof(*plan));
     if (!plan)
@@ -20620,6 +20673,18 @@ static bool match_atoms_atom_id_epoch_worklist(
     Atom *left = left_value.skeleton;
     if (!left || !candidate_universe || right_id == CETTA_ATOM_ID_NONE)
         return false;
+    /* Two captures of one source slot can belong to different calls.
+     * Assign slots by complete VarId before opening the row under a single
+     * match epoch. Keep the original record for identity-based removal. */
+    if (!cetta_frame_identity_is_none(epoch) && eval_current_language_id &&
+        eval_current_language_id() == CETTA_LANGUAGE_HE &&
+        term_universe_needs_frame_slots(candidate_universe, right_id)) {
+        Atom *stored = term_universe_scoped_atom(candidate_universe, a, right_id);
+        Atom *source = stored && a ? term_universe_canonicalize_atom(a, stored) : NULL;
+        if (!source) { match_native_failure(); return false; }
+        return match_decoded_atoms_worklist(
+            left_value, binding_value_from_context(source, epoch), b, NULL, a, false);
+    }
     CettaKernelMode mode = match_kernel_requested();
     if (mode == CETTA_KERNEL_X86) {
         Atom *right = term_universe_scoped_atom(candidate_universe, a, right_id);

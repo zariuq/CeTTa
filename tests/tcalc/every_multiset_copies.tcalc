@@ -3,8 +3,8 @@
 ; more copy of (b): in a multiset store a firing that makes an atom again is a
 ; step.  Meeting only the matches that read a fresh atom would stop after one
 ; copy, so this program's steps meet every match, until the budget is spent.
-(store multiset)
+(space multiset)
 (step every)
 (budget 4)
 (a)
-(rule copy (read (a)) (make (b)))
+(transform copy (read (a)) (make (b)))

@@ -1,0 +1,11 @@
+; A match looks at its space once: what its answers add or remove changes none of them.
+(edge b c)
+(edge a b)
+!(collapse (match &self (, (edge $x $y) (edge $y $z)) (let $u (add-atom &self (edge $x $z)) ($x $z))))
+!(collapse (match &self (edge a $y) (let $u (add-atom &self (edge a d)) $y)))
+!(collapse (match &self (edge a $y) $y))
+(left a)
+(left b)
+(right a)
+!(collapse (let $x (match &self (, (left $x) (right $x)) $x)
+   (let $u (remove-atom &self (left b)) (let $v (add-atom &self (right b)) $x))))

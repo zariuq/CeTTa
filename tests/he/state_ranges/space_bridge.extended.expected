@@ -1,0 +1,3 @@
+[(True)]
+[((Error (f-sp (State <space 1>)) (BadArgType 1 (StateMonad SpaceType) (StateMonad (Space atom)))))]
+[((Error (State a) (BadType (StateMonad String) (StateMonad Number))))]

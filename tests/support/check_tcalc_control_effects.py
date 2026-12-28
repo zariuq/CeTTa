@@ -34,7 +34,7 @@ def reference(initial, plan, answer):
         if read:
             clauses.append(("read", *read))
         clauses.extend(("absent", fact) for fact in absent)
-        rules.append(("rule", "r" + str(len(rules)), *clauses))
+        rules.append(("transform", "r" + str(len(rules)), *clauses))
 
     ids = itertools.count(1)
 

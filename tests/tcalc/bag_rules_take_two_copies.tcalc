@@ -6,4 +6,4 @@
 (step one)
 (tok)
 (tok)
-(rule pair (take (tok) (tok)) (make (pair)))
+(transform pair (take (tok) (tok)) (make (pair)))

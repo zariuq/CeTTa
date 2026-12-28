@@ -12,5 +12,5 @@ int main(int argc, char **argv) {
         return cetta_tcalc_translate_file(argv[4], argv[2], argv[3]);
     if (argc == 3 && strcmp(argv[1], "--plans") == 0) return cetta_tcalc_plans_file(argv[2], NULL);
     if (argc < 2 || argc > 3) return 2;
-    return cetta_tcalc_run_file(argv[argc - 1], argc == 3 ? argv[1] : NULL, NULL, NULL);
+    return cetta_tcalc_run_file(argv[argc - 1], argc == 3 ? argv[1] : NULL, NULL);
 }
