@@ -186,7 +186,7 @@ with tempfile.TemporaryDirectory(prefix="cetta-service-") as temp:
                 assert counts == {1: 1, 2: 1, 3: 1}, counts
                 assert not server.errors, server.errors
                 if tls:
-                    assert server.negotiated and set(server.negotiated) == {protocol}
+                    assert set(server.negotiated.values()) == {"http/1.1", protocol}
                 print(f"{'HTTPS' if tls else 'HTTP'} {protocol}: independent worker, continuous receive/timers, graceful poll restart, uncertain sends and held-source IPC passed")
                 # An incomplete policy must not be committed or reevaluated in
                 # a hot loop. IPC remains available while this source is parked.

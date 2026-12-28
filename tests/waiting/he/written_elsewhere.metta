@@ -1,0 +1,36 @@
+; A question can call a function that stands in another space and writes there, or in the
+; program's own.  In a rule's turn it does what it does in any expression.
+!(import! &self waiting)
+!(import! &tool ../parts/counter)
+!(bind! &q (new-space))
+!(bind! &out (new-space))
+!(bind! &other (new-space))
+!(add-atom &other (= (mark-there $x) (let $a (add-atom &other (marked $x)) yes)))
+!(add-atom &other (= (mark-here $x) (let $a (add-atom &self (marked $x)) yes)))
+!(add-atom &q (= (mark-beside $x) (let $a (add-atom &q (marked $x)) yes)))
+
+(= (marks-in $space) (let $all (collapse (match $space (marked $x) $x)) (sort-atom $all)))
+(= (show $label)
+   (let* (($made (collapse (transform &out (take $x) $x))) ($out (sort-atom $made))
+          ($here (marks-in &self)) ($there (marks-in &other)) ($beside (marks-in &q)))
+     (println! ($label $out here $here there $there beside $beside))))
+
+!(await (transform &q (, (take (caller $x)) (let yes (metta (mark-there $x) %Undefined% &other))) (add-atom &out (in $x))))
+!(add-atom &q (caller 1))
+!(show there)
+!(await (transform &q (, (take (caller $x)) (let yes (metta (mark-here $x) %Undefined% &other))) (add-atom &out (in $x))))
+!(add-atom &q (caller 2))
+!(show here)
+; the space at which the rule waits
+!(await (transform &q (, (take (caller $x)) (let yes (metta (mark-beside $x) %Undefined% &q))) (add-atom &out (in $x))))
+!(add-atom &q (caller 3))
+!(show beside)
+; by a function of the program's, and a module's
+(= (via $x) (metta (mark-there $x) %Undefined% &other))
+!(await (transform &q (, (take (caller $x)) (let yes (via $x))) (add-atom &out (in $x))))
+!(add-atom &q (caller 4))
+!(show via)
+!(whenever (transform &q (, (take (caller $x)) (let $n (metta (count) %Undefined% &tool))) (add-atom &out (in $x $n))))
+!(add-atom &q (caller 5))
+!(add-atom &q (caller 6))
+!(show module)

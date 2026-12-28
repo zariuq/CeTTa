@@ -7,7 +7,8 @@
  * within twice the columns the tuples fill plus 64 and the tuples' room
  * within four times them (at least 64), the hash within twice the room:
  * through random runs, a table emptied down to a few tuples, and churn over
- * ids never seen before. */
+ * ids never seen before.  A dated table shows with each tuple the date it
+ * was added with, and walks its tuples in the order of their dates. */
 #include "space_tuples.h"
 
 #include <assert.h>
@@ -17,8 +18,10 @@
 
 typedef struct {
     CettaDenseId *items;
+    uint64_t *dates;
     size_t len, cap;
     uint32_t arity;
+    bool dated;
 } Plain;
 
 static bool plain_find(const Plain *p, const CettaDenseId *t, size_t *at) {
@@ -37,8 +40,10 @@ static bool plain_add(Plain *p, const CettaDenseId *t) {
     if (p->len == p->cap) {
         p->cap = p->cap ? p->cap * 2 : 64;
         p->items = realloc(p->items, p->cap * p->arity * sizeof(*t));
+        p->dates = realloc(p->dates, p->cap * sizeof(*p->dates));
     }
     memcpy(p->items + p->len * p->arity, t, p->arity * sizeof(*t));
+    p->dates[p->len] = p->dated ? t[p->arity] : 0u;
     p->len++;
     return true;
 }
@@ -50,6 +55,7 @@ static bool plain_remove(Plain *p, const CettaDenseId *t) {
     p->len--;
     memmove(p->items + at * p->arity, p->items + p->len * p->arity,
             p->arity * sizeof(*t));
+    p->dates[at] = p->dates[p->len];
     return true;
 }
 
@@ -73,9 +79,45 @@ static bool check_visit(void *context, const CettaDenseId *tuple) {
     for (uint32_t c = 0; c < check->plain->arity; c++)
         if (check->fixed[c] != CETTA_DENSE_ANY && tuple[c] != check->fixed[c])
             check->ok = false;
-    if (!plain_find(check->plain, tuple, NULL))
+    size_t at = 0u;
+    if (!plain_find(check->plain, tuple, &at) ||
+        (check->plain->dated &&
+         tuple[check->plain->arity] != check->plain->dates[at]))
         check->ok = false;
     return true;
+}
+
+typedef struct {
+    Check check;
+    uint64_t date;
+} Dates;
+
+static bool check_date(void *context, const CettaDenseId *tuple) {
+    Dates *dates = context;
+    if (tuple[dates->check.plain->arity] < dates->date)
+        dates->check.ok = false;
+    dates->date = tuple[dates->check.plain->arity];
+    return check_visit(&dates->check, tuple);
+}
+
+static bool stop_at_first(void *context, const CettaDenseId *tuple) {
+    (void)tuple;
+    ++*(uint32_t *)context;
+    return false;
+}
+
+/* Every tuple once, that of the earliest date first; a visit can stop it. */
+static void check_dates(const CettaTupleTable *table, const Plain *plain) {
+    CettaDenseId any[CETTA_TUPLE_MAX_ARITY];
+    for (uint32_t c = 0; c < plain->arity; c++)
+        any[c] = CETTA_DENSE_ANY;
+    Dates dates = {{.plain = plain, .fixed = any, .ok = true}, 0u};
+    assert(cetta_tuple_table_each_by_date(table, check_date, &dates));
+    assert(dates.check.ok && dates.check.seen == plain->len);
+    uint32_t visits = 0u;
+    assert(cetta_tuple_table_each_by_date(table, stop_at_first, &visits) ==
+           (plain->len == 0u));
+    assert(visits == (plain->len != 0u));
 }
 
 /* The ids the caller holds, as the table told it: each id told held while
@@ -153,15 +195,19 @@ static uint64_t rnd(void) {
     return rnd_state;
 }
 
-static void run(uint32_t arity, uint32_t range, uint32_t steps) {
+static void run(uint32_t arity, uint32_t range, uint32_t steps, bool dated) {
     CettaTupleTable table;
     assert(cetta_tuple_table_init(&table, arity));
-    Plain plain = {.arity = arity};
+    if (dated)
+        cetta_tuple_table_date(&table);
+    Plain plain = {.arity = arity, .dated = dated};
     Held held = {.ok = true};
-    CettaDenseId t[CETTA_TUPLE_MAX_ARITY], fixed[CETTA_TUPLE_MAX_ARITY];
+    CettaDenseId t[CETTA_TUPLE_MAX_ARITY + 1u], fixed[CETTA_TUPLE_MAX_ARITY];
+    /* The first half of the dates in order, then any. */
     for (uint32_t step = 0; step < steps; step++) {
         for (uint32_t c = 0; c < arity; c++)
             t[c] = 1000u + rnd() % range;
+        t[arity] = step < steps / 2u ? step + 1u : rnd() % steps;
         uint32_t op = rnd() % 10u;
         if (op < 5) {
             bool oom = false;
@@ -188,17 +234,20 @@ static void run(uint32_t arity, uint32_t range, uint32_t steps) {
             assert(check.ok && check.seen == expected);
             assert(cetta_tuple_table_count(&table, fixed) == expected);
             check_held(&table, &plain, &held);
+            if (dated)
+                check_dates(&table, &plain);
         }
     }
     check_held(&table, &plain, &held);
-    printf("arity %u, ids %u, %u steps: %zu tuples held, %llu bytes; sides kept:",
-           arity, range, steps, plain.len,
+    printf("arity %u, ids %u, %u steps%s: %zu tuples held, %llu bytes; sides kept:",
+           arity, range, steps, dated ? ", dated" : "", plain.len,
            (unsigned long long)cetta_tuple_table_bytes(&table));
     for (uint32_t c = 0; c < arity; c++)
         printf(" %d", table.side_kept[c]);
     printf("\n");
     cetta_tuple_table_free(&table);
     free(plain.items);
+    free(plain.dates);
     free(held.held);
 }
 
@@ -253,6 +302,7 @@ static void drain(uint32_t arity, uint32_t fill, uint32_t keep) {
            (unsigned long long)left);
     cetta_tuple_table_free(&table);
     free(plain.items);
+    free(plain.dates);
     free(held.held);
 }
 
@@ -287,6 +337,7 @@ static void churn(uint32_t arity, uint32_t rounds) {
            arity, rounds, plain.len, most);
     cetta_tuple_table_free(&table);
     free(plain.items);
+    free(plain.dates);
     free(held.held);
 }
 
@@ -337,9 +388,11 @@ int main(void) {
     assert(!cetta_tuple_table_init(&bad, 0u));
     assert(!cetta_tuple_table_init(&bad, CETTA_TUPLE_MAX_ARITY + 1u));
     for (uint32_t arity = 1; arity <= CETTA_TUPLE_MAX_ARITY; arity++) {
-        run(arity, 8u, 6000u);
-        run(arity, 64u, 6000u);
-        run(arity, 512u, 6000u);
+        run(arity, 8u, 6000u, false);
+        run(arity, 64u, 6000u, false);
+        run(arity, 512u, 6000u, false);
+        run(arity, 8u, 2000u, true);
+        run(arity, 512u, 2000u, true);
         drain(arity, 6000u, 20u);
         churn(arity, 20000u);
     }

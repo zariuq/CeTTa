@@ -25,6 +25,41 @@ remain in effect, as with separately written imports. Repeating an import
 does not replay its module in the same space. Importing it into another space
 installs its definitions there as well.
 
+With several threads (--num-threads) branches load files side by side. The same
+file is loaded into the same space once: another branch that imports it waits
+until it is loaded, or, where a transaction that has acted outside has loaded it,
+until that is decided. Where each would wait for the other, one goes on and finds
+the other's file as far as it is loaded; import-as!, which names a whole module,
+raises ModuleImportCycle there. The rest of the program goes on meanwhile and
+sees the rows as they come, under a new name from the first one on. A file that
+is imported in a transaction appears to it at one moment. git-import! holds up
+the other branches until it has fetched and built.
+
+A file that fails takes back what it has written itself; a file that it has
+loaded whole is loaded, and stays. What it takes back are its rows and functions,
+what its forms have added or removed in the space where it was being loaded, the
+prefixes that they have given there, and the rules that they have left waiting
+there. What it has written elsewhere stays, and so does what others have written
+there meanwhile; until it fails they see its rows. So a set or a map is as if the
+file had done nothing, but for those that it has loaded. In a bag the file takes
+away as many copies of a row as it has brought, and brings back those it took.
+For an ordinary bag the first removal saves the order. A failed load restores
+that order among the surviving rows, including equations, before later arrivals.
+This also applies when the file puts back a row it removed. A queue, stack or
+map saves the order at the start of the load.
+
+When two loads remove distinct jobs from an ordinary bag and both fail, the
+jobs return in their original order whichever load fails first. The order
+guarantee does not cover overlapping edits of equal copies, the relative
+order of later additions, or bags with per-copy type evidence.
+What is done in a transaction counts as it would without one. If a change cannot
+be taken back, the error of the import says so (ImportUndoIncomplete).
+
+An imported row has the same effect on tables as add-atom. In the default
+profile an ordinary table keeps its answers across data writes. An incremental
+table follows the sources it reads, as described below. An imported definition
+can change the answers of calls that depend on it.
+
 Public term hashes
 ------------------
 
@@ -122,13 +157,14 @@ rounds needed to complete a recursive component. Reading the completed
 table does not perform those effects again. Put effects that belong to
 each caller outside the tabled function.
 
-Ordinary PeTTa keeps completed tables across data writes. Extended
-recomputes after a later data write, conservatively including changes
-to other spaces. An entered call retains its alternatives. A table's
-own writes during evaluation do not immediately evict the result it
-publishes. Both profiles invalidate answers after changes to the rules
-they use. An independent definition or table declaration can leave a
-local calculation intact when the relevant names are known. Where the
+By default a completed ordinary table keeps its answers across data
+writes. Extended recomputes after a later data write, conservatively
+including changes to other spaces. An entered call retains its alternatives.
+An ordinary table publishes after its own effects, so those writes do
+not immediately evict its result. Both profiles invalidate answers after
+changes to the rules they use. An independent definition or table
+declaration can leave a local calculation intact when the relevant
+names are known. Where the
 dependencies are uncertain, a program change still invalidates the table.
 Automatic reuse of work between rounds requires separate evidence that
 the computation has no effects.
@@ -139,6 +175,34 @@ texts can contribute to one multifile relation. A Prolog table declaration
 such as :- table route/3. applies to a PeTTa function with two inputs.
 The last argument is the result. A table declared in another Prolog
 module does not affect a local function of the same name.
+
+To follow data changes, declare both the function and the dynamic
+predicate for the rows it reads. The predicate of a named space takes
+one argument per field, including the first field.
+
+    !(import! &self (library lib_tabling))
+    !(injectPrologCode ":- dynamic '&updates'/3 as incremental.")
+    !(injectPrologCode ":- table update_read/2 as incremental.")
+    (= (update_read $key) (match &updates (item $key $v) $v))
+
+In the default profile adding (item a c) to &updates makes the next
+(update_read a) recompute, even if the earlier match found nothing.
+The call (update_read z) keeps its answers. An incremental caller
+inherits these reads even when it uses a previously completed table.
+Either declaration can come first. An ordinary table over incremental
+data and an incremental table over ordinary data both keep their
+completed answers across writes to that data.
+
+To clear ordinary tables explicitly, use a Prolog goal such as
+
+    !(progn (translatePredicate (abolish_table_subgoals
+              (Predicate (quote (saved a $result))))) True)
+
+This clears the saved call for a. A variable in place of a selects
+all inputs of that arity. Other functions keep their answers. With
+lib_import loaded, (callPredicate abolish_all_tables) clears all
+tables in the current evaluation space. Both forms preserve memoized
+entries. See tests/petta/table_invalidation.metta.
 
 Read scopes
 -----------

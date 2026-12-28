@@ -31,6 +31,11 @@
  * in order (RelationNumberingCost).  Trimming also halves the tuples' room
  * while three quarters of it stand empty (ShrinkingTableCost).  Ids are
  * CettaDenseId, and CETTA_DENSE_ANY leaves a column free.
+ *
+ * A dated table keeps one more number with each tuple, its date, which says
+ * for a caller when the tuple came.  An add takes it and a visit shows it
+ * after the tuple's columns; it is no part of the tuple, and an add of one
+ * that is held leaves its date.
  */
 
 enum { CETTA_TUPLE_MAX_ARITY = 8 };
@@ -64,6 +69,9 @@ typedef struct {
     /* The tuples, arity numbers each, in no order. */
     uint32_t *tuples;
     uint32_t count, tuple_cap;
+    /* A dated table's: the date of each tuple. */
+    bool dated;
+    uint64_t *dates;
     /* Open-addressed tuple positions plus one, with eight bits of each
      * tuple's hash beside them. */
     uint32_t *hash;
@@ -79,6 +87,8 @@ typedef struct {
 /* An empty table of ARITY columns, 1 <= ARITY <= CETTA_TUPLE_MAX_ARITY;
  * false for any other arity. */
 bool cetta_tuple_table_init(CettaTupleTable *table, uint32_t arity);
+/* The empty TABLE is a dated one from now on. */
+void cetta_tuple_table_date(CettaTupleTable *table);
 void cetta_tuple_table_free(CettaTupleTable *table);
 
 /* Add TUPLE: true when it was absent and is now held, false when it was
@@ -111,6 +121,10 @@ static inline uint64_t cetta_tuple_table_tuples(const CettaTupleTable *table) {
 typedef bool (*CettaTupleVisit)(void *context, const CettaDenseId *tuple);
 bool cetta_tuple_table_each(CettaTupleTable *table, const CettaDenseId *fixed,
                             CettaTupleVisit visit, void *context);
+/* Visit the tuples of a dated TABLE, that of the earliest date first.  False
+ * when a visit stops the walk, or, before any visit, when memory runs out. */
+bool cetta_tuple_table_each_by_date(const CettaTupleTable *table,
+                                    CettaTupleVisit visit, void *context);
 /* The tuples cetta_tuple_table_each would visit, counted. */
 uint64_t cetta_tuple_table_count(CettaTupleTable *table,
                                  const CettaDenseId *fixed);

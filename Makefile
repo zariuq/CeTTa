@@ -5660,6 +5660,18 @@ SUITE_CORRECTNESS_GATES += test-transaction-steps
 test-transaction-steps: $(BIN)
 	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_steps.py $(CETTA_SCRIPT_BIN)
 
+# Files that branches load while others work.
+.PHONY: test-loads-beside-branches
+SUITE_CORRECTNESS_GATES += test-loads-beside-branches
+test-loads-beside-branches: $(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_loads.py $(CETTA_SCRIPT_BIN)
+
+# What a file that fails takes back, whatever others have written there meanwhile.
+.PHONY: test-files-that-fail
+SUITE_CORRECTNESS_GATES += test-files-that-fail
+test-files-that-fail: $(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_failed_files.py $(CETTA_SCRIPT_BIN)
+
 # A transaction that lays its changes over a space answers as one that copies it
 # (CETTA_TRANSACTION_COPY_REFERENCE=1), and costs no more when the space is long.
 .PHONY: test-transaction-layers
@@ -6063,6 +6075,40 @@ test-exact-index-spelled-rows: $(BIN) tests/exact_index_spelled_rows.metta tests
 		exit 1; \
 	fi; \
 	echo 'PASS: exact-membership index finds rows holding run-time spellings by content'
+
+# A name that text brings at run time need not be in the symbol table: with
+# managed symbols it stays text until something gives it a number.  A program
+# does not see the difference: each of these answers as it would with its
+# names written in the file, in both profiles, on one thread and on four, and
+# with transactions that copy the spaces they write.
+NEW_NAME_STEMS = new_name_in_lambda new_name_of_function new_name_in_rows
+NEW_NAME_EXTENDED_STEMS = new_name_of_function_kinds libpl_partial_list_round_trip
+.PHONY: test-names-made-at-run-time
+SUITE_CORRECTNESS_GATES += test-names-made-at-run-time
+test-names-made-at-run-time: $(BIN) $(foreach stem,$(NEW_NAME_STEMS) $(NEW_NAME_EXTENDED_STEMS),tests/petta/$(stem).metta tests/petta/$(stem).expected)
+	@set -eu; \
+	try() { \
+		stem=$$1; shift; \
+		expected=$$(cat tests/petta/$$stem.expected); \
+		for threads in 1 4; do \
+		for way in "" CETTA_TRANSACTION_COPY_REFERENCE=1; do \
+			actual=$$(env $$way $(CETTA_BIN_INVOKE) --lang petta "$$@" \
+				--num-threads $$threads tests/petta/$$stem.metta 2>&1) || \
+				actual="$$actual (status $$?)"; \
+			if [ "$$actual" != "$$expected" ]; then \
+				echo "FAIL: $$stem $$* ($$threads threads, $$way)"; \
+				diff -u tests/petta/$$stem.expected <(printf '%s\n' "$$actual"); \
+				exit 1; \
+			fi; \
+		done; done; \
+	}; \
+	for stem in $(NEW_NAME_STEMS); do \
+		try $$stem; try $$stem --profile extended; \
+	done; \
+	for stem in $(NEW_NAME_EXTENDED_STEMS); do \
+		try $$stem --profile extended; \
+	done; \
+	echo 'PASS: names made at run time do as names written in the file'
 
 # An empty space is its header; its index arrays allocate with a first row.
 SPACE_EMPTY_FOOTPRINT_TEST_BIN = runtime/test_space_empty_footprint-$(BUILD_OBJ_TAG)
@@ -21635,6 +21681,7 @@ NORMAL_TEST_TARGETS := \
 
 NORMAL_TEST_TARGETS += test-outcome-kernel
 NORMAL_TEST_TARGETS += test-import-errors
+NORMAL_TEST_TARGETS += test-import-fails
 NORMAL_TEST_TARGETS += test-native-sha256
 .PHONY: test test-test-target-scope
 test: $(NORMAL_TEST_TARGETS)
@@ -29969,7 +30016,14 @@ test-petta-translation-time-callability: $(BIN)
 	@echo "PASS: PeTTa source occurrences call equations installed after translation"
 
 .PHONY: test-petta-tabled-shared-and-runtime
-test-petta-tabled-shared-and-runtime: $(BIN)
+test-petta-tabled-shared-and-runtime: $(BIN) tests/petta/table_invalidation.metta \
+		tests/petta/table_invalidation.expected
+	@set -eu; \
+	for reference in "" 1; do \
+		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) --lang petta \
+			tests/petta/table_invalidation.metta >runtime/test-petta-table-invalidation.out 2>&1; \
+		diff -u tests/petta/table_invalidation.expected runtime/test-petta-table-invalidation.out; \
+	done
 	@set -eu; \
 	for case in tabled_shared_variable_calls tabled_runtime_mutual_recursion \
 			tabled_component_reaches_below tabled_space_that_ends tabled_state_changes tabled_collections tabled_definitions tabled_fragments; do \
@@ -33854,6 +33908,15 @@ test-transform-questions: $(BIN) tests/support/check_transform_questions.py
 SUITE_CORRECTNESS_GATES += test-transform-questions
 test-petta-transform test-transform-he: test-transform-questions
 
+.PHONY: test-transform-values
+# What a variable holds stays a value in the code of a PeTTa transform, as in a function's
+# body: the transform is its code, now and later.
+test-transform-values: $(BIN) tests/support/check_transform_values.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_transform_values.py ./$(BIN)
+
+SUITE_CORRECTNESS_GATES += test-transform-values
+test-petta-transform: test-transform-values
+
 .PHONY: test-space-readers-differential
 # A reader left on a space's atoms by a removal answers as a reader given its
 # own copy of them (CETTA_SPACE_READERS_REFERENCE=1).
@@ -34155,9 +34218,16 @@ SUITE_CORRECTNESS_GATES += test-relation-shrink
 # relations (CETTA_SPACE_DENSE).
 .PHONY: test-relation-answers
 test-relation-answers: $(BIN) tests/support/check_relation_answers.py
-	@$(CETTA_SCRIPT_RUN_ENV) python3 -B tests/support/check_relation_answers.py ./$(BIN)
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) -B tests/support/check_relation_answers.py $(CETTA_SCRIPT_BIN)
 
 SUITE_CORRECTNESS_GATES += test-relation-answers
+
+# A take in PeTTa finds the atom that has been there longest, whichever index or relation
+# finds it: random programs beside a plain list.
+.PHONY: test-take-order
+SUITE_CORRECTNESS_GATES += test-take-order
+test-take-order: $(BIN) tests/support/check_take_order.py
+	@$(CETTA_SCRIPT_RUN_ENV) $(PYTHON) tests/support/check_take_order.py $(CETTA_SCRIPT_BIN)
 
 .PHONY: test-trie-window-scaling
 # Lookups keyed past the match trie's window (wide atoms keyed in their last
@@ -36248,6 +36318,8 @@ test-petta-semantics: test-petta-transform-held-values
 # imported directly.
 test-petta-transform-held-values: $(BIN) tests/petta/transform_held_values.metta \
 		tests/petta/transform_held_values.expected \
+		tests/petta/transform_parameters.metta \
+		tests/petta/transform_parameters.expected \
 		tests/petta/transform_code_contexts.metta \
 		tests/petta/transform_code_contexts.expected \
 		tests/petta/transform_take_after_settle.metta \
@@ -36264,7 +36336,7 @@ test-petta-transform-held-values: $(BIN) tests/petta/transform_held_values.metta
 		for profile in stable extended; do \
 			if [ $$profile = extended ]; then flag="--profile extended"; else flag=; fi; \
 			for fixture in transform_held_values transform_take_after_settle \
-					transform_in_transaction transform_code_contexts; do \
+					transform_in_transaction transform_code_contexts transform_parameters; do \
 				CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) --lang petta $$flag \
 					tests/petta/$$fixture.metta > runtime/$$fixture.out 2>&1; \
 				CETTA_OPEN_EQUATIONS_REFERENCE=$$reference python3 tests/support/compare_answers.py \
@@ -38182,6 +38254,42 @@ test-import-errors: $(BIN) tests/petta/import_errors.metta tests/petta/import_er
 	fi; \
 	echo "PASS: a PeTTa import or include raises its module's error, loads past returned Error values and answers true"
 
+.PHONY: test-import-fails
+test-import-fails: $(BIN) $(wildcard tests/petta/import_fails*.metta tests/petta/import_fails*.expected tests/petta/import_fails/*.metta \
+		tests/petta/import_tables* \
+		tests/he/import_fails*.metta tests/he/import_fails*.expected tests/he/import_fails/*.metta)
+	@set -eu; \
+	for run in "import_fails --profile petta@1.1.c" "import_fails --profile ai" "import_fails_text --profile petta@1.1.c" \
+			"import_fails_text --profile ai" "import_fails_kinds --profile extended" "import_fails_kinds --profile ai" \
+			"import_tables --profile petta@1.1.c" "import_tables --profile extended" \
+			"import_fails_order --profile extended" "import_fails_order --profile ai" \
+			"import_fails_arities --profile petta@1.1.c" "import_fails_arities --profile ai" \
+			"import_fails_arity_linked --profile extended --petta-linked-import" \
+			"import_fails_steps --profile petta@1.1.c" "import_fails_steps --profile ai"; do \
+		set -- $$run; fixture=$$1; expected=tests/petta/$$1.expected; shift; \
+		[ ! -f tests/petta/$$fixture.$$2.expected ] || expected=tests/petta/$$fixture.$$2.expected; \
+		for threads in 1 4; do \
+			actual=$$($(CETTA_BIN_INVOKE) --lang petta "$$@" --num-threads $$threads --no-results tests/petta/$$fixture.metta 2>&1); \
+			if [ "$$actual" != "$$(cat $$expected)" ]; then \
+				echo "FAIL: a file that fails ($$run, $$threads threads)"; \
+				diff $$expected <(printf '%s\n' "$$actual") | head -20; \
+				exit 1; \
+			fi; \
+		done; \
+	done; \
+	for profile in petta@1.1.c extended ai; do \
+		for steps in 0 1; do \
+			actual=$$(CETTA_TRANSACTION_STEPS=$$steps $(CETTA_BIN_INVOKE) --lang petta --profile $$profile \
+				--no-results tests/petta/import_fails_arity_steps.metta 2>&1); \
+			diff -u tests/petta/import_fails_arity_steps.expected <(printf '%s\n' "$$actual"); \
+		done; \
+	done; \
+	for run in "he import_fails" "extended import_fails" "ai import_fails" "he-compat import_fails.compat" "he-dtt import_fails.compat"; do \
+		set -- $$run; \
+		$(CETTA_BIN_INVOKE) --lang he --profile $$1 --no-results tests/he/import_fails.metta | diff -u tests/he/$$2.expected -; \
+	done; \
+	echo "PASS: a file that fails takes back what it has written itself, and what it has loaded whole stays"
+
 .PHONY: test-import-as
 test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expected tests/petta/import_as.he.expected tests/petta/import_as_lib.metta tests/petta/import_as_ns_lib.metta tests/petta/import_as_state_lib.metta tests/petta/import_as_view_writes.metta tests/petta/import_as_view_writes.expected \
 		tests/petta/import_as_collisions.metta tests/petta/import_as_collisions.expected \
@@ -38189,7 +38297,8 @@ test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expecte
 		tests/petta/import_as_add_atoms_source_shape.metta \
 		tests/petta/import_as_add_atoms_source_shape.expected \
 		tests/petta/import_as_add_atoms_source_shape.he.expected \
-		tests/petta/import_as_collision_load.metta
+		tests/petta/import_as_collision_load.metta \
+		tests/petta/import_as_failed.metta tests/petta/import_as_failed.expected tests/petta/import_as_failed_lib.metta
 	@set -eu; \
 	for route in tier machine generic; do \
 		case $$route in \
@@ -38198,7 +38307,7 @@ test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expecte
 			generic) machine=0; reference=;; \
 		esac; \
 		for profile in "" "--profile extended"; do \
-			for fixture in import_as import_as_view_writes import_as_collisions import_as_add_atoms_source_shape; do \
+			for fixture in import_as import_as_view_writes import_as_collisions import_as_failed import_as_add_atoms_source_shape; do \
 				actual=$$(CETTA_PETTA_SEARCH_MACHINE=$$machine \
 					CETTA_OPEN_EQUATIONS_REFERENCE=$$reference \
 					$(CETTA_BIN_INVOKE) --lang petta $$profile tests/petta/$$fixture.metta 2>&1); \
@@ -40637,6 +40746,23 @@ test-equation-admission: $(BIN) benchmarks/inference_cost_axes/check_equation_ad
 test-he-shared-execution test-petta-search-machine: test-call-specialization
 test-call-specialization: $(BIN) tests/support/check_call_specialization.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_call_specialization.py ./$(BIN)
+
+.PHONY: test-data-beside-functions
+# What a variable holds stays a value where code uses it: examples, which the reference PeTTa
+# answers alike, and random programs of functions that are handed a function and a value.
+test-data-beside-functions: $(BIN) tests/support/check_data_beside_functions.py \
+		tests/petta/held_values.metta tests/petta/held_values.expected
+	@set -eu; for profile in "" "--profile extended"; do \
+		$(CETTA_BIN_INVOKE) --lang petta $$profile tests/petta/held_values.metta \
+			> runtime/held_values.out 2>&1; \
+		python3 tests/support/compare_answers.py --lang petta \
+			--program tests/petta/held_values.metta --expected tests/petta/held_values.expected \
+			--actual runtime/held_values.out --cetta $(CETTA_BIN_INVOKE) --lang petta $$profile; \
+	done
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_data_beside_functions.py ./$(BIN)
+
+SUITE_CORRECTNESS_GATES += test-data-beside-functions
+test-petta-search-machine: test-data-beside-functions
 
 SUITE_CORRECTNESS_GATES += test-closure-benchmarks
 test-closure-benchmarks: $(BIN)

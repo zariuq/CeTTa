@@ -161,5 +161,5 @@ with tempfile.TemporaryDirectory(prefix='cetta-control-') as temp:
                 assert proc.returncode==0,(proc.returncode,out,err)
                 worker.close(); control.close()
         assert not bot.errors,bot.errors
-        if mode=='h2': assert bot.negotiated and set(bot.negotiated)=={'h2'}
+        if tls: assert set(bot.negotiated.values()) == {'http/1.1', bot.protocol}, bot.negotiated
         print(mode+': independent operator status, exact hold release, receipt recovery and no-send-retry passed',flush=True)

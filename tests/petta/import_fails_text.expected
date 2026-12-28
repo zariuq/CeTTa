@@ -1,0 +1,8 @@
+(text (true))
+(in the file (0 1 7 8 9) 7)
+(run fails)
+(after (0) ((seven)))
+(text (true))
+(in the file (0 1 7 8 9) 7)
+(in a branch (fails 2))
+(after (0) ((seven)))

@@ -1,0 +1,51 @@
+; An interest in an answer can wake a rule. The answer remains its owner's.
+!(import! &self waiting)
+!(import! &self io)
+!(bind! &inbox (new-space))
+
+; In completion order, once per id. The snapshot outlives one of the answers.
+!(let* (((io:pending $other) (io:submit (timer:after 0)))
+        ((io:pending $a) (io:submit (timer:after 0)))
+        ($_ (io:wait-ready $a 10000))
+        ((io:pending $b) (io:submit (timer:after 0)))
+        ($_ (io:wait-ready $b 10000))
+        ((io:pending $w) (io:submit (io:when-ready (io:ids $b $a $b) 0)))
+        ($_ (io:wait-ready $w 10000))
+        ((io:event $a (timer:fired 0)) (io:poll $a))
+        ((io:event $w (io:ready ($a $b))) (io:poll $w))
+        ((io:event $b (timer:fired 0)) (io:poll $b))
+        ((io:event $other (timer:fired 0)) (io:poll))
+        ((io:unknown $w) (io:poll $w)))
+   (println! snapshot))
+
+; Cancelling an interest, or reaching its deadline, leaves the request alone.
+!(let* (((io:pending $a) (io:submit (timer:after 60000)))
+        ((io:pending $w) (io:submit (io:when-ready (io:ids $a) 60000) &inbox))
+        ($_ (io:cancel $w &inbox))
+        ((io:unknown $w) (io:poll $w))
+        ((io:pending $t) (io:submit (io:when-ready (io:ids $a) 2)))
+        ((io:event $t (io:idle)) (io:wait $t 10000))
+        ((io:idle) (io:poll $a))
+        ($_ (io:cancel $a)))
+   (println! independent))
+
+; An empty set and an unknown id both keep the deadline. Interests can be nested.
+!(let* (((io:pending $t) (io:submit (io:when-ready (io:ids) 0)))
+        ((io:pending $w) (io:submit (io:when-ready (io:ids $t) 10000)))
+        ((io:pending $x) (io:submit (io:when-ready (io:ids $w) 10000)))
+        ((io:event $x (io:ready ($w))) (io:wait $x 10000))
+        ((io:event $w (io:ready ($t))) (io:poll $w))
+        ((io:event $t (io:idle)) (io:poll $t))
+        ((io:pending $y) (io:submit (io:when-ready (io:ids $t 1000000) 0)))
+        ((io:event $y (io:idle)) (io:wait $y 10000)))
+   (println! nested))
+
+; Nothing polls while this rule is asleep. The unselected completion stays queued.
+!(let* (((io:pending $a) (io:submit (timer:after 30)))
+        ((io:pending $other) (io:submit (timer:after 0)))
+        ((io:pending $watch) (io:submit (io:when-ready (io:ids $a) 10000) &inbox)))
+   (await (transform &inbox (take (io:event $watch (io:ready ($a))))
+           (let* (((io:event $a (timer:fired 30)) (io:poll $a))
+                  ((io:event $other (timer:fired 0)) (io:poll $other))
+                  ((io:idle) (io:poll)))
+             (println! resumed)))))

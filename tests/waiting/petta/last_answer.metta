@@ -11,11 +11,11 @@
      (println! ($label made $out left $left rules (size-atom $rules)))))
 (= (put $atoms) (let $a (collapse (let $x (superpose $atoms) (add-atom &q $x))) ()))
 (= (odd $n) (if (== (% $n 2) 1) (odd-one $n) (superpose ())))
-(= (take-one) (await (transform &q (take (n $x)) (took $x))))
-(= (take-parts) (await (transform &q (take (n $x)) (, (left $x) (right $x)))))
+(= (take-one) (choose (transform &q (take (n $x)) (took $x))))
+(= (take-parts) (choose (transform &q (take (n $x)) (, (left $x) (right $x)))))
 
-; one answer is enough
-!(put ((n 1) (n 2)))
+; one answer is enough, and no more is taken for it
+!(put ((n 1) (n 2) (n 3) (n 4)))
 !(println! (once-of-one (collapse (once (take-one)))))
 !(println! (once-of-two (collapse (once (take-parts)))))
 !(println! (once-around (collapse (once (let $i (superpose (1 2)) (let $r (take-one) (odd $i)))))))
@@ -29,10 +29,10 @@
 !(println! (not-undone (collapse (let $r (take-one) (superpose ())))))
 !(show not-undone)
 !(put ((n 2)))
-!(println! (undone-one (collapse (transaction (let $r (await (transform &q (take (n $x)) $x)) (odd $r))))))
+!(println! (undone-one (collapse (transaction (let $r (choose (transform &q (take (n $x)) $x)) (odd $r))))))
 !(show undone-one)
 !(put ((n 3)))
-!(println! (second-stands (collapse (transaction (let $r (await (transform &q (take (n $x)) (, 2 $x))) (odd $r))))))
+!(println! (second-stands (collapse (transaction (let $r (choose (transform &q (take (n $x)) (, 2 $x))) (odd $r))))))
 !(show second-stands)
 !(put ((n 1)))
 !(println! (inner (collapse (transaction (progn (add-atom &out before) (let $r (once (transaction (take-one))) (got $r)))))))

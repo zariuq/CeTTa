@@ -1,0 +1,47 @@
+(inside (2))
+2
+(3)
+true
+(2)
+((2 3 4))
+true
+(answer)
+true
+((seven ()))
+true
+(2)
+true
+true
+((one 1) (two 1))
+true
+((two 1))
+true
+((twice 1))
+true
+((three 1))
+true
+(landed)
+true
+true
+true
+(((got (inner 1)) (inner 1) (got (inner 1))))
+(((got (inner 2)) (inner 2) (got (inner 2))))
+(((got (inner 3)) (inner 3) (got (inner 3))))
+true
+(((got 2) 2 (got 2)))
+true
+true
+((given (+ 1 2)))
+true
+((given 3))
+true
+((given (+ 1 2)))
+true
+true
+((2 (tea)))
+2
+(3)
+((undone 1))
+((2) ((elsewhere 1)))
+(((a 1)) ((b 1)) ((c 1)) ((d 1)))
+(((a 2) (b 2) (c 2) (d 2)))

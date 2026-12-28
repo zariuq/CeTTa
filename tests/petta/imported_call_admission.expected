@@ -1,0 +1,62 @@
+true
+(TooMany ((Error (domain_error (function_input_arities delete (2)) 3) none)))
+(Cold ((partial delete ((progn (println! unexpected) (+ 1 2))))))
+(Held ((partial delete ((+ 1 2)))))
+(Loaded ((+ 2)))
+(Warm ((partial delete ((progn (println! unexpected) (+ 1 2))))))
+true
+(TooManyRows ((Error (domain_error (function_input_arities nth0 (2 3)) 4) none)))
+(ColdInput ())
+(Read (10))
+(WarmInput ())
+(OtherArity ((10 30)))
+true
+(Open ((partial named_no_predicate (x))))
+true
+(Defined (11))
+(Excess ((Error (domain_error (function_input_arities named_by_equation (1)) 2) none)))
+true
+(Before (libpl_opaque_head (marker)))
+(Unknown ((libpl_opaque_head 3)))
+true
+true
+true
+true
+true
+true
+true
+true
+(Good (42))
+(Bad ())
+(Input ())
+(Zero ())
+(Dynamic ())
+(Captured ())
+(Complete ((2 3)))
+(Nested ())
+(Computed ((3 4)))
+(Held ((4 ())))
+(HeldByName ((4 ())))
+(Early ())
+(Later ())
+(Numeric (7 "kept"))
+(Ran (seen))
+(Calls 1)
+(Text ((term)))
+(Several (7 "kept" (term) 7 "kept"))
+(Total 5)
+(Fallback ((one (z))))
+(Unary ((one "a")))
+(UnaryBad ())
+(Long ((three 3 "a" (+ 3 4))))
+(Over ((Error (domain_error (function_input_arities libpl_slots (1 3)) 4) none)))
+(Parameter ((three 3 "a" (+ 3 4))))
+(InBody ((three 3 "a" (+ 3 4))))
+(ThroughForm ((three 3 "a" (+ 3 4))))
+(ThroughValue ((three 3 "a" (+ 3 4))))
+(BadPrefix ())
+(Shared ((three "pair" 3 4) (three "pair" 3 5)))
+(Prefix (accepted))
+(Longer ((7 3)))
+(Shorter ())
+(Final ((7 3)))

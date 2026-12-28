@@ -298,6 +298,7 @@ Space *space_waiting_list(Space *s, TermUniverse *universe) {
     struct WaitingList *rules = waiting_alloc(1u, sizeof(*rules));
     *rules = (struct WaitingList){.list = list, .home = s, .line = line_of(universe)};
     list->rules = rules;
+    list->waits = true;
     {
         LINE_SECTION(line, rules->line);
         rules->anew = rule_new(list, CETTA_ATOM_ID_NONE);

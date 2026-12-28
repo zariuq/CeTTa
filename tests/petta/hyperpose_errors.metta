@@ -25,3 +25,15 @@
 !(catch (once (hyperpose ((one-then-raise) (one-then-raise)))))
 !(once (hyperpose ((one-then-loop))))
 !(once (hyperpose ((one-then-loop) (loop 0))))
+
+; A form that runs as another is written is a branch like any other: its
+; error ends the group too, after the answers given before it.
+!(collapse (catch (hyperpose ((progn zero (two-then-raise))))))
+!(catch (collapse (hyperpose ((progn one (get-state no-such-state)) three))))
+!(catch (collapse (hyperpose ((prog1 (get-state no-such-state) one) three))))
+!(catch (collapse (hyperpose ((progn one (progn two (get-state no-such-state))) three))))
+!(catch (collapse (hyperpose ((append (1) (get-state no-such-state)) three))))
+!(catch (collapse (hyperpose ((cons 1 (get-state no-such-state)) three))))
+!(catch (collapse (hyperpose ((call (get-state no-such-state)) three))))
+!(catch (collapse (hyperpose ((unique (get-state no-such-state)) three))))
+!(catch (collapse (hyperpose ((alpha-unique (get-state no-such-state)) three))))

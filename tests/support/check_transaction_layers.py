@@ -331,6 +331,20 @@ def check_added(binary, directory):
     return True
 
 
+def check_renewals(binary):
+    """Ordinary reads remember each job, even when a commit preserves the count."""
+    base = os.path.join(ROOT, "tests", "waiting", "petta", "renewals")
+    with open(base + ".expected") as source:
+        expected = source.read()
+    for copies, env in [(True, {}), (False, {})] + [
+            (False, {"CETTA_LAYER_DETOURS": str(limit)}) for limit in range(8)]:
+        code, output = run(binary, base + ".metta", {"env": env}, copies)
+        if code or output != expected:
+            print("FAIL: renewals with copies=%s, %s: exit %d\n%s" % (copies, env, code, output))
+            return False
+    return True
+
+
 def check_midway(binary, directory):
     """A layer may go over to a copy at any moment, also between those two."""
     path = os.path.join(directory, "moved.metta")
@@ -343,6 +357,48 @@ def check_midway(binary, directory):
                 detours, code, output.strip()[:300]))
             return False
     return True
+
+
+# A version of a space that was noted before a transaction, or within it, is that of no
+# other content, whatever it lays over the space.
+VERSIONS = """!(let* (($s (new-space)) ($_1 (add-atom $s (a 1)))
+        ($before (_minimal-space-revision $s))
+        ($within (transaction (let* (($_2 (add-atom $s (a 2)))
+                                     ($version (_minimal-space-revision $s))
+                                     ($_3 (add-atom $s (a 3)))) $version)))
+        ($after (_minimal-space-revision $s)))
+   (println! (the-same (== $before $within) (== $within $after) (== $before $after))))
+"""
+
+# A library that goes through the rows by itself finds them, also those of a space that
+# stands within what it is given.
+WITHIN = """!(import! &self (library postings))
+!(let* (($s (new-space)) ($_1 (add-atom $s (Block ("a") 1 2))) ($_2 (add-atom $s (Other x))))
+   (transaction
+     (let* (($_3 (remove-atom $s (Other x))) ($_4 (add-atom $s (Block ("b") 2 3)))
+            ($blocks (postings:prepare-space-blocks-attempt $s
+                       (Postings:BlockLayout Block 4 1 2 3 ("base") (Overlay)))))
+       (println! (case $blocks (((NativeHandle $kind $id) (found (postings:inspect-table $blocks)))
+                                ($other (found $other))))))))
+"""
+
+
+def check_spaces(binary, directory):
+    """What the random programs do not ask: versions, and spaces that libraries read."""
+    path = os.path.join(directory, "spaces.metta")
+    right = True
+    for program, answer in (
+            (VERSIONS, "(the-same false false false)"),
+            (WITHIN, '(found (("base" ((1 (2)) (2 (3)))) ("a" ((1 (2)))) ("b" ((2 (3))))))')):
+        with open(path, "w") as out:
+            out.write(program)
+        for copies in (False, True):
+            code, output = run(binary, path, {}, copies)
+            if code or output.strip() != answer:
+                print("FAIL: %s: exit %d, %s in place of %s" % (
+                    "copied" if copies else "laid over", code, output.strip()[:300], answer))
+                right = False
+    return right
 
 
 COST = """!(bind! &s (new-space))
@@ -378,6 +434,17 @@ DEEPENED = """!(bind! &s (new-space))
 !(println! (left (length (collapse (match &s $x $x)))))
 """
 
+# There are faster ways to join and to count, but none of them for a layer.
+JOINED = """!(bind! &s (new-space))
+(= (fill $n) (if (== $n 0) done
+  (let* (($m (% $n 100)) ($_1 (add-atom &s (p $n $m))) ($_2 (add-atom &s (q $m $n))))
+    (fill (- $n 1)))))
+(= (ask $n $sum) (if (== $n 0) $sum
+  (let $c (size-atom (collapse (match &s (, (p $x 7) (q 7 $y)) $x))) (ask (- $n 1) (+ $sum $c)))))
+!(fill 5000)
+!(println! (joined (transaction (let $_ (add-atom &s (other 1)) (ask 2000 0)))))
+"""
+
 
 def seconds(binary, path, program, copies, answer):
     """The processor time of PROGRAM, which must say ANSWER; None where it does not."""
@@ -396,7 +463,9 @@ def check_cost(binary, directory):
     """The processor time that 400 transactions add to a program with 60,000 rows."""
     path = os.path.join(directory, "cost.metta")
     for does, program, answer in (("takes 12,000 rows away", EMPTIED, "(left 0)"),
-                                  ("works through 16,000 rows", DEEPENED, "(left 201)")):
+                                  ("works through 16,000 rows", DEEPENED, "(left 201)"),
+                                  ("joins 5,000 rows 2,000 times", JOINED,
+                                   "(joined 5000000)")):
         laid, copied = (seconds(binary, path, program, copies, answer)
                         for copies in (False, True))
         if laid is None or copied is None:
@@ -429,6 +498,8 @@ def main():
         if not check_added(binary, directory):
             return 1
         spent, midway = check_cost(binary, directory), check_midway(binary, directory)
+        midway = check_spaces(binary, directory) and midway
+        midway = check_renewals(binary) and midway
         seeds = range(options.seed, options.seed + options.programs)
         said = check_answers(binary, directory, seeds, options.blocks, options.jobs)
     if spent is None or said is None or not midway:

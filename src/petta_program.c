@@ -14,6 +14,7 @@
 #include "symbol.h"
 #include "term_canon.h"
 #include "term_equality.h"
+#include "transform_core.h"
 #include "u64_index.h"
 
 #include <stdlib.h>
@@ -392,6 +393,34 @@ typedef struct {
     bool admits_any_head;
 } PettaCallabilityDomain;
 
+/* Several files can announce one name, or one arity of it. The index
+ * gives each key a stable slot. Zero references confer no authority. */
+typedef struct {
+    CettaU64Index slots;
+    size_t *refs;
+    size_t len, cap;
+} PettaSourceCounts;
+
+typedef struct {
+    SymbolId head;
+    size_t count;
+    uint64_t generation;
+} PettaPendingHead;
+
+typedef struct {
+    uint64_t signature;
+    uint64_t pending_generation;
+} PettaSourceAnnouncement;
+
+struct PettaSourceAnnouncements {
+    PettaSourceAnnouncement *items;
+    size_t len, cap;
+    /* A copy that publishes only its rows leaves its private arity table
+     * behind. Its program-wide name registrations still belong to the file. */
+    bool names_only;
+    PettaSourceAnnouncements *next;
+};
+
 /* The state of a space in which its definitions were read: its equation
  * projection, the prefix scanned, and how many rule atoms
  * (space_rule_occurrences64). */
@@ -448,12 +477,12 @@ typedef struct {
      * sorted, less each head an equation of the space has since been added
      * or removed with: SWI-PeTTa's fun/1 registrations that no equation of
      * the space answers for yet. */
-    SymbolId *pending_heads;
+    PettaPendingHead *pending_heads;
     size_t pending_head_len;
     size_t pending_head_cap;
     /* A source signature survives removal of the last equation.
      * By itself it supplies neither a proof nor a partial application. */
-    CettaU64Index signatures;
+    PettaSourceCounts signatures;
     /* One observation per declared signature, shared by all its inputs. */
     CettaU64Index table_signatures;
     struct PettaTableBasis *table_bases;
@@ -631,6 +660,7 @@ struct PettaProgram {
     size_t space_cap;
     uint64_t space_membership_generation;
     PettaCallabilityDomain predeclared_callability;
+    PettaSourceCounts predeclared_heads;
     uint64_t predeclared_generation;
     /* Callability is program knowledge: what the program's spaces define
        (PettaSpaceDefinitions) and the predeclared heads.  It is formed once
@@ -1702,11 +1732,39 @@ static PettaProgramSpace *petta_program_ensure_space(
     PettaProgram *program, Space *space);
 static bool petta_program_space_pending(
         const PettaProgramSpace *entry, SymbolId head);
-static bool petta_program_space_declare_pending(
-        PettaProgramSpace *entry, SymbolId head);
+static bool petta_program_space_declare_pending(PettaProgramSpace *entry,
+    SymbolId head, uint64_t generation, uint64_t *pending_generation);
+static void petta_program_space_settle_pending(PettaProgramSpace *entry, SymbolId head);
+static void petta_program_space_retract_pending(PettaProgramSpace *entry,
+    SymbolId head, uint64_t generation);
+
+static size_t *petta_source_count(PettaSourceCounts *counts, uint64_t key, bool create) {
+    uint32_t slot;
+    if (cetta_u64_index_find(&counts->slots, key, &slot))
+        return &counts->refs[slot];
+    if (!create || counts->len >= UINT32_MAX ||
+        !petta_program_reserve((void **)&counts->refs, &counts->cap, counts->len + 1u,
+                               sizeof(*counts->refs)) ||
+        cetta_u64_index_insert(&counts->slots, key, (uint32_t)counts->len) !=
+            CETTA_GSLT_U32_INDEX_INSERTED_V1)
+        return NULL;
+    counts->refs[counts->len] = 0u;
+    return &counts->refs[counts->len++];
+}
+
+static void petta_source_counts_free(PettaSourceCounts *counts) {
+    cetta_u64_index_free(&counts->slots);
+    free(counts->refs);
+    *counts = (PettaSourceCounts){0};
+}
 
 bool petta_program_predeclare_equation(
     PettaProgram *program, Space *space, Atom *atom) {
+    return petta_program_announce_equation(program, space, atom, NULL);
+}
+
+bool petta_program_announce_equation(PettaProgram *program, Space *space,
+                                     Atom *atom, PettaSourceAnnouncements **file) {
     CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
     PETTA_PROGRAM_SECTION(program);
     if (!program || !space || !atom)
@@ -1715,26 +1773,121 @@ bool petta_program_predeclare_equation(
     SymbolId head = SYMBOL_ID_NONE;
     if (!petta_program_equation_view(program, atom, &lhs, NULL, &head))
         return false;
-    program->predeclared_generation++;
-    /* A predeclared head is callable before its equation is added. */
-    space_global_mutation_epoch_advance();
-    if (petta_equation_lhs_admits_any_named_head(lhs)) {
-        program->predeclared_callability.admits_any_head = true;
-    }
-    if (head == SYMBOL_ID_NONE)
+    if (head == SYMBOL_ID_NONE && !petta_equation_lhs_admits_any_named_head(lhs))
         return true;
-    PettaProgramSpace *entry = petta_program_ensure_space(program, space);
-    if (entry && lhs && lhs->kind == ATOM_EXPR && lhs->expr.len && lhs->expr.len <= UINT32_MAX) {
-        uint64_t signature = ((uint64_t)lhs->expr.len << 32) | head;
-        CettaGsltU32IndexInsertResultV1 status =
-            cetta_u64_index_insert(&entry->signatures, signature, 0);
-        if (status != CETTA_GSLT_U32_INDEX_INSERTED_V1 &&
-            status != CETTA_GSLT_U32_INDEX_DUPLICATE_V1)
+    if (file) {
+        if (!*file || (*file)->names_only) {
+            PettaSourceAnnouncements *batch = calloc(1u, sizeof(*batch));
+            if (!batch)
+                return false;
+            batch->next = *file;
+            *file = batch;
+        }
+        if (!*file || !petta_program_reserve((void **)&(*file)->items, &(*file)->cap,
+                                             (*file)->len + 1u, sizeof(*(*file)->items)))
             return false;
     }
-    return entry && petta_program_space_declare_pending(entry, head) &&
-           petta_callability_insert_named(
-               &program->predeclared_callability, head);
+    /* Reserve the file's cancellation record and both counters before
+     * publishing anything. The zero head counts variable-headed rules. */
+    size_t *names = petta_source_count(&program->predeclared_heads, head, true);
+    if (!names || *names == SIZE_MAX)
+        return false;
+    PettaSourceAnnouncement added = {.signature = head};
+    if (head == SYMBOL_ID_NONE) {
+        program->predeclared_callability.admits_any_head = true;
+    } else {
+        PettaProgramSpace *entry = petta_program_ensure_space(program, space);
+        if (!entry)
+            return false;
+        size_t *arity = NULL;
+        if (lhs->expr.len <= UINT32_MAX) {
+            added.signature |= (uint64_t)lhs->expr.len << 32;
+            arity = petta_source_count(&entry->signatures, added.signature, true);
+            if (!arity || *arity == SIZE_MAX)
+                return false;
+        }
+        if (!petta_program_space_declare_pending(entry, head, program->predeclared_generation,
+                                                 &added.pending_generation))
+            return false;
+        if (!petta_callability_insert_named(&program->predeclared_callability, head)) {
+            petta_program_space_retract_pending(entry, head, added.pending_generation);
+            return false;
+        }
+        if (arity)
+            ++*arity;
+    }
+    ++*names;
+    if (file)
+        (*file)->items[(*file)->len++] = added;
+    program->predeclared_generation++;
+    space_global_mutation_epoch_advance();
+    return true;
+}
+
+/* Transfer the ledger with the committed copy. This needs no allocation,
+ * and another transaction can still roll the whole group back. */
+void petta_program_join_announcements(PettaProgram *program, PettaSourceAnnouncements **outer,
+                                      PettaSourceAnnouncements **inner, bool catalog_moved) {
+    if (!*inner)
+        return;
+    PETTA_PROGRAM_SECTION(program);
+    PettaSourceAnnouncements *last = *inner;
+    for (;;) {
+        if (!catalog_moved)
+            last->names_only = true;
+        if (!last->next)
+            break;
+        last = last->next;
+    }
+    last->next = *outer;
+    *outer = *inner;
+    *inner = NULL;
+}
+
+static void petta_program_finish_announcement_batch(PettaProgram *program, Space *space,
+                                                    PettaSourceAnnouncements *file, bool keeps) {
+    if (!keeps && file->len) {
+        CETTA_SCOPED_SPACE_DEFINITIONS(program_space, space);
+        PETTA_PROGRAM_SECTION(program);
+        PettaProgramSpace *entry = petta_program_find_space(program, space);
+        PettaCallabilityDomain *domain = &program->predeclared_callability;
+        for (size_t i = 0u; i < file->len; ++i) {
+            PettaSourceAnnouncement added = file->items[i];
+            SymbolId head = (SymbolId)added.signature;
+            if (entry && !file->names_only && head != SYMBOL_ID_NONE) {
+                size_t *arity = petta_source_count(&entry->signatures, added.signature, false);
+                if (arity && *arity)
+                    --*arity;
+                petta_program_space_retract_pending(entry, head, added.pending_generation);
+            }
+            size_t *names = petta_source_count(&program->predeclared_heads, head, false);
+            if (!names || !*names || --*names)
+                continue;
+            if (head == SYMBOL_ID_NONE) {
+                domain->admits_any_head = false;
+            } else {
+                size_t at = petta_callability_named_lower_bound(domain, head);
+                if (at < domain->named_len && domain->named_heads[at] == head) {
+                    --domain->named_len;
+                    memmove(domain->named_heads + at, domain->named_heads + at + 1u,
+                            (domain->named_len - at) * sizeof(*domain->named_heads));
+                }
+            }
+        }
+        program->predeclared_generation++;
+        space_global_mutation_epoch_advance();
+    }
+    free(file->items);
+    free(file);
+}
+
+void petta_program_finish_announcements(PettaProgram *program, Space *space,
+                                        PettaSourceAnnouncements *file, bool keeps) {
+    while (file) {
+        PettaSourceAnnouncements *next = file->next;
+        petta_program_finish_announcement_batch(program, space, file, keeps);
+        file = next;
+    }
 }
 
 bool petta_program_source_arity(PettaProgram *program, Space *space, SymbolId head,
@@ -1743,9 +1896,9 @@ bool petta_program_source_arity(PettaProgram *program, Space *space, SymbolId he
         return false;
     PETTA_PROGRAM_SECTION(program);
     PettaProgramSpace *entry = petta_program_find_space(program, space);
-    uint32_t ignored;
-    return entry && cetta_u64_index_find(&entry->signatures,
-        ((uint64_t)(arity + 1) << 32) | head, &ignored);
+    size_t *count = entry ? petta_source_count(&entry->signatures,
+        ((uint64_t)(arity + 1) << 32) | head, false) : NULL;
+    return count && *count;
 }
 
 bool petta_program_function_registered(
@@ -1793,7 +1946,7 @@ bool petta_program_visit_function_heads(
     if (!entry)
         return true;
     for (size_t index = 0u; index < entry->pending_head_len; index++)
-        if (!visit(context, entry->pending_heads[index]))
+        if (!visit(context, entry->pending_heads[index].head))
             return false;
     for (size_t index = 0u; index < entry->equation_len; index++) {
         SymbolId head = entry->equations[index].head;
@@ -4106,6 +4259,12 @@ static bool petta_plan_collapse_values(
             node->child_count != source->expr.len) {
             continue;
         }
+        /* A transform tells what is written in its code from what a variable has
+         * brought there by the plan of each place (cetta_transform_keep_values). */
+        if (source->expr.len && source->expr.elems[0]->kind == ATOM_SYMBOL &&
+            cetta_transform_call_head(atom_symbol_current_id(source->expr.elems[0]),
+                                      source->expr.len - 1u))
+            continue;
         bool value = !node->contains_call &&
             !node->contains_cardinality_call &&
             !node->contains_deferred_occurrence_transport;
@@ -5630,7 +5789,7 @@ static size_t petta_program_space_pending_lower_bound(
     size_t high = entry->pending_head_len;
     while (low < high) {
         size_t middle = low + (high - low) / 2u;
-        if (entry->pending_heads[middle] < head)
+        if (entry->pending_heads[middle].head < head)
             low = middle + 1u;
         else
             high = middle;
@@ -5642,16 +5801,22 @@ static bool petta_program_space_pending(
         const PettaProgramSpace *entry, SymbolId head) {
     size_t index = petta_program_space_pending_lower_bound(entry, head);
     return index < entry->pending_head_len &&
-        entry->pending_heads[index] == head;
+        entry->pending_heads[index].head == head;
 }
 
-static bool petta_program_space_declare_pending(
-        PettaProgramSpace *entry, SymbolId head) {
+static bool petta_program_space_declare_pending(PettaProgramSpace *entry,
+        SymbolId head, uint64_t generation, uint64_t *pending_generation) {
     (void)symbol_pin(g_symbols, head);
     size_t index = petta_program_space_pending_lower_bound(entry, head);
     if (index < entry->pending_head_len &&
-        entry->pending_heads[index] == head)
+        entry->pending_heads[index].head == head) {
+        PettaPendingHead *pending = &entry->pending_heads[index];
+        if (pending->count == SIZE_MAX)
+            return false;
+        pending->count++;
+        *pending_generation = pending->generation;
         return true;
+    }
     if (!petta_program_reserve(
             (void **)&entry->pending_heads, &entry->pending_head_cap,
             entry->pending_head_len + 1u, sizeof(*entry->pending_heads)))
@@ -5659,7 +5824,8 @@ static bool petta_program_space_declare_pending(
     memmove(entry->pending_heads + index + 1u, entry->pending_heads + index,
             sizeof(*entry->pending_heads) *
                 (entry->pending_head_len - index));
-    entry->pending_heads[index] = head;
+    entry->pending_heads[index] = (PettaPendingHead){head, 1u, generation};
+    *pending_generation = generation;
     entry->pending_head_len++;
     return true;
 }
@@ -5672,7 +5838,7 @@ static void petta_program_space_settle_pending(
         return;
     size_t index = petta_program_space_pending_lower_bound(entry, head);
     if (index >= entry->pending_head_len ||
-        entry->pending_heads[index] != head)
+        entry->pending_heads[index].head != head)
         return;
     memmove(entry->pending_heads + index, entry->pending_heads + index + 1u,
             sizeof(*entry->pending_heads) *
@@ -5680,8 +5846,18 @@ static void petta_program_space_settle_pending(
     entry->pending_head_len--;
 }
 
+/* An intervening equation may have settled this wait and a different
+ * document may since have announced the head again. */
+static void petta_program_space_retract_pending(PettaProgramSpace *entry,
+        SymbolId head, uint64_t generation) {
+    size_t i = petta_program_space_pending_lower_bound(entry, head);
+    if (i < entry->pending_head_len && entry->pending_heads[i].head == head &&
+        entry->pending_heads[i].generation == generation && !--entry->pending_heads[i].count)
+        petta_program_space_settle_pending(entry, head);
+}
+
 static void petta_program_space_free_pending(PettaProgramSpace *entry) {
-    cetta_u64_index_free(&entry->signatures);
+    petta_source_counts_free(&entry->signatures);
     cetta_u64_index_free(&entry->table_signatures);
     free(entry->table_bases);
     entry->table_bases = NULL;
@@ -5697,11 +5873,19 @@ static void petta_program_space_free_pending(PettaProgramSpace *entry) {
 static bool petta_program_space_copy_pending(
         PettaProgramSpace *to, const PettaProgramSpace *from) {
     petta_program_space_free_pending(to);
-    if (!cetta_u64_index_copy(&to->signatures, &from->signatures) ||
+    if (!cetta_u64_index_copy(&to->signatures.slots, &from->signatures.slots) ||
+        !petta_program_reserve((void **)&to->signatures.refs, &to->signatures.cap,
+            from->signatures.len, sizeof(*to->signatures.refs)) ||
         !petta_program_reserve(
             (void **)&to->pending_heads, &to->pending_head_cap,
-            from->pending_head_len, sizeof(*to->pending_heads)))
+            from->pending_head_len, sizeof(*to->pending_heads))) {
+        petta_program_space_free_pending(to);
         return false;
+    }
+    if (from->signatures.len)
+        memcpy(to->signatures.refs, from->signatures.refs,
+               from->signatures.len * sizeof(*to->signatures.refs));
+    to->signatures.len = from->signatures.len;
     if (from->pending_head_len)
         memcpy(to->pending_heads, from->pending_heads,
                from->pending_head_len * sizeof(*to->pending_heads));
@@ -5717,7 +5901,7 @@ static void petta_program_space_move_pending(
     to->pending_heads = from->pending_heads;
     to->pending_head_len = from->pending_head_len;
     to->pending_head_cap = from->pending_head_cap;
-    cetta_u64_index_init(&from->signatures);
+    from->signatures = (PettaSourceCounts){0};
     from->pending_heads = NULL;
     from->pending_head_len = from->pending_head_cap = 0u;
 }
@@ -6447,7 +6631,7 @@ void petta_program_transaction_catalog_publish(
     PETTA_PROGRAM_SECTION(program);
     PettaProgramSpace *target = petta_program_find_space(program, destination);
     if (!target && (catalog->catalog.equation_len || catalog->catalog.pending_head_len ||
-                    catalog->catalog.signatures.length ||
+                    catalog->catalog.signatures.len ||
                     catalog->catalog.watches_translations)) {
         /* Capacity was reserved before semantic publication. */
         assert(program->space_len < program->space_cap);
@@ -6562,6 +6746,7 @@ static void petta_program_dispose_metadata(PettaProgram *program) {
         petta_equation_template_c0_free(program->equation_template_c0[index]);
     }
     free(program->equation_template_c0);
+    petta_source_counts_free(&program->predeclared_heads);
     free(program->predeclared_callability.named_heads);
     free(program->callability_cache.named_heads);
     free(program->spaces);
@@ -7922,7 +8107,8 @@ static bool petta_plan_reads_hold(const Atom *syntax,
 /* Collect heads whose callability was negative (no equations) when this plan
  * was built.  Under append-only growth (`prefix_epoch` unchanged and no
  * wildcard or `=e` alias changes), a positively admitted head remains
- * admitted, so only a negative head gaining an equation can change the plan. */
+ * admitted, so only a negative head gaining an equation can change the plan.
+ * False when they cannot all be named: then no stamp speaks for the plan. */
 static __attribute__((cold, noinline)) bool petta_plan_collect_negative_read_heads(
         const Atom *syntax, const PettaPlanNode *plan,
         SymbolId **heads_out, size_t *len_out, size_t *cap_out) {
@@ -7966,14 +8152,15 @@ static __attribute__((cold, noinline)) bool petta_plan_collect_negative_read_hea
         if (count && read.syntax->expr.elems[0]->kind == ATOM_SYMBOL &&
             !read.plan->relation_head_admitted) {
             SymbolId sym = atom_symbol_current_id(read.syntax->expr.elems[0]);
-            if (sym != SYMBOL_ID_NONE) {
-                if (!petta_program_reserve((void **)heads_out, cap_out,
-                                           *len_out + 1u, sizeof(**heads_out))) {
-                    free(reads);
-                    return false;
-                }
-                (*heads_out)[(*len_out)++] = sym;
+            /* A head that is only text so far can still get equations, and
+             * has no number to watch it by. */
+            if (sym == SYMBOL_ID_NONE ||
+                !petta_program_reserve((void **)heads_out, cap_out,
+                                       *len_out + 1u, sizeof(**heads_out))) {
+                free(reads);
+                return false;
             }
+            (*heads_out)[(*len_out)++] = sym;
         }
         if (!petta_program_reserve((void **)&reads, &rcap, rlen + count,
                                    sizeof(*reads))) {
@@ -9239,7 +9426,7 @@ static bool petta_program_copy_records(
         petta_program_find_space(program, source);
     if (!source_entry ||
         (!source_entry->equation_len && !source_entry->pending_head_len &&
-         !source_entry->signatures.length && !source_entry->watches_translations))
+         !source_entry->signatures.len && !source_entry->watches_translations))
         return true;
 
     /* Making the destination's entry may move the source's. */
@@ -11232,6 +11419,8 @@ static void petta_program_catalog_storage(const PettaProgramSpace *entry,
             entry->head_bucket_len, entry->head_bucket_cap, sizeof(*entry->head_buckets)) ||
         !petta_program_storage_array(census, entry->pending_heads,
             entry->pending_head_len, entry->pending_head_cap, sizeof(*entry->pending_heads)) ||
+        !petta_program_storage_array(census, entry->signatures.refs,
+            entry->signatures.len, entry->signatures.cap, sizeof(*entry->signatures.refs)) ||
         !petta_program_storage_array(census, entry->snapshots,
             entry->snapshot_len, entry->snapshot_cap, sizeof(*entry->snapshots)) ||
         !petta_program_storage_array(census, entry->type_families,
@@ -11291,6 +11480,9 @@ void petta_program_storage_census(const PettaProgram *program, CettaStorageCensu
             program->space_len, program->space_cap, sizeof(*program->spaces)) ||
         !petta_program_storage_array(census, program->transient_plans,
             program->transient_plan_len, program->transient_plan_cap, sizeof(*program->transient_plans)) ||
+        !petta_program_storage_array(census, program->predeclared_heads.refs,
+            program->predeclared_heads.len, program->predeclared_heads.cap,
+            sizeof(*program->predeclared_heads.refs)) ||
         !petta_program_storage_array(census, program->predeclared_callability.named_heads,
             program->predeclared_callability.named_len, program->predeclared_callability.named_cap,
             sizeof(*program->predeclared_callability.named_heads)) ||

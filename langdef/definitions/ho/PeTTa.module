@@ -73,7 +73,8 @@ Module PeTTa {
       form(World, Process) -> (Process);              -- a form of the language
       list(Atom); value(Atom); open(Atom); part(Atom);
       data(Atom) -> (Atom);                           -- code as an atom, without marks
-      undecided(World, Process); writes(World, Atom); holds(Entry, Atom); names(Atom, Atom); empties(Atom) -> (Atom);
+      undecided(World, Process); writes(World, Atom); holdsSelf(Entry, Atom); holdsCode(Entry, Atom);
+      writesCode(Atom, Atom); names(Atom, Atom); empties(Atom) -> (Atom);
       without(World, Place, Entry) -> (World, Atom); hits(World, Place, Entry, Place, Entry); headless(Atom);
       shape(Atom) -> (Atom); joined(Atom, Atom) -> (Atom); marked(Atom) -> (Atom);
       status(World, Atom, Atom) -> (Name);
@@ -148,11 +149,20 @@ Module PeTTa {
       LaterGo . |- W ⊢ later {o. ?h[o]} go p → ?h[p];
       Go . |- W ⊢ go p → p;
       Undecided . | writes(W, b) |- undecided(W, b to as gives c. p);
-      WritesHere . | holds(m, b) |- writes((W, m in s), b);
+      WritesSelf . | holdsSelf(m, b) |- writes((W, m in &self), b);
+      WritesQuery . | holdsCode(m, b) |- writes((W, m in &query), b);
       WritesBefore . | writes(W, b) |- writes((W, m in s), b);
-      HoldsAny . | fresh x:Atom in { holds(?E[x], b) } |- holds(all x. ?E[x], b);
-      HoldsFirst . | names(a, b) |- holds(<a :: as>, b);
-      HoldsRest . | names(as, b) |- holds(<a :: as>, b);
+      HoldsSelfAny . | fresh x:Atom in { holdsSelf(?E[x], b) } |- holdsSelf(all x. ?E[x], b);
+      HoldsSelfRewrite . |- holdsSelf(<= :: (b :: as) :: rhs :: ()>, b);
+      HoldsSelfBody . | writesCode(rhs, b) |- holdsSelf(<= :: lhs :: rhs :: ()>, b);
+      HoldsSelfType . |- holdsSelf(<: :: b :: ts>, b);
+      HoldsSelfData . | [Atom] a /= =, [Atom] a /= :, names(a :: as, b) |- holdsSelf(<a :: as>, b);
+      HoldsCodeAny . | fresh x:Atom in { holdsCode(?E[x], b) } |- holdsCode(all x. ?E[x], b);
+      HoldsCodeOne . | writesCode(a, b) |- holdsCode(<a>, b);
+      WritesAdd . | names(e, b) |- writesCode(add-atom :: s :: e :: (), b);
+      WritesQuote . | names(e, b) |- writesCode(quote :: e :: (), b);
+      WritesCodeFirst . | writesCode(a, b) |- writesCode(a :: as, b);
+      WritesCodeRest . | writesCode(as, b) |- writesCode(a :: as, b);
       NamesRewrite . |- names(= :: (b :: as) :: bs, b);
       NamesType . |- names(: :: b :: bs, b);
       NamesFirst . | names(a, b) |- names(a :: as, b);
@@ -214,7 +224,11 @@ Module PeTTa {
       Asks . | data(as, bs) |- W ⊢ host! :: w :: as gives c. p ↦ later {q. host! asks w of bs gives c. q} p;
       Tells . | data(as, bs) |- W ⊢ tell! :: w :: as gives c. p ↦ later {q. tell! asks w of bs gives c. q} p;
       Host . w:Name | host(W, w, as, a) |- W ⊢ d asks w of as gives c. p → c = a. p;
-      FloatOverflow . | floatSum(as, (infinity s)) |- W ⊢ host! asks + of as gives c. p → stop;
+      NoKindCons . | not closedList(as) |- W ⊢ tell! asks get-metatype of (a :: as) :: () gives c. p → fail;
+      NoKindHeld . |- W ⊢ tell! asks get-metatype of (a holding as) :: () gives c. p → fail;
+      FloatOverflow . | floating(w, as, (infinity s)) |- W ⊢ host! asks w of as gives c. p → stop;
+      FloatDivideZero . | binary64(fmt), floatOperands(fmt, as, x, (zero s))
+        |- W ⊢ host! asks / of as gives c. p → stop;
       NoHost . w:Name | not host(W, w, as), not openFloat(w, as) |- W ⊢ host! asks w of as gives c. p → stop;
 
       -- A call.  A word without rewrites stays as it is, a function with too few inputs waits for the others, and one
@@ -425,6 +439,24 @@ Module PeTTa {
       NotPositive . | not number(a) |- host(W, positive, a :: (), false);
       IsNumber . |- number(#i);
       IsFloat . |- number(~ x);
+      -- Exact integral quotients stay integers. A nonintegral quotient
+      -- uses the two converted operands in the ordinary arithmetic mode.
+      ExactQuotient . | zExactDiv(i, j, (zSome n)) |- host(W, /, #i :: #j :: (), #n);
+      FractionalQuotient . | zExactDiv(i, j, (zNone)), [Z] j /= (zZero), binary64(fmt),
+          roundBinary(fmt, i, (zZero), x), roundBinary(fmt, j, (zZero), y), floatDiv(fmt, x, y, z)
+        |- floating(/, #i :: #j :: (), z);
+      Modulo . | zMod(i, j, (zSome n)) |- host(W, %, #i :: #j :: (), #n);
+      -- PeTTa promotes mixed operands for ordering. Numeric equality
+      -- compares exact values at every depth and does not bind variables.
+      SmallerInteger . | binary64(fmt), roundBinary(fmt, i, (zZero), y),
+          floatLess(fmt, y, x, b) |- smaller(#i, ~ x, b);
+      SmallerFloat . | binary64(fmt), roundBinary(fmt, i, (zZero), y),
+          floatLess(fmt, x, y, b) |- smaller(~ x, #i, b);
+      EqualNumber . | sameNumber(a, b) |- identical(W, a, b);
+      EqualCons . | [Atom] (a :: as) /= (b :: bs), identical(W, a, b), identical(W, as, bs)
+        |- identical(W, a :: as, b :: bs);
+      EqualHeld . | [Atom] (a holding as) /= (b holding bs), identical(W, a, b), identical(W, as, bs)
+        |- identical(W, a holding as, b holding bs);
       -- The order of atoms: numbers, texts, (), words, lists.
       OrderLess . | before(a, b) |- host(W, order, a :: b :: (), less);
       OrderMore . | before(b, a) |- host(W, order, a :: b :: (), more);

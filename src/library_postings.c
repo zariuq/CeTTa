@@ -523,7 +523,7 @@ static SpaceMatchPullVisitResult visit_exact_space_blocks(
     if (!space_contains_only_exact_atoms || !space_guard_section_enter ||
         !cetta_guard_section_end)
         return SPACE_MATCH_PULL_VISIT_DECLINED;
-    if (eval_resolve_space_read) source = eval_resolve_space_read(source);
+    if (eval_whole_space_read) source = eval_whole_space_read(source);
     __attribute__((cleanup(postings_space_close))) CettaGuardSection shared_read;
     postings_space_open(&shared_read, source);
     if (!source || source->overlay_base || space_has_dependencies(source) ||

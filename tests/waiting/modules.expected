@@ -4,3 +4,7 @@
 (zero ((heard zero)))
 (both ((heard one) (heard two)))
 (a-second-two ((heard two)))
+(more-of-it ((had ())))
+(kept-by-now (1))
+(another-added () (1 2 3))
+(another-added-something-else ((had (1 2 3) 4) (had (1 2 3) 5)) (1 2 3))

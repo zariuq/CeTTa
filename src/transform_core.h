@@ -607,6 +607,25 @@ bool cetta_transform_prepare(Arena *work, Atom *sources, Atom *template_atom,
                              Atom **conjuncts_out, Atom **template_out,
                              Atom **error_out);
 
+/* In PeTTa what a variable holds is data: a function's body that names it
+ * doesn't run it, nor does match.  CALL is a call of transform, or of a word
+ * that says when transforms fire, just before the variables around it are
+ * replaced by what they hold, which READ tells.  In the code that is written
+ * in it, the body and the questions, a variable that holds an expression gets
+ * a let of its own, (let $v (quote $v) CODE), so that the value and the code
+ * stay apart: the call may then fire at once or be kept in a space, as text,
+ * and it means the same.  Some values may stand in their places by now; PLAN,
+ * which describes the call as it was written, or NULL, tells which.  CALL
+ * itself where nothing of the kind is there, NULL where memory ran out. */
+struct PettaPlanNode;
+Atom *cetta_transform_keep_values(Arena *a, Atom *call, const struct PettaPlanNode *plan,
+                                  Atom *(*read)(void *context, Atom *variable),
+                                  void *context);
+
+/* The same for CODE itself, a text that PLAN describes, before it is rewritten or run without
+ * that plan. */
+Atom *cetta_code_keep_values(Arena *a, Atom *code, const struct PettaPlanNode *plan);
+
 /* A prepared transform continues one publication at a time. Its inputs and
  * host outlive it. The return is borrowed until the next step or close.
  * TARGET is non-null only for a destination in the store. */

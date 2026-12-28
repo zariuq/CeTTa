@@ -1,0 +1,7 @@
+((answered 1 ann) (answered 2 ann) (answered 3 ann))
+(urgent (answered 1000) (answered 2000))
+((answered 5 ann) (answered 6 ann))
+(bobs-others (3000 4000 5000))
+(forgets milk)
+(forgets bread)
+(remembers ((a walk) tea honey rain))

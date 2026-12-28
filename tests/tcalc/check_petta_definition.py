@@ -711,19 +711,29 @@ def float_controls(work):
         "wide-output": "!(println! (+ 10000000000000000.0 2))",
         "typed": "(: copy (-> Number Number))\n(= (copy $x) $x)\n!(copy (+ -1.5 0))",
         "kind": "!(get-metatype 1.0)",
+        "mixed-difference": "!(- 8 (/ 4 6.4))",
+        "mixed-product": "!(+ 2 (* 3 5.5))",
+        "round-down-to-zero": "!(* -5.0e-324 0.5)",
+        "round-up-to-even": "!(/ 1.5e-323 2.0)",
+        "divide-by-three": "!(/ 2.0 3)",
+        "whole-quotient": "!(/ 6 3)",
+        "quotient-and-remainder": "!(/ -5 2)\n!(% -5 2)\n!(% 5 -2)",
+        "integer-neighbor": "!(== 9007199254740993 9007199254740992.0)",
+        "nested-equality": "!(== (a 1.0 -0.0) (a 1 0))",
     }
-    operators = ["-", "*", "%", "<", "=="]
+    operators = ["-", "*", "/", "<", "=="]
     if LANG == "he":
         operators.extend([">", "<=", ">="])
     else:
         examples["rank"] = "!(sort-atom (a 1.0))"
         examples["negative-index"] = "!(index-atom (a b) -1.5)"
         examples["zero-index"] = "!(index-atom (a b) -0.0)"
-    refusals = {f"open-{i}": f"!({op} 1 1.0)" for i, op in enumerate(operators)}
+    examples.update({f"mixed-{i}": f"!({op} 1 1.0)" for i, op in enumerate(operators)})
+    refusals = {"floating-remainder": "!(% 1 1.0)"}
     if LANG == "he":
         refusals["nonfinite"] = "!(+ (+ 1.7976931348623157e308 1.7976931348623157e308) 1)"
     else:
-        refusals["subtract-index"] = "!(index-atom (a b) 1.5)"
+        examples["subtract-index"] = "!(index-atom (a b) 1.5)"
 
     def write(cases):
         paths = []

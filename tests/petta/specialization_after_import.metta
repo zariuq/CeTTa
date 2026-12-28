@@ -15,3 +15,11 @@
 
 ; A direct call is not a dispatch.
 !(catch (collapse (safe 1)))
+
+; Also where a form of the file has called the function while it was loaded: each equation
+; answers once.
+(= (twice $f $x) ($f ($f $x)))
+(= (up $x) (+ $x 1))
+!(collapse (twice up 1))
+!(import! &self specialization_after_import_twice)
+!(collapse (twice up 1))

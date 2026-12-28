@@ -6,6 +6,7 @@
 (= (+ $a $b) (host! + $a $b))
 (= (- $a $b) (host! - $a $b))
 (= (* $a $b) (host! * $a $b))
+(= (/ $a $b) (host! / $a $b))
 (= (% $a $b) (host! % $a $b))
 (= (< $a $b) (host! < $a $b))
 (= (> $a $b) (host! < $b $a))
@@ -93,7 +94,7 @@
 ; What PeTTa has besides and the definition does not state.  A program that calls one of these has no derivation, nor
 ; has one in which `tell!` finds nothing.
 (arity-free! sqrt log cos sin)
-(unstated! tell! / min max bind! @< @> =? @<= @>= xor implies exp first-from-pair second-from-pair
+(unstated! tell! min max bind! @< @> =? @<= @>= xor implies exp first-from-pair second-from-pair
    alpha-unique-atom repra parse readln! assert mm2-exec atom_concat atom_chars copy_term term_hash foldl first last
    append sort member is-alpha-member exclude-item list_to_set maplist reduce get-mettatype decons py-call get-type concat sread #+ #- #* #div #// #mod #min #max #< #> #= #\\= set_hook
    intersection-atom subtraction-atom id pow-math sqrt-math abs-math log-math trunc-math ceil-math floor-math round-math

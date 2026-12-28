@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""A space answers alike whether its heads keep relations or not.
+"""A space answers alike whether its heads keep relations or rows.
 
 From many facts on a space keeps those of a head in a relation (space.c,
-SPACE_DENSE_THRESHOLD): bits, a table, or the holes of a common shape.  An atom that does
+SPACE_DENSE_THRESHOLD): bits, a table, or the holes of a common shape.  A row that does
 not fit, with a variable, an expression or another number of columns, stays beside it.
 Every question, removal and repeated addition still has to meet both.  With
-CETTA_SPACE_DENSE=off a space keeps no relations, and with eager it begins relations with
+CETTA_SPACE_DENSE=off a space keeps all as rows, and with eager it begins relations with
 the first fact, so the three must be the same store to every reader.
 
-The programs written out here put atoms that no relation takes before, among and after
+The programs written out here put rows that no relation takes before, among and after
 many that one does, or add to the space they read.  The others are made at random from a
-seed: they add atoms one by one, in batches and by the thousand, take them away by value and
+seed: they add rows one by one, in batches and by the thousand, take them away by value and
 by pattern, copy them from space to space, match, join, count and fold.  Answers and
-contents must be the same bags: no order of atoms is promised.
+contents must be the same bags: no order of rows is promised.
 """
 import argparse
 import collections
@@ -29,7 +29,7 @@ SETTINGS = ("off", None, "eager")
 
 FILL = """(= (fill $s $n) (if (== $n 0) done (let $u (add-atom $s (p 0 $n)) (fill $s (- $n 1)))))
 (= (deep $s $n) (if (== $n 0) done (let $u (add-atom $s (p $n (d $n))) (deep $s (- $n 1)))))
-(= (atoms $s $n) (if (== $n 0) done (let $u (add-atom $s (r (d $n) 2)) (atoms $s (- $n 1)))))
+(= (rows $s $n) (if (== $n 0) done (let $u (add-atom $s (r (d $n) 2)) (rows $s (- $n 1)))))
 """
 SEVEN = "!(println! (seven (collapse (match &s (p 7 $z) $z))))\n"
 JOINED = "!(println! (joined (collapse (match &s (, (p 0 7) (p 7 $z)) $z))))\n"
@@ -37,41 +37,59 @@ COUNTED = "!(println! (counted (length (collapse (match &s (p $x $y) 1)))))\n"
 ASK = SEVEN + JOINED + COUNTED
 
 # (what it is about, languages, program, the answers).  A space remembers the last head that
-# kept its atoms, and asks it no more: the atoms of r leave p to take a relation.
+# kept its rows, and asks it no more: the rows of r leave p to take a relation.
 WRITTEN = (
-    ("atoms from before the relation", "petta",
+    ("rows from before the relation", "petta",
      "!(bind! &s (new-space KIND))\n!(add-atom &s (p 7 1))\n!(add-atom &s (p 7 (d 7)))\n"
      "!(add-atom &s (p 7 2 3))\n!(add-atom &s (r 7 1))\n!(add-atom &s (r 7 (d 7)))\n"
      "!(fill &s 5000)\n" + ASK,
      ("(seven (1 (d 7)))", "(joined (1 (d 7)))", "(counted 5002)")),
-    ("an open atom from before the relation", "petta",
+    ("an open row from before the relation", "petta",
      "!(bind! &s (new-space KIND))\n!(add-atom &s (p 7 $any))\n!(add-atom &s (r 7 $any))\n"
      "!(fill &s 5000)\n" + ASK,
      ("(seven ($z))", "(joined ($z))", "(counted 5001)")),
-    ("atoms that come in one batch with the facts of the relation", "petta",
+    ("rows that come in one batch with the facts of the relation", "petta",
      "!(bind! &from (new-space))\n!(add-atom &from (p 7 (d 7)))\n!(fill &from 5000)\n"
      "!(bind! &s (new-space KIND))\n"
-     "!(let $atoms (collapse (match &from $atom $atom)) (let $u (add-atoms &s $atoms) ()))\n" + ASK,
+     "!(let $rows (collapse (match &from $row $row)) (let $u (add-atoms &s $rows) ()))\n" + ASK,
      ("(seven ((d 7)))", "(joined ((d 7)))", "(counted 5001)")),
-    ("a set holds an open atom once", "petta",
+    ("a set holds an open row once", "petta",
      "!(bind! &s (new-space set))\n!(deep &s 5000)\n!(add-atoms &s ((p $x (d $x))))\n"
      "!(add-atoms &s ((p $y (d $y))))\n!(add-atom &s (p $z (d $z)))\n" + COUNTED + SEVEN,
      ("(counted 5001)", "(seven ((d 7) (d 7)))")),
-    ("an open atom goes with an atom that it unifies with", "petta",
+    ("an open row goes with an atom that it unifies with", "petta",
      "!(bind! &s (new-space KIND))\n!(deep &s 5000)\n!(add-atom &s (p $x (d $y)))\n"
      "!(remove-atom &s (p 9000 (d 1)))\n" + SEVEN + COUNTED,
      ("(seven ((d 7)))", "(counted 5000)")),
-    ("the variables of an open atom keep their names", "he",
+    ("the variables of an open row keep their names", "he",
      "!(bind! &s (new-space set))\n!(deep &s 5000)\n!(add-atom &s (p one (d ($x $y))))\n"
      "!(add-atoms &s ((p two (d ($x $y))) (p two (d ($y $x)))))\n"
      "!(println! (one (collapse (match &s (p one $q) $q))))\n"
      "!(println! (two (collapse (match &s (p two $q) $q))))\n",
      ("(one ((d ($x $y))))", "(two ((d ($x $y))))")),
-    # A head that takes its relation takes its earlier atoms out of the list, and those after
+    # Asked before the removal, or with a number in the pattern, the question gives the
+    # relation back or takes another way, and shows nothing.
+    ("an open row in the relation stays when the one beside it goes", "petta",
+     "!(bind! &s (new-space set))\n!(deep &s 5000)\n!(add-atom &s (p seven (d $any)))\n"
+     "!(add-atom &s (r $any one))\n!(remove-atom &s (r two one))\n"
+     "!(println! (none (== () (collapse (once (match &s (p seven (d nine)) yes))))))\n" + COUNTED,
+     ("(none false)", "(counted 5001)")),
+    ("open rows that a question adds to a set with a relation of their form", "petta",
+     "!(bind! &s (new-space set))\n!(bind! &from (new-space))\n!(deep &s 5000)\n"
+     "!(add-atoms &from ((r 7 $a) (r 7 $b) (r 8 $b)))\n"
+     "!(println! (asked (length (collapse (match &from (r $x $y) (add-atom &s (p $x (d $y))))))))\n"
+     + COUNTED + "!(println! (joined (collapse (match &s (, (p 7 $z) (p 8 $z)) $z))))\n"
+     "!(remove-atom &s (p 7 (d 70)))\n" + SEVEN,
+     ("(asked 3)", "(counted 5002)", "(joined ((d 7) (d 8) (d $z)))", "(seven ((d 7)))")),
+    ("a row that is replaced where it stands by one of the relation's head", "petta",
+     "!(bind! &s (new-space))\n!(fill &s 5000)\n!(add-atom &s (r 7 1))\n"
+     "!(println! (replaced (__cetta_lib_space_replace_first &s (r 7 1) (p 7 1))))\n" + ASK,
+     ("(replaced true)", "(seven (1))", "(joined (1))", "(counted 5001)")),
+    # A head that takes its relation takes its earlier rows out of the list, and those after
     # them move up.  No question may be reading the list then.
     ("facts added to the space that is being read", "petta he",
      "!(bind! &s (new-space KIND))\n!(add-atom &s (r 1 1))\n!(add-atom &s (p 0 (d 1002)))\n"
-     "!(atoms &s 4097)\n"
+     "!(rows &s 4097)\n"
      "!(let $all (collapse (match &s (r $x $y) (add-atom &s (p $x (d $y)))))"
      " (println! (seen (size-atom $all))))\n"
      "!(let $all (collapse (match &s (p $x $y) 1)) (println! (added (size-atom $all))))\n",
@@ -86,7 +104,7 @@ class Program:
         rng = self.rng = random.Random(seed)
         self.he, self.names, self.loops, self.kept = lang == "he", 0, 0, {}
         self.heads = rng.sample("abcdefg", rng.randint(2, 4))
-        self.turned = rng.random() < 0.5  # which column the many atoms have in common
+        self.turned = rng.random() < 0.5  # which column the many rows have in common
         self.spaces = ["&s", "&t"][:rng.randint(1, 2)]
         self.define, self.lines = [], ["!(bind! %s (new-space%s))" % (
             space, " set" if rng.random() < 0.3 else "") for space in self.spaces]
@@ -117,7 +135,7 @@ class Program:
         columns = (second, first) if self.turned else (first, second)
         return "(%s %s %s)" % ((head or self.rng.choice(self.heads),) + columns)
 
-    def atom(self, ground=False):
+    def row(self, ground=False):
         """A fact: mostly flat, or with an expression, a variable or another length."""
         rng, a, b, x = self.rng, self.value(), self.value(), self.var()
         shapes = [(12, (a, b)), (3, (a, "(d %s)" % b)), (1, ("(d %s)" % a, "(d %s %s)" % (b, a))),
@@ -131,7 +149,7 @@ class Program:
         return "(%s %s)" % (rng.choice(self.heads), " ".join(columns))
 
     def fill(self, space, count, does="add-atom"):
-        """COUNT atoms of one head, one by one."""
+        """COUNT rows of one head, one by one."""
         self.loops += 1
         many = self.leg(str(self.rng.randint(0, 3)), self.rng.choice(("$n", "$n", "$n", "(d $n)")))
         self.define.append("(= (loop%d $s $n $m) (if (== $n $m) done (let $u (%s $s %s) "
@@ -143,25 +161,25 @@ class Program:
         rng, say, kind = self.rng, self.lines.append, self.rng.random()
         kept = self.kept.setdefault(space, [])
         if kind < 0.40:
-            atom = self.atom()
-            kept += [atom] * ("$" not in atom)
-            say("!(add-atom %s %s)" % (space, atom))
+            row = self.row()
+            kept += [row] * ("$" not in row)
+            say("!(add-atom %s %s)" % (space, row))
         elif kind < 0.52:
-            atoms = [self.atom() for _ in range(rng.randint(1, 20))]
-            kept += [atom for atom in atoms if "$" not in atom]
-            say("!(add-atoms %s (%s))" % (space, " ".join(atoms)))
+            rows = [self.row() for _ in range(rng.randint(1, 20))]
+            kept += [row for row in rows if "$" not in row]
+            say("!(add-atoms %s (%s))" % (space, " ".join(rows)))
         elif kind < 0.60 and many:
             self.fill(space, rng.choice((700, 4095, 4096, 4097, 5000)))
             return 1
         elif kind < 0.63 and self.loops:
             self.fill(space, rng.choice((40, 2000)), "remove-atom")
         elif kind < 0.72:
-            atom = rng.choice(kept) if kept and rng.random() < 0.7 else self.atom(ground=True)
-            say("!(remove-atom %s %s)" % (space, atom))
+            row = rng.choice(kept) if kept and rng.random() < 0.7 else self.row(ground=True)
+            say("!(remove-atom %s %s)" % (space, row))
         elif kind < 0.76:
-            atom = self.leg(self.value(), self.var())
+            row = self.leg(self.value(), self.var())
             say("!(println! (gone%d %s))" % (self.name(), self.count(
-                "(match %s %s (remove-atom %s %s))" % (space, atom, space, atom))))
+                "(match %s %s (remove-atom %s %s))" % (space, row, space, row))))
         elif kind < 0.79:
             x, y = self.var(), self.var()
             say("!(println! (copied%d %s))" % (self.name(), self.count(
@@ -202,7 +220,7 @@ class Program:
 
 
 def bag(line):
-    """A printed (NAME ROWS) as the bag of its atoms, variables named by their first place."""
+    """A printed (NAME ROWS) as the bag of its rows, variables named by their first place."""
     stack = [[]]
     for token in re.findall(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()"]+', line):
         if token == "(":
@@ -218,8 +236,8 @@ def bag(line):
             return "(%s)" % " ".join(write(part, names) for part in term)
         return names.setdefault(term, "$%d" % len(names)) if term.startswith("$") else term
     said = stack[0][0] if stack[0] else []
-    atoms = said[1] if len(said) == 2 and isinstance(said[1], list) else [said]
-    return collections.Counter([str(said[:1])] + [write(atom, {}) for atom in atoms])
+    rows = said[1] if len(said) == 2 and isinstance(said[1], list) else [said]
+    return collections.Counter([str(said[:1])] + [write(row, {}) for row in rows])
 
 
 def run(binary, path, lang, setting):
@@ -237,7 +255,7 @@ def run(binary, path, lang, setting):
 
 
 def differs(binary, path, lang, wanted=None):
-    """What a setting answers other than WANTED, or than the space that keeps no relations."""
+    """What a setting answers other than WANTED, or than the space that keeps all as rows."""
     written = wanted is not None
     for setting in SETTINGS:
         code, said, relations = run(binary, path, lang, setting)
@@ -278,7 +296,8 @@ def main():
         jobs = [("%s, %s" % (about, kind or "bag"), lang,
                  FILL + program.replace(" KIND", " " + kind if kind else ""), wanted)
                 for about, langs, program, wanted in WRITTEN for lang in langs.split()
-                for kind in (("", "set") if "KIND" in program else ("set",))]
+                for kind in (("", "set") if "KIND" in program
+                             else ("set" if "(new-space set)" in program else "",))]
         for seed in range(options.seed, options.seed + options.programs):
             lang = "he" if seed % 4 == 0 else "petta"
             jobs.append(("program %d" % seed, lang, Program(seed, lang).text(), None))

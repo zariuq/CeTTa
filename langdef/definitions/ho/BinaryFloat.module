@@ -2,9 +2,10 @@ import "BinArithText.module" as numbers
 
 -- A nonzero finite number is m * 2^e with odd signed m. The exponent is
 -- that of the last significant bit. Zeros and overflow retain their sign.
--- A format gives the precision and the first overflowing leading exponent.
--- Inputs must be multiples of the least subnormal unit. Integer promotion
--- and exact sums preserve that grid, including at the normal boundary.
+-- A binary format gives the precision p and the first overflowing leading
+-- exponent L. The least normal is 2^(2-L), the least subnormal 2^(3-L-p).
+-- Float operations take finite representable inputs. The guest decides
+-- how to handle nonfinite operands and division by either signed zero.
 Module BinaryFloat {
   Theory Arithmetic() {
     numbers.ArithText()
@@ -19,6 +20,8 @@ Module BinaryFloat {
       binary64() -> (Format);
       roundBinary(Format, Z, Z) -> (Float);
       roundMagnitude(Format, Bit, Digits, Z) -> (Float);
+      effectiveWidth(Bool, Digits, Z, Z) -> (Z);
+      reduceMagnitude(Z, Digits, Digits) -> (Digits, Z);
       shorten(Cmp, Digits, Digits, Digits) -> (Digits, Z);
       nearest(Cmp, Digits) -> (Digits);
       stripZeros(Digits) -> (Digits, Digits);
@@ -26,6 +29,17 @@ Module BinaryFloat {
       floatAdd(Format, Float, Float) -> (Float);
       descending(Bool, Float, Float) -> (Float, Float);
       aligned(Bool, Format, Float, Float, Z) -> (Float);
+      floatSub(Format, Float, Float) -> (Float);
+      floatNegate(Float) -> (Float);
+      floatLess(Format, Float, Float) -> (Bool);
+      negativeDifference(Float) -> (Bool);
+      signProduct(Bit, Bit) -> (Bit);
+      mantissa(Z) -> (Bit, Digits);
+      finiteParts(Float) -> (Bit, Digits, Z);
+      floatMul(Format, Float, Float) -> (Float);
+      floatDiv(Format, Float, Float) -> (Float);
+      ratioDigits(Digits, Digits, Digits) -> (Digits, Digits);
+      appendSticky(Digits, Digits) -> (Digits);
     }
     Inferences {
       -- 53 bits of precision. The leading exponent must be less than 1024.
@@ -38,13 +52,28 @@ Module BinaryFloat {
       RoundZero . |- roundBinary(fmt, (zZero), e, (zero (Off)));
       RoundPos . | roundMagnitude(fmt, (Off), n, e, r) |- roundBinary(fmt, (zPos n), e, r);
       RoundNeg . | roundMagnitude(fmt, (On), n, e, r) |- roundBinary(fmt, (zNeg n), e, r);
-      RoundMagnitude . | bitLenDigits(n, width), cmpDigits(width, p, c),
-        shorten(c, n, width, p, q, drop), zAdd(e, drop, base),
-        bitLenDigits(q, bits), zAdd(base, (zPos bits), top), zLess(limit, top, overflow),
+      -- Here top is one past the leading exponent. Below the normal
+      -- range each step down loses one bit of precision. Choose the grid
+      -- before rounding, since rounding to p bits first can create a tie.
+      RoundMagnitude . | bitLenDigits(n, width), mkPos(width, w), zAdd(e, w, top),
+        zSub((zPos (Odd (Odd (Zero)))), limit, first), zLess(top, first, tiny),
+        effectiveWidth(tiny, p, first, top, kept), reduceMagnitude(kept, n, width, q, drop),
+        zAdd(e, drop, base), bitLenDigits(q, bits), mkPos(bits, b),
+        zAdd(base, b, after), zLess(limit, after, overflow),
         stripZeros(q, d, zeros), mkPos(zeros, shift), zAdd(base, shift, power),
         packFloat(overflow, s, d, power, r)
         |- roundMagnitude((binary p limit), s, n, e, r);
 
+      NormalWidth . |- effectiveWidth((ff), p, first, top, (zPos p));
+      SubnormalWidth . | zSub(first, top, lost), zSub((zPos p), lost, kept)
+        |- effectiveWidth((tt), p, first, top, kept);
+      -- A negative width is strictly below half a unit. At width zero
+      -- the leading bit is the rounding bit, so a tie goes to zero.
+      BelowHalfUnit . |- reduceMagnitude((zNeg k), n, width, (Zero), (zZero));
+      FirstUnit . | cmpDigits(width, (Zero), c), shorten(c, n, width, (Zero), q, drop)
+        |- reduceMagnitude((zZero), n, width, q, drop);
+      KeepBits . | cmpDigits(width, p, c), shorten(c, n, width, p, q, drop)
+        |- reduceMagnitude((zPos p), n, width, q, drop);
       Shorter . |- shorten((cLt), n, width, p, n, (zZero));
       ExactWidth . |- shorten((cEq), n, width, p, n, (zZero));
       -- Compare twice the discarded part with one unit in the last place.
@@ -54,13 +83,16 @@ Module BinaryFloat {
         |- shorten((cGt), n, width, p, r, (zPos k));
       RoundDown . |- nearest((cLt), q, q);
       RoundUp . | following(q, r) |- nearest((cGt), q, r);
+      TieZero . |- nearest((cEq), (Zero), (Zero));
       TieDown . |- nearest((cEq), (Even n), (Even n));
       TieUp . | following((Odd n), r) |- nearest((cEq), (Odd n), r);
+      EmptyMagnitude . |- stripZeros((Zero), (Zero), (Zero));
       AlreadyOdd . |- stripZeros((Odd n), (Odd n), (Zero));
       StripZero . | stripZeros(n, d, k), following(k, next) |- stripZeros((Even n), d, next);
-      PackPositive . |- packFloat((ff), (Off), d, e, (dyadic (zPos d) e));
-      PackNegative . |- packFloat((ff), (On), d, e, (dyadic (zNeg d) e));
-      PackOverflow . |- packFloat((tt), s, d, e, (infinity s));
+      PackZero . |- packFloat(overflow, s, (Zero), e, (zero s));
+      PackPositive . |- packFloat((ff), (Off), (Odd d), e, (dyadic (zPos (Odd d)) e));
+      PackNegative . |- packFloat((ff), (On), (Odd d), e, (dyadic (zNeg (Odd d)) e));
+      PackOverflow . |- packFloat((tt), s, (Odd d), e, (infinity s));
 
       -- Addition of finite operands. Only two negative zeros give negative zero.
       BothNegative . |- floatAdd(fmt, (zero (On)), (zero (On)), (zero (On)));
@@ -81,6 +113,53 @@ Module BinaryFloat {
       CloseEnough . | zShiftL(a, gap, (zSome shifted)), zAdd(shifted, b, total),
         roundBinary(fmt, total, low, r)
         |- aligned((ff), fmt, (dyadic a high), (dyadic b low), gap, r);
+
+      SubtractFloats . | floatNegate(y, opposite), floatAdd(fmt, x, opposite, r)
+        |- floatSub(fmt, x, y, r);
+      NegateZero . | signProduct((On), s, t) |- floatNegate((zero s), (zero t));
+      NegateDyadic . | zNegate(m, n) |- floatNegate((dyadic m e), (dyadic n e));
+
+      -- Both operands are multiples of the least subnormal. A nonzero
+      -- difference therefore keeps its sign, including on overflow.
+      LessFloats . | floatSub(fmt, x, y, d), negativeDifference(d, answer)
+        |- floatLess(fmt, x, y, answer);
+      DifferenceZero . |- negativeDifference((zero s), (ff));
+      DifferencePositive . |- negativeDifference((dyadic (zPos n) e), (ff));
+      DifferenceNegative . |- negativeDifference((dyadic (zNeg n) e), (tt));
+      OverflowPositive . |- negativeDifference((infinity (Off)), (ff));
+      OverflowNegative . |- negativeDifference((infinity (On)), (tt));
+
+      SignPositive . |- signProduct((Off), s, s);
+      SignNegative . |- signProduct((On), (Off), (On));
+      SignBothNegative . |- signProduct((On), (On), (Off));
+      PositiveMantissa . |- mantissa((zPos n), (Off), n);
+      NegativeMantissa . |- mantissa((zNeg n), (On), n);
+      ZeroParts . |- finiteParts((zero s), s, (Zero), (zZero));
+      DyadicParts . | mantissa(m, s, n) |- finiteParts((dyadic m e), s, n, e);
+
+      MultiplyFloats . | finiteParts(x, s, m, e), finiteParts(y, t, n, f),
+        signProduct(s, t, sign), product(m, n, d), zAdd(e, f, power),
+        roundMagnitude(fmt, sign, d, power, r)
+        |- floatMul(fmt, x, y, r);
+
+      DivideFloats . | finiteParts(x, s, m, e), mantissa(b, t, n),
+        signProduct(s, t, sign), ratioDigits(p, m, n, d, shift),
+        zSub(e, f, delta), zSub(delta, (zPos shift), power),
+        roundMagnitude((binary p limit), sign, d, power, r)
+        |- floatDiv((binary p limit), x, (dyadic b f), r);
+
+      -- For nonzero m of width u and divisor n of width v, shifting m by
+      -- p+1+v-u gives a quotient of at least p+1 bits. Keep its guard bit
+      -- and append one bit recording whether any further digit is nonzero.
+      -- This preserves the comparison with half a unit at every permitted
+      -- precision, including a coarser subnormal grid.
+      RatioDigits . | bitLenDigits(m, u), bitLenDigits(n, v), sum(p, v, total),
+        following(total, span), difference(span, u, k), shiftLDigits(m, k, scaled),
+        divModDigits(scaled, n, q, rem), appendSticky(q, rem, d), following(k, shift)
+        |- ratioDigits(p, m, n, d, shift);
+      ExactRatio . | doubled(q, d) |- appendSticky(q, (Zero), d);
+      RemainderOdd . |- appendSticky(q, (Odd n), (Odd q));
+      RemainderEven . |- appendSticky(q, (Even n), (Odd q));
     }
   }
   theory Arithmetic()

@@ -1,0 +1,5 @@
+(of the-file)
+!(import-as! &self writes w)
+!(import! &self writes)
+!(println! (in the file (msort (collapse (get-atoms &self)))))
+!(/ 1 0)

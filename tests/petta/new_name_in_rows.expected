@@ -1,0 +1,32 @@
+(exact (yes))
+(exact (yes))
+(join (52))
+(remove true)
+(again false)
+(left 299)
+(before 300)
+(remove-column true)
+(after-one 299)
+(remove-row true)
+(after-two 298)
+(total 597)
+(earlier true)
+(remaining ())
+true
+done
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true

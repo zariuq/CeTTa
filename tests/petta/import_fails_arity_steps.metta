@@ -1,0 +1,23 @@
+; A transaction's source belongs to the file when it commits to that
+; file's target. A successful child load and another target both stand.
+!(import! &self (library lib_module))
+; Pass the space itself to module:run-source in every dialect.
+!(change-state! outside (new-space))
+(= (offered $x) (one $x))
+(= (step-input $x) (step $x))
+(= (aborted $x) (step $x))
+(= (load-case $file)
+   (case (catch (import! &self $file))
+         (((Error $_ (ImportUndoIncomplete $_ $_ $_)) incomplete)
+          ((Error $_ $_) fails)
+          ($_ loaded))))
+!(println! (commit (load-case import_fails/arity_commit)))
+!(println! (after-commit (catch (step-input a b))))
+!(println! (other-target (collapse (match (get-state outside) (= (outside-rule $x) $v) $v))))
+!(println! (nested (offered a b)))
+!(println! (second (load-case import_fails/arity_more)))
+!(println! (abort (load-case import_fails/arity_abort)))
+!(println! (after-abort (catch (aborted a b))))
+!(println! (independent (collapse (offered a b))))
+!(remove-atom &self (= (offered $x $y) $body))
+!(println! (registrations (offered a b) (offered a)))

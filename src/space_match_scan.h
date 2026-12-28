@@ -30,6 +30,10 @@ typedef enum {
      * priority space's occurrences in its kind's order.  Every occurrence read is
      * an occurrence: a relation the pattern names gives its facts back first. */
     SPACE_MATCH_SCAN_MODULE_ORDER,
+    /* The order the occurrences have come in, the one that has been there
+     * longest first; a stack's, a queue's or a priority space's in its kind's
+     * order.  A source answers in its own. */
+    SPACE_MATCH_SCAN_ARRIVAL_ORDER,
 } SpaceMatchScanOrder;
 
 typedef enum {
@@ -238,7 +242,7 @@ static inline Atom *space_match_scan_occurrence_stored(const SpaceMatchScan *sca
 }
 /* The same, kept in ARENA where the universe would keep it for good (an atom
  * that holds a space or a state), or a source lends it only until it is asked
- * for the next. */
+ * for the next.  A copy given with type evidence is read with it. */
 static inline Atom *space_match_scan_occurrence_received(const SpaceMatchScan *scan,
         SpaceMatchScanOccurrence occurrence, Arena *arena) {
     if (__builtin_expect(scan->cursor.source_ops != NULL, 0))
@@ -247,6 +251,8 @@ static inline Atom *space_match_scan_occurrence_received(const SpaceMatchScan *s
         return NULL;
     CETTA_LOOK_COVER(asked_when_opened);
     CETTA_SCOPED_SPACE_OBSERVE(transition, scan->cursor.space);
+    if (__builtin_expect(scan->reads_evidence, 0))
+        return space_match_scan_occurrence_atom(scan, arena, occurrence);
     return term_universe_scoped_atom(scan->universe, arena, occurrence.id);
 }
 /* The space's state the scan reads: an occurrence is named across scans of one

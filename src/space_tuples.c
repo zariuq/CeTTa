@@ -360,9 +360,15 @@ bool cetta_tuple_table_init(CettaTupleTable *table, uint32_t arity) {
     return true;
 }
 
+void cetta_tuple_table_date(CettaTupleTable *table) {
+    if (table && table->count == 0u)
+        table->dated = true;
+}
+
 void cetta_tuple_table_free(CettaTupleTable *table) {
     if (!table)
         return;
+    free(table->dates);
     free(table->ids);
     free(table->holds);
     free(table->slots);
@@ -422,6 +428,12 @@ bool cetta_tuple_table_add(CettaTupleTable *table, const CettaDenseId *tuple,
         if (!tuples)
             goto out_of_memory;
         table->tuples = tuples;
+        if (table->dated) {
+            uint64_t *dates = realloc(table->dates, (size_t)cap * sizeof(*dates));
+            if (!dates)
+                goto out_of_memory;
+            table->dates = dates;
+        }
         table->tuple_cap = cap;
     }
     uint32_t mask = table->hash ? table->hash_mask : 0u;
@@ -437,6 +449,8 @@ bool cetta_tuple_table_add(CettaTupleTable *table, const CettaDenseId *tuple,
     uint32_t pos = table->count++;
     memcpy(table->tuples + (size_t)pos * table->arity, numbers,
            (size_t)table->arity * sizeof(*numbers));
+    if (table->dated)
+        table->dates[pos] = tuple[table->arity];
     for (uint32_t c = 0u; c < table->arity; c++)
         if (table->side_kept[c])
             side_link(&table->side[c], numbers[c], pos);
@@ -484,6 +498,8 @@ bool cetta_tuple_table_remove(CettaTupleTable *table,
                 side_move(&table->side[c], moved[c], last, pos);
         memmove(table->tuples + (size_t)pos * table->arity, moved,
                 (size_t)table->arity * sizeof(*moved));
+        if (table->dated)
+            table->dates[pos] = table->dates[last];
     }
     table->count--;
     for (uint32_t c = 0u; c < table->arity; c++)
@@ -512,6 +528,11 @@ static bool tuples_halve(CettaTupleTable *table) {
         return false;
     table->tuples = tuples;
     table->tuple_cap = cap;
+    if (table->dated) {
+        uint64_t *dates = realloc(table->dates, (size_t)cap * sizeof(*dates));
+        if (dates)
+            table->dates = dates;
+    }
     for (uint32_t c = 0u; c < table->arity; c++) {
         CettaTupleSide *side = &table->side[c];
         if (side->tuple_cap <= cap)
@@ -654,7 +675,7 @@ static bool tuple_walk(CettaTupleTable *table, const CettaDenseId *fixed,
             return true;
         bound_len++;
     }
-    CettaDenseId ids[CETTA_TUPLE_MAX_ARITY];
+    CettaDenseId ids[CETTA_TUPLE_MAX_ARITY + 1u];
     if (bound_len == arity) {
         uint32_t pos = hash_find(table, want, tuple_hash(want, arity), NULL);
         if (pos == UINT32_MAX)
@@ -665,6 +686,8 @@ static bool tuple_walk(CettaTupleTable *table, const CettaDenseId *fixed,
         }
         for (uint32_t c = 0u; c < arity; c++)
             ids[c] = table->ids[want[c]];
+        if (table->dated)
+            ids[arity] = table->dates[pos];
         return visit(context, ids);
     }
     if (bound_len == 0u && !visit) {
@@ -720,6 +743,8 @@ static bool tuple_walk(CettaTupleTable *table, const CettaDenseId *fixed,
         }
         for (uint32_t c = 0u; c < arity; c++)
             ids[c] = table->ids[numbers[c]];
+        if (table->dated)
+            ids[arity] = table->dates[pos];
         if (!visit(context, ids))
             return false;
     }
@@ -731,6 +756,50 @@ bool cetta_tuple_table_each(CettaTupleTable *table, const CettaDenseId *fixed,
     if (!table || !visit)
         return false;
     return tuple_walk(table, fixed, visit, context, NULL);
+}
+
+typedef struct {
+    uint64_t date;
+    uint32_t pos;
+} TupleDate;
+
+static int tuple_date_order(const void *a, const void *b) {
+    const TupleDate *x = a, *y = b;
+    if (x->date != y->date)
+        return x->date < y->date ? -1 : 1;
+    return (x->pos > y->pos) - (x->pos < y->pos);
+}
+
+/* A table nothing was removed from holds its tuples by date already. */
+bool cetta_tuple_table_each_by_date(const CettaTupleTable *table,
+                                    CettaTupleVisit visit, void *context) {
+    if (!table || !visit || (table->count && !table->dated))
+        return false;
+    const uint32_t count = table->count;
+    uint32_t sorted = 1u;
+    while (sorted < count && table->dates[sorted - 1u] < table->dates[sorted])
+        sorted++;
+    TupleDate *order = NULL;
+    if (sorted < count) {
+        order = malloc((size_t)count * sizeof(*order));
+        if (!order)
+            return false;
+        for (uint32_t pos = 0u; pos < count; pos++)
+            order[pos] = (TupleDate){table->dates[pos], pos};
+        qsort(order, count, sizeof(*order), tuple_date_order);
+    }
+    CettaDenseId ids[CETTA_TUPLE_MAX_ARITY + 1u];
+    bool all = true;
+    for (uint32_t i = 0u; all && i < count; i++) {
+        const uint32_t pos = order ? order[i].pos : i;
+        const uint32_t *numbers = tuple_at(table, pos);
+        for (uint32_t c = 0u; c < table->arity; c++)
+            ids[c] = table->ids[numbers[c]];
+        ids[table->arity] = table->dates[pos];
+        all = visit(context, ids);
+    }
+    free(order);
+    return all;
 }
 
 uint64_t cetta_tuple_table_count(CettaTupleTable *table,
@@ -758,7 +827,8 @@ uint64_t cetta_tuple_table_bytes(const CettaTupleTable *table) {
         (uint64_t)table->cap * (sizeof(*table->ids) + sizeof(*table->holds)) +
         (table->slots ? (uint64_t)(table->slot_mask + 1u) *
                             (sizeof(uint32_t) + 1u) : 0u) +
-        (uint64_t)table->tuple_cap * table->arity * sizeof(uint32_t) +
+        (uint64_t)table->tuple_cap * (table->arity * sizeof(uint32_t) +
+                                      (table->dated ? sizeof(uint64_t) : 0u)) +
         (table->hash ? (uint64_t)(table->hash_mask + 1u) *
                            (sizeof(uint32_t) + 1u) : 0u);
     for (uint32_t c = 0u; c < table->arity; c++)

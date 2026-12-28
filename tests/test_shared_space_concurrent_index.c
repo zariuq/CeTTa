@@ -875,8 +875,57 @@ static void check_guard_storage(void) {
     }
 }
 
+static unsigned settled;
+
+static void settle(void *const *subjects, size_t count) {
+    (void)subjects;
+    settled += (unsigned)count;
+}
+
+static void *take_the_world(void *context) {
+    (void)context;
+    cetta_shared_transition_scope_enter();
+    {
+        CETTA_SCOPED_WORLD(world);
+        assert(settled == 1u);
+    }
+    cetta_shared_transition_scope_leave();
+    return NULL;
+}
+
+/* Who lets go of the world within its section has settled what has changed there, and
+ * others have it meanwhile.  Who holds more than that keeps it. */
+static void check_world_pause(void) {
+    CettaGuard guard;
+    cetta_guard_init(&guard);
+    CettaGuardRequest request = {&guard, CETTA_GUARD_WRITE};
+    cetta_shared_transition_scope_enter();
+    assert(!cetta_world_pause());
+    {
+        CETTA_SCOPED_WORLD(world);
+        {
+            CETTA_SCOPED_WORLD(again);
+            assert(!cetta_world_pause());
+        }
+        CettaGuardSection space = {0};
+        assert(cetta_guard_section_acquire(&space, &request, 1) == CETTA_GUARD_ACQUIRED);
+        assert(!cetta_world_pause());
+        cetta_guard_section_end(&space);
+        cetta_step_note_change(&guard, &request, settle);
+        assert(!settled && cetta_world_pause());
+        assert(settled == 1u && !cetta_world_held());
+        pthread_t other;
+        assert(pthread_create(&other, NULL, take_the_world, NULL) == 0);
+        assert(pthread_join(other, NULL) == 0);
+        cetta_shared_transition_resume(1u);
+        assert(cetta_world_held());
+    }
+    cetta_shared_transition_scope_leave();
+}
+
 int main(void) {
     check_guard_storage();
+    check_world_pause();
     SymbolTable symbols;
     Arena persistent;
     Arena construction;

@@ -1,0 +1,17 @@
+; Takes a row, two functions and two rules away that have been there, brings others, and
+; fails.
+(row 10)
+(= (price $x) (* 100 $x))
+(= (dear $x) (+ (price $x) 1))
+!(add-row &self 20)
+!(remove-atom &self (row 1))
+!(remove-atom &self (= (even $n) (if (== $n 0) yes (odd (- $n 1)))))
+!(remove-atom &self (= (odd $n) (if (== $n 0) no (even (- $n 1)))))
+!(let $x (dear 2) (add-atom &self (row $x)))
+!(import! &self five)
+!(transform (waiting &elsewhere) (take (whenever $firing)) ())
+!(transform (waiting &self) (take (whenever $firing)) ())
+!(transform (waiting &self) (take (whenever $firing)) ())
+!(whenever (transform &self (take (order $n)) (println! (served $n and gone))))
+!(/ 1 0)
+(row 30)

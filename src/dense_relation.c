@@ -190,28 +190,26 @@ static bool dense_pair_push(DenseRelation *relation, uint32_t first,
 typedef struct {
     CettaDenseQuery *query;
     DenseRelation *relation;
-} DenseBitsReader;
+} DensePairReader;
 
-static bool dense_read_pair(void *context, CettaDenseId first_id,
-                            CettaDenseId second_id) {
-    DenseBitsReader *reader = context;
+static bool dense_read_pair(void *context, const CettaDenseId *pair) {
+    DensePairReader *reader = context;
     uint32_t first = 0u, second = 0u;
-    return dense_number(reader->query, (AtomId)first_id, &first) &&
-           dense_number(reader->query, (AtomId)second_id, &second) &&
+    return dense_number(reader->query, (AtomId)pair[0], &first) &&
+           dense_number(reader->query, (AtomId)pair[1], &second) &&
            dense_pair_push(reader->relation, first, second);
 }
 
 static bool dense_read_rows(CettaDenseQuery *query, Space *space,
                             Arena *scratch, Atom *head,
                             DenseRelation *relation) {
-    /* A relation the space keeps as bits gives its pairs from them, when no
-     * row stands beside them: reading its rows would give the bits back. */
-    const CettaDenseRelation *bits = space_dense_relation(space, relation->head);
-    if (bits) {
-        DenseBitsReader reader = {query, relation};
+    /* A relation that the space keeps gives its pairs itself, when no row stands
+     * beside it: reading its rows would give it back. */
+    SpaceDenseForm form;
+    if (space_dense_form(space, relation->head, &form) && form.arity == 2u) {
+        DensePairReader reader = {query, relation};
         return space_dense_head_occurrences_absent(space, relation->head) &&
-            cetta_dense_relation_each(bits, CETTA_DENSE_ANY, CETTA_DENSE_ANY,
-                                      dense_read_pair, &reader);
+            space_dense_form_each(form, NULL, dense_read_pair, &reader);
     }
     Atom *elements[3] = {head, atom_var(scratch, "first"),
                          atom_var(scratch, "second")};

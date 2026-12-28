@@ -1,0 +1,6 @@
+(job 10)
+!(println! (takes (space:queue:pop &self)))
+!(import! &self more_jobs)
+!(println! (takes (space:queue:pop &self)))
+!(println! (in the file (collapse (get-atoms &self))))
+!(/ 1 0)

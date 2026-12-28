@@ -9,10 +9,10 @@ A transform says what one firing takes, reads and makes.  These forms say when i
 transform that cannot fire yet is left waiting in a space.  It needs no thread, and it looks
 again only when something has come or gone that may matter to it.
 
-    (await FIRING)        fires once: now, or as soon as it can
-    (whenever FIRING)     fires each time it can
-    (choose FIRING ...)   one firing now, of the first alternative that can fire
-    (else FIRING BODY)    the same, or BODY where none can fire
+    (await FIRING)        one firing, as soon as it can happen
+    (whenever FIRING)     a firing each time it can happen
+    (choose FIRING ...)   one firing now, of the first alternative that can happen
+    (else FIRING BODY)    the same, or else BODY
     (par PROCESS ...)     each PROCESS by itself
     (waiting SPACE)       the transforms that wait at SPACE, as a space
 
@@ -78,6 +78,20 @@ transforms have their turns (below), so not before the current top-level express
 What cannot be begun for no fault of the program's, a process that does not start or a
 folder that is not there, is told in the same place: (io:event ID (io:refused WHY)).
 
+An owner may need to know which answers it can read, without giving them away.
+Submit (io:when-ready (io:ids ID ...) TIMEOUT-MS) to a private reply space and await
+its event. It gives (io:ready (ID ...)) in completion order, each ready id once, or
+(io:idle) when the deadline is reached. The list is a snapshot of answers waiting
+to be read at the time of observation. Another consumer can still take one. A
+request sent to a space has its own receiver and is outside this list. Unknown
+ids are ignored. An empty list waits for the deadline alone. Cancelling this
+observation leaves every observed request alone.
+
+Give the evaluator a turn to deliver answers. End a cycle by leaving its next
+action in a rule or with (par NEXT), then return. Calling the next cycle
+recursively keeps the current expression running. A completed wake observes a
+change. Only the owner of the input decides when to acknowledge it.
+
 (io:cancel ID SPACE) ends the request, or takes its answer back if nobody has taken it;
 where somebody has, or where the answer goes elsewhere, it gives (io:unknown ID).
 (io:forward ID SPACE) sends the answer to SPACE instead, as long as it has neither been read
@@ -95,13 +109,14 @@ transaction is committed, and goes on if it fails.  Of two that cancel the same 
 send its answer on, the one that is committed first does it, and the other finds it as that
 has left it.
 
-What a transaction has done outside cannot be undone.  So nobody else gets what it took
-before that, or sets a state that it read and set, until it has ended: take first, and act
-then.  A transform that wants it rests meanwhile, and looks again when it has ended; whoever
-asks for it at once waits.  Where two have acted and only afterwards take the same atom,
-neither can have come first, and one of them ends with the error OutsideEffectRemains, which
-says what it had done.  The lets of a transform that is having its turn are a transaction in
-this respect.
+What it has done outside cannot be undone.  So nobody else gets what it took before that,
+or sets a state that it read and set, until it has ended, and what it takes later it keeps
+as well, unless another that has acted had taken it before: take first, and act then.  A
+rule that wants such an atom rests meanwhile, and looks again when that one has ended;
+whoever asks for it at once waits.  Where two have acted, and each then takes what the other
+has, neither can have come first, and one of them ends with the error OutsideEffectRemains,
+which says what it had done.  The questions of a rule that is having its turn are a
+transaction in this respect.
 
 Processes
 ---------
@@ -214,9 +229,10 @@ several, one that is looking just then can take an atom that comes before an old
 had its turn.  What follows from the firings runs side by side, and so does all that happens
 in different spaces.
 
-Of the atoms that fit, a take in PeTTa finds the one that has been there longest.  A space
-of HE's keeps no order, and one atom can wait for ever where others keep coming.  A
-(new-space queue) keeps it, in the profiles extended and ai.
+Of the atoms that fit, a take in PeTTa finds the one that has been there longest, however
+large the space is.  One that is put back is the newest then.  A (new-space set) keeps no
+order, and neither does a space of HE's: there one atom can wait for ever where others
+keep coming.  A (new-space queue) keeps it, in the profiles extended and ai.
 
 Now and then the memory that turns have used is cleared, and nobody has a turn meanwhile.
 Where another thread is inside one long call just then, a transform that is ready can wait
@@ -244,15 +260,23 @@ is tried once more.  If it is spoilt again, the transform waits for news from ot
 What follows from a firing
 --------------------------
 
-It is evaluated after the step.  An await that can fire at once gives the results of what
-follows, and () where it has to wait.  Later nobody gets them.  So let what follows make an
-atom or print, and it is the same now and later.
+It is evaluated after the step in which the rule fired.  A transform by itself, choose and
+else fire now and hand on all that it answers: nothing, one answer, several, or an error.
+await and whenever answer () at once, always.  They fire in a turn of their own, and nobody
+gets the answers.  So let what follows make an atom or print: then it is the same whether
+the atoms were there already or came later.
 
-A waiting transform is code, and a value bound around it becomes part of its text.  It is
-evaluated with the text: what looks like a call and is meant as data, as anything that a
-stranger has sent, goes in as (quote $x).  The same holds for waiting transforms one looks
-at in HE, where every result is evaluated: there it would be left once more.  Give (quote
-$each) instead.
+    !(add-atom &phone (ring 8))
+    !(println! (await (transform &phone (take (ring $x)) (println! (rang $x)))))
+                                          ; prints () and then (rang 8)
+
+What a variable holds stays a value in PeTTa.  Where something that looks like a call has
+been bound around a rule, as anything a stranger has sent may, it is data in what follows,
+now and later, as it is in the body of a function; (eval $x) runs it.  In a rule that waits
+one can read which is which: (let $x (quote VALUE) ...) stands around what follows.  In HE
+such a value becomes part of the rule's text and is evaluated with it, so there it goes in
+as (quote $x).  The same holds for rules one looks at in HE, where every answer is
+evaluated: a rule in it is left once more.  There answer (quote $rule).
 
 These names are calls once the library is imported.  A program that does not import it keeps
 them for its own functions and data.
@@ -264,14 +288,25 @@ An error in a turn is an error of the program, as in a top-level expression.  A 
 with it; the prompt goes on, and so does a host's call, which gives the error in a group of
 its own.  What the firing took stays taken.
 
-An error in a let lets nothing fire.  In PeTTa it is raised.  In HE it is a result, and the
-transform goes on with its other matches.  An await that errs before it has waited leaves
-nothing.
+An error in a question lets nothing fire, and the rule still waits.  In PeTTa it is raised.
+In HE it is answered, and the rule goes on with its other choices.
 
 A PeTTa program that has to go on whatever it is sent catches errors in both places:
 
     (whenever (transform &desk (, (take (tenth $n $back)) (let true (catch (> $n 0))))
                          (let $answer (catch (/ $n 10)) (add-atom $back $answer))))
+
+Programs to read
+----------------
+
+Each of these is a small story, with what it prints beside it.  They are in
+examples/waiting.  The last two are for PeTTa.
+
+    heartbeat          a server that is alive says so: hearing each sign, or that there is one
+    one_ticket         two want the same ticket, and nobody pays for nothing
+    numbers            each order gets the next number, from however many clerks
+    petta/letters      a stranger's letter is kept and answered, and nothing in it is run
+    petta/backlog      thousands of letters wait, and the oldest is answered first
 
 In other languages
 ------------------

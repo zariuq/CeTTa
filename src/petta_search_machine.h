@@ -464,6 +464,9 @@ typedef struct {
      * result to a `once`, the once limits it to its first firing; when that
      * firing answers nothing, the once goes on to its other alternatives. */
     bool once_observes_firing;
+    /* What a variable holds is data in the code of a transform as it is in a
+     * function's (cetta_transform_keep_values). */
+    bool transform_keeps_values;
     /* The language's answer-traversal materializer beside `collapse`:
      * `reify` where the profile offers it, and `collapse` in plain PeTTa,
      * which has no `reify`.  A zero field means `collapse`, for standalone

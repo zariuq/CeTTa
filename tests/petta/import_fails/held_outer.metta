@@ -1,0 +1,5 @@
+!(match &self (space $space) (add-atom &self (mine $space)))
+!(match &self (space $space) (add-atom &self (both $space)))
+!(match &self (space $space) (add-atom &self (open ($x $space))))
+!(import! &self held_inner)
+!(/ 1 0)

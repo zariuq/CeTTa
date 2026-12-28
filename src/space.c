@@ -2932,6 +2932,8 @@ typedef struct {
     uint32_t before, after;
     SpaceJournalStep first;
     SpaceJournalStep *more;
+    /* Departures offset by equal arrivals in nested whole-copy commits. */
+    uint64_t renewed;
 } SpaceJournalAtom;
 
 struct SpaceJournal {
@@ -3305,7 +3307,17 @@ static _Thread_local const Space *space_replayed;
 
 /* The questions that the thread is answering hear what it changes itself. */
 static inline bool space_change_is_told(const Space *s) {
-    return __builtin_expect(space_changes_told != 0u, 0) && !s->inner && s != space_replayed;
+    return __builtin_expect((space_changes_told & ~SPACE_CHANGES_TOLD_TO_FILE) != 0u, 0) &&
+        !s->inner && s != space_replayed;
+}
+
+/* So does the file that it is loading, where that is loaded and where rules wait; and what
+ * anybody changes where an atom is held once, the files that are being loaded there. */
+static inline bool space_change_is_told_to_files(const Space *s) {
+    return __builtin_expect(space_changes_told >= SPACE_CHANGES_TOLD_TO_FILE || s->loads, 0) &&
+        !s->inner && s != space_replayed &&
+        (space_changes_told & SPACE_CHANGES_TOLD_TO_FILE ? s->loads || s->waits
+                                                         : space_holds_once(s));
 }
 
 /* The change as they are to hear it, once the journal of S, if it has one, has noted it. */
@@ -3324,9 +3336,12 @@ static __attribute__((noinline, cold)) SpaceChange space_journal_step(Space *s, 
     return change;
 }
 
+/* Atoms of S's OWN come or go, or those of a module that it reads. */
 static __attribute__((noinline, cold)) void space_journal_tell(Space *s, AtomId id,
-                                                               int64_t delta) {
+                                                               int64_t delta, bool own) {
     SpaceChange change = space_journal_step(s, id, delta);
+    if (own && space_change_is_told_to_files(s))
+        cetta_library_note_change(s, &change);
     if (space_change_is_told(s))
         eval_note_space_change(s, &change);
 }
@@ -3401,11 +3416,12 @@ typedef struct {
 static SpaceReplacedAtoms space_replaced_atoms_take(const Space *s, const Space *next) {
     SpaceReplacedAtoms old = {.universe = s->native.universe,
                               .own = space_imported_length(s)};
-    bool journalled = s->journal != NULL;
-    for (uint32_t i = 0u; i < s->importer_count && !journalled; ++i)
-        journalled = s->importers[i]->journal != NULL;
+    bool followed = s->journal != NULL || space_change_is_told(s) ||
+        space_change_is_told_to_files(s);
+    for (uint32_t i = 0u; i < s->importer_count && !followed; ++i)
+        followed = s->importers[i]->journal != NULL;
     CettaCount len = space_length64(s);
-    if (!journalled || !old.universe || old.universe != next->native.universe ||
+    if (!followed || !old.universe || old.universe != next->native.universe ||
         len >= SIZE_MAX / sizeof(*old.ids))
         return old;
     old.ids = malloc(((size_t)len + 1u) * sizeof(*old.ids));
@@ -3472,16 +3488,16 @@ static bool space_atoms_compare(const AtomId *old, CettaCount len, const Space *
 }
 
 static void space_journal_note_changes(Space *s, const SpaceAtomChange *changes,
-                                       size_t count, bool known) {
-    const uint64_t before = s->journal->serial;
+                                       size_t count, bool known, bool own) {
+    const uint64_t before = s->journal ? s->journal->serial : 0u;
     if (!known)
-        space_journal_tell(s, CETTA_ATOM_ID_NONE, 0);
+        space_journal_tell(s, CETTA_ATOM_ID_NONE, 0, own);
     for (size_t i = 0u; known && i < count; ++i)
-        if (changes[i].gained < 0 && s->journal)
-            space_journal_tell(s, changes[i].id, changes[i].gained);
+        if (changes[i].gained < 0)
+            space_journal_tell(s, changes[i].id, changes[i].gained, own);
     for (size_t i = 0u; known && i < count; ++i)
-        if (changes[i].gained > 0 && s->journal)
-            space_journal_tell(s, changes[i].id, changes[i].gained);
+        if (changes[i].gained > 0)
+            space_journal_tell(s, changes[i].id, changes[i].gained, own);
     /* A reader in the midst of the atoms has lost its place among them. */
     if (s->journal && s->journal->serial == before)
         (void)space_journal_next(s->journal);
@@ -3492,10 +3508,11 @@ static void space_journal_note_changes(Space *s, const SpaceAtomChange *changes,
 static void space_replaced_atoms_note(Space *s, SpaceReplacedAtoms *old) {
     SpaceAtomChange *changes = NULL;
     size_t count = 0u;
-    if (s->journal) {
+    const bool told = space_change_is_told(s);
+    if (s->journal || told || space_change_is_told_to_files(s)) {
         bool known = old->known &&
             space_atoms_compare(old->ids, old->len, s, 0u, &changes, &count);
-        space_journal_note_changes(s, changes, count, known);
+        space_journal_note_changes(s, changes, count, known, true);
         free(changes);
     }
     bool compared = false, known = false;
@@ -3503,7 +3520,8 @@ static void space_replaced_atoms_note(Space *s, SpaceReplacedAtoms *old) {
     count = 0u;
     for (uint32_t i = 0u; i < s->importer_count; ++i) {
         Space *importer = s->importers[i];
-        if (!importer->journal || (importer->module_own_view && importer->overlay_base != s))
+        if ((!importer->journal && !told) ||
+            (importer->module_own_view && importer->overlay_base != s))
             continue;
         if (!compared) {
             CettaIndex own = old->own < old->len ? old->own : old->len;
@@ -3516,9 +3534,9 @@ static void space_replaced_atoms_note(Space *s, SpaceReplacedAtoms *old) {
         struct SpaceJournal *j = importer->journal;
         if (j && !j->readers)
             j->lost = space_journal_next(j);
-        else if (j)
-            space_journal_note_changes(importer, changes, count,
-                                       known && j->universe == s->native.universe);
+        else
+            space_journal_note_changes(importer, changes, count, known &&
+                (j ? j->universe : importer->native.universe) == s->native.universe, false);
     }
     free(changes);
     for (CettaCount i = 0u; i < old->len; ++i)
@@ -3526,19 +3544,20 @@ static void space_replaced_atoms_note(Space *s, SpaceReplacedAtoms *old) {
     free(old->ids);
 }
 
-/* Whether anybody follows the atoms that come to S and leave it. */
-static inline bool space_journal_followed(const Space *s) {
+/* Whether anybody follows the atoms that come to S, or those that LEAVE it. */
+static inline bool space_journal_followed(const Space *s, bool leave) {
     return __builtin_expect(s->journal != NULL || s->importer_count != 0u ||
                             s->copies != NULL, 0) || space_change_is_told(s) ||
-        space_look_watched(s);
+        space_change_is_told_to_files(s) || space_look_heard(s, leave);
 }
 /* A removal reports the occurrence before letting go of its atom. */
 static inline void space_journal_note(Space *s, AtomId id, int64_t delta) {
     if (space_journal_quiet(s))
         return;
     space_look_tell(s, id, delta);
-    if (__builtin_expect(s->journal != NULL, 0) || space_change_is_told(s))
-        space_journal_tell(s, id, delta);
+    if (__builtin_expect(s->journal != NULL, 0) || space_change_is_told(s) ||
+        space_change_is_told_to_files(s))
+        space_journal_tell(s, id, delta, true);
     if (__builtin_expect(s->importer_count != 0u, 0))
         space_journal_importers(s, id, delta);
 }
@@ -4004,6 +4023,46 @@ bool space_entry_copies_current(const SpaceEntry *entry, AtomId id, size_t *befo
     return true;
 }
 
+/* A whole-copy publication tells the receiving journal only the difference
+ * of two bags. Carry the remaining (paired) departures privately until the
+ * outermost commit, where rules can see them. Row replay already reports
+ * its own departures, so only the hidden ones travel with a replay. */
+void space_copies_committed(Space *s, const SpaceEntry *changes, bool nested, bool replay) {
+    if (!space_copies_counted() || !changes->space ||
+        changes->space->native.universe != s->native.universe)
+        return;
+    const struct SpaceJournal *j = space_entry_itemized(changes);
+    if (!j)
+        return;
+    for (uint32_t i = 0u; i < j->len; i++) {
+        const SpaceJournalAtom *a = &j->atoms[i];
+        uint64_t gone = a->renewed;
+        if (!replay && a->first.serial) {
+            uint64_t left = 0u, came = 0u;
+            for (uint32_t k = space_journal_steps_until(a, changes->serial); k <= a->more_len; k++) {
+                int64_t delta;
+                space_journal_atom_step(a, k, &delta);
+                if (delta < 0)
+                    left += (uint64_t)-delta;
+                else
+                    came += (uint64_t)delta;
+            }
+            gone += nested && came < left ? came : left;
+        }
+        if (!gone)
+            continue;
+        if (!nested)
+            space_copies_left(s, a->id, gone);
+        else if (s->journal) {
+            SpaceJournalAtom *outer = space_journal_atom(s->journal, a->id);
+            if (outer)
+                outer->renewed += gone;
+            else
+                space_journal_lose_local(s);
+        }
+    }
+}
+
 int64_t space_entry_added(const SpaceEntry *entry, AtomId id) {
     const struct SpaceJournal *j = entry->space->journal;
     if (!j || j->serial == entry->serial)
@@ -4139,38 +4198,36 @@ static bool space_entry_pass_over(SpaceEntryPassOver *pass, AtomId id,
 }
 
 typedef struct {
-    Atom **items;
+    AtomId *ids;
     CettaCount len, cap;
     const TermUniverse *universe;
     bool failed;
 } SpaceEntryCandidates;
 
 static bool space_entry_candidates_push(SpaceEntryCandidates *candidates,
-                                        Atom *atom, uint64_t copies) {
-    for (; atom && copies > 0u; copies--) {
+                                        AtomId id, uint64_t copies) {
+    for (; copies > 0u; copies--) {
         if (candidates->len == candidates->cap) {
             CettaCount cap = candidates->cap ? candidates->cap * 2u : 16u;
-            Atom **items = cap > candidates->cap &&
-                    cap <= (CettaCount)(SIZE_MAX / sizeof(*items))
-                ? realloc(candidates->items, (size_t)cap * sizeof(*items))
+            AtomId *ids = cap > candidates->cap &&
+                    cap <= (CettaCount)(SIZE_MAX / sizeof(*ids))
+                ? realloc(candidates->ids, (size_t)cap * sizeof(*ids))
                 : NULL;
-            if (!items) {
+            if (!ids) {
                 candidates->failed = true;
                 return false;
             }
-            candidates->items = items;
+            candidates->ids = ids;
             candidates->cap = cap;
         }
-        candidates->items[candidates->len++] = atom;
+        candidates->ids[candidates->len++] = id;
     }
     return true;
 }
 
 static bool space_entry_removed_visit(void *context, AtomId id,
                                       uint64_t copies) {
-    SpaceEntryCandidates *candidates = context;
-    return space_entry_candidates_push(
-        candidates, term_universe_get_atom(candidates->universe, id), copies);
+    return space_entry_candidates_push(context, id, copies);
 }
 
 void space_changes_free(SpaceChanges *changes) {
@@ -4178,6 +4235,9 @@ void space_changes_free(SpaceChanges *changes) {
     free(changes->gained);
     *changes = (SpaceChanges){0};
 }
+
+static void space_copies_by_date(Space *s);
+static void space_occurrences_by_date(Space *s);
 
 bool space_entry_changes(const SpaceEntry *entry, uint32_t first_link,
                          SpaceChanges *out) {
@@ -4188,6 +4248,7 @@ bool space_entry_changes(const SpaceEntry *entry, uint32_t first_link,
     CETTA_SCOPED_SPACE_WRITE(settled, s);
     space_dense_settle(s, SYMBOL_ID_NONE);
     space_settle_marks(s);
+    space_occurrences_by_date(s);
     const struct SpaceJournal *j = s->journal;
     if (space_entry_lost(entry))
         return false;
@@ -4368,9 +4429,14 @@ static bool space_replay_steps(const struct SpaceJournal *j, uint64_t since,
         }
         leaves = leaves || atoms[i].leaves;
     }
-    /* Rows are counted where every atom is a row of its own; what is marked as gone is none. */
-    if (ok && leaves)
+    /* Rows are counted where every atom is a row of its own; what is marked as gone is
+     * none.  The first copies leave first: they stand in the order in which they came,
+     * beneath a layer since before it hid any (space_oldest_first). */
+    if (ok && leaves) {
+        if (!replay->copy->overlay_base)
+            space_copies_by_date(original);
         space_dense_settle(original, SYMBOL_ID_NONE);
+    }
     for (uint32_t i = 0u; ok && leaves && i < j->len; i++)
         if (atoms[i].leaves) {
             ok = space_replayed_atom_open(&atoms[i], original, j->atoms[i].id);
@@ -4437,6 +4503,7 @@ bool space_entry_replay(const SpaceEntry *entry, uint32_t first_link,
     CETTA_SCOPED_SPACE_WRITE(settled, s);
     space_dense_settle(s, SYMBOL_ID_NONE);
     space_settle_marks(s);
+    space_occurrences_by_date(s);
     const struct SpaceJournal *j = s->journal;
     if (space_entry_lost(entry) || !j->watch_all ||
         original->native.universe != j->universe)
@@ -4512,7 +4579,7 @@ static void space_replay_continue(Space *s, const SpaceReplay *replay) {
         size_t at = space_replay_renamed_at(replay, id);
         if (at < replay->renamed_len && replay->renamed[at][0] == id)
             id = replay->renamed[at][1];
-        space_journal_tell(s, id, left ? -1 : 1);
+        space_journal_tell(s, id, left ? -1 : 1, true);
         space_journal_importers(s, id, left ? -1 : 1);
         if (left && s->journal && placed < j->placed_len &&
             j->placed[placed] == replay->since + k) {
@@ -4522,6 +4589,8 @@ static void space_replay_continue(Space *s, const SpaceReplay *replay) {
         last = id;
     }
 }
+
+static bool space_replay_gained(Space *s, const SpaceReplay *replay);
 
 bool space_replay_onto(Space *s, const SpaceReplay *replay) {
     /* What the step has read there it has asked for already. */
@@ -4573,14 +4642,7 @@ bool space_replay_onto(Space *s, const SpaceReplay *replay) {
         space_store_effect_dispose(&effect);
     }
     free(leave);
-    AtomId *ids = ok && replay->gained_len
-        ? malloc(replay->gained_len * sizeof(*ids)) : NULL;
-    ok = ok && (ids || !replay->gained_len);
-    for (size_t i = 0u; ok && i < replay->gained_len; i++)
-        ids[i] = replay->gained[i].id;
-    ok = ok && (!replay->gained_len ||
-                space_add_atom_ids_batch(s, ids, replay->gained_len));
-    free(ids);
+    ok = ok && space_replay_gained(s, replay);
     if (own) {
         s->journal = own;
         space_replayed = outer;
@@ -4598,21 +4660,18 @@ bool space_replay_onto(Space *s, const SpaceReplay *replay) {
 
 static bool space_overlay_base_index_removed(const Space *s, CettaIndex idx);
 static CettaCount space_overlay_visible_base_count(const Space *s);
+static bool space_types_beside(const Space *s, AtomId id);
 
-/* The layer S has gone out of its way for so many occurrences more. */
-static inline void space_layer_detour(const Space *s, uint64_t occurrences) {
-    _Atomic uint64_t *detours = &((Space *)s)->layer_detours;
-    atomic_store_explicit(detours, atomic_load_explicit(detours, memory_order_relaxed) +
-                                       occurrences, memory_order_relaxed);
-}
 /* Moving so many of the positions that a layer keeps costs as much as passing over one
  * occurrence. */
 enum { SPACE_LAYER_POSITIONS_MOVED = 128 };
 
-bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
-                            Atom ***out, CettaCount *out_len) {
+bool space_entry_candidate_ids(const SpaceEntry *entry, Atom *pattern,
+                               const TermUniverse **universe_out, AtomId **out,
+                               CettaCount *held_out, CettaCount *out_len) {
+    *universe_out = NULL;
     *out = NULL;
-    *out_len = 0u;
+    *held_out = *out_len = 0u;
     Space *space = entry->space;
     CETTA_SCOPED_SPACE_MATCHES(observe, space, pattern);
     if (!space || space_entry_lost(entry)) {
@@ -4657,9 +4716,7 @@ bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
             int64_t added = space_entry_added(entry, id);
             if (added > 0 && space_entry_pass_over(&pass, id, added, &failed))
                 continue;
-            if (failed || !space_entry_candidates_push(
-                              &candidates, term_universe_get_atom(
-                                  candidates.universe, id), 1u)) {
+            if (failed || !space_entry_candidates_push(&candidates, id, 1u)) {
                 failed = true;
                 break;
             }
@@ -4693,26 +4750,55 @@ bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
             int64_t added = space_entry_added(entry, id);
             if (added > 0 && space_entry_pass_over(&pass, id, added, &failed))
                 continue;
-            if (failed || !space_entry_candidates_push(&candidates, atom, 1u))
+            if (failed || !space_entry_candidates_push(&candidates, id, 1u))
                 failed = true;
         }
         free(indices);
     }
     free(pass.ids);
     free(pass.left);
+    const CettaCount held = candidates.len;
     if (!failed &&
         (!space_entry_removed_each(entry, pattern, space_entry_removed_visit,
                                    &candidates) ||
          candidates.failed))
         failed = true;
+    /* An atom with types beside it is read where it stands: its id tells nothing of them. */
+    if (__builtin_expect(space_reads_type_evidence(space), 0))
+        for (CettaCount i = 0u; !failed && i < candidates.len; i++)
+            failed = space_types_beside(space, candidates.ids[i]);
     if (failed) {
-        free(candidates.items);
+        free(candidates.ids);
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_ENTRY_LOST);
         return false;
     }
-    *out = candidates.items;
+    *universe_out = candidates.universe;
+    *out = candidates.ids;
+    *held_out = held;
     *out_len = candidates.len;
     return true;
+}
+
+bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
+                            Atom ***out, CettaCount *out_len) {
+    *out = NULL;
+    *out_len = 0u;
+    const TermUniverse *universe = NULL;
+    AtomId *ids = NULL;
+    CettaCount held = 0u, len = 0u;
+    CETTA_SCOPED_SPACE_MATCHES(observe, entry->space, pattern);
+    if (!space_entry_candidate_ids(entry, pattern, &universe, &ids, &held, &len))
+        return false;
+    Atom **atoms = len ? malloc((size_t)len * sizeof(*atoms)) : NULL;
+    bool ok = atoms || !len;
+    for (CettaCount i = 0u; ok && i < len; i++) {
+        Atom *atom = term_universe_get_atom(universe, ids[i]);
+        if (atom)
+            atoms[(*out_len)++] = atom;
+    }
+    free(ids);
+    *out = atoms;
+    return ok;
 }
 
 void space_occurrence_cursor_init_empty(SpaceOccurrenceCursor *cursor) {
@@ -5049,18 +5135,24 @@ static void space_kept_occurrences_release(SpaceKeptOccurrences *kept) {
 }
 
 /* The facts a walk selects, gathered before the cursor's record of them is
- * made to their size: on the stack while they are few. */
-enum { SPACE_KEPT_GATHER_SMALL = 128u };
+ * made to their size: on the stack while they are few.  Facts that are to be lent
+ * as they came have their dates: a relation lends no more than FEW of those, and
+ * gives itself back to the occurrences where a pattern selects more. */
+enum { SPACE_KEPT_GATHER_SMALL = 128u, SPACE_KEPT_GATHER_FEW = 64u };
 
 typedef struct {
     uint32_t arity;
+    bool dated;
     size_t len, cap;
     AtomId *columns;
     AtomId small[SPACE_KEPT_GATHER_SMALL];
+    uint64_t dates[SPACE_KEPT_GATHER_FEW];
 } SpaceKeptGather;
 
-static void space_kept_gather_init(SpaceKeptGather *gather, uint32_t arity) {
+static void space_kept_gather_init(SpaceKeptGather *gather, uint32_t arity,
+                                   bool dated) {
     gather->arity = arity;
+    gather->dated = dated;
     gather->len = 0u;
     gather->cap = SPACE_KEPT_GATHER_SMALL / arity;
     gather->columns = gather->small;
@@ -5073,6 +5165,11 @@ static void space_kept_gather_free(SpaceKeptGather *gather) {
 
 static bool space_kept_gather_push(void *context, const CettaDenseId *tuple) {
     SpaceKeptGather *gather = context;
+    if (gather->dated) {
+        if (gather->len == SPACE_KEPT_GATHER_FEW)
+            return false;
+        gather->dates[gather->len] = tuple[gather->arity];
+    }
     if (gather->len == gather->cap) {
         size_t cap = gather->cap * 2u;
         size_t bytes = cap * gather->arity * sizeof(AtomId);
@@ -5090,6 +5187,27 @@ static bool space_kept_gather_push(void *context, const CettaDenseId *tuple) {
         gather->columns[gather->len * gather->arity + c] = (AtomId)tuple[c];
     gather->len++;
     return true;
+}
+
+/* The gathered facts, that of the earliest date first. */
+static void space_kept_gather_sort(SpaceKeptGather *gather) {
+    const size_t bytes = gather->arity * sizeof(AtomId);
+    for (size_t i = 1u; gather->dated && i < gather->len; i++) {
+        const uint64_t date = gather->dates[i];
+        size_t at = i;
+        while (at != 0u && gather->dates[at - 1u] > date)
+            at--;
+        if (at == i)
+            continue;
+        AtomId fact[CETTA_TUPLE_MAX_ARITY];
+        AtomId *place = &gather->columns[at * gather->arity];
+        memcpy(fact, &gather->columns[i * gather->arity], bytes);
+        memmove(place + gather->arity, place, (i - at) * bytes);
+        memcpy(place, fact, bytes);
+        memmove(&gather->dates[at + 1u], &gather->dates[at],
+                (i - at) * sizeof(*gather->dates));
+        gather->dates[at] = date;
+    }
 }
 
 /* The cursor's record of the gathered facts, in one allocation of their
@@ -5133,17 +5251,22 @@ static SpaceKeptOccurrences *space_kept_occurrences_make(
  * pattern: its readers give the relation back to the occurrences first.  A column
  * that is an expression selects none of the relation's facts, whose columns
  * are atoms; a number other than an integer may equal one by value, which
- * the occurrences decide. */
+ * the occurrences decide.  AS_THEY_CAME: a relation with dates answers in their
+ * order, and only for a few facts, all of which came after the occurrences that the
+ * cursor lends before them. */
 static SpaceKeptOccurrences *space_dense_deep_occurrences(
-    Space *s, const Atom *pattern);
+    Space *s, const Atom *pattern, bool as_they_came);
+static bool space_dense_dated(const Space *s, SymbolId head, bool *last);
 
 static SpaceKeptOccurrences *space_dense_occurrences(Space *s,
-                                                     const Atom *pattern) {
+                                                     const Atom *pattern,
+                                                     bool as_they_came) {
     if (!s || space_dense_facts(s) == 0u || !pattern ||
         pattern->kind != ATOM_EXPR || pattern->expr.len < 2u ||
         pattern->expr.elems[0]->kind != ATOM_SYMBOL)
         return NULL;
-    SpaceKeptOccurrences *deep = space_dense_deep_occurrences(s, pattern);
+    SpaceKeptOccurrences *deep =
+        space_dense_deep_occurrences(s, pattern, as_they_came);
     if (deep)
         return deep;
     if (pattern->expr.len > CETTA_TUPLE_MAX_ARITY + 1u)
@@ -5152,6 +5275,11 @@ static SpaceKeptOccurrences *space_dense_occurrences(Space *s,
     if (!space_dense_form(
             s, atom_symbol_current_id(pattern->expr.elems[0]), &form) ||
         (CettaExprLen)form.arity + 1u != pattern->expr.len)
+        return NULL;
+    bool last = true;
+    const bool dated = as_they_came &&
+        space_dense_dated(s, atom_symbol_current_id(pattern->expr.elems[0]), &last);
+    if (dated && !last)
         return NULL;
     CettaDenseId fixed[CETTA_TUPLE_MAX_ARITY];
     bool none = false;
@@ -5177,9 +5305,10 @@ static SpaceKeptOccurrences *space_dense_occurrences(Space *s,
             fixed[c] = id;
     }
     SpaceKeptGather gather;
-    space_kept_gather_init(&gather, form.arity);
+    space_kept_gather_init(&gather, form.arity, dated);
     bool ok = none || space_dense_form_each(form, fixed,
                                             space_kept_gather_push, &gather);
+    space_kept_gather_sort(&gather);
     SpaceKeptOccurrences *kept = ok
         ? space_kept_occurrences_make(&gather, s,
                                       form.head_id, NULL)
@@ -5312,12 +5441,41 @@ bool space_layer_has_cursor(const Space *s) {
     return s != NULL;
 }
 
+/* The orders in which a cursor lends the occurrences that its pattern may match. */
+typedef enum {
+    SPACE_OCCURRENCES_AS_INDEXED = 0,
+    /* In slot order (an ordered kind's in its kind's order), whatever index selects
+     * them; the relation that the pattern names gives its facts back to the
+     * occurrences first, so everything that the cursor lends is an occurrence. */
+    SPACE_OCCURRENCES_IN_SLOT_ORDER,
+    /* The one that has been there longest first; a source answers in its own order. */
+    SPACE_OCCURRENCES_AS_THEY_CAME,
+} SpaceOccurrencesOrder;
+
+static bool space_occurrences_disordered(const Space *s, const Atom *pattern);
+static bool space_occurrence_cursor_by_date(Space *s,
+                                            SpaceOccurrenceCursor *cursor);
+
+/* The occurrences that S itself holds, in ORDER. */
+static bool space_occurrence_cursor_init_own(Space *s, Atom *pattern,
+                                             SpaceOccurrenceCursor *cursor,
+                                             SpaceOccurrencesOrder order) {
+    /* Opening may give a relation back, whose facts then stand behind occurrences
+     * that came later. */
+    CETTA_SCOPED_SPACE_OBSERVE(own_view, s);
+    return space_occurrence_cursor_init_occurrences(
+               s, pattern, cursor, order != SPACE_OCCURRENCES_AS_INDEXED) &&
+           (order != SPACE_OCCURRENCES_AS_THEY_CAME ||
+            !space_occurrences_disordered(s, pattern) ||
+            space_occurrence_cursor_by_date(s, cursor));
+}
+
 /* The occurrences that S shows without its dependencies: for a layer those of what
  * lies beneath and then its own. */
 static bool space_occurrence_cursor_init_shown(Space *s, Atom *pattern,
                                                SpaceOccurrenceCursor *cursor,
-                                               bool in_slot_order) {
-    if (!space_occurrence_cursor_init_occurrences(s, pattern, cursor, in_slot_order))
+                                               SpaceOccurrencesOrder order) {
+    if (!space_occurrence_cursor_init_own(s, pattern, cursor, order))
         return false;
     if (!s->overlay_base)
         return true;
@@ -5330,7 +5488,7 @@ static bool space_occurrence_cursor_init_shown(Space *s, Atom *pattern,
         b->end = s->overlay_base_visible_len;
         b->shown = b->end - b->gone_len;
         if (space_prepare_proof_read(base, pattern) &&
-            space_occurrence_cursor_init_shown(base, pattern, &b->cursor, in_slot_order))
+            space_occurrence_cursor_init_shown(base, pattern, &b->cursor, order))
             return true;
     }
     space_occurrence_cursor_release(cursor);
@@ -5378,11 +5536,11 @@ static bool space_occurrence_composition_readable(const Space *s) {
  * relations hold.  Each dependency's occurrences come after both, then after the
  * occurrences and relation facts of the dependencies before.  The pattern decides
  * none of these bounds, and giving a relation's facts back to occurrences leaves
- * each sum of occurrences and facts the same.  IN_SLOT_ORDER: each dependency's occurrences
- * are read in slot order, as the space's own are. */
+ * each sum of occurrences and facts the same.  Each dependency's occurrences are read
+ * in ORDER, as the space's own are. */
 static bool space_occurrence_composition_open(Space *s, Atom *pattern,
                                               SpaceOccurrenceCursor *cursor,
-                                              bool in_slot_order) {
+                                              SpaceOccurrencesOrder order) {
     if (!space_occurrence_composition_readable(s))
         return false;
     uint32_t dependencies = space_dependency_count(s);
@@ -5400,8 +5558,7 @@ static bool space_occurrence_composition_open(Space *s, Atom *pattern,
         space_occurrence_cursor_init_empty(&m->cursor);
         c->len = d + 1u;
         if (!space_prepare_proof_read(dependency, pattern) ||
-            !space_occurrence_cursor_init_occurrences(dependency, pattern, &m->cursor,
-                                               in_slot_order))
+            !space_occurrence_cursor_init_own(dependency, pattern, &m->cursor, order))
             return false;
         m->begin = space_imported_length(dependency);
         m->base = base;
@@ -5413,14 +5570,14 @@ static bool space_occurrence_composition_open(Space *s, Atom *pattern,
 
 /* The occurrences the pattern may match, then the facts the space's relation for
  * it kept: the relation stays, and only the facts lent get records.  A space
- * with dependencies then lends each dependency's own occurrences.  IN_SLOT_ORDER:
- * the occurrences of the space and of each dependency are read in slot order (an
- * ordered kind's in its kind's order), whatever index selects them, and the
- * relation the pattern names gives its facts back to the occurrences first, so
- * every occurrence the cursor lends is an occurrence. */
+ * with dependencies then lends each dependency's own occurrences.  The occurrences of
+ * the space and of each dependency are read in ORDER; a set promises none for what
+ * came first. */
 static bool space_occurrence_cursor_open(Space *s, Atom *pattern,
                                          SpaceOccurrenceCursor *cursor,
-                                         bool in_slot_order) {
+                                         SpaceOccurrencesOrder order) {
+    if (order == SPACE_OCCURRENCES_AS_THEY_CAME && s && space_is_set(s))
+        order = SPACE_OCCURRENCES_AS_INDEXED;
     /* The cursor asks for what it selects; its steps ask no more. */
     space_look_ask_matches(s, pattern);
     CETTA_LOOK_COVER(asked);
@@ -5428,20 +5585,22 @@ static bool space_occurrence_cursor_open(Space *s, Atom *pattern,
     /* Open the owner and all imported occurrence views at one cut, before any
      * maintenance lock is taken. */
     CETTA_SCOPED_SPACE_OBSERVE(cursor_view, s);
-    if (!in_slot_order && space_occurrence_source_admit(s, pattern, cursor))
+    if (order != SPACE_OCCURRENCES_IN_SLOT_ORDER &&
+        space_occurrence_source_admit(s, pattern, cursor))
         return true;
-    SpaceKeptOccurrences *kept =
-        in_slot_order ? NULL : space_dense_occurrences(s, pattern);
+    SpaceKeptOccurrences *kept = order == SPACE_OCCURRENCES_IN_SLOT_ORDER
+        ? NULL
+        : space_dense_occurrences(s, pattern,
+                                  order == SPACE_OCCURRENCES_AS_THEY_CAME);
     bool ok;
     if (!kept) {
         ok = s && s->overlay_base
             ? space_layer_has_cursor(s) &&
-              space_occurrence_cursor_init_shown(s, pattern, cursor, in_slot_order)
-            : space_occurrence_cursor_init_occurrences(s, pattern, cursor,
-                                                       in_slot_order);
+              space_occurrence_cursor_init_shown(s, pattern, cursor, order)
+            : space_occurrence_cursor_init_own(s, pattern, cursor, order);
     } else {
         space_dense_reading_begin();
-        ok = space_occurrence_cursor_init_occurrences(s, pattern, cursor, false);
+        ok = space_occurrence_cursor_init_own(s, pattern, cursor, order);
         space_dense_reading_end();
         if (!ok)
             space_kept_occurrences_release(kept);
@@ -5449,8 +5608,7 @@ static bool space_occurrence_cursor_open(Space *s, Atom *pattern,
             cursor->kept = kept;
     }
     if (ok && space_has_dependencies(s) &&
-        !space_occurrence_composition_open(s, pattern, cursor,
-                                           in_slot_order)) {
+        !space_occurrence_composition_open(s, pattern, cursor, order)) {
         space_occurrence_cursor_release(cursor);
         return false;
     }
@@ -5461,12 +5619,18 @@ static bool space_occurrence_cursor_open(Space *s, Atom *pattern,
 
 bool space_occurrence_cursor_init(Space *s, Atom *pattern,
                                   SpaceOccurrenceCursor *cursor) {
-    return space_occurrence_cursor_open(s, pattern, cursor, false);
+    return space_occurrence_cursor_open(s, pattern, cursor, SPACE_OCCURRENCES_AS_INDEXED);
+}
+
+bool space_occurrence_cursor_init_in_arrival_order(Space *s, Atom *pattern,
+                                                   SpaceOccurrenceCursor *cursor) {
+    return space_occurrence_cursor_open(s, pattern, cursor,
+                                        SPACE_OCCURRENCES_AS_THEY_CAME);
 }
 
 bool space_occurrence_cursor_init_in_slot_order(Space *s, Atom *pattern,
                                                SpaceOccurrenceCursor *cursor) {
-    return space_occurrence_cursor_open(s, pattern, cursor, true);
+    return space_occurrence_cursor_open(s, pattern, cursor, SPACE_OCCURRENCES_IN_SLOT_ORDER);
 }
 
 static void space_occurrence_cursor_flat_in_slot_order(
@@ -6419,13 +6583,19 @@ space_occurrence_cursor_next_shown(SpaceOccurrenceCursor *cursor,
                 space_layer_detour(cursor->occurrences->space, 1u);
             continue;
         }
+        if (cursor->occurrences && cursor->occurrences->space)
+            space_layer_read(cursor->occurrences->space);
         if (logical_index_out)
             *logical_index_out = index - gone;
         return step;
     }
     SpaceOccurrenceCursorStep step = space_occurrence_cursor_next_own(cursor, &index);
-    if (step == SPACE_OCCURRENCE_CURSOR_ITEM && logical_index_out)
-        *logical_index_out = b->shown + index;
+    if (step == SPACE_OCCURRENCE_CURSOR_ITEM) {
+        if (cursor->occurrences && cursor->occurrences->space)
+            space_layer_read(cursor->occurrences->space);
+        if (logical_index_out)
+            *logical_index_out = b->shown + index;
+    }
     return step;
 }
 
@@ -8280,6 +8450,8 @@ static bool exact_index_add_occurrence(const TermUniverse *universe,
                              !exact_slot_fits_narrow(id, row)))
         return false;
     exact_index_place(universe, idx, id, row);
+    if (!tu_hdr(universe, id))
+        idx->noncanonical++;
     return true;
 }
 
@@ -8324,6 +8496,8 @@ static bool exact_index_remove_occurrence(const TermUniverse *universe,
     }
     exact_slot_vacate(idx, gap);
     idx->used--;
+    if (!tu_hdr(universe, id))
+        idx->noncanonical--;
     exact_index_settle(universe, idx);
     return true;
 }
@@ -9583,7 +9757,7 @@ static bool space_overlay_mark_base_removed(Space *s, CettaIndex idx) {
     space_pinned_occurrences_part(s);
     /* IDX is a logical position in the base, which can itself have
      * removal marks or be another overlay. Publish only after reserve. */
-    if (space_journal_followed(s))
+    if (space_journal_followed(s, true))
         space_journal_note(s, space_get_atom_id_at64(s->overlay_base, idx), -1);
     if (slot < s->overlay_removed_base_len) {
         memmove(&s->overlay_removed_base_indices[slot + 1u],
@@ -10056,6 +10230,18 @@ bool space_reads_type_evidence(const Space *s) {
     return false;
 }
 
+/* Whether types stand beside a copy of the atom ID in S, or beside any atom of a space
+ * that S imports. */
+static bool space_types_beside(const Space *s, AtomId id) {
+    for (const Space *at = s; at; at = at->overlay_base)
+        if (at->native.decorations && space_decorations_find(at, id))
+            return true;
+    for (uint32_t d = 0u; d < s->dep_count; d++)
+        if (space_reads_type_evidence(s->deps[d]))
+            return true;
+    return false;
+}
+
 Atom *space_decorated_copy(const Space *s, CettaIndex index, AtomId id,
                            Arena *dst) {
     Atom *decoration = dst ? space_decoration_view(s, index, id) : NULL;
@@ -10270,11 +10456,23 @@ static void space_release_occurrence(Space *s, AtomId atom_id) {
         space_decorations_drop(s, atom_id);
 }
 
+static void space_dates_erase(Space *s, CettaIndex raw, bool swapped);
+static CettaLanguageId space_effect_language(void);
+
+/* Whether the later occurrences close up when one is erased in place, and so stay in the
+ * order in which they came: a log's do, and a bag's in PeTTa, whose takes find the atom
+ * that has been there longest (space_oldest_first). */
+static bool space_closes_up(const Space *s) {
+    return space_occurrences_in_kind_order(s) ||
+           (space_plan_plain_bag(s) && !space_is_set(s) &&
+            space_effect_language() == CETTA_LANGUAGE_PETTA);
+}
+
 /* The engine's erase of the occurrence at RAW among the space's own
- * (Mettapedia SpaceKindEngine, `Engine.erase`).  Under a plan that needs a
- * log's laws they close up: the later ones move down, or, for the first of
+ * (Mettapedia SpaceKindEngine, `Engine.erase`).  Where they close up
+ * (space_closes_up) the later ones move down, or, for the first of
  * a log read from its oldest end (a queue, a map: the spaces whose front
- * moves), the front moves on.  Under a bag's laws the last one moves into
+ * moves), the front moves on.  Elsewhere the last one moves into
  * the gap (`swapEngine`): the id that moved is returned and *MOVED_FROM is
  * where it stood, CETTA_ATOM_ID_NONE when none moved.  *REMOVED_OUT is the
  * id erased.  The head clocks hear of it, and the erased atom's reference
@@ -10287,9 +10485,11 @@ static AtomId space_occurrences_erase(Space *s, CettaIndex raw,
     CettaIndex last = s->native.len - 1u;
     AtomId removed = space_atom_id_storage_load_at(
         first, s->native.atom_id_width_bits, raw);
-    bool swap = space_plan(s)->laws == SPACE_LAWS_BAG && raw != last;
+    bool swap = !space_closes_up(s) && raw != last;
     AtomId moved = swap ? space_atom_id_storage_load_at(
         first, s->native.atom_id_width_bits, last) : CETTA_ATOM_ID_NONE;
+    if (__builtin_expect(s->native.dense != NULL, 0))
+        space_dates_erase(s, raw, swap);
     if (space_theory_any_head_clocks_active())
         space_head_clocks_note_atom_and_importers_slow(
             s, s, removed, NULL, moved, projection);
@@ -10381,7 +10581,7 @@ static void space_release_occurrences(Space *s, CettaIndex from, CettaIndex to) 
 /* The occurrences [from, to) leave the space: those not marked are journalled as
  * removed, then let go of. */
 static void space_remove_occurrences(Space *s, CettaIndex from, CettaIndex to) {
-    if (space_journal_followed(s) && s->native.atom_ids) {
+    if (space_journal_followed(s, true) && s->native.atom_ids) {
         for (CettaIndex slot = from; slot < to; slot++) {
             if (s->native.marked != 0u &&
                 space_marks_occurrence_marked(&s->native, slot))
@@ -10424,6 +10624,10 @@ void space_occurrences_release(Space *s) {
  * relation.  A copy of a fact the relation holds already is an occurrence, so the
  * space is the same bag; a removal takes an occurrence copy first and a fact after,
  * which leaves the same bag either way.
+ *
+ * In a bag of PeTTa's a take finds the atom that has been there longest.  There
+ * a relation is a table for two columns too, and keeps with each fact when it
+ * came ("When an atom came" below).
  *
  * The relations answer adds, removals, membership, the length and the native
  * query's legs.  Every other reader gives a head's facts back to the occurrences
@@ -10480,9 +10684,15 @@ typedef struct {
     CettaCount occurrence_count;
     /* The head's facts in a batch about to be added (space_dense_prepare_adds). */
     CettaCount batch;
-    /* Kept: the relation, bits for two columns and a table otherwise. */
+    /* Kept: the relation, bits for two columns without dates and a table
+     * otherwise. */
     CettaDenseRelation bits;
     CettaTupleTable table;
+    /* The relation's facts keep the dates at which they came. */
+    bool dated;
+    /* An occurrence of the head has come beside its relation, or stands behind
+     * one that came later. */
+    bool mixed;
     /* Deep facts: the spine the head's facts share (while counting, their
      * common shape so far), whose holes are the table's columns; NULL for
      * facts (h c1 ... ck).  OPEN_HOLES has a bit for each hole some fact
@@ -10515,6 +10725,19 @@ struct SpaceDense {
      * that moved occurrences into them: an estimate from above, as occurrences removed
      * meanwhile stay counted (RelationTransferCost). */
     CettaCount pending;
+    /* When each atom came, in a bag of PeTTa's ("When an atom came" below): the
+     * dates of the first dates_len occurrences, by slot; those behind them came
+     * later, in the order in which they stand. */
+    bool dated;
+    uint64_t *dates;
+    CettaIndex dates_len, dates_cap;
+    uint64_t clock;
+    /* Some occurrence stands behind one that came later: one that a pattern with
+     * an open head meets, or one of a head that is mixed; SCATTERED: any. */
+    bool disordered;
+    bool scattered;
+    /* A reader has gone by the dates since the occurrences stood in order. */
+    _Atomic bool sought;
 };
 
 static inline bool space_journal_quiet(const Space *s) {
@@ -10603,10 +10826,11 @@ static uint64_t space_dense_threshold(const Space *s) {
 }
 
 /* Whether the space may keep relations: a native multiset or set space of
- * its own occurrences only, outside a concurrent-evaluation scope. */
+ * its own occurrences only, outside a concurrent-evaluation scope, and no waiting
+ * list, which is read by position while others may read it too. */
 static inline __attribute__((always_inline)) bool space_dense_admits(const Space *s) {
     return s && space_plan_plain_bag(s) &&
-           !s->module_own_view && !space_has_overlay_base(s) &&
+           !s->module_own_view && !s->rules && !space_has_overlay_base(s) &&
            s->imported_len == 0u && !space_has_dependencies(s) &&
            (s->match_backend.kind == SPACE_ENGINE_NATIVE ||
             s->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) &&
@@ -10626,6 +10850,25 @@ static bool space_dense_column(const TermUniverse *universe, AtomId id) {
     return hdr->tag == ATOM_GROUNDED &&
            (hdr->subtag == GV_INT || hdr->subtag == GV_BOOL ||
             hdr->subtag == GV_STRING);
+}
+
+/* Whether the stored atom ID holds a partial application anywhere in it. */
+static bool space_dense_holds_partial(const TermUniverse *universe, AtomId id) {
+    for (;;) {
+        const CettaTermHdr *hdr = tu_hdr(universe, id);
+        const uint32_t len = hdr && hdr->tag == ATOM_EXPR
+            ? hdr->aux32 & CETTA_TERM_HDR_DATA_MASK : 0u;
+        if (len == 0u)
+            return false;
+        if (len == 3u && hdr->sym_or_head == SYMBOL_ID_NONE &&
+            tu_internal_tag(universe, tu_child_from_header(universe, hdr, 0u)) ==
+                CETTA_INTERNAL_TAG_PETTA_PARTIAL)
+            return true;
+        for (uint32_t i = 0u; i + 1u < len; i++)
+            if (space_dense_holds_partial(universe, tu_child_from_header(universe, hdr, i)))
+                return true;
+        id = tu_child_from_header(universe, hdr, len - 1u);
+    }
 }
 
 /* Whether an expression of LEN elements has the columns of a fact some
@@ -10680,11 +10923,149 @@ static inline __attribute__((always_inline)) SpaceDenseHead *space_dense_find(co
     }
 }
 
+/* ── When an atom came ──
+ *
+ * A take of PeTTa's finds, of the atoms that fit, the one that has been there
+ * longest.  Occurrences stand in the order in which they came, and removals keep
+ * it.  The facts of a relation stand nowhere: each has the date at which it came,
+ * and so has every occurrence from the first such fact on.  A relation gives its
+ * facts back in the order of their dates, behind the other occurrences.  Where one
+ * of those came later, whoever asks for what came first reads by the dates and
+ * moves nothing, as others may be reading; whoever then takes an atom puts all in
+ * their places (space_oldest_first).  A set, and a bag of another language, promise
+ * no order and keep no dates. */
+
+static void space_dates_push(struct SpaceDense *dense, uint64_t date) {
+    if (dense->dates_len == dense->dates_cap) {
+        dense->dates_cap = dense->dates_cap ? dense->dates_cap * 2u : 64u;
+        dense->dates = cetta_realloc(
+            dense->dates, (size_t)dense->dates_cap * sizeof(*dense->dates));
+    }
+    dense->dates[dense->dates_len++] = date;
+}
+
+/* Every occurrence of S has its date: those that have none yet came last. */
+static void space_dates_follow(Space *s) {
+    struct SpaceDense *dense = s->native.dense;
+#ifdef CETTA_GUARD_CHECKS
+    if (dense->dates_len > s->native.len) {
+        fputs("CeTTa: an occurrence has left, and its date is still there\n", stderr);
+        abort();
+    }
+#endif
+    if (dense->dates_len > s->native.len)
+        dense->dates_len = s->native.len;
+    while (dense->dates_len < s->native.len)
+        space_dates_push(dense, ++dense->clock);
+}
+
+/* The date of an atom that comes to S now. */
+static uint64_t space_date_now(Space *s) {
+    space_dates_follow(s);
+    return ++s->native.dense->clock;
+}
+
+/* While the occurrences of S stand in the order in which they came and no relation
+ * holds a fact, their places say when they came. */
+static void space_dates_drop(Space *s) {
+    struct SpaceDense *dense = s->native.dense;
+    if (dense->disordered || s->native.dense_facts != 0u)
+        return;
+    free(dense->dates);
+    dense->dates = NULL;
+    dense->dates_len = dense->dates_cap = 0u;
+}
+
+/* Room for far more dates than there are left goes back. */
+static void space_dates_shrink(struct SpaceDense *dense) {
+    if (dense->dates_cap <= 1024u || dense->dates_len >= dense->dates_cap / 4u)
+        return;
+    dense->dates_cap /= 2u;
+    dense->dates = cetta_realloc(dense->dates,
+                                 (size_t)dense->dates_cap * sizeof(*dense->dates));
+}
+
+/* The occurrence at RAW is about to leave S: those behind it move down, or, SWAPPED,
+ * the last one takes its place. */
+static void space_dates_erase(Space *s, CettaIndex raw, bool swapped) {
+    struct SpaceDense *dense = s->native.dense;
+    if (!dense || !dense->dated)
+        return;
+    if (swapped) {
+        if (dense->dates_len == 0u && s->native.dense_facts == 0u)
+            return;
+        space_dates_follow(s);
+        dense->dates[raw] = dense->dates[--dense->dates_len];
+        dense->disordered = dense->scattered = true;
+    } else if (raw < dense->dates_len) {
+        memmove(&dense->dates[raw], &dense->dates[raw + 1u],
+                (size_t)(dense->dates_len - raw - 1u) * sizeof(*dense->dates));
+        dense->dates_len--;
+    }
+    space_dates_shrink(dense);
+}
+
+/* The occurrences from slot LEN on have left S. */
+static void space_dates_cut(Space *s, CettaIndex len) {
+    struct SpaceDense *dense = s->native.dense;
+    if (!dense)
+        return;
+    if (dense->dates_len > len)
+        dense->dates_len = len;
+    space_dates_shrink(dense);
+    if (len == 0u)
+        dense->disordered = dense->scattered = false;
+}
+
+/* The occurrences of S move to SOURCE_TO_TARGET, which keeps their order; LEN are left. */
+static void space_dates_contract(Space *s, const CettaIndex *source_to_target,
+                                 CettaIndex len) {
+    struct SpaceDense *dense = s->native.dense;
+    if (!dense)
+        return;
+    CettaIndex left = 0u;
+    for (CettaIndex slot = 0u; slot < dense->dates_len; slot++)
+        if (source_to_target[slot] != SPACE_OCCURRENCE_COORDINATE_REMOVED)
+            dense->dates[left++] = dense->dates[slot];
+    dense->dates_len = left;
+    space_dates_shrink(dense);
+    if (len == 0u)
+        dense->disordered = dense->scattered = false;
+}
+
+/* Whether occurrences of S that PATTERN may meet stand in another order than they
+ * came. */
+static bool space_occurrences_disordered(const Space *s, const Atom *pattern) {
+    const struct SpaceDense *dense = s ? s->native.dense : NULL;
+    if (!dense || !dense->disordered)
+        return false;
+    if (dense->scattered || !pattern || pattern->kind == ATOM_VAR)
+        return true;
+    if (pattern->kind != ATOM_EXPR || pattern->expr.len == 0u)
+        return false;
+    const Atom *first = pattern->expr.elems[0];
+    if (first->kind == ATOM_VAR)
+        return true;
+    if (first->kind != ATOM_SYMBOL)
+        return false;
+    const SpaceDenseHead *head =
+        space_dense_find(dense, atom_symbol_current_id(first));
+    return head && head->mixed;
+}
+
+/* Whether the relation of HEAD has dates, and then in *LAST whether every occurrence
+ * that a pattern of HEAD may meet came before its facts. */
+static bool space_dense_dated(const Space *s, SymbolId head, bool *last) {
+    const SpaceDenseHead *entry = space_dense_find(s->native.dense, head);
+    *last = entry && !entry->mixed && !s->native.dense->open_occurrences;
+    return entry && entry->dated;
+}
+
 /* ── A head's relation, whichever its form ── */
 
 static inline bool space_dense_bits(const SpaceDenseHead *head) {
     /* PROOF uses its owned layout and has ordinary arity zero. */
-    return head->arity == 2u && !head->skeleton;
+    return head->arity == 2u && !head->skeleton && !head->dated;
 }
 
 /* The number of elements of the head's facts. */
@@ -10819,6 +11200,7 @@ static void space_dense_count_occurrence(struct SpaceDense *dense, SymbolId head
     if (entry) {
         if (entry->occurrence_count != UINT64_MAX)
             entry->occurrence_count++;
+        entry->mixed |= entry->state == SPACE_DENSE_KEPT;
         return;
     }
     uint64_t bit;
@@ -10835,6 +11217,8 @@ static SpaceDenseHead *space_dense_entry_new(Space *s, SymbolId head,
         dense = calloc(1u, sizeof(*dense));
         if (!dense)
             return NULL;
+        dense->dated = !space_is_set(s) &&
+                       space_effect_language() == CETTA_LANGUAGE_PETTA;
         for (CettaIndex slot = 0u; slot < s->native.len; slot++) {
             const AtomId id = space_get_atom_id_at64(s, slot);
             dense->open_occurrences |= space_dense_occurrence_head_open(s->native.universe, id);
@@ -10872,6 +11256,7 @@ static SpaceDenseHead *space_dense_entry_new(Space *s, SymbolId head,
     uint64_t bit;
     const uint64_t *unlisted = space_dense_unlisted(dense, head, &bit);
     *entry = (SpaceDenseHead){.head = head, .head_id = head_id,
+                              .dated = dense->dated,
                               .occurrence_count = (*unlisted & bit) != 0u};
     cetta_dense_relation_init(&entry->bits);
     uint32_t i = space_dense_head_hash(head) & dense->index_mask;
@@ -11368,6 +11753,8 @@ static SpaceDenseHead *space_dense_head(Space *s, SymbolId head,
         entry->state = SPACE_DENSE_OCCURRENCES;
         return NULL;
     }
+    if (entry->dated)
+        cetta_tuple_table_date(&entry->table);
     return entry;
 }
 
@@ -11455,6 +11842,7 @@ typedef struct {
     AtomId head_id;
     uint32_t arity;
     const CettaSkeleton *skeleton;
+    bool dated;
 } SpaceDenseSettle;
 
 /* The record of a kept fact: (h c1 ... ck), or its skeleton filled. */
@@ -11484,6 +11872,8 @@ static bool space_dense_settle_tuple(void *context, const CettaDenseId *tuple) {
         abort();
     }
     space_add_stored_id(settle->space, id, NULL);
+    if (settle->dated)
+        space_dates_push(settle->space->native.dense, tuple[settle->arity]);
     return true;
 }
 
@@ -11524,15 +11914,35 @@ static void space_dense_settle_head(Space *s, SpaceDenseHead *head) {
      * observation of it, stand. */
     SpaceDenseSettle settle = {.space = s, .head_id = head->head_id,
                                .arity = head->arity,
-                               .skeleton = head->skeleton};
+                               .skeleton = head->skeleton,
+                               .dated = head->dated};
+    const CettaIndex stood = s->native.len;
+    if (head->dated)
+        space_dates_follow(s);
     dense->settling = true;
-    if (head->skeleton)
+    if (head->dated) {
+        if (!cetta_tuple_table_each_by_date(&head->table,
+                                            space_dense_settle_tuple, &settle)) {
+            fputs("CeTTa: no room to give a relation back to occurrences\n", stderr);
+            abort();
+        }
+    } else if (head->skeleton)
         (void)cetta_tuple_table_each(&head->table, NULL,
                                      space_dense_settle_tuple, &settle);
     else
         (void)space_dense_form_each(space_dense_head_form(head), NULL,
                                     space_dense_settle_tuple, &settle);
     dense->settling = false;
+    if (head->dated) {
+        /* They stand behind all others.  Where one of those came later, the
+         * occurrences stand no longer in the order in which they came: the head's
+         * own where some came beside the relation, or stand for any head. */
+        dense->disordered |= stood != 0u && stood < dense->dates_len &&
+                             dense->dates[stood] < dense->dates[stood - 1u];
+        head->mixed = dense->disordered &&
+                      (head->mixed || dense->open_occurrences);
+        space_dates_drop(s);
+    }
     space_dense_kept_release(s, head);
     term_universe_release(s->native.universe, head->head_id);
     space_dense_spine_hold(s, head, false);
@@ -11662,10 +12072,14 @@ static SpaceDenseHead *space_dense_deep_for(const Space *s,
  * fixed parts select, unification deciding the rest.  NULL when no deep
  * relation answers for the pattern. */
 static SpaceKeptOccurrences *space_dense_deep_occurrences(
-    Space *s, const Atom *pattern) {
+    Space *s, const Atom *pattern, bool as_they_came) {
     SpaceDenseHead *head = space_dense_deep_for(s, pattern);
     if (!head || pattern->kind != ATOM_EXPR ||
         cetta_shared_transition_scope_active())
+        return NULL;
+    bool last = true;
+    const bool dated = as_they_came && space_dense_dated(s, head->head, &last);
+    if (dated && !last)
         return NULL;
     CettaDenseId fixed[CETTA_SKELETON_HOLES];
     bool exact = false;
@@ -11687,9 +12101,10 @@ static SpaceKeptOccurrences *space_dense_deep_occurrences(
         }
     }
     SpaceKeptGather gather;
-    space_kept_gather_init(&gather, head->arity);
+    space_kept_gather_init(&gather, head->arity, dated);
     bool ok = none || cetta_tuple_table_each(&head->table, fixed,
                                              space_kept_gather_push, &gather);
+    space_kept_gather_sort(&gather);
     SpaceKeptOccurrences *kept = ok
         ? space_kept_occurrences_make(&gather, s,
                                       head->head_id, head->skeleton)
@@ -11830,31 +12245,16 @@ bool space_dense_count_columns(const Space *s, Atom *const *columns,
     return true;
 }
 
-const CettaDenseRelation *space_dense_relation(const Space *s,
-                                               SymbolId head) {
-    SpaceDenseForm form;
-    return space_dense_form(s, head, &form) ? form.bits : NULL;
-}
-
-/* What a fact of HEAD costs as an occurrence: a deep fact's spine is records of
- * its own. */
-static uint64_t space_dense_occurrence_bytes(const SpaceDenseHead *head) {
-    uint64_t bytes = SPACE_DENSE_OCCURRENCE_BYTES;
-    for (uint32_t i = 1u; head->skeleton && i < head->skeleton->count; i++)
-        bytes += head->skeleton->nodes[i].len ? SPACE_DENSE_OCCURRENCE_BYTES / 2u : 0u;
-    return bytes;
-}
-
-/* Whether the relation costs less than its facts would as occurrences. */
-/* Only ordinary tuple/bit insertion calls this policy. PROOF attachment
+/* Whether the relation costs less than its facts would as occurrences.  Bits can cost
+ * more, where they are far apart.  A table has so much room for each fact and each value,
+ * and no pattern makes it more.
+ * Only ordinary tuple/bit insertion calls this policy. PROOF attachment
  * and settlement never enter the tuple producer. */
 static bool space_dense_worth(const SpaceDenseHead *head) {
-    bool bits = space_dense_bits(head);
-    uint64_t bytes = bits ? cetta_dense_relation_bytes(&head->bits)
-                          : cetta_tuple_table_bytes(&head->table);
-    uint64_t facts = bits ? cetta_dense_relation_pairs(&head->bits)
-                          : cetta_tuple_table_tuples(&head->table);
-    return bytes <= (facts + 64u) * space_dense_occurrence_bytes(head);
+    return !space_dense_bits(head) ||
+           cetta_dense_relation_bytes(&head->bits) <=
+               (cetta_dense_relation_pairs(&head->bits) + 64u) *
+                   SPACE_DENSE_OCCURRENCE_BYTES;
 }
 
 /* HEAD's facts go to its relation from now on, which holds its id.  Its
@@ -11862,16 +12262,26 @@ static bool space_dense_worth(const SpaceDenseHead *head) {
  * the occurrences holds, and the space is the same bag either way.  Its count of
  * occurrences stays, as the occurrences it keeps. */
 static bool space_dense_take_publishing(Space *s, SpaceDenseHead *head,
-                                        const AtomId *columns, bool publish);
+                                        const AtomId *columns, uint64_t date,
+                                        bool publish);
 static bool space_marks_admit(const Space *s);
 
-/* An occurrence a pass moves into its head's relation: its live position, its head
- * and its columns, holes for a deep head. */
+/* An occurrence a pass moves into its head's relation: its live position, the date at
+ * which it came, its head and its columns, holes for a deep head. */
 typedef struct {
     CettaIndex position;
+    uint64_t date;
     uint32_t head;
     AtomId columns[CETTA_TUPLE_MAX_ARITY];
 } SpaceDenseMove;
+
+/* Beside a relation that has taken older occurrences, any that its head has left may
+ * have come later. */
+static void space_dense_mix_left(struct SpaceDense *dense) {
+    for (uint32_t i = 0u; i < dense->len; i++)
+        if (dense->heads[i].state == SPACE_DENSE_KEPT)
+            dense->heads[i].mixed = dense->heads[i].occurrence_count != 0u;
+}
 
 /* Once the occurrences counted toward heads that took relations are at least half
  * the live occurrences, move the occurrences the relations can take into them: one pass
@@ -11892,6 +12302,8 @@ static void space_dense_take_over_occurrences(Space *s) {
     dense->pending = 0u;
     if (!space_marks_admit(s))
         return;
+    if (dense->dated)
+        space_dates_follow(s);
     TermUniverse *universe = s->native.universe;
     SpaceDenseMove *moves = NULL;
     size_t len = 0u, cap = 0u;
@@ -11919,6 +12331,7 @@ static void space_dense_take_over_occurrences(Space *s) {
                 SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY)
             continue;
         SpaceDenseMove move = {.position = here,
+                               .date = dense->dated ? dense->dates[slot] : 0u,
                                .head = (uint32_t)(head - dense->heads)};
         if (head->skeleton) {
             if (!cetta_skeleton_cut(universe, head->skeleton, atom_id,
@@ -11950,12 +12363,14 @@ static void space_dense_take_over_occurrences(Space *s) {
         free(moves);
         return;
     }
+    space_dense_mix_left(dense);
     size_t taken_len = 0u;
     dense->moving = true;
     for (size_t i = 0u; i < len; i++) {
         SpaceDenseHead *head = &dense->heads[moves[i].head];
         if (head->state != SPACE_DENSE_KEPT ||
-            !space_dense_take_publishing(s, head, moves[i].columns, false))
+            !space_dense_take_publishing(s, head, moves[i].columns,
+                                         moves[i].date, false))
             continue;
         if (head->occurrence_count != 0u)
             head->occurrence_count--;
@@ -11973,6 +12388,7 @@ static void space_dense_take_over_occurrences(Space *s) {
                     taken_len);
     }
     dense->moving = false;
+    space_dense_mix_left(dense);
     free(taken);
 }
 
@@ -12004,6 +12420,8 @@ static bool space_dense_deep_promote(Space *s, SpaceDenseHead *head,
         head->state = SPACE_DENSE_OCCURRENCES;
         return false;
     }
+    if (head->dated)
+        cetta_tuple_table_date(&head->table);
     head->head_id = head->skeleton->nodes[0].head_id;
     head->arity = (uint8_t)head->skeleton->holes;
     space_dense_spine_hold(s, head, true);
@@ -12110,18 +12528,22 @@ static bool space_set_holds(Space *s, AtomId atom_id, Atom *atom);
 /* HEAD's relation takes the fact of COLUMNS: true when the add is done,
  * false when the fact is to be an occurrence (a multiset's second copy, or no
  * room, which gives the relation back). */
-static bool space_dense_take_publishing(Space *s, SpaceDenseHead *head,
-                                        const AtomId *columns, bool publish);
-
 static bool space_dense_take(Space *s, SpaceDenseHead *head,
                              const AtomId *columns) {
-    return space_dense_take_publishing(s, head, columns, true);
+    return space_dense_take_publishing(s, head, columns, 0u, true);
 }
 
-/* Take the fact of COLUMNS into HEAD's relation; PUBLISH: publish the
- * mutation here, where a batch does not publish its facts at once. */
+/* Take the fact of COLUMNS into HEAD's relation.  DATE: when it came, 0 for now.
+ * PUBLISH: publish the mutation here, where a batch does not publish its facts
+ * at once. */
 static bool space_dense_take_publishing(Space *s, SpaceDenseHead *head,
-                                        const AtomId *columns, bool publish) {
+                                        const AtomId *columns, uint64_t date,
+                                        bool publish) {
+    /* A partial application has its types beside its occurrence (SpaceDecorations), and
+     * a relation has no place for them. */
+    for (uint32_t c = 0u; head->skeleton && c < head->arity; c++)
+        if (space_dense_holds_partial(s->native.universe, columns[c]))
+            return false;
     uint32_t numbered = space_dense_kept_numbered(head);
     bool oom = false;
     bool added;
@@ -12129,9 +12551,11 @@ static bool space_dense_take_publishing(Space *s, SpaceDenseHead *head,
         added = cetta_dense_relation_add(&head->bits, columns[0], columns[1],
                                          &oom, space_dense_hold_id, s);
     } else {
-        CettaDenseId tuple[CETTA_TUPLE_MAX_ARITY];
+        CettaDenseId tuple[CETTA_TUPLE_MAX_ARITY + 1u];
         for (uint32_t c = 0u; c < head->arity; c++)
             tuple[c] = columns[c];
+        if (head->dated)
+            tuple[head->arity] = date ? date : space_date_now(s);
         added = cetta_tuple_table_add(&head->table, tuple, &oom,
                                       space_dense_hold_id, s);
     }
@@ -12143,7 +12567,7 @@ static bool space_dense_take_publishing(Space *s, SpaceDenseHead *head,
     if (!added)
         return space_is_set(s);
     s->native.dense_facts++;
-    if (space_journal_followed(s) && !space_journal_quiet(s))
+    if (space_journal_followed(s, false) && !space_journal_quiet(s))
         space_journal_note(s, space_dense_fact_id(s, head, columns), 1);
     if (publish) {
         if (space_theory_any_head_clocks_active())
@@ -12158,10 +12582,10 @@ static bool space_dense_take_publishing(Space *s, SpaceDenseHead *head,
     return true;
 }
 
-void space_dense_prepare_adds(Space *s, const AtomId *ids, CettaCount count) {
-    s = space_mutation_target(s);
-    if (!s || !ids || count < space_dense_threshold(s) || !space_dense_admits(s))
-        return;
+/* The heads that have facts enough with the COUNT rows IDS take their relations: rows
+ * about to be added, or, PRESENT, all rows of S, which holds them already. */
+static void space_dense_take_batch(Space *s, const AtomId *ids, CettaCount count,
+                                   bool present) {
     /* A batch is mostly runs of one head: the first fact of a run says
      * whether its head could take a relation, and the rest count by their
      * headers.  Promotion is policy only: a fact no relation can hold stays
@@ -12192,6 +12616,8 @@ void space_dense_prepare_adds(Space *s, const AtomId *ids, CettaCount count) {
             head->batch++;
     }
     struct SpaceDense *dense = s->native.dense;
+    for (CettaCount i = 0u; dense && present && i < count; i++)
+        space_dense_count_occurrence(dense, space_dense_occurrence_head(universe, ids[i]));
     const uint64_t held = space_length64(s);
     for (uint32_t i = 0u; dense && i < dense->len; i++) {
         SpaceDenseHead *entry = &dense->heads[i];
@@ -12199,15 +12625,48 @@ void space_dense_prepare_adds(Space *s, const AtomId *ids, CettaCount count) {
         entry->batch = 0u;
         if (batch == 0u || entry->state != SPACE_DENSE_COUNTING)
             continue;
-        if (entry->counted > held)
+        if (present)
+            entry->counted = batch;
+        else if (entry->counted > held)
             entry->counted = held;
-        if (entry->counted + batch >= space_dense_threshold(s))
+        if (entry->counted + (present ? 0u : batch) >= space_dense_threshold(s))
             space_dense_promote(s, entry);
     }
 }
 
 static bool space_dense_kept_contains(const SpaceDenseHead *head,
                                       const AtomId *columns);
+
+void space_dense_prepare_adds(Space *s, const AtomId *ids, CettaCount count) {
+    s = space_mutation_target(s);
+    if (s && ids && count >= space_dense_threshold(s) && space_dense_admits(s))
+        space_dense_take_batch(s, ids, count, false);
+}
+
+static void space_dense_free(Space *s);
+
+/* S has got its rows all at once, none of them in a relation, from a space whose heads may
+ * have had some: they are counted anew, for a head that gave its relation back takes no
+ * other. */
+static void space_dense_take_present(Space *s) {
+    const CettaIndex rows = space_length64(s);
+    if (rows < space_dense_threshold(s) || rows > SIZE_MAX / sizeof(AtomId) ||
+        s->native.dense_facts != 0u || !space_dense_admits(s))
+        return;
+    /* The dates go with the old record: from here on the places say when a row came. */
+    space_occurrences_by_date(s);
+    if (s->native.dense && s->native.dense->disordered)
+        return;
+    AtomId *ids = malloc((size_t)rows * sizeof(*ids));
+    if (!ids)
+        return;
+    for (CettaIndex i = 0u; i < rows; i++)
+        ids[i] = space_get_atom_id_at64(s, i);
+    space_dense_free(s);
+    s->native.dense_occurrences_head = SYMBOL_ID_NONE;
+    space_dense_take_batch(s, ids, rows, true);
+    free(ids);
+}
 
 /* Whether one more fact gives HEAD, which is counting, the facts to take its relation.
  * Those that have left S again are no reason for one: no more are the head's than S
@@ -12221,8 +12680,6 @@ static bool space_dense_count_suffices(const Space *s, SpaceDenseHead *head) {
         head->counted = held;
     return head->counted + 1u >= threshold;
 }
-
-static CettaLanguageId space_effect_language(void);
 
 /* Whether S keeps an open fact as its alpha key, whose parts a relation can hold: a set
  * of PeTTa does (space_admit_atom_body).  Everywhere else it stays as it is written, an
@@ -12259,11 +12716,15 @@ static bool space_dense_route_deep(Space *s, SpaceDenseHead *head,
         /* A fact of another length is an occurrence the relation never counts. */
         if (!cetta_skeleton_generalize(head->skeleton, universe, atom_id))
             return false;
-        const bool suffices = space_dense_count_suffices(s, head);
-        head->counted++;
-        if (suffices)
-            (void)space_dense_deep_promote(s, head, atom_id);
-        return false;
+        if (!space_dense_count_suffices(s, head)) {
+            head->counted++;
+            return false;
+        }
+        /* The fact goes to the relation: it is none of the occurrences that the
+         * head keeps. */
+        if (!space_dense_deep_promote(s, head, atom_id) ||
+            head->state != SPACE_DENSE_KEPT)
+            return false;
     }
     AtomId holes[CETTA_SKELETON_HOLES];
     if (!cetta_skeleton_cut(universe, head->skeleton, atom_id, holes))
@@ -12521,7 +12982,7 @@ bool space_add_dense_tuples(Space *s, SymbolId head, AtomId head_id,
                     space_set_holds(target, atom_id, NULL))
                     continue;
             }
-            if (space_dense_take_publishing(target, entry, &kids[1], false)) {
+            if (space_dense_take_publishing(target, entry, &kids[1], 0u, false)) {
                 taken = true;
                 continue;
             }
@@ -12565,7 +13026,7 @@ static bool space_dense_kept_remove(Space *s, SpaceDenseHead *head,
     uint32_t numbered = space_dense_kept_numbered(head);
     /* The fact's record, which holds its columns, journalled once the
      * relation lets go of them. */
-    AtomId journalled = space_journal_followed(s) && !space_journal_quiet(s)
+    AtomId journalled = space_journal_followed(s, true) && !space_journal_quiet(s)
         ? space_dense_fact_id(s, head, columns) : CETTA_ATOM_ID_NONE;
     if (space_dense_bits(head)) {
         if (!cetta_dense_relation_remove(&head->bits, columns[0], columns[1],
@@ -12828,10 +13289,206 @@ static void space_dense_free(Space *s) {
     }
     free(dense->heads);
     free(dense->index);
+    free(dense->dates);
     free(dense);
     s->native.dense = NULL;
     s->native.dense_facts = 0u;
     space_dense_touch(s);
+}
+
+/* ── The occurrences in the order in which they came ─────────────────────── */
+
+/* A place in a space and the date at which its occurrence came. */
+typedef struct {
+    uint64_t date;
+    uint64_t place;
+} SpaceDatedPlace;
+
+static int space_dated_place_compare(const void *left, const void *right) {
+    const SpaceDatedPlace *a = left, *b = right;
+    if (a->date != b->date)
+        return a->date < b->date ? -1 : 1;
+    return a->place < b->place ? -1 : a->place > b->place;
+}
+
+/* CURSOR, just opened over occurrences of S, reads them by their dates instead. */
+static bool space_occurrence_cursor_by_date(Space *s,
+                                            SpaceOccurrenceCursor *cursor) {
+    struct SpaceDense *dense = s->native.dense;
+    SpaceDatedPlace *found = NULL;
+    size_t len = 0u, cap = 0u;
+    CettaIndex index = 0u;
+    SpaceOccurrenceCursorStep step;
+    while ((step = space_occurrence_cursor_next_occurrence(cursor, &index)) ==
+           SPACE_OCCURRENCE_CURSOR_ITEM) {
+        if (len == cap) {
+            cap = cap ? cap * 2u : 64u;
+            found = cetta_realloc(found, cap * sizeof(*found));
+        }
+        const CettaIndex slot = cursor->last_occurrence;
+        found[len++] = (SpaceDatedPlace){
+            .date = slot < dense->dates_len ? dense->dates[slot] : UINT64_MAX,
+            .place = slot};
+    }
+    space_occurrence_cursor_release(cursor);
+    if (step != SPACE_OCCURRENCE_CURSOR_END) {
+        free(found);
+        return false;
+    }
+    if (len > 1u)
+        qsort(found, len, sizeof(*found), space_dated_place_compare);
+    CettaIndex *slots = cetta_malloc((len + 1u) * sizeof(*slots));
+    for (size_t i = 0u; i < len; i++)
+        slots[i] = (CettaIndex)found[i].place;
+    free(found);
+    atomic_store_explicit(&dense->sought, true, memory_order_relaxed);
+    SPACE_MAINTAIN(registration, s);
+    cursor->space = s;
+    cursor->flat = slots;
+    cursor->flat_len = (CettaIndex)len;
+    cursor->flat_mode = true;
+    return space_occurrence_cursor_capture(s, cursor);
+}
+
+/* The occurrences of S stand in other places now, and none has come or gone: whoever
+ * keeps places of S, or of a space that shows it, looks again.  The revision stays, and
+ * no write is told. */
+static void space_note_places_changed(Space *s) {
+    space_mark_derived_state_dirty(s);
+    space_match_backend_note_remove(s);
+    space_end_prefix(s, space_fresh_prefix_epoch());
+    for (uint32_t i = 0u; i < s->importer_count; i++) {
+        Space *importer = s->importers[i];
+        if (!importer)
+            continue;
+        SPACE_MAINTAIN_IMPORTER(change, importer);
+        atomic_store_explicit(&importer->module_dependency_epoch,
+                              space_fresh_prefix_epoch(), memory_order_relaxed);
+        atomic_store_explicit(&importer->prefix_epoch,
+                              space_fresh_prefix_epoch(), memory_order_relaxed);
+        space_read_stamp_publish(importer);
+    }
+    space_read_stamp_publish(s);
+    space_global_data_epoch_advance();
+}
+
+static void space_prepare_prefix_rewrite(Space *s);
+
+/* The occurrences of S move to where they belong by their dates. */
+static void space_occurrences_by_date(Space *s) {
+    struct SpaceDense *dense = s->native.dense;
+    if (!dense || !dense->disordered || g_space_dense_reading != 0u ||
+        s->overlay_base || s->module_own_view || s->imported_len != 0u)
+        return;
+    CETTA_SCOPED_SPACE_WRITE(moving, s);
+    /* Its readers keep the occurrences they began with. */
+    space_prepare_prefix_rewrite(s);
+    space_linearize(s);
+    if (space_has_marks(s))
+        return;
+    space_dates_follow(s);
+    const CettaIndex len = s->native.len;
+    const uint8_t bits = s->native.atom_id_width_bits;
+    SpaceDatedPlace *rows = cetta_malloc(((size_t)len + 1u) * sizeof(*rows));
+    AtomId *ids = cetta_malloc(((size_t)len + 1u) * sizeof(*ids));
+    for (CettaIndex slot = 0u; slot < len; slot++) {
+        rows[slot] = (SpaceDatedPlace){.date = dense->dates[slot], .place = slot};
+        ids[slot] = space_atom_id_storage_load_at(s->native.atom_ids, bits, slot);
+    }
+    if (len > 1u)
+        qsort(rows, (size_t)len, sizeof(*rows), space_dated_place_compare);
+    for (CettaIndex slot = 0u; slot < len; slot++) {
+        (void)space_atom_id_storage_store_at(s->native.atom_ids, bits, slot,
+                                            ids[rows[slot].place]);
+        dense->dates[slot] = rows[slot].date;
+    }
+    free(ids);
+    free(rows);
+    dense->disordered = dense->scattered = false;
+    atomic_store_explicit(&dense->sought, false, memory_order_relaxed);
+    for (uint32_t i = 0u; i < dense->len; i++)
+        if (dense->heads[i].state != SPACE_DENSE_KEPT)
+            dense->heads[i].mixed = false;
+    space_dates_drop(s);
+    space_note_places_changed(s);
+}
+
+/* The copies of each atom of S stand as occurrences in the order in which they came. */
+static void space_copies_by_date(Space *s) {
+    struct SpaceDense *dense = s->native.dense;
+    if (!dense || !dense->dated)
+        return;
+    bool mixed = dense->scattered ||
+        atomic_load_explicit(&dense->sought, memory_order_relaxed);
+    for (uint32_t i = 0u; i < dense->len && !mixed; i++)
+        mixed = dense->heads[i].mixed;
+    if (!mixed)
+        return;
+    space_dense_settle(s, SYMBOL_ID_NONE);
+    space_occurrences_by_date(s);
+}
+
+void space_oldest_first(Space *s, const Atom *pattern) {
+    if (!s)
+        return;
+    if (s->overlay_base) {
+        /* Once a layer hides something, what lies beneath it stays where it stands. */
+        for (const Space *at = s; at->overlay_base; at = at->overlay_base)
+            if (!at->module_own_view &&
+                (at->overlay_removed_base_len != 0u ||
+                 at->overlay_base_visible_len != space_length64(at->overlay_base)))
+                return;
+        for (Space *at = (Space *)s->overlay_base; at; at = (Space *)at->overlay_base)
+            space_copies_by_date(at);
+        return;
+    }
+    struct SpaceDense *dense = s->native.dense;
+    if (!dense || !dense->dated)
+        return;
+    SpaceDenseHead *head = pattern && pattern->kind == ATOM_EXPR &&
+            pattern->expr.len != 0u && pattern->expr.elems[0]->kind == ATOM_SYMBOL
+        ? space_dense_find(dense, atom_symbol_current_id(pattern->expr.elems[0]))
+        : NULL;
+    if (head && head->mixed && head->state == SPACE_DENSE_KEPT)
+        space_dense_settle(s, head->head);
+    if (atomic_load_explicit(&dense->sought, memory_order_relaxed) ||
+        space_occurrences_disordered(s, pattern))
+        space_occurrences_by_date(s);
+}
+
+/* The first LEN places of S in the order in which their occurrences came, or NULL where
+ * they stand in it already.  Every atom of S has a place then: its relations, and those
+ * beneath it, have given their facts back. */
+static CettaIndex *space_places_as_they_came(Space *s, CettaCount len) {
+    bool disordered = false;
+    for (Space *at = s; at; at = (Space *)at->overlay_base) {
+        space_dense_settle(at, SYMBOL_ID_NONE);
+        disordered = disordered || (at->native.dense && at->native.dense->disordered);
+    }
+    if (!disordered || len > SIZE_MAX / sizeof(CettaIndex) - 1u)
+        return NULL;
+    CETTA_LOOK_COVER(asked_by_who_copies);
+    Arena scratch;
+    arena_init_detached(&scratch);
+    SpaceOccurrenceCursor cursor;
+    CettaIndex *places = NULL;
+    if (space_occurrence_cursor_open(s, atom_var(&scratch, "any"), &cursor,
+                                     SPACE_OCCURRENCES_AS_THEY_CAME)) {
+        places = cetta_malloc(((size_t)len + 1u) * sizeof(*places));
+        CettaCount found = 0u;
+        CettaIndex index = 0u;
+        SpaceOccurrenceCursorStep step;
+        while ((step = space_occurrence_cursor_next(&cursor, &index, NULL)) ==
+                   SPACE_OCCURRENCE_CURSOR_ITEM && found < len)
+            places[found++] = index;
+        space_occurrence_cursor_release(&cursor);
+        if (step != SPACE_OCCURRENCE_CURSOR_END || found != len) {
+            free(places);
+            places = NULL;
+        }
+    }
+    arena_free(&scratch);
+    return places;
 }
 
 /* ── Removal marks ───────────────────────────────────────────────────────── */
@@ -13080,7 +13737,7 @@ static bool space_logical_positions_reserve(Space *s, const CettaIndex *position
 static void space_layer_take_beneath(Space *s, const CettaIndex *gone, CettaCount count) {
     space_pinned_occurrences_part(s);
     bool heads = space_theory_any_head_clocks_active();
-    bool told = space_journal_followed(s);
+    bool told = space_journal_followed(s, true);
     for (CettaCount i = 0u; (heads || told) && i < count; i++) {
         AtomId atom_id = space_get_atom_id_at64(s->overlay_base, gone[i]);
         if (heads)
@@ -13238,14 +13895,20 @@ static void space_logical_positions_publish(
         if (__builtin_expect(s->map_index != NULL, 0))
             space_map_note_atom_left(s, atom_id);
         space_journal_note(s, atom_id, -1);
-        term_universe_release(s->native.universe, atom_id);
-        if (native_state->match_trie && !native_state->match_trie_dirty)
-            (void)disc_remove_id(native_state->match_trie,
-                                 s->native.universe, atom_id, slots[i]);
+        /* Insertion can fall back to the atom when it has no encoded
+         * path. A failed ID removal leaves a stale leaf, and aggregate
+         * counts read leaf sizes without checking individual marks. */
+        if (native_state->match_trie && !native_state->match_trie_dirty &&
+            !disc_remove_id(native_state->match_trie,
+                            s->native.universe, atom_id, slots[i])) {
+            native_state->match_trie_dirty = true;
+            native_state->match_trie_stale_occurrences = 0u;
+        }
         if (!s->native.exact_idx_dirty &&
             !exact_index_forget_occurrence(s, atom_id, slots[i]))
             s->native.exact_idx_dirty = true;
         space_path_indexes_note_mark(s, slots[i], atom_id);
+        term_universe_release(s->native.universe, atom_id);
     }
     if (removed_non_exact)
         s->native.has_non_exact_atoms_dirty = true;
@@ -15373,6 +16036,7 @@ static void space_clear_native_logical_view(Space *s) {
     s->native.len = 0;
     s->native.cap = 0;
     s->native.has_non_exact_atoms = false;
+    space_dates_cut(s, 0u);
 }
 
 void space_discard_native_logical_view(Space *s) {
@@ -15654,7 +16318,7 @@ space_local_removal_equation_projection(const Space *s, CettaIndex raw_idx) {
     AtomId removed_id = space_local_get_atom_id_at64(s, raw_idx);
     SpaceMutationEquationProjection result =
         space_atom_equation_projection(s, removed_id, NULL);
-    if (!space_occurrences_in_kind_order(s) && raw_idx + 1u < s->native.len) {
+    if (!space_closes_up(s) && raw_idx + 1u < s->native.len) {
         /* The last atom takes the place of the removed one. */
         CettaIndex tail = s->native.len - 1u;
         result = space_merge_equation_projection(
@@ -15709,7 +16373,7 @@ static SpaceDispatchRetention space_transport_dispatch_coordinates(
         !(projection & (SPACE_MUTATION_EQUATION_PROJECTION_DECLARATION |
                         SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE));
     if ((!retained.equations && !retained.declarations) ||
-        (!transport && !space_occurrences_in_kind_order(s)))
+        (!transport && !space_closes_up(s)))
         return retained;
     CettaCount source_len = transport ? transport->source_len : s->native.len;
     CettaCount target_len = transport ? transport->target_len : source_len - 1u;
@@ -15984,7 +16648,7 @@ static bool space_remove_via_backend_primary(Space *s, AtomId atom_id) {
     atom_exact_indexable = atom_id_is_exact_indexable(s, atom_id);
     /* A declined backend operation leaves every occurrence untouched.
      * Keep the id alive until the successful removal can be recorded. */
-    bool followed = space_journal_followed(s);
+    bool followed = space_journal_followed(s, true);
     TermUniverse *held = followed ? s->native.universe : NULL;
     if (held) term_universe_hold(held, atom_id);
     bool removed = space_match_backend_remove_atom_id_direct(s, atom_id);
@@ -16429,6 +17093,8 @@ bool space_try_init_with_universe(Space *s, TermUniverse *universe) {
     atomic_init(&s->waiting, NULL);
     s->rules = NULL;
     s->copies = NULL;
+    s->loads = NULL;
+    s->waits = false;
     atomic_init(&s->has_user_theory, 0u);
     s->imported_equation_revision = 0u;
     s->declares_subtypes = false;
@@ -16652,6 +17318,18 @@ static bool space_add_dependency_link(Space *importer, Space *dependency) {
     return true;
 }
 
+void space_remove_dependency(Space *importer, Space *dependency) {
+    CETTA_SCOPED_SPACES2(links, importer, CETTA_GUARD_WRITE, dependency,
+                         CETTA_GUARD_READ);
+    space_journal_link(importer, dependency, space_imported_length(dependency),
+                       space_length64(dependency), -1);
+    space_handle_list_remove(importer->deps, &importer->dep_count, dependency);
+    space_importer_list_remove(dependency, importer);
+    space_note_dependency_mutation(
+        importer, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE, true, false);
+    space_global_data_epoch_advance();
+}
+
 bool space_init_like(Space *s, const Space *made, TermUniverse *universe) {
     CETTA_SPACE_CHANGES_UNTOLD(told);
     space_init_with_universe(s, universe);
@@ -16673,9 +17351,13 @@ static bool space_join_store(Space *s, TermUniverse *universe) {
         return true;
     if (s->module_own_view || s->overlay_base || s->dep_count)
         return false;
+    CETTA_SPACE_CHANGES_UNTOLD(the_same_atoms);
     Space there;
-    return space_init_like(&there, s, universe) &&
-           space_replace_contents(s, &there);
+    if (!space_init_like(&there, s, universe))
+        return false;
+    bool joined = space_replace_contents(s, &there);
+    space_free(&there);
+    return joined;
 }
 
 bool space_add_dependency(Space *importer, Space *dependency) {
@@ -20179,7 +20861,7 @@ void space_note_write_authority_change(Space *s) {
      * their journal intact. Invalidate retained snapshots and importers.  A question
      * that does it itself knows that by a step, as nothing else says who it was. */
     if (space_change_is_told(s))
-        space_journal_tell(s, CETTA_ATOM_ID_NONE, 0);
+        space_journal_tell(s, CETTA_ATOM_ID_NONE, 0, false);
     space_publish_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE,
                            SPACE_MUTATION_PREFIX_REWRITTEN);
 }
@@ -20755,6 +21437,11 @@ AtomId space_map_atom_of_key(Space *s, AtomId key) {
                                      : CETTA_ATOM_ID_NONE;
 }
 
+AtomId space_map_atom_like(Space *s, AtomId atom) {
+    return space_is_map(s) ? space_map_atom_of_key(s, space_map_atom_key(s, atom))
+                           : CETTA_ATOM_ID_NONE;
+}
+
 /* As space_map_find, under the caller's guard. */
 static bool space_map_resolve_entry(Space *s, SpaceMapIndex *m, AtomId atom,
                                     CettaIndex hint, AtomId *atom_out,
@@ -21125,6 +21812,7 @@ void space_add_atom_id(Space *s, AtomId atom_id) {
         (void)space_source_admit_ids(target, &atom_id, 1); return;
     }
     CETTA_SCOPED_SPACE_WRITE(adding, target);
+    space_note_wanted(target, atom_id, NULL);
     (void)space_add_atom_id_accept(s, atom_id);
 }
 
@@ -21212,6 +21900,8 @@ bool space_add_atom_ids_batch(Space *s, const AtomId *atom_ids,
     if (target && target->match_backend.kind == SPACE_ENGINE_SOURCE)
         return space_source_admit_ids(target, atom_ids, atom_count);
     if (!space_proof_prepare_storage(space_mutation_target(s))) return false;
+    for (CettaCount i = 0u; target && target->loads && i < atom_count; i++)
+        space_note_wanted(target, atom_ids[i], NULL);
     if (s && space_is_set(s))
         return space_set_add_ids_batch(s, atom_ids, atom_count, false);
     return space_add_atom_ids_batch_bag(s, atom_ids, atom_count, false);
@@ -21439,6 +22129,22 @@ bool space_publish_fresh_data(Space *s, const AtomId *keys, CettaCount count) {
     return space_add_atom_ids_batch_occurrences(s, keys, count, false);
 }
 
+/* Whether the atom ATOM_ID, which comes to S now, may go to a relation with dates. */
+static bool space_dense_may_take(const Space *s, AtomId atom_id) {
+    const struct SpaceDense *dense = s->native.dense;
+    const uint64_t threshold = space_dense_threshold(s);
+    if (dense ? !dense->dated : threshold > 1u)
+        return false;
+    const SymbolId of = space_dense_occurrence_head(s->native.universe, atom_id);
+    if (of == SYMBOL_ID_NONE)
+        return false;
+    const SpaceDenseHead *head = space_dense_find(dense, of);
+    return head ? head->state == SPACE_DENSE_KEPT ||
+                      (head->state == SPACE_DENSE_COUNTING &&
+                       head->counted + 1u >= threshold)
+                : threshold <= 1u;
+}
+
 /* The facts of a batch the relations take leave it; the rest are occurrences.
  * `set_checked`: a set's occurrences are known to hold none of them, nor an
  * alpha-variant of one. */
@@ -21460,6 +22166,15 @@ static bool space_add_atom_ids_batch_bag(Space *s, const AtomId *atom_ids,
     AtomId *occurrence_ids = cetta_malloc((size_t)atom_count * sizeof(*occurrence_ids));
     CettaCount occurrence_count = 0u;
     for (CettaCount i = 0u; i < atom_count; i++) {
+        /* What stands before a fact that a relation takes came before it. */
+        if (occurrence_count != 0u && space_dense_may_take(target, atom_ids[i])) {
+            if (!space_add_atom_ids_batch_occurrences(s, occurrence_ids,
+                                                      occurrence_count, false)) {
+                free(occurrence_ids);
+                return false;
+            }
+            occurrence_count = 0u;
+        }
         if (!space_dense_route_add(target, atom_ids[i], set_checked))
             occurrence_ids[occurrence_count++] = atom_ids[i];
     }
@@ -21778,6 +22493,7 @@ static bool space_admit_atom_body(Space *s, Arena *fallback,
         return false;
     if (s->match_backend.kind == SPACE_ENGINE_SOURCE)
         return space_source_admit(s, &atom, 1);
+    space_note_wanted(s, CETTA_ATOM_ID_NONE, atom);
     SPACE_STORE_SCOPE();
 
     if (space_store_atom_via_backend_primary(
@@ -21960,6 +22676,46 @@ bool space_admit_atoms_batch_from_source_arena(
     space_incoming_batch_end(&saved);
     free(ids);
     return stored;
+}
+
+/* S gets the rows that REPLAY has gained, each with the types that stand beside it in the
+ * copy. */
+static bool space_replay_gained(Space *s, const SpaceReplay *replay) {
+    const size_t len = replay->gained_len;
+    if (len == 0u)
+        return true;
+    AtomId *ids = malloc(len * sizeof(*ids));
+    if (!ids)
+        return false;
+    for (size_t i = 0u; i < len; i++)
+        ids[i] = replay->gained[i].id;
+    SpaceIncomingBatchSaved saved = {
+        .single = {g_space_incoming_space, g_space_incoming_atom,
+                   g_space_incoming_id, g_space_incoming_fresh},
+        .batch = g_space_incoming_batch,
+    };
+    Atom **typed = NULL;
+    bool ok = true;
+    if (__builtin_expect(space_reads_type_evidence(replay->copy), 0)) {
+        typed = calloc(len, sizeof(*typed));
+        saved.fresh = calloc(len, sizeof(*saved.fresh));
+        ok = typed && saved.fresh;
+        for (size_t i = 0u; ok && i < len; i++)
+            typed[i] = space_decoration_view(replay->copy, replay->gained[i].row, ids[i]);
+        if (ok) {
+            g_space_incoming_space = space_mutation_target(s);
+            g_space_incoming_atom = NULL;
+            g_space_incoming_batch = (SpaceIncomingBatch){
+                .space = g_space_incoming_space, .atoms = typed, .ids = ids,
+                .fresh = saved.fresh, .count = len, .next = 0u,
+            };
+        }
+    }
+    ok = ok && space_add_atom_ids_batch(s, ids, len);
+    space_incoming_batch_end(&saved);
+    free(typed);
+    free(ids);
+    return ok;
 }
 
 /* Told when one space's contents come to be held by another, with the two
@@ -22181,7 +22937,10 @@ Space *space_heap_clone_shallow(Space *src) {
     /* Each copy keeps its type evidence: an overlay's copy by copy, any
      * other space's together once its copies are held. */
     bool by_copy = space_has_overlay_base(src);
-    for (CettaIndex i = 0; i < logical_len; i++) {
+    /* It keeps no dates: its occurrences come in the order in which the source's did. */
+    CettaIndex *places = copy_source ? NULL : space_places_as_they_came(src, logical_len);
+    for (CettaIndex at = 0; at < logical_len; at++) {
+        const CettaIndex i = places ? places[at] : at;
         AtomId atom_id = space_get_atom_id_at64(src, i);
         Atom *source_atom = NULL;
         if (atom_id != CETTA_ATOM_ID_NONE) {
@@ -22195,6 +22954,7 @@ Space *space_heap_clone_shallow(Space *src) {
         if (!source_atom) {
             space_match_backend_set_error(
                 SPACE_MATCH_BACKEND_ERROR_NATIVE_SPACE_TOO_LARGE);
+            free(places);
             space_free(clone);
             free(clone);
             return NULL;
@@ -22202,6 +22962,7 @@ Space *space_heap_clone_shallow(Space *src) {
         if (!space_admit_atom(clone, NULL, source_atom))
             space_add(clone, source_atom);
     }
+    free(places);
     if (!by_copy)
         space_decorations_copy_view(clone, src);
     /* A copy reads through the same modules as its source. */
@@ -22240,6 +23001,8 @@ bool space_layer_fill(Space *s) {
     const uint64_t revision = space_revision(s);
     bool ok = space_replace_contents_classified(
         s, whole, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY);
+    if (ok)
+        space_dense_take_present(s);
     /* What was read of it stands: only where its rows lie has changed. */
     if (ok)
         atomic_store_explicit(&s->revision, revision, memory_order_relaxed);
@@ -23005,7 +23768,7 @@ bool space_native_bag_append_publish(SpaceNativeBagAppend *append) {
     s->match_backend.native.match_trie_dirty = true;
     s->match_backend.native.stree_dirty = true;
     space_note_atom_id_storage_peak(s);
-    for (size_t i = 0; space_journal_followed(s) && i < append->count; i++)
+    for (size_t i = 0; space_journal_followed(s, false) && i < append->count; i++)
         space_journal_note(s, append->ids[i], 1);
     if (append->count) space_publish_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,
         SPACE_MUTATION_PREFIX_APPEND_ONLY);
@@ -24971,8 +25734,8 @@ static __attribute__((nonnull(1))) void space_occurrences_erase_noted(
     space_mark_indexes_dirty(s);
     s->native.eq_idx_dirty = !retained.equations;
     s->native.ty_idx_dirty = !retained.declarations;
-    /* A log closes up: its indexes are rebuilt. */
-    if (space_plan(s)->laws == SPACE_LAWS_LOG) {
+    /* What closes up has its indexes rebuilt. */
+    if (space_closes_up(s)) {
         space_match_backend_note_remove(s);
         space_publish_mutation_noted(
             s, projection, SPACE_MUTATION_PREFIX_REWRITTEN, true);
@@ -25960,7 +26723,13 @@ bool space_replace_first_atom_in_place(Space *s, Atom *old_atom, Atom *new_atom)
         s->kind == SPACE_KIND_SET ||
         !space_tracks_atom_ids(s))
         return false;
+    space_note_leaving(s);
     space_dense_settle_for_pattern(s, old_atom);
+    /* A replacement keeps its slot even when it changes heads. Settling
+     * either relation can put its rows behind younger rows of the other
+     * head. Restore their joint order before choosing the slot. */
+    space_dense_settle_for_pattern(s, new_atom);
+    space_oldest_first(s, NULL);
     if (!space_match_backend_materialize_native_storage(s, NULL))
         return false;
     if (s->kind == SPACE_KIND_QUEUE)
@@ -26337,7 +27106,7 @@ static bool space_contract_occurrence_mask(
             /* Record a removal only where it takes effect. Replacement
              * journals its own changes and a refused transport changes
              * nothing. Settling moves slots already logically absent. */
-            if (!settling && space_journal_followed(s)) {
+            if (!settling && space_journal_followed(s, true)) {
                 for (CettaIndex i = 0; i < logical_len; ++i)
                     if (remove_mask[i])
                         space_journal_note(s, space_atom_id_storage_load_at(
@@ -26397,6 +27166,7 @@ static bool space_contract_occurrence_mask(
                 }
                 moved++;
             }
+            space_dates_contract(s, source_to_target, target);
             s->native.len = target;
             s->native.start = 0u;
             if (!settling)
@@ -27046,6 +27816,7 @@ AtomId space_get_atom_id_at64(const Space *s, CettaIndex idx) {
         return CETTA_ATOM_ID_NONE;
     if (!space_has_overlay_base(s))
         return space_match_backend_get_atom_id_at64(s, idx);
+    space_layer_read(s);
     CettaCount base_visible = space_overlay_visible_base_count(s);
     if (idx < base_visible) {
         CettaIndex raw = 0;
@@ -27063,6 +27834,7 @@ static __attribute__((noinline)) Atom *space_get_projected_at64(
             s, idx, space_match_backend_get_atom_id_at64(s, idx));
         return decoration ? decoration : space_match_backend_get_at64(s, idx);
     }
+    space_layer_read(s);
     CettaCount base_visible = space_overlay_visible_base_count(s);
     if (idx < base_visible) {
         CettaIndex raw = 0;
@@ -27308,6 +28080,7 @@ bool space_pop(Space *s, Atom **out) {
 static bool space_occurrences_truncate(Space *s, CettaCount keep,
                                 SpaceMutationEquationProjection projection) {
     space_remove_occurrences(s, keep, s->native.len);
+    space_dates_cut(s, keep);
     s->native.len = keep;
     if (s->native.len == 0)
         s->native.start = 0;
@@ -27358,7 +28131,7 @@ bool space_truncate64(Space *s, CettaCount new_len) {
         CettaIndex raw = 0;
         if (new_len && !space_overlay_visible_base_raw_index(s, new_len - 1u, &raw))
             return false;
-        if (space_journal_followed(s))
+        if (space_journal_followed(s, true))
             for (CettaIndex i = new_len; i < base_visible; ++i)
                 space_journal_note(s, space_get_atom_id_at64(s, i), -1);
         space_remove_occurrences(s, 0u, s->native.len);
@@ -28012,6 +28785,11 @@ CettaIndex space_exact_index_occurrences64(Space *s, Atom *pattern,
     if (!s || !pattern || !s->native.universe || s->native.exact_idx_dirty)
         return 0u;
     AtomId id = term_universe_lookup_atom_id(s->native.universe, pattern);
+    /* A spelling may precede its registration. An ID miss then says
+     * nothing about equal spellings already filed by content. */
+    if (s->native.exact_idx.noncanonical)
+        return exact_index_rows_equal(s->native.universe, &s->native.exact_idx, id,
+            id != CETTA_ATOM_ID_NONE && tu_hdr(s->native.universe, id), pattern, out);
     return id == CETTA_ATOM_ID_NONE
         ? 0u : exact_index_occurrences(s->native.universe, &s->native.exact_idx, id, out);
 }
@@ -28174,6 +28952,10 @@ static bool space_exact_removal_admitted(Space *s, SymbolId head,
      * equalling it; the index certifies there is none under this head. */
     if (by_identity ? !exact_index_current(s)
                     : !exact_index_head_exact(s, head))
+        return false;
+    /* The ID-only removal cannot distinguish a miss from an equal
+     * spelling. Let the caller compare the actual candidates. */
+    if (s->native.exact_idx.noncanonical)
         return false;
     for (size_t i = 0u; i < count; i++) {
         if (!(by_identity ? exact_index_files(s, ids[i])
@@ -39733,6 +40515,7 @@ bool space_checkpoint_native_copy(const Space *source, Space *image,
         if (budget->refusal) return false;
         image->exact_idx.mask = source->exact_idx.mask;
         image->exact_idx.used = source->exact_idx.used;
+        image->exact_idx.noncanonical = source->exact_idx.noncanonical;
         image->exact_idx.wide = source->exact_idx.wide;
     }
     if (source->exact_idx.inexact_heads) {

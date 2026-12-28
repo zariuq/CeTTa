@@ -1,0 +1,5 @@
+(before (Error (memoize offered) (InvalidMemoizeFunction offered)))
+(bad fails)
+(after (offered a b) (Error (memoize offered) (InvalidMemoizeFunction offered)))
+(good loaded)
+(visible (pair a b) true)

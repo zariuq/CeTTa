@@ -1,0 +1,50 @@
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+(Warm (b))
+(Seen (b) (x))
+(Miss ())
+(Saved (b) (x) (b))
+true
+true
+true
+(Unrelated (b) (x))
+(Before (a n z))
+true
+true
+(Changed (b c) (x) (new))
+(After (a a n n z))
+true
+(Stale (b) (x))
+true
+(One (b c) (x))
+true
+(All (x y) (b))
+true
+true
+(Left (c))
+true
+(Gone ())
+(Absent ())
+true
+true
+(Sources (b) (b))
+true
+true
+(Policies (b c) (b))
+true
+(Primed (old))
+true
+(Unchanged (old))
+true
+(Cleared (new old) (b))

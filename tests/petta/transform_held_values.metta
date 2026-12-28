@@ -62,11 +62,7 @@
    (let (made $value) (transform &param (let $new (quote $atom)) (made $new)) (kept $value)))
 !(param-let-value (collapse (param-made (r (+ 1 2)))))
 !(param-let-bound (collapse (param-kept (r (+ 1 2)))))
-; control: a parameter's value written into a caller template as code, outside
-; any source, is evaluated with it (only source variables are held)
-(: param-written (-> Atom %Undefined%))
-(= (param-written $atom) (transform &param () (made $atom)))
-!(param-written-code (collapse (param-written (+ 1 2))))
+; (A parameter's value in the template itself: transform_parameters.)
 
 ; Each branch fires when it is continued: a later branch whose absence guard
 ; an earlier answer's continuation broke fires nothing.

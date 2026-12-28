@@ -1,0 +1,5 @@
+((from stranger) (words 1) (text (open-the-door)))
+(waits-for-ann yes)
+(ann reads (open-the-door))
+(THE DOOR IS OPEN)
+(done opened)

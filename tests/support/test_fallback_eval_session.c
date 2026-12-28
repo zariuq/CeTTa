@@ -507,12 +507,12 @@ static bool module_source_image_contract(void) {
         source_image_scope_query(contexts[1], "frozen_shapes", 6u, true, false));
     SOURCE_CHECK(source_image_capture(contexts[0], CETTA_MODULE_SPEC_MODULE_NAME, "frozen_parent", &scratch, &parent, &error));
     SOURCE_CHECK(cetta_library_module_source_enter(contexts[0], parent, &scope));
-    SOURCE_CHECK(contexts[0]->import_dir_len < contexts[0]->import_dir_cap);
-    snprintf(contexts[0]->import_dirs[contexts[0]->import_dir_len++], PATH_MAX, ".");
+    SOURCE_CHECK(contexts[0]->loads.import_dir_len < contexts[0]->loads.import_dir_cap);
+    snprintf(contexts[0]->loads.import_dirs[contexts[0]->loads.import_dir_len++], PATH_MAX, ".");
     foreign_directory = true;
     SOURCE_CHECK(!source_image_capture(contexts[0], CETTA_MODULE_SPEC_MODULE_NAME, "frozen_child", &scratch, &child, &error) &&
         !child && !cetta_library_module_source_leave(&scope) && scope.active);
-    contexts[0]->import_dir_len--; foreign_directory = false;
+    contexts[0]->loads.import_dir_len--; foreign_directory = false;
     SOURCE_CHECK(source_image_capture(contexts[0], CETTA_MODULE_SPEC_MODULE_NAME, "frozen_child", &scratch, &child, &error));
     SOURCE_CHECK(cetta_library_module_source_leave(&scope));
     SOURCE_CHECK(!cetta_library_module_source_enter(contexts[1], parent, &scope));
@@ -582,7 +582,7 @@ static bool module_source_image_contract(void) {
     SOURCE_CHECK(counted);
     ok = true;
 cleanup:
-    if (foreign_directory) contexts[0]->import_dir_len--;
+    if (foreign_directory) contexts[0]->loads.import_dir_len--;
     cetta_library_module_source_leave(&scope);
     eval_set_library_context(previous);
     for (size_t i = 0u; i < 3u; i++) {

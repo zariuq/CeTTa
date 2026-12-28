@@ -8827,9 +8827,11 @@ static inline __attribute__((always_inline)) bool he_shared_execution_try_kernel
     /* A call of a bounded run (see he_canonical_call) whose answers are taken
      * one at a time. The machine completes an effectful closure before it
      * delivers an answer, so it would perform the effects of the
-     * alternatives the selection skips: the canonical owner runs it. */
-    if (plan.effects && g_he_answer_bound.root &&
-        source == g_he_answer_bound.root)
+     * alternatives the selection skips: the canonical owner runs it.
+     * It also runs what would write into SPACE where guards are taken, as in
+     * a waiting transform's turn: the read window above stays open to the end. */
+    if (plan.effects && (CETTA_COORDINATION_ACTIVE() ||
+                         (g_he_answer_bound.root && source == g_he_answer_bound.root)))
         return false;
     CettaCount result_start = outcomes->len;
     SymbolId source_head = atom_head_symbol_id(source);

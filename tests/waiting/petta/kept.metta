@@ -12,16 +12,18 @@
        (if (fs:exists (file $what $n)) seen (progn (io:sleep 5) (sees $what $n (- $left 1))))))
 (= (when $n) (if (fs:exists (file over $n)) after-that while-it-is-kept))
 
-; The keeper stays until the others have been told, if there is a thread for them.
+; The keeper stays until the others have been told, however long that takes, if there is a
+; thread for them.
+(= (stays $n) (if (== (sees here $n 40) seen) (sees told $n 4000) alone))
 !(whenever (transform &go (take (keeper $n $ends))
    (let $r (collapse (catch (transaction
               (let* (($_ (once (transform &desk (take (job $n)) taken)))
-                     ($_ (gives kept $n)) ($_ (sees told $n 40)) ($_ (gives over $n)))
+                     ($_ (gives kept $n)) ($_ (stays $n)) ($_ (gives over $n)))
                 (if (== $ends stands) stands (empty))))))
      (add-atom &go (ended $n $r)))))
 ; They are told of (open $n), which each of them reads, and then of a job that they cannot have either.
 !(whenever (transform &go (take (news $n $who))
-   (progn (sees kept $n 1000) (add-atom &desk (open $n)) (then $n $who))))
+   (progn (gives here $n) (sees kept $n 1000) (add-atom &desk (open $n)) (then $n $who))))
 (= (then $n one)
    (let* (($_ (io:sleep 20)) ($_ (add-atom &desk (job (other $n)))) ($_ (io:sleep 20))) (gives told $n)))
 (= (then $n in-line) (add-atom &desk (looked once $n)))
@@ -50,10 +52,13 @@
 !(show 2)
 !(transform (waiting &desk) (all (take $rule)) cancelled)
 
-; two want it: the one that has waited longer gets it
+; two want it: the one that has waited longer gets it.  Of two that one atom tells either can look
+; first where there are several threads, so the younger one comes once the older one has looked.
 !(await (transform &desk (, (take (job $x)) (read (open $x))) (let $when (when $x) (println! (the-older $x $when)))))
-!(await (transform &desk (, (take (job $x)) (read (open $x))) (let $when (when $x) (println! (the-younger $x $when)))))
-!(behind 3 (job (other 3)))
+!(await (transform &desk (take (looked once 3))
+   (progn (await (transform &desk (, (take (job $x)) (read (open $x))) (let $when (when $x) (println! (the-younger $x $when)))))
+          (await (transform &desk (take (looked twice 3)) (gives told 3)))
+          (add-atom &desk (looked twice 3)))))
 !(keep 3 fails in-line)
 !(show 3)
 !(transform (waiting &desk) (all (take $rule)) cancelled)

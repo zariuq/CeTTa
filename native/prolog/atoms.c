@@ -31,7 +31,11 @@ typedef struct {
     size_t used, capacity;
 } Import;
 
+/* A Prolog name needs a stable spelling. Register a runtime symbol at
+ * the crossing, whether it is an atom, a nested functor or the call. */
 static Term *import_symbol(Pl *p, SymbolId id, unsigned arity) {
+    if (id == SYMBOL_ID_NONE)
+        return NULL;
     const char *s = symbol_bytes(g_symbols, id);
     size_t n = symbol_len(g_symbols, id);
     /* Reject invalid byte strings before escaping embedded zeros.
@@ -391,7 +395,7 @@ static Term *import_leaf(Import *scope, const Atom *a) {
         return t;
     }
     if (a->kind == ATOM_SYMBOL)
-        return import_symbol(p, atom_symbol_current_id(a), 0);
+        return import_symbol(p, atom_symbol_register_id(a), 0);
     if (a->kind == ATOM_GROUNDED) {
         if (pl_is_opaque(a) ||
             (pl_swi(p) && (a->ground.gkind == GV_BIGINT || a->ground.gkind == GV_RATIONAL ||
@@ -526,7 +530,7 @@ static Term *from_atom(Import *scope, const Atom *root) {
                 a->expr.len > PL_MAX_ARITY + 1 || !a->expr.elems[0] ||
                 a->expr.elems[0]->kind != ATOM_SYMBOL)
                 goto fail;
-            t = import_symbol(scope->p, atom_symbol_current_id(a->expr.elems[0]), a->expr.len - 1);
+            t = import_symbol(scope->p, atom_symbol_register_id(a->expr.elems[0]), a->expr.len - 1);
             if (!t)
                 goto fail;
             if (a->expr.len == 1)
@@ -580,7 +584,7 @@ static Term *read_petta(Import *scope, Arena *dst, Atom *value, bool function, P
     if (value && value->kind == ATOM_EXPR && value->expr.len &&
         value->expr.len <= PL_MAX_ARITY + 1u - function &&
         value->expr.elems[0]->kind == ATOM_SYMBOL) {
-        call = import_symbol(p, atom_symbol_current_id(value->expr.elems[0]), value->expr.len - 1 + function);
+        call = import_symbol(p, atom_symbol_register_id(value->expr.elems[0]), value->expr.len - 1 + function);
         for (CettaExprIndex i = 1; call && i < value->expr.len; i++) {
             Term *arg = from_atom(scope, value->expr.elems[i]);
             if (!arg)

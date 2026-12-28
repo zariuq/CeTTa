@@ -56,6 +56,9 @@ static bool space_match_scan_engine_native(const Space *space) {
 bool space_match_scan_admits(const Space *space) {
     if (!space_match_scan_engine_native(space))
         return false;
+    if (!space_has_dependencies(space))
+        return true;
+    CETTA_SCOPED_SPACE_OBSERVE(linked, space);
     uint32_t dependencies = space_dependency_count(space);
     for (uint32_t d = 0u; d < dependencies; d++) {
         const Space *dependency = space_dependency_at(space, d);
@@ -114,6 +117,9 @@ SpaceMatchCursorStatus space_match_scan_open(
     bool opened = module_order
         ? space_occurrence_cursor_init_in_slot_order(space, selector,
                                                     &scan->cursor)
+        : order == SPACE_MATCH_SCAN_ARRIVAL_ORDER
+        ? space_occurrence_cursor_init_in_arrival_order(space, selector,
+                                                       &scan->cursor)
         : space_occurrence_cursor_init(space, selector, &scan->cursor);
     if (opened && module) {
         module->imported_len = imported_len;

@@ -701,7 +701,10 @@ Atom *cetta_transform_saturate(Arena *answers, Space *facts, Atom *call,
         term_universe_collection_inhibit_enter(facts->native.universe);
         for (size_t i = 0; ok && i < proposals.len; ++i) {
             Atom *p = proposals.items[i];
-            if (space_contains_for_add_nodup(facts, p)) continue;
+            if (space_contains_for_add_nodup(facts, p)) {
+                space_note_wanted(facts, CETTA_ATOM_ID_NONE, p);
+                continue;
+            }
             AtomId id = term_universe_store_atom_id(facts->native.universe, NULL, p);
             if (id == CETTA_ATOM_ID_NONE) { ok = false; break; }
             CettaGsltU32IndexInsertResultV1 inserted = cetta_u64_index_insert(&seen, id, 0u);

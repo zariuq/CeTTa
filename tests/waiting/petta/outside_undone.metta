@@ -22,8 +22,8 @@
          (comes $id $label (each $more)))))
 (: comes (-> Number Atom Atom %Undefined%))
 (= (comes $id $label $then)
-   (await (choose (transform &old (take (io:event $id $_)) (progn (println! ($label old)) $then))
-                  (transform &new (take (io:event $id $_)) (progn (println! ($label new)) $then)))))
+   (await (choose (transform &old (take (io:event $id $_)) (progn (println! ($label old)) (eval $then)))
+                  (transform &new (take (io:event $id $_)) (progn (println! ($label new)) (eval $then))))))
 
 (= (now-one-to-read)
    (let* (((io:pending $id) (io:submit (process))) ($tried (catch (try raises $id))) ($said (io:signal $id 15))

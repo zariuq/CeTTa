@@ -261,6 +261,10 @@ static inline void cetta_shared_transition_guard_leave(CettaSharedTransitionGuar
 
 unsigned cetta_shared_transition_park(void);
 void cetta_shared_transition_resume(unsigned depth);
+/* The calling thread lets go of the world within the section that holds it, if it holds that
+ * once and nothing else: others find whole what it has changed by then.  True: it takes it
+ * again with cetta_shared_transition_resume(1u) before the section ends. */
+bool cetta_world_pause(void);
 
 /* ── Operations outside the program ─────────────────────────────────────── */
 

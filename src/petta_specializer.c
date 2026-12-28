@@ -2762,6 +2762,8 @@ petta_specializer_query_value_execution_admission(
     return PETTA_SPECIALIZER_RELATION_DEFER;
 }
 
+/* The equations of HEAD as they are applied: a lambda written in a body is closed over the
+ * variables it uses (cetta_petta_scope_equation), so that what they hold stays a value. */
 static bool petta_collect_source_equations(
     PettaSpecializerContext *context, SymbolId head,
     PettaAtomVector *equations) {
@@ -2791,10 +2793,10 @@ static bool petta_collect_source_equations(
             !atom_is_symbol_id(lhs->expr.elems[0], head)) {
             continue;
         }
-        petta_specializer_trace_atom("source equation: ",
-                                     occurrence.equation);
-        if (!petta_atom_vector_push(
-                equations, occurrence.equation)) {
+        Atom *applied = cetta_petta_scope_equation(
+            context->space, &context->scratch, occurrence.equation);
+        petta_specializer_trace_atom("source equation: ", applied);
+        if (!applied || !petta_atom_vector_push(equations, applied)) {
             context->capacity = true;
             return false;
         }

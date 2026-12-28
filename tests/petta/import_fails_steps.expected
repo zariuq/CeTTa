@@ -1,0 +1,7 @@
+(in the file ((a space) (from elsewhere) (new 1) (new 2) (new 4) (old 2) (whole 1) (whole 2)))
+(run 1 fails)
+(after ((from elsewhere) (old 1) (old 2) (whole 1) (whole 2)))
+(again ((from elsewhere) (old 1) (old 2) (whole 1) (whole 2)))
+(in the file ((a space) (from elsewhere) (new 1) (new 2) (new 4) (old 2) (whole 1) (whole 2)))
+(run 2 fails)
+(after ((from elsewhere) (old 1) (old 2) (whole 1) (whole 2)))

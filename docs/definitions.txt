@@ -73,11 +73,12 @@ that the file is missing. Library requests have their own lookups. The driver
 supplies the forms of each available file. The definition determines when to
 enter it, what to publish and whether it has already run.
 
-BinaryFloat.module supplies binary64 addition to both languages. In a mixed
-sum the integer is rounded to binary64 first. The rules round ties to even
-and preserve negative zero when adding two negative zeros. HE returns an
-infinity on overflow and PeTTa stops. Other floating operations can remain
-open. The comparison includes both arithmetic and refusal controls. To run
+BinaryFloat.module supplies addition, subtraction, multiplication, division
+by nonzero values and ordering on finite binary64 operands. Mixed arithmetic
+rounds the integer first. Equality keeps it exact, even inside a list.
+The rules round ties to even, including on the subnormal grid. HE returns
+an infinity on overflow and PeTTa stops. With two integers (/ 5 2) gives 2
+in HE and 2.5 in PeTTa. Floating remainder remains open. To run
 those controls alongside an explicit selection of files, use --float-controls.
 
 HE in a notation of its own
@@ -106,6 +107,39 @@ declaration of Error. The execution prelude remains private. The comparison
 reads the library source from lib/src/metta/runner/stdlib/stdlib.metta at
 HE revision dba95a17. Set CETTA_HE_ROOT to the local repository, or supply
 that file with --he-library. Each row keeps its own binders and multiplicity.
+
+Whole files and observations
+----------------------------
+
+The fixture checks above exercise selected language features. To measure
+coverage of a source collection, run the files as written, including all
+assertions and imports. Use a separate output directory for each command.
+
+  python3 -B tests/tcalc/check_definition_corpus.py CETTA P examples PETTA_ROOT
+  python3 -B tests/tcalc/check_definition_corpus.py CETTA H upstream HE_ROOT
+  python3 -B tests/tcalc/check_definition_corpus.py CETTA TP petta .
+  python3 -B tests/tcalc/check_definition_corpus.py CETTA TH he .
+
+The first selects the top-level PeTTa examples. The second selects HE's
+python/tests/scripts and lib/tests/test_stdlib.metta. The last two select
+top-level regression files in tests/petta and tests/he. The directory
+selector with --lang also includes nested files. Some are imported bodies
+or require a profile, a library or a service supplied by their parent test.
+
+inputs.json identifies the exact sources, binary, compiled program and
+prelude. A derived result records what the definition did. It may include
+a failed assertion. The driver reports a refusal, a resource limit or a
+reader error separately and never asks a second evaluator to fill a gap.
+
+  python3 -B tests/tcalc/compare_definition_observations.py P OBSERVATIONS
+
+For each relative source path F in inputs.json, supply F.jsonl from a
+separate --run-observation execution and F.sha256 containing the source
+digest. This comparison checks ordered answers, repeated answers, output
+at query boundaries and completion. A queryless file, an unspecified
+error message or a value without an observation codec gives no agreement
+credit. Agreement with the native engine alone does not establish agreement
+with the upstream interpreter.
 
 Comparison with the engine
 --------------------------

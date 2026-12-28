@@ -66,6 +66,12 @@ Atom *cetta_petta_open_callable_parameters(
 /* Recover lexical captures from an unplanned equation before matching.
  * The whole source distinguishes a private variable from a shared cell. */
 Atom *cetta_petta_scope_equation(Space *space, Arena *arena, Atom *equation);
+/* TEXT, which is about to run, with its lambdas closed: what one of them takes from around it
+ * is a value in it.  Where TEXT is WRITTEN in a program, as the code of a transform is, a
+ * variable that only a lambda names is the lambda's own.  A text that the program holds and
+ * runs by eval keeps its cells: all calls of the lambda share them.  NULL where memory ran
+ * out. */
+Atom *cetta_petta_scope_text(Space *space, Arena *arena, Atom *text, bool written);
 
 struct CettaPettaTokenSpaceClauseRegistry *
 cetta_petta_token_space_clause_registry_new(void);
@@ -717,9 +723,9 @@ void eval_outside_changed(const void *context, uint64_t subject) __attribute__((
 /* The transaction that the caller is in, and the outermost one around it, by number: what
  * begins later has a greater one, and what begins again keeps its own.  0: there is none. */
 uint64_t eval_transaction_number(uint64_t *outermost) __attribute__((weak));
-/* The number of the transaction that the caller is in, or 0, which has a file loaded in it
- * from now on: it tells how it has ended (cetta_library_settle_files). */
-uint64_t eval_transaction_loads(void) __attribute__((weak));
+/* The number of the transaction that the caller is in, or 0, which loads the file that TABLE
+ * knows by NAME, and tells it how it has ended (cetta_library_settle_files). */
+uint64_t eval_transaction_loads(const void *table, SymbolId name) __attribute__((weak));
 /* Whether the caller is in the transaction with this NUMBER, or in one inside it. */
 bool eval_transaction_around(uint64_t number) __attribute__((weak));
 /* LET_GO is called after all of those, once the transaction that the caller is in has failed
@@ -737,13 +743,26 @@ Space *eval_transaction_space(Space *space, bool writes) __attribute__((weak));
 /* Every space among ARGS is one whose rows are all its own: a transaction's that lies over
  * another becomes a copy.  False: there was no memory for it. */
 bool eval_operand_spaces_fill(Atom **args, uint32_t nargs) __attribute__((weak));
+/* The same of SPACE, as eval_resolve_space_read gives it, for one that stands inside an
+ * argument. */
+Space *eval_whole_space_read(Space *space) __attribute__((weak));
 /* The space that ATOM names where a name is a value of its own, as in PeTTa. */
 Space *eval_named_space(const Atom *atom, bool writes) __attribute__((weak));
 /* The space that SPACE is a transaction's own copy of, or SPACE itself. */
 Space *eval_original_space(Space *space) __attribute__((weak));
+/* A file is about to be loaded into SPACE.  Where the calling thread has made that for a new
+ * name, the other branches know it by its name from now on. */
+void eval_import_begins(Arena *a, Space *space) __attribute__((weak));
 /* The rules that wait at SPACE, as a space that the caller may change; NULL where none
  * ever has. */
 Space *eval_waiting_rules(Space *space) __attribute__((weak));
+/* The innermost transaction that the caller is in, or NULL; and the space whose waiting
+ * rules LIST holds as that transaction LEVEL has them, or as they are if LEVEL is NULL.
+ * NULL for any other space. */
+const void *eval_transaction_level(void) __attribute__((weak));
+const Space *eval_rules_home(Space *list, const void *level) __attribute__((weak));
+/* The row ID that the transaction LEVEL has written to its copy of SPACE, as others know it. */
+AtomId eval_row_outside(const void *level, Space *space, AtomId id) __attribute__((weak));
 /* The space that ATOM is or names, as an operation reads or writes it that is
  * given ATOM; NULL: there is none. */
 static inline Space *eval_operand_space(const Atom *atom, bool writes) {

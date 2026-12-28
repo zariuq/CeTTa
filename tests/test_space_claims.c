@@ -4,7 +4,9 @@
  * job.  Here that always comes at one chosen moment, and one after another every moment
  * is chosen.
  *
- * Whenever the rule finds the job kept, it is told once that is over. */
+ * Whenever the rule finds the job kept, it is told once that is over.  And while a step
+ * that has acted begins again, somebody else finds what it keeps kept at every such
+ * moment. */
 #include "eval.h"
 #include "space_look.h"
 #include "symbol.h"
@@ -22,7 +24,7 @@ static unsigned given_back;     /* where it has given back so many locks, */
 static unsigned chosen;         /* and the second comes after this one */
 
 static Space desk;
-static Atom *job, *other_job;
+static Atom *job, *other_job, *later_job;
 static CettaLook look;          /* the rule's */
 static CettaLook *looks = &look; /* that of the rule which has its turn */
 static bool kept;               /* it has found the job so */
@@ -52,10 +54,14 @@ static void *look_for_the_job(void *context) {
     return NULL;
 }
 
-static void second_comes(void *(*does)(void *)) {
+static void second_comes_with(void *(*does)(void *), void *context) {
     pthread_t second;
-    assert(pthread_create(&second, NULL, does, NULL) == 0);
+    assert(pthread_create(&second, NULL, does, context) == 0);
     assert(pthread_join(second, NULL) == 0);
+}
+
+static void second_comes(void *(*does)(void *)) {
+    second_comes_with(does, NULL);
 }
 
 void __wrap_cetta_leaf_section_leave(CettaLeafSection *section) {
@@ -124,6 +130,79 @@ static void *look_and_act(void *context) {
     return NULL;
 }
 
+/* It acts for the other job, and takes two more after that. */
+static void *act_and_take_more(void *claim) {
+    CettaClaim **own = claim;
+    cetta_shared_transition_scope_enter();
+    *own = who_keeps(other_job);
+    space_claim_change(own, &desk, job, true);
+    space_claim_change(own, &desk, later_job, true);
+    cetta_shared_transition_scope_leave();
+    return NULL;
+}
+
+static void *go_on_with(void *claim) {
+    space_claim_aside(claim, false);
+    return NULL;
+}
+
+/* What a step has acted for is its own, and what it takes later only where that is
+ * nobody else's. */
+static void later_takes(void) {
+    next_turn();
+    CettaClaim *own = who_keeps(job), *other = NULL;
+    second_comes_with(act_and_take_more, &other);
+    assert(stands(job) != CETTA_MATCH_KEPT);
+    assert(stands(other_job) == CETTA_MATCH_KEPT && stands(later_job) == CETTA_MATCH_KEPT);
+    second_comes(look_for_the_job);
+    assert(kept);
+    /* The other waits for it, and so it does not wait for the other. */
+    assert(!space_claim_waits(own, true) && space_claim_waits(other, true));
+    space_claim_end(&own);
+    /* Then that is the other's, which took it as well. */
+    assert(stands(job) == CETTA_MATCH_KEPT);
+    /* What it is laid aside with another can keep, and then does. */
+    space_claim_aside(other, true);
+    assert(stands(job) != CETTA_MATCH_KEPT);
+    own = who_keeps(job);
+    second_comes_with(go_on_with, other);
+    assert(stands(job) != CETTA_MATCH_KEPT && stands(other_job) == CETTA_MATCH_KEPT);
+    space_claim_aside(other, true);
+    space_claim_end(&own);
+    assert(stands(job) != CETTA_MATCH_KEPT);
+    second_comes_with(go_on_with, other);
+    assert(stands(job) == CETTA_MATCH_KEPT);
+    space_claim_end(&other);
+}
+
+/* While a step is laid aside somebody else takes the same: its turn is over then, however
+ * short it has been. */
+static void turn_is_over(void) {
+    next_turn();
+    CettaClaim *own = who_keeps(job), *other = NULL;
+    assert(space_claim_settled(own));
+    space_claim_aside(own, true);
+    second_comes_with(act_and_take_more, &other);
+    space_claim_aside(own, false);
+    assert(!space_claim_settled(own) && space_claim_waits(own, true));
+    space_claim_end(&other);
+    assert(!space_claim_waits(own, true));
+    space_claim_end(&own);
+}
+
+/* What a question has acted for is kept on where its step becomes part of one that is
+ * laid aside. */
+static void part_of_one_aside(void) {
+    next_turn();
+    CettaClaim *around = who_keeps(other_job);
+    space_claim_aside(around, true);
+    CettaClaim *question = who_keeps(job);
+    space_claim_take_over(&around, &question);
+    second_comes(look_for_the_job);
+    assert(kept && !question);
+    space_claim_end(&around);
+}
+
 int main(void) {
     SymbolTable symbols;
     VarInternTable variables;
@@ -142,6 +221,7 @@ int main(void) {
     space_init_with_universe(&desk, &universe);
     job = atom_symbol(&persistent, "job");
     other_job = atom_symbol(&persistent, "other-job");
+    later_job = atom_symbol(&persistent, "later-job");
     first = pthread_self();
     cetta_shared_transition_scope_enter();
 
@@ -211,9 +291,34 @@ int main(void) {
             if (i != gone)
                 space_look_end(&three[i]);
     }
+    later_takes();
+    turn_is_over();
+    part_of_one_aside();
+    /* A step that has acted begins again. */
+    unsigned beginnings = 0u;
+    for (chosen = 0u;; chosen++) {
+        next_turn();
+        CettaClaim *keeper = who_keeps(job);
+        CettaLook lost = {.began = 1u};
+        given_back = 0u;
+        watched = true;
+        assert(space_claim_again(&keeper, &lost, true));
+        space_claim_change(&keeper, &desk, job, true);
+        assert(space_claim_act(keeper, NULL));
+        const bool came = !watched;
+        watched = false;
+        assert(!came || kept);
+        assert(told == 0u);
+        space_claim_end(&keeper);
+        assert(!came || told == 1u);
+        if (!came)
+            break;
+        beginnings++;
+    }
     next_turn();
     space_look_end(&look);
-    assert(moments >= WAYS && !space_claims_any());
+    assert(moments >= WAYS && beginnings != 0u);
+    assert(!space_claims_any() && !space_claimed(&desk));
 
     cetta_shared_transition_scope_leave();
     space_free(&desk);
@@ -224,6 +329,7 @@ int main(void) {
     g_var_intern = NULL;
     g_symbols = NULL;
     printf("PASS: a rule that finds a job kept is told once that is over, whichever of %u "
-           "moments it looks at\n", moments);
+           "moments it looks at, and what a step keeps it keeps at each of %u while it "
+           "begins again\n", moments, beginnings);
     return 0;
 }

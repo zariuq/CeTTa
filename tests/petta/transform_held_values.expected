@@ -22,7 +22,6 @@ true
 (once-caller-atom (saw (+ 41 1)))
 (param-let-value ((made (r (+ 1 2)))))
 (param-let-bound ((kept (r (+ 1 2)))))
-(param-written-code ((made 3)))
 true
 true
 true

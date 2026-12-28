@@ -1,0 +1,8 @@
+(a 2)
+(b 2)
+(c 2)
+(e 2)
+!(import! &self map_inner)
+!(remove-atom &self (d 1))
+!(println! (in the file (msort (collapse (get-atoms &self)))))
+!(/ 1 0)

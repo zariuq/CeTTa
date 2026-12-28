@@ -485,6 +485,8 @@ static bool query(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet 
             if (error && has(cause, "error", 2) && error->kind == ATOM_EXPR &&
                 error->expr.len == 3 && !function) {
                 Term *formal = arg(cause, 0), *pi = arg(cause, 1);
+                if (has(pi, "context", 2))
+                    pi = arg(pi, 0);
                 bool missing = has(formal, "existence_error", 2) &&
                     has(arg(formal, 0), "procedure", 0) && has(pi, "/", 2) &&
                     has(arg(pi, 0), atom_name_cstr(body->expr.elems[0]), 0);

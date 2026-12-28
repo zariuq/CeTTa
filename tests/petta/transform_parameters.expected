@@ -1,0 +1,19 @@
+true
+true
+true
+(template ((made (+ 1 2) 2)) ((made (boom) 2)))
+(template-call ((seen (boom))) ((seen (boom))))
+(template-eval ((ran 3)))
+(template-let ((seen (boom))))
+(template-alone ((boom)))
+(template-parts ((seen (boom)) 2))
+(question ((answer (seen (boom)))))
+(question-compares ((equal 1) (equal 2)) ())
+(functions ((made 6 (triple 5 1 (boom)) 1) (made 6 (triple 5 2 (boom)) 2)))
+(own-in-match ((both 1 2)))
+(own-in-template ((both 1 2)))
+(own-in-question ((got (both 1 2))))
+(once-template (seen (boom)))
+(branch-template ((seen (boom)) (seen (other (boom)))))
+(to-a-space (1))
+(stored-atoms ((kept (boom) (+ 1 1))))

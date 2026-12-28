@@ -14,6 +14,8 @@ typedef struct {
     CettaLibraryContext *library_context;
     const CettaImportAlias *import_aliases;
     const PettaProgramPrivateScope *program_scope;
+    /* What they change is the file's that the caller is loading. */
+    struct CettaOwnChanges *loading;
     /* PeTTa: what the caller derived, for their changes to end; and the names
      * they give. */
     const PettaSpecializationRecords *derivations;
@@ -31,6 +33,7 @@ static void eval_lent_init(EvalLent *lent, const Registry *program,
         .library_context = g_library_context,
         .import_aliases = g_cetta_import_aliases,
         .program_scope = petta_program_private_scope_current(),
+        .loading = cetta_library_loading(),
         .derivations = petta_specializer_lend(),
     };
     shared_names_init(&lent->names, program, universe);
@@ -84,6 +87,7 @@ static void eval_lent_stop(EvalLent *lent, CettaParallelExecutor *workers) {
 
 typedef struct {
     const PettaProgramPrivateScope *program_scope;
+    CettaLoading loading;
     const PettaSpecializationRecords *derivations;
     CettaLibraryContext *library_context;
     const CettaImportAlias *import_aliases;
@@ -104,6 +108,7 @@ static void eval_worker_begin(EvalWorker *worker, EvalLent *lent, uint32_t share
                               CettaEvalResources *own) {
     *worker = (EvalWorker){
         .program_scope = petta_program_private_scope_swap(lent->program_scope),
+        .loading = cetta_library_loading_begin(lent->loading),
         .derivations = petta_specializer_borrow(lent->derivations),
         .library_context = g_library_context,
         .import_aliases = g_cetta_import_aliases,
@@ -148,6 +153,7 @@ static void eval_worker_end(EvalWorker *worker) {
     (void)eval_set_hyperpose_thread_unsafe_token(worker->unsafe_result);
     (void)petta_specializer_borrow(worker->derivations);
     (void)petta_program_private_scope_swap(worker->program_scope);
+    cetta_library_loading_end(worker->loading);
     if (worker->own) {
         (void)eval_resources_exchange(worker->resources);
         (void)eval_collector_exchange(worker->collector);

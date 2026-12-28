@@ -3097,16 +3097,15 @@ static bool petta_libpl_register_reference_stdlib(
 }
 
 /*
- * Engine-existence probing is a MATCH concern, not a function-name rule: a
- * symbol space's dynamic predicate is never fun-registered on the
- * reference either — match enumerates it directly.  The probe therefore
- * serves only the match-lowering existence gate (and the auto entries it
- * registers stay excluded from every call seam).  A name with no evidence
- * is unregistered again and recorded as a miss for the current revision.
- * Callers hold the engine and the runtime lock.
+ * A symbolic space can name an existing row predicate. A read of that
+ * predicate must leave the function registry and the program clock alone.
+ * Explicit imports and the arity/2 declaration fallback retain their own
+ * authority. Callers hold the engine and the runtime lock.
  */
 static PettaLibplImport *petta_libpl_probe_system_function(
-    CettaLibPrologRuntime *runtime, SymbolId head) {
+    CettaLibPrologRuntime *runtime, SymbolId head, CettaExprLen supplied,
+    bool *row) {
+    *row = false;
     if (!runtime || head == SYMBOL_ID_NONE)
         return NULL;
     /*
@@ -3146,6 +3145,17 @@ static PettaLibplImport *petta_libpl_probe_system_function(
     petta_libpl_arity_buf_init(&scanned);
     (void)petta_libpl_scan_current_predicates(
         runtime, spelling.bytes, (size_t)spelling.len, &scanned);
+    if (scanned.len) {
+        /* The scan expresses predicate widths in function input units,
+         * as does the caller. A different width does not license this row. */
+        for (size_t i = 0u; i < scanned.len; ++i)
+            if (scanned.items[i] == supplied) {
+                *row = true;
+                break;
+            }
+        petta_libpl_arity_buf_free(&scanned);
+        return NULL;
+    }
     petta_libpl_scan_arity_facts(
         runtime, spelling.bytes, (size_t)spelling.len, &scanned);
     if (scanned.len == 0u) {
@@ -6445,8 +6455,11 @@ PeTTaNamedArity petta_libpl_named_arity_resolving(
         petta_libpl_leave(claimed);
         return result;
     }
+    bool row;
     PettaLibplImport *probed =
-        petta_libpl_probe_system_function(runtime, head);
+        petta_libpl_probe_system_function(runtime, head, supplied, &row);
+    if (row)
+        result.known = result.exact = true;
     if (probed) {
         for (size_t index = 0u;
              index < probed->arity_len; index++) {

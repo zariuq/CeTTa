@@ -8,6 +8,9 @@
    (let* (($rows (collapse (match $space (kept $n) $n)))
           ($_ (match $space (handle $row) (callPredicate (Predicate (erase $row))))))
      (println! (kept $rows then (collapse (match $space (kept $n) $n))))))
+(= (left-at $space)
+   (println! (left (collapse (match $space (row $n) (row $n))) (collapse (match $space (order $n) (order $n)))
+              (collapse (match $space (= (io:submit $what $to) $how) (the library io))))))
 
 !(import! &self ../parts/leaves)
 !(import! &self ../parts/keeps)
@@ -34,21 +37,22 @@
 !(add-atom &fifth (order 5))
 !(println! (undone (rules-at &fifth) (collapse (get-atoms &fifth))))
 
-; Where the file fails, the rules are again those that have been there.  The request goes on.
+; Where the file fails, the rules are again those that have been there, and of its rows nothing
+; is left.  The library that it has loaded whole stays, and the request goes on.
 !(let $_ (catch (import! &second ../parts/leaves_and_fails)) (println! (rules (rules-at &second))))
 !(add-atom &second (order 6))
 !(answer-at &second)
 !(let $_ (catch (import! &sixth ../parts/leaves_and_fails)) (println! (rules (rules-at &sixth))))
 !(add-atom &sixth (order 7))
 !(answer-at &sixth)
-!(println! (left (collapse (get-atoms &sixth))))
+!(left-at &sixth)
 !(let $_ (transaction (progn (catch (import! &second ../parts/leaves_and_fails)) (println! (inside (rules-at &second))))) (println! (rules (rules-at &second))))
 !(add-atom &second (order 8))
 !(answer-at &second)
 !(let $_ (transaction (progn (catch (import! &seventh ../parts/leaves_and_fails)) (println! (inside (rules-at &seventh))))) (println! (rules (rules-at &seventh))))
 !(add-atom &seventh (order 9))
 !(answer-at &seventh)
-!(println! (left (collapse (get-atoms &seventh))))
+!(left-at &seventh)
 
 ; They are the same rules: each keeps its place, and does not fire again on what it has read.
 !(whenever (transform &eighth (read (task $n)) (println! (did $n))))

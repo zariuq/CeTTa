@@ -11364,9 +11364,13 @@ static inline __attribute__((always_inline)) Atom *oem_resolve_in(
             OemSource *source = operand ? NULL : oem_value_source(cursor, atom);
             if (source) {
                 CettaPlainScalar scalar;
-                if (atom->kind == ATOM_SYMBOL)
+                if (atom->kind == ATOM_SYMBOL) {
                     result = atom_symbol_canonical(atom_symbol_current_id(atom));
-                else if (atom->kind == ATOM_EXPR && atom->expr.len == 0u)
+                    /* A name the symbol table does not hold has no atom
+                     * there: it keeps its own text. */
+                    if (!result)
+                        result = atom_symbol_copy(arena, atom);
+                } else if (atom->kind == ATOM_EXPR && atom->expr.len == 0u)
                     result = atom_unit_canonical();
                 else if (!(atom->structural_facts & ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID) &&
                          grounded_plain_scalar_from_atom(atom, &scalar))

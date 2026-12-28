@@ -684,6 +684,17 @@ bool petta_program_pattern_keeps_form(SymbolId head);
  */
 bool petta_program_predeclare_equation(
     PettaProgram *program, Space *space, Atom *atom);
+/* A file keeps the identities that it actually announced, even when its
+ * statements later acquire tokens or move to another term store. On
+ * failure withdraw just those announcements. On either exit release the
+ * record. A document with no rollback can pass NULL. */
+typedef struct PettaSourceAnnouncements PettaSourceAnnouncements;
+bool petta_program_announce_equation(PettaProgram *program, Space *space,
+                                     Atom *atom, PettaSourceAnnouncements **file);
+void petta_program_join_announcements(PettaProgram *program, PettaSourceAnnouncements **outer,
+                                      PettaSourceAnnouncements **inner, bool catalog_moved);
+void petta_program_finish_announcements(PettaProgram *program, Space *space,
+                                        PettaSourceAnnouncements *file, bool keeps);
 bool petta_program_source_arity(PettaProgram *, Space *, SymbolId, CettaExprLen);
 
 /*

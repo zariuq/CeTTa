@@ -48,6 +48,7 @@ SpaceReplaceResult space_edit_occurrence(Space *s, CettaIndex position,
         return SPACE_REPLACE_ABSENT;
     if (expected != CETTA_ATOM_ID_NONE && held != expected)
         return SPACE_REPLACE_STALE;
+    space_note_leaving(s);
     /* The version is held by nothing until the occurrence holds it. */
     term_universe_collection_inhibit_enter(universe);
     AtomId version = CETTA_ATOM_ID_NONE;

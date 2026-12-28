@@ -46,6 +46,14 @@ class Peer(socketserver.ThreadingTCPServer):
         self.next_connection = 0
         super().__init__(("127.0.0.1", 0), Handler)
 
+    def checked_receipt(self, connection, method, path, body):
+        # Polls use HTTP/1.1 so a timeout closes the connection. Outgoing
+        # operations negotiate the preferred protocol on fresh connections.
+        if self.tls:
+            expected = "http/1.1" if path.endswith("/getUpdates") else self.protocol
+            assert self.negotiated[connection] == expected, (connection, self.negotiated, expected)
+        return self.receipt(connection, method, path, body)
+
     def receipt(self, connection, method, path, body):
         # Receipt is counted after the complete body arrives, before a reply.
         with self.lock:
@@ -73,7 +81,7 @@ class HTTP1(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         assert self.headers["Content-Type"] == "application/json"
-        result = self.server.receipt(self.connection_id, "POST", self.path, body)
+        result = self.server.checked_receipt(self.connection_id, "POST", self.path, body)
         if result is None:
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
@@ -129,7 +137,7 @@ class Handler(socketserver.BaseRequestHandler):
                     elif isinstance(event, StreamEnded):
                         headers, body = streams.pop(event.stream_id)
                         assert headers["content-type"] == "application/json"
-                        result = self.server.receipt(connection, headers[":method"], headers[":path"], body)
+                        result = self.server.checked_receipt(connection, headers[":method"], headers[":path"], body)
                         if result is None:
                             sock.shutdown(socket.SHUT_RDWR)
                             return
@@ -168,7 +176,7 @@ class Handler(socketserver.BaseRequestHandler):
                     streams[event.stream_id][1].extend(event.data)
                 elif isinstance(event, StreamEnded):
                     headers, body = streams.pop(event.stream_id)
-                    self.server.receipt(connection, headers[":method"], headers[":path"], body)
+                    self.server.checked_receipt(connection, headers[":method"], headers[":path"], body)
 
 
 @contextlib.contextmanager

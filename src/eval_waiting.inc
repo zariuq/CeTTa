@@ -1,7 +1,7 @@
 /* ── When a firing happens (lib/waiting.metta, waiting_rules.h) ─────────────
  *
- *   (await F)        once: now, or as soon as it can
- *   (whenever F)     each time it can, and the rule stays
+ *   (await F)        once, as soon as it can
+ *   (whenever F)     each time it can, and it stays
  *   (choose F ...)   once and now, the first that can; no answer where none can
  *   (else F K)       the same, or else K
  *   (par P ...)      each process P by itself: a rule that waits for nothing
@@ -9,9 +9,11 @@
  *   (tf:wake L R)    the turn of the rule R that waits in the list L
  *
  * F is a transform, a choice of several, or one of these quoted, and nothing of
- * it runs before it is chosen.  Each of these forms makes one firing.  What is
- * not to fire now is left waiting at the space its first transform names, as
- * the call it is written as.  A turn fires it if it can, takes it from the list
+ * it runs before it is chosen.  Each of these forms makes one firing.  An await and
+ * a whenever fire nothing themselves and answer ().  They are left waiting at the
+ * space their first transform names, as the calls they are written as, so what they
+ * answer never tells whether they could have fired at once.  A turn fires one if it
+ * can, takes it from the list
  * in the same step (cetta_transform_run_rule), and leaves with every space it
  * asked, that of each alternative, the question whose answer makes it ready
  * again.  A transform that takes nothing fires in one turn, if its rule stays,
@@ -226,7 +228,7 @@ static bool eval_moment_open(EvalTransformProducer *producer, Atom *call,
         return false;
     if (now || producer->error)
         return true;
-    moment->later = eval_moment_head(call, CETTA_TRANSFORM_NAME_WHENEVER);
+    moment->later = true;
     moment->home = moment->arms[0]->expr.elems[1];
     Atom *rule = atom_deep_copy(a, written);
     moment->leaves = rule ? atom_expr(a, &rule, 1u) : NULL;
@@ -275,8 +277,8 @@ static bool eval_moment_run(EvalTransformProducer *producer, Atom **value) {
         cetta_transform_run_rule(producer->run, moment->list, moment->row,
                                  waiting_rule_row(rule),
                                  moment->stays && !moment->moves, memory);
-    if (rule || moment->leaves)
-        cetta_transform_run_rests(producer->run, rule ? waiting_rule_look(rule) : NULL);
+    if (rule)
+        cetta_transform_run_rests(producer->run, waiting_rule_look(rule));
     return true;
 }
 
@@ -377,8 +379,7 @@ static CettaTransformOutcome eval_moment_fire(EvalTransformProducer *producer,
     if (rule && alone)
         cetta_shared_transition_scope_enter();
     CettaLook own = {0};
-    CettaLook *look = rule ? waiting_rule_look(rule)
-        : !alone && !moment->leaves ? &own : NULL;
+    CettaLook *look = rule ? waiting_rule_look(rule) : !alone ? &own : NULL;
     CettaTransformOutcome outcome;
     bool again;
     do {

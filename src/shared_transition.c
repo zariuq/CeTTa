@@ -960,6 +960,15 @@ void cetta_shared_transition_resume(unsigned depth) {
     }
 }
 
+bool cetta_world_pause(void) {
+    if (g_world_depth != 1u || g_held_len || g_leaf_ranks)
+        return false;
+    if (g_changes_len)
+        step_settle(0u);
+    (void)cetta_shared_transition_park();
+    return true;
+}
+
 /* ── Operations outside the program ─────────────────────────────────────── */
 
 /* The calling thread, as the holder of a turn. */

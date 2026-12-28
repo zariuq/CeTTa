@@ -1,0 +1,13 @@
+(Before ((offered 1 2)))
+(Miss ())
+(Hit ((two 2)))
+true
+(After ((offered 1 2)))
+(Excess ((Error (domain_error (function_input_arities offered (1 2)) 3) none)))
+true
+(Before ((expand-pair 2 3)))
+(Hit (6))
+true
+(After ((expand-pair 2 3)))
+(Other (3))
+(Excess ((Error (domain_error (function_input_arities expand-pair (1 2)) 3) none)))

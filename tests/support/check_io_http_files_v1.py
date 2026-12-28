@@ -185,6 +185,17 @@ def main():
                 downloads.mkdir()
                 fresh = lambda name: str(downloads / name)
 
+                # A queued timer must neither mask the selected HTTP reply nor
+                # become part of the notice. Reading the notice consumes neither.
+                out, proc = run(binary, dialect, work, [
+                    "(io:submit (timer:after 0))", "(io:wait-ready 1 5000)",
+                    f'(io:submit (http:request "GET" "{base}/missing" () "" 5000 1000))',
+                    "(io:submit (io:when-ready (io:ids 2) 8000))", "(io:wait 3 10000)",
+                    "(io:poll 2)", "(io:poll 1)"], env)
+                check(dialect, "owned HTTP readiness", not proc.returncode and
+                      out[-3:] == ["(io:ready (2))", '(http:response 404 "not here")',
+                                   "(timer:fired 0)"], (out, proc.stderr))
+
                 # A 2xx body with NUL bytes, byte for byte, with its headers.
                 out, proc = run(binary, dialect, work, [get(base + "/bytes", fresh("a.bin")),
                                                         "(io:wait 10000)"], env)

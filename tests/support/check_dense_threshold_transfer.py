@@ -9,6 +9,9 @@ and eager; every run must answer the value computed here.
 
 An ordered observer is a separate check: both readers must visit the
 same first answer on a given layout, even across a later insertion.
+
+And in PeTTa a head keeps its relation while its facts grow and are asked
+by one column after the other.
 """
 import os
 import subprocess
@@ -74,8 +77,30 @@ def check_first(binary, n):
             raise AssertionError((n, decoded, got.stdout.splitlines()[-3:], expected[-3:]))
 
 
+def check_growing(binary):
+    # The room of a table and of its columns has just doubled at the threshold.
+    for columns in (2, 3):
+        lines = ["!(bind! &rows (new-space))"]
+        for i in range(THRESHOLD + 400):
+            fact = [i % 97, i, i % 13][:columns]
+            lines.append(f"!(add-atom &rows (owns {' '.join(map(str, fact))}))")
+            for asked in range(columns) if i >= THRESHOLD and i % 20 == 0 else ():
+                shape = [str(value) if at == asked else f"$v{at}" for at, value in enumerate(fact)]
+                lines.append(f"!(match &rows (owns {' '.join(shape)}) found)")
+        found = sum((i % 97 == j % 97) + (i == j) + (columns == 3 and i % 13 == j % 13)
+                    for i in range(THRESHOLD + 400) if i >= THRESHOLD and i % 20 == 0 for j in range(i + 1))
+        env = dict(os.environ, CETTA_SPACE_DENSE_TRACE="1")
+        env.pop("CETTA_SPACE_DENSE", None)
+        got = subprocess.run([binary, "--lang", "petta", "/dev/stdin"], env=env,
+                             input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=60, check=True)
+        said = [line for line in got.stderr.splitlines() if " takes " in line or " gives " in line]
+        if got.stdout.count("found") != found or len(said) != 1 or " takes " not in said[0]:
+            raise AssertionError((columns, got.stdout.count("found"), found, said))
+
+
 def main():
     binary = sys.argv[1]
+    check_growing(binary)
     failures = 0
     runs = 0
     with tempfile.TemporaryDirectory(prefix="dense-transfer-") as work:
@@ -102,6 +127,7 @@ def main():
         print(f"FAIL: {failures} of {runs} reads changed across the relation threshold")
         return 1
     print("PASS: stored and decoded first-answer reads agree across an append on each layout")
+    print("PASS: a relation that grows and is asked by each column stays one")
     print(f"PASS: {runs} native reads answer alike as atoms and as relations, "
           f"at {THRESHOLD - 1} and {THRESHOLD} facts, dense off, default and eager")
     return 0

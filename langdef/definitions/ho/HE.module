@@ -55,11 +55,13 @@ Module HE {
       Slot . i:Z |- "slot" i : Place;
       Allocations . |- "allocations" : Place;
       Allocate . es:Entries, a:Atom, c:Atom, p:Process |- "store" a "typed" es "in" c "." p : Process;
+      Collect . es:Entries, a:Atom, c:Atom, p:Process |- "collect" es "from" a "as" c "." p : Process;
+      Restore . a:Atom, u:Atom, b:Atom, c:Atom, p:Process |- "restore" b "from" a "as" u "into" c "." p : Process;
       StartPairs . |- "start" : PairsSeen;
       AddPair . i:Z, j:Z, ks:PairsSeen |- "pair" i j ks : PairsSeen;
       -- The words that have a meaning here: truth and errors, operations, functions, and lists of words in the prelude.
       Name ::= "True" | "False" | "Error" | "NotReducible" | "BadType" | "BadArgType" | "IncorrectNumberOfArguments" |
-        "DivisionByZero" | "NoReturn" | "SpaceType";
+        "DivisionByZero" | "IntegerOverflow" | "NoReturn" | "SpaceType";
       Name ::= "eval" | "evalc" | "chain" | "unify" | "function" | "return" | "cons-atom" | "decons-atom" | "metta" |
         "context-space";
       Name ::= "match" | "superpose" | "collapse" | "case" | "switch-minimal" | "if-equal" | "sealed" | "add-atom" |
@@ -81,6 +83,10 @@ Module HE {
       readForm(World, Entry) -> (Entry); readAtom(World, Atom) -> (Atom);
       latest(World, Place) -> (Entry); word(Atom);
       observed(World, Atom, Atom, PairsSeen); compared(PairsSeen, Z, Z);
+      hasVariable(Atom); origin(Atom, Atom, Atom) -> (Atom); noOrigin(Atom, Atom, Atom);
+      restored(Atom, Atom, Atom) -> (Atom);
+      signed(Bit, Digits) -> (Z); quotient(Z, Z) -> (Z, Z); overflowDiv(Z, Z);
+      alignedInteger(Z, Float) -> (Z, Z);
     }
     Inferences {
       leaf ::= _ "⊢" _ "→" _;
@@ -233,6 +239,8 @@ Module HE {
       SameCells . | identical(W, ref i, ref j) |- splits(W, ref i = ref j. p, p);
       EqualValues . | [Atom] a /= b, observed(W, a, b, start) |- identical(W, a, b);
       ObservedSame . |- observed(W, a, a, ks);
+      ObservedNumber . | sameNumber(a, b) |- observed(W, a, b, ks);
+      MatchNumber . | sameNumber(a, b) |- splits(W, a = b. p, p);
       ObservedList . | observed(W, a, b, ks), observed(W, as, bs, ks)
         |- observed(W, a :: as, b :: bs, ks);
       ObservedPair . | compared(ks, i, j) |- observed(W, ref i, ref j, ks);
@@ -247,7 +255,30 @@ Module HE {
       ChoiceAtom . | built(a), not list(a), [Atom] a /= () |- W ⊢ superpose :: a :: () becomes c. p
         ↦ c = Error :: (superpose :: a :: ()) :: expectedChoices :: (). p;
       Choice . |- W ⊢ superpose :: (a :: as) :: () becomes c. p ↦ (c = a. p) | (superpose :: as :: () becomes c. p);
-      Collapse . |- W ⊢ collapse :: a :: () becomes c. p ↦ r <- all [] of {new v. a for %Undefined% gives v. v found. give <v>} error stop. list r is c. p;
+      Collapse . | not hasVariable(a) |- W ⊢ collapse :: a :: () becomes c. p
+        ↦ r <- all [] of {new v. a for %Undefined% gives v. v found. give <v>} error stop. list r is c. p;
+      -- Reopen each answer with the image of its input in that branch.
+      -- A surviving caller variable keeps its identity. Bindings made in
+      -- the branch do not escape, and variables local to it stay fresh.
+      CollapseOpen . | hasVariable(a) |- W ⊢ collapse :: a :: () becomes c. p
+        ↦ r <- all [] of {new v. a for %Undefined% gives v. v found. give <a :: v>} error stop. collect r from a as c. p;
+      HasSlot . | not built(a) |- hasVariable(a);
+      HasHead . | hasVariable(a) |- hasVariable(a :: as);
+      HasTail . | hasVariable(as) |- hasVariable(a :: as);
+      Collected . |- W ⊢ collect [] from a as c. p → c = (). p;
+      CollectOne . |- W ⊢ collect (m, M) from a as c. p
+        → new u. new b. atom m is (u :: b). new d. new ds. restore b from a as u into d. c = d :: ds. collect M from a as ds. p;
+      RestoreOne . | restored(a, u, b, d) |- W ⊢ restore b from a as u into c. p → c = d. p;
+      RestoreList . | restored(a, u, b, d), restored(a, u, bs, ds) |- restored(a, u, b :: bs, d :: ds);
+      RestoreFixed . | built(b), not list(b) |- restored(a, u, b, b);
+      RestoreLocal . | not built(b), noOrigin(a, u, b) |- restored(a, u, b, b);
+      RestoreOuter . | not built(b), origin(a, u, b, d) |- restored(a, u, b, d);
+      OriginHere . | not built(a) |- origin(a, b, b, a);
+      OriginHead . | origin(a, u, b, d) |- origin(a :: as, u :: us, b, d);
+      OriginTail . | noOrigin(a, u, b), origin(as, us, b, d) |- origin(a :: as, u :: us, b, d);
+      NoOriginSlot . | not built(a), [Atom] u /= b |- noOrigin(a, u, b);
+      NoOriginFixed . | built(a), not list(a) |- noOrigin(a, u, b);
+      NoOriginList . | noOrigin(a, u, b), noOrigin(as, us, b) |- noOrigin(a :: as, u :: us, b);
       -- The cases for a result, or the one for Empty if there is none.
       Case . |- W ⊢ case :: a :: cs :: () becomes c. p ↦ n <- all [] of {new v. a for %Undefined% ends v. v found. out c = switch-minimal :: v :: cs :: (). p} error stop. c = switch-minimal :: Empty :: cs :: (). p;
       GetType . |- W ⊢ get-type :: a :: () becomes c. p ↦ a has c. good c. p;
@@ -266,6 +297,7 @@ Module HE {
       Machine . w:Name | host(W, w, as, b) |- W ⊢ w :: as becomes c. p ↦ c = b. p;
       SizeAtom . | lengthOf(as, i) |- host(W, size-atom, as :: (), #i);
       ByZero . |- W ⊢ % :: #i :: #(zZero) :: () becomes c. p ↦ give <Error :: (% :: #i :: #(zZero) :: ()) :: DivisionByZero :: ()>;
+      DivideByZero . |- W ⊢ / :: #i :: #(zZero) :: () becomes c. p ↦ give <Error :: (/ :: #i :: #(zZero) :: ()) :: DivisionByZero :: ()>;
 
       -- The types of an atom: %Undefined% if none is known.  An error among them says that the atom is ill typed.
       Has . |- W ⊢ a has u. p → r <- all [] of {new v. a finds v. give <v>} error stop. types r as u. p;
@@ -314,11 +346,31 @@ Module HE {
       -- What the machine computes besides, and the kinds of words.
       TruthYes . |- truth((tt), True);
       TruthNo . |- truth((ff), False);
-      PlusInfinity . | floatSum(as, (infinity s)) |- host(W, +, as, ~ (infinity s));
-      Greater . | host(W, <, #i1 :: #i :: (), a) |- host(W, >, #i :: #i1 :: (), a);
-      AtMost . | zLess(i1, i, (ff)) |- host(W, <=, #i :: #i1 :: (), True);
-      NotAtMost . | zLess(i1, i, (tt)) |- host(W, <=, #i :: #i1 :: (), False);
-      AtLeast . | host(W, <=, #i1 :: #i :: (), a) |- host(W, >=, #i :: #i1 :: (), a);
+      OverflowFloat . | floating(w, as, (infinity s)) |- host(W, w, as, ~ (infinity s));
+      DivideFloatZero . | binary64(fmt), floatOperands(fmt, as, (dyadic m e), (zero t)),
+          mantissa(m, s, n), signProduct(s, t, u) |- host(W, /, as, ~ (infinity u));
+      -- Integer division truncates toward zero. The remainder has the
+      -- sign of the dividend, including when the divisor is negative.
+      Positive . | mkPos(n, i) |- signed((Off), n, i);
+      Negative . | mkNeg(n, i) |- signed((On), n, i);
+      DivideZero . | mantissa(j, t, d) |- quotient((zZero), j, (zZero), (zZero));
+      Divide . | mantissa(i, s, m), mantissa(j, t, n), divModDigits(m, n, q, r),
+          signProduct(s, t, u), signed(u, q, a), signed(s, r, b) |- quotient(i, j, a, b);
+      OverflowDiv . | zShiftL((zNeg (Odd (Zero))), (zPos (Odd (Odd (Odd (Odd (Odd (Odd (Zero)))))))), (zSome i))
+        |- overflowDiv(i, (zNeg (Odd (Zero))));
+      Quotient . | not overflowDiv(i, j), quotient(i, j, q, r) |- host(W, /, #i :: #j :: (), #q);
+      Remainder . | not overflowDiv(i, j), quotient(i, j, q, r) |- host(W, %, #i :: #j :: (), #r);
+      QuotientOverflow . | overflowDiv(i, j) |- host(W, /, #i :: #j :: (), Error :: (/ :: #i :: #j :: ()) :: IntegerOverflow :: ());
+      RemainderOverflow . | overflowDiv(i, j) |- host(W, %, #i :: #j :: (), Error :: (% :: #i :: #j :: ()) :: IntegerOverflow :: ());
+      -- For comparison, bring the operands to the same exact grid.
+      Whole . | integral(x, j) |- alignedInteger(i, x, i, j);
+      Fraction . | zShiftL(i, (zPos n), (zSome k)) |- alignedInteger(i, (dyadic m (zNeg n)), k, m);
+      SmallerInteger . | alignedInteger(i, x, a, b), zLess(a, b, v) |- smaller(#i, ~ x, v);
+      SmallerFloat . | alignedInteger(i, x, a, b), zLess(b, a, v) |- smaller(~ x, #i, v);
+      Greater . | smaller(b, a, v), truth(v, d) |- host(W, >, a :: b :: (), d);
+      AtMost . | smaller(b, a, (ff)) |- host(W, <=, a :: b :: (), True);
+      NotAtMost . | smaller(b, a, (tt)) |- host(W, <=, a :: b :: (), False);
+      AtLeast . | host(W, <=, b :: a :: (), v) |- host(W, >=, a :: b :: (), v);
       KindWord . w:Name | not grounded(W, w) |- kind(W, w, Symbol);
       KindGrounded . w:Name | grounded(W, w) |- kind(W, w, Grounded);
       KindSpace . |- kind(W, & i, Grounded);

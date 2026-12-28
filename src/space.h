@@ -182,6 +182,7 @@ typedef struct {
     size_t mask;                    /* slot count - 1 */
     size_t used;
     bool wide;                      /* ExactAtomSlot, else ExactAtomNarrowSlot */
+    size_t noncanonical;            /* indexed occurrences needing equality by content */
     ExactIndexInexactHead *inexact_heads;
     size_t inexact_head_mask;
     size_t inexact_head_used;
@@ -485,7 +486,7 @@ typedef struct Space {
     CettaIndex overlay_removed_base_len;
     CettaIndex overlay_removed_base_cap;
     /* What being a layer has cost: the occurrences beneath that were passed over because
-     * it shows them no more, and what else that took, in these terms. */
+     * it shows them no more, and what else that took, in these terms; and its reading. */
     _Atomic uint64_t layer_detours;
     /* The base's equation and declaration revisions, added, when the overlay
      * was made: while the sum stands, the base has the rules and declarations
@@ -588,6 +589,10 @@ typedef struct Space {
     struct WaitingList *rules;
     /* Its atoms that some rule remembers, their copies counted (rule_memory.h). */
     struct SpaceCopies *copies;
+    /* What each file that is being loaded into it has changed there itself (library.c). */
+    struct CettaOwnChanges *loads;
+    /* It is a waiting list, or a transaction's copy of one. */
+    bool waits;
 } Space;
 
 /* NativeFlatWorldV1. Source headers, their TermUniverse generation and the
@@ -926,6 +931,8 @@ static inline void space_settle_marks(Space *s) {
    there.  False on allocation failure or for a space importing itself.  A
    change of the list advances the importer's revisions. */
 bool space_add_dependency(Space *importer, Space *dependency);
+/* IMPORTER links DEPENDENCY no longer. */
+void space_remove_dependency(Space *importer, Space *dependency);
 /* The space `s` is an overlay of, NULL for none: asked with or without the
  * guard of `s`. */
 static inline const Space *space_base(const Space *s) {
@@ -1300,10 +1307,6 @@ bool space_dense_form_each(SpaceDenseForm form, const CettaDenseId *fixed,
 uint64_t space_dense_form_count(SpaceDenseForm form,
                                 const CettaDenseId *fixed);
 uint64_t space_dense_form_facts(SpaceDenseForm form);
-/* The bits of HEAD, or NULL when the space keeps no bits for it: the
- * relations of two columns that are bits, as space_dense_form gives them. */
-const CettaDenseRelation *space_dense_relation(const Space *s,
-                                               SymbolId head);
 /* Whether no occurrence can match a fact of `head` beside its relation: the head
  * keeps a relation, none of its facts is an occurrence, and no occurrence's head is open. */
 bool space_dense_head_occurrences_absent(Space *s, SymbolId head);
@@ -1525,6 +1528,10 @@ static inline bool space_plan_is_bag(const Space *s) {
 static inline bool space_is_map(const Space *s) {
     return space_plan(s)->keyed;
 }
+/* Whether an atom and its variants are held once: by a set or a map. */
+static inline bool space_holds_once(const Space *s) {
+    return space_is_set(s) || space_is_map(s);
+}
 /* A map space's policy for an atom whose key another atom holds, declared
  * when it is made. */
 void space_set_map_policy(Space *s, SpaceMapPolicy policy);
@@ -1566,6 +1573,8 @@ bool space_admits_firing(Space *s, Atom *const *taken, size_t taken_count,
 /* The atom of map space S holding KEY, an id of its universe, or
  * CETTA_ATOM_ID_NONE; space_map_lookup reads it by an atom, NULL for none. */
 AtomId space_map_atom_of_key(Space *s, AtomId key);
+/* The one that holds the key of ATOM. */
+AtomId space_map_atom_like(Space *s, AtomId atom);
 /* The atom of map space S holding KEY and its logical position. */
 bool space_map_find(Space *s, AtomId key, AtomId *atom_out, CettaIndex *pos_out);
 /* Candidate logical positions in map order, including unifiable open
@@ -1645,6 +1654,12 @@ bool space_truncate64(Space *s, CettaCount new_len);
 bool space_length_u32_checked(const Space *s, uint32_t *out_len);
 static inline uint64_t space_revision(const Space *s) {
     return s ? atomic_load_explicit(&s->revision, memory_order_relaxed) : 0u;
+}
+/* S counts its versions on from REVISION at least, one of another space which it stands
+ * for or whose changes it takes over: no number is then a version of two contents. */
+static inline void space_revision_at_least(Space *s, uint64_t revision) {
+    if (space_revision(s) < revision)
+        atomic_store_explicit(&s->revision, revision, memory_order_relaxed);
 }
 static inline uint64_t space_own_prefix_epoch(const Space *s) {
     return s ? atomic_load_explicit(&s->own_prefix_epoch, memory_order_relaxed)
@@ -2163,6 +2178,14 @@ bool space_occurrence_cursor_init_scan(Space *s, SpaceOccurrenceCursor *cursor);
  * relation the pattern names gives its facts back to the occurrences first. */
 bool space_occurrence_cursor_init_in_slot_order(Space *s, Atom *pattern,
                                                SpaceOccurrenceCursor *cursor);
+/* The occurrences as they have come in, the one that has been there longest
+ * first.  A source answers in an order of its own, and a set in none. */
+bool space_occurrence_cursor_init_in_arrival_order(Space *s, Atom *pattern,
+                                                   SpaceOccurrenceCursor *cursor);
+/* From here on the copies of each atom that PATTERN may match stand in S in the order in
+ * which they came, for whoever takes the first by its place.  Before a removal from a
+ * layer: so do those that lie beneath it. */
+void space_oldest_first(Space *s, const Atom *pattern);
 /* A cursor over the occurrences of S at the logical POSITIONS, ascending,
  * which it takes (and frees): read in the order and with the pin a cursor
  * of every occurrence reads them (a stack's newest first), an occurrence removed since
@@ -2341,7 +2364,9 @@ bool space_entry_from_point(const Atom *point, SpaceEntry *entry);
  * (space_global_theory_epoch). */
 extern _Thread_local uint64_t space_theory_changes;
 /* How many questions of the thread are to hear, through eval_note_space_change, of
- * each atom that the thread itself brings to a space or takes from it. */
+ * each atom that the thread itself brings to a space or takes from it; and whether
+ * a file that it loads is to hear what changes where it is loaded (library.c). */
+#define SPACE_CHANGES_TOLD_TO_FILE (UINT32_C(1) << 31u)
 extern _Thread_local uint32_t space_changes_told;
 /* What they hear. */
 typedef struct SpaceChange {
@@ -2351,6 +2376,19 @@ typedef struct SpaceChange {
     uint64_t kept;      /* where the journal could not note which atom it was: from
                          * which serial on it had known all until then; else 0 */
 } SpaceChange;
+/* The files hear a change of S, and that somebody wants ID, or ATOM, in S, which has an atom
+ * once and perhaps this one already. */
+void cetta_library_note_change(Space *s, const SpaceChange *change) __attribute__((weak));
+void cetta_library_note_wanted(Space *s, AtomId id, Atom *atom) __attribute__((weak));
+void cetta_library_note_leaving(Space *s) __attribute__((weak));
+static inline void space_note_leaving(Space *s) {
+    if (__builtin_expect(s && s->loads != NULL, 0))
+        cetta_library_note_leaving(s);
+}
+static inline void space_note_wanted(Space *s, AtomId id, Atom *atom) {
+    if (__builtin_expect(s && s->loads != NULL, 0) && space_holds_once(s))
+        cetta_library_note_wanted(s, id, atom);
+}
 static inline void cetta_space_changes_told_again(const uint32_t *told) {
     space_changes_told = *told;
 }
@@ -2360,6 +2398,12 @@ static inline void cetta_space_changes_told_again(const uint32_t *told) {
     __attribute__((cleanup(cetta_space_changes_told_again))) const uint32_t name = \
         space_changes_told; \
     space_changes_told = 0u
+/* To the end of the block no file hears it: it is not the file that does it, or what it
+ * does changes no row of the space. */
+#define CETTA_SPACE_CHANGES_NO_FILES(name) \
+    __attribute__((cleanup(cetta_space_changes_told_again))) const uint32_t name = \
+        space_changes_told; \
+    space_changes_told &= ~SPACE_CHANGES_TOLD_TO_FILE
 /* Whether the space was written since the reader began. */
 bool space_entry_written(const SpaceEntry *entry);
 /* The same of a point not held, for a read of S, the space its pattern
@@ -2389,6 +2433,19 @@ static inline bool space_has_base(const Space *s) { return s->overlay_base != NU
  * for them reads what lies beneath by itself. */
 static inline bool space_is_transaction_layer(const Space *s) {
     return s->laid_by_transaction && s->overlay_base != NULL;
+}
+/* The layer S has gone out of its way for so many occurrences more. */
+static inline void space_layer_detour(const Space *s, uint64_t occurrences) {
+    _Atomic uint64_t *detours = &((Space *)s)->layer_detours;
+    atomic_store_explicit(detours, atomic_load_explicit(detours, memory_order_relaxed) +
+                                       occurrences, memory_order_relaxed);
+}
+/* An occurrence of S was read by its place.  The faster ways to join and to count do not
+ * read a layer; so where a transaction has read as much as a copy costs, the copy is made. */
+enum { SPACE_LAYER_READ = 2 };
+static inline void space_layer_read(const Space *s) {
+    if (s->laid_by_transaction)
+        space_layer_detour(s, SPACE_LAYER_READ);
 }
 
 /* Writes a reader made itself: the journal's steps (AFTER, LAST]. */
@@ -2429,10 +2486,16 @@ bool space_entry_removed_each(const SpaceEntry *entry, Atom *pattern,
  * began, as the universe's atoms in a malloc'd array: those it holds now,
  * less the copies of atoms added since, with the atoms removed since.
  * False, counted as lost, when the space as it stood cannot be read (a
- * write the journal does not itemize) or out of memory. A caller requiring
+ * write the journal does not itemize), when types stand beside one of them,
+ * or out of memory. A caller requiring
  * a consistent view must propagate the refusal. */
 bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
                             Atom ***out, CettaCount *out_len);
+/* The same by their ids in UNIVERSE.  The first HELD are those it holds now, and the
+ * others have been removed since. */
+bool space_entry_candidate_ids(const SpaceEntry *entry, Atom *pattern,
+                               const TermUniverse **universe_out, AtomId **out,
+                               CettaCount *held_out, CettaCount *out_len);
 /* What the space changed since ENTRY began, a copy at a time: the atoms it
  * holds fewer copies of, and the rows that hold the copies it gained, in
  * their order.  The atoms of the modules linked since, its dependencies from

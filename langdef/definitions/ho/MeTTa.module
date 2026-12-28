@@ -65,7 +65,7 @@ Module MeTTa {
       Name ::= "Atom" | "Number" | "String" | "Bool" | "Symbol" | "Grounded" | "Expression" | "Variable" |
         "%Undefined%";
       Name ::= "same" | "more" | "fewer";
-      Name ::= "+" | "-" | "*" | "%" | "<" | "==" | "cons" | "space" | "get-metatype";
+      Name ::= "+" | "-" | "*" | "/" | "%" | "<" | "==" | "cons" | "space" | "get-metatype";
       priorities right Cons;
       priorities right Then; priorities left Holds;
       priorities right Or > Equal, New, Choose, Each, Open, Listed, All, Alike, Match, Among, Put, Out;
@@ -82,7 +82,9 @@ Module MeTTa {
       added(Entries, Entry) -> (Entries); atoms(World, Place, Entries) -> (Entries);
       candidates(Entries, Atom) -> (Entries); apart(Entry, Atom); clash(Atom, Atom);
       host(World, Name, Atom) -> (Atom); truth(Bool) -> (Atom); kind(World, Atom) -> (Atom);
-      floatOperands(Format, Atom) -> (Float, Float); floatSum(Atom) -> (Float);
+      floatOperands(Format, Atom) -> (Float, Float); floating(Name, Atom) -> (Float);
+      arithmetic(Name, Format, Float, Float) -> (Float); sameNumber(Atom, Atom);
+      integral(Float) -> (Z); smaller(Atom, Atom) -> (Bool);
       containsFloat(Atom); unstatedFloat(Name); openFloat(Name, Atom);
       listed(World, Name, Atom); among(Atom, Atom); size(Atom, Atom) -> (Name);
       lengthOf(Atom) -> (Z);
@@ -184,7 +186,7 @@ Module MeTTa {
       CandidatesKeep . | not apart(m, a), candidates(M, a, N) |- candidates((m, M), a, (m, N));
       ApartOne . | clash(b, a) |- apart(<b>, a);
       ApartAny . | fresh x:Atom in { apart(?E[x], a) } |- apart(all x. ?E[x], a);
-      ClashBasic . s:Basic, t:Basic | [Basic] s /= t |- clash(s, t);
+      ClashBasic . s:Basic, t:Basic | [Basic] s /= t, not sameNumber(s, t) |- clash(s, t);
       ClashList . s:Basic |- clash(a :: as, s);
       ClashOther . s:Basic |- clash(s, a :: as);
       ClashHead . | clash(a, b) |- clash(a :: as, b :: bs);
@@ -215,34 +217,46 @@ Module MeTTa {
       Pairs . |- host(W, cons, a :: as :: (), a :: as);
       Handle . |- host(W, space, #i :: (), & i);
       Plus . | zAdd(i, i1, i2) |- host(W, +, #i :: #i1 :: (), #i2);
-      -- A mixed sum converts its integer before the addition. The languages
-      -- differ on whether overflow can be returned as a value.
-      FloatSum . | binary64(fmt), floatOperands(fmt, as, x, y), floatAdd(fmt, x, y, z) |- floatSum(as, z);
-      PlusFloat . | floatSum(as, (dyadic m e)) |- host(W, +, as, ~ (dyadic m e));
-      PlusZero . | floatSum(as, (zero s)) |- host(W, +, as, ~ (zero s));
+      -- Mixed arithmetic promotes the integer first. Each language chooses
+      -- the result of integer division and the disposition of overflow.
+      FloatingResult . | binary64(fmt), floatOperands(fmt, as, x, y), arithmetic(w, fmt, x, y, z)
+        |- floating(w, as, z);
+      FloatPlus . | floatAdd(fmt, x, y, z) |- arithmetic(+, fmt, x, y, z);
+      FloatMinus . | floatSub(fmt, x, y, z) |- arithmetic(-, fmt, x, y, z);
+      FloatTimes . | floatMul(fmt, x, y, z) |- arithmetic(*, fmt, x, y, z);
+      FloatOver . | floatDiv(fmt, x, y, z) |- arithmetic(/, fmt, x, y, z);
+      NonzeroResult . | floating(w, as, (dyadic m e)) |- host(W, w, as, ~ (dyadic m e));
+      ZeroResult . | floating(w, as, (zero s)) |- host(W, w, as, ~ (zero s));
       TwoFloats . |- floatOperands(fmt, ~ x :: ~ y :: (), x, y);
       PromoteLeft . | roundBinary(fmt, i, (zZero), x) |- floatOperands(fmt, #i :: ~ y :: (), x, y);
       PromoteRight . | roundBinary(fmt, i, (zZero), y) |- floatOperands(fmt, ~ x :: #i :: (), x, y);
-      -- Leave operations that have only integer rules open on floats,
-      -- including structural comparisons that would inspect their encoding.
+      -- Integer equality with a floating value must not round the integer.
+      -- A canonical dyadic has odd significand, so a negative exponent
+      -- precludes equality with any integer.
+      IntegralZero . |- integral((zero s), (zZero));
+      IntegralDyadic . | zShiftL(m, e, (zSome n)) |- integral((dyadic m e), n);
+      SameInteger . | integral(x, i) |- sameNumber(#i, ~ x);
+      SameFloat . | integral(x, i) |- sameNumber(~ x, #i);
+      SameZeros . | [Bit] s /= t |- sameNumber(~ (zero s), ~ (zero t));
+      SmallerIntegers . | zLess(i, j, b) |- smaller(#i, #j, b);
+      SmallerFloats . | binary64(fmt), floatLess(fmt, x, y, b) |- smaller(~ x, ~ y, b);
+      Less . | smaller(a, b, v), truth(v, d) |- host(W, <, a :: b :: (), d);
+      -- A missing derivation on a floating input is not proof of failure.
       ContainsFloat . |- containsFloat(~ x);
       FloatHead . | containsFloat(a) |- containsFloat(a :: as);
       FloatTail . | containsFloat(as) |- containsFloat(a :: as);
       OpenFloat . | unstatedFloat(w), containsFloat(as) |- openFloat(w, as);
-      -- A missing derivation for addition is not evidence of overflow.
-      OpenFloatSum . | binary64(fmt), floatOperands(fmt, as, x, y) |- openFloat(+, as);
+      OpenPlus . |- unstatedFloat(+);
       OpenMinus . |- unstatedFloat(-);
       OpenTimes . |- unstatedFloat(*);
+      OpenDivide . |- unstatedFloat(/);
       OpenRest . |- unstatedFloat(%);
       OpenLess . |- unstatedFloat(<);
-      OpenEquals . |- unstatedFloat(==);
       Minus . | zSub(i, i1, i2) |- host(W, -, #i :: #i1 :: (), #i2);
       Times . | zMul(i, i1, i2) |- host(W, *, #i :: #i1 :: (), #i2);
-      Rest . | zMod(i, i1, (zSome i2)) |- host(W, %, #i :: #i1 :: (), #i2);
-      Less . | zLess(i, i1, y), truth(y, a) |- host(W, <, #i :: #i1 :: (), a);
       SameAtom . |- identical(W, a, a);
-      Equals . | identical(W, a, b), not containsFloat(a), not containsFloat(b), truth((tt), d) |- host(W, ==, a :: b :: (), d);
-      Differs . | not identical(W, a, b), not containsFloat(a), not containsFloat(b), truth((ff), d) |- host(W, ==, a :: b :: (), d);
+      Equals . | identical(W, a, b), truth((tt), d) |- host(W, ==, a :: b :: (), d);
+      Differs . | not identical(W, a, b), truth((ff), d) |- host(W, ==, a :: b :: (), d);
       Kinds . | kind(W, a, b) |- host(W, get-metatype, a :: (), b);
       KindNumber . |- kind(W, #i, Grounded);
       KindFloat . |- kind(W, ~ x, Grounded);

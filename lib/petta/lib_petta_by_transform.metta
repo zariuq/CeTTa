@@ -109,6 +109,12 @@
 
 (= (pt:solution-of $term) (cons-atom pt:solution (pt:reversed (pt:variables-onto $term ()) ())))
 
+; A body that is handed to a definition is a value there, and in the code of a
+; transform a value stays what it is.  So the firing is written out with it, and
+; then it runs as if it had been written so.
+(: pt:fire (-> Atom %Undefined%))
+(= (pt:fire $firing) (eval $firing))
+
 ;; ---- reads ------------------------------------------------------------------------
 
 ; A pattern headed by a source word (read, take, absent, ...) is data to match,
@@ -155,7 +161,7 @@
 (: pt:match (-> %Undefined% Atom Atom %Undefined%))
 (= (pt:match $space $pattern $template)
    (let $source (pt:every (pt:source $pattern))
-     (transform $space $source $template)))
+     (pt:fire (transform $space $source $template))))
 
 (= (pt:get-atoms $space)
    (if (is-space $space)
@@ -229,14 +235,14 @@
 (: pt:superpose (-> Atom %Undefined%))
 (= (pt:superpose $elements)
    (let $template (cons-atom , $elements)
-     (transform &self () $template)))
+     (pt:fire (transform &self () $template))))
 
 (= (pt:empty) (transform &self () (,)))
 
 ; The first answer.
 (: pt:once (-> Atom %Undefined%))
 (= (pt:once $expression)
-   (transform &self (once (let $first $expression)) $first))
+   (pt:fire (transform &self (once (let $first $expression)) $first)))
 
 ; A fresh name: the counter is a stored atom, taken and made again with the
 ; next number.  The names separate the atoms each evaluation keeps in the work
@@ -271,7 +277,8 @@
 (: pt:collapse (-> Atom %Undefined%))
 (= (pt:collapse $expression)
    (let $name (pt:fresh)
-     (let $made (transform &self (all (let $answer $expression)) (pt:answer $name $answer) &pt-work)
+     (let $made (pt:fire (transform &self (all (let $answer $expression))
+                                        (pt:answer $name $answer) &pt-work))
        (pt:answer-values
          (transform &pt-work (collect (take (pt:answer $name $any)) $all) $all)))))
 
@@ -280,7 +287,7 @@
 ; Every answer of the expression is one solution.
 (: pt:let (-> Atom Atom Atom %Undefined%))
 (= (pt:let $pattern $expression $body)
-   (transform &self (all (let $pattern $expression)) $body))
+   (pt:fire (transform &self (all (let $pattern $expression)) $body)))
 
 (= (pt:let-sources $pairs)
    (if (== $pairs ()) ()
@@ -292,7 +299,7 @@
 (: pt:let* (-> Atom Atom %Undefined%))
 (= (pt:let* $pairs $body)
    (let $sources (cons-atom , (pt:let-sources $pairs))
-     (transform &self $sources $body)))
+     (pt:fire (transform &self $sources $body))))
 
 ;; ---- branching --------------------------------------------------------------------
 
@@ -300,14 +307,14 @@
 ; firings one holds.
 (: pt:if (-> Atom Atom Atom %Undefined%))
 (= (pt:if $condition $then $else)
-   (transform &self (all (let $c $condition))
-     (, (transform &self (let True (== $c True)) $then)
-        (transform &self (let False (== $c True)) $else))))
+   (pt:fire (transform &self (all (let $c $condition))
+                  (, (transform &self (let True (== $c True)) $then)
+                     (transform &self (let False (== $c True)) $else)))))
 
 (: pt:when (-> Atom Atom %Undefined%))
 (= (pt:when $condition $then)
-   (transform &self (all (let $c $condition))
-     (transform &self (let True (== $c True)) $then)))
+   (pt:fire (transform &self (all (let $c $condition))
+                  (transform &self (let True (== $c True)) $then))))
 
 ; The value is stored once under a fresh name.  Branch i fires when its pattern
 ; meets the value and no earlier branch's pattern does: first match as a match and
@@ -334,7 +341,7 @@
      (let $made (transform &pt-work (let $v (quote $value)) (pt:value $name $v) &pt-work)
        (let $firings (pt:case-firings $name $branches ())
          (let $template (cons-atom , $firings)
-           (transform &self () $template))))))
+           (pt:fire (transform &self () $template)))))))
 
 ; A branch (Empty BODY) is taken when the expression has no answer at all.  With
 ; such a branch the answers are collected first, by one firing, and the branches are
@@ -344,7 +351,8 @@
 (= (pt:case $expression $branches)
    (let (pt:branches $plain $empty) (pt:case-branches $branches)
      (if (== $empty pt:none)
-         (transform &self (all (let $value $expression)) (pt:case-value $value $plain))
+         (pt:fire (transform &self (all (let $value $expression))
+                        (pt:case-value $value $plain)))
          (let (pt:some $body) $empty
            (let $answers (pt:collapse $expression)
              (pt:case-answers $answers $plain $body))))))
@@ -364,7 +372,7 @@
 (: pt:case-answers (-> %Undefined% Atom Atom %Undefined%))
 (= (pt:case-answers $answers $branches $body)
    (if (== $answers ())
-       (transform &self () $body)
+       (eval $body)
        (let $value (superpose $answers) (pt:case-value $value $branches))))
 
 ;; ---- equations --------------------------------------------------------------------

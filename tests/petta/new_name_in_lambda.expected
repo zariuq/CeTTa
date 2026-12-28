@@ -1,0 +1,17 @@
+true
+(New-1 1 2)
+true
+(got (New-2 1 2))
+true
+(New-3 (New-3 7))
+true
+(New-5 New-4)
+true
+((New-6 1) (New-6 2) (New-6 3))
+true
+((New-7 0 1) (New-7 0 2) (New-7 0 3))
+true
+(New-8 (New-9 3) "text" 5 New-10)
+(New-11 1)
+true
+false

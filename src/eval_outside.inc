@@ -431,11 +431,12 @@ uint64_t eval_transaction_number(uint64_t *outermost) {
     return transaction ? transaction->number : 0u;
 }
 
-uint64_t eval_transaction_loads(void) {
+uint64_t eval_transaction_loads(const void *table, SymbolId name) {
     PettaEvalTransaction *transaction = petta_eval_open_transaction();
     if (!transaction)
         return 0u;
     transaction->loads = true;
+    petta_eval_step_sets(table, name);
     return transaction->number;
 }
 

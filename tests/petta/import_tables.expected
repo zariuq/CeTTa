@@ -1,0 +1,6 @@
+(first-asked (1))
+(after-a-row (1))
+(after-a-file (1))
+(after-one-that-fails (1))
+(the module is being loaded)
+(after-one-that-defines (1 3 20))

@@ -176,6 +176,9 @@
    (function (chain (eval (__cetta_lib_io_signal $id $signal)) $result (return $result))))
 
 ; Native provider data, not a program to evaluate on the worker thread:
+; (io:when-ready (io:ids ID ...) timeout-ms) on a native host
+;    One non-consuming snapshot of readable completions, as for io:wait-ready.
+;    Its own io:event carries (io:ready (ID ...)) or (io:idle). See docs/waiting.txt.
 ; (timer:after milliseconds)
 ; (proc:request argv cwd env timeout-ms stdout-file stderr-file)
 ; ENV is as for proc:run: an explicit list, inherit, or (inherit OVERRIDES).

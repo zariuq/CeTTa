@@ -1,0 +1,7 @@
+(begun (1) 1 yes (price 3))
+(alone (1 5) 1 yes (price 3))
+(refused 1)
+(inside (40 1 5) 1 yes (price 3))
+(after (40 1 41 5) 1 yes (price 3))
+(later (40 1 41 5) 1 yes (price 3))
+(served 1)

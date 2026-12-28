@@ -794,6 +794,11 @@ test-tcalc-cek-must: $(BIN)
 
 test-tcalc-modules: $(addprefix test-tcalc-suite-,$(TCALC_SUITES)) test-tcalc-cek-must
 test-tcalc-modules: test-tcalc-occurrence-answers
+.PHONY: test-tcalc-binary-float
+test-tcalc-modules: test-tcalc-binary-float
+test-tcalc-binary-float: $(BIN) tests/tcalc/check_binary_float.py langdef/definitions/ho/BinaryFloat.module
+	@python3 -B tests/tcalc/check_binary_float.py "$(abspath $(BIN))" "$(TCALC_TEST_DIR)"
+
 test-tcalc-modules: test-tcalc-control-schemas
 test-tcalc-control-schemas: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"

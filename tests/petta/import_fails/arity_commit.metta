@@ -1,0 +1,7 @@
+(= (offered $x $y) discarded)
+!(import! &self arities_good)
+!(transaction (module:run-source &self "(= (step-input $x $y) from-step)"))
+!(module:run-source (get-state outside) "(= (outside-rule $x) outside)")
+!(println! (during-other (collapse (match (get-state outside) (= (outside-rule $x) $v) $v))))
+!(println! (during-commit (step-input a b)))
+!(/ 1 0)

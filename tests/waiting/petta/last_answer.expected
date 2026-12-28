@@ -1,7 +1,7 @@
 (once-of-one ((took 1)))
 (once-of-two ((left 2)))
 (once-around ((odd-one 1)))
-(once made () left () rules 1)
+(once made () left ((n 4)) rules 0)
 (undone ())
 (undone made () left ((n 2)) rules 0)
 (not-undone ())

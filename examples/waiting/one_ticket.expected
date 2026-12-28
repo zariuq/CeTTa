@@ -1,0 +1,3 @@
+(one-ticket ann outside bob inside left-in-the-shop ((money ann)))
+(another-ticket ann inside bob inside left-in-the-shop ())
+(everything-was-there ann inside bob outside left-in-the-shop ((money bob)))

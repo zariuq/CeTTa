@@ -88,6 +88,8 @@ void rule_memory_storage_census(const RuleMemory *memory, CettaStorageCensus *c)
 
 /* COUNT copies of ID leave S (space_look_tell). */
 void space_copies_left(Space *s, AtomId id, uint64_t count);
+/* Departures in a committed copy, including those replaced with equal atoms. */
+void space_copies_committed(Space *s, const SpaceEntry *changes, bool nested, bool replay);
 /* The id for ATOM where S stores it without one, as the rows of a source are:
  * the same for all that are equal.  NONE where it has none yet, unless MAKE. */
 AtomId space_copies_id(const Space *s, Atom *atom, bool make);

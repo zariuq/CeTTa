@@ -102,5 +102,5 @@ with tempfile.TemporaryDirectory(prefix="cetta-durable-poll-") as tmp:
             assert server.calls[before:] == [(2, 0), (2, 44)], "crash advanced an uncommitted offset"
             assert not server.errors, server.errors
             if tls:
-                assert server.negotiated and set(server.negotiated) == {protocol}, server.negotiated
+                assert set(server.negotiated.values()) == {"http/1.1"}, server.negotiated
             print(f"{'HTTPS' if tls else 'HTTP'} {protocol}: poll/cursor binding, retained responses, privacy, retry deadlines, capacity rollback and restart passed")

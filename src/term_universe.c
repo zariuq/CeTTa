@@ -8462,6 +8462,37 @@ static AtomId term_universe_store_prepared_atom_id(TermUniverse *universe,
     return CETTA_ATOM_ID_NONE;
 }
 
+/* The name a definition defines: that of its left side, or the one whose type
+ * it declares.  NULL for any other term. */
+static const Atom *term_universe_defined_name(const Atom *atom) {
+    if (atom->kind != ATOM_EXPR || atom->expr.len < 3u ||
+        (!atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.equals) &&
+         !atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.colon) &&
+         !atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.equals_percent)))
+        return NULL;
+    const Atom *defined = atom->expr.elems[1];
+    if (defined->kind == ATOM_EXPR && defined->expr.len != 0u)
+        defined = defined->expr.elems[0];
+    return defined->kind == ATOM_SYMBOL ? defined : NULL;
+}
+
+/* A name first made while the program runs is kept as text, without a number,
+ * and spaces and programs file a definition by the number of the name it
+ * defines.  So that name gets its number here, before anybody files the
+ * definition: filed without one, no call finds it.  The definition's other
+ * names are its data and stay text.  Returns the definition copied into
+ * SCRATCH when the symbol table holds all of its names by now: then it is
+ * stored as if a file had held it, and an equal one is the same term.
+ * Otherwise ATOM, which is kept as it stands; whoever files it reads the
+ * number its name has now. */
+static Atom *term_universe_number_definition(Arena *scratch, Atom *atom) {
+    const Atom *defined = term_universe_defined_name(atom);
+    if (!defined || atom_symbol_register_id(defined) == SYMBOL_ID_NONE)
+        return atom;
+    Atom *numbered = atom_deep_copy(scratch, atom);
+    return numbered && term_universe_atom_is_stable(numbered) ? numbered : atom;
+}
+
 static AtomId term_universe_store_atom_id_impl(
     TermUniverse *universe, Arena *fallback, const Arena *source_arena,
     Atom *src, bool preserve_scope) {
@@ -8491,6 +8522,14 @@ static AtomId term_universe_store_atom_id_impl(
     if (existing_ptr != CETTA_ATOM_ID_NONE) {
         result = existing_ptr;
         goto done;
+    }
+    if (__builtin_expect((lookup->structural_facts &
+                          ATOM_STRUCTURAL_HAS_SPELLED_SYMBOL) != 0u, 0)) {
+        if (!have_scratch) {
+            arena_init_detached(&canonical_scratch);
+            have_scratch = true;
+        }
+        lookup = term_universe_number_definition(&canonical_scratch, lookup);
     }
     if (term_universe_atom_is_stable(lookup)) {
         bool stable = false;

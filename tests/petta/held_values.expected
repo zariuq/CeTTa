@@ -1,0 +1,59 @@
+(shown (kept 1 2 (boom)))
+(shown (kept 1 10 (boom)))
+(shown (kept 1 2 (from (boom))))
+(shown ((kept 1 2 (boom)) (kept 2 3 (boom))))
+(caught closed (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(caught captures (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(caught two (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(caught staged (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(caught by-let (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(caught nullary (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(caught operand (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(caught in-progn (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(caught top (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(caught top-let (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+(kept-to-themselves () () ())
+(shown (pair 1 (boom)))
+(shown (pair 1 (boom)))
+(shown ((pair 1 (boom)) (pair 2 (boom))))
+(shown (triple 2 1 (boom)))
+(shown (Error (evaluation_error zero_divisor) (context (/ / 2) $V0)))
+BOOM
+(shown (pair 1 bang))
+(shown ())
+(shown ((both 1 2)))
+(w (boom))
+(shown (true))
+(w (boom))
+(shown (true))
+(shown (((l (boom)) (r (boom)))))
+(shown (((pr 1 (boom)) (pr 2 (boom)))))
+(shown ((q (boom) (+ 1 2))))
+true
+true
+true
+true
+(true)
+(true)
+(true)
+(true)
+(true)
+(true)
+(true)
+(done)
+done
+done
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true

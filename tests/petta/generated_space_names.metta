@@ -12,6 +12,8 @@
 ; A new name never collides with a name in use, a symbol a program wrote to
 ; as a space included.  Which numeral a name holds is not specified: every
 ; check below holds whatever names the spaces are given.
+; The numeral checks below use translatePredicate for atom_concat and atom_codes.
+!(import! &self (library lib_import))
 (: as-symbol (-> Symbol Bool))
 (= (as-symbol $x) True)
 (: as-grounded (-> Grounded Bool))

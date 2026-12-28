@@ -101,5 +101,5 @@ with tempfile.TemporaryDirectory(prefix="cetta-durable-dispatch-") as tmp:
             assert collections.Counter(x[0] for x in server.calls)[12] == 1, "recording failure resent HTTP"
             assert not server.errors, server.errors
             if tls:
-                assert server.negotiated and set(server.negotiated) == {protocol}, server.negotiated
+                assert set(server.negotiated.values()) == {"http/1.1", protocol}, server.negotiated
             print(f"{'HTTPS' if tls else 'HTTP'} {protocol}: durable rho round trip, explicit uncertainty, privacy, cancellation, minimal recording and SIGKILL recovery passed")

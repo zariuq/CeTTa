@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Rules that wait at a space, in PeTTa and in HE.
 
-Every program under tests/waiting, and the examples of docs/waiting.txt, is run by
-each language that has it, under each of its profiles and on several workers, and must
-print the same: who was served, which messages are left and how many rules still wait.
-Programs in petta/ or he/ say what only that language can.  PeTTa's rules have their
-turns on all workers at once, HE's on one."""
+Every program under tests/waiting and examples/waiting, and the examples of
+docs/waiting.txt, is run by each language that has it, under each of its profiles and on
+several workers, and must print the same: who was served, which messages are left and how
+many rules still wait.  Programs in petta/ or he/ say what only that language can.  PeTTa's
+rules have their turns on all workers at once, HE's on one.  PeTTa's programs also run
+where a space keeps relations from its first atom on (CETTA_SPACE_DENSE=eager)."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -15,6 +16,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1] / "waiting"
+EXAMPLES = ROOT.parents[1] / "examples" / "waiting"
 PAGE = ROOT.parents[1] / "docs" / "waiting.txt"
 PROFILES = {
     "petta": ("", "extended", "ai"),
@@ -23,7 +25,14 @@ PROFILES = {
 # Only these profiles have HE's branches, stacks and queues, snapshots, and a bind! in PeTTa
 # that gives a name that has a space another.  And only there a table goes when something is written.
 ONLY = {program: ("extended", "ai")
-        for program in ("he/branches", "petta/renamed", "petta/kept_in_order", "petta/tabled", "emptied", "laid_together")}
+        for program in ("he/branches", "petta/renamed", "petta/kept_in_order", "petta/tabled", "emptied",
+                        "laid_together", "waiting/heartbeat")}
+# Thousands of them: once is enough.
+ONLY["petta/many_that_wait"] = ("extended",)
+# In these what metta answers is evaluated to its end.
+ONLY["he/written_elsewhere"] = ("", "extended", "ai")
+# In the others an include ends at an error as upstream's does: what stands before it stays.
+ONLY["he/undone"] = ("", "extended", "ai")
 # An uncaught error of PeTTa's ends the run with status 2.
 STATUS = {"petta/failing": 2}
 # In HE the error answer itself is hidden by --no-results. The CLI
@@ -32,11 +41,15 @@ HIDDEN_ERROR = "warning: an Error answer ended the run; the rest of the program 
 
 
 def programs(language):
-    return [PAGE] + sorted(ROOT.glob("*.metta")) + sorted((ROOT / language).glob("*.metta"))
+    return [PAGE] + [program for folder in (ROOT, EXAMPLES) for place in (folder, folder / language)
+                     for program in sorted(place.glob("*.metta"))]
 
 
 def name_of(program):
-    return "page" if program == PAGE else str(program.relative_to(ROOT).with_suffix(""))
+    if program == PAGE:
+        return "page"
+    folder = EXAMPLES.parent if program.is_relative_to(EXAMPLES) else ROOT
+    return str(program.relative_to(folder).with_suffix(""))
 
 
 def text_of(program):
@@ -52,9 +65,10 @@ def text_of(program):
     return "\n".join(lines) + "\n"
 
 
-def run(binary, language, profile, workers, program):
+def run(binary, language, profile, workers, program, relations=None):
     name = name_of(program)
     hidden_error = name in ("he/failing", "he/questions")
+    expected = (ROOT / "page" if program == PAGE else program).with_suffix(".expected").read_text()
     with tempfile.TemporaryDirectory(prefix="cetta-waiting-", dir=os.environ.get("TMPDIR")) as folder:
         text = text_of(program)
         if program == PAGE or "STORE_PATH" in text:
@@ -67,7 +81,8 @@ def run(binary, language, profile, workers, program):
         for _ in range(3):
             done = subprocess.run(command + [str(program)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE if hidden_error else subprocess.STDOUT,
-                                  text=True, timeout=120)
+                                  text=True, timeout=120,
+                                  env=dict(os.environ, CETTA_SPACE_DENSE=relations) if relations else None)
             if name != "outside_order" or done.returncode:
                 break
             # A pause can give a 100 ms timer a later deadline than
@@ -78,12 +93,12 @@ def run(binary, language, profile, workers, program):
                                 r"\(together in-their-order\)\n", done.stdout)
             if not late or int(late[1]) < 50 or sorted(map(int, late[2].split())) != [50, 100, 150, 200]:
                 break
-    expected = (ROOT / (name + ".expected")).read_text()
     if hidden_error and done.stderr != HIDDEN_ERROR:
         return f"FAIL: {name} in {profile or 'default'}: expected {HIDDEN_ERROR!r}, got {done.stderr!r}"
     if done.returncode == STATUS.get(name, 0) and done.stdout == expected:
         return None
-    return (f"FAIL: {name} in {language} {profile or 'default'} on {workers} worker(s), status {done.returncode}\n"
+    return (f"FAIL: {name} in {language} {profile or 'default'} on {workers} worker(s)"
+            f"{', relations ' + relations if relations else ''}, status {done.returncode}\n"
             f"expected:\n{expected}got:\n{done.stdout}")
 
 
@@ -259,6 +274,8 @@ def main():
             workers = (1, 2, 4, 8) if language == "petta" or name.endswith("branches") else (1, 4)
             runs += [(binary, language, profile, count, program)
                      for profile in ONLY.get(name, profiles) for count in workers]
+            if language == "petta":
+                runs += [(binary, language, "extended", count, program, "eager") for count in (1, 4)]
     with ThreadPoolExecutor(options.jobs) as pool:
         failures = [text for text in pool.map(lambda case: run(*case), runs) if text]
         for session in (prompt, refused):
