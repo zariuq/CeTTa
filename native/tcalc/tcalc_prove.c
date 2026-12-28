@@ -1295,9 +1295,13 @@ static TcTerm unknown_collection(TcTerms *terms, const ProgramView *program, TcT
     return 0;
 }
 
-/* A question without parameters does not pay for this look at its atoms.
- * It takes one visit to each of its subterms, as the reading does. */
+/* Without assumptions only a Free atom in an endpoint can name an unknown
+ * collection. Skip the uncharged walk when both endpoints exclude Free. */
 static TcDecision unknown_collections(TcProofCursor *cursor, uint64_t *remaining) {
+    const TcNode *nodes = cursor->terms->node;
+    if (!cursor->program.proof_assumptions && (nodes[cursor->written.source].ground & TC_NODE_NO_FREE) &&
+        (!cursor->written.target || (nodes[cursor->written.target].ground & TC_NODE_NO_FREE)))
+        return TC_DECIDED_ADMITTED;
     ProgramView question = {.proof_assumptions = cursor->program.proof_assumptions,
                             .question_input = cursor->written.source, .question_output = cursor->written.target};
     TcTerm atoms;

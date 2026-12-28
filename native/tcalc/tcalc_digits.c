@@ -278,7 +278,8 @@ TcTerm tc_digit_on(TcTerms *t, const TcTerm *items) {
 /* Whether the term is a closed list of a digit and something that can be a number, and no number yet. */
 static bool digit_list(const TcTerms *t, TcTerm term) {
     const TcNode *n = &t->node[term];
-    return n->kind == TC_EXPRESSION && n->length == 2 && n->ground == TC_NODE_GROUND &&
+    return n->kind == TC_EXPRESSION && n->length == 2 &&
+           (n->ground & (TC_NODE_GROUND | TC_NODE_NUMBER)) == TC_NODE_GROUND &&
            (t->item[n->start] == digits_in(t)->name[0] || t->item[n->start] == digits_in(t)->name[1]);
 }
 

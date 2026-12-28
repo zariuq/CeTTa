@@ -240,6 +240,13 @@ static TcTerm intern(TcTerms *t, TcNode probe, const char *bytes) {
     if (t->measure) count_probe(t, h, at);
     if (t->slot[at]) return (TcTerm)t->slot[at];
     probe.hash = h;
+    if (probe.ground) {
+        if (probe.kind != TC_SYMBOL || probe.length != 4 || memcmp(bytes, "Free", 4))
+            probe.ground |= TC_NODE_NO_FREE;
+        /* Every fresh name made by tc_private_name begins with a zero byte. */
+        if (probe.kind != TC_SYMBOL || !probe.length || bytes[0])
+            probe.ground |= TC_NODE_NO_PRIVATE;
+    }
     probe.binder_flags = TC_INFO_KNOWN | TC_INFO_EDIT_RIGID;
     if (tc_kind_has_bytes((TcKind)probe.kind)) {
         if (probe.length > UINT32_MAX - t->bytes) { t->failed = true; return 0; }
@@ -301,7 +308,8 @@ static inline TcTerm add_expression(TcTerms *t, const TcTerm *items, uint32_t co
     NodeMarks each = {0}, some = {0};
     memcpy(&each, &all, sizeof each);
     memcpy(&some, &any, sizeof some);
-    TcNode made = {.kind = TC_EXPRESSION, .ground = each.ground & TC_NODE_GROUND, .binding = some.binding, .length = count,
+    TcNode made = {.kind = TC_EXPRESSION, .binding = some.binding, .length = count,
+                   .ground = each.ground & (TC_NODE_GROUND | TC_NODE_NO_FREE | TC_NODE_NO_PRIVATE),
                    .start = (uint32_t)start, .value = tc_expression_word(count ? items[0] : 0, 0), .hash = hash};
     /* an index that needs all 32 bits has the range 2^32, of which the node has the low word */
     uint64_t loose = some.binder_flags & TC_INFO_RANGE_HIGH ? UINT64_C(1) << 32 : reach;

@@ -52,6 +52,24 @@ def distinct_from(n):
     return ' '.join(f'(relation "distinct" (sorts "Name" "Name") $x ("c{i}"))' for i in range(n))
 
 
+def shrinking_state(cetta, work):
+    """Each step cites one answer. The untouched tail carries no citations."""
+    spent = []
+    for n in (128, 256):
+        path = work / f'shrinking_{n}.tcalc'
+        path.write_text(f'''{HEAD}
+(step one)
+(rewrite "Peel" (at "T" ("Both" $x ("S" $n)) ~> ("Both" $x $n)
+  (when {distinct_from(1)})))
+("Both" ("a") {nat(n)})''')
+        text = subprocess.check_output([cetta, '--lang', 'tcalc', '--profile', 'observe=final;budget=1000000', path],
+                                       text=True)
+        end = re.search(r'\(explored \(states (\d+)\) \(work (\d+)\) \(finished true\) \(cycle false\)\)', text)
+        assert end and int(end[1]) == n + 1 and '(state ("Both" ("a") ("Z")))' in text, text[-300:]
+        spent.append(int(end[2]))
+    assert spent[1] <= LINEAR * spent[0], spent
+
+
 @family(LINEAR)
 def premises_that_are_judgments(n):
     return f'''(rewrite "Rule" (at "T" ("Ask" $x) ~> ("Yes") (when {distinct_from(n)})))
@@ -158,6 +176,7 @@ def main():
             wrong.append(f'{name}: {units[0]} units at {sizes[0]}, {units[1]} at {sizes[1]}, '
                          f'{units[1] / units[0]:.1f} times as much where at most {growth} was expected')
     if not sys.argv[3:]:
+        shrinking_state(cetta, work)
         few, many = (feeding_itself(cetta, work / f'feeding_itself_{limit}.tcalc', limit) for limit in (10000, 100000))
         if not few or not few <= many or len(many) <= len(few):
             wrong.append(f'feeding_itself: {len(few)} different answers with 10000 units, {len(many)} with 100000')
