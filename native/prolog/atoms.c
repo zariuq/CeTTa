@@ -1467,7 +1467,9 @@ static Atom *export_value(Pl *p, Term *term, Export *ctx) {
     pl_leave(&guard);
     return result;
 }
-static Atom *export_term(Pl *p, Term *term, Arena *pool) {
+/* A host read can be outside the query's recovery scope. Release the
+ * partial graph and return failure without consuming the current yield. */
+static Atom *try_export_term(Pl *p, Term *term, Arena *pool) {
     Export ctx = {.pool = pool, .session = p};
     ArenaMark scratch = arena_mark(&p->scratch);
     Atom *result = export_value(p, term, &ctx);
@@ -1476,6 +1478,10 @@ static Atom *export_term(Pl *p, Term *term, Arena *pool) {
     cetta_u64_index_free(&ctx.index);
     free(ctx.values);
     arena_reset(&p->scratch, scratch);
+    return result;
+}
+static Atom *export_term(Pl *p, Term *term, Arena *pool) {
+    Atom *result = try_export_term(p, term, pool);
     if (!result)
         pl_exhausted();
     return result;
@@ -1691,7 +1697,7 @@ Atom *pl_transport_graph(Pl *p, Atom *value, Arena *arena) {
     Term *term = graph_value(&scope, value);
     release_import(&scope);
     cetta_term_domain_leave(&domain);
-    Atom *out = term ? export_term(p, term, arena) : NULL;
+    Atom *out = term ? try_export_term(p, term, arena) : NULL;
     arena_reset(p->heap, mark);
     return out;
 }
@@ -1850,7 +1856,7 @@ Atom *cetta_prolog_answer_atom(Pl *p, Arena *pool) {
 Atom *cetta_prolog_exception_atom(Pl *p, Arena *pool) {
     if (!p || !g_symbols || !pool || !p->error)
         return NULL;
-    return export_term(p, p->error, pool);
+    return try_export_term(p, p->error, pool);
 }
 /* Each answer transports one simultaneous substitution. Unbound aliases
  * retain one of the source identities. A cyclic component alone requires

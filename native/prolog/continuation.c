@@ -245,10 +245,10 @@ static size_t job_bytes(const Job *j) {
 }
 /* On a nested call the slots hold their saved callers. Find the
  * suspended control that actually belongs to the requested identity. */
-static const Job *task_state(const Pl *p, const PlTask *task) {
+static Job *task_state(const Pl *p, const PlTask *task) {
     if (task == p->run.self)
         return NULL;
-    for (const Job *frame = p->caller; frame; frame = frame->caller)
+    for (Job *frame = p->caller; frame; frame = frame->caller)
         if (frame->run.self == task)
             return frame;
     return task ? task->job : NULL;
@@ -267,6 +267,30 @@ PlOptions pl_inherit_options(const Pl *p, const PlTask *owner) {
 bool pl_task_debug(const Pl *p, const PlTask *t) {
     const Job *job = task_state(p, t);
     return job ? job->options.debug : t && !t->job ? t->options.debug : p->debug;
+}
+
+void pl_set_task_debug(Pl *p, PlTask *t, bool on) {
+    Job *job = task_state(p, t);
+    if (job) {
+        job->options.debug = on;
+        if (!on)
+            job->run.tracing = false;
+    } else if (t && !t->job) {
+        t->options.debug = on;
+    } else {
+        p->debug = on;
+        if (!on)
+            p->run.tracing = false;
+    }
+}
+
+/* Inspect the saved control without waking or switching to the worker. */
+PlRunStorage pl_task_storage(const Pl *p, const PlTask *t) {
+    if (t == p->run.self)
+        return (PlRunStorage){&p->run, p->heap, p->globals, p->requested_stack};
+    const Job *job = task_state(p, t);
+    return job ? (PlRunStorage){&job->run, job->heap, job->globals, job->options.requested_stack}
+               : (PlRunStorage){.limit = t ? t->options.requested_stack : p->requested_stack};
 }
 
 size_t pl_task_bytes(const Pl *p, const PlTask *t) {
@@ -960,6 +984,7 @@ static Turn run_job(Pl *p, Job *job, int64_t *budget, size_t quantum, Arena *out
     if (task) {
         task->busy = true;
         task->receiver = out;
+        task->entered = pl_thread_cputime();
     }
     p->run.worker = job->group || job->service || job->run.worker || p->workers ? job : NULL;
     p->run.lender = &job->run;
@@ -990,6 +1015,8 @@ static Turn run_job(Pl *p, Job *job, int64_t *budget, size_t quantum, Arena *out
     else if (!task && status == PL_DONE)
         cetta_prolog_close(p);
     if (task) {
+        task->cpu += pl_thread_cputime() - task->entered;
+        task->entered = 0;
         task->receiver = NULL;
         task->answer = (PlStoredTerm){0};
         task->busy = false;
@@ -1566,6 +1593,8 @@ void pl_workers_free(Pl *p) {
 
 static void lend_turn(Pl *p, int64_t *budget, PlTask *t) {
     pl_charge_step(p, budget);
+    if (!p->run.self)
+        p->statistics.coordinator_cpu = pl_thread_cputime();
     if (cetta_parallel_worker_active()) {
         worker_slice(p, t, budget);
         return;

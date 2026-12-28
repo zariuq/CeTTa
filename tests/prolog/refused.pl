@@ -11,6 +11,9 @@
 :- use_module(library(aggregate)).
 :- use_module(library(wfs)).
 :- use_module(library(clpfd)).
+:- use_module(library(quasi_quotations)).
+:- use_module(library(prolog_breakpoints)).
+:- multifile user:prolog_trace_interception/4.
 :- discontiguous case/1.
 :- dynamic((fact/1, fact/2, kept/1, made/1, made/2, gone/1, m1:body/1, loaded/1, text_file/1, promised_file/1, heard/1)).
 
@@ -227,6 +230,53 @@ case(conditional_fold) :-
     answer_residual(adjusted(5),opposite(a)),
     abolish_table_subgoals(opposite(a)),
     \+ current_table(adjusted(_),_).
+:- table doubled(lattice(plus/3)).
+doubled(1) :- opposite(a).
+doubled(1) :- opposite(a).
+case(repeated_fold) :-
+    abolish_all_tables,
+    findall(V,doubled(V),[2]), garbage_collect,
+    answer_residual(doubled(2),opposite(a)), \+ answer_residual(doubled(1),_).
+case(read_attributes) :-
+    setup_call_cleanup(set_prolog_flag(var_tag,attvar),
+        ( term_string(item(X,Y,X),"item(X{flag:Y},Y,X)"), get_attr(X,flag,A),A==Y,
+          garbage_collect, copy_term(item(X,Y),item(V,W)), get_attr(V,flag,B), B==W ),
+        set_prolog_flag(var_tag,dict)).
+:- table fold_seed/1, fold_product(lattice(plus/3)).
+fold_seed(1).
+fold_seed(2).
+fold_seed(1) :- fold_product(_).
+fold_product(1) :- fold_seed(_), garbage_collect, fold_seed(_), garbage_collect.
+case(recursive_fold) :-
+    abolish_all_tables,
+    findall(V,fold_product(V),[4]), garbage_collect,
+    findall(V,fold_product(V),[4]).
+:- table above_once/0, uncertain_total(lattice(plus/3)).
+above_once :- uncertain_total(N), N>=2.
+uncertain_total(1) :- tnot(above_once).
+uncertain_total(1).
+case(score_guard) :-
+    abolish_all_tables,
+    findall(V,uncertain_total(V),Vs),msort(Vs,[1,2]),garbage_collect,
+    call_delays(above_once,above_once),
+    answer_residual(uncertain_total(1),above_once),
+    answer_residual(uncertain_total(2),tnot(above_once)),
+    discardable(1),discardable(2),discardable(3),
+    abolish_table_subgoals(discardable(_)),discardable(4),garbage_collect,
+    answer_residual(uncertain_total(2),tnot(above_once)),
+    abolish_table_subgoals(above_once), \+ current_table(uncertain_total(_),_).
+:- table closed_late(lattice(minimum/3)).
+closed_late(5).
+closed_late(3) :- maybe_value(X), X=red.
+case(late_condition) :-
+    abolish_all_tables,
+    discardable(1), discardable(2), discardable(3),
+    findall(V,closed_late(V),[5,3]),
+    abolish_table_subgoals(discardable(_)), discardable(4), garbage_collect,
+    answer_residual(closed_late(5),tnot(maybe_value(red))),
+    answer_residual(closed_late(3),maybe_value(red)),
+    abolish_table_subgoals(maybe_value(_)),
+    \+ current_table(closed_late(_),_).
 
 before(observe_frame) :- get_prolog_backtrace(0,[]).
 observe_frame(X) :-
@@ -260,6 +310,40 @@ case(incremental_queries) :-
     once(incr_trans_depends(via(_),followed(1,_))),
     incr_invalidate_calls(followed(2,_)), once(incr_is_invalid(via(_))),
     incr_table_update, incr_invalid_subgoals([]).
+:- dynamic observed_delta/1 as monotonic.
+:- table adjustment/2 as (monotonic,lazy).
+adjustment(N,X) :- observed_delta(Y), X is Y+N.
+case(deliveries) :-
+    abolish_all_tables, retractall(observed_delta(_)),
+    \+ adjustment(3,_), assertz(observed_delta(1)), adjustment(3,4),
+    findall(X,adjustment(3,X),[4]), assertz(observed_delta(2)),
+    snapshot((assertz(observed_delta(3)),findall(X,adjustment(3,X),[4,5,6]))),
+    findall(X,adjustment(3,X),[4,5]).
+:- table (restricted/1, above_restricted/1) as incremental.
+:- table announced/1 as monotonic.
+:- dynamic notices/1.
+announced(X) :- adjustment(3,X).
+noted(new_answer,_:announced(X)) :- assertz(notices(X)).
+case(arrivals) :-
+    abolish_all_tables, retractall(observed_delta(_)), retractall(notices(_)),
+    % A prior refusal may have occurred after registration. Reuse its
+    % name so that a second query still installs exactly one observer.
+    prolog_listen(announced/1,noted,[name(announcements)]), \+ announced(_),
+    assertz(observed_delta(1)),garbage_collect,assertz(observed_delta(2)),
+    assertz(observed_delta(2)),findall(X,notices(X),[4,5]),
+    findall(X,announced(X),[4,5]), prolog_unlisten(announced/1,noted).
+restricted(X) :- excluded(X), X < 5.
+above_restricted(X) :- garbage_collect, restricted(X).
+case(revalidated) :-
+    abolish_all_tables,retractall(excluded(_)),assertz(excluded(3)),
+    findall(X,above_restricted(X),[3]),assertz(excluded(6)),
+    findall(X,above_restricted(X),[3]),assertz(excluded(4)),
+    findall(X,above_restricted(X),[3,4]).
+:- table clear_on_read/1.
+clear_on_read(X) :- discardable(X),abolish_all_tables.
+case(clear_on_read) :-
+    abolish_all_tables,findall(X,clear_on_read(X),Answers),Answers=[_|_],
+    \+ current_table(clear_on_read(_),_).
 % what is left of a goal, through a condition, a handler and a cut
 asks_twice(X) :- shift(ask(A)), ( shift(ask(B)), B > A -> X = A-B ; X = none ), catch(( shift(ask(_)), throw(end) ), end, true), !.
 answered(G, N) :- reset(G, ask(N), C), ( C == 0 -> true ; M is N+1, answered(C, M) ).
@@ -343,6 +427,43 @@ case(promised) :-
 case(sources) :- findall(F, source_file(F), L), L = [_|_], findall(P, ( member(F, L), source_file_property(F, P) ), Ps), Ps = [_|_].
 case(library) :- use_module(library(assoc)), list_to_assoc([a-1], A), get_assoc(a, A, 1).
 case(phrase) :- phrase(numbers(L), `1,22,333`), L == [1,22,333].
+:- quasi_quotation_syntax(fragment).
+fragment(Content,[X],Names,pair(X,Y,T)) :-
+    memberchk('Y'=Y,Names),
+    with_quasi_quotation_input(Content,S,read(S,T)).
+case(quotation) :-
+    term_string(T,"p({|fragment(X)||child(a).|},X,Y)",[variable_names(Names)]),
+    T=p(pair(A,B,child(a)),X,Y),Names==['X'=X,'Y'=Y],A==X,B==Y,A\==B.
+case(collected_quotation) :-
+    term_string(T,"p({|fragment(X)||α|},X,Y)",[quasi_quotations(Q),subterm_positions(_)]),
+    Q=[quasi_quotation(fragment(X),[945],['X'=X,'Y'=Y],R)], T==p(R,X,Y).
+user:prolog_trace_interception(call,Frame,_,leap) :-
+    garbage_collect,prolog_frame_attribute(Frame,goal,plain(X)),var(X),
+    flag(observed,_,1).
+case(observed_call) :-
+    flag(observed,_,0),
+    setup_call_cleanup(spy(plain/1),findall(X,plain(X),[1,2]),(nospyall,nodebug)),
+    flag(observed,1,0).
+:- table recurring(lattice(lesser/3)), uncertain/0.
+lesser(A,B,C) :- C is min(A,B).
+uncertain :- tnot(uncertain).
+recurring(4).
+recurring(V) :- recurring(V).
+recurring(2) :- uncertain.
+case(feedback) :-
+    abolish_all_tables,findall(V,recurring(V),[4,2]),
+    answer_residual(recurring(4),tnot(uncertain)),answer_residual(recurring(2),uncertain).
+:- table itinerary(lattice(preferred_path/3)).
+preferred_path(P,Q,R) :- length(P,X),length(Q,Y),(X<Y -> R=P ; R=Q).
+itinerary(P) :- itinerary(P).
+itinerary([a,b]).
+itinerary([b]) :- uncertain.
+case(selector) :-
+    abolish_all_tables,findall(P,itinerary(P),[[a,b],[b]]),garbage_collect,
+    answer_residual(itinerary([a,b]),tnot(uncertain)),answer_residual(itinerary([b]),uncertain).
+case(code_prefix) :-
+    '$code_prefix'("β",T,[945,946,947],R), garbage_collect,
+    T == [945], R == [946,947].
 numbers([N|Ns]) --> digits(Ds), { number_codes(N, Ds) }, ( "," -> numbers(Ns) ; { Ns = [] } ).
 digits([D|T]) --> [D], { code_type(D, digit) }, digits(T).
 digits([D]) --> [D], { code_type(D, digit) }.

@@ -62,6 +62,17 @@ tests/petta/swi_differences.metta retains numbered historical
 observations and intended native outcomes. Some entries are retired or open;
 being numbered does not make an observation an approved difference. Preserve
 DIFF-14's live declarations and DIFF-10's non-executable forward declarations.
+The document registers all the input counts of its top-level equations.
+If f/1 is installed and f/2 comes later, (f 1 2) returns (f 1 2) until
+the second equation is installed, and again after its removal. It never
+runs f/1. With only f/1 in the document the same flat call raises an
+arity error. A live f/2 whose pattern fails gives no answer. Types alone
+do not register input counts. Equations added by an effect are visible
+from their installation to their removal (DIFF-22). When a replacement
+shares no input count with the document, the replacement supplies the
+new interface. Removing the sole unary definition of f and adding a
+binary one therefore makes (f 5) partial. The reference at 25efc33
+keeps returning (f 5) as data, blocking the new definition in ((f 5) 2).
 The accepted F5 type-confirmation repair and typed-partial repair supersede the
 older Undefined fallback and partial-codomain rejection observations.
 
@@ -193,8 +204,23 @@ The symbol given is ordinary data.
     !(collapse (match &self (given (held a) ($goal)) (translatePredicate (call $goal))))
     !(collapse (match &self (given (held b) ($goal)) (translatePredicate (call $goal))))
 
-The two observations return () and (true). The reader chooses which
-conditions it can interpret. Only call goals from a trusted source.
+The two observations return () and a singleton containing a fresh
+variable. translatePredicate runs a goal and leaves its own result
+unbound. callPredicate returns true on success. Only call goals from a
+trusted source.
+
+An implicit integer domain remains a restriction when a Prolog goal
+returns. This holds for the native and optional SWI providers. For
+example, the following query returns (4 5).
+
+    !(collapse (let True (#> $x 3)
+       (let $_ (translatePredicate (var $x))
+         (let $x (superpose (1 ann 4 5)) $x))))
+
+PeTTa stable-fixed at 25efc33 raises a type error on ann and loses
+the later answers. A noninteger candidate cannot satisfy a previously
+posted integer restriction. Rejecting it leaves the next branch live.
+An explicit call with an invalid argument still gives its usual error.
 
 String literals
 ---------------

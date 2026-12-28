@@ -249,7 +249,7 @@ static void trial_open(Trial *t, CettaTransformDialect dialect, const char *atom
     arena_init_detached(&t->request);
     t->store = (Store){.space = &t->engine->session.space, .errors = &t->request};
     Atom **forms = NULL;
-    int count = parse_metta_text(atoms, &t->engine->persistent, &forms);
+    int count = parse_metta_text(atoms, t->engine->persistent, &forms);
     assert(count > 0 && forms);
     for (int i = 0; i < count; i++)
         space_add(t->store.space, forms[i]);
@@ -321,7 +321,7 @@ static void admission_trial(CettaTransformDialect dialect, bool prepare, bool de
     t.host.admit_take = admit_take;
     t.store.prepare = prepare;
     if (denied)
-        t.store.deny = parse_one(&t.engine->persistent, "(job b)");
+        t.store.deny = parse_one(t.engine->persistent, "(job b)");
     AtomId before[5];
     assert(space_length64(t.store.space) == 5u);
     for (CettaIndex i = 0u; i < 5u; i++)
@@ -359,7 +359,7 @@ static void admission_write_trial(CettaTransformDialect dialect, bool prepare) {
     trial_open(&t, dialect, "(job a) (lock) (job a) (job b) (job c)");
     t.host.admit_take = admit_take;
     t.store.prepare = prepare;
-    t.store.admission_adds = parse_one(&t.engine->persistent, "(written while admitting)");
+    t.store.admission_adds = parse_one(t.engine->persistent, "(written while admitting)");
     AtomId before[5];
     for (CettaIndex i = 0u; i < 5u; i++)
         before[i] = space_get_atom_id_at64(t.store.space, i);
@@ -389,7 +389,7 @@ static void absence_admission_trial(CettaTransformDialect dialect, bool prepare,
     t.store.other = &guard;
     t.store.prepare = prepare;
     t.store.admission_space = change_read_space ? &guard : &unrelated;
-    t.store.admission_adds = parse_one(&t.engine->persistent, "(blocked)");
+    t.store.admission_adds = parse_one(t.engine->persistent, "(blocked)");
     t.host.admit_take = admit_take;
 
     Atom *answer = NULL;
@@ -418,7 +418,7 @@ static void into_read_admission_trial(CettaTransformDialect dialect) {
     Space source;
     space_init_with_universe(&source, t.store.space->native.universe);
     t.store.other = &source;
-    t.store.drop = parse_one(&t.engine->persistent, "(ready)");
+    t.store.drop = parse_one(t.engine->persistent, "(ready)");
     space_add(&source, t.store.drop);
     t.host.admit_add = admit_add_removing_read;
 
@@ -440,7 +440,7 @@ static void read_trial(CettaTransformDialect dialect, bool takes, bool drop) {
     Trial t;
     trial_open(&t, dialect, "(lock) (job left)");
     if (drop)
-        t.store.drop = parse_one(&t.engine->persistent, "(lock)");
+        t.store.drop = parse_one(t.engine->persistent, "(lock)");
     Atom *answer = NULL;
     CettaTransformOutcome outcome = trial_fire(&t, takes
         ? "(tf:fire &self ((read (lock)) (take (job left)) (let $_ (code))) done)"
@@ -506,7 +506,7 @@ static void map_trial(CettaTransformDialect dialect, SpaceMapPolicy policy,
     t.store.space = map;
     const char *held[] = {"(a 1)", "(b 2)", "(k 0)"};
     for (size_t i = 0u; i < 3u; i++)
-        space_add(map, parse_one(&t.engine->persistent, held[i]));
+        space_add(map, parse_one(t.engine->persistent, held[i]));
     t.host.admit_makes = admit_makes;
     t.store.add_fail_at = add_fail_at;
     Atom *answer = NULL;
@@ -554,7 +554,7 @@ static void set_trial(CettaTransformDialect dialect, size_t add_fail_at) {
     t.store.space = set;
     const char *held[] = {"(a 1)", "(b 2)"};
     for (size_t i = 0u; i < 2u; i++)
-        space_add(set, parse_one(&t.engine->persistent, held[i]));
+        space_add(set, parse_one(t.engine->persistent, held[i]));
     t.host.admit_makes = admit_makes;
     t.store.add_fail_at = add_fail_at;
     Atom *answer = NULL;
@@ -744,9 +744,9 @@ static void edit_trial(CettaTransformDialect dialect, bool fault) {
     const char *set_held[] = {"(n a)", "(n h)", "(n c)", "(n y)"};
     const char *map_held[] = {"(k 1)", "(j 2)", "(m 3)"};
     for (size_t i = 0u; i < 4u; i++)
-        space_add(set, parse_one(&t.engine->persistent, set_held[i]));
+        space_add(set, parse_one(t.engine->persistent, set_held[i]));
     for (size_t i = 0u; i < 3u; i++)
-        space_add(map, parse_one(&t.engine->persistent, map_held[i]));
+        space_add(map, parse_one(t.engine->persistent, map_held[i]));
     t.host.parts = true;
     t.host.admit_makes = admit_makes;
     t.store.fail_at = fault ? 1u : 0u;

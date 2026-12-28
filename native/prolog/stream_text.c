@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "streams.h"
+#include "pipe_output.h"
 #include "utf8.h"
 #include <errno.h>
 #include <poll.h>
@@ -137,7 +138,9 @@ static void put_raw(Stream *s, const char *bytes, size_t n) {
     if (p)
         emit(p, s, bytes, n);
     else if (s->file) {
-        if (fwrite(bytes, 1, n, s->file) < n)
+        if (s->pipe_writer && !s->pipe_writer->exclusive_writer)
+            s->failed = cetta_pipe_output(s->file, CETTA_PIPE_WRITE, bytes, n);
+        else if (fwrite(bytes, 1, n, s->file) < n)
             s->failed = errno ? errno : EIO;
         if (s->pipe_writer)
             s->buffered_output = true;
@@ -261,7 +264,9 @@ bool pl_flush(Pl *p, Stream *s) {
         return true;
     }
     s->buffered_output = false;
-    int why = s->file && fflush(s->file) ? errno : 0;
+    int why = s->pipe_writer && !s->pipe_writer->exclusive_writer
+                  ? cetta_pipe_output(s->file, CETTA_PIPE_FLUSH, NULL, 0)
+                  : s->file && fflush(s->file) ? errno : 0;
     if (why)
         clearerr(s->file);
     return !why || pl_stream_error(p, s, "write", why);

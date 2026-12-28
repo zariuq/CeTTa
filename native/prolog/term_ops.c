@@ -534,6 +534,9 @@ static void copy_all(Copier *c, Atom **items, size_t n) {
     pl_new_walk(c->p->run.scan);
     cetta_var_map_init(&c->vars);
     cetta_var_map_init(&c->waited);
+    PlVarScope vars, waited;
+    pl_guard_vars(&vars, &c->vars);
+    pl_guard_vars(&waited, &c->waited);
     c->cycles = c->live && c->p->run.scan->marked;
     for (size_t i = 0; i < c->listed; ++i)
         if (c->lists[i])
@@ -541,8 +544,8 @@ static void copy_all(Copier *c, Atom **items, size_t n) {
     for (size_t i = 0; i < n; ++i)
         if (items[i])
             items[i] = copied(c, items[i]);
-    cetta_var_map_free(&c->waited);
-    cetta_var_map_free(&c->vars);
+    pl_close_vars(&waited);
+    pl_close_vars(&vars);
     arena_reset(&c->p->scratch, before);
 }
 /* The images ITEMS, which can share variables, become terms of the program.
@@ -613,16 +616,10 @@ bool pl_copy_selected(Pl *p, const PlCall *call) {
     if (term_graph_compound_variables(domain, p->run.scan->constructors, &rename) !=
         CETTA_TERM_MATCH_OK)
         pl_exhausted();
-    PlGuard guard;
-    pl_enter(p, &guard);
-    if (setjmp(guard.jump)) {
-        pl_leave(&guard);
-        cetta_var_map_free(&rename);
-        pl_exhausted();
-    }
+    PlVarScope scope;
+    pl_guard_vars(&scope, &rename);
     Atom *result = copy_with_domain(p, call->args[1], false, false, &rename);
-    pl_leave(&guard);
-    cetta_var_map_free(&rename);
+    pl_close_vars(&scope);
     return meet(p, call->args[2], result);
 }
 /* A copy that survives a retry and shares no compound with the original, as

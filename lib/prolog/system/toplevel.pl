@@ -131,7 +131,10 @@ read_query(Module, Query, Names) :-
 /* A variable of a query is there before the terms that hold it. So it stays as
  * it is when an argument of such a term is assigned. */
 read_text(Prompt, Module, Query, Names) :-
-    in_colors(Prompt, First, End), in_colors('|    ', Next, _),
+    (   stream_property(user_input, tty(true))
+    ->  in_colors(Prompt, First, End), in_colors('|    ', Next, _)
+    ;   First = '', Next = '', End = ""
+    ),
     flush_output(user_output),
     prompt(Old, Next),
     prompt1(First),

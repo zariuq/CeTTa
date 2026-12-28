@@ -40,14 +40,21 @@ static Atom *publish(CettaLibraryContext *ctx, Arena *a, Name kind, void *owner,
         cetta_native_handle_close(ctx, kind, *id);
     return handle;
 }
-static Atom *open_session(CettaLibraryContext *ctx, Arena *a) {
+static Atom *open_session(CettaLibraryContext *ctx, Arena *a, Atom *mode) {
+    CettaProfileId profile = CETTA_PROFILE_PROLOG_ISO;
+    if (mode && atom_is_symbol(mode, "swi"))
+        profile = CETTA_PROFILE_PROLOG_SWI;
+    else if (mode && atom_is_symbol(mode, "iso-strict"))
+        profile = CETTA_PROFILE_PROLOG_ISO_STRICT;
+    else if (mode && !atom_is_symbol(mode, "iso"))
+        return fault(a, "profile");
     CettaTermDomain *domain = cetta_library_context_term_domain(ctx);
     Database *db = calloc(1, sizeof(*db));
     if (!db)
         return fault(a, "capacity");
-    db->p = cetta_prolog_new_in_domain(domain, stdin, stdout, stderr, CETTA_PROFILE_PROLOG_ISO);
-    if (!db->p) {
-        free(db);
+    db->p = cetta_prolog_new_in_domain(domain, stdin, stdout, stderr, profile);
+    if (!db->p || (profile == CETTA_PROFILE_PROLOG_SWI && pl_swi_libraries(db->p, ctx->root_dir))) {
+        release_session(db);
         return fault(a, "capacity");
     }
     uint64_t id;
@@ -88,6 +95,55 @@ static Atom *end_query(Pl *p, Arena *a, PlStatus status) {
 static void suspend(Database *db) {
     (void)cetta_continuation_capture(cetta_prolog_machine(db->p), &db->pending);
 }
+
+static Atom *reply(Arena *a, Atom *value, Atom *goals, Atom *condition) {
+    if (!value)
+        return NULL;
+    if (!goals && !condition) {
+        Atom *head = atom_symbol(a, "prolog:answer");
+        return head ? atom_expr2(a, head, value) : NULL;
+    }
+    Atom *fields[] = {atom_symbol(a, "prolog:conditional"), value,
+                      goals ? goals : atom_expr(a, NULL, 0),
+                      condition ? condition : atom_symbol(a, "true")};
+    return fields[0] && fields[2] && fields[3] ? atom_expr(a, fields, 4) : NULL;
+}
+
+bool pl_add_projection(Arena *a, PlAnswerBatch *batch, Atom *value, Atom *goals, Atom *condition) {
+    if (!value)
+        return false;
+    ResultSet *rows = &batch->rows;
+    if (!batch->open && (goals || condition)) {
+        /* Convert the earlier prefix once. A user's own compound named
+         * prolog:conditional remains data inside its prolog:answer tag. */
+        if (!batch->tagged) {
+            for (CettaCount i = 0; i < rows->len; ++i) {
+                rows->items[i] = reply(a, rows->items[i], NULL, NULL);
+                if (!rows->items[i])
+                    return false;
+            }
+        }
+        batch->open = true;
+    }
+    Atom *item = batch->open || batch->tagged ? reply(a, value, goals, condition) : value;
+    if (!item)
+        return false;
+    CettaCount before = rows->len;
+    result_set_add(rows, item);
+    return rows->len == before + 1;
+}
+
+Atom *pl_projection_list(Arena *a, const PlAnswerBatch *batch) {
+    const ResultSet *rows = &batch->rows;
+    if ((CettaExprLen)rows->len != rows->len)
+        return NULL;
+    Atom *list = atom_expr(a, rows->items, (CettaExprLen)rows->len);
+    if (!list || !batch->open || batch->tagged)
+        return list;
+    Atom *head = atom_symbol(a, "prolog:conditional-answers");
+    return head ? atom_expr2(a, head, list) : NULL;
+}
+
 static Atom *next(Database *db, Arena *a, Atom *fuel) {
     Pl *p = db->p;
     if (fuel->kind != ATOM_GROUNDED || fuel->ground.gkind != GV_INT || fuel->ground.ival < 0)
@@ -102,43 +158,29 @@ static Atom *next(Database *db, Arena *a, Atom *fuel) {
     }
     if (status != PL_ANSWER)
         return end_query(p, a, status);
-    Atom *value;
-    PlProjectionStatus projection = cetta_prolog_answer_plain(p, a, &value);
+    PlAnswerParts parts;
+    PlProjectionStatus projection = cetta_prolog_answer_parts(p, a, &parts);
+    Atom *result = projection == PL_PROJECTION_FAILED
+        ? NULL : reply(a, parts.value, parts.goals, parts.condition);
     suspend(db);
-    if (projection == PL_PROJECTION_OPEN)
-        return fault(a, "open_answer");
-    return value ? atom_expr2(a, atom_symbol(a, "prolog:answer"), value) : fault(a, "capacity");
+    return result ? result : fault(a, "capacity");
 }
-static Atom *collect(Pl *p, Arena *a) {
-    size_t n = 0, cap = 0;
-    Atom **values = NULL;
+static Atom *collect(Pl *p, Arena *a, bool tagged) {
+    PlAnswerBatch batch = {.tagged = tagged};
+    result_set_init(&batch.rows);
     PlStatus status;
     Atom *result = NULL;
     while ((status = cetta_prolog_next(p, -1)) == PL_ANSWER) {
-        if (n == cap) {
-            if (cap > SIZE_MAX / 2 / sizeof(*values))
-                break;
-            size_t new_cap = cap ? 2 * cap : 8;
-            Atom **fresh = realloc(values, new_cap * sizeof(*values));
-            if (!fresh)
-                break;
-            values = fresh;
-            cap = new_cap;
-        }
-        Atom *value;
-        if (cetta_prolog_answer_plain(p, a, &value) == PL_PROJECTION_OPEN) {
-            result = fault(a, "open_answer");
+        PlAnswerParts parts;
+        if (cetta_prolog_answer_parts(p, a, &parts) == PL_PROJECTION_FAILED ||
+            !pl_add_projection(a, &batch, parts.value, parts.goals, parts.condition))
             break;
-        }
-        if (!value)
-            break;
-        values[n++] = value;
     }
     if (status == PL_DONE)
-        result = atom_expr(a, values, n);
+        result = pl_projection_list(a, &batch);
     else if (status == PL_EXCEPTION || status == PL_HALT)
         result = end_query(p, a, status);
-    free(values);
+    result_set_free(&batch.rows);
     if (p->active)
         cetta_prolog_close(p);
     return result ? result : fault(a, "capacity");
@@ -155,8 +197,9 @@ Atom *cetta_prolog_library_call(CettaLibraryContext *ctx, Arena *a, Atom *head, 
     args = request->expr.elems + 1;
     n = request->expr.len - 1;
     if (atom_is_symbol(op, "open"))
-        return !n ? open_session(ctx, a) : fault(a, "arity");
-    bool start = atom_is_symbol(op, "begin") || atom_is_symbol(op, "query");
+        return n <= 1 ? open_session(ctx, a, n ? args[0] : NULL) : fault(a, "arity");
+    bool tagged = atom_is_symbol(op, "answers");
+    bool start = tagged || atom_is_symbol(op, "begin") || atom_is_symbol(op, "query");
     bool write = atom_is_symbol(op, "asserta") || atom_is_symbol(op, "assertz");
     bool pair = atom_is_symbol(op, "erase") || atom_is_symbol(op, "next");
     bool single = atom_is_symbol(op, "clauses") || atom_is_symbol(op, "close") ||
@@ -179,7 +222,7 @@ Atom *cetta_prolog_library_call(CettaLibraryContext *ctx, Arena *a, Atom *head, 
             suspend(db);
             return atom_true(a);
         }
-        return collect(p, a);
+        return collect(p, a, tagged);
     }
     if (write)
         return add(ctx, a, p, args[1], atom_is_symbol(op, "asserta"));

@@ -57,6 +57,30 @@ def main():
             raise SystemExit(f"{profile} {goal!r} gave {r.returncode}, {r.stdout!r}, {r.stderr!r}")
         probes += 1
 
+    # A short scan can publish both results. Refusal must leave the
+    # original grammar free to read, generate or wake a suspended call.
+    check(r"""'$code_prefix'("β",T,[945,946,947],R),T==[945],R==[946,947]""")
+    check(r"""string_codes(S,[0]),'$code_prefix'(S,T,[97,0,98],R),T==[97],R==[0,98]""")
+    check(r"""'$code_prefix'("",T,[],R),T==[],R==[]""")
+    check(r"""\+ '$code_prefix'("x",T,[97,120],T),var(T)""")
+    check(r"""\+ '$code_prefix'("x",_,[97|_],_),\+ '$code_prefix'([120],_,[97],_)""")
+    check(r"""freeze(T,fail),\+ '$code_prefix'("x",T,[97],_),attvar(T)""")
+    check(r"""freeze(R,fail),\+ '$code_prefix'("x",_,[97],R),attvar(R)""")
+    check(r"""freeze(Other,fail),'$code_prefix'("x",T,[97,120],R),"""
+          r"""T==[97],R==[120],attvar(Other)""")
+    check(r"""X=[97|X],\+ '$code_prefix'("",_,X,_)""")
+    for n in (127, 128, 129):
+        codes = "[" + "97," * n + "120]"
+        direct = f"""'$code_prefix'("x",T,{codes},R)"""
+        check((direct + f",length(T,{n}),R==[120]") if n <= 128 else r"\+ " + direct)
+        check(f"""phrase(string_without("x",T),{codes},R),length(T,{n}),R==[120]""",
+              ":- use_module(library(dcg/basics)).")
+
+    quoting = (":- use_module(library(quasi_quotations)). "
+               ":- quasi_quotation_syntax(first). first(_,[X],_,X).")
+    check("X={|first(7)||a|},Y={|first(X)||b|}", quoting, show=True,
+          output="X = 7, Y = 7 ;\nfalse.\n")
+    check("writeln({|first(one)||a|})", quoting, output="one\n")
     check("undefined ; true", show=True, output="undefined ;\ntrue ;\nfalse.\n")
     check("X=f(Y,Y),dif(Y,ban),cloudy(Y),garbage_collect",
           ":- table cloudy/1. cloudy(X) :- tnot(cloudy(X)).",
@@ -534,6 +558,20 @@ def main():
           ":- predicate_options(shown/2, 2, [size(integer)]). shown(_, _).")
 
     with tempfile.TemporaryDirectory() as tmp:
+        # A transparent call retains the caller over retries and collection.
+        # An ordinary call made from its body uses the defining module.
+        context = Path(tmp) / "scope_test.pl"
+        context.write_text(":- module(scope_test,[through/1,seen/1,ordinary/1,lookup/3]).\n"
+                           ":- module_transparent through/1,seen/1,lookup/3.\n"
+                           "seen(M) :- context_module(M).\n"
+                           "ordinary(M) :- context_module(M).\n"
+                           "through(T) :- member(I,[a,b]),garbage_collect,seen(M),"
+                           "ordinary(O),other:context_module(F),T=row(I,M,O,F).\n"
+                           "lookup(X,M,P) :- strip_module(X,M,P).\n")
+        check(r"findall(T,caller:through(T),Rows),"
+              r"Rows==[row(a,caller,scope_test,other),row(b,caller,scope_test,other)],"
+              r"seen(user),caller:seen(caller),scope_test:seen(scope_test),"
+              r"caller:lookup(1:thing,caller,1:thing),caller:lookup(n:thing,n,thing)", context)
         module = Path(tmp) / "word.pl"
         # A neighbouring directory can contain the unit's own submodules.
         module.with_suffix("").mkdir()
@@ -803,6 +841,41 @@ def main():
     check(r"dif(X,ban),identity(X),garbage_collect,\+ (X=ban),X=ok,"
           r"dif(Y,a),identity(Y),dif(Y,b),identity(Y),\+ (Y=a),\+ (Y=b),Y=c",
           ":- table identity/1. identity(_).")
+    # Equal inputs to a user operation are still two occurrences.
+    # The table publishes the result once, including on a second lookup.
+    check("findall(N,n(N),[3]),findall(N,n(N),[3]),findall(X,t(X),[pair(a,a)])",
+          ":- table n(lattice(plus/3)), t(lattice(join/3)). "
+          "n(1). n(1). n(1). t(a). t(a). join(A,B,pair(A,B)).")
+    check("findall(V,p(V),[a]),p(Y),Y==a,findall(A-B,seen(A,B),[a-a,a-c])",
+          ":- dynamic seen/2. :- table p(lattice(join/3)). "
+          "p(a). p(a). p(c). join(A,B,A) :- assertz(seen(A,B)).")
+    check("findall(X,total(X),[2]),findall(N,part(a,N),[2]),findall(N,part(b,N),[2])",
+          ":- table total(lattice(plus/3)), part(_,lattice(plus/3)). "
+          "total(1):-member(K,[a,b]),part(K,_). part(_,1):-member(_,[one,two]).")
+    check(r"findall(V,p(V),[2]),answer_residual(p(2),maybe),\+answer_residual(p(1),_)",
+          ":- use_module(library(wfs)). :- table p(lattice(plus/3)),maybe/0. "
+          "maybe:-tnot(maybe). p(1):-maybe. p(1):-maybe.")
+    check(r"findall(V-D,call_delays(p(V),D),[1-true]),\+seen",
+          ":- use_module(library(wfs)). :- table p(lattice(join/3)),maybe/0. "
+          ":- dynamic seen/0. maybe:-tnot(maybe). p(1):-maybe. p(1):-tnot(maybe). "
+          "join(A,_,A):-assertz(seen).")
+    # A new producer round may revisit old proofs. A new ordered
+    # combination of reads, or another occurrence in one round, counts.
+    # An already supplied proof cannot run its callback a second time.
+    recurrence = (
+        ":- table tally(lattice(inc/3)),indirect(lattice(inc/3)),through/1,"
+        "twin(lattice(inc/3)),product(lattice(inc/3)),seed/1. "
+        ":- dynamic log/1. "
+        "inc(A,B,C):-C is A+B,assertz(log(A-B-C)),(C>10->throw(extra);true). "
+        "tally(1). tally(1):-tally(A),garbage_collect,A<4. "
+        "indirect(1). indirect(1):-through(A),garbage_collect,A<2. through(A):-indirect(A). "
+        "twin(1). twin(1):-twin(A),A<2,member(_,[one,two]),garbage_collect. "
+        "seed(1). seed(2). seed(1):-product(_). "
+        "product(1):-seed(_),garbage_collect,seed(_),garbage_collect.")
+    for relation, total in [("tally", 4), ("indirect", 2), ("twin", 3), ("product", 4)]:
+        transitions = ",".join(f"{n}-1-{n+1}" for n in range(1, total))
+        check(f"findall(V,{relation}(V),[{total}]),"
+              f"findall(P,log(P),[{transitions}])", recurrence)
     # A group can be known to exist while its minimum remains unsettled.
     # The larger value wins exactly when the smaller one is absent.
     check(r"call_residual_program(price(X),P), X==4, "
@@ -838,11 +911,75 @@ def main():
     check(r"findall(V-D,call_delays(price(V),D),[4-true])",
           ":- use_module(library(wfs)). :- table price(lattice(join/3)), maybe/0. "
           "price(4). price(2):-maybe. maybe:-tnot(maybe). join(A,B,C) :- C is max(A,B).")
-    # A recursive caller must not act on a superseded provisional value.
+    # A variable may be grounded after the table call that introduced
+    # the premise. Preserve that instance through another fold and
+    # compaction. Red and blue are different questions about the same row.
+    closed_late = (
+        ":- use_module(library(wfs)). :- table unknown/1,discard/1, "
+        "price(+,lattice(least/3)), adjusted(lattice(plus/3)). "
+        "unknown(X):-tnot(unknown(X)). discard(_). least(A,B,C):-C is min(A,B). "
+        "price(one,4). price(one,2):-unknown(X),X=red. "
+        "price(two,5):-unknown(X),X=red. price(two,7):-unknown(Y),Y=red. "
+        "price(three,5):-unknown(X),X=red. price(three,7):-unknown(Y),Y=blue. "
+        "price(open,4). price(open,2):-unknown(_). "
+        "adjusted(N):-price(one,N). adjusted(3):-unknown(Z),Z=red.")
+    check(r"discard(1),discard(2),discard(3),findall(N,adjusted(N),[4,5]),"
+          r"abolish_table_subgoals(discard(_)),discard(4),garbage_collect,"
+          r"answer_residual(adjusted(4),tnot(unknown(red))),"
+          r"answer_residual(adjusted(5),unknown(red)),"
+          r"findall(N,price(two,N),[5]),findall(N,price(three,N),[5,7]),"
+          r"answer_residual(price(three,7),(unknown(blue),tnot(unknown(red)))),"
+          r"abolish_table_subgoals(unknown(_)),\+current_table(adjusted(_),_)", closed_late)
+    check(r"catch(price(open,_),error(permission_error(aggregate,conditional_answers,price/2),_),"
+          r"R=blocked),R==blocked,\+current_table(price(open,_),_)", closed_late)
+    check(r"findall(N-D,call_delays(price(N),D),[4-true]),"
+          r"abolish_all_tables,findall(N-D,call_delays(rev(N),D),[4-true])",
+          ":- use_module(library(wfs)). :- table price(lattice(low/3)),rev(lattice(low/3)). "
+          "price(4). price(2):-tnot(price(_)). rev(2):-tnot(rev(_)). rev(4). "
+          "low(A,B,C):-C is min(A,B).")
+    # Direct feedback of a selected minimum cannot create a new contribution.
+    # A different result variable has no such guarantee.
+    check(r"findall(V-D,(cost(V),answer_residual(cost(V),D)),L),"
+          r"L==[4-tnot(maybe),2-maybe],\+tnot(cost(_))",
+          ":- use_module(library(wfs)). :- table cost(lattice(join/3)), maybe/0. "
+          "cost(4). cost(2):-maybe. "
+          "cost(V):-cost(V). maybe:-tnot(maybe). join(A,B,C):-C is min(A,B).")
     check(r"catch(cost(_),error(permission_error(aggregate,conditional_answers,cost/1),_),"
           r"Result=blocked),Result==blocked,\+current_table(cost(_),_)",
           ":- table cost(lattice(join/3)), maybe/0. cost(4). cost(2):-maybe. "
-          "cost(V):-cost(V). maybe:-tnot(maybe). join(A,B,C):-C is min(A,B).")
+          "cost(X):-cost(Y),X is Y-1. maybe:-tnot(maybe). join(A,B,C):-C is min(A,B).")
+    # A fallback cannot treat an empty prefix of a recursive call as
+    # evidence of failure. Try both entry orders in a single session.
+    graph = ":- table win/1. move(a,b). move(b,a). move(b,d). "
+    for observer, rejection in [
+            ("(win(Y) *-> fail ; true)", "cut"),
+            ("(win(Y) -> fail ; true)", "cut"),
+            (r"\+ win(Y)", "cut"),
+            (r"\+ call(win(Y))", "cut"),
+            ("(once(win(Y)) -> fail ; true)", "cut"),
+            ("forall(win(Y),fail)", "cut"),
+            ("findall(ok,win(Y),[])", "collect"),
+            ("aggregate_all(count,win(Y),0)", "collect")]:
+        check("forall(member(X,[a,b,b,a]),"
+              "(catch(win(X),error(permission_error(" + rejection + ",incomplete_table,win/1),_),"
+              r"R=blocked), R==blocked, \+current_table(win(_),_)))",
+              ":- use_module(library(aggregate)). " + graph + "win(X):-move(X,Y)," + observer + ".")
+    check(r"\+win(a),win(b),abolish_all_tables,win(b),\+win(a)",
+          graph + "win(X):-move(X,Y),tnot(win(Y)).")
+    check(r"catch(setup_call_cleanup(true,win(b),assertz(closed)),"
+          r"error(permission_error(cut,incomplete_table,win/1),_),R=blocked),"
+          r"R==blocked,findall(x,closed,[x]),\+current_table(win(_),_)",
+          graph + r":- dynamic closed/0. win(X):-move(X,Y),\+ other(Y). other(Y):-win(Y).")
+    check(r"catch(p(_),error(permission_error(cut,incomplete_table,p/1),_),R=blocked),"
+          r"R==blocked,\+current_table(p(_),_)",
+          ":- table p/1. p(N):-p(M),garbage_collect,M<3,!,N is M+1. p(0).")
+    # A later local commit stays inside its own delimiter. A cut on
+    # an unreachable path never fires. A completed child can be tested.
+    check(r"findall(X,p(X),[0,1,2,3]),dead,force,findall(Y,ok(Y),[1,2])",
+          ":- table p/1,dead/0,force/0,ok/1,child/1. "
+          "p(0). p(N):-p(M),call(!),((!,M<3)->N is M+1;fail). "
+          "dead:-dead,fail,!. dead. force:-once(force). force. "
+          "child(2). ok(N):-between(1,3,N),(child(N)*->true;N=1).")
     # The clauses of a table run again for a new answer, also where the call
     # holds a cyclic term.
     check(r"X=f(X),findall(N-Y,walk(X,N,Y),L),msort(L,[1-A,2-B,3-C]),"

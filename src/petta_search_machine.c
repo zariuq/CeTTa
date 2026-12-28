@@ -1384,18 +1384,25 @@ typedef struct {
     SymbolId head;
     CettaExprLen supplied;
     PeTTaNamedArity arity;
-    bool occupied;
 } PettaNamedAritySourceCacheEntry;
 
 #define PETTA_NAMED_ARITY_SOURCE_CACHE_CAP 256u
 
-/* Detached arity summaries depend on one program revision. Synchronous
- * nested machines may share this derived storage while retaining independent
- * logical bindings, goals and occurrence state. */
 typedef struct {
     PettaNamedAritySourceCacheEntry entries[PETTA_NAMED_ARITY_SOURCE_CACHE_CAP];
+    /* A new observation invalidates every slot without reading or
+     * initializing any of the old payloads. */
+    bool occupied[PETTA_NAMED_ARITY_SOURCE_CACHE_CAP];
+} PettaNamedAritySourceBank;
+
+/* A single application often observes just one key. Keep it with the
+ * root and expand only on a second distinct key at the same revision.
+ * Synchronous nested machines borrow the same detached summaries. */
+typedef struct {
+    PettaNamedAritySourceCacheEntry first;
+    PettaNamedAritySourceBank *bank;
     SpaceTheoryToken program;
-    bool current;
+    bool current, occupied;
 } PettaNamedAritySourceCache;
 
 #define PETTA_ACTIVATION_FRAME_CACHE_CAP 8u
@@ -1605,10 +1612,8 @@ struct PettaMachineImpl {
     size_t activation_admission_cap;
     PettaMachineAuthorityToken activation_admission_authority;
     bool activation_admission_current;
-    /* The root owns the optional allocation. Children borrow its slot, so
-     * the first demand anywhere in the synchronous tree allocates it once. */
-    PettaNamedAritySourceCache *owned_named_arity_source;
-    PettaNamedAritySourceCache **named_arity_source;
+    PettaNamedAritySourceCache owned_named_arity_source;
+    PettaNamedAritySourceCache *named_arity_source;
     bool named_arity_source_enabled;
     Atom *query;
     Atom *answer_variable;
@@ -2453,7 +2458,7 @@ static bool petta_machine_init_internal(
     bool borrow_query, bool retained_context,
     PettaTableShared *table_shared,
     PettaMatchDecisionRepository *match_decision_repository,
-    PettaNamedAritySourceCache **named_arity_source,
+    PettaNamedAritySourceCache *named_arity_source,
     bool owns_table_shared, bool borrowed_root_table,
     bool bypass_root_table,
     size_t table_generator);
@@ -18676,91 +18681,83 @@ static bool petta_machine_type_joint_narrow(
     return petta_machine_unify(machine, chains_out, narrowed);
 }
 
+static size_t petta_named_arity_slot(SymbolId head, CettaExprLen nargs) {
+    uint64_t mixed = (uint64_t)head * UINT64_C(0x9e3779b97f4a7c15);
+    mixed ^= (uint64_t)nargs + UINT64_C(0x517cc1b727220a95) +
+        (mixed << 6u) + (mixed >> 2u);
+    return (size_t)(mixed ^ (mixed >> 32u)) &
+        (PETTA_NAMED_ARITY_SOURCE_CACHE_CAP - 1u);
+}
+
+static bool petta_named_arity_matches(
+    const PettaNamedAritySourceCacheEntry *entry, SymbolId head, CettaExprLen nargs) {
+    return entry->head == head && entry->supplied == nargs;
+}
+
 static PeTTaNamedArity petta_machine_source_named_arity(
     PettaMachineImpl *machine, Atom *head_atom,
     CettaExprLen nargs) {
     if (!machine)
         return (PeTTaNamedArity){0};
-    /* The arity summary is a detached value, but deriving it traverses the
-     * live equation and type indexes.  Observe one coherent physical state;
-     * later calls may see later authored mutations exactly as before. */
+    /* Observe one coherent physical state while deriving the summary.
+     * Extension arities and document signatures are checked separately. */
     CETTA_SCOPED_SPACE_OBSERVE(named_arity_observation, machine->space);
-    PeTTaNamedArity result = {0};
-    bool source_cached = false;
-    if (head_atom && head_atom->kind == ATOM_SYMBOL &&
-        machine->named_arity_source_enabled) {
-        PettaNamedAritySourceCache *cache = *machine->named_arity_source;
-        if (!cache) {
-            cache = cetta_malloc(sizeof(*cache));
-            if (!cache) return (PeTTaNamedArity){0};
-            cache->current = false;
-            *machine->named_arity_source = cache;
-        }
-        SpaceTheoryToken program = space_theory_token(machine->space);
-        if (!cache->current ||
-            !space_theory_token_eq(cache->program, program)) {
-            memset(cache->entries, 0, sizeof(cache->entries));
-            cache->program = program;
-            cache->current = true;
-        }
-        uint64_t mixed = (uint64_t)head_atom->sym_id *
-            UINT64_C(0x9e3779b97f4a7c15);
-        mixed ^= (uint64_t)nargs + UINT64_C(0x517cc1b727220a95) +
-            (mixed << 6u) + (mixed >> 2u);
-        size_t slot = (size_t)(mixed ^ (mixed >> 32u)) &
-            (PETTA_NAMED_ARITY_SOURCE_CACHE_CAP - 1u);
-        /* Two-way set: a second hot (head, arity) pair landing on the same
-         * slot must not evict the first on every alternate call. */
-        size_t alternate = (slot + 1u) &
-            (PETTA_NAMED_ARITY_SOURCE_CACHE_CAP - 1u);
-        PettaNamedAritySourceCacheEntry *entry =
-            &cache->entries[slot];
-        PettaNamedAritySourceCacheEntry *second =
-            &cache->entries[alternate];
-        if (!(entry->occupied &&
-              entry->head == head_atom->sym_id &&
-              entry->supplied == nargs) &&
-            second->occupied &&
-            second->head == head_atom->sym_id &&
-            second->supplied == nargs) {
-            entry = second;
-        } else if (entry->occupied &&
-                   !(entry->head == head_atom->sym_id &&
-                     entry->supplied == nargs) &&
-                   !second->occupied) {
-            entry = second;
-        }
-        if (entry->occupied &&
-            entry->head == head_atom->sym_id &&
-            entry->supplied == nargs &&
-            space_theory_token_eq(
-                cache->program, program)) {
-            result = entry->arity;
-            source_cached = true;
-            cetta_runtime_stats_inc(
-                CETTA_RUNTIME_COUNTER_PETTA_NAMED_ARITY_SOURCE_CACHE_HIT);
-        } else {
-            cetta_runtime_stats_inc(
-                CETTA_RUNTIME_COUNTER_PETTA_NAMED_ARITY_SOURCE_CACHE_MISS);
-            result = petta_semantics_named_arity(
-                machine->space, &machine->heap, head_atom, nargs);
-            SpaceTheoryToken confirmed =
-                space_theory_token(machine->space);
-            if (space_theory_token_eq(program, confirmed)) {
-                *entry = (PettaNamedAritySourceCacheEntry){
-                    .head = head_atom->sym_id,
-                    .supplied = nargs,
-                    .arity = result,
-                    .occupied = true,
-                };
-                source_cached = true;
-            }
-        }
-    }
-    if (!source_cached) {
-        result = petta_semantics_named_arity(
+    if (!head_atom || head_atom->kind != ATOM_SYMBOL ||
+        !machine->named_arity_source_enabled)
+        return petta_semantics_named_arity(
             machine->space, &machine->heap, head_atom, nargs);
+
+    PettaNamedAritySourceCache *cache = machine->named_arity_source;
+    SpaceTheoryToken program = space_theory_token(machine->space);
+    if (!cache->current || !space_theory_token_eq(cache->program, program)) {
+        cache->occupied = false;
+        if (cache->bank)
+            memset(cache->bank->occupied, 0, sizeof(cache->bank->occupied));
+        cache->program = program;
+        cache->current = true;
     }
+    SymbolId head = head_atom->sym_id;
+    PettaNamedAritySourceCacheEntry *entry = &cache->first;
+    bool *occupied = &cache->occupied;
+    if (!cache->bank && *occupied && !petta_named_arity_matches(entry, head, nargs)) {
+        PettaNamedAritySourceBank *bank = cetta_malloc(sizeof(*bank));
+        if (!bank)
+            return petta_semantics_named_arity(
+                machine->space, &machine->heap, head_atom, nargs);
+        size_t first = petta_named_arity_slot(entry->head, entry->supplied);
+        memset(bank->occupied, 0, sizeof(bank->occupied));
+        bank->entries[first] = *entry;
+        bank->occupied[first] = true;
+        cache->bank = bank;
+    }
+    if (cache->bank) {
+        PettaNamedAritySourceBank *bank = cache->bank;
+        size_t slot = petta_named_arity_slot(head, nargs);
+        size_t other = (slot + 1u) & (PETTA_NAMED_ARITY_SOURCE_CACHE_CAP - 1u);
+        /* Prefer either exact hit, then an empty slot, then the primary. */
+        if (!(bank->occupied[slot] &&
+              petta_named_arity_matches(&bank->entries[slot], head, nargs)) &&
+            (bank->occupied[other]
+                ? petta_named_arity_matches(&bank->entries[other], head, nargs)
+                : bank->occupied[slot]))
+            slot = other;
+        entry = &bank->entries[slot];
+        occupied = &bank->occupied[slot];
+    }
+    if (*occupied && petta_named_arity_matches(entry, head, nargs)) {
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PETTA_NAMED_ARITY_SOURCE_CACHE_HIT);
+        return entry->arity;
+    }
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PETTA_NAMED_ARITY_SOURCE_CACHE_MISS);
+    PeTTaNamedArity result = petta_semantics_named_arity(
+        machine->space, &machine->heap, head_atom, nargs);
+    if (!space_theory_token_eq(program, space_theory_token(machine->space)))
+        return petta_semantics_named_arity(
+            machine->space, &machine->heap, head_atom, nargs);
+    *entry = (PettaNamedAritySourceCacheEntry){
+        .head = head, .supplied = nargs, .arity = result,
+    };
+    *occupied = true;
     return result;
 }
 
@@ -18770,7 +18767,9 @@ static PeTTaNamedArity petta_machine_source_named_arity(
  * one observation. */
 static PeTTaNamedArity petta_machine_named_arity_given(
     PettaMachineImpl *machine, Atom *head_atom,
-    CettaExprLen nargs, PeTTaNamedArity extension) {
+    CettaExprLen nargs, PeTTaNamedArity extension, bool *uninstalled) {
+    if (uninstalled)
+        *uninstalled = false;
     PeTTaNamedArity result = petta_machine_source_named_arity(
         machine, head_atom, nargs);
     if (machine && head_atom && head_atom->kind == ATOM_SYMBOL) {
@@ -18794,6 +18793,20 @@ static PeTTaNamedArity petta_machine_named_arity_given(
             result.larger = result.larger || prelude.larger;
             result.smaller = result.smaller || prelude.smaller;
         }
+        /* Registration constrains a call's width. Only live definitions can
+         * implement it. A known width without one behaves like the original
+         * application on its operands' values (DIFF-10). For dispatch, an
+         * exact live width already settles both questions. */
+        if (machine->host.source_program && (!uninstalled || !result.exact)) {
+            PeTTaNamedArity declared = petta_program_source_arities(
+                machine->host.source_program, machine->space, head, nargs);
+            if (uninstalled)
+                *uninstalled = declared.exact;
+            result.known |= declared.known;
+            result.exact |= declared.exact;
+            result.larger |= declared.larger;
+            result.smaller |= declared.smaller;
+        }
     }
     return result;
 }
@@ -18807,7 +18820,7 @@ static PeTTaNamedArity petta_machine_named_arity(
               machine, head_atom->sym_id, nargs)
         : (PeTTaNamedArity){0};
     return petta_machine_named_arity_given(
-        machine, head_atom, nargs, extension);
+        machine, head_atom, nargs, extension, NULL);
 }
 
 static Atom *petta_machine_overapplication_error(
@@ -18993,6 +19006,7 @@ typedef enum {
     PETTA_PARTIAL_NO = 0,
     PETTA_PARTIAL_YES,
     PETTA_PARTIAL_OVERAPPLIED,
+    PETTA_PARTIAL_UNINSTALLED,
 } PettaPartialDecision;
 
 /* The boundary's arity of an application's head, which a partial decision
@@ -19039,8 +19053,11 @@ static PettaPartialDecision petta_machine_partial_decision_given(
      * can itself be callable, but only a separate application invokes it. */
     CETTA_SCOPED_SPACE_OBSERVE(partial_observation, machine->space);
     CettaExprLen nargs = expression->expr.len - 1u;
+    bool uninstalled;
     PeTTaNamedArity arity = petta_machine_named_arity_given(
-        machine, expression->expr.elems[0], nargs, boundary);
+        machine, expression->expr.elems[0], nargs, boundary, &uninstalled);
+    if (uninstalled)
+        return PETTA_PARTIAL_UNINSTALLED;
     if (!arity.known || arity.exact)
         return PETTA_PARTIAL_NO;
     if (arity.larger)
@@ -39187,7 +39204,8 @@ static bool petta_machine_apply_program_function(
             machine, goal, expression, expected, plan, failure);
     bool pushed = petta_push_evaluated_expression_planned(
         machine, expression, expected,
-        partial == PETTA_PARTIAL_OVERAPPLIED
+        partial == PETTA_PARTIAL_UNINSTALLED ? PETTA_GOAL_UNIFY
+        : partial == PETTA_PARTIAL_OVERAPPLIED
             ? PETTA_GOAL_OVERAPPLICATION_READY : PETTA_GOAL_PARTIAL_READY,
         1u, goal->barrier, plan);
     if (!pushed)
@@ -39866,6 +39884,8 @@ static bool petta_machine_try_staged_call(
     }
     PettaPartialDecision last =
         petta_machine_named_partial_decision(machine, call);
+    if (last == PETTA_PARTIAL_UNINSTALLED)
+        return false;
     /* An intrinsic operation the program also defines by equations answers
      * from both, each with its own demand (P-APP-1, P-APP-4): the written
      * partial head completed is its call written flat, which runs them
@@ -40052,6 +40072,8 @@ static bool petta_machine_evidence_completion(
         PettaPartialDecision last = call
             ? petta_machine_named_partial_decision(machine, call)
             : PETTA_PARTIAL_NO;
+        if (last == PETTA_PARTIAL_UNINSTALLED)
+            call = NULL;
         PettaTypeCall *calls = NULL;
         uint32_t count = 0u;
         bool hold_body = false;
@@ -40161,6 +40183,8 @@ static bool petta_machine_complete_partial_value(
         return false;
     PettaPartialDecision last =
         petta_machine_named_partial_decision(machine, call);
+    if (last == PETTA_PARTIAL_UNINSTALLED)
+        return false;
     PettaTypeCall *calls = NULL;
     uint32_t count = 0u;
     bool hold_body = false;
@@ -43322,6 +43346,7 @@ translated:
      * otherwise a valid partial such as `(=alpha 1)` reaches the host's
      * exact-arity check and is irreversibly converted into an error.
      */
+    bool uninstalled = false;
     {
         /* The boundary's arity of the head is read first; the partiality,
          * the declarations and the typed calls that decide an application's
@@ -43331,6 +43356,7 @@ translated:
         CETTA_SCOPED_SPACE_OBSERVE(partial_dispatch_observation, machine->space);
         PettaPartialDecision partial = petta_machine_partial_decision_given(
             machine, expression, extension);
+        uninstalled = partial == PETTA_PARTIAL_UNINSTALLED;
         if ((partial == PETTA_PARTIAL_OVERAPPLIED || partial == PETTA_PARTIAL_YES) &&
             machine->host.decline_declared_typed_calls &&
             space_head_declares_type(machine->space, head_id)) {
@@ -43563,7 +43589,7 @@ translated:
     }
 
     if (head_id != SYMBOL_ID_NONE &&
-        (petta_machine_has_equations(machine, head_id) ||
+        ((!uninstalled && petta_machine_has_equations(machine, head_id)) ||
          (machine->host.source_predicate && form == PETTA_FORM_NONE &&
           machine->host.source_predicate(machine->host.context, machine->space, head_id, nargs)))) {
         return petta_machine_call_equations(
@@ -43571,7 +43597,7 @@ translated:
     }
 
     /*
-     * No live equation owns the head, and no operation this session offers
+     * No live equation owns this head at this width, and no available operation
      * runs it: a source occurrence compiled while its head was registered
      * and reached after the final defining equation was removed, or a name
      * of an engine operation the profile does not offer (plain PeTTa's
@@ -47673,7 +47699,7 @@ static bool petta_machine_init_internal(
     bool borrow_query, bool retained_context,
     PettaTableShared *table_shared,
     PettaMatchDecisionRepository *match_decision_repository,
-    PettaNamedAritySourceCache **named_arity_source,
+    PettaNamedAritySourceCache *named_arity_source,
     bool owns_table_shared, bool borrowed_root_table,
     bool bypass_root_table,
     size_t table_generator) {
@@ -48374,7 +48400,7 @@ static void petta_machine_destroy_local(PettaMachineImpl *impl) {
         petta_match_decision_repository_clear(
             &impl->owned_match_decision_repository);
     }
-    free(impl->owned_named_arity_source);
+    free(impl->owned_named_arity_source.bank);
     petta_result_templates_free(impl->result_templates);
     free(impl->equation_callability);
     free(impl->activation_admission);

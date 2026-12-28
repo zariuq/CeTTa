@@ -12,7 +12,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from petta_examples import corpus, observe
+from petta_examples import corpus, observe, with_corpus
 
 
 def application_arguments(base):
@@ -136,18 +136,7 @@ def main():
                         help="Wait N times as long as the manifest says.")
     parser.add_argument("--upstream", action="store_true",
                         help="Run the original test.sh suites and examples without invoking SWI.")
-    parser.add_argument("--committed", action="store_true",
-                        help="Read the manifest revision with git archive, excluding local edits.")
-    args = parser.parse_args()
-    revision = corpus.parse_base(corpus.load_manifest(corpus.DEFAULT_MANIFEST)["base"])[1]
-    if not args.committed and corpus.git_head(args.petta_dir)[1] != revision:
-        raise SystemExit(f"expected PeTTa at {revision}")
-    args.out.mkdir(parents=True, exist_ok=True)
-    if args.committed:
-        from petta_chainer_compat import archive_tree
-        with tempfile.TemporaryDirectory(dir=args.out) as path:
-            return check_programs(args, archive_tree(args.petta_dir, revision, Path(path) / "base"))
-    return check_programs(args, args.petta_dir)
+    return with_corpus(parser, check_programs)
 
 
 def check_programs(args, base):

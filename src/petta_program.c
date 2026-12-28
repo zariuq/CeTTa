@@ -367,6 +367,11 @@ typedef struct {
 } PettaProgramTypeFamily;
 
 typedef struct {
+    CettaExprLen arity;
+    uint32_t next;
+} PettaSourceSignature;
+
+typedef struct {
     const Space *space;
     uint64_t instance_id;
     uint64_t synchronized_revision;
@@ -396,9 +401,12 @@ typedef struct {
     SymbolId *pending_heads;
     size_t pending_head_len;
     size_t pending_head_cap;
-    /* A source signature survives removal of the last equation.
-     * By itself it supplies neither a proof nor a partial application. */
-    CettaU64Index signatures;
+    /* A document registers all its input arities before its first directive.
+     * Each head indexes a list of distinct widths, independent of the live
+     * equation catalog. An entry grants no authority to run an equation. */
+    CettaGsltU32IndexV1 signature_heads;
+    PettaSourceSignature *signatures;
+    size_t signature_len, signature_cap;
     /* One observation per declared signature, shared by all its inputs. */
     CettaU64Index table_signatures;
     struct PettaTableBasis *table_bases;
@@ -1547,6 +1555,31 @@ static bool petta_program_space_pending(
 static bool petta_program_space_declare_pending(
         PettaProgramSpace *entry, SymbolId head);
 
+static bool petta_program_register_signature(
+        PettaProgramSpace *entry, SymbolId head, CettaExprLen arity) {
+    uint32_t first;
+    bool found = cetta_gslt_u32_index_find_v1(&entry->signature_heads, head, &first);
+    if (found) {
+        for (uint32_t i = first; i != UINT32_MAX; i = entry->signatures[i].next)
+            if (entry->signatures[i].arity == arity)
+                return true;
+    }
+    if (entry->signature_len >= UINT32_MAX || !petta_program_reserve(
+            (void **)&entry->signatures, &entry->signature_cap,
+            entry->signature_len + 1u, sizeof(*entry->signatures)))
+        return false;
+    uint32_t i = (uint32_t)entry->signature_len;
+    if (!found && cetta_gslt_u32_index_insert_unique_v1(
+            &entry->signature_heads, head, i) != CETTA_GSLT_U32_INDEX_INSERTED_V1)
+        return false;
+    entry->signatures[i] = (PettaSourceSignature){
+        arity, found ? entry->signatures[first].next : UINT32_MAX};
+    if (found)
+        entry->signatures[first].next = i;
+    entry->signature_len++;
+    return true;
+}
+
 bool petta_program_predeclare_equation(
     PettaProgram *program, Space *space, Atom *atom) {
     CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
@@ -1566,28 +1599,58 @@ bool petta_program_predeclare_equation(
     if (head == SYMBOL_ID_NONE)
         return true;
     PettaProgramSpace *entry = petta_program_ensure_space(program, space);
-    if (entry && lhs && lhs->kind == ATOM_EXPR && lhs->expr.len && lhs->expr.len <= UINT32_MAX) {
-        uint64_t signature = ((uint64_t)lhs->expr.len << 32) | head;
-        CettaGsltU32IndexInsertResultV1 status =
-            cetta_u64_index_insert(&entry->signatures, signature, 0);
-        if (status != CETTA_GSLT_U32_INDEX_INSERTED_V1 &&
-            status != CETTA_GSLT_U32_INDEX_DUPLICATE_V1)
-            return false;
-    }
+    if (entry && lhs && lhs->kind == ATOM_EXPR && lhs->expr.len &&
+        !petta_program_register_signature(entry, head, lhs->expr.len - 1u))
+        return false;
     return entry && petta_program_space_declare_pending(entry, head) &&
            petta_callability_insert_named(
                &program->predeclared_callability, head);
 }
 
+static PeTTaNamedArity source_arities(
+        PettaProgram *program, Space *space, SymbolId head, CettaExprLen supplied,
+        bool check_live) {
+    PeTTaNamedArity result = {0};
+    if (!program || !space || head == SYMBOL_ID_NONE)
+        return result;
+    CETTA_SCOPED_SPACE_OBSERVE(signature_space, space);
+    PETTA_PROGRAM_SECTION(program);
+    PettaProgramSpace *entry = petta_program_find_space(program, space_theory_source(space));
+    uint32_t i;
+    if (entry && cetta_gslt_u32_index_find_v1(&entry->signature_heads, head, &i)) {
+        /* A new definition with no width in common with the document
+         * replaces its interface (P-DEF-4). The old unary signature must
+         * not stop a partial call of its binary replacement. With no
+         * equation yet, or with a live overload, keep the document's
+         * signatures for the widths waiting for a body. */
+        bool applicable = !check_live;
+        result.known = true;
+        for (; i != UINT32_MAX; i = entry->signatures[i].next) {
+            CettaExprLen arity = entry->signatures[i].arity;
+            if (!applicable) {
+                CettaExprLen minimum, maximum;
+                bool exact;
+                applicable = !space_equation_head_arity_bounds(
+                    space, head, &minimum, &maximum, &exact, arity) || exact;
+            }
+            result.exact |= arity == supplied;
+            result.larger |= arity > supplied;
+            result.smaller |= arity < supplied;
+        }
+        if (!applicable)
+            return (PeTTaNamedArity){0};
+    }
+    return result;
+}
+
+PeTTaNamedArity petta_program_source_arities(
+        PettaProgram *program, Space *space, SymbolId head, CettaExprLen supplied) {
+    return source_arities(program, space, head, supplied, true);
+}
+
 bool petta_program_source_arity(PettaProgram *program, Space *space, SymbolId head,
                                 CettaExprLen arity) {
-    if (!program || !space || !head || arity >= UINT32_MAX)
-        return false;
-    PETTA_PROGRAM_SECTION(program);
-    PettaProgramSpace *entry = petta_program_find_space(program, space);
-    uint32_t ignored;
-    return entry && cetta_u64_index_find(&entry->signatures,
-        ((uint64_t)(arity + 1) << 32) | head, &ignored);
+    return source_arities(program, space, head, arity, false).exact;
 }
 
 bool petta_program_function_registered(
@@ -4892,7 +4955,10 @@ static void petta_program_space_settle_pending(
 }
 
 static void petta_program_space_free_pending(PettaProgramSpace *entry) {
-    cetta_u64_index_free(&entry->signatures);
+    cetta_gslt_u32_index_free_v1(&entry->signature_heads);
+    free(entry->signatures);
+    entry->signatures = NULL;
+    entry->signature_len = entry->signature_cap = 0u;
     cetta_u64_index_free(&entry->table_signatures);
     free(entry->table_bases);
     free(entry->pending_heads);

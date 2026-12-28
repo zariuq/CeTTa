@@ -1,12 +1,12 @@
 % What library(sandbox) says of goals. The library looks into the clauses of the
 % predicates that a goal calls; what it cannot look into it has to know.
-% There are laws only where the library is installed.
 :- use_module(laws).
 :- dynamic law/3.
 :- discontiguous law/3.
 
-:- if(exists_source(library(sandbox))).
 :- use_module(library(sandbox)).
+:- use_module(library(lists)).
+:- use_module(library(apply)).
 :- use_module(library(aggregate)).
 :- use_module(library(debug)).
 :- use_module(library(error)).
@@ -89,6 +89,22 @@ law(all(refused, [predicate_property(_:p(_), _), predicate_property(system:p(_),
 % nothing else became safe
 law(all(refused, [shell(ls), shell(ls, _), open(f, read, _), halt, assertz(system:a), b_setval(a, 1), nb_setval(a, 1), delete_file(f),
                   getenv(a, _), consult(f), tmp_file(a, _), b_setval('$handlers_of_signals', [])]), -, [-]).
-:- endif.
+
+% Inspection leaves the original goal unbound. Checked calls retain all
+% solutions in order, even when two of them have the same value.
+choose(G) :- call(G).
+even(0).
+even(N) :- N>0,M is N-1,odd(M).
+odd(N) :- N>0,M is N-1,even(M).
+double(X,Y) :- Y is X+X.
+law((safe_goal(even(X)),var(X)),x,[x]).
+law(safe_call(even(6)),x,[x]).
+law(safe_call(odd(6)),x,[]).
+law(safe_call(member(X,[2,4,2])),X,[2,4,2]).
+law(safe_call(maplist(double,[1,3],Ys)),Ys,[[2,6]]).
+law(safe_call(choose(choose(p(2)))),x,[x]).
+law(verdict(choose(_),V),V,[unknown]).
+law(verdict(call(once,true),V),V,[unknown]).
+law(safe_call(once(member(X,[2,4,2]))),X,[2]).
 
 :- initialization(( check_laws(sandboxed_goals), halt )).

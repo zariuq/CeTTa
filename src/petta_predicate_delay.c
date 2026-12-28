@@ -335,9 +335,60 @@ static bool integer_value(const Atom *x) {
            (x->ground.gkind == GV_INT || x->ground.gkind == GV_BIGINT);
 }
 
-/* The native provider's finite-domain attribute is an ordered list of
- * disjoint integer intervals. Read endpoints without enumerating values
- * or replaying a module hook during speculative matching. */
+/* Indicate which side of an inclusive interval contains the value.
+ * A comparison that cannot be justified leaves the test open. */
+static int interval_side(Atom *value, Atom *a, Atom *b) {
+    int left = -1, right = 1;
+    if ((!atom_is_symbol(a, "inf") &&
+         (!integer_value(a) || !petta_semantics_term_compare(a, value, &left))) ||
+        (!atom_is_symbol(b, "sup") &&
+         (!integer_value(b) || !petta_semantics_term_compare(b, value, &right))))
+        return 2;
+    return left > 0 ? -1 : right < 0 ? 1 : 0;
+}
+
+/* A foreign domain arrives as an integer, an inclusive interval or a
+ * union. Walk the union without expanding any range, including unbounded
+ * ones. Unrecognized syntax cannot authorize a speculative write. */
+static int permits_range(Atom *value, Atom *domain) {
+    PettaLibplItems pending = {0};
+    int result = 0;
+    for (;;) {
+        Atom *range = body_of(domain);
+        int side;
+        if (integer_value(range)) {
+            side = interval_side(value, range, range);
+        } else if (range->kind == ATOM_EXPR && range->expr.len == 3 &&
+                   atom_is_symbol(range->expr.elems[0], "..")) {
+            side = interval_side(value, range->expr.elems[1], range->expr.elems[2]);
+        } else if (range->kind == ATOM_EXPR && range->expr.len == 3 &&
+                   atom_is_symbol(range->expr.elems[0], "\\/")) {
+            if (!petta_libpl_add(&pending, range->expr.elems[2])) {
+                result = -1;
+                break;
+            }
+            domain = range->expr.elems[1];
+            continue;
+        } else {
+            result = 2;
+            break;
+        }
+        if (side == 2) {
+            result = 2;
+            break;
+        }
+        if (!side)
+            result = 1;
+        if (!pending.len)
+            break;
+        domain = pending.items[--pending.len];
+    }
+    free(pending.items);
+    return result;
+}
+
+/* The native provider retains an ordered list of disjoint intervals.
+ * Both representations admit the same pure membership test. */
 static int permits_integer(Atom *value, Atom *domain) {
     if (value->kind == ATOM_VAR)
         return 2;
@@ -346,7 +397,7 @@ static int permits_integer(Atom *value, Atom *domain) {
     Atom *const *items;
     CettaExprLen count;
     if (!atom_sequence_view(domain, &items, &count))
-        return 2;
+        return permits_range(value, domain);
     CettaExprIndex lo = 0, hi = count;
     while (lo < hi) {
         CettaExprIndex mid = lo + (hi - lo) / 2;
@@ -354,16 +405,12 @@ static int permits_integer(Atom *value, Atom *domain) {
         if (range->kind != ATOM_EXPR || range->expr.len != 3 ||
             !atom_is_symbol(range->expr.elems[0], "-"))
             return 2;
-        Atom *a = range->expr.elems[1], *b = range->expr.elems[2];
-        int left = -1, right = 1;
-        if ((!atom_is_symbol(a, "inf") &&
-             (!integer_value(a) || !petta_semantics_term_compare(a, value, &left))) ||
-            (!atom_is_symbol(b, "sup") &&
-             (!integer_value(b) || !petta_semantics_term_compare(b, value, &right))))
+        int side = interval_side(value, range->expr.elems[1], range->expr.elems[2]);
+        if (side == 2)
             return 2;
-        if (left > 0)
+        if (side < 0)
             hi = mid;
-        else if (right < 0)
+        else if (side > 0)
             lo = mid + 1;
         else
             return 1;
@@ -435,6 +482,8 @@ int petta_libpl_delay_refine(Arena *arena, BindingsBuilder *builder, Atom *check
                 }
             } else {
                 int test = pure_test(goal);
+                if (test < 0)
+                    return -1;
                 if (test == 0)
                     return 0;
                 if (test == 1)

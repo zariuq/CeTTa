@@ -15,7 +15,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import petta_corpus_manifest as corpus
-from petta_examples import observe, outcome
+from petta_examples import observe, outcome, with_corpus
 
 
 # Git counts the files that it writes only when that takes a while.
@@ -46,14 +46,14 @@ def classify(name, reference, candidate, same_stdout, verdict):
     return "FAIL"
 
 
-def compare_native(native, base, work, name, entry, check, reference, start, end):
+def compare_native(native, clone_root, work, name, entry, check, reference, start, end):
     path = corpus.golden_file(corpus.DEFAULT_GOLDEN_DIR, name)
     golden = path.read_text() if path.is_file() else None
     before = time.time()
     candidate = corpus.run_example(
         "cetta", native, work / "native", name, entry["timeout"],
         fixture=corpus.CONTROLLED_CASES.get(name), overlay=check.overlays.get(name),
-        scratch=work, clone_root=base, expected_prefix=golden,
+        scratch=work, clone_root=clone_root, expected_prefix=golden,
         arguments=("--profile", "extended"))
     after = time.time()
     left = observe(name, reference, start, end)
@@ -349,19 +349,18 @@ def main():
     parser.add_argument("--petta-dir", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--native", type=Path, help="Compare the SWI-free PeTTa evaluator")
-    args = parser.parse_args()
-    base, out = args.petta_dir.resolve(), args.out.resolve()
+    return with_corpus(parser, check_coverage)
+
+
+def check_coverage(args, base):
+    out = args.out
     check = corpus.check_corpus(base, corpus.DEFAULT_MANIFEST, corpus.DEFAULT_OVERLAY_DIR,
                                 corpus.DEFAULT_GOLDEN_DIR, True)
-    revision = corpus.parse_base(check.manifest["base"])[1]
-    if corpus.git_head(base)[1] != revision:
-        raise SystemExit(f"expected PeTTa at {revision}")
     if check.problems or check.entry_problems:
         raise SystemExit(str(check.problems or check.entry_problems))
     swipl = shutil.which("swipl")
     if not swipl:
         raise SystemExit("use the patched SWI-PeTTa reference installation")
-    out.mkdir(parents=True, exist_ok=True)
     sites = defaultdict(set)
     exits = Counter()
     failures = []
@@ -400,7 +399,7 @@ exec "$PETTA_REFERENCE_SWIPL" -g 'getenv(petta_probe,File),use_module(File,[]),p
             start = time.time()
             run = corpus.run_example(
                 "swi", None, root, name, entry["timeout"], fixture=fixture,
-                overlay=check.overlays.get(name), scratch=work, clone_root=base,
+                overlay=check.overlays.get(name), scratch=work, clone_root=args.petta_dir,
                 environment=env)
             end = time.time()
             corpus.write_run_outputs(out, name, run)
@@ -415,7 +414,7 @@ exec "$PETTA_REFERENCE_SWIPL" -g 'getenv(petta_probe,File),use_module(File,[]),p
                     continue
             if args.native:
                 candidate, result = compare_native(
-                    args.native, base, work, name, entry, check, run, start, end)
+                    args.native, args.petta_dir, work, name, entry, check, run, start, end)
                 corpus.write_run_outputs(out / "native", name, candidate)
                 compared[name] = result
                 if result["status"] == "FAIL":

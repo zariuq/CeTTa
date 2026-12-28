@@ -1,7 +1,7 @@
 :- module(system_terms, [
     sort/4, numbervars/1, numbervars/4, var_number/2, is_most_general_term/1, functor/4,
     term_variables/3, nonground/2,
-    (?=)/2, size_abstract_term/3, variant_sha1/2, blob/2, '$skip_list'/3,
+    (?=)/2, size_abstract_term/3, variant_sha1/2, blob/2, current_blob/2, '$skip_list'/3,
     current_atom/1, '$open_length'/3, '$memberchk'/2
 ]).
 :- autoload(library(error)).
@@ -183,6 +183,21 @@ variant_text(Term, Text) :-
 /* What kind of constant without a syntax of its own this is, or the text of
  * an atom. */
 blob(Term, Type) :- nonvar(Term), blob_type(Term, Found), Type = Found.
+
+% A held handle still identifies its type after closing it. Enumeration
+% uses the session's directories. An alias in a directory is a text atom.
+current_blob(Term, Type) :- nonvar(Term), !, blob(Term, Type).
+current_blob(Term, Type) :-
+    ( var(Type) -> true ; must_be(atom, Type) ),
+    current_handle(Type, Term).
+
+current_handle(text, Name) :- current_atom(Name).
+current_handle(reserved_symbol, []).
+current_handle(thread, T) :- thread_property(T, id(_)), '$task_handle'(T).
+current_handle(message_queue, Q) :- message_queue_property(Q, size(_)), '$queue_handle'(Q).
+current_handle(mutex, M) :- mutex_property(M, status(_)), '$mutex_handle'(M).
+current_handle(stream, S) :- stream_property(S, mode(_)), '$stream_handle'(S).
+
 blob_type([], reserved_symbol) :- !.
 blob_type(Atom, text) :- atom(Atom), !.
 blob_type(Handle, stream) :- '$stream_handle'(Handle), !.

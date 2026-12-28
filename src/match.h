@@ -1008,6 +1008,7 @@ bool      bindings_builder_visit_records(
               void *context);
 /* What the records in use take. */
 size_t    bindings_builder_records_bytes(const BindingsBuilder *bb);
+size_t    bindings_builder_records_capacity_bytes(const BindingsBuilder *bb);
 /* Begin/end one non-nested region whose intermediate physical states are not
  * observed.  Begin captures the exact entrance mark.  End either publishes
  * the final state or restores that mark before the region becomes observable;

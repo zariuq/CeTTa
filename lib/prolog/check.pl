@@ -12,6 +12,7 @@
 :- autoload(library(predicate_options), [check_predicate_options/0]).
 :- autoload(library(prolog_clause), [clause_info/4, clause_name/2, predicate_name/2]).
 :- autoload(library(prolog_codewalk), [prolog_program_clause/2, prolog_walk_code/1]).
+:- use_module(library(prolog_format), []).
 :- multifile checker/2, string_predicate/1, trivial_fail_goal/1, valid_string_goal/1,
              prolog:message//1.
 :- dynamic checker/2, noted/2.
@@ -125,7 +126,7 @@ formats(Goal, _) :- once(format_error(Goal, _)).
 
 format_error(Goal, Error) :-
     format_call(Goal, Format, Arguments), nonvar(Format), text_codes(Format, Codes),
-    catch(needed(Codes, 0, Needed), format_error(Reason), true),
+    catch(prolog_format:argument_count(Codes, Needed), format_error(Reason), true),
     (   nonvar(Reason) -> Error = format_template(Reason)
     ;   var(Arguments) -> fail
     ;   is_list(Arguments)
@@ -141,35 +142,6 @@ format_call(Module:format(_, Format, Arguments), Format, Arguments) :-
 format_call(Module:debug(_, Format, Arguments), Format, Arguments) :-
     home(Module:debug(_, _, _), prolog_debug:_).
 text_codes(Text, Codes) :- catch(text_to_string(Text, String), _, fail), string_codes(String, Codes).
-
-/* needed(+Codes, +Before, -Needed): the number of arguments that the directives take. */
-needed([], Needed, Needed).
-needed([Code|Codes], Needed0, Needed) :-
-    (   Code =\= 0'~ -> needed(Codes, Needed0, Needed)
-    ;   column(Codes, Codes1, Needed0, Needed1), ( Codes1 = [0':|Codes2] -> true ; Codes2 = Codes1 ),
-        (   Codes2 = [Letter|Codes3] -> true
-        ;   throw(format_error(format('truncated format specification')))
-        ),
-        char_code(Directive, Letter),
-        (   takes(Directive, Number) -> true
-        ;   current_format_predicate(Directive, _) -> Number = 1
-        ;   throw(format_error(existence_error(format_character, Directive)))
-        ),
-        Needed2 is Needed1+Number, needed(Codes3, Needed2, Needed)
-    ).
-column([0'*|Codes], Codes, Needed0, Needed) :- !, Needed is Needed0+1.
-column([0'`, _|Codes], Codes, Needed, Needed) :- !.
-column([Code|Codes0], Codes, Needed0, Needed) :-
-    code_type(Code, digit), !, column_digits(Codes0, Codes), Needed = Needed0.
-column(Codes, Codes, Needed, Needed).
-column_digits([Code|Codes0], Codes) :- code_type(Code, digit), !, column_digits(Codes0, Codes).
-column_digits(Codes, Codes).
-takes(Directive, Number) :-
-    (   memberchk(Directive, [a, c, d, 'D', e, f, g, h, 'H', i, 'I', k, p, q, r, 'R', s, w, @,
-                              'E', 'F', 'G']) -> Number = 1
-    ;   memberchk(Directive, [~, n, 'N', t, '|', +]) -> Number = 0
-    ;   Directive == 'W', Number = 2
-    ).
 
 /* ----- What is declared ----- */
 

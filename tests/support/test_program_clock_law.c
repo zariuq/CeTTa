@@ -295,7 +295,7 @@ static void space_routes(void) {
     cetta_engine_t *engine = engine_for("petta", NULL);
     EmbeddingScope scope;
     assert(engine_enter(engine, &scope) == CETTA_OK);
-    Arena *arena = &engine->persistent;
+    Arena *arena = engine->persistent;
     Atom *equation = parse_one(arena, "(= (lc-space $x) v)");
     Atom *declaration = parse_one(arena, "(: lc-space (-> Atom Atom))");
     Atom *fact = parse_one(arena, "(lc-space-fact 1)");

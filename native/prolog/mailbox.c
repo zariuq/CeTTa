@@ -215,7 +215,7 @@ static void trace(Pl *p, bool cleanup) {
     for (Mailbox *q = p->mailboxes; q; q = q->next)
         roots(&c, q->reference, subscribed(q));
     for (PlTask *t = p->tasks; t; t = t->next)
-        roots(&c, t->reference, (t->thread && t->status == PL_PENDING) ||
+        roots(&c, t->reference, t->alias != SYMBOL_ID_NONE || (t->thread && t->status == PL_PENDING) ||
                                 t->busy || t->waiters.count || subscribed(t->mailbox) ||
                                 (!cleanup && pl_job_cleanup(t->job)));
     c.tracing = true;

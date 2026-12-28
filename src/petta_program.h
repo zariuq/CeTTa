@@ -574,7 +574,11 @@ bool petta_program_pattern_keeps_form(SymbolId head);
  */
 bool petta_program_predeclare_equation(
     PettaProgram *program, Space *space, Atom *atom);
+/* Original membership for rows in the predicate store, and the effective
+ * document widths for dispatch in the presence of live replacements. */
 bool petta_program_source_arity(PettaProgram *, Space *, SymbolId, CettaExprLen);
+PeTTaNamedArity petta_program_source_arities(
+    PettaProgram *, Space *, SymbolId, CettaExprLen);
 
 /*
  * SWI-PeTTa's fun/1 for `head` beyond its builtins, in `space` (the

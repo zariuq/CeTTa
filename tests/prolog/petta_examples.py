@@ -128,20 +128,39 @@ replace_capture(Input,Result) :- re_replace('(a)(b)',"$2$1",Input,Result).
             raise ValueError(f"{binary.name} regex replacement gave {result.stdout!r}")
 
 
+def with_corpus(parser, run):
+    """Keep local edits out of every observation when a revision is requested."""
+    parser.add_argument("--committed", action="store_true",
+                        help="read the pinned revision with git archive, excluding local edits")
+    args = parser.parse_args()
+    revision = corpus.parse_base(corpus.load_manifest(corpus.DEFAULT_MANIFEST)["base"])[1]
+    args.petta_dir = args.petta_dir.resolve()
+    args.out = args.out.resolve()
+    args.out.mkdir(parents=True, exist_ok=True)
+    if args.committed:
+        from petta_chainer_compat import archive_tree
+        with tempfile.TemporaryDirectory(dir=args.out) as path:
+            # The controlled git-import fixture needs a local repository to
+            # clone. Only its mock build uses that clone. All source, runner
+            # and library files under test come from the pinned archive.
+            return run(args, archive_tree(args.petta_dir, revision, Path(path) / "base"))
+    if corpus.git_head(args.petta_dir)[1] != revision:
+        raise SystemExit(f"expected PeTTa at {revision}")
+    return run(args, args.petta_dir)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("native", "foreign", "petta-dir", "out"):
         parser.add_argument("--" + arg, required=True, type=lambda s: Path(s).resolve())
-    args = parser.parse_args()
-    base = args.petta_dir
+    return with_corpus(parser, check_examples)
+
+
+def check_examples(args, base):
     check = corpus.check_corpus(base, corpus.DEFAULT_MANIFEST, corpus.DEFAULT_OVERLAY_DIR,
                                 corpus.DEFAULT_GOLDEN_DIR, True)
-    revision = corpus.parse_base(check.manifest["base"])[1]
-    if corpus.git_head(base)[1] != revision:
-        raise SystemExit(f"expected PeTTa at {revision}")
     if check.problems or check.entry_problems:
         raise SystemExit(str(check.problems or check.entry_problems))
-    args.out.mkdir(parents=True, exist_ok=True)
     os.environ["CETTA_PETTA_SEARCH_MACHINE"] = "1"
     inventory, counts = {}, Counter()
     with tempfile.TemporaryDirectory(dir=args.out) as temp:

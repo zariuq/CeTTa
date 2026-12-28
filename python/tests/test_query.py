@@ -3,11 +3,73 @@ import subprocess
 import sys
 import threading
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from cetta import CettaError, Engine, EvaluationError, Symbol
+from cetta import CettaError, ConditionalAnswer, Engine, EvaluationError, Symbol
 
 
 class QueryTests(unittest.TestCase):
+    def test_open_answer_keeps_the_caller_across_every_readout(self):
+        with Engine() as engine:
+            x = engine.variable("x")
+            source = engine.expression(Symbol("#<"), x, 4)
+            with engine.query(source) as stream:
+                streamed = stream.all().one()
+            rows = [streamed, engine.eval(source).one(), engine.call("#<", x, 4).one()]
+            with engine.query_call("#<", x, 4) as stream:
+                rows.append(stream.step(1000).answers.one())
+            for row in rows:
+                self.assertTrue(row.conditional)
+                self.assertEqual(row.bindings[x], row.delayed.children[0].children[0])
+                with self.assertRaises(TypeError):
+                    row.as_bool()
+                with self.assertRaises(TypeError):
+                    bool(row)
+                with self.assertRaises(TypeError):
+                    engine.call("id", row)
+        gc.collect()
+        for row in rows:
+            converted = row.to_python()
+            self.assertIsInstance(converted, ConditionalAnswer)
+            self.assertEqual(converted.value, Symbol("true"))
+            self.assertEqual(converted.bindings["x"], converted.delayed.children[0].children[0])
+            with self.assertRaises(TypeError):
+                bool(converted)
+
+    def test_conditional_document_retains_the_original_effect_count(self):
+        with TemporaryDirectory() as work, Engine() as engine:
+            program = Path(work) / "posted.metta"
+            program.write_text("!(let* (($_ (add-atom &self tick)) ($_ (#< $x 3))) ok)\n")
+            answer = engine.load(program).one()
+            self.assertTrue(answer.conditional)
+            self.assertIn("ConditionalAnswer", str(answer))
+            for _ in range(3):
+                projected = answer.to_python()
+                self.assertEqual(projected.value, Symbol("ok"))
+                self.assertEqual(projected.bindings["x"], projected.delayed.children[0].children[0])
+            self.assertEqual(engine.eval("(match &self tick 1)").to_python(), [1])
+
+    def test_conditions_belong_to_occurrences_in_document_groups(self):
+        with Engine() as engine:
+            results = engine.run("! 7 !(superpose ((#< $x 4) true (#< $x 1))) ! 9")
+            self.assertEqual([len(g) for g in results.groups], [1, 3, 1])
+            self.assertEqual([r.conditional for r in results], [False, True, False, True, False])
+            first, plain, last = results.groups[1]
+            self.assertNotEqual(first, plain)
+            self.assertNotEqual(first, last)
+            self.assertTrue(plain.as_bool())
+            self.assertNotEqual(first.delayed, last.delayed)
+            self.assertEqual(first.bindings["x"], first.delayed.children[0].children[0])
+            bound = engine.eval("(let* (($_ (#< $x 4)) ($x 2)) ok)").one()
+            self.assertFalse(bound.conditional)
+            self.assertEqual(bound.to_python(), Symbol("ok"))
+            self.assertEqual(engine.eval("(let* (($_ (#< $x 4)) ($x 9)) ok)"), [])
+            value = engine.eval("(let $_ (#< $x 4) (pair $x $x))").one().to_python()
+            self.assertEqual(value.value[1], value.value[2])
+            self.assertEqual(value.value[1], value.bindings["x"])
+            self.assertEqual(value.value[1], value.delayed.children[0].children[0])
+
     def test_iteration_batching_and_multiplicity(self):
         with Engine() as engine, engine.query("(superpose (1 2 2 3))") as query:
             self.assertEqual(query.step(0).state, "paused")

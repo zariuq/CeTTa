@@ -25,8 +25,24 @@ class Key(str):
     """Typed, but not shown by the terminal."""
 
 
+class AfterResize(str):
+    """A line that lets a blocked reader continue at the new size."""
+
+    def __new__(cls, text, rows, columns):
+        line = super().__new__(cls, text)
+        line.size = rows, columns
+        return line
+
+
 # name: (goal, what is shown and typed in turn)
 GOALS = {
+    "terminal dimensions": (
+        "tty_size(Rows,Columns), \\+ tty_size(25,_), writeln(Rows-Columns)",
+        ["24-80\n"]),
+    "pretty printer follows terminal width": (
+        "use_module(library(pprint)), tty_size(24,80), read(go), tty_size(31,103), "
+        "print_term(a,[right_margin(M)]), writeln(M)",
+        ["|: ", AfterResize("go.\n", 31, 103), "a95\n"]),
     "two terms": (
         "read(X), read(Y), print(X-Y), nl",
         ["|: ", "a.\n", "|: ", "b.\n", "a-b\n"]),
@@ -274,6 +290,8 @@ def run(command, steps, limit=20):
             while going and len(output) < len(want):
                 going = more()
         elif going:
+            if isinstance(step, AfterResize):
+                fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", *step.size, 0, 0))
             # Keys are for a program that has begun to read them one by one.
             while (step.isprintable() or step == "\n") and echoes(terminal) == isinstance(step, Key):
                 if time.monotonic() >= end:

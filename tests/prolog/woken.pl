@@ -7,6 +7,28 @@
 
 all(T, Goal, L) :- findall(T, Goal, L).
 
+% A text can name a variable, attach a condition to it and mention its
+% payload elsewhere. The returned term and the option lists share it.
+read_tag(Text,Term,Options) :-
+    setup_call_cleanup(set_prolog_flag(var_tag,attvar),
+        read_term_from_atom(Text,Term,Options), set_prolog_flag(var_tag,dict)).
+law(( read_tag('item(A,A{one:B},B)',item(X,Y,Z),[variable_names(Names),variables(Vars)]),
+      X==Y, attvar(X), get_attr(X,one,V), Z==V, Names==['A'=X,'B'=Z], Vars==[X,Z],
+      garbage_collect, copy_term(item(Y,Z),item(A,B)), get_attr(A,one,B), A\==Y ), x,[x]).
+law(( read_tag('p(X{one:X},X{two:2})',p(V,V),[]), get_attrs(V,att(one,W,att(two,2,[]))),
+      V==W ), x,[x]).
+law(( read_tag('t(X{= : f(X)}, X)',t(A,B),[]), A==B, cyclic_term(A), A=f(A) ), x,[x]).
+law(read_tag('p(X{= : Y},Y{= : 1})',T,[]), T,[p(1,1)]).
+law(read_tag('X{a:1,a:2}',_,[]), x,raises(syntax_error(duplicate_attribute))).
+law(read_tag('p(X{a:1},X{a:2})',_,[]), x,raises(syntax_error(duplicate_attribute))).
+law(read_tag('p(X{= : 1},X{= : 2})',_,[]), x,raises(syntax_error(duplicate_label_value))).
+law(read_tag('p(X{a:1},X{= : 2})',_,[]), x,raises(syntax_error(label_on_attvar))).
+law(read_tag('p(X{= : 1},X{a:2})',_,[]), x,raises(syntax_error(attvar_on_label))).
+law(( read_tag('X{}',X,[]), var(X), \+attvar(X), term_string(D,"Y{a:1}"), is_dict(D) ), x,[x]).
+read_gate:attr_unify_hook(Expected,Value) :- Value=Expected.
+law(read_tag('X{read_gate:yes}',no,[]), x,[]).
+law(read_tag('X{read_gate:yes}',yes,[]), x,[x]).
+
 % What is noted while a goal runs, up to its first answer.
 note(X) :- nb_getval(notes, L), nb_setval(notes, [X|L]).
 noted(Goal, Notes) :-
@@ -24,6 +46,13 @@ law(( freeze(X, ( X = [_|T], ( var(T) -> throw(early) ; throw(late) ) )), copied
     throws(early)).
 law(noted(( freeze(X, ( X = [_|T], freeze(T, note(T)) )), copied([1, 2, 3], X) ), L), L, [[[2|_]]]).
 law(noted(( when(?=(X, [1, 3]), note(X)), copied([1, 2, 3], X) ), L), L, [[[1, 2|_]]]).
+% A cyclic data term can settle a condition. A cycle through the
+% inspected connectives cannot. A short-circuited branch stays untouched.
+law((X=f(X),when(ground(X),true)),ok,[ok]).
+law((X=(nonvar(a);X),when(X,true)),ok,[ok]).
+law((X=(X,X),when(X,throw(unreachable))),no,raises(type_error(acyclic_term,_))).
+law((X=(nonvar(_);X),when(X,throw(unreachable))),no,raises(type_error(acyclic_term,_))).
+law((C=(nonvar(A),nonvar(B)),when((C;C),Done=yes),A=1,var(Done),B=2),Done,[yes]).
 law(noted(( freeze(X, note(X)), counted(s(s(s(z))), X) ), L), L, [[s(_)]]).
 law(( dif(X, [1, 2, 3]), copied([1, 2, 3], X) ), X, []).
 law(( dif(X, [1, 2]), copied([1, 2, 3], X) ), X, [[1, 2, 3]]).

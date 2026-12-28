@@ -383,6 +383,28 @@ static int argument_of(const CharacterType *t, int c) {
 static bool has_type(CharacterType *t, int c) {
     return next_character(t, c) == c && argument_of(t, c) != NONE;
 }
+
+/* Restrict the same scalar set as code_type/2 to its ASCII prefix.
+ * A type with an argument may also compute a value and needs the
+ * ordinary relation. SIZE_MAX leaves it, or a longer set, there. */
+size_t pl_ascii_intervals(Name name, PlCodeInterval *out, size_t capacity) {
+    for (CharacterType *t = types; t < types + TYPES; ++t) {
+        if (t->argument != NOTHING || strcmp(t->name, name))
+            continue;
+        (void)next_character(t, 0); /* initialize the immutable set once */
+        size_t n = 0;
+        while (n < t->set.len && t->set.items[n].low < 128) {
+            if (n == capacity)
+                return SIZE_MAX;
+            uint32_t high = t->set.items[n].high;
+            out[n] = (PlCodeInterval){(uint8_t)t->set.items[n].low,
+                                      (uint8_t)(high < 128 ? high : 127)};
+            ++n;
+        }
+        return n;
+    }
+    return SIZE_MAX;
+}
 /* The first character from C on that has the type with this argument. */
 static int find_character(CharacterType *t, int c, int argument) {
     CharacterType *in = t;

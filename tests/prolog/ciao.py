@@ -1,7 +1,8 @@
 """Compare a trusted ciao-lang/iso_tests checkout with native CeTTa.
 
-Run every bounded ISO assertion in a fresh process. Return nonzero for
-any difference, including the choices described in docs/prolog.txt.
+Run each bounded ISO assertion in a fresh process. The separate supplement
+uses the native SWI profile for the two extension counterparts and the
+unbounded arithmetic assertions. A difference always returns nonzero.
 """
 import argparse
 import json
@@ -27,16 +28,54 @@ def adapt(source, tty):
     return source.replace("0'',", "0''',")
 
 
-def compare(exe, checkout, profile, work, tty):
-    original = (checkout / "src/iso_tests.pl").read_text()
-    (work / "data.pl").write_text(adapt(original, tty))
+def prepare(exe, work, source, unbounded=False):
+    (work / "data.pl").write_text(source)
     helper = Path(__file__).with_suffix(".pl").resolve()
     cmd = [exe, "--lang", "prolog"]
-    subprocess.run([*cmd, "--query", "prepare,halt.", helper], cwd=work,
+    setup = ""
+    if unbounded:
+        cmd += ["--profile", "swi"]
+        setup = "set_prolog_flag(double_quotes,codes),"
+    subprocess.run([*cmd, "--query", setup + "prepare,halt.", helper], cwd=work,
                    stdin=subprocess.DEVNULL, check=True, timeout=30)
     with (work / "program.pl").open("a") as out:
         out.write(helper.read_text())
-    cases = [line.split("\t") for line in (work / "cases").read_text().splitlines()]
+    return [line.split("\t") for line in (work / "cases").read_text().splitlines()]
+
+
+def supplement(exe, checkout, work):
+    original = (checkout / "src/iso_tests.pl").read_text()
+    extra = ["catch_test4b", "abolish_test12b"]
+    integer = [f"unbounded_test{i}" for i in range(1, 18)]
+    # Keep both the original assertions and their actual clauses. Only
+    # these sections need the extension flag or an unbounded reader.
+    blocks = re.finditer(r"^:-\s*test\s+(\w+).*?(?=^:-\s*test\s+\w+|\Z)", original, re.M | re.S)
+    chosen = [block[0] for block in blocks if block[1] in extra + integer]
+    cases = prepare(exe, work, "\n".join(chosen), True)
+    if [row[0] for row in cases] != extra + integer:
+        raise ValueError("Check upstream extension and unbounded assertions")
+    failures = 0
+    for name, description, output, goal in cases:
+        # SWI's default division can give an integer for an exact
+        # quotient. The ISO arithmetic assertions specify float division.
+        setup = ("current_prolog_flag(bounded,false),set_prolog_flag(iso,true),"
+                 if name in integer else "")
+        query = setup + goal.removesuffix(".") + ",halt."
+        result = subprocess.run([exe, "--lang", "prolog", "--profile", "swi",
+                                 "--query", query, "program.pl"], cwd=work,
+                                input=b"", capture_output=True, timeout=10)
+        if result.returncode or result.stderr or result.stdout != bytes(json.loads(output or "[]")):
+            failures += 1
+            print(name, description, result.returncode, result.stdout, result.stderr)
+    print(f"swi matched {len(cases)-failures}/{len(cases)} supplementary assertions "
+          f"({len(extra)} extension counterparts, {len(integer)} with unbounded ISO arithmetic)")
+    return int(bool(failures))
+
+
+def compare(exe, checkout, profile, work, tty):
+    original = (checkout / "src/iso_tests.pl").read_text()
+    cases = prepare(exe, work, adapt(original, tty))
+    cmd = [exe, "--lang", "prolog"]
     names = re.findall(r"^:-\s*test\s+(\w+)", original, re.M)
     if [row[0] for row in cases] != names[:-17] or len(names) != 1093:
         raise ValueError("Check upstream assertion inventory")
@@ -67,9 +106,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
     parser.add_argument("checkout", type=Path)
-    parser.add_argument("--profile", choices=["iso", "iso-strict"], default="iso")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--profile", choices=["iso", "iso-strict"], default="iso")
+    group.add_argument("--supplement", action="store_true",
+                       help="run only the 19 other cases in the native swi profile")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as root:
+        if args.supplement:
+            raise SystemExit(supplement(args.cetta.resolve(), args.checkout, Path(root)))
         master, slave = os.openpty()
         try:
             raise SystemExit(compare(args.cetta.resolve(), args.checkout, args.profile,

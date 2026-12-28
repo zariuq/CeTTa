@@ -36,6 +36,8 @@ bool pl_put_bytes(Pl *, Stream *, const char *, size_t);
 /* The text goes out even after an error, which it precedes, and is dropped. */
 bool pl_finish_text(Pl *, Stream *, PlText *, bool ok);
 bool pl_flush(Pl *, Stream *);
+bool pl_command_pipe(Pl *, Name command, Atom *source, Stream *);
+void pl_pipe_closed(Pl *, const PlCall *, uint64_t id);
 
 /* ISO looks at a whole list of options before any of them. */
 bool pl_whole_options(Pl *, Atom *);

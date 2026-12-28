@@ -134,6 +134,13 @@ static struct PlReactions *reactions(Pl *p) {
         p->reactions = pl_alloc(&p->db, sizeof(*p->reactions));
     return p->reactions;
 }
+/* The standalone interpreter reports a closed pipe as a write error.
+ * A library session must leave its host's signal disposition alone. */
+void pl_cli_signals(Pl *p) {
+    Reaction *pipe = &reactions(p)->to[SIGPIPE];
+    react(SIGPIPE, IGNORED, pipe->how == UNCHANGED);
+    pipe->how = IGNORED;
+}
 /* As a module sees it. */
 static Atom *shown(Pl *p, int number, Name module) {
     Reaction to = p->reactions ? p->reactions->to[number] : (Reaction){0};

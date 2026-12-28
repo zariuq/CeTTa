@@ -785,6 +785,9 @@ typedef struct {
      * registering nothing.  NULL: it defines none. */
     bool (*foreign_predicate_defined)(
         void *context, SymbolId name, CettaExprLen arity);
+    /* Document signatures constrain input counts even while the particular
+     * equation has yet to be installed or has been removed. */
+    PettaProgram *source_program;
     /* A program function with no current equation may have live rows
      * asserted for the same source arity in the predicate store. */
     bool (*source_predicate)(void *context, Space *space, SymbolId name, CettaExprLen arity);

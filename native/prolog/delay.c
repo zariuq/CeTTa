@@ -368,8 +368,11 @@ void pl_wake(Pl *p) {
 /* The variables of TERM that something waits for, left to right and depth
  * first, each followed by those of what waits for it. SEEN are left out, and
  * so is the part KNOWN. */
-static Atom **waiting(Pl *p, Atom *term, Atom *known, CettaVarMap *seen, size_t *count) {
+static Atom **waiting(Pl *p, Atom *term, Atom *known, size_t *count) {
     Scan *s = p->run.scan;
+    CettaVarMap seen = {0};
+    PlVarScope scope;
+    pl_guard_vars(&scope, &seen);
     Atom **vars = NULL, **todo = NULL;
     size_t used = 0, room = 0, n = 0, cap = 0;
     PlMap visited = {0};
@@ -389,8 +392,8 @@ static Atom **waiting(Pl *p, Atom *term, Atom *known, CettaVarMap *seen, size_t 
                 for (uint32_t i = f->count; i; --i)
                     PUSH_TEMP(todo, n, cap, f->slots[i - 1]);
             }
-        } else if (pl_is_awaited(p, a) && !cetta_var_map_lookup(seen, a->var_id)) {
-            if (!cetta_var_map_add(seen, a->var_id, a))
+        } else if (pl_is_awaited(p, a) && !cetta_var_map_lookup(&seen, a->var_id)) {
+            if (!cetta_var_map_add(&seen, a->var_id, a))
                 pl_exhausted();
             PUSH_TEMP(vars, used, room, a);
             Attributes on;
@@ -402,6 +405,7 @@ static Atom **waiting(Pl *p, Atom *term, Atom *known, CettaVarMap *seen, size_t 
         }
     }
     pl_drop(todo);
+    pl_close_vars(&scope);
     *count = used;
     return vars;
 }
@@ -556,11 +560,8 @@ static Atom *waiting_for(Pl *p, Atom *term, Atom *known, Atom *rest) {
         return rest;
     Scan *s = p->run.scan;
     ArenaMark before = arena_mark(&p->scratch);
-    CettaVarMap seen;
-    cetta_var_map_init(&seen);
     size_t n, count = 0;
-    Atom **vars = waiting(p, term, known, &seen, &n);
-    cetta_var_map_free(&seen);
+    Atom **vars = waiting(p, term, known, &n);
     const CettaDelayGoal **items = suspensions(p, vars, n, &count);
     Atom **values = pl_raw(&p->scratch, count * sizeof(*values));
     for (size_t i = 0; i < count; ++i)
@@ -660,14 +661,15 @@ static void wait_on(Pl *p, Atom *list, const CettaVarMap *on, bool lasts) {
  * same things wait for the variables of the copy, for good if it LASTS. */
 void pl_wait_again(Pl *p, Atom *list, bool lasts) {
     Scan *s = p->run.scan;
-    CettaVarMap on;
-    cetta_var_map_init(&on);
+    CettaVarMap on = {0};
+    PlVarScope scope;
+    pl_guard_vars(&scope, &on);
     pl_waited_variables(p, list, true, &on);
     if (!lasts && !pl_assigns(p))
         for (uint32_t i = 0; i < on.len; ++i)
             s->frames = pl_own_place(s, s->frames, on.items[i].mapped_var);
     wait_on(p, list, &on, lasts);
-    cetta_var_map_free(&on);
+    pl_close_vars(&scope);
 }
 static uint32_t wait_hash(void *ctx, Atom *term) {
     (void)ctx;
@@ -741,8 +743,9 @@ Goal *pl_wait_in_group(Pl *p, Atom *key, Atom *const *lists, size_t n, Goal *nex
     for (size_t i = 0; i < n; ++i) {
         if (!lists[i])
             continue;
-        CettaVarMap on;
-        cetta_var_map_init(&on);
+        CettaVarMap on = {0};
+        PlVarScope scope;
+        pl_guard_vars(&scope, &on);
         pl_waited_variables(p, lists[i], true, &on);
         if (!pl_assigns(p))
             for (uint32_t j = 0; j < on.len; ++j)
@@ -761,7 +764,7 @@ Goal *pl_wait_in_group(Pl *p, Atom *key, Atom *const *lists, size_t n, Goal *nex
             latest[j] = *v;
         }
         wait_on(p, lists[i], &on, false);
-        cetta_var_map_free(&on);
+        pl_close_vars(&scope);
         if (joined)
             next = pl_equation(p, pl_atom_list(p, own, joined, NULL),
                                pl_atom_list(p, with, joined, NULL), next);
@@ -798,12 +801,9 @@ void pl_keep_waiting(Pl *p, Atom *term) {
     if (!cetta_delay_watching(d->service))
         return;
     ArenaMark before = arena_mark(&p->scratch);
-    CettaVarMap seen;
-    cetta_var_map_init(&seen);
     size_t n, found = 0, room = 0;
     Lasting *all = NULL;
-    Atom **vars = waiting(p, term, NULL, &seen, &n);
-    cetta_var_map_free(&seen);
+    Atom **vars = waiting(p, term, NULL, &n);
     for (size_t i = 0; i < n; ++i) {
         Attributes on;
         attributes(p, vars[i]->var_id, &on);
@@ -919,8 +919,9 @@ static int compare_differences(const void *left, const void *right) {
  * the latest first. */
 static size_t differences(Pl *p, Atom *const *vars, size_t n, const CettaDelayGoal *const *items,
                           size_t count, Difference *out) {
-    CettaVarMap known;
-    cetta_var_map_init(&known);
+    CettaVarMap known = {0};
+    PlVarScope scope;
+    pl_guard_vars(&scope, &known);
     size_t used = 0;
     for (size_t i = 0; i < n; ++i)
         if (!cetta_var_map_add(&known, vars[i]->var_id, vars[i]))
@@ -945,7 +946,7 @@ static size_t differences(Pl *p, Atom *const *vars, size_t n, const CettaDelayGo
         }
         out[used++] = (Difference){at, items[i]->goal->ground.ival, t};
     }
-    cetta_var_map_free(&known);
+    pl_close_vars(&scope);
     qsort(out, used, sizeof(*out), compare_differences);
     return used;
 }
@@ -961,11 +962,8 @@ static Atom *residual_goals(Pl *p, Atom *term, bool conjunction, bool *described
     if (!cetta_delay_watching(p->run.delays.service))
         return none;
     ArenaMark before = arena_mark(&p->scratch);
-    CettaVarMap seen;
-    cetta_var_map_init(&seen);
     size_t n, count, used = 0, room = 0;
-    Atom **vars = waiting(p, term, NULL, &seen, &n), **goals = NULL;
-    cetta_var_map_free(&seen);
+    Atom **vars = waiting(p, term, NULL, &n), **goals = NULL;
     pl_sort_active(p, vars, n, sizeof(*vars), false, false);
     const CettaDelayGoal **items = suspensions(p, vars, n, &count);
     Difference *left = pl_raw(&p->scratch, count * sizeof(*left));
@@ -1053,8 +1051,9 @@ static bool differ(Pl *p, Atom *call, bool again) {
         ArenaMark before = arena_mark(&p->scratch);
         Atom *goal = difference(p, call, e, n);
         VarId *vars = pl_raw(&p->scratch, 2 * n * sizeof(*vars));
-        CettaVarMap seen;
-        cetta_var_map_init(&seen);
+        CettaVarMap seen = {0};
+        PlVarScope scope;
+        pl_guard_vars(&scope, &seen);
         for (size_t i = 0; i < 2 * n; ++i) {
             const PlEquation *q = &e[n - 1 - i / 2];
             VarId id = i % 2 ? q->end : q->var;
@@ -1065,7 +1064,7 @@ static bool differ(Pl *p, Atom *call, bool again) {
                 pl_exhausted();
             vars[used++] = (pl_is_awaited(p, v) ? v : attribute_place(p, v))->var_id;
         }
-        cetta_var_map_free(&seen);
+        pl_close_vars(&scope);
         record_delay(p, goal, vars, used, NULL);
         arena_reset(&p->scratch, before);
     }
@@ -1288,11 +1287,8 @@ static bool attribute_operation(Pl *p, Name name, Atom *const *args) {
         return true;
     }
     if (!strcmp(name, "term_attvars")) {
-        CettaVarMap seen;
-        cetta_var_map_init(&seen);
         size_t n;
-        Atom **vars = waiting(p, args[0], NULL, &seen, &n);
-        cetta_var_map_free(&seen);
+        Atom **vars = waiting(p, args[0], NULL, &n);
         Atom *list = pl_atom_list(p, vars, n, NULL);
         pl_drop(vars);
         return meet(p, args[1], list);

@@ -154,7 +154,7 @@ def ordered_trials():
     # Repeated values, subtraction of preferred answers, shared premises
     # and disjoint alternatives. The second key makes position observable.
     for conditions in product((0, 1, -1, 2, -2), repeat=3):
-        for values in ((4, 2, 3), (2, 4, 3), (4, 2, 4), (4, 2, 2)):
+        for values in ((4, 2, 3), (2, 4, 3), (4, 2, 4), (4, 2, 2), (1, 1, 1), (2, 2, 4)):
             items = [(1, n, c) for n, c in zip(values, conditions)]
             yield items
             yield [items[0], (2, 6, 3), items[1], (3, 5, 0), items[2], (2, 3, -3)]
@@ -179,8 +179,8 @@ def resolved(items, world, join):
             continue
         if key in answers:
             old = answers[key]
-            if old == value:
-                continue
+            # A user operation need not be idempotent. Only equality
+            # after combining the two occurrences preserves the position.
             value = join(old, value)
             if old == value:
                 continue

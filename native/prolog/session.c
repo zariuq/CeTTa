@@ -161,6 +161,7 @@ void cetta_prolog_free(Pl *p) {
         pl_finish_query(p);
         pl_free_tasks(p);
     }
+    pl_drop_spies(p, NULL, 0);
     pl_free_execution(p);
     pl_workers_free(p);
     pl_free_mailboxes(p);
@@ -225,6 +226,8 @@ void cetta_prolog_close(Pl *p) {
     if (p->active && !p->caller && (p->tasks || p->mailboxes || p->mutexes))
         pl_collect_resources(p, true);
     p->run.trailed = p->run.vars.len = 0;
+    p->run.vars.attributes = NULL;
+    p->run.vars.quotations = NULL;
     p->context = NULL;
     p->context_arity = 0;
     p->run.todo = NULL;
@@ -366,7 +369,8 @@ enum {
     DISCONTIGUOUS = 4,
     NONTERMINAL = 8,
     HAS_CLAUSES = 16,
-    INTRODUCED = 32
+    INTRODUCED = 32,
+    CLAUSABLE = 64
 };
 /* An include splices into the same text. An ensure_loaded directive
  * starts a separate text, possibly defining the very same predicate. */
@@ -413,6 +417,7 @@ static const struct Declaration {
                     {"det", 0, PL_DET},
                                     {"module_transparent", 0, PL_TRANSPARENT},
                     {"$hide", 0, PL_HIDDEN},
+                    {"$clausable", CLAUSABLE, 0},
                     {"$notransact", 0, PL_NOT_UNDONE}};
 typedef struct Declaration Declaration;
 /* The first three are those of the standard. */
@@ -548,6 +553,11 @@ static bool declare_predicate(Pl *p, Unit *u, const PlDeclared *open, const Decl
     Pred *pred = pl_indicated(p, open->module, x, true);
     if (!pred)
         return false;
+    if (p->protect_static_code && (kind == CLAUSABLE || kind == DYNAMIC) &&
+        pred->defined && !pred->dynamic && pred->all.first)
+        return pl_atom_permission(p, "modify", "static_procedure", x);
+    if (kind == CLAUSABLE)
+        return pred->clausable = true;
     if ((what->marks & PL_THREAD_LOCAL) && !(pred->marks & PL_THREAD_LOCAL)) {
         Cursor cur = pl_open_rows(p, pred);
         if (pl_take(p, &cur))
@@ -1394,20 +1404,11 @@ static bool libraries_first(const Pl *p) {
     const Clause *first = first_clause(p->search_path);
     return first && first->born == p->first_place && !first_clause(p->library_places);
 }
-/* A unit is rewritten by the hooks of its module, of user and of system. A
- * library does not see what the program defines for user or system. */
+/* A unit is rewritten by the hooks of its module and the modules
+ * inherited from it. A library does not see a program's own hooks. */
 static void unit_hooks(Pl *p, Unit *u) {
     if (u->module && (!u->hooks[0] || u->hooks[0]->module != u->module))
         find_hooks(p, u->module, u->hooks, true);
-}
-static bool rewrites(Pl *p, Unit *u, unsigned from, unsigned to) {
-    /* A library does it. */
-    if (!p->library_root || u->builtin)
-        return false;
-    unit_hooks(p, u);
-    return (u->module && any_hook(p, u->hooks, from, to, false)) ||
-           any_hook(p, p->hooks + HOOKS, from, to, u->library) ||
-           (!u->library && any_hook(p, p->hooks, from, to, false));
 }
 /* h(Module, Arity) for those of MODULE that have clauses, before REST. The
  * one that is told the places of the text comes first. */
@@ -1418,38 +1419,63 @@ static Term *hook_list(Pl *p, Name module, Pred *const *hooks, unsigned from, bo
             rest = cons(p, binary(p, "h", atom(p, module), integer(p, i % 2 ? 4 : 2)), rest);
     return rest;
 }
-/* All that rewrite the goals of MODULE (FROM GOALS), or its sentences (FROM
- * 0), these in a list for each module that has some. */
+/* The module graph is acyclic. Every import path is significant, even
+ * when two parents eventually use the same expansion. Prepend the
+ * bases in reverse order so a local rewrite reaches the first base
+ * first. A NULL result pointer only asks if expansion is needed. */
+static bool walk_hooks(Pl *p, Name module, bool library, Pred *const *own, unsigned from,
+                       unsigned to, Term **list) {
+    bool system = module == p->system;
+    Pred *looked_up[HOOKS];
+    if (system || !module)
+        own = p->hooks + (system ? HOOKS : 0);
+    else if (!own) {
+        find_hooks(p, module, looked_up, false);
+        own = looked_up;
+    }
+    bool here = (!library || module) && any_hook(p, own, from, to, library && system);
+    if (!list && here)
+        return true;
+    bool inherited = false;
+    if (!system) {
+        const Name *bases = &p->system;
+        size_t count = library ? 1 : pl_bases(p, module, &bases);
+        while (count--)
+            if (walk_hooks(p, bases[count], library, NULL, from, to, list)) {
+                if (!list)
+                    return true;
+                inherited = true;
+            }
+    }
+    if (here) {
+        Name name = module ? module : "user";
+        if (from)
+            *list = hook_list(p, name, own, from, library && system, *list);
+        else
+            *list = cons(p, hook_list(p, name, own, from, library && system, nil(p)), *list);
+    }
+    return here || inherited;
+}
+static bool rewrites(Pl *p, Unit *u, unsigned from, unsigned to) {
+    if (!p->library_root || u->builtin)
+        return false;
+    unit_hooks(p, u);
+    return walk_hooks(p, u->module, u->library, u->hooks, from, to, NULL);
+}
 static Term *hook_lists(Pl *p, Name module, bool library, Pred *const *own, unsigned from) {
     Term *list = nil(p);
-    const struct {
-        Name module;
-        Pred *const *hooks;
-    } order[] = {{"system", p->hooks + HOOKS}, {"user", p->hooks}, {module, own}};
-    for (unsigned i = 0; i < 3; i++) {
-        if ((i == 1 && library) || (i == 2 && (!module || !strcmp(module, "system"))))
-            continue;
-        bool ours = library && !i;
-        if (from) {
-            list = hook_list(p, order[i].module, order[i].hooks, from, ours, list);
-            continue;
-        }
-        Term *some = hook_list(p, order[i].module, order[i].hooks, from, ours, nil(p));
-        if (!pl_is_nil(p, some))
-            list = cons(p, some, list);
-    }
-    return list;
-}
-/* Name = Variable for all, or for those that have a name of their own. */
-static Term *variable_names(Pl *p, const Vars *vars, bool all) {
-    Term *list = nil(p);
-    for (size_t i = vars ? vars->len : 0; i--;)
-        if (all || strcmp(vars->items[i].name, "_"))
-            list = cons(p, binary(p, "=", atom(p, vars->items[i].name), vars->items[i].var), list);
+    walk_hooks(p, module, library, own, from, from + GOALS, &list);
     return list;
 }
 static Name module_name(Name module) {
     return module ? module : "user";
+}
+
+static Term *expand_quotations(Pl *p, Name module, const Vars *vars, Term *then) {
+    if (!vars || !vars->quotations)
+        return then;
+    Term *quotes = binary(p, "$expand_quotations", atom(p, module_name(module)), vars->quotations);
+    return binary(p, ",", binary(p, ":", atom(p, "quasi_quotations"), quotes), then);
 }
 
 /* A goal of the program's own text runs at once. Any other goal is fetched
@@ -1475,11 +1501,14 @@ static Step expand(Pl *p, Load *l, Term *sentence, const Vars *vars, Term *place
     *pl_arg_slot(goal, 1) = atom(p, module_name(u->module));
     *pl_arg_slot(goal, 2) = hooks[0];
     *pl_arg_slot(goal, 3) = hooks[1];
-    *pl_arg_slot(goal, 4) = atom(p, l->in->functional ? "true" : "false");
+    /* A quotation may introduce a dict function that was absent from
+     * the lexical input. Inspect its expansion with the other goals. */
+    bool functions = l->in->functional || (vars && vars->quotations);
+    *pl_arg_slot(goal, 4) = atom(p, functions ? "true" : "false");
     *pl_arg_slot(goal, 5) = sentence;
     *pl_arg_slot(goal, 6) = place ? place : variable(p);
-    *pl_arg_slot(goal, 7) = variable_names(p, vars, false);
-    await(p, l, AN_EXPANSION, goal);
+    *pl_arg_slot(goal, 7) = pl_variable_names(p, vars, false);
+    await(p, l, AN_EXPANSION, expand_quotations(p, u->module, vars, goal));
     return GOES_ON;
 }
 /* The condition of a part, which the hooks for goals rewrite, too. */
@@ -2166,7 +2195,7 @@ static Step directive(Pl *p, Load *l, Term *d, bool query, const Vars *vars) {
          * and in SWI-Prolog a query in a text is a directive. A directive can
          * ask how its variables are called. */
         bool shown = query && !l->request && !swi;
-        Term *names = shown || swi ? variable_names(p, vars, shown) : nil(p);
+        Term *names = shown || swi ? pl_variable_names(p, vars, shown) : nil(p);
         if (shown)
             goal = binary(p, "?-", names, goal);
         else if (!pl_is_nil(p, names)) {
@@ -2290,6 +2319,8 @@ static Step sentence(Pl *p, Load *l, Term *t, const Vars *vars, Term *place) {
     Unit *u = l->unit;
     bool swi = pl_swi(p);
     Step step = GOES_ON;
+    if (swi && vars && vars->quotations && !skipping(l))
+        return expand(p, l, t, vars, place);
     if ((swi && conditional(p, l, t, &step)) || skipping(l))
         return step;
     Name module = u->module, name;
@@ -2304,7 +2335,7 @@ static Step sentence(Pl *p, Load *l, Term *t, const Vars *vars, Term *place) {
     if (a || indexes) {
         Term *kept = functor(p, "$sentence", 3);
         *pl_arg_slot(kept, 0) = t;
-        *pl_arg_slot(kept, 1) = variable_names(p, vars, true);
+        *pl_arg_slot(kept, 1) = pl_variable_names(p, vars, true);
         *pl_arg_slot(kept, 2) = place ? place : nil(p);
         l->postponed = pl_copy(p, &l->passing, kept, false);
         l->sentence = arg(l->postponed, 0);
@@ -3183,6 +3214,14 @@ static int read_query(Pl *p, Input *in, bool single) {
         p->active = false;
     } else {
         Term *goal = pl_read(p, in, &p->run.vars);
+        /* Result slots belong to the activation but are private to the
+         * reader. Append them after the names written in the query. */
+        for (Term *qs = p->run.vars.quotations; goal && qs && pl_is_cell(p, qs);
+             qs = raw_arg(qs, 1)) {
+            Term *result = raw_arg(raw_arg(qs, 0), 3);
+            PUSH_TEMP(p->run.vars.items, p->run.vars.len, p->run.vars.cap,
+                      ((Variable){"_", result, 1}));
+        }
         pl_keep(p->run.vars.items);
         if (single && !p->error) {
             if (!goal)
@@ -3199,6 +3238,7 @@ static int read_query(Pl *p, Input *in, bool single) {
             Term *query = has(goal, "?-", 1) ? arg(goal, 0) : goal;
             if (p->typein)
                 query = binary(p, ":", atom(p, p->typein), query);
+            query = expand_quotations(p, p->typein, &p->run.vars, query);
             prepare_goal(p, query, false, true);
         }
     }
@@ -3365,8 +3405,11 @@ int cetta_prolog_cli(int argc, char *const *argv, int first, const char *file, c
         pl_memory_fault(p, &guard);
         pl_diagnostic(p, NULL);
         rc = 2;
-    } else
+    } else {
+        if (pl_swi(p))
+            pl_cli_signals(p);
         rc = run_program(p, file, source, query);
+    }
     pl_leave(&guard);
     cetta_term_domain_leave(&scope);
     cetta_prolog_free(p);

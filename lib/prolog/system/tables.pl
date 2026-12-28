@@ -1,4 +1,7 @@
 :- module(system_tables, [not_exists/1, tabled_call/1, undefined/0, current_table/2,
+                          '$tbl_local_variant_table'/1, '$tbl_table_status'/4,
+                          '$push_tables'/4,
+                          '$idg_forced'/1, '$idg_mono_affects_lazy'/5,
                           abolish_table_subgoals/1, abolish_module_tables/1,
                           abolish_private_tables/0, abolish_shared_tables/0, abolish_monotonic_tables/0,
                           abolish_nonincremental_tables/0, abolish_nonincremental_tables/1]).
@@ -33,6 +36,104 @@ current_table(Spec, '$table'(Place)) :-
     ->  '$tables'(_, _, Tables), member(Place-(M:Plain), Tables)
     ;   callable(Goal), '$table_variant'(Module, Goal, Place)
     ).
+
+% Read-only views of the same call and answer stores used for execution.
+% Construct the return template before unifying a row or a caller's
+% filter. A repeated variable occupies one position. A selected output
+% has a separate position after the input variables.
+'$tbl_local_variant_table'('$table_index'(local)).
+
+'$tbl_table_status'('$source'(From), dynamic, Source, Skeleton) :- !,
+    copy_term(From,Source), term_variables(Source,Vars), Skeleton =.. [ret|Vars].
+'$tbl_table_status'(Trie, Status, M:Wrapper, Skeleton) :-
+    table_info(Trie,M,Head,Status,_,Column),
+    shape(Head,Column,Wrapper,Skeleton,_).
+
+'$idg_forced'('$table'(Place)) :- '$table_inputs'(Place,forced,true).
+
+% Each edge names the source pattern and the call that consumes its
+% updates. The queued clause references retain insertion order.
+'$idg_mono_affects_lazy'('$table'(Place),'$source'(Input),Dependency,Ref,Answers) :-
+    '$table_details'(Place,M,Goal,_,_,Column),
+    '$table_inputs'(Place,queued,Pending),
+    nth1(I,Pending,Input-Answers), node(Place,I,Ref),
+    shape(Goal,Column,_,_,Return),
+    Dependency = dependency(Input,M:Goal,Return).
+
+table_info(Trie,M,Head,Status,Count,Column) :-
+    ( var(Trie) -> instantiation_error(Trie)
+    ; Trie = '$table'(Place), integer(Place) ->
+        '$table_details'(Place,M,Head,Status,Count,Column)
+    ; type_error(trie,Trie)
+    ).
+
+shape(Head,0,Head,Skeleton,Skeleton) :- !,
+    term_variables(Head,Vars), Skeleton =.. [ret|Vars].
+shape(Head,Column,Wrapper,Skeleton,Return) :-
+    Head =.. [Name|Args], nth1(Column,Args,Output,Inputs),
+    atomic_list_concat(['$',Name,'$1'],WrapperName),
+    Wrapper =.. [WrapperName|Inputs], term_variables(Inputs,Vars),
+    Skeleton =.. [ret|Vars], append(Vars,[Output],All), Return =.. [ret|All].
+
+answer(Trie,Context,M:Head,Wrapper,Skeleton,Return,Body,Row) :-
+    table_info(Trie,M,Head,_,_,Column),
+    shape(Head,Column,Wrapper,Skeleton,Return),
+    Trie = '$table'(Place),
+    '$answer_condition'(Place,Head,Context,Body,Row).
+
+view(Trie) :- nonvar(Trie), (Trie == '$table_index'(local) ; Trie = '$table'(_)).
+entry('$table_index'(local),Key,'$table'(Place)) :-
+    '$tables'(_,_,Tables), member(Place-Key,Tables).
+entry('$table'(Place),Key,'C\'trienode\'') :-
+    answer('$table'(Place),user,_,_,Key,_,_,_).
+
+node(Place,Row,Id) :- Id is ((Place+1)<<32)+Row.
+node_key(Id,Key) :-
+    Id > 0, Place is (Id>>32)-1, Row is Id /\ 4294967295,
+    answer('$table'(Place),user,_,_,Key,_,_,Row).
+
+% A listener is a reader, even for a lazy table. Take the old handles
+% together, before refreshing the first table can replace the others.
+% A lost input requires a full rebuild on demand and gives no event.
+'$push_tables'(Module,Name,Arity,Ref) :-
+    functor(Source,Name,Arity),
+    '$invalid_tables'(_,_,Tables),
+    findall(Depth-reader(Place,Goal,Mode),
+            ( member(Place-Goal,Tables), predicate_property(Goal,tabled(monotonic)),
+              '$table_inputs'(Place,delivery,Mode),
+              '$table_inputs'(Place,transitive,Inputs), memberchk(Module:Source,Inputs),
+              ( Mode==watched -> true
+              ; \+ predicate_property(Goal,lazy),
+                \+ (member(Dependency,Inputs),predicate_property(Dependency,lazy)) ),
+              length(Inputs,Depth)
+            ), Readers),
+    keysort(Readers,Ordered),
+    ( memberchk(_-reader(_,_,watched),Ordered)
+    -> setup_call_cleanup(trie_new(Paths),paths(Ordered,Paths,Keyed),trie_destroy(Paths)),
+       keysort(Keyed,Work),forall(member(_-Reader,Work),deliver(Reader,Ref))
+    ; forall(member(_-reader(_,Reader,_),Ordered),ignore(Reader)) ).
+
+% In a chain, visit a reader immediately after the answer it reads. In
+% a fork, continue down the first arm before starting the next one.
+% Entering each variant once also bounds the walk on a cycle.
+paths([],_,[]).
+paths([_-Reader|More],Paths,[Path-Reader|Rest]) :-
+    Reader=reader(Id,Goal,_),
+    '$table_inputs'(Id,direct,Inputs),
+    findall(Key,(member(Input,Inputs),trie_lookup(Paths,Input,Key)),Parents),
+    ( sort(Parents,[Prefix|_]) -> append(Prefix,[Id],Path) ; Path=[Id] ),
+    trie_insert(Paths,Goal,Path),paths(More,Paths,Rest).
+
+deliver(reader(Old,M:Head,Mode),Ref) :-
+    ( '$table_variant'(M,Head,Old) -> \+ \+ ignore(M:Head) ; true ),
+    ( Mode==watched, '$table_variant'(M,Head,Now)
+    -> catch(notify(Old,Now,M,Head),Ball,(ignore('$take_out'(Ref)),throw(Ball)))
+    ; true ).
+
+% An observer that fails stops its chain without vetoing the answer.
+notify(Old,Now,M,Head) :-
+    '$table_additions'(Now,Old,Answers),functor(Head,Name,Arity),
+    forall(member(Answer,Answers),ignore('$event'(M:Name/Arity,[new_answer,M:Answer]))).
 
 /* All tables whose goal unifies with this one, also those of more general goals. */
 abolish_table_subgoals(Spec) :-

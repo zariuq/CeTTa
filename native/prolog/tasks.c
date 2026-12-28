@@ -1,4 +1,5 @@
 #include "activation.h"
+#include "petta_runtime.h"
 
 /* SWI calls a retained query an engine. The handle owns a suspension of
  * the ordinary search and a single delivery slot. It does not own another
@@ -29,8 +30,9 @@ static bool task_handle(Pl *p, const PlCall *call) {
 Atom *pl_task_name(Pl *p, PlTask *t) {
     if (!t)
         return pl_symbol_atom(p, "main");
-    return t->reference ? pl_require_atom(atom_structural(&p->run.scan->terms, t->reference))
-                        : pl_require_atom(atom_symbol_canonical(t->alias));
+    return t->alias != SYMBOL_ID_NONE
+        ? pl_require_atom(atom_symbol_canonical(t->alias))
+        : pl_require_atom(atom_structural(&p->run.scan->terms, t->reference));
 }
 Atom *pl_thread_self(Pl *p) {
     return pl_task_name(p, p->run.self);
@@ -99,6 +101,76 @@ static bool is_thread(Pl *p, const PlCall *call) {
     return main_thread(id) || pl_thread(p, id, false);
 }
 
+/* A spy point names the procedure, including future clauses. A restricted
+ * point uses the lifetime of a task, independent of changes of alias. */
+typedef struct PlSpyPoint {
+    struct PlSpyPoint *next;
+    Pred *predicate;
+    uint64_t task; /* zero means every thread */
+} SpyPoint;
+
+bool pl_spied(const Pl *p, const Pred *pred) {
+    uint64_t id = p->run.self ? p->run.self->id : 1;
+    for (SpyPoint *s = p->spies; s; s = s->next)
+        if (s->predicate == pred && (!s->task || s->task == id))
+            return true;
+    return false;
+}
+
+void pl_drop_spies(Pl *p, Pred *pred, uint64_t id) {
+    SpyPoint **at = &p->spies;
+    while (*at) {
+        SpyPoint *s = *at;
+        if ((!pred || pred == s->predicate) && (!id || id == s->task)) {
+            *at = s->next;
+            if (!--s->predicate->spies)
+                pl_enclose(s->predicate);
+            free(s);
+        } else
+            at = &s->next;
+    }
+}
+
+static bool spy_point(Pl *p, const PlCall *call) {
+    if (!call->signature->arity) {
+        pl_drop_spies(p, NULL, 0);
+        return true;
+    }
+    Name module = NULL;
+    Atom *goal = pl_unqualified(p, call->args[0], "module", &module);
+    unsigned arity = 0;
+    Name name = goal ? pl_called(p, goal, &arity) : NULL;
+    if (!name)
+        return goal && pl_atom_type(p, "callable", goal);
+    Pred *pred = pl_lookup_procedure(p, module, name, arity);
+    Atom *scope = pl_value(p, call->args[1]);
+    if (pl_has(scope, "off", 0)) {
+        if (pred)
+            pl_drop_spies(p, pred, 0);
+        return true;
+    }
+    if (!pred || !pred->defined)
+        return pl_atom_existence(p, "procedure", pl_indicator_atom(p, name, arity));
+    uint64_t id = 0;
+    if (!pl_has(scope, "all", 0)) {
+        PlTask *t = main_thread(scope) ? NULL : pl_thread(p, scope, true);
+        if (p->error)
+            return false;
+        id = t ? t->id : 1;
+    }
+    for (SpyPoint *s = p->spies; s; s = s->next)
+        if (s->predicate == pred && s->task == id)
+            return true;
+    SpyPoint *s = malloc(sizeof(*s));
+    if (!s)
+        pl_exhausted();
+    *s = (SpyPoint){p->spies, pred, id};
+    p->spies = s;
+    ++pred->spies;
+    pl_enclose(pred);
+    return true;
+}
+
 enum Property { NUMBER, ALIAS, STATUS, DETACHED, DEBUGGABLE, DEBUG_MODE,
                 ENGINE, RUNNER, SYSTEM_ID, SIZE, CLASS, PROPERTIES };
 static const Name names[PROPERTIES] = {
@@ -130,12 +202,12 @@ static Atom *property(Pl *p, PlTask *t, enum Property key) {
     bool running = !t || t->busy || t->runner;
     switch (key) {
     case NUMBER: return pl_integer_atom(p, t ? (int64_t)t->id : 1);
-    case ALIAS: return t && t->reference ? NULL : pl_task_name(p, t);
+    case ALIAS: return t && t->alias == SYMBOL_ID_NONE ? NULL : pl_task_name(p, t);
     case STATUS: return t && t->thread ? report_of(p, t)
                                      : pl_symbol_atom(p, running ? "running" : "suspended");
     case DETACHED: return pl_symbol_atom(p, t && (!t->thread || t->detached) ? "true" : "false");
     case ENGINE: return pl_symbol_atom(p, t && !t->thread ? "true" : "false");
-    case DEBUGGABLE: return pl_symbol_atom(p, t && t->no_debug ? "false" : "true");
+    case DEBUGGABLE: return pl_symbol_atom(p, (t ? t->no_debug : p->main_no_debug) ? "false" : "true");
     case DEBUG_MODE: return pl_symbol_atom(p, pl_task_debug(p, t) ? "true" : "false");
     case RUNNER:
         if (!t || t->thread || !running)
@@ -152,9 +224,92 @@ static Atom *property(Pl *p, PlTask *t, enum Property key) {
         return id ? pl_integer_atom(p, id) : NULL;
     }
     case SIZE: return pl_integer_atom(p, (int64_t)pl_task_bytes(p, t));
-    case CLASS: return pl_symbol_atom(p, t ? "user" : "console");
+    case CLASS: return pl_symbol_atom(p, t ? t->thread_class :
+                                        p->main_class ? p->main_class : "console");
     default: return NULL;
     }
+}
+
+/* An alias changes the directory entry, never the identity held by an
+ * existing caller or by the thread's mailbox. Only the owner can release
+ * its name. Make the handle first so a refusal leaves that name intact. */
+static bool name_task(Pl *p, PlTask *t, Atom *id, Atom *name) {
+    if (cetta_term_is_nil(name, p->lists)) {
+        if (!t || t != p->run.self)
+            return pl_atom_permission(p, "re-alias", "thread", id);
+        if (!t->reference) {
+            Atom *handle = pl_opaque_atom(p, &p->run.scan->terms, &pl_task_type,
+                                          sizeof(PlResourceRef), t->id);
+            t->reference = handle->ground.ptr;
+            pl_opaque_retain(t->reference);
+            t->reference->task = t;
+            t->reference->thread = t->thread;
+        }
+        t->alias = SYMBOL_ID_NONE;
+        return true;
+    }
+    if (name->kind != ATOM_SYMBOL)
+        return pl_atom_type(p, "atom", name);
+    if (!t || t->alias != SYMBOL_ID_NONE)
+        return pl_atom_permission(p, "re-alias", "thread", id);
+    if (pl_queue_name(p, name) || lookup(p, name, false))
+        return pl_atom_permission(p, "create", "thread", name);
+    t->alias = name->sym_id;
+    return true;
+}
+
+static bool set_thread(Pl *p, const PlCall *call) {
+    Atom *id = pl_value(p, call->args[0]), *property = pl_value(p, call->args[1]);
+    PlTask *t = main_thread(id) ? NULL : pl_thread(p, id, true);
+    if (p->error)
+        return false;
+    unsigned arity;
+    Name key = pl_called(p, property, &arity);
+    if (!key || arity != 1)
+        return pl_atom_type(p, "property", property);
+    Atom *value = pl_part(p, property, 0);
+    if (!strcmp(key, "alias"))
+        return name_task(p, t, id, value);
+    bool enabled;
+    if (!strcmp(key, "debug")) {
+        if (!pl_switch(p, value, &enabled))
+            return false;
+        if (t)
+            t->no_debug = !enabled;
+        else
+            p->main_no_debug = !enabled;
+        return true;
+    }
+    if (strcmp(key, "debug_mode") && strcmp(key, "class"))
+        return pl_atom_domain(p, "thread_property", property);
+    if (t && t->status != PL_PENDING)
+        return pl_atom_existence(p, "thread", id);
+    if (!strcmp(key, "debug_mode")) {
+        if (!pl_switch(p, value, &enabled))
+            return false;
+        pl_set_task_debug(p, t, enabled);
+    } else {
+        if (value->kind != ATOM_SYMBOL)
+            return pl_atom_type(p, "atom", value);
+        Name *where = t ? &t->thread_class : &p->main_class;
+        Name next = pl_symbol_spelling(p, value->sym_id);
+        if (strcmp(*where ? *where : "console", next))
+            pl_set_task_debug(p, t, false);
+        *where = next;
+    }
+    return true;
+}
+
+static bool statistics_of(Pl *p, const PlCall *call) {
+    Atom *id = pl_value(p, call->args[0]);
+    PlTask *t = main_thread(id) ? NULL : pl_thread(p, id, true);
+    if (p->error)
+        return false;
+    if (t && t->thread && t->status != PL_PENDING)
+        return pl_atom_permission(p, "statistics", "thread", id);
+    PlCall query = *call;
+    ++query.args;
+    return pl_task_statistics(p, t, &query);
 }
 
 static void task_rows(Pl *p, const PlCall *call, PlAnswers *found, PlTask *t,
@@ -224,6 +379,8 @@ void pl_end_task(Pl *p, PlTask *t) {
     pl_release_message(&t->request);
     pl_release_message(&t->delivery);
     pl_drop_posted(p, &t->signals);
+    if (p->spies)
+        pl_drop_spies(p, NULL, t->id);
     pl_end_replies(t);
     pl_work_notify(&t->waiters);
     t->busy = false;
@@ -252,6 +409,7 @@ static bool create(Pl *p, const PlCall *call) {
     unsigned result = thread ? 1 : 2;
     Atom *out = pl_value(p, call->args[result]);
     Atom *alias = NULL, *exit = NULL;
+    Name thread_class = "user";
     PlTask *from = p->run.self;
     bool detached = false, debug = true;
     size_t limit = SIZE_MAX;
@@ -274,7 +432,7 @@ static bool create(Pl *p, const PlCall *call) {
     }
     if (thread && pl_is_open(p, call->args[0]))
         return pl_instantiation(p);
-    if (call->signature->arity == result + 2) {
+    if (call->signature->arity >= result + 2) {
         PlListWalk options = pl_walk_list(call->args[result + 1]);
         Atom *opt;
         Name key;
@@ -283,6 +441,10 @@ static bool create(Pl *p, const PlCall *call) {
                 if (x->kind != ATOM_SYMBOL)
                     return pl_atom_type(p, "atom", x);
                 alias = x;
+            } else if (thread && !strcmp(key, "class")) {
+                if (x->kind != ATOM_SYMBOL)
+                    return pl_atom_type(p, "atom", x);
+                thread_class = pl_symbol_spelling(p, x->sym_id);
             } else if (thread && !strcmp(key, "detached")) {
                 if (!pl_switch(p, x, &detached))
                     return false;
@@ -327,7 +489,17 @@ static bool create(Pl *p, const PlCall *call) {
         /* Moving the call under the lifecycle wrapper must preserve
          * its original module, including an unqualified user goal. */
         Atom *body = pl_term(p, ":", pl_module_atom(p, call->module), call->args[0]);
-        goal = pl_term(p, "$run_thread", body, exit ? exit : template);
+        Atom *at_exit = exit ? exit : template;
+        if (call->signature->arity == 4) {
+            /* The owner releases its reservation even if a thread's
+             * initialization or one of its exit listeners throws. */
+            Atom *release = pl_value(p, call->args[3]);
+            if (!pl_check_callable(p, release))
+                return false;
+            release = pl_term(p, ":", pl_module_atom(p, call->module), release);
+            goal = pl_term(p, "$run_thread", body, at_exit, release);
+        } else
+            goal = pl_term(p, "$run_thread", body, at_exit);
     }
     PlMessage request = pl_message(p, pl_term(p, "-", goal, template));
     PlTask *t = calloc(1, sizeof(*t));
@@ -337,6 +509,9 @@ static bool create(Pl *p, const PlCall *call) {
     }
     t->request = request;
     t->thread = thread;
+    t->thread_class = thread_class;
+    if (!cetta_wall_time(&t->started))
+        t->started = p->statistics.started;
     t->rank = SIZE_MAX;
     t->detached = detached;
     t->no_debug = !debug;
@@ -553,6 +728,7 @@ const PlSignature pl_task_operations[] = {
     {"engine_self", 1, PL_COMMAND, .holds = self},
     {"thread_create", 2, PL_COMMAND, .holds = create, .named = 1, .caller = true, .variant = 1},
     {"thread_create", 3, PL_COMMAND, .holds = create, .named = 1, .caller = true, .variant = 1},
+    {"$thread_create", 4, PL_COMMAND, .holds = create, .named = 1, .caller = true, .variant = 1},
     {"thread_join", 1, PL_PAUSES, .holds = join_worker},
     {"thread_join", 2, PL_PAUSES, .holds = join_worker},
     {"thread_signal", 2, PL_COMMAND, .holds = signal_thread, .caller = true, .named = 2},
@@ -561,6 +737,10 @@ const PlSignature pl_task_operations[] = {
     {"thread_self", 1, PL_COMMAND, .holds = self, .variant = 1},
     {"is_thread", 1, PL_COMMAND, .holds = is_thread},
     {"thread_property", 2, PL_ANSWERS, .holds = current},
+    {"set_thread", 2, PL_COMMAND, .holds = set_thread},
+    {"$spy_point", 2, PL_COMMAND, .holds = spy_point},
+    {"$clear_spies", 0, PL_COMMAND, .holds = spy_point},
+    {"thread_statistics", 3, PL_COMMAND, .holds = statistics_of},
     {"current_engine", 1, PL_ANSWERS, .holds = current},
     {"is_engine", 1, PL_COMMAND, .holds = exists},
     {"$task_handle", 1, PL_COMMAND, .holds = task_handle},

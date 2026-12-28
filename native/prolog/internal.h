@@ -73,6 +73,8 @@ typedef struct {
 typedef struct {
     Variable *items;
     size_t len, cap;
+    Term *attributes; /* declarations sharing the reader variables */
+    Term *quotations; /* one list for the entire term, sharing the same variables */
 } Vars;
 /* What a name is as an operator before, between or after its operands in one
  * module. With priority 0 it is none there, whatever the module inherits. With
@@ -149,7 +151,7 @@ typedef struct {
 /* Each reader starts with its module's lexical conventions and the
  * calling execution's policy for Unicode. Explicit read options win. */
 typedef struct {
-    Name double_quotes, back_quotes, unicode_atoms;
+    Name double_quotes, back_quotes, unicode_atoms, var_tag;
     bool no_escapes;        /* a backslash in quotes is a character */
     char var_prefix;        /* zero for the usual variable syntax */
     bool natural_rationals; /* 1/3 is a fraction */
@@ -262,6 +264,8 @@ typedef enum {
     WAIT_INPUT,
     WAIT_PROCESS,
     WAIT_CLOCK,
+    DEBUG_PORT,
+    DEBUG_RESUME,
     SUCCEED,
     FAIL,
     SOFT_IF,
@@ -370,6 +374,7 @@ struct PlClause {
     bool datalog, distinct_variables, has_reference;
     bool front : 1, initial : 1, local : 1;
     bool after_command : 1, integer_rule : 1;
+    bool observed : 1;
     uint8_t neck;
     union {
         /* A clause that unifies can hand its output on to a structural tail
@@ -443,7 +448,7 @@ struct PlPredicate {
     bool nonterminal; /* defined by the rules of a grammar */
     bool reads_classified, single_read; /* stable during this definition */
     bool matches; /* its clauses are rules with =>, all or none */
-    bool discontiguous;
+    bool discontiguous, clausable, quasi_syntax;
     unsigned char marks, kept;
     /* A table may follow other predicates without its own clauses being
      * declared as a source of incremental updates. */
@@ -452,6 +457,7 @@ struct PlPredicate {
     uint32_t deep_bound;
     struct PlTableJoin *join;
     PlWrapping *wrapping;
+    size_t spies; /* global and thread-specific observations of calls */
     struct PlReadFamily *readers; /* live incremental observations, across workers */
     Chain all;
     uint64_t revision;
@@ -609,6 +615,17 @@ typedef struct PlFrame {
 } PlFrame;
 #define PL_OWN_LABELS UINT64_MAX
 struct PlInvocation;
+typedef enum {
+    PL_DEBUG_NONE, PL_DEBUG_CALL, PL_DEBUG_EXIT, PL_DEBUG_RETURN, PL_DEBUG_FAILURE,
+    PL_DEBUG_SKIPPED, PL_DEBUG_SKIP_FAILURE, PL_DEBUG_RETRY, PL_DEBUG_ENTERED,
+    PL_DEBUG_INSPECTED
+} PlDebugPort;
+/* A pending call can be observed before any clause has been selected.
+ * The predicate owns no arguments. The interrupted query owns them. */
+typedef struct {
+    Pred *predicate;
+    Atom *goal;
+} PlPendingCall;
 struct PlGoal {
     Op op;
     /* A cut in a condition prunes only that condition. */
@@ -623,6 +640,10 @@ struct PlGoal {
     /* A goal of a body or of a control construct, not the argument of a call. */
     bool inside : 1;
     bool negative : 1; /* Ask whether this table has no answer. */
+    bool incomplete : 1; /* A growing table was read above this saved choice. */
+    bool returns_context : 1;
+    bool explicit_context : 1;
+    PlDebugPort port : 4;
     /* The image of the call that a built-in reads. Or a MATCH_ATOMS goal is
      * the first call of a clause, and gives this compiled call its outputs. */
     Term *term;
@@ -630,10 +651,19 @@ struct PlGoal {
     Handler *handler;
     size_t cut;
     union {
+        Name caller_module; /* at the return of a transparent predicate */
         struct {
             Code *code; /* reads its variables in FRAME */
             Atom *syntax;
-            PlFrame *frame;
+            union {
+                PlFrame *frame;
+                PlPendingCall *pending; /* a debugger port without source code */
+            };
+            union {
+                uint64_t call_frame; /* name of a pending call during an observation */
+                Name context; /* supplied by @/2 independently of lookup */
+            };
+            size_t boundary; /* alternative holding an observed call's entry */
         } compiled;
         struct {
             Atom *result, *remaining;
@@ -648,7 +678,12 @@ struct PlGoal {
             bool active;
         } query;
         struct PlInvocation *invocation;
-        struct PlAgePoint *ages;
+        /* A saved choice also delimits the successful table reads made
+         * on this branch. Their identities belong to the producer. */
+        struct {
+            struct PlAgePoint *ages;
+            struct PlFoldPath *fold_path;
+        };
         struct PlBuild *build;
         Goal *target;
         /* An exception between two cleanups. Without a BALL it is the error
@@ -686,7 +721,10 @@ struct PlGoal {
                 struct PlTable *source;
             };
             Atom *call;
-            uint32_t position, end;
+            union {
+                struct { uint32_t position, end; }; /* answer cursor */
+                struct { bool refresh, checked_below; }; /* entering a call */
+            };
         } table;
         /* What has to succeed exactly once, CALL or one of PREDICATE, and the
          * declaration. Without either it is the rest of a call/1. */
@@ -794,6 +832,7 @@ typedef struct PlControl {
     int64_t lent;  /* what calls that run as functions have cost besides, see functions.c */
     bool counted;  /* whoever runs the query allows it only so many steps */
     bool determined; /* a goal of it had to leave no alternatives */
+    bool tracing; /* stop at the next visible source call in this execution */
     bool yielded, finished, failed;
     /* The entry asked for its first answer only. The machine commits
      * when the goal first succeeds, before reporting the answer. */
@@ -888,7 +927,10 @@ typedef struct {
     CettaU64Index touched;
 } PlJournal;
 
-typedef enum { PL_DIRECT_EDIT, PL_PRIVATE_EDIT, PL_PUBLISHED_EDIT } PlEditScope;
+typedef enum {
+    PL_DIRECT_EDIT, PL_PRIVATE_EDIT, PL_PUBLISHED_EDIT, PL_PRIVATE_RETRACT,
+    PL_UNDO_ADDITION, PL_UNDO_RETRACTION
+} PlEditScope;
 typedef struct {
     const Clause **items;
     size_t count, capacity;
@@ -1016,6 +1058,9 @@ struct PlSession {
     struct PlWork *groups; /* all groups retaining session resources */
     size_t parked;        /* stack space owned by suspended calls and their groups */
     struct PlTask *tasks;
+    struct PlSpyPoint *spies;
+    Name main_class;
+    bool main_no_debug;
     PlSignalQueue main_signals;
     size_t posted;
     struct PlIOWait *io_waits, *main_io;
@@ -1088,11 +1133,11 @@ struct PlSession {
      * underflow is an error), a rounding direction, whether / on integers
      * gives a fraction, and whether 1/3 is written for one. */
     unsigned char special_floats, rounding;
-    bool prefer_rationals, iso, debug;
+    bool prefer_rationals, iso, debug, protect_static_code;
     CettaCyclePolicy cycles; /* what unification makes of a cycle */
     bool redefines; /* a built-in that is otherwise protected */
     bool short_escapes; /* write control characters as \x1\, not \u0001 */
-    bool normalize_hook, loading_normalizer;
+    bool normalize_hook, loading_normalizer, no_quasi_quotations;
     Name normalizer_module; /* the registered service is part of the program */
     PlSyntax user_syntax;
     Name unicode_atoms;
@@ -1104,7 +1149,7 @@ struct PlSession {
      * bytes that they freed and that the last one left, and the readings each
      * "since last" value is measured from. */
     struct {
-        double started, collecting;
+        double started, collecting, coordinator_cpu;
         uint64_t collections, freed, left;
         int64_t last_runtime, last_system, last_real, last_wall;
         /* Messages that were printed, and the steps of the queries before. */
@@ -1125,11 +1170,21 @@ struct PlSession {
     void *host;
 };
 
+/* A temporary map is owned by its enclosing recovery scope. Release it
+ * before a jump, while its stack address is still valid. */
+typedef struct PlVarScope {
+    struct PlVarScope *outer;
+    struct CettaVarMap *map;
+} PlVarScope;
+void pl_guard_vars(PlVarScope *, struct CettaVarMap *);
+void pl_close_vars(PlVarScope *);
+
 /* Only allocation failure unwinds the C stack. Ordinary throw/1 and
  * backtracking are transitions of the Prolog machine. */
 typedef struct PlGuard {
     struct PlGuard *outer;
     struct PlBuffer *base;
+    PlVarScope *variables;
     CettaNativeMemoryScope memory;
     int rounding;
     bool selected;
@@ -1408,7 +1463,7 @@ bool pl_spec(Name);
 typedef struct {
     PlSyntax syntax;
     Name module; /* whose operators the text has */
-    bool places, comments;
+    bool places, comments, collect_quotes;
     Stream *stream;      /* that the text comes from, if it is one */
     Term *place, *found; /* where each part of the term stands, and the comments */
     uint64_t at[4];      /* characters, line, column and bytes before the term */
@@ -1422,6 +1477,7 @@ PlSyntax pl_read_syntax(Pl *, Name);
 bool pl_var_prefix(Pl *, Atom *, char *);
 Term *pl_read(Pl *, Input *, Vars *);
 Term *pl_read_with(Pl *, Input *, Vars *, PlReading *);
+Term *pl_variable_names(Pl *, const Vars *, bool all);
 Term *pl_position(Pl *, const uint64_t[4]);
 int pl_get(Input *);
 int pl_peek(Input *, unsigned);
@@ -1670,7 +1726,9 @@ bool pl_unique_constructor(Clause *);
 static inline Goal *pl_goal(Pl *p, Op op, Goal *rest, Handler *handler, size_t cut) {
     Goal *g = pl_raw(p->heap, sizeof(*g));
     g->op = op;
-    g->conditional = g->fixed = g->asked = g->loaded = g->inside = g->otherwise = g->negative = false;
+    g->port = PL_DEBUG_NONE;
+    g->conditional = g->fixed = g->asked = g->loaded = g->inside = g->otherwise =
+        g->negative = g->incomplete = g->returns_context = g->explicit_context = false;
     g->term = NULL;
     g->next = rest;
     g->handler = handler;
@@ -1760,6 +1818,8 @@ bool pl_term_graph(Pl *, const PlCall *);
 bool pl_term_singletons(Pl *, const PlCall *);
 bool pl_copy_selected(Pl *, const PlCall *);
 bool pl_character_type(Pl *, const PlCall *);
+typedef struct { uint8_t low, high; } PlCodeInterval;
+size_t pl_ascii_intervals(Name, PlCodeInterval *, size_t capacity);
 bool pl_arithmetic_functions(Pl *, const PlCall *);
 bool pl_current_atom(Pl *, const PlCall *);
 bool pl_current_functor(Pl *, const PlCall *);
@@ -1801,6 +1861,7 @@ bool pl_text_join(Pl *, const PlCall *);
 bool pl_text_case(Pl *, const PlCall *);
 bool pl_text_place(Pl *, const PlCall *);
 bool pl_text_argument(Pl *, const PlCall *);
+bool pl_code_prefix(Pl *, const PlCall *);
 bool pl_text_to_string(Pl *, const PlCall *);
 bool pl_split_string(Pl *, const PlCall *);
 bool pl_same_text(Pl *, const PlCall *);
@@ -1820,6 +1881,7 @@ const PlSignature *pl_swi_signature(uint32_t number);
 const PlSignature *pl_swi_next(uint32_t *number);
 const PlSignature *pl_swi_flagged(uint32_t *number);
 void pl_enter_builtins(Pl *);
+bool pl_iso_text_relation(const char *, size_t);
 bool pl_known(Pl *, Name, unsigned);
 bool pl_next_builtin(Pl *, uint32_t *at, Name *, unsigned *arity);
 bool pl_load_next(Pl *, Term *, Term *);
@@ -1986,6 +2048,8 @@ void pl_detach_mailbox(Pl *, struct PlMailbox *);
 bool pl_is_task(const Atom *);
 Atom *pl_thread_self(Pl *);
 void pl_free_tasks(Pl *);
+void pl_drop_spies(Pl *, Pred *, uint64_t);
+bool pl_spied(const Pl *, const Pred *);
 bool pl_task_step(Pl *, Goal *, int64_t *);
 void pl_worker_turn(Pl *, int64_t *);
 void pl_alert_worker(Pl *, struct PlTask *);
@@ -2032,11 +2096,13 @@ bool pl_expand_phrase(Pl *, Term *, Term *);
 void pl_drop_conditions(Pl *, size_t keep);
 bool pl_read_conditions(Pl *, const PlCall *);
 bool pl_answer_condition(Pl *, const PlCall *);
+bool pl_table_details(Pl *, const PlCall *);
 bool pl_table_call(Pl *, Goal *, Pred *);
 bool pl_table_step(Pl *, Goal *);
 bool pl_table_declare(Pl *, Atom *, Name module, bool);
 bool pl_table(Pl *, const PlCall *);
 bool pl_table_list(Pl *, const PlCall *);
+bool pl_collect_tables(Pl *, const PlCall *);
 bool pl_table_inputs(Pl *, const PlCall *);
 bool pl_table_invalidate(Pl *, const PlCall *);
 bool pl_table_variant(Pl *, const PlCall *);
@@ -2046,15 +2112,21 @@ bool pl_tables_clear(Pl *);
 void pl_tables_free(Pl *);
 size_t pl_tables_bytes(const struct PlTables *);
 void pl_tables_prune(Pl *, size_t);
+bool pl_table_cut(Pl *, size_t);
 void pl_table_forget(Pl *, Pred *);
 static inline void pl_enclose(Pred *pred) {
-    pred->enclosed = pred->wrapping || pred->tabled || (pred->marks & PL_DET) ||
+    pred->enclosed = pred->wrapping || pred->tabled || pred->spies ||
+                     (pred->marks & (PL_DET | PL_TRANSPARENT)) ||
                      (pred->dynamic && pred->kept & PL_CURRENT);
 }
-void pl_table_reads(Pl *, Pred *, Atom *goal);
+void pl_table_reads(Pl *, Pred *, Atom *goal, Goal *after);
+Atom *pl_table_continuation(Pl *, Goal *after, Atom **answer);
 void pl_table_source_changed(Pl *, Pred *, const Clause *, PlEditScope);
+void pl_reserve_table_additions(Pl *, Pred *, const Clause *, PlEditScope);
+Atom *pl_added_instance(Pl *, Clause *, Atom **body);
 void pl_pin_sources(Pl *);
 void pl_refresh_sources(Pl *, bool keep);
+void pl_settle_table_edits(Pl *, size_t start, bool commit);
 uint32_t pl_value_key(Pl *, const Atom *);
 uint32_t pl_read_key(Pl *, const Atom *, unsigned column);
 uint32_t pl_edit_key(const Clause *, unsigned column);
@@ -2106,6 +2178,7 @@ int pl_close_stream(Pl *, Stream *);
 void pl_end_text(Stream *);
 void pl_free_streams(Pl *);
 void pl_free_reactions(Pl *);
+void pl_cli_signals(Pl *);
 /* The variants of the operations on single characters. */
 enum { PL_CHARACTER, PL_CODE, PL_BYTE, PL_LOOKS = 4 };
 bool pl_take_character(Pl *, const PlCall *);

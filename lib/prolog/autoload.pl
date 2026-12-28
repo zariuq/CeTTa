@@ -23,6 +23,10 @@ library(heaps).
 library(hashtable).
 library(nb_set).
 library(listing).
+library(pprint).
+library(prolog_format).
+library(quasi_quotations).
+library(sandbox).
 library(prolog_source).
 library(prolog_xref).
 library(prolog_clause).
@@ -40,11 +44,15 @@ library(strings).
 library(utf8).
 library(unicode).
 library(process).
+library(unix).
 library(pcre).
 library(date).
 library(sha).
 library(uri).
 library(thread).
+library(threadutil).
+library(thread_pool).
+library(rwlocks).
 library(fastrw).
 library(janus).
 library(debug).
@@ -96,6 +104,8 @@ library(system/queues).
 library(system/database).
 library(system/continuations).
 library(system/tables).
+library(tableutil).
+library(tables).
 library(wfs).
 library(increval).
 library(system/names).

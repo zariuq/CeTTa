@@ -54,6 +54,7 @@ enum {
     ESCAPES,
     UNICODE_ESCAPES,
     VAR_PREFIX,
+    VAR_TAG,
     TYPE_CHECK,
     OCCURS_CHECK,
     MAX_INTEGER_SIZE,
@@ -63,6 +64,8 @@ enum {
     SYSTEM_THREAD_ID,
     THREADS,
     STACK_LIMIT,
+    PROTECT_STATIC_CODE,
+    QUASI_QUOTATIONS,
     ENGINE_FLAGS
 };
 _Static_assert(ENGINE_FLAGS <= 64, "enumeration of private settings");
@@ -98,6 +101,7 @@ static const struct {
     [ESCAPES] = {"character_escapes", truth_values},
     [UNICODE_ESCAPES] = {"character_escapes_unicode", truth_values},
     [VAR_PREFIX] = {"var_prefix", "atom"},
+    [VAR_TAG] = {"var_tag", "dict attvar # warning error"},
     [TYPE_CHECK] = {"stream_type_check", "loose true false"},
     [OCCURS_CHECK] = {"occurs_check", "false true error"},
     [MAX_INTEGER_SIZE] = {"max_integer_size", "integer"},
@@ -107,6 +111,8 @@ static const struct {
     [SYSTEM_THREAD_ID] = {"system_thread_id", ""},
     [THREADS] = {"threads", truth_values},
     [STACK_LIMIT] = {"stack_limit", "integer"},
+    [PROTECT_STATIC_CODE] = {"protect_static_code", truth_values},
+    [QUASI_QUOTATIONS] = {"quasi_quotations", truth_values},
 };
 static const Name autoload_values[] = {
     [0] = "false",
@@ -189,7 +195,6 @@ static const struct {
     {"pipe", "true", true},
     {"posix_shell", "/bin/sh"},
     {"prompt_alternatives_on", "determinism"},
-    {"protect_static_code", "false", true, true},
     {"rationals", "true", true},
     {"report_error", "true", .truth = true},
     {"sandboxed_load", "false"},
@@ -608,7 +613,7 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
 static bool set_option(Pl *p, unsigned k, Name module, Atom *flag, Atom *x, FlagWrite how) {
     if (!set_engine_flag(p, k, module, flag, x))
         return false;
-    if (k != MAX_INTEGER_SIZE && k != THREADS && private_write(p, how))
+    if (k != MAX_INTEGER_SIZE && k != THREADS && k != PROTECT_STATIC_CODE && private_write(p, how))
         p->private_settings |= UINT64_C(1) << k;
     return true;
 }
@@ -719,6 +724,7 @@ static Atom *engine_value(Pl *p, unsigned k, Name module) {
     case UNKNOWN: name = pl_unknown_flag(p, module); break;
     case DOUBLE_QUOTES: name = pl_module_syntax(p, module)->double_quotes; break;
     case BACK_QUOTES: name = pl_module_syntax(p, module)->back_quotes; break;
+    case VAR_TAG: name = pl_module_syntax(p, module)->var_tag; break;
     case ENCODING: name = "utf8"; break;
     case DIALECT: name = "swi"; break;
     case OPTIMISE: return truth_value(p, p->text_flags.optimise);
@@ -738,8 +744,10 @@ static Atom *engine_value(Pl *p, unsigned k, Name module) {
     case UNICODE_ATOMS: name = p->unicode_atoms; break;
     case UNICODE_SYNTAX: name = unicode_v1_version(); break;
     case NORMALIZE_HOOK: return truth_value(p, p->normalize_hook);
+    case QUASI_QUOTATIONS: return truth_value(p, !p->no_quasi_quotations);
     case SYSTEM_THREAD_ID: return pl_integer_atom(p, pl_system_thread_id());
     case THREADS: return truth_value(p, p->threading == PL_THREAD_ENABLED);
+    case PROTECT_STATIC_CODE: return truth_value(p, p->protect_static_code);
     case STACK_LIMIT: return pl_integer_atom(p, (int64_t)p->requested_stack);
     case TYPE_CHECK: name = p->type_check; break;
     case OCCURS_CHECK: name = cycle_values[p->cycles]; break;
@@ -834,8 +842,17 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
                 }
         p->threading = on ? PL_THREAD_ENABLED : PL_THREAD_DISABLED;
         break;
+    case PROTECT_STATIC_CODE:
+        if (!on && p->protect_static_code)
+            return pl_atom_permission(p, "set", "prolog_flag", flag);
+        p->protect_static_code = on;
+        break;
     case CHAR_CONVERSION: p->conversion = on; break;
-    case DEBUG: p->debug = on; break;
+    case DEBUG:
+        p->debug = on;
+        if (!on)
+            p->run.tracing = false;
+        break;
     case UNKNOWN:
         if (module && module == p->system)
             return pl_atom_permission(p, "modify", "flag", flag);
@@ -843,6 +860,7 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
         break;
     case DOUBLE_QUOTES: pl_module_syntax(p, module)->double_quotes = name; break;
     case BACK_QUOTES: pl_module_syntax(p, module)->back_quotes = name; break;
+    case VAR_TAG: pl_module_syntax(p, module)->var_tag = name; break;
     case OPTIMISE: p->text_flags.optimise = on; break;
     case DEBUG_INFO: p->text_flags.no_debug_info = !on; break;
     case XREF: p->text_flags.xref = on; break;
@@ -863,6 +881,7 @@ static bool set_engine_flag(Pl *p, unsigned k, Name module, Atom *flag, Atom *x)
         p->unicode_atoms = name;
         break;
     case NORMALIZE_HOOK: p->normalize_hook = on; break;
+    case QUASI_QUOTATIONS: p->no_quasi_quotations = !on; break;
     case TYPE_CHECK: p->type_check = name; break;
     case OCCURS_CHECK:
         p->cycles = pl_has(v, "error", 0) ? CETTA_CYCLE_REPORT

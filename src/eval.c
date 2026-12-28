@@ -34435,7 +34435,30 @@ static void prime_need_eval_canonical_app(Space *s, Arena *a, Atom *app,
 
 /* ── metta_eval: full recursive evaluation (metta.md lines 240-272) ────── */
 
-void metta_eval(Space *s, Arena *a, Atom *type, Atom *atom, int fuel, ResultSet *rs) {
+/* Freeze a conditional answer before the evaluator drops its environment.
+ * The substitution, delayed goals and answer must agree on every variable. */
+static Atom *retain_open_answer(Arena *a, EvalOutcome *out, const Outcome *item,
+                                Atom *value, CettaCount position) {
+    Atom *pairs = bindings_to_atom(a, &item->env);
+    CettaEvalCondition *entry = arena_alloc(a, sizeof(*entry));
+    if (!value || !pairs || !entry)
+        return NULL;
+    AtomDeepCopySession *copy = atom_deep_copy_session_new(a);
+    if (!copy)
+        return NULL;
+    Atom *answer = atom_deep_copy_session_copy(copy, value);
+    Atom *bindings = atom_deep_copy_session_copy(copy, pairs);
+    Atom *delayed = item->delayed ? atom_deep_copy_session_copy(copy, item->delayed) : NULL;
+    atom_deep_copy_session_free(copy);
+    if (!answer || !bindings || (item->delayed && !delayed))
+        return NULL;
+    *entry = (CettaEvalCondition){out->conditions, position, bindings, delayed};
+    out->conditions = entry;
+    return answer;
+}
+
+static void metta_eval_collect(Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
+                               ResultSet *rs, EvalOutcome *out) {
     CettaLanguageId language = eval_current_language_id();
     if (language == CETTA_LANGUAGE_TMETTA || language == CETTA_LANGUAGE_RELAY) {
         EvalOutcome outcome;
@@ -34576,7 +34599,10 @@ void metta_eval(Space *s, Arena *a, Atom *type, Atom *atom, int fuel, ResultSet 
     {
         OutcomeSet os;
         outcome_set_init(&os);
-        metta_call(s, a, atom, etype, fuel > 0 ? fuel - 1 : fuel, false, &os);
+        /* PeTTa can choose its readout when the answer is known. Asking
+         * for a binding-producing operand here changes its lexical plan. */
+        bool keep = he_language && out && out->keep_answer_bindings && atom_has_vars(atom);
+        metta_call(s, a, atom, etype, fuel > 0 ? fuel - 1 : fuel, keep, &os);
         outcome_set_normalize_visible_frontier(a, &os);
         if (he_language)
             he_mark_answers_of(a, atom, &os, 0u);
@@ -34592,11 +34618,26 @@ void metta_eval(Space *s, Arena *a, Atom *type, Atom *atom, int fuel, ResultSet 
                         a, atom,
                         atom_symbol(a, "PrimeNeedReificationCycle"));
             }
+            if (out && (os.items[oi].delayed || os.items[oi].env.eq_len)) {
+                if (!result_set_ensure_one(rs)) {
+                    eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+                    break;
+                }
+                observed = retain_open_answer(a, out, &os.items[oi], observed, rs->len);
+                if (!observed) {
+                    eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+                    break;
+                }
+            }
             result_set_add(rs, observed);
             prime_need_observe_top_answer(observed, &os.items[oi].env);
         }
         outcome_set_free(&os);
     }
+}
+
+void metta_eval(Space *s, Arena *a, Atom *type, Atom *atom, int fuel, ResultSet *rs) {
+    metta_eval_collect(s, a, type, atom, fuel, rs, NULL);
 }
 
 /* ── metta_eval_bind: like metta_eval but returns bindings too ──────────── */
@@ -54363,16 +54404,20 @@ static Space *petta_eval_machine_resolve_space(
     return NULL;
 }
 
-/* A conditional answer: the goals the machine still delays on the answer's
- * variables go with it (petta_machine_answer_delayed). */
-static bool petta_eval_machine_answer_delayed(
+/* Publish an answer and the obligations reached through its variables
+ * together. Even a ground value can need the map from the caller's
+ * variables to the variables mentioned in a delayed operation. */
+static bool petta_eval_machine_publish_answer(
     PettaMachine *machine, Atom *answer, const Bindings *environment,
-    Arena *arena, OutcomeSet *outcomes) {
+    Arena *arena, OutcomeSet *outcomes, const Bindings *outer, bool preserve_bindings) {
     Atom *payload = NULL;
     if (!petta_machine_answer_delayed(
             machine, answer, environment, arena, &payload))
         return false;
-    if (payload)
+    CettaCount before = outcomes->len;
+    outcome_set_add_prefixed(arena, outcomes, answer, environment, outer,
+                             preserve_bindings || payload || environment->eq_len);
+    if (payload && outcomes->len > before)
         outcome_set_delay_last(outcomes, payload);
     return true;
 }
@@ -61605,6 +61650,9 @@ static PettaMachineHost petta_eval_machine_host(
             petta_eval_machine_foreign_named_arity_resolving,
         .foreign_predicate_defined =
             petta_eval_machine_foreign_predicate_defined,
+        .source_program = context->library_context &&
+            eval_current_language_id() == CETTA_LANGUAGE_PETTA
+                ? context->library_context->petta_program : NULL,
         .source_predicate = petta_eval_machine_source_predicate,
         .library_function_current =
             eval_current_language_id() == CETTA_LANGUAGE_PETTA
@@ -62459,13 +62507,9 @@ static __attribute__((noinline)) bool petta_eval_machine_observe(
                         arena, answer);
                 }
                 CettaCount added_before = machine_outcomes->len;
-                outcome_set_add_prefixed(
-                    arena, machine_outcomes, answer, &environment,
-                    outer_environment, preserve_bindings);
-                if (machine_outcomes->len > added_before &&
-                    !petta_eval_machine_answer_delayed(
+                if (!petta_eval_machine_publish_answer(
                         &machine, answer, &environment, arena,
-                        machine_outcomes)) {
+                        machine_outcomes, outer_environment, preserve_bindings)) {
                     bindings_free(&environment);
                     petta_preferred_prefix_finish(&preferred,
                                                   machine_outcomes, false, 0u);
@@ -62739,13 +62783,9 @@ static __attribute__((noinline)) bool petta_eval_machine_observe(
                         arena, answer);
                 }
                 CettaCount added_before = machine_outcomes->len;
-                outcome_set_add_prefixed(
-                    arena, machine_outcomes, answer, &environment,
-                    outer_environment, preserve_bindings);
-                if (machine_outcomes->len > added_before &&
-                    !petta_eval_machine_answer_delayed(
+                if (!petta_eval_machine_publish_answer(
                         &machine, answer, &environment, arena,
-                        machine_outcomes)) {
+                        machine_outcomes, outer_environment, preserve_bindings)) {
                     bindings_free(&environment);
                     eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
                     break;
@@ -75936,7 +75976,9 @@ void eval_outcome_init(EvalOutcome *outcome) {
     outcome->steps_spent = 0;
     outcome->petta_raise_known = false;
     outcome->petta_raised_error = false;
+    outcome->keep_answer_bindings = false;
     outcome->frontier = NULL;
+    outcome->conditions = NULL;
 }
 
 void eval_outcome_free(EvalOutcome *outcome) {
@@ -75949,6 +75991,7 @@ void eval_outcome_free(EvalOutcome *outcome) {
     outcome->budget_remaining = 0;
     outcome->steps_spent = 0;
     outcome->frontier = NULL;
+    outcome->conditions = NULL;
 }
 
 CettaCount eval_outcome_value_count(const EvalOutcome *outcome) {
@@ -76041,7 +76084,7 @@ void metta_eval_outcome(Space *s, Arena *a, Atom *type, Atom *atom, int fuel,
         ? (tracker.budget_initial > (uint64_t)INT_MAX ? INT_MAX : (int)tracker.budget_initial)
         : -1;
     g_eval_completion_tracker = &tracker;
-    metta_eval(s, a, type, atom, effective_fuel, &outcome->results);
+    metta_eval_collect(s, a, type, atom, effective_fuel, &outcome->results, outcome);
     outcome->completion = eval_completion_child_end(&tracker);
     outcome->budget_limited = tracker.budget_limited;
     outcome->budget_initial = tracker.budget_initial;
@@ -76898,6 +76941,7 @@ static void eval_top_with_registry_core(
             outcome->petta_raise_known = true;
             if (uncaught) {
                 outcome->results.len = 0u;
+                outcome->conditions = NULL;
                 result_set_add(&outcome->results, uncaught);
                 outcome->petta_raised_error = true;
             }

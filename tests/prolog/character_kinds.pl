@@ -59,4 +59,35 @@ law(( member(G, [is_alnum(0'a), is_endfile(-1), is_paren(0'(, _), to_lower(0'A, 
      upper_lower(0'A, _), is_digit(0'5, 10, _)]), call_cleanup(G, D = yes), D == yes ), x,
     [x, x, x, x, x, x, x]).
 
+% Compare a constant class in the body with the ordinary relation when
+% the class itself is an argument. An invalid or non-integer code still
+% has to reach the original character conversion.
+class(space,C) :- code_type(C,space).
+class(white,C) :- code_type(C,white).
+class(graph,C) :- code_type(C,graph).
+class(digit,C) :- code_type(C,digit).
+class(ascii,C) :- code_type(C,ascii).
+class(prolog_var_start,C) :- code_type(C,prolog_var_start).
+class(prolog_identifier_continue,C) :- code_type(C,prolog_identifier_continue).
+class(punct,C) :- code_type(C,punct).
+class(quote,C) :- code_type(C,quote).
+class(end_of_line,C) :- code_type(C,end_of_line).
+class(decimal,C) :- code_type(C,decimal).
+source(C) :- between(0,127,C).
+source(C) :- member(C,[-1,128,133,160,169,268,7619,8192,12288,128512,'A','5',end_of_file]).
+law(( member(K,[space,white,graph,digit,ascii,prolog_var_start,prolog_identifier_continue,
+                punct,quote,end_of_line,decimal]),source(C),
+      (code_type(C,K) -> Reference=yes ; Reference=no),
+      (class(K,C) -> Actual=yes ; Actual=no),Actual\==Reference ),K-C,[]).
+law((member(X,[-2,1114112,a(1),5.0]),catch(class(digit,X),error(E,_),true)),E,
+    [type_error(character_code,-2),type_error(character_code,1114112),
+     type_error(character,a(1)),type_error(character,5.0)]).
+law(class(digit,C),C,[48,49,50,51,52,53,54,55,56,57]).
+skip([C|Cs],Rest) :- code_type(C,space),!,skip(Cs,Rest).
+skip(Cs,Cs).
+law(skip([9,32,10,160,65,66],R),R,[[65,66]]).
+law(skip([9,32,10,65,66],R),R,[[65,66]]).
+law(skip([9,32,10,65],[]),no,[]).
+law(skip([9,32,10],R),R,[[]]).
+
 :- initialization(( check_laws(character_kinds), halt )).

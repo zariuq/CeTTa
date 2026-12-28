@@ -1,4 +1,6 @@
 #include "internal.h"
+#include "term_canon.h"
+#include <assert.h>
 #include <fenv.h>
 
 /* A cursor can be entered from a source initializer. A guard owns only
@@ -9,6 +11,18 @@ typedef struct PlBuffer {
 } Buffer;
 static _Thread_local PlGuard *active;
 static _Thread_local Buffer *buffers;
+static _Thread_local PlVarScope *temporary_maps;
+
+void pl_guard_vars(PlVarScope *scope, CettaVarMap *map) {
+    *scope = (PlVarScope){temporary_maps, map};
+    temporary_maps = scope;
+}
+
+void pl_close_vars(PlVarScope *scope) {
+    assert(temporary_maps == scope);
+    temporary_maps = scope->outer;
+    cetta_var_map_free(scope->map);
+}
 
 /* An embedding engine owns its allocator and limit. Standalone
  * sessions select their own recoverable allocator at the outer boundary. */
@@ -23,6 +37,7 @@ void pl_enter(Pl *p, PlGuard *g) {
     g->selected = pl_select_memory(p, &g->memory);
     g->outer = active;
     g->base = buffers;
+    g->variables = temporary_maps;
     g->rounding = fegetround();
     active = g;
 }
@@ -67,6 +82,7 @@ void pl_memory_fault(Pl *p, PlGuard *g) {
     p->error = p->memory_error;
 }
 void pl_leave(PlGuard *g) {
+    assert(temporary_maps == g->variables);
     unwind(g);
     active = g->outer;
     if (g->selected)
@@ -74,6 +90,8 @@ void pl_leave(PlGuard *g) {
 }
 _Noreturn void pl_exhausted(void) {
     if (active) {
+        while (temporary_maps != active->variables)
+            pl_close_vars(temporary_maps);
         /* An allocation refusal can bypass a nested roundtoward/2. */
         if (active->rounding >= 0)
             fesetround(active->rounding);

@@ -463,8 +463,9 @@ bool pl_term_singletons(Pl *p, const PlCall *call) {
     if (pl_is_cyclic(root))
         return pl_error(p, "representation_error", "acyclic_term", NULL);
     PlMap met = {0}, repeated = {0};
-    CettaVarMap vars;
-    cetta_var_map_init(&vars);
+    CettaVarMap vars = {0};
+    PlVarScope scope;
+    pl_guard_vars(&scope, &vars);
     Atom **todo = NULL;
     size_t n = 0, cap = 0;
     pl_new_walk(s);
@@ -490,6 +491,6 @@ bool pl_term_singletons(Pl *p, const PlCall *call) {
     for (uint32_t i = 0; i < vars.len; ++i)
         if (!pl_lookup(&repeated, vars.items[i].mapped_var))
             single[count++] = vars.items[i].mapped_var;
-    cetta_var_map_free(&vars);
+    pl_close_vars(&scope);
     return meet(p, call->args[1], pl_atom_list(p, single, count, NULL));
 }

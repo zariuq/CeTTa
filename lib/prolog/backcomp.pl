@@ -13,8 +13,9 @@
 :- autoload(library(apply), [maplist/2]).
 :- autoload(library(ordsets), [ord_union/3]).
 :- autoload(library(error), [must_be/2]).
+:- module_transparent '$strip_module'/3.
 :- meta_predicate
-    '$sig_atomic'(0), '$strip_module'(:, -, -), at_initialization(0), call_cleanup(0, ?, 0),
+    '$sig_atomic'(0), at_initialization(0), call_cleanup(0, ?, 0),
     checklist(1, +), hash(:), index(:), set_base_module(:), setup_and_call_cleanup(0, 0, 0),
     setup_and_call_cleanup(0, 0, ?, 0), sublist(1, +, ?).
 

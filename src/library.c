@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "library.h"
+#include "pipe_output.h"
 #include "term_domain.h"
 #include "native/prolog/library.h"
 
@@ -4948,21 +4949,7 @@ static Atom *system_write(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
             "expected stdout or stderr and a byte string");
     FILE *stream = atom_is_symbol(args[0], "stdout") ? stdout : stderr;
     size_t length = atom_string_len(args[1]);
-    sigset_t blocked, previous, pending;
-    sigemptyset(&blocked); sigaddset(&blocked, SIGPIPE);
-    if (pthread_sigmask(SIG_BLOCK, &blocked, &previous))
-        return library_signature_error(a, head, args, nargs, "cannot protect output boundary");
-    bool already_pending = sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE);
-    bool failed = fwrite(args[1]->ground.sval, 1, length, stream) != length ||
-        fflush(stream) != 0 || ferror(stream);
-    if (!already_pending) {
-        struct timespec now = {0};
-        /* Consume only a signal raised by this write before restoring the
-         * caller's mask. The error remains sticky on the FILE stream. */
-        while (sigtimedwait(&blocked, NULL, &now) < 0 && errno == EINTR) {}
-    }
-    int restored = pthread_sigmask(SIG_SETMASK, &previous, NULL);
-    if (failed || restored)
+    if (cetta_pipe_output(stream, CETTA_PIPE_WRITE_FLUSH, args[1]->ground.sval, length))
         return library_signature_error(a, head, args, nargs, "output failed");
     return atom_unit(a);
 }
@@ -5165,7 +5152,7 @@ static Atom *cetta_library_dispatch_lib_prolog(
     if (status == CETTA_LIB_PROLOG_QUERY_UNAVAILABLE) {
         return library_prolog_extension_absent(a);
     }
-    if (status != CETTA_LIB_PROLOG_QUERY_OK) {
+    if (status != CETTA_LIB_PROLOG_QUERY_OK && status != CETTA_LIB_PROLOG_QUERY_OPEN) {
         return library_prolog_query_failed(a, args[0]);
     }
     return answers;
@@ -9374,6 +9361,7 @@ static bool cetta_library_petta_execute_listed_document_ids(
              * shorter answer list. */
             EvalOutcome observed;
             eval_outcome_init(&observed);
+            observed.keep_answer_bindings = execution && execution->observer;
             const PettaPlanNode *source_plan = NULL;
             if (ctx->petta_program) {
                 Atom *source = term_universe_get_pinned_atom(

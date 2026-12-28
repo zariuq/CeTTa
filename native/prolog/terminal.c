@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <math.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 
 /* What a program says to whoever is at the terminal, and waits for. */
@@ -15,6 +16,23 @@ struct PlKeys {
 static bool singly(const Pl *p) {
     return p->keys && p->keys->singly;
 }
+
+/* Ask on every call so a resize takes effect on the next line. */
+static bool tty_size(Pl *p, const PlCall *call) {
+#ifdef TIOCGWINSZ
+    struct winsize size;
+    if (ioctl(pl_descriptor(p->usual[PL_USER_INPUT]), TIOCGWINSZ, &size) == 0)
+        return meet(p, call->args[0], pl_integer_atom(p, size.ws_row)) &&
+               meet(p, call->args[1], pl_integer_atom(p, size.ws_col));
+    int why = errno;
+#else
+    (void)call;
+    int why = ENOTSUP;
+#endif
+    pl_error(p, "system_error", NULL, NULL);
+    return pl_because(p, strerror(why));
+}
+
 void pl_ask(Pl *p, Input *in) {
     Stream *input = p->user[PL_USER_INPUT];
     if (in->buffer != &input->buffer)
@@ -228,6 +246,7 @@ bool pl_input_step(Pl *p, Goal *g) {
 }
 
 const PlSignature pl_terminal_operations[] = {
+    {"tty_size", 2, PL_COMMAND, .holds = tty_size},
     {"prompt", 2, PL_COMMAND, .holds = prompt},
     {"prompt1", 1, PL_COMMAND, .holds = next_prompt},
     {"$keys_singly", 2, PL_COMMAND, .holds = keys_singly},

@@ -1,5 +1,5 @@
 :- module(system_continuations, [reset/3, call_continuation/1, engine_next_reified/2,
-                                  thread_at_exit/1, thread_exit/1, '$run_thread'/2]).
+                                  thread_at_exit/1, thread_exit/1, '$run_thread'/2, '$run_thread'/3]).
 :- meta_predicate reset(0, ?, -), thread_at_exit(0).
 :- '$looks_ahead'.
 
@@ -22,10 +22,13 @@ engine_next_reified(Engine, Result) :-
  * even if it exits by exception or an explicit thread_exit/1. */
 '$run_thread'(Goal, AtExit) :-
     ( AtExit == true -> true ; thread_at_exit(AtExit) ),
+    '$run_thread'(Goal, true, true).
+
+'$run_thread'(Goal, AtExit, Release) :-
     thread_self(Self),
     setup_call_cleanup(true,
                        ( '$start_thread'(Self), once(Goal) ),
-                       finish_thread(Self)).
+                       finish_thread(Self, Release, AtExit)).
 
 thread_at_exit(Goal) :-
     strip_module(Goal, _, Plain),
@@ -35,9 +38,14 @@ thread_at_exit(Goal) :-
 
 thread_exit(Term) :- throw(unwind(thread_exit(Term))).
 
-finish_thread(Self) :-
+finish_thread(Self, Release, AtExit) :-
     (   current_module(system_listen)
-    ->  catch(ignore('$event'(this_thread_exit, [])), _, true),
-        catch(ignore('$event'(thread_exit, [Self])), _, true)
+    ->  catch(ignore('$event'(this_thread_exit, [])), _, true)
+    ;   true
+    ),
+    call(Release),
+    ( AtExit == true -> true ; catch(ignore(AtExit), _, true) ),
+    (   current_module(system_listen)
+    ->  catch(ignore('$event'(thread_exit, [Self])), _, true)
     ;   true
     ).

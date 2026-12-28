@@ -52,8 +52,12 @@ join([Xs|Rest], All) :- append(Xs, Tail, All), join(Rest, Tail).
 prefix([], _).
 prefix([X|Xs], [X|Ys]) :- prefix(Xs, Ys).
 
-% Either bound spine limits the length of the other.
-reverse(Xs, Ys) :- rev(Xs, [], Ys, Ys).
+% Either bound spine limits the length of the other. When the input
+% is ground and the result is fresh, the input supplies both bounds.
+% An attributed result must see the ordinary sequence of bindings.
+reverse(Xs, Ys) :-
+    ( var(Ys), ground(Xs), \+attvar(Ys) -> rev(Xs, [], Ys, Xs)
+    ; rev(Xs, [], Ys, Ys) ).
 rev([], Acc, Acc, []).
 rev([X|Xs], Acc, Ys, [_|Rest]) :- rev(Xs, [X|Acc], Ys, Rest).
 

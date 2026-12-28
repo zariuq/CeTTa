@@ -29,7 +29,10 @@ trie_destroy(Trie) :-
     assertz(unused(Name)).
 
 is_trie(Trie) :- nonvar(Trie), Trie = '$trie'(Id), integer(Id), trie(Id, _).
+is_trie(Trie) :- nonvar(Trie), system_tables:view(Trie), current_trie(Trie).
 current_trie('$trie'(Id)) :- trie(Id, _).
+current_trie('$table'(Place)) :- '$tables'(_,_,Tables), member(Place-_,Tables).
+current_trie(Trie) :- nonvar(Trie), Trie == '$table_index'(local).
 
 predicate(Trie, Name) :-
     ( var(Trie) -> instantiation_error(Trie)
@@ -97,12 +100,17 @@ place(Trie, Key, Name, Hash, Plain, Goals) :-
 trie_delete(Trie, Key, Value) :-
     place(Trie, Key, Name, Hash, Plain, Goals), remove(Trie, Name, Hash, Plain, Goals, Value).
 trie_lookup(Trie, Key, Value) :-
+    system_tables:view(Trie), !,
+    system_tables:entry(Trie,Found,Entry), Found =@= Key, !, Value = Entry.
+trie_lookup(Trie, Key, Value) :-
     place(Trie, Key, Name, Hash, Plain, Goals),
     known(Name, Hash, Plain, Goals, Found, FoundGoals),
     maplist(call, FoundGoals), Value = Found.
 
 /* Every key that unifies with Key. */
 trie_gen(Trie, Key) :- trie_gen(Trie, Key, _).
+trie_gen(Trie, Key, Value) :-
+    system_tables:view(Trie), !, system_tables:entry(Trie,Key,Value).
 trie_gen(Trie, Key, Value) :-
     predicate(Trie, Name), Trie = '$trie'(Id),
     ( attributed(Id) -> ( Goals = [] ; Goals = [_|_] ) ; Goals = [] ),
@@ -113,6 +121,8 @@ trie_gen(Trie, Key, Value) :-
 
 /* The same. The clauses of the entries are compiled in any case. */
 trie_gen_compiled(Trie, Key) :- trie_gen_compiled(Trie, Key, _).
+trie_gen_compiled(Trie, Key, Value) :-
+    system_tables:view(Trie), !, system_tables:entry(Trie,Key,Value).
 trie_gen_compiled(Trie, Key, Value) :-
     ( nonvar(Trie), Trie \= '$trie'(_) -> type_error(trie_or_clause, Trie) ; predicate(Trie, Name) ),
     Trie = '$trie'(Id),
@@ -125,11 +135,18 @@ trie_gen_compiled(Trie, Key, Value) :-
 
 /* The node of an entry holds a copy of the key. */
 trie_term(Node, Term) :-
+    integer(Node), Node > 4294967295, !, system_tables:node_key(Node,Term).
+trie_term(Node, Term) :-
     ( var(Node) -> instantiation_error(Node)
     ; Node = '$trie_node'(Plain, Goals) -> true
     ; type_error(address, Node) ),
     copy_term(Plain-Goals, Copy-Attributes), maplist(call, Attributes), Term = Copy.
 
+trie_property(Trie, Property) :-
+    system_tables:view(Trie), !,
+    ( Trie == '$table_index'(local) -> '$tables'(_,_,Tables), length(Tables,Count)
+    ; system_tables:table_info(Trie,_,_,_,Count,_) ),
+    Property = value_count(Count).
 trie_property(Trie, Property) :-
     current_trie(Trie), Trie = '$trie'(Id), trie(Id, Name),
     entry(Name, _, _, _, _, _, Entry), property(Property, Entry).

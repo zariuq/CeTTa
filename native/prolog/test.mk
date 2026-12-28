@@ -41,23 +41,25 @@ test-prolog-terms: $(BIN)
 # What goals answer in SWI-Prolog, too. Some of them make errors on purpose,
 # whose messages are not shown.
 PROLOG_LAWS := determinism goals modules records terms loading grammars messages dicts \
-	tries numbers dates text files libraries programs occurs_check listing questions \
+	tries table_views numbers dates text files pipes libraries programs occurs_check listing questions breakpoints \
 	rule_choice signals operators program_operators inherited promised unknown_names \
-	clauses abolished assoc attribute_goals basics calls caught colours command_line \
+	clauses inspection abolished assoc attribute_goals basics calls caught closed_calls guarded_prefixes colours command_line \
 	counters debug_topics directed_graphs flags folds found_predicates functions \
 	generated_atoms goals_in_formats graphs history in_use interrupts lambdas \
 	lazy_iterators library_helpers library_index library_places library_support licenses \
 	listeners marks matching_rules module_programs names old_names ordered_sets packs \
-	phrases predicate_options prompt prompt_text random_choices random_clauses \
-	random_functions reading resources source_terms sources streams styles syntax \
-	term_graphs terminal themes trees unit_tests uris whole_programs woken wrapped writing \
+	phrases predicate_options prompt prompt_text quotation_text quotation_json quotation_strings \
+	random_choices random_clauses \
+	random_functions reading resources sandboxed_goals source_terms sources streams styles syntax \
+	term_graphs terminal themes trees unit_tests uris whole_programs woken wrapped writing pretty_terms \
 	json_texts settings broadcasts code_terms named_fields base64_texts addresses \
 	former_names character_kinds code_lists shell_commands option_tables csv_tables \
-	quintus_names concurrent_goals mailboxes engines threads dialects often_called often_called_changing \
-	measurements numbered_terms old_formats printed_text unique_identifiers \
+	quintus_names concurrent_goals mailboxes engines threads thread_tools capacity dialects often_called often_called_changing \
+	measurements numbered_terms old_formats printed_text unique_identifiers xsb \
 	first_unifications older_sets pushed_operators base32_texts temporary_modules \
 	arithmetic_functions coinductive_goals read_sentences exception_kinds identifier_parts \
-	current_tables well_founded directives continuations continuations_changing random_effects \
+	current_tables table_statistics table_events well_founded guarded_totals table_feedback directives \
+	continuations continuations_changing random_effects \
 	persistent_facts macro_terms code_walks halting undo limits increval integer_sets integer_domains \
 	reading_words program_checks changed_files cross_references source_colours source_sites live_frames
 ifeq ($(ENABLE_CPYTHON),1)
@@ -71,6 +73,8 @@ test-prolog-laws: $(BIN)
 			2>/dev/null || exit 1; \
 	done
 	@PYTHONDONTWRITEBYTECODE=1 python3 tests/support/check_tabled_absence.py ./$(BIN) --prolog
+	@$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/pretty_hooks.pl
+	@$(call cetta_exec,./$(BIN)) --lang prolog --profile swi tests/prolog/thread_inspection.pl
 
 # Calls that run as compiled functions give what the search gives.
 .PHONY: test-prolog-compiled-calls
@@ -126,11 +130,16 @@ $(REPLACED_BINDINGS_TEST): tests/test_replaced_bindings.c $(FALLBACK_EVAL_TEST_L
 
 # SWI-Prolog's own tests, and random programs, against an installed swipl.
 PROLOG_UPSTREAM_TESTS ?=
-.PHONY: test-prolog-upstream test-prolog-random
+PROLOG_SWI_TESTS ?=
+.PHONY: test-prolog-upstream test-prolog-suites test-prolog-random
 test-prolog-upstream: $(BIN)
 	@test -n "$(PROLOG_UPSTREAM_TESTS)" || \
 		{ echo 'set PROLOG_UPSTREAM_TESTS to a directory written by tests/prolog/upstream/extract.pl'; exit 1; }
-	@python3 tests/prolog/upstream.py ./$(BIN) "$(PROLOG_UPSTREAM_TESTS)"
+	@python3 tests/prolog/upstream.py ./$(BIN) "$(PROLOG_UPSTREAM_TESTS)" --strict --fresh
+test-prolog-suites: $(BIN)
+	@test -n "$(PROLOG_SWI_TESTS)" || \
+		{ echo 'set PROLOG_SWI_TESTS to the tests directory of swipl-devel'; exit 1; }
+	@python3 tests/prolog/suites.py ./$(BIN) "$(PROLOG_SWI_TESTS)"
 test-prolog-random: $(BIN)
 	@python3 tests/prolog/random_assignment.py ./$(BIN) --hidden
 	@python3 tests/prolog/random_occurs.py ./$(BIN)
@@ -166,6 +175,8 @@ test-prolog-provider: $(BIN)
 # Observe C calls across the foreign boundary in the reference binary only.
 # Keep the two links in separate configurations and the public binary intact.
 PROLOG_PETTA_RESULTS ?= runtime/prolog-petta-examples
+PROLOG_PETTA_COMMITTED ?= 0
+PROLOG_PETTA_INPUT = $(if $(filter 1,$(PROLOG_PETTA_COMMITTED)),--committed)
 # The time limits of the corpus fit PeTTa on SWI-Prolog and an idle machine.
 # A program of the comparison may take this many times as long.
 PROLOG_PETTA_PATIENCE ?= 10
@@ -205,7 +216,7 @@ $(PROLOG_PETTA_TRACE): tests/prolog/trace_swi.c $(CONFIG_BIN_OBJ) $(BRIDGE_DEPS)
 
 .PHONY: test-prolog-petta-compare
 test-prolog-petta-compare: $(PROLOG_PETTA_TRACE)
-	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_examples.py \
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_examples.py $(PROLOG_PETTA_INPUT) \
 		--petta-dir "$(PETTA_CORPUS_ROOT)" --native "$(PROLOG_PETTA_CANDIDATE)" \
 		--foreign "$<" --out "$(PROLOG_PETTA_RESULTS)"
 ifeq ($(PROLOG_PETTA_TIMING),1)
@@ -216,14 +227,34 @@ test-prolog-petta-compare: $(CONFIG_BIN)
 endif
 endif
 
+.PHONY: bench-prolog-list-memory bench-prolog-list-layouts
+PROLOG_LIST_RESULTS ?= runtime/prolog-list-memory.json
+bench-prolog-list-memory: $(BIN)
+	@python3 -B benchmarks/prolog/list_memory.py --native "$(BIN)" --out "$(PROLOG_LIST_RESULTS)" $(PROLOG_LIST_ARGS)
+
+runtime/bench-prolog-list-layouts: benchmarks/prolog/list_layouts.c src/prepared_pure_native.h
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $<
+bench-prolog-list-layouts: runtime/bench-prolog-list-layouts
+	@echo "shape count payload_bytes build_cpu_ms check_cpu_ms sum"
+	@for shape in expression pair block; do ./runtime/bench-prolog-list-layouts "$$shape" 1000000 || exit 1; done
+
 .PHONY: bench-prolog-petta-reader
 bench-prolog-petta-reader: $(CONFIG_BIN) petta-corpus-root
-	@PYTHONDONTWRITEBYTECODE=1 python3 benchmarks/prolog/reader.py \
-		--petta-dir "$(PETTA_CORPUS_ROOT)" --native "$(CONFIG_BIN)"
+	@PYTHONDONTWRITEBYTECODE=1 python3 benchmarks/prolog/reader.py $(PROLOG_PETTA_INPUT) \
+		--petta-dir "$(PETTA_CORPUS_ROOT)" --native "$(CONFIG_BIN)" --out "$(PROLOG_PETTA_RESULTS)"
+
+.PHONY: bench-prolog-prover-reader
+bench-prolog-prover-reader: $(CONFIG_BIN) petta-corpus-root
+	@test -n "$(strip $(PROLOG_PETTA_BC))" || \
+		{ echo 'set PROLOG_PETTA_BC to ai-mathematician/phase2/bc'; exit 1; }
+	@python3 -B benchmarks/prolog/petta_reader.py --native "$(CONFIG_BIN)" \
+		--petta-dir "$(PETTA_CORPUS_ROOT)" --bc-dir "$(PROLOG_PETTA_BC)" \
+		--out "$(PROLOG_PETTA_RESULTS)/reader.json" $(PROLOG_PETTA_READER_ARGS)
 
 .PHONY: probe-prolog-petta-coverage
 probe-prolog-petta-coverage: petta-corpus-root
-	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_coverage.py \
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_coverage.py $(PROLOG_PETTA_INPUT) \
 		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/reference"
 
 .PHONY: test-prolog-petta-lifetimes
@@ -237,7 +268,7 @@ test-prolog-petta-conformance: test-prolog-petta-lifetimes
 
 ifeq ($(LIB_PROLOG_ENABLED),0)
 test-prolog-petta-reference: $(CONFIG_BIN) petta-corpus-root
-	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_coverage.py \
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_coverage.py $(PROLOG_PETTA_INPUT) \
 		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/reference" \
 		--native "$(CONFIG_BIN)"
 endif
@@ -250,12 +281,12 @@ test-prolog-petta-programs test-prolog-petta-upstream:
 
 ifeq ($(LIB_PROLOG_ENABLED),0)
 prolog-petta-upstream: $(CONFIG_BIN) petta-corpus-root
-	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_programs.py --upstream \
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_programs.py $(PROLOG_PETTA_INPUT) --upstream \
 		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/upstream" \
 		--native "$(CONFIG_BIN)" --patience "$(PROLOG_PETTA_PATIENCE)"
 
 prolog-petta-programs: $(CONFIG_BIN) petta-corpus-root
-	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_programs.py \
+	@PYTHONDONTWRITEBYTECODE=1 python3 tests/prolog/petta_programs.py $(PROLOG_PETTA_INPUT) \
 		--petta-dir "$(PETTA_CORPUS_ROOT)" --out "$(PROLOG_PETTA_RESULTS)/programs" \
 		--native "$(CONFIG_BIN)" --patience "$(PROLOG_PETTA_PATIENCE)"
 endif

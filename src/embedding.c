@@ -11,6 +11,7 @@
 #include "embedding_python.h"
 #include "foreign.h"
 #include "runtime_names.h"
+#include "term_domain.h"
 #include "eval.h"
 #include "eval_invocation.h"
 #include "eval_query.h"
@@ -53,13 +54,14 @@ struct cetta_engine {
     _Atomic(EmbeddingCleanup *) cleanup;
     pthread_mutex_t mutex;
     unsigned active_entries;
-    CettaNameDomain names;
+    CettaTermDomain *domain;
+    CettaNameContext names; /* borrowed for the engine's lifetime */
     /* The root of the engine's generated names (name_supply.h): an engine
        draws only from its own, so engines on different threads never share
        a supply. */
     CettaNameSupply name_supply;
     CettaRuntimeSession session;
-    Arena persistent;
+    Arena *persistent;
     CettaLanguageId language;
     const CettaProfile *profile;
     CettaHeTypeTables *he_types;
@@ -88,6 +90,7 @@ struct cetta_atom {
 struct cetta_result {
     EmbeddingOwner *owner;
     Atom **values;
+    const CettaEvalCondition **conditions;
     size_t count;
     size_t *groups;
     size_t group_count;
@@ -325,8 +328,7 @@ static void scope_enter(cetta_engine_t *engine, EmbeddingScope *scope) {
     cetta_host_scope_enter(&scope->host, &host);
     scope->names = cetta_name_context_current();
     scope->hashcons = g_hashcons;
-    CettaNameContext names = cetta_name_domain_context(&engine->names);
-    cetta_name_context_install(&names);
+    cetta_name_context_install(&engine->names);
     scope->name_supply = cetta_name_supply_install(&engine->name_supply);
     g_hashcons = NULL;
     scope->stats = cetta_runtime_stats_owner_exchange(engine->stats);
@@ -528,11 +530,13 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
         return status;
     }
     CettaRuntimeStatsOwner *previous_stats = cetta_runtime_stats_owner_exchange(engine->stats);
-    bool named = cetta_name_domain_try_init(&engine->names);
-    cetta_status_t early_status = errno == ENOMEM ? CETTA_OUT_OF_MEMORY : CETTA_ENGINE_ERROR;
-    if (!named) goto early_failure;
-    engine->he_types = he_type_tables_new();
+    errno = 0;
+    engine->domain = cetta_term_domain_new_default(false);
+    cetta_status_t early_status = errno && errno != ENOMEM ? CETTA_ENGINE_ERROR : CETTA_OUT_OF_MEMORY;
+    if (!engine->domain) goto early_failure;
     early_status = CETTA_OUT_OF_MEMORY;
+    engine->persistent = cetta_term_domain_persistent(engine->domain);
+    engine->he_types = he_type_tables_new();
     if (!engine->he_types) goto early_failure;
     bool lists = cetta_language_reads_lists(language->id, profile);
     if (language->id == CETTA_LANGUAGE_PETTA)
@@ -540,19 +544,15 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
     else
         engine->he_reader = lists ? he_compiled_reader_v1_new_with_lists() : he_compiled_reader_v1_new();
     if (!engine->petta_reader && !engine->he_reader) goto early_failure;
-    if (!arena_try_init_detached(&engine->persistent)) {
-        early_status = errno == ENOMEM ? CETTA_OUT_OF_MEMORY : CETTA_ENGINE_ERROR;
-        goto early_failure;
-    }
-    /* Initialization also runs in this engine's name domain. */
-    CettaNameContext previous = cetta_name_context_current();
-    HashConsTable *previous_hashcons = g_hashcons;
-    g_hashcons = NULL;
-    CettaNameContext names = cetta_name_domain_context(&engine->names);
-    cetta_name_context_install(&names);
+    /* Native databases and imported predicates retain this same domain.
+     * An engine keeps its own reference until its last host handle dies. */
+    CettaTermDomainScope initial = {0};
+    if (!cetta_term_domain_enter(engine->domain, &initial)) goto early_failure;
+    engine->names = cetta_name_context_current();
     CettaNameSupply *previous_supply =
         cetta_name_supply_install(&engine->name_supply);
-    bool started = cetta_runtime_session_init(&engine->session, &engine->persistent, language->id, profile);
+    bool started = cetta_runtime_session_init_in_domain(&engine->session, engine->persistent,
+        language->id, profile, engine->domain);
     /* Resource-path discovery may change errno after a refused constructor. */
     int startup_error = started ? 0 : errno;
     if (started) eval_resources_set_native_memory(engine->session.resources, engine->memory);
@@ -563,7 +563,7 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
         if (installed_resource_root(root, sizeof(root)))
             strcpy(engine->session.libraries.root_dir, root);
     }
-    bool rooted = started && cetta_runtime_session_open_root(&engine->session, &engine->persistent);
+    bool rooted = started && cetta_runtime_session_open_root(&engine->session, engine->persistent);
     if (started && !rooted) startup_error = errno;
     EmbeddingScope scope;
     scope_enter(engine, &scope);
@@ -572,12 +572,11 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
     bool loaded = rooted && (engine->petta_reader
         ? petta_compiled_reader_v1_prepare(engine->petta_reader, error_buffer, sizeof(error_buffer))
         : engine->he_reader && he_compiled_reader_v1_prepare(engine->he_reader, error_buffer, sizeof(error_buffer)))
-        && cetta_runtime_load_prelude(&engine->session.space, &engine->persistent, language->id, profile);
+        && cetta_runtime_load_prelude(&engine->session.space, engine->persistent, language->id, profile);
     if (rooted && !loaded) startup_error = errno;
     scope_leave(&scope);
     cetta_name_supply_install(previous_supply);
-    cetta_name_context_install(&previous);
-    g_hashcons = previous_hashcons;
+    cetta_term_domain_leave(&initial);
     cetta_runtime_stats_owner_exchange(previous_stats);
     if (!loaded) {
         cetta_embed_engine_release(engine);
@@ -589,7 +588,7 @@ early_failure:
     petta_compiled_reader_v1_free(engine->petta_reader);
     he_compiled_reader_v1_free(engine->he_reader);
     he_type_tables_free(engine->he_types);
-    if (named) cetta_name_domain_free(&engine->names);
+    cetta_term_domain_release(engine->domain);
     cetta_runtime_stats_owner_exchange(previous_stats);
     cetta_runtime_stats_owner_free(engine->stats);
     pthread_mutex_destroy(&engine->mutex);
@@ -658,13 +657,10 @@ void cetta_embed_engine_release(cetta_engine_t *engine) {
     cetta_runtime_session_dispose(&engine->session);
     petta_compiled_reader_v1_free(engine->petta_reader);
     he_compiled_reader_v1_free(engine->he_reader);
-    arena_free(&engine->persistent);
+    cetta_term_domain_release(engine->domain);
     he_type_tables_exchange(NULL);
     he_type_tables_free(engine->he_types);
     scope_leave(&scope);
-    CettaRuntimeStatsOwner *previous_stats = cetta_runtime_stats_owner_exchange(engine->stats);
-    cetta_name_domain_free(&engine->names);
-    cetta_runtime_stats_owner_exchange(previous_stats);
     cetta_runtime_stats_owner_free(engine->stats);
     if (engine->host.release) engine->host.release(engine->host.context);
     pthread_mutex_destroy(&engine->mutex);
@@ -798,7 +794,7 @@ static char *text_copy(const char *text, size_t length, cetta_status_t *status) 
 static bool relay_words(cetta_engine_t *engine, Arena *owner, AtomId *id) {
     Atom *error = NULL;
     *id = cetta_relay_read_statement(&engine->session.libraries,
-        &engine->session.libraries.term_universe, owner, *id, true, &error);
+        cetta_library_context_universe(&engine->session.libraries), owner, *id, true, &error);
     if (!error) return true;
     char *why = atom_to_string(owner, error);
     snprintf(engine->diagnostic.message, sizeof(engine->diagnostic.message), "%s", why ? why : "");
@@ -807,7 +803,7 @@ static bool relay_words(cetta_engine_t *engine, Arena *owner, AtomId *id) {
 
 static int read_forms(cetta_engine_t *engine, const char *text, Arena *owner, Atom ***forms) {
     AtomId *ids = NULL;
-    int count = parse_metta_text_ids_diagnostic(text, &engine->session.libraries.term_universe, &ids,
+    int count = parse_metta_text_ids_diagnostic(text, cetta_library_context_universe(&engine->session.libraries), &ids,
         engine->diagnostic.message, sizeof(engine->diagnostic.message));
     *forms = NULL;
     if (count <= 0) { free(ids); return count; }
@@ -819,13 +815,13 @@ static int read_forms(cetta_engine_t *engine, const char *text, Arena *owner, At
         /* HE reads a form with the tokens bound before it. */
         if (engine->language == CETTA_LANGUAGE_HE)
             ids[i] = eval_read_registry_words_id(&engine->session.registry, NULL,
-                &engine->session.libraries.term_universe, owner, &engine->persistent, ids[i]);
+                cetta_library_context_universe(&engine->session.libraries), owner, engine->persistent, ids[i]);
         /* Relay reads it with the words that its imports gave the program. */
         if (engine->language == CETTA_LANGUAGE_RELAY && !relay_words(engine, owner, &ids[i])) {
             ok = false;
             break;
         }
-        Atom *atom = term_universe_get_atom(&engine->session.libraries.term_universe, ids[i]);
+        Atom *atom = term_universe_get_atom(cetta_library_context_universe(&engine->session.libraries), ids[i]);
         values[i] = atom ? atom_deep_copy_session_copy(copy, atom) : NULL;
         ok = values[i] != NULL;
     }
@@ -876,7 +872,7 @@ static cetta_status_t atom_scalar(cetta_engine_t *engine, const char *text, int6
     cetta_status_t status = engine_enter(engine, &scope);
     if (status != CETTA_OK) return status;
     EmbeddingOwner *owner = owner_new(engine);
-    TermUniverse *universe = &engine->session.libraries.term_universe;
+    TermUniverse *universe = cetta_library_context_universe(&engine->session.libraries);
     AtomId word = owner && kind == 0u && engine->language == CETTA_LANGUAGE_RELAY ?
         tu_intern_symbol(universe, symbol_intern_cstr(g_symbols, text)) : CETTA_ATOM_ID_NONE;
     bool read = word == CETTA_ATOM_ID_NONE || relay_words(engine, &owner->arena, &word);
@@ -1064,6 +1060,7 @@ void cetta_embed_result_release(cetta_result_t *result) {
     if (!result) return;
     owner_release(result->owner);
     free(result->values);
+    free(result->conditions);
     free(result->groups);
     free(result);
 }
@@ -1084,7 +1081,30 @@ cetta_status_t cetta_embed_result_diagnostic(const cetta_result_t *result, cetta
 cetta_status_t cetta_embed_result_get(const cetta_result_t *r, size_t i, cetta_atom_t **output) {
     if (!output) return CETTA_INVALID_ARGUMENT;
     *output = NULL;
-    return !r || i >= r->count ? CETTA_INVALID_ARGUMENT : atom_wrap(r->owner, r->values[i], output);
+    if (!r || i >= r->count) return CETTA_INVALID_ARGUMENT;
+    if (r->conditions && r->conditions[i]) return CETTA_OPEN_ANSWER;
+    return atom_wrap(r->owner, r->values[i], output);
+}
+
+cetta_status_t cetta_embed_result_parts(const cetta_result_t *r, size_t i, cetta_answer_t *out) {
+    if (!out || out->size != sizeof(*out)) return CETTA_INVALID_ARGUMENT;
+    *out = (cetta_answer_t){.size = sizeof(*out)};
+    if (!r || i >= r->count) return CETTA_INVALID_ARGUMENT;
+    const CettaEvalCondition *entry = r->conditions ? r->conditions[i] : NULL;
+    cetta_answer_t parts = {.size = sizeof(parts), .conditional = entry != NULL};
+    cetta_status_t status = atom_wrap(r->owner, r->values[i], &parts.value);
+    if (status == CETTA_OK && entry && entry->bindings)
+        status = atom_wrap(r->owner, entry->bindings, &parts.bindings);
+    if (status == CETTA_OK && entry && entry->delayed)
+        status = atom_wrap(r->owner, entry->delayed, &parts.delayed);
+    if (status == CETTA_OK)
+        *out = parts;
+    else {
+        cetta_embed_atom_release(parts.value);
+        cetta_embed_atom_release(parts.bindings);
+        cetta_embed_atom_release(parts.delayed);
+    }
+    return status;
 }
 
 static cetta_status_t outcome_status(const EvalOutcome *outcome) {
@@ -1122,6 +1142,16 @@ static cetta_status_t append_outcome(cetta_result_t *result, const EvalOutcome *
         return result->status = CETTA_RESOURCE_ERROR;
     }
     size_t count = result->count + outcome->results.len;
+    if (outcome->results.len && (outcome->conditions || result->conditions)) {
+        size_t first = result->conditions ? result->count : 0;
+        const CettaEvalCondition **rows = realloc(result->conditions, count * sizeof(*rows));
+        if (!rows) return result->status = CETTA_OUT_OF_MEMORY;
+        result->conditions = rows;
+        memset(rows + first, 0, (count - first) * sizeof(*rows));
+        for (const CettaEvalCondition *c = outcome->conditions; c; c = c->next)
+            if (c->position < outcome->results.len)
+                rows[result->count + c->position] = c;
+    }
     Atom **values = count ? realloc(result->values, count * sizeof(*values)) : result->values;
     size_t *groups = realloc(result->groups, (result->group_count + 1u) * sizeof(*groups));
     if ((count && !values) || !groups) {
@@ -1143,9 +1173,10 @@ static cetta_status_t evaluate(cetta_engine_t *engine, Atom *expression,
                               const CettaInvocation *invocation, cetta_result_t *result) {
     EvalOutcome outcome;
     eval_outcome_init(&outcome);
+    outcome.keep_answer_bindings = true;
     if (invocation)
         eval_top_with_registry_invocation_outcome(&engine->session.space, &result->owner->arena,
-            &engine->persistent, &engine->session.registry, invocation, &outcome);
+            engine->persistent, &engine->session.registry, invocation, &outcome);
     else if (engine->session.libraries.session.language_id == CETTA_LANGUAGE_PETTA) {
         PettaProgram *program = engine->session.libraries.petta_program;
         const PettaPlanNode *plan =
@@ -1154,13 +1185,13 @@ static cetta_status_t evaluate(cetta_engine_t *engine, Atom *expression,
             : NULL;
         if (plan)
             eval_top_with_registry_petta_plan_outcome(
-                &engine->session.space, &result->owner->arena, &engine->persistent,
+                &engine->session.space, &result->owner->arena, engine->persistent,
                 &engine->session.registry, expression, plan, &outcome);
         else
             outcome.completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
     } else
         eval_top_with_registry_outcome(&engine->session.space, &result->owner->arena,
-            &engine->persistent, &engine->session.registry, expression, &outcome, NULL, NULL);
+            engine->persistent, &engine->session.registry, expression, &outcome, NULL, NULL);
     cetta_status_t status = append_outcome(result, &outcome);
     eval_outcome_free(&outcome);
     return status;
@@ -1233,9 +1264,9 @@ static cetta_status_t run_document_locked(cetta_engine_t *engine, const char *te
         CettaDocumentRunReport report;
         bool ok = origin ? cetta_library_run_text_at(&engine->session.libraries,
             &engine->session.space, &engine->session.registry, text, origin,
-            &result->owner->arena, &engine->persistent, observe_document, result, &report)
+            &result->owner->arena, engine->persistent, observe_document, result, &report)
             : cetta_library_run_text(&engine->session.libraries, &engine->session.space,
-                &engine->session.registry, text, &result->owner->arena, &engine->persistent,
+                &engine->session.registry, text, &result->owner->arena, engine->persistent,
                 observe_document, result, &report);
         if (report.detail && report.detail->kind == ATOM_SYMBOL)
             snprintf(engine->diagnostic.message, sizeof(engine->diagnostic.message), "%s", atom_name_cstr(report.detail));
@@ -1372,9 +1403,9 @@ static cetta_status_t query_open_locked(cetta_engine_t *engine, Atom *source, At
         query->owner = owner_new(engine);
         if (query->owner)
             query->core = values
-                ? eval_query_open_values(&engine->session.space, &engine->persistent,
+                ? eval_query_open_values(&engine->session.space, engine->persistent,
                     &engine->session.registry, source, options ? (int)options->semantic_fuel : -1)
-                : eval_query_open_exports(&engine->session.space, &engine->persistent,
+                : eval_query_open_exports(&engine->session.space, engine->persistent,
                     &engine->session.registry, source, exports, options ? (int)options->semantic_fuel : -1);
     }
     if (!query || !query->owner || !query->core || cetta_native_memory_failed()) {
@@ -1507,6 +1538,33 @@ cetta_status_t cetta_embed_query_step(cetta_query_t *query, uint64_t allowance,
                     bindings_free(&bindings);
                 }
             }
+            info->conditional = packet.kind == CETTA_CALL_SUSPENDED || packet.delayed != NULL;
+            if (status == CETTA_OK && packet.bindings) {
+                Bindings bindings;
+                if (bindings_restore_captured_value(packet.bindings, &bindings)) {
+                    info->conditional |= bindings.eq_len != 0;
+                    Atom *pairs = bindings_to_atom(&result->owner->arena, &bindings);
+                    bindings_free(&bindings);
+                    if (!pairs || atom_wrap(result->owner, pairs, &info->bindings) != CETTA_OK)
+                        status = CETTA_OUT_OF_MEMORY;
+                } else status = CETTA_ENGINE_ERROR;
+            }
+            if (status == CETTA_OK && packet.delayed &&
+                atom_wrap(result->owner, packet.delayed, &info->delayed) != CETTA_OK)
+                status = CETTA_OUT_OF_MEMORY;
+            if (status == CETTA_OK && info->conditional) {
+                if (outcome.results.len != 1 || (!packet.delayed && !info->bindings))
+                    status = CETTA_ENGINE_ERROR;
+                else {
+                    CettaEvalCondition *entry = arena_alloc(&result->owner->arena, sizeof(*entry));
+                    if (!entry) status = CETTA_OUT_OF_MEMORY;
+                    else {
+                        *entry = (CettaEvalCondition){.bindings = info->bindings ? info->bindings->value : NULL,
+                                                     .delayed = packet.delayed};
+                        outcome.conditions = entry;
+                    }
+                }
+            }
             if (status == CETTA_OK) status = append_outcome(result, &outcome);
             info->state = step == CETTA_QUERY_ANSWER ? CETTA_QUERY_STATE_ANSWER
                 : step == CETTA_QUERY_EXHAUSTED ? CETTA_QUERY_STATE_COMPLETE
@@ -1519,18 +1577,6 @@ cetta_status_t cetta_embed_query_step(cetta_query_t *query, uint64_t allowance,
             info->source_steps = outcome.steps_spent;
             info->source_remaining = outcome.budget_remaining;
             info->source_limited = outcome.budget_limited;
-            info->conditional = packet.kind == CETTA_CALL_SUSPENDED;
-            if (packet.bindings) {
-                Bindings bindings;
-                if (bindings_restore_captured_value(packet.bindings, &bindings)) {
-                    Atom *pairs = bindings_to_atom(&result->owner->arena, &bindings);
-                    bindings_free(&bindings);
-                    if (!pairs || atom_wrap(result->owner, pairs, &info->bindings) != CETTA_OK)
-                        status = CETTA_OUT_OF_MEMORY;
-                } else status = CETTA_ENGINE_ERROR;
-            }
-            if (packet.delayed && atom_wrap(result->owner, packet.delayed, &info->delayed) != CETTA_OK)
-                status = CETTA_OUT_OF_MEMORY;
             if (cetta_native_memory_failed()) status = CETTA_OUT_OF_MEMORY;
             result->status = status;
             *output = result;
@@ -1688,6 +1734,7 @@ const char *cetta_embed_status_name(cetta_status_t status) {
     static const char *const names[] = {"ok", "invalid-argument", "out-of-memory",
         "engine-closed", "foreign-engine", "parse-error", "language-raised",
         "fuel-exhausted", "cancelled", "resource-error", "engine-error", "busy",
-        "query-closed", "invalidated", "preparation-required", "buffer-incompatible", "io-error", "halted"};
+        "query-closed", "invalidated", "preparation-required", "buffer-incompatible", "io-error", "halted",
+        "open-answer"};
     return (unsigned)status < sizeof(names) / sizeof(*names) ? names[status] : "unknown-status";
 }

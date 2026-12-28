@@ -9,6 +9,11 @@ rule(_, none).
 static(1).
 :- dynamic saved_handle/1.
 
+law(setup_call_cleanup(open_null_stream(S),
+    (set_stream(S,encoding(octet)),catch(fast_write(S,pair(X,X,S)),
+        error(permission_error(fast_serialize,blob,C),_),C==S)),
+    close(S)),ok,[ok]).
+
 fresh(Key) :- forall(recorded(Key, _, R), erase(R)).
 law((fresh(k), recordz(k, 1), recordz(k, 2), recorda(k, 0), findall(X, recorded(k, X), L)), L, [[0, 1, 2]]).
 law((fresh(k), recordz(k, f(X, _, X)), recorded(k, T)), T, [f(A, _, A)]).

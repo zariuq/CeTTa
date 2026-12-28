@@ -809,6 +809,36 @@ static void record_variables(Scan *s, Atom *value) {
     }
 }
 
+static void restore_record(Pl *p, Atom **record) {
+    if (!pl_assigns(p))
+        record_variables(p->run.scan, *record);
+    else if (atom_has_vars(*record) || atom_structural_has_rational(*record) ||
+             pl_has_places(p, *record))
+        pl_build_images(p, record, 1, 0);
+}
+
+/* The returned spine and its answer storage have just become live.
+ * Allow their combined size once, relative to the preceding collection.
+ * Separate bags cannot keep increasing the threshold between collections. */
+static Atom *result_list(Pl *p, Collector *c, Atom **items, size_t count, size_t bytes) {
+    Scan *s = p->run.scan;
+    size_t before = s->terms.live_bytes;
+    Atom *list = pl_atom_list(p, items, count, c->rest);
+    if (!list)
+        pl_exhausted();
+    if (count) {
+        bytes = cetta_gc_budget_add(bytes, s->terms.live_bytes - before);
+        if (!s->budget)
+            s->budget = p->collect_after;
+        size_t later = cetta_gc_budget_add(s->budget, cetta_gc_budget_product(bytes, 2));
+        if (later > p->stack_limit)
+            later = p->stack_limit;
+        if (p->collect_after < later)
+            p->collect_after = later;
+    }
+    return list;
+}
+
 static bool emit(Pl *p, Goal *g, Collector *c, size_t first) {
     Scan *s = p->run.scan;
     Arena *pool = &s->terms;
@@ -839,18 +869,21 @@ static bool emit(Pl *p, Goal *g, Collector *c, size_t first) {
     /* Every packet owns its freshly renamed variables. Only the current
      * group escapes to the continuation. A retry drops that ownership
      * before it acquires a different group's values. */
+    size_t bytes = 0;
     if (n) {
-        size_t bytes = arena_accounted_live_bytes(&c->answers->arena);
+        bytes = arena_accounted_live_bytes(&c->answers->arena);
         if (bytes > SIZE_MAX - s->retained || !cetta_answer_storage_retain_into(c->answers, pool))
             pl_exhausted();
         s->retained += bytes;
-        /* They have just been made, so they are taken for alive, like what a
-         * collection leaves. This never adds up over several collections. */
-        if (!s->budget)
-            s->budget = p->collect_after;
-        size_t later = cetta_gc_budget_add(s->budget, cetta_gc_budget_product(bytes, 2));
-        if (p->collect_after < later)
-            p->collect_after = later;
+    }
+    /* A single unsorted group with no delayed goals already occupies
+     * the result order. Restore variables from the last answer as usual.
+     * The record vector belongs to this final delivery, with no retry. */
+    if (!key && !c->set && !c->waiting.len) {
+        assert(!first && end == n);
+        for (size_t i = n; i; --i)
+            restore_record(p, &a[i-1]);
+        return meet(p, c->destination, result_list(p, c, a, n, bytes));
     }
     for (size_t i = first; key && i < end; i++)
         a[i] = a[i]->expr.elems[2];
@@ -880,15 +913,11 @@ static bool emit(Pl *p, Goal *g, Collector *c, size_t first) {
         /* These answers have no part in common, and one without variables and
          * places is a term of the program already. */
         for (size_t i = 0; i < count; i++)
-            if (atom_has_vars(answers[i]) || atom_structural_has_rational(answers[i]) ||
-                pl_has_places(p, answers[i]))
-                pl_build_images(p, &answers[i], 1, 0);
+            restore_record(p, &answers[i]);
     Atom **listed = pl_raw(&p->scratch, used * sizeof(*listed));
     for (size_t i = 0; i < used; i++)
         listed[i] = answers[items[i].at];
-    Atom *list = pl_atom_list(p, listed, used, c->rest);
-    if (!list)
-        pl_exhausted();
+    Atom *list = result_list(p, c, listed, used, bytes);
     bool ok = true;
     if (key && c->waiting.len) {
         Goal *found = pl_equation(p, c->destination, list, g->next);

@@ -1921,7 +1921,7 @@ void pl_retire(Pl *p, Clause *c, uint64_t generation) {
             expire(p, c, generation);
             pl_publish_retirement(p, c);
         }
-        revise(p, c->owner, c, generation, PL_PRIVATE_EDIT);
+        revise(p, c->owner, c, generation, PL_PRIVATE_RETRACT);
     } else if (c->died == UINT64_MAX) {
         if (p->transactions) {
             expire(p, c, generation);
@@ -1983,10 +1983,14 @@ void pl_end_transaction(Pl *p, size_t start, bool commit) {
                 c->owner->matches = edit->matched;
                 pl_publish_retirement(p, c);
             }
+            PlEditScope undone = edit->kind == PL_CHANGE_ADDED ? PL_UNDO_ADDITION
+                                                               : PL_UNDO_RETRACTION;
             edit->kind = PL_CHANGE_UNDONE;
-            revise(p, c->owner, c, p->generation, PL_PRIVATE_EDIT);
+            revise(p, c->owner, c, p->generation, undone);
         }
     }
+    if (p->tables)
+        pl_settle_table_edits(p, start, commit);
     if (outer) {
         cetta_u64_index_free(&j->touched);
         j->count = 0;
@@ -2028,7 +2032,8 @@ void pl_abolish(Pl *p, Pred *pred) {
     revise(p, pred, NULL, died, PL_DIRECT_EDIT);
     clear_index(pred);
     pred->defined = pred->dynamic = pred->movable = pred->sourced = pred->multifile = false;
-    pred->nonterminal = pred->discontiguous = pred->matches = pred->watched = false;
+    pred->nonterminal = pred->discontiguous = pred->matches = pred->watched = pred->clausable = false;
+    pred->quasi_syntax = false;
     pred->marks = pred->kept = pred->source_modes = 0;
     pl_enclose(pred);
 }
@@ -2516,6 +2521,9 @@ static bool add(Pl *p, Term *source, bool front, PlInsertion insertion, Moved *m
         *site = (PlSourceSite){p->source_origin, p->source_unit, p->source_line};
         c->source = site;
     }
+    PlEditScope scope = undone ? PL_PRIVATE_EDIT : PL_DIRECT_EDIT;
+    if (pred->readers && (pred->source_modes & PL_MONOTONIC))
+        pl_reserve_table_additions(p, pred, c, scope);
     c->born = ++p->generation;
     c->published = undone ? UINT64_MAX : c->born;
     c->front = front;
@@ -2529,7 +2537,7 @@ static bool add(Pl *p, Term *source, bool front, PlInsertion insertion, Moved *m
     if (c->code != &p->fact)
         pred->rules++;
     c->died = UINT64_MAX;
-    revise(p, pred, c, p->generation, undone ? PL_PRIVATE_EDIT : PL_DIRECT_EDIT);
+    revise(p, pred, c, p->generation, scope);
     if (edit) {
         edit->kind = PL_CHANGE_ADDED;
         edit->matched = matched;

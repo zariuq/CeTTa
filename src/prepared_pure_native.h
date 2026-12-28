@@ -97,10 +97,11 @@ typedef enum {
     PPN_RETURN,       /* answer a */
     PPN_FAIL,         /* no answer */
     PPN_DECLINE,      /* the register code declines */
-    PPN_MARK,         /* the run has been here: ppn_marked says so */
+    PPN_MARK,         /* record an independent observation at position */
     PPN_EXTEND,       /* build at one open result position, leaving field dst
                          for a root tail call after this group of extensions */
 } PpnKind;
+enum { PPN_MARK_SLOTS = 2 };
 #define PPN_NO_TARGET UINT32_MAX
 
 /* Arithmetic, then comparisons.  REM is the truncating remainder (sign of
@@ -121,7 +122,7 @@ typedef struct {
     uint8_t kind;   /* PpnKind */
     uint8_t op;     /* PpnOp, for BINARY and BRANCH_BINARY */
     bool returns;   /* a value instruction that answers for its body */
-    uint8_t position; /* zero-based result of EXTEND */
+    uint8_t position; /* zero-based result of EXTEND or slot of MARK */
     uint32_t dst;
     uint32_t target;
     uint32_t callee;     /* a head */
@@ -182,6 +183,9 @@ typedef struct {
     uint8_t guard_op;
     PpnOperand guard_a, guard_b;
     bool guard_truth;
+    /* A failure-only body can still have typed callers. Join this
+     * contribution with ordinary returns, never manufacture a return. */
+    PpnType result_type;
 } PpnEquation;
 
 /* The value class a typed head asks of an argument, or owes for its answer,
@@ -308,8 +312,8 @@ void ppn_rest(PpnImage *image);
  * run that declined against the work of its own engine. */
 uint64_t ppn_turns(const PpnImage *image);
 
-/* Whether the image's last run came to a MARK. */
-bool ppn_marked(const PpnImage *image);
+/* Whether the image's last run reached a MARK for this observation. */
+bool ppn_marked(const PpnImage *image, unsigned position);
 
 /* Why the image's last run declined, for debugging. */
 const char *ppn_declined(const PpnImage *image);

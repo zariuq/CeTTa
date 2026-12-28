@@ -70,3 +70,24 @@
 !(collapse (let True (#\= $x 1)
              (let $_ (translatePredicate (var $x))
                (transform &handoff (read (offer $x)) (allowed $x)))))
+
+; A translated goal binds its arguments and leaves one new result
+; variable per proof. Calling an explicit Predicate returns true.
+!(collapse (translatePredicate (between 1 3 $x)))
+!(collapse (callPredicate (Predicate (var $x))))
+
+; Domain unions, repeated handoffs and a second restriction on the
+; same key. Rejecting a candidate cannot prune its successors.
+!(bind! &choices (new-space))
+!(add-atoms &choices ((offer ann) (offer -5) (offer 1) (offer 3) (offer 4)
+                      (offer 5) (offer 6) (offer 3) (offer 9)))
+!(collapse (let* ((True (#> $x 0)) (True (#< $x 7)) (True (#\= $x 4))
+                 ($_ (translatePredicate (var $x)))
+                 ($_ (translatePredicate (var $x))))
+    (transform &choices (read (offer $x)) (picked $x))))
+!(collapse (let* ((True (#\= $x 4)) ($_ (translatePredicate (var $x))))
+    (let $x (superpose (ann -1 4 5 1.5 9)) $x)))
+!(collapse (let* ((True (#> $x 0)) (True (#< $x 7))
+                 (True (#\= $x 4)) ($_ (translatePredicate (dif $x 3))))
+   (transform &choices (take (offer $x)) (winner $x) &choices)))
+!(collapse (get-atoms &choices))

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "streams.h"
+#include "pipe_output.h"
 #include "../open_memstream_v1.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -464,12 +465,17 @@ static Stream *publish(Pl *p, const Atom *handle, Stream value) {
     p->opening = NULL;
     return s;
 }
+static int close_file(Stream *s) {
+    if (s->pipe_writer && !s->pipe_writer->exclusive_writer)
+        return cetta_pipe_output(s->file, CETTA_PIPE_CLOSE, NULL, 0);
+    errno = 0;
+    return !s->file || !fclose(s->file) ? 0 : errno ? errno : EIO;
+}
 int pl_close_stream(Pl *p, Stream *s) {
     if (p->io_waits && s->file)
         pl_io_closed(p, fileno(s->file));
     vanish(p, s);
-    errno = 0;
-    int why = !s->file || !fclose(s->file) ? 0 : errno ? errno : EIO;
+    int why = close_file(s);
     free(s->buffer.bytes);
     *s = (Stream){.next = p->free_streams};
     p->free_streams = s;
@@ -482,7 +488,7 @@ void pl_free_streams(Pl *p) {
         handle_release(s->handle);
         free(s->buffer.bytes);
         if (s->file && !s->standard)
-            fclose(s->file);
+            close_file(s);
     }
     p->streams = NULL;
     free(p->aliases);
@@ -650,6 +656,7 @@ typedef struct {
     int mark;     /* whether to look for a byte order mark or to write one, -1 if not said */
     short lock;   /* F_RDLCK, F_WRLCK, or F_UNLCK for none */
     bool hurries; /* and does not wait for the lock */
+    bool command;
     mode_t rights;
 } Opening;
 static bool iso_open_options(Pl *p, Atom *list, Opening *o) {
@@ -821,6 +828,15 @@ static Name swi_arguments(Pl *p, const PlCall *call, Opening *o) {
         return NULL;
     }
     pl_locale(p);
+    Atom *source = pl_value(p, call->args[0]);
+    if (pl_has(source, "pipe", 1)) {
+        o->command = true;
+        if (*o->stream.mode != 'r' && *o->stream.mode != 'w') {
+            pl_atom_existence(p, "source_sink", source);
+            return NULL;
+        }
+        return pl_system_text(p, pl_part(p, source, 0), PL_TEXT_LIST, "atom");
+    }
     return pl_system_text(p, call->args[0], PL_TEXT_LIST, "string");
 }
 /* The file is not to be opened after all, for the reason that errno has. */
@@ -873,6 +889,17 @@ void pl_set_buffering(const Stream *s) {
 static bool open_file(Pl *p, Opening *o, Name file, Atom *path) {
     Stream *s = &o->stream;
     bool swi = pl_swi(p), append = *s->mode == 'a', write = *s->mode == 'w';
+    if (o->command) {
+        if (!pl_command_pipe(p, file, path, s))
+            return false;
+        s->reposition = false;
+        s->input.direct = s->reads;
+        if (s->buffering)
+            pl_set_buffering(s);
+        if (write && o->mark == 1 && can_have_mark(s))
+            write_mark(s);
+        return true;
+    }
     int flags = O_CLOEXEC | (s->reads ? O_RDONLY : O_WRONLY | O_CREAT), fd;
     if (write && o->lock == F_UNLCK)
         flags |= O_TRUNC;
@@ -927,7 +954,7 @@ bool pl_open_file(Pl *p, const PlCall *call) {
         return false;
     if (!swi && o.alias && pl_find_stream(p, o.named, NULL))
         return pl_atom_permission(p, "open", "source_sink", o.alias);
-    o.stream.path = intern(p, file);
+    o.stream.path = o.command ? NULL : intern(p, file);
     reserve(p);
     /* SWI-Prolog answers with the name of a stream that has one. */
     Atom *handle = new_handle(p, &p->run.scan->terms), *answer = swi && o.named ? o.named : handle;
@@ -957,7 +984,7 @@ static bool open_string(Pl *p, const PlCall *call) {
         pl_exhausted();
     /* Characters of one byte are kept as such, so that positions count them. */
     size_t n = 0;
-    bool narrow = true, plain = true;
+    bool narrow = !call->signature->variant, plain = true;
     for (size_t i = 0; narrow && i < text.len; n++) {
         uint32_t c = (unsigned char)text.bytes[i], width = 1;
         if (c >= 0x80) {
@@ -991,6 +1018,42 @@ static bool open_null_stream(Pl *p, const PlCall *call) {
                                 .buffering = "false", .buffer.block = PL_BLOCK});
     return true;
 }
+/* Prepare both outputs before opening either descriptor. From pipe2
+ * until publication nothing calls the allocator of the query. */
+static bool open_pipe(Pl *p, const PlCall *call) {
+    pl_locale(p);
+    reserve(p);
+    if (!p->free_streams->next)
+        p->free_streams->next = pl_alloc(&p->db, sizeof(Stream));
+    if (p->stream_id > UINT64_MAX - 2)
+        pl_exhausted();
+    Atom *handles[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!pl_is_open(p, call->args[i]))
+            return uninstantiation(p, call->args[i]);
+        handles[i] = pl_opaque_atom(p, &p->run.scan->terms, &handle_type,
+                                    sizeof(Handle), p->stream_id + i + 1);
+        if (!meet(p, call->args[i], handles[i]))
+            return false;
+    }
+    int fd[2];
+    if (pipe2(fd, O_CLOEXEC))
+        return pl_error(p, "resource_error", "open_streams", NULL);
+    FILE *in = fdopen(fd[0], "rb"), *out = in ? fdopen(fd[1], "wb") : NULL;
+    if (!out) {
+        if (in)
+            fclose(in);
+        else
+            close(fd[0]);
+        close(fd[1]);
+        pl_exhausted();
+    }
+    publish(p, handles[0], (Stream){.file = in, .mode = "read", .reads = true, .input.direct = true,
+                                   .eof_action = "eof_code", .encoding = "utf8", .buffer.block = PL_BLOCK});
+    publish(p, handles[1], (Stream){.file = out, .mode = "write", .eof_action = "eof_code",
+                                   .encoding = "utf8", .buffer.block = PL_BLOCK});
+    return true;
+}
 static bool close_options(Pl *p, Atom *list, bool *force) {
     PlListWalk walk = pl_walk_list(list);
     Atom *option;
@@ -1013,11 +1076,14 @@ static bool close_options(Pl *p, Atom *list, bool *force) {
     }
     return true;
 }
-static bool close_one(Pl *p, Stream *s, Atom *x, bool force) {
+static bool close_one(Pl *p, const PlCall *call, Stream *s, Atom *x, bool force) {
     /* A stream of the host only sends its text on. */
     if (s->standard)
         return s->reads || (force ? !s->file || !fflush(s->file) || true : pl_flush(p, s));
+    uint64_t id = s->id;
     int why = pl_close_stream(p, s);
+    if (p->processes)
+        pl_pipe_closed(p, why && !force ? NULL : call, id);
     return !why || force || pl_io_error(p, x, "write", why);
 }
 bool pl_close_file(Pl *p, const PlCall *call) {
@@ -1030,7 +1096,7 @@ bool pl_close_file(Pl *p, const PlCall *call) {
         bool good = true;
         for (unsigned end = 2; end--;) {
             Stream *s = find(p, x, !end, NULL);
-            good &= !s || close_one(p, s, x, force);
+            good &= !s || close_one(p, call, s, x, force);
         }
         return good;
     }
@@ -1043,7 +1109,7 @@ bool pl_close_file(Pl *p, const PlCall *call) {
         return closed;
     if (!swi && list && !close_options(p, list, &force))
         return false;
-    return close_one(p, s, pl_stream_atom(p, &p->scratch, s), force);
+    return close_one(p, call, s, pl_stream_atom(p, &p->scratch, s), force);
 }
 
 /* Whether an input is at its end, as far as this can be told without waiting. */
@@ -1649,7 +1715,9 @@ const PlSignature pl_stream_operations[] = {
     {"seek", 4, PL_COMMAND, .holds = seek_stream},
     {"set_end_of_stream", 1, PL_COMMAND, .holds = set_end_of_stream},
     {"open_string", 2, PL_COMMAND, .holds = open_string},
+    {"$open_quotation", 2, PL_COMMAND, .holds = open_string, .variant = 1},
     {"open_null_stream", 1, PL_COMMAND, .holds = open_null_stream},
+    {"$pipe", 2, PL_COMMAND, .holds = open_pipe},
     {"line_count", 2, PL_COMMAND, .holds = stream_count, .variant = LINES},
     {"line_position", 2, PL_COMMAND, .holds = stream_count, .variant = COLUMN},
     {"character_count", 2, PL_COMMAND, .holds = stream_count, .variant = CHARACTERS},

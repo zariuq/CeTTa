@@ -14,6 +14,9 @@ choices(X) :- ( X == hello -> ok(X) ; fail ).
 late(G,X) :- call(G,X), final(X).
 member_of(X) :- lists:member(X,[a,b]).
 neg(X) :- \+ ok(X).
+guarded(X), atom(X) => consume(X).
+pattern(X), X=foo(N), atom(N) => consume(N).
+matching(X) => X=a-b, consume(X).
 ok(_).
 final(_).
 
@@ -43,6 +46,9 @@ law(locations(neg(_),L), L, [["neg(X)","ok(X)","."]]).
 law(locations(member_of(_),L), L, [["member_of(X)","lists:member(X,[a,b])","."]]).
 law(calls(choices(_),L), L, [[ok/1]]).
 law(calls(member_of(_),L), L, [[lists:member/2]]).
+law((locations(guarded(_),L),append(_,["atom(X)","=>","consume(X)","."],L)),x,[x]).
+law((locations(pattern(_),L),append(_,["atom(N)","=>","consume(N)","."],L)),x,[x]).
+law((locations(matching(_),L),append(_,["X=a-b","consume(X)","."],L)),x,[x]).
 law((clause(report(_),_,R),findall(P-E,'$break_pc'(R,P,E),Sites),
      garbage_collect, member(P-E,Sites), '$clause_term_position'(R,E,Path),
      '$fetch_vm'(R,P,_,_), calls(neg(_),_), '$clause_term_position'(R,E,Path)),

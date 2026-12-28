@@ -3131,10 +3131,7 @@ static bool he_canonical_complete_instruction_return(HeCanonicalFrame *frame) {
     }
     if (completion == HE_INSTRUCTION_REFUSAL) {
         if (frame->typed) value = he_instruction_refusal_readback(frame->live[0], frame->atom, frame->control);
-        CettaCount before = frame->paths.len;
-        outcome_set_add(&frame->paths, value, &source->env);
-        if (frame->paths.len > before)
-            outcome_set_delay_last(&frame->paths, source->delayed);
+        he_instruction_publish_return(&frame->paths, source, value);
         return true;
     }
     HeCanonicalDynamic current = he_canonical_current_dynamic();
@@ -3156,14 +3153,10 @@ static bool he_canonical_complete_instruction_return(HeCanonicalFrame *frame) {
     g_metta_eval_depth = caller.depth;
     g_eval_observation_demand_present = caller.demand_present;
     g_eval_observation_demand = caller.demand;
-    if (source->delayed) {
-        /* A conditional producer has already returned a value. Complete
-         * its expected type in the caller's context, preserving its goals. */
-        emit_completed_native_call(frame->space, frame->arena,
-            cetta_call_suspended(value, source->delayed), value, frame->type,
-            &source->env, &frame->paths);
-    } else he_canonical_push(HE_CANONICAL_CALLER, frame->space, frame->arena,
-        value, frame->type, frame->fuel, &source->env, frame->preserve_bindings, &frame->paths);
+    if (!he_instruction_complete_open(frame->space, frame->arena, source, value,
+                                      frame->type, &frame->paths))
+        he_canonical_push(HE_CANONICAL_CALLER, frame->space, frame->arena,
+            value, frame->type, frame->fuel, &source->env, frame->preserve_bindings, &frame->paths);
     return true;
 }
 
@@ -3238,7 +3231,7 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
     }
     if (frame->phase == 3u) {
         if (frame->typed && frame->selected && frame->work.len == 1u &&
-            !eval_unwinding()) {
+            !frame->work.items[0].delayed && !eval_unwinding()) {
             Outcome *source = &frame->work.items[0];
             Atom *value = outcome_atom_materialize(a, source);
             if (he_instruction_completion(a, value, frame->type, control.operation,
@@ -3267,10 +3260,11 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
                 if (frame->typed)
                     value = he_instruction_refusal_readback(
                         frame->live[0], frame->atom, control);
-                outcome_set_add(&frame->paths, value, &source->env);
+                he_instruction_publish_return(&frame->paths, source, value);
             } else if (completion == HE_INSTRUCTION_HELD) {
                 outcome_set_add_existing(&frame->paths, source);
-            } else {
+            } else if (!he_instruction_complete_open(frame->space, a, source, value,
+                                                     frame->type, &frame->paths)) {
                 he_canonical_push(HE_CANONICAL_CALLER, frame->space, a,
                     value, frame->type, frame->fuel, &source->env,
                     frame->preserve_bindings, &frame->paths);

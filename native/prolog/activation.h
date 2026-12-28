@@ -141,6 +141,10 @@ typedef struct PlScan {
     /* What waited for the variables bound before this has been woken. */
     BindingsBuilderWriteMark woken;
     size_t retained;
+    /* A moving collection separates the continuation from its value
+     * graph. Count the continuation and the scalar cells first copied
+     * for its slots as local storage, wherever the arenas put them. */
+    size_t continuation_bytes, slot_bytes;
     /* When the next collection was due before answers of findall/3 put it
      * off, or 0. */
     size_t budget;
@@ -332,11 +336,16 @@ static inline bool pl_run_direct(Pl *p, const Code *code, PlFrame *f) {
     return code->op == ARITHMETIC ? pl_frame_arithmetic(p, code->term, f)
                                   : pl_run_primitive(p, code, f);
 }
-/* Runs a call as a function: 1 if it has succeeded, 0 if it fails, and -1 if the search
- * has to run it. */
+/* A pure prefix can prove that only the last clause remains to be
+ * searched, without deciding that clause. Other unfinished calls
+ * return -1. Zero and one are completed failure and success. */
+enum { PL_TRY_LAST = -2 };
 int pl_run_function(Pl *, Pred *, Atom *const *args, Atom ***remaining);
+int64_t pl_unpaid_function_cost(const Pl *);
 bool pl_result_call_due(Pl *, Pred *);
 bool pl_alternatives_show(const Pl *);
+enum { PL_GROUND_LOOK = 32 };
+bool pl_known_ground(Pl *, Atom *, unsigned *left);
 bool pl_can_wake(Pl *, Atom *const *inputs, unsigned arity);
 bool pl_identical(Pl *, Atom *, Atom *);
 size_t pl_sort_active(Pl *, Atom **, size_t, size_t width, bool, bool);
@@ -571,7 +580,7 @@ bool pl_host_ready(Pl *, PlHostRequest *);
 #define PL_FLAG_OPTIONS(X)                                                                        \
     X(local_flags) X(private_settings) X(type_check) X(unicode_atoms) X(text_flags)              \
     X(debug) X(iso) X(cycles) X(conversion) X(autoloads) X(max_integer_size) X(prefer_rationals)  \
-    X(rounding) X(special_floats) X(short_escapes) X(normalize_hook)
+    X(rounding) X(special_floats) X(short_escapes) X(normalize_hook) X(no_quasi_quotations)
 #define PL_QUERY_OPTIONS(X)                                                                       \
     PL_FLAG_OPTIONS(X)                                                                            \
     X(requested_stack) X(style) X(source_module) X(typein)
@@ -601,6 +610,10 @@ typedef struct PlTask {
     struct PlTask *next, **previous;
     PlResourceRef *reference;
     SymbolId alias;
+    Name thread_class;
+    double started, cpu, entered, collecting;
+    uint64_t collections, freed, left;
+    int64_t last_wall, last_runtime;
     uint64_t id;
     struct PlJob *job;
     struct PlMailbox *mailbox, *replies;
@@ -629,7 +642,16 @@ PlTask *pl_task(Pl *, Atom *, bool report);
 PlTask *pl_thread(Pl *, Atom *, bool report);
 int64_t pl_system_thread_id(void);
 bool pl_task_debug(const Pl *, const PlTask *);
+void pl_set_task_debug(Pl *, PlTask *, bool);
 size_t pl_task_bytes(const Pl *, const PlTask *);
+typedef struct {
+    const PlControl *run;
+    const Arena *heap;
+    const Globals *globals;
+    size_t limit;
+} PlRunStorage;
+PlRunStorage pl_task_storage(const Pl *, const PlTask *);
+bool pl_task_statistics(Pl *, PlTask *, const PlCall *);
 static inline bool pl_task_live(const PlTask *t) {
     return t->request.storage || t->job;
 }

@@ -175,6 +175,9 @@ static bool encode(Pl *p, Term *root, Bytes *header, Bytes *code) {
                 PUSH_TEMP(todo, pending, cap, raw_arg(t, i - 1));
             break;
         }
+        case PL_OPAQUE:
+            pl_drop(todo);
+            return pl_permission(p, "fast_serialize", "blob", t);
         default:
             pl_drop(todo);
             return pl_type(p, "serializable", t);

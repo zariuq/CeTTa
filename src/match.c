@@ -8658,8 +8658,7 @@ size_t bindings_builder_owned_vector_bytes(const BindingsBuilder *bb) {
     bytes += (size_t)bb->current.cap * sizeof(*bb->current.entries);
     bytes += (size_t)bb->current.eq_cap * sizeof(*bb->current.constraints);
     bytes += (size_t)bb->owner_undo_cap * sizeof(*bb->owner_undo);
-    bytes += (size_t)bb->trail_cap * sizeof(*bb->trail);
-    bytes += (size_t)bb->frame_undo_cap * sizeof(*bb->frame_undo);
+    bytes += bindings_builder_records_capacity_bytes(bb);
     bytes += (size_t)bb->frame_registration_undo_cap *
         sizeof(*bb->frame_registration_undo);
     if (bb->derived_undo) {
@@ -8922,6 +8921,11 @@ bool bindings_builder_visit_records(
 size_t bindings_builder_records_bytes(const BindingsBuilder *bb) {
     return !bb ? 0u : (size_t)bb->frame_undo_len * sizeof(*bb->frame_undo) +
                       (size_t)bb->trail_len * sizeof(*bb->trail);
+}
+
+size_t bindings_builder_records_capacity_bytes(const BindingsBuilder *bb) {
+    return !bb ? 0u : (size_t)bb->frame_undo_cap * sizeof(*bb->frame_undo) +
+                      (size_t)bb->trail_cap * sizeof(*bb->trail);
 }
 
 uint32_t bindings_builder_history_mark(BindingsBuilder *bb) {

@@ -681,12 +681,10 @@ PeTTaNamedArity petta_semantics_named_arity(
         info.smaller = info.smaller || intrinsic < supplied;
     }
 
-    /* A declaration describes a callable; it installs no arity.  An
-     * application's kind (call, partial application, over-application or
-     * data) comes from the name's definitions alone (P-APP-1); its
-     * declarations then type it (petta_program_type_calls).  A declaration of
-     * one input does not make the unary application of a binary function a
-     * call, and a forward declaration alone manufactures no partial.  The one
+    /* A type declaration describes a callable. A unary type does not turn a
+     * binary function into a unary one. This summary covers executable
+     * widths. The search machine separately considers the document's
+     * equation signatures, which can precede their installation. The one
      * definition whose arity the language records nowhere else is a
      * library's native operation: its library's declarations state the
      * arities it implements, beside any equations the library adds. */
