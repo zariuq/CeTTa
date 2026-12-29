@@ -297,6 +297,17 @@ static HeCanonicalPlaceStore *he_canonical_place_ensure(
     return st;
 }
 
+static void he_canonical_place_forget_names(HeCanonicalPlaceStore *st) {
+    st->has_epoch = false;
+    st->uniform_epoch = true;
+    st->common_epoch = CETTA_FRAME_IDENTITY_NONE;
+    if (st->var_len != 0u) {
+        cetta_var_index_free(&st->var_index);
+        cetta_var_index_init(&st->var_index);
+        st->var_len = 0u;
+    }
+}
+
 static void he_canonical_place_driver_end(HeCanonicalDriver *driver) {
     if (!driver)
         return;
@@ -312,14 +323,7 @@ static void he_canonical_place_driver_end(HeCanonicalDriver *driver) {
         if (st->env.used != 0u)
             cetta_mam_place_env_reset(&st->env);
         st->count = 0u;
-        st->has_epoch = false;
-        st->uniform_epoch = true;
-        st->common_epoch = CETTA_FRAME_IDENTITY_NONE;
-        if (st->var_len != 0u) {
-            cetta_var_index_free(&st->var_index);
-            cetta_var_index_init(&st->var_index);
-            st->var_len = 0u;
-        }
+        he_canonical_place_forget_names(st);
         st->active = false;
     } else {
         cetta_mam_place_env_free(&st->env);
@@ -451,6 +455,68 @@ static bool he_canonical_place_bind_id(HeCanonicalDriver *driver,
         return false;
     }
     return true;
+}
+
+/* The bindings that no frame of the run can name any more go before its roots are
+ * copied; a program that goes round in lets would keep all that it ever bound.
+ * Between two steps scopes stand in frames only.  Those that stay keep their order,
+ * so each still comes after the one around it, and they have new scopes: a scope is
+ * never given out twice. */
+static void he_canonical_place_forget_unnamed(HeCanonicalDriver *driver) {
+    HeCanonicalPlaceStore *st = driver->places;
+    uint32_t used = st ? st->env.used : 0u;
+    if (used == 0u)
+        return;
+    uint32_t *moved = calloc((size_t)used + 1u, sizeof(*moved));
+    if (!moved)
+        return;
+    uint32_t named = 0u;
+    for (CettaOwnedFrameLink *link = driver->stack.top; link; link = link->next) {
+        uint32_t row = cetta_mam_place_row(
+            &st->env, ((const HeCanonicalFrame *)link)->place_scope);
+        for (; row && !moved[row]; row = st->env.frames[row - 1u].outer) {
+            moved[row] = 1u;
+            named++;
+        }
+    }
+    if (named == used) {
+        free(moved);
+        return;
+    }
+    uint32_t kept = 0u;
+    for (uint32_t row = 1u; row <= used; row++) {
+        if (!moved[row])
+            continue;
+        CettaMamPlaceFrame frame = st->env.frames[row - 1u];
+        frame.outer = frame.outer ? moved[frame.outer] : 0u;
+        frame.value.syntax = kept;
+        st->roots[kept] = st->roots[row - 1u];
+        st->root_vars[kept] = st->root_vars[row - 1u];
+        frame.first = frame.outer && frame.outer == kept
+            ? st->env.frames[kept - 1u].first : kept + 1u;
+        st->env.frames[kept] = frame;
+        moved[row] = ++kept;
+    }
+    for (CettaOwnedFrameLink *link = driver->stack.top; link; link = link->next) {
+        HeCanonicalFrame *frame = (HeCanonicalFrame *)link;
+        uint32_t row = cetta_mam_place_row(&st->env, frame->place_scope);
+        if (row)
+            frame->place_scope = st->env.base + used + moved[row];
+    }
+    free(moved);
+    cetta_mam_place_env_reset(&st->env);
+    st->env.used = kept;
+    st->count = kept;
+    if (kept == 0u) {
+        he_canonical_place_forget_names(st);
+    } else if (st->uniform_epoch) {
+        for (uint32_t row = 1u; row <= kept; row++)
+            cetta_mam_place_link(&st->env, row, st->env.frames[row - 1u].key);
+    } else if (!he_canonical_place_switch_multi_epoch(st)) {
+        fputs("fatal: evaluator place names cannot be kept\n", stderr);
+        abort();
+    }
+    he_canonical_place_sync_gc(driver);
 }
 
 static bool he_canonical_place_bind_one(HeCanonicalDriver *driver,
@@ -5518,6 +5584,7 @@ static void he_canonical_end_spaces(const HeCanonicalDriver *driver) {
 
 static void he_canonical_collect(HeCanonicalDriver *driver) {
     uint64_t before = g_eval_gc.collections;
+    he_canonical_place_forget_unnamed(driver);
     /* New observation guards save these current roots. Keep their
      * addresses current when a collection moves the observed terms,
      * as well as the older roots already owned by saved guards. */
