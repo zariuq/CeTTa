@@ -8,10 +8,11 @@ from conformance import Relay, paired_presentations
 from gslt2parse_schema_v1 import Symbol, parse_sexprs, render
 
 PROOF_GROUPS = {
-    "Dependent": ("Dependent", "ScopeJudgments"),
-    "ExplicitPaths": ("Dependent", "ExplicitPaths", "ScopeJudgments"),
+    "Dependent": ("Dependent", "ScopeJudgments", "EquationJudgments"),
+    "ExplicitPaths": ("Dependent", "ExplicitPaths", "ScopeJudgments", "EquationJudgments"),
 }
-GROUP_SIZE = {**COUNTS, "ScopeJudgments": 23}
+GROUP_SIZE = {**COUNTS, "ScopeJudgments": 23, "EquationJudgments": 10}
+PATH_PROGRAM = (ROOT / "benchmarks/relay/explicit_paths.metta").read_text().removesuffix("!(run-paths)\n")
 
 
 def constructors(t):
@@ -58,6 +59,52 @@ def roundtrip(binary, profile, checker, questions):
     return {op for claim in claims for op in constructors(claim[1])}
 
 
+def path_cases(binary):
+    """Keep different proofs of one statement as well as different translations."""
+    [line] = run(binary, PATH_PROGRAM + """
+!(map-atom (questions) ($name $n $q)
+   (let $rows (certificates $q)
+     (Cases $name $n $q (map-atom $rows (Certified ExplicitPathsProofs $claim)
+         (Pair $claim (change-input $claim))))))
+""")
+    [groups] = parse_sexprs(line[1:-1])
+    assert len(groups) == 23 and len({g[1] for g in groups}) == len(groups)
+    total = 0
+    for tag, name, n, inputs, rows in groups:
+        assert tag == Symbol("Cases") and len(rows) == n, (name, n, len(rows))
+        claims = [q for _, q, _ in rows]
+        assert len({q[1] for q in claims}) == n, name
+        statements = {(q[0], *q[2:]) for q in claims}
+        assert len(statements) == (1 if name == Symbol("successor") else n), name
+        for pair, full, wrong in rows:
+            assert pair == Symbol("Pair") and full != wrong and full[:2] == wrong[:2]
+            assert (full[0], *full[2:len(inputs)+1]) == inputs, name
+        total += n
+        yield rows
+    assert total == 30
+
+
+def path_roundtrips(binary):
+    used = set()
+    count = 0
+    for rows in path_cases(binary):
+        # A fresh reader gets the proof and no source article or search state.
+        check(binary, IMPORT + """
+!(map-atom (quote CASES) (Pair $claim $bad)
+   (let* ((($op $args) (decons-atom $claim))
+          ($p (car-atom $args))
+          ($q (quote ($op $p)))
+          ((Inferred ExplicitPathsProofs $a) (theory:infer ExplicitPathsProofs $q 500000))
+          ((Derived ExplicitPathsProofs $b $proof) (theory:select-shared ExplicitPathsProofs $q 500000)))
+     (and (and (== $claim $a) (== $claim $b))
+          (== (theory:check ExplicitPathsProofs $bad 500000) (NotDerived ExplicitPathsProofs)))))
+""".replace("CASES", render(rows)), "(" + " ".join(["True"] * len(rows)) + ")")
+        for _, full, _ in rows:
+            used.update(constructors(full[1]))
+        count += len(rows)
+    return used, count
+
+
 def dependent_routes(binary):
     # Keep every proof of a translation. The target type can depend on
     # a transported argument, even when the source body stays unchanged.
@@ -96,10 +143,10 @@ def coverage(binary, name, used, missing):
     if len(labels) != len(rules) or not used <= labels:
         raise AssertionError((name, len(rules), len(labels), used - labels))
     print(f"{name} round trips used {len(used)}/{len(labels)} proof constructors")
-    if name == "Dependent" and labels != used:
-        raise AssertionError(("Core rules without a proof example", sorted(labels - used)))
     if missing and labels != used:
         print("Unexercised", *sorted(labels - used))
+    if labels != used:
+        raise AssertionError((name, "rules without a proof example", sorted(labels - used)))
 
 
 def listed_contexts(binary):
@@ -154,6 +201,24 @@ def changed_claims(binary, profile):
     return 2 * n
 
 
+def equation_controls(binary):
+    # The second domain depends on the matched constructor. A proof
+    # for the other branch cannot pass at either value.
+    return check(binary, QUESTIONS + """
+!(type:elaborate (at-index 1 (Refl 0)))
+!(type:elaborate (at-index 0 (Refl 1)))
+!(type:elaborate (first-of Bool True zero))
+!(type:elaborate (from-left True 2))
+!(let (Elaborated $a $t) (type:elaborate (+ 1 2))
+   (Reading $a (theory:check Dependent (quote (has $t $a)) 60000)
+               (theory:check ExplicitPaths (quote (has $t $a)) 60000)))
+""", "(Rejected endpoints (type:elaborate (at-index 1 (Refl 0))))",
+          "(Rejected endpoints (type:elaborate (at-index 0 (Refl 1))))",
+          "(Rejected type-mismatch (type:elaborate (first-of Bool True zero)))",
+          "(Rejected type-mismatch (type:elaborate (from-left True 2)))",
+          "(Reading Number (NotDerived Dependent) (NotDerived ExplicitPaths))")
+
+
 def controls(binary):
     return check(binary, IMPORT + """
 !(import! &self article)
@@ -198,6 +263,69 @@ def controls(binary):
           "(Verify (Pending output) (Checked DependentProofs) (Rejected article))")
 
 
+def expansion_controls(binary):
+    return check(binary, """
+!(import! &self article)
+!(import! &self theory)
+(: fixed (Opaque Nat zero))
+(: point (Definition Nat zero))
+(: another (Definition Nat (Ref point)))
+!(article:question &self (quote (Ref another)) 0)
+!(article:question &self (quote (Ref another)) 1)
+!(article:question &self (quote (Ref another)) 2)
+!(article:question &self (quote (Ref another)) 3)
+!(article:question &self (quote (Ref fixed)) 2)
+!(theory:check Dependent (article:question &self (quote (Ref fixed)) 2) 8000)
+!(article:question &self (quote (Ref absent)) 3)
+!(car-atom (article:question &self (quote (Ref another zero)) 3))
+!(article:question &self (quote zero) 2)
+!(article:question &self (quote (Ref another)) -1)
+!(let $q (article:question &self (quote (Ref another)) 3)
+   (theory:check Dependent $q 8000))
+""", "(Pending expansion)", "(Pending expansion)", "(Pending expansion)",
+        "(has (Ann Nat (Ann Nat zero)) Nat)", "(has (Ref fixed) Nat)", "(NotDerived Dependent)",
+        "(Residual unknown-definition (type:elaborate (Ref absent)))", "Rejected",
+        "(has zero Nat)", "(Pending expansion)", "(Checked Dependent)")
+
+
+def library_proof(binary):
+    """Pass only a proof across the boundary, with no identity library at the receiver."""
+    outputs = [
+        "[(Pending expansion)]",
+        "[(Expansion True False Equal (NotDerived ExplicitPaths) (NotDerived Dependent))]",
+        "[(Recovered ExplicitPathsProofs True True)]",
+        "[(Alternative Checked Rejected (NotDerived ExplicitPathsProofs))]",
+    ]
+    reader = Relay(binary)
+    atoms = []
+    for syntax, suffix in (("sexpr", ""), ("indent", ".indent")):
+        example = ROOT / f"examples/relay/observations/proof_library{suffix}.metta"
+        program = example.read_text().replace('"proof_inputs.metta"',
+                                             '"examples/relay/observations/proof_inputs.metta"')
+        result = reader.execute(program, "--quiet", "--syntax", syntax)
+        if result.returncode or result.stderr or result.stdout.splitlines() != outputs:
+            raise AssertionError((syntax, result))
+        structure = reader.execute(program, "--syntax", syntax, "--print-syntax", "atoms")
+        if structure.returncode or not structure.stdout:
+            raise AssertionError(structure)
+        atoms.append(structure.stdout)
+    if atoms[0] != atoms[1]:
+        raise AssertionError("proof presentations read differently")
+    header = '!(include "examples/relay/observations/proof_library.metta")\n'
+    [line] = run(binary, header + "!(let (Certified ExplicitPathsProofs $full) &cert $full)")
+    [claim] = parse_sexprs(line[1:-1])
+    relation, proof, term, typ = claim
+    if relation != Symbol("has") or "(Ref " in render(term) or "(Ref " in render(typ):
+        raise AssertionError(line[:160])
+    # This process receives no proposed type, term, helper or source definition.
+    check(binary, IMPORT + "!(car-atom (type:infer (Ref circle)))\n"
+          f"!(theory:infer ExplicitPathsProofs (quote (has {render(proof)})) 100000)",
+          "Residual", f"(Inferred ExplicitPathsProofs {line[1:-1]})")
+    check(binary, IMPORT + f"!(theory:check ExplicitPathsProofs (quote {line[1:-1]}) 100000)",
+          "(Checked ExplicitPathsProofs)")
+    return set(constructors(proof))
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
@@ -211,8 +339,16 @@ def main():
                          "(Checked DependentProofs)",
                          "(Policies (NotDerived Dependent) (Checked ExplicitPathsProofs) (NotDerived DependentProofs))",
                          '(Prepared DependentProofs True (Rejected (Scope widens 0 "Proof")))',
+                         "(Revised 8 True False (Equal Nat) (NotDerived DependentProofs))",
                          args=("--quiet",))
-    n = wrong = 0
+    matrix = "(" + " ".join("(" + " ".join(
+        "Checked" if i == j else "NotDerived" for j in range(4)) + ")" for i in range(4)) + ")"
+    paired_presentations(r, ROOT / "examples/relay/observations", "path_routes",
+                         "(Results 4 1 (Normal (Sigma (Id (Sort 1) Nat Nat) "
+                         "(Id (Id (Sort 1) Nat Nat) (idx 0) (Refl Nat))) (Pair (Refl Nat) (Refl (Refl Nat)))))",
+                         "(True True True True)", matrix, args=("--quiet",))
+    n = 0
+    wrong = equation_controls(binary) + expansion_controls(binary)
     for profile, groups in PROOF_GROUPS.items():
         checker = profile + "Proofs"
         used = set()
@@ -220,8 +356,15 @@ def main():
             used.update(roundtrip(binary, profile, checker, group))
             n += GROUP_SIZE[group]
         wrong += changed_claims(binary, profile)
+        if profile == "ExplicitPaths":
+            used.update(library_proof(binary))
+            n += 1
+            extra, count = path_roundtrips(binary)
+            used.update(extra)
+            n += count
+            wrong += count
         coverage(binary, profile, used, args.missing)
-    print(f"PASS: {n} proof terms exported and reconstructed in fresh sessions in both formats, "
+    print(f"PASS: {n} proof terms reconstructed in fresh sessions, "
           f"{dependent_routes(binary)} dependent translations, "
           f"{listed_contexts(binary)} listed contexts, {wrong + controls(binary) + r.count} controls and notation checks")
 

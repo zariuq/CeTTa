@@ -77,6 +77,9 @@ def compile_pages(binary, library, work, dialect, jobs):
     for line in run(binary, "--lang", dialect, driver).splitlines():
         compiled = re.search(r'\(compiled "([^"]*)" (\d+)\)', line)
         refused = re.search(r'\(answer "([^"]*)" \(gslt:refused "([^"]*)"', line)
+        if compiled or refused:
+            key = (compiled or refused)[1]
+            assert key not in answers, (key, "the reader produced more than one proof checker")
         if compiled:
             answers[compiled[1]] = int(compiled[2])
         elif refused:
@@ -351,6 +354,12 @@ def main():
 
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(compiled, ("petta", "he")))
+    # A closed operational absence can succeed even though changing
+    # the judgment's inputs would invalidate such a test.
+    dispatch = here.parent / "gslt/Dispatch.module"
+    absent = compile_pages(binary, library, work, "petta", [
+        (name, dispatch, name, "searched") for name in ("Signals", "Gate")])
+    assert absent == {name: "no proof shows that a judgment has no answer" for name in ("Signals", "Gate")}, absent
     for theory, call, result in COMPILED:
         if isinstance(result, int) and (theory, call) in HE:
             texts = [(work / f"{theory}-{call}-{dialect}.tcalc").read_bytes() for dialect in ("petta", "he")]

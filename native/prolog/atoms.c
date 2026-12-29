@@ -753,12 +753,10 @@ static void order_cells(Import *scope, uint64_t serial) {
         /* One that refers to another variable has the cell of that one. */
         if (pl_tag(t) != VARIABLE || pl_variable_id(t) <= serial || pl_scan_image(p, v.id))
             continue;
-        if (!open) {
+        if (!open)
             open = pl_raw(&p->scratch, (scope->len - i) * sizeof(*open));
-            ages = pl_variable_order(p);
-        }
         open[n].cell = t;
-        open[n].label = pl_variable_label(p, ages, v.id, &open[n].age);
+        open[n].label = pl_variable_label(p, &ages, v.id, &open[n].age);
         ++n;
     }
     if (n > 1)
@@ -1001,8 +999,8 @@ static Atom *small_template(Export *ctx, Term *x, unsigned *remaining) {
     return atom_expr_builder_finish(ctx->pool, draft);
 }
 /* The atom that a closed part of a clause stands for. It is built once, in the
- * storage POOL of the clause, and so is every part of it. Symbols and the
- * empty list belong to the session. */
+ * storage POOL of the clause. Session constants may be shared by
+ * static clauses and clauses that have since become movable. */
 Atom *pl_closed_atom(Pl *p, Arena *pool, Term *root) {
     typedef struct {
         Term *term;
@@ -1029,7 +1027,8 @@ Atom *pl_closed_atom(Pl *p, Arena *pool, Term *root) {
         if (!whole) {
             whole = is_atom(t)         ? atom_symbol_canonical(pl_name_symbol(p, pl_name(t)))
                     : t == p->empty_list ? cetta_term_nil(&p->db, p->lists)
-                                        : scalar(&out, t);
+                    : pool != &p->db && pl_session_integer(p, t) ? atom_int(&p->db, pl_i64(t))
+                    : scalar(&out, t);
             if (!whole)
                 pl_exhausted();
             pl_keep_atom(t, whole);

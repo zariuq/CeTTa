@@ -38,6 +38,7 @@ class Check:
         self.program = work / "test.tcalc"
         self.proof = work / "order.json"
         self.relay = relay
+        self.compiler = [cmd[0], "--quiet", "--lang", "tcalc"] if "--oslf" in cmd else None
         self.checked = 0
         self.kept = 0
         self.parallel_count = 0
@@ -60,9 +61,10 @@ class Check:
                 assert normal.stdout == core.stdout, (text, normal, core)
         return normal
 
-    def compare(self, text, fast, proof=None, want=None, groups=None):
+    def compare(self, text, fast, proof=None, want=None, groups=None, completed=None):
         normal = self.plain(text)
         facts = json.loads(run(self.cmd, "--ntt", self.program).stdout)
+        automatic = self.compiler and (proof is None or proof == facts)
         if proof is None:
             assert (facts["order_proof"] is not None) == fast, (text, facts)
             proof = facts
@@ -80,7 +82,21 @@ class Check:
             self.kept += 1
         if want is not None:
             assert sorted(outcomes(actual)) == sorted(want), (text, want, actual)
-        self.workers(facts, normal, actual, groups)
+        # A checked parallel plan can finish within a budget that
+        # interrupts ordinary search. Compare its full answer with
+        # the same input explored to completion under a larger budget.
+        reference = normal if completed is None else completed
+        threaded = self.workers(facts, reference, actual, groups)
+        if automatic:
+            # One elaboration in the ordinary compiler. It must reach the
+            # same judgment as independently supplied valid evidence. With
+            # -j the fallback also uses the exact same Transform store.
+            scheduled = run(self.compiler, "--oslf-schedule", "-j", "2", self.program)
+            assert scheduled.stdout == threaded.stdout, (text, scheduled, threaded)
+            assert ("checked terminating" in scheduled.stderr) == fast
+            if fast:
+                one = run(self.compiler, "--oslf-schedule", self.program)
+                assert one.stdout == actual.stdout, (text, one, actual)
         return facts, normal, actual
 
     def workers(self, facts, normal, serial, groups):
@@ -90,7 +106,7 @@ class Check:
             assert match and int(match.group(1)) == groups, (facts, threaded)
         if not match:
             assert serial.stdout == threaded.stdout, (facts, serial, threaded)
-            return
+            return threaded
         assert int(match.group(2)) == 2 and int(match.group(1)) >= 2, match
         assert "(finished true)" in threaded.stdout and "(finished true)" in normal.stdout
         assert ("(cycle true)" in normal.stdout) == ("(cycle true)" in threaded.stdout)
@@ -102,6 +118,70 @@ class Check:
         other = run(self.cmd, "--run", self.program, "threads=4", self.proof)
         assert other.stdout == threaded.stdout, (facts, threaded, other)
         self.parallel_count += 1
+        return threaded
+
+    def compiler_modes(self):
+        if not self.compiler:
+            return
+        host = self.compiler
+
+        def ordinary(file, *options, status=0):
+            normal = run(host, *options, file, status=status)
+            attempt = run(host, "--oslf-schedule", *options, file, status=status)
+            assert attempt.stdout == normal.stdout, (options, normal, attempt)
+            assert "checked terminating" not in attempt.stderr, (options, attempt)
+            if status:
+                assert normal.stderr == attempt.stderr
+
+        # A profile can enable as well as disable the certificate. No
+        # external proof (or file next to the source) participates.
+        self.program.write_text(clocks(14).replace("(step one)", "(step round)"))
+        start = set(self.work.iterdir())
+        normal = run(host, "--profile", "step=one", self.program)
+        checked = run(host, "--oslf-schedule", "--profile", "step=one", self.program)
+        assert states(normal) == 16384 and states(checked) == 15
+        assert outcomes(checked) == outcomes(normal) and "checked terminating" in checked.stderr
+        versioned = run([*host[:-1], "tcalc@0.1"], "--oslf-schedule", "--profile", "step=one", self.program)
+        assert versioned.stdout == checked.stdout and "checked terminating" in versioned.stderr
+        unknown = [*host[:-1], "tcalc@99"]
+        assert run(unknown, "--oslf-schedule", self.program, status=2).stderr == \
+            run(unknown, self.program, status=2).stderr
+        assert start == set(self.work.iterdir())
+        inputs = Path("examples/oslf/channels.tcalc")
+        for n in (1, 2, 4):
+            for settings in ("step=all", "step=unique", "observe=run;schedule=rotating",
+                             "observe=run", "budget=2", "internal=equational"):
+                ordinary(inputs, "--num-threads", str(n), "--profile", settings)
+        # A failed wave can still leave enough for a checked serial
+        # answer. If both attempts decline, the configured store must
+        # see every original occurrence and its entire allowance.
+        def work(process):
+            return int(re.search(r"\(work (\d+)\)", process.stdout).group(1))
+
+        complete = run(host, inputs)
+        thresholds = [work(run(host, "--oslf-schedule", "-j", n, inputs)) for n in ("1", "2")]
+        for cap in sorted({k + delta for k in thresholds for delta in (-1, 0, 1)}):
+            for n in ("1", "2"):
+                options = ("--profile", f"budget={cap}", "-j", n, inputs)
+                attempt = run(host, "--oslf-schedule", *options)
+                assert work(attempt) <= cap, attempt
+                if "checked terminating" in attempt.stderr:
+                    assert "(finished true)" in attempt.stdout and outcomes(attempt) == outcomes(complete)
+                else:
+                    assert attempt.stdout == run(host, *options).stdout
+        for options in (("--space-engine", "native"), ("--check", "tcalc.shortcuts=reference"),
+                        ("--check", "tcalc.shortcuts=checked"), ("--kernel-stats",),
+                        ("--emit-runtime-stats",)):
+            ordinary(inputs, *options)
+        for file in ("all_proofs.tcalc", "command_sorts.tcalc", "rho_reply.rho", "chr_comm.chr"):
+            for n in (1, 2):
+                ordinary(Path("tests/tcalc") / file, "-j", str(n))
+        ordinary(inputs, "--space-engine", "native", "-j", "2", status=2)
+        ordinary(inputs, "--profile", "step=bogus", status=2)
+        self.program.write_text("(step one)(rule broken (take (x))")
+        ordinary(self.program, status=2)
+        run([host[0]], "--lang", "petta", "--oslf-schedule", self.program, status=2)
+        print("Transform requested checked schedules and preserved profile and command behavior.")
 
     def parallel(self):
         for f, n in {"parallel": 6, "channels": 3, "dispatch": 2, "counters": 2}.items():
@@ -497,7 +577,15 @@ class Check:
         self.compare(src.replace("(observe outcomes)", "(observe run)"), False, facts)
         self.compare(src + "(budget 100)", False, facts)
         tiny = run(self.cmd, "--ntt", self.program).stdout
-        self.compare(src + "(budget 100)", False, tiny)
+        _, bounded, _ = self.compare(src + "(budget 100)", False, tiny, completed=normal)
+        assert "(finished false)" in bounded.stdout
+        # At a cut below even the checked plan, all workers must keep
+        # the ordinary unfinished answer without publishing a prefix.
+        tight = src + "(budget 1)"
+        self.program.write_text(tight)
+        tight_facts = run(self.cmd, "--ntt", self.program).stdout
+        _, stopped, _ = self.compare(tight, False, tight_facts)
+        assert "(finished false)" in stopped.stdout
         # Work caps qualify a particular search. An admitted reduction may
         # establish more under that cap, and must agree with the larger run.
         def work(p):
@@ -553,6 +641,35 @@ class Check:
             _, _, both = self.compare(f"(step one)(store {store})" + distinct + "".join(jobs), True)
             assert "(reply a (guestA. (pack guestA unit)))" in both.stdout
             assert "(reply b (guestB. (pack guestB unit)))" in both.stdout
+
+        # A collision can occur in two different residual firings, long
+        # after an independent prefix has finished. The native space and
+        # core can choose different names for that one semantic state.
+        prefix = clocks(2)
+        claim = ("(rule miss (take (job $i $f)) (read done))"
+                 "(rule hit (take (job $i $f) permit) (make (reply (@apply $f unit)) done))"
+                 "permit")
+        for inputs in (jobs, list(reversed(jobs))):
+            source = prefix + claim + "".join(inputs)
+            self.program.write_text(source)
+            image = run(self.cmd, "--ntt", self.program).stdout
+            assert json.loads(image)["order_proof"] is not None
+            self.proof.write_text(image)
+            normal = run(self.cmd, "--run", self.program)
+            for n in (1, 2):
+                actual = run(self.cmd, "--run", self.program, self.proof, f"threads={n}")
+                assert actual.stdout == normal.stdout and "observable binder spellings" in actual.stderr
+                if self.compiler:
+                    ordinary = run(self.compiler, "-j", str(n), self.program)
+                    checked = run(self.compiler, "-j", str(n), "--oslf-schedule", self.program)
+                    assert checked.stdout == ordinary.stdout, (source, ordinary, checked)
+                    assert "observable binder spellings" in checked.stderr
+
+        # Keeping the winning identity preserves both labels and the
+        # competing answers. The independent jobs may still run together.
+        source = prefix + claim.replace("(reply (@apply", "(reply $i (@apply") + "".join(jobs)
+        _, _, both = self.compare(source, True, groups=2)
+        assert len(outcomes(both)) == 2 and "guestA." in both.stdout and "guestB." in both.stdout
         print("Spelling checks retained both authored binders and declined ambiguous presentations.")
 
     def sets(self):
@@ -726,6 +843,7 @@ def main():
     command = [args.oslf.resolve()] + (["--oslf"] if args.host else [])
     with TemporaryDirectory() as work:
         check = Check(command, Path(work), args.relay.resolve() if args.relay else None)
+        check.compiler_modes()
         check.parallel()
         check.mixed()
         check.channels()

@@ -12,6 +12,8 @@ typedef struct {
     uint64_t birth;
     Clause *compiled;
 } Position;
+typedef struct Reference Reference;
+static void trim_references(PlSpace *, bool);
 struct PlSpace {
     Space log;
     Clause *latest;
@@ -24,6 +26,9 @@ struct PlSpace {
     SymbolId rule, placeholder;
     VarId *variables;
     size_t count, variable_capacity;
+    Reference *references;
+    size_t held, review;
+    bool saved;
 };
 
 /* A birth can skip generations. The common dense prefix needs no search. */
@@ -87,6 +92,7 @@ void pl_space_free(Pl *p) {
     PlSpace *s = p->space;
     if (!s)
         return;
+    trim_references(s, true);
     space_free(&s->log);
     free(s->marks);
     free(s->tree);
@@ -250,7 +256,13 @@ Atom *pl_clause_head(Pl *p, Clause *c, Arena *dst) {
         return pl_frame_atom(p, dst, c->head, &(PlFrame){0});
     Arena *home = c->owner->movable ? &p->clauses->arena : &p->db;
     size_t before = home->live_bytes;
-    head = pl_closed_atom(p, home, c->head);
+    if (c->shared_path) {
+        /* Two clauses with the same syntax still supply separate
+         * compounds. Only the private root can cache their image. */
+        head = pl_frame_atom(p, home, c->head, NULL);
+        pl_keep_atom(c->head, head);
+    } else
+        head = pl_closed_atom(p, home, c->head);
     size_t grown = home->live_bytes - before;
     c->bytes += grown;
     if (c->died != UINT64_MAX)
@@ -399,7 +411,7 @@ uint64_t pl_space_identity(Pl *p) {
 /* A reference is the same (space, birth) pair used by the embedding
  * API. Its lexical form is opaque. It can be copied into an answer
  * or another clause without keeping a clause arena or session alive. */
-typedef struct {
+struct Reference {
     PlOpaque is; /* its number is the birth of the clause */
     /* Only the originating session can inspect these fields. The
      * predicate and source site live in that session's dictionary,
@@ -408,8 +420,10 @@ typedef struct {
     const PlSourceSite *source;
     Name context;
     size_t bytes;
-    bool fact;
-} Reference;
+    bool fact, record;
+    Reference *next;
+    Clause *syntax;
+};
 void pl_opaque_retain(void *v) {
     atomic_fetch_add_explicit(&((PlOpaque *)v)->holds, 1, memory_order_relaxed);
 }
@@ -451,9 +465,7 @@ Atom *pl_opaque_atom(Pl *p, Arena *arena, const CettaStructuralClass *type, size
 /* A record is a clause of the library that keeps them. */
 static size_t ref_display(const void *x, char *out, size_t cap) {
     const Reference *r = x;
-    bool record = r->owner && r->owner->module && !strcmp(r->owner->module, "system_database") &&
-                  !strcmp(r->owner->name, "record");
-    return (size_t)snprintf(out, cap, "<%s>(0x%" PRIx64 ")", record ? "record" : "clause",
+    return (size_t)snprintf(out, cap, "<%s>(0x%" PRIx64 ")", r->record ? "record" : "clause",
                             r->is.id);
 }
 static Atom *ref_inspect(const void *x, Arena *arena) {
@@ -476,18 +488,101 @@ static const CettaStructuralClass reference_type = {"PrologClauseReference",
 bool pl_is_reference(const Atom *a) {
     return atom_is_structural(a) && cetta_structural_class(a->ground.ptr) == &reference_type;
 }
-static void describe(Pl *p, Reference *ref, const Clause *c) {
+/* One share per issued reference belongs to the Space. That keeps
+ * the relocation list valid across releases by other clients. Drop
+ * lone shares before copying. Between collections also trim on
+ * geometric growth, so repeatedly inspecting one row stays bounded. */
+static void trim_references(PlSpace *s, bool all) {
+    for (Reference **at = &s->references; *at;) {
+        Reference *r = *at;
+        if (all || atomic_load_explicit(&r->is.holds, memory_order_acquire) == 1) {
+            *at = r->next;
+            --s->held;
+            pl_opaque_release(r);
+        } else
+            at = &r->next;
+    }
+    s->review = s->held <= (SIZE_MAX - 256) / 2 ? s->held * 2 + 256 : SIZE_MAX;
+}
+
+/* Only the two terms are required for an erased clause. Their
+ * variables share a single renaming. No instruction or posting from
+ * the retired store belongs to the new one. */
+static Clause *save_syntax(Pl *p, Arena *pool, const Clause *c) {
+    PlLocalClause *saved = pl_alloc(pool, sizeof(*saved));
+    ArenaMark mark = arena_mark(p->heap);
+    Term *pair = pl_copy(p, pool, binary(p, ":-", c->head, c->body), true);
+    arena_reset(p->heap, mark);
+    saved->row.head = raw_arg(pair, 0);
+    saved->row.body = raw_arg(pair, 1);
+    saved->row.slots = c->slots;
+    saved->row.owner = c->owner;
+    saved->row.local = c->local;
+    if (c->local)
+        saved->scope = ((const PlLocalClause *)c)->scope;
+    return &saved->row;
+}
+
+bool pl_saved_syntax(const Pl *p) {
+    return p->space && p->space->saved;
+}
+
+/* The index still designates the old store. Several references to
+ * the same retired row require only one copy. A refusal here leaves
+ * every externally held reference pointing to its original syntax. */
+void pl_copy_references(Pl *p, Arena *pool, PlMap *saved) {
+    trim_references(p->space, false);
+    for (Reference *r = p->space->references; r; r = r->next)
+        if (!pl_live(p, r->is.id) && !pl_lookup(saved, r->syntax))
+            pl_remember(p, saved, r->syntax, save_syntax(p, pool, r->syntax));
+}
+
+/* All allocations have succeeded and the new live positions are
+ * installed. Only now may a reference start reading the new store. */
+void pl_move_references(Pl *p, PlMap *saved) {
+    p->space->saved = false;
+    for (Reference *r = p->space->references; r; r = r->next) {
+        Clause *live = pl_live(p, r->is.id);
+        if (!live) {
+            live = pl_lookup(saved, r->syntax);
+            assert(live);
+            p->space->saved = true;
+        }
+        r->syntax = live;
+    }
+}
+
+static void describe(Pl *p, Reference *ref, const Clause *c, Clause *syntax) {
     ref->owner = c->owner;
+    ref->record = c->owner->module && !strcmp(c->owner->module, "system_database") &&
+                  !strcmp(c->owner->name, "record");
     ref->source = c->source;
     ref->context = c->context;
     ref->bytes = c->bytes;
     ref->fact = c->code == &p->fact;
+    ref->syntax = syntax;
+    PlSpace *s = p->space;
+    if (s->held >= s->review)
+        trim_references(s, false);
+    pl_opaque_retain(ref);
+    ref->next = s->references;
+    s->references = ref;
+    ++s->held;
 }
+
 Atom *pl_reference_atom(Pl *p, Arena *arena, const Clause *c) {
     Atom *a = pl_opaque_atom(p, arena, &reference_type, sizeof(Reference),
                              c ? c->born : p->generation + 1);
-    if (c)
-        describe(p, a->ground.ptr, c);
+    if (c) {
+        Clause *current = pl_live(p, c->born);
+        if (!current) {
+            /* A pinned reader can deliver a reference after erasure,
+             * even from an older store that will close on retry. */
+            current = save_syntax(p, &p->clauses->arena, c);
+            p->space->saved = true;
+        }
+        describe(p, a->ground.ptr, c, current);
+    }
     return a;
 }
 Term *pl_reference(Pl *p, const Clause *c) {
@@ -495,9 +590,22 @@ Term *pl_reference(Pl *p, const Clause *c) {
 }
 void pl_reference_published(Pl *p, Atom *reference) {
     Reference *ref = reference->ground.ptr;
-    const Clause *c = p->space->latest;
+    Clause *c = p->space->latest;
     assert(c && c->born == ref->is.id);
-    describe(p, ref, c);
+    describe(p, ref, c, c);
+}
+
+/* Reading a saved clause never makes it callable or erasable again. */
+Clause *pl_reference_syntax(Pl *p, Atom *reference) {
+    const Reference *ref = reference->ground.ptr;
+    if (ref->is.space != pl_space_identity(p) || !ref->syntax)
+        return NULL;
+    if (!pl_accessible(ref->syntax, p->owned.scope)) {
+        pl_atom_permission(p, "access", "thread_local_clause", reference);
+        return NULL;
+    }
+    p->borrowed_epoch = p->clauses->epoch;
+    return ref->syntax;
 }
 Clause *pl_dereference(Pl *p, Term *x) {
     if (pl_tag(x) == PL_OPAQUE && pl_is_reference(pl_leaf_atom(x)))

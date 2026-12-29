@@ -955,17 +955,22 @@ TcProgram *tc_program_new(TcTerms *terms) {
     return p;
 }
 
-/* Releases the program and its pools; its term table is the caller's. */
-static void program_release(TcProgram *p) {
-    --p->terms->programs;
-    free(p->rule); free(p->term); free(p->check); free(p->name); free(p->atom); free(p->halt); free(p->prepared);
-    free(p->plan);
+/* Everything except the three buffers borrowed by the live rule view. */
+static void release_declarations(TcProgram *p) {
+    free(p->name); free(p->atom); free(p->halt); free(p->prepared); free(p->plan);
     free(p->port);
     free(p->port_slot); free(p->port_link);
     free(p->constructor_slot); free(p->constructor_link);
     free(p->collection);
     free(p->constructor);
     free(p->relation);
+}
+
+/* Releases the program and its pools; its term table is the caller's. */
+static void program_release(TcProgram *p) {
+    --p->terms->programs;
+    release_declarations(p);
+    free(p->rule); free(p->term); free(p->check);
     free(p);
 }
 
@@ -999,6 +1004,12 @@ static bool program_bindings(const TcProgram *p, const TcTerm *atoms, size_t cou
 
 bool tc_program_has_binding(const TcProgram *p) {
     return program_bindings(p, p->atom, p->atoms);
+}
+
+bool tc_program_needs_general_matching(const TcProgram *p) {
+    for (size_t i = 0; i < p->rules; ++i)
+        if (p->rule[i].matches_collection || p->rule[i].makes_collection || p->rule[i].argument_sorts) return true;
+    return false;
 }
 
 bool tc_program_has_contexts(const TcProgram *p) {
@@ -1241,7 +1252,9 @@ static bool push_term(TcProgram *p, TcTerm term) {
  * (tcalc_core.h).  The operands of < and <= are integers, a sum written
  * (+ A B) among them. */
 static bool check_binary(TcCheckKind k) { return k == TC_CHECK_EQUAL || k >= TC_CHECK_DIFFERENT; }
-static bool check_guard(TcCheckKind k) { return k >= TC_CHECK_DIFFERENT; }
+static bool check_guard(TcCheckKind k) { return (k >= TC_CHECK_DIFFERENT && k <= TC_CHECK_LESS_EQUAL) ||
+                                               k == TC_CHECK_FORMED; }
+static bool check_local(TcCheckKind k) { return k == TC_CHECK_EQUAL || check_guard(k); }
 static bool check_compares(TcCheckKind k) { return k == TC_CHECK_LESS || k == TC_CHECK_LESS_EQUAL; }
 
 /* Whether the term is written (+ A B). */
@@ -1284,6 +1297,21 @@ static bool operand_ok(const TcTerms *t, TcCheckKind k, TcTerm operand) {
 const char *tc_rule_refusal(const TcTerms *t, const TcRule *r, uint32_t *check, uint32_t *local) {
     *check = UINT32_MAX;
     *local = UINT32_MAX;
+    if (r->argument_sorts) {
+        if (r->contextual || !tc_ground(t, r->argument_sorts) || tc_length(t, r->argument_sorts) != 4 ||
+            !tc_length(t, tc_item(t, r->argument_sorts, 2)) || !tc_length(t, tc_item(t, r->argument_sorts, 3)))
+            return "a rule needs a closed path and two lists of sorts";
+        TcTerm path = tc_item(t, r->argument_sorts, 1);
+        if (!tc_length(t, path)) return "the input path needs a port";
+        for (uint32_t j = 0; j < tc_length(t, path); ++j) {
+            TcTerm index = tc_item(t, path, j);
+            if (tc_kind(t, index) != TC_INTEGER || tc_value(t, index) < 0 ||
+                tc_value(t, index) > UINT32_MAX)
+                return "input positions must be nonnegative integer indices";
+        }
+        if ((uint64_t)tc_value(t, tc_item(t, path, 0)) >= (uint64_t)r->takes + r->reads)
+            return "the input port does not name a take or read pattern";
+    }
     uint32_t guards = 0;
     for (uint32_t i = 0; i < r->checks; i++) guards += check_guard(r->check[i].kind) ? 1u : 0u;
     if (!guards) return NULL;
@@ -1316,7 +1344,7 @@ static bool same_rule(const TcProgram *p, const TcStoredRule *a, const TcStoredR
     if (a->takes != b->takes || a->reads != b->reads || a->tells != b->tells ||
         a->check_count != b->check_count || a->makes != b->makes || a->locals != b->locals ||
         a->contextual != b->contextual || a->direction != b->direction || a->sort != b->sort ||
-        a->target_sort != b->target_sort)
+        a->target_sort != b->target_sort || a->argument_sorts != b->argument_sorts)
         return false;
     size_t terms = (size_t)a->takes + a->reads + 2 * (size_t)a->tells + a->makes;
     for (size_t i = 0; i < terms; i++)
@@ -1354,11 +1382,8 @@ static bool leaves_sort_open(const TcTerms *t, const TcRule *r) {
 }
 
 static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
-    TcTerms *t = p->terms;
     TcTerm target_sort = r->target_sort ? r->target_sort : r->sort;
     if (target_sort != r->sort && (!r->sort || !r->contextual || r->direction != TC_REWRITE)) return false;
-    if (r->sort && (!rule_term_ok(t, r->sort, r->locals) || !rule_term_ok(t, target_sort, r->locals)))
-        return false;
     if ((r->takes && !r->take) || (r->reads && !r->read) || (r->tells && !r->tell) ||
         (r->checks && !r->check) || (r->makes && !r->make)) return false;
     const TcTerm *take = r->take ? r->take : no_items;
@@ -1366,6 +1391,26 @@ static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
     const TcTerm *tell = r->tell ? r->tell : no_items;
     const TcCheck *check = r->check ? r->check : no_checks;
     const TcTerm *make = r->make ? r->make : no_items;
+    bool matches_collection = false, makes_collection = false;
+    /* A carrier can be nested under any ordinary atom constructor. Only
+     * open carriers can change shape while matching or making an atom. */
+    if (!r->contextual && r->locals) {
+        ProgramView laws = tc_program_view(p);
+        uint64_t remaining = UINT64_MAX;
+        for (size_t i = 0; i < (size_t)r->takes + r->reads + r->makes; ++i) {
+            bool product = i >= (size_t)r->takes + r->reads;
+            if (product ? makes_collection : matches_collection) continue;
+            TcTerm term = i < r->takes ? take[i] : product ? make[i - r->takes - r->reads] : read[i - r->takes];
+            TcDecision status = tc_open_collection(p->terms, &laws, term, false, &remaining);
+            if (status == TC_DECIDED_DECLINED) continue;
+            if (status != TC_DECIDED_ADMITTED) return false;
+            if (product) makes_collection = true;
+            else matches_collection = true;
+        }
+    }
+    TcTerms *t = p->terms;
+    if (r->sort && (!rule_term_ok(t, r->sort, r->locals) || !rule_term_ok(t, target_sort, r->locals)))
+        return false;
     for (uint32_t i = 0; i < r->takes; i++) if (!rule_term_ok(t, take[i], r->locals)) return false;
     for (uint32_t i = 0; i < r->reads; i++) if (!rule_term_ok(t, read[i], r->locals)) return false;
     for (uint32_t i = 0; i < 2 * r->tells; i++) if (!rule_term_ok(t, tell[i], r->locals)) return false;
@@ -1385,6 +1430,8 @@ static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
         .tells = r->tells, .check_count = r->checks, .makes = r->makes,
         .contextual = r->contextual, .direction = r->direction, .sort = r->sort, .target_sort = target_sort,
         .open_sort = leaves_sort_open(t, r),
+        .matches_collection = matches_collection, .makes_collection = makes_collection,
+        .argument_sorts = r->argument_sorts,
     };
     /* the locals renumbered by first appearance, in the order take, read, tell,
      * check, make */
@@ -1452,6 +1499,12 @@ TcSpelling tc_program_spellings(const TcProgram *program) { return program->spel
 
 void tc_rule_spellings(TcProgram *p, TcSpelling products) {
     if (p->rules) p->rule[p->rules - 1].products = products;
+}
+
+void tc_rule_surroundings(TcProgram *p, uint32_t count, TcSpelling products) {
+    if (!p->rules) return;
+    p->rule[p->rules - 1].products = products;
+    p->rule[p->rules - 1].surrounding = count;
 }
 
 bool tc_program_add_ordered_rule(TcProgram *p, const TcRule *r) {

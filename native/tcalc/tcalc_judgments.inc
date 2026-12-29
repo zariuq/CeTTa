@@ -7,7 +7,7 @@
 #include "tcalc_premises.h"
 #include "tcalc_natural.h"
 
-typedef enum { JUDGMENT_RULES, JUDGMENT_STEPS, JUDGMENT_PATHS, JUDGMENT_EQUATIONS } JudgmentObservation;
+typedef enum { JUDGMENT_RULES, JUDGMENT_STEPS, JUDGMENT_EQUATIONS, JUDGMENT_PATHS } JudgmentObservation;
 
 typedef struct {
     char *name;
@@ -3521,6 +3521,7 @@ typedef struct {
     JudgmentRelations links;
     TcSpelling parameters;
     uint64_t allowance;
+    TcTerm result_sort;
 } JudgmentCursorState;
 
 static bool judgment_exact_goal(TcTerms *terms, TcTerm arguments, TcGoal *goal) {
@@ -3626,6 +3627,7 @@ static tc_producer_answer judgment_source_turn(const JudgmentSource *source, Jud
             if (!arguments) return (tc_producer_answer){.status = TC_PRODUCER_UNDECIDED};
             answer.status = judgment_source_goal(source, arguments, &goal, &left);
             if (answer.status != TC_DECIDED_ADMITTED) goto settle;
+            if (!source->exact) cursor->result_sort = goal.target_sort;
         }
         /* An ordinary inline premise asks whether a proof exists.
          * An explicit family also observes its internal choices. */
@@ -3664,6 +3666,11 @@ settle:
     *work -= (size_t)(limit - left);
     if (answer.status == TC_DECIDED_NO_MEMORY) terms->failed = true;
     if (answer.value) {
+        /* A path can visit other sorts on the way to a result, including
+         * the empty path at its source. Only publish the declared sort.
+         * Keep the cursor so an intermediate can still be traversed. */
+        if (cursor->result_sort && cursor->result_sort != answer.sort)
+            return (tc_producer_answer){.status = answer.more ? TC_PRODUCER_PENDING : TC_PRODUCER_COMPLETE};
         tr_term value = source->exact ? TR_NONE : tr_term_of(context, answer.value);
         tr_term tuple = source->exact ? tr_app(context, tr_symbol(context, "arguments", 0), NULL) :
                         value ? tr_app(context, tr_symbol(context, "arguments", 1), &value) : TR_NONE;

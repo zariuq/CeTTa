@@ -113,13 +113,21 @@
 
 ; Read the source before introducing names or erasing an unused fact.
 ; Otherwise even an ill-sorted hypothesis might silently disappear.
-(= (hyp:compile $name $page $used $mode)
+(= (hyp:compile $backend $name $page $used $mode)
    (case (case $mode ((declared (Ok $page)) (proofs (gslt:with-proofs $page))))
      (((Ok $theory)
-       (case (gslt:explicit-contexts $theory $used $mode)
-         (((Ok $target) (gslt:transform-page $name $target declared))
-          ($bad (gslt:refusal $bad)))))
+       (if (== $used LNil)
+         (gslt:write-page $backend $name $theory $mode)
+         (case (gslt:explicit-contexts $theory $used $mode)
+           (((Ok $target) (gslt:write-page $backend $name $target declared))
+            ($bad (gslt:refusal $bad))))))
       ($bad (gslt:refusal $bad)))))
+
+(= (hyp:validated $backend $page $lang $ports $rules $used $mode)
+   (let (language $name $types $terms $laws $steps) $lang
+     (case (gslt:bad-in (gslt:inference-readings $lang $ports $rules))
+       (((some $bad) (gslt:refusal $bad))
+        (none (hyp:compile $backend $name $page $used $mode))))))
 
 (= (hyp:read $name $page $lang (gvalue $items $ex $os $cs $b) $mode)
    (let (JudgmentPresentation $modes $rules $used) (gslt:judgment-presentation $items)
@@ -131,9 +139,7 @@
        (let $ports (gslt:read-judgment-ports LNil (gslt:declaration-bodies $modes))
          (case (gslt:bad-in $ports)
            (((some $bad) (gslt:refusal $bad))
-            (none (case (gslt:bad-in (gslt:inference-readings $lang $ports $rules))
-                    (((some $bad) (gslt:refusal $bad))
-                     (none (hyp:compile $name $page $used $mode)))))))))))
+            (none (hyp:validated Inferences $page $lang $ports $rules $used $mode))))))))
 
 (= (gslt:compile-contexts $path $entry $library $mode)
    (if (or (== $mode declared) (== $mode proofs))

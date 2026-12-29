@@ -1412,6 +1412,7 @@ typedef struct {
     PettaNamedAritySourceCacheEntry first;
     PettaNamedAritySourceBank *bank;
     SpaceTheoryToken program;
+    unsigned admitted_forms;
     bool current, occupied;
 } PettaNamedAritySourceCache;
 
@@ -19339,18 +19340,21 @@ static PeTTaNamedArity petta_machine_source_named_arity(
     /* Observe one coherent physical state while deriving the summary.
      * Extension arities and document signatures are checked separately. */
     CETTA_SCOPED_SPACE_OBSERVE(named_arity_observation, machine->space);
+    unsigned forms = CETTA_RULE_SYNTAX_ORDINARY | machine->host.admitted_rule_forms;
     if (!head_atom || head_atom->kind != ATOM_SYMBOL ||
         !machine->named_arity_source_enabled)
         return petta_semantics_named_arity(
-            machine->space, &machine->heap, head_atom, nargs);
+            machine->space, &machine->heap, head_atom, nargs, forms);
 
     PettaNamedAritySourceCache *cache = machine->named_arity_source;
     SpaceTheoryToken program = space_theory_token(machine->space);
-    if (!cache->current || !space_theory_token_eq(cache->program, program)) {
+    if (!cache->current || cache->admitted_forms != forms ||
+        !space_theory_token_eq(cache->program, program)) {
         cache->occupied = false;
         if (cache->bank)
             memset(cache->bank->occupied, 0, sizeof(cache->bank->occupied));
         cache->program = program;
+        cache->admitted_forms = forms;
         cache->current = true;
     }
     SymbolId head = head_atom->sym_id;
@@ -19360,7 +19364,7 @@ static PeTTaNamedArity petta_machine_source_named_arity(
         PettaNamedAritySourceBank *bank = cetta_malloc(sizeof(*bank));
         if (!bank)
             return petta_semantics_named_arity(
-                machine->space, &machine->heap, head_atom, nargs);
+                machine->space, &machine->heap, head_atom, nargs, forms);
         size_t first = petta_named_arity_slot(entry->head, entry->supplied);
         memset(bank->occupied, 0, sizeof(bank->occupied));
         bank->entries[first] = *entry;
@@ -19387,10 +19391,10 @@ static PeTTaNamedArity petta_machine_source_named_arity(
     }
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PETTA_NAMED_ARITY_SOURCE_CACHE_MISS);
     PeTTaNamedArity result = petta_semantics_named_arity(
-        machine->space, &machine->heap, head_atom, nargs);
+        machine->space, &machine->heap, head_atom, nargs, forms);
     if (!space_theory_token_eq(program, space_theory_token(machine->space)))
         return petta_semantics_named_arity(
-            machine->space, &machine->heap, head_atom, nargs);
+            machine->space, &machine->heap, head_atom, nargs, forms);
     *entry = (PettaNamedAritySourceCacheEntry){
         .head = head, .supplied = nargs, .arity = result,
     };

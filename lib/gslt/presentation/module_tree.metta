@@ -333,6 +333,18 @@
 
 ; Contextual keywords remain identifiers elsewhere in the theory. Project each
 ; strategy subtree to the standalone reader's nodes, retaining its source spans.
+(= (strategy:name $node)
+   (if (== (gslt:label $node) "FocusIdentifier") "Focus" (gslt:token (gslt:child $node 0))))
+(= (strategy:path-names LNil) LNil)
+(= (strategy:path-names (LCons $n $ns)) (LCons (strategy:name $n) (strategy:path-names $ns)))
+(= (strategy:path $node) (gslt:path-text (strategy:path-names (gslt:items (gslt:child $node 0)))))
+(= (strategy:question-block $tag) (== $tag "QuestionStrategy"))
+
+(= (gslt:words-of $name LNil) none)
+(= (gslt:words-of $name (LCons (word $label $words) $rest))
+   (if (== $label $name) (some $words) (gslt:words-of $name $rest)))
+(= (gslt:named-words $name $words) (case (gslt:words-of $name $words) (((some $names) $names) (none LNil))))
+
 (= (gslt:strategy-node (LbnfAstNodeV1 $cat $old $span $children) $newCat $label $items)
    (LbnfAstNodeV1 $newCat $label $span $items))
 (= (gslt:strategy-list (LbnfAstListV1 $old $span $children) $cat $items)

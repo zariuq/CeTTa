@@ -192,6 +192,12 @@ typedef struct {
 void ce_forest_free(CeForest *forest);
 bool ce_parse(const CeGrammar *grammar, const CeTokens *tokens, int entry,
               CeForest *out, CeError *error);
+/* An optional second terminal for each token, or -1 for none. Try the
+ * second reading only when no live item in the closed chart consumed
+ * the first. A later failure never changes an earlier token decision.
+ * The array, when present, has tokens->len entries and is borrowed. */
+bool ce_parse_with_fallback(const CeGrammar *grammar, const CeTokens *tokens, int entry,
+                            const int *fallback, CeForest *out, CeError *error);
 unsigned ce_forest_count(const CeForest *forest, unsigned ceiling);
 
 enum { CE_LR_SHIFT, CE_LR_REDUCE, CE_LR_ACCEPT };

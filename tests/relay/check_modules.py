@@ -89,7 +89,7 @@ LEFT = [
 ]
 # The same two statements in the other notations.
 NOTATIONS = {
-    "pystyle": "import!(&self, shapes)\nshapes:area(shapes:square(3))\n",
+    "indent": "import!(&self, shapes)\nshapes:area(shapes:square(3))\n",
     "spoken": "ask call import! with &self shapes end\n"
               "ask call shapes:area with call shapes:square with 3 end end\n",
     "atoms": '(run ((sym "import!") (sym "&self") (sym "shapes")))\n'
@@ -461,12 +461,36 @@ def evidence(binary, folder):
          (["[True]", "[False]", "[False]"], [], 0))
 
 
+def session_inputs(binary, folder):
+    # Even a tuple beginning with a defined head is command-line data.
+    program = folder / "arguments.metta"
+    program.write_text("""
+(= (do-it $x $y $z) wrong)
+!(Before (system:args))
+!(import! &self system)
+!(All (system:args))
+!(Count (system:argc) (system:has-args))
+!(At (system:arg 0) (system:arg 1) (system:arg 3) (system:arg 4))
+!(Flags (system:is-flag "--pick") (system:is-flag abc))
+!(let $t (system:monotonic-ns) (>= (system:monotonic-ns) $t))
+!(collapse (system:monotonic-ns))
+""")
+    for args, values in (
+        ((), ["[(All ())]", "[(Count 0 False)]", "[(At Empty Empty Empty Empty)]"]),
+        (("do-it", "17", "--pick", ""), ['[(All (do-it 17 --pick ""))]', "[(Count 4 True)]",
+                                         '[(At do-it 17 "" Empty)]']),
+    ):
+        need("session inputs", run(binary, folder, "", program.name, *args),
+             (["[(Before (system:args))]", *values, "[(Flags True False)]", "[True]",
+               "[(Error (__cetta_lib_system_monotonic_ns ()) ReadOnlyEffect)]"], [], 0))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", default="./cetta")
     binary = str(Path(parser.parse_args().binary).resolve())
     programs(binary)
-    for check in (refusals, places, nested, revised, defaults, joins, scaling, repaired, evidence):
+    for check in (session_inputs, refusals, places, nested, revised, defaults, joins, scaling, repaired, evidence):
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work) / "modules"
             shutil.copytree(HERE, folder)

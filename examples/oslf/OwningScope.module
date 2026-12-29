@@ -1,0 +1,33 @@
+Module OwningScope {
+  Theory OwningScope() {
+    Types { Proc; Prog; Name; }
+    Terms {
+      "PiNil" . |- "0" : Proc;
+      "PiPar" . ps:HashBag(Proc) |- "{" ps.*sep("|") "}" : Proc ![flatten, unit "PiNil"];
+      "PiNu" . ^body:[Name -> Proc] |- "nu" body : Proc;
+      "Run" . k:Prog |- : Proc;
+      "Owned" . p:Name |- : Proc;
+      "Lent" . p:Name, x:Name |- : Proc;
+      "Done" . |- : Prog;
+      "New" . ^k:[Name -> Prog] |- : Prog;
+      "Lend" . p:Name, ^k:[Name -> Prog] |- : Prog;
+      "Back" . x:Name, k:Prog |- : Prog;
+      "Write" . p:Name, k:Prog |- : Prog;
+      "Free" . p:Name, k:Prog |- : Prog;
+    }
+    Equations {
+      "RestrictionNil" .  |- "PiNu"(^."PiNil") = "PiNil";
+      "RestrictionExchange" . P:Proc |- "PiNu"(^x0."PiNu"(^x1.P)) = "PiNu"(^x1."PiNu"(^x0.P));
+      "ScopeExtrusion" . P:Proc, rest:HashBag(Proc) |- {"PiNu"(^x0.P), ...rest} = "PiNu"(^x0. {P, ...rest});
+    }
+    Rewrites {
+      "DoNew" . k:Prog |- {"Run"("New"(^x0.k)), ...rest} ~> {"PiNu"(^x0.{"Run"(k), "Owned"(x0)}), ...rest};
+      "DoLend" . p:Name, k:Prog |- {"Run"("Lend"(p,^x0.k)), "Owned"(p), ...rest} ~> {"PiNu"(^x0.{"Run"(k), "Lent"(p,x0)}), ...rest};
+      "DoBack" . p:Name, x:Name, k:Prog |- {"Run"("Back"(x,k)), "Lent"(p,x), ...rest} ~> {"Run"(k), "Owned"(p), ...rest};
+      "DoWrite" . p:Name, k:Prog |- {"Run"("Write"(p,k)), "Owned"(p), ...rest} ~> {"Run"(k), "Owned"(p), ...rest};
+      "DoFree" . p:Name, k:Prog |- {"Run"("Free"(p,k)), "Owned"(p), ...rest} ~> {"Run"(k), ...rest};
+      ResCong : if S ~> T then "PiNu"(^.S) ~> "PiNu"(^.T);
+    }
+  }
+  theory OwningScope()
+}

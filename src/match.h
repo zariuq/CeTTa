@@ -1125,6 +1125,11 @@ bool      bindings_builder_forget_writes(
  * VALUE stays as long as BB, and its variables belong to lasting frames: read
  * it now, if that is still to be done, so that it is always passed by. */
 void      bindings_builder_read_lasting(BindingsBuilder *bb, Atom *value);
+/* After rollback, slots (kept, issued] of FRAME are free and no
+ * remaining binding refers to them. Drop any trailing ranks that
+ * can be retired without disturbing a retained expression. */
+void      bindings_builder_retire_ranks(BindingsBuilder *bb, CettaFrameIdentity frame,
+                                        uint32_t kept, uint32_t issued);
 /* What FROM passes by moves to the empty store BB, to stay as long as BB.
  * IMAGE answers with the value there, or NULL. The result is a measure for
  * what was read. */
@@ -1149,6 +1154,8 @@ bool simple_match_builder(Atom *pattern, Atom *target, BindingsBuilder *bb,
 #ifdef CETTA_TEST_HOOKS
 /* Observe the current 24-bit rhs variable bloom word. */
 uint32_t bindings_test_rhs_variable_bloom(const Bindings *bindings);
+/* Whether a variable has a rank and whether the index uses direct positions. */
+bool bindings_test_variable_rank(BindingsBuilder *bb, VarId id, bool *direct);
 /* Observe whether `epoch` is registered in `bindings` with `rhs_escaped`. */
 bool bindings_test_frame_rhs_escaped(const Bindings *bindings,
                                      CettaFrameIdentity epoch,

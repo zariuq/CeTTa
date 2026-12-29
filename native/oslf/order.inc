@@ -119,12 +119,10 @@ static int term_compare(const void *a, const void *b) {
  * base state, then inject every made key back into the consumed keys of
  * its own rule. Multisets retain duplicates. No programmer assertion,
  * relation name or finite sample of a run is used here. */
-static bool preserved_key(const System *s, Key key) {
+static bool preserved_key(const System *s, Key key, TcTerm *values) {
     const TcTerms *t = s->terms;
     size_t n = s->count, count = 0;
     const TcTerm *atoms = s->seed;
-    TcTerm *values = calloc(n ? n : 1, sizeof(*values));
-    if (!values) return false;
     bool ok = true;
     for (size_t i = 0; ok && i < n; ++i) if (relation(t, key, atoms[i])) {
         TcTerm field = tc_item(t, atoms[i], key.field);
@@ -133,7 +131,6 @@ static bool preserved_key(const System *s, Key key) {
     }
     qsort(values, count, sizeof(*values), term_compare);
     for (size_t i = 1; i < count; ++i) if (values[i-1] == values[i]) ok = false;
-    free(values);
     for (size_t i = 0; ok && i < s->view.rules; ++i) {
         const TcStoredRule *r = s->view.rule + i;
         const TcTerm *in = takes(s, r), *out = makes(s, r);
@@ -159,7 +156,7 @@ static bool key_known(const Order *o, Key key) {
     return false;
 }
 
-static bool gather_keys(Order *o) {
+static bool gather_keys(Order *o, TcTerm *values) {
     const System *s = o->system;
     for (size_t i = 0; i < s->view.rules; ++i) {
         const TcStoredRule *r = s->view.rule + i;
@@ -168,7 +165,7 @@ static bool gather_keys(Order *o) {
             uint32_t width = tc_length(s->terms, p);
             for (uint32_t k = 1; k < width; ++k) {
                 Key key = {tc_item(s->terms, p, 0), width, k};
-                if (key_known(o, key) || !preserved_key(s, key)) continue;
+                if (key_known(o, key) || !preserved_key(s, key, values)) continue;
                 if (o->nkeys >= SIZE_MAX / sizeof(Key)) return false;
                 Key *keys = realloc(o->keys, (o->nkeys + 1) * sizeof(*keys));
                 if (!keys) return false;
@@ -198,11 +195,10 @@ static void determine(const TcTerms *t, TcTerm p, bool *known) {
  * from it. Close that set of bindings under the preserved keys. If all
  * locals have then been fixed, any alternatives consume and make the
  * same multisets, including occurrences with repeated values. */
-static bool fixes_match(const Order *o, const TcStoredRule *r, TcTerm anchor) {
+static bool fixes_match(const Order *o, const TcStoredRule *r, TcTerm anchor, bool *fixed) {
     const System *s = o->system;
     const TcTerms *t = s->terms;
-    bool *fixed = calloc(r->locals ? r->locals : 1, sizeof(*fixed));
-    if (!fixed) return false;
+    memset(fixed, 0, r->locals * sizeof(*fixed));
     determine(t, anchor, fixed);
     bool changed = true;
     while (changed) {
@@ -223,7 +219,6 @@ static bool fixes_match(const Order *o, const TcStoredRule *r, TcTerm anchor) {
     }
     bool ok = true;
     for (size_t i = 0; i < r->locals; ++i) if (!fixed[i]) ok = false;
-    free(fixed);
     return ok;
 }
 
@@ -271,21 +266,29 @@ static const char *order_prepare(const System *s, Order *o) {
     }
     for (size_t i = 0; i < s->view.rules; ++i)
         if (!determined_outputs(s, s->view.rule + i)) return "requires determined scoped products";
-    if (!gather_keys(o)) return "key analysis incomplete";
+    /* A missing scratch buffer means unknown. It must not be mistaken
+     * for a negative result on just one column or one key. */
+    TcTerm *values = calloc(s->count ? s->count : 1, sizeof(*values));
+    bool gathered = values && gather_keys(o, values);
+    free(values);
+    if (!gathered) return "key analysis incomplete";
     o->blocked = calloc(s->view.rules, sizeof(*o->blocked));
     o->drivers = calloc(s->view.rules, sizeof(*o->drivers));
     if (!o->drivers || !o->blocked) return "rank storage unavailable";
     for (size_t i = 0; i < s->view.rules; ++i) {
         const TcStoredRule *r = s->view.rule + i;
         const TcTerm *in = takes(s, r);
+        bool *fixed = calloc(r->locals ? r->locals : 1, sizeof(*fixed));
+        if (!fixed) return "match analysis incomplete";
         if (h->store == TC_STORE_SET && r->takes != 1)
             o->blocked[i] = "set joins can observe merged inputs";
         for (size_t a = 0; a < r->takes; ++a) {
-            if (!fixes_match(o, r, in[a])) o->blocked[i] = "shared take does not determine the firing";
+            if (!fixes_match(o, r, in[a], fixed)) o->blocked[i] = "shared take does not determine the firing";
             for (size_t b = a + 1; b < r->takes; ++b)
                 if (in[a] != in[b] && may_meet(s->terms, in[a], in[b]))
                     o->blocked[i] = "overlapping take positions";
         }
+        free(fixed);
         for (size_t j = 0; j < s->view.rules; ++j) {
             const TcStoredRule *q = s->view.rule + j;
             const char *why = obstruction(s, r, q);
@@ -509,6 +512,31 @@ static void schedule_free(Schedule *plan) {
     *plan = (Schedule){0};
 }
 
+static bool select_order(const Order *o, Schedule *plan) {
+    size_t n = o->system->view.rules;
+    plan->prefix = calloc(n, sizeof(*plan->prefix));
+    if (!plan->prefix) return false;
+    for (size_t i = 0; i < n; ++i) {
+        plan->prefix[i] = o->drivers[i].level != 0;
+        plan->selected += plan->prefix[i];
+    }
+    return true;
+}
+
+/* A compiler submits only driver choices, in rule order. Rebuild the
+ * obligations from the borrowed program, including key uniqueness, and
+ * check the choices with the same verifier used by external evidence. */
+static bool replay_drivers(const System *s, const Driver *drivers, Schedule *plan) {
+    Order checked = {0};
+    bool ok = !order_prepare(s, &checked);
+    if (ok) {
+        memcpy(checked.drivers, drivers, s->view.rules * sizeof(*drivers));
+        ok = verify_order(&checked) && select_order(&checked, plan);
+    }
+    order_free(&checked);
+    return ok;
+}
+
 /* Replay reads the supplied ranks. It only checks the local obligations
  * and the induced order, without repeating the driver's search. */
 static bool read_order(Order *o, OslfEvidence *source, Schedule *plan) {
@@ -531,17 +559,19 @@ static bool read_order(Order *o, OslfEvidence *source, Schedule *plan) {
     }
     if (!ok || !verify_order(o)) return false;
     const char *end = o->unique_firing ? "],\"at_most_one_firing\":true}" : "],\"at_most_one_firing\":null}";
-    if (!evidence_prefix(source, end, strlen(end))) return false;
-    plan->prefix = calloc(s->view.rules, sizeof(*plan->prefix));
-    if (!plan->prefix) return false;
-    for (size_t i = 0; i < s->view.rules; ++i) {
-        plan->prefix[i] = o->drivers[i].level != 0;
-        plan->selected += plan->prefix[i];
-    }
-    return true;
+    return evidence_prefix(source, end, strlen(end)) && select_order(o, plan);
 }
 
 #include "key_order.inc"
+
+static bool automatic_order(const System *s, Schedule *plan) {
+    Order o = {0};
+    bool ok = !order_prepare(s, &o) &&
+        (discover_order(&o) ? replay_drivers(s, o.drivers, plan) : automatic_keys(s, plan));
+    order_free(&o);
+    if (!ok) schedule_free(plan);
+    return ok;
+}
 
 static void order_image(const System *s, FILE *out) {
     Order o = {0};

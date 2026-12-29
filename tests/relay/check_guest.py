@@ -192,6 +192,7 @@ def documents(binary):
     base = """Module Toy { Theory Syntax() { Types { Expr; } Terms { One . |- "one" : Expr; Lam . ^x.t:[Expr -> Expr] |- "fn" t : Expr; } Judgments { same(Expr,Expr); } Inferences { Yes . x:Expr |- same(x,x); } } }"""
     use = 'import "base" as Base Module Combined { Theory Main() { Base.Syntax() } }'
     bad = base.replace('same(x,x)', 'same(x,y)')
+    wrong_arity = base.replace('same(x,x)', 'same(x,y,x)')
     # The file compiler can infer y's sort. A grant must say explicitly
     # whether this is a diagonal rule or a rule about arbitrary pairs.
     pair = bad.replace('x:Expr |-', 'x:Expr, y:Expr |-')
@@ -211,12 +212,13 @@ def documents(binary):
 !(guest:compile (quote (Bundle "text" (($hole "text")))) "Main")
 !(map-atom ((guest:compile &use "Main") (guest:compile &base "Missing")
            (guest:compile {json.dumps(bad)} "Syntax")
+           (guest:compile {json.dumps(wrong_arity)} "Syntax")
            (guest:compile (str:concat &base " trailing") "Syntax")
            (guest:compile "not-a-module" "Syntax"))
    $r (first-two $r))
 """,
           "True", "(Outside documents)", "(Outside open)", "(Outside documents)", "(Outside open)",
-          "((Tags Refused formation) (Tags Refused formation) (Tags Refused formation) "
+          "((Tags Refused formation) (Tags Refused formation) (Tags Refused formation) (Tags Refused formation) "
           "(Tags Refused parse) (Tags Refused parse))")
 
 

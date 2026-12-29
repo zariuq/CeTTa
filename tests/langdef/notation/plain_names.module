@@ -30,6 +30,7 @@ Module PlainNames {
       Held . n:Name, stop:Proc | sent(n, stop) |- sent(n, "Hold"(stop));
     }
   }
+  -- The format does not know that the constant Stop is written stop, and a reader cannot see which of them is meant.
   Theory Undeclared() { Calculus() Rewrites { Free . |- "Hold"(stop) ~> stop; } }
 
   -- No name of the format has a ! or a ? in it: such a name stands between

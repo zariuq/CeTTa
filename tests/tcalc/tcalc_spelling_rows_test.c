@@ -1,6 +1,6 @@
 /* Compare the indexed occurrence projection with independent ranks in
  * the source and in a listed state. Equal terms can carry distinct
- * surface names, no name at all, or a missing entry. */
+ * binder names, no name at all, or a missing entry. */
 #include "tcalc_binder.h"
 #include "tcalc_pool.h"
 #include <assert.h>

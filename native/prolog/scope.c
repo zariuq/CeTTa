@@ -379,7 +379,7 @@ struct PlScope {
     Mutex *lock;
     uint64_t lease;
     uint32_t start, enclosing;
-    bool transaction, pull;
+    bool transaction, pull, bulk, flushing;
     struct PlOutput *output;
     Atom *call;
     double alarm, earlier;
@@ -464,7 +464,7 @@ void pl_hold_pull(Pl *p, Goal *g) {
     g->query.active = true;
 }
 
-bool pl_enter_scope(Pl *p, Goal *marker, Atom *call) {
+bool pl_enter_scope(Pl *p, Goal *marker, Atom *call, bool bulk) {
     struct PlScope *s = pl_alloc(p->heap, sizeof(*s));
     s->call = call;
     marker->cleanup.scope = s;
@@ -488,6 +488,8 @@ bool pl_enter_scope(Pl *p, Goal *marker, Atom *call) {
             ++p->transactions;
         }
         ++p->journal.depth;
+        s->bulk = bulk && !p->journal.deferred;
+        p->journal.deferred |= bulk;
         return true;
     }
     if (acquire(p, s, subject(p, marker)))
@@ -500,12 +502,60 @@ static bool pending_check(const struct PlScope *s) {
     return s->transaction && !s->lock && s->call->expr.len == 4;
 }
 
+/* An addition and its removal cancel at their common savepoint. Within
+ * a nested scope the removal of an enclosing addition still counts. */
+static bool survives(const PlJournal *j, const PlChange *edit) {
+    if (edit->kind == PL_CHANGE_UNDONE || edit->row->died != UINT64_MAX)
+        return false;
+    if (edit->kind == PL_CHANGE_ADDED)
+        return !edit->retired;
+    return edit->first < j->start || j->items[edit->first].kind != PL_CHANGE_ADDED;
+}
+
+/* Finish reading the journal before running any listener. A listener
+ * can itself change a predicate, open a transaction or collect. Only
+ * occurrence references and the public channel names cross that call. */
+static Atom *events(Pl *p, Name mode) {
+    const PlJournal *j = &p->journal;
+    Atom *list = NULL;
+    for (uint32_t i = j->top; i > j->start;) {
+        const PlChange *edit = &j->items[i - 1];
+        i = edit->previous;
+        if (!edit->watched || !survives(j, edit))
+            continue;
+        Clause *c = edit->row;
+        Name how = edit->kind == PL_CHANGE_ERASED ? "retract" : c->front ? "asserta" : "assertz";
+        Atom *channel = pl_term(p, ":", pl_module_atom(p, c->owner->module),
+                                pl_indicator_atom(p, c->owner->name, c->owner->arity));
+        Atom *ref = pl_reference_atom(p, &p->run.scan->terms, c);
+        Atom *item = pl_term(p, "change", channel, pl_symbol_atom(p, how), ref);
+        list = pl_atom_list(p, &item, 1, list);
+    }
+    return list ? pl_term(p, ":", pl_symbol_atom(p, "system_listen"),
+                          pl_term(p, "transaction_events", pl_symbol_atom(p, mode), list))
+                : NULL;
+}
+
+Atom *pl_scope_compensation(Pl *p, const Goal *marker, bool success) {
+    const struct PlScope *s = marker->cleanup.scope;
+    if (!s->transaction || s->bulk || p->journal.deferred ||
+        (success && strcmp(scope_name(p, marker), "snapshot")))
+        return NULL;
+    return events(p, "rollback");
+}
+
 /* Once the goal's alternatives and cleanups are gone, transaction/3
  * acquires its mutex and checks the proposed edits over the latest
  * public revision. A nested check stays within its parent's view. */
 bool pl_commit_check(Pl *p, Goal *marker, Atom **check) {
     struct PlScope *s = marker->cleanup.scope;
     *check = NULL;
+    if (s->bulk && !s->flushing) {
+        *check = events(p, "commit");
+        s->flushing = true;
+        p->journal.deferred = false;
+        return true;
+    }
     if (!pending_check(s))
         return true;
     if (!acquire(p, s, pl_value(p, s->call->expr.elems[3])))
@@ -527,8 +577,7 @@ bool pl_transaction_updates(Pl *p, const PlCall *call) {
         const PlChange *edit = &j->items[i - 1];
         const Clause *c = edit->row;
         i = edit->previous;
-        if (edit->kind == PL_CHANGE_UNDONE || c->died != UINT64_MAX ||
-            (edit->kind == PL_CHANGE_ADDED && edit->retired))
+        if (!survives(j, edit))
             continue;
         Name name = edit->kind == PL_CHANGE_ERASED ? "erased" : c->front ? "asserta" : "assertz";
         Atom *op = pl_term(p, name, pl_reference_atom(p, &p->run.scan->terms, c));
@@ -559,6 +608,8 @@ void pl_leave_scope(Pl *p, Goal *marker, bool success) {
         return;
     }
     if (s->transaction) {
+        if (s->bulk)
+            p->journal.deferred = false;
         p->journal.start = s->enclosing;
         pl_end_transaction(p, s->start, success && strcmp(scope_name(p, marker), "snapshot"));
         if (!s->lock)

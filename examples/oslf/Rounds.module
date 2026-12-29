@@ -1,0 +1,52 @@
+-- Each list position is one independent job. A round moves each selected
+-- job once. All worker choices that can still meet the deadline survive.
+Module Rounds {
+  Theory Capacity {
+    Types { Nat; Jobs; Choice; Plan; }
+    Terms {
+      Nat ::= "Z";
+      S . Nat ::= "s" Nat;
+      Jobs ::= "End";
+      Job . Jobs ::= Nat "," Jobs;
+      Choice ::= "Idle" | "Used";
+      Run . Plan ::= workers:Nat "workers" rounds:Nat "rounds" work:Jobs;
+    }
+    Judgments {
+      add(Nat,Nat) -> (Nat);
+      multiply(Nat,Nat) -> (Nat);
+      le(Nat,Nat);
+      tally(Jobs,Nat) -> (Nat);
+      fits(Plan);
+      done(Plan);
+      choose(Jobs,Nat) -> (Jobs,Choice);
+    }
+    Inferences {
+      Zero(n:Nat): add(Z,n,n);
+      More(n:Nat, m:Nat, t:Nat): if add(n,m,t) then add((S n),m,(S t));
+      NoSlots(w:Nat): multiply(Z,w,Z);
+      Slots(d:Nat, w:Nat, t:Nat, v:Nat): if multiply(d,w,t), add(w,t,v) then multiply((S d),w,v);
+      Least(n:Nat): le(Z,n);
+      Succ(n:Nat, m:Nat): if le(n,m) then le((S n),(S m));
+
+      -- The tally is defined only when every individual job fits.
+      Empty(d:Nat): tally(End,d,Z);
+      Sum(n:Nat, xs:Jobs, d:Nat, t:Nat, v:Nat):
+        if le(n,d), tally(xs,d,t), add(n,t,v) then tally((Job n xs),d,v);
+      Room(w:Nat, d:Nat, xs:Jobs, t:Nat, cap:Nat):
+        if tally(xs,d,t), multiply(d,w,cap), le(t,cap) then fits((Run w d xs));
+      Finished(w:Nat, d:Nat, xs:Jobs): if tally(xs,Z,Z) then done((Run w d xs));
+
+      -- Selecting a job spends one worker slot and one unit of that job.
+      None(w:Nat): choose(End,w,End,Idle);
+      Wait(n:Nat, xs:Jobs, w:Nat, ys:Jobs, c:Choice):
+        if choose(xs,w,ys,c) then choose((Job n xs),w,(Job n ys),c);
+      Work(n:Nat, xs:Jobs, w:Nat, ys:Jobs, c:Choice):
+        if choose(xs,w,ys,c) then choose((Job (S n) xs),(S w),(Job n ys),Used);
+    }
+    Rewrites {
+      Advance: if choose(xs,w,ys,Used), fits((Run w d ys))
+               then (Run w (S d) xs) ~> (Run w d ys);
+    }
+  }
+  theory Capacity
+}

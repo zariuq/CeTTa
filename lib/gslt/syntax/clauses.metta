@@ -32,8 +32,15 @@
 (= (clause:declares-plain (LCons ($x $type) $context)) (if (clause:is-function $type) (clause:declares-plain $context) True))
 (= (clause:is-function $type) (case $type (((tarrow $a $b) True) ((tpi $x $c $d) True) ($plain False))))
 
-; An inference without a name is called what it says (clause:with-names), and this text is written between quotes.
+; A clause can supply its own text as a name. An explicit name can also
+; contain characters which terminate a Transform word.
+(= (gslt:contains-delimiter $name $separator)
+   (let $parts (str:split $separator $name) (> (size-atom $parts) 1)))
+(= (gslt:inference-text? $name)
+   (if (== (gslt:tuple-list (str:split-whitespace $name)) (LCons $name LNil))
+       (gslt:contains-delimiter $name "(") True))
 (= (gslt:inference-word $name)
-   (if (if (== (gslt:tuple-list (str:split-whitespace $name)) (LCons $name LNil))
-           (== (gslt:tuple-list (str:split "(" $name)) (LCons $name LNil)) False)
-       $name (repr $name)))
+   (if (or (gslt:inference-text? $name)
+           (or (gslt:contains-delimiter $name ")")
+               (or (gslt:contains-delimiter $name "\"") (gslt:contains-delimiter $name ";"))))
+       (repr $name) $name))

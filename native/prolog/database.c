@@ -352,6 +352,12 @@ static bool atom_word(Pl *p, const Atom *a, uint64_t *out) {
 uint32_t pl_value_key(Pl *p, const Atom *value) {
     return part_label(p, (KeyPart){.atom = value});
 }
+/* The head's first argument is passed on whole. Its initial
+ * unification tells us just the outer key for clause selection.
+ * The equation itself still runs in the original environment. */
+uint32_t pl_first_key(const Clause *c) {
+    return (uint32_t)key(0, pl_first_shape(c));
+}
 /* The column is one-based. */
 uint32_t pl_read_key(Pl *p, const Atom *goal, unsigned column) {
     if (!column || goal->kind != ATOM_EXPR || atom_is_rational_value(goal) ||
@@ -503,21 +509,42 @@ static void build_joint(Pl *p, Pred *pred) {
     pl_leave(&guard);
     cetta_projection_spend(&pred->rent);
 }
-static void link_outer(Pl *p, Pred *pred, Arena *pool, Postings *index, unsigned i, Term *field,
-                       uint64_t k, Clause *c, bool front) {
+/* Bound the walk even for a head with shared subtrees. Columns built
+ * together share this allowance. A single column can use it in full. */
+static uint32_t shape_budget(const Clause *c) {
+    size_t limit = c->bytes / sizeof(Term *) + 128;
+    return limit > UINT32_MAX ? UINT32_MAX : (uint32_t)limit;
+}
+
+static void link_column(Pl *p, Pred *pred, Arena *pool, Postings *index, unsigned i,
+                        Term *field, Clause *c, bool front, uint32_t *budget) {
+    uint64_t k = !i && c->body_key ? pl_first_key(c) : key(i, field);
     Chain *root = chain(index, k, pool);
     /* A third occurrence under the same constructor can pay for one
      * extra coordinate. A split includes everything already in all. */
     if (!pred->projection && pl_arity(field) && root->count >= 2)
         split_column(p, pred, pool, i, field, raw_arg(pl_pattern(root->last->clause), i));
     link_clause(p, pool, root, c, front);
+    if (pl_tag(field) != VARIABLE && !pl_arity(field))
+        return;
+    uint64_t deep = deep_column(i);
+    if (pl_arity(field) && pl_template_use(field) == PL_TEMPLATE_GROUND) {
+        uint32_t start = *budget;
+        deep = deep_key(p, k, field, NULL, budget);
+        if ((uint32_t)deep) {
+            pred->deep_columns |= column_bit(i);
+            if (start - *budget > pred->deep_bound)
+                pred->deep_bound = start - *budget;
+        }
+    }
+    link_clause(p, pool, chain(index, deep, pool), c, front);
 }
 
 /* The order of all occurrences is authoritative, also for duplicates
  * and wildcard rows. Build privately so refusal leaves a complete scan
  * available. Old cursors retain their own links in the clause store. */
 static Postings *build_column(Pl *p, Pred *pred, unsigned i) {
-    Arena *pool = &p->clauses->arena;
+    Arena *pool = pred->movable ? &p->clauses->arena : &p->db;
     ArenaMark before = arena_mark(pool);
     PlGuard guard;
     pl_enter(p, &guard);
@@ -529,15 +556,19 @@ static Postings *build_column(Pl *p, Pred *pred, unsigned i) {
     Pred draft = {.all = pred->all, .projection = pred->projection};
     for (Link *l = draft.all.first; l; l = l->next) {
         Term *field = raw_arg(pl_pattern(l->clause), i);
-        link_outer(p, &draft, pool, &draft.index, i, field, key(i, field), l->clause, false);
+        uint32_t budget = shape_budget(l->clause);
+        link_column(p, &draft, pool, &draft.index, i, field, l->clause, false, &budget);
     }
     pred->projection = draft.projection;
+    pred->deep_columns |= draft.deep_columns;
+    if (draft.deep_bound > pred->deep_bound)
+        pred->deep_bound = draft.deep_bound;
     pred->columns[i] = (PlColumn){draft.index, draft.all.count};
     pl_leave(&guard);
     return &pred->columns[i].index;
 }
 
-static inline Postings *read_outer(Pl *p, Pred *pred, unsigned i) {
+static inline Postings *read_column(Pl *p, Pred *pred, unsigned i) {
     if (!pred->columns)
         return &pred->index;
     PlColumn *col = &pred->columns[i];
@@ -547,9 +578,167 @@ static inline Postings *read_outer(Pl *p, Pred *pred, unsigned i) {
     return &col->index;
 }
 
+/* A possible retry is observable even when a later argument makes
+ * the head impossible. In particular an earlier equation may report
+ * a cycle before the mismatch. Keep a distinction between the columns
+ * that select a row and the rest of the equations that run on entry.
+ *
+ * For the SWI profile estimate the work of a secondary argument from
+ * counts of its distinct keys. A lookup also visits every variable row.
+ * Dispersion penalizes the estimate for an uneven distribution. */
+typedef struct {
+    uint32_t key;
+    bool nested;
+} PlFieldSample;
+
+static int compare_postings(const void *left, const void *right) {
+    uint32_t a = ((const PlFieldSample *)left)->key, b = ((const PlFieldSample *)right)->key;
+    return (a > b) - (a < b);
+}
+
+static bool secondary_key(PlFieldSample *values, size_t count, size_t wild, bool dynamic) {
+    if (count < 2)
+        return false;
+    qsort(values, count, sizeof(*values), compare_postings);
+    double squares = 0, groups = 0;
+    for (size_t i = 0, next; i < count; i = next) {
+        size_t nested = 0;
+        for (next = i; next < count && values[next].key == values[i].key; ++next)
+            nested += values[next].nested;
+        /* Two structured rows under one constructor permit looking
+         * inside it. Two open tails alone give no such evidence. */
+        if (nested > 1)
+            return true;
+        squares += (double)(next - i) * (next - i);
+        ++groups;
+    }
+    double rows = (double)count + wild;
+    if (groups < 2 || (wild * groups > rows && 10.0 * wild > groups))
+        return false;
+    /* A dynamic predicate can acquire this index even at a tie.
+     * The static speed threshold is a separate admission condition. */
+    if (dynamic)
+        return true;
+    double variance = groups * squares - (double)count * count;
+    double spread = variance > 0 ? sqrt(variance) : 0;
+    return 2 * rows * rows * groups > 3 * (count + wild * groups) * (rows + spread);
+}
+
+/* Use the current visibility relation. A cursor retains its mask
+ * across an edit, even if a later call gets a different one. */
+uint32_t pl_postponed_columns(Pl *p, Pred *pred) {
+    if (!pl_swi(p) || pred->arity > 32 || pred->all.count < 2 ||
+        !(pred->rigid_columns & (pred->dynamic ? ~UINT64_C(1) : pred->rigid_columns - 1)))
+        return 0;
+    bool shared = !p->owned.scope && !p->journal.depth;
+    if (shared && pred->columns_classified)
+        return pred->postponed;
+    PlFieldSample small[32], *keys = small;
+    uint32_t later = 0;
+    ArenaMark mark = arena_mark(&p->scratch);
+    if (pred->all.count > sizeof(small) / sizeof(*small)) {
+        if (pred->all.count > SIZE_MAX / sizeof(*keys))
+            pl_exhausted();
+        keys = pl_raw(&p->scratch, pred->all.count * sizeof(*keys));
+    }
+    bool primary = false;
+    for (uint32_t fields = (uint32_t)pred->rigid_columns; fields; fields &= fields - 1) {
+        unsigned i = (unsigned)__builtin_ctz(fields);
+        size_t count = 0, wild = 0;
+        bool varied = false;
+        for (const Link *l = pred->all.first; l; l = l->next) {
+            const Clause *c = l->clause;
+            if (!pl_present(p, c))
+                continue;
+            uint32_t k = !i && c->body_key ? pl_first_key(c) :
+                         (uint32_t)key(0, raw_arg(pl_pattern(c), i));
+            if (!k)
+                ++wild;
+            else {
+                varied |= count && keys[0].key != k;
+                keys[count++] = (PlFieldSample){k, !!(c->parts & pl_column(i))};
+            }
+        }
+        if (!primary && (!pred->dynamic || !i))
+            primary = count && (wild || varied);
+        else if (count && !secondary_key(keys, count, wild, pred->dynamic))
+            later |= pl_column(i);
+    }
+    if (keys != small)
+        arena_reset(&p->scratch, mark);
+    if (shared) {
+        pred->postponed = later;
+        pred->columns_classified = true;
+    }
+    return later;
+}
+
+/* A short dynamic scan on a known first argument can stop at a
+ * variable row. Two matching concrete keys first require looking
+ * for a better discriminator. Never cache this input-dependent step. */
+static bool first_column_only(Pl *p, const Pred *pred, Atom *first) {
+    if (!first)
+        return false;
+    uint32_t value = pl_value_key(p, pl_scan_resolve(p, first));
+    if (!value)
+        return false;
+    bool matched = false;
+    for (const Link *l = pred->all.first; l; l = l->next) {
+        const Clause *c = l->clause;
+        if (!pl_present(p, c))
+            continue;
+        uint32_t k = (uint32_t)key(0, raw_arg(pl_pattern(c), 0));
+        if (!k)
+            return true;
+        if (k == value) {
+            if (matched)
+                return false;
+            matched = true;
+        }
+    }
+    return false;
+}
+
+static uint32_t deferred_inputs(Pl *p, Pred *pred, Atom *first) {
+    if (pl_short_dynamic_scan(p, pred) && first_column_only(p, pred, first))
+        return (uint32_t)pred->rigid_columns & ~1u;
+    return pl_postponed_columns(p, pred);
+}
+
+/* Two distinct visible keys and no wildcard suffice for a dynamic
+ * secondary index. A posting with at most one row settles selection
+ * without collecting a histogram on every edit. Witnesses may be
+ * unavailable, for example after a retraction or a private update. */
+static bool isolated_posting(Pl *p, Pred *pred, unsigned i, Postings *index,
+                             uint64_t k, Cursor *out) {
+    Chain *wild = chain(index, (uint64_t)i << 32, NULL);
+    if (wild && wild->count)
+        return false;
+    Chain *exact = chain(index, k, NULL);
+    if (exact && exact->count > 1)
+        return false;
+    const Clause *a = pred->all.first->clause;
+    const Clause *b = pred->all.last->clause;
+    if (!pl_in_view(p, out, a) || !pl_in_view(p, out, b))
+        return false;
+    uint64_t left = key(i, raw_arg(pl_pattern(a), i));
+    uint64_t right = key(i, raw_arg(pl_pattern(b), i));
+    if (left == right && (left == k || !exact || !exact->first ||
+                          !pl_in_view(p, out, exact->first->clause)))
+        return false;
+    out->exact = exact ? exact->first : NULL;
+    out->wild = NULL;
+    return true;
+}
+
 bool pl_refine_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
     size_t best = pred->all.count;
-    if (pred->joint) {
+    /* A first-key lookup need never price the remaining columns.
+     * Repeating that scan after each insertion would be quadratic. */
+    bool classified = pred->joint || !pl_swi(p);
+    uint32_t later = pred->joint ? deferred_inputs(p, pred, inputs[0]) : 0;
+    out->open |= later;
+    if (pred->joint && !(later & pred->rent.columns)) {
         uint64_t k = joint_key(p, pred->rent.columns, NULL, inputs);
         consider(p, pred->joint, k, out, &best);
         if (best <= 1)
@@ -558,7 +747,7 @@ bool pl_refine_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
     uint32_t useful = 0;
     uint32_t followed = 0; /* the argument whose outer form chose the clauses */
     for (unsigned j = 0; j < pred->arity && best > 1; j++) {
-        if (!(pred->rigid_columns & column_bit(j)))
+        if (!(pred->rigid_columns & column_bit(j)) || (later & pl_column(j)))
             continue;
         const Atom *a = inputs[j];
         if (a && a->kind == ATOM_VAR)
@@ -571,7 +760,17 @@ bool pl_refine_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
         if (!atom_word(p, a, &value))
             continue;
         uint64_t k = posting(j, value);
-        Postings *index = read_outer(p, pred, j);
+        Postings *index = read_column(p, pred, j);
+        if (j && !classified) {
+            if (index && pred->dynamic && !pl_short_dynamic_scan(p, pred) &&
+                isolated_posting(p, pred, j, index, k, out))
+                return true;
+            later = deferred_inputs(p, pred, inputs[0]);
+            out->open |= later;
+            classified = true;
+            if (later & pl_column(j))
+                continue;
+        }
         if (!index)
             continue;
         size_t before = best, found = consider(p, index, k, out, &best);
@@ -587,7 +786,7 @@ bool pl_refine_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
             (pred->deep_columns & column_bit(j)) && !atom_structural_has_rational(a)) {
             uint32_t remaining = pred->deep_bound;
             before = best;
-            consider(p, &pred->index, deep_key(p, k, NULL, a, &remaining), out, &best);
+            consider(p, index, deep_key(p, k, NULL, a, &remaining), out, &best);
             if (best < before)
                 followed = 0; /* clauses that are open there can have another form */
         }
@@ -605,14 +804,17 @@ bool pl_refine_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
         }
     }
     uint64_t word;
-    if (best > 1 && pred->projection && part_word(p, pred->projection->path, inputs, &word)) {
+    if (best > 1 && pred->projection &&
+        !(later & pl_column(pred->projection->path.ports[0])) &&
+        part_word(p, pred->projection->path, inputs, &word)) {
         size_t before = best;
         consider(p, &pred->projection->index, posting(0, word), out, &best);
         if (best < before)
             followed = 0;
     }
     out->agreed |= followed;
-    return best < pred->all.count;
+    /* A separate head index must respect the same deferred equations. */
+    return later || best < pred->all.count;
 }
 
 Clause *pl_take(const Pl *p, Cursor *cur) {
@@ -983,12 +1185,12 @@ static void compile_goal(Pl *p, Compiler *compiler, Code *code) {
         if (primitive && pl_protected(p, pl_name(t), pl_arity(t))) {
             code->supply.kind = PL_SUPPLY_STANDARD;
             /* What a dict is does not show in its tag. */
-            if (pl_arity(t) == 1 && pl_type_test_name(pl_name(t)) &&
-                !(p->dict && has(t, "callable", 1))) {
-                code->supply.kind = PL_SUPPLY_TEST;
-                for (Tag tag = VARIABLE; tag <= PL_NULLARY; ++tag)
-                    if (pl_type_test(pl_name(t), tag, tag == PL_NULLARY) > 0)
-                        code->supply.accepted |= (uint16_t)(1u << tag);
+            if (pl_arity(t) == 1 && !(p->dict && has(t, "callable", 1))) {
+                uint16_t accepted = pl_type_test_mask(pl_name(t));
+                if (accepted) {
+                    code->supply.kind = PL_SUPPLY_TEST;
+                    code->supply.accepted = accepted;
+                }
             }
         }
         if (code->op == CALL && !code->supply.kind && pl_tag(t) == FUNCTOR) {
@@ -1113,9 +1315,12 @@ static void output_rule(Clause *c) {
 bool pl_unique_constructor(Clause *c) {
     Pred *p = c->owner;
     unsigned i = c->input;
-    Chain *exact = chain(&p->index, key(i, raw_arg(c->head, i)), NULL);
-    Chain *wild = chain(&p->index, (uint64_t)i << 32, NULL);
-    return !p->movable && !p->tabled && exact && exact->count == 1 && (!wild || !wild->count);
+    if (p->movable || p->tabled || i >= p->arity)
+        return false;
+    Postings *index = p->columns ? &p->columns[i].index : &p->index;
+    Chain *exact = chain(index, key(i, raw_arg(c->head, i)), NULL);
+    Chain *wild = chain(index, (uint64_t)i << 32, NULL);
+    return exact && exact->count == 1 && (!wild || !wild->count);
 }
 
 /* A protected straight line that cannot enter another predicate or
@@ -1345,6 +1550,8 @@ typedef struct {
     Term *head, *match; /* MATCH is HEAD but for some guards, see PlRule */
     Term *body;         /* as it is read */
     Term *goals;        /* as it runs: with the modules, without what MATCH says */
+    bool body_key;
+    uint16_t entry_tests;
 } PlParts;
 /* What follows the guard of a rule that needs no alternative to try it. */
 static Code *after_tests(const Clause *c) {
@@ -1375,7 +1582,12 @@ static void compile_clause(Pl *p, Arena *pool, Clause *c, const PlParts *parts) 
     bool local = !fact && body != parts->goals;
     if (local)
         source = binary(p, ",", source, body);
-    Term *stored = pl_copy(p, pool, source, true);
+    ClauseStore *store = p->building ? p->building : p->clauses;
+    Term *stored = fact && pool == &store->arena && pl_arity(source) == 2
+                       ? pl_copy_fact_path(p, store, source) : NULL;
+    c->shared_path = stored != NULL;
+    if (!stored)
+        stored = pl_copy(p, pool, source, true);
     Term *all = stored;
     if (local)
         stored = raw_arg(stored, 0);
@@ -1383,6 +1595,8 @@ static void compile_clause(Pl *p, Arena *pool, Clause *c, const PlParts *parts) 
     c->head = taken ? raw_arg(given, 0) : given;
     c->body = fact ? p->fact.term : local ? raw_arg(all, 1) : raw_arg(stored, 1);
     c->neck = parts->neck;
+    c->body_key = parts->body_key;
+    c->entry_tests = parts->entry_tests;
     if (!unifies) {
         c->rule = pl_alloc(pool, sizeof(*c->rule));
         c->rule->match = taken ? raw_arg(given, 1) : given;
@@ -1583,6 +1797,7 @@ typedef struct {
     Name context;
     PlMap once; /* the variables that occur once in the clause */
     bool counted, guards; /* $/0 is among the goals */
+    bool reverse; /* reflection can put a variable on the left */
 } Body;
 static bool never_bound(Pl *p, Body *b, Term *v) {
     if (b->clause && !b->counted) {
@@ -1631,6 +1846,17 @@ static Term *body_goal(Pl *p, Term *t, PlInside *in, void *data) {
         return NULL;
     Op op = pl_name_opcode(p, pl_name(t), pl_arity(t));
     b->guards |= op == DETERMINE_REST;
+    if (b->clause && op == UNIFY) {
+        /* Count uses in the original clause once. Eliminating a private
+         * equation cannot make its other operand private in this pass.
+         * A call's data arguments never reach this goal visitor. */
+        Term *x = arg(t, 0), *y = arg(t, 1);
+        if ((pl_tag(x) == VARIABLE && (x == y || never_bound(p, b, x))) ||
+            (pl_tag(y) == VARIABLE && never_bound(p, b, y)))
+            return atom(p, "true");
+        if (pl_tag(x) != VARIABLE && pl_tag(y) == VARIABLE)
+            b->reverse = true;
+    }
     in->goals = op == NEGATE || op == DETERMINE;
     if (!module || pl_in_place(op))
         return t;
@@ -1765,7 +1991,10 @@ static Clause *install(Pl *p, Arena *pool, Pred *pred, const PlParts *parts, boo
     compile_clause(p, pool, c, parts);
     const Term *pattern = pl_pattern(c);
     c->bytes = pool->live_bytes - start;
-    if (pred->dynamic && pred->arity && !pred->columns && !pred->all.count && !pred->index.capacity)
+    /* A table of facts can have many columns that no call ever binds.
+     * Rules may need their constructor keys before the first call. */
+    if ((pred->dynamic || (c->code == &p->fact && !c->slots)) && pred->arity &&
+        !pred->columns && !pred->all.count && !pred->index.capacity)
         pred->columns = pl_alloc(pool, pred->arity * sizeof(*pred->columns));
     link_clause(p, pool, &pred->all, c, front);
     if (pred->projection) {
@@ -1774,16 +2003,14 @@ static Clause *install(Pl *p, Arena *pool, Pred *pred, const PlParts *parts, boo
     }
     if (pred->joint)
         link_joint(p, pool, pred, pred->joint, c, front);
-    /* A head can share subtrees across columns. Charge its shape
-     * probes together, one edge per pointer-sized unit of storage
-     * plus a small allowance for short repeated subterms. */
-    size_t limit = c->bytes / sizeof(Term *) + 128;
-    uint32_t budget = limit > UINT32_MAX ? UINT32_MAX : (uint32_t)limit;
+    uint32_t budget = shape_budget(c);
     for (unsigned i = 0; i < pl_arity(pattern); i++) {
         Term *field = raw_arg(pattern, i);
-        if (pl_tag(field) != VARIABLE) {
+        if (pl_tag(field) != VARIABLE || (!i && c->body_key)) {
             pred->rigid_columns |= column_bit(i);
             c->forms |= pl_column(i);
+            if (!i && c->body_key && pl_arity(pl_first_shape(c)))
+                c->parts |= pl_column(0);
             for (unsigned k = 0; k < pl_arity(field); ++k)
                 if (pl_tag(raw_arg(field, k)) != VARIABLE) {
                     c->parts |= pl_column(i);
@@ -1797,22 +2024,8 @@ static Clause *install(Pl *p, Arena *pool, Pred *pred, const PlParts *parts, boo
                 *col = (PlColumn){0};
             index = col->observed ? &col->index : NULL;
         }
-        uint64_t k = index || pl_arity(field) ? key(i, field) : 0;
         if (index)
-            link_outer(p, pred, pool, index, i, field, k, c, front);
-        if (pl_tag(field) == VARIABLE || pl_arity(field)) {
-            uint64_t deep = deep_column(i);
-            if (pl_arity(field) && pl_template_use(field) == PL_TEMPLATE_GROUND) {
-                uint32_t start_budget = budget;
-                deep = deep_key(p, k, field, NULL, &budget);
-                if ((uint32_t)deep) {
-                    pred->deep_columns |= column_bit(i);
-                    if (start_budget - budget > pred->deep_bound)
-                        pred->deep_bound = start_budget - budget;
-                }
-            }
-            link_clause(p, pool, chain(&pred->index, deep, pool), c, front);
-        }
+            link_column(p, pred, pool, index, i, field, c, front, &budget);
     }
     return c;
 }
@@ -1822,6 +2035,7 @@ static Clause *install(Pl *p, Arena *pool, Pred *pred, const PlParts *parts, boo
 static void revise(Pl *p, Pred *pred, const Clause *c, uint64_t generation, PlEditScope scope) {
     pred->revision = generation;
     pred->reads_classified = false;
+    pred->columns_classified = false;
     if (pred->readers || (p->transactions && (pred->source_modes || (pred->kept & PL_CURRENT))))
         pl_table_source_changed(p, pred, c, scope);
 }
@@ -1898,7 +2112,7 @@ static PlChange *change(PlJournal *j, Clause *c) {
             pl_exhausted();
     }
     PlChange *edit = &j->items[j->count++];
-    *edit = (PlChange){.row = c, .first = first, .previous = j->top};
+    *edit = (PlChange){.row = c, .first = first, .previous = j->top, .watched = c->owner->watched};
     j->top = (uint32_t)j->count;
     return edit;
 }
@@ -2014,6 +2228,7 @@ static void clear_index(Pred *pred) {
     pred->joint = NULL;
     pred->rent = (CettaProjectionRent){0};
     pred->rigid_columns = pred->deep_columns = 0;
+    pred->columns_classified = false;
     pred->deep_bound = 0;
 }
 void pl_abolish(Pl *p, Pred *pred) {
@@ -2031,6 +2246,9 @@ void pl_abolish(Pl *p, Pred *pred) {
     }
     revise(p, pred, NULL, died, PL_DIRECT_EDIT);
     clear_index(pred);
+    if (pl_swi(p) && pred->builtin && pred->defined && !pred->protected)
+        pred->local_name = true;
+    pred->system_link = false;
     pred->defined = pred->dynamic = pred->movable = pred->sourced = pred->multifile = false;
     pred->nonterminal = pred->discontiguous = pred->matches = pred->watched = pred->clausable = false;
     pred->quasi_syntax = false;
@@ -2102,7 +2320,7 @@ void pl_discard_build(Pl *p) {
 /* Build indexes privately. A failed allocation must not publish half a
  * predicate or strand a cursor on storage that is about to be retired. */
 void pl_collect_clauses(Pl *p, uint64_t epoch) {
-    if (!p->retired_clauses || p->transactions)
+    if ((!p->retired_clauses && !pl_saved_syntax(p)) || p->transactions)
         return;
     epoch = pl_work_epoch(p, epoch);
     pl_flush_retired(p);
@@ -2115,6 +2333,7 @@ void pl_collect_clauses(Pl *p, uint64_t epoch) {
         return;
     }
     p->building = next;
+    next->paths = NULL;
     next->read = false;
     next->epoch = old->epoch + 1;
     next->older = epoch == old->epoch ? old : old->older;
@@ -2142,7 +2361,8 @@ void pl_collect_clauses(Pl *p, uint64_t epoch) {
             if (c->died != UINT64_MAX)
                 continue;
             ArenaMark m = arena_mark(p->heap);
-            PlParts parts = {c->neck, c->head, pl_pattern(c), c->body, c->code->term};
+            PlParts parts = {c->neck, c->head, pl_pattern(c), c->body, c->code->term,
+                             c->body_key, c->entry_tests};
             Clause *fresh = install(p, &next->arena, &row->value, &parts, false,
                                     c->local, c->local ? ((PlLocalClause *)c)->scope : 0);
             fresh->owner = pred;
@@ -2156,6 +2376,9 @@ void pl_collect_clauses(Pl *p, uint64_t epoch) {
             arena_reset(p->heap, m);
         }
     }
+    ArenaMark mark = arena_mark(&p->scratch);
+    PlMap saved = {0};
+    pl_copy_references(p, &next->arena, &saved);
     for (Rebuild *row = built; row; row = row->next) {
         for (Link *i = row->value.all.first; i; i = i->next)
             pl_relocate(p, i->clause);
@@ -2164,10 +2387,13 @@ void pl_collect_clauses(Pl *p, uint64_t epoch) {
         row->target->columns = row->value.columns;
         row->target->rigid_columns = row->value.rigid_columns;
         row->target->deep_columns = row->value.deep_columns;
+        row->target->columns_classified = false;
         row->target->projection = row->value.projection;
         row->target->joint = row->value.joint;
         row->target->deep_bound = row->value.deep_bound;
     }
+    pl_move_references(p, &saved);
+    arena_reset(&p->scratch, mark);
     arena_reset(p->heap, temp);
     p->retired_clauses = p->retired_bytes = 0;
     p->clauses = next;
@@ -2197,6 +2423,10 @@ Pred *pl_definition(Pl *p, Name module, Name name, unsigned arity) {
     }
     if (pred->protected) {
         pl_permission(p, "modify", "static_procedure", pl_indicator(p, name, arity));
+        return NULL;
+    }
+    if (pred->system_link) {
+        pl_permission(p, "redefine", "built_in_procedure", pl_indicator(p, name, arity));
         return NULL;
     }
     if (pred->promised && !pred->defined) {
@@ -2340,7 +2570,7 @@ Pred *pl_writable_predicate(Pl *p, Name module, Name name, unsigned arity) {
     if (!pl_procedure_arity(p, arity))
         return NULL;
     Pred *pred = pl_effective_pred(pl_pred_in(p, module, name, arity, true));
-    if (pred->protected || (pred->defined && !pred->dynamic)) {
+    if (pred->protected || pred->system_link || (pred->defined && !pred->dynamic)) {
         pl_permission(p, "modify", "static_procedure", pl_owner_indicator(p, pred));
         return NULL;
     }
@@ -2379,6 +2609,7 @@ static uintptr_t times(Pl *p, PlMap *counts, const Term *v) {
 typedef struct {
     Term *variables[32];
     unsigned count;
+    bool prefix, empty;
 } Moved;
 /* What is left of GOAL when the HEAD has taken over its unifications, or NULL. After a goal
  * of another kind the later ones are no longer the FIRST of the body. */
@@ -2401,8 +2632,6 @@ static Term *left_in_body(Pl *p, Term *head, PlMap *counts, Term *goal, Moved *m
         Term *v = arg(goal, side), *t = arg(goal, 1 - side);
         if (pl_tag(v) != VARIABLE)
             continue;
-        if (v == t || times(p, counts, v) == 1)
-            return atom(p, "true");
         for (unsigned i = 0; pl_tag(t) != VARIABLE && times(p, counts, v) == 2 && i < pl_arity(head); ++i)
             if (arg(head, i) == v) {
                 moved->variables[moved->count++] = v;
@@ -2433,10 +2662,108 @@ static Term *without_first_unifications(Pl *p, Term *head, Term *body, Moved *mo
     unsigned left = MOST;
     bool on = true;
     if (count_variables(p, &counts, head, &left) && count_variables(p, &counts, body, &left)) {
+        moved->prefix = true;
         body = left_in_body(p, head, &counts, body, moved, &on);
+        moved->empty = !body;
         body = body ? body : atom(p, "true");
     }
     arena_reset(&p->scratch, before);
+    return body;
+}
+
+/* Only compiled goal positions are reconstructed. An equation inside
+ * data or in the argument of a meta-call keeps its original spelling. */
+static Term *show_equation(Pl *p, Term *t, PlInside *in, void *unused) {
+    (void)unused;
+    Op op = pl_opcode(p, t);
+    in->goals = op == NEGATE || op == DETERMINE;
+    if (op == UNIFY && pl_tag(arg(t, 0)) != VARIABLE && pl_tag(arg(t, 1)) == VARIABLE)
+        return binary(p, "=", arg(t, 1), arg(t, 0));
+    return t;
+}
+
+/* The first constructor test of each head variable belongs to the
+ * head, in argument order. Other goals retain their relative order.
+ * The displayed body can additionally have aliases for shared slots. */
+static Term *initial_equations(Pl *p, PlParts *parts, const Moved *moved) {
+    Term *head = parts->head, *body = parts->body;
+    if (!pl_arity(head))
+        return body;
+    ArenaMark mark = arena_mark(&p->scratch);
+    PlMap places = {0};
+    for (unsigned i = pl_arity(head); i--;) {
+        Term *v = arg(head, i);
+        if (pl_tag(v) == VARIABLE)
+            pl_remember(p, &places, v, (void *)(uintptr_t)(i + 1));
+    }
+    Term **selected = pl_alloc(&p->scratch, pl_arity(head) * sizeof(*selected));
+    Term **other = NULL, *tail = moved->empty ? NULL : body;
+    size_t kept = 0, room = 0;
+    unsigned last = 0;
+    bool changed = false;
+    while (tail) {
+        bool more = has(tail, ",", 2);
+        Term *goal = more ? arg(tail, 0) : tail;
+        bool equation = has(goal, "=", 2);
+        if (!equation && !has(goal, "true", 0))
+            break;
+        bool reverse = equation && pl_tag(arg(goal, 0)) != VARIABLE;
+        unsigned pos = equation && pl_tag(arg(goal, !reverse)) != VARIABLE
+                     ? (unsigned)(uintptr_t)pl_lookup(&places, arg(goal, reverse)) : 0;
+        if (pos && !selected[pos - 1]) {
+            selected[pos - 1] = reverse ? binary(p, "=", arg(goal, 1), arg(goal, 0)) : goal;
+            ++parts->entry_tests;
+            changed |= reverse || kept || pos < last;
+            last = pos;
+        } else
+            PUSH_TEMP(other, kept, room, goal);
+        tail = more ? arg(tail, 1) : NULL;
+    }
+    parts->body_key = selected[0] != NULL;
+    if (changed) {
+        while (kept)
+            tail = before(p, other[--kept], tail);
+        body = tail;
+        for (unsigned i = pl_arity(head); i--;)
+            if (selected[i])
+                body = before(p, selected[i], body);
+        parts->goals = body;
+        changed = false;
+    }
+    /* A later argument first encountered in an earlier lifted pattern
+     * has an explicit alias in the reconstructed clause. It shares
+     * that variable. No extra unification runs on a call. */
+    for (unsigned i = 0; i + 1 < pl_arity(head); ++i) {
+        Term *pattern = selected[i] ? arg(selected[i], 1) : NULL;
+        if (!pattern && pl_tag(raw_arg(head, i)) == VARIABLE)
+            for (unsigned j = 0; j < moved->count; ++j)
+                if (raw_arg(head, i) == moved->variables[j]) {
+                    pattern = arg(head, i);
+                    break;
+                }
+        if (!pattern || !pl_arity(pattern))
+            continue;
+        size_t count;
+        Term **vars = pl_vars(p, pattern, &count);
+        for (size_t j = 0; j < count; ++j) {
+            unsigned pos = (unsigned)(uintptr_t)pl_lookup(&places, vars[j]);
+            if (pos > i + 1 && !selected[pos - 1]) {
+                selected[pos - 1] = binary(p, "=", vars[j], vars[j]);
+                changed = true;
+            }
+        }
+        pl_drop(vars);
+    }
+    if (changed) {
+        while (kept)
+            tail = before(p, other[--kept], tail);
+        for (unsigned i = pl_arity(head); i--;)
+            if (selected[i])
+                tail = before(p, selected[i], tail);
+        body = tail;
+    }
+    pl_drop(other);
+    arena_reset(&p->scratch, mark);
     return body;
 }
 
@@ -2462,12 +2789,7 @@ static bool add(Pl *p, Term *source, bool front, PlInsertion insertion, Moved *m
         return pl_type(p, "callable", head);
     if (!pl_procedure_arity(p, pl_arity(head)))
         return false;
-    if (pl_swi(p) && given.body && given.neck == PL_UNIFIES) {
-        const Pred *known = pl_pred_in(p, module, pl_name(head), pl_arity(head), false);
-        if (!known || !known->dynamic)
-            given.body = without_first_unifications(p, head, given.body, moved);
-    }
-    PlParts parts = {given.neck, head, head, p->fact.term, p->fact.term};
+    PlParts parts = {given.neck, head, head, p->fact.term, p->fact.term, false, 0};
     Body goals = {.clause = source, .context = context, .whole = given.body};
     if (given.guard)
         goals.whole = binary(p, ",", given.guard, binary(p, ",", atom(p, "!"), given.body));
@@ -2479,6 +2801,11 @@ static bool add(Pl *p, Term *source, bool front, PlInsertion insertion, Moved *m
         body = pl_swi(p) ? body_goals(p, &goals, body) : pl_goal_term(p, body);
         if (!body)
             return false;
+        if (pl_swi(p) && given.neck == PL_UNIFIES) {
+            const Pred *known = pl_pred_in(p, module, pl_name(head), pl_arity(head), false);
+            if (!known || !known->dynamic)
+                body = without_first_unifications(p, head, body, moved);
+        }
         parts.body = parts.goals = body;
         for (; shown; --shown)
             parts.goals = arg(parts.goals, 1);
@@ -2487,6 +2814,8 @@ static bool add(Pl *p, Term *source, bool front, PlInsertion insertion, Moved *m
                          : pl_definition(p, module, pl_name(head), pl_arity(head));
     if (!pred)
         return false;
+    if (moved->prefix && !dynamic && !pred->dynamic && context == pred->module)
+        parts.body = initial_equations(p, &parts, moved);
     if (given.body && (context || pred->module)) {
         Name runs_in = context ? context : intern(p, "user");
         if (!(parts.goals = pl_module_body(p, runs_in, parts.goals)))
@@ -2496,6 +2825,12 @@ static bool add(Pl *p, Term *source, bool front, PlInsertion insertion, Moved *m
     }
     if (goals.guards)
         parts.goals = binary(p, ",", parts.goals, atom(p, PL_REST_END));
+    if (pl_swi(p) && given.neck == PL_UNIFIES && given.body) {
+        if (goals.reverse)
+            parts.body = pl_map_goals(p, parts.body, show_equation, NULL, false);
+        if (!parts.body)
+            return false;
+    }
     if (!dynamic && p->reload && retain_original(p, pred, &parts))
         return true;
     /* The clauses of a predicate are all of one kind. */

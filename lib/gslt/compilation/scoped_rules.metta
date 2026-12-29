@@ -1218,15 +1218,31 @@
       ($plain (Selected $plain ())))))
 
 (= (gslt:compile-selected $path $theory $library $observations $notation)
-   (case (gslt:read-theory-in $path $theory $library)
-     (((gslt:theory-document $name $value $blocks)
+   (gslt:compile-selected-as Inferences $path $theory $library $observations $notation))
+
+(= (gslt:compile-firings $path $theory $library)
+   (gslt:compile-transform $path $theory $library Firings))
+(= (gslt:compile-transform $path $theory $library Firings)
+   (gslt:compile-selected-as Firings $path $theory $library () ()))
+
+(= (gslt:compile-selected-as $target $path $theory $library $observations $notation)
+; A compiled projection already denotes the ordinary inference program.
+; Firing targets require the declarations and their scoped continuations.
+   (let $view (if (and (== $target Inferences)
+                       (and (== (get-type $theory) String) (and (== $notation ()) (== $observations ()))))
+                  $theory syntax)
+    (case (gslt:read-projection $path $theory $library $view)
+     (((Compiled $rules $frames $text) (Compiled $rules $frames $text))
+      ((gslt:theory-document $name $value $blocks)
        (case (gslt:transform-presentation $name $value $notation)
          (((Presentation $language $named)
-           (if (== (get-metatype $observations) Expression)
-               (gslt:transform-theory-observing $language $named (gslt:tuple-list $observations))
-               (gslt:refused "expected a list of judgment observations" $observations)))
+           (case $observations
+             (((FinalSpace $initial) (gslt:outcome-program $language $named $initial))
+              ($other (if (== (get-metatype $other) Expression)
+                          (gslt:compile-judgment-theory $target $language $named (gslt:tuple-list $other) LNil)
+                          (gslt:refused "expected a list of judgment observations" $other))))))
           ($bad $bad))))
-      ($refused $refused))))
+      ($refused $refused)))))
 
 ; A caller inspecting the authored declarations can compile that very value.
 (= (gslt:transform-presentation $name $value $notation)

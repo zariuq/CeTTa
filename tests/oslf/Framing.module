@@ -1,0 +1,53 @@
+Module Framing {
+  Theory Mailbox() {
+    Types { Space; Item; }
+    Terms {
+      "Items" . xs:HashBag(Item) |- : Space;
+      "Full" . |- : Item;
+      "Empty" . |- : Item;
+    }
+  }
+  -- There is a genuine conflict. Both outcomes must survive.
+  Theory Competition() {
+    Mailbox()
+    Rewrites {
+      "Remove" . xs:HashBag(Item) |- {"Full", ...xs} ~> {...xs};
+      "Keep" . xs:HashBag(Item) |- {"Full", ...xs} ~> {"Empty", ...xs};
+    }
+  }
+  Theory ReplaceAll() {
+    Mailbox()
+    Rewrites {
+      "Forget" . xs:HashBag(Item) |- {"Full", ...xs} ~> {"Empty"};
+    }
+  }
+  Theory Exact() {
+    Mailbox()
+    Rewrites { "Last" . |- {"Full"} ~> {"Empty"}; }
+  }
+  Theory Outside() {
+    Mailbox()
+    Rewrites { "Other" . xs:HashBag(Item), ys:HashBag(Item) |- {"Full", ...xs} ~> {"Empty", ...ys}; }
+  }
+  Theory Guard() {
+    Mailbox()
+    Rewrites {
+      "When" . x:Item, xs:HashBag(Item) | "Allow"(x) |- {x, ...xs} ~> {"Empty", ...xs};
+    }
+  }
+  Theory Reenter() {
+    Mailbox()
+    Terms { "Nest" . saved:Space |- : Item; }
+    Rewrites { "Seal" . xs:HashBag(Item) |- {"Full", ...xs} ~> {"Nest"({...xs}), ...xs}; }
+  }
+  Theory Equal() {
+    Mailbox()
+    Equations { "Alias" . |- "Full" = "Empty"; }
+    Rewrites { "Take" . xs:HashBag(Item) |- {"Full", ...xs} ~> {...xs}; }
+  }
+  Theory Whole() {
+    Mailbox()
+    Rewrites { "Grow" . xs:HashBag(Item) |- {...xs} ~> {"Empty", ...xs}; }
+  }
+  theory Competition()
+}

@@ -22,6 +22,14 @@
 (= (tcalc:outcomes $program $profile)
    (function (chain (eval (__cetta_lib_tcalc_outcomes $program $profile)) $result (return $result))))
 
+; Ask the host for a checked order on the elaborated program. The normal
+; runner handles other observations and any undecided case. A worker
+; count of one still permits elimination of redundant execution orders.
+(: tcalc:planned-outcomes (-> Atom %Undefined% Number Atom))
+(: __cetta_lib_tcalc_planned_outcomes (-> Atom Atom Atom Atom))
+(= (tcalc:planned-outcomes $program $profile $workers)
+   (function (chain (eval (__cetta_lib_tcalc_planned_outcomes $program $profile $workers)) $result (return $result))))
+
 ; Compile a regular token expression read by the language-definition
 ; library, or compare the complete words of two such expressions.
 (: tcalc:token-automaton (-> Atom Atom))

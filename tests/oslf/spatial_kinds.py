@@ -78,6 +78,8 @@ def main():
         ("(atLeast 2 top)", "(bag A A)", False),
         ("(dia (is (vec B B)))", "(vec A B)", True),
         ("(dia top)", "(vec B A)", False),
+        ('("before:Register" top:Registry)', "(set B B)", True),
+        ('("before:Save" top:Snapshot)', "(Saved (set))", False),
         ("(dia (is (bag B B)))", "(bag B A)", True),
         ("(is (vec A B))", "(vec B A)", False),
         ("(is (set A B))", "(set B A B)", True),

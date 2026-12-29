@@ -1,0 +1,28 @@
+/* Shared .module syntax. The reader works only on supplied bytes. */
+#ifndef CETTA_GSLT_PARSE_H
+#define CETTA_GSLT_PARSE_H
+
+#include "cesta.h"
+
+/* Start with an empty grammar. The caller owns the grammar and arena
+ * and releases both, including on failure. The prepared grammar can
+ * read any number of sources. */
+bool cetta_gslt_grammar(CeGrammar *grammar, CeArena *arena, CeError *error);
+
+/* Use tokens in this grammar's alphabet. Both the standalone lexer
+ * and the host's Unicode scanner can supply them. The packed forest
+ * retains ambiguity, coercions and token extents for either projection.
+ * Optional fallback entries follow ce_parse_with_fallback.
+ * Keep the token bytes alive and call ce_forest_free even on refusal. */
+bool cetta_gslt_forest(const CeGrammar *grammar, const CeTokens *tokens, const int *fallback,
+                       CeForest *forest, CeError *error);
+
+/* On success the unique tree and its token spellings belong to arena.
+ * On refusal *root is NULL and error carries a source byte offset. */
+bool cetta_gslt_parse(CeGrammar *grammar, CeArena *arena, CeText source,
+                      CeTree **root, CeError *error);
+
+/* Compare with the exact authored grammar before byte-lexer adaptation. */
+bool cetta_gslt_current(CeText authored);
+
+#endif

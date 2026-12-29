@@ -18,7 +18,7 @@ static bool choose_provider(Oslf *o) {
         if (chosen || provider_taken(o,r) || head->element || head->wrapped || head->arity+1!=r->arity)
             return ce_error(&o->error,0,"ambiguous or incompatible relation step");
         for (size_t i=0;i<head->arity;++i)
-            if (head->args[i].domain || !same(head->args[i].sort,r->sorts[i]))
+            if (head->args[i].levels || !same(head->args[i].sort,r->sorts[i]))
                 return ce_error(&o->error,0,"wrong input sort for relation step %s",r->name);
         r->via=head;
         chosen=r;
@@ -53,6 +53,7 @@ static bool read_row(Graph *g, char *line) {
     if (!ce_atom_read(&o->arena,ce_cstr(&o->arena,line),&app,&o->error)) return false;
     const char *name=app->len?atom_text(app->items[0]):NULL;
     if (!name || !*name || same(name,"eq")) return fail(g,"expected a table row (Relation argument ...)");
+    if (judgment(&o->guest,name)) return fail(g,"an authored judgment already supplies this relation");
     External *r=relation_named(&o->guest,name);
     size_t n=app->len-1;
     if (r && (provider_taken(o,r) || r->arity!=n)) return fail(g,"wrong table arity or competing providers");

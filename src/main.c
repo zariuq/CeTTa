@@ -7,6 +7,7 @@
 #include "u64_index.h"
 #include "run_cli.h"
 #include "../native/oslf/oslf.h"
+#include "../native/oslf/evidence.h"
 #include "run_guard.h"
 #include "parser.h"
 #include "he_compiled_reader.h"
@@ -47,6 +48,7 @@
 #include "native/mm0/mm0_cetta_module.h"
 #include "native/megalodon/mg_cli.h"
 #include "native/tcalc/tcalc_cli.h"
+#include "native/tcalc/tcalc_cetta_module.h"
 #include "native/prolog/prolog.h"
 #include "native/tcalc/tcalc_space.h"
 #include "native/kernel/kernel.h"
@@ -1924,14 +1926,14 @@ static void print_usage(FILE *out) {
     fputs("       cetta --repl [--lang petta --profile extended] # multiline source; :cancel / :quit\n", out);
     fputs("       cetta --translate --lang A [--syntax S] --lang B [--syntax T] <file>\n", out);
     fputs("       cetta --oslf [--ntt] LANGUAGE.module[#Theory] [FORMULA TERM [BUDGET ...]]\n", out);
-    fputs("       cetta --lang relay [--syntax metta|py|pystyle|spoken|sexpr|atoms] [--print-syntax T] <file>\n", out);
+    fputs("       cetta --lang relay [--syntax sexpr|indent|spoken|atoms|metta] [--print-syntax T] <file>\n", out);
     fputs("       cetta --lang relay [--relay-vault DIR | --relay-vault-ro DIR] <file> # bind &vault\n", out);
     fputs("       cetta --lang relay [--relay-input NAME FILE]... <file> # bind &NAME to a document\n", out);
     fputs("                          [--relay-text NAME FILE]...        # also grant UTF-8 text access\n", out);
     fputs("                          [--relay-fs NAME FILE]...          # grant live reads of one file\n", out);
-    fputs("       cetta --lang petta --profile extended --syntax <cstyle|pystyle|rhostyle|sexpr> <file> # read by a GSLT presentation compiled at build time\n", out);
-    fputs("       cetta --lang petta --syntax <cstyle-gll|pystyle-gll> <file>   # the same presentation by run-time GLL in lib/presentation\n", out);
-    fputs("       cetta --lang petta [--syntax S] --print-syntax T <file> # print the document's atoms in presentation T (metta, cstyle, pystyle, rhostyle, sexpr)\n", out);
+    fputs("       cetta --lang petta --profile extended --syntax <cstyle|indent|rhostyle|sexpr> <file> # read by a GSLT presentation compiled at build time\n", out);
+    fputs("       cetta --lang petta --syntax <cstyle-gll|indent-gll> <file>   # the same presentation by run-time GLL in lib/presentation\n", out);
+    fputs("       cetta --lang petta [--syntax S] --print-syntax T <file> # print the document's atoms in presentation T (metta, cstyle, indent, rhostyle, sexpr)\n", out);
     fputs("       cetta --lang petta --syntax S --print-tokens <file> # every token of the file as presentation S lexes it (JSON, one a line)\n", out);
     fputs("       cetta --lang petta --print-syntax T --print-hard-keywords <file> # backquote every keyword-spelled symbol, as the run-time route reads it\n", out);
     fputs("       cetta --presentations                           # the compiled presentations: name, version, source digest, certificate\n", out);
@@ -1954,6 +1956,7 @@ static void print_usage(FILE *out) {
     fputs("       note: lean4 aliases lean and reads lean4export NDJSON v3.1.0 and v3.2.0, or its compact form\n", out);
     fputs("       cetta --lang tcalc[@0.1] [--profile 'step=one;ask=after-tells;store=multiset;matches=symmetric;budget=N'] <file.tcalc>\n", out);
     fputs("       cetta --lang tcalc [--syntax <tcalc|rho|chr>] <file.tcalc|file.rho|file.chr> # tcalc's own, f1r3lang or CHR notation\n", out);
+    fputs("       cetta --lang tcalc --oslf-schedule [--num-threads N] <file.tcalc> # check a schedule for step one final outcomes, else explore as usual\n", out);
     fputs("       cetta --lang tcalc --space-engine native <file> # the states' atoms in a native CeTTa space where it holds the run (step one, multiset store), else tcalc's own store\n", out);
     fputs("       cetta --translate --lang tcalc [--syntax S] --lang tcalc --syntax <tcalc|rho|chr> <file> # the program in another notation\n", out);
     fputs("       note: tcalc is a moving target, a family of transform steps that differ in a few choices; a run prints\n"
@@ -3027,15 +3030,14 @@ static char *main_metta_document(TermUniverse *universe, const AtomId *ids, size
  * NULL when NAME is no compiled presentation; *refused when it is one at a
  * version that does not read the texts asked for. */
 static const GSLTPresentationTablesV1 *main_presentation_select(const char *spec, bool *refused) {
-    char spelling[64];
+    char name[64];
     const char *at = strchr(spec, '@');
     size_t n = at ? (size_t)(at - spec) : strlen(spec);
     *refused = false;
-    if (n == 0 || n >= sizeof spelling)
+    if (n == 0 || n >= sizeof name)
         return NULL;
-    memcpy(spelling, spec, n);
-    spelling[n] = '\0';
-    const char *name = strcmp(spelling, "py") == 0 ? "pystyle" : spelling;
+    memcpy(name, spec, n);
+    name[n] = '\0';
     /* the current version is registered first; earlier ones follow, frozen */
     const GSLTPresentationTablesV1 *t = gslt_presentation_v1_find(name);
     if (!t || !at)
@@ -3116,6 +3118,10 @@ static const char *main_source_origin(const MainSourceOrigins *origins,
 
 typedef struct { const char *name, *path; bool text, live, facts; } NamedInput;
 static void free_named_inputs(NamedInput **inputs) { free(*inputs); }
+
+const TcalcPlanner *cetta_tcalc_host_planner(void) {
+    return cetta_oslf_transform_planner();
+}
 
 static int cetta_main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--oslf") == 0)
@@ -3223,6 +3229,7 @@ static int cetta_main(int argc, char **argv) {
     uint32_t hol_max_depth = 0;
     uint32_t num_threads = 1u;
     bool num_threads_requested = false;
+    bool oslf_schedule = false;
     uint32_t rho_reduction_limit = CETTA_RHOCALC_DEFAULT_REDUCTION_LIMIT;
     bool rho_reduction_limit_requested = false;
     RunSchedule rho_scheduler = RUN_SCHEDULE_CANONICAL;
@@ -3601,6 +3608,10 @@ static int cetta_main(int argc, char **argv) {
             hol_max_depth = (uint32_t)parsed;
             continue;
         }
+        if (strcmp(argv[i], "--oslf-schedule") == 0) {
+            oslf_schedule = true;
+            continue;
+        }
         if (strcmp(argv[i], "--num-threads") == 0 || strcmp(argv[i], "-j") == 0) {
             char *endp = NULL;
             unsigned long long parsed;
@@ -3766,8 +3777,8 @@ static int cetta_main(int argc, char **argv) {
                 presentation_gll = false;
                 continue;
             }
-            if (strcmp(argv[i + 1], "cstyle-gll") == 0 || strcmp(argv[i + 1], "pystyle-gll") == 0) {
-                presentation_syntax = argv[i + 1][0] == 'c' ? "cstyle" : "pystyle";
+            if (strcmp(argv[i + 1], "cstyle-gll") == 0 || strcmp(argv[i + 1], "indent-gll") == 0) {
+                presentation_syntax = argv[i + 1][0] == 'c' ? "cstyle" : "indent";
                 presentation_gll = true;
                 i++;
                 continue;
@@ -3918,6 +3929,11 @@ static int cetta_main(int argc, char **argv) {
         return 2;
     }
     const CettaLanguageSpec *lang = source_endpoint.lang;
+    if (oslf_schedule && (!lang || lang->id != CETTA_LANGUAGE_TCALC)) {
+        fputs("error: --oslf-schedule requires --lang tcalc\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
     for (size_t j = 0; j < named_count; ++j) {
         if (named_inputs[j].facts) {
             if (lang->id == CETTA_LANGUAGE_PETTA || lang->id == CETTA_LANGUAGE_HE) continue;
@@ -4184,12 +4200,11 @@ static int cetta_main(int argc, char **argv) {
             ? cetta_tcalc_space_run_file(filename, source_endpoint.profile_name,
                                          source_endpoint.version_name, cetta_syntax_name(syntax),
                                          space_engine)
-            : (num_threads_requested && num_threads > 1u)
-            ? cetta_tcalc_run_file_threads(filename, source_endpoint.profile_name,
-                                           source_endpoint.version_name, cetta_syntax_name(syntax),
-                                           num_threads, eval_native_interrupted)
-            : cetta_tcalc_default_run_file(filename, source_endpoint.profile_name,
-                                   source_endpoint.version_name, cetta_syntax_name(syntax));
+            : cetta_tcalc_default_run_file_planned(filename, source_endpoint.profile_name,
+                    source_endpoint.version_name, cetta_syntax_name(syntax),
+                    num_threads_requested ? num_threads : 1, eval_native_interrupted,
+                    oslf_schedule && !emit_runtime_stats && !kernel_stats_requested
+                        ? cetta_tcalc_host_planner() : NULL);
         if (emit_runtime_stats) {
             CettaRuntimeStats stats;
             cetta_runtime_stats_snapshot(&stats);

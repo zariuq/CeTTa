@@ -1,0 +1,36 @@
+-- Conversion relates two expressions at a type. A variable that carries
+-- an index or a vector must keep that sort in every use.
+Module Conversion {
+  Theory Typed {
+    Types { Expr; Kind; Text = String; Index = Int; }
+    Terms {
+      "Natural" . |- : Kind;
+      "Flag" . |- : Kind;
+      "Digit" . |- : Expr;
+      "Token" . name:Text, code:Index, history:Vec(Kind) |- : Expr;
+      "Abstraction" . ^x.b:[Expr -> Expr] |- : Expr;
+    }
+    Judgments { agrees(Expr, Expr, Kind); given(Expr, Kind); }
+    Formation { Expr : agrees; }
+    Inferences {
+      agrees ::= _ ≡ _ : _;
+      given ::= _ ∈ _;
+      Intro . |- "Digit" ≡ "Digit" : "Natural";
+      Decl . x:Expr, t:Kind | x ∈ t |- x ≡ x : t;
+      Body . f:Expr -> Expr, t:Kind |
+        fresh x:Expr with x ∈ t in { ?f[x] ≡ ?f[x] : t }
+        |- "Abstraction"(^x.?f[x]) ≡ "Abstraction"(^x.?f[x]) : t;
+    }
+  }
+  -- The indexed formation of Expr is still needed under each
+  -- collection layer, including the domain of an abstraction.
+  Theory Composite {
+    Typed
+    Types { Control; }
+    Terms {
+      "Form" . ^body:[HashBag(Expr) -> Control] |- : Control;
+      "Many" . xs:HashBag(Vec(Expr)), next:Control |- : Control;
+    }
+  }
+  theory Typed
+}

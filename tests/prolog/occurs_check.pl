@@ -64,6 +64,60 @@ law(each((choice(X), X == none), O), O, [[no, yes, occurs_check(V, f(V))]]).
 law(each((findall(X, clauses(X, f(X)), L), length(L, 2)), O), O,
     [[yes, no, occurs_check(V, f(V))]]).
 
+% A type test in the body can fail only after the head has finished.
+% Neither a successful fallback nor the end of the search hides an error.
+guarded(X, f(Y), Y) :- var(X).
+guarded(X, _, ok) :- nonvar(X).
+only_guard(X, f(Y), Y) :- var(X).
+retry_guard(_, _, _).
+retry_guard(X, f(Y), Y) :- var(X).
+retry_guard(_, _, ok).
+law(each(guarded(1,X,X), O), O, [[yes,yes,occurs_check(V,f(V))]]).
+law(each(only_guard(1,X,X), O), O, [[no,no,occurs_check(V,f(V))]]).
+law(each((retry_guard(1,X,X),fail), O), O, [[no,no,occurs_check(V,f(V))]]).
+law(each(guarded(1,f(a),a), O), O, [[no,no,no]]).
+law(each(guarded(_,f(a),a), O), O, [[yes,yes,yes]]).
+law(from((retry_guard(1,X,X),fail), C), C, [retry_guard/3]).
+
+% In the first two relations the wildcard row keeps the last column
+% from excluding the head. In the third relation the column separates
+% enough alternatives. The second argument is reached only on entry.
+late_field(X, f(X), b).
+late_field(_, _, _).
+two_keys(_, _, _).
+two_keys(X, f(X), b).
+two_keys(X, f(X), c).
+three_keys(_, _, _).
+three_keys(X, f(X), b).
+three_keys(X, f(X), c).
+three_keys(X, f(X), d).
+first_field(_, _, _).
+first_field(X, b, f(X)).
+law(each(late_field(X,X,a), O), O, [[yes,yes,occurs_check(V,f(V))]]).
+law(each((two_keys(X,X,a),fail), O), O, [[no,no,occurs_check(V,f(V))]]).
+law(each((three_keys(X,X,a),fail), O), O, [[no,no,no]]).
+law(each((first_field(X,a,X),fail), O), O, [[no,no,no]]).
+law((call_cleanup(two_keys(X,X,a),D=done),var(D)),ok,[ok]).
+law((call_cleanup(three_keys(X,X,a),D=done),D==done),ok,[ok]).
+law(under(false,outcome((two_keys(X,X,a), set_prolog_flag(occurs_check,error), fail),O)),
+    O,[occurs_check(V,f(V))]).
+
+% A new dynamic clause may change the next call's choice of columns.
+% An invocation already suspended retains its original candidates.
+% These two laws require the fresh dynamic lookup for the newer view.
+% SWI can reuse the earlier choice after a call before the insertion.
+% The distinction is described in docs/prolog.txt.
+:- dynamic live_field/3.
+populate :- retractall(live_field(_,_,_)), assertz(live_field(_,_,_)),
+            assertz(live_field(X,f(X),b)).
+law((populate, under(error,outcome((live_field(A,A,a),assertz(live_field(Y,f(Y),c)),fail),Old)),
+     under(error,outcome((live_field(B,B,a),fail),New))),
+    Old-New, [occurs_check(V,f(V))-no]).
+law((populate, under(error,outcome((live_field(A,A,a),fail),Before)),
+     snapshot((assertz(live_field(Y,f(Y),c)),under(error,outcome((live_field(B,B,a),fail),Inside)))),
+     under(error,outcome((live_field(C,C,a),fail),After))),
+    [Before,Inside,After], [[occurs_check(V,f(V)),no,occurs_check(W,f(W))]]).
+
 % A test that asks whether terms unify.
 law(each(\+ X = f(X), O), O, [[no, yes, occurs_check(V, f(V))]]).
 law(each(X \= f(X), O), O, [[no, yes, occurs_check(V, f(V))]]).
@@ -149,5 +203,21 @@ cleaned(Log) :-
           b(_, _), true),
     nb_getval(log, Log).
 law((member(V, [false, true, error]), under(V, cleaned(L))), V-L, [false-yes, true-no, error-no]).
+
+% A retry can reuse a discarded local number, but the variables
+% reachable through the permanent update are still the old ones.
+retired_slots(Pause, Out) :-
+    Cell = f(before),
+    ( functor(Held,held,96), nb_setarg(1,Cell,Held),
+      functor(Temp,temp,96), arg(17,Temp,V),
+      \+ unify_with_occurs_check(V,Temp), call(Pause), fail
+    ; true ),
+    arg(1,Cell,T), arg(17,T,X), freeze(X,Out=woken),
+    functor(Fresh,temp,96), arg(17,Fresh,Y),
+    X \== Y, unify_with_occurs_check(Y,T),
+    \+ unify_with_occurs_check(X,Fresh),
+    var(Out), X=ok, arg(17,Y,ok).
+law((member(Pause,[true,garbage_collect]), retired_slots(Pause,Out)), Pause-Out,
+    [true-woken,garbage_collect-woken]).
 
 :- initialization(( X = f(X), nb_setval(cycle, X), check_laws(occurs_check), halt ), main).

@@ -197,6 +197,7 @@
 (= (gslt:strings LNil) LNil)
 (= (gslt:strings (LCons $a $as)) (LCons (gslt:token $a) (gslt:strings $as)))
 (= (gslt:minimum $atom) (case (gslt:label $atom) (("MNonempty" nonempty) ($other empty))))
+
 ; Keep lexical policies in the grammar. Their words are not reserved in
 ; ordinary constructor names, variable positions or unrelated grammars.
 (= (gslt:lexical-word $atom $i) (gslt:token (gslt:child $atom $i)))

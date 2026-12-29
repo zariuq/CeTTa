@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the real Space readers and verify their checked definitions in the audit."""
+"""Audit the checked Space readers and publication of retained term blocks."""
 
 import argparse
 import json
@@ -17,7 +17,43 @@ EXPECTED = {
         "cetta_he_profiled_type_inference_direct_authority_token_v1_is_current",
     },
     "src/equation_presentation.c": {"presentation_init_cursor"},
+    "src/term_blocks.c": {"save_blocks", "publish_blocks"},
 }
+
+
+def refuse_invalid_publish(cesta, cc, flags, work):
+    """The real builder is consumed both on failure and at publication."""
+    unit = Path("src/term_blocks.c")
+    source = unit.read_text()
+    examples = [
+        ("early", "    const CettaTermBlocks *held = retain_blocks(pool, blocks);\n"
+                  "    drop_blocks(blocks);",
+                  "    drop_blocks(blocks);\n"
+                  "    const CettaTermBlocks *held = retain_blocks(pool, blocks);",
+                  "moved value"),
+        ("modify", "    return publish_blocks(pool, blocks);",
+                   "    const CettaTermBlocks *held = publish_blocks(pool, blocks);\n"
+                   "    build_blocks(blocks, c, input);\n"
+                   "    return held;",
+                   "moved value"),
+        ("leak", "        drop_blocks(blocks);\n        return NULL;",
+                 "        return NULL;", "without release or transfer"),
+        ("escape", "    return publish_blocks(pool, blocks);",
+                   "    return blocks;", "returned borrow escapes"),
+    ]
+    for name, old, new, diagnostic in examples:
+        if source.count(old) != 1:
+            raise SystemExit(f"cannot place the {name} mutation")
+        mutant = work / f"{name}.c"
+        mutant.write_text(source.replace(old, new))
+        Path(f"{mutant}.ownership").write_text(Path(f"{unit}.ownership").read_text())
+        result = subprocess.run(
+            [cesta, "cc", "--cc", cc, *flags, "-Isrc", "-c", mutant, "-o", work / f"{name}.o"],
+            capture_output=True, text=True,
+        )
+        if not result.returncode or diagnostic not in result.stderr:
+            raise SystemExit(f"{mutant}: wanted {diagnostic}\n{result.stderr}")
+    print("term blocks: refused early release, mutation after publication, lost builder and escape")
 
 
 def main():
@@ -53,6 +89,7 @@ def main():
             if not ledger["ok"] or not required <= checked:
                 raise SystemExit(f"{unit}: missing checked definitions {sorted(required - checked)}")
             print(f"{unit}: checked={len(checked)}, unchecked={len(ledger.get('unchecked', []))}")
+        refuse_invalid_publish(cesta, args.cc, flags, work)
 
 
 if __name__ == "__main__":

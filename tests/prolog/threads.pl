@@ -213,6 +213,22 @@ law(mutex_property(no_gate,_),x,raises(existence_error(mutex,no_gate))).
 law(( mutex_create(gate),
       setup_call_cleanup(true,mutex_unlock(gate),mutex_destroy(gate)) ),
     x,raises(permission_error(unlock,mutex,gate))).
+% The mutex commits a successful goal with its bindings. When a later
+% goal throws, cleanup instead observes the restored outer variables.
+cleanup_view(Why,T,U) :-
+    functor(Why,F,_),
+    (cyclic_term(T) -> Kind=loop ; Kind=plain),
+    (T==U -> Eq=same ; Eq=apart),
+    nb_setval('$mutex_cleanup',F-Kind-Eq).
+mutex_exit(How,Result) :-
+    nb_setval('$mutex_cleanup',none),
+    catch(with_mutex(probe_lock,
+            ( setup_call_catcher_cleanup(true,(X=Y;fail),Why,cleanup_view(Why,X,Y)),
+              X=loop(Y), (How==abrupt -> throw(ball) ; true) )),ball,true),
+    nb_getval('$mutex_cleanup',Result),nb_delete('$mutex_cleanup').
+law(mutex_exit(normal,R),R,[(!)-loop-same]).
+law(mutex_exit(abrupt,R),R,[external_exception-plain-apart]).
+
 law(( mutex_lock(nested),with_mutex(nested,(garbage_collect,
            mutex_property(nested,status(locked(main,N))))),
       mutex_property(nested,status(locked(main,M))),mutex_unlock(nested),

@@ -12,7 +12,7 @@ from direct_cases import REFUSALS
 
 # Fix the invalid declaration in place. Keep the original module entry,
 # even when there is also a separate, well-typed entry in the same file.
-CHANGES = {
+MODULE_CHANGES = {
     "control/refused_sort_mismatch": [('c:Ctx |- "g"', 'c:Prop |- "g"')],
     "gslt/AllOk": [('|- #0 ~>', '|- "Succ"("Zero"()) ~>')],
     "gslt/Chains": [('"App" . g:Term,', '"App" . g:Term -> Term,'),
@@ -37,6 +37,10 @@ CHANGES = {
 }
 
 
+CHANGES = {f"modules/{key}": edits for key, edits in MODULE_CHANGES.items()}
+CHANGES["refused_inductive_cross_block_shadow"] = MODULE_CHANGES["gslt/refused_inductive_shadowing"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -50,7 +54,7 @@ def main():
     assert CHANGES.keys() == REFUSALS.keys(), (CHANGES.keys() ^ REFUSALS.keys())
     commands = [f'!(import! &self {json.dumps(str(library))})']
     for key, edits in CHANGES.items():
-        body = (here / "modules" / f"{key}.module").read_text()
+        body = (here / f"{key}.module").read_text()
         for old, new in edits:
             assert old in body, (key, old)
             body = body.replace(old, new)

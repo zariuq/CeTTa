@@ -89,5 +89,8 @@ law(skip([9,32,10,160,65,66],R),R,[[65,66]]).
 law(skip([9,32,10,65,66],R),R,[[65,66]]).
 law(skip([9,32,10,65],[]),no,[]).
 law(skip([9,32,10],R),R,[[]]).
+law((member(K,[end_of_line,prolog_end_of_line]),
+     findall(C,(member(C,[9,10,11,12,13,32,133,160,8232,8233]),code_type(C,K)),E)),K-E,
+    [end_of_line-[10,11,12,13,133,8232,8233],prolog_end_of_line-[10,11,12,13,133,8232,8233]]).
 
 :- initialization(( check_laws(character_kinds), halt )).

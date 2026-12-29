@@ -108,6 +108,35 @@ typedef struct {
     bool single_policy;
 } TcalcExplorer;
 
+/* Optional planning on an already elaborated, fixed interpretation.
+ * The program and its term arena are borrowed and stay unchanged. A
+ * proposal stages all results privately. On refusal or an incomplete
+ * report the ordinary explorer runs with the original budget. Release
+ * the zero-initialized plan after each attempt, including refusals. */
+typedef struct {
+    TcalcReport report;
+    void *owner;
+} TcalcPlan;
+
+typedef struct TcalcPlanner {
+    bool (*try_run)(TcProgram *program, const TcInterpretation *how,
+                    uint32_t workers, TcalcPlan *plan, FILE *err);
+    void (*release)(TcalcPlan *plan);
+} TcalcPlanner;
+
+typedef struct {
+    const TcalcPlanner *planner;    /* NULL keeps ordinary search */
+    const TcalcExplorer *fallback;  /* NULL uses Transform's own store */
+    uint32_t workers;               /* 0 and 1 select a single worker */
+    bool (*interrupted)(void);      /* polling for concurrent judgment commands */
+} TcalcRunOptions;
+
+int tcalc_run_text_options(const char *text, size_t length, const char *syntax,
+                           const char *profile, const char *version,
+                           const TcalcRunOptions *options, FILE *out, FILE *err);
+int cetta_tcalc_run_file_options(const char *path, const char *profile, const char *version,
+                                const char *syntax, const TcalcRunOptions *options);
+
 /* As tcalc_run_text with an optional exploration strategy on the same
  * source snapshot. A strategy may decline any interpretation. */
 int tcalc_run_text_with(const char *text, size_t length, const char *syntax,

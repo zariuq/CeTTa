@@ -37,6 +37,25 @@ law(in_order, ( L = [_,_,_,_], L = [A,B,C,D], gc, C = A, gc, reverse(L, R), sort
 law(cyclic, ( X = f(X,Y), gc, ( Y = 1, gc, arg(1,X,f(_,Z)), say(Z), fail ; gc ), arg(2,X,V) ),
     V, _, [1]).
 
+% Slots that no remaining goal names may lead to variables with a reader.
+% The order before binding must be restored on retry, even when a younger
+% branch has finished all its temporary cells.
+discarded_cells(0) :- !.
+discarded_cells(N) :-
+    T = box(X), X = end(N), arg(1,T,end(N)),
+    K is N-1, discarded_cells(K).
+law(unseen_cells, ( functor(T,f,2), arg(1,T,X), arg(2,T,Y), compare(C,X,Y),
+                    discarded_cells(500), gc, compare(C,X,Y), X \== Y, X = old, Y = new ),
+    T, f(old,new), []).
+law(retry_alias, ( functor(T,f,2), arg(1,T,X), arg(2,T,Y), compare(C,X,Y),
+                   ( X = Y, Y = chosen, discarded_cells(100), gc, say(T), fail
+                   ; gc, var(X), var(Y), X \== Y, compare(C,X,Y) ) ), T, f(_,_), [f(chosen,chosen)]).
+law(watched_alias, ( functor(T,f,2), arg(1,T,X), arg(2,T,Y), freeze(X,say(X)),
+                     compare(C,X,Y),
+                     ( X = Y, discarded_cells(100), gc, Y = branch, fail
+                     ; gc, compare(C,X,Y), X = restored, Y = other ) ),
+    T, f(restored,other), [branch,restored]).
+
 % Global variables, and what a retry gives back to them.
 law(stored, ( nb_setval(k, f(X,_,X)), gc, nb_getval(k, T), gc, T = f(1,Z,W) ), T-Z-W-X,
     f(1,A,1)-A-1-_, []).

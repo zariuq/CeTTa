@@ -1,0 +1,33 @@
+-- Three distinct observations of one transition system. A path can
+-- cross another sort. Only its endpoint must have the declared output.
+Module Paths {
+  Theory Chain {
+    Types { State; Reply; }
+    Terms {
+      State ::= "Start" | "First" | "Last" | "Stuck";
+      Reply ::= "Ok";
+    }
+    Judgments {
+      now(State) ~> (State);
+      later(State) ~>* (State);
+      finish(State) ~>* (Reply);
+      equal(State) == (State);
+      arrives(State); mayArrive(State); next(State, State);
+      noStateStep(State); unreachable(State);
+    }
+    Rewrites {
+      Begin: Start ~> First;
+      Continue: First ~> Last;
+      Finish: Last ~> Ok;
+    }
+    Inferences {
+      One . x:State, y:State | [State] x ~> y |- next(x, y);
+      Later . x:State | [State] x ~>* "Last" |- arrives(x);
+      Answer . x:State | [State, Reply] x ~>* "Ok" |- mayArrive(x);
+      Halt . x:State | not now(x) |- noStateStep(x);
+      Missing . x:State | not arrives(x) |- unreachable(x);
+    }
+  }
+  Theory Cycle { Chain Rewrites { Back: Last ~> Start; } }
+  theory Chain
+}

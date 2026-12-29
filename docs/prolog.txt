@@ -292,6 +292,19 @@ Variant equality checks a consistent variable bijection, including on
 rational terms. Thus f(X,X) =@= f(Y,Y) succeeds and f(X,X) =@= f(Y,Z)
 fails with distinct Y and Z.
 
+The SWI profile accepts {} as a prefix, infix or postfix block operator.
+With op(200,yf,{}), f{x:1} is a dictionary and f {x:1} is an application
+of the block to f. With op(200,xfx,{}), writing f {x} b keeps the space
+before the block so the result reads back as the same term. SWI-Prolog
+10.1.21 writes f{x}b in this case and rejects it on input.
+An unqualified portray_goal in write_term/2,3 runs in the caller's
+module. The module option selects the syntax used for printing.
+
+Both end_of_line and prolog_end_of_line include character codes 10, 11,
+12, 13, 133, 8232 and 8233 in char_type/2 and code_type/2. This agrees
+with SWI-Prolog 10.1.21, including the last three codes that some older
+Unicode tests expect to be excluded.
+
 term_hash/2 and term_hash/4
 ---------------------------
 
@@ -557,6 +570,10 @@ each came out:
 
 run_tests succeeds only if every test did. A test that can still give another
 answer passes with a warning; the option nondet says that it may.
+With load(normal), setting the optimise flag to true inside a test unit
+skips the rest of the unit, including helper clauses and directives.
+The closing end_tests still takes effect. Use load(always) to load
+the whole unit with either value of optimise.
 
 source_file/1 and source_file_property/2 tell which texts are loaded, by whom,
 with which options, and what they include. unload_file/1 takes away what a text
@@ -574,10 +591,29 @@ its body unify with the variables that stand in it. For example,
 
 is stored as area(square(L), A) :- A is L*L. A call with a circle then
 does not try it, and a terminal of a grammar tells its clause from the
-others. This is for a variable that comes nowhere else in the clause. The
-clauses of a predicate that is dynamic already stay as they are written.
-clause/2 shows the stored form, listing/1 with the names in the text. With
-set_prolog_flag(optimise_unify, false) nothing moves.
+others. This movement applies to a variable that comes nowhere else in
+the clause. An already dynamic predicate or optimise_unify set to false
+keeps the unifications in the body.
+
+When another goal needs the whole argument, clause/2 can still show the
+equation. For example,
+
+    classify(X,Y) :- f(_) = Y, g(_) = X, report(X,Y).
+
+is read back as classify(X,Y) :- X = g(_), Y = f(_), report(X,Y).
+The initial equations are displayed in head argument order, with the
+variable on the left. An earlier pattern that introduces a later head
+variable can leave an explicit alias such as Y=Y in the displayed
+body. A call matches these initial constructor tests in head order.
+Delayed goals wake only after the whole head matches. A failure there
+discards the pending wakes. A second test of the same argument stays
+in the body. An equation passed as data to call/1 is not rewritten.
+
+For static clauses the initial equation can supply the first argument's
+outer key. A request for classify(other,Y) can then skip the clause.
+Inspection of classify(g(a),Y) still returns the equation in the body.
+A call can rule out a deeper mismatch before scheduling a retry.
+See https://www.swi-prolog.org/pldoc/man?section=indexbody
 
 A predicate can declare the options that it takes:
 
@@ -673,10 +709,18 @@ imported_procedure,M:PI), as after use_module/2. An import made by
 use_module/1 is weak. A local definition, before or after it, replaces
 the import, with a warning. Importing a predicate that is already defined
 locally with use_module/2 raises permission_error(import_into(M),
-procedure,PI). SWI-Prolog additionally refuses a definition of a built-in
-that a clause body has already called, because that call linked the user
-module to the system definition. The profile accepts that definition. The
-ISO profiles keep the standard's rule. Every built-in predicate and control
+procedure,PI).
+
+A direct body call can also link a name to its system definition.
+For example, after a clause calls is_list/1, even on a non-list,
+assertz(is_list(x)) raises permission_error(modify,static_procedure,
+is_list/1). A call through call/1, a branch that was never reached
+and an inline string test on an incoming variable do not establish
+that link. abolish/1 can drop an unprotected link. Abolishing a local
+replacement instead leaves that direct call without a definition.
+An explicit call/1 can still reach the system predicate.
+
+The ISO profiles keep the standard's rule. Every built-in predicate and control
 construct is a static procedure (ISO/IEC 13211-1 7.5.2), so a clause for
 one raises the same permission error (8.9.1.3, 8.9.2.3).
 
@@ -692,7 +736,14 @@ local to the condition. Without Else the effect is call(If), Then.
 prolog_current_choice/1 names the current choice for this query.
 prolog_choice_attribute/3 can read its type, parent and next candidate
 clause. Inspecting a clause leaves the call's read position unchanged.
-Debugger frame and program counter attributes are unavailable.
+The frame key names the activation for an in-clause choice, or the
+suspended call for a clause alternative, a retrying built-in or a catch.
+An observed call keeps its arguments readable through collection. A
+clause choice can therefore show both item(a), the current answer, and
+the reference for item(b), the next candidate. The pc key gives the
+local source ordinal of an in-clause retry, including an empty true/0
+arm. It fails on a clause or foreign choice. Internal choices without
+a retained source call have no frame to inspect.
 prolog_cut_to/1 prunes younger alternatives and runs pending cleanups
 inside out. Names expire when the corresponding choices are discarded.
 Crossing an active collector, finalizer or table producer is refused.
@@ -739,14 +790,29 @@ uses the bits of the hash to select a bucket and =@=/2 within a bucket.
 
 asserta/2, assertz/2, clause/3 and erase/1 share the occurrence identity
 used by the Space API. A reference remains a distinct, opaque value across
-copies and collections. It carries no pointer to a clause. An erased or
-foreign reference cannot erase a newly inserted copy of the same clause.
+copies and collections. Its authority comes from the space and birth
+identities. An erased or foreign reference cannot erase a newly inserted
+copy of the same clause.
 clause_property/2 can still report an erased occurrence's predicate,
 body module and source site in the session that issued the reference.
 file/1 identifies the file containing the text. source/1 names the
 loading unit even for a textual include. Asserted clauses have neither.
 size/1 counts local storage for the occurrence and its compiled code,
 excluding the predicate indexes.
+
+The SWI debugger operation '$clause'(Head,Body,Ref,Bindings) can read
+the syntax of a clause through its reference even after erasure.
+Ordinary clause/3 stops finding that reference. A live reference reads
+the database row itself. On rebuilding the store, a retired row still
+needed for inspection contributes just its syntax, without executable
+code or an index entry. Head, body and positions share one fresh set
+of variables on each read. For example, the clause
+
+    p(X,X) :- q(X,Y), r(Y).
+
+gives [0=X,1=_,2=Y]. Both argument positions are reserved. The first
+position already names X. Additional positions name repeated variables
+that have no argument of their own, in first occurrence order.
 
     db_snapshot_scope(S, (retract(row(a)), asserta(row(b)),
                           findall(X, db_snapshot_call(S,row(X)), Old),
@@ -799,13 +865,32 @@ can require that the value used to compute it is still current.
 
 transaction_updates/1 reports surviving asserta(Ref), assertz(Ref) and
 erased(Ref) operations of the innermost scope in change order. SWI
-10.1.21 can reorder erasures between runs. CeTTa follows the documented
-generation order. Outside a transaction or snapshot the call fails.
+10.1.21 and 11.1.2 can put an erasure before an earlier insertion.
+CeTTa follows the documented generation order. Outside a transaction
+or snapshot the call fails.
 
 Declaration changes, including abolish/1, I/O, flags and non-backtrackable
-writes are outside the clause journal. transaction/2 accepts an option
-list. Deferred notifications for bulk(true) and compensation events on
-rollback are still missing.
+writes are outside the clause journal.
+
+transaction(Goal,[bulk(true)]) defers prolog_listen/2 row callbacks
+until the commit check. Each surviving change gives one event in change
+order. A callback sees all proposed rows. Its failure or exception
+discards the transaction. An assertion and erasure of the same new row
+cancel. A failed body gives no deferred row events. The start and end
+markers for retractall/1 still delimit the operation itself.
+
+An enclosing bulk transaction owns the events of successful inner
+transactions. SWI-Prolog 10.1.21 can report a change both immediately
+and at commit. In 11.1.2 a nested bulk assertion after an outer edit
+can still be delivered twice, or once despite an outer rollback.
+CeTTa delivers it once at the outer check or never on a failed body.
+
+With ordinary notifications a rollback or snapshot exit calls the
+listener with rollback(Action) and the occurrence reference, after
+restoring the database. '$clause'/4 can inspect a withdrawn assertion.
+An exception already leaving the transaction takes precedence over a
+listener's own exception. Emergency unwinding for an allocation
+failure rolls back without allocating new compensation calls.
 
 flag/3 reads a session counter, initially zero, and replaces it with an
 atom or the result of an arithmetic expression. A compound key is indexed
@@ -1349,6 +1434,16 @@ superseded 1 at threshold 3. Asking for an aggregate first suspends
 the test until its inputs are known. Resuming the test preserves work
 done before the read.
 
+The same rule applies when the test is a sequence. For example, the
+body total(N), integer(N), M is N+1, M=3 selects the same rows as
+total(N), N=2. Both preserve the open conditions whether the caller
+asks for high or total first. A suspended continuation shares its
+variables across the whole sequence. Each step must be a protected
+test, a term operation, arithmetic, true or failure. A user callback
+can have effects and cannot run speculatively. The arithmetic evaluator
+also checks for a clock read or a random draw before performing it,
+including when an earlier equation supplied the expression.
+
 A recursive clause that contributes the selected value to its own key
 can leave the position and value unchanged in every resolution. For
 example, adding price(V) :- price(V). to the example with least/3
@@ -1370,7 +1465,22 @@ inputs. For example, a shortest-path table can use
 When two routes are equally short, this version keeps the later one.
 Using X =< Y instead keeps the earlier one. Both branches must return
 an input without effects. Direct comparisons support integer arithmetic,
-term order and identity. Two mutually exclusive candidates need no combining call.
+term order and identity. The comparison can use expressions directly
+or name intermediate integer values, as in
+
+    nearer(A,B,C) :-
+        X is abs(A-5), Y is abs(B-5), ( X =< Y -> C=A ; C=B ).
+
+With 1 offered unconditionally and 7 offered under maybe, the result
+is 1 under tnot(maybe) and 7 under maybe. SWI-Prolog 10.1.21 and
+11.1.2 report a certain 1 when 1 is offered first. Integer joins
+can also use earlier calculations in the returned expression. A key
+derived from path lengths may use the lengths as integer inputs.
+Each local name is assigned once and may depend only on established
+inputs and earlier keys. Reading the output, using a future key or
+sampling a random number prevents speculative evaluation.
+
+Two mutually exclusive candidates need no combining call.
 An unsupported operation on jointly possible alternatives, or a
 recursive read of a competing selection that can still change, raises
 permission_error(aggregate,conditional_answers,Predicate). No speculative
@@ -1503,7 +1613,19 @@ are part of it. A cut in it concerns what was called since. The end of a
 condition also takes away the alternatives that the condition had before, and
 those that a handler has left for it, as in member(X, Xs), call(C), up to the
 innermost collection or cleanup around the call. Whatever runs around it
-stays: the end of a collection, a cleanup, a handler of errors, a condition.
+stays in place, including the end of a collection, a cleanup, a handler
+of errors or an undecided condition.
+
+An alternative already discarded by the resumed condition can still
+occupy a saved slot. Its position lets other readers restore their state.
+The discarded alternative is invisible to prolog_current_choice/1 and
+does not delay call_cleanup/2. A real alternative whose goal is fail
+does delay cleanup until the call retries or commits.
+For example, resuming ((X=a;X=b),shift(turn) *-> true ; X=c)
+leaves cleanup pending at a and completes it at b. In the corresponding
+call_cleanup/2 comparison SWI-Prolog 10.1.21 and 11.1.2 stopped without
+returning the complete answer list. Moving shift(turn) before the
+disjunction gives those two answers on both references as well.
 Inside findall/3 and other collections, or a cleanup, shift/1 finds no reset/3
 outside of them.
 
@@ -1723,7 +1845,10 @@ type tests, copy_term/2,
 ground/1, acyclic_term/1, term_variables/2, subsumes_term/2, arg/3,
 functor/3 and =../2. The graph walk observes the first occurrence of
 each variable from left to right, even when a sealed node holds its
-parameters in another order. Subsumption protects every variable in its
+parameters in another order. For a finite live term, term_variables/2
+follows each binding at its first position without building a substituted
+copy of the term. A marked cycle still uses the graph with its original
+closing edge. Subsumption protects every variable in its
 second argument, including a variable shared with the first. A list can
 have an infinite element and a finite spine. An infinite spine itself
 is a list error for =../2.
@@ -1733,9 +1858,17 @@ different free variables meet, an ordered partition gives each alias
 class the age of its oldest member. The partition lives as long as its
 search. A later comparison only adds the variables and joins made since,
 and a retry goes back to the state at its mark. A lookup can shorten a
-parent chain, which a retry undoes as well. Printed variable names come
-from the same partition. Space aliases and delayed PeTTa goals also use
-ordered partitions.
+parent chain, which a retry undoes as well. Once bindings have been
+followed, a free variable of the numbered frame carries its own age and
+printed name. A sort or print operation looks up the partition only if
+it needs an earlier name, and shares that lookup across the observation.
+Space aliases and delayed PeTTa goals also use ordered partitions.
+
+A name that no remaining goal uses can still be the oldest name of a
+live variable. Collection can skip the records for a slot and its alias
+target when no reader reaches either and the target has no further
+alias. A variable that appears bound now may be free on retry. The
+inventory therefore includes every suspended reader.
 
 atom_length/2, atom_chars/2, atom_codes/2 and char_code/2 use the
 symbol table's UTF-8 byte spans. U+0000 counts as one character.
@@ -1804,6 +1937,18 @@ second answer. For example, with
 the call fib(24, F) runs as a function, and fib(N, 5) does not. Dynamic
 predicates take part. After a change their clauses are compiled again.
 
+Two adjacent equations can use a local variable to connect two
+constructors. In
+
+    fields(N,X) :- T=pair(K,box(K,X)), T=pair(f(N),box(f(N),N)).
+
+the compiler can unify the two pairs directly. T has no other use
+and each solution gives it exactly one possible value. The repeated K
+still has to agree in both fields. If T appears in the head, in a field
+or anywhere else in the clause, that same step would lose information.
+Open inputs, assignable constructors and difficult equations can require
+ordinary search, including the selected occurs-check behavior.
+
 A test can settle a failure even when no successful path can run as a
 function. For example, in
 
@@ -1819,6 +1964,24 @@ at that clause with the original arguments. This requires a stable
 clause order and a mark belonging only to this entry. A recursive call
 cannot transfer its own mark to its caller. The search also preserves
 visible alternatives when a cleanup can observe their lifetime.
+
+For a binary predicate that returns an atom after a cut, the compiler
+can tabulate the first answer for each input category. A proper list
+and another compound may give different answers. A clause whose body
+can perform an action blocks this shortcut for the inputs still possible
+after its opening tests. Its action might matter even if that clause
+later fails. A watched result also stays with ordinary search because
+its goal can wake at each candidate head. A reached is_list/1 test
+establishes the same system link as a call through the clause body.
+
+The unary tests in native/prolog/term_tests.module read the binding
+store without changing it. Cesta generates their signatures and the
+list of candidates for speculative checks. A tag must also decide the
+test. For instance, integer/1 can check the outer value. ground/1 and
+acyclic_term/1 can require a traversal. make check-prolog-term-tests
+checks the generated header and compares the declarations with their
+MeTTa query effects. make generate-prolog-term-tests regenerates the
+header after a change to the module.
 
 Compound inputs are lent to the code, which opens a part when it first
 looks at it. A lookup in a large tree costs what it looks at, and a part
@@ -1839,10 +2002,12 @@ can still be bounded by Ys. A goal waiting on Ys must see the binding
 of its first cell even before the rest of the output is known.
 
 An integer code and a fixed class in code_type/2 can use comparisons
-against the ASCII prefix of the same Unicode ranges as the relation.
-Enumeration, conversion, codes outside that prefix and classes with
-arguments use ordinary search. Redefining a test changes the meaning of
-calls through it, including calls made by previously compiled predicates.
+against the same Unicode ranges as the relation. Short tables cover
+all scalar values. Larger ones can use an ASCII prefix and leave
+other values to the relation. Enumeration, conversion, invalid codes
+and classes with arguments use ordinary search. Redefining a test
+changes the meaning of calls through it, including calls made by
+previously compiled predicates.
 
 The grammar string_without//2 can recognize a short maximal prefix of
 closed codes against a string of separators in one scan. It returns a
@@ -1853,6 +2018,49 @@ relational rules. In particular a request for just [97] can stop before
 can also generate more codes. Without a bound on either list, digits//1
 can go on indefinitely. A known symbol in csym//1 can be written or
 read, so consuming exactly its spelling can give two equal answers.
+
+The compiler recognizes a regular grammar in expanded clauses. Each
+consuming clause must read one code, commit with a cut and repeat on
+the tail. A final clause must return its input. For example,
+
+    spaces --> [32], !, spaces.
+    spaces --> [9], !, spaces.
+    spaces --> [].
+
+The same clauses written as difference lists also work in either ISO
+profile. The compiler checks disjoint initial code sets, including
+sets obtained from code_type/2 through a single helper. The regular
+span compiler checks a one-state automaton over the resulting ranges.
+The scanner uses a direct table for ASCII and searches the same set of
+scalar intervals for other codes. It counts characters even when a
+character has a four-byte encoding.
+An eligible closed input returns the original suffix. An unsupported
+code, an open input or a later definition can require the general
+call. Without the cuts, the program also gives shorter prefixes on
+retry and cannot be replaced by a single scan.
+
+When a word goes straight to atom_codes/2 or string_codes/2, a reader
+can keep its place in the input until it knows the word's length.
+For example,
+
+    word(A) --> string_without(" ()",Cs), {Cs \= [], atom_codes(A,Cs)}.
+    term(A) --> blanks, "(", blanks, terms(A), blanks, ")", blanks, !.
+    term(A) --> blanks, word(A), blanks.
+    terms([X|Xs]) --> term(X), blanks, terms(Xs).
+    terms([]) --> [].
+
+The opening code must rule out any earlier clauses before an action.
+At each word the compiled tests must reach the final clause. At a
+closing code those tests must reach it too, and the empty word must
+fail so that the sequence can end. Only a whole, committed group can
+produce a result. The reader then builds the terms in source order,
+giving each group a fresh list and returning the original suffix.
+It can also pass an unchanged value from one child to the next.
+If a branch might take an action, accept a number or change a carried
+value, the reader leaves that call to the original clauses. A missing
+closing code, a word longer than the local buffer or an open tail can
+likewise require ordinary search. Inspection binds no variables and
+interns no words.
 
 The last call can fill a field in a result already under construction.
 For example, the tail of the result in
@@ -1871,9 +2079,46 @@ from odd values, or extend both. The prefixes and remaining inputs cross
 the boundary together. Two occurrences of the same open field, a pending
 use after the call or a goal waiting on an output require ordinary search.
 
+When a program can assign an argument, a private tail must stay out of
+the caller's store. For a single list result built by a final recursive
+call, the compiled machine can move completed spans of integers and
+symbols into blocks at collection. It joins them to the final suffix
+only on success. A compound head or a hole outside the tail keeps the
+ordinary records. Failure, interruption or a return to ordinary search
+discards the private spans.
+
 Cleanups, checks of determinism and the prompt see whether a call has
 left alternatives. For them the run also tells whether the search would
 have left one. A choice that fails then stands in its place.
+
+An untried clause can leave a choice even if its first body test will
+fail. With occurs_check set to error, matching a head can raise an
+exception before such a test. It can also do so before reaching a
+later argument. The SWI profile distinguishes arguments used to select
+clauses from equations postponed until entry. For predicates of up to
+32 arguments it estimates the use of secondary keys from the visible
+clauses. A suspended cursor retains its selection through later edits.
+
+For example, assert live(_,_,_), live(X,f(X),b) and live(Y,f(Y),d)
+in that order as dynamic facts. With occurs_check set to error, the
+query (live(A,A,a),fail) fails. The final key excludes both later
+heads. In SWI-Prolog 10.1.21 and 11.1.2 an extra once(live(_,_,a))
+before the last assertion can instead lead to an occurs_check error
+on retry. CeTTa gives the fresh lookup result in both orders.
+
+In the SWI profile a direct last call can inherit the check made by
+det/1 or by the $ guard. A following true, a meta-call and outstanding
+alternatives can keep the caller visible. Debugging and disabling
+last_call_optimisation also preserve the caller. A guard before a
+direct last call is reported as guard_in_caller even then. The check
+follows calls through the ordinary search when a compiled failure would
+hide the responsible predicate.
+
+With the default flags, g(X) :- $, between(1,2,X). reports between/3
+on each nondeterministic call g(_). In fresh processes SWI-Prolog
+10.1.21 and 11.1.2 reported g/1 the first time and between/3 the
+second time. An earlier call to between(1,1,_) changed the first
+report as well. CeTTa keeps these diagnoses independent of prior use.
 
 A predicate is compiled when it has been called often. Compiling and
 runs that came to nothing take a small share of the work so far, plus a
@@ -1947,11 +2192,26 @@ has code or a cursor in it. A goal that is still a variable, as X in
 own. The old search is released only when the new one is complete. A
 refused allocation leaves the computation where it was.
 
-The next collection waits until the storage in use is two or three times
-what this one kept, plus a megabyte. A further short delay lets a caller
-return first, and a longer one lets an alternative fail. The binding store
-reads a value whole before it records it, so after a collection that
-recorded many terms with a large open part in common the wait is longer.
+During collection, the index of variable positions keeps the whole
+frame identity. The frame and the high part of a slot number select a
+page. A second distinct slot on that page expands its single entry into
+an array. A recent page is used only after its full key is checked.
+The map of open terms uses the same organization in a separate index.
+The low address bits omitted from this index are zero by alignment.
+Both indexes are discarded at the end of the pass.
+
+The next automatic collection starts from the amount of storage kept.
+A minor pass can keep an earlier region of immutable values in place.
+The allowance for copying excludes that old region while the survivor
+arena is below twice its size at the last full collection. At twice
+that size or more, the allowance covers the whole retained store.
+A waiting reader adds room for the amount rebuilt at the latest pass.
+For example, of 160 units kept, 100 may have stayed in place. With a
+reader waiting the threshold starts at 280 for another minor pass or
+380 for a full one. A base allowance of a megabyte and a charge for
+repeated reads of shared terms are added separately. The stack limit
+and explicit collection requests still apply. A short delay lets a
+caller return first, and a longer one lets an alternative fail.
 
 Goals, clauses and answers are atoms, and bindings live in the store that
 HE and PeTTa use. Separate domains use term transport. The reader, the
@@ -2023,14 +2283,17 @@ the work by the size of the stored clause. At lookup the largest
 completed key bounds the number of edges inspected. An incomplete
 key during publication goes into the wildcard posting. An incomplete
 lookup skips that key and uses the other available evidence.
-An evolving relation can defer its outer postings until a read asks for
-the corresponding argument. A build covers the whole visible chain in
-order. A refused allocation leaves a scan available. An unused posting
-can be dropped when the population doubles or halves since its last
-use. A cursor already reading it keeps its own links. The indexed/1
+Dynamic relations and relations starting with a ground fact defer
+the outer and shape postings for each argument until a read needs it.
+Both keys share one table. A build covers the whole chain in order
+before any reader can use it. A refused allocation leaves a scan
+available. An unused posting can be dropped when the population doubles
+or halves since its last use. A cursor already reading it keeps its own
+links. The indexed/1
 property of predicate_property/2 describes materialised auxiliary
 indexes. Its speedup is the ratio of population to expected candidates
 for the key of a uniformly sampled rigid row, including wildcard costs.
+The size includes shape postings. The estimate counts each row once.
 
 When repeated lookups reject enough rows on other bound columns to pay
 for an additional posting, their joint key becomes available between
@@ -2051,6 +2314,23 @@ retract/1 matches in its original view and uses the occurrence's birth
 generation to remove it from the current view if it still exists.
 Asserting an identical clause creates a separate occurrence.
 
+Two dynamic facts can share an immutable part of their stored syntax.
+For example, edge(a,p(b,p(c,p(d,[])))) and edge(e,p(b,p(c,p(d,[]))))
+can share the path starting at p(b,...). Each fact keeps its own root
+and clause reference. Erasing one leaves the other visible. This applies
+to paths of four to 64 binary constructors with plain symbol or empty
+list leaves. Each reuse checks the constructor and both children.
+Branching terms and paths with variables use the general graph copy.
+
+Static templates can share a plain integer from 0 through 65535.
+The session indexes it by two bytes. It allocates a directory and each
+page only after earlier uses could pay for that level in copied leaves.
+Repeated edges in a graph count only once in the graph traversal.
+The list cells, compounds and clause occurrences remain distinct.
+Neither a native handle with the same numerical value nor an integer
+outside the range enters the directory. A first read of a shared leaf
+after a predicate becomes dynamic still keeps its value in the session.
+
 findall/3, bagof/3 and setof/3 open CeTTa answer storage beside their
 generator's choice. Each proof copies the template with
 fresh variables. A group key and its template share one renaming.
@@ -2064,14 +2344,49 @@ must first pass unification. A closed term test immediately before
 capture can reuse its first success across retries. The test still
 costs a step on each proof.
 
-For a single unsorted group with no delayed goals, the answer vector
-already has the required order. The collector restores variable names
-from the last answer to the first, then builds the result from that
-vector. No sort positions or arrays for delayed goals are needed.
-The next automatic collection takes account of the fresh list cells
-and their retained answers together. A succession of such returns uses
-the largest allowance since the preceding collection. Explicit
-garbage_collect/0 still requests a full collection.
+For a single unsorted group the collector can retain an initial run
+of plain integers and symbols in shared blocks. A key, a pending goal
+or a term that needs copying keeps its ordinary record. The collector
+restores names in the remaining records from last to first, then
+prepends the scalar spans to that result. A repeated value keeps every
+occurrence. A closed scalar list saved by nb_setval/2 can also keep
+its blocks until its first read. Later reads use the same materialized
+list, so an update through one reference is visible through another.
+When several blocks deliver a list, a local array can supply an
+already allocated plain integer. The low byte selects a possible
+match and the full signed value confirms it. For example, -1 and
+255 must remain different. Two occurrences of 17 can share the
+number and still have separate list cells. The array expires when
+delivery ends.
+
+From 256 elements on, a saved scalar sequence owns a separate immutable
+arena. Each collection renews a hold for a surviving root before
+releasing the previous arena's hold. Several references in one arena
+share the charge. The ownership check covers publication and release
+of the builder. Access to the underlying word slices still depends on
+the arena lifetime and the bounds established by their constructors.
+The next automatic collection takes account of fresh list cells and
+their retained answers together. The same rule applies to character
+and code lists returned from text and to a compiled function's list
+prefix. A reader can turn one list into another of the same size.
+The allowance for both is twice the largest delivery since the last
+collection, subject to the stack limit. Repeated deliveries do not
+add their allowances. Explicit garbage_collect/0 still requests a full
+collection.
+The shared copier can hold up to three children in its traversal
+frame. For a larger ordinary expression it can fill the destination
+cell's child array directly. A second root that reaches the same
+cell sees only the finished copy. Mapped copies, shared buffer views
+and marked HE results retain their own construction rules.
+
+In the SWI profile, findall(N,(findall(X,g(X),L),length(L,N)),Ns)
+can use the number of saved answers directly. The generator still runs
+to completion. The inner collector keeps bounded closed expressions in
+shared blocks and checks again that length/2 is the built-in operation
+and only N is captured. If a later answer needs a variable or a pending
+goal, or the generator changes the operation, the collector restores
+the saved terms in order. With findall(L-N,...) the list itself is
+visible and the ordinary collection rules apply throughout.
 
 aggregate_all/3 counts, adds and compares while its goal runs. It keeps
 no answer but, for max(X,W) and min(X,W), the witness of the best one so
@@ -2452,10 +2767,19 @@ Qualification
     python3 tests/prolog/applications.py ./cetta "$PROLOG_BENCH"
 
 The suites target runs original test modules from a trusted swipl-devel
-checkout. It compares ordered test labels and counts with a fresh SWI
-run, including cases produced by the module's own term expansion. A
-successful exit with missing cases fails the comparison. The separately
+checkout. It compares ordered test labels, positions and counts with a
+fresh SWI run, including cases produced by the module's own term
+expansion. A test using forall has one declaration number and a
+separate consecutive number for each generated case. A successful
+exit with missing cases fails the comparison. The separately
 extracted tests in test-prolog-upstream overlap with this panel.
+
+An independent run with --suite core/test_arith at a353aa218 reports
+the same three failed expectations on SWI-Prolog 10.1.21 and CeTTa.
+The decimal float 9223372036854775807.000000 rounds to 2^63 in
+binary64 before integer/1 or round/1 receives it. An integer argument
+9223372036854775807 retains its exact value. The arithmetic module
+is outside the successful module count.
 
 The first target uses only CeTTa. Its C session test injects failures
 in arena and vector growth, then checks suspension, exception handling
@@ -2531,10 +2855,22 @@ The scoped rules in tests/prolog/control.tcalc specify a finite control
 fragment using native binders for activation, fresh substitution and
 return. The retry stack belongs to the goal. The saved cut delimiter is
 its caller's stack. A stopped state retains that delimiter and its handler.
+In an if-then-else the condition's delimiter includes the else arm.
+The first successful return removes that arm and the condition's other
+answers. Cuts in either arm use the caller's delimiter. The same guard
+expresses once/1 and negation as failure.
+An exception first discards the protected alternatives. A catcher
+can bind the thrown value or inspect the two fields of a named
+constructor. Nested patterns can use earlier bindings. For example,
+pair(X,X) catches pair(a,a) and passes pair(a,b) unchanged to the
+next handler. The guard selects recovery before recovery runs.
+If recovery fails, the same ball cannot reach the next handler.
+A new throw in recovery starts outside that handler.
+
 tests/prolog/control.py checks both ISO profiles and each pause and
-resumption. The fragment exercises fresh binding, structural equality and
-ground catchers. Full graph unification and non-ground exception matching
-remain separate native operations.
+resumption. The fragment covers closed thrown values, lexical
+bindings and structural equality. Full graph unification, open
+thrown terms and attribute hooks use the native implementation.
 
 The second target needs the MeTTapedia checkout and a separate swipl
 executable. It checks the reference fixtures and an
@@ -2736,6 +3072,31 @@ inner catcher, a repeated free variable, text conversion, concatenation
 and a long protected computation. The effect case checks an assertion
 after unwinding by retracting the same value in recovery. Each case
 checks the result after every request.
+
+bench-prolog-variable-reads runs benchmarks/prolog/variable_reads.metta
+on a list of PROLOG_LIST_SIZE variables, its aliases to a single name,
+and its bindings to a constant. Each term contains the same list twice
+and an extra variable between the occurrences. The benchmark checks
+the identity and order of all returned variables on each of 32 reads.
+
+bench-prolog-retained-lists runs benchmarks/prolog/retained_lists.metta
+with PROLOG_LIST_SIZE elements. It reports stack bytes during production,
+after delivery and after collection. These differ from peak process RSS.
+The bytes case repeatedly traverses the 256 byte values. The answers
+case uses distinct consecutive integers. Both check every position
+after a collection, so a repeated value cannot hide a missing cell.
+bench-prolog-ordered-import runs benchmarks/prolog/ordered_import.metta
+on the first library in PROLOG_PETTA_BC, with the Prolog implementation
+of PeTTa in PROLOG_PROVER_PETTA. bench-prolog-import-growth covers all
+eight files. Each reader must reproduce the complete ordered output
+before the timed counts run in rotating order.
+
+bench-prolog-retained-collections times PROLOG_COLLECTIONS collections
+of an unread global list, checks each item and reports the stack after
+deletion. bench-prolog-grammar-scans checks the suffix of each call to
+blanks/2 and compares resident CPU time with SWI after warmup. Each row
+gives the engine, the number of leading spaces, the number of calls
+and their total CPU seconds.
 
 benchmarks/prolog/entries.py compares two executables on the same entry
 forms with the same inputs. It runs the verification goals of the 27

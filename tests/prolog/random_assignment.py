@@ -47,7 +47,7 @@ LINK = "nb_setval(n,0), gc, nb_linkval(n,%s)"
 
 PRELUDE = r"""
 :- catch(set_prolog_flag(optimise_unify,false),_,true).
-:- initialization((catch(main,E,(print(E),nl)),halt)).
+:- initialization((catch(main,E,(print(E),nl,halt(1))),writeln(complete),halt)).
 s(L) :- nb_getval(shown,N), N1 is N+1, nb_setval(shown,N1),
     ( N1 > 40 -> throw(enough) ; true ),
     ( acyclic_term(L) -> true ; throw(cyclic) ),
@@ -479,9 +479,10 @@ def smaller(test, b, out, args, seed):
     def bad(t):
         file = out / ("small_%s_%d.pl" % (Path(b).name, os.getpid()))
         file.write_text(file_of([t], way_of(seed, args)))
-        ref = split(run(["swipl", "--stack-limit=200m", "-q", str(file)], out, 4)[0]).get("t0")
-        got = split(run(ours(b, file, 4), out, 6)[0]).get("t0")
-        return ref is not None and same(ref, got, args.link) == "differ", ref, got
+        ref, _, rc = completed(run(["swipl", "--stack-limit=200m", "-q", str(file)], out, 4))
+        got, _, code = completed(run(ours(b, file, 4), out, 6))
+        x, y = ref.get("t0"), got.get("t0")
+        return not rc and not code and x is not None and same(x, y, args.link) == "differ", x, y
 
     clauses, goals = test[0], test[1]
     rename = lambda c: c
@@ -504,15 +505,39 @@ def ours(b, file, limit=40):
     return ["env", "COLLECT=1", "timeout", "-k", "2", str(limit), b, "--lang", "prolog", "--profile", "swi", str(file)]
 
 
-def split(text):
+def completed(result):
+    """A subsequent heading closes the preceding test. A partial final
+    observation cannot establish an answer, even if both prefixes agree."""
+    text, err, code = result
     out, name = {}, None
-    for line in text.splitlines():
+    lines = text.splitlines()
+    done = bool(lines and lines[-1] == "complete")
+    if done:
+        lines.pop()
+    for line in lines:
         if re.fullmatch(r"t\d+", line):
             name = line
             out[name] = []
         elif name:
             out[name].append(line)
-    return out
+    if not done:
+        out.pop(name, None)
+        code = code or 1
+    return out, err, code
+
+
+def check_completion():
+    prefix = "t0\nfirst\nt1\n"
+    for text, code, want, status in (
+        (prefix + "complete\n", 0, {"t0": ["first"], "t1": []}, 0),
+        (prefix + "last\ncomplete\n", 0, {"t0": ["first"], "t1": ["last"]}, 0),
+        (prefix + "last\n", 0, {"t0": ["first"]}, 1),
+        (prefix + "last\n", 2, {"t0": ["first"]}, 2),
+        ("", 0, {}, 1),
+        ("t0\ncomplete\n", 2, {"t0": []}, 2),
+    ):
+        if completed((text, "", code)) != (want, "", status):
+            raise RuntimeError(f"Incorrect completion status for {text!r}, exit {code}")
 
 
 CYCLIC = "ball(cyclic)"
@@ -554,34 +579,38 @@ LATE = "(out of time)"
 def answers_of(b, tests, file, out, way):
     """What a process prints is lost when it is stopped. So if a file takes too long, its tests
     run one by one, and only those that do so themselves are out of time."""
-    text, err, code = run(ours(b, file, 20), out)
-    if code not in (124, 137):
-        return split(text), err, code
+    batch = completed(run(ours(b, file, 20), out))
+    if batch[2] not in (124, 137):
+        return batch
     got = {}
+    err, status = "", 0
     for k, test in enumerate(tests):
         alone = out / ("%s_%d.pl" % (file.stem, k))
         alone.write_text(file_of([test], way))
-        text, _, code = run(ours(b, alone, 20), out)
-        got["t%d" % k] = [LATE] if code in (124, 137) else split(text).get("t0")
-    return got, err, 0
+        answers, message, code = completed(run(ours(b, alone, 20), out))
+        got["t%d" % k] = [LATE] if code in (124, 137) else answers.get("t0")
+        if code and not status:
+            err, status = message, code
+    return got, err, status
 
 
 def one(seed, args, out):
     text, texts = program(seed, args.tests, args)
     file = out / ("z%d.pl" % seed)
     file.write_text(text)
-    ref = split(run(["swipl", "--stack-limit=200m", "-q", str(file)], out)[0])
+    ref, _, status = completed(run(["swipl", "--stack-limit=200m", "-q", str(file)], out))
     # A test that ends for lack of memory in SWI-Prolog would grow here, too.
     tests = [([], ["true"]) if any("resource_error" in x for x in ref.get("t%d" % k, [])) else t
              for k, t in enumerate(texts)]
     way = way_of(seed, args)
     if tests != texts:
         file.write_text(file_of(tests, way))
-    return seed, texts, ref, {b: answers_of(b, tests, file, out, way) for b in args.bins}
+    return seed, texts, ref, status, {b: answers_of(b, tests, file, out, way) for b in args.bins}
 
 
 def main():
     from case_workers import add_jobs, ordered_cases
+    check_completion()
     ap = argparse.ArgumentParser()
     ap.add_argument("bins", nargs="+")
     ap.add_argument("--seed", type=int, default=1)
@@ -607,15 +636,22 @@ def main():
     counts = {b: dict.fromkeys(["agree", "differ", "alone", "cyclic", "late"], 0) for b in args.bins}
     shown = {b: 0 for b in args.bins}
     lines = 0
+    incomplete = False
     with tempfile.TemporaryDirectory(prefix="prolog-assignment-") as directory:
         out = Path(directory)
         if args.late:
             libraries(out)
         seeds = range(args.seed, args.seed + args.files)
-        for seed, texts, ref, answers in ordered_cases(lambda s: one(s, args, out), seeds, args.jobs):
+        for seed, texts, ref, status, answers in ordered_cases(lambda s: one(s, args, out), seeds, args.jobs):
+            if status or len(ref) != len(texts):
+                incomplete = True
+                print(f"INCOMPLETE swipl seed {seed} status {status}, {len(ref)}/{len(texts)} tests", flush=True)
             lines += sum(map(len, ref.values()))
             for b in args.bins:
                 got, err, code = answers[b]
+                if code:
+                    incomplete = True
+                    print(f"INCOMPLETE {Path(b).name} seed {seed} status {code}", flush=True)
                 for k, text in enumerate(texts):
                     name = "t%d" % k
                     how = same(ref[name], got.get(name), args.link) if name in ref else "alone"
@@ -639,7 +675,7 @@ def main():
     for b in args.bins:
         print(("%s: {agree} agree, {differ} differ, {alone} without a reference, {cyclic} end at a cyclic term or "
                "without memory, {late} run out of time; %d lines" % (Path(b).name, lines)).format(**counts[b]))
-    return any(c["differ"] for c in counts.values())
+    return incomplete or any(c["differ"] or c["alone"] or c["late"] for c in counts.values())
 
 
 if __name__ == "__main__":

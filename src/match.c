@@ -3403,6 +3403,7 @@ typedef struct {
     BindingsPlace *items;
     uint32_t *index; /* by identity, the position in `items` plus one */
     uint32_t len, cap;
+    bool hashed;
 } BindingsPlaces;
 
 typedef enum {
@@ -3442,8 +3443,13 @@ typedef struct BindingsOrder {
     VarId admitted;
 } BindingsOrder;
 
-static uint32_t *bindings_places_home(const BindingsPlaces *places, VarId id) {
+/* A run of slots of a single frame usually has distinct low bits.
+ * The slot proposes a position. Only the complete identity at that
+ * position can confirm it, including the frame and the high bits. */
+static inline uint32_t *bindings_places_home(const BindingsPlaces *places, VarId id) {
     uint32_t mask = places->cap * 2u - 1u;
+    if (!places->hashed)
+        return &places->index[(uint32_t)id.base & mask];
     uint32_t at = (uint32_t)bindings_var_id_hash(id) & mask;
     while (places->index[at] &&
            !var_id_eq(places->items[places->index[at] - 1u].id, id))
@@ -3453,7 +3459,24 @@ static uint32_t *bindings_places_home(const BindingsPlaces *places, VarId id) {
 
 static int64_t bindings_places_rank(const BindingsPlaces *places, VarId id) {
     uint32_t position = places->len ? *bindings_places_home(places, id) : 0u;
-    return position ? places->items[position - 1u].rank : BINDINGS_UNPLACED;
+    if (!position)
+        return BINDINGS_UNPLACED;
+    const BindingsPlace *item = &places->items[position - 1u];
+    return var_id_eq(item->id, id) ? item->rank : BINDINGS_UNPLACED;
+}
+
+/* The first collision on insertion rebuilds the same array in insertion
+ * order. At most one such rebuild between doublings. During growth only
+ * the first count entries have been indexed in the new array. */
+static uint32_t *bindings_places_write(BindingsPlaces *places, VarId id, uint32_t count) {
+    uint32_t *home = bindings_places_home(places, id);
+    if (places->hashed || !*home || var_id_eq(places->items[*home - 1u].id, id))
+        return home;
+    places->hashed = true;
+    memset(places->index, 0, (size_t)places->cap * 2u * sizeof(*places->index));
+    for (uint32_t i = 0u; i < count; ++i)
+        *bindings_places_home(places, places->items[i].id) = i + 1u;
+    return bindings_places_home(places, id);
 }
 
 static bool bindings_places_enter(BindingsPlaces *places, VarId id, uint32_t *position) {
@@ -3472,10 +3495,11 @@ static bool bindings_places_enter(BindingsPlaces *places, VarId id, uint32_t *po
         free(places->index);
         places->index = index;
         places->cap = cap;
+        places->hashed = false;
         for (uint32_t i = 0u; i < places->len; i++)
-            *bindings_places_home(places, items[i].id) = i + 1u;
+            *bindings_places_write(places, items[i].id, i) = i + 1u;
     }
-    uint32_t *home = bindings_places_home(places, id);
+    uint32_t *home = bindings_places_write(places, id, places->len);
     if (!*home) {
         places->items[places->len] = (BindingsPlace){id, BINDINGS_UNPLACED};
         *home = ++places->len;
@@ -3528,6 +3552,14 @@ static BindingsOrder *bindings_order_current(BindingsBuilder *bb) {
     }
     return order;
 }
+
+#ifdef CETTA_TEST_HOOKS
+bool bindings_test_variable_rank(BindingsBuilder *bb, VarId id, bool *direct) {
+    BindingsOrder *order = bindings_order_current(bb);
+    *direct = order && !order->variables.hashed;
+    return order && bindings_places_rank(&order->variables, id) != BINDINGS_UNPLACED;
+}
+#endif
 
 static __attribute__((noinline)) void bindings_order_follow(
         BindingsBuilder *bb, VarId id, BindingValue value) {
@@ -9241,6 +9273,29 @@ static bool bindings_order_holds(const Bindings *bindings, const BindingsOrder *
             return false;
     }
     return true;
+}
+
+/* RetryRanks.maintained: a slot above every live frontier may return
+ * to unplaced. An expression kept across a collection can still name
+ * its original slots. Leave the order alone while any such key exists.
+ * The suffix is in insertion order, which lets the index undo it too. */
+void bindings_builder_retire_ranks(BindingsBuilder *bb, CettaFrameIdentity frame,
+                                   uint32_t kept, uint32_t issued) {
+    BindingsOrder *order = bindings_order_current(bb);
+    if (!order || order->expressions.len || order->lasting.len)
+        return;
+    BindingsPlaces *places = &order->variables;
+    uint32_t end = places->len;
+    while (end) {
+        VarId id = places->items[end - 1u].id;
+        if (id.base <= kept || id.base > issued ||
+            !cetta_frame_identity_eq(var_epoch_suffix(id), frame))
+            break;
+        --end;
+    }
+    bindings_places_cut(places, end);
+    if (bindings_private_audit_enabled())
+        assert(bindings_order_holds(&bb->current, order));
 }
 
 /* Whether `value` reaches the unbound `target`. If it doesn't and `target`

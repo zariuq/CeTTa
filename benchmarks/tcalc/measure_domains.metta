@@ -80,9 +80,11 @@
        (|-> ($trial $order)
          (bench:each $order (|-> ($b) (domains:trial $b $task $workers $trial)))))))
 
-; A source with a binder uses the scoped solver. The inapplicable
-; patterns still see all possible heads. The other source uses ordinary
-; indexed reads. Repeated inputs are separate copies in both runs.
+; With a binder the Space visits the held range. Disjoint literal
+; heads stop before the scoped solver, so extra skip rules cost no
+; solver work. Each state checks each distinct job once against the
+; failing guard (5 units). The successful read costs one per key,
+; with five fixed units across both states. Copies remain visible.
 (= (scan:row $i $width)
    (format-args " (job g{})" ((bench:digits $i $width))))
 
@@ -124,7 +126,7 @@
                         (bench:text 0 $n (|-> ($i)
                           (bench:text 0 $copies (|-> ($j) (scan:row $i $width)))))
                         $extra " (seen))")))
-          ($work (if $scoped (+ (* 2 (* $queries (+ $n 2))) (* 13 (+ $n 1))) 2))
+          ($work (if $scoped (+ (* 11 $n) 5) 2))
           ($job (ViewScan $n $copies $queries $solver (str:sha256 $source) $expected $work)))
      (bench:trials $bins (bench:option "--repeat" 1)
        (|-> ($trial $order)

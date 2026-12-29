@@ -277,7 +277,8 @@ typedef enum {
     /* Signals that had to wait are looked at from here on: behind what was done
      * for another one, and at the end of sig_atomic/1. */
     LOOK_AGAIN,
-    LEAVE_ATOMIC
+    LEAVE_ATOMIC,
+    RETIRED_RETRY /* a resumed condition has already committed past this slot */
 } Op;
 static inline bool pl_binary_term_op(Op op) {
     return op >= UNIFY && op <= COPY_TERM;
@@ -374,8 +375,9 @@ struct PlClause {
     bool datalog, distinct_variables, has_reference;
     bool front : 1, initial : 1, local : 1;
     bool after_command : 1, integer_rule : 1;
-    bool observed : 1;
+    bool observed : 1, shared_path : 1, body_key : 1;
     uint8_t neck;
+    uint16_t entry_tests; /* initial equations belonging to head unification */
     union {
         /* A clause that unifies can hand its output on to a structural tail
          * call, or begin with a type test on a plain head operand. */
@@ -439,6 +441,9 @@ struct PlPredicate {
     const PlSignature *builtin;
     uint64_t missed; /* the session had so many definitions when nobody had this one */
     bool apart; /* the module replaces what the system has, so its goals do not bind that */
+    /* A direct call can link the system procedure. Abolishing a local
+     * replacement instead leaves a local name without a definition. */
+    bool system_link, local_name;
     bool movable; /* its clauses are in the store that is built anew from time to time */
     /* A call goes through its wrapper, its table or a check of its answers, or the table
      * that is computed has to know of it. */
@@ -447,6 +452,7 @@ struct PlPredicate {
     bool watched;  /* goals of the program are told of its changes */
     bool nonterminal; /* defined by the rules of a grammar */
     bool reads_classified, single_read; /* stable during this definition */
+    bool columns_classified;
     bool matches; /* its clauses are rules with =>, all or none */
     bool discontiguous, clausable, quasi_syntax;
     unsigned char marks, kept;
@@ -455,6 +461,7 @@ struct PlPredicate {
     unsigned char source_modes;
     /* Largest number of edges in a complete shape posting. */
     uint32_t deep_bound;
+    uint32_t postponed; /* arguments examined on entry, after choosing a clause */
     struct PlTableJoin *join;
     PlWrapping *wrapping;
     size_t spies; /* global and thread-specific observations of calls */
@@ -468,7 +475,7 @@ struct PlPredicate {
     Name uses; /* of every argument one character, as meta_predicate/1 has it */
     size_t rules;
     Postings index;
-    PlColumn *columns; /* outer keys materialised on demand for evolving relations */
+    PlColumn *columns; /* outer and shape keys materialised together on demand */
     struct PlProjection *projection;
     CettaProjectionRent rent;
     Postings *joint;
@@ -511,6 +518,7 @@ static inline void pl_refuted_column(Pred *pred, const Cursor *cur, unsigned col
  * A storage epoch identifies the arena a suspended call can still use. */
 typedef struct ClauseStore {
     Arena arena;
+    Term **paths; /* completed ground subterms of this storage epoch */
     uint64_t epoch;
     struct ClauseStore *older;
     bool read;
@@ -577,6 +585,7 @@ typedef enum {
     CLEAN_ERROR,
     CLEAN_EXTERNAL,
     CLEAN_UNDO,
+    CLEAN_COMPENSATE,
     CHECK_CATCHER
 } Termination;
 struct PlHandler {
@@ -643,8 +652,10 @@ struct PlGoal {
     bool incomplete : 1; /* A growing table was read above this saved choice. */
     bool returns_context : 1;
     bool explicit_context : 1;
+    bool bulk : 1; /* a transaction requests notification at commit */
     PlDebugPort port : 4;
-    /* The image of the call that a built-in reads. Or a MATCH_ATOMS goal is
+    /* The image of the call that a built-in reads, or its syntax when
+     * a determinism check reports it. Or a MATCH_ATOMS goal is
      * the first call of a clause, and gives this compiled call its outputs. */
     Term *term;
     Goal *next;
@@ -683,6 +694,8 @@ struct PlGoal {
         struct {
             struct PlAgePoint *ages;
             struct PlFoldPath *fold_path;
+            uint64_t retry_frame; /* a debugger handle, valid for this alternative only */
+            bool empty_arm; /* its saved site is an elided true/0 */
         };
         struct PlBuild *build;
         Goal *target;
@@ -732,6 +745,7 @@ struct PlGoal {
             Pred *predicate;
             Atom *call;
             Name declared;
+            bool kept; /* The caller had an alternative on first reaching its last call. */
         } once;
         /* A built-in that has further answers. DATA is the call, which the
          * next answer reads again. */
@@ -845,13 +859,15 @@ typedef struct PlControl {
 } PlControl;
 
 /* What a global variable holds. A symbol, the empty list, a small integer or a
- * float is kept here. Any other term lives in the shared store: as the running
+ * float is kept here. A closed list of scalar values can wait in blocks
+ * until a caller needs its cells. Other terms live in the shared store as the running
  * query has it, with its variables and the places of its arguments, or copied
  * to where no retry reaches it. */
 typedef struct {
     enum {
         PL_UNSET,
         PL_HELD_LIVE,
+        PL_HELD_BLOCKS,
         PL_HELD_SYMBOL,
         PL_HELD_NIL,
         PL_HELD_INTEGER,
@@ -861,11 +877,17 @@ typedef struct {
         struct {
             Atom *term, *moved;
         };
+        struct {
+            const struct CettaTermBlocks *blocks, *moved_blocks;
+        };
         SymbolId symbol;
         int64_t integer;
         double real;
     };
 } PlValue;
+static inline bool pl_value_in_store(PlValue v) {
+    return v.kind == PL_HELD_LIVE || v.kind == PL_HELD_BLOCKS;
+}
 /* Names belong to a session. */
 typedef struct PlGlobal {
     struct PlGlobal *next;
@@ -917,11 +939,13 @@ typedef struct {
     uint32_t first, previous;
     enum { PL_CHANGE_UNDONE, PL_CHANGE_ADDED, PL_CHANGE_ERASED } kind;
     bool matched; /* the predicate had rules with => before this one came */
+    bool watched; /* its channel was active when the change was made */
 } PlChange;
 typedef struct {
     PlChange *items;
     size_t count, capacity, depth;
     uint32_t top, start; /* chain of live changes and current savepoint */
+    bool deferred; /* the outermost bulk scope owns the pending events */
     uint64_t base; /* public generation pinned by the outermost transaction */
     size_t seen; /* public source edits up to that revision */
     CettaU64Index touched;
@@ -1026,6 +1050,8 @@ struct PlSession {
     /* The symbol of each name converted so far, by its address. */
     struct PlNameSymbol *name_symbols;
     Term *empty_list;
+    struct PlIntegerPages *integer_pages;
+    unsigned integer_uses;
     Atom *characters[128]; /* the atoms of the ASCII characters, once used */
     size_t name_count, name_capacity;
     /* current_atom/1 shows each name that is new since the last sweep, and of
@@ -1217,6 +1243,7 @@ static inline void *pl_alloc(Arena *pool, size_t n) {
 SymbolId pl_spelling_id(SymbolTable *, Arena *, Name);
 SymbolId pl_name_symbol(Pl *, Name);
 Term *pl_shared_symbol(Pl *, Name);
+bool pl_session_integer(const Pl *, const Term *);
 Name pl_escaped_name(Pl *, Name);
 bool pl_space_new(Pl *);
 void pl_space_free(Pl *);
@@ -1257,6 +1284,8 @@ bool pl_term_operation(Name, unsigned, Op);
 bool pl_scan_enter(Pl *);
 bool pl_scan_step(Pl *, Goal *);
 Clause *pl_choice_clause(const Pl *, const Goal *);
+const Pred *pl_choice_owner(const Goal *);
+Atom *pl_choice_call(Pl *, const Goal *);
 /* Called only for an available transition. A negative budget is unlimited. */
 static inline void pl_charge_step(Pl *p, int64_t *budget) {
     ++p->run.steps;
@@ -1290,6 +1319,7 @@ Goal *pl_syntax_goal(Pl *, Atom *, Goal *, size_t);
 Goal *pl_shared_code(Pl *, Code *, PlFrame *, Goal *, size_t);
 Goal *pl_call_term(Pl *, Term *, Goal *, Handler *);
 Atom *pl_scan_resolve(Pl *, const Atom *);
+const Atom *pl_read_variable(void *, const Atom *);
 Atom *pl_scan_image(Pl *, VarId);
 Atom *pl_scan_answer(Pl *, Arena *);
 Atom *pl_transport_graph(Pl *, Atom *, Arena *);
@@ -1298,6 +1328,10 @@ bool pl_is_reference(const Atom *);
 Term *pl_reference(Pl *, const Clause *);
 Atom *pl_reference_atom(Pl *, Arena *, const Clause *);
 void pl_reference_published(Pl *, Atom *);
+bool pl_saved_syntax(const Pl *);
+void pl_copy_references(Pl *, Arena *, PlMap *);
+void pl_move_references(Pl *, PlMap *);
+Clause *pl_reference_syntax(Pl *, Atom *);
 Clause *pl_dereference(Pl *, Term *);
 Clause *pl_referenced(Pl *, const Atom *reference);
 bool pl_petta_assert(Pl *, Atom *, bool, struct PlClauseRef *);
@@ -1375,6 +1409,7 @@ bool pl_contains(Pl *, Term *, Term *);
 bool pl_acyclic(Pl *, Term *);
 int pl_compare(Pl *, Term *, Term *);
 Term *pl_copy(Pl *, Arena *, Term *, bool);
+Term *pl_copy_fact_path(Pl *, ClauseStore *, Term *);
 void pl_visit_slots(Pl *, Term *, void (*)(void *, uint32_t), void *);
 Term *pl_list(Pl *, Term *const *, size_t);
 bool pl_fault(Pl *, Term *);
@@ -1578,6 +1613,7 @@ static inline Pred *pl_effective_pred(Pred *entry) {
 /* Does this entry say what a call runs, whatever other modules have? */
 static inline void pl_define(Pl *p, Pred *pred) {
     p->definitions += !pred->defined;
+    pred->local_name = false;
     pred->defined = true;
 }
 static inline void pl_drop_import(Pl *p, Pred *pred) {
@@ -1612,6 +1648,7 @@ static inline bool pl_is_dict(const Pl *p, const Atom *v) {
 }
 static inline bool pl_clause_operation(const Pl *p, Name name, unsigned arity) {
     switch (*name) {
+    case '$': return arity == 4 && pl_swi(p) && !strcmp(name, "$clause");
     case 'a': return pl_assertion(p, name, arity) || (arity == 1 && !strcmp(name, "abolish"));
     case 'c': return (arity == 2 || (arity == 3 && pl_swi(p))) && !strcmp(name, "clause");
     case 'r': return arity == 1 && (!strcmp(name, "retract") || !strcmp(name, "retractall"));
@@ -1627,9 +1664,10 @@ void pl_publish_retirement(Pl *, Clause *);
 void pl_flush_retired(Pl *);
 void pl_host_retire(Pl *, Clause *);
 void pl_end_transaction(Pl *, size_t, bool);
-bool pl_check_transaction_options(Pl *, Term *);
+bool pl_check_transaction_options(Pl *, Atom *, bool *bulk);
 Atom *pl_mutex_call(Pl *, Atom *, unsigned index);
-bool pl_enter_scope(Pl *, Goal *, Atom *call);
+bool pl_enter_scope(Pl *, Goal *, Atom *call, bool bulk);
+Atom *pl_scope_compensation(Pl *, const Goal *, bool success);
 bool pl_commit_check(Pl *, Goal *, Atom **);
 /* What a marker in the chain of cleanups protects. */
 typedef enum { PL_CLEANUP, PL_TRANSACTION, PL_MUTEX, PL_OUTPUT, PL_TIMER, PL_ENGINE } PlProtected;
@@ -1684,6 +1722,7 @@ Pred *pl_clause_access(Pl *, Name, Name, unsigned, bool);
 Pred *pl_writable_predicate(Pl *, Name, Name, unsigned);
 Term *pl_owner_indicator(Pl *, const Pred *);
 bool pl_inspect_step(Pl *, Goal *);
+size_t pl_clause_slots(Pl *, const Clause *, uint32_t **);
 void pl_trim_retired(const Pl *, Chain *);
 bool pl_transaction_visible(const PlJournal *, const Clause *, uint64_t);
 static inline bool pl_visible_at(const Pl *p, const Clause *c, uint64_t time) {
@@ -1708,6 +1747,11 @@ static inline Cursor pl_open_rows(Pl *p, Pred *pred) {
 }
 /* Those among them that the index does not exclude for these arguments. */
 bool pl_refine_inputs(Pl *, Pred *, Atom *const *, Cursor *);
+uint32_t pl_postponed_columns(Pl *, Pred *);
+static inline bool pl_short_dynamic_scan(const Pl *p, const Pred *pred) {
+    return pl_swi(p) && pred->dynamic && pred->arity > 1 && pred->arity <= 32 &&
+           pred->all.count <= 10;
+}
 const Postings *pl_part_index(const Pred *, const CettaExprIndex **ports, size_t *depth);
 static inline bool pl_atom_inputs(Pl *p, Pred *pred, Atom *const *inputs, Cursor *out) {
     p->context = pred->name;
@@ -1728,7 +1772,7 @@ static inline Goal *pl_goal(Pl *p, Op op, Goal *rest, Handler *handler, size_t c
     g->op = op;
     g->port = PL_DEBUG_NONE;
     g->conditional = g->fixed = g->asked = g->loaded = g->inside = g->otherwise =
-        g->negative = g->incomplete = g->returns_context = g->explicit_context = false;
+        g->negative = g->incomplete = g->returns_context = g->explicit_context = g->bulk = false;
     g->term = NULL;
     g->next = rest;
     g->handler = handler;
@@ -1757,6 +1801,7 @@ void pl_free_functions(Pl *);
 void pl_free_sources(Pl *);
 int pl_type_test(Name, Tag, bool);
 bool pl_type_test_name(Name);
+uint16_t pl_type_test_mask(Name);
 bool pl_builtin(Pl *, Goal *, bool *);
 /* A command reads the cells of its call and binds them, so any store can
  * run it on an image of the call. Some commands have several answers. */
@@ -1818,8 +1863,6 @@ bool pl_term_graph(Pl *, const PlCall *);
 bool pl_term_singletons(Pl *, const PlCall *);
 bool pl_copy_selected(Pl *, const PlCall *);
 bool pl_character_type(Pl *, const PlCall *);
-typedef struct { uint8_t low, high; } PlCodeInterval;
-size_t pl_ascii_intervals(Name, PlCodeInterval *, size_t capacity);
 bool pl_arithmetic_functions(Pl *, const PlCall *);
 bool pl_current_atom(Pl *, const PlCall *);
 bool pl_current_functor(Pl *, const PlCall *);
@@ -2113,6 +2156,7 @@ void pl_tables_free(Pl *);
 size_t pl_tables_bytes(const struct PlTables *);
 void pl_tables_prune(Pl *, size_t);
 bool pl_table_cut(Pl *, size_t);
+bool pl_table_allows_sample(Pl *);
 void pl_table_forget(Pl *, Pred *);
 static inline void pl_enclose(Pred *pred) {
     pred->enclosed = pred->wrapping || pred->tabled || pred->spies ||
@@ -2128,6 +2172,7 @@ void pl_pin_sources(Pl *);
 void pl_refresh_sources(Pl *, bool keep);
 void pl_settle_table_edits(Pl *, size_t start, bool commit);
 uint32_t pl_value_key(Pl *, const Atom *);
+uint32_t pl_first_key(const Clause *);
 uint32_t pl_read_key(Pl *, const Atom *, unsigned column);
 uint32_t pl_edit_key(const Clause *, unsigned column);
 bool pl_disjoint_head(Pl *, const Atom *, const Clause *);

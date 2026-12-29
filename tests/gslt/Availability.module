@@ -1,0 +1,64 @@
+-- A rule needs a value of E. This value may also be in the incoming
+-- scope, even when no constructor of the language produces one.
+Module Availability {
+  Theory Scoped {
+    Types { P; E; }
+    Terms {
+      A . |- : P;
+      Done . |- : P;
+      Test . p:P |- : P;
+      Seen . e:E |- : P;
+      Bind . ^b:[E -> P] |- : P;
+    }
+    Rewrites {
+      Need . p:P, e:E |- "Test"(p) ~> "Done"();
+      Inside . b:P, after:P | b ~> after |- "Bind"(^.b) ~> "Bind"(^.after);
+    }
+  }
+  Theory Extended { Scoped Terms { Here . |- : E; } }
+  -- A cycle alone supplies no finite term. More binders do not help
+  -- until they supply a sort that one of the fields can use.
+  Theory Cyclic {
+    Scoped
+    Terms { Wrap . e:E |- : E; }
+  }
+  Theory Mutual {
+    Scoped
+    Types { F; }
+    Terms {
+      FromF . f:F |- : E;
+      FromE . e:E |- : F;
+    }
+  }
+  Theory Growing {
+    Scoped
+    Types { F; }
+    Terms { Again . ^body:[F -> E] |- : E; }
+  }
+  Theory LocallyFilled {
+    Mutual
+    Terms { Under . ^body:[E -> F] |- : E; }
+  }
+  Theory Isolated {
+    Scoped
+    Types { F; }
+    Terms {
+      NeedsBoth . ^body:[F -> F], next:F |- : E;
+    }
+  }
+  Theory Deeper {
+    Scoped
+    Types { F; }
+    Terms {
+      Acquire . ^body:[F -> E] |- : E;
+      ByKey . f:F |- : E;
+    }
+  }
+  -- The body refers to its outer binder, under a different inner one.
+  Theory Ordered {
+    Scoped
+    Types { F; }
+    Terms { Nest . ^body:[E -> F -> E] |- : E; }
+  }
+  theory Scoped
+}

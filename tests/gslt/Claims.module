@@ -1,0 +1,24 @@
+-- The same subject can enter several ports and appear below local binders.
+Module Claims {
+  Theory Expressions {
+    Types { Expr; Text = String; Index = Int; }
+    Terms {
+      Expr ::= "One" | "Two";
+      Pair . Expr ::= Expr Expr;
+      Abs . Expr ::= ^x:Expr.^y:Expr.Expr;
+      Token . name:Text, code:Index, history:Vec(Expr) |- : Expr;
+    }
+    Judgments {
+      equal(Expr) == (Expr);
+      self(Expr -> Expr);
+      two(Expr, Expr);
+      contains(HashBag(Expr));
+    }
+    Inferences {
+      Id: self(^x.x);
+      Twin(a:Expr): two(a,a);
+      Data: contains({(One),(One),(Two)});
+    }
+  }
+  theory Expressions
+}

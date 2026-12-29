@@ -707,7 +707,7 @@ FORMATION = "the sorts in this rewrite do not fit, or a name in it has none"
 EQUATION = "the sorts in this equation do not fit, or a name in it has none"
 CAPTURE = "a rewrite needs a declared capture at every occurrence"
 SCOPE = "undeclared binder dependency"
-REFUSALS = {
+MODULE_REFUSALS = {
     "control/refused_sort_mismatch": ("lowering", FORMATION, '"Bad"'),
     "gslt/AllOk": ("lowering", "a rule index is outside its binder", '("BoundOk" (0 0))'),
     "gslt/Chains": ("lowering", "application needs a function type", '("Opaque" ("g" "Term"))'),
@@ -737,6 +737,10 @@ REFUSALS = {
                                    '(collision (lbl sort "Name") 1 "Name" (lbl sort "Name") 3 "Name")'),
     "gslt/refused_unsorted_variable": ("lowering", EQUATION, '"Bad"'),
 }
+
+# The same binder conflict must be detected across an extension.
+REFUSALS = {f"modules/{key}": case for key, case in MODULE_REFUSALS.items()}
+REFUSALS["refused_inductive_cross_block_shadow"] = MODULE_REFUSALS["gslt/refused_inductive_shadowing"]
 
 # Unresolved readings stay visible, separate from the deliberate refusals: the result, a part of its text, and what is
 # missing.

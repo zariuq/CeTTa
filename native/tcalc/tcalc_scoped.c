@@ -129,6 +129,79 @@ TcTerm tc_scoped_instance(TcTerms *terms, TcTerm term, const TcTerm *values, uin
     return answer;
 }
 
+static bool under_binders(TermEdit *edit, TcTerm *term, uint32_t *depth, uint32_t *raise) {
+    TcTerms *terms = edit->terms;
+    if (tc_ground(terms, *term)) return true;
+    if (tc_kind(terms, *term) == TC_EXPRESSION) {
+        *depth += tc_binder_tag(terms, *term) == TC_BINDER_LAMBDA;
+        return false;
+    }
+    if (tc_kind(terms, *term) == TC_LOCAL) {
+        uint32_t n = edit->unknowns;
+        TcTerm *fields = calloc((size_t)n + 1, sizeof(*fields));
+        if (!fields) { terms->failed = true; *term = 0; return true; }
+        fields[0] = *term;
+        for (uint32_t j = 0; j < n; ++j) {
+            TcTerm index = tc_integer(terms, n - j - 1);
+            fields[j+1] = index ? tc_binding_form(terms, TC_BINDER_INDEX, &index, 1) : 0;
+        }
+        *term = terms->failed ? 0 : tc_binding_form(terms, TC_BINDER_APPLY, fields, n + 1);
+        free(fields);
+        *raise = *depth;
+    }
+    return true;
+}
+
+TcTerm tc_scoped_raise(TcTerms *terms, TcTerm term, uint32_t count) {
+    if (!count) return term;
+    if (count == UINT32_MAX) return 0;
+    TermEdit edit = {.terms = terms, .part = under_binders, .unknowns = count};
+    TcTerm answer = edited(&edit, term, 0);
+    edit_free(&edit);
+    return answer;
+}
+
+static TcTerm enclose(TcTerms *terms, TcTerm value, uint32_t n) {
+    while (value && n--) value = tc_binding_form(terms, TC_BINDER_LAMBDA, &value, 1);
+    return value;
+}
+
+/* Rigid binary constructors agree exactly when both fields agree.
+ * A continuation slot applied to every enclosing binder in order has
+ * the quoted tail as its unique abstraction. A rigid body cannot turn
+ * into a drop or an application that admits a shorter choice. */
+TcScopeCapture tc_scoped_continuation(TcTerms *t, TcTerm a, TcTerm b) {
+    TcScopeCapture none = {0};
+    uint32_t depth = 0;
+    for (;;) {
+        if (tc_length(t, a) != 3 || tc_length(t, b) != 3) return none;
+        TcTerm head = tc_item(t, a, 0);
+        if (tc_kind(t, head) != TC_SYMBOL || head != tc_item(t, b, 0)) return none;
+        TcTerm p = tc_item(t, a, 2), v = tc_item(t, b, 2);
+        if (tc_binder_tag(t, v) == TC_BINDER_QUOTE) {
+            TcTerm body = tc_item(t, v, 1);
+            if (!tc_length(t, body) || tc_kind(t, tc_item(t, body, 0)) != TC_SYMBOL) return none;
+            if (depth) {
+                if (tc_binder_tag(t, p) != TC_BINDER_APPLY || tc_length(t, p) != depth + 2) return none;
+                for (uint32_t j = 0; j < depth; ++j)
+                    if (bound_index(t, tc_item(t, p, j + 2)) != depth - 1 - j) return none;
+                p = tc_item(t, p, 1);
+            }
+            if (tc_kind(t, p) != TC_UNKNOWN) return none;
+            TcTerm left = enclose(t, tc_item(t, a, 1), depth);
+            TcTerm right = enclose(t, tc_item(t, b, 1), depth);
+            TcTerm closed = enclose(t, v, depth);
+            if (!left || !right || !closed) return none;
+            return (TcScopeCapture){p, closed, left, right};
+        }
+        if (tc_binder_tag(t, p) != TC_BINDER_LAMBDA || tc_binder_tag(t, v) != TC_BINDER_LAMBDA ||
+            tc_item(t, a, 1) != tc_item(t, b, 1) || !tc_ground(t, tc_item(t, a, 1))) return none;
+        a = tc_item(t, p, 1);
+        b = tc_item(t, v, 1);
+        ++depth;
+    }
+}
+
 /* The depth is 0 outside every binder, 1 below one, and in a value copied as text 2 and one more
  * for each binder of that value above the part. */
 static bool with_text(TermEdit *edit, TcTerm *term, uint32_t *depth, uint32_t *raise) {

@@ -1,0 +1,24 @@
+-- An endorsement may use the identity of either reviewer. Releasing
+-- only one identity is legal when the other is absent from the reply.
+Module Guards {
+  Theory Reviews {
+    Types { Person; Review; }
+    Terms {
+      Done . Review ::= "done";
+      Signed . Review ::= "by" Person;
+      Open . Review ::= "open" Review;
+      Panel . Review ::= "panel" ^first:Person.^second:Person.Review;
+      Single . Review ::= "one" ^reviewer:Person.Review;
+      Check . Review ::= "check" Review;
+    }
+    Rewrites {
+      Reveal: (Open p) ~> p;
+      First: if p ~> q then (Panel ^x.^y.p) ~> (Single ^x.q);
+      Second: if p ~> q then (Panel ^x.^y.p) ~> (Single ^y.q);
+      -- Plain parameters in a concise header are independent of x and y.
+      Closed(p:Review, q:Review): if p ~> q then (Panel ^x.^y.p) ~> (Single ^x.q);
+      Anonymous: if ann # p then (Check p) ~> Done;
+    }
+  }
+  theory Reviews
+}

@@ -1,5 +1,7 @@
 #include "activation.h"
+#include "grammar_scan.h"
 #include "prepared_pure_native.h"
+#include "term_blocks.h"
 
 /* Calls that are functions.
  *
@@ -71,6 +73,7 @@ typedef struct {
 typedef struct {
     Slot *slots;
     uint32_t count;
+    const Clause *scope;
 } Known;
 
 /* Jumps to a place that comes later in the code. */
@@ -107,6 +110,7 @@ typedef struct {
     bool extends;   /* a self-call can fill positions of the result */
     bool ground_inputs; /* required by a test on a value obtained in the run */
     bool refutes; /* a later alternative is excluded by inspecting an input */
+    bool private_equations;
     bool last_mark; /* only the outer entry can certify a remaining clause */
 } Lowering;
 
@@ -233,13 +237,13 @@ static bool assignable(const Lowering *l, const Term *t) {
 }
 
 static Known variables(Lowering *l, const Clause *c) {
-    Known w = {pl_alloc(&l->p->scratch, ((size_t)c->slots + 1) * sizeof(Slot)), c->slots};
+    Known w = {pl_alloc(&l->p->scratch, ((size_t)c->slots + 1) * sizeof(Slot)), c->slots, c};
     for (uint32_t i = 0; i < w.count; ++i)
         w.slots[i].same = i;
     return w;
 }
 static Known another_way(Lowering *l, const Known *w) {
-    Known copy = {pl_raw(&l->p->scratch, ((size_t)w->count + 1) * sizeof(Slot)), w->count};
+    Known copy = {pl_raw(&l->p->scratch, ((size_t)w->count + 1) * sizeof(Slot)), w->count, w->scope};
     memcpy(copy.slots, w->slots, w->count * sizeof(Slot));
     return copy;
 }
@@ -577,7 +581,7 @@ static Pred *meaning(Pl *p, const Pred *entry, bool argument) {
  * would still reach it. Recheck even a cached run on each entry. */
 static bool original_test(Pl *p, const Pred *entry) {
     Pred *actual = pl_sought_procedure(p, (Pred *)entry, false);
-    return !pl_settles(actual) && !actual->wrapping;
+    return !entry->local_name && !pl_settles(actual) && !actual->wrapping;
 }
 
 static bool uses_test(Lowering *l, const Code *code) {
@@ -592,9 +596,102 @@ static bool uses_test(Lowering *l, const Code *code) {
     return true;
 }
 
+/* A compiled probe must never install a link for a branch it might
+ * not reach. Let the first direct use run in the ordinary search.
+ * The dependency above notices the resulting change on the next call. */
+static bool linked_test(Lowering *l, const Code *code) {
+    return uses_test(l, code) && (code->declaration->protected ||
+        code->declaration->system_link || code->supply.called);
+}
+
+/* Each column denotes a disjoint class of nonvariable inputs. Split
+ * the compound column only when a proper-list test distinguishes it.
+ * A zero entry means that ordinary search must see the call. */
+enum { PROPER_LIST = PL_NULLARY + 1, INPUT_CLASSES = PROPER_LIST + 1 };
+typedef struct {
+    Name answer[INPUT_CLASSES];
+    Pred *list_test;
+    unsigned reads_list;
+} TagAnswers;
+
+static unsigned input_classes(uint16_t accepted) {
+    return accepted | ((accepted & (1u << PL_NULLARY)) ? 1u << PROPER_LIST : 0u);
+}
+
+static bool class_test(Lowering *l, const Code *test, const Term *input, unsigned *accepted,
+                       bool *structural) {
+    if (test->op != CALL)
+        return false;
+    Term *call = pl_plain_goal(test);
+    if (pl_arity(call) != 1 || raw_arg(call, 0) != input)
+        return false;
+    if (test->supply.kind == PL_SUPPLY_TEST) {
+        *accepted = input_classes(test->supply.accepted);
+        return true;
+    }
+    if (!pl_swi(l->p) || test->supply.kind != PL_SUPPLY_PROCEDURE || test->supply.called ||
+        (!has(call, "string", 1) && !has(call, "is_list", 1)) || !uses_test(l, test))
+        return false;
+    *structural = true;
+    *accepted = has(call, "string", 1) ? 1u << PL_TEXT_STRING
+                                       : (1u << PL_NIL) | (1u << PROPER_LIST);
+    return true;
+}
+
+/* Earlier clauses have priority even if their body cannot be compiled.
+ * For an opaque suffix only the inputs excluded by its pure prefix can
+ * fall through to a later answer. A rigid head can also exclude a class
+ * but matching that particular literal still belongs to the search. */
+static bool class_answers(Lowering *l, const Pred *pred, uint32_t results, TagAnswers *table) {
+    if (pred->dynamic || pred->arity != 2 || pred->all.count < 2 ||
+        (results != pl_column(0) && results != pl_column(1)))
+        return false;
+    unsigned source = results == pl_column(1) ? 0 : 1;
+    unsigned left = ((1u << INPUT_CLASSES) - 1u) & ~(1u << VARIABLE);
+    bool structural = false, found = false;
+    for (const Link *link = pred->all.first; link && left; link = link->next) {
+        const Clause *c = link->clause;
+        if (c->neck || c->context || !pl_present(l->p, c))
+            return false;
+        Term *in = raw_arg(c->head, source), *out = raw_arg(c->head, 1 - source);
+        if (!is_atom(out) || pl_is_nil(l->p, out))
+            return false;
+        if (pl_tag(in) != VARIABLE) {
+            if (!is_atom(in))
+                return false;
+            left &= ~(1u << FUNCTOR);
+            continue;
+        }
+        unsigned possible = left;
+        const Code *part = c->code;
+        while (part->op == BOTH && possible) {
+            unsigned accepted;
+            if (!class_test(l, part->left, in, &accepted, &structural))
+                break;
+            if (has(part->left->term, "is_list", 1)) {
+                Pred *entry = part->left->declaration;
+                if (table->list_test && table->list_test != entry)
+                    return false;
+                table->list_test = entry;
+                table->reads_list |= possible;
+            }
+            possible &= accepted;
+            part = part->right;
+        }
+        if (part->op == CUT && possible) {
+            for (unsigned i = 0; i < INPUT_CLASSES; ++i)
+                if (possible & (1u << i))
+                    table->answer[i] = pl_name(out);
+            found = true;
+        }
+        left &= ~possible;
+    }
+    return structural && found;
+}
+
 /* These tests depend on their current definitions. A pending variable
  * in a private slot cannot have an attribute. For a character class the
- * ground code selects at most one answer. A non-integer, a non-ASCII
+ * ground code selects at most one answer. A non-integer, an invalid
  * code or a class not known here goes to ordinary search, including
  * any error, enumeration or relation between two characters. */
 static bool builtin_test(Lowering *l, Known *w, const Code *code, Label *no) {
@@ -607,7 +704,7 @@ static bool builtin_test(Lowering *l, Known *w, const Code *code, Label *no) {
         if (pl_tag(arg) != VARIABLE)
             return false;
         Slot *s = variable_slot(w, arg);
-        if (s->known || s->lost || !uses_test(l, code))
+        if (s->known || s->lost || !linked_test(l, code))
             return false;
         jump(l, no);
         return true;
@@ -618,17 +715,33 @@ static bool builtin_test(Lowering *l, Known *w, const Code *code, Label *no) {
     Slot *s = variable_slot(w, raw_arg(t, 0));
     if (!s->known || s->lost || (s->value.literal && s->value.literal_type != PPN_TYPE_INT))
         return false;
-    PlCodeInterval intervals[12];
-    size_t count = pl_ascii_intervals(pl_name(raw_arg(t, 1)), intervals,
-                                      sizeof(intervals) / sizeof(*intervals));
-    if (count == SIZE_MAX || !uses_test(l, code))
+    const UnicodeV1Set *set = pl_character_set(pl_name(raw_arg(t, 1)));
+    if (!set || !linked_test(l, code))
         return false;
+    /* A large class uses its ASCII projection in the register code.
+     * The scanner can use the whole set through its transition index. */
+    enum { SHORT_CLASS = 12 };
+    size_t count = set->len;
+    uint32_t end = 0x10ffff;
+    if (count > SHORT_CLASS) {
+        end = 127;
+        count = 0;
+        while (count < set->len && set->items[count].low <= end)
+            if (++count > SHORT_CLASS)
+                return false;
+    }
     Label accept = {0}, outside = {0};
     test(l, PPN_GE, s->value, whole(0), &outside);
-    test(l, PPN_LE, s->value, whole(127), &outside);
+    test(l, PPN_LE, s->value, whole(end), &outside);
+    if (end > 127) {
+        Label scalar = {0};
+        test(l, PPN_GE, s->value, whole(0xd800), &scalar);
+        test(l, PPN_GT, s->value, whole(0xdfff), &outside);
+        place(l, &scalar);
+    }
     for (size_t i = 0; i < count; ++i) {
-        test(l, PPN_GE, s->value, whole(intervals[i].low), no);
-        test(l, PPN_GT, s->value, whole(intervals[i].high), &accept);
+        test(l, PPN_GE, s->value, whole(set->items[i].low), no);
+        test(l, PPN_GT, s->value, whole(set->items[i].high), &accept);
     }
     jump(l, no);
     place(l, &outside);
@@ -1105,6 +1218,60 @@ static bool result_tail(Lowering *l, Known *w, Code *first, Code *rest, Label *n
     return true;
 }
 
+/* Count occurrences, including repeated uses of a shared subtree. A
+ * body outside the inspection allowance keeps its original equations. */
+static bool twice_in_body(const Term *body, uint32_t id) {
+    const Term *pending[MOST_PARTS];
+    unsigned n = 1, left = MOST_PARTS, uses = 0;
+    pending[0] = body;
+    while (n && left) {
+        const Term *t = pending[--n];
+        --left;
+        if (pl_tag(t) == VARIABLE) {
+            if (pl_variable_id(t) == id && ++uses > 2)
+                return false;
+        } else {
+            if (pl_arity(t) > left - n)
+                return false;
+            for (unsigned i = 0; i < pl_arity(t); ++i)
+                pending[n++] = raw_arg(t, i);
+        }
+    }
+    return !n && uses == 2;
+}
+
+/* For a private T, (T = A, T = B) imposes just A = B. The two
+ * occurrences must be the whole use of T, including inside A and B.
+ * The ordinary unifier still decides any open equation that the
+ * compiler cannot solve. */
+static bool private_equations(Lowering *l, Known *w, const Code *first, const Code *second, Label *no) {
+    if (first->op != UNIFY || second->op != UNIFY)
+        return false;
+    for (unsigned i = 0; i < 2; ++i) {
+        Term *t = raw_arg(first->term, i), *a = raw_arg(first->term, 1 - i);
+        if (pl_tag(t) != VARIABLE || !compound(a))
+            continue;
+        uint32_t id = pl_variable_id(t);
+        if (id < w->scope->head_slots || id >= w->count || w->slots[id].known ||
+            w->slots[id].lost || w->slots[id].same != id)
+            return false;
+        for (unsigned j = 0; j < 2; ++j) {
+            Term *other = raw_arg(second->term, j), *b = raw_arg(second->term, 1 - j);
+            if (pl_tag(other) != VARIABLE || pl_variable_id(other) != id || !compound(b))
+                continue;
+            if (assignable(l, a) || assignable(l, b) ||
+                !twice_in_body(w->scope->code->term, id))
+                return false;
+            unsigned parts = MOST_PARTS;
+            l->ground_inputs = true;
+            l->private_equations = true;
+            unite(l, w, a, b, no, &parts);
+            return true;
+        }
+    }
+    return false;
+}
+
 /* A conjunction. Its last goal has the PLACE of the whole. */
 static void goals(Lowering *l, Known *w, Code *code, Label *no, Place at) {
     while (!l->dead && !l->failed) {
@@ -1119,6 +1286,15 @@ static void goals(Lowering *l, Known *w, Code *code, Label *no, Place at) {
             result_tail(l, w, code->left, rest, no, at))
             return;
         const Code *next = rest->op == BOTH ? rest->left : rest;
+        if (private_equations(l, w, code->left, next, no)) {
+            if (rest->op != BOTH) {
+                if (at.last)
+                    answer(l, w);
+                return;
+            }
+            code = rest->right;
+            continue;
+        }
         goal(l, w, code->left, no,
              (Place){.first = next->op == CUT, .inner = at.inner, .branch = at.branch,
                      .seen = at.seen && !commits(rest)});
@@ -1133,11 +1309,22 @@ static void head(Lowering *l, Known *w, const Clause *c, Label *no) {
         if (!(l->now->results & pl_column(i)))
             match(l, w, in(k++), raw_arg(c->head, i), no);
 }
-/* No call fits the heads of both. */
+/* A short dynamic scan depends on the actual first input. A compiled
+ * choice can rely only on the common part of its possible scans. */
+static uint32_t postponed(const Lowering *l, Pred *pred) {
+    if (pl_short_dynamic_scan(l->p, pred) && !(l->now->results & 1u))
+        return (uint32_t)pred->rigid_columns & ~1u;
+    return pl_postponed_columns(l->p, pred);
+}
+/* Use only arguments which can exclude the rival before a visible
+ * retry. A later equation still belongs to the actual head match. */
 static bool apart(const Lowering *l, const Clause *a, const Clause *b) {
+    uint32_t skip = l->now->results;
+    if (l->now->seen)
+        skip |= postponed(l, a->owner);
     for (uint32_t i = 0; i < a->owner->arity; ++i) {
         const Term *x = raw_arg(a->head, i), *y = raw_arg(b->head, i);
-        if (l->now->results & pl_column(i) || pl_tag(x) == VARIABLE || pl_tag(y) == VARIABLE)
+        if (skip & pl_column(i) || pl_tag(x) == VARIABLE || pl_tag(y) == VARIABLE)
             continue;
         if (pl_tag(x) != pl_tag(y) || pl_arity(x) != pl_arity(y) ||
             (pl_tag(x) == FUNCTOR && strcmp(pl_name(x), pl_name(y))) ||
@@ -1267,14 +1454,31 @@ static void no_clause_fits(Lowering *l, Known *w, const Code *code, Label *no, u
     jump(l, no);
     place(l, &fits);
 }
-/* None of the clauses after C fits the call too. The search keeps those as alternatives
- * that fail only in a goal, since its look goes no further than the heads and a type test
- * that comes first. */
+/* A rival excluded by the head leaves no retry. In SWI even the
+ * first protected type test belongs to the body for this purpose. */
 static void refute(Lowering *l, const Clause *c, const Link *link) {
     l->refutes = true;
     bool seen = l->now->seen, again;
     while (!l->dead && !l->failed && (link = later(l, c, link))) {
         const Clause *rival = link->clause;
+        /* An observable match can leave a retry before a secondary
+         * equation is tried. Let the ordered cursor make that choice. */
+        if (seen && rival->forms && (rival->forms & postponed(l, rival->owner))) {
+            decline(l);
+            return;
+        }
+        /* A body key participates in the ordinary cursor's lookahead
+         * before a choice is exposed. Disjoint keys suffice. Otherwise
+         * let the cursor decide, including its limit on nested tests. */
+        if (seen && rival->body_key && !(l->now->results & pl_column(0))) {
+            uint32_t known = c->body_key ? pl_first_key(c) : pl_edit_key(c, 1);
+            if (!known || known == pl_first_key(rival)) {
+                decline(l);
+                return;
+            }
+            link = link->next;
+            continue;
+        }
         Label no = {0}, fails = {0};
         Known w = variables(l, rival);
         head(l, &w, rival, &no);
@@ -1285,7 +1489,7 @@ static void refute(Lowering *l, const Clause *c, const Link *link) {
             Code *first = code->op == BOTH ? code->left : code;
             if (seen && first->op == BOTH)
                 decline(l);
-            goal(l, &w, first, &no, (Place){0});
+            goal(l, &w, first, seen && pl_swi(l->p) ? &fails : &no, (Place){0});
             code = code->op == BOTH ? code->right : NULL;
         }
         first_goals(l, &w, code, &fails, CALLS);
@@ -1514,9 +1718,14 @@ typedef struct {
 struct PlFunction {
     struct PlFunction *next, *later; /* of the predicate, and of all */
     PpnImage *image;
+    PlGrammarIndex repeat;
+    PlGrammarWord *word;
+    TagAnswers *classes;
+    uint64_t postpone; /* calls before attempting another private group */
     uint32_t results, inputs;
     uint32_t wide; /* these inputs are not always integers */
-    bool seen, copies, returns, extends, dynamic, scoped, ground_inputs, refutes, last_mark, diagnose;
+    bool seen, copies, returns, extends, captures, dynamic, scoped;
+    bool ground_inputs, refutes, last_mark, diagnose;
     uint64_t base, owner;
     int64_t saved; /* so many turns has it made in runs that worked out, less those of others */
     uint64_t definitions;
@@ -1530,6 +1739,9 @@ static void forget(Pl *p, struct PlFunction *f) {
     while (*at != f)
         at = &(*at)->later;
     *at = f->later;
+    pl_free_grammar_index(&f->repeat);
+    pl_free_grammar_word(f->word);
+    free(f->classes);
     ppn_free(f->image);
     free(f);
 }
@@ -1543,6 +1755,53 @@ void pl_free_functions(Pl *p) {
 static uint64_t read_base(const Pl *p) {
     return p->journal.depth ? p->journal.base : UINT64_MAX;
 }
+/* Admission borrows the compiled call's actual dependencies. Changes
+ * to them invalidate the scanner and the compiled equations together. */
+static const Pred *grammar_read(void *context, const Code *call, bool primitive) {
+    const struct PlFunction *f = context;
+    if (!pl_names_procedure(call) || call->supply.called || !call->declaration)
+        return NULL;
+    for (size_t i = 1; i < f->count; ++i) {
+        Meaning name = f->reads[i].name;
+        if (name.entry == call->declaration && name.primitive == primitive && !name.argument)
+            return primitive ? (name.entry->protected || name.entry->system_link ? name.entry : NULL)
+                             : name.meant;
+    }
+    return NULL;
+}
+/* A fused word can cover calls outside the register language. Record
+ * their meanings with the same invalidation rules as those equations. */
+static const Pred *word_read(void *context, const Code *call, bool primitive) {
+    Lowering *l = context;
+    if (call->op != CALL || !pl_names_procedure(call) || call->supply.called ||
+        !call->declaration)
+        return NULL;
+    if (primitive)
+        return call->declaration->builtin && linked_test(l, call) ? call->declaration : NULL;
+    return procedure(l, call);
+}
+static PlGrammarWord *prepare_word(Lowering *l, const Pred *pred, uint32_t results) {
+    if (l->failed || !pl_swi(l->p) || pred->arity < 3)
+        return NULL;
+    uint32_t previous = l->name_count;
+    PlGrammarWord *word = pl_grammar_word(l->p, pred, results, word_read, l);
+    if (!word || l->failed) {
+        pl_free_grammar_word(word);
+        /* A failed plan can become usable as soon as its first
+         * unlinked primitive has actually been called. Keep that
+         * dependency even if the ordinary equations stop earlier. */
+        uint32_t kept = previous;
+        for (uint32_t i = previous; i < l->name_count; ++i) {
+            Meaning m = l->names[i];
+            if (m.primitive && !m.entry->protected && !m.entry->system_link)
+                l->names[kept++] = m;
+        }
+        l->name_count = kept;
+        l->failed = false;
+        return NULL;
+    }
+    return word;
+}
 static bool current(Pl *p, struct PlFunction *f) {
     if (f->dynamic && (f->base != read_base(p) ||
                        ((f->scoped || p->journal.depth) && f->owner != p->owned.scope)))
@@ -1553,7 +1812,7 @@ static bool current(Pl *p, struct PlFunction *f) {
     for (size_t i = 0; i < f->count; ++i) {
         const Read *r = &f->reads[i];
         if (r->name.primitive) {
-            if (!original_test(p, r->name.entry))
+            if (!original_test(p, r->name.entry) || r->revision != r->name.entry->system_link)
                 return false;
             continue;
         }
@@ -1582,7 +1841,9 @@ typedef struct {
     Walk walks[WALKS];
     uint64_t ahead; /* of all walks together */
     unsigned next;
-    bool ground_inputs;
+    bool ground_inputs, captures;
+    CettaMamBlockBuilder prefix;
+    ArenaMark before;
 } Loans;
 /* The number of a loan is where its term is, so whoever drops the one drops the other. */
 static Atom *lent(const PpnHeap *heap, uint64_t word) {
@@ -1656,7 +1917,46 @@ static bool open_loan(void *loans, PpnHeap *heap, uint64_t number, uint64_t *out
     else
         i = l->next++ % WALKS;
     most = most > l->ahead ? most - l->ahead : 0;
+    /* A large borrowed suffix would go straight back on the heap
+     * that just gave up a prefix. Open at most one block ahead. */
+    if (l->captures && most >= CETTA_MAM_BLOCK_WORDS)
+        most = CETTA_MAM_BLOCK_WORDS - 1;
     return open_term(l, heap, a, &l->walks[i], more < most ? more : most, out);
+}
+
+/* EXTEND links fresh result constructors through one private field.
+ * Keep a span only if that field is the tail of a plain scalar list.
+ * A constructor in the head, an open input or a different hole keeps
+ * the ordinary heap path. Validate the entire span before appending. */
+static bool capture_prefix(void *context, const PpnHeap *heap, uint64_t first, size_t field) {
+    Loans *l = context;
+    Pl *p = l->p;
+    const uint64_t cell = ppn_word_from_symbol(p->lists.cell);
+    const size_t limit = p->stack_limit < PL_STACK_LIMIT ? p->stack_limit : PL_STACK_LIMIT;
+    const size_t cells = limit / (sizeof(Atom) + 3u * sizeof(Atom *));
+    size_t n = 0;
+    for (uint64_t at = first;;) {
+        uint32_t len;
+        const uint64_t *parts;
+        if (!ppn_heap_read(heap, at, &len, &parts) || len != 3 || parts[0] != cell ||
+            !(ppn_word_is_int(parts[1]) ||
+              (ppn_word_is_symbol(parts[1]) && ppn_word_symbol(parts[1]) < EMPTY_LIST)))
+            return false;
+        if (++n > heap->len / 4u || n > cells || l->prefix.length > cells - n)
+            return false;
+        if (parts + 2 == heap->words + field)
+            break;
+        at = parts[2];
+    }
+    if (!l->prefix.length)
+        l->before = arena_mark(&p->scratch);
+    for (uint64_t at = first; n; --n) {
+        const uint64_t *parts = heap->words + at / 8u + 1u;
+        if (!cetta_mam_block_append(&l->prefix, cetta_term_block_alloc, &p->scratch, parts[1]))
+            pl_exhausted();
+        at = parts[2];
+    }
+    return true;
 }
 
 /* Whether a clause only goes down a structure and gives it back with something in its place,
@@ -1703,14 +2003,44 @@ static struct PlFunction *compiled(Pl *p, Pred *pred, uint32_t results, bool see
      * result together so that no private tail variable escapes. */
     v->piece_bytes = pl_assigns(p) ? 0 : MOST_BUILT / 8;
     v->most_bytes = p->stack_limit < PL_STACK_LIMIT ? p->stack_limit : PL_STACK_LIMIT;
-    lower(&l);
+    /* A word plan has a single head at every helper and a cut after
+     * the only admitted prefix operation. A successful read therefore
+     * leaves no retry, even when a cleanup can observe choices. */
+    PlGrammarWord *word = pred->all.count == 1 ? prepare_word(&l, pred, results) : NULL;
+
+    TagAnswers classes = {0};
+    uint32_t names = l.name_count;
+    bool classify = !word && class_answers(&l, pred, results, &classes);
+    if (!word && !classify) {
+        l.name_count = names;
+        lower(&l);
+    }
     v->piece_results = l.extends ? (uint32_t)__builtin_popcount(results) : 0;
+    if (l.returns && v->piece_results == 1 && !v->piece_bytes)
+        v->capture_prefix = capture_prefix;
     char why[256] = "too large";
-    bool useful = !l.failed && known_exit(&l) && (!seen || all_in_view(p, pred));
+    bool useful = !word && !classify && !l.failed && known_exit(&l) && (!seen || all_in_view(p, pred));
+    /* A final clause is entered only after the compiled equations have
+     * proved all earlier alternatives inapplicable on this call. */
+    if (useful && l.last_mark)
+        word = prepare_word(&l, pred, results);
     PpnImage *image = useful ? ppn_compile(v, why, sizeof(why)) : NULL;
+    if (useful && !image && word) {
+        pl_free_grammar_word(word);
+        word = NULL;
+    }
     p->run.lent += useful ? COMPILATION : COMPILATION / SHARE;
     bool diagnose = ppn_debug_enabled();
-    if (diagnose)
+    if (diagnose && image && l.private_equations)
+        fprintf(stderr, "prolog: %s/%u private equations\n", pred->name, pred->arity);
+    if (diagnose && pl_grammar_nested(word))
+        fprintf(stderr, "prolog: %s/%u delimited grammar\n", pred->name, pred->arity);
+    if (diagnose && classify)
+        fprintf(stderr, "prolog: %s/%u class answers\n", pred->name, pred->arity);
+    else if (diagnose && word)
+        fprintf(stderr, "prolog: %s/%u fused %sword\n", pred->name, pred->arity,
+                image ? "final " : "");
+    else if (diagnose)
         fprintf(stderr, "prolog: %s/%u %s%s\n", pred->name, pred->arity,
                 image ? "compiled" : "not compiled: ", image ? "" : l.failed || useful ? why : "no exit");
     /* The predicate itself, whatever its name means elsewhere, and the goals' names. */
@@ -1718,19 +2048,31 @@ static struct PlFunction *compiled(Pl *p, Pred *pred, uint32_t results, bool see
     struct PlFunction *f = malloc(sizeof(*f) + count * sizeof(*f->reads));
     if (!f) {
         ppn_free(image);
+        pl_free_grammar_word(word);
         pl_exhausted();
     }
     *f = (struct PlFunction){.next = pred->functions, .later = p->compiled_calls, .image = image,
+                             .word = word,
                              .results = results, .inputs = inputs, .wide = wide, .seen = seen,
                              .copies = copies(p, pred, results), .returns = l.returns, .extends = l.extends,
+                             .captures = v->capture_prefix != NULL,
                              .ground_inputs = l.ground_inputs, .refutes = l.refutes,
                              .last_mark = l.last_mark, .diagnose = diagnose,
                              .definitions = p->definitions, .assigned = pl_assigned_by_now(p),
                              .count = count};
+    if (classify) {
+        f->classes = malloc(sizeof(*f->classes));
+        if (!f->classes) {
+            free(f);
+            pl_exhausted();
+        }
+        *f->classes = classes;
+    }
     for (size_t i = 0; i < count; ++i) {
         Meaning name = i ? l.names[i - 1] : (Meaning){.meant = pred};
         const Pred *meant = name.meant;
-        f->reads[i] = (Read){name, meant ? meant->revision : 0};
+        f->reads[i] = (Read){name, name.primitive ? name.entry->system_link
+                                                  : meant ? meant->revision : 0};
         if (meant && meant->dynamic) {
             f->dynamic = true;
             f->scoped |= (meant->marks & PL_THREAD_LOCAL) != 0;
@@ -1740,6 +2082,9 @@ static struct PlFunction *compiled(Pl *p, Pred *pred, uint32_t results, bool see
         f->owner = p->owned.scope;
         f->base = read_base(p);
     }
+    if (image && !f->dynamic && results == pl_column(1) &&
+        pl_grammar_repeat(p, pred, grammar_read, f, &f->repeat) && diagnose)
+        fprintf(stderr, "prolog: %s/%u regular grammar\n", pred->name, pred->arity);
     pred->functions = p->compiled_calls = f;
     arena_reset(&p->scratch, before);
     return f;
@@ -1867,6 +2212,120 @@ bool pl_known_ground(Pl *p, Atom *a, unsigned *left) {
     return true;
 }
 
+/* Every non-opening position, including the closing delimiter, must
+ * reach the final clause in the existing pure decision program. The
+ * carried arguments have their original values. No search bindings or
+ * effects are installed by a probe. */
+typedef struct {
+    Pl *p;
+    const struct PlFunction *f;
+    Atom *const *given;
+    unsigned inputs;
+    uint64_t turns;
+} Probe;
+
+static bool reaches_word(void *context, Atom *position) {
+    Probe *test = context;
+    const struct PlFunction *f = test->f;
+    PpnImage *image = f->image;
+    Loans loans = {.p = test->p, .image = image, .ground_inputs = true};
+    PpnHeap *heap = ppn_begin(image);
+    if (f->returns)
+        ppn_limit(image, MOST_BUILT, MOST_BUILT);
+    uint64_t words[PPN_MAX_ARITY], word;
+    PpnType type;
+    bool ok = true;
+    for (unsigned i = 0; i < test->inputs && ok; ++i) {
+        Atom *arg = i + 1 == test->inputs ? position : test->given[i];
+        if (ppn_argument_type(image, i) == PPN_TYPE_INT) {
+            ok = atom_is_plain_integer(arg);
+            if (ok)
+                words[i] = (uint64_t)arg->ground.ival;
+        } else
+            ok = word_of(&loans, heap, arg, &words[i]);
+    }
+    if (ok) {
+        PpnRunResult how = ppn_run(image, words, test->inputs, interrupted, &loans, &word, &type);
+        test->turns += ppn_turns(image);
+        ok = how == PPN_RUN_DECLINED && ppn_turns(image) && ppn_marked(image, FINAL_CLAUSE);
+    }
+    ppn_rest(image);
+    return ok;
+}
+
+static int read_group(Pl *p, Pred *pred, struct PlFunction *f, Atom *const *given,
+                      unsigned inputs, Atom *const *open, unsigned outputs) {
+    if (f->postpone) {
+        --f->postpone;
+        return -1;
+    }
+    Probe test = {.p = p, .f = f, .given = given, .inputs = inputs};
+    Atom *values[PPN_MAX_ARITY];
+    size_t work = 0, entered = 0;
+    if (!pl_read_grammar_group(p, f->word, given, inputs, values, reaches_word, &test,
+                               &work, &entered)) {
+        /* Do not inspect a long rejected prefix again at each inner
+         * call. The normal equations can still decide individual words. */
+        f->postpone = entered;
+        return -1;
+    }
+    if (f->diagnose)
+        fprintf(stderr, "prolog: %s/%u read group\n", pred->name, pred->arity);
+    p->run.steps += work + test.turns;
+    f->saved += (int64_t)test.turns;
+    pred->refusals = 0;
+    for (unsigned i = 0; i < outputs; ++i)
+        if (!meet(p, open[i], values[i]))
+            return 0;
+    return 1;
+}
+
+static int read_word(Pl *p, const Pred *pred, const struct PlFunction *f,
+                     Atom *const *given, unsigned inputs, Atom *const *open, unsigned outputs) {
+    Atom *values[PPN_MAX_ARITY];
+    size_t consumed = 0;
+    int read = pl_read_grammar_word(p, f->word, given, inputs, values, outputs, &consumed);
+    if (read < 0)
+        return f->image ? PL_TRY_LAST : -1;
+    if (f->diagnose)
+        fprintf(stderr, "prolog: %s/%u word %s\n", pred->name, pred->arity, read ? "read" : "empty");
+    p->run.steps += consumed;
+    if (!read)
+        return 0;
+    for (unsigned i = 0; i < outputs; ++i)
+        if (!meet(p, open[i], values[i]))
+            return 0;
+    return 1;
+}
+
+/* Only the fresh, unwatched output is written. Testing a head tag
+ * never binds an input field. An open spine could contain the output
+ * itself, so leave it to the clause that binds the head first. */
+static int class_answer(Pl *p, Pred *pred, const struct PlFunction *f, Atom *input, Atom *out) {
+    if (atom_is_rational_value(input))
+        return -1;
+    unsigned tag = pl_constructor_category(p->run.scan, input);
+    const TagAnswers *table = f->classes;
+    if (tag == PL_NULLARY && table->answer[PL_NULLARY] != table->answer[PROPER_LIST]) {
+        PlListWalk walk = pl_walk_list(input);
+        PlListPart end = pl_list_end(p, &walk);
+        if (end == PL_LIST_OPEN)
+            return -1;
+        if (end == PL_LIST_END)
+            tag = PROPER_LIST;
+    }
+    Name answer = table->answer[tag];
+    if (!answer)
+        return -1;
+    if (table->reads_list & (1u << tag))
+        table->list_test->system_link = true;
+    if (f->diagnose)
+        fprintf(stderr, "prolog: %s/%u chose class\n", pred->name, pred->arity);
+    pred->refusals = 0;
+    ++p->run.steps;
+    return meet(p, out, pl_symbol_atom(p, answer));
+}
+
 /* A finished call returns 1 for success or 0 for failure. PL_TRY_LAST
  * resumes at the entry's final clause. On -1 the search runs the
  * remaining self-call, or the original if nothing was built. */
@@ -1896,7 +2355,8 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
     /* A delayed argument excludes this occurrence only. It says
      * nothing about the next call, which may have a closed input
      * again. No compiled work was attempted to charge against it. */
-    if (seen && pl_can_wake(p, args, arity))
+    bool delayed = seen && pl_can_wake(p, args, arity);
+    if (delayed && !(arity == 2 && outputs == 1 && inputs == 1))
         return -1;
     struct PlFunction **at = &pred->functions;
     while (*at && ((*at)->results != results || (*at)->seen != seen))
@@ -1931,8 +2391,35 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
         pred->warmth = 0;
         f = compiled(p, pred, results, seen, given, inputs, wide);
     }
+    if (f->classes)
+        return class_answer(p, pred, f, given[0], open[0]);
+    if (delayed)
+        return -1;
+    if (f->word && !f->image) {
+        pred->refusals = 0;
+        return read_word(p, pred, f, given, inputs, open, outputs);
+    }
+
     if (!f->image || (f->saved <= 0 && !can_afford(p)))
         return refused(pred);
+    if (pl_grammar_nested(f->word) && (seen || !pl_can_wake(p, args, arity))) {
+        int group = read_group(p, pred, f, given, inputs, open, outputs);
+        if (group >= 0)
+            return group;
+    }
+    if (f->repeat.ascii.targets) {
+        size_t consumed = 0;
+        Atom *suffix = pl_grammar_suffix(p, &f->repeat, given[0], &consumed);
+        if (suffix) {
+            if (f->diagnose)
+                fprintf(stderr, "prolog: %s/%u scanned %zu code%s\n",
+                        pred->name, arity, consumed, consumed == 1 ? "" : "s");
+            p->run.steps += consumed;
+            f->saved += (int64_t)consumed + 1;
+            pred->refusals = 0;
+            return meet(p, open[0], suffix);
+        }
+    }
     /* A possible write to an unknown shape requires a closed result
      * throughout. An input containing an output can also form a cycle. */
     bool ground = f->ground_inputs ||
@@ -1949,7 +2436,7 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
                 return refused(pred);
         }
     }
-    Loans loans = {.p = p, .image = f->image, .ground_inputs = ground};
+    Loans loans = {.p = p, .image = f->image, .ground_inputs = ground, .captures = f->captures};
     uint64_t words[PPN_MAX_ARITY], word = 0;
     PpnType type = PPN_TYPE_UNKNOWN;
     PpnHeap *heap = ppn_begin(f->image);
@@ -2034,6 +2521,24 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
     }
     bool marked = f->seen && ppn_marked(f->image, VISIBLE_CHOICE);
     ppn_rest(f->image);
+    if (loans.prefix.length) {
+        /* Nothing has been published. Only a final answer supplies
+         * the tail, including an original borrowed suffix. */
+        assert(outputs == 1 && !more && !last);
+        if (f->diagnose)
+            fprintf(stderr, "prolog: %s/%u %s private prefix\n", pred->name, arity,
+                    how == PPN_RUN_ANSWER ? "delivered" : "discarded");
+        if (how == PPN_RUN_ANSWER) {
+            CettaMamPlace first = cetta_mam_block_finish(&loans.prefix, (CettaMamPlace){0});
+            size_t before = p->run.scan->terms.live_bytes;
+            values[0] = cetta_term_blocks_list(&p->run.scan->terms, &p->scratch, p->lists,
+                                               first, values[0]);
+            if (!values[0])
+                pl_exhausted();
+            pl_list_delivered(p, before, 0);
+        }
+        arena_reset(&p->scratch, loans.before);
+    }
     int64_t turns = (int64_t)ppn_turns(f->image);
     if (!last && how != PPN_RUN_ANSWER && how != PPN_RUN_EMPTY) {
         f->saved -= turns;
@@ -2050,7 +2555,7 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
         fprintf(stderr, "prolog: %s/%u %s\n", pred->name, arity,
                 last ? "resume last clause" : "proved failure");
     if (last)
-        return PL_TRY_LAST;
+        return f->word ? read_word(p, pred, f, given, inputs, open, outputs) : PL_TRY_LAST;
     if (how == PPN_RUN_EMPTY)
         return 0;
     if (marked)

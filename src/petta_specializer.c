@@ -256,6 +256,7 @@ struct PettaSpecializerSemanticCache {
     uint64_t program_epoch;
     const SymbolTable *symbols;
     uint64_t symbol_table_instance;
+    unsigned admitted_forms;
     bool mixed_index;
     /* Invalidation stamps the cache rather than clearing it: a slot is live
      * only when its generation equals the cache generation, so a key change
@@ -1037,7 +1038,9 @@ petta_semantic_cache_prepare(
     uint64_t program_epoch = space_global_program_epoch();
     uint64_t symbol_table_instance =
         symbol_table_instance_id(g_symbols);
+    unsigned forms = eval_admitted_rule_forms();
     if (g_petta_semantic_cache.space != space ||
+        g_petta_semantic_cache.admitted_forms != forms ||
         g_petta_semantic_cache.space_instance != space_instance ||
         g_petta_semantic_cache.program_epoch != program_epoch ||
         g_petta_semantic_cache.symbols != g_symbols ||
@@ -1045,6 +1048,7 @@ petta_semantic_cache_prepare(
             symbol_table_instance) {
         g_petta_semantic_cache.generation++;
         g_petta_semantic_cache.space = space;
+        g_petta_semantic_cache.admitted_forms = forms;
         g_petta_semantic_cache.space_instance = space_instance;
         g_petta_semantic_cache.program_epoch = program_epoch;
         g_petta_semantic_cache.symbols = g_symbols;
@@ -1061,7 +1065,7 @@ static uint8_t petta_symbol_classification_uncached(
     if (!space || !scratch || symbol == SYMBOL_ID_NONE)
         return 0u;
     uint8_t classification = 0u;
-    if (space_equations_may_match_known_head(space, symbol) ||
+    if (space_head_may_have_rules(space, symbol, eval_admitted_rule_forms()) ||
         is_grounded_op(symbol) ||
         petta_semantics_form(symbol) != PETTA_FORM_NONE) {
         return classification | PETTA_SYMBOL_CALLABLE;
@@ -1152,7 +1156,7 @@ static PeTTaNamedArity petta_specializer_named_arity(
         context->semantic_cache;
     if (!cache) {
         return petta_semantics_named_arity(
-            context->space, &context->scratch, head, supplied);
+            context->space, &context->scratch, head, supplied, eval_admitted_rule_forms());
     }
     SymbolId symbol = head->sym_id;
     uint32_t mixed = symbol ^ (symbol >> 8u) ^
@@ -1177,7 +1181,7 @@ static PeTTaNamedArity petta_specializer_named_arity(
         .symbol = symbol,
         .supplied = supplied,
         .arity = petta_semantics_named_arity(
-            context->space, &context->scratch, head, supplied),
+            context->space, &context->scratch, head, supplied, cache->admitted_forms),
         .used = true,
     };
     return slot->arity;

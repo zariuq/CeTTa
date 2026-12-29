@@ -32,6 +32,15 @@ int main(void) {
             }
             assert(cetta_gc_collection_budget(configured, live) ==
                 bounded((__uint128_t)live + nursery));
+            const size_t prior = configured;
+            for (unsigned flags = 0; flags < 4; ++flags) {
+                bool keep = flags & 1u, waiting = flags & 2u;
+                __uint128_t total = (__uint128_t)live * (waiting ? 3u : 2u);
+                if (prior <= live)
+                    total -= (__uint128_t)prior * ((unsigned)keep + (unsigned)waiting);
+                assert(cetta_gc_promotion_budget(live, prior, keep, waiting) == bounded(total));
+                checks++;
+            }
             for (size_t k = 0u; k < sizeof(values) / sizeof(*values); k++) {
                 size_t burst = values[k];
                 assert(cetta_gc_budget_add(live, burst) ==
@@ -46,6 +55,10 @@ int main(void) {
     assert(cetta_gc_nursery_budget(256u * seed, 128u * seed) == 128u * seed);
     assert(cetta_gc_collection_budget(seed, 4u * seed) == 5u * seed);
     assert(cetta_gc_budget_product(SIZE_MAX, 0u) == 0u);
+    assert(cetta_gc_keep_survivors(199, 100));
+    assert(!cetta_gc_keep_survivors(200, 100));
+    assert(cetta_gc_promotion_budget(160, 100, true, true) == 280);
+    assert(cetta_gc_promotion_budget(160, 100, false, true) == 380);
     printf("PASS: %zu nursery and saturation boundary checks\n", checks);
     return 0;
 }

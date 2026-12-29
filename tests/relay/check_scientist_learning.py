@@ -954,9 +954,9 @@ def verify_example(binary: Path, ctx: CounterContext) -> tuple[str, list[str], d
 def verify_four_syntaxes(binary: Path, source: Path, expected_lines: list[str], ctx: CounterContext) -> None:
     with tempfile.TemporaryDirectory() as work:
         wdir = Path(work)
-        for syn in ("pystyle", "spoken", "atoms"):
+        for syn in ("indent", "spoken", "atoms"):
             rendered = print_relay_syntax(binary, source, syn, cwd=wdir)
-            rt_file = wdir / f"roundtrip.{syn}"
+            rt_file = wdir / f"roundtrip.{syn}.metta"
             rt_file.write_text(rendered, encoding="utf-8")
             got = run_relay_file(binary, rt_file, cwd=wdir, syntax=syn)
             ctx.equal(got, expected_lines, f"{source.name} syntax round-trip {syn}")

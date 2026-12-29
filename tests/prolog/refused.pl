@@ -13,6 +13,7 @@
 :- use_module(library(clpfd)).
 :- use_module(library(quasi_quotations)).
 :- use_module(library(prolog_breakpoints)).
+:- use_module(library(dcg/basics), [blanks/2,string_without/4]).
 :- multifile user:prolog_trace_interception/4.
 :- discontiguous case/1.
 :- dynamic((fact/1, fact/2, kept/1, made/1, made/2, gone/1, m1:body/1, loaded/1, text_file/1, promised_file/1, heard/1)).
@@ -73,6 +74,16 @@ case(selective_copy) :-
     T = box(A), copy_term([X], pair(X,T), [Y], pair(Y,U)),
     X \== Y, same_term(T,U), U = box(B), A == B.
 case(called_shared) :- doubled(60, f(_), T), T = h(A, B), same_term(A, B).
+% An allocation can fail while planning, while saving a position or
+% while building the result. A second call must see the whole input.
+read_name(A) --> string_without(" ⟨⟩",Cs), {Cs \= [], atom_codes(A,Cs)}.
+read_group(A) --> blanks, "⟨", blanks, read_children(A), blanks, "⟩", blanks, !.
+read_group(A) --> blanks, read_name(A), blanks.
+read_children([X|Xs]) --> read_group(X), blanks, read_children(Xs).
+read_children([]) --> [].
+case(called_grammar) :-
+    string_codes("⟨λ ⟨one two⟩ ⟨⟩ ∀⟩!",Codes),
+    phrase(read_group(A), Codes, R), A == ['λ',[one,two],[],'∀'], R == [33].
 case(undo) :-
     retractall(kept(_)),
     ( undo(assertz(kept(first))), undo(assertz(kept(pair(X,X)))), X = late, fail
@@ -119,6 +130,21 @@ case(written) :- format(string(S), "~w ~q ~a ~d ~2f ~e~t~30|~s", [f(X,Y,X), 'A b
 case(lists) :- length(L, 20), items(20, M), L = M, msort(M, K), sort(0, @>=, K, [20|_]), length(K, 20).
 case(taken_apart) :- items(20, L), T =.. [f|L], functor(T, f, 20), T =.. [_|M], M == L.
 case(copied) :- shared(30, X, T), copy_term(T-X, U-Y), Y = 1, term_variables(U, []), T \== U.
+case(variable_read) :-
+    shared(30,X,T), X = pair(A,B), length(S,28),
+    term_variables(view(T,B,S,T),[First,Second|Rest]),
+    First == A, Second == B, Rest == S.
+case(collection_pages) :-
+    length(L,160), L=[A,B|_], T=pair(A,L), U=hold(T,T,B),
+    ( A=B, garbage_collect, A==B, fail
+    ; garbage_collect, A\==B, U=hold(X,Y,Z), same_term(X,Y), X==pair(A,L), Z==B,
+      term_variables(U,Vars), Vars==L ).
+case(choice_frame) :-
+    prolog_current_choice(Before), between(1,3,X), prolog_current_choice(C),
+    prolog_choice_attribute(C,frame,F), garbage_collect,
+    prolog_choice_attribute(C,frame,F), prolog_frame_attribute(F,argument(3),Y),
+    X == Y, X == 1, prolog_cut_to(Before),
+    catch((prolog_frame_attribute(F,goal,_),fail),error(type_error(frame_reference,F),_),true).
 case(waiting) :- freeze(X, true), when(ground(Y-X), Z = 1), copy_term(X-Y, C, Gs), C = _-_, Gs = [_|_], X = 1, Y = 2, Z == 1.
 case(offers) :-
     retractall(fact(_,_)), assertz(fact(_, wild)),
@@ -265,6 +291,26 @@ case(score_guard) :-
     abolish_table_subgoals(discardable(_)),discardable(4),garbage_collect,
     answer_residual(uncertain_total(2),tnot(above_once)),
     abolish_table_subgoals(above_once), \+ current_table(uncertain_total(_),_).
+:- table checked_score/0, scored(lattice(plus/3)).
+checked_score :- scored(N), integer(N), M is N+1, M=3.
+scored(1).
+scored(1) :- tnot(checked_score).
+case(score_chain) :-
+    abolish_all_tables,
+    findall(V,scored(V),[1,2]), garbage_collect,
+    call_delays(checked_score,checked_score),
+    answer_residual(scored(1),checked_score),
+    answer_residual(scored(2),tnot(checked_score)).
+:- table preferred(lattice(nearer/3)).
+nearer(A,B,C) :- X is abs(A-5), Y is abs(B-5), (X =< Y -> C=A ; C=B).
+preferred(1).
+preferred(7) :- maybe_value(X), X=red.
+preferred(X) :- preferred(X).
+case(local_keys) :-
+    abolish_all_tables,
+    findall(V,preferred(V),[1,7]), garbage_collect,
+    answer_residual(preferred(1),tnot(maybe_value(red))),
+    answer_residual(preferred(7),maybe_value(red)).
 :- table closed_late(lattice(minimum/3)).
 closed_late(5).
 closed_late(3) :- maybe_value(X), X=red.
@@ -348,6 +394,10 @@ case(clear_on_read) :-
 asks_twice(X) :- shift(ask(A)), ( shift(ask(B)), B > A -> X = A-B ; X = none ), catch(( shift(ask(_)), throw(end) ), end, true), !.
 answered(G, N) :- reset(G, ask(N), C), ( C == 0 -> true ; M is N+1, answered(C, M) ).
 case(continued) :- answered(asks_twice(X), 1), X == 1-2.
+later_answer(X) :- (shift(ask(_)) -> (X=a;X=b) ; X=c), garbage_collect.
+case(retired_retry) :-
+    findall(X-State,(call_cleanup(answered(later_answer(X),1),Exit=done),
+                     (var(Exit) -> State=open ; State=closed)),[a-open,b-closed]).
 case(import_ended) :-
     m6:assertz(here(1)), m6:export(here/1), m7:import(m6:here/1), findall(A, m7:current_predicate(here/A), L), L == [1],
     abolish(m7:here/1), \+ m7:current_predicate(here/_).
@@ -363,6 +413,21 @@ case(wrapped) :-
 case(watched) :-
     prolog_listen(heard/1, hears), retractall(heard(_)), assertz(heard(1)), assertz(heard(2)), retract(heard(1)),
     prolog_unlisten(heard/1, hears), findall(X, heard(X), L), L == [2].
+:- dynamic notified/1.
+receive_change(Action,Ref) :-
+    '$clause'(notified(X),_,Ref,_), nb_setval(received,Action-X), garbage_collect.
+case(bulk_change) :-
+    prolog_unlisten(notified/1,receive_change), retractall(notified(_)),
+    nb_setval(received,none), prolog_listen(notified/1,receive_change),
+    transaction((assertz(notified(1)),assertz(notified(2)),nb_getval(received,none)),[bulk(true)]),
+    prolog_unlisten(notified/1,receive_change),
+    nb_getval(received,assertz-2), findall(X,notified(X),[1,2]).
+case(undo_change) :-
+    prolog_unlisten(notified/1,receive_change), retractall(notified(_)),
+    nb_setval(received,none), prolog_listen(notified/1,receive_change),
+    catch(transaction((asserta(notified(3)),throw(stop))),stop,true),
+    prolog_unlisten(notified/1,receive_change),
+    nb_getval(received,rollback(asserta)-3), \+ notified(_).
 case(watched_record) :-
     forall(recorded(watched, _, Old), erase(Old)), prolog_listen(erase, hears), recordz(watched, 1, R), erase(R), prolog_unlisten(erase, hears), \+ recorded(watched, _).
 case(grown_list) :-
@@ -379,6 +444,23 @@ case(throwing_condition) :-
 case(rounding) :-
     A is 1.0/3, B is roundtoward(sin(1r3)+2.0**1r3, to_positive),
     A =:= 1.0/3, B > 1.
+case(demand_column) :-
+    retractall(made(_,_)),
+    assertz(made(k(f(1)),a)), assertz(made(_,wild)),
+    assertz(made(k(f(2)),b)), assertz(made(k(_),open)), assertz(made(k(f(1)),a)),
+    findall(X,made(k(f(1)),X),[a,wild,open,a]),
+    asserta(made(k(f(1)),first)),
+    findall(Y,made(k(f(1)),Y),[first,a,wild,open,a]),
+    \+ made(k(f(2)),a).
+case(saved_clause) :-
+    retractall(kept(_)),
+    assertz((kept(f(X,Y)) :- plain(X),plain(Y)), R),
+    clause(kept(_),_,S), erase(R), garbage_collect_clauses,
+    assertz(kept(f(other,one)), T), garbage_collect, garbage_collect_clauses,
+    '$clause'(kept(f(A,B)), (plain(A),plain(B)), S, [0=_,1=A,2=B]),
+    '$clause'(kept(f(C,D)), (plain(C),plain(D)), R, [0=_,1=C,2=D]),
+    A\==C, B\==D, \+ clause(_,_,R), clause(kept(f(other,one)),true,T),
+    erase(T), garbage_collect_clauses.
 case(by_reference) :- assertz(m14:kept(1), R), clause(H, true, R), H == m14:kept(1), nth_clause(P, _, R), P = m14:kept(_), erase(R).
 case(graph) :-
     term_factorized(f(g(a), g(a)), T, L), T = f(_, _), L = [_=g(a)],
@@ -461,6 +543,10 @@ itinerary([b]) :- uncertain.
 case(selector) :-
     abolish_all_tables,findall(P,itinerary(P),[[a,b],[b]]),garbage_collect,
     answer_residual(itinerary([a,b]),tnot(uncertain)),answer_residual(itinerary([b]),uncertain).
+case(kept_scalars) :-
+    findall(X,(between(1,25,X);X=end;dif(X,ban);X=last),List,[tail]),
+    garbage_collect, numlist(1,25,Prefix), append(Prefix,[end,A,last,tail],List),
+    \+ A=ban, A=ok.
 case(code_prefix) :-
     '$code_prefix'("β",T,[945,946,947],R), garbage_collect,
     T == [945], R == [946,947].

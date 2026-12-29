@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "abt.h"
+#include "abt_places.h"
 #include "atom.h"
 #include "atom_blob.h"
 #include "abt_default_signatures_blob.h"
@@ -18,7 +19,7 @@ enum {
     ABT_DEEP_TERM_DEPTH = CETTA_ABT_MUTATION == 0 ? 100000 : 1000,
     MEMORY_USERS = 24,
     /* The mutations change binders, not the use of memory. */
-    ABT_EXPECTED_CHECKS = 117 + 45 + 22 + 6 + 10 + 10 + 15 + 8 + 6 + LAWS +
+    ABT_EXPECTED_CHECKS = 117 + 45 + 22 + 6 + 10 + 10 + 15 + 8 + 6 + 13 + 2 + LAWS +
         (CETTA_ABT_MUTATION == 0 ? 1 + MEMORY_USERS : 0),
 };
 
@@ -133,6 +134,29 @@ static void test_parameter_span(Arena *arena, const AbtSignature *signature) {
         Atom *actual = abt_subst_vars(signature, arena, parameters, count, body);
         CHECK(actual && reference && atom_eq(actual, reference),
               "parameter span agrees with successive binder elimination");
+        /* Pop the same arguments from a borrowed application stack. The
+         * free index in each image must survive all the other binders. */
+        CettaMamPlace slots[257];
+        Atom *nested = node2(arena, "Lam", var(arena, count),
+            node3(arena, "Positions", var(arena, 0), var(arena, 1),
+                  var(arena, count ? count : 1)));
+        reference = nested;
+        for (unsigned j = 0; j < count; ++j) {
+            Atom *value = node2(arena, "Pair", parameters[j], var(arena, j));
+            slots[count - j - 1] = (CettaMamPlace){(uintptr_t)value, 0};
+            reference = node2(arena, "Lam", atom_symbol(arena, "T"), reference);
+        }
+        for (unsigned j = count; reference && j; --j)
+            reference = abt_subst(signature, arena, 0, (Atom *)(uintptr_t)slots[j-1].syntax,
+                                  reference->expr.elems[2]);
+        actual = abt_instantiate_places(signature, arena, slots, count, nested);
+        CHECK(actual && reference && atom_eq(actual, reference),
+              "delayed arguments agree under a binder with successive substitution");
+        if (count) {
+            slots[0].context = 1;
+            CHECK(!abt_instantiate_places(signature, arena, slots, count, nested),
+                  "a place in another context cannot be read as a caller term");
+        }
     }
     Atom *body = node3(arena, "Positions", var(arena, 0), var(arena, 1), var(arena, 2));
     CHECK(atom_eq(abt_subst_vars(signature, arena, parameters, 3u, body),
@@ -540,6 +564,25 @@ static void test_shift_and_substitution(Arena *arena,
         "shared subterms at different binder depths are not conflated",
         abt_shift(signature, arena, 1, 0u, depth_sensitive),
         depth_expected);
+
+    /* Revisit both depths after both the traversal and overflow tables
+     * have grown. Each copy of the input DAG uses the very same nodes. */
+    Atom *row = depth_shared;
+    Atom *z = atom_symbol(arena, "z");
+    Atom *replaced = z;
+    for (unsigned i = 0; i < 80; ++i) {
+        row = node2(arena, "Pair", depth_shared, row);
+        replaced = node2(arena, "Pair", z, replaced);
+    }
+    Atom *many = node4(arena, "Rows", row, node2(arena, "Lam", type, row),
+                       row, node2(arena, "Lam", type, row));
+    Atom *edited = abt_subst(signature, arena, 0, z, many);
+    CHECK(edited && atom_eq(edited->expr.elems[1], replaced) &&
+          edited->expr.elems[1] == edited->expr.elems[3],
+          "the first depth still shares its changed image after visiting a second depth");
+    CHECK(edited && edited->expr.elems[2]->expr.elems[2] == row &&
+          edited->expr.elems[4]->expr.elems[2] == row,
+          "the nested occurrences stay bound after both revisits");
 }
 
 static void test_locally_nameless_seams(Arena *arena,

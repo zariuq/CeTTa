@@ -1,0 +1,21 @@
+-- Ask the imported dependent typing judgment about a reduction and
+-- each of its successors. The two theories share the same type rules.
+import "../../langdef/relay/Dependent.module" as relay
+
+Module TypedReduction {
+  Theory Application() {
+    relay.Core()
+    Rewrites {
+      "Beta" . a:Term, b:Term, v:Term |-
+        "App"("Lam"(a,^x.b),v) ~> [v/#0]b;
+    }
+  }
+  Theory ChangeType() {
+    relay.Core()
+    Rewrites {
+      "Mistake" . a:Term, b:Term, v:Term |-
+        "App"("Lam"(a,^x.b),v) ~> "No";
+    }
+  }
+  theory Application()
+}

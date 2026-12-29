@@ -28,7 +28,8 @@
 
 typedef struct {
     bool has_step, all_steps, has_ask, has_store, has_matches, has_backend, has_observe,
-        has_schedule, has_budget, has_again, has_region, has_internal;
+        has_schedule, has_budget, has_again, has_region, has_internal, has_binders;
+    bool indexed;
     TcInternalPolicy internal;
     TcStep step;
     TcAsk ask;
@@ -96,6 +97,11 @@ static bool parse_profile(const char *text, Profile *p, FILE *err) {
             } else if (klen == 7 && memcmp(at, "observe", 7) == 0) {
                 twice = p->has_observe;
                 ok = p->has_observe = tc_observe_from_name(v, vlen, &p->observe);
+            } else if (klen == 7 && memcmp(at, "binders", 7) == 0) {
+                twice = p->has_binders;
+                p->has_binders = true;
+                p->indexed = vlen == 7 && memcmp(v, "indices", 7) == 0;
+                ok = p->indexed || (vlen == 5 && memcmp(v, "names", 5) == 0);
             } else if (klen == 8 && memcmp(at, "schedule", 8) == 0) {
                 twice = p->has_schedule;
                 ok = p->has_schedule = run_schedule_from_name(v, vlen, &p->schedule);
@@ -148,14 +154,18 @@ static bool resolve_region(const TcProgram *program, const Profile *p, uint32_t 
     return true;
 }
 
-/* An atom as text, in the notation the program was written in. */
-static char *term_text(const TcTerms *terms, TcTerm term, TcNotation notation, TcSpelling labels) {
+/* An outcome may go straight to another checker. Keep the actual bound
+ * indices for that reader. Human output retains the occurrence's names. */
+typedef struct { TcNotation notation; bool indexed; } Rendering;
+
+static char *term_text(const TcTerms *terms, TcTerm term, Rendering rendering, TcSpelling labels) {
     char *buf = NULL;
     size_t len = 0;
     FILE *f = tc_text_open(&buf, &len);
     if (!f) return NULL;
-    if (notation == TC_NOTATION_TCALC) tc_print_spelling(terms, term, labels, f);
-    else tc_notation_print_atom(notation, terms, term, f);
+    if (rendering.indexed) tc_print(terms, term, f);
+    else if (rendering.notation == TC_NOTATION_TCALC) tc_print_spelling(terms, term, labels, f);
+    else tc_notation_print_atom(rendering.notation, terms, term, f);
     if (tc_text_close(f)) return buf;
     free(buf);
     return NULL;
@@ -167,7 +177,7 @@ static int text_order(const void *a, const void *b) {
 
 /* A state's atoms as text, each after a space, in the order of their text: a
  * state is a bag, and this order is for reading only. */
-static char *atoms_text(const TcTerms *terms, const TcTerm *atoms, size_t n, TcNotation notation,
+static char *atoms_text(const TcTerms *terms, const TcTerm *atoms, size_t n, Rendering rendering,
                         TcSpelling labels) {
     char **atom = calloc(n ? n : 1, sizeof *atom);
     bool ok = atom != NULL;
@@ -175,7 +185,7 @@ static char *atoms_text(const TcTerms *terms, const TcTerm *atoms, size_t n, TcN
     TcSpellingView names = tc_spelling_view(terms, labels, atoms, n, TC_SPELL_RUNS);
     for (size_t i = 0; ok && i < n; i++) {
         TcSpelling spelling = tc_spelling_at(&names, i);
-        ok = (atom[i] = term_text(terms, atoms[i], notation, spelling)) != NULL;
+        ok = (atom[i] = term_text(terms, atoms[i], rendering, spelling)) != NULL;
         if (ok) length += strlen(atom[i]) + 1;
     }
     tc_spelling_close(&names);
@@ -295,7 +305,7 @@ static bool edited_run(FILE *out, const TcRunEdit *edit, size_t edits, size_t st
 }
 
 static bool rank_run_words(const TcTerms *terms, const TcOutcomes *o,
-                           TcNotation notation, size_t n, char **text,
+                           Rendering rendering, size_t n, char **text,
                            FILE *out, bool *printed) {
     if (n < 3 || tc_terms_have_binding(terms)) return false;
     size_t edits = 0;
@@ -339,7 +349,7 @@ static bool rank_run_words(const TcTerms *terms, const TcOutcomes *o,
             RunWord *w = by_id[id] = &words[used++];
             w->id = id;
             w->copies = edit && atoms;
-            w->text = term_text(terms, id, notation, tc_spelling(terms, id));
+            w->text = term_text(terms, id, rendering, tc_spelling(terms, id));
             if (!w->text) goto done;
             w->bytes = strlen(w->text);
         }
@@ -389,7 +399,8 @@ done:
 /* The interpretation line: every choice the run made, including the ones
  * nobody named.  The region is a choice of every and unique, the schedule of
  * a run, and are printed where they are made. */
-static void print_interpretation(TcProgram *program, const TcInterpretation *how, FILE *out) {
+static void print_interpretation(TcProgram *program, const TcInterpretation *how,
+                                 const TcProgram *state, FILE *out) {
     fprintf(out, "(interpretation (version tcalc@%s) (step %s) (ask %s) (store %s)",
             TCALC_VERSION, tc_step_name(how->step), tc_ask_name(how->ask), tc_store_name(how->store));
     if (how->step == TC_STEP_EVERY || how->step == TC_STEP_UNIQUE) {
@@ -400,7 +411,8 @@ static void print_interpretation(TcProgram *program, const TcInterpretation *how
         fputc(')', out);
     }
     fprintf(out, " (matches %s) (solver %s) (observe %s)", tc_matches_name(how->matches),
-            (how->conditions || tc_program_has_binding(program)) ? "scoped-pattern" : "mgu-first-order",
+            (how->conditions || tc_program_has_binding(program) || (state && tc_program_has_binding(state)))
+                ? "scoped-pattern" : "mgu-first-order",
             tc_observe_name(how->observe));
     if (how->observe == TC_OBSERVE_RUN) fprintf(out, " (schedule %s)", run_schedule_name(how->schedule));
     if (how->internal != TC_INTERNAL_PRESENTATION)
@@ -459,9 +471,9 @@ static bool no_memory(FILE *err) {
 }
 
 /* Runs one interpretation and prints it.  Returns false when memory ran out. */
-static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation notation,
+static bool run_one(TcProgram *program, const TcInterpretation *how, Rendering rendering,
                     FILE *out, FILE *err) {
-    print_interpretation(program, how, out);
+    print_interpretation(program, how, NULL, out);
     TcOutcomes *o = tc_explore(program, how);
     if (!o) return no_memory(err);
     if (cetta_tcalc_note_stored_atoms) cetta_tcalc_note_stored_atoms(tc_outcomes_atoms_stored(o));
@@ -471,11 +483,11 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation 
     bool ok = text != NULL;
     bool printed = false;
     bool ranked = ok && how->observe == TC_OBSERVE_RUN &&
-        how->shortcuts == TC_SHORTCUTS_TAKEN && rank_run_words(terms, o, notation, n, text, out, &printed);
+        how->shortcuts == TC_SHORTCUTS_TAKEN && rank_run_words(terms, o, rendering, n, text, out, &printed);
     for (size_t i = 0; ok && !ranked && i < n; i++) {
         size_t atoms;
         const TcTerm *atom = tc_outcome_atoms(o, i, &atoms);
-        ok = (text[i] = atoms_text(terms, atom, atoms, notation, tc_listed_spellings(terms, o, i, false))) != NULL;
+        ok = (text[i] = atoms_text(terms, atom, atoms, rendering, tc_listed_spellings(terms, o, i, false))) != NULL;
     }
     if (ok) {
         if (how->observe == TC_OBSERVE_RUN) {   /* the run's states, in their order */
@@ -488,7 +500,7 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation 
         for (size_t i = 0; i < tc_outcomes_ambiguous(o); i++) {
             size_t atoms, matches;
             const TcTerm *atom = tc_ambiguous_atoms(o, i, &atoms, &matches);
-            char *t = atoms_text(terms, atom, atoms, notation, tc_listed_spellings(terms, o, i, true));
+            char *t = atoms_text(terms, atom, atoms, rendering, tc_listed_spellings(terms, o, i, true));
             if (!t) { ok = false; break; }
             fprintf(out, "(ambiguous (matches %zu)%s)\n", matches, t);
             free(t);
@@ -509,27 +521,21 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation 
     return ok ? complete : no_memory(err);
 }
 
-/* Runs one interpretation over another store (TcalcExplorer) and prints it
- * as run_one does.  A run that makes an atom the store does not hold prints
- * nothing there, and run_one explores the interpretation on tcalc's own
- * store.  Returns false when memory ran out. */
-static bool run_one_with(const TcalcExplorer *explorer, TcProgram *program,
-                         const TcInterpretation *how, TcNotation notation, FILE *out, FILE *err) {
-    TcalcReport r = {0};
-    bool declined = false;
-    if (!explorer->explore(explorer->env, program, how, &r, &declined)) {
-        if (explorer->report_free) explorer->report_free(explorer->env, &r);
-        return declined ? run_one(program, how, notation, out, err) : no_memory(err);
-    }
-    print_interpretation(program, how, out);
+/* A staged report can own a separate table of terms. Both a selected
+ * schedule and a store implementation use the same presentation. */
+static bool print_report(TcProgram *program, const TcInterpretation *how, Rendering rendering,
+                         TcalcReport r, FILE *out) {
     const TcTerms *terms = r.terms ? r.terms : tc_program_terms(program);
     size_t n = r.outcomes;
     char **text = calloc(n ? n : 1, sizeof *text);
     bool ok = text != NULL;
     for (size_t i = 0; ok && i < n; i++)
-        ok = (text[i] = atoms_text(terms, r.outcome[i], r.atom_count[i], notation,
+        ok = (text[i] = atoms_text(terms, r.outcome[i], r.atom_count[i], rendering,
             tc_spell_get(terms, r.spellings, (uint32_t)i, 0, 0))) != NULL;
     if (ok) {
+        /* Until formatting succeeds there is still time to discard an
+         * optional plan and run the configured explorer instead. */
+        print_interpretation(program, how, NULL, out);
         qsort(text, n, sizeof *text, text_order);   /* an order of printing only */
         for (size_t i = 0; i < n; i++) fprintf(out, "(outcome%s)\n", text[i]);
         fprintf(out, "(explored (states %" PRIu64 ") (work %" PRIu64 ") (finished %s) (cycle %s)%s)\n",
@@ -538,6 +544,22 @@ static bool run_one_with(const TcalcExplorer *explorer, TcProgram *program,
     }
     for (size_t i = 0; text && i < n; i++) free(text[i]);
     free(text);
+    return ok;
+}
+
+/* Runs one interpretation over another store (TcalcExplorer) and prints it
+ * as run_one does.  A run that makes an atom the store does not hold prints
+ * nothing there, and run_one explores the interpretation on tcalc's own
+ * store.  Returns false when memory ran out. */
+static bool run_one_with(const TcalcExplorer *explorer, TcProgram *program,
+                         const TcInterpretation *how, Rendering rendering, FILE *out, FILE *err) {
+    TcalcReport r = {0};
+    bool declined = false;
+    if (!explorer->explore(explorer->env, program, how, &r, &declined)) {
+        if (explorer->report_free) explorer->report_free(explorer->env, &r);
+        return declined ? run_one(program, how, rendering, out, err) : no_memory(err);
+    }
+    bool ok = print_report(program, how, rendering, r, out);
     bool complete = r.memory_ok;
     if (explorer->report_free) explorer->report_free(explorer->env, &r);
     return ok ? complete : no_memory(err);
@@ -579,7 +601,7 @@ static TcProgram *read_in(TcNotation notation, TcTerms *terms, const char *text,
  * give: the profile's setting of an axis first, then the program's, then
  * Core.lean's choice. */
 typedef struct {
-    TcNotation notation;
+    Rendering output;
     TcTerms *terms;
     TcProgram *program;
     TcDeclarations d;
@@ -604,13 +626,18 @@ static void run_close(Run *run) {
 static int run_open(Run *run, const char *text, size_t length, const char *syntax,
                     const char *profile_text, const char *version, FILE *err) {
     memset(run, 0, sizeof *run);
-    if (syntax && !tc_notation_from_name(syntax, &run->notation)) {
+    if (syntax && !tc_notation_from_name(syntax, &run->output.notation)) {
         fprintf(err, "error: tcalc reads the syntaxes tcalc, rho and chr, not %s\n", syntax);
         return 2;
     }
     Profile profile;
     if (!parse_profile(profile_text, &profile, err))
         return 2;
+    if (profile.indexed && run->output.notation != TC_NOTATION_TCALC) {
+        fputs("error: binders=indices requires tcalc notation\n", err);
+        return 2;
+    }
+    run->output.indexed = profile.indexed;
     if (version && *version && strcmp(version, TCALC_VERSION) != 0) {
         fprintf(err, "error: this core implements tcalc@%s, not tcalc@%s\n", TCALC_VERSION, version);
         return 2;
@@ -620,7 +647,7 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
         return 1;
     }
     int status;
-    run->program = read_in(run->notation, run->terms, text, length, &run->d, err, &status);
+    run->program = read_in(run->output.notation, run->terms, text, length, &run->d, err, &status);
     if (!run->program) {
         if (status == 1) fprintf(err, "error: out of memory\n");
         tc_terms_free(run->terms);
@@ -714,7 +741,7 @@ static int each_step(Run *run, bool (*action)(Run *, void *, FILE *), void *env,
 }
 
 static bool outcomes_action(Run *run, void *err, FILE *out) {
-    return run_one(run->program, &run->how, run->notation, out, err);
+    return run_one(run->program, &run->how, run->output, out, err);
 }
 
 static ProgramView proof_program(Run *run) {
@@ -921,14 +948,7 @@ bool tcalc_stream_write(const TcalcProofStream *reader, TcTerm claim, FILE *out)
 
 int tcalc_run_text(const char *text, size_t length, const char *syntax, const char *profile_text,
                    const char *version, FILE *out, FILE *err) {
-    Run run;
-    int status = run_open(&run, text, length, syntax, profile_text, version, err);
-    if (status) return status;
-    status = (run.d.goal.sort || run.d.proof_claim) ? prove_goal(&run, out, err) :
-             run.commands ? tc_judgments_run(run.d.judgments, run.program, &run.how, out, err)
-                             : each_step(&run, outcomes_action, err, out);
-    run_close(&run);
-    return status;
+    return tcalc_run_text_options(text, length, syntax, profile_text, version, NULL, out, err);
 }
 
 /* A query file and an interactive batch use the same session and
@@ -967,21 +987,19 @@ static bool tcalc_query_interrupted(void *p) {
     return ((TcalcInterrupted *)p)->stop();
 }
 
-int tcalc_run_text_threads(const char *text, size_t length, const char *syntax, const char *profile_text,
+int tcalc_run_text_threads(const char *text, size_t length, const char *syntax, const char *profile,
                            const char *version, uint32_t threads, bool (*interrupted)(void),
                            FILE *out, FILE *err) {
-    if (threads < 2u) return tcalc_run_text(text, length, syntax, profile_text, version, out, err);
-    TcalcSession session = {0};
-    Run *run = &session.run;
-    int status = run_open(run, text, length, syntax, profile_text, version, err);
-    if (status) return status;
-    if (run->d.goal.sort || run->d.proof_claim) {
-        status = prove_goal(run, out, err);
-    } else if (!run->commands) {
-        status = each_step(run, outcomes_action, err, out);
-    } else if (tc_judgments_query_count(run->d.judgments) < 2u) {
-        status = tc_judgments_run(run->d.judgments, run->program, &run->how, out, err);
-    } else if (open_queries(&session, out, err, &status)) {
+    const TcalcRunOptions options = {.workers = threads, .interrupted = interrupted};
+    return tcalc_run_text_options(text, length, syntax, profile, version, &options, out, err);
+}
+
+static int run_query_waves(TcalcSession *session, const char *text, size_t length, const char *syntax,
+                           const char *profile_text, const char *version, uint32_t threads,
+                           bool (*interrupted)(void), FILE *out, FILE *err) {
+    Run *run = &session->run;
+    int status = 0;
+    if (open_queries(session, out, err, &status)) {
         const TcalcQueryFile file = {text, length, syntax, profile_text, version, run->d.judgments};
         TcalcInterrupted cancel = {interrupted};
         TcalcBatchOptions options = {
@@ -991,8 +1009,8 @@ int tcalc_run_text_threads(const char *text, size_t length, const char *syntax, 
             .stop_on_error = true, .interrupt_ctx = &cancel,
             .interrupt_fn = interrupted ? tcalc_query_interrupted : NULL
         };
-        CettaMamPrefixReport rep = tcalc_run_query_batch(&file, &session, options, out, err);
-        tc_judgment_session_close(session.judgments);
+        CettaMamPrefixReport rep = tcalc_run_query_batch(&file, session, options, out, err);
+        tc_judgment_session_close(session->judgments);
         if (run->terms->failed || rep.status == CETTA_MAM_PREFIX_NO_MEMORY) {
             if (!ferror(out)) fputs("error: out of memory\n", err);
             status = 1;
@@ -1005,7 +1023,6 @@ int tcalc_run_text_threads(const char *text, size_t length, const char *syntax, 
     } else if (status == 1 && !ferror(out)) {
         fputs("error: out of memory\n", err);
     }
-    run_close(run);
     return status;
 }
 
@@ -1087,46 +1104,79 @@ int tcalc_inspect_text(const char *text, size_t length, TcalcInspect visit,
     return status;
 }
 
-/* As tcalc_run_text, each interpretation explored by another store where that
- * store holds its run, and by tcalc's own store otherwise; the lines printed
- * are the same either way. */
-int tcalc_run_text_with(const char *text, size_t length, const char *syntax,
-                        const char *profile_text, const char *version,
-                        const TcalcExplorer *explorer, FILE *out, FILE *err) {
-    if (!explorer) return tcalc_run_text(text, length, syntax, profile_text, version, out, err);
-    Run run;
-    int status = run_open(&run, text, length, syntax, profile_text, version, err);
+/* The selected schedule is advisory. Ask only after the actual source
+ * has been elaborated and all profile overrides have been applied. No
+ * output is committed until the report is complete and within budget. */
+static bool planned_outcomes(Run *run, const TcalcPlanner *planner, uint32_t workers,
+                             FILE *out, FILE *err, int *status) {
+    const TcInterpretation *how = &run->how;
+    if (!planner || !planner->try_run || !planner->release || run->every_step ||
+        run->output.notation != TC_NOTATION_TCALC || how->step != TC_STEP_ONE ||
+        how->observe != TC_OBSERVE_OUTCOMES || how->backend != TC_BACKEND_C ||
+        how->conditions || how->view || how->regions || how->presentations ||
+        how->internal != TC_INTERNAL_PRESENTATION || tc_program_has_contexts(run->program) ||
+        CETTA_CHECK_ACTIVE(CETTA_CHECK_TCALC_SHORTCUTS) || cetta_kernel_requested() != CETTA_KERNEL_C)
+        return false;
+    TcalcPlan plan = {0};
+    const TcalcReport *r = &plan.report;
+    bool use = planner->try_run(run->program, how, workers, &plan, err) &&
+        r->finished && r->memory_ok && r->states && r->work <= how->budget &&
+        r->outcomes <= UINT32_MAX && r->outcomes <= r->states && (r->outcomes || r->cyclic) &&
+        (!r->outcomes || (r->outcome && r->atom_count));
+    for (size_t i = 0; use && i < r->outcomes; ++i)
+        if (r->atom_count[i] && !r->outcome[i]) use = false;
+    if (use) use = print_report(run->program, how, run->output, *r, out);
+    if (use) *status = ferror(out) ? 1 : 0;
+    planner->release(&plan);
+    return use;
+}
+
+static int ordinary_outcomes(Run *run, const TcalcExplorer *explorer, FILE *out, FILE *err) {
+    if (!explorer || (explorer->single_policy && run->every_step) ||
+        (explorer->automatic && (!tc_program_has_binding(run->program) || run->every_step)))
+        return each_step(run, outcomes_action, err, out);
+    int first = run->every_step ? 0 : (int)run->how.step;
+    int last = run->every_step ? TC_STEP_COUNT - 1 : (int)run->how.step;
+    for (int s = first; s <= last; s++) {
+        run->how.step = (TcStep)s;
+        bool done = explorer->runs(explorer->env, run->program, &run->how)
+            ? run_one_with(explorer, run->program, &run->how, run->output, out, err)
+            : run_one(run->program, &run->how, run->output, out, err);
+        if (!done) return 1;
+    }
+    return 0;
+}
+
+int tcalc_run_text_options(const char *text, size_t length, const char *syntax,
+                           const char *profile, const char *version,
+                           const TcalcRunOptions *options, FILE *out, FILE *err) {
+    const TcalcExplorer *fallback = options ? options->fallback : NULL;
+    uint32_t workers = options && options->workers ? options->workers : 1;
+    TcalcSession session = {0};
+    Run *run = &session.run;
+    int status = run_open(run, text, length, syntax, profile, version, err);
     if (status) return status;
-    if (run.d.goal.sort || run.d.proof_claim) {
-        status = prove_goal(&run, out, err);
-        run_close(&run);
-        return status;
+    if (run->d.goal.sort || run->d.proof_claim) {
+        status = prove_goal(run, out, err);
+    } else if (run->commands) {
+        if (fallback && fallback->judgments)
+            status = fallback->judgments(fallback->env, run->d.judgments, run->program, &run->how, out, err);
+        else if (workers > 1 && tc_judgments_query_count(run->d.judgments) > 1u)
+            status = run_query_waves(&session, text, length, syntax, profile, version, workers,
+                                     options->interrupted, out, err);
+        else status = tc_judgments_run(run->d.judgments, run->program, &run->how, out, err);
+    } else if (!planned_outcomes(run, options ? options->planner : NULL, workers, out, err, &status)) {
+        status = ordinary_outcomes(run, fallback, out, err);
     }
-    if (run.commands) {
-        status = explorer->judgments ? explorer->judgments(explorer->env, run.d.judgments, run.program,
-                                                          &run.how, out, err)
-                                     : tc_judgments_run(run.d.judgments, run.program, &run.how, out, err);
-        run_close(&run);
-        return status;
-    }
-    if ((explorer->single_policy && run.every_step) ||
-        (explorer->automatic && (!tc_program_has_binding(run.program) || run.every_step ||
-                                 !explorer->runs(explorer->env, run.program, &run.how)))) {
-        status = each_step(&run, outcomes_action, err, out);
-        run_close(&run);
-        return status;
-    }
-    int first = run.every_step ? 0 : (int)run.how.step;
-    int last = run.every_step ? TC_STEP_COUNT - 1 : (int)run.how.step;
-    for (int s = first; s <= last && !status; s++) {
-        run.how.step = (TcStep)s;
-        bool done = explorer->runs(explorer->env, run.program, &run.how)
-            ? run_one_with(explorer, run.program, &run.how, run.notation, out, err)
-            : run_one(run.program, &run.how, run.notation, out, err);
-        status = done ? 0 : 1;
-    }
-    run_close(&run);
+    run_close(run);
     return status;
+}
+
+int tcalc_run_text_with(const char *text, size_t length, const char *syntax,
+                        const char *profile, const char *version,
+                        const TcalcExplorer *explorer, FILE *out, FILE *err) {
+    const TcalcRunOptions options = {.fallback = explorer};
+    return tcalc_run_text_options(text, length, syntax, profile, version, &options, out, err);
 }
 
 /* ---- One step, and a query, from MeTTa (native/tcalc/tcalc_cetta_module.c) -- */
@@ -1159,7 +1209,7 @@ static TcProgram *read_state(Run *run, const char *text, size_t length, FILE *er
 
 static bool step_action(Run *run, void *env, FILE *out) {
     const TcProgram *state = env;
-    print_interpretation(run->program, &run->how, out);
+    print_interpretation(run->program, &run->how, state, out);
     TcOutcomes *o = tc_successors_of(run->program, &run->how, state);
     if (!o) return false;
     bool ok = true;
@@ -1167,7 +1217,7 @@ static bool step_action(Run *run, void *env, FILE *out) {
     for (size_t i = 0; ok && i < count; i++) {
         size_t m;
         const TcTerm *next = tc_outcome_atoms(o, i, &m);
-        char *t = atoms_text(run->terms, next, m, run->notation, tc_listed_spellings(run->terms, o, i, false));
+        char *t = atoms_text(run->terms, next, m, run->output, tc_listed_spellings(run->terms, o, i, false));
         if (!(ok = t != NULL)) break;
         fprintf(out, "(successor%s)\n", t);
         free(t);
@@ -1175,7 +1225,7 @@ static bool step_action(Run *run, void *env, FILE *out) {
     for (size_t i = 0; ok && i < tc_outcomes_ambiguous(o); i++) {
         size_t m, matches;
         const TcTerm *at = tc_ambiguous_atoms(o, i, &m, &matches);
-        char *t = atoms_text(run->terms, at, m, run->notation, tc_listed_spellings(run->terms, o, i, true));
+        char *t = atoms_text(run->terms, at, m, run->output, tc_listed_spellings(run->terms, o, i, true));
         if (!(ok = t != NULL)) break;
         fprintf(out, "(ambiguous (matches %zu)%s)\n", matches, t);
         free(t);
@@ -1214,7 +1264,7 @@ int tcalc_step_text(const char *program, size_t length, const char *state, size_
  * the outcomes are and each atom's step was decided. */
 static bool query_action(Run *run, void *env, FILE *out) {
     TcProgram *reader = env;
-    print_interpretation(run->program, &run->how, out);
+    print_interpretation(run->program, &run->how, NULL, out);
     TcOutcomes *o = tc_explore(run->program, &run->how);
     if (!o) return false;
     TcInterpretation one = {.step = TC_STEP_ONE, .ask = run->how.ask, .store = TC_STORE_MULTISET,
@@ -1239,8 +1289,8 @@ static bool query_action(Run *run, void *env, FILE *out) {
             if (s) shortcuts_counted(s);
             tc_outcomes_free(s);
         }
-        char *all = ok ? atoms_text(run->terms, atoms, m, run->notation, 0) : NULL;
-        char *picked = all ? atoms_text(run->terms, chosen, k, run->notation, 0) : NULL;
+        char *all = ok ? atoms_text(run->terms, atoms, m, run->output, 0) : NULL;
+        char *picked = all ? atoms_text(run->terms, chosen, k, run->output, 0) : NULL;
         if (picked) {
             size_t size = strlen(all) + strlen(picked) + 32;
             if ((line[i] = malloc(size)))
@@ -1323,37 +1373,30 @@ static char *read_file(const char *path, size_t *length, int *status) {
 
 int cetta_tcalc_run_file(const char *path, const char *profile, const char *version,
                          const char *syntax) {
-    return cetta_tcalc_run_file_with(path, profile, version, syntax, NULL);
+    return cetta_tcalc_run_file_options(path, profile, version, syntax, NULL);
 }
 
 int cetta_tcalc_run_file_threads(const char *path, const char *profile, const char *version,
                                  const char *syntax, uint32_t threads, bool (*interrupted)(void)) {
-    if (threads < 2u) return cetta_tcalc_run_file(path, profile, version, syntax);
-    size_t length;
-    int status;
-    tc_out_of_memory_status(1);
-    char *text = read_file(path, &length, &status);
-    if (!text) return status;
-    if (!syntax) syntax = tc_notation_name(tc_notation_of_path(path));
-    status = tcalc_run_text_threads(text, length, syntax, profile, version, threads, interrupted,
-                                    stdout, stderr);
-    free(text);
-    if (!fflush(stdout) && !ferror(stdout)) return status;
-    fputs("error: cannot write the answers\n", stderr);
-    return 1;
+    const TcalcRunOptions options = {.workers = threads, .interrupted = interrupted};
+    return cetta_tcalc_run_file_options(path, profile, version, syntax, &options);
 }
 
 int cetta_tcalc_run_file_with(const char *path, const char *profile, const char *version,
                               const char *syntax, const TcalcExplorer *explorer) {
+    const TcalcRunOptions options = {.fallback = explorer};
+    return cetta_tcalc_run_file_options(path, profile, version, syntax, &options);
+}
+
+int cetta_tcalc_run_file_options(const char *path, const char *profile, const char *version,
+                                const char *syntax, const TcalcRunOptions *options) {
     size_t length;
     int status;
     tc_out_of_memory_status(1);
     char *text = read_file(path, &length, &status);
     if (!text) return status;
     if (!syntax) syntax = tc_notation_name(tc_notation_of_path(path));
-    status = explorer
-        ? tcalc_run_text_with(text, length, syntax, profile, version, explorer, stdout, stderr)
-        : tcalc_run_text(text, length, syntax, profile, version, stdout, stderr);
+    status = tcalc_run_text_options(text, length, syntax, profile, version, options, stdout, stderr);
     free(text);
     if (!fflush(stdout) && !ferror(stdout)) return status;
     fputs("error: cannot write the answers\n", stderr);

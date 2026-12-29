@@ -60,6 +60,7 @@ def mask(positions):
 # Additional pure value handoffs for authored language definitions.
 # Include only operations that consume syntax, not paths or loaders.
 PRESENTATIONS = {
+    "oslf": "oslf_decide oslf_decide_many oslf_evidence oslf_image oslf_program oslf_predicates",
     "lib_tptp": """tptp_reader_open_v1 tptp_reader_read_compact_text_v1
         tptp_reader_read_text_v1 tptp_reader_info_v1""",
     "tcalc": """tcalc_guest_open tcalc_guest_view tcalc_guest_node tcalc_guest_infer

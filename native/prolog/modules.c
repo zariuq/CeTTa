@@ -276,7 +276,8 @@ static Pred *found_in_bases(Pl *p, Name module, Name name, unsigned arity, bool 
  * cycle. If nobody defines it at all, the entry of the undefined predicate answers. */
 Pred *pl_sought_procedure(Pl *p, Pred *entry, bool binds) {
     Pred *pred = pl_effective_pred(entry);
-    if (pl_settles(pred) || entry->missed == p->definitions)
+    if (pl_settles(pred) || pred->system_link || (binds && pred->local_name) ||
+        entry->missed == p->definitions)
         return pred;
     binds &= !entry->apart;
     Pred *found = found_in_bases(p, pred->module, pred->name, pred->arity, binds);

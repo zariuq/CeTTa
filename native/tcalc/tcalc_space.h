@@ -23,5 +23,10 @@ int cetta_tcalc_space_run_file(const char *path, const char *profile, const char
                                const char *syntax, SpaceEngine engine);
 int cetta_tcalc_default_run_file(const char *path, const char *profile, const char *version,
                                  const char *syntax);
+struct TcalcPlanner;
+int cetta_tcalc_default_run_file_planned(const char *path, const char *profile,
+                                         const char *version, const char *syntax,
+                                         uint32_t workers, bool (*interrupted)(void),
+                                         const struct TcalcPlanner *planner);
 
 #endif

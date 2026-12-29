@@ -12,9 +12,9 @@ same_length([], []).
 same_length([_|Xs], [_|Ys]) :- same_length(Xs, Ys).
 
 % Carry the next alternative in the tail so the final proof is deterministic.
-member(X, [H|T]) :- member_tail(T, X, H).
-member_tail(_, X, X).
-member_tail([H|T], X, _) :- member_tail(T, X, H).
+member(X, [H|T]) :- member_(T, X, H).
+member_(_, X, X).
+member_([H|T], X, _) :- member_(T, X, H).
 
 % Each element commits to its first unifier in the second list.
 intersection([], _, []).

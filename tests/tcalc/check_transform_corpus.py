@@ -380,11 +380,8 @@ def refusal_at(name, theory):
             if line.startswith(prefix):
                 reason = line[len(prefix):-1]
                 return "reader", f"(reader (gslt:refused {reason}))"
-    if source == "fixtures/refused_inductive_cross_block_shadow" and theory in ("", "Vecs"):
-        reason = 'the telescope repeats a name or shadows a family or constructor'
-        return "reader", f'(reader (gslt:refused "{reason}" ("Cons" "Zero")))'
-    expected = REFUSALS.get(source.removeprefix("fixtures/modules/")) if source.startswith("fixtures/modules/") else None
-    if expected and not theory:
+    expected = REFUSALS.get(source.removeprefix("fixtures/")) if source.startswith("fixtures/") else None
+    if expected and (not theory or (source == "fixtures/refused_inductive_cross_block_shadow" and theory == "Vecs")):
         phase, reason, detail = expected
         return phase, f'({phase} (gslt:refused "{reason}" {detail}))'
     return None

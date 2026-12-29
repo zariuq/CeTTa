@@ -4,6 +4,7 @@
 #endif
 #include "tmetta_internal.h"
 #include "relay_type.h"
+#include "abt_places.h"
 #include "runtime_session.h"
 #include "runtime_names.h"
 #include "parser.h"
@@ -24,6 +25,18 @@ static Arena *capture_copy_arena;
 static AtomDeepCopySession *capture_copy_session;
 static unsigned capture_copies_until_refusal;
 static bool capture_copy_refused;
+static unsigned opened_places;
+static Atom *observed_body;
+static unsigned observed_batches;
+
+Atom *__real_abt_instantiate_places(const AbtSignature *, Arena *, const CettaMamPlace *,
+                                    unsigned, Atom *);
+Atom *__wrap_abt_instantiate_places(const AbtSignature *signature, Arena *arena,
+                                    const CettaMamPlace *slots, unsigned count, Atom *term) {
+    if (count) ++opened_places;
+    if (term == observed_body && count == 2) ++observed_batches;
+    return __real_abt_instantiate_places(signature, arena, slots, count, term);
+}
 
 bool __real_match_atoms(Atom *left, Atom *right, Bindings *bindings, Arena *arena);
 bool __real_match_atoms_builder(Atom *left, Atom *right, BindingsBuilder *bindings, Arena *arena);
@@ -187,6 +200,57 @@ static void publication(Fixture *fixture) {
     space_free(&left); space_free(&right);
 }
 
+/* A delivered row survives retirement of the private copies. If the
+ * mailbox changed first, neither participant can publish a stale plan. */
+static void ordered_publication(Fixture *fixture) {
+    Space inbox, receipt;
+    TermUniverse *u = cetta_library_context_universe(&fixture->runtime.libraries);
+    assert(space_try_init_with_universe(&inbox, u));
+    assert(space_try_init_with_universe(&receipt, u));
+    inbox.kind = receipt.kind = SPACE_KIND_QUEUE;
+    space_set_strict(&inbox, true);
+    space_set_strict(&receipt, true);
+    Atom *old = parse(fixture, "(mail 0 ack)");
+    Atom *first = parse(fixture, "(mail 1 ping)");
+    Atom *second = parse(fixture, "(mail 2 ping)");
+    space_add(&inbox, old);
+    space_add(&inbox, first);
+    space_add(&inbox, second);
+    assert(space_pop(&inbox, NULL));
+    Space *dest[] = {&inbox, &receipt};
+    Space *next[] = {space_heap_clone_shallow(&inbox), space_heap_clone_shallow(&receipt)};
+    assert(next[0] && next[1]);
+    SpaceReadToken version[] = {space_read_token(&inbox), space_read_token(&receipt)};
+    Atom *moved;
+    assert(space_pop(next[0], &moved) && atom_eq(moved, first));
+    space_add(next[1], moved);
+    space_add(&receipt, old);
+    assert(!space_publish_native_replacements(dest, next, version, 2));
+    assert(space_read_token_matches_live_space(version[0], &inbox));
+    assert(space_length64(&inbox) == 2 && atom_eq(space_peek(&inbox), first));
+    assert(space_length64(&receipt) == 1 && atom_eq(space_peek(&receipt), old));
+    space_free(next[1]);
+    free(next[1]);
+    next[1] = space_heap_clone_shallow(&receipt);
+    assert(next[1]);
+    version[1] = space_read_token(&receipt);
+    space_add(next[1], first);
+    space_set_strict(next[1], false);
+    assert(!space_publish_native_replacements(dest, next, version, 2));
+    space_set_strict(next[1], true);
+    assert(space_publish_native_replacements(dest, next, version, 2));
+    for (size_t i = 0; i < 2; ++i) {
+        assert(!space_read_token_matches_live_space(version[i], dest[i]));
+        space_free(next[i]);
+        free(next[i]);
+    }
+    assert(space_length64(&inbox) == 1 && atom_eq(space_peek(&inbox), second));
+    assert(space_length64(&receipt) == 2 && atom_eq(space_peek(&receipt), old));
+    assert(space_pop(&receipt, NULL) && atom_eq(space_peek(&receipt), first));
+    space_free(&inbox);
+    space_free(&receipt);
+}
+
 /* A program follows a space that it links, and its own rules stay. */
 static void linked_space(Fixture *fixture) {
     Space linked;
@@ -203,6 +267,167 @@ static void linked_space(Fixture *fixture) {
     number(ask(fixture, "(near)"), 12);
     space_free(&linked);
     assert(atom_eq(ask(fixture, "(far)"), parse(fixture, "(far)")));
+}
+
+/* Compiling a module under its own binders must leave the caller's
+ * reading of its imports usable. An edit to those imports, or a new
+ * binder in the caller, must still invalidate the affected judgments. */
+static void retained_imports(Fixture *fixture) {
+    CettaLibraryContext *ctx = &fixture->runtime.libraries;
+    Space *own = &fixture->runtime.space, linked, temporary;
+    assert(tm_runtime(ctx));
+    assert(space_try_init_with_universe(&linked, cetta_library_context_universe(ctx)));
+    assert(space_try_init_with_universe(&temporary, cetta_library_context_universe(ctx)));
+    Atom *seed = parse(fixture, "(: seed (Definition Nat zero))");
+    assert(space_admit_atom(&linked, NULL, seed));
+    assert(space_add_dependency(own, &linked));
+    define(fixture, "(: bind (AbtSignature LeafBody (Fields code) (Bind1 code)))");
+    define(fixture, "(: pick (Definition Nat (Ref seed)))");
+
+    TmProgram *first = tm_program(ctx, own);
+    assert(first && !first->error && first->own >= 2 && first->own < first->text_count);
+    tm_program_retain(first);
+    Arena *work = &fixture->output;
+    Atom *query = parse(fixture, "(Ref pick)");
+    CettaEvalEpisode episode = cetta_eval_episode_begin(NULL, -1);
+    RelayJudgment cold = relay_judge(first, work, &episode, query, NULL, NULL, RELAY_NORMALIZE, NULL);
+    assert(cold.outcome == CETTA_NIK_OUTCOME_ESTABLISHED && tm_named(cold.normal, "zero"));
+    assert(first->admission && cold.steps > 1 && cold.steps < INT32_MAX);
+
+    TmProgram *other = tm_program(ctx, &temporary);
+    assert(other && !other->error && other->signature != first->signature);
+    assert(other->texts[0] != first->texts[0]);
+    episode = cetta_eval_episode_begin(NULL, -1);
+    RelayJudgment absent = relay_judge(other, work, &episode, query, NULL, NULL, RELAY_NORMALIZE, NULL);
+    assert(absent.outcome == CETTA_NIK_OUTCOME_OUTSIDE_FRAGMENT);
+    define(fixture, "(= (another) 1)");
+    TmProgram *later = tm_program(ctx, own);
+    assert(later && later != first && !later->error && later->own == first->own);
+    for (uint32_t i = 0; i < first->text_count; ++i)
+        assert(later->texts[i] == first->texts[i]);
+    for (int fuel = 0; fuel <= (int)cold.steps; ++fuel) {
+        episode = cetta_eval_episode_begin(NULL, fuel);
+        RelayJudgment result = relay_judge(later, work, &episode, query, NULL, NULL, RELAY_NORMALIZE, NULL);
+        assert(result.steps == (uint64_t)fuel && episode.steps_spent == result.steps);
+        if (result.steps < cold.steps) {
+            assert(episode.completion == CETTA_EVAL_INCOMPLETE_FUEL);
+            assert(result.outcome == CETTA_NIK_OUTCOME_INCOMPLETE);
+        } else {
+            assert(episode.completion == CETTA_EVAL_COMPLETE);
+            assert(result.outcome == cold.outcome && atom_eq(cold.normal, result.normal));
+            assert(later->admission == first->admission);
+        }
+    }
+
+    define(fixture, "(: bind2 (AbtSignature NodeBody (Fields code) (Bind1 code)))");
+    TmProgram *changed = tm_program(ctx, own);
+    assert(changed && !changed->error && changed->signature != first->signature);
+    assert(changed->texts[0] != first->texts[0]);
+    episode = cetta_eval_episode_begin(NULL, -1);
+    RelayJudgment fresh = relay_judge(changed, work, &episode, query, NULL, NULL, RELAY_NORMALIZE, NULL);
+    assert(fresh.outcome == cold.outcome && atom_eq(fresh.normal, cold.normal));
+    assert(changed->admission != first->admission);
+
+    assert(space_remove(&linked, seed));
+    assert(space_admit_atom(&linked, NULL, parse(fixture, "(: seed (Definition Bool True))")));
+    TmProgram *revised = tm_program(ctx, own);
+    assert(revised && !revised->error);
+    episode = cetta_eval_episode_begin(NULL, -1);
+    RelayJudgment bad = relay_judge(revised, work, &episode, query, NULL, NULL, RELAY_NORMALIZE, NULL);
+    assert(bad.outcome == CETTA_NIK_OUTCOME_REFUTED && tm_named(bad.declaration, "pick"));
+    episode = cetta_eval_episode_begin(NULL, -1);
+    RelayJudgment saved = relay_judge(first, work, &episode, query, NULL, NULL, RELAY_NORMALIZE, NULL);
+    assert(saved.outcome == cold.outcome && atom_eq(saved.normal, cold.normal));
+    tm_program_release(first);
+    space_free(&temporary);
+    space_free(&linked);
+}
+
+/* Check the same written term in a different arena, then extend the
+ * signature. The full question must match, even for an opaque name.
+ * Count binder openings to distinguish reuse from a second check. */
+typedef enum { COLD, SUBMITTED, WRONG_BODY, WRONG_TYPE, NEW_PREFIX, OPAQUE } Submission;
+
+static uint64_t publish_checked(Fixture *fixture, Submission mode, int fuel) {
+    CettaLibraryContext *ctx = &fixture->runtime.libraries;
+    Space space;
+    assert(space_try_init_with_universe(&space, cetta_library_context_universe(ctx)));
+    assert(space_admit_atom(&space, NULL, parse(fixture,
+        "(: id (Definition (Pi A (Sort 0) (Pi x A A)) (fn A (fn x x))))")));
+    TmProgram *start = tm_program(ctx, &space);
+    assert(start && !start->error);
+    Atom *unit = atom_unit(&fixture->source);
+    Arena *work = &fixture->output;
+    ArenaMark mark = arena_mark(work);
+    CettaEvalEpisode episode = cetta_eval_episode_begin(NULL, -1);
+    Atom *term = mode == COLD ? unit : parse(fixture, "(Lam (Ref id (idx 0)))");
+    Atom *goal = mode == COLD ? NULL : parse(fixture, "(Pi Nat Nat)");
+    RelayJudgment first = relay_judge(start, work, &episode, term, goal, NULL, RELAY_SOURCE, NULL);
+    assert(first.outcome == CETTA_NIK_OUTCOME_ESTABLISHED);
+    arena_reset(work, mark);
+    if (mode == SUBMITTED && fuel < 0) {
+        assert(first.steps > 0 && first.steps < INT32_MAX);
+        for (int i = 0; i <= (int)first.steps; ++i) {
+            episode = cetta_eval_episode_begin(NULL, i);
+            opened_places = 0;
+            RelayJudgment repeat = relay_judge(start, work, &episode, term, goal, NULL, RELAY_SOURCE, NULL);
+            assert(repeat.steps == (uint64_t)i && repeat.steps == episode.steps_spent);
+            if (i < (int)first.steps) {
+                assert(episode.completion == CETTA_EVAL_INCOMPLETE_FUEL);
+                assert(repeat.outcome == CETTA_NIK_OUTCOME_INCOMPLETE);
+            } else {
+                assert(episode.completion == CETTA_EVAL_COMPLETE && !opened_places);
+                assert(repeat.outcome == first.outcome && atom_eq(repeat.type, goal));
+            }
+            arena_reset(work, mark);
+        }
+    }
+    if (mode == NEW_PREFIX)
+        assert(space_admit_atom(&space, NULL, parse(fixture, "(: between (Definition Nat zero))")));
+    const char *row = mode == WRONG_BODY ?
+        "(: f (Definition (Pi n Nat Nat) (fn n (Ref id True))))" : mode == WRONG_TYPE ?
+        "(: f (Definition (Pi n Nat Bool) (fn n (Ref id n))))" : mode == OPAQUE ?
+        "(: f (Opaque (Pi n Nat Nat) (fn n (Ref id n))))" :
+        "(: f (Definition (Pi n Nat Nat) (fn n (Ref id n))))";
+    assert(space_admit_atom(&space, NULL, parse(fixture, row)));
+    TmProgram *next = tm_program(ctx, &space);
+    assert(next && !next->error);
+    episode = cetta_eval_episode_begin(NULL, fuel);
+    episode.count_steps = true;
+    opened_places = 0;
+    RelayJudgment admitted = relay_judge(next, work, &episode, unit, NULL, NULL, RELAY_SYNTHESIZE, NULL);
+    assert(admitted.steps == episode.steps_spent);
+    if (episode.completion == CETTA_EVAL_INCOMPLETE_FUEL) {
+        assert(admitted.outcome == CETTA_NIK_OUTCOME_INCOMPLETE);
+        assert(admitted.steps == (uint64_t)fuel);
+    } else if (mode == WRONG_BODY || mode == WRONG_TYPE) {
+        assert(admitted.outcome == CETTA_NIK_OUTCOME_REFUTED && tm_named(admitted.declaration, "f"));
+    } else {
+        assert(episode.completion == CETTA_EVAL_COMPLETE);
+        assert(admitted.outcome == CETTA_NIK_OUTCOME_ESTABLISHED);
+        assert((opened_places == 0) == (mode == SUBMITTED || mode == OPAQUE));
+        episode = cetta_eval_episode_begin(NULL, -1);
+        Atom *call = parse(fixture, "(Ref f zero)");
+        RelayJudgment again = relay_judge(next, work, &episode, call, NULL, NULL, RELAY_NORMALIZE, NULL);
+        assert(again.outcome == CETTA_NIK_OUTCOME_ESTABLISHED);
+        assert(atom_eq(again.normal, parse(fixture, mode == OPAQUE ? "(App (Ref f) zero)" : "zero")));
+    }
+    arena_reset(work, mark);
+    space_free(&space);
+    return admitted.steps;
+}
+
+static void checked_extensions(Fixture *fixture) {
+    assert(tm_runtime(&fixture->runtime.libraries));
+    uint64_t cost = publish_checked(fixture, COLD, -1);
+    assert(cost > 1 && cost < INT32_MAX);
+    assert(publish_checked(fixture, SUBMITTED, -1) == cost);
+    for (int i = 0; i <= (int)cost; ++i)
+        assert(publish_checked(fixture, SUBMITTED, i) == (uint64_t)i);
+    publish_checked(fixture, WRONG_BODY, -1);
+    publish_checked(fixture, WRONG_TYPE, -1);
+    publish_checked(fixture, NEW_PREFIX, -1);
+    publish_checked(fixture, OPAQUE, -1);
 }
 
 /* A paused search goes on beside a space that it links only while that space
@@ -245,6 +470,36 @@ static void relay_shared_terms(Fixture *fixture) {
         term = atom_expr3(a, pair, term, term);
         type = atom_expr3(a, sigma, type, type);
     }
+
+    /* At two supplied arguments the last binder takes 9 and the first
+     * borrows the surrounding variable. Every completed comparison
+     * returns only the original type or the refusal. No instantiation
+     * is needed after it returns, including between opposite answers. */
+    Atom *body = parse(fixture, "(idx 1)");
+    Atom *bound = parse(fixture, "(idx 0)");
+    Atom *nine = atom_int(a, 9);
+    Atom *application = atom_symbol(a, "App"), *lambda = atom_symbol(a, "Lam");
+    Atom *fn = atom_expr3(a, lambda, number_type, atom_expr3(a, lambda, number_type, body));
+    Atom *expr = atom_expr2(a, lambda, atom_expr3(a, application,
+        atom_expr3(a, application, fn, bound), nine));
+    Atom *goal = parse(fixture, "(Pi Number Number)");
+    Atom *keep = atom_expr2(a, lambda, bound);
+    Atom *change = atom_expr2(a, lambda, nine);
+    ArenaMark mark = arena_mark(work);
+    observed_body = body;
+    for (unsigned i = 0; i < 16; ++i) {
+        bool ok = (i & 1u) == 0;
+        CettaEvalEpisode episode = cetta_eval_episode_begin(NULL, -1);
+        observed_batches = 0;
+        RelayJudgment judged = relay_judge(&arithmetic, work, &episode, expr, goal, ok ? keep : change,
+                                            RELAY_SYNTHESIZE, NULL);
+        assert(episode.completion == CETTA_EVAL_COMPLETE && observed_batches);
+        if (ok) assert(judged.outcome == CETTA_NIK_OUTCOME_ESTABLISHED && judged.type == goal);
+        else assert(judged.outcome == CETTA_NIK_OUTCOME_REFUTED &&
+                    judged.reason && !strcmp(judged.reason, "not-convertible"));
+        assert(arena_at_mark(work, mark));
+    }
+    observed_body = NULL;
 
     /* Both lambdas borrow the very same syntax, including the nested
      * request to check index zero against Number. Only its binder changes. */
@@ -1851,6 +2106,7 @@ static void tmetta_checks(Fixture *fixture) {
     define(fixture, "(= (identity $x) $x)");
     number(ask(fixture, "(identity 7)"), 7);
     publication(fixture);
+    ordered_publication(fixture);
     linked_space(fixture);
     escaped_answers(fixture);
     counted_query_captures(fixture);
@@ -1893,6 +2149,8 @@ int main(int argc, char **argv) {
     in_session(CETTA_LANGUAGE_RELAY, argv[0], pinned_read_edit);
     in_session(CETTA_LANGUAGE_RELAY, argv[0], joined_read);
     in_session(CETTA_LANGUAGE_RELAY, argv[0], join_admission_changes);
+    in_session(CETTA_LANGUAGE_RELAY, argv[0], retained_imports);
+    in_session(CETTA_LANGUAGE_RELAY, argv[0], checked_extensions);
     in_session(CETTA_LANGUAGE_TMETTA, argv[0], bounded_reads);
     in_session(CETTA_LANGUAGE_TMETTA, argv[0], tmetta_checks);
     in_session(CETTA_LANGUAGE_RELAY, argv[0], paused_beside_linked_space);

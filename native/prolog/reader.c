@@ -1588,6 +1588,19 @@ static Term *start(Reader *r, Parser *s) {
             return application(r, s, intern(p, list ? "[]" : "{}"));
         t = list ? nil(p) : atom(p, "{}");
         place(r, "-", from, 0, NULL, NULL, NULL);
+        if (!list && pl_swi(p) && operand(r, s)) {
+            const Operator *op = lookup(r, pl_name(t), PL_PREFIX);
+            if (op && op->priority <= s->at.max) {
+                int max = op->priority - (op->spec[1] == 'x');
+                if (!infix_ahead(r, max)) {
+                    s->at.prec = op->priority;
+                    s->at.behind = r->ended;
+                    enter(s, (Open){.part = PREFIXED, .name = op->name, .begin = from,
+                                    .end = r->ended.characters}, max, s->at.separators, true);
+                    return NULL;
+                }
+            }
+        }
         return t;
     }
     case NUM:
@@ -1725,10 +1738,12 @@ static Term *continued(Reader *r, Parser *s, Term *t) {
     Pl *p = r->p;
     Level *at = &s->at;
     while (r->kind == NAME ||
+           (r->kind == '{' && pl_swi(p)) ||
            (r->kind == '|' && at->max > 1000 && !(at->separators & BAR_SEPARATES))) {
         if (comma(r) && at->separators & COMMA_SEPARATES)
             break;
-        Name name = r->kind == '|' ? intern(p, "|") : r->text;
+        bool block = r->kind == '{';
+        Name name = block ? intern(p, "{}") : r->kind == '|' ? intern(p, "|") : r->text;
         /* In SWI, needless quotes make an operator a plain atom. */
         if (r->literal)
             break;
@@ -1751,6 +1766,14 @@ static Term *continued(Reader *r, Parser *s, Term *t) {
         uint64_t begin = r->token.characters;
         Term *left = r->place;
         advance(r);
+        if (block) {
+            if (r->kind != '}') {
+                enter_enclosed(r, s, (Open){.part = BRACES, .first = t, .places = left,
+                                            .begin = begin}, 1200, 0);
+                return NULL;
+            }
+            advance(r);
+        }
         /* A name that can also follow its operand does so where no other begins, and
          * before an operator that takes the whole as its operand. */
         if (behind && (!operand(r, s) || infix_ahead(r, op->priority - (op->spec[2] == 'x'))))
@@ -1814,6 +1837,36 @@ static Term *quotation(Reader *r, Parser *s, Term *syntax_term, uint64_t from) {
     return result;
 }
 
+/* A nonempty operator block contributes its entire braced term as
+ * the first argument. Decide postfix versus infix only after the
+ * closing brace, when the next operand is visible. */
+static Term *brace_operator(Reader *r, Parser *s, Term *block, Term *left, Term *position) {
+    Pl *p = r->p;
+    Name name = pl_name(block);
+    const Operator *op = lookup(r, name, left ? PL_INFIX : PL_PREFIX);
+    if (left) {
+        const Operator *post = lookup(r, name, PL_POSTFIX);
+        if (post && (!op || op->priority > s->at.max || !operand(r, s) ||
+                     infix_ahead(r, op->priority - (op->spec[2] == 'x'))))
+            op = post;
+    } else if (!op || !operand(r, s) || infix_ahead(r, op->priority - (op->spec[1] == 'x')))
+        return block;
+    if (!op || op->priority > s->at.max || (left && s->at.prec > left_max(op))) {
+        syntax(r, "operator_clash");
+        return NULL;
+    }
+    s->at.prec = op->priority;
+    s->at.behind = r->ended;
+    if (op->kind == PL_POSTFIX) {
+        place_compound(r, s->at.from, 0, 0, listed(r, r->place, listed(r, position, NULL)));
+        return binary(p, name, block, left);
+    }
+    enter(s, (Open){.part = left ? INFIXED : PREFIXED, .name = name,
+                    .first = left, .last = block, .places = position, .after = r->place},
+          op->priority - (op->spec[left ? 2 : 1] == 'x'), s->at.separators, true);
+    return NULL;
+}
+
 /* Give the expression T to the construct that waits for it. NULL after an
  * error, or if the construct has another term to read. */
 static Term *finished(Reader *r, Parser *s, Term *t) {
@@ -1829,11 +1882,22 @@ static Term *finished(Reader *r, Parser *s, Term *t) {
     case PREFIXED:
         s->at = o->outer;
         s->depth--;
+        if (o->last) {
+            place_compound(r, s->at.from, 0, 0, listed(r, o->after, listed(r, r->place, NULL)));
+            return binary(p, o->name, o->last, t);
+        }
         place_compound(r, o->begin, o->begin, o->end, listed(r, r->place, NULL));
         return unary(p, o->name, t);
     case INFIXED:
         s->at = o->outer;
         s->depth--;
+        if (o->last) {
+            place_compound(r, s->at.from, 0, 0,
+                           listed(r, o->after, listed(r, o->places, listed(r, r->place, NULL))));
+            Term *value = functor(p, o->name, 3);
+            pl_fill(value, 0, (Term *[]){o->last, o->first, t}, 3);
+            return value;
+        }
         place_compound(r, s->at.from, o->begin, o->end,
                        listed(r, o->places, listed(r, r->place, NULL)));
         r->in->functional |= !strcmp(o->name, ".");
@@ -1850,9 +1914,12 @@ static Term *finished(Reader *r, Parser *s, Term *t) {
             return NULL;
         }
         advance(r);
-        place(r, braces ? "brace_term_position" : "parentheses_term_position", s->at.from, 1, inner,
-              NULL, NULL);
-        return braces ? unary(p, pair ? pair : "{}", t) : t;
+        place(r, braces ? "brace_term_position" : "parentheses_term_position",
+              o->first ? o->begin : s->at.from, 1, inner, NULL, NULL);
+        if (!braces)
+            return t;
+        Term *block = unary(p, pair ? pair : "{}", t);
+        return !pair && pl_swi(p) ? brace_operator(r, s, block, o->first, o->places) : block;
     }
     case VALUE:
         if (r->place) {

@@ -1,0 +1,52 @@
+-- A gate selects a route, then applies the supplied two-place continuation.
+Module Dispatch {
+  Theory Signals {
+    Types { Signal; Bit; }
+    Terms {
+      Signal ::= "Visitor" | "Timer" | "Message";
+      Bit ::= "On" | "Off";
+    }
+    Judgments {
+      urgent(Signal);
+      delayed(Signal);
+    }
+    Inferences {
+      Arrival: urgent((Visitor));
+      Wait . s:Signal | not urgent(s) |- delayed(s);
+    }
+  }
+
+  Theory Labels {
+    Signals
+    Judgments { seen(Signal); }
+    Inferences {
+      «an arrival»: seen(Visitor);
+      «timer)»: seen(Timer);
+      «sent;message»: seen(Message);
+      «message"copy»: seen(Message);
+      «another-copy»: seen(Message);
+    }
+  }
+
+  Theory Gate {
+    Signals
+    Types { Control; }
+    Terms {
+      Poll . Control ::= "poll" Signal fresh:Bit;
+      Later . Control ::= "later" Bit;
+      Control ::= "Direct" | "Yes" | "No";
+      Receive . Control ::= "receive" ^first:Bit.^second:Bit.Control;
+      Supply . Control ::= "give" Control Bit Bit;
+      Choose . Control ::= "choose" Bit Bit;
+    }
+    Rewrites {
+      Now: (Poll Visitor b) ~> Direct;
+      Queue: if not urgent(s) then (Poll s b) ~> (Later b);
+      Deliver(k:Bit -> Bit -> Control, next:Control):
+        if ?k[a,b] ~> next then (Supply (Receive ^x.^y.?k[x,y]) a b) ~> next;
+      First, Again: (Choose On b) ~> Yes;
+      Second: (Choose Off b) ~> No;
+    }
+  }
+  theory Gate
+}

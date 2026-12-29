@@ -33,6 +33,8 @@
 #include "tcalc_atom_tag.h"
 #include "tcalc_binder.h"
 #include "tcalc_cli.h"
+#include "tcalc_actions.h"
+#include "tcalc_collection.h"
 #include "tcalc_core.h"
 #include "tcalc_collection.h"
 #include "../mam/cetta_mam_row_index.h"
@@ -91,6 +93,8 @@ typedef struct {
 struct SpRun {
     TcProgram *program;
     TcTerms *terms;
+    TcTerm await_head, whenever_head, scope_head;
+    TcTerm *receivers; size_t receiver_cap;
     TcInterpretation how;
     SpaceEngine engine;
     TermUniverse universe;
@@ -833,6 +837,45 @@ static bool sp_outcome(SpRun *r, uint32_t q) {
     return true;
 }
 
+/* A native Space holds one entry per distinct ground term. The rule
+ * planner reads these entries once, leaving copies to the store. */
+static bool sp_receivers(SpRun *r, ProgramView *program, TcReceiverPlan *plan) {
+    if (!r->await_head && !r->whenever_head && !r->scope_head) return true;
+    size_t count = 0;
+    for (size_t i = 0; i < r->held_len; ++i) {
+        TcTerm value = sp_term(r, r->held[i].id);
+        if (!value) return false;
+        if (tc_kind(r->terms, value) != TC_EXPRESSION || tc_length(r->terms, value) < 2) continue;
+        TcTerm head = tc_item(r->terms, value, 0);
+        if (head != r->await_head && head != r->whenever_head && head != r->scope_head) continue;
+        if (!sp_grow((void **)&r->receivers, &r->receiver_cap, count + 1, sizeof *r->receivers))
+            return false;
+        r->receivers[count++] = value;
+    }
+    if (!count) return true;
+    if (count > UINT32_MAX || !tc_sort_terms(r->terms, r->receivers, (uint32_t)count)) return false;
+    *plan = tc_receiver_plan(r->terms, program, r->receivers, count,
+                             r->whenever_head, r->image.input_names);
+    if (!plan->ready) return false;
+    if (plan->rules > program->rules) tc_receiver_view(program, plan);
+    return true;
+}
+
+static RunExpansion sp_firings(SpRun *r, const ProgramView *program) {
+    TcStoreOps ops = {.store = r, .open = sp_open, .next = sp_next, .close = sp_close,
+                      .import = sp_import, .commit = sp_commit, .copies = sp_copies};
+    for (uint32_t rule = 0; rule < program->rules; rule++) {
+        uint64_t count = 0;
+        uint64_t before = r->budget.limit - r->budget.spent, remaining = before;
+        TcDecision d = tc_find_firings_in_view(r->terms, program, rule, &r->how, &ops, false, &count,
+                                               &remaining, r->terms->spelling ? &r->image : NULL);
+        r->budget.spent += before - remaining;
+        if (d == TC_DECIDED_INTERRUPTED) return RUN_STOP;
+        if (d != TC_DECIDED_ADMITTED && d != TC_DECIDED_DECLINED) return RUN_FAILED;
+    }
+    return RUN_EXPANDED;
+}
+
 /* Expands state q (tcalc_core.c, explore_state): a unit of work; a state
  * holding a halt atom is an outcome with no step; otherwise its steps are the
  * states its firings reach, and it is an outcome when it has none. */
@@ -844,20 +887,13 @@ static RunExpansion sp_expand(void *lane, uint32_t q, RunGraph *g) {
     sp_reads_clear(r);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TCALC_SPACE_STATE);
     r->nexts = 0;
-    TcStoreOps ops = {.store = r, .open = sp_open, .next = sp_next, .close = sp_close,
-                      .import = sp_import, .commit = sp_commit, .copies = sp_copies};
     ProgramView program = tc_program_view(r->program);
     program.binding_free = r->binding_free;
     r->image.input_names = r->state[q].spellings;
-    for (uint32_t rule = 0; rule < tc_program_rules(r->program); rule++) {
-        uint64_t count = 0;
-        uint64_t before = r->budget.limit - r->budget.spent, remaining = before;
-        TcDecision d = tc_find_firings_in_view(r->terms, &program, rule, &r->how, &ops, false, &count,
-                                               &remaining, r->terms->spelling ? &r->image : NULL);
-        r->budget.spent += before - remaining;
-        if (d == TC_DECIDED_INTERRUPTED) return RUN_STOP;
-        if (d != TC_DECIDED_ADMITTED && d != TC_DECIDED_DECLINED) return RUN_FAILED;
-    }
+    TcReceiverPlan live = {0};
+    RunExpansion result = sp_receivers(r, &program, &live) ? sp_firings(r, &program) : RUN_FAILED;
+    tc_receiver_plan_free(&live);
+    if (result != RUN_EXPANDED) return result;
     if (!run_steps(g, r->next, r->nexts)) return RUN_FAILED;
     if (!r->nexts && !sp_outcome(r, q)) return RUN_FAILED;
     return RUN_EXPANDED;
@@ -873,6 +909,7 @@ static void sp_release(SpRun *r) {
     free(r->state); free(r->pool); free(r->slot);
     free(r->held); free(r->number); free(r->next); free(r->change); free(r->built);
     free(r->commit); free(r->taken);
+    free(r->receivers);
     free(r->halt); free(r->outcome);
     cetta_mam_row_release(&r->patterns); free(r->ranges); free(r->read);
 }
@@ -968,7 +1005,11 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
     *report = (TcalcReport){0};
     SpRun *r = sp_run_open(env, program, how);
     if (!r) return false;
-    r->binding_free = !tc_program_has_binding(program) && !tc_program_has_contexts(program);
+    r->binding_free = !tc_program_has_binding(program) && !tc_program_has_contexts(program) &&
+                      !tc_program_needs_general_matching(program);
+    r->await_head = tc_receiver_head(r->terms, false);
+    r->whenever_head = tc_receiver_head(r->terms, true);
+    r->scope_head = tc_scope_head(r->terms);
     bool ok = true;
     size_t halts = 0;
     const TcTerm *halt = tc_program_halts(program, &halts);
@@ -1206,7 +1247,8 @@ void cetta_tcalc_note_stored_atoms(uint64_t atoms) {
 }
 
 static int run_space_file(const char *path, const char *profile, const char *version,
-                          const char *syntax, SpaceEngine engine, bool automatic) {
+                          const char *syntax, SpaceEngine engine, bool automatic,
+                          const TcalcPlanner *planner) {
     /* The run's symbols: the space's terms name theirs (its variables are
      * made by id, and need no table of their own). */
     SymbolTable symbols;
@@ -1219,7 +1261,8 @@ static int run_space_file(const char *path, const char *profile, const char *ver
     SpEnv env = {.engine = engine};
     TcalcExplorer explorer = {.runs = sp_runs, .explore = sp_explore,
         .judgments = sp_judgments, .report_free = sp_report_free, .env = &env, .automatic = automatic};
-    int status = cetta_tcalc_run_file_with(path, profile, version, syntax, &explorer);
+    const TcalcRunOptions options = {.planner = planner, .fallback = &explorer};
+    int status = cetta_tcalc_run_file_options(path, profile, version, syntax, &options);
     if (own_symbols) {
         g_symbols = NULL;
         symbol_table_free(&symbols);
@@ -1229,10 +1272,24 @@ static int run_space_file(const char *path, const char *profile, const char *ver
 
 int cetta_tcalc_space_run_file(const char *path, const char *profile, const char *version,
                                const char *syntax, SpaceEngine engine) {
-    return run_space_file(path, profile, version, syntax, engine, false);
+    return run_space_file(path, profile, version, syntax, engine, false, NULL);
 }
 
 int cetta_tcalc_default_run_file(const char *path, const char *profile, const char *version,
                                  const char *syntax) {
-    return run_space_file(path, profile, version, syntax, SPACE_ENGINE_NATIVE, true);
+    return run_space_file(path, profile, version, syntax, SPACE_ENGINE_NATIVE, true, NULL);
+}
+
+int cetta_tcalc_default_run_file_planned(const char *path, const char *profile,
+                                         const char *version, const char *syntax,
+                                         uint32_t workers, bool (*interrupted)(void),
+                                         const TcalcPlanner *planner) {
+    /* A declined plan follows the same store and command dispatcher the
+     * caller would have used in the absence of a planner. */
+    if (workers > 1) {
+        const TcalcRunOptions options = {.planner = planner, .workers = workers,
+                                         .interrupted = interrupted};
+        return cetta_tcalc_run_file_options(path, profile, version, syntax, &options);
+    }
+    return run_space_file(path, profile, version, syntax, SPACE_ENGINE_NATIVE, true, planner);
 }

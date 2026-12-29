@@ -122,6 +122,8 @@
           (ok (probe:invalid $binary "measure_prefix.metta" ("--size" "4097")))
           (ok (probe:invalid $binary "measure_prefix.metta" ("/bin/true" "--size" "3")))
           (ok (probe:measured $binary "measure_domains.metta" ("--size" "4" "--items" "2" "--workers" "1") 2))
+          (ok (probe:measured $binary "measure_domains.metta" ("--size" "3" "--items" "1" "--queries" "1") 2))
+          (ok (probe:measured $binary "measure_domains.metta" ("--size" "3" "--items" "5" "--queries" "9") 2))
           (ok (probe:measured $binary "measure_domains.metta" ("--size" "32" "--items" "3" "--queries" "21") 2))
           (ok (probe:invalid $binary "measure_domains.metta" ("--queries" "2" "--workers" "2")))
           (ok (probe:invalid $binary "measure_domains.metta" ("--size" "1")))

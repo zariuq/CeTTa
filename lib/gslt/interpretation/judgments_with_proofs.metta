@@ -184,8 +184,10 @@
         ((dformation $_3 $_4) $others)
         ($other (LCons (item $origin $label $other) $others)))))
 
-; A formation judgment says for which terms the equations hold. No proof
-; shows that a judgment has no answer.
+; A formation judgment says for which terms the equations hold.
+; Evidence for a positive inference cannot justify absence. Introducing
+; a proof input before checking this would change the negative question
+; from "are there no answers?" to "does this proof give no answer?".
 (= (gslt:formed-terms-equated $items)
    (if (== (gslt:items-of-kind equation $items) LNil) LNil (gslt:items-of-kind formation $items)))
 
@@ -217,12 +219,14 @@
 (= (gslt:proof-inputs (LCons $name $names))
    (let $rest (gslt:proof-inputs $names) (if (condition:is-test $name) $rest (LCons ($name (0)) $rest))))
 (= (gslt:transform-page $name $value $inputs)
-   (case (gslt:transform-presentation $name $value ())
+   (gslt:write-page Inferences $name $value $inputs))
+(= (gslt:write-page $target $name $value $inputs)
+   (case (gslt:read-presentation $name $value)
      (((Presentation $language (gvalue $items $exports $origins $collections $bare))
-       (gslt:transform-theory-observing $language (gvalue $items $exports $origins $collections $bare)
+       (gslt:compile-judgment-theory $target $language (gvalue $items $exports $origins $collections $bare)
          (if (== $inputs proofs)
              (gslt:proof-inputs (gslt:judgment-names (gslt:items-of-kind judgment $items)))
-             LNil)))
+             LNil) LNil))
       ($refused $refused))))
 
 (= (gslt:transform-with-proofs $name $value)
@@ -248,3 +252,5 @@
 
 (= (gslt:compile-with-proofs $path $theory $library)
    (gslt:compile-checker Ok $path $theory $library))
+(= (gslt:compile-with-proofs $path $theory $library Firings)
+   (gslt:compile-selected-as ProofFirings $path $theory $library () ()))

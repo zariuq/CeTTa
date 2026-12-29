@@ -27,8 +27,13 @@ static Atom *j_at(Typing *c, Atom *motive, Atom *value, Atom *path) {
 /* Read the type of a checked elimination without synthesizing types
  * again for its arguments. Bare lambdas in a normalized argument need
  * not carry an annotation; their domain is in the operator's type. */
+static Atom *neutral_head_type(Typing *, const Local *, Atom *);
+
 static Atom *neutral_type(Typing *c, const Local *ctx, Atom *input) {
-    Atom *x = weak_head(c, input);
+    return neutral_head_type(c, ctx, weak_head(c, input));
+}
+
+static Atom *neutral_head_type(Typing *c, const Local *ctx, Atom *x) {
     if (!x || !spend(c)) return NULL;
     if (variable(x) || form(x, "quote", 1) || form(x, "Ref", 1)) return infer(c, ctx, x);
     if (form(x, "App", 2)) {
@@ -60,6 +65,28 @@ static Atom *neutral_type(Typing *c, const Local *ctx, Atom *input) {
     return NULL;
 }
 
+/* Application pairs are traversed in one caller context. A literal
+ * equality here is only a way to locate their common prefix. */
+static bool read_call(void *view, uint64_t key, CettaMamApplication *app) {
+    (void)view;
+    Atom *t = (Atom *)(uintptr_t)key;
+    if (!form(t, "App", 2)) return false;
+    *app = (CettaMamApplication){(uintptr_t)arg(t, 1), (uintptr_t)arg(t, 2)};
+    return true;
+}
+
+static bool same_argument(uint64_t a, uint64_t b) {
+    return atom_eq((Atom *)(uintptr_t)a, (Atom *)(uintptr_t)b);
+}
+
+typedef struct {
+    Atom **right;
+    unsigned common;
+    uint64_t head_cost, cost;
+} NeutralCall;
+
+static bool compare_call(Typing *, const Local *, Atom *, Atom *, bool *);
+
 static bool convert(Typing *, const Local *, Atom *, Atom *, Atom *);
 
 static bool lambda(Atom *x) { return form(x, "Lam", 1) || form(x, "Lam", 2); }
@@ -73,15 +100,9 @@ static Atom *at_fresh(Typing *c, Atom *x) {
 
 static Atom *compare_spine(Typing *c, const Local *ctx, Atom *kind,
                            Atom *left, Atom *right) {
-    if (!kind || left->expr.len != right->expr.len) return NULL;
-    for (CettaExprIndex i = 1; i < left->expr.len; ++i) {
-        if (!form(kind, "Pi", 2) ||
-            !equal_at(c, ctx, arg(kind, 1), left->expr.elems[i], right->expr.elems[i]))
-            return NULL;
-        kind = open_body(c, arg(kind, 2), left->expr.elems[i]);
-        if (!kind) return NULL;
-    }
-    return kind;
+    if (!kind || !left->expr.len || left->expr.len != right->expr.len ||
+        left->expr.len > UINT_MAX) return NULL;
+    return declared_spine(c, ctx, kind, left, right, (unsigned)left->expr.len - 1);
 }
 
 /* A motive takes its indices in order, then the scrutinee (the path
@@ -162,6 +183,9 @@ static bool convert(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
                same(c, &inner, arg(x, 2), arg(y, 2));
     }
     if (form(x, "App", 2)) {
+        bool equal;
+        if (form(arg(x, 1), "App", 2) && form(arg(y, 1), "App", 2) &&
+            compare_call(c, ctx, x, y, &equal)) return equal;
         Atom *f = arg(x, 1);
         if (!convert(c, ctx, NULL, f, arg(y, 1))) return false;
         Atom *pi = weak_head(c, neutral_type(c, ctx, f));

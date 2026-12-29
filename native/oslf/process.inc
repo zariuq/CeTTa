@@ -206,7 +206,7 @@ static Node *process_form(Graph *g, Node *n) {
     }
     if (c==t->choice && has_laws(t,CHOICE_ZERO) && !xs[0]->n) {
         Slot slot=t->restriction->args[0];
-        const char *type=ce_format(&g->arena,"(%s -> %s)",slot.domain,slot.sort);
+        const char *type=slot_type(&g->arena,slot,0,NULL);
         return restrict_name(g,type,application(g,constructor(t,t->bag->unit),NULL,0));
     }
     if (c==t->action && xs[0]->head) {

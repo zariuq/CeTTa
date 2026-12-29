@@ -5,6 +5,8 @@
 (= (tcalc:load $path) (function (case (__cetta_lib_tcalc_load $path) (($result (return $result))))))
 (: tcalc:outcomes (-> Atom %Undefined% %Undefined%))
 (= (tcalc:outcomes $program $profile) (function (case (__cetta_lib_tcalc_outcomes $program $profile) (($result (return $result))))))
+(: tcalc:planned-outcomes (-> Atom %Undefined% Number %Undefined%))
+(= (tcalc:planned-outcomes $program $profile $workers) (function (case (__cetta_lib_tcalc_planned_outcomes $program $profile $workers) (($result (return $result))))))
 (: tcalc:token-automaton (-> Atom %Undefined%))
 (= (tcalc:token-automaton $pattern) (function (case (__cetta_lib_tcalc_token_automaton $pattern) (($result (return $result))))))
 (: tcalc:token-inclusion (-> Atom Atom %Undefined%))

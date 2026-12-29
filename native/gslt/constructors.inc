@@ -1,0 +1,298 @@
+/* Compact grammar lines and explicit telescopes introduce the same
+ * constructor. A written binding occurrence is syntax for a parameter
+ * of the body and does not add a separate operand. */
+static bool long_constructor(GsltReader *o, CeTree *row) {
+    return tag(o,row,"TDecl") || tag(o,row,"TDeclCore") || tag(o,row,"TDeclQuoted") ||
+           tag(o,row,"TDeclCoreWrapped") || tag(o,row,"TDeclWrapped") ||
+           tag(o,row,"TDeclCoreModUnit") || tag(o,row,"TDeclModUnit");
+}
+
+static bool line_constructor(GsltReader *o, CeTree *row) {
+    return tag(o,row,"TRule") || tag(o,row,"TRuleCore") || tag(o,row,"TRuleQuoted") ||
+           tag(o,row,"TRuleParts") || tag(o,row,"TRulePartsCore") || tag(o,row,"TRulePartsQuoted");
+}
+
+static bool lexical_row(GsltReader *o, CeTree *row) {
+    return tag(o,row,"TPriorities") || tag(o,row,"TComment") || tag(o,row,"TComments") ||
+           tag(o,row,"TSeparator") || tag(o,row,"TTerminator") ||
+           tag(o,row,"TCoercions") || tag(o,row,"TLayout") || tag(o,row,"TLayoutTop") ||
+           tag(o,row,"TLayoutStop");
+}
+
+static size_t constructor_count(GsltReader *o, CeTree *rows) {
+    size_t n=0;
+    for (size_t j=0;j<rows->len;++j) {
+        CeTree *r=child(rows,j);
+        n+=tag(o,r,"TConstants")?child(r,1)->len:1;
+    }
+    return n;
+}
+
+static const char *introduced_sort(GsltReader *o, Theory *t, CeTree *row) {
+    if (long_constructor(o,row)) return name_of(o,child(row,3));
+    if (tag(o,row,"TConstants") || tag(o,row,"TToken") || tag(o,row,"TCoercions"))
+        return name_of(o,child(row,0));
+    if (line_constructor(o,row)) {
+        CeTree *type=child(child(row,row->len-1),0);
+        if (tag(o,type,"TyBase")) return base_sort(o,t,child(type,0));
+    }
+    return NULL;
+}
+
+static Constructor *begin_constructor(GsltReader *o, Theory *t, CeTree *row,
+                                      const char *name, const char *sort, size_t n) {
+    if (!name || !known_sort(t,sort) || constructor(t,name)) {
+        ce_error(o->error,row->offset,"duplicate constructor or unknown result sort");
+        return NULL;
+    }
+    Constructor *c=&t->terms[t->nterms++];
+    *c=(Constructor){.name=name,.sort=sort,.representative=name,.arity=n,
+        .args=ce_alloc(o->arena,n*sizeof(Slot)),.reactive=ce_alloc(o->arena,n*sizeof(bool))};
+    return c;
+}
+
+static bool install_collection(GsltReader *o, Theory *t, CeTree *row, Constructor *c,
+                               Collection kind, bool wrapped) {
+    if (c->arity!=1 || c->args[0].levels)
+        return ce_error(o->error,row->offset,"expected a single collection field in %s",c->name);
+    Slot *slot=c->args;
+    t->collections=true;
+    if (wrapped) {
+        c->wrapped=structural_collection(o,t,kind,slot->sort,false);
+    } else {
+        if (collection_at(t,kind,c->sort))
+            return ce_error(o->error,row->offset,"ambiguous bare %s at sort %s",collection_word(kind),c->sort);
+        c->kind=kind;
+        c->element=slot->sort;
+        if (kind==BAG && (!t->bag || c->unit)) t->bag=c;
+    }
+    return true;
+}
+
+static bool field_name(GsltReader *o, Constructor *c, CeTree *at, size_t i) {
+    if (!c->args[i].name) return false;
+    for (size_t j=0;j<i;++j) if (same(c->args[j].name,c->args[i].name))
+        return ce_error(o->error,at->offset,"duplicate parameter of %s",c->name);
+    return true;
+}
+
+/* A single printed word can differ from a constant's label. Keep the
+ * spelling for the ambiguity check on undeclared rule variables. */
+static bool printed_constant(GsltReader *o, Constructor *c, CeTree *items) {
+    if (c->arity || items->len!=1) return true;
+    CeTree *part=child(items,0);
+    if (!tag(o,part,"SITerminal") && !tag(o,part,"RITerminal")) return true;
+    CeText raw=child(part,0)->spelling, text;
+    size_t pos=0;
+    if (!ce_quoted_value(o->arena,raw,&pos,&text,o->error) || pos!=raw.len) return false;
+    if (text.len) c->word=(const char *)text.data;
+    return true;
+}
+
+static bool explicit_constructor(GsltReader *o, Theory *t, CeTree *row) {
+    bool algebra=tag(o,row,"TDeclCoreModUnit") || tag(o,row,"TDeclModUnit");
+    bool wrapped=tag(o,row,"TDeclCoreWrapped") || tag(o,row,"TDeclWrapped");
+    CeTree *params=child(row,1);
+    Constructor *c=begin_constructor(o,t,row,name_of(o,child(row,0)),introduced_sort(o,t,row),params->len);
+    if (!c || !printed_constant(o,c,child(row,2))) return false;
+    if (wrapped && c->arity!=1)
+        return ce_error(o->error,row->offset,"expected a single wrapped collection");
+    for (size_t i=0;i<params->len;++i) {
+        CeTree *param=child(params,i), *type=child(param,param->len-1);
+        Slot *slot=&c->args[i];
+        slot->name=name_of(o,child(param,param->len-2));
+        bool group=tag(o,param,"TPMulti") || tag(o,param,"TPMultiEmpty");
+        bool binder=group || tag(o,param,"TPAnon") || tag(o,param,"TPBinder");
+        if (group && !tag(o,type,"TyArrow"))
+            return ce_error(o->error,param->offset,"a variadic slot needs a block formation in %s",c->name);
+        if (tag(o,param,"TPBinder") && !(slot->binder=name_of(o,child(param,0)))) return false;
+        if (!binder && !tag(o,param,"TPSimple"))
+            return ce_error(o->error,param->offset,"expected an argument or abstraction");
+        Collection kind=COLLECTION_NONE;
+        if (tag(o,type,"TyColl") && params->len==1 && !binder &&
+            (kind=collection_kind(name_of(o,child(type,0)),false))) type=child(type,1);
+        else if (wrapped) return ce_error(o->error,param->offset,"expected a wrapped collection");
+        if (!field_name(o,c,param,i) || !slot_profile(o,t,type,binder?c->sort:NULL,slot)) return false;
+        if (group && tag(o,param,"TPMulti")) {
+            CeTree *names=child(param,0);
+            if (names->len!=slot->levels)
+                return ce_error(o->error,param->offset,"a fixed binder list must match its domains in %s",c->name);
+            slot->names=ce_alloc(o->arena,slot->levels*sizeof(*slot->names));
+            for (size_t j=0;j<slot->levels;++j) if (!(slot->names[j]=name_of(o,child(names,j)))) return false;
+            slot->binder=slot->names[0];
+        } else if (slot->binder) {
+            slot->names=ce_alloc(o->arena,slot->levels*sizeof(*slot->names));
+            slot->names[0]=slot->binder;
+        }
+        if (!binder && slot->levels)
+            return ce_error(o->error,type->offset,"use an abstraction field for a function argument in %s",c->name);
+        if (kind && !install_collection(o,t,param,c,kind,wrapped)) return false;
+    }
+    if (algebra) {
+        CeTree *mods=child(row,4);
+        size_t i=mods->len==3 && same(name_of(o,child(child(mods,0),0)),"bare");
+        if (!same(c->element,c->sort) || mods->len!=i+2 ||
+            !same(name_of(o,child(child(mods,i),0)),"flatten") ||
+            !same(name_of(o,child(child(mods,i+1),0)),"unit") ||
+            !(c->unit=name_of(o,child(row,5))))
+            return ce_error(o->error,row->offset,"expected a flat collection with a unit of its own sort");
+        if (c->kind==BAG) t->bag=c;
+    }
+    return true;
+}
+
+/* Find names introduced by the printed syntax. A parameter such as
+ * x:Term becomes a binder if a later or earlier body asks for ^x.Term. */
+static bool printed_binder(GsltReader *o, CeTree *items, const char *name) {
+    for (size_t i=0;i<items->len;++i) {
+        CeTree *p=child(items,i);
+        if (!tag(o,p,"RIBody") && !tag(o,p,"RINamed")) continue;
+        CeTree *s=child(p,p->len-1);
+        for (;;) {
+            if (tag(o,s,"SWritten") && same(name_of(o,child(s,0)),name)) return true;
+            CeTree *body=child(s,s->len-1);
+            if (!tag(o,body,"SDeeper")) break;
+            s=child(body,0);
+        }
+    }
+    return false;
+}
+
+static CeTree *printed_domain(GsltReader *o, CeTree *items, const char *name) {
+    CeTree *found=NULL;
+    for (size_t i=0;i<items->len;++i) {
+        CeTree *p=child(items,i);
+        if (!tag(o,p,"RIName") || !same(name_of(o,child(p,0)),name)) continue;
+        if (found) return NULL;
+        found=child(p,1);
+    }
+    return found;
+}
+
+static bool line_scope(GsltReader *o, Theory *t, CeTree *items, CeTree *p, Slot *slot) {
+    size_t levels=1;
+    for (CeTree *s=p;tag(o,child(s,s->len-1),"SDeeper");s=child(child(s,s->len-1),0)) ++levels;
+    slot->levels=levels;
+    slot->domains=ce_alloc(o->arena,levels*sizeof(*slot->domains));
+    slot->names=ce_alloc(o->arena,levels*sizeof(*slot->names));
+    for (size_t i=0;i<levels;++i) {
+        CeTree *type;
+        if (tag(o,p,"SNameless")) type=child(p,0);
+        else if (tag(o,p,"SBound") || tag(o,p,"SWritten")) {
+            const char *hint=name_of(o,child(p,0));
+            if (!hint) return false;
+            slot->names[i]=hint;
+            type=tag(o,p,"SBound")?child(p,1):printed_domain(o,items,hint);
+        } else return ce_error(o->error,p->offset,"expected a fixed binder telescope");
+        if (!(slot->domains[i]=value_sort(o,t,type,NULL)))
+            return ce_error(o->error,p->offset,"missing or ambiguous binder domain");
+        p=child(child(p,p->len-1),0);
+    }
+    slot->binder=slot->names[0];
+    if (!(slot->sort=value_sort(o,t,p,&slot->collection)))
+        return ce_error(o->error,p->offset,"unknown body result sort");
+    return true;
+}
+
+static bool line_parts(GsltReader *o, Theory *t, CeTree *items, CeTree *listed,
+                       Constructor *c, Collection *kind) {
+    Slot *parts=ce_alloc(o->arena,items->len*sizeof(*parts));
+    size_t n=0;
+    for (size_t i=0;i<items->len;++i) {
+        CeTree *p=child(items,i);
+        if (tag(o,p,"RITerminal") || tag(o,p,"RISep")) continue;
+        if (tag(o,p,"RIDelim") && same(name_of(o,child(p,0)),"delim")) continue;
+        bool named=tag(o,p,"RIName") || tag(o,p,"RINamed") || tag(o,p,"RIFunction");
+        const char *key=named?name_of(o,child(p,0)):ce_format(o->arena,"argument:%zu",n);
+        if (!key) return false;
+        if (tag(o,p,"RIName") && printed_binder(o,items,key)) {
+            if (!printed_domain(o,items,key)) return ce_error(o->error,p->offset,"ambiguous written binder %s",key);
+            continue;
+        }
+        Slot *slot=parts+n++;
+        slot->name=key;
+        CeTree *type=child(p,p->len-1);
+        if (tag(o,p,"RIBody") || tag(o,p,"RINamed")) {
+            if (!line_scope(o,t,items,type,slot)) return false;
+        } else if (tag(o,p,"RIList")) {
+            *kind=VECTOR;
+            slot->sort=base_sort(o,t,type);
+            if (!known_sort(t,slot->sort)) return ce_error(o->error,p->offset,"unknown element sort in %s",c->name);
+        } else if (tag(o,p,"RICategory") || tag(o,p,"RIName") || tag(o,p,"RIFunction")) {
+            if (tag(o,type,"TyColl") && (*kind=collection_kind(name_of(o,child(type,0)),false))) type=child(type,1);
+            if (!slot_profile(o,t,type,NULL,slot)) return false;
+        } else return ce_error(o->error,p->offset,"unknown field notation in %s",c->name);
+    }
+    c->arity=listed?listed->len:n;
+    c->args=listed?ce_alloc(o->arena,c->arity*sizeof(Slot)):parts;
+    c->reactive=ce_alloc(o->arena,c->arity*sizeof(bool));
+    for (size_t i=0;i<c->arity;++i) {
+        if (listed) {
+            CeTree *decl=child(listed,i);
+            const char *key=name_of(o,child(decl,0));
+            size_t j=0;
+            while (j<n && !same(parts[j].name,key)) ++j;
+            Slot *arg=c->args+i;
+            arg->name=key;
+            if (tag(o,decl,"RPName")) {
+                if (j==n) return ce_error(o->error,decl->offset,"undeclared field %s",key);
+                *arg=parts[j];
+            } else {
+                if (tag(o,decl,"RPBody")) {
+                    if (!line_scope(o,t,items,child(decl,1),arg)) return false;
+                } else if (!slot_profile(o,t,child(decl,1),NULL,arg)) return false;
+                if (j<n && !same_slot(parts[j],*arg))
+                    return ce_error(o->error,decl->offset,"field %s disagrees with its printed sort",key);
+            }
+            if (j<n) parts[j].name=NULL;
+        }
+        if (!field_name(o,c,items,i)) return false;
+    }
+    if (listed) for (size_t j=0;j<n;++j) if (parts[j].name)
+        return ce_error(o->error,items->offset,"unlisted field %s",parts[j].name);
+    return true;
+}
+
+static bool line_constructor_row(GsltReader *o, Theory *t, CeTree *row) {
+    CeTree *body=child(row,row->len-1);
+    Constructor *c=begin_constructor(o,t,row,name_of(o,child(row,0)),introduced_sort(o,t,row),0);
+    if (!c) return false;
+    Collection kind=COLLECTION_NONE;
+    if (!line_parts(o,t,child(body,1),row->len==3?child(row,1):NULL,c,&kind)) return false;
+    if (!printed_constant(o,c,child(body,1))) return false;
+    bool flat=false, wrapped=false, bare=false;
+    if (tag(o,body,"RBodyWords")) {
+        CeTree *words=child(body,2);
+        for (size_t i=0;i<words->len;++i) {
+            CeTree *w=child(words,i);
+            if (tag(o,w,"RWrapped") && !wrapped) wrapped=true;
+            else if (tag(o,w,"RWord") && same(name_of(o,child(w,0)),"flatten") && !flat) flat=true;
+            else if (tag(o,w,"RWord") && same(name_of(o,child(w,0)),"bare") && !bare) bare=true;
+            else if (tag(o,w,"RUnit") && same(name_of(o,child(w,0)),"unit") && !c->unit) {
+                if (!(c->unit=name_of(o,child(w,1)))) return false;
+            } else return ce_error(o->error,w->offset,"unsupported or duplicate modifier of %s",c->name);
+        }
+        if (!kind || flat!=(c->unit!=NULL) || (wrapped && (flat || bare)) ||
+            (flat && (c->arity!=1 || !same(c->args[0].sort,c->sort))))
+            return ce_error(o->error,body->offset,"incompatible collection modifiers on %s",c->name);
+    }
+    return !kind || install_collection(o,t,row,c,kind,wrapped);
+}
+
+static bool declaration(GsltReader *o, Theory *t, CeTree *row) {
+    if (lexical_row(o,row)) return true;
+    if (tag(o,row,"TToken"))
+        return ce_error(o->error,row->offset,"a token sort needs its lexical automaton");
+    if (long_constructor(o,row)) return explicit_constructor(o,t,row);
+    if (line_constructor(o,row)) return line_constructor_row(o,t,row);
+    if (tag(o,row,"TConstants")) {
+        const char *sort=introduced_sort(o,t,row);
+        CeTree *words=child(row,1);
+        for (size_t i=0;i<words->len;++i) {
+            CeTree *w=child(words,i);
+            if (!begin_constructor(o,t,w,name_of(o,child(w,0)),sort,0)) return false;
+        }
+        return true;
+    }
+    return ce_error(o->error,row->offset,"constructor needs a reading for %s",label(o,row));
+}

@@ -277,6 +277,7 @@ static uint32_t term_search(const TcTerms *t, TcTerm term, const bool *bound, ui
  * the indexes are chosen. */
 typedef struct {
     uint32_t *word; size_t words, word_cap;          /* the pool being written                 */
+    size_t slots, fixed_words;                      /* directory capacity and stable prefix   */
     uint32_t *probe; size_t probes, probe_cap;       /* 2 words a probe written: its offset, its
                                                         search + 1 (0: none)                   */
     uint32_t *search; size_t searches, search_cap;   /* SEARCH words a search (below)          */
@@ -472,7 +473,8 @@ static uint32_t planner_plan(Planner *pl, const TcTerms *t, const ProgramView *v
                 if (rank < best) { best = rank; k = j; }
             }
         }
-        uint32_t probe = planner_probe(pl, t, pattern_at(v, r, k), rp->bound, rp->locals, v->binding_free);
+        uint32_t probe = planner_probe(pl, t, pattern_at(v, r, k), rp->bound, rp->locals,
+                                       v->binding_free && !r->matches_collection);
         if (probe == UINT32_MAX || !planner_op(pl, PLAN_PROBE, k, probe) || !planner_op(pl, PLAN_UNIFY, k, 0))
             return 0;
         rp->met[k] = true;
@@ -615,7 +617,11 @@ static bool planner_write_index(Planner *pl, uint32_t first, uint32_t n) {
  * and writes them after the plans; each probe gets its index, level and
  * keys.  False when memory ran out. */
 static bool planner_indexes(Planner *pl, const TcTerms *t) {
-    size_t searches = pl->searches / SEARCH, cap = searches ? searches : 1;
+    if (!pl->searches) {
+        planner_put(pl, 1, (uint32_t)pl->words);
+        return planner_word(pl, 0);
+    }
+    size_t searches = pl->searches / SEARCH, cap = searches;
     uint32_t *assign = calloc(2 * cap, sizeof *assign);   /* per search: its index, its level */
     uint32_t *group = malloc(cap * sizeof *group), *before = malloc(cap * sizeof *before);
     uint32_t *after = malloc(cap * sizeof *after);
@@ -684,28 +690,32 @@ static bool planner_indexes(Planner *pl, const TcTerms *t) {
     return ok;
 }
 
-/* Writes the plans of the program's rules into pl's pool: its header, each
- * rule's plans, the indexes.  False when memory ran out. */
-static bool planner_program(Planner *pl, const TcProgram *p, bool binding_free) {
-    /* the rules as the planner reads them: no plans yet */
-    ProgramView v = {.rule = p->rule, .rules = p->rules, .term = p->term, .terms = p->terms_len,
-                     .check = p->check, .checks = p->checks_len, .name = p->name, .halt = p->halt, .halts = p->halts,
-                     .port = p->port, .ports = p->ports,
-                         .port_slot = p->port_slot, .port_link = p->port_link, .port_slots = p->port_slots,
-                         .constructor_slot = p->constructor_slot, .constructor_link = p->constructor_link,
-                         .constructor_slots = p->constructor_slots, .collection = p->collection, .collections = p->collections,
-                     .constructor = p->constructor, .constructors = p->constructors, .cancellation = p->cancellation,
-                     .contextual = p->contextual, .equations = p->equations, .binding_free = binding_free};
-    bool ok = planner_word(pl, (uint32_t)p->rules) && planner_word(pl, 0);
-    for (size_t r = 0; ok && r < p->rules; r++) ok = planner_word(pl, 0);
-    for (uint32_t r = 0; ok && r < p->rules; r++) {
-        TcStoredRule rule = rule_at(&v, r);
-        if (rule.same != r) continue;   /* that rule again: planned there */
-        uint32_t at = planner_rule(pl, p->terms, &v, &rule);
-        ok = at != 0;
+/* Fill the entries of an already allocated rule directory. */
+static bool planner_rows(Planner *pl, const TcTerms *terms, const ProgramView *v,
+                         uint32_t first, uint32_t end) {
+    for (uint32_t r = first; r < end; r++) {
+        TcStoredRule rule = rule_at(v, r);
+        uint32_t at = 0;
+        if (rule.same == r) {
+            at = planner_rule(pl, terms, v, &rule);
+            if (!at) return false;
+        }
         planner_put(pl, 2 + (size_t)r, at);
     }
-    return ok && planner_indexes(pl, p->terms);
+    return true;
+}
+
+static bool planner_header(Planner *pl, size_t rules, size_t slots) {
+    if (slots > UINT32_MAX - 2 || !planner_word(pl, (uint32_t)rules) || !planner_word(pl, 0)) return false;
+    for (size_t i = 0; i < slots; ++i)
+        if (!planner_word(pl, 0)) return false;
+    return true;
+}
+
+static bool planner_program(Planner *pl, const TcTerms *terms, const ProgramView *v) {
+    return planner_header(pl, v->rules, v->rules) &&
+           planner_rows(pl, terms, v, 0, (uint32_t)v->rules) &&
+           planner_indexes(pl, terms);
 }
 
 /* The program's plans, chosen when it is first explored and again when rules
@@ -714,7 +724,9 @@ static bool plans_prepare(TcProgram *p) {
     bool binding_free = !tc_program_has_binding(p);
     if (p->plan_len && p->plan && p->plan[0] == p->rules && binding_free == p->plan_binding_free) return true;
     Planner pl = {0};
-    if (!planner_program(&pl, p, binding_free) || !pl.word) { planner_free(&pl); return false; }
+    ProgramView v = program_view(p);
+    v.binding_free = binding_free;
+    if (!planner_program(&pl, p->terms, &v) || !pl.word) { planner_free(&pl); return false; }
     uint32_t *plan = malloc(pl.words * sizeof *plan);
     if (!plan) { planner_free(&pl); return false; }
     memcpy(plan, pl.word, pl.words * sizeof *plan);
@@ -724,6 +736,32 @@ static bool plans_prepare(TcProgram *p) {
     p->plan_binding_free = binding_free;
     planner_free(&pl);
     return true;
+}
+
+/* A scoped probe is open (term_relation), so it contributes no key
+ * to another rule's index. Keep the permanent plans at their original
+ * offsets. Growing the rule directory moves them and requires a rebuild.
+ * Indexed probes still need the chain cover for the entire current set. */
+static bool plans_for_receivers(Planner *pl, const TcTerms *terms, const ProgramView *v,
+                                size_t fixed, size_t slots) {
+    pl->probes = pl->searches = pl->paths = pl->ops = pl->pendings = pl->chains = pl->members = 0;
+    if (v->binding_free) {
+        pl->fixed_words = pl->words = 0;
+        return planner_program(pl, terms, v);
+    }
+    if (v->rules > UINT32_MAX - 2) return false;
+    if (!pl->fixed_words || v->rules > pl->slots) {
+        pl->words = 0;
+        pl->slots = slots > UINT32_MAX - 2 ? v->rules : slots;
+        if (!planner_header(pl, v->rules, pl->slots) ||
+            !planner_rows(pl, terms, v, 0, (uint32_t)fixed)) return false;
+        pl->fixed_words = pl->words;
+    } else {
+        pl->words = pl->fixed_words;
+        planner_put(pl, 0, (uint32_t)v->rules);
+    }
+    return planner_rows(pl, terms, v, (uint32_t)fixed, (uint32_t)v->rules) &&
+           !pl->searches && planner_indexes(pl, terms);
 }
 
 const uint32_t *tc_program_plans(TcProgram *program, size_t *words) {

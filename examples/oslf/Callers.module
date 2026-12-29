@@ -1,0 +1,72 @@
+-- Once.module is the projection of Cesta's checked CallOnce protocol.
+-- The plan supplies every program counter and branch. This theory supplies
+-- the shared semantics for one call identity, one permit, successful
+-- registration, and either a published value or a published failure.
+import "Once.module" as once
+
+Module Callers {
+  Theory Shared(plan: once.Actions) {
+    plan
+    Types { Client; Part; World; Phase; }
+    Terms {
+      "World" . ps:HashBag(Part) |- "{" ps sep(",") "}" : World;
+      "Ann" . |- : Client; "Bob" . |- : Client; "Cid" . |- : Client;
+      "At" . who:Client, pc:Position |- : Part;
+      "Cell" . phase:Phase |- : Part;
+      "Pending" . |- : Phase; "Result" . |- : Phase; "Failure" . |- : Phase;
+      "Permit" . |- : Part; "Taken" . |- : Part;
+      "Effect" . who:Client |- : Part;
+      "Blind" . |- : Part; "Recheck" . |- : Part;
+      "Watch" . who:Client, waitingWhile:Phase |- : Part;
+    }
+    Rewrites {
+      "ReadResult" . c:Client, p:Position, q:Position | "Yes_Call_ready"(p) ~> q |-
+        {"At"(c,p), "Cell"("Result"), ...r} ~> {"At"(c,q), "Cell"("Result"), ...r};
+      "ReadPending" . c:Client, p:Position, q:Position | "No_Call_ready"(p) ~> q |-
+        {"At"(c,p), "Cell"("Pending"), ...r} ~> {"At"(c,q), "Cell"("Pending"), ...r};
+      "ReadFailure" . c:Client, p:Position, q:Position | "No_Call_ready"(p) ~> q |-
+        {"At"(c,p), "Cell"("Failure"), ...r} ~> {"At"(c,q), "Cell"("Failure"), ...r};
+      "Reserve" . c:Client, p:Position, q:Position | "Yes_Call_permit"(p) ~> q |-
+        {"At"(c,p), "Permit", ...r} ~> {"At"(c,q), "Taken", ...r};
+      "Busy" . c:Client, p:Position, q:Position | "No_Call_permit"(p) ~> q |-
+        {"At"(c,p), "Taken", ...r} ~> {"At"(c,q), "Taken", ...r};
+
+      "Succeed" . c:Client, p:Position, q:Position | "Yes_Call_perform"(p) ~> q |-
+        {"At"(c,p), "Cell"("Pending"), ...r} ~> {"At"(c,q), "Cell"("Result"), "Effect"(c), ...r};
+      "Fail" . c:Client, p:Position, q:Position | "No_Call_perform"(p) ~> q |-
+        {"At"(c,p), "Cell"("Pending"), ...r} ~> {"At"(c,q), "Cell"("Failure"), "Effect"(c), ...r};
+
+      "Raise" . c:Client, p:Position, q:Position | "Yes_Call_failed"(p) ~> q |-
+        {"At"(c,p), "Cell"("Failure"), ...r} ~> {"At"(c,q), "Cell"("Failure"), ...r};
+      "StillPending" . c:Client, p:Position, q:Position | "No_Call_failed"(p) ~> q |-
+        {"At"(c,p), "Cell"("Pending"), ...r} ~> {"At"(c,q), "Cell"("Pending"), ...r};
+      "AlreadyReady" . c:Client, p:Position, q:Position | "No_Call_failed"(p) ~> q |-
+        {"At"(c,p), "Cell"("Result"), ...r} ~> {"At"(c,q), "Cell"("Result"), ...r};
+
+      -- A blind registration waits for the next change from the phase
+      -- observed at registration. A checked registration waits only while
+      -- pending. Publication before registration then enables an immediate wake.
+      "ParkBlind" . c:Client, p:Position, q:Position, s:Phase | "Yes_Call_park"(p) ~> q |-
+        {"At"(c,p), "Cell"(s), "Blind", ...r} ~>
+        {"At"(c,q), "Cell"(s), "Blind", "Watch"(c,s), ...r};
+      "ParkChecked" . c:Client, p:Position, q:Position | "Yes_Call_park"(p) ~> q |-
+        {"At"(c,p), "Recheck", ...r} ~> {"At"(c,q), "Recheck", "Watch"(c,"Pending"), ...r};
+      "WakeResult" . c:Client |-
+        {"At"(c,"Return_suspended"), "Watch"(c,"Pending"), "Cell"("Result"), ...r} ~>
+        {"At"(c,"Start"), "Cell"("Result"), ...r};
+      "WakeFailure" . c:Client |-
+        {"At"(c,"Return_suspended"), "Watch"(c,"Pending"), "Cell"("Failure"), ...r} ~>
+        {"At"(c,"Start"), "Cell"("Failure"), ...r};
+    }
+  }
+  -- The caller may poll again at the registration point. Without a
+  -- fairness condition it can keep the publisher waiting forever.
+  Theory MayPoll() {
+    Shared(once.Steps())
+    Rewrites {
+      "Poll" . c:Client, p:Position | "Yes_Call_park"(p) ~> "Return_suspended" |-
+        {"At"(c,p), "Cell"("Pending"), ...r} ~> {"At"(c,p), "Cell"("Pending"), ...r};
+    }
+  }
+  theory Shared(once.Steps())
+}

@@ -3,6 +3,7 @@
 ; found here and written into full terms, which Relay's checker judges.
 ; Nothing in this file is trusted.
 !(import! &self relay (reverse))
+!(import! &self family-equations (tel:spine tel:split tel:apply tel:fresh tel:cut tel:forall tel:discharge))
 
 ; Names kept for generated binders: p.1 y.1 h.1 z.1 and so on, code, ?e.
 
@@ -394,9 +395,329 @@
       ((ind $D $ps $m $cases $x)
          (dev:tuple IndG ($D (cons-atom Params (map-atom $ps $p (dev:spell $p))) (dev:spell $m)
             (cons-atom Cases (map-atom $cases (Case $c $b) (Case $c (dev:spell $b)))) (Indices) (dev:spell $x))))
-      ($other (if (dev:expr $t) (map-atom $t $u (dev:spell $u)) $t)))))
+      ; Already scoped subterms must travel as a whole. A detached
+      ; body could contain an index that belongs to this binder.
+      ($other (if (dev:expr $t)
+        (case (car-atom $t)
+          ((Lam $t) (Pi $t) (Sigma $t) ($_ (map-atom $t $u (dev:spell $u)))))
+        $t)))))
 (= (dev:tuple $h $args) (cons-atom $h $args))
 (= (dev:admit $sp $name $row) (let $atom (dev:tuple : ($name $row)) (let $ok (add-atom $sp $atom) $name)))
+
+; An indexed case definition. The last argument of each row is its
+; body. Names before it bind fields, induction hypotheses and any
+; arguments in the result. The admitted family fixes the split between
+; parameters and indices. The ordinary checker checks every case.
+(= (dev:abstract $xs $body)
+   (foldl-atom (reverse $xs) $body $b $x (abs $x $b)))
+(= (dev:distinct $names)
+   (if (== $names ()) True
+     (let ($x $rest) (decons-atom $names)
+       (if (and (== (get-metatype $x) Symbol) (not (dev:has $rest $x)))
+         (dev:distinct $rest) False))))
+
+; A later input such as a memory indexed by the initial state varies
+; with the subject. It and the rest of the telescope go in the motive.
+; A bound occurrence inside a type cannot refer to an outer name.
+(= (dev:mentions $site $names)
+   (case (scope:view $site)
+     (((Leaf $x) (dev:has $names $x))
+      ((Children $xs) (foldl-atom $xs False $yes $x
+                         (if $yes True (dev:mentions $x $names))))
+      ($other False))))
+(= (dev:fixed $inputs $major $locals $past $n)
+   (if (== $inputs ()) $n
+     (let* ((($first $rest) (decons-atom $inputs)) (($x $A) $first))
+       (if (if $past (dev:mentions (quote (Contextual 0 $A)) $locals) False)
+         $n
+         (dev:fixed $rest $major $locals (or $past (== $x $major)) (+ $n 1))))))
+
+; A single field can be written (x T). The grouped spelling
+; (x y : T) uses the same binder reader as a theorem in develop.
+; Expanding a group must not let an earlier name capture a free
+; occurrence in the type of the next binder.
+(= (dev:input-group $group)
+   (if (dev:binder $group)
+     (let* (($fields (map-atom (dev:typed $group) (: $x $T) (quote ($x $T))))
+            ($n (size-atom $fields)))
+       (if (> $n 1)
+         (let* (($xs (map-atom $fields ($x $A) $x))
+                ($type (index-atom (car-atom $fields) 1)))
+           (if (dev:mentions (quote (Contextual 0 $type)) (dev:names $xs (- $n 1)))
+             (empty) $fields))
+         $fields))
+     (let ($name $T) $group (dev:one $group))))
+(= (dev:inputs $written)
+   (foldl-atom $written () $out $group (union-atom $out (dev:input-group $group))))
+
+; The reader already scoped any inner fn, Pi or Sigma. Name these
+; binders afresh against the whole declaration before resolving the
+; surrounding generated binders.
+(= (dev:scope $form)
+   (module:scoped (module:install (__cetta_abt_print (AbtSignatures)
+                   (quote (Source (Record $form)))))))
+(= (dev:publish $sp $name $type $value)
+   (case (in $sp (type:check $value $type))
+     (((Checked $judged)
+       (let $_ (dev:admit $sp $name (dev:tuple Definition ($type $value))) ()))
+      ($wrong $wrong))))
+
+(= (dev:submit $sp $name $inputs $result $body)
+   (let* (($T (dev:spell (dev:over $inputs $result all)))
+          ($t (dev:spell $body)))
+     (case (dev:scope (quote (Candidate $T $t)))
+       (((ScopedRecords (Contextual 0 (Candidate $type $value)))
+          (dev:publish $sp $name $type $value))
+        ($bad (Rejected invalid-binders))))))
+
+; Each constructor supplies only its fields and result indices. Build
+; the same scoped products as a definition. Before publishing, ask
+; for the induction rule in the proposed extension of this Space.
+(= (dev:binds $name $inputs)
+   (dev:distinct (cons-atom $name (map-atom $inputs ($x $A) $x))))
+(= (dev:family-row $D $params $arity $c $written $indices)
+   (let* (($fields (dev:inputs $written)) ($all (union-atom $params $fields)))
+     (if (and (dev:binds $D $all) (== $arity (size-atom $indices)))
+       (let* (($args (map-atom $params ($x $A) $x))
+              ($result (dev:app $D (union-atom $args $indices))))
+         (dev:tuple $c (dev:one (dev:over $all $result Pi))))
+       (empty))))
+(= (dev:family-spec $D $given $written $sort $rows)
+   (let* (($params (dev:inputs $given)) ($indices (dev:inputs $written))
+          ($all (union-atom $params $indices)) ($n (size-atom $params)))
+     (if (dev:binds $D $all)
+       (let* (($kind (dev:over $all $sort Pi))
+              ($ctors (map-atom $rows ($c $fs $is)
+                        (dev:family-row $D $params (size-atom $indices) $c $fs $is))))
+         (if (== (size-atom $ctors) (size-atom $rows))
+           (dev:tuple Inductive ($n $kind (cons-atom Constructors $ctors)))
+           (empty)))
+       (empty))))
+(= (dev:vacant $sp $name)
+   (case (match $sp (: $name $decl) present) ((Empty True) ($old False))))
+(= (dev:publish-family $sp $D (Inductive $n $kind $ctors))
+   (let $heads (map-atom (cdr-atom $ctors) ($c $type $plan) (quote ($c $type)))
+     (if (foldl-atom $heads (dev:vacant $sp $D) $ok ($c $type)
+            (if $ok (dev:vacant $sp $c) False))
+       (let* (($decl (dev:tuple Inductive ($n $kind (cons-atom Constructors $heads))))
+              ($_ (dev:admit $sp $D $decl))) ())
+       (Rejected already-declared))))
+(= (by-family $sp ($D $given $written $sort $rows))
+   (case (dev:family-spec $D $given $written $sort $rows)
+     ((Empty (Rejected malformed-family))
+      ($spec
+       (case (dev:scope $spec)
+         (((ScopedRecords (Contextual 0 $scoped))
+            (case (in $sp (type:induction $D $scoped))
+              (((Induction $name $rule) (dev:publish-family $sp $name $rule))
+               ($wrong $wrong))))
+          ($bad (Rejected invalid-binders))))))))
+
+(= (dev:present $sp $name $written $form)
+   (case (dev:inputs $written)
+     ((Empty (Rejected malformed-inputs))
+      ($inputs
+       (let $vars (map-atom $inputs ($x $A) $x)
+         (if (dev:distinct $vars)
+           (if (dev:vacant $sp $name)
+             (dev:prepare $sp $name $inputs $vars $form)
+             (Rejected already-declared))
+           (Rejected ambiguous-inputs)))))))
+
+; Reverse the final equality under all the original binders. Apply the
+; named proof to those same variables, including when its body is opaque.
+(= (dev:reverse-path $source $T)
+   (let* (((Telescope $types $end) (tel:spine (Contextual 0 $T)))
+          ($xs (tel:fresh (size-atom $types))))
+     (case (tel:apply $end $xs)
+       (((Id $A $x $y)
+          (let* (($target (tel:forall $types (tel:cut $xs (quote (Id $A $y $x)))))
+                 ($call (cons-atom Ref (cons-atom $source $xs)))
+                 ($value (tel:discharge () (tel:cut $xs (quote (Ref identity::sym $call))))))
+            (quote (Proposed $target $value))))
+        ($other (Rejected expected-identity))))))
+
+(= (by-symmetry $sp $source)
+   (if (and (== (get-metatype $source) Symbol)
+            (== (count (reify (match $sp (: $source $decl) found))) 1))
+     (case (match $sp (: $source $entry) $entry)
+       (((Definition $T $body) (dev:reverse-path $source $T))
+        ((Opaque $T $body) (dev:reverse-path $source $T))
+        ($other (Rejected expected-theorem))))
+     (Rejected expected-theorem)))
+
+(= (by-symmetry $sp $name $source)
+   (if (not (== (get-metatype $name) Symbol)) (Rejected malformed-inputs)
+     (if (dev:vacant $sp $name)
+       (case (by-symmetry $sp $source)
+         (((Proposed $type $value) (dev:publish $sp $name $type $value))
+          ($other $other)))
+       (Rejected already-declared))))
+
+(= (by-term $sp ($name $written $result $body))
+   (dev:present $sp $name $written (quote (Body $result $body))))
+(= (by-cases $sp ($name $written $major $result $rows))
+   (dev:present $sp $name $written (quote (Split $major $result $rows))))
+
+(= (dev:prepare $sp $name $inputs $vars (Body $result $body))
+   (dev:submit $sp $name $inputs $result (dev:abstract $vars $body)))
+(= (dev:prepare $sp $name $inputs $vars (Split $major $result $rows))
+   (case (dev:split $sp $inputs False $major $result $rows)
+     (((Ok $body) (dev:submit $sp $name $inputs $result $body))
+      ($err $err))))
+
+; Nested case splits reuse the telescope scope services: bind variables
+; with dev:scope, peel Lam cuts, and instantiate simultaneously with tel:apply.
+(= (dev:pair $a $b) (cons-atom $a (cons-atom $b ())))
+(= (dev:peel-lams $k $site)
+   (if (== $k 0) $site
+     (case (scope:view $site)
+       (((Children ($op $body))
+          (if (== (scope:view $op) (Leaf Lam)) (dev:peel-lams (- $k 1) $body) InvalidScope))
+        ($bad InvalidScope)))))
+(= (dev:bind-cut $xs $term)
+   (case (dev:scope (dev:spell (dev:abstract $xs $term)))
+     (((ScopedRecords $cut) (dev:peel-lams (size-atom $xs) $cut))
+      ($bad InvalidScope))))
+(= (dev:subst $xs $vs $term)
+   (if (== $xs ()) $term
+     (let $cut (dev:bind-cut $xs $term)
+       (if (== $cut InvalidScope) InvalidScope (tel:apply $cut $vs)))))
+(= (dev:close-pi $rows $body)
+   (if (== $rows ()) $body
+     (case (dev:scope (dev:spell (dev:over $rows $body all)))
+       (((ScopedRecords (Contextual 0 $t)) $t) ($bad InvalidScope)))))
+
+; Build a Child or arbitrarily nested (Each ... Child) induction-hypothesis
+; type directly via tel:split, tel:fresh, tel:cut and tel:forall.
+(= (dev:each-depth $fk)
+   (case $fk ((Child 0) ((Each $sub) (+ 1 (dev:each-depth $sub))) ($other -1))))
+(= (dev:ih-type $fk $f $ftype $n $motive-cut)
+   (let $d (dev:each-depth $fk)
+     (case (tel:split $d (Contextual 0 $ftype))
+       (((Telescope $args $cod-site)
+          (let* (($vs (tel:fresh $d))
+                 ($cod (tel:apply $cod-site $vs))
+                 ($fapp (foldl-atom $vs $f $acc $v (dev:tuple App ($acc $v))))
+                 ($ih (tel:apply $motive-cut (union-atom (dev:drop (dev:rest $cod) $n) (dev:one $fapp)))))
+            (if (== $d 0) $ih (tel:forall $args (tel:cut $vs $ih)))))
+        ($bad InvalidScope)))))
+
+; Inner splits generalize every local variable depending transitively on
+; the subject or its indices, regardless of field order.
+(= (dev:partition-inner $env $locals $fixed $more $dep)
+   (if (== $env ()) (Part $fixed $more)
+     (let* ((($first $rest) (decons-atom $env)) (($x $A) $first))
+       (if (dev:has $locals $x)
+         (if (dev:mentions (quote (Contextual 0 $A)) (map-atom $more ($m $M) $m)) BadOrder
+           (dev:partition-inner $rest $locals (union-atom $fixed (dev:one $first)) $more $dep))
+         (if (dev:mentions (quote (Contextual 0 $A)) $dep)
+           (dev:partition-inner $rest $locals $fixed (union-atom $more (dev:one $first))
+             (union-atom $dep (dev:one $x)))
+           (dev:partition-inner $rest $locals (union-atom $fixed (dev:one $first)) $more $dep))))))
+
+(= (dev:find-ctor $ctors $c)
+   (foldl-atom $ctors none $found $row (let ($k $T $plan) $row (if (== $k $c) $row $found))))
+(= (dev:any-mentions $terms $names)
+   (foldl-atom $terms False $yes $t (if $yes True (dev:mentions (quote (Contextual 0 $t)) $names))))
+
+(= (dev:branch $frame $row)
+   (if (not (and (dev:expr $row) (== (size-atom $row) 3))) (Rejected malformed-row)
+     (let ($c $names $body) $row
+       (if (not (== (get-metatype $names) Expression)) (Rejected malformed-row)
+         (if (not (if (dev:expr $body) (== (car-atom $body) split) False))
+           (Ok (Case $c (dev:abstract $names $body)))
+           (if (not (== (size-atom $body) 3)) (Rejected malformed-split)
+             (if (not (dev:distinct $names)) (Rejected ambiguous-binders)
+               (let (Frame $sp $fixed $more $params $n $locals $result $ctors) $frame
+                 (case (dev:find-ctor $ctors $c)
+                   ((none (Rejected unknown-constructor))
+                    (($ck $cT $plan)
+                      (dev:branch-enter $frame $c $cT (cdr-atom $plan) $names
+                        (index-atom $body 1) (index-atom $body 2)))))))))))))
+
+(= (dev:branch-enter (Frame $sp $fixed $more $params $n $locals $result $ctors)
+                     $c $cT $fspecs $names $submajor $subrows)
+   (let* (($k (size-atom $fspecs))
+          ($r (size-atom (filter-atom $fspecs $fs (not (== $fs Data)))))
+          ($total (size-atom $names)))
+     (if (or (< $total (+ $k $r)) (> $total (+ (+ $k $r) (size-atom $more))))
+       (Rejected branch-arity)
+       (let* (($fnames (dev:names $names $k)) ($ih-names (dev:names (dev:drop $names $k) $r))
+              ($m-count (- $total (+ $k $r))) ($m-names (dev:drop $names (+ $k $r)))
+              ($more-bound (dev:names $more $m-count)) ($more-rest (dev:drop $more $m-count))
+              ((Telescope $all $end) (tel:spine (Contextual 0 $cT)))
+              ($args (union-atom $params $fnames)))
+         (if (not (== (size-atom $all) (+ $n $k))) (Rejected branch-arity)
+           (let* (($surviving (filter-atom $fixed ($x $A) (not (dev:has $locals $x))))
+                  ($shadowed (filter-atom $names $nm (dev:has (map-atom $surviving ($x $A) $x) $nm)))
+                  ($live (union-atom $params (union-atom (dev:one $result)
+                           (union-atom (map-atom $more ($mx $mT) $mT)
+                             (map-atom $surviving ($sx $sT) $sT))))))
+             (if (and (not (== $shadowed ())) (dev:any-mentions $live $shadowed))
+               (Rejected shadowed-name)
+               (let* (($surv1 (filter-atom $surviving ($x $A) (not (dev:has $shadowed $x))))
+                      ($f-rows (map-atom (range-atom 0 $k) $i
+                                 (Field (index-atom $fnames $i)
+                                        (tel:apply (index-atom $all (+ $n $i)) (dev:names $args (+ $n $i)))
+                                        (index-atom $fspecs $i))))
+                      ($f-env (map-atom $f-rows (Field $fx $fA $ffk) (dev:pair $fx $fA)))
+                      ($ret (tel:apply $end $args))
+                      ($subst-vals (union-atom (dev:drop (dev:rest $ret) $n) (dev:one (dev:app $c $args))))
+                      ($rec (filter-atom $f-rows (Field $fx $fA $ffk) (not (== $ffk Data))))
+                      ($motive-cut (if (== $r 0) none (dev:bind-cut $locals (dev:close-pi $more $result))))
+                      ($ih-env (map-atom (range-atom 0 $r) $i
+                                 (let (Field $fx $fA $ffk) (index-atom $rec $i)
+                                   (dev:pair (index-atom $ih-names $i)
+                                     (dev:ih-type $ffk $fx $fA $n $motive-cut)))))
+                      ($m-vars (union-atom $locals (map-atom $more-bound ($mx $mT) $mx)))
+                      ($m-vals (union-atom $subst-vals $m-names))
+                      ($mb-env (map-atom (range-atom 0 $m-count) $i
+                                 (let ($mx $mT) (index-atom $more-bound $i)
+                                   (dev:pair (index-atom $m-names $i) (dev:subst $m-vars $m-vals $mT)))))
+                      ($sub-result (dev:subst $m-vars $m-vals (dev:close-pi $more-rest $result)))
+                      ($env1 (union-atom $surv1 (union-atom $f-env (union-atom $ih-env $mb-env)))))
+                 (case (dev:split $sp $env1 True $submajor $sub-result $subrows)
+                   (((Ok $inner) (Ok (Case $c (dev:abstract $names $inner))))
+                    ($err $err)))))))))))
+
+(= (dev:split $sp $env $apply $major $result $rows)
+   (if (not (== (get-metatype $rows) Expression)) (Rejected malformed-split)
+     (let $domain (dev:get $env $major none)
+       (if (== $domain none) (Rejected missing-subject)
+         (let* (($D (dev:head $domain)) ($args (dev:rest $domain)))
+           (case (in $sp (type:induction $D))
+             (((Induction $F (Inductive $n $kind $ctors-box))
+               (if (< (size-atom $args) $n) (Rejected family-arity)
+                 (let* (($ctors (cdr-atom $ctors-box)) ($params (dev:names $args $n))
+                        ($indices (dev:drop $args $n)) ($locals (union-atom $indices (dev:one $major)))
+                        ($part (if $apply (dev:partition-inner $env $locals () () $locals)
+                                 (let $cut (dev:fixed $env $major $locals False 0)
+                                   (Part (dev:names $env $cut) (dev:drop $env $cut))))))
+                   (case $part
+                     ((BadOrder (Rejected ambiguous-indices))
+                      ((Part $fixed $more)
+                        (let $fixed-vars (map-atom $fixed ($x $A) $x)
+                          (if (and (dev:distinct $locals)
+                                   (foldl-atom $indices True $ok $i (and $ok (dev:has $fixed-vars $i))))
+                            (let* (($motive (dev:abstract $locals (dev:over $more $result all)))
+                                   ($frame (Frame $sp $fixed $more $params $n $locals $result $ctors))
+                                   ($built (foldl-atom $rows (Ok ()) $acc $row
+                                             (case $acc
+                                               (((Ok $done)
+                                                 (case (dev:branch $frame $row)
+                                                   (((Ok $cn) (Ok (union-atom $done (dev:one $cn)))) ($err $err))))
+                                                ($err $err))))))
+                              (case $built
+                                (((Ok $methods)
+                                  (let $step (dev:tuple IndG ($D (cons-atom Params $params) $motive
+                                               (cons-atom Cases $methods) (cons-atom Indices $indices) $major))
+                                    (if $apply
+                                      (Ok (foldl-atom $more $step $g ($m $M) (app $g $m)))
+                                      (Ok (dev:abstract $fixed-vars $step)))))
+                                 ($err $err))))
+                            (Rejected ambiguous-indices)))))))))
+              ($other (Rejected expected-family)))))))))
 
 ; Read the items in order and stop at the first that does not go through.
 ; Accepted is the checker's own verdict on the full term. Left lists what

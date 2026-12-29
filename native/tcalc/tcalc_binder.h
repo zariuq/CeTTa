@@ -42,11 +42,13 @@ TcSpelling tc_spell_get(const TcTerms *terms, TcSpelling list, uint32_t key, uin
 TcSpelling tc_spell_remove(TcTerms *terms, TcSpelling list, const uint64_t *gone, size_t count);
 TcSpelling tc_program_spellings(const TcProgram *program);
 void tc_rule_spellings(TcProgram *program, TcSpelling products);
+void tc_rule_surroundings(TcProgram *program, uint32_t count, TcSpelling products);
 bool tc_add_occurrence(TcProgram *program, TcTerm term, TcSpelling spelling);
 TcSpelling tc_listed_spellings(const TcTerms *terms, const TcOutcomes *output, size_t i, bool ambiguous);
 TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uint64_t *selection,
                                uint32_t count, uint32_t locals, TcSpelling state, TcTerm pattern,
-                               TcSpelling spelling, TcTerm closed, TcTerm made, TcSpelling ports);
+                               TcSpelling spelling, TcTerm closed, TcTerm made, TcSpelling ports,
+                               uint32_t surrounding);
 TcOutcomes *tc_successors_of(TcProgram *program, const TcInterpretation *how, const TcProgram *state);
 TcSpelling tc_spell_plug(TcTerms *terms, TcSpelling parent, uint32_t place, TcTerm result,
                          TcSpelling child);

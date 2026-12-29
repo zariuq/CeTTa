@@ -1,5 +1,6 @@
 #include "activation.h"
 #include "atoms.h"
+#include "term_blocks.h"
 #include <assert.h>
 
 /* The global variables of a session, and the assignment of arguments. */
@@ -82,7 +83,7 @@ static bool already_saved(const Pl *p, const Global *entry) {
 static Global *write_value(Pl *p, Name key, PlValue value, bool reversible) {
     Globals *gs = p->globals;
     Global *entry = entry_of(p, gs, key);
-    gs->written |= value.kind == PL_HELD_LIVE || entry->value.kind == PL_HELD_LIVE;
+    gs->written |= pl_value_in_store(value) || pl_value_in_store(entry->value);
     if (!reversible)
         entry->assignment = 0;
     else if (!already_saved(p, entry)) {
@@ -147,6 +148,15 @@ static PlValue closed_copy(Pl *p, Name key, Atom *a) {
     Atom *old = g && g->value.kind == PL_HELD_LIVE ? g->value.term : NULL;
     if (old && atom_has_vars(old))
         old = NULL;
+    /* A copy into a new name has no observable cells yet. If an old
+     * spine has been read, the ordinary copier can share it on prepend. */
+    if (!old && a->kind == ATOM_EXPR && !p->assigned.links) {
+        const CettaTermBlocks *blocks;
+        if (!cetta_term_blocks_store(pl_kept(p->run.scan), p->lists, a, &blocks))
+            pl_exhausted();
+        if (blocks)
+            return (PlValue){.kind = PL_HELD_BLOCKS, .blocks = blocks};
+    }
     return (PlValue){.kind = PL_HELD_LIVE,
                      .term = pl_lasting_copy(p, a, old ? &old : NULL, true, false)};
 }
@@ -250,7 +260,7 @@ static PlValue live_value(Pl *p, Atom *a, bool lasting) {
     return (PlValue){.kind = PL_HELD_LIVE, .term = a};
 }
 static void count_live(PlValue *v, void *count) {
-    *(size_t *)count += v->kind == PL_HELD_LIVE;
+    *(size_t *)count += pl_value_in_store(*v);
 }
 size_t pl_live_values(Globals *gs) {
     size_t live = 0;
@@ -268,7 +278,7 @@ static PlValue opened_value(Pl *p, Atom *term, bool image, bool waits) {
     return (PlValue){.kind = PL_HELD_LIVE, .term = term};
 }
 static void delete_value(Globals *gs, Global *entry) {
-    gs->written |= entry->value.kind == PL_HELD_LIVE;
+    gs->written |= pl_value_in_store(entry->value);
     entry->value.kind = PL_UNSET;
     entry->assignment = 0;
 }
@@ -281,6 +291,22 @@ static Atom *value_atom(Pl *p, PlValue *v) {
     case PL_HELD_INTEGER: image = atom_int(a, v->integer); break;
     case PL_HELD_REAL: image = atom_float(a, v->real); break;
     case PL_HELD_NIL: image = cetta_term_nil(a, s->constructors); break;
+    case PL_HELD_BLOCKS: {
+        /* Publish once, after every cell exists. A later get must see
+         * the same cells, including any subsequently assigned field.
+         * Assignment capability may have changed since the copy. */
+        bool fields = pl_assigned(p, p->list_cons, 2);
+        image = pl_require_atom(cetta_term_blocks_list(fields ? a : pl_kept(s), &p->scratch,
+                                s->constructors, v->blocks->first, NULL));
+        if (fields) {
+            image = pl_lasting_copy(p, image, NULL, true, false);
+            pl_note_stored(p);
+        }
+        *v = (PlValue){.kind = PL_HELD_LIVE, .term = image};
+        p->globals->written = true;
+        bindings_builder_read_lasting(search_context_builder(&s->search), image);
+        return image;
+    }
     default:
         if (pl_lasts(s, v->term))
             bindings_builder_read_lasting(search_context_builder(&s->search), v->term);

@@ -958,7 +958,11 @@ static bool term_pair_set_add(TermPairSet *set, TermViewPair pair,
         *failed = true;
         return false;
     }
-    uint64_t h = term_view_hash(pair.left) * 31u ^ term_view_hash(pair.right);
+    /* A walk of one term uses diagonal pairs. Combining a hash with
+     * itself by odd multiplication and xor loses the low address bit. */
+    uint64_t h = term_view_hash(pair.left);
+    if (!term_view_same(pair.left, pair.right))
+        h = h * 31u ^ term_view_hash(pair.right);
     size_t mask = set->cap - 1u;
     for (size_t slot = (size_t)h & mask;; slot = (slot + 1u) & mask) {
         if (!set->used[slot]) {
@@ -1568,7 +1572,8 @@ static CettaTermMatchStatus term_walk_subjects(const CettaTermMatchPair *pairs,
                                                     size_t pair_count, CettaTermMatchMode mode,
                                                     const CettaTermConstructors *symbols,
                                                     CettaVarMap *variables, bool left_to_right,
-                                                    CettaConstructorCheck accepts) {
+                                                    CettaConstructorCheck accepts,
+                                                    CettaReadVariable read, void *context) {
     TermPairSet seen = {0};
     TermViewPair visited[TERM_MATCH_LOCAL_PAIRS];
     TermView local[8], *work = local;
@@ -1582,7 +1587,22 @@ static CettaTermMatchStatus term_walk_subjects(const CettaTermMatchPair *pairs,
             term_view_atom(mode == CETTA_TERM_MATCH_REVERSE ? pairs[i].left : pairs[i].right);
     while (len) {
         TermView view = term_view_resolve(work[--len]);
-        if (!term_match_visit(&seen, visited, (TermViewPair){view, view}, &failed)) {
+        bool free_leaf = false;
+        if (read) {
+            if (!read_variable(&view, read, context)) {
+                result = CETTA_TERM_MATCH_INVALID;
+                goto done;
+            }
+            if (view.kind == VIEW_ATOM) {
+                Atom *a = (Atom *)view.ptr;
+                if (!atom_has_vars(a))
+                    continue;
+                /* The inventory already identifies repeated free leaves.
+                 * Only a compound needs a separate expansion record. */
+                free_leaf = a->kind == ATOM_VAR;
+            }
+        }
+        if (!free_leaf && !term_match_visit(&seen, visited, (TermViewPair){view, view}, &failed)) {
             if (failed)
                 goto done;
             continue;
@@ -1632,22 +1652,28 @@ CettaTermMatchStatus term_graph_check_compounds(Atom *root, CettaTermConstructor
         return CETTA_TERM_MATCH_INVALID;
     CettaTermMatchPair pair = {.right = root};
     return term_walk_subjects(&pair, 1u, CETTA_TERM_MATCH_FORWARD, &constructors, NULL, true,
-                                   accepts);
+                              accepts, NULL, NULL);
 }
 
-CettaTermMatchStatus term_graph_compound_variables(Atom *root, CettaTermConstructors constructors,
-                                                   CettaVarMap *out) {
+CettaTermMatchStatus term_graph_variables_under(Atom *root, CettaTermConstructors constructors,
+                                                CettaReadVariable read, void *context,
+                                                CettaVarMap *out) {
     if (!root || !out)
         return CETTA_TERM_MATCH_INVALID;
     CettaVarMap vars = {0};
     CettaTermMatchPair pair = {.right = root};
     CettaTermMatchStatus status = term_walk_subjects(&pair, 1u, CETTA_TERM_MATCH_FORWARD,
-                                                          &constructors, &vars, true, NULL);
+                                                    &constructors, &vars, true, NULL, read, context);
     if (status == CETTA_TERM_MATCH_OK)
         *out = vars;
     else
         cetta_var_map_free(&vars);
     return status;
+}
+
+CettaTermMatchStatus term_graph_compound_variables(Atom *root, CettaTermConstructors constructors,
+                                                   CettaVarMap *out) {
+    return term_graph_variables_under(root, constructors, NULL, NULL, out);
 }
 
 static CettaTermMatchStatus term_match_extend(
@@ -1694,7 +1720,8 @@ static CettaTermMatchStatus term_match_extend(
         }
     }
     if (mode != CETTA_TERM_MATCH_VARIANT) {
-        result = term_walk_subjects(pairs, pair_count, mode, symbols, &subject_vars, false, NULL);
+        result = term_walk_subjects(pairs, pair_count, mode, symbols, &subject_vars,
+                                    false, NULL, NULL, NULL);
         if (result != CETTA_TERM_MATCH_OK) goto done;
         result = CETTA_TERM_MATCH_NO_MEMORY;
     }

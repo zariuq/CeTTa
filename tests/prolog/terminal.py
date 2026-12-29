@@ -267,9 +267,10 @@ def run(command, steps, limit=20):
     """What command shows at a new terminal, and its exit status."""
     pid, terminal = pty.fork()
     if pid == 0:
+        # A query may read its dimensions before the parent runs again.
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         os.environ["TERM"] = "dumb"
         os.execvp(command[0], command)
-    fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     output, want, end = "", "", time.monotonic() + limit
 
     def more():
