@@ -41,13 +41,6 @@ typedef struct {
     size_t source, target;
 } ProofJoin;
 
-static bool word(const TcTerms *terms, TcTerm term, const char *name) {
-    if (tc_kind(terms, term) != TC_SYMBOL) return false;
-    size_t length;
-    const char *text = tc_bytes(terms, term, &length);
-    return length == strlen(name) && !memcmp(name, text, length);
-}
-
 static TcDecision normal_presentation(TcTerms *terms, const ProgramView *program, TcTerm *value,
                                       TcTerm sort, TcOpenScope scope, TcSpelling *spelling, uint64_t *remaining) {
     TcTerm written = *value;
@@ -112,9 +105,9 @@ static TcDecision replay_proof(TcTerms *terms, const ProgramView *program, const
             return TC_DECIDED_DECLINED;
         TcDirection direction;
         TcTerm action = tc_item(terms, edge, 0);
-        if (word(terms, action, "forward")) direction = TC_FORWARD;
-        else if (word(terms, action, "reverse")) direction = TC_REVERSE;
-        else if (word(terms, action, "rewrite") && goal.step && !stepped && !inverse) {
+        if (tc_symbol_is(terms, action, "forward")) direction = TC_FORWARD;
+        else if (tc_symbol_is(terms, action, "reverse")) direction = TC_REVERSE;
+        else if (tc_symbol_is(terms, action, "rewrite") && goal.step && !stepped && !inverse) {
             direction = TC_REWRITE;
             stepped = true;
         } else return TC_DECIDED_DECLINED;
@@ -1089,10 +1082,10 @@ TcDecision tc_form_goal(TcTerms *terms, const ProgramView *program, TcGoal *goal
 bool tc_decode_proof_goal(TcTerms *terms, TcTerm proof, TcGoal *goal) {
     if (!tc_form_head(terms, proof, "prove") || tc_length(terms, proof) != 6) return false;
     TcTerm op = tc_item(terms, proof, 3);
-    bool path = word(terms, op, "~>*");
+    bool path = tc_symbol_is(terms, op, "~>*");
     *goal = (TcGoal){.source = tc_item(terms, proof, 2), .target = tc_item(terms, proof, 4),
-                     .step = path || word(terms, op, "~>"), .path = path, .witness = tc_item(terms, proof, 5)};
-    return (goal->step || word(terms, op, "=")) &&
+                     .step = path || tc_symbol_is(terms, op, "~>"), .path = path, .witness = tc_item(terms, proof, 5)};
+    return (goal->step || tc_symbol_is(terms, op, "=")) &&
         tc_decode_endpoint_sorts(terms, tc_item(terms, proof, 1), &goal->sort, &goal->target_sort);
 }
 
@@ -1321,13 +1314,12 @@ static TcDecision open_proof_application(TcTerms *terms, TcTerm *witness, uint64
         *remaining -= count;
         TcTerm function = tc_item(terms, *witness, 1);
         TcTerm application = *witness;
-        for (uint32_t i = 0; i < count; ++i) {
-            if (tc_binder_tag(terms, function) != TC_BINDER_LAMBDA || tc_length(terms, function) != 2) {
-                status = TC_DECIDED_DECLINED;
-                break;
-            }
-            function = tc_binder_substitute(binder, tc_item(terms, function, 1), tc_item(terms, application, i + 2));
+        for (uint32_t i = 0; i < count;) {
+            uint32_t opened;
+            function = tc_binder_open_fields(binder, function, application, i + 2, count - i, &opened);
             if (!function) { status = TC_DECIDED_NO_MEMORY; break; }
+            if (!opened) { status = TC_DECIDED_DECLINED; break; }
+            i += opened;
         }
         *witness = function;
     }

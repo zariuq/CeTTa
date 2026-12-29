@@ -5,8 +5,8 @@ Module AnswerPlaces {
   Theory Words() {
     Types { T; Name; }
     Terms {
-      A . |- "a" : T;
-      B . |- "b" : T;
+      A . |- "A" : T;
+      B . |- "B" : T;
       Ok . |- "ok" : T;
       Var . n:Name |- "var" n : T;
       Get . n:Name |- "get" n : T;

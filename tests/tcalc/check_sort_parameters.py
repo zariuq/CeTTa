@@ -30,6 +30,22 @@ CASES = {
         ('(derive "Copy" ("Atom" "Atom"))', "CopySeen"),
         ('(derive "Seen" ("Other"))', "refused"),
     ]),
+    "ApplicationSpines": ("Expressions", [
+        ('(prove "(Spine Variable Empty)" "~>" "(PairOf Variable Empty)")', "AtVariable"),
+        ('(prove "(Spine Universe (Cons Variable Empty))" "~>" '
+         '"(PairOf Universe (Cons Variable Empty))")', "AtUniverse"),
+        ('(prove "(Spine (Apply (Apply Variable Universe) Variable) Empty)" "~>" '
+         '"(PairOf Variable (Cons Universe (Cons Variable Empty)))")', "Peel"),
+        ('(prove "(Spine (Apply (Apply Variable Universe) Variable) Empty)" "~>" '
+         '"(PairOf Variable (Cons Variable (Cons Universe Empty)))")', "refused"),
+        ('(prove "(Map (Value Variable) ^x.(Apply Universe x))" "~>" '
+         '"(Value (Apply Universe Variable))")', "MapValue"),
+        ('(prove "(Map (Value Variable) ^x.Done)" "~>" "(Value Done)")', "MapValue"),
+        ('(prove "\\"Map\\"[Expr,Unit](\\"Missing\\"(),^x.Done)" "~>" "\\"Missing\\"[Unit]()")', "MapMissing"),
+        ('(prove "(Present (Value Universe))" "~>" "Yes")', "HasValue"),
+        ('(prove "\\"Present\\"[Exprs](\\"Missing\\"())" "~>" "No")', "HasNone"),
+        ('(prove "\\"Present\\"[Expr](\\"Missing\\"())" "~>" "Yes")', "refused"),
+    ]),
     "ImportedSortParameters": ("Client", [
         ('(prove "Initial" "~>" "(Pack \\"pr.mk\\"(\\"nat.z\\"(), Atom))")', "Start"),
         ('(prove "(Unpack (Pack Atom))" "~>" "Atom")', "Unbox"),
@@ -791,10 +807,11 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     compiler = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_transform.metta"
     instantiation_under_extension(binary, compiler, work)
+    sources = {"ApplicationSpines": source / "module"}
     driver = work / "claims.metta"
     driver.write_text("\n".join([
         f'!(import! &self {json.dumps(str(compiler))})',
-        *(compiler_call(examples / f"{name}.module",
+        *(compiler_call(sources.get(name, examples) / f"{name}.module",
                         theory, cases, work / f"{name}.tcalc")
           for name, (theory, cases) in CASES.items()),
         "",

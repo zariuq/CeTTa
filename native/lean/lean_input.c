@@ -215,7 +215,8 @@ static bool retain_stream(TcRetainer *r, const void *context) {
         const LeanDecl *d = k->decls + i;
         LeanTerm value = store && d->kind == LD_THM ? 0 : d->value;
         const LeanTerm fields[] = {d->name, d->params, d->type, value, d->family, d->members,
-            d->ctors, d->field_levels, d->field_uses, d->level, d->radix, d->lookup.constructor};
+            d->ctors, d->field_levels, d->field_uses, d->level, d->radix, d->lookup.constructor,
+            d->lookup.sequence};
         for (size_t j = 0; j < sizeof fields / sizeof *fields; ++j)
             if (!retain(r, fields[j])) return false;
         for (uint32_t j = 0; j < d->rule_count; ++j)

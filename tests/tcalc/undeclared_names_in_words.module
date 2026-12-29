@@ -1,0 +1,95 @@
+-- Names without declarations in a language with a notation of its own. A name, a basic atom and an atom are written alike:
+-- Word and Basic have no word of their own.
+Module UndeclaredNamesInWords {
+  Theory Core() {
+    Types { Name; Basic; Atom; World; Process; }
+    Terms {
+      Nil . |- "()" : Basic;  Word . w:Name |- w : Basic;  Basic . c:Basic |- c : Atom;
+      Cons . a:Atom, as:Atom |- a "::" as : Atom;  Value . a:Atom |- "'" a : Atom;
+      Eval . a:Atom, ^v.p:[Atom -> Process] |- v "<-" a "." p : Process;
+      Equal . a:Atom, b:Atom, p:Process |- a "=" b "." p : Process;
+      New . ^x.p:[Atom -> Process] |- "new" x "." p : Process;  Fail . |- "fail" : Process;  Give . a:Atom |- "give" a : Process;
+      Void . |- "void" : World;  Let . |- "let" : Name;  True . |- "true" : Name;  same . |- "same" : Name;  None . |- "[]" : World;
+      priorities Value > right Cons;  priorities Eval, Equal, New;
+    }
+    Judgments { leaf(World, Process) -> (Process); known(Name); clash(Atom, Atom); order(Atom, Atom, Name); empty(World); }
+    Inferences { True . |- known("True"()); }
+  }
+  Theory Declared() {
+    Core()
+    Inferences {
+      leaf ::= _ "⊢" _ "→" _;
+      clash ::= _ "≠" _;
+      Again . w:World, a:Atom, k:Atom -> Process |- w ⊢ v <- 'a. ?k[v] → ?k[a];
+      Lets . w:World, p:Atom, e:Atom, b:Atom, k:Atom -> Process |-
+        w ⊢ v <- let :: p :: e :: b :: (). ?k[v] → u <- p. v <- e. u = v. r <- b. ?k[r];
+      Bind . w:World, t:Atom, p:Atom -> Process |- w ⊢ new x. x = t. ?p[x] → ?p[t];
+      -- The sort of k comes from the place of ?k[v], and true is a name there that stands for an atom.
+      Holds . w:World, a:Atom, k:Atom -> Process |- w ⊢ v <- a :: a. ?k[v] → ?k[true];
+      Empty . w:World, k:Atom -> Process |- w ⊢ v <- (). ?k[v] → ?k[()];
+      -- n is a name at one place, and at the others a name that stands for an atom.
+      Known . n:Name, w:World, k:Atom -> Process | known(n) |- w ⊢ v <- n. ?k[v] → ?k[n];
+      Bodies . w:World, p:Atom -> Process, q:Atom -> Process |
+        fresh x:Atom in { w ⊢ ?p[x] → ?q[x] } |- w ⊢ new x. ?p[x] → new x. ?q[x];
+    }
+  }
+  Theory Undeclared() {
+    Core()
+    Inferences {
+      leaf ::= _ "⊢" _ "→" _;
+      clash ::= _ "≠" _;
+      Again . |- w ⊢ v <- 'a. ?k[v] → ?k[a];
+      Lets . |- w ⊢ v <- let :: p :: e :: b :: (). ?k[v] → u <- p. v <- e. u = v. r <- b. ?k[r];
+      Bind . |- w ⊢ new x. x = t. ?p[x] → ?p[t];
+      Holds . |- w ⊢ v <- a :: a. ?k[v] → ?k[true];
+      Empty . |- w ⊢ v <- (). ?k[v] → ?k[()];
+      Known . | known(n) |- w ⊢ v <- n. ?k[v] → ?k[n];
+      Bodies . | fresh x:Atom in { w ⊢ ?p[x] → ?q[x] } |- w ⊢ new x. ?p[x] → new x. ?q[x];
+    }
+  }
+  -- A declaration can say more than the places. Every atom clashes with a pair here, and a basic one there.
+  Theory AllClash() { Core() Inferences { clash ::= _ "≠" _; Clash . |- s ≠ a :: as; } }
+  Theory BasicClash() { Core() Inferences { clash ::= _ "≠" _; Clash . s:Basic |- s ≠ a :: as; } }
+
+  -- A name that is written like a constructor without arguments is this constructor, if nothing declares it, and a
+  -- constructor without a word is found where a place wants its sort. The format could write the clauses of these two
+  -- theories itself, but for this.
+  Theory WrittenOut() {
+    Core()
+    Inferences {
+      clash ::= _ "≠" _;
+      Clash . s:Basic |- "Basic"(s) ≠ a :: as;
+      Same . s:Basic |- order("Basic"(s), "Basic"(s), "same"());
+      Other . n:Name |- order("Basic"("Word"(n)), "Basic"("Word"("True"())), "Let"());
+      Empty . |- empty("None"());
+      Declared . true:Name |- known(true);
+      Bound . | fresh «same»:Name in { known(«same») } |- known("same"());
+    }
+  }
+  Theory AsWords() {
+    Core()
+    Inferences {
+      clash ::= _ "≠" _;
+      Clash . s:Basic |- s ≠ a :: as;
+      Same . s:Basic |- order(s, s, same);
+      Other . n:Name |- order(n, true, let);
+      Empty . |- empty([]);
+      Declared . true:Name |- known(true);
+      Bound . | fresh «same»:Name in { known(«same») } |- known(same);
+    }
+  }
+
+  -- What is refused
+  Theory TwoSorts() { Core() Inferences { leaf ::= _ "⊢" _ "→" _; Wrong . |- w ⊢ give w → fail; } }
+  Theory Several() {
+    Core()
+    Inferences {
+      leaf ::= _ "⊢" _ "→" _;
+      TwoSorts . |- w ⊢ give w → fail;
+      Right . |- w ⊢ fail → fail;
+      NoSort . |- w ⊢ ?p[a] → fail;
+      NoProcess . |- w ⊢ give → fail;
+    }
+  }
+  theory Undeclared()
+}

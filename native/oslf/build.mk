@@ -41,7 +41,9 @@ $(OSLF_DIR)/client: tests/oslf/client.c native/oslf/oslf.h runtime/liboslf.a
 	$(CC) $(TCALC_TEST_CFLAGS) -Inative/oslf $< runtime/liboslf.a \
 		-Wl,--gc-sections -Wl,--wrap=pthread_create -o $@
 
-OSLF_EVIDENCE_INCLUDES = native/oslf/evidence.h native/oslf/evidence_io.h native/oslf/order.inc \
+OSLF_EVIDENCE_INCLUDES = native/mam/cetta_mam_postings.h native/mam/cetta_mam_row_index.h \
+	native/mam/cetta_mam_compact_index.h native/mam/cetta_mam_bucket10.h \
+	native/oslf/evidence.h native/oslf/evidence_io.h native/oslf/order.inc \
 	native/oslf/key_order.inc native/oslf/parallel_domains.inc native/oslf/parallel_order.inc
 $(OSLF_DIR)/evidence-alloc: tests/oslf/evidence_alloc.c native/oslf/evidence.c \
 		$(OSLF_EVIDENCE_INCLUDES) runtime/liboslf.a

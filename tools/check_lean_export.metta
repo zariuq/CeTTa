@@ -14,6 +14,7 @@
 ;   --progress   say which question comes next, by its number and the line of the file
 ;   --budget N   a question may take as much work as N says, before it has met the limit budget
 ;   --retry-budget N  cap a second search for all answers, within the question budget (0 disables it)
+;                      also bounds the first admission attempt before a costly diagnostic
 ;   --policy NAME   open (default), standard or sealed. Each accepted axiom is listed.
 ;   --reader NAME   what reads the lines of the file, which are JSON texts: transform, a program of
 ;                the calculus that is made from their grammar, or parser, a parser that is made from it,

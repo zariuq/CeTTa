@@ -3,6 +3,7 @@
  * precise context in which this use of it occurs. Conversion evidence is
  * consumed at typed endpoints, including conversion of a type to a Pi. */
 #include "lean_kernel.h"
+#include "native/mam/cetta_mam_place_support.h"
 #include "native/tcalc/tcalc_records.h"
 #include <string.h>
 
@@ -24,7 +25,7 @@ static bool formation(const LeanKernel *k, const LeanStep *p, LeanTerm ctx, Lean
 }
 
 /* Every explicit local read names an index. The low 61 bits store a
- * shallow set. The high bit selects a sorted list in the graph arena.
+ * shallow set. The high bit selects a list of blocks in the graph arena.
  * An observation can also force delayed definitions indirectly. Its
  * flag follows premises even when a binder removes the last index. */
 #define READ_LIST (UINT64_C(1) << 63)
@@ -33,28 +34,55 @@ enum { READ_WIDTH = 61 };
 #define READ_KNOWN (UINT64_C(1) << READ_WIDTH)
 #define READ_FLAGS (READ_LIST | READ_OBSERVATION | READ_KNOWN)
 
+/* Store a deep set in nonempty blocks of 32 consecutive indices,
+ * ordered by their first index. A list descriptor gives the offset in
+ * the low word and the number of blocks above it. At most 2^27 blocks
+ * fit in a 32-bit index space, leaving room for all three flags. A cursor holds
+ * no pointer into the arena whose entries a later union may move. */
 typedef struct {
-    uint64_t mask;
-    uint32_t at, end;
+    uint32_t base, bits, upper, at, end;
 } ReadCursor;
 
-static ReadCursor cursor(const LeanReads *r, uint64_t mask) {
-    if (!(mask & READ_LIST)) return (ReadCursor){.mask=mask & ~READ_FLAGS};
-    uint32_t i = (uint32_t)mask;
-    return (ReadCursor){.at=i+1, .end=i+1+r->indices[i]};
-}
-
-static uint32_t next_read(const LeanReads *r, ReadCursor *c) {
-    if (c->mask) {
-        uint32_t i = (uint32_t)__builtin_ctzll(c->mask);
-        c->mask &= c->mask - 1;
-        return i;
+static inline void advance_reads(const LeanReads *r, ReadCursor *c) {
+    if (c->upper) {
+        c->base = 32;
+        c->bits = c->upper;
+        c->upper = 0;
+    } else if (c->at < c->end) {
+        c->base = r->indices[c->at++];
+        c->bits = r->indices[c->at++];
+    } else {
+        c->base = UINT32_MAX;
+        c->bits = 0;
     }
-    return c->at == c->end ? UINT32_MAX : r->indices[c->at++];
 }
 
-/* Both the first index and the exclusive end are 32-bit offsets.
- * Leave room for the list length and one additional element. */
+static inline ReadCursor cursor(const LeanReads *r, uint64_t mask) {
+    ReadCursor c = {0};
+    uint64_t payload = mask & ~READ_FLAGS;
+    if (mask & READ_LIST) {
+        c.at = (uint32_t)payload;
+        c.end = c.at + 2u * (uint32_t)(payload >> 32);
+    } else {
+        c.bits = (uint32_t)payload;
+        c.upper = (uint32_t)(payload >> 32);
+    }
+    if (!c.bits) advance_reads(r, &c);
+    return c;
+}
+
+/* An admitted index has a distinct context cell on its finite
+ * ancestor chain. All live term identifiers lie below TC_HALF.
+ * Discharge can only decrease an index, so UINT32_MAX means end. */
+static uint32_t next_read(const LeanReads *r, ReadCursor *c) {
+    if (!c->bits) return UINT32_MAX;
+    uint32_t i = c->base + (uint32_t)__builtin_ctz(c->bits);
+    c->bits &= c->bits - 1;
+    if (!c->bits) advance_reads(r, c);
+    return i;
+}
+
+/* Both the first offset and the exclusive end are 32-bit words. */
 static bool reserve_read(LeanKernel *k, LeanReads *r) {
     if (r->used > UINT32_MAX - 2u)
         return lean_fail(k, LEAN_RESOURCE, "proof read support");
@@ -108,45 +136,62 @@ static inline uint64_t premise_support(const LeanGraph *g, LeanProof p) {
     return g->support_only ? fact_support(g->nodes+p-1) : g->reads.masks[p-1];
 }
 
-/* Merge in ascending order, omitting the local that disappears on
- * leaving a binder. Read cursors are offsets, so growing the destination
- * never invalidates a premise. */
+static inline uint64_t listed_reads(size_t start, size_t end) {
+    return READ_LIST | ((uint64_t)((end - start) / 2) << 32) | start;
+}
+
+static inline bool append_reads(LeanKernel *k, LeanReads *r, uint32_t base, uint32_t bits) {
+    if (!bits) return true;
+    if (!reserve_read(k, r)) return false;
+    r->indices[r->used++] = base;
+    r->indices[r->used++] = bits;
+    return true;
+}
+
+/* Discharge each premise along its own edge. A block can contribute
+ * to its own position and the immediately preceding one. Keep that
+ * predecessor pending until the next block supplies any carry. */
 static uint64_t deep_reads(LeanKernel *k, const LeanStep *s,
                            const LeanProof *ids, unsigned limit) {
     LeanReads *r = &k->graph.reads;
     ReadCursor input[LEAN_SPINE+1];
-    uint32_t next[LEAN_SPINE+1], shift[LEAN_SPINE+1];
-    unsigned n = 0;
-    uint64_t observation = 0;
-    while (n < limit && ids[n]) {
-        uint64_t child = premise_support(&k->graph, ids[n]);
-        observation |= child & READ_OBSERVATION;
+    unsigned shift[LEAN_SPINE+1], n = 0;
+    uint64_t flags = READ_KNOWN;
+    for (unsigned j = 0; j < limit && ids[j]; ++j) {
+        uint64_t child = premise_support(&k->graph, ids[j]);
+        flags |= child & READ_OBSERVATION;
+        if (!(child & ~READ_FLAGS)) continue;
         input[n] = cursor(r, child);
-        shift[n] = under_binders(s, n);
-        do next[n] = next_read(r, &input[n]); while (next[n] < shift[n]);
-        ++n;
+        shift[n++] = under_binders(s, j);
     }
     size_t start = r->used;
-    uint64_t mask = 0;
+    CettaMamSupportBlock pending = {0};
     for (;;) {
-        uint32_t index = UINT32_MAX;
+        uint32_t base = UINT32_MAX;
         for (unsigned j = 0; j < n; ++j)
-            if (next[j] != UINT32_MAX && next[j] - shift[j] < index)
-                index = next[j] - shift[j];
-        if (index == UINT32_MAX) break;
-        for (unsigned j = 0; j < n; ++j)
-            if (next[j] != UINT32_MAX && next[j] - shift[j] == index)
-                next[j] = next_read(r, &input[j]);
-        if (!reserve_read(k, r)) return UINT64_MAX;
-        if (index < READ_WIDTH) mask |= UINT64_C(1) << index;
-        else mask = READ_LIST | start;
-        r->indices[++r->used] = index;
+            if (input[j].base < base) base = input[j].base;
+        if (base == UINT32_MAX) break;
+        uint64_t pair = 0;
+        for (unsigned j = 0; j < n; ++j) {
+            if (input[j].base != base) continue;
+            pair |= cetta_mam_support_discharge(input[j].bits, shift[j]);
+            advance_reads(r, &input[j]);
+        }
+        CettaMamSupportBlock out[2];
+        unsigned count = cetta_mam_support_join(&pending, base, pair, out);
+        for (unsigned j = 0; j < count; ++j)
+            if (!append_reads(k, r, out[j].base, out[j].bits)) return UINT64_MAX;
     }
-    if (mask & READ_LIST) {
-        r->indices[start] = (uint32_t)(r->used - start);
-        ++r->used;
-    } else r->used = start;
-    return mask | observation | READ_KNOWN;
+    if (!append_reads(k, r, pending.base, pending.bits)) return UINT64_MAX;
+    if (r->used == start) return flags;
+    uint32_t last = r->indices[r->used - 2];
+    if (last >= 64 || (((uint64_t)r->indices[r->used - 1] << last) & READ_FLAGS))
+        return flags | listed_reads(start, r->used);
+    uint64_t mask = 0;
+    for (size_t j = start; j < r->used; j += 2)
+        mask |= (uint64_t)r->indices[j+1] << r->indices[j];
+    r->used = start;
+    return flags | mask;
 }
 
 /* A local lookup is a leaf. Preserve even a read beyond the width
@@ -156,10 +201,10 @@ static inline uint64_t one_read(LeanKernel *k, const LeanStep *s) {
     if (i < READ_WIDTH) return READ_KNOWN | (UINT64_C(1) << i);
     LeanReads *r = &k->graph.reads;
     if (!reserve_read(k, r)) return UINT64_MAX;
-    uint64_t mask = READ_LIST | READ_KNOWN | r->used;
-    r->indices[r->used++] = 1;
-    r->indices[r->used++] = i;
-    return mask;
+    size_t start = r->used;
+    r->indices[r->used++] = i & ~UINT32_C(31);
+    r->indices[r->used++] = UINT32_C(1) << (i & 31);
+    return READ_KNOWN | listed_reads(start, r->used);
 }
 
 /* Fold the same support as reads() while all the premises are live.
@@ -816,10 +861,11 @@ LeanProof lean_mk_literal(LeanKernel *k, LeanTerm g, LeanTerm a) {
 }
 
 LeanProof lean_mk_pi(LeanKernel *k, LeanTerm g, LeanTerm a, LeanProof dom, LeanProof body) {
-    if (!valid_ctx(k, g) || !valid_term(k, a) || tag(k, a) != L_PI) return 0;
+    TcLeadingItems pi_type = tc_leading_items(k->terms, a);
+    if (!valid_ctx(k, g) || pi_type.label != k->tags[L_PI]) return 0;
     const LeanStep *p = lean_step(k, dom), *q = lean_step(k, body);
-    if (!formation(k, p, g, domain(k, a)) ||
-        !formation(k, q, extend(k, g, domain(k, a)), body_of(k, a))) return 0;
+    if (!formation(k, p, g, pi_type.first) ||
+        !formation(k, q, extend(k, g, pi_type.first), first(k, pi_type.second))) return 0;
     LeanTerm level = lean_product_level(k, first(k, p->b), first(k, q->b));
     LeanTerm b = level ? sort(k, level) : 0;
     return valid_term(k, b) ? record_lcf(k, (LeanStep){LT_PI,0,g,a,b,{dom,body}}) : 0;
@@ -831,22 +877,23 @@ LeanProof lean_mk_lam(LeanKernel *k, LeanTerm g, LeanTerm a, LeanProof dom, Lean
 
 LeanProof lean_mk_lam_at(LeanKernel *k, LeanTerm g, LeanTerm a, LeanProof dom, LeanProof body,
                          LeanTerm expected) {
-    if (!valid_ctx(k, g) || !valid_term(k, a) || tag(k, a) != L_LAM) return 0;
+    TcLeadingItems lambda = tc_leading_items(k->terms, a);
+    if (!valid_ctx(k, g) || lambda.label != k->tags[L_LAM]) return 0;
     const LeanStep *p = lean_step(k, dom), *q = lean_step(k, body);
-    if (!formation(k, p, g, domain(k, a)) ||
-        !typing(q, extend(k, g, domain(k, a)), body_of(k, a))) return 0;
+    if (!formation(k, p, g, lambda.first) ||
+        !typing(q, extend(k, g, lambda.first), first(k, lambda.second))) return 0;
     /* A checked product can be lent by its caller. Match the entire
      * binder and its label, including the distinction between the
      * binding tag and an ordinary integer with the same value. */
     LeanTerm b = expected;
     if (expected) {
-        LeanTerm bind = second(k, expected), marker = tc_first_item(k->terms, bind);
-        if (tag(k, expected) != L_PI || width(k, expected) != 3 ||
-            domain(k, expected) != domain(k, a) || width(k, bind) != 2 ||
-            first(k, bind) != q->b || !valid_term(k, marker)) return 0;
-        const TcNode *label = tc_node_fast(k->terms, marker);
+        TcLeadingItems product = tc_leading_items(k->terms, expected);
+        if (product.label != k->tags[L_PI] || product.width != 3 || product.first != lambda.first) return 0;
+        TcLeadingItems bind = tc_leading_items(k->terms, product.second);
+        if (bind.width != 2 || bind.first != q->b || !valid_term(k, bind.label)) return 0;
+        const TcNode *label = tc_node_fast(k->terms, bind.label);
         if (label->kind != TC_BINDING || label->value != TC_BINDER_LAMBDA) return 0;
-    } else b = pi(k, domain(k, a), q->b);
+    } else b = pi(k, lambda.first, q->b);
     return valid_term(k, b) ? record_lcf(k, (LeanStep){LT_LAM,0,g,a,b,{dom,body}}) : 0;
 }
 
@@ -907,12 +954,10 @@ LeanProof lean_mk_app_eq(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, Lean
 /* Both typing and congruence consume complete curried edges. No
  * address into the term store survives the call. */
 static inline bool app_fields(LeanKernel *k, LeanTerm call, LeanTerm *fn, LeanTerm *arg) {
-    if (!valid_term(k, call)) return false;
-    const TcNode *node = tc_node_fast(k->terms, call);
-    if (node->kind != TC_EXPRESSION || node->length != 3 ||
-        tc_expression_label(node->value) != k->tags[L_APP]) return false;
-    *fn = tc_item_fast(k->terms, call, 1);
-    *arg = tc_item_fast(k->terms, call, 2);
+    TcLeadingItems fields = tc_leading_items(k->terms, call);
+    if (fields.width != 3 || fields.label != k->tags[L_APP]) return false;
+    *fn = fields.first;
+    *arg = fields.second;
     return true;
 }
 
@@ -1331,11 +1376,15 @@ LeanProof lean_build_application(LeanKernel *k, LeanTerm g, LeanTerm a, unsigned
     LeanTerm calls[LEAN_SPINE], values[LEAN_SPINE], head = a;
     unsigned at = LEAN_SPINE;
     LeanProof p = 0;
+    TcLeadingItems edge = tc_binary_items(k->terms, head);
     for (;;) {
+        if (edge.width != 3 || edge.label != k->tags[L_APP]) return 0;
         calls[--at] = head;
-        if (!app_fields(k, head, &head, &values[at])) return 0;
-        if (at == LEAN_SPINE - limit || tag(k, head) != L_APP ||
-            (g != k->nil && lean_is_closed(k, head))) break;
+        values[at] = edge.second;
+        head = edge.first;
+        if (at == LEAN_SPINE - limit) break;
+        edge = tc_binary_items(k->terms, head);
+        if (edge.label != k->tags[L_APP] || (g != k->nil && lean_is_closed(k, head))) break;
         p = lean_memo_get(k, &k->graph.inferred, lean_key(g, head));
         if (p) break;
     }
@@ -1346,7 +1395,9 @@ LeanProof lean_build_application(LeanKernel *k, LeanTerm g, LeanTerm a, unsigned
         LeanProof inputs[LEAN_SPINE + 1];
         inputs[0] = lean_expose(k, p, L_PI);
         const LeanStep *pf = lean_step(k, inputs[0]);
-        if (!typing(pf, g, head) || tag(k, pf->b) != L_PI) return 0;
+        if (!typing(pf, g, head)) return 0;
+        TcLeadingItems binder = tc_binary_items(k->terms, pf->b);
+        if (binder.label != k->tags[L_PI]) return 0;
         /* Every argument is checked at the function's context. Fold
          * shallow support while the corresponding conclusion is live. */
         bool summaries = k->graph.support_only;
@@ -1356,7 +1407,7 @@ LeanProof lean_build_application(LeanKernel *k, LeanTerm g, LeanTerm a, unsigned
         unsigned count = 0;
         do {
             LeanTerm arg = values[at], term = calls[at];
-            LeanTerm raw = domain(k, type);
+            LeanTerm raw = binder.first;
             LeanTerm expected = fast_instantiate(k, raw, args, count);
             if (!expected) return 0;
             LeanProof q = 0;
@@ -1385,9 +1436,10 @@ LeanProof lean_build_application(LeanKernel *k, LeanTerm g, LeanTerm a, unsigned
             if (summaries) support |= fact_support(pq);
             head = term;
             inputs[++count] = q;
-            type = first(k, second(k, type));
-            ++at;
-        } while (at < LEAN_SPINE && tag(k, type) == L_PI);
+            type = first(k, binder.second);
+            if (++at == LEAN_SPINE) break;
+            binder = tc_binary_items(k->terms, type);
+        } while (binder.label == k->tags[L_PI]);
         LeanTerm out = fast_instantiate(k, type, args, count);
         p = record_group(k, g, head, out, inputs, count, support);
         if (at < LEAN_SPINE && p && !lean_remember_typing(k, g, head, p)) return 0;

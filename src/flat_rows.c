@@ -155,37 +155,59 @@ static bool paths_begin(const CettaFlatRows *source, const CettaRowProjection *q
 }
 
 bool cetta_flat_rows_scan(const CettaFlatRows *source, const CettaRowProjection *q,
-                          const CettaSpaceFileMask *mask, CettaRowCursor *out) {
+                          const CettaSpaceFileMask *mask, bool ordered, CettaRowCursor *out) {
     *out = (CettaRowCursor){.source = source};
-    if (q->n > CETTA_SPACE_FILE_MAX_ORDER_WIDTH) return false;
+    if (q->n > CETTA_SPACE_FILE_MAX_ORDER_WIDTH ||
+        (q->links.width && (!q->fixed || q->links.width != q->arity))) return false;
     for (uint32_t i = 1; i < q->n; ++i)
         if (q->cols[i] <= q->cols[i-1]) return false;
-    if (source->paths) return paths_begin(source, q, mask, out);
-    if (!cetta_space_file_visible_cursor_open(source->records, q->cols, q->fields,
-                                             q->n, mask, NULL, &out->records))
+    if (source->paths)
+        return cetta_mam_columns_valid(&q->links, q->arity) && paths_begin(source, q, mask, out);
+    if (!cetta_space_file_select(source->records, q->cols, q->fields, q->n,
+                                 &q->links, ordered, mask, &out->records))
         return false;
     return cetta_space_file_visible_cursor_file_upper_bound(&out->records, &out->offer);
 }
 
-static bool residual(CettaActBytes key, const CettaRowProjection *q, uint32_t bound) {
-    if (bound == q->n) return true;
+/* Equalities on a MORK path compare the complete length-tagged fields.
+ * A prefix fixed by the directory can still contain the first copy. */
+static bool residual(CettaActBytes key, const CettaRowProjection *q, uint32_t bound,
+                     CettaSpaceFileColumns *projection) {
+    if (projection && projection->arity != key.data[0]) return false;
+    uint64_t wanted = projection ? projection->wanted : 0u;
+    if (!wanted && bound == q->n && !q->links.width) return true;
+    uint16_t start[CETTA_MAM_COLUMN_LIMIT];
     size_t at = 1;
     for (uint32_t col = 0; col < key.data[0]; ++col) {
+        size_t begin = at;
         CettaSpaceFileField field;
         if (!field_next(key, &at, &field)) return false;
-        if (col != q->cols[bound]) continue;
-        const CettaSpaceFileField *want = q->fields + bound++;
-        if (field.length != want->length || memcmp(field.bytes, want->bytes, field.length))
-            return false;
-        if (bound == q->n) return true;
+        if (q->links.width) {
+            uint32_t first = q->links.prior[col];
+            if (first) {
+                size_t prev = start[first - 1u];
+                if (key.data[prev] != key.data[begin] ||
+                    memcmp(key.data + prev + 1, field.bytes, field.length)) return false;
+            }
+            start[col] = (uint16_t)begin;
+        }
+        if (bound < q->n && col == q->cols[bound]) {
+            const CettaSpaceFileField *want = q->fields + bound++;
+            if (field.length != want->length || memcmp(field.bytes, want->bytes, field.length))
+                return false;
+        }
+        if (wanted & 1u) projection->fields[col] = field;
+        wanted >>= 1;
+        if (!wanted && bound == q->n && !q->links.width) return true;
     }
-    return false;
+    return !wanted && bound == q->n;
 }
 
-CettaRowStep cetta_flat_rows_next(CettaRowCursor *c, CettaRowRef *out) {
+CettaRowStep cetta_flat_rows_next(CettaRowCursor *c, CettaRowRef *out,
+                                   CettaSpaceFileColumns *projection) {
     if (c->source->records) {
         CettaSpaceFileVisibleItem row;
-        if (!cetta_space_file_visible_cursor_next(&c->records, &row)) return CETTA_ROW_END;
+        if (!cetta_space_file_selected_next(&c->records, &row, projection)) return CETTA_ROW_END;
         *out = (CettaRowRef){.index = row.index};
         return CETTA_ROW_ITEM;
     }
@@ -198,7 +220,7 @@ CettaRowStep cetta_flat_rows_next(CettaRowCursor *c, CettaRowRef *out) {
             return CETTA_ROW_FAILED;
         out->index = c->paths.pos++;
         if (cetta_space_file_mask_hides(c->paths.mask, out->index) ||
-            !residual(out->key, &c->paths.query, c->paths.covered)) continue;
+            !residual(out->key, &c->paths.query, c->paths.covered, projection)) continue;
         return CETTA_ROW_ITEM;
     }
     return CETTA_ROW_END;
@@ -230,16 +252,19 @@ bool cetta_flat_rows_count(const CettaFlatRows *source, const CettaRowProjection
                            uint64_t *count, uint64_t *examined) {
     if (!q->fixed || q->arity > UINT32_MAX || end > cetta_flat_rows_size(source))
         return false;
-    if (source->records)
+    if (source->records && !q->links.width)
         return cetta_space_file_count(source->records, end, (uint32_t)q->arity,
                                        q->cols, q->fields, q->n, mask, count, examined);
     CettaRowCursor rows;
-    if (!cetta_flat_rows_scan(source, q, mask, &rows)) return false;
-    if (end < rows.paths.end) rows.paths.end = end;
+    if (!cetta_flat_rows_scan(source, q, mask, false, &rows)) return false;
     *count = 0;
     *examined = 0;
-    if (rows.paths.end <= rows.paths.pos) return true;
-    if (q->n == rows.paths.covered && (!mask || (!mask->is_blocked && !mask->blocked_bits))) {
+    if (source->paths) {
+        if (end < rows.paths.end) rows.paths.end = end;
+        if (rows.paths.end <= rows.paths.pos) return true;
+    }
+    if (source->paths && !q->links.width && q->n == rows.paths.covered &&
+        (!mask || (!mask->is_blocked && !mask->blocked_bits))) {
         *count = rows.paths.end - rows.paths.pos;
         if (mask && mask->blocked_sorted) {
             CettaMamHoles holes = {mask->blocked_sorted, mask->blocked_sorted_count};
@@ -248,10 +273,11 @@ bool cetta_flat_rows_count(const CettaFlatRows *source, const CettaRowProjection
         }
         return true;
     }
-    *examined = rows.paths.end - rows.paths.pos;
+    *examined = source->paths ? rows.paths.end - rows.paths.pos : rows.offer;
     CettaRowRef row;
     CettaRowStep step;
-    while ((step = cetta_flat_rows_next(&rows, &row)) == CETTA_ROW_ITEM) ++*count;
+    while ((step = cetta_flat_rows_next(&rows, &row, NULL)) == CETTA_ROW_ITEM)
+        if (row.index < end) ++*count;
     cetta_flat_rows_end(&rows);
     return step == CETTA_ROW_END;
 }

@@ -631,8 +631,33 @@ def assert_matches_oracle(binary, label: str, data: bytes):
                 raise AssertionError((label, "input_sha256 mismatch", expected_sha, jf, jp))
 
 
+def test_last_short_read(binary):
+    """The final read may start with a complete record and end without LF."""
+    prefix = encode_rows([
+        {"meta": {"format": {"version": "3.2.0"}, "lean": {"version": "4.38.0-rc1"}}},
+        {"in": 1, "str": {"pre": 0, "str": "x"}},
+        {"ie": 0, "sort": 0},
+        {"axiom": {"isUnsafe": False, "levelParams": [], "name": 1, "type": 0}},
+    ])
+    fill = b'{"bvar":0,"ie":1}'
+    pad = 262144 - len(fill) - len(prefix) - 1
+    base = prefix + fill + b" " * pad + b"\n"
+    assert len(base) == 262144
+    seen = 0
+    for row in (b'{"app":{"arg":0,"fn":1},"ie":2}',
+                b'{"ie":2,"lam":{"binderInfo":"default","body":1,"name":1,"type":0}}',
+                b'{"forallE":{"binderInfo":"strictImplicit","body":1,"name":1,"type":0},"ie":2}'):
+        for ending in (b"", b"\r", b"\n", b"\r\n"):
+            data = base + row + ending
+            assert_matches_oracle(binary, f"last row {row[:11]!r} {ending!r}", data)
+            checked = run_lean(binary, data, mode="file", extra=("--explain",))
+            assert checked.returncode == 0 and json.loads(checked.stdout)["checked"] == 1
+            seen += 1
+    print(f"PASS {seen} short final reads aligned at the input boundary")
+
+
 def test_truncation_sweep_and_buffer_boundaries(binary):
-    """Test every byte-length truncation across all 9 canonical fast-path forms
+    """Test every byte-length truncation across all canonical fast-path forms
     AND shift canonical lines across the 256 KiB READ_SIZE / 128 B guard boundary."""
     prefix = encode_rows([
         {"meta": {"format": {"version": "3.2.0"}, "lean": {"version": "4.38.0-rc1"}}},
@@ -652,6 +677,10 @@ def test_truncation_sweep_and_buffer_boundaries(binary):
         {"bvar": 0, "ie": 5},
     ])
     canonical_lines = [
+        ("param", b'{"il":2,"param":1}\n'),
+        ("succ", b'{"il":2,"succ":1}\n'),
+        ("max", b'{"il":2,"max":[0,1]}\n'),
+        ("imax", b'{"il":9223372036854775807,"imax":[1,0]}\n'),
         ("app", b'{"app":{"arg":2,"fn":4},"ie":6}\n'),
         ("lam", b'{"ie":6,"lam":{"binderInfo":"strictImplicit","body":5,"name":3,"type":1}}\n'),
         ("forallE", b'{"forallE":{"binderInfo":"instImplicit","body":1,"name":3,"type":1},"ie":6}\n'),
@@ -694,6 +723,10 @@ def test_truncation_sweep_and_buffer_boundaries(binary):
         s_pad = "a" * extra_len
         chunk = bytearray(base_pad)
         chunk.extend(f'{{"in":5,"str":{{"pre":0,"str":"{s_pad}"}}}}\n'.encode())
+        # Put a maximum across the boundary independently of the other shapes.
+        level = b'{"il":9223372036854775807,"imax":[1,0]}\r\n'
+        assert_matches_oracle(binary, f"level-boundary[+{extra_len}]", bytes(chunk) + level)
+        boundary_checks += 1
         # Place all key canonical shapes right across safe_end and 262144
         chunk.extend(f'{{"app":{{"arg":2,"fn":4}},"ie":{next_ie}}}\n'.encode())
         chunk.extend(f'{{"ie":{next_ie+1},"lam":{{"binderInfo":"strictImplicit","body":5,"name":3,"type":1}}}}\n'.encode())
@@ -727,6 +760,16 @@ def test_rich_mutation_and_utf8_integer_parity(binary):
 
     mutations = [
         # Integer boundary / overflow matrix on scan_u32_fast (1..11+ digits) and scan_u63
+        ("param-forward", b'{"il":1,"param":5}\n'),
+        ("level-duplicate", b'{"il":0,"succ":0}\n'),
+        ("level-overflow", b'{"il":9223372036854775808,"succ":0}\n'),
+        ("level-trailing", b'{"il":1,"succ":0}{}\n'),
+        ("max-leading-zero", b'{"il":1,"max":[00,0]}\n'),
+        ("max-repeated-key", b'{"il":1,"max":[0,0],"max":[0,0]}\n'),
+        ("max-long", b'{"il":1,"max":[0,0,1]}\n'),
+        ("imax-short", b'{"il":1,"imax":[0]}\n'),
+        ("imax-right-forward", b'{"il":1,"imax":[0,1]}\n'),
+        ("imax-no-terminator", b'{"il":1,"imax":[0,0]}'),
         ("id=9", b'{"ie":9,"sort":0}\n'),
         ("id=10", b'{"ie":10,"sort":0}\n'),
         ("id=999", b'{"ie":999,"sort":0}\n'),
@@ -818,6 +861,48 @@ def test_rich_mutation_and_utf8_integer_parity(binary):
     for label, tail in mutations:
         assert_matches_oracle(binary, f"mut[{label}]", prefix + tail)
     print(f"PASS rich mutation, integer-boundary & UTF-8/escape oracle parity ({len(mutations)} cases)")
+
+
+def test_ranked_boundaries(binary):
+    """Keep distinct proof and type references on both sides of each 64-bit cut."""
+    for sparse in (False, True):
+        # The first sparse ID is large. Later small IDs must still be newer.
+        def number(i):
+            return ((1 << 43) + i if i % 2 == 0 else i) if sparse else i
+
+        rows = [{"meta": {"format": {"version": "3.2.0"}, "lean": {"version": "4.38.0-rc1"}}}]
+        for i, name in enumerate(("P", "Q", "hp", "hq"), 1):
+            rows.append({"in": i, "str": {"pre": 0, "str": name}})
+        rows.append({"ie": number(0), "sort": 0})
+        for i, ty in ((1, 0), (2, 0), (3, 1), (4, 2)):
+            rows.append({"axiom": {"isUnsafe": False, "levelParams": [], "name": i, "type": number(ty)}})
+            rows.append({"const": {"name": i, "us": []}, "ie": number(i)})
+
+        key = 5
+
+        def prove(ty, index):
+            nonlocal key
+            rows.append({"in": key, "str": {"pre": 0, "str": f"result{key}"}})
+            rows.append({"thm": {"all": [key], "levelParams": [], "name": key,
+                                  "type": number(ty), "value": number(index)}})
+            key += 1
+
+        for i in range(5, 325):
+            rows.append({"const": {"name": 3 + i % 2, "us": []}, "ie": number(i)})
+            if i in (62, 63, 64, 127, 192, 256, 324):
+                prove(1 + i % 2, i)
+        for i in (321, 129, 128, 127, 126, 65, 64, 63, 62, 64, 65):
+            prove(1 + i % 2, i)
+
+        label = f"ranked boundary (sparse={sparse})"
+        assert_file_pipe_agree(binary, label, encode_rows(rows), expected_rc=0, check_leanb=True)
+        changed = [*rows, {"ie": number(11), "sort": 0}]
+        assert_file_pipe_agree(binary, label + " duplicate retired ID", encode_rows(changed),
+                               expected_rc=1, expected_line=len(changed))
+        prove(2, 64)
+        assert_file_pipe_agree(binary, label + " adjacent proof", encode_rows(rows),
+                               expected_rc=1, expected_line=len(rows))
+    print("PASS retained coordinates at word and declaration boundaries, sparse IDs and refusals")
 
 
 def test_multi_gc_epochs_and_nested_mdata(binary):
@@ -1017,8 +1102,10 @@ def main():
     binary = sys.argv[1]
     test_rich_representations(binary)
     test_sparse_and_64bit_ids(binary)
+    test_ranked_boundaries(binary)
     test_late_use_after_gc_and_bounded_liveness(binary)
     test_malformed_and_diagnostics(binary)
+    test_last_short_read(binary)
     test_truncation_sweep_and_buffer_boundaries(binary)
     test_rich_mutation_and_utf8_integer_parity(binary)
     test_multi_gc_epochs_and_nested_mdata(binary)

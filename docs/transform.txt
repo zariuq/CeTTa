@@ -186,6 +186,15 @@ Takes reserve the required copies and revalidate them if their view
 changed. A changed condition can require a new observation. A recorded
 call result never licenses rerunning an effect as an admission test.
 
+For a joint condition, absent can fail at the first combination and
+unique can fail at the second. Equal copies count separately. A unique
+answer still needs the end of the search. Where the tuple index can
+identify the stored rows, a weighted intersection supplies this bounded
+count and instantiates the result only for a genuine singleton. A file
+projection can answer absence using private keys. Questions that need
+open witnesses, a saved order or individual steps keep their occurrence
+cursors. A collection still retains every answer in order.
+
 CETTA_CHECK=transform.tcalc=checked explicitly compares the selection
 with an independent calculus decision where both interpretations apply.
 In HE-DTT a space used as an argument can itself trigger a query when
@@ -384,3 +393,87 @@ across execution settings, while test-transform-he and test-transform-profiles
 compare HE with its reference and check each profile's behavior.
 
 The focused HE boundary gate is test-transform-he-boundaries.
+
+Running the benchmarks
+----------------------
+
+The drivers in benchmarks/tcalc are MeTTa programs for the PeTTa
+dialect. Run from the checkout after building cetta and make pack-space.
+GNU time records CPU use and peak memory. Pass --perf for hardware user
+instruction and cycle counters on Linux. No Python runner is required.
+
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure.metta ./cetta
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_publication.metta ./cetta --size 1000
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_partners.metta ./cetta --size 200 --group 14 --workers 1 2 4 8
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_file_space.metta ./cetta --size 100000 --queries 100
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_places.metta ./cetta --size 100
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_domains.metta ./cetta --size 24 --items 6 --workers 1 2 4 8
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_domains.metta ./cetta --size 2048 --items 2 --queries 112
+    make proof-checkers
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_prefix.metta ./cetta --size 32
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_lean_export.metta ./cetta --reader native --workers 1 2 4 8
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_lean_export.metta ./cetta
+
+The first command measures the shared term table, including forced
+collection. The second checks ordered transfers with a take, a computed
+value, absence, collection or universal reading. The third checks every
+state of independent, linked and cyclic runs and the complete group in
+every and maximal mode. A long run prints a quadratic number of bytes.
+The fourth compares text with file-backed spaces (docs/space_files.txt).
+The fifth exercises bindings across constructors, functions and both
+dialects. The sixth checks the ordered partition of interleaved jobs
+with one shared read and a binder in every answer. It records producing
+the OSLF evidence separately from using it. Parallel trials require
+actual independent groups and a team of at least two workers. For
+large groups omit 1 from --workers to skip serial exploration.
+
+To compare the two stores for a test on repeated variables, run
+
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_partners.metta ./cetta --size 16384 --diagonal 3
+
+Exactly three of these (pair L R) rows have equal fields. Each can
+supply the read (pair $x $x) in a firing that takes the same ticket.
+The driver checks all three resulting bags in order, as well as the
+number of states and the work charged. In the native space, different
+symbols at two positions of the same hole rule out a partner before
+the selected terms are sorted. A pair of numbers still goes to the
+matcher. Scoped computations keep their original sequence of probes.
+
+For ordered queries, --size gives the number of publications and
+--queries gives the reads between publications. Each change consumes
+one value and publishes its replacement. The driver checks every
+published value and every repeated or refused read in source order.
+
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_partners.metta ./cetta --size 4 --queries 512 --workers 1 2 4 8
+
+With --queries the domains driver measures single-worker reads in a
+native Space. Each key occurs --items times. The first run uses indexed
+patterns. The second keeps a scoped expression, so even an apparent
+mismatch may need the solver. Both runs check the complete multiset,
+the one successful transfer, the work count and the solver used.
+
+The prefix driver verifies applications that consume exactly, less than
+or more than the displayed binder prefix, and a changed result field.
+The native export reader uses the open profile. For a larger workload give
+--article FILE --declarations N. The driver requires acceptance of exactly
+N declarations and records the proof-node count separately because sharing
+can change it. Input hashing with sha256sum precedes the timed runs. The
+worker count is the requested number, even for single-threaded inputs.
+
+The last command measures the compiled Lean checker with the compact
+term index, excluding compilation. Use --article FILE --expect TRANSCRIPT
+to supply another export and a known one-line Checked result including
+its final newline. The driver requires the exact answer and exit code,
+records the program and input digests, and refuses an undecided result.
+Use --reader json to isolate checking from the Transform grammar reader.
+
+Supply several binary paths to alternate their order on successive
+trials. The driver reports a JSON object per checked trial with the
+executable digest, elapsed seconds, CPU seconds and peak_kib. A file
+packing row identifies the packer. --repeat sets the number of trials.
+--timeout is the maximum duration of a measured child in seconds.
+Launch failure, interruption, truncated output, missing requested
+counters and unexpected answers stop the run.
+
+make test-tcalc-measurements checks the seven drivers and failure cases
+without requiring access to hardware counters.

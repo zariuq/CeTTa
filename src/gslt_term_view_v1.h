@@ -2,6 +2,7 @@
 #define CETTA_GSLT_TERM_VIEW_V1_H
 
 #include "atom.h"
+#include "native/mam/cetta_mam_columns.h"
 
 /* A borrowed term view is an immutable source term paired with the authority
  * that resolves its variable roots.  The source and every value returned by
@@ -129,14 +130,35 @@ cetta_gslt_term_view_resolve_root_v1(
     return status;
 }
 
+/* Record a resolved variable's first column, including the frame part
+ * of its identity. A consumer without a links table accepts only a
+ * linear pattern. The prefix contains the already resolved terms. */
+static inline bool cetta_gslt_term_column_v1(
+        Atom *const *items, CettaExprLen width, CettaExprIndex index, const Atom *variable,
+        CettaMamColumnLinks *links) {
+    for (CettaExprIndex j = 0; j < index; ++j) {
+        const Atom *prior = items[j];
+        if (!prior || prior->kind != ATOM_VAR || !var_id_eq(prior->var_id, variable->var_id))
+            continue;
+        if (!links || width > CETTA_MAM_COLUMN_LIMIT || prior->name_key ||
+            variable->name_key || var_id_is_none(variable->var_id)) return false;
+        links->width = (uint8_t)width;
+        links->prior[index] = (uint8_t)(j + 1u);
+        break;
+    }
+    return true;
+}
+
 /* Project the immediate coordinates of an expression view without building
  * a replacement expression.  Nested resolved values remain borrowed atoms;
  * a consumer which observes open bindings must reject them, while a consumer
- * which proves them dead may retain distinct variables as wildcards. */
-static inline bool cetta_gslt_term_view_project_expression_coordinates_v1(
+ * which proves them dead may keep them as variables. Shared variables
+ * require a consumer that enforces their column equalities. */
+static inline bool cetta_gslt_term_view_resolve_columns_v1(
         const CettaGsltTermViewV1 *view,
         CettaGsltTermViewOpenBindingObservationV1 open_bindings,
-        Atom **coordinates, CettaExprLen coordinate_count) {
+        Atom **coordinates, CettaExprLen coordinate_count, CettaMamColumnLinks *links) {
+    if (links) *links = (CettaMamColumnLinks){0};
     if (!view || !view->source || !coordinates ||
         !cetta_gslt_term_view_open_binding_observation_valid_v1(
             open_bindings) ||
@@ -154,22 +176,22 @@ static inline bool cetta_gslt_term_view_project_expression_coordinates_v1(
             (resolved->kind != ATOM_VAR && atom_has_vars(resolved))) {
             return false;
         }
-        if (resolved->kind == ATOM_VAR) {
-            if (open_bindings !=
-                    CETTA_GSLT_TERM_VIEW_OPEN_BINDINGS_DEAD_V1) {
-                return false;
-            }
-            for (CettaExprIndex previous = 0u;
-                 previous < index; previous++) {
-                if (coordinates[previous]->kind == ATOM_VAR &&
-                    var_id_eq(coordinates[previous]->var_id, resolved->var_id)) {
-                    return false;
-                }
-            }
-        }
+        if (resolved->kind == ATOM_VAR &&
+            (open_bindings != CETTA_GSLT_TERM_VIEW_OPEN_BINDINGS_DEAD_V1 ||
+             !cetta_gslt_term_column_v1(coordinates, coordinate_count, index, resolved, links)))
+            return false;
         coordinates[index] = resolved;
     }
     return true;
+}
+
+/* Coordinate-only consumers have no table of equalities. */
+static inline bool cetta_gslt_term_view_project_expression_coordinates_v1(
+        const CettaGsltTermViewV1 *view,
+        CettaGsltTermViewOpenBindingObservationV1 open_bindings,
+        Atom **coordinates, CettaExprLen coordinate_count) {
+    return cetta_gslt_term_view_resolve_columns_v1(
+        view, open_bindings, coordinates, coordinate_count, NULL);
 }
 
 #endif /* CETTA_GSLT_TERM_VIEW_V1_H */

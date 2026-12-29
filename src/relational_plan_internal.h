@@ -9,8 +9,9 @@
 typedef struct {
     size_t width;
     size_t *variables;
-    /* Each tuple's values and then its occurrence, a cell of 32 bits each: a plan
-     * meeting a value that does not fit declines. */
+    /* One copy per occurrence. Sorting sees only the retained values,
+     * so no position cell is needed to distinguish copies. A factor
+     * with no retained columns has just a length. */
     uint32_t *tuples;
     size_t length;
     size_t capacity;
@@ -49,7 +50,7 @@ struct CettaRelationalPlan {
      * `scan_tuples` that preparation checked.  Per element of the pattern,
      * `scan_positions` holds the factor column of a variable (SIZE_MAX for
      * an atom) and `scan_constants` the id of an atom. */
-    bool tuples_unsorted;
+    bool enumerates, tuples_unsorted;
     CettaExprLen scan_len;
     size_t *scan_positions;
     AtomId *scan_constants;
@@ -58,7 +59,7 @@ struct CettaRelationalPlan {
      * the space's head index, in occurrence order; NULL when every tuple is
      * read. */
     CettaIndex *scan_candidates;
-    CettaCount scan_candidate_count;
+    CettaCount scan_candidate_count, scan_capacity;
     /* The tuples holding stored variables, which the factors do not hold. */
     RelationalOpenPart *open_parts;
     size_t open_part_count;

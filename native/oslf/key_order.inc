@@ -144,6 +144,13 @@ static bool preserved_columns(const System *s, const Partition *p) {
     return true;
 }
 
+/* Group numbers follow first occurrence, independent of the order
+ * of the hash buckets. The array itself owns the term handles. */
+static CettaMamRowKey seed_key(const void *store, uint32_t number) {
+    const TcTerm *keys = store;
+    return (CettaMamRowKey){0, keys[number-1], 0};
+}
+
 static bool group_seed(const System *s, Partition *p) {
     if (!preserved_columns(s, p)) return false;
     p->keys = calloc(s->count, sizeof(*p->keys));
@@ -154,17 +161,31 @@ static bool group_seed(const System *s, Partition *p) {
         p->allocation_failed = true;
         return false;
     }
+    CettaMamRowIndex groups = {0};
+    CettaMamRowView view = {p->keys, seed_key};
     for (size_t i = 0; i < s->count; ++i) {
         TcTerm atom = s->seed[i];
         size_t c = column_of(p, s->terms, atom);
         if (c == SIZE_MAX) { p->owner[i] = SIZE_MAX; continue; }
         TcTerm value = tc_item(s->terms, atom, p->columns[c].field);
-        if (tc_has_binding(s->terms, value)) return false;
-        size_t j = 0;
-        while (j < p->groups && p->keys[j] != value) ++j;
-        if (j == p->groups) p->keys[p->groups++] = value;
-        p->owner[i] = j;
+        if (tc_has_binding(s->terms, value)) {
+            cetta_mam_row_release(&groups);
+            return false;
+        }
+        CettaMamRowKey key = {0, value, 0};
+        uint32_t group = cetta_mam_row_get(&groups, view, key);
+        if (!group) {
+            p->keys[p->groups++] = value;
+            group = (uint32_t)p->groups;
+            if (!cetta_mam_row_insert(&groups, view, key, group, NULL)) {
+                cetta_mam_row_release(&groups);
+                p->allocation_failed = true;
+                return false;
+            }
+        }
+        p->owner[i] = group - 1u;
     }
+    cetta_mam_row_release(&groups);
     return p->groups >= 2;
 }
 

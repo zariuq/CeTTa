@@ -299,30 +299,23 @@ static bool applicable(void *env, TcProgram *p, const TcInterpretation *how) {
     return ok;
 }
 
-static TcSpelling occurrence_label(const TcTerms *t, TcSpelling names,
-                                   const TcTerm *atoms, size_t count, size_t i) {
-    TcTerm value = atoms[i];
-    if (!names || !tc_has_binding(t, value)) return tc_spelling(t, value);
-    uint32_t copy = 0;
-    for (size_t j = i + 1; j < count; ++j) copy += atoms[j] == value;
-    return tc_spell_get(t, names, value, copy, tc_spelling(t, value));
-}
-
 /* An occurrence and its label always cross the cut together. Equal atoms
  * share their key, hence all of their copies pass to the same side. */
 static bool copy_atoms(TcProgram *q, const TcTerm *atoms, size_t count, TcSpelling names,
                        const bool *initial, bool first) {
     TcTerms *terms = tc_program_terms(q);
     if (count > UINT32_MAX) return false;
-    for (size_t i = 0; i < count; ++i) {
+    TcSpellingView view = tc_spelling_view(terms, names, atoms, count, TC_SPELL_SOURCE);
+    bool ok = true;
+    for (size_t i = 0; ok && i < count; ++i) {
         if (initial && initial[i] != first) continue;
         TcTerm value = atoms[i];
-        if (names && tc_has_binding(terms, value)) {
-            TcSpelling label = occurrence_label(terms, names, atoms, count, i);
-            if (!tc_add_occurrence(q, value, label)) return false;
-        } else if (!tc_program_add_atom(q, value)) return false;
+        if (names && tc_has_binding(terms, value))
+            ok = tc_add_occurrence(q, value, tc_spelling_at(&view, i));
+        else ok = tc_program_add_atom(q, value);
     }
-    return true;
+    tc_spelling_close(&view);
+    return ok;
 }
 
 /* Add an already admitted space declaration to a projection. With a
@@ -498,12 +491,13 @@ static bool preserves_spelling(TcProgram *p, const TcInterpretation *how, const 
     if (how->store == TC_STORE_SET) {
         TcSpelling names = tc_program_spellings(p);
         if (s.count > UINT32_MAX) return false;
+        TcSpellingView source = tc_spelling_view(t, names, s.seed, s.count, TC_SPELL_SOURCE);
         for (size_t i = 0; ok && names && i < s.count; ++i) {
             TcTerm a = s.seed[i];
             if ((plan && plan->initial && !plan->initial[i]) || !tc_has_binding(t, a)) continue;
-            TcSpelling view = occurrence_label(t, names, s.seed, s.count, i);
-            ok = consistent_spelling(t, &seen, a, view);
+            ok = consistent_spelling(t, &seen, a, tc_spelling_at(&source, i));
         }
+        tc_spelling_close(&source);
     }
     const TcTerm *previous = NULL;
     size_t n = 0;
@@ -512,15 +506,15 @@ static bool preserves_spelling(TcProgram *p, const TcInterpretation *how, const 
         const TcTerm *atoms = tc_outcome_atoms(path, i, &m);
         TcSpelling names = tc_listed_spellings(t, path, i, false);
         if (i && how->store == TC_STORE_SET) ok = unmerged(&s, plan, previous, n, atoms, m);
-        uint32_t copy = 0;
+        TcSpellingView state = tc_spelling_view(t, names, atoms, m, TC_SPELL_RUNS);
         for (size_t j = 0; ok && j < m; ++j) {
             TcTerm a = atoms[j];
             if (!tc_has_binding(t, a)) continue;
-            copy = j && atoms[j-1] == a ? copy+1 : 0;
-            TcSpelling view = tc_spell_get(t, names, a, copy, tc_spelling(t, a));
+            TcSpelling view = tc_spelling_at(&state, j);
             ok = consistent_spelling(t, &seen, a, view);
             if (ok && flow && i+1 == tc_outcomes_count(path)) ok = opaque_labels(t, &seen, a, view, 0);
         }
+        tc_spelling_close(&state);
         n = m;
         previous = atoms;
     }

@@ -81,6 +81,22 @@ def execute(binary, arguments, timeout):
 
 
 def selected_case(reading, probe):
+    if reading.source == "fixtures/short_forms.module":
+        if reading.theory in ("AnyReply", "TermReply"):
+            # Twice needs two steps from ok. Neither theory supplies even one.
+            return Case("Twice", '(prove "Term" ("App" ("ok") ("ok")) ~> ("App" ("bad") ("bad")))',
+                        negative_only=True)
+        if reading.theory in ("Signs", "SignsInFull"):
+            return Case("NotSame", '(derive (prove "Term" ("App" ("ok") ("bad")) ~> ("bad")))',
+                        changed='(prove "Term" ("App" ("ok") ("bad")) ~> ("ok"))')
+        if reading.theory in ("Contexts", "ContextsInFull"):
+            return Case("Pair", '(canonical "Term" ("Pair" ("A") ("A")))')
+        if reading.theory == "Nameless":
+            return Case('"value(ok)"', '(derive (value ("ok")))', changed='(value ("bad"))')
+    if reading.source == "fixtures/short_forms_in_words.module" and reading.theory in ("Short", "InFull", "Nameless"):
+        label = '"data((a ...b))"' if reading.theory == "Nameless" else "One"
+        return Case(label, '(derive (data ("Cons" ("Basic" ("Nil")) ("Basic" ("Nil")))))',
+                    changed='(data ("Basic" ("Nil")))')
     if reading.source == "module/MeTTaToMegalodon.module" and reading.theory == "ComposeOver":
         return composed_numeral()
     authored = CASES.get(reading.source.removesuffix(".module"))
@@ -109,10 +125,22 @@ def observe(options, program, reading, probe):
     # Each source position has a qualified name. Its alternatives are
     # adjacent. A marked equation shares its name with the structural
     # reading of the same position, if one exists.
-    clauses = re.findall(r"^\(infer (\S+) .*$", declarations, re.M)
-    laws = re.findall(r"^\(equation (\S+) ", declarations, re.M)
-    ordinary = [name for name in clauses if not name.startswith('"')]
-    promoted = [name for name in clauses if name.startswith('"')]
+    # Unnamed inferences receive their whole source clause as a quoted
+    # label. Read escaped quotes and spaces. The compiler writes ordinary
+    # positions first, then the promoted equations.
+    label = r'("(?:[^"\\]|\\.)*"|[^"\s]+)'
+    clauses = re.findall(r"^\(infer " + label + " ", declarations, re.M)
+    laws = re.findall(r"^\(equation " + label + " ", declarations, re.M)
+    cut = 0
+    seen = set()
+    for name in clauses:
+        if name not in seen and len(seen) == reading.inferences:
+            break
+        seen.add(name)
+        cut += 1
+    ordinary, promoted = clauses[:cut], clauses[cut:]
+    if any(not name.startswith('"') for name in promoted):
+        raise ValueError("unquoted promoted equation")
     if len(set(ordinary)) != reading.inferences or len(set(laws + promoted)) != reading.explicit_equations:
         raise ValueError("an inference or equation has no corresponding source position")
     if len(set(laws)) != len(laws) or len(clauses) != reading.emitted_inferences:
@@ -342,15 +370,34 @@ def compare_logic(options, source, work, reading):
     reading.detail = "Direct Transform and the logic client both derive Path(A,C)."
 
 
+def refusal_at(name, theory):
+    source = name.removesuffix(".module")
+    if source in ("fixtures/short_forms", "fixtures/short_forms_in_words"):
+        # These are negative selectors in a file with many positive ones.
+        # The independent paired reader test specifies the declaration and reason.
+        for line in (FIXTURES / "short_forms.expected").read_text().splitlines():
+            prefix = f'(refused {json.dumps(theory)} '
+            if line.startswith(prefix):
+                reason = line[len(prefix):-1]
+                return "reader", f"(reader (gslt:refused {reason}))"
+    if source == "fixtures/refused_inductive_cross_block_shadow" and theory in ("", "Vecs"):
+        reason = 'the telescope repeats a name or shadows a family or constructor'
+        return "reader", f'(reader (gslt:refused "{reason}" ("Cons" "Zero")))'
+    expected = REFUSALS.get(source.removeprefix("fixtures/modules/")) if source.startswith("fixtures/modules/") else None
+    if expected and not theory:
+        phase, reason, detail = expected
+        return phase, f'({phase} (gslt:refused "{reason}" {detail}))'
+    return None
+
+
 def classify(reading):
     source = reading.source.removesuffix(".module")
-    expected = REFUSALS.get(source.removeprefix("fixtures/modules/")) if source.startswith("fixtures/modules/") else None
-    if expected and not reading.theory:
-        phase, reason, detail = expected
-        if reading.result == phase and reading.detail == f'({phase} (gslt:refused "{reason}" {detail}))':
+    expected = refusal_at(reading.source, reading.theory)
+    if expected:
+        if (reading.result, reading.detail) == expected:
             reading.result = "refusal"
         else:
-            reading.detail = f"expected {reason} at {detail}, got {reading.result} {reading.detail}"
+            reading.detail = f"expected {expected[1]}, got {reading.result} {reading.detail}"
             reading.result = "control-error"
     if source in GAPS:
         result, reason, explanation = GAPS[source]

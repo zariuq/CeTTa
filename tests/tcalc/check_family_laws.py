@@ -742,8 +742,8 @@ def run_law1_persort_and_gaps(binary: Path, work: Path, full: bool, strict_xfail
         ("SortParamTypes",
          '    Types { BoxP(X); } Terms { MkP[X] . x:X |- "mkp" x : BoxP(X); UnP[X] . b:BoxP(X) |- "unp" b : X; }\n'
          '    Judgments { okBox[x : I]; } Inferences { OkBJ . |- okBox("J"()); }', "approve"),
-        ("CongI", '    Rewrites { CgI : if p ~> q then "P"(p) ~> "P"(q); }', "approve"),
-        ("CongT", '    Rewrites { CgT : if p ~> q then "Shift"(p) ~> "Shift"(q); }', "approve"),
+        ("CongI", '    Rewrites { CgI : if before ~> after then "P"(before) ~> "P"(after); }', "approve"),
+        ("CongT", '    Rewrites { CgT : if before ~> after then "Shift"(before) ~> "Shift"(after); }', "approve"),
         ("SortParamPolyRw",
          '    Types { BoxP(X); } Terms { MkP[X] . x:X |- "mkp" x : BoxP(X); UnP[X] . b:BoxP(X) |- "unp" b : X; }\n'
          '    Rewrites { BetaP[X] . x:X |- "UnP"("MkP"(x)) ~> x; }', "approve"),

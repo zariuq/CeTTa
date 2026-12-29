@@ -12,6 +12,7 @@
 #include "parser.h"
 #include "shared_transition.h"
 #include "space_match_scan.h"
+#include "space_match_columns.h"
 #include "stats.h"
 #include "space_path_index.h"
 #include "projection_rent.h"
@@ -1014,24 +1015,12 @@ native_transport_stable_occurrence_coordinates(
     return SPACE_BACKEND_BATCH_APPLIED;
 }
 
-/* Whether a stored coordinate meets a query atom, as match decides: the
- * interned atom, kind-strict so interning does not collapse 1 and 1.0, or
- * a number of another kind equal by the matcher's rule.  Counts read it as
- * the answer, so it is exact, never a candidate test. */
+/* A fixed coordinate can itself be a term. Numeric promotion and signed
+ * zero follow the same dialect rule at every depth, including under a
+ * symbol. The stored DAG is still read by ID. */
 static bool native_stored_coordinate_matches(const TermUniverse *universe,
                                             AtomId stored, Atom *query) {
-    /* A float meets by value as the matcher compares it, where interned
-     * identity parts from value: -0.0 is 0.0 though interned apart, and a
-     * NaN, identical to itself, meets nothing. */
-    if (query && query->kind == ATOM_GROUNDED &&
-        query->ground.gkind == GV_FLOAT)
-        return universe && tu_kind(universe, stored) == ATOM_GROUNDED &&
-            match_stored_grounded_equal(query, universe, stored);
-    return term_universe_atom_id_eq(universe, stored, query) ||
-        (universe && query && query->kind == ATOM_GROUNDED &&
-         tu_kind(universe, stored) == ATOM_GROUNDED &&
-         tu_ground_kind(universe, stored) != query->ground.gkind &&
-         match_stored_grounded_equal(query, universe, stored));
+    return term_universe_atom_id_eq_by(universe, stored, query, match_stored_grounded_equal);
 }
 
 static bool match_space_atom_epoch(Space *s, CettaIndex atom_idx, Atom *query,
@@ -1495,48 +1484,18 @@ static CettaIndex native_candidates_atoms(Space *s, Atom *pattern,
     return ncand;
 }
 
-static bool native_pattern_is_flat_linear(Atom *pattern) {
-    if (!pattern || pattern->kind != ATOM_EXPR ||
-        pattern->expr.len == 0u) {
-        return false;
+static bool native_flat_columns(Atom *pattern, CettaMamColumnLinks *links) {
+    if (!pattern || pattern->kind != ATOM_EXPR || !pattern->expr.len) return false;
+    for (CettaExprIndex i = 0; i < pattern->expr.len; ++i) {
+        Atom *item = pattern->expr.elems[i];
+        if (!item) return false;
+        if (item->kind == ATOM_VAR) {
+            if (!cetta_gslt_term_column_v1(pattern->expr.elems, pattern->expr.len, i, item, links))
+                return false;
+        } else if (atom_has_vars(item) || !stree_query_within_expansion_budget(item))
+            return false;
     }
-    if ((size_t)pattern->expr.len >
-        SIZE_MAX / sizeof(VarId)) {
-        return false;
-    }
-    VarId *seen = cetta_malloc(
-        (size_t)pattern->expr.len * sizeof(*seen));
-    if (!seen) return false;
-    size_t seen_len = 0u;
-    bool admissible = true;
-    for (CettaExprIndex index = 0u;
-         index < pattern->expr.len; index++) {
-        Atom *item = pattern->expr.elems[index];
-        if (!item) {
-            admissible = false;
-            break;
-        }
-        if (item->kind != ATOM_VAR) {
-            if (atom_has_vars(item) ||
-                !stree_query_within_expansion_budget(item)) {
-                admissible = false;
-                break;
-            }
-            continue;
-        }
-        for (size_t previous = 0u;
-             previous < seen_len; previous++) {
-            if (var_id_eq(seen[previous], item->var_id)) {
-                admissible = false;
-                break;
-            }
-        }
-        if (!admissible)
-            break;
-        seen[seen_len++] = item->var_id;
-    }
-    free(seen);
-    return admissible;
+    return true;
 }
 
 /* A cold selective flat query need not retain an index of every term in
@@ -1545,9 +1504,10 @@ static bool native_pattern_is_flat_linear(Atom *pattern) {
  * Occurrences keep their source order, including repeated immutable ids. */
 static bool native_cold_flat_candidates(
     Space *space, Atom *pattern, CettaIndex **out, CettaIndex *count) {
+    CettaMamColumnLinks links = {0};
     if (!space || !pattern || !out || !count || !space->native.universe ||
         space->overlay_base || atom_structural_may_have_list_carrier(pattern) ||
-        !native_pattern_is_flat_linear(pattern))
+        !native_flat_columns(pattern, &links))
         return false;
     bool rigid = false;
     for (CettaExprIndex column = 0u; column < pattern->expr.len; column++) {
@@ -1597,8 +1557,15 @@ static bool native_cold_flat_candidates(
             candidate = true;
             for (CettaExprIndex column = 0u; column < pattern->expr.len; column++) {
                 Atom *item = pattern->expr.elems[column];
-                if (item->kind == ATOM_VAR)
+                if (item->kind == ATOM_VAR) {
+                    if (!open && links.width && links.prior[column] &&
+                        space_symbol_columns(universe, header, links.prior[column] - 1u,
+                                             column) == SPACE_COLUMNS_APART) {
+                        candidate = false;
+                        break;
+                    }
                     continue;
+                }
                 AtomId child = tu_child_from_header(universe, header, column);
                 if (open && child != CETTA_ATOM_ID_NONE) {
                     const CettaTermHdr *part = tu_hdr(universe, child);
@@ -1738,10 +1705,10 @@ static bool native_count_flat_expression_coordinates(
 }
 
 /*
- * For a flat linear query and a ground stored expression, matching reduces
- * to positional equality at every non-variable column.  Variables are
- * independent wildcards, so the exact bag count can be obtained from stored
- * AtomIds without allocating bindings, fresh variables, or decoded atoms.
+ * For a flat query and a ground stored expression, matching reduces to
+ * positional equality at the rigid columns and every linked pair of
+ * symbols. Only linear variables may be ignored entirely. The exact bag
+ * count needs no fresh variables or bindings for these records.
  *
  * The uncommon variable-bearing and fallback-encoded candidates still use
  * the ordinary matcher individually.  Thus stored-side correlations and
@@ -1758,8 +1725,8 @@ static bool native_count_suffix_candidates(
         space_path_index_candidates(space, pattern, candidates, count);
 }
 
-static bool native_count_flat_linear(
-    Space *s, Arena *scratch, Atom *pattern,
+static bool native_count_flat_columns(
+    Space *s, Arena *scratch, Atom *pattern, const CettaMamColumnLinks *links,
     uint64_t *count, CettaIndex *examined) {
     if (count)
         *count = 0u;
@@ -1770,14 +1737,14 @@ static bool native_count_flat_linear(
         (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
          s->match_backend.kind !=
              SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) ||
-        !s->native.universe ||
-        !native_pattern_is_flat_linear(pattern)) {
+        !s->native.universe || pattern->kind != ATOM_EXPR || !pattern->expr.len) {
         return false;
     }
+    if (links->width && atom_structural_may_have_list_carrier(pattern)) return false;
     uint64_t earlier = 0, visited = 0;
     if (s->overlay_base) {
         if (atom_structural_may_have_list_carrier(pattern) ||
-            !space_source_count(s, pattern->expr.elems, pattern->expr.len, &earlier, &visited))
+            !space_source_count(s, pattern->expr.elems, pattern->expr.len, links, &earlier, &visited))
             return false;
         if (!s->native.len) {
             *count = earlier;
@@ -1825,7 +1792,7 @@ static bool native_count_flat_linear(
             state, pattern, count, examined)) {
         return true;
     }
-    if (!selected && indexed && native_count_flat_expression_coordinates(
+    if (!links->width && !selected && indexed && native_count_flat_expression_coordinates(
             state, pattern->expr.elems, pattern->expr.len, count, examined))
         return true;
     if (!selected)
@@ -1867,6 +1834,12 @@ static bool native_count_flat_linear(
         }
         const CettaTermHdr *header =
             tu_hdr(s->native.universe, candidate_id);
+        /* A stored unknown can relate several columns. Its constraints
+         * are not part of the link table of the query. */
+        if (links->width && (!header || tu_has_vars(s->native.universe, candidate_id))) {
+            supported = false;
+            break;
+        }
         if (!header) {
             CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
             Atom *candidate =
@@ -1926,8 +1899,20 @@ static bool native_count_flat_linear(
         for (CettaExprIndex index = 0u;
              index < pattern->expr.len; index++) {
             Atom *item = pattern->expr.elems[index];
-            if (item->kind == ATOM_VAR)
+            if (item->kind == ATOM_VAR) {
+                if (!links->width || !links->prior[index]) continue;
+                SpaceColumnResult answer = space_symbol_columns(
+                    s->native.universe, header, links->prior[index] - 1u, index);
+                if (answer == SPACE_COLUMNS_OPEN) {
+                    supported = false;
+                    break;
+                }
+                if (answer == SPACE_COLUMNS_APART) {
+                    matches_candidate = false;
+                    break;
+                }
                 continue;
+            }
             AtomId child = tu_child(
                 s->native.universe, candidate_id, index);
             if (child == CETTA_ATOM_ID_NONE ||
@@ -1937,6 +1922,7 @@ static bool native_count_flat_linear(
                 break;
             }
         }
+        if (!supported) break;
         if (matches_candidate) {
             if (matches == UINT64_MAX) {
                 supported = false;
@@ -1954,16 +1940,11 @@ static bool native_count_flat_linear(
     return true;
 }
 
-/* Prepare only the immediate coordinates required by the native flat-count
- * consumer.  This is a bounded projection of a term view, not a second term:
- * rigid coordinates remain borrowed and distinct open variables remain
- * wildcards.  Nested open structure declines to materialization. */
-static bool native_prepare_flat_linear_view(
-    const CettaGsltTermViewV1 *view,
-    CettaGsltTermViewOpenBindingObservationV1 open_bindings,
-    Atom **columns, CettaExprLen column_count) {
-    return cetta_gslt_term_view_project_expression_coordinates_v1(
-        view, open_bindings, columns, column_count);
+static bool native_count_flat_linear(
+    Space *s, Arena *scratch, Atom *pattern, uint64_t *count, CettaIndex *examined) {
+    CettaMamColumnLinks links = {0};
+    if (!native_flat_columns(pattern, &links)) return false;
+    return native_count_flat_columns(s, scratch, pattern, &links, count, examined);
 }
 
 typedef enum {
@@ -2102,18 +2083,23 @@ static bool native_count_flat_linear_view(
     if (!native_flat_view_workspace_init(&workspace, column_count))
         return false;
     Atom **columns = workspace.columns;
-    if (!native_prepare_flat_linear_view(
-            view, open_bindings, columns, column_count)) {
-        return false;
-    }
+    CettaMamColumnLinks links;
+    if (!cetta_gslt_term_view_resolve_columns_v1(
+            view, open_bindings, columns, column_count, &links)) return false;
+    /* A binding may supply a large expression even for a flat source
+     * pattern. Apply the same bound as for the materialized coordinates. */
+    for (CettaExprIndex i = 0; i < column_count; ++i)
+        if (columns[i]->kind == ATOM_EXPR && !stree_query_within_expansion_budget(columns[i]))
+            return false;
+    if (s->overlay_base && !s->native.len)
+        return space_source_count(s, columns, column_count, &links, count, examined);
 
-    if (s->overlay_base) {
-        /* A sealed prefix reads only the resolved coordinates. A native
-         * tail reuses the ordinary flat matcher for its unsealed values. */
-        if (!s->native.len)
-            return space_source_count(s, columns, column_count, count, examined);
-        Atom *resolved = atom_expr(scratch, columns, column_count);
-        return native_count_flat_linear(s, scratch, resolved, count, examined);
+    if (s->overlay_base || links.width) {
+        /* Only the immediate row is new. Its children remain borrowed
+         * for this call and no derived pattern escapes it. */
+        AtomExprBorrowedView resolved;
+        if (!atom_expr_borrowed_view_init(&resolved, columns, column_count)) return false;
+        return native_count_flat_columns(s, scratch, &resolved.root, &links, count, examined);
     }
 
     SpaceMatchNativeState *state = &s->match_backend.native;
@@ -2441,13 +2427,16 @@ static bool native_count_conjunction(
     if (out_count)
         *out_count = 0u;
     if (!s || !scratch || !patterns || !out_count ||
-        s->overlay_base || npatterns == 0u ||
+        npatterns == 0u ||
         (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
          s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) ||
         !s->native.universe) {
         return false;
     }
 
+    if (s->overlay_base)
+        return space_reads_source(s) && space_native_relational_count(
+            s, scratch, patterns, (size_t)npatterns, seed, out_count);
     if (npatterns >= 3u && space_native_relational_count(
             s, scratch, patterns, (size_t)npatterns, seed, out_count))
         return true;
@@ -2613,18 +2602,6 @@ typedef struct {
 } ImportedBridgeVarMap;
 
 typedef struct {
-    uint8_t index;
-    VarId var_id;
-    SymbolId spelling;
-} ImportedBridgeExprVarSlot;
-
-typedef struct {
-    ImportedBridgeExprVarSlot *items;
-    uint32_t len;
-    uint32_t cap;
-} ImportedBridgeExprVarMap;
-
-typedef struct {
     uint16_t slot;
     uint8_t kind;
     uint8_t source_env;
@@ -2728,8 +2705,6 @@ static Atom *imported_bridge_alpha_canonicalize_query(
 static bool imported_bridge_query_var_slots_contextual_ok(
     const ImportedBridgeVarMap *map,
     bool set_error);
-static void imported_bridge_expr_varmap_init(ImportedBridgeExprVarMap *map);
-static void imported_bridge_expr_varmap_free(ImportedBridgeExprVarMap *map);
 static bool imported_bridge_read_u32(const uint8_t *packet, size_t len, size_t *off,
                                      uint32_t *out);
 static bool imported_bridge_read_u16(const uint8_t *packet, size_t len, size_t *off,
@@ -3351,59 +3326,6 @@ static Atom *imported_bridge_parse_rational_token_atom(Arena *a,
     if (!a || !tok)
         return NULL;
     return atom_rational(a, tok);
-}
-
-static ImportedBridgeExprVarSlot *imported_bridge_expr_varmap_get_or_add(
-    ImportedBridgeExprVarMap *vars,
-    uint8_t index) {
-    if (!vars)
-        return NULL;
-    for (uint32_t i = 0; i < vars->len; i++) {
-        if (vars->items[i].index == index)
-            return &vars->items[i];
-    }
-    if (vars->len >= vars->cap) {
-        vars->cap = vars->cap ? vars->cap * 2u : 8u;
-        vars->items = cetta_realloc(
-            vars->items, sizeof(ImportedBridgeExprVarSlot) * vars->cap);
-    }
-    char name[32];
-    snprintf(name, sizeof(name), "$__mork_p%u", (unsigned)index);
-    vars->items[vars->len] = (ImportedBridgeExprVarSlot){
-        .index = index,
-        /* Bridge variable numbers are local to one decoded expression. */
-        .var_id = fresh_var_id(),
-        .spelling = symbol_intern_cstr(g_symbols, name),
-    };
-    return &vars->items[vars->len++];
-}
-
-static Atom *imported_bridge_own_variable(void *context, Arena *a, uint32_t index) {
-    ImportedBridgeExprVarSlot *slot =
-        imported_bridge_expr_varmap_get_or_add(context, (uint8_t)index);
-    return slot ? atom_var_with_spelling(a, slot->spelling, slot->var_id) : NULL;
-}
-
-static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id(
-    TermUniverse *universe,
-    Arena *scratch,
-    const uint8_t *expr,
-    size_t expr_len,
-    AtomId *out_id) {
-    if (!universe || !scratch || !expr || !out_id || expr_len == 0)
-        return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-
-    ImportedBridgeExprVarMap vars;
-    imported_bridge_expr_varmap_init(&vars);
-    Atom *atom = imported_bridge_read_value(scratch, expr, expr_len,
-                                            imported_bridge_own_variable, &vars);
-    imported_bridge_expr_varmap_free(&vars);
-    if (!atom)
-        return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
-    *out_id = term_universe_store_atom_id(universe, NULL, atom);
-    return *out_id != CETTA_ATOM_ID_NONE
-        ? IMPORTED_BRIDGE_EXPR_DECODE_OK
-        : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
 }
 
 static void imported_opening_contexts_free(ImportedOpeningContext *contexts,
@@ -6508,20 +6430,7 @@ static void imported_bridge_varmap_init(ImportedBridgeVarMap *map) {
     map->cap = 0;
 }
 
-static void imported_bridge_expr_varmap_init(ImportedBridgeExprVarMap *map) {
-    map->items = NULL;
-    map->len = 0;
-    map->cap = 0;
-}
-
 static void imported_bridge_varmap_free(ImportedBridgeVarMap *map) {
-    free(map->items);
-    map->items = NULL;
-    map->len = 0;
-    map->cap = 0;
-}
-
-static void imported_bridge_expr_varmap_free(ImportedBridgeExprVarMap *map) {
     free(map->items);
     map->items = NULL;
     map->len = 0;
@@ -6766,78 +6675,126 @@ static Atom *imported_bridge_parse_token_bytes(Arena *a,
     return atom_symbol_id(a, symbol_intern_cstr(g_symbols, canonical));
 }
 
-/* An expression with parts that are still to come. */
+/* One prefix traversal for contextual answers and stored expressions.
+ * A contextual variable can refer to an outer opening. A stored record
+ * instead introduces its own slots, in order, and builds parents from
+ * already interned children. Only indices survive table growth. */
 typedef struct {
-    Atom **parts;
+    void *parts;
     uint32_t next, count;
 } ImportedBridgeOpenExpr;
 
-/* The bridge writes a value in the order in which a term is written: a tag for
- * each item, the length of a symbol, the number of an expression's parts. A
- * term may be of any depth. NULL if the bytes are no value. */
-static Atom *imported_bridge_read_value(Arena *a, const uint8_t *expr, size_t len,
-                                        ImportedBridgeVariable variable,
-                                        void *context) {
+typedef union {
+    Atom *atom;
+    AtomId id;
+} ImportedBridgeValue;
+
+static bool imported_bridge_build(Arena *a, const uint8_t *expr, size_t len,
+                                  ImportedBridgeVariable variable, void *context,
+                                  TermUniverse *store, ImportedBridgeValue *out) {
     ImportedBridgeOpenExpr few[16], *open = few;
     size_t depth = 0u, room = sizeof(few) / sizeof(*few), off = 0u;
     uint32_t introduced = 0u;
-    Atom *value = NULL;
+    AtomId local[64];
+    ImportedBridgeValue value;
+    bool ok = false;
     while (off < len) {
         uint32_t n = 0u;
         uint8_t index = 0u;
-        value = NULL;
         switch (expr[off++]) {
         case IMPORTED_MORK_WIDE_TAG_NEWVAR:
-            value = variable(context, a, introduced++);
-            break;
-        case IMPORTED_MORK_WIDE_TAG_VARREF:
-            if (imported_bridge_read_u8(expr, len, &off, &index))
-                value = variable(context, a, index);
-            break;
-        case IMPORTED_MORK_WIDE_TAG_SYMBOL:
-            if (imported_bridge_read_u32(expr, len, &off, &n) && n && n <= len - off) {
-                value = imported_bridge_parse_token_bytes(a, expr + off, n);
-                off += n;
+            if (store) {
+                if (introduced >= sizeof(local) / sizeof(*local)) goto done;
+                char name[32];
+                snprintf(name, sizeof(name), "$__mork_p%u", (unsigned)introduced);
+                SymbolId spelling = symbol_try_intern_cstr(g_symbols, name);
+                if (spelling == SYMBOL_ID_NONE) goto done;
+                value.id = tu_intern_var(store, spelling, fresh_var_id());
+                local[introduced++] = value.id;
+            } else {
+                value.atom = variable(context, a, introduced++);
             }
             break;
-        case IMPORTED_MORK_WIDE_TAG_ARITY:
-            /* Each part takes a byte at least. */
-            if (!imported_bridge_read_u32(expr, len, &off, &n) || n > len - off)
-                break;
+        case IMPORTED_MORK_WIDE_TAG_VARREF:
+            if (!imported_bridge_read_u8(expr, len, &off, &index)) goto done;
+            if (store) {
+                if (index >= introduced) goto done;
+                value.id = local[index];
+            } else {
+                value.atom = variable(context, a, index);
+            }
+            break;
+        case IMPORTED_MORK_WIDE_TAG_SYMBOL: {
+            if (!imported_bridge_read_u32(expr, len, &off, &n) || !n || n > len - off) goto done;
+            Atom *atom = imported_bridge_parse_token_bytes(a, expr + off, n);
+            if (!atom) goto done;
+            off += n;
+            if (store) value.id = tu_intern_leaf(store, atom);
+            else value.atom = atom;
+            break;
+        }
+        case IMPORTED_MORK_WIDE_TAG_ARITY: {
+            size_t width = store ? sizeof(AtomId) : sizeof(Atom *);
+            if (!imported_bridge_read_u32(expr, len, &off, &n) || n > len - off ||
+                !cetta_expr_len_mul_fits_size(n, width)) goto done;
             if (!n) {
-                value = atom_expr(a, NULL, 0u);
+                if (store) value.id = tu_expr_from_ids(store, NULL, 0);
+                else value.atom = atom_expr(a, NULL, 0u);
                 break;
             }
             if (depth == room) {
-                ImportedBridgeOpenExpr *more =
-                    cetta_malloc(2u * room * sizeof(*more));
+                if (room > SIZE_MAX / 2u / sizeof(*open)) goto done;
+                ImportedBridgeOpenExpr *more = cetta_malloc(2u * room * sizeof(*more));
+                if (!more) goto done;
                 memcpy(more, open, depth * sizeof(*more));
-                if (open != few)
-                    free(open);
+                if (open != few) free(open);
                 open = more;
                 room *= 2u;
             }
-            open[depth++] = (ImportedBridgeOpenExpr){
-                arena_alloc(a, sizeof(Atom *) * n), 0u, n};
+            open[depth++] = (ImportedBridgeOpenExpr){arena_alloc(a, width * n), 0u, n};
             continue;
-        default:
-            break;
         }
-        /* An expression that has all its parts is a part itself. */
-        while (value && depth) {
+        default:
+            goto done;
+        }
+        /* An expression with all its parts becomes one part of its parent. */
+        for (;;) {
+            if (store ? value.id == CETTA_ATOM_ID_NONE : value.atom == NULL) goto done;
+            if (!depth) {
+                if (off == len) { *out = value; ok = true; }
+                goto done;
+            }
             ImportedBridgeOpenExpr *in = &open[depth - 1u];
-            in->parts[in->next++] = value;
-            if (in->next < in->count)
-                break;
-            value = atom_expr(a, in->parts, in->count);
+            if (store) ((AtomId *)in->parts)[in->next++] = value.id;
+            else ((Atom **)in->parts)[in->next++] = value.atom;
+            if (in->next < in->count) break;
+            if (store) value.id = tu_expr_from_ids(store, in->parts, in->count);
+            else value.atom = atom_expr(a, in->parts, in->count);
             --depth;
         }
-        if (!value || !depth)
-            break;
     }
-    if (open != few)
-        free(open);
-    return depth || off != len ? NULL : value;
+done:
+    if (open != few) free(open);
+    return ok;
+}
+
+static Atom *imported_bridge_read_value(Arena *a, const uint8_t *expr, size_t len,
+                                        ImportedBridgeVariable variable, void *context) {
+    ImportedBridgeValue value;
+    return imported_bridge_build(a, expr, len, variable, context, NULL, &value) ? value.atom : NULL;
+}
+
+static ImportedBridgeExprDecodeResult imported_bridge_packet_expr_to_atom_id(
+    TermUniverse *universe, Arena *scratch, const uint8_t *expr,
+    size_t expr_len, AtomId *out_id) {
+    if (!universe || !scratch || !expr || !out_id || !expr_len)
+        return IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
+    ImportedBridgeValue value;
+    term_universe_collection_inhibit_enter(universe);
+    bool ok = imported_bridge_build(scratch, expr, expr_len, NULL, NULL, universe, &value);
+    term_universe_collection_inhibit_leave(universe);
+    *out_id = ok ? value.id : CETTA_ATOM_ID_NONE;
+    return ok ? IMPORTED_BRIDGE_EXPR_DECODE_OK : IMPORTED_BRIDGE_EXPR_DECODE_ERROR;
 }
 
 static void imported_bridge_value_varmap_init(ImportedBridgeValueVarMap *map) {

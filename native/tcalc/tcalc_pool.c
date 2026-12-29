@@ -14,6 +14,90 @@ size_t tc_terms_size(const TcTerms *t) {
 }
 uint64_t tc_terms_collections(const TcTerms *t) { return t->collections; }
 
+static CettaMamRowKey spelling_owner(const void *store, uint32_t number) {
+    return (CettaMamRowKey){0, ((const TcTerm *)store)[number-1], 0};
+}
+
+/* The linked list holds the most recent label first. Build the matching
+ * queues of positions in reverse consumption order. A position is first a
+ * link to the next position of its key, then an offset in the label list.
+ * Missing entries use offset zero, distinct from a stored spelling of zero. */
+static bool spelling_positions(const TcSpellingView *v, CettaMamRowIndex *pending) {
+    CettaMamRowView rows = {v->atoms, spelling_owner};
+    for (size_t j = 0; j < v->count; ++j) {
+        size_t i = v->order == TC_SPELL_SOURCE ? j : v->count - 1 - j;
+        uint32_t id = (uint32_t)i + 1;
+        CettaMamRowKey key = spelling_owner(v->atoms, id);
+        uint32_t *head = cetta_mam_row_slot(pending, rows, key);
+        v->positions[i] = head ? *head : 0;
+        if (head) {
+            /* The run convention starts over on a separated repetition.
+             * Such a view needs independent walks of the same label list. */
+            if (v->order == TC_SPELL_RUNS && *head != id+1) return false;
+            *head = id;
+        } else if (!cetta_mam_row_insert(pending, rows, key, id, NULL)) return false;
+    }
+    const uint32_t *labels = v->terms->labels;
+    for (uint32_t p = v->list; p && pending->used; p = labels[p]) {
+        CettaMamRowKey key = {0, labels[p+1], 0};
+        uint32_t *head = cetta_mam_row_slot(pending, rows, key);
+        if (!head) continue;
+        uint32_t id = *head, next = v->positions[id-1];
+        if (next) *head = next;
+        else if (!cetta_mam_row_move(pending, key, id, 0)) return false;
+        v->positions[id-1] = p;
+    }
+    for (size_t b = 0; pending->used && b < pending->count; ++b) {
+        const CettaMamBucket10 *bucket = &pending->buckets[b];
+        for (uint8_t k = 0; k < bucket->count; ++k) {
+            uint32_t id = bucket->slot[k];
+            while (id) {
+                uint32_t next = v->positions[id-1];
+                v->positions[id-1] = 0;
+                id = next;
+            }
+        }
+    }
+    return true;
+}
+
+TcSpellingView tc_spelling_view(const TcTerms *terms, TcSpelling list, const TcTerm *atoms,
+                                size_t count, TcSpellingOrder order) {
+    TcSpellingView v = {terms, atoms, count, list, order, NULL};
+    if (!list || count < 32 || count > UINT32_MAX || count > SIZE_MAX / sizeof(*v.positions)) return v;
+    v.positions = malloc(count * sizeof(*v.positions));
+    if (!v.positions) return v;
+    CettaMamRowIndex pending = {0};
+    if (!spelling_positions(&v, &pending)) {
+        free(v.positions);
+        v.positions = NULL;
+    }
+    cetta_mam_row_release(&pending);
+    return v;
+}
+
+TcSpelling tc_spelling_at(const TcSpellingView *v, size_t i) {
+    TcTerm atom = v->atoms[i];
+    TcSpelling fallback = tc_spelling(v->terms, atom);
+    if (!v->list || (v->order == TC_SPELL_SOURCE && !tc_has_binding(v->terms, atom))) return fallback;
+    if (v->positions) {
+        uint32_t p = v->positions[i];
+        return p ? v->terms->labels[p+2] : fallback;
+    }
+    uint32_t copy = 0;
+    if (v->order == TC_SPELL_SOURCE) {
+        for (size_t j = i+1; j < v->count; ++j) copy += v->atoms[j] == atom;
+    } else {
+        for (size_t j = i; j && v->atoms[j-1] == atom; --j) ++copy;
+    }
+    return tc_spell_get(v->terms, v->list, atom, copy, fallback);
+}
+
+void tc_spelling_close(TcSpellingView *v) {
+    free(v->positions);
+    *v = (TcSpellingView){0};
+}
+
 /* The ids of both expression vertices and spelling vertices are local
  * to a pool. Copy each graph in postorder. Two occurrences of the same
  * expression can have different spelling vertices. Neither traversal

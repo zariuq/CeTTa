@@ -60,7 +60,9 @@ typedef struct {
   size_t share, passed;        /* one of the sample stands for so much of it, and so much has passed since the last one */
 } call_end;
 
-/* In bytes, with the place of each question in `known`, which is about half empty. */
+/* Keep the logical collection charge of two triple slots per question
+ * independent of the physical index. Changing it can change which
+ * search runs out of its allowance first. */
 static size_t size_with(size_t terms, const answer_stack *s) {
   return terms + s->nquestions * (sizeof(stack_question) + 2 * sizeof(TcTripleEntry)) +
          s->nanswers * sizeof(stack_answer) + s->live_masks * sizeof(stack_mask_slot);
@@ -246,7 +248,7 @@ static void close_gaps(call_end *e) {
       e->number[i] = (uint32_t)s->nquestions | (e->number[i] & WITH_ANSWERS);
     } else release_question_mask(s, &q);
     /* a question that a try has given back can have been asked again: then that one stands there */
-    tc_triple_replace(&r->known, judgment, q.input, q.context, before, now);
+    cetta_mam_row_move(&r->known, (CettaMamRowKey){judgment, q.input, q.context}, before, now);
   }
   for (size_t i = older; i < answers; ++i)
     tc_triple_replace(&r->outputs, s->answers[i].question | BY_STACK, s->answers[i].output, ANYTHING, (uint32_t)i + 1, 0);

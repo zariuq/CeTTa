@@ -11,7 +11,8 @@
  * axioms and opaque constants can be passed around but forcing one gets
  * stuck. There is no decision here about general definitional equality.
  */
-#include "lean_arithmetic.h"
+#include "lean_operations.h"
+#include "native/mam/cetta_mam_place_env.h"
 #include <string.h>
 
 typedef struct Cell Cell;
@@ -66,8 +67,16 @@ typedef struct {
     };
 } Head;
 
+typedef struct {
+    CettaMamPlaceEnv seen;
+    CettaMamPlaceScope tip;
+    Cell *owner;
+    bool busy;
+} PositionIndex;
+
 enum { HEAD_SLOTS = 2048 };
 typedef struct {
+    PositionIndex index;
     Head heads[HEAD_SLOTS];
     Reach reach[HEAD_SLOTS];
 } ObservationCache;
@@ -91,7 +100,17 @@ typedef struct LeanEvaluation {
     bool naturals;
     bool equality;
     uint64_t reductions;
+    LeanTerm requested;
+    bool closed, observing;
 } Observation;
+
+LeanTerm lean_take_observation_request(LeanKernel *k) {
+    Observation *o = k->evaluation;
+    if (!o || o->observing) return 0;
+    LeanTerm term = o->requested;
+    o->requested = 0;
+    return term;
+}
 
 static Cell *keep(Cell *v) {
     if (v) ++v->refs;
@@ -576,17 +595,110 @@ static LeanTerm at_position(LeanKernel *k, LeanTerm root, LeanTerm ctor, uint32_
     return second(k, first(k, node));
 }
 
-/* Each tail step instantiates the successor equation. At zero the head
- * equation selects a field. Other shapes use the original definition. */
-static Cell *lookup(Observation *o, const LeanDecl *d, Cell *args) {
-    Cell *root = get(args, d->lookup.arity-2);
-    if (!root || root->kind != DELAYED || !cons_cell(o->k, root->term, d->lookup.constructor)) return NULL;
-    Cell *index = compact(o, force(o, get(args, d->lookup.arity-1)));
+/* Use exactly the same closed parameter code even when the evaluator
+ * has shared one suspension. Its computational demand can omit type
+ * dependencies. READY keeps the original delayed code. */
+static bool position_parameter(Observation *o, Cell *a, Cell *b) {
+    if (!a || !b) return false;
+    if ((a->kind != DELAYED && a->kind != READY) ||
+        (b->kind != DELAYED && b->kind != READY)) return false;
+    return a->term && a->term == b->term && lean_is_closed(o->k, a->term);
+}
+
+static bool position_head(Observation *o, LeanTerm ctor, Cell *param, Cell *v) {
+    return v && v->kind == HEAD && v->term == ctor && length(v->arg) == 3 &&
+           position_parameter(o, param, v->arg->arg);
+}
+
+/* Machines.Places.ConstructorPrefix and ConstructorLookup.cached_with_last
+ * use only successful constructor observations. An unknown tail leaves
+ * the complete application to its original equation.
+ *
+ * A forced constructor holds its argument spine, including already forced
+ * tail suspensions. A single retained root therefore pins the complete
+ * discovered chain of immutable argument spines. No captured argument
+ * from another chain can be used after that root has been released. */
+static Cell *position_value(Observation *o, Cell *root, Cell *param, uint32_t n) {
+    PositionIndex *p = o->cache && !o->cache->index.busy ? &o->cache->index : NULL;
+    Cell *args = root->arg;
+    uint32_t i = 0;
+    if (p) {
+        p->busy = true;
+        if (p->owner != root) {
+            cetta_mam_place_env_reset(&p->seen);
+            p->tip = 0;
+            release(o, p->owner);
+            p->owner = keep(root);
+        } else if (p->seen.used) {
+            uint32_t last = p->seen.used - 1;
+            uint32_t j = last < n ? last : n;
+            CettaMamPlace slot;
+            if (cetta_mam_place_index(&p->seen, p->tip, last-j, &slot) == CETTA_MAM_PLACE_BOUND &&
+                slot.syntax == root->term) {
+                i = j;
+                args = (Cell *)(uintptr_t)slot.context;
+            }
+        }
+    }
+    while (args) {
+        /* Index growth is optional. The ordinary tail walk uses only
+         * the charged constructors, also beyond the retained prefix. */
+        if (p && i == p->seen.used && i < PLACES)
+            (void)cetta_mam_place_extend(&p->seen, p->tip, 0,
+                                          (CettaMamPlace){root->term, (uintptr_t)args}, &p->tip);
+        if (i == n || !lean_tick(o->k)) break;
+        Cell *next = force(o, get(args, 2));
+        args = position_head(o, root->term, param, next) ? next->arg : NULL;
+        release(o, next);
+        ++i;
+    }
+    if (p) p->busy = false;
+    return args && i == n ? force(o, get(args, 1)) : NULL;
+}
+
+static bool position_number(Observation *o, Cell *slot, uint32_t *out) {
+    Cell *index = compact(o, force(o, slot));
     int64_t n = 0;
     bool known = index && index->kind == NUMBER && cetta_big_fits_i64(&index->number, &n);
     release(o, index);
-    if (!known || n < 0 || n >= UINT32_MAX || root->kind != DELAYED) return NULL;
-    LeanTerm item = at_position(o->k, root->term, d->lookup.constructor, (uint32_t)n);
+    if (!known || n < 0 || n >= UINT32_MAX) return false;
+    *out = (uint32_t)n;
+    return true;
+}
+
+/* The sequence domain is F.{us} A in the original telescope. Read
+ * the actual argument at A's position without demanding it, and
+ * instantiate the constructor at the very same universe arguments. */
+static Cell *lookup_default(Observation *o, const LeanDecl *d, LeanTerm levels, LeanTerm seq,
+                            Cell *args) {
+    if (!o->closed) return NULL;
+    LeanKernel *k = o->k;
+    uint32_t prefix = d->lookup.arity - 3;
+    /* The first demand belongs to the definition. Borrow only a head
+     * already exposed and still owned by the argument spine. */
+    Cell *root = get(args, prefix);
+    if (root && root->kind == READY) root = root->arg;
+    if (!root || root->kind != HEAD) return NULL;
+    uint32_t slot = index_of(k, first(k, second(k, seq)));
+    if (slot >= prefix) return NULL;
+    Cell *param = get(args, prefix - 1 - slot);
+    LeanTerm base = constant(k, d->lookup.constructor, second(k, first(k, seq)));
+    LeanTerm ctor = base ? lean_instantiate(k, base, d->params, levels) : 0;
+    if (!ctor) return NULL;
+    if (!position_head(o, ctor, param, root)) return NULL;
+    uint32_t n;
+    return position_number(o, get(args, prefix+1), &n) ? position_value(o, root, param, n) : NULL;
+}
+
+/* Each tail step instantiates the successor equation. At zero the head
+ * equation selects a field. Other shapes use the original definition. */
+static Cell *lookup(Observation *o, const LeanDecl *d, LeanTerm levels, Cell *args) {
+    if (d->lookup.sequence) return lookup_default(o, d, levels, d->lookup.sequence, args);
+    Cell *root = get(args, d->lookup.arity-2);
+    if (!root || root->kind != DELAYED || !cons_cell(o->k, root->term, d->lookup.constructor)) return NULL;
+    uint32_t n;
+    if (!position_number(o, get(args, d->lookup.arity-1), &n) || root->kind != DELAYED) return NULL;
+    LeanTerm item = at_position(o->k, root->term, d->lookup.constructor, n);
     if (!item) return NULL;
     Cell *v = delay(o, item, root->arg);
     Cell *result = force(o, v);
@@ -738,6 +850,8 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
         }
         case L_STRING: case L_BYTES:
             if (args) goto done;
+            if (h.tag == L_STRING && k->version->has_byte_arrays && !o->requested)
+                o->requested = code;
             code = lean_natural_reduce(k, code, true);
             continue;
         case L_NAT:
@@ -774,7 +888,7 @@ static Cell *evaluate(Observation *o, LeanTerm code, Cell *scope, Cell *args) {
                     goto done;
                 }
                 if (d->lookup.constructor && n == d->lookup.arity) {
-                    v = lookup(o, d, args);
+                    v = lookup(o, d, second(k, code), args);
                     if (v) goto done;
                 }
                 /* A constant whose body is a lambda takes its arguments
@@ -884,6 +998,10 @@ void lean_end_evaluation(LeanKernel *k) {
     Observation *o = k->evaluation;
     if (!o) return;
     k->evaluation = NULL;
+    if (o->cache) {
+        cetta_mam_place_env_free(&o->cache->index.seen);
+        release(o, o->cache->index.owner);
+    }
     forget_demands(o);
     free(o->cache);
     release(o, o->neutral);
@@ -982,7 +1100,9 @@ done:
  * compare it in place instead of encoding another copy. */
 static LeanTerm observe(LeanKernel *k, LeanTerm ctx, LeanTerm expr, bool numeric, LeanTerm literal) {
     Observation *o = evaluation(k);
-    if (!o) return 0;
+    if (!o || o->observing) return 0;
+    o->observing = true;
+    o->requested = 0;
     Cell *scope = NULL;
     /* Install local definitions in dependency order. A bound variable
      * has no value and may occur only in an undemanded position. */
@@ -1001,6 +1121,7 @@ static LeanTerm observe(LeanKernel *k, LeanTerm ctx, LeanTerm expr, bool numeric
         scope = tail;
     }
     release(o, scope);
+    o->closed = ctx == k->nil && !k->checking_equations && lean_is_closed(k, expr);
     Cell *v = evaluate(o, expr, ordered, NULL);
     if (numeric) v = compact(o, v);
     LeanTerm answer = 0;
@@ -1015,6 +1136,8 @@ static LeanTerm observe(LeanKernel *k, LeanTerm ctx, LeanTerm expr, bool numeric
     } else if (v && !numeric && v->kind == HEAD && !v->arg &&
                (v->term == mono(k, k->yes) || v->term == mono(k, k->no))) answer = v->term;
     release(o, v);
+    o->observing = o->closed = false;
+    if (answer) o->requested = 0;
     if (!k->status) return answer;
     /* The values under computation when the search stopped stay unknown. */
     lean_end_evaluation(k);
@@ -1024,6 +1147,7 @@ static LeanTerm observe(LeanKernel *k, LeanTerm ctx, LeanTerm expr, bool numeric
 bool lean_observe(LeanKernel *k, LeanTerm ctx, LeanTerm expr, LeanTerm expected) {
     bool literal = tag(k, expected) == L_NAT;
     k->observed = 0;
+    lean_take_observation_request(k);
     if (!expected || (!literal && expected != mono(k, k->yes) && expected != mono(k, k->no)))
         return false;
     k->observed = observe(k, ctx, expr, literal, literal ? expected : 0);

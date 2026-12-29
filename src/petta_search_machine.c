@@ -2240,16 +2240,31 @@ static bool petta_plan_open_template_admitted(
  * live environment even above the dense 256-variable C0 template cap or at
  * top level, avoiding O(N^2) eager substitution across nested tails. */
 static bool petta_plan_root_view_safe(
-    const PettaGoal *goal, const PettaPlanNode *plan) {
+    const PettaMachineImpl *machine, const PettaGoal *goal,
+    const PettaPlanNode *plan) {
     if (petta_plan_open_template_admitted(plan))
         return true;
     if (!goal || goal->kind != PETTA_GOAL_SOLVE || !plan ||
-        plan->role != PETTA_PLAN_STATIC_CALL ||
+        (plan->role != PETTA_PLAN_STATIC_CALL &&
+         !(plan->role == PETTA_PLAN_DATA && plan->contains_call)) ||
         !goal->first || goal->first->kind != ATOM_EXPR ||
         goal->first->expr.len == 0u)
         return false;
     CettaControlOperationPlan ctrl = petta_plan_computation(plan).control;
     CettaExprLen len = goal->first->expr.len;
+    if (plan->role == PETTA_PLAN_DATA) {
+        if (ctrl.operation != CETTA_CONTROL_CONSTRUCT ||
+            goal->first->expr.elems[0]->kind != ATOM_SYMBOL)
+            return false;
+        SymbolId head_id = goal->first->expr.elems[0]->sym_id;
+        return machine && plan->child_count == len &&
+            !machine->host.prepare_resolved_call &&
+            !machine->host.eager_argument_faults &&
+            !(machine->host.classify && machine->host.classify_may_override) &&
+            !symbol_id_is_builtin(head_id) &&
+            !is_grounded_op(head_id) &&
+            petta_semantics_form(head_id) == PETTA_FORM_NONE;
+    }
     if (ctrl.operation == CETTA_CONTROL_SEQUENCE)
         return len == 4u;
     if (ctrl.operation == CETTA_CONTROL_BRANCH)
@@ -2285,7 +2300,7 @@ static bool petta_plan_root_view_safe(
     if (!cetta_control_operation_is_control_form(ctrl) &&
         goal->first->expr.elems[0]->kind == ATOM_SYMBOL) {
         SymbolId head_id = goal->first->expr.elems[0]->sym_id;
-        return head_id == g_builtin_syms.op_plus ||
+        if (head_id == g_builtin_syms.op_plus ||
             head_id == g_builtin_syms.op_minus ||
             head_id == g_builtin_syms.op_mul ||
             head_id == g_builtin_syms.op_div ||
@@ -2297,7 +2312,21 @@ static bool petta_plan_root_view_safe(
             head_id == g_builtin_syms.op_ge ||
             head_id == g_builtin_syms.op_and ||
             head_id == g_builtin_syms.op_or ||
-            head_id == g_builtin_syms.op_not;
+            head_id == g_builtin_syms.op_not)
+            return true;
+        /* Admissible user-defined static calls and constructors evaluate
+         * child goals under the live environment without rewriting their
+         * full nested subtree up front; host-prepared, eager-fault,
+         * override-classified, builtin, grounded, and special-form heads
+         * keep full upfront substitution. */
+        if (machine && plan->child_count == len &&
+            !machine->host.prepare_resolved_call &&
+            !machine->host.eager_argument_faults &&
+            !(machine->host.classify && machine->host.classify_may_override) &&
+            !symbol_id_is_builtin(head_id) &&
+            !is_grounded_op(head_id) &&
+            petta_semantics_form(head_id) == PETTA_FORM_NONE)
+            return true;
     }
     return false;
 }
@@ -17998,6 +18027,11 @@ static Atom *petta_machine_conjunction_point(PettaMachineImpl *machine,
     return space_entry_point(&machine->heap, &entry);
 }
 
+static bool petta_joint_reference(const Atom *ref) {
+    return ref && (ref->kind == ATOM_SYMBOL ||
+                   (ref->kind == ATOM_GROUNDED && ref->ground.gkind == GV_SPACE));
+}
+
 /* A terminal count reads a named bag through the same cursor as &self.
  * No template effect or later goal can intervene. Reads at a saved point
  * and callers observing work or equation choices retain the nested walk.
@@ -18010,20 +18044,12 @@ static bool petta_machine_can_count_named_conjunction(
         !machine->host.unlimited_transition_budget ||
         machine->host.externalize_equation_choices ||
         machine->host.begin_relation_call || machine->host.record_equation_use ||
-        !machine->host.resolve_space ||
-        (reference->kind != ATOM_SYMBOL && !(reference->kind == ATOM_GROUNDED &&
-                                            reference->ground.gkind == GV_SPACE)))
+        !machine->host.resolve_space || !petta_joint_reference(reference) ||
+        !cetta_native_query_fixed_join(pattern))
         return false;
-    for (CettaExprIndex i = 1u; i < pattern->expr.len; ++i)
-        if (atom_head_symbol_id(pattern->expr.elems[i]) == SYMBOL_ID_NONE)
-            return false;
     Space *space = machine->host.resolve_space(machine->host.context, machine->space,
                                                &machine->heap, reference);
-    /* A concurrent writer needs the held entry even for a pure count. */
-    if (!space || CETTA_COORDINATION_ACTIVE()) return false;
-    return !space->overlay_base && !space_has_dependencies(space) &&
-        space_plan_is_bag(space) && !space_has_proof_image(space, SYMBOL_ID_NONE) &&
-        space->match_backend.kind == SPACE_ENGINE_NATIVE;
+    return cetta_native_query_single_bag(space);
 }
 
 /* Whether LEG of a conjunction is a variable, or has one as its head, where
@@ -31842,39 +31868,77 @@ static inline bool petta_machine_existence_against(const Atom *expression) {
     return false;
 }
 
+/* Contract an existence question only when the caller cannot observe
+ * the skipped transitions. A finite source budget, tracing or a relation
+ * boundary needs the ordinary sequence, even for an indexed ground hit. */
+static bool petta_machine_can_observe_existence(const PettaMachineImpl *machine) {
+    return machine && machine->host.unlimited_transition_budget &&
+        !machine->host.externalize_equation_choices &&
+        !machine->host.begin_relation_call && !machine->host.record_equation_use &&
+        !petta_machine_trace_enabled() && petta_match_existence_fusion_enabled() &&
+        cetta_native_query_enabled();
+}
+
 static bool petta_machine_match_existence_observer_shape(
         PettaMachineImpl *machine, Atom *expression) {
-    return machine && petta_machine_existence_against(expression) &&
+    return petta_machine_existence_against(expression) &&
+        petta_machine_can_observe_existence(machine) &&
         petta_semantics_existence_view(
             expression, petta_machine_reify_head(machine), NULL);
 }
 
-/*
- * A template which is known to produce one nonempty value makes
- * `once(match ...)` an existence observer: collapse returns either that value
- * or the empty collection.  An atomic constant proves this directly.  A
- * source VALUE occurrence proves it after outer bindings are applied too;
- * this matters when an authored variable is bound to expression-shaped data,
- * because translation-time value authority prevents that data from becoming
- * a call.  Fold the observer into exact membership only when Space also
- * proves that ground matching and structural membership coincide.  Stored
- * variables, computed/error/empty templates, and backend queries requiring
- * a native projection retain the ordinary path.
- */
+/* A template that contributes one value per match can be discarded
+ * for a presence test. A source value remains data after substitution.
+ * A computation that may suppress an answer or have effects must run. */
+static bool petta_existence_template(Atom *value, const PettaPlanNode *plan) {
+    if (!value || atom_has_vars(value) || atom_is_error(value)) return false;
+    if (value->kind == ATOM_SYMBOL ||
+        (value->kind == ATOM_GROUNDED && term_universe_atom_is_stable(value)))
+        return true;
+    return plan && plan->role == PETTA_PLAN_VALUE &&
+        !(value->kind == ATOM_EXPR && !value->expr.len) && !atom_is_empty(value);
+}
+
+/* Collapse hides every local choice and substitution. A first-match
+ * case can export the first substitution even when neither arm mentions
+ * it, so it only shares the ground membership part of this operation. */
+static bool petta_machine_presence(PettaMachineImpl *machine, Atom *reference,
+                                   Atom *pattern, bool isolated, bool *found) {
+    if (!reference || !pattern) return false;
+    bool joint = isolated && !machine->host.match_atoms &&
+        petta_joint_reference(reference) &&
+        pattern->kind == ATOM_EXPR && pattern->expr.len > 0u &&
+        atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.comma);
+    if (!joint && atom_has_vars(pattern)) return false;
+    Space *target = machine->host.resolve_space
+        ? machine->host.resolve_space(machine->host.context, machine->space,
+                                      &machine->heap, reference)
+        : NULL;
+    if (!target && atom_is_symbol_id(reference, g_builtin_syms.self))
+        target = machine->space;
+    if (!target) return false;
+    if (joint) {
+        if (!cetta_native_query_present(target, &machine->heap, pattern, found))
+            return false;
+    } else {
+        bool applicable = false;
+        *found = space_match_exists_ground_exact(target, pattern, &applicable);
+        if (!applicable) return false;
+    }
+    machine->stats.match_existence_observer_folds++;
+    return true;
+}
+
 static bool petta_machine_try_match_existence_observer(
     PettaMachineImpl *machine, Atom *expression, Atom *expected,
     const PettaPlanNode *plan, bool *out_handled) {
     if (out_handled)
         *out_handled = false;
-    if (!machine || !expression || !expected || !out_handled ||
-        !petta_match_existence_fusion_enabled() ||
-        !petta_machine_match_existence_observer_shape(
-            machine, expression)) {
+    if (!expression || !expected || !out_handled ||
+        !petta_machine_can_observe_existence(machine))
         return false;
-    }
     PeTTaExistenceView view;
-    if (!cetta_native_query_enabled() ||
-        !petta_semantics_existence_view(
+    if (!petta_semantics_existence_view(
             expression, petta_machine_reify_head(machine), &view))
         return false;
     if (!petta_machine_comparison_is_operation(
@@ -31912,42 +31976,10 @@ static bool petta_machine_try_match_existence_observer(
     Atom *template = match->expr.elems[3];
     const PettaPlanNode *template_plan =
         petta_plan_child(match_plan, 3u);
-    bool atomic_constant_template =
-        template && !atom_has_vars(template) && !atom_is_error(template) &&
-        (template->kind == ATOM_SYMBOL ||
-         (template->kind == ATOM_GROUNDED &&
-          term_universe_atom_is_stable(template)));
-    bool resolved_value_template =
-        template && template_plan &&
-        template_plan->role == PETTA_PLAN_VALUE &&
-        !atom_has_vars(template) &&
-        !(template->kind == ATOM_EXPR && template->expr.len == 0u) &&
-        !atom_is_empty(template) &&
-        !atom_is_error(template);
-    if (!reference || !pattern ||
-        (!atomic_constant_template && !resolved_value_template)) {
+    bool found;
+    if (!petta_existence_template(template, template_plan) ||
+        !petta_machine_presence(machine, reference, pattern, true, &found))
         return false;
-    }
-
-    Space *target = machine->host.resolve_space
-        ? machine->host.resolve_space(
-              machine->host.context, machine->space,
-              &machine->heap, reference)
-        : NULL;
-    if (!target && reference->kind == ATOM_SYMBOL &&
-        reference->sym_id == g_builtin_syms.self) {
-        target = machine->space;
-    }
-    if (!target)
-        return false;
-
-    bool applicable = false;
-    bool found = space_match_exists_ground_exact(
-        target, pattern, &applicable);
-    if (!applicable)
-        return false;
-
-    machine->stats.match_existence_observer_folds++;
     *out_handled = true;
     return petta_machine_boolean(machine, view.negated ? found : !found,
                                  expected);
@@ -31970,12 +32002,7 @@ static bool petta_machine_try_existence_case(
     bool *handled, PettaMachineStep *failure) {
     *handled = false;
     CettaExprLen arity = expression->expr.len - 1u;
-    if (!cetta_native_query_enabled() ||
-        !petta_match_existence_fusion_enabled() ||
-        !machine->host.unlimited_transition_budget ||
-        machine->host.externalize_equation_choices ||
-        machine->host.begin_relation_call || machine->host.record_equation_use ||
-        petta_machine_trace_enabled() ||
+    if (!petta_machine_can_observe_existence(machine) ||
         !cetta_control_operation_match_branches_layout(control, arity) ||
         !cetta_frame_identity_is_none(goal->activation_epoch))
         return false;
@@ -32038,39 +32065,15 @@ static bool petta_machine_try_existence_case(
     Atom *template = petta_machine_apply_bindings(
         machine, environment, &machine->heap, match->expr.elems[3]);
     const PettaPlanNode *template_plan = petta_plan_child(match_plan, 3u);
-    bool atomic_constant_template =
-        template && !atom_has_vars(template) && !atom_is_error(template) &&
-        (template->kind == ATOM_SYMBOL ||
-         (template->kind == ATOM_GROUNDED &&
-          term_universe_atom_is_stable(template)));
-    bool resolved_value_template =
-        template && template_plan &&
-        template_plan->role == PETTA_PLAN_VALUE &&
-        !atom_has_vars(template) &&
-        !(template->kind == ATOM_EXPR && template->expr.len == 0u) &&
-        !atom_is_empty(template) && !atom_is_error(template);
+    if (!petta_existence_template(template, template_plan))
+        return false;
     Atom *reference = petta_machine_apply_bindings(
         machine, environment, &machine->heap, match->expr.elems[1]);
     Atom *pattern = petta_machine_apply_bindings(
         machine, environment, &machine->heap, match->expr.elems[2]);
-    if (!reference || !pattern ||
-        (!atomic_constant_template && !resolved_value_template))
+    bool found;
+    if (!petta_machine_presence(machine, reference, pattern, false, &found))
         return false;
-    Space *target = machine->host.resolve_space
-        ? machine->host.resolve_space(
-              machine->host.context, machine->space,
-              &machine->heap, reference)
-        : NULL;
-    if (!target && reference->kind == ATOM_SYMBOL &&
-        reference->sym_id == g_builtin_syms.self)
-        target = machine->space;
-    if (!target)
-        return false;
-    bool applicable = false;
-    bool found = space_match_exists_ground_exact(target, pattern, &applicable);
-    if (!applicable)
-        return false;
-    machine->stats.match_existence_observer_folds++;
     *handled = true;
     CettaExprIndex chosen = found ? other_arm : empty_arm;
     if (!petta_push_solve_planned(
@@ -39666,7 +39669,6 @@ static bool petta_machine_dispatch_equation_result(
      * its authored form. */
     if (machine && goal && failure &&
         goal->kind == PETTA_GOAL_SOLVE_ACTIVATION &&
-        petta_match_existence_fusion_enabled() &&
         petta_machine_match_existence_observer_shape(
             machine, goal->first)) {
         Atom *expression = petta_machine_materialize_activation_source(
@@ -39845,6 +39847,9 @@ static bool petta_machine_call_equations(
             search_context_builder(&machine->search);
         machine->stats.relation_slot_frame_entries++;
         machine->stats.relation_slot_operands_reused += nargs;
+        bool resolved_operands = !atom_has_vars(expression) ||
+            (goal->equation_query_source && goal->activation_template &&
+             !cetta_frame_identity_is_none(goal->activation_epoch));
         return petta_goal_push(
             machine,
             &(PettaGoal){
@@ -39861,7 +39866,8 @@ static bool petta_machine_call_equations(
                     goal->activation_epoch,
                 .activation_first_entry =
                     goal->activation_first_entry,
-                .binding_growth_mark = builder->growth_count,
+                .binding_growth_mark = resolved_operands
+                    ? builder->growth_count : UINT64_MAX,
             });
     }
     if (!petta_push_evaluated_expression_planned(
@@ -42185,9 +42191,7 @@ translated:
     if (goal->kind == PETTA_GOAL_SOLVE && goal->first &&
         goal->first->kind == ATOM_EXPR &&
         goal->first->expr.len == 3u &&
-        petta_machine_existence_against(goal->first) &&
-        petta_semantics_existence_view(
-            goal->first, petta_machine_reify_head(machine), NULL)) {
+        petta_machine_match_existence_observer_shape(machine, goal->first)) {
         Atom *observer_expression = goal->first_operand_resolved
             ? goal->first
             : petta_machine_apply_bindings(
@@ -42350,7 +42354,7 @@ translated:
         bool expression_view =
             (goal->kind == PETTA_GOAL_SOLVE && !plan) ||
             (petta_solve_expression_root_view_enabled() &&
-             petta_plan_root_view_safe(goal, plan));
+             petta_plan_root_view_safe(machine, goal, plan));
         expression = expression_view
             ? petta_machine_resolve_root_or_reference(
                   environment, goal->first)
@@ -42776,10 +42780,7 @@ translated:
     }
 
     if (nargs == 2u && (head_id == g_builtin_syms.op_eq ||
-                        (petta_machine_existence_against(expression) &&
-                         petta_semantics_existence_view(
-                             expression, petta_machine_reify_head(machine),
-                             NULL)))) {
+                        petta_machine_match_existence_observer_shape(machine, expression))) {
         bool handled = false;
         bool result = petta_machine_try_match_existence_observer(
             machine, expression, expected, plan, &handled);

@@ -23,6 +23,19 @@ static void check_record_index(void) {
     }
     assert(cetta_record_find(&ids, 1, &pos) && pos == 0);
     assert(cetta_record_find(&ids, 8192, &pos) && pos == 8191);
+    /* A caller may still be reading any earlier prefix. In particular
+     * the later record with ID zero is younger than the one with MAX. */
+    for (uint32_t cut = 0; cut <= ids.count + 1; ++cut) {
+        for (uint32_t i = 0; i < sizeof tail / sizeof *tail; ++i) {
+            pos = UINT32_MAX;
+            bool hit = 8192+i < cut;
+            assert(cetta_record_find_before(&ids, tail[i], cut, &pos) == hit);
+            assert(pos == (hit ? 8192+i : UINT32_MAX));
+        }
+        pos = UINT32_MAX;
+        assert(cetta_record_find_before(&ids, 8192, cut, &pos) == (cut >= 8192));
+        assert(pos == (cut >= 8192 ? 8191u : UINT32_MAX));
+    }
     cetta_record_index_free(&ids);
     assert(cetta_record_append(&ids, UINT64_MAX) == CETTA_GSLT_U32_INDEX_INSERTED_V1);
     assert(!cetta_record_find(&ids, 0, &pos));

@@ -2224,7 +2224,8 @@ Module LeanComputation {
       unexpanded(Constructors);
       contrast(Expr, Expr);
       unlike(Place, Place);
-      inhibited(Expr);
+      inhibited(Expr);                    -- remains neutral under projection
+      bareLiteral(Expr);                  -- only the whole unexpanded literal
       fixed(Expr);
       proofVariable(Expr);
       blockedOn(Expr);
@@ -2332,11 +2333,16 @@ Module LeanComputation {
         eliminatedOn(x), projectionOf(y, c) |- contrast(x, y);
       ProjectionAndElimination . x:Expr, y:Expr, c:Name |
         projectionOf(x, c), eliminatedOn(y) |- contrast(x, y);
+      -- A whole literal without eta can differ from a constructor. Its
+      -- first projection still computes by LiteralData in either case.
       LiteralHead . k:Head, s:Sequence, h:Head, K:Expr, f:Expr, e:Expr, c:Expr, P:Expr -> Expr,
-          o:Expr, g:Head, i:Place, q:Head -> Expr, B:Block, l:Level, r:Recursion, I:Block |
+          o:Expr, g:Head, i:Place, q:Head -> Expr, B:Block, l:Level, r:Recursion, I:Block,
+          c0:Name, k0:Place, b:Expr, C:Expr |
         says(k, (Texts (FromFeatures) h K f e c ^l.?P[l] o)), instance(K, g, i, ^d.?q[d], B),
-        says(g, (Inductive l (Large) r I))
-        |- inhibited("lean:lit"((Written k s)));
+        says(g, (Inductive l (Large) r I)), structure(K, c0, k0, (WithoutEta), b, C)
+        |- bareLiteral("lean:lit"((Written k s)));
+      BareLiteralLeft . x:Expr, y:Expr | bareLiteral(x), fixed(y) |- contrast(x, y);
+      BareLiteralRight . x:Expr, y:Expr | bareLiteral(y), fixed(x) |- contrast(x, y);
 
       -- An eliminator whose literal major has no permitted eta
       -- expansion remains neutral. Its projections remain neutral too.

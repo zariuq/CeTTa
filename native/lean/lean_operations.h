@@ -22,7 +22,36 @@ static inline bool lean_compact_search(const LeanKernel *k) {
            !k->trace && k->graph.history && k->graph.history->active;
 }
 
+/* Try a search that may be the short way and may never end. It spends
+ * part of the work that is left. Running out is not an answer: keep what
+ * was proved and go on another way. */
+typedef struct {
+    uint64_t left, start;
+    bool limited;
+} LeanAttempt;
+
+static inline LeanAttempt lean_begin_attempt(LeanKernel *k, uint64_t size) {
+    LeanAttempt t = {.left=k->remaining, .start=k->work, .limited=size < k->remaining};
+    if (t.limited) k->remaining = size;
+    k->attempts += t.limited;
+    return t;
+}
+
+/* Did the search end without an answer, so that another may follow? */
+static inline bool lean_end_attempt(LeanKernel *k, LeanAttempt t) {
+    uint64_t spent = k->work - t.start;
+    k->remaining = spent < t.left ? t.left - spent : 0;
+    k->attempts -= t.limited;
+    if (k->status != LEAN_RESOURCE || !k->remaining ||
+        !(k->limit == LEAN_TOO_LARGE || (k->limit == LEAN_SPENT && t.limited))) return false;
+    k->status = LEAN_ACCEPT;
+    k->reason = NULL;
+    k->limit = LEAN_NO_LIMIT;
+    return true;
+}
+
 /* What evaluation and comparison use of each other. */
+LeanTerm lean_take_observation_request(LeanKernel *);
 bool lean_expanding(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
 LeanProof lean_conversion(LeanKernel *, LeanTerm, LeanTerm, LeanTerm, LeanTerm *residual);
 LeanProof lean_proof_equality(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);

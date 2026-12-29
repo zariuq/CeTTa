@@ -183,6 +183,19 @@ def megalodon_definition():
     return Case("MeansStands", f"{claim}{value('x', false)})", facts, changed=f"{claim}{value(false, 'x')})")
 
 
+def neutral_heads():
+    """A parameter at the head stays neutral and its arguments stay in order."""
+    prop = '("Prop")'
+    function = f'("Fun" {prop} {prop})'
+    call = f'("Ap" {prop} {prop} @0 @1)'
+    return (
+        Case("HeadItself", assuming((prop, prop), (), f'head {prop} @0 @0', "(proofs 2) "),
+             changed=f'(head {prop} @0 @1)', extent="complete"),
+        Case("HeadItself", assuming((function, prop), (), f'head {prop} {call} {call}', "(proofs 1) "),
+             changed=f'(head {prop} {call} @1)', extent="pending"),
+    )
+
+
 def megalodon_statements():
     """Statements of the logic alone, and statements with its connectives and sets."""
     prop, set_ = '("Prop")', '("Set")'
@@ -337,6 +350,18 @@ def lean_statements():
     )
 
 
+def dedukti_installation():
+    """Only a checked, definable head can install the directed equation."""
+    a, b = ('((Free "Expr") "' + n + '")' for n in ("a", "b"))
+    facts = (f'(infer A --- (declared {a} ("Sort" ("Type"))))\n'
+             f'(infer B --- (declared {b} ("Sort" ("Type"))))\n'
+             f'(infer Def --- (definable {a}))')
+
+    goal = f'(prove "Declaration" ("Submit" ("Arrow" {a} {b})) ~> ("~>" {a} {b}))'
+    return Case("Install", goal, facts=facts,
+                changed=f'(prove "Declaration" ("Submit" ("Arrow" {a} {b})) ~> ("~>" {b} {a}))')
+
+
 def dedukti_clauses():
     """The answers of the checker, one for each form of term.
 
@@ -457,6 +482,19 @@ CASES = {
         "Grant", '(prove "T" ("Run" ("A") ("Blue")) ~> ("Out" ("Blue")))',
         '(relation-table "want" (sorts "T" "Tag") (tuple ("A") ("Blue")))',
         '(prove "T" ("Run" ((Free "T") "other") ("Blue")) ~> ("Out" ("Blue")))'),
+    "module/definitions/PeTTaText": (
+        Case("kindOf.str:concat", '(prove "Kind" ("kindOf" ("str:concat"))'
+             ' ~> ("primitive" ("held-none") ("binary" ("str:concat"))))',
+             changed='(prove "Kind" ("kindOf" ("str:concat")) ~> ("ordinary"))'),
+        Case("divide.by-zero", '(prove "Found" ("compute" ("/") ((Free "Integer") "x") ("0")) ~> ("nothing"))'),
+    ),
+    "module/ApplicationSpines": Case(
+        "Peel",
+        '(prove ("Pair" ("Expr") ("Exprs")) ("Spine" ("Apply" ("Universe") ("Variable")) ("Empty"))'
+        ' ~> ("PairOf" ("Expr") ("Exprs") ("Universe") ("Cons" ("Variable") ("Empty"))))',
+        refused='(prove ("Pair" ("Expr") ("Exprs")) ("Spine" ("Universe") ("Empty"))'
+                ' ~> ("PairOf" ("Exprs") ("Expr") ("Empty") ("Universe")))',
+        citations=("AtUniverse",)),
     # Give a citation even when computation alone would prove the equation.
     "module/BinaryCollectionJoin": conversion("Monoid:equation:1", "Item",
         '("Word" ((Free "Item") "x") ("One"))', '((Free "Item") "x")', explicit=True),
@@ -547,6 +585,16 @@ CASES = {
     "fixtures/modules/refused_relation_demand": Case(
         "g-r", '(prove "Node" ("n:g" ("n:a")) ~> ("n:a"))',
         '(relation-table "demand" (sorts "Node") (tuple ("n:a")))'),
+    "fixtures/absent_judgments": Case("Default", '(derive (kindOf ("C") ("Other")))', changed='(kindOf ("C") ("One"))'),
+    "fixtures/absent_judgments_in_words": Case("Free", '(derive (free ("App" ("Nat") ("App" ("Nat") ("Nat")))))',
+        changed='(free ("App" ("Nat") ("Nat")))'),
+    "fixtures/purse_layers_in_words": Case(
+        "Comm", '(prove "Account" ("Paid" ("Par" ("Input" ((Free "Name") "a") (x. ("Drop" x))) '
+        '("Output" ((Free "Name") "a") ("Zero"))) ("Coin" ("For" ((Free "Name") "a") ("None")))) '
+        '~> ("Paid" ("Drop" ("Quote" ("Zero"))) ("For" ((Free "Name") "a") ("None"))))',
+        changed='(prove "Account" ("Paid" ("Par" ("Input" ((Free "Name") "a") (x. ("Drop" x))) '
+        '("Output" ((Free "Name") "a") ("Zero"))) ("Coin" ("For" ((Free "Name") "a") ("None")))) '
+        '~> ("Paid" ("Drop" ("Quote" ("Zero"))) ("Coin" ("For" ((Free "Name") "a") ("None")))))'),
     "fixtures/judgment_apartness": Case("TwoNames", "(derive scoped)"),
     "fixtures/judgment_telescopes": Case("Scoped", "(derive scoped)"),
     "fixtures/freshness_scopes": Case(
@@ -620,10 +668,11 @@ CASES = {
     "module/LeanLogic": lean_statements()[0],
     "module/HOLLogic": hol_statements(),
     "module/MegalodonLogic": megalodon_statements()[0],
-    "module/MegalodonComputation": megalodon_definition(),
+    "module/MegalodonComputation": (megalodon_definition(), *neutral_heads()),
     "module/MegalodonMeanings": megalodon_definition(),
     "module/DeduktiLogic": dedukti_statements()[0],
     "module/DeduktiProofs": dedukti_clauses(),
+    "module/DeduktiInstallation": dedukti_installation(),
     "module/ProofReconstruction": Case(
         "Finish", '(derive (accepts ("finished" ((Free "State") "s"))) (proofs 1) (shared))', extent="pending"),
     "module/OpenTheory": Case("Check", '(derive (check ("NoNames") ("Nothing") '
@@ -654,8 +703,8 @@ CASES["fixtures/modules/gslt/IndexedArrow"] = Case(
 
 # Each negative names the failed judgment and the offending declaration.
 # A timeout, parser exception or a refusal of an earlier rule is a regression.
-FORMATION = "the rewrite needs a source formation for its carrier occurrences"
-EQUATION = "an equation needs a scoped formation"
+FORMATION = "the sorts in this rewrite do not fit, or a name in it has none"
+EQUATION = "the sorts in this equation do not fit, or a name in it has none"
 CAPTURE = "a rewrite needs a declared capture at every occurrence"
 SCOPE = "undeclared binder dependency"
 REFUSALS = {
@@ -691,7 +740,4 @@ REFUSALS = {
 
 # Unresolved readings stay visible, separate from the deliberate refusals: the result, a part of its text, and what is
 # missing.
-GAPS = {
-    "module/LeanDeclarations": ("reader", "the module does not parse",
-                                "a judgment cannot have a reserved word of the notation as its name"),
-}
+GAPS = {}

@@ -7,7 +7,7 @@
 #include "tcalc_premises.h"
 #include "tcalc_natural.h"
 
-typedef enum { JUDGMENT_RULES, JUDGMENT_STEPS, JUDGMENT_EQUATIONS } JudgmentObservation;
+typedef enum { JUDGMENT_RULES, JUDGMENT_STEPS, JUDGMENT_PATHS, JUDGMENT_EQUATIONS } JudgmentObservation;
 
 typedef struct {
     char *name;
@@ -415,7 +415,7 @@ static bool judgment_observation_ports(TcTerms *terms, JudgmentMode mode) {
 static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
                                const Form *form, bool provider) {
     const char *shape = provider ? "a host relation is (host-rel J N) or (host-rel J (in ...) [(out ...)])"
-                                 : "a mode is (mode J (in ...) [(out ...)] [(sorts SORT ...) or (telescope TYPE)] [(observe ~>|=)] [(first (NAME UNITS) ...)])";
+                                 : "a mode is (mode J (in ...) [(out ...)] [(sorts SORT ...) or (telescope TYPE)] [(observe ~>|~>*|=)] [(first (NAME UNITS) ...)])";
     if (form->count < 3 || item_of(r, form, 1)->kind != F_SYMBOL)
         return fail(r, form->line, form->column, shape);
     const Form *input = item_of(r, form, 2), *output = NULL;
@@ -465,6 +465,7 @@ static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
         const Form *field = item_of(r, form, end++);
         const Form *relation = field->count == 2 ? item_of(r, field, 1) : NULL;
         if (relation && is_word(r, relation, "~>")) observation = JUDGMENT_STEPS;
+        else if (relation && is_word(r, relation, "~>*")) observation = JUDGMENT_PATHS;
         else if (relation && is_word(r, relation, "=")) observation = JUDGMENT_EQUATIONS;
         if (!judgment_observation_ports(terms, (JudgmentMode){
                 .inputs = inputs, .outputs = outputs, .sorts = sorts, .telescope = telescope,
@@ -3553,7 +3554,8 @@ static TcDecision judgment_source_goal(const JudgmentSource *source, TcTerm argu
     if (!tc_form_head(terms, arguments, "arguments") ||
         tc_length(terms, arguments) != (uint64_t)mode->inputs + 1) return TC_DECIDED_DECLINED;
     *goal = (TcGoal){.source = tc_item(terms, arguments, mode->inputs),
-                     .step = mode->observation == JUDGMENT_STEPS};
+                     .step = mode->observation == JUDGMENT_STEPS || mode->observation == JUDGMENT_PATHS,
+                     .path = mode->observation == JUDGMENT_PATHS};
     if (!mode->telescope) {
         goal->sort = tc_item(terms, mode->sorts, 1);
         goal->target_sort = tc_item(terms, mode->sorts, 2);

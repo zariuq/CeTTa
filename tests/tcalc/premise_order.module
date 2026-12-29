@@ -4,10 +4,10 @@ Module PremiseOrder {
   Theory Words() {
     Types { T; Name; }
     Terms {
-      A . |- "a" : T;
-      B . |- "b" : T;
-      C . |- "c" : T;
-      D . |- "d" : T;
+      A . |- "A" : T;
+      B . |- "B" : T;
+      C . |- "C" : T;
+      D . |- "D" : T;
       Ok . |- "ok" : T;
       Box . x:T |- "box" x : T;
       Var . n:Name |- "var" n : T;

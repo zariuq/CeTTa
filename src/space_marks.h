@@ -2,6 +2,7 @@
 #define CETTA_SPACE_MARKS_H
 
 #include "term_universe.h"
+#include "../native/mam/cetta_mam_bit_rank.h"
 
 /* In an append-ordered sequence an occurrence keeps its original
  * position when a neighbour is erased. A bit per retired occurrence
@@ -11,25 +12,6 @@
 
 static inline CettaIndex space_mark_lowbit(CettaIndex i) {
     return i & (~i + 1u);
-}
-
-/* Each byte of the result counts the set bits of that byte of `bits`. */
-static inline uint64_t space_marks_byte_counts(uint64_t bits) {
-    bits -= (bits >> 1) & UINT64_C(0x5555555555555555);
-    bits = (bits & UINT64_C(0x3333333333333333)) +
-        ((bits >> 2) & UINT64_C(0x3333333333333333));
-    return (bits + (bits >> 4)) & UINT64_C(0x0F0F0F0F0F0F0F0F);
-}
-
-/* The set bits of a word: the instruction where the target has one, else
- * the byte counts summed, not the C library's call. */
-static inline CettaIndex space_marks_bits(uint64_t bits) {
-#if defined(__POPCNT__)
-    return (CettaIndex)__builtin_popcountll(bits);
-#else
-    return (CettaIndex)((space_marks_byte_counts(bits) *
-                         UINT64_C(0x0101010101010101)) >> 56);
-#endif
 }
 
 /* The occurrences of word `word` that [0, occurrences) covers. */
@@ -50,8 +32,7 @@ static inline CettaIndex space_marks_live_before(const uint64_t *marks,
     for (CettaIndex i = slot >> 6; i > 0u; i -= space_mark_lowbit(i))
         live += tree[i];
     if (slot & 63u)
-        live += space_marks_bits(
-            ~marks[slot >> 6] & ((UINT64_C(1) << (slot & 63u)) - 1u));
+        live += cetta_mam_rank_below(~marks[slot >> 6], (uint32_t)(slot & 63u));
     return live;
 }
 
@@ -69,7 +50,7 @@ static inline void space_marks_extend(const uint64_t *marks, CettaIndex *tree,
     if (words - old_words > 64u) {
         /* Rebuild: each word's own count, then fold it into its parent. */
         for (CettaIndex i = 1u; i <= words; i++)
-            tree[i] = space_marks_bits(
+            tree[i] = cetta_mam_popcount(
                 ~marks[i - 1u] & space_marks_word_occurrences(occurrence_count, i - 1u));
         for (CettaIndex i = 1u; i <= words; i++) {
             CettaIndex parent = i + space_mark_lowbit(i);
@@ -86,7 +67,7 @@ static inline void space_marks_extend(const uint64_t *marks, CettaIndex *tree,
     /* Each new word enters with its occurrences: its own count, plus the counts
      * of the words its node spans before it. */
     for (CettaIndex i = old_words + 1u; i <= words; i++) {
-        CettaIndex own = space_marks_bits(
+        CettaIndex own = cetta_mam_popcount(
             ~marks[i - 1u] & space_marks_word_occurrences(occurrence_count, i - 1u));
         tree[i] = own + space_marks_live_before(
                                     marks, tree, (i - 1u) * 64u) -

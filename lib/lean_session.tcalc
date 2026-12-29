@@ -27,12 +27,21 @@
   (fresh ($x "Expr") (header $n ("Says" (@apply $T $x) ("Defined" (@apply $v $x)))))
   --- (header ("Next" $n)
          ("Says" ("lean:pi" $A (x. (@apply $T x))) ("Defined" ("lean:lam" $A (x. (@apply $v x)))))))
-; Under a product, compare the open proof first. Choosing a witness
-; for the product can force evaluation that the open comparison avoids.
-(mode underBinder (in 0) (out) (sorts "Scheme"))
-(infer OpenMismatch (($A "Expr") ($B (Arrow "Expr" "Expr")) ($v "Value"))
-  (incompatible ("Says" ("lean:pi" $A (x. (@apply $B x))) $v))
-  --- (underBinder ("Says" ("lean:pi" $A (x. (@apply $B x))) $v)))
+; A single-field structure with eta reduces comparison to one projection.
+; For multiple fields a projection can miss the distinguishing field, so
+; keep the usual disproof search first. Under a product a comparison can
+; avoid guessing an argument. This request only chooses an order.
+(mode compareFirst (in 0) (out) (sorts "Scheme"))
+(infer CompareUnderBinder (($A "Expr") ($B (Arrow "Expr" "Expr")) ($v "Value"))
+  --- (compareFirst ("Says" ("lean:pi" $A (x. (@apply $B x))) $v)))
+(infer CompareSingleField (($F "Expr") ($p "Expr") ($q "Expr") ($h "Expr") ($a "Expr")
+                      ($D "Expr") ($u "Level") ($c "Name") ($k "Place")
+                      ($name "Name") ($index "Place") ($maker "Expr")
+                      ($B "Expr"))
+  (typeConstant $F $name $index)
+  (type $F ("lean:pi" $D (x. ("lean:pi" $D (y. ("lean:sort" $u))))))
+  (structure $D $c $k ("WithEta") $maker ("lean:pi" $B (z. $D)))
+  --- (compareFirst ("Says" ("lean:app" ("lean:app" $F $p) $q) ("Proved" ("lean:app" $h $a)))))
 ; A previously checked declaration may suggest a counterexample at a
 ; named type. It only supplies a candidate to the ordinary admission test.
 (infer NamedSample (($c "Name") ($d "Name") ($v "Value"))

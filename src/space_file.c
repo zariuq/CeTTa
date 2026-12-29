@@ -1499,28 +1499,41 @@ bool cetta_space_file_mask_hides(const CettaSpaceFileMask *mask, uint64_t fact_i
     return false;
 }
 
-/* On a validated file, checks residual bound columns without decoding fields
- * beyond `max_col` and without touching shared state or TLS. */
+/* Read up to the last comparison or requested field on a validated
+ * row. Only a selected spelling needs a dictionary lookup. */
 static bool validated_record_matches_residual(const CettaSpaceFile *file,
                                               uint64_t fact_id,
                                               const uint32_t *cols,
                                               const uint64_t *codes,
                                               uint32_t count,
-                                              uint32_t max_col) {
+                                              uint32_t max_col,
+                                              const CettaMamColumnLinks *links,
+                                              CettaSpaceFileColumns *projection) {
     uint64_t cursor = 0u, end = 0u;
     if (!checked_record_span(file, fact_id, &cursor, &end))
         return false;
     uint64_t arity = 0u;
     if (!read_varint(file->base, &cursor, end, &arity) || arity <= max_col)
         return false;
-    for (uint32_t col = 0u; col <= max_col; col++) {
+    if (links->width && arity != links->width) return false;
+    if (projection && arity != projection->arity) return false;
+    uint64_t wanted = projection ? projection->wanted : 0u;
+    uint64_t fields[CETTA_MAM_COLUMN_LIMIT];
+    for (uint32_t col = 0u; col <= max_col || wanted; col++, wanted >>= 1) {
         uint64_t sym = 0u;
         if (!read_varint(file->base, &cursor, end, &sym))
             return false;
+        if (col < links->width) {
+            uint32_t prior = links->prior[col];
+            if (prior && sym != fields[prior - 1u]) return false;
+            fields[col] = sym;
+        }
         for (uint32_t j = 0u; j < count; j++) {
             if (cols[j] == col && (1u + sym) != codes[j])
                 return false;
         }
+        if ((wanted & 1u) && !checked_symbol(file, sym, &projection->fields[col]))
+            return false;
     }
     return true;
 }
@@ -1799,9 +1812,40 @@ bool cetta_space_file_visible_cursor_open(const CettaSpaceFile *file,
     return visible_open(true, file, columns, prefix, prefix_len, mask, tail, cursor);
 }
 
+bool cetta_space_file_select(const CettaSpaceFile *file, const uint32_t *columns,
+                             const CettaSpaceFileField *prefix, uint32_t n,
+                             const CettaMamColumnLinks *links, bool ordered,
+                             const CettaSpaceFileMask *mask, CettaSpaceFileVisibleCursor *cursor) {
+    if (!links || !cetta_mam_columns_valid(links, links->width) ||
+        !visible_open(ordered, file, columns, prefix, n, mask, NULL, cursor))
+        return false;
+    if (links->width) {
+        cursor->links = *links;
+        /* Width is checked in the record header. Only a comparison
+         * needs the values in the suffix after the fixed columns. */
+        for (uint32_t i = links->width; i > cursor->residual_max_col + 1u; --i) {
+            if (links->prior[i - 1u]) {
+                cursor->residual_max_col = i - 1u;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
 bool cetta_space_file_visible_cursor_next(CettaSpaceFileVisibleCursor *cursor,
                                           CettaSpaceFileVisibleItem *item_out) {
+    return cetta_space_file_selected_next(cursor, item_out, NULL);
+}
+
+bool cetta_space_file_selected_next(CettaSpaceFileVisibleCursor *cursor,
+                                    CettaSpaceFileVisibleItem *item_out,
+                                    CettaSpaceFileColumns *projection) {
     if (!cursor || !item_out || !cursor->file)
+        return false;
+    if (projection && (cursor->has_tail || !projection->arity ||
+        projection->arity > CETTA_MAM_COLUMN_LIMIT ||
+        (projection->arity < 64u && projection->wanted >> projection->arity)))
         return false;
 
     const CettaSpaceFile *file = cursor->file;
@@ -1847,12 +1891,12 @@ bool cetta_space_file_visible_cursor_next(CettaSpaceFileVisibleCursor *cursor,
             }
         }
 
-        if (cursor->residual_len > 0u &&
+        if ((projection || cursor->residual_len || cursor->links.width) &&
             !validated_record_matches_residual(file, fact_id,
                                                cursor->residual_cols,
                                                cursor->residual_codes,
                                                cursor->residual_len,
-                                               cursor->residual_max_col))
+                                               cursor->residual_max_col, &cursor->links, projection))
             continue;
 
         *item_out = (CettaSpaceFileVisibleItem){

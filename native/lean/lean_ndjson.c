@@ -5,6 +5,8 @@
 #include "lean_record.h"
 #include "lean_json.h"
 #include "record_index.h"
+#include "../mam/cetta_mam_packed_prefix.h"
+#include "../mam/cetta_mam_decimal_prefix.h"
 #include "native/json_direct_v1.h"
 
 #include <inttypes.h>
@@ -24,17 +26,15 @@
 
 typedef struct {
     CettaRecordIndex ids;
+    CettaMamPackedPrefix packed;
     LeanRef *values;
     size_t capacity;
-    uint64_t base;
-    uint32_t count;
-    bool contiguous;
 } InputTable;
 
 /* Chunk-boundary-invariant 128-bit diagnostic digest of raw stream bytes read
  * in pass 1 vs pass 2 to detect a seekable file modified between passes.
- * Soundness does not rest on this checksum: stale liveness can only clear dead
- * slots to 0 (which fail closed on lookup) or mark a 3.1.0 theorem unmentioned. */
+ * A stale liveness mask can omit a value (its position then refuses lookup)
+ * or mark a 3.1.0 theorem unmentioned. Presence is tested before relocation. */
 typedef struct {
     uint64_t bytes, h0, h1;
     uint8_t tail[8];
@@ -174,7 +174,7 @@ typedef struct {
     StreamHash hash;
     uint64_t *later;  /* one bit per expression, by position */
     size_t words;
-    uint32_t first;   /* the first expression of the next block */
+    bool compact;    /* immutable lookahead and a rank directory are both available */
     bool known;
 } Document;
 
@@ -205,82 +205,36 @@ static bool object_fields(Lines *l, Atom *a, const char *required, const char *a
     return lean_json_has_all(a, required) ? fields(l, a, allowed) : bad(l);
 }
 
-static bool materialize_index(LeanKernel *k, InputTable *t) {
-    for (uint32_t j = 0; j < t->count; ++j) {
-        if (cetta_record_append(&t->ids, t->base + j) != CETTA_GSLT_U32_INDEX_INSERTED_V1)
-            return lean_fail(k, LEAN_RESOURCE, "export index");
-    }
-    t->contiguous = false;
-    return true;
-}
-
-static bool append_slow(LeanKernel *k, InputTable *t, uint64_t id, LeanRef x) {
-    uint32_t position = t->count;
-    if (position == UINT32_MAX) return lean_fail(k, LEAN_RESOURCE, "export index");
-    if (!lean_reserve(k, (void **)&t->values, &t->capacity, (size_t)position + 1, sizeof *t->values))
-        return false;
-    if (position == 0) {
-        t->base = id;
-        t->contiguous = true;
-        t->values[0] = x;
-        t->count = 1;
-        return true;
-    }
-    if (t->contiguous) {
-        if (id == t->base + position) {
-            t->values[position] = x;
-            t->count = position + 1;
-            return true;
-        }
-        if (id >= t->base && id - t->base < position) return lean_malformed(k);
-        if (!materialize_index(k, t)) return false;
-    }
-    CettaGsltU32IndexInsertResultV1 status = cetta_record_append(&t->ids, id);
-    if (status == CETTA_GSLT_U32_INDEX_DUPLICATE_V1) return lean_malformed(k);
-    if (status != CETTA_GSLT_U32_INDEX_INSERTED_V1)
-        return lean_fail(k, LEAN_RESOURCE, "export index");
-    t->values[position] = x;
-    t->count = position + 1;
-    return true;
-}
-
+/* Values have a lifetime independent of the external numbering. Even
+ * after the collector releases a value, its ID cannot be defined again. */
 NDJSON_INLINE bool append(LeanKernel *k, InputTable *t, uint64_t id, LeanRef x) {
-    uint32_t position = t->count;
-    if (NDJSON_LIKELY(t->contiguous && position < t->capacity &&
-                      id == t->base + position && position < UINT32_MAX)) {
-        t->values[position] = x;
-        t->count = position + 1;
-        return true;
+    uint32_t position = cetta_mam_packed_size(&t->packed, t->ids.count);
+    if (NDJSON_UNLIKELY(t->ids.count == UINT32_MAX))
+        return lean_fail(k, LEAN_RESOURCE, "export index");
+    if (NDJSON_UNLIKELY(position >= t->capacity) &&
+        !lean_reserve(k, (void **)&t->values, &t->capacity, (size_t)position + 1, sizeof *t->values))
+        return false;
+    CettaGsltU32IndexInsertResultV1 status = cetta_record_append(&t->ids, id);
+    if (NDJSON_UNLIKELY(status != CETTA_GSLT_U32_INDEX_INSERTED_V1)) {
+        if (status == CETTA_GSLT_U32_INDEX_DUPLICATE_V1) return lean_malformed(k);
+        return lean_fail(k, LEAN_RESOURCE, "export index");
     }
-    return append_slow(k, t, id, x);
-}
-
-static LeanRef indexed_slow(LeanKernel *k, const InputTable *t, uint64_t key) {
-    uint32_t at;
-    if (t->contiguous) {
-        if (key < t->base || key - t->base >= t->count) {
-            lean_fail(k, LEAN_REFUSE, "unknown or forward reference");
-            return 0;
-        }
-        at = (uint32_t)(key - t->base);
-    } else if (!cetta_record_find(&t->ids, key, &at)) {
-        lean_fail(k, LEAN_REFUSE, "unknown or forward reference");
-        return 0;
-    }
-    LeanRef out = t->values[at];
-    if (!out) lean_fail(k, LEAN_FAULT, "released expression");
-    return out;
+    t->values[position] = x;
+    return true;
 }
 
 NDJSON_INLINE LeanRef indexed(LeanKernel *k, const InputTable *t, uint64_t key) {
-    if (NDJSON_LIKELY(t->contiguous)) {
-        uint64_t off = key - t->base;
-        if (NDJSON_LIKELY(key >= t->base && off < t->count)) {
-            LeanRef out = t->values[(uint32_t)off];
-            if (NDJSON_LIKELY(out != 0)) return out;
-        }
+    uint32_t position;
+    if (NDJSON_UNLIKELY(!cetta_record_find(&t->ids, key, &position))) {
+        lean_fail(k, LEAN_REFUSE, "unknown or forward reference");
+        return 0;
     }
-    return indexed_slow(k, t, key);
+    uint32_t slot;
+    if (NDJSON_UNLIKELY(!cetta_mam_packed_at(&t->packed, position, &slot))) {
+        lean_fail(k, LEAN_FAULT, "released expression");
+        return 0;
+    }
+    return t->values[slot];
 }
 
 static LeanRef prior(Lines *l, const InputTable *index, Atom *id) {
@@ -586,71 +540,30 @@ NDJSON_INLINE bool scan_lit(const uint8_t **pp, const uint8_t *end,
 #define LIT(pp, end, text) scan_lit((pp), (end), (text), sizeof(text) - 1)
 #define FLIT(pp, text)     scan_lit_fast((pp), (text), sizeof(text) - 1)
 
-/* Scalar 4-digit unrolled strict RFC 8259 uint32 parser for guarded buffers
- * (>= 12 readable bytes with non-digit '\n' sentinel). Rejects leading zeros
- * and values > UINT32_MAX; reads at most 11 bytes. */
+/* At least eleven bytes are readable, including the byte after a
+ * ten-digit number. Do not consume any byte on failure. */
 NDJSON_INLINE bool scan_u32_fast(const uint8_t **pp, uint32_t *out) {
     const uint8_t *p = *pp;
-    uint32_t d0 = (uint32_t)(p[0] - '0');
-    if (NDJSON_LIKELY(d0 - 1u < 9u)) {
-        uint32_t d1 = (uint32_t)(p[1] - '0');
-        uint32_t d2 = (uint32_t)(p[2] - '0');
-        uint32_t d3 = (uint32_t)(p[3] - '0');
-        if (NDJSON_LIKELY(d1 <= 9u && d2 <= 9u && d3 <= 9u)) {
-            uint32_t v = d0 * 1000u + d1 * 100u + d2 * 10u + d3;
-            p += 4;
-            uint32_t e0 = (uint32_t)(p[0] - '0');
-            uint32_t e1 = (uint32_t)(p[1] - '0');
-            uint32_t e2 = (uint32_t)(p[2] - '0');
-            uint32_t e3 = (uint32_t)(p[3] - '0');
-            if (NDJSON_LIKELY(e0 > 9u || e1 > 9u || e2 > 9u || e3 > 9u)) {
-                if (e0 <= 9u) {
-                    v = v * 10u + e0; ++p;
-                    if (e1 <= 9u) {
-                        v = v * 10u + e1; ++p;
-                        if (e2 <= 9u) { v = v * 10u + e2; ++p; }
-                    }
-                }
-                *pp = p;
-                *out = v;
-                return true;
-            }
-            v = v * 10000u + e0 * 1000u + e1 * 100u + e2 * 10u + e3;
-            p += 4;
-            uint32_t d = (uint32_t)(p[0] - '0');
-            if (d <= 9u) {
-                v = v * 10u + d; ++p;
-                d = (uint32_t)(p[0] - '0');
-                if (d <= 9u) {
-                    if (v > 429496729u || (v == 429496729u && d > 5u)) return false;
-                    v = v * 10u + d; ++p;
-                    if ((uint32_t)(p[0] - '0') <= 9u) return false;
-                }
-            }
-            *pp = p;
-            *out = v;
-            return true;
+    unsigned n;
+    uint32_t value = cetta_mam_decimal8((const char *)p, &n);
+    if (NDJSON_UNLIKELY(!n || (p[0] == '0' && n != 1))) return false;
+    p += n;
+    if (n == 8u && (uint32_t)(p[0] - '0') <= 9u) {
+        value = value * 10u + (uint32_t)(*p++ - '0');
+        if ((uint32_t)(p[0] - '0') <= 9u) {
+            uint64_t v = (uint64_t)value * 10u + (uint32_t)(*p++ - '0');
+            if (v > UINT32_MAX || (uint32_t)(*p - '0') <= 9u) return false;
+            value = (uint32_t)v;
         }
-        uint32_t v = d0; ++p;
-        if (d1 <= 9u) {
-            v = v * 10u + d1; ++p;
-            if (d2 <= 9u) { v = v * 10u + d2; ++p; }
-        }
-        *pp = p;
-        *out = v;
-        return true;
     }
-    if (NDJSON_LIKELY(d0 == 0u && (uint32_t)(p[1] - '0') > 9u)) {
-        *pp = p + 1;
-        *out = 0u;
-        return true;
-    }
-    return false;
+    *pp = p;
+    *out = value;
+    return true;
 }
 
 NDJSON_INLINE bool scan_u32(const uint8_t **pp, const uint8_t *end, uint32_t *out) {
     const uint8_t *p = *pp;
-    if (NDJSON_LIKELY((size_t)(end - p) >= 12u)) return scan_u32_fast(pp, out);
+    if (NDJSON_LIKELY(end - p >= 11)) return scan_u32_fast(pp, out);
     if (NDJSON_UNLIKELY(p >= end)) return false;
     unsigned d0 = (unsigned)(*p - '0');
     if (NDJSON_UNLIKELY(d0 > 9u)) return false;
@@ -785,18 +698,73 @@ NDJSON_INLINE bool scan_safety(const uint8_t **pp, const uint8_t *end, LeanSafet
     return false;
 }
 
-NDJSON_INLINE bool scan_eol_fast(const uint8_t **pp) {
-    const uint8_t *p = *pp;
-    if (NDJSON_LIKELY(*p == '\n')) { *pp = p + 1; return true; }
-    if (p[0] == '\r' && p[1] == '\n') { *pp = p + 2; return true; }
-    return false;
-}
-
 NDJSON_INLINE bool scan_eol(const uint8_t **pp, const uint8_t *end) {
     const uint8_t *p = *pp;
     if (NDJSON_LIKELY(p < end && *p == '\n')) { *pp = p + 1; return true; }
-    if (p + 1 < end && p[0] == '\r' && p[1] == '\n') { *pp = p + 2; return true; }
+    if (end - p >= 2 && p[0] == '\r' && p[1] == '\n') { *pp = p + 2; return true; }
     return false;
+}
+
+/* The two readers share the wire grammar. A full window is large
+ * enough for the longest of the three rows, with four ten-digit IDs,
+ * strictImplicit and CRLF. A shorter window uses bounded fields, even
+ * at offset zero. The cursor moves only past a complete row. */
+enum { EXPR_WINDOW = 128 };
+_Static_assert(EXPR_WINDOW >=
+    sizeof("{\"forallE\":{\"binderInfo\":\"strictImplicit\",\"body\":4294967295,"
+           "\"name\":4294967295,\"type\":4294967295},\"ie\":4294967295}\r\n") - 1u,
+    "full expression window must include the longest body and line ending");
+
+typedef struct {
+    LeanTag tag;
+    uint32_t id, left, right, name;
+    uint8_t binder;
+} ExprRow;
+
+NDJSON_INLINE bool expression_row(const uint8_t **pp, const uint8_t *end,
+                                  bool full, bool newline, ExprRow *row) {
+    const uint8_t *p = *pp;
+    if (full && end - p < EXPR_WINDOW) return false;
+#define FIELD(text) (full ? FLIT(&p, text) : LIT(&p, end, text))
+#define NUMBER(to) (full ? scan_u32_fast(&p, &(to)) : scan_u32(&p, end, &(to)))
+    if (NDJSON_LIKELY(FIELD("{\"app\":{\"arg\":"))) {
+        row->tag = L_APP;
+        if (!NUMBER(row->right) || !FIELD(",\"fn\":") || !NUMBER(row->left)) return false;
+    } else {
+        if (FIELD("{\"ie\":")) {
+            row->tag = L_LAM;
+            if (!NUMBER(row->id) || !FIELD(",\"lam\":{\"binderInfo\":\"")) return false;
+        } else {
+            if (!FIELD("{\"forallE\":{\"binderInfo\":\"")) return false;
+            row->tag = L_PI;
+        }
+        if (!(full ? scan_binder_fast(&p, &row->binder) : scan_binder(&p, end, &row->binder)) ||
+            !FIELD("\",\"body\":") || !NUMBER(row->right) ||
+            !FIELD(",\"name\":") || !NUMBER(row->name) ||
+            !FIELD(",\"type\":") || !NUMBER(row->left)) return false;
+    }
+    if (row->tag == L_LAM) {
+        if (!FIELD("}}")) return false;
+    } else if (!FIELD("},\"ie\":") || !NUMBER(row->id) || !FIELD("}")) return false;
+#undef NUMBER
+#undef FIELD
+    if (newline ? !scan_eol(&p, end) : p != end) return false;
+    *pp = p;
+    return true;
+}
+
+NDJSON_INLINE bool enter_expression(Lines *l, const ExprRow *row) {
+    LeanSource *s = &l->source;
+    LeanKernel *k = s->kernel;
+    LeanEntry e = {.tag = row->tag};
+    if (row->tag != L_APP) {
+        e.binder = row->binder;
+        if (!(e.name = indexed(k, &l->names, row->name))) return false;
+    }
+    if (!(e.left = indexed(k, &l->exprs, row->left)) ||
+        !(e.right = indexed(k, &l->exprs, row->right))) return false;
+    LeanRef x = s->receiver.entry(s->receiver.to, &e);
+    return x && append(k, &l->exprs, row->id, x);
 }
 
 /* =========================================================================
@@ -834,32 +802,12 @@ NDJSON_INLINE bool mark_fast(Document *d, size_t at) {
 }
 
 NDJSON_INLINE bool la_define_ie(LookAhead *la, uint64_t id) {
-    if (NDJSON_LIKELY(la->ie_ids.count == la->ie_ids.consecutive)) {
-        if (NDJSON_LIKELY(la->ie_ids.count > 0u &&
-                          id == la->ie_ids.first + la->ie_ids.count &&
-                          la->ie_ids.count < UINT32_MAX)) {
-            ++la->ie_ids.count;
-            ++la->ie_ids.consecutive;
-            return true;
-        }
-        if (la->ie_ids.count == 0u) {
-            la->ie_ids.first = id;
-            la->ie_ids.count = 1u;
-            la->ie_ids.consecutive = 1u;
-            return true;
-        }
-    }
     return cetta_record_append(&la->ie_ids, id) == CETTA_GSLT_U32_INDEX_INSERTED_V1;
 }
 
 NDJSON_INLINE bool la_mark_ref(LookAhead *la, uint64_t id) {
     uint32_t pos;
-    if (NDJSON_LIKELY(la->ie_ids.count == la->ie_ids.consecutive)) {
-        uint64_t off = id - la->ie_ids.first;
-        if (NDJSON_LIKELY(id < la->ie_ids.first || off >= la->block)) return true;
-        return mark_fast(la->doc, (size_t)off);
-    }
-    if (!cetta_record_find(&la->ie_ids, id, &pos) || pos >= la->block) return true;
+    if (!cetta_record_find_before(&la->ie_ids, id, la->block, &pos)) return true;
     return mark_fast(la->doc, (size_t)pos);
 }
 
@@ -959,7 +907,34 @@ static bool la_scan_mdata(LookAhead *la, const uint8_t **pp, const uint8_t *end)
     return true;
 }
 
+/* Both passes recognize the same exact level records. A complete
+ * level record mentions neither an expression nor a declaration.
+ * No table is touched until the closing delimiter has been read. */
+typedef struct {
+    uint64_t id, a, b;
+    LeanTag tag;
+} LevelRow;
+
+static bool level_row(const uint8_t **pp, const uint8_t *end, bool newline, LevelRow *row) {
+    const uint8_t *p = *pp;
+    if (!LIT(&p, end, "{\"il\":") || !scan_u63(&p, end, &row->id)) return false;
+    if (LIT(&p, end, ",\"param\":")) row->tag = L_PARAM;
+    else if (LIT(&p, end, ",\"succ\":")) row->tag = L_SUCC;
+    else if (LIT(&p, end, ",\"max\":[")) row->tag = L_MAX;
+    else if (LIT(&p, end, ",\"imax\":[")) row->tag = L_IMAX;
+    else return false;
+    if (!scan_u63(&p, end, &row->a)) return false;
+    if (row->tag == L_MAX || row->tag == L_IMAX) {
+        if (!LIT(&p, end, ",") || !scan_u63(&p, end, &row->b) || !LIT(&p, end, "]"))
+            return false;
+    }
+    if (!LIT(&p, end, "}") || (newline ? !scan_eol(&p, end) : p != end)) return false;
+    *pp = p;
+    return true;
+}
+
 static bool look_ahead_line_general(LookAhead *la, const uint8_t *p, const uint8_t *end) {
+    if (end - p >= 4 && p[3] == 'l' && level_row(&p, end, false, &(LevelRow){0})) return true;
     Document *d = la->doc;
     char key[8];
     NameRow row = {0};
@@ -1064,8 +1039,8 @@ static bool look_ahead_line_general(LookAhead *la, const uint8_t *p, const uint8
 }
 
 static bool look_ahead(Document *d, FILE *f) {
-    enum { LA_BUF = 262144, LA_GUARD = 128 };
-    size_t cap = LA_BUF + LA_GUARD;
+    enum { LA_BUF = 262144 };
+    size_t cap = LA_BUF;
     uint8_t *buf = malloc(cap);
     if (!buf) return false;
     size_t have = 0;
@@ -1073,9 +1048,10 @@ static bool look_ahead(Document *d, FILE *f) {
     stream_hash_init(&d->hash);
     bool first_line = true, ok = true;
     for (;;) {
-        if (have + LA_BUF + LA_GUARD > cap) {
-            size_t ncap = cap * 2;
-            while (ncap < have + LA_BUF + LA_GUARD) {
+        if (have > SIZE_MAX - LA_BUF) { ok = false; goto done; }
+        if (have + LA_BUF > cap) {
+            size_t ncap = cap;
+            while (ncap < have + LA_BUF) {
                 if (ncap > SIZE_MAX / 2) { ok = false; goto done; }
                 ncap *= 2;
             }
@@ -1088,7 +1064,6 @@ static bool look_ahead(Document *d, FILE *f) {
         if (!got) break;
         stream_hash_update(&d->hash, buf + have, got);
         have += got;
-        memset(buf + have, '\n', LA_GUARD);
         const uint8_t *p = buf, *end = buf + have;
         if (first_line) {
             const uint8_t *nl = memchr(p, '\n', (size_t)(end - p));
@@ -1100,54 +1075,17 @@ static bool look_ahead(Document *d, FILE *f) {
                 d->uses.unknown = true;
             p = nl + 1;
         }
-        const uint8_t *safe_end = have >= LA_GUARD ? end - LA_GUARD : buf;
         while (p < end) {
             const uint8_t *line_start = p;
-            /* Tight hot path for the 3 dominant forms (93.2% of lines: app, lam, forallE).
-             * All three have bounded canonical max length <= 115 bytes < LA_GUARD (128). */
-            if (NDJSON_LIKELY(p <= safe_end)) {
-                if (NDJSON_LIKELY(FLIT(&p, "{\"app\":{\"arg\":"))) {
-                    uint32_t a, fn, ie;
-                    if (NDJSON_LIKELY(scan_u32_fast(&p, &a) && FLIT(&p, ",\"fn\":") &&
-                                      scan_u32_fast(&p, &fn) && FLIT(&p, "},\"ie\":") &&
-                                      scan_u32_fast(&p, &ie) && FLIT(&p, "}") &&
-                                      scan_eol_fast(&p))) {
-                        if (NDJSON_UNLIKELY(!la_mark_ref(&la, a) || !la_mark_ref(&la, fn) ||
-                                            !la_define_ie(&la, ie))) {
-                            ok = false; goto done;
-                        }
-                        continue;
-                    }
-                    p = line_start;
-                } else if (FLIT(&p, "{\"ie\":")) {
-                    uint32_t ie, bd, nm, ty;
-                    uint8_t bi;
-                    if (scan_u32_fast(&p, &ie) && FLIT(&p, ",\"lam\":{\"binderInfo\":\"") &&
-                        scan_binder_fast(&p, &bi) && FLIT(&p, "\",\"body\":") &&
-                        scan_u32_fast(&p, &bd) && FLIT(&p, ",\"name\":") &&
-                        scan_u32_fast(&p, &nm) && FLIT(&p, ",\"type\":") &&
-                        scan_u32_fast(&p, &ty) && FLIT(&p, "}}") && scan_eol_fast(&p)) {
-                        if (!la_define_ie(&la, ie) || !la_mark_ref(&la, bd) || !la_mark_ref(&la, ty)) {
-                            ok = false; goto done;
-                        }
-                        continue;
-                    }
-                    p = line_start;
-                } else if (FLIT(&p, "{\"forallE\":{\"binderInfo\":\"")) {
-                    uint8_t bi;
-                    uint32_t bd, nm, ty, ie;
-                    if (scan_binder_fast(&p, &bi) && FLIT(&p, "\",\"body\":") &&
-                        scan_u32_fast(&p, &bd) && FLIT(&p, ",\"name\":") &&
-                        scan_u32_fast(&p, &nm) && FLIT(&p, ",\"type\":") &&
-                        scan_u32_fast(&p, &ty) && FLIT(&p, "},\"ie\":") &&
-                        scan_u32_fast(&p, &ie) && FLIT(&p, "}") && scan_eol_fast(&p)) {
-                        if (!la_mark_ref(&la, bd) || !la_mark_ref(&la, ty) || !la_define_ie(&la, ie)) {
-                            ok = false; goto done;
-                        }
-                        continue;
-                    }
-                    p = line_start;
+            ExprRow row;
+            if (NDJSON_LIKELY(expression_row(&p, end, true, true, &row))) {
+                /* In the lambda spelling the new ID precedes its operands. */
+                if ((row.tag == L_LAM && !la_define_ie(&la, row.id)) ||
+                    !la_mark_ref(&la, row.right) || !la_mark_ref(&la, row.left) ||
+                    (row.tag != L_LAM && !la_define_ie(&la, row.id))) {
+                    ok = false; goto done;
                 }
+                continue;
             }
             const uint8_t *nl = memchr(line_start, '\n', (size_t)(end - line_start));
             if (!nl) {
@@ -1191,11 +1129,10 @@ static bool open_document(Lines *l, FILE *input) {
         d->known = false;
         return lean_fail(l->source.kernel, LEAN_FAULT, "rewind export");
     }
+    /* When the directory cannot be allocated the dense column remains
+     * valid. The stream check and permissions still use the same pass. */
+    d->compact = d->known && cetta_mam_packed_init(&l->exprs.packed, d->later, d->words);
     return true;
-}
-
-static bool needed(const Document *d, size_t at) {
-    return !d->known || (at / 64 < d->words && (d->later[at / 64] >> (at % 64) & 1));
 }
 
 /* Hand a declaration on, together with what it mentions. Its line ends a
@@ -1204,9 +1141,9 @@ static bool needed(const Document *d, size_t at) {
 static bool publish(Lines *l, uint32_t families, uint32_t constructors, uint32_t recursors) {
     LeanSource *s = &l->source;
     LeanBlockForm block = {s->decls, families, constructors, recursors, (uint32_t)s->size, s->refs};
-    for (uint32_t i = l->document.first; l->document.known && i < l->exprs.count; ++i)
-        if (!needed(&l->document, i)) l->exprs.values[i] = 0;
-    l->document.first = l->exprs.count;
+    if (l->document.compact &&
+        !cetta_mam_packed_seal(&l->exprs.packed, l->exprs.values, l->exprs.ids.count))
+        return lean_fail(s->kernel, LEAN_FAULT, "expression block moved backwards");
     return s->receiver.block(s->receiver.to, &block);
 }
 
@@ -1284,7 +1221,7 @@ static bool read_record(Lines *l, Atom *a) {
 }
 
 /* =========================================================================
- * Pass 2: Compact Canonical Fast Path (9 dominant lean4export shapes:
+ * Pass 2: Compact Canonical Fast Path (level rows and nine common records:
  *   app, lam, forallE, in:str, in:num, const, letE, thm, def = 99.88% of Init).
  *   Every other record, non-canonical key order/whitespace, >32-bit ID,
  *   escape/non-ASCII text, or syntax/schema error falls through to the one
@@ -1364,49 +1301,21 @@ NDJSON_NOINLINE bool usual_canonical(Lines *l, const uint8_t **pp, const uint8_t
     LeanKernel *k = s->kernel;
     uint8_t c2 = p[2];
 
-    if (c2 == 'a') {
-        if (LIT(&p, end, "{\"app\":{\"arg\":")) {
-            uint32_t right, left, id;
-            if (scan_u32(&p, end, &right) && LIT(&p, end, ",\"fn\":") &&
-                scan_u32(&p, end, &left) && LIT(&p, end, "},\"ie\":") &&
-                scan_u32(&p, end, &id) && LIT(&p, end, "}") &&
-                (require_eol ? scan_eol(&p, end) : p == end)) {
-                *pp = p; *handled = true;
-                if (require_eol && !lean_next_record(s, k->line + 1)) return false;
-                LeanEntry e = {.tag = L_APP};
-                if (!(e.left = indexed(k, &l->exprs, left)) ||
-                    !(e.right = indexed(k, &l->exprs, right))) return false;
-                LeanRef x = s->receiver.entry(s->receiver.to, &e);
-                return x && append(k, &l->exprs, id, x);
-            }
+    if (!require_eol || end - p < EXPR_WINDOW) {
+        ExprRow row;
+        if (expression_row(&p, end, false, require_eol, &row)) {
+            *pp = p; *handled = true;
+            if (require_eol && !lean_next_record(s, k->line + 1)) return false;
+            return enter_expression(l, &row);
         }
-        return true;
     }
 
     if (c2 == 'i') {
         uint8_t c3 = p[3];
         if (c3 == 'e' && LIT(&p, end, "{\"ie\":")) {
             uint32_t id;
-            if (!scan_u32(&p, end, &id) || p + 2 >= end || p[0] != ',' || p[1] != '"') return true;
+            if (!scan_u32(&p, end, &id) || end - p < 3 || p[0] != ',' || p[1] != '"') return true;
             if (p[2] == 'l') {
-                if (LIT(&p, end, ",\"lam\":{\"binderInfo\":\"")) {
-                    uint32_t right, name, left;
-                    LeanEntry e = {.tag = L_LAM};
-                    if (scan_binder(&p, end, &e.binder) && LIT(&p, end, "\",\"body\":") &&
-                        scan_u32(&p, end, &right) && LIT(&p, end, ",\"name\":") &&
-                        scan_u32(&p, end, &name) && LIT(&p, end, ",\"type\":") &&
-                        scan_u32(&p, end, &left) && LIT(&p, end, "}}") &&
-                        (require_eol ? scan_eol(&p, end) : p == end)) {
-                        *pp = p; *handled = true;
-                        if (require_eol && !lean_next_record(s, k->line + 1)) return false;
-                        if (!(e.name = indexed(k, &l->names, name)) ||
-                            !(e.left = indexed(k, &l->exprs, left)) ||
-                            !(e.right = indexed(k, &l->exprs, right))) return false;
-                        LeanRef x = s->receiver.entry(s->receiver.to, &e);
-                        return x && append(k, &l->exprs, id, x);
-                    }
-                    return true;
-                }
                 if (LIT(&p, end, ",\"letE\":{\"body\":")) {
                     uint32_t right, name, left, val;
                     LeanEntry e = {.tag = L_LET};
@@ -1430,6 +1339,22 @@ NDJSON_NOINLINE bool usual_canonical(Lines *l, const uint8_t **pp, const uint8_t
                 }
             }
             return true;
+        }
+        if (c3 == 'l') {
+            LevelRow row;
+            if (!level_row(&p, end, require_eol, &row)) return true;
+            *pp = p;
+            *handled = true;
+            if (require_eol && !lean_next_record(s, k->line + 1)) return false;
+            LeanEntry e = {.tag = row.tag};
+            if (row.tag == L_PARAM) {
+                if (!(e.name = indexed(k, &l->names, row.a))) return false;
+            } else {
+                if (!(e.left = indexed(k, &l->levels, row.a))) return false;
+                if (row.tag != L_SUCC && !(e.right = indexed(k, &l->levels, row.b))) return false;
+            }
+            LeanRef x = s->receiver.entry(s->receiver.to, &e);
+            return x && append(k, &l->levels, row.id, x);
         }
         if (c3 == 'n' && LIT(&p, end, "{\"in\":")) {
             uint32_t id, pre;
@@ -1461,26 +1386,6 @@ NDJSON_NOINLINE bool usual_canonical(Lines *l, const uint8_t **pp, const uint8_t
                     return x && append(k, &l->names, id, x);
                 }
             }
-        }
-        return true;
-    }
-
-    if (c2 == 'f' && LIT(&p, end, "{\"forallE\":{\"binderInfo\":\"")) {
-        uint32_t right, name, left, id;
-        LeanEntry e = {.tag = L_PI};
-        if (scan_binder(&p, end, &e.binder) && LIT(&p, end, "\",\"body\":") &&
-            scan_u32(&p, end, &right) && LIT(&p, end, ",\"name\":") &&
-            scan_u32(&p, end, &name) && LIT(&p, end, ",\"type\":") &&
-            scan_u32(&p, end, &left) && LIT(&p, end, "},\"ie\":") &&
-            scan_u32(&p, end, &id) && LIT(&p, end, "}") &&
-            (require_eol ? scan_eol(&p, end) : p == end)) {
-            *pp = p; *handled = true;
-            if (require_eol && !lean_next_record(s, k->line + 1)) return false;
-            if (!(e.name = indexed(k, &l->names, name)) ||
-                !(e.left = indexed(k, &l->exprs, left)) ||
-                !(e.right = indexed(k, &l->exprs, right))) return false;
-            LeanRef x = s->receiver.entry(s->receiver.to, &e);
-            return x && append(k, &l->exprs, id, x);
         }
         return true;
     }
@@ -1600,7 +1505,7 @@ static bool read_line(Lines *l, const uint8_t *bytes, size_t n, bool digest_done
     return ok;
 }
 
-enum { READ_SIZE = 262144, READ_GUARD = 128 };
+enum { READ_SIZE = 262144 };
 
 /* What has been read is checked at once, as far as it has complete lines.
  * A pipe gives one line at a time, since another program can wait for the
@@ -1618,88 +1523,29 @@ static bool read_lines(LeanSource *s) {
         while (ok && (n = getline((char **)&bytes, &room, s->input)) >= 0)
             ok = read_line(l, bytes, (size_t)n, false);
     } else while (ok) {
-        if ((ok = lean_reserve(k, (void **)&bytes, &room, have + READ_SIZE + READ_GUARD, 1))) {
+        if (have > SIZE_MAX - READ_SIZE) {
+            ok = lean_fail(k, LEAN_RESOURCE, "reading JSON");
+            break;
+        }
+        if ((ok = lean_reserve(k, (void **)&bytes, &room, have + READ_SIZE, 1))) {
             size_t got = fread(bytes + have, 1, READ_SIZE, s->input);
             if (!got) break;
             if (l->document.known) stream_hash_update(&p2_hash, bytes + have, got);
             if (s->digest) cetta_native_sha256_update(s->digest, bytes + have, got);
             have += got;
-            memset(bytes + have, '\n', READ_GUARD);
             const uint8_t *p = bytes, *end = bytes + have;
-            const uint8_t *safe_end = have >= READ_GUARD ? end - READ_GUARD : bytes;
             while (ok && p < end) {
                 if (NDJSON_LIKELY(l->meta && !l->unsupported_header)) {
                     const uint8_t *line_start = p;
-                    /* Tight hot path for app / lam / forallE (93.2% of lines, <= 115 B < 128 B). */
-                    if (NDJSON_LIKELY(p <= safe_end)) {
-                        if (NDJSON_LIKELY(FLIT(&p, "{\"app\":{\"arg\":"))) {
-                            uint32_t right, left, id;
-                            if (NDJSON_LIKELY(scan_u32_fast(&p, &right) && FLIT(&p, ",\"fn\":") &&
-                                              scan_u32_fast(&p, &left) && FLIT(&p, "},\"ie\":") &&
-                                              scan_u32_fast(&p, &id) && FLIT(&p, "}") &&
-                                              scan_eol_fast(&p))) {
-                                if (NDJSON_UNLIKELY(!lean_next_record(s, k->line + 1))) {
-                                    ok = false; break;
-                                }
-                                LeanEntry e = {.tag = L_APP};
-                                if (NDJSON_UNLIKELY(!(e.left = indexed(k, &l->exprs, left)) ||
-                                                    !(e.right = indexed(k, &l->exprs, right)))) {
-                                    ok = bad(l); break;
-                                }
-                                LeanRef x = s->receiver.entry(s->receiver.to, &e);
-                                if (NDJSON_UNLIKELY(!x || !append(k, &l->exprs, id, x))) {
-                                    ok = bad(l); break;
-                                }
-                                continue;
-                            }
-                            p = line_start;
-                        } else if (FLIT(&p, "{\"ie\":")) {
-                            uint32_t id, right, name, left;
-                            LeanEntry e = {.tag = L_LAM};
-                            if (scan_u32_fast(&p, &id) && FLIT(&p, ",\"lam\":{\"binderInfo\":\"") &&
-                                scan_binder_fast(&p, &e.binder) && FLIT(&p, "\",\"body\":") &&
-                                scan_u32_fast(&p, &right) && FLIT(&p, ",\"name\":") &&
-                                scan_u32_fast(&p, &name) && FLIT(&p, ",\"type\":") &&
-                                scan_u32_fast(&p, &left) && FLIT(&p, "}}") && scan_eol_fast(&p)) {
-                                if (NDJSON_UNLIKELY(!lean_next_record(s, k->line + 1))) {
-                                    ok = false; break;
-                                }
-                                if (NDJSON_UNLIKELY(!(e.name = indexed(k, &l->names, name)) ||
-                                                    !(e.left = indexed(k, &l->exprs, left)) ||
-                                                    !(e.right = indexed(k, &l->exprs, right)))) {
-                                    ok = bad(l); break;
-                                }
-                                LeanRef x = s->receiver.entry(s->receiver.to, &e);
-                                if (NDJSON_UNLIKELY(!x || !append(k, &l->exprs, id, x))) {
-                                    ok = bad(l); break;
-                                }
-                                continue;
-                            }
-                            p = line_start;
-                        } else if (FLIT(&p, "{\"forallE\":{\"binderInfo\":\"")) {
-                            uint32_t right, name, left, id;
-                            LeanEntry e = {.tag = L_PI};
-                            if (scan_binder_fast(&p, &e.binder) && FLIT(&p, "\",\"body\":") &&
-                                scan_u32_fast(&p, &right) && FLIT(&p, ",\"name\":") &&
-                                scan_u32_fast(&p, &name) && FLIT(&p, ",\"type\":") &&
-                                scan_u32_fast(&p, &left) && FLIT(&p, "},\"ie\":") &&
-                                scan_u32_fast(&p, &id) && FLIT(&p, "}") && scan_eol_fast(&p)) {
-                                if (NDJSON_UNLIKELY(!lean_next_record(s, k->line + 1))) {
-                                    ok = false; break;
-                                }
-                                if (NDJSON_UNLIKELY(!(e.name = indexed(k, &l->names, name)) ||
-                                                    !(e.left = indexed(k, &l->exprs, left)) ||
-                                                    !(e.right = indexed(k, &l->exprs, right)))) {
-                                    ok = bad(l); break;
-                                }
-                                LeanRef x = s->receiver.entry(s->receiver.to, &e);
-                                if (NDJSON_UNLIKELY(!x || !append(k, &l->exprs, id, x))) {
-                                    ok = bad(l); break;
-                                }
-                                continue;
-                            }
-                            p = line_start;
+                    ExprRow row;
+                    if (NDJSON_LIKELY(expression_row(&p, end, true, true, &row))) {
+                        if (NDJSON_UNLIKELY(!lean_next_record(s, k->line + 1))) {
+                            ok = false; break;
                         }
+                        if (NDJSON_UNLIKELY(!enter_expression(l, &row))) {
+                            ok = bad(l); break;
+                        }
+                        continue;
                     }
                     bool handled = false;
                     ok = usual_canonical(l, &p, end, true, &handled);
@@ -1740,17 +1586,18 @@ static bool retain_lines(const LeanSource *s, TcRetainer *r) {
     const InputTable *tables[] = {&l->names, &l->levels, &l->exprs};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
         const InputTable *t = tables[i];
-        for (size_t j = l->published[i]; j < t->count; ++j)
-            if (t->values[j] && !tc_retain_term(r, t->values[j])) return false;
+        uint32_t end = cetta_mam_packed_size(&t->packed, t->ids.count);
+        for (size_t j = l->published[i]; j < end; ++j)
+            if (!tc_retain_term(r, t->values[j])) return false;
     }
     return true;
 }
 
 static void lines_kept(LeanSource *s) {
     Lines *l = (Lines *)s;
-    l->published[0] = l->names.count;
-    l->published[1] = l->levels.count;
-    l->published[2] = l->exprs.count;
+    l->published[0] = l->names.ids.count;
+    l->published[1] = l->levels.ids.count;
+    l->published[2] = cetta_mam_packed_size(&l->exprs.packed, l->exprs.ids.count);
 }
 
 static void close_lines(LeanSource *s) {
@@ -1758,6 +1605,7 @@ static void close_lines(LeanSource *s) {
     InputTable *tables[] = {&l->names, &l->levels, &l->exprs};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
         cetta_record_index_free(&tables[i]->ids);
+        cetta_mam_packed_free(&tables[i]->packed);
         free(tables[i]->values);
     }
     free(l->document.later);

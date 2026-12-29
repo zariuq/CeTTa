@@ -45,6 +45,37 @@ static void check_chain(CettaMamPlaceEnv *env, uint32_t row) {
     }
 }
 
+static void check_name_stack(void) {
+    enum { CAPACITY = 8 };
+    CettaMamPlaceName names[CAPACITY] = {0};
+    uint64_t key[CAPACITY] = {0};
+    /* A ninth key must share a bucket with an earlier one. */
+    uint64_t a = 0, b = 0;
+    for (uint64_t i = 1; i <= CAPACITY && !b; ++i)
+        for (uint64_t j = 0; j < i; ++j)
+            if (cetta_mam_place_bucket(i, CAPACITY) == cetta_mam_place_bucket(j, CAPACITY)) {
+                a = j;
+                b = i;
+                break;
+            }
+    assert(a != b);
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (uint32_t row = 1; row <= CAPACITY; ++row) {
+            key[row - 1] = (row + pass) & 1 ? a : b;
+            cetta_mam_place_name_push(names, CAPACITY, row, key[row - 1]);
+            assert(cetta_mam_place_name_head(names, CAPACITY, b) == row);
+        }
+        for (uint32_t row = CAPACITY; row; --row) {
+            uint32_t candidate = cetta_mam_place_name_head(names, CAPACITY, a);
+            assert(candidate == row && names[candidate - 1].previous == row - 1);
+            while (candidate && key[candidate - 1] != a) candidate = names[candidate - 1].previous;
+            assert(candidate == (key[row - 1] == a ? row : row - 1));
+            cetta_mam_place_name_pop(names, CAPACITY, row, key[row - 1]);
+        }
+        assert(!cetta_mam_place_name_head(names, CAPACITY, a));
+    }
+}
+
 static void exercise(bool indexed) {
     CettaMamPlaceEnv env = {.index_names = indexed};
     CettaMamPlace got;
@@ -172,6 +203,7 @@ static void check_forward(void) {
 }
 
 int main(void) {
+    check_name_stack();
     exercise(false);
     exercise(true);
     check_demands();

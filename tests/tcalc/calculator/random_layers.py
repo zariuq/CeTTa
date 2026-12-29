@@ -1214,7 +1214,7 @@ def test_one_combined_stack(rng: random.Random, idx: int, work: Path) -> tuple[i
     Types {{ Term; }}
     Terms {{
       A . |- "a" : Term;
-      B . |- "b" : Term;
+      B . |- "B" : Term;
       C . |- "c" : Term;
       Pair . left:Term, right:Term |- "p" left right : Term;
     }}

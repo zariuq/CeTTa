@@ -801,6 +801,13 @@ static TcDecision supply_through(TcTerms *terms, const ProgramView *program, TcT
     return TC_DECIDED_ADMITTED;
 }
 
+/* The call's row is already ordered from the outermost name in.
+ * Its names remain valid while the term table grows. */
+static TcTerm scope_argument(const void *view, uint32_t position) {
+    const TcSortEntry *row = view;
+    return row[position].name;
+}
+
 /* Return a closed abstraction as written. A call may instantiate the
  * leading lambdas with exactly the names visible to its caller. */
 TcDecision tc_term_in_scope(TcTerms *terms, const ProgramView *program, TcTermSupply **supply,
@@ -813,17 +820,13 @@ TcDecision tc_term_in_scope(TcTerms *terms, const ProgramView *program, TcTermSu
     status = generate(terms, program, *supply, rank, sort, contextual, &x, remaining);
     if (status != TC_DECIDED_ADMITTED) return status;
     if (!tc_has_binding(terms, x)) { *value = x; return TC_DECIDED_ADMITTED; }
-    if (scope.count > UINT32_MAX || scope.count > SIZE_MAX / sizeof(TcBinderImage))
+    if (scope.count > UINT32_MAX || scope.count > SIZE_MAX / sizeof(*scope.name))
         return TC_DECIDED_NO_MEMORY;
-    TcBinderImage *image = scope.count ? malloc(scope.count * sizeof(*image)) : NULL;
-    if (scope.count && !image) return TC_DECIDED_NO_MEMORY;
-    for (uint32_t j = 0; j < scope.count; ++j)
-        image[j] = (TcBinderImage){j, scope.name[scope.count - j - 1].name};
     TcBinder *binder = tc_binder_new(terms);
-    status = binder ? tc_binder_substitute_scope(binder, x, image, (uint32_t)scope.count, value) :
-                      TC_DECIDED_NO_MEMORY;
+    if (!binder) return TC_DECIDED_NO_MEMORY;
+    status = tc_binder_substitute_projection(binder, x, (uint32_t)scope.count, scope_argument,
+                                             scope.name, value);
     tc_binder_free(binder);
-    free(image);
     return status;
 }
 
@@ -840,15 +843,12 @@ TcDecision tc_term_prefix(TcTerms *terms, const ProgramView *program, TcTermSupp
     TcDecision filled = supply_through(terms, program, supply, count - 1, false, remaining);
     if (filled != TC_DECIDED_ADMITTED) return filled;
     TcTermSupply *bank = *supply;
-    if (scope.count > UINT32_MAX || scope.count > SIZE_MAX / sizeof(TcBinderImage) ||
+    if (scope.count > UINT32_MAX || scope.count > SIZE_MAX / sizeof(*scope.name) ||
         count > SIZE_MAX / sizeof(TcTerm)) return TC_DECIDED_NO_MEMORY;
     TcTerm *opened = calloc(count, sizeof(*opened));
-    TcBinderImage *image = scope.count ? malloc(scope.count * sizeof(*image)) : NULL;
     TcBinder *binder = tc_binder_new(terms);
     TcDecision status = TC_DECIDED_NO_MEMORY;
-    if (opened && binder && (!scope.count || image)) {
-        for (uint32_t j = 0; j < scope.count; ++j)
-            image[j] = (TcBinderImage){j, scope.name[scope.count - j - 1].name};
+    if (opened && binder) {
         size_t used = 0;
         status = local_terms(terms, program, goal, later, opened, count, &used, remaining);
         for (size_t i = 0; i < scope.count && used < count; ++i)
@@ -860,12 +860,12 @@ TcDecision tc_term_prefix(TcTerms *terms, const ProgramView *program, TcTermSupp
             status = generate(terms, program, bank, i, 0, false, &term, remaining);
             if (status != TC_DECIDED_ADMITTED) break;
             if (!tc_has_binding(terms, term)) { opened[used+i] = term; continue; }
-            TcDecision seen = tc_binder_substitute_scope(binder, term, image, (uint32_t)scope.count, &opened[used+i]);
+            TcDecision seen = tc_binder_substitute_projection(binder, term, (uint32_t)scope.count,
+                                                              scope_argument, scope.name, &opened[used+i]);
             if (seen == TC_DECIDED_DECLINED) opened[used+i] = 0;
             else if (seen != TC_DECIDED_ADMITTED) { status = seen; break; }
         }
     }
-    free(image);
     tc_binder_free(binder);
     if (status == TC_DECIDED_ADMITTED) *values = opened;
     else free(opened);

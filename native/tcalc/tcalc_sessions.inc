@@ -457,8 +457,8 @@ static tr_verdict session_admission(SessionAnswer *answer, tc_admission_status s
 }
 
 /* The answers to a formed question, or what a command is going to publish. The exit status. */
-static int session_search(TcJudgmentSession *session, JudgmentQuery query, uint64_t *remaining, SessionAnswer *answer,
-                          FILE *err) {
+static int session_search(TcJudgmentSession *session, JudgmentQuery query, const TcInterpretation *how,
+                          uint64_t *remaining, SessionAnswer *answer, FILE *err) {
     TcJudgments *program = &session->view;
     TcTerms *terms = tc_program_terms(session->store);
     const TcJudgmentStore *host = session->host;
@@ -471,7 +471,7 @@ static int session_search(TcJudgmentSession *session, JudgmentQuery query, uint6
     int status = session_ready(session, err);
     if (status) return status;
     if (mode->command) {
-        uint64_t budget = session->how.budget;
+        uint64_t budget = how->budget;
         sites->question = 0;
         tr_firing_ext authority = {.has_budget = true, .budget = budget};
         tc_admission_options options = {
@@ -487,7 +487,7 @@ static int session_search(TcJudgmentSession *session, JudgmentQuery query, uint6
             admitted = TC_ADMISSION_STALE;
         result->verdict = session_admission(answer, admitted);
     } else {
-        size_t work = (size_t)(program->proof_question ? *remaining : session->how.budget);
+        size_t work = (size_t)(program->proof_question ? *remaining : how->budget);
         tc_query_cursor *cursor = judgment_open_search(entry->frame, sites, query, work, NULL,
                                                       tc_set_providers, tc_set_nproviders, NULL);
         if (!cursor) return 1;
@@ -502,7 +502,7 @@ static int session_search(TcJudgmentSession *session, JudgmentQuery query, uint6
         tc_query_close(cursor);
         if (!finished) return 1;
     }
-    bool selected = judgment_select_answers(program, terms, &session->formation, &session->how, query, entry->frame,
+    bool selected = judgment_select_answers(program, terms, &session->formation, how, query, entry->frame,
                                             remaining, result, &answer->scopes, sites, NULL, &answer->stale,
                                             &answer->selected);
     return selected && !terms->failed ? 0 : 1;
@@ -606,7 +606,7 @@ static int session_query(TcJudgmentSession *session, JudgmentQuery query, FILE *
         return 0;
     }
     SessionAnswer answer;
-    int status = session_search(session, query, &remaining, &answer, err);
+    int status = session_search(session, query, &session->how, &remaining, &answer, err);
     bool told = false;
     if (!status && session_publishes(&answer)) {
         char *text = NULL;
@@ -1603,7 +1603,17 @@ static void session_print_refused(FILE *out, const SessionPrinter *printer, cons
  * TABLE FIRST ENTRY ...) QUESTION ...)` with the questions that are refused
  * when this one is asked. */
 static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name, const Form *form, TcAsked wanted,
-                        FILE *out, FILE *err, int *status) {
+                        const Form *limit, FILE *out, FILE *err, int *status) {
+    /* This attempt may borrow less search work than the session grants.
+     * Keep formation, the stored permissions and later questions unchanged. */
+    TcInterpretation how = session->how;
+    if (limit) {
+        const Form *amount = form_head(r, limit, "budget") && limit->count == 2 ? item_of(r, limit, 1) : NULL;
+        if (!amount || amount->kind != F_INTEGER || amount->value < 0)
+            return fail(r, limit->line, limit->column, "expected (budget N) with a nonnegative integer");
+        uint64_t cap = (uint64_t)amount->value;
+        if (cap < how.budget) how.budget = cap;
+    }
     TcJudgments *program = &session->view;
     bool command = wanted == TC_ASK_ATOMS;
     TcRefusedQuestions refused = {0};
@@ -1645,9 +1655,9 @@ static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name,
                            .context = asked.context, .ncontext = asked.ncontext, .open = asked.parameter, .only_answers = true};
     query.own_names = judgment_own_names(program, tc_program_terms(session->store), &query);
     if (wanted == TC_ASK_REFUSED) query.refused = &refused;
-    uint64_t remaining = session->how.budget;
+    uint64_t remaining = how.budget;
     SessionAnswer answer;
-    *status = session_search(session, query, &remaining, &answer, err);
+    *status = session_search(session, query, &how, &remaining, &answer, err);
     const tc_call_report *found = &answer.selected.view;
     ok = !*status && session_reaches(session, r, form, found->verdict == TR_BUDGET_EXHAUSTED);
     if (ok && !session_note_entries(session)) ok = no_memory(r);
@@ -1744,7 +1754,7 @@ int tc_session_ask(TcJudgmentSession *session, TcText table, TcText question, Tc
     session_reader(session, &r, error);
     int status = 0;
     bool ok = session_form(&r, table, &forms[0]) && session_form(&r, question, &forms[1]) &&
-              session_ask(session, &r, form_at(&r, forms[0]), form_at(&r, forms[1]), asked, out, err, &status);
+              session_ask(session, &r, form_at(&r, forms[0]), form_at(&r, forms[1]), asked, NULL, out, err, &status);
     if (!session_read(session, &r, ok) && !status) return error->line ? 2 : 1;
     return status ? status : ferror(out) ? 1 : 0;
 }
@@ -2037,9 +2047,11 @@ int tc_session_command(TcJudgmentSession *session, TcText text, FILE *out, FILE 
                 ok = session_line(session, &r, label, out);
                 fputs(")\n", out);
             }
-        } else if ((form_head(&r, f, "ask") || form_head(&r, f, "ask-command") || form_head(&r, f, "refusals")) && f->count == 3)
+        } else if ((form_head(&r, f, "ask") || form_head(&r, f, "ask-command") || form_head(&r, f, "refusals")) &&
+                   (f->count == 3 || f->count == 4))
             ok = session_ask(session, &r, label, item_of(&r, f, 2), form_head(&r, f, "ask") ? TC_ASK_ANSWERS :
-                             form_head(&r, f, "refusals") ? TC_ASK_REFUSED : TC_ASK_ATOMS, out, err, &status);
+                             form_head(&r, f, "refusals") ? TC_ASK_REFUSED : TC_ASK_ATOMS,
+                             f->count == 4 ? item_of(&r, f, 3) : NULL, out, err, &status);
         else if (command_form(&r, f)) status = session_command(session, &r, f, out, err, &ok);
         else ok = fail(&r, f->line, f->column, "expected a question or a command");
     }

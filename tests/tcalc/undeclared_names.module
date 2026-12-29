@@ -1,0 +1,133 @@
+-- Inferences that leave out the declarations of their names. Every place of a name gives it a sort: the argument of a
+-- constructor or of a judgment, an end of a comparison, the body of a binder, and what ?f[a] is applied to. The theories
+-- come in pairs, the first one with all declarations.
+Module UndeclaredNames {
+  Theory Core() {
+    Types { World; Process; Atom; Name; }
+    Terms {
+      Nil . |- "nil" : Atom;  Cons . a:Atom, as:Atom |- "cons" a as : Atom;  Word . n:Name |- "word" n : Atom;
+      Foo . |- "foo" : Name;  Bar . |- "bar" : Name;
+      Eval . a:Atom, ^v.p:[Atom -> Process] |- "eval" a p : Process;  New . ^x.p:[Atom -> Process] |- "new" p : Process;
+      Both . ^[x,y].p:[Atom -> Atom -> Process] |- "both" p : Process;  Any . ^[xs].p:[Atom* -> Process] |- "any" p : Process;
+      Equal . a:Atom, b:Atom, p:Process |- "equal" a b p : Process;  Give . a:Atom |- "give" a : Process;
+      Void . |- "void" : World;
+    }
+    Judgments { leaf(World, Process) -> (Process); value(Atom); named(Name); }
+    Inferences { Nil . |- value((Nil)); }
+  }
+  Theory Declared() {
+    Core()
+    Inferences {
+      Again . a:Atom, w:World, k:Atom -> Process | value(a) |- leaf(w, (Eval a ^v.?k[v]), ?k[a]);
+      Bind . w:World, t:Atom, p:Atom -> Process |- leaf(w, (New ^x.(Equal x t ?p[x])), ?p[t]);
+      Under . w:World, p:Atom -> Atom -> Process, q:Atom -> Process |
+        fresh x:Atom in { fresh y:Atom with value(x) in { leaf(w, ?p[x, y], ?q[y]) } }
+        |- leaf(w, (Both ^x.^y.?p[x, y]), (New ^y.?q[y]));
+      Whole . w:World, f:Atom -> Process |- leaf(w, (New f), (New f));
+      Many . w:World, f:Atom* -> Process |- leaf(w, (Any f), (Any f));
+      Compared . a:Atom, n:Name, m:Name | [Atom] a == (Word n), named(n), [Name] m /= n, not named(m) |- value((Cons a (Word m)));
+      At . w:World, a:Atom, p:Atom -> Process |- leaf(w, (Eval a ^x.?p[x]), (subst ^x.?p[x] a));
+    }
+  }
+  Theory Undeclared() {
+    Core()
+    Inferences {
+      Again . | value(a) |- leaf(w, (Eval a ^v.?k[v]), ?k[a]);
+      Bind . |- leaf(w, (New ^x.(Equal x t ?p[x])), ?p[t]);
+      Under . | fresh x:Atom in { fresh y:Atom with value(x) in { leaf(w, ?p[x, y], ?q[y]) } } |- leaf(w, (Both ^x.^y.?p[x, y]), (New ^y.?q[y]));
+      Whole . |- leaf(w, (New f), (New f));
+      Many . |- leaf(w, (Any f), (Any f));
+      Compared . | [Atom] a == (Word n), named(n), [Name] m /= n, not named(m) |- value((Cons a (Word m)));
+      -- Some names can be declared and others not.
+      At . w:World |- leaf(w, (Eval a ^x.?p[x]), (subst ^x.?p[x] a));
+    }
+  }
+
+  -- Sorts with parameters, and collections that a constructor is written like
+  Theory Lists() {
+    Types { Word; List(T); Proc; }
+    Terms {
+      W . |- "one" : Word;  V . |- "two" : Word;
+      Nil[T] . |- "[]" : List(T);  Cons[T] . x:T, xs:List(T) |- x ":" xs : List(T);
+      Zero . |- "0" : Proc;  Par . ps:HashBag(Proc) |- "{" ps "}" : Proc;  Row . ws:Vec(Word), p:Proc |- "row" ws p : Proc;
+    }
+    Judgments { member[T](T, List(T)); quiet(Proc); in(Word, HashBag(Word)); }
+  }
+  Theory ListsDeclared() {
+    Lists()
+    Inferences {
+      First[T] . x:T, xs:List(T) |- member(x, (Cons x xs));
+      Later[T] . x:T, xs:List(T), y:T | member(x, xs) |- member(x, (Cons y xs));
+      OfWords . xs:List(Word) |- member((W), (Cons (W) xs));
+      Together . p:Proc, r:HashBag(Proc) | quiet(p), quiet((Par r)) |- quiet({p, ...r});
+      Row . w:Word, ws:Vec(Word), p:Proc |- quiet((Row [w, ...ws] p));
+      In . w:Word, r:HashBag(Word) |- in(w, {w, ...r});
+    }
+  }
+  Theory ListsUndeclared() {
+    Lists()
+    Inferences {
+      First[T] . |- member(x, (Cons x xs));
+      Later[T] . | member(x, xs) |- member(x, (Cons y xs));
+      OfWords . |- member((W), (Cons (W) xs));
+      Together . | quiet(p), quiet((Par r)) |- quiet({p, ...r});
+      Row . |- quiet((Row [w, ...ws] p));
+      In . |- in(w, {w, ...r});
+    }
+  }
+  -- Sorts that speak of other names
+  Theory Indexed() {
+    Inductives {
+      Nat parameters () indices () : Type { Zero () : Nat; Succ (n : Nat) : Nat; }
+      Fin parameters () indices (n : Nat) : Type { First (n : Nat) : Fin (Succ n); Next (n : Nat, i : Fin n) : Fin (Succ n); }
+    }
+    Judgments { least[n : Nat, i : Fin n]; later[n : Nat, i : Fin n]; all[n : Nat, f : [i : Nat] Fin i]; }
+  }
+  Theory IndexedDeclared() {
+    Indexed()
+    Inferences {
+      Least[n : Nat] |- least((Succ n), (First n));
+      Later[n : Nat, i : Fin n] | not least(n, i) |- later(n, i);
+      All[n : Nat, f : [i : Nat] Fin i] | later(n, ?f[n]) |- all(n, f);
+    }
+  }
+  Theory IndexedUndeclared() {
+    Indexed()
+    Inferences {
+      Least . |- least((Succ n), (First n));
+      Later . | not least(n, i) |- later(n, i);
+      All . | later(n, ?f[n]) |- all(n, f);
+    }
+  }
+
+  -- A constructor takes a name if it is there already. If a later theory brings it, the inference declares the name.
+  Theory Early() { Core() Inferences { Named . |- value((Word w)); OfFoo . | named((Foo)) |- value((Word Foo)); } }
+  Theory EarlyDeclared() { Core() Inferences { Named . w:Name |- value((Word w)); OfFoo . | named((Foo)) |- value((Word (Foo))); } }
+  Theory LateWord() { Early() Terms { w . |- "w" : Name; } }
+  Theory LateWordDeclared() { EarlyDeclared() Terms { w . |- "w" : Name; } }
+
+  -- If an inference asks a judgment of a later theory, its names wait for this one.
+  Theory Waits() { Core() Inferences { Asks . | values(a, (Old)) |- value(a); Only . | values(r, r) |- value((Nil)); } }
+  Theory Answered() { Waits() Terms { Old . |- "old" : Atom; } Judgments { values(Atom, Atom); } Inferences { All . |- values(a, b); } }
+  Theory AnsweredDeclared() {
+    Core()
+    Terms { Old . |- "old" : Atom; }
+    Judgments { values(Atom, Atom); }
+    Inferences {
+      Asks . a:Atom | values(a, (Old)) |- value(a);  Only . r:Atom | values(r, r) |- value((Nil));  All . a:Atom, b:Atom |- values(a, b);
+    }
+  }
+
+  -- What is refused. In a language with its own notation foo would be the constructor Foo, so it is no variable here.
+  Theory LikeAConstructor() { Core() Inferences { Wrong . | named(foo) |- value((Word foo)); } }
+  Theory DeclaredAlike() { Core() Inferences { Right . foo:Name | named(foo) |- value((Word foo)); } }
+  Theory TwoSorts() { Core() Inferences { Wrong . |- leaf(w, w, (Give a)); } }
+  Theory NoSort() { Core() Inferences { Wrong . |- leaf(w, ?p[a], (Give (Nil))); } }
+  Theory TwoParameters() { Lists() Inferences { Wrong[S, T] . |- member(x, (Cons x xs)); } }
+  Theory UsedParameter() { Lists() Inferences { Wrong[T] . y:T | member(y, ys) |- member(x, (Cons x xs)); } }
+  Theory NoJudgment() { Core() Inferences { Wrong . | values(a) |- leaf(w, (Give (Nil)), (Give (Nil))); } }
+  Theory AnotherSort() { Core() Inferences { Wrong . w:Name |- leaf(w, p, p); } }
+  -- All that is wrong with the names of a block is told at once.
+  Theory Several() { Core() Inferences { WrongA . |- leaf(w, w, (Give a)); Right . |- value((Cons a b)); WrongB . | value(a), named(a) |- value((Nil)); } }
+  theory Undeclared()
+}

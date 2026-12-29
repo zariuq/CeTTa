@@ -56,7 +56,10 @@ def main():
     programs = {}
     for name, answer in zip(cases, answers[1:]):
         if name in rejected:
-            assert answer.startswith(f'(gslt:refused "{rejected[name][1]}'), (name, answer)
+            # Several affected inferences can report the same source error together.
+            cause = rejected[name][1]
+            forms = (f'(gslt:refused "{cause}', f'(gslt:refused "several clauses are refused" (LCons ("{cause}')
+            assert answer.startswith(forms), (name, answer)
         else:
             assert answer == '(compiled "Typed" 3 0)', (name, answer)
             programs[name] = (work / f"{name}.tcalc").read_bytes()

@@ -2,6 +2,7 @@
 #define CETTA_TCALC_CURSOR_H
 
 #include "tcalc_records.h"
+#include <string.h>
 
 /* A reader may build another term while inspecting a child. Keep an
  * offset into the pool so moving either backing array is harmless.
@@ -79,6 +80,22 @@ static inline __attribute__((always_inline)) TcTerm tc_first_item(const TcTerms 
     return tc_expression_label(node->value);
 }
 
+/* The spelling belongs to the owner of the handle, which may be
+ * a frozen prefix. A symbol with an embedded zero is never a shorter
+ * keyword and an identically spelled string is a different atom. */
+static inline bool tc_symbol_is(const TcTerms *pool, TcTerm term, const char *name) {
+    if (!term || term >= tc_total_nodes(pool)) return false;
+    const TcNode *n = tc_node_fast(pool, term);
+    if (n->kind != TC_SYMBOL || n->length != strlen(name)) return false;
+    return !n->length || !memcmp(tc_owner(pool, term)->byte + n->start, name, n->length);
+}
+
+static inline uint32_t tc_arity(const TcTerms *pool, TcTerm term) {
+    if (!term || term >= tc_total_nodes(pool)) return 0;
+    const TcNode *n = tc_node_fast(pool, term);
+    return n->kind == TC_EXPRESSION ? n->length : 0;
+}
+
 /* Single observations can use the current array offsets directly.
  * A caller retaining a view over insertions uses tc_children. */
 static inline __attribute__((always_inline)) TcTerm tc_item_at(const TcTerms *pool, TcTerm term, uint32_t i) {
@@ -102,6 +119,41 @@ static inline __attribute__((always_inline)) TcTerm tc_item_at(const TcTerms *po
     if (__builtin_expect(node->kind != TC_EXPRESSION || i >= node->length, 0)) return 0;
     if (node->head & TC_INLINE_FLAG) return tc_node_item_inline(node, i);
     return tc_read_item(owner, (size_t)node->start + i);
+}
+
+/* Inspect the label and the first two operands once, preserving the
+ * complete width. Missing operands are zero. The result contains only
+ * term numbers and survives relocation of either backing array. As
+ * with tc_item_at, a packed number can demand its half. */
+typedef struct { TcTerm label, first, second; uint32_t width; } TcLeadingItems;
+
+static inline __attribute__((always_inline)) TcLeadingItems tc_read_prefix(
+        const TcTerms *pool, TcTerm term, uint32_t required) {
+    if (__builtin_expect(!term || term >= tc_total_nodes(pool), 0)) return (TcLeadingItems){0};
+    const TcNode *n = tc_node_fast(pool, term);
+    if (n->kind != TC_EXPRESSION || (required ? n->length != required : !n->length))
+        return (TcLeadingItems){0};
+    uint32_t width = n->length;
+    TcTerm label = tc_expression_label(n->value);
+    if (n->head & TC_INLINE_FLAG) {
+        /* Inline records store zero in every unoccupied field. */
+        return (TcLeadingItems){label, n->start & ~TC_INLINE_HEAD_SYM, n->head & ~TC_INLINE_FLAG, width};
+    }
+    const TcTerms *owner = tc_owner(pool, term);
+    size_t start = n->start;
+    TcTerm x = width >= 2 ? tc_read_item(owner, start + 1) : 0;
+    TcTerm y = width >= 3 ? tc_read_item(owner, start + 2) : 0;
+    return (TcLeadingItems){label, x, y, width};
+}
+
+static inline TcLeadingItems tc_leading_items(const TcTerms *pool, TcTerm term) {
+    return tc_read_prefix(pool, term, 0);
+}
+
+/* Check the width before looking into the item array. In particular
+ * a packed number of width two never has to materialize its half. */
+static inline TcLeadingItems tc_binary_items(const TcTerms *pool, TcTerm term) {
+    return tc_read_prefix(pool, term, 3);
 }
 
 static inline __attribute__((always_inline)) int64_t tc_scalar_at(const TcTerms *pool, TcTerm term) {

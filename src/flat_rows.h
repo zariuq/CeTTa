@@ -15,6 +15,7 @@ typedef struct {
 typedef struct {
     uint64_t arity;
     bool fixed;
+    CettaMamColumnLinks links;
     uint32_t cols[CETTA_SPACE_FILE_MAX_ORDER_WIDTH], n;
     CettaSpaceFileField fields[CETTA_SPACE_FILE_MAX_ORDER_WIDTH];
 } CettaRowProjection;
@@ -57,11 +58,13 @@ bool cetta_flat_rows_get(const CettaFlatRows *, CettaRowRef, CettaRowLoan *);
 void cetta_flat_rows_return(CettaRowLoan *);
 
 /* Projection is a cover for match, exact for flat counts when all rigid
- * coordinates are represented and variables are linear. Bound spellings
- * and the removal mask are borrowed for the life of each clone. */
+ * coordinates and shared variables are represented. Bound spellings
+ * and the removal mask are borrowed for the life of each clone.
+ * An order-insensitive visitor may receive positions in index order.
+ * Selected fields are lent only until the next cursor operation. */
 bool cetta_flat_rows_scan(const CettaFlatRows *, const CettaRowProjection *,
-                          const CettaSpaceFileMask *, CettaRowCursor *);
-CettaRowStep cetta_flat_rows_next(CettaRowCursor *, CettaRowRef *);
+                          const CettaSpaceFileMask *, bool ordered, CettaRowCursor *);
+CettaRowStep cetta_flat_rows_next(CettaRowCursor *, CettaRowRef *, CettaSpaceFileColumns *);
 bool cetta_flat_rows_clone(const CettaRowCursor *, CettaRowCursor *);
 void cetta_flat_rows_end(CettaRowCursor *);
 size_t cetta_flat_rows_cursor_bytes(const CettaRowCursor *);

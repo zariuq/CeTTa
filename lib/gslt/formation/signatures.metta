@@ -25,8 +25,6 @@
 (= (gslt:context-names (LCons ($n $t) $cs)) (LCons $n (gslt:context-names $cs)))
 ; ---- the sorts of a declaration's variables, read from their positions (SchemaSortInference) ----
 ; the sorts a side's root determines, the occurrences of variables at an expected sort
-(= (gslt:lookup-type LNil $name) none)
-(= (gslt:lookup-type (LCons ($n $t) $rest) $name) (if (== (Key $n) (Key $name)) (some $t) (gslt:lookup-type $rest $name)))
 (= (gslt:option-list none) LNil)
 (= (gslt:option-list (some $x)) (LCons $x LNil))
 (= (gslt:bare-categories LNil $kind) LNil)
@@ -190,12 +188,16 @@
       ($other (gslt:premise-typed-variables $pr)))))
 (= (gslt:names-of-premises LNil) LNil)
 (= (gslt:names-of-premises (LCons $p $ps)) (gslt:append (gslt:names-of-premise $p) (gslt:names-of-premises $ps)))
-; The same without the terms in which a name must be absent.
+; The same without the terms of tests, in which a name must be absent
+; or for which a judgment must have no answer. The test of a member gets
+; a value for a name of its own (gslt:asked-inside).
 (= (gslt:untested-names LNil) LNil)
 (= (gslt:untested-names (LCons $p $ps))
    (gslt:append
      (case $p
        (((fresh $x $t) (LCons $x LNil))
+        ((query $r $args) (if (condition:is-test $r) LNil (gslt:names-list $args)))
+        ((allof $c $x (query $r2 $args2)) (LCons $c (gslt:drop-name $x (gslt:names-list $args2))))
         ((allof $c $x $body) (LCons $c (gslt:drop-name $x (gslt:untested-names (LCons $body LNil)))))
         ($other (gslt:names-of-premise $p))))
      (gslt:untested-names $ps)))

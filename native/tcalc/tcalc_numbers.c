@@ -1,5 +1,6 @@
 #include "tcalc_numbers.h"
 #include "tcalc_memory.h"
+#include "../mam/cetta_mam_bit_rank.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,16 +36,6 @@ static void *resize(TcNumbers *t, void *p, size_t count, size_t size) {
   if (!t->notes) tc_out_of_memory();
   t->failed = true;
   return NULL;
-}
-
-static unsigned bit_count(uint64_t bits) {
-#if defined(__GNUC__)
-  return (unsigned)__builtin_popcountll(bits);
-#else
-  unsigned n = 0;
-  for (; bits; bits &= bits - 1) ++n;
-  return n;
-#endif
 }
 
 /* The highest bit alone. */
@@ -125,7 +116,7 @@ void tc_numbers_free(TcNumbers *t) {
 }
 
 static TcNumberSet leaf(TcNumbers *t, uint32_t prefix, uint64_t bits) {
-  return bits ? node_of(t, (numbers_node){.prefix = prefix, .as.bits = bits, .count = bit_count(bits)}) : 0;
+  return bits ? node_of(t, (numbers_node){.prefix = prefix, .as.bits = bits, .count = cetta_mam_popcount(bits)}) : 0;
 }
 
 static TcNumberSet branch(TcNumbers *t, uint32_t prefix, uint32_t bit, TcNumberSet low, TcNumberSet high) {
@@ -267,7 +258,7 @@ uint32_t tc_numbers_rank(const TcNumbers *t, TcNumberSet set, uint32_t number) {
       continue;
     }
     if (n->bit || n->prefix != prefix) return n->prefix < prefix ? rank + n->count : rank;
-    return rank + bit_count(n->as.bits & ((UINT64_C(1) << number % 64) - 1));
+    return rank + cetta_mam_rank_below(n->as.bits, number % 64);
   }
 }
 

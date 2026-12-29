@@ -1,6 +1,7 @@
 #ifndef CETTA_TCALC_TERM_MEMO_H
 #define CETTA_TCALC_TERM_MEMO_H
 
+#include "../mam/cetta_mam_row_index.h"
 #include "tcalc_core.h"
 #include "tcalc_memory.h"
 #include <stdlib.h>
@@ -79,10 +80,7 @@ typedef struct TcTripleMemo {
 } TcTripleMemo;
 
 static inline size_t tc_triple_home(size_t capacity, uint32_t g, uint32_t a, uint32_t b) {
-    uint64_t h = (((uint64_t)a << 32) | b) ^ ((uint64_t)g * UINT64_C(0x9e3779b97f4a7c15));
-    h ^= h >> 29;
-    h *= UINT64_C(0xbf58476d1ce4e5b9);
-    return (size_t)(h ^ (h >> 32)) & (capacity - 1);
+    return (size_t)cetta_mam_row_hash((CettaMamRowKey){g, a, b}) & (capacity - 1);
 }
 
 static inline TcTripleEntry *tc_triple_slot(TcTripleEntry *slots, size_t capacity,

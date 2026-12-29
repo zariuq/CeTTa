@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "tcalc_core.h"
+#include "tcalc_binder.h"
+#include "tcalc_records.h"
 #include "tcalc_memory.h"
 #include "tcalc_syntax.h"
 #include "refused_requests.h"
@@ -417,14 +419,65 @@ static int check_pages(char **paths) {
     return faults != 0;
 }
 
+/* Fill the real node array before inserting an inline triple. The
+ * first request can fail and a later resize can move the array.
+ * If all requests fail, neither the weak link nor the index changes. */
+static void inline_growth(bool compact, bool indexed, bool persistent) {
+    fail_at = SIZE_MAX;
+    assert(tc_memory_reserve());
+    TcTerms *terms = tc_terms_new_compact(compact);
+    assert(terms && tc_terms_enable_inline_small(terms));
+    TcTerm label = tc_symbol(terms, "pair", 4), slot = tc_integer(terms, 31);
+    TcTerm x = tc_binding_form(terms, TC_BINDER_INDEX, &slot, 1);
+    assert(x > label && x > slot);
+    TcTerm previous = indexed ? tc_expression(terms, (TcTerm[]){label, x, slot}, 3) : 0;
+    assert(!indexed || previous);
+    size_t room = terms->node_cap - terms->nodes;
+    for (size_t j = 0; j < room; ++j) assert(tc_integer(terms, (int64_t)j + 100));
+    assert(terms->nodes == terms->node_cap);
+    size_t nodes = terms->nodes, count = terms->live, entries = terms->indexed;
+    int64_t anchor = terms->node[x].value;
+    assert(tc_expression_parent(anchor) == previous && !tc_expression_has_slot(anchor));
+
+    allocation_calls = 0;
+    failure_hit = false;
+    fail_at = 1;
+    fails_from_then_on = persistent;
+    TcTerm triple[] = {label, slot, x};
+    TcTerm made = tc_expression(terms, triple, 3);
+    fails_from_then_on = false;
+    fail_at = SIZE_MAX;
+    assert(failure_hit && allocation_calls > 1);
+    if (persistent) {
+        assert(!made && terms->failed);
+        assert(terms->nodes == nodes && terms->live == count && terms->indexed == entries);
+        assert(terms->node[x].value == anchor);
+    } else {
+        assert(made && !terms->failed && tc_expression(terms, triple, 3) == made);
+        for (uint32_t j = 0; j < 3; ++j) assert(tc_item(terms, made, j) == triple[j]);
+        assert(terms->live == count + 1 && terms->indexed == entries + (size_t)indexed);
+        assert(tc_expression_parent(terms->node[x].value) == (indexed ? previous : made));
+        assert(tc_expression_has_slot(terms->node[x].value) == indexed);
+        assert(terms->node[made].loose == 32 && terms->node[made].hash == UINT32_C(1) << 31);
+    }
+    tc_terms_free(terms);
+}
+
 int main(int count, char **arguments) {
     if (count > 1) return check_pages(arguments + 1);
+    for (unsigned i = 0; i < 8; ++i) inline_growth(i & 1, i & 2, i & 4);
+    puts("PASS: direct and indexed inline triples survive a failed resize or report persistent failure");
     size_t failures = check_failures(TC_STEP_ONE, TC_STORE_MULTISET,
         "(token 1) (token 2) "
         "(rule move-one (take (token 1)) (make (got 1))) "
         "(rule move-two (take (token 2)) (make (got 2)))");
     failures += check_failures(TC_STEP_ONE, TC_STORE_MULTISET,
         "$r (rule start (take (job $j)) (make (started $j)))");
+    /* When the optional name index cannot be made, the ordinary
+     * spelling walk must find the same binder through reallocation. */
+    failures += check_failures(TC_STEP_ONE, TC_STORE_MULTISET,
+        "(first. (a. (b. (c. (d. (e. (f. (g. (h. (i. (j. (k. (l. (m. (n. (o. (p. "
+        "(pair first p)))))))))))))))))) (pair first p)");
     failures += check_failures(TC_STEP_ONE, TC_STORE_MULTISET,
         "(a) (rule go (take (a)) (make (b))) (rule back (take (b)) (make (a)))");
     failures += check_failures(TC_STEP_EVERY, TC_STORE_SET,

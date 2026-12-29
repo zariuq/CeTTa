@@ -873,7 +873,11 @@
        (((gslt:parsed-document $module LNil) (gslt:parsed $module))
         ((gslt:parsed-document $module $blocks) (Refused attached-strategy))
         ($bad $bad)))))
-(= (written:read-block $value $label $owner $n $rows)
+; A guest grants the stated inference parameters. Inferring another
+; parameter from a misspelling can turn a diagonal into an arbitrary pair.
+(= (undeclared:supply $_items $_written $_inferences $missing)
+   (gslt:bad "a guest inference must declare its parameters" $missing))
+(= (written:read-block $value $label $owner $n $rows $_scope)
    (gslt:bad "expected explicit rule syntax" $label))
 (= (gslt:open-prepared-language $language) (gslt:prepare-language $language))
 (= (gslt:ref-rules-of $id $label) (gslt:bad "foreign index" $label))

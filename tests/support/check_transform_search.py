@@ -147,6 +147,68 @@ def space_in_call(binary):
     print("PASS: HE-DTT preserves the captured space argument and ordered answers")
 
 
+def bounded_conditions(binary):
+    # The only matching pair is used twice by the same question. A
+    # read can share that occurrence. Two takes cannot spend it twice.
+    source = """!(import! &self (library lib_transform))
+!(bind! &rows (new-space))
+!(bind! &out (new-space))
+!(add-atom &rows (pair k left left))
+!(add-atom &rows (pair k z wrong))
+!(add-atom &rows (tag r other))
+!(collapse (transform &rows (absent (, (pair $key $x $x) (tag $key $y))) empty))
+!(add-atom &rows (tag k right))
+!(collapse (transform &rows (unique (, (pair $key $x $x) (tag $key $y))) ($key $x $y)))
+!(collapse (transform &rows (unique (, (pair $key $x $x) (pair $key $x $x))) ($key $x)))
+!(add-atom &rows (tag k right))
+!(collapse (transform &rows (unique (, (pair $key $x $x) (tag $key $y))) ($key $x $y)))
+!(collapse (transform &rows (absent (, (pair $key $x $x) (tag $key $y))) empty))
+!(collapse (transform &rows (unique (take (, (pair $key $x $x) (tag $key $y)))) ($key $x $y) &out))
+!(collapse (get-atoms &out))
+!(add-atom &rows (tag q fixed))
+!(add-atom &rows (open $u fixed))
+!(collapse (transform &rows (unique (, (open $key fixed) (tag $key fixed))) $key))
+!(collapse (transform &rows (unique (, (tag $g fixed) (tag $g fixed))) $g))
+!(collapse (transform &rows (unique (take (, (tag $g fixed) (tag $g fixed)))) $g &out))
+!(collapse (get-atoms &out))
+"""
+    petta = """true
+true
+true
+true
+(empty)
+true
+((k left right))
+((k left))
+true
+()
+()
+()
+()
+true
+true
+(q)
+(q)
+()
+()
+"""
+    he = ("[()]\n" * 6 + "[(empty)]\n[()]\n[((k left right))]\n[((k left))]\n"
+          + "[()]\n" * 7 + "[(q)]\n[(q)]\n[()]\n[()]\n")
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work) / "unique.metta"
+        path.write_text(source)
+        for lang, expected in (("petta", petta), ("he", he)):
+            for mode in ("fast", "checked"):
+                for reference in ("0", "1"):
+                    env = dict(os.environ, CETTA_NATIVE_QUERY_REFERENCE=reference,
+                               CETTA_CHECK=f"transform.tcalc={mode}")
+                    result = subprocess.run([binary, "--lang", lang, path], env=env,
+                                            cwd=ROOT, capture_output=True, check=True)
+                    if result.stdout != expected.encode():
+                        raise AssertionError((lang, mode, reference, result.stdout, result.stderr))
+    print("PASS: bounded joint queries preserve repeated variables, open rows and take multiplicity")
+
+
 def completed_tail(binary):
     """First selection cannot suppress a later effect, exception or open call."""
     setup = """!(import! &self (library lib_transform))
@@ -206,6 +268,7 @@ def main():
     retry_after_collision(args.binary.resolve())
     space_in_call(args.binary.resolve())
     completed_tail(args.binary.resolve())
+    bounded_conditions(args.binary.resolve())
     totals = Counter()
     programs = 0
     for lang in ("petta", "he"):

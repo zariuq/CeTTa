@@ -1693,17 +1693,17 @@ def _build_event_map_case_one(rng: random.Random, idx: int, kind: str, work: Pat
             src_mod = f'''Module EvCase_{idx} {{
   Theory S0() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Lam . ^z.b:[T -> T] |- "l" b : T; App . f:T, x:T |- "ap" f x : T; }}
+    Terms {{ A . |- "a" : T; B . |- "B" : T; C . |- "c" : T; Lam . ^z.b:[T -> T] |- "l" b : T; App . f:T, x:T |- "ap" f x : T; }}
     Rewrites {{ {src_r} . x:T |- "App"("Lam"(^z.b), x) ~> [x/#0]b; }}
   }}
   Theory S1() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Fn . ^z.b:[T -> T] |- "fn" b : T; Call . x:T, f:T |- "cl" x f : T; }}
+    Terms {{ A . |- "a" : T; B . |- "B" : T; C . |- "c" : T; Fn . ^z.b:[T -> T] |- "fn" b : T; Call . x:T, f:T |- "cl" x f : T; }}
     Rewrites {{ {mid_r} . x:T |- "Call"(x, "Fn"(^z.b)) ~> [x/#0]b; }}
   }}
   Theory S2() {{
     Types {{ T; }}
-    Terms {{ A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Fn . ^z.b:[T -> T] |- "fn" b : T; Call . x:T, f:T |- "cl" x f : T; }}
+    Terms {{ A . |- "a" : T; B . |- "B" : T; C . |- "c" : T; Fn . ^z.b:[T -> T] |- "fn" b : T; Call . x:T, f:T |- "cl" x f : T; }}
     Rewrites {{
       {r_a} . x:T |- "Call"(x, "Fn"(^z.b)) ~> [x/#0]b;
       {r_b} . x:T |- "Call"(x, "Fn"(^z.b)) ~> [x/#0]b;

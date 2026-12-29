@@ -16,6 +16,7 @@ OUT = LIB / "relay" / "gslt_source.metta"
 ROOTS = ("gslt:decode-document", "gslt:theories-of", "gslt:entry-in",
          "gslt:read-presentation", "gslt:transform-theory")
 BOUNDARY = {
+    "undeclared:supply",
     "gslt:import-path", "gslt:parse-module-file", "written:read-block", "gslt:read-token",
     "gslt:open-prepared-language", "gslt:finish-prepared-language",
     "gslt:ref-rules-of", "gslt:ref-all-terms", "ast-internal:sym->str",

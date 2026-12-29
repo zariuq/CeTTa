@@ -1,0 +1,65 @@
+-- Layers over languages with a notation of their own. Beside each stands the theory that it comes out as.
+Module PurseLayersInWords {
+  Theory Rho {
+    Types { Proc; Name; }
+    Terms {
+      Zero . Proc ::= "0";
+      Drop . Proc ::= "*" Name;
+      Quote . Name ::= "@" Proc;
+      Par . Proc ::= "{" HashBag(Proc) sep("|") "}" ![flatten, unit "Zero"];
+      Output . Proc ::= Name "!" "(" Proc ")";
+      Input . Proc ::= "for" "(" x:Name "<-" Name ")" ^x.Proc;
+      priorities Quote > Drop > Output > Input;
+    }
+    Equations { QuoteDrop(x:Name): @ *x = x; }
+  }
+  Theory Steps {
+    Rho
+    Rewrites {
+      Comm: {for(x <- n) p | n!(q) | ...rest} ~> {?p[@q] | ...rest};
+      ParCong: if s ~> t then {s | ...rest} ~> {t | ...rest};
+    }
+  }
+  Theory Paid {
+    Steps
+    Types { Coins; }
+    Terms { None . Coins ::= "none";  Coin . Coins ::= "coin" "." Coins;  For . Coins ::= "for" Name "," Coins; }
+    Layer Paid . Account ::= Proc "with" R:Coins { Comm: if n # R then coin.for n, R ~> for n, R; }
+  }
+  Theory PaidByHand {
+    Rho
+    Types { Coins; }
+    Terms { None . Coins ::= "none";  Coin . Coins ::= "coin" "." Coins;  For . Coins ::= "for" Name "," Coins; }
+    Terms { Paid . Account ::= Proc "with" Coins; }
+    -- A communication leaves the other processes as they are, so it needs no ParCong.
+    Rewrites { Comm: if n # R then {for(x <- n) p | n!(q) | ...rest} with coin.for n, R ~> {?p[@q] | ...rest} with for n, R; }
+  }
+
+  Theory Coined {
+    Steps
+    Types { Coins; }
+    Terms { None . Coins ::= "none";  Coin . Coins ::= "coin" "." Coins; }
+    Layer Paid . Account ::= Proc "with" R:Coins { Comm: coin.R ~> R; }
+  }
+
+  -- The purse has a sort to which a constructor without a word leads. The variable n is a number in the rewrite below, and in
+  -- the purse a price.
+  Theory Shop {
+    Types { Item; Number; Price; Purse; }
+    Terms {
+      Item ::= "bread" | "wine";  Number ::= "one" | "two";
+      Buy . Task ::= "buy" Item "at" Number;  Done . Task ::= "done";
+      AsPrice . Price ::= Number;  Free . Price ::= "free";
+      Empty . Purse ::= "empty";  Money . Purse ::= Price "and" Purse;
+    }
+  }
+  Theory Purse {
+    Shop Rewrites { Buy(i:Item, n:Number): buy i at n ~> done; }
+    Layer Buying . Customer ::= Task "from" R:Purse { Buy: n and R ~> free and R; }
+  }
+  Theory PurseByHand {
+    Shop Terms { Buying . Customer ::= Task "from" Purse; }
+    Rewrites { Buy(i:Item, n:Number, R:Purse): "Buying"("Buy"(i, n), "Money"("AsPrice"(n), R)) ~> "Buying"("Done"(), "Money"("Free"(), R)); }
+  }
+  theory Paid
+}

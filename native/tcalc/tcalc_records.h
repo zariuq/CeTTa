@@ -90,6 +90,7 @@ static inline TcTerm tc_expression_label(int64_t word) {
  *       items[1] = n->start & ~TC_INLINE_HEAD_SYM
  *       items[2] = n->head  & ~TC_INLINE_FLAG
  *       head_sym = (n->start & TC_INLINE_HEAD_SYM) ? items[0] : 0
+ *     Unused inline words are zero once these flags are masked out.
  *   - TC_PARENT_HAS_SLOT (bit 31 of low-32 expression TcNode.value) is a monotone
  *     write-once hint recording that at least one sibling expression anchored at
  *     this child was inserted into the overflow hash table. */

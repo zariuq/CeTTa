@@ -5,6 +5,8 @@
 #include "tcalc_syntax.h"
 #include "tcalc_binder.h"
 #include "tcalc_binder_name.h"
+#include "../mam/cetta_mam_place_env.h"
+#include "../mam/cetta_mam_decimal.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
 #include "tcalc_formation.h"
@@ -145,10 +147,15 @@ typedef struct {
     bool spelled;
 } OpenTerm;
 
+/* The distance to a name counts every abstraction, including those
+ * without names. Only named heads can match a spelling. */
+typedef struct { uint32_t form, depth; } BoundName;
+
 typedef struct {
     OpenTerm *open; size_t depth, open_cap;
     TcTerm *part; TcSpelling *spelling; size_t parts, part_cap;
-    const Form **binder; uint32_t binders; size_t binder_cap;   /* the heads of the abstractions around the place */
+    BoundName *binder; uint32_t named, binders; size_t binder_cap;
+    CettaMamPlaceName *name_index;
 } TermReading;
 
 static void term_reading_free(TermReading *reading) {
@@ -156,6 +163,7 @@ static void term_reading_free(TermReading *reading) {
     free(reading->part);
     free(reading->spelling);
     free(reading->binder);
+    free(reading->name_index);
 }
 
 typedef struct {
@@ -824,11 +832,30 @@ static TcTerm outside_term(Reader *r, TcTerms *t, const Form *f, Scope *scope) {
     return term;
 }
 
-static bool bound_spelling(const TermReading *around, const Form *f, uint32_t *position) {
-    for (uint32_t i = 0; i < around->binders; ++i) {
-        const Form *b = around->binder[around->binders - 1 - i];
-        if (b && b->length == f->length + 1 && !memcmp(b->text, f->text, f->length)) {
-            if (position) *position = i;
+static uint64_t spelling_key(const Form *word, size_t length) {
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < length; ++i) h = (h ^ (unsigned char)word->text[i]) * UINT64_C(1099511628211);
+    return h;
+}
+
+static void index_spelling(const Reader *r, uint32_t row) {
+    const TermReading *reading = &r->reading;
+    const Form *head = form_at(r, reading->binder[row - 1].form);
+    cetta_mam_place_name_push(reading->name_index, (uint32_t)reading->binder_cap, row,
+                              spelling_key(head, head->length - 1));
+}
+
+static bool bound_spelling(const Reader *r, const Form *f, uint32_t *position) {
+    const TermReading *around = &r->reading;
+    if (!around->named) return false;
+    const CettaMamPlaceName *index = around->name_index;
+    uint32_t i = index ? cetta_mam_place_name_head(index, (uint32_t)around->binder_cap,
+                                                  spelling_key(f, f->length)) : around->named;
+    for (; i; i = index ? index[i - 1].previous : i - 1) {
+        BoundName at = around->binder[i - 1];
+        const Form *b = form_at(r, at.form);
+        if (b->length == f->length + 1 && !memcmp(b->text, f->text, f->length)) {
+            if (position) *position = around->binders - at.depth;
             return true;
         }
     }
@@ -843,17 +870,19 @@ static TcTerm single_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
     switch (f->kind) {
     case F_SYMBOL: {
         uint32_t position;
-        if (bound_spelling(around, f, &position)) return bound_term(t, position);
+        if (bound_spelling(r, f, &position)) return bound_term(t, position);
         bool nominal = scope->receipt_names && f->text[0] == '@';
         if (f->length > 1 && (f->text[0] == '^' || nominal) && isdigit((unsigned char)f->text[1])) {
-            uint64_t number = 0;
-            for (size_t i = 1; i < f->length; ++i) {
-                unsigned char c = (unsigned char)f->text[i];
-                if (!isdigit(c) || number > (UINT32_MAX - (uint64_t)(c - '0')) / 10u) {
-                    fail(r, f->line, f->column, nominal ? "invalid scoped name" : "invalid bound variable index");
-                    return 0;
-                }
-                number = number * 10u + (uint64_t)(c - '0');
+            /* A binder may have redundant leading zeroes, including
+             * more than one word of them. Preserve the final digit. */
+            size_t start = 1;
+            while (start < f->length - 1 && f->text[start] == '0') ++start;
+            uint64_t number;
+            if (f->length - start > 10u ||
+                !cetta_mam_decimal19(f->text + start, f->length - start, &number) ||
+                number > UINT32_MAX) {
+                fail(r, f->line, f->column, nominal ? "invalid scoped name" : "invalid bound variable index");
+                return 0;
             }
             if (nominal) {
                 TcTerm value = tc_integer(t, (int64_t)number);
@@ -941,24 +970,36 @@ static bool open_term(Reader *r, const Form *f, const Scope *scope, bool in_rule
         return fail(r, head->line, head->column, "invalid binder label before dot");
     if (binder) {
         if (f->count != 2 || reading->binders == UINT32_MAX) return fail(r, f->line, f->column, "a binder expects one body");
-        if (reading->binders == reading->binder_cap) {
+        if (named && reading->named == reading->binder_cap) {
             size_t cap = reading->binder_cap ? 2 * reading->binder_cap : 16;
-            const Form **grown = realloc(reading->binder, cap * sizeof *grown);
+            if (cap <= reading->binder_cap || cap > SIZE_MAX / sizeof *reading->binder) return no_memory(r);
+            BoundName *grown = realloc(reading->binder, cap * sizeof *grown);
             if (!grown) return no_memory(r);
             reading->binder = grown;
             reading->binder_cap = cap;
+            /* The first few names fit a short scan. Index deeper scopes
+             * on growth, retaining the scan on allocation failure. */
+            free(reading->name_index);
+            reading->name_index = reading->named && cap <= UINT32_MAX ?
+                calloc(cap, sizeof *reading->name_index) : NULL;
+            if (reading->name_index)
+                for (uint32_t i = 1; i <= reading->named; ++i) index_spelling(r, i);
         }
-        reading->binder[reading->binders++] = named ? head : NULL;
+        ++reading->binders;
+        if (named) {
+            reading->binder[reading->named++] = (BoundName){r->item[f->first], reading->binders};
+            if (reading->name_index) index_spelling(r, reading->named);
+        }
         list.operation = TC_BINDER_LAMBDA;
         list.next = 1;
     } else if (head && scope->judgment && head->kind == F_VARIABLE) {
         list.operation = TC_BINDER_APPLY;
     } else if (head && f->count == 2 && (is_word(r, head, "@") || is_word(r, head, "*")) &&
-               !bound_spelling(reading, head, NULL)) {
+               !bound_spelling(r, head, NULL)) {
         list.operation = is_word(r, head, "@") ? TC_BINDER_QUOTE : TC_BINDER_DROP;
         list.next = 1;
     } else if (head && !scope->judgment && !scope->receipt_names &&
-               is_word(r, head, "@tuple") && !bound_spelling(reading, head, NULL)) {
+               is_word(r, head, "@tuple") && !bound_spelling(r, head, NULL)) {
         /* In a field store @tuple quotes an ordinary head. The judgment
          * reader keeps its tuple marker until operator interpretation,
          * so (@tuple f x) and ((f) x) both differ from (f x). */
@@ -1021,6 +1062,12 @@ static TcTerm close_term(Reader *r, TcTerms *t, Scope *scope) {
     TcTerm out;
     if (list.operation == TC_BINDER_LAMBDA) {
         const Form *head = item_of(r, f, 0);
+        if (reading->named && reading->binder[reading->named - 1].depth == reading->binders) {
+            if (reading->name_index)
+                cetta_mam_place_name_pop(reading->name_index, (uint32_t)reading->binder_cap,
+                                          reading->named, spelling_key(head, head->length - 1));
+            --reading->named;
+        }
         --reading->binders;
         out = tc_binding_form(t, TC_BINDER_LAMBDA, items, count);
         scope->spelling = tc_spell(t, out, head->text, head->length, reading->spelling + list.first, 2);
@@ -1069,7 +1116,9 @@ static TcTerm term_of(Reader *r, TcTerms *t, const Form *f, Scope *scope, bool i
         if (!ok || !reading->depth) break;
         f = next_part(r, &reading->open[reading->depth - 1], scope);
     }
-    reading->depth = reading->parts = reading->binders = 0;
+    if (reading->named && reading->name_index)
+        memset(reading->name_index, 0, reading->binder_cap * sizeof *reading->name_index);
+    reading->depth = reading->parts = reading->named = reading->binders = 0;
     scope->level = level;
     scope->scope_binders = scope_binders;
     return ok ? term : 0;

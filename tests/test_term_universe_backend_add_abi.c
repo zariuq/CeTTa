@@ -11,6 +11,7 @@
 #include "mork_space_bridge_runtime.h"
 #include "parser.h"
 #include "space.h"
+#include "space_match_backend.h"
 #include "stats.h"
 #include "subst_tree.h"
 #include "symbol.h"
@@ -1910,22 +1911,96 @@ static void test_parser_direct_add_boundary(TermUniverse *universe, Arena *scrat
     arena_free(&persistent);
 }
 
+/* Cursor and dump carry wide bridge values, including short names. The
+ * count and query key interfaces below still take compact MORK keys. */
+static const uint8_t bridge_pair_a_17[] = {
+    0,0,0,0,3,
+    1,0,0,0,4,'p','a','i','r',
+    1,0,0,0,1,'A',
+    1,0,0,0,2,'1','7',
+};
+
+/* Slots introduced below a constructor remain visible to later
+ * siblings. They end at the expression boundary. */
+static void test_bridge_variable_order(TermUniverse *u) {
+    static const uint8_t nested[] = {
+        0,0,0,0,3,                    /* (pair (x y) x) */
+        1,0,0,0,4,'p','a','i','r',
+        0,0,0,0,2,2,2,
+        3,0,
+    };
+    static const uint8_t forward[] = {0,0,0,0,2,3,0,2};
+    static const uint8_t borrowed[] = {3,0};
+    static const uint8_t empty[] = {0,0,0,0,0};
+    /* Keep arities within the compact key range while using every slot. */
+    uint8_t full[83] = {0,0,0,0,4,0,0,0,0,32};
+    memset(full + 10, 2, 32);
+    full[46] = 32;
+    memset(full + 47, 2, 32);
+    full[79] = 3;
+    full[80] = 63;
+    full[81] = 3;
+    full[82] = 0;
+    uint8_t more[sizeof(full) - 1];
+    memcpy(more, full, sizeof(more));
+    more[79] = 2;
+    more[80] = 3;
+    more[81] = 63;
+    for (unsigned cursor = 0; cursor < 2; ++cursor) {
+        Space dst;
+        space_init_with_universe(&dst, u);
+        uint64_t n;
+        reset_bridge_capture();
+        g_bridge_expr_cursor_enabled = cursor != 0;
+        g_bridge_value_count = 3;
+        g_bridge_value_bytes[0] = nested;
+        g_bridge_value_lens[0] = sizeof(nested);
+        g_bridge_value_bytes[1] = full;
+        g_bridge_value_lens[1] = sizeof(full);
+        g_bridge_value_bytes[2] = empty;
+        g_bridge_value_lens[2] = sizeof(empty);
+        reset_term_universe_witnesses(u);
+        assert(space_match_backend_import_bridge_space(&dst, g_fake_bridge_space, &n) ==
+            SPACE_BRIDGE_IMPORT_OK);
+        assert(n == 3 && space_length64(&dst) == 3);
+        CettaTermUniverseDiagnostics seen = snapshot_term_universe_witnesses(u);
+        assert(seen.legacy_top_down_stable_admissions == 0 && seen.lazy_decode_count == 0 &&
+               seen.legacy_hash_recompute_count == 0);
+        AtomId pair = space_get_atom_id_at64(&dst, 0), xy = tu_child(u, pair, 1);
+        assert(tu_arity(u, pair) == 3 && tu_arity(u, xy) == 2);
+        assert(tu_kind(u, tu_child(u, xy, 0)) == ATOM_VAR);
+        assert(tu_child(u, xy, 0) != tu_child(u, xy, 1));
+        assert(tu_child(u, xy, 0) == tu_child(u, pair, 2));
+        AtomId many = space_get_atom_id_at64(&dst, 1);
+        assert(tu_child(u, tu_child(u, many, 1), 31) == tu_child(u, many, 2));
+        assert(tu_child(u, tu_child(u, many, 0), 0) == tu_child(u, many, 3));
+        assert(tu_child(u, many, 2) != tu_child(u, many, 3));
+        assert(tu_arity(u, space_get_atom_id_at64(&dst, 2)) == 0);
+
+        const uint8_t *cases[] = {forward, borrowed, more, nested};
+        size_t lengths[] = {sizeof(forward), sizeof(borrowed), sizeof(more), sizeof(nested) - 1};
+        for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+            g_bridge_value_count = 2;
+            g_bridge_value_bytes[1] = cases[i];
+            g_bridge_value_lens[1] = lengths[i];
+            assert(space_match_backend_import_bridge_space(&dst, g_fake_bridge_space, &n) ==
+                SPACE_BRIDGE_IMPORT_NEEDS_TEXT_FALLBACK);
+            assert(n == 0 && space_length64(&dst) == 3);
+        }
+        reset_bridge_capture();
+        space_free(&dst);
+    }
+}
+
 static void test_bridge_structural_import_boundary(TermUniverse *universe,
                                                    Arena *scratch) {
-    static const uint8_t pair_a_17[] = {
-        3u,
-        0xC4u, 'p', 'a', 'i', 'r',
-        0xC1u, 'A',
-        0xC2u, '1', '7',
-    };
     static const uint8_t solo_string[] = {
-        0xC6u, '"', 's', 'o', 'l', 'o', '"',
+        1,0,0,0,6,'"','s','o','l','o','"',
     };
     static const uint8_t pair_same_var[] = {
-        3u,
-        0xC4u, 'p', 'a', 'i', 'r',
-        0xC0u,
-        0x80u,
+        0,0,0,0,3,
+        1,0,0,0,4,'p','a','i','r',
+        2,3,0,
     };
     Space imported_space;
     uint64_t loaded = 0;
@@ -1934,8 +2009,8 @@ static void test_bridge_structural_import_boundary(TermUniverse *universe,
     space_init_with_universe(&imported_space, universe);
 
     reset_bridge_capture();
-    g_bridge_value_bytes[0] = pair_a_17;
-    g_bridge_value_lens[0] = sizeof(pair_a_17);
+    g_bridge_value_bytes[0] = bridge_pair_a_17;
+    g_bridge_value_lens[0] = sizeof(bridge_pair_a_17);
     g_bridge_value_bytes[1] = solo_string;
     g_bridge_value_lens[1] = sizeof(solo_string);
     g_bridge_value_count = 2;
@@ -2016,12 +2091,6 @@ static void test_bridge_structural_import_boundary(TermUniverse *universe,
 }
 
 static void test_pathmap_no_universe_import_boundary(void) {
-    static const uint8_t pair_a_17[] = {
-        3u,
-        0xC4u, 'p', 'a', 'i', 'r',
-        0xC1u, 'A',
-        0xC2u, '1', '7',
-    };
     Space imported_space;
     uint64_t loaded = 1234;
 
@@ -2034,8 +2103,8 @@ static void test_pathmap_no_universe_import_boundary(void) {
     }
 
     reset_bridge_capture();
-    g_bridge_value_bytes[0] = pair_a_17;
-    g_bridge_value_lens[0] = sizeof(pair_a_17);
+    g_bridge_value_bytes[0] = bridge_pair_a_17;
+    g_bridge_value_lens[0] = sizeof(bridge_pair_a_17);
     g_bridge_value_count = 1;
     {
         SpaceTransferEndpoint dst_endpoint = {
@@ -2143,9 +2212,9 @@ test_bridge_contextual_query_context_count_ceiling_falls_back_materialized(
     Arena *scratch) {
     uint8_t packet[20];
     static const uint8_t ctx_query_foo[] = {
-        2u,
-        0xC9u, 'c', 't', 'x', '-', 'q', 'u', 'e', 'r', 'y',
-        0xC3u, 'f', 'o', 'o',
+        0,0,0,0,2,
+        1,0,0,0,9,'c','t','x','-','q','u','e','r','y',
+        1,0,0,0,3,'f','o','o',
     };
     uint32_t visited = 0;
     Atom *query = expr2(scratch, sym(scratch, "ctx-query"), var(scratch, "x", var_id_from_base(17)));
@@ -2178,12 +2247,6 @@ static void
 test_bridge_contextual_exact_entry_count_ceiling_falls_back_expr_dump(
     TermUniverse *universe) {
     uint8_t packet[28];
-    static const uint8_t wide_pair_a_17[] = {
-        0x00u, 0x00u, 0x00u, 0x00u, 0x03u,
-        0x01u, 0x00u, 0x00u, 0x00u, 0x04u, 'p', 'a', 'i', 'r',
-        0x01u, 0x00u, 0x00u, 0x00u, 0x01u, 'A',
-        0x01u, 0x00u, 0x00u, 0x00u, 0x02u, '1', '7',
-    };
     Space imported_space;
     Arena check;
 
@@ -2208,8 +2271,8 @@ test_bridge_contextual_exact_entry_count_ceiling_falls_back_expr_dump(
     g_bridge_contextual_exact_packet_len = sizeof(packet);
     g_bridge_contextual_exact_atoms = 1u;
     g_bridge_expr_cursor_enabled = false;
-    g_bridge_value_bytes[0] = wide_pair_a_17;
-    g_bridge_value_lens[0] = sizeof(wide_pair_a_17);
+    g_bridge_value_bytes[0] = bridge_pair_a_17;
+    g_bridge_value_lens[0] = sizeof(bridge_pair_a_17);
     g_bridge_value_count = 1u;
     imported_space.match_backend.pathmap.bridge.bridge_active = true;
     imported_space.match_backend.pathmap.bridge.bridge_space = g_fake_bridge_space;
@@ -2463,15 +2526,14 @@ static void test_mork_direct_query_slot_ceiling_falls_back_materialized(
     Arena *scratch
 ) {
     static const uint8_t direct_slot_atom[] = {
-        2u,
-        0xD4u, 'd', 'i', 'r', 'e', 'c', 't', '-', 's', 'l', 'o', 't', '-',
-        'o', 'v', 'e', 'r', 'f', 'l', 'o', 'w',
-        5u,
-        0xC5u, 'c', 'h', 'u', 'n', 'k',
-        0xC1u, 'A',
-        0xC1u, 'B',
-        0xC1u, 'C',
-        0xC1u, 'D',
+        0,0,0,0,2,
+        1,0,0,0,20,'d','i','r','e','c','t','-','s','l','o','t','-','o','v','e','r','f','l','o','w',
+        0,0,0,0,5,
+        1,0,0,0,5,'c','h','u','n','k',
+        1,0,0,0,1,'A',
+        1,0,0,0,1,'B',
+        1,0,0,0,1,'C',
+        1,0,0,0,1,'D',
     };
     uint32_t visited = 0;
     Atom *query = large_var_query(scratch, "direct-slot-overflow", 0u, 4u);
@@ -2769,6 +2831,7 @@ int main(void) {
     test_subst_tree_adversarial_int_fanout(&scratch);
     test_parser_direct_add_boundary(&universe, &scratch);
     test_bridge_structural_import_boundary(&universe, &scratch);
+    test_bridge_variable_order(&universe);
     test_pathmap_no_universe_import_boundary();
     test_bridge_logical_len64_over_u32_boundary(&universe, &scratch);
     test_bridge_materialize_packet_over_capacity_reports_packet_too_large(&universe);

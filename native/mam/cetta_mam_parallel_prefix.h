@@ -87,9 +87,17 @@ static inline bool cetta_mam_parallel_pool_should_stop(CettaMamParallelPool *p, 
     return false;
 }
 
+/* Each reservation takes half a fair share of the remaining prefix,
+ * rounded down to at least one job. Early runs retain related inputs on
+ * one worker. Near the end idle workers can take individual jobs. */
+static inline size_t cetta_mam_parallel_claim_end(size_t start, size_t limit, uint32_t workers) {
+    if (start >= limit || !workers) return start;
+    size_t width = ((limit - start) / workers) / 2u;
+    return start + (width ? width : 1u);
+}
+
 static inline void cetta_mam_parallel_run_loop(CettaMamParallelPool *p, void *wctx) {
     size_t n = p->wave_count;
-    size_t denom = (size_t)p->num_threads * 2u;
     CettaMamWaveJobFn fn = p->wave_fn;
     void *wave_ctx = p->wave_ctx;
     CettaMamInterruptFn intr = p->wave_interrupt;
@@ -102,17 +110,14 @@ static inline void cetta_mam_parallel_run_loop(CettaMamParallelPool *p, void *wc
         }
         size_t stop = atomic_load_explicit(&p->first_fail, memory_order_acquire);
         size_t limit = stop < n ? stop : n;
-        size_t cur = atomic_load_explicit(&p->next_job, memory_order_relaxed);
-        if (cur >= limit) break;
-        /* Guided self-scheduling: claim small contiguous runs (up to 8) early in
-         * a wave to preserve adjacent-item cache/history locality, tapering smoothly
-         * down to 1 near the wave tail for dynamic straggler load balancing. */
-        size_t chunk = (limit - cur) / denom;
-        if (chunk < 1u) chunk = 1u;
-        else if (chunk > 8u) chunk = 8u;
-        size_t start = atomic_fetch_add_explicit(&p->next_job, chunk, memory_order_relaxed);
+        size_t start = atomic_load_explicit(&p->next_job, memory_order_relaxed);
         if (start >= limit) break;
-        size_t end = (limit - start < chunk) ? limit : start + chunk;
+        size_t end = cetta_mam_parallel_claim_end(start, limit, p->num_threads);
+        /* Publish exactly [start,end). A competing claim changes the
+         * remaining work, so recompute on contention. A fetch-add of an
+         * old estimate could run beyond the limit and wrap the cursor. */
+        if (!atomic_compare_exchange_weak_explicit(&p->next_job, &start, end,
+                memory_order_relaxed, memory_order_relaxed)) continue;
         for (size_t idx = start; idx < end; ++idx) {
             if (idx > start) {
                 if (atomic_load_explicit(&p->wave_interrupted, memory_order_acquire)) return;

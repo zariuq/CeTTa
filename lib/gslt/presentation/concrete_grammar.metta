@@ -211,6 +211,47 @@
       ($_ (concrete:divide $label $origin $result $sorts $more
             (LCons (note:operator $label $origin $result $sorts $slots) $ops) $silent)))))
 
+; ---- lists of two constructors ----
+;   lists "(" Cons Nil ")";
+; (a b c) is Cons a (Cons b (Cons c Nil)), and (a b ...cs) ends with cs. This is an operator with a list of its own between
+; its brackets, (coll list E), E the sort of the members. Its label (note:list-of CONS EMPTY) says how the members are put
+; together (concrete:chained), EMPTY the term for Nil at the sort of a list. Around this term stands note:some if Nil is
+; written with the same brackets, so that a list has a member, and note:rows if a member can begin with a sign.
+(= (concrete:side-by-side LNil $sort) False)
+(= (concrete:side-by-side (LCons (note:operator $label $origin $result $params $slots) $ops) $sort)
+   (if (and (concrete:same-sort $result $sort) (concrete:has-direct $slots)) True (concrete:side-by-side $ops $sort)))
+(= (concrete:listings $all $ops LNil $injections) LNil)
+(= (concrete:listings $all $ops (LCons ($origin $notation) $written) $injections)
+   (let $rest (concrete:listings $all $ops $written $injections)
+     (case $notation
+       (((note:lists $open $cons $nil $separator $close)
+         (case (note:pair (concrete:of-origin $all $cons) (concrete:of-origin $all $nil))
+           (((note:pair (grule $label $category (LCons $head (LCons $tail LNil)) $algebra $r) (grule $end $category2 LNil $algebra2 $r2))
+             (let* (($vars (concrete:scheme-variables $algebra)) ((LCons $member (LCons $others LNil)) (concrete:param-sorts $vars (LCons $head (LCons $tail LNil))))
+                    ($list (concrete:result-sort $category $algebra)))
+               (case (if (concrete:same-sort $others $list) (concrete:ways $injections $injections $list (concrete:result-sort $category2 $algebra2) LNil) LNil)
+                 (((LCons $way $_)
+                   (let* (($slots (concrete:split-word $open (LCons (note:members $member (gslt:get-or $separator "") (note:arg 0)) (concrete:split-word $close LNil))))
+                          ($term (concrete:inject $way (apply $end LNil)))
+                          ($nothing (if (concrete:writes $ops $end (str:concat $open $close)) (note:some $term) $term))
+                          ($empty (if (concrete:side-by-side $ops $list) $nothing (note:rows $nothing)))
+                          ((note:divided $new $silent)
+                           (concrete:divide (note:list-of $label $empty) $cons $list (LCons (coll list $member) LNil) (concrete:forms $list $slots) LNil LNil)))
+                     (gslt:append $new $rest)))
+                  ($none $rest)))))
+            ($others2 $rest))))
+        ($items $rest)))))
+; Whether the constructor LABEL is written with these words and nothing else
+(= (concrete:writes LNil $label $text) False)
+(= (concrete:writes (LCons (note:operator $own $origin $result $params $slots) $ops) $label $text)
+   (if (if (== $own $label) (== (concrete:in-words $slots) $text) False) True (concrete:writes $ops $label $text)))
+(= (concrete:in-words LNil) "")
+(= (concrete:in-words (LCons $slot $slots))
+   (case $slot (((note:word $w) (case (concrete:in-words $slots) ((none none) ($text (str:concat $w $text))))) ($place none))))
+(= (concrete:of-origin LNil $origin) none)
+(= (concrete:of-origin (LCons $entry $entries) $origin)
+   (case $entry (((note:constructor $o $rule) (if (== $o $origin) $rule (concrete:of-origin $entries $origin))) ($bad (concrete:of-origin $entries $origin)))))
+
 ; A name is written as it is if the reader takes it for a name, and between
 ; guillemets otherwise.
 (= (concrete:name-text $name)
@@ -317,9 +358,11 @@
    (let $all (gslt:member any $wanted) (concrete:selected $sorts $wanted $all "" LNil)))
 (= (concrete:selected LNil $wanted $all $key $members) (note:set $key (gslt:reverse $members)))
 (= (concrete:selected (LCons (note:code $s $code) $sorts) $wanted $all $key $members)
-   (if (if (and $all (not (== (Key $s) (Key judgment)))) True (gslt:member $s $wanted))
+   (if (if (and $all (not (concrete:is-judged $s))) True (gslt:member $s $wanted))
        (concrete:selected $sorts $wanted $all (str:concat $key $code) (LCons $s $members))
        (concrete:selected $sorts $wanted $all $key $members)))
+; What no term is: a judgment, and what is asked after not, a judgment without its outputs
+(= (concrete:is-judged $s) (or (== (Key $s) (Key judgment)) (== (Key $s) (Key asked))))
 (= (concrete:set-key (note:set $key $members)) $key)
 (= (concrete:set-members (note:set $key $members)) $members)
 (= (concrete:sets $sorts $map LNil) LNil)
@@ -666,8 +709,11 @@
      (case (note:pair $last (note:pair $ending $around))
        (((note:pair True (note:pair open (note:row $form3 $set3 $stop3)))
          (note:row (concrete:form-in (concrete:going-of $env) $s $set3) $set3 (concrete:those-in (concrete:stops-of $env) $outer)))
-        ($_ (concrete:row-for $env $s (if (== $separator (LCons "" LNil)) True (concrete:is-direct $env $op (LCons $slot $slots)))
+        ($_ (concrete:row-for $env $s (if (== $separator (LCons "" LNil)) (not (concrete:has-rows $op)) (concrete:is-direct $env $op (LCons $slot $slots)))
               (gslt:append $separator $outer)))))))
+; The members of a list side by side are closed terms. Those of (a 'b ...cs), a list of two constructors, can begin with a
+; sign, too, unless the language itself writes one term beside another (concrete:listings).
+(= (concrete:has-rows $op) (case $op (((note:operator (note:list-of $cons (note:rows $empty)) $origin $result $params $slots) True) ($other False))))
 (= (concrete:stop-of $around) (case $around (((note:row $form $set $stop) $stop) ((note:alone $stop2) $stop2))))
 (= (concrete:stops-of (note:env $sorts $rows $atoms $ends $before $after $stops $going)) $stops)
 ; Whether SLOT is an operand right behind another one, and no word of the operator comes later: SLOTS are those behind it.
@@ -716,12 +762,19 @@
       ($operand
        (let $row (concrete:group-row $env $around $entries)
          (case $operand
-           (((note:members $separator) (concrete:one-part many (note:maybe (note:list $separator $row))))
+           (((note:members $separator)
+             (let $list (note:list $separator $row) (concrete:one-part many (if (concrete:all-have-members $entries) $list (note:maybe $list)))))
             ((note:several $separator2)
              (if (gslt:member $separator2 (concrete:stop-of $around)) (concrete:one-part only $row) (concrete:one-part many (note:list $separator2 $row))))
             ((note:wrapped $open $close) (concrete:one-part many (note:wrap $open $close $row)))
             ($single (concrete:one-part one $row)))))))))
 (= (concrete:one-part $role $category) (note:reads (LCons (note:n $category) LNil) (LCons $role LNil) none))
+(= (concrete:all-have-members LNil) True)
+(= (concrete:all-have-members (LCons (note:entry $slots (note:operator $label $origin $result $params $all) $ending) $entries))
+   (case $label
+     (((note:list-of $cons (note:some $empty)) (concrete:all-have-members $entries))
+      ((note:list-of $cons2 (note:rows (note:some $empty2))) (concrete:all-have-members $entries))
+      ($other False))))
 ; The separators of several lists are one operator.
 (= (concrete:operators-of LNil) LNil)
 (= (concrete:operators-of (LCons (note:entry $slots $op $ending) $entries))
@@ -1046,14 +1099,18 @@
 
 ; In a page the rows of a term and of a judgment stand at two places of its grammar.
 (= (concrete:page-starts $env)
-   (let $term (note:alt (LCons (note:n (concrete:row-for $env any False LNil)) LNil) row)
-     (if (== (concrete:sort-code $env judgment) "") (LCons $term LNil)
-         (LCons $term (LCons (note:alt (LCons (note:n (concrete:row-for $env judgment False LNil)) LNil) row) LNil)))))
+   (LCons (note:alt (LCons (note:n (concrete:row-for $env any False LNil)) LNil) row)
+     (concrete:starts-at $env judgment (concrete:starts-at $env asked LNil))))
+(= (concrete:starts-at $env $s $rest)
+   (if (== (concrete:sort-code $env $s) "") $rest
+       (LCons (note:alt (LCons (note:n (concrete:row-for $env $s False LNil)) LNil) row) $rest)))
 (= (concrete:page-entries (LCons (note:alt $term $_1) $judgments) $page)
    (concrete:fixed "PNotation" "Pattern" (concrete:symbols $term)
-     (case $judgments
-       (((LCons (note:alt $judgment $_2) $_3) (concrete:fixed "JNotation" "JudgmentCall" (concrete:symbols $judgment) $page))
-        ($none $page)))))
+     (concrete:judged-entries "JudgmentCall" (LCons "JNotation" (LCons "JAsked" LNil)) $judgments
+       (concrete:judged-entries "SignedCall" (LCons "SNotation" (LCons "SAsked" LNil)) $judgments $page))))
+(= (concrete:judged-entries $category $labels LNil $page) $page)
+(= (concrete:judged-entries $category (LCons $label $labels) (LCons (note:alt $symbols $_1) $more) $page)
+   (concrete:fixed $label $category (concrete:symbols $symbols) (concrete:judged-entries $category $labels $more $page)))
 
 (= (concrete:symbols LNil) LNil)
 (= (concrete:symbols (LCons $symbol $symbols))
@@ -1156,7 +1213,8 @@
                (concrete:write-all $all (gslt:str-map-build (concrete:written-keys $written)) LNil LNil LNil))
               ($instances-of (concrete:instances False $all))
               ($forms (if (== $use texts) (concrete:text-forms $new) $more))
-              ($own (gslt:append $new (gslt:append $instances-of $forms))) ($injections (gslt:append $silent $invisible))
+              ($injections (gslt:append $silent $invisible))
+              ($own (gslt:append (concrete:listings $all $new $written $injections) (gslt:append $new (gslt:append $instances-of $forms))))
               ($trees (if $with-trees (gslt:append (concrete:trees $all) (concrete:instances True $all)) LNil))
               ($sorts (concrete:or-any (concrete:all-distinct (gslt:append (concrete:declared-sorts $items)
                         (concrete:all-sorts (gslt:append $own $trees) (concrete:all-sorts $injections LNil))))))

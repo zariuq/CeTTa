@@ -57,6 +57,7 @@
 #include "tcalc_scoped.h"
 #include "tcalc_lists.generated.h"
 #include "tcalc_flat_layout.h"
+#include "../mam/cetta_mam_decimal.h"
 #include "../mam/cetta_mam_joint_choices.h"
 #include "../kernel/kernel.h"
 #include "../kernel/batch.h"
@@ -425,12 +426,38 @@ static TcTerm intern(TcTerms *t, TcNode probe, const char *bytes) {
 typedef struct { uint8_t kind, ground, binder_flags, binding; } NodeMarks;
 _Static_assert(sizeof(NodeMarks) == sizeof(uint32_t) && offsetof(TcNode, length) == sizeof(NodeMarks), "the marks of a node");
 
+enum { TC_PROPAGATED_FLAGS = TC_INFO_HAS_APPLICATION | TC_INFO_HAS_BUILDER | TC_INFO_HAS_LOCAL_NAME };
+
+/* The first word is four bytes of metadata. Form masks from the
+ * fields themselves so the fold is independent of byte order. */
+static inline uint32_t mark_word(NodeMarks marks) {
+    uint32_t bits = 0;
+    memcpy(&bits, &marks, sizeof bits);
+    return bits;
+}
+
+static inline uint32_t rigid_marks(uint32_t all, uint32_t any) {
+    uint32_t fixed = mark_word((NodeMarks){.kind = TC_EXPRESSION, .binder_flags = TC_INFO_KNOWN | TC_INFO_EDIT_RIGID});
+    uint32_t common = mark_word((NodeMarks){.ground = TC_NODE_GROUND});
+    uint32_t either = mark_word((NodeMarks){.binder_flags = TC_PROPAGATED_FLAGS, .binding = UINT8_MAX});
+    return fixed | (all & common) | (any & either);
+}
+
+/* A closed part contributes no slots. A partial summary can still
+ * carry an ordinary hash. Treat every slot as a possible dependency
+ * until both the loose bound and the edit shape are available. */
+static inline uint32_t child_support(const TcNode *n) {
+    if (!(n->loose | (n->binder_flags & TC_INFO_RANGE_HIGH))) return 0;
+    return (n->binder_flags & TC_INFO_KNOWN) && (n->binder_flags & TC_INFO_EDIT_MASK)
+        ? n->hash : UINT32_MAX;
+}
+
 static inline __attribute__((always_inline)) void finish_node_head(
         const TcTerms *t, TcNode *made, const TcNode *head, const TcTerm *items, uint32_t count,
         bool is_inline, uint8_t each_bf, uint8_t some_bf, uint32_t slots, uint32_t reach) {
     uint64_t loose = some_bf & TC_INFO_RANGE_HIGH ? UINT64_C(1) << 32 : reach;
     bool known = (each_bf & TC_INFO_KNOWN) != 0;
-    unsigned flags = some_bf & (TC_INFO_HAS_APPLICATION | TC_INFO_HAS_BUILDER | TC_INFO_HAS_LOCAL_NAME);
+    unsigned flags = some_bf & TC_PROPAGATED_FLAGS;
     unsigned shape = TC_INFO_EDIT_RIGID;
     uint8_t hk = head->kind;
     if (hk == TC_STRING) {
@@ -487,16 +514,15 @@ static inline __attribute__((always_inline)) TcNode build_small_node(
     uint8_t b_any = n0->binding | n1->binding;
     uint8_t bf_all = n0->binder_flags & n1->binder_flags;
     uint8_t bf_any = n0->binder_flags | n1->binder_flags;
-    uint32_t slots = (n0->loose | (n0->binder_flags & TC_INFO_RANGE_HIGH)) ? n0->hash : 0u;
+    uint32_t slots = child_support(n0) | child_support(n1);
     uint32_t reach = n0->loose;
-    if (n1->loose | (n1->binder_flags & TC_INFO_RANGE_HIGH)) slots |= n1->hash;
     if (n1->loose > reach) reach = n1->loose;
     if (count == 3) {
         g_all &= n2->ground;
         b_any |= n2->binding;
         bf_all &= n2->binder_flags;
         bf_any |= n2->binder_flags;
-        if (n2->loose | (n2->binder_flags & TC_INFO_RANGE_HIGH)) slots |= n2->hash;
+        slots |= child_support(n2);
         if (n2->loose > reach) reach = n2->loose;
     }
     TcNode made = {.kind = TC_EXPRESSION, .ground = g_all & TC_NODE_GROUND, .binding = b_any, .length = count,
@@ -508,51 +534,33 @@ static inline __attribute__((always_inline)) TcNode build_small_node(
     return made;
 }
 
-static inline __attribute__((always_inline)) void child_marks_ptr(
-        const TcNode *n, uint8_t *g_all, uint8_t *b_any, uint8_t *bf_all, uint8_t *bf_any,
-        uint32_t *slots, uint32_t *reach) {
-    *g_all &= n->ground;
-    *b_any |= n->binding;
-    *bf_all &= n->binder_flags;
-    *bf_any |= n->binder_flags;
-    if (n->loose | (n->binder_flags & TC_INFO_RANGE_HIGH)) *slots |= n->hash;
-    if (n->loose > *reach) *reach = n->loose;
-}
-
-static inline __attribute__((always_inline)) TcNode build_small_node_ovl(
-        const TcTerms *t, const TcTerm *items, uint32_t count, bool is_inline, size_t start, uint32_t hash) {
-    TcTerm i0 = items[0], i1 = items[1], i2 = count == 3 ? items[2] : 0;
-    uint8_t g_all = UINT8_MAX, b_any = 0, bf_all = UINT8_MAX, bf_any = 0;
-    uint32_t slots = 0, reach = 0;
-    if (i0 < t->base_nodes && t->base_node)
-        child_marks_ptr(t->base_node + i0, &g_all, &b_any, &bf_all, &bf_any, &slots, &reach);
-    else
-        child_marks_ptr(t->node + (i0 - t->base_nodes), &g_all, &b_any, &bf_all, &bf_any, &slots, &reach);
-    if (i1 < t->base_nodes && t->base_node)
-        child_marks_ptr(t->base_node + i1, &g_all, &b_any, &bf_all, &bf_any, &slots, &reach);
-    else
-        child_marks_ptr(t->node + (i1 - t->base_nodes), &g_all, &b_any, &bf_all, &bf_any, &slots, &reach);
-    if (count == 3) {
-        if (i2 < t->base_nodes && t->base_node)
-            child_marks_ptr(t->base_node + i2, &g_all, &b_any, &bf_all, &bf_any, &slots, &reach);
-        else
-            child_marks_ptr(t->node + (i2 - t->base_nodes), &g_all, &b_any, &bf_all, &bf_any, &slots, &reach);
-    }
-    TcNode made = {.kind = TC_EXPRESSION, .ground = g_all & TC_NODE_GROUND, .binding = b_any, .length = count,
-                   .start = is_inline ? i1 : (uint32_t)start,
-                   .value = tc_expression_word(i0, 0),
-                   .head = is_inline ? (i2 | TC_INLINE_FLAG) : 0u,
-                   .hash = hash};
-    if (i0 < t->base_nodes && t->base_node)
-        finish_node_head(t, &made, t->base_node + i0, items, count, is_inline, bf_all, bf_any, slots, reach);
-    else
-        finish_node_head(t, &made, t->node + (i0 - t->base_nodes), items, count, is_inline, bf_all, bf_any, slots, reach);
-    return made;
-}
-
 static inline __attribute__((always_inline)) TcTerm add_expression_small(TcTerms *t, const TcTerm *items, uint32_t count, uint32_t hash) {
     TcTerm i0 = items[0], i1 = items[1], i2 = count == 3 ? items[2] : 0;
     bool is_inline = t->inline_small && ((i0 | i1 | i2) < TC_HALF);
+    /* A literal, untracked head contributes no loose indices and no
+     * inherited marks. Combine the two children without guessing at
+     * an unknown summary or narrowing the top bit of a loose range. */
+    if (count == 3 && is_inline && !t->base_nodes && i0 != t->tracked_head) {
+        uint32_t mh = 0, mx = 0, my = 0;
+        memcpy(&mh, t->node + i0, sizeof mh);
+        memcpy(&mx, t->node + i1, sizeof mx);
+        memcpy(&my, t->node + i2, sizeof my);
+        uint32_t sym = mark_word((NodeMarks){TC_SYMBOL, TC_NODE_GROUND, TC_INFO_KNOWN | TC_INFO_EDIT_RIGID, 0});
+        uint32_t str = mark_word((NodeMarks){TC_STRING, TC_NODE_GROUND, TC_INFO_KNOWN | TC_INFO_EDIT_RIGID, 0});
+        if ((mh == sym || mh == str) && !t->node[i0].loose &&
+            (t->node[i1].binder_flags & t->node[i2].binder_flags & TC_INFO_KNOWN) &&
+            !((t->node[i1].binder_flags | t->node[i2].binder_flags) & TC_INFO_RANGE_HIGH)) {
+            uint32_t bits = rigid_marks(mx & my, mx | my);
+            uint32_t left = t->node[i1].loose, right = t->node[i2].loose;
+            uint32_t reach = left > right ? left : right;
+            uint32_t slots = child_support(t->node + i1) | child_support(t->node + i2);
+            TcNode made = {.length = 3, .start = i1 | (mh == sym ? TC_INLINE_HEAD_SYM : 0),
+                           .loose = reach, .value = tc_expression_word(i0, 0),
+                           .head = i2 | TC_INLINE_FLAG, .hash = reach ? slots : hash};
+            memcpy(&made, &bits, sizeof bits);
+            return add_node(t, &made);
+        }
+    }
     size_t start = t->items;
     if (!is_inline) {
         if (count > UINT32_MAX - start || (count > t->item_cap - start && !reserve(&t->item, &t->item_cap, start + count))) {
@@ -564,10 +572,14 @@ static inline __attribute__((always_inline)) TcTerm add_expression_small(TcTerms
         if (count == 3) t->item[start + 2] = i2;
         t->items = start + count;
     }
-    TcNode made = !t->base_nodes
-        ? build_small_node(t, t->node + i0, t->node + i1, count == 3 ? t->node + i2 : t->node,
-                           items, count, is_inline, start, hash)
-        : build_small_node_ovl(t, items, count, is_inline, start, hash);
+    TcNode made;
+    if (t->base_nodes) {
+        TcNode h = node_val(t, i0), a = node_val(t, i1), b = node_val(t, i2);
+        made = build_small_node(t, &h, &a, &b, items, count, is_inline, start, hash);
+    } else {
+        made = build_small_node(t, t->node + i0, t->node + i1, t->node + i2,
+                                items, count, is_inline, start, hash);
+    }
     return add_node(t, &made);
 }
 
@@ -592,7 +604,7 @@ static inline __attribute__((always_inline)) TcTerm add_expression(TcTerms *t, c
         memcpy(&marks, &n, sizeof marks);
         all &= marks;
         any |= marks;
-        if (n.loose | (n.binder_flags & TC_INFO_RANGE_HIGH)) slots |= n.hash;
+        slots |= child_support(&n);
         if (n.loose > reach) reach = n.loose;
         if (!is_inline) t->item[start + i] = item;
     }
@@ -1059,21 +1071,11 @@ TcTerm tc_integer(TcTerms *t, int64_t value) {
 }
 
 TcKind tc_number_kind(const char *text, size_t length, int64_t *small) {
-    bool negative = length && text[0] == '-';
-    size_t i = negative ? 1 : 0;
-    if (i == length) return TC_SYMBOL;
-    const uint64_t limit = (uint64_t)INT64_MAX + (negative ? 1u : 0u);
-    uint64_t magnitude = 0;
-    bool big = false;
-    for (; i < length; ++i) {
-        if (text[i] < '0' || text[i] > '9') return TC_SYMBOL;
-        uint64_t digit = (uint64_t)(text[i] - '0');
-        if (magnitude > (limit - digit) / 10) big = true;
-        if (!big) magnitude = 10 * magnitude + digit;
+    switch (cetta_mam_decimal_integer(text, length, small)) {
+    case CETTA_DECIMAL_SMALL: return TC_INTEGER;
+    case CETTA_DECIMAL_LARGE: return TC_BIG_INTEGER;
+    default: return TC_SYMBOL;
     }
-    if (big) return TC_BIG_INTEGER;
-    *small = negative && magnitude ? -(int64_t)(magnitude - 1) - 1 : (int64_t)magnitude;
-    return TC_INTEGER;
 }
 
 TcTerm tc_number(TcTerms *t, const char *text, size_t length) {

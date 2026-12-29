@@ -1735,79 +1735,37 @@ static Atom *tf_found_met(const TfFound *found, size_t i) {
     return found->met ? found->met[i] : found->items[i];
 }
 
-static TfStatus tf_each_copy(TfFire *f, Space *space, Atom *atom,
-                             size_t limit, size_t *count);
-
-/* A condition's instances in one query: its pattern's, or the tuples
- * (, a1 ... an) of a joint one, LIMIT at most when LIMIT is set.  *HANDLED
- * false, having read nothing, when the engine declines. */
+/* An exact cardinality question can stop at the first excess
+ * occurrence. A single port already has an ordered cursor with this
+ * limit. For a joint question, ask the intersection for the bounded
+ * count and retain a template only on a successful singleton. */
 static TfStatus tf_native_condition(TfFire *f, const TfConjunct *c,
                                     TfFound *found, bool *handled) {
     *handled = false;
-    if (f->host->logic)
-        return TF_CONTINUE;
-    /* absence and uniqueness only: a collection's order is its value */
-    if (!found->limit || !c->space || !atom_has_vars(c->pattern))
+    if (!found->limit || !c->joint || c->exact || !c->space ||
+        f->host->logic || f->host->spend || !atom_has_vars(c->pattern))
         return TF_CONTINUE;
     Atom *resolved = tf_apply(f, c->pattern);
-    if (!resolved || !atom_has_vars(resolved))
+    if (!resolved || !tf_is_comma(resolved) || !atom_has_vars(resolved))
         return TF_CONTINUE;
-    Space *spaces[TF_NATIVE_LEGS];
-    Atom **patterns;
-    size_t count;
-    if (c->joint) {
-        count = (size_t)resolved->expr.len - 1u;
-        patterns = resolved->expr.elems + 1u;
-    } else {
-        count = 1u;
-        patterns = &resolved;
-    }
-    if (count > TF_NATIVE_LEGS)
-        return TF_CONTINUE;
-    for (size_t i = 0u; i < count; i++) {
-        if (!tf_native_leg_pattern(patterns[i]))
-            return TF_CONTINUE;
-        spaces[i] = c->space;
-    }
-    Atom *instances = NULL;
-    bool failed = false;
-    if (!tf_native_collect(f, spaces, patterns, count, resolved, NULL, 0u,
-                           false, NULL, &instances, NULL, &failed))
-        return TF_CONTINUE;
-    if (failed) {
-        *handled = true;
-        return f->effects ? TF_ERROR : TF_FAIL;
-    }
-    size_t len = instances->expr.len;
-    if (found->limit && len > found->limit)
-        len = found->limit;
-    /* A unique read needs the stored row too. If the firing also takes
-     * that row it needs another copy. Where the instance is not stored,
-     * use the cursors to recover the open row the query met. */
-    for (size_t i = 0u; c->kind == TF_UNIQUE && len == 1u && i < count; i++) {
-        Atom *part = c->joint ? instances->expr.elems[0]->expr.elems[i + 1u]
-                              : instances->expr.elems[0];
-        size_t copies = 0u;
-        TfStatus status = tf_each_copy(f, c->space, part, 1u, &copies);
-        if (status != TF_CONTINUE)
-            return status;
-        if (copies == 0u)
-            return TF_CONTINUE;
-    }
+    CettaNativeQueryProbe result;
+    CettaNativeQueryStatus status = cetta_native_query_probe(
+        c->space, f->scratch, resolved->expr.elems + 1u, resolved->expr.len - 1u,
+        found->limit, c->kind == TF_UNIQUE ? resolved : NULL, &result);
+    if (status == CETTA_NATIVE_QUERY_DECLINED) return TF_CONTINUE;
     *handled = true;
-    if (failed)
+    if (status != CETTA_NATIVE_QUERY_DONE)
         return f->effects ? TF_ERROR : TF_FAIL;
-    if (len) {
-        Atom **items = cetta_realloc(found->items, len * sizeof(*items));
-        if (!items)
-            return f->effects ? TF_ERROR : TF_FAIL;
-        found->items = items;
-        found->cap = len;
-        memcpy(items, instances->expr.elems, len * sizeof(*items));
+    if (result.only) {
+        found->items = cetta_malloc(sizeof(*found->items));
+        if (!found->items) return f->effects ? TF_ERROR : TF_FAIL;
+        found->items[0] = result.only;
+        found->cap = 1u;
     }
-    found->len = len;
+    found->len = (size_t)result.observed;
     return TF_CONTINUE;
 }
+
 static bool tf_stored(TfFire *f, const TfEntry *entry, size_t limit,
                       size_t *out);
 
@@ -1947,8 +1905,8 @@ static TfStatus tf_found_status(TfStatus status) {
     return status == TF_STOP ? TF_CONTINUE : status;
 }
 
-/* A condition's instances, LIMIT at most when LIMIT is set: by the native
- * query engine, or by the occurrence cursors where it declines. */
+/* When a prefix proves excess, only its length is observable. A
+ * successful condition retains each instance in its requested order. */
 static TfStatus tf_condition(TfFire *f, const TfConjunct *c, TfFound *found) {
     /* A new witness to a single-row negative must be a new row.
      * Joint witnesses may mix old and new: keep their full search. */

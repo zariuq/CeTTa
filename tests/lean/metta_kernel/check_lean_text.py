@@ -412,6 +412,7 @@ def main():
     # the search
     known = {f.path.resolve() for f in texts}
     search = [File(p) for p in [lib / 'lean_search.metta', *loaded(lib / 'lean_search.metta', [])] if p.resolve() not in known]
+    search.append(File(lib / 'lean_replay.metta'))
     reads = {f for f in arities if not any(effects.get(x) or x in EFFECTS for x in reach([f], calls))}
     for f in search:
         used = {}
@@ -437,7 +438,7 @@ def main():
     for x in c.faults:
         print(x)
     print(', '.join(f'{n} {what}' for what, n in c.counts.items()))
-    print(f'{own} faults in the kernel and the driver, {len(c.faults) - own} in the {len(search)} files of the search')
+    print(f'{own} faults in the kernel and the driver, {len(c.faults) - own} in the {len(search)} files of the witness providers')
     missed = examples()
     for what, found in missed:
         print(f'EXAMPLE: {what}: {found or "not found"}')

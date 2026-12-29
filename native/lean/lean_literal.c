@@ -1,8 +1,7 @@
 /* Numerals, Unicode strings and evaluation by admitted equations.
  * A name suggests a candidate. The two open recursion equations (four
  * for comparisons) must hold before any literal shortcut can use it. */
-#include "lean_kernel.h"
-#include "lean_arithmetic.h"
+#include "lean_operations.h"
 #include "utf8.h"
 #include <string.h>
 
@@ -193,53 +192,122 @@ static bool equation(LeanKernel *k, LeanTerm ctx, LeanTerm lhs, LeanTerm rhs, Le
            lean_agree(k, ctx, lhs, rhs);
 }
 
+static bool lookup_arguments(const LeanKernel *k, LeanTerm seq, LeanTerm index) {
+    return tag(k, seq) == L_APP && tag(k, first(k, seq)) == L_CONST &&
+           tag(k, second(k, seq)) == L_VAR && tag(k, index) == L_CONST &&
+           first(k, index) == k->nat && second(k, index) == k->nil;
+}
+
+/* The index can be followed by an argument of the result type.
+ * In F A → Nat → A → A the last two occurrences of A are under
+ * two and three more binders, respectively. */
+typedef struct {
+    uint32_t arity, suffix;
+    LeanTerm sequence, index;
+} LookupShape;
+
+static LookupShape lookup_shape(const LeanKernel *k, const LeanDecl *d) {
+    if (width(k, d->params) > 1 || !d->type) return (LookupShape){0};
+    LeanTerm t = d->type, last = 0, index = 0, sequence = 0;
+    uint32_t n = 0;
+    while (tag(k, t) == L_PI) {
+        sequence = index;
+        index = last;
+        last = t;
+        t = body_of(k, t);
+        ++n;
+    }
+    if (n < 3 || tag(k, t) != L_VAR) return (LookupShape){0};
+    LeanTerm x = domain(k, index), y = domain(k, last);
+    if (n >= 4 && tag(k, y) == L_VAR && lean_default_history(k)) {
+        LeanTerm s = domain(k, sequence);
+        if (lookup_arguments(k, s, x)) {
+            uint32_t a = index_of(k, first(k, second(k, s)));
+            if (a < n-3 && index_of(k, first(k, y)) == a+2 && index_of(k, first(k, t)) == a+3)
+                return (LookupShape){n, 1, s, x};
+        }
+    }
+    return (LookupShape){n, 0, x, y};
+}
+
+static LeanTerm selection(LeanKernel *k, LeanTerm get, LeanTerm seq, LeanTerm i, LeanTerm extra) {
+    LeanTerm call = app2(k, get, seq, i);
+    return extra ? app(k, call, extra) : call;
+}
+
 /* Find a lookup on a family F A, with any preceding parameters.
  *
- *   get (cons x xs) zero     = x
- *   get (cons x xs) (succ i) = get xs i
+ *   get (cons x xs) zero     [d] = x
+ *   get (cons x xs) (succ i) [d] = get xs i [d]
  *
- * Check both equations on variables, at the declaration's own universe
- * parameter. No equation about empty input is required. Neither the name
- * of the family nor that of the operation participates in the test. */
-void lean_recognize_lookup(LeanKernel *k, LeanDecl *d) {
-    if (width(k, d->params) > 1 || tag(k, d->type) != L_PI) return;
-    LeanTerm t = d->type;
-    uint32_t arity = 0;
-    while (tag(k, t) == L_PI) { t = body_of(k, t); ++arity; }
-    if (arity < 3 || tag(k, t) != L_VAR) return;
-    LeanTerm ctx = k->nil;
-    t = d->type;
-    for (uint32_t j = 0; j < arity-2; ++j) {
+ * Check both equations on variables at the definition's own universe.
+ * When present the last argument is the same variable in all three
+ * applications. The equations say nothing about any other constructor. */
+static LeanTerm lookup_constructor(LeanKernel *k, const LeanDecl *d, uint32_t arity,
+                                    uint32_t suffix, LeanTerm *sequence) {
+    LeanTerm ctx = k->nil, t = d->type;
+    for (uint32_t j = 0; j < arity - 2 - suffix; ++j) {
         ctx = extend(k, ctx, domain(k, t));
         t = body_of(k, t);
     }
     LeanTerm seq = domain(k, t), rest = body_of(k, t);
     if (tag(k, seq) != L_APP || tag(k, first(k, seq)) != L_CONST ||
-        tag(k, second(k, seq)) != L_VAR || domain(k, rest) != mono(k, k->nat)) return;
-    LeanTerm a = second(k, seq);
+        tag(k, second(k, seq)) != L_VAR || domain(k, rest) != mono(k, k->nat)) return 0;
+    LeanTerm a = second(k, seq), out = body_of(k, rest);
     const LeanDecl *family = lean_find(k, first(k, first(k, seq)));
-    if (!family || family->kind != LD_FAMILY || family->num_params != 1 || family->indices ||
-        body_of(k, rest) != lift(k, a, 2) || !lean_naturals_installed(k)) return;
+    if (!family || family->kind != LD_FAMILY || family->num_params != 1 || family->indices) return 0;
+    if (suffix) {
+        if (tag(k, out) != L_PI || domain(k, out) != lift(k, a, 2) ||
+            !lean_data_family(k, family)) return 0;
+        out = body_of(k, out);
+    }
+    if (out != lift(k, a, 2 + suffix) || !lean_naturals_installed(k)) return 0;
     LeanTerm levels = d->params == k->nil ? k->nil :
         LEAN_TUPLE(k, LEAN_NODE(k, L_PARAM, part(k, d->params, 0)));
     LeanTerm get = constant(k, d->name, levels);
-    for (uint32_t j = arity; j > 2; --j) get = app(k, get, var(k, j));
+    for (uint32_t j = arity; j > 2 + suffix; --j) get = app(k, get, var(k, j));
     LeanTerm nat = mono(k, k->nat);
     ctx = extend(k, extend(k, extend(k, ctx, a), lift(k, seq, 1)), nat);
-    LeanTerm result_type = lift(k, a, 3);
-    LeanTerm x = var(k, 2), xs = var(k, 1), i = var(k, 0);
+    if (suffix) ctx = extend(k, ctx, lift(k, a, 3));
+    LeanTerm result_type = lift(k, a, 3 + suffix);
+    LeanTerm x = var(k, 2 + suffix), xs = var(k, 1 + suffix), i = var(k, suffix);
     LeanTerm zero = mono(k, k->nat_zero), next = app(k, mono(k, k->nat_succ), i);
+    LeanTerm extra = suffix ? var(k, 0) : 0;
     for (uint32_t j = 0; j < width(k, family->ctors); ++j) {
         const LeanDecl *c = lean_find(k, part(k, family->ctors, j));
-        if (!c || c->fields != 2 || c->num_params != 1) continue;
+        if (!c || c->kind != LD_CTOR || c->family != family->name ||
+            c->fields != 2 || c->num_params != 1) continue;
         LeanTerm cons = constant(k, c->name, second(k, first(k, seq)));
         LeanTerm node = app3(k, cons, result_type, x, xs);
-        if (equation(k, ctx, app2(k, get, node, zero), x, result_type) &&
-            equation(k, ctx, app2(k, get, node, next), app2(k, get, xs, i), result_type)) {
-            d->lookup.constructor = c->name;
-            d->lookup.arity = arity;
-            return;
+        if (equation(k, ctx, selection(k, get, node, zero, extra), x, result_type) &&
+            equation(k, ctx, selection(k, get, node, next, extra),
+                     selection(k, get, xs, i, extra), result_type)) {
+            *sequence = suffix ? seq : 0;
+            return c->name;
         }
+    }
+    return 0;
+}
+
+void lean_recognize_lookup(LeanKernel *k, LeanDecl *d) {
+    LookupShape shape = lookup_shape(k, d);
+    uint32_t arity = shape.arity, suffix = shape.suffix;
+    if (!arity || d->kind != LD_DEF) return;
+    if (suffix) {
+        /* Preparing the additional equations needs a recursive family.
+         * A wrapper over another sequence may have the same selector
+         * type. Inspect only the already admitted declaration here. */
+        const LeanDecl *family = lean_find(k, first(k, first(k, shape.sequence)));
+        suffix = family && family->kind == LD_FAMILY && family->recursive;
+    }
+    if (suffix && k->remaining <= k->attempt) return;
+    LeanAttempt probe = suffix ? lean_begin_attempt(k, k->attempt) : (LeanAttempt){0};
+    LeanTerm seq = 0, ctor = lookup_constructor(k, d, arity, suffix, &seq);
+    if (suffix && lean_end_attempt(k, probe)) return;
+    if (ctor && !k->status) {
+        d->lookup.constructor = ctor;
+        d->lookup.arity = arity;
+        d->lookup.sequence = seq;
     }
 }
 
@@ -768,9 +836,9 @@ void lean_recognize_arithmetic(LeanKernel *k, LeanDecl *d) {
             equations(k, d, i)) d->arithmetic = i;
 }
 
-/* Exact, read-only O(1) structural pre-screen matching lean_post_install_def:
- * true iff installing `d` can register an arithmetic/lookup shortcut or one of
- * the literal constructors (requiring a serial wave boundary). */
+/* Screen the declaration syntax before staging it in a wave. Only a
+ * serial installation can establish the equations or grant a literal
+ * interpretation. An extra barrier is harmless when a candidate fails. */
 bool lean_may_recognize_def(const LeanKernel *k, const LeanDecl *d) {
     if (!d || d->kind != LD_DEF) return false;
     LeanTerm nm = d->name;
@@ -788,22 +856,8 @@ bool lean_may_recognize_def(const LeanKernel *k, const LeanDecl *d) {
             }
         }
     }
-    if (width(k, d->params) <= 1u && d->type && tag(k, d->type) == L_PI) {
-        LeanTerm t = d->type;
-        uint32_t arity = 0u;
-        while (tag(k, t) == L_PI) { t = body_of(k, t); ++arity; }
-        if (arity >= 3u && tag(k, t) == L_VAR) {
-            t = d->type;
-            for (uint32_t j = 0u; j < arity - 2u; ++j) t = body_of(k, t);
-            LeanTerm seq = domain(k, t), rest = body_of(k, t);
-            LeanTerm idx = domain(k, rest);
-            if (tag(k, seq) == L_APP && tag(k, first(k, seq)) == L_CONST &&
-                tag(k, second(k, seq)) == L_VAR &&
-                tag(k, idx) == L_CONST && first(k, idx) == k->nat && second(k, idx) == k->nil)
-                return true;
-        }
-    }
-    return false;
+    LookupShape shape = lookup_shape(k, d);
+    return shape.suffix || (shape.arity && lookup_arguments(k, shape.sequence, shape.index));
 }
 
 /* ByteArray.size and getAsNat! can read a literal even without eta.

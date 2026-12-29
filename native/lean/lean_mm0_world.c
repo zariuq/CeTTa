@@ -71,6 +71,20 @@ static bool quotient(LeanClaim *c) {
     return equation(c, d->params, lhs, rhs, ty);
 }
 
+/* The receiver stays at zero. Each parameter moves one position
+ * outside the new binder. The row is read outermost first. */
+typedef struct {
+    LeanKernel *kernel;
+    LeanTerm self;
+    uint32_t parameters;
+} ProjectionScope;
+
+static TcTerm projection_argument(const void *view, uint32_t position) {
+    const ProjectionScope *scope = view;
+    uint32_t index = scope->parameters - position;
+    return index ? var(scope->kernel, index + 1) : scope->self;
+}
+
 /* eta is expressed using the recursor in the library. Each projection
  * supplies the earlier projections to the next dependent field type. */
 static bool structure_equation(LeanClaim *c, const LeanDecl *d, const LeanDecl *rec) {
@@ -81,6 +95,7 @@ static bool structure_equation(LeanClaim *c, const LeanDecl *d, const LeanDecl *
     const LeanDecl *ctor = lean_find(k, part(k, d->ctors, 0));
     if (!ctor || width(k, ctor->field_levels) != ctor->fields) return outside(c, "MMB field sorts");
     uint32_t n = d->num_params, count = width(k, d->params);
+    if (n == UINT32_MAX || count == UINT32_MAX) return resource(c, "MMB structure telescope");
     LeanTerm params = parameters(k, d->params), self = var(k, 0);
     LeanTerm st = constant(k, d->name, params), mk = constant(k, ctor->name, params);
     LeanTerm fields = ctor->type;
@@ -91,18 +106,16 @@ static bool structure_equation(LeanClaim *c, const LeanDecl *d, const LeanDecl *
         fields = lean_open(k, fields, var(k, j));
     }
     LeanTerm arg_type = lift(k, st, 1), telescope_type = fields;
-    LeanTerm *ls = malloc(((size_t)count+1)*sizeof(*ls));
-    TcBinderImage *sigma = malloc(((size_t)n+1)*sizeof(*sigma));
-    if (!ls || !sigma) { free(ls); free(sigma); return resource(c, "MMB structure telescope"); }
+    LeanTerm *ls = calloc((size_t)count+1, sizeof(*ls));
+    if (!ls) return resource(c, "MMB structure telescope");
     for (uint32_t j = 0; j < count; ++j) ls[j+1] = part(k, params, j);
-    sigma[0] = (TcBinderImage){0, self};
-    for (uint32_t j = 1; j <= n; ++j) sigma[j] = (TcBinderImage){j, var(k, j+1)};
+    ProjectionScope scope = {k, self, n};
     for (uint32_t i = 0; i < ctor->fields; ++i) {
         LeanTerm result;
         if (!receipt_tick(c) || tag(k, fields) != L_PI ||
-            tc_binder_substitute_scope(k->binder, domain(k, fields), sigma, n+1, &result)
-                != TC_DECIDED_ADMITTED) {
-            free(sigma); free(ls);
+            tc_binder_substitute_projection(k->binder, domain(k, fields), n+1,
+                                            projection_argument, &scope, &result) != TC_DECIDED_ADMITTED) {
+            free(ls);
             return outside(c, "MMB projection motive");
         }
         ls[0] = part(k, ctor->field_levels, i);
@@ -113,7 +126,6 @@ static bool structure_equation(LeanClaim *c, const LeanDecl *d, const LeanDecl *
         fields = lean_open(k, fields, projection);
         mk = app(k, mk, projection);
     }
-    free(sigma);
     free(ls);
     /* Local parameter domains strip elaborator annotations (for
      * example outParam). They are the recursor's checked prefix. */

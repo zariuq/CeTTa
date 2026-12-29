@@ -140,6 +140,7 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, TcTerms *term
     eval_c_stack_boundary_capture(&stack);
     *k = (LeanKernel){.policy = opts->profile,
         .remaining = opts->max_steps, .attempt = LEAN_ATTEMPT,
+        .default_work = opts->per_declaration && opts->max_steps == CETTA_LEAN_DECLARATION_WORK,
         .stack_anchor = stack.anchor, .stack_budget = stack.budget_bytes};
     k->version = lean_version("3.1.0");
     tc_memory_reserve();
@@ -203,10 +204,13 @@ bool lean_init_shared(LeanKernel *k, const CettaLeanCliOpts *opts, TcTerms *term
     return k->status == LEAN_ACCEPT;
 }
 
+/* A large proof can be followed by thousands of small declarations. */
+static inline bool table_underused(size_t used, size_t capacity) {
+    return capacity > 64 && used < capacity / 8;
+}
+
 static void clear(TcTermMemo *memo) {
-    /* A large proof can be followed by thousands of small declarations.
-     * Stop paying for the large table once use falls below its size. */
-    if (memo->capacity > 64 && memo->used < memo->capacity / 8) {
+    if (table_underused(memo->used, memo->capacity)) {
         free(memo->slots);
         *memo = (TcTermMemo){0};
         return;
@@ -216,7 +220,7 @@ static void clear(TcTermMemo *memo) {
 }
 
 static void clear_triple(TcTripleMemo *memo) {
-    if (memo->capacity > 64 && memo->used < memo->capacity / 8) {
+    if (table_underused(memo->used, memo->capacity)) {
         free(memo->slots);
         *memo = (TcTripleMemo){0};
         return;
@@ -249,11 +253,24 @@ static void release_paused(LeanKernel *k) {
 static void reset_graph(LeanKernel *k, LeanTerm parameters) {
     lean_end_evaluation(k);
     k->parameters = parameters;
+    /* Each universe vector can keep its own graph. Once a compact
+     * graph is discarded, retire excess row storage on the same
+     * low-use condition as its memo tables. A paused graph that can
+     * still be resumed never reaches this point. */
+    LeanGraph *g = &k->graph;
+    if (g->support_only && !g->replay && g->history && g->history->owner == k &&
+        table_underused(g->size, g->capacity)) {
+        free(g->nodes);
+        g->nodes = NULL;
+        g->capacity = 0;
+    }
     k->graph.size = k->graph.input_count = 0;
     k->graph.support_only = false;
     k->graph.reads.count = k->graph.reads.used = 0;
     k->graph.formation = k->graph.witness = 0;
     if (k->graph.history) {
+        free(k->graph.history->scopes.slots);
+        k->graph.history->scopes = (CettaMamSpines){0};
         k->graph.history->active = false;
         k->graph.history->reusable = false;
         k->graph.history->before = 0;
@@ -437,6 +454,7 @@ void lean_finish_value(LeanKernel *k, const LeanDecl *current) {
 
 void lean_graph_free(LeanGraph *g) {
     free(g->nodes);
+    if (g->history) free(g->history->scopes.slots);
     free(g->history);
     free(g->inputs);
     free(g->inferred.slots);
@@ -538,11 +556,56 @@ bool lean_install(LeanKernel *k, const LeanDecl *decl) {
     return lean_put(k, &k->names, copy.name, (uint32_t)k->count);
 }
 
+/* A context edge is a read of the parent only. The destination
+ * decides whether this request sees a declaration or a local definition. */
+static uint64_t context_edge(const void *view, uint32_t g, uint32_t *parent) {
+    const LeanKernel *k = view;
+    const TcTerms *terms = k->terms;
+    if (!g || g == k->nil || g >= tc_total_nodes(terms)) return 0;
+    const TcNode *node = tc_node_fast(terms, g);
+    if (node->kind != TC_EXPRESSION || (node->ground & TC_NODE_NUMBER) ||
+        (node->length != 3 && node->length != 4) ||
+        tc_expression_label(node->value) != k->tags[L_SCOPE]) return 0;
+    *parent = (node->head & TC_INLINE_FLAG) ? node->start & ~TC_INLINE_HEAD_SYM :
+              tc_owner(terms, g)->item[node->start + 1];
+    return *parent ? 1 : 0;
+}
+
+/* Index a long run while its owning graph has a pinned immutable
+ * prefix. A full table may certify just part of the requested path.
+ * Only those edges disappear from the ordinary walk. */
+static LeanTerm context_skip(LeanKernel *k, LeanTerm g, uint32_t *distance) {
+    LeanPositiveHistory *h = k->graph.history;
+    if (!h || !h->active || h->owner != k || h->terms != k->terms ||
+        h->collection != k->terms->collections || h->parameters != k->parameters ||
+        h->version != k->version || h->policy != k->policy || k->graph.replay ||
+        k->checking_equations || k->trace || k->terms->measure || k->terms->failed) return g;
+    CettaMamSpines *m = &h->scopes;
+    if (!m->slots) {
+        /* Keep the table independent of an unchecked input index. */
+        m->count = 1024;
+        cetta_mam_spine_reserve(m);
+        if (!m->slots) return g;
+    }
+    CettaMamRun run = cetta_mam_run(m, k, context_edge, 1, g);
+    uint32_t n = run.depth < *distance ? run.depth : *distance;
+    if (n) {
+        *distance -= n;
+        return cetta_mam_descend(m, run, n);
+    }
+    if (m->used >= m->capacity - m->capacity / 4) {
+        memset(m->slots, 0, m->capacity * sizeof *m->slots);
+        m->used = 0;
+    }
+    return g;
+}
+
 LeanTerm lean_lookup(LeanKernel *k, LeanTerm ctx, uint32_t i, bool value) {
     const TcTerms *t = k->terms;
     const size_t extent = tc_total_nodes(t);
     const LeanTerm nil = k->nil;
     uint32_t n = i;
+    if (__builtin_expect(i >= 64, 0)) ctx = context_skip(k, ctx, &n);
     while (n && ctx != nil) {
         if (__builtin_expect(!ctx || ctx >= extent, 0)) return 0;
         const TcNode *node = tc_node_fast(t, ctx);

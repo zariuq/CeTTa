@@ -426,7 +426,15 @@
           (none (Ok))))
        (gslt:check-sorts-kept $map $sorts $rest)))
 
+; That a judgment has no answer is not kept by a map: the receiver can
+; have an answer for it.
+(= (gslt:absence-map $items)
+   (case (gslt:first-absence $items)
+     (((some $asking $judgment) (TransportPending absence-map ($asking $judgment))) ($none (Ok)))))
 (= (gslt:check-values-kept $map $source $items $target)
+   (case (gslt:absence-map $items)
+     (((Ok) (gslt:check-comparisons-kept $map $source $items $target)) ($pending $pending))))
+(= (gslt:check-comparisons-kept $map $source $items $target)
    (case (gslt:open-comparisons $map $target
            (gslt:declaration-bodies (gslt:declarations-of-kind inference $items)))
      (((LCons (gslt:compared $rule $left $right) $rest)
@@ -760,10 +768,11 @@
                    (gslt:run-stage-goal $program (read-judgment $proof (instances scopes computations citations)) $profile)))
              ((((judgment-proof checked ($expected arguments arguments)) $instances $frames $computations)
                (let* (($nodes (gslt:receipt-fields derivation $proof))
-                      ($reason (if (gslt:image-openings-disjoint $nodes)
-                                   (if (apart:stable $obligations $proof $instances $profile)
-                                       none apartness-image)
-                                   fresh-image)))
+                      ($reason (if (apart:rests-on-absence $obligations $instances) absence-image
+                                   (if (gslt:image-openings-disjoint $nodes)
+                                       (if (apart:stable $obligations $proof $instances $profile)
+                                           none apartness-image)
+                                       fresh-image))))
                  (if (== $reason none)
                      (ChosenImage $proof $computations)
                      (case (gslt:eligible-image $program $project $obligations $expected $profile $rest)
@@ -1005,11 +1014,14 @@
    (let $declared (gslt:declaration-bodies (gslt:declarations-of-kind judgment $before))
      (case (gslt:check-operation-images $map $target (gslt:language-terms $source))
        ((ok
-         (case (gslt:check-judgment-images $map $target $readings $declared)
-           ((ok (gslt:derive-map-images $mode $declared $map $text $source $before
-                   $target $value $after $readings $profile))
-            ($bad $bad))))
-        ($bad $bad)))))
+         (case (gslt:absence-map $before)
+           (((Ok)
+             (case (gslt:check-judgment-images $map $target $readings $declared)
+               ((ok (gslt:derive-map-images $mode $declared $map $text $source $before
+                       $target $value $after $readings $profile))
+                ($bad $bad))))
+            ($pending $pending))))
+        ($bad2 $bad2)))))
 
 ; Read a finite presentation before matching its fields. A free
 ; variable is never a request to synthesize an interpretation.

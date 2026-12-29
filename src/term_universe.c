@@ -6357,6 +6357,11 @@ static AtomId term_universe_leaf_id(TermUniverse *universe, Atom *src,
     return CETTA_ATOM_ID_NONE;
 }
 
+AtomId tu_intern_leaf(TermUniverse *universe, Atom *leaf) {
+    TU_SECTION(universe);
+    return term_universe_leaf_id(universe, leaf, true);
+}
+
 static AtomId term_universe_expr_id_from_ids(TermUniverse *universe,
                                              const AtomId *child_ids,
                                              CettaExprLen arity, bool insert) {
@@ -7690,7 +7695,7 @@ static bool term_universe_insert_ptr_id(TermUniverse *universe, AtomId id,
 /* A pair of a stored expression and an equal one is compared once. */
 static bool term_universe_entry_eq_atom_in(
     const TermUniverse *universe, AtomId id, Atom *src,
-    AtomPairMemory *equal) {
+    AtomPairMemory *equal, CettaStoredGroundEqual ground) {
     const CettaTermHdr *hdr = tu_hdr_held(universe, id);
     if (!src)
         return false;
@@ -7707,6 +7712,8 @@ static bool term_universe_entry_eq_atom_in(
         return src->kind == ATOM_VAR &&
                var_id_eq(src->var_id, term_universe_load_var_id(payload));
     case ATOM_GROUNDED:
+        if (ground)
+            return src->kind == ATOM_GROUNDED && ground(src, universe, id);
         if (src->kind != ATOM_GROUNDED ||
             src->ground.gkind != (GroundedKind)hdr->subtag) {
             return false;
@@ -7774,7 +7781,7 @@ static bool term_universe_entry_eq_atom_in(
             AtomId child_id = term_universe_load_stored_atom_id(
                 universe, payload + ((size_t)i * atom_id_width));
             if (!term_universe_entry_eq_atom_in(universe, child_id,
-                                                src->expr.elems[i], equal)) {
+                                                src->expr.elems[i], equal, ground)) {
                 return false;
             }
         }
@@ -7786,9 +7793,9 @@ static bool term_universe_entry_eq_atom_in(
 }
 
 static bool term_universe_entry_eq_atom(const TermUniverse *universe, AtomId id,
-                                        Atom *src) {
+                                        Atom *src, CettaStoredGroundEqual ground) {
     AtomPairMemory equal = {0};
-    bool same = term_universe_entry_eq_atom_in(universe, id, src, &equal);
+    bool same = term_universe_entry_eq_atom_in(universe, id, src, &equal, ground);
     atom_pair_memory_end(&equal);
     return same;
 }
@@ -7850,7 +7857,7 @@ static AtomId term_universe_lookup_stable_id_probing(
             universe->intern_slots, width, idx);
         const CettaTermHdr *hdr = tu_hdr_held(universe, id);
         if (term_universe_entry_held(universe, id) && hdr && hdr->hash32 == h &&
-            term_universe_entry_eq_atom(universe, id, src)) {
+            term_universe_entry_eq_atom(universe, id, src, NULL)) {
             cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TERM_UNIVERSE_HIT);
             return id;
         }
@@ -8040,12 +8047,17 @@ Atom *term_universe_root_token_resolve(
         : NULL;
 }
 
-bool term_universe_atom_id_eq(const TermUniverse *universe, AtomId id,
-                              Atom *src) {
+bool term_universe_atom_id_eq_by(const TermUniverse *universe, AtomId id,
+                                  Atom *src, CettaStoredGroundEqual ground) {
     TU_SECTION(universe);
     if (!universe || id == CETTA_ATOM_ID_NONE || !src)
         return false;
-    return term_universe_entry_eq_atom(universe, id, src);
+    return term_universe_entry_eq_atom(universe, id, src, ground);
+}
+
+bool term_universe_atom_id_eq(const TermUniverse *universe, AtomId id,
+                              Atom *src) {
+    return term_universe_atom_id_eq_by(universe, id, src, NULL);
 }
 
 static bool term_universe_insert_stable_id(TermUniverse *universe, AtomId id) {
@@ -8223,48 +8235,9 @@ static AtomId term_universe_store_prepared_atom_id(TermUniverse *universe,
 
     switch (src->kind) {
     case ATOM_SYMBOL:
-        return tu_intern_symbol_locked(universe, src->sym_id);
     case ATOM_VAR:
-        if (src->name_key) {
-            AtomId key_id = term_universe_store_atom_id_impl(
-                universe, universe->persistent_arena, NULL, src->name_key, false);
-            return key_id == CETTA_ATOM_ID_NONE
-                       ? CETTA_ATOM_ID_NONE
-                       : tu_intern_named_var_locked(universe, key_id, src->var_id);
-        }
-        return tu_intern_var_locked(universe, src->sym_id, src->var_id);
     case ATOM_GROUNDED:
-        switch (src->ground.gkind) {
-        case GV_INT:
-            return tu_intern_int_locked(universe, src->ground.ival);
-        case GV_FLOAT:
-            return term_universe_float_record(universe, src->ground.fval, true);
-        case GV_BOOL:
-            return term_universe_bool_record(universe, src->ground.bval, true);
-        case GV_STRING:
-            return term_universe_string_record(universe, src->ground.sval,
-                                               src->ground.slen, true);
-        case GV_BIGINT:
-            return term_universe_bigint_atom(universe, src, true);
-        case GV_RATIONAL:
-            return term_universe_rational_record(universe, atom_rational_cstr(src), true);
-        case GV_SPACE:
-        case GV_STATE:
-        case GV_CAPTURE:
-        case GV_BINDINGS:
-        case GV_FOREIGN:
-        case GV_STRUCTURAL:
-        case GV_SEAL:
-        case GV_TERM_GRAPH:
-        case GV_PRIME_NEED_CAPABILITY:
-        case GV_PRIME_CONTEXT:
-            /* Filtered by the stable-grounded check above; keep the switch
-               exhaustive for -Wswitch cleanliness. */
-            return CETTA_ATOM_ID_NONE;
-        case GV_INTERNAL_TAG:
-            return term_universe_stable_tag_record(universe, src->ground.ival, true);
-        }
-        return CETTA_ATOM_ID_NONE;
+        return term_universe_leaf_id(universe, src, true);
     case ATOM_EXPR: {
         AtomId *child_ids = NULL;
         AtomId id = CETTA_ATOM_ID_NONE;

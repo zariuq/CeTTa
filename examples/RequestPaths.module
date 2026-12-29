@@ -1,0 +1,70 @@
+-- A single move, a path of moves, and the same path at a supplied sort.
+Module RequestPaths {
+  Theory Queue() {
+    Types { State; Ticket; }
+    Terms {
+      Sent . |- "sent" : State;
+      Held . |- "held" : State;
+      Done . |- "done" : State;
+      Edge . from:State, to:State |- from "to" to : State;
+      Offer . |- "offer" : State;
+      Receipt . |- "receipt" : Ticket;
+      Wait . value:State |- "wait" value : State;
+      Save . at:State, ^record:[State -> State] |- "save" at record : State;
+    }
+    Rewrites {
+      Submit . |- "Sent"() ~> "Held"();
+      Complete . |- "Held"() ~> "Done"();
+      Confirm . |- "Done"() ~> "Receipt"();
+      Release . x:State |- "Wait"(x) ~> x;
+      InRecord : if P ~> Q then "Save"(s,^.P) ~> "Save"(s,^.Q);
+      Announce . |- "Offer"() ~> "Edge"("Sent"(),"Done"());
+    }
+    Judgments {
+      move(State) ~> (State);
+      visit(State) ~>* (State);
+      via[S,T](S) ~>* (T);
+    }
+  }
+
+  -- The target spells the destination first. The source fields are
+  -- numbered from zero, counting a scoped body as a single field.
+  -- The change transports both Announce and InRecord.
+  Theory Reverse(q:Queue) {
+    q
+    Replacements {
+      [1,0] Edge . State => Arrived . end:State, start:State |- end "from" start : State;
+      [1,0] Save . State => Resume . ^next:[State -> State], current:State |- "resume" next current : State;
+    }
+  }
+  Theory Incoming() { Reverse(Queue()) }
+
+  -- A later row uses the current field names. The proof still refers
+  -- to the same occurrences, even across a second change of order.
+  Theory Forward(q:Queue) {
+    Reverse(q)
+    Replacements {
+      Arrived => Depart . start:State, end:State |- start "toward" end : State;
+      Resume => Await . current:State, ^next:[State -> State] |- "await" current next : State;
+    }
+  }
+  Theory Outgoing() { Forward(Queue()) }
+
+  -- Lexical declarations occupy their own places. These words can
+  -- still be used by unrelated object languages.
+  Theory Notation() {
+    Terms {
+      token Open 's' ;
+      interpolation Open Middle Close "{" "}" ":" ;
+      interpolation "raw" "rR" ;
+      layout indent Line Indent Dedent ;
+      layout bracket "(" ")" ;
+      layout continue "-" ;
+      soft "match" ends ":" ;
+      soft "type" before Ident ;
+      soft "case" ;
+      Message . Text ::= Open Middle Close Line Indent Dedent ;
+    }
+  }
+  theory Incoming()
+}

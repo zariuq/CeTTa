@@ -75,6 +75,7 @@
    (case $call
      (((fresh $name $subject) LNil)
       ((allof $collection $parameter $body) LNil)
+      ((query $relation $arguments) (if (condition:is-test $relation) LNil (gslt:names-list $arguments)))
       ($_ (gslt:premise-typed-variables $call)))))
 (= (gslt:call-source $call)
    (case $call
@@ -88,7 +89,8 @@
 ; each member, also if it has to be absent from them. Any other name of
 ; the test is shared with the rule. The name of a freshness test is a
 ; parameter if it is declared or stands elsewhere, and a literal name
-; otherwise.
+; otherwise. That a judgment has no answer, or that two terms differ, is
+; a test of all its names (condition:is-test).
 (= (gslt:calls-needs $uses $before LNil) LNil)
 (= (gslt:calls-needs $uses $before (LCons $call $after))
    (let* (((gslt:uses $sides $parameters $valued) $uses)
@@ -105,6 +107,7 @@
          (LCons $collection
            (case (gslt:absent-from-members $parameters $elsewhere $body)
              (((some $own) (gslt:drop-name $own $names)) ($_ $names))))))
+      ((query $relation $arguments) (if (condition:is-test $relation) (gslt:names-list $arguments) LNil))
       ($_ LNil))))
 ; The name that a test wants absent from each member, if the rest of the
 ; rule does not use it. Its value is chosen for each member.

@@ -57,10 +57,31 @@ static inline uint32_t cetta_mam_place_bucket(uint64_t key, uint32_t capacity) {
     return (uint32_t)(key ^ (key >> 32)) & (capacity - 1);
 }
 
+/* Each bucket contains one-based rows, newest first. Clients with
+ * lexical scopes can remove the latest row before its number is reused.
+ * The array starts zeroed, with power-of-two capacity, and each pushed
+ * row is fresh in 1..capacity. A bucket hit only selects candidates.
+ * The client decides exact name equality. */
+static inline uint32_t cetta_mam_place_name_head(const CettaMamPlaceName *names,
+                                                 uint32_t capacity, uint64_t key) {
+    return names[cetta_mam_place_bucket(key, capacity)].bucket;
+}
+
+static inline void cetta_mam_place_name_push(CettaMamPlaceName *names, uint32_t capacity,
+                                              uint32_t row, uint64_t key) {
+    uint32_t bucket = cetta_mam_place_bucket(key, capacity);
+    names[row - 1].previous = names[bucket].bucket;
+    names[bucket].bucket = row;
+}
+
+/* Requires the most recent row in this bucket and the key used to push it. */
+static inline void cetta_mam_place_name_pop(CettaMamPlaceName *names, uint32_t capacity,
+                                             uint32_t row, uint64_t key) {
+    names[cetta_mam_place_bucket(key, capacity)].bucket = names[row - 1].previous;
+}
+
 static inline void cetta_mam_place_link(CettaMamPlaceEnv *env, uint32_t row, uint64_t key) {
-    uint32_t bucket = cetta_mam_place_bucket(key, env->capacity);
-    env->names[row - 1].previous = env->names[bucket].bucket;
-    env->names[bucket].bucket = row;
+    cetta_mam_place_name_push(env->names, env->capacity, row, key);
 }
 
 static inline bool cetta_mam_place_grow(CettaMamPlaceEnv *env) {
@@ -153,7 +174,7 @@ static inline CettaMamPlaceResult cetta_mam_place_lookup(const CettaMamPlaceEnv 
     uint32_t row = cetta_mam_place_row(env, id);
     if (!row) return id ? CETTA_MAM_PLACE_INVALID : CETTA_MAM_PLACE_UNBOUND;
     uint32_t candidate = env->names ?
-        env->names[cetta_mam_place_bucket(key, env->capacity)].bucket : row;
+        cetta_mam_place_name_head(env->names, env->capacity, key) : row;
     while (candidate && row) {
         const CettaMamPlaceFrame *frame = &env->frames[candidate - 1];
         if (candidate <= row && frame->key == key) {

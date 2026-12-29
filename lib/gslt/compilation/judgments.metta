@@ -147,6 +147,23 @@
            $call))
       ($other $other))))
 
+; not J(a, ..) names the declared inputs of J. A question can take other ports (gslt:read-judgment-ports). If it takes
+; fewer inputs, the others stand among its outputs, and what not leaves out is $_ there.
+(= (gslt:write-absence $mode $lang $declared $context $scope (judgment $head $arguments))
+   (case (gslt:judgment-ports $head $declared)
+     (((some (JudgmentPorts $name $telescope $inputs $outputs $observation))
+       (let* (($count (gslt:length $arguments)) ($given (gslt:range-from 0 $count))
+              ($known (gslt:shared-names $given $outputs)) ($unknown (gslt:filter-out $outputs $given))
+              ($ports (JudgmentPorts $name (condition:first-ports $count $telescope) $inputs $known $observation)))
+         (if (not (gslt:all-member $inputs $given)) (gslt:bad "a question takes an output that not leaves out" $head)
+             (case (gslt:write-judgment-call-in $mode $lang (LCons $ports LNil) $context $scope True (judgment $head $arguments))
+               (((form $fields)
+                 (gslt:unary-form "absent"
+                   (gslt:premise-call (form (if (== $known LNil) $fields
+                     (gslt:append $fields (gslt:replicate (gslt:length $unknown) (token "$_") LNil)))))))
+                ($call (absent $call)))))))
+      ($none (gslt:bad "an inference calls an undeclared judgment" $head)))))
+
 (= (gslt:read-judgment-premise $mode $lang $declared $context $scope $premise)
    (case $premise
      (((opening $hint $type $body)
@@ -165,6 +182,7 @@
               ($inside (gslt:read-judgment-premises $mode $lang $declared $context $scope $body)))
          (if (== $mode source) (assuming $given $inside)
              (form (LCons (token "with") (LCons $given $inside))))))
+      ((absent $asked) (gslt:write-absence $mode $lang $declared $context $scope $asked))
       ((proving $op $a $b $lhs $rhs)
        (if (gslt:all-member (gslt:append (gslt:base-sorts $a) (gslt:base-sorts $b)) (gslt:language-types $lang))
            (if (== $mode source)
@@ -189,6 +207,36 @@
                        (LCons (gslt:type-tree LNil $sort) LNil)))
           (gslt:rule-parameters $rest)))
 
+; What not asks has to be known where it asks it, with all that is assumed there: it is an input of the conclusion or
+; stands in a premise before. Nothing else finds a value for it, and without one no question about the inference is
+; decided. The answer is (Known NAMES) or what is wrong.
+(= (gslt:known-after $formals $known $assumed LNil) (Known $known))
+(= (gslt:known-after $formals $known $assumed (LCons $premise $rest))
+   (case $premise
+     (((absent (judgment $head $arguments))
+       (case (gslt:undeclared (gslt:shared-names $formals (gslt:append (gslt:names-list $arguments) $assumed)) $known)
+         ((LNil (gslt:known-after $formals $known $assumed $rest))
+          ((LCons $name $more) (gslt:bad "what is asked after not has no value there" $name)))))
+      ((opening $hint $type $body)
+       (case (gslt:known-after $formals $known $assumed $body)
+         (((Known $next) (gslt:known-after $formals $next $assumed $rest)) ($bad $bad))))
+      ((assuming (judgment $head2 $facts) $body2)
+       (case (gslt:known-after $formals $known (gslt:append (gslt:names-list $facts) $assumed) $body2)
+         (((Known $next2) (gslt:known-after $formals $next2 $assumed $rest)) ($bad2 $bad2))))
+      ((judgment $head3 $arguments3)
+       (gslt:known-after $formals (gslt:append (gslt:names-list $arguments3) (gslt:append $assumed $known)) $assumed $rest))
+      ((proving $op $a $b $lhs $rhs)
+       (gslt:known-after $formals (gslt:append (gslt:names $lhs) (gslt:append (gslt:names $rhs) (gslt:append $assumed $known)))
+         $assumed $rest))
+      ($other (gslt:known-after $formals $known $assumed $rest)))))
+(= (gslt:check-absences $declared $rests $formals $premises (judgment $head $arguments))
+   (case (gslt:judgment-ports $head $declared)
+     (((some (JudgmentPorts $name $telescope $inputs $outputs $observation))
+       (if (or (== (condition:absences $premises) LNil)
+               (not (gslt:all-member $inputs (gslt:range-from 0 (gslt:length $arguments))))) none
+           (case (gslt:known-after $formals (gslt:names-list (gslt:select-ports $inputs $arguments)) LNil $premises)
+             (((Known $names) none) ((gslt:bad $why $unknown) (some (gslt:bad $why ($rests $unknown))))))))
+      ($undeclared none))))
 ; A formal belongs to the enclosing rule even if it is only used under fresh.
 (= (gslt:write-inference $lang $declared (dinference $name $context $premises $conclusion))
    (let* (($formals (gslt:inference-names $context))
@@ -196,11 +244,14 @@
      (if (not (== (gslt:dedup $formals) $formals)) (gslt:bad "an inference declares a name twice" $name)
        (case $undeclared
          ((LNil
-           (let* (($head (gslt:write-judgment-call $lang $declared $context LNil False $conclusion))
-                  ($calls (gslt:read-judgment-premises unique $lang $declared $context LNil $premises))
-                  ($body (if (== $formals LNil) $calls (LCons (form (gslt:rule-parameters $context)) $calls))))
-             (form (LCons (token "infer") (LCons (token $name)
-               (gslt:append $body (LCons (token "---") (LCons $head LNil))))))))
+           (case (gslt:check-absences $declared $name $formals $premises $conclusion)
+             (((some $bad) $bad)
+              (none
+               (let* (($head (gslt:write-judgment-call $lang $declared $context LNil False $conclusion))
+                      ($calls (gslt:read-judgment-premises unique $lang $declared $context LNil $premises))
+                      ($body (if (== $formals LNil) $calls (LCons (form (gslt:rule-parameters $context)) $calls))))
+                 (form (LCons (token "infer") (LCons (token (gslt:inference-word $name))
+                   (gslt:append $body (LCons (token "---") (LCons $head LNil)))))))))))
           ((LCons $sort $_) (gslt:bad "an inference has a name of an undeclared sort" ($name $sort))))))))
 (= (gslt:write-inferences $lang $declared LNil) LNil)
 (= (gslt:write-inferences $lang $declared (LCons $r $rest))
@@ -210,7 +261,7 @@
 (= (gslt:quote-inference-names (LCons $item $rest))
    (let $form (case $item
           (((form (LCons (token "infer") (LCons (token $label) $tail)))
-            (form (LCons (token "infer") (LCons (token (repr $label)) $tail))))
+            (form (LCons (token "infer") (LCons (token (if (str:starts-with $label "\"") $label (repr $label))) $tail))))
            ($other $other)))
      (LCons $form (gslt:quote-inference-names $rest))))
 
@@ -231,7 +282,7 @@
      ((ordinary LNil)
       ((First $allowances) (LCons (form (LCons (token "first") (gslt:write-allowances $allowances))) LNil))
       ($_ (if (and (and (== (gslt:length $inputs) 1) (== (gslt:length $outputs) 1))
-                   (or (== $op "~>") (== $inputs $outputs)))
+                   (or (or (== $op "~>") (== $op "~>*")) (== $inputs $outputs)))
               (LCons (form (LCons (token "observe") (LCons (token $op) LNil))) LNil)
               (LCons (gslt:bad "a computed judgment needs one input and output at the observation's sorts" $name) LNil))))))
 ; The mode and each instance of a judgment use the same domain types.
@@ -302,7 +353,7 @@
 (= (gslt:inference-readings $lang $ports (LCons $here $rest))
    (let* (($forms (gslt:dedup (gslt:tuple-list (collapse (gslt:inference-reading $lang $ports $here)))))
           ($tail (gslt:inference-readings $lang $ports $rest)))
-     (if (== $forms LNil) (LCons (gslt:bad "an inference needs a scoped formation" $here) LNil)
+     (if (== $forms LNil) (LCons (gslt:bad "the sorts in this inference do not fit, or a name in it has none" $here) LNil)
          (gslt:append $forms $tail))))
 
 (= (gslt:formed-equation-origin $name LNil)
@@ -416,16 +467,96 @@
    (let $rows (gslt:write-carriers (gslt:literal-carriers $items))
      (cons-atom object-signature $rows)))
 
+; ---- circles through not ----
+; A question that has to have no answer is decided before the one that asks it, so its judgment may not lead back there.
+; A step or an equation asks all that the conditions of the rewrites and equations ask. It is "~>" here.
+(= (gslt:asked-by LNil) LNil)
+(= (gslt:asked-by (LCons $premise $rest))
+   (let $more (gslt:asked-by $rest)
+     (case $premise
+       (((judgment $name $arguments) (LCons $name $more))
+        ((query $name2 $arguments2) (LCons $name2 $more))
+        ((absent $call) (gslt:append (gslt:asked-by (LCons $call LNil)) $more))
+        ((opening $hint $type $body) (gslt:append (gslt:asked-by $body) $more))
+        ((assuming $fact $body2) (gslt:append (gslt:asked-by $body2) $more))
+        ((allof $from $member $body3) (gslt:append (gslt:asked-by (LCons $body3 LNil)) $more))
+        ((proving "/=" $a $b $l $r) $more)
+        ((fresh $x $term) $more)
+        ($computed (LCons "~>" $more))))))
+(= (gslt:asked-in $declaration)
+   (case $declaration
+     (((dinference $name $context $premises $goal) (Asks $name (gslt:asked-by $premises)))
+      ((equation $name2 $context2 $premises2 $l2 $r2 $b2) (Asks $name2 (gslt:asked-by $premises2)))
+      ((rewrite $name3 $context3 $premises3 $l3 $r3 $b3) (Asks $name3 (gslt:asked-by $premises3))))))
+(= (gslt:asks-each $from LNil $edges) $edges)
+(= (gslt:asks-each $from (LCons $to $more) $edges) (LCons ($from $to) (gslt:asks-each $from $more $edges)))
+(= (gslt:asked-edges LNil $edges) $edges)
+(= (gslt:asked-edges (LCons $declaration $rest) $edges)
+   (let (Asks $name $asked) (gslt:asked-in $declaration)
+     (gslt:asks-each (case $declaration (((dinference $n $c $ps (judgment $head $arguments)) $head) ($step "~>"))) $asked
+       (gslt:asked-edges $rest $edges))))
+(= (gslt:computed-edges LNil) LNil)
+(= (gslt:computed-edges (LCons (JudgmentPorts $name $telescope $inputs $outputs $observation) $rest))
+   (let $more (gslt:computed-edges $rest)
+     (if (gslt:plain-observation $observation) $more (LCons ($name "~>") $more))))
+(= (gslt:leads-to $edges LNil $seen) $seen)
+(= (gslt:leads-to $edges (LCons $name $todo) $seen)
+   (if (gslt:member $name $seen) (gslt:leads-to $edges $todo $seen)
+       (gslt:leads-to $edges (gslt:append (gslt:str-map-get $edges $name) $todo) (LCons $name $seen))))
+
+; The first inference of a circle through not, (some NAME JUDGMENT) or none
+(= (gslt:circle $edges $declared LNil) none)
+(= (gslt:circle $edges $declared (LCons (dinference $name $context $premises (judgment $head $arguments)) $rest))
+   (case (gslt:leading-back $edges $head (gslt:asked-by (condition:absences $premises)))
+     ((none (gslt:circle $edges $declared $rest))
+      ((some $asked) (some (gslt:asking-name $name $declared) $asked)))))
+(= (gslt:leading-back $edges $head LNil) none)
+(= (gslt:leading-back $edges $head (LCons $asked $more))
+   (if (gslt:member $head (gslt:leads-to $edges (LCons $asked LNil) LNil)) (some $asked)
+       (gslt:leading-back $edges $head $more)))
+; The inference of not:J (condition:name) stands for the rewrite or the equation that asks it.
+(= (gslt:asking-name $name LNil) $name)
+(= (gslt:asking-name $name (LCons $declaration $rest))
+   (if (not (condition:is-test $name)) $name
+       (let (Asks $asking $asked) (gslt:asked-in $declaration)
+         (if (gslt:member $name $asked) $asking (gslt:asking-name $name $rest)))))
+; The first premise with not among some items, (some NAME JUDGMENT) or none
+(= (gslt:first-absence $items) (let $declared (gslt:declared-in $items) (gslt:absence-in $declared $declared)))
+(= (gslt:declared-in LNil) LNil)
+(= (gslt:declared-in (LCons (item $origin $label $body) $rest))
+   (let $more (gslt:declared-in $rest)
+     (case $body
+       (((dinference $name $context $premises $goal) (LCons $body $more))
+        ((dequation $equation) (LCons $equation $more))
+        ((drewrite $rewrite) (LCons $rewrite $more))
+        ($other $more)))))
+(= (gslt:absence-in $declared LNil) none)
+(= (gslt:absence-in $declared (LCons $declaration $rest))
+   (case $declaration
+     (((dinference $name $context $premises $goal)
+       (case (condition:absences $premises)
+         (((LCons (judgment $judgment $arguments) $more) (some (gslt:asking-name $name $declared) $judgment))
+          ($none (gslt:absence-in $declared $rest)))))
+      ($other (gslt:absence-in $declared $rest)))))
+(= (gslt:check-circles $ports (language $n $types $terms $equations $rewrites) $items)
+   (if (== (gslt:first-absence $items) none) none
+       (let* (($inferences (gslt:declaration-bodies $items))
+              ($declared (gslt:append $equations (gslt:append $rewrites $inferences))))
+         (case (gslt:circle (gslt:str-map-build (gslt:asked-edges $declared (gslt:computed-edges $ports))) $declared $inferences)
+           (((some $declaration $asked) (some (gslt:bad "a judgment after not leads back to the one that asks" ($declaration $asked))))
+            ($none none))))))
+
 (= (gslt:transform-calculus $lang $ports $items $rules $family-names $projected $support)
    (case (gslt:judgment-clauses $lang $ports $items $rules)
      (((JudgmentClauses $reading $formations $ordinary $marked)
-       (let* (($modes (gslt:write-judgment-modes $lang $projected $ports))
+       (let* (($circle (gslt:check-circles $ports $reading (gslt:append $ordinary $marked)))
+              ($modes (gslt:write-judgment-modes $lang $projected $ports))
               ($families (gslt:write-judgment-families $family-names))
               ($rules2 (gslt:write-inferences $reading $ports (gslt:declaration-bodies $ordinary)))
               ($laws (gslt:quote-inference-names (gslt:write-inferences $reading $ports (gslt:declaration-bodies $marked))))
               ($signature (gslt:object-signature $items))
               ($program (gslt:append $modes (gslt:append $families (gslt:append $rules2 $laws)))))
-         (case (gslt:bad-in ($signature $program))
+         (case (gslt:bad-in ($signature $program $circle))
            (((some (gslt:bad $reason $detail)) (gslt:refused $reason $detail))
             (none (case (gslt:transform-language-at $reading $formations $support)
               (((Compiled $rewrites $frames $text)

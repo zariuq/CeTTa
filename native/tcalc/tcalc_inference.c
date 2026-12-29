@@ -354,7 +354,7 @@ typedef struct run {
   struct producer_source *sources;
   request *requests;
   size_t nrequests, request_cap;
-  TcTripleMemo known; /* the place of a question, and one more */
+  CettaMamRowIndex known; /* a queue or stack number for each question */
   TcTripleMemo outputs; /* the answers of a question behind its first ones, see answer_with */
   work_item *pending;
   size_t npending, pending_cap, now;
@@ -1701,9 +1701,8 @@ static size_t open_new_request(run *r, const tr_state *state, request q, size_t 
   record_names(r, &q);
   size_t id = r->nrequests;
   PUSH(r->requests, r->nrequests, r->request_cap, q);
-  if (r->nrequests >= BY_STACK ||
-      !tc_triple_put(&r->known, judgment_key(q.judgment, q.by_inferences), q.input, q.context->number, (uint32_t)r->nrequests))
-    tc_out_of_memory();
+  if (r->nrequests >= BY_STACK) tc_out_of_memory();
+  index_question(r, (uint32_t)r->nrequests);
   if (r->limit && depth >= r->limit) r->boundary = true;
   else open_request(r, id, state);
   return id;
@@ -3057,7 +3056,7 @@ static tc_call_report finish_run(run *r) {
   free_sources(r->sources);
   free(r->requests);
   free(r->places);
-  free(r->known.slots);
+  cetta_mam_row_release(&r->known);
   free(r->outputs.slots);
   bf_free(&r->run_bframes);
   free_stack(r->stack);

@@ -188,6 +188,11 @@
    (function (chain (eval (__cetta_lib_tcalc_fire $session $table $command)) $result (return $result))))
 
 ; The answers to one question or command of the program.
+; The session forms (ask TABLE GOAL), (refusals TABLE GOAL) and
+; (ask-command TABLE COMMAND) may end in an additional (budget N).
+; The search then has at most the smaller of N and the session budget.
+; This leaves the session setting and the input formation step unchanged.
+; An incomplete attempt at a command has published no facts.
 (: tcalc:command (-> %Undefined% Atom Atom))
 (: __cetta_lib_tcalc_command (-> Atom Atom Atom))
 (= (tcalc:command $session $form)

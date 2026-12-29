@@ -1,6 +1,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include "space_source.h"
+#include "native_query.h"
+#include "relational_cursor.h"
+#include "space_match_backend.h"
 #include "space_file.h"
 
 static Atom *fact(Arena *a, const char *x) {
@@ -27,8 +30,188 @@ static void ended(SpaceOccurrenceCursor *reader) {
     space_occurrence_cursor_release(reader);
 }
 
+static CettaGsltTermViewStatusV1 resolve_last(void *ctx, Atom *source, Atom **out) {
+    Atom **pair = ctx;
+    *out = source == pair[1] ? pair[0] : source;
+    return CETTA_GSLT_TERM_VIEW_OK_V1;
+}
+
+static bool forbid_numbers(void *ctx, const AtomId *ids, uint64_t weight) {
+    (void)ids;
+    (void)weight;
+    *(bool *)ctx = true;
+    return false;
+}
+
+static CettaRelationalPlan *joined(Space *s, Arena *a, Atom *left, Atom *right,
+                                   uint64_t expected, size_t width) {
+    CettaCount was = space_source_materialized(s->overlay_base->source);
+    Atom *legs[] = {left,right};
+    uint64_t count = 0;
+    assert(space_match_count_conjunction64(s, a, legs, 2, NULL, &count));
+    assert(count == expected);
+    CettaRelationalPlan *plan = NULL;
+    assert(!cetta_relational_plan_prepare(s, a, legs, 2, NULL,
+        CETTA_RELATIONAL_ADMIT_ENUMERATION, &plan) && !plan);
+    assert(cetta_relational_plan_prepare(s, a, legs, 2, NULL,
+        CETTA_RELATIONAL_ADMIT_FULL_QUERY, &plan));
+    const CettaRelationalPlanInfo *info = cetta_relational_plan_info(plan);
+    assert(info->encoding == CETTA_RELATIONAL_PROJECTED_SYMBOL_KEYS);
+    assert(info->variable_count == width);
+    assert(cetta_relational_plan_count(plan, s, &count, NULL) && count == expected);
+    bool leaked = false;
+    assert(!cetta_relational_plan_enumerate(plan, s, forbid_numbers, &leaked, &count, NULL));
+    assert(!leaked);
+    assert(!cetta_relational_plan_ground_rows(plan));
+    assert(!cetta_relational_plan_probe(plan, s, 2, forbid_numbers, &leaked, &count, NULL));
+    assert(!leaked && count == expected);
+    for (uint64_t cap = 1u; cap < 4u; ++cap) {
+        uint64_t observed = UINT64_MAX;
+        assert(cetta_relational_plan_probe(plan, s, cap, NULL, NULL, &observed, NULL));
+        assert(observed == (expected < cap ? expected : cap));
+        CettaNativeQueryProbe reply = {77, left};
+        assert(cetta_native_query_probe(s, a, legs, 2, cap, NULL, &reply) == CETTA_NATIVE_QUERY_DONE);
+        assert(reply.observed == observed && !reply.only);
+        assert(cetta_native_query_probe(s, a, legs, 2, 2, left, &reply) == CETTA_NATIVE_QUERY_DECLINED);
+        assert(reply.observed == observed && !reply.only);
+    }
+    CettaRelationalCountCursor *cursor = NULL;
+    assert(cetta_relational_count_cursor_open(plan, s, &cursor));
+    uint64_t spent;
+    CettaRelationalCountStatus status;
+    do {
+        status = cetta_relational_count_cursor_advance(cursor, s, 1, &spent);
+        assert(spent <= 1);
+    } while (status == CETTA_RELATIONAL_COUNT_PAUSED);
+    assert(status == CETTA_RELATIONAL_COUNT_COMPLETE);
+    assert(cetta_relational_count_cursor_result(cursor, s, &count, NULL) && count == expected);
+    cetta_relational_count_cursor_free(cursor);
+    assert(space_source_materialized(s->overlay_base->source) == was);
+    return plan;
+}
+
+static void repeated(TermUniverse *u, Arena *a, const char *path, uint64_t copies) {
+    Space base, view;
+    space_init_with_universe(&base, u);
+    space_init_with_universe(&view, u);
+    const char *why;
+    assert(space_open_file_overlay(&view, &base, path, &why));
+    Atom *h = atom_symbol(a, "m");
+    Atom *x = atom_var(a, "x"), *y = atom_var(a, "y");
+    Atom *z = atom_var_with_id(a, "x", var_id_from_base(90001));
+    assert(!var_id_eq(x->var_id,z->var_id));
+    Atom *v = atom_var_with_id(a, "different-spelling", x->var_id);
+    Atom *same = atom_expr(a, (Atom *[]){h,x,y,y,v}, 5);
+    Atom *apart = atom_expr(a, (Atom *[]){h,x,y,y,z}, 5);
+    Atom *av = atom_symbol(a, "a"), *bv = atom_symbol(a, "b");
+    Atom *first = atom_expr(a, (Atom *[]){h,av,bv,bv,av}, 5);
+    Atom *ends = atom_expr(a, (Atom *[]){h,av,y,y,av}, 5);
+    uint64_t count, examined;
+    assert(space_match_count_flat_linear64(&view, a, same, &count, &examined));
+    assert(count == 1 + copies && examined >= count);
+    assert(space_match_count_flat_linear64(&view, a, apart, &count, &examined));
+    assert(count == 3 + copies);
+    assert(space_match_count_flat_linear64(&view, a, ends, &count, &examined));
+    assert(count == copies);
+    Atom *pair[] = {x,z};
+    CettaGsltTermViewV1 resolved = {.source = apart, .resolve = resolve_last, .resolve_context = pair};
+    assert(!space_match_count_flat_linear_view64(&view, a, &resolved,
+        CETTA_GSLT_TERM_VIEW_OPEN_BINDINGS_OBSERVED_V1, &count, &examined));
+    assert(space_match_count_flat_linear_view64(&view, a, &resolved,
+        CETTA_GSLT_TERM_VIEW_OPEN_BINDINGS_DEAD_V1, &count, &examined));
+    assert(count == 1 + copies);
+    assert(space_source_materialized(base.source) == 0);
+
+    Atom *w = atom_var(a, "w");
+    Atom *flip = atom_expr(a, (Atom *[]){h,y,x,x,y}, 5);
+    Atom *one = atom_expr(a, (Atom *[]){h,x,z,z,x}, 5);
+    Atom *none = atom_expr(a, (Atom *[]){h,w,z,z,w}, 5);
+    CettaRelationalPlan *past = joined(&view,a,same,flip,2*copies,2);
+    cetta_relational_plan_free(joined(&view,a,same,one,copies*copies+1,1));
+    cetta_relational_plan_free(joined(&view,a,same,none,(1+copies)*(1+copies),0));
+    SpaceSourceRead *scan = space_source_read(&view, same);
+    CettaIndex pos = 0, next = 0;
+    assert(scan && space_source_next(scan, &pos) == SPACE_OCCURRENCE_CURSOR_ITEM);
+    uint64_t ticket = space_source_ticket(scan);
+    assert(ticket && atom_eq(first, term_universe_get_atom(u, space_source_current(scan))));
+    SpaceSourceRead *clone = space_source_clone(scan, false);
+    assert(clone && space_remove(&view, first));
+    assert(!cetta_relational_plan_valid_for(past, &view));
+    assert(!cetta_relational_plan_count(past, &view, &count, NULL));
+    cetta_relational_plan_free(past);
+    past = joined(&view,a,same,flip,2*(copies-1),2);
+    assert(space_match_count_flat_linear64(&view, a, same, &count, &examined));
+    assert(count == copies);
+    for (uint64_t i = 0; i < copies; ++i) {
+        assert(space_source_next(scan, &next) == SPACE_OCCURRENCE_CURSOR_ITEM && pos < next);
+        assert(space_source_next(clone, &pos) == SPACE_OCCURRENCE_CURSOR_ITEM && pos == next);
+        assert(space_source_ticket(scan) == space_source_ticket(clone));
+        assert(space_source_ticket(scan) != ticket);
+    }
+    assert(space_source_next(scan, &pos) == SPACE_OCCURRENCE_CURSOR_END);
+    assert(space_source_next(clone, &pos) == SPACE_OCCURRENCE_CURSOR_END);
+    space_source_release(clone);
+    space_source_release(scan);
+    /* Both walks lend exactly the satisfying rows across a removal. */
+    assert(space_source_materialized(base.source) == 1 + copies);
+    /* Local additions share the plan. A mixed numeric pair has to go
+     * back to dialect equality even when its two records compare alike. */
+    Atom *second = atom_expr(a, (Atom *[]){h,bv,av,av,bv}, 5);
+    Atom *different = atom_expr(a, (Atom *[]){h,bv,av,av,av}, 5);
+    space_add(&view, second);
+    space_add(&view, different);
+    assert(!cetta_relational_plan_valid_for(past, &view));
+    cetta_relational_plan_free(past);
+    cetta_relational_plan_free(joined(&view,a,same,flip,4*(copies-1),2));
+    cetta_relational_plan_free(joined(&view,a,same,one,(copies-1)*(copies-1)+4,1));
+    assert(space_match_count_flat_linear64(&view, a, same, &count, &examined));
+    assert(count == copies + 1);
+    assert(space_match_count_flat_linear_view64(&view, a, &resolved,
+        CETTA_GSLT_TERM_VIEW_OPEN_BINDINGS_DEAD_V1, &count, &examined));
+    assert(count == copies + 1);
+    assert(space_source_materialized(base.source) == 1 + copies);
+    Space resident;
+    space_init_with_universe(&resident, u);
+    for (unsigned i = 0; i < 128; ++i) {
+        space_add(&resident, second);
+        space_add(&resident, different);
+        space_add(&resident, first);
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        if (i == 1) space_match_native_ensure_trie(&resident);
+        assert(space_match_count_flat_linear64(&resident, a, same, &count, &examined));
+        assert(count == 256);
+        assert(space_match_count_flat_linear_view64(&resident, a, &resolved,
+            CETTA_GSLT_TERM_VIEW_OPEN_BINDINGS_DEAD_V1, &count, &examined));
+        assert(count == 256);
+        assert(space_match_count_flat_linear64(&resident, a, apart, &count, &examined));
+        assert(count == 384);
+    }
+    /* A resolved coordinate can be much larger than the source.
+     * An explicit pattern and a borrowed view must make the same cut. */
+    Atom *deep = h;
+    for (unsigned i = 0; i < 12; ++i) deep = atom_expr2(a, deep, deep);
+    Atom *wide = atom_expr(a, (Atom *[]){h,x,y,y,deep}, 5);
+    assert(!space_match_count_flat_linear64(&resident, a, wide, &count, &examined));
+    pair[0] = deep;
+    assert(!space_match_count_flat_linear_view64(&resident, a, &resolved,
+        CETTA_GSLT_TERM_VIEW_OPEN_BINDINGS_DEAD_V1, &count, &examined));
+    assert(!count && !examined);
+    Atom *mixed = atom_expr(a, (Atom *[]){h,bv,atom_int(a,1),atom_float(a,1.0),bv}, 5);
+    space_add(&view, mixed);
+    CettaRelationalPlan *unsupported = NULL;
+    assert(!cetta_relational_plan_prepare(&view, a, (Atom *[]){same,flip}, 2, NULL,
+        CETTA_RELATIONAL_ADMIT_FULL_QUERY, &unsupported) && !unsupported);
+    space_add(&resident, mixed);
+    assert(!space_match_count_flat_linear64(&view, a, same, &count, &examined));
+    assert(!space_match_count_flat_linear64(&resident, a, same, &count, &examined));
+    space_free(&resident);
+    space_free(&view);
+    space_free(&base);
+}
+
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 4);
     SymbolTable symbols;
     symbol_table_init(&symbols);
     symbol_table_init_builtins(&symbols, &g_builtin_syms);
@@ -115,6 +298,8 @@ int main(int argc, char **argv) {
     ended(&boundary);
     assert(pull(&a, size, end) == tail);
     ended(&a);
+    repeated(&u, &scratch, argv[2], 2);
+    repeated(&u, &scratch, argv[3], 1);
     term_universe_free(&u);
     arena_free(&scratch);
     arena_free(&persistent);

@@ -2544,7 +2544,65 @@ static void test_inline_small_and_parent_siblings_controls(void) {
     printf("PASS: test_inline_small_and_parent_siblings_controls (default & bucket10)\n");
 }
 
+/* Every occurrence has a separate owner, including adjacent equal
+ * requests. An early refusal can truncate an already assigned range. */
+enum { CLAIM_JOBS = 8193 };
+typedef struct {
+    size_t previous[8];
+    _Atomic unsigned char visited[CLAIM_JOBS];
+    size_t first, second;
+} ClaimTest;
+
+static bool claim_init(uint32_t worker, void *ctx, void **out) {
+    *out = &((ClaimTest *)ctx)->previous[worker];
+    return true;
+}
+
+static bool claim_job(void *local, void *ctx, size_t index) {
+    size_t *previous = local;
+    ClaimTest *test = ctx;
+    assert(index < CLAIM_JOBS && (*previous == SIZE_MAX || *previous < index));
+    *previous = index;
+    unsigned char seen = atomic_exchange_explicit(&test->visited[index], 1, memory_order_relaxed);
+    assert(!seen);
+    return index != test->first && index != test->second;
+}
+
+static void test_guided_claims(void) {
+    assert(cetta_mam_parallel_claim_end(0, 4096, 8) == 256);
+    assert(cetta_mam_parallel_claim_end(4093, 4096, 8) == 4094);
+    assert(cetta_mam_parallel_claim_end(4096, 4096, 8) == 4096);
+    assert(cetta_mam_parallel_claim_end(4096, 4030, 8) == 4096);
+    assert(cetta_mam_parallel_claim_end(SIZE_MAX - 1, SIZE_MAX, 8) == SIZE_MAX);
+    size_t full = SIZE_MAX / UINT32_MAX / 2u;
+    assert(cetta_mam_parallel_claim_end(0, SIZE_MAX, UINT32_MAX) == (full ? full : 1u));
+    for (uint32_t threads = 2; threads <= 8; threads *= 2) {
+        ClaimTest test;
+        for (size_t j = 0; j < CLAIM_JOBS; ++j) atomic_init(&test.visited[j], 0);
+        CettaMamParallelPool *pool = cetta_mam_parallel_pool_create(threads, 0, &test, claim_init, NULL);
+        assert(pool);
+        const size_t stops[] = {SIZE_MAX, 0, 1, 255, 256, 4095, 8192, SIZE_MAX};
+        for (size_t i = 0; i < sizeof stops / sizeof stops[0]; ++i) {
+            for (size_t j = 0; j < threads; ++j) test.previous[j] = SIZE_MAX;
+            test.first = stops[i];
+            test.second = test.first < CLAIM_JOBS / 2 ? CLAIM_JOBS / 2 : SIZE_MAX;
+            size_t fail = cetta_mam_parallel_wave_run(pool, CLAIM_JOBS, &test, claim_job);
+            assert(fail == test.first);
+            size_t next = atomic_load_explicit(&pool->next_job, memory_order_relaxed);
+            assert(next <= CLAIM_JOBS && (fail == SIZE_MAX ? next == CLAIM_JOBS : next > fail));
+            for (size_t j = 0; j < CLAIM_JOBS; ++j) {
+                unsigned char seen = atomic_exchange_explicit(&test.visited[j], 0, memory_order_relaxed);
+                if (j <= fail) assert(seen);
+                if (j >= next) assert(!seen);
+            }
+        }
+        cetta_mam_parallel_pool_destroy(pool);
+    }
+    puts("PASS: guided reservations, monotone worker prefixes and earliest refusal");
+}
+
 int main(void) {
+    test_guided_claims();
     test_indep_parity_1_2_4_8();
     test_indep_hash_collision_distinct_names();
     test_indep_negative_read_and_epoch_recheck();

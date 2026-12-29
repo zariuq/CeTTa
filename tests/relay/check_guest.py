@@ -192,6 +192,14 @@ def documents(binary):
     base = """Module Toy { Theory Syntax() { Types { Expr; } Terms { One . |- "one" : Expr; Lam . ^x.t:[Expr -> Expr] |- "fn" t : Expr; } Judgments { same(Expr,Expr); } Inferences { Yes . x:Expr |- same(x,x); } } }"""
     use = 'import "base" as Base Module Combined { Theory Main() { Base.Syntax() } }'
     bad = base.replace('same(x,x)', 'same(x,y)')
+    # The file compiler can infer y's sort. A grant must say explicitly
+    # whether this is a diagonal rule or a rule about arbitrary pairs.
+    pair = bad.replace('x:Expr |-', 'x:Expr, y:Expr |-')
+    check(binary, PRELUDE + f'''
+!(let (Compiled $n $f $text) (guest:compile {json.dumps(pair)} "Syntax")
+   (PairRule $n (== (guest:compile {json.dumps(pair)} "Syntax")
+                    (guest:compile {json.dumps(base)} "Syntax"))))
+''', '(PairRule 1 False)')
     check(binary, PRELUDE + f"""
 (= (first-two $r) (Tags (car-atom $r) (index-atom $r 1)))
 !(bind! &base {json.dumps(base)})

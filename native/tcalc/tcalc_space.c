@@ -34,11 +34,14 @@
 #include "tcalc_binder.h"
 #include "tcalc_cli.h"
 #include "tcalc_core.h"
+#include "tcalc_collection.h"
+#include "../mam/cetta_mam_row_index.h"
 #include "tcalc_context.h"
 #include "tcalc_syntax.h"
 #include "../../src/runner.h"
 #include "../../src/space.h"
 #include "../../src/space_match_scan.h"
+#include "../../src/space_match_columns.h"
 #include "../../src/stats.h"
 #include "../../src/symbol.h"
 #include "../../src/term_universe.h"
@@ -66,15 +69,12 @@ typedef struct {
     TcSpelling spellings;
 } SpState;
 
-/* An atom a read offered: the atom of the state's canonical form it is (its
- * occurrence, tcalc's name for it while the state is expanded), and its term
- * in tcalc's table, which orders atoms structurally. */
+/* The range of positions offered by one scan of a fixed state. */
 typedef struct {
-    size_t at;
-    TcTerm term;
-} SpCandidate;
+    size_t first, len;
+    TcTerm pattern;
+} SpRead;
 
-/* A read of a pattern: its atoms, a run of the expansion's read atoms. */
 /* The change that a command made: the space's revision before it and after
  * it, and which of the copies taken are its own. */
 typedef struct {
@@ -100,7 +100,7 @@ struct SpRun {
     bool universe_live, space_live, arena_live, scratch_live, rooted;
     /* terms both ways: TcTerm -> AtomId + 1 (0: not yet), and AtomId -> TcTerm */
     AtomId *atom_of; size_t atom_of_cap;
-    AtomId *term_key; TcTerm *term_value; size_t term_slots, term_used;
+    CettaMamRowIndex term_of;
     /* the states met */
     SpState *state; size_t states, state_cap;
     SpAtomCopies *pool; size_t pool_len, pool_cap;
@@ -131,8 +131,9 @@ struct SpRun {
     /* the reads of the state expanded: each pattern read once, its atoms a
      * run of `read`, found again by the pattern (a term of tcalc's table,
      * equal patterns one term) */
-    SpCandidate *read; size_t reads, read_cap;
-    TcTerm *read_key; size_t *read_first, *read_len; size_t read_slots, read_used;
+    TcTerm *read; size_t reads, read_cap;
+    SpRead *ranges; size_t range_cap;
+    CettaMamRowIndex patterns;
 };
 
 static bool sp_grow(void **items, size_t *cap, size_t need, size_t width) {
@@ -164,38 +165,20 @@ static inline uint64_t sp_mix(AtomId id) {
  * term, so an atom's identity is its id.  A term with a local or an unknown has
  * no universe term here. */
 
-/* The term of an atom of the space. Each was a term first (sp_atom). */
-static TcTerm sp_term(const SpRun *r, AtomId id) {
-    if (!r->term_slots) return 0;
-    size_t mask = r->term_slots - 1;
-    for (size_t i = sp_mix(id) & mask; r->term_value[i]; i = (i + 1) & mask)
-        if (r->term_key[i] == id) return r->term_value[i];
-    return 0;
+/* A term number already identifies the full key in atom_of. Borrow that
+ * column for each lookup, including while rebuilding the reverse index.
+ * A second term with the same image still resolves to the first one. */
+static CettaMamRowKey sp_id_key(AtomId id) {
+    return (CettaMamRowKey){0, (uint32_t)id, (uint32_t)(id >> 32)};
 }
 
-static bool sp_term_note(SpRun *r, AtomId id, TcTerm term) {
-    if ((r->term_used + 1) * 2 > r->term_slots) {
-        size_t slots = r->term_slots ? r->term_slots * 2 : 256;
-        AtomId *key = calloc(slots, sizeof *key);
-        TcTerm *value = calloc(slots, sizeof *value);
-        if (!key || !value) { free(key); free(value); return false; }
-        for (size_t i = 0; i < r->term_slots; i++) {
-            if (!r->term_value[i]) continue;
-            size_t j = sp_mix(r->term_key[i]) & (slots - 1);
-            while (value[j]) j = (j + 1) & (slots - 1);
-            key[j] = r->term_key[i];
-            value[j] = r->term_value[i];
-        }
-        free(r->term_key); free(r->term_value);
-        r->term_key = key; r->term_value = value; r->term_slots = slots;
-    }
-    size_t mask = r->term_slots - 1, i = sp_mix(id) & mask;
-    for (; r->term_value[i]; i = (i + 1) & mask)
-        if (r->term_key[i] == id) return true;
-    r->term_key[i] = id;
-    r->term_value[i] = term;
-    r->term_used++;
-    return true;
+static CettaMamRowKey sp_term_key(const void *store, uint32_t term) {
+    return sp_id_key(((const AtomId *)store)[term] - 1);
+}
+
+static TcTerm sp_term(const SpRun *r, AtomId id) {
+    CettaMamRowView view = {r->atom_of, sp_term_key};
+    return cetta_mam_row_get(&r->term_of, view, sp_id_key(id));
 }
 
 static bool sp_note(SpRun *r, TcTerm term, AtomId id) {
@@ -203,8 +186,12 @@ static bool sp_note(SpRun *r, TcTerm term, AtomId id) {
     if (!sp_grow((void **)&r->atom_of, &r->atom_of_cap, (size_t)term + 1, sizeof *r->atom_of))
         return false;
     if (r->atom_of_cap > had) memset(r->atom_of + had, 0, (r->atom_of_cap - had) * sizeof *r->atom_of);
+    CettaMamRowView view = {r->atom_of, sp_term_key};
+    CettaMamRowKey key = sp_id_key(id);
+    if (!cetta_mam_row_get(&r->term_of, view, key) &&
+        !cetta_mam_row_insert(&r->term_of, view, key, term, NULL)) return false;
     r->atom_of[term] = id + 1;
-    return sp_term_note(r, id, term);
+    return true;
 }
 
 /* The term table holds byte spans. The universe reads a decimal C string. */
@@ -527,52 +514,87 @@ static size_t sp_held_find(const SpRun *r, AtomId id) {
 
 /* ---- tcalc's reads of the space (TcStoreOps) ---------------------------------- */
 
-/* The order a read lists its atoms in: the structural order of their terms
- * (tc_term_order, as tcalc's own store lists a state's steps), so that the
- * steps of a state come in one order on either store. */
-static const TcTerms *sp_order_terms;
-static int sp_candidate_order(const void *a, const void *b) {
-    const SpCandidate *x = a, *y = b;
-    return x->term == y->term ? 0 : tc_term_order(sp_order_terms, x->term, y->term);
+static CettaMamRowKey sp_pattern_key(const void *store, uint32_t id) {
+    return (CettaMamRowKey){0, ((const SpRead *)store)[id-1].pattern, 0};
 }
 
-/* The run of `read` that holds the atoms read for PATTERN at the state
- * expanded, if it was read there already. */
-static bool sp_read_find(const SpRun *r, TcTerm pattern, size_t *first, size_t *len) {
-    if (!r->read_slots) return false;
-    size_t mask = r->read_slots - 1;
-    for (size_t i = sp_mix(pattern) & mask; r->read_key[i]; i = (i + 1) & mask)
-        if (r->read_key[i] == pattern) { *first = r->read_first[i]; *len = r->read_len[i]; return true; }
-    return false;
+static const SpRead *sp_read_find(const SpRun *r, TcTerm pattern) {
+    CettaMamRowView view = {r->ranges, sp_pattern_key};
+    uint32_t id = cetta_mam_row_get(&r->patterns, view, (CettaMamRowKey){0, pattern, 0});
+    return id ? &r->ranges[id-1] : NULL;
 }
 
 static bool sp_read_note(SpRun *r, TcTerm pattern, size_t first, size_t len) {
-    if ((r->read_used + 1) * 2 > r->read_slots) {
-        size_t slots = r->read_slots ? r->read_slots * 2 : 256;
-        TcTerm *key = calloc(slots, sizeof *key);
-        size_t *at = calloc(slots, sizeof *at), *n = calloc(slots, sizeof *n);
-        if (!key || !at || !n) { free(key); free(at); free(n); return false; }
-        for (size_t i = 0; i < r->read_slots; i++) {
-            if (!r->read_key[i]) continue;
-            size_t j = sp_mix(r->read_key[i]) & (slots - 1);
-            while (key[j]) j = (j + 1) & (slots - 1);
-            key[j] = r->read_key[i]; at[j] = r->read_first[i]; n[j] = r->read_len[i];
-        }
-        free(r->read_key); free(r->read_first); free(r->read_len);
-        r->read_key = key; r->read_first = at; r->read_len = n; r->read_slots = slots;
-    }
-    size_t mask = r->read_slots - 1, i = sp_mix(pattern) & mask;
-    while (r->read_key[i]) i = (i + 1) & mask;
-    r->read_key[i] = pattern; r->read_first[i] = first; r->read_len[i] = len;
-    r->read_used++;
+    if (r->patterns.used >= UINT32_MAX ||
+        !sp_grow((void **)&r->ranges, &r->range_cap, r->patterns.used+1, sizeof *r->ranges))
+        return false;
+    uint32_t id = (uint32_t)r->patterns.used + 1;
+    r->ranges[id-1] = (SpRead){first, len, pattern};
+    CettaMamRowView view = {r->ranges, sp_pattern_key};
+    return cetta_mam_row_insert(&r->patterns, view, sp_pattern_key(r->ranges, id), id, NULL);
+}
+
+static void sp_reads_clear(SpRun *r) {
+    r->reads = 0;
+    cetta_mam_row_clear(&r->patterns);
+}
+
+/* Equal copies have one held position with its multiplicity. First sort
+ * the terms in this slice by the calculus's own structural order. Empty
+ * slices need no address. Positions can be recovered after sorting, so
+ * neither the comparator nor nested cursors borrow the growable table. */
+static bool sp_distinct(SpRun *r, size_t first) {
+    size_t n = r->reads - first;
+    if (n < 2) return true;
+    TcTerm *slice = r->read + first;
+    if (n > UINT32_MAX || !tc_sort_terms(r->terms, slice, (uint32_t)n)) return false;
+    size_t kept = 1;
+    for (size_t j = 1; j < n; ++j)
+        if (slice[j] != slice[kept-1]) slice[kept++] = slice[j];
+    r->reads = first + kept;
     return true;
 }
 
-/* The reads of a new state expanded start afresh: the space moved. */
-static void sp_reads_clear(SpRun *r) {
-    r->reads = 0;
-    if (r->read_used) memset(r->read_key, 0, r->read_slots * sizeof *r->read_key);
-    r->read_used = 0;
+/* Two occurrences of the same hole in this frame receive the same
+ * value. Record these links separately from the space's wildcard
+ * selector, whose fresh variables only route the read. Scoped solving
+ * retains its complete domain and its reduction charges. */
+static CettaMamColumnLinks sp_links(const SpRun *r, TcTerm pattern) {
+    CettaMamColumnLinks links = {0};
+    const TcTerms *terms = r->terms;
+    if (!r->binding_free || r->how.conditions || tc_program_view(r->program).judgments ||
+        tc_kind(terms, pattern) != TC_EXPRESSION) return links;
+    uint32_t n = tc_length(terms, pattern);
+    if (n > CETTA_MAM_COLUMN_LIMIT) return links;
+    TcTerm seen[CETTA_MAM_COLUMN_LIMIT];
+    for (uint32_t i = 0; i < n; ++i) {
+        TcTerm item = tc_item(terms, pattern, i);
+        seen[i] = item;
+        if (!item) return (CettaMamColumnLinks){0};
+        TcKind kind = tc_kind(terms, item);
+        if (kind != TC_LOCAL && kind != TC_UNKNOWN) continue;
+        for (uint32_t j = 0; j < i; ++j) {
+            if (seen[j] != item) continue;
+            links.width = (uint8_t)n;
+            links.prior[i] = (uint8_t)(j + 1u);
+            break;
+        }
+    }
+    return links;
+}
+
+/* The input of this store is ground. Eliminate impossible partners
+ * before sorting the distinct atoms in the calculus's order. */
+static bool sp_apart(const SpRun *r, const CettaMamColumnLinks *links, AtomId atom) {
+    const CettaTermHdr *h = tu_hdr(&r->universe, atom);
+    if (!h || h->tag != ATOM_EXPR || (h->aux32 & CETTA_TERM_HDR_DATA_MASK) != links->width)
+        return false;
+    for (uint32_t i = 0; i < links->width; ++i) {
+        uint32_t prior = links->prior[i];
+        if (prior && space_symbol_columns(&r->universe, h, prior - 1u, i) == SPACE_COLUMNS_APART)
+            return true;
+    }
+    return false;
 }
 
 static TcStoreStatus sp_open(void *store, const TcTerms *t, TcTerm pattern, void **out) {
@@ -581,44 +603,49 @@ static TcStoreStatus sp_open(void *store, const TcTerms *t, TcTerm pattern, void
     SpCursor *c = calloc(1, sizeof *c);
     if (!c) return TC_STORE_NO_MEMORY;
     c->run = r;
-    if (sp_read_find(r, pattern, &c->first, &c->len)) {
+    if (!r->binding_free) {
+        /* Reduction can change a head. Every pattern sees the full
+         * held range in the same order. Successor construction only
+         * writes to built. The range is fixed until sp_expand returns. */
+        if (!r->reads && r->held_len) {
+            if (!sp_grow((void **)&r->read, &r->read_cap, r->held_len, sizeof *r->read)) {
+                free(c);
+                return TC_STORE_NO_MEMORY;
+            }
+            for (size_t i = 0; i < r->held_len; ++i) {
+                TcTerm value = sp_term(r, r->held[i].id);
+                if (!value) {
+                    free(c);
+                    return TC_STORE_INVALIDATED;
+                }
+                r->read[i] = value;
+            }
+            r->reads = r->held_len;
+        }
+        c->len = r->held_len;
+        *out = c;
+        return TC_STORE_READY;
+    }
+    const SpRead *saved = sp_read_find(r, pattern);
+    if (saved) {
+        c->first = saved->first;
+        c->len = saved->len;
         *out = c;
         return TC_STORE_READY;
     }
     c->first = r->reads;
-    if (!r->binding_free) {
-        /* A shaped match cannot discard a term that reduces to the requested
-         * shape. Each offered handle still denotes a present Space occurrence. */
-        if (r->held_len > SIZE_MAX - r->reads ||
-            !sp_grow((void **)&r->read, &r->read_cap, r->reads + r->held_len, sizeof(*r->read))) {
-            free(c);
-            return TC_STORE_NO_MEMORY;
-        }
-        for (size_t i = 0; i < r->held_len; ++i) {
-            TcTerm term = sp_term(r, r->held[i].id);
-            if (!term) { r->reads = c->first; free(c); return TC_STORE_NO_MEMORY; }
-            r->read[r->reads++] = (SpCandidate){.at = i, .term = term};
-        }
-        c->len = r->held_len;
-        if (!sp_read_note(r, pattern, c->first, c->len)) {
-            r->reads = c->first;
-            free(c);
-            return TC_STORE_NO_MEMORY;
-        }
-        *out = c;
-        return TC_STORE_READY;
-    }
     if (tc_ground(r->terms, pattern)) {   /* one term: the space's exact index */
         AtomId id = sp_atom(r, pattern);
         size_t at = id == CETTA_ATOM_ID_NONE ? SIZE_MAX : sp_held_find(r, id);
         bool held = at != SIZE_MAX && space_holds_atom_id_exact(&r->space, id);
         if (id == CETTA_ATOM_ID_NONE ||
-            (held && !sp_grow((void **)&r->read, &r->read_cap, r->reads + 1, sizeof *r->read)) ||
+            (held && (at > UINT32_MAX || r->reads == SIZE_MAX ||
+             !sp_grow((void **)&r->read, &r->read_cap, r->reads + 1, sizeof *r->read))) ||
             !sp_read_note(r, pattern, c->first, held ? 1 : 0)) {
             free(c);
             return TC_STORE_NO_MEMORY;
         }
-        if (held) r->read[r->reads++] = (SpCandidate){.at = at, .term = pattern};
+        if (held) r->read[r->reads++] = (uint32_t)at;
         c->len = r->reads - c->first;
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TCALC_SPACE_PROBE);
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_TCALC_SPACE_CANDIDATE, c->len);
@@ -636,44 +663,47 @@ static TcStoreStatus sp_open(void *store, const TcTerms *t, TcTerm pattern, void
         free(c);
         return TC_STORE_NO_MEMORY;
     }
+    CettaMamColumnLinks links = sp_links(r, pattern);
     TcStoreStatus status = TC_STORE_READY;
     for (;;) {
         SpaceMatchScanOccurrence offered = {0};
         SpaceMatchScanStep step = space_match_scan_next_occurrence(&scan, &offered);
         if (step == SPACE_MATCH_SCAN_END) break;
-        size_t at = step == SPACE_MATCH_SCAN_OCCURRENCE && offered.id != CETTA_ATOM_ID_NONE
-                        ? sp_held_find(r, offered.id) : SIZE_MAX;
-        if (at == SIZE_MAX) {   /* not an atom of the state the space holds */
+        if (links.width && step == SPACE_MATCH_SCAN_OCCURRENCE && offered.id != CETTA_ATOM_ID_NONE &&
+            sp_apart(r, &links, offered.id)) continue;
+        TcTerm term = step == SPACE_MATCH_SCAN_OCCURRENCE && offered.id != CETTA_ATOM_ID_NONE
+                    ? sp_term(r, offered.id) : 0;
+        if (!term) {
             status = TC_STORE_INVALIDATED;
             break;
         }
-        TcTerm term = sp_term(r, offered.id);
-        if (!term || !sp_grow((void **)&r->read, &r->read_cap, r->reads + 1, sizeof *r->read)) {
+        if (r->reads > c->first && r->read[r->reads-1] == term) continue;
+        /* Copies need not fit in a term number. Distinct terms always
+         * do, so compact an exceptionally long run before appending. */
+        if ((r->reads - c->first == UINT32_MAX && !sp_distinct(r, c->first)) ||
+            r->reads == SIZE_MAX ||
+            !sp_grow((void **)&r->read, &r->read_cap, r->reads + 1, sizeof *r->read)) {
             status = TC_STORE_NO_MEMORY;
             break;
         }
-        r->read[r->reads++] = (SpCandidate){.at = at, .term = term};
+        r->read[r->reads++] = term;
     }
     space_match_scan_release(&scan);
     arena_reset(&r->scratch, mark);
+    if (status == TC_STORE_READY && !sp_distinct(r, c->first)) status = TC_STORE_NO_MEMORY;
+    for (size_t i = c->first; status == TC_STORE_READY && i < r->reads; ++i) {
+        size_t at = sp_held_find(r, sp_known_atom(r, r->read[i]));
+        /* Each distinct held atom came from a term in the same pool. */
+        if (at == SIZE_MAX || at > UINT32_MAX) status = TC_STORE_INVALIDATED;
+        else r->read[i] = (uint32_t)at;
+    }
     c->len = r->reads - c->first;
+    if (status == TC_STORE_READY && !sp_read_note(r, pattern, c->first, c->len))
+        status = TC_STORE_NO_MEMORY;
     if (status != TC_STORE_READY) {
         r->reads = c->first;
         free(c);
         return status;
-    }
-    /* each atom once (its copies counted, sp_copies), in the structural order */
-    sp_order_terms = r->terms;
-    qsort(r->read + c->first, c->len, sizeof *r->read, sp_candidate_order);
-    size_t kept = 0;
-    for (size_t i = 0; i < c->len; i++)
-        if (!kept || r->read[c->first + kept - 1].at != r->read[c->first + i].at)
-            r->read[c->first + kept++] = r->read[c->first + i];
-    r->reads = c->first + kept;
-    c->len = kept;
-    if (!sp_read_note(r, pattern, c->first, c->len)) {
-        free(c);
-        return TC_STORE_NO_MEMORY;
     }
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TCALC_SPACE_PROBE);
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_TCALC_SPACE_CANDIDATE, c->len);
@@ -684,7 +714,8 @@ static TcStoreStatus sp_open(void *store, const TcTerms *t, TcTerm pattern, void
 static TcStoreStatus sp_next(void *cursor, TcOccurrence *occurrence) {
     SpCursor *c = cursor;
     if (c->next >= c->len) return TC_STORE_END;
-    *occurrence = c->run->read[c->first + c->next++].at;
+    size_t i = c->next++;
+    *occurrence = c->run->binding_free ? c->run->read[c->first + i] : i;
     return TC_STORE_READY;
 }
 
@@ -703,7 +734,8 @@ static TcStoreStatus sp_import(void *store, TcDecideScope *scope, TcTerms *t, Tc
     (void)t;
     SpRun *r = store;
     if (occurrence >= r->held_len) return TC_STORE_INVALIDATED;
-    TcTerm term = sp_term(r, r->held[occurrence].id);
+    TcTerm term = !r->binding_free && occurrence < r->reads
+                ? r->read[occurrence] : sp_term(r, r->held[occurrence].id);
     if (!term) return TC_STORE_NO_MEMORY;
     *out = term;
     return TC_STORE_READY;
@@ -745,17 +777,23 @@ static TcCommitStatus sp_commit(void *store, const TcTerms *t, const TcOccurrenc
     uint32_t q = sp_successor(r);
     if (q == UINT32_MAX) return TC_COMMIT_NO_MEMORY;
     if (q == before && t->spelling) {
-        /* Space represents equal atoms by a multiplicity. Give each
-         * selection its own copy index, as in the direct explorer. */
-        uint64_t *gone = ntaken ? calloc(ntaken, sizeof *gone) : NULL;
-        if (ntaken && !gone) return TC_COMMIT_NO_MEMORY;
-        for (size_t i = 0; i < ntaken; ++i) {
+        /* The merge already sorted the changes by atom. For each
+         * multiplicity take precisely copies 0 through k-1, ignoring
+         * interleaved arrivals, which have yet to receive their names. */
+        TcSpelling labels = r->image.input_names;
+        if (labels && ntaken) {
+            uint64_t *gone = calloc(ntaken, sizeof *gone);
+            if (!gone) return TC_COMMIT_NO_MEMORY;
             uint32_t copy = 0;
-            for (size_t j = 0; j < i; ++j) if (taken[j] == taken[i]) ++copy;
-            gone[i] = (uint64_t)copy << 32 | sp_term(r, r->held[taken[i]].id);
+            size_t n = 0;
+            for (size_t i = 0; i < r->changes; ++i) {
+                if (!i || r->change[i].id != r->change[i-1].id) copy = 0;
+                if (r->change[i].delta < 0)
+                    gone[n++] = (uint64_t)copy++ << 32 | sp_term(r, r->change[i].id);
+            }
+            labels = tc_spell_remove(r->terms, labels, gone, n);
+            free(gone);
         }
-        TcSpelling labels = tc_spell_remove(r->terms, r->image.input_names, gone, ntaken);
-        free(gone);
         for (size_t i = 0; i < nmade; ++i) {
             if (!tc_has_binding(t, made[i])) continue;
             TcSpelling shown = tc_spell_get(t, r->image.output_names, (uint32_t)i, 0, tc_spelling(t, made[i]));
@@ -831,12 +869,12 @@ static void sp_release(SpRun *r) {
     if (r->universe_live) term_universe_free(&r->universe);
     if (r->arena_live) arena_free(&r->arena);
     if (r->scratch_live) arena_free(&r->scratch);
-    free(r->atom_of); free(r->term_key); free(r->term_value);
+    cetta_mam_row_release(&r->term_of); free(r->atom_of);
     free(r->state); free(r->pool); free(r->slot);
     free(r->held); free(r->number); free(r->next); free(r->change); free(r->built);
     free(r->commit); free(r->taken);
     free(r->halt); free(r->outcome);
-    free(r->read); free(r->read_key); free(r->read_first); free(r->read_len);
+    cetta_mam_row_release(&r->patterns); free(r->ranges); free(r->read);
 }
 
 /* The initial state: the program's atoms, fixed terms. */

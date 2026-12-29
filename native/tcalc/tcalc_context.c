@@ -1923,13 +1923,16 @@ static TcDecision project_argument(TcTerms *terms, const ProgramView *program, c
 static uint32_t parameter_arity(const TcTerms *terms, const ProgramView *program,
                                 TcTerm head, uint32_t field) {
     const TcContextPort *port = tc_port(program, head, field, true);
-    if (!port || !port->sort || tc_length(terms, port->sort) != 3 ||
-        !tc_form_head(terms, port->sort, "Arrow")) return UINT32_MAX;
-    TcTerm type = tc_item(terms, port->sort, 1);
+    if (!port) return UINT32_MAX;
+    TcLeadingItems outer = tc_binary_items(terms, port->sort);
+    if (!tc_symbol_is(terms, outer.label, "Arrow")) return UINT32_MAX;
+    TcTerm type = outer.first;
     uint32_t n = 0;
-    while (tc_form_head(terms, type, "Arrow") && tc_length(terms, type) == 3) {
+    for (;;) {
+        TcLeadingItems inner = tc_binary_items(terms, type);
+        if (!tc_symbol_is(terms, inner.label, "Arrow")) break;
         ++n;
-        type = tc_item(terms, type, 2);
+        type = inner.second;
     }
     return type && tc_ground(terms, type) && !tc_has_binding(terms, type) ? n : UINT32_MAX;
 }

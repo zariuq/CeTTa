@@ -57,12 +57,7 @@ static void *grow(void *items, size_t *capacity, size_t item_size) {
 }
 
 bool tc_form_head(const TcTerms *terms, TcTerm form, const char *name) {
-    if (tc_kind(terms, form) != TC_EXPRESSION || !tc_length(terms, form)) return false;
-    TcTerm head = tc_item(terms, form, 0);
-    if (tc_kind(terms, head) != TC_SYMBOL) return false;
-    size_t length;
-    const char *bytes = tc_bytes(terms, head, &length);
-    return length == strlen(name) && !memcmp(bytes, name, length);
+    return tc_symbol_is(terms, tc_first_item(terms, form), name);
 }
 
 TcTerm tc_proof_assumption(const TcTerms *terms, const ProgramView *program, TcTerm citation) {
@@ -197,6 +192,40 @@ static bool uses_scope_name(const TcTerms *terms, TcTerm term, TcOpenScope scope
 }
 
 TcTerm tc_close_telescope(TcTerms *terms, TcOpenScope scope, TcTerm tail) {
+    /* Each generated Pi is visible to the earlier names. The last
+     * name can have that spelling. See the assemble_iff theorem in
+     * Machines/TelescopeCapture.lean. Preserve sequential shadowing
+     * when a key repeats or an earlier binder captures a generated head. */
+    if (scope.count >= 2 && tail && !terms->measure && scope.count <= UINT32_MAX &&
+        scope.count <= SIZE_MAX / 2 / sizeof(TcTerm)) {
+        uint32_t count = (uint32_t)scope.count;
+        TcTerm stack[16];
+        TcTerm *names = count <= 8 ? stack : malloc(2 * scope.count * sizeof(*names));
+        if (names) {
+            TcTerm *sorts = names + count;
+            bool plain = true;
+            for (uint32_t i = 0; i < count; ++i) {
+                names[i] = scope.name[i].name;
+                sorts[i] = scope.name[i].sort;
+                if (!names[i] || names[i] >= tc_total_nodes(terms)) { plain = false; break; }
+                if (i + 1u < count && tc_symbol_is(terms, names[i], "Pi")) { plain = false; break; }
+            }
+            TcTerm result = tail;
+            bool ok = plain && tc_binder_capture_prefixes(terms, names, count, sorts, &result);
+            if (ok) {
+                TcTerm pi = symbol(terms, "Pi");
+                for (uint32_t i = count; pi && result && i; --i) {
+                    TcTerm body = tc_binding_form(terms, TC_BINDER_LAMBDA, &result, 1);
+                    TcTerm fields[] = {pi, sorts[i-1], body};
+                    result = body ? tc_expression(terms, fields, 3) : 0;
+                }
+                if (!pi) result = 0;
+            }
+            if (names != stack) free(names);
+            if (ok) return result;
+            if (terms->failed) return 0;
+        }
+    }
     for (size_t i = scope.count; tail && i > 0; --i) {
         TcSortEntry field = scope.name[i - 1];
         TcTerm body = tc_binder_capture(terms, &field.name, 1, tail);
@@ -221,13 +250,22 @@ static TcTerm scope_sorts(TcTerms *terms, TcOpenScope scope) {
     return result;
 }
 
+/* Both directions use the same outermost-first order. The sorts may
+ * depend on earlier names and stay with the caller. */
+static TcTerm *scope_names(TcOpenScope scope, TcTerm small[8]) {
+    if (scope.count > UINT32_MAX || scope.count > SIZE_MAX / sizeof(TcTerm)) return NULL;
+    TcTerm *names = scope.count <= 8 ? small : malloc(scope.count * sizeof *names);
+    if (names) {
+        for (size_t i = 0; i < scope.count; ++i) names[i] = scope.name[i].name;
+    }
+    return names;
+}
+
 static TcTerm close_scope(TcTerms *terms, TcTerm term, TcOpenScope scope) {
     if (!scope.count) return term;
-    if (scope.count > UINT32_MAX || scope.count > SIZE_MAX / sizeof(TcTerm)) return 0;
     TcTerm small[8];
-    TcTerm *names = scope.count <= 8 ? small : malloc(scope.count * sizeof *names);
+    TcTerm *names = scope_names(scope, small);
     if (!names) return 0;
-    for (size_t i = 0; i < scope.count; ++i) names[i] = scope.name[i].name;
     TcTerm closure = tc_binder_capture(terms, names, (uint32_t)scope.count, term);
     if (names != small) free(names);
     return closure;
@@ -252,15 +290,18 @@ static TcDecision open_scope(TcTerms *terms, TcTerm term, TcOpenScope scope, TcT
     if (!scope.count) { *opened = term; return TC_DECIDED_ADMITTED; }
     TcBinder *binder = tc_binder_new(terms);
     if (!binder) return TC_DECIDED_NO_MEMORY;
+    TcTerm small[8];
+    TcTerm *names = scope_names(scope, small);
+    if (!names) { tc_binder_free(binder); return TC_DECIDED_NO_MEMORY; }
     TcDecision status = TC_DECIDED_ADMITTED;
-    for (size_t i = 0; i < scope.count; ++i) {
-        if (tc_binder_tag(terms, term) != TC_BINDER_LAMBDA || tc_length(terms, term) != 2) {
-            status = TC_DECIDED_DECLINED;
-            break;
-        }
-        term = tc_binder_substitute(binder, tc_item(terms, term, 1), scope.name[i].name);
+    for (uint32_t i = 0; i < scope.count;) {
+        uint32_t used;
+        term = tc_binder_open_arguments(binder, term, names + i, (uint32_t)scope.count - i, &used);
         if (!term) { status = TC_DECIDED_NO_MEMORY; break; }
+        if (!used) { status = TC_DECIDED_DECLINED; break; }
+        i += used;
     }
+    if (names != small) free(names);
     tc_binder_free(binder);
     if (status == TC_DECIDED_ADMITTED) *opened = term;
     return status;

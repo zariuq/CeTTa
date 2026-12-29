@@ -41270,8 +41270,21 @@ static MatchPresence match_observe_presence(
         env, a, resolve_registry_refs(a, match->expr.elems[2]));
     Atom *templ = bindings_apply_if_vars(
         env, a, resolve_registry_refs(a, match->expr.elems[3]));
-    if (!pattern || !templ || match_pattern_is_connective(pattern) ||
-        !match_template_is_data_at_every_atom(s, a, ms, pattern, templ, fuel))
+    if (!pattern || !templ) return MATCH_PRESENCE_DECLINED;
+    if (match_pattern_is_connective(pattern)) {
+        /* Only the emptiness of this collapse is observed. A fixed
+         * data template has the same value at every matching tuple,
+         * so even a first value needs no row or order information. */
+        bool present;
+        if (atom_has_vars(templ) || !atom_is_single_result_data(s, templ, fuel) ||
+            !cetta_eval_episode_allows_unmetered(g_eval_completion_tracker, fuel) ||
+            !cetta_native_query_present(ms, a, pattern, &present))
+            return MATCH_PRESENCE_DECLINED;
+        if (!present) return MATCH_PRESENCE_ABSENT;
+        if (first_out) *first_out = templ;
+        return MATCH_PRESENCE_PRESENT;
+    }
+    if (!match_template_is_data_at_every_atom(s, a, ms, pattern, templ, fuel))
         return MATCH_PRESENCE_DECLINED;
     SpaceMatchScan scan;
     MatchScanReader reader;

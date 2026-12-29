@@ -33,7 +33,8 @@
        (gslt:argument-needs ($head $args) $bound $name (+ $index 1) $xs))))
 
 ; Visit slots in order. A block binds a fresh name or assumes a fact,
-; neither of which assigns a formal of the enclosing inference.
+; neither of which assigns a formal of the enclosing inference, and that
+; a judgment has no answer assigns none either.
 (= (gslt:slot-needs $terms $ctx $conclusion $bound LNil) LNil)
 (= (gslt:slot-needs $terms $ctx $conclusion $bound (LCons $slot $rest))
    (case $slot
@@ -41,6 +42,9 @@
        (let $args (gslt:inference-patterns $terms $ctx $fields)
          (gslt:append (gslt:argument-needs $conclusion $bound $name 0 $args)
             (gslt:slot-needs $terms $ctx $conclusion (gslt:append (gslt:names-list $args) $bound) $rest))))
+      ((absent (judgment $name2 $inputs))
+       (gslt:append (gslt:argument-needs $conclusion $bound $name2 0 (gslt:inference-patterns $terms $ctx $inputs))
+          (gslt:slot-needs $terms $ctx $conclusion $bound $rest)))
       ((opening $hint $type $body)
        (gslt:slot-needs $terms $ctx $conclusion $bound (gslt:append $body $rest)))
       ((assuming $fact $body)

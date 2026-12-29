@@ -6,6 +6,7 @@
 #include "native/kernel/kernel.h"
 #include "relational_plan.h"
 #include "shared_transition.h"
+#include "space_match_scan.h"
 #include "stats.h"
 #include "term_universe.h"
 #include "transform_core.h"
@@ -2636,6 +2637,126 @@ static bool native_query_make_deferred(NativeQueryRun *run) {
             }
         }
     }
+    return true;
+}
+
+/* The first weight suffices to retain the only possible singleton.
+ * Wait for exhaustion before allocating its template instance. */
+typedef struct {
+    AtomId values[NATIVE_QUERY_VARIABLES];
+    size_t slots;
+    bool seen;
+} NativeQueryFirst;
+
+static bool native_query_first(void *ctx, const AtomId *values, uint64_t weight) {
+    NativeQueryFirst *first = ctx;
+    if (!first->seen && weight == 1u)
+        memcpy(first->values, values, first->slots * sizeof(*values));
+    first->seen = true;
+    return true;
+}
+
+CettaNativeQueryStatus cetta_native_query_probe(
+    Space *space, Arena *arena, Atom *const *patterns, size_t count,
+    uint64_t limit, Atom *singleton, CettaNativeQueryProbe *out) {
+    if (!space || !arena || !patterns || !out || !limit || count < 2u ||
+        count > NATIVE_QUERY_LEGS || !space->native.universe ||
+        !cetta_native_query_enabled() || cetta_kernel_requested() == CETTA_KERNEL_X86 ||
+        (singleton && limit < 2u) || space_is_priority(space) ||
+        space_reads_type_evidence(space) || space_has_marks(space) ||
+        space_has_dependencies(space) ||
+        space_match_backend_index_forced_without_atoms(space))
+        return CETTA_NATIVE_QUERY_DECLINED;
+    for (size_t i = 0u; i < count; ++i)
+        if (!patterns[i] || match_pattern_is_connective(patterns[i]) ||
+            !native_query_read_data(patterns[i]))
+            return CETTA_NATIVE_QUERY_DECLINED;
+    if (space_dense_meets_patterns(space, patterns, count))
+        return CETTA_NATIVE_QUERY_DECLINED;
+    for (size_t i = 0u; i < count; ++i)
+        if (!space_prepare_proof_read(space, patterns[i]))
+            return CETTA_NATIVE_QUERY_FAILED;
+
+    /* For absence even a file-local spelling can be an intersection key.
+     * A unique answer, by contrast, must recover the actual stored rows.
+     * Leave open witnesses to the occurrence cursor. */
+    CettaRelationalAdmission kind = singleton ? CETTA_RELATIONAL_ADMIT_ENUMERATION
+                                              : CETTA_RELATIONAL_ADMIT_FULL_QUERY;
+    CettaRelationalPlan *plan = NULL;
+    if (!cetta_relational_plan_prepare(space, arena, patterns, count, NULL, kind, &plan))
+        return CETTA_NATIVE_QUERY_DECLINED;
+    CettaNativeQueryStatus status = CETTA_NATIVE_QUERY_DECLINED;
+    NativeQueryFirst first = {.slots = cetta_relational_plan_variable_count(plan)};
+    NativeQueryTemplate projection;
+    if (singleton) {
+        if (first.slots > NATIVE_QUERY_VARIABLES || !cetta_relational_plan_ground_rows(plan))
+            goto done;
+        NativeQueryVariables variables = {.len = first.slots};
+        for (size_t i = 0u; i < variables.len; ++i)
+            variables.ids[i] = cetta_relational_plan_variable_at(plan, i);
+        if (!native_query_compile(&projection, &variables, space->native.universe,
+                                  arena, false, singleton))
+            goto done;
+    }
+    status = CETTA_NATIVE_QUERY_FAILED;
+    CettaNativeQueryProbe result = {0};
+    CettaRelationalWork work;
+    if (!cetta_relational_plan_probe(plan, space, limit, singleton ? native_query_first : NULL,
+                                    &first, &result.observed, &work))
+        goto done;
+    if (singleton && result.observed == 1u) {
+        if (!first.seen) goto done;
+        size_t pos = 0u;
+        result.only = native_query_instance_atom(&projection, &pos, space->native.universe,
+                                                 arena, first.values);
+        if (!result.only || atom_has_vars(result.only)) goto done;
+    }
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_RELATIONAL_KEY_SEEKS, work.key_seeks);
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_RELATIONAL_PREFIXES, work.candidate_prefixes);
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_RELATIONAL_PREPARE_TUPLES,
+                            cetta_relational_plan_info(plan)->scanned_tuples);
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_NATIVE_QUERY_ADMISSION);
+    *out = result;
+    status = CETTA_NATIVE_QUERY_DONE;
+done:
+    cetta_relational_plan_free(plan);
+    return status;
+}
+
+/* A bound or a count can read the entire conjunction from this bag.
+ * A writer with an observation cut still needs the held entry.
+ * File-backed overlays expose their prefix and local suffix as one
+ * occurrence view. */
+bool cetta_native_query_single_bag(const Space *space) {
+    return space && !CETTA_COORDINATION_ACTIVE() && space_match_scan_admits(space) &&
+        !space_has_dependencies(space) && space_plan_is_bag(space) &&
+        !space_has_proof_image(space, SYMBOL_ID_NONE) &&
+        space->match_backend.kind == SPACE_ENGINE_NATIVE;
+}
+
+/* A variable leg or head can be instantiated to a connective. Its
+ * interpretation then depends on where it became a value. */
+bool cetta_native_query_fixed_join(const Atom *pattern) {
+    if (!pattern || pattern->kind != ATOM_EXPR || pattern->expr.len < 3u ||
+        !atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.comma))
+        return false;
+    for (CettaExprIndex i = 1u; i < pattern->expr.len; ++i)
+        if (atom_head_symbol_id(pattern->expr.elems[i]) == SYMBOL_ID_NONE)
+            return false;
+    return true;
+}
+
+bool cetta_native_query_present(Space *space, Arena *arena, Atom *pattern,
+                                 bool *present) {
+    if (!present || !cetta_native_query_fixed_join(pattern) ||
+        !cetta_native_query_single_bag(space) ||
+        atom_structural_may_have_list_carrier(pattern) || space_may_have_equational_aliases(space))
+        return false;
+    CettaNativeQueryProbe reply;
+    if (cetta_native_query_probe(space, arena, pattern->expr.elems + 1u,
+            pattern->expr.len - 1u, 1u, NULL, &reply) != CETTA_NATIVE_QUERY_DONE)
+        return false;
+    *present = reply.observed != 0u;
     return true;
 }
 

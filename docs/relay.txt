@@ -4498,7 +4498,12 @@ a text grant as above. The source grammar is the full module_v1.cf with
 the GSLT identifier policy. reader:unique requires exactly one complete
 parse. A catalog of imports is a tuple of distinct (location text) pairs.
 Supply (Bundle TEXT CATALOG) in place of TEXT. An import location is an
-exact catalog key. It is not resolved against the working directory.
+exact catalog key. The catalog is independent of the working directory.
+
+Guest inferences declare their parameters explicitly. In particular,
+if only x is declared, changing same(x,x) to same(x,y) is a formation
+error. Declare both parameters to authorize a rule about any pair.
+The file compiler can infer omitted parameter sorts for local authors.
 
     !(import! &self guest)
     !(let* (((Book $pick) (guest:book (document:text &source)))

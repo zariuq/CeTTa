@@ -21,7 +21,7 @@ Module Chains {
   Theory Application() {
     Abstractions()
     Terms { "Invoke" . g:Term, a:Term |- "invoke" g a : Term; }
-    Rewrites { ObjectApp : "Invoke"(g, a) ~> "App"(g, a); }
+    Rewrites { ObjectApp : "Invoke"(g, arg) ~> "App"(g, arg); }
   }
   -- The raw evaluator accepts this form. In a typed application g needs an arrow.
   Theory Chains() {

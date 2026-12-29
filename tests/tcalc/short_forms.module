@@ -1,0 +1,281 @@
+-- The short forms of a clause and of a constructor, each beside the same thing written out (short_forms.metta).
+Module ShortForms {
+  Theory Base {
+    Types { Term; Name; }
+    Terms {
+      Var . Term ::= Name;
+      Lam . Term ::= "lam" x:Name "." ^x.Term;
+      Two . Term ::= "two" x:Name y:Name "." ^x.^y.Term;
+      App . Term ::= Term Term;
+      Some . Term ::= "{" HashBag(Term) sep(",") "}";
+      Term ::= "ok" | "bad";
+      N . Name ::= "n";
+    }
+    Judgments { equal(Term, Term) ::= _ ≡ _;  value(Term);  result(Term) -> (Term);  sorted(Term, Term, Term) ::= _ ≈ _ : _; }
+  }
+
+  -- A name may mention the binders that stand around it, and a condition is asked below those that its inputs mention.
+  Theory Names {
+    Base
+    Rewrites {
+      Beta: (App (Lam ^x.t) (Var a)) ~> ?t[a];
+      Copy: (Lam ^x.t) ~> (Lam ^x.(App t t));
+      Inside: if t ~> u then (Lam ^x.t) ~> (Lam ^x.u);
+    }
+    Equations { Swap: (Two ^x.^y.t) = (Two ^y.^x.t); }
+    Inferences {
+      Abs: if s ≡ t then (Lam ^x.s) ≡ (Lam ^x.t);
+      Both: if s ≡ t then (Two ^x.^y.s) ≡ (Two ^x.^y.t);
+      Outside: s ≡ (Lam ^x.s);
+      Found: if result(s, t) then result((Lam ^x.s), (Lam ^x.t));
+      Kept: if result(s, t) then result(s, (Lam ^x.t));
+      Bound: if value((App (Var x) t)) then value((Lam ^x.t));
+      Assumed: if fresh x:Name with value((Var x)) in { value(t) } then value((App (Lam ^x.t) (Lam ^x.(ok))));
+      Other: if s ≡ t then (Lam ^x.s) ≡ (Lam ^y.t);
+      Declared(s:Term): value((Lam ^x.s));
+      Equal: if [Term] s == t then (Lam ^x.s) ≡ (Lam ^x.t);
+    }
+  }
+  Theory NamesInFull {
+    Base
+    Rewrites {
+      Beta(t:Name -> Term): (App (Lam ^x.?t[x]) (Var a)) ~> ?t[a];
+      Copy: (Lam ^x.t) ~> (Lam ^x.(App t t));
+      Inside: if t ~> u then (Lam ^x.t) ~> (Lam ^x.u);
+    }
+    Equations { Swap: (Two ^x.^y.t) = (Two ^y.^x.t); }
+    Inferences {
+      Abs(s:Name -> Term, t:Name -> Term): if fresh x:Name in { ?s[x] ≡ ?t[x] } then (Lam ^x.?s[x]) ≡ (Lam ^x.?t[x]);
+      Both(s:Name -> Name -> Term, t:Name -> Name -> Term):
+        if fresh x:Name in { fresh y:Name in { ?s[x, y] ≡ ?t[x, y] } } then (Two ^x.^y.?s[x, y]) ≡ (Two ^x.^y.?t[x, y]);
+      Outside(s:Term): s ≡ (Lam ^x.s);
+      Found(s:Name -> Term, t:Name -> Term): if fresh x:Name in { result(?s[x], ?t[x]) } then result((Lam ^x.?s[x]), (Lam ^x.?t[x]));
+      Kept(s:Term, t:Term): if result(s, t) then result(s, (Lam ^x.t));
+      Bound(t:Name -> Term): if fresh x:Name in { value((App (Var x) ?t[x])) } then value((Lam ^x.?t[x]));
+      Assumed(t:Name -> Term): if fresh x:Name with value((Var x)) in { value(?t[x]) } then value((App (Lam ^x.?t[x]) (Lam ^x.(ok))));
+      Other(s:Name -> Term, t:Name -> Term): if fresh x:Name in { ?s[x] ≡ ?t[x] } then (Lam ^x.?s[x]) ≡ (Lam ^y.?t[y]);
+      Declared(s:Term): value((Lam ^x.s));
+      Equal(s:Name -> Term, t:Name -> Term): if fresh x:Name in { [Term] ?s[x] == ?t[x] } then (Lam ^x.?s[x]) ≡ (Lam ^x.?t[x]);
+    }
+  }
+
+  -- Where a condition is asked depends on what the others find. In Round each of the two conditions finds the name that the
+  -- other one asks with, and s is known from the conclusion. In Unknown nothing finds u. In Within the conclusion has no binder.
+  Theory Found {
+    Base
+    Inferences {
+      Round: if result(s, t), result(t, s) then value((Lam ^x.s));
+      Unknown: if result(u, (Lam ^x.u)) then value((ok));
+      Within: if result(s, (Lam ^x.t)), value(t) then value(s);
+      Backwards: if result(t, u), result(s, t) then result((Lam ^x.s), (Lam ^x.u));
+    }
+  }
+  Theory FoundInFull {
+    Base
+    Inferences {
+      Round(s:Name -> Term, t:Name -> Term):
+        if fresh x:Name in { result(?s[x], ?t[x]) }, fresh x:Name in { result(?t[x], ?s[x]) } then value((Lam ^x.?s[x]));
+      Unknown(u:Term): if result(u, (Lam ^x.u)) then value((ok));
+      Within(s:Term, t:Name -> Term): if result(s, (Lam ^x.?t[x])), fresh x:Name in { value(?t[x]) } then value(s);
+      Backwards(t:Name -> Term, u:Name -> Term, s:Name -> Term):
+        if fresh x:Name in { result(?t[x], ?u[x]) }, fresh x:Name in { result(?s[x], ?t[x]) } then result((Lam ^x.?s[x]), (Lam ^x.?u[x]));
+    }
+  }
+
+  -- What a clause declares with a plain sort mentions no binder, here in a language with sort parameters.
+  Theory Declared {
+    Base
+    Types { Both(A, B); }
+    Terms { Both[A,B] . Both(A, B) ::= A "&" B; }
+    Rewrites {
+      Unused(t:Term): (Lam ^x.t) ~> (Two ^x.^y.t);
+      Used: (Lam ^x.t) ~> (Two ^x.^y.t);
+      Alone(y:Name): (Lam ^x.(App (Var x) (Var y))) ~> (ok);
+      Itself: (Lam ^x.(App (Var x) (Var y))) ~> (bad);
+    }
+  }
+  Theory DeclaredInFull {
+    Base
+    Types { Both(A, B); }
+    Terms { Both[A,B] . Both(A, B) ::= A "&" B; }
+    Rewrites {
+      Unused: if x # t, y # t then (Lam ^x.t) ~> (Two ^x.^y.t);
+      Used(t:Name -> Term): (Lam ^x.?t[x]) ~> (Two ^x.^y.?t[x]);
+      Alone: if x # y then (Lam ^x.(App (Var x) (Var y))) ~> (ok);
+      Itself(y:Name -> Name): (Lam ^x.(App (Var x) (Var ?y[x]))) ~> (bad);
+    }
+  }
+
+  -- Nothing tells the sort of r in AnyReply. A step can lead to another sort, so r is of each sort that fits, a term or a name,
+  -- and the rewrite has two readings. With a declaration it has one.
+  Theory AnyReply { Base Rewrites { Twice: if s ~> r, r ~> t then (App s s) ~> (App t t); } }
+  Theory TermReply { Base Rewrites { Twice(r:Term): if s ~> r, r ~> t then (App s s) ~> (App t t); } }
+
+  -- The notation of a judgment holds in all clauses, also of the theories above.
+  Theory Signs {
+    Base
+    Rewrites { Same: if s ≡ t then (App s t) ~> s;  NotSame: if not s ≡ t then (App s t) ~> t;  Sorted: if s ≈ t : u then (App s (App t u)) ~> u; }
+    Equations { Joined: if s ≡ t then (App s (App t t)) = (App t s); }
+    Inferences { Sorted: if s ≡ t, not value(s) then s ≈ t : (ok); }
+  }
+  Theory SignsInFull {
+    Base
+    Rewrites { Same: if equal(s, t) then (App s t) ~> s;  NotSame: if not equal(s, t) then (App s t) ~> t;  Sorted: if sorted(s, t, u) then (App s (App t u)) ~> u; }
+    Equations { Joined: if equal(s, t) then (App s (App t t)) = (App t s); }
+    Inferences { Sorted: if equal(s, t), not value(s) then sorted(s, t, (ok)); }
+  }
+
+  -- One clause for several names
+  Theory Several { Base Rewrites { Left, Right: (App s t) ~> s; } Inferences { One, Other(s:Term): value(s); } }
+  Theory EachAlone {
+    Base
+    Rewrites { Left: (App s t) ~> s;  Right: (App s t) ~> s; }
+    Inferences { One: value(s);  Other(s:Term): value(s); }
+  }
+
+  -- A step of a part is a step of the whole: of each part, of one, of a member, and of a body below its binder.
+  Theory Contexts {
+    Types { Term; Name; }
+    Terms {
+      A . Term ::= "a";
+      Pair . Term ::= Term "," Term ![context];
+      First . Term ::= "first" Term Term ![context 1];
+      Bag . Term ::= "{" HashBag(Term) sep("|") "}" ![flatten, unit "A", context];
+      Lam . Term ::= "lam" x:Name "." ^x.Term ![context];
+    }
+  }
+  Theory ContextsInFull {
+    Types { Term; Name; }
+    Terms {
+      A . Term ::= "a";
+      Pair . Term ::= Term "," Term;
+      First . Term ::= "first" Term Term;
+      Bag . Term ::= "{" HashBag(Term) sep("|") "}" ![flatten, unit "A"];
+      Lam . Term ::= "lam" x:Name "." ^x.Term;
+    }
+    Rewrites {
+      PairLeft: if s ~> t then (Pair s x) ~> (Pair t x);
+      PairRight: if s ~> t then (Pair x s) ~> (Pair x t);
+      FirstLeft: if s ~> t then (First s x) ~> (First t x);
+      Member: if s ~> t then {s, ...rest} ~> {t, ...rest};
+      Body: if s ~> t then (Lam ^x.s) ~> (Lam ^x.t);
+    }
+  }
+
+  -- What is handed on: a clause leaves out the world if it neither reads nor changes it.
+  Theory Worlds {
+    Types { World; Prog; }
+    Terms {
+      Void . World ::= "void";
+      Put . World ::= World "with" Prog;
+      Skip . Prog ::= "skip";
+      Seq . Prog ::= Prog ";" Prog;
+      Save . Prog ::= "save" Prog;
+    }
+    Judgments {
+      eval([W:World], Prog) -> (Prog) ::= [W "⊢"] _ "→" _;
+      step([W:World], Prog) -> ([V:World], Prog);
+      stuck([W:World], Prog);
+      safe(Prog);
+    }
+  }
+  Theory Handed {
+    Worlds
+    Inferences {
+      Eval: if eval(p, q) then step(p, q);
+      Seq: if step(p, q) then step((Seq p r), (Seq q r));
+      Skip: step((Seq (Skip) p), p);
+      Save: step(W, (Save p), (Put W p), (Skip));
+      Safe: if safe(p) then eval((Seq p p), p);
+      Unless: if not eval(p) then step((Seq p p), p);
+      Stuck: if not step(p) then stuck(p);
+      Below: if fresh x:Prog in { eval((Seq x p), x) } then eval(p, p);
+      Before: if eval(p, q), step(q, r) then step(p, r);
+    }
+  }
+  Theory HandedInFull {
+    Worlds
+    Inferences {
+      Eval: if eval(W, p, q) then step(W, p, W, q);
+      Seq: if step(W, p, V, q) then step(W, (Seq p r), V, (Seq q r));
+      Skip: step(W, (Seq (Skip) p), W, p);
+      Save: step(W, (Save p), (Put W p), (Skip));
+      Safe: if safe(p) then eval(W, (Seq p p), p);
+      Unless: if not eval(W, p) then step(W, (Seq p p), W, p);
+      Stuck: if not step(W, p) then stuck(W, p);
+      Below: if fresh x:Prog in { eval(W, (Seq x p), x) } then eval(W, p, p);
+      Before: if eval(W, p, q), step(W, q, V, r) then step(W, p, V, r);
+    }
+  }
+
+  -- An inference without a name is called what it says.
+  Theory Nameless { Base Inferences { value((ok));  if value(s), value(t) then value((App s t)); } }
+
+  -- Theories without parameters, with empty brackets and without
+  Theory WithBrackets() { Names() }
+
+  -- The parts of a constructor: another order than that of the text, and a part that is not written
+  Theory Parts {
+    Types { Set; }
+    Terms {
+      Zero . Set ::= "0";
+      Image(X, F) . Set ::= "{" F:^x:Set.Set "|" X:Set "}";
+      Tagged(a, tag:Set) . Set ::= "tagged" a:Set;
+      Wrap . Set ::= "wrap" x:Set "in" ^x.Set ![wrapped];
+    }
+    Rewrites { Go: (Image X ^x.?F[x]) ~> ?F[X];  Un: (Tagged a b) ~> b; }
+  }
+
+  -- Names as words, in quotes and between guillemets, sort parameters, and arguments in every form that they can have
+  Theory Forms {
+    Types { Term; Name; Both(A, B); }
+    Terms {
+      "Zero" . Term ::= "zero";
+      «one-more» . Term ::= "more" Term;
+      «one-less»(x) . Term ::= "less" x:Term;
+      "Choose"(p, q) . Term ::= "choose" q:Term "or" p:Term;
+      "None"[A,B] . Both(A, B) ::= "none";
+      Both[A,B](second, first) . Both(A, B) ::= first:A "&" second:B;
+      Many . Term ::= "many" Vec(Term) delim("<", ">");
+      Fun . Term ::= "fun" ^names:Name*.Term;
+      Hold . Term ::= "hold" Name f:(Name -> Term);
+      Wait . Term ::= "wait" ^[].Term;
+      Sum . Term ::= Term "+" Term ![fold];
+      Nil . Term ::= "nil";  Cons . Term ::= "cons" Term Term;
+      lists "[" Cons Nil sep(",") "]";
+    }
+    Judgments { holds(Term);  alike[A](A, A); }
+    Inferences {
+      «zero-holds»: holds((Zero));
+      «one-holds»(x:Term): if holds(x) then holds((Sum x (Zero)));
+      Same[A](x:A): alike(x, x);
+    }
+  }
+
+  -- ---- what is refused ----
+  Theory RestBelow { Base Inferences { R: (Lam ^x.{(ok), ...r}) ≡ (Lam ^x.{(bad), ...r}); } }
+  -- A separate outer premise cannot read a name introduced by the lambda.
+  Theory BinderInCall { Base Rewrites { R . p:Term, q:Term | value((Var w)), p ~> q |- (Lam ^w.p) ~> (Lam ^w.q); } }
+  Theory BinderInBoth { Base Rewrites { R . p:Term, q:Term | value((Var w)), p ~> (App (Var w) q) |- (Lam ^w.p) ~> (Lam ^w.q); } }
+  Theory AskedOutside { Base Rewrites { R: if value(t) then (Lam ^x.t) ~> (Lam ^x.(App t t)); } }
+  Theory StepOutside { Base Rewrites { R: if (App t a) ~> u then (Lam ^x.t) ~> (Lam ^x.u); } }
+  Theory EqualOutside { Base Equations { R: if [Term] t == (ok) then (Lam ^x.t) = (Lam ^x.(ok)); } }
+  Theory OtherBinder { Base Rewrites { R: if (Var x) ~> (ok) then (Lam ^x.t) ~> (ok); } }
+  Theory TwoSorts { Base Inferences { R: if value((Var a)) then value(a); } }
+  Theory NoSort { Base Rewrites { R: (App ?f[a] ?f[b]) ~> (ok); } }
+  Theory NameAndBinder { Base Rewrites { R(t:Term, x:Name): (Lam ^x.t) ~> (Var x); } }
+  Theory NoSuchSign { Names Inferences { R: s ∈ t; } }
+  Theory TwoAlike { Base Judgments { same(Term, Term) ::= _ ≡ _; } Inferences { R: s ≡ s; } }
+  Theory MentionedW { Worlds Inferences { R: if eval(p, q) then step(W, p, (Put W p), q); } }
+  Theory TwoChanges { Worlds Inferences { R: if step(p, q), step(q, r) then step(p, r); } }
+  Theory ReadLater { Worlds Inferences { R: if step(p, q), eval(q, r) then step(p, r); } }
+  Theory ChangeLost { Worlds Inferences { R: if step(p, q) then eval(p, q); } }
+  Theory NothingHandsOn { Worlds Inferences { R: if eval(p, q) then safe(p); } }
+  Theory InARewrite { Worlds Rewrites { R: if eval(p, q) then (Save p) ~> q; } }
+  Theory NoSuchPart { Types { P; } Terms { F . P ::= "f" P ![context 2]; } }
+  Theory NoSuchWord { Types { P; } Terms { F . P ::= "f" P ![congruent]; } }
+  Theory NotWritten { Types { P; } Terms { F . P ::= "f" ^x.P; } }
+  Theory NotListed { Types { P; } Terms { F(a) . P ::= a:P "and" b:P; } }
+  Theory NoLists { Types { P; } Terms { Nil . P ::= "nil"; lists "(" Cons Nil ")"; } }
+  Theory NoLaws { Types { P(A); } Terms { F[A] . P(A) ::= HashBag(P(A)) sep(",") ![flatten]; } }
+}

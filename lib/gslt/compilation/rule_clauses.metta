@@ -461,19 +461,22 @@
 (= (gslt:q-parameter (quantified $rests $sites $context $parameter $body)) $parameter)
 (= (gslt:q-body (quantified $rests $sites $context $parameter $body)) $body)
 
-; the goals of a premise: (Goals GOALS NEXT) or Unread
+; the goals of a premise: (Goals GOALS NEXT) or Unread. Atoms supply the answers of a relation. None says that a judgment
+; has no answer, or that two terms are equal or apart (condition:is-test).
+(= (gslt:relation-goal $rests $avoid $bound $next $relation $args)
+   (case (gslt:request-terms $rests $avoid $bound $next $args nil)
+     (((Found $rt $rg $rn)
+       (case (gslt:match-terms $rests $avoid $rn $args nil)
+         (((Found $mt $mg $mn)
+           (let $un (gslt:unbound-in $bound (gslt:names-list $args))
+             (Goals (gslt:append (gslt:literal-goals $un $rg)
+                      (LCons (ask query (, $relation (gslt:literalize $un $rt)) $mt) $mg)) $mn)))
+          ($x Unread))))
+      ($x Unread))))
 (= (gslt:premise-goal $rests $avoid $sites $bound $next $pr)
    (case $pr
      (((query $relation $args)
-       (case (gslt:request-terms $rests $avoid $bound $next $args nil)
-         (((Found $rt $rg $rn)
-           (case (gslt:match-terms $rests $avoid $rn $args nil)
-             (((Found $mt $mg $mn)
-               (let $un (gslt:unbound-in $bound (gslt:names-list $args))
-                 (Goals (gslt:append (gslt:literal-goals $un $rg)
-                          (LCons (ask query (, $relation (gslt:literalize $un $rt)) $mt) $mg)) $mn)))
-              ($x Unread))))
-          ($x Unread))))
+       (if (condition:is-test $relation) Unread (gslt:relation-goal $rests $avoid $bound $next $relation $args)))
       ((fresh $x $t)
        (case (gslt:request-term $rests $avoid $bound $next $t)
          (((Found $rt $rg $rn)

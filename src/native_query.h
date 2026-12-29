@@ -212,6 +212,29 @@ CettaNativeQueryStatus cetta_native_open_query_run(
     const CettaNativeQuery *query, Arena *arena,
     CettaNativeQueryResult *result);
 
+/* A positive limit determines a bounded observation. Observed is
+ * min(limit, number of matching combinations). A nonnull template
+ * requires limit >= 2. Only a genuine singleton produces an instance,
+ * and only when its tuple denotes the stored rows. A failed or declined
+ * probe leaves the caller's result untouched. */
+typedef struct {
+    uint64_t observed;
+    Atom *only;
+} CettaNativeQueryProbe;
+
+CettaNativeQueryStatus cetta_native_query_probe(
+    Space *space, Arena *arena, Atom *const *patterns, size_t count,
+    uint64_t limit, Atom *singleton, CettaNativeQueryProbe *out);
+
+/* The caller owns template and transition semantics. In a presence-only
+ * observation, every match must contribute a visible value and neither
+ * its position nor any binding may escape. The two structural tests
+ * below are also used before committing a named bag to a count plan. */
+bool cetta_native_query_single_bag(const Space *space);
+bool cetta_native_query_fixed_join(const Atom *pattern);
+bool cetta_native_query_present(Space *space, Arena *arena, Atom *pattern,
+                                 bool *present);
+
 /* The number of answers of a conjunction over SPACE, its patterns under
  * SEED, by the native path; false when the native path declines. */
 bool cetta_native_query_count(Space *space, Arena *scratch,

@@ -70,6 +70,9 @@
 ; The table asked has the terms of the questions about computed types and of their answers. The next
 ; one gets this number.
 !(bind! &lean-session:next (new-state 0))
+; A hint can request a smaller first admission attempt or an early disproof.
+; The remaining attempts concern only this line and this exact scheme.
+!(bind! &lean-session:remaining (new-state none))
 ; What reads the lines by their grammar. It is made when the first line comes, and kept for the next file.
 !(bind! &lean-session:parser (new-state none))
 (= (lean-session:use-reader $name)
@@ -120,19 +123,41 @@
       ((NotAdmitted $_what) (statement:refuse (NotAdmitted $sentence)))
       ((Limited $name) (lean-session:stop (Limit $sentence $name)))
       ((NoProof $_what $how)
-       (if (lean-session:mismatch underBinder $sentence) (statement:refuse (TypeMismatch $sentence))
-           (if (lean-session:disproved $sentence) (statement:refuse (Disproved $sentence))
-               (if (lean-session:mismatch incompatible $sentence) (statement:refuse (TypeMismatch $sentence))
-                   (lean-session:stop (NoProof $sentence $how))))))
+       (let $order (lean-session:order $sentence) (lean-session:diagnose $order $sentence $how)))
       (($_kind $why)
        (if (lean-session:not-closed $why) (statement:refuse (NotClosed $sentence))
            (lean-session:stop (NoAnswer $sentence $why)))))))
+(= (lean-session:later $m $order)
+   (let* (($line (get-state &statement:line))
+          ($_scheduled (change-state! &lean-session:remaining (For $line $m $order))))
+     true))
+(= (lean-session:order $sentence)
+   (case $sentence
+     (((publish $_c $m)
+       (let $line (get-state &statement:line)
+         (case (get-state &lean-session:remaining)
+           (((For $line $m $order) $order)
+            ($_ (if (lean-session:query-answered compareFirst $m)
+                    (checkWitness disprove) (disprove checkWitness)))))))
+      ((also $_m) (disprove))
+      ($_ ()))))
+; Each attempt needs independent evidence. Exhaustion of either one
+; leaves the other available, without repeating a failed comparison.
+(= (lean-session:diagnose () $sentence $how) (lean-session:stop (NoProof $sentence $how)))
+(= (lean-session:diagnose (cons checkWitness $rest) $sentence $how)
+   (if (lean-session:query-submission incompatible $sentence)
+       (statement:refuse (TypeMismatch $sentence))
+       (lean-session:diagnose $rest $sentence $how)))
+(= (lean-session:diagnose (cons disprove $rest) $sentence $how)
+   (if (lean-session:disproved $sentence)
+       (statement:refuse (Disproved $sentence))
+       (lean-session:diagnose $rest $sentence $how)))
 ; A theorem can be true even when its submitted proof has an incompatible
 ; type. Only a positive answer to the separate question warrants this reason.
-(= (lean-session:mismatch $which $sentence)
+(= (lean-session:query-submission $which $sentence)
    (case $sentence
-     (((publish $_c $m) (lean-session:conflict $which $m)) ($_ false))))
-(= (lean-session:conflict $which $m)
+     (((publish $_c $m) (lean-session:query-answered $which $m)) ($_ false))))
+(= (lean-session:query-answered $which $m)
    (let* (($_number (lean-session:number)) ($s (get-state &checker:session)))
      (case (tcalc:ask $s said ($which $m))
        (((cons $_op (cons answered $_terms)) true) ($_ false)))))
@@ -161,9 +186,12 @@
       ((terms $table $first $entries)
        (let $end (checker:enter $table $first $entries) (lean-session:ends (terms $table $first) $end)))
       ((compare-body $m)
-       (if (lean-session:conflict underBinder $m) (statement:refuse (TypeMismatch $sentence)) true))
+       (if (lean-session:query-answered compareFirst $m)
+           (lean-session:later $m (checkWitness disprove))
+           (lean-session:later $m (disprove checkWitness))))
       ((challenge $m)
-       (if (lean-session:refuted $m) (statement:refuse (Disproved $sentence)) true))
+       (if (lean-session:refuted $m) (statement:refuse (Disproved $sentence))
+           (lean-session:later $m (checkWitness))))
       ; What is asked and admitted is published, and nothing else.
       ((publish $c $m) (lean-session:publish $sentence ("Sealed") $c $m))
       ((header $depth $m)
@@ -185,6 +213,7 @@
 ; what is kept of it). A file that is read twice begins twice.
 (= (lean-session:begin)
    (let* (($_next (change-state! &lean-session:next 0)) ($definition (get-state &lean-session:program))
+          ($_schedule (change-state! &lean-session:remaining none))
           ($_axioms (change-state! &lean-session:axioms ()))
           ($_aside (change-state! &lean-session:aside ()))
           ($rules (checker:own-text "lib/lean_session.tcalc")))
@@ -202,10 +231,37 @@
       ((cons $_operation (cons $end $_terms))
        (if (or (== $end published) (== $end answered)) true
            (let $why (checker:ended $sentence $end) (lean-session:ends $sentence $why)))))))
+; A projection can force a very large field even if the submitted
+; proof is an immediate conversion. Try ordinary publication first
+; with a smaller allowance. A published result is final. Incomplete
+; work has published nothing and permits the diagnostic to go next.
+; Reuse the reader's existing retry allowance. Zero keeps one attempt.
 (= (lean-session:publish $sentence $policy $c $m)
+   (let* (($line (get-state &statement:line))
+          ($order (get-state &lean-session:remaining))
+          ($command (publish $policy $c $m)))
+     (case $order
+       (((For $line $m (checkWitness disprove))
+         (lean-session:try-publish $sentence $command $m))
+        ($_ (lean-session:send $sentence $command))))))
+(= (lean-session:send $sentence $command)
    (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
-          ($answer (tcalc:fire $s said (publish $policy $c $m))))
+          ($answer (tcalc:fire $s said $command)))
      (lean-session:asked $sentence $answer)))
+(= (lean-session:try-publish $sentence $command $m)
+   (let* (($cap (get-state &checker:second-budget))
+          ($full (get-state &checker:budget)))
+     (if (and (> $cap 0) (< $cap $full))
+         (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
+                ($answer (tcalc:command $s (ask-command said $command (budget $cap)))))
+           (case $answer
+             ((((cons fired (cons incomplete $_tail))) (lean-session:after-cut $sentence $command $m))
+              (($one) (lean-session:asked $sentence $one))
+              ($error (lean-session:asked $sentence $error)))))
+         (lean-session:send $sentence $command))))
+(= (lean-session:after-cut $sentence $command $m)
+   (if (lean-session:query-answered incompatible $m) (statement:refuse (TypeMismatch $sentence))
+       (let $_scheduled (lean-session:later $m (disprove)) (lean-session:send $sentence $command))))
 ; Ask the definition without extending the theory. Even an excluded axiom has to be a type
 ; before the result may be a policy decline.
 (= (lean-session:require $sentence $policy $m)

@@ -5,7 +5,7 @@
 ; In files are conversion.ndjson, axioms.ndjson, programs.ndjson, functions.ndjson, universes.ndjson,
 ; recursors.ndjson, casts.ndjson, disproofs.ndjson and hidden.ndjson, which are what Lean 4.38 exports of
 ; Conversion.lean, Axioms.lean, Programs.lean, Functions.lean, Universes.lean, Recursors.lean, Casts.lean,
-; Disproofs.lean and Hidden.lean, and
+; Disproofs.lean and Hidden.lean. SingleField.lean supplies single-field.ndjson, and
 ; recursors-older.ndjson, which is what Lean 4.37 exports of Recursors.lean, in the format 3.1.
 ; files/fibers.ndjson is the export of Fibers.lean for same, reduced, ignored, proofs and other.
 ; files/arithmetic.ndjson and files/matrix.ndjson are exports of Arithmetic.lean and Matrix.lean in which
@@ -722,6 +722,19 @@
 !(test (let $lines (lines "files/disproofs") (said $lines)) (Stated 117))
 !(test (let* (($lines (lines "files/disproofs")) ($table (falsehoods))) (tally (collapse (each-program $lines $table))))
        (12 ()))
+; A relation over a one-field record. Projection exposes the mismatch
+; without constructing a proof of an elimination into every proposition.
+; Removing that observation leaves the independent disproof route.
+; Without either witness, the order decision has no authority of its own.
+(= (single-field-change $program)
+   (let* (($lines (lines "files/single-field"))
+          ($other (changed $lines ((141 "thm" "type" 82)))))
+     (said-by Session $program $other)))
+!(test (let $lines (lines "files/single-field") (said $lines)) (Stated 8))
+!(test (single-field-change (definition)) (Refused 141 mismatch))
+!(test (single-field-change (without-inferences (definition) ("Projected"))) (Refused 141 false))
+!(test (single-field-change (without-inferences (definition) ("Projected" "DisproofOfEquation")))
+       (Undecided 141))
 ; A proposition without a constructor is false too. Here it is the statement of a theorem that proves that it
 ; would follow if one were zero, from one = one.
 !(test (let $lines (lines "files/disproofs")

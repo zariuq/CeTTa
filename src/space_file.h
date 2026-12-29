@@ -2,6 +2,7 @@
 #define CETTA_SPACE_FILE_H
 
 #include "native/mam/cetta_mam_place.h"
+#include "native/mam/cetta_mam_columns.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -62,6 +63,15 @@ typedef struct {
     const char *bytes;
     uint32_t length;
 } CettaSpaceFileField;
+
+/* A projection is a demand on a single row. The caller supplies arity
+ * and wanted. On success only the requested fields are initialized.
+ * A zero in a spelling is a byte, never a terminator. */
+typedef struct {
+    uint64_t wanted;
+    uint32_t arity;
+    CettaSpaceFileField fields[CETTA_MAM_COLUMN_LIMIT];
+} CettaSpaceFileColumns;
 
 typedef struct {
     const CettaSpaceFileField *fields;
@@ -152,6 +162,7 @@ typedef struct {
     uint64_t residual_codes[CETTA_SPACE_FILE_MAX_ORDER_WIDTH];
     uint32_t residual_len;
     uint32_t residual_max_col;
+    CettaMamColumnLinks links;
     uint64_t *heap;
     size_t heap_len;
     uint64_t inline_heap[CETTA_SPACE_FILE_VISIBLE_INLINE];
@@ -332,8 +343,22 @@ bool cetta_space_file_visible_cursor_open(const CettaSpaceFile *file,
                                           const CettaSpaceFileTail *tail,
                                           CettaSpaceFileVisibleCursor *cursor);
 
+/* A file-only selection may require equal field pairs. Passing false
+ * for ordered is reserved for consumers insensitive to enumeration order.
+ * A nonempty link table also constrains arity. */
+bool cetta_space_file_select(const CettaSpaceFile *file, const uint32_t *columns,
+                             const CettaSpaceFileField *prefix, uint32_t n,
+                             const CettaMamColumnLinks *links, bool ordered,
+                             const CettaSpaceFileMask *mask, CettaSpaceFileVisibleCursor *cursor);
+
 bool cetta_space_file_visible_cursor_next(CettaSpaceFileVisibleCursor *cursor,
                                           CettaSpaceFileVisibleItem *item_out);
+
+/* A bounded file selection can lend columns during the residual
+ * tests. The projection is optional and is never kept by the cursor. */
+bool cetta_space_file_selected_next(CettaSpaceFileVisibleCursor *cursor,
+                                    CettaSpaceFileVisibleItem *item_out,
+                                    CettaSpaceFileColumns *projection);
 
 /* Count visible records of one arity below end satisfying all given
  * columns. The observer asks for multiplicity, so the order of the run

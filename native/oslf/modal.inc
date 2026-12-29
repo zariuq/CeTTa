@@ -104,7 +104,14 @@ static bool incompatible(Theory *t, const RuleView *view, Node *n) {
     if (c==t->restriction || c==t->replicate || c==t->action || c==t->choice ||
         c==t->drop || c->cancel || c->transparent) return false;
     if (!n->head || !same(c->representative,n->head->representative)) return true;
-    if (c->element || view->arity!=n->n) return false;
+    if (c->element) {
+        /* Only explicit members count. A remainder can be empty, and
+         * a set can identify all the members. The flattening and unit
+         * case above has no such lower bound. */
+        size_t least=c->kind==SET && view->arity ? 1 : view->arity;
+        return c==n->head && n->n<least;
+    }
+    if (view->arity!=n->n) return false;
     for (size_t i=0;i<n->n;++i)
         if (!c->args[i].domain && incompatible(t,view->parts[i],n->parts[i])) return true;
     return false;

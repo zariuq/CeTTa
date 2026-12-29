@@ -6,8 +6,13 @@
 
 /* Lambda binders are consecutive only in the original function. A new
  * lambda exposed by substitution starts a separate reduction. */
-static LeanTerm open_prefix(LeanKernel *k, LeanTerm body, const LeanTerm *xs, uint32_t count) {
-    uint32_t take = lean_lambda_prefix(k, body, count, &body);
+static LeanTerm open_prefix(LeanKernel *k, LeanTerm body, const LeanTerm *xs, uint32_t count,
+                            const LeanHeadPlan *plan) {
+    uint32_t take;
+    if (plan && plan->body == body && plan->take <= count) {
+        take = plan->take;
+        body = plan->tail;
+    } else take = lean_lambda_prefix(k, body, count, &body);
     body = lean_term(k, tc_binder_instantiate(k->binder, body, xs, take));
     return lean_apply(k, body, xs+take, count-take);
 }
@@ -20,7 +25,7 @@ void lean_arguments(const LeanKernel *k, LeanTerm term, LeanTerm *out, uint32_t 
 }
 
 static LeanTerm open_spines(LeanKernel *k, LeanTerm body, LeanTerm prefix, uint32_t n,
-                            LeanTerm suffix, uint32_t m) {
+                            LeanTerm suffix, uint32_t m, const LeanHeadPlan *plan) {
     if (!body || (!n && !m)) return body;
     LeanTerm stack[16];
     if (n > UINT32_MAX - m) {
@@ -31,7 +36,7 @@ static LeanTerm open_spines(LeanKernel *k, LeanTerm body, LeanTerm prefix, uint3
     if (!xs) { lean_fail(k, LEAN_RESOURCE, "declaration arguments"); return 0; }
     lean_arguments(k, prefix, xs, n);
     lean_arguments(k, suffix, xs+n, m);
-    LeanTerm out = open_prefix(k, body, xs, n+m);
+    LeanTerm out = open_prefix(k, body, xs, n+m, plan);
     if (xs != stack) free(xs);
     return out;
 }
@@ -52,7 +57,7 @@ LeanTerm lean_open_arguments(LeanKernel *k, LeanTerm body, LeanTerm values) {
     LeanTerm *xs = n <= 16 ? stack : malloc((size_t)n * sizeof(*xs));
     if (!xs) { lean_fail(k, LEAN_RESOURCE, "declaration arguments"); return 0; }
     for (uint32_t j = 0; j < n; ++j) xs[j] = part(k, values, j);
-    LeanTerm out = open_prefix(k, body, xs, n);
+    LeanTerm out = open_prefix(k, body, xs, n, NULL);
     if (xs != stack) free(xs);
     if (n > 1 && out && !lean_put(k, &k->head_cache, key, out)) return 0;
     return out;
@@ -63,7 +68,7 @@ LeanTerm lean_beta(LeanKernel *k, LeanTerm a) {
     if (tag(k, first(k, a)) == L_LAM) return lean_open(k, first(k, a), second(k, a));
     uint32_t n;
     LeanTerm fn = lean_spine(k, a, &n);
-    return tag(k, fn) == L_LAM ? open_spines(k, fn, a, n, 0, 0) : 0;
+    return tag(k, fn) == L_LAM ? open_spines(k, fn, a, n, 0, 0, NULL) : 0;
 }
 
 LeanTerm lean_theorem_body(LeanKernel *k, LeanTerm a) {
@@ -86,7 +91,7 @@ LeanTerm lean_theorem_body(LeanKernel *k, LeanTerm a) {
         return 0;
     }
     LeanTerm body = lean_instantiate(k, value, d->params, second(k, h));
-    return open_spines(k, body, a, n, 0, 0);
+    return open_spines(k, body, a, n, 0, 0, NULL);
 }
 
 LeanTerm lean_unfold(LeanKernel *k, LeanTerm a) {
@@ -97,8 +102,9 @@ LeanTerm lean_unfold(LeanKernel *k, LeanTerm a) {
     if (tag(k, h) != L_CONST) return 0;
     const LeanDecl *d = lean_find(k, first(k, h));
     if (!d || d->kind != LD_DEF) return 0;
-    LeanTerm body = lean_instantiate(k, d->value, d->params, second(k, h));
-    body = open_spines(k, body, a, n, 0, 0);
+    LeanTerm body;
+    const LeanHeadPlan *plan = head_plan(k, d->value, d->params, second(k, h), &body);
+    body = open_spines(k, body, a, n, 0, 0, plan);
     if (body) lean_put(k, &k->head_cache, a, body);
     return body;
 }
@@ -153,11 +159,20 @@ LeanTerm lean_constructor_type(LeanKernel *k, LeanTerm type, LeanTerm name, uint
     return lean_instantiate(k, ctor->type, ctor->params, levels);
 }
 
-/* The domain that follows a number of binders, at values for them. Nothing
- * beyond it has to be opened. */
-LeanTerm lean_domain_after(LeanKernel *k, LeanTerm t, const LeanTerm *xs, uint32_t n) {
-    for (uint32_t j = 0; j < n && tag(k, t) == L_PI; ++j) t = body_of(k, t);
-    return tag(k, t) == L_PI ? lean_term(k, tc_binder_instantiate(k->binder, domain(k, t), xs, n)) : 0;
+/* The parameter vector is already present in the family application.
+ * An earlier projection is a term in the caller's context. Construct
+ * it on demand when the whole row does not fit the local vector. */
+typedef struct {
+    LeanKernel *kernel;
+    const LeanTerm *parameters;
+    uint32_t count;
+    LeanTerm family, object;
+} FieldArguments;
+
+static TcTerm field_argument(const void *view, uint32_t position) {
+    const FieldArguments *row = view;
+    if (position < row->count) return row->parameters[position];
+    return projection(row->kernel, row->family, position - row->count, row->object);
 }
 
 /* The last field before i that anything after it mentions. */
@@ -173,12 +188,42 @@ LeanTerm lean_field_type(LeanKernel *k, LeanTerm obj, LeanTerm type, LeanTerm na
     LeanTerm t = lean_constructor_type(k, type, name, i);
     if (!t) return 0;
     const LeanDecl *d = lean_find(k, name), *ctor = lean_find(k, part(k, d->ctors, 0));
-    uint32_t params = d->num_params, n = params + i;
-    LeanTerm stack[16], *xs = n <= 16 ? stack : malloc(n * sizeof(*xs));
+    uint32_t params = d->num_params;
+    if (params > UINT32_MAX - i || params > UINT32_MAX - d->indices ||
+        (params && SIZE_MAX / params < sizeof(LeanTerm))) {
+        lean_fail(k, LEAN_RESOURCE, "projection arity");
+        return 0;
+    }
+    enum { LOCAL = 16 };
+    LeanTerm stack[LOCAL], *xs = params <= LOCAL ? stack : malloc(params * sizeof(*xs));
     if (!xs) { lean_fail(k, LEAN_RESOURCE, "projections"); return 0; }
-    for (uint32_t j = 0; j < params; ++j) xs[j] = lean_arg(k, type, params-j-1+d->indices);
-    for (uint32_t j = 0; j < i; ++j) xs[params+j] = projection(k, name, j, obj);
-    t = lean_domain_after(k, t, xs, n);
+    /* A missing parameter cannot be ignored even for a constant
+     * field type. Walk the application once in reverse order. */
+    bool valid = !i || (obj && obj < tc_total_nodes(k->terms) &&
+                        tc_node_fast(k->terms, obj)->kind != TC_RECYCLED_NODE);
+    if (params) {
+        for (uint32_t j = params + d->indices; j;) {
+            TcLeadingItems edge = tc_leading_items(k->terms, type);
+            valid &= edge.label == k->tags[L_APP];
+            if (--j < params) {
+                xs[j] = edge.second;
+                valid &= edge.second != 0;
+            }
+            type = edge.first;
+        }
+    }
+    uint32_t n = params + i;
+    for (uint32_t j = 0; j < n && tag(k, t) == L_PI; ++j) t = first(k, second(k, t));
+    if (tag(k, t) != L_PI) t = 0;
+    else if (!valid) t = lean_term(k, 0);
+    else {
+        FieldArguments row = {k, xs, params, name, obj};
+        if (n <= LOCAL) {
+            for (uint32_t j = params; j < n; ++j) xs[j] = field_argument(&row, j);
+            t = lean_term(k, tc_binder_instantiate(k->binder, domain(k, t), xs, n));
+        } else t = lean_term(k, tc_binder_readback_projection(k->binder, domain(k, t), n,
+                                                              field_argument, &row));
+    }
     if (xs != stack) free(xs);
     if (dependency) *dependency = lean_last_mentioned(k, ctor, i);
     return t;
@@ -214,10 +259,11 @@ static LeanTerm iota(LeanKernel *k, const LeanDecl *rec, LeanTerm levels,
     if (tag(k, h) != L_CONST) return 0;
     const LeanEquation *eq = lean_method(rec, first(k, h));
     if (!eq || n < eq->fields) return 0;
-    LeanTerm rhs = lean_instantiate(k, eq->value, rec->params, levels);
+    LeanTerm rhs;
+    const LeanHeadPlan *plan = head_plan(k, eq->value, rec->params, levels, &rhs);
     /* The parameters, motives and minors precede the indices and major. */
     for (uint32_t j = arity; j > fixed; --j) a = first(k, a);
-    return open_spines(k, rhs, a, fixed, v, eq->fields);
+    return open_spines(k, rhs, a, fixed, v, eq->fields, plan);
 }
 
 /* The other side of a checked conversion that starts at a in this context. */
@@ -508,9 +554,9 @@ LeanTerm lean_suspended_head(LeanKernel *k, LeanTerm start, bool full) {
                     if (!demand_constructor(k, d, code, h.count, &arg, ctor) ||
                         ctor->fields != eq->fields) goto finish;
                 }
-                LeanTerm rhs = lean_instantiate(k, eq->value, d->params, second(k, code));
+                LeanTerm rhs;
+                const LeanHeadPlan *plan = head_plan(k, eq->value, d->params, second(k, code), &rhs);
                 if (!rhs) return 0;
-                const LeanHeadPlan *plan = head_plan(k, rhs);
                 if (plan && plan->take > fixed + eq->fields) plan = NULL;
                 LeanTerm body = plan ? plan->tail : 0;
                 uint32_t take = plan ? plan->take : lean_lambda_prefix(k, rhs, fixed + eq->fields, &body);
@@ -548,9 +594,10 @@ LeanTerm lean_suspended_head(LeanKernel *k, LeanTerm start, bool full) {
             if (!full && steps && !depth && d->height != LEAN_ABBREVIATION) goto finish;
             if (d->kind != LD_DEF || !d->value || d->arithmetic || d->lookup.arity)
                 goto finish;
-            LeanTerm body = lean_instantiate(k, d->value, d->params, second(k, code));
+            LeanTerm body;
+            const LeanHeadPlan *plan = head_plan(k, d->value, d->params, second(k, code), &body);
             if (!body) return 0;
-            if (forward_head(k, head_plan(k, body), true, &h, fields, env, &depth, &cells, &turns, &steps))
+            if (forward_head(k, plan, true, &h, fields, env, &depth, &cells, &turns, &steps))
                 break;
             if (k->status) return 0;
             /* Consume the visible lambda prefix against its own pending

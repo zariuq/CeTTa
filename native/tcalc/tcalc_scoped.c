@@ -315,6 +315,30 @@ static bool matching_pattern(PatternCheck *check, TcTerm pattern) {
     return matches;
 }
 
+/* This request has one equation in a fresh frame, read by fields.
+ * A tuple with a different symbol in its first field cannot be
+ * matched by instantiating the other fields. Preserve the fuel cut:
+ * the free solver visits the tuple, then its fields right-to-left.
+ * A ground pair or a bare local against ground needs at most one
+ * visit. More deeply open terms keep the general decision. */
+static bool field_clash(const TcTerms *terms, tr_term a, tr_term b, uint64_t fuel) {
+    if (a == b || !tc_ground(terms, b) || tc_has_binding(terms, a) ||
+        tc_has_binding(terms, b) || tc_kind(terms, a) != TC_EXPRESSION ||
+        tc_kind(terms, b) != TC_EXPRESSION) return false;
+    const TcNode *l = tc_node_fast(terms, a), *r = tc_node_fast(terms, b);
+    if ((l->ground | r->ground) & TC_NODE_NUMBER) return false;
+    uint32_t n = l->length;
+    if (n != r->length) return true;
+    if (!n || fuel <= n) return false;
+    TcTerm x = tc_item(terms, a, 0), y = tc_item(terms, b, 0);
+    if (x == y || tc_kind(terms, x) != TC_SYMBOL || tc_kind(terms, y) != TC_SYMBOL) return false;
+    for (uint32_t j = 1; j < n; ++j) {
+        TcTerm u = tc_item(terms, a, j);
+        if (!tc_ground(terms, u) && tc_kind(terms, u) != TC_UNKNOWN) return false;
+    }
+    return true;
+}
+
 TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
                                   TcTerm left, TcTerm right, uint32_t unknowns,
                                   TcTerm *values, uint32_t *total, uint64_t *fuel) {
@@ -342,6 +366,13 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
     answer = TC_SCOPED_UNDECIDED;
     tr_term a = read_side(&edit, context, left), b = right ? read_side(&edit, context, right) : TR_NONE;
     if (!a || (right && !b) || tr_term_has_var(context, a) || tr_term_has_var(context, b)) goto done;
+    if (solve && b && field_clash(terms, a, b, *fuel)) {
+        const char *backend = getenv("TCALC_REF_BACKEND");
+        if (!backend || !*backend || !strcmp(backend, "c")) {
+            answer = TC_SCOPED_REFUSED;
+            goto done;
+        }
+    }
     tr_eq equation = {a, b};
     tr_guard guard = {.kind = request == TC_SCOPED_EQUAL ? TR_G_EQUAL : TR_G_DIFFERENT, .a = a, .b = b};
     tr_make make = {.label = a};

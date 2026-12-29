@@ -1,14 +1,22 @@
 ; A schematic derivation may use a structural inequality only when every
 ; admitted instance keeps it. Read the actual target rule positions and
 ; local assignments returned by replay. A different proof of the same
-; conclusion can require different inequalities.
+; conclusion can require different inequalities. That a judgment has no
+; answer at the formals of an inference says nothing of its other instances.
 
 (= (apart:sites $language $ports $i LNil) LNil)
 (= (apart:sites $language $ports $i (LCons (item $_ $_2 (dinference $_3 $ctx $ps $_4)) $rest))
    (let* (($guards (gslt:image-apartness $ps))
           ($tail (apart:sites $language $ports (+ $i 1) $rest)))
-     (if (== $guards LNil) $tail
-         (LCons ($i (gslt:read-judgment-premises unique $language $ports $ctx LNil $guards)) $tail))))
+     (if (== (condition:absences $ps) LNil)
+         (if (== $guards LNil) $tail
+             (LCons ($i (gslt:read-judgment-premises unique $language $ports $ctx LNil $guards)) $tail))
+         (LCons ($i absence) $tail))))
+(= (apart:rests-on-absence (Obligations $table $_ $_2 $_3) $instances)
+   (apart:some-absence $table (gslt:receipt-fields instances $instances)))
+(= (apart:some-absence $table LNil) False)
+(= (apart:some-absence $table (LCons (instance $pos $site $bindings) $rest))
+   (if (== (gslt:lookup-type $table $site) (some absence)) True (apart:some-absence $table $rest)))
 
 ; Work with the compiler's rendered checks so that actual constructor
 ; choices, argument order and local scopes agree with the replayed row.
