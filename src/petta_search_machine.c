@@ -9890,8 +9890,66 @@ static bool petta_machine_delay_frontier(PettaMachineImpl *machine) {
     return ok;
 }
 
+/* A pending lambda body can refer to a lexical place whose value
+ * occurs nowhere in the goal's syntax. Inspect the live machine before
+ * allocating its replacement. Rollback can restore an older body. */
+static uint32_t petta_live_places(const PettaMachineImpl *machine, size_t height) {
+    uint32_t used = machine->place_state.env.used;
+    if (!used || machine->place_state.has_live_pclosure)
+        return used;
+    for (size_t i = 0; i < height; ++i)
+        if (machine->goals[i].place_scope)
+            return used;
+    if (machine->choice_len)
+        for (size_t i = 0; i < machine->goal_trail_len; ++i)
+            if (machine->goal_trail[i].previous.place_scope)
+                return used;
+    return 0;
+}
+
+static Atom *petta_place_atom(const PettaMachineImpl *machine, uint32_t i) {
+    return (Atom *)(uintptr_t)machine->place_state.env.frames[i].value.syntax;
+}
+
+static bool petta_add_place_roots(
+    PettaBindingRoots *roots, const PettaMachineImpl *machine, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i)
+        if (!petta_binding_roots_add(roots, petta_place_atom(machine, i)))
+            return false;
+    return true;
+}
+
+/* Use the goals' forwarding table. Leave the old slots in place until
+ * every root has been copied and the collection can commit. */
+static Atom **petta_copy_places(
+    const PettaMachineImpl *machine, uint32_t count, AtomDeepCopySession *session,
+    bool *ok) {
+    if (!count || !*ok)
+        return NULL;
+    Atom **values = cetta_malloc(count * sizeof(*values));
+    for (uint32_t i = 0; i < count && *ok; ++i)
+        values[i] = petta_copy_optional_atom(session, petta_place_atom(machine, i), ok);
+    return values;
+}
+
+static void petta_commit_places(PettaMachineImpl *machine, Atom **values) {
+    CettaMamPlaceEnv *env = &machine->place_state.env;
+    if (values) {
+        for (uint32_t i = 0; i < env->used; ++i)
+            env->frames[i].value.syntax = (uintptr_t)values[i];
+        free(values);
+    } else if (env->used) {
+        cetta_mam_place_env_reset(env);
+        for (size_t i = 0; i < machine->choice_len; ++i) {
+            machine->choices[i].place_base = env->base;
+            machine->choices[i].place_used = 0;
+            machine->choices[i].place_has_pclosure = false;
+        }
+    }
+}
+
 static bool petta_machine_collect_choice_bindings(
-    PettaMachineImpl *machine) {
+    PettaMachineImpl *machine, uint32_t *places) {
     if (!machine || machine->choice_len == 0u)
         return true;
     if (!petta_goal_trail_compact_at_collection(machine))
@@ -9914,6 +9972,10 @@ static bool petta_machine_collect_choice_bindings(
         petta_activation_roots_free(&activation_roots);
         return false;
     }
+    uint32_t live = petta_live_places(machine, rooted_goal_len);
+    if (places)
+        *places = live;
+    ok = ok && petta_add_place_roots(&roots, machine, live);
     for (size_t i = 0u; ok && i < rooted_goal_len; i++)
         ok = petta_binding_roots_add_goal(
             &roots, &activation_roots,
@@ -10425,7 +10487,8 @@ static bool petta_machine_collect_choice_heap(
     uint64_t collection_started_ns =
         petta_machine_monotonic_ns();
 
-    if (!petta_machine_collect_choice_bindings(machine))
+    uint32_t live_places = 0;
+    if (!petta_machine_collect_choice_bindings(machine, &live_places))
         return false;
 
     size_t rooted_goal_len = machine->goal_len >
@@ -10454,24 +10517,6 @@ static bool petta_machine_collect_choice_heap(
     PettaVisibleVariable *next_visible = machine->visible_len
         ? cetta_malloc(machine->visible_len * sizeof(*next_visible))
         : NULL;
-    uint32_t place_used = machine->place_state.env.used;
-    bool place_live = machine->place_state.has_live_pclosure;
-    if (place_used > 0u && !place_live) {
-        for (size_t i = 0u; i < rooted_goal_len && !place_live; i++) {
-            if (next_goals[i].place_scope != 0u)
-                place_live = true;
-        }
-        for (size_t i = 0u; i < machine->goal_trail_len && !place_live; i++) {
-            if (next_goal_trail[i].previous.place_scope != 0u)
-                place_live = true;
-        }
-    }
-    bool place_can_reset = place_used > 0u && !place_live;
-    uint32_t place_copy_count = place_can_reset ? 0u : place_used;
-    uint64_t inline_place_values[64];
-    uint64_t *next_place_values = place_copy_count <= 64u
-        ? inline_place_values
-        : cetta_malloc(place_copy_count * sizeof(*next_place_values));
     if (rooted_goal_len) {
         memcpy(next_goals, machine->goals,
                rooted_goal_len * sizeof(*next_goals));
@@ -10490,8 +10535,6 @@ static bool petta_machine_collect_choice_heap(
             free(next_goal_trail);
             free(next_choices);
             free(next_visible);
-            if (next_place_values != inline_place_values)
-                free(next_place_values);
             return false;
         }
     }
@@ -10512,8 +10555,6 @@ static bool petta_machine_collect_choice_heap(
             next_choices, machine->choice_len);
         free(next_choices);
         free(next_visible);
-        if (next_place_values != inline_place_values)
-            free(next_place_values);
         return false;
     }
 
@@ -10560,8 +10601,6 @@ static bool petta_machine_collect_choice_heap(
             next_choices, machine->choice_len);
         free(next_choices);
         free(next_visible);
-        if (next_place_values != inline_place_values)
-            free(next_place_values);
         return false;
     }
 
@@ -10576,13 +10615,7 @@ static bool petta_machine_collect_choice_heap(
         next_visible[i].variable = petta_copy_optional_atom(
             session, next_visible[i].variable, &ok);
     }
-    for (uint32_t i = 0u; ok && i < place_copy_count; i++) {
-        Atom *val = (Atom *)(uintptr_t)
-            machine->place_state.env.frames[i].value.syntax;
-        Atom *copied = petta_copy_optional_atom(session, val, &ok);
-        if (ok)
-            next_place_values[i] = (uint64_t)(uintptr_t)copied;
-    }
+    Atom **next_places = petta_copy_places(machine, live_places, session, &ok);
     for (size_t i = 0u; ok && i < rooted_goal_len; i++)
         ok = petta_copy_goal_atoms(session, &next_goals[i]);
     for (size_t i = 0u;
@@ -10630,8 +10663,7 @@ static bool petta_machine_collect_choice_heap(
             &machine->host, next_choices, machine->choice_len);
         free(next_choices);
         free(next_visible);
-        if (next_place_values != inline_place_values)
-            free(next_place_values);
+        free(next_places);
         return false;
     }
 
@@ -10715,20 +10747,7 @@ static bool petta_machine_collect_choice_heap(
         memcpy(machine->visible, next_visible,
                machine->visible_len * sizeof(*next_visible));
     }
-    if (place_can_reset) {
-        cetta_mam_place_env_reset(&machine->place_state.env);
-        for (size_t i = 0u; i < machine->choice_len; i++) {
-            machine->choices[i].place_base = machine->place_state.env.base;
-            machine->choices[i].place_used = 0u;
-            machine->choices[i].place_has_pclosure = false;
-        }
-    } else {
-        for (uint32_t i = 0u; i < place_copy_count; i++) {
-            machine->place_state.env.frames[i].value.syntax = next_place_values[i];
-        }
-    }
-    if (next_place_values != inline_place_values)
-        free(next_place_values);
+    petta_commit_places(machine, next_places);
     bindings_replace(&builder->current, &next_bindings);
     ArenaMark nursery_origin = arena_mark(&machine->heap);
     for (size_t i = 0u; i < machine->choice_len; i++) {
@@ -13658,8 +13677,8 @@ CettaContinuationStatus petta_machine_transfer_continuation_with_session(
  * -------------------------------------
  *
  * With no choice point, no rollback state is semantically reachable.  The
- * pending goals, answer projection, and their transitive logical bindings are
- * therefore the complete root set.
+ * pending goals, their lexical places, delayed goals, answer projection
+ * and their transitive logical bindings are the complete root set.
  *
  * New atoms live in `heap` (the nursery).  A minor collection copies only
  * nursery survivors into `tenured`; destination-owned subgraphs retain their
@@ -13710,27 +13729,27 @@ static bool petta_machine_collect_deterministic_heap(
         return false;
     size_t root_count =
         2u + machine->visible_len + machine->goal_len * 4u;
-    /* The delayed goals still to run are roots too. */
-    PettaBindingRoots delayed_roots = {0};
-    if (!cetta_delay_visit_live(machine->delay, petta_machine_delay_root,
-                                &delayed_roots) ||
+    uint32_t live_places = petta_live_places(machine, machine->goal_len);
+    PettaBindingRoots extra = {0};
+    if (!petta_add_place_roots(&extra, machine, live_places) ||
+        !cetta_delay_visit_live(machine->delay, petta_machine_delay_root, &extra) ||
         !cetta_delay_visit_owned_roots(machine->delay, petta_binding_root_visit,
-                                       &delayed_roots) ||
-        delayed_roots.len > SIZE_MAX - root_count) {
-        free(delayed_roots.items);
+                                       &extra) ||
+        extra.len > SIZE_MAX - root_count) {
+        free(extra.items);
         return false;
     }
-    root_count += delayed_roots.len;
+    root_count += extra.len;
     if (root_count > SIZE_MAX / sizeof(Atom *)) {
-        free(delayed_roots.items);
+        free(extra.items);
         return false;
     }
     Atom **roots = cetta_malloc(root_count * sizeof(*roots));
     PettaActivationRoots activation_roots = {0};
     size_t root_index = 0u;
-    for (size_t i = 0u; i < delayed_roots.len; i++)
-        roots[root_index++] = delayed_roots.items[i];
-    free(delayed_roots.items);
+    for (size_t i = 0u; i < extra.len; i++)
+        roots[root_index++] = extra.items[i];
+    free(extra.items);
     roots[root_index++] = machine->query;
     roots[root_index++] = machine->answer_variable;
     for (size_t i = 0u; i < machine->visible_len; i++)
@@ -13926,6 +13945,7 @@ static bool petta_machine_collect_deterministic_heap(
             arena_accounted_live_bytes(destination) -
             before_field_bytes;
     }
+    Atom **next_places = petta_copy_places(machine, live_places, session, &ok);
     size_t after_root_atom_bytes =
         arena_accounted_live_bytes(destination);
     if (ok)
@@ -13934,6 +13954,7 @@ static bool petta_machine_collect_deterministic_heap(
     atom_deep_copy_session_free(session);
     if (!ok || !next_query || !next_answer_variable) {
         bindings_free(&projected);
+        free(next_places);
         free(next_goals);
         free(next_visible);
         if (major)
@@ -13985,6 +14006,7 @@ static bool petta_machine_collect_deterministic_heap(
 
     machine->query = next_query;
     machine->answer_variable = next_answer_variable;
+    petta_commit_places(machine, next_places);
     if (machine->goal_len > 0u)
         memcpy(machine->goals, next_goals,
                machine->goal_len * sizeof(*next_goals));
@@ -14267,7 +14289,7 @@ static bool petta_machine_maybe_collect(
             machine->binding_growth_collect_after) {
             return true;
         }
-        return petta_machine_collect_choice_bindings(machine);
+        return petta_machine_collect_choice_bindings(machine, NULL);
     }
     /*
      * Logical rollback shrinks the current environment but cannot erase the
