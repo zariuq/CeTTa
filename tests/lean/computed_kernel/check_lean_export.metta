@@ -85,6 +85,22 @@
      $said))
 (= (status-of $text) (let ($status $_lines) (check-text $text) $status))
 (= (text-of $lines) (let $text (str:join "\n" $lines) (str:concat $text "\n")))
+; A broken version field and a well-formed unsupported version have
+; different answers. Neither admits a declaration.
+(= (format-verdict $value)
+   (let* (($text (str:join "" ("{\"meta\":{\"format\":{\"version\":" $value "}}}\n")))
+          (($status (cons $line $_lines)) (check-text $text))
+          ((Checked $verdict (asked 0) (computed 0) (axioms ()) (aside ())) (sread $line)))
+     ($status $verdict)))
+!(test (format-verdict "null") (1 (Refused 0 1 MalformedVersion)))
+!(test (format-verdict "\"3.1\"") (1 (Refused 0 1 MalformedVersion)))
+!(test (format-verdict "\"03.1.0\"") (1 (Refused 0 1 MalformedVersion)))
+!(test (format-verdict "\"3.2.0-rc.01\"") (1 (Refused 0 1 MalformedVersion)))
+!(test (format-verdict "\"3.2.0+build..x\"") (1 (Refused 0 1 MalformedVersion)))
+!(test (format-verdict "\"3.1.0\",\"version\":\"9.9.9\"") (0 (Stated 0)))
+!(test (format-verdict "\"9.9.9\",\"version\":\"3.1.0\"") (2 (Undecided 0 1 ExportVersion)))
+!(test (format-verdict "\"3.1.1\"") (2 (Undecided 0 1 ExportVersion)))
+!(test (format-verdict "\"4.0.0-rc-1+build.02\"") (2 (Undecided 0 1 ExportVersion)))
 ; The second theorem cites itself; or its line is not all there.
 !(test (let* (($lines (fs:read-lines "files/theorems.ndjson")) ($text (text-of $lines))) (status-of $text)) 0)
 !(test (let* (($lines (fs:read-lines "files/theorems.ndjson"))

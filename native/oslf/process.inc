@@ -5,14 +5,41 @@ static Node *application(Graph *, Constructor *, Node **, size_t);
 static Node *abstraction(Graph *g, const char *type, Node *body) {
     Node **parts=ce_alloc(&g->arena,sizeof(*parts));
     parts[0]=body;
+    if (body->parameter) {
+        Node *n=ce_alloc(&g->arena,sizeof(*n));
+        *n=(Node){.lambda=true,.parameter=body->parameter,.n=1,.parts=parts,
+                  .open=body->open?body->open-1:0,.sort=type};
+        return n;
+    }
     return intern(g,(Node){.text=ce_format(&g->arena,"(lam %s)",body->text),.lambda=true,.n=1,
         .parts=parts,.open=body->open ? body->open-1 : 0,.sort=type});
+}
+
+/* The block stores the number of lambdas in this argument group. It
+ * introduces no extra variable of its own. In particular a zero-width
+ * block is still present and distinct from its body. */
+static Node *binder_block(Graph *g, const char *type, size_t width, Node *body) {
+    Node **parts=ce_alloc(&g->arena,sizeof(*parts));
+    parts[0]=body;
+    Node value={.group=true,.lambda=true,.parameter=body->parameter,.index=width,
+                .parts=parts,.n=1,.open=body->open,.sort=type};
+    if (body->parameter) {
+        Node *term=ce_alloc(&g->arena,sizeof(*term));
+        *term=value;
+        return term;
+    }
+    value.text=ce_format(&g->arena,"(@bind %zu %s)",width,body->text);
+    return intern(g,value);
+}
+
+static Node *reclose(Graph *g, Node *shell, Node *body) {
+    return shell->group?binder_block(g,shell->sort,shell->index,body):abstraction(g,shell->sort,body);
 }
 
 static bool uses_index(Node *n, size_t level) {
     if (n->open<=level) return false;
     if (n->bound) return n->index==level;
-    for (size_t i=0;i<n->n;++i) if (uses_index(n->parts[i],level+n->lambda)) return true;
+    for (size_t i=0;i<n->n;++i) if (uses_index(n->parts[i],level+(n->lambda && !n->group))) return true;
     return false;
 }
 
@@ -23,7 +50,7 @@ static Node *shift(Graph *g, Node *n, size_t level, bool up) {
         size_t k=up?n->index+1:n->index-1;
         return intern(g,(Node){.text=ce_format(&g->arena,"^%zu",k),.bound=true,.index=k,.open=k+1,.sort=n->sort});
     }
-    if (n->lambda) return abstraction(g,n->sort,shift(g,n->parts[0],level+1,up));
+    if (n->lambda) return reclose(g,n,shift(g,n->parts[0],level+!n->group,up));
     Node **pieces=ce_alloc(&g->arena,n->n*sizeof(*pieces));
     for (size_t i=0;i<n->n;++i) pieces[i]=shift(g,n->parts[i],level,up);
     return application(g,n->head,pieces,n->n);
@@ -48,8 +75,8 @@ static Node *permute_block(Graph *g, Node *n, const size_t *perm, size_t count, 
         return intern(g,(Node){.text=ce_format(&g->arena,"^%zu",k),.bound=true,.index=k,.open=k+1,.sort=n->sort});
     }
     if (n->lambda) {
-        Node *p=permute_block(g,n->parts[0],perm,count,cutoff+1);
-        return g->incomplete ? n : abstraction(g,n->sort,p);
+        Node *p=permute_block(g,n->parts[0],perm,count,cutoff+!n->group);
+        return g->incomplete ? n : reclose(g,n,p);
     }
     Node **xs=ce_alloc(&g->arena,n->n*sizeof(*xs));
     for (size_t i=0;i<n->n;++i) xs[i]=permute_block(g,n->parts[i],perm,count,cutoff);
@@ -82,11 +109,11 @@ static const char *pointed(Graph *g, CeArena *a, Node *n, size_t index) {
     if (!g->canonical) { g->incomplete=true; return n->text; }
     --g->canonical;
     if (n->bound) return n->index==index ? "^+" : "^_";
-    const char *head=n->lambda ? "lam" : quote(a,n->head->name);
+    const char *head=n->group?ce_format(a,"@bind %zu",n->index):n->lambda?"lam":quote(a,n->head->name);
     const char **parts=ce_alloc(a,n->n*sizeof(*parts));
     size_t bytes=strlen(head)+3;
     for (size_t j=0;j<n->n;++j) {
-        parts[j]=pointed(g,a,n->parts[j],index+n->lambda);
+        parts[j]=pointed(g,a,n->parts[j],index+(n->lambda && !n->group));
         bytes+=strlen(parts[j])+1;
     }
     if (n->head && n->head->element && n->head->kind!=VECTOR) qsort(parts,n->n,sizeof(*parts),spelling_order);
@@ -251,6 +278,13 @@ static Node *process_form(Graph *g, Node *n) {
 }
 
 static Node *application(Graph *g, Constructor *c, Node **parts, size_t n) {
+    for (size_t i=0;i<n;++i) if (parts[i]->parameter) {
+        Node *term=ce_alloc(&g->arena,sizeof(*term));
+        *term=(Node){.parameter=parts[i]->parameter,.sort=application_sort(g,c,parts),.head=c,.parts=parts,.n=n};
+        for (size_t j=0;j<n;++j)
+            if (parts[j]->open>term->open) term->open=parts[j]->open;
+        return term;
+    }
     Node *raw=raw_application(g,c,parts,n);
     if (!g->o->guest.laws || g->incomplete) return raw;
     if (raw->normal) return raw->normal;
@@ -277,7 +311,7 @@ static Node *expose(Graph *g, Node *n) {
                 args=ce_alloc(&g->arena,n->n*sizeof(*args));
                 memcpy(args,n->parts,n->n*sizeof(*args));
             }
-            args[j]=x->lambda?abstraction(g,x->sort,presented):presented;
+            args[j]=x->lambda?reclose(g,x,presented):presented;
         }
         return args ? raw_application(g,c,args,n->n) : n;
     }

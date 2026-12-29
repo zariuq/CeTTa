@@ -1,0 +1,44 @@
+-- A finite language, a difference of languages and tokens with
+-- overlapping spellings. The field type selects the intended reading.
+Module Lexemes {
+  Theory Finite() {
+    Types { Flag = Bool; }
+    Terms {
+      token Code ["AB"] ["01"] ;
+      token Other (["AB"] ["01"]) - {"B1"} ;
+      token Sign 'λ' | '日' ;
+      Mail . code:Code |- "mail" code : Letter;
+      Checked . code:Other |- "checked" code : Letter;
+      Status . flag:Flag |- "flag" flag : Letter;
+    }
+    Rewrites {
+      Open . code:Code |- "Mail"(code) ~> code;
+      Return . other:Other |- "Checked"(other) ~> other;
+    }
+  }
+  Theory Words() {
+    Terms {
+      token Key letter (letter | digit | '_')* ;
+      token Unique ('A' 'B'*) - ('A' 'B'+) ;
+      Entry . kind:Key |- "key" kind : Item;
+    }
+  }
+  Theory Numbers() {
+    Terms {
+      Price . Cost ::= Double ;
+      Count . Cost ::= Integer ;
+      Description . Cost ::= String ;
+      Initial . Cost ::= Char ;
+    }
+  }
+  Theory Several() {
+    Types { Label = String; Text = String; Position = Int; Width = Int; Fresh = Bool; Seen = Bool; }
+    Terms {
+      Row . label:Label, body:Text, start:Position, count:Width, new:Fresh, old:Seen |- : Entry;
+    }
+    Rewrites {
+      Content . |- (Row l ?"body λ" i n u v) ~> ?"body λ";
+    }
+  }
+  theory Finite()
+}

@@ -662,8 +662,11 @@ static bool copy_data(Pl *p, const PlCall *call) {
             step->next = pl_resume_read(p, call->goal, step->next);
             return true;
         }
-        /* Let the output drain before accepting another block. */
-        if (end == LIMITED && left > n && p->run.emissions) {
+        /* Even a pair of perpetually ready descriptors must return
+         * control. The committed block belongs to the output, so a
+         * resumed bounded copy owes only the remaining characters. */
+        if (end == LIMITED && left > n &&
+            (p->run.emissions || p->run.worker || p->workers || pl_waiting_event(p))) {
             if (call->signature->arity == 2)
                 return pl_run_before(p, call, pl_symbol_atom(p, "true"));
             return pl_replace_call(p, call, pl_term(p, "copy_stream_data", call->args[0],

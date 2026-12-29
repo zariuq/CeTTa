@@ -256,6 +256,22 @@ case(conditional_fold) :-
     answer_residual(adjusted(5),opposite(a)),
     abolish_table_subgoals(opposite(a)),
     \+ current_table(adjusted(_),_).
+:- table exists_open/1, private_min(lattice(minimum/3)), selected_box(first).
+exists_open(X) :- tnot(exists_open(X)).
+private_min(4).
+private_min(2) :- exists_open(_).
+selected_box(box(X)) :- opposite(a), dif(X,red).
+selected_box(box(X)) :- dif(X,blue).
+case(private_minimum) :-
+    abolish_all_tables,
+    findall(V,private_min(V),[4,2]), garbage_collect,
+    answer_residual(private_min(2),exists_open(X)), var(X),
+    answer_residual(private_min(4),tnot(exists_open(Y))), var(Y),
+    abolish_table_subgoals(exists_open(_)), \+current_table(private_min(_),_).
+case(selected_restrictions) :-
+    abolish_all_tables,
+    findall(C-D,(call_delays(selected_box(T),D), T=box(X), garbage_collect,
+                 member(C,[red,blue]), X=C),[blue-opposite(a),red-tnot(opposite(a))]).
 :- table doubled(lattice(plus/3)).
 doubled(1) :- opposite(a).
 doubled(1) :- opposite(a).
@@ -519,6 +535,12 @@ case(quotation) :-
 case(collected_quotation) :-
     term_string(T,"p({|fragment(X)||α|},X,Y)",[quasi_quotations(Q),subterm_positions(_)]),
     Q=[quasi_quotation(fragment(X),[945],['X'=X,'Y'=Y],R)], T==p(R,X,Y).
+:- dynamic watching/0, exception_seen/1.
+user:prolog_trace_interception(Port,Frame,_,continue) :-
+    watching, !,
+    ( Port=exception(packet(X)), prolog_frame_attribute(Frame,goal,raise_packet) ->
+        garbage_collect, assertz(exception_seen(X))
+    ; true ).
 user:prolog_trace_interception(call,Frame,_,leap) :-
     garbage_collect,prolog_frame_attribute(Frame,goal,plain(X)),var(X),
     flag(observed,_,1).
@@ -526,6 +548,26 @@ case(observed_call) :-
     flag(observed,_,0),
     setup_call_cleanup(spy(plain/1),findall(X,plain(X),[1,2]),(nospyall,nodebug)),
     flag(observed,1,0).
+raise_packet :- throw(packet(held)).
+case(observed_exception) :-
+    retractall(exception_seen(_)),
+    setup_call_cleanup(assertz(watching,Ref),
+        (trace,catch(raise_packet,packet(X),true),notrace,X==held),
+        (nodebug,erase(Ref))),
+    findall(A,exception_seen(A),[held]).
+:- dynamic edition/1.
+case(saved_view) :-
+    retractall(edition(_)),assertz(edition(a)),assertz(edition(b)),
+    setup_call_cleanup(db_snapshot(S),
+        (retractall(edition(_)),assertz(edition(c)),garbage_collect_clauses,
+         findall(X,(db_snapshot_call(S,edition(X)),garbage_collect),[a,b]),
+         db_snapshot_clause(S,edition(a),true)),
+        db_snapshot_close(S)).
+case(discarded_view) :-
+    retractall(edition(_)),assertz(edition(a)),
+    transaction((assertz(edition(b)),transaction(db_snapshot(S)),
+                 retractall(edition(_)),findall(X,db_snapshot_call(S,edition(X)),[a,b]))),
+    catch((db_snapshot_call(S,edition(_)),fail),error(existence_error(db_snapshot,S),_),true).
 :- table recurring(lattice(lesser/3)), uncertain/0.
 lesser(A,B,C) :- C is min(A,B).
 uncertain :- tnot(uncertain).
@@ -543,6 +585,31 @@ itinerary([b]) :- uncertain.
 case(selector) :-
     abolish_all_tables,findall(P,itinerary(P),[[a,b],[b]]),garbage_collect,
     answer_residual(itinerary([a,b]),tnot(uncertain)),answer_residual(itinerary([b]),uncertain).
+% A refusal must neither seal a partial series nor orphan an open
+% proof when an engine is closed before the caller reads the table.
+:- table bounded_rows/1 as max_answers(1).
+:- table bounded_shapes/1 as answer_abstract(1).
+:- table from_engine/1 as shared.
+:- table engine_premise/0.
+bounded_rows(a).
+bounded_rows(b).
+bounded_shapes(f(g(h(x)))).
+from_engine(X) :- engine_premise, X=ok.
+engine_premise :- tnot(engine_premise).
+case(count_restraint) :-
+    abolish_all_tables,
+    findall(X-D,call_delays(bounded_rows(X),D),[a-true,Y-C]),
+    var(Y),C==user:bounded_rows(Y).
+case(radial_restraint) :-
+    abolish_all_tables,set_prolog_flag(max_table_answer_size_action,bounded_rationality),
+    findall(X-D,call_delays(bounded_shapes(X),D),[f(g(V))-C]),
+    var(V),C==user:bounded_shapes(f(g(V))).
+case(table_handoff) :-
+    abolish_all_tables,
+    setup_call_cleanup(engine_create(X,from_engine(X),Engine),engine_next(Engine,ok),
+                       engine_destroy(Engine)),
+    current_table(from_engine(_),_),garbage_collect,
+    call_delays(from_engine(Y),D),Y==ok,D\==true.
 case(kept_scalars) :-
     findall(X,(between(1,25,X);X=end;dif(X,ban);X=last),List,[tail]),
     garbage_collect, numlist(1,25,Prefix), append(Prefix,[end,A,last,tail],List),

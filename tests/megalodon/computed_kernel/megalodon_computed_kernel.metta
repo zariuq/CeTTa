@@ -17,6 +17,63 @@
        (Checked (Accepted 18) (asked 5) (theorems 4) (axioms ("Subq_ref")) (admitted ())))
 !(test (checked (File "labels.sexpr"))
        (Checked (Accepted 20) (asked 8) (theorems 2) (axioms ("Subq_ref")) (admitted ())))
+; The corrected producer's all_pairs theorem applies its hypothesis to
+; a tuple. The older export of meta_tuple_ok below still has a bad binder.
+!(test (checked (File "all_pairs.sexpr"))
+       (Checked (Accepted 3) (asked 1) (theorems 1) (axioms ()) (admitted ())))
+; The Mathdata producer exports the selector and its law explicitly.
+; A type instance of the law uses both. The ordinary policy stays in force
+; unless the caller selects parameter schemes.
+(= (with-schemes $source)
+   (let* (($_poly (change-state! &mg-session:parameter-mode "polymorphic"))
+          ($result (checked $source))
+          ($_reset (change-state! &mg-session:parameter-mode none)))
+     $result))
+!(test (with-schemes (File "mathdata_choice.sexpr"))
+       (Checked (Accepted 6) (asked 1) (theorems 1) (axioms ("chooseLaw")) (admitted ())
+                (parameters (("niChoose" "416ea32884c01532bc760e9c24df68a0d213108d4ceb03f323fa882259356389" 1
+                             (MgFunctions (MgFunctions (MgTypeVariable 0) (MgProp)) (MgTypeVariable 0)))))))
+!(test (with-schemes (File "all_pairs.sexpr"))
+       (Checked (Accepted 3) (asked 1) (theorems 1) (axioms ()) (admitted ()) (parameters ())))
+!(test (checked (File "mathdata_choice.sexpr"))
+       (Checked (Refused 1 (TypeVariables 1)) (asked 0) (theorems 0) (axioms ()) (admitted ())))
+(= (changed-scheme $old $new)
+   (let* (($text (fs:read-text "mathdata_choice.sexpr")) (($before $after) (str:split $old $text))
+          ($lines (str:split "\n" (str:join "" ($before $new $after))))
+          ((cons Checked (cons $verdict $_parts)) (with-schemes (Lines $lines))))
+     $verdict))
+!(test (changed-scheme "(TPVAR 0)) 4)" "(TPVAR 1)) 4)") (Refused 1 (TypeVariables 1)))
+!(test (changed-scheme "1 (AR (AR (TPVAR 0)" "7 (AR (AR (TPVAR 0)") (Refused 1 (TypeVariables 7)))
+!(test (changed-scheme "(SET)))\n(QED)" "(PROP)))\n(QED)") (Refused 5 (NotAdmitted (ProofOf "chooseSet"))))
+; Two distinct type arguments make their order observable. A second
+; name for the same declaration adds no parameter to the report.
+(= (two-parameters $instance)
+   (let* (($type "2 (AR (TPVAR 0) (AR (TPVAR 1) (TPVAR 0))) 1)")
+          ($k (str:concat "(PARAM \"K\" \"K\" " $type))
+          ($alias (str:concat "(PARAM \"Another\" \"K\" " $type))
+          ($use (str:join "" ("(DEF \"select\" \"select\" 0 (AR (SET) (AR (PROP) (SET))) " $instance " 2)"))))
+     (with-schemes (Lines ($k $alias $use)))))
+!(test (two-parameters "(TPAP (TPAP (TMH \"K\") (SET)) (PROP))")
+       (Checked (Accepted 3) (asked 0) (theorems 0) (axioms ()) (admitted ())
+                (parameters (("K" "K" 2 (MgFunctions (MgTypeVariable 0)
+                                      (MgFunctions (MgTypeVariable 1) (MgTypeVariable 0))))))))
+!(test (case (two-parameters "(TPAP (TPAP (TMH \"K\") (PROP)) (SET))")
+         (((cons Checked (cons (Refused 3 (NotFormed $_reason)) $_parts)) true) ($_ false)))
+       true)
+!(test (let* (($lines (str:split "\n" (fs:read-text "mathdata_choice.sexpr")))
+              ((cons $first (cons $_axiom $rest)) $lines)
+              ((cons Checked (cons $verdict $_parts)) (with-schemes (Lines (cons $first $rest)))))
+         (case $verdict (((Refused 4 (NotFormed $_reason)) true) ($_ false))))
+       true)
+; Real -sexprinfo streams. Notices keep the source line count, while
+; only records count towards a checked document and only proofs prove.
+!(test (checked (File "../elab/opaque_ok.sexpr"))
+       (Checked (Accepted 24) (asked 2) (theorems 0) (axioms ()) (admitted ("T1" "T2" "T3"))))
+!(test (checked (File "../elab/tac_type_megaauto_ok.sexpr"))
+       (Checked (Accepted 136) (asked 34) (theorems 24)
+                (axioms ("In_0_2" "In_1_2" "tupleI0" "tupleI1" "tuple0_setsum" "tuple1_setsum"
+                         "tuple_2_0_eq" "tuple_2_1_eq" "lamI2" "tuple_2_setprod" "ap0_Sigma" "ap1_Sigma"
+                         "lam_ext" "lam_Pi" "ap_Pi" "beta" "Pi_cod_ext")) (admitted ())))
 ; A record that does not parse.
 !(test (checked (Lines ("(PRIM 2 \"Empty\" \"Empty\" (SET) 1)" "" "(AXIOM \"é\" )")))
        (Checked (Refused 3 (NoParse 3 12 (expected Text))) (asked 0) (theorems 0) (axioms ()) (admitted ())))
@@ -33,6 +90,39 @@
        (((Refused $line (NotAdmitted $_what)) (Refused $line kernel)) ((Refused $line (NotFormed $_why)) (Refused $line kernel))
         ((Refused $line $_why) (Refused $line reader)) ((Undecided $line $_why) (Undecided $line))
         ((NotRead $line $_what) (NotRead $line)) ($_ $verdict)))))
+!(test (said (fs:read-text "../elab/meta_tuple_ok.sexpr")) (Refused 24 kernel))
+; Mathdata.check_doc also has a type abstraction inside a term. The
+; article language has only a type scheme around a declaration. Test
+; ordinary substitution, a different argument and the syntax boundary.
+(= (identity-instance $argument)
+   (said (str:join "\n"
+     ("(THM \"id\" \"id\" \"none\" 0 (ALL (PROP) (IMP (DB 0) (DB 0))) 1)"
+      "(PROOF \"id\" (TLAM (PROP) (PLAM (DB 0) (HYP 0))))"
+      "(QED)"
+      "(THM \"instance\" \"i\" \"none\" 0 (IMP (ALL (PROP) (IMP (DB 0) (DB 0))) (ALL (PROP) (IMP (DB 0) (DB 0)))) 4)"
+      (str:join "" ("(PROOF \"instance\" (PTMAP (KNOWN \"id\") " $argument "))"))
+      "(QED)"))))
+!(test (identity-instance "(AP (LAM (PROP) (DB 0)) (ALL (PROP) (IMP (DB 0) (DB 0))))") (Accepted 6))
+!(test (identity-instance "(AP (LAM (PROP) (DB 0)) (ALL (PROP) (DB 0)))") (Refused 5 kernel))
+!(test (identity-instance "(TPAP (AP (LAM (PROP) (TPLAM (DB 0))) (ALL (PROP) (DB 0))) (PROP))")
+       (Refused 5 reader))
+!(test (identity-instance "(TPAP (AP (LAM (PROP) (DB 0)) (ALL (PROP) (DB 0))) (PROP))")
+       (NotRead 5))
+!(test (let* (($text (fs:read-text "all_pairs.sexpr"))
+              (($statement $before $after) (str:split "(DB 2)) (DB 1)" $text))
+              ($wrong (str:join "" ($statement "(DB 2)) (DB 1)" $before "(DB 1)) (DB 2)" $after))))
+         (said $wrong))
+       (Refused 2 kernel))
+!(test (said (fs:read-text "../elab/tac_f_type_megaauto_small.sexpr")) (Refused 30 reader))
+!(test (said "Line 120 Char 10: Use ??") (Refused 1 reader))
+!(test (said "WARNING: ID was not opaque, so not made transparent. (QED)") (Refused 1 reader))
+(= (with-advice $body)
+   (said (str:concat "(THM \"I\" \"L\" \"other\" 0 (ALL (PROP) (IMP (DB 0) (DB 0))) 1)\n" $body)))
+!(test (with-advice "Line 2 Char 10: Use ?t:01?") (Refused 2 reader))
+!(test (with-advice "Line 2 Char 10: Use ?t:01?\n(QED)") (Refused 3 reader))
+!(test (with-advice "Line 2 Char 10: Use ?t:xy?\n(ADMITTED)") (Refused 2 reader))
+!(test (with-advice "Line 2 Char 10: Use ?t:01?\n(PROOF \"I\" (TLAM (PROP) (PLAM (DB 0) (HYP 0))))\n(QED)")
+       (Accepted 3))
 (= (changes) (
    ("a theorem says something else than its proof shows" (Refused 17 kernel)
     "(AP (AP (TMH \"Subq\") (PRIM 2)) (PRIM 2)) 10)"

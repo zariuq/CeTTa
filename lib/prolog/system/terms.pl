@@ -1,12 +1,11 @@
 :- module(system_terms, [
     sort/4, numbervars/1, numbervars/4, var_number/2, is_most_general_term/1, functor/4,
     term_variables/3, nonground/2,
-    (?=)/2, size_abstract_term/3, variant_sha1/2, blob/2, current_blob/2, '$skip_list'/3,
+    (?=)/2, size_abstract_term/3, blob/2, current_blob/2, '$skip_list'/3,
     current_atom/1, '$open_length'/3, '$memberchk'/2
 ]).
 :- autoload(library(error)).
 :- autoload(library(lists)).
-:- autoload(library(sha)).
 
 /* memberchk/2 where something waits for a variable and can refuse an element. */
 '$memberchk'(X, Xs) :-
@@ -158,29 +157,31 @@ nonground(Term, Variable) :- \+ ground(Term), term_variables(Term, [First|_]), V
 /* Is it settled whether A and B are equal? */
 ?=(A, B) :- ( A == B -> true ; \+ unifiable(A, B, _) ).
 
-/* Cut a term off below a depth. */
-size_abstract_term(Depth, Term, Abstract) :-
-    must_be(integer, Depth), ( Depth < 0 -> domain_error(not_less_than_zero, Depth) ; true ),
-    cut(Term, Depth, _, Result), Abstract = Result.
+% Each outer argument has its own allowance of compound occurrences.
+% Within that argument earlier siblings spend from the same allowance.
+% A fresh hole represents each omitted compound. Atoms and surviving
+% variables keep their identities, even after the last unit is spent.
+size_abstract_term(Size, Term, Abstract) :-
+    must_be(integer, Size), ( Size < 0 -> domain_error(not_less_than_zero, Size) ; true ),
+    ( var(Term) -> true
+    ; compound(Term) ->
+        compound_name_arguments(Term, Name, Args),
+        abstract_arguments(Args, Size, Parts),
+        compound_name_arguments(Result, Name, Parts), Abstract = Result
+    ; Abstract = Term ).
 
-cut(Term, Depth, Below, Result) :-
-    ( \+ compound(Term) -> Result = Term
-    ; Depth < 0 -> Result = Below
-    ; D is Depth-1,
-      compound_name_arguments(Term, Name, Args), cut_all(Args, D, Parts),
-      compound_name_arguments(Result, Name, Parts) ).
-cut_all([], _, []).
-cut_all([Arg|Args], Depth, [Part|Parts]) :- cut(Arg, Depth, _, Part), cut_all(Args, Depth, Parts).
+abstract_arguments([], _, []).
+abstract_arguments([A|As], N, [B|Bs]) :-
+    abstract_part(A, N, _, B), abstract_arguments(As, N, Bs).
 
-/* Give variants the same text by numbering variables on a copy. */
-variant_sha1(Term, Hash) :- variant_text(Term, Text), sha_hash(Text, Bytes, []), hash_atom(Bytes, Hash).
-
-variant_text(Term, Text) :-
-    ( acyclic_term(Term) -> true ; type_error(acyclic_term, Term) ),
-    copy_term_nat(Term, Copy),
-    ( term_attvars(Term, []) -> true ; type_error(free_of_attvar, Term) ),
-    numbervars(Copy, 0, _, [functor_name('$variable')]),
-    format(string(Text), "~k", [Copy]).
+abstract_part(A, N, Left, B) :-
+    ( \+ compound(A) -> B=A, Left=N
+    ; N =:= 0 -> Left=0
+    ; M is N-1, compound_name_arguments(A, Name, Args),
+      abstract_parts(Args, M, Left, Parts), compound_name_arguments(B, Name, Parts) ).
+abstract_parts([], N, N, []).
+abstract_parts([A|As], N, Left, [B|Bs]) :-
+    abstract_part(A, N, M, B), abstract_parts(As, M, Left, Bs).
 
 /* What kind of constant without a syntax of its own this is, or the text of
  * an atom. */
@@ -199,8 +200,11 @@ current_handle(thread, T) :- thread_property(T, id(_)), '$task_handle'(T).
 current_handle(message_queue, Q) :- message_queue_property(Q, size(_)), '$queue_handle'(Q).
 current_handle(mutex, M) :- mutex_property(M, status(_)), '$mutex_handle'(M).
 current_handle(stream, S) :- stream_property(S, mode(_)), '$stream_handle'(S).
+current_handle(db_snapshot, S) :- '$snapshot_handles'(S).
 
 blob_type([], reserved_symbol) :- !.
+blob_type(Handle, closure) :- '$table_handle'(Handle), !.
+blob_type(Handle, db_snapshot) :- '$snapshot_handle'(Handle), !.
 blob_type(Atom, text) :- atom(Atom), !.
 blob_type(Handle, stream) :- '$stream_handle'(Handle), !.
 blob_type(Handle, message_queue) :- '$queue_handle'(Handle), !.

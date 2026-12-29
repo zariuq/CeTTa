@@ -116,7 +116,15 @@ struct TcTransfer {
     TcTerms *to;
     uint64_t source_epoch, target_epoch;
     TransferWalk values, spellings;
+    bool (*reserve)(void *, uint64_t);
+    void *context;
 };
+
+void tc_transfer_meter(TcTransfer *copy, bool (*reserve)(void *, uint64_t), void *context) {
+    if (!copy) return;
+    copy->reserve = reserve;
+    copy->context = context;
+}
 
 TcTransfer *tc_transfer_open(const TcTerms *from, TcTerms *to) {
     if (!tc_has_item_offsets(from) || !tc_has_item_offsets(to) || from == to ||
@@ -207,6 +215,15 @@ static uint32_t transfer_graph(TcTransfer *copy, uint32_t root, bool spelling) {
             width = tc_length(from, id);
             if (width) children = from->item + from->node[id].start;
         }
+        if (!frame->next && copy->reserve) {
+            uint64_t units = 1u + (uint64_t)width;
+            if (!spelling) {
+                TcKind kind = tc_kind(from, id);
+                if (kind == TC_SYMBOL || kind == TC_STRING || kind == TC_BIG_INTEGER)
+                    units += from->node[id].length / 64;
+            }
+            if (!copy->reserve(copy->context, units)) return 0;
+        }
         if (frame->next < width) {
             uint32_t child = children[frame->next++];
             if (!child && !spelling) return 0;
@@ -233,8 +250,13 @@ static uint32_t transfer_graph(TcTransfer *copy, uint32_t root, bool spelling) {
             uint32_t name = from->labels[id + 1];
             if (name >= from->labels_len) return 0;
             const char *label = name ? (const char *)(from->labels + name) : NULL;
-            result = tc_spell(copy->to, 0, label, name ? strlen(label) : 0,
-                              walk->items, (uint32_t)width);
+            size_t bytes = 0;
+            if (label && !copy->reserve) bytes = strlen(label);
+            else if (label) while (label[bytes]) {
+                ++bytes;
+                if (!(bytes % 64) && !copy->reserve(copy->context, 1)) return 0;
+            }
+            result = tc_spell(copy->to, 0, label, bytes, walk->items, (uint32_t)width);
         } else {
             const TcTerm empty = 0;
             result = transfer_value(copy, id, width ? walk->items : &empty);

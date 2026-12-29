@@ -53,9 +53,11 @@
             ("Owner" ($winner)) ("Request" ($loser))))
 
 (= (out:mail $program)
-   (let* (($ordinary (out:finished (tcalc:outcomes $program "") 192))
+   (let* (($ordinary (out:finished (tcalc:outcomes $program "oslf=reference") 192))
           ($expected ((out:delivery "East" "West") (out:delivery "West" "East")))
           ($_reference (out:equal ordinary $ordinary $expected))
+          ($_disabled (out:equal disabled (out:finished (tcalc:planned-outcomes $program "oslf=reference" 3) 192) $ordinary))
+          ($_automatic (out:equal automatic (out:finished (tcalc:outcomes $program "") 9) $ordinary))
           ($_serial (out:equal ordered (out:finished (tcalc:planned-outcomes $program "" 1) 9) $ordinary))
           ($_team (out:equal parallel (out:finished (tcalc:planned-outcomes $program "" 3) 9) $ordinary))
           ($_modes (map-atom ("observe=run" "budget=2") $p
@@ -63,6 +65,15 @@
           ($_width (case (tcalc:planned-outcomes $program "" 0)
                     (((Error $_c $_m) ok) ($_ (out:fail nonpositive-team))))))
      ok))
+
+(= (out:budget)
+   (let* (($text (fs:read-text "examples/oslf/parallel.tcalc"))
+          ($both (out:finished (tcalc:outcomes $text "oslf=reference") 192))
+          ($_low (case (tcalc:outcomes $text "budget=9")
+                   ((($_policy (explored (states $_s) (work 9) (finished false) (cycle false))) ok)
+                    ($bad (out:fail (budget 9 $bad))))))
+          ($_ok (out:equal budget (out:finished (tcalc:outcomes $text "budget=10") 9) $both)))
+     (out:equal workers (out:finished (tcalc:planned-outcomes $text "budget=10" 3) 9) $both)))
 
 (= (out:framing)
    (let* (($src "tests/oslf/Framing.module")
@@ -88,6 +99,7 @@
         (ok (out:equal formation ($tag $nr $nf) (Compiled 2 0)))
         (ok (out:declared))
         (ok (out:mail $program))
+        (ok (out:budget))
         (ok (out:framing))
         (ok (out:votes))
         ($_said (println! "Scoped deliveries, both winners, repeated votes, frame refusals and fallback passed")))

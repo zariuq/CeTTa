@@ -26,6 +26,7 @@ struct PlModule {
     Name unknown;  /* the flag of this name, or NULL: what its bases have */
     size_t limit;  /* of the space for its clauses, or 0 */
     size_t filled; /* at least so much of it is used */
+    PlModuleWatch *watch;
 };
 static const char *const classes[] = {"user",        "system", "library", "test",
                                       "development", "temporary"};
@@ -99,6 +100,29 @@ PlModule *pl_module(Pl *p, Name name) {
         pl_exhausted();
     m->next = p->modules;
     return *at = p->modules = m;
+}
+
+PlModuleWatch *pl_module_watch(Pl *p, Name name, bool create) {
+    PlModule *m = create ? pl_module(p, name) : known(p, name);
+    if (m && !m->watch && create) {
+        m->watch = pl_alloc(&p->db, sizeof(*m->watch));
+        m->watch->module = m->name ? m->name : "user";
+    }
+    return m ? m->watch : NULL;
+}
+
+/* Notifications need no storage on the publication path. A direction
+ * stamp survives compaction of the clauses, including the last one. */
+void pl_module_changed(Pl *p, Pred *pred, uint64_t generation, bool added) {
+    PlModuleWatch *watch = pl_module_watch(p, pred->module, false);
+    if (!watch)
+        return;
+    if (added)
+        pred->added_at = generation;
+    else
+        pred->removed_at = generation;
+    watch->changed = generation;
+    pl_work_notify(&watch->readers);
 }
 /* Syntax is visible through a module even when a different query
  * changes it. A reader takes a copy at the start of each sentence. */
@@ -323,11 +347,13 @@ bool pl_inherits(const Pl *p, Name module, Name from) {
     return false;
 }
 
-/* The space of a module's program: its predicates and their clauses. */
+/* A local declaration owns a slot in the module's name table even
+ * after abolish/1 clears its definition. A later definition reuses
+ * that slot. Only the live clauses contribute their bodies. */
 static size_t program_size(const Pl *p, Name module) {
     size_t bytes = 0;
     for (const Pred *pred = p->predicates.first; pred; pred = pred->later) {
-        if (pred->module != module || pred->imported || !pred->defined)
+        if (pred->module != module || pred->imported)
             continue;
         bytes += sizeof(*pred);
         for (const Link *l = pred->all.first; l; l = l->next)

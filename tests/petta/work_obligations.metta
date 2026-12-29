@@ -1,0 +1,22 @@
+; Work exposes plain values. The first open proof ends the certain prefix.
+!(import! &self work)
+(= (wrap $x) (value $x))
+!(let $h (work-new (#< $x 3)) (work-take $h 1))
+!(let $h (work-new (let $_ (#< $x 3) ok)) (work-count $h))
+!(let $h (work-new (#< $x 3)) (work-exists $h))
+!(let $h (work-new (let* (($_ (#< $x 3)) ($x 2)) ok)) (work-take $h 2))
+!(let $h (work-new (let* (($_ (#< $x 3)) ($x 4)) ok)) (work-count $h))
+; A later unconditional answer cannot pass an unresolved one.
+!(let $h (work-new (superpose (safe (#< $x 3) last))) (work-take $h 5))
+!(let $h (work-new (superpose (safe (#< $x 3) last))) (work-count $h))
+!(let $h (work-new (superpose (safe (#< $x 3) last)))
+  (let $_ (work-route $h completed)
+    (let $peek (work-exists $h) (let $first (work-take $h 1) ($peek $first (work-count $h))))))
+!(let $h (work-new (superpose (safe (#< $x 3) last))) (let $_ (work-route $h completed) (work-take $h 5)))
+!(let $h (work-new (let $_ (#< $x 3) ok)) (let $_ (work-route $h completed) (work-count $h)))
+!(let $h (work-new (let $_ (#< $x 3) ok)) (let $_ (work-route $h completed) (work-exists $h)))
+!(let $h (work:then (#< $x 3) wrap) (work-take $h 1))
+; Asking again after the failure must not repeat the committed action.
+!(let $h (work-new (let $_ (add-atom &self tick) (#< $x 3)))
+  (let $seen (work-exists $h)
+    (let $again (work-count $h) ($seen $again (collapse (match &self tick once))))))

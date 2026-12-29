@@ -16,7 +16,7 @@ parser.add_argument("cetta", type=Path)
 add_jobs(parser)
 args = parser.parse_args()
 CETTA = args.cetta.resolve()
-SUITES = """assignment character_kinds clauses closed_calls counters determinism functions grammars
+SUITES = """assignment character_kinds choice_entry clauses closed_calls counters determinism functions grammars limits
 often_called often_called_changing
 random_clauses random_functions retained_lists woken""".split()
 PROGRAMS = [("random_cleanups", "1", "80"), ("random_cleanups", "185", "225"), ("random_cleanups", "250", "270"),
@@ -40,6 +40,7 @@ def suite(name):
 def prefixes(name):
     """Check that the intended compiled decisions run, as well as ordinary search."""
     expected = {
+        "guarded_results": {"prolog: ends/2 compiled", "prolog: none/2 proved failure"},
         "guarded_prefixes": {"prolog: report_digit/2 proved failure", "prolog: choose/2 resume last clause",
                              "prolog: outer/2 resume last clause", "prolog: isolated/2 resume last clause"},
         "private_prefixes": {"prolog: stream/2 delivered private prefix",
@@ -78,6 +79,18 @@ def prefixes(name):
         decisions = {line for line in done.stderr.splitlines() if line.startswith("prolog: ")}
         if mode == "0" and decisions:
             return False, f"{name}: compiled with native calls disabled"
+        if name == "guarded_results":
+            # A single outer clause reaches two inner occurrences. The
+            # other clauses exercise completed rejection and a handoff.
+            required = {"entry: branch/2 single", "entry: branch/2 multiple",
+                        "entry: both/2 multiple", "entry: incomplete/2 declined"}
+            if mode != "eager":
+                required |= {"entry: none/2 empty", "entry: ordered/3 single"}
+            if mode == "auto":
+                required.add("prolog: ends/2 compiled")
+            missing = required - set(done.stderr.splitlines())
+            if missing:
+                return False, f"{name} {mode}: missing choices {sorted(missing)}"
         if name == "private_equations":
             excluded = {"one_more", "public", "other_branch", "not_adjacent", "touches", "inside"}
             wrong = {f"prolog: {rule}/2 private equations" for rule in excluded} & decisions
@@ -144,6 +157,7 @@ def cleanups(programs):
 jobs = [(suite, name) for name in SUITES if (ROOT / f"{name}.pl").exists()]
 assert len(jobs) == len(SUITES), "a suite is missing"
 jobs.append((prefixes, "guarded_prefixes"))
+jobs.append((prefixes, "guarded_results"))
 jobs.append((prefixes, "private_prefixes"))
 jobs.append((prefixes, "private_equations"))
 jobs.append((prefixes, "private_lengths"))

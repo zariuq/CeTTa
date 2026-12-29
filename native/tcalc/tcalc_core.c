@@ -1858,6 +1858,9 @@ typedef struct {
     NormalProduct product;
     Solver solver;
     Trie trie;             /* the nodes of every map of atoms the exploration holds */
+    uint32_t slot_view, slot_atoms, slot_map;
+    bool slot_current, slot_valid;
+    uint64_t reconsider;   /* potentially enabled readers on the current path */
     Places places;         /* the runs and indexes met                              */
     StateTable states;
     /* the store being matched; whether its atoms mention no unknown; its state's
@@ -2231,6 +2234,94 @@ static void cand_open(const Explorer *x, TcTerm term, uint32_t base, Occurrence 
     (void)cand_relation(x, c, head, length);
 }
 
+/* The key directory holds a single atom per (column, fixed value) at
+ * this view. Only the current state keeps a directory. Reject the
+ * entire index on an open head, a repeated key, an open key or multiple
+ * copies. A proposed column alone can never hide an alternative. */
+static bool ensure_slots(Explorer *x) {
+    if (x->slot_current && x->slot_view == x->view.state && x->slot_atoms == x->view.atoms)
+        return x->slot_valid;
+    trie_release(&x->trie, x->slot_map);
+    x->slot_map = 0;
+    x->slot_view = x->view.state;
+    x->slot_atoms = x->view.atoms;
+    x->slot_current = true;
+    x->slot_valid = false;
+    TrieCursor cursor;
+    const TcTerms *terms = x->terms;
+    trie_seek(&x->trie, &cursor, x->view.atoms, 0, UINT64_MAX);
+    uint64_t pair = 0;
+    uint32_t copies = 0;
+    while (trie_next(&x->trie, &cursor, &pair, &copies)) {
+        TcTerm atom = (TcTerm)pair;
+        if (!atom) continue;  /* per-run cardinality entry */
+        uint32_t width = tc_length(terms, atom);
+        if (!width) continue;
+        TcTerm head = tc_item(terms, atom, 0);
+        if (tc_kind(terms, head) != TC_SYMBOL && tc_kind(terms, head) != TC_STRING) return false;
+        for (uint32_t i = 0; i < terms->slot_columns; ++i) {
+            TcSlotKey slot = terms->slot_keys[i];
+            if (slot.head != head || slot.width != width) continue;
+            if (!slot.field || slot.field >= width || copies != 1) return false;
+            TcTerm key = tc_item(terms, atom, slot.field);
+            if (!tc_ground(terms, key) || tc_has_binding(terms, key)) return false;
+            uint64_t address = map_key(i+1u, key);
+            if (trie_get(&x->trie, x->slot_map, address)) return false;
+            (void)trie_add(&x->trie, &x->slot_map, address, atom);
+            if (x->trie.failed) return false;
+        }
+    }
+    x->slot_valid = true;
+    return true;
+}
+
+/* Both a direct lookup and a remembered failed probe depend on the
+ * current grammar, equality, selection policy and immutable store view. */
+static bool closed_path_probes(const Explorer *x) {
+    return x->how.step == TC_STEP_ONE && x->how.observe == TC_OBSERVE_RUN &&
+        x->how.schedule == RUN_SCHEDULE_CANONICAL && x->how.backend == TC_BACKEND_C &&
+        x->how.internal == TC_INTERNAL_PRESENTATION && !x->how.view && !x->how.flat &&
+        !x->how.conditions && !x->how.presentations && !x->how.regions &&
+        !x->program.judgments && !x->program.declarations && !x->program.contextual &&
+        !x->program.ports && !x->program.relations && !x->program.halts &&
+        !x->program.collections && !x->program.equations && !x->program.cancellation.outer &&
+        !x->has_store && !x->delta && !x->live_rules && !x->terms->digits &&
+        !x->view.looses && x->view.state < VIEW_ONE;
+}
+
+static uint64_t slot_address(const Explorer *x, TcTerm pattern) {
+    const TcTerms *t = x->terms;
+    if (!t->slot_keys || !t->slot_columns || !closed_path_probes(x) ||
+        x->solver.short_values || x->solver.unfixed || x->solver.open_values)
+        return 0;
+    uint32_t width = tc_length(t, pattern);
+    if (width < 2) return 0;
+    TcTerm head = tc_item(t, pattern, 0);
+    if (tc_kind(t, head) != TC_SYMBOL && tc_kind(t, head) != TC_STRING) return 0;
+    for (uint32_t i = 0; i < t->slot_columns; ++i) {
+        TcSlotKey slot = t->slot_keys[i];
+        if (slot.head != head || slot.width != width || !slot.field || slot.field >= width) continue;
+        TcTerm key = walk(t, &x->solver, tc_item(t, pattern, slot.field), 0);
+        if (!tc_ground(t, key) || tc_has_binding(t, key)) continue;
+        return map_key(i+1u, key);
+    }
+    return 0;
+}
+
+/* A positive port or a resolved store test can use a fixed key. The
+ * ordinary solver still checks the payload of every selected atom.
+ * The fresh slot in an opened count must never supply a fixed key. */
+static bool slot_probe(Explorer *x, TcTerm pattern, Occurrence bound, Candidates *c) {
+    *c = (Candidates){.bound=bound};
+    uint64_t address = slot_address(x, pattern);
+    if (!address || !ensure_slots(x)) return false;
+    c->g = trie_get(&x->trie, x->slot_map, address);
+    c->g_copies = c->g ? 1u : 0u;
+    cand_bound_shape(x, c);
+    if (x->terms->slot_probes < UINT64_MAX) x->terms->slot_probes++;
+    return true;
+}
+
 /* The atoms probe `probe` meets over the view, its terms walked at base.
  * False when memory ran out. */
 static bool cand_probe(Explorer *x, uint32_t probe, uint32_t base, Occurrence bound, Candidates *c) {
@@ -2442,7 +2533,8 @@ static bool bound_region(Explorer *x, TcCheck c, uint32_t base, TcTerm question)
     else if (ok) {
         uint64_t count = 0;
         Candidates rows;
-        cand_open(x, pattern, 0, NO_OCCURRENCE, &rows);
+        if (collect || !x->terms->slot_keys || !slot_probe(x, pattern, NO_OCCURRENCE, &rows))
+            cand_open(x, pattern, 0, NO_OCCURRENCE, &rows);
         for (Occurrence o; (o = cand_next(x, &rows)) != NO_OCCURRENCE;)
             if (!read_hit(x, pattern, slot, occurrence_atom(o), collect, 1, &count)) {
                 ok = false;
@@ -2515,7 +2607,9 @@ static bool check_holds(Explorer *x, const TcStoredRule *r, uint32_t i, uint32_t
             if (!check_atom(x, c, base, pattern, delta_atom(&x->delta_store, at), &equal)) return false;
     } else {
         Candidates atoms;
-        if (!cand_probe(x, probe, base, NO_OCCURRENCE, &atoms)) {
+        if ((!x->terms->slot_keys || !tc_ground(x->terms, pattern) ||
+             !slot_probe(x, pattern, NO_OCCURRENCE, &atoms)) &&
+            !cand_probe(x, probe, base, NO_OCCURRENCE, &atoms)) {
             x->solver.failed = true;
             return false;
         }
@@ -3588,7 +3682,8 @@ static bool plan_probe(Explorer *x, const PlanRun *run, uint32_t k) {
         return true;
     }
     Candidates atoms;
-    if (!cand_probe(x, probe, 0, bound, &atoms)) { x->solver.failed = true; return false; }
+    if ((!x->terms->slot_keys || !slot_probe(x, pattern, bound, &atoms)) &&
+        !cand_probe(x, probe, 0, bound, &atoms)) { x->solver.failed = true; return false; }
     bool one = x->how.step == TC_STEP_ONE;
     TcTerm tried = 0;   /* the atom term last tried at this probe */
     for (Occurrence o; (o = cand_next(x, &atoms)) != NO_OCCURRENCE;) {
@@ -3699,22 +3794,62 @@ static bool flat_collect(Explorer *x);
 static void resident_prepare(TcProgram *p);
 static bool resident_collect(Explorer *x,uint32_t rule,const FlatPlan *plan);
 
+/* A failed full probe stays valid until a firing changes a carrier
+ * it reads. Only a fixed closed path can reuse that negative answer.
+ * The ordinary positive agenda owns its own deltas. */
+static uint32_t reconsider_span(const Explorer *x) {
+    if (!x->terms->reconsider || x->terms->reconsider_rules != x->program.rules ||
+        x->scheduling || !closed_path_probes(x))
+        return 0;
+    return tc_reconsider_span(x->terms->reconsider_rules);
+}
+
+/* All rules with any match are still candidates. Wake the readers
+ * of the firing that led to the selected successor as well. If it has
+ * no ordinary representative, recheck every rule. */
+static void reconsider_after(Explorer *x, uint32_t next) {
+    if (reconsider_span(x)) {
+        for (size_t i = 0; i < x->members; ++i) {
+            TcMember firing = member_at(x, i);
+            if (firing.successor == next && firing.rule < x->terms->reconsider_rules) {
+                x->reconsider |= x->terms->reconsider[firing.rule];
+                return;
+            }
+        }
+    }
+    x->reconsider = UINT64_MAX;
+}
+
 /* The matches at the state (atoms) the discipline can use, each once. */
 static bool collect_members(Explorer *x) {
     forget_members(x);
     if (x->how.backend == TC_BACKEND_X86_FLAT && !x->live_rules) return flat_collect(x) && members_sort(x);
     uint32_t state_unknowns = x->view.unknowns;   /* the state's unknowns are 0 .. state_unknowns-1 */
     x->ground = x->view.looses == 0;
+    uint32_t span = x->terms->reconsider ? reconsider_span(x) : 0;
+    uint64_t keep = 0;
     for (uint32_t rule = 0; rule < x->program.rules; rule++) {
+        uint64_t block = span ? UINT64_C(1) << (rule / span) : 0;
+        if (span && !(x->reconsider & block)) {
+            uint32_t left = x->terms->reconsider_rules - rule;
+            uint32_t skip = left < span ? left : span;
+            x->terms->skipped_probes = skip > UINT64_MAX - x->terms->skipped_probes
+                ? UINT64_MAX : x->terms->skipped_probes + skip;
+            rule += skip - 1u;
+            continue;
+        }
         TcStoredRule r = rule_at(&x->program, rule);
         if (r.same != rule || r.contextual) continue;
+        size_t before = x->members;
         if (!ensure_pick(x, ((size_t)r.takes + r.reads) * (r.matches_collection ? 2 : 1) + 1) ||
             !reserve_unknowns(&x->solver, state_unknowns) || !frame(x, 0, &r)) return false;
         if (!x->scheduling && x->how.step==TC_STEP_ONE && x->how.shortcuts!=TC_SHORTCUTS_NONE && x->ground && rule<x->program.prepared_count &&
             x->program.prepared[rule].guards!=UINT32_MAX && cetta_kernel_batch) {
             if (!resident_collect(x,rule,&x->program.prepared[rule])) return false;
         } else if (!plan_run(x, rule, UINT32_MAX, 0, 0, 0)) return false;
+        if (before != x->members) keep |= block;
     }
+    x->reconsider = span ? keep : UINT64_MAX;
     return x->scheduling || members_sort(x);
 }
 
@@ -4160,15 +4295,7 @@ static bool closed_changes(const Explorer *x) {
             r.takes > UINT32_MAX - r.reads || r.makes > INT32_MAX) return false;
         /* A fresh variable in a product would make the next state open.
          * All product variables must come from the selected operands. */
-        bool *bound = calloc(r.locals ? r.locals : 1, sizeof(*bound));
-        if (!bound) return false;
-        bool closed = true;
-        for (uint32_t i = 0; closed && i < r.takes + r.reads; ++i)
-            closed = locals_in(x->terms, pattern_at(&x->program, &r, i), bound, r.locals, true);
-        for (uint32_t i = 0; closed && i < r.makes; ++i)
-            closed = locals_in(x->terms, make_at(&x->program, &r, i), bound, r.locals, false);
-        free(bound);
-        if (!closed) return false;
+        if (!tc_products_from_inputs(x->terms, &x->program, &r)) return false;
     }
     return true;
 }
@@ -4790,6 +4917,7 @@ static bool delta_enter(Explorer *x, uint32_t lo, uint32_t size, TcTerm seed);
  * been in (an infinite run: cyclic; under canonical, a state it has been in),
  * at an ambiguous state of unique, or when the budget is spent. */
 static bool run_path(Explorer *x, TcOutcomes *o, uint32_t q, bool *finished) {
+    x->reconsider = UINT64_MAX;
     RunVisits visits = {.period = 1};
     Successors next = {0};
     uint64_t turn = 0;
@@ -4852,6 +4980,7 @@ static bool run_path(Explorer *x, TcOutcomes *o, uint32_t q, bool *finished) {
         if (!(ok = list_table_state(o, x, q, false, 0))) break;
         int stop = state_halted(x, q);
         if (stop) { ok = stop > 0; *finished = ok; break; }   /* a halt atom: the run ends here */
+        if (x->terms->reconsider) reconsider_after(x, q);
         if (!(ok = expand(x, q, &next, &plans)) || next.budget_out || x->solver.incomplete) break;
     }
     run_visits_free(&visits);

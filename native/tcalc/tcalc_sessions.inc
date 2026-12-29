@@ -39,6 +39,7 @@ struct TcJudgmentSession {
     JudgmentEntry entry;
     JudgmentReadView retained;
     bool checks, proofs, written;    /* the marks that the declarations left */
+    bool show_selected;
     Form binder;
     TcOutside outside, command;   /* in a command, as in a program, no assumption is a sequent */
     SessionTable *tables;
@@ -478,7 +479,7 @@ static int session_search(TcJudgmentSession *session, JudgmentQuery query, const
             .formation = judgment_formation_checks(sites),
             .authority = host ? &authority : NULL, .providers = tc_set_providers, .nproviders = tc_set_nproviders,
             .version = host && host->revision ? judgment_read_version : NULL, .version_data = (void *)host};
-        TcInputViews views = judgment_views(sites);
+        TcInputViews views = judgment_views(sites, query.in_order);
         views.own_names = query.own_names;
         views.only_answers = query.only_answers && !judgment_checked_whole(program, terms, &query);
         tc_admission_status admitted = tc_prepare_admission_with_views(entry->frame, sites->rules, sites->count,
@@ -550,12 +551,22 @@ static bool session_lost(FILE *out) { return (fflush(out) || ferror(out)) && tc_
  * an error would say that nothing has changed. */
 static void session_told(FILE *out) { if (session_lost(out)) tc_out_of_memory(); }
 
+bool tc_session_show_selected(TcJudgmentSession *session, bool enabled) {
+    if (!session || session->host) return false;
+    session->show_selected = enabled;
+    return true;
+}
+
 static bool session_print_answer(TcJudgmentSession *session, JudgmentQuery query, const SessionAnswer *answer,
                                  uint64_t used, FILE *out) {
     TcJudgments *program = &session->view;
     TcTerms *terms = tc_program_terms(session->store);
     if (session_publishes(answer))
         judgment_print_published(program, terms, &answer->report, &answer->scopes, query.input_names, out);
+    /* A client can request a receipt for the chosen answer without
+     * retaining or enumerating alternatives during discovery. */
+    if (session->show_selected && query.expected && !judgment_interface(program, query.mode)->command)
+        query.derive = true;
     return judgment_print_result(program, terms, query, &answer->selected, session->sites.rules, answer->stale, used,
                                  out);
 }
@@ -1244,7 +1255,8 @@ static TcVerdict session_verdict(tr_verdict status) {
 
 /* Whether the last sequent is derived, from the atoms of the store, or at all
  * values of its names, which no store can tell. */
-static TcVerdict session_check(TcJudgmentSession *session, SessionDerivation *derivation, bool every_instance) {
+static TcVerdict session_check(TcJudgmentSession *session, SessionDerivation *derivation, bool every_instance,
+                               tc_call_evidence *checked) {
     TcJudgments *program = &session->view;
     TcTerms *terms = tc_program_terms(session->store);
     size_t nrules = session->sites.count;
@@ -1267,9 +1279,11 @@ static TcVerdict session_check(TcJudgmentSession *session, SessionDerivation *de
     program->every_instance = every_instance;
     uint64_t budget = session->how.budget;
     if (!every_instance) judgment_cite_first(&session->entry, derivation->nodes, derivation->count);
+    JudgmentReading report = {.checked = checked};
     return session_verdict(judgment_replay_typed(program, terms, &session->formation, &session->how, 0,
         every_instance ? session->nothing : session->entry.frame, &session->sites, derivation->nodes,
-        program->contexts, derivation->contexts, NULL, derivation->count, scope->entries, scope->count, &budget, NULL));
+        program->contexts, derivation->contexts, NULL, derivation->count, scope->entries, scope->count, &budget,
+        checked ? &report : NULL));
 }
 
 /* The last sequent of a derivation becomes a line. */
@@ -1281,7 +1295,7 @@ static bool session_lemma(TcJudgmentSession *session, Reader *r, const Form *lab
     const tc_call_evidence *root = ok ? &derivation.nodes[derivation.count - 1] : NULL;
     if (ok && root->judgment >= session->view.nmodes)
         ok = fail(r, form->line, form->column, "a lemma ends with a declared judgment");
-    if (ok) *verdict = session_check(session, &derivation, true);
+    if (ok) *verdict = session_check(session, &derivation, true, NULL);
     ok = ok && session_reaches(session, r, form, *verdict == TC_INCOMPLETE);
     if (ok && *verdict == TC_CHECKED) {
         const tc_context *scope = derivation.contexts[derivation.count - 1];
@@ -1306,8 +1320,8 @@ static bool session_lemma(TcJudgmentSession *session, Reader *r, const Form *lab
 
 /* Whether a derivation ends with exactly this judgment, without names and
  * hypotheses. */
-static bool session_prove(TcJudgmentSession *session, Reader *r, const JudgmentConclusion *claim, const Form *form,
-                          TcVerdict *verdict) {
+static bool session_checked_report(TcJudgmentSession *session, Reader *r, const JudgmentConclusion *claim,
+                                   const Form *form, TcVerdict *verdict, FILE *out) {
     SessionDerivation derivation = {0};
     bool ok = session_derivation(session, r, form, &derivation);
     if (ok) {
@@ -1316,11 +1330,45 @@ static bool session_prove(TcJudgmentSession *session, Reader *r, const JudgmentC
         tr_verdict same = root->judgment == claim->mode && !derivation.contexts[derivation.count - 1]->count ?
                           judgment_agree(&session->view, root->output, claim->output, &budget) : TR_REFUSED;
         if (same == TR_ADMITTED) same = judgment_agree(&session->view, root->input, claim->input, &budget);
-        *verdict = same == TR_ADMITTED ? session_check(session, &derivation, false) : session_verdict(same);
+        tc_call_evidence *checked = NULL;
+        if (out && same == TR_ADMITTED) {
+            checked = tc_memory(NULL, derivation.count, sizeof(*checked));
+            if (!checked) {
+                session_free_derivation(session, &derivation);
+                return no_memory(r);
+            }
+            memcpy(checked, derivation.nodes, derivation.count * sizeof(*checked));
+            for (size_t i = 0; i < derivation.count; ++i) {
+                checked[i].absences = NULL;
+                checked[i].nabsences = 0;
+            }
+        }
+        *verdict = same == TR_ADMITTED ? session_check(session, &derivation, false, checked) : session_verdict(same);
         ok = session_reaches(session, r, form, *verdict == TC_INCOMPLETE);
+        if (ok && out && *verdict == TC_CHECKED) {
+            /* Render the checked slice itself. A different valid proof
+             * of the same requested answer needs no search for a proof
+             * that happens to select the same rules. */
+            size_t ordinal = derivation.count;
+            JudgmentSelection view = {.view = {.verdict = TR_ADMITTED, .evidence = checked,
+                                                .nevidence = ordinal, .answers = &ordinal, .nanswers = 1,
+                                                .rules = session->sites.rules, .nrules = session->sites.count}};
+            JudgmentQuery query = {.mode = claim->mode, .input = claim->input, .expected = claim->output,
+                                   .derive = true};
+            ok = judgment_print_result(&session->view, r->terms, query, &view, session->sites.rules, false, 0, out);
+        }
+        if (checked) {
+            for (size_t i = 0; i < derivation.count; ++i) free(checked[i].absences);
+            free(checked);
+        }
     }
     session_free_derivation(session, &derivation);
     return ok;
+}
+
+static bool session_prove(TcJudgmentSession *session, Reader *r, const JudgmentConclusion *claim, const Form *form,
+                          TcVerdict *verdict) {
+    return session_checked_report(session, r, claim, form, verdict, NULL);
 }
 
 /* ---- Values as entries ----------------------------------------------------- */
@@ -1607,8 +1655,11 @@ static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name,
     /* This attempt may borrow less search work than the session grants.
      * Keep formation, the stored permissions and later questions unchanged. */
     TcInterpretation how = session->how;
+    bool in_order = false;
     if (limit) {
-        const Form *amount = form_head(r, limit, "budget") && limit->count == 2 ? item_of(r, limit, 1) : NULL;
+        in_order = wanted != TC_ASK_REFUSED && limit->count == 3 && is_word(r, item_of(r, limit, 2), "in-order");
+        const Form *amount = form_head(r, limit, "budget") && (limit->count == 2 || in_order)
+                               ? item_of(r, limit, 1) : NULL;
         if (!amount || amount->kind != F_INTEGER || amount->value < 0)
             return fail(r, limit->line, limit->column, "expected (budget N) with a nonnegative integer");
         uint64_t cap = (uint64_t)amount->value;
@@ -1652,7 +1703,8 @@ static bool session_ask(TcJudgmentSession *session, Reader *r, const Form *name,
     program->check_formation |= checks;
     program->proofs |= claim->mode == program->nmodes;
     JudgmentQuery query = {.mode = claim->mode, .input = claim->input, .expected = claim->output,
-                           .context = asked.context, .ncontext = asked.ncontext, .open = asked.parameter, .only_answers = true};
+                           .context = asked.context, .ncontext = asked.ncontext, .open = asked.parameter,
+                           .only_answers = true, .in_order = in_order};
     query.own_names = judgment_own_names(program, tc_program_terms(session->store), &query);
     if (wanted == TC_ASK_REFUSED) query.refused = &refused;
     uint64_t remaining = how.budget;
@@ -1787,16 +1839,21 @@ bool tc_session_lemma(TcJudgmentSession *session, TcText label, TcText derivatio
     return session_read(session, &r, ok);
 }
 
-bool tc_session_prove(TcJudgmentSession *session, TcText judgment, TcText derivation, TcVerdict *verdict,
-                      TcSyntaxError *error) {
+bool tc_session_prove_report(TcJudgmentSession *session, TcText judgment, TcText derivation, TcVerdict *verdict,
+                             FILE *out, TcSyntaxError *error) {
     Reader r;
     uint32_t forms[2];
     session_reader(session, &r, error);
     JudgmentLemma claim = {0};
     bool ok = session_form(&r, judgment, &forms[0]) && session_form(&r, derivation, &forms[1]) &&
               session_statement(session, &r, NULL, form_at(&r, forms[0]), false, &claim) &&
-              session_prove(session, &r, &claim.conclusion, form_at(&r, forms[1]), verdict);
+              session_checked_report(session, &r, &claim.conclusion, form_at(&r, forms[1]), verdict, out);
     return session_read(session, &r, ok);
+}
+
+bool tc_session_prove(TcJudgmentSession *session, TcText judgment, TcText derivation, TcVerdict *verdict,
+                      TcSyntaxError *error) {
+    return tc_session_prove_report(session, judgment, derivation, verdict, NULL, error);
 }
 
 /* A label as it is written. */

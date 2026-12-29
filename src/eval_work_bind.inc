@@ -59,15 +59,8 @@ static CettaOwnedExecutionStep work_query_next(void *context,
         next = CETTA_OWNED_EXECUTION_COMPLETE;
     } else if (step == CETTA_QUERY_PAUSED) {
         next = CETTA_OWNED_EXECUTION_PAUSED;
-    } else if (step == CETTA_QUERY_ANSWER && result.results.len == 1u &&
-               (result.petta_raised_error ||
-                (packet.bindings && bindings_restore_captured_value(
-                    packet.bindings, &q->environment)))) {
-        Atom *value = result.results.items[0];
-        returned->environment = &q->environment;
-        returned->outcome = result.petta_raised_error ? cetta_call_raised(value)
-            : packet.delayed ? cetta_call_suspended(value, packet.delayed)
-                             : cetta_call_completed_value(value);
+    } else if (step == CETTA_QUERY_ANSWER &&
+               eval_query_lend_answer(&packet, &result, &q->environment, returned)) {
         next = CETTA_OWNED_EXECUTION_RETURN;
     } else {
         cetta_eval_completion_record(completion, CETTA_EVAL_INCOMPLETE_HOST_FAILURE);
@@ -176,7 +169,7 @@ static void work_flow_advance(EvalWork *work, Arena *a, uint64_t limit,
         }
         if (step == CETTA_OWNED_EXECUTION_HANDOFF) {
             input = cetta_owned_bind_pending(&flow->bind);
-            if (input && !input->outcome.delayed) {
+            if (input && !eval_work_requires_support(input)) {
                 work->pauses++;
                 break;
             }
@@ -187,12 +180,14 @@ static void work_flow_advance(EvalWork *work, Arena *a, uint64_t limit,
             work->pauses++;
             break;
         }
-        if (step != CETTA_OWNED_EXECUTION_RETURN || answer->outcome.delayed) {
+        if (step != CETTA_OWNED_EXECUTION_RETURN || eval_work_requires_support(answer)) {
             work->failure_completion = flow->execution.completion;
+            if (work->failure_completion == CETTA_EVAL_COMPLETE) {
+                eval_work_pending_obligations(work);
+                break;
+            }
             work->state = EVAL_WORK_FAILED;
-            work->failure = atom_symbol(&work->storage,
-                work->failure_completion == CETTA_EVAL_COMPLETE
-                ? "WorkPendingObligations" : eval_completion_reason(work->failure_completion));
+            work->failure = atom_symbol(&work->storage, eval_completion_reason(work->failure_completion));
             break;
         }
         Atom *value = answer->outcome.term;

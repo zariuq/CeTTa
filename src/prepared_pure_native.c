@@ -681,8 +681,8 @@ static bool check_types(const Types *t, char *why, size_t why_size) {
     for (size_t e = 0u; e < v->equation_len; e++) {
         const PpnEquation *eq = &v->equations[e];
         if (eq->guarded &&
-            (operand_type(t, (uint32_t)e, eq->guard_a) == PPN_TYPE_UNKNOWN ||
-             operand_type(t, (uint32_t)e, eq->guard_b) == PPN_TYPE_UNKNOWN)) {
+            (operand_type(t, (uint32_t)e, eq->guard.a) == PPN_TYPE_UNKNOWN ||
+             operand_type(t, (uint32_t)e, eq->guard.b) == PPN_TYPE_UNKNOWN)) {
             snprintf(why, why_size, "equation %zu: a guard over an untyped local", e);
             return false;
         }
@@ -966,6 +966,18 @@ static const TcIsaStmt *same_term(Gen *g) {
     return seq(b, cmp(b, TISA_CMP_EQ, R3, R1, R2), when(b, R3, NULL, both));
 }
 
+static const TcIsaStmt *compare_integers(Builder *b, PpnComparison test) {
+    TcIsaCmpCond cond;
+    switch (test.order) {
+    case PPN_ORDER_EQ: cond = TISA_CMP_EQ; break;
+    case PPN_ORDER_NE: cond = TISA_CMP_NE; break;
+    case PPN_ORDER_LT: cond = TISA_CMP_SLT; break;
+    case PPN_ORDER_LE: cond = TISA_CMP_SLE; break;
+    default: b->failed = true; return NULL;
+    }
+    return cmp(b, cond, R3, test.swap ? R2 : R1, test.swap ? R1 : R2);
+}
+
 /* R3 := a op b as a word (comparisons give 0/1) or Bool (as_bool);
  * arithmetic that leaves the words declines.  Uses R1, R2, R_PC. */
 static const TcIsaStmt *binary(Gen *g, uint8_t op, PpnOperand a, PpnOperand b2,
@@ -1038,17 +1050,7 @@ static const TcIsaStmt *binary(Gen *g, uint8_t op, PpnOperand a, PpnOperand b2,
     default:
         break;
     }
-    TcIsaCmpCond cond = TISA_CMP_EQ;
-    bool swap = false;
-    switch (op) {
-    case PPN_EQ: cond = TISA_CMP_EQ; break;
-    case PPN_LT: cond = TISA_CMP_SLT; break;
-    case PPN_LE: cond = TISA_CMP_SLE; break;
-    case PPN_GT: cond = TISA_CMP_SLT; swap = true; break;
-    case PPN_GE: cond = TISA_CMP_SLE; swap = true; break;
-    default: g->b->failed = true; return NULL;
-    }
-    s = seq(b, s, cmp(b, cond, R3, swap ? R2 : R1, swap ? R1 : R2));
+    s = seq(b, s, compare_integers(b, ppn_comparison(op, true)));
     if (!as_bool)
         s = seq(b, s, word_of_bool(b, R3, R3, R1, R2));
     return s;
@@ -1458,23 +1460,13 @@ static const TcIsaStmt *block(Gen *g, uint32_t c) {
 /* ---- entries ------------------------------------------------------------- */
 
 /* Equation eq's guard over its bound locals (R4: the frame): R3 := whether
- * a op b is guard_truth.  A local that is not an integer declines. */
+ * a op b has the requested polarity. A non-integer local declines. */
 static const TcIsaStmt *guard(Gen *g, const PpnEquation *eq) {
     Builder *b = g->b;
-    bool swap = false;
-    TcIsaCmpCond cond = TISA_CMP_EQ;
-    bool truth = eq->guard_truth;
-    switch (eq->guard_op) {
-    case PPN_EQ: cond = truth ? TISA_CMP_EQ : TISA_CMP_NE; break;
-    case PPN_LT: cond = truth ? TISA_CMP_SLT : TISA_CMP_SLE; swap = !truth; break;
-    case PPN_LE: cond = truth ? TISA_CMP_SLE : TISA_CMP_SLT; swap = !truth; break;
-    case PPN_GT: cond = truth ? TISA_CMP_SLT : TISA_CMP_SLE; swap = truth; break;
-    case PPN_GE: cond = truth ? TISA_CMP_SLE : TISA_CMP_SLT; swap = truth; break;
-    default: b->failed = true; return NULL;
-    }
-    return seq(b, value(g, R1, eq->guard_a, PPN_TYPE_INT, R_PC),
-           seq(b, value(g, R2, eq->guard_b, PPN_TYPE_INT, R_PC),
-               cmp(b, cond, R3, swap ? R2 : R1, swap ? R1 : R2)));
+    const PpnGuard *test = &eq->guard;
+    return seq(b, value(g, R1, test->a, PPN_TYPE_INT, R_PC),
+           seq(b, value(g, R2, test->b, PPN_TYPE_INT, R_PC),
+               compare_integers(b, ppn_comparison(test->op, test->truth))));
 }
 
 /* What an equation's patterns ask of argument i: anything, an atom, or an
@@ -2191,8 +2183,7 @@ static bool transports_expressions(const PpnView *v) {
     }
     for (size_t e = 0u; e < v->equation_len; e++) {
         const PpnEquation *eq = &v->equations[e];
-        if (eq->guarded && (eq->guard_op < PPN_EQ || eq->guard_op > PPN_GE ||
-                            eq->guard_op == PPN_SAME || eq->guard_op == PPN_SAME_TYPED))
+        if (eq->guarded && !ppn_comparison(eq->guard.op, eq->guard.truth).order)
             return false;
     }
     for (size_t i = 0u; i < v->match_op_len; i++) {

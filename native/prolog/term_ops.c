@@ -209,6 +209,8 @@ static bool unary_test(Pl *p, Name name, Atom *x) {
     Tag tag = pl_constructor_category(p->run.scan, v);
     if (!strcmp(name, "string"))
         return tag == PL_TEXT_STRING;
+    if (!strcmp(name, "rational"))
+        return tag == INTEGER || pl_exact_leaf(tag);
     return pl_type_test(name, tag, tag == PL_NULLARY) > 0 &&
            !(pl_is_dict(p, v) && !strcmp(name, "callable"));
 }
@@ -235,6 +237,10 @@ static bool comparison(Pl *p, Atom *a, Atom *b, bool subsumes) {
     if (status == CETTA_TERM_MATCH_MISMATCH)
         return false;
     pl_exhausted();
+}
+
+bool pl_subsumes(Pl *p, Atom *pattern, Atom *subject) {
+    return comparison(p, pattern, subject, true);
 }
 
 /* Record age in logical first-occurrence order. A copy opens all
@@ -1348,7 +1354,7 @@ bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
         return meet(p, y, atom_int(&s->terms, hash));
     }
     if (!strcmp(name, "subsumes_term"))
-        return comparison(p, x, y, true);
+        return pl_subsumes(p, x, y);
     if (!strcmp(name, "same_term")) {
         Atom *a = pl_scan_resolve(p, x), *b = pl_scan_resolve(p, y);
         return a == b || (cetta_term_is_nil(a, s->constructors) && cetta_term_is_nil(b, s->constructors)) ||

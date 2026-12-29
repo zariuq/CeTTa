@@ -266,6 +266,7 @@ static void reset_graph(LeanKernel *k, LeanTerm parameters) {
     }
     k->graph.size = k->graph.input_count = 0;
     k->graph.support_only = false;
+    k->graph.place_admitted = false;
     k->graph.reads.count = k->graph.reads.used = 0;
     k->graph.formation = k->graph.witness = 0;
     if (k->graph.history) {
@@ -288,6 +289,8 @@ static void reset_graph(LeanKernel *k, LeanTerm parameters) {
     k->hidden = false;
     clear(&k->graph.head);
     clear(&k->graph.reusable);
+    clear(&k->graph.unshifted);
+    clear(&k->graph.place_closed);
 }
 
 void lean_reset_graph(LeanKernel *k, LeanTerm parameters) {
@@ -328,7 +331,8 @@ static bool admissible_prefix(const LeanKernel *k, const LeanGraph *g, LeanTerm 
         h->declarations && h->declarations <= k->count && h->checked &&
         h->checked <= k->checked &&
         same_member(h, &k->decls[h->declarations-1]) &&
-        (g->witness || h->member_kind == LD_AXIOM) && g->formation && g->size <= HISTORY_LIMIT &&
+        (((g->witness || h->member_kind == LD_AXIOM) && g->formation) ||
+         (k->verdict_only && g->place_admitted)) && g->size <= HISTORY_LIMIT &&
         g->input_count <= HISTORY_LIMIT && !g->replay;
 }
 
@@ -415,6 +419,7 @@ void lean_start_value(LeanKernel *k, const LeanDecl *next) {
     else {
         lean_end_evaluation(k);
         g->formation = g->witness = 0;
+        g->place_admitted = false;
         clear_triple(&g->blocked);
         clear_triple(&g->unfinished);
         if (g->weak_dirty) { clear(&g->weak); g->weak_dirty = false; }
@@ -434,6 +439,7 @@ void lean_start_value(LeanKernel *k, const LeanDecl *next) {
         h->parameters = next->params;
         h->collection = k->terms->collections;
         h->before = g->size;
+        h->work_before = k->work;
     }
 }
 
@@ -464,6 +470,8 @@ void lean_graph_free(LeanGraph *g) {
     free(g->weak.slots);
     free(g->head.slots);
     free(g->reusable.slots);
+    free(g->unshifted.slots);
+    free(g->place_closed.slots);
     free(g->reads.masks);
     free(g->reads.indices);
     *g = (LeanGraph){0};
@@ -503,6 +511,7 @@ void lean_reset_wave_scratch(LeanKernel *k, bool clear_decl) {
 void lean_release_scratch(LeanKernel *k) {
     if (k->decl_cache) clear_decl_cache(k);
     lean_end_evaluation(k);
+    lean_place_free(k);
     TcTermMemo *tables[] = {&k->levels, &k->instances, &k->valid, &k->head_cache, &k->positions,
                             &k->extents};
     for (size_t i = 0; i < sizeof tables / sizeof *tables; ++i) {
@@ -527,6 +536,87 @@ void lean_destroy(LeanKernel *k) {
     if (k->terms && !k->borrowed_terms) tc_terms_free(k->terms);
 }
 
+static uint64_t compute_prop_args(LeanKernel *k, LeanTerm type) {
+    if (!type) return 0;
+    uint64_t mask = 0;
+    LeanTerm doms[64];
+    LeanTerm ty = type;
+    for (uint32_t i = 0; i < 64 && tag(k, ty) == L_PI; ++i) {
+        LeanTerm dom = domain(k, ty);
+        doms[i] = dom;
+        uint32_t inner = 0;
+        for (unsigned hops = 0; hops < 8; ++hops) {
+            while (tag(k, dom) == L_PI) {
+                dom = body_of(k, dom);
+                ++inner;
+            }
+            uint32_t ac = 0;
+            LeanTerm h = lean_spine(k, dom, &ac);
+            LeanTag op = tag(k, h);
+            if (op == L_CONST) {
+                const LeanDecl *dd = lean_find(k, first(k, h));
+                if (!dd) break;
+                if (dd->kind == LD_FAMILY && dd->level == k->zero &&
+                    ac == dd->num_params + dd->indices) {
+                    mask |= UINT64_C(1) << i;
+                    break;
+                }
+                /* Any declaration whose declared type is Π^{ac} -> Prop yields
+                 * a Prop at every well-typed instantiation (Sort 0 is invariant
+                 * under universe and term substitution, and imax(u, 0) = 0). */
+                {
+                    LeanTerm pty = dd->type;
+                    bool ok = true;
+                    for (uint32_t j = 0; j < ac; ++j) {
+                        if (tag(k, pty) != L_PI) { ok = false; break; }
+                        pty = body_of(k, pty);
+                    }
+                    if (ok && tag(k, pty) == L_SORT && first(k, pty) == k->zero) {
+                        mask |= UINT64_C(1) << i;
+                        break;
+                    }
+                }
+                /* Unwrap pure identity wrappers (e.g. autoParam, optParam, outParam):
+                 * a definition whose body is λ x_0 ... x_{m-1}. x_k returning argument k. */
+                if (dd->kind == LD_DEF && dd->value && ac > 0) {
+                    LeanTerm b = dd->value;
+                    uint32_t lams = 0;
+                    while (lams < ac && tag(k, b) == L_LAM) {
+                        b = body_of(k, b);
+                        ++lams;
+                    }
+                    if (lams == ac && tag(k, b) == L_VAR) {
+                        uint32_t ix = index_of(k, first(k, b));
+                        if (ix < lams) {
+                            /* Argument position from right (0 = outermost arg, lams-1 = first). */
+                            LeanTerm cur = dom;
+                            for (uint32_t step = 0; step < ix; ++step) cur = first(k, cur);
+                            dom = second(k, cur);
+                            continue;
+                        }
+                    }
+                }
+                break;
+            } else if (op == L_VAR) {
+                uint32_t ix = index_of(k, first(k, h));
+                if (ix >= inner && ix - inner < i) {
+                    LeanTerm pty = doms[i - 1u - (ix - inner)];
+                    bool ok = true;
+                    for (uint32_t j = 0; j < ac; ++j) {
+                        if (tag(k, pty) != L_PI) { ok = false; break; }
+                        pty = body_of(k, pty);
+                    }
+                    if (ok && tag(k, pty) == L_SORT && first(k, pty) == k->zero)
+                        mask |= UINT64_C(1) << i;
+                }
+                break;
+            } else break;
+        }
+        ty = body_of(k, ty);
+    }
+    return mask;
+}
+
 bool lean_install(LeanKernel *k, const LeanDecl *decl) {
     if (!decl->name || lean_find(k, decl->name)) return lean_fail(k, LEAN_REFUSE, "duplicate declaration");
     lean_end_evaluation(k);
@@ -535,6 +625,7 @@ bool lean_install(LeanKernel *k, const LeanDecl *decl) {
     LeanDecl copy = *decl;
     copy.stored = NULL;
     copy.hidden = k->hidden || copy.kind == LD_AXIOM || copy.kind == LD_OPAQUE;
+    copy.prop_args = compute_prop_args(k, copy.type);
     if (copy.rule_count) {
         size_t bytes = copy.rule_count * sizeof(*copy.rules);
         copy.rules = malloc(bytes);

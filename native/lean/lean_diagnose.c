@@ -114,6 +114,40 @@ static bool non_eta_data_ctor(LeanKernel *k, const LeanDecl *d, uint32_t n) {
     return lean_data_family(k, family) && !(family->features & LEAN_ETA);
 }
 
+/* An arrested neutral elimination spine (free local parameter, rigid
+ * opaque/axiom constant, projection of an arrested receiver, or a
+ * saturated/over-applied eliminator of a non-singleton, non-eta family
+ * whose major premise is arrested) cannot reduce to a non-eta data
+ * constructor or numeral. Uses only recorded WHNF memos. */
+static bool arrested_neutral(LeanKernel *k, LeanTerm g, LeanTerm t, unsigned depth) {
+    if (!t || depth > 32 || !lean_tick(k)) return false;
+    LeanTerm wh = exposed(k, g, t);
+    if (wh && wh != t) t = wh;
+    uint32_t argc = 0;
+    LeanTerm head = lean_spine(k, t, &argc);
+    LeanTag op = tag(k, head);
+    if (op == L_VAR) return variable(k, g, head);
+    if (op == L_PROJ) return arrested_neutral(k, g, third(k, head), depth + 1);
+    if (op != L_CONST) return false;
+    const LeanDecl *d = lean_find(k, first(k, head));
+    if (!d) return false;
+    if (rigid_constant(k, d)) return true;
+    uint32_t arity = 0;
+    if (d->kind == LD_REC && !d->singleton) {
+        const LeanDecl *fam = lean_find(k, d->family);
+        if (!fam || !(fam->features & LEAN_ETA))
+            arity = d->num_params + d->motives + d->minors + d->indices + 1u;
+    } else if (d->kind == LD_QUOT && (d->ordinal == 2 || d->ordinal == 3)) {
+        arity = d->ordinal == 2 ? 6u : 5u;
+    }
+    if (arity && argc >= arity) {
+        LeanTerm sat = t;
+        for (uint32_t drop = argc - arity; drop; --drop) sat = first(k, sat);
+        return arrested_neutral(k, g, second(k, sat), depth + 1);
+    }
+    return false;
+}
+
 /* A nonzero entry means the scheduler actually compared these operands
  * in this context. Never start a new conversion to decide a refusal.
  * Terms share their parts, so follow each entry once: leave a pair of
@@ -247,6 +281,9 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
             if (why) return why;
         }
     }
+    if (d && d == e && d->kind == LD_FAMILY &&
+        !lean_levels_eq(k, second(k, f), second(k, h)))
+        return conflict(k, rest, "conversion: inductive family at different universes");
     if (d && e && d != e) {
         if (d->kind == LD_CTOR && e->kind == LD_CTOR && d->family == e->family &&
             lean_data_family(k, lean_find(k, d->family)))
@@ -256,10 +293,16 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
         if (d->kind == LD_AXIOM && e->kind == LD_AXIOM)
             return conflict(k, rest, "conversion: different axiom constants");
     }
-    if (tag(k, f) == L_PROJ && tag(k, h) == L_PROJ && third(k, f) != third(k, h))
-        return conflict(k, rest, "conversion: projections have different neutral receivers");
-    if ((l == L_PI && (r == L_SORT || variable(k, g, b) || (e && e->kind == LD_FAMILY) || rigid_constant(k, e))) ||
-        (r == L_PI && (l == L_SORT || variable(k, g, a) || (d && d->kind == LD_FAMILY) || rigid_constant(k, d))))
+    if (tag(k, f) == L_PROJ && tag(k, h) == L_PROJ &&
+        (third(k, f) != third(k, h) ||
+         (first(k, f) == first(k, h) && second(k, f) != second(k, h) && variable(k, g, third(k, f)))))
+        return conflict(k, rest, third(k, f) != third(k, h)
+            ? "conversion: projections have different neutral receivers"
+            : "conversion: projections select different fields of neutral receiver");
+    if ((l == L_PI && (r == L_SORT || variable(k, g, b) || local_type_family(k, g, h, n) ||
+                       (e && e->kind == LD_FAMILY) || rigid_constant(k, e))) ||
+        (r == L_PI && (l == L_SORT || variable(k, g, a) || local_type_family(k, g, f, m) ||
+                       (d && d->kind == LD_FAMILY) || rigid_constant(k, d))))
         return conflict(k, rest, "conversion: function type required on both sides");
     if ((rigid_constant(k, d) && ((r == L_NAT && lean_naturals_installed(k)) || non_eta_data_ctor(k, e, n))) ||
         (rigid_constant(k, e) && ((l == L_NAT && lean_naturals_installed(k)) || non_eta_data_ctor(k, d, m))))
@@ -270,6 +313,11 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     if ((variable(k, g, a) && e && e->kind == LD_CTOR) ||
         (variable(k, g, b) && d && d->kind == LD_CTOR))
         return conflict(k, rest, "conversion: local variable does not reduce to constructor");
+    if ((((r == L_NAT && lean_naturals_installed(k)) || non_eta_data_ctor(k, e, n)) &&
+         arrested_neutral(k, g, a, 0)) ||
+        (((l == L_NAT && lean_naturals_installed(k)) || non_eta_data_ctor(k, d, m)) &&
+         arrested_neutral(k, g, b, 0)))
+        return conflict(k, rest, "conversion: neutral elimination does not reduce to constructor");
     if ((l == L_LAM && variable(k, g, b)) || (r == L_LAM && variable(k, g, a))) {
         LeanTerm fun = l == L_LAM ? b : a;
         LeanTerm body = expansion(k, g, fun, LE_ETA);

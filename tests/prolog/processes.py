@@ -70,6 +70,12 @@ CASES = {
         ["a", "b"], "", "a-b\n", 0),
     # How a program ends.
     "a program that ends": ("program", ":- write(a), nl.\n", [], "", "a\n", 0),
+    "conflicting weak imports keep earlier definitions and all disjoint ones": (
+        "program", ":- use_module(library(dialect/sicstus4/lists)).\n"
+        ":- use_module(library(lists)).\n"
+        ":- initialization((predicate_property(prefix(_,_),imported_from(M)),"
+        "prefix([first,second],[first]),numlist(2,3,L),writeln(M-L))).\n",
+        [], "", "sicstus4_lists-[2,3]\n", 0),
     "main ends": ("program", ":- initialization(main, main).\nmain.\n", [], "", "", 0),
     "main fails": ("program", ":- initialization(main, main).\nmain :- fail.\n", [], "", "", 1),
     "main throws": ("program", ":- initialization(main, main).\nmain :- throw(x).\n", [], "", "", 2),

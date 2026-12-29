@@ -1188,8 +1188,13 @@ static bool read_record(Lines *l, Atom *a) {
         if (obj->expr.len != 1 || !field(a, "meta")) return bad(l);
         Atom *meta = field(a, "meta");
         const char *release = NULL;
-        const LeanVersion *version = header_version(meta, &release);
-        if (!version) { l->unsupported_header = true; return true; }
+        bool malformed = false;
+        const LeanVersion *version = header_version_checked(meta, &release, &malformed);
+        if (!version) {
+            if (malformed) return bad(l);
+            l->unsupported_header = true;
+            return true;
+        }
         l->meta = true;
         l->explicit_safety = version->declares_features;
         return s->receiver.header(s->receiver.to, string(field(field(meta, "format"), "version")), release, version);

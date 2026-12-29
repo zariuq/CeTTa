@@ -7,6 +7,11 @@
 
 #define RSDFA_V1_NO_STATE UINT32_MAX
 
+/* Counts have a fixed width in the automaton, while host allocations use size_t. */
+static bool rsdfa_v1_size_overflow(size_t count, size_t width) {
+    return width && count > SIZE_MAX / width;
+}
+
 typedef struct {
     uint32_t low;
     uint32_t high;
@@ -770,8 +775,7 @@ bool rsdfa_v1_ascii_transition_index_build(
     rsdfa_v1_ascii_transition_index_init(&result);
     if (!out || !rsdfa_v1_program_validate(
             program, error_buf, error_buf_size) ||
-        (size_t)program->state_len >
-            SIZE_MAX / RSDFA_V1_ASCII_CARDINALITY ||
+        rsdfa_v1_size_overflow(program->state_len, RSDFA_V1_ASCII_CARDINALITY) ||
         (target_len =
              (size_t)program->state_len * RSDFA_V1_ASCII_CARDINALITY) >
             SIZE_MAX / sizeof(*result.targets)) {
@@ -847,13 +851,10 @@ bool rsdfa_v1_plan_export_program(
         result.accept_tag_len += state->accept_len;
         result.eof_accept_tag_len += state->eof_accept_len;
     }
-    if ((size_t)result.state_len > SIZE_MAX / sizeof(*result.states) ||
-        (size_t)result.transition_len >
-            SIZE_MAX / sizeof(*result.transitions) ||
-        (size_t)result.accept_tag_len >
-            SIZE_MAX / sizeof(*result.accept_tags) ||
-        (size_t)result.eof_accept_tag_len >
-            SIZE_MAX / sizeof(*result.eof_accept_tags)) {
+    if (rsdfa_v1_size_overflow(result.state_len, sizeof(*result.states)) ||
+        rsdfa_v1_size_overflow(result.transition_len, sizeof(*result.transitions)) ||
+        rsdfa_v1_size_overflow(result.accept_tag_len, sizeof(*result.accept_tags)) ||
+        rsdfa_v1_size_overflow(result.eof_accept_tag_len, sizeof(*result.eof_accept_tags))) {
         rsdfa_v1_set_error(error_buf, error_buf_size,
                            "regular-span DFA program allocation overflow");
         goto done;
@@ -1006,7 +1007,7 @@ bool rsdfa_v1_plan_export_transition_annotations(
                            "bad DFA transition-annotation export");
         return false;
     }
-    if ((size_t)plan->transition_len > SIZE_MAX / sizeof(*annotations)) {
+    if (rsdfa_v1_size_overflow(plan->transition_len, sizeof(*annotations))) {
         rsdfa_v1_set_error(error_buf, error_buf_size,
                            "DFA transition-annotation allocation overflow");
         return false;
@@ -1123,7 +1124,7 @@ static bool rsdfa_v1_inclusion_pairs_rehash(
     uint32_t index;
 
     if (slot_cap < 16u || (slot_cap & (slot_cap - 1u)) != 0u ||
-        (size_t)slot_cap > SIZE_MAX / sizeof(*slots)) {
+        rsdfa_v1_size_overflow(slot_cap, sizeof(*slots))) {
         return false;
     }
     slots = calloc(slot_cap, sizeof(*slots));
@@ -1576,7 +1577,7 @@ static bool rsdfa_v1_functionality_pairs_rehash(
     uint32_t index;
 
     if (slot_cap < 16u || (slot_cap & (slot_cap - 1u)) != 0u ||
-        (size_t)slot_cap > SIZE_MAX / sizeof(*slots)) {
+        rsdfa_v1_size_overflow(slot_cap, sizeof(*slots))) {
         return false;
     }
     slots = calloc(slot_cap, sizeof(*slots));
@@ -1709,7 +1710,7 @@ static bool rsdfa_v1_functionality_index_build(
     if (closure_word_total > SIZE_MAX / sizeof(*index.closures) ||
         (size_t)nfa->state_len + 1u >
             SIZE_MAX / sizeof(*index.outgoing_offsets) ||
-        (size_t)nfa->edge_len > SIZE_MAX / sizeof(*index.outgoing_edges)) {
+        rsdfa_v1_size_overflow(nfa->edge_len, sizeof(*index.outgoing_edges))) {
         goto allocation_failure;
     }
     index.closures = calloc(closure_word_total, sizeof(*index.closures));
@@ -1930,7 +1931,7 @@ bool rsdfa_v1_annotated_nfa_functionality(
     }
     if (!rsdfa_v1_functionality_index_build(
             nfa, tag, &index, error_buf, error_buf_size) ||
-        (size_t)nfa->edge_len > SIZE_MAX / sizeof(*left_edges)) {
+        rsdfa_v1_size_overflow(nfa->edge_len, sizeof(*left_edges))) {
         goto done;
     }
     left_edges = malloc(
@@ -4058,8 +4059,7 @@ bool rsdfa_v1_composite_parser_lattice_build(
     }
     declared_terminal_len = mapped_tag_count + base_terminal_len;
     if (declared_terminal_len > 0u) {
-        if ((size_t)declared_terminal_len >
-            SIZE_MAX / sizeof(*result.terminal_ids)) {
+        if (rsdfa_v1_size_overflow(declared_terminal_len, sizeof(*result.terminal_ids))) {
             goto done;
         }
         result.terminal_ids = malloc(
@@ -4139,8 +4139,7 @@ bool rsdfa_v1_composite_parser_lattice_build(
     }
     if (edge_len > 0u) {
         uint32_t write = 0u;
-        if ((size_t)edge_len >
-            SIZE_MAX / sizeof(*result.edges)) {
+        if (rsdfa_v1_size_overflow(edge_len, sizeof(*result.edges))) {
             goto done;
         }
         result.edges = malloc(sizeof(*result.edges) * edge_len);
@@ -4299,8 +4298,7 @@ static bool rsdfa_v1_parser_lattice_slice_impl(
     scalar_len = scalar_right - scalar_left;
     byte_left = source->byte_offsets[scalar_left];
     if ((source->terminal_len > 0u &&
-         (size_t)source->terminal_len >
-             SIZE_MAX / sizeof(*result.terminal_ids)) ||
+         rsdfa_v1_size_overflow(source->terminal_len, sizeof(*result.terminal_ids))) ||
         (size_t)scalar_len + 1u >
             SIZE_MAX / sizeof(*result.owned_byte_offsets) ||
         (size_t)scalar_len + 2u >
@@ -4347,7 +4345,7 @@ static bool rsdfa_v1_parser_lattice_slice_impl(
         }
     }
     if (edge_len > 0u) {
-        if ((size_t)edge_len > SIZE_MAX / sizeof(*result.edges)) {
+        if (rsdfa_v1_size_overflow(edge_len, sizeof(*result.edges))) {
             rsdfa_v1_set_error(error_buf, error_buf_size,
                                "parser lattice slice edge allocation overflow");
             goto done;

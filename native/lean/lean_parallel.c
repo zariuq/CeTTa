@@ -427,6 +427,7 @@ static bool lean_wave_worker_init(uint32_t worker_id, void *vprefix, void **work
     wk->retain_equations = false;
     wk->retain_history = master->retain_history;
     wk->support_only = master->support_only;
+    wk->verdict_only = master->verdict_only;
     wk->document = true;
     wk->attempt = LEAN_ATTEMPT;
     wk->parameters = wk->nil;
@@ -533,6 +534,7 @@ static void lean_wave_check(void *vworker, const void *vro_prefix, size_t item_i
     wk->policy = master->policy;
     wk->retain_history = master->retain_history;
     wk->support_only = master->support_only;
+    wk->verdict_only = master->verdict_only;
 
     wk->status = LEAN_ACCEPT;
     wk->reason = NULL;
@@ -904,6 +906,7 @@ static bool flush_single_region(LeanWaveDriver *drv, size_t n, size_t saved_line
     wk->policy = master->policy;
     wk->retain_history = master->retain_history;
     wk->support_only = master->support_only;
+    wk->verdict_only = master->verdict_only;
     wk->wave_neg_footprint = NULL;
     wk->wave_cancel = NULL;
     wk->stack_anchor = master->stack_anchor;

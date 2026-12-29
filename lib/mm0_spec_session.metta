@@ -14,7 +14,8 @@
 ;
 ; The answer is
 ;   (Checked VERDICT (asked N) (specified S) (theorems T) (axioms A) (defs D))
-; where the specification has S declarations. The verdict is
+; where the specification has S declarations. Accepted files with output also
+; have (output-bytes ((BYTE ...) ...)) in declaration order. The verdict is
 ;   (Accepted N)                   all N declarations of the proof file are right, and it proves the specification
 ;   (Refused (specification LINE) WHY)   what begins at this line of the specification is wrong, or in the imported
 ;                                  FILE at (specification FILE LINE). WHY is one of the reasons below, or it says
@@ -52,10 +53,11 @@
 ;   (Sided T)              a notation with an associativity
 ;   (Comment TEXT)         a value that begins with --, which mm0-c takes for a comment
 ;   (Coercion T)           a coercion between other sorts than those of the term T
-;   (Io input), (Io output)
+;   (Io input), (Io output)   a kind other than string, or no strict free string sort
 !(import! &self "checker_session.metta")
 !(import! &self "mm0_source.metta")
 !(import! &self "mm0_session.metta")
+!(import! &self "mm0_strings.metta")
 !(import! &self "mm0_spec_source.metta")
 !(import! &self "mm0_math.metta")
 !(import! &self str)
@@ -75,9 +77,10 @@
    (let* (($_begun (mm0-spec:begin)) ($verdict (mm0-spec:verdict $definition $specification $proofs))
           ($s (get-state &mm0-spec:asked)) ($t (get-state &mm0-session:theorems))
           ($a (get-state &mm0-session:axioms)) ($d (get-state &mm0-session:defs)))
-     (checker:checked $verdict ((specified $s) (theorems $t) (axioms $a) (defs $d)))))
+     (checker:checked $verdict (mm0-string:report $verdict ((specified $s) (theorems $t) (axioms $a) (defs $d))))))
 (= (mm0-spec:begin)
    (let* (($_session (mm0-session:begin)) ($_math (mm0-math:begin)) ($_declared (mm0-math:forget &mm0-spec:declared))
+          ($_output (change-state! &mm0-string:outputs ()))
           ($_asked (change-state! &mm0-spec:asked 0)) ($_proved (change-state! &mm0-spec:proved 0))) true))
 
 (= (mm0-spec:verdict $definition $specification $proofs)
@@ -104,10 +107,27 @@
      (case (collapse (match &mm0-spec:declared (Asked $i $kind $name $parts $place) (Asked $kind $name $parts $place)))
        (((cons $asked $_none) $asked) (() none)))))
 (= (mm0-spec:declaration $line $parsed)
-   (let* (($declared (mm0:norm-decl $line $parsed)) ($right (mm0-session:collect $declared)))
-     (if (== $right true)
-         (case $parsed (((MmuLocal $_local) true) ($_ (mm0-spec:same $declared))))
-         $right)))
+   (case (mm0:norm-decl $line $parsed)
+     (((Io $_line $kind) (mm0-spec:check-string $line $kind))
+      ($declared
+       (let $right (mm0-session:collect $declared)
+         (if (== $right true)
+             (case $parsed (((MmuLocal $_local) true) ($_ (mm0-spec:same $declared))))
+             $right))))))
+
+; A marker in the proof file has no expression of its own. It must
+; match the next public declaration before any output can be collected.
+(= (mm0-spec:check-string $line $kind)
+   (case (mm0-spec:next)
+     ((none (Stopped ($line) NotSpecified))
+      ((Asked Io $kind ((Expression $e)) $_at)
+       (let* (($_clear (checker:begin-entry))
+              ($ok (mm0-string:check $kind $e (get-state &mm0-spec:source))))
+         (if (== $ok true)
+             (let* (($_n (mm0-session:bump &mm0-session:decls))
+                    ($_i (mm0-session:bump &mm0-spec:proved))) true)
+             (Stopped ($line) (checker:wrong)))))
+      ((Asked $other $name $_parts $at) (Stopped ($line) (Expected $other $name $at))))))
 (= (mm0-spec:same $declared)
    (let* (($place (mm0-session:decl-place $declared)) (($kind $name $parts) (mm0-spec:nameless $declared)))
      (case (mm0-spec:next)
@@ -129,7 +149,8 @@
 ; variables of a value follow in the order in which it mentions them.
 (= (mm0-spec:nameless $declared)
    (case $declared
-     (((Sort $_at $name $pure $strict $provable $free) (Sort $name ((Flags ($pure $strict $provable $free)))))
+     (((Io $_at $kind $e) (Io $kind ((Expression $e))))
+      ((Sort $_at $name $pure $strict $provable $free) (Sort $name ((Flags ($pure $strict $provable $free)))))
       ((Term $_at $name $variables $s $xs) (Term $name (mm0-spec:type $variables $s $xs)))
       ((Def $_at $name $variables $s $xs $dummies $body)
        (let* (($type (mm0-spec:type $variables $s $xs)) ($value (mm0-spec:value $variables $dummies $body)))
@@ -220,8 +241,21 @@
        (let* (($t (mm0-spec:name $x)) ($s1 (mm0-spec:name $from)) ($s2 (mm0-spec:name $to))
               ($_same (mm0-spec:has-type $t ((Binders ((Reg $s1 ()))) (Type ($s2 ()))) (NotRead (Coercion $t)))))
          (mm0-math:coercion $t $s1 $s2)))
-      ((Mm0Input $_kind $_what) (checker:is-wrong (NotRead (Io input))))
-      ((Mm0Output $_kind $_what) (checker:is-wrong (NotRead (Io output)))))))
+      ((Mm0Input $kind $what) (mm0-spec:string $place input $kind $what))
+      ((Mm0Output $kind $what) (mm0-spec:string $place output $kind $what)))))
+
+(= (mm0-spec:string $place $direction $kind $what)
+   (if (and (== (mm0-spec:name $kind) "string")
+            (== (collapse (match &mm0-spec:declared (Flags "string" true true) true)) (true)))
+       (let $_scope (mm0-math:scope ())
+         (case $what
+           ((((Mm0PartName $x))
+             (let* (($t (mm0-spec:name $x))
+                    ($_type (mm0-spec:has-type $t ((Binders ()) (Type ("string" ()))) ExpectedString)))
+               (Io $place $direction (App $t ()))))
+            (((Mm0PartSays $text)) (Io $place $direction (mm0-spec:body $text "string")))
+            ($_ (checker:is-wrong ExpectedString)))))
+       (checker:is-wrong (NotRead (Io $direction)))))
 
 (= (mm0-spec:body $text $s)
    (let $_comment (if (str:starts-with (str:trim (mm0-spec:inside $text)) "--") (checker:is-wrong (NotRead (Comment $text))) true)

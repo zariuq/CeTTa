@@ -1,0 +1,62 @@
+; Five samples in one CeTTa process with immutable source texts.
+; Each operation includes installation. The program column includes
+; rendering the Transform program. Byte counts and validation are untimed.
+!(import! &self oslf)
+!(import! &self (library list))
+!(import! &self fs)
+!(import! &self str)
+!(import! &self json)
+!(import! &self system)
+
+(= (measure:fail $what)
+   (let $_ (system:write stderr (format-args "Proof measurement failed on {}\n" ($what)))
+     (system:exit 1)))
+
+(= (measure:reject $src $entry $goal $subject $proof)
+   (case (oslf:replay $src $entry $goal $subject (str:concat $proof "[]") ())
+     (((Error oslf:replay $_reason) rejected)
+      ($_ (measure:fail accepted-trailing-data)))))
+
+(= (measure:one $src $entry $goal $subject $expected)
+   (let* (($a (system:monotonic-ns))
+          ($program (oslf:program $src $entry ()))
+          ($b (system:monotonic-ns))
+          ($decision (oslf:decide $src $entry $goal $subject 6 ()))
+          ($c (system:monotonic-ns))
+          ($proof (oslf:evidence $src $entry $goal $subject 6 ()))
+          ($d (system:monotonic-ns))
+          ($checked (oslf:replay $src $entry $goal $subject $proof ()))
+          ($e (system:monotonic-ns))
+          ($rejected (measure:reject $src $entry $goal $subject $proof))
+          ($f (system:monotonic-ns))
+          ($data (json:parse $proof))
+          ($nodes (json:array-items (json:get (json:get $data "proof") "nodes"))))
+     (if (and (and (== $decision $expected) (== $checked $expected))
+              (and (> (str:byte-length $program) 0) (== $rejected rejected)))
+       ((- $b $a) (- $c $b) (- $d $c) (- $e $d) (- $f $e)
+        (str:byte-length $proof) (size-atom $nodes) (json:get $data "visits"))
+       (measure:fail $goal))))
+
+(= (measure:us $rows $column)
+   (let $times (msort (map-atom $rows $r (index-atom $r $column)))
+     (floor-math (/ (index-atom $times 2) 1000))))
+
+(= (measure:case ($label $path $entry $goal $subject $expected))
+   (let* (($source (fs:read-text $path))
+          ($rows (map-atom (1 2 3 4 5) $i (measure:one $source $entry $goal $subject $expected)))
+          ($t (map-atom (0 1 2 3 4) $j (measure:us $rows $j)))
+          ($sample (car-atom $rows)))
+     (system:write stdout (format-args "{} {} {} {} {} {} {} {} {}\n"
+       ($label (index-atom $t 0) (index-atom $t 1) (index-atom $t 2) (index-atom $t 3) (index-atom $t 4)
+        (index-atom $sample 5) (index-atom $sample 6) (index-atom $sample 7))))))
+
+!(let* (($_header (system:write stdout "case program_us decide_us evidence_us replay_us reject_us bytes rows visits\n"))
+        ($_results (map-atom
+          ((classes "tests/gslt/Outcomes.module" "" "(atLeast 2 top)" "Observe" refuted)
+           (domain "tests/tcalc/modules/oslf/Coins.module" "" "(forall c Coin (at (var c) (dia top)))" "" established)
+           (ranking "tests/tcalc/modules/oslf/Levels.module" "" "(mu X (or (is High) (and (dia top) (box X))))" "Low" established)
+           (predicate "tests/oslf/Registers.module" "" "(forall h Handle (exists p Person (at (var h) (dia (is (var p))))))" "" established)
+           (typing "langdef/relay/Dependent.module" "" "(judges (has ? (Pi Nat (lam z Nat))))" "(Lam Nat (lam x x))" established))
+          $row (measure:case $row))))
+   (system:exit 0))
+!(system:exit 2)

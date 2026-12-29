@@ -11,11 +11,14 @@
 
 (= (agreement:entry $parser $path $source $entry)
    (case (gslt:project-module-text $parser $source $entry)
-     (((gslt:module-read declared $program)
-       (if (== $program (observed:from-value $path $entry))
+     (((gslt:module-read declared (Declared $rules $frames $program))
+       (if (== (Compiled $rules $frames $program) (observed:from-value $path $entry))
            (system:write stdout (format-args "shared {} {}\n" ($path $entry)))
            (agreement:failed $path $entry)))
-      ((gslt:module-read cesta $_tree) (system:write stdout (format-args "general {} {}\n" ($path $entry))))
+      ((gslt:module-read cesta $_tree)
+       (case (observed:from-value $path $entry)
+         (((Compiled $_n $_k $_code) (system:write stdout (format-args "general {} {}\n" ($path $entry))))
+          ($_declined (system:write stdout (format-args "declined {} {}\n" ($path $entry)))))))
       ($_ (agreement:failed $path $entry)))))
 
 (= (agreement:entries $parser $path $source LNil) done)

@@ -4504,6 +4504,31 @@ static Atom *petta_libpl_raw_delays(Arena *arena, term_t ports,
     return atom_expr_builder_finish(arena, packet);
 }
 
+/* The arguments and the output slot share one variable map. */
+static term_t petta_libpl_answer_scope(const PettaLibplVarMap *variables) {
+    term_t list = PL_new_term_ref();
+    if (!list || !PL_put_nil(list))
+        return 0;
+    for (size_t i = variables->len; i > 0u; --i)
+        if (!PL_cons_list(list, variables->items[i - 1u].term, list))
+            return 0;
+    return list;
+}
+
+/* Find each attributed variable once, including variables reachable
+ * only through another attribute. The optional tail holds variables
+ * posted or changed during this proof. */
+static term_t petta_libpl_ports(term_t value, term_t condition, term_t residue) {
+    term_t found = PL_new_term_refs(2);
+    predicate_t ports = PL_predicate("term_attvars", 2, "system");
+    if (!found || !ports || !(residue ? PL_put_term(found, residue) : PL_put_nil(found)) ||
+        (condition && !PL_cons_list(found, condition, found)) ||
+        !PL_cons_list(found, value, found) ||
+        !PL_call_predicate(NULL, PL_Q_NODEBUG | PL_Q_CATCH_EXCEPTION, ports, found))
+        return 0;
+    return found + 1;
+}
+
 /* Use one variable map for the answer and its waiting goals. Independent
  * components may later wake on different branches. */
 static bool petta_libpl_delay_answer(Arena *arena,
@@ -4514,30 +4539,19 @@ static bool petta_libpl_delay_answer(Arena *arena,
     PettaLibplDelay *delay = variables->delay;
     Atom *goals = NULL;
     if (variables->len > 0u) {
-        static predicate_t term_attvars;
         static predicate_t copy_term;
-        if (!term_attvars)
-            term_attvars = PL_predicate("term_attvars", 2, "system");
         if (!copy_term)
             copy_term = PL_predicate("copy_term", 3, "system");
-        term_t list = PL_new_term_ref();
-        if (!list || !PL_put_nil(list))
+        term_t list = petta_libpl_answer_scope(variables);
+        term_t found = list ? petta_libpl_ports(list, 0, 0) : 0;
+        if (!found)
             return false;
-        for (size_t index = variables->len; index > 0u; index--) {
-            if (!PL_cons_list(list, variables->items[index - 1u].term, list))
-                return false;
-        }
-        term_t found = PL_new_term_refs(2);
-        if (!found || !PL_put_term(found, list) ||
-            !PL_call_predicate(NULL, PL_Q_NODEBUG | PL_Q_CATCH_EXCEPTION,
-                               term_attvars, found))
-            return false;
-        if (!PL_get_nil(found + 1)) {
+        if (!PL_get_nil(found)) {
             bool known;
-            if (!petta_libpl_known_delays(found + 1, &known))
+            if (!petta_libpl_known_delays(found, &known))
                 return false;
             if (!known) {
-                goals = petta_libpl_raw_delays(arena, found + 1, variables, unknown);
+                goals = petta_libpl_raw_delays(arena, found, variables, unknown);
                 return goals && petta_libpl_delay_packet(delay, arena, goals, payload);
             }
             term_t copied = PL_new_term_refs(3);
@@ -4841,24 +4855,24 @@ static PettaLibplReleaseStatus petta_libpl_release_query(
     return PETTA_LIBPL_RELEASE_CLEANUP_ERROR;
 }
 
-/* Bind the proof condition on the same invocation as its value. Both
- * meta-arguments use the caller's private module, including on retry. */
+/* Collect the table premise and residual variables of the same proof.
+ * The private module qualifies both meta-arguments, including on retry.
+ * The goal runs once. No user description hook is needed. */
 static qid_t petta_libpl_observe_query(CettaLibPrologRuntime *runtime,
-                                       term_t goal, term_t *condition) {
+                                       term_t goal, term_t *condition, term_t *residue) {
     term_t args = PL_new_term_refs(2);
     term_t module = PL_new_term_ref();
     term_t truth = PL_new_term_ref();
-    atom_t colon = PL_new_atom(":");
-    functor_t qualifier = colon ? PL_new_functor(colon, 2) : 0;
-    if (colon)
-        PL_unregister_atom(colon);
-    predicate_t inspect = PL_predicate("call_delays", 2, "wfs");
-    if (!args || !module || !truth || !qualifier || !inspect ||
+    predicate_t inspect = PL_predicate("call_residue_vars", 2, "system");
+    if (!args || !module || !truth || !inspect ||
         !petta_libpl_put_utf8(module, PL_ATOM, runtime->module_name, strlen(runtime->module_name)) ||
-        !PL_cons_functor(args, qualifier, module, goal) ||
-        !PL_cons_functor(args + 1, qualifier, module, truth))
+        !PL_unify_term(args, PL_FUNCTOR_CHARS, ":", 2, PL_CHARS, "wfs",
+            PL_FUNCTOR_CHARS, "call_delays", 2,
+                PL_FUNCTOR_CHARS, ":", 2, PL_TERM, module, PL_TERM, goal,
+                PL_FUNCTOR_CHARS, ":", 2, PL_TERM, module, PL_TERM, truth))
         return 0;
     *condition = truth;
+    *residue = args + 1;
     return PL_open_query(runtime->module, PETTA_LIBPL_QUERY_FLAGS, inspect, args);
 }
 
@@ -4867,6 +4881,58 @@ static bool petta_libpl_certain(term_t condition) {
     size_t length = 0;
     return !condition || (PL_get_nchars(condition, &length, &name, CVT_ATOM | REP_UTF8) &&
                           length == 4 && !memcmp(name, "true", 4));
+}
+
+static bool petta_libpl_projection_goals(Arena *, term_t, PettaLibplVarMap *,
+                                         PettaLibplBackVarMap *, bool, Atom **);
+
+/* A delay service can carry attributes connected to the public
+ * variables. Adding the proof's private roots can only enlarge this
+ * set. Equal sizes therefore mean that every component can travel. */
+static bool petta_libpl_transferable(Arena *arena, Atom *observation,
+                                    PettaLibplVarMap *variables, term_t condition,
+                                    term_t residue, Atom **raised) {
+    bool certain = petta_libpl_certain(condition);
+    if (certain && PL_get_nil(residue) && variables->delay)
+        return true;
+    term_t scope = petta_libpl_answer_scope(variables);
+    term_t all = scope ? petta_libpl_ports(scope, condition, residue) : 0;
+    if (!all)
+        return false;
+    if (certain) {
+        if (PL_get_nil(all))
+            return true;
+        if (variables->delay) {
+            term_t visible = petta_libpl_ports(scope, 0, 0);
+            size_t n, total;
+            if (!visible || PL_skip_list(all, 0, &total) != PL_LIST ||
+                PL_skip_list(visible, 0, &n) != PL_LIST)
+                return false;
+            if (n == total)
+                return true;
+        }
+    }
+    PettaLibplBackVarMap unknown = {0};
+    Atom *premise = certain ? NULL :
+        petta_libpl_from_term(arena, condition, variables, &unknown, 0u);
+    Atom *goals = NULL;
+    bool ok = (certain || premise) && petta_libpl_projection_goals(
+        arena, all, variables, &unknown, false, &goals);
+    petta_libpl_back_map_free(&unknown);
+    if (ok && raised && (premise || goals)) {
+        Atom *tag = atom_symbol(arena, "undecided");
+        Atom *why = !tag ? NULL : premise && goals
+            ? atom_expr3(arena, tag, premise, goals)
+            : atom_expr2(arena, tag, premise ? premise : goals);
+        Atom *body = NULL;
+        if (!petta_libpl_predicate_body(observation, &body))
+            body = observation;
+        if (body && body->kind == ATOM_SYMBOL)
+            body = atom_expr(arena, &body, 1);
+        if (body && why)
+            *raised = atom_error(arena, body, why);
+    }
+    return false;
 }
 
 static bool petta_libpl_run_query(
@@ -4885,9 +4951,9 @@ static bool petta_libpl_run_query(
         !succeeded) {
         return false;
     }
-    term_t condition = 0;
+    term_t condition = 0, residue = 0;
     qid_t query = observation
-        ? petta_libpl_observe_query(runtime, arguments, &condition)
+        ? petta_libpl_observe_query(runtime, arguments, &condition, &residue)
         : PL_open_query(runtime->module, PETTA_LIBPL_QUERY_FLAGS, predicate, arguments);
     if (!query)
         return false;
@@ -4928,19 +4994,8 @@ static bool petta_libpl_run_query(
             ok = false;
             break;
         }
-        if (!petta_libpl_certain(condition)) {
-            PettaLibplBackVarMap unknown = {0};
-            Atom *premise = petta_libpl_from_term(arena, condition, variables, &unknown, 0u);
-            petta_libpl_back_map_free(&unknown);
-            Atom *tag = atom_symbol(arena, "undecided");
-            Atom *why = tag && premise ? atom_expr2(arena, tag, premise) : NULL;
-            Atom *body = NULL;
-            if (!petta_libpl_predicate_body(observation, &body))
-                body = observation;
-            if (body && body->kind == ATOM_SYMBOL)
-                body = atom_expr(arena, &body, 1);
-            if (raised && body && why)
-                *raised = atom_error(arena, body, why);
+        if (observation && !petta_libpl_transferable(
+                arena, observation, variables, condition, residue, raised)) {
             PL_discard_foreign_frame(solution_frame);
             ok = false;
             break;
@@ -5989,19 +6044,13 @@ bool cetta_lib_prolog_runtime_available(
  * hook. Read the attributes transitively, including those reachable
  * only from a premise. The same back-map links their ports to the
  * projection. The resulting put_attrs terms are data. */
-static bool petta_libpl_projection_goals(Arena *arena, term_t value, term_t condition,
+static bool petta_libpl_projection_goals(Arena *arena, term_t list,
                                          PettaLibplVarMap *variables,
-                                         PettaLibplBackVarMap *unknown, Atom **goals) {
+                                         PettaLibplBackVarMap *unknown, bool explicit_syntax,
+                                         Atom **goals) {
     *goals = NULL;
-    if (PL_is_ground(value) && PL_is_ground(condition))
-        return true;
-    term_t found = PL_new_term_refs(2);
-    predicate_t ports = PL_predicate("term_attvars", 2, "system");
-    if (!found || !ports || !PL_put_nil(found) ||
-        !PL_cons_list(found, condition, found) || !PL_cons_list(found, value, found) ||
-        !PL_call_predicate(NULL, PL_Q_NODEBUG | PL_Q_CATCH_EXCEPTION, ports, found))
+    if (!list)
         return false;
-    term_t list = found + 1;
     if (PL_get_nil(list))
         return true;
     term_t member = PL_new_term_refs(2), restore = PL_new_term_ref();
@@ -6016,7 +6065,7 @@ static bool petta_libpl_projection_goals(Arena *arena, term_t value, term_t cond
         ok = petta_libpl_read_port(list, member) &&
              PL_cons_functor_v(restore, shape, member);
         Atom *item = ok ? petta_libpl_from_term_mode(
-            arena, restore, variables, unknown, true, 0u) : NULL;
+            arena, restore, variables, unknown, explicit_syntax, 0u) : NULL;
         CettaCount before = items.len;
         if (item)
             result_set_add(&items, item);
@@ -6077,11 +6126,11 @@ CettaLibPrologQueryStatus cetta_lib_prolog_query(
 
     PlAnswerBatch batch = {0};
     result_set_init(&batch.rows);
-    term_t condition = 0;
+    term_t condition = 0, residue = 0;
     qid_t query = 0;
     bool ok = converted;
     if (ok) {
-        query = petta_libpl_observe_query(runtime, goal_term, &condition);
+        query = petta_libpl_observe_query(runtime, goal_term, &condition, &residue);
         ok = query != 0;
     }
 
@@ -6115,9 +6164,11 @@ CettaLibPrologQueryStatus cetta_lib_prolog_query(
             premise = petta_libpl_from_term_mode(arena, condition, &variables, &unknown, true, 0u);
             ok = premise != NULL;
         }
-        if (ok)
-            ok = petta_libpl_projection_goals(arena, projection_term, condition,
-                                              &variables, &unknown, &goals);
+        if (ok && (!PL_is_ground(projection_term) || !PL_is_ground(condition) ||
+                   !PL_get_nil(residue)))
+            ok = petta_libpl_projection_goals(
+                arena, petta_libpl_ports(projection_term, condition, residue),
+                &variables, &unknown, true, &goals);
         petta_libpl_back_map_free(&unknown);
         if (solution_frame)
             PL_discard_foreign_frame(solution_frame);

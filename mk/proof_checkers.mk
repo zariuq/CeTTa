@@ -13,7 +13,8 @@
 # Proof readers with supplied derivations request the inference declarations directly.
 PROOF_CHECKER_DIR ?= runtime/checkers
 PROOF_CHECKERS := lean megalodon dedukti hol_light mm0
-PROOF_CHECKER_lean := langdef/lean/LeanComputation.module Kernel Answers
+PROOF_CHECKER_lean := langdef/lean/LeanReduction.module Checking --strategy-from langdef/lean/LeanComputation.module Kernel Answers
+PROOF_CHECKER_lean-reconstruct := langdef/lean/LeanReduction.module Reconstruct --strategy-from langdef/lean/LeanComputation.module Kernel Answers
 PROOF_CHECKER_megalodon := langdef/megalodon/MegalodonComputation.module Kernel Answers
 PROOF_CHECKER_dedukti := langdef/dedukti/DeduktiComputation.module Kernel Answers
 # Pattern diagnostics and function eta are separate extensions. The
@@ -36,7 +37,7 @@ $(PROOF_CHECKER_DIR)/$(1).tcalc: $(wildcard $(dir $(firstword $(PROOF_CHECKER_$(
 	$(abspath $(BIN)) --no-results --lang petta tools/compile_module.metta $$@.part $(PROOF_CHECKER_$(1))
 	@mv $$@.part $$@
 endef
-$(foreach name,$(PROOF_CHECKERS) $(DEDUKTI_PROFILES),$(eval $(call proof_checker_rule,$(name))))
+$(foreach name,$(PROOF_CHECKERS) $(DEDUKTI_PROFILES) lean-reconstruct,$(eval $(call proof_checker_rule,$(name))))
 
 # The grammar of the files that a program checks: its module in langdef, the theory, and the category of a text. Beside
 # the program there is the grammar as a program of the calculus, NAME.reader, and as a parser, NAME.parser. The option
@@ -137,8 +138,17 @@ $(foreach name,$(filter-out lean hol_light,$(PROOF_CHECKER_GRAMMARS)),$(eval $(c
 
 # These controls require both the native checker and the derived one.
 # Check the verdict, refusal site and assumptions through both readers.
-.PHONY: test-lean-kernel-controls
-test-all: test-lean-kernel-controls
+.PHONY: test-lean-kernel-controls test-lean-arena-report test-lean-projected-controls
+test-all: test-lean-kernel-controls test-lean-arena-report test-lean-projected-controls
+test-lean-projected-controls: $(PROOF_CHECKER_DIR)/lean.tcalc $(PROOF_CHECKER_DIR)/lean-reconstruct.tcalc $(BIN)
+	@python3 -B tests/lean/test_neutral_and_prop_args.py "$(abspath $(BIN))" --gslt "$<" \
+		--reconstruct "$(PROOF_CHECKER_DIR)/lean-reconstruct.tcalc"
+
+test-lean-arena-report: $(BIN) | $(LEAN_BUILD_DIR)
+	@set -eu; tmp=$$(mktemp -d "$(abspath $(LEAN_BUILD_DIR))/report.XXXXXX"); \
+	trap 'rm -rf -- "$$tmp"' EXIT; \
+	"$(abspath $(BIN))" --no-results --lang petta tests/lean/arena_report.metta "$(abspath $(BIN))" "$$tmp"
+
 test-lean-kernel-controls: $(PROOF_CHECKER_DIR)/lean.tcalc $(PROOF_CHECKER_DIR)/lean.reader $(BIN)
 	@set -eu; cd tests/lean/kernel_controls; \
 	out=$$("$(abspath $(BIN))" --no-results --lang petta kernel_controls.metta \

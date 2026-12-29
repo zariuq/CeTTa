@@ -1389,7 +1389,7 @@ static unsigned prepared_machine_consumers(CettaLibraryContext *library,
         bindings_free(&later_environment);
         assert(prepared_calls == 1u);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         assert(!petta_eval_take_raise());
         /* The run records why it stopped: a cancelled native or effect
          * (8, 20) and a malformed packet (10, 12, 16) are not completion. */
@@ -1482,7 +1482,7 @@ static unsigned prepared_machine_consumers(CettaLibraryContext *library,
     }
     assert(prepared_calls == 2u && prepared_attempts == 0u);
     petta_machine_destroy(&first);
-    prepared_pure_program_cache_free(&context.prepared_pure_cache);
+    petta_eval_machine_context_release(&context);
     checks++;
     return checks;
 }
@@ -1615,7 +1615,7 @@ static unsigned prepared_native_value_controls(CettaLibraryContext *library,
         assert(step == PETTA_MACHINE_STEP_EXHAUSTED && count == (frontier ? 2u : 1u));
         assert(prepared_calls == 1u && !prepared_effects);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_reset(&source, empty);
         for (unsigned i = 0u; i < 4096u; i++)
             assert(atom_int(&source, -(int64_t)i));
@@ -2311,7 +2311,7 @@ static unsigned ready_invocation_controls(void) {
     assert(!petta_eval_open_execute_pure_relation(&context, &space, &results, head, args, 3u, &returned));
     assert(invocation_syntax_observations == 1u);
     checks++;
-    prepared_pure_program_cache_free(&context.prepared_pure_cache);
+    petta_eval_machine_context_release(&context);
     space_free(&space);
     arena_free(&source);
     arena_free(&results);
@@ -2393,7 +2393,7 @@ static unsigned closed_failure_cache(void) {
                         atom_eq(returned.term, atom_int(&source, 7)));
                 checks++;
             }
-            prepared_pure_program_cache_free(&context.prepared_pure_cache);
+            petta_eval_machine_context_release(&context);
         }
         equation = fixture_atom(&source, "(= (failure-cache $p) 8)");
         if (!language) {
@@ -2568,7 +2568,7 @@ static unsigned lexical_source_controls(void) {
             assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_EXHAUSTED);
             bindings_free(&environment);
             petta_machine_destroy(&machine);
-            prepared_pure_program_cache_free(&machine_context.prepared_pure_cache);
+            petta_eval_machine_context_release(&machine_context);
             space_free(&wide_space);
         }
         bindings_free(&close_capture);
@@ -3020,7 +3020,7 @@ static unsigned caller_result_controls(void) {
     petta_machine_destroy(&frontend);
     caller_scalar_refusal = false;
     checks++;
-    prepared_pure_program_cache_free(&context.prepared_pure_cache);
+    petta_eval_machine_context_release(&context);
     space_free(&space);
     term_universe_free(&universe);
     arena_free(&source);
@@ -3105,7 +3105,7 @@ static unsigned caller_real_collection_controls(void) {
         checks++;
     }
     prepared_fixture = false;
-    prepared_pure_program_cache_free(&context.prepared_pure_cache);
+    petta_eval_machine_context_release(&context);
     space_free(&space);
     term_universe_free(&universe);
     arena_free(&source);
@@ -3571,7 +3571,7 @@ static unsigned uncertified_compile_refusal_controls(void) {
     assert(refusal_compile_calls == 6u && result.kind == CETTA_CALL_VALUE &&
         atom_eq(result.term, atom_int(&source, 10)) &&
         context.prepared_pure_cache.backoff_epoch != epoch);
-    prepared_pure_program_cache_free(&context.prepared_pure_cache);
+    petta_eval_machine_context_release(&context);
     PreparedPureBackoffSlot first = {0}, capped = {.refusals = 16u};
     prepared_pure_backoff_refused(&first);
     assert(first.refusals == 1u && first.skip == 0u);
@@ -3671,7 +3671,7 @@ static unsigned he_source_refusal_controls(void) {
         checks += 3u;
     }
     outcome_set_free(&result);
-    prepared_pure_program_cache_free(&context.prepared_pure_cache);
+    petta_eval_machine_context_release(&context);
     refusal_effect_head = SYMBOL_ID_NONE;
     space_free(&space);
     term_universe_free(&universe);
@@ -4407,7 +4407,7 @@ static unsigned source_invocation_plans(void) {
         bindings_free(&input);
         checks += 2u;
     }
-    prepared_pure_program_cache_free(&dispatch_context.prepared_pure_cache);
+    petta_eval_machine_context_release(&dispatch_context);
     eval_set_library_context(prior_library);
     cetta_library_context_free(dispatch_library);
     free(dispatch_library);
@@ -5050,7 +5050,7 @@ static unsigned source_first_success_plans(void) {
     bindings_free(&environment);
     petta_machine_destroy(&machine);
     checks++;
-    prepared_pure_program_cache_free(&context.prepared_pure_cache);
+    petta_eval_machine_context_release(&context);
     eval_set_library_context(prior_library);
     cetta_library_context_free(library);
     free(library);
@@ -6890,7 +6890,7 @@ static unsigned oem_callee_owner_controls(void) {
     cetta_open_equation_cursor_close(cursor);
     arena_free(&answers);
     cetta_open_equation_program_release(program);
-    prepared_pure_program_cache_free(&probe.owner.prepared_pure_cache);
+    petta_eval_machine_context_release(&probe.owner);
     space_free(&space);
     arena_free(&source);
     eval_set_library_context(NULL);
@@ -7303,6 +7303,7 @@ static unsigned callable_preparation_retry_controls(void) {
                 probe.compilations == 1u && probe.executions == 0u);
             cetta_open_equation_cursor_close(cursor);
             cetta_open_equation_program_release(program);
+            petta_eval_machine_context_release(&probe.context);
             continue;
         }
         unsigned host_calls = 0u;
@@ -7347,6 +7348,7 @@ static unsigned callable_preparation_retry_controls(void) {
         assert(recovered && probe.peak_preparation_bytes < 64u * 1024u);
         cetta_open_equation_cursor_close(cursor);
         cetta_open_equation_program_release(program);
+        petta_eval_machine_context_release(&probe.context);
     }
     space_free(&space);
     arena_free(&answers);
@@ -7534,7 +7536,7 @@ static unsigned dispatch_raise_controls(void) {
             mismatches++;
         }
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&execution);
         checks += 4u;
     }
@@ -7753,7 +7755,7 @@ static unsigned lexical_native_tail_controls(void) {
         assert(prepared_calls == 1u && prepared_effects == effects);
         assert(prepared_effects == (prepared_mode == 14u || prepared_mode == 20u ? 2u
             : prepared_mode == 5u ? 1u : 0u));
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&execution);
         assert(!petta_eval_take_raise());
         checks += 4u;
@@ -7808,7 +7810,7 @@ static unsigned lexical_native_tail_controls(void) {
         unsigned calls = prepared_calls;
         petta_machine_destroy(&machine);
         assert(prepared_calls == calls);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&execution);
         checks += 4u;
     }
@@ -7946,7 +7948,7 @@ static unsigned relational_body_destination_controls(void) {
         assert(committed == (effects ? 2u : 0u));
         petta_machine_destroy(&machine);
         assert(prepared_calls == 1u && prepared_effects == committed);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&answers);
         checks++;
     }
@@ -8047,7 +8049,7 @@ static unsigned oem_native_collection_control(void) {
     cetta_open_equation_cursor_close(cursor);
     assert(prepared_calls == 1u && prepared_effects == 1u);
     cetta_open_equation_program_release(program);
-    prepared_pure_program_cache_free(&context.prepared_pure_cache);
+    petta_eval_machine_context_release(&context);
     arena_free(&execution);
     prepared_fixture = false;
     g_eval_gc.enabled = was_enabled;
@@ -8155,7 +8157,7 @@ static unsigned oem_body_retention_controls(void) {
             arena_accounted_live_bytes(&answers) < 2u * PAYLOAD_BYTES);
         petta_machine_destroy(&machine);
         assert(prepared_calls == 1u);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&answers);
         checks += 5u;
     }
@@ -8542,7 +8544,7 @@ static unsigned contextual_resumption_controls(void) {
         assert(prepared_calls == (cases[item].native ? 1u : 0u) && !prepared_effects);
         petta_machine_destroy(&machine);
         assert(prepared_calls == (cases[item].native ? 1u : 0u) && !prepared_effects);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&execution);
         checks++;
     }
@@ -8599,7 +8601,7 @@ static unsigned contextual_resumption_controls(void) {
         assert(count == 3u && prepared_calls == 1u && !prepared_effects &&
             !resumption_missing_source_root);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&execution);
         checks++;
     }
@@ -8651,7 +8653,7 @@ static unsigned contextual_resumption_controls(void) {
         assert(step == PETTA_MACHINE_STEP_EXHAUSTED && count == 3u &&
             prepared_calls == 1u && !prepared_effects);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&execution);
         checks++;
     }
@@ -8700,7 +8702,7 @@ static unsigned contextual_resumption_controls(void) {
         assert(count == controls[item].count && step == expected_step &&
             prepared_calls == (controls[item].raised ? 2u : 1u) && !prepared_effects);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         assert(prepared_calls == (controls[item].raised ? 2u : 1u) && !prepared_effects);
         arena_free(&execution);
         checks++;
@@ -8749,7 +8751,7 @@ static unsigned contextual_resumption_controls(void) {
         assert(count == (turned ? 3u : 4u) && step == PETTA_MACHINE_STEP_EXHAUSTED);
         petta_machine_destroy(&machine);
         assert(prepared_calls == 1u && !prepared_effects);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         prepared_mutation_arena = NULL;
         arena_free(&execution);
         checks++;
@@ -9329,7 +9331,7 @@ static unsigned caller_graph_entry_controls(void) {
         }
         bindings_free(&environment);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&output);
         checks++;
     }
@@ -9431,7 +9433,7 @@ static unsigned tagged_raise_route_controls(void) {
         assert((query != 6u && !(query == 7u && !raised)) || (payload_count == 1u && sibling_count == 1u));
         assert(prepared_calls == 1u && !prepared_effects);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&output);
         checks++;
     }
@@ -9680,7 +9682,7 @@ static unsigned conditional_native_continuation_controls(void) {
                 prepared_effects == (cases[item].effectful ? count : 0u));
             prepared_caller_collect = false;
             petta_machine_destroy(&machine);
-            prepared_pure_program_cache_free(&context.prepared_pure_cache);
+            petta_eval_machine_context_release(&context);
             arena_free(&execution);
             checks++;
         }
@@ -9802,7 +9804,7 @@ static unsigned conditional_native_continuation_controls(void) {
         assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_EXHAUSTED);
         bindings_free(&environment);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&execution);
         checks++;
     }
@@ -9859,7 +9861,7 @@ static unsigned conditional_native_continuation_controls(void) {
         prepared_staged_space = NULL;
         prepared_mutation_arena = NULL;
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&execution);
         checks++;
     }
@@ -10005,7 +10007,7 @@ static unsigned native_frontier_rejoin_controls(void) {
                 prepared_effects == count);
             prepared_caller_collect = false;
             petta_machine_destroy(&machine);
-            prepared_pure_program_cache_free(&context.prepared_pure_cache);
+            petta_eval_machine_context_release(&context);
             arena_free(&execution);
             checks++;
         }
@@ -10043,7 +10045,7 @@ static unsigned native_frontier_rejoin_controls(void) {
             bindings_free(&environment);
         }
         assert(prepared_calls == 4u && prepared_effects == 4u);
-        petta_machine_destroy(&machine); prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_machine_destroy(&machine); petta_eval_machine_context_release(&context);
         arena_free(&execution); checks++;
     }
     /* A refused transition cannot advance the next equation or enter its
@@ -10078,7 +10080,7 @@ static unsigned native_frontier_rejoin_controls(void) {
         assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_EXHAUSTED);
         bindings_free(&environment);
         assert(!resumption_missing_source_root);
-        petta_machine_destroy(&machine); prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_machine_destroy(&machine); petta_eval_machine_context_release(&context);
         arena_free(&execution); checks++;
     }
     /* Every caller rechecks a written head when it is reached. A second
@@ -10129,7 +10131,7 @@ static unsigned native_frontier_rejoin_controls(void) {
         }
         assert(prepared_calls == 2u && prepared_effects == 2u);
         prepared_staged_definition = NULL; prepared_staged_space = NULL; prepared_mutation_arena = NULL;
-        petta_machine_destroy(&machine); prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_machine_destroy(&machine); petta_eval_machine_context_release(&context);
         arena_free(&execution); checks++;
     }
     prepared_fixture = false;
@@ -10270,7 +10272,7 @@ static unsigned live_source_caller_controls(void) {
         assert(answers == (known ? 2u : 1u) && old == known && added == 1u &&
             prepared_calls == 1u && !prepared_effects && space_length64(&space) == before + 1u);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&output);
         checks++;
     }
@@ -10512,7 +10514,7 @@ static unsigned branching_native_frontier_controls(void) {
         prepared_mutation_arena = NULL;
         prepared_caller_collect = false;
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&output);
         checks++;
     }
@@ -10575,7 +10577,7 @@ static unsigned branching_native_frontier_controls(void) {
             outer_alt == 1u && prepared_calls == 2u && !prepared_effects &&
             space_length64(&space) == before_ordinary + 2u);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&output);
         checks++;
     }
@@ -10721,7 +10723,7 @@ static unsigned caller_dag_scaling_controls(void) {
             }
             assert(answers == depth + 2u && prepared_calls == 1u && !prepared_effects);
             petta_machine_destroy(&machine);
-            prepared_pure_program_cache_free(&context.prepared_pure_cache);
+            petta_eval_machine_context_release(&context);
             arena_free(&output);
             checks++;
         }
@@ -10800,7 +10802,7 @@ static unsigned stale_native_tail_controls(void) {
             assert(cetta_library_petta_translator_rule_contains(library, unrelated));
         petta_machine_destroy(&machine);
         assert(prepared_calls == 1u);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&execution);
         checks++;
     }
@@ -10894,7 +10896,7 @@ static unsigned stale_native_tail_controls(void) {
             assert(!prepared_effects);
         petta_machine_destroy(&machine);
         assert(prepared_calls == 1u);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&execution);
         checks++;
     }
@@ -11519,7 +11521,7 @@ static unsigned metered_activation_controls(void) {
                     probe.budget.spent == reference_spent && end == reference_end);
             }
             petta_machine_destroy(&machine);
-            prepared_pure_program_cache_free(&probe.eval.prepared_pure_cache);
+            petta_eval_machine_context_release(&probe.eval);
         }
         checks++;
     }
@@ -11550,7 +11552,7 @@ static unsigned metered_activation_controls(void) {
         assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_EXHAUSTED);
         bindings_free(&environment);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&probe.eval.prepared_pure_cache);
+        petta_eval_machine_context_release(&probe.eval);
         checks++;
     }
     source_activation_fixture = false;
@@ -11953,7 +11955,7 @@ static unsigned native_pair_controls(void) {
         assert(step == PETTA_MACHINE_STEP_EXHAUSTED && count == (frontier ? 9u : 1u));
         assert(prepared_calls == (frontier ? 4u : 2u) && !prepared_effects);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&execution);
         checks++;
     }
@@ -12005,7 +12007,7 @@ static unsigned native_pair_controls(void) {
         assert(parent != 3u || prepared_calls == 0u);
         assert(stops || prepared_calls == 2u);
         petta_machine_destroy(&machine);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        petta_eval_machine_context_release(&context);
         arena_free(&execution);
         g_eval_completion_tracker = NULL;
         checks++;
@@ -12129,6 +12131,368 @@ static void session_cache_eval_directive(
         outcome_out->results.items[i] =
             atom_deep_copy(persistent, outcome_out->results.items[i]);
     arena_free(&eval_arena);
+}
+
+static unsigned applicable_bounds;
+static unsigned branch_events[CETTA_PREPARED_OCCURRENCES_MANY + 1u];
+
+static bool trace_branching(void *context, Space *space, Arena *arena, Atom *call,
+                            CettaPreparedPureBranching *fact) {
+    if (!petta_eval_machine_prepared_branching(context, space, arena, call, fact))
+        return false;
+    assert(fact->occurrences <= CETTA_PREPARED_OCCURRENCES_MANY);
+    ++branch_events[fact->occurrences];
+    applicable_bounds += he_data_occurrences(fact, space, call) == HE_OCCURRENCES_AT_MOST_ONE;
+    return true;
+}
+
+static unsigned branch_opens, branch_values;
+
+static PettaOpenRelationAcquireStatus branch_open(
+        void *context, Space *space, SymbolId head, CettaExprLen arity,
+        bool evaluate_result, bool create, CettaOpenEquationProgram **program) {
+    ++branch_opens;
+    return petta_eval_machine_open_relation_acquire(
+        context, space, head, arity, evaluate_result, create, program);
+}
+
+static bool branch_value(void *context, Space *space, Arena *arena,
+                         const CettaInvocation *invocation, Atom *call,
+                         CettaCallOutcome *outcome) {
+    bool handled = petta_eval_machine_execute_prepared_pure_call(
+        context, space, arena, invocation, call, outcome);
+    branch_values += handled;
+    return handled;
+}
+
+typedef struct {
+    unsigned opens, values;
+    uint64_t snapshots, resumes;
+} BranchCost;
+
+typedef struct {
+    unsigned calls, simpler_syntax, fewer_choices, bounds;
+    unsigned skipped[CETTA_PREPARED_OCCURRENCES_MANY + 1u];
+    unsigned covered[CETTA_PREPARED_OCCURRENCES_MANY + 1u];
+    BranchCost before, after;
+} BranchTotals;
+
+/* Same machine and observer in both runs. Toggle only the guarded
+ * occurrence callback, and read the counters after exhaustion without
+ * enabling an observer that would inhibit the optimization. */
+static BranchCost branch_run(CettaLibraryContext *lib, Space *s, Arena *a,
+                             bool he, Atom *test, const char *answers, bool enabled) {
+    PettaEvalMachineContext context = {
+        .fuel = -1, .library_context = lib, .semantic_authority_epoch = 1u,
+        .prepared_pure_cache = {.root_space = s},
+        .observation_contract = {.demand = {.completion = CETTA_OBSERVATION_ORDERED_STREAM},
+                                  .algebra = CETTA_OBSERVATION_ALGEBRA_EXACT_OCCURRENCES},
+    };
+    assert(cetta_control_plan_derive(context.observation_contract.demand,
+        CETTA_CONTROL_BRANCH_GENERAL, CETTA_CONTROL_BATCH_SINGLETON_ONLY, &context.control_plan));
+    PettaMachineHost host = petta_eval_machine_host(&context, -1, false, he, false, !he,
+        petta_eval_machine_match_semantics(lib, he));
+    assert(!host.measure_stats && host.prepared_pure_branching == petta_eval_machine_prepared_branching);
+    host.prepared_pure_branching = enabled ? trace_branching : NULL;
+    if (host.open_relation_acquire) {
+        assert(host.open_relation_acquire == petta_eval_machine_open_relation_acquire);
+        host.open_relation_acquire = branch_open;
+    }
+    if (host.execute_prepared_pure_call) {
+        assert(host.execute_prepared_pure_call == petta_eval_machine_execute_prepared_pure_call);
+        host.execute_prepared_pure_call = branch_value;
+    }
+    branch_opens = branch_values = applicable_bounds = 0u;
+    memset(branch_events, 0, sizeof(branch_events));
+    PettaMachine machine;
+    assert(petta_machine_init(&machine, s, a, test, NULL, &host));
+    if (he) petta_machine_set_answers_collected_whole(&machine);
+    for (;;) {
+        Atom *answer = NULL;
+        Bindings environment;
+        PettaMachineStep step = petta_machine_next(&machine, &answer, &environment);
+        if (step == PETTA_MACHINE_STEP_ANSWER) {
+            assert(*answers);
+            const char *expected = *answers++ == '+' ? "accepted" : "rejected";
+            assert(atom_eq(bindings_apply_if_vars(&environment, a, answer), atom_symbol(a, expected)));
+        }
+        bindings_free(&environment);
+        if (step == PETTA_MACHINE_STEP_EXHAUSTED) break;
+        assert(step == PETTA_MACHINE_STEP_ANSWER);
+    }
+    assert(!*answers);
+    PettaMachineStats stats;
+    assert(petta_machine_stats(&machine, &stats));
+    BranchCost result = {.opens=branch_opens, .values=branch_values,
+        .snapshots=stats.choice_continuation_snapshots, .resumes=stats.choice_resumes};
+    petta_machine_destroy(&machine);
+    petta_eval_machine_context_release(&context);
+    return result;
+}
+
+static void record_branch_cost(BranchCost *sum, BranchCost current) {
+    sum->opens += current.opens;
+    sum->values += current.values;
+    sum->snapshots += current.snapshots;
+    sum->resumes += current.resumes;
+}
+
+/* One closed call at one revision is one decision, even if an evaluator
+ * inspects the bound several times. '+' denotes a matching 10 and '-'
+ * any other target. A miss remains a stuck call under HE and fails in
+ * PeTTa. A literal destination observes the matching occurrences only. */
+static void observed_branching(CettaLibraryContext *lib, Space *s, Arena *a, bool he,
+                               const char *source, const char *matches, BranchTotals *total) {
+    bool previous = g_he_shared_execution;
+    g_he_shared_execution = he;
+    if (!lib->petta_program)
+        lib->petta_program = petta_program_new_with_rules(eval_admitted_rule_forms());
+    assert(lib->petta_program && petta_program_synchronize_space(lib->petta_program, s));
+    CettaPreparedOccurrences n = !*matches ? CETTA_PREPARED_OCCURRENCES_NONE :
+        matches[1] ? CETTA_PREPARED_OCCURRENCES_MANY : CETTA_PREPARED_OCCURRENCES_ONE;
+    char text[256], passed[16] = {0};
+    int used = snprintf(text, sizeof(text), he ? "(case %s ((10 accepted) ($v rejected)))" :
+                                                 "(let 10 %s accepted)", source);
+    assert(used > 0 && (size_t)used < sizeof(text) && strlen(matches) < sizeof(passed));
+    for (size_t i = 0, k = 0; matches[i]; ++i) if (matches[i] == '+') passed[k++] = '+';
+    const char *answers = he ? (*matches ? matches : "-") : passed;
+    Atom *test = fixture_atom(a, text);
+    BranchCost before = branch_run(lib, s, a, he, test, answers, false);
+    BranchCost after = branch_run(lib, s, a, he, test, answers, true);
+    assert(branch_events[n] != 0u);
+    ++total->calls;
+    ++total->covered[n];
+    bool bounded = n != CETTA_PREPARED_OCCURRENCES_MANY;
+    assert((applicable_bounds != 0u) == bounded);
+    assert(bounded || (before.opens == after.opens && before.snapshots == after.snapshots));
+    total->bounds += bounded;
+    total->fewer_choices += before.snapshots > after.snapshots;
+    total->skipped[n] += before.opens && !after.opens;
+    record_branch_cost(&total->before, before);
+    record_branch_cost(&total->after, after);
+    if (he) {
+        EvalExecutionScope execution = {0};
+        eval_execution_scope_enter(&execution, s);
+        Atom *call = fixture_atom(a, source);
+        HeSingleAnswerScope syntax = {0};
+        bool prior = !he_term_single_answer_in(s, call, &syntax, 0u);
+        free(syntax.heads);
+        eval_node_memo_free(&syntax.walk.asked);
+        /* Read the production batch bit at a typed Number argument.
+         * The baseline is the HE admission walk still used on refusal. */
+        Atom *operands[] = {atom_symbol(a, "branch-use"), call};
+        const uint8_t computed[] = {0, 1};
+        Atom *formal[2] = {0};
+        uint8_t batches[2] = {0};
+        bool defer;
+        assert(he_machine_argument_formals(NULL, s, a, operands, 2, operands,
+                                            computed, formal, batches, &defer));
+        assert(!defer && formal[1] && atom_eq(formal[1], atom_symbol(a, "Number")));
+        bool now = batches[1] != 0;
+        assert(now == (n == CETTA_PREPARED_OCCURRENCES_MANY));
+        total->simpler_syntax += prior && !now;
+        eval_execution_scope_leave(&execution);
+    }
+    g_he_shared_execution = previous;
+}
+
+static void branch_results(bool he, const BranchTotals *t) {
+    unsigned misses = t->skipped[CETTA_PREPARED_OCCURRENCES_NONE];
+    unsigned single = t->skipped[CETTA_PREPARED_OCCURRENCES_ONE];
+    assert(t->calls == 12u && t->bounds == 9u && !t->skipped[CETTA_PREPARED_OCCURRENCES_MANY]);
+    if (he) assert(t->simpler_syntax > 0u);
+    else assert(misses && single && t->after.opens < t->before.opens);
+    printf("Branch decisions in %s, %u calls (%u misses, %u singletons, %u multiple), "
+           "%u applicable bounds, fewer snapshots on %u (%" PRIu64 " -> %" PRIu64 "), "
+           "resumes %" PRIu64 " -> %" PRIu64, he ? "HE" : "PeTTa", t->calls,
+           t->covered[CETTA_PREPARED_OCCURRENCES_NONE], t->covered[CETTA_PREPARED_OCCURRENCES_ONE],
+           t->covered[CETTA_PREPARED_OCCURRENCES_MANY], t->bounds, t->fewer_choices,
+           t->before.snapshots, t->after.snapshots, t->before.resumes, t->after.resumes);
+    if (he) printf(", newly unbatched Number arguments %u", t->simpler_syntax);
+    else printf(", open probes bypassed on %u misses + %u singletons (%u -> %u), "
+                "prepared calls %u -> %u", misses, single, t->before.opens, t->after.opens,
+                t->before.values, t->after.values);
+    putchar('\n');
+}
+
+static unsigned prepared_branching_controls(void) {
+    CettaLibraryContext *prior = g_library_context;
+    for (unsigned index = 0u; index < 2u; ++index) {
+        CettaLanguageId lang = index ? CETTA_LANGUAGE_HE : CETTA_LANGUAGE_PETTA;
+        const CettaProfile *profile = index ? cetta_profile_he_extended() : cetta_profile_petta_extended();
+        CettaLibraryContext *lib = calloc(1u, sizeof(*lib));
+        assert(lib);
+        cetta_library_context_init_for_language_profile(lib, lang, profile);
+        eval_set_library_context(lib);
+        Arena a;
+        arena_init(&a);
+        Space s;
+        space_init(&s);
+        Registry registry;
+        registry_init(&registry);
+        space_add(&s, fixture_atom(&a, "(= (branch-route red) 10)"));
+        space_add(&s, fixture_atom(&a, "(= (branch-route blue) 20)"));
+        space_add(&s, fixture_atom(&a, "(= (branch-pair (Pair $x $x)) 10)"));
+        space_add(&s, fixture_atom(&a, "(= (branch-pair (Pair $x red)) 10)"));
+        space_add(&s, fixture_atom(&a, "(= (branch-any $x) 10)"));
+        if (index) {
+            space_add(&s, fixture_atom(&a, "(: branch-use (-> Number Number))"));
+            space_add(&s, fixture_atom(&a, "(= (branch-use $n) $n)"));
+        }
+        if (!index) assert(petta_program_synchronize_space(lib->petta_program, &s));
+        const char *request = "(branch-route red)";
+        Atom *call = fixture_atom(&a, request);
+        CettaPreparedPureBranching fact;
+        EvalOutcome outcome;
+        Atom *other = fixture_atom(&a, "(branch-route blue)");
+        Atom *missing = fixture_atom(&a, "(branch-route green)");
+        assert(prepared_pure_branching(NULL, &s, &a, call, &fact));
+        assert(fact.occurrences == CETTA_PREPARED_OCCURRENCES_ONE);
+        assert(!cetta_prepared_pure_single_occurrence(&fact, &s, other));
+        assert(prepared_pure_branching(NULL, &s, &a, missing, &fact));
+        assert(fact.occurrences == CETTA_PREPARED_OCCURRENCES_NONE);
+        /* A failed cold inquiry neither reuses a prior miss nor
+         * records a refusal against the next healthy invocation. */
+        refusal_program_allocation_fail = true;
+        assert(!prepared_pure_branching(NULL, &s, &a, call, &fact));
+        assert(!refusal_program_allocation_fail && !fact.subject &&
+               fact.occurrences == CETTA_PREPARED_OCCURRENCES_UNKNOWN);
+        assert(prepared_pure_branching(NULL, &s, &a, call, &fact));
+        assert(fact.occurrences == CETTA_PREPARED_OCCURRENCES_ONE);
+        BranchTotals totals = {0};
+        observed_branching(lib, &s, &a, index, request, "+", &totals);
+        observed_branching(lib, &s, &a, index, "(branch-route blue)", "-", &totals);
+        observed_branching(lib, &s, &a, index, "(branch-route green)", "", &totals);
+        observed_branching(lib, &s, &a, index, "(branch-any red)", "+", &totals);
+        observed_branching(lib, &s, &a, index, "(branch-pair (Pair red red))", "++", &totals);
+        observed_branching(lib, &s, &a, index, "(branch-pair (Pair blue red))", "+", &totals);
+        observed_branching(lib, &s, &a, index, "(branch-pair (Pair blue blue))", "+", &totals);
+        observed_branching(lib, &s, &a, index, "(branch-pair (Pair blue green))", "", &totals);
+        if (index) {
+            EvalExecutionScope scope = {0};
+            eval_execution_scope_enter(&scope, &s);
+            assert(!he_term_may_branch(&s, &a, missing, 0u));
+            assert(!he_term_may_branch(&s, &a, call, 0u));
+            eval_execution_scope_leave(&scope);
+        }
+        session_cache_eval_directive(lib, &s, &a, &registry, lang, profile, request, &outcome);
+        assert(outcome.results.len == 1u && atom_eq(outcome.results.items[0], atom_int(&a, 10)));
+        eval_outcome_free(&outcome);
+        PreparedPureProgramCache *cache = lib->prepared_pure_programs;
+        assert(prepared_pure_branching(cache, &s, &a, call, &fact));
+        assert(fact.value_bodies && cetta_prepared_pure_single_occurrence(&fact, &s, call));
+        assert(fact.occurrences == CETTA_PREPARED_OCCURRENCES_ONE);
+        assert(!prepared_pure_branching(cache, &s, &a, fixture_atom(&a, "(branch-route $x)"), &fact));
+        assert(!prepared_pure_branching(cache, &s, &a, fixture_atom(&a, "(branch-route red blue)"), &fact));
+        PettaEvalMachineContext machine = {.fuel = -1, .library_context = lib,
+                                            .active_prepared_cache = cache};
+        assert(petta_eval_machine_prepared_branching(&machine, &s, &a, call, &fact));
+        machine.fuel = 1;
+        assert(!petta_eval_machine_prepared_branching(&machine, &s, &a, call, &fact));
+        assert(!fact.subject && !fact.at_most_one_occurrence);
+        machine.fuel = -1;
+        CettaEvalEpisode *prior_episode = g_eval_completion_tracker;
+        CettaEvalEpisode limited = cetta_eval_episode_begin(NULL, 1);
+        g_eval_completion_tracker = &limited;
+        assert(!petta_eval_machine_prepared_branching(&machine, &s, &a, call, &fact));
+        assert(!fact.subject && !fact.at_most_one_occurrence && limited.budget_remaining == 1u);
+        g_eval_completion_tracker = prior_episode;
+        petta_eval_machine_context_release(&machine);
+        if (index) {
+            EvalExecutionScope scope = {0};
+            eval_execution_scope_enter(&scope, &s);
+            assert(!he_term_may_branch(&s, &a, call, 0u));
+            eval_execution_scope_leave(&scope);
+        }
+        /* Recheck the new authority before consulting cold clauses. */
+        assert(prepared_pure_branching(cache, &s, &a, call, &fact));
+        lib->active_mask ^= 1u;
+        assert(!cetta_prepared_pure_branching_current(&fact, &s, call));
+        assert(prepared_pure_branching(cache, &s, &a, call, &fact));
+        assert(fact.occurrences == CETTA_PREPARED_OCCURRENCES_ONE);
+        lib->active_mask ^= 1u;
+        session_cache_eval_directive(lib, &s, &a, &registry, lang, profile, request, &outcome);
+        eval_outcome_free(&outcome);
+        assert(prepared_pure_branching(cache, &s, &a, call, &fact));
+        space_add(&s, fixture_atom(&a, "(= (branch-route red) 10)"));
+        if (!index) assert(petta_program_synchronize_space(lib->petta_program, &s));
+        assert(!cetta_prepared_pure_single_occurrence(&fact, &s, call));
+        assert(prepared_pure_branching(cache, &s, &a, call, &fact));
+        assert(fact.occurrences == CETTA_PREPARED_OCCURRENCES_MANY && fact.at_most_one_target);
+        assert(prepared_pure_branching(cache, &s, &a, other, &fact));
+        assert(fact.occurrences == CETTA_PREPARED_OCCURRENCES_ONE);
+        observed_branching(lib, &s, &a, index, request, "++", &totals);
+        observed_branching(lib, &s, &a, index, "(branch-route blue)", "-", &totals);
+        observed_branching(lib, &s, &a, index, "(branch-route green)", "", &totals);
+        session_cache_eval_directive(lib, &s, &a, &registry, lang, profile, request, &outcome);
+        assert(outcome.results.len == 2u && atom_eq(outcome.results.items[0], outcome.results.items[1]));
+        eval_outcome_free(&outcome);
+        if (index) {
+            EvalExecutionScope scope = {0};
+            eval_execution_scope_enter(&scope, &s);
+            assert(he_term_may_branch(&s, &a, call, 0u));
+            assert(!he_term_may_branch(&s, &a, other, 0u));
+            eval_execution_scope_leave(&scope);
+        }
+        space_add(&s, fixture_atom(&a, "(= (branch-route red) 30)"));
+        observed_branching(lib, &s, &a, index, request, "++-", &totals);
+        branch_results(index, &totals);
+        /* A registry shadow can change dispatch without editing the
+         * equations. Both cached and cold inquiries must decline. */
+        Registry shadow;
+        registry_init(&shadow);
+        registry_bind(&shadow, "branch-route", atom_int(&a, 99));
+        Registry *prior_registry = g_registry;
+        g_registry = &shadow;
+        assert(!prepared_pure_branching(cache, &s, &a, other, &fact));
+        assert(!prepared_pure_branching(NULL, &s, &a, other, &fact));
+        g_registry = prior_registry;
+        registry_free(&shadow);
+        assert(prepared_pure_branching(cache, &s, &a, other, &fact));
+        assert(fact.occurrences == CETTA_PREPARED_OCCURRENCES_ONE);
+        CettaPreparedPureBranching prior_one = fact;
+        Atom *signature = fixture_atom(&a, "(: branch-route (-> Atom Number))");
+        space_add(&s, signature);
+        if (!index) assert(petta_program_synchronize_space(lib->petta_program, &s));
+        assert(!cetta_prepared_pure_branching_current(&prior_one, &s, other));
+        assert(!prepared_pure_branching(cache, &s, &a, other, &fact));
+        assert(!prepared_pure_branching(NULL, &s, &a, call, &fact));
+        assert(space_remove(&s, signature));
+        if (!index) assert(petta_program_synchronize_space(lib->petta_program, &s));
+        assert(!cetta_prepared_pure_branching_current(&prior_one, &s, other));
+        assert(prepared_pure_branching(cache, &s, &a, other, &fact));
+        assert(fact.occurrences == CETTA_PREPARED_OCCURRENCES_ONE);
+        /* Returning to the earlier text requires a fresh miss. */
+        assert(prepared_pure_branching(cache, &s, &a, missing, &fact));
+        assert(fact.subject == missing && fact.occurrences == CETTA_PREPARED_OCCURRENCES_NONE);
+        CettaPreparedPureBranching miss = fact;
+        Atom *added = fixture_atom(&a, "(= (branch-route green) 40)");
+        space_add(&s, added);
+        if (!index) assert(petta_program_synchronize_space(lib->petta_program, &s));
+        assert(!cetta_prepared_pure_branching_current(&miss, &s, missing));
+        assert(prepared_pure_branching(cache, &s, &a, missing, &fact));
+        assert(fact.subject == missing && fact.occurrences == CETTA_PREPARED_OCCURRENCES_ONE);
+        assert(space_remove(&s, added));
+        if (!index) assert(petta_program_synchronize_space(lib->petta_program, &s));
+        assert(!cetta_prepared_pure_branching_current(&fact, &s, missing));
+        assert(!cetta_prepared_pure_branching_current(&miss, &s, missing));
+        assert(prepared_pure_branching(cache, &s, &a, missing, &fact));
+        assert(fact.subject == missing && fact.occurrences == CETTA_PREPARED_OCCURRENCES_NONE);
+        if (!index) {
+            assert(cetta_library_petta_memo_enable(lib, atom_head_symbol_id(missing), false, 1u));
+            assert(!cetta_prepared_pure_branching_current(&fact, &s, missing));
+            assert(!prepared_pure_branching(cache, &s, &a, missing, &fact));
+            assert(!prepared_pure_branching(NULL, &s, &a, other, &fact));
+        }
+        registry_free(&registry);
+        space_free(&s);
+        arena_free(&a);
+        eval_set_library_context(prior);
+        cetta_library_context_free(lib);
+        free(lib);
+    }
+    puts("PASS: HE and PeTTa share guarded branching, including stale, bounded and duplicate calls");
+    return 2u;
 }
 
 static unsigned session_prepared_pure_cache_controls(void) {
@@ -12634,6 +12998,7 @@ int main(int argc, char **argv) {
     if (ledger_only)
         checks += source_computation_plans() + source_invocation_plans() + generic_budget_checks() + source_first_success_plans() + retry_demand_controls() + callable_signature_reuse_controls() + callable_preparation_retry_controls();
     if (session_cache_only || argc == 1) {
+        checks += prepared_branching_controls();
         unsigned session_checks = session_prepared_pure_cache_controls();
         printf("PASS: %u session prepared-pure cache controls (reuse, live mutation, lang/profile isolation, LRU cap)\n",
                session_checks);

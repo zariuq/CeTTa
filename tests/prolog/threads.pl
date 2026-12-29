@@ -204,6 +204,14 @@ law(( mutex_create(duplicate_gate),
 law(mutex_create(a,[alias(b)]),x,raises(uninstantiation_error(a))).
 law(mutex_create(1),x,raises(type_error(mutex,1))).
 law(mutex_create(_,[alias(1)]),x,raises(type_error(atom,1))).
+lock_counts(L,C) :-
+    with_output_to(string(T),mutex_statistics),
+    split_string(T,"\n","",Lines), member(Line,Lines),
+    split_string(Line," "," ",["L_UMUTEX",Held,Waits]),
+    number_string(L,Held), number_string(C,Waits).
+law((lock_counts(A,B),mutex_create(M),mutex_lock(M),mutex_lock(M),mutex_unlock(M),
+     mutex_unlock(M),with_mutex(M,true),mutex_destroy(M),
+     lock_counts(X,Y),X>=A+3,Y>=B,Y=<X),ok,[ok]).
 law(mutex_lock(_),x,raises(instantiation_error)).
 law(mutex_lock(f(a)),x,raises(type_error(mutex,f(a)))).
 law(mutex_trylock(4),x,raises(type_error(mutex,4))).

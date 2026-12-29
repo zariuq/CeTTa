@@ -86,7 +86,7 @@ typedef struct {
     /* For each field of a constructor, zero if nothing after it mentions it. */
     LeanTerm field_uses;
     uint32_t num_params, indices, fields, ordinal, nested, motives, minors;
-    uint64_t height;
+    uint64_t height, prop_args;
     unsigned features;
     bool recursive, reflexive, singleton, hidden;
     unsigned arithmetic;
@@ -207,6 +207,7 @@ typedef struct {
     bool hidden;
     uint64_t collection;
     size_t declarations, checked, before;
+    uint64_t work_before;
     bool active, reusable;
     LeanTransition transitions[LEAN_POSITIVE_SLOTS];
     LeanLevelKey maps[LEAN_LEVEL_KEYS];
@@ -222,11 +223,11 @@ typedef struct {
     const LeanStep *replay;
     size_t size, capacity;
     LeanProof formation, witness;
-    TcTermMemo inferred, weak, head, reusable;
+    TcTermMemo inferred, weak, head, reusable, unshifted, place_closed;
     TcTripleMemo compared;
     LeanPositiveHistory *history;
     uint32_t stamp;
-    bool weak_dirty, support_only;
+    bool weak_dirty, support_only, place_admitted;
     /* A failed comparison remembers its residual pair, never a proof.
      * Only the admission boundary can decide if this pair mattered. */
     TcTripleMemo blocked;
@@ -263,6 +264,7 @@ typedef struct {
     struct LeanPausedGraphs *paused;
     struct LeanEvaluation *evaluation;
     struct LeanExpansion *expanding;
+    struct LeanPlaceState *place_state;
     bool borrowed_terms, retain_equations, group_products, retain_history;
     CettaLeanProfile policy;
     LeanVerdict status;
@@ -280,7 +282,7 @@ typedef struct {
     uint64_t attempt;
     uint32_t attempts;
     LeanLimit limit;
-    bool checking_equations, support_only, default_work;
+    bool checking_equations, support_only, verdict_only, default_work;
     /* The numeral or truth value that the last observation ended with. */
     LeanTerm observed;
     /* Why nothing is known about a declaration, the first such one in
@@ -379,6 +381,7 @@ void lean_start_value(LeanKernel *, const LeanDecl *);
 void lean_finish_value(LeanKernel *, const LeanDecl *);
 void lean_graph_free(LeanGraph *);
 void lean_release_scratch(LeanKernel *);
+void lean_place_free(LeanKernel *);
 void lean_reset_wave_scratch(LeanKernel *, bool clear_decl);
 void lean_end_evaluation(LeanKernel *);
 bool lean_put_grow(LeanKernel *, TcTermMemo *, uint64_t key, uint32_t value);
@@ -802,6 +805,13 @@ LeanTerm lean_natural_reduce(LeanKernel *, LeanTerm source, bool expand);
 bool lean_closed(LeanKernel *, LeanTerm);
 bool lean_diagnose(LeanKernel *, LeanTerm term, LeanTerm expected);
 bool lean_formation(LeanKernel *, LeanTerm, LeanTerm *, LeanProof *);
+bool lean_place_formation(LeanKernel *, LeanTerm, LeanTerm *);
+bool lean_place_check(LeanKernel *, LeanTerm, LeanTerm);
+bool lean_place_active(const LeanKernel *);
+LeanTerm lean_place_infer_in_scope(LeanKernel *, LeanTerm g, LeanTerm term);
+bool lean_place_form_in_scope(LeanKernel *, LeanTerm g, LeanTerm type, LeanTerm *level_out);
+LeanTerm lean_place_known_type(const LeanKernel *, LeanTerm g, LeanTerm term);
+LeanProof lean_mk_place_irrel(LeanKernel *, LeanTerm g, LeanTerm a, LeanTerm b);
 LeanTerm lean_converted(const LeanKernel *, LeanProof, LeanTerm ctx, LeanTerm a);
 LeanTerm lean_level_of(LeanKernel *, LeanTerm ctx, LeanTerm type, LeanProof *);
 bool lean_has_type(LeanKernel *, LeanTerm ctx, LeanTerm term, LeanTerm type);

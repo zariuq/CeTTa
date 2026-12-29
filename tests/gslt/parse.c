@@ -45,6 +45,42 @@ static void name_cases(CeGrammar *grammar) {
     }
 }
 
+/* The packed chart for independent declarations should scale with
+ * their number. Check source order and offsets before comparing sizes. */
+static size_t declaration_list(CeGrammar *g, size_t count) {
+    CeArena a={0};
+    CeError e={0};
+    size_t space=80+32*count;
+    char *text=ce_alloc(&a,space);
+    size_t n=(size_t)snprintf(text,space,"Module Many { Theory T { Types { A; } Terms { ");
+    size_t *at=ce_alloc(&a,count*sizeof(*at));
+    for (size_t i=0;i<count;++i) {
+        at[i]=n;
+        n+=(size_t)snprintf(text+n,space-n,"C%zu . |- : A; ",i);
+        CHECK(n<space);
+    }
+    n+=(size_t)snprintf(text+n,space-n,"} } theory T }");
+    CHECK(n<space);
+    CeTokens tokens={0};
+    CeForest forest={.root=-1};
+    CeTree *tree=NULL;
+    CHECK(ce_lex(g,(CeText){(unsigned char *)text,n},&tokens,&e));
+    CHECK(cetta_gslt_forest(g,&tokens,NULL,&forest,&e));
+    CHECK(ce_forest_count(&forest,2)==1);
+    CHECK(ce_tree_from_forest(g,&forest,&tokens,&a,&tree,&e));
+    const CeTree *block=find_label(g,tree,"BTerms");
+    CHECK(block && block->children[0]->len==count);
+    for (size_t i=0;i<count;++i) {
+        const CeTree *row=block->children[0]->children[i];
+        CHECK(row->offset==at[i] && ce_is(row->children[0]->spelling,ce_format(&a,"C%zu",i)));
+    }
+    size_t size=forest.len;
+    ce_forest_free(&forest);
+    ce_tokens_free(&tokens);
+    ce_arena_free(&a);
+    return size;
+}
+
 static void quoted_cases(CeGrammar *grammar) {
     const struct { const char *input, *decoded; } cases[] = {
         {"\"a/b\"", "a/b"}, {"\"a\\\\b\"", "a\\b"}, {"\"a\\\"b\"", "a\"b"},
@@ -91,6 +127,7 @@ int main(void) {
     CHECK(cetta_gslt_grammar(&g,&grammar_storage,&error));
     name_cases(&g);
     quoted_cases(&g);
+    CHECK(declaration_list(&g,512)<5*declaration_list(&g,128));
 
     /* A surrogate in a quoted name, an overlong sequence in trivia,
      * a value above U+10FFFF and a truncated scalar all fail at ingress. */
@@ -172,6 +209,39 @@ int main(void) {
     CHECK(cetta_gslt_declared_program(&g,&arena,tree,"RhoCalc",&program));
     CHECK(program.rules==1 && program.frames==3);
     CHECK(strstr(program.text,"(equation \"QuoteDrop\" (\"NQuote\" (\"PDrop\" $N)) = $N)"));
+    /* A named theory and a nested application share their declared
+     * program, even though its imports live exclusively in memory. */
+    CHECK(ce_read_file(&arena,"examples/oslf/Consensus.module",&text,&error));
+    CHECK(cetta_gslt_parse(&g,&arena,text,&tree,&error));
+    CeText imported;
+    CHECK(ce_read_file(&arena,"examples/oslf/Quorums.module",&imported,&error));
+    CettaGsltSource pages[]={
+        {"app/Claims.module",(const char *)text.data,text.len},
+        {"app/models/../Quorums.module",(const char *)imported.data,imported.len}
+    };
+    const char *tests="Tests(Q.Family(Q.Membership()))";
+    CHECK(!cetta_gslt_declared_program(&g,&arena,tree,tests,&program));
+    CettaGsltLibrary local={0};
+    CHECK(!cetta_gslt_declared_sources(&g,&arena,tree,pages,1,local,tests,&program));
+    CHECK(cetta_gslt_declared_sources(&g,&arena,tree,pages,2,local,tests,&program));
+    CHECK(program.rules==11 && !program.frames);
+    CHECK(strstr(program.text,"(sorts (HashSet \"Voter\") \"Voter\")"));
+    const char *declared=program.text;
+    CHECK(cetta_gslt_declared_sources(&g,&arena,tree,pages,2,local,"Three",&program));
+    CHECK(!strcmp(declared,program.text));
+    const char *bad[]={"Tests","Tests()","Tests(Q.Family())","Tests(Unknown())",
+        "Tests(Q.Membership(),Q.Membership())","Tests(Q.Membership()) trailing",
+        "Tests(Q.Family(Q.Membership())","Tests(Q.Family(No.Such()))"};
+    for (size_t i=0;i<sizeof(bad)/sizeof(*bad);++i)
+        CHECK(!cetta_gslt_declared_sources(&g,&arena,tree,pages,2,local,bad[i],&program));
+    const char *dirs[]={"missing","lib"};
+    CettaGsltLibrary search={dirs,2};
+    pages[1].name="lib/Quorums.module";
+    CHECK(!cetta_gslt_declared_sources(&g,&arena,tree,pages,2,local,tests,&program));
+    CHECK(cetta_gslt_declared_sources(&g,&arena,tree,pages,2,search,tests,&program));
+    CHECK(!strcmp(declared,program.text));
+    pages[1].name="app/Claims.module";
+    CHECK(!cetta_gslt_declared_sources(&g,&arena,tree,pages,2,search,tests,&program));
     ce_grammar_free(&g);
     ce_arena_free(&grammar_storage);
     ce_arena_free(&arena);

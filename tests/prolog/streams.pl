@@ -479,6 +479,17 @@ law((source(text, S), stream_property(S, position(P)), stream_position_data(line
 % The end of a stream: what end_of_stream(_) says before and after each step, for each way
 % to treat the end. A stream that starts again after its end is never past it.
 at_end(S, X) :- ( stream_property(S, end_of_stream(X)) -> true ; X = none ).
+law((put_bytes(empty_position, []), at(empty_position, P),
+     setup_call_cleanup(open(P, read, S),
+         (at_end(S, A), stream_property(S, position(Pos)), set_stream_position(S, Pos),
+          read(S, X), at_end(S, B), read(S, Y), at_end(S, C)), close(S))),
+    [A,X,B,Y,C], [[not,end_of_file,at,end_of_file,past]]).
+law((put_bytes(empty_peek, []), at(empty_peek, P),
+     setup_call_cleanup(open(P, read, S),
+         (at_end_of_stream(S), at_end(S, A), stream_property(S, position(Pos)),
+          set_stream_position(S, Pos), at_end(S, B), at_end_of_stream(S), at_end(S, C),
+          read(S, X), at_end(S, D)), close(S))),
+    [A,B,C,X,D], [[at,not,at,end_of_file,past]]).
 steps(Kind, Action, Name, Steps) :-
     source(Kind, S), set_stream(S, eof_action(Action)),
     ( Kind == empty -> true ; read_string(S, _, _) ), at_end(S, First),

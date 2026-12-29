@@ -12,7 +12,7 @@ static bool uses_name(GsltReader *o, CeTree *p, const char *name) {
         for (size_t j=0;j<names->len;++j) if (ce_is(child(names,j)->spelling,name)) return false;
     }
     if ((tag(o,p,"PVar") || tag(o,p,"PApplyFormal") || tag(o,p,"PrFresh")) &&
-        ce_is(child(p,0)->spelling,name)) return true;
+        same(name_of(o,child(p,0)),name)) return true;
     CollectionPattern cp=collection_pattern(o,p);
     if (cp.rest && ce_is(cp.rest->spelling,name)) return true;
     for (size_t i=0;i<p->len;++i) if (uses_name(o,child(p,i),name)) return true;
@@ -92,7 +92,7 @@ static bool open_scope(Frame *f, CeTree *sorts, RuleBinder *capture) {
         const char *sort, *hint=NULL;
         if (sorts) {
             CeTree *type=child(sorts,i);
-            if (!(sort=value_sort(o,f->theory,type,NULL)))
+            if (!(sort=clause_sort(f,type)))
                 return ce_error(o->error,type->offset,"expected a declared premise binder sort in %s",f->rule);
         } else {
             RuleBinder *slot=scope_at(capture,i);
@@ -115,24 +115,38 @@ static bool open_member(Frame *f, CeTree *pr) {
     GsltReader *o=f->o;
     Guard *g=f->guard;
     const char *collection=name_of(o,child(pr,0)), *name=name_of(o,child(pr,1));
-    Var *v=lookup(f,collection);
-    if (!name || !v || !v->collection || !v->bound || member_named(f,collection))
-        return ce_error(o->error,pr->offset,"quantification needs a captured finite collection in %s",f->rule);
-    if (!f->scope && !open_scope(f,NULL,v->capture)) return false;
-    Term items;
-    if (!variable(f,child(pr,0),v->sort,false,&items)) return false;
+    Member *parent=member_named(f,collection);
+    const char *type=NULL, *item=NULL, *items=NULL;
+    if (parent) {
+        const Constructor *c=sort_carrier(f->theory,parent->sort);
+        if (!c) return ce_error(o->error,pr->offset,"expected a collection-valued member in %s",f->rule);
+        type=c->sort;
+        item=c->element;
+        items=parent->token;
+    } else {
+        Var *v=lookup(f,collection);
+        if (!name || !v || !v->collection)
+            return ce_error(o->error,pr->offset,"quantification needs a captured finite collection in %s",f->rule);
+        if (!v->bound) offer_before(f,v);
+        if (!f->scope && !open_scope(f,NULL,v->capture)) return false;
+        Term value;
+        if (!variable(f,child(pr,0),v->sort,false,&value)) return false;
+        type=v->sort;
+        item=v->element;
+        items=value.text;
+    }
     Member *m=ce_alloc(o->arena,sizeof(*m));
-    *m=(Member){.name=name,.sort=v->element,.token=local_token(f,name),.outer=f->members,.scope=f->scope,
+    *m=(Member){.name=name,.sort=item,.token=local_token(f,name),.outer=f->members,.scope=f->scope,
                 .surrounding=f->scope?f->scope->depth:0};
     f->members=m;
-    g->open=ce_format(o->arena,"%s(each %s %s (%s. ",g->open,v->sort,items.text,m->token);
+    g->open=ce_format(o->arena,"%s(each %s %s (%s. ",g->open,type,items,m->token);
     g->close=ce_format(o->arena,"))%s",g->close);
     return true;
 }
 
 static const char *guard_type(Frame *f, CeTree *type) {
     GsltReader *o=f->o;
-    const char *name=value_sort(o,f->theory,type,NULL);
+    const char *name=clause_sort(f,type);
     if (name) return name;
     ce_error(o->error,type->offset,"unknown premise sort in %s",f->rule);
     return NULL;
@@ -166,7 +180,11 @@ static bool transition_guard(Frame *f, CeTree *pr) {
     bool infer=!output && word && !lookup(f,word) && !scope_name(f->scope,word) &&
                !member_named(f,word) && (!constant || constant->arity);
     if (!pattern(f,right,infer?g->left.sort:output,true,&g->right)) return false;
-    if (o->declared && (g->left.members || g->right.members)) return false;
+    if (g->view && !scoped && !f->scope) {
+        g->view->transition=g->verb;
+        g->view->left=g->left.view;
+        g->view->right=g->right.view;
+    }
     if (infer && f->theory->nsorts>1) {
         Var *v=lookup(f,word);
         if (!v) return ce_error(o->error,right->offset,"expected a bound answer in %s",f->rule);
@@ -224,6 +242,8 @@ static bool support_slot(Frame *f, CeTree *at, const char *sort, Collection kind
     if (supplied_value(f,name)) {
         if (v->formal || v->collection)
             return ce_error(o->error,at->offset,"expected a captured argument to %s",name);
+        Site *site=site_of(f,name);
+        v->capture=site?site->scope:f->scope;
         offer_before(f,v);
         return true;
     }
@@ -287,6 +307,19 @@ static bool freshness_guard(Frame *f, CeTree *pr) {
     Member *m=member_named(f,name);
     RuleBinder *binder=scope_name(f->scope,name);
     const char *inside=NULL;
+    /* A term occurrence can fix the sort of a name before its first
+     * freshness test. A name exclusive to tests is a literal, however
+     * many times those tests mention it. */
+    Site *site=name?site_of(f,name):NULL;
+    if (site && !v && !m && !binder && f->theory->nsorts) {
+        const char *sort=site->sort;
+        CeTree *row=f->row->declaration, *right=child(row,row->len-1);
+        if (!sort && tag(o,right,"PVar") && ce_is(child(right,0)->spelling,name) && !related(f,&(Var){.name=name}))
+            sort=f->row->from;
+        v=ce_alloc(o->arena,sizeof(*v));
+        *v=(Var){.name=name,.sort=sort?sort:f->theory->sorts[0],.pending_sort=!sort,.next=f->vars};
+        f->vars=v;
+    }
     if (m) point=m->token;
     else if (v && !v->bound && !v->formal && !v->collection) {
         if (f->members && !shared_value(f,name)) {
@@ -308,7 +341,7 @@ static bool freshness_guard(Frame *f, CeTree *pr) {
         if (!variable(f,child(pr,0),NULL,false,&value)) return false;
         point=value.text;
     } else if (binder) point=binder->token;
-    else if (name && !shared_value(f,name)) {
+    else if (name && !site) {
         const char *atom=o->declared?name:gslt_public_atom(o->arena,name);
         point=ce_format(o->arena,"(literal-name %s)",quote(o->arena,atom));
     }
@@ -336,18 +369,31 @@ static bool relation_guard(Frame *f, CeTree *pr) {
     if (j) return judgment_guard(f,pr,j,&f->guard->text);
     CeTree *args=child(pr,1);
     if (same(o->allocate,pred) && (f->members || !reserve_request(f,args))) return false;
-    if (same(pred,"eq")) {
-        if (o->declared || f->members) return ce_error(o->error,pr->offset,"expected a root equality output");
+    if (!o->declared && same(pred,"eq")) {
+        if (f->members) return ce_error(o->error,pr->offset,"expected a root equality output");
         return equality_output(f,args);
     }
     bool provided=definition_site(o,t,r,pred,args);
+    External *external=relation_named(t,pred);
+    if (external && external->arity!=args->len)
+        return ce_error(o->error,pr->offset,"ambiguous relation signature for %s",pred);
     const char **sorts=ce_alloc(a,args->len*sizeof(*sorts));
     RuleView **arguments=ce_alloc(a,args->len*sizeof(*arguments));
     for (size_t k=0;k<args->len;++k) {
         Term arg;
         CeTree *argument=child(child(args,k),0);
-        bool output=tag(o,argument,"PVar") || (provided && k==2);
-        if (!pattern(f,argument,NULL,output,&arg)) return false;
+        /* An ordinary relation is queried with a pattern in each
+         * position. It can supply a body below a constructor or binder.
+         * A directed provider fixes which positions must be inputs. */
+        bool output=tag(o,argument,"PVar") || (provided?k==2:!same(o->allocate,pred));
+        const char *expected=external?external->sorts[k]:NULL;
+        if (!expected && tag(o,argument,"PVar")) {
+            Site *s=site_of(f,name_of(o,child(argument,0)));
+            if (s) expected=s->sort;
+        }
+        f->request=!provided && !same(o->allocate,pred);
+        if (!pattern(f,argument,expected,output,&arg)) return false;
+        f->request=false;
         if (arg.variable && arg.variable->pending_sort)
             return ce_error(o->error,pr->offset,"declare the sort of the external relation argument");
         sorts[k]=arg.sort;
@@ -355,7 +401,6 @@ static bool relation_guard(Frame *f, CeTree *pr) {
         types=ce_format(a,"%s %s",types,wire_sort(a,t,arg.sort));
         values=ce_format(a,"%s %s",values,arg.text);
     }
-    External *external=relation_named(t,pred);
     if (external && !same(types,external->types))
         return ce_error(o->error,pr->offset,"ambiguous relation signature for %s",pred);
     if (!external) {
@@ -366,6 +411,8 @@ static bool relation_guard(Frame *f, CeTree *pr) {
     }
     QueryView *query=ce_alloc(a,sizeof(*query));
     *query=(QueryView){external,arguments,r->queries};
+    if (f->guard->view)
+        *f->guard->view=(PremiseView){.relation=pred,.arguments=arguments,.arity=args->len};
     r->queries=query;
     f->guard->text=ce_format(a,"(relation %s (sorts%s)%s)",quote(a,pred),types,values);
     return true;
@@ -411,6 +458,8 @@ static bool must_wait(Frame *f, CeTree *test, const bool *done) {
 static bool compile_guards(Frame *f, Guard *guards, size_t *count) {
     GsltReader *o=f->o;
     if (!f->conditions) return true;
+    if (o->declared && f->equation)
+        f->row->premises=ce_alloc(o->arena,f->conditions->len*sizeof(PremiseView));
     size_t tests=0;
     bool *done=ce_alloc(o->arena,f->conditions->len*sizeof(*done));
     for (size_t i=0;i<f->conditions->len;++i)
@@ -433,6 +482,10 @@ static bool compile_guards(Frame *f, Guard *guards, size_t *count) {
         if (exclusion_premise(f,pr)) continue;
         Guard *g=&guards[*count];
         *g=(Guard){.source=pr,.open="",.close="",.test=tests};
+        if (f->row->premises) {
+            PremiseView *view=&f->row->premises[f->row->npremises++];
+            if (!tag(o,pr,"PrForAll")) g->view=view;
+        }
         f->guard=g;
         if (tag(o,pr,"PrForAll")) ++tests;
         while (tag(o,pr,"PrForAll")) {

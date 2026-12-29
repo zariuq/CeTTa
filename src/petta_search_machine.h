@@ -713,6 +713,12 @@ typedef struct {
      * that no decline is known. */
     bool (*prepared_pure_call_declined)(
         void *context, Space *space, SymbolId head, CettaExprLen arity);
+    /* A current proof about a closed pure call with ready operands.
+     * The ordinary machine remains responsible for dispatch, evaluation
+     * and completion. A refusal preserves every alternative. */
+    bool (*prepared_pure_branching)(
+        void *context, Space *space, Arena *scratch, Atom *call,
+        CettaPreparedPureBranching *fact);
     /* A revision-keyed program fact: the relation has declined compilation
      * of its ordered answers (collect_closed_answers).  False means only
      * that no decline is known. */
@@ -1072,8 +1078,8 @@ bool petta_machine_last_answer_raised(const PettaMachine *machine);
  * a copy of them, as a child machine does. */
 bool petta_machine_inherit_delayed_goals(PettaMachine *machine,
                                          const CettaDelayService *service);
-/* The goals the machine delays on an answer's variables (those of the
- * answer, of the values its environment gives, and the visible variables it
+/* Local obligations and goals on an answer's variables (those of the
+ * answer, the values its environment gives, and the visible variables it
  * leaves unbound), as a conditional answer's payload (carried components):
  * the caller withdraws what it delays on those variables and suspends these
  * in their place.  NULL when there is none. */

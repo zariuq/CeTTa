@@ -104,6 +104,7 @@ library(system/queues).
 library(system/database).
 library(system/continuations).
 library(system/tables).
+library(system/table_wrappers).
 library(tableutil).
 library(tables).
 library(wfs).
@@ -117,6 +118,7 @@ library(system/streams).
 library(system/numbers).
 library(system/attributes).
 library(system/files).
+library(system/iris).
 library(system/sources).
 library(system/modules).
 library(system/halting).
@@ -126,6 +128,7 @@ library(system/packs).
 library(system/resources).
 library(system/libraries).
 library(system/reading).
+library(system/tracing).
 library(system/input_contexts).
 library(system/predicates).
 library(system/query_text).

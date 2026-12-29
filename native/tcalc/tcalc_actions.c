@@ -20,6 +20,12 @@ static uint32_t width(const TcTerms *t, TcTerm term) {
     return tc_kind(t, term) == TC_EXPRESSION ? tc_length(t, term) : 0;
 }
 
+bool tc_action_atom(const TcTerms *terms, TcTerm atom) {
+    if (!width(terms, atom)) return false;
+    TcTerm head = tc_item(terms, atom, 0);
+    return word(terms, head, "await") || word(terms, head, "whenever") || word(terms, head, "@scope");
+}
+
 /* The locals are written outside in. Feed them to the ordinary
  * simultaneous substitution so references under another receiver
  * still point to the right binder. */

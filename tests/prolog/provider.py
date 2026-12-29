@@ -93,6 +93,42 @@ with tempfile.TemporaryDirectory() as work:
         check(source, "(Error (offered) (undecided uncertain))\n"
               "(Error (uncertain) (undecided uncertain))\n()\n(good)\n", setting, "1", True)
 
+# A connected delay can travel to a caller. A private one would have
+# no way to wake there. Reading it must neither lose it nor cause its
+# effect. The argument and its reported dif goal use the same variable.
+with tempfile.TemporaryDirectory() as work:
+    rule = Path(work) / "private.pl"
+    rule.write_text(""":- dynamic touched/1.
+private_wait(ok) :- freeze(X,assertz(touched(X))),garbage_collect.
+joined(X,ok) :- freeze(X,Y=go),freeze(Y,assertz(touched(link))),garbage_collect.
+mixed(X,ok) :- dif(X,ban),freeze(_,fail),garbage_collect.
+both(ok) :- freeze(_,fail),undefined.
+awake(ok) :- freeze(X,true),X=now.
+back(ok) :- (freeze(_,fail),fail;true),garbage_collect.
+collected(ok) :- findall(ok,freeze(_,fail),[ok]),garbage_collect.
+observed(L) :- findall(X,touched(X),L).
+""")
+    source = Path(work) / "private.metta"
+    source.write_text(f"""!(import! &self (library lib_import))
+!(import_prolog_functions_from_file "{rule.as_posix()}"
+    (private_wait joined mixed both awake back collected observed))
+!(println! (catch (private_wait)))
+!(println! (catch (mixed $x)))
+!(println! (catch (both)))
+!(println! (awake))
+!(println! (back))
+!(println! (collected))
+!(println! (observed))
+!(println! (collapse (let* (($a (joined $x)) ($x yes)) $a)))
+!(println! (observed))
+""")
+    for setting in "01":
+        check(source,
+              "(Error (private_wait) (undecided ([|] (freeze $V0 (: user (assertz (touched $V0)))) ([]))))\n"
+              "(Error (mixed $V0) (undecided ([|] (dif $V0 ban) ([|] (freeze $V1 (: user fail)) ([])))))\n"
+              "(Error (both) (undecided (: system undefined) ([|] (freeze $V0 (: user fail)) ([]))))\n"
+              "ok\nok\nok\n()\n(ok)\n(link)\n", setting, "1", True)
+
 # An application owns both hooks. Reading a suspended result must not
 # run the description hook. Its later unification runs once per branch.
 with tempfile.TemporaryDirectory() as work:

@@ -261,7 +261,13 @@ goal((A0*->B0), Place0, (A*->B), Place, In, Done, Seen, [NewB|NewA]) :- !,
     goal(B0, PlaceB0, B, PlaceB, In, Done, [NewA|Seen], NewB).
 goal((A0;B0), Place0, (A;B), Place, In, Done, Seen, [NewB|NewA]) :- !,
     within(Place0, [PlaceA0,PlaceB0], [PlaceA,PlaceB], Place),
-    goal(A0, PlaceA0, A, PlaceA, In, Done, Seen, NewA),
+    goal(A0, PlaceA0, Left, LeftPlace, In, Done, Seen, NewA),
+    % A conditional introduced by a hook belongs to the left goal.
+    % It cannot commit the disjunction that surrounds the source call.
+    (   nonvar(Left), Left = (_->_), \+ (nonvar(A0), A0 = (_->_))
+    ->  A = (Left,true)
+    ;   A = Left, PlaceA = LeftPlace
+    ),
     goal(B0, PlaceB0, B, PlaceB, In, Done, Seen, NewB).
 goal(\+A0, Place0, \+A, Place, In, Done, Seen, []) :- !,
     within(Place0, [PlaceA0], [PlaceA], Place),

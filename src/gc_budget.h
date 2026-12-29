@@ -24,6 +24,22 @@ static inline size_t cetta_gc_budget_product(size_t count, size_t width) {
         ? SIZE_MAX : count * width;
 }
 
+/* Growth above the last collection and pressure on reserved storage
+ * are independent observations. A bound beyond the machine range
+ * cannot be crossed by a representable use. */
+static inline bool cetta_gc_stack_pressure(size_t used, size_t capacity, size_t retained,
+                                           size_t minimum, size_t low, int factor) {
+    if (used <= capacity && minimum <= capacity - used)
+        return false;
+    if (factor < 0) {
+        /* Compare by division so neither the absolute value of INT_MIN
+         * in a signed word nor the product has to be represented. */
+        size_t scale = (size_t)0 - (size_t)factor;
+        return used > low || retained > (low - used) / scale;
+    }
+    return used > cetta_gc_budget_add(cetta_gc_budget_product((size_t)factor, retained), low);
+}
+
 static inline size_t cetta_gc_collection_budget(size_t configured,
                                                 size_t retained_bytes) {
     return cetta_gc_budget_add(retained_bytes,

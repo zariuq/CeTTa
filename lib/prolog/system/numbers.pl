@@ -1,10 +1,9 @@
 :- module(system_numbers, [
-    rational/1, rational/3, divmod/4, nth_integer_root_and_remainder/4,
+    rational/3, divmod/4, nth_integer_root_and_remainder/4,
     float_class/2, float_parts/4, bounded_number/3, set_random/1, random_property/1
 ]).
 :- autoload(library(error)).
 
-rational(X) :- number(X), \+ float(X).
 rational(X, N, D) :- rational(X), A is numerator(X), B is denominator(X), N = A, D = B.
 
 divmod(Dividend, Divisor, Quotient, Remainder) :-

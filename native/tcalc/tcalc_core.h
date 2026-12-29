@@ -605,7 +605,8 @@ typedef enum {
     TC_PROOF_ENDPOINTS,    /* one proof per value at the requested sort */
     TC_PROOF_OUTGOING,     /* one proof per pair of target sort and value */
     TC_PROOF_DERIVATIONS,  /* every distinct rewrite witness, at every target sort */
-    TC_PROOF_WITNESSES     /* distinct witnesses between the requested endpoints */
+    TC_PROOF_WITNESSES,    /* distinct witnesses between the requested endpoints */
+    TC_PROOF_REPRESENTATIVES /* one conversion claim per value of the source sort */
 } TcProofObservation;
 
 static inline bool tc_observe_proofs(TcProofObservation observation) {
@@ -635,11 +636,13 @@ typedef struct {
 } TcGoal;
 
 static inline bool tc_goal_listing(TcGoal goal) {
-    return (goal.step && !goal.target) || goal.observation == TC_PROOF_WITNESSES;
+    return (goal.step && !goal.target) || goal.observation == TC_PROOF_WITNESSES ||
+           goal.observation == TC_PROOF_REPRESENTATIVES;
 }
 
 static inline bool tc_lists_claims(TcGoal goal) {
-    return goal.path || tc_observe_sorts(goal.observation) || goal.observation == TC_PROOF_WITNESSES;
+    return goal.path || tc_observe_sorts(goal.observation) || goal.observation == TC_PROOF_WITNESSES ||
+           goal.observation == TC_PROOF_REPRESENTATIVES;
 }
 
 TcDecision tc_prove(TcProgram *program, const TcInterpretation *how, TcGoal goal,

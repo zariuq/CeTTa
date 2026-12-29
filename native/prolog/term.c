@@ -238,7 +238,7 @@ static bool walk(Pl *p, Term *t, Term *needle) {
 }
 /* A walk of the graph from left to right finds the variables of a term, or
  * those that occur once, or counts its WORDS. */
-static Term **variables(Pl *p, Term *root, size_t *len, size_t *words, bool singletons) {
+static Term **variables(Pl *p, Term *root, size_t *len, size_t *words, size_t *repeated) {
     ArenaMark m = arena_mark(&p->scratch);
     PlMap seen = {0};
     Term **vars = NULL, **todo = NULL;
@@ -251,7 +251,7 @@ static Term **variables(Pl *p, Term *root, size_t *len, size_t *words, bool sing
         Entry *e = entry(p, &seen, x, NULL);
         /* A repeated subtree repeats every variable below it. Propagate
          * that fact once, even in a graph with exponentially many paths. */
-        if (e->value && (!singletons || e->value != x))
+        if (e->value && (!repeated || e->value != x))
             continue;
         bool first = !e->value;
         e->value = first ? (void *)x : (void *)&seen;
@@ -263,11 +263,12 @@ static Term **variables(Pl *p, Term *root, size_t *len, size_t *words, bool sing
             PUSH_TEMP(todo, n, cap, x->args[i - 1]);
     }
     pl_drop(todo);
-    if (singletons) {
+    if (repeated) {
         size_t kept = 0;
         for (size_t i = 0; i < used; ++i)
             if (pl_lookup(&seen, vars[i]) == vars[i])
                 vars[kept++] = vars[i];
+        *repeated = used - kept;
         used = kept;
     }
     arena_reset(&p->scratch, m);
@@ -275,14 +276,14 @@ static Term **variables(Pl *p, Term *root, size_t *len, size_t *words, bool sing
     return vars;
 }
 Term **pl_vars(Pl *p, Term *root, size_t *len) {
-    return variables(p, root, len, NULL, false);
+    return variables(p, root, len, NULL, NULL);
 }
-Term **pl_singletons(Pl *p, Term *root, size_t *len) {
-    return variables(p, root, len, NULL, true);
+Term **pl_singletons(Pl *p, Term *root, size_t *len, size_t *repeated) {
+    return variables(p, root, len, NULL, repeated);
 }
 size_t pl_term_size(Pl *p, Term *root) {
     size_t words = 0, n;
-    pl_drop(variables(p, root, &n, &words, false));
+    pl_drop(variables(p, root, &n, &words, NULL));
     return words;
 }
 bool pl_contains(Pl *p, Term *t, Term *var) {

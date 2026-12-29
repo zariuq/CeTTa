@@ -21,10 +21,11 @@ source_file_property(File, Property) :-
     ),
     property(Property, Path, Facts).
 
-/* A file is named as for load_files/2, or by the name of its text. */
+/* A loaded text has an identity even if its name looks like an IRI.
+ * Consult the source directory before asking a file handler for access. */
+named(File, File) :- atom(File).
 named(File, Path) :- absolute_file_name(File, Path, [file_type(prolog), access(read), file_errors(fail)]).
 named(File, Path) :- ( atom(File) ; string(File) ), absolute_file_name(File, Path).
-named(File, File) :- atom(File).
 
 property(modified(Time), _, Facts) :- the(modified(Time), Facts).
 property(source(file), _, _).

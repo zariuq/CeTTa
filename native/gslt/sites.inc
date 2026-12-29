@@ -18,7 +18,8 @@ static void record_site(Frame *f, const char *name, bool request, const char *so
         *s=(Site){name,scope,f->sites,sort};
         f->sites=s;
         f->sites_changed=true;
-    } else if (earlier->scope && (!scope || scope->depth<earlier->scope->depth) &&
+    } else if (earlier->scope && (!scope || scope->depth<earlier->scope->depth ||
+               (scope->depth==earlier->scope->depth && supplied_scope(earlier->scope) && !supplied_scope(scope))) &&
                (!request || scope || (v && v->declared))) {
         earlier->scope=scope;
         f->sites_changed=true;
@@ -52,6 +53,26 @@ static bool support_dependencies(Frame *f, CeTree *at, Var *v, RuleBinder *fille
     return true;
 }
 
+static bool locate_pattern(Frame *, CeTree *, const char *, Occurrence);
+
+static bool locate_section(Frame *f, CeTree *p, const char *expected, Occurrence use,
+                           Constructor *owner, const Slot *rest) {
+    Section s;
+    if (!section_shape(f,p,rest,&s)) return false;
+    bool typed=true;
+    for (size_t i=0;i<s.count;++i) {
+        s.domains[i]=section_domain(f,&s,i,NULL);
+        if (!s.domains[i]) typed=false;
+        if (!locate_pattern(f,s.operands[i],s.domains[i],use)) return false;
+    }
+    if (!typed) return true;
+    RuleBinder *outside=f->scope;
+    section_scope(f,&s,owner,false);
+    bool ok=locate_pattern(f,s.body,expected,use);
+    f->scope=outside;
+    return ok;
+}
+
 static bool locate_pattern(Frame *f, CeTree *p, const char *expected, Occurrence use) {
     GsltReader *o=f->o;
     if (tag(o,p,"PVar")) {
@@ -60,6 +81,8 @@ static bool locate_pattern(Frame *f, CeTree *p, const char *expected, Occurrence
         else record_site(f,name_of(o,child(p,0)),use==REQUEST,expected);
         return true;
     }
+    if (tag(o,p,"PSubst") && !tag(o,child(p,0),"PVar"))
+        return locate_section(f,p,expected,use,NULL,NULL);
     if (tag(o,p,"PSubst") || tag(o,p,"PInstantiate")) {
         /* The body is applied to an argument, rather than moved out
          * of its scope. The argument still has its own occurrence. */
@@ -93,24 +116,43 @@ static bool locate_pattern(Frame *f, CeTree *p, const char *expected, Occurrence
                                 v->formal->domains[i]:NULL,use)) return false;
         return true;
     }
-    CollectionPattern cp=collection_pattern(o,p);
-    if (cp.rest && use==EXCLUSION) exclude_site(f,cp.rest);
-    else if (cp.rest && use!=SUPPORT) record_site(f,name_of(o,cp.rest),use==REQUEST,NULL);
     GsltOperands op;
-    bool has_args=cetta_gslt_operands(o,f->theory,p,expected,&op);
-    if (!has_args && !(use==SUPPORT && cp.rest)) return true;
-    Constructor *carrier=has_args?op.head:collection_at(f->theory,cp.kind,expected);
-    if (use==SUPPORT && cp.rest && carrier &&
-        !support_slot(f,cp.rest,structural_sort(o->arena,f->theory,cp.kind,carrier->element),cp.kind,carrier->element))
-        return false;
-    if (!has_args) return true;
+    if (!cetta_gslt_operands(o,f->theory,f->block,p,expected,&op)) return true;
     Constructor *head=op.head;
+    if (op.rest && use==EXCLUSION) exclude_site(f,op.rest);
+    else if (op.rest && use!=SUPPORT) record_site(f,name_of(o,op.rest),use==REQUEST,NULL);
+    if (op.rest && use==SUPPORT &&
+        !support_slot(f,op.rest,structural_sort(o->arena,f->theory,head->kind,head->element),head->kind,head->element))
+        return false;
+    if (!op.arguments) return true;
     CeTree *xs=op.arguments;
-    if (!op.collection && xs->len!=head->arity) return true;
-    for (size_t i=0;i<xs->len;++i) {
+    size_t hidden=prefix_count(head->telescope);
+    if (!op.collection && xs->len+hidden!=head->arity) return true;
+    const char **actual=head->telescope?ce_alloc(o->arena,(xs->len+hidden)*sizeof(*actual)):NULL;
+    if (hidden) {
+        const char **values=sort_actuals(f,p);
+        if (!values) return false;
+        memcpy(actual,values,hidden*sizeof(*actual));
+    }
+    for (size_t i=hidden;i<xs->len+hidden;++i) {
         Slot slot=head->args[op.collection?0:i];
-        CeTree *arg=child(child(xs,i),0);
+        CeTree *arg=child(child(xs,i-hidden),0);
+        if (actual) {
+            slot=gslt_instance_slot(o->arena,f->theory,slot,actual,NULL);
+            if (tag(o,arg,"PVar")) {
+                const char *name=name_of(o,child(arg,0));
+                if (!name) return false;
+                RuleBinder *b=scope_name(f->scope,name);
+                actual[i]=b?ce_format(o->arena,"^%zu",f->scope->depth-b->depth):
+                    constructor(f->theory,name)?ce_format(o->arena,"(%s)",quote(o->arena,name)):
+                                                ce_format(o->arena,"$%s",name);
+            }
+        }
         RuleBinder *scope=f->scope;
+        if (slot.levels && tag(o,arg,"PSubst")) {
+            if (!locate_section(f,arg,slot.sort,use,head,&slot)) return false;
+            continue;
+        }
         if (slot.levels && !open_field(f,&arg,head,slot)) return false;
         const char *type=head->wrapped?head->wrapped->sort:
             head->kind && !op.collection?head->sort:slot.sort;
@@ -182,7 +224,7 @@ static bool locate_condition(Frame *f, CeTree *pr, bool requests) {
         CeTree *types=child(pr,0);
         for (size_t i=types->len;i--;) {
             CeTree *type=child(types,i);
-            const char *domain=value_sort(o,f->theory,type,NULL);
+            const char *domain=clause_sort(f,type);
             if (!domain) return true;
             f->scope=local_binder(f,domain,NULL,NULL);
             f->scope->reopened=true;
@@ -195,7 +237,7 @@ static bool locate_condition(Frame *f, CeTree *pr, bool requests) {
             if (s) f->scope=s->scope;
         }
     }
-    const char *type=scoped?value_sort(o,f->theory,child(pr,requests?1:pr->len-3),NULL):NULL;
+    const char *type=scoped?clause_sort(f,child(pr,requests?1:pr->len-3)):NULL;
     return locate_pattern(f,requests?source:answer,type,requests?REQUEST:RESPONSE);
 }
 
@@ -238,6 +280,24 @@ static bool locate_captures(Frame *f, CeTree *target) {
     if (!locate_pattern(f,f->row->source,NULL,RESPONSE) || !locate_pattern(f,target,NULL,RESPONSE)) return false;
     if (!f->conditions) return close_parameters(f);
     if (!propagate_sites(f,false)) return false;
+    /* Open initial demands before seeding cycles. In a chain
+     * a -> Lam(b), b -> c, the producer of b puts it below a binder
+     * even if the second premise precedes the first. */
+    for (size_t i=0;i<f->conditions->len;++i) {
+        CeTree *pr=child(f->conditions,i);
+        if (!(tag(f->o,pr,"PrStep") || tag(f->o,pr,"PrPath")) || !tag(f->o,child(pr,0),"PVar")) continue;
+        const char *x=name_of(f->o,child(child(pr,0),0));
+        if (site_of(f,x)) continue;
+        bool supplied=false;
+        for (size_t j=0;j<f->conditions->len && !supplied;++j) {
+            CeTree *q=child(f->conditions,j);
+            if (tag(f->o,q,"PrStep") || tag(f->o,q,"PrPath") ||
+                tag(f->o,q,"PrScopedStep") || tag(f->o,q,"PrScopedPath") || tag(f->o,q,"PrScopedPathBetween"))
+                supplied=uses_name(f->o,child(q,q->len-1),x);
+        }
+        if (!supplied) record_site(f,x,false,NULL);
+    }
+    if (f->sites_changed && !propagate_sites(f,false)) return false;
     /* If a cycle has no generating location at all, its unresolved
      * sources are independent root variables. */
     for (size_t i=0;i<f->conditions->len;++i) {
@@ -251,7 +311,11 @@ static bool locate_captures(Frame *f, CeTree *target) {
     if (f->sites_changed && !propagate_sites(f,false)) return false;
     for (Exclusion **at=&f->exclusions;*at;) {
         Exclusion *x=*at;
+        /* Resolving an exclusion here leaves a free variable with
+         * the same spelling in a sibling field independent. */
         if (!x->seen) *at=x->next;
+        else if (!x->lexical)
+            return ce_error(f->o->error,x->premise->offset,"freshness names only a substituted binder in %s",f->rule);
         else if (uses_name(f->o,child(x->premise,1),x->binder))
             return ce_error(f->o->error,x->premise->offset,"freshness subject contains excluded name %s in %s",
                             x->binder,f->rule);

@@ -75,15 +75,14 @@ variant_key(Key) :- metric(Key,_).
 value(answers,counts(N,_,_,_,_,_),N).
 value(duplicate_ratio,counts(N,_,_,D,_,_),Ratio) :- N>0, Ratio is D/N.
 value(space_ratio,counts(N,Slots,_,_,_,_),Ratio) :- N>0, Ratio is N/Slots.
-value(complete_call,counts(_,_,_,_,Calls,_),Calls).
+value(complete_call,counts(_,_,_,_,reads(Calls,_,_),_),Calls).
 value(invalidated,counts(_,_,_,_,_,updates(I,_)),I).
 value(reevaluated,counts(_,_,_,_,_,updates(_,R)),R).
 value(space,counts(_,_,Bytes,_,_,_),Bytes).
-% Completed tables are read from their own arrays. No separate compiled
-% answer code, inter-thread wait queue or lock cycle is allocated.
+% Consumers read stored answers directly.
 value(compiled_space,_,0).
-value(wait,_,0).
-value(deadlock,_,0).
+value(wait,counts(_,_,_,_,reads(_,N,_),_),N).
+value(deadlock,counts(_,_,_,_,reads(_,_,N),_),N).
 
 line(Name,N) :- format('  ~p ~`.t~54| ~w~n',[Name,N]).
 ranked(Pairs,N) :-

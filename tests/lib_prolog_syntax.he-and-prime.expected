@@ -12,3 +12,7 @@
 [(prolog:conditional-answers ((prolog:conditional ok () (prolog:compound (: system undefined)))))]
 [(prolog:conditional-answers ((prolog:conditional ($x $x) ((prolog:compound (put_attrs $x (prolog:compound (att sample chosen ()))))) true)))]
 [(prolog:conditional-answers ((prolog:answer ok) (prolog:conditional ok () (prolog:compound (: system undefined))) (prolog:answer ok)))]
+[(prolog:conditional-answers ((prolog:conditional ok ((prolog:compound (put_attrs $x (prolog:compound (att sample chosen ()))))) true)))]
+[(prolog:conditional-answers ((prolog:conditional ok ((prolog:compound (put_attrs $x (prolog:compound (att sample chosen ()))))) (prolog:compound (: system undefined)))))]
+[(ok)]
+[((ok))]

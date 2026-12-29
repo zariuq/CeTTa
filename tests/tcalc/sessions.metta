@@ -35,6 +35,7 @@
 ; and says what it answers, with `refused` for an Error.
 (: perform (-> %Undefined% Atom %Undefined%))
 (= (perform $s (terms $table $first $entries)) (tcalc:terms $s $table $first $entries))
+(= (perform $s (input $operation)) (tcalc:input $s $operation))
 (= (perform $s (release $table $numbers)) (tcalc:release $s $table $numbers))
 (= (perform $s (given $label $statement)) (tcalc:given $s $label $statement))
 (= (perform $s (lemma $label $derivation)) (tcalc:lemma $s $label $derivation))
@@ -60,6 +61,34 @@
 !(bind! &session (new-state none))
 !(change-state! &session (let $program (logic) (tcalc:open $program "")))
 (= (session) (get-state &session))
+
+; A later use of row 2 also preserves the two rows it reaches, even
+; when the digits of its number straddle the two input chunks. An
+; unrepresentable source value belongs to the caller, and protects
+; any row it may refer to, here 3. A cut does not
+; release anything, and storage cannot be used to enter logical terms.
+!(answers (input (scan "0\n1\n2\n3\n4\n5\n6\n00")) stored)
+!(answers (input (scan "2")) stored)
+!(answers (input (finish)) stored)
+!(answers (input (scan "3")) refused)
+!(answers (input (put 0 (leaf "𝟙"))) stored)
+!(answers (input (put 0 (overwritten))) refused)
+!(answers (input (put 1 (pair 0 ()))) stored)
+!(answers (input (put 2 (node (1) 0))) stored)
+!(answers (input (put 3 (word "a\x00b"))) stored)
+!(answers (input (put 4 (large 1073741824 (link 3)))) external)
+!(answers (input (put 5 (link 0))) stored)
+!(answers (input (put 6 (link 0))) stored)
+!(answers (input (keep 5)) stored)
+!(answers (input (at 7)) refused)
+!(answers (input (at 4)) external)
+!(answers (input (cut 7)) (4 6))
+!(answers (input (more)) ())
+!(answers (input (at 0)) (row (leaf "𝟙")))
+!(answers (input (at 1)) (row (pair 0 ())))
+!(answers (input (at 3)) (row (word "a\x00b")))
+!(answers (input (cut 4)) refused)
+!(answers (terms unseen 0 ((of input 0))) refused)
 
 ; ---- The names of judgments
 
@@ -144,6 +173,21 @@
 !(answers (terms t 11 ((at (abstract 6 7) 6))) (terms t 12))
 !(answers (given at-a (ok (of t 11))) (given at-a))
 !(answers (line at-a) (line at-a (sequent (context) (ok ("imp" ("p" ("s" ("a"))) ("p" ("a")))))))
+; Open a body against the preceding entries of a table, oldest first.
+; The inner binder remains in scope. A released unused image is harmless.
+!(answers (terms env 8 ((of t 6) (of t 8) (of t 6) (bound 0))) (terms env 12))
+!(answers (release env (9)) (released env))
+!(answers (terms scope 1 ((instantiate env 8 3 (app "@tuple" "all" (lam (app "@tuple" "imp" (app "@tuple" "p" (bound 3)) (app "@tuple" "p" (bound 0)))))))) (terms scope 2))
+!(answers (given scoped (ok (of scope 1))) (given scoped))
+!(answers (line scoped) (line scoped (sequent (context) (ok ("all" (lam ("imp" ("p" ("a")) ("p" ^0))))))))
+!(answers (terms scope 2 ((instantiate env 8 3 (bound 1)))) refused)
+!(answers (terms scope 2 ((instantiate env 8 3 (bound 3)))) refused)
+!(answers (terms scope 2 ((instantiate env 8 4 (bound 0)))) refused)
+!(answers (terms scope 2 ((instantiate env 8 5 (bound 0)))) refused)
+!(answers (terms scope 2 ((instantiate env 8 0 (bound 0)))) refused)
+!(answers (terms scope 2 ((of t 6) (of t 8) (instantiate scope 2 2 (app "@tuple" "p" (bound 0))))) (terms scope 5))
+!(answers (given newest (ok (of scope 4))) (given newest))
+!(answers (line newest) (line newest (sequent (context) (ok ("p" ("s" ("a")))))))
 ; a term that is no abstraction, an argument with an index of its own, one argument
 !(answers (terms t 12 ((at 3 6))) refused)
 !(answers (terms t 12 ((at 6 6))) refused)
@@ -551,6 +595,10 @@
 !(answers (command (ask-command w (see (of t 3)) (budget extra))) refused)
 !(answers (command (ask-command w (see (of t 3)) (extra 10))) refused)
 !(answers (command (ask w (type (of t 3)) (budget 1))) ((asked incomplete (terms w 1))))
+!(answers (command (ask w (type (of t 3)) (budget 1 in-order))) ((asked incomplete (terms w 1))))
+!(answers (command (ask w (type (of t 3)) (budget 1 unknown))) refused)
+!(answers (command (ask-command w (see (of t 3)) (budget 1 in-order))) ((fired incomplete (terms w 1))))
+!(answers (command (refusals w (type (of t 3)) (budget 1 in-order))) refused)
 !(answers (ask w (known (of t 3))) (asked refused (terms w 1)))
 !(answers (ask w (known (of t 3))) (asked refused (terms w 1)))
 !(answers (fire w (see (of t 3))) (fired published (terms w 1 (app "seen" (of t 3)) (app "typed" (of t 3) (of t 4))) 1 2))
@@ -1168,6 +1216,22 @@
 !(answers (ask t (equal ("U") "x" "w")) (asked incomplete (terms t 1)))
 !(answers (ask t (equal ("V") "x" ("v"))) refused)
 !(answers (ask t (equal ("T") ("x") "y")) refused)
+
+; In source order the first premise here never finishes. With its local
+; allowance the later inference answers. No result or schedule crosses
+; between requests, even when the input is exactly the same.
+(= (turns)
+   "(budget 500) (mode climb (in $n) (first)) (infer climb (climb (\"s\" $n)) --- (climb $n))
+    (mode answer (in $n) (first (early 12))) (infer early (climb $n) --- (answer $n))
+    (infer later --- (answer (\"a\"))) (admit found (read (say $n)) (answer $n) --- (said $n))")
+!(change-state! &session (let $program (turns) (tcalc:open $program "")))
+!(answers (command (ask t (answer ("a")) (budget 500))) ((asked answered (terms t 1))))
+!(answers (command (ask t (answer ("a")) (budget 500 in-order))) ((asked incomplete (terms t 1))))
+!(answers (command (ask t (answer ("a")))) ((asked answered (terms t 1))))
+!(answers (command (ask-command t (say ("a")) (budget 500 in-order))) ((fired incomplete (terms t 1))))
+!(answers facts ())
+!(answers (fire t (say ("a"))) (fired published (terms t 1 "a" (app "@tuple" 1) (app "said" 2)) 3))
+!(answers facts ((said ("a"))))
 
 ; ---- An entry is a value: the members of a set or a bag have no order
 

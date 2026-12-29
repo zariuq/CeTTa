@@ -135,6 +135,7 @@
 (module modal relay_modal
               (exports frontier targets articles for-target some every build uniform
                        closed? diamond box forward-box image check))
+(module oslf-evidence relay_oslf_evidence (exports propose check replay))
 (module syntax relay_syntax
                (exports identity describe scheme prove replay fold folder checker ports goals watch bodies revision))
 (module derive relay_displayed

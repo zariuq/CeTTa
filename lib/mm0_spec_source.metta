@@ -28,6 +28,9 @@
 !(bind! &mm0-spec:at (new-state none))
 ; (Import PATH open) as long as this file is read, then (Import PATH read).
 !(bind! &mm0-spec:imports (new-space))
+; Keep the exact bytes parsed as the main specification. In particular
+; an input declaration distinguishes a final newline from end of file.
+!(bind! &mm0-spec:source (new-state ""))
 ; What is not looked into for the end of a statement: comments, formulas and file names.
 !(bind! &mm0-spec:quoted (new-state (re:compile "--.*|\\$[^$]*\\$|\"[^\"]*\"")))
 
@@ -45,10 +48,18 @@
          (case (fs:try-canonical-path $file)
            (((FS:CanonicalPath $path) (mm0-spec:read-file none $path $do))
             ((FS:CanonicalPathFault $why) (NoFile $file $why)))))
-        ($_ (mm0-spec:read-lines $source none none $do))))))
+        ((Lines $lines)
+         (let $_text (change-state! &mm0-spec:source (str:join "\n" $lines))
+           (mm0-spec:read-lines $source none none $do)))))))
 (= (mm0-spec:read-file $file $path $do)
    (let* (($_open (add-atom &mm0-spec:imports (Import $path open)))
-          ($end (mm0-spec:read-lines (File $path) $file $path $do))
+          ($end (if (== $file none)
+                    (case (fs:read-text-result $path 0 "raw")
+                      ((("ok" $text)
+                        (let $_text (change-state! &mm0-spec:source $text)
+                          (mm0-spec:read-lines (Lines (str:split "\n" $text)) none $path $do)))
+                       ($fault (NoFile $path $fault))))
+                    (mm0-spec:read-lines (File $path) $file $path $do)))
           ($_closed (checker:empty &mm0-spec:imports (Import $path open)))
           ($_read (add-atom &mm0-spec:imports (Import $path read))))
      $end))

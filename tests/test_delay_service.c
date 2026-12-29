@@ -43,6 +43,69 @@ static const char *take_name(CettaDelayService *service, uint32_t mark) {
     return symbol_bytes(g_symbols, goal.goal->sym_id);
 }
 
+static bool keep_version(void *context, uint32_t index, CettaDelayGoal *goal,
+                         uint32_t first, uint32_t last) {
+    (void)context; (void)index; (void)goal; (void)first; (void)last;
+    return true;
+}
+
+static bool proof_is(CettaDelayService *s, const VarId *visible, const char *expected) {
+    const CettaDelayGoal **goals = NULL;
+    uint32_t n = 0;
+    bool ok = s && cetta_delay_answer_goals(s, visible, visible ? 1u : 0u, &goals, &n) &&
+              n == strlen(expected);
+    for (uint32_t i = 0; ok && i < n; ++i) {
+        const char *name = symbol_bytes(g_symbols, goals[i]->goal->sym_id);
+        ok = name && *name == expected[i] && !name[1];
+    }
+    free(goals);
+    return ok;
+}
+
+/* A proof sees local suspensions, including their links into the
+ * surrounding context. A term copy has only its variable roots. */
+static void proof_scope(Arena *arena) {
+    const VarId x = var_id_from_base(1u), y = var_id_from_base(2u), z = var_id_from_base(3u);
+    VarId xy[] = {x, y};
+    CettaDelayService *outer = cetta_delay_service_new();
+    CHECK(outer && cetta_delay_suspend(outer, 1, CETTA_DELAY_CLIENT_PROLOG,
+            goal_named(arena, "a"), xy, 2, false) &&
+          cetta_delay_suspend(outer, 2, CETTA_DELAY_CLIENT_PROLOG,
+            goal_named(arena, "b"), &z, 1, false), "two independent components");
+    CettaDelayService *child = cetta_delay_service_clone(outer);
+    CHECK(proof_is(outer, NULL, "ab") && proof_is(child, NULL, "") &&
+          proof_is(child, &x, "a"), "only a reached inherited component travels");
+    CHECK(cetta_delay_suspend(child, 1, CETTA_DELAY_CLIENT_PROLOG,
+              goal_named(arena, "c"), &y, 1, false) &&
+          cetta_delay_suspend(child, 2, CETTA_DELAY_CLIENT_PROLOG,
+              goal_named(arena, "c"), &y, 1, false), "two equal local occurrences");
+    CHECK(proof_is(child, NULL, "acc") && proof_is(child, &x, "acc") &&
+          proof_is(child, &z, "abcc"), "ordered union of visible and proof roots");
+    const CettaDelayGoal **terms = NULL, *b = NULL;
+    uint32_t count = 0;
+    CHECK(cetta_delay_reach(child, NULL, 0, &terms, &count) && !count && !terms,
+          "a closed term copies no waits");
+    CHECK(cetta_delay_goals_on(child, z, &b, 1) == 1 &&
+          cetta_delay_revise(child, 3, z, b, goal_named(arena, "d")) &&
+          proof_is(child, NULL, "adcc"), "a revised obligation belongs to the new proof");
+    uint32_t marks[] = {0, 1, 2, 3};
+    CettaDelayService *moved = cetta_delay_service_project(child, marks, 4, keep_version, NULL);
+    CHECK(proof_is(moved, NULL, "adcc"), "compaction keeps the last revision");
+    cetta_delay_rollback(moved, 3);
+    CHECK(proof_is(moved, NULL, "acc"), "retry restores the inherited revision");
+    cetta_delay_rollback(moved, 1);
+    CHECK(proof_is(moved, NULL, "") && proof_is(moved, &z, "b"),
+          "retry before local posts reads only the visible closure");
+    CHECK(cetta_delay_unwatch(moved, 4, y) && proof_is(moved, NULL, "a"),
+          "a changed watch set belongs to the current proof");
+    cetta_delay_rollback(moved, 4);
+    CHECK(proof_is(moved, NULL, "") && proof_is(outer, NULL, "ab"),
+          "undo restores scope and the parent stays independent");
+    cetta_delay_service_free(moved);
+    cetta_delay_service_free(child);
+    cetta_delay_service_free(outer);
+}
+
 /* A multi-variable occurrence keeps one registration position. Replacing
  * its value, deleting a neighbor, and removing one dependency must each
  * rewind independently, even after compacting the trail. */
@@ -548,6 +611,7 @@ int main(void) {
           "a thousand withdrawn goals leave nothing indexed");
     cetta_delay_service_free(indexed);
 
+    proof_scope(&arena);
     revised_watches(&arena);
     repeated_watches(&arena);
     projected_histories(&arena);

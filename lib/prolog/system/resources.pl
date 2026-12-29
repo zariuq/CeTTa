@@ -24,9 +24,9 @@ opened(Module:Name, Stream, Options) :-
  * resource(Name, File), and so does the older resource(Name, Class, File). */
 current_resource(Module:Name, File) :-
     current_module(Module),
-    (   visible(Module:resource(_, _)), Module:resource(Name, File)
-    ;   visible(Module:resource(_, _, _)), Module:resource(Name, Second, Third),
+    (   declared(Module:resource(_, _)), Module:resource(Name, File)
+    ;   declared(Module:resource(_, _, _)), Module:resource(Name, Second, Third),
         (   is_list(Third) -> File = Second ; File = Third   )
     ).
 
-visible(Goal) :- predicate_property(Goal, defined), !.
+declared(Goal) :- predicate_property(Goal, defined), !.

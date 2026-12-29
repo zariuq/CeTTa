@@ -808,12 +808,9 @@ static bool he_term_single_answer_in(Space *space, const Atom *term,
     const Atom *head = term->expr.elems[0];
     CettaExprLen len = term->expr.len;
     SymbolId id = head->kind == ATOM_SYMBOL ? head->sym_id : SYMBOL_ID_NONE;
-    if (eval_is_reify_head(id) || id == g_builtin_syms.quote ||
-        id == g_builtin_syms.add_atom || id == g_builtin_syms.remove_atom)
-        return true;
-    if (id == g_builtin_syms.superpose || id == g_builtin_syms.match ||
-        id == g_builtin_syms.get_atoms)
-        return false;
+    HeOccurrenceBound bound = he_intrinsic_occurrences(id, eval_is_reify_head(id));
+    if (bound != HE_OCCURRENCES_UNDECIDED)
+        return bound == HE_OCCURRENCES_AT_MOST_ONE;
     if (id == g_builtin_syms.let && len == 4u)
         return he_term_single_answer_in(space, term->expr.elems[2], scope,
                                         depth + 1u) &&
@@ -939,12 +936,18 @@ static bool he_head_single_answer_in(Space *space, SymbolId head,
     return single;
 }
 
-/* Whether evaluating `term` may give more than one answer
- * (he_term_single_answer_in, from no assumption).  The shared machine's
- * completion reads any call of a head with equations as one that may
- * (petta_machine_he_may_branch), which only completes more. */
-static bool he_term_may_branch(Space *space, const Atom *term,
+/* Closed data clauses have the same occurrence bounds before and after
+ * preparation. Retain the HE syntax walk for open or inconclusive calls. */
+static bool he_term_may_branch(Space *space, Arena *arena, Atom *term,
                                uint32_t depth) {
+    if (term && term->kind == ATOM_EXPR && term->expr.len && !atom_has_vars(term)) {
+        CettaPreparedPureBranching fact;
+        if (prepared_pure_branching(eval_execution_prepared_cache(), space, arena, term, &fact)) {
+            HeOccurrenceBound bound = he_data_occurrences(&fact, space, term);
+            if (bound != HE_OCCURRENCES_UNDECIDED)
+                return bound == HE_OCCURRENCES_KEEP_CHOICES;
+        }
+    }
     HeSingleAnswerScope scope = {0};
     bool single = he_term_single_answer_in(space, term, &scope, depth);
     free(scope.heads);
@@ -6464,7 +6467,7 @@ static bool he_argument_formals_read(Space *space, Arena *arena,
             Atom *formal = signature->expr.elems[i];
             formals[i] = casts && computed[i] && he_value_checked_formal(formal)
                 ? formal : NULL;
-            batches[i] = formals[i] && he_term_may_branch(space, call[i], 0u);
+            batches[i] = formals[i] && he_term_may_branch(space, arena, call[i], 0u);
         }
         return true;
     }
@@ -6524,7 +6527,7 @@ static bool he_argument_formals_read(Space *space, Arena *arena,
          * second's casts fail for some of them only, and HE selects the
          * call's answers together, dropping such an error where another of
          * them passes.  That selection is the canonical call's. */
-        if (select_peers && peer && he_term_may_branch(space, call[1], 0u)) {
+        if (select_peers && peer && he_term_may_branch(space, arena, call[1], 0u)) {
             *defer = true;
             return true;
         }
@@ -6535,7 +6538,7 @@ static bool he_argument_formals_read(Space *space, Arena *arena,
             return true;
         }
         formals[i] = formal ? formal : peer ? ready[1] : NULL;
-        batches[i] = formals[i] && he_term_may_branch(space, call[i], 0u);
+        batches[i] = formals[i] && he_term_may_branch(space, arena, call[i], 0u);
     }
     return true;
 }

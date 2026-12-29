@@ -1,0 +1,15 @@
+-- Two labels on the same pair give two edges and one distinct colour.
+Module Lamp {
+  Theory Lamp {
+    Types { Button; Color; Empty; }
+    Terms {
+      A . |- : Button; B . |- : Button; C . |- : Button;
+      Red . |- : Color; Blue . |- : Color;
+    }
+    Rewrites {
+      A1: "A" ~> "Red"; A2: "A" ~> "Blue";
+      A3: "A" ~> "Red"; B1: "B" ~> "Blue";
+    }
+  }
+  theory Lamp
+}

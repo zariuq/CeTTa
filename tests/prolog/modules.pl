@@ -183,6 +183,10 @@ law(assertz(1:s(1)), x, raises(type_error(module, 1))).
 law(assertz(_:s(1)), x, raises(instantiation_error)).
 law((retract(one:q(X)), assertz(one:q(X))), X, [a]).
 law(predicate_property(one:run(_), meta_predicate(H)), H, [run(0)]).
+law((meta_predicate(temp_runner(0)), \+ current_predicate(temp_runner/1),
+     assertz(temp_runner(_)), predicate_property(temp_runner(_),meta_predicate(temp_runner(0))),
+     abolish(temp_runner/1),assertz(temp_runner(_)),
+     \+ predicate_property(temp_runner(_),meta_predicate(_)),abolish(temp_runner/1)),ok,[ok]).
 law(predicate_property(one:p(_), dynamic), x, [x]).
 law(predicate_property(one:p(_), number_of_clauses(N)), N, [1]).
 law((current_predicate(one:p/N)), N, [1]).
@@ -396,5 +400,16 @@ law((member(M, [_, 1, f(x), "ab"]), outcome('$set_typein_module'(M), R), prompt_
      module(user)), M-R-N,
     [_-instantiation_error-user, 1-type_error(atom, 1)-user, f(x)-type_error(atom, f(x))-user,
      "ab"-type_error(atom, "ab")-user]).
+
+% Abolishing a definition releases its clauses. The module continues
+% to own one reusable entry for that name and arity.
+law((set_module(size_probe:program_space(0)), dynamic(size_probe:cell/1),
+     module_property(size_probe,program_size(Empty)),
+     assertz(size_probe:cell(a)), module_property(size_probe,program_size(Full)),
+     Full > Empty, abolish(size_probe:cell/1),
+     \+ current_predicate(size_probe:cell/1),
+     module_property(size_probe,program_size(Cleared)), Cleared == Empty,
+     assertz(size_probe:cell(b)), retractall(size_probe:cell(_)),
+     module_property(size_probe,program_size(Again)), Again == Empty), ok, [ok]).
 
 :- initialization(( check_laws(modules), halt )).

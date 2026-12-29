@@ -1,6 +1,7 @@
 ; Compiles a theory of a module to a program of the Transform calculus:
 ;
 ;   cetta --no-results --lang petta tools/compile_module.metta PROGRAM MODULE THEORY [STRATEGY|--inferences|--proofs]
+;   cetta --no-results --lang petta tools/compile_module.metta PROGRAM MODULE THEORY --strategy-from BASE OWNER STRATEGY
 ;   cetta --no-results --lang petta tools/compile_module.metta PROGRAM MODULE THEORY --outcomes INITIAL [WORKERS]
 ;
 ; The default target consumes goals and their quoted continuations. Use
@@ -41,13 +42,17 @@
                        (compile-module:usage)))
                  (compile-module:usage))))
           ($_ (compile-module:usage)))))
+      ((cons $program (cons $module (cons $theory (cons --strategy-from (cons $base (cons $owner (cons $strategy ())))))))
+       (compile-module:write (compile-module:text $program)
+         (gslt:compile-using (compile-module:text $module) (compile-module:text $theory) LNil
+           (compile-module:text $base) (compile-module:text $owner) (compile-module:text $strategy))))
       ((cons $program (cons $module (cons $theory (cons $strategy ()))))
        (compile-module:write (compile-module:text $program)
          (gslt:compile-computing (compile-module:text $module) (compile-module:text $theory) LNil
            (compile-module:text $strategy))))
       ($_ (compile-module:usage)))))
 (= (compile-module:usage)
-   (let $_said (println! "PROGRAM MODULE THEORY [STRATEGY | --inferences | --proofs | --outcomes INITIAL [WORKERS]]") 3))
+   (let $_said (println! "PROGRAM MODULE THEORY [STRATEGY | --strategy-from BASE OWNER STRATEGY | --inferences | --proofs | --outcomes INITIAL [WORKERS]]") 3))
 (= (compile-module:run $program $module $theory $initial $workers)
    (case (fs:read-text (compile-module:text $initial))
      (((Error $_call $why) (let $_said (println! (Error $initial $why)) 1))

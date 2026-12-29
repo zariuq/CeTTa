@@ -29,6 +29,13 @@ Module Logic {
       "judges" . j:Judgment |- : Formula;
       "someOf" . s:Sort, p:Formula |- : Formula;
       "everyOf" . s:Sort, p:Formula |- : Formula;
+      "forall" . x:Variable, s:Sort, p:Formula |- : Formula;
+      "exists" . x:Variable, s:Sort, p:Formula |- : Formula;
+      "countOf" . n:Count, x:Variable, s:Sort, p:Formula |- : Formula;
+      "at" . t:Subject, p:Formula |- : Formula;
+      "equal" . a:Subject, b:Subject |- : Formula;
+      "inhabited" . s:Sort, p:Formula |- : Formula;
+      "implies" . s:Sort, p:Formula, q:Formula |- : Formula;
       "dia" . p:Formula |- : Formula;
       "box" . p:Formula |- : Formula;
       "before" . p:Formula |- : Formula;

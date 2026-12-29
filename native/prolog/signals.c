@@ -179,10 +179,13 @@ static bool on_signal(Pl *p, const PlCall *call) {
     Reaction *now = &reactions(p)->to[number];
     bool heeds = to.how >= RAISED;
     p->heeded = heeds ? p->heeded | bit(number) : p->heeded & ~bit(number);
+    if (!heeds)
+        p->run.injected &= ~bit(number);
     react(number, to.how, now->how == UNCHANGED);
     *now = to;
     return true;
 }
+
 /* current_signal(?Name, ?Number, ?Handler) */
 static bool current_signal(Pl *p, const PlCall *call) {
     const Atom *name = pl_value(p, call->args[0]), *number = pl_value(p, call->args[1]);
@@ -219,6 +222,23 @@ static const Goal *rest(const Pl *p, const Goal *g) {
     bool own = g->op == SAVE_SOLUTION || g->op == TABLE_SAVE || g->op == TABLE_JOIN;
     return own ? p->run.choices[g->cut - 1].resume : g->next;
 }
+
+/* Inside a signal handler the interrupt is the debugger request itself.
+ * Queueing a second signal would re-enter the handler or miss the stop
+ * until after the posted goal returned. Outside it, use the execution's
+ * normal reaction and respect atomic sections without raising an OS signal. */
+static bool interrupt(Pl *p, const PlCall *call) {
+    const Goal *entry = call->goal;
+    for (const Goal *g = entry->next; g; g = rest(p, g))
+        if (g->op == LEAVE_POST || g->op == LOOK_AGAIN) {
+            Atom *ask = pl_term(p, "$interrupted", name_of(p, SIGINT));
+            Atom *goal = pl_term(p, ":", pl_module_atom(p, p->system), ask);
+            return pl_replace_call(p, call, goal);
+        }
+    p->run.injected |= p->heeded & bit(SIGINT);
+    return true;
+}
+
 /* A cleanup, and the setup before it, are done before a signal is looked at, and so
  * is the goal of sig_atomic/1. What still has to come after the goal G tells of
  * them. If they are many, the next look is a while later. */
@@ -241,6 +261,45 @@ static bool sig_atomic(Pl *p, const PlCall *call) {
     p->run.asked = pl_goal(p, SUCCEED, once, g->handler, g->cut);
     return true;
 }
+/* Entering sig_atomic/1 through the implicit call of a catcher
+ * already protects the recovery. The explicit call/1 in a recovery
+ * is itself interruptible. The continuation following sig_atomic/1
+ * is outside its extent. */
+static bool entering_atomic(Pl *p, const Goal *g) {
+    if (g && g->op == META)
+        g = g->target;
+    while (g && g->op == SUCCEED && g->inside)
+        g = g->next;
+    if (!g || (g->op != ENTER_ATOMS && g->op != BOTH))
+        return false;
+    const Code *code = g->compiled.code;
+    Name module = NULL, name;
+    if (code) {
+        while (code->op == BOTH && code->left->op == SUCCEED)
+            code = code->right;
+        if (code->op != CALL || !pl_names_procedure(code) ||
+            !has(pl_plain_goal(code), "sig_atomic", 1))
+            return false;
+        module = code->declaration->module;
+        name = code->declaration->name;
+    } else {
+        Atom *call = g->compiled.syntax;
+        if (g->inside && pl_has(call, "call", 1))
+            call = pl_scan_resolve(p, call->expr.elems[1]);
+        if (pl_has(call, ":", 2) && call->expr.elems[1]->kind == ATOM_SYMBOL) {
+            module = pl_module_name(p, call->expr.elems[1]);
+            call = call->expr.elems[2];
+        }
+        while (pl_has(call, ",", 2) && pl_has(call->expr.elems[1], "true", 0))
+            call = call->expr.elems[2];
+        if (!pl_has(call, "sig_atomic", 1))
+            return false;
+        name = pl_symbol_spelling(p, call->expr.elems[0]->sym_id);
+    }
+    const Pred *actual = pl_lookup_procedure(p, module, name, 1);
+    return !actual || (!actual->defined && !actual->local_name);
+}
+
 /* A signal has come. What the program does about the one with the highest number
  * goes before the goal G. The others wait till that is done, or fails with a ball. */
 Goal *pl_look_at_signals(Pl *p, Goal *g) {
@@ -257,6 +316,8 @@ Goal *pl_look_at_signals(Pl *p, Goal *g) {
         send->propagation.selected = send->propagation.condition_threw = false;
         return p->run.todo = send;
     }
+    if (!waiting && entering_atomic(p, g))
+        return g;
     if (!waiting)
         return p->posted && pl_pending_post(p) ? pl_deliver_post(p, g) : g;
     int number = SIGNALS;
@@ -277,7 +338,10 @@ Goal *pl_look_at_signals(Pl *p, Goal *g) {
         goal = pl_term(p, "ignore", goal);
     }
     Goal *first = pl_syntax_goal(p, goal, pl_goal(p, LOOK_AGAIN, g, g->handler, g->cut), p->run.depth);
-    atomic_fetch_and(&pl_arrived, ~bit(number));
+    if (p->run.injected & bit(number))
+        p->run.injected &= ~bit(number);
+    else
+        atomic_fetch_and(&pl_arrived, ~bit(number));
     p->run.postponed |= waiting & ~bit(number);
     return p->run.todo = first;
 }
@@ -319,6 +383,7 @@ int pl_wait(Pl *p, struct pollfd *wanted, size_t n, double seconds) {
 }
 
 const PlSignature pl_signal_operations[] = {
+    {"prolog_interrupt", 0, PL_PAUSES, .holds = interrupt},
     {"on_signal", 3, PL_COMMAND, .holds = on_signal, .caller = true},
     {"current_signal", 3, PL_ANSWERS, .holds = current_signal, .caller = true},
     {"prolog_alert_signal", 2, PL_COMMAND, .holds = alert_signal},

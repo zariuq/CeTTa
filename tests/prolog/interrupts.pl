@@ -17,6 +17,20 @@ send :-
     sleep(0.4), process_wait(Id, _).
 note(X) :- assertz(said(X)).
 
+% In a signal handler the interrupt enters the debugger right there.
+% Even an outer request to ignore ordinary Ctrl-C leaves this possible.
+ignore_int(Goal) :-
+    setup_call_cleanup(on_signal(int, Old, ignore), Goal, on_signal(int, _, Old)).
+worker_wait :- thread_send_message(main, ready), thread_get_message(stop).
+interrupt_worker :-
+    thread_create(worker_wait, T, []),
+    setup_call_cleanup(true,
+        ( thread_get_message(main, ready, [timeout(4)]),
+          thread_signal(T, (garbage_collect, prolog_interrupt, note(worker),
+                            thread_self(Me), thread_send_message(main, continued(Me)))),
+          thread_get_message(main, continued(T), [timeout(4)]), note(parent) ),
+        ( thread_send_message(T, stop), thread_join(T, true) )).
+
 % What is said and noted while the text is typed and the signal comes in a goal.
 typed(Text, Goal, Said) :-
     setup_call_cleanup(
@@ -27,6 +41,12 @@ typed(Text, Goal, Said) :-
     findall(X, retract(said(X)), Said).
 
 % It is a message, and so is that the goal goes on.
+law(typed("c\n", ignore_int(interrupt_worker), S), S,
+    [[debug-interrupt(begin), debug-interrupt(end), worker, parent]]).
+law(typed("c\n", ignore_int((sig_atomic((thread_signal(main,
+      sig_atomic((prolog_interrupt, note(inside)))), note(masked))), note(outside))), S), S,
+    [[masked, debug-interrupt(begin), debug-interrupt(end), inside, outside]]).
+law(typed("c\n", ignore_int((prolog_interrupt, note(next))), S), S, [[next]]).
 law(typed("c\n", ( note(one), send, note(two) ), S), S, [[one, debug-interrupt(begin), debug-interrupt(end), two]]).
 law(typed("c\nc\n", ( send, note(one), send, note(two) ), S), S,
     [[debug-interrupt(begin), debug-interrupt(end), one, debug-interrupt(begin), debug-interrupt(end), two]]).

@@ -64,7 +64,7 @@ static bool finish_reading(GsltReader *o, Theory *t) {
     if (!a->run) return ce_error(o->error,0,"unknown allocation relation");
     const char *world=a->reserve->sort, *atom=a->reserve->args[1-a->prior_slot].sort;
     if (same(world,a->run->sort) || same(atom,a->run->sort) ||
-        same(world,t->string_sort) || same(atom,t->string_sort))
+        scalar_kind(t,world) || scalar_kind(t,atom) || token_at(t,world) || token_at(t,atom))
         return ce_error(o->error,0,"allocation needs distinct configuration, supply and atom sorts");
     for (size_t i=0;i<t->nterms;++i) {
         Constructor *c=&t->terms[i];

@@ -1,0 +1,454 @@
+import "LeanComputation.module" as core
+import "LeanDiagnostics.module" as diagnostics
+
+-- Weak head computation for typed elements and checking let assignments.
+-- A traversal alone asserts no equality. The observation at its boundary
+-- requires the type of the whole call and of its exact result. A stuck
+-- computation leaves the general comparison available.
+Module LeanReduction {
+  Theory Reduction() {
+    diagnostics.Indices()
+    -- Simultaneous substitution through an outer let sequence leaves
+    -- one obligation per assignment. Every value must check, even a
+    -- value that disappears completely from the final body.
+    Types { Assignments; }
+    Terms {
+      NoAssignments . |- "NoAssignments" : Assignments;
+      Assignment . A:Expr, v:Expr, rest:Assignments |- "Assignment" A v rest : Assignments;
+    }
+    Judgments {
+      checkedAssignments(Assignments);
+      wrongAssignment(Assignments);
+      reduceHead(Expr) -> (Expr);
+      reduceAt(Expr, Expr) -> (Expr);
+      reduceField(Expr) -> (Expr, Block);
+      reduceMajor(Expr) -> (Expr);
+      reduceEquation(Expr, Head, Place) -> (Expr, Expr, Place);
+      reduceFields(Expr, Expr) -> (Expr, Expr, Place);
+      reduceNumber(Head, Expr) -> (Digits);
+      reduceVisible(Expr, Head);
+      reduceMaker(Expr) -> (Head);
+      sameReduction(Expr, Expr);
+      sameSpineAt(Expr, Expr);
+      differentParts(Expr, Expr);
+      separates(Scheme);
+      pausedInput(Expr);
+      pausedHead(Expr);
+      pausedCase(Expr);
+      pausedProjection(Expr);
+      opposed(Expr, Expr);
+    }
+    Inferences {
+      EmptyScope . |- checkedAssignments((NoAssignments));
+      ExtendScope . A:Expr, v:Expr, rest:Assignments, u:Level, C:Expr |
+        checkedAssignments(rest), sorted(A, u), type(v, C), agree(C, A)
+        |- checkedAssignments((Assignment A v rest));
+      EarlierMismatch . A:Expr, v:Expr, rest:Assignments |
+        wrongAssignment(rest) |- wrongAssignment((Assignment A v rest));
+      AssignmentMismatch . A:Expr, v:Expr, rest:Assignments |
+        checkedAssignments(rest), incompatible((Says A (Defined v)))
+        |- wrongAssignment((Assignment A v rest));
+
+      -- A result must be the very constructor requested, at a type of
+      -- data. In particular no equality of proofs is inferred by comparing
+      -- their representations.
+      ReducedCall . f:Expr, a:Expr, g:Head, i:Place, W:Expr, A:Expr, B:Expr |
+        closed("lean:app"(f, a)), data(W),
+        type((Const (ConstructorOf g i)), A), agree(A, W),
+        type("lean:app"(f, a), B), agree(B, W),
+        reduceHead("lean:app"(f, a), (Const (ConstructorOf g i)))
+        |- reduceDecision("lean:app"(f, a), (Const (ConstructorOf g i)), W);
+
+      -- A diagnostic on two typed data values. An earlier argument
+      -- can separate two constructors even when their tails would be
+      -- very large. Only inspect a number at a common numeric domain.
+      DifferentValues . x:Expr, y:Expr, v:Expr, w:Expr |
+        reduceHead(x, v), reduceHead(y, w), differentParts(v, w) |- differentValues(x, y);
+      DifferentMakers . v:Expr, w:Expr, d:Head, i:Place, j:Place |
+        maker(v, (ConstructorOf d i)), maker(w, (ConstructorOf d j)), unlike(i, j)
+        |- differentParts(v, w);
+      DifferentPrefix . f:Expr, g:Expr, x:Expr, y:Expr, d:Head |
+        [Expr] f /= g, maker(f, d), maker(g, d), differentParts(f, g)
+        |- differentParts("lean:app"(f, x), "lean:app"(g, y));
+      DifferentNumerals . f:Expr, x:Expr, y:Expr, d:Head, h:Head, B:Expr -> Expr,
+          N:Expr, Z:Expr, S:Expr, p:Digits, q:Digits |
+        [Expr] x /= y, maker(f, d), type(f, "lean:pi"((Const (Member h (First))), ^x.?B[x])),
+        numerals(h, N, Z, S), reduceNumber(h, x, p), reduceNumber(h, y, q), [Digits] p /= q
+        |- differentParts("lean:app"(f, x), "lean:app"(f, y));
+      -- A focused observation for a witness of a diagonal. Look only
+      -- at the data field of a one-field record. Reaching no difference
+      -- here leaves the full admission question open.
+      DifferentField . F:Expr, x:Expr, y:Expr, t:Expr, a:Expr, A:Expr, u:Level, c:Name, k:Place,
+          i:Name, j:Place, b:Expr, D:Expr, B:Expr, C:Expr |
+        [Expr] x /= y, typeConstant(F, c, k),
+        type(F, "lean:pi"(A, ^x."lean:pi"(A, ^y."lean:sort"(u)))),
+        structure(A, i, j, (WithEta), b, "lean:pi"(D, ^z.A)), bareData(D),
+        type(t, "lean:app"("lean:app"(F, a), a)),
+        closed(x), closed(y), type(x, B), agree(B, A), type(y, C), agree(C, A),
+        differentValues((Field i j (First) x), (Field i j (First) y))
+        |- separates((Says "lean:app"("lean:app"(F, x), y) (Proved t)));
+
+      -- A neutral case split on ordinary data is distinct from a
+      -- neutral projection. Require a positive derivation of the
+      -- blocking cause in both spines, ending at a local variable.
+      PausedInput . e:Expr, v:Expr | reduceHead(e, v), pausedHead(v) |- pausedInput(e);
+      PausedVariable . x:Expr, A:Expr | declared(x, A) |- pausedHead(x);
+      PausedCall . f:Expr, a:Expr | pausedHead(f) |- pausedHead("lean:app"(f, a));
+      PausedElimination . e:Expr | pausedCase(e) |- pausedHead(e);
+      PausedField . e:Expr | pausedProjection(e) |- pausedHead(e);
+      -- A decidable equality on two open terms need not return true
+      -- by reduction. The defining equations for addition and equality
+      -- remove the same numeral on both sides. Inspect the remaining
+      -- comparison, including the case in which it stays neutral.
+      PausedOffset . c:Name, h:Head, B:Expr, T:Expr, F:Expr, x:Expr,
+          d:Name, a:Expr, b:Expr, n:Digits |
+        suggested(c, h, (Equal B T F)), reduceHead(x, "lean:app"("lean:app"((Const (Declared d)), a), b)),
+        suggested(d, h, (Add)), reduceNumber(h, b, n),
+        computes(h, (Add), (Const (Declared d))), computes(h, (Equal B T F), (Const (Declared c))),
+        pausedInput("lean:app"("lean:app"((Const (Declared c)), a), a))
+        |- pausedHead("lean:app"("lean:app"((Const (Declared c)), x), x));
+      PausedOperation . c:Name, h:Head, o:Operation, T:Expr, d:Expr, x:Expr, y:Expr |
+        suggested(c, h, o), says((Declared c), (Says T (Defined d))),
+        pausedInput("lean:app"("lean:app"(d, x), y))
+        |- pausedHead("lean:app"("lean:app"((Const (Declared c)), x), y));
+      PausedCase . f:Expr, a:Expr, F:Expr, b:Expr, K:Expr, P:Expr -> Expr |
+        turn(f, "lean:app"(F, b), "lean:pi"(K, ^t."lean:app"(?P[t], t))),
+        bareData(K), pausedInput(a) |- pausedCase("lean:app"(f, a));
+      PausedOuter . f:Expr, a:Expr | pausedCase(f) |- pausedCase("lean:app"(f, a));
+      PausedProjection . c:Name, k:Place, i:Place, e:Expr |
+        pausedInput(e) |- pausedProjection((Field c k i e));
+      PausedOver . f:Expr, a:Expr | pausedProjection(f) |- pausedProjection("lean:app"(f, a));
+      Opposed . x:Expr, y:Expr, v:Expr, w:Expr, W:Expr, c:Name |
+        head(y, w, W), projectionOf(w, c), reduceHead(x, v), pausedCase(v)
+        |- opposed(x, y);
+      SeparatedBody . A:Expr, B:Expr -> Expr, b:Expr -> Expr, u:Level |
+        sorted(A, u), fresh x:Expr with declared(x, A) in {
+          separates((Says ?B[x] (Proved ?b[x]))) }
+        |- separates((Says "lean:pi"(A, ^x.?B[x]) (Proved "lean:lam"(A, ^x.?b[x]))));
+      SeparatedHeads . F:Expr, x:Expr, y:Expr, t:Expr, a:Expr, A:Expr, u:Level, c:Name, k:Place,
+          B:Expr, C:Expr |
+        [Expr] x /= y, typeConstant(F, c, k),
+        type(F, "lean:pi"(A, ^x."lean:pi"(A, ^y."lean:sort"(u)))), bareData(A),
+        type(t, "lean:app"("lean:app"(F, a), a)),
+        type(x, B), agree(B, A), type(y, C), agree(C, A), opposed(x, y)
+        |- separates((Says "lean:app"("lean:app"(F, x), y) (Proved t)));
+
+      ReduceVariable . x:Expr, T:Expr | declared(x, T) |- reduceHead(x, x);
+      ReduceLambda . A:Expr, b:Expr -> Expr |-
+        reduceHead("lean:lam"(A, ^x.?b[x]), "lean:lam"(A, ^x.?b[x]));
+      ReduceLet . d:Expr, A:Expr, b:Expr -> Expr, w:Expr |
+        reduceHead(?b[d], w) |- reduceHead("lean:let"(d, A, ^x.?b[x]), w);
+      -- A projection or a higher-order wrapper may pass an operation
+      -- without either operand. Leave it intact until both are known.
+      -- This observation only selects an order, just as a hint does.
+      ReducePending . c:Name, h:Head, o:Operation |
+        suggested(c, h, o) |- reduceHead((Const (Declared c)), (Const (Declared c)));
+      ReduceDefinition . h:Head, T:Expr, d:Expr, w:Expr |
+        says(h, (Says T (Defined d))), reduceHead(d, w) |- reduceHead((Const h), w);
+      ReduceConstructor . h:Head, i:Place |-
+        reduceHead((Const (ConstructorOf h i)), (Const (ConstructorOf h i)));
+      ReduceEliminator . h:Head, l:Level |- reduceHead((Const (Recursor h l)), (Const (Recursor h l)));
+      ReduceLiteral . h:Head, n:Digits |-
+        reduceHead("lean:lit"((Number h n)), "lean:lit"((Number h n)));
+
+      -- The name of an operation only selects a candidate. The same
+      -- arithmetic equation and telescope as for opened must hold.
+      ReduceOperation . c:Name, a:Expr, b:Expr, h:Head, o:Operation, m:Digits, n:Digits,
+          N:Expr, Z:Expr, S:Expr, F:Expr, w:Expr, U:Expr |
+        suggested(c, h, o), reduceNumber(h, b, n), reduceNumber(h, a, m),
+        computes(h, o, (Const (Declared c))), numerals(h, N, Z, S),
+        outcome(h, o, m, n, w, U), type((Const (Declared c)), F),
+        agree(F, "lean:pi"(N, ^x."lean:pi"(N, ^y.U)))
+        |- reduceAt("lean:app"((Const (Declared c)), a), b, w);
+      ReduceDigits . h:Head, e:Expr, n:Digits |
+        reduceHead(e, "lean:lit"((Number h n))) |- reduceNumber(h, e, n);
+      ReduceZero . h:Head, e:Expr, N:Expr, Z:Expr, S:Expr |
+        reduceHead(e, Z), numerals(h, N, Z, S) |- reduceNumber(h, e, (Zero));
+      ReduceSuccessor . h:Head, e:Expr, N:Expr, Z:Expr, S:Expr, a:Expr, n:Digits, m:Digits |
+        reduceHead(e, "lean:app"(S, a)), numerals(h, N, Z, S), reduceNumber(h, a, n), following(n, m)
+        |- reduceNumber(h, e, m);
+
+      ReduceApply . f:Expr, a:Expr, g:Expr, w:Expr |
+        reduceHead(f, g), reduceAt(g, a, w) |- reduceHead("lean:app"(f, a), w);
+      ReduceBeta . A:Expr, b:Expr -> Expr, a:Expr, w:Expr |
+        reduceHead(?b[a], w) |- reduceAt("lean:lam"(A, ^x.?b[x]), a, w);
+
+      -- Recover the structure at the parameters of its constructor.
+      -- Projection uses the same edition-dependent field judgment.
+      ReduceStructure . h:Head, k:Place, l:Level, E:Elimination, r:Recursion, I:Block |
+        says(h, (Inductive l E r I))
+        |- reduceField((Const (ConstructorOf (Member h k) (First))), (Const (Member h k)), I);
+      ReduceParameter . e:Expr, a:Expr, D:Expr, A:Expr, B:Expr -> Block |
+        reduceField(e, D, (Parameter A ^x.?B[x]))
+        |- reduceField("lean:app"(e, a), "lean:app"(D, a), ?B[a]);
+      ReducePart . e:Expr, a:Expr, D:Expr, U:Expr, B:Expr -> Block |
+        reduceField(e, D, (Former U ^x.?B[x]))
+        |- reduceField("lean:app"(e, a), D, (Former U ^x.?B[x]));
+      ReduceProjection . c:Name, k:Place, n:Place, e:Expr, v:Expr, D:Expr, I:Block, b:Expr, A:Expr,
+          a:Expr, w:Expr |
+        reduceHead(e, v), reduceField(v, D, I),
+        selectField(D, c, k, v, n, b, A), argument(b, v, n, a), reduceHead(a, w)
+        |- reduceHead((Field c k n e), w);
+      PreserveProjection . c:Name, k:Place, n:Place, e:Expr |-
+        reduceHead((Field c k n e), (Field c k n e));
+
+      -- Instantiate the authorized equation of a recursor. Its LHS and
+      -- RHS are applied in lockstep to the given parameters, motives,
+      -- methods and fields. No rule takes an equation from the export.
+      ReduceEquation . h:Head, g:Head, k:Place, l:Level, i:Place, L:Expr, R:Expr, T:Expr, n:Place |
+        same(h, g), equation((Const (Recursor (Member h k) l)), i, L, R, T, n)
+        |- reduceEquation((Const (Recursor (Member h k) l)), (Member g k), i, L, R, n);
+      ReduceArgument . E:Expr, a:Expr, h:Head, i:Place, A:Expr, L:Expr -> Expr, R:Expr -> Expr, n:Place |
+        reduceEquation(E, h, i, "lean:lam"(A, ^x.?L[x]), "lean:lam"(A, ^x.?R[x]), (Next n))
+        |- reduceEquation("lean:app"(E, a), h, i, ?L[a], ?R[a], n);
+      ReduceMaker . h:Head, i:Place |- reduceMaker((Const (ConstructorOf h i)), (ConstructorOf h i));
+      ReduceMakerAt . e:Expr, a:Expr, h:Head | reduceMaker(e, h) |- reduceMaker("lean:app"(e, a), h);
+      ReduceAtMaker . v:Expr, E:Expr, i:Place, h:Head, U:Expr, B:Expr -> Block, L:Expr, R:Expr, n:Place |
+        made(v, i, (Former U ^x.?B[x])), reduceMaker(v, (ConstructorOf h i)),
+        reduceEquation(E, h, i, L, R, n) |- reduceFields(v, E, L, R, n);
+      ReduceAtField . v:Expr, a:Expr, E:Expr, A:Expr, L:Expr -> Expr, R:Expr -> Expr, n:Place |
+        reduceFields(v, E, "lean:lam"(A, ^x.?L[x]), "lean:lam"(A, ^x.?R[x]), (Next n))
+        |- reduceFields("lean:app"(v, a), E, ?L[a], ?R[a], n);
+
+      ReduceVisibleConstructor . a:Expr, h:Head | constructed(a) |- reduceVisible(a, h);
+      ReduceVisibleData . a:Expr, h:Head, k:Place, l:Level, E:Elimination, r:Recursion, I:Block |
+        says(h, (Inductive l E r I)), canBeData(l) |- reduceVisible(a, (Member h k));
+      ReduceVisibleEarlier . a:Expr, h:Head | eager("lean:zero") |- reduceVisible(a, h);
+      ReduceMajorZero . a:Expr, h:Head, N:Expr, Z:Expr, S:Expr |
+        reduceHead(a, "lean:lit"((Number h (Zero)))), numerals(h, N, Z, S) |- reduceMajor(a, Z);
+      ReduceMajorNext . a:Expr, h:Head, m:Digits, n:Digits, N:Expr, Z:Expr, S:Expr |
+        reduceHead(a, "lean:lit"((Number h m))), previous(m, n), numerals(h, N, Z, S)
+        |- reduceMajor(a, "lean:app"(S, "lean:lit"((Number h n))));
+      ReduceMajorConstructor . a:Expr, v:Expr, h:Head, i:Place |
+        reduceHead(a, v), reduceMaker(v, (ConstructorOf h i)), reduceVisible(a, h) |- reduceMajor(a, v);
+      -- A previous theorem can have a very expensive proof body. The
+      -- checked projection supplies the requested constructor directly.
+      ReduceByPremise . a:Expr, v:Expr, Q:Expr, W:Expr, u:Level, C:Expr |
+        type(a, Q), typehead(Q, W, u), levels(u, "lean:zero"),
+        premiseCandidate(a, W, v), type(v, C), agree(C, W)
+        |- reduceMajor(a, v);
+      -- Either the equation has precisely the requested indices, or
+      -- those indices meet by computation. In particular a transport
+      -- along a proof of equality is stuck at unequal endpoints.
+      SameReduction . x:Expr |- sameReduction(x, x);
+      SamePrefix . x:Expr |- sameSpineAt(x, x);
+      SameArgument . f:Expr, g:Expr, a:Expr, b:Expr |
+        sameSpineAt(f, g), sameReduction(a, b)
+        |- sameSpineAt("lean:app"(f, a), "lean:app"(g, b));
+      SameHeadReduction . x:Expr, y:Expr, w:Expr |
+        reduceHead(x, w), reduceHead(y, w) |- sameReduction(x, y);
+      ReduceByK . g:Expr, a:Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr, j:Expr -> Expr,
+          h:Head, k:Place, q:Head -> Expr, l:Level, O:Elimination, r:Recursion, I:Block,
+          L:Expr, R:Expr, w:Expr |
+        turn(g, "lean:app"(F, b), "lean:pi"(D, ^t."lean:app"(?P[t], ?j[t]))),
+        family(D, h, k, ^d.?q[d]), says(h, (Inductive l (WithK O) r I)), levels(l, "lean:zero"),
+        reduceFields(?q[(ConstructorOf (Member h k) (First))], "lean:app"(F, b), L, R, (First)),
+        sameSpineAt(L, "lean:app"(g, ?q[(ConstructorOf (Member h k) (First))])),
+        reduceHead(R, w) |- reduceAt(g, a, w);
+      ReduceRecursion . g:Expr, a:Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr, j:Expr -> Expr, v:Expr,
+          L:Expr, C:Expr, R:Expr, w:Expr |
+        turn(g, "lean:app"(F, b), "lean:pi"(D, ^t."lean:app"(?P[t], ?j[t]))),
+        reduceMajor(a, v), reduceFields(v, "lean:app"(F, b), "lean:app"(L, C), R, (First)),
+        sameSpineAt(L, g),
+        reduceHead(R, w) |- reduceAt(g, a, w);
+      -- When the declared structure has eta, its fields supply the
+      -- constructor even if the major is a proof with a hidden body.
+      ReduceByEta . g:Expr, a:Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr, j:Expr -> Expr,
+          c:Name, k:Place, u:Expr, C:Expr, v:Expr, L:Expr, R:Expr, w:Expr |
+        turn(g, "lean:app"(F, b), "lean:pi"(D, ^t."lean:app"(?P[t], ?j[t]))),
+        structure(D, c, k, (WithEta), u, C), rebuilt(D, c, k, a, (First), C, u, v),
+        reduceFields(v, "lean:app"(F, b), L, R, (First)),
+        sameSpineAt(L, "lean:app"(g, v)),
+        reduceHead(R, w) |- reduceAt(g, a, w);
+
+      -- A quotient can be eliminated only by its own recursor.
+      ReduceQuotient . h:Head, d:Head, v:Level, A:Expr, R:Expr, B:Expr, g:Expr, p:Expr, q:Expr,
+          e:Head, l:Level, t:Edition, C:Expr, O:Expr, a:Expr, w:Expr |
+        says(h, (Quotient e l t)),
+        reduceHead(q, "lean:app"("lean:app"("lean:app"((Const (ConstructorOf (Member d (First)) (First))), C), O), a)),
+        same(h, d), reduceHead("lean:app"(g, a), w)
+        |- reduceAt("lean:app"("lean:app"("lean:app"("lean:app"("lean:app"((Const (Recursor (Member h (First)) v)), A), R),
+             B), g), p), q, w);
+      ReduceSpine . g:Expr, a:Expr | stuck(g) |- reduceAt(g, a, "lean:app"(g, a));
+    }
+  }
+
+  -- A theorem available at every index can supply its own introduction
+  -- premise. Further uses must decrease an observed index.
+  Theory Projections() {
+    Reduction()
+    Judgments {
+      selectPremise(Expr, Place) -> (Expr);
+      returnSelected(Expr, Expr) -> (Expr);
+      projectedPremise(Expr, Expr, Expr, Place) -> (Expr);
+      projectFields(Expr, Expr, Expr, Expr, Expr, Expr, Place, Expr -> Expr) -> (Expr);
+      projectAt(Expr, Expr, Expr);
+      projectionFrom(Expr, Expr) -> (Expr);
+      indexedCall(Expr);
+      indexedNumbers(Expr, Expr, Expr) -> (Digits, Digits);
+    }
+    Inferences {
+      -- The eliminator of a proposition can return one of its own
+      -- premises. Make the method by following its actual telescope.
+      -- Keep the selected field under the remaining binders, including
+      -- the induction hypotheses. These terms are only proposals.
+      SelectHere . A:Expr, B:Expr -> Expr, T:Expr -> Expr |
+        fresh x:Expr in { returnSelected(?B[x], x, ?T[x]) }
+        |- selectPremise("lean:pi"(A, ^x.?B[x]), (First), "lean:lam"(A, ^x.?T[x]));
+      SelectLater . A:Expr, B:Expr -> Expr, k:Place, T:Expr -> Expr |
+        fresh x:Expr in { selectPremise(?B[x], k, ?T[x]) }
+        |- selectPremise("lean:pi"(A, ^x.?B[x]), (Next k), "lean:lam"(A, ^x.?T[x]));
+      SelectUnder . A:Expr, B:Expr -> Expr, v:Expr, T:Expr -> Expr |
+        fresh x:Expr in { returnSelected(?B[x], v, ?T[x]) }
+        |- returnSelected("lean:pi"(A, ^x.?B[x]), v, "lean:lam"(A, ^x.?T[x]));
+      SelectEnd . f:Expr, a:Expr, v:Expr |- returnSelected("lean:app"(f, a), v, v);
+      ProjectPremise . p:Expr, i:Expr, f:Expr, k:Place, M:Expr, U:Expr -> Expr, t:Expr |
+        type(f, "lean:pi"(M, ^b.?U[b])), selectPremise(M, k, t)
+        |- projectedPremise(f, i, p, k, "lean:app"("lean:app"("lean:app"(f, t), i), p));
+
+      -- The domains may depend on the index, but here no later premise
+      -- depends on an earlier proof. The result is checked at the original
+      -- proposition, so even a fixed index must agree with the requested one.
+      FieldNext . a:Expr, i:Expr, I:Expr, A:Expr, R:Expr, f:Expr, k:Place,
+          P:Expr -> Expr, C:Expr -> Expr, d:Expr, w:Expr |
+        projectedPremise("lean:app"(R, "lean:lam"(A, ^x."lean:lam"("lean:app"(I, x), ^y.?P[x]))),
+          i, a, k, d),
+        projectFields(a, i, I, A, R, "lean:app"(f, d), (Next k), ^x.?C[x], w)
+        |- projectFields(a, i, I, A, R, f, k, ^x."lean:pi"(?P[x], ^p.?C[x]), w);
+      FieldEnd . a:Expr, i:Expr, I:Expr, A:Expr, R:Expr, f:Expr, k:Place, C:Expr -> Expr |
+        idle(?C[i]) |- projectFields(a, i, I, A, R, f, k, ^x.?C[x], f);
+
+      IndexTheorem . h:Head, A:Expr, I:Expr, i:Expr, p:Expr |
+        closed(i), earlierProof(h, (Says "lean:pi"(A, ^x."lean:app"(I, x)) (Proved p)))
+        |- projectAt("lean:app"((Const h), i), I, i);
+      -- When the last argument is an indexed proof, try the arithmetic
+      -- observation before building the full evaluation of the proof.
+      IndexedCall . f:Expr, h:Head, p:Expr, A:Expr, I:Expr, i:Expr, u:Level |
+        earlierProof(h, (Says "lean:pi"(A, ^x."lean:app"(I, x)) (Proved p))),
+        closed(f), closed(i), sorted("lean:app"(I, i), u), levels(u, "lean:zero")
+        |- indexedCall("lean:app"(f, "lean:app"((Const h), i)));
+      CheckIndexedFirst . e:Expr | indexedCall(e) |- propositionCall(e);
+      IndexedNumbers . e:Expr, d:Expr, h:Head, A:Expr, B:Expr, N:Expr, Z:Expr, S:Expr,
+          n:Digits, m:Digits |
+        indexedCall(e), closed(d), numerals(h, N, Z, S),
+        type(e, A), agree(A, N), type(d, B), agree(B, N),
+        reduceNumber(h, d, m), reduceNumber(h, e, n)
+        |- indexedNumbers(e, d, (Const (Member h (First))), n, m);
+      IndexedEqual . e:Expr, d:Expr, W:Expr, n:Digits |
+        indexedNumbers(e, d, W, n, n) |- reduceDecision(e, d, W);
+      IndexedUnequal . e:Expr, d:Expr, W:Expr, n:Digits, m:Digits |
+        indexedNumbers(e, d, W, n, m), [Digits] n /= m |- comparedAt(W, e, d);
+      UnequalIndexed . e:Expr, d:Expr, W:Expr, n:Digits, m:Digits |
+        indexedNumbers(e, d, W, n, m), [Digits] n /= m |- comparedAt(W, d, e);
+      SeparatedIndex . F:Expr, x:Expr, y:Expr, t:Expr, a:Expr, A:Expr, u:Level, c:Name, k:Place,
+          n:Digits, m:Digits |
+        indexedCall(x), typeConstant(F, c, k),
+        type(F, "lean:pi"(A, ^x."lean:pi"(A, ^y."lean:sort"(u)))),
+        type(t, "lean:app"("lean:app"(F, a), a)),
+        indexedNumbers(x, y, A, n, m), [Digits] n /= m
+        |- separates((Says "lean:app"("lean:app"(F, x), y) (Proved t)));
+      ParentIndex . f:Expr, p:Expr, I:Expr, i:Expr, F:Expr, b:Expr, P:Expr -> Expr |
+        turn(f, "lean:app"(F, b), "lean:pi"("lean:app"(I, i), ^x."lean:app"(?P[x], x))),
+        projectAt(p, I, i)
+        |- projectionFrom("lean:app"(f, p), I, i);
+      ParentUnder . f:Expr, a:Expr, I:Expr, i:Expr |
+        projectionFrom(f, I, i) |- projectionFrom("lean:app"(f, a), I, i);
+      CandidateRecursive . a:Expr, i:Expr, I:Expr, g:Head, k:Place, q:Head -> Expr, l:Level,
+          J:Block, D:Block, A:Expr, P:Expr -> Expr, w:Expr |
+        projectAt(a, I, i), instance(I, g, k, ^d.?q[d], D),
+        says(g, (Inductive l (Inferred (Large)) (Recursive) J)), levels(l, "lean:zero"),
+        type(?q[(ConstructorOf (Member g k) (First))], "lean:pi"(A, ^x.?P[x])),
+        projectFields(a, i, I, A, ?q[(Recursor (Member g k) "lean:zero")],
+          "lean:app"(?q[(ConstructorOf (Member g k) (First))], i), (Next (First)), ^x.?P[x], w)
+        |- premiseCandidate(a, "lean:app"(I, i), w);
+      -- Only the recursive projection proposal needs a decreasing
+      -- measure. Ordinary constructor reduction has its own rule.
+      DescendingIndex . a:Expr, I:Expr, i:Expr, j:Expr, h:Head, N:Expr, Z:Expr,
+          S:Expr, m:Digits, n:Digits, A:Expr, u:Level |
+        projectionFrom(a, I, j), type(j, A), typehead(A, (Const (Member h (First))), u),
+        numerals(h, N, Z, S),
+        reduceNumber(h, j, n), reduceNumber(h, i, m), smaller(m, n)
+        |- projectAt(a, I, i);
+    }
+  }
+
+  -- Extra constructor proposals on neutral hypotheses are available
+  -- only for explicit reconstruction.
+  Theory Rebuilding() {
+    Projections()
+    Judgments {
+      projectable(Expr);
+      meetsNext(Expr, Expr, Expr);
+    }
+    Inferences {
+      -- A neutral proof supplies one constructor proposal. A projected
+      -- premise can be used again only with an independent descent check.
+      -- A hypothesis of accessibility alone need not compute.
+      LocalElimination . x:Expr, T:Expr | declared(x, T) |- projectable(x);
+      AssumedElimination . h:Head, T:Expr | says(h, (Says T (Assumed))) |- projectable((Const h));
+      ProjectionArgument . f:Expr, a:Expr | projectable(f) |- projectable("lean:app"(f, a));
+      FirstProjection . a:Expr, I:Expr, i:Expr | projectable(a) |- projectAt(a, I, i);
+      -- Compare two calls before exposing the next recursive premise on
+      -- both sides. One application of the equation can already meet the
+      -- other call. Congruence checks every index and the two proofs.
+      MeetsNext . f:Expr, p:Expr, g:Expr, q:Expr, W:Expr, v:Expr, w:Expr,
+          S:Expr, T:Expr, U:Expr, I:Expr, i:Expr |
+        projectable(p), projectable(q), type(q, "lean:app"(I, i)),
+        opened("lean:app"(g, q), w, T), projectionFrom(w, I, i),
+        unfolded("lean:app"(f, p), v, S), neutral(v, w, U),
+        agree(S, W), agree(T, W), agree(U, W)
+        |- meetsNext("lean:app"(f, p), "lean:app"(g, q), W);
+      OneStepHere . x:Expr, y:Expr, W:Expr | meetsNext(x, y, W) |- differ(x, y, W);
+      OneStepThere . x:Expr, y:Expr, W:Expr | meetsNext(y, x, W) |- differ(x, y, W);
+      CandidateFixed . a:Expr, i:Expr, I:Expr, g:Head, k:Place, q:Head -> Expr, l:Level, u:Level,
+          J:Block, D:Block, A:Expr, P:Expr, C:Expr, w:Expr |
+        projectable(a), instance(I, g, k, ^d.?q[d], D),
+        says(g, (Inductive l (Inferred (Large)) (NonRecursive) J)), levels(l, "lean:zero"),
+        type(I, "lean:pi"(A, ^x."lean:sort"(u))),
+        type(?q[(ConstructorOf (Member g k) (First))], "lean:pi"(P, ^y.C)),
+        projectFields(a, i, I, A, ?q[(Recursor (Member g k) "lean:zero")],
+          ?q[(ConstructorOf (Member g k) (First))], (First), ^x."lean:pi"(P, ^y.C), w)
+        |- candidate(a, "lean:app"(I, i), w);
+    }
+  }
+
+  -- The ordinary conversion procedure waits for a constructor on a
+  -- neutral proof when an introduction field is absent from the indices.
+  -- This is a fact about reduction under that procedure. It excludes
+  -- neither another proof of the proposition nor another search strategy.
+  Theory Ordinary() {
+    Projections()
+    Judgments {
+      needsPremise(Expr);
+      neutralProof(Expr);
+      waitingProof(Expr) -> (Expr);
+    }
+    Inferences {
+      LastPremise . P:Expr, C:Expr | sorted(P, "lean:zero") |- needsPremise("lean:pi"(P, ^p.C));
+      SomePremise . A:Expr, C:Expr -> Expr |
+        fresh x:Expr with declared(x, A) in { needsPremise(?C[x]) }
+        |- needsPremise("lean:pi"(A, ^x.?C[x]));
+      WaitingLocalProof . a:Expr, T:Expr | declared(a, T) |- neutralProof(a);
+      WaitingPostulate . h:Head, T:Expr |
+        says(h, (Says T (Assumed))) |- neutralProof((Const h));
+      WaitingCall . f:Expr, b:Expr | neutralProof(f) |- neutralProof("lean:app"(f, b));
+      WaitingDefinition . a:Expr, v:Expr, T:Expr |
+        head(a, v, T), [Expr] a /= v, neutralProof(v) |- neutralProof(a);
+      WaitingPrior . a:Expr, v:Expr | proposal(a, v), neutralProof(v) |- neutralProof(a);
+      WaitingProof . f:Expr, p:Expr, F:Expr, b:Expr, K:Expr, B:Expr -> Expr,
+          A:Expr, h:Head, k:Place, q:Head -> Expr, r:Recursion, I:Block, C:Expr |
+        turn(f, "lean:app"(F, b), "lean:pi"(K, ^t."lean:app"(?B[t], t))),
+        family(K, h, k, ^d.?q[d]), says(h, (Inductive "lean:zero" (Inferred (Large)) r I)),
+        familyCases(K, (Constructor C (Complete (Done)))), needsPremise(C),
+        type(p, A), agree(A, K), neutralProof(p)
+        |- waitingProof("lean:app"(f, p), K);
+      WaitingForIntroduction . e:Expr, K:Expr | waitingProof(e, K) |- inhibited(e);
+      DistinctMajors . e:Expr, f:Expr, K:Expr, H:Expr |
+        waitingProof(e, K), waitingProof(f, H), differentIndices(K, H) |- contrast(e, f);
+    }
+  }
+
+  Theory Reconstruct() { core.Interpretation(Rebuilding()) }
+  Theory Checking() { core.Interpretation(Ordinary()) }
+  theory Checking()
+}

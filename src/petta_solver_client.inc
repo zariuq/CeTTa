@@ -35,7 +35,7 @@ struct PettaSolverClient {
     PettaSolverVariable *vars;
     size_t len, cap, first;
     CettaVarIndex index;
-    uint64_t next_key;
+    uint64_t next_key, inherited_before;
     PettaSolverCheckpoint *history;
     size_t history_len, history_cap;
     Arena arena, views;
@@ -329,6 +329,7 @@ static void *petta_solver_clone(const void *state) {
         if ((!parent->region || image) && (child = petta_solver_new(parent->runtime))) {
             child->image = image;
             child->next_key = parent->next_key;
+            child->inherited_before = parent->next_key;
             child->pending = parent->pending;
             child->rescan = parent->pending;
             size_t count = parent->len - parent->first;
@@ -896,9 +897,16 @@ static bool petta_solver_goals(const void *state,
             ok = false;
             break;
         }
-        for (uint32_t v = 0; v < count; v++)
+        bool inherited = count && client->inherited_before;
+        for (uint32_t v = 0; v < count; v++) {
             vars[v] = component->expr.elems[v + 1u]->var_id;
-        *goal = (CettaDelayGoal){CETTA_DELAY_CLIENT_PROLOG, component->expr.elems[0], vars, count, true};
+            if (inherited) {
+                size_t index = petta_solver_find(client, vars[v]);
+                inherited = index != SIZE_MAX && client->vars[index].key < client->inherited_before;
+            }
+        }
+        *goal = (CettaDelayGoal){CETTA_DELAY_CLIENT_PROLOG, component->expr.elems[0],
+                                 vars, count, true, inherited};
         ok = visit(context, goal);
     }
     g_petta_libpl_active_runtime = previous;

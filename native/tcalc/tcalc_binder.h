@@ -149,6 +149,20 @@ bool tc_binder_delayed(TcBinder *, const TcDelayedBinding *, uint32_t count,
 /* A positive answer certifies identical simultaneous substitutions.
  * A negative answer is inconclusive and calls for ordinary readback. */
 bool tc_binder_images_agree(TcBinder *, TcBinderInstance, TcBinderInstance);
+/* A delayed closure place: substitute arguments[0..count-1] at binder depth
+ * `cut` inside `body`, then lift free indices >= `cut` by `lift`. */
+typedef struct {
+    TcTerm body;
+    const TcTerm *arguments;
+    uint32_t count;
+    uint32_t cut;
+    uint32_t lift;
+} TcBinderPlace;
+/* Certify that two delayed closure places evaluate to the exact same term
+ * without allocating intermediate nodes. False is conservative. */
+bool tc_binder_places_agree(TcBinder *, TcBinderPlace, TcBinderPlace);
+/* Materialize a delayed closure place into a concrete term in the pool. */
+TcTerm tc_binder_materialize_place(TcBinder *, TcBinderPlace);
 /* Simultaneous substitution with a candidate image. Return it only
  * after establishing equality, otherwise compute the ordinary image. */
 TcTerm tc_binder_readback(TcBinder *, TcBinderInstance, TcTerm candidate);

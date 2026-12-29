@@ -1,4 +1,6 @@
 :- module(system_tables, [not_exists/1, tabled_call/1, undefined/0, current_table/2,
+                          radial_restraint/0, answer_count_restraint/0, '$table_tripwire'/3,
+                          '$table_question'/5, '$table_substitution'/6,
                           '$tbl_local_variant_table'/1, '$tbl_table_status'/4,
                           '$push_tables'/4,
                           '$idg_forced'/1, '$idg_mono_affects_lazy'/5,
@@ -8,11 +10,51 @@
 :- autoload(library(lists)).
 :- autoload(library(error)).
 :- meta_predicate current_table(:, -), abolish_table_subgoals(:), not_exists(0).
+:- multifile prolog:tripwire/2.
+:- multifile prolog:message//1.
+
+'$table_tripwire'(Wire,Context,Action) :-
+    ( prolog:tripwire(Wire,Context) -> true
+    ; Action == warning -> print_message(warning,tripwire(Wire,Context))
+    ; Action == suspend -> print_message(warning,tripwire(Wire,Context)), break
+    ; throw(error(resource_error(tripwire(Wire,Context)),_)) ).
+
+prolog:message(tripwire(Wire,Context)) -->
+    ['Trapped tripwire ~w for ~p'-[Wire,Context]].
+
+% The engine unifies each return of Selected with the original call.
+% Neither generalization nor a tripwire may bind its input.
+'$table_question'(Size,Action,Module,Goal,Selected) :-
+    size_abstract_term(Size,Goal,Abstract),
+    ( Abstract == Goal -> Selected=Goal
+    ; Action == abstract -> Selected=Abstract
+    ; functor(Goal,Name,Arity), functor(Head,Name,Arity),
+      '$table_tripwire'(max_table_subgoal_size,Module:Head,Action), Selected=Goal ).
+
+% Match the copy of the input skeleton to the proof. Only the values
+% of the original holes are subject to an answer restraint. The input
+% itself may be large, and one variable may occur in several fields.
+'$table_substitution'(Size,Action,Context,Template,Proof,Result) :-
+    term_variables(Template,Holes),
+    copy_term_nat(Template-Holes,Pattern-Values), Pattern=Proof,
+    trim_bindings(Values,Size,Trimmed),
+    ( Values == Trimmed -> Result=Proof
+    ; Action == fail -> fail
+    ; Action == bounded_rationality ->
+        Holes=Trimmed, Result=Template, radial_restraint
+    ; '$table_tripwire'(max_table_answer_size,Context,Action), Result=Proof ).
+
+trim_bindings([],_,[]).
+trim_bindings([X|Xs],Size,[Y|Ys]) :-
+    ( var(X) -> X=Y ; size_abstract_term(Size,X,Y) ),
+    trim_bindings(Xs,Size,Ys).
 
 % Negating an arbitrary goal needs a table for the existential query.
 % For a closed tabled call the predicate already supplies that table.
-:- table tabled_call/1, undefined/0.
+:- table tabled_call/1, undefined/0, radial_restraint/0, answer_count_restraint/0.
 undefined :- tnot(undefined).
+radial_restraint :- tnot(radial_restraint).
+answer_count_restraint :- tnot(answer_count_restraint).
 tabled_call(Goal) :-
     strip_module(Goal, _, Plain),
     (   var(Plain)

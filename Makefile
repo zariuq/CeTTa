@@ -914,6 +914,7 @@ SRC += src/library_provenance.c native/provenance/prov_kernel_v1.c
 SRC += src/name_supply.c
 SRC += src/library_csp.c
 SRC += src/swi_term_hash.c
+SRC += src/host_terminal.c
 SRC += src/native_memory.c src/host_services.c src/library_postings.c src/library_asp.c native/asp/asp_cdnl_v1.c native/asp/asp_hall_v1.c native/support/support_v1.c native/smt/euf_cc_v1.c native/smt/lra_simplex_v1.c native/asp/asp_clingo_v1.c native/asp/sat_ipasir_v1.c src/tensor.c src/tensor_bounds.c src/tensor_screening.c src/library_tensor.c src/library_group.c
 SRC += src/binary_codec.c src/library_binary.c
 SRC += src/library_heap.c
@@ -50815,6 +50816,11 @@ $(U64_INDEX_TEST_BIN): tests/support/test_u64_index.c src/u64_index.c src/u64_in
 	@mkdir -p runtime
 	$(CC) $(CFLAGS) -Isrc tests/support/test_u64_index.c src/u64_index.c src/gslt_u32_index_v1.c -o $@
 
+MAM_REGIONS_TEST_BIN = runtime/test_mam_regions-$(BUILD_OBJ_TAG)
+$(MAM_REGIONS_TEST_BIN): tests/test_mam_regions.c native/mam/cetta_mam_place_support.h native/mam/cetta_mam_sym_relation.h native/mam/cetta_mam_context_strengthen.h native/mam/cetta_mam_irrelevant_args.h native/mam/cetta_mam_read_memo.h native/mam/cetta_mam_place_head.h
+	@mkdir -p runtime
+	$(CC) $(CFLAGS) -I. -Inative/mam tests/test_mam_regions.c -o $@
+
 .PHONY: test-compact-dag
 test-compact-dag: $(BIN) $(TERM_UNIVERSE_STORE_ABI_TEST_BIN) $(U64_INDEX_TEST_BIN)
 	@$(U64_INDEX_TEST_BIN)
@@ -52187,7 +52193,7 @@ PYTHON_HOST_OBJ = runtime/bootstrap/python-host-$(EMBED_TAG)$(PYTHON_EXTENSION_S
 PYTHON_HOST_LIB = runtime/libcetta-python-host-$(EMBED_TAG)$(PYTHON_EXTENSION_SUFFIX).a
 PYTHON_HOST_RUNTIME_OBJ = $(filter-out src/foreign.% src/foreign_stub.%,$(EMBED_RUNTIME_OBJ))
 
-$(PYTHON_HOST_OBJ): src/foreign.c src/python_objects.inc src/python_streams.inc src/python_context.inc src/python_provider.inc src/python_ownership.inc src/foreign.h $(BUILD_CONFIG_HEADER) Makefile
+$(PYTHON_HOST_OBJ): src/foreign.c src/python_objects.inc src/python_streams.inc src/python_context.inc src/python_provider.inc src/python_ownership.inc src/foreign.h src/eval_query.h $(BUILD_CONFIG_HEADER) Makefile
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(PYTHON_EXTENSION_PATH_MAP) $(PYTHON_EXTENSION_INCLUDES) -c -o '$@' $<
 
 $(PYTHON_HOST_LIB): $(EMBED_OBJ) $(PYTHON_HOST_RUNTIME_OBJ) $(PYTHON_HOST_OBJ) $(EMBED_PRIVATE_LINK) tools/build_embedding_static.py include/cetta_embed.h src/embedding_python.h Makefile
@@ -52537,11 +52543,14 @@ $(GSLT_U32_PROBE_GUARD_TEST_BIN): tests/support/test_gslt_u32_probe_guard.c src/
 test-gslt-u32-probe-guard: $(GSLT_U32_PROBE_GUARD_TEST_BIN)
 	@$(call cetta_exec,./$(GSLT_U32_PROBE_GUARD_TEST_BIN))
 
-.PHONY: test-u64-index
+.PHONY: test-u64-index test-mam-regions
 test-u64-index: $(U64_INDEX_TEST_BIN)
 	@$(call cetta_exec,./$(U64_INDEX_TEST_BIN))
 
-test-all: test-space-dense-directory test-gslt-u32-probe-guard test-u64-index
+test-mam-regions: $(MAM_REGIONS_TEST_BIN)
+	@$(call cetta_exec,./$(MAM_REGIONS_TEST_BIN))
+
+test-all: test-space-dense-directory test-gslt-u32-probe-guard test-u64-index test-mam-regions
 
 STATE_CELL_LIFETIME_TEST_OBJ = runtime/bootstrap/test_state_cell_lifetime.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 STATE_CELL_LIFETIME_TEST_BIN = runtime/test_state_cell_lifetime-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)

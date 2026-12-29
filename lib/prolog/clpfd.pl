@@ -2,9 +2,25 @@
                    op(700, xfx, ['#=', '#\\=', '#<', '#>', '#=<', '#>=', in, ins, in_set]),
                    op(450, xfx, ..), (in)/2, (ins)/2, (in_set)/2, fd_var/1, fd_set/2,
                    fd_dom/2, fd_inf/2, fd_sup/2, fd_size/2, indomain/1, label/1, labeling/2,
-                   all_distinct/1, all_different/1 ]).
+                   all_distinct/1, all_different/1, transpose/2 ]).
 :- reexport(library(fdset)).
 :- autoload(library(error), [must_be/2, instantiation_error/1, domain_error/2]).
+
+% Rows must be proper and rectangular. Taking the heads together
+% preserves identity of the cells, including attributed variables.
+transpose(Rows, Columns) :-
+    must_be(list(list), Rows),
+    ( Rows = [] -> Columns = [] ; Rows = [Row|_], columns(Row, Rows, Columns) ).
+
+columns([], Rows, []) :- empty_rows(Rows).
+columns([_|Xs], Rows, [Column|Rest]) :-
+    column(Rows, Column, Tails),
+    columns(Xs, Tails, Rest).
+
+empty_rows([]).
+empty_rows([[]|Rows]) :- empty_rows(Rows).
+column([], [], []).
+column([[X|Xs]|Rows], [X|Column], [Xs|Tails]) :- column(Rows, Column, Tails).
 
 A #= B  :- '$clpfd'(A #= B).
 A #\= B :- '$clpfd'(A #\= B).

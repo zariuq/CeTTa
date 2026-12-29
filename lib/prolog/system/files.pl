@@ -76,7 +76,6 @@ type_extensions(Type, Extensions) :-
     append(Found, [''], Extensions).
 type_extensions(Type, _) :- domain_error(file_type, Type).
 
-extension_of(source, Extension) :- !, extension_of(prolog, Extension).
 extension_of(Type, Extension) :- user:prolog_file_type(Extension, Type).
 
 atoms([]).
@@ -127,9 +126,10 @@ extended([Extension|Extensions], Name, Seen, File) :-
     ; File = Next
     ; extended(Extensions, Name, [Next|Seen], File) ).
 
-fits(directory, Access, File) :- !, exists_directory(File), access_file(File, Access).
+% For a registered scheme these are observable calls. Test access first.
+fits(directory, Access, File) :- !, access_file(File, Access), exists_directory(File).
 fits([], none, _) :- !.
-fits(_, Access, File) :- \+ exists_directory(File), access_file(File, Access).
+fits(_, Access, File) :- access_file(File, Access), \+ exists_directory(File).
 
 /* With the flag verbose_file_search each place where a file could be is told. */
 told(File, Name, wanted(Extensions, Type, Access), Path) :-

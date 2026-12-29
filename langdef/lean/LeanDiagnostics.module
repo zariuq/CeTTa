@@ -1,0 +1,188 @@
+import "LeanComputation.module" as core
+
+-- A submitted term can have the wrong type even when the requested
+-- proposition has another proof. These observations can only explain
+-- a refusal. They supply no evidence for typing, conversion or admission.
+Module LeanDiagnostics {
+  Theory Indices() {
+    core.Observations()
+    Judgments {
+      rigidFamily(Expr);
+      differentIndices(Expr, Expr);
+      differentInstances(Head, Head);
+      strictlyApart(Level, Level);
+      differentTypes(Expr, Expr);
+      badSubterm(Expr);
+      dataHead(Expr);
+    }
+    Inferences {
+      -- A variable bound by a product, a postulate, or an inductive
+      -- family keeps its head at every argument. A defined function
+      -- may ignore its argument and must not be used here.
+      FamilyVariable . F:Expr, T:Expr | declared(F, T) |- rigidFamily(F);
+      FamilyAssumption . h:Head, T:Expr |
+        says(h, (Says T (Assumed))) |- rigidFamily((Const h));
+      FamilyMember . h:Head, i:Place |- rigidFamily((Const (Member h i)));
+      FamilyConstructor . h:Head, l:Level, e:Elimination, r:Recursion, b:Block, i:Place, j:Place |
+        says(h, (Inductive l e r b)) |- rigidFamily((Const (ConstructorOf (Member h i) j)));
+      FamilyPrefix . F:Expr, a:Expr | rigidFamily(F) |- rigidFamily("lean:app"(F, a));
+
+      -- At the first disagreement, the identical prefix determines
+      -- the domain of both arguments, including dependent indices.
+      IndexAtPrefix . F:Expr, x:Expr, y:Expr, A:Expr, B:Expr -> Expr |
+        [Expr] x /= y, rigidFamily(F), type(F, "lean:pi"(A, ^a.?B[a])), comparedAt(A, x, y)
+        |- differentIndices("lean:app"(F, x), "lean:app"(F, y));
+      IndexBeforeLast . F:Expr, G:Expr, x:Expr, y:Expr |
+        [Expr] F /= G, differentIndices(F, G)
+        |- differentIndices("lean:app"(F, x), "lean:app"(G, y));
+      -- A saturated neutral call or constructor at an observable data
+      -- type retains its arguments. The first difference is checked
+      -- at the domain of the shared prefix, including its indices.
+      DifferentArguments . x:Expr, y:Expr, A:Expr, B:Expr, C:Expr |
+        [Expr] x /= y, rigidFamily(x), bareData(A),
+        type(x, B), agree(B, A), type(y, C), agree(C, A), differentIndices(x, y)
+        |- comparedAt(A, x, y);
+      -- Unequal level syntax alone proves nothing. A strict bound
+      -- separates the two actual instantiations of a rigid head.
+      LowerLevel . u:Level, v:Level |
+        lower(^x.x, "lean:succ"(u), v) |- strictlyApart(u, v);
+      HigherLevel . u:Level, v:Level |
+        lower(^x.x, "lean:succ"(v), u) |- strictlyApart(u, v);
+      LevelHere . g:Head, h:Head, u:Level, v:Level |
+        strictlyApart(u, v) |- differentInstances((AtLevel g u), (AtLevel h v));
+      LevelBefore . g:Head, h:Head, u:Level, v:Level |
+        differentInstances(g, h) |- differentInstances((AtLevel g u), (AtLevel h v));
+      MemberLevels . g:Head, h:Head, k:Place, c:Name |
+        named(g, c), named(h, c), differentInstances(g, h)
+        |- differentIndices((Const (Member g k)), (Const (Member h k)));
+      SortLevels . u:Level, v:Level |
+        strictlyApart(u, v) |- distinctTypes("lean:sort"(u), "lean:sort"(v));
+      -- Unequal prefixes can still give the same domain, as in the
+      -- second argument of equality. Check both domains at this position.
+      IndexAtMember . F:Expr, G:Expr, x:Expr, y:Expr, c:Name, k:Place,
+          A:Expr, B:Expr -> Expr, C:Expr, D:Expr -> Expr |
+        [Expr] F /= G, [Expr] x /= y, typeConstant(F, c, k), typeConstant(G, c, k),
+        type(F, "lean:pi"(A, ^a.?B[a])), type(G, "lean:pi"(C, ^a.?D[a])),
+        agree(A, C), comparedAt(A, x, y)
+        |- differentIndices("lean:app"(F, x), "lean:app"(G, y));
+
+      WitnessIndices . T:Expr, t:Expr, U:Expr |
+        type(t, U), differentTypes(T, U) |- clashes(T, t);
+      SeparateHeads . T:Expr, U:Expr, V:Expr, W:Expr, u:Level, v:Level |
+        [Expr] T /= U, typehead(T, V, u), typehead(U, W, v), [Expr] V /= W,
+        distinctTypes(V, W) |- differentTypes(T, U);
+      SeparateIndices . T:Expr, U:Expr, V:Expr, W:Expr, u:Level, v:Level |
+        [Expr] T /= U, typehead(T, V, u), typehead(U, W, v), [Expr] V /= W,
+        differentIndices(V, W) |- differentTypes(T, U);
+      CompareTypes . x:Expr, y:Expr, u:Level |
+        differentTypes(x, y) |- comparedAt("lean:sort"(u), x, y);
+
+      -- Products determine the domain. Compare dependent results only
+      -- under one fresh variable with a checked common domain.
+      SeparateDomains . A:Expr, B:Expr -> Expr, C:Expr, D:Expr -> Expr |
+        differentTypes(A, C)
+        |- differentIndices("lean:pi"(A, ^x.?B[x]), "lean:pi"(C, ^x.?D[x]));
+      SeparateBodies . A:Expr, B:Expr -> Expr, D:Expr -> Expr, u:Level |
+        sorted(A, u), fresh x:Expr with declared(x, A) in { differentTypes(?B[x], ?D[x]) }
+        |- differentIndices("lean:pi"(A, ^x.?B[x]), "lean:pi"(A, ^x.?D[x]));
+      AppliedBodies . A:Expr, B:Expr -> Expr, f:Expr -> Expr, g:Expr -> Expr, u:Level |
+        sorted(A, u), fresh x:Expr with declared(x, A) in { comparedAt(?B[x], ?f[x], ?g[x]) }
+        |- comparedAt("lean:pi"(A, ^x.?B[x]), "lean:lam"(A, ^x.?f[x]), "lean:lam"(A, ^x.?g[x]));
+      LambdaDomain . A:Expr, B:Expr -> Expr, C:Expr, b:Expr -> Expr |
+        differentTypes(A, C) |- clashes("lean:pi"(A, ^x.?B[x]), "lean:lam"(C, ^x.?b[x]));
+      -- Specializing both sides of a putative typing at a well-typed
+      -- argument can expose a distinction hidden by a neutral recursor.
+      AtOne . h:Head, A:Expr, B:Expr -> Expr, b:Expr -> Expr, Z:Expr, S:Expr, u:Level |
+        typehead(A, (Const (Member h (First))), u), natural(h, (Const (Member h (First))), Z, S),
+        clashes(?B["lean:lit"((Number h (Odd (Zero))))], ?b["lean:lit"((Number h (Odd (Zero))))])
+        |- clashes("lean:pi"(A, ^x.?B[x]), "lean:lam"(A, ^x.?b[x]));
+
+      -- The argument in a nested application has to fit even when
+      -- evaluation erases it. A failure to infer anything is inconclusive.
+      InWitness . T:Expr, t:Expr | badSubterm(t) |- clashes(T, t);
+      InStatement . T:Expr, t:Expr | badSubterm(T) |- incompatible((Says T (Proved t)));
+      InSignature . T:Expr, t:Expr | badSubterm(T) |- incompatible((Says T (Defined t)));
+      InFunction . f:Expr, a:Expr | badSubterm(f) |- badSubterm("lean:app"(f, a));
+      InArgument . f:Expr, a:Expr, S:Expr, A:Expr, B:Expr -> Expr, u:Level |
+        type(f, S), typehead(S, "lean:pi"(A, ^x.?B[x]), u), clashes(A, a)
+        |- badSubterm("lean:app"(f, a));
+      NonProduct . f:Expr, a:Expr, S:Expr, W:Expr, u:Level |
+        type(f, S), typehead(S, W, u), dataHead(W) |- badSubterm("lean:app"(f, a));
+      MemberHead . W:Expr, c:Name, k:Place | typeConstant(W, c, k) |- dataHead(W);
+      SortHead . u:Level |- dataHead("lean:sort"(u));
+      LambdaInput . A:Expr, b:Expr -> Expr | badSubterm(A) |- badSubterm("lean:lam"(A, ^x.?b[x]));
+      ProductInput . A:Expr, B:Expr -> Expr | badSubterm(A) |- badSubterm("lean:pi"(A, ^x.?B[x]));
+      LambdaOutput . A:Expr, b:Expr -> Expr, u:Level |
+        sorted(A, u), fresh x:Expr with declared(x, A) in { badSubterm(?b[x]) }
+        |- badSubterm("lean:lam"(A, ^x.?b[x]));
+      ProductOutput . A:Expr, B:Expr -> Expr, u:Level |
+        sorted(A, u), fresh x:Expr with declared(x, A) in { badSubterm(?B[x]) }
+        |- badSubterm("lean:pi"(A, ^x.?B[x]));
+      ProductApart . A:Expr, B:Expr -> Expr, T:Expr |
+        dataHead(T) |- distinctTypes("lean:pi"(A, ^x.?B[x]), T);
+      ApartProduct . A:Expr, B:Expr -> Expr, T:Expr |
+        dataHead(T) |- distinctTypes(T, "lean:pi"(A, ^x.?B[x]));
+      FamilyApart . u:Level, W:Expr, c:Name, k:Place |
+        typeConstant(W, c, k) |- distinctTypes(W, "lean:sort"(u));
+      ApartFamily . u:Level, W:Expr, c:Name, k:Place |
+        typeConstant(W, c, k) |- distinctTypes("lean:sort"(u), W);
+
+      -- A field may be presented at a defined name for a data type.
+      -- Reduce that type before inspecting the two values at its head.
+      IndexDomain . A:Expr, D:Expr, u:Level, x:Expr, y:Expr |
+        [Expr] x /= y, typehead(A, D, u), [Expr] A /= D, comparedAt(D, x, y)
+        |- comparedAt(A, x, y);
+
+      -- An assumed proof has no computation rule. UnavailableK checks
+      -- the actual indices before using the blocked elimination.
+      AssumedMajor . h:Head, T:Expr |
+        says(h, (Says T (Assumed))) |- proofVariable((Const h));
+      -- A postulate or opaque constant cannot supply a data constructor.
+      -- Continue along its spine. The caller still has to exhibit an
+      -- observable result type, so this cannot distinguish proofs or
+      -- defeat record eta.
+      Postulate . h:Head, T:Expr |
+        says(h, (Says T (Assumed))) |- inhibited((Const h));
+      BlockedCall . f:Expr, a:Expr | inhibited(f) |- inhibited("lean:app"(f, a));
+      BlockedHead . e:Expr | inhibited(e) |- arrested(e);
+      -- A sole constructor with a fixed result index cannot supply a
+      -- different instance. This needs a positive index mismatch. A
+      -- blocked search for a constructor is insufficient.
+      BlockedIndex . f:Expr, a:Expr, F:Expr, b:Expr, K:Expr, P:Expr -> Expr,
+          D:Expr, C:Expr, rest:Constructors, A:Expr |
+        proofVariable(a), turn(f, "lean:app"(F, b), "lean:pi"(K, ^t."lean:app"(?P[t], t))),
+        type(a, A), agree(A, K),
+        familyCases(K, (Constructor "lean:pi"(D, ^x.C) (Complete rest))),
+        idle(C), differentIndices(K, C)
+        |- inhibited("lean:app"(f, a));
+      -- A lift on an uninterpreted class at a positive level cannot
+      -- use the quotient equation. Older classes may live in Prop.
+      BlockedLift . h:Head, d:Head, l:Level, m:Level, A:Expr, R:Expr, B:Expr,
+          f:Expr, p:Expr, a:Expr, ed:Edition, u:Level |
+        says(h, (Quotient d l ed)), classSort(ed, l, u),
+        within("lean:succ"("lean:zero"), u), blockedOn(a)
+        |- eliminatedOn("lean:app"("lean:app"("lean:app"("lean:app"("lean:app"("lean:app"(
+             (Const (Recursor (Member h (First)) m)), A), R), B), f), p), a));
+      FixedNumber . h:Head, n:Digits |- fixed("lean:lit"((Number h n)));
+      -- A projection of a neutral receiver can itself head a call.
+      -- Only a constructor or numeral on the opposite side separates
+      -- these heads. A neutral term can coincide with a variable.
+      ArrestedConstructor . x:Expr, y:Expr, h:Head |
+        arrested(x), maker(y, h) |- contrast(x, y);
+      ConstructorArrested . x:Expr, y:Expr, h:Head |
+        maker(x, h), arrested(y) |- contrast(x, y);
+      ArrestedNumber . x:Expr, h:Head, n:Digits |
+        arrested(x) |- contrast(x, "lean:lit"((Number h n)));
+      NumberArrested . y:Expr, h:Head, n:Digits |
+        arrested(y) |- contrast("lean:lit"((Number h n)), y);
+      -- Contrast is used only at a checked data type without eta.
+      DifferentVariables . x:Expr, y:Expr, S:Expr, T:Expr |
+        [Expr] x /= y, declared(x, S), declared(y, T) |- contrast(x, y);
+      BlockedLeft . x:Expr, y:Expr | eliminatedOn(x), fixed(y) |- contrast(x, y);
+      BlockedRight . x:Expr, y:Expr | fixed(x), eliminatedOn(y) |- contrast(x, y);
+    }
+  }
+  -- The interpretation of the common judgments is the final layer.
+  Theory Checking() { core.Interpretation(Indices()) }
+  theory Checking()
+}

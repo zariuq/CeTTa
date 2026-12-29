@@ -303,6 +303,14 @@ CASES = {
         "once((X=1,(T=pt(X,g(X)),late,link(v,T),fail;nb_getval(v,V),nb_setarg(1,V,2),"
         "nb_getval(v,W),writeq(out(W)),nl))).",
     ], ["out(pt(2,g(1)))"]),
+    "a snapshot saved from an earlier query": ([
+        "once((assertz(edition(a)),assertz(edition(b)),db_snapshot(S),nb_setval(saved,S))).",
+        "once((retractall(edition(_)),asserta(edition(c)),garbage_collect_clauses,garbage_collect_atoms)).",
+        "once((nb_getval(saved,S),findall(X,db_snapshot_call(S,edition(X)),L),writeq(out(L)),nl)).",
+        "once((nb_getval(saved,S),db_snapshot_close(S),garbage_collect_clauses)).",
+        "once((nb_getval(saved,S),catch(db_snapshot_clause(S,edition(_),true),"
+        "error(existence_error(db_snapshot,S),_),writeq(out(closed))),nl,nb_delete(saved))).",
+    ], ["out([a,b])", "out(closed)"]),
     "names kept by an unread list": ([
         "once((atom_concat(kept_,sequence,A),nb_setval(seq,[A,A,9]))).",
         "garbage_collect,garbage_collect_atoms.",

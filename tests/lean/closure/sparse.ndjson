@@ -1,0 +1,16 @@
+{"meta":{"format":{"version":"3.2.0"},"lean":{"version":"4.38.0"},"label":"preserve me"}}
+{"in":95,"str":{"pre":0,"str":"P"}}
+{"sort":0, "ie":200}
+{"axiom":{"isUnsafe":false,"levelParams":[],"name":95,"type":200}}
+{"in":100,"str":{"pre":0,"str":"first"}}
+{"ie":3101,"const":{"name":95,"us":[]}}
+{"bvar":0,"ie":307}
+{"forallE":{"binderInfo":"default","body":3101,"name":0,"type":3101},"ie":403}
+{"ie":709,"lam":{"binderInfo":"default","body":307,"name":0,"type":3101}}
+{"thm":{"all":[100],"levelParams":[],"name":100,"type":403,"value":709}}
+{"in":145,"str":{"pre":0,"str":"second"}}
+{"in":102,"str":{"pre":0,"str":"\u0066irst"}}
+{"ie":202,"const":{"name":102,"us":[]}}
+{"in":300,"str":{"pre":0,"str":"unused"}}
+{"ie":400,"mdata":{"data":{"name":300,"type":456},"expr":202}}
+{"thm":{"all":[145],"levelParams":[],"name":145,"type":403,"value":400}}

@@ -15,6 +15,8 @@ typedef struct {
 
 TcTerm tc_receiver_head(TcTerms *terms, bool persistent);
 TcTerm tc_scope_head(TcTerms *terms);
+/* Such an occurrence may install a rule outside the declared list. */
+bool tc_action_atom(const TcTerms *terms, TcTerm atom);
 bool tc_heads_disagree(const TcTerms *t, TcTerm left, TcTerm right, bool positional);
 bool tc_append_scope_rules(TcProgram *builder, const ProgramView *program, TcTerm atom);
 TcReceiverPlan tc_receiver_plan(TcTerms *terms, const ProgramView *base, const TcTerm *atoms,
