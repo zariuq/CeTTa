@@ -509,6 +509,23 @@ typedef struct {
     const void *program;             /* the view of the question that asks last */
 } TcRuleIndex;
 
+/* Discriminate a small store against the fixed part of a program.
+ * Only rigid constructor paths participate. A hash collision keeps
+ * extra candidates. An unseen path or a flexible part imposes no test.
+ * The plan still checks each candidate in its original order. */
+enum { TC_HEAD_PATHS = 36, TC_HEAD_BUCKETS = 64 };
+typedef struct {
+    uint32_t path[TC_HEAD_PATHS];
+    uint32_t paths, size, words;
+    uint64_t *bits;
+    size_t length;
+    bool prepared;
+} HeadPaths;
+
+/* An exclusive reader may lend the same index to repeated explorations
+ * of one fixed rule prefix and interpretation. Only the atoms change. */
+TcOutcomes *tc_explore_indexed(TcProgram *, const TcInterpretation *, HeadPaths *);
+
 struct TcProgram {
     TcTerms *terms;
     TcSpelling spellings;

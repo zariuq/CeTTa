@@ -694,7 +694,7 @@ test-tcalc-higher-order: test-tcalc-scoped-capture
 
 TCALC_STEP_TEST = $(TCALC_TEST_DIR)/step-reuse-$(BUILD_OBJ_TAG)
 $(TCALC_STEP_TEST): tests/tcalc/tcalc_step_reuse_test.c $(BIN) | $(TCALC_TEST_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I. $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS) -Wl,--wrap=tc_read_program -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I. $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS) -Wl,--wrap=tc_read_program,--wrap=tc_rigid_head -o $@
 
 .PHONY: test-tcalc-step-reuse
 test-tcalc-step-reuse: $(TCALC_STEP_TEST)

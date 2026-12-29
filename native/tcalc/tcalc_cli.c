@@ -521,9 +521,9 @@ static bool visible_outcome(const TcTerms *terms, const TcTerm *atoms, size_t co
 
 /* Runs one interpretation and prints it. Returns false when memory ran out. */
 static bool run_one(TcProgram *program, const TcInterpretation *how, Rendering rendering,
-                    const char *head, FILE *out, FILE *err) {
+                    const char *head, FILE *out, FILE *err, HeadPaths *index) {
     print_interpretation(program, how, NULL, head, out);
-    TcOutcomes *o = tc_explore(program, how);
+    TcOutcomes *o = index ? tc_explore_indexed(program, how, index) : tc_explore(program, how);
     if (!o) return no_memory(err);
     if (cetta_tcalc_note_stored_atoms) cetta_tcalc_note_stored_atoms(tc_outcomes_atoms_stored(o));
     const TcTerms *terms = tc_program_terms(program);
@@ -616,7 +616,7 @@ static bool run_one_with(const TcalcExplorer *explorer, TcProgram *program,
     bool declined = false;
     if (!explorer->explore(explorer->env, program, how, &r, &declined)) {
         if (explorer->report_free) explorer->report_free(explorer->env, &r);
-        return declined ? run_one(program, how, rendering, head, out, err) : no_memory(err);
+        return declined ? run_one(program, how, rendering, head, out, err, NULL) : no_memory(err);
     }
     bool ok = print_report(program, how, rendering, r, head, out);
     bool complete = r.memory_ok;
@@ -668,6 +668,7 @@ typedef struct {
     char *outcome_head;
     TcInterpretation how;
     TcConditions conditions;
+    HeadPaths *index;
     bool commands;
     bool replay_commands;
     bool rigid_free_collections;
@@ -881,7 +882,7 @@ static int each_step(Run *run, bool (*action)(Run *, void *, FILE *), void *env,
 }
 
 static bool outcomes_action(Run *run, void *err, FILE *out) {
-    return run_one(run->program, &run->how, run->output, run->outcome_head, out, err);
+    return run_one(run->program, &run->how, run->output, run->outcome_head, out, err, run->index);
 }
 
 static ProgramView proof_program(Run *run) {
@@ -1365,7 +1366,7 @@ static int ordinary_outcomes(Run *run, const TcalcExplorer *explorer, FILE *out,
         run->how.step = (TcStep)s;
         bool done = explorer->runs(explorer->env, run->program, &run->how)
             ? run_one_with(explorer, run->program, &run->how, run->output, run->outcome_head, out, err)
-            : run_one(run->program, &run->how, run->output, run->outcome_head, out, err);
+            : run_one(run->program, &run->how, run->output, run->outcome_head, out, err, run->index);
         if (!done) return 1;
     }
     return 0;
@@ -1523,6 +1524,7 @@ int tcalc_step_text(const char *program, size_t length, const char *state, size_
  * answers. Keep Run in place: its interpretation points into its conditions. */
 struct TcalcStepProgram {
     Run run;
+    HeadPaths heads;
     bool explore;
     size_t length;
     char key[]; /* the exact source followed by the profile */
@@ -1531,6 +1533,7 @@ struct TcalcStepProgram {
 void tcalc_step_free(TcalcStepProgram *step) {
     if (!step) return;
     run_close(&step->run);
+    free(step->heads.bits);
     free(step);
 }
 
@@ -1631,6 +1634,10 @@ static int run_prepared(TcalcStepProgram **slot, const char *program, size_t len
         memcpy(step->key + length, profile, extra);
         int status = run_open_for(explore, &step->run, step->key, length, "tcalc", step->key + length, err);
         if (status) { free(step); return status; }
+        /* read_state admits only atoms, so the fixed rule prefix and
+         * its constructor paths stay valid for this exact source. */
+        step->heads = (HeadPaths){0};
+        if (explore) step->run.index = &step->heads;
         *slot = step;
     }
     Run *run = &step->run;
@@ -1640,10 +1647,12 @@ static int run_prepared(TcalcStepProgram **slot, const char *program, size_t len
     bool pristine = !terms->formed;
     bool binding = terms->has_binding, inverse = terms->inverse_patterns, clauses = terms->clause_patterns;
     int status = run_state(run, state, state_length, explore, out, err);
+    HeadPaths *heads = &step->heads;
+    size_t masks = heads->length * sizeof *heads->bits;
     if (status || !pristine || run->every_step || run->how.step != TC_STEP_ONE || run->how.backend != TC_BACKEND_C ||
         !(tc_program_has_contexts(run->program) || tc_program_has_binding(run->program)) ||
         terms->issued || terms->digits || tc_memory_short() ||
-        tc_terms_size(terms) > room || terms->labels_len > room / sizeof *terms->labels ||
+        masks > room || tc_terms_size(terms) > room - masks || terms->labels_len > room / sizeof *terms->labels ||
         mark.recycled || !tc_terms_collect_new(terms, &mark, no_step_roots, NULL)) {
         tcalc_step_free(step);
         *slot = NULL;
