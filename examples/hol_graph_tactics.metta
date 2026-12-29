@@ -24,12 +24,16 @@
        (let* (($src (hol:graph-id $left)) ($dst (hol:graph-id $right)))
          (add-atom $space (edge $src $dst $th)))))))
 
+; Prime introduces fresh variables in a match pattern. Check the three
+; endpoint identities explicitly so the same source works in all dialects.
 (= (by-two-steps $view $space $goal)
    (case (hol:graph-dest-eq $goal)
      ((($left $right)
        (let* (($src (hol:graph-id $left)) ($dst (hol:graph-id $right))
-              (($mid $first) (match $space (edge $src $m $a) ($m $a)))
-              ($second (match $space (edge $mid $dst $b) $b))
+              (($mid $first) (match $space (edge $from $m $a)
+                                     (if (== $src $from) ($m $a) (empty))))
+              ($second (match $space (edge $via $to $b)
+                              (if (and (== $mid $via) (== $dst $to)) $b (empty))))
               ($result (hol:infer $view TRANS ($first $second))))
          (if (hol:graph-aconv $view (hol:graph-concl $result) $goal)
              $result (empty)))))))
