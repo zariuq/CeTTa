@@ -1036,6 +1036,12 @@ bool term_universe_copy_decoded_source_ids(
     uint32_t *count_out);
 bool term_universe_atom_id_eq(const TermUniverse *universe, AtomId id,
                               Atom *src);
+/* Equality of a closed query with a record, under a fixed interpretation
+ * of its grounded leaves. The predicate must be pure for the entire walk.
+ * Interning always uses representation equality, including float bits. */
+typedef bool (*CettaStoredGroundEqual)(Atom *query, const TermUniverse *universe, AtomId id);
+bool term_universe_atom_id_eq_by(const TermUniverse *universe, AtomId id,
+                                  Atom *query, CettaStoredGroundEqual ground);
 Atom *term_universe_get_atom(const TermUniverse *universe, AtomId id);
 /* Memory that lives as long as the universe, from any thread. */
 void *term_universe_alloc(TermUniverse *universe, size_t size);
@@ -1315,6 +1321,9 @@ static inline bool tu_plain_ground(const TermUniverse *universe, AtomId id,
     return tu_plain_expr(universe, id, hdr);
 }
 
+/* A decoder may supply one fully resolved leaf at a time. Variable
+ * identity is retained. Expressions and live capabilities decline. */
+AtomId tu_intern_leaf(TermUniverse *universe, Atom *leaf);
 AtomId tu_intern_symbol(TermUniverse *universe, SymbolId sym_id);
 AtomId tu_intern_var(TermUniverse *universe, SymbolId sym_id, VarId var_id);
 AtomId tu_intern_named_var(TermUniverse *universe, AtomId name_key_id,

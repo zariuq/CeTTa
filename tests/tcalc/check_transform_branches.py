@@ -8,6 +8,7 @@ import subprocess
 
 from check_transform_steps import alpha
 from check_prices import Checks, answers, bills
+from firing_observations import emit
 from guest_transform import Fact, Signature, provide, run, step_labels, verify, without
 from transform_program import ROOT, compile_module, trees
 
@@ -167,6 +168,51 @@ def live_choice(runner, file, steps):
     print("A bounded witness survives an unbounded sibling and no absence is inferred")
 
 
+def dependent_ports(host, runner, work):
+    """Later domains use the actual preceding arguments, including earlier results."""
+    zero = '("Zero")'
+    tag = f'("Tag" {zero})'
+    cert = f'("Cert" {zero} {tag})'
+    cases = [
+        ("tests/tcalc/judgment_telescopes.module", "Data", [
+            (f"view {zero} $x $y", "$x $y", [f"{tag} {cert}"]),
+            (f"copied {zero} $x $y", "$x $y", [f"{tag} {cert}"]),
+            (f"view {zero} {tag} {cert}", "ok", ["ok"]),
+            (f'view {zero} ("Tag" ("Succ" {zero})) $c', "bad", []),
+            (f'view {zero} {tag} ("Cert" {zero} ("OtherTag" {zero}))', "bad", []),
+            (f'section {zero} (n. ("Tag" n)) $x', "$x", [tag]),
+            (f'section {zero} (n. ("Tag" {zero})) $x', "bad", []),
+            (f'Local_call_view ("Local_Empty") {zero} $x $y', "bad", []),
+        ]),
+        ("examples/RequestPaths.module", "Queue", [
+            ('via ("State") ("Ticket") ("Sent") $to', "$to", ['("Receipt")']),
+            ('via ("State") ("State") ("Sent") $to', "$to", ['("Sent")', '("Held")', '("Done")']),
+            ('via ("State") ("Ticket") ("Receipt") $to', "bad", []),
+            ('via ("State") ("Ticket") ("Sent") ("Held")', "bad", []),
+        ]),
+    ]
+    source = work / "admission.tcalc"
+    for module, name, queries in cases:
+        ok, image = emit(host, ROOT / module, name, work / (name + ".checked"), "--checked")
+        assert ok, image[:200]
+        for request, reply, expected in queries:
+            source.write_text(image + f"\n(goal ({request}) (@ (answer {reply})))\n")
+            for mode in ("reference", "checked"):
+                output = subprocess.run([runner, source], cwd=ROOT, timeout=15, text=True,
+                                        capture_output=True, check=True,
+                                        env=dict(os.environ, CETTA_CHECK=f"tcalc.shortcuts={mode}"))
+                assert not output.stderr, (request, output.stderr)
+                *states, summary = trees(output.stdout)
+                assert summary[0] == "explored" and ["finished", "true"] in summary, (request, summary)
+                states = [s for s in states if s[0] == "outcome"]
+                replies = [s[1] for s in states if len(s) == 2 and s[1][0] == "answer"]
+                assert sorted(replies) == sorted(trees(f"(answer {v})")[0] for v in expected), (request, replies)
+                if not expected:
+                    assert ["states", "1"] in summary and len(states) == 1 and states[0][1][0] == "goal", (
+                        request, states, summary)
+    print("Dependent domains, earlier results and public entry boundaries agree in both readers")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("host", "runner", "work"):
@@ -176,6 +222,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     file = work / "question.tcalc"
     steps = compile_module(opt.host.resolve(), work, "tests/tcalc/shared_answers.module", "Calls")
+    dependent_ports(opt.host.resolve(), opt.runner.resolve(), work)
     receivers(opt.runner.resolve(), file)
     simultaneous(opt.runner.resolve(), file, steps)
     priced_calls(opt.host.resolve(), work, steps)

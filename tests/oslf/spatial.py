@@ -121,8 +121,25 @@ def rho(command):
     source = "tests/tcalc/modules/gslt/Rho.module"
     result = batch(command, source, rows)
     assert any("left" in r and "right" in r for r in result[0]["splits"]), result[0]
+    # Quotation can have two process origins. Separating components
+    # inside each origin does not select one of the origins.
+    output = f"(POutput (NQuote {send}) PZero)"
+    name = f"(NQuote {output})"
+    dropped = f"(PDrop {name})"
+    direct = f"(built NQuote (split bag (is {output}) (is PZero)))"
+    resting = f"(built NQuote (split bag (is {dropped}) (is PZero)))"
+    origins = batch(command, source, [
+        (f"(and {direct} {resting})", name, True),
+        (f"(and {direct} {resting})", f"(NQuote {dropped})", True),
+        (f"(is {output})", dropped, False),
+        (f"(is {name})", f"(NQuote {dropped})", True),
+        (f"(built NQuote (split bag (is {output}) (is {dropped})))", name, False),
+    ])
+    for record in origins[:2]:
+        witnessed = {(cut["left"], cut["right"]) for cut in record["splits"] if "left" in cut}
+        assert len(witnessed) == 2 and {right for _, right in witnessed} == {'("PZero")'}, record
     batch(command, source, [(dual, redex, None), (two, redex, None)], "work=2")
-    print(f"{len(rows)} rho spatial controls and two suspensions")
+    print(f"{len(rows) + len(origins)} rho spatial controls and two suspensions")
 
 
 def independent(command):

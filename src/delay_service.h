@@ -30,6 +30,7 @@ typedef enum {
      * (petta_libpl). */
     CETTA_DELAY_CLIENT_PROLOG = 1,
     CETTA_DELAY_CLIENT_TMETTA = 2,
+    CETTA_DELAY_CLIENT_SPACE = 3,  /* a source and the epoch observed there */
 } CettaDelayClient;
 
 typedef struct {

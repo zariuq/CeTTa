@@ -3,10 +3,12 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 from check_authored_judgments import compile_theory
 from check_contextual_gslt import run
+from guest_derivations import forms
 
 
 def main():
@@ -56,12 +58,21 @@ def main():
     programs = {}
     for name, answer in zip(cases, answers[1:]):
         if name in rejected:
-            # All refused clauses of a block are told at once.
-            answer = answer.replace('several clauses are invalid" (LCons ("', "", 1)
-            assert answer.startswith(f'(gslt:invalid "{rejected[name][1]}'), (name, answer)
+            reason = rejected[name][1]
+            if answer.startswith('(gslt:invalid "several clauses are invalid" '):
+                # Each affected inference reports the same missing notation.
+                problems = re.findall(r'\(LCons \("([^"]+)" ', answer)
+                assert len(problems) >= 2 and all(msg.startswith(reason) for msg in problems), (name, answer)
+            else:
+                assert answer.startswith(f'(gslt:invalid "{reason}'), (name, answer)
         else:
-            assert answer == '(compiled "Typed" 3 0)', (name, answer)
             programs[name] = (work / f"{name}.tcalc").read_bytes()
+            # The three source declarations share one entry and return
+            # protocol, plus five operations for the lexical context.
+            labels = [json.loads(row[1]) for row in forms(programs[name].decode()) if row[0] == "transform"]
+            assert answer == '(compiled "Typed" 10 0)' and len(labels) == 10, (name, answer, labels)
+            assert set(labels) == {"Var", "Symm", "Beta", "Enter", "Return", "Local_Here", "Local_There",
+                                   "Local_Start_eq", "Local_Start_lookup", "Local_Given_lookup"}, (name, labels)
     assert programs["short"] == programs["expanded"] == programs["quoted"]
     assert programs["shadow"] == programs["shadow_expanded"] != programs["short"]
     print("Judgment notation passed for five compilations and eight refusals.")

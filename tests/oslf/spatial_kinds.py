@@ -78,6 +78,8 @@ def main():
         ("(atLeast 2 top)", "(bag A A)", False),
         ("(dia (is (vec B B)))", "(vec A B)", True),
         ("(dia top)", "(vec B A)", False),
+        ('("before:Register" top:Registry)', "(set B B)", True),
+        ('("before:Save" top:Snapshot)', "(Saved (set))", False),
         ("(dia (is (bag B B)))", "(bag B A)", True),
         ("(is (vec A B))", "(vec B A)", False),
         ("(is (set A B))", "(set B A B)", True),
@@ -112,6 +114,16 @@ def main():
         (f"(split vec top (is {last}))", value("vec", many), True),
         (f"(split vec (is {last}) top)", value("vec", many), False),
     ], "work=400")
+    # Explicit members of a nonflattening result cannot all disappear.
+    # An empty remainder still permits precisely the singleton target.
+    for rule, sort, kind in (("Rotate", "Stream", "vec"), ("Collect", "Stock", "bag"),
+                             ("Register", "Registry", "set")):
+        some = f'("before:{rule}" top:{sort})'
+        all_false = f'("alwaysBefore:{rule}" bot:{sort})'
+        batch(command, raw, [
+            (some, value(kind, ()), False), (all_false, value(kind, ()), True),
+            (some, value(kind, ("B",)), True), (all_false, value(kind, ("B",)), False),
+        ])
     with tempfile.TemporaryDirectory(dir="runtime") as directory:
         generated = Path(directory) / "Predicates.module"
         for src in [flat, raw]:
@@ -119,6 +131,13 @@ def main():
             laws = {c["collection"]: c for c in image["spatial"]}
             assert laws["vec"]["ordered"] and laws["bag"]["multiplicity"] and not laws["set"]["multiplicity"]
             check_vocabulary(command, src, generated)
+        repeated = Path(directory) / "Repeated.module"
+        repeated.write_text(raw.read_text().replace('"B", ...rest', '"B", "B", ...rest'))
+        batch(command, repeated, [
+            ('("before:Rotate" top:Stream)', "(vec B)", False),
+            ('("before:Collect" top:Stock)', "(bag B)", False),
+            ('("before:Register" top:Registry)', "(set B)", True),
+        ])
         ambiguous = Path(directory) / "Ambiguous.module"
         ambiguous.write_text(raw.read_text().replace("Terms {", 'Terms { "Alt" . p:Vec(Item) |- : Stream;'))
         assert "ambiguous bare" in run(command, "--ntt", ambiguous, ok=False)

@@ -134,6 +134,16 @@ told([handler(_, Closure)|Handlers], Arguments) :-
     apply(Closure, Arguments), !,
     told(Handlers, Arguments).
 
+% The commit check sees the entire proposed change. Compensation sees
+% the restored database. The engine protects a pending exception across
+% a compensation call.
+transaction_events(_, []).
+transaction_events(Mode, [change(Channel, Action, Ref)|More]) :-
+    (   Mode == commit -> '$event'(Channel, [Action, Ref])
+    ;   '$event'(Channel, [rollback(Action), Ref])
+    ),
+    transaction_events(Mode, More).
+
 /* The engine calls these. A clause is there when its handlers are told of it, and
  * goes again if one of them fails or throws a ball. */
 '$added'(Channel, How, Reference) :-
@@ -149,7 +159,7 @@ told([handler(_, Closure)|Handlers], Arguments) :-
 % retractall/1. It has an end only if it was about every clause.
 '$emptied'(Channel, Head) :-
     '$event'(Channel, [retractall, start(Head)]),
-    (   clause(Head, _, Reference), '$removed'(Channel, Reference), fail
+    (   clause(Head, _, Reference), erase(Reference), fail
     ;   strip_module(Head, _, Plain), Plain =.. [_|Arguments],
         term_variables(Arguments, Variables), Variables == Arguments
     ->  '$event'(Channel, [retractall, end(Head)])

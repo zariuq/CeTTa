@@ -56,6 +56,7 @@
      (case $p
        (((judgment $j $args) (gslt:append (gslt:names-list $args) $tail))
         ((opening $hint $type $inside) (gslt:append (inhabitant:used $inside) $tail))
+        ((assuming $fact $inside) (gslt:append (inhabitant:used $inside) $tail))
         ((proving "/=" $_ $_1 $_2 $_3) $tail)
         ((proving $op $from $to $s $t) (gslt:append (gslt:names $s) (gslt:append (gslt:names $t) $tail)))
         ($other $tail)))))
@@ -312,9 +313,13 @@
 (= (inhabitant:port-kinds (djudgment $_ (PortTelescope $names $types) $_1 $_2))
    (if (== $names LNil) LNil
        (inhabitant:kinds-in (gslt:telescope-context $names $types) $types)))
+(= (inhabitant:port-kinds (JudgmentPorts $j $tel $in $_ $mode))
+   (inhabitant:port-kinds (djudgment $j $tel (gslt:length $in) $mode)))
 (= (inhabitant:constant-sorts $terms $items)
+   (inhabitant:codes $terms (gslt:items-of-kind judgment $items)))
+(= (inhabitant:codes $terms $ports)
    (let $kinds (gslt:dedup (gslt:append (gslt:collect-fields inhabitant:kinds $terms)
-                                       (gslt:collect-fields inhabitant:port-kinds (gslt:items-of-kind judgment $items))))
+                                       (gslt:collect-fields inhabitant:port-kinds $ports)))
      (if (== $kinds LNil) LNil (gslt:dedup (inhabitant:nullaries $kinds $terms)))))
 (= (inhabitant:sort-lines $prefix $terms $sorts $entry $walk)
    (let* (((Site $operator $_) (obligation:address $entry LNil))

@@ -49,6 +49,7 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
         return NULL;
     }
     p->clauses->epoch = 1;
+    p->clauses->paths = NULL;
     p->clauses->older = NULL;
     p->clauses->read = false;
     p->heap = &p->spaces[0];

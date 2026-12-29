@@ -11,6 +11,14 @@ search leaves the question open, the second search may use up to 100,000
 units from the remaining budget. Set --retry-budget N to change this
 limit or use zero to disable the retry. Exhaustion leaves a question open.
 
+For some proposed witnesses the diagnostic comparison can force an
+entire structure. If the retry limit is positive and below the normal
+budget, the reader first tries publication with the smaller limit.
+Success publishes once. An incomplete attempt allows a separate
+question about incompatibility. If that yields no proof of mismatch,
+publication can still use the full budget. The progress counter includes
+these separate questions.
+
 make proof-checkers builds ./cetta, the compiled logic in
 runtime/checkers/lean.tcalc, and its stored line readers beside it.
 

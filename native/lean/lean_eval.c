@@ -718,11 +718,13 @@ bool lean_data_family(LeanKernel *k, const LeanDecl *family) {
 /* A call can return one of its arguments, or what a branch returns. */
 static bool argument_of(LeanKernel *k, LeanTerm arg, LeanTerm t) {
     bool closed = tc_locally_closed(k->terms, arg) == TC_DECIDED_ADMITTED;
-    while (tag(k, t) == L_APP) {
-        LeanTerm x = second(k, t);
+    for (;;) {
+        TcLeadingItems fields = tc_leading_items(k->terms, t);
+        if (fields.label != k->tags[L_APP]) break;
+        LeanTerm x = fields.second;
         while (closed && tag(k, x) == L_LAM) x = body_of(k, x);
         if (x == arg) return true;
-        t = first(k, t);
+        t = fields.first;
     }
     return false;
 }

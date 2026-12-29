@@ -149,6 +149,90 @@ def main():
     check("!(map-atom (search (amb 1 2)) $x $x)",
           ["[(Error (map-atom (search (amb 1 2)) $x $x) ExpectedSequence)]"])
     example = Path(__file__).resolve().parents[2] / "examples/relay/unfinished.metta"
+    # A constructor may repeat an index in the target. All its occurrences
+    # must agree before the caller can see either solution.
+    memory = (example.parent / "observations/owned_memory.metta").read_text()
+    right = example.parent / "observations/right.metta"
+    indented = right.with_suffix(".indent.metta")
+    for path, style in ((right, "sexpr"), (indented, "indent")):
+        result = subprocess.run([binary, "--quiet", "--lang", "relay", "--syntax", style, path],
+                                capture_output=True, text=True, timeout=30, check=True)
+        if result.stdout != "[(Finished right)]\n" or result.stderr:
+            raise AssertionError((path, result))
+        tests += 1
+    controls = Path(__file__).with_name("ownership_cases.metta")
+    result = subprocess.run([binary, "--quiet", "--lang", "relay", controls],
+                            capture_output=True, text=True, timeout=30, check=True)
+    if result.stderr or result.stdout.splitlines() != [
+            "[Equal]", "[Equal]", "[Rejected]", "[(Finished crossed)]", "[(Finished rebind)]",
+            "[(Finished deep)]", "[(Finished empty)]", "[(Finished nested)]", "[(Rejected cell-lent)]",
+            "[(Rejected unreturned-loan)]", "[(Rejected unknown-cell)]", "[(Rejected unknown-loan)]",
+            "[(Rejected duplicate-name)]", "[(Rejected unknown-loan)]", "[(Rejected invalid-value)]",
+            "[(Rejected invalid-value)]", "[(Rejected invalid-value)]", "[(Rejected unfreed-cell)]",
+            "[(Rejected cell-lent)]", "[(ownership:check missing)]", "[(run-memory missing)]",
+            "[(Distinct (Cells 1 0) (Cells 0 1))]",
+            "[(EqualValues (Cells 1 1) (Cells 1 1))]"]:
+        raise AssertionError((controls, result))
+    tests += 1
+    empty = "(lists::nil (State Unit))"
+    checked = f"(Checked (Prog Unit {empty} {empty}))"
+    expected_memory = [
+        f"[(FromGoal Unit {empty} {checked} (Replay {checked}))]",
+        "[(DifferentMemories Variable Variable Residual)]",
+        "[(Theorems (ExecClosed Checked) (ReachesEmpty Checked) (NoReachableStuck Checked) "
+        "(FrameSound Checked) (SeparateCommute Checked))]",
+        "[(Execution (ClosedRight (Normal vectors::End vectors::end)) (Order1 (Cells 3 5)) (Order2 (Cells 3 5)))]",
+        "[(MistakesRefused (FreedTooEarly (Rejected type-mismatch)) (ChangedWhileLent (Rejected type-mismatch)) "
+        "(Forgotten (Rejected type-mismatch)) (WrongLoan (Rejected type-mismatch)) (ShadowLeak (Rejected type-mismatch)))]",
+    ]
+    check(memory, expected_memory)
+    # Repair just the faulty operation in each example. In particular
+    # the wrong loan differs by one name, with both cells still freed.
+    prefix, mistakes = memory.split("!(MistakesRefused", 1)
+    free = "(free Name (cons (owned p) nil) nil nil p drop0 done)"
+    back = "(back p l (fn y (cons y nil)) slot0"
+    write = "(write p first-at 1"
+    repairs = [
+        (free, f"{back} {free})"),
+        (f"{write} {back}", f"{back} {write}"),
+        ("q drop0 done", f"q drop0 {free}"),
+        ("(back p lq", "(back p lp"),
+        ("(new 1 (fn p (free Name (cons (owned p) (cons (owned p) nil)) (cons (owned p) nil) nil p drop0",
+         "(new 1 (fn q (free Name (cons (owned q) (cons (owned p) nil)) (cons (owned p) nil) nil q drop0"),
+    ]
+    fixed = " ".join(mistakes.split())
+    for before, after in repairs:
+        if before not in fixed:
+            raise AssertionError(f"missing ownership example for {before}")
+        fixed = fixed.replace(before, after, 1)
+    check(prefix + "!(Repaired " + fixed, [
+        *expected_memory[:-1],
+        "[(Repaired (FreedTooEarly Checked) (ChangedWhileLent Checked) (Forgotten Checked) "
+        "(WrongLoan Checked) (ShadowLeak Checked))]",
+    ])
+    goal_cases = """!(import! &self vectors (Vec Cons Nil))
+        !(let $t (type:check (Cons $A $n True Nil) (Vec Bool 1)) (FromGoal $A $n $t))
+        !(let $t (type:check (Cons $A $n True Nil) (Vec Bool 2)) (WrongLength (get-metatype $A) (get-metatype $n) (car-atom $t)))
+        !(let $t (type:check (Cons $A $n zero Nil) (Vec Bool 1)) (WrongElement (get-metatype $A) (get-metatype $n) (car-atom $t)))
+        !(let $t (type:check (Cons $A $n $v Nil) (Vec Bool 1)) (UnknownElement (get-metatype $A) (get-metatype $n) (get-metatype $v) (car-atom $t)))
+        !(let $t (type:check (Nil $A) (Vec Bool 0)) (Empty $A $t))
+        !(let $t (type:check (Cons $A $n True (Nil $A)) (Vec Bool 1)) (Same $A $n $t))
+        !(let $t (type:check (fn B (Nil $A)) (Pi B (Sort 0) (Vec B 0))) (Scope (get-metatype $A) (car-atom $t)))
+        !(let $t (type:check (Cons $A $A True Nil) (Vec Bool 1))
+             (Repeated (get-metatype $A) (car-atom $t)))"""
+    results = [
+        "[(FromGoal Bool zero (Checked (vectors::Vec Bool (succ zero))))]",
+        "[(WrongLength Variable Variable Residual)]",
+        "[(WrongElement Variable Variable Residual)]",
+        "[(UnknownElement Variable Variable Variable Residual)]",
+        "[(Empty Bool (Checked (vectors::Vec Bool zero)))]",
+        "[(Same Bool zero (Checked (vectors::Vec Bool (succ zero))))]",
+        "[(Scope Variable Residual)]", "[(Repeated Variable Residual)]",
+    ]
+    check(goal_cases, results)
+    indented = subprocess.run([binary, "--quiet", "--lang", "relay", "--print-syntax", "indent", "-e", goal_cases],
+                              check=True, capture_output=True, text=True, timeout=15)
+    check(indented.stdout, results, "--syntax", "indent")
     note = example.parent / "math/residues.json"
     check(example.with_name("everyday.metta").read_text(), [
         "[(if (visible north) lit dark)]", "[(Residual unknown (type:infer (visible north)))]",

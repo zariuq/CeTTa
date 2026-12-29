@@ -79,28 +79,75 @@ static Space *source_space(Arena *arena, Space *self, Atom *reference, const cha
     return source;
 }
 
+static bool source_matches(SpaceReadToken read, Atom *expected) {
+    char identity[32], revision[32], dependencies[32];
+    snprintf(identity, sizeof(identity), "%" PRIu64, read.instance_id);
+    snprintf(revision, sizeof(revision), "%" PRIu64, read.revision);
+    snprintf(dependencies, sizeof(dependencies), "%" PRIu64, read.base_dependency_epoch);
+    return source_field_equal(expected->expr.elems[1], identity) &&
+           source_field_equal(expected->expr.elems[2], revision) &&
+           source_field_equal(expected->expr.elems[3], dependencies);
+}
+
 /* Epochs retain complete decimal uint64 fields. Validation never allocates
  * another epoch, and a receipt uses the same representation after commit. */
 static Atom *source_epoch(Arena *arena, SpaceReadToken read, Atom *expected) {
     while (atom_prime_held_is(expected)) expected = atom_prime_held_payload(expected);
     if (!read.instance_id) return work_fault(arena, "ClosedSource");
     if (read.base_dependency_epoch == UINT64_MAX) return work_fault(arena, "UnsupportedSourceView");
-    char identity[32], revision[32], dependencies[32];
-    snprintf(identity, sizeof(identity), "%" PRIu64, read.instance_id);
-    snprintf(revision, sizeof(revision), "%" PRIu64, read.revision);
-    snprintf(dependencies, sizeof(dependencies), "%" PRIu64, read.base_dependency_epoch);
     if (expected) {
         if (expected->kind != ATOM_EXPR || expected->expr.len != 4u ||
             !atom_is_symbol(expected->expr.elems[0], "Work:SourceEpoch"))
             return work_fault(arena, "InvalidSourceEpoch");
-        bool same = source_field_equal(expected->expr.elems[1], identity) &&
-                    source_field_equal(expected->expr.elems[2], revision) &&
-                    source_field_equal(expected->expr.elems[3], dependencies);
-        return atom_symbol(arena, same ? "Work:Current" : "Work:Changed");
+        return atom_symbol(arena, source_matches(read, expected) ? "Work:Current" : "Work:Changed");
     }
+    char identity[32], revision[32], dependencies[32];
+    snprintf(identity, sizeof(identity), "%" PRIu64, read.instance_id);
+    snprintf(revision, sizeof(revision), "%" PRIu64, read.revision);
+    snprintf(dependencies, sizeof(dependencies), "%" PRIu64, read.base_dependency_epoch);
     Atom *fields[] = {atom_symbol(arena, "Work:SourceEpoch"),
         atom_string(arena, identity), atom_string(arena, revision), atom_string(arena, dependencies)};
     return atom_expr(arena, fields, 4u);
+}
+
+/* A wait is a versioned read. The token and its owner travel in the
+ * delay service together. An edit is a reason to run the original
+ * question again, never evidence that its condition now holds. */
+Atom *cetta_work_observe_source(Arena *arena, SpaceReadToken version, Atom *expected, Atom *owner,
+                                CettaDelayService **wait) {
+    Atom *answer = source_epoch(arena, version, expected);
+    if (!wait || !answer || !atom_is_symbol(answer, "Work:Current")) return answer;
+    Atom *space = atom_space(arena, (Space *)version.space);
+    /* A private store can belong to a separate native owner. Keep its
+     * lifetime through the check without returning its mutable handle. */
+    Atom *condition = space && owner ? atom_expr3(arena, space, expected, owner) : NULL;
+    CettaDelayService *service = condition ? cetta_delay_service_new() : NULL;
+    if (!service || !cetta_delay_suspend(service, 0, CETTA_DELAY_CLIENT_SPACE,
+                                         condition, NULL, 0, false)) {
+        cetta_delay_service_free(service);
+        return NULL;
+    }
+    cetta_delay_commit(service);
+    *wait = service;
+    return answer;
+}
+
+static bool source_still_current(void *unused, const CettaDelayGoal *goal) {
+    (void)unused;
+    if (goal->client != CETTA_DELAY_CLIENT_SPACE) return true;
+    Atom *condition = goal->goal;
+    if (!condition || condition->kind != ATOM_EXPR || condition->expr.len != 3 ||
+        condition->expr.elems[0]->kind != ATOM_GROUNDED ||
+        condition->expr.elems[0]->ground.gkind != GV_SPACE ||
+        condition->expr.elems[1]->kind != ATOM_EXPR || condition->expr.elems[1]->expr.len != 4)
+        return false;
+    Space *space = condition->expr.elems[0]->ground.ptr;
+    CETTA_SCOPED_SPACE_READ(transition, space);
+    return source_matches(space_read_token(space), condition->expr.elems[1]);
+}
+
+bool cetta_work_source_changed(const CettaDelayService *service) {
+    return !cetta_delay_visit_live(service, source_still_current, NULL);
 }
 
 static Atom *source_view(Arena *arena, Space *self, Atom *reference, Atom *expected, bool require) {

@@ -406,6 +406,17 @@ static int compare_kinds(CettaTermLabel a, CettaTermLabel b, void *unused) {
     return (a.kind > b.kind) - (a.kind < b.kind);
 }
 
+typedef struct {
+    Atom *source, *target;
+    size_t calls;
+} VariableRead;
+
+static const Atom *replace_variable(void *context, const Atom *v) {
+    VariableRead *read = context;
+    ++read->calls;
+    return var_id_eq(v->var_id, read->source->var_id) ? read->target : v;
+}
+
 static void constructors(Arena *a) {
     Atom *x = atom_var_with_id(a, "X", fresh_var_id());
     Atom *cycle = atom_symbol(a, "cycle");
@@ -500,6 +511,29 @@ static void constructors(Arena *a) {
     assert(term_graph_compound_variables(atom_expr3(a, cycle, ring, x), syntax, &vars)
            == CETTA_TERM_MATCH_OK);
     assert(vars.len == 2u && vars.items[0].mapped_var == y && vars.items[1].mapped_var == x);
+    cetta_var_map_free(&vars);
+    /* The ring visits y first. Its image introduces z before the
+     * occurrence of x shared with the rest of the ring. */
+    Atom *z = atom_var_with_id(a, "Z", fresh_var_id());
+    VariableRead read = {y, atom_expr3(a, cycle, z, x), 0};
+    assert(term_graph_variables_under(ring, syntax, replace_variable, &read, &vars)
+           == CETTA_TERM_MATCH_OK);
+    assert(vars.len == 2u && vars.items[0].mapped_var == z && vars.items[1].mapped_var == x);
+    cetta_var_map_free(&vars);
+    Atom *shared = atom_expr3(a, cycle, y, x);
+    for (unsigned i = 0; i < 80; ++i)
+        shared = atom_expr3(a, cycle, shared, shared);
+    read.calls = 0;
+    assert(term_graph_variables_under(shared, syntax, replace_variable, &read, &vars)
+           == CETTA_TERM_MATCH_OK);
+    assert(read.calls == 4u && vars.len == 2u && vars.items[0].mapped_var == z &&
+           vars.items[1].mapped_var == x);
+    Atom *const saved = vars.items[0].mapped_var;
+    read.source = x;
+    read.target = NULL;
+    assert(term_graph_variables_under(atom_expr3(a, cycle, y, x), syntax,
+                                      replace_variable, &read, &vars) == CETTA_TERM_MATCH_INVALID);
+    assert(vars.len == 2u && vars.items[0].mapped_var == saved && vars.items[1].mapped_var == x);
     cetta_var_map_free(&vars);
     CettaTermMatchPair pair = {atom_expr3(a, cycle, list, r), r};
     CettaTermMatch images = {0};

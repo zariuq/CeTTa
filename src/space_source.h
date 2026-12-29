@@ -2,6 +2,7 @@
 #define CETTA_SPACE_SOURCE_H
 
 #include "space.h"
+#include "space_file.h"
 
 /* A closed ground source and a cursor over its rows at a particular
  * visibility cut. The source is shared by the private base of an overlay
@@ -25,10 +26,18 @@ static inline bool space_reads_source(const Space *space) {
            !space->module_own_view;
 }
 
-/* Project a flat linear count to file columns. The caller has already
- * checked that unresolved variables are distinct and unobserved. */
+/* Project a flat count to file columns. The caller must only observe
+ * multiplicity. The links track repeated variables in the resolved row.
+ * Pass NULL to derive the links here on a bounded row. */
 bool space_source_count(const Space *space, Atom *const *items, CettaExprLen len,
-                        uint64_t *count, CettaIndex *examined);
+                        const CettaMamColumnLinks *links, uint64_t *count, CettaIndex *examined);
+/* Exact rows of a resolved symbol pattern, including repeated columns.
+ * The caller holds a stable read and requires only bag multiplicity.
+ * Each loan of the wanted columns ends when the visitor returns. On
+ * success PREFIX is the offset of the workspace additions. */
+typedef bool (*SpaceSourceVisit)(void *, const CettaSpaceFileField *);
+bool space_source_project(const Space *space, const Atom *pattern, uint64_t wanted,
+                          SpaceSourceVisit visit, void *ctx, CettaCount *prefix, size_t *temporary);
 /* Earliest live occurrence equal to the given atom in the immutable
  * prefix. A miss returns the prefix length. */
 bool space_source_equal_start(const Space *space, Atom *atom, CettaIndex *out);

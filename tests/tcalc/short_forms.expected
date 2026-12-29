@@ -21,6 +21,8 @@
 (clause "one-holds" (("x" "\"Term\"")) "((holds $x))" "(holds (\"Sum\" $x (\"Zero\")))")
 (clause "Same" (("A" "\"Sort\"") ("x" "$A")) "()" "(alike $A $x $x)")
 (invalid "RestBelow" "the rest of a collection stands only below a binder, and an inference cannot say that it mentions it: declare it, and it does not" ("R" "r"))
+(invalid "BinderInCall" "a condition names a binder that does not stand around it: a rewrite asks below binders only a step on a name and a test of all members" ("R" "w"))
+(invalid "BinderInBoth" "a condition names a binder that does not stand around it: a rewrite asks below binders only a step on a name and a test of all members" ("R" "w"))
 (invalid "AskedOutside" "a condition asks about a name outside of the binders around it: declare the name, and it does not mention them, or ask below them with scopedStep or in an inference" ("R" "t"))
 (invalid "StepOutside" "a condition asks about a name outside of the binders around it: declare the name, and it does not mention them, or ask below them with scopedStep or in an inference" ("R" "t"))
 (invalid "EqualOutside" "a condition asks about a name outside of the binders around it: declare the name, and it does not mention them, or ask below them with scopedStep or in an inference" ("R" "t"))

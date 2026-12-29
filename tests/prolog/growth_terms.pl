@@ -89,6 +89,16 @@ marks([], R) => R = [].
 work(chosen, N) :-
     M is N // 8, forall(between(1, M, I), assertz((chosen(I) => true))),
     forall(between(1, M, I), chosen(I)), retractall(chosen(_)).
+% Each insert changes the predicate. A selective read through either
+% input should still cost less than scanning every earlier fact.
+:- dynamic added/3.
+work(first_key, N) :- M is N // 8, insert_many(M, first), retractall(added(_,_,_)).
+work(second_key, N) :- M is N // 8, insert_many(M, second), retractall(added(_,_,_)).
+insert_many(0, _) :- !.
+insert_many(N, By) :-
+    assertz(added(N,N,v(N))),
+    ( By == first -> once(added(N,_,v(N))) ; once(added(_,N,v(N))) ),
+    M is N-1, insert_many(M, By).
 % the name, the arguments and the length of short terms with a big part
 work(top, N) :-
     build(N, L), T = f(L),

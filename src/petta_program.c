@@ -1956,8 +1956,9 @@ static PeTTaNamedArity source_arities(
             if (!applicable) {
                 CettaExprLen minimum, maximum;
                 bool exact;
-                applicable = !space_equation_head_arity_bounds(
-                    space, head, &minimum, &maximum, &exact, arity) || exact;
+                applicable = !space_rule_head_arity_bounds(
+                    space, head, &minimum, &maximum, &exact, arity,
+                    petta_program_rule_forms(program)) || exact;
             }
             result.exact |= arity == supplied;
             result.larger |= arity > supplied;
@@ -7976,8 +7977,8 @@ static bool petta_pending_call_ready(const PettaProgram *program, Space *space,
         } else {
             CettaExprLen lo, hi;
             bool exact;
-            if (space_equation_head_arity_bounds(space, call->head, &lo, &hi,
-                                                 &exact, call->width - 1) && exact)
+            if (space_rule_head_arity_bounds(space, call->head, &lo, &hi,
+                    &exact, call->width - 1, petta_program_rule_forms(program)) && exact)
                 return true;
         }
     }

@@ -319,7 +319,7 @@ static bool region_push(Region **rs, size_t *nr, size_t *cr, Region r) {
 }
 
 static bool lex_tok_push(LToks *out, size_t a, size_t b, int term, int raw) {
-    LTok k = {(uint32_t)a, (uint32_t)b, term, 0, 0, false, raw};
+    LTok k = {.start = (uint32_t)a, .end = (uint32_t)b, .term = term, .extra = raw};
     return cetta_bnfc_layout_v1_push(out, k);
 }
 
@@ -497,7 +497,7 @@ static int lex_all(const GSLTPresentationTablesV1 *tb, const uint8_t *s, size_t 
         int r = lex_next_cap(tb, s, n, &pos, &tok, err, errsz, cap);
         if (r < 0) return -1;
         if (r == 0) break;
-        LTok k = {tok.start, tok.end, tok.term, 0, 0, false, tok.raw_term};
+        LTok k = {.start = tok.start, .end = tok.end, .term = tok.term, .extra = tok.raw_term};
         if (!cetta_bnfc_layout_v1_push(out, k)) return -1;
     }
     cetta_bnfc_layout_v1_positions(s, n, out->v, out->n);

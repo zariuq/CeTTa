@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "tmetta_internal.h"
+#include "ordered_space.h"
 #include "relay.h"
 #include "relay_type.h"
 #include "atom_blob.h"
@@ -376,6 +377,8 @@ bool tm_relay_default(TmOpcode op, const Atom *head) {
     case TM_EFFECT:
         return tm_named(head, "transform");
     case TM_CALL:
+        if (head && head->kind == ATOM_SYMBOL && (atom_symbol_current_id(head) == g_builtin_syms.space_len ||
+            eval_ordered_space_operation(atom_symbol_current_id(head), NULL) != ORDERED_SPACE_NONE)) return true;
         return tm_named(head, "search") || tm_named(head, "take") ||
                tm_named(head, "propose") || tm_named(head, "preview") || tm_named(head, "commit");
     default:
@@ -1143,14 +1146,24 @@ static const Space *module_home(const CettaLibraryContext *context, const Space 
     return relay && cetta_relay_module_name(context, space) ? space : NULL;
 }
 
-/* What a linked module says, or for no space the built-in text. */
-static TmText *linked_text(CettaLibraryContext *context, Space *space, bool relay) {
+/* Prefer the caller's own reading of an unchanged import. A temporary
+ * program may have read the same declarations under other binders.
+ * read_texts still checks the combined signature before using any text. */
+static TmText *linked_text(CettaLibraryContext *context, Space *space,
+                           const TmProgram *program, const TmProgram *earlier) {
     const struct CettaTmettaRuntime *runtime = context->tmetta_runtime;
     SpaceTheoryToken token = space_theory_token(space);
-    for (uint32_t i = 0; i < runtime->text_count; ++i) {
-        TmText *text = runtime->texts[i];
-        if (text->relay == relay && space_theory_token_eq(text->token, token) &&
-            (!space || space_theory_token_cacheable(token))) return retain_text(text);
+    bool relay = program->relay;
+    if (!space || space_theory_token_cacheable(token)) {
+        if (earlier && program->text_count < earlier->own) {
+            TmText *text = earlier->texts[program->text_count];
+            if (space_theory_token_eq(text->token, token)) return retain_text(text);
+        }
+        for (uint32_t i = 0; i < runtime->text_count; ++i) {
+            TmText *text = runtime->texts[i];
+            if (text->relay == relay && space_theory_token_eq(text->token, token))
+                return retain_text(text);
+        }
     }
     return space ? open_text(space, 0, space_rule_occurrences64(space),
                              module_home(context, space, relay), relay) : open_basis();
@@ -1197,9 +1210,9 @@ static bool collect_texts(CettaLibraryContext *context, TmProgram *program, Spac
     program->texts = arena_alloc(&program->arena,
                                  ((size_t)linked + known + 2) * sizeof *program->texts);
     if (!program->texts) return false;
-    if (program->relay && !add_text(program, linked_text(context, NULL, true))) return false;
+    if (program->relay && !add_text(program, linked_text(context, NULL, program, earlier))) return false;
     for (uint32_t i = 0; i < linked; ++i)
-        if (!add_text(program, linked_text(context, space_dependency_at(space, i), program->relay)))
+        if (!add_text(program, linked_text(context, space_dependency_at(space, i), program, earlier)))
             return false;
     program->own = program->text_count;
     CettaIndex first = 0, end = space_rule_occurrences64(space);

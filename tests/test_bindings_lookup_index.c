@@ -465,6 +465,92 @@ static void test_wide_occurs_refusals(Arena *arena) {
     bindings_builder_free(&builder);
 }
 
+/* A dense set of variables fits a direct index. Reading the same
+ * coordinates in a second frame first misses, then forces a rebuild.
+ * The second set also crosses a growth boundary during that rebuild. */
+static void test_ranked_frame_positions(Arena *arena) {
+    enum { width = 96u };
+    CETTA_FRAME_IDENTITY_SCOPE(identities);
+    CettaFrameIdentity first = cetta_frame_identity_scope_fresh(&identities);
+    CettaFrameIdentity second = cetta_frame_identity_scope_fresh(&identities);
+    BindingsBuilder bb;
+    if (!bindings_builder_init(&bb, NULL)) {
+        CHECK(false, "ranked frame fixture initializes");
+        return;
+    }
+    Atom *xs[width], *ys[width];
+    bool ok = bindings_builder_open_lasting_frame(&bb, first) &&
+              bindings_builder_open_lasting_frame(&bb, second);
+    for (unsigned i = 0u; i < width; ++i) {
+        VarId slot = var_id_from_base(i + 1u);
+        xs[i] = atom_var_with_id(arena, "x", var_epoch_id(slot, first));
+        ys[i] = atom_var_with_id(arena, "y", var_epoch_id(slot, second));
+        ok = ok && xs[i] && ys[i];
+    }
+    if (!ok) {
+        CHECK(false, "ranked frame variables are available");
+        bindings_builder_free(&bb);
+        return;
+    }
+    bool direct = false;
+    /* A wide right side puts the variables in the rank index. The
+     * binding and its expression go away on retry. Only the private
+     * suffix of the matching frame can now lose its ranks. */
+    uint32_t mark = bindings_builder_save(&bb);
+    Atom *wide = atom_expr(arena, xs, width);
+    CHECK(wide && bindings_builder_add_var_fresh(&bb, ys[0], wide) &&
+              bindings_test_variable_rank(&bb, xs[width - 1u]->var_id, &direct),
+          "a long binding gives its dependencies ranks");
+    bindings_builder_rollback(&bb, mark);
+    bindings_builder_retire_ranks(&bb, second, 0u, width);
+    CHECK(bindings_test_variable_rank(&bb, xs[width - 1u]->var_id, &direct),
+          "slot numbers in a different frame survive retry");
+    bindings_builder_retire_ranks(&bb, first, 2u, width);
+    for (unsigned i = 0u; ok && i < width; ++i)
+        ok = bindings_test_variable_rank(&bb, xs[i]->var_id, &direct) == (i < 2u);
+    CHECK(ok, "the reader keeps its prefix, the retired suffix loses its ranks");
+    mark = bindings_builder_save(&bb);
+    CHECK(bindings_builder_add_var_fresh(&bb, xs[2], xs[1]) &&
+              !bindings_builder_add_var_fresh(&bb, xs[1], atom_expr2(arena, xs[2], xs[0])),
+          "a reissued slot can depend on an older one but cannot close a cycle");
+    bindings_builder_rollback(&bb, mark);
+
+    bindings_builder_read_lasting(&bb, wide);
+    bindings_builder_retire_ranks(&bb, first, 2u, width);
+    CHECK(bindings_test_variable_rank(&bb, xs[width - 1u]->var_id, &direct),
+          "a retained expression protects its fields after retry");
+    for (unsigned i = 0u; ok && i < width; ++i) {
+        VarId high = xs[i]->var_id;
+        high.base += UINT64_C(1) << 40;
+        ok = bindings_test_variable_rank(&bb, xs[i]->var_id, &direct) && direct &&
+             !bindings_test_variable_rank(&bb, ys[i]->var_id, &direct) &&
+             !bindings_test_variable_rank(&bb, high, &direct) && direct;
+    }
+    CHECK(ok, "a direct rank lookup checks both words of the variable identity");
+
+    mark = bindings_builder_save(&bb);
+    Atom *bad = atom_expr2(arena, ys[0], xs[1]);
+    CHECK(!bindings_builder_add_var_fresh(&bb, xs[1], bad) &&
+              !bindings_test_variable_rank(&bb, ys[0]->var_id, &direct) &&
+              bindings_test_variable_rank(&bb, xs[1]->var_id, &direct),
+          "refusing a cycle removes tentative positions and preserves the earlier ranks");
+    bindings_builder_rollback(&bb, mark);
+    bindings_builder_read_lasting(&bb, atom_expr(arena, ys, width));
+    for (unsigned i = 0u; ok && i < width; ++i)
+        ok = bindings_test_variable_rank(&bb, xs[i]->var_id, &direct) && !direct &&
+             bindings_test_variable_rank(&bb, ys[i]->var_id, &direct) && !direct;
+    CHECK(ok, "collision and growth retain both frames' ranks");
+    mark = bindings_builder_save(&bb);
+    CHECK(bindings_builder_add_var_fresh(&bb, xs[0], ys[0]) &&
+              !bindings_builder_add_var_fresh(&bb, ys[0], atom_expr2(arena, xs[0], xs[1])),
+          "a cross-frame dependency permits the first edge and refuses its cycle");
+    bindings_builder_rollback(&bb, mark);
+    CHECK(bindings_builder_add_var_fresh(&bb, ys[0], xs[0]) &&
+              !bindings_has_loop(&bb.current) && bindings_audit_derived_counts(&bb.current),
+          "rollback permits the opposite edge between the same two positions");
+    bindings_builder_free(&bb);
+}
+
 static void test_sparse_frame_write_context_growth(Arena *arena) {
     CETTA_FRAME_IDENTITY_SCOPE(identities);
     CettaFrameIdentity epoch = cetta_frame_identity_scope_fresh(&identities);
@@ -6697,6 +6783,7 @@ int main(void) {
     test_saved_binding_value_lifetime();
     test_saved_binding_value_concurrent_lifetime();
     test_wide_occurs_refusals(&arena);
+    test_ranked_frame_positions(&arena);
     test_sparse_frame_write_context_growth(&arena);
     test_resolved_frame_write_boundaries(&arena);
 

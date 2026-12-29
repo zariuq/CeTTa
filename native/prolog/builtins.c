@@ -1,4 +1,5 @@
 #include "activation.h"
+#include "term_tests.generated.h"
 
 static bool repeat(Pl *p, const PlCall *call) {
     pl_further(p, call, 0);
@@ -149,17 +150,9 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"@>", 2},
                                          {"@>=", 2},
                                          {"compare", 3},
-                                         {"var", 1},
-                                         {"nonvar", 1},
-                                         {"atom", 1},
-                                         {"atomic", 1},
-                                         {"compound", 1},
-                                         {"number", 1},
-                                         {"integer", 1},
-                                         {"float", 1},
-                                         {"acyclic_term", 1},
-                                         {"ground", 1},
-                                         {"callable", 1},
+#define TERM_SIGNATURE(key, id, name) {name, 1},
+                                         CESTA_TABLE_Operations_ROWS(TERM_SIGNATURE)
+#undef TERM_SIGNATURE
                                          {"copy_term", 2},
                                          {"halt", 0, PL_PAUSES, .holds = halt},
                                          {"halt", 1, PL_PAUSES, .holds = halt},
@@ -403,7 +396,7 @@ Pred *pl_clause_access(Pl *p, Name module, Name name, unsigned arity, bool retra
      * private. Only a protected one is a static procedure to retract from. */
     bool builtin = !(pred && pred->defined) &&
                    (retract ? pl_protected(p, name, arity) : pl_reserved(p, name, arity));
-    if (builtin || (pred && pred->protected) ||
+    if (builtin || (pred && (pred->protected || pred->system_link)) ||
         (pred && pred->defined && !pred->dynamic &&
          (retract || !pl_swi(p) || (p->protect_static_code && !pred->clausable)))) {
         pl_permission(p, retract ? "modify" : "access",
@@ -419,7 +412,7 @@ static bool check_operator(Pl *p, int64_t priority, Name spec, Atom *x) {
         return pl_atom_type(p, "atom", x);
     if (pl_has(x, ",", 0))
         return pl_atom_permission(p, "modify", "operator", x);
-    if ((!swi && pl_has(x, "[]", 0)) || pl_has(x, "{}", 0) ||
+    if ((!swi && (pl_has(x, "[]", 0) || pl_has(x, "{}", 0))) ||
         (pl_has(x, "|", 0) && (strlen(spec) != 3 || (priority > 0 && priority <= 1000))))
         return pl_atom_permission(p, "create", "operator", x);
     /* In ISO, a name is not both an infix and a postfix operator. */
@@ -497,25 +490,28 @@ bool pl_define_operators(Pl *p, Name module, Atom *const *args) {
     }
     return true;
 }
-/* The type tests of ISO 8.3 and callable/1. Their evaluation and the
- * term operations both use this table. The signature table above lists
- * the same names again, as built-in predicates. */
+/* One declaration supplies the spellings, signatures and permission
+ * to inspect a resolved input in a fixed binding store. A permission
+ * alone does not say which tags pass, or even that a tag suffices. */
 typedef enum {
-    TEST_VAR,
-    TEST_NONVAR,
-    TEST_INTEGER,
-    TEST_FLOAT,
-    TEST_NUMBER,
-    TEST_ATOM,
-    TEST_ATOMIC,
-    TEST_COMPOUND,
-    TEST_CALLABLE,
+#define TERM_ID(key, id, name) id,
+    CESTA_TABLE_Operations_ROWS(TERM_ID)
+#undef TERM_ID
     TEST_NONE
 } TypeTest;
 static const char *const type_tests[TEST_NONE] = {
-    [TEST_VAR] = "var",       [TEST_NONVAR] = "nonvar", [TEST_INTEGER] = "integer",
-    [TEST_FLOAT] = "float",   [TEST_NUMBER] = "number", [TEST_ATOM] = "atom",
-    [TEST_ATOMIC] = "atomic", [TEST_COMPOUND] = "compound", [TEST_CALLABLE] = "callable"};
+#define TERM_NAME(key, id, name) [id] = name,
+    CESTA_TABLE_Operations_ROWS(TERM_NAME)
+#undef TERM_NAME
+};
+#define TERM_EFFECT(id, effect) enum { id##_READS = (effect) == 1u };
+CESTA_OPERATION_QUERY_EFFECT_ROWS(TERM_EFFECT)
+#undef TERM_EFFECT
+static const bool tag_candidates[TEST_NONE + 1] = {
+#define TERM_CANDIDATE(id) [id] = id##_READS,
+    CESTA_OPERATION_SPECULATIVE_FIELDS(TERM_CANDIDATE)
+#undef TERM_CANDIDATE
+};
 static TypeTest type_test(Name name) {
     for (TypeTest i = 0; i < TEST_NONE; i++)
         if (*type_tests[i] == *name && !strcmp(type_tests[i], name))
@@ -525,9 +521,9 @@ static TypeTest type_test(Name name) {
 bool pl_type_test_name(Name name) {
     return type_test(name) != TEST_NONE;
 }
-int pl_type_test(Name name, Tag tag, bool compound) {
+static int accepts(TypeTest test, Tag tag, bool compound) {
     compound |= tag == PL_NULLARY;
-    switch (type_test(name)) {
+    switch (test) {
     case TEST_VAR: return tag == VARIABLE;
     case TEST_NONVAR: return tag != VARIABLE;
     case TEST_INTEGER: return tag == INTEGER || tag == PL_BIGINT;
@@ -537,9 +533,27 @@ int pl_type_test(Name name, Tag tag, bool compound) {
     case TEST_ATOMIC: return !compound && tag != VARIABLE;
     case TEST_COMPOUND: return compound;
     case TEST_CALLABLE: return tag == FUNCTOR || tag == PL_NULLARY;
+    case TEST_GROUND:
+    case TEST_ACYCLIC_TERM:
     case TEST_NONE: break;
     }
     return -1;
+}
+int pl_type_test(Name name, Tag tag, bool compound) {
+    return accepts(type_test(name), tag, compound);
+}
+uint16_t pl_type_test_mask(Name name) {
+    TypeTest test = type_test(name);
+    uint16_t mask = 0;
+    if (tag_candidates[test])
+        for (Tag tag = VARIABLE; tag <= PL_NULLARY; ++tag) {
+            int holds = accepts(test, tag, tag == PL_NULLARY);
+            if (holds < 0)
+                return 0;
+            if (holds)
+                mask |= (uint16_t)(1u << tag);
+        }
+    return mask;
 }
 
 /* The built-ins that read an image of their call. All others work on the

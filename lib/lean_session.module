@@ -9,7 +9,7 @@ Module LeanSession {
       publish(Policy, Name, Scheme) -> (Scheme);
       signature(Scheme);
       header(Place, Scheme);
-      underBinder(Scheme);
+      compareFirst(Scheme);
       refuted(Scheme);
       stated(Head, Scheme) -> (Scheme);
     }
@@ -31,9 +31,17 @@ Module LeanSession {
       HeaderStep . n:Place, A:Expr, T:Expr -> Expr, v:Expr -> Expr |
         fresh x:Expr in { header(n, (Says ?T[x] (Defined ?v[x]))) }
         |- header((Next n), (Says "lean:pi"(A, ^x.?T[x]) (Defined "lean:lam"(A, ^x.?v[x]))));
-      OpenMismatch . A:Expr, B:Expr -> Expr, v:Value |
-        incompatible((Says "lean:pi"(A, ^x.?B[x]) v))
-        |- underBinder((Says "lean:pi"(A, ^x.?B[x]) v));
+      -- A product can be compared under its binder. For an eta
+      -- structure with exactly one field, a single projection suffices.
+      -- These heads choose diagnostic order only.
+      CompareUnderBinder . A:Expr, B:Expr -> Expr, v:Value
+        |- compareFirst((Says "lean:pi"(A, ^x.?B[x]) v));
+      CompareSingleField . F:Expr, p:Expr, q:Expr, h:Expr, a:Expr, D:Expr, u:Level,
+          c:Name, k:Place, name:Name, index:Place, maker:Expr, B:Expr |
+        typeConstant(F, name, index),
+        type(F, "lean:pi"(D, ^x."lean:pi"(D, ^y."lean:sort"(u)))),
+        structure(D, c, k, (WithEta), maker, "lean:pi"(B, ^z.D))
+        |- compareFirst((Says "lean:app"("lean:app"(F, p), q) (Proved "lean:app"(h, a))));
 
       -- An earlier term can supply a candidate for a counterexample.
       NamedSample . c:Name, d:Name, v:Value |

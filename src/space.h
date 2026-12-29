@@ -1948,7 +1948,7 @@ SpaceNativeBagAppend *space_native_bag_append_prepare(Space *destination,
 bool space_native_bag_append_reserve(SpaceNativeBagAppend *append);
 bool space_native_bag_append_publish(SpaceNativeBagAppend *append);
 void space_native_bag_append_free(SpaceNativeBagAppend *append);
-/* Publish privately prepared native bag/set replacements as one serialized
+/* Publish prepared native bag, set, stack or queue replacements as one serialized
  * host transaction. Every token and storage precondition is checked before
  * any transfer. The transfer allocates nothing; each private Space receives
  * the old storage and remains independently disposable. Readers and writers

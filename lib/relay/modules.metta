@@ -13,6 +13,7 @@
 (module pattern relay_pattern)
 (module numerals relay_numerals (prefix nat))
 (module image relay_image)
+(module system system)
 (module fs fs)
 (module json json)
 
@@ -50,7 +51,7 @@
 
 ; Functions given by equations, and their proofs
 (module equations relay_equations (prefix eqs))
-(module develop relay_develop (prefix dev) (exports develop))
+(module develop relay_develop (prefix dev) (exports develop by-cases by-term by-family by-symmetry))
 (module affine relay_equation_method relay_equation_contract
                relay_equation_observation (prefix aff))
 (module demand relay_equation_demand)
@@ -149,6 +150,7 @@
 (module cuts relay_exclusions (exports begin via gap revise))
 (module reasons relay_reasons (exports search carry value-claim retain))
 (module article relay_article)
+(module checker relay_checker (exports open image check infer))
 (module compact relay_descriptions)
 (module stock relay_stocks)
 (module hotg relay_hotg)
@@ -193,7 +195,7 @@
 ; Languages, and CeTTa's libraries for other systems
 (module language relay_language (prefix lang))
 (module reader relay_language_reader)
-(module guest gslt_source relay_guest relay_guest_fields relay_guest_grammar relay_guest_paths (exports book compile declarations open scoped program equation invoke project))
+(module guest gslt_source relay_guest relay_guest_fields relay_guest_grammar relay_guest_paths (exports book compile compile-checked compile-proofs declarations open scoped program equation invoke project readings replies))
 (module experiment relay_experiment (exports book))
 (module build relay_rebuild)
 (module metamath relay_metamath (prefix mm))

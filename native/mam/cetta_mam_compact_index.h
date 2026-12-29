@@ -146,10 +146,10 @@ static inline bool cetta_mam_b10_insert_raw(CettaMamBucket10 *buckets, size_t bu
                                    cetta_mam_b10_home(hash, bucket_count), hash, id);
 }
 
-/* Remove one occurrence of (hash, id) along the cyclic overflow chain starting
- * at home(hash). Keeps pad[0] sticky and terminates in at most bucket_count steps. */
-static inline bool cetta_mam_b10_remove(CettaMamBucket10 *buckets, size_t bucket_count,
-                                        uint32_t hash, uint32_t id) {
+/* Locate by immutable handle while rows are compacted. Relocation
+ * preserves the key and its tag. A zero destination erases the entry. */
+static inline bool cetta_mam_b10_relocate(CettaMamBucket10 *buckets, size_t bucket_count,
+                                          uint32_t hash, uint32_t id, uint32_t destination) {
     size_t mask = bucket_count - 1u, bi = cetta_mam_b10_home(hash, bucket_count);
     uint16_t tag = cetta_mam_b10_filter_tag(hash);
     for (size_t step = 0; step < bucket_count; ++step, bi = (bi + 1u) & mask) {
@@ -157,17 +157,19 @@ static inline bool cetta_mam_b10_remove(CettaMamBucket10 *buckets, size_t bucket
         for (uint32_t m = cetta_mam_b10_match_at(buckets, bi, tag, &cnt); m; m &= m - 1u) {
             uint8_t s = cetta_mam_b10_ctz10(m);
             if (buckets[bi].slot[s] == id) {
-                uint8_t last = --buckets[bi].count;
-                buckets[bi].tag[s] = buckets[bi].tag[last];
-                buckets[bi].slot[s] = buckets[bi].slot[last];
-                buckets[bi].tag[last] = 0u;
-                buckets[bi].slot[last] = 0u;
+                if (destination) buckets[bi].slot[s] = destination;
+                else cetta_mam_b10_remove_slot(&buckets[bi], s);
                 return true;
             }
         }
         if (!buckets[bi].pad[0]) return false;
     }
     return false;
+}
+
+static inline bool cetta_mam_b10_remove(CettaMamBucket10 *buckets, size_t bucket_count,
+                                        uint32_t hash, uint32_t id) {
+    return cetta_mam_b10_relocate(buckets, bucket_count, hash, id, 0);
 }
 
 #endif /* CETTA_MAM_COMPACT_INDEX_H */

@@ -13,7 +13,7 @@
 ;
 ; The equations stay as they are. What comes out is a theory like any other, and a second layer can stand over it. Beside
 ; a purse a term has the steps of the theory, and what has fired takes from the purse and puts back, one after the other.
-; That is proved for all that is accepted here (MeTTapedia, LayeredAtSorts.modulo_iff_of_acceptsAtSorts).
+; The mathematical admission test and its typed step correspondence are in LayeredAtSorts.lean.
 ;
 ;   block (layer:block PAIR NOTATION TOLLS), TOLLS the rewrites of the purse, (brewrites REWRITES), also as texts
 ;   layer (layer:pair LABEL SORT PURSE TOGETHER HELD): the constructor, the name S, the type of the purse, the name of
@@ -40,7 +40,7 @@
               (case (gslt:apply-block $inst $value (bterms (LCons $pair LNil) LNil LNil $words LNil LNil))
                 (((Ok $larger)
                   (case (layer:read $layer $larger $tolls) (((Ok $read) (layer:over $layer $larger $read)) ($unread $unread))))
-                 ($refused $refused))))))))
+                 ($issue $issue))))))))
       ($bad $bad))))
 (= (layer:without-sort (layer:pair $label $sort $purse $together $held) (gvalue $items $exports $instances $binary $notation))
    (layer:first-missing (LCons $sort (gslt:base-sorts $purse)) (layer:known-sorts $items)))
@@ -63,7 +63,7 @@
           ($wrong (gslt:append (layer:wrong-items $layer $standing $items) (layer:wrong-tolls $layer $terms $items $tolls))))
      (case $wrong
        ((LNil
-         (let* (($rewriting (layer:among-members $layer $standing $tolls $items)) ($paid (layer:beside-each $layer $tolls $rewriting)))
+         (let $paid (layer:beside-each $layer $tolls (layer:framed $layer $standing $tolls $items))
            (Ok (gvalue $paid $exports LNil $binary $notation))))
         ($some (gslt:all-bad $some))))))
 
@@ -76,7 +76,7 @@
      (case (case $tolls
              (((brewrites $rewrites) (let $scoped (layer:scoped-each $scope $rewrites) (Ok (brewrites $scoped))))
               ((note:btext $label $owner $n $texts)
-               (written:read-rules (gvalue $items $exports $instances $binary $notation) $label $owner $n LNil LNil $texts $scope))))
+               (written:read-block (gvalue $items $exports $instances $binary $notation) $label $owner $n $texts $scope))))
        (((Ok (brewrites $read)) (let $resolved (gslt:resolve-decls (gslt:value-nullaries $items) $read) (Ok $resolved)))
         ($bad $bad)))))
 (= (layer:scoped-each $scope LNil) LNil)
@@ -197,15 +197,13 @@
    (let* (($vars (written:parameters $parameters))
           ($sorts (gslt:append (layer:sorts $standing $origin $context $left) (layer:sorts $standing $origin $context $right))))
      (gslt:append
-       (if (layer:asks (layer:pair $label $sort $purse $together $held) $vars $premises) (layer:wrong "an equation below a layer asks for steps" $name) LNil)
+       (if (layer:steps-among $premises) (layer:wrong "an equation below a layer asks for steps" $name) LNil)
        (if (== $sorts LNil) (layer:wrong "nothing tells at which sort an equation below a layer holds" $name)
            (if (layer:at-one-of $together $vars $sorts) (layer:wrong "an equation below a layer is about pairs" ($name $together)) LNil)))))
 (= (layer:at-one-of $sort $vars LNil) False)
 (= (layer:at-one-of $sort $vars (LCons $type $types))
    (if (case $type (((tbase $name) (or (== $name $sort) (gslt:member $name $vars))) ($other False))) True (layer:at-one-of $sort $vars $types)))
 (= (layer:among (layer:pair $label $sort $purse $together $held) $vars $types) (layer:at-one-of $sort $vars $types))
-; A path can include a paid step. Both a named service and an inline
-; premise have to respect the same change of the subject sort.
 (= (layer:motion $op) (or (== $op "~>") (== $op "~>*")))
 ; Whether one of these premises asks for a step at the sort S
 (= (layer:asks $layer $vars LNil) False)
@@ -246,9 +244,17 @@
      (if (== $own $kind)
          (case (gslt:lookup-type $modes $origin) (((some marked) (LCons (tbase $result) $rest)) ((some implicit) (LCons (tbase $result) $rest)) ($other $rest)))
          $rest)))
+; Include the quantified member itself. Although it is bound inside
+; the premise, it cannot be one of the names used to thread a purse.
+(= (layer:locals LNil) LNil)
+(= (layer:locals (LCons $first $rest))
+   (case $first
+     (((allof $collection $member $body) (LCons $member (layer:locals (LCons $body $rest))))
+      ($other (layer:locals $rest)))))
 (= (layer:wrong-rewrite (layer:pair $label $sort $purse $together $held) $standing $origin (rewrite $name $context $premises $left $right $parameters))
    (gslt:append
-     (case (layer:purses-among $held (gslt:append (gslt:context-names $context) (layer:other-names $context $premises $left $right)))
+     (case (layer:purses-among $held (gslt:append (layer:locals $premises)
+             (gslt:append (gslt:context-names $context) (layer:other-names $context $premises $left $right))))
        ((LNil LNil) ((LCons $x $more) (layer:wrong "a rewrite below a layer has a name of the purse" ($name $x)))))
      (gslt:append
        (case (layer:sorts $standing $origin $context $left)
@@ -272,9 +278,15 @@
          (if (layer:steps-within $body) (layer:wrong "a condition that asks a step of each member hands no purse on" ($name $collection)) LNil))
         ($other LNil)))
      (layer:wrong-conditions $sort $name $standing $origin $context $premises)))
+(= (layer:steps-among LNil) False)
+(= (layer:steps-among (LCons $first $later))
+   (if (layer:steps-within $first) True (layer:steps-among $later)))
 (= (layer:steps-within $premise)
    (case $premise
      (((step $s $t) True) ((scoped $bs $at $s2 $t2) True) ((path $s3 $t3) True) ((scoped-path $bs2 $from $to $s4 $t4) True)
+      ((proving $sign $a $b $l $r) (layer:motion $sign))
+      ((opening $x $type $inside) (layer:steps-among $inside))
+      ((assuming $fact $later) (layer:steps-among $later))
       ((allof $collection $member $body) (layer:steps-within $body))
       ($other False))))
 ; R, R', R'' and so on are the names of the purse after so many steps.
@@ -286,94 +298,106 @@
    (if (== $name $held) True
        (if (str:ends-with $name "'") (layer:is-purse $held (str:char-slice $name 0 (- (str:char-length $name) 1))) False)))
 
-; ---- a bag of terms that step ----
-; Where the terms of S are put together in a bag that flattens, a rewrite that passes the other members on,
-; {A | B | ...rest} ~> {C | ...rest}, takes place among any of the members. The congruence of the bag,
-; if s ~> t then {s | ...rest} ~> {t | ...rest}, adds no step to it, and as a condition it would be asked of each part of the
-; bag. So a layer leaves this rewrite out and gives a rest to a rewrite without one: F(A) ~> C  becomes
-; {F(A) | ...rest} ~> {C | ...rest}. If nothing else is in the bag, that is the rewrite itself. Everything stays as it is if
-; the layer names the congruence, if a rewrite does something else with the other members, or if an equation at S has a bag,
-; its unit or a variable for a side, because then a part of a bag can be equal to what a rewrite wants.
-(= (layer:among-members $layer $standing $tolls $items)
-   (case (layer:bag-in $layer $tolls $items $items)
-     (((layer:bag $label $congruence $unit)
-       (if (layer:equal-to-parts $layer $label $unit $standing $items) $items
-           (case (layer:passed-each $label $congruence $items) ((none $items) ($passed $passed)))))
-      (none $items))))
-; (layer:bag LABEL CONGRUENCE UNIT), the constructor, the name of its congruence and its unit or none; none without a bag
-(= (layer:bag-in $layer $tolls LNil $all) none)
-(= (layer:bag-in (layer:pair $pair $sort $purse $together $held) $tolls (LCons (item $origin $l $body) $items) $all)
-   (let $next (layer:bag-in (layer:pair $pair $sort $purse $together $held) $tolls $items $all)
+; A flattened bag with a unit lets the unchanged members travel with a
+; contraction. At the level of ground firings this is the equivalence in
+; Machines.Step.PaidContexts. It preserves the successive payments of
+; subgoals. The number of context frames in a derivation is not observable
+; here. Keep the explicit contexts when an equation, a price, or a guard
+; can see the boundary of the chosen part.
+(= (layer:framed (layer:pair $pair $sort $purse $together $held) $standing $tolls $items)
+   (case (layer:bags $sort $items)
+     (((LCons ($label (tbase $sort) (algebra True (some $unit))) LNil)
+       (case (layer:congruence $label $items)
+         (((some $name)
+           (if (or (not (== (layer:named $name $tolls) LNil))
+                   (not (layer:one $name $items))) $items
+               (if (layer:part-equation $label $unit $sort $standing $items) $items
+                   (case (layer:carry $label $unit $name $held $tolls $items) ((none $items) ($passed $passed))))))
+          (none $items))))
+      ($other $items))))
+(= (layer:one $name $items)
+   (case (layer:called $name $items) (((LCons $only LNil) True) ($other False))))
+; A bare bag must have only one interpretation at this sort.
+(= (layer:bags $sort LNil) LNil)
+(= (layer:bags $sort (LCons (item $origin $l $body) $items))
+   (let $more (layer:bags $sort $items)
      (case $body
-       (((dterm (grule $label $sort (LCons (psimple $x (tcoll bag (tbase $sort))) LNil) (algebra True $unit) $form))
-         (case (layer:congruence-in $label $all)
-           (((some $name) (if (== (layer:named $name $tolls) LNil) (layer:bag $label $name $unit) $next)) (none $next))))
-        ($other $next)))))
-(= (layer:congruence-in $label LNil) none)
-(= (layer:congruence-in $label (LCons (item $origin $l $body) $items))
-   (case $body
-     (((drewrite (rewrite $name $context (LCons (step (fvar $s) (fvar $t)) LNil) $left $right $vars))
-       (if (== ((layer:members $label $left) (layer:members $label $right))
-               ((layer:bag-of (LCons (fvar $s) LNil) (some (layer:rest-of $label $left)))
-                (layer:bag-of (LCons (fvar $t) LNil) (some (layer:rest-of $label $left)))))
-           (some $name) (layer:congruence-in $label $items)))
-      ($other (layer:congruence-in $label $items)))))
-; (layer:bag-of MEMBERS REST) for a term that is this bag, none for any other. Without a label a collection is this bag, too:
-; a second bag at the sort S would leave it open which of them is meant.
+       (((dterm (grule $label $sort (LCons (psimple $x (tcoll bag $element)) LNil) $laws $form))
+         (LCons ($label $element $laws) $more))
+        ($other $more)))))
 (= (layer:members $label $term)
    (case $term
      (((apply $label (LCons (coll bag $elements $rest) LNil)) (layer:bag-of $elements $rest))
       ((coll bag $elements2 $rest2) (layer:bag-of $elements2 $rest2))
       ($other none))))
-(= (layer:rest-of $label $term) (case (layer:members $label $term) (((layer:bag-of $elements (some $rest)) $rest) ($other none))))
-(= (layer:is-bag $label $term) (not (== (layer:members $label $term) none)))
-(= (layer:bagged $label $members $rest) (apply $label (LCons (coll bag $members (some $rest)) LNil)))
-
-(= (layer:equal-to-parts $layer $label $unit $standing LNil) False)
-(= (layer:equal-to-parts $layer $label $unit $standing (LCons (item $origin $l $body) $items))
+; A premise s ~> s has no authority to lift an arbitrary s ~> t.
+; The three names must be distinct, as in Soup.LanguageSteps.Congruence.
+(= (layer:congruence $label LNil) none)
+(= (layer:congruence $label (LCons (item $origin $l $body) $items))
+   (let $found
+     (case $body
+       (((drewrite (rewrite $name $context (LCons (step (fvar $s) (fvar $t)) LNil) $left $right $vars))
+         (case ((layer:members $label $left) (layer:members $label $right))
+           ((((layer:bag-of (LCons (fvar $s) LNil) (some $tail))
+              (layer:bag-of (LCons (fvar $t) LNil) (some $tail)))
+             (if (or (== $s $t) (or (== $s $tail) (== $t $tail))) none (some $name)))
+            ($else none))))
+        ($other none)))
+     (if (== $found none) (layer:congruence $label $items) $found)))
+; A constructor other than the bag or unit contributes a single member.
+(= (layer:single $label $unit $term)
+   (case $term
+     (((apply invoke $args) False)
+      ((apply (instantiated $op $types) $fields) (and (not (== $op $label)) (not (== $op $unit))))
+      ((apply $constructor $arguments) (and (not (== $constructor $label)) (not (== $constructor $unit))))
+      ($other False))))
+(= (layer:part-equation $label $unit $sort $standing LNil) False)
+(= (layer:part-equation $label $unit $sort $standing (LCons (item $origin $l $body) $items))
    (if (case $body
-         (((dequation (equation $name $context $premises $left $right $vars))
-           (let (layer:pair $pair $sort $purse $together $held) $layer
-             (if (gslt:member (tbase $sort) (gslt:append (layer:sorts $standing $origin $context $left) (layer:sorts $standing $origin $context $right)))
-                 (not (and (layer:is-other $label $unit $left) (layer:is-other $label $unit $right))) False)))
+         (((dequation (equation $name $context $premises $left $right $parameters))
+           (if (layer:at-one-of $sort (written:parameters $parameters)
+                 (gslt:append (layer:sorts $standing $origin $context $left) (layer:sorts $standing $origin $context $right)))
+               (not (and (layer:single $label $unit $left) (layer:single $label $unit $right))) False))
           ($other False)))
-       True (layer:equal-to-parts $layer $label $unit $standing $items)))
-(= (layer:is-other $label $unit $term)
-   (if (layer:is-single $label $term) (case $unit (((some $u) (not (== $term (apply $u LNil)))) (none True))) False))
-; A constructor other than the bag at the root: such a term is one member.
-(= (layer:is-single $label $term)
-   (if (layer:is-bag $label $term) False
-       (case $term (((apply invoke $arguments) False) ((apply $constructor $arguments2) True) ($other False)))))
-
-; The items with these rewrites, or none if one of them cannot pass the other members on
-(= (layer:passed-each $label $congruence LNil) LNil)
-(= (layer:passed-each $label $congruence (LCons (item $origin $l $body) $items))
-   (let $rest (layer:passed-each $label $congruence $items)
+       True (layer:part-equation $label $unit $sort $standing $items)))
+; All rules must support the same change. The original items remain
+; available until that has been established.
+(= (layer:carry $label $unit $congruence $held $tolls LNil) LNil)
+(= (layer:carry $label $unit $congruence $held $tolls (LCons (item $origin $l $body) $items))
+   (let $rest (layer:carry $label $unit $congruence $held $tolls $items)
      (if (== $rest none) none
          (case $body
            (((drewrite (rewrite $name $context $premises $left $right $vars))
              (if (== $name $congruence) $rest
-                 (case (layer:passed $label (rewrite $name $context $premises $left $right $vars))
+                 (case (layer:pass $label $unit $held (layer:named $name $tolls) (rewrite $name $context $premises $left $right $vars))
                    ((none none) ($rewrite (LCons (item $origin $l (drewrite $rewrite)) $rest))))))
             ($other (LCons (item $origin $l $body) $rest)))))))
-(= (layer:passed $label (rewrite $name $context $premises $left $right $vars))
-   (case ((layer:members $label $left) (layer:members $label $right))
-     ((((layer:bag-of $given (some $rest)) (layer:bag-of $made (some $rest)))
-       (if (gslt:member $rest (gslt:append (gslt:names-list $given) (gslt:append (gslt:names-list $made) (gslt:names-of-premises $premises)))) none
-           (rewrite $name $context $premises $left $right $vars)))
-      (((layer:bag-of $given2 none) (layer:bag-of $made2 none))
-       (layer:with-others $label (rewrite $name $context $premises $left $right $vars) $given2 $made2))
-      (((layer:bag-of $given3 none) none)
-       (layer:with-others $label (rewrite $name $context $premises $left $right $vars) $given3 (LCons $right LNil)))
-      ((none (layer:bag-of $made4 none))
-       (if (layer:is-single $label $left) (layer:with-others $label (rewrite $name $context $premises $left $right $vars) (LCons $left LNil) $made4) none))
-      ((none none)
-       (if (layer:is-single $label $left) (layer:with-others $label (rewrite $name $context $premises $left $right $vars) (LCons $left LNil) (LCons $right LNil)) none))
-      ($other none))))
-(= (layer:with-others $label (rewrite $name $context $premises $left $right $vars) $given $made)
-   (let $rest (layer:new-name "rest" (gslt:append (gslt:context-names $context) (layer:other-names $context $premises $left $right)))
-     (rewrite $name $context $premises (layer:bagged $label $given $rest) (layer:bagged $label $made $rest) $vars)))
-(= (layer:new-name $name $names) (if (gslt:member $name $names) (layer:new-name (str:concat $name "'") $names) $name))
+(= (layer:parts $label $term)
+   (case (layer:members $label $term)
+     ((none (layer:bag-of (LCons $term LNil) none)) ($given $given))))
+(= (layer:singles $label $unit LNil) True)
+(= (layer:singles $label $unit (LCons $x $xs))
+   (if (layer:single $label $unit $x) (layer:singles $label $unit $xs) False))
+(= (layer:bagged $label $members $rest) (apply $label (LCons (coll bag $members (some $rest)) LNil)))
+(= (layer:pass $label $unit $held $toll (rewrite $name $context $premises $left $right $vars))
+   (let* (((layer:bag-of $given $before) (layer:parts $label $left))
+          ((layer:bag-of $made $after) (layer:parts $label $right)))
+     (if (or (not (== $before $after)) (or (== $given LNil) (not (layer:singles $label $unit $given)))) none
+         (case $before
+           (((some $tail)
+             (let* (((layer:toll $take $leave $ask $told) (layer:toll-of $held $toll))
+                    ($used (gslt:append (gslt:names-list $given) (gslt:names-list $made)))
+                    ($priced (gslt:append (gslt:names $take) (gslt:names $leave)))
+                    ($tested (gslt:names-of-premises (gslt:append $premises $ask))))
+               (if (gslt:member $tail (gslt:append $used (gslt:append $priced $tested))) none
+                   (rewrite $name $context $premises $left $right $vars))))
+            (none
+              (let* (($names (gslt:append (gslt:context-names $context) (layer:other-names $context $premises $left $right)))
+                     ($other (layer:new-name $held "rest" $names)))
+                (rewrite $name $context $premises (layer:bagged $label $given $other) (layer:bagged $label $made $other) $vars))))))))
+(= (layer:new-name $held $name $names)
+   (if (layer:is-purse $held $name) (layer:new-name $held "others" $names)
+       (if (gslt:member $name $names) (layer:new-name $held (str:concat $name "'") $names) $name)))
 
 ; ---- the rewrites beside a purse ----
 (= (layer:beside-each $layer $tolls LNil) LNil)

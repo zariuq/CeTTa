@@ -12,6 +12,77 @@
 
 enum { COPY_DEPTH = 100000 };
 
+#ifdef CETTA_TEST_COPY_PAGES
+#include "u64_index.h"
+
+static unsigned registrations;
+static bool refuse_registration;
+CettaGsltU32IndexInsertResultV1 __real_cetta_u64_index_insert(CettaU64Index *, uint64_t, uint32_t);
+CettaGsltU32IndexInsertResultV1 __wrap_cetta_u64_index_insert(
+        CettaU64Index *index, uint64_t key, uint32_t value) {
+    ++registrations;
+    if (refuse_registration && (registrations == 1 || registrations % 17 == 0))
+        return CETTA_GSLT_U32_INDEX_RESOURCE_V1;
+    return __real_cetta_u64_index_insert(index, key, value);
+}
+#endif
+
+/* Carry a previously copied suffix into another root. Check the
+ * identity of each cell and payload after growing the directory, and
+ * again with intermittent refusals to register a group of addresses. */
+static void check_forwarded_chain(bool refuse) {
+    enum { length = 16384 };
+    Arena src, dst;
+    arena_init_detached(&src);
+    arena_init_detached(&dst);
+    Atom *op = atom_symbol(&src, "chain");
+    Atom *end = atom_expr2(&src, atom_symbol(&src, "end"), atom_int(&src, -1));
+    Atom *root = end, *shared = NULL;
+    for (unsigned i = length; i; --i) {
+        root = atom_expr3(&src, op, atom_int(&src, i), root);
+        if (i == length / 2)
+            shared = root;
+    }
+#ifdef CETTA_TEST_COPY_PAGES
+    registrations = 0;
+    refuse_registration = refuse;
+    test_runtime_stats_reset_counters();
+#else
+    (void)refuse;
+#endif
+    AtomDeepCopySession *session = atom_deep_copy_session_new(&dst);
+    assert(session);
+    Atom *suffix = atom_deep_copy_session_copy(session, shared);
+    Atom *copy = atom_deep_copy_session_copy(session, root);
+    assert(copy && suffix);
+    size_t before = dst.live_bytes;
+    for (unsigned i = 1; i <= length; ++i) {
+        assert(copy && copy != root && copy->kind == ATOM_EXPR && copy->expr.len == 3);
+        assert(atom_deep_copy_session_forwarded(session, root) == copy);
+        assert(atom_deep_copy_session_copy(session, root) == copy);
+        assert(copy->expr.elems[0] == atom_deep_copy_session_forwarded(session, op));
+        assert(copy->expr.elems[1] ==
+               atom_deep_copy_session_forwarded(session, root->expr.elems[1]));
+        assert(copy->expr.elems[1]->ground.ival == i);
+        if (root == shared)
+            assert(copy == suffix);
+        root = root->expr.elems[2];
+        copy = copy->expr.elems[2];
+    }
+    assert(atom_deep_copy_session_forwarded(session, end) == copy);
+    assert(atom_eq(end, copy) && dst.live_bytes == before);
+    atom_deep_copy_session_free(session);
+#ifdef CETTA_TEST_COPY_PAGES
+    refuse_registration = false;
+    assert(registrations > 17);
+    uint64_t allocated = test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_ALLOC_BYTES);
+    uint64_t released = test_runtime_stats_counter(CETTA_RUNTIME_COUNTER_ATOM_TRANSPORT_METADATA_FREE_BYTES);
+    assert(allocated > 0 && allocated == released);
+#endif
+    arena_free(&dst);
+    arena_free(&src);
+}
+
 typedef struct {
     _Atomic bool *start;
     Arena source;
@@ -791,6 +862,70 @@ static void check_copy_metadata_lifetimes(void) {
     arena_free(&destination);
 }
 
+/* An ordinary multi-root copy preserves all suffixes. Its destination
+ * has room for the cells, one payload and the few leaves, without
+ * another three pointer slots for every cell. */
+static void check_session_spine(Atom *list) {
+    Arena arena;
+    arena_init_detached(&arena);
+    AtomDeepCopySession *session = atom_deep_copy_session_new(&arena);
+    assert(session);
+    size_t before = arena.live_bytes;
+    Atom *copy = atom_deep_copy_session_copy(session, list);
+    assert(copy && copy != list);
+    check_deep_shared_list(copy);
+    const size_t cells = COPY_DEPTH * (sizeof(Atom) + 3u * sizeof(Atom *));
+    assert(arena.live_bytes - before <= cells + 16u * sizeof(Atom));
+    size_t after = arena.live_bytes;
+    AtomDeepCopySession *fork = atom_deep_copy_session_clone(session);
+    assert(fork);
+    for (unsigned i = 0; i < COPY_DEPTH; ++i) {
+        assert(atom_deep_copy_session_forwarded(fork, list) == copy);
+        assert(atom_deep_copy_session_forwarded(session, list) == copy);
+        if (i % 997 == 0)
+            assert(atom_deep_copy_session_copy(session, list) == copy);
+        list = list->expr.elems[2];
+        copy = copy->expr.elems[2];
+    }
+    assert(arena.live_bytes == after);
+    atom_deep_copy_session_free(fork);
+    atom_deep_copy_session_free(session);
+    arena_free(&arena);
+}
+
+/* Switch between frame-local and destination storage across several
+ * stack growths. The same marked leaf is also a separate session root. */
+static void check_mixed_widths(Arena *source, Arena *destination) {
+    Atom *tag = atom_symbol(source, "row");
+    Atom *mark = atom_he_evaluated_copy(source, atom_expr2(source, tag, atom_int(source, 5)));
+    Atom *leaf = atom_var(source, "open");
+    Atom *at = leaf;
+    for (unsigned i = 0; i < 2048; ++i) {
+        Atom *parts[] = {tag, at, mark, at, leaf};
+        at = atom_expr(source, parts, i % 2 ? 3 : 5);
+        assert(at);
+    }
+    AtomDeepCopySession *session = atom_deep_copy_session_new(destination);
+    assert(session);
+    Atom *copy = atom_deep_copy_session_copy(session, at);
+    Atom *marked = atom_deep_copy_session_copy(session, mark);
+    Atom *open = atom_deep_copy_session_copy(session, leaf);
+    assert(marked && atom_is_he_evaluated(marked));
+    assert(open && open->kind == ATOM_VAR);
+    for (unsigned i = 2048; i-- > 0;) {
+        assert(copy && copy->kind == ATOM_EXPR && atom_has_vars(copy));
+        assert(copy->expr.len == (i % 2 ? 3 : 5));
+        assert(copy->expr.elems[2] == marked);
+        if (!(i % 2)) {
+            assert(copy->expr.elems[3] == copy->expr.elems[1]);
+            assert(copy->expr.elems[4] == open);
+        }
+        copy = copy->expr.elems[1];
+    }
+    assert(copy == open);
+    atom_deep_copy_session_free(session);
+}
+
 typedef struct {
     Atom *variable;
     unsigned visited;
@@ -1122,6 +1257,11 @@ int main(void) {
     assert(plain_copy && !atom_is_he_evaluated(plain_copy) && !atom_has_vars(plain_copy));
     check_map(&source, &destination);
     check_session_companion_cleanup(&destination);
+    check_mixed_widths(&source, &destination);
+    check_forwarded_chain(false);
+#ifdef CETTA_TEST_COPY_PAGES
+    check_forwarded_chain(true);
+#endif
 
     /* A name in a reusable buffer is read by its spelling, not its address
      * (atom_is_symbol_named); atom_is_symbol is for static names. */
@@ -1226,6 +1366,7 @@ int main(void) {
     payload = atom_expr2(&source, atom_symbol(&source, "payload"),
                          atom_int(&source, 7));
     list = make_deep_shared_list(&source, payload);
+    check_session_spine(list);
     copy = atom_deep_copy(&destination, list);
     assert(copy != NULL);
     assert(copy != list);

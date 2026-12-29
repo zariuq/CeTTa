@@ -932,6 +932,8 @@ static TcStoreStatus guard_answer(PartCursor *read, TcTerm subject, TcTerm proof
     return TC_STORE_READY;
 }
 
+#include "tcalc_domains.inc"
+
 static TcStoreStatus inhabitant_answer(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm proof,
                                         PremiseScope scope, uint64_t *remaining) {
     PartStore *store = read->store;
@@ -944,7 +946,14 @@ static TcStoreStatus inhabitant_answer(TcTerms *terms, PartCursor *read, TcTerm 
         if (status == TC_DECIDED_ADMITTED)
             status = tc_inhabitant_formed(terms, store->program, value, sort, scope.open, remaining);
     } else {
-        status = tc_inhabitant(terms, store->program, store->table, scope.open, sort, &value, remaining);
+        TcStoreStatus search = domain_search(terms, store->program, sort, scope.open, &value, remaining);
+        if (search != TC_STORE_READY) return search;
+        /* Any value chosen by the signature search owes the same
+         * formation judgment as a supplied or enumerated witness. */
+        status = value ? tc_inhabitant_formed(terms, store->program, value, sort, scope.open, remaining) :
+                         TC_DECIDED_DECLINED;
+        if (status == TC_DECIDED_DECLINED || (status == TC_DECIDED_INTERRUPTED && *remaining))
+            status = tc_inhabitant(terms, store->program, store->table, scope.open, sort, &value, remaining);
         if (status == TC_DECIDED_ADMITTED && store->witness) {
             TcTerm marker[] = {tc_symbol(terms, "inhabitant", 10), tc_close_premise_scope(terms, value, scope.open)};
             proof = marker[0] && marker[1] ? tc_expression(terms, marker, 2) : 0;
@@ -978,7 +987,7 @@ static TcStoreStatus offer_inhabitant(TcTerms *terms, PartCursor *read, TcTerm g
 
 /* A parameter that only the result of a rule names stands for every
  * value of its sort. Offer the values in rounds, as for the open input
- * of a call. The premise never says that it has offered them all. */
+ * of a call. A finite prefix alone never proves completeness. */
 static TcStoreStatus inhabitant_answers(TcTerms *terms, PartCursor *read, TcTerm goal, TcTerm proof,
                                         PremiseScope scope, uint64_t *remaining) {
     PartStore *store = read->store;
@@ -998,6 +1007,9 @@ static TcStoreStatus inhabitant_answers(TcTerms *terms, PartCursor *read, TcTerm
     }
     if (given) return offer_inhabitant(terms, read, goal, value, 0, scope, remaining);
     if (!store->table) return TC_STORE_INTERRUPTED;
+    TcStoreStatus search = domain_search(terms, store->program, tc_item(terms, goal, 1),
+                                         scope.open, NULL, remaining);
+    if (search != TC_STORE_READY) return search;
     TcOpenScope caller = {scope.open.name, scope.open.count - scope.local.count};
     TcTerm *values = NULL;
     size_t count = 0;
@@ -1816,6 +1828,10 @@ TcStoreStatus tc_open_firing_cursor(const TcStoreOps *ops, TcTerms *terms, TcTer
         read.again = true;
         read.known = &before->read;
         read.generated = before->generated;
+    } else if (later && !store->replay && (tc_form_head(terms, goal, "each") ||
+                                    tc_form_head(terms, goal, "inhabited"))) {
+        TcStoreStatus possible = necessary_domains(terms, store, later, remaining);
+        if (possible != TC_STORE_READY) return possible;
     }
     read.previous = store->image.port_names;
     if (store->replay && store->program->proof_selections)
@@ -1828,7 +1844,7 @@ TcStoreStatus tc_open_firing_cursor(const TcStoreOps *ops, TcTerms *terms, TcTer
         for (uint32_t j = 0; j < index; ++j) prefix[j+1] = store->selected[j].statement;
         TcTerm pattern = store->patterns[index+1];
         read.names = tc_product_spelling(terms, store->patterns, prefix, index + 1, store->locals, 0,
-                                         pattern, tc_spelling(terms, pattern), goal, goal, read.previous, NULL);
+                                         pattern, tc_spelling(terms, pattern), goal, goal, read.previous, NULL, 0);
         if (prefix != small) free(prefix);
         if (terms->failed) return TC_STORE_NO_MEMORY;
     }
@@ -2283,13 +2299,16 @@ static TcDecision project_argument(TcTerms *terms, const ProgramView *program, c
 static uint32_t parameter_arity(const TcTerms *terms, const ProgramView *program,
                                 TcTerm head, uint32_t field) {
     const TcContextPort *port = tc_port(program, head, field, true);
-    if (!port || !port->sort || tc_length(terms, port->sort) != 3 ||
-        !tc_form_head(terms, port->sort, "Arrow")) return UINT32_MAX;
-    TcTerm type = tc_item(terms, port->sort, 1);
+    if (!port) return UINT32_MAX;
+    TcLeadingItems outer = tc_binary_items(terms, port->sort);
+    if (!tc_symbol_is(terms, outer.label, "Arrow")) return UINT32_MAX;
+    TcTerm type = outer.first;
     uint32_t n = 0;
-    while (tc_form_head(terms, type, "Arrow") && tc_length(terms, type) == 3) {
+    for (;;) {
+        TcLeadingItems inner = tc_binary_items(terms, type);
+        if (!tc_symbol_is(terms, inner.label, "Arrow")) break;
         ++n;
-        type = tc_item(terms, type, 2);
+        type = inner.second;
     }
     return type && tc_ground(terms, type) && !tc_has_binding(terms, type) ? n : UINT32_MAX;
 }

@@ -1,3 +1,7 @@
+; Additional whitespace accepted by CeTTa's .module profile. The native
+; reader compiles the same declaration together with the name classes.
+(= (gslt:module-trivia) "comment \"/-\" \"-/\" ;")
+
 (= (gslt:id-initial)
    (rx-alt
      (rx-alt

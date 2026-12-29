@@ -1225,9 +1225,12 @@
      (((gslt:theory-document $name $value $blocks)
        (case (gslt:program-presentation $name $value $notation $blocks)
          (((Presentation $language $named)
-           (if (== (get-metatype $observations) Expression)
-               (gslt:transform-theory-observing $language $named (gslt:tuple-list $observations))
-               (gslt:invalid "expected a list of judgment observations" $observations)))
+           (case $observations
+             (((FinalSpace $initial) (gslt:outcome-program $language $named $initial))
+              (CheckedPorts (gslt:checked-declarations $language $named LNil))
+              ($ports (if (== (get-metatype $ports) Expression)
+                          (gslt:transform-theory-observing $language $named (gslt:tuple-list $ports))
+                          (gslt:invalid "expected a list of judgment observations" $ports))))))
           ($bad $bad))))
       ($issue $issue))))
 
@@ -1471,16 +1474,16 @@
 
 ; Each question starts in its own space. The return is an observation of
 ; the compiled step. A proof object requires a proof-producing source.
-(= (gslt:claim-proof $mode $op $s $t (Formation $a $b $ctx $l $r))
+(= (gslt:claim-proof $mode $lang $declared $op $s $t (Formation $a $b $ctx $l $r))
    (let* (($left (gslt:transform-pattern (formed object $l) right LNil LNil $s))
           ($right (gslt:transform-pattern (formed object $r) right LNil LNil $t)))
      (case (gslt:bad-in ($left $right))
        (((some $bad) $bad)
         (none (Question (LCons $a (LCons $b LNil))
-                (token (gslt:check-endpoint $mode $op $a $b
+                (token (gslt:check-endpoint $mode $lang $declared $op $a $b
                          (gslt:transform-text $left) (gslt:transform-text $right)))))))))
 (= (gslt:claim-form $mode $lang $declared (proving $op $a $b $s $t))
-   (gslt:claim-proof $mode $op $s $t
+   (gslt:claim-proof $mode $lang $declared $op $s $t
      (gslt:formation-at (if (== $op "=") homogeneous directional) directional $lang LNil LNil LNil $s $t $a $b)))
 (= (gslt:claim-form $mode $lang $declared (judgment $j $args))
    (let $body (gslt:write-judgment-call-in readings $lang $declared LNil LNil True (judgment $j $args))
@@ -1507,7 +1510,7 @@
                                     (gslt:transform-type $type) (gslt:transform-text $term))))))))))))
 (= (gslt:claim-form $mode $lang $declared (compare $op $s $t))
    (let $m (if (== $op "=") homogeneous directional)
-     (gslt:claim-proof $mode $op $s $t (gslt:rule-formation $m directional $lang LNil LNil LNil $s $t))))
+     (gslt:claim-proof $mode $lang $declared $op $s $t (gslt:rule-formation $m directional $lang LNil LNil LNil $s $t))))
 (= (gslt:claim-form $mode $lang $declared (observe $op $s))
    (let* (($types (gslt:formation-candidates $lang LNil LNil $s))
           ($type (gslt:choose-formation (if (== $types LNil)

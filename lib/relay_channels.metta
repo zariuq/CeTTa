@@ -70,3 +70,17 @@
               (((Committed $changed) (Resumed $label $sender $q $reply $program))
                ($why (NotReceived $why))))))
       ($other $other))))
+
+; The same proposal supplies all successors of a Transform. Only a
+; single successor can be committed without asking for a choice.
+; Observe the epoch before trying the rule so an intervening edit
+; cannot fall between a failed attempt and the start of the wait.
+(= (port:await $world $rule)
+   (let $before (work:source-epoch $world)
+     (case (propose $rule)
+       ((no-match
+          (case (work:after-change $world $before)
+            ((Work:Changed (port:await $world $rule))
+             ($why $why))))
+        ((Offers $one) (commit $rule $one))
+        ($other $other)))))

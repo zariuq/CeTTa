@@ -3,9 +3,7 @@
 
 bool pl_term_operation(Name name, unsigned arity, Op op) {
     switch (arity) {
-    case 1:
-        return pl_type_test_name(name) || !strcmp(name, "ground") ||
-               !strcmp(name, "acyclic_term");
+    case 1: return pl_type_test_name(name);
     case 2:
         if (*name == '@')
             return !strcmp(name, "@<") || !strcmp(name, "@=<") ||
@@ -220,9 +218,6 @@ static bool variants(Pl *p, Atom *x, Atom *y) {
     return !of_x == !of_y && pl_variant(p, pl_ordered_image(p, of_x ? of_x : x),
                                         pl_ordered_image(p, of_y ? of_y : y));
 }
-static const Atom *identity_input(void *ctx, const Atom *variable) {
-    return pl_scan_resolve(ctx, variable);
-}
 static bool comparison(Pl *p, Atom *a, Atom *b, bool subsumes) {
     Scan *s = p->run.scan;
     CettaTermMatchStatus status;
@@ -232,7 +227,7 @@ static bool comparison(Pl *p, Atom *a, Atom *b, bool subsumes) {
         status = term_graph_match_compounds(&s->terms, &pair, 1, CETTA_TERM_MATCH_FORWARD,
                                             s->constructors, s->equal, &images);
     } else if (atom_has_vars(a) || atom_has_vars(b))
-        status = term_graph_equal_under(a, b, s->constructors, s->equal, identity_input, p);
+        status = term_graph_equal_under(a, b, s->constructors, s->equal, pl_read_variable, p);
     else
         status = term_graph_equal_compounds(a, b, s->constructors, s->equal);
     if (status == CETTA_TERM_MATCH_OK)
@@ -244,11 +239,11 @@ static bool comparison(Pl *p, Atom *a, Atom *b, bool subsumes) {
 
 /* Record age in logical first-occurrence order. A copy opens all
  * variables and its root in one frame, including graph parameters. */
-PlFrame *pl_variable_frame(Scan *s, Atom *value) {
+static PlFrame *variable_frame(Scan *s, Atom *value, Pl *live) {
     /* An expression whose only variable is an immediate child
      * already carries that variable's identity. */
     Atom *only = value->kind == ATOM_VAR ? value : NULL;
-    if (value->kind == ATOM_EXPR && !atom_structural_has_rational(value) &&
+    if (!live && value->kind == ATOM_EXPR && !atom_structural_has_rational(value) &&
         !var_id_is_none(atom_single_variable_id(value))) {
         for (size_t i = 1; i < value->expr.len; ++i) {
             Atom *child = value->expr.elems[i];
@@ -266,7 +261,8 @@ PlFrame *pl_variable_frame(Scan *s, Atom *value) {
         return f;
     }
     CettaVarMap vars;
-    if (term_graph_compound_variables(value, s->constructors, &vars) != CETTA_TERM_MATCH_OK)
+    if (term_graph_variables_under(value, s->constructors, live ? pl_read_variable : NULL,
+                                   live, &vars) != CETTA_TERM_MATCH_OK)
         pl_exhausted();
     size_t bytes = sizeof(PlFrame) + ((size_t)vars.len + 1) * sizeof(Atom *);
     if (!arena_try_reserve(&s->terms, bytes)) {
@@ -279,6 +275,9 @@ PlFrame *pl_variable_frame(Scan *s, Atom *value) {
         f->slots[i] = vars.items[i].mapped_var;
     cetta_var_map_free(&vars);
     return f;
+}
+PlFrame *pl_variable_frame(Scan *s, Atom *value) {
+    return variable_frame(s, value, NULL);
 }
 /* A copy with variables of its own, and with places in a program that assigns
  * arguments. A variable of the copy is the argument in which the walk first
@@ -1360,7 +1359,13 @@ bool pl_apply_term(Pl *p, Name name, unsigned arity, Op op, Atom *const *args) {
     if (!strcmp(name, "term_variables")) {
         if (!pl_list_output(p, y))
             return false;
-        PlFrame *vars = pl_variable_frame(s, pl_ordered_image(p, x));
+        /* A cycle's closing edge can decide the first occurrence. In a
+         * finite substitution the left-to-right walk follows bindings
+         * in place, without building the substituted term. */
+        Atom *root = pl_scan_resolve(p, x);
+        PlFrame *vars = s->marked || atom_structural_has_rational(root)
+                            ? pl_variable_frame(s, pl_ordered_image(p, root))
+                            : variable_frame(s, root, p);
         return meet(p, y, list(p, vars->slots, vars->count));
     }
     Atom *a = pl_open_term(s, pl_scan_resolve(p, x));

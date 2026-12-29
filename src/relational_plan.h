@@ -4,9 +4,10 @@
 #include "space.h"
 #include "search_machine.h"
 
-/* A prepared finite ground relation view. Keys borrow immutable coordinates
- * from one TermUniverse generation; tuple records own their key vectors and
- * physical occurrence ordinals. Complete cardinality retains only variables
+/* A prepared finite ground relation view. Keys are immutable coordinates
+ * in a TermUniverse generation or private numbers for a symbol projection.
+ * The factors preserve the multiplicity of each tuple. A single-pattern
+ * scan retains its occurrence order. Complete cardinality retains only variables
  * shared between factors; repeated private variables remain tuple constraints.
  * Preparation and execution require the same
  * serialized Space read contract as the ordinary native matcher. */
@@ -14,6 +15,9 @@ typedef struct CettaRelationalPlan CettaRelationalPlan;
 
 typedef enum {
     CETTA_RELATIONAL_FINITE_EXACT_TERM_KEYS = 0,
+    /* Only cardinality observes a projected plan. Internal join keys
+     * from a file and its workspace are never exposed as AtomIds. */
+    CETTA_RELATIONAL_PROJECTED_SYMBOL_KEYS,
 } CettaRelationalEncoding;
 
 typedef enum {
@@ -82,6 +86,8 @@ bool cetta_relational_plan_valid_for(
     const CettaRelationalPlan *plan, const Space *live_space);
 const CettaRelationalPlanInfo *cetta_relational_plan_info(
     const CettaRelationalPlan *plan);
+/* Only a complete count publishes COUNT_OUT and WORK. This also
+ * covers plans that join wildcard tuples in separate parts. */
 bool cetta_relational_plan_count(
     const CettaRelationalPlan *plan, const Space *live_space,
     uint64_t *count_out, CettaRelationalWork *work);
@@ -90,6 +96,9 @@ size_t cetta_relational_plan_variable_count(const CettaRelationalPlan *plan);
 /* Whether a run reads the space's atoms where they stand, as an enumeration
  * of one pattern does, and not the tuples PLAN holds. */
 bool cetta_relational_plan_reads_atoms(const CettaRelationalPlan *plan);
+/* Each binding of such an enumeration determines the stored rows,
+ * without recovering an open occurrence or decoding a private key. */
+bool cetta_relational_plan_ground_rows(const CettaRelationalPlan *plan);
 VarId cetta_relational_plan_variable_at(const CettaRelationalPlan *plan,
                                         size_t index);
 /* Whether the patterns' hypergraph of shared variables is cyclic, by its
@@ -106,12 +115,21 @@ size_t cetta_relational_plan_variable_index(
  * duplicate tuples included.  False stops the enumeration. */
 typedef bool (*CettaRelationalVisit)(void *context, const AtomId *values,
                                      uint64_t weight);
+/* Observe min(limit, multiplicity) for a positive limit on an indexed
+ * tuple plan. A result equal to limit says nothing about exhaustion.
+ * A visitor requires an enumerating plan and gets at most limit occurrences,
+ * in weighted groups. The final group can be clipped. The visitor is a
+ * private observation, never an effect. Count and work are published only
+ * after a successful read at the same live revision. */
+bool cetta_relational_plan_probe(const CettaRelationalPlan *plan, const Space *live_space,
+    uint64_t limit, CettaRelationalVisit visit, void *context,
+    uint64_t *count_out, CettaRelationalWork *work);
 /* Visit each solution of a plan prepared with ADMIT_ENUMERATION once, with
- * its weight; COUNT_OUT receives the sum of the weights.  The plan holds the
- * tuples it was prepared from, so the visitor may change the space without
- * changing the solutions still to come.  False when the plan is stale at the
- * start, a weight overflows, or the visitor stops; the visitor may then have
- * seen some solutions. */
+ * its weight. A tuple plan includes all wildcard branches and fixes their
+ * contents before the first visit. A single-pattern scan instead borrows
+ * atom positions. Defer changes to those positions until that scan ends.
+ * On failure the visitor may have seen some solutions. COUNT_OUT and WORK
+ * are published together only on success. */
 bool cetta_relational_plan_enumerate(
     const CettaRelationalPlan *plan, const Space *live_space,
     CettaRelationalVisit visit, void *context, uint64_t *count_out,

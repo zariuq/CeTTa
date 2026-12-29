@@ -100,6 +100,7 @@ typedef enum {
                             ground terms, term disequality)               */
     TC_CHECK_LESS,       /* left < right, as integers                      */
     TC_CHECK_LESS_EQUAL, /* left <= right, as integers                     */
+    TC_CHECK_FORMED,     /* the matched value has the given sort */
 } TcCheckKind;
 
 static inline bool tc_check_reads_space(TcCheckKind kind) {
@@ -137,6 +138,7 @@ typedef struct {
     TcDirection direction;
     TcTerm sort;          /* input sort; zero for an untyped rule */
     TcTerm target_sort;   /* zero means the input sort */
+    TcTerm argument_sorts;        /* (ports (port child ...) (in ...) (out ...)) */
 } TcRule;
 
 typedef struct TcProgram TcProgram;
@@ -208,7 +210,7 @@ bool tc_program_add_rule(TcProgram *program, const TcRule *rule);
  * rule's take and read patterns bind, so a guard operand mentioning a local
  * that no pattern mentions refuses the rule (*check, *local: that guard and
  * local); and a sum (+ A B) is no summand of a sum (*check that guard, *local
- * UINT32_MAX). */
+ * UINT32_MAX). An invalid input declaration leaves both indices at UINT32_MAX. */
 const char *tc_rule_refusal(const TcTerms *terms, const TcRule *rule, uint32_t *check,
                             uint32_t *local);
 /* An atom of the initial state.  It may mention unknowns, never locals. */
@@ -227,6 +229,7 @@ bool tc_program_has_contexts(const TcProgram *program);
 /* Collection carriers affect matching but do not add contextual steps. */
 bool tc_program_has_contextual_actions(const TcProgram *program);
 bool tc_program_has_binding(const TcProgram *program);
+bool tc_program_needs_general_matching(const TcProgram *program);
 
 /* ---- Join plans ------------------------------------------------------------
  * How each rule is run, decided once for the program (tcalc_plan.c): for each

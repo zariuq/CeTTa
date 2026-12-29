@@ -43,22 +43,51 @@
   (take (Tick) (Run (Yield $v) $s $d $h $o))
   (make (Run Fail $s $d $h (Answer $v $o))))
 
+; The condition owns its retries. Even a cut in it can still reach
+; the else arm. Its first result drops that arm and every remaining
+; condition proof. Both arms run with the enclosing cut delimiter.
+(transform guard
+  (take (Tick) (Run (Guard (k. (@apply $test k)) $yes $no) $s $d $h $o))
+  (make (Run (@apply $test (x. (Selected x $yes $s $d)))
+             (Retry $no $s $d $h) (Retry $no $s $d $h) $h $o)))
+(transform select
+  (take (Tick) (Run (Selected $v (x. (@apply $yes x)) $old $outer) $s $d $h $o))
+  (make (Run (@apply $yes $v) $old $outer $h $o)))
+
+; A catcher's variables are local to its match. Destructuring a
+; binary constructor binds both fields in the continuation. A missing
+; constructor fails the test, leaving any earlier bindings behind.
+(transform parts
+  (take (Tick) (Run (Parts $tag ($tag $a $b) (l. (r. (@apply $k l r)))) $s $d $h $o))
+  (make (Run (@apply $k $a $b) $s $d $h $o)))
+(transform no-parts
+  (take (Tick) (Run (Parts $tag $t $k) $s $d $h $o))
+  (absent (Run (Parts $tag ($tag $a $b) $k) $s $d $h $o))
+  (make (Run Fail $s $d $h $o)))
+
+; A ground catcher is a test returning the entire matching ball.
+(transform exact-catcher
+  (take (Tick) (Run (Catch $body $tag $handler $rest) $s $d $h $o))
+  (make (Run (CatchBy $body (x. (hit. (Unify x $tag (@apply hit x)))) $handler $rest)
+             $s $d $h $o)))
+
 ; A protected computation has an opaque cut boundary. Return removes
 ; the handler only on the success path. Retry restores it.
 (transform protect
-  (take (Tick) (Run (Catch (k. (@apply $body k)) $tag $handler $rest) $s $d $h $o))
+  (take (Tick) (Run (CatchBy (k. (@apply $body k)) $test $handler $rest) $s $d $h $o))
   (make (Run (@apply $body (x. (Leave x $rest $d $h)))
-             $s $s (Trap $tag $handler $rest $s $d $h) $o)))
+             $s $s (Trap $test $handler $rest $s $d $h) $o)))
 (transform leave
   (take (Tick) (Run (Leave $v (x. (@apply $k x)) $old $outer) $s $d $h $o))
   (make (Run (@apply $k $v) $s $old $outer $o)))
-(transform recover
-  (take (Tick) (Run (Throw $x) $s $d (Trap $x $handler $rest $saved $old $outer) $o))
-  (make (Run (Call $handler $x $rest) $saved $old $outer $o)))
-(transform propagate
+
+; Unwind before testing. Only a mismatch propagates the original
+; exception. Once selected, the recovery owns its retries and cut.
+(transform unwind
   (take (Tick) (Run (Throw $x) $s $d (Trap $test $handler $rest $saved $old $outer) $o))
-  (check (/= $x $test))
-  (make (Run (Throw $x) $saved $old $outer $o)))
+  (make (Run (Guard (@apply $test $x) (v. (Call $handler v $rest)) (Throw $x))
+             $saved $old $outer $o)))
+
 (transform uncaught
   (take (Tick) (Run (Throw $x) $s $d Top $o))
   (make (Uncaught $x $o)))

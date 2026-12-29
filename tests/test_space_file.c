@@ -1079,7 +1079,15 @@ static void check_visible_cursor_and_observers(void) {
     if (!cetta_space_file_visible_cursor_open(f1, q012, p_dup, 3u, &mask_one, NULL, &vcur))
         fail("visible cursor opens for single-copy take");
     CettaSpaceFileVisibleItem item;
-    if (!cetta_space_file_visible_cursor_next(&vcur, &item) ||
+    CettaSpaceFileColumns columns = {.arity=3, .wanted=8};
+    if (cetta_space_file_selected_next(&vcur, &item, &columns))
+        fail("invalid projection consumes a row");
+    columns.wanted = 5;
+    columns.fields[1] = (CettaSpaceFileField){"untouched",9};
+    if (!cetta_space_file_selected_next(&vcur, &item, &columns) ||
+        !field_equal(columns.fields[0], "edge", 4) ||
+        !field_equal(columns.fields[1], "untouched", 9) ||
+        !field_equal(columns.fields[2], "v_119", 5) ||
         item.source != CETTA_SPACE_FILE_ITEM_FILE || item.index != 10u ||
         !cetta_space_file_visible_cursor_next(&vcur, &item) ||
         item.source != CETTA_SPACE_FILE_ITEM_FILE || item.index != 20u ||

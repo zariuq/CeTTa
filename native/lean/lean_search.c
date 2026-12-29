@@ -71,35 +71,20 @@ static LeanProof neutral_chain(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b
     return p;
 }
 
-/* Try a search that may be the short way and may never end. It spends
- * part of the work that is left. Running out is not an answer: keep what
- * was proved and go on another way. */
-typedef struct {
-    uint64_t left, start;
-    bool limited;
-} Attempt;
+static LeanProof structural(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
 
-static Attempt begin_attempt(LeanKernel *k, uint64_t size) {
-    Attempt t = {.left=k->remaining, .start=k->work, .limited=size < k->remaining};
-    if (t.limited) k->remaining = size;
-    k->attempts += t.limited;
-    return t;
-}
-
-/* Did the search end without an answer, so that another may follow? */
-static bool end_attempt(LeanKernel *k, Attempt t) {
-    uint64_t spent = k->work - t.start;
-    k->remaining = spent < t.left ? t.left - spent : 0;
-    k->attempts -= t.limited;
-    if (k->status != LEAN_RESOURCE || !k->remaining ||
-        !(k->limit == LEAN_TOO_LARGE || (k->limit == LEAN_SPENT && t.limited))) return false;
-    k->status = LEAN_ACCEPT;
-    k->reason = NULL;
-    k->limit = LEAN_NO_LIMIT;
+/* same_call supplies a known common application depth. Lean's term
+ * identifiers are exact within this pinned graph. */
+static bool compared_call(void *view, uint64_t key, CettaMamApplication *app) {
+    LeanKernel *k = view;
+    TcLeadingItems edge = tc_leading_items(k->terms, (LeanTerm)key);
+    *app = (CettaMamApplication){edge.first, edge.second};
     return true;
 }
 
-static LeanProof structural(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
+static void compared_edge(void *edges, unsigned i, uint64_t a, uint64_t b, bool different) {
+    ((LeanComparedEdge *)edges)[i] = (LeanComparedEdge){(LeanTerm)a, (LeanTerm)b, 0, different};
+}
 
 /* Congruence of two calls with n arguments each, given a proof that
  * the functions agree. Never compare partial calls by themselves:
@@ -113,12 +98,11 @@ static LeanProof same_call(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, ui
     typedef LeanComparedEdge Pair;
     Pair local[16], *spine = n <= 16 ? local : malloc(n * sizeof(*spine));
     if (!spine) { lean_fail(k, LEAN_RESOURCE, "congruence spine"); return 0; }
-    uint32_t m = 0, open = 0;
-    for (; a != b && m < n; a = first(k, a), b = first(k, b)) {
-        bool differ = second(k, a) != second(k, b);
-        spine[m++] = (Pair){a, b, 0, differ};
-        open += differ;
-    }
+    CettaMamCallSpan match = cetta_mam_align_calls(k, a, b, n, compared_call, NULL,
+                                                  spine, compared_edge);
+    uint32_t m = match.count, open = match.different;
+    a = (LeanTerm)match.left;
+    b = (LeanTerm)match.right;
     LeanSpineScope scope = lean_spine_scope(k);
     bool grouped = m && m <= LEAN_SPINE && lean_compact_search(k);
     if (a == b) p = grouped ? 0 : lean_refl(k, g, a);
@@ -127,9 +111,9 @@ static LeanProof same_call(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, ui
         for (uint32_t j = m; ready && j; --j) {
             Pair *t = &spine[j-1];
             if (!t->open) continue;
-            Attempt try = begin_attempt(k, size);
+            LeanAttempt try = lean_begin_attempt(k, size);
             LeanProof q = lean_compare(k, g, second(k, t->left), second(k, t->right));
-            if (end_attempt(k, try)) {
+            if (lean_end_attempt(k, try)) {
                 if (try.limited) continue;
                 open = 1;
                 break;
@@ -316,9 +300,9 @@ static LeanProof common(Comparison *s, bool direct) {
         bool left = aligned(k, la, &s->b);
         bool right = !left && aligned(k, rb, &s->a);
         if (left || right) {
-            Attempt attempt = begin_attempt(k, k->attempt);
+            LeanAttempt attempt = lean_begin_attempt(k, k->attempt);
             LeanProof p = structural(k, s->context, left ? la : s->a.term, right ? rb : s->b.term);
-            if (!end_attempt(k, attempt) && p) {
+            if (!lean_end_attempt(k, attempt) && p) {
                 LeanProof delta = lean_mk_delta(k, s->context, left ? s->a.term : s->b.term);
                 if (delta) return left ? lean_trans(k, delta, p) : lean_trans(k, p, lean_symm(k, delta));
             }
@@ -326,7 +310,7 @@ static LeanProof common(Comparison *s, bool direct) {
     }
     if (s->similar && s->a.decl == s->b.decl && la && rb && selects(k, la, rb)) s->similar = false;
     if (s->initial && s->similar && la && rb && tag(k, s->a.term) == L_APP) {
-        Attempt try = begin_attempt(k, k->attempt);
+        LeanAttempt try = lean_begin_attempt(k, k->attempt);
         LeanTerm x = la, y = rb;
         LeanTerm xs[32], ys[32];
         unsigned steps = 0;
@@ -369,7 +353,7 @@ static LeanProof common(Comparison *s, bool direct) {
                 }
             }
         }
-        if (!end_attempt(k, try)) return out;
+        if (!lean_end_attempt(k, try)) return out;
     }
     return 0;
 }
@@ -395,9 +379,9 @@ static LeanProof selection(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
         const LeanDecl *f = a_view.decl, *h = b_view.decl;
         LeanProof p = 0;
         if (x == y || (definition(f) && a_view.arity && alike(&a_view, &b_view))) {
-            Attempt try = begin_attempt(k, brief(f) ? k->attempt / 16 : UINT64_MAX);
+            LeanAttempt try = lean_begin_attempt(k, brief(f) ? k->attempt / 16 : UINT64_MAX);
             p = structural(k, g, x, y);
-            if (end_attempt(k, try)) p = 0;
+            if (lean_end_attempt(k, try)) p = 0;
         } else if (!f && !h) p = selection(k, g, x, y);
         if (p) {
             LeanProof obj = meet(k, l, p, r);
@@ -441,9 +425,9 @@ static LeanProof same_receiver(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b
     if (tag(k, a) == L_PROJ) p = selection(k, g, a, b);
     else {
         if (tag(k, a) != L_APP || tag(k, b) != L_APP) return 0;
-        Attempt first_try = begin_attempt(k, k->attempt);
+        LeanAttempt first_try = lean_begin_attempt(k, k->attempt);
         p = selection(k, g, a, b);
-        if (end_attempt(k, first_try)) p = 0;
+        if (lean_end_attempt(k, first_try)) p = 0;
     }
     if (p || k->status) return p;
     uint32_t m, n;
@@ -451,10 +435,10 @@ static LeanProof same_receiver(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b
     if (m != n || tag(k, u) != L_PROJ || tag(k, v) != L_PROJ || first(k, u) != first(k, v) ||
         second(k, u) != second(k, v) || visible_record(k, third(k, u)) || visible_record(k, third(k, v)))
         return 0;
-    Attempt attempt = begin_attempt(k, k->attempt);
+    LeanAttempt attempt = lean_begin_attempt(k, k->attempt);
     p = structural(k, g, u, v);
     if (p && m) p = same_call(k, g, a, b, m, p);
-    return end_attempt(k, attempt) ? 0 : p;
+    return lean_end_attempt(k, attempt) ? 0 : p;
 }
 
 /* A nested projection of a constructor can be compared using its field.
@@ -755,6 +739,108 @@ static bool stuck(Comparison *s) {
     return lean_blocked_case(k, g, s->a.decl, x, s->b.decl, y) || lean_blocked_case(k, g, s->b.decl, y, s->a.decl, x);
 }
 
+/* Eta exposes both projections. The first can change only by its
+ * checked encoding equation. The second remains the original proof
+ * at the first (left) projection, the domain used by application
+ * congruence. A name or the literal's spelling proves no equation. */
+static LeanProof text_constructor(LeanKernel *k, LeanTerm src) {
+    if (!k->version->has_byte_arrays || tag(k, src) != L_STRING) return 0;
+    LeanTerm g = k->nil;
+    const LeanDecl *sg = lean_find(k, k->string), *ba = lean_find(k, k->byte_array);
+    unsigned need = LEAN_ETA | LEAN_PROJECTIONS;
+    if (!sg || sg->kind != LD_FAMILY || sg->params != g || sg->num_params ||
+        sg->indices || sg->nested || sg->recursive || width(k, sg->members) != 1 ||
+        part(k, sg->members, 0) != k->string || (sg->features & need) != need ||
+        !ba || ba->kind != LD_FAMILY || (ba->features & need) != need) return 0;
+    LeanTerm pred = lean_suffix(k, k->byte_array, "IsValidUTF8");
+    LeanTerm pack = lean_suffix(k, k->string, "ofByteArray");
+    const LeanDecl *valid = lean_find(k, pred), *ctor = lean_find(k, pack);
+    LeanTerm bytes = mono(k, k->byte_array), text = mono(k, k->string);
+    LeanTerm type = pi(k, bytes, pi(k, app(k, mono(k, pred), var(k, 0)), text));
+    if (!valid || valid->params != g || valid->type != pi(k, bytes, k->prop) ||
+        !ctor || ctor->kind != LD_CTOR || ctor->family != k->string || ctor->num_params ||
+        ctor->fields != 2 || ctor->params != g || ctor->type != type) return 0;
+    LeanProof eta = expansion(k, g, src, LE_STRUCT);
+    if (!eta) return 0;
+    LeanTerm head = mono(k, pack), a = projection(k, k->string, 0, src);
+    LeanTerm b = projection(k, k->string, 1, src), row = result(k, eta);
+    if (row != app(k, app(k, head, a), b) || !lean_has_type(k, g, row, text)) return 0;
+    LeanProof field = lean_whnf(k, g, a);
+    const LeanStep *read = lean_step(k, field);
+    if (!read || read->why != LE_FIELD || !(read->directions & LE_FORWARD)) return 0;
+    LeanTerm payload = read->b;
+    if (!payload || tag(k, payload) != L_BYTES || !lean_has_type(k, g, payload, bytes)) return 0;
+    LeanTerm prefix = app(k, head, payload);
+    LeanProof first_arg = lean_mk_app_eq(k, g, first(k, row), prefix, lean_refl(k, g, head), field);
+    if (!first_arg) return 0;
+    LeanProof both = lean_mk_app_eq(k, g, row, app(k, prefix, b), first_arg, lean_refl(k, g, b));
+    return both ? lean_trans(k, eta, both) : 0;
+}
+
+/* The requested closed argument can occur under several binders.
+ * Rebuild only changed paths, never a body of a declaration. Each
+ * entry records a conversion in the actual context, or zero for an
+ * unchanged node. The traversal owns the memo for one proof graph. */
+typedef struct {
+    LeanTerm target;
+    LeanProof witness;
+    TcTermMemo paths;
+} Image;
+
+static bool image_at(LeanKernel *k, Image *r, LeanTerm g, LeanTerm t, unsigned depth, LeanProof *out) {
+    *out = 0;
+    if (t == r->target) {
+        if (!r->witness) r->witness = text_constructor(k, t);
+        if (!r->witness) return false;
+        *out = g == k->nil ? r->witness : lean_mk_weaken(k, g, r->witness, true);
+        return *out != 0;
+    }
+    LeanTag op = tag(k, t);
+    if (op != L_APP && op != L_LAM) return true;
+    if (depth >= 128 || r->paths.used >= 1024 || !lean_tick(k)) return false;
+    uint64_t key = lean_key(g, t);
+    uint32_t got = tc_memo_get(&r->paths, key);
+    if (got) {
+        *out = got - 1;
+        return true;
+    }
+    LeanTerm f = first(k, t), x = op == L_APP ? second(k, t) : body_of(k, t);
+    LeanTerm h = op == L_APP ? g : extend(k, g, f);
+    LeanProof p = 0, q = 0;
+    if ((op == L_APP && !image_at(k, r, g, f, depth+1, &p)) ||
+        !image_at(k, r, h, x, depth+1, &q)) return false;
+    if (p || q) {
+        if (!p) p = lean_refl(k, g, f);
+        if (!q) q = lean_refl(k, h, x);
+        if (!p || !q) return false;
+        LeanTerm u = result(k, p), v = result(k, q);
+        *out = op == L_APP ? lean_mk_app_eq(k, g, t, app(k, u, v), p, q)
+                           : lean_mk_binder_eq(k, LE_LAM, g, t, lam(k, u, v), p, q);
+        if (!*out) return false;
+    }
+    return tc_memo_put(&r->paths, key, *out + 1);
+}
+
+/* No proof search runs inside the evaluator. After a stuck demand,
+ * connect the input to an ordinary application and ask the unmodified
+ * observation question on that application. A failed trial must not
+ * report the intermediate answer as a conflict in the original goal. */
+static LeanProof observe_image(LeanKernel *k, LeanTerm call, LeanTerm value, LeanTerm target) {
+    uint64_t allowance = k->remaining / 8;
+    if (allowance < k->attempt || !lean_is_closed(k, call)) return 0;
+    LeanAttempt trial = lean_begin_attempt(k, allowance);
+    Image r = {.target = target};
+    LeanProof p = 0;
+    bool ok = image_at(k, &r, k->nil, call, 0, &p);
+    free(r.paths.slots);
+    LeanTerm image = ok && p ? lean_converted(k, p, k->nil, call) : 0;
+    LeanProof q = image ? lean_observation(k, k->nil, image, value) : 0;
+    LeanProof out = q ? lean_trans(k, p, q) : 0;
+    lean_take_observation_request(k);
+    k->observed = 0;
+    return lean_end_attempt(k, trial) ? 0 : out;
+}
+
 /* A call opposite a numeral or a truth value can be evaluated outright. */
 static LeanProof observe(Comparison *s, LeanTerm call, LeanTerm value, const LeanDecl *head) {
     LeanKernel *k = s->k;
@@ -768,6 +854,12 @@ static LeanProof observe(Comparison *s, LeanTerm call, LeanTerm value, const Lea
         return 0;
     }
     LeanProof p = lean_observation(k, s->context, call, value);
+    if (!p && !k->status && !k->observed && k->version->has_byte_arrays) {
+        LeanTerm target = lean_take_observation_request(k);
+        if (target && s->context == k->nil && lean_default_history(k) &&
+            !k->checking_equations && !k->attempts && !k->graph.replay && !k->expanding)
+            p = observe_image(k, call, value, target);
+    }
     /* Another value settles the question as well. */
     if (!p && !k->status && k->observed && k->observed != value) s->conflict = LEAN_TUPLE(k, k->observed, value);
     return p;
@@ -786,9 +878,9 @@ static LeanProof congruent(Comparison *s) {
     if (k->status || clashing_fields(s, NULL)) return 0;
     if (!s->similar || !definition(s->a.decl)) return current_structure(s);
     /* Unfolding is another way, should an argument meet a limit. */
-    Attempt try = begin_attempt(k, brief(s->a.decl) ? k->attempt : UINT64_MAX);
+    LeanAttempt try = lean_begin_attempt(k, brief(s->a.decl) ? k->attempt : UINT64_MAX);
     LeanProof p = current_structure(s);
-    return end_attempt(k, try) ? 0 : p;
+    return lean_end_attempt(k, try) ? 0 : p;
 }
 
 /* Ask once if the two can be proofs, after every visible redex is gone. */
@@ -823,9 +915,9 @@ static LeanProof constructor_value(LeanKernel *k, LeanTerm g, const LeanEndpoint
         if (!definition(x->decl) || x->decl->arithmetic || !x->arity) return 0;
     } else if (x->op != L_PROJ && x->op != L_LET && !(x->op == L_LAM && x->arity)) return 0;
     LeanTerm call = x->term;
-    Attempt trial = begin_attempt(k, k->attempt);
+    LeanAttempt trial = lean_begin_attempt(k, k->attempt);
     LeanProof p = lean_whnf(k, g, call);
-    if (end_attempt(k, trial) || !p) return 0;
+    if (lean_end_attempt(k, trial) || !p) return 0;
     LeanTerm v = result(k, p);
     return v && v != call && lean_root_decl(k,v) == ctor ? p : 0;
 }
@@ -872,9 +964,9 @@ static Answer search(Comparison *s) {
      * since an unfolding can also discard a difficult argument. */
     if (!p && k->retain_history && !k->trace && s->similar && definition(s->a.decl) &&
         (!brief(s->a.decl) || direct) && tag(k, a) == L_APP) {
-        Attempt try = begin_attempt(k, k->attempt);
+        LeanAttempt try = lean_begin_attempt(k, k->attempt);
         p = congruent(s);
-        if (end_attempt(k, try)) p = 0;
+        if (lean_end_attempt(k, try)) p = 0;
     }
     if (!p) p = common(s,direct);
     if (!p && s->initial) p = observe(s, a, b, s->b.decl);
@@ -882,9 +974,9 @@ static Answer search(Comparison *s) {
     if (!p && s->conflict) return STOP;
     if (!p && proof_candidates(s)) {
         if (s->similar) {
-            Attempt try = begin_attempt(k, k->attempt);
+            LeanAttempt try = lean_begin_attempt(k, k->attempt);
             p = congruent(s);
-            end_attempt(k, try);
+            lean_end_attempt(k, try);
         }
         if (!p) p = lean_proof_equality(k, g, a, b);
     }

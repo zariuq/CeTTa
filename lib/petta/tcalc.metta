@@ -8,6 +8,8 @@
 (: tcalc:pack (-> Atom %Undefined%))
 (= (tcalc:pack $value) (__cetta_lib_tcalc_pack $value))
 (= (tcalc:unpack $data $limit) (__cetta_lib_tcalc_unpack $data $limit))
+(: tcalc:planned-outcomes (-> Atom %Undefined% Number %Undefined%))
+(= (tcalc:planned-outcomes $program $profile $workers) (__cetta_lib_tcalc_planned_outcomes $program $profile $workers))
 (: tcalc:token-automaton (-> Atom %Undefined%))
 (= (tcalc:token-automaton $pattern) (__cetta_lib_tcalc_token_automaton $pattern))
 (: tcalc:token-inclusion (-> Atom Atom %Undefined%))

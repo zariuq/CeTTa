@@ -1,0 +1,101 @@
+-- The unary tests of a term in the current binding store.
+-- The input is borrowed. The caller must still check which definition
+-- the goal denotes, and whether a tag alone decides the test.
+Module PrologTermTests {
+  Theory Operations() {
+    Empty Equations {
+      (Vocabulary) == (Vocabulary "cesta-operation/1"
+        (Resources (Resource bindings "store"))
+        (Charges step)
+        (Profiles iso iso_strict swi));
+      (test_var) == (Operation "cesta-operation/1"
+        (Spelling "var") (Symbol TEST_VAR) (Dispatch "special")
+        (Forms (Form (Arg "atom" "shape" "borrow")))
+        (Footprint (Reads bindings) (Writes))
+        (Context (Blocks "no") (Branches "no") (Progress "single") (Charges step))
+        (Result "fresh")
+        (Declared (Static "yes") (TypePure "no") (Speculative "yes") (Replay "refused"))
+        (Profiles iso iso_strict swi));
+      (test_nonvar) == (Operation "cesta-operation/1"
+        (Spelling "nonvar") (Symbol TEST_NONVAR) (Dispatch "special")
+        (Forms (Form (Arg "atom" "shape" "borrow")))
+        (Footprint (Reads bindings) (Writes))
+        (Context (Blocks "no") (Branches "no") (Progress "single") (Charges step))
+        (Result "fresh")
+        (Declared (Static "yes") (TypePure "no") (Speculative "yes") (Replay "refused"))
+        (Profiles iso iso_strict swi));
+      (test_atom) == (Operation "cesta-operation/1"
+        (Spelling "atom") (Symbol TEST_ATOM) (Dispatch "special")
+        (Forms (Form (Arg "atom" "shape" "borrow")))
+        (Footprint (Reads bindings) (Writes))
+        (Context (Blocks "no") (Branches "no") (Progress "single") (Charges step))
+        (Result "fresh")
+        (Declared (Static "yes") (TypePure "no") (Speculative "yes") (Replay "refused"))
+        (Profiles iso iso_strict swi));
+      (test_atomic) == (Operation "cesta-operation/1"
+        (Spelling "atomic") (Symbol TEST_ATOMIC) (Dispatch "special")
+        (Forms (Form (Arg "atom" "shape" "borrow")))
+        (Footprint (Reads bindings) (Writes))
+        (Context (Blocks "no") (Branches "no") (Progress "single") (Charges step))
+        (Result "fresh")
+        (Declared (Static "yes") (TypePure "no") (Speculative "yes") (Replay "refused"))
+        (Profiles iso iso_strict swi));
+      (test_compound) == (Operation "cesta-operation/1"
+        (Spelling "compound") (Symbol TEST_COMPOUND) (Dispatch "special")
+        (Forms (Form (Arg "atom" "shape" "borrow")))
+        (Footprint (Reads bindings) (Writes))
+        (Context (Blocks "no") (Branches "no") (Progress "single") (Charges step))
+        (Result "fresh")
+        (Declared (Static "yes") (TypePure "no") (Speculative "yes") (Replay "refused"))
+        (Profiles iso iso_strict swi));
+      (test_number) == (Operation "cesta-operation/1"
+        (Spelling "number") (Symbol TEST_NUMBER) (Dispatch "special")
+        (Forms (Form (Arg "atom" "shape" "borrow")))
+        (Footprint (Reads bindings) (Writes))
+        (Context (Blocks "no") (Branches "no") (Progress "single") (Charges step))
+        (Result "fresh")
+        (Declared (Static "yes") (TypePure "no") (Speculative "yes") (Replay "refused"))
+        (Profiles iso iso_strict swi));
+      (test_integer) == (Operation "cesta-operation/1"
+        (Spelling "integer") (Symbol TEST_INTEGER) (Dispatch "special")
+        (Forms (Form (Arg "atom" "shape" "borrow")))
+        (Footprint (Reads bindings) (Writes))
+        (Context (Blocks "no") (Branches "no") (Progress "single") (Charges step))
+        (Result "fresh")
+        (Declared (Static "yes") (TypePure "no") (Speculative "yes") (Replay "refused"))
+        (Profiles iso iso_strict swi));
+      (test_float) == (Operation "cesta-operation/1"
+        (Spelling "float") (Symbol TEST_FLOAT) (Dispatch "special")
+        (Forms (Form (Arg "atom" "shape" "borrow")))
+        (Footprint (Reads bindings) (Writes))
+        (Context (Blocks "no") (Branches "no") (Progress "single") (Charges step))
+        (Result "fresh")
+        (Declared (Static "yes") (TypePure "no") (Speculative "yes") (Replay "refused"))
+        (Profiles iso iso_strict swi));
+      (test_acyclic_term) == (Operation "cesta-operation/1"
+        (Spelling "acyclic_term") (Symbol TEST_ACYCLIC_TERM) (Dispatch "special")
+        (Forms (Form (Arg "atom" "structure" "borrow")))
+        (Footprint (Reads bindings) (Writes))
+        (Context (Blocks "no") (Branches "no") (Progress "steps") (Charges step))
+        (Result "fresh")
+        (Declared (Static "yes") (TypePure "no") (Speculative "no") (Replay "refused"))
+        (Profiles iso iso_strict swi));
+      (test_ground) == (Operation "cesta-operation/1"
+        (Spelling "ground") (Symbol TEST_GROUND) (Dispatch "special")
+        (Forms (Form (Arg "atom" "structure" "borrow")))
+        (Footprint (Reads bindings) (Writes))
+        (Context (Blocks "no") (Branches "no") (Progress "steps") (Charges step))
+        (Result "fresh")
+        (Declared (Static "yes") (TypePure "no") (Speculative "no") (Replay "refused"))
+        (Profiles iso iso_strict swi));
+      (test_callable) == (Operation "cesta-operation/1"
+        (Spelling "callable") (Symbol TEST_CALLABLE) (Dispatch "special")
+        (Forms (Form (Arg "atom" "shape" "borrow")))
+        (Footprint (Reads bindings) (Writes))
+        (Context (Blocks "no") (Branches "no") (Progress "single") (Charges step))
+        (Result "fresh")
+        (Declared (Static "yes") (TypePure "no") (Speculative "yes") (Replay "refused"))
+        (Profiles iso iso_strict swi));
+    }
+  }
+}

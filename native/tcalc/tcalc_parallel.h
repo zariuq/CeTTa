@@ -51,4 +51,19 @@ int tcalc_session_run_batch(const char *program, size_t program_len, const char 
                             const TcalcBatchOptions *opts, FILE *out, FILE *err,
                             CettaMamPrefixReport *out_report, CettaMamPrefixStats *out_stats);
 
+/* An ordered list of queries in a parsed file. The coordinator owns
+ * the first session. Each replica reads the same source with the same
+ * syntax and profile. The parsed table is used for classification
+ * on the coordinator only. */
+typedef struct {
+    const char *text;
+    size_t length;
+    const char *syntax, *profile;
+    const struct TcJudgments *parsed;
+} TcalcQueryFile;
+
+TcalcSession *tcalc_open_query_replica(const TcalcQueryFile *, FILE *sink, int *status);
+CettaMamPrefixReport tcalc_run_query_batch(const TcalcQueryFile *, TcalcSession *coordinator,
+                                           TcalcBatchOptions, FILE *out, FILE *err);
+
 #endif /* CETTA_TCALC_PARALLEL_H */

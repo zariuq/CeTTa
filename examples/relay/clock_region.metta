@@ -93,3 +93,19 @@
 !(App &turn 1)
 !(App &turn 2)
 !(method:stats &turn)
+
+; Read the two transitions from the method whose plan checks against
+; next. The generated module is a finite observation of this clock.
+(= (clock-module $move)
+   (let $one (transition (quote (fn c Clock (Ref next c))))
+     (case (method:plan $move)
+       ((not-method (quote (clock-module $move)))
+        ($plan
+         (case (method:check $one $plan)
+           ((matches
+              (let* (($labels ("tick" "tock"))
+                     ($a (index-atom $labels (App $move 0)))
+                     ($b (index-atom $labels (App $move 1))))
+                 (format-args "Module Pulse {\n  Theory Pulse() {\n    Types { Clock; }\n    Terms { \"tick\" . |- : Clock; \"tock\" . |- : Clock; }\n    Rewrites {\n      FromTick : \"tick\" ~> \"{}\";\n      FromTock : \"tock\" ~> \"{}\";\n    }\n  }\n  theory Pulse()\n}" ($a $b))))
+            (different (Invalid transition))
+            ($other (quote (clock-module $move))))))))))

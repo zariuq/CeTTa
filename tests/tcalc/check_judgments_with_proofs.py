@@ -17,6 +17,7 @@ import re
 
 from check_contextual_gslt import run
 from guest_derivations import display, forms
+from direct_observations import Probe
 
 CALLS = {"searched": "gslt:compile-with-proofs", "recorded": "gslt:compile-with-recorded-equality"}
 
@@ -77,6 +78,9 @@ def compile_pages(binary, library, work, dialect, jobs):
     for line in run(binary, "--lang", dialect, driver).splitlines():
         compiled = re.search(r'\(compiled "([^"]*)" (\d+)\)', line)
         refused = re.search(r'\(answer "([^"]*)" \(gslt:invalid "([^"]*)"', line)
+        if compiled or refused:
+            key = (compiled or refused)[1]
+            assert key not in answers, (key, "the reader produced more than one proof checker")
         if compiled:
             answers[compiled[1]] = int(compiled[2])
         elif refused:
@@ -372,6 +376,24 @@ def conversions(binary, work):
                    [compare(eta, "e"), compare(eta.replace(" e x", " x x"), "e")]) == [("yes",), None]
 
 
+def check_absence(binary, library, work, dialect):
+    """The receiver must repeat the absence test for the submitted input."""
+    dispatch = Path(__file__).resolve().parents[1] / "gslt/Dispatch.module"
+    answers = compile_pages(binary, library, work, dialect, [
+        (name, dispatch, name, "searched") for name in ("Signals", "Gate")])
+    assert answers.keys() == {"Signals", "Gate"} and all(isinstance(n, int) for n in answers.values())
+    for name in answers:
+        image = (work / f"{name}-{dialect}.tcalc").read_text()
+        probe = Probe(binary, work / f"{name}-{dialect}", 10000, 20, None, "Wait")
+        wait = '(goal (delayed ("proof:Wait" ("Timer")) ("Timer")) (@ (answer yes)))'
+        proof = probe.witness("delayed", image, wait)
+        assert proof.used["Wait"] == 1
+        urgent = wait.replace('"Timer"', '"Visitor"')
+        probe.require("urgent", image, urgent, False)
+        probe.invalid("changed-input", image, urgent, proof.steps)
+        probe.require("changed-argument", image, wait.replace('"Timer"', '"Visitor"', 1), False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -387,6 +409,7 @@ def main():
     page = here / "judgments_with_proofs.module"
 
     def compiled(dialect):
+        check_absence(binary, library, work, dialect)
         chosen = [job for job in COMPILED if dialect == "petta" or job[:2] in HE]
         jobs = [(f"{theory}-{call}", page, theory, call) for theory, call, _ in chosen]
         answers = compile_pages(binary, library, work, dialect, jobs)

@@ -14,6 +14,7 @@
 #endif
 
 #include "tcalc_parallel.h"
+#include "tcalc_syntax.h"
 #include "tcalc_memory.h"
 #include "refused_requests.h"
 
@@ -441,7 +442,64 @@ static void run_tcalc_batch_fault_sweep(uint32_t threads) {
            threads, total, tested, ok_cnt, oom_cnt);
 }
 
+/* Observe the file entry points at the boundary between the command
+ * stream and the worker sessions. A query may print several lines on
+ * refusal. Both channels belong to that occurrence. */
+static _Atomic size_t opened_queries, calls[4];
+static bool count_queries;
+
+TcJudgmentSession *__real_tc_judgments_open_queries(TcJudgments *, TcProgram *, const TcInterpretation *,
+                                                    FILE *, FILE *, int *);
+TcJudgmentSession *__wrap_tc_judgments_open_queries(TcJudgments *program, TcProgram *store,
+                                                    const TcInterpretation *how, FILE *out, FILE *err,
+                                                    int *status) {
+    if (count_queries) atomic_fetch_add(&opened_queries, 1u);
+    return __real_tc_judgments_open_queries(program, store, how, out, err, status);
+}
+
+int __real_tc_judgment_session_run_query(TcJudgmentSession *, size_t, FILE *, FILE *);
+int __wrap_tc_judgment_session_run_query(TcJudgmentSession *session, size_t index, FILE *out, FILE *err) {
+    if (count_queries) {
+        assert(index < 4u);
+        atomic_fetch_add(&calls[index], 1u);
+        if (index >= 1u) {
+            fprintf(out, "result %zu\n", index);
+            fprintf(err, "first line %zu\nsecond line %zu\n", index, index);
+            return 2;
+        }
+    }
+    return __real_tc_judgment_session_run_query(session, index, out, err);
+}
+
+static void file_once(void) {
+    const char *text =
+        "(step one)\n(mode missing (in $x))\n"
+        "(query missing 0)\n(query missing 1)\n(query missing 2)\n(query missing 3)\n";
+    count_queries = true;
+    for (unsigned workers = 2; workers <= 8; workers *= 2) {
+        atomic_store(&opened_queries, 0u);
+        for (size_t j = 0; j < 4u; ++j) atomic_store(&calls[j], 0u);
+        char *out = NULL, *err = NULL;
+        size_t used = 0, size = 0;
+        FILE *fo = tc_text_open(&out, &used);
+        FILE *fe = tc_text_open(&err, &size);
+        assert(fo && fe);
+        int rc = tcalc_run_text_threads(text, strlen(text), NULL, NULL, workers, NULL, fo, fe);
+        assert(tc_text_close(fo) && tc_text_close(fe));
+        assert(rc == 2 && atomic_load(&opened_queries) == (workers < 4 ? workers : 4));
+        assert(atomic_load(&calls[0]) == 1 && atomic_load(&calls[1]) == 1);
+        assert(atomic_load(&calls[2]) <= 1 && atomic_load(&calls[3]) <= 1);
+        assert(!strcmp(out, "(queried missing refused)\nresult 1\n"));
+        assert(!strcmp(err, "first line 1\nsecond line 1\n"));
+        free(out);
+        free(err);
+    }
+    count_queries = false;
+    puts("PASS: file queries share the coordinator and retain the first full refusal exactly once");
+}
+
 int main(void) {
+    file_once();
     run_pool_faults();
     run_generic_fault_sweep(1u, CETTA_MAM_COMMIT_PREFIX, true);
     run_generic_fault_sweep(4u, CETTA_MAM_COMMIT_PREFIX, true);

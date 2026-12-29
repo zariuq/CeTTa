@@ -3,6 +3,7 @@
  * separated sibling branches and values captured in earlier scopes. */
 #include "native/mam/cetta_mam_place_env.h"
 #include "native/mam/cetta_mam_place_head.h"
+#include "native/mam/cetta_mam_read_memo.h"
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
@@ -42,6 +43,37 @@ static void check_chain(CettaMamPlaceEnv *env, uint32_t row) {
         CettaMamPlaceResult result = cetta_mam_place_lookup(env, id, key, &got);
         assert(result == (at ? CETTA_MAM_PLACE_BOUND : CETTA_MAM_PLACE_UNBOUND));
         if (at) assert(cetta_mam_place_same(got, values[at]));
+    }
+}
+
+static void check_name_stack(void) {
+    enum { CAPACITY = 8 };
+    CettaMamPlaceName names[CAPACITY] = {0};
+    uint64_t key[CAPACITY] = {0};
+    /* A ninth key must share a bucket with an earlier one. */
+    uint64_t a = 0, b = 0;
+    for (uint64_t i = 1; i <= CAPACITY && !b; ++i)
+        for (uint64_t j = 0; j < i; ++j)
+            if (cetta_mam_place_bucket(i, CAPACITY) == cetta_mam_place_bucket(j, CAPACITY)) {
+                a = j;
+                b = i;
+                break;
+            }
+    assert(a != b);
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (uint32_t row = 1; row <= CAPACITY; ++row) {
+            key[row - 1] = (row + pass) & 1 ? a : b;
+            cetta_mam_place_name_push(names, CAPACITY, row, key[row - 1]);
+            assert(cetta_mam_place_name_head(names, CAPACITY, b) == row);
+        }
+        for (uint32_t row = CAPACITY; row; --row) {
+            uint32_t candidate = cetta_mam_place_name_head(names, CAPACITY, a);
+            assert(candidate == row && names[candidate - 1].previous == row - 1);
+            while (candidate && key[candidate - 1] != a) candidate = names[candidate - 1].previous;
+            assert(candidate == (key[row - 1] == a ? row : row - 1));
+            cetta_mam_place_name_pop(names, CAPACITY, row, key[row - 1]);
+        }
+        assert(!cetta_mam_place_name_head(names, CAPACITY, a));
     }
 }
 
@@ -171,11 +203,114 @@ static void check_forward(void) {
     assert(h.count == 3 && h.term.syntax == 7 && h.term.context == 11);
 }
 
+typedef struct {
+    CettaMamApplication views[18];
+    unsigned recorded;
+    unsigned mask;
+} Calls;
+
+static bool read_app(void *view, uint64_t id, CettaMamApplication *app) {
+    if (id < 2) return false;
+    assert(id < 18);
+    *app = ((Calls *)view)->views[id];
+    return true;
+}
+
+static bool same_key(uint64_t a, uint64_t b) {
+    return (a >> 1) == (b >> 1);
+}
+
+static void record_edge(void *view, unsigned i, uint64_t a, uint64_t b, bool different) {
+    Calls *calls = view;
+    assert(i == calls->recorded && a == 9 - i && b == 17 - i);
+    ++calls->recorded;
+    if (different) calls->mask |= 1u << (7 - i);
+}
+
+static void check_calls(void) {
+    /* Equal printed keys can occupy distinct positions. Compare all
+     * sets of changed arguments and all bounds on the backward walk. */
+    for (unsigned changed = 0; changed < 256; ++changed) {
+        Calls calls = {0};
+        for (unsigned j = 0; j < 8; ++j) {
+            uint64_t key = (UINT64_C(1) << 40) + 2 * (j % 3);
+            calls.views[2+j] = (CettaMamApplication){j ? 1+j : 0, key};
+            calls.views[10+j] = (CettaMamApplication){j ? 9+j : 0,
+                                                       key + (changed & (1u << j) ? 2 : 1)};
+        }
+        for (unsigned bound = 0; bound <= 9; ++bound) {
+            calls.recorded = calls.mask = 0;
+            unsigned n = bound > 8 ? 8 : bound;
+            CettaMamCallSpan span = cetta_mam_align_calls(&calls, 9, 17, bound, read_app, same_key,
+                                                          &calls, record_edge);
+            assert(span.count == n && calls.recorded == n);
+            assert(span.left == (n == 8 ? 0 : 9-n) && span.right == (n == 8 ? 0 : 17-n));
+            unsigned suffix = 0, count = 0;
+            for (unsigned j = 0; j < n; ++j)
+                if (changed & (1u << (7-j))) { ++count; suffix = j+1; }
+            assert(span.different == count && span.suffix == suffix);
+            assert(calls.mask == (changed & (255u << (8-n))));
+        }
+        calls.views[14].function = 5;
+        CettaMamCallSpan span = cetta_mam_align_calls(&calls, 9, 17, 8, read_app, NULL, NULL, NULL);
+        assert(span.count == 4 && span.different == 4 && span.left == 5 && span.right == 5);
+        span = cetta_mam_align_calls(&calls, 9, 1, 8, read_app, same_key, NULL, NULL);
+        assert(!span.count && span.left == 9 && span.right == 1);
+    }
+}
+
+static bool same_number(const void *a, const void *b) {
+    return *(const unsigned *)a == *(const unsigned *)b;
+}
+
+static void check_reads(void) {
+    unsigned scope, sibling, keys[] = {7, 3, 5, 4, 2, 8}, copy = 7, answer = 33;
+    CettaMamReadFrame frame = {.scope = &scope};
+    CettaMamReadClock start = {0}, changed = start;
+    cetta_mam_observe(&changed);
+    cetta_mam_probe_save(&frame, &scope, start, changed, 1, keys, &answer, 100);
+    cetta_mam_probe_save(&frame, &sibling, start, start, 1, keys, &answer, 100);
+    assert(!frame.serial);
+    cetta_mam_probe_save(&frame, &scope, start, start, 1, keys, &answer, 7);
+    const CettaMamProbe *hit = cetta_mam_probe_find(&frame, &scope, 1, &copy, same_number);
+    assert(hit && hit->debit == 7 && hit->result == &answer);
+    assert(!cetta_mam_probe_find(&frame, &sibling, 1, &copy, same_number));
+    assert(!cetta_mam_probe_find(&frame, &scope, 1, keys + 1, same_number));
+    uint64_t first = frame.serial;
+    cetta_mam_probe_save(&frame, &scope, start, start, 1, keys + 1, NULL, 3);
+    hit = cetta_mam_probe_find(&frame, &scope, 1, keys + 1, same_number);
+    assert(hit && !hit->result && hit->debit == 3);
+    uint64_t second = frame.serial;
+    cetta_mam_probe_save(&frame, &scope, start, start, 2, keys + 2, &answer, 5);
+    cetta_mam_probe_rewind(&frame, second);
+    assert(!cetta_mam_probe_find(&frame, &scope, 2, keys + 2, same_number));
+    assert(cetta_mam_probe_find(&frame, &scope, 1, keys + 1, same_number));
+
+    /* A collision can evict an older read. A rewind cannot revive it
+     * with the temporary answer that occupied its slot. */
+    for (unsigned i = 2; i < 6; ++i)
+        cetta_mam_probe_save(&frame, &scope, start, start, 1, keys + i, &answer, keys[i]);
+    for (unsigned i = 0; i < 6; ++i) {
+        hit = cetta_mam_probe_find(&frame, &scope, 1, keys + i, same_number);
+        assert((hit != NULL) == (keys[i] >= 4));
+        if (hit) assert(hit->debit == keys[i]);
+    }
+    cetta_mam_probe_rewind(&frame, first);
+    assert(cetta_mam_probe_find(&frame, &scope, 1, &copy, same_number));
+    for (unsigned i = 1; i < 6; ++i)
+        assert(!cetta_mam_probe_find(&frame, &scope, 1, keys + i, same_number));
+    cetta_mam_probe_rewind(&frame, 0);
+    assert(!cetta_mam_probe_find(&frame, &scope, 1, &copy, same_number));
+}
+
 int main(void) {
+    check_name_stack();
     exercise(false);
     exercise(true);
     check_demands();
     check_forward();
-    puts("PASS: named and positional scopes, strict demands and application order");
+    check_calls();
+    check_reads();
+    puts("PASS: named and positional scopes, strict demands, aligned calls and scoped reads");
     return 0;
 }

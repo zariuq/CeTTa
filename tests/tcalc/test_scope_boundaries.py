@@ -67,6 +67,7 @@ def repaired(text, cases):
 
 def external_row(binary, folder, name, page):
     """A free name at the row and a lexical name in the premise can share the spelling w."""
+    folder.mkdir(exist_ok=True)
     probe = Probe(binary, folder / name, 10000, 8, None, name)
     free = '((Free "Name") "outside")'
     row = f'(row "related" (sorts "Term") (e. (tuple ("Var" {free}))))'
@@ -109,14 +110,20 @@ def run(binary, work, language):
     # undeclared external row is independently typed in its own scope.
     original = PAGES / "ScopeNames.module"
     for name in ("StepBoth", "CallOutside"):
-        dest = work / f"ScopeNames.{name}.tcalc"
+        # Check both the authored separation of the two names and the
+        # row-local interpretation when both use the same spelling.
+        shared = work / f"{name}.shared.module"
+        same_name = repaired(original.read_text(), {name: (OUTSIDE, ", w:Name |", " |")})
+        shared.write_text(repaired(same_name, {name: (OUTSIDE, "inner", "w")}))
         declared = work / f"{name}.module"
-        declared.write_text(repaired(original.read_text(),
+        declared.write_text(repaired(shared.read_text(),
                                      {name: (OUTSIDE, 'Rewrites {', 'Judgments { related(Term); } Rewrites {')}))
-        jobs.append(("ScopeNames", name, OUTSIDE, dest))
-        for source in (declared, original):
-            filename = dest if source == original else dest.with_suffix(".bad")
-            commands.append(f'!(println! (probe {json.dumps(str(source))} "{name}" {json.dumps(str(filename))}))')
+        for scope, positive in (("shared", shared), ("distinct", original)):
+            dest = work / f"ScopeNames.{name}.{scope}.tcalc"
+            jobs.append(("ScopeNames", name, OUTSIDE, dest))
+            for source in (declared, positive):
+                filename = dest if source == positive else dest.with_suffix(".bad")
+                commands.append(f'!(println! (probe {json.dumps(str(source))} "{name}" {json.dumps(str(filename))}))')
     output = invoke(binary, "--lang", language, "--profile", "extended", "--no-results",
                     "-e", "\n".join(commands)).splitlines()
     assert len(output) == len(jobs) * 2, output[:10]
@@ -132,7 +139,7 @@ def run(binary, work, language):
         result = invoke(binary, "--lang", "tcalc", "--profile", "budget=100", dest)
         assert "(finished true)" in result, result[:180]
         if page == "ScopeNames" and name in ("StepBoth", "CallOutside"):
-            external_row(binary, work, name, dest.read_text())
+            external_row(binary, work / dest.stem, name, dest.read_text())
     if failures:
         raise AssertionError(failures)
     print(language, len(jobs), "scope diagnostics paired with loadable repaired declarations")

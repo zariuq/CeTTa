@@ -42,7 +42,7 @@ static size_t member(const Family *family, size_t group, size_t voter) {
 static bool family_read(Family *family, Oslf *o, size_t faults) {
     Theory *theory = &o->guest;
     if (theory->nsorts != 2 || !theory->nrules || theory->nequations ||
-        same(theory->rules[0].from, theory->rules[0].to))
+        theory->rules[0].nforms || same(theory->rules[0].from, theory->rules[0].to))
         return ce_error(&o->error, 0, "expected two finite sorts and membership steps from one to the other");
     family->language = o;
     family->faults = faults;
@@ -260,8 +260,12 @@ int cetta_oslf_quorum(const char *file, size_t faults, bool to_relay,
     if (!file || !out || !err || (proof && !to_relay) || (!proof && bytes) || bytes > PTRDIFF_MAX) return 2;
     Family family = {0};
     Oslf language = {0};
+    CettaGslt *presentation = oslf_read_language(file,(CettaGsltReading){0},err);
+    if (!presentation) return 2;
+    language.guest = presentation->theory;
+    language.grammar = presentation->grammar;
     int status = 0;
-    if (!oslf_load(&language, file) || !family_read(&family, &language, faults)) {
+    if (!family_read(&family, &language, faults)) {
         fprintf(err, "oslf: %s\n", language.error.message);
         status = 2;
     } else {
@@ -272,7 +276,7 @@ int cetta_oslf_quorum(const char *file, size_t faults, bool to_relay,
             status = 2;
         }
     }
-    ce_grammar_free(&language.grammar);
     ce_arena_free(&language.arena);
+    cetta_gslt_close(presentation);
     return evidence_status(out, status);
 }

@@ -32,15 +32,46 @@ law(reset(shift(z), y, _), x, raises(existence_error(reset, z))).
 law(shift(_), x, raises(existence_error(reset, _))).
 
 % Conditions, negation, cuts. The end of a condition takes away what it has left behind.
-decided(X) :- ( shift(q(Y)), Y > 1 -> X = yes(Y) ; X = no(Y) ).
+decided(X) :- decided(_, X).
+decided(Y, X) :- ( shift(q(Y)), Y > 1 -> X = yes(Y) ; X = no(Y) ).
 soft(X) :- ( member(X, [1, 2]), shift(q(_)) *-> true ; X = none ).
 denied(X) :- \+ ( shift(q(Y)), Y > 1 ), X = done.
 resumed(G, Ball) :- reset(G, Ball, C), ( C == 0 -> true ; call(C) ).
 law(resumed(decided(X), q(5)), X, [yes(5)]).
 law(resumed(decided(X), q(0)), X, [no(_)]).
+law(resumed(decided(Y,X), q(0)), Y-X, [T-no(T)]).
 law(resumed(soft(X), q(_)), X, [1, 2]).
 law(resumed(denied(X), q(4)), X, []).
 law(resumed(denied(X), q(0)), X, [done]).
+
+% A resumed condition can retire a saved branch. Its storage may
+% still be needed, but the last answer already runs the cleanup.
+branch(hard,X) :- (shift(q) -> X=a ; X=b).
+branch(soft,X) :- (shift(q) *-> X=a ; X=b).
+branch(two,X) :- (shift(q) -> (X=a;X=b) ; X=c).
+branch(missed,X) :- (shift(q),fail -> X=a ; X=b).
+branch(later,X) :- (shift(q),shift(r) -> X=a ; X=b).
+branch(kept,X) :- (shift(q),(X=a;X=b) *-> true ; X=c).
+branch(earlier,X) :- ((X=a;X=b),shift(q) *-> true ; X=c).
+branch(earlier_hard,X) :- ((X=a;X=b),shift(q) -> true ; X=c).
+branch(explicit,X) :- (shift(q) -> X=a ; X=b), (true;fail).
+branch(moved,X) :- (shift(q) -> X=a ; X=b), garbage_collect.
+answer_all(G) :- reset(G,_,C), ( C == 0 -> true ; answer_all(C) ).
+after_shift(How,X,Choice) :-
+    prolog_current_choice(Before), answer_all(branch(How,X)), prolog_current_choice(After),
+    ( Before == After -> Choice=same ; Choice=other ).
+observed(How,X,Choice,State) :-
+    call_cleanup(after_shift(How,X,Choice), Exit=done),
+    ( var(Exit) -> State=open ; State=closed ).
+law(observed(hard,X,C,D),X-C-D,[a-same-closed]).
+law(observed(soft,X,C,D),X-C-D,[a-same-closed]).
+law(observed(two,X,C,D),X-C-D,[a-other-open,b-same-closed]).
+law(observed(missed,X,C,D),X-C-D,[b-same-closed]).
+law(observed(later,X,C,D),X-C-D,[a-same-closed]).
+law(observed(kept,X,C,D),X-C-D,[a-other-open,b-same-closed]).
+law(observed(explicit,X,C,D),X-C-D,[a-other-open]).
+law(observed(moved,X,C,D),X-C-D,[a-same-closed]).
+
 cut_after(X) :- member(X, [1, 2]), shift(one), !.
 cut_after(3).
 cut_inside(1) :- ( shift(one), ! ; true ).
@@ -135,6 +166,8 @@ law(( between(1, 200, I), length(Room, I), member(G, [w1, w2, w4]), nb_setval(su
 % call: the end of a collection, a cleanup, a handler of errors, a condition that is not decided yet.
 % SWI-Prolog, whose continuations are frames, breaks these constructs and is not asked.
 has_goals :- reset(s(_), ask(_), C), C = call_continuation([_ > 0]).
+law(observed(earlier,X,C,D),X-C-D,[a-other-open,b-same-closed]) :- has_goals.
+law(observed(earlier_hard,X,C,D),X-C-D,[a-same-closed]) :- has_goals.
 law(( reset(decided(X), q(Y), C), C \== 0, member(Y, [0, 5, 6]), call(C) ), X, [yes(5)]).
 law(( reset(decided(X), q(Y), C), C \== 0, findall(X, ( member(Y, [0, 5, 6]), call(C) ), L), length(L, N) ), N-L, [1-[yes(5)]]) :- has_goals.
 law(( reset(decided(X), q(5), C), C \== 0, ( \+ call(C) -> R = then(X) ; R = else ) ), R, [else]) :- has_goals.
@@ -146,7 +179,7 @@ law(( reset(( member(I, [1, 2, 3]), decided(X) ), q(5), C), C \== 0, call(C) ), 
 caught(X) :- catch(( shift(a), throw(x) ), x, X = caught).
 caught_later(X) :- catch(( shift(a), X = fine ), x, X = caught), shift(b).
 law(resumed(caught(X), a), X, [caught]).
-law(( reset(caught_later(X), a, C), catch(reset(C, b, D), _, fail), catch(( call(D), throw(x) ), x, true) ), x, [x]).
+law(( reset(caught_later(_), a, C), catch(reset(C, b, D), _, fail), catch(( call(D), throw(x) ), x, true) ), x, [x]).
 law(( reset(caught_later(X), a, C), reset(C, b, D), call(D) ), X, [fine]).
 law(( reset(( shift(a), throw(ball) ), a, C), catch(call(C), Ball, true) ), Ball, [ball]).
 

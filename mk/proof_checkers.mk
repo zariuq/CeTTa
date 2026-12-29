@@ -140,6 +140,33 @@ test-$(1)-read-by-transform: $(PROOF_CHECKER_DIR)/$(1).tcalc $(PROOF_CHECKER_DIR
 endef
 $(foreach name,$(filter-out lean hol_light,$(PROOF_CHECKER_GRAMMARS)),$(eval $(call read_by_transform_test,$(name))))
 
+# These controls require both the native checker and the derived one.
+# Check the verdict, refusal site and assumptions through both readers.
+.PHONY: test-lean-kernel-controls
+test-all: test-lean-kernel-controls
+test-lean-kernel-controls: $(PROOF_CHECKER_DIR)/lean.tcalc $(PROOF_CHECKER_DIR)/lean.reader $(BIN)
+	@set -eu; cd tests/lean/kernel_controls; \
+	out=$$("$(abspath $(BIN))" --no-results --lang petta kernel_controls.metta \
+		"$(abspath $(PROOF_CHECKER_DIR))/lean.tcalc" "$(abspath $(BIN))") || \
+		{ printf '%s\n' "$$out" | tail -n 8; exit 1; }; \
+	test "$$(printf '%s\n' "$$out" | grep -c '^is ')" = 12 || \
+		{ printf '%s\n' "$$out" | tail -n 8; exit 1; }; \
+	echo 'PASS: 24 Lean kernel controls on native and both computed readers'
+
+# Additional comparison with the independently built arenaMM0 executable.
+# The stock mm0-c verifier must be on PATH.
+.PHONY: test-lean-kernel-controls-mm0
+test-lean-kernel-controls-mm0: $(BIN)
+	@set -eu; cd tests/lean/kernel_controls; \
+	work=$$(mktemp -d); trap 'rm -rf -- "$$work"' EXIT; \
+	out=$$("$(abspath $(BIN))" --no-results --lang petta check_mm0.metta \
+		"$(abspath $(METTAPEDIA_LEAN_CHECKOUT))/.lake/build/bin/arenaMM0" \
+		"$(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../../metta/mm0/lean/natops_base.mmb)" "$$work") || \
+		{ printf '%s\n' "$$out" | tail -n 8; exit 1; }; \
+	test "$$(printf '%s\n' "$$out" | grep -c '^is ')" = 1 || \
+		{ printf '%s\n' "$$out" | tail -n 8; exit 1; }; \
+	echo 'PASS: MM0 verdicts match all 24 recorded controls, including explicit declines'
+
 # The same single-bit changes in the inductive block reader and in an
 # independently replayed proof file. A native comparison is optional.
 .PHONY: test-lean-recursion-flags

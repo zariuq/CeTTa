@@ -1,7 +1,9 @@
-"""Differential checks for the SWI cleanup predicates and update lifetimes."""
+"""Differential checks for SWI cleanup, retries and update lifetimes."""
 
 import itertools
+import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
@@ -107,6 +109,64 @@ def histories():
                f"{observe},(nb_current(extra,W)->record(W);record(no_extra))")
 
 
+def populations():
+    """Vary wildcard frequency, key count and imbalance independently."""
+    rng = random.Random(396)
+    for size in (2, 3, 4, 5, 6, 7, 9, 10, 12, 16, 19, 21, 22, 32, 49, 60, 78):
+        for wild in sorted({0, 1, 2, 3, 4, size // 2, size - 1}):
+            fixed = size - wild
+            for keys in sorted({1, 2, 3, 4, 6, 8, 9, 10, 12, 13, 16, 19, 20, 21, 25, 30, 40, fixed}):
+                if 0 < keys <= fixed:
+                    yield wild, [i % keys for i in range(fixed)]
+                    yield wild, list(range(keys)) + [rng.randrange(keys) for _ in range(fixed-keys)]
+
+
+def check_retries(native, swipl, probe):
+    # Each call exhausts its wildcard rows. The remaining heads would
+    # raise an error on the repeated variable before the last field.
+    # Each predicate gets its own fresh first call in both engines.
+    cases = list(populations())
+    for tag in ("static", "dynamic", "bound"):
+        rows = ["observe(G) :- catch((G,fail;write(n)),error(occurs_check(_,_),_),write(e))."]
+        goals = []
+        for i, (wild, fields) in enumerate(cases):
+            name = f"candidate_{i}"
+            arity = 4 if tag == "bound" else 3
+            if tag != "static":
+                rows.append(f":- dynamic {name}/{arity}.")
+            head = name + ("(_," if tag == "bound" else "(")
+            rows.extend([head + "_,_,_)."] * wild)
+            for j, field in enumerate(fields):
+                functor = "f" if j == 0 else "g"
+                rows.append(head + f"X,{functor}(X),b{field}).")
+            first = "x," if tag == "bound" else ""
+            goals.append(f"observe({name}({first}X,X,a))")
+        # Keep the syntax depth independent of the number of cases.
+        batches = []
+        for i in range(0, len(goals), 80):
+            batches.append(f"batch_{i}")
+            rows.append(f"batch_{i} :- " + ",".join(goals[i:i+80]) + ".")
+        rows.append("run :- set_prolog_flag(occurs_check,error)," + ",".join(batches) + ",nl.")
+        probe.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        for mode in ("reference", "0", "auto", "eager"):
+            cmd = ([swipl, "-q", "-f", "none", "-s", probe, "-g", "run,halt"]
+                   if mode == "reference" else
+                   [native, "--lang", "prolog", "--profile", "swi", "--query", "run,halt.", probe])
+            proc = subprocess.run(cmd, text=True, capture_output=True, timeout=60,
+                                  env={**os.environ, "CETTA_PREPARED_PURE_NATIVE": mode})
+            events = proc.stdout.rstrip("\n")
+            if proc.returncode or proc.stderr or len(events) != len(cases) or set(events) != {"e", "n"}:
+                raise SystemExit(f"{tag} {mode} returned {proc.returncode} with "
+                                 f"{len(events)} observations, {proc.stderr[:300]}")
+            if mode == "reference":
+                expected = events
+            elif events != expected:
+                i = next(i for i, e in enumerate(events) if e != expected[i])
+                raise SystemExit(f"{tag} {mode} candidate_{i} {cases[i]} "
+                                 f"SWI {expected[i]} CeTTa {events[i]}")
+    print(f"PASS: {3 * len(cases)} retry and head exception cases in all three modes")
+
+
 def main():
     swipl = shutil.which("swipl")
     if not swipl:
@@ -137,6 +197,7 @@ def main():
                 if not reference == observed == collected:
                     raise SystemExit(f"cleanup {offset+i} {batch[i]}\nSWI {reference}\n"
                                      f"CeTTa {observed}\nCeTTa with collections {collected}")
+        check_retries(native, swipl, probe)
     print(f"PASS: {len(cases)} ordered SWI cleanup, transaction, soft cut and mutation histories, "
           "also with a collection at every step")
 

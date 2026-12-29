@@ -310,7 +310,7 @@
               ($clauses (LCons (GoalClause "Check" $fields $head $checks) LNil))
               ($body (gslt:direct-goals none (Resolution False direct False LNil) none $scope $clauses))
               ($program (gslt:format "(step one)\n(native-binder lam)\n{}{}{}"
-                 (gslt:scope-steps $scope LNil) (gslt:step-guard True LNil) (gslt:inference-text $body))))
+                 (gslt:scope-steps $scope LNil False) (gslt:step-guard True LNil) (gslt:inference-text $body))))
          (ImageTest $program))))
 
 (= (mapping:fresh $stem $n)

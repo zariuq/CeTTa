@@ -518,6 +518,118 @@ static Term *session_leaf(Pl *p, Term *t) {
     return p->empty_list;
 }
 
+/* Two bytes select a page and a place within it. Buy each level
+ * only after its plain integer copies have used at least that much
+ * space. Even a sparse source has bounded overhead. A published slot
+ * never changes owners, including when a predicate becomes dynamic. */
+enum { INTEGER_RADIX = 256 };
+struct PlIntegerPages {
+    Term **page[INTEGER_RADIX];
+    uint8_t uses[INTEGER_RADIX];
+};
+
+bool pl_session_integer(const Pl *p, const Term *t) {
+    if (!p->integer_pages || t->tag != INTEGER || (uint64_t)t->i > UINT16_MAX)
+        return false;
+    Term **page = p->integer_pages->page[t->i / INTEGER_RADIX];
+    return page && page[t->i % INTEGER_RADIX] == t;
+}
+
+static Term *template_integer(Pl *p, Arena *pool, Term *t) {
+    if (t->tag != INTEGER || pool != &p->db || (uint64_t)t->i > UINT16_MAX)
+        return NULL;
+    const Atom *held = pl_kept_atom(t);
+    if (held && !atom_is_plain_integer(held))
+        return NULL;
+    struct PlIntegerPages *pages = p->integer_pages;
+    if (!pages) {
+        if (p->integer_uses * sizeof(Term) < sizeof(*pages)) {
+            ++p->integer_uses;
+            return NULL;
+        }
+        pages = arena_try_alloc(pool, sizeof(*pages));
+        if (!pages)
+            return NULL;
+        p->integer_pages = memset(pages, 0, sizeof(*pages));
+    }
+    unsigned high = (unsigned)t->i / INTEGER_RADIX;
+    Term **page = pages->page[high];
+    if (!page) {
+        const size_t bytes = INTEGER_RADIX * sizeof(*page);
+        if (pages->uses[high] * sizeof(Term) < bytes) {
+            ++pages->uses[high];
+            return NULL;
+        }
+        page = arena_try_alloc(pool, bytes);
+        if (!page)
+            return NULL;
+        pages->page[high] = memset(page, 0, bytes);
+    }
+    Term **slot = &page[t->i % INTEGER_RADIX];
+    if (!*slot)
+        *slot = copy_cell(pool, t, true);
+    return *slot;
+}
+
+/* An immutable path has at most one compound child at each step.
+ * The other children are session constants. Equal paths in different
+ * facts can therefore share syntax without identifying two positions
+ * within a fact. Keep the root private for the occurrence's own atom.
+ *
+ * A cache slot is a suggestion, checked against both children and the
+ * constructor. The cache and all its non-leaves live in the same store
+ * and disappear together. No entry names a clause or a read position. */
+Term *pl_copy_fact_path(Pl *p, ClauseStore *store, Term *root) {
+    enum { DEPTH = 64, SLOTS = 1024 };
+    Term *path[DEPTH];
+    unsigned n = 0;
+    for (Term *t = root; t;) {
+        if (n == DEPTH || t->tag != FUNCTOR || t->arity != 2 || pl_assigning(t->name))
+            return NULL;
+        path[n++] = t;
+        Term *next = NULL;
+        for (unsigned i = 0; i < 2; ++i) {
+            Term *child = deref(t->args[i]);
+            if (child->arity) {
+                if (next)
+                    return NULL;
+                next = child;
+            } else if (child->tag != PL_NIL &&
+                       (child->tag != FUNCTOR || pl_assigning(child->name)))
+                return NULL;
+        }
+        t = next;
+    }
+    if (n < 4)
+        return NULL;
+    Arena *pool = &store->arena;
+    if (!store->paths)
+        store->paths = pl_alloc(pool, SLOTS * sizeof(*store->paths));
+    Term *below = NULL;
+    while (n) {
+        Term *t = path[--n], *a = deref(t->args[0]), *b = deref(t->args[1]);
+        a = a->arity ? below : session_leaf(p, a);
+        b = b->arity ? below : session_leaf(p, b);
+        if (!a || !b)
+            return NULL;
+        uint64_t key = ((uintptr_t)t->name >> 2) ^ ((uintptr_t)a >> 3) ^
+                       ((uintptr_t)b * UINT64_C(0x9e3779b97f4a7c15));
+        unsigned i = (unsigned)((key ^ (key >> 27)) * UINT64_C(0xbf58476d1ce4e5b9) >> 54);
+        Term *old = store->paths[i];
+        if (n && old && old->name == t->name && old->args[0] == a && old->args[1] == b) {
+            below = old;
+            continue;
+        }
+        below = copy_cell(pool, t, true);
+        below->args[0] = a;
+        below->args[1] = b;
+        pl_finish_template(below, true, 0);
+        if (n)
+            store->paths[i] = below;
+    }
+    return below;
+}
+
 static Term *copy_graph(Pl *p, Arena *pool, Term *root, bool templ) {
     PlMap seen = {0};
     Term *result = NULL;
@@ -536,7 +648,10 @@ static Term *copy_graph(Pl *p, Arena *pool, Term *root, bool templ) {
             *work.to = e->value;
             continue;
         }
-        Term *out = copy_cell(pool, t, templ);
+        /* Repeated edges of a shared graph pay for just one leaf. */
+        Term *out = templ ? template_integer(p, pool, t) : NULL;
+        if (!out)
+            out = copy_cell(pool, t, templ);
         if (t->tag == VARIABLE)
             out->id = templ ? slots++ : ++p->serial;
         *work.to = e->value = out;
@@ -570,7 +685,8 @@ Term *pl_copy(Pl *p, Arena *pool, Term *root, bool templ) {
     Term *tuple = copy_cell(pool, root, templ);
     for (unsigned i = 0; i < root->arity; ++i) {
         Term *t = deref(root->args[i]);
-        Term *shared = templ ? session_leaf(p, t) : NULL;
+        Term *shared = !templ ? NULL : t->tag == INTEGER ? template_integer(p, pool, t)
+                                                         : session_leaf(p, t);
         tuple->args[i] = shared ? shared : copy_cell(pool, t, templ);
     }
     return tuple;

@@ -74,16 +74,27 @@ static CettaMamPlaceOperand head_operand(LeanKernel *k, LeanHeadPlan *plan, Lean
 
 /* Open only the outer lambdas and the curried application immediately
  * below them. Nothing under another binder is inspected as a slot.
- * The actual arguments remain unknown until the plan is used. */
-static const LeanHeadPlan *head_plan(LeanKernel *k, LeanTerm body) {
+ * The actual arguments remain unknown until the plan is used. The
+ * instance is also available on a plan miss. A returned plan is
+ * borrowed until this graph requests another. */
+static const LeanHeadPlan *head_plan(LeanKernel *k, LeanTerm source, LeanTerm params,
+                                     LeanTerm levels, LeanTerm *instance) {
     LeanGraph *g = &k->graph;
-    if (!g->history || !g->history->active || g->replay || k->trace || k->checking_equations ||
-        g->history->owner != k || g->history->terms != k->terms ||
-        g->history->collection != k->terms->collections || g->history->version != k->version)
-        return NULL;
-    unsigned slot = (body ^ (body >> 8)) & (LEAN_HEAD_PLANS - 1);
-    LeanHeadPlan *p = &g->history->plans[slot];
-    if (p->body == body && p->stamp == g->stamp) return p;
+    LeanPositiveHistory *h = g->history;
+    LeanHeadPlan *p = NULL;
+    CettaMamPlace key = {source, lean_key(params, levels)};
+    if (h && h->active && !g->replay && !k->trace && !k->checking_equations &&
+        h->owner == k && h->terms == k->terms && h->collection == k->terms->collections &&
+        h->version == k->version && h->policy == k->policy && h->parameters == k->parameters &&
+        !k->terms->measure && !k->terms->failed) {
+        p = h->plans + (cetta_mam_place_hash(key) & (LEAN_HEAD_PLANS - 1));
+        if (p->body && p->stamp == g->stamp && cetta_mam_place_same(p->key, key)) {
+            *instance = p->body;
+            return p;
+        }
+    }
+    LeanTerm body = *instance = lean_instantiate(k, source, params, levels);
+    if (!p || !body || k->status) return NULL;
     LeanTerm x;
     unsigned take = lean_lambda_prefix(k, body, LEAN_DELAYED_LIMIT + 1, &x);
     if (take > LEAN_DELAYED_LIMIT) return NULL;
@@ -105,6 +116,7 @@ static const LeanHeadPlan *head_plan(LeanKernel *k, LeanTerm body) {
     }
     if (!x) return NULL;
     p->operands[0] = head_operand(k, p, x);
+    p->key = key;
     p->body = body;
     return p;
 }

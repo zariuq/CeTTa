@@ -2178,7 +2178,7 @@ struct SpacePinnedOccurrences {
  * the bit within that byte. */
 static unsigned space_marks_select_bit(uint64_t bits, CettaIndex rank) {
     /* Byte i of `running` counts the set bits of bytes 0 to i. */
-    uint64_t running = space_marks_byte_counts(bits) *
+    uint64_t running = cetta_mam_byte_counts(bits) *
         UINT64_C(0x0101010101010101);
     unsigned shift = 0u;
     while (shift < 56u && ((running >> shift) & 0xFFu) < rank)
@@ -2252,8 +2252,7 @@ static CettaIndex space_gone_before(const SpacePinnedOccurrences *view,
     for (CettaIndex i = slot >> 6; i > 0u; i -= space_mark_lowbit(i))
         before += view->gone_tree[i];
     if (slot & 63u)
-        before += space_marks_bits(
-            view->gone_bits[slot >> 6] & ((UINT64_C(1) << (slot & 63u)) - 1u));
+        before += cetta_mam_rank_below(view->gone_bits[slot >> 6], (uint32_t)(slot & 63u));
     return before;
 }
 
@@ -2547,7 +2546,7 @@ static void space_gone_note(SpacePinnedOccurrences *view, CettaIndex slot,
                 bits[gone >> 6] |= UINT64_C(1) << (gone & 63u);
         }
         for (size_t i = 1u; i <= words; i++)
-            tree[i] = space_marks_bits(bits[i - 1u]);
+            tree[i] = cetta_mam_popcount(bits[i - 1u]);
         for (size_t i = 1u; i <= words; i++) {
             size_t parent = i + (size_t)space_mark_lowbit((CettaIndex)i);
             if (parent <= words)
@@ -23802,7 +23801,10 @@ bool space_publish_native_replacements(Space *const *destinations,
             !space_read_token_matches_live_space(versions[i], dst) ||
             dst->native.universe != src->native.universe ||
             dst->kind != src->kind ||
-            !space_plan_plain_bag(dst) ||
+            /* A stack or queue carries its entire sequence in native storage.
+             * Maps and priority Spaces have additional state outside it. */
+            (!space_plan_plain_bag(dst) &&
+             (space_plan(dst)->sequence != SPACE_SEQUENCE_INSERTION || dst->strict != src->strict)) ||
             dst->match_backend.kind != SPACE_ENGINE_NATIVE || src->match_backend.kind != SPACE_ENGINE_NATIVE ||
             dst->overlay_base || src->overlay_base || dst->module_own_view || src->module_own_view ||
             dst->journal || src->journal || dst->order || src->order ||

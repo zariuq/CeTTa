@@ -1308,17 +1308,23 @@
 (= (statement:try-first $t $v $m)
    (case (collapse (statement:power-equation $t))
      (((cons true ()) (let $_closed (statement:grounded $m) (statement:say (challenge (of made $m)))))
-      ($_ (case (collapse (statement:returns-argument $v))
+      ($_ (case (collapse (statement:compare-first $t $v))
             (((cons true ()) (let $_closed (statement:grounded $m) (statement:say (compare-body (of made $m)))))
              ($_ true)))))))
-; Applying the two families to one argument can be much cheaper than comparing
-; them as open terms. The shape only schedules a question. Silence, including
-; a limit on that comparison, still requires ordinary admission.
-(= (statement:returns-argument $v)
-   (let* (((Lambda $_x $_i $_a $inner) (statement:term-at $v))
-          ((Lambda $_y $_j $_b $body) (statement:term-at $inner))
-          ((Bound 0) (statement:term-at $body)))
-     true))
+; Two uses of an argument can expose a mismatch at a small part of
+; the judgment. The reader only suggests an order. The session checks
+; whether the relation and the witness actually permit that comparison.
+(= (statement:compare-first $t $v)
+   (case (statement:term-at $v)
+     (((Lambda $_x $_i $_a $inner)
+       (let* (((Lambda $_y $_j $_b $body) (statement:term-at $inner))
+              ((Bound 0) (statement:term-at $body)))
+         true))
+      ((App $_proof $a)
+       (let* (((App $left $y) (statement:term-at $t))
+              ((App $_relation $x) (statement:term-at $left)))
+         (and (not (== $x $y)) (or (== $x $a) (== $y $a)))))
+      ($_ false))))
 (= (statement:power-equation $t)
    (let* (((App $left $z) (statement:term-at $t)) ((Number 0) (statement:term-at $z))
           ((App $_eq $power) (statement:term-at $left))

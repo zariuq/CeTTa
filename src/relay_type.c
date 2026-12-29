@@ -2,7 +2,10 @@
 #include "tmetta_internal.h"
 #include "eval.h"
 #include "big_integer.h"
+#include "abt_places.h"
 #include "native/dependent/arguments.h"
+#include "native/dependent/checked_term.h"
+#include "native/mam/cetta_mam_place_head.h"
 #include "native/mam/cetta_mam_read_memo.h"
 #include <limits.h>
 #include <stdlib.h>
@@ -32,11 +35,13 @@ typedef struct Defined {
     struct Defined *older;
 } Defined;
 
-typedef enum { READ_NORMAL, READ_ELABORATE, READ_INFER, READ_CHECK, READ_COUNT } ReadOp;
+typedef enum { READ_NORMAL, READ_ELABORATE, READ_INFER, READ_CHECK, READ_SHAPE, READ_COUNT } ReadOp;
 
 typedef struct {
     CettaMamReadMemo ops[READ_COUNT];
     CettaMamReadClock dependencies;
+    CettaMamReadClock names;  /* Even a discarded trial can allocate a name. */
+    CettaMamReadFrame *fields;
 } ReadMemo;
 
 typedef struct EquationReading {
@@ -87,11 +92,11 @@ static void require_extension(Typing *c, const char *name) {
     if (!c->needs.extension) c->needs.extension = name;
 }
 
-static bool is(Atom *x, const char *name) {
-    return x && x->kind == ATOM_SYMBOL && atom_is_symbol(x, name);
+static inline __attribute__((always_inline)) bool is(Atom *x, const char *name) {
+    return atom_is_symbol(x, name);
 }
 
-static bool form(Atom *x, const char *name, CettaExprLen arity) {
+static inline __attribute__((always_inline)) bool form(Atom *x, const char *name, CettaExprLen arity) {
     return x && x->kind == ATOM_EXPR && x->expr.len == arity + 1 &&
         is(x->expr.elems[0], name);
 }
@@ -243,12 +248,118 @@ static Atom *exposed(Typing *c, Atom *x, unsigned i, Atom *value, unsigned *read
 /* Head reduction exposes a whole elimination spine. Never enter an
  * unselected method or an unused argument. The checker has nevertheless
  * verified their formation and types. */
-typedef enum { CONVERSION_HEAD, WRITTEN_HEAD } HeadMode;
+typedef enum { WEAK_HEAD, NORMAL_HEAD } HeadMode;
 static Atom *head_at(Typing *c, Atom *x, unsigned *ready, HeadMode mode);
 
 static Atom *weak_head(Typing *c, Atom *x) {
     unsigned field;
-    return head_at(c, x, &field, CONVERSION_HEAD);
+    return head_at(c, x, &field, WEAK_HEAD);
+}
+
+/* Both inference and reduction borrow the same application spine, with
+ * the first supplied argument at the top. The head reader has already
+ * charged the outer application. */
+static bool application_spine(Typing *c, Atom *term, CettaMamPlaceHead *h,
+                              bool paid, bool *canonical) {
+    Atom *x = term, *fn, *v;
+    unsigned n = 0;
+    while (application(x, &fn, &v)) {
+        if ((!paid && !spend(c)) || n >= UINT_MAX - 1) return false;
+        paid = false;
+        if (canonical && x->expr.len != 3) *canonical = false;
+        ++n;
+        x = fn;
+    }
+    if (n > h->room) {
+        if (!cetta_expr_len_mul_fits_size(n, sizeof *h->args)) return false;
+        h->args = arena_alloc(c->arena, n * sizeof *h->args);
+        if (!h->args) return false;
+    }
+    h->room = n;
+    while (application(term, &fn, &v)) {
+        if (!cetta_mam_place_head_push(h, (CettaMamPlace){(uintptr_t)fn, 0},
+                                        (CettaMamPlace){(uintptr_t)v, 0})) return false;
+        term = fn;
+    }
+    return h->count != 0;
+}
+
+typedef struct {
+    Typing *typing;
+    HeadMode mode;
+} Reduction;
+
+/* A consecutive group of lambdas consumes contiguous argument places.
+ * Delay their substitution until the body is needed. The unconsumed
+ * arguments and the borrowed prefix always inhabit the caller's scope. */
+static CettaMamHeadAction reduce_argument(void *view, CettaMamPlaceHead *h, bool strict,
+                                          CettaMamPlace *focus, bool *moved) {
+    (void)strict;
+    (void)focus;
+    Reduction *run = view;
+    Typing *c = run->typing;
+    Atom *term = (Atom *)(uintptr_t)h->term.syntax;
+    unsigned pending = (unsigned)h->term.context;
+    if (pending && h->count && (form(term, "Lam", 1) || form(term, "Lam", 2))) {
+        const AbtSignatureEntry *entry = abt_signature_lookup(
+            c->signature, atom_symbol_current_id(arg(term, 0)), (uint32_t)term->expr.len - 1);
+        if (entry && entry->depths[term->expr.len - 2] == 1) {
+            if (!spend(c)) return CETTA_MAM_HEAD_DEFER;
+            goto consume;
+        }
+    }
+    if (pending) {
+        const CettaMamPlace *slots = h->args + h->count;
+        if (pending > 1)
+            for (unsigned i = 0; i < pending; ++i) {
+                Atom *v = (Atom *)(uintptr_t)slots[i].syntax;
+                if (!abt_alpha_eq(v, v)) return CETTA_MAM_HEAD_DEFER;
+            }
+        term = abt_instantiate_places(c->signature, c->arena, slots, pending, term);
+        if (!term) return CETTA_MAM_HEAD_DEFER;
+        h->term = (CettaMamPlace){(uintptr_t)term, 0};
+        pending = 0;
+    }
+    if (!h->count) return CETTA_MAM_HEAD_READY;
+    unsigned child;
+    term = head_at(c, term, &child, run->mode);
+    if (!term) return CETTA_MAM_HEAD_DEFER;
+    if (!form(term, "Lam", 1) && !form(term, "Lam", 2)) {
+        h->term = (CettaMamPlace){(uintptr_t)term, 0};
+        return CETTA_MAM_HEAD_READY;
+    }
+consume:
+    --h->count;
+    *moved = true;
+    Atom *body = arg(term, (unsigned)term->expr.len - 1);
+    if (run->mode == NORMAL_HEAD) {
+        Atom *v = (Atom *)(uintptr_t)h->args[h->count].syntax;
+        body = normal(c, body);
+        if (!body) return CETTA_MAM_HEAD_DEFER;
+        body = abt_subst_demand(c->signature, c->arena, 0, demand, &(Operand){c,v}, body);
+        if (!body) return CETTA_MAM_HEAD_DEFER;
+        h->term = (CettaMamPlace){(uintptr_t)body, 0};
+    } else {
+        h->term = (CettaMamPlace){(uintptr_t)body, pending + 1};
+    }
+    return CETTA_MAM_HEAD_NEXT;
+}
+
+static __attribute__((noinline)) Atom *reduce_spine(Typing *c, Atom *x, unsigned *ready, HeadMode mode) {
+    CettaMamPlace local[4];
+    CettaMamPlaceHead h = {.args = local, .room = 4};
+    bool canonical = true, moved = false;
+    if (!application_spine(c, x, &h, true, &canonical)) return NULL;
+    CettaMamPlace before = h.term;
+    Reduction run = {c, mode};
+    if (!cetta_mam_place_head_run(&run, &h, &moved, NULL, 0, h.count + 1, reduce_argument, NULL))
+        return NULL;
+    Atom *out = (Atom *)(uintptr_t)h.term.syntax;
+    if (!h.count) return out;
+    *ready = 1;
+    if (!moved && canonical && cetta_mam_place_same(before, h.term)) return x;
+    while (out && h.count) out = two(c, "App", out, (Atom *)(uintptr_t)h.args[--h.count].syntax);
+    return out;
 }
 
 static Atom *head_at(Typing *c, Atom *x, unsigned *ready, HeadMode mode) {
@@ -266,23 +377,8 @@ static Atom *head_at(Typing *c, Atom *x, unsigned *ready, HeadMode mode) {
         } else if (form(x, "Ann", 2)) {
             x = arg(x, 2);
         } else if (application(x, &f, &v)) {
-            Atom *op = head_at(c, f, &child, mode);
-            if (!op) return NULL;
-            if (!form(op, "Lam", 1) && !form(op, "Lam", 2)) {
-                *ready = 1;
-                return form(x, "App", 2) && f == op ? x : two(c, "App", op, v);
-            }
-            /* The written observer stops at the connective. Neither
-             * the binder body nor its argument may be simplified first:
-             * both can supply syntax under the resulting binder. */
-            Atom *body = arg(op, (unsigned)op->expr.len - 1);
-            if (mode == WRITTEN_HEAD) {
-                x = open_body(c, body, v);
-                continue;
-            }
-            body = normal(c, body);
-            if (!body) return NULL;
-            x = abt_subst_demand(c->signature, c->arena, 0, demand, &(Operand){c,v}, body);
+            x = reduce_spine(c, x, ready, mode);
+            if (*ready) return x;
         } else if (form(x, "Fst", 1) || form(x, "Snd", 1)) {
             Atom *pair = head_at(c, arg(x, 1), &child, mode);
             if (!pair) return NULL;
@@ -336,7 +432,7 @@ static Atom *head_at(Typing *c, Atom *x, unsigned *ready, HeadMode mode) {
  * Only the other children need a new head search. */
 static Atom *finish_normal(Typing *c, Atom *x, bool known) {
     unsigned ready;
-    if (!known) x = head_at(c, x, &ready, CONVERSION_HEAD);
+    if (!known) x = head_at(c, x, &ready, NORMAL_HEAD);
     else {
         if (!spend(c)) return NULL;
         ready = form(x, "J", 6) || form(x, "IndG", 6) ? 6 :
@@ -441,6 +537,9 @@ static Atom *fill_motive(Typing *c, const Local *ctx, unsigned n, Atom *indices,
     return bare ? one(c, "Lam", body) : two(c, "Lam", domain, body);
 }
 
+static Atom *declared_spine(Typing *, const Local *, Atom *, Atom *, Atom *, unsigned);
+static Atom *type_shape(Typing *, Atom *);
+
 #include "relay_family.inc"
 #include "relay_conversion.inc"
 
@@ -464,7 +563,7 @@ static Atom *identity_elimination(Typing *c, const Local *ctx, Atom *x, bool rea
     require_levels(c, (Requirements){.carrier = carrier, .motive = result});
     Atom *reflexive = two(c, "App", two(c, "App", motive, base), one(c, "Refl", base));
     if (reading) {
-        Atom *at = normal(c, reflexive);
+        Atom *at = type_shape(c, reflexive);
         Atom *branch = at ? fill(c, ctx, arg(x, 4), at) : NULL;
         endpoint = branch ? fill(c, ctx, endpoint, a) : NULL;
         Atom *wanted = three(c, "Id", a, base, endpoint);
@@ -489,14 +588,14 @@ typedef struct Supplied {
     const struct Supplied *later;
 } Supplied;
 
-static Atom *infer_application(Typing *, const Local *, Atom *, int64_t, const Supplied *, HeadMode);
+static Atom *infer_application(Typing *, const Local *, Atom *, int64_t, const Supplied *);
 
 static Atom *infer_applied_head(Typing *c, const Local *ctx, Atom *head,
                                 int64_t depth, const Supplied *pending) {
     if (!pending) return infer(c, ctx, head);
     Atom *f, *v;
     if (application(head, &f, &v))
-        return infer_application(c, ctx, head, depth, pending, CONVERSION_HEAD);
+        return infer_application(c, ctx, head, depth, pending);
     if (!lambda(head)) return infer(c, ctx, head);
     if (!spend(c) || depth == INT64_MAX) return NULL;
     Atom *domain;
@@ -516,40 +615,220 @@ static Atom *infer_applied_head(Typing *c, const Local *ctx, Atom *head,
         arg(head, (unsigned)head->expr.len - 1), depth + 1, rest.count ? &rest : rest.later));
 }
 
+static bool operand_fits(Typing *c, const Local *ctx, Atom *domain, Applied argm) {
+    if (!argm.inferred) return check(c, ctx, argm.term, domain);
+    if (same(c, ctx, argm.inferred, domain)) return true;
+    reject(c, "domain");
+    return false;
+}
+
 static Atom *apply_operand(Typing *c, const Local *ctx, Atom *pi, Applied argm) {
-    if (argm.inferred) {
-        if (!same(c, ctx, argm.inferred, arg(pi, 1))) return reject(c, "domain");
-    } else if (!check(c, ctx, argm.term, arg(pi, 1))) return NULL;
+    if (!operand_fits(c, ctx, arg(pi, 1), argm)) return NULL;
     return open_body(c, arg(pi, 2), argm.term);
 }
 
-static Atom *infer_application(Typing *c, const Local *ctx, Atom *term,
-                               int64_t depth, const Supplied *later, HeadMode mode) {
-    size_t count = 0;
-    Atom *head = term, *fn, *v;
-    while (application(head, &fn, &v)) {
-        if (!spend(c) || count == SIZE_MAX / sizeof(Applied)) return NULL;
-        ++count;
-        head = fn;
+/* The cost of comparing the next two operands includes reading
+ * the complete preceding function type. Charge even a reused prefix.
+ * At a cut, leave exactly the allowance of the ordinary visitor. */
+static bool charge_prefix(Typing *c, uint64_t cost) {
+    while (cost) {
+        uint64_t take = cost;
+        if (c->episode->budget_limited && take > c->episode->budget_remaining)
+            take = c->episode->budget_remaining;
+        if (take && replay(c, take)) cost -= take;
+        else {
+            /* The ordinary single visit reports the stopping reason
+             * for an exhausted, interrupted or cancelled request. */
+            if (!spend(c)) return false;
+            --cost;
+        }
     }
+    return true;
+}
+
+static bool next_domain(Typing *c, NeutralCall *call, unsigned i) {
+    if (!i) return true;
+    if (i > call->common && !charge_prefix(c, call->cost)) return false;
+    /* Expose i applications and one neutral head, then inspect the
+     * application. The type itself may need arbitrary computation. */
+    uint64_t here = (uint64_t)i + call->head_cost + 1;
+    call->cost += here;
+    return charge_prefix(c, here);
+}
+
+/* All arguments in one application segment share the caller's context.
+ * The popped suffix of the argument stack is the substitution, newest
+ * binder first. A place borrows it until a domain, computed head or
+ * final result actually needs the corresponding term. */
+typedef struct {
+    Typing *typing;
+    const Local *caller;
+    Applied *args; /* Only a computed function can supply inferred domains. */
+    Atom *right;   /* Compare with these arguments at the left-hand types. */
+    NeutralCall *neutral;
+} AppliedHead;
+
+static CettaMamHeadAction applied_step(void *view, CettaMamPlaceHead *h, bool strict,
+                                       CettaMamPlace *focus, bool *moved) {
+    (void)strict;
+    (void)focus;
+    AppliedHead *run = view;
+    Typing *c = run->typing;
+    unsigned i = h->room - h->count;
+    if (run->neutral && !next_domain(c, run->neutral, i)) return CETTA_MAM_HEAD_DEFER;
+    Atom *term = (Atom *)(uintptr_t)h->term.syntax;
+    const CettaMamPlace *slots = h->args + h->count;
+    unsigned pending = (unsigned)h->term.context;
+    if (!h->count || !form(term, "Pi", 2)) {
+        term = abt_instantiate_places(c->signature, c->arena, slots, pending, term);
+        if (!term) return CETTA_MAM_HEAD_DEFER;
+        pending = 0;
+        if (!h->count) {
+            h->term = (CettaMamPlace){(uintptr_t)term, 0};
+            return CETTA_MAM_HEAD_READY;
+        }
+    }
+    uint64_t before = c->result.steps;
+    Atom *pi = run->args || run->neutral ? weak_head(c, term) : term;
+    if (run->neutral) run->neutral->cost += c->result.steps - before;
+    if (!pi) return CETTA_MAM_HEAD_DEFER;
+    if (!form(pi, "Pi", 2)) {
+        if (!run->right && !run->neutral) reject(c, run->args ? "not-function" : "telescope");
+        return CETTA_MAM_HEAD_DEFER;
+    }
+    if (!run->neutral || i >= run->neutral->common) {
+        Atom *domain = abt_instantiate_places(c->signature, c->arena, slots, pending, arg(pi, 1));
+        if (!domain) return CETTA_MAM_HEAD_DEFER;
+        Atom *value = (Atom *)(uintptr_t)h->args[h->count-1].syntax;
+        Atom *other = run->neutral ? run->neutral->right[h->count-1] :
+            run->right ? arg(run->right, i+1) : NULL;
+        bool ok = other ? equal_at(c, run->caller, domain, value, other) :
+            operand_fits(c, run->caller, domain, run->args ? run->args[i] : (Applied){value, NULL});
+        if (!ok) return CETTA_MAM_HEAD_DEFER;
+        if (run->neutral && h->count == 1) return CETTA_MAM_HEAD_READY;
+    }
+    --h->count;
+    h->term = (CettaMamPlace){(uintptr_t)arg(pi, 2), pending + 1};
+    *moved = true;
+    return CETTA_MAM_HEAD_NEXT;
+}
+
+static Atom *apply_head(AppliedHead *run, CettaMamPlaceHead *h, Atom *type) {
+    if (!type || !h->count) return type;
+    h->term = (CettaMamPlace){(uintptr_t)type, 0};
+    bool moved = false;
+    if (!cetta_mam_place_head_run(run, h, &moved, NULL, 0, h->count + 1, applied_step, NULL))
+        return NULL;
+    return (Atom *)(uintptr_t)h->term.syntax;
+}
+
+/* A function can be blocked on a projection, elimination or unquote.
+ * Keep the whole exposed head, including its discriminant, and require
+ * the same written head on both sides. A different head still needs
+ * the ordinary comparison of its motives, methods or projections. */
+static bool compare_call(Typing *c, const Local *ctx, Atom *left, Atom *right, bool *equal) {
+    CettaMamCallSpan match = cetta_mam_align_calls(NULL, (uintptr_t)left, (uintptr_t)right,
+        UINT_MAX, read_call, same_argument, NULL, NULL);
+    if (!match.suffix || !same_argument(match.left, match.right)) return false;
+    Atom *head = (Atom *)(uintptr_t)match.left;
+    unsigned n = match.count;
+    while (form(head, "App", 2)) {
+        if (n == UINT_MAX) return false;
+        ++n;
+        head = arg(head, 1);
+    }
+    if (n == UINT_MAX || !(variable(head) || form(head, "Ref", 1) ||
+        form(head, "Fst", 1) || form(head, "Snd", 1) || form(head, "J", 6) ||
+        form(head, "IndG", 6) || form(head, "Unquote", 1))) return false;
+    CettaMamPlace local[8];
+    Atom *other[8];
+    if (!cetta_expr_len_mul_fits_size(n, sizeof *local)) return false;
+    CettaMamPlaceHead h = {.room = n, .count = n,
+        .args = n <= 8 ? local : arena_alloc(c->arena, n * sizeof *local)};
+    NeutralCall call = {.common = n - match.suffix,
+        .right = n <= 8 ? other : arena_alloc(c->arena, n * sizeof *other)};
+    if (!h.args || !call.right) return false;
+    /* Each differing prefix exposes both copies of this head. Measure
+     * one actual visit, the one needed to recover its type below. */
+    *equal = false;
+    uint64_t start = c->result.steps;
+    Atom *base = weak_head(c, head);
+    if (!base) return true;
+    call.head_cost = c->result.steps - start;
+    for (unsigned i = 0; i < n; ++i) {
+        h.args[i] = (CettaMamPlace){(uintptr_t)arg(left, 2), 0};
+        call.right[i] = arg(right, 2);
+        left = arg(left, 1);
+        right = arg(right, 1);
+        if (i && i < match.suffix &&
+            !charge_prefix(c, 1 + 2 * (n - i + call.head_cost))) return true;
+    }
+    if (!spend(c)) return true; /* The literal common prefix. */
+    start = c->result.steps;
+    Atom *type = neutral_head_type(c, ctx, base);
+    call.cost = call.head_cost + (c->result.steps - start);
+    AppliedHead run = {.typing = c, .caller = ctx, .neutral = &call};
+    *equal = apply_head(&run, &h, type) != NULL;
+    return true;
+}
+
+/* A family, a constructor and the parameter and index lists of an
+ * eliminator all supply an uncurried sequence to the same walker. */
+static Atom *declared_spine(Typing *c, const Local *ctx, Atom *type,
+                            Atom *left, Atom *right, unsigned count) {
+    if (!count || !type) return type;
+    if (count == UINT_MAX || !cetta_expr_len_mul_fits_size(count, sizeof(CettaMamPlace)))
+        return NULL;
+    CettaMamPlace local[4];
+    CettaMamPlaceHead h = {.room = count, .count = count,
+        .args = count <= 4 ? local : arena_alloc(c->arena, count * sizeof *local)};
+    if (!h.args) return NULL;
+    for (unsigned i = 0; i < count; ++i)
+        h.args[i] = (CettaMamPlace){(uintptr_t)arg(left, count-i), 0};
+    AppliedHead run = {.typing = c, .caller = ctx, .right = right};
+    return apply_head(&run, &h, type);
+}
+
+static Atom *infer_application(Typing *c, const Local *ctx, Atom *term,
+                               int64_t depth, const Supplied *later) {
+    CettaMamPlace places[4];
+    CettaMamPlaceHead h = {.args = places, .room = 4};
+    if (!application_spine(c, term, &h, false, NULL)) return NULL;
+    unsigned count = h.count;
+    Atom *head = (Atom *)(uintptr_t)h.term.syntax;
+    if (!cetta_expr_len_mul_fits_size(count, sizeof(Applied))) return NULL;
     Applied local[4];
     Applied *args = count <= 4 ? local : arena_alloc(c->arena, count * sizeof *args);
     if (!args) return NULL;
-    for (size_t i = count; i; --i) {
-        if (!application(term, &fn, &v)) return NULL;
-        args[i - 1] = (Applied){v, NULL};
-        term = fn;
-    }
+    for (unsigned i = 0; i < count; ++i)
+        args[i] = (Applied){(Atom *)(uintptr_t)h.args[count - i - 1].syntax, NULL};
     Supplied segment = {ctx, args, count, depth, later};
     Atom *result = infer_applied_head(c, ctx, head, depth, &segment);
-    for (size_t i = 0; i < count; ++i) {
-        unsigned ready;
-        Atom *pi = head_at(c, result, &ready, mode);
-        if (!pi) return NULL;
-        if (!form(pi, "Pi", 2)) return reject(c, "not-function");
-        result = apply_operand(c, ctx, pi, args[i]);
-    }
-    return result;
+    AppliedHead run = {.typing = c, .caller = ctx, .args = args};
+    return apply_head(&run, &h, result);
+}
+
+/* Ordinary reads can borrow a temporary term. A scoped frame also
+ * remembers which entries were already live at the start of a trial. */
+static void discard_reads(Typing *c, ArenaMark mark, uint64_t serial) {
+    if (c->arena->head == mark.head) return;
+    memset(c->memo->ops, 0, sizeof c->memo->ops);
+    if (c->memo->fields) cetta_mam_probe_rewind(c->memo->fields, serial);
+    arena_reset(c->arena, mark);
+}
+
+/* An annotation returns its written type. While the theory is fixed,
+ * the derivation of the body cannot contribute syntax to that result.
+ * Discard completed reads that could borrow a reclaimed block. Retain
+ * their work charges and observations in the caller's clocks. */
+static __attribute__((noinline)) Atom *read_annotation(Typing *c, const Local *ctx, Atom *term) {
+    Atom *type = arg(term, 1);
+    ArenaMark mark = arena_mark(c->arena);
+    uint64_t serial = c->memo && c->memo->fields ? c->memo->fields->serial : 0;
+    bool ok = level(c, ctx, type) >= 0 && check(c, ctx, arg(term, 2), type);
+    if (c->memo && !c->source && !c->probing && !c->retained)
+        discard_reads(c, mark, serial);
+    return ok ? type : NULL;
 }
 
 static Atom *infer_body(Typing *c, const Local *ctx, Atom *x) {
@@ -597,10 +876,7 @@ static Atom *infer_body(Typing *c, const Local *ctx, Atom *x) {
         if (d) require_levels(c, d->needs);
         return d ? arg(d->annotated, 1) : outside(c, "unknown-definition");
     }
-    if (form(x, "Ann", 2)) {
-        Atom *t = arg(x, 1);
-        return level(c, ctx, t) >= 0 && check(c, ctx, arg(x, 2), t) ? t : NULL;
-    }
+    if (form(x, "Ann", 2)) return read_annotation(c, ctx, x);
     if (form(x, "Lam", 1)) return outside(c, "domain-required");
     if (form(x, "Lam", 2)) {
         Local inner = {arg(x, 1), ctx};
@@ -608,7 +884,7 @@ static Atom *infer_body(Typing *c, const Local *ctx, Atom *x) {
         return two(c, "Pi", inner.domain, infer(c, &inner, arg(x, 2)));
     }
     Atom *f, *v;
-    if (application(x, &f, &v)) return infer_application(c, ctx, x, 0, NULL, CONVERSION_HEAD);
+    if (application(x, &f, &v)) return infer_application(c, ctx, x, 0, NULL);
     if (form(x, "Pair", 2)) {
         Atom *a = infer(c, ctx, arg(x, 1));
         if (!a) return NULL;
@@ -707,10 +983,23 @@ static bool subsumes(Typing *c, const Local *ctx, Atom *actual, Atom *expected) 
     return false;
 }
 
-/* Check against a type already formed in this context. */
+/* Visit both types in a product or pair, counting shared occurrences
+ * separately. Leave indices and path endpoints to typed conversion.
+ * Keep this recursion out of read_term so every other recursive read
+ * does not reserve a frame large enough for both child results. */
+static __attribute__((noinline)) Atom *expose_shape(Typing *c, Atom *type) {
+    Atom *t = weak_head(c, type);
+    if (!form(t, "Pi", 2) && !form(t, "Sigma", 2)) return t;
+    Atom *left = type_shape(c, arg(t, 1));
+    Atom *right = left ? type_shape(c, arg(t, 2)) : NULL;
+    if (!right) return NULL;
+    if (left == arg(t, 1) && right == arg(t, 2)) return t;
+    return atom_expr3(c->arena, arg(t, 0), left, right);
+}
+
 static bool check_body(Typing *c, const Local *ctx, Atom *x, Atom *expected) {
     if (!x || !expected || !spend(c)) return false;
-    Atom *t = normal(c, expected);
+    Atom *t = type_shape(c, expected);
     if (!t) return false;
     if (form(t, "Pi", 2) && (form(x, "Lam", 1) || form(x, "Lam", 2))) {
         Local inner = {arg(t, 1), ctx};
@@ -769,13 +1058,30 @@ static Atom *equation_type(Typing *c, const TmDeclaration *decl) {
     return type;
 }
 
-static Atom *equation_binders(Typing *c, Atom *body, Atom **names, size_t count) {
-    if (!abt_scope_check(c->signature, 0, body)) return outside(c, "equation-scope");
+/* Keep the declared domains on the generated lambdas. The eliminator
+ * supplies the earlier method binders, including the recursive hypotheses.
+ * A split already closed its names in each branch. */
+static Atom *equation_binders(Typing *c, Atom *body, Atom **names, size_t count,
+                              Atom *type, size_t declared) {
+    if (!body) return NULL;
+    if (names && !abt_scope_check(c->signature, 0, body)) return outside(c, "equation-scope");
+    Atom **domains = NULL;
+    if (declared) {
+        if (declared > count || declared > SIZE_MAX / sizeof *domains) return NULL;
+        domains = arena_alloc(c->arena, declared * sizeof *domains);
+        if (!domains) return NULL;
+        for (size_t i = 0; i < declared; ++i) {
+            if (!form(type, "Pi", 2)) return outside(c, "equation-contract");
+            domains[i] = arg(type, 1);
+            type = arg(type, 2);
+        }
+    }
     while (count) {
-        Atom *name = names[--count];
+        --count;
         if (!spend(c)) return NULL;
-        if (name) body = abt_close(c->signature, c->arena, name, body);
-        if (!body || !(body = one(c, "Lam", body))) return NULL;
+        if (names && names[count]) body = abt_close(c->signature, c->arena, names[count], body);
+        body = declared ? two(c, "Lam", domains[--declared], body) : one(c, "Lam", body);
+        if (!body) return NULL;
     }
     return atom_has_vars(body) ? outside(c, "open-equation") : body;
 }
@@ -808,11 +1114,19 @@ static Atom *equation_descent(Typing *c, const EquationBranch *branch, Atom *ter
     return result;
 }
 
+static Atom *equation_in_branch(Typing *c, Atom *t, Atom *lhs, unsigned count) {
+    while (count && t) {
+        if (!spend(c)) return NULL;
+        t = open_body(c, t, arg(lhs, count--));
+    }
+    return t;
+}
+
 /* In telescope order: the common prefix, the subject, constructor
  * fields, recursive hypotheses and the arguments after the split.
  * Close them all before peeling off the common outer binders. */
 static Atom *equation_method(Typing *c, const TmEquation *eq, unsigned j,
-                             Atom *domain, Family *f, Constructor *k) {
+                             Atom *pi, Family *f, Constructor *k) {
     Atom *lhs = eq->left, *pattern = arg(lhs, j);
     unsigned n = inputs(lhs), p = f->parameters, indices = f->arity - p;
     if (inputs(pattern) != k->arity || (!k->arity && pattern->kind != ATOM_SYMBOL))
@@ -820,12 +1134,8 @@ static Atom *equation_method(Typing *c, const TmEquation *eq, unsigned j,
     for (unsigned i = 1; i < j - indices; ++i)
         if (arg(lhs, i)->kind != ATOM_VAR) return outside(c, "equation-pattern");
     if (p) {
-        Atom *applied = domain;
-        for (unsigned i = j - 1; i; --i) {
-            if (!spend(c)) return NULL;
-            applied = open_body(c, applied, arg(lhs, i));
-            if (!applied) return NULL;
-        }
+        Atom *applied = equation_in_branch(c, arg(pi, 1), lhs, j - 1);
+        if (!applied) return NULL;
         for (unsigned i = 1; i <= p; ++i)
             if (!atom_eq(arg(applied, i), arg(pattern, i))) return outside(c, "equation-parameters");
     }
@@ -869,7 +1179,10 @@ static Atom *equation_method(Typing *c, const TmEquation *eq, unsigned j,
     c->source->branch = &branch;
     Atom *body = elaborate(c, eq->body->source);
     c->source->branch = NULL;
-    if (body) body = equation_binders(c, body, names, count);
+    /* A later domain can refer to the matched constructor. Substitute
+     * the pattern before closing the fields and induction hypotheses. */
+    Atom *tail_type = n > j ? equation_in_branch(c, arg(pi, 2), lhs, j) : NULL;
+    body = equation_binders(c, body, names, count, tail_type, n - j);
     for (unsigned i = 0; body && i < j; ++i) body = arg(body, 1);
     return body ? two(c, "Case", k->name, body) : NULL;
 }
@@ -912,7 +1225,7 @@ static Atom *equation_split(Typing *c, const TmEquation *first, Atom *type,
         size_t lo, hi;
         tm_equation_range(program, atom_symbol_current_id(k->name), &lo, &hi);
         if (lo != hi) return outside(c, "equation-head");
-        cases[slot] = equation_method(c, eq, j, domain, f, k);
+        cases[slot] = equation_method(c, eq, j, pi, f, k);
         if (!cases[slot]) return NULL;
     }
     for (unsigned i = 0; i < f->size; ++i)
@@ -936,9 +1249,7 @@ static Atom *equation_split(Typing *c, const TmEquation *first, Atom *type,
         atom_expr(c->arena, cases, (size_t)f->size + 1),
         atom_expr(c->arena, args, (size_t)width + 1), local_index(c, 0)};
     for (unsigned i = 0; i < 7; ++i) if (!fields[i]) return NULL;
-    Atom *body = atom_expr(c->arena, fields, 7);
-    for (; body && j; --j) body = one(c, "Lam", body);
-    return body;
+    return equation_binders(c, atom_expr(c->arena, fields, 7), NULL, j, type, j);
 }
 
 static Atom *read_equation_function(Typing *c, const TmEquation *eq,
@@ -960,8 +1271,9 @@ static Atom *read_equation_function(Typing *c, const TmEquation *eq,
     if (split) {
         body = equation_split(c, eq, type, start, end);
     } else {
-        body = equation_binders(c, eq->body->source, eq->left->expr.elems + 1, inputs(eq->left));
-        if (body) body = elaborate(c, body);
+        unsigned n = inputs(eq->left);
+        body = equation_binders(c, elaborate(c, eq->body->source),
+                                eq->left->expr.elems + 1, n, type, type ? n : 0);
     }
     source->branch = saved;
     if (!body) return NULL;
@@ -1104,9 +1416,17 @@ static Atom *result_hint(Typing *c, Atom *term) {
     return NULL;
 }
 
+/* A requested head constrains the form of a proposal only. The
+ * declaration's variables do not belong to the caller's context. */
+typedef enum { TYPE_PREFIX, DATA_RESULT, PROJECT_FIELDS } ArgumentLayout;
+
 typedef struct {
-    Atom *hint, *temporary, *candidate, *obligations;
+    Atom *hint, *temporary, *candidate, *obligations, *required_head;
+    bool full_only;
 } FieldProbe;
+
+static Atom *propose_arguments(Typing *, const Local *, Atom *, RelaySolution **,
+                               ArgumentLayout, bool *, FieldProbe *);
 
 static Atom *probe_field(Typing *c, const Local *ctx, Atom *term, FieldProbe *field) {
     Typing probe = *c;
@@ -1115,9 +1435,25 @@ static Atom *probe_field(Typing *c, const Local *ctx, Atom *term, FieldProbe *fi
     Atom *proposed = term;
     if (!type && probe.result.reason && c->episode->completion == CETTA_EVAL_COMPLETE) {
         probe.result = (RelayJudgment){.steps = probe.result.steps};
-        proposed = fill(&probe, ctx, term, field ? field->hint : NULL);
-        if (proposed && proposed != term && !atom_has_vars(proposed))
-            type = infer(&probe, ctx, proposed);
+        /* A partial reading is a product and cannot be the requested
+         * rigid data type. Check a full proposal before inferring an
+         * unused function from the very same operands. */
+        if (field && field->required_head && !atom_has_vars(term)) {
+            Typing full = probe;
+            Atom *candidate = propose_arguments(&full, ctx, term, NULL, PROJECT_FIELDS, NULL, field);
+            Atom *t = candidate ? weak_head(&full, infer(&full, ctx, candidate)) : NULL;
+            probe.result.steps = full.result.steps;
+            if (t && !full.result.reason && !full.obligations &&
+                cetta_dependent_same_head(field->required_head, t)) {
+                type = t;
+                proposed = candidate;
+            }
+        }
+        if (!type && !(field && field->full_only) && c->episode->completion == CETTA_EVAL_COMPLETE) {
+            proposed = fill(&probe, ctx, term, field ? field->hint : NULL);
+            if (proposed && proposed != term && !atom_has_vars(proposed))
+                type = infer(&probe, ctx, proposed);
+        }
     }
     if (type) type = weak_head(&probe, type);
     c->result.steps = probe.result.steps;
@@ -1131,8 +1467,36 @@ static Atom *probe_field(Typing *c, const Local *ctx, Atom *term, FieldProbe *fi
     return field ? result_hint(c, proposed) : NULL;
 }
 
+static bool same_input(const void *a, const void *b) {
+    return atom_eq((Atom *)a, (Atom *)b);
+}
+
+/* Asking for a domain exports only the type, or the absence of a hint.
+ * A caller asking for the proposed term or its obligations still needs
+ * its own probe. A missing hint cannot refute the enclosing judgment. */
 static Atom *field_type(Typing *c, const Local *ctx, Atom *term) {
-    return probe_field(c, ctx, term, NULL);
+    CettaMamReadFrame *frame = c->memo ? c->memo->fields : NULL;
+    if (!frame || frame->scope != ctx || c->result.reason || c->probing ||
+        c->source || c->retained || !atom_is_exact_data(term) || term->kind != ATOM_EXPR)
+        return probe_field(c, ctx, term, NULL);
+
+    uint32_t hash = atom_hash(term);
+    const CettaMamProbe *hit = cetta_mam_probe_find(frame, ctx, hash, term, same_input);
+    if (hit && replay(c, hit->debit)) {
+        /* Enclosing reads may outlive this particular binder. */
+        observe_dependency(c);
+        return hit->result;
+    }
+    uint64_t start = c->result.steps, serial = frame->serial;
+    CettaMamReadClock names = c->memo->names;
+    ArenaMark mark = arena_mark(c->arena);
+    Atom *answer = probe_field(c, ctx, term, NULL);
+    if (!answer) discard_reads(c, mark, serial);
+    if (!c->result.reason && c->episode->completion == CETTA_EVAL_COMPLETE &&
+        c->result.steps != UINT64_MAX && (!answer || atom_is_exact_data(answer)))
+        cetta_mam_probe_save(frame, ctx, names, c->memo->names, hash, term, answer,
+                             c->result.steps - start);
+    return answer;
 }
 
 /* Rigid family and constructor applications expose their arguments.
@@ -1153,35 +1517,64 @@ static bool parameter_visit(void *context) {
     return spend(context);
 }
 
+static Atom *parameter_head(void *context, Atom *term) {
+    Typing *c = context;
+    if (!form(term, "App", 2) && !form(term, "Ref", 1) && !form(term, "Ann", 2)) return NULL;
+    Typing probe = *c;
+    Atom *exposed = weak_head(&probe, term);
+    c->result.steps = probe.result.steps;
+    return exposed;
+}
+
 static Atom *read_parameter(Typing *c, Atom *domain, Atom *actual, unsigned index) {
-    const CettaDependentProjection projection = {c, parameter_visit, parameter_index, rigid_fields};
+    const CettaDependentProjection projection =
+        {c, parameter_visit, parameter_index, rigid_fields, parameter_head};
     return cetta_dependent_project(&projection, domain, actual, index);
 }
 
-/* Only omit a leading field beyond the uniform parameters if it is
- * visible as a rigid index of the result. In particular a missing
- * element of a vector is not a request to invent an inhabitant. */
+/* Every omitted index must be visible in the result or the type of
+ * a written field. A hidden field cannot justify another omission.
+ * In particular, a vector tail says nothing about the missing head. */
 static Atom *constructor_result(Typing *c, const Family *f, const Constructor *k, unsigned missing) {
-    Atom *result = k->type;
-    for (unsigned i = 0; i < k->arity; ++i) result = arg(result, 2);
-    for (unsigned i = f->parameters; i < missing; ++i)
-        if (!read_parameter(c, result, result, k->arity - i - 1)) return NULL;
+    Atom *tail = k->type;
+    for (unsigned i = 0; i < missing; ++i) tail = arg(tail, 2);
+    Atom *result = tail;
+    for (unsigned i = missing; i < k->arity; ++i) result = arg(result, 2);
+    for (unsigned i = f->parameters; i < missing; ++i) {
+        if (read_parameter(c, result, result, k->arity - i - 1)) continue;
+        Atom *pi = tail;
+        unsigned j = missing;
+        for (; j < k->arity; ++j, pi = arg(pi, 2)) {
+            Atom *type = arg(pi, 1);
+            if (read_parameter(c, type, type, j - i - 1)) break;
+        }
+        if (j == k->arity) return NULL;
+    }
     return result;
 }
 
-/* Open the actual telescope up to a later field. A provisional slot
- * lets Nil see its element type before we know the tail length. Only
- * a field free of such slots can be retained from this probe. */
+static Atom *temporary_index(Typing *c) {
+    VarId id;
+    if (c->memo) cetta_mam_observe(&c->memo->names);
+    return fresh_var_id_try(&id) ? atom_var_with_id(c->arena, "index", id) : NULL;
+}
+
+/* Field types stored with a declaration may still name definitions.
+ * Export a recovered field just as if it had been written. */
+static Atom *projected_field(Typing *c, Atom *value) {
+    return c->expand ? elaborate(c, value) : value;
+}
+
+/* Open the telescope with the constructor's written suffix or the known
+ * arguments of a function. A provisional slot can expose the element type
+ * of a tail or the carrier of a path. Only closed proposals survive. */
 static Atom *field_hint(Typing *c, Atom *pi, Atom *term, unsigned slot, unsigned missing,
-                        unsigned field, Atom **temporary) {
+                        unsigned field, Atom **temporary, const Applied *args) {
     for (unsigned j = slot; j < field; ++j) {
         if (!spend(c)) return NULL;
-        Atom *value;
-        if (j < missing) {
-            VarId id;
-            if (!fresh_var_id_try(&id)) return NULL;
-            *temporary = value = atom_var_with_id(c->arena, "index", id);
-        } else value = arg(term, j - missing + 1);
+        Atom *value = args ? args[j].term : j < missing ? NULL : arg(term, j - missing + 1);
+        if (!value) *temporary = value = temporary_index(c);
+        if (!value) return NULL;
         pi = open_body(c, arg(pi, 2), value);
         if (!pi) return NULL;
     }
@@ -1208,12 +1601,13 @@ static Atom *parameter_at(Typing *c, const Local *ctx, Omitted *s, Atom *pi, uns
         Atom *written = s->args[i + 1] ? s->args[i + 1] : arg(s->term, i - missing + 1);
         FieldProbe field = {0};
         if (slot && !variable(domain))
-            field.hint = field_hint(c, pi, s->term, slot, missing, i, &field.temporary);
+            field.hint = field_hint(c, pi, s->term, slot, missing, i, &field.temporary, NULL);
         Atom *actual = probe_field(c, ctx, written, &field);
         Atom *found = read_parameter(c, domain, actual, index);
         if (found && field.candidate && !atom_has_vars(field.candidate))
             s->args[i + 1] = field.candidate;
-        if (found && !atom_has_vars(found)) return found;
+        if (found && !atom_has_vars(found))
+            return slot >= s->parameters ? projected_field(c, found) : found;
         /* In the last index there is at most one provisional slot.
          * Keep the open tail together with its projected length and
          * obligations. Re-reading inferred successors as fresh source
@@ -1257,7 +1651,9 @@ static Atom *fill_spine(Typing *c, const Local *ctx, Atom *term, Atom *expected,
         return fill(c, ctx, body, expected);
     }
     Atom *result = missing && k ? constructor_result(c, f, k, missing) : NULL;
-    if (missing && !result) return term;
+    /* A family produces a sort, so only its supplied indices can
+     * determine an omitted parameter. Never guess a missing index. */
+    if (missing && (k ? !result : missing > f->parameters)) return term;
     Atom *pi = k ? k->type : f->type;
     Atom **args = arena_alloc(c->arena, ((size_t)arity + 1) * sizeof *args);
     if (!args) return NULL;
@@ -1273,7 +1669,9 @@ static Atom *fill_spine(Typing *c, const Local *ctx, Atom *term, Atom *expected,
         if (i < missing) {
             x = parameter_at(c, ctx, &prefix, pi, i);
             if (!x && !c->result.reason) {
+                if (!k) return term;
                 VarId id;
+                if (c->memo) cetta_mam_observe(&c->memo->names);
                 if (!fresh_var_id_try(&id)) return NULL;
                 x = atom_var_with_id(c->arena, i < f->parameters ? "parameter" : "index", id);
                 Atom *need = f->base && f->level_parameter == i
@@ -1541,14 +1939,21 @@ static bool implicit_path(Requirements r) {
 /* A dependent product determines its domain. Reading its codomain
  * would cross a binder, which this projection never does. */
 static CettaExprLen domain_fields(void *context, Atom *term) {
+    if (form(term, "Id", 3)) return 3;
     return form(term, "Pi", 2) ? 1 : rigid_fields(context, term);
 }
 
-/* Read the formal telescope without substituting a guessed argument.
- * Only actual types of later inputs can supply a missing type here. */
+static CettaDependentProjection domain_projection(Typing *c) {
+    return (CettaDependentProjection){c, parameter_visit, parameter_index, domain_fields, parameter_head};
+}
+
+/* The inferred type of a written operand takes priority over an equal
+ * but differently spelled endpoint in the goal. The optional telescope
+ * gives a nested call the slots that have already been determined. */
 static Atom *from_later_input(Typing *c, const Local *ctx, Atom *pi,
-                              Applied *args, unsigned count, unsigned slot) {
-    const CettaDependentProjection p = {c, parameter_visit, parameter_index, domain_fields};
+                              Applied *args, unsigned count, unsigned slot, Atom *telescope) {
+    const CettaDependentProjection p = domain_projection(c);
+    bool needs_hint = false;
     for (unsigned j = slot + 1; j < count; ++j) {
         pi = weak_head(c, arg(pi, 2));
         if (!form(pi, "Pi", 2)) return NULL;
@@ -1559,23 +1964,46 @@ static Atom *from_later_input(Typing *c, const Local *ctx, Atom *pi,
         Atom *actual = args[j].inferred;
         if (!actual) {
             FieldProbe field = {0};
+            if (!variable(domain) && !form(domain, "Pi", 2)) field.required_head = domain;
+            if (telescope && slot && field.required_head)
+                field.hint = field_hint(c, telescope, NULL, 0, 0, j, &field.temporary, args);
             actual = probe_field(c, ctx, args[j].term, &field);
+            if (telescope && field.required_head && !cetta_dependent_same_head(domain, actual))
+                needs_hint = true;
             if (actual && field.candidate && !atom_has_vars(field.candidate) && !field.obligations)
                 args[j] = (Applied){field.candidate, actual};
         }
         Atom *value = cetta_dependent_project(&p, domain, actual, index);
-        if (value && !atom_has_vars(value)) return value;
+        if (value && !atom_has_vars(value)) {
+            /* A later field can supply the missing input of an earlier
+             * operand. On export that operand must see the same open
+             * definitions it would have seen at a written argument. */
+            return needs_hint ? projected_field(c, value) : value;
+        }
         if (c->result.reason) return NULL;
     }
     return NULL;
 }
 
-/* Reconstruct only a leading type prefix or named type arguments.
- * Written partial applications have priority.
+static bool propose_slot(Typing *c, RelaySolution **solutions, Atom *slot, Atom *value) {
+    if (!value || atom_has_vars(value) || !abt_scope_check(c->signature, 0, value)) return false;
+    for (RelaySolution *it = *solutions; it; it = it->next)
+        if (var_id_eq(slot->var_id, it->slot->var_id)) return atom_eq(value, it->value);
+    RelaySolution *next = arena_alloc(c->arena, sizeof *next);
+    if (!next) return false;
+    *next = (RelaySolution){slot, value, *solutions};
+    *solutions = next;
+    return true;
+}
+
+/* The ordinary prefix reading has priority. The complete layout is
+ * a second proposal when later operands determine additional fields.
  * A named slot is a logical variable, so retain its solution for the
  * calling branch. No such solution may escape a local object binder. */
 static Atom *propose_arguments(Typing *c, const Local *ctx, Atom *term,
-                               RelaySolution **solutions) {
+                               RelaySolution **solutions, ArgumentLayout layout, bool *retry,
+                               FieldProbe *probe) {
+    Atom *expected = probe ? probe->hint : NULL;
     unsigned supplied = 0;
     Atom *head = term, *fn, *operand;
     while (application(head, &fn, &operand)) {
@@ -1593,8 +2021,9 @@ static Atom *propose_arguments(Typing *c, const Local *ctx, Atom *term,
         pi = infer(c, ctx, head);
         if (!pi) return NULL;
     } else return NULL;
-    Atom *telescope = pi;
+    Atom *telescope = pi, *result = NULL, *guidance = NULL;
     unsigned missing = 0;
+    bool *hidden = NULL;
     if (!solutions) {
         unsigned arity = 0, prefix = 0;
         for (Atom *p = pi; form(p, "Pi", 2); p = arg(p, 2)) {
@@ -1602,14 +2031,55 @@ static Atom *propose_arguments(Typing *c, const Local *ctx, Atom *term,
             if (prefix == arity && form(arg(p, 1), "Sort", 1)) ++prefix;
             ++arity;
         }
-        if (!prefix || arity <= supplied) return NULL;
-        missing = arity - supplied < prefix ? arity - supplied : prefix;
+        if (arity <= supplied) return NULL;
+        missing = arity - supplied;
+        if (layout == PROJECT_FIELDS || (layout == DATA_RESULT && missing > prefix)) {
+            if (!cetta_expr_len_mul_fits_size(arity, sizeof(Atom *))) return NULL;
+            Atom **domains = arena_alloc(c->arena, (size_t)arity * sizeof *domains);
+            hidden = arena_alloc(c->arena, (size_t)arity * sizeof *hidden);
+            if (!domains || !hidden) return NULL;
+            memset(hidden, 0, (size_t)arity * sizeof *hidden);
+            Atom *p = pi;
+            for (unsigned i = 0; i < arity; ++i, p = arg(p, 2)) domains[i] = arg(p, 1);
+            const CettaDependentProjection projection = domain_projection(c);
+            /* With no goal, a shorter prefix still returns a Pi, and a
+             * complete call returns the required rigid data head. No
+             * partial reading of the same operands can supply a field. */
+            bool rigid = p->kind == ATOM_EXPR && p->expr.len &&
+                         (form(p, "Id", 3) || rigid_fields(c, p));
+            if (probe && !expected && missing > prefix && rigid &&
+                cetta_dependent_same_head(p, probe->required_head))
+                probe->full_only = true;
+            /* A computed result can still expose new binders. Pass
+             * solved arguments on as hints only at a fixed data head
+             * or when the caller supplied the result. */
+            if (expected || rigid) guidance = telescope;
+            if (expected) result = p;
+            if (!cetta_dependent_layout(&projection, domains, arity, supplied, hidden,
+                                        result, expected)) return NULL;
+            /* Equal counts need not mean equal positions. In (A, x : A,
+             * p : Id (Alias A) x x), p supplies x while A stays written.
+             * Skip only a prefix we have already tried. */
+            if (!result && retry && *retry && missing <= prefix) {
+                unsigned i = 0;
+                while (i < missing && hidden[i]) ++i;
+                if (i == missing) return NULL;
+            }
+        } else {
+            /* With just one supplied operand it must be the last one.
+             * Otherwise a written type may precede a hidden one. */
+            if (retry) *retry = missing > prefix || supplied > 1;
+            if (!prefix) return NULL;
+            if (missing > prefix) missing = prefix;
+        }
     }
     unsigned count = supplied + missing;
+    if (!cetta_expr_len_mul_fits_size(count, sizeof(Applied))) return NULL;
     Applied *args = arena_alloc(c->arena, (size_t)count * sizeof *args);
     if (!args) return NULL;
     memset(args, 0, (size_t)count * sizeof *args);
-    for (unsigned i = count; i > missing; --i) {
+    for (unsigned i = count; i; --i) {
+        if (hidden ? hidden[i-1] : i <= missing) continue;
         if (!application(term, &fn, &args[i-1].term)) return NULL;
         term = fn;
     }
@@ -1618,31 +2088,31 @@ static Atom *propose_arguments(Typing *c, const Local *ctx, Atom *term,
         if (!form(pi, "Pi", 2)) return NULL;
         Atom *slot = args[i].term;
         if (slot && slot->kind != ATOM_VAR) continue;
-        if (!form(arg(pi, 1), "Sort", 1)) return NULL;
+        if (!hidden && !form(arg(pi, 1), "Sort", 1)) return NULL;
         Atom *x = NULL;
         if (slot && solutions)
             for (RelaySolution *it = *solutions; it; it = it->next)
                 if (var_id_eq(slot->var_id, it->slot->var_id)) { x = it->value; break; }
         if (x) { args[i].term = x; continue; }
-        x = from_later_input(c, ctx, pi, args, count, i);
-        if (!x || c->result.reason) return NULL;
-        if (slot) {
-            if (!solutions || ctx || !abt_scope_check(c->signature, 0, x)) return NULL;
-            RelaySolution *next = arena_alloc(c->arena, sizeof *next);
-            if (!next) return NULL;
-            *next = (RelaySolution){slot, x, *solutions};
-            *solutions = next;
+        x = from_later_input(c, ctx, pi, args, count, i, guidance);
+        if (!x && result && !c->result.reason) {
+            const CettaDependentProjection p = domain_projection(c);
+            x = cetta_dependent_project(&p, result, expected, count - i - 1);
+            if (x && atom_has_vars(x)) return NULL;
         }
+        if (!x || c->result.reason) return NULL;
+        if (slot && (!solutions || ctx || !propose_slot(c, solutions, slot, x))) return NULL;
         args[i].term = x;
     }
-    /* Revisit only the written operands. A generated prefix is never
+    /* Revisit only the written operands. A generated field is never
      * another request to insert arguments, even if its sort is too high. */
     Atom *proposed = head;
     for (unsigned i = 0; i < count && proposed; ++i) {
         telescope = weak_head(c, telescope);
         if (!form(telescope, "Pi", 2)) return NULL;
         Atom *x = args[i].term;
-        if (i >= missing && !args[i].inferred) x = fill(c, ctx, x, arg(telescope, 1));
+        if (!(hidden ? hidden[i] : i < missing) && !args[i].inferred)
+            x = fill(c, ctx, x, arg(telescope, 1));
         if (!x || atom_has_vars(x)) return NULL;
         proposed = two(c, "App", proposed, x);
         if (i + 1 < count) telescope = open_body(c, arg(telescope, 2), x);
@@ -1652,33 +2122,50 @@ static Atom *propose_arguments(Typing *c, const Local *ctx, Atom *term,
 
 /* Keep ordinary elaboration first. A failed trial must leave its
  * equations private and still charge the caller for the work. */
-static __attribute__((noinline)) Atom *omitted_types(Typing *c, const Local *ctx,
+static __attribute__((noinline)) Atom *omitted_arguments(Typing *c, const Local *ctx,
         Atom *term, Atom *expected) {
-    Typing trial = *c;
-    trial.obligations = NULL;
-    Atom *candidate = propose_arguments(&trial, ctx, term, NULL);
-    if (candidate && !trial.result.reason) {
-        Typing written = trial;
-        if (infer(&written, ctx, term)) {
-            c->result.steps = written.result.steps;
-            return NULL;
+    bool retry = false;
+    /* A type prefix that leaves another Pi cannot meet a rigid goal. */
+    ArgumentLayout layout = expected && expected->kind == ATOM_EXPR && expected->expr.len &&
+        (form(expected, "Id", 3) || form(expected, "Sigma", 2) || rigid_fields(c, expected))
+        ? DATA_RESULT : TYPE_PREFIX;
+    /* Try the goal only after the layouts determined by the source.
+     * This preserves prior partial calls and their exact proof terms. */
+    bool target = layout == DATA_RESULT;
+    FieldProbe field = {0};
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        Typing trial = *c;
+        trial.obligations = NULL;
+        Atom *candidate = propose_arguments(&trial, ctx, term, NULL, layout, &retry, &field);
+        if (candidate && !trial.result.reason) {
+            Typing written = trial;
+            if (infer(&written, ctx, term)) {
+                c->result.steps = written.result.steps;
+                return NULL;
+            }
+            trial.result.steps = written.result.steps;
+            if (expected ? check(&trial, ctx, candidate, expected) :
+                           infer(&trial, ctx, candidate) != NULL) {
+                c->result.steps = trial.result.steps;
+                c->inserted = true;
+                return candidate;
+            }
         }
-        trial.result.steps = written.result.steps;
-        if (expected ? check(&trial, ctx, candidate, expected) :
-                       infer(&trial, ctx, candidate) != NULL) {
-            c->result.steps = trial.result.steps;
-            c->inserted = true;
-            return candidate;
+        c->result.steps = trial.result.steps;
+        if (c->episode->completion != CETTA_EVAL_COMPLETE) break;
+        if (!retry || layout == PROJECT_FIELDS) {
+            if (!target || field.hint) break;
+            field.hint = expected;
         }
+        layout = PROJECT_FIELDS;
     }
-    c->result.steps = trial.result.steps;
     return NULL;
 }
 
 static Atom *fill_call(Typing *c, const Local *ctx, Atom *term, Atom *fn, Atom *argm,
                        Atom *expected) {
     if (!atom_has_vars(term)) {
-        Atom *completed = omitted_types(c, ctx, term, expected);
+        Atom *completed = omitted_arguments(c, ctx, term, expected);
         if (completed) return completed;
         if (c->episode->completion != CETTA_EVAL_COMPLETE)
             return stop(c, CETTA_NIK_OUTCOME_INCOMPLETE, "bounded");
@@ -1738,6 +2225,42 @@ keep:
     return ordinary;
 }
 
+/* The caller owns ctx for the complete descent through this application.
+ * A different binder, even one occupying the same stack address later,
+ * cannot reach the frame after this call returns. */
+static __attribute__((noinline)) Atom *fill_scoped_call(Typing *c, const Local *ctx,
+        Atom *term, Atom *fn, Atom *argm, Atom *expected) {
+    CettaMamReadFrame frame = {.scope = ctx};
+    c->memo->fields = &frame;
+    Atom *answer = fill_call(c, ctx, term, fn, argm, expected);
+    c->memo->fields = NULL;
+    return answer;
+}
+
+/* In a dependent pair the type of the second field can name the
+ * first. A temporary opening guides its elaboration, but only a
+ * concrete projection may be submitted to the ordinary pair check. */
+static Atom *fill_pair(Typing *c, const Local *ctx, Atom *term, Atom *sigma) {
+    Atom *body = arg(sigma, 2);
+    const CettaDependentProjection p = domain_projection(c);
+    if (!cetta_dependent_project(&p, body, body, 0)) return term;
+    FieldProbe field = {0};
+    field.temporary = temporary_index(c);
+    if (!field.temporary) return NULL;
+    field.hint = open_body(c, body, field.temporary);
+    if (!field.hint) return NULL;
+    if (!variable(body)) field.required_head = body;
+    Atom *actual = probe_field(c, ctx, arg(term, 1), &field);
+    if (!actual || !field.candidate || field.obligations || atom_has_vars(field.candidate))
+        return term;
+    Atom *first = cetta_dependent_project(&p, body, actual, 0);
+    if (!first || atom_has_vars(first)) return term;
+    first = projected_field(c, first);
+    if (!first) return NULL;
+    c->inserted = true;
+    return two(c, "Pair", first, field.candidate);
+}
+
 static Atom *fill(Typing *c, const Local *ctx, Atom *term, Atom *expected) {
     if (!term || !spend(c)) return NULL;
     if (term->kind == ATOM_VAR && expected &&
@@ -1749,8 +2272,7 @@ static Atom *fill(Typing *c, const Local *ctx, Atom *term, Atom *expected) {
     if ((form(expected, "Ref", 1) || form(expected, "App", 2) || form(expected, "Ann", 2) ||
          form(expected, "IndG", 6) || form(expected, "J", 6) || form(expected, "Fst", 1) ||
          form(expected, "Snd", 1)) && form(field_type(c, ctx, expected), "Sort", 1)) {
-        unsigned ready;
-        expected = head_at(c, expected, &ready, WRITTEN_HEAD);
+        expected = weak_head(c, expected);
         if (!expected) return NULL;
     }
     if (is(expected, "Nat") && integer_atom(term)) {
@@ -1768,7 +2290,12 @@ static Atom *fill(Typing *c, const Local *ctx, Atom *term, Atom *expected) {
         return n;
     }
     Atom *fn, *argm;
-    if (application(term, &fn, &argm)) return fill_call(c, ctx, term, fn, argm, expected);
+    if (application(term, &fn, &argm)) {
+        if (c->memo && !c->memo->fields && !c->retained && !c->probing && !c->source &&
+            atom_is_exact_data(term))
+            return fill_scoped_call(c, ctx, term, fn, argm, expected);
+        return fill_call(c, ctx, term, fn, argm, expected);
+    }
     Atom *head = operator_name(term);
     if (head->kind != ATOM_SYMBOL) return term;
     for (Family *f = c->families; f; f = f->older) {
@@ -1822,6 +2349,8 @@ static Atom *fill(Typing *c, const Local *ctx, Atom *term, Atom *expected) {
         if (!pair || pair == arg(term, 1)) return pair ? term : NULL;
         return atom_expr2(c->arena, head, pair);
     }
+    if (form(term, "Pair", 1) && form(expected, "Sigma", 2))
+        return fill_pair(c, ctx, term, expected);
     if (form(term, "Pair", 2) && form(expected, "Sigma", 2)) {
         Atom *x = fill(c, ctx, arg(term, 1), arg(expected, 1));
         Atom *domain = x ? open_body(c, arg(expected, 2), x) : NULL;
@@ -1939,6 +2468,7 @@ static inline Atom *read_term(Typing *c, ReadOp op, const Local *ctx,
     Atom *result;
     switch (op) {
     case READ_NORMAL: result = finish_normal(c, input, false); break;
+    case READ_SHAPE: result = expose_shape(c, input); break;
     case READ_ELABORATE: result = elaborate_body(c, input); break;
     case READ_INFER: result = infer_body(c, ctx, input); break;
     case READ_CHECK: result = check_body(c, ctx, input, parameter) ? input : NULL; break;
@@ -1955,6 +2485,10 @@ static Atom *normal(Typing *c, Atom *input) {
     return read_term(c, READ_NORMAL, NULL, input, NULL);
 }
 
+static Atom *type_shape(Typing *c, Atom *input) {
+    return read_term(c, READ_SHAPE, NULL, input, NULL);
+}
+
 static Atom *elaborate(Typing *c, Atom *term) {
     return read_term(c, READ_ELABORATE, NULL, term, NULL);
 }
@@ -1967,7 +2501,53 @@ static bool check(Typing *c, const Local *ctx, Atom *term, Atom *expected) {
     return read_term(c, READ_CHECK, ctx, term, expected) != NULL;
 }
 
-static bool admit_math(Typing *c, const RelayDeclaration *d) {
+typedef struct {
+    CettaDependentCheck term;
+    Requirements needs;
+} Checked;
+
+static void release_checked(Checked *saved) {
+    if (!saved) return;
+    cetta_dependent_check_free(&saved->term);
+    free(saved);
+}
+
+/* A complete reading of a lambda is evidence for its exact written
+ * question under one immutable mathematical prefix. On a shorter
+ * allowance, run the ordinary checker up to the interruption point. */
+static bool can_reuse(Typing *c, const Checked *saved, Atom *body, Atom *type) {
+    if (!saved || !cetta_dependent_check_matches(&saved->term, body, type) ||
+        !replay(c, saved->term.read.debit)) return false;
+    c->needs = saved->needs;
+    return true;
+}
+
+static Atom *check_definition(Typing *c, Atom *spec, const Checked *saved) {
+    Atom *type = arg(spec, 1), *body = arg(spec, 2);
+    if (can_reuse(c, saved, body, type))
+        return atom_deep_copy(c->retained, saved->term.read.result);
+
+    /* Between elaboration and publication this one definition reads a
+     * fixed signature. Give it a fresh read table. No pointer outlives
+     * the current declaration's scratch arena, even on refusal. */
+    ReadMemo reads = {0};
+    Typing fixed = *c;
+    fixed.retained = NULL;
+    fixed.memo = &reads;
+    bool ok = read_terms(&fixed, &body, &type, NULL) != NULL;
+    c->result = fixed.result;
+    c->needs = fixed.needs;
+    if (!ok) return NULL;
+    if (type != arg(spec, 1) || body != arg(spec, 2)) {
+        type = atom_deep_copy(c->retained, type);
+        body = atom_deep_copy(c->retained, body);
+        if (!type || !body) return NULL;
+    }
+    Atom *ann = atom_symbol(c->retained, "Ann");
+    return ann ? atom_expr3(c->retained, ann, type, body) : NULL;
+}
+
+static bool admit_math(Typing *c, const RelayDeclaration *d, const Checked *saved) {
     Arena *work = c->arena;
     c->arena = c->retained;
     Atom *spec = elaborate(c, d->spec);
@@ -1978,7 +2558,7 @@ static bool admit_math(Typing *c, const RelayDeclaration *d) {
     bool opaque = spec->kind == ATOM_EXPR && spec->expr.len && is(arg(spec, 0), "Opaque");
     if (!opaque && (spec->kind != ATOM_EXPR || !spec->expr.len || !is(arg(spec, 0), "Definition"))) {
         RelayDeclaration expanded = {.name = d->name, .spec = spec};
-        return admit(c, &expanded);
+        return admit(c, &expanded, true);
     }
     if (!available(c, d->name) || spec->expr.len != 3) {
         reject(c, "definition");
@@ -1988,17 +2568,10 @@ static bool admit_math(Typing *c, const RelayDeclaration *d) {
         outside(c, "open-definition");
         return false;
     }
-    Atom *type = arg(spec, 1), *body = arg(spec, 2);
-    if (!read_terms(c, &body, &type, NULL)) return false;
-    if (type != arg(spec, 1) || body != arg(spec, 2)) {
-        type = atom_deep_copy(c->retained, type);
-        body = atom_deep_copy(c->retained, body);
-        if (!type || !body) return false;
-    }
+    Atom *checked = check_definition(c, spec, saved);
+    if (!checked) return false;
     Defined *link = arena_alloc(c->retained, sizeof *link);
-    Atom *ann = atom_symbol(c->retained, "Ann");
-    Atom *checked = ann ? atom_expr3(c->retained, ann, type, body) : NULL;
-    if (!link || !checked) return false;
+    if (!link) return false;
     *link = (Defined){.name = d->name, .annotated = checked, .opaque = opaque,
                       .needs = c->needs, .older = c->constants};
     c->constants = link;
@@ -2009,6 +2582,7 @@ static bool admit_math(Typing *c, const RelayDeclaration *d) {
  * texts BEFORE it. Families, constants and steps include theirs. */
 struct RelayAdmission {
     struct RelayAdmission *before;
+    Checked *candidate;
     Arena retained;
     Family *families;
     Defined *constants;
@@ -2024,6 +2598,7 @@ static struct RelayAdmission *relay_admission_retain(struct RelayAdmission *a) {
 void relay_admission_release(struct RelayAdmission *a) {
     while (a && atomic_fetch_sub_explicit(&a->refs, 1, memory_order_acq_rel) == 1) {
         struct RelayAdmission *before = a->before;
+        release_checked(a->candidate);
         arena_free(&a->retained);
         free(a);
         a = before;
@@ -2041,8 +2616,21 @@ static bool resume(Typing *c, const struct RelayAdmission *saved) {
     return true;
 }
 
-/* No answer or live capability is memoized. Only the elaborated
- * telescopes, field plans and annotated definitions survive. */
+/* One successful closed reading may be offered to the next declaration.
+ * Logical variables, live handles and observations of source equations
+ * must stay in the episode where they were requested. */
+static void remember_check(Typing *c, struct RelayAdmission *prefix, Atom *input,
+                           Atom *goal, Atom *term, Atom *type, Requirements needs, uint64_t debit) {
+    if (!atom_is_exact_data(term) || !atom_is_exact_data(type)) return;
+    Atom *answer = two(c, "Ann", type, term);
+    Checked *next = answer ? malloc(sizeof *next) : NULL;
+    if (next && cetta_dependent_check_init(&next->term, input, goal, answer, debit)) {
+        next->needs = needs;
+        release_checked(prefix->candidate);
+        prefix->candidate = next;
+    } else free(next);
+}
+
 static struct RelayAdmission *admit_text(Typing *c, const TmText *text,
                                          struct RelayAdmission *before) {
     if (c->result.reason) return NULL;
@@ -2056,9 +2644,16 @@ static struct RelayAdmission *admit_text(Typing *c, const TmText *text,
         atomic_init(&fresh->refs, 1);
         fresh->before = relay_admission_retain(before);
         c->retained = &fresh->retained;
+        /* Only the first declaration sees exactly the preceding theory.
+         * Consume this hint even on a miss, so there is no history of
+         * proposals hanging from an extending signature. */
+        Checked *candidate = before ? before->candidate : NULL;
+        if (before) before->candidate = NULL;
         for (const RelayDeclaration *d = text->math_declarations; d; d = d->next) {
             ArenaMark boundary = arena_mark(c->arena);
-            bool ok = admit_math(c, d) && !c->result.reason && !tm_capacity_failed();
+            bool ok = admit_math(c, d, candidate) && !c->result.reason && !tm_capacity_failed();
+            release_checked(candidate);
+            candidate = NULL;
             arena_reset(c->arena, boundary);
             if (ok) continue;
             c->result.declaration = d->name;
@@ -2228,7 +2823,7 @@ static Atom *read_spine(Typing *c, Atom *term, Atom *args) {
     if (!args || args->kind != ATOM_EXPR) return outside(c, "arguments");
     Atom *f, *v;
     Atom *type = application(term, &f, &v)
-        ? infer_application(c, NULL, term, 0, NULL, WRITTEN_HEAD)
+        ? infer_application(c, NULL, term, 0, NULL)
         : infer(c, NULL, term);
     if (!type || args->expr.len > SIZE_MAX / sizeof(Atom *)) return NULL;
     Atom **steps = args->expr.len
@@ -2237,8 +2832,7 @@ static Atom *read_spine(Typing *c, Atom *term, Atom *args) {
     CettaExprIndex i = 0;
     Atom *status = sym(c, "Done");
     for (; i < args->expr.len; ++i) {
-        unsigned ready;
-        Atom *pi = head_at(c, type, &ready, WRITTEN_HEAD);
+        Atom *pi = weak_head(c, type);
         if (!pi) return NULL;
         if (!form(pi, "Pi", 2)) {
             status = sym(c, "NotFunction");
@@ -2295,16 +2889,45 @@ static Atom *at_levels(Typing *c, Atom *term, Atom *expected, Atom *limit) {
     return c->result.residual ? expected : NULL;
 }
 
-/* Treat a named type argument and its occurrences in the target as one
+/* A saturated constructor can expose both a parameter and an index in
+ * its result. Project from the checked goal with the same rigid fields
+ * as an omitted prefix. Never invent a field absent from the result. */
+static Atom *propose_constructor(Typing *c, Atom *term, Atom **goal, RelaySolution **solutions) {
+    Atom *head = operator_name(term);
+    if (!*goal || atom_has_vars(*goal) || head->kind != ATOM_SYMBOL) return NULL;
+    Family *f = c->families;
+    Constructor *k = NULL;
+    while (f && !(k = constructor(f, head))) f = f->older;
+    if (!k || inputs(term) != k->arity) return NULL;
+    Atom *target = fill(c, NULL, *goal, NULL);
+    if (!target || c->obligations || atom_has_vars(target) || level(c, NULL, target) < 0)
+        return NULL;
+    Atom *actual = weak_head(c, target);
+    Atom *result = constructor_result(c, f, k, 0);
+    if (!actual || !result) return NULL;
+    for (unsigned i = 0; i < k->arity; ++i) {
+        Atom *slot = arg(term, i + 1);
+        if (slot->kind != ATOM_VAR) continue;
+        Atom *x = read_parameter(c, result, actual, k->arity - i - 1);
+        if (x && !propose_slot(c, solutions, slot, x)) return NULL;
+    }
+    if (!*solutions) return NULL;
+    *goal = target;
+    return term;
+}
+
+/* Treat a named argument and its occurrences in the target as one
  * logical variable. Candidates cannot change the caller's environment. */
 static Atom *solve_application(Typing *c, Atom **term, Atom **expected) {
     Typing trial = *c;
     trial.obligations = NULL;
     trial.result = (RelayJudgment){.steps = c->result.steps};
     RelaySolution *solutions = NULL;
-    Atom *proposed = propose_arguments(&trial, NULL, *term, &solutions);
+    Atom *proposed = propose_arguments(&trial, NULL, *term, &solutions, TYPE_PREFIX, NULL, NULL);
     Atom *goal = *expected;
-    if (proposed && solutions && goal && atom_has_vars(goal)) {
+    if (!proposed && !solutions && !trial.result.reason)
+        proposed = propose_constructor(&trial, *term, &goal, &solutions);
+    if (proposed && solutions && (atom_has_vars(proposed) || (goal && atom_has_vars(goal)))) {
         Bindings env;
         bindings_init(&env);
         for (RelaySolution *it = solutions; it; it = it->next) {
@@ -2313,7 +2936,12 @@ static Atom *solve_application(Typing *c, Atom **term, Atom **expected) {
                 break;
             }
         }
-        if (proposed && !(goal = bindings_apply_graph(&env, c->arena, goal))) proposed = NULL;
+        if (proposed && goal && atom_has_vars(goal) &&
+            !(goal = bindings_apply_graph(&env, c->arena, goal))) proposed = NULL;
+        if (proposed && atom_has_vars(proposed)) {
+            proposed = bindings_apply_graph(&env, c->arena, proposed);
+            if (proposed && !atom_has_vars(proposed)) proposed = fill(&trial, NULL, proposed, goal);
+        }
         bindings_free(&env);
     }
     if (proposed && solutions && !trial.result.reason && !atom_has_vars(proposed) &&
@@ -2385,6 +3013,18 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
     eval_c_stack_boundary_capture(&c.stack);
     if (!establish(&c, program)) return c.result;
     if (request == RELAY_INDUCTION) {
+        /* A proposed declaration lives for this question only. It
+         * sees the established prefix and cannot change that prefix. */
+        if (expected) {
+            c.retained = arena;
+            if (!form(expected, "Inductive", 3)) reject(&c, "family-declaration");
+            else if (!admit_math(&c, &(RelayDeclaration){.name = term, .spec = expected}, NULL) &&
+                     !c.result.reason) {
+                cetta_eval_completion_record(&episode->completion, CETTA_EVAL_INCOMPLETE_CAPACITY);
+                stop(&c, CETTA_NIK_OUTCOME_INCOMPLETE, "capacity");
+            }
+            if (c.result.reason) return c.result;
+        }
         Family *f = family(&c, operator_name(term));
         if (f && term->kind == ATOM_EXPR) {
             Atom *target = NULL;
@@ -2407,6 +3047,8 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
     if (request == RELAY_USES) other = NULL;
     /* Admission can reset arenas and extend the signature. Only the
      * following judgment borrows stable syntax and a fixed signature. */
+    ArenaMark mark = arena_mark(arena);
+    Atom *requested = expected;
     ReadMemo memo = {0};
     c.expand = request == RELAY_ELABORATE;
     c.memo = &memo;
@@ -2428,7 +3070,23 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
         return c.result;
     }
     c.limit = limit;
-    Atom *type = read_terms(&c, &term, &expected, other);
+    Atom *input = term, *goal = expected;
+    struct RelayAdmission *prefix =
+        request == RELAY_SOURCE && goal && !other && !limit && lambda(input) &&
+        atom_is_exact_data(input) && atom_is_exact_data(goal) ? program->admission : NULL;
+    uint64_t start = c.result.steps;
+    bool hit = prefix && can_reuse(&c, prefix->candidate, input, goal);
+    Atom *type = hit ? atom_deep_copy(arena, arg(prefix->candidate->term.read.result, 1)) :
+                       read_terms(&c, &term, &expected, other);
+    if (hit && !type) {
+        cetta_eval_completion_record(&episode->completion, CETTA_EVAL_INCOMPLETE_CAPACITY);
+        stop(&c, CETTA_NIK_OUTCOME_INCOMPLETE, "capacity");
+        return c.result;
+    }
+    bool submitted = prefix && !hit && type && !memo.names.reads && !c.obligations &&
+        c.result.steps != UINT64_MAX;
+    uint64_t debit = c.result.steps - start;
+    Requirements required = c.needs;
     if (!type && !other && term && atom_has_vars(term) &&
         (request == RELAY_SOURCE || request == RELAY_ELABORATE || request == RELAY_NORMALIZE) &&
         c.result.outcome == CETTA_NIK_OUTCOME_OUTSIDE_FRAGMENT &&
@@ -2468,5 +3126,16 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
         cetta_eval_completion_record(&episode->completion, CETTA_EVAL_INCOMPLETE_CAPACITY);
         stop(&c, CETTA_NIK_OUTCOME_INCOMPLETE, "capacity");
     }
+    if (submitted && !c.result.reason && episode->completion == CETTA_EVAL_COMPLETE)
+        remember_check(&c, prefix, input, goal, term, expected, required, debit);
+    /* A check returning its caller's original type or only a verdict
+     * exports no scratch syntax. The saved declaration, if any, owns
+     * its terms. A normalized type, open retry or solution can still
+     * mention this region and must keep it. */
+    if (requested && (request == RELAY_SOURCE || request == RELAY_SYNTHESIZE) &&
+        (!c.result.type || c.result.type == requested) && !c.result.normal &&
+        !c.result.residual && !c.result.retry && !c.result.solutions && !c.result.witness &&
+        !arena_at_mark(arena, mark))
+        arena_reset(arena, mark);
     return c.result;
 }

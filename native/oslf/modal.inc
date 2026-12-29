@@ -6,35 +6,118 @@ static Rule *label_rule(Theory *t, CeAtom *l) {
     if (!l || same(atom_text(l),"any")) return NULL;
     const char *name=atom_text(l->items[1]);
     for (size_t i=0;i<t->nrules;++i)
-        if (!t->rules[i].equation && same(t->rules[i].name,name)) return t->rules+i;
+        if (!t->rules[i].equation && (same(t->rules[i].name,name) || rule_form(t->rules+i,name)))
+            return t->rules+i;
     return NULL;
 }
 
-static Truth along_path(Graph *g, Node *n, Edge *e, CeAtom *l, size_t pos) {
+/* A null endpoint is an unconstrained sort. Both a complete witness
+ * and a partially specified question use the same paired relation. */
+static bool fits_label(const Theory *t, const Rule *r, CeAtom *label, const char *from, const char *to) {
+    const RuleSorts *selected=rule_form(r,atom_text(label->items[1]));
+    if (selected) return (!from || same(from,selected->from)) && (!to || same(to,selected->to));
+    if (!from) return !to || rule_returns(t,r,to);
+    if (!to) return rule_starts(t,r,from);
+    return rule_pair(r,from,to);
+}
+
+/* A premise path can only continue where the declaration asks for
+ * another step. A freshness or table guard has no child firing. */
+static bool possible_path(Theory *t, CeAtom *label) {
+    while (form(label,"under",2)) {
+        Rule *r=label_rule(t,label);
+        if (!r || !r->step_premise) return false;
+        label=label->items[2];
+    }
+    return true;
+}
+
+static Truth accepts_trace(Graph *, const StepTrace *, CeAtom *, bool);
+
+/* A child can be a single step, one of the occurrences of a finite
+ * collection, or a segment of a path. Empty collections and reflexive
+ * paths contain no child firing. Never search inside a step's own
+ * premises until a further under label asks for that depth. */
+static Truth premise_label(Graph *g, CeAtom *p, CeAtom *label, bool *seen) {
+    for (;;) {
+        if (form(p,"matched",2)) {
+            CeAtom *choice=p->items[1];
+            if (!choice->len || !same(atom_text(choice->items[0]),"choose")) return OPEN;
+            p=p->items[2];
+        } else if (form(p,"scope",2)) {
+            CeAtom *sorts=p->items[1];
+            if (!sorts->len || !same(atom_text(sorts->items[0]),"sorts")) return OPEN;
+            p=p->items[2];
+            for (size_t j=1;j<sorts->len;++j) {
+                if (!form(p,"lam",1)) return OPEN;
+                p=p->items[1];
+            }
+        } else break;
+    }
+    const char *head=p->len?atom_text(p->items[0]):NULL;
+    if (same(head,"step") || (form(p,"prove",5) && same(atom_text(p->items[3]),"~>"))) {
+        *seen=true;
+        StepTrace child;
+        if ((same(head,"step") && p->len!=5) ||
+            !trace_of(&g->o->guest,p->items[1],p->items[2],p->items[p->len-1],&child)) return OPEN;
+        return accepts_trace(g,&child,label,false);
+    }
+    if (form(p,"prove",5) && same(atom_text(p->items[3]),"~>*")) {
+        p=p->items[5];
+        if (!p->len || !same(atom_text(p->items[0]),"witness")) return OPEN;
+        *seen=true;
+    } else if (same(head,"each-proof")) *seen=true;
+    else if (!same(head,"premises")) return NO;
+    Truth found=NO;
+    for (size_t i=1;i<p->len && found!=YES;++i)
+        found=either(found,premise_label(g,p->items[i],label,seen));
+    return found;
+}
+
+static Truth in_premises(Graph *g, const StepTrace *trace, CeAtom *label) {
+    if (!trace->premises) return OPEN;
+    bool seen=false;
+    Truth answer=premise_label(g,trace->premises,label,&seen);
+    return seen?answer:OPEN;
+}
+
+static Truth along_path(Graph *g, const StepTrace *e, CeAtom *source, const char *sort,
+                        CeAtom *l, size_t pos, bool below) {
     Theory *t=&g->o->guest;
     Rule *r=label_rule(t,l);
     if (!r) return YES;
     if (!g->remaining) return suspended(g,LIMIT_WORK);
     --g->remaining;
     bool top=form(l,"rule",1);
+    if (below && !fits_label(t,r,l,sort,sort)) return NO;
     Truth direct=NO;
-    if (pos>=e->at->len || !atom_text(e->at->items[pos])) {
+    /* A final choose names a match at this position, not another
+     * context around the redex. */
+    bool choice=pos+1==e->at->len && e->at->items[pos]->len &&
+                same(atom_text(e->at->items[pos]->items[0]),"choose");
+    if (pos>=e->at->len || choice) {
         if (same(r->name,e->rule))
-            direct=top?YES:r->conditional?OPEN:NO;
-    } else if (r->context && r->owner==n->head) {
+            direct=top?YES:r->step_premise?in_premises(g,e,l->items[2]):NO;
+    } else if (r->context && source->len && same(atom_text(source->items[0]),r->owner->representative)) {
         size_t index;
-        if (!natural(atom_text(e->at->items[pos]),&index) || index>=n->n) return OPEN;
+        if (!natural(atom_text(e->at->items[pos]),&index) || index>=source->len-1) return OPEN;
         if (r->owner->each || r->slot==index) {
             if (top) return YES;
-            Node *part=n->parts[index];
+            CeAtom *part=source->items[index+1];
+            Slot slot=r->owner->args[r->owner->each?0:index];
             size_t next=pos+1;
-            if (part->lambda) { part=part->parts[0]; ++next; }
-            direct=along_path(g,part,e,l->items[2],next);
+            for (size_t d=0;d<slot.levels;++d) {
+                if (!form(part,"lam",1)) return OPEN;
+                part=part->items[1];
+                ++next;
+            }
+            const char *child=r->owner->wrapped?r->owner->wrapped->sort:slot.sort;
+            direct=along_path(g,e,part,child,l->items[2],next,true);
         }
     }
     if (direct==YES || !r->context || !r->owner->each || !r->owner->unit ||
-        !same(n->sort,r->owner->sort)) return direct;
-    Truth lift=top ? YES : along_path(g,n,e,l->items[2],pos);
+        !same(sort,r->owner->sort)) return direct;
+    Truth lift=top ? YES : along_path(g,e,source,sort,l->items[2],pos,true);
     if (lift==YES) {
         if (!g->unit_lifts) g->unit_lifts=ce_alloc(&g->arena,t->nrules*sizeof(bool));
         g->unit_lifts[r-t->rules]=true;
@@ -42,13 +125,19 @@ static Truth along_path(Graph *g, Node *n, Edge *e, CeAtom *l, size_t pos) {
     return either(direct,lift);
 }
 
-static Truth accepts_edge(Graph *g, Node *source, Edge *e, CeAtom *l, bool backward) {
+static Truth accepts_trace(Graph *g, const StepTrace *trace, CeAtom *l, bool backward) {
     Theory *t=&g->o->guest;
     Rule *r=label_rule(t,l);
     if (!r) return YES;
-    if (!same(source->sort,backward?r->to:r->from) ||
-        !same(e->target->sort,backward?r->from:r->to)) return NO;
-    Truth matched=along_path(g,source,e,l,1);
+    const char *from=backward?trace->to:trace->from, *to=backward?trace->from:trace->to;
+    if (!fits_label(t,r,l,from,to)) return NO;
+    CeAtom *original=trace->source;
+    size_t position=1;
+    if (trace->at->len>1 && form(trace->at->items[1],"in",1)) {
+        original=trace->at->items[1]->items[1];
+        position=2;
+    }
+    Truth matched=along_path(g,trace,original,trace->from,l,position,false);
     /* Further presentations can supply other root and premise labels.
      * The unfiltered successors still bound all possible targets. */
     if (matched!=YES && (t->laws || (r->context && r->owner->each &&
@@ -64,11 +153,12 @@ typedef struct Incoming {
 
 static Truth forwards_to(Graph *g, Node *candidate, Node *goal, CeAtom *label) {
     Listing *forward=steps(g,candidate,false);
+    seek_target(g,candidate,goal);
     Truth possible=forward->complete?NO:OPEN;
     size_t index=0;
     for (Edge *e=forward->edges;e;e=e->next,++index) {
         if (e->target!=goal) continue;
-        possible=either(possible,accepts_edge(g,forward->witness_at,e,label,false));
+        possible=either(possible,accepts_trace(g,&e->trace,label,false));
         if (possible==YES) {
             Incoming *w=ce_alloc(&g->arena,sizeof(*w));
             *w=(Incoming){candidate,goal,index,g->incoming};
@@ -104,9 +194,16 @@ static bool incompatible(Theory *t, const RuleView *view, Node *n) {
     if (c==t->restriction || c==t->replicate || c==t->action || c==t->choice ||
         c==t->drop || c->cancel || c->transparent) return false;
     if (!n->head || !same(c->representative,n->head->representative)) return true;
-    if (c->element || view->arity!=n->n) return false;
+    if (c->element) {
+        /* Only the written members give a lower bound. The remainder
+         * may be empty. Bags and vectors preserve each occurrence,
+         * while a nonempty set may collapse to one member. */
+        size_t least=c->kind==SET && view->arity ? 1 : view->arity;
+        return c==n->head && n->n<least;
+    }
+    if (view->arity!=n->n) return false;
     for (size_t i=0;i<n->n;++i)
-        if (!c->args[i].domain && incompatible(t,view->parts[i],n->parts[i])) return true;
+        if (!c->args[i].levels && incompatible(t,view->parts[i],n->parts[i])) return true;
     return false;
 }
 
@@ -116,7 +213,7 @@ static bool inverse_covered(Graph *g, Formula *f, Node *n, Listing *l) {
     Theory *t=&g->o->guest;
     Rule *r=label_rule(t,f->label);
     if (!r || !f->backward || !l->enumerated) return false;
-    if (!same(r->to,n->sort)) return true;
+    if (!rule_returns(t,r,n->sort)) return true;
     for (QueryView *q=r->queries;q;q=q->next)
         if (q->table->supplied && !q->table->count && !q->table->via) return true;
     if (!r->context) return (r->inverse && !t->laws) || incompatible(t,r->output,n);
@@ -132,10 +229,10 @@ static bool identity_predecessor(Graph *g, Node *n, CeAtom *label) {
     if (t->laws || t->nequations || n->lambda || n->open) return false;
     for (size_t i=0;i<t->nterms;++i) {
         Constructor *lam=&t->terms[i];
-        if (lam->arity!=1 || !same(lam->args[0].domain,n->sort) || !same(lam->args[0].sort,n->sort)) continue;
+        if (lam->arity!=1 || lam->args[0].levels!=1 || !same(lam->args[0].domains[0],n->sort) || !same(lam->args[0].sort,n->sort)) continue;
         for (size_t j=0;j<t->nterms;++j) {
             Constructor *app=&t->terms[j];
-            if (app->arity!=2 || app->args[0].domain || app->args[1].domain ||
+            if (app->arity!=2 || app->args[0].levels || app->args[1].levels ||
                 !same(app->args[0].sort,lam->sort) || !same(app->args[1].sort,n->sort)) continue;
             if (!g->remaining || g->failed) return false;
             --g->remaining;
@@ -154,6 +251,57 @@ static bool plain(Formula *f, const char *op) {
     return !f->binder && same(f->op,op) && !f->label && !f->context;
 }
 
+/* When every argument fixes one value, a free constructor fixes one
+ * value too. Its dual fails on exactly that value. No step is inferred
+ * from the syntax of a predicate. A forward instance must still fire. */
+static Node *specified(Graph *g, Formula *f, bool want, size_t level) {
+    if (level>1024) return NULL;
+    while (plain(f,"not")) { f=f->args[0]; want=!want; }
+    if (plain(f,want?"is":"isNot")) return f->targets[0];
+    if (!plain(f,want?"built":"everyBuilt")) return NULL;
+    Theory *t=&g->o->guest;
+    if (t->laws || t->nequations) return NULL;
+    Constructor *c=constructor(t,f->name);
+    if (!c || c->element || c->wrapped || c->arity!=f->n) return NULL;
+    Node **args=ce_alloc(&g->arena,f->n*sizeof(*args));
+    for (size_t i=0;i<f->n;++i) {
+        if (c->args[i].levels) return NULL;
+        args[i]=specified(g,f->args[i],want,level+1);
+        if (!args[i] || args[i]->open || !same(args[i]->sort,c->args[i].sort)) return NULL;
+    }
+    return application(g,c,args,f->n);
+}
+
+typedef struct Excluded {
+    const char *label, *from, *to;
+    struct Excluded *next;
+} Excluded;
+
+static bool excluded_pair(Graph *g, Formula *f, Node *s) {
+    Theory *t=&g->o->guest;
+    Rule *r=label_rule(t,f->label);
+    const char *other=f->point?f->point->sort:NULL;
+    const char *from=f->backward?other:s->sort, *to=f->backward?s->sort:other;
+    if (r) {
+        if (fits_label(t,r,f->label,from,to)) return false;
+    } else {
+        /* A context keeps its own sort. In a free signature a change of
+         * sort can therefore come only from a declared root transition. */
+        if (!other || same(from,to) || t->laws || t->nequations || g->body_program ||
+            g->o->allocate || g->o->tables) return false;
+        for (size_t i=0;i<t->nrules;++i)
+            if (!t->rules[i].equation && rule_pair(t->rules+i,from,to)) return false;
+    }
+    const char *label=r?atom_text(f->label->items[1]):NULL;
+    for (Excluded *e=g->excluded;e;e=e->next)
+        if ((e->label==label || same(e->label,label)) && (e->from==from || same(from,e->from)) &&
+            (e->to==to || same(to,e->to))) return true;
+    Excluded *e=ce_alloc(&g->arena,sizeof(*e));
+    *e=(Excluded){label,from,to,g->excluded};
+    g->excluded=e;
+    return true;
+}
+
 static Truth observe(Graph *g, Formula *f, Node *s, Env *env, size_t depth, size_t stack) {
     if (!f->count) return truth(!f->universal);
     if (f->context) {
@@ -164,8 +312,13 @@ static Truth observe(Graph *g, Formula *f, Node *s, Env *env, size_t depth, size
             return OPEN;
         }
     }
+    if (!possible_path(&g->o->guest,f->label)) return truth(f->universal);
     if (plain(f->args[0],f->universal?"top":"bot")) return truth(f->universal);
-    if (f->count>1 && plain(f->args[0],f->universal?"isNot":"is")) return truth(f->universal);
+    if (!f->checked_point) {
+        f->point=specified(g,f->args[0],!f->universal,0);
+        f->checked_point=true;
+    }
+    if ((f->count>1 && f->point) || excluded_pair(g,f,s)) return truth(f->universal);
     if (!depth) {
         if (!f->backward && g->o->guest.simple_effects && s->head && !s->head->redex) {
             g->terminal=s->head->name;
@@ -174,6 +327,7 @@ static Truth observe(Graph *g, Formula *f, Node *s, Env *env, size_t depth, size
         return suspended(g,LIMIT_ROUNDS);
     }
     Listing *l=steps(g,s,f->backward);
+    if (!f->backward && f->count==1 && f->point) seek_target(g,s,f->point);
     bool complete=l->complete || inverse_covered(g,f,s,l);
     bool ambiguous=false;
     size_t sure=0,possible=0;
@@ -185,7 +339,7 @@ static Truth observe(Graph *g, Formula *f, Node *s, Env *env, size_t depth, size
         if (first!=e) continue;
         Truth matches=NO;
         for (Edge *p=e;p && matches!=YES;p=p->next) if (p->target==e->target)
-            matches=either(matches,accepts_edge(g,l->witness_at,p,f->label,f->backward));
+            matches=either(matches,accepts_trace(g,&p->trace,f->label,f->backward));
         if (matches==NO) continue;
         Truth v=evaluate(g,f->args[0],e->target,env,depth-1,stack+1);
         if (f->universal) v=negate(v);
@@ -209,9 +363,8 @@ static Truth observe(Graph *g, Formula *f, Node *s, Env *env, size_t depth, size
     /* Checking a forward instance can witness existence without any
      * claim to have generated the entire inverse relation. */
     if (f->backward && !complete && f->count==1 && !g->failed) {
-        if (plain(f->args[0],f->universal?"isNot":"is")) {
-            Node *candidate=f->args[0]->targets[0];
-            Truth reaches=forwards_to(g,candidate,s,f->label);
+        if (f->point) {
+            Truth reaches=forwards_to(g,f->point,s,f->label);
             return f->universal?negate(reaches):reaches;
         }
         if (plain(f->args[0],f->universal?"bot":"top")) {
@@ -227,6 +380,19 @@ static Truth observe(Graph *g, Formula *f, Node *s, Env *env, size_t depth, size
 }
 
 static void label_evidence(Graph *g, FILE *out) {
+    if (g->excluded) {
+        fputs(",\"excluded_sorts\":[",out);
+        for (Excluded *e=g->excluded;e;e=e->next) {
+            if (e!=g->excluded) fputc(',',out);
+            fputs("{\"label\":",out);
+            if (e->label) oslf_json(out,e->label);
+            else fputs("null",out);
+            if (e->from) { fputs(",\"source\":",out); oslf_json(out,e->from); }
+            if (e->to) { fputs(",\"target\":",out); oslf_json(out,e->to); }
+            fputc('}',out);
+        }
+        fputc(']',out);
+    }
     if (g->incoming) {
         fputs(",\"predecessor_witnesses\":[",out);
         for (Incoming *w=g->incoming;w;w=w->next) {

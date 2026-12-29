@@ -75,14 +75,16 @@ $(TCALC_ARCHIVE): $(TCALC_LINK) native/tcalc/build.mk
 LDFLAGS += $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES)
 BRIDGE_DEPS += $(TCALC_ARCHIVE)
 
-TCALC_CORE_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_memory.c tcalc_digits.c tcalc_natural.c tcalc_binder.c tcalc_reflection.c tcalc_scoped.c tcalc_collection.c tcalc_formation.c tcalc_enumeration.c tcalc_context.c tcalc_derivation.c tcalc_numbers.c tcalc_names.c tcalc_closed.c tcalc_conclusions.c tcalc_construct.c tcalc_proofs.c tcalc_prove.c tcalc_functional.c tcalc_pool.c tcalc_qdag.c)
+TCALC_CORE_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_memory.c tcalc_digits.c tcalc_natural.c tcalc_binder.c tcalc_reflection.c tcalc_actions.c tcalc_scoped.c tcalc_collection.c tcalc_formation.c tcalc_enumeration.c tcalc_context.c tcalc_derivation.c tcalc_numbers.c tcalc_names.c tcalc_closed.c tcalc_conclusions.c tcalc_construct.c tcalc_proofs.c tcalc_prove.c tcalc_functional.c tcalc_pool.c tcalc_qdag.c)
 TCALC_SRC = $(TCALC_CORE_SRC) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_notation.c tcalc_cli.c tcalc_parallel.c tcalc_x86.c tcalc_compiled.c tcalc_binary.c)
 TCALC_REF_CLIENTS := $(addprefix native/tcalc/,tcalc_scoped tcalc_syntax tcalc_proofs)
 $(foreach tag,.o .stage0.o .runtime-stats.o,$(addsuffix .$(BUILD_OBJ_TAG)$(tag),$(TCALC_REF_CLIENTS))): $(TCALC_VENDOR_LOCK)
 native/tcalc/tcalc_scoped.%.o: CFLAGS += -I$(TCALC_REF_DIR)
 native/tcalc/tcalc_syntax.%.o native/tcalc/tcalc_proofs.%.o: CFLAGS += -I$(TCALC_REF_DIR)
 native/tcalc/tcalc_syntax.%.o: native/tcalc/tcalc_judgments.inc native/tcalc/tcalc_computed.inc native/tcalc/tcalc_natural.h native/tcalc/tcalc_sessions.inc native/tcalc/tcalc_typed.inc native/tcalc/tcalc_certificates.inc native/tcalc/tcalc_judgment_names.inc native/tcalc/tcalc_frontier.h native/tcalc/tcalc_contexts.h native/tcalc/tcalc_numbers.h native/tcalc/tcalc_names.h native/tcalc/tcalc_conclusions.h native/tcalc/tcalc_construct.h native/tcalc/tcalc_closed.h
-native/tcalc/tcalc_syntax.%.o: $(TCALC_REF_DIR)/tcalc_binder_name.h
+TCALC_PLACE_HEADERS := native/mam/cetta_mam_place.h native/mam/cetta_mam_place_env.h
+TCALC_READER_HEADERS := $(TCALC_PLACE_HEADERS) native/mam/cetta_mam_decimal.h
+native/tcalc/tcalc_syntax.%.o: $(TCALC_REF_DIR)/tcalc_binder_name.h $(TCALC_READER_HEADERS)
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
 # The MeTTa module, its proof guest sessions, and native CeTTa spaces link into the host.
@@ -93,13 +95,13 @@ ifeq ($(ENABLE_JSON_GSLT),0)
 SRC += native/json_direct_v1.c
 endif
 
-TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_functional.h tcalc_core.h tcalc_find.h tcalc_flat_layout.h tcalc_records.h tcalc_term_facts.h tcalc_syntax.h tcalc_notation.h \
-	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_digits.h tcalc_natural.h tcalc_binder.h tcalc_spelling.inc tcalc_term_memo.h tcalc_memory.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_numbers.h tcalc_names.h tcalc_conclusions.h tcalc_construct.h tcalc_frontier.h tcalc_judgments.inc tcalc_computed.inc tcalc_sessions.inc tcalc_typed.inc tcalc_certificates.inc tcalc_judgment_names.inc tcalc_relation_calls.inc tcalc_presentations.inc tcalc_pool.h tcalc_qdag.h tcalc_cursor.h tcalc_binary.h x86/ordinary_flat_cesta.h \
+TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_functional.h tcalc_core.h tcalc_find.h tcalc_flat_layout.h tcalc_records.h tcalc_term_facts.h tcalc_syntax.h tcalc_notation.h tcalc_actions.h \
+	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_digits.h tcalc_natural.h tcalc_binder.h tcalc_spelling.inc tcalc_term_memo.h tcalc_memory.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_numbers.h tcalc_names.h tcalc_conclusions.h tcalc_construct.h tcalc_frontier.h tcalc_judgments.inc tcalc_computed.inc tcalc_sessions.inc tcalc_typed.inc tcalc_certificates.inc tcalc_judgment_names.inc tcalc_relation_calls.inc tcalc_presentations.inc tcalc_domains.inc tcalc_pool.h tcalc_qdag.h tcalc_cursor.h tcalc_binary.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \
 	native/kernel/kernel.h native/kernel/tcalc_bridge.h native/kernel/batch.h native/open_memstream_v1.h \
-	native/mam/cetta_mam_bucket10.h native/mam/cetta_mam_compact_index.h native/mam/cetta_mam_spine_order.h native/mam/cetta_mam_slot_order.h native/mam/cetta_mam_joint_choices.h \
+	native/mam/cetta_mam_bucket10.h native/mam/cetta_mam_compact_index.h native/mam/cetta_mam_row_index.h native/mam/cetta_mam_spine_order.h native/mam/cetta_mam_slot_order.h native/mam/cetta_mam_decimal.h native/mam/cetta_mam_joint_choices.h \
 	native/mam/cetta_qdag_plan.h native/mam/cetta_qdag_frame.h native/mam/cetta_qdag_bank.h
 # The unit's sources: the calculus, the storage (persistent maps of atoms and
 # the stores built on them) and the run by delta it includes, and the adapter
@@ -343,6 +345,7 @@ TCALC_FLAGS_moving-tables = $(TCALC_SANITIZE_CFLAGS) -DTC_MOVE_TABLES=1024
 TCALC_SERVICE_SRC = $(addprefix native/tcalc/,tcalc_inference.c tcalc_solver.c tcalc_premises.c) src/deep_call.c
 tcalc_objects = $(patsubst %.c,$(TCALC_TEST_DIR)/$(1)/%.o,$(2) $(TCALC_SERVICE_SRC))
 define tcalc_object_rule
+$(TCALC_TEST_DIR)/$(1)/native/tcalc/tcalc_syntax.o: $(TCALC_READER_HEADERS)
 $(call tcalc_objects,$(1),$(TCALC_SRC) $(CHECKED_SRC)): $(TCALC_TEST_DIR)/$(1)/%.o: %.c native/tcalc/build.mk
 	@mkdir -p $$(@D)
 	$$(CC) $$(TCALC_FLAGS_$(1)) $$(if $$(filter %/tcalc_solver.c,$$<),-Wno-shadow) $$(TCALC_TEST_INCLUDES) -MMD -MP -c $$< -o $$@
@@ -391,7 +394,7 @@ $(addprefix $(TCALC_TEST_DIR)/,tcalc_successors_test tcalc_decide_test): $(TCALC
 		tests/tcalc/%.c $(call tcalc_small,sanitized) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
 	$(call tcalc_test_program,sanitized)
 
-TCALC_PLAIN_TESTS = tcalc_context_test tcalc_binder_test tcalc_formed_terms_test tcalc_sort_form_test \
+TCALC_PLAIN_TESTS = tcalc_context_test tcalc_binder_test tcalc_spelling_rows_test tcalc_field_clash_test tcalc_formed_terms_test tcalc_sort_form_test \
 	tcalc_numbers_test tcalc_names_test tcalc_digits_test tcalc_dropped_terms_test tcalc_inference_index_test \
 	tcalc_closed_test tcalc_frame_values_test tcalc_command_store_test tcalc_search_test tcalc_conclusions_test tcalc_qdag_test \
 	tcalc_set_history
@@ -417,7 +420,8 @@ $(TCALC_TEST_DIR)/tcalc_prefix_wave_test: tests/tcalc/tcalc_prefix_wave_test.c \
 
 $(TCALC_TEST_DIR)/tcalc_prefix_wave_faults: tests/tcalc/tcalc_prefix_wave_faults.c tests/tcalc/refused_requests.h \
 		$(call tcalc_whole,plain) $(TCALC_HEADERS) $(TCALC_PARALLEL_HEADERS) | $(TCALC_TEST_DIR)
-	$(call tcalc_test_program,plain,-pthread $(TCALC_REFUSED_REQUESTS) -Xlinker --wrap=pthread_create -Xlinker --wrap=pthread_attr_setstacksize)
+	$(call tcalc_test_program,plain,-pthread $(TCALC_REFUSED_REQUESTS) -Xlinker --wrap=pthread_create -Xlinker --wrap=pthread_attr_setstacksize \
+        -Xlinker --wrap=tc_judgments_open_queries -Xlinker --wrap=tc_judgment_session_run_query)
 
 # The arithmetic of numbers needs nothing else.
 $(TCALC_TEST_DIR)/tcalc_natural_test: tests/tcalc/tcalc_natural_test.c native/tcalc/tcalc_natural.c native/tcalc/tcalc_natural.h | $(TCALC_TEST_DIR)
@@ -472,7 +476,7 @@ endef
 
 test-tcalc-core: $(TCALC_TEST_DIR)/tcalc_main_sanitized $(TCALC_TEST_DIR)/tcalc_session_main_sanitized $(TCALC_TEST_DIR)/tcalc_successors_test $(TCALC_TEST_DIR)/tcalc_decide_test $(TCALC_TEST_DIR)/tcalc_allocation_faults \
 		$(TCALC_TEST_DIR)/tcalc_answer_faults $(TCALC_TEST_DIR)/tcalc_session_faults \
-		$(TCALC_TEST_DIR)/tcalc_compiled_test $(TCALC_TEST_DIR)/tcalc_context_test $(TCALC_TEST_DIR)/tcalc_binder_test \
+		$(TCALC_TEST_DIR)/tcalc_compiled_test $(TCALC_TEST_DIR)/tcalc_context_test $(TCALC_TEST_DIR)/tcalc_binder_test $(TCALC_TEST_DIR)/tcalc_spelling_rows_test $(TCALC_TEST_DIR)/tcalc_field_clash_test \
 		$(TCALC_TEST_DIR)/tcalc_formed_terms_test $(TCALC_TEST_DIR)/tcalc_sort_form_test $(TCALC_TEST_DIR)/tcalc_numbers_test $(TCALC_TEST_DIR)/tcalc_names_test $(TCALC_TEST_DIR)/tcalc_digits_test $(TCALC_TEST_DIR)/tcalc_dropped_terms_test $(TCALC_TEST_DIR)/tcalc_natural_test $(TCALC_TEST_DIR)/tcalc_text_test $(TCALC_TEST_DIR)/tcalc_inference_index_test \
 		$(TCALC_TEST_DIR)/tcalc_closed_test $(TCALC_TEST_DIR)/tcalc_closed_parts_test $(TCALC_TEST_DIR)/tcalc_frame_values_test $(TCALC_TEST_DIR)/tcalc_command_store_test $(TCALC_TEST_DIR)/tcalc_search_test $(TCALC_TEST_DIR)/tcalc_conclusions_test $(TCALC_TEST_DIR)/tcalc_growth_test $(TCALC_TEST_DIR)/tcalc_prefix_wave_test $(TCALC_TEST_DIR)/tcalc_prefix_wave_faults
 	$(call tcalc_check,$(TCALC_TEST_DIR)/tcalc_main_sanitized,standalone core with sanitizers)
@@ -487,6 +491,8 @@ test-tcalc-core: $(TCALC_TEST_DIR)/tcalc_main_sanitized $(TCALC_TEST_DIR)/tcalc_
 	@$(TCALC_TEST_DIR)/tcalc_decide_test
 	@$(TCALC_TEST_DIR)/tcalc_context_test
 	@$(TCALC_TEST_DIR)/tcalc_binder_test
+	@$(TCALC_TEST_DIR)/tcalc_spelling_rows_test
+	@$(TCALC_TEST_DIR)/tcalc_field_clash_test
 	@$(TCALC_TEST_DIR)/tcalc_formed_terms_test
 	@$(TCALC_TEST_DIR)/tcalc_sort_form_test
 	@$(TCALC_TEST_DIR)/tcalc_numbers_test

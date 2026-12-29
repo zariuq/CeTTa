@@ -95,8 +95,26 @@
 ; The ledger records identities. Its projection forgets neither which
 ; observation was withdrawn nor which derivation was selected.
 (= (ev:assert $space $id $claim)
-   (count (transform:commit-one $space (, (absent (Live $id $prior))
-                               (absent (Withdrawn $id $old))) (Live $id $claim))))
+   (ev:assert-from $space $id $claim (quote (,))))
+(= (ev:assert-from $space $id $claim $source)
+   (count (transform:commit-one $space
+     (, $source (absent (Live $id $prior)) (absent (Withdrawn $id $old)))
+     (Live $id $claim))))
+
+; Spend the selected mail only if its ID is still fresh in the ledger.
+; A failed claim keeps the head for inspection by the queue owner.
+(= (ev:receive $space $q)
+   (if (or (== $space $q) (not (== (get-type $q) (Typed (Space queue)))))
+     InvalidSource
+     (if (== (space-len $q) 0) Idle
+       (let $item (space:queue:peek $q)
+         (if (ev:closed $item)
+           (case $item
+             (((QueuedObs $id $claim)
+               (let $n (ev:assert-from $space $id $claim (quote (take $q $item)))
+                 (RecordedFromQueue $id $claim $n)))
+              ($other InvalidObservation)))
+           InvalidObservation)))))
 (= (ev:withdraw $space $id)
    (count (transform:commit-one $space (take (Live $id $prior)) (Withdrawn $id $prior))))
 (= (ev:visible $space) (match $space (Live $id $claim) $id))

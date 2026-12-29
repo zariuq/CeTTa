@@ -1,1 +1,1 @@
-error: 3:25: expected take, read, make, tell, check, fresh, absent, any, count, query or collect
+error: 3:25: expected take, read, ports, make, tell, check, fresh, absent, any, count, query or collect

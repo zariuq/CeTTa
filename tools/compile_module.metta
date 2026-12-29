@@ -1,12 +1,14 @@
 ; Compiles a theory of a module to a program of the Transform calculus:
 ;
-;   cetta --no-results --lang petta tools/compile_module.metta [--signature TABLE [--session LAYER]] PROGRAM MODULE THEORY [STRATEGY]
+;   cetta --no-results --lang petta tools/compile_module.metta [--signature TABLE [--session LAYER]] PROGRAM MODULE THEORY [STRATEGY | --checked | --proofs | --recording | --outcomes INITIAL [WORKERS]]
 ;
 ; PROGRAM is the file that is written. With a STRATEGY, the name of a block of the theory, the judgments
 ; are asked as this block says, and a premise is answered by what the module computes for it.
 ; With --signature, the reader gets separate constructor and judgment ports.
 ; A strategy exposes computation. Without one the program checks supplied
 ; proofs. A session layer extends its argument using the same module reader.
+; --checked validates request ports. --proofs checks supplied derivations and
+; --recording produces them. --outcomes schedules a closed initial bag.
 ; An open request or invalid declaration writes no program.
 ; The exit status is 0 if PROGRAM is written, 1 if no program was derived, 2 if PROGRAM cannot be written,
 ; and 3 for other arguments than these.
@@ -19,6 +21,27 @@
      (((cons $program (cons $module (cons $theory ())))
        (compile-module:write (compile-module:text $program)
          (gslt:compile-transform (compile-module:text $module) (compile-module:text $theory) LNil)))
+      ((cons $program (cons $module (cons $theory (cons --checked ()))))
+       (compile-module:write (compile-module:text $program)
+         (gslt:compile-checked (compile-module:text $module) (compile-module:text $theory) LNil)))
+      ((cons $program (cons $module (cons $theory (cons --proofs ()))))
+       (compile-module:write (compile-module:text $program)
+         (gslt:compile-with-proofs (compile-module:text $module) (compile-module:text $theory) LNil)))
+      ((cons $program (cons $module (cons $theory (cons --recording ()))))
+       (compile-module:write (compile-module:text $program)
+         (gslt:compile-recording (compile-module:text $module) (compile-module:text $theory) LNil)))
+      ((cons $program (cons $module (cons $theory (cons --outcomes $rest))))
+       (case $rest
+         (((cons $initial ()) (compile-module:run $program $module $theory $initial 1))
+          ((cons $initial (cons $workers ()))
+           (let $digits (compile-module:text $workers)
+             (if (and (not (== $digits "")) (str:is-all-in digit $digits))
+                 (let $n (str:string->number $digits)
+                   (if (and (> $n 0) (<= $n 4294967295))
+                       (compile-module:run $program $module $theory $initial $n)
+                       (compile-module:usage)))
+                 (compile-module:usage))))
+          ($_ (compile-module:usage)))))
       ((cons $program (cons $module (cons $theory (cons $strategy ()))))
        (compile-module:write (compile-module:text $program)
          (gslt:compile-computing (compile-module:text $module) (compile-module:text $theory) LNil
@@ -33,7 +56,7 @@
           ($other (compile-module:usage)))))
       ($_ (compile-module:usage)))))
 (= (compile-module:usage)
-   (let $_said (println! "arguments: [--signature TABLE [--session LAYER]] PROGRAM MODULE THEORY [STRATEGY]") 3))
+   (let $_said (println! "arguments: [--signature TABLE [--session LAYER]] PROGRAM MODULE THEORY [STRATEGY | --checked | --proofs | --recording | --outcomes INITIAL [WORKERS]]") 3))
 (= (compile-module:checked $table $program $module $theory $strategy)
    (let* (($file (compile-module:text $program)) ($types (compile-module:text $table)))
      (if (== $file $types) (compile-module:usage)
@@ -42,6 +65,18 @@
              (case (compile-module:written $types (fs:write $types $signature))
                ((0 (compile-module:written $file (fs:write $file $text))) ($failed $failed))))
             ($other (let $_said (println! $other) 1)))))))
+(= (compile-module:run $program $module $theory $initial $workers)
+   (case (fs:read-text (compile-module:text $initial))
+     (((Error $_call $why) (let $_said (println! (Error $initial $why)) 1))
+      ($seed
+       (case (gslt:compile-outcomes (compile-module:text $module) (compile-module:text $theory) LNil $seed)
+         (((Compiled $rules $frames $text)
+           (case (tcalc:planned-outcomes $text "" $workers)
+             (((Error $_request $why) (let $_said (println! (Error $module $why)) 1))
+              ($answers
+               (let $status (compile-module:write (compile-module:text $program) (Compiled $rules $frames $text))
+                 (if (== $status 0) (let $_said (println! $answers) 0) $status))))))
+          ($bad (let $_said (println! $bad) 1))))))))
 (= (compile-module:write $program $compiled)
    (case $compiled
      (((Compiled $_rules $_frames $text) (compile-module:written $program (fs:write $program $text)))

@@ -27,6 +27,6 @@
                               (((gslt:invalid $why $where) (invalid $theory $why $where)) ($other (compiled $theory)))))))
          (short:invalid $module $more))))
 !(short:invalid "tests/tcalc/short_forms.module"
-  ("RestBelow" "AskedOutside" "StepOutside" "EqualOutside" "OtherBinder" "TwoSorts" "NoSort" "NameAndBinder" "NoSuchSign" "TwoAlike" "MentionedW" "TwoChanges" "ReadLater" "ChangeLost"
+  ("RestBelow" "BinderInCall" "BinderInBoth" "AskedOutside" "StepOutside" "EqualOutside" "OtherBinder" "TwoSorts" "NoSort" "NameAndBinder" "NoSuchSign" "TwoAlike" "MentionedW" "TwoChanges" "ReadLater" "ChangeLost"
    "NothingHandsOn" "InARewrite" "NoSuchPart" "NoSuchWord" "NotWritten" "NotListed" "NoLists" "NoLaws"))
 !(short:invalid "tests/tcalc/short_forms_in_words.module" ("Mentioned" "Outside"))

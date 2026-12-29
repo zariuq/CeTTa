@@ -87,5 +87,23 @@ Module LocalFacts {
       Check . items:HashSet(T) | forAll(items,x,permission(x)) |- "Open"(#{...items}) = "Closed"(#{...items});
     }
   }
+  Theory After() {
+    Types { Bit; }
+    Terms { Off . |- "off" : Bit; On . |- "on" : Bit; }
+    Judgments {
+      flip(Bit) -> (Bit);
+      same(Bit,Bit);
+      other(Bit,Bit);
+      back(Bit) -> (Bit);
+    }
+    Inferences {
+      TurnOn . |- flip("Off","On");
+      TurnOff . |- flip("On","Off");
+      Is . x:Bit, y:Bit, z:Bit | flip(x,z), [Bit] z == y |- same(x,y);
+      IsNot . x:Bit, y:Bit, z:Bit | flip(x,z), [Bit] z /= y |- other(x,y);
+      Twice . x:Bit, y:Bit, z:Bit |
+        flip(x,y), [Bit] x /= y, flip(y,z), [Bit] x == z |- back(x,z);
+    }
+  }
   theory ScopeChoice()
 }

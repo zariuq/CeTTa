@@ -292,30 +292,50 @@ static bool syntactic_family_level(const LeanKernel *k, const LeanDecl *d, LeanT
 /* Compute exact syntactic field_uses for a constructor whose type has
  * num_params + fields syntactic L_PI binders (verified inside worker). */
 static bool syntactic_ctor_field_uses(LeanKernel *k, const LeanDecl *cd, LeanTerm *out_uses) {
+    uint32_t params = cd->num_params, count = cd->fields;
+    if (params > UINT32_MAX - count) return false;
+    bool project = count && lean_project_fields(k);
     LeanTerm it = cd->type;
-    for (uint32_t i = 0; i < cd->num_params; ++i) {
+    for (uint32_t i = 0; i < params; ++i) {
         if (tag(k, it) != L_PI) return false;
-        it = lean_open(k, it, local_name(k, i + 1u));
+        it = project ? body_of(k, it) : lean_open(k, it, local_name(k, i + 1));
         if (!it) return false;
     }
-    uint32_t nf = cd->fields;
-    LeanTerm stack[32];
-    LeanTerm *uses = nf <= 32 ? stack : (LeanTerm *)malloc(nf * sizeof(*uses));
-    if (nf && !uses) return false;
-    bool ok = true;
-    for (uint32_t i = 0; i < nf; ++i) {
-        if (tag(k, it) != L_PI) { ok = false; break; }
-        LeanTerm x = local_name(k, cd->num_params + i + 1u);
-        LeanTerm o1 = lean_open(k, it, x);
-        LeanTerm o0 = lean_open(k, it, local_name(k, 0));
-        if (!o1 || !o0) { ok = false; break; }
-        uses[i] = small(k, o1 != o0);
-        it = o1;
+    /* Verify the claimed width before allocating from it. */
+    LeanTerm end = it;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (tag(k, end) != L_PI) return false;
+        end = body_of(k, end);
     }
-    if (ok && tag(k, it) == L_PI) ok = false;
+    if (!end || tag(k, end) == L_PI) return false;
+    LeanTerm stack[32] = {0};
+    LeanTerm *uses = count <= 32 ? stack : calloc(count, sizeof(*uses));
+    if (!uses) return false;
+    bool ok = true;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (project) {
+            LeanTerm type = domain(k, it);
+            if (!type || lean_field_image(k, type, NULL, params, params + i, uses) != type) {
+                ok = false;
+                break;
+            }
+            it = body_of(k, it);
+        } else {
+            LeanTerm x = local_name(k, params + i + 1);
+            LeanTerm o1 = lean_open(k, it, x);
+            LeanTerm o0 = lean_open(k, it, local_name(k, 0));
+            if (!o1 || !o0) { ok = false; break; }
+            uses[i] = small(k, o1 != o0);
+            it = o1;
+        }
+    }
+    if (project && ok) {
+        ok = lean_field_image(k, it, NULL, params, params + count, uses) == it;
+        if (ok) for (uint32_t i = 0; i < count; ++i) uses[i] = small(k, uses[i]);
+    }
     if (ok) {
-        *out_uses = lean_vector(k, uses, nf);
-        if (!*out_uses) ok = false;
+        *out_uses = lean_vector(k, uses, count);
+        ok = *out_uses != 0;
     }
     if (uses != stack) free(uses);
     return ok && k->status == LEAN_ACCEPT;
@@ -371,6 +391,7 @@ static bool lean_wave_worker_init(uint32_t worker_id, void *vprefix, void **work
     wk->binder = binder;
     wk->borrowed_terms = true;
     wk->wave_worker = true;
+    wk->default_work = master->default_work;
     memcpy(wk->tags, master->tags, sizeof wk->tags);
     wk->nil = master->nil;
     wk->zero = master->zero;

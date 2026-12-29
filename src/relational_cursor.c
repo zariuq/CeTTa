@@ -211,7 +211,7 @@ static bool relational_leaf_count(const CettaRelationalPlan *plan,
  * Inlining specializes the NULL-budget drain: it keeps the same transitions
  * without checking or recording a suspension allowance in its inner loop. */
 static inline __attribute__((always_inline)) void relational_cursor_run(
-    CettaRelationalCountCursor *cursor, uint64_t *remaining) {
+    CettaRelationalCountCursor *cursor, uint64_t *remaining, uint64_t limit) {
     if (cursor->status != CETTA_RELATIONAL_COUNT_PAUSED)
         return;
     const CettaRelationalPlan *plan = cursor->plan;
@@ -294,7 +294,15 @@ leaf:
     RELATIONAL_TICK(RELATIONAL_CURSOR_LEAF);
     work.leaf_assignments++;
     uint64_t leaf_weight = 0u;
-    if (!relational_leaf_count(plan, ranges, &total, &leaf_weight)) {
+    /* Every surviving range is nonempty. An unrepresentable product
+     * or sum therefore exceeds every positive machine-sized limit.
+     * Full counting still reports overflow and publishes nothing. */
+    uint64_t before = total;
+    bool exact = relational_leaf_count(plan, ranges, &total, &leaf_weight);
+    if (limit && (!exact || total >= limit)) {
+        total = limit;
+        leaf_weight = limit - before;
+    } else if (!exact) {
         cursor->status = CETTA_RELATIONAL_COUNT_OVERFLOW;
         goto stopped;
     }
@@ -303,7 +311,7 @@ leaf:
         cursor->status = CETTA_RELATIONAL_COUNT_STOPPED;
         goto stopped;
     }
-    if (!variables)
+    if (!variables || (limit && total == limit))
         goto complete;
 advance:
     RELATIONAL_TICK(RELATIONAL_CURSOR_ADVANCE);
@@ -356,7 +364,7 @@ CettaRelationalCountStatus cetta_relational_count_cursor_advance(
     if (cursor) {
         if (!cetta_relational_plan_valid_for(cursor->plan, space))
             cursor->status = CETTA_RELATIONAL_COUNT_INVALIDATED;
-        relational_cursor_run(cursor, &remaining);
+        relational_cursor_run(cursor, &remaining, 0u);
         if (!cetta_relational_plan_valid_for(cursor->plan, space))
             cursor->status = CETTA_RELATIONAL_COUNT_INVALIDATED;
     }
@@ -391,38 +399,6 @@ bool cetta_relational_count_cursor_storage(const CettaRelationalCountCursor *cur
     return true;
 }
 
-bool cetta_relational_plan_count(const CettaRelationalPlan *plan, const Space *space,
-    uint64_t *count, CettaRelationalWork *work) {
-    CETTA_SCOPED_SPACE_ASKED(shared_read, space);
-    if (!count || !cetta_relational_plan_valid_for(plan, space) ||
-        plan->tuples_unsorted)
-        return false;
-    CettaRelationalCountCursor *cursor = relational_cursor_initialize(plan);
-    if (!cursor)
-        return false;
-    relational_cursor_run(cursor, NULL);
-    bool counted = cetta_relational_plan_valid_for(plan, space) &&
-        relational_cursor_publish(cursor, count, work);
-    cetta_relational_count_cursor_free(cursor);
-    /* Each open tuple's part counts the combinations holding that tuple. */
-    for (size_t i = 0u; counted && i < plan->open_part_count; i++) {
-        const RelationalOpenPart *part = &plan->open_parts[i];
-        uint64_t part_count = 1u;
-        CettaRelationalWork part_work = {0};
-        counted = (!part->plan ||
-                   cetta_relational_plan_count(part->plan, space, &part_count,
-                                               &part_work)) &&
-            !__builtin_add_overflow(*count, part_count, count);
-        if (counted && work) {
-            work->key_seeks += part_work.key_seeks;
-            work->key_comparisons += part_work.key_comparisons;
-            work->candidate_prefixes += part_work.candidate_prefixes;
-            work->leaf_assignments += part_work.leaf_assignments;
-        }
-    }
-    return counted;
-}
-
 typedef struct {
     const RelationalOpenPart *part;
     CettaRelationalVisit visit;
@@ -441,14 +417,109 @@ static bool relational_part_visit(void *context, const AtomId *values,
     return run->visit(run->context, run->values, weight);
 }
 
-/* The count's navigation, with a visitor at its leaves.  The factors hold
- * every tuple the plan was prepared from, so the run reads no live state and
- * needs no validity check once it has started. */
+/* A ground range and its wildcard parts form a single observation.
+ * The caller sees the total and work only after the last part succeeds.
+ * Callback effects are visible as they occur. All nested plans own
+ * their tuples, so a visitor extending the space cannot change the
+ * tail of a prepared enumeration. */
+typedef struct {
+    uint64_t count;
+    CettaRelationalWork work;
+} RelationalResult;
+
+static bool relational_accumulate(RelationalResult *sum, const RelationalResult *part) {
+    CettaRelationalWork *a = &sum->work;
+    const CettaRelationalWork *b = &part->work;
+    if (b->peak_bytes > a->peak_bytes) a->peak_bytes = b->peak_bytes;
+    return !__builtin_add_overflow(sum->count, part->count, &sum->count) &&
+           !__builtin_add_overflow(a->key_seeks, b->key_seeks, &a->key_seeks) &&
+           !__builtin_add_overflow(a->key_comparisons, b->key_comparisons, &a->key_comparisons) &&
+           !__builtin_add_overflow(a->candidate_prefixes, b->candidate_prefixes, &a->candidate_prefixes) &&
+           !__builtin_add_overflow(a->leaf_assignments, b->leaf_assignments, &a->leaf_assignments);
+}
+
+static bool relational_drain(const CettaRelationalPlan *plan,
+    CettaRelationalVisit visit, void *context, size_t held, uint64_t limit, RelationalResult *out) {
+    CettaRelationalCountCursor *cursor = relational_cursor_initialize(plan);
+    if (!cursor)
+        return false;
+    size_t variables = plan->info.variable_count;
+    AtomId *values = NULL;
+    if (visit) {
+        values = relational_array(variables, sizeof(*values));
+        cursor->values = values;
+        cursor->visit = visit;
+        cursor->visit_context = context;
+    }
+    /* The outer plan already includes the storage of its parts.
+     * Live visitor buffers survive descent, the parent cursor does not. */
+    size_t peak = 0u;
+    bool ok = (!visit || (values && relational_add_bytes(&held,
+        variables ? variables : 1u, sizeof(*values)))) &&
+        !__builtin_add_overflow(held, cursor->exclusive_bytes, &peak);
+    if (ok) {
+        cursor->work.peak_bytes = peak;
+        relational_cursor_run(cursor, NULL, limit);
+        ok = relational_cursor_publish(cursor, &out->count, &out->work);
+    }
+    cetta_relational_count_cursor_free(cursor);
+
+    RelationalPartVisit bridge = {
+        .visit = visit, .context = context, .values = values, .variables = variables};
+    for (size_t i = 0u; ok && i < plan->open_part_count; ++i) {
+        /* A later wildcard branch cannot lower the observed count.
+         * Stop before allocating its cursor, even at UINT64_MAX. */
+        if (limit && out->count == limit) break;
+        bridge.part = &plan->open_parts[i];
+        RelationalResult next = {.count = 1u};
+        if (bridge.part->plan)
+            ok = relational_drain(bridge.part->plan, visit ? relational_part_visit : NULL,
+                                  &bridge, held, limit ? limit - out->count : 0u, &next);
+        else if (visit)
+            ok = relational_part_visit(&bridge, NULL, 1u);
+        if (ok) ok = relational_accumulate(out, &next);
+    }
+    free(values);
+    return ok;
+}
+
+static void relational_result(const RelationalResult *result, uint64_t *count,
+                              CettaRelationalWork *work) {
+    *count = result->count;
+    if (work) *work = result->work;
+}
+
+static bool relational_observe(const CettaRelationalPlan *plan, const Space *space,
+    uint64_t limit, CettaRelationalVisit visit, void *context,
+    uint64_t *count, CettaRelationalWork *work) {
+    CETTA_SCOPED_SPACE_ASKED(shared_read, space);
+    if (!count || !cetta_relational_plan_valid_for(plan, space) || plan->tuples_unsorted ||
+        (visit && !plan->enumerates))
+        return false;
+    RelationalResult result;
+    if (!relational_drain(plan, visit, context, plan->info.retained_bytes, limit, &result) ||
+        !cetta_relational_plan_valid_for(plan, space))
+        return false;
+    relational_result(&result, count, work);
+    return true;
+}
+
+bool cetta_relational_plan_count(const CettaRelationalPlan *plan, const Space *space,
+    uint64_t *count, CettaRelationalWork *work) {
+    return relational_observe(plan, space, 0u, NULL, NULL, count, work);
+}
+
+bool cetta_relational_plan_probe(const CettaRelationalPlan *plan, const Space *space,
+    uint64_t limit, CettaRelationalVisit visit, void *context,
+    uint64_t *count, CettaRelationalWork *work) {
+    return limit && relational_observe(plan, space, limit, visit, context, count, work);
+}
+
 bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
     const Space *space, CettaRelationalVisit visit, void *context,
     uint64_t *count, CettaRelationalWork *work) {
     CETTA_SCOPED_SPACE_ASKED(shared_read, space);
-    if (!visit || !count || !cetta_relational_plan_valid_for(plan, space))
+    if (!visit || !count || !cetta_relational_plan_valid_for(plan, space) || !plan->enumerates)
         return false;
     if (plan->tuples_unsorted) {
         /* One pattern: each tuple below scan_tuples (each candidate the head
@@ -459,7 +530,9 @@ bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
         size_t variables = plan->info.variable_count;
         AtomId *values = relational_array(variables, sizeof(*values));
         bool *assigned = relational_array(variables, sizeof(*assigned));
-        if (!values || !assigned) {
+        size_t peak = plan->info.retained_bytes;
+        if (!values || !assigned || !relational_add_bytes(&peak, variables ? variables : 1u,
+                sizeof(*values) + sizeof(*assigned))) {
             free(values);
             free(assigned);
             return false;
@@ -503,54 +576,14 @@ bool cetta_relational_plan_enumerate(const CettaRelationalPlan *plan,
             return false;
         *count = total;
         if (work)
-            *work = (CettaRelationalWork){.leaf_assignments = total};
+            *work = (CettaRelationalWork){.leaf_assignments = total, .peak_bytes = peak};
         return true;
     }
-    CettaRelationalCountCursor *cursor = relational_cursor_initialize(plan);
-    if (!cursor)
+    RelationalResult result;
+    if (!relational_drain(plan, visit, context, plan->info.retained_bytes, 0u, &result))
         return false;
-    size_t variables = plan->info.variable_count;
-    cursor->values = relational_array(variables, sizeof(*cursor->values));
-    if (!cursor->values) {
-        cetta_relational_count_cursor_free(cursor);
-        return false;
-    }
-    cursor->visit = visit;
-    cursor->visit_context = context;
-    relational_cursor_run(cursor, NULL);
-    bool complete = relational_cursor_publish(cursor, count, work);
-    free(cursor->values);
-    cetta_relational_count_cursor_free(cursor);
-    if (!complete || !plan->open_part_count)
-        return complete;
-    /* Each open tuple's part gives the solutions holding that tuple. */
-    AtomId *values = relational_array(variables, sizeof(*values));
-    RelationalPartVisit run = {
-        .visit = visit, .context = context, .values = values,
-        .variables = variables};
-    for (size_t i = 0u; complete && values && i < plan->open_part_count; i++) {
-        run.part = &plan->open_parts[i];
-        uint64_t part_count = 0u;
-        CettaRelationalWork part_work = {0};
-        if (run.part->plan) {
-            complete = cetta_relational_plan_enumerate(
-                run.part->plan, space, relational_part_visit, &run,
-                &part_count, &part_work);
-        } else {
-            part_count = 1u;
-            complete = relational_part_visit(&run, NULL, 1u);
-        }
-        complete = complete &&
-            !__builtin_add_overflow(*count, part_count, count);
-        if (complete && work) {
-            work->key_seeks += part_work.key_seeks;
-            work->key_comparisons += part_work.key_comparisons;
-            work->candidate_prefixes += part_work.candidate_prefixes;
-            work->leaf_assignments += part_work.leaf_assignments;
-        }
-    }
-    free(values);
-    return complete && values;
+    relational_result(&result, count, work);
+    return true;
 }
 
 static CettaContinuationStatus relational_count_capture(void *machine, void **payload) {

@@ -1,4 +1,4 @@
-"""One interface can take a private supply or a visible, finite pool of names."""
+"""Theory arguments, relation providers and freshness policies."""
 import argparse
 import json
 from pathlib import Path
@@ -6,8 +6,96 @@ import tempfile
 
 from independent import forms
 from readings import BASE, EXT, PUBLIC, config, new, send
-from spatial import bag, batch
+from spatial import bag, batch, require
 from structural import run
+
+
+def applications(cmd, folder):
+    """Reuse the GSLT compiler's examples, including its negative cases."""
+    gslt = Path("tests/tcalc/modules/gslt")
+    for fixture in ("StructuralInstance", "GenericInstance"):
+        src = gslt / f"{fixture}.module"
+        img = json.loads(run(cmd, "--ntt", src))
+        assert img["arguments"][0]["admitted_by"] == "inclusion"
+        assert "Proc" in img["sorts"]
+        batch(cmd, src, [("(dia (rule Emit) (is Zero))", "(Out A)", True)])
+    batch(cmd, gslt / "Assembled.module", [
+        ("(dia (rule Comm) (is (Out B)))", "(bag (In A (Out B)) (Out A))", True),
+        ("(dia top)", "(bag (In B (Out B)) (Out A))", False)])
+    for name, why in [("not_instance", "lacks required"), ("two_instances", "duplicate")]:
+        assert why in run(cmd, "--ntt", gslt / f"refused_{name}.module", ok=False)
+
+    voting = Path("examples/oslf/Voting.module")
+    image = json.loads(run(cmd, "--ntt", voting))
+    assert image["arguments"] == [dict(theory="Voting", parameter="v", required="Voters",
+                                       argument="Four", admitted_by="origin")]
+    vote = "(Vote Dot Yes)"
+    goal = require("(Vote Ann Yes)", "(Vote Dot No)")
+    switched = f"(dia (rule Change) {goal})"
+    answers = batch(cmd, voting, [(switched, bag("(Vote Ann Yes)", vote), True),
+                                  (switched, bag("(Vote Ann Yes)", "(Vote Dot No)"), False),
+                                  (require(vote, vote), bag(vote, vote), True),
+                                  ("(atLeast 2 top)", bag(vote, vote), False)])
+    # Two distinct occurrence proofs give the same successor class.
+    edges = answers[-1]["observations"][0]["edges"]
+    assert len(set(edges)) == 2
+
+    src = folder / "Compose.module"
+    shared = r'''Module Compose {
+      Theory Common() { Types { State; } }
+      Theory Left(x:Common) { x Terms { "A" . |- : State; } }
+      Theory Right(x:Common) { x Terms { "B" . |- : State; } }
+      Theory Pair(a:Left, b:Right) {
+        (a \/ b) Rewrites { "Step" . |- "A" ~> "B"; }
+      }
+      Theory Together() { let n = Common() in Pair(Left(n),Right(n)) }
+      theory Together()
+    }'''
+    src.write_text(shared)
+    image = json.loads(run(cmd, "--ntt", src))
+    assert image["sorts"] == ["State"] and len(image["arguments"]) == 4
+    batch(cmd, src, [("(dia (is B))", "A", True), ("(dia top)", "B", False)])
+    for before, after, why in [
+        ("Right(n)", "Right(Common())", "duplicate"),
+        ("Right(n)", "Right(missing)", "unknown theory value"),
+        ("Right(n)", "Right()", "arity"),
+        ("Pair(Left(n),Right(n))", "Together()", "declaration scope"),
+        ("b:Right", "a:Right", "duplicate theory parameter"),
+        ("Left(n),Right(n)", "Right(n),Left(n)", "lacks required"),
+    ]:
+        src.write_text(shared.replace(before, after))
+        assert why in run(cmd, "--ntt", src, ok=False)
+
+    # A rule inclusion preserves the original positive step. An extension
+    # can also invalidate the old box at the very same source.
+    interface = '''Types { State; Name; }
+        Terms {
+          "A" . |- : State; "B" . |- : State;
+          "Bind" . ^p:[Name -> State] |- : State;
+        }
+        Rewrites { "Step" . |- "A" ~> "B"; }'''
+    extra = 'Rewrites { "Stay" . |- "A" ~> "A"; }'
+
+    def supply(actual):
+        src.write_text(f'''Module Compose {{
+          Theory Need() {{ {interface} }}
+          Theory Offer() {{ {actual} }}
+          Theory Ask(x:Need) {{ x }}
+          theory Ask(Offer())
+        }}''')
+
+    supply(interface)
+    batch(cmd, src, [("(box (is B))", "A", True)])
+    supply(interface + extra)
+    batch(cmd, src, [("(dia (rule Step) (is B))", "A", True),
+                     ("(box (is B))", "A", False),
+                     ("(dia (rule Stay) (is A))", "A", True)])
+    for actual in [interface.split("Rewrites")[0], interface.replace('~> "B"', '~> "A"'),
+                   interface.replace("Name -> State", "State -> State"),
+                   interface.replace('"Step"', '"Other"')]:
+        supply(actual + extra)
+        assert "lacks required" in run(cmd, "--ntt", src, ok=False)
+    print("Voting(Four()), shared diamonds, generic arguments and strict rule and binder inclusion agree")
 
 
 def pool_state(text):
@@ -192,6 +280,7 @@ def closures(cmd, folder):
                      ("(inRelation Permit)", "Bob", False), ("(inRelation Deny)", "Bob", True),
                      ("inRelation:Permit", "Bob", False), ("notInRelation:Permit", "Bob", True),
                      ("(dia:Good built:Yes)", a, True), ("(dia:Bad built:No)", b, True),
+                     ("(dia (under Good any) top)", a, False),
                      ("(notInRelation Permit)", "Bob", True)], settings)
     table.write_text("closed Permit Deny\n")
     batch(cmd, src, [("(dia (is Yes))", a, False), ("(dia (is No))", a, True)], settings)
@@ -215,7 +304,7 @@ def binder_guard(cmd, folder):
     # The actual guard has index one under its added abstraction.
     # Capturing the index would make this unrelated identity row match.
     answer, = batch(cmd, source, [("(dia top)", outer, False)], flags)
-    assert "outer" in answer["surface"]["subject"]
+    assert "outer" in answer["input"]["subject"]
     table.write_text("(InspectUnder (Lam (lam inner a)))\n")
     batch(cmd, source, [("(dia top)", "(f a)", True),
                         ("(dia top)", "(Lam (lam outer (f a)))", True),
@@ -230,6 +319,7 @@ def main():
     args = parser.parse_args()
     cmd = [args.oslf.resolve()] + (["--oslf"] if args.host else [])
     with tempfile.TemporaryDirectory(dir="runtime") as directory:
+        applications(cmd, Path(directory))
         pool(cmd, Path(directory))
         closures(cmd, Path(directory))
         binder_guard(cmd, Path(directory))

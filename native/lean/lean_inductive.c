@@ -97,21 +97,30 @@ static LeanTerm captured(LeanKernel *k, const LeanTerm *names, uint32_t n, LeanT
     return t;
 }
 
-static LeanTerm *names_of(Inductive *b, Telescope tel) {
-    LeanTerm *names = allocate(b, tel.count, sizeof(*names));
-    for (uint32_t i = 0; names && i < tel.count; ++i) names[i] = tel.items[i].var;
-    return names;
+/* One rank map suffices for all prefixes. For a visible work bound
+ * or trace, preserve the original order of capture and interning. */
+static bool capture_types(LeanKernel *k, const LeanTerm *names, uint32_t count,
+                          LeanTerm *domains, LeanTerm *body) {
+    return tc_binder_capture_prefixes(k->terms, names, count, domains, body) ||
+           lean_fail(k, LEAN_RESOURCE, "term allocation");
 }
 
-/* Bind the names of a telescope. Read the body and each type once. */
 static LeanTerm abstract(Inductive *b, LeanTag op, Telescope tel, LeanTerm body) {
     LeanKernel *k = b->k;
-    if (!tel.count) return body;
-    const LeanTerm *names = names_of(b, tel);
+    if (!tel.count || !body) return body;
+    bool project = lean_project_fields(k);
+    LeanTerm stack[16];
+    LeanTerm *names = tel.count <= 8 ? stack : allocate(b, tel.count, (project ? 2 : 1) * sizeof(*names));
     if (!names) return 0;
-    body = captured(k, names, tel.count, body);
+    LeanTerm *types = project ? names + tel.count : NULL;
+    for (uint32_t i = 0; i < tel.count; ++i) {
+        names[i] = tel.items[i].var;
+        if (types) types[i] = tel.items[i].type;
+    }
+    if (!types) body = captured(k, names, tel.count, body);
+    else if (!capture_types(k, names, tel.count, types, &body)) return 0;
     for (uint32_t i = tel.count; body && i; --i) {
-        LeanTerm type = captured(k, names, i-1, tel.items[i-1].type);
+        LeanTerm type = types ? types[i-1] : captured(k, names, i-1, tel.items[i-1].type);
         body = type ? LEAN_NODE(k, op, type, bind_term(k, body)) : 0;
     }
     return body;
@@ -450,6 +459,36 @@ static LeanTerm field_universe(LeanKernel *k, LeanProof p) {
     return first(k, ty->b);
 }
 
+/* A row of fresh names is ordered from the outermost field in.
+ * The speculative reader needs the same occurrences without changing
+ * the syntax. In that case each position supplies its own index. */
+typedef struct {
+    LeanKernel *kernel;
+    const LeanTerm *names;
+    uint32_t first, count;
+    LeanTerm *reads;
+} FieldImage;
+
+static TcTerm supply_field(const void *view, uint32_t position) {
+    const FieldImage *image = view;
+    if (position >= image->first) image->reads[position - image->first] = 1;
+    return image->names ? image->names[position] : var(image->kernel, image->count - 1 - position);
+}
+
+/* Read every syntactically free position, including under local
+ * binders. Repeated reads set the same entry. A failed walk leaves
+ * the entire declaration unpublished. The comparison theorem in
+ * Machines/TelescopeDemand.lean relates these occurrences to the two fresh openings of the suffix. */
+LeanTerm lean_field_image(LeanKernel *k, LeanTerm body, const LeanTerm *names,
+                           uint32_t first, uint32_t count, LeanTerm *reads) {
+    if (!body || first > count || (first < count && !reads)) return 0;
+    FieldImage image = {k, names, first, count, reads};
+    LeanTerm out;
+    TcDecision status = tc_binder_substitute_projection(k->binder, body, count, supply_field, &image, &out);
+    if (status == TC_DECIDED_NO_MEMORY) lean_fail(k, LEAN_RESOURCE, "constructor scope");
+    return status == TC_DECIDED_ADMITTED ? out : 0;
+}
+
 static bool read_constructor(Inductive *b, uint32_t family, Constructor *c) {
     LeanKernel *k = b->k;
     Family *f = &b->families[family];
@@ -509,8 +548,16 @@ static bool read_constructor(Inductive *b, uint32_t family, Constructor *c) {
     if (n && (!c->fields.items || !c->recursive)) return false;
     bool check_large = !k->version->declares_features && b->source->families == 1 &&
                        b->source->constructors == 1 && !lean_level_positive(k, b->result_level);
+    /* Formation established a closed source. Its parameters are now
+     * private names, leaving only the field binders to open. */
+    bool project = source && n && !check_large && marked == type &&
+                   lean_project_fields(k) && tc_indices_within(k->terms, type, 0);
     for (uint32_t i = 0; i < n; ++i) {
         LeanTerm written = domain(k, type), read = domain(k, rest), x = local(b);
+        if (project && i) {
+            written = lean_field_image(k, written, own.names + b->params.count, 0, i, field_uses);
+            if (!written) return false;
+        }
         c->fields.items[i] = (Binding){x, local_domain(k, written)};
         if (occurs(b, written)) {
             b->recursive = true;
@@ -540,8 +587,17 @@ static bool read_constructor(Inductive *b, uint32_t family, Constructor *c) {
         }
         if (!enter(b, &scope, read, x)) return false;
         rest = body_of(k, rest);
-        if (source) field_uses[i] = small(k, lean_open(k, type, x) != lean_open(k, type, local_name(k, 0)));
-        type = lean_open(k, type, x);
+        if (project) type = body_of(k, type);
+        else {
+            if (source) field_uses[i] = small(k, lean_open(k, type, x) != lean_open(k, type, local_name(k, 0)));
+            type = lean_open(k, type, x);
+        }
+    }
+    if (project) {
+        /* The result indices can be the only use of a field. */
+        type = lean_field_image(k, type, own.names + b->params.count, 0, n, field_uses);
+        if (!type) return false;
+        for (uint32_t i = 0; i < n; ++i) field_uses[i] = small(k, field_uses[i]);
     }
     c->result = type;
     if (source) {
@@ -596,17 +652,23 @@ static LeanTerm close(Inductive *b, LeanTag op, LeanTerm body) {
 
 static bool open_front(Inductive *b) {
     const Telescope parts[] = {b->params, b->motives, b->minors};
-    uint32_t n = b->params.count + b->motives.count + b->minors.count, at = 0;
+    uint64_t total = (uint64_t)b->params.count + b->motives.count + b->minors.count;
+    if (total > UINT32_MAX) return lean_fail(b->k, LEAN_RESOURCE, "telescope");
+    uint32_t n = (uint32_t)total, at = 0;
     b->front.names = allocate(b, n, sizeof(LeanTerm));
     b->front.types = allocate(b, n, sizeof(LeanTerm));
     b->front.count = n;
-    for (unsigned j = 0; b->front.types && j < 3; ++j)
+    if (n && (!b->front.names || !b->front.types)) return false;
+    bool project = lean_project_fields(b->k);
+    for (unsigned j = 0; j < 3; ++j)
         for (uint32_t i = 0; i < parts[j].count; ++i, ++at) {
-            b->front.types[at] = captured(b->k, b->front.names, at, parts[j].items[i].type);
+            LeanTerm type = parts[j].items[i].type;
+            b->front.types[at] = project ? type : captured(b->k, b->front.names, at, type);
             b->front.names[at] = parts[j].items[i].var;
             if (!b->front.types[at]) return false;
         }
-    return !b->k->status;
+    return !b->k->status && (!n || !project ||
+        capture_types(b->k, b->front.names, n, b->front.types, NULL));
 }
 
 static LeanTerm close_equation(Inductive *b, Constructor *c, LeanTag op, LeanTerm body) {

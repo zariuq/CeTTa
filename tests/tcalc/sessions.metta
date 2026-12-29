@@ -542,6 +542,16 @@
 !(answers (extend (result-sort "i" "Term") ()) (extended "i"))
 
 ; a command: what it publishes, as entries
+; A local search limit never spends the credit of a later request.
+; On a failed attempt neither an atom nor a table entry is published.
+!(answers (command (ask-command w (see (of t 3)) (budget 0))) ((fired incomplete (terms w 1))))
+!(answers (command (ask-command w (see (of t 3)) (budget 1))) ((fired incomplete (terms w 1))))
+!(answers (command (ask-command w (see (of t 3)) (budget -1))) refused)
+!(answers (command (ask-command w (see (of t 3)) (budget 10 20))) refused)
+!(answers (command (ask-command w (see (of t 3)) (budget extra))) refused)
+!(answers (command (ask-command w (see (of t 3)) (extra 10))) refused)
+!(answers (command (ask w (type (of t 3)) (budget 1))) ((asked incomplete (terms w 1))))
+!(answers (ask w (known (of t 3))) (asked refused (terms w 1)))
 !(answers (ask w (known (of t 3))) (asked refused (terms w 1)))
 !(answers (fire w (see (of t 3))) (fired published (terms w 1 (app "seen" (of t 3)) (app "typed" (of t 3) (of t 4))) 1 2))
 !(answers (ask w (known (of t 3))) (asked answered (terms w 3)))
@@ -659,6 +669,9 @@
 
 ; what it ends is `incomplete` or an Error that names the budget, and it has changed nothing
 !(change-state! &session (let $program (application) (tcalc:open $program "budget=6")))
+; A larger per-command request cannot increase a small session budget.
+!(answers (command (ask t (type ("app" ("f") ("a"))) (budget 40000))) ((asked incomplete (terms t 1))))
+!(answers (command (ask-command t (see ("app" ("f") ("a"))) (budget 40000))) ((fired incomplete (terms t 1))))
 !(let $answer (theorem fa (type ("app" ("f") ("a")) ("o"))) (compared $answer (not-published fa incomplete)))
 !(answers (line fa) (line fa none))
 !(answers (ask t (type ("app" ("a") ("a")))) (asked incomplete (terms t 1)))

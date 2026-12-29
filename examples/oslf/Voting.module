@@ -1,0 +1,29 @@
+-- The voting process only needs a sort of voters. The caller supplies
+-- concrete names. Each occurrence remains a separate parallel process.
+Module Voting {
+  Theory Voters() {
+    Types { Who; }
+  }
+  Theory Four() {
+    Voters()
+    Terms {
+      "Ann" . |- : Who; "Ben" . |- : Who;
+      "Cid" . |- : Who; "Dot" . |- : Who;
+    }
+  }
+  Theory Voting(v: Voters) {
+    v
+    Types { Space; Choice; }
+    Terms {
+      "Nil" . |- "0" : Space;
+      "Par" . ps:HashBag(Space) |- "{" ps sep("|") "}" : Space ![flatten, unit "Nil"];
+      "Vote" . w:Who, c:Choice |- : Space;
+      "Yes" . |- : Choice; "No" . |- : Choice;
+    }
+    Rewrites {
+      "Change" . w:Who, rest:HashBag(Space) |-
+        {"Vote"(w,"Yes"), ...rest} ~> {"Vote"(w,"No"), ...rest};
+    }
+  }
+  theory Voting(Four())
+}

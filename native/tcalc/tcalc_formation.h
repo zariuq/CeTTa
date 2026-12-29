@@ -104,6 +104,11 @@ TcDecision tc_function_scope(TcTerms *terms, TcBinder **binder, TcTerm type, TcT
                              TcTerm *domain, TcTerm *range, uint64_t *remaining);
 TcDecision tc_formed_at(TcTerms *terms, const ProgramView *program, TcTerm value,
                         TcTerm sort, uint64_t *remaining);
+/* Required arguments must be closed. Proposed outputs can have unknowns
+ * whose repeated occurrences must agree in sort throughout this call.
+ * Compatibility permits a match, it does not certify a returned value. */
+TcDecision tc_call_compatible(TcTerms *terms, const ProgramView *program, TcTerm call,
+                              TcTerm inputs, TcTerm outputs, uint32_t binders, uint64_t *remaining);
 TcDecision tc_formed_in(TcTerms *terms, const ProgramView *program, TcTerm value,
                         TcTerm sort, TcOpenScope scope, uint64_t *remaining);
 TcDecision tc_infer_formation(TcTerms *terms, const ProgramView *program, TcTerm value,

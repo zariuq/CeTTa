@@ -217,6 +217,28 @@ typedef struct answer_stack {
   uint64_t kept; /* see kept_for */
 } answer_stack;
 
+/* Only the owning row contains the key. Its number distinguishes
+ * a suspended request from a stack question even as both arrays grow. */
+static CettaMamRowKey question_row_key(const void *store, uint32_t number) {
+  const run *r = store;
+  if (number & BY_STACK) {
+    const stack_question *q = &r->stack->questions[(number & ~BY_STACK) - 1];
+    return (CettaMamRowKey){judgment_key(q->judgment, q->by_inferences), q->input, q->context};
+  }
+  const request *q = &r->requests[number - 1];
+  return (CettaMamRowKey){judgment_key(q->judgment, q->by_inferences), q->goal ? q->goal : q->input, q->context->number};
+}
+
+static inline uint32_t question_number(const run *r, uint32_t judgment, tr_term input, uint32_t context) {
+  return cetta_mam_row_get(&r->known, (CettaMamRowView){r, question_row_key},
+                           (CettaMamRowKey){judgment, input, context});
+}
+
+static void index_question(run *r, uint32_t id) {
+  if (!cetta_mam_row_put(&r->known, (CettaMamRowView){r, question_row_key},
+                         question_row_key(r, id), id, tc_memory_refused)) tc_out_of_memory();
+}
+
 static uint32_t next_question_number(const answer_stack *s) {
   if (s->nquestions >= BY_STACK - 1) tc_out_of_memory();
   return (uint32_t)s->nquestions + 1;
@@ -687,11 +709,11 @@ static void number_question(run *r, uint32_t id) {
   answer_stack *s = r->stack;
   stack_question *q = &s->questions[id - 1];
   uint32_t key = judgment_key(q->judgment, q->by_inferences), known = 0;
-  if (s->until) known = tc_triple_get(&r->known, key, q->input, q->context);
+  if (s->until) known = question_number(r, key, q->input, q->context);
   if (known && !(known & BY_STACK)) {
     q->request = known;
     r->requests[known - 1].on_stack = id;
-  } else if (!tc_triple_put(&r->known, key, q->input, q->context, id | BY_STACK)) tc_out_of_memory();
+  } else index_question(r, id | BY_STACK);
 }
 
 /* A question that nobody has asked in this run comes with the answer that is kept for it. Zero if there is none. */
@@ -850,8 +872,7 @@ static uint32_t take_from_queue(run *r, uint32_t known) {
                (stack_proof){.step = (uint32_t)q->answers[i]});
   }
   PUSH(s->questions, s->nquestions, s->question_cap, made);
-  if (!tc_triple_put(&r->known, judgment_key(q->judgment, q->by_inferences), q->input, q->context->number, id | BY_STACK))
-    tc_out_of_memory();
+  index_question(r, id | BY_STACK);
   return id;
 }
 
@@ -935,7 +956,7 @@ static stack_outcome ask_on_stack(run *r, const tc_call_goal *g, uint32_t scheme
   bool by_inferences = from->by_inferences ||
     (g->as.call.output && r->views.computes && r->views.computes(r->views.data, g->as.call.judgment, TR_NONE) &&
      expects_more(r, g->as.call.judgment, g->as.call.output, &place, NULL));
-  uint32_t known = known_on_stack(r, tc_triple_get(&r->known, judgment_key(g->as.call.judgment, by_inferences), input, own.context->number));
+  uint32_t known = known_on_stack(r, question_number(r, judgment_key(g->as.call.judgment, by_inferences), input, own.context->number));
   if (known) {
     f->asked = known & BY_STACK ? known & ~BY_STACK : take_from_queue(r, known);
     if (!f->asked) return STUCK;
@@ -1609,7 +1630,7 @@ static answer_note note_of(const run *r, size_t answer) {
 /* The number of a question on the stack if it has ended there, before or now. Else `known` gets its number in the
  * queue, or zero if it has none. */
 static uint32_t ended_on_stack(run *r, request *q, uint32_t *known) {
-  *known = tc_triple_get(&r->known, judgment_key(q->judgment, q->by_inferences), q->input, q->context->number);
+  *known = question_number(r, judgment_key(q->judgment, q->by_inferences), q->input, q->context->number);
   if (!*known) return answer_on_stack(r, q);
   if (!(*known & BY_STACK)) return 0;
   uint32_t id = *known & ~BY_STACK;

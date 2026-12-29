@@ -24,7 +24,7 @@ Module ScopeNames {
   Theory StepBoth() {
     Words()
     Rewrites {
-      "Go" . p:Term, q:Term | related("Var"(w)), p ~> "Pair"("Var"(w),q) |- "Lam"(^w.p) ~> "Lam"(^w.q);
+      "Go" . p:Term, q:Term, w:Name | related("Var"(w)), p ~> "Pair"("Var"(inner),q) |- "Lam"(^inner.p) ~> "Lam"(^inner.q);
     }
   }
   Theory StepRight() {
@@ -124,7 +124,7 @@ Module ScopeNames {
   }
   Theory CallOutside() {
     Words()
-    Rewrites { "Go" . p:Term, q:Term | related("Var"(w)), p ~> q |- "Lam"(^w.p) ~> "Lam"(^w.q); }
+    Rewrites { "Go" . p:Term, q:Term, w:Name | related("Var"(w)), p ~> q |- "Lam"(^inner.p) ~> "Lam"(^inner.q); }
   }
   theory Words()
 }

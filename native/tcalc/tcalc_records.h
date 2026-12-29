@@ -91,6 +91,7 @@ static inline TcTerm tc_expression_label(int64_t word) {
  *       items[1] = n->start & ~TC_INLINE_HEAD_SYM
  *       items[2] = n->head  & ~TC_INLINE_FLAG
  *       head_sym = (n->start & TC_INLINE_HEAD_SYM) ? items[0] : 0
+ *     Unused inline words are zero once these flags are masked out.
  *   - TC_PARENT_HAS_SLOT (bit 31 of low-32 expression TcNode.value) is a monotone
  *     write-once hint recording that at least one sibling expression anchored at
  *     this child was inserted into the overflow hash table. */
@@ -161,6 +162,14 @@ typedef struct {
 } TcNormSnapshot;
 typedef struct { uint32_t hash; TcTerm id; } TcExtraKey;
 
+/* Optional read-only observation of a scoped product before equal
+ * successors can share one state. Borrowed for a single exploration
+ * of this pool. The observer never modifies the table or the result. */
+typedef struct {
+    void *context;
+    void (*observe)(void *context, const TcTerms *terms, TcTerm product, uint32_t spelling);
+} TcProductObserver;
+
 struct TcTerms {
     TcNode *node;
     size_t nodes;
@@ -228,7 +237,7 @@ struct TcTerms {
     void (*free_solver)(void *);
     /* The natural numbers, once a program has named their constructors (tcalc_digits.c). */
     void *digits;
-    TcTerm await_head, whenever_head, rewrite_head, rewrite_label, quote_head, drop_head;
+    TcTerm await_head, whenever_head, scope_head, rewrite_head, rewrite_label, quote_head, drop_head;
     TcTerm clauses_head, rest_head;
     uint64_t issued; /* names exported by earlier decisions on this table */
     bool inverse_patterns, clause_patterns;
@@ -244,6 +253,7 @@ struct TcTerms {
     bool base_simple; /* !base->extra_indexed && !base->digits, synced on overlay attach/reset */
     bool last_collect_preserved_prefix; /* last collection preserved prior prefix liveness and item offsets */
     bool last_collect_has_prefix;       /* last collection committed all survivors into an active prefix */
+    const TcProductObserver *product_observer;
 };
 
 /* Programs and the full higher-order solver both index a single node array
@@ -307,7 +317,7 @@ static inline bool tc_clause_rest(const TcTerms *t, TcTerm last) {
 TcTerm tc_splice_clauses(TcTerms *terms, const TcTerm *items, uint32_t count);
 
 static inline bool tc_dynamic_terms(const TcTerms *t) {
-    return t->await_head || t->whenever_head || t->rewrite_head || t->rewrite_label || tc_flexible_patterns(t);
+    return t->await_head || t->whenever_head || t->scope_head || t->rewrite_head || t->rewrite_label || tc_flexible_patterns(t);
 }
 
 static inline TcNormEntry tc_norm_entry_at(const TcTerms *t, uint32_t i) {
@@ -460,7 +470,9 @@ typedef struct {
     bool selects, assembles; /* native collection patterns and products */
     bool tell_choices;       /* equations can select collection members */
     uint32_t self;        /* one-based position of the acting atom, or zero */
+    TcTerm argument_sorts;        /* closed path and required argument sorts before matching */
     uint32_t products;    /* display labels indexed by make position */
+    uint32_t surrounding; /* number of outer binders retained from the occurrence */
 } TcStoredRule;
 
 /* What is known of one term: that it is its own normal form under the value
@@ -558,6 +570,7 @@ typedef struct {
     TcTerm displayed; uint32_t spelling;  /* presentation of the selected occurrence */
     TcTerm proof_assumptions;  /* local premises of the current open proof */
     const struct TcJudgmentPremises *judgments; /* scoped calls, or the children selected for replay */
+    bool rigid_free_collections; /* the caller supplies opaque collection constants */
     bool reading_witness; /* an intermediate term cannot extend the caller's free context */
     TcTerm question_input, question_output; /* free atoms available in this question */
     TcTerm proof_suggestions;  /* closed candidates available only during search */

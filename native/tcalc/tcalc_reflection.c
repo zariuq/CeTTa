@@ -1,6 +1,7 @@
 /* A run's growing presentation. The user's program and other readers keep
  * their original arrays. Only the rule pools and plans grow here. */
 #include "tcalc_records.h"
+#include "tcalc_actions.h"
 #include "tcalc_binder.h"
 #include "tcalc_formation.h"
 #include "tcalc_context.h"
@@ -25,7 +26,7 @@ bool tc_dynamic_program(const TcProgram *program, const TcTerm *atoms, size_t co
         TcTerm node = i < count ? atoms[i] : program->term[i - count];
         for (;;) {
             if (node == terms->await_head || node == terms->whenever_head ||
-                node == terms->rewrite_head) goto done;
+                node == terms->scope_head || node == terms->rewrite_head) goto done;
             uint32_t n = tc_length(terms, node);
             if (n && !tc_is_number(terms, node) && !tc_memo_get(&seen, node)) {
                 if (!tc_memo_put(&seen, node, node)) goto done;
@@ -333,10 +334,13 @@ static TcDecision install(TcProgram *p, TcTerm code, const ProgramView *v, uint6
     bool once = operator_name == t->await_head;
     TcRule r = {.name = once ? "await" : "whenever"};
     TcTerm clauses = code;
+    TcSpelling labels = tc_spelling(t, code), products = 0;
     if (tc_length(t, code) == 2 &&
         (tc_binder_tag(t, tc_item(t, code, 1)) == TC_BINDER_LAMBDA ||
          (tc_length(t, tc_item(t, code, 1)) && word(t, tc_item(t, tc_item(t, code, 1), 0), "clauses")))) {
+        labels = tc_spell_child(t, labels, 1);
         clauses = open_body(t, tc_item(t, code, 1), &r.locals);
+        for (uint32_t j = 0; labels && j < r.locals; ++j) labels = tc_spell_child(t, labels, 1);
         if (!clauses) return TC_DECIDED_NO_MEMORY;
         if (!tc_length(t, clauses) || !word(t, tc_item(t, clauses, 0), "clauses")) return TC_DECIDED_DECLINED;
     }
@@ -381,7 +385,15 @@ static TcDecision install(TcProgram *p, TcTerm code, const ProgramView *v, uint6
                 ++r.checks;
                 continue;
             }
-            for (uint32_t j = 1; j < n; ++j) items[(*count)++] = tc_item(t, clause, j);
+            for (uint32_t j = 1; j < n; ++j) {
+                TcTerm value = tc_item(t, clause, j);
+                if (labels && items == make && tc_has_binding(t, value)) {
+                    TcSpelling name = tc_spell_child(t, tc_spell_child(t, labels, i), j);
+                    products = tc_spell_cons(t, products, *count, name);
+                    if (t->failed) { status = TC_DECIDED_NO_MEMORY; goto done; }
+                }
+                items[(*count)++] = value;
+            }
         }
     }
     uint32_t guard, local;
@@ -394,6 +406,7 @@ static TcDecision install(TcProgram *p, TcTerm code, const ProgramView *v, uint6
         goto done;
     }
     p->rule[p->rules - 1].self = once ? 1 : r.takes + 1;
+    if (products) tc_rule_spellings(p, products);
     status = TC_DECIDED_ADMITTED;
 done:
     free(take);
@@ -427,7 +440,17 @@ static TcDecision prepare(TcReflection *run, TcTerms *terms, ProgramView *v, uin
     for (size_t i = 0; ok && i < run->count; ++i) {
         signature.rule = p->rule; signature.term = p->term;
         signature.check = p->check; signature.name = p->name;
-        status = install(p, run->pending[i], &signature, remaining, question);
+        TcTerm atom = run->pending[i];
+        if (!question && terms->scope_head && tc_item(terms, atom, 0) == terms->scope_head) {
+            /* The fixed input rules can be lifted under any supplied
+             * telescope. A lifted rule can act on more than one term
+             * with that shape, so the exact receiver index cannot filter it. */
+            signature.rules = run->fixed;
+            ok = tc_append_scope_rules(p, &signature, atom);
+            if (before != p->rules) run->needs_scan = true;
+            continue;
+        }
+        status = install(p, atom, &signature, remaining, question);
         if (status == TC_DECIDED_ADMITTED && !question)
             tc_memo_replace(&run->seen, run->pending[i], (uint32_t)p->rules);
         ok = status == TC_DECIDED_ADMITTED || status == TC_DECIDED_DECLINED;

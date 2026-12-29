@@ -11,6 +11,7 @@ from check_contextual_gslt import run
 from check_formation_alternatives import alternatives
 from check_schema_transport import check_schemas
 from guest_derivations import display, execute, forms
+from direct_observations import Probe
 
 
 CASES = {
@@ -39,6 +40,19 @@ CASES = {
         ('(prove "(Map (Value Variable) ^x.Done)" "~>" "(Value Done)")', "MapValue"),
         ('(prove "\\"Present\\"[Expr](\\"Missing\\"())" "~>" "No")', "HasNone"),
         ('(prove "\\"Present\\"[Exprs](\\"Missing\\"())" "~>" "Yes")', "refused"),
+        ('(prove "(Spine Variable Empty)" "~>" "(PairOf Variable Empty)")', "AtVariable"),
+        ('(prove "(Spine Universe (Cons Variable Empty))" "~>" '
+         '"(PairOf Universe (Cons Variable Empty))")', "AtUniverse"),
+        ('(prove "(Spine (Apply (Apply Variable Universe) Variable) Empty)" "~>" '
+         '"(PairOf Variable (Cons Universe (Cons Variable Empty)))")', "Peel"),
+        ('(prove "(Spine (Apply (Apply Variable Universe) Variable) Empty)" "~>" '
+         '"(PairOf Variable (Cons Variable (Cons Universe Empty)))")', "refused"),
+        ('(prove "(Map (Value Variable) ^x.(Apply Universe x))" "~>" '
+         '"(Value (Apply Universe Variable))")', "MapValue"),
+        ('(prove "\\"Map\\"[Expr,Unit](\\"Missing\\"(),^x.Done)" "~>" "\\"Missing\\"[Unit]()")', "MapMissing"),
+        ('(prove "(Present (Value Universe))" "~>" "Yes")', "HasValue"),
+        ('(prove "\\"Present\\"[Exprs](\\"Missing\\"())" "~>" "No")', "HasNone"),
+        ('(prove "\\"Present\\"[Expr](\\"Missing\\"())" "~>" "Yes")', "refused"),
     ]),
     "ImportedSortParameters": ("Client", [
         ('(prove "Initial" "~>" "(Pack \\"pr.mk\\"(\\"nat.z\\"(), Atom))")', "Start"),
@@ -788,6 +802,59 @@ def formation_order(binary):
             assert result.returncode and "conflicting frame formations" in result.stderr, result
 
 
+def check_application_spines(binary, compiler, source, work):
+    """Run both sets of spine claims and the imported path at their inferred instances."""
+    for name, folder, count in (("ApplicationSpines", "module", (11, 4)),
+                                ("ImportedSortParameters", "examples", (3, 0))):
+        check_claim_image(binary, compiler, source / folder / f"{name}.module", work, count)
+
+
+def check_claim_image(binary, compiler, page, work, count):
+    entry, cases = CASES[page.stem]
+    observations = " ".join(query for query, _ in cases)
+    programs = []
+    for host in ("petta", "he"):
+        target = work / f"{page.stem}-{host}.tcalc"
+        target.unlink(missing_ok=True)
+        driver = f'''!(import! &self {json.dumps(str(compiler))})
+!(import! &self fs)
+!(println! (case (gslt:compile-claims {json.dumps(str(page))} "{entry}" LNil ({observations}))
+  (((Claims (Compiled $rules $frames $text) $goals)
+    (let () (fs:write {json.dumps(str(target))} $text) (compiled $rules $frames $goals)))
+   ($problem $problem))))'''
+        result = subprocess.run([binary, "--lang", host, "--profile", "extended", "--no-results", "-e", driver],
+                                timeout=120, text=True, capture_output=True)
+        assert not result.returncode and not result.stderr, (host, result.stderr[-300:])
+        [(tag, rules, frames, goals)] = forms(result.stdout)
+        assert tag == "compiled" and target.is_file(), (host, result.stdout[:200])
+        program = target.read_text()
+        emitted = [row[1] for row in forms(program) if row[0] == "transform"]
+        assert len(set(emitted)) == len(emitted) == int(rules) + int(frames)
+        assert {json.dumps(label) for _, label in cases if label != "refused"} <= set(emitted)
+        programs.append((program, goals))
+    assert programs[0] == programs[1], "the two readers produced different spine programs or claims"
+    program, goals = programs[0]
+    hits = 0
+    for number, (statement, label) in enumerate(cases):
+        cons, text, goals = goals
+        assert cons == "LCons", (statement, cons)
+        request = json.loads(text)
+        probe = Probe(binary, work / f"{page.stem}-{number}", 1000000, 25, None, label)
+        if label == "refused":
+            probe.require("absent", program, request, False)
+            continue
+        result = probe.witness("proof", program, request, None)
+        assert result.used[label], (statement, result.steps)
+        if label == "Peel":
+            assert result.used[label] == 2, result.steps
+        changed = result.steps.replace(json.dumps(label), '"Changed"', 1)
+        probe.invalid("wrong-rule", program, request, changed)
+        hits += 1
+    assert goals == "LNil" and (hits, len(cases) - hits) == count
+    print(f"{page.stem} agreed in both dialects. Replayed {hits} witnesses, rejected each altered "
+          f"citation and exhausted {len(cases) - hits} negative claims.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -795,11 +862,17 @@ def main():
     parser.add_argument("work", type=Path)
     parser.add_argument("--lean-groups", type=Path, help="output of scripts/ExportSortArguments.lean")
     parser.add_argument("--require-complete", action="store_true", help="also read the compiled Lean declarations")
+    parser.add_argument("--spines-only", action="store_true", help="check the paired ApplicationSpines and imported sort claims")
     args = parser.parse_args()
+    if args.spines_only and (args.require_complete or args.lean_groups):
+        parser.error("--spines-only and a full declaration comparison are separate checks")
     binary, source = args.cetta.resolve(strict=True), args.source.resolve(strict=True)
     examples, work = source / "examples", args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     compiler = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_transform.metta"
+    check_application_spines(binary, compiler, source, work)
+    if args.spines_only:
+        return
     instantiation_under_extension(binary, compiler, work)
     driver = work / "claims.metta"
     driver.write_text("\n".join([

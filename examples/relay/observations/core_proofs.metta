@@ -46,3 +46,16 @@
         ((Goal $checked $text) ($send (quote (For (has $proof $term $type) 60000))))
         ($bad (quote (widens (proof:AtHomeInclusion (proof:SameShape Here Unknown)) Unknown Unknown))))
    (Prepared $target (== $target $checked) ($send (quote (For $bad 60000)))))
+
+; Both equations give eight. The earlier proof still identifies its own program.
+(: warmer (-> Nat Nat))
+(= (warmer $n) (+ $n 1))
+!(bind! &before (prove (quote (warmer 7))))
+!(remove-atom &self (= (warmer $n) (+ $n 1)))
+!(add-atom &self (= (warmer $n) (+ 1 $n)))
+!(let* (((Certified $checker (has $proof $old $a)) &before)
+        ((Certified $page (has $next $new $b)) (prove (quote (warmer 7))))
+        ((Inferred $name (has $p $term $type)) (theory:infer $checker (quote (has $proof)) 60000)))
+   (Revised (warmer 7) (== $term $old) (== $term $new)
+            (type:equal Nat $old $new)
+            (theory:check $page (quote (has $proof $new $b)) 60000)))

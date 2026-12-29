@@ -6,6 +6,7 @@
  * names, distinct from the ordinary variables bound in expressions. */
 #include "lean_history.h"
 #include "native/mam/cetta_mam_place_head.h"
+#include "native/mam/cetta_mam_spine_order.h"
 #include "native/tcalc/tcalc_binder.h"
 #include "native/tcalc/tcalc_cursor.h"
 #include "native/tcalc/tcalc_pool.h"
@@ -90,9 +91,11 @@ typedef struct {
     bool recursive, reflexive, singleton, hidden;
     unsigned arithmetic;
     LeanTerm radix;
-    struct { LeanTerm constructor; uint32_t arity; } lookup;
-    LeanEquation *rules;
+    /* A selector with a trailing argument retains the sequence domain
+     * F.{us} A for its universe vector and its exact parameter slot. */
+    struct { LeanTerm constructor; uint32_t arity; LeanTerm sequence; } lookup;
     uint32_t rule_count;
+    LeanEquation *rules;
     const TcStoredTerm *stored;
 } LeanDecl;
 
@@ -173,9 +176,11 @@ typedef struct {
 } LeanDomainFormation;
 _Static_assert(LEAN_SPINE <= UINT8_MAX && 2 * LEAN_SPINE < 61, "domain support bounds");
 
-/* Syntax only. The key is the complete body at the actual levels,
- * under the same graph stamp as checked transitions. */
+/* Syntax only. The key names the source and its exact universe
+ * assignment in the same pinned view. Term arguments and checked
+ * transitions do not belong to this plan. */
 typedef struct {
+    CettaMamPlace key;
     uint32_t stamp;
     LeanTerm body, tail, projection;
     uint8_t take, count, captures;
@@ -208,6 +213,8 @@ typedef struct {
     LeanHeadPlan plans[LEAN_HEAD_PLANS];
     bool forming_domain;
     LeanDomainFormation formed[LEAN_DOMAIN_SLOTS];
+    /* Parent links only, valid while this term view is pinned. */
+    CettaMamSpines scopes;
 } LeanPositiveHistory;
 
 typedef struct {
@@ -273,7 +280,7 @@ typedef struct {
     uint64_t attempt;
     uint32_t attempts;
     LeanLimit limit;
-    bool checking_equations, support_only;
+    bool checking_equations, support_only, default_work;
     /* The numeral or truth value that the last observation ended with. */
     LeanTerm observed;
     /* Why nothing is known about a declaration, the first such one in
@@ -639,6 +646,19 @@ void lean_restore(LeanKernel *, size_t count, uint8_t quot_seen);
 void lean_reset_graph(LeanKernel *, LeanTerm parameters);
 void lean_begin(LeanKernel *, LeanTerm parameters);
 bool lean_admit(LeanKernel *, LeanBlock *);
+/* Keep the sequential opening order when a client observes full
+ * proof rows, explicit work cuts or the diagnostic trace. */
+static inline bool lean_default_history(const LeanKernel *k) {
+    return k->default_work && k->support_only && k->retain_history && !k->trace && !k->retain_equations;
+}
+static inline bool lean_project_fields(const LeanKernel *k) {
+    return lean_default_history(k) && !k->checking_equations && !k->attempts;
+}
+/* Simultaneously open count earlier binders and mark the fields
+ * read by body. names is an outermost-first row, or NULL for the
+ * identity. reads[0..count-first) accumulates the marks. */
+LeanTerm lean_field_image(LeanKernel *k, LeanTerm body, const LeanTerm *names,
+                           uint32_t first, uint32_t count, LeanTerm *reads);
 bool lean_inductive(LeanKernel *, LeanBlock *);
 bool lean_inductive_wave(LeanKernel *k, LeanBlock *block, bool *hidden_fam_out,
                          bool *hidden_rest_out, bool *mismatch_out,
@@ -759,7 +779,6 @@ bool lean_eliminates_proof(LeanKernel *, const LeanDecl *rec, LeanTerm levels);
 bool lean_record_elimination(LeanKernel *, const LeanDecl *rec, LeanTerm levels);
 LeanTerm lean_constructor_type(LeanKernel *, LeanTerm type, LeanTerm name, uint32_t index);
 LeanTerm lean_specialize(LeanKernel *, LeanTerm product, LeanTerm value, bool *dependent);
-LeanTerm lean_domain_after(LeanKernel *, LeanTerm product, const LeanTerm *values, uint32_t count);
 uint32_t lean_last_mentioned(LeanKernel *, const LeanDecl *ctor, uint32_t field);
 LeanTerm lean_field_type(LeanKernel *, LeanTerm object, LeanTerm type, LeanTerm name, uint32_t index,
                          uint32_t *dependency);

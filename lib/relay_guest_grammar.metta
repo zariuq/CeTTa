@@ -70,10 +70,6 @@
          (concrete:rules $env (LCons $name $seen) (concrete:asked $alternatives $todo)
                          (concrete:named-rules $name $alternatives $rules))))))
 
-(= (written:position (note:place (SourceText $source) $byte) $text $i)
-   (let* (($before (str:concat (str:byte-slice $source 0 $byte) (str:char-slice $text 0 $i)))
-          ($lines (gslt:tuple-list (str:split "\n" $before))) ($last (gslt:last-or $lines "")))
-     (note:position (gslt:length $lines) (+ (str:char-length $last) 1))))
 ; The alternate grammar changes only the contents of rule blocks.
 ; A failure at the first byte or after a complete module therefore
 ; cannot be repaired by reading its rules in a different notation.
@@ -91,7 +87,7 @@
        (((Uncached $parser)
          (let* (($result (reader:unique $parser $text)) ($_ (langdef:close-parser $parser)))
            (case $result
-             (((Parsed $tree) (gslt:decode-document (written:with-rows (SourceText $text) $text $tree)))
+             (((Parsed $tree) (gslt:decode-document (written:with-rows (sha256 $text) $text $tree)))
               ((Pending $why) (Pending $why))
               ((Refused multiplicity $n) $result)
               ($other (Refused parse $issue))))))

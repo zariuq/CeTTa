@@ -2204,6 +2204,21 @@ static bool refuse_selection(Pl *p, Table *e) {
     return pl_atom_permission(p, "aggregate", "conditional_answers", pl_owner_atom(p, e->predicate));
 }
 
+/* An arithmetic expression can arrive through a variable, even one
+ * bound by a preceding equation in the observer. Check at the point
+ * of use, before sampling the clock or advancing the random stream. */
+bool pl_table_allows_sample(Pl *p) {
+    Producer *reader = p->run.producer;
+    if (!reader)
+        return true;
+    for (size_t i = reader->condition_base; i < p->run.conditioned; ++i) {
+        Node *node = p->run.conditions[i].node;
+        if (node && node->owner->guarded_values && node->owner->rank != UINT32_MAX)
+            return refuse_selection(p, node->owner);
+    }
+    return true;
+}
+
 static FoldPath *branch_path(const Pl *p, const Producer *reader) {
     for (size_t d = p->run.depth; d >= reader->depth; --d) {
         const Goal *saved = p->run.choices[d - 1].resume;
@@ -2392,6 +2407,8 @@ typedef struct {
     Term *expression;
     Term *alternative;
     const Code *test;
+    const Code *prefix;
+    uint32_t slots;
     Feedback domain;
     bool arithmetic, add;
 } PureJoin;
@@ -2400,7 +2417,10 @@ static bool join_input(Term *t, unsigned slot) {
     return pl_tag(t) == VARIABLE && pl_variable_id(t) == slot;
 }
 
-static bool pure_expression(Pl *p, Term *expression, bool arithmetic) {
+/* Slots zero and one are the operands, two is the result. A local
+ * calculation may only use inputs of the right type and earlier keys. */
+static bool pure_expression(Pl *p, Term *expression, bool arithmetic,
+                            unsigned first_input, unsigned end) {
     typedef struct Part {
         struct Part *next;
         Term *term;
@@ -2411,7 +2431,8 @@ static bool pure_expression(Pl *p, Term *expression, bool arithmetic) {
         Term *t = parts->term;
         parts = parts->next;
         if (pl_tag(t) == VARIABLE) {
-            if (pl_variable_id(t) >= 2)
+            uint64_t id = pl_variable_id(t);
+            if (id == 2 || id < first_input || id >= end)
                 return false;
             continue;
         }
@@ -2460,13 +2481,6 @@ static Term *selected_operand(const Code *branch) {
  * the test. The test itself must be defined over the observed keys.
  * The ordinary comparison decides ties in the specified direction. */
 static bool selector(Pl *p, const Code *body, PureJoin *out) {
-    bool lengths = body->op == BOTH;
-    if (lengths) {
-        if (body->right->op != BOTH || !length_key(p, body->left, 0, 3) ||
-            !length_key(p, body->right->left, 1, 4))
-            return false;
-        body = body->right->right;
-    }
     if (body->op != EITHER || body->left->op != IF)
         return false;
     const Code *test = body->left->left;
@@ -2476,16 +2490,22 @@ static bool selector(Pl *p, const Code *body, PureJoin *out) {
           (test->op == IDENTICAL || test->op == DISTINCT ||
            has(t, "@<", 2) || has(t, "@>", 2) || has(t, "@=<", 2) || has(t, "@>=", 2))))
         return false;
-    unsigned first = lengths ? 3 : 0;
-    for (unsigned i = 0; i < 2; ++i)
-        if (!join_input(raw_arg(t, i), first) && !join_input(raw_arg(t, i), first + 1))
+    for (unsigned i = 0; i < 2; ++i) {
+        Term *key = raw_arg(t, i);
+        unsigned first = out->domain == LIST_FEEDBACK ? 3 : 0;
+        if (numbers ? !pure_expression(p, key, true, first, out->slots)
+                    : pl_tag(key) != VARIABLE || pl_variable_id(key) == 2 ||
+                      pl_variable_id(key) >= out->slots)
             return false;
+    }
     Term *yes = selected_operand(body->left->right), *no = selected_operand(body->right);
     if (!yes || !no)
         return false;
-    *out = (PureJoin){.expression = yes, .alternative = no, .test = test,
-                      .domain = lengths ? LIST_FEEDBACK :
-                                numbers ? INTEGER_FEEDBACK : CLOSED_FEEDBACK};
+    out->expression = yes;
+    out->alternative = no;
+    out->test = test;
+    if (numbers && out->domain == CLOSED_FEEDBACK)
+        out->domain = INTEGER_FEEDBACK;
     return true;
 }
 
@@ -2506,19 +2526,48 @@ static bool pure_join(Pl *p, const Join *join, PureJoin *out) {
         !join_input(raw_arg(c->head, 0), 0) || !join_input(raw_arg(c->head, 1), 1))
         return false;
     Term *result = raw_arg(c->head, 2);
-    if (c->code->op == EITHER || c->code->op == BOTH)
-        return join_input(result, 2) && selector(p, c->code, out);
-    bool arithmetic = c->code->op == ARITHMETIC;
-    if (c->code->op != SUCCEED) {
-        if (!join_input(result, 2) ||
-            !(arithmetic ? has(c->code->term, "is", 2) : c->code->op == UNIFY) ||
-            !join_input(raw_arg(c->code->term, 0), 2))
-            return false;
-        result = raw_arg(c->code->term, 1);
-    }
-    if (!pure_expression(p, result, arithmetic))
+    const Code *body = c->code;
+    *out = (PureJoin){.domain = CLOSED_FEEDBACK, .slots = 3};
+    if (body->op != SUCCEED && !join_input(result, 2))
         return false;
-    *out = (PureJoin){.expression = result, .arithmetic = arithmetic};
+    if (body->op == BOTH && length_key(p, body->left, 0, 3)) {
+        if (body->right->op != BOTH || !length_key(p, body->right->left, 1, 4))
+            return false;
+        out->domain = LIST_FEEDBACK;
+        out->slots = 5;
+        body = body->right->right;
+    }
+    /* Check every key before evaluating the first one. Each assignment
+     * extends the private frame by exactly one previously unseen slot. */
+    unsigned first = out->domain == LIST_FEEDBACK ? 3 : 0;
+    out->prefix = body;
+    while (body->op == BOTH) {
+        const Code *step = body->left;
+        if (step->op != ARITHMETIC || !has(step->term, "is", 2) ||
+            out->slots >= c->slots || !join_input(raw_arg(step->term, 0), out->slots) ||
+            !pure_expression(p, raw_arg(step->term, 1), true, first, out->slots))
+            return false;
+        if (!first)
+            out->domain = INTEGER_FEEDBACK;
+        ++out->slots;
+        body = body->right;
+    }
+    if (body->op == EITHER)
+        return selector(p, body, out);
+    if (first)
+        return false;
+    bool arithmetic = body->op == ARITHMETIC;
+    if (body->op != SUCCEED) {
+        if (!(arithmetic ? has(body->term, "is", 2) : body->op == UNIFY) ||
+            !join_input(raw_arg(body->term, 0), 2))
+            return false;
+        result = raw_arg(body->term, 1);
+    } else if (out->slots != 3)
+        return false;
+    if (!pure_expression(p, result, arithmetic, 0, out->slots))
+        return false;
+    out->expression = result;
+    out->arithmetic = arithmetic;
     return true;
 }
 
@@ -2527,30 +2576,34 @@ static Atom *combine(Pl *p, const PureJoin *join, Atom *left, Atom *right) {
         ((!pl_is_int64(left) && !pl_is_bigint(left)) ||
          (!pl_is_int64(right) && !pl_is_bigint(right))))
         return NULL;
-    Atom *value;
     if (join->add)
-        value = pl_term(p, "+", left, right);
-    else {
-        unsigned count = join->domain == LIST_FEEDBACK ? 5 : 2;
-        PlFrame *f = pl_alloc(&p->scratch, sizeof(*f) + count * sizeof(Atom *));
-        f->count = count;
-        f->slots[0] = left;
-        f->slots[1] = right;
-        if (join->test) {
-            if (join->domain == LIST_FEEDBACK)
-                for (unsigned j = 0; j < 2; ++j) {
-                    PlListWalk walk = pl_walk_list(f->slots[j]);
-                    if (pl_list_end(p, &walk) != PL_LIST_END || walk.count > INT64_MAX)
-                        return NULL;
-                    f->slots[3+j] = pl_integer_atom(p, (int64_t)walk.count);
-                }
-            bool choose = pl_run_direct(p, join->test, f);
-            return p->error ? NULL :
-                   f->slots[pl_variable_id(choose ? join->expression : join->alternative)];
+        return pl_evaluated(p, pl_term(p, "+", left, right));
+    unsigned count = join->slots;
+    PlFrame *f = pl_alloc(&p->scratch, sizeof(*f) + count * sizeof(Atom *));
+    f->count = count;
+    f->slots[0] = left;
+    f->slots[1] = right;
+    bool lengths = join->domain == LIST_FEEDBACK;
+    if (lengths)
+        for (unsigned j = 0; j < 2; ++j) {
+            PlListWalk walk = pl_walk_list(f->slots[j]);
+            if (pl_list_end(p, &walk) != PL_LIST_END || walk.count > INT64_MAX)
+                return NULL;
+            f->slots[3+j] = pl_integer_atom(p, (int64_t)walk.count);
         }
-        value = pl_frame_atom(p, &p->run.scan->terms, join->expression, f);
+    const Code *step = join->prefix;
+    for (unsigned j = lengths ? 5 : 3; j < count; ++j, step = step->right) {
+        Term *rhs = raw_arg(step->left->term, 1);
+        if (!(f->slots[j] = pl_frame_evaluated(p, rhs, f)))
+            return NULL;
     }
-    return join->arithmetic ? pl_evaluated(p, value) : value;
+    if (join->test) {
+        bool choose = pl_run_direct(p, join->test, f);
+        return p->error ? NULL :
+               f->slots[pl_variable_id(choose ? join->expression : join->alternative)];
+    }
+    return join->arithmetic ? pl_frame_evaluated(p, join->expression, f)
+                            : pl_frame_atom(p, &p->run.scan->terms, join->expression, f);
 }
 
 typedef struct Question {
@@ -3234,27 +3287,45 @@ bool pl_table_cut(Pl *p, size_t depth) {
     return true;
 }
 
-/* A pure test or projection can run separately for each guarded
- * value. A callback in this position could observe alternatives
- * which turn out to have been impossible. */
-static bool tests_value(Pl *p, const Goal *next) {
-    for (const Goal *k = next; k; k = k->next) {
-        if (k->op == TABLE_SAVE)
-            return true;
-        if (k->op == ARITHMETIC || k->op == SUCCEED)
-            continue;
-        if (k->op == ENTER_ATOMS && k->compiled.code &&
-            pl_binary_term_op(k->compiled.code->op))
-            continue;
-        if (k->op == ENTER_ATOMS && !k->compiled.code) {
-            unsigned arity = 0;
-            Name name = pl_called(p, k->compiled.syntax, &arity);
-            if (name && arity == 2 && pl_binary_opcode(name) == ARITHMETIC)
+/* A suspended read resumes as syntax. Inspect that same continuation
+ * on both entrances, including both sides of a conjunction. Only the
+ * original protected operations can act on the alternatives. */
+static Atom *observer_tail(Pl *p, Goal *next, Atom **output) {
+    Atom *tail = pl_table_continuation(p, next, output);
+    if (!tail)
+        return NULL;
+    ArenaMark mark = arena_mark(&p->scratch);
+    PlMap visited = {0};
+    Atom **later = NULL;
+    size_t n = 0, cap = 0;
+    Atom *part = tail;
+    for (;;) {
+        part = pl_scan_resolve(p, part);
+        unsigned arity = 0;
+        Name name = pl_called(p, part, &arity);
+        Op op = name ? pl_name_opcode(p, name, arity) : META;
+        if (op == BOTH) {
+            /* Shared subgoals need their permission checked once.
+             * Execution still visits each occurrence. */
+            if (pl_first_visit(p, &visited, part, NULL)) {
+                PUSH_TEMP(later, n, cap, part->expr.elems[2]);
+                part = part->expr.elems[1];
                 continue;
+            }
+        } else if (op != SUCCEED && op != FAIL &&
+                   !(name && pl_protected(p, name, arity) &&
+                     (op == ARITHMETIC || pl_binary_term_op(op) ||
+                      (arity == 1 && pl_type_test_mask(name))))) {
+            tail = NULL;
+            break;
         }
-        return false;
+        if (!n)
+            break;
+        part = later[--n];
     }
-    return false;
+    pl_drop(later);
+    arena_reset(&p->scratch, mark);
+    return tail;
 }
 
 /* For each key in each resolution, reading its current selected value
@@ -3273,6 +3344,8 @@ static bool direct_feedback(Pl *p, Table *e, Goal *g) {
         Term *t = join.expression;
         if (join.test)
             domain = join.domain;
+        else if (join.slots > 3)
+            return false;
         else if (join.arithmetic) {
             if (!has(t, "min", 2) && !has(t, "max", 2) && pl_tag(t) != VARIABLE)
                 return false;
@@ -3323,8 +3396,8 @@ static bool consume(Pl *p, Goal *g, Table *e) {
         if (!e->round_closed && reader->negative && !e->growing_inputs) {
             Atom *output, *tail;
             if (reader->current->fold || reader->current->inputs || pl_waits(p) ||
-                p->run.conditioned != reader->condition_base || !tests_value(p, g->next) ||
-                !(tail = pl_table_continuation(p, g->next, &output)))
+                p->run.conditioned != reader->condition_base ||
+                !(tail = observer_tail(p, g->next, &output)))
                 return refuse_selection(p, e);
             Atom *state = pl_term(p, "$delivery", output, g->table.call, tail);
             Arena *pool = &e->storage->arena;
@@ -3343,7 +3416,9 @@ static bool consume(Pl *p, Goal *g, Table *e) {
         /* If all its open inputs are negative, the set of contributions
          * is now fixed. Keep their tests as equations in this component.
          * A positive recursive read can still grow the set itself. */
-        if ((e->contested || e->guarded_values) && (pl_waits(p) || !tests_value(p, g->next)))
+        Atom *output;
+        if ((e->contested || e->guarded_values) &&
+            (pl_waits(p) || !observer_tail(p, g->next, &output)))
             return refuse_selection(p, e);
         if (e->contested) {
             if (!e->round_closed || e->growing_inputs || e->read_values)

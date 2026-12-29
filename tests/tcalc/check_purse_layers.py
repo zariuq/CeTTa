@@ -17,7 +17,8 @@ import random
 import re
 import subprocess
 
-from check_transform_steps import alpha, focus_results
+from check_transform_steps import focus_results
+from direct_observations import Probe, native, require_complete
 from transform_program import compile_module, trees
 
 HERE = Path(__file__).resolve().parent
@@ -590,29 +591,109 @@ def check_random(binary, work, count, seed, backwards):
           f"{among} about terms in a bag.")
 
 
+def equation_question(sort, value, target):
+    return (f'(transform "observe" (take (result {target})) (make (answer yes)))\n'
+            f'(focus "{sort}" (e. {value}) (r. (@ (result (@apply r unit)))))')
+
+
+def pending(binary, image, question):
+    """Infinite expansions cannot give a complete negative observation."""
+    lines, status = native(binary, image, question, 3000, 15, "shortest", record=True)
+    assert not lines and status["finished"] == "false" and status["work"] == "3000", (question, lines, status)
+
+
+def check_layers(binary, work, page):
+    """An empty bag, a self-loop guard and a name chosen by the author."""
+    cases = {
+        "SameEndpoints": [
+            ('("Paid" ("A") ("None"))', '("Paid" ("B") ("None"))'),
+            ('("Paid" ("Par" ("A") ("C")) ("None"))', None)],
+        "EmptySource": [
+            ('("Paid" ("Zero") ("None"))', '("Paid" ("C") ("None"))'),
+            ('("Paid" ("B") ("None"))', None),
+            ('("Paid" ("Par" ("A") ("B")) ("None"))', '("Paid" ("Par" ("B") ("B")) ("None"))')],
+        "CalledRest": [
+            ('("Paid" ("Par" ("A") ("C")) ("Coin" ("None")))', '("Paid" ("Par" ("B") ("C")) ("None"))'),
+            ('("Paid" ("Par" ("A") ("C")) ("None"))', None)],
+    }
+    for name, examples in cases.items():
+        program = compile_module(binary, work, page, name)
+        for value, target in examples:
+            got = focus_results([binary, "--lang", "tcalc"], work / f"{name}-test.tcalc", program, "Account", value)
+            assert got == (trees(target) if target else []), (name, value, got, target)
+
+
 def check_equations(binary, work):
-    """Run the layered programs as well as comparing their compiled declarations."""
+    """Check exact endpoints, keeping reciprocal expansions available."""
     page = HERE / "purse_layers.module"
     command = [binary, "--lang", "tcalc"]
-    path = work / "equations.tcalc"
+    check_layers(binary, work, page)
+
+    def witness(key, program, sort, value, target, label, changed):
+        probe = Probe(binary, work / key, 500000, 30, None, key)
+        job = equation_question(sort, value, target)
+        result = probe.witness("answer", program, job)
+        assert result.used[label], (key, result)
+        altered = result.steps.replace(json.dumps(label), '"Changed"', 1)
+        probe.invalid("label", program, job, altered)
+        probe.invalid("claim", program, changed, result.steps)
+        return result
+
+    # Insertion or deletion of two Boxes preserves parity. Check both
+    # directions at all short representatives with the actual redex relation.
     folded = compile_module(binary, work, page, "Folded")
-    for x, expected in [('("Box" ("A"))', None),
-                        ('("Box" ("Box" ("A")))', '("B")'),
-                        ('("Par" ("Box" ("Box" ("A"))) ("C"))', '("Par" ("B") ("C"))')]:
-        value = f'("Paid" {x} ("Coin" ("None")))'
-        got = focus_results(command, path, folded, "Account", value)
-        assert got == (trees(f'("Paid" {expected} ("None"))') if expected else []), (value, got)
+    assert '"reading.equality.reverse.0.Twice"' in folded
+    paid = lambda term: f'("Paid" {term} ("Coin" ("None")))'
+    target = '("Paid" ("B") ("None"))'
+    box = '("A")'
+    for depth in range(5):
+        direct = f'(redex "Account" (e. {paid(box)}) (r. (@ (answer (@apply r unit)))))'
+        lines, status = native(binary, folded, direct, 10000, 15)
+        require_complete(status, 10000)
+        answers = [line for line in lines if line.startswith("(outcome (answer ")]
+        assert answers == ([f'(outcome (answer {target}))'] if depth == 0 else []), (box, answers)
+        box = f'("Box" {box})'
+    odd = equation_question("Account", paid('("Box" ("A"))'), target)
+    pending(binary, folded, odd)
+    even = paid('("Box" ("Box" ("A")))')
+    proof = witness("folded", folded, "Account", even, target, "One", odd)
+    assert proof.used["reading.equality.forward.0.Twice"] == 1
+    group = paid('("Par" ("Box" ("Box" ("A"))) ("C"))')
+    end = '("Paid" ("Par" ("B") ("C")) ("None"))'
+    proof = witness("folded-group", folded, "Account", group, end, "Among",
+                    equation_question("Account", group, target))
+    assert proof.used["One"] == 1 and proof.used["reading.equality.forward.0.Twice"] == 1
+
     purse = compile_module(binary, work, page, "Purse")
     stop = '("Stop")'
     drop = '("Drop" ("Coin") ("Iron") ("Stop"))'
-    for subject, normal in [(stop, stop), (f'("Par" {stop} {stop} {stop})', f'("Par" {stop})'),
-                            (f'("Par" {stop} {drop})', f'("Par" {drop})')]:
-        for metal in ("Gold", "Iron"):
-            value = (f'("With" ("Drop" ("Coin") ("Iron") {subject}) '
-                     f'("Cons" ("Coin") ("Two" ("Gold") ("{metal}")) ("Nil" ("Coin"))))')
-            got = focus_results(command, path, purse, "Account", value)
-            want = trees(f'("With" {normal} ("Nil" ("Coin")))') if metal == "Gold" else []
-            assert got == want, (value, want, got)
+    # The diagonal can contract only equal coins. Check its premise
+    # separately and exhaust the raw reduction on the resulting coins.
+    for metal in ("Gold", "Iron"):
+        question = f'(goal (same ("Gold") ("{metal}")) (@ (answer yes)))'
+        Probe(binary, work / f"coin-{metal}", 10000, 10, None, metal).require(
+            "same", purse, question, "yes" if metal == "Gold" else False)
+    for i, (subject, normal) in enumerate([(stop, stop), (f'("Par" {stop} {stop} {stop})', f'("Par" {stop})'),
+                                         (f'("Par" {drop} {stop})', f'("Par" {drop})')]):
+        def value(coin):
+            return (f'("With" ("Drop" ("Coin") ("Iron") {subject}) '
+                    f'("Cons" ("Coin") {coin} ("Nil" ("Coin"))))')
+        gold = value('("Two" ("Gold") ("Gold"))')
+        iron = value('("Two" ("Gold") ("Iron"))')
+        want = f'("With" {normal} ("Nil" ("Coin")))'
+        other = equation_question("Account", iron, want)
+        pending(binary, purse, other)
+        proof = witness(f"diagonal-{i}", purse, "Account", gold, want, "Dropped", other)
+        assert proof.used["Same"] == proof.used["reading.equality.forward.0.Either"] == 1
+        assert sum(count for label, count in proof.used.items()
+                   if label.endswith(".Rest") and ".forward." in label) == (0, 2, 1)[i]
+        for representative, ok in [(value('("Gold")'), True), (iron, False)]:
+            job = f'(redex "Account" (e. {representative}) (r. (@ (answer (@apply r unit)))))'
+            rows, summary = native(binary, purse, job, 10000, 15)
+            require_complete(summary, 10000)
+            raw = f'("With" {subject} ("Nil" ("Coin")))'
+            assert [r for r in rows if r.startswith("(outcome (answer ")] == (
+                [f'(outcome (answer {raw}))'] if ok else []), rows
     nested = work / "Nested.module"
     nested.write_text('''Module Involutions {
   Theory Nested() {
@@ -628,11 +709,14 @@ def check_equations(binary, work):
   theory Nested()
 }''')
     rules = compile_module(binary, work, nested, "Nested")
-    for leaf in ["x", "y", '("Box" x)', '("Lam" (z. x))']:
+    for i, leaf in enumerate(["x", "y", '("Box" x)', '("Lam" (z. x))']):
         start = f'("Read" ("Lam" (x. ("Lam" (y. ("Box" ("Box" {leaf})))))))'
-        [expected] = trees(f'("Lam" (x. ("Lam" (y. {leaf}))))')
-        [answer] = focus_results(command, path, rules, "T", start)
-        assert alpha(answer) == alpha(expected), (start, answer)
+        expected = f'("Lam" (x. ("Lam" (y. {leaf}))))'
+        changed = f'("Lam" (x. ("Lam" (y. ("Box" {leaf})))))'
+        proof = witness(f"nested-{i}", rules, "T", start, expected, "Reveal",
+                        equation_question("T", start, changed))
+        assert proof.used["reading.equality.forward.0.Flip"] == 1, proof
+    print("Odd box and unequal coin expansion searches remain pending. Raw reductions exhausted.")
     small = compile_module(binary, work, page, "OnSmall")
     for tree, expected in [('("A")', '("B")'), ('("Wrap" ("A"))', '("Wrap" ("B"))'), ('("B")', None)]:
         before = f'(goal (steps {tree} $x) (@ (answer $x)))'

@@ -698,7 +698,11 @@ static bool planner_write_index(TcPlanner *pl, uint32_t first, uint32_t n) {
  * and writes them after the plans; each probe gets its index, level and
  * keys.  False when memory ran out. */
 static bool planner_indexes(TcPlanner *pl, const TcTerms *t, bool growing) {
-    size_t searches = pl->searches / SEARCH, cap = searches ? searches : 1;
+    if (!pl->searches) {
+        if (!growing) planner_put(pl, 1, (uint32_t)pl->words);
+        return planner_word(pl, 0);
+    }
+    size_t searches = pl->searches / SEARCH, cap = searches;
     uint32_t *assign = calloc(2 * cap, sizeof *assign);   /* per search: its index, its level */
     uint32_t *group = malloc(cap * sizeof *group), *before = malloc(cap * sizeof *before);
     uint32_t *after = malloc(cap * sizeof *after);

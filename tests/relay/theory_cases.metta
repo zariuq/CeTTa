@@ -393,6 +393,40 @@
 (= (scope-judgments) (union-atom (scope-introductions) (scope-eliminations)))
 (= (cases ScopeJudgments) (map-atom (scope-judgments) $row (car-atom $row)))
 
+; Keep the application, including every annotation. Supply the expected
+; type independently of the reader that fills in the program.
+(: warmer (-> Nat Nat))
+(= (warmer $n) (+ $n 1))
+(: from-left (-> Nat Nat Nat))
+(= (from-left zero $x) $x)
+(= (from-left (succ $k) $x) (succ (from-left $k $x)))
+(: from-right (-> Nat Nat Nat))
+(= (from-right $x zero) $x)
+(= (from-right $x (succ $k)) (succ (from-right $x $k)))
+(: first-of (Pi T (Sort 0) (Pi x T (Pi y T T))))
+(= (first-of $t $x $y) $x)
+(: twice-at (Pi f (Pi n Nat Nat) (Pi x Nat Nat)))
+(= (twice-at $f $x) (App $f (App $f $x)))
+(: at-index (Pi n Nat (Pi h (Id Nat n n) (Id Nat n n))))
+(= (at-index zero $h) $h)
+(= (at-index (succ $k) $h) $h)
+
+(= (cases EquationJudgments)
+   (map-atom (quote (
+      ((fn n Nat (+ n 1)) (Pi n Nat Nat))
+      ((warmer 7) Nat)
+      ((fn n Nat (warmer n)) (Pi n Nat Nat))
+      ((from-left 2 3) Nat)
+      ((from-right 2 3) Nat)
+      ((first-of Nat 2 1) Nat)
+      ((first-of Bool False True) Bool)
+      ((twice-at (fn n Nat (warmer n)) 1) Nat)
+      ((at-index zero (Refl zero)) (Id Nat zero zero))
+      ((at-index 1 (Refl 1)) (Id Nat (succ zero) (succ zero)))))
+     ($source $expected)
+     (let (Elaborated $type $term) (type:elaborate $source)
+       (if (== $type $expected) (quote (has $term $expected)) WrongType))))
+
 ; A profile must pass its parents' examples in the same execution.
 (= (across $name)
    (let $path (case $name
@@ -401,6 +435,7 @@
           (Compact (Shared Compact)) (HOTG (Shared Common Foundation HOTG))
           (Dependent (Dependent Constructors Catalogue WrittenMotives))
           (ScopeJudgments (ScopeJudgments))
+          (EquationJudgments (EquationJudgments))
           (DependentProofs (DependentProofs))
           (ExplicitPathsProofs (DependentProofs))
           (SimpleFunctions (SimpleFunctions))

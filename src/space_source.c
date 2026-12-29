@@ -1,6 +1,6 @@
 #include "space_source.h"
 #include "flat_rows.h"
-#include "u64_index.h"
+#include "record_index.h"
 #include "native/mam/cetta_mam_occurrences.h"
 
 #include <pthread.h>
@@ -16,7 +16,9 @@ struct SpaceGroundSource {
     CettaFlatRows file;
     TermUniverse *universe;
     pthread_mutex_t lock;
-    CettaU64Index rows;
+    /* The nth distinct physical row lent by this source owns ids[n].
+     * Erasure is per snapshot and never renumbers a physical row. */
+    CettaRecordIndex rows;
     AtomId *ids;
     uint32_t capacity;
     _Atomic uint32_t used;
@@ -84,7 +86,6 @@ SpaceGroundSource *space_source_open(TermUniverse *u, const char *path, const ch
     if (source && !pthread_mutex_init(&source->lock, NULL)) {
         atomic_init(&source->references, 1);
         atomic_init(&source->used, 0);
-        cetta_u64_index_init(&source->rows);
         source->file = file;
         source->universe = u;
         if (term_universe_add_root_provider(u, source_roots, source)) return source;
@@ -101,7 +102,7 @@ void space_source_close(SpaceGroundSource *source) {
         return;
     term_universe_remove_root_provider(source->universe, source_roots, source);
     pthread_mutex_destroy(&source->lock);
-    cetta_u64_index_free(&source->rows);
+    cetta_record_index_free(&source->rows);
     free(source->ids);
     cetta_flat_rows_close(&source->file);
     free(source);
@@ -141,8 +142,8 @@ done:
  * universe. A concurrent reader may have published the same row meanwhile. */
 static AtomId publish_record(SpaceGroundSource *source, CettaIndex raw, AtomId id) {
     uint32_t slot;
-    if (cetta_u64_index_find(&source->rows, raw, &slot)) return source->ids[slot];
-    slot = atomic_load_explicit(&source->used, memory_order_relaxed);
+    if (cetta_record_find(&source->rows, raw, &slot)) return source->ids[slot];
+    slot = source->rows.count;
     if (slot == source->capacity) {
         if (slot > UINT32_MAX / 2) return CETTA_ATOM_ID_NONE;
         uint32_t capacity = slot ? slot * 2 : 16;
@@ -151,7 +152,7 @@ static AtomId publish_record(SpaceGroundSource *source, CettaIndex raw, AtomId i
         source->ids = ids;
         source->capacity = capacity;
     }
-    if (cetta_u64_index_insert(&source->rows, raw, slot) != CETTA_GSLT_U32_INDEX_INSERTED_V1)
+    if (cetta_record_append(&source->rows, raw) != CETTA_GSLT_U32_INDEX_INSERTED_V1)
         return CETTA_ATOM_ID_NONE;
     source->ids[slot] = id;
     atomic_store_explicit(&source->used, slot + 1, memory_order_release);
@@ -163,7 +164,7 @@ static AtomId source_lend(SpaceGroundSource *source, CettaRowRef row) {
     if (!source || raw >= space_source_size(source)) return CETTA_ATOM_ID_NONE;
     uint32_t slot;
     pthread_mutex_lock(&source->lock);
-    AtomId id = cetta_u64_index_find(&source->rows, raw, &slot)
+    AtomId id = cetta_record_find(&source->rows, raw, &slot)
         ? source->ids[slot] : CETTA_ATOM_ID_NONE;
     pthread_mutex_unlock(&source->lock);
     if (id != CETTA_ATOM_ID_NONE) return id;
@@ -182,15 +183,22 @@ AtomId space_source_atom_id(SpaceGroundSource *source, CettaIndex raw) {
     return source_lend(source, (CettaRowRef){.index = raw});
 }
 
-/* Only rigid symbol coordinates restrict the offer. A search may use
- * any subset. An exact count needs all non-variable coordinates. */
-static bool bind_columns(Atom *const *items, CettaExprLen len, CettaRowProjection *bound) {
+/* Each resolved variable after its first occurrence restricts one more
+ * column. A candidate scan may use a subset. Counting requires every
+ * rigid coordinate and every equality to be represented. */
+static bool bind_columns(Atom *const *items, CettaExprLen len, CettaRowProjection *bound,
+                         const CettaMamColumnLinks *prepared) {
+    if (prepared) bound->links = *prepared;
     bound->arity = len;
     bound->fixed = true;
     bool exact = true;
     for (CettaExprIndex i = 0; i < len; ++i) {
         const Atom *a = items[i];
-        if (a && a->kind == ATOM_VAR && !a->name_key) continue;
+        if (a && a->kind == ATOM_VAR && !a->name_key) {
+            if (!prepared && len <= CETTA_MAM_COLUMN_LIMIT &&
+                !cetta_gslt_term_column_v1(items, len, i, a, &bound->links)) exact = false;
+            continue;
+        }
         if (!a || a->kind != ATOM_SYMBOL || i > UINT32_MAX ||
             bound->n == CETTA_SPACE_FILE_MAX_ORDER_WIDTH) {
             exact = false;
@@ -207,20 +215,54 @@ static bool posting(const SpaceGroundSource *source, const Atom *pattern,
                     const CettaSpaceFileMask *mask, CettaRowCursor *out) {
     CettaRowProjection bound = {0};
     if (pattern && pattern->kind == ATOM_EXPR && !atom_structural_may_have_list_carrier(pattern))
-        bind_columns(pattern->expr.elems, pattern->expr.len, &bound);
-    return cetta_flat_rows_scan(&source->file, &bound, mask, out);
+        bind_columns(pattern->expr.elems, pattern->expr.len, &bound, NULL);
+    return cetta_flat_rows_scan(&source->file, &bound, mask, true, out);
 }
 
 bool space_source_count(const Space *space, Atom *const *items, CettaExprLen len,
-                        uint64_t *count, CettaIndex *examined) {
+                        const CettaMamColumnLinks *links, uint64_t *count, CettaIndex *examined) {
     if (!space_reads_source(space) || len > UINT32_MAX) return false;
     CettaRowProjection bound = {0};
-    if (!bind_columns(items, len, &bound)) return false;
+    if ((!links && len > CETTA_MAM_COLUMN_LIMIT) ||
+        !bind_columns(items, len, &bound, links)) return false;
     CettaSpaceFileMask mask = {.blocked_sorted = space->overlay_removed_base_indices,
                                .blocked_sorted_count = space->overlay_removed_base_len};
     return cetta_flat_rows_count(&space->overlay_base->source->file, &bound,
         space->overlay_base_visible_len, mask.blocked_sorted_count ? &mask : NULL,
         count, examined);
+}
+
+/* A projection uses index order and a borrowed view. Its partial
+ * result is private until the entire selection succeeds. */
+bool space_source_project(const Space *space, const Atom *pattern, uint64_t wanted,
+                          SpaceSourceVisit visit, void *ctx, CettaCount *prefix, size_t *temporary) {
+    if (!space_reads_source(space) || !pattern || pattern->kind != ATOM_EXPR ||
+        !pattern->expr.len || pattern->expr.len > CETTA_MAM_COLUMN_LIMIT ||
+        atom_structural_may_have_list_carrier(pattern) || !visit || !wanted ||
+        (pattern->expr.len < 64u && wanted >> pattern->expr.len)) return false;
+    CettaRowProjection q = {0};
+    if (!bind_columns(pattern->expr.elems, pattern->expr.len, &q, NULL)) return false;
+    const SpaceGroundSource *src = space->overlay_base->source;
+    CettaSpaceFileMask mask = {.blocked_sorted = space->overlay_removed_base_indices,
+                               .blocked_sorted_count = space->overlay_removed_base_len};
+    CettaRowCursor rows;
+    if (!cetta_flat_rows_scan(&src->file, &q, &mask, false, &rows)) return false;
+    CettaRowRef row;
+    CettaSpaceFileColumns columns;
+    columns.arity = (uint32_t)q.arity;
+    columns.wanted = wanted;
+    CettaRowStep step;
+    bool ok = true;
+    *temporary = cetta_flat_rows_cursor_bytes(&rows);
+    while ((step = cetta_flat_rows_next(&rows, &row, &columns)) == CETTA_ROW_ITEM) {
+        if (row.index >= space->overlay_base_visible_len) continue;
+        if (!visit(ctx, columns.fields)) { ok = false; break; }
+    }
+    if (src->file.paths) *temporary = cetta_flat_rows_cursor_bytes(&rows);
+    cetta_flat_rows_end(&rows);
+    if (!ok || step == CETTA_ROW_FAILED) return false;
+    *prefix = space->overlay_base_visible_len - space->overlay_removed_base_len;
+    return true;
 }
 
 CettaCount space_source_positions(SpaceGroundSource *source,
@@ -237,7 +279,7 @@ CettaCount space_source_positions(SpaceGroundSource *source,
     CettaCount n = 0;
     CettaRowRef row;
     CettaRowStep step;
-    while ((step = cetta_flat_rows_next(&rows, &row)) == CETTA_ROW_ITEM) (*out)[n++] = row.index;
+    while ((step = cetta_flat_rows_next(&rows, &row, NULL)) == CETTA_ROW_ITEM) (*out)[n++] = row.index;
     cetta_flat_rows_end(&rows);
     if (step == CETTA_ROW_FAILED) {
         free(*out);
@@ -266,7 +308,7 @@ bool space_source_equal_start(const Space *space, Atom *atom, CettaIndex *out) {
     CettaRowRef row;
     bool ok = true;
     CettaRowStep step;
-    while ((step = cetta_flat_rows_next(&rows, &row)) == CETTA_ROW_ITEM &&
+    while ((step = cetta_flat_rows_next(&rows, &row, NULL)) == CETTA_ROW_ITEM &&
            row.index < space->overlay_base_visible_len) {
         AtomId id = source_lend(src, row);
         Atom *candidate = id == CETTA_ATOM_ID_NONE ? NULL
@@ -351,7 +393,7 @@ SpaceOccurrenceCursorStep space_source_next(SpaceSourceRead *r, CettaIndex *out)
     CettaRowRef row;
     r->started = true;
     r->current = CETTA_ATOM_ID_NONE;
-    CettaRowStep step = cetta_flat_rows_next(&r->rows, &row);
+    CettaRowStep step = cetta_flat_rows_next(&r->rows, &row, NULL);
     if (step == CETTA_ROW_FAILED) {
         space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_ALLOCATION_FAILED);
         return SPACE_OCCURRENCE_CURSOR_INVALIDATED;

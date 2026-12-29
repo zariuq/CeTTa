@@ -45,9 +45,11 @@
      (((dequation $equation) (undeclared:of-clause $equation))
       ((drewrite $rewrite) (undeclared:of-clause $rewrite))
       ($inference (undeclared:of-clause $inference)))))
-(= (undeclared:some $constants LNil) False)
-(= (undeclared:some $constants (LCons (item $origin $label $inference) $rest))
-   (if (== (undeclared:names $constants $inference) LNil) (undeclared:some $constants $rest) True))
+(= (undeclared:missing $constants LNil) none)
+(= (undeclared:missing $constants (LCons (item $origin $label $inference) $rest))
+   (case (undeclared:names $constants $inference)
+     ((LNil (undeclared:missing $constants $rest))
+      ($names (some ($label $names))))))
 ; How many of the arguments of each judgment are its inputs
 (= (undeclared:inputs LNil) LNil)
 (= (undeclared:inputs (LCons (item $origin $label $body) $items))
@@ -61,12 +63,16 @@
 ; come before it, with their notation. A name that is written like a constructor without arguments is refused here. Where
 ; other clauses of the module are in the notation of the language it would be this constructor (written:says).
 (= (undeclared:declare $items (Notation $marked $sites $written $order) $inferences)
-   (if (undeclared:some (gslt:value-nullaries $items) $inferences)
-       (case (undeclared:naming $items)
-         (((Naming $constants $signature)
-           (undeclared:each (undeclared:words $items $written (undeclared:in-block $inferences)) (undeclared:inputs $items) (Naming $constants $signature) $inferences LNil LNil LNil))
-          ($bad $bad)))
-       (undeclared:found $inferences LNil)))
+   (case (undeclared:missing (gslt:value-nullaries $items) $inferences)
+     ((none (undeclared:found $inferences LNil))
+      ((some $missing) (undeclared:supply $items $written $inferences $missing)))))
+; A reader that accepts implicit parameters solves all the positions together.
+(= (undeclared:supply $items $written $inferences $_missing)
+   (case (undeclared:naming $items)
+     (((Naming $constants $signature)
+       (undeclared:each (undeclared:words $items $written (undeclared:in-block $inferences)) (undeclared:inputs $items)
+         (Naming $constants $signature) $inferences LNil LNil LNil))
+      ($bad $bad))))
 (= (undeclared:in-block $clauses) (gslt:dedup (gslt:collect-fields undeclared:of-item $clauses)))
 ; Those of the names that are the word of a constructor without arguments, each with this constructor
 (= (undeclared:words $items LNil $names) LNil)

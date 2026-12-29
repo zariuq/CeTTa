@@ -209,8 +209,11 @@
 ; closes the previously pinned parser handle; failed readings are never cached.
 !(bind! &gslt-grammar-cache (new-space))
 
-(= (gslt:grammar-load-fresh $path $category $tag $reason)
-   (let $read (lbnf:read-file $path)
+(= (gslt:module-format $text)
+   (lbnf:read-text (str:concat $text (str:concat "\n" (gslt:module-trivia)))))
+
+(= (gslt:grammar-load-fresh $text $category $tag $reason)
+   (let $read (gslt:module-format $text)
      (case (lbnf:finish-read $read)
        (((LbnfReadValueV1 $binding $origin $document)
          (let* (((Entry $grammar $start) (gslt:grammar-entry $category $document))
@@ -236,7 +239,7 @@
 
 (= (gslt:grammar-reload $path $text $category $tag $reason)
    (let $_evicted (gslt:grammar-evict $category)
-     (case (gslt:grammar-load-fresh $path $category $tag $reason)
+     (case (gslt:grammar-load-fresh $text $category $tag $reason)
        (((Ok $syn $handle)
          (let $_stored (add-atom &gslt-grammar-cache (grammar $category $path $text $syn $handle))
            (Cached $syn $handle)))
@@ -252,9 +255,7 @@
                  (gslt:grammar-reload $path $text $category $tag $reason)))
             ($miss (gslt:grammar-reload $path $text $category $tag $reason))))
          (let $_ (gslt:grammar-evict $category)
-           (case (gslt:grammar-load-fresh $path $category $tag $reason)
-             (((Ok $syn $handle) (Uncached $handle))
-              ($issue $issue)))))))
+           (gslt:invalid "the module grammar does not read" $path)))))
 
 (= (gslt:grammar-cached $category $tag $reason)
    (gslt:grammar-cached-at (gslt:grammar-path) $category $tag $reason))
@@ -266,7 +267,7 @@
      (case (collapse (match &gslt-grammar-cache (note:module-grammar $path $text $kept) $kept))
        ((($document) (Ok $document))
         ($none
-          (let $read (lbnf:read-file $path)
+          (let $read (gslt:module-format $text)
             (case (lbnf:finish-read $read)
               (((LbnfReadValueV1 $binding $origin $document2)
                 (let* (($_1 (collapse (match &gslt-grammar-cache (note:module-grammar $p $t $d) (remove-atom &gslt-grammar-cache (note:module-grammar $p $t $d)))))
@@ -306,22 +307,46 @@
 (= (gslt:readings $reader $lang $type $text)
    (gslt:dedup (gslt:tuple-list (collapse (gslt:read-at $reader $lang $type $text)))))
 
-; The tree of a module file, (Ok TREE) or the diagnostic. If the format does not read it, its rules
-; may be in the notation of the page (written:page).
+; Keep the exact grammar source that supplied the cached admission. A
+; different grammar, an ambiguous derivation or an unavailable projection
+; leaves the authored recognizer in charge of the already scanned input.
+(= (gslt:parse-module-text $parser $source)
+   (gslt:project-module-text $parser $source syntax))
+
+; A named projection asks for a closed declared-step program. When the
+; presentation needs richer formation the very same forest supplies its
+; syntax, including the authored positions for later diagnostics.
+(= (gslt:project-module-text $parser $source $view)
+   (case (collapse (match &gslt-grammar-cache (grammar "ModuleFile" $p $t $s $h) $t))
+     ((($grammar)
+       (case (__cetta_lib_authored_parser_parse_module $parser $grammar $source $view)
+         (((return $result) $result)
+          ((gslt:module-read $route $parsed) (gslt:module-read $route $parsed))
+          ((Error $op $why) (Error $op $why))
+          ($unknown (gslt:module-read authored (langdef:parse-authored-text $parser $source))))))
+      ($none (gslt:module-read authored (langdef:parse-authored-text $parser $source))))))
+
+; Both the module grammar and the notation of a page read this snapshot.
 ; A file that cannot be read gives an Error atom. HE ends every call that
 ; holds a bare Error, so quote it inside the diagnostic.
 (= (gslt:page-tree $parser $path)
-   (case (langdef:parse-authored-file $parser $path)
-     (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree)) (Ok $tree))
-      ((LangDef:AuthoredParseAccepted $_ $_1 $_2 $trees)
-       (gslt:bad "the module has multiple readings" ($path (size-atom $trees))))
-      ((Error $operation $why)
+   (gslt:page-projection $parser $path syntax))
+(= (gslt:page-projection $parser $path $view)
+   (case (fs:read-text $path)
+     (((Error $operation $why)
        (gslt:bad "a module that does not parse" ($path (quote (Error $operation $why)))))
-      ((LangDef:AuthoredParseRejected $lang $key $hash 0 $expected)
-       (if (str:starts-with (str:trim (fs:read-text $path)) "(module:document")
-           (gslt:portable-input $path)
-           (written:page $path (LangDef:AuthoredParseRejected $lang $key $hash 0 $expected))))
-      ($rejected (written:page $path $rejected)))))
+      ($text
+       (case (gslt:project-module-text $parser $text $view)
+         (((gslt:module-read declared $program) $program)
+          ((gslt:module-read $_ (LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree))) (Ok $tree))
+          ((gslt:module-read $_route (LangDef:AuthoredParseAccepted $_1 $_2 $_3 $trees))
+           (gslt:bad "the module has multiple readings" ($path (size-atom $trees))))
+          ((gslt:module-read $_route $rejected)
+           (if (str:starts-with (str:trim $text) "(module:document")
+               (gslt:portable-input $path)
+               (written:page $path $text $rejected)))
+          ((Error $op $message) (gslt:bad "a module that does not parse" ($path (quote (Error $op $message)))))
+          ($other (gslt:bad "a module that does not parse" ($path $other)))))))))
 
 ; Portable module values share the file extension. Their reader checks
 ; the data envelope before we leave the theory request open.
@@ -330,24 +355,27 @@
      (((ModulePortableValueV1 $src $value) (gslt:portable-document $path (ModulePortableValueV1 $src $value)))
       ((ModuleRefusedV1 $code $site $reason) (gslt:bad $reason ($path $code $site)))
       ($other $other))))
-; Where a module stops to be one, for its author: line and column, what stands there and what could
-(= (gslt:rejection $path $rejected)
+
+; Describe where parsing stopped using the same bytes as the reader.
+(= (gslt:rejection $text $rejected)
    (case $rejected
      (((LangDef:AuthoredParseRejected $grammar $h1 $h2 $byte $expected)
-       (gslt:stops-at $path $byte (concrete:expected-words (gslt:tuple-list $expected))))
-      ((LangDef:AuthoredLexicalRefusedV1 $grammar2 $h3 $h4 $policy (ParserLexicalWitnessV1 $n $scalar $byte2 $why)) (gslt:stops-at $path $byte2 LNil))
+       (gslt:stops-at $text $byte (concrete:expected-words (gslt:tuple-list $expected))))
+      ((LangDef:AuthoredLexicalRefusedV1 $grammar2 $h3 $h4 $policy (ParserLexicalWitnessV1 $n $scalar $byte2 $why))
+       (gslt:stops-at $text $byte2 LNil))
       ($other $other))))
-(= (gslt:stops-at $path $byte $words)
-   (let* (($file (fs:read-text $path)) ($before (str:byte-slice $file 0 $byte)) ($behind (str:byte-slice $file $byte (str:byte-length $file)))
+(= (gslt:stops-at $file $byte $words)
+   (let* (($before (str:byte-slice $file 0 $byte)) ($behind (str:byte-slice $file $byte (str:byte-length $file)))
           ($skipped (concrete:after-blanks $behind 0)) ($name (concrete:name-at $behind $skipped))
           ($found (if (== $name "") (str:char-slice $behind $skipped (+ $skipped 1)) $name))
           ($lines (gslt:tuple-list (str:split "\n" (str:concat $before (str:char-slice $behind 0 $skipped))))) ($last (gslt:last-or $lines "")))
-     ; A long list of words says nothing to a reader.
      (note:at (note:line (gslt:length $lines)) (note:column (+ (str:char-length $last) 1)) (note:found (if (== $found "") the-end $found))
        (if (> (gslt:length $words) 12) (note:expected something else) (note:expected (gslt:list-to-tuple $words))))))
 ; a module file parsed and decoded: (gslt:parsed MODULE) or the diagnostic.
 (= (gslt:parse-document-file $parser $path)
-   (case (gslt:page-tree $parser $path) (((Ok $tree) (gslt:decode-document $tree)) ($bad $bad))))
+   (gslt:document-projection $parser $path syntax))
+(= (gslt:document-projection $parser $path $view)
+   (case (gslt:page-projection $parser $path $view) (((Ok $tree) (gslt:decode-document $tree)) ($other $other))))
 (= (gslt:parse-module-file $parser $path)
    (case (gslt:parse-document-file $parser $path)
      (((gslt:parsed-document $module $blocks) (gslt:parsed $module)) ($bad $bad))))

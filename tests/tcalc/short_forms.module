@@ -254,6 +254,9 @@ Module ShortForms {
 
   -- ---- what is refused ----
   Theory RestBelow { Base Inferences { R: (Lam ^x.{(ok), ...r}) ≡ (Lam ^x.{(bad), ...r}); } }
+  -- A separate outer premise cannot read a name introduced by the lambda.
+  Theory BinderInCall { Base Rewrites { R . p:Term, q:Term | value((Var w)), p ~> q |- (Lam ^w.p) ~> (Lam ^w.q); } }
+  Theory BinderInBoth { Base Rewrites { R . p:Term, q:Term | value((Var w)), p ~> (App (Var w) q) |- (Lam ^w.p) ~> (Lam ^w.q); } }
   Theory AskedOutside { Base Rewrites { R: if value(t) then (Lam ^x.t) ~> (Lam ^x.(App t t)); } }
   Theory StepOutside { Base Rewrites { R: if (App t a) ~> u then (Lam ^x.t) ~> (Lam ^x.u); } }
   Theory EqualOutside { Base Equations { R: if [Term] t == (ok) then (Lam ^x.t) = (Lam ^x.(ok)); } }

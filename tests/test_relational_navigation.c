@@ -112,7 +112,7 @@ static void projection_case(uint64_t left, uint64_t right, unsigned repeats,
             found[found_length++] = cursor->key;
         }
         uint64_t quantum = 1u;
-        relational_cursor_run(cursor, &quantum);
+        relational_cursor_run(cursor, &quantum, 0u);
         assert(quantum == 0u);
         if (productive) {
             RelationalIterator *it = &cursor->iters[iterator];
@@ -125,12 +125,25 @@ static void projection_case(uint64_t left, uint64_t right, unsigned repeats,
     assert(cursor->status == CETTA_RELATIONAL_COUNT_COMPLETE);
     assert(found_length == expected_length && cursor->total == expected_count);
     assert(advances <= 2u * (distinct[0] < distinct[1] ? distinct[0] : distinct[1]));
-    relational_cursor_run(direct, NULL);
+    relational_cursor_run(direct, NULL, 0u);
     assert(direct->status == CETTA_RELATIONAL_COUNT_COMPLETE && direct->total == expected_count);
     assert(direct->work.key_seeks == cursor->work.key_seeks);
     assert(direct->work.key_comparisons == cursor->work.key_comparisons);
     assert(direct->work.candidate_prefixes == found_length);
     assert(direct->work.leaf_assignments == found_length);
+    for (uint64_t cap = 1u; cap <= 3u; ++cap) {
+        CettaRelationalCountCursor *limited = relational_cursor_initialize(plan);
+        assert(limited);
+        while (limited->status == CETTA_RELATIONAL_COUNT_PAUSED) {
+            uint64_t quantum = 1;
+            relational_cursor_run(limited, &quantum, cap);
+            assert(!quantum && limited->total <= cap);
+        }
+        assert(limited->status == CETTA_RELATIONAL_COUNT_COMPLETE);
+        assert(limited->total == (expected_count < cap ? expected_count : cap));
+        assert(limited->work.leaf_assignments <= cap && limited->work.leaf_assignments <= found_length);
+        cetta_relational_count_cursor_free(limited);
+    }
     if (emit) {
         printf("{\"left\":%llu,\"right\":%llu,\"advances\":%zu,\"keys\":[",
             (unsigned long long)left, (unsigned long long)right, advances);

@@ -1,0 +1,15 @@
+(step one)
+; The two links are independent. Distinct copies contribute to count,
+; while choosing either copy for a read gives the same state.
+(go)
+(row a b a b)
+(row a b a b)
+(row a b b a)
+(row a c a b)
+(row 3 (f z) 3 (f z))
+(row 3 (f z) 3 (f z))
+(row 3 (f z) 4 (f z))
+(transform select (take (go)) (read (row $x $y $x $y))
+      (count 2 (row $x $y $x $y)) (make (picked $x $y)))
+(transform distinct (take (go)) (read (row $x $y $y $x))
+      (check (/= $x $y)) (make (opposite $x $y)))

@@ -4,12 +4,35 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 WORDS = Path(__file__).with_name("WordRequests.module")
 INDEXED = Path(__file__).with_name("IndexedRequests.module")
 RULES = ROOT / "tests/langdef/notation/rules.module"
+
+
+sys.path.insert(0, str(ROOT / "tools"))
+from library_spelling import read_forms
+from relay_guest_compiler import check_heads
+
+
+def compiler_heads():
+    def equation(path, source):
+        [form] = read_forms(source)
+        return path, form
+
+    diagonal = equation("a", "(= (f $x $x) x)")
+    general = equation("b", "(= (f $y $z) y)")
+    check_heads([diagonal, general, equation("b", "(= (f $x $z) z)"),
+                 equation("c", '(= (f "$x" "$x") literal)')])
+    for collision in (diagonal, equation("b", "(= (f $a $a) other)")):
+        try:
+            check_heads([diagonal, collision])
+        except ValueError:
+            continue
+        raise AssertionError(collision)
 
 
 def run(binary, host, work, source, document=None):
@@ -35,6 +58,11 @@ def tables(binary, work):
 !(gslt:token-rule "A" (LCons (lexToken "A" alpha) (LCons (lexToken "A" alpha) LNil)))
 """
     expected = ["none", "(some alpha)", '(gslt:bad "conflicting token declarations" "A")', "(some alpha)"]
+    # Repeated elaboration clauses turn a single input into many
+    # identical alternatives before a proof constructor is assembled.
+    field = '(scheme:image-code "Type" (tarrow (tbase "A") (tcoll vec (tmulti (tbase "B")))))'
+    expected.append('((apply Arrow (LCons (apply "A" LNil) '
+                    '(LCons (apply Vec (LCons (apply Multi (LCons (apply "B" LNil) LNil)) LNil)) LNil))))')
     imports = "".join(f'!(import! &self {json.dumps(str(ROOT / "lib" / src))})\n'
                       for src in ("tcalc_gslt_proofs.metta", "gslt/interpretation/checker_signatures.metta",
                                   "gslt/interpretation/articles.metta"))
@@ -42,12 +70,13 @@ def tables(binary, work):
     outputs = []
     for host in ("petta", "he", "relay"):
         if host == "relay":
-            trace = run(binary, host, work, (ROOT / "lib/relay/gslt_source.metta").read_text() + cases)
+            probe = cases + f"!(answers:values (reify {field}))\n"
+            trace = run(binary, host, work, (ROOT / "lib/relay/gslt_source.metta").read_text() + probe)
             text = run(binary, host, work, """!(import! &self guest)
 !(guest:declarations (document:text &source) "Words")""", WORDS)
         else:
-            text = run(binary, host, work, imports + cases + request)
-            trace = "\n".join(text.splitlines()[3:7])
+            text = run(binary, host, work, imports + cases + f"!(collapse {field})\n" + request)
+            trace = "\n".join(text.splitlines()[3:3 + len(expected)])
         wanted = expected if host == "petta" else [f"[{s}]" for s in expected]
         assert trace.splitlines() == wanted, (host, trace[:300])
         tag, = re.finditer(r"\(Declarations 2 0 ", text)
@@ -399,6 +428,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
     b = parser.parse_args().binary.resolve(strict=True)
+    compiler_heads()
     with TemporaryDirectory() as folder:
         work = Path(folder)
         tables(b, work)

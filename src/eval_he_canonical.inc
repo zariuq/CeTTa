@@ -2426,11 +2426,16 @@ static void he_canonical_resume_caller(HeCanonicalFrame *frame) {
         return;
     }
     frame->phase = 1u;
-    if (frame->place_scope != 0u && frame->atom && frame->atom->kind == ATOM_VAR) {
-        Atom *bound = he_canonical_place_lookup(
-            g_he_canonical_driver, frame->place_scope, frame->atom->var_id);
-        if (bound)
-            frame->atom = bound;
+    if (frame->place_scope != 0u) {
+        if (frame->atom && frame->atom->kind == ATOM_VAR) {
+            Atom *bound = he_canonical_place_lookup(
+                g_he_canonical_driver, frame->place_scope, frame->atom->var_id);
+            if (bound)
+                frame->atom = bound;
+        }
+        if (frame->type && atom_has_vars(frame->type))
+            frame->type = he_canonical_place_materialize(
+                g_he_canonical_driver, frame->place_scope, a, frame->type);
     }
     Atom *applied = bindings_apply_if_vars(&frame->env, a, frame->atom);
     bool has_place_vars = frame->place_scope != 0u &&
@@ -5321,13 +5326,18 @@ static inline __attribute__((always_inline)) void he_canonical_resume(
         } else {
             frame->phase = 1u;
             OutcomeSet *sink = he_relay_sink(frame, &frame->child);
-            if (frame->place_scope != 0u && frame->atom &&
-                frame->atom->kind == ATOM_VAR) {
-                Atom *bound = he_canonical_place_lookup(
-                    g_he_canonical_driver, frame->place_scope,
-                    frame->atom->var_id);
-                if (bound)
-                    frame->atom = bound;
+            if (frame->place_scope != 0u) {
+                if (frame->atom && frame->atom->kind == ATOM_VAR) {
+                    Atom *bound = he_canonical_place_lookup(
+                        g_he_canonical_driver, frame->place_scope,
+                        frame->atom->var_id);
+                    if (bound)
+                        frame->atom = bound;
+                }
+                if (frame->type && atom_has_vars(frame->type))
+                    frame->type = he_canonical_place_materialize(
+                        g_he_canonical_driver, frame->place_scope,
+                        frame->arena, frame->type);
             }
             bool has_place_vars = frame->place_scope != 0u &&
                 frame->atom && frame->atom->kind == ATOM_EXPR &&

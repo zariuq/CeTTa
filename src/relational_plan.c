@@ -5,6 +5,8 @@
 #include "shared_transition.h"
 #include "space_path_index.h"
 #include "stats.h"
+#include "space_source.h"
+#include "native/mam/cetta_mam_byte_names.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -297,6 +299,12 @@ static bool relational_query_class(const CettaRelationalPlan *plan,
 /* Append a tuple; false when a value does not fit a cell, which declines
  * the plan. */
 static bool relational_factor_push(RelationalFactor *factor, const uint64_t *tuple) {
+    if (factor->length == SIZE_MAX)
+        return false;
+    if (!factor->width) {
+        factor->length++;
+        return true;
+    }
     for (size_t i = 0u; i < factor->width; i++) {
         if (tuple[i] > UINT32_MAX)
             return false;
@@ -335,13 +343,11 @@ static int relational_tuple_order(const void *left, const void *right) {
     return relational_tuple_compare(left, right, g_relational_sort_width);
 }
 
-/* Sort each factor once by the common variable order and then by its
- * physical occurrence. Duplicate values remain distinct physical occurrences.  A
- * tuple ends with its occurrence, so no two compare equal and any sort will do:
- * the C library's, which merges through one buffer instead of copying the
- * factor back at every pass. */
+/* Equal rows contribute one occurrence each to the range length.
+ * No cursor asks which copy came first. Machines.Cursor.FactorPacking
+ * proves invariance under projection and permutation within a factor. */
 static bool relational_factor_sort(RelationalFactor *factor) {
-    if (factor->length < 2u)
+    if (!factor->width || factor->length < 2u)
         return true;
     size_t saved = g_relational_sort_width;
     g_relational_sort_width = factor->width;
@@ -365,17 +371,51 @@ static bool relational_account(CettaRelationalPlan *plan, size_t key_bytes, size
         const RelationalFactor *factor = &plan->factors[i];
         if (!factor->width)
             continue;
-        if (!relational_add_bytes(&bytes, factor->capacity, factor->width * sizeof(uint64_t)) ||
-            !relational_add_bytes(&bytes, factor->width > 1u ? factor->width - 1u : 1u, sizeof(size_t)))
+        if (!relational_add_bytes(&bytes, factor->capacity, factor->width * sizeof(*factor->tuples)) ||
+            !relational_add_bytes(&bytes, factor->width, sizeof(*factor->variables)))
             return false;
     }
-    if (!relational_add_bytes(&bytes, (size_t)plan->scan_candidate_count, sizeof(CettaIndex)))
+    if (plan->scan_positions &&
+        (!relational_add_bytes(&bytes, plan->scan_len ? plan->scan_len : 1u,
+                               sizeof(*plan->scan_positions) + sizeof(*plan->scan_constants)) ||
+         !relational_add_bytes(&bytes, plan->scan_capacity, sizeof(*plan->scan_candidates))))
         return false;
     plan->info.retained_bytes = bytes;
     if (__builtin_add_overflow(bytes, temporary, &bytes))
         return false;
     if (bytes > plan->info.preparation_peak_bytes)
         plan->info.preparation_peak_bytes = bytes;
+    return true;
+}
+
+/* A parent owns its subplans and, for enumeration, the maps from
+ * their assignments back to the original variables. While preparing
+ * one child, earlier children are retained and later ones do not yet
+ * exist. Count its construction peak before adding its retained bytes. */
+static bool relational_account_parts(CettaRelationalPlan *plan, size_t capacity,
+                                     size_t temporary) {
+    size_t bytes = plan->info.retained_bytes;
+    if (!relational_add_bytes(&bytes, capacity, sizeof(*plan->open_parts)) ||
+        !relational_add_bytes(&temporary, plan->info.factor_count, sizeof(Atom *) + sizeof(bool)))
+        return false;
+    for (size_t i = 0; i < plan->open_part_count; ++i) {
+        const RelationalOpenPart *part = &plan->open_parts[i];
+        if (part->plan) {
+            size_t peak;
+            if (__builtin_add_overflow(bytes, temporary, &peak) ||
+                __builtin_add_overflow(peak, part->plan->info.preparation_peak_bytes, &peak) ||
+                __builtin_add_overflow(bytes, part->plan->info.retained_bytes, &bytes))
+                return false;
+            if (peak > plan->info.preparation_peak_bytes) plan->info.preparation_peak_bytes = peak;
+        }
+        size_t n = plan->info.variable_count ? plan->info.variable_count : 1u;
+        if (part->sources &&
+            !relational_add_bytes(&bytes, n, sizeof(*part->sources) + sizeof(*part->constants)))
+            return false;
+    }
+    plan->info.retained_bytes = bytes;
+    if (__builtin_add_overflow(bytes, temporary, &bytes)) return false;
+    if (bytes > plan->info.preparation_peak_bytes) plan->info.preparation_peak_bytes = bytes;
     return true;
 }
 
@@ -390,7 +430,7 @@ static bool relational_compile_incidence(CettaRelationalPlan *plan) {
         return false;
     for (size_t f = 0u; f < plan->info.factor_count; f++) {
         if (__builtin_add_overflow(plan->incidence_count,
-                plan->factors[f].width - 1u, &plan->incidence_count))
+                plan->factors[f].width, &plan->incidence_count))
             return false;
     }
     plan->variable_offsets = relational_array(variables + 1u, sizeof(*plan->variable_offsets));
@@ -399,14 +439,14 @@ static bool relational_compile_incidence(CettaRelationalPlan *plan) {
         return false;
     for (size_t f = 0u; f < plan->info.factor_count; f++) {
         const RelationalFactor *factor = &plan->factors[f];
-        for (size_t c = 0u; c + 1u < factor->width; c++)
+        for (size_t c = 0u; c < factor->width; c++)
             plan->variable_offsets[factor->variables[c] + 1u]++;
     }
     for (size_t v = 0u; v < variables; v++)
         plan->variable_offsets[v + 1u] += plan->variable_offsets[v];
     for (size_t f = 0u; f < plan->info.factor_count; f++) {
         const RelationalFactor *factor = &plan->factors[f];
-        for (size_t c = 0u; c + 1u < factor->width; c++) {
+        for (size_t c = 0u; c < factor->width; c++) {
             size_t position = plan->variable_offsets[factor->variables[c]]++;
             plan->incidences[position] = (RelationalIncidence){f, c};
         }
@@ -418,7 +458,9 @@ static bool relational_compile_incidence(CettaRelationalPlan *plan) {
 }
 
 bool cetta_relational_plan_valid_for(const CettaRelationalPlan *plan, const Space *space) {
-    return plan && space && !space->overlay_base && !space->dep_count &&
+    return plan && space && !space->dep_count &&
+        (plan->info.encoding == CETTA_RELATIONAL_PROJECTED_SYMBOL_KEYS
+            ? space_reads_source(space) : !space->overlay_base) &&
         (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
          space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) &&
         space->native.universe && plan->info.space_instance == space->instance_id &&
@@ -433,6 +475,10 @@ const CettaRelationalPlanInfo *cetta_relational_plan_info(const CettaRelationalP
 
 size_t cetta_relational_plan_variable_index(const CettaRelationalPlan *plan, VarId id) {
     return plan ? relational_variable(plan, id) : SIZE_MAX;
+}
+
+bool cetta_relational_plan_ground_rows(const CettaRelationalPlan *plan) {
+    return plan && plan->enumerates && !plan->tuples_unsorted && !plan->open_part_count;
 }
 
 bool cetta_relational_plan_reads_atoms(const CettaRelationalPlan *plan) {
@@ -572,6 +618,75 @@ static bool relational_candidate_push(CettaRelationalPlan *plan, CettaIndex inde
     return true;
 }
 
+/* The plan keeps one cell per variable shared by multiple factors.
+ * The file cursor has already tested rigid fields and repeats, including
+ * private variables. For a count the surviving values only need stable
+ * equality keys within this preparation. */
+typedef struct {
+    CettaMamByteNames *names;
+    CettaRelationalPlan *plan;
+    RelationalFactor *factor;
+    uint64_t *tuple;
+    size_t fields[CETTA_MAM_COLUMN_LIMIT];
+} RelationalProjection;
+
+static bool relational_project_row(void *ctx, const CettaSpaceFileField *row) {
+    RelationalProjection *p = ctx;
+    size_t n = p->factor->width;
+    for (size_t i = 0; i < n; ++i) {
+        CettaSpaceFileField field = row[p->fields[i]];
+        p->tuple[i] = cetta_mam_byte_name(p->names, field.bytes, field.length);
+        if (!p->tuple[i]) return false;
+    }
+    p->plan->info.input_occurrences++;
+    p->plan->info.scanned_tuples++;
+    return relational_factor_push(p->factor, p->tuple);
+}
+
+static bool relational_project_source(CettaRelationalPlan *plan, RelationalFactor *factor,
+        Space *space, Atom *pattern, const size_t *positions, uint64_t *tuple,
+        CettaMamByteNames *names, CettaIndex *next, size_t *temporary) {
+    if (pattern->expr.len > CETTA_MAM_COLUMN_LIMIT) return false;
+    if (!factor->width) {
+        /* Private repeated columns still restrict the count. */
+        uint64_t count;
+        CettaIndex examined;
+        if (!space_source_count(space, pattern->expr.elems, pattern->expr.len, NULL,
+                                &count, &examined) || count > SIZE_MAX)
+            return false;
+        *next = space->overlay_base_visible_len - space->overlay_removed_base_len;
+        factor->length = (size_t)count;
+        plan->info.input_occurrences += count;
+        plan->info.scanned_tuples += examined;
+        return true;
+    }
+    RelationalProjection projection = {.names = names, .plan = plan,
+                                      .factor = factor, .tuple = tuple};
+    for (CettaExprIndex c = pattern->expr.len; c > 0u; --c) {
+        size_t slot = positions[c - 1u];
+        if (slot != SIZE_MAX) projection.fields[slot] = c - 1u;
+    }
+    uint64_t wanted = 0;
+    for (size_t i = 0; i < factor->width; ++i)
+        wanted |= UINT64_C(1) << projection.fields[i];
+    return space_source_project(space, pattern, wanted, relational_project_row,
+                                &projection, next, temporary);
+}
+
+/* A symbol introduced by a local edit must join an equal spelling from
+ * either format. Other domains on a shared coordinate use the ordinary
+ * matcher. Private columns have already been checked on this tuple. */
+static bool relational_project_suffix(CettaMamByteNames *names, const TermUniverse *universe,
+                                       uint64_t *tuple, size_t columns) {
+    for (size_t i = 0; i < columns; ++i) {
+        if (tu_kind(universe, tuple[i]) != ATOM_SYMBOL) return false;
+        SymbolSpelling text = symbol_spelling(g_symbols, tu_sym(universe, tuple[i]));
+        tuple[i] = cetta_mam_byte_name(names, text.bytes, text.len);
+        if (!tuple[i]) return false;
+    }
+    return true;
+}
+
 /* Prepare a plan whose factors listed in `ground_only` (NULL for none)
  * read only the tuples without stored variables; `budget` counts the parts
  * the whole query may still have. */
@@ -579,8 +694,14 @@ static bool relational_plan_prepare_with(
     Space *space, Arena *scratch, Atom *const *patterns, size_t pattern_count,
     const Bindings *seed, CettaRelationalAdmission admission,
     const bool *ground_only, size_t *budget, CettaRelationalPlan **out) {
+    bool mapped = space_reads_source(space);
     if (!space || !scratch || !patterns || !out || !pattern_count ||
-        !space->native.universe || space->overlay_base || space->dep_count ||
+        !space->native.universe || space->dep_count ||
+        (space->overlay_base && !mapped) ||
+        (mapped && (admission == CETTA_RELATIONAL_ADMIT_ENUMERATION || ground_only ||
+                    space_has_dependencies(space) || space_is_ordered(space) ||
+                    space_reads_type_evidence(space) || space_has_marks(space) ||
+                    space_dense_facts(space))) ||
         (space->match_backend.kind != SPACE_ENGINE_NATIVE &&
          space->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
         return false;
@@ -590,11 +711,12 @@ static bool relational_plan_prepare_with(
         atomic_init(&plan->references, 1u);
         /* A part, which has factors reading only some tuples, keeps its
          * tuples like any plan. */
-        plan->tuples_unsorted = admission == CETTA_RELATIONAL_ADMIT_ENUMERATION &&
-            pattern_count == 1u && !ground_only;
+        plan->enumerates = admission == CETTA_RELATIONAL_ADMIT_ENUMERATION;
+        plan->tuples_unsorted = plan->enumerates && pattern_count == 1u && !ground_only;
     }
     Atom **resolved = relational_array(pattern_count, sizeof(*resolved));
     RelationalKeyCheck keys = {0};
+    CettaMamByteNames names = {0};
     RelationalOpenTuples open = {0};
     bool ready = plan && resolved;
     size_t variable_capacity = 0u;
@@ -603,7 +725,7 @@ static bool relational_plan_prepare_with(
             .space_instance = space->instance_id, .space_revision = space_revision(space),
             .universe_instance = space->native.universe->instance_id,
             .universe_epoch = space->native.universe->storage_epoch,
-            .encoding = CETTA_RELATIONAL_FINITE_EXACT_TERM_KEYS,
+            .encoding = mapped ? CETTA_RELATIONAL_PROJECTED_SYMBOL_KEYS : CETTA_RELATIONAL_FINITE_EXACT_TERM_KEYS,
             .algorithm = CETTA_RELATIONAL_VARIABLE_INTERSECTION,
             .observation = {{CETTA_OBSERVATION_COMPLETE_BAG, 0u},
                 CETTA_OBSERVATION_ALGEBRA_PREFERRED_FALLBACK_COUNT},
@@ -631,6 +753,10 @@ static bool relational_plan_prepare_with(
                 break;
             }
             if (item->kind == ATOM_VAR) {
+                if (mapped && (item->name_key || var_id_is_none(item->var_id))) {
+                    ready = false;
+                    break;
+                }
                 if (relational_variable(plan, item->var_id) == SIZE_MAX)
                     plan->variables[plan->info.variable_count++] = item->var_id;
             } else {
@@ -711,12 +837,13 @@ static bool relational_plan_prepare_with(
                 }
             }
         }
-        factor->width = columns + 1u;
-        factor->variables = relational_array(columns, sizeof(*factor->variables));
+        factor->width = columns;
+        if (columns)
+            factor->variables = relational_array(columns, sizeof(*factor->variables));
         AtomId *constants = relational_array((size_t)pattern->expr.len, sizeof(*constants));
         size_t *positions = relational_array((size_t)pattern->expr.len, sizeof(*positions));
-        uint64_t *tuple = relational_array(factor->width, sizeof(*tuple));
-        ready = factor->variables && constants && positions && tuple;
+        uint64_t *tuple = columns ? relational_array(columns, sizeof(*tuple)) : NULL;
+        ready = constants && positions && (!columns || (factor->variables && tuple));
         size_t local = 0u;
         for (CettaExprIndex c = 0u; ready && c < pattern->expr.len; c++)
             positions[c] = SIZE_MAX;
@@ -737,8 +864,16 @@ static bool relational_plan_prepare_with(
                 term_universe_lookup_atom_id(space->native.universe, pattern->expr.elems[c]);
         }
         const TermUniverse *universe = space->native.universe;
-        RelationalTupleSource source;
-        relational_tuples_open(space, pattern, tuple_count, &source);
+        RelationalTupleSource source = {.count = tuple_count};
+        size_t source_bytes = 0u;
+        if (mapped) {
+            /* The read cut spans the entire preparation. Continue with
+             * the first position after the surviving file occurrences. */
+            ready = ready && relational_project_source(plan, factor, space, pattern,
+                positions, tuple, &names, &source.next, &source_bytes);
+        } else {
+            relational_tuples_open(space, pattern, tuple_count, &source);
+        }
         /* A single-pattern enumeration matches its tuples again when it runs:
          * it keeps those the index gave, which no later tuple joins, since
          * removals wait for the run's end and additions come after. */
@@ -807,7 +942,7 @@ static bool relational_plan_prepare_with(
                 /* A tuple holding a stored variable for a whole column is
                  * joined on its own; any other tuple the factor cannot key
                  * declines the plan. */
-                ready = !plan->tuples_unsorted &&
+                ready = !mapped && !plan->tuples_unsorted &&
                     relational_tuple_open_key(&keys, universe, id);
                 if (ready && !(ground_only && ground_only[i]))
                     ready = relational_open_push(&open, i, id);
@@ -839,18 +974,20 @@ static bool relational_plan_prepare_with(
                 }
             }
             if (matched) {
-                tuple[columns] = tuple_index;
                 ready = plan->tuples_unsorted ||
-                    relational_factor_push(factor, tuple);
+                    ((!mapped || relational_project_suffix(&names, universe, tuple, columns)) &&
+                     relational_factor_push(factor, tuple));
                 plan->info.input_occurrences++;
             }
         }
         if (ready && plan->tuples_unsorted) {
             plan->scan_len = pattern->expr.len;
             plan->scan_tuples = tuple_count;
-            if (keep_candidates && !plan->scan_candidates)
+            if (keep_candidates && !plan->scan_candidates) {
                 plan->scan_candidates = relational_array(1u, sizeof(CettaIndex));
-            ready = !keep_candidates || plan->scan_candidates;
+                candidate_capacity = 1u;
+            }
+            plan->scan_capacity = candidate_capacity;
             plan->scan_positions = relational_array((size_t)pattern->expr.len,
                                                     sizeof(*positions));
             plan->scan_constants = relational_array((size_t)pattern->expr.len,
@@ -862,14 +999,18 @@ static bool relational_plan_prepare_with(
                 plan->scan_constants[c] = constants[c];
             }
         }
-        size_t temporary = 0u;
-        ready = ready && relational_add_bytes(&temporary, keys.capacity + keys.capacity / 2u, sizeof(*keys.slots)) &&
+        size_t temporary = source_bytes;
+        ready = ready &&
+            relational_add_bytes(&temporary, names.capacity + names.capacity / 2u, sizeof(*names.rows)) &&
+            relational_add_bytes(&temporary, names.index.count + names.index.count / 2u, sizeof(*names.index.buckets)) &&
+            relational_add_bytes(&temporary, keys.capacity + keys.capacity / 2u, sizeof(*keys.slots)) &&
             relational_add_bytes(&temporary, keys.stack_capacity + keys.stack_capacity / 2u, sizeof(*keys.stack)) &&
             relational_add_bytes(&temporary, pattern_count, sizeof(*resolved)) &&
             relational_add_bytes(&temporary, pattern->expr.len ? (size_t)pattern->expr.len : 1u, sizeof(*constants) + sizeof(*positions)) &&
             relational_add_bytes(&temporary, factor->width, sizeof(*tuple)) &&
             relational_add_bytes(&temporary, factor->length + factor->capacity / 2u, factor->width * sizeof(*factor->tuples)) &&
-            relational_add_bytes(&temporary, (size_t)candidate_capacity, sizeof(CettaIndex));
+            relational_add_bytes(&temporary, (size_t)candidate_capacity / 2u, sizeof(CettaIndex)) &&
+            relational_add_bytes(&temporary, open.cap + open.cap / 2u, sizeof(*open.tuples));
         if (ready)
             ready = relational_account(plan, (variable_capacity ? variable_capacity : 1u) * sizeof(*plan->variables), temporary) &&
                 (plan->tuples_unsorted || relational_factor_sort(factor));
@@ -877,18 +1018,24 @@ static bool relational_plan_prepare_with(
         free(positions);
         free(tuple);
     }
+    cetta_mam_byte_names_free(&names);
+    size_t scratch_bytes = 0u;
     if (ready) {
         size_t temporary = 0u;
         ready = relational_compile_incidence(plan) &&
             relational_add_bytes(&temporary, keys.capacity, sizeof(*keys.slots)) &&
             relational_add_bytes(&temporary, keys.stack_capacity, sizeof(*keys.stack)) &&
             relational_add_bytes(&temporary, pattern_count, sizeof(*resolved)) &&
+            relational_add_bytes(&temporary, open.cap, sizeof(*open.tuples)) &&
             relational_account(plan, (variable_capacity ? variable_capacity : 1u) * sizeof(*plan->variables), temporary);
+        scratch_bytes = temporary;
     }
-    if (ready && open.len)
+    if (ready && open.len) {
         ready = relational_open_parts(plan, space, scratch, resolved,
                                       pattern_count, admission, ground_only,
-                                      budget, &open);
+                                      budget, &open) &&
+            relational_account_parts(plan, open.len, scratch_bytes);
+    }
     free(open.tuples);
     free(keys.slots);
     free(keys.stack);
@@ -1050,11 +1197,12 @@ static bool relational_dense_count(Space *space, Arena *scratch,
 
 bool space_native_relational_count(Space *space, Arena *scratch,
     Atom *const *patterns, size_t pattern_count, const Bindings *seed, uint64_t *count_out) {
+    bool mapped = space_reads_source(space);
     /* A relation kept as bits is counted by the native query's loops. */
-    if (count_out && space_dense_meets_patterns(space, patterns, pattern_count))
+    if (!mapped && count_out && space_dense_meets_patterns(space, patterns, pattern_count))
         return cetta_native_query_count(space, scratch, patterns,
                                         pattern_count, seed, count_out);
-    if (space_native_flat_chain_count(space, scratch, patterns, pattern_count, seed, count_out))
+    if (!mapped && space_native_flat_chain_count(space, scratch, patterns, pattern_count, seed, count_out))
         return true;
     static _Thread_local int enabled = -1;
     if (enabled < 0) {
@@ -1064,15 +1212,15 @@ bool space_native_relational_count(Space *space, Arena *scratch,
     }
     if (!enabled || !count_out)
         return false;
-    if (relational_dense_count(space, scratch, patterns, pattern_count, seed,
+    if (!mapped && relational_dense_count(space, scratch, patterns, pattern_count, seed,
                                count_out))
         return true;
     CettaRelationalPlan *plan = NULL;
     /* Tuples the plan cannot key, such as tuples holding variables inside a
      * column, may still meet the native path's index loops. */
     if (!cetta_relational_plan_prepare(space, scratch, patterns, pattern_count, seed,
-            CETTA_RELATIONAL_ADMIT_FACTORIZED_COUNT, &plan))
-        return cetta_native_query_count(space, scratch, patterns,
+            mapped ? CETTA_RELATIONAL_ADMIT_FULL_QUERY : CETTA_RELATIONAL_ADMIT_FACTORIZED_COUNT, &plan))
+        return !mapped && cetta_native_query_count(space, scratch, patterns,
                                         pattern_count, seed, count_out);
     CettaRelationalWork work;
     bool counted = cetta_relational_plan_count(plan, space, count_out, &work);

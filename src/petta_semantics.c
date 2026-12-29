@@ -795,7 +795,7 @@ PeTTaForm petta_semantics_form_and_native_library(
 
 PeTTaNamedArity petta_semantics_named_arity(
     Space *space, Arena *scratch, Atom *head_atom,
-    CettaExprLen supplied) {
+    CettaExprLen supplied, unsigned admitted_forms) {
     PeTTaNamedArity info = {0};
     if (!space || !scratch || !head_atom ||
         head_atom->kind != ATOM_SYMBOL) {
@@ -806,8 +806,10 @@ PeTTaNamedArity petta_semantics_named_arity(
     CettaExprLen minimum = 0u;
     CettaExprLen maximum = 0u;
     bool has_exact = false;
-    bool found = space_equation_head_arity_bounds(
-        space, head, &minimum, &maximum, &has_exact, supplied);
+    /* A signature is installed exactly when a live rule of a form
+     * admitted by this caller supplies its width. */
+    bool found = space_rule_head_arity_bounds(
+        space, head, &minimum, &maximum, &has_exact, supplied, admitted_forms);
     info.known = found;
     info.exact = has_exact;
     info.larger = found && maximum > supplied;

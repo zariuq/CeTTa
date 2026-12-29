@@ -33,17 +33,27 @@
 ; allowance: (First ALLOWANCES), a list of (NAME UNITS). Both read the judgment as it is.
 (= (gslt:plain-observation $observation)
    (case $observation ((ordinary True) ((First $allowances) True) ($other False))))
+; Before elaboration a scheme checks its one subject and one result.
+; Its type parameters then precede the subject in the input prefix.
+(= (gslt:observation-shape $op $tel $types $arity)
+   (if (gslt:plain-observation $op) True
+       (and (case $tel (((PortTelescope LNil $_) (== $arity 1)) ($_ (> $arity 0))))
+            (and (== (gslt:length $types) (+ $arity 1))
+                 (if (== $op "=") (== (gslt:at $types (- $arity 1)) (gslt:at $types $arity))
+                     (layer:motion $op))))))
 (= (gslt:read-judgment-ports $chosen LNil) LNil)
 (= (gslt:read-judgment-ports $chosen (LCons (djudgment $name $telescope $arity $observation) $rest))
    (let* (($types (gslt:port-types $telescope))
           ($positions (gslt:range-from 0 (gslt:length $types)))
           ($default (gslt:take $arity $positions))
           ($inputs (case (gslt:lookup-type $chosen $name) (((some $override) $override) (none $default)))))
-     (if (and (and (== $inputs (gslt:dedup $inputs)) (gslt:all-member $inputs $positions))
+     (if (not (gslt:observation-shape $observation $telescope $types $arity))
+         (LCons (gslt:bad "a computed judgment needs one input and output at the observation's sorts" $name) LNil)
+       (if (and (and (== $inputs (gslt:dedup $inputs)) (gslt:all-member $inputs $positions))
               (or (gslt:plain-observation $observation) (== $inputs $default)))
          (LCons (JudgmentPorts $name $telescope $inputs (gslt:unselected-ports $positions $inputs) $observation)
            (gslt:read-judgment-ports $chosen $rest))
-         (LCons (gslt:bad "invalid input positions for this judgment observation" ($name $inputs)) LNil))))
+         (LCons (gslt:bad "invalid input positions for this judgment observation" ($name $inputs)) LNil)))))
 
 ; The diagonal of the declared conversion supplies formation at the
 ; remaining indices. The declaration is part of the theory being read.
@@ -144,10 +154,12 @@
 
 ; In a premise these words also introduce operations of the calculus.
 ; A quoted head identifies the named judgment of the source theory.
+(= (gslt:premise-operators)
+   ("fresh" "with" "each" "reset" "empty" "check" "read" "absent" "prove" "inhabited" "by" "="))
 (= (gslt:premise-call $call)
    (case $call
      (((form (LCons (token $name) $args))
-       (if (gslt:member $name (gslt:tuple-list ("fresh" "with" "each" "reset" "empty" "check" "read" "absent" "prove" "inhabited" "by" "=")))
+       (if (gslt:member $name (gslt:tuple-list (gslt:premise-operators)))
            (form (LCons (token (repr $name)) $args))
            $call))
       ($other $other))))

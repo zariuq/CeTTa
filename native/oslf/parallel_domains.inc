@@ -7,6 +7,8 @@
  * unary rules with immutable reads extend additively from one occurrence
  * to a bag. That argument would fail for a set or for a join. */
 
+#include "../mam/cetta_mam_postings.h"
+
 typedef enum { WHOLE_COMPONENT, PRESERVED_KEY, SINGLE_OCCURRENCE } Division;
 typedef struct { Key shape; size_t component; } MutableCarrier;
 typedef struct { size_t component; TcTerm key; bool possible; } Unit;
@@ -19,6 +21,8 @@ typedef struct {
     size_t count;
     size_t *owner;            /* initial occurrence -> unit or SIZE_MAX */
     bool *shared;             /* read-only occurrences copied into jobs */
+    CettaMamPostings postings;
+    TcSpellingView names;
 } Domains;
 
 static void domains_free(Domains *d) {
@@ -28,6 +32,8 @@ static void domains_free(Domains *d) {
     free(d->units);
     free(d->owner);
     free(d->shared);
+    cetta_mam_postings_free(&d->postings);
+    tc_spelling_close(&d->names);
 }
 
 static Key shape_of(const TcTerms *terms, TcTerm atom) {
@@ -150,15 +156,19 @@ static bool divisions(const System *s, const Schedule *plan, Domains *d) {
     return ok;
 }
 
-/* Index occurrences in source order. Immutable rows are visible to
- * workers but enter the recombined state only from the original seed. */
-static bool domains(const System *s, const Schedule *plan, Domains *d) {
-    if (s->count < 2 || s->count > UINT32_MAX || (plan->initial && plan->selected != s->view.rules) ||
-        !components(s, plan, d) || !divisions(s, plan, d)) return false;
-    d->owner = calloc(s->count, sizeof(*d->owner));
-    d->shared = calloc(s->count, sizeof(*d->shared));
-    d->units = calloc(s->count, sizeof(*d->units));
-    if (!d->owner || !d->shared || !d->units) return false;
+/* A preserved term is meaningful only in its own component. An
+ * additive carrier gives a private job to each physical occurrence. */
+static CettaMamRowKey unit_key(Unit unit) {
+    return (CettaMamRowKey){(uint32_t)((uint64_t)unit.component >> 32),
+                            (uint32_t)unit.component, unit.key};
+}
+
+static CettaMamRowKey unit_at(const void *store, uint32_t number) {
+    return unit_key(((const Unit *)store)[number - 1]);
+}
+
+static bool assign_units(const System *s, const Schedule *plan, Domains *d, CettaMamRowIndex *groups) {
+    CettaMamRowView view = {d->units, unit_at};
     for (size_t i = 0; i < s->count; ++i) {
         d->owner[i] = SIZE_MAX;
         if (plan->initial && !plan->initial[i]) continue;
@@ -172,14 +182,37 @@ static bool domains(const System *s, const Schedule *plan, Domains *d) {
         Division mode = d->division[c.component];
         TcTerm key = mode == PRESERVED_KEY ? tc_item(s->terms, value, c.shape.field) : 0;
         if (key && tc_has_binding(s->terms, key)) return false;
-        size_t j = mode == SINGLE_OCCURRENCE ? d->count : 0;
-        while (j < d->count && (c.component != d->units[j].component || d->units[j].key != key)) ++j;
-        if (j == d->count) d->units[d->count++] = (Unit){c.component, key, false};
+        Unit unit = {c.component, key, false};
+        CettaMamRowKey label = unit_key(unit);
+        uint32_t number = mode == SINGLE_OCCURRENCE ? 0 : cetta_mam_row_get(groups, view, label);
+        if (!number) {
+            d->units[d->count++] = unit;
+            number = (uint32_t)d->count;
+            if (mode != SINGLE_OCCURRENCE &&
+                !cetta_mam_row_insert(groups, view, label, number, NULL)) return false;
+        }
+        size_t j = number - 1u;
         d->owner[i] = j;
         for (size_t r = 0; !d->units[j].possible && r < s->view.rules; ++r)
             if (d->component[r] == c.component && overlaps(s->terms, &value, 1,
                 takes(s, s->view.rule+r), s->view.rule[r].takes)) d->units[j].possible = true;
     }
+    return true;
+}
+
+/* Index occurrences in source order. Immutable rows are visible to
+ * workers but enter the recombined state only from the original seed. */
+static bool domains(const System *s, const Schedule *plan, Domains *d) {
+    if (s->count < 2 || s->count > UINT32_MAX || (plan->initial && plan->selected != s->view.rules) ||
+        !components(s, plan, d) || !divisions(s, plan, d)) return false;
+    d->owner = calloc(s->count, sizeof(*d->owner));
+    d->shared = calloc(s->count, sizeof(*d->shared));
+    d->units = calloc(s->count, sizeof(*d->units));
+    if (!d->owner || !d->shared || !d->units) return false;
+    CettaMamRowIndex groups = {0};
+    bool ok = assign_units(s, plan, d, &groups);
+    cetta_mam_row_release(&groups);
+    if (!ok) return false;
     size_t *map = calloc(d->count ? d->count : 1, sizeof(*map));
     if (!map) return false;
     size_t used = 0;
@@ -194,5 +227,8 @@ static bool domains(const System *s, const Schedule *plan, Domains *d) {
         if (d->owner[i] != SIZE_MAX) d->owner[i] = map[d->owner[i]];
     d->count = used;
     free(map);
-    return d->count > 1;
+    if (used < 2 || !cetta_mam_postings_build(&d->postings, used, d->owner, d->shared, s->count))
+        return false;
+    d->names = tc_spelling_view(s->terms, tc_program_spellings(s->program), s->seed, s->count, TC_SPELL_SOURCE);
+    return true;
 }

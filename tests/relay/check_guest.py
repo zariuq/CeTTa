@@ -345,6 +345,27 @@ def documents(binary):
     implicit = base.replace('same(x,x)', 'same(x,y)')
     explicit = implicit.replace('x:Expr |-', 'x:Expr, y:Expr |-')
     bad = base.replace('same(x,x)', 'same(x,y,x)')
+    # Compilation solves a missing sort. Issuing a service from the
+    # source requires the author to grant the wider relation explicitly.
+    check(binary, PRELUDE + f'''
+!(bind! &implicit {json.dumps(implicit)})
+!(bind! &explicit {json.dumps(explicit)})
+!(let (Compiled $n $f $text) (guest:compile &explicit "Syntax")
+   (PairRule $n (== (guest:compile &explicit "Syntax") (guest:compile {json.dumps(base)} "Syntax"))
+                (== (guest:compile &implicit "Syntax") (guest:compile &explicit "Syntax"))))
+!(let (Book $ask) (guest:book &implicit)
+   (map-atom (quote ((Open "Syntax") (Scoped "Syntax" ()) (Prepare "Syntax")
+                     (Study "Syntax" "Expr" One ~> One))) $job
+     (case ($ask $job)
+       (((Rejected (ImplicitParameters $_waiting $_names)) Protected)
+        ($other $other)))))
+!(car-atom (guest:open (Bundle {json.dumps(use)} (("base" &implicit))) "Main"))
+!(let* (((Guest $name $sig $ask) (guest:open &explicit "Syntax"))
+        ($claim (quote (same One ("Lam" (fn x x))))))
+   (== ($ask (quote (Query Check $claim 6000))) (Checked $name)))
+!(guest:open (guest:compile &implicit "Syntax") "Syntax")
+''', "(PairRule 1 False True)", "(Protected Protected Protected Protected)", "Rejected", "True",
+          "(Outside documents)")
     check(binary, PRELUDE + f"""
 (= (first-two $r) (Tags (car-atom $r) (index-atom $r 1)))
 !(bind! &base {json.dumps(base)})

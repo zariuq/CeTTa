@@ -2949,6 +2949,15 @@ changes nothing.
 | `(tcalc:command SESSION FORM)` | the answers to a question or a command with their proofs, as the program would give them |
 | `(tcalc:facts SESSION)` | the atoms of its space |
 
+To limit one search, give `tcalc:command` a form such as
+`(ask-command TABLE COMMAND (budget 500))`. The same final argument
+works on `(ask TABLE QUESTION)` and `(refusals TABLE QUESTION)`.
+The limit must be a nonnegative integer. Search receives the smaller
+of this limit and the session allowance. The session's formation
+rules, permissions and budget for later calls stay unchanged.
+A command that ends `incomplete` publishes nothing. A successful
+command has already published its result.
+
 A line is a judgment `(J ARG ...)`, or `(sequent CONTEXT JUDGMENT)` with the
 names and the hypotheses of `(context (binding @0 SORT) ... (given JUDGMENT)
 ...)`. It says that the judgment holds at all values of the names wherever the
@@ -3779,13 +3788,16 @@ declarations of other modules away and finds them again.
 `Judgments { reductions(Expr) ~> (Expr); }` gives the step relation a
 callable name. A premise `reductions(t,u)` asks for the results at `t` and
 binds `u` to each answer. With `==` in the declaration, it reads the
-equation class at the input sort. The generated `mode` marks these
-observations with `(observe ~>)` or `(observe =)`. Calls with the same input
+equation class at the input sort. With `~>*`, it reads all reachable
+destinations. An empty path returns the input. Equations can change its
+representative, but only a proper rewrite can change the sort. The generated
+modes use `(observe ~>)`, `(observe =)` and `(observe ~>*)`.
+Calls with the same input
 and scope share a request. Each answer has a checked shape and exposes its
 computational witness. An open search can yield an answer before it can
 decide absence.
 
-Sort parameters work in either observation. For example,
+All three observations accept sort parameters. For example,
 `hop[S,T](S) ~> (T)` has the native call `(query hop ("A") ("B") ("X"))`.
 Its first two inputs instantiate the sort parameters, the last input
 is the term, and the sole output must have the instantiated target
@@ -3810,6 +3822,22 @@ give the same name the same sort. In `("Fin" ("Zero"))`, however,
 the index is an object. Replacing it with the string `"Zero"` changes
 the application. Sort comparison leaves the actual object in the
 derivation intact.
+
+The theory `Incoming` in `examples/RequestPaths.module` illustrates both
+sort parameters and port order. The call
+`(query via ("State") ("Ticket") ("Sent"))` reaches `("Receipt")` by three
+rewrites. The replacement `[1,0] Save . State => Resume ...` takes each
+target port from the indicated zero-based source position. The whole
+binder moves from position 1 to position 0, including the permission to
+rewrite its body. The list must use every source position exactly once,
+with the same parameter types and binding structure. Each field in
+the new declaration needs a distinct name.
+
+A later row names the fields as they are written in the current theory.
+In `Outgoing`, the row for `Await` names `current` and `next` from
+`Resume`. The old names `at` and `record` are out of scope. Transport
+still knows which operand came from which original position. The
+binder body moves from path `1 0` to `0 0` and back to `1 0`.
 
 Named constructor replacements may reorder ports. A bag or set can also
 change its canonical order after relabelling. The route carries selected

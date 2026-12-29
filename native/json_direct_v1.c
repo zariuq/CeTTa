@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "json_direct_v1.h"
 #include "native/decimal_value_v1.h"
+#include "native/mam/cetta_mam_decimal.h"
 #include "symbol.h"
 #include <stdlib.h>
 #include <string.h>
@@ -382,37 +383,12 @@ static Atom *jd_number(JsonDirectV1 *p) {
                           (const char *)p->bytes + start, length));
     }
 
-    bool real = false;
-    for (size_t index = 0u; index < length; index++) {
-        uint8_t byte = p->bytes[start + index];
-        if (byte == '.' || byte == 'e' || byte == 'E') {
-            real = true;
-            break;
-        }
-    }
-    if (!real) {
-        bool negative = length && p->bytes[start] == '-';
-        size_t index = negative ? 1u : 0u;
-        uint64_t magnitude = 0u;
-        uint64_t limit = negative
-            ? (uint64_t)INT64_MAX + UINT64_C(1)
-            : (uint64_t)INT64_MAX;
-        bool fits = true;
-        for (; index < length; index++) {
-            uint64_t digit = (uint64_t)(p->bytes[start + index] - '0');
-            if (fits && magnitude > (limit - digit) / UINT64_C(10))
-                fits = false;
-            else if (fits)
-                magnitude = magnitude * UINT64_C(10) + digit;
-        }
-        if (fits) {
-            int64_t value = negative
-                ? magnitude == (uint64_t)INT64_MAX + UINT64_C(1)
-                    ? INT64_MIN : -(int64_t)magnitude
-                : (int64_t)magnitude;
-            return atom_int(p->arena, value);
-        }
-    }
+    /* The lexical machine already accepted a whole JSON number.
+     * Its non-integer cases are exactly fractions and exponents. */
+    int64_t integral;
+    CettaDecimalKind number =
+        cetta_mam_decimal_integer((const char *)p->bytes + start, length, &integral);
+    if (number == CETTA_DECIMAL_SMALL) return atom_int(p->arena, integral);
 
     char *text = malloc(length + 1u);
     if (!text)
@@ -421,7 +397,7 @@ static Atom *jd_number(JsonDirectV1 *p) {
     memcpy(text, p->bytes + start, length);
     text[length] = '\0';
     Atom *result = NULL;
-    if (real) {
+    if (number == CETTA_DECIMAL_OTHER) {
         double value = 0.0;
         if (cetta_decimal_real_nearest_v1(text, &value))
             result = atom_float(p->arena, value);

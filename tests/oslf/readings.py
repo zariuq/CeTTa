@@ -90,7 +90,7 @@ def dependent_binders(command):
             target = f"({op} {domain} (lam x (Lam {domain} (lam y (bvar {index})))))"
             rows.append((f"(dia (under {op}Body (rule Beta)) (is {target}))", start, index == 1))
     results = batch(command, "tests/tcalc/modules/oslf/Peano.module", rows)
-    assert all("lam x" in row["surface"]["subject"] for row in results)
+    assert all("lam x" in row["input"]["subject"] for row in results)
     print("Pi and lambda bodies keep their outer reference and source spelling")
 
 
@@ -177,8 +177,19 @@ def variants(command, folder, rows):
     first = config(new("PZero"))
     batch(command, src, [("(dia top)", first, None), ("(box bot)", first, None)])
     batch(command, src, [("(dia top)", first, True)], ALLOC)
+    # A whole-store replacement can issue a fresh atom, even though
+    # it no longer admits the parallel frame of the original rule.
+    dropped = EXT.read_text().replace('{[n/#0]p,...r}', '{[n/#0]p}')
+    src.write_text(dropped)
+    allocation = json.loads(run(command, "--ntt", src, ALLOC))["allocation"]
+    assert not allocation["parallel"]
+    assert any(site.get("retains_remainders") is False for site in allocation["sites"])
+    subject = config(bag(new("PZero"), send(PUBLIC)))
+    empty = "(dia (built Config top (empty bag)))"
+    batch(command, EXT, [(empty, subject, False)], ALLOC)
+    batch(command, src, [(empty, subject, True)], ALLOC)
     for old, changed in [('WorldExtend"(w,n)', 'WorldExtend"(w,"NQuote"("PZero"))'),
-                         ('{[n/#0]p,...r}', '{[n/#0]p}'),
+                         ('"WorldExtend"(w,n)', 'w'),
                          ('"FreshAtom"(w,n)', '"FreshAtom"(n,w)')]:
         text = EXT.read_text().replace(old, changed)
         assert text != EXT.read_text()
@@ -239,6 +250,277 @@ def recursive_calls(command, folder):
     print("Guarded recursive calls under a private binder preserve the outer reference")
 
 
+def guarded_replies(cmd, folder):
+    """Observe the supporting moves and the scopes in which they fired."""
+    src = Path("tests/gslt/Guards.module")
+    release = "(is (Single (lam u (Signed u))))"
+    rows = []
+    for x, y in (("x", "y"), ("y", "x")):
+        for author in (x, y):
+            term = f"(Panel (lam {x} (lam {y} (Open (Signed {author})))))"
+            for label, kept in (("First", x), ("Second", y)):
+                rows.append((f"(dia (under {label} (rule Reveal)) {release})", term, kept == author))
+    for term, ok in [("(Signed (fvar ann))", False), ("(Signed (fvar bob))", True),
+                     ("(Signed (fvar var:ann))", True), ("(Single (lam ann (Signed ann)))", True)]:
+        rows.append(("(dia (rule Anonymous) top)", f"(Check {term})", ok))
+    closed = "(dia (under Closed (rule Reveal)) top)"
+    rows += [(closed, "(Panel (lam x (lam y (Open Done))))", True),
+             (closed, "(Panel (lam x (lam y (Open (Signed x)))))", False)]
+    answers = batch(cmd, src, rows)
+    if "--oslf" in cmd:
+        program = run(cmd, "--transform", src)
+        edge = answers[3]["observations"][0]["edges"][0][6:-1]
+        assert 'rewrite "Second"' in edge and '(scope (sorts "Person" "Person")' in edge
+        out = folder / "release.tcalc"
+        for claim, result in [(edge, "checked"), (edge.replace('"Second"', '"First"'), "invalid-witness")]:
+            out.write_text(program + f"(check-proof {claim})\n")
+            assert run(cmd[:1], "--lang", "tcalc", out).startswith(f"(proof {result} ")
+    batch(cmd, "examples/PeerReview.module#Trials", [
+        ("(judges (independent ? Kai))", "Mira", True),
+        ("(judges (independent ? Mira))", "Mira", False),
+    ])
+    batch(cmd, "tests/tcalc/local_premises.module#Local", [
+        ("(dia (under Confirm (rule Beta)) (is Ready))", "Gate", True),
+    ])
+    batch(cmd, "tests/tcalc/modules/names/EndSorts.module#Annotated", [
+        ("(dia (under Go (rule TossH)) top)", "(Ask Toss)", True),
+        ("(dia top)", "(Ask Spare)", False),
+    ])
+    each = "(dia (under AllOk (rule ZeroOk)) top)"
+    results = batch(cmd, "tests/tcalc/modules/gslt/AllOk.module#Scoped", [
+        (each, "(Check (bag Zero Zero))", True),
+        (each, "(Check (bag Zero (Succ Zero)))", False),
+        ("(dia (is Ok))", "(Check (bag))", True),
+        (each, "(Check (bag))", False),
+        ("(dia (under AllUnder (rule ZeroOk)) top)", "(All (lam c (bag Zero)))", True),
+    ])
+    assert results[0]["observations"][0]["edges"][0].count('rewrite "ZeroOk"') == 2
+    member = "tests/tcalc/member_values.module#"
+    go = "(dia (rule Go) top)"
+    batch(cmd, member + "Own", [(go, "(bag A B)", True)])
+    batch(cmd, member + "Common", [(go, "(Pair (bag A A) B)", True), (go, "(Pair (bag A B) B)", False)])
+    for theory in ("Same", "Turned"):
+        batch(cmd, f"tests/tcalc/modules/names/SiblingTests.module#{theory}", [
+            (go, "(Pair (bag A) (bag B))", True),
+            (go, "(Pair (bag B) (bag A))", True),
+            (go, "(Pair (bag C) (bag A))", False),
+        ])
+    for theory in ("TestedTwice", "TestedBelow", "TestedRest", "TestedVoid"):
+        batch(cmd, member + theory, [
+            (go, "(bag)", True), (go, "(bag A B)", theory in ("TestedBelow", "TestedRest")),
+            (go, "(bag (Var (fvar n)))", False), (go, "(bag (Var (fvar k)))", theory != "TestedVoid"),
+        ])
+    # Void has no inhabitants. A shared parameter is required even if
+    # both inputs are empty. A private one needs an actual pair of members.
+    values = "tests/tcalc/modules/names/TestedValues.module#"
+    for theory in ("Nested", "TwoTests"):
+        batch(cmd, values + theory, [
+            (go, f"(Pair {left} {right})", theory == "Nested" and "(bag)" in (left, right))
+            for left in ("(bag)", "(bag A)") for right in ("(bag)", "(bag B)")])
+    batch(cmd, values + "OneTest", [(go, "(bag A)", None)], "work=1")
+    # Substitution fills only the second argument. A member can also
+    # carry the forbidden name independently of the substituted body.
+    batch(cmd, "tests/tcalc/modules/names/TestsOnValues.module#ValueInTestEach", [
+        (go, f"(Pair (Two (lam x (lam y (Var {slot})))) (Pair (bag {item}) (Var (fvar {name}))))",
+         item == "A" and (slot == "x" or name != "k"))
+        for slot in ("x", "y") for name in ("k", "j") for item in ("A", "(Var (fvar k))")])
+    batch(cmd, "tests/tcalc/modules/names/SlotsMore.module#DropPair", [
+        (go, f"(Two (lam x (lam y (Pair (Var {left}) (Var {right})))))", left == right == "y")
+        for left in ("x", "y") for right in ("x", "y")])
+    batch(cmd, "tests/tcalc/modules/names/PlacesMore.module#RestTest", [
+        (go, "(Lam (lam a (bag (Var a))))", False), (go, "(Lam (lam a (bag)))", True)])
+    bad = "tests/tcalc/freshness_scopes.module#Contradiction"
+    assert "contains excluded name" in run(cmd, "--transform", bad, ok=False)
+    print("Shared and per-member replies, support, path labels and two same-sort binder choices passed")
+
+
+def collection_arguments(cmd):
+    module = "tests/gslt/BatchScopes.module"
+    votes, counted = "(bag Ann Bob Ann)", "(bag Ann Ann Bob)"
+    read = f"(Read {votes} Bob)"
+    ok = f"(dia (under Accept (rule Offer)) (is (Count {counted} Bob)))"
+    rows = [
+        (ok, read, True), (ok, f"(Read {votes} Ann)", False),
+        (ok, "(Read (bag Ann Bob) Bob)", False),
+        ("(dia (is (Count (bag) Bob)))", "(Read (bag) Bob)", True),
+        (f"(dia (is (Count {counted} Ann)))", f"(Fill (lam x x) {votes})", True),
+        ("(dia (is (Count (bag Bob) Ann)))", f"(Fill (lam x (bag Bob)) {votes})", True),
+        ("(dia (is (Count (fvar z) Ann)))", "(Fill (lam x x) (fvar z))", True),
+        ("(dia (is (Count (bag) Ann)))", "(Fill (lam x x) (fvar z))", False),
+        ("(judges (copy ?))", "(lam x x)", True),
+        ("(judges (copy ?))", "(lam x (bag))", False),
+    ]
+    answers = batch(cmd, module, rows)
+    edge = answers[0]["observations"][0]["edges"][0]
+    assert 'rewrite "Accept"' in edge and 'rewrite "Offer"' in edge
+    for bad in ["(Read (vec Ann) Bob)", "(Fill (lam x (bag x)) (bag))", "(Reply (lam x Ann))"]:
+        assert "refused" in run(cmd, module, "top", bad, ok=False)
+    # The outer bag can be reordered. Each vector inside keeps its own order.
+    paths = "(Fill (lam v v) (bag (vec Ann Bob) (vec Ann)))"
+    batch(cmd, module + "#Routes", [
+        ("(dia (is (Count (bag (vec Ann) (vec Ann Bob)) Ann)))", paths, True),
+        ("(dia (is (Count (bag (vec Ann) (vec Bob Ann)) Ann)))", paths, False),
+    ])
+    # Exchanging two distinct slots matters even though their sorts agree.
+    batch(cmd, module + "#Voters", [
+        ("(dia (is (Save (set Ann) Bob)))", f"(Select (lam x (lam y {body})) (set Ann Ann) (set Bob))", holds)
+        for body, holds in [("x", False), ("y", True), ("(bvar 1)", False), ("(bvar 0)", True)]
+    ])
+    print("Premise functions receive whole collections, preserving inner order and outer multiplicities")
+
+
+def dependencies(cmd, folder):
+    src = Path("tests/oslf/Dependencies.module")
+    pair = "(Both (lam x (lam y (Pair x y))))"
+    other = "(Both (lam x (lam y (Pair y x))))"
+    ident = "(Abs (lam p p))"
+    rows = [
+        (f"(dia (rule Swap) (is {other}))", pair, True),
+        (f"(dia (rule Swap) (is {pair}))", pair, False),
+        (f"(dia (rule Build) (is {pair}))", "Start", True),
+        (f"(dia (rule Enter) (is {pair}))", ident, True),
+        ("(dia (rule Identity) (is One))", ident, True),
+        ("(dia (rule Identity) top)", "(Abs (lam p One))", False),
+        ("(dia (rule Eliminate) (is (Abs (lam p (Pair p One)))))", pair, True),
+        ("(dia (rule Outer) (is (Abs (lam p (Pair One p)))))", pair, True),
+        (f"(dia (rule Inspect) (is {ident}))", "(Abs (lam q (Pair q q)))", True),
+        ("(dia (rule Inspect) top)", "(Abs (lam q (Pair q One)))", False),
+        (f"(is {other})", "(Both (lam x (lam x (Pair x (bvar 1)))))", True),
+        (f"(is {pair})", "(Both (lam x (lam x (Pair x (bvar 1)))))", False),
+    ]
+    batch(cmd, src, rows)
+    batch(cmd, f"{src}#Escape", [
+        ("(dia (is (Pair One One)))", "(Abs (lam p One))", True),
+        ("(dia top)", ident, False),
+        ("(dia top)", "(Abs (lam p (Pair One p)))", False),
+    ])
+    for name in ("MissingArgument", "Domain", "Dangling"):
+        assert "refused" in run(cmd, "--ntt", f"{src}#{name}", ok=False)
+
+    # The tracked field may appear after ordinary data. The same holds
+    # for the old world in an extension. Neither port has a fixed index.
+    variant = folder / "Reversed.module"
+    variant.write_text('''Module Resource {
+      Theory Heap() {
+        Types { Heap; Cell; Id; Names; Flag; }
+        Terms {
+          "NoIds" . |- : Names;
+          "Add" . p:Id, old:Names |- : Names;
+          "Empty" . |- : Cell; "Full" . p:Id |- : Cell;
+          "Alive" . |- : Flag;
+          "Heap" . cell:Cell, names:Names, tag:Flag |- : Heap;
+        }
+        Rewrites {
+          "Reserve" . w:Names, x:Id, tag:Flag | "Issue"(w,x) |-
+             "Heap"("Empty",w,tag) ~> "Heap"("Full"(x),"Add"(x,w),tag);
+          "Clear" . w:Names, y:Id, tag:Flag |-
+             "Heap"("Full"(y),w,tag) ~> "Heap"("Empty",w,tag);
+        }
+      }
+      theory Heap()
+    }''')
+    flags = "allocate=Issue"
+    info = json.loads(run(cmd, "--ntt", variant, flags))["allocation"]
+    assert info["supply_slot"] == info["prior_slot"] == 1
+    assert info["sites"] == [{"rule": "Reserve", "opens": []}]
+    assert "binder" not in info
+    start = "(Heap Empty NoIds Alive)"
+    reply, = batch(cmd, variant, [("(dia (dia (dia (built Heap (built Full top) top top))))",
+                                    start, True)], flags)
+    assert '"new:1"' in reply["observations"][0]["targets"][0]
+    initial = variant.read_text()
+    for before, after in [('~> "Heap"("Empty",w,tag)', '~> "Heap"("Empty","NoIds",tag)'),
+                          ('"Add"(x,w)', '"Add"(x,"NoIds")'),
+                          ('"Issue"(w,x)', '"Issue"(w,x), "Issue"(w,x)')]:
+        assert before in initial
+        variant.write_text(initial.replace(before, after))
+        assert "refused" in run(cmd, "--ntt", variant, flags, ok=False)
+    print("Lexical dependency order and two independent supply port orders passed")
+
+
+def ownership(cmd, folder):
+    """The same five actions under a scoped name or an explicit supply."""
+    scoped = Path("examples/oslf/OwningScope.module")
+    explicit = Path("examples/oslf/OwningHO.module")
+    good = "(Run (New (lam p (Lend p (lam x (Back x (Write p (Free p Done))))))))"
+    indexed = "(Run (New (lam (Lend (bvar 0) (lam (Back (bvar 0) (Write (bvar 1) (Free (bvar 1) Done))))))))"
+    shadow = "(Run (New (lam p (New (lam p (Free p Done))))))"
+    leak = "(Run (New (lam p Done)))"
+    stuck = [f"(Run (New (lam p (Lend p (lam x ({op} p (Back x Done)))))))"
+             for op in ("Free", "Write")]
+
+    def must(goal):
+        return f"(mu X (or (and (box bot) {goal}) (and (dia top) (box X))))"
+
+    def ask(src, query, term, expect, *flags):
+        out = run(cmd, src, query, term, "18", "work=500000", f"expect={expect}", *flags)
+        return json.loads(out)
+
+    p, q = "(fvar owner)", "(fvar neighbour)"
+    def use(a, b):
+        return f"(Run (Lend {a} (lam x (Lend {b} (lam y (Back y (Back x Done)))))))"
+
+    for src, flags in [(scoped, []), (explicit, [ALLOC])]:
+        supply = src == explicit
+        def start(*processes):
+            return f"(World None {bag(*processes)})" if supply else (
+                processes[0] if len(processes) == 1 else bag(*processes))
+
+        def complete(*processes):
+            post = f"(is {bag(*processes)})"
+            return must(f"(built World top {post})" if supply else post)
+
+        image = json.loads(run(cmd, "--ntt", src, *flags))
+        if supply:
+            sites = image["allocation"]["sites"]
+            assert [(s["rule"], s["opens"]) for s in sites] == [
+                ("DoNew", ["New"]), ("DoLend", ["Lend"])]
+            assert all(s["retains_remainders"] for s in sites)
+            assert "binder" not in image["allocation"]
+            batch(cmd, src, [("(dia top)", start(good), None)])
+        else:
+            assert image["structural"]["parallel_closure"] == "retained-remainder"
+        finish = complete("(Run Done)")
+        clean = ask(src, finish, start(good), "established", *flags)
+        assert clean["progress"]["bound"] == 5
+        assert clean["input"]["subject"] == start(good)
+        for alternate in (indexed, good.replace(" p", " a").replace(" x", " b")):
+            other = ask(src, finish, start(alternate), "established", *flags)
+            assert clean["observations"] == other["observations"]
+        for program in stuck:
+            bad = ask(src, finish, start(program), "refuted", *flags)
+            assert [s["rule"] for s in bad["path"]["steps"]] == ["DoNew", "DoLend"]
+            assert '"Lent"' in bad["path"]["steps"][-1]["to"]
+        for program, length in [(leak, 1), (shadow, 3)]:
+            bad = ask(src, finish, start(program), "refuted", *flags)
+            assert bad["path"]["length"] == length
+            term = bad["path"]["steps"][-1]["to"]
+            assert term.count('"Owned"') == 1 and '"Done"' in term
+            assert ('"Owned" ((Free "Name") "new:0")' if supply else '"Owned" ^0') in term
+        two = ask(src, complete("(Run Done)", "(Run Done)"), start(good, good), "established", *flags)
+        assert two["progress"]["bound"] == 10
+        shared = [f"(Owned {p})", f"(Owned {q})"]
+        both = complete(*shared, "(Run Done)", "(Run Done)")
+        left = use(p, q)
+        ok = ask(src, both, start(*shared, left, left), "established", *flags)
+        assert ok["progress"]["bound"] == 8
+        dead = ask(src, both, start(*shared, left, use(q, p)), "refuted", *flags)
+        assert [s["rule"] for s in dead["path"]["steps"]] == ["DoLend", "DoLend"]
+
+    # Without the scope laws, parallel flattening and the unit still
+    # apply. The two unused binders remain visible to the observer.
+    noeq = folder / "NoEquations.module"
+    begin, _, suffix = scoped.read_text().partition("    Equations {")
+    noeq.write_text(begin + "    Rewrites {" + suffix.split("    Rewrites {")[1])
+    raw = "(PiNu (lam (PiNu (lam (Run Done)))))"
+    ask(noeq, must(f"(is {raw})"), good, "established")
+    ask(noeq, must("(is (Run Done))"), good, "refuted")
+    noeq.write_text(scoped.read_text().replace('{"Run"(k), ...rest};', '{"Run"(k)};'))
+    unsettled = ask(noeq, "(box bot)", "(Run Done)", "suspended")
+    assert "structural-coverage" in unsettled["limits"]
+    print("Lexical and supplied owners agree on reuse, shadowing, races, early free, illegal writes and leaks")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oslf", type=Path)
@@ -250,8 +532,12 @@ def main():
     dependent_binders(command)
     rows = allocation(command)
     old_forward(command)
+    collection_arguments(command)
     with tempfile.TemporaryDirectory(dir="runtime") as directory:
         variants(command, Path(directory), rows)
+        dependencies(command, Path(directory))
+        guarded_replies(command, Path(directory))
+        ownership(command, Path(directory))
         recursive_calls(command, Path(directory))
 
 

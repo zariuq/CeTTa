@@ -25,6 +25,32 @@ LATE = ("dynamic(put/3),"
 
 # name: (queries, reports)
 CASES = {
+    "closed list across collections": ([
+        "once((numlist(1,1025,L),nb_setval(seq,L))).",
+        "garbage_collect, garbage_collect.",
+        "once((nb_getval(seq,L),length(L,N),nth1(505,L,V),last(L,Z),writeq(out(N,V,Z)),nl)).",
+        "once((nb_getval(seq,L),nb_getval(seq,M),same_term(L,M),nb_setarg(1,M,changed))).",
+        "once((garbage_collect,nb_getval(seq,[X,Y|_]),writeq(out(X,Y)),nl)).",
+    ], ["out(1025,505,1025)", "out(changed,2)"]),
+    "stored list late assignment": ([
+        "nb_setval(seq,[one,two,three]).",
+        "once((garbage_collect,nb_getval(seq,L),nb_setarg(1,L,x),nb_getval(seq,R),"
+        "same_term(L,R),writeq(out(R)),nl)).",
+        "once((garbage_collect,nb_getval(seq,L),setarg(1,L,y),writeq(out(L)),nl)).",
+        "once((garbage_collect,nb_getval(seq,L),writeq(out(L)),nl)).",
+    ], ["out([x,two,three])", "out([y,two,three])", "out([x,two,three])"]),
+    "stored list rollback": ([
+        "nb_setval(seq,[a,b,c]).",
+        "( b_setval(seq,[x,y]),garbage_collect,fail ; nb_getval(seq,L),writeq(out(L)),nl ).",
+        "( b_setval(seq,temporary),nb_setval(seq,[z,0]),garbage_collect,fail ; "
+        "nb_getval(seq,L),writeq(out(L)),nl ).",
+        "once((garbage_collect,nb_delete(seq),\\+nb_current(seq,_),writeq(out(deleted)),nl)).",
+    ], ["out([a,b,c])", "out([z,0])", "out(deleted)"]),
+    "stored list with delayed tail": ([
+        "once((dif(T,ban),nb_setval(seq,[a,b,c|T]))).",
+        "once((garbage_collect,nb_getval(seq,[a,b,c|T]),\\+ T=ban,T=good,writeq(out(T)),nl)).",
+        "once((nb_getval(seq,[a,b,c|T]),\\+T=ban,T=second,writeq(out(T)),nl)).",
+    ], ["out(good)", "out(second)"]),
     "retained term across queries": ([
         "once(('$fast_record'(pair(X,X),H),nb_setval(saved,H))).",
         "once((garbage_collect,nb_getval(saved,H),'$fast_recorded'(H,pair(1,Y)),"
@@ -277,6 +303,13 @@ CASES = {
         "once((X=1,(T=pt(X,g(X)),late,link(v,T),fail;nb_getval(v,V),nb_setarg(1,V,2),"
         "nb_getval(v,W),writeq(out(W)),nl))).",
     ], ["out(pt(2,g(1)))"]),
+    "names kept by an unread list": ([
+        "once((atom_concat(kept_,sequence,A),nb_setval(seq,[A,A,9]))).",
+        "garbage_collect,garbage_collect_atoms.",
+        "once((current_atom(K),atom_codes(K,[107,101,112,116,95,115,101,113,117,101,110,99,101]),"
+        "nb_getval(seq,[K,K,9]),writeq(out(K)),nl)).",
+        "nb_delete(seq).",
+    ], ["out(kept_sequence)"]),
     "goals that wait, after much garbage": ([
         "once((freeze(X,(writeq(out(X)),nl)),nb_setval(w,v(X,_)))).",
         "once((numlist(1,50000,L),nb_setval(g,L))).",

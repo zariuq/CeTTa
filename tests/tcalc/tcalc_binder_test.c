@@ -11,8 +11,11 @@
  * another term there. A term with shared parts is edited in the number of its
  * parts, not of its paths. */
 #include "tcalc_binder.h"
+#include "tcalc_context.h"
+#include "tcalc_derivation.h"
 #include "tcalc_pool.h"
 #include "tcalc_records.h"
+#include "tcalc_syntax.h"
 #include "tcalc_term_memo.h"
 
 #include <assert.h>
@@ -292,6 +295,24 @@ static void substitution(Edits *e, TcBinder *binder, uint32_t kind) {
         TcTerm call = tc_expression(t, fields, first + count), expected = opened(t, body, row, count);
         same(e, "an instance at the fields of an expression",
              tc_binder_readback_fields(binder, body, call, first, count, proposal(e, expected)), expected);
+        /* A visible prefix must agree with successive unary openings,
+         * including intermediate lift failures on open arguments. */
+        if (count >= 2 && count <= 5) {
+            TcTerm function = body;
+            for (uint32_t j = 0; j < count; ++j) function = bind(t, function);
+            for (uint32_t at = 0; at < count;) {
+                uint32_t used;
+                TcTerm found = tc_binder_open_fields(binder, function, call, first + at, count - at, &used);
+                assert(used <= count - at && (found != 0) == (used != 0));
+                for (uint32_t j = 0; j < (used ? used : 1); ++j) {
+                    assert(tc_binder_tag(t, function) == TC_BINDER_LAMBDA);
+                    function = opened(t, tc_item(t, function, 1), row + at + j, 1);
+                }
+                assert(found == function);
+                if (!found) break;
+                at += used;
+            }
+        }
         break;
     }
     }
@@ -322,6 +343,103 @@ static void delayed_arguments(Edits *e, TcBinder *binder) {
     if (count > 64) assert(!answered);
     env[0].outer = 1; /* a slot cannot come before itself */
     assert(!tc_binder_delayed(binder, env, count, root, answer, 3));
+}
+
+/* Positions 0, 32 and 64 have the same support bit. The first two
+ * read different bindings. Position 64 is outside the environment
+ * and must be lowered by the complete chain, including unused holes. */
+static void delayed_scope_controls(bool compact, bool inline_small) {
+    TcTerms *t = tc_terms_new_compact(compact);
+    assert(t && (!inline_small || tc_terms_enable_inline_small(t)));
+    TcBinder *binder = tc_binder_new(t);
+    assert(binder);
+    TcTerm f = word(t, "pair"), x = index_at(t, 0), y = index_at(t, 1);
+    TcTerm high = index_at(t, UINT32_MAX), lower = index_at(t, UINT32_MAX - 64u);
+    TcTerm outside = index_at(t, 64), far = index_at(t, 97);
+    TcTerm body = tc_expression(t, (TcTerm[]){f, x, index_at(t, 32), index_at(t, 63), outside, far}, 6);
+    TcTerm nested = bind(t, tc_expression(t, (TcTerm[]){f, x, y, index_at(t, 65)}, 4));
+    TcTerm small = tc_expression(t, (TcTerm[]){f, y, x}, 3);
+    TcTerm delayed_pair = tc_expression(t, (TcTerm[]){f, index_at(t, 31), index_at(t, 63)}, 3);
+    TcTerm invalid = tc_binding_form(t, TC_BINDER_INDEX, (TcTerm[]){f,f}, 2);
+    TcDelayedBinding env[64];
+    for (unsigned j = 0; j < 64; ++j)
+        env[j] = (TcDelayedBinding){{tc_integer(t, 100+j), 0}, j};
+    /* The endpoints and middle argument of a wide row stay fixed.
+     * Slots 7 and 39 share a support bit. Their raw arguments also
+     * coincide, but they close over two distinct bindings. */
+    TcDelayedBinding wide[64];
+    memcpy(wide, env, sizeof wide);
+    wide[24].argument = (TcDelayedTerm){x, 1};
+    wide[56].argument = (TcDelayedTerm){x, 2};
+    wide[13].argument = (TcDelayedTerm){x, 1};
+    TcTerm uses_both = tc_expression(t, (TcTerm[]){f, index_at(t, 7), index_at(t, 39), outside}, 4);
+    TcDelayedTerm wide_root = {uses_both, 64};
+    TcTerm got;
+    for (unsigned j = 0; j < 3; ++j) {
+        wide[1].argument.code = tc_integer(t, 500 + j);
+        TcTerm want = tc_expression(t, (TcTerm[]){f, wide[1].argument.code, wide[0].argument.code, x}, 4);
+        assert(tc_binder_delayed(binder, wide, 64, &wide_root, &got, 1));
+        assert(got == want);
+        wide[13].argument = (TcDelayedTerm){j ? x : y, 2};
+        assert(tc_binder_delayed(binder, wide, 64, &wide_root, &got, 1));
+        assert(got == want);
+    }
+
+    TcDelayedTerm roots[] = {{body,64}, {nested,64}, {high,64}, {small,64}, {outside,64}};
+    TcTerm out[5];
+    assert(tc_binder_delayed(binder, env, 64, roots, out, 5));
+    assert(out[2] == lower && out[4] == x);
+    assert(out[3] == tc_expression(t, (TcTerm[]){f, tc_integer(t,162), tc_integer(t,163)}, 3));
+    assert(!tc_binder_delayed(binder, env, 64, &(TcDelayedTerm){invalid,64}, out, 1));
+    env[31].argument = (TcDelayedTerm){index_at(t, 30),31};
+    env[63].argument = (TcDelayedTerm){delayed_pair,63};
+    size_t pinned = tc_terms_extent(t);
+    TcTerm old = 0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        TcTerm a = tc_integer(t, 800000 + pass);
+        assert(!old || a == old);
+        old = a;
+        env[0].argument.code = a;
+        assert(tc_binder_delayed(binder, env, 64, roots, out, 5));
+        TcTerm pair = tc_expression(t, (TcTerm[]){f, a, x}, 3);
+        TcTerm raised = tc_expression(t, (TcTerm[]){f, a, y}, 3);
+        assert(out[0] == tc_expression(t, (TcTerm[]){f, pair, a, a, x, index_at(t,33)}, 6));
+        assert(out[1] == bind(t, tc_expression(t, (TcTerm[]){f, x, raised, y}, 4)));
+        assert(out[2] == lower && out[4] == x);
+        assert(out[3] == tc_expression(t, (TcTerm[]){f, tc_integer(t,162), pair}, 3));
+        if (!pass) assert(tc_terms_collect(t, pinned, NULL, 0));
+    }
+
+    /* A scope link can skip rows. Index 3 here is free despite the
+     * large physical row number. The argument keeps its own scope. */
+    env[63].outer = 2;
+    TcTerm choice = tc_expression(t, (TcTerm[]){f, x, y, index_at(t,2), index_at(t,3)}, 5);
+    TcTerm wanted = tc_expression(t, (TcTerm[]){f, tc_expression(t, (TcTerm[]){f, old, x}, 3),
+                                             tc_integer(t,101), old, x}, 5);
+    assert(tc_binder_delayed(binder, env, 64, &(TcDelayedTerm){choice,64}, out, 1));
+    assert(out[0] == wanted);
+
+    /* Validation includes rows that no root reads, even with no roots.
+     * A recycled ID below the extent must not become a placeholder. */
+    pinned = tc_terms_extent(t);
+    TcTerm expired = tc_integer(t, 900000), held = tc_integer(t, 900001);
+    assert(tc_terms_collect(t, pinned, &held, 1));
+    assert(expired < tc_total_nodes(t) && tc_node_ro(t, expired)->kind == TC_RECYCLED_NODE);
+    env[59].argument.code = expired;
+    assert(!tc_binder_delayed(binder, env, 64, roots, out, 1));
+    assert(!tc_binder_delayed(binder, env, 64, NULL, NULL, 0));
+    env[59].argument = (TcDelayedTerm){held,60};
+    assert(!tc_binder_delayed(binder, env, 64, roots, out, 1));
+    env[59].argument.scope = 0;
+    env[59].outer = 60;
+    assert(!tc_binder_delayed(binder, env, 64, roots, out, 1));
+    env[59].outer = 59;
+    assert(!tc_binder_delayed(binder, env, 64, &(TcDelayedTerm){x,65}, out, 1));
+    assert(!tc_binder_delayed(binder, env, 65, roots, out, 1));
+    assert(tc_binder_delayed(binder, env, 64, &(TcDelayedTerm){choice,64}, out, 1));
+    assert(out[0] == wanted);
+    tc_binder_free(binder);
+    tc_terms_free(t);
 }
 
 static void closures(Edits *e, TcBinder *binder) {
@@ -526,7 +644,7 @@ static void retained_occurrence(void) {
     TcSpelling source = tc_spell_like(t, redex, 0, (TcSpelling[]){0, body, x}, 3);
     size_t entries = t->labels_len;
     for (unsigned i = 0; i < 128; ++i) {
-        TcSpelling actual = tc_product_spelling(t, NULL, NULL, 0, 0, 0, redex, source, redex, waiting, 0, NULL);
+        TcSpelling actual = tc_product_spelling(t, NULL, NULL, 0, 0, 0, redex, source, redex, waiting, 0, NULL, 0);
         assert(actual == second && tc_spell_child(t, actual, 2) == y);
     }
     assert(entries == t->labels_len);
@@ -538,7 +656,7 @@ static void retained_occurrence(void) {
     TcSpelling fn = tc_spell(t, lambda, "z.", 2, (TcSpelling[]){0, 0}, 2);
     TcTerm call = tc_binding_form(t, TC_BINDER_APPLY, (TcTerm[]){lambda, identity}, 2);
     TcSpelling active = tc_spell_like(t, call, 0, (TcSpelling[]){0, fn, y}, 3);
-    TcSpelling got = tc_product_spelling(t, NULL, NULL, 0, 0, 0, call, active, call, waiting, 0, NULL);
+    TcSpelling got = tc_product_spelling(t, NULL, NULL, 0, 0, 0, call, active, call, waiting, 0, NULL, 0);
     assert(got && tc_spell_child(t, got, 2) == y && tc_spelling(t, waiting) == first);
     /* (p. ((z. z (x. x)) (u. p (y. y)))) reduces to p (y. y)
      * under p. The body of z, and the result under p, have the same
@@ -558,7 +676,7 @@ static void retained_occurrence(void) {
     TcTerm reduced = 0;
     uint64_t remaining = 10000;
     assert(tc_frame_value(t, wrapped, &reduced, &remaining) == TC_DECIDED_ADMITTED && reduced == left);
-    TcSpelling written = tc_product_spelling(t, NULL, NULL, 0, 0, 0, wrapped, original, wrapped, reduced, 0, NULL);
+    TcSpelling written = tc_product_spelling(t, NULL, NULL, 0, 0, 0, wrapped, original, wrapped, reduced, 0, NULL, 0);
     assert(tc_spell_child(t, tc_spell_child(t, written, 1), 2) == y);
     tc_terms_free(t);
 }
@@ -849,6 +967,13 @@ static void exercise_all_binder_tables(TcTerms *t, TcBinder *binder, uint32_t ph
         : tc_expression(t, (TcTerm[]){g, tc_expression(t, (TcTerm[]){f, idx[1], tag}, 3), idx[0]}, 3);
     if (out_probe_body) *out_probe_body = open_body;
 
+    /* The previous round's function can have the same ID. */
+    uint32_t used;
+    TcTerm fn = bind(t, bind(t, open_body));
+    TcTerm fields = tc_expression(t, (TcTerm[]){f, tag}, 2);
+    TcTerm made = tc_binder_open_fields(binder, fn, fields, 0, 2, &used);
+    assert(used == 2 && made == opened(t, open_body, (TcTerm[]){f, tag}, 2));
+
     /* 1. Warm tuple_requests >= 128 and plan_requests >= 256 so tuples + plans allocate. */
     TcTerm base_args[32];
     for (uint32_t i = 0; i < 32; ++i) base_args[i] = tc_integer(t, (int64_t)(phase * 1000 + i + 1));
@@ -906,7 +1031,7 @@ static void exercise_all_binder_tables(TcTerms *t, TcBinder *binder, uint32_t ph
     assert(tc_binder_instantiate(binder, wide_body, base_args, 10) == opened(t, wide_body, base_args, 10));
     assert(tc_binder_instantiate(binder, wide_body, base_args, 10) == opened(t, wide_body, base_args, 10));
 
-    /* 6. fields (direct_fields: 5-child rigid record whose open children are outer indices). */
+    /* 6. A rigid record whose open children are outer indices. */
     TcTerm field_body = (phase & 1u)
         ? tc_expression(t, (TcTerm[]){f, idx[0], idx[1], idx[2], tag}, 5)
         : tc_expression(t, (TcTerm[]){g, idx[2], idx[1], idx[0], tag}, 5);
@@ -1264,9 +1389,8 @@ static void test_new_child_two_parents(bool compact, bool overlay) {
     tc_terms_free(base);
 }
 
-/* 1. Exercise exact 63/64/65 boundaries for BOTH edit_narrow stack height
- * (frame_fresh0 bits 0..63 vs frame_fresh1 bits 64..127, plus >128 edit_records fallback)
- * and run_plan op count (<= 64 scalar fast path vs >= 65 run_plan_large). */
+/* Walk both short and long plans across a word boundary. Repeat the
+ * comparison at stack depths up to the general traversal fallback. */
 static void test_depth_and_plan_length_63_64_65_boundaries(void) {
     TcTerms *t = tc_terms_new();
     TcBinder *binder = tc_binder_new(t);
@@ -1434,6 +1558,25 @@ static void test_failed_cancelled_plans_and_recovery(void) {
         assert(got_ok && got_ok == opened(t, ok_plan, args, 2));
     }
 
+    /* A late failed lift leaves a newly built left child. The next
+     * request keeps that child and changes the right argument. */
+    TcTerm part = tc_expression(t, (TcTerm[]){g, idx0, a}, 3);
+    TcTerm later = bind(t, index_at(t, 2));
+    TcTerm pair = tc_expression(t, (TcTerm[]){f, part, later}, 3);
+    TcTerm last = tc_integer(t, 171003);
+    for (unsigned j = 0; j < 5; ++j) {
+        TcTerm args[] = {j == 3 ? index_at(t, UINT32_MAX) : (j & 1 ? a : b),
+                         j < 3 ? tc_integer(t, 171000 + j) : last};
+        TcTerm image = tc_binder_instantiate(binder, pair, args, 2);
+        if (j == 3) {
+            assert(!image && !t->failed);
+        } else {
+            assert(image && image < TC_HALF && image == opened(t, pair, args, 2));
+            assert(tc_item(t, image, 1) == tc_expression(t, (TcTerm[]){g, args[1], a}, 3));
+            assert(tc_item(t, image, 2) == bind(t, args[0]));
+        }
+    }
+
     /* E. Rollover plan epoch + collect, then rebuild a different plan at recycled ID. */
     tc_binder_set_epoch_for_rollover(binder, UINT32_MAX);
     assert(tc_terms_collect(t, kept, NULL, 0));
@@ -1481,6 +1624,11 @@ static void test_overlay_snapshot_changes_and_id_collision_mode(bool compact, bo
         TcTerm args[2] = {tc_integer(ov, 200000 + r), a};
         assert(tc_binder_instantiate(ob, ov_body1, args, 2) == opened(ov, ov_body1, args, 2));
     }
+    /* The arguments live in the base and the function in the overlay. */
+    uint32_t used;
+    TcTerm f2 = bind(ov, bind(ov, ov_body1));
+    TcTerm applied = tc_binder_open_fields(ob, f2, anc_single, 1, 2, &used);
+    assert(used == 2 && applied == opened(ov, ov_body1, (TcTerm[]){a, b}, 2));
     TcTerm shifted = tc_binder_shift(ob, ov_body1, 4);
     uint32_t amount = 0;
     assert(tc_binder_shift_origin(ob, ov, shifted, &amount) == ov_body1 && amount == 4);
@@ -1530,6 +1678,69 @@ static void test_overlay_snapshot_changes_and_id_collision_mode(bool compact, bo
     tc_terms_free(base);
 }
 
+/* Every mixture of frozen and private children must carry the same
+ * observations as a fresh construction in one table. Handles deliberately
+ * agree up to the split. Storage offsets and mutable weak parents need
+ * not agree across tables. */
+typedef struct {
+    TcTerm heads[4], values[7];
+} MarkTerms;
+
+static MarkTerms mark_terms(TcTerms *t, bool local) {
+    MarkTerms m;
+    m.heads[0] = word(t, local ? "local" : "base");
+    m.heads[1] = tc_string(t, local ? "local" : "base", local ? 5 : 4);
+    m.heads[2] = word(t, local ? "other" : "tracked");
+    m.values[0] = word(t, local ? "fresh" : "key");
+    if (!local) tc_terms_track_param_head(t, m.heads[2], m.values, 1);
+    m.values[1] = index_at(t, local ? 32 : 0);
+    m.values[2] = index_at(t, local ? UINT32_MAX : 31);
+    m.values[3] = tc_unknown(t, local ? 1 : 0);
+    m.values[4] = tc_expression(t, (TcTerm[]){m.heads[2], m.values[0]}, 2);
+    m.values[5] = bind(t, m.values[2]);
+    m.values[6] = tc_expression(t, (TcTerm[]){m.heads[0], m.values[1]}, 2);
+    /* A partial observation has a range but no reliable support bits. */
+    TcNode *partial = &t->node[m.values[6] - t->base_nodes];
+    partial->binder_flags = TC_INFO_KNOWN;
+    partial->hash = 0;
+    m.heads[3] = m.values[4];
+    return m;
+}
+
+static void test_overlay_marks(bool compact, bool inline_small) {
+    TcTerms *base = tc_terms_new_compact(compact), *plain = tc_terms_new_compact(compact);
+    assert(base && plain);
+    if (inline_small) assert(tc_terms_enable_inline_small(base) && tc_terms_enable_inline_small(plain));
+    MarkTerms inputs[2], direct[2];
+    inputs[0] = mark_terms(base, false);
+    direct[0] = mark_terms(plain, false);
+    TcTerms *view = tc_terms_new_overlay(base);
+    assert(view && view->base_nodes == tc_terms_extent(plain));
+    inputs[1] = mark_terms(view, true);
+    direct[1] = mark_terms(plain, true);
+    for (unsigned n = 2; n <= 3; ++n)
+    for (unsigned mask = 0; mask < (1u << n); ++mask)
+    for (unsigned h = 0; h < 4; ++h)
+    for (unsigned i = 0; i < 7; ++i) {
+        unsigned left = mask >> 1 & 1, right = mask >> 2 & 1, j = (i + 2) % 7;
+        TcTerm fields[] = {inputs[mask & 1].heads[h], inputs[left].values[i], inputs[right].values[j]};
+        TcTerm other[] = {direct[mask & 1].heads[h], direct[left].values[i], direct[right].values[j]};
+        for (unsigned k = 0; k < n; ++k)
+            assert(fields[k] == other[k] && (fields[k] >= view->base_nodes) == ((mask >> k) & 1));
+        TcTerm id = tc_expression(view, fields, n), expected = tc_expression(plain, other, n);
+        assert(id && id == expected && tc_expression(view, fields, n) == id);
+        const TcNode *a = tc_node_ro(view, id), *b = tc_node_ro(plain, expected);
+        assert(a->kind == b->kind && a->ground == b->ground && a->binding == b->binding);
+        assert(a->length == n && a->binder_flags == b->binder_flags && a->loose == b->loose);
+        assert(tc_node_head_sym(a) == tc_node_head_sym(b));
+        if (a->loose || (a->binder_flags & TC_INFO_RANGE_HIGH)) assert(a->hash == b->hash);
+        for (unsigned k = 0; k < n; ++k) assert(tc_item(view, id, k) == fields[k]);
+    }
+    tc_terms_free(view);
+    tc_terms_free(plain);
+    tc_terms_free(base);
+}
+
 static void test_overlay_snapshot_changes_and_id_collision(void) {
     test_overlay_snapshot_changes_and_id_collision_mode(false, false);
     test_overlay_snapshot_changes_and_id_collision_mode(false, true);
@@ -1569,7 +1780,1166 @@ static void frame_names(void) {
     tc_terms_free(terms);
 }
 
+/* A partial summary can still hold an ordinary hash. Its low bit
+ * says nothing about whether index zero occurs. Prime the unary
+ * result cache and the recursive opening cache independently. */
+static void partial_support(bool compact, bool inline_small, unsigned warm, uint8_t marks) {
+    TcTerms *terms = tc_terms_new_compact(compact);
+    assert(terms && (!inline_small || tc_terms_enable_inline_small(terms)));
+    TcBinder *binder = tc_binder_new(terms);
+    assert(binder);
+    TcTerm x = index_at(terms, 0), y = index_at(terms, 1);
+    TcTerm fn = word(terms, "f"), g = word(terms, "g");
+    TcTerm ready = tc_expression(terms, (TcTerm[]){fn, x, y}, 3);
+    for (unsigned i = 0; i < warm; ++i) {
+        TcTerm value = tc_integer(terms, 100 + i);
+        assert(tc_binder_substitute(binder, ready, value) == opened(terms, ready, &value, 1));
+    }
+    TcTerm source = tc_expression(terms, (TcTerm[]){g, x, y}, 3);
+    TcTerm abstraction = bind(terms, ready);
+    TcTerm left = word(terms, "left"), right = word(terms, "right");
+    TcTerm goal1 = tc_expression(terms, (TcTerm[]){g, left, x}, 3);
+    TcTerm goal2 = tc_expression(terms, (TcTerm[]){g, right, x}, 3);
+    TcTerm lam_left = bind(terms, tc_expression(terms, (TcTerm[]){fn, x, left}, 3));
+    TcTerm lam_right = bind(terms, tc_expression(terms, (TcTerm[]){fn, x, right}, 3));
+    assert(source && goal1 && goal2 && goal1 != goal2);
+    terms->node[source].binder_flags = marks;
+    terms->node[source].hash = 0;
+    assert(tc_binder_instantiate(binder, source, &left, 1) == goal1);
+    terms->node[source].binder_flags = marks;
+    terms->node[source].hash = 0;
+    assert(tc_binder_instantiate(binder, source, &right, 1) == goal2);
+    uint8_t partial = marks == TC_INFO_KNOWN ? TC_INFO_KNOWN : TC_INFO_EDIT_LAMBDA;
+    terms->node[abstraction].binder_flags = partial;
+    terms->node[abstraction].hash = 0;
+    assert(tc_binder_instantiate(binder, abstraction, &left, 1) == lam_left);
+    terms->node[abstraction].binder_flags = partial;
+    terms->node[abstraction].hash = 0;
+    assert(tc_binder_instantiate(binder, abstraction, &right, 1) == lam_right);
+    tc_binder_free(binder);
+    tc_terms_free(terms);
+}
+
+/* Run the same call through the compiled and interpreted clients.
+ * Only actual contractions consume the allowance. The caller retains any
+ * budget left after the last binder. */
+static void application_cuts(TcBinder *binder, TcTerms *terms, TcTerm function, const TcTerm *args,
+                             uint32_t count, TcTerm expected, unsigned steps) {
+    TcTerm input[6] = {function};
+    assert(count <= 5 && expected);
+    memcpy(input + 1, args, count * sizeof(*args));
+    TcTerm application = tc_binder_term(terms, TC_BINDER_APPLY, input, count + 1);
+    TcTerm build = tc_binder_term(terms, TC_BINDER_BUILD_APPLY, input, count + 1);
+    assert(tc_binder_apply(binder, function, args, count) == expected);
+    assert(tc_binder_make(binder, build, 0, 0) == expected);
+    for (unsigned budget = 0; budget <= steps + 1; ++budget) {
+        uint64_t remaining = budget;
+        TcTerm out = 0;
+        TcDecision status = tc_binder_compute(binder, application, &remaining, &out);
+        if (budget < steps) {
+            assert(status == TC_DECIDED_INTERRUPTED && !remaining);
+        } else {
+            assert(status == TC_DECIDED_ADMITTED && out == expected && remaining == budget - steps);
+        }
+    }
+}
+
+static void visible_prefix_controls(bool compact, bool inline_small, bool legacy) {
+    TcTerms *t = tc_terms_new_compact(compact);
+    assert(t && (!inline_small || tc_terms_enable_inline_small(t)));
+    t->integer_marks = legacy;
+    TcBinder *b = tc_binder_new(t);
+    assert(b);
+    TcTerm x = index_at(t, 0), y = index_at(t, 1), z = index_at(t, 2);
+    TcTerm a = word(t, "a"), c = word(t, "c"), d = word(t, "d"), f = word(t, "f");
+    TcTerm args[3] = {a, c, d};
+    TcTerm tuple = tc_expression(t, (TcTerm[]){f, a, c, d}, 4);
+    TcTerm payload = tc_expression(t, (TcTerm[]){f, z, y, y}, 4);
+    TcTerm function = bind(t, bind(t, payload));
+    TcTerm seen = bind(t, tc_expression(t, (TcTerm[]){f, y, a, a}, 4));
+    TcTerm expected = tc_expression(t, (TcTerm[]){f, x, a, a}, 4);
+    uint32_t used = UINT32_MAX;
+    assert(tc_binder_open_fields(b, function, tuple, 1, 0, &used) == function && used == 0);
+    assert(tc_binder_open_fields(b, function, tuple, 1, 1, &used) == seen && used == 1);
+    assert(tc_binder_open_fields(b, function, tuple, 1, 2, &used) == expected && used == 2);
+    assert(tc_binder_open_fields(b, function, tuple, 1, 3, &used) == expected && used == 2);
+    assert(tc_binder_open_fields(b, expected, tuple, 3, 1, &used) == expected && used == 0);
+    assert(!tc_binder_open_fields(b, function, tuple, 2, 3, &used) && used == 0);
+    assert(!tc_binder_open_fields(b, function, tuple, UINT32_MAX, 1, &used) && used == 0);
+    assert(!tc_binder_open_fields(b, function, tuple, 1, 2, NULL));
+    assert(tc_binder_open_arguments(b, function, NULL, 0, &used) == function && used == 0);
+    assert(tc_binder_open_arguments(b, function, args, 3, &used) == expected && used == 2);
+    assert(!tc_binder_open_arguments(b, function, NULL, 2, &used) && !used);
+    application_cuts(b, t, function, args, 1, seen, 1);
+    application_cuts(b, t, function, args, 2, expected, 2);
+    TcTerm pending = tc_binder_term(t, TC_BINDER_APPLY, (TcTerm[]){expected, d}, 2);
+    application_cuts(b, t, function, args, 3, pending, 2);
+
+    /* The first argument is duplicated and the second one is unused.
+     * An open argument crosses the remaining abstraction before it is read. */
+    TcTerm open = tc_expression(t, (TcTerm[]){f, x, c}, 3);
+    TcTerm lifted_body = bind(t, tc_expression(t, (TcTerm[]){f, y, y, y}, 4));
+    assert(tc_binder_open_fields(b, function, open, 1, 2, &used) == lifted_body && used == 1);
+    application_cuts(b, t, function, (TcTerm[]){x, c}, 2,
+                     tc_expression(t, (TcTerm[]){f, x, x, x}, 4), 2);
+
+    /* Opening both at once here would conceal an overflowing lift of
+     * the first argument through the second binder. */
+    TcTerm pick = bind(t, bind(t, y));
+    TcTerm far = index_at(t, UINT32_MAX);
+    TcTerm distant = tc_expression(t, (TcTerm[]){f, far, c}, 3);
+    assert(tc_binder_instantiate(b, y, (TcTerm[]){far, c}, 2) == far);
+    assert(!tc_binder_open_fields(b, pick, distant, 1, 2, &used) && !used);
+    assert(!tc_binder_apply(b, pick, (TcTerm[]){far, c}, 2));
+
+    TcTerm beyond = bind(t, bind(t, far));
+    application_cuts(b, t, beyond, args, 2, index_at(t, UINT32_MAX - 2), 2);
+
+    /* The last opening can reveal a new operator with its own contraction. */
+    TcTerm identity = bind(t, x);
+    TcTerm exposed = tc_expression(t, (TcTerm[]){f, identity, c, d}, 4);
+    assert(tc_binder_open_fields(b, pick, exposed, 1, 3, &used) == identity && used == 2);
+    application_cuts(b, t, pick, (TcTerm[]){identity, c, d}, 3, d, 3);
+    TcTerm redex = tc_binder_term(t, TC_BINDER_APPLY, (TcTerm[]){identity, d}, 2);
+    TcTerm active = tc_expression(t, (TcTerm[]){redex, c}, 2);
+    assert(tc_binder_open_fields(b, pick, active, 0, 2, &used) == bind(t, redex) && used == 1);
+    application_cuts(b, t, pick, (TcTerm[]){redex, c}, 2, d, 3);
+
+    TcTerm action = tc_binder_term(t, TC_BINDER_APPLY, (TcTerm[]){y, x}, 2);
+    TcTerm between = bind(t, bind(t, action));
+    TcTerm unfinished = bind(t, tc_binder_term(t, TC_BINDER_APPLY, (TcTerm[]){identity, x}, 2));
+    assert(tc_binder_open_fields(b, between, exposed, 1, 2, &used) == unfinished && used == 1);
+    application_cuts(b, t, between, (TcTerm[]){identity, c}, 2, c, 3);
+
+    /* Introducing the lambda marker captures the last field. Opening
+     * both at once here would incorrectly make a constant function. */
+    TcTerm mark = legacy ? tc_integer(t, TC_BINDER_LAMBDA) : tc_binding(t, TC_BINDER_LAMBDA);
+    TcTerm wanted = tc_binder_term(t, TC_BINDER_LAMBDA, &x, 1);
+    TcTerm wrong = tc_binder_term(t, TC_BINDER_LAMBDA, &c, 1);
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        TcTerm arg = mark, head = y;
+        if (mode) {
+            TcBinderTag tag = mode == 1 ? TC_BINDER_QUOTE : TC_BINDER_DROP;
+            head = tc_binding_form(t, tag, &y, 1);
+            arg = tc_binding_form(t, tc_inverse_tag(tag), &mark, 1);
+        }
+        TcTerm raw = tc_expression(t, (TcTerm[]){head, x}, 2);
+        TcTerm op = bind(t, bind(t, raw));
+        TcTerm marked = tc_expression(t, (TcTerm[]){f, arg, c}, 3);
+        assert(tc_binder_open_fields(b, op, marked, 1, 2, &used) == bind(t, wanted) && used == 1);
+        assert(tc_binder_instantiate(b, raw, (TcTerm[]){arg, c}, 2) == wrong && wrong != wanted);
+        application_cuts(b, t, op, (TcTerm[]){arg, c}, 2, wanted, 2);
+    }
+    TcTerm second = bind(t, bind(t, tc_expression(t, (TcTerm[]){y, x}, 2)));
+    TcTerm three = bind(t, second);
+    TcTerm delayed_mark = tc_expression(t, (TcTerm[]){a, mark, c}, 3);
+    assert(tc_binder_open_fields(b, three, delayed_mark, 0, 3, &used) == second && used == 1);
+    application_cuts(b, t, three, (TcTerm[]){a, mark, c}, 3, wanted, 3);
+    tc_binder_free(b);
+    tc_terms_free(t);
+}
+
+static void wide_prefix_control(void) {
+    enum { BINDERS = 257 };
+    TcTerms *t = tc_terms_new();
+    assert(t);
+    TcBinder *b = tc_binder_new(t);
+    assert(b);
+    TcTerm xs[BINDERS + 1], ys[BINDERS + 1];
+    TcSortEntry ports[BINDERS];
+    xs[0] = ys[0] = word(t, "payload");
+    for (unsigned i = 1; i <= BINDERS; ++i) {
+        xs[i] = index_at(t, BINDERS - i);
+        ys[i] = tc_private_name(t);
+        ports[i - 1] = (TcSortEntry){ys[i], xs[0]};
+    }
+    TcTerm function = tc_expression(t, xs, BINDERS + 1);
+    TcTerm expected = tc_expression(t, ys, BINDERS + 1);
+    for (unsigned i = 0; i < BINDERS; ++i) function = bind(t, function);
+    ys[0] = function;
+    TcTerm application = tc_binder_term(t, TC_BINDER_APPLY, ys, BINDERS + 1);
+    TcOpenScope scope = {ports, BINDERS};
+    TcTerm proof = tc_close_premise_scope(t, expected, scope);
+    assert(proof && tc_item(t, proof, 2) == function);
+    uint32_t used;
+    size_t before = tc_terms_live(t);
+    assert(tc_binder_open_fields(b, function, application, 2, BINDERS, &used) == expected);
+    assert(used == BINDERS);
+    assert(tc_binder_apply(b, function, ys + 1, BINDERS) == expected);
+    uint64_t left = BINDERS;
+    TcTerm out = 0;
+    assert(tc_binder_compute(b, application, &left, &out) == TC_DECIDED_ADMITTED);
+    assert(out == expected && !left && tc_terms_live(t) == before);
+    out = 0;
+    assert(tc_open_premise_proof(t, proof, scope, &out) == TC_DECIDED_ADMITTED);
+    assert(out == expected && tc_terms_live(t) == before);
+    TcTerm short_body = tc_item(t, function, 1);
+    TcTerm invalid[] = {tc_item(t, proof, 0), tc_item(t, proof, 1), short_body};
+    out = 0;
+    assert(tc_open_premise_proof(t, tc_expression(t, invalid, 3), scope, &out) == TC_DECIDED_DECLINED && !out);
+    left = BINDERS - 1;
+    assert(tc_binder_compute(b, application, &left, &out) == TC_DECIDED_INTERRUPTED && !left);
+    tc_binder_free(b);
+    tc_terms_free(t);
+}
+
+/* Opening a proof substitutes earlier fresh names into every later
+ * domain. A second reading uses distinct names and the same indices. */
+static void dependent_scope(void) {
+    TcTerms *t = tc_terms_new();
+    assert(t);
+    TcTerm x = tc_private_name(t), y = tc_private_name(t), z = tc_private_name(t);
+    TcTerm type = word(t, "Type"), family = word(t, "Family"), member = word(t, "Member");
+    TcTerm pair = word(t, "pair"), zero = index_at(t, 0);
+    TcSortEntry ports[] = {{x, type}, {y, tc_expression(t, (TcTerm[]){family, x}, 2)},
+                          {z, tc_expression(t, (TcTerm[]){member, x, y}, 3)}};
+    TcTerm child = tc_expression(t, (TcTerm[]){pair, z, zero}, 3);
+    TcTerm term = tc_expression(t, (TcTerm[]){pair, x, y, bind(t, child)}, 4);
+    TcTerm proof = tc_close_premise_scope(t, term, (TcOpenScope){ports, 3});
+    assert(proof);
+    TcTerm last = x;
+    for (unsigned round = 0; round < 2; ++round) {
+        TcSortEntry *fresh = NULL;
+        size_t count = 0;
+        assert(tc_fresh_proof_scope(t, proof, &fresh, &count) == TC_DECIDED_ADMITTED);
+        assert(fresh && count == 3);
+        TcTerm a = fresh[0].name, b = fresh[1].name, c = fresh[2].name;
+        assert(a != last && a != b && b != c && c != a);
+        assert(fresh[0].sort == type);
+        assert(fresh[1].sort == tc_expression(t, (TcTerm[]){family, a}, 2));
+        assert(fresh[2].sort == tc_expression(t, (TcTerm[]){member, a, b}, 3));
+        TcTerm out = 0;
+        TcOpenScope scope = {fresh, count};
+        assert(tc_open_premise_proof(t, proof, scope, &out) == TC_DECIDED_ADMITTED);
+        TcTerm inner = tc_expression(t, (TcTerm[]){pair, c, zero}, 3);
+        assert(out == tc_expression(t, (TcTerm[]){pair, a, b, bind(t, inner)}, 4));
+        /* The same outer type does not license a stale inner dependency. */
+        fresh[2].sort = tc_expression(t, (TcTerm[]){member, last, b}, 3);
+        out = 0;
+        assert(tc_open_premise_proof(t, proof, scope, &out) == TC_DECIDED_DECLINED && !out);
+        last = a;
+        free(fresh);
+    }
+    tc_terms_free(t);
+}
+
+static void proof_openings(void) {
+    const char source[] = "(native-binder lam) (result-sort \"T\" \"Sort\") (result-sort \"a\" \"T\") "
+                          "(successors \"T\" (\"a\"))";
+    TcTerms *terms = tc_terms_new();
+    TcDeclarations declarations;
+    TcSyntaxError error = {0};
+    TcProgram *program = tc_read_program(terms, source, strlen(source), &declarations, &error);
+    assert(program);
+    ProgramView view = tc_program_view(program);
+    TcInterpretation how = {.budget = 100000};
+    TcGoal goal = declarations.goal;
+    goal.path = goal.step = true;
+    goal.target = goal.source;
+    goal.target_sort = goal.sort;
+    TcTerm witness = tc_expression(terms, (TcTerm[]){word(terms, "witness")}, 1);
+    TcTerm other = tc_expression(terms, (TcTerm[]){word(terms, "other")}, 1);
+    TcTerm picked = bind(terms, bind(terms, index_at(terms, 1)));
+    TcTerm fields[] = {picked, witness, other};
+    TcTerm via = tc_binder_term(terms, TC_BINDER_APPLY, fields, 3);
+    TcTerm direct = tc_close_proof_claim(terms, goal, (TcOpenScope){0}, witness);
+    TcTerm opened_claim = tc_close_proof_claim(terms, goal, (TcOpenScope){0}, via);
+    uint64_t remaining = how.budget;
+    assert(tc_check_proof_claim(terms, &view, &how, direct, &remaining, NULL, false) == TC_DECIDED_ADMITTED);
+    uint64_t cost = how.budget - remaining + 2;
+    for (uint64_t budget = 0; budget <= cost + 1; ++budget) {
+        remaining = budget;
+        TcTerm returned = 0;
+        TcDecision status = tc_check_proof_claim(terms, &view, &how, opened_claim, &remaining, &returned, false);
+        if (budget < cost) {
+            assert(status == TC_DECIDED_INTERRUPTED && remaining == 0);
+        } else {
+            assert(status == TC_DECIDED_ADMITTED && remaining == budget - cost && returned == direct);
+        }
+    }
+    for (unsigned j = 0; j < 2; ++j) {
+        fields[0] = j ? bind(terms, index_at(terms, 0)) : bind(terms, bind(terms, index_at(terms, 0)));
+        via = tc_binder_term(terms, TC_BINDER_APPLY, fields, 3);
+        TcTerm rejected = tc_close_proof_claim(terms, goal, (TcOpenScope){0}, via);
+        /* Even a non-function with a pending tail pays for the whole
+         * application at entry. Neither refusal publishes a reading. */
+        for (uint64_t budget = 0; budget <= cost + 1; ++budget) {
+            remaining = budget;
+            TcTerm returned = 0;
+            TcDecision status = tc_check_proof_claim(terms, &view, &how, rejected, &remaining, &returned, false);
+            assert(status == (budget < cost ? TC_DECIDED_INTERRUPTED : TC_DECIDED_DECLINED));
+            assert(!returned && remaining == (budget < cost ? 0 : budget - cost));
+        }
+    }
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
+/* Two rows agree on the first argument and differ on one read slot.
+ * Dropping just bit 0 from (head #2 #0) leaves the same memo key and
+ * the second lookup would return the first image again. */
+static void triple_marks(bool compact, bool inline_small) {
+    TcTerms *t = tc_terms_new_compact(compact);
+    assert(t && (!inline_small || tc_terms_enable_inline_small(t)));
+    TcBinder *b = tc_binder_new(t);
+    assert(b);
+    TcTerm heads[] = {word(t, "head"), tc_string(t, "head", 4)};
+    TcTerm a = word(t, "a"), c = word(t, "c"), d = word(t, "d");
+    TcTerm key = word(t, "track");
+    tc_terms_track_param_head(t, key, &a, 1);
+    TcTerm x = index_at(t, 0), y = index_at(t, 1), z = index_at(t, 2);
+    size_t pinned = tc_terms_extent(t);
+    TcTerm previous = 0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (unsigned h = 0; h < 2; ++h) {
+            TcTerm head = heads[h];
+            TcTerm open = tc_expression(t, (TcTerm[]){head, z, pass ? y : x}, 3);
+            TcTerm left = tc_expression(t, (TcTerm[]){head, a, c}, 3);
+            TcTerm right = tc_expression(t, (TcTerm[]){head, a, d}, 3);
+            TcTerm row[] = {a, c, c};
+            assert(open && left && right && left != right);
+            TcTerm first = tc_binder_instantiate(b, open, row, 3);
+            row[2 - pass] = d;
+            TcTerm second = tc_binder_instantiate(b, open, row, 3);
+            assert(first == left);
+            assert(second != first);
+            assert(second == right);
+            const TcNode *n = t->node + open;
+            assert(n->loose == 3 && n->hash == (4u | (1u << pass)));
+            assert(tc_node_head_sym(n) == (h ? 0 : head));
+            assert(tc_ground(t, open) && tc_has_binding(t, open));
+            if (!h) {
+                if (pass) assert(previous == open);
+                previous = open;
+            }
+        }
+        if (!pass) assert(tc_terms_collect(t, pinned, NULL, 0));
+    }
+    TcTerm head = heads[0], number = tc_integer(t, 0);
+    TcTerm name = tc_binder_term(t, TC_BINDER_NAME, &number, 1);
+    TcTerm build = tc_binder_term(t, TC_BINDER_BUILD_FRESH, &number, 1);
+    TcTerm call = tc_binder_term(t, TC_BINDER_APPLY, (TcTerm[]){x, name}, 2);
+    TcTerm item = tc_expression(t, (TcTerm[]){head, build, z}, 3);
+    TcTerm both = tc_expression(t, (TcTerm[]){head, call, item}, 3);
+    assert(t->node[both].binder_flags == (TC_INFO_KNOWN | TC_INFO_EDIT_RIGID | TC_INFO_HAS_LOCAL_NAME |
+                                          TC_INFO_HAS_APPLICATION | TC_INFO_HAS_BUILDER));
+    assert(t->node[both].loose == 3 && t->node[both].hash == 5 && tc_has_binding(t, both));
+    TcTerm unknown = tc_unknown(t, 1);
+    TcTerm mixed = tc_expression(t, (TcTerm[]){head, both, unknown}, 3);
+    assert(mixed && !tc_ground(t, mixed));
+    TcTerm tracked = tc_expression(t, (TcTerm[]){key, a, d}, 3);
+    TcTerm other = tc_expression(t, (TcTerm[]){key, c, d}, 3);
+    assert(tc_param_mask(t, tracked) == 2 && tc_param_mask(t, other) == TC_NODE_PARAM_OTHER);
+    TcTerm nested = tc_expression(t, (TcTerm[]){heads[1], tracked, other}, 3);
+    assert(tc_param_mask(t, nested) == (2 | TC_NODE_PARAM_OTHER));
+    /* Slot 31 is the last bit of the narrow mask. Binding index zero
+     * must carry 32 to 31, even though 0 and 32 share a support bit. */
+    TcTerm edge = index_at(t, 31), next = index_at(t, 32);
+    TcTerm pair = tc_expression(t, (TcTerm[]){head, edge, x}, 3);
+    assert(t->node[pair].loose == 32 && t->node[pair].hash == (UINT32_C(1) << 31 | 1u));
+    TcTerm wide_row[32];
+    for (unsigned j = 0; j < 32; ++j) wide_row[j] = a;
+    wide_row[31] = c;
+    assert(tc_binder_instantiate(b, pair, wide_row, 32) == tc_expression(t, (TcTerm[]){head, a, c}, 3));
+    wide_row[0] = d;
+    assert(tc_binder_instantiate(b, pair, wide_row, 32) == tc_expression(t, (TcTerm[]){head, d, c}, 3));
+    TcTerm under = bind(t, tc_expression(t, (TcTerm[]){head, next, x}, 3));
+    assert(t->node[under].loose == 32 && t->node[under].hash == UINT32_C(1) << 31);
+    assert(tc_binder_instantiate(b, under, wide_row, 32) == bind(t, tc_expression(t, (TcTerm[]){head, d, x}, 3)));
+
+    TcTerm high = index_at(t, UINT32_MAX);
+    TcTerm wide = tc_expression(t, (TcTerm[]){head, high, y}, 3);
+    assert((t->node[wide].binder_flags & TC_INFO_RANGE_HIGH) && !t->node[wide].loose);
+    assert(t->node[wide].hash == (UINT32_C(1) << 31 | 2u));
+    size_t live = tc_terms_live(t);
+    assert(!tc_expression(t, (TcTerm[]){head, y, 0}, 3) && tc_terms_live(t) == live);
+    tc_binder_free(b);
+    tc_terms_free(t);
+}
+
+/* An open child with only a bound can still carry an unrelated hash.
+ * Rebuilding a parent must not certify those bytes as its support. */
+static void partial_child(bool compact, bool inline_small, bool overlay) {
+    TcTerms *base = tc_terms_new_compact(compact);
+    assert(base && (!inline_small || tc_terms_enable_inline_small(base)));
+    TcTerm f = word(base, "f"), g = word(base, "g");
+    TcTerm a = word(base, "left"), c = word(base, "right");
+    TcTerm x = index_at(base, 0), y = index_at(base, 1);
+    TcTerm source = tc_expression(base, (TcTerm[]){f, y, x}, 3);
+    base->node[source].binder_flags = TC_INFO_KNOWN;
+    base->node[source].hash = 0;
+    TcTerms *t = overlay ? tc_terms_new_overlay(base) : base;
+    assert(t);
+    TcBinder *b = tc_binder_new(t);
+    assert(b);
+    TcTerm row[] = {a, a};
+    TcTerm fields[] = {g, source, a, c, a};
+    for (uint32_t count = 2; count <= 5; ++count) {
+        TcTerm parent = tc_expression(t, fields, count);
+        row[1] = a;
+        TcTerm left = tc_binder_instantiate(b, parent, row, 2);
+        assert(left == opened(t, parent, row, 2));
+        row[1] = c;
+        TcTerm right = tc_binder_instantiate(b, parent, row, 2);
+        assert(right != left);
+        assert(right == opened(t, parent, row, 2));
+    }
+    TcTerm abstraction = bind(t, source);
+    TcTerm left = tc_binder_instantiate(b, abstraction, &a, 1);
+    TcTerm right = tc_binder_instantiate(b, abstraction, &c, 1);
+    assert(left == opened(t, abstraction, &a, 1));
+    assert(right != left && right == opened(t, abstraction, &c, 1));
+    tc_binder_free(b);
+    if (overlay) tc_terms_free(t);
+    tc_terms_free(base);
+}
+
+/* Every selected field of the visible telescope must agree with unary
+ * opening. An unrepresentable lift fails before the held body is read. */
+static void telescope_prefix(bool legacy, unsigned mode) {
+    TcTerms *t = tc_terms_new();
+    assert(t);
+    t->integer_marks = legacy;
+    TcBinder *b = tc_binder_new(t);
+    assert(b);
+    TcTerm op = word(t, "Pack"), type = word(t, "T"), pi = word(t, "Pi");
+    TcTerm first = index_at(t, 7), last = index_at(t, 0), payload = first;
+    TcTerm fields[9] = {op};
+    for (unsigned j = 1; j <= 8; ++j) fields[j] = tc_integer(t, j);
+    if (!mode) {
+        fields[1] = index_at(t, UINT32_MAX);
+    } else if (mode == 3) {
+        fields[1] = index_at(t, UINT32_MAX - 7);
+    } else {
+        TcTerm marker = legacy ? tc_integer(t, TC_BINDER_LAMBDA) : tc_binding(t, TC_BINDER_LAMBDA);
+        TcBinderTag inverse = mode == 1 ? TC_BINDER_QUOTE : TC_BINDER_DROP;
+        TcTerm head = tc_binding_form(t, inverse, &first, 1);
+        fields[1] = tc_binding_form(t, tc_inverse_tag(inverse), &marker, 1);
+        if (mode == 4) {
+            head = first;
+            fields[1] = marker;
+        }
+        payload = tc_expression(t, (TcTerm[]){head, last}, 2);
+    }
+    TcTerm telescope = tc_expression(t, (TcTerm[]){word(t, "result"), payload}, 2);
+    for (unsigned j = 0; j < 8; ++j)
+        telescope = tc_expression(t, (TcTerm[]){pi, type, bind(t, telescope)}, 3);
+    TcConstructor constructor = {.head = op, .fields = 8, .type = telescope, .dependent = true};
+    TcTerm row = tc_expression(t, fields, 9);
+    TcTerm current = telescope;
+    for (unsigned j = 1; j <= 8 && current; ++j) {
+        TcTerm domain, abstraction;
+        assert(tc_telescope_field(t, current, &domain, &abstraction));
+        current = tc_binder_substitute(b, tc_item(t, abstraction, 1), fields[j]);
+    }
+    TcTerm expected = current ? tc_telescope_result(t, current) : 0;
+    TcTerm actual = 0;
+    uint64_t remaining = 17;
+    TcDecision status = tc_constructor_type_at(t, &constructor, row, 8, &actual, &remaining);
+    assert(remaining == 17);
+    if (!mode) {
+        assert(!expected && !actual && status == TC_DECIDED_NO_MEMORY);
+    } else {
+        TcTerm witness = mode == 3 ? fields[1] : tc_binder_term(t, TC_BINDER_LAMBDA, &last, 1);
+        assert(expected == witness && status == TC_DECIDED_ADMITTED && actual == expected);
+        if (mode != 3) {
+            TcTerm wrong = tc_binder_term(t, TC_BINDER_LAMBDA, fields + 8, 1);
+            assert(wrong != expected && tc_binder_instantiate(b, payload, fields + 1, 8) == wrong);
+        }
+    }
+    tc_binder_free(b);
+    tc_terms_free(t);
+}
+
+typedef struct {
+    TcTerms *terms;
+    uint32_t position;
+    TcTerm answer;
+} RequestedArgument;
+
+static TcTerm requested_argument(const void *view, uint32_t position) {
+    const RequestedArgument *r = view;
+    assert(position == r->position);
+    /* A demanded argument can move both backing tables. */
+    TcTerm digit = tc_integer(r->terms, INT64_C(6000000000) + position);
+    assert(tc_binding_form(r->terms, TC_BINDER_NAME, &digit, 1));
+    return r->answer;
+}
+
+/* Direct fields are counted backwards from the end of the selected
+ * slice. The first two positions are farther away than a 16-bit slot.
+ * Collecting the first image must forget the earlier selection. */
+static void wide_field_projection(bool compact, bool inline_small, bool overlay) {
+    enum { COUNT = 65538, FIRST = 2 };
+    TcTerms *base = tc_terms_new_compact(compact);
+    assert(base && (!inline_small || tc_terms_enable_inline_small(base)));
+    TcTerm f = word(base, "record"), a = word(base, "a"), c = word(base, "c");
+    TcTerm z = index_at(base, 0), x = index_at(base, COUNT - 1), y = index_at(base, COUNT - 2);
+    TcTerm *items = malloc((COUNT + FIRST + 1) * sizeof *items);
+    assert(items);
+    for (unsigned j = 0; j < COUNT + FIRST + 1; ++j) items[j] = a;
+    TcTerm *args = items + FIRST;
+    items[0] = f;
+    args[0] = z;
+    args[1] = f;
+    args[COUNT - 1] = c;
+    args[COUNT - 33] = f;
+    args[COUNT - 65] = z;
+    TcTerm tuple = tc_expression(base, items, COUNT + FIRST + 1);
+    assert(tuple);
+    size_t kept = tc_terms_extent(base);
+    TcTerms *t = overlay ? tc_terms_new_overlay(base) : base;
+    assert(t);
+    TcBinder *b = tc_binder_new(t);
+    assert(b);
+    TcTerm previous = 0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        TcTerm slot = pass ? y : x;
+        /* Keep the same maximum index on reuse. A stale choice cannot
+         * be rejected just by checking the available row length. */
+        TcTerm body = tc_expression(t, (TcTerm[]){f, x, pass ? y : z}, 3);
+        assert(body && (!pass || body == previous));
+        previous = body;
+        TcTerm wrong = tc_expression(t, (TcTerm[]){f, z, pass ? c : f}, 3);
+        TcTerm got = tc_binder_readback_fields(b, body, tuple, FIRST, COUNT, wrong);
+        assert(got && got != wrong && got == opened(t, body, args, COUNT));
+        assert(tc_binder_readback_fields(b, body, tuple, FIRST, COUNT, got) == got);
+        assert(tc_binder_readback_fields(b, slot, tuple, FIRST, COUNT, wrong) == args[pass]);
+        assert(tc_binder_readback_fields(b, body, tuple, FIRST + 1, COUNT, got) ==
+               opened(t, body, args + 1, COUNT));
+        if (!pass) {
+            if (overlay) tc_terms_overlay_reset(t);
+            else assert(tc_terms_collect(t, kept, NULL, 0));
+        }
+    }
+    TcTerm high = index_at(t, UINT32_MAX), after = index_at(t, COUNT);
+    TcTerm pattern[] = {
+        tc_expression(t, (TcTerm[]){f, x}, 2),
+        tc_expression(t, (TcTerm[]){f, x, index_at(t, 64), index_at(t, 32), z}, 5),
+        tc_expression(t, (TcTerm[]){x, y, x}, 3),
+        tc_expression(t, (TcTerm[]){f, x, high}, 3),
+        bind(t, tc_expression(t, (TcTerm[]){f, after, z}, 3))
+    };
+    for (size_t j = 0; j < sizeof pattern / sizeof *pattern; ++j) {
+        TcTerm got = tc_binder_readback_fields(b, pattern[j], tuple, FIRST, COUNT, f);
+        assert(got && got == opened(t, pattern[j], args, COUNT));
+    }
+    for (unsigned j = 0; j < 2; ++j) {
+        TcBinderTag mark = j ? TC_BINDER_DROP : TC_BINDER_QUOTE;
+        args[0] = tc_binding_form(t, tc_inverse_tag(mark), &c, 1);
+        TcTerm marked = tc_expression(t, items, COUNT + FIRST + 1);
+        TcTerm code = tc_binding_form(t, mark, &x, 1);
+        assert(tc_binder_readback_fields(b, code, marked, FIRST, COUNT, args[0]) == c);
+    }
+    assert(!tc_binder_readback_fields(b, x, tuple, FIRST + 2, COUNT, c));
+    assert(!tc_binder_readback_fields(b, x, tuple, UINT32_MAX, COUNT, c));
+    assert(tc_binder_readback_fields(b, x, tuple, FIRST, 0, c) == x);
+    /* Full instantiation requires a valid row. Projection can use
+     * only requested positions. The same view address can supply
+     * another row on the next call. */
+    args[3] = 0;
+    assert(!tc_binder_instantiate(b, x, args, COUNT));
+    RequestedArgument probe = {t, 0, args[0]};
+    assert(tc_binder_readback_projection(b, x, COUNT, requested_argument, &probe) == args[0]);
+    TcTerm inside = bind(t, index_at(t, COUNT - 3));
+    probe = (RequestedArgument){t, 3, 0};
+    assert(!tc_binder_readback_projection(b, inside, COUNT, requested_argument, &probe));
+    probe.answer = UINT32_MAX;
+    assert(!tc_binder_readback_projection(b, inside, COUNT, requested_argument, &probe));
+    probe.answer = z;
+    assert(tc_binder_readback_projection(b, inside, COUNT, requested_argument, &probe) == bind(t, index_at(t, 1)));
+    probe.answer = f;
+    assert(tc_binder_readback_projection(b, inside, COUNT, requested_argument, &probe) == bind(t, f));
+    free(items);
+    tc_binder_free(b);
+    if (overlay) tc_terms_free(t);
+    tc_terms_free(base);
+}
+
+/* Clone into another numbering, then reuse the tuple's number. The
+ * outermost argument of the delayed row has identical syntax on both
+ * passes, but closes over a different slot. Reading under a lambda
+ * lifts it once and lowers an index past the supplied fields. */
+static void transferred_field_scope(bool compact) {
+    enum { COUNT = 63 };
+    TcTerms *source = tc_terms_new(), *t = tc_terms_new_compact(compact);
+    assert(source && t);
+    TcTerm label = word(source, "pair"), x = index_at(source, 0), y = index_at(source, 1);
+    TcTerm inside = tc_expression(source, (TcTerm[]){label, index_at(source, COUNT), x,
+                                                    index_at(source, COUNT + 1)}, 4);
+    TcTerm outer = bind(source, tc_expression(source, (TcTerm[]){label, inside, inside}, 3));
+    TcTerm row[COUNT + 2] = {label, x};
+    for (unsigned j = 2; j < COUNT + 2; ++j) row[j] = label;
+    TcTerm original = tc_expression(source, row, COUNT + 2);
+    for (uint32_t j = 0; j < 32; ++j) assert(tc_integer(t, 100 + j));
+    TcTransfer *copy = tc_transfer_open(source, t);
+    assert(copy);
+    TcTerm body = tc_transfer_term(copy, outer);
+    x = tc_transfer_term(copy, x);
+    y = tc_transfer_term(copy, y);
+    label = tc_transfer_term(copy, label);
+    size_t kept = tc_terms_extent(t);
+    TcTerm tuple = tc_transfer_term(copy, original);
+    assert(tuple && tuple != original && body && body != outer && x && y && label);
+    tc_transfer_close(copy);
+    tc_terms_free(source);
+
+    TcBinder *b = tc_binder_new(t);
+    assert(b);
+    for (unsigned j = 0; j < COUNT + 2; ++j) row[j] = label;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        row[1] = pass ? y : x;
+        if (pass) assert(tc_terms_collect(t, kept, NULL, 0));
+        assert(tc_expression(t, row, COUNT + 2) == tuple);
+        TcTerm got = tc_binder_readback_fields(b, body, tuple, 1, COUNT, body);
+        TcTerm under = tc_expression(t, (TcTerm[]){label, index_at(t, pass + 1), x, y}, 4);
+        assert(got && got == bind(t, tc_expression(t, (TcTerm[]){label, under, under}, 3)));
+        assert(got == opened(t, body, row + 1, COUNT));
+        assert(got == tc_binder_instantiate(b, body, row + 1, COUNT));
+        TcDelayedBinding env[COUNT + 1] = {{{row[1], 0}, 0}, {{x, 1}, 0}};
+        for (unsigned j = 2; j <= COUNT; ++j) env[j] = (TcDelayedBinding){{row[j], 0}, j};
+        TcDelayedTerm request = {body, COUNT + 1};
+        TcTerm result = 0;
+        assert(tc_binder_delayed(b, env, COUNT + 1, &request, &result, 1) && result == got);
+    }
+    tc_binder_free(b);
+    tc_terms_free(t);
+}
+
+/* Shadowed and anonymous abstractions contribute equal distances.
+ * Labels are attached to the original occurrences, including the two
+ * alpha-equivalent terms after the first scope has closed. */
+static void mixed_binder_reading(void) {
+    char text[2048] =
+        "(native-binder lam) "
+        "(x. (box x (lam (box x (α. (box x α (lam (x. (box x α ^4))) x)) x)) x)) "
+        "(box x α) (x. (lam x)) (α. (lam α)) (out. ";
+    for (unsigned j = 0; j < 33; ++j) strcat(text, "(x. (lam ");
+    strcat(text, "(box x out ^0 ^63 ^64 ^65)");
+    for (unsigned j = 0; j < 33; ++j) strcat(text, "))");
+    strcat(text, ") (box out x) (q. (box x out q (lam (x. (box x q))) q))");
+    TcTerms *t = tc_terms_new();
+    TcDeclarations declarations;
+    TcSyntaxError error = {0};
+    TcProgram *program = tc_read_program(t, text, strlen(text), &declarations, &error);
+    assert(program);
+    size_t count = 0;
+    const TcTerm *atom = tc_program_atoms(program, &count);
+    assert(count == 7);
+    TcTerm f = word(t, "box"), z = index_at(t, 0), x = index_at(t, 1), y = index_at(t, 2);
+    TcTerm inner = tc_expression(t, (TcTerm[]){f, z, y, index_at(t, 4)}, 4);
+    TcTerm alpha = tc_expression(t, (TcTerm[]){f, y, z, bind(t, bind(t, inner)), y}, 5);
+    TcTerm anon = tc_expression(t, (TcTerm[]){f, x, bind(t, alpha), x}, 4);
+    assert(atom[0] == bind(t, tc_expression(t, (TcTerm[]){f, z, bind(t, anon), z}, 4)));
+    assert(atom[1] == tc_expression(t, (TcTerm[]){f, word(t, "x"), word(t, "α")}, 3));
+    assert(atom[2] == bind(t, bind(t, x)) && atom[3] == atom[2]);
+    TcSpelling list = tc_program_spellings(program);
+    TcSpelling first = tc_spell_get(t, list, atom[2], 1, 0), second = tc_spell_get(t, list, atom[2], 0, 0);
+    assert(first && second && first != second && tc_spell_child(t, first, 1) && tc_spell_child(t, second, 1));
+    char *printed = NULL;
+    size_t bytes = 0;
+    FILE *stream = open_memstream(&printed, &bytes);
+    assert(stream);
+    tc_print_spelling(t, atom[2], first, stream);
+    tc_print_spelling(t, atom[3], second, stream);
+    assert(!fclose(stream) && !strcmp(printed, "(x. (lam x))(α. (lam α))"));
+    free(printed);
+    TcTerm deep = tc_expression(t, (TcTerm[]){f, x, index_at(t, 66), z, index_at(t, 63),
+                                              index_at(t, 64), index_at(t, 65)}, 7);
+    for (unsigned j = 0; j < 67; ++j) deep = bind(t, deep);
+    assert(atom[4] == deep);
+    assert(atom[5] == tc_expression(t, (TcTerm[]){f, word(t, "out"), word(t, "x")}, 3));
+    inner = tc_expression(t, (TcTerm[]){f, z, y}, 3);
+    TcTerm after = tc_expression(t, (TcTerm[]){f, word(t, "x"), word(t, "out"), z, bind(t, bind(t, inner)), z}, 6);
+    assert(atom[6] == bind(t, after));
+    tc_program_free(program);
+
+    const char beyond[] = "(native-binder lam) (x. (lam (x. (box ^3 x))))";
+    assert(!tc_read_program(t, beyond, strlen(beyond), &declarations, &error));
+    assert(strstr(error.message, "bound variable is outside its binder"));
+    tc_terms_free(t);
+}
+
+/* At every work cut the written prefix still consumes one unit per
+ * port, in order. A hole suspends only checks whose computed sort is
+ * open. The same inferred name cannot take two distinct port sorts. */
+static void judgment_prefix(TcTerms *base, const ProgramView *program, TcTerm type,
+                            const TcTerm values[8], TcTerm family) {
+    TcTerm number = tc_integer(base, 701), name = tc_binding_form(base, TC_BINDER_NAME, &number, 1);
+    for (unsigned variant = 0; variant < 6; ++variant) {
+        TcTerm args[8];
+        memcpy(args, values, sizeof args);
+        switch (variant) {
+        case 1: args[7] = args[6]; break;
+        case 2: args[0] = 0; args[4] = args[5]; break;
+        case 3: args[0] = 0; args[7] = args[6]; break;
+        case 4: args[7] = name; break;
+        case 5: args[4] = args[7] = name; break;
+        default: break;
+        }
+        uint64_t cost = args[0] ? 16 : 14;
+        for (uint64_t cut = 0; cut <= 17; ++cut) {
+            TcTerms *terms = tc_terms_new_overlay(base);
+            assert(terms);
+            TcInferredScope found = {0};
+            uint64_t room = cut;
+            TcDecision status = tc_telescope_formed(terms, program, type, args, 8, &found, &room);
+            assert(status == (cut < cost ? TC_DECIDED_INTERRUPTED :
+                              variant % 2 ? TC_DECIDED_DECLINED : TC_DECIDED_ADMITTED));
+            assert(room == (cut < cost ? 0 : cut - cost));
+            bool recorded = (variant == 4 && cut >= 16) || (variant == 5 && cut >= 10);
+            assert(found.count == (size_t)recorded);
+            if (recorded) {
+                TcTerm sort = tc_expression(terms, (TcTerm[]){family, values[variant == 4 ? 3 : 0]}, 2);
+                assert(sort && tc_name_sort(terms, &found, name) == sort);
+            }
+            free(found.entry);
+            tc_terms_free(terms);
+        }
+    }
+}
+
+static TcTerm constant_domains(TcTerms *terms, uint32_t count, TcTerm body) {
+    TcTerm pi = word(terms, "Pi"), t = word(terms, "T");
+    while (count--) body = tc_expression(terms, (TcTerm[]){pi, t, bind(terms, body)}, 3);
+    return body;
+}
+
+static void pending_telescope(void) {
+    TcTerms *t = tc_terms_new();
+    assert(t);
+    TcTerm f = word(t, "F"), a = word(t, "A"), b = word(t, "B"), pi = word(t, "Pi");
+    TcTerm args[65], next = 0, z = index_at(t, 0), x = index_at(t, 64);
+    for (unsigned j = 0; j < 65; ++j) args[j] = a;
+    args[64] = b;
+    TcTerm end = bind(t, tc_expression(t, (TcTerm[]){word(t, "result"), f}, 2));
+    TcTerm pair = tc_expression(t, (TcTerm[]){f, x, z}, 3);
+    TcTerm type = constant_domains(t, 65, tc_expression(t, (TcTerm[]){pi, pair, end}, 3));
+    uint64_t room = 65;
+    args[32] = 0;
+    assert(tc_telescope_domain(t, type, args, 65, &next, &room) == TC_DECIDED_ADMITTED && !room);
+    assert(next == tc_expression(t, (TcTerm[]){f, a, b}, 3));
+    args[0] = 0;
+    room = 65;
+    assert(tc_telescope_domain(t, type, args, 65, &next, &room) == TC_DECIDED_ADMITTED && !next && !room);
+    TcTerm erase = tc_binder_term(t, TC_BINDER_APPLY, (TcTerm[]){bind(t, f), x}, 2);
+    type = constant_domains(t, 65, tc_expression(t, (TcTerm[]){pi, erase, end}, 3));
+    room = 66;
+    assert(tc_telescope_domain(t, type, args, 65, &next, &room) == TC_DECIDED_ADMITTED && next == f && !room);
+
+    /* The seventh field turns a dynamic head into a binder. Its child
+     * is no longer an occurrence of the eighth argument. */
+    args[0] = a;
+    args[6] = tc_binding(t, TC_BINDER_LAMBDA);
+    TcTerm dynamic = tc_expression(t, (TcTerm[]){index_at(t, 1), z}, 2);
+    type = constant_domains(t, 8, tc_expression(t, (TcTerm[]){pi, dynamic, end}, 3));
+    room = 8;
+    assert(tc_telescope_domain(t, type, args, 8, &next, &room) == TC_DECIDED_ADMITTED && !room);
+    assert(next == bind(t, z) && next != bind(t, args[7]));
+
+    /* The ninth product itself is supplied by the eighth argument. */
+    args[6] = a;
+    args[7] = constant_domains(t, 1, tc_expression(t, (TcTerm[]){pi, z, end}, 3));
+    args[8] = b;
+    type = constant_domains(t, 8, z);
+    room = 9;
+    assert(tc_telescope_domain(t, type, args, 9, &next, &room) == TC_DECIDED_ADMITTED && !room && next == b);
+    tc_terms_free(t);
+}
+
+/* The last four ports read the first four through computed sorts.
+ * Swapping just one occurrence must change the declared template,
+ * even at the last port or in the result after all eight openings. */
+static void template_fields(bool compact) {
+    const char names[] = "abcdpqrs";
+    for (unsigned change = 0; change <= 9; ++change) {
+        size_t bytes = 0;
+        char *text = NULL;
+        FILE *source = open_memstream(&text, &bytes);
+        assert(source);
+        fputs("(native-binder lam) (step one)\n", source);
+        for (unsigned i = 0; i < 4; ++i) {
+            fprintf(source, "(result-sort \"%c\" \"T\")\n", names[i]);
+            fprintf(source, "(result-sort \"%c\" (\"F\" (\"%c\")))\n", names[i+4], names[i]);
+        }
+        fputs("(result-sort \"seed\" (\"R\" (\"a\") (\"b\") (\"c\") (\"d\")))\n"
+              "(telescope \"row\" ", source);
+        for (unsigned i = 0; i < 4; ++i) fprintf(source, "(Pi \"T\" (x%u. ", i);
+        for (unsigned i = 0; i < 4; ++i)
+            fprintf(source, "(Pi (@apply (k. (\"F\" k)) x%u) (lam ", i);
+        fprintf(source, "(result (@apply (k. (\"R\" k x1 x2 x3)) x%u))", change == 9 ? 1u : 0u);
+        for (unsigned i = 0; i < 8; ++i) fputs("))", source);
+        fputs(")\n(rewrite \"Grow\" (at (\"R\" (\"a\") (\"b\") (\"c\") (\"d\")) (\"seed\") ~> (\"row\"", source);
+        for (unsigned i = 0; i < 8; ++i)
+            fprintf(source, " (\"%c\")", names[i ^ (i + 1 == change)]);
+        fputs(")))\n", source);
+        assert(!fclose(source));
+
+        TcTerms *terms = tc_terms_new_compact(compact);
+        assert(terms);
+        TcDeclarations declarations;
+        TcSyntaxError error = {0};
+        TcProgram *program = tc_read_program(terms, text, bytes, &declarations, &error);
+        free(text);
+        if (change) {
+            assert(!program && strstr(error.message, "incompatible sorts in the contextual template for Grow"));
+        } else {
+            assert(program);
+            ProgramView view = tc_program_view(program);
+            assert(view.rules == 1 && view.rule[0].contextual);
+            TcTerm row = view.term[view.rule[0].terms + 1];
+            const TcConstructor *op = tc_constructor(&view, tc_string(terms, "row", 3));
+            assert(op && op->fields == 8 && tc_length(terms, row) == 9);
+            TcTerm values[8];
+            for (unsigned i = 0; i < 8; ++i) {
+                TcTerm label = tc_string(terms, names + i, 1);
+                values[i] = tc_expression(terms, &label, 1);
+                assert(values[i] && tc_item(terms, row, i+1) == values[i]);
+            }
+            TcTerm t = tc_string(terms, "T", 1), f = tc_string(terms, "F", 1), r = tc_string(terms, "R", 1);
+            TcTerm result = tc_expression(terms, (TcTerm[]){r, values[0], values[1], values[2], values[3]}, 5);
+            judgment_prefix(terms, &view, op->type, values, f);
+            for (unsigned i = 0; i <= 8; ++i) {
+                uint64_t remaining = 32;
+                TcTerm actual = 0;
+                TcTerm expected = i < 4 ? t : i == 8 ? result :
+                    tc_expression(terms, (TcTerm[]){f, values[i-4]}, 2);
+                assert(tc_constructor_type_at(terms, op, row, i, &actual, &remaining) == TC_DECIDED_ADMITTED);
+                assert(actual == expected);
+            }
+            tc_program_free(program);
+        }
+        tc_terms_free(terms);
+    }
+}
+
+/* In a compiled rule image the same unary integer head binds the
+ * variable. In a source table the integer is an ordinary field. */
+static void captured_marks(bool compact, bool inline_small, bool compiled) {
+    TcTerms *t = tc_terms_new_compact(compact);
+    assert(t && (!inline_small || tc_terms_enable_inline_small(t)));
+    t->integer_marks = compiled;
+    TcBinder *b = tc_binder_new(t);
+    assert(b);
+    TcTerm tag = tc_integer(t, TC_BINDER_LAMBDA), digit = tc_integer(t, 7);
+    TcTerm names[] = {word(t, "x"), tc_binder_term(t, TC_BINDER_NAME, &digit, 1)};
+    TcTerm f = word(t, "pair");
+    size_t kept = tc_terms_extent(t);
+    TcTerm old = 0;
+    for (unsigned j = 0; j < 2; ++j) {
+        TcTerm x = names[j];
+        TcTerm subject = tc_expression(t, (TcTerm[]){tag, x}, 2);
+        assert(subject && (!j || subject == old));
+        old = subject;
+        TcTerm expected = defined(t, &(Definition){.kind=CLOSE, .row=&x, .count=1}, subject, 0);
+        TcTerm answer = subject;
+        assert(tc_binder_capture_prefixes(t, &x, 1, NULL, &answer));
+        assert(tc_binder_instantiate(b, answer, &x, 1) == subject);
+        assert(expected && answer == expected);
+        assert(tc_binder_capture(t, &x, 1, subject) == bind(t, expected));
+        uint64_t need = compiled ? 2 : 3;
+        for (uint64_t left = 0; left <= need + 1; ++left) {
+            uint64_t budget = left;
+            TcTerm got = tc_binder_abstract_within(t, x, subject, &budget);
+            if (left < need) assert(!got && !budget);
+            else assert(got == bind(t, expected) && budget == left - need);
+        }
+        /* The shared child appears at two depths under mixed marks. */
+        TcTerm under = bind(t, subject);
+        TcTerm shared = tc_expression(t, (TcTerm[]){f, subject, under}, 3);
+        TcTerm nested = tc_expression(t, (TcTerm[]){tag, index_at(t, compiled ? 2 : 1)}, 2);
+        TcTerm original = tc_expression(t, (TcTerm[]){tag, index_at(t, compiled ? 1 : 0)}, 2);
+        answer = shared;
+        assert(tc_binder_capture_prefixes(t, &x, 1, NULL, &answer));
+        assert(answer == tc_expression(t, (TcTerm[]){f, original, bind(t, nested)}, 3));
+        assert(tc_binder_instantiate(b, answer, &x, 1) == shared);
+        if (!j) assert(tc_terms_collect(t, kept, NULL, 0));
+    }
+    TcTerm zero = tc_integer(t, 0);
+    TcTerm loose = tc_expression(t, (TcTerm[]){tc_integer(t, TC_BINDER_INDEX), zero}, 2);
+    TcTerm result = loose;
+    bool ok = tc_binder_capture_prefixes(t, names, 2, NULL, &result);
+    assert(ok == !compiled && (!ok || result == loose));
+    TcTerm build = tc_integer(t, TC_BINDER_BUILD_FRESH);
+    result = tc_expression(t, (TcTerm[]){build, names[0]}, 2);
+    assert(result && tc_binder_capture_prefixes(t, names, 2, NULL, &result) == !compiled);
+    TcTerm private[] = {tc_binding(t, TC_BINDER_BUILD_FRESH), tc_binding(t, -100)};
+    for (unsigned j = 0; j < 2; ++j) {
+        result = tc_expression(t, (TcTerm[]){private[j], names[0]}, 2);
+        assert(result && !tc_binder_capture_prefixes(t, names, 2, NULL, &result));
+    }
+    tc_binder_free(b);
+    tc_terms_free(t);
+}
+
+static TcTerm capture_chain(TcTerms *t, TcOpenScope scope, TcTerm result) {
+    TcTerm pi = word(t, "Pi");
+    for (size_t i = scope.count; result && i; --i) {
+        TcSortEntry field = scope.name[i-1];
+        TcTerm body = closed_over(t, &field.name, 1, result);
+        result = body ? tc_expression(t, (TcTerm[]){pi, field.sort, body}, 3) : 0;
+    }
+    return result;
+}
+
+/* Reusing one syntax node at several cutoffs must still respect
+ * which names have entered scope. A name to the right of a cutoff
+ * remains free there. */
+static void captured_prefixes(bool compact, bool inline_small, bool overlay) {
+    enum { N = 67 };
+    TcTerms *base = tc_terms_new_compact(compact);
+    assert(base && (!inline_small || tc_terms_enable_inline_small(base)));
+    TcTerm head = word(base, "field"), pi = word(base, "Pi"), names[N], domains[N];
+    for (uint32_t i = 0; i < N; ++i) {
+        TcTerm number = tc_integer(base, i);
+        names[i] = tc_binding_form(base, TC_BINDER_NAME, &number, 1);
+    }
+    names[1] = word(base, "second");
+    names[65] = word(base, "outer");
+    TcTerm portion = tc_expression(base, (TcTerm[]){head, names[0], names[65]}, 3);
+    TcTerm nested = bind(base, tc_expression(base, (TcTerm[]){head, portion, index_at(base, 0)}, 3));
+    TcTerm subject = tc_expression(base, (TcTerm[]){names[1], portion, nested}, 3);
+    size_t kept = tc_terms_extent(base);
+    TcTerms *t = overlay ? tc_terms_new_overlay(base) : base;
+    assert(t && subject);
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        TcSortEntry fields[N];
+        for (uint32_t i = 0; i < N; ++i) {
+            domains[i] = i ? subject : head;
+            fields[i] = (TcSortEntry){names[i], domains[i]};
+        }
+        TcTerm result = subject;
+        assert(tc_binder_capture_prefixes(t, names, N, domains, &result));
+        assert(result == defined(t, &(Definition){.kind=CLOSE, .row=names, .count=N}, subject, 0));
+        assert(tc_binder_capture(t, names, N, subject) == closed_over(t, names, N, subject));
+        assert(opened(t, result, names, N) == subject);
+        TcTerm telescope = result;
+        for (uint32_t i = N; i; --i) {
+            TcTerm expected = defined(t, &(Definition){.kind=CLOSE, .row=names, .count=i-1},
+                                      fields[i-1].sort, 0);
+            assert(expected && domains[i-1] == expected);
+            telescope = tc_expression(t, (TcTerm[]){pi, expected, bind(t, telescope)}, 3);
+        }
+        assert(tc_close_telescope(t, (TcOpenScope){fields,N}, subject) == telescope);
+        /* Only the last binder has no generated Pi below it. Use a
+         * real occurrence of its name in the body in both cases. */
+        for (uint32_t j = 7; j <= 8; ++j) {
+            TcOpenScope scope = {fields, 9};
+            fields[j].name = pi;
+            TcTerm expected = capture_chain(t, scope, pi);
+            assert(expected && tc_close_telescope(t, scope, pi) == expected);
+            fields[j].name = names[j];
+        }
+        /* The generated Pi head and shadowing can each be observed. */
+        for (uint32_t j = 0; j < 3; ++j) {
+            fields[0].name = j == 0 ? pi : j == 1 ? names[2] : names[0];
+            TcOpenScope scope = {fields, 9};
+            TcTerm expected = capture_chain(t, scope, subject);
+            assert(expected && tc_close_telescope(t, scope, subject) == expected);
+        }
+        TcTerm saved = names[N-1];
+        names[N-1] = names[0];
+        result = subject;
+        assert(!tc_binder_capture_prefixes(t, names, N, NULL, &result));
+        assert(!tc_binder_capture(t, names, N, subject));
+        names[N-1] = saved;
+        TcTerm bad[] = {index_at(t, 0), tc_unknown(t, 0), tc_local(t, 0), UINT32_MAX, 0};
+        for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j) {
+            domains[0] = head;
+            domains[1] = result = bad[j];
+            assert(!tc_binder_capture_prefixes(t, names, 2, domains, NULL));
+            assert(!tc_binder_capture_prefixes(t, names, 2, NULL, &result));
+        }
+        result = subject;
+        assert(tc_binder_capture_prefixes(t, NULL, 0, NULL, &result) && result == subject);
+        if (!pass) {
+            if (overlay) tc_terms_overlay_reset(t);
+            else assert(tc_terms_collect(t, kept, NULL, 0));
+            saved = names[0];
+            names[0] = names[1];
+            names[1] = saved;
+        }
+    }
+    if (!overlay) {
+        TcTerm stale = tc_integer(t, 300001), live = tc_integer(t, 300002);
+        assert(tc_terms_collect(t, kept, &live, 1));
+        assert(stale < tc_total_nodes(t) && tc_node_ro(t, stale)->kind == TC_RECYCLED_NODE);
+        domains[0] = stale;
+        domains[1] = subject;
+        TcTerm result = subject;
+        assert(!tc_binder_capture_prefixes(t, names, 2, domains, &result));
+        assert(tc_node_ro(t, stale)->kind == TC_RECYCLED_NODE);
+    }
+    if (overlay) tc_terms_free(t);
+    tc_terms_free(base);
+}
+
+static TcTerm row_value(const void *view, uint32_t position) {
+    const TcTerm *values = view;
+    return values[position];
+}
+
+/* Each key must be verified before trusting its nominal position.
+ * A later duplicate can itself sit at the expected offset. */
+static void ordered_scope_images(bool compact) {
+    enum { N = 257 };
+    TcTerms *terms = tc_terms_new_compact(compact);
+    assert(terms && tc_terms_enable_inline_small(terms));
+    TcBinder *binder = tc_binder_new(terms);
+    assert(binder);
+    TcTerm label = word(terms, "row"), bound = index_at(terms, 0), out;
+    TcTerm raw[N+1], filled[N+1], args[N];
+    TcBinderImage images[N];
+    raw[0] = filled[0] = label;
+    for (uint32_t j = 0; j < N; ++j) {
+        raw[j+1] = index_at(terms, j + 1);
+        args[N - 1 - j] = j == 32 ? bound : tc_integer(terms, 1000 + j);
+        filled[j+1] = j == 32 ? index_at(terms, 1) : args[N - 1 - j];
+    }
+    TcTerm body = bind(terms, tc_expression(terms, raw, N+1));
+    TcTerm expected = bind(terms, tc_expression(terms, filled, N+1));
+    assert(expected && body);
+    for (unsigned reverse = 0; reverse < 2; ++reverse) {
+        for (uint32_t j = 0; j < N; ++j) {
+            uint32_t index = reverse ? N - 1 - j : j;
+            images[j] = (TcBinderImage){index, args[N - 1 - index]};
+        }
+        assert(tc_binder_substitute_scope(binder, body, images, N, &out) == TC_DECIDED_ADMITTED);
+        assert(out == expected);
+        uint32_t missing = images[3].index;
+        images[3] = (TcBinderImage){images[N-4].index, bound};
+        images[4] = (TcBinderImage){UINT32_MAX, label};
+        TcTerm fields[] = {label, index_at(terms, images[1].index + 1),
+                           index_at(terms, images[N-4].index + 1), index_at(terms, images[N-1].index + 1),
+                           index_at(terms, images[0].index + 1)};
+        TcTerm sample = bind(terms, tc_expression(terms, fields, 5));
+        TcTerm first = defined(terms, &(Definition){.kind=IMAGES, .image=images, .count=N}, sample, 0);
+        assert(first && tc_binder_substitute_scope(binder, sample, images, N, &out) == TC_DECIDED_ADMITTED);
+        assert(out == first);
+        assert(tc_binder_substitute_scope(binder, index_at(terms, UINT32_MAX), images, N,
+                                          &out) == TC_DECIDED_ADMITTED && out == label);
+        assert(tc_binder_substitute_scope(binder, index_at(terms, missing), images, N,
+                                          &out) == TC_DECIDED_DECLINED && !out);
+        assert(tc_binder_substitute_scope(binder, body, images, N, &out) == TC_DECIDED_DECLINED && !out);
+    }
+    assert(tc_binder_substitute_projection(binder, body, N, row_value, args, &out) == TC_DECIDED_ADMITTED);
+    assert(out == expected);
+    args[0] = 0;
+    assert(tc_binder_substitute_projection(binder, bound, N, row_value, args, &out) == TC_DECIDED_ADMITTED);
+    assert(out == args[N-1]);
+    assert(tc_binder_substitute_projection(binder, body, N, row_value, args, &out) ==
+           TC_DECIDED_NO_MEMORY && !out);
+    args[0] = UINT32_MAX;
+    assert(tc_binder_substitute_projection(binder, body, N, row_value, args, &out) ==
+           TC_DECIDED_NO_MEMORY && !out);
+    assert(tc_binder_substitute_projection(binder, bound, 0, NULL, NULL, &out) == TC_DECIDED_DECLINED && !out);
+    assert(tc_binder_substitute_projection(binder, bind(terms, bound), 0, NULL, NULL, &out) ==
+           TC_DECIDED_ADMITTED && out == bind(terms, bound));
+    /* One operation removes a prefix. A complete scope has no outer
+     * variable left to which an out-of-range index could refer. */
+    TcTerm high = index_at(terms, UINT32_MAX);
+    RequestedArgument probe = {terms, 0, bound};
+    assert(tc_binder_readback_projection(binder, high, UINT32_MAX, requested_argument, &probe) == bound);
+    assert(tc_binder_substitute_projection(binder, high, UINT32_MAX, requested_argument, &probe, &out) ==
+           TC_DECIDED_DECLINED && !out);
+    assert(tc_binder_substitute_projection(binder, bind(terms, high), UINT32_MAX, requested_argument,
+                                           &probe, &out) == TC_DECIDED_ADMITTED);
+    assert(out == bind(terms, index_at(terms, 1)));
+
+    /* Reuse both the requested argument's number and its old answer.
+     * The latter now belongs to an integer. */
+    TcTerm pair = tc_expression(terms, (TcTerm[]){label, bound}, 2);
+    size_t kept = tc_terms_extent(terms);
+    args[0] = tc_integer(terms, 65017);
+    assert(tc_binder_substitute_projection(binder, pair, 1, row_value, args, &out) == TC_DECIDED_ADMITTED);
+    assert(out == tc_expression(terms, (TcTerm[]){label, args[0]}, 2));
+    TcTerm stale = out;
+    assert(tc_terms_collect(terms, kept, NULL, 0));
+    assert(tc_integer(terms, 65018) == args[0] && tc_integer(terms, 65019) == stale);
+    assert(tc_binder_substitute_projection(binder, pair, 1, row_value, args, &out) == TC_DECIDED_ADMITTED);
+    assert(out != stale && out == tc_expression(terms, (TcTerm[]){label, args[0]}, 2));
+    tc_binder_free(binder);
+    tc_terms_free(terms);
+}
+
+/* The empty signature offers an index, a lambda and an application
+ * at each new rank. The bank retains that syntax across calls with
+ * different names, a shorter scope and repeated names. */
+static void ordered_scope_generation(bool compact) {
+    TcTerms *terms = tc_terms_new_compact(compact);
+    assert(terms);
+    ProgramView program = {0};
+    TcTermSupply *bank = NULL;
+    TcTerm a = tc_private_name(terms), b = tc_private_name(terms), c = tc_private_name(terms);
+    assert(a && b && c && a != b && b != c && c != a);
+    TcSortEntry names[] = {{a,0}, {b,0}, {c,0}};
+    TcOpenScope scope = {names, 3};
+    uint64_t remaining = UINT64_MAX;
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        if (pass == 1) { names[0].name = c; names[2].name = a; }
+        if (pass == 2) names[0].name = a;
+        if (pass == 3) scope.count = 1;
+        for (size_t j = 0; j < 5; ++j) {
+            TcTerm got = UINT32_MAX;
+            TcDecision status = tc_term_in_scope(terms, &program, &bank, 3*j, 0,
+                                                 false, false, scope, &got, &remaining);
+            if (j < scope.count) {
+                assert(status == TC_DECIDED_ADMITTED && got == names[scope.count - 1 - j].name);
+            } else assert(status == TC_DECIDED_DECLINED && !got);
+        }
+        TcTerm *prefix = NULL;
+        assert(tc_term_prefix(terms, &program, &bank, scope, 0, 0, 15, &prefix, &remaining) ==
+               TC_DECIDED_ADMITTED);
+        size_t distinct = pass < 2 ? 3 : pass == 2 ? 2 : 1;
+        for (size_t j = 0; j < distinct; ++j) assert(prefix[j] == names[j].name);
+        for (size_t j = 0; j <= scope.count; ++j)
+            assert(prefix[distinct + 3*j] == (j == scope.count ? 0 : names[scope.count - 1 - j].name));
+        assert(prefix[distinct + 1] == bind(terms, index_at(terms, 0)));
+        free(prefix);
+        /* Once the bank is warm, each generated rank costs one unit,
+         * including an absent name. No partial prefix escapes. */
+        for (uint64_t left = 0; left <= 15 - distinct; ++left) {
+            uint64_t fuel = left;
+            TcDecision status = tc_term_prefix(terms, &program, &bank, scope, 0, 0, 15, &prefix, &fuel);
+            assert(!fuel);
+            if (left < 15 - distinct) assert(status == TC_DECIDED_INTERRUPTED && !prefix);
+            else { assert(status == TC_DECIDED_ADMITTED && prefix); free(prefix); }
+        }
+    }
+    tc_term_supply_free(bank);
+    tc_terms_free(terms);
+}
+
 int main(void) {
+    for (unsigned i = 0; i < 8; ++i) captured_prefixes(i & 1, i & 2, i & 4);
+    for (unsigned i = 0; i < 8; ++i) captured_marks(i & 1, i & 2, i & 4);
+    ordered_scope_images(false);
+    ordered_scope_images(true);
+    ordered_scope_generation(false);
+    ordered_scope_generation(true);
+    pending_telescope();
+    template_fields(false);
+    template_fields(true);
+    transferred_field_scope(false);
+    transferred_field_scope(true);
+    mixed_binder_reading();
+    for (unsigned i = 0; i < 8; ++i) wide_field_projection(i & 1, i & 2, i & 4);
+    for (unsigned j = 0; j < 5; ++j) {
+        telescope_prefix(false, j);
+        telescope_prefix(true, j);
+    }
+    for (unsigned i = 0; i < 8; ++i) partial_child(i & 1, i & 2, i & 4);
+    for (unsigned i = 0; i < 4; ++i) triple_marks(i & 1, i & 2);
+    for (unsigned i = 0; i < 8; ++i) visible_prefix_controls(i & 1, i & 2, i & 4);
+    wide_prefix_control();
+    proof_openings();
+    dependent_scope();
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        partial_support(mode & 1, mode & 2, 32, TC_INFO_KNOWN);
+        partial_support(mode & 1, mode & 2, 160, TC_INFO_KNOWN);
+        partial_support(mode & 1, mode & 2, 32, TC_INFO_EDIT_RIGID);
+        partial_support(mode & 1, mode & 2, 160, TC_INFO_EDIT_RIGID);
+    }
     test_stamped_memo_rollover_and_regrow();
     test_binder_all_tables_invalidation_and_rollover();
     test_binder_changed_scope_no_reuse();
@@ -1581,7 +2951,12 @@ int main(void) {
     test_new_child_two_parents(true, true);
     test_shared_open_node_multi_depth_and_shadowing();
     test_failed_cancelled_plans_and_recovery();
+    for (unsigned i = 0; i < 4; ++i) test_overlay_marks(i & 1, i & 2);
     test_overlay_snapshot_changes_and_id_collision();
+    delayed_scope_controls(false, false);
+    delayed_scope_controls(false, true);
+    delayed_scope_controls(true, false);
+    delayed_scope_controls(true, true);
     shift_comparisons(false, false);
     shift_comparisons(false, true);
     shift_comparisons(true, false);

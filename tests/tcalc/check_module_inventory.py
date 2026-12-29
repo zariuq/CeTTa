@@ -38,8 +38,9 @@ FAMILIES = [
      "OperationRow OperationParam", "presentation/module_tree", "formation.c", "indexed_formation", "AuthoredFormation"),
     ("TermDecl EvalPolicy Modifier ConstantWord MinimumSize RegItem SyntaxItem PriorityGroup PriorityName",
      "syntax/grammar", "syntax.c", "literal_carriers", "AuthoredCarriers"),
-    ("RuleBody RuleItem RulePart RuleWord Scoped ScopedSort", "syntax/constructor_lines", "syntax.c", "short_forms", "AuthoredCarriers"),
-    ("ClauseHead Declared", "syntax/clauses", "binder.c", "short_forms", "AuthoredMotionReading"),
+    ("RuleBody RuleItem RulePart RuleWord Scoped ScopedSort", "syntax/constructor_lines", "syntax.c",
+     "tcalc/short_forms.metta", "AuthoredCarriers"),
+    ("ClauseHead Declared", "syntax/clauses", "binder.c", "tcalc/short_forms.metta", "AuthoredMotionReading"),
     ("TermParam CallArg Argument", "compilation/scoped_rules", "binder.c", "application_scopes", "DependentMovementBinders"),
     ("EquationRow", "compilation/scoped_rules", "proofs.c", "guarded_equations", "AuthoredMotionReplay"),
     ("RewriteRow", "compilation/scoped_rules", "proofs.c", "guarded_images", "AuthoredMotionExecution"),
@@ -58,7 +59,7 @@ def categories(lean):
     for family, reader, engine, suite, proof in FAMILIES:
         check = suite if "/" in suite else f"check_{suite}"
         paths = (f"lib/gslt/{reader}.metta", f"native/tcalc/tcalc_{engine}",
-                 f"tests/tcalc/{check}.py")
+                 f"tests/{suite}" if suite.endswith(".metta") else f"tests/tcalc/{check}.py")
         for path in paths:
             if not (ROOT / path).is_file():
                 raise FileNotFoundError(path)
@@ -77,7 +78,7 @@ def authored_page(binary, path):
     file = json.dumps(str(path))
     script = f'''!(import! &self "lib/tcalc_gslt_transform.metta")
 !(let (gslt:parser $parser) (gslt:module-parser)
-    (written:page {file} (langdef:parse-authored-file $parser {file})))'''
+    (gslt:page-tree $parser {file}))'''
     result = subprocess.run([binary, "--lang", "petta", "-e", script], cwd=ROOT, check=True,
                             text=True, capture_output=True)
     # A captured clause can contain line breaks in its source spelling.
@@ -90,6 +91,18 @@ def authored_page(binary, path):
 # These are grammar entry tests. In particular JudgmentNotation is
 # read separately when a theory uses its own notation for a clause.
 ENTRIES = (
+    ("Replacement", "RPermute", '[1,0] Pair . Term => Swap . a:Term, b:Term |- : Term;'),
+    ("JudgmentDecl", "JPath", "reach(S) ~>* (T)"),
+    ("JudgmentDecl", "JPathPoly", "reach[A](A) ~>* (A)"),
+    ("TermDecl", "TLayoutIndent", "layout indent Line In Out;"),
+    ("TermDecl", "TLayoutBracket", 'layout bracket "(" ")";'),
+    ("TermDecl", "TLayoutContinue", 'layout continue ",";'),
+    ("TermDecl", "TInterpolation", 'interpolation Begin Mid End "f" "{" "}";'),
+    ("TermDecl", "TInterpolationOption", 'interpolation "{" "}";'),
+    ("TermDecl", "TSoftEnds", 'soft "test" ends ":";'),
+    ("TermDecl", "TSoftBefore", 'soft "run" before Ident;'),
+    ("ClauseHead", "CSorts", "Drop[T]"),
+    ("Premise", "PrApart", "[Name] x /= y"),
     ("JudgmentNotation", "INotation", "member ::= _ ∈ _;"),
     ("RulePart", "RPBody", "body:^_:Term.Term"),
     ("RulePart", "RPFunction", "function:(Term -> Term)"),

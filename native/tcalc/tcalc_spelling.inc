@@ -973,10 +973,34 @@ TcSpelling tc_display_instance(TcTerms *terms, const TcDisplayBindings *bindings
     return residual_names(terms, origin, NULL, actual, 0);
 }
 
+/* A lifted template has no names for the surrounding binders. Borrow
+ * them from the selected occurrence, retaining the template's names
+ * inside. Different copies of one term can carry different spellings. */
+static TcSpelling surrounding_names(TcTerms *t, TcTerm pattern, TcSpelling source,
+                                    TcSpelling inner, uint32_t count) {
+    typedef struct { TcTerm wrapper, binder; TcSpelling label, name; } Layer;
+    Layer *layers = calloc(count, sizeof(*layers));
+    if (!layers) { t->failed = true; return 0; }
+    for (uint32_t j = 0; j < count; ++j) {
+        TcTerm lambda = tc_item(t, pattern, 2);
+        TcSpelling name = tc_spell_child(t, source, 2);
+        layers[j] = (Layer){pattern, lambda, source, name};
+        pattern = tc_item(t, lambda, 1);
+        source = tc_spell_child(t, name, 1);
+    }
+    while (count) {
+        Layer row = layers[--count];
+        inner = tc_spell_plug(t, row.name, 1, row.binder, inner);
+        inner = tc_spell_plug(t, row.label, 2, row.wrapper, inner);
+    }
+    free(layers);
+    return inner;
+}
+
 TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uint64_t *selection,
                                uint32_t count, uint32_t locals, TcSpelling state, TcTerm pattern,
                                TcSpelling spelling, TcTerm closed, TcTerm made, TcSpelling ports,
-                               const TcTerm *views) {
+                               const TcTerm *views, uint32_t surrounding) {
     if (!terms->spelling || !tc_has_binding(terms, made)) return 0;
     TcDisplayBindings slots = {.size = locals, .abstract = terms->norm_count != 0,
                                .entry = locals ? calloc(locals, sizeof *slots.entry) : NULL};
@@ -990,13 +1014,17 @@ TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uin
             value = views[2 * (size_t)i];
             view = views[2 * (size_t)i + 1];
         }
+        if (surrounding && !i) spelling = surrounding_names(terms, pattern, view, spelling, surrounding);
         capture_labels(terms, &slots, patterns[i], value, view, NULL);
         if (terms->failed) { free(slots.entry); return 0; }
     }
     TcSpelling raw = fill_labels(terms, &slots, pattern, spelling, closed);
     free(slots.entry);
     if (terms->failed) return 0;
-    return residual_names(terms, (NameOrigin){.term=closed,.spelling=raw}, NULL, made, 0);
+    TcSpelling result = residual_names(terms, (NameOrigin){.term=closed,.spelling=raw}, NULL, made, 0);
+    const TcProductObserver *observer = terms->product_observer;
+    if (observer && !terms->failed) observer->observe(observer->context, terms, made, result);
+    return result;
 }
 
 /* Carry the annotation of the outer expression and replace only the

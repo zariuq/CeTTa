@@ -9,6 +9,7 @@
 #include "petta_numeric.h"
 #include "unicode_category15.h"
 #include "../native/open_memstream_v1.h"
+#include "../native/mam/cetta_mam_decimal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1193,13 +1194,10 @@ static inline ParserWordValue parser_ground_word(Arena *a, TermUniverse *univers
     /* Every unsigned decimal word of at most 18 digits fits in int64_t.
      * Recognize it once for both HE readers. Mixed scripts, signs, suffixes
      * and longer words still go through the selected grammar below. */
-    if (length <= 18u && initial >= '0' && initial <= '9') {
-        int64_t value = initial - '0';
-        size_t at = 1u;
-        while (at < length && tok[at] >= '0' && tok[at] <= '9')
-            value = value * 10 + (tok[at++] - '0');
-        if (at == length) return parser_word_int(a, universe, value);
-    }
+    uint64_t value;
+    if (initial >= '0' && initial <= '9' && length <= 18u &&
+        cetta_mam_decimal19(tok, length, &value))
+        return parser_word_int(a, universe, (int64_t)value);
 
     if (policy.he_numbers & PARSER_HE_NUMBERS)
         return universe ? parser_ground_he_id(a, universe, tok, length, policy)

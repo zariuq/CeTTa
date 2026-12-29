@@ -1003,9 +1003,9 @@ def verify_sessions_and_controls(binary: Path, baseline_lines: list[str], ctx: C
     # Four-syntax round-tripping on lambda_guest.metta
     with tempfile.TemporaryDirectory() as work:
         wdir = Path(work)
-        for syn in ("pystyle", "spoken", "atoms"):
+        for syn in ("indent", "spoken", "atoms"):
             rendered = print_relay_syntax(binary, EXAMPLE_FILE, syn, cwd=wdir)
-            rt = wdir / f"lambda_guest.{syn}"
+            rt = wdir / f"lambda_guest.{syn}.metta"
             rt.write_text(rendered, encoding="utf-8")
             got = run_relay_with_source(binary, MODULE_FILE.resolve(), rt, cwd=wdir, syntax=syn)
             ctx.equal(got, baseline_lines, f"four-syntax round-trip {syn}")

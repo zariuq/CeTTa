@@ -1,0 +1,27 @@
+!(include "owned_memory.metta")
+!(include "ownership_elaboration.metta")
+
+; A program supplies code. Only a closed, well-typed program can run.
+(= (ownership:check $name)
+   (case (match &self (Block $name $commands) $commands)
+     ((Empty (quote (ownership:check $name)))
+      ($rows
+       (case (ownership:compile $rows)
+         (((Program $term)
+           (let $goal (quote (Pi Name (Sort 0) (Prog Name nil nil)))
+             (case (type:check $term $goal)
+               (((Checked $T) (Ready $T $term))
+                ((Rejected $why) (Invalid $why))
+                ($other (quote (ownership:check $name)))))))
+          ($other $other)))))))
+
+(= (run-memory $name)
+   (case (ownership:check $name)
+     (((Ready $T $term)
+       (case (type:normal (Ref exec-closed () (App (Ann $T $term) Unit) end))
+         (((Normal End end) (Finished $name))
+          ((Normal $type $value) (Invalid (Normal $type $value)))
+          ((Rejected $why) (Invalid $why))
+          ($other (quote (run-memory $name))))))
+      ((ownership:check $_) (quote (run-memory $name)))
+      ($other $other))))

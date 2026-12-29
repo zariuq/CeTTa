@@ -25,7 +25,7 @@ static Node *parameter(Proposal *p, const char *sort, size_t depth, Scope *outer
                                .sort=sort,.literal=literal});
     }
     for (Scope *s=outer;s;s=s->outer) if (same(s->sort,sort)) return NULL;
-    Scope seen={sort,outer};
+    Scope seen={.sort=sort,.outer=outer};
     for (size_t i=0;i<t->nterms;++i) {
         Constructor *c=t->terms+i;
         if (c->wrapped && same(sort,c->wrapped->sort)) return application(g,c->wrapped,NULL,0);
@@ -38,7 +38,7 @@ static Node *parameter(Proposal *p, const char *sort, size_t depth, Scope *outer
         Node **args=ce_alloc(&g->arena,c->arity*sizeof(*args));
         size_t j=0;
         for (;j<c->arity;++j) {
-            if (c->args[j].domain) break;
+            if (c->args[j].levels) break;
             args[j]=parameter(p,c->args[j].sort,depth,&seen);
             if (!args[j]) break;
         }
@@ -46,7 +46,7 @@ static Node *parameter(Proposal *p, const char *sort, size_t depth, Scope *outer
     }
     /* A public parameter of a binding domain is an admissible input.
      * Its spelling is disjoint from all private allocation handles. */
-    return binding_sort(t,sort)?free_name(g,sort,"var:witness"):NULL;
+    return binding_sort(t,sort)?free_name(g,sort,gslt_public_atom(&g->arena,"witness")):NULL;
 }
 
 static void suggest(Proposal *p, const RuleView *output, Node *n) {
@@ -72,10 +72,9 @@ static Node *instantiate(Proposal *p, const RuleView *view, const char *sort, si
     for (size_t i=0;i<view->arity;++i) {
         Slot slot=c->args[c->element?0:i];
         const char *carrier=c->wrapped?c->wrapped->sort:slot.sort;
-        Node *v=instantiate(p,view->parts[i],carrier,depth+(slot.domain!=NULL));
+        Node *v=instantiate(p,view->parts[i],carrier,depth+slot.levels);
         if (!v) return NULL;
-        if (slot.domain)
-            v=abstraction(g,ce_format(&g->arena,"(%s -> %s)",slot.domain,slot.sort),v);
+        for (size_t d=slot.levels;d;--d) v=abstraction(g,slot_type(&g->arena,slot,d-1,NULL),v);
         args[i]=v;
     }
     return application(g,c,args,view->arity);
@@ -88,9 +87,9 @@ typedef struct {
     size_t slot;
 } Destination;
 
-static bool try_instance(Proposal *p, const Rule *r, Destination dest) {
+static bool try_at_sort(Proposal *p, const Rule *r, Destination dest, const char *sort) {
     Graph *g=p->g;
-    Node *x=instantiate(p,r->input,r->from,0);
+    Node *x=instantiate(p,r->input,sort,0);
     if (!x || g->incomplete) return false;
     if (p->local) {
         if (!same(x->sort,dest.frame->sort)) return false;
@@ -104,6 +103,15 @@ static bool try_instance(Proposal *p, const Rule *r, Destination dest) {
         x=application(g,dest.frame,args,dest.goal->n);
     }
     return !x->open && !g->incomplete && forwards_to(g,x,dest.goal,dest.label)==YES;
+}
+
+static bool try_instance(Proposal *p, const Rule *r, Destination dest) {
+    if (r->from) return try_at_sort(p,r,dest,r->from);
+    for (size_t i=0;i<r->nforms && p->g->remaining && !p->g->failed;++i) {
+        RuleSorts pair=r->forms[i];
+        if (same(pair.to,p->goal->sort) && try_at_sort(p,r,dest,pair.from)) return true;
+    }
+    return false;
 }
 
 /* A table or indexed definition can suggest arguments missing from
@@ -166,8 +174,8 @@ static bool instance_predecessor(Graph *g, Node *goal, CeAtom *label) {
     if (frame) {
         if (frame->each && frame->unit) frame=NULL;
         else if (frame==t->restriction && has_laws(t,RESTRICT_ZERO|EXTRUDE))
-            local=frame->args[0].domain;
-        else if (frame==goal->head && !frame->element && !frame->args[wanted->slot].domain)
+            local=frame->args[0].domains[0];
+        else if (frame==goal->head && !frame->element && !frame->args[wanted->slot].levels)
             target=goal->parts[wanted->slot];
         else return false;
     }
@@ -175,7 +183,7 @@ static bool instance_predecessor(Graph *g, Node *goal, CeAtom *label) {
     for (size_t i=0;i<t->nrules && g->remaining && !g->failed && !g->incomplete;++i) {
         Rule *r=t->rules+i;
         if (wanted && !wanted->context && r!=wanted) continue;
-        if (!r->input || r->equation || r->context || !same(r->to,target->sort)) continue;
+        if (!r->input || r->equation || r->context || !rule_returns(t,r,target->sort)) continue;
         memset(p.ports,0,(t->ports+1)*sizeof(*p.ports));
         suggest(&p,r->output,target);
         Destination dest={goal,label,frame,wanted?wanted->slot:0};

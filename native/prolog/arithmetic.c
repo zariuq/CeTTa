@@ -1386,6 +1386,8 @@ static Found inspect(Evaluation *state, Expression t, Operation *o, Number *out)
         }
     }
     Function op = function_of(p, name, arity);
+    if (p->run.producer && p->run.conditioned && varies(op) && !pl_table_allows_sample(p))
+        return FAILED;
     if (op && !arity) {
         state->drawn += varies(op);
         return valued(constant(p, op, out));
@@ -1670,12 +1672,18 @@ bool pl_atom_arithmetic(Pl *p, Name name, Atom *const *args) {
                                     (Expression){.kind = SHARED, .atom = args[1]}));
 }
 
-Atom *pl_evaluated(Pl *p, Atom *x) {
-    Evaluation state = {.p = p};
+static Atom *evaluated(Pl *p, Expression expression, PlFrame *frame) {
+    Evaluation state = {.p = p, .frame = frame};
     Number value;
     int before = enter_rounding(p);
-    bool ok = finished(&state, eval(&state, (Expression){.kind = SHARED, .atom = x}, &value));
+    bool ok = finished(&state, eval(&state, expression, &value));
     return leave_rounding(before, ok) ? shared_number(p, value) : NULL;
+}
+Atom *pl_evaluated(Pl *p, Atom *x) {
+    return evaluated(p, (Expression){.kind = SHARED, .atom = x}, NULL);
+}
+Atom *pl_frame_evaluated(Pl *p, Term *x, PlFrame *frame) {
+    return evaluated(p, (Expression){.kind = TEMPLATE_SLOT, .cell = x}, frame);
 }
 
 bool pl_float_argument(Pl *p, Atom *x, Name type, double *out) {

@@ -9,7 +9,7 @@
 ; by the format if it can be.
 ;
 ;   text of a rule    (note:rule-text KIND PLACE TEXT), KIND line for a notation of a judgment, named for a rule
-;                     that begins with a name of its own, else plain; PLACE (note:place PATH BYTE)
+;                     that begins with a name of its own, else plain; PLACE (note:place PATH BYTE LINE COLUMN)
 ;   block             (note:btext LABEL OWNER N ROWS), LABEL that of the format's tree, N the number of its first equation
 ;   in a declaration  (note:written NODE), a term or a judgment that is not read yet
 ;   result            (Ok X), (note:two READING READING) or (note:wrong REASON DETAIL), as for a term
@@ -114,8 +114,8 @@
      (case $ends
        (((LCons $one (LCons $two $more)) (note:rule-texts (written:for-each-name $path $text $start $last $ends)))
         ($none
-          (let $row (str:byte-slice $text $start $last)
-            (note:rule-text (written:row-kind $items) (note:place $path $start) $row)))))))
+          (let* (($row (str:byte-slice $text $start $last)) ($place (written:place $path $text $start)))
+            (note:rule-text (written:row-kind $items) $place $row)))))))
 ; Where the heads of a clause end, if there is a : behind the last of them
 (= (written:head-ends $parts $ends)
    (case (written:after-head $parts)
@@ -143,8 +143,9 @@
       ($none LNil))))
 (= (written:named-texts $path $text $start LNil $clause) LNil)
 (= (written:named-texts $path $text $start (LCons $end $ends) $clause)
-   (let* (($head (str:trim (str:byte-slice $text $start $end))) ($rest (written:named-texts $path $text (+ $end 1) $ends $clause)))
-     (LCons (note:rule-text named (note:place $path $start) (str:concat $head $clause)) $rest)))
+   (let* (($head (str:trim (str:byte-slice $text $start $end))) ($place (written:place $path $text $start))
+          ($rest (written:named-texts $path $text (+ $end 1) $ends $clause)))
+     (LCons (note:rule-text named $place (str:concat $head $clause)) $rest)))
 ; Where the first name begins. The span of a node has the space and the comments before it too.
 (= (written:start $parts $first)
    (case $parts
@@ -174,22 +175,22 @@
 
 ; The tree of a page read in this way. REJECTED is what the format said of it; the diagnostic that came further
 ; into the page tells more.
-(= (written:page $path $rejected)
+(= (written:page $path $text $rejected)
    (case (gslt:grammar-cached rule-texts parser "the grammar of rules as texts did not parse")
-     (((Cached $syntax $parser) (written:page-with $parser $path $rejected))
-      ((Uncached $parser2) (written:page-with $parser2 $path $rejected))
-      ($issue (written:unread $path $rejected)))))
-(= (written:unread $path $rejected) (let $place (gslt:rejection $path $rejected) (gslt:bad "a module that does not parse" ($path $place))))
-(= (written:page-with $parser $path $rejected)
-   (case (langdef:parse-authored-file $parser $path)
+     (((Cached $syntax $parser) (written:page-with $parser $path $text $rejected))
+      ((Uncached $parser2) (written:page-with $parser2 $path $text $rejected))
+      ($issue (written:unread $path $text $rejected)))))
+(= (written:unread $path $text $rejected) (let $place (gslt:rejection $text $rejected) (gslt:bad "a module that does not parse" ($path $place))))
+(= (written:page-with $parser $path $text $rejected)
+   (case (langdef:parse-authored-text $parser $text)
      (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree))
-       (let $rows (written:with-rows $path (fs:read-text $path) $tree) (Ok $rows)))
+       (let $rows (written:with-rows $path $text $tree) (Ok $rows)))
       ($rejected2
-       (written:unread $path
-         (if (written:tells-more $path (written:reached $rejected2) (written:reached $rejected)) $rejected2 $rejected))))))
+       (written:unread $path $text
+         (if (written:tells-more $text (written:reached $rejected2) (written:reached $rejected)) $rejected2 $rejected))))))
 ; The one that came further tells more, but the end of the file tells only that a bracket is open.
-(= (written:tells-more $path $further $at)
-   (if (> $further $at) (not (== (str:trim (str:byte-slice (fs:read-text $path) $further (str:byte-length (fs:read-text $path)))) "")) False))
+(= (written:tells-more $text $further $at)
+   (if (> $further $at) (not (== (str:trim (str:byte-slice $text $further (str:byte-length $text))) "")) False))
 (= (written:reached $rejected)
    (case $rejected
      (((LangDef:AuthoredParseRejected $l1 $h1 $h2 $at1 $expected) $at1)
@@ -403,14 +404,14 @@
              (written:grammar-words $page))))
         ($bad $bad)))))
 ; The block of the format with all its rules read: (Ok BLOCK) or what is wrong
-(= (written:read-block $value $label $owner $n $rows)
+(= (written:read-block $value $label $owner $n $rows $scope)
    (if (== $label "BInferences")
        (case (written:heads $rows LNil LNil)
          (((note:heads $lines $notations $rules)
            (let (gvalue $items $exports $instances $binary $written) $value
              (written:read-rules $value $label $owner $n $lines $notations $rules (written:naming $items $written))))
           ($bad $bad)))
-       (written:read-rules $value $label $owner $n LNil LNil $rows none)))
+       (written:read-rules $value $label $owner $n LNil LNil $rows $scope)))
 ; What the names that an inference does not declare are read with: (note:naming NAMING INPUTS KNOWN)
 (= (written:naming $items $written)
    (case (undeclared:naming $items)
@@ -709,11 +710,16 @@
          (if (gslt:member $x $kept) (LCons $x $rest) (if (== $rest LNil) LNil (LCons "" $rest)))))
       ($none LNil))))
 
-; Line and column of a character of a rule in its page
-(= (written:position (note:place $path $byte) $text $i)
-   (let* (($before (str:concat (str:byte-slice (fs:read-text $path) 0 $byte) (str:char-slice $text 0 $i)))
-          ($lines (gslt:tuple-list (str:split "\n" $before))) ($last (gslt:last-or $lines "")))
-     (note:position (gslt:length $lines) (+ (str:char-length $last) 1))))
+; Remember the start in the original snapshot. A rule can be elaborated
+; after the file has changed, moved or gone away.
+(= (written:place $path $source $byte)
+   (let* (($lines (str:split "\n" (str:byte-slice $source 0 $byte)))
+          ($n (size-atom $lines)) ($last (index-atom $lines (- $n 1))))
+     (note:place $path $byte $n (+ 1 (str:char-length $last)))))
+(= (written:position (note:place $path $byte $line $column) $text $i)
+   (let* (($lines (str:split "\n" (str:char-slice $text 0 $i)))
+          ($n (size-atom $lines)) ($last (index-atom $lines (- $n 1))))
+     (note:position (+ $line (- $n 1)) (+ (if (== $n 1) $column 1) (str:char-length $last)))))
 (= (written:where $place $text $i)
    (let (note:position $line $column) (written:position $place $text $i) (note:rule (note:line $line) (note:column $column) $text)))
 
@@ -1143,7 +1149,7 @@
            (note:then (written:premise-tokens $now3 $vars3 $goal) (note:word ";")))))
       ($other (note:bad "no rule" $other)))))
 ; An inference that has its text for a name is written without it.
-(= (written:says-itself $name $bindings) (if (== $bindings LNil) (not (== (gslt:inference-word $name) $name)) False))
+(= (written:says-itself $name $bindings) (if (== $bindings LNil) (gslt:inference-text? $name) False))
 ; A name that the longer form declares and that mentions a binder needs that form (clause:with-declared).
 (= (written:head-for $w $name $vars $context $premises $left $right)
    (let $taken (clause:taken $context (clause:places $premises $left $right) (gslt:context-names $context))

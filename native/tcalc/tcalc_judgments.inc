@@ -7,7 +7,7 @@
 #include "tcalc_premises.h"
 #include "tcalc_natural.h"
 
-typedef enum { JUDGMENT_RULES, JUDGMENT_STEPS, JUDGMENT_EQUATIONS } JudgmentObservation;
+typedef enum { JUDGMENT_RULES, JUDGMENT_STEPS, JUDGMENT_EQUATIONS, JUDGMENT_PATHS } JudgmentObservation;
 
 typedef struct {
     char *name;
@@ -436,7 +436,7 @@ static bool judgment_observation_ports(TcTerms *terms, JudgmentMode mode) {
 static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
                                const Form *form, bool provider) {
     const char *shape = provider ? "a host relation is (host-rel J N) or (host-rel J (in ...) [(out ...)])"
-                                 : "a mode is (mode J (in ...) [(out ...)] [(sorts SORT ...) or (telescope TYPE)] [(observe ~>|=)] [(first (NAME UNITS) ...)])";
+                                 : "a mode is (mode J (in ...) [(out ...)] [(sorts SORT ...) or (telescope TYPE)] [(observe ~>|~>*|=)] [(first (NAME UNITS) ...)])";
     if (form->count < 3 || item_of(r, form, 1)->kind != F_SYMBOL)
         return fail(r, form->line, form->column, shape);
     const Form *input = item_of(r, form, 2), *output = NULL;
@@ -486,6 +486,7 @@ static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
         const Form *field = item_of(r, form, end++);
         const Form *relation = field->count == 2 ? item_of(r, field, 1) : NULL;
         if (relation && is_word(r, relation, "~>")) observation = JUDGMENT_STEPS;
+        else if (relation && is_word(r, relation, "~>*")) observation = JUDGMENT_PATHS;
         else if (relation && is_word(r, relation, "=")) observation = JUDGMENT_EQUATIONS;
         if (!judgment_observation_ports(terms, (JudgmentMode){
                 .inputs = inputs, .outputs = outputs, .sorts = sorts, .telescope = telescope,
@@ -3562,6 +3563,7 @@ typedef struct {
     TcGoal goal;               /* whose end is asked for */
     bool from_right;           /* listing the left ends of an equality */
     uint64_t allowance, spent; /* for one turn, and in the present one */
+    TcTerm result_sort;
 } JudgmentCursorState;
 
 static bool judgment_exact_goal(TcTerms *terms, TcTerm arguments, TcGoal *goal) {
@@ -3615,7 +3617,8 @@ static TcDecision judgment_source_goal(const JudgmentSource *source, TcTerm argu
     if (!tc_form_head(terms, arguments, "arguments") ||
         tc_length(terms, arguments) != (uint64_t)mode->inputs + 1) return TC_DECIDED_DECLINED;
     *goal = (TcGoal){.source = tc_item(terms, arguments, mode->inputs),
-                     .step = mode->observation == JUDGMENT_STEPS};
+                     .step = mode->observation == JUDGMENT_STEPS || mode->observation == JUDGMENT_PATHS,
+                     .path = mode->observation == JUDGMENT_PATHS};
     if (!mode->telescope) {
         goal->sort = tc_item(terms, mode->sorts, 1);
         goal->target_sort = tc_item(terms, mode->sorts, 2);
@@ -3691,6 +3694,7 @@ static tc_producer_answer judgment_source_turn(const JudgmentSource *source, Jud
             if (!arguments) return (tc_producer_answer){.status = TC_PRODUCER_UNDECIDED};
             answer.status = judgment_source_goal(source, arguments, &goal, &left);
             if (answer.status != TC_DECIDED_ADMITTED) { answer.cut = !left; goto settle; }
+            if (!source->exact) cursor->result_sort = goal.target_sort;
         }
         /* An ordinary inline premise asks whether a proof exists.
          * An explicit family also observes its internal choices. */
@@ -3741,6 +3745,11 @@ settle:
     if (answer.cut) cursor->allowance = cursor->allowance > UINT64_MAX / 2 ? UINT64_MAX : 2 * cursor->allowance;
     if (answer.status == TC_DECIDED_NO_MEMORY) terms->failed = true;
     if (answer.value) {
+        /* A path can visit other sorts on the way to a result, including
+         * the empty path at its source. Only publish the declared sort.
+         * Keep the cursor so an intermediate can still be traversed. */
+        if (cursor->result_sort && cursor->result_sort != answer.sort)
+            return (tc_producer_answer){.status = answer.more ? TC_PRODUCER_PENDING : TC_PRODUCER_COMPLETE};
         tr_term value = source->exact ? TR_NONE : tr_term_of(context, answer.value);
         tr_term tuple = source->exact ? tr_app(context, tr_symbol(context, "arguments", 0), NULL) :
                         value ? tr_app(context, tr_symbol(context, "arguments", 1), &value) : TR_NONE;

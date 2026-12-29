@@ -7,10 +7,94 @@ excludes conflicting decisions under explicit hypotheses. Both clients
 take the declarations as input. A claim in the input has no authority
 by itself.
 
-A Transform experiment
-----------------------
+Scheduling in the Transform compiler
+-------------------------------------
 
 Run these commands from the repository root.
+
+    make BUILD=core cetta
+    ./cetta --lang tcalc examples/oslf/channels.tcalc
+    ./cetta --lang tcalc --oslf-schedule examples/oslf/channels.tcalc
+    ./cetta --lang tcalc --oslf-schedule --num-threads 3 examples/oslf/channels.tcalc
+
+The two runs with --oslf-schedule ask for a schedule in memory.
+The ordinary Transform reader elaborates the input once.
+After profile overrides, the planner proposes driver ranks and, when
+needed, key fields and groups. The checker reconstructs dependencies,
+key membership and termination obligations directly from that program.
+No evidence file is read or written. An accepted schedule is reported
+on stderr. The outcome format is unchanged.
+
+The example has 24 reachable stores. A checked search visits six and
+still returns both ways to deliver a message on north. With enough
+processors, east, west and south can run concurrently in private pools.
+Without the flag Transform keeps its ordinary search. Without a worker
+count the flag requests one worker.
+
+    ./cetta --lang tcalc --oslf-schedule --profile observe=run examples/oslf/channels.tcalc
+    ./cetta --lang tcalc --oslf-schedule --profile step=all examples/oslf/channels.tcalc
+
+Both observations keep the ordinary run. Scheduling is available for
+one fixed interpretation of Transform's own notation, with step one,
+final outcomes, the C backend and default internal conversions.
+Contextual rewrites, queries, proof commands, other notations and
+explicit space engines use the existing paths. So do checks of
+tcalc.shortcuts, non-C kernels and requests for runtime or kernel
+statistics. Command programs retain their own thread policy.
+
+If analysis is inconclusive, a check fails or the staged search cannot
+finish within its allowance, the configured explorer gets the original
+program and work budget. This includes the host's default native space
+for eligible scoped inputs. An incomplete ordinary search still reports
+its own limit. Allocation failures returned to the planner can be
+recovered this way. The underlying runtime's fatal errors and a failed
+output stream can still stop the run.
+
+Compiling a final-space observation
+-----------------------------------
+
+    ./cetta --no-results --lang petta tools/compile_module.metta runtime/mail.tcalc \
+        examples/oslf/Deliveries.module Mail --outcomes examples/oslf/Deliveries.term 3
+    ./cetta --quiet --lang tcalc runtime/mail.tcalc
+    runtime/oslf --ntt runtime/mail.tcalc
+
+The first command compiles a theory with its initial term, asks the host
+for a checked schedule, prints the outcomes and saves the executable
+Transform input. The second runs ordinary search on that input. The
+third describes the effects and order obligations. The example has six
+independent deliveries and two requests competing for one permit. The
+two winners, the unused request and the names of the surviving binders
+agree. Ordinary search visits 192 states and checked search visits nine.
+These are state counts. They exclude the work of deriving the order.
+
+The compiler accepts a single bare multiset carrier whose elements have
+a distinct sort. It selects the scoped formation at the carrier sort.
+A rule A + R → B + R takes the occurrences of A and makes those of B.
+The same remainder R must occur exactly once on each side and nowhere
+in the elements. A must contain an occurrence. Scoped fields keep their
+binders, dependencies and applications. The initial text is a closed
+bag of well-sorted elements. An empty bag is valid.
+
+--outcomes currently declines guards, equations, nested carriers, implicit
+units and whole-store replacements. These require additional semantics
+before the outer bag can be opened. The ordinary compiler remains
+available for scoped rewrites and judgment queries. Within the supported
+fragment a conflict does not prevent compilation. Inconclusive scheduling
+keeps ordinary search, as in tests/oslf/Framing.module.
+
+With lib/tcalc_gslt_transform.metta loaded, use
+
+    (gslt:compile-outcomes PATH THEORY LIBRARY INITIAL-TEXT)
+    (gslt:planned-outcomes PATH THEORY LIBRARY INITIAL-TEXT PROFILE WORKERS)
+    (tcalc:planned-outcomes PROGRAM PROFILE WORKERS)
+
+The last operation takes any compiled Transform program as text or
+forms. It uses the embedding host's optional planner. The output follows
+tcalc:outcomes, including the finished flag. One worker permits order
+reduction. Additional workers permit independent groups to run together.
+
+Saving and replaying evidence
+-----------------------------
 
     make BUILD=core oslf
     runtime/oslf --ntt examples/oslf/parallel.tcalc > runtime/parallel.json
@@ -210,6 +294,14 @@ allowance. Inspect the finished and cycle flags on every result.
 The standalone and hosted OSLF commands use the Transform core store.
 Running --lang tcalc separately can select CeTTa's native space, which
 has its own work costs and choice of representative for equal terms.
+For example, two racers can apply different functions and return
+alpha-equal binders named guestA and guestB. Even an unmodified residual
+search can pick a different name when run on a different store.
+The checked explorer observes scoped products in each private pool
+before equal states merge. It compares their spellings with each other
+and with matching input occurrences. Ambiguity discards the attempt,
+including any work by other threads. Keeping the winner in the reply
+can distinguish the same two functions and permit the reduction.
 
 A conditional agreement proof in Relay
 --------------------------------------
@@ -272,12 +364,41 @@ absent evidence. cetta_oslf_transform_image inspects a .tcalc program.
 cetta_oslf_transform_run explores it with optional evidence.
 cetta_oslf_transform_run_threads takes the same arguments with a
 positive uint32_t worker count immediately before the output streams.
+cetta_oslf_transform_auto(text, length, profile, workers, out, err)
+uses in-memory discovery and checking. Pass NULL for no profile
+override, or a Transform profile such as "step=one;budget=500".
+Its fallback uses Transform's own store.
 Concurrent callers must provide independent streams and keep their
 input buffers unchanged until return.
 cetta_oslf_quorum takes a .module path, fault allowance and output mode.
 A zero status means the requested output was produced, including an
 ordinary fallback or a negative answer. Invalid input and I/O failures
-use nonzero statuses. The host accepts the same arguments after --oslf.
+use nonzero statuses. The host accepts the standalone evidence commands
+after --oslf. In-memory scheduling uses --lang tcalc --oslf-schedule.
+
+Frontends that use native/tcalc/tcalc_cli.h can set
+TcalcRunOptions.planner to cetta_oslf_transform_planner() for
+tcalc_run_text_options or cetta_tcalc_run_file_options. NULL keeps
+ordinary execution with no dependency on OSLF in the Transform core.
+An optional TcalcExplorer supplies the usual store on refusal.
+
+A frontend holding a TcProgram and its effective TcInterpretation can
+call the same planner directly for a single final-outcome observation.
+
+    const TcalcPlanner *planner = cetta_oslf_transform_planner();
+    TcalcPlan plan = {0};
+    bool accepted = planner->try_run(program, how, workers, &plan, err);
+    if (accepted) consume(&plan.report);
+    planner->release(&plan);
+    if (!accepted) explore_as_usual(program, how);
+
+The caller supplies the two application-specific functions consume
+and explore_as_usual. The borrowed program remains unchanged. Keep it
+alive during the attempt, pass a positive worker count, and consume
+the result using report.terms and report.spellings before release.
+The host must keep its own restrictions on trace, proof and command
+requests, which a bare TcProgram need not encode. A direct client can
+skip planning and explore immediately if it has no planner.
 
 The standalone archive includes the reader and Transform. The C client
 uses two independent higher-order jobs, including a returned abstraction.
@@ -287,23 +408,34 @@ uses two independent higher-order jobs, including a returned abstraction.
         runtime/liboslf.a -Wl,--gc-sections -o runtime/oslf-example
     runtime/oslf-example
 
-The client tests refuse one allocation at a time during replay, with
-complete and truncated evidence. They also check buffered and unbuffered
-destinations that cannot hold an entire answer. On a multiprocessor
+The client tests count elaborations and inject incomplete proposals,
+invalid choices and allocation failures during discovery and replay,
+including complete and truncated evidence. They also check buffered
+and unbuffered destinations that cannot hold an entire answer. On a multiprocessor
 host two explorers rendezvous with distinct term tables. The same test
 refuses thread creation and fails a job after an earlier wave finished.
 The evidence-parallel test executable also accepts --overlap to stress
 four simultaneous C callers using shared inputs and private streams.
 
     make BUILD=core test-oslf-client
+    python3 -B tests/oslf/evidence.py ./cetta --host --relay ./cetta
     python3 -B tests/oslf/evidence.py runtime/oslf --relay ./cetta
     python3 -B tests/oslf/evidence.py runtime/oslf --cases 1000 --key-cases 400 --seed 1094
     python3 -B tests/oslf/evidence.py runtime/oslf --budget-sweep 300
-    python3 -B tests/oslf/evidence_scale.py runtime/oslf --groups 8 --items 32
 
-The optional scale experiment compares the same checked grouping under
-different team sizes. It checks every sealed payload against a direct
-expectation. Include --include-legacy to measure the serial chosen order
+The benchmark runs as a MeTTa program with CeTTa's PeTTa profile.
+
+    make BUILD=core bench-oslf
+    make BUILD=core bench-oslf OSLF_BENCH_ARGS="--kind clocks --groups 4 --items 16 --workers 2 4"
+    ./cetta --no-results --lang petta benchmarks/oslf/evidence_scale.metta runtime/oslf --groups 8 --items 32
+
+The benchmark generates the program and order evidence once, alternates
+the order of the team sizes and measures complete process runs with a
+monotonic clock. It checks every result against the expected multiset,
+checks the actual worker count and requires byte-identical output from
+all parallel runs. A serial fallback invalidates a parallel sample.
+Use --repeat N to change the number of runs per team size. Include
+--include-legacy to measure the serial chosen order
 over the entire store. That comparison also changes the decomposition,
 so any gain cannot be attributed to extra threads alone.
 

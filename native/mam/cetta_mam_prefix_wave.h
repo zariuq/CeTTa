@@ -179,6 +179,11 @@ typedef struct {
 
     /* Strictly serial execution for BARRIER items and stale rechecks (coordinator). */
     void (*serial_fn)(void *prefix, size_t item_idx, CettaMamPrefixReport *report_out);
+
+    /* Optional notification of the earliest confirmed refusal. The
+     * consumer may read its diagnostic until discard_staged_fn runs.
+     * Speculative or stale failures are never reported through this hook. */
+    void (*observe_refusal_fn)(void *prefix, size_t item_idx, const void *staged);
 } CettaMamPrefixOps;
 
 /* ---- Helpers ---------------------------------------------------------------- */
@@ -769,6 +774,8 @@ static inline CettaMamPrefixReport cetta_mam_prefix_session_run(
                             ++stats.rollbacks;
                         }
                         CettaMamPrefixReport rep = slots[k].report;
+                        if (ops->observe_refusal_fn && slots[k].staged)
+                            ops->observe_refusal_fn(prefix, item_idx, slots[k].staged);
                         cetta_mam_prefix_discard_range(prefix, ops, slots, k, wlen);
                         final_report = rep;
                         goto done;

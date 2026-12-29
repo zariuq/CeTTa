@@ -311,6 +311,8 @@
         (((pabs $name $x $type) $other) (LCons (gslt:bad "a binder field needs an abstraction" $x) $tail))
         ($other $tail)))))
 
+; Only the public spelling binds a variable. Rebuilding the telescope
+; must also carry a re-spelled field's original operand identity.
 (= (scheme:constructor (Signature $kind $ks $ops $js $outer) $name $head $fields $vars $out $mode)
    (let* (($value-names (gslt:param-names $fields))
           ((Args $parameters $ctx) (scheme:reserved $kind $vars $value-names))
@@ -318,7 +320,7 @@
           ($domains (scheme:codes $ks $parameters (gslt:argument-types $fields)))
           ($result (scheme:code $ks $parameters $out))
           ($types (gslt:append (gslt:replicate (gslt:length $vars) $kind LNil) $domains)))
-     (dterm (grule $name (scheme:sort-name $ks $head) (gslt:indexed-params $names $types)
+     (dterm (grule $name (scheme:sort-name $ks $head) (gslt:indexed-params (gslt:append (gslt:context-names $ctx) (gslt:field-ids $fields)) $types)
        (indexed $names $types $result) $mode))))
 
 (= (scheme:ports $kind $ks $label $vars $arguments $inputs $observation)
@@ -532,14 +534,14 @@
         ((dterm (grule $name $category $params (indexed $names $types $result) $mode))
          (let* (($fields (scheme:stored-domains (scheme:port-codes $ks $types)))
                 ($out (gslt:pattern-sort (scheme:code $ks LNil (gslt:indexed-type $result)))))
-           (dterm (grule $name (scheme:sort-name $ks $category) (gslt:indexed-params $names $fields)
+           (dterm (grule $name (scheme:sort-name $ks $category) (gslt:indexed-params (gslt:field-ids $params) $fields)
                     (indexed $names $fields $out) $mode))))
         ((dterm (grule $name $category $params none $mode))
          (let $types (scheme:codes $ks LNil (gslt:argument-types $params))
            (case (gslt:bad-in ($types (scheme:family $ks $category LNil)))
              (((some $why) $why)
               (none (dterm (grule $name (scheme:sort-name $ks $category)
-                      (gslt:indexed-params (gslt:param-names $params) $types) none $mode)))))))
+                      (gslt:indexed-params (gslt:field-ids $params) $types) none $mode)))))))
         ((djudgment $j (scheme $vars $ts) $inputs $obs)
          (scheme:ports $kind $ks $j $vars $ts $inputs $obs))
         ((djudgment $j (PortTelescope LNil $ts) $inputs $obs)

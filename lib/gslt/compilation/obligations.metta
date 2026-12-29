@@ -191,24 +191,29 @@
 ; A path can finish at its current sort, step within that sort or
 ; change sort. Only a declared transition can unify the intermediate
 ; sort and the returned term. No global fuel occurs in the translation.
-(= (obligation:walk False $tag $ambient $op $walk $more)
-   (LCons ((str:concat $tag "stay") (gslt:format "(take ({} {}$a $a $p $k)) (make (* (@apply $k $p)))" $walk $ambient))
+; The empty path in a quotient has every representative of the
+; starting class. A literal request still returns its original term.
+(= (obligation:walk False $tag $ambient $op $walk $finish $more)
+   (LCons ((str:concat $tag "stay") (gslt:format "(take ({} {}$a $a $p $k)) (make {})" $walk $ambient $finish))
    (LCons ((str:concat $tag "cross") (gslt:format "(take ({} {}$a $b $p $k)) (make ({} {}(sorts $a $c) $p (r. (@ ({} {}$c $b r $k)))))" $walk $ambient $op $ambient $walk $ambient))
       $more)))
-(= (obligation:walk True $tag $ambient $op $walk $more)
+(= (obligation:walk True $tag $ambient $op $walk $finish $more)
    (let* (($path (if (== $walk "walk") "path-to" "path-raw"))
           ($next (service:advance "(point $a $p)" "(point $c r)" (gslt:format "{} {}$c $b r" $path $ambient))))
      (gslt:append (gslt:tuple-list (
        ((str:concat $tag "path") (gslt:format "(take ({} {}$a $b $p $k)) (make ({} {}$a $b $p (x. (pass. pass)) $k))" $walk $ambient $path $ambient))
-       ((str:concat $tag "stay") (gslt:format "(take ({} {}$a $a $p $visited $k)) (make (* (@apply $k $p)))" $path $ambient))
+       ((str:concat $tag "stay") (gslt:format "(take ({} {}$a $a $p $visited $k)) (make {})" $path $ambient $finish))
        ((str:concat $tag "cross") (gslt:format "(take ({} {}$a $b $p $visited $k)) (make ({} {}(sorts $a $c) $p (r. {})))" $path $ambient $op $ambient $next))
      )) $more)))
 (= (obligation:walks $observed $entry $mode $more)
    (let* (($g (case $entry (((WithFacts $_ $prefix $_2) "$facts ") ($plain ""))))
-          ($paths (obligation:walk $observed "walk." $g "focus" "walk" $more))
+          ($stay "(* (@apply $k $p))")
+          ($finish (case (inhabitant:exchange $entry)
+                     ((none $stay) ((some $_) (gslt:format "(convert {}$a $p $k)" $g)))))
+          ($paths (obligation:walk $observed "walk." $g "focus" "walk" $finish $more))
           ($both (case $mode
-                   ((presentation (obligation:walk $observed "literal." $g "redex" "walk-raw" $paths))
-                    ((Views $_ $_2) (obligation:walk $observed "listed." $g "view-step" "walk-raw" $paths))
+                   ((presentation (obligation:walk $observed "literal." $g "redex" "walk-raw" $stay $paths))
+                    ((Views $_ $_2) (obligation:walk $observed "listed." $g "view-step" "walk-raw" $stay $paths))
                     ($other $paths)))))
      (case $entry
        (((WithFacts $_a $origin $_b)

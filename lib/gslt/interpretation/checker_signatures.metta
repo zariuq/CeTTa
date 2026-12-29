@@ -1,7 +1,6 @@
 ; A type table for external terms and questions. Its entries are data.
 ; The accompanying Transform program owns all inference and search.
 
-!(import! &self "signature_terms.metta")
 
 (= (signature:places LNil) "")
 (= (signature:places (LCons $i $rest)) (gslt:format " {}{}" $i (signature:places $rest)))

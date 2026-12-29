@@ -1165,7 +1165,7 @@ SRC += $(CHECKED_SRC)
 SRC += src/tmetta_compile.c src/tmetta_vm.c src/tmetta_answers.c
 SRC += src/relay.c src/relay_type.c src/relay_vault.c
 SRC += src/petta_priority_heap.c
-SRC += src/prepared_pure_native.c
+SRC += src/prepared_pure_native.c src/term_blocks.c src/term_block_images.c
 ifeq ($(ENABLE_PREPARED_RULEC),1)
 SRC += src/prepared_pure_rulec.c
 endif
@@ -1461,6 +1461,7 @@ define rulec_tracked_module
 	sh tools/generated_artifact.sh record $$g/rulec.identity -- $(sort $^)
 endef
 include native/tcalc/build.mk
+include native/gslt/build.mk
 include native/oslf/build.mk
 include native/hol_light/build.mk
 include native/kernel/build.mk
@@ -2560,6 +2561,7 @@ VARIANT_SHAPE_TEST_BIN = runtime/test_variant_shape_roundtrip-$(BUILD_OBJ_TAG)
 BINDINGS_LOOKUP_INDEX_TEST_BIN = runtime/test_bindings_lookup_index-$(BUILD_OBJ_TAG)
 ATOM_DEEP_COPY_TEST_BIN = runtime/test_atom_deep_copy_iterative-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 ATOM_DATA_EQUALITY_TEST_BIN = runtime/test_atom_data_equality-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+ATOM_DEEP_COPY_PAGES_TEST_BIN = runtime/test_atom_deep_copy_pages-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 ATOM_SUFFIX_TEST_BIN = runtime/test_atom_suffix-$(BUILD_OBJ_TAG)
 ATOM_GENERATIONS_TEST_BIN = runtime/test_atom_generations-$(BUILD_OBJ_TAG)
 ATOM_INTERN_VARS_TEST_BIN = runtime/test_atom_intern_vars-$(BUILD_OBJ_TAG)
@@ -5909,8 +5911,15 @@ $(ATOM_DEEP_COPY_TEST_BIN): tests/test_atom_deep_copy_iterative.c tests/test_run
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -o $@ tests/test_atom_deep_copy_iterative.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(STANDALONE_LDFLAGS)
 
-test-atom-deep-copy-iterative: $(ATOM_DEEP_COPY_TEST_BIN)
+$(ATOM_DEEP_COPY_PAGES_TEST_BIN): tests/test_atom_deep_copy_iterative.c $(SYMBOL_STANDALONE_SRC) \
+		src/atom.c src/binding/frame_identity.c src/u64_index.c $(GSLT_U32_INDEX_V1_SRC) $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 -DCETTA_TEST_COPY_PAGES=1 \
+		-o $@ $(filter %.c,$^) -Wl,--wrap=cetta_u64_index_insert $(LDFLAGS)
+
+test-atom-deep-copy-iterative: $(ATOM_DEEP_COPY_TEST_BIN) $(ATOM_DEEP_COPY_PAGES_TEST_BIN)
 	@$(call cetta_exec,./$(ATOM_DEEP_COPY_TEST_BIN))
+	@$(call cetta_exec,./$(ATOM_DEEP_COPY_PAGES_TEST_BIN))
 
 $(ATOM_DATA_EQUALITY_TEST_BIN): tests/test_atom_data_equality.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/atom.h $(RUNTIME_STATS_SECTIONED_OBJ) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
@@ -7347,7 +7356,7 @@ $(SPACE_COMPOSED_CURSOR_TEST_BIN): $(SPACE_COMPOSED_CURSOR_TEST_OBJ) $(FALLBACK_
 	$(CC) $(CFLAGS) -o $@ $(SPACE_COMPOSED_CURSOR_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
 
 SPACE_SOURCE_TEST = runtime/test_space_source-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
-$(SPACE_SOURCE_TEST): tests/test_space_source.c src/space_source.h $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
+$(SPACE_SOURCE_TEST): tests/test_space_source.c src/space_source.h src/relational_plan.h $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER) native/mam/cetta_mam_columns.h
 	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
 
@@ -7544,14 +7553,14 @@ $(CONDITION_GRAPH_TEST_BIN): tests/test_condition_graph.c src/condition_graph.c 
 # exactly the facts a scan selects and no other record, a symbol the
 # dictionary lacks answers nothing without a read, and malformed files are
 # refused when opened.
-runtime/cetta-pack-space: tools/pack_space.c src/flat_rows.h src/flat_rows.c src/act_trie.h src/act_trie.c native/mam/cetta_mam_occurrences.h src/space_file.c src/space_file.h native/mam/cetta_mam_order.h native/mam/cetta_mam_place.h
+runtime/cetta-pack-space: tools/pack_space.c src/flat_rows.h src/flat_rows.c src/act_trie.h src/act_trie.c native/mam/cetta_mam_occurrences.h src/space_file.c src/space_file.h native/mam/cetta_mam_order.h native/mam/cetta_mam_place.h native/mam/cetta_mam_columns.h
 	@mkdir -p $(@D)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I. -Isrc tools/pack_space.c src/flat_rows.c src/space_file.c src/act_trie.c -o $@
 
 .PHONY: pack-space
 pack-space: runtime/cetta-pack-space
 
-$(SPACE_FILE_TEST_BIN): tests/test_space_file.c src/space_file.c src/space_file.h native/mam/cetta_mam_order.h native/mam/cetta_mam_place.h $(BUILD_CONFIG_HEADER)
+$(SPACE_FILE_TEST_BIN): tests/test_space_file.c src/space_file.c src/space_file.h native/mam/cetta_mam_order.h native/mam/cetta_mam_place.h $(BUILD_CONFIG_HEADER) native/mam/cetta_mam_columns.h
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_space_file.c src/space_file.c -o $@ $(STANDALONE_LDFLAGS)
 
@@ -7586,6 +7595,49 @@ $(SHARED_OCCURRENCE_LOG_TEST_BIN): tests/test_shared_occurrence_log.c src/occurr
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_shared_occurrence_log.c src/occurrence_log.c -Wl,--wrap=malloc,--wrap=calloc -o $@ $(STANDALONE_LDFLAGS)
 
+# Process measurements use GNU time. The conformance check needs no perf counters.
+.PHONY: test-tcalc-measurements
+test-tcalc-measurements: $(BIN) runtime/cetta-pack-space tests/tcalc/measurements.metta \
+		benchmarks/tcalc/process_metrics.metta benchmarks/tcalc/measure.metta \
+		benchmarks/tcalc/measure_partners.metta benchmarks/tcalc/measure_publication.metta \
+		benchmarks/tcalc/measure_file_space.metta benchmarks/tcalc/measure_places.metta \
+		benchmarks/tcalc/measure_lean_export.metta benchmarks/tcalc/measure_domains.metta \
+		benchmarks/tcalc/measure_prefix.metta
+	@$(CETTA_BIN_INVOKE) --no-results --lang petta tests/tcalc/measurements.metta \
+		"$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR)/lean.tcalc)"
+
+MAM_DECIMAL_TEST := runtime/test_mam_decimal.$(BUILD_OBJ_TAG)
+$(MAM_DECIMAL_TEST): tests/test_mam_decimal.c native/mam/cetta_mam_decimal.h native/mam/cetta_mam_decimal_prefix.h $(BUILD_CONFIG_HEADER)
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
+
+.PHONY: test-mam-decimal
+test-all test-lean-kernel test-tcalc-core test-parser-word-grounding-v1: test-mam-decimal
+test-mam-decimal: $(MAM_DECIMAL_TEST)
+	@$(MAM_DECIMAL_TEST)
+
+MAM_PACKED_TEST := runtime/test_mam_packed_prefix.$(BUILD_OBJ_TAG)
+$(MAM_PACKED_TEST): tests/test_mam_packed_prefix.c native/mam/cetta_mam_bit_rank.h \
+        native/mam/cetta_mam_packed_prefix.h $(BUILD_CONFIG_HEADER)
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
+
+.PHONY: test-mam-packed-prefix
+test-all test-lean-kernel test-tcalc-core: test-mam-packed-prefix
+test-mam-packed-prefix: $(MAM_PACKED_TEST)
+	@$(MAM_PACKED_TEST)
+
+MAM_ROW_TEST := runtime/test_mam_row_index.$(BUILD_OBJ_TAG)
+$(MAM_ROW_TEST): tests/test_mam_row_index.c native/mam/cetta_mam_byte_names.h native/mam/cetta_mam_row_index.h \
+        native/mam/cetta_mam_postings.h native/mam/cetta_mam_compact_index.h native/mam/cetta_mam_bucket10.h $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
+
+.PHONY: test-mam-row-index
+test-all test-tcalc-core: test-mam-row-index
+test-mam-row-index: $(MAM_ROW_TEST)
+	@$(MAM_ROW_TEST)
+
 MAM_JOINT_TEST := runtime/test_mam_joint_choices.$(BUILD_OBJ_TAG)
 $(MAM_JOINT_TEST): tests/test_mam_joint_choices.c native/mam/cetta_mam_joint_choices.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
@@ -7607,7 +7659,8 @@ test-mam-occurrences: $(MAM_OCCURRENCES_TEST)
 	@$(MAM_OCCURRENCES_TEST)
 
 MAM_PLACE_ENV_TEST := runtime/test_mam_place_env.$(BUILD_OBJ_TAG)
-$(MAM_PLACE_ENV_TEST): tests/lean/test_place_env.c native/mam/cetta_mam_place.h native/mam/cetta_mam_place_env.h native/mam/cetta_mam_place_head.h $(BUILD_CONFIG_HEADER)
+$(MAM_PLACE_ENV_TEST): tests/lean/test_place_env.c native/mam/cetta_mam_place.h native/mam/cetta_mam_place_env.h \
+                      native/mam/cetta_mam_place_head.h native/mam/cetta_mam_read_memo.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
@@ -7892,9 +7945,9 @@ test-relational-plan-mutations: $(RELATIONAL_PLAN_TEST_BIN) $(BIN) lib/proc.mett
 	@set -eu; \
 	mutation_dir=runtime/bootstrap/relational-plan-mutations-$(BUILD_OBJ_TAG); \
 	mkdir -p "$$mutation_dir"; \
-	for kind in multiplicity range count-overflow revision generation private-alias sharing encoding whole-variable open-order open-unbound seed dense-seed seek intersection resume restore plan-retention incidence trail-restore trail-bound; do \
+	for kind in multiplicity range count-overflow probe-overflow probe-weight probe-parts probe-ground revision generation private-alias sharing encoding whole-variable open-order open-unbound seed dense-seed seek intersection resume restore plan-retention incidence trail-restore trail-bound; do \
 		module=plan; other=cursor; \
-		case "$$kind" in multiplicity|range|count-overflow|seek|intersection|resume|restore|plan-retention|incidence|trail-restore|trail-bound) module=cursor; other=plan;; esac; \
+		case "$$kind" in multiplicity|range|count-overflow|probe-overflow|probe-weight|probe-parts|seek|intersection|resume|restore|plan-retention|incidence|trail-restore|trail-bound) module=cursor; other=plan;; esac; \
 		python3 tests/support/mutate_relational_plan.py "src/relational_$$module.c" "$$kind" "$$mutation_dir/$$kind.c"; \
 		$(CC) $(CPPFLAGS) $(CFLAGS) -c "$$mutation_dir/$$kind.c" -o "$$mutation_dir/$$kind.o"; \
 		$(CC) $(CFLAGS) -o "$$mutation_dir/$$kind" \
@@ -7910,6 +7963,10 @@ test-relational-plan-mutations: $(RELATIONAL_PLAN_TEST_BIN) $(BIN) lib/proc.mett
 		elif [ "$$kind" = plan-retention ]; then assertion='atomic_load(&plan->references) == 2u'; \
 		elif [ "$$kind" = count-overflow ]; then assertion='!cetta_relational_plan_count(plan'; \
 		elif [ "$$kind" = trail-restore ]; then assertion='cetta_relational_plan_count(plan, &space, &count, &expected) && count == 27u'; \
+		elif [ "$$kind" = probe-overflow ]; then assertion='cetta_relational_plan_probe(plan, &space, 2'; \
+		elif [ "$$kind" = probe-weight ]; then assertion='total == 1 && clipped == 1'; \
+		elif [ "$$kind" = probe-parts ]; then assertion='observed == (cap < 3 ? cap : 3)'; \
+		elif [ "$$kind" = probe-ground ]; then assertion='== CETTA_NATIVE_QUERY_DECLINED'; \
 		elif [ "$$kind" = open-unbound ]; then assertion='prepared == enumerable'; \
 		elif [ "$$kind" = dense-seed ]; then assertion='dense_seeded == reference'; \
 		else assertion='actual == reference'; fi; \
@@ -8507,7 +8564,7 @@ SUITE_COMPREHENSIVE_GATES += test-abt-mutations
 test-abt: $(ABT_TEST_BIN) test-abt-mm2-boundary test-rhocalc-abt-substitution test-abt-default-signatures test-lib-parse-abt-bridge test-abt-integration-ledger
 	@result=$$(./$(ABT_TEST_BIN) 2>&1); \
 	printf '%s\n' "$$result"; \
-	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 337 337 0)')" -ne 1 ] || \
+	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 353 353 0)')" -ne 1 ] || \
 	   [ "$$(printf '%s\n' "$$result" | grep -Fxc 'PASS: iterative capture-avoiding ABT core')" -ne 1 ]; then \
 		echo "FAIL: ABT core exact summary absent or duplicated"; \
 		exit 1; \
@@ -9290,7 +9347,10 @@ endif
 STAGE0_OBJ = $(patsubst langdef/%,runtime/objects/langdef/%,$(patsubst %.c,%.$(BUILD_OBJ_TAG).stage0.o,$(filter-out $(COMPILED_LANGUAGE_INSTANCE_SRC),$(SRC)))) $(KERNEL_COMPONENT_OBJ) $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE)
 CESTA_COMPILER_STAMP = $(BOOTSTRAP_TMPDIR)/compiler.$(BUILD_OBJ_TAG).stamp
 BUILD_CONFIG_INPUTS = Makefile make/build_object_tag.mk $(VERSION_FILE) $(CESTA_COMPILER_STAMP)
-DEPS = $(OBJ:.o=.d) $(STAGE0_OBJ:.o=.d) \
+DEPS = $(patsubst %.o,%.d,$(filter %.o,$(OBJ))) $(STAGE0_OBJ:.o=.d) \
+	$(IO_RUNTIME_TEST_OBJ:.o=.d) \
+	$(IO_RUNTIME_BENCH_OBJ:.o=.d) \
+	$(IO_RUNTIME_MUTATION_OBJ:.o=.d) \
 	$(PREPARED_PURE_ANSWER_TEST_OBJ:.o=.d) \
 	$(SHARED_RETURN_PRODUCER_TEST_OBJ:.o=.d) \
 	$(NATIVE_CONDITIONAL_CONTEXT_TEST_OBJ:.o=.d) \
@@ -9384,9 +9444,11 @@ $(OP_LANG_PREPARED_HEADER_V1): $(OP_LANG_PREPARE_TOOL_V1)
 	@mkdir -p $(dir $@)
 	$(OP_LANG_PREPARE_TOOL_V1) $@
 
-# LDFLAGS names the archives of BRIDGE_DEPS. So they are there before a program of this configuration is linked, also
-# when the program does not wait for the host.
-$(BUILD_CONFIG_HEADER): $(BUILD_CONFIG_STAMP) | $(OP_LANG_PREPARED_HEADER_V1) $(BRIDGE_DEPS)
+# Standalone tools link the archives named by LDFLAGS. The host and
+# its clients also request the full bridge set explicitly. Keeping that
+# distinction here lets the grammar compiler bootstrap independently.
+LINK_FLAG_DEPS = $(filter $(LDFLAGS),$(BRIDGE_DEPS))
+$(BUILD_CONFIG_HEADER): $(BUILD_CONFIG_STAMP) | $(OP_LANG_PREPARED_HEADER_V1) $(LINK_FLAG_DEPS)
 $(LAYOUT_WORDS_TEST_BIN) $(ASP_CDNL_TEST_BIN) $(ASP_WEIGHT_CERT_TEST_BIN) $(ASP_HALL_TEST_BIN) $(ASP_HALL_CERT_TEST_BIN) \
 $(SAT_TEST_BIN) $(LRA_SIMPLEX_TEST_BIN) $(PROV_KERNEL_TEST_BIN) test-native-memory: | $(BRIDGE_DEPS)
 
@@ -9665,7 +9727,7 @@ PRESENTATION_COMPILER = runtime/gslt_presentation_compile_v1
 # printer derives which of their positions hold data and which run.
 PRESENTATION_POSITION_ROLES = lib/presentation/position_roles.metta
 PRESENTATIONS = cstyle:MeTTaCStylePresentation:CStyle:Prog \
-	pystyle:MeTTaPythonStylePresentation:PythonStyle:Prog \
+	indent:MeTTaIndentPresentation:Indent:Prog \
 	rhostyle:MeTTaRhoStylePresentation:RhoStyle:Prog \
 	sexpr:MeTTaSExpressionPresentation:SExpression:SProg \
 	spoken:MeTTaSpokenPresentation:Spoken:Story \
@@ -11517,7 +11579,7 @@ $(LANGDEF_COMPILER_V1_BIN): $(LANGDEF_COMPILER_V1_OBJ) \
 		$(LANGDEF_GSLT_RULEC_DIRECT_V1_OBJ) $(RULEC_LIBRARY_OBJ) \
 		$(LANGDEF_GSLT_TCALC_DIRECT_V1_OBJ) \
 		$(LANGDEF_GSLT_RHOMETTA_DIRECT_V1_OBJ) \
-		$(LANGDEF_COMPILER_V1_LINK_OBJ) $(BRIDGE_DEPS) \
+		$(LANGDEF_COMPILER_V1_LINK_OBJ) $(LINK_FLAG_DEPS) \
 		$(RHO_ABSTRACT_SYNTAX_V1) $(RHO_RUNTIME_TERM_ABI_V1) \
 		$(RHOMETTA_PERSISTENT_RECEIVE_EXTENSION_V1)
 	@mkdir -p $(dir $@)
@@ -29533,7 +29595,7 @@ test-petta-memoization: $(BIN)
 	@echo "PASS: PeTTa opt-in memoization policy and effect boundaries"
 
 .PHONY: test-petta-match-existence-fusion
-test-petta-match-existence-fusion: $(BIN) tests/support/check_case_first_prefix.py
+test-petta-match-existence-fusion: $(BIN) tests/support/check_case_first_prefix.py tests/support/joint_presence.metta
 	@python3 tests/support/check_case_first_prefix.py ./$(BIN)
 	@set -e; \
 	for engine in native $(if $(filter 1,$(ENABLE_PATHMAP_SPACE)),pathmap,); do \
@@ -36710,7 +36772,7 @@ test-transform-non-perception: $(BIN) examples/transform_non_perception.metta ex
 	@echo "PASS: absence follows from a finished closure only (he, petta)"
 
 runtime/tcalc-r2-decide: tools/tcalc_r2_decide.c $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c \
-		$(TCALC_HEADERS) $(TCALC_LINK)
+		$(TCALC_PLACE_HEADERS) $(TCALC_HEADERS) $(TCALC_LINK)
 	@mkdir -p runtime
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_LINK) -o $@
 
@@ -42718,7 +42780,6 @@ test-help-flags: $(BIN) test-cli-diagnostics
 	   printf '%s\n' "$$help_long" | grep -Fq 'cetta --rho-reduction-limit <n> <file>' && \
 	   printf '%s\n' "$$help_long" | grep -Fq 'cetta --rho-scheduler <canonical|rotating> <file>' && \
 	   printf '%s\n' "$$help_long" | grep -Fq 'cetta --num-threads <n> <file>' && \
-	   HELP_TEXT="$$help_long" python3 -c "from pathlib import Path; import os, re, sys; text = Path('src/main.c').read_text(); accepted = sorted(set(re.findall(r'strcmp\\(argv\\[i\\],\\s*\\\"(--[^\\\"= ]+)\\\"\\)', text))); documented = sorted(set(re.findall(r'--[A-Za-z0-9-]+', os.environ['HELP_TEXT']))); sys.exit(0 if accepted == documented else 1)" >/dev/null && \
 	   printf '%s\n' "$$lang_list" | grep -Fq 'Strict-core rho-calculus reducer to quiescence' && \
 	   printf '%s\n' "$$lang_list" | grep -Fq 'Experimental productive and recurrent MeTTa candidate' && \
 	   printf '%s\n' "$$lang_list" | grep -Fq 'Experimental proof-relevant interaction and cost language' && \
@@ -49731,7 +49792,7 @@ $(JSON_GSLT_EMBEDDED_C_V1): \
 		$(JSON_GSLT_VALUE_TARGET_SOURCE_V1); \
 	mv "$$tmp_out" $@
 
-$(EQUATION_PREPARE_V1_TOOL): $(EQUATION_PREPARE_V1_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) native/prepared_bytes_v1.h native/prepared_artifact_v1.h native/deterministic_equation_plan_v1.h native/deterministic_equation_descent_v1.h native/gslt_composition_v1.h src/atom.h src/symbol.h $(BUILD_CONFIG_HEADER) $(BRIDGE_DEPS)
+$(EQUATION_PREPARE_V1_TOOL): $(EQUATION_PREPARE_V1_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) native/prepared_bytes_v1.h native/prepared_artifact_v1.h native/deterministic_equation_plan_v1.h native/deterministic_equation_descent_v1.h native/gslt_composition_v1.h src/atom.h src/symbol.h $(BUILD_CONFIG_HEADER) $(LINK_FLAG_DEPS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ $(EQUATION_PREPARE_V1_SRC) $(RUNTIME_STATS_SECTIONED_OBJ) -Wl,--gc-sections $(LDFLAGS) -fno-sanitize=all
 
@@ -49880,7 +49941,7 @@ JSON_NATIVE_HEADERS_V1 = \
 	native/json_runtime_v1.h \
 	native/json_value_v1.h \
 	native/json_direct_v1.h \
-	native/decimal_value_v1.h \
+	native/decimal_value_v1.h native/mam/cetta_mam_decimal.h \
 	$(JSON_PREDICTIVE_OUTPUTS_V1)
 
 LANGUAGE_DEF_PARSER_PACK_V1_HEADERS = \
@@ -50455,8 +50516,8 @@ test-language-notation-random: $(BIN) $(NOTATION_INPUTS) $(wildcard tests/langde
 NOTATION_JOBS ?= 1
 .PHONY: test-language-notation-corpus
 SUITE_COMPREHENSIVE_GATES += test-language-notation-corpus
-test-language-notation-corpus: $(BIN) $(NOTATION_INPUTS)
-	python3 tests/langdef/notation/check_corpus.py $(BIN) $(NOTATION_WORK)/corpus --jobs $(NOTATION_JOBS)
+test-language-notation-corpus: $(BIN) $(NOTATION_INPUTS) $(OSLF_CALLERS)/Once.module
+	python3 tests/langdef/notation/check_corpus.py $(BIN) $(NOTATION_WORK)/corpus --library $(OSLF_CALLERS) --jobs $(NOTATION_JOBS)
 
 .PHONY: test-lbnf-words-as-names-v1
 test-prime-suite: test-lbnf-words-as-names-v1
@@ -51112,7 +51173,7 @@ GSLT_TCALC_REFUSED_UNREALIZED_V1 = tests/langdef/gslt_tcalc/refused_unrealized_r
 GSLT_TCALC_REFUSED_UNBOUND_GUARD_V1 = tests/langdef/gslt_tcalc/refused_unbound_guard_v1.metta
 GSLT_TCALC_ANSWERS_V1_BIN = runtime/gslt-tcalc-answers-v1-$(BUILD_OBJ_TAG)
 
-$(GSLT_TCALC_ANSWERS_V1_BIN): tests/support/gslt_tcalc_answers_v1.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_LINK)
+$(GSLT_TCALC_ANSWERS_V1_BIN): tests/support/gslt_tcalc_answers_v1.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_PLACE_HEADERS) $(TCALC_HEADERS) $(TCALC_LINK)
 	@mkdir -p $(dir $@)
 	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_LINK) -o $@
 
@@ -55642,7 +55703,8 @@ test-petta-fixed-input-identity: $(BIN)
 $(ANSWER_STORAGE_TEST_BIN): $(ANSWER_STORAGE_TEST_OBJ) $(PETTA_SEARCH_MACHINE_TEST_LINK_OBJ) $(BRIDGE_DEPS)
 	$(CC) $(CFLAGS) -o $@ $(ANSWER_STORAGE_TEST_OBJ) $(PETTA_SEARCH_MACHINE_TEST_LINK_OBJ) $(LDFLAGS)
 
-$(ANSWER_STORAGE_TEST_OBJ): tests/support/test_answer_storage.c src/answer_storage.h $(BUILD_CONFIG_HEADER)
+$(ANSWER_STORAGE_TEST_OBJ): tests/support/test_answer_storage.c src/answer_storage.h src/term_blocks.h \
+		native/mam/cetta_mam_blocks.h native/mam/cetta_mam_place.h src/prepared_pure_native.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
 
@@ -57029,7 +57091,7 @@ $(TMETTA_RUNTIME_TEST): tests/tmetta/test_runtime.c $(EMBED_RUNTIME_OBJ) $(BRIDG
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS) \
 		-Wl,--wrap=cetta_native_handle_alloc -Wl,--wrap=match_atoms -Wl,--wrap=match_atoms_builder \
 		-Wl,--wrap=space_match_scan_bind -Wl,--wrap=match_atoms_atom_id_epoch -Wl,--wrap=space_match_stream_take \
-		-Wl,--wrap=space_match_join_bind \
+		-Wl,--wrap=space_match_join_bind -Wl,--wrap=abt_instantiate_places \
 		-Wl,--wrap=atom_deep_copy_session_new -Wl,--wrap=atom_deep_copy_session_copy
 .PHONY: test-relay test-relay-clauses test-relay-workloads test-relay-watch test-relay-cubical
 .PHONY: test-relay-ambient-hotg relay-theories test-relay-theories test-relay-views
@@ -57192,6 +57254,7 @@ test-relay-observation-live: all
 .PHONY: test-relay-modules
 test-relay-modules: $(BIN)
 	@python3 -B tests/relay/check_modules.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_lists.py --binary ./$(BIN) --check-only
 
 .PHONY: test-relay-mixed test-relay-mixed-kernel test-relay-mixed-stamp
 test-relay-mixed: $(BIN)
@@ -57241,6 +57304,7 @@ test-relay-open: $(BIN)
 	@python3 -B tests/relay/check_domains.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_first_pattern_index.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_transform_legs.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_ordered_spaces.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_funded.py --binary ./$(BIN)
 
 test-relay-lean: $(BIN)
@@ -57258,6 +57322,7 @@ test-relay: all test-relay-firing-observations test-relay-open test-relay-module
 	@python3 -B tests/relay/check_alike.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_automatic.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_developments.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_spine_conversion.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_receipt_origins.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_lean_mm0.py --binary ./$(BIN)
 	@python3 -B tests/relay/compare_revision.py --binary ./$(BIN)
@@ -58854,4 +58919,5 @@ include mk/transform_axes.mk
 include mk/checked_routes.mk
 include mk/proof_documents.mk
 include mk/proof_checkers.mk
+test-tcalc-measurements: $(PROOF_CHECKER_DIR)/lean.tcalc
 include mk/proof_libraries.mk

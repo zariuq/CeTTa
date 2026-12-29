@@ -9,6 +9,11 @@
 !(all-succ d)
 (= (twice $x) (collapse (superpose ($x $x))))
 !(twice 1)
+; A direct traversal must resolve the caller's lexical operands.
+!(let $x a (collapse (superpose ($x $x))))
+!(let $x (box 3) (collapse (superpose ($x $x))))
+!(let $x a (collapse (superpose ($x $free $x))))
+!(let $x a (collapse (superpose ((box $x) $x))))
 ; Empty and errors inside collapse.
 (= (none) (empty))
 (= (with-empty) (collapse (superpose (1 (none) 2))))

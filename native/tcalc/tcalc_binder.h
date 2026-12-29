@@ -44,12 +44,13 @@ TcSpelling tc_spell_renumber(TcTerms *terms, TcSpelling list, const TcTerm *befo
                              const uint32_t *order, const TcTerm *after, uint32_t count);
 TcSpelling tc_program_spellings(const TcProgram *program);
 void tc_rule_spellings(TcProgram *program, TcSpelling products);
+void tc_rule_surroundings(TcProgram *program, uint32_t count, TcSpelling products);
 bool tc_add_occurrence(TcProgram *program, TcTerm term, TcSpelling spelling);
 TcSpelling tc_listed_spellings(const TcTerms *terms, const TcOutcomes *output, size_t i, bool ambiguous);
 TcSpelling tc_product_spelling(TcTerms *terms, const TcTerm *patterns, const uint64_t *selection,
                                uint32_t count, uint32_t locals, TcSpelling state, TcTerm pattern,
                                TcSpelling spelling, TcTerm closed, TcTerm made, TcSpelling ports,
-                               const TcTerm *views);
+                               const TcTerm *views, uint32_t surrounding);
 TcOutcomes *tc_successors_of(TcProgram *program, const TcInterpretation *how, const TcProgram *state);
 TcSpelling tc_spell_plug(TcTerms *terms, TcSpelling parent, uint32_t place, TcTerm result,
                          TcSpelling child);
@@ -89,6 +90,14 @@ TcTerm tc_binding_form(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint
 /* Capture an opened subject over distinct fresh parameters, outermost first.
  * Zero means the subject or the application spine could not be closed. */
 TcTerm tc_binder_capture(TcTerms *terms, const TcTerm *names, uint32_t count, TcTerm subject);
+/* Capture distinct names in opening order. Domain i lives under
+ * names[0..i), and an optional result under all count names. Return
+ * the bodies without lambda wrappers. The caller owns disjoint,
+ * stable arrays and can omit either domains or result. A prefix of
+ * length zero leaves the corresponding body alone. On failure none
+ * of the proposed bodies may be used. */
+bool tc_binder_capture_prefixes(TcTerms *terms, const TcTerm *names, uint32_t count,
+                                TcTerm *domains, TcTerm *result);
 /* The function whose value at a closed argument, which may be a compound
  * term, is the closed subject: every occurrence becomes the parameter. */
 TcTerm tc_binder_abstract(TcTerms *terms, TcTerm argument, TcTerm subject);
@@ -161,6 +170,26 @@ TcTerm tc_binder_readback(TcBinder *, TcBinderInstance, TcTerm candidate);
  * They stay in application order, starting at first. */
 TcTerm tc_binder_readback_fields(TcBinder *, TcTerm body, TcTerm tuple,
                                  uint32_t first, uint32_t count, TcTerm candidate);
+/* Read only the arguments requested by the body. Positions are
+ * outermost first in [0,count). Each read returns the same nonzero
+ * term at that position, or zero on failure. Reads may intern terms
+ * in this pool, but must not collect, change the view, reenter the
+ * binder, or depend on the order or number of requests. The caller
+ * keeps the view alive through return, including across relocation. */
+typedef TcTerm (*TcBinderReadArgument)(const void *view, uint32_t position);
+TcTerm tc_binder_readback_projection(TcBinder *, TcTerm body, uint32_t count,
+                                     TcBinderReadArgument read, const void *view);
+/* The same ordered row can represent a complete scope. Every loose
+ * index must then have an image. An index past the row declines the
+ * substitution. Failure to supply a requested live entry reports
+ * TC_DECIDED_NO_MEMORY. The result pointer must be non-null.
+ * On admission of well-formed syntax, the set of requested positions
+ * is exactly {count - 1 - i | i occurs loose in the original body}.
+ * This holds even if some images agree or leave the body unchanged.
+ * Discard partial answers and observations on failure. */
+TcDecision tc_binder_substitute_projection(TcBinder *, TcTerm body, uint32_t count,
+                                           TcBinderReadArgument read, const void *view,
+                                           TcTerm *result);
 
 /* Remove count consecutive binders. Arguments are in application order
  * (outermost first) and live in the surrounding scope. Free references
@@ -172,11 +201,30 @@ typedef struct {
     TcTerm value;
 } TcBinderImage;
 
-/* Simultaneous substitution on the free indices of body. An index with no
- * image makes the substitution undefined. Images are in the target scope. */
+/* Simultaneous substitution on the free indices of body. The first
+ * occurrence of an index supplies its image in the target scope. An
+ * index with no image makes the substitution undefined. The caller
+ * keeps the row and its values valid through return. */
 TcDecision tc_binder_substitute_scope(TcBinder *binder, TcTerm body, const TcBinderImage *image,
                                       uint32_t count, TcTerm *result);
 TcTerm tc_binder_append(TcBinder *binder, TcTerm function, TcTerm spine, uint32_t first);
+/* A conservative check on one operand of a visible syntactic prefix.
+ * A caller that also computes the residual after each opening must
+ * separately rule out intervening applications and builders. */
+bool tc_binder_prefix_argument(const TcTerms *terms, TcTerm value);
+/* Open a visible prefix in application order, without computing
+ * applications exposed by substitution. The caller advances by *used,
+ * which can be smaller than count. A non-abstraction is returned
+ * unchanged with zero arguments used. Invalid slices and failed edits
+ * return zero. The caller supplies live arguments and a non-null used.
+ * Keep an argument array stable during the call, or pass its stored
+ * expression and first field when the backing store can move. */
+TcTerm tc_binder_open_arguments(TcBinder *binder, TcTerm function, const TcTerm *args,
+                                uint32_t count, uint32_t *used);
+TcTerm tc_binder_open_fields(TcBinder *binder, TcTerm function, TcTerm tuple,
+                             uint32_t first, uint32_t count, uint32_t *used);
+/* Apply all arguments, computing exposed applications and retaining
+ * any pending tail. The caller keeps args stable through the call. */
 TcTerm tc_binder_apply(TcBinder *binder, TcTerm function, const TcTerm *args, uint32_t count);
 TcTerm tc_binder_make(TcBinder *binder, TcTerm closed_template, uint64_t first_fresh, uint32_t fresh);
 /* The term without applied abstractions: each of them is computed, for one

@@ -105,6 +105,7 @@ struct PpnImage {
     PpnHeap heap;
     size_t constant_words; /* the heap's prefix of the program's constants */
     PpnOpen *open;
+    PpnCapturePrefix *capture_prefix;
     size_t most_bytes, most_heap, most_frames; /* 0: no limit of its own */
     /* What the collector reads: each body's register types, the body of
      * each code index, the registers that are still read from there on, as
@@ -2301,6 +2302,8 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
             memcpy(im->heap.words, v->constants.words, 8u * v->constants.len);
         im->heap.len = im->constant_words = v->constants.len;
         im->open = v->open;
+        if (v->piece_results == 1u && !v->piece_bytes)
+            im->capture_prefix = v->capture_prefix;
         im->most_bytes = v->most_bytes;
         ok = ok && generate(im, v, &t, width, why, why_size);
         if (ok) {
@@ -2531,8 +2534,19 @@ static void forward(uint64_t *slot, PpnHeap *from, PpnHeap *to, size_t constants
  * records' elements.  The heap then has room for twice what survived and
  * one block's records, and more the more frames there are, since the next
  * collection looks at all of them again. */
-static bool collect(PpnImage *im) {
+static bool collect(PpnImage *im, void *context) {
     uint64_t *state = (uint64_t *)im->state;
+    /* EXTEND makes a fresh record whose open field is seen only by
+     * the root result. No input, sibling or waiting frame can refer
+     * to it. Detach both ends together before forwarding any root. */
+    if (im->capture_prefix && state[PPN_STATE_PREFIX / 8u]) {
+        size_t field = (state[PPN_STATE_LAST / 8u] + state[PPN_STATE_FIELD / 8u]) / 8u;
+        if (field < im->heap.len &&
+            im->capture_prefix(context, &im->heap, state[PPN_STATE_PREFIX / 8u], field)) {
+            state[PPN_STATE_PREFIX / 8u] = 0u;
+            state[PPN_STATE_LAST / 8u] = 0u;
+        }
+    }
     PpnHeap to = {0};
     if (!heap_reserve(&to, im->heap.len))
         return false;
@@ -2764,7 +2778,7 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
             break;
         }
         case PPN_CODE_HEAP:
-            if (!collect(im)) {
+            if (!collect(im, poll_context)) {
                 im->declined = "the heap could not be collected";
                 return PPN_RUN_DECLINED;
             }
@@ -2778,7 +2792,7 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
              * collection comes first, and the block asks once more. */
             asked = !asked && im->heap.len > im->heap.cap - im->heap.cap / 8u;
             if (asked) {
-                if (collect(im))
+                if (collect(im, poll_context))
                     break;
                 im->declined = "the heap could not be collected";
                 return PPN_RUN_DECLINED;

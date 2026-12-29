@@ -37,4 +37,14 @@ static inline bool cetta_gc_keep_survivors(size_t occupied, size_t last_full) {
     return occupied / 2u < last_full;
 }
 
+/* The old region is already in the footprint. Charge it again only
+ * when the next pass is expected to move it. Waiting readers add one
+ * allowance for the part rebuilt on this pass. See PromotionAllowance. */
+static inline size_t cetta_gc_promotion_budget(size_t held, size_t prior,
+                                              bool keep, bool waiting) {
+    size_t fresh = prior <= held ? held - prior : held;
+    size_t work = keep ? fresh : held;
+    return cetta_gc_budget_add(held, cetta_gc_budget_add(work, waiting ? fresh : 0));
+}
+
 #endif

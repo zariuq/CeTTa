@@ -24,6 +24,7 @@
 #include "native/tptp_module.h"
 #include "native/hol_light/hol_cetta_module.h"
 #include "native/tcalc/tcalc_cetta_module.h"
+#include "native/oslf/cetta_module.h"
 #include "native/mm0/mm0_cetta_module.h"
 #if CETTA_BUILD_WITH_JSON_GSLT
 #include "native/lean/lean_cetta_module.h"
@@ -1312,6 +1313,7 @@ static const CettaNativeBuiltinModule g_native_modules[] = {
     /* Keyed by name, with no bit of the import mask: the module answers once
      * lib/tcalc.metta is imported (native_module_loaded). */
     {"tcalc", 0u, NULL, "__cetta_lib_tcalc_", cetta_tcalc_module_call, NULL},
+    {"oslf", 0u, NULL, "__cetta_lib_oslf_", cetta_oslf_module_call, NULL},
     /* Keyed by name too: it answers once lib/tptp.metta is imported.  Its
      * values are CeTTa's term language, as langdef's are. */
     {"tptp", 0u, NULL, "__cetta_lib_tptp_", tptp_module_call, NULL,

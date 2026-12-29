@@ -5,6 +5,8 @@
 #include "tcalc_syntax.h"
 #include "tcalc_binder.h"
 #include "tcalc_binder_name.h"
+#include "../mam/cetta_mam_place_env.h"
+#include "../mam/cetta_mam_decimal.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
 #include "tcalc_formation.h"
@@ -142,14 +144,19 @@ typedef struct {
     uint32_t next;
     size_t first;
     uint32_t level, scope_binders;  /* of the scope around it */
-    uint32_t parameters;           /* implicit receiver binders */
+    uint32_t receiver_binders;
     bool spelled;
 } OpenTerm;
+
+/* The distance to a name counts every abstraction, including those
+ * without names. Only named heads can match a spelling. */
+typedef struct { uint32_t form, depth; } BoundName;
 
 typedef struct {
     OpenTerm *open; size_t depth, open_cap;
     TcTerm *part; TcSpelling *spelling; size_t parts, part_cap;
-    const Form **binder; uint32_t binders; size_t binder_cap;   /* the heads of the abstractions around the place */
+    BoundName *binder; uint32_t named, binders, implicit; size_t binder_cap;
+    CettaMamPlaceName *name_index;
 } TermReading;
 
 static void term_reading_free(TermReading *reading) {
@@ -157,6 +164,7 @@ static void term_reading_free(TermReading *reading) {
     free(reading->part);
     free(reading->spelling);
     free(reading->binder);
+    free(reading->name_index);
 }
 
 typedef struct {
@@ -723,7 +731,8 @@ typedef struct LexicalBinding {
 typedef struct {
     const char **name; size_t *length; uint32_t count, cap;   /* variable names */
     const LexicalBinding *lexical;
-    const Form *fixed;            /* all clauses of the enclosing transform */
+    const Form *rule;
+    bool names_read;
     uint32_t level, *levels, declared;
     uint32_t *parents;
     size_t parent_capacity;
@@ -827,11 +836,37 @@ static TcTerm outside_term(Reader *r, TcTerms *t, const Form *f, Scope *scope) {
     return term;
 }
 
-static bool bound_spelling(const TermReading *around, const Form *f, uint32_t *position) {
-    for (uint32_t i = 0; i < around->binders; ++i) {
-        const Form *b = around->binder[around->binders - 1 - i];
-        if (b && b->length == f->length + 1 && !memcmp(b->text, f->text, f->length)) {
-            if (position) *position = i;
+static uint64_t spelling_key(const Form *word, size_t length) {
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < length; ++i) h = (h ^ (unsigned char)word->text[i]) * UINT64_C(1099511628211);
+    return h;
+}
+
+/* A receiver binds the complete variable token. Only a written
+ * lambda has a dot to strip. A hash selects candidates, never a name. */
+static size_t binding_length(const Form *head) {
+    return head->length - (head->kind != F_VARIABLE);
+}
+
+static void index_spelling(const Reader *r, uint32_t row) {
+    const TermReading *reading = &r->reading;
+    const Form *head = form_at(r, reading->binder[row - 1].form);
+    cetta_mam_place_name_push(reading->name_index, (uint32_t)reading->binder_cap, row,
+                              spelling_key(head, binding_length(head)));
+}
+
+static bool bound_spelling(const Reader *r, const Form *f, uint32_t *position) {
+    const TermReading *around = &r->reading;
+    if (!around->named) return false;
+    const CettaMamPlaceName *index = around->name_index;
+    uint32_t i = index ? cetta_mam_place_name_head(index, (uint32_t)around->binder_cap,
+                                                  spelling_key(f, f->length)) : around->named;
+    for (; i; i = index ? index[i - 1].previous : i - 1) {
+        BoundName at = around->binder[i - 1];
+        const Form *b = form_at(r, at.form);
+        if (b->kind == f->kind && binding_length(b) == f->length &&
+            !memcmp(b->text, f->text, f->length)) {
+            if (position) *position = around->binders - at.depth;
             return true;
         }
     }
@@ -846,21 +881,33 @@ static TcTerm single_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
     switch (f->kind) {
     case F_SYMBOL: {
         uint32_t position;
-        if (bound_spelling(around, f, &position)) return bound_term(t, position);
+        if (bound_spelling(r, f, &position)) return bound_term(t, position);
         bool nominal = scope->receipt_names && f->text[0] == '@';
         if (f->length > 1 && (f->text[0] == '^' || nominal) && isdigit((unsigned char)f->text[1])) {
-            uint64_t number = 0;
-            for (size_t i = 1; i < f->length; ++i) {
-                unsigned char c = (unsigned char)f->text[i];
-                if (!isdigit(c) || number > (UINT32_MAX - (uint64_t)(c - '0')) / 10u) {
-                    fail(r, f->line, f->column, nominal ? "invalid scoped name" : "invalid bound variable index");
-                    return 0;
-                }
-                number = number * 10u + (uint64_t)(c - '0');
+            /* A binder may have redundant leading zeroes, including
+             * more than one word of them. Preserve the final digit. */
+            size_t start = 1;
+            while (start < f->length - 1 && f->text[start] == '0') ++start;
+            uint64_t number;
+            if (f->length - start > 10u ||
+                !cetta_mam_decimal19(f->text + start, f->length - start, &number) ||
+                number > UINT32_MAX) {
+                fail(r, f->line, f->column, nominal ? "invalid scoped name" : "invalid bound variable index");
+                return 0;
             }
             if (nominal) {
                 TcTerm value = tc_integer(t, (int64_t)number);
                 return value ? tc_binding_form(t, TC_BINDER_NAME, &value, 1) : 0;
+            }
+            /* Numeric indices count the binders written in the text.
+             * Implicit receiver binders shift them without capturing. */
+            for (uint32_t i = around->named, left = around->implicit; i && left; ) {
+                BoundName at = around->binder[--i];
+                if (around->binders - at.depth > number) break;
+                if (form_at(r, at.form)->kind == F_VARIABLE) {
+                    --left;
+                    ++number;
+                }
             }
             if (number >= around->binders) {
                 fail(r, f->line, f->column, "bound variable is outside its binder");
@@ -878,11 +925,8 @@ static TcTerm single_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bo
             fail(r, f->line, f->column, "a variable stands at most 4096 lists deep in a term");
             return 0;
         }
-        for (uint32_t index = 0; index < around->binders; ++index) {
-            const Form *v = around->binder[around->binders - 1 - index];
-            if (v && v->kind == F_VARIABLE && v->length == f->length && !memcmp(v->text, f->text, f->length))
-                return bound_term(t, index);
-        }
+        uint32_t bound;
+        if (bound_spelling(r, f, &bound)) return bound_term(t, bound);
         if (scope->parameter_sort) {
             for (uint32_t i = 0; i < scope->declared; ++i)
                 if (scope->length[i] == f->length && !memcmp(scope->name[i], f->text, f->length))
@@ -937,66 +981,134 @@ static const Form *abstraction_head(const Reader *r, const Form *f, const Scope 
     return *named || native ? head : NULL;
 }
 
+/* A short receiver binds its own $-names. Scan its clauses as a
+ * single lexical unit, so a name in an early make can be supplied by
+ * a later take. Inner receivers introduce only names left over after
+ * the surrounding scope. Ordinary state variables stay outside. */
+static bool short_receiver(const Reader *r, const Form *f) {
+    if (f->kind != F_LIST || f->count < 2) return false;
+    const Form *head = item_of(r, f, 0);
+    if (!is_word(r, head, "await") && !is_word(r, head, "whenever")) return false;
+    for (uint32_t i = 1; i < f->count; ++i) {
+        const Form *part = item_of(r, f, i);
+        if (part->kind != F_LIST || !part->count) return false;
+        const Form *op = item_of(r, part, 0);
+        if (!is_word(r, op, "take") && !is_word(r, op, "read") && !is_word(r, op, "make") &&
+            !is_word(r, op, "tell") && !is_word(r, op, "check") && !is_word(r, op, "absent") &&
+            !is_word(r, op, "any") && !is_word(r, op, "fresh") &&
+            !is_word(r, op, "query") && !is_word(r, op, "count") && !is_word(r, op, "collect")) return false;
+    }
+    return true;
+}
+
 static bool push_binder(Reader *r, const Form *name) {
     TermReading *reading = &r->reading;
     if (reading->binders == UINT32_MAX) return no_memory(r);
-    if (reading->binders == reading->binder_cap) {
+    if (name && reading->named == reading->binder_cap) {
         size_t cap = reading->binder_cap ? 2 * reading->binder_cap : 16;
-        const Form **grown = realloc(reading->binder, cap * sizeof *grown);
+        if (cap <= reading->binder_cap || cap > SIZE_MAX / sizeof *reading->binder) return no_memory(r);
+        BoundName *grown = realloc(reading->binder, cap * sizeof *grown);
         if (!grown) return no_memory(r);
         reading->binder = grown;
         reading->binder_cap = cap;
+        /* The first few names fit a short scan. Index deeper scopes
+         * on growth, retaining the scan on allocation failure. */
+        free(reading->name_index);
+        reading->name_index = reading->named && cap <= UINT32_MAX ?
+            calloc(cap, sizeof *reading->name_index) : NULL;
+        if (reading->name_index)
+            for (uint32_t i = 1; i <= reading->named; ++i) index_spelling(r, i);
     }
-    reading->binder[reading->binders++] = name;
+    ++reading->binders;
+    if (name) {
+        reading->binder[reading->named++] = (BoundName){(uint32_t)(name - r->form), reading->binders};
+        if (reading->name_index) index_spelling(r, reading->named);
+    }
+    if (name && name->kind == F_VARIABLE) ++reading->implicit;
     return true;
 }
 
-static bool acting_head(const Reader *r, const Form *f) {
-    if (f->kind != F_LIST || !f->count) return false;
-    const Form *h = item_of(r, f, 0);
-    return is_word(r, h, "await") || is_word(r, h, "whenever");
-}
-
-/* A fixed transform binds across all its clauses, including clauses
- * written after a nested receiver. A receiver inside another clause
- * cannot contribute one of its private names to the enclosing scope. */
-static bool fixed_name(const Reader *r, const Form *f, const Form *name, uint32_t depth) {
-    if (f->kind == F_VARIABLE)
-        return name->length == f->length && !memcmp(name->text, f->text, f->length);
-    if (f->kind != F_LIST || (depth && acting_head(r, f)) || depth > TC_RULE_DEPTH + 2) return false;
-    for (uint32_t i = 0; i < f->count; ++i)
-        if (fixed_name(r, item_of(r, f, i), name, depth + 1)) return true;
-    return false;
-}
-
-/* Shorthand receivers have a single lexical scope across all clauses,
- * like fixed transforms. Nested receivers bind their own private names.
- * An explicit (clauses ...) body specifies its own binders, including none. */
-static bool receiver_names(Reader *r, const Form *f, const Scope *scope, bool in_rule, uint32_t depth) {
-    if (f->kind == F_VARIABLE) {
-        if (scope->fixed) {
-            if (fixed_name(r, scope->fixed, f, 0)) return true;
-        } else if (in_rule) {
-            for (uint32_t i = 0; i < scope->count; ++i)
-                if (scope->length[i] == f->length && !memcmp(scope->name[i], f->text, f->length)) return true;
-        }
-        for (uint32_t i = 0; i < r->reading.binders; ++i) {
-            const Form *v = r->reading.binder[i];
-            if (v && v->kind == F_VARIABLE && v->length == f->length && !memcmp(v->text, f->text, f->length))
-                return true;
-        }
-        return push_binder(r, f);
+/* Return the local name before opening its row for reuse. An anonymous
+ * abstraction contributes to the depth without taking an index row. */
+static const Form *pop_binder(Reader *r) {
+    TermReading *reading = &r->reading;
+    const Form *name = NULL;
+    if (reading->named && reading->binder[reading->named - 1].depth == reading->binders) {
+        name = form_at(r, reading->binder[reading->named - 1].form);
+        if (reading->name_index)
+            cetta_mam_place_name_pop(reading->name_index, (uint32_t)reading->binder_cap,
+                                      reading->named, spelling_key(name, binding_length(name)));
+        if (name->kind == F_VARIABLE) --reading->implicit;
+        --reading->named;
     }
-    if (f->kind != F_LIST || acting_head(r, f)) return true;
-    if (depth >= TC_RULE_DEPTH) return fail(r, f->line, f->column, "transform pattern is too deep");
-    for (uint32_t i = 0; i < f->count; ++i)
-        if (!receiver_names(r, item_of(r, f, i), scope, in_rule, depth + 1)) return false;
-    return true;
+    --reading->binders;
+    return name;
+}
+
+static bool receiver_names(Reader *r, const Form *root, Scope *scope, bool outer, bool in_rule) {
+    uint32_t *todo = NULL;
+    size_t items = 0, cap = 0;
+    const Form *at = root;
+    bool ok = true;
+    for (;;) {
+        if (at->kind == F_LIST && (at == root || !short_receiver(r, at))) {
+            for (uint32_t i = at->count; i; --i) {
+                if (!tc_push_u32(tc_memory_bytes, &todo, &items, &cap, r->item[at->first + i - 1])) {
+                    ok = no_memory(r);
+                    break;
+                }
+            }
+        } else if (at->kind == F_VARIABLE) {
+            if (outer) {
+                if (scope_index(scope, at->text, at->length) == UINT32_MAX) ok = no_memory(r);
+            } else if (!bound_spelling(r, at, NULL)) {
+                bool inherited = false;
+                for (uint32_t i = 0; (scope->rule || in_rule) && i < scope->count; ++i)
+                    if (scope->length[i] == at->length && !memcmp(scope->name[i], at->text, at->length)) {
+                        inherited = true;
+                        break;
+                    }
+                if (!inherited) ok = push_binder(r, at);
+            }
+        }
+        if (!ok || !items) break;
+        at = form_at(r, todo[--items]);
+    }
+    free(todo);
+    return ok;
+}
+
+static TcTerm close_receiver(Reader *r, TcTerms *t, Scope *scope, uint32_t slots,
+                             TcTerm *items, const TcSpelling *labels, uint32_t n) {
+    TcTerm head = items[0];
+    items[0] = tc_symbol(t, "clauses", 7);
+    TcTerm body = items[0] ? tc_expression(t, items, n) : 0;
+    TcSpelling style = body && labels ? tc_spell(t, body, NULL, 0, labels, n) : 0;
+    for (uint32_t i = 0; body && i < slots; ++i) {
+        const Form *param = pop_binder(r);
+        body = tc_binding_form(t, TC_BINDER_LAMBDA, &body, 1);
+        if (!body) return 0;
+        size_t len = param->length;
+        char *label = malloc(len);
+        if (!label) { no_memory(r); return 0; }
+        memcpy(label, param->text + 1, len - 1);
+        label[len - 1] = '.';
+        TcSpelling children[] = {0, style};
+        bool valid = tr_binder_head(label, len);
+        style = tc_spell(t, body, valid ? label : NULL, valid ? len : 0, children, 2);
+        free(label);
+    }
+    if (!body) return 0;
+    TcTerm pair[] = {head, body};
+    TcTerm result = tc_expression(t, pair, 2);
+    TcSpelling children[] = {0, style};
+    if (result) scope->spelling = tc_spell(t, result, NULL, 0, children, 2);
+    return t->failed ? 0 : result;
 }
 
 /* An operation of a binder has its name before its parts, where their
  * spellings are counted. */
-static bool open_term(Reader *r, const Form *f, const Scope *scope, bool in_rule) {
+static bool open_term(Reader *r, const Form *f, Scope *scope, bool in_rule) {
     TermReading *reading = &r->reading;
     OpenTerm list = {.form = f, .operation = TC_SYNTAX, .first = reading->parts, .level = scope->level,
                      .scope_binders = scope->scope_binders};
@@ -1009,27 +1121,23 @@ static bool open_term(Reader *r, const Form *f, const Scope *scope, bool in_rule
         if (!push_binder(r, named ? head : NULL)) return false;
         list.operation = TC_BINDER_LAMBDA;
         list.next = 1;
-    } else if (!scope->judgment && acting_head(r, f)) {
-        uint32_t before = reading->binders;
-        for (uint32_t i = 1; i < f->count; ++i) {
-            const Form *clause = item_of(r, f, i);
-            if (clause->kind != F_LIST || !clause->count) continue;
-            const Form *op = item_of(r, clause, 0);
-            if ((is_word(r, op, "take") || is_word(r, op, "read") || is_word(r, op, "make") ||
-                 is_word(r, op, "tell") || is_word(r, op, "check") || is_word(r, op, "absent") ||
-                 is_word(r, op, "count") || is_word(r, op, "query") || is_word(r, op, "any") ||
-                 is_word(r, op, "collect") || is_word(r, op, "fresh")) &&
-                !receiver_names(r, clause, scope, in_rule, 0)) return false;
+    } else if (!scope->judgment && !scope->receipt_names &&
+               short_receiver(r, f) && !bound_spelling(r, head, NULL)) {
+        if (scope->rule && !scope->names_read) {
+            if (!receiver_names(r, scope->rule, scope, true, in_rule)) return false;
+            scope->names_read = true;
         }
-        list.parameters = reading->binders - before;
+        uint32_t before = reading->binders;
+        if (!receiver_names(r, f, scope, false, in_rule)) return false;
+        list.receiver_binders = reading->binders - before;
     } else if (head && scope->judgment && head->kind == F_VARIABLE) {
         list.operation = TC_BINDER_APPLY;
     } else if (head && f->count == 2 && (is_word(r, head, "@") || is_word(r, head, "*")) &&
-               !bound_spelling(reading, head, NULL)) {
+               !bound_spelling(r, head, NULL)) {
         list.operation = is_word(r, head, "@") ? TC_BINDER_QUOTE : TC_BINDER_DROP;
         list.next = 1;
     } else if (head && !scope->judgment && !scope->receipt_names &&
-               is_word(r, head, "@tuple") && !bound_spelling(reading, head, NULL)) {
+               is_word(r, head, "@tuple") && !bound_spelling(r, head, NULL)) {
         /* In a field store @tuple quotes an ordinary head. The judgment
          * reader keeps its tuple marker until operator interpretation,
          * so (@tuple f x) and ((f) x) both differ from (f x). */
@@ -1089,33 +1197,14 @@ static TcTerm close_term(Reader *r, TcTerms *t, Scope *scope) {
     uint32_t count = (uint32_t)(reading->parts - list.first - !syntax);
     const TcSpelling *labels = list.spelled ? reading->spelling + list.first : NULL;
     reading->parts = list.first;
+    if (list.receiver_binders)
+        return close_receiver(r, t, scope, list.receiver_binders, items, labels, count);
     TcTerm out;
     if (list.operation == TC_BINDER_LAMBDA) {
         const Form *head = item_of(r, f, 0);
-        --reading->binders;
+        pop_binder(r);
         out = tc_binding_form(t, TC_BINDER_LAMBDA, items, count);
         scope->spelling = tc_spell(t, out, head->text, head->length, reading->spelling + list.first, 2);
-        return t->failed ? 0 : out;
-    }
-    if (list.parameters) {
-        TcTerm actor = items[0];
-        items[0] = tc_symbol(t, "clauses", 7);
-        TcTerm body = tc_expression(t, items, count);
-        TcSpelling style = labels ? tc_spell(t, body, NULL, 0, labels, count) : 0;
-        for (uint32_t i = 0; i < list.parameters; ++i) {
-            const Form *var = reading->binder[--reading->binders];
-            if (!body) return 0;
-            body = tc_binding_form(t, TC_BINDER_LAMBDA, &body, 1);
-            char *label = malloc(var->length + 1);
-            if (!label) { no_memory(r); return 0; }
-            memcpy(label, var->text + 1, var->length - 1);
-            label[var->length - 1] = '.';
-            style = tc_spell(t, body, label, var->length, (TcSpelling[]){0, style}, 2);
-            free(label);
-        }
-        if (!body || t->failed) return 0;
-        out = tc_expression(t, (TcTerm[]){actor, body}, 2);
-        scope->spelling = tc_spell(t, out, NULL, 0, (TcSpelling[]){0, style}, 2);
         return t->failed ? 0 : out;
     }
     /* Decide the form in the reader, before substitution. In an
@@ -1171,7 +1260,9 @@ static TcTerm term_of(Reader *r, TcTerms *t, const Form *f, Scope *scope, bool i
         if (!ok || !reading->depth) break;
         f = next_part(r, &reading->open[reading->depth - 1], scope);
     }
-    reading->depth = reading->parts = reading->binders = 0;
+    if (reading->named && reading->name_index)
+        memset(reading->name_index, 0, reading->binder_cap * sizeof *reading->name_index);
+    reading->depth = reading->parts = reading->named = reading->binders = reading->implicit = 0;
     scope->level = level;
     scope->scope_binders = scope_binders;
     return ok ? term : 0;
@@ -1216,22 +1307,22 @@ static bool equation(Reader *r, const Form *f, const Form **a, const Form **b) {
     return true;
 }
 
-/* The relation and the two sides of a check: (= A B), (/= A B), (< A B) or
- * (<= A B). */
+/* A binary check reads two values or a term and its expected sort. */
 static bool relation(Reader *r, const Form *f, TcCheckKind *kind, const Form **a, const Form **b) {
     const Form *op = f->kind == F_LIST && f->count == 3 ? item_of(r, f, 0) : NULL;
     if (op && is_word(r, op, "=")) *kind = TC_CHECK_EQUAL;
     else if (op && is_word(r, op, "/=")) *kind = TC_CHECK_DIFFERENT;
     else if (op && is_word(r, op, "<")) *kind = TC_CHECK_LESS;
     else if (op && is_word(r, op, "<=")) *kind = TC_CHECK_LESS_EQUAL;
-    else return fail(r, f->line, f->column, "a check is written (= A B), (/= A B), (< A B) or (<= A B)");
+    else if (op && is_word(r, op, "formed")) *kind = TC_CHECK_FORMED;
+    else return fail(r, f->line, f->column, "a check is written (= A B), (/= A B), (< A B), (<= A B) or (formed A SORT)");
     *a = item_of(r, f, 1);
     *b = item_of(r, f, 2);
     return true;
 }
 
 #define CLAUSE_FORMS \
-    "expected take, read, make, tell, check, fresh, absent, any, count, query or collect"
+    "expected take, read, ports, make, tell, check, fresh, absent, any, count, query or collect"
 
 static bool new_rule_name(Reader *r, const TcProgram *p, const Form *name) {
     const char *text = word_text(r, name);
@@ -1243,6 +1334,9 @@ static bool new_rule_name(Reader *r, const TcProgram *p, const Form *name) {
     return true;
 }
 
+static TcTerm closed_term(Reader *r, TcTerms *terms, const Form *form, const char *message);
+static bool form_head(const Reader *r, const Form *form, const char *name);
+
 static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f, uint32_t name_index) {
     if (f->kind != F_LIST || f->count <= name_index ||
         (item_of(r, f, name_index)->kind != F_SYMBOL && item_of(r, f, name_index)->kind != F_STRING))
@@ -1250,9 +1344,11 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f, uint32
                     "an entry of transforms is written (NAME CLAUSE ...)");
     const Form *name = item_of(r, f, name_index);
     if (!new_rule_name(r, p, name)) return false;
-    Scope scope = {.fixed = f};
+    Scope scope = {.rule = f};
     RuleParts parts = {0};
     TcSpelling products = 0;
+    TcTerm argument_sorts = 0;
+    const Form *contract = NULL;
     bool ok = true;
     for (uint32_t i = name_index + 1; ok && i < f->count; i++) {
         const Form *clause = item_of(r, f, i);
@@ -1273,6 +1369,16 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f, uint32
                 ok = term && !t->failed && tc_push_u32(tc_memory_bytes, list, len, cap, term);
                 if (!ok) no_memory(r);
             }
+        } else if (is_word(r, head, "ports")) {
+            if (argument_sorts || clause->count != 4 || item_of(r, clause, 1)->kind != F_LIST ||
+                !item_of(r, clause, 1)->count || !form_head(r, item_of(r, clause, 2), "in") ||
+                !form_head(r, item_of(r, clause, 3), "out")) {
+                ok = fail(r, clause->line, clause->column, "expected one (ports (PORT CHILD ...) (in ...) (out ...))");
+                break;
+            }
+            contract = clause;
+            argument_sorts = closed_term(r, t, clause, "port positions and sorts must be closed");
+            ok = argument_sorts != 0;
         } else if (is_word(r, head, "tell") || is_word(r, head, "check")) {
             bool tell = is_word(r, head, "tell");
             for (uint32_t k = 1; ok && k < clause->count; k++) {
@@ -1313,7 +1419,7 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f, uint32
                 .tell = parts.tell, .tells = (uint32_t)(parts.tells / 2),
                 .check = parts.check, .checks = (uint32_t)parts.checks,
                 .make = parts.make, .makes = (uint32_t)parts.makes,
-                .locals = scope.count,
+                .locals = scope.count, .argument_sorts = argument_sorts,
             };
             uint32_t guard = 0, local = 0;
             const char *why = tc_rule_refusal(t, &rule, &guard, &local);
@@ -1327,7 +1433,8 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f, uint32
                     snprintf(message, sizeof message, "%s", why);
                 ok = fail(r, g->line, g->column, message);
             } else if (why) {
-                ok = no_memory(r);
+                ok = contract && strcmp(why, "out of memory") ?
+                    fail(r, contract->line, contract->column, why) : no_memory(r);
             } else {
                 ok = tc_program_add_rule(p, &rule);
                 if (ok && products) tc_rule_spellings(p, products);
@@ -1344,7 +1451,6 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f, uint32
 static TcTerm declaration_term(Reader *r, TcTerms *terms, const Form *form);
 static TcTerm closed_sort(Reader *r, TcTerms *terms, const Form *form);
 static TcCancellation cancellation(const TcTerms *terms, TcTerm expanded, TcTerm variable);
-static bool form_head(const Reader *r, const Form *form, const char *name);
 
 static bool endpoint_sorts(Reader *r, TcTerms *terms, const Form *form, TcTerm annotation,
                            bool step, TcTerm *source, TcTerm *target) {
@@ -2741,8 +2847,8 @@ static TcProgram *read_program(TcTerms *t, const char *text, size_t length,
         for (uint32_t i = 1; ok && i < region->count; i++) {
             const Form *w = item_of(&r, region, i);
             uint32_t found = UINT32_MAX;
-            for (uint32_t k = 0; w->kind == F_SYMBOL && k < tc_program_rules(p); k++)
-                if (spelled(tc_program_rule_name(p, k), w->text, w->length)) found = k;
+            for (uint32_t k = 0; (w->kind == F_SYMBOL || w->kind == F_STRING) && k < tc_program_rules(p); k++)
+                if (spelled(tc_program_rule_name(p, k), word_text(&r, w), w->length)) found = k;
             if (found == UINT32_MAX) { ok = fail(&r, w->line, w->column, "no transform has this name"); break; }
             uint32_t *g = realloc(d->region, (d->regions + 1) * sizeof *g);
             if (!g) { ok = no_memory(&r); break; }

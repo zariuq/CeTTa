@@ -50,13 +50,52 @@ There are two formats.
 Opening checks the complete file, including the indexes. Once opened,
 a query can read just the relevant postings and lend the matching terms
 to the evaluator. A flat count over distinct unobserved variables can
-use the number of rows in a run. Repeated variables, additional logical
-conditions and expressions with observable effects retain their usual
-meaning. For example the following queries distinguish a repeated
+use the number of rows in a run. A repeated variable requires equality
+with its first column. Both SF1 and ACT apply these tests before lending
+the matching rows. SF1 compares dictionary positions. ACT compares the
+length and bytes of the symbols. Counts and enumeration preserve all
+matching copies in the file.
+
+The same test applies to a count over linked symbol fields in a
+resident space, including local additions. Variable identity includes
+the binding frame. A count can omit the bindings only when the caller
+discards them. Open stored terms, comparisons requiring a dialect's
+numeric equality and repeated variables in rows wider than 64 columns
+can still use ordinary matching. These queries distinguish a repeated
 variable from two independent variables.
 
     !(collapse (match &roads (edge $x $x) $x))
     !(let $xs (collapse (match &roads (edge $x $y) yes)) (size-atom $xs))
+
+Counting a conjunction
+----------------------
+
+    !(let $r (collapse (match &roads (, (edge $x $y) (edge $x $z)) yes)) (size-atom $r))
+
+The three-row example gives 9. Either leg can use any of the three
+occurrences, including the same one as the other leg. Erasing one
+copy leaves 4 combinations. Two rows with equal values still contribute
+two choices.
+
+For a complete count the reader checks each pattern's rigid columns
+and repeated variables against its own row. It keeps only variables
+shared by multiple legs, here $x. A private table gives the same number
+to the same spelling in a file and in a local addition. The table
+uses byte lengths and full contents. Neither these numbers nor ACT
+offsets can escape as term handles. The read can therefore finish
+without publishing a file row to the host term store.
+
+The same intersection cursor works on resident and mapped factors.
+Each accepted combination of shared values contributes the product
+of the surviving multiplicities. A factor whose variables are all
+private contributes its length after the row tests. Resumption checks
+the space revision and term-store generation.
+
+This path requires a count with no observable template work, a live
+read of an ordinary bag, flat matching in the file and only symbol
+values in the shared columns. An enumeration, a suspended read at
+an earlier cut or a query outside the supported representation still
+uses the usual matching rules. The query need not be acyclic.
 
 Local edits
 -----------
@@ -84,7 +123,45 @@ make test-space-source compares the file and resident representations,
 including duplicate takes, cursor copies across edits and collection,
 and joins with the two dialects. make test-act-trie-pathmap also checks
 the ACT reader and writer against PathMap with a local Rust toolchain.
-benchmarks/tcalc/measure_file_space.py measures packing separately from
-load and query. Each query trial starts a fresh process, validates its
-file and checks its answers. Repeated queries in one process share that
-validation cost.
+Measure packing separately from loading and querying. Each query trial
+starts a fresh process and checks the answers. Repeated queries in one
+process share the cost of validating a file.
+
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_file_space.metta ./cetta --size 100000 --queries 100
+
+Replace --queries N with --materialize to read every row twice. Each
+case also selects the last row once. Selecting it first opens a gap
+in publication order. Selecting it last lets the entire interval use
+consecutive positions. Both trials check the full sequence in order.
+Keys are zero-padded so the two file orders agree for this workload.
+
+Use --diagonal K instead of --queries to create exactly K rows with
+equal arguments among --size N distinct rows. The driver checks the
+count and the ordered list in separate processes. For example
+
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_file_space.metta ./cetta --size 24576 --diagonal 24
+
+Use --join K to distribute N distinct records over K keys, then
+count every ordered pair with a common key. If a key has m rows it
+contributes m squared, including pairs of a row with itself. For instance
+
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_file_space.metta ./cetta --size 8192 --join 2053
+
+Use --guard K for four joint conditions on the same grouping. Two
+questions have more than one matching pair. One selects a unique pair
+by using the same occurrence twice. The last checks for absence of a
+matching partner. Each trial checks all four answers. For instance
+
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_file_space.metta ./cetta --size 8192 --guard 2053
+
+Use --existence K to ask whether a pair exists. The driver compares
+a collapsed match with the empty list in both orders. It checks a
+missing partner and a fixed value as well. A match with a constant,
+visible answer can stop after its first witness when only emptiness
+is observed. An effectful template, an escaping substitution or a
+list that a branch reads in full still needs ordinary evaluation.
+
+    ./cetta --no-results --lang petta benchmarks/tcalc/measure_file_space.metta ./cetta --size 8192 --existence 2053
+
+Use --mapped-only to skip the text input. See docs/transform.txt for
+other measurement programs and reporting conventions.

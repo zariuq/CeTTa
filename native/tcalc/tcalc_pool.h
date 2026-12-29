@@ -9,6 +9,28 @@ size_t tc_terms_extent(const TcTerms *);
 size_t tc_terms_size(const TcTerms *);
 /* How often terms were dropped. */
 uint64_t tc_terms_collections(const TcTerms *);
+/* Display names belong to occurrences. A source assigns copy zero
+ * to the last occurrence of a term. A listed state assigns copy zero
+ * to the first occurrence of each contiguous run. The two orders need
+ * not agree even when the underlying semantic keys do.
+ *
+ * The view borrows the rows and spelling list until close. Neither may
+ * change or be collected. Allocation is optional. The indexed and
+ * direct reads return the same spelling, including explicit zero. */
+typedef enum { TC_SPELL_SOURCE, TC_SPELL_RUNS } TcSpellingOrder;
+typedef struct {
+    const TcTerms *terms;
+    const TcTerm *atoms;
+    size_t count;
+    TcSpelling list;
+    TcSpellingOrder order;
+    uint32_t *positions;
+} TcSpellingView;
+TcSpellingView tc_spelling_view(const TcTerms *, TcSpelling list, const TcTerm *, size_t count,
+                                TcSpellingOrder);
+TcSpelling tc_spelling_at(const TcSpellingView *, size_t position);
+void tc_spelling_close(TcSpellingView *);
+
 /* Copy native expression DAGs between two separate ordinary term pools.
  * The source is frozen for the transfer. Neither table may be collected.
  * Transfer a spelling tree separately for each occurrence. A spelling

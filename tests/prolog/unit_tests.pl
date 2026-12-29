@@ -357,6 +357,18 @@ law(( with_files(['main.pl'-[":- begin_tests(with_text).", ":- include(more).", 
                   'other.pl'-["test(other) :- true."]],
                  Dir, ( in(Dir, 'main.pl', F), load_files(user:F, [silent(true)]), findall(N, plunit:current_test(with_text, N, _, _, _), L) )) ), L, [[included, own]]).
 % Without tests.
+% A loading decision also applies to the remaining text of an open
+% unit. Changing the flag back inside a skipped part has no effect.
+switched(Mode,Names,Helper) :-
+    Text = ":- begin_tests(switching).\ntest(before) :- true.\n:- set_prolog_flag(optimise,true).\ntest(after) :- true.\nadded_helper.\n:- set_prolog_flag(optimise,false).\ntest(again) :- true.\n:- end_tests(switching).\n",
+    current_prolog_flag(optimise,Old),
+    setup_call_cleanup(set_test_options(load(Mode)),
+        ( loaded(switching,Text,[]), findall(N,plunit:current_test(switching,N,_,_,_),Names),
+          ( current_predicate(plunit_switching:added_helper/0) -> Helper=yes ; Helper=no ) ),
+        ( set_prolog_flag(optimise,Old), set_test_options(load(normal)) )).
+law(switched(normal,N,H),N-H,[[before]-no]).
+law(switched(always,N,H),N-H,[[before,after,again]-yes]).
+
 law(( with_files(['main.pl'-[":- begin_tests(passed_over).", "test(a) :- true.", "p(1).", ":- end_tests(passed_over).", "p(2)."]],
                  Dir, ( in(Dir, 'main.pl', F),
                         setup_call_cleanup(set_test_options([load(never)]), load_files(passed_over:F, [silent(true)]), set_test_options([load(normal)])),

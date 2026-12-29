@@ -817,7 +817,7 @@ static void answer_trial(CettaTransformDialect dialect, bool drop) {
     Trial t;
     trial_open(&t, dialect, "(lock) (job left)");
     t.host.decide_firing = decide;
-    if (drop) t.store.drop = parse_one(&t.engine->persistent, "(lock)");
+    if (drop) t.store.drop = parse_one(t.engine->persistent, "(lock)");
     Atom *answer = NULL;
     CettaTransformOutcome outcome = trial_fire(&t,
         "(tf:fire &self ((read (lock)) (take (job $x)) (let $y (code $x))) (out $x $y))",
@@ -942,7 +942,7 @@ static void publication_trial(CettaTransformDialect dialect, bool concurrent, bo
     t.host.admit_take = admit_take;
     if (change) {
         t.store.admission_space = &destination;
-        t.store.admission_adds = parse_one(&t.engine->persistent, "(outside)");
+        t.store.admission_adds = parse_one(t.engine->persistent, "(outside)");
     }
     if (fail) t.store.add_fail_at = 1u;
     Atom *answer = NULL;

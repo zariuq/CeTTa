@@ -1,0 +1,148 @@
+; Learn a registration policy from finite observations of a shared call.
+; Choose two functions from a vocabulary. One says which phase to wait
+; through, the other whether the caller may try again before registering.
+; Type-check the combined function before asking what it does.
+!(import! &self json)
+!(import! &self fs)
+!(import! &self relay (answers))
+!(import-as! &self "graph.metta" graph)
+
+(: Phase (Inductive 0 (Sort 0) (Constructors (pending Phase) (result Phase) (failure Phase))))
+(: Choice (Inductive 0 (Sort 0) (Constructors (park Choice) (retry Choice))))
+(: Decision (Inductive 0 (Sort 0) (Constructors
+  (decide (Pi w Phase (Pi c Choice Decision))))))
+(: observed (Definition (Pi s Phase Phase) (fn s s)))
+(: pendingOnly (Definition (Pi s Phase Phase) (fn s pending)))
+(: register (Definition (Pi s Phase Choice) (fn s park)))
+(: mayPoll (Definition (Pi s Phase Choice)
+  (fn s (IndG Phase (Params) (fn p Phase Choice)
+    (Cases (Case pending retry) (Case result park) (Case failure park)) (Indices) s))))
+(= (template $w $g)
+   (quote (fn p (decide (App $w p) (App $g p)))))
+(= (run-pol $t $p)
+  (case (type:normal (App (Ann (Pi x Phase Decision) $t) $p))
+    (((Normal $_t $v) $v) ($other $other))))
+(= (check-pol $t)
+  (let $target (quote (Pi x Phase Decision)) (type:check $t $target)))
+(= (operator $ops) (match $ops (Op $a) $a))
+(= (candidates $ops)
+   (let $f (operator $ops)
+     (let $g (operator $ops)
+       (let $t (template $f $g)
+         (case (check-pol $t)
+           (((Checked $_) (Candidate $f $g (run-pol $t pending) (run-pol $t result) (run-pol $t failure)))
+            ($_ (fail))))))))
+
+!(bind! &ops (new-space))
+!(add-atom &ops (Op (Ref observed)))
+!(add-atom &ops (Op (Ref pendingOnly)))
+!(add-atom &ops (Op (Ref register)))
+!(add-atom &ops (Op (Ref mayPoll)))
+
+; Identify the model by evaluating the learned operations on every phase.
+; The vocabulary names play no part in this comparison.
+(= (profile $candidate)
+   (case $candidate
+     (((Candidate $_w $_g (decide pending $next) (decide result park) (decide failure park))
+       (Mode "Blind" $next))
+      ((Candidate $_w $_g (decide pending $next) (decide pending park) (decide pending park))
+       (Mode "Recheck" $next))
+      ($_ Unknown))))
+
+(= (contains $xs $x)
+   (foldl-atom $xs False $found $y (or $found (== $x $y))))
+
+(= (locations $parts $clients $pc)
+   (foldl-atom $clients True $ok $c
+     (and $ok (contains $parts (quote ("At" ($c) ($pc)))))))
+
+(= (starts $mode $clients $world)
+   (if (and (== (get-metatype $world) Expression) (not (== $world ())))
+       (if (== (car-atom $world) "World")
+           (let $parts (cdr-atom $world)
+             (and (== (size-atom $parts) (+ (size-atom $clients) 3))
+                  (and (locations $parts $clients "Start")
+                       (and (contains $parts (quote ($mode)))
+                            (and (contains $parts ("Permit")) (contains $parts ("Cell" ("Pending"))))))))
+           False)
+       False))
+
+(= (consistent $parts $clients)
+   (or (and (contains $parts ("Cell" ("Failure"))) (locations $parts $clients "Return_raised"))
+       (and (contains $parts ("Cell" ("Result"))) (locations $parts $clients "Return_answered"))))
+
+(= (agrees $mode $clients $world)
+   (if (and (== (get-metatype $world) Expression) (not (== $world ())))
+       (if (== (car-atom $world) "World")
+           (let $parts (cdr-atom $world)
+             (and (== (size-atom $parts) (+ (size-atom $clients) 4))
+                  (and (contains $parts (quote ($mode)))
+                       (and (contains $parts ("Taken"))
+                            (and (consistent $parts $clients)
+                                 (foldl-atom $clients False $any $c
+                                   (or $any (contains $parts (quote ("Effect" ($c)))))))))))
+           False)
+       False))
+
+(= (sample $task)
+   (case $task
+     (((Agree "Blind" park) &blind)
+      ((Agree "Blind" retry) &blindPoll)
+      ((Agree "Recheck" park) &checked)
+      ((Agree "Recheck" retry) &checkedPoll)
+      ((Finish "Recheck" park) &live)
+      ((Finish "Recheck" retry) &livePoll)
+      ((Held "Recheck" park) &held)
+      ($_ Unknown))))
+
+(= (observation $name $task $clients)
+   (case (profile $name)
+     (((Mode $mode $next)
+       (let $grant (sample ($task $mode $next))
+         (case (fs:exists $grant)
+           ((True
+             (let* (($data (json:parse (fs:read-text $grant)))
+                    ($expected (if (== $next park) "Shared" "MayPoll")))
+               (if (== (json:get $data "theory") $expected)
+                   (graph:verify $data (fn s (starts $mode $clients s))
+                                  (fn s (agrees $mode $clients s)) (not (== $task Agree)))
+                   Unknown)))
+            ($_ Unknown)))))
+      ($_ Unknown))))
+
+; Keep every candidate lacking a counterexample. An open observation
+; can prevent uniqueness and can never establish a winner.
+(= (trial $task $cs)
+   (map-atom $cs $c ($c (observation $c $task ("Ann" "Bob")))))
+(= (possible $value)
+   (case $value (((Stuck $_) False) ((Loop $_ $_n) False) ($_ True))))
+(= (survivors $rows)
+   (map-atom (filter-atom $rows $r (possible (index-atom $r 1))) $row (car-atom $row)))
+(= (show $rows)
+   (map-atom $rows $r ((profile (car-atom $r)) (index-atom $r 1))))
+(= (choose $safe $tested)
+   (case (survivors $tested)
+     ((($winner)
+       (let $passing (filter-atom $tested $row (== (car-atom $row) $winner))
+         (case $passing
+           (((($c (Progress $n)))
+             (if (contains $safe ($c Agreement))
+                 (let (Candidate $w $g $_p $_r $_f) $c (Selected $w $g $n))
+                 Withheld))
+            ($_ Withheld)))))
+      ($_ Withheld))))
+
+!(bind! &admitted (answers (quote (candidates &ops))))
+!(bind! &safe (trial Agree &admitted))
+!(bind! &progress (trial Finish (survivors &safe)))
+!(bind! &choice (choose &safe &progress))
+!(let $n (size-atom (answers (quote (operator &ops))))
+   (Pairs (* $n $n) CheckedCandidates (size-atom &admitted)))
+!(AgreementChecks (show &safe))
+!(ProgressChecks (show &progress))
+!(Learned &choice)
+!(case &choice
+   (((Selected $_w $_g $_n)
+     (let ($winner) (survivors &progress)
+       (ThreeCallers (observation $winner Held ("Ann" "Bob" "Cid")))))
+    ($_ Withheld)))

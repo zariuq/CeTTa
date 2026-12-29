@@ -1,4 +1,3 @@
-!(import! &self "signature_terms.metta")
 
 ; A receiver for place analysis needs the checked formation relation and
 ; the public one-step observation. Both come from one resolved source.

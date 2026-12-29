@@ -30,7 +30,7 @@ static bool load_definitions(Graph *g) {
         Scope *scope=NULL;
         for (size_t i=0;i<d->arity;++i) {
             Scope *x=ce_alloc(&g->arena,sizeof(*x));
-            *x=(Scope){t->bodies.cons->args[0].sort,scope};
+            *x=(Scope){t->bodies.cons->args[0].sort,scope,NULL};
             scope=x;
         }
         size_t fields=bar?1:0;

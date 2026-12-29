@@ -38,11 +38,10 @@ static void assembly_release(Assembly *a) {
     free(a->labels.slots);
 }
 
-static bool transfer_occurrence(TcTransfer *copy, const TcTerms *from, TcSpelling names,
-                                const TcTerm *atoms, size_t count, size_t i,
+static bool transfer_occurrence(TcTransfer *copy, const TcSpellingView *names, size_t i,
                                 TcTerm *out, TcSpelling *spelling) {
-    TcSpelling original = occurrence_label(from, names, atoms, count, i);
-    *out = tc_transfer_term(copy, atoms[i]);
+    TcSpelling original = tc_spelling_at(names, i);
+    *out = tc_transfer_term(copy, names->atoms[i]);
     *spelling = tc_transfer_spelling(copy, original);
     return *out && (!original || *spelling);
 }
@@ -77,13 +76,13 @@ static bool prepare_local(const System *s, const Domains *d, size_t index, Local
     bool ok = true;
     for (size_t i = 0; ok && i < s->view.rules; ++i)
         if (d->component[i] == component) ok = add_rule(s, i, job->program, copy);
-    TcSpelling names = tc_program_spellings(s->program);
-    for (size_t i = 0; ok && i < s->count; ++i) {
-        if (d->owner[i] != index &&
-            !(d->shared[i] && read_in_component(s, d, component, s->seed[i]))) continue;
+    CettaMamPostingCursor cursor = cetta_mam_postings_open(&d->postings, index);
+    size_t i;
+    while (ok && (i = cetta_mam_postings_next(&cursor)) != SIZE_MAX) {
+        if (d->shared[i] && !read_in_component(s, d, component, s->seed[i])) continue;
         TcTerm value;
         TcSpelling spelling;
-        ok = transfer_occurrence(copy, s->terms, names, s->seed, s->count, i, &value, &spelling) &&
+        ok = transfer_occurrence(copy, &d->names, i, &value, &spelling) &&
              tc_add_occurrence(job->program, value, spelling);
         if (ok && d->shared[i]) {
             uint32_t previous = tc_memo_get(&job->reads, value);
@@ -98,7 +97,7 @@ static bool prepare_local(const System *s, const Domains *d, size_t index, Local
 static bool run_local(void *worker, void *jobs, size_t index) {
     (void)worker;
     LocalRun *local = (LocalRun *)jobs + index;
-    TcOutcomes *r = local->path = tc_explore(local->program, &local->policy);
+    TcOutcomes *r = local->path = checked_path(local->program, &local->policy, NULL);
     return finished(r) && tc_outcomes_count(r) && !tc_outcomes_cyclic(r) &&
            tc_outcomes_work(r) <= local->policy.budget &&
            preserves_spelling(local->program, &local->policy, NULL, r);
@@ -129,11 +128,10 @@ static bool assembly_begin(const System *s, const Schedule *plan, const Domains 
     for (size_t i = 0; i < s->view.rules; ++i)
         if ((plan->initial || !plan->prefix[i]) && !add_rule(s, i, a->program, a->source))
             return false;
-    TcSpelling names = tc_program_spellings(s->program);
     for (size_t i = 0; i < s->count; ++i) if (d->owner[i] == SIZE_MAX) {
         TcTerm value;
         TcSpelling spelling;
-        if (!transfer_occurrence(a->source, s->terms, names, s->seed, s->count, i, &value, &spelling) ||
+        if (!transfer_occurrence(a->source, &d->names, i, &value, &spelling) ||
             !assembly_add(a, value, spelling, !plan->initial || plan->initial[i])) return false;
     }
     return true;
@@ -148,12 +146,16 @@ static bool cross_spelling(Assembly *a, LocalRun *job, TcTransfer *copy) {
         size_t count;
         const TcTerm *atoms = tc_outcome_atoms(job->path, i, &count);
         TcSpelling names = tc_listed_spellings(job->terms, job->path, i, false);
-        for (size_t k = 0; k < count; ++k) if (tc_has_binding(job->terms, atoms[k])) {
+        TcSpellingView view = tc_spelling_view(job->terms, names, atoms, count, TC_SPELL_SOURCE);
+        bool ok = true;
+        for (size_t k = 0; ok && k < count; ++k) if (tc_has_binding(job->terms, atoms[k])) {
             TcTerm value;
             TcSpelling spelling;
-            if (!transfer_occurrence(copy, job->terms, names, atoms, count, k, &value, &spelling) ||
-                !consistent_spelling(a->terms, &a->labels, value, spelling)) return false;
+            ok = transfer_occurrence(copy, &view, k, &value, &spelling) &&
+                 consistent_spelling(a->terms, &a->labels, value, spelling);
         }
+        tc_spelling_close(&view);
+        if (!ok) return false;
     }
     return true;
 }
@@ -167,6 +169,7 @@ static bool assembly_include(Assembly *a, const Domains *d, LocalRun *job) {
     size_t last = tc_outcomes_count(job->path) - 1, count;
     const TcTerm *atoms = tc_outcome_atoms(job->path, last, &count);
     TcSpelling names = tc_listed_spellings(job->terms, job->path, last, false);
+    TcSpellingView view = tc_spelling_view(job->terms, names, atoms, count, TC_SPELL_SOURCE);
     bool ok = d->division[unit.component] != SINGLE_OCCURRENCE || cross_spelling(a, job, copy);
     for (size_t i = 0; ok && i < count; ++i) {
         uint32_t shared = tc_memo_get(&job->reads, atoms[i]);
@@ -176,7 +179,7 @@ static bool assembly_include(Assembly *a, const Domains *d, LocalRun *job) {
         }
         TcTerm value;
         TcSpelling spelling;
-        ok = transfer_occurrence(copy, job->terms, names, atoms, count, i, &value, &spelling);
+        ok = transfer_occurrence(copy, &view, i, &value, &spelling);
         if (!ok) break;
         size_t k = carrier_of(a->carriers, d->ncarriers, shape_of(a->terms, value));
         if (k == SIZE_MAX || a->carriers[k].component != unit.component ||
@@ -186,6 +189,7 @@ static bool assembly_include(Assembly *a, const Domains *d, LocalRun *job) {
         }
         ok = assembly_add(a, value, spelling, true);
     }
+    tc_spelling_close(&view);
     tc_transfer_close(copy);
     uint64_t spent = tc_outcomes_work(job->path);
     if (!ok || job->reads.used || last > UINT64_MAX - a->steps || spent > UINT64_MAX - a->work)
@@ -231,7 +235,7 @@ static bool parallel_order(Client *c, TcProgram *program, const TcInterpretation
     if (a.work >= how->budget) goto done;
     TcInterpretation residual = *how;
     residual.budget -= a.work;
-    result = tc_explore(a.program, &residual);
+    result = checked_path(a.program, &residual, NULL);
     if (!finished(result) || !tc_outcomes_states(result) ||
         tc_outcomes_states(result) > UINT64_MAX - a.steps ||
         tc_outcomes_work(result) > residual.budget) goto done;

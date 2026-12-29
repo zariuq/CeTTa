@@ -2,6 +2,7 @@
 #include "native/prolog/internal.h"
 #include "native/prolog/atoms.h"
 #include "native/prolog/continuation.h"
+#include "native/prolog/collection_pages.h"
 #include "term_unify.h"
 #include "term_canon.h"
 #include "match_decision.h"
@@ -988,6 +989,127 @@ static void check_published_operation(void) {
     cetta_prolog_free(p);
     cetta_term_domain_leave(&scope);
     cetta_term_domain_release(d);
+}
+
+static void check_collection_pages(void) {
+    Pl *p = cetta_prolog_new(stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
+    assert(p);
+    PlGuard guard;
+    pl_enter(p, &guard);
+    if (setjmp(guard.jump))
+        abort();
+    PlCollectionPages table = {0};
+    CettaFrameIdentity frames[2];
+    assert(cetta_frame_identity_acquire(&frames[0]));
+    assert(cetta_frame_identity_acquire(&frames[1]));
+    enum { GROUPS = 100 };
+    /* Every page displaces the same hint. The second frame reuses
+     * the first one's slot numbers. Both edges must survive growth. */
+    for (unsigned j = 0; j < 2; ++j) {
+        for (unsigned i = 0; i < GROUPS; ++i) {
+            uint64_t base = (uint64_t)i * PL_PAGE_SLOTS * PL_PAGE_HINTS;
+            VarId id = {base, frames[j]};
+            assert(!pl_page_read(p, &table, id));
+            *pl_page_slot(p, &table, id, true) = 1u + i + j * GROUPS;
+        }
+    }
+    assert(table.count == 2 * GROUPS && table.pages[0].first == 0);
+    for (unsigned i = 0; i < GROUPS; ++i) {
+        uint64_t base = (uint64_t)i * PL_PAGE_SLOTS * PL_PAGE_HINTS;
+        VarId last = {base + PL_PAGE_SLOTS - 1, frames[0]};
+        *pl_page_slot(p, &table, last, true) = 1000u + i;
+        assert(!pl_page_read(p, &table, (VarId){base + 1, frames[0]}));
+        assert(!pl_page_read(p, &table, (VarId){last.base, frames[1]}));
+        assert(pl_page_read(p, &table, (VarId){base, frames[0]}) == 1u + i);
+        assert(pl_page_read(p, &table, (VarId){base, frames[1]}) == 1u + i + GROUPS);
+        assert(pl_page_read(p, &table, last) == 1000u + i);
+    }
+    *pl_page_slot(p, &table, var_id_from_base(UINT64_MAX), true) = 7;
+    *pl_page_slot(p, &table, VAR_ID_NONE, true) = 9;
+    assert(pl_page_read(p, &table, var_id_from_base(UINT64_MAX)) == 7);
+    assert(pl_page_read(p, &table, VAR_ID_NONE) == 9);
+    assert(!pl_page_read(p, &table, var_id_from_base(UINT32_MAX)));
+    pl_release_pages(&table);
+    cetta_frame_identity_release(frames[1]);
+    cetta_frame_identity_release(frames[0]);
+    pl_leave(&guard);
+    cetta_prolog_free(p);
+    puts("PASS: sparse and expanded collection pages, frame separation and high coordinates");
+}
+
+static void retain_integer(void *owner) {
+    ++*(unsigned *)owner;
+}
+static void release_integer(void *owner) {
+    assert(*(unsigned *)owner > 0);
+    --*(unsigned *)owner;
+}
+
+static Term *repeated_number(Pl *p) {
+    /* A fan of aliases in one graph pays for only one copy. */
+    Term *fan = functor(p, "fan", 513), *one = integer(p, 65535);
+    for (unsigned i = 0; i < 512; ++i)
+        *pl_arg_slot(fan, i) = one;
+    *pl_arg_slot(fan, 512) = variable(p);
+    Term *graph = pl_copy(p, &p->db, fan, true);
+    assert(raw_arg(graph, 0) == raw_arg(graph, 511));
+    Term *pair = binary(p, "pair", integer(p, 65535), integer(p, 65535));
+    Term *first = pl_copy(p, &p->db, pair, true);
+    assert(!pl_session_integer(p, raw_arg(first, 0)));
+    for (unsigned i = 0; i < 256; ++i)
+        pl_copy(p, &p->db, pair, true);
+    Term *x = pl_copy(p, &p->db, pair, true);
+    Term *y = pl_copy(p, &p->db, pair, true);
+    Term *leaf = raw_arg(x, 0);
+    assert(x != y && leaf == raw_arg(x, 1) && leaf == raw_arg(y, 0));
+    assert(pl_session_integer(p, leaf) && pl_i64(leaf) == 65535);
+    Term *other = binary(p, "pair", integer(p, -1), integer(p, 131071));
+    other = pl_copy(p, &p->db, other, true);
+    assert(pl_i64(raw_arg(other, 0)) == -1 && pl_i64(raw_arg(other, 1)) == 131071);
+    assert(raw_arg(other, 0) != leaf && raw_arg(other, 1) != leaf);
+    Term *nested = binary(p, "branch", pair, variable(p));
+    nested = pl_copy(p, &p->db, nested, true);
+    assert(raw_arg(raw_arg(nested, 0), 0) == leaf);
+    assert(raw_arg(pl_copy(p, &p->db, pair, false), 0) != leaf);
+    assert(raw_arg(pl_copy(p, &p->clauses->arena, pair, true), 0) != leaf);
+    return leaf;
+}
+
+static void check_integer_templates(void) {
+    CettaTermDomain *domain = cetta_term_domain_new_default(false);
+    CettaTermDomainScope scope = {0};
+    assert(domain && cetta_term_domain_enter(domain, &scope));
+    Pl *p = cetta_prolog_new_in_domain(domain, stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
+    Pl *q = cetta_prolog_new_in_domain(domain, stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
+    assert(p && q);
+    Term *leaf = repeated_number(p), *other = repeated_number(q);
+    assert(leaf != other && !pl_session_integer(p, other));
+
+    /* A first read through a promoted predicate must not make the
+     * shared integer depend on the lifetime of a movable store. */
+    Arena temporary;
+    arena_init_detached(&temporary);
+    Atom *plain = pl_closed_atom(p, &temporary, leaf);
+    assert(plain && arena_owns_ptr(&p->db, plain));
+    arena_free(&temporary);
+    assert(atom_is_plain_integer(plain) && plain->ground.ival == 65535);
+
+    unsigned holds = 0;
+    Atom *handle = atom_native_handle_identifier(p->heap, 65535, &holds,
+                                                  retain_integer, release_integer);
+    assert(handle);
+    Term *pair = binary(p, "pair", pl_owned_leaf(p, handle), integer(p, 65535));
+    Term *out = pl_copy(p, &p->db, pair, true);
+    assert(raw_arg(out, 0) != leaf && raw_arg(out, 1) == leaf);
+    assert(atom_native_handle_identifier_matches(pl_kept_atom(raw_arg(out, 0)), &holds,
+                                                  retain_integer, release_integer));
+    assert(holds > 0);
+    cetta_prolog_free(p);
+    assert(holds == 0 && pl_i64(other) == 65535);
+    cetta_prolog_free(q);
+    cetta_term_domain_leave(&scope);
+    cetta_term_domain_release(domain);
+    puts("PASS: shared plain integers, distinct session and handle lifetimes");
 }
 
 static void check_domain(void) {
@@ -4144,6 +4266,8 @@ int main(void) {
     check_components(p);
     check_update_view(p);
     check_atoms(p);
+    check_integer_templates();
+    check_collection_pages();
     check_domain();
     check_space();
     check_ordered_edits();

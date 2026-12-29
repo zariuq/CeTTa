@@ -679,9 +679,9 @@ def driver_on_the_model(cetta, pettarun):
     return ok
 
 
-def verdict(cetta, program, timeout=None):
+def verdict(cetta, program, timeout=None, *, text=None):
     p = subprocess.run([cetta, '--lang', 'petta', '--no-results', '-e', program], capture_output=True,
-                       timeout=timeout, text=True, errors='replace', cwd=ROOT)
+                       timeout=timeout, text=True, input=text, errors='replace', cwd=ROOT)
     return p.stdout.splitlines() or [p.stderr.strip()[-200:]], p.returncode
 
 
@@ -707,6 +707,7 @@ def release_round_trips(cetta):
         witness = json.dumps(str(proof))
         search = f'!(import! &self "lib/lean_search.metta") !(search:main {export} 155000 true)'
         replay = f'!(import! &self "lib/lean_check.metta") !(check:main {export} {witness})'
+        read = f'!(import! &self "lib/lean_replay.metta") !(stream-check:main-with "open" {export})'
         for release, fmt in (('4.36.0', '3.1.0'), ('4.37.0', '3.1.0'),
                              ('4.37.1', '3.1.0'), ('4.38.0-rc1', '3.2.0'),
                              ('4.38.0-rc2', '3.1.0'), ('4.38.0-rc2', '3.2.0')):
@@ -724,6 +725,14 @@ def release_round_trips(cetta):
             proof.write_text('\n'.join(lines) + '\n')
             if verdict(cetta, replay) != ([expected], 0):
                 raise ValueError(f'{release}: correct proof failed replay')
+            messages = '\n'.join(lines[:-1])
+            for ending in ('', '\n', '\r\n'):
+                if verdict(cetta, read, text=messages + ending) != ([expected], 0):
+                    raise ValueError(f'{release}: transcript with ending {ending!r} failed')
+            for invalid in (lines[:-2], lines[:-1] + [lines[0]], list(reversed(lines[:-1]))):
+                reply, code = verdict(cetta, read, text='\n'.join(invalid) + '\n')
+                if code == 0 or len(reply) != 1 or reply[0].startswith('(Verified '):
+                    raise ValueError(f'{release}: incomplete, extended or reversed stream: {reply}')
             changed = {"thm": dict(records[-1]["thm"], value=1)}
             write([*records[:-1], changed])
             invalid, code = verdict(cetta, replay)
@@ -850,8 +859,10 @@ def check_export(cetta, path, timeout, work):
         if evaluator_fault(result.stderr):
             return 'Error', 'evaluator fault during search', None
         previous = last = b''
+        previous_at = last_at = end = 0
         with proof.open('rb') as stream:
             for line in stream:
+                previous_at, last_at, end = last_at, end, end + len(line)
                 previous, last = last, line.rstrip(b'\r\n')
         message = last.decode('utf-8', errors='replace')
         if exhausted(result.returncode, last):
@@ -868,10 +879,14 @@ def check_export(cetta, path, timeout, work):
         else:
             return 'Error', f'incomplete search (exit {result.returncode}): {message[:200]}', None
 
-        witness = json.dumps(str(proof), ensure_ascii=False)
-        replay = f'!(import! &self "lib/lean_check.metta") !(check:main {source} {witness})'
-        checked = subprocess.run([*command, replay], cwd=ROOT, timeout=timeout, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE)
+        # Only the messages belong to the receiving checker. The final
+        # diagnosis and any search phase belong to the producing process.
+        stopped = outcome == 'Unproved' and re.fullmatch(rb'\(Stopped "([a-z-]+)"\)', previous)
+        replay = f'!(import! &self "lib/lean_replay.metta") !(stream-check:main-with "open" {source})'
+        with proof.open('r+b') as stream:
+            stream.truncate(previous_at if stopped else last_at)
+            checked = subprocess.run([*command, replay], cwd=ROOT, timeout=timeout, stdin=stream,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if evaluator_fault(checked.stderr):
             return 'Error', 'evaluator fault during replay', None
         reply = checked.stdout.splitlines()
@@ -882,7 +897,6 @@ def check_export(cetta, path, timeout, work):
         # Only the finder reports the phase. It cannot certify a rejection.
         phase = None
         if outcome == 'Unproved':
-            stopped = re.fullmatch(rb'\(Stopped "([a-z-]+)"\)', previous)
             phase = stopped[1].decode() if stopped else 'unreported'
             if stopped:
                 message += ' ' + previous.decode()

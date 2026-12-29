@@ -1,6 +1,7 @@
 /* What a character is: its class for the reader, its other form, and the types
  * of SWI-Prolog's char_type/2 and code_type/2. */
 #include "activation.h"
+#include "grammar_scan.h"
 #include "native/unicode_class_v1.h"
 #include "str_natives.h"
 #include "utf8.h"
@@ -320,13 +321,16 @@ static bool make_set(CharacterType *t) {
         unicode_v1_set_free(&set);
     return ok;
 }
-/* The first character of the type from C on. */
-static int next_character(CharacterType *t, int c) {
+static bool ensure_set(CharacterType *t) {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&lock);
     bool made = t->set.len || make_set(t);
     pthread_mutex_unlock(&lock);
-    if (!made)
+    return made;
+}
+/* The first character of the type from C on. */
+static int next_character(CharacterType *t, int c) {
+    if (!ensure_set(t))
         pl_exhausted();
     size_t low = 0, high = t->set.len;
     while (low < high) {
@@ -384,26 +388,15 @@ static bool has_type(CharacterType *t, int c) {
     return next_character(t, c) == c && argument_of(t, c) != NONE;
 }
 
-/* Restrict the same scalar set as code_type/2 to its ASCII prefix.
- * A type with an argument may also compute a value and needs the
- * ordinary relation. SIZE_MAX leaves it, or a longer set, there. */
-size_t pl_ascii_intervals(Name name, PlCodeInterval *out, size_t capacity) {
+/* The immutable set used by code_type/2, in the mode where a known
+ * code is tested against a fixed class with no argument to bind. */
+const UnicodeV1Set *pl_character_set(Name name) {
     for (CharacterType *t = types; t < types + TYPES; ++t) {
         if (t->argument != NOTHING || strcmp(t->name, name))
             continue;
-        (void)next_character(t, 0); /* initialize the immutable set once */
-        size_t n = 0;
-        while (n < t->set.len && t->set.items[n].low < 128) {
-            if (n == capacity)
-                return SIZE_MAX;
-            uint32_t high = t->set.items[n].high;
-            out[n] = (PlCodeInterval){(uint8_t)t->set.items[n].low,
-                                      (uint8_t)(high < 128 ? high : 127)};
-            ++n;
-        }
-        return n;
+        return ensure_set(t) && t->set.len ? &t->set : NULL;
     }
-    return SIZE_MAX;
+    return NULL;
 }
 /* The first character from C on that has the type with this argument. */
 static int find_character(CharacterType *t, int c, int argument) {

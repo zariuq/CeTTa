@@ -1468,8 +1468,9 @@ def presentations_io(r):
         return result.stdout
 
     authored = (root / "roots.atoms").read_text()
-    for notation in ("spoken", "pystyle", "metta", "atoms"):
-        source = (root / f"roots.{notation}").read_text()
+    for notation, suffix in (("spoken", "spoken"), ("indent", "indent.metta"),
+                             ("metta", "metta"), ("sexpr", "metta"), ("atoms", "atoms")):
+        source = (root / f"roots.{suffix}").read_text()
         if run(source, "--syntax", notation, "--print-syntax", "atoms") != authored:
             raise AssertionError(("source disagreement", notation))
         r.count += 1
@@ -1483,6 +1484,13 @@ def presentations_io(r):
     }
     for source in sorted(root.glob("*.metta")):
         code = source.read_text()
+        if source.name.endswith(".indent.metta"):
+            paired = source.with_name(source.name.removesuffix(".indent.metta") + ".metta")
+            if run(code, "--syntax", "indent", "--print-syntax", "atoms") != run(
+                    paired.read_text(), "--print-syntax", "atoms"):
+                raise AssertionError((source.name, "indented source changed structure"))
+            r.count += 1
+            continue
         form = run(code, "--print-syntax", "atoms")
         expected = run(code)
         if source.name in documents:
@@ -1491,7 +1499,7 @@ def presentations_io(r):
             with_source = run(code, *grant)
             if with_source == expected or marker not in with_source:
                 raise AssertionError((source.name, "guest did not read the granted document"))
-        for syntax in ("spoken", "pystyle", "sexpr", "atoms"):
+        for syntax in ("spoken", "indent", "sexpr", "atoms"):
             translated = run(code, "--print-syntax", syntax)
             if run(translated, "--syntax", syntax, "--print-syntax", "atoms") != form:
                 raise AssertionError((source.name, syntax, "changed structure"))
@@ -1508,10 +1516,10 @@ def presentations_io(r):
     escaped = r'f($`x-1`, $x-1, $`x-1`, $`xy\`x`, $`z\\q`, `$foo`, $foo)'
     canonical = ('(run ((sym "f") (var "x-1" 0) ((sym "-") (var "x" 1) (gnd "1")) '
                  '(var "x-1" 0) (var "xy`x" 2) (var "z\\\\q" 3) (sym "$foo") (var "foo" 4)))\n')
-    if run(escaped, "--syntax", "pystyle", "--print-syntax", "atoms") != canonical:
+    if run(escaped, "--syntax", "indent", "--print-syntax", "atoms") != canonical:
         raise AssertionError("quoted variable changed the subtraction or aliasing")
-    printed = run(canonical, "--syntax", "atoms", "--print-syntax", "pystyle")
-    if run(printed, "--syntax", "pystyle", "--print-syntax", "atoms") != canonical:
+    printed = run(canonical, "--syntax", "atoms", "--print-syntax", "indent")
+    if run(printed, "--syntax", "indent", "--print-syntax", "atoms") != canonical:
         raise AssertionError(("quoted variable printing", printed))
     r.count += 2
     same_names = '(run ((sym "quote") ((var "x" 0) (var "x" 1))))'
@@ -1556,7 +1564,7 @@ def interactive(r):
 !(f 5)
 """, ["[42]", "[10]", "[()]", "[(Page (a) more)]", "[(Page (b b c) complete)]"])
     session(":begin\ndef triple($x):\n    $x * 3\n:end\ntriple(5)\n:quit\n", ["[15]"],
-            "--syntax", "pystyle")
+            "--syntax", "indent")
     session(":begin\nask function x returning x\n:cancel\nask add 7 to 4\n", ["[11]"],
             "--syntax", "spoken")
     session('(var "a" 5)\n(run ((sym "+") (gnd "4") (gnd "7")))\n:quit\n', ["[11]"],
@@ -2235,6 +2243,64 @@ def methods(r):
             code.append(f"!(method:stats {h})")
             expect.append("(Executions 5 0 0 native)")
         r.check("\n".join(code), *expect)
+
+
+def learned_map(r):
+    source = (Path(__file__).resolve().parents[2] /
+              "examples/relay/observations/learned_map.metta").read_text()
+    common = (
+        "(Pruning (UntypedBuilt 36) (TypedBuilt 5) (UntypedChecked 5) (TypedChecked 5) "
+        "(SameAdmitted True) (HeterogeneousAdmitted True))",
+        "(Incompatible (CrossType (Rejected type-mismatch)) (ListOp (Rejected type-mismatch)))",
+        "(Ambiguous (Recorded 1) (Live (obs-1)) (Count 2) (Survivors ((Map (Then step step)) "
+        "(Map (Then twice step)))) (ChosenProbe (Probe (2) ((4) (5)))) "
+        "(ShortPool NoDistinguishingProbe))",
+    )
+    revision = (
+        "(Revision (AfterWithdraw (Withdrew 1) (Live (obs-1)) (Withdrawn (obs-2)) "
+        "(Count 2) (Prediction Underdetermined) (RestoredAmbiguity True) (ChosenProbe (Probe (2) ((4) (5))))) "
+        "(Contradiction (Recorded 1) (Live (obs-1 obs-3)) (Prediction Inconsistent) (Count 0)) "
+        "(Recovered (Withdrew 1) (Live (obs-1)) (Withdrawn (obs-2 obs-3)) (Count 2) (RestoredAmbiguity True)))"
+    )
+    # Keep the vocabulary, probe choices and withheld inputs fixed.
+    # One different answer must change the program and its predictions.
+    for answer, first, held in ((5, "twice", "(1 7 9)"), (4, "step", "(2 5 6)"),
+                                (9, None, "Inconsistent")):
+        code = source.replace("(Obs (2) (5))", f"(Obs (2) ({answer}))")
+        decision = ("(Distinguished (Recorded 1) (MatchesProbe True) (Live (obs-1 obs-2)) "
+                    f"(AfterNarrow NoDistinguishingProbe) (Learned (Map (Then {first} step))) "
+                    "(TypeCheck Checked) (FusionLaw Checked))") if first else "(Unresolved 0)"
+        empty = "()" if first else "Inconsistent"
+        test = f"(HeldOut (TrainingLive (obs-1 obs-2)) (Empty () {empty}) (Three (0 3 4) {held}))"
+        r.check(code, *common, decision, test, revision, args=("--quiet",))
+        if answer == 5:
+            indented = r.execute(code, "--print-syntax", "indent")
+            indented.check_returncode()
+            r.check(indented.stdout, *common, decision, test, revision, args=("--syntax", "indent", "--quiet"))
+            # Compare every admitted map, including the path through Direction.
+            # The right fusion proof at a different target must fail.
+            r.check(code + """
+                !(map-atom &typed-checked $c (run-candidate $c (0 1 2 3)))
+                !(choose-probe &obs &ambiguous (quote ((1) (1 1) (0) (2))))
+                !(let (VectorPlan $a $b $pipeline $target $proof)
+                       (vmap:plan Nat Nat Nat (quote (Ref twice)) (quote (Ref step)))
+                   (check-tag (vmap:judge (VectorPlan $a $b $pipeline (car-atom &ambiguous) $proof))))
+            """, *common, decision, test, revision,
+                    "((0 1 0 1) (2 3 4 5) (1 3 5 7) (2 4 6 8) (0 4 8 12))",
+                    "(Probe (0) ((2) (1)))",
+                    "(Rejected type-mismatch)", args=("--quiet",))
+
+    # A different initial observation changes which probe can separate
+    # the programs. The selected composition goes through Direction.
+    parity = source.replace("(Obs (1) (3))", "(Obs (0) (0))").replace("(Obs (2) (5))", "(Obs (1) (1))")
+    r.check(parity, *common[:2],
+            "(Ambiguous (Recorded 1) (Live (obs-1)) (Count 2) (Survivors ((Map (Then parity bit-nat)) "
+            "(Map (Then twice twice)))) (ChosenProbe (Probe (1) ((1) (4)))) (ShortPool (Probe (1) ((1) (4)))))",
+            "(Distinguished (Recorded 1) (MatchesProbe True) (Live (obs-1 obs-2)) "
+            "(AfterNarrow NoDistinguishingProbe) (Learned (Map (Then parity bit-nat))) "
+            "(TypeCheck Checked) (FusionLaw Checked))",
+            "(HeldOut (TrainingLive (obs-1 obs-2)) (Empty () ()) (Three (0 3 4) (0 1 0)))",
+            revision.replace("(Probe (2) ((4) (5)))", "(Probe (1) ((1) (4)))"), args=("--quiet",))
 
 
 def learning(r):
@@ -3440,12 +3506,14 @@ def communities(r):
 def paired_presentations(r, root, name, *expected, args=()):
     # Both authored presentations must agree before and after execution.
     code = (root / f"{name}.metta").read_text()
-    py = (root / f"{name}.pystyle").read_text()
+    indented = (root / f"{name}.indent.metta").read_text()
     for opts in (("--print-syntax", "atoms"), ()):
         base = r.execute(code, *opts)
-        other = r.execute(py, "--syntax", "py", *opts)
-        if base.returncode or other.returncode or not base.stdout or other.stdout != base.stdout:
-            raise AssertionError((opts, base, other))
+        explicit = r.execute(code, "--syntax", "sexpr", *opts)
+        other = r.execute(indented, "--syntax", "indent", *opts)
+        if (base.returncode or explicit.returncode or other.returncode or not base.stdout or
+                explicit.stdout != base.stdout or other.stdout != base.stdout):
+            raise AssertionError((opts, base, explicit, other))
         r.count += 1
     r.check(code, *expected, args=args)
 
@@ -3701,6 +3769,32 @@ def implicit_arguments(r):
             "(Replay (Ref can Clock (Ref turns) (Ref is-tock) tick) (Checked (Sort 0)) Rejected)",
             "(Normal Clock tock)",
             "(Normal (Tick-tock tick tock) forth)", "Rejected", args=("--quiet",))
+    paired_presentations(r, root, "observations/implicit_indices",
+            "Pi", "(Checked (Id Nat zero zero))", "(Checked (Id Nat zero zero))",
+            "(Checked (Id Nat (succ zero) (succ zero)))",
+            "(Normal (Id Nat zero zero) (Refl zero))", "Rejected", "Rejected",
+            "(Checked (Pi Nat (Pi Nat (Pi (Id Nat (idx 1) (idx 0)) (Id Nat (idx 2) (idx 2))))))",
+            "Rejected",
+            "(Checked (Pi Nat (Pi Nat (Pi (Id Nat (idx 1) (idx 0)) (Id Nat (succ (idx 2)) (succ (idx 1)))))))",
+            "(Checked (Pi Nat (Pi Nat (Pi (Id Nat (idx 1) (idx 0)) (Id Nat (idx 1) (idx 2))))))",
+            "(Normal Nat (succ zero))", "(Checked (Pi Nat (Pi (Mark (idx 0)) Nat)))",
+            "Rejected", "(Typed (Pi (Mark zero) Nat))", "(Typed (Pi Nat Nat))",
+            "Rejected", "Rejected", args=("--quiet",))
+    # One missing field need not be the first. The proof supplies x.
+    # Its carrier is behind Alias, so A still has to be written.
+    r.check("""
+        (: Alias (Definition (Pi A (Sort 0) (Sort 0)) (fn A A)))
+        (: select (Definition (Pi A (Sort 0) (Pi x A (Pi p (Id (Ref Alias A) x x) A)))
+           (fn A (fn x (fn p x)))))
+        !(type:normal (Ann Nat (Ref select Nat (Refl zero))))
+        !(car-atom (type:check (Ref select (Refl zero)) Nat))
+        !(car-atom (type:check (Ref select Bool (Refl zero)) Bool))
+        !(type:check (fn n (Ref select Nat (Refl n))) (Pi i Nat Nat))
+        (: tag (Definition (Pi A (Sort 0) (Pi B (Sort 0) (Pi y B B))) (fn A (fn B (fn y y)))))
+        !(type:normal (Ref tag Nat zero))
+        !(car-atom (type:check (Ref tag Nat zero) Bool))
+        """, "(Normal Nat zero)", "Rejected", "Rejected", "(Checked (Pi Nat Nat))",
+        "(Normal Nat zero)", "Rejected", args=("--quiet",))
     # A free logical variable must remain free on any failed proposal.
     # An omitted local argument, in contrast, can mention the current binder.
     r.check("""
@@ -6071,6 +6165,7 @@ def main():
     causal(r)
     methods(r)
     learning(r)
+    learned_map(r)
     consent(r)
     contextual_closures(r)
     scoped_patterns(r)

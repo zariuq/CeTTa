@@ -1,0 +1,5 @@
+(interpretation (step one) (ask after-tells) (space multiset) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c))
+(outcome (opposite a b) (row 3 (f z) 3 (f z)) (row 3 (f z) 3 (f z)) (row 3 (f z) 4 (f z)) (row a b a b) (row a b a b) (row a b b a) (row a c a b))
+(outcome (picked 3 (f z)) (row 3 (f z) 3 (f z)) (row 3 (f z) 3 (f z)) (row 3 (f z) 4 (f z)) (row a b a b) (row a b a b) (row a b b a) (row a c a b))
+(outcome (picked a b) (row 3 (f z) 3 (f z)) (row 3 (f z) 3 (f z)) (row 3 (f z) 4 (f z)) (row a b a b) (row a b a b) (row a b b a) (row a c a b))
+(explored (states 4) (work 4) (finished true) (cycle false))

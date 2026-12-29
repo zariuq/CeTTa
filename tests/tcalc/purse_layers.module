@@ -119,6 +119,41 @@ Module PurseLayers {
       Inside: if (Paid s R) ~> (Paid t R') then (Paid {(Box s), ...rest} R) ~> (Paid {(Box t), ...rest} R');
     }
   }
+  -- The premise is a self-loop. Removing it would let One fire under
+  -- arbitrary contexts even though the required loop does not exist.
+  Theory SameEndpoints {
+    Bag
+    Rewrites { One: (A) ~> (B);  Loop: if s ~> s then {s, ...others} ~> {s, ...others}; }
+    Layer Paid . Account ::= "<" Proc "," R:Coins ">" { }
+  }
+  Theory SameByHand {
+    Bag Terms { Paid . Account ::= "<" Proc "," Coins ">"; }
+    Rewrites {
+      One: (Paid (A) R) ~> (Paid (B) R);
+      Loop: if (Paid s R) ~> (Paid s R') then (Paid {s, ...others} R) ~> (Paid {s, ...others} R');
+    }
+  }
+  -- Zero has no components. It cannot be selected as one member.
+  Theory EmptySource {
+    InABag Rewrites { Begin: (Zero) ~> (C); }
+    Layer Paid . Account ::= "<" Proc "," R:Coins ">" { }
+  }
+  Theory EmptyByHand {
+    Bag Terms { Paid . Account ::= "<" Proc "," Coins ">"; }
+    Rewrites {
+      One: (Paid (A) R) ~> (Paid (B) R);
+      Among: if (Paid s R) ~> (Paid t R') then (Paid {s, ...others} R) ~> (Paid {t, ...others} R');
+      Begin: (Paid (Zero) R) ~> (Paid (C) R);
+    }
+  }
+  -- Even the name normally chosen for a remainder belongs to the author.
+  Theory CalledRest {
+    InABag Layer Paid . Account ::= "<" Proc "," rest:Coins ">" { One: (Coin rest) ~> rest; }
+  }
+  Theory CalledRestByHand {
+    Bag Terms { Paid . Account ::= "<" Proc "," Coins ">"; }
+    Rewrites { One: (Paid {(A), ...others} (Coin rest)) ~> (Paid {(B), ...others} rest); }
+  }
   Theory Counting {
     InABag
     Rewrites { All: {(C), ...others} ~> (Box {...others}); }
@@ -204,10 +239,32 @@ Module PurseLayers {
     Rewrites { Each(ts:Vec(Tree)): if forAll(ts, t, t ~> (B)) then (All ts) ~> (B); }
     Layer Paid . Account ::= "<" Tree "," R:Coins ">" { }
   }
+  Theory QuantifiedPurse {
+    SmallSteps Terms { All . Tree ::= "all" Vec(Tree); }
+    Judgments { small(Tree); }
+    Rewrites { Look(ts:Vec(Tree)): if forAll(ts, R', small(R')) then (All ts) ~> (B); }
+    Layer Paid . Account ::= "<" Tree "," R:Coins ">" { }
+  }
+  Theory RemoteEquation {
+    SmallSteps Equations { Pace(r:Coins): if scopedStep([], Coins, (Coin r), r) then (A) = (B); }
+    Layer Paid . Account ::= "<" Tree "," R:Coins ">" { }
+  }
   Theory TakenName { SmallSteps Rewrites { Name(R':Tree): (Wrap (Wrap R')) ~> R'; } Layer Paid . Account ::= "<" Tree "," R:Coins ">" { } }
   Theory JudgmentAsks {
     SmallSteps Judgments { next(Tree) ~> (Tree); rests(Tree); }
     Inferences { Rests(t:Tree): if [Tree] t ~> t then rests(t); }
+    Layer Paid . Account ::= "<" Tree "," R:Coins ">" { }
+  }
+  Theory JudgmentPaths {
+    SmallSteps Judgments { explore(Tree) ~>* (Tree); }
+    Layer Paid . Account ::= "<" Tree "," R:Coins ">" { }
+  }
+  Theory PolymorphicPaths {
+    SmallSteps Judgments { explore[S](S) ~>* (S); }
+    Layer Paid . Account ::= "<" Tree "," R:Coins ">" { }
+  }
+  Theory StationaryPaths {
+    SmallSteps Judgments { explore(Coins) ~>* (Coins); }
     Layer Paid . Account ::= "<" Tree "," R:Coins ">" { }
   }
   Theory EquationAsks {

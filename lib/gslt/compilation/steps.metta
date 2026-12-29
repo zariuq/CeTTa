@@ -68,11 +68,14 @@
    (let (form (LCons (token $name) LNil)) (gslt:premise-call (form (LCons (token $j) LNil)))
      (LCons ($name (gslt:length $inputs)) (gslt:input-arities $rest))))
 
-(= (gslt:scope-steps none $items) "")
-(= (gslt:scope-steps (some $_) $items)
-   (let $used (gslt:transform-rule-names $items)
-     (gslt:format "(transform {} (take (goal $p $k)) (make (under (e. $p) $k)))\n(transform {} (take (return-values $a $b $k)) (tell (= $a $b)) (make (* $k)))\n"
-       (gslt:written (gslt:unused-binder-name "Enter" $used)) (gslt:written (gslt:unused-binder-name "Return" $used)))))
+(= (gslt:scope-steps none $items $checked) "")
+(= (gslt:scope-steps (some $_) $items $checked)
+   (let* (($used (gslt:transform-rule-names $items))
+          ($enter (if $checked ""
+                    (gslt:format "(transform {} (take (goal $p $k)) (make (under (e. $p) $k)))\n"
+                          (gslt:written (gslt:unused-binder-name "Enter" $used))))))
+     (gslt:format "{}(transform {} (take (return-values $a $b $k)) (tell (= $a $b)) (make (* $k)))\n"
+       $enter (gslt:written (gslt:unused-binder-name "Return" $used)))))
 
 ; A frame takes a projection and a value for a closed frame. A live
 ; frame applies the projection to its components. A closed frame always
@@ -328,8 +331,8 @@
               ($with (gslt:offer $timed $extra $all $more (gslt:format " (read {})" $record))))
          (LCons (token $without) (LCons (token $with) $tail)))))))
 
-(= (gslt:branch-sites $search $first $labels LNil) LNil)
-(= (gslt:branch-sites (Search $prefix $roots $live $flow $indices) $first $labels (LCons (JudgmentPorts $j $_ $in $out $mode) $rest))
+(= (gslt:branch-sites $checked $search $first $labels LNil) LNil)
+(= (gslt:branch-sites $checked (Search $prefix $roots $live $flow $indices) $first $labels (LCons (JudgmentPorts $j $_ $in $out $mode) $rest))
    (let* (((form (LCons (token $key) LNil)) (gslt:premise-call (form (LCons (token $j) LNil))))
           ((form (LCons (token $op) LNil)) (gslt:step-call (form (LCons (token $key) LNil))))
           ($args (gslt:generic-arguments 0 $in))
@@ -355,13 +358,13 @@
               (OneRegistry (gslt:written (gslt:format "{}registered.{}" $prefix $j))
                             (gslt:str-map-get $registered $key) (gslt:str-map-get $options $key)))
              ($other LNil)))))
-     (let* (($tail (gslt:branch-sites (Search $prefix $roots $live $flow $indices) $first $labels $rest))
+     (let* (($tail (gslt:branch-sites $checked (Search $prefix $roots $live $flow $indices) $first $labels $rest))
             ($branches (if (== (gslt:str-map-get $live $key) LNil) $tail
                          (let $offer (gslt:offers $timed $offer-name $all $mode $ways $extra (gslt:append $lookup $tail))
                            (if (gslt:member $j $roots) (LCons (token $ask) $offer) $offer)))))
        (if (== $first none)
-           (if (== $flow supplied) (branch:project $prefix $j $op $in $out $branches) $branches)
-           (gslt:entry-site $prefix $j $op (+ (gslt:length $in) (gslt:length $out)) $all $inputs $outputs
+           (if (and (not $checked) (== $flow supplied)) (branch:project $prefix $j $op $in $out $branches) $branches)
+           (gslt:entry-site $checked $prefix $j $op (+ (gslt:length $in) (gslt:length $out)) $all $inputs $outputs
              (gslt:first-at $first $key) $timed $branches)))))
 
 ; A first-answer call has its own search stack. Keep the requested
@@ -369,12 +372,12 @@
 ; belongs to the caller, which cannot ask for another child answer.
 (= (gslt:entry-fields $n)
    (if (== $n 0) "" (gslt:format "{} $arg{}" (gslt:entry-fields (- $n 1)) (- $n 1))))
-(= (gslt:entry-site $prefix $j $op $n $all $inputs $outputs $once $timed $tail)
+(= (gslt:entry-site $checked $prefix $j $op $n $all $inputs $outputs $once $timed $tail)
    (let* (($original (gslt:format "({}{})" $op (gslt:entry-fields $n)))
           ($enter (if $once "first-call" "under"))
           ($start (gslt:format "(transform {} (take (goal {} $k)) (make (run normal ({} {} (@ (done $k))))))"
                     (gslt:written (gslt:format "{}start.{}" $prefix $j)) $original $enter (gslt:format "(e. {})" $original)))
-          ($more (LCons (token $start) $tail)))
+          ($more (if $checked $tail (LCons (token $start) $tail))))
      (if $once
        (let* (($values (gslt:format "(e. (values{}))" $outputs))
               ($select (gslt:written (gslt:format "{}select.{}" $prefix $j)))
@@ -395,9 +398,10 @@
 ; candidate with the same request and no replay.
 ; The receiver waits for those inputs to close, independently of the caller's
 ; open continuation. A successful child defeats the negative premise.
-(= (gslt:entry-steps none)
+(= (gslt:entry-steps True none) LNil)
+(= (gslt:entry-steps False none)
    (LCons ("start" "(take (goal $p $k)) (make (run normal (under (e. $p) (@ (done $k)))))") LNil))
-(= (gslt:entry-steps (some $_))
+(= (gslt:entry-steps $checked (some $_))
    (gslt:tuple-list (
      ("exhausted" "(take (failed (scan (choose $g $want $c $k) $p end nil))) (make (failed $c))")
      ("choose" "(take (run normal (first-call $a $k))) (make (select-first normal $a $k))")
@@ -483,8 +487,8 @@
 (= (gslt:ordered-choices True)
    (gslt:append (gslt:ordinary-choices "" "(root $g $c $k)")
                 (gslt:ordinary-choices "choice." "(choose $g $want $c $k)")))
-(= (gslt:search-steps $prefix $first $flow $remember $confirm $tail)
-   (gslt:step-lines $prefix (gslt:append (gslt:entry-steps $first)
+(= (gslt:search-steps $checked $prefix $first $flow $remember $confirm $tail)
+   (gslt:step-lines $prefix (gslt:append (gslt:entry-steps $checked $first)
      (gslt:append (gslt:shared-search $flow $remember)
        (gslt:append (gslt:ordered-choices $confirm) (gslt:tuple-list (
          ("empty" "(take (failed (scan (root $g $c $k) $p end nil))) (make (run $c (* $k)))")
@@ -503,7 +507,7 @@
 (= (gslt:port-roots LNil) LNil)
 (= (gslt:port-roots (LCons (JudgmentPorts $j $_ $_1 $_2 $_3) $more))
    (LCons $j (gslt:port-roots $more)))
-(= (gslt:search-driver $prefix $layer $first $goals $raw $ports $items)
+(= (gslt:search-driver $checked $prefix $layer $first $goals $raw $ports $items)
    (let* (($timed (allowance:used $ports))
           ($base (gslt:local-prefix "reading." (gslt:transform-rule-names $items)))
           ($clauses (if $timed (allowance:labels $goals $raw) (gslt:goal-labels $goals)))
@@ -513,7 +517,7 @@
              ((LNil (if $timed (Timed $index)
                        (Choices $index)))
               ((LCons $labels LNil) (Registered $timed $index (gslt:str-map-build $labels))))))
-          ($sites (gslt:branch-sites $layer $first $options $ports)))
+          ($sites (gslt:branch-sites $checked $layer $first $options $ports)))
      (if $timed (allowance:steps $prefix $sites)
        (let* (($simple (and (== $first none)
                          (and (== (gslt:items-of-kind rewrite $items) LNil)
@@ -522,7 +526,7 @@
               ($confirm (case $options
                           (((Registered $_ $_1 $_2) (not (== (gslt:first-names $ports) LNil)))
                            ($other False)))))
-         (gslt:search-steps $prefix $first $flow $remember $confirm
+         (gslt:search-steps $checked $prefix $first $flow $remember $confirm
            (if (== $flow supplied) (gslt:step-lines $prefix (branch:supplied) $sites) $sites))))))
 (= (gslt:step-lines $prefix LNil $tail) $tail)
 (= (gslt:step-lines $prefix (LCons ($name $body) $more) $tail)
@@ -654,17 +658,25 @@
 (= (observed:domains (LCons ($name $i) $more) $text)
    (gslt:format "(domain (@apply $arg{} unit) (@apply $arg{} unit) (domain{}. (@ {})))"
       $i $i $i (observed:domains $more $text)))
-(= (observed:domain-rules $prefix $tail)
-   (gslt:step-lines $prefix (gslt:tuple-list (
-     ("domain.atom" "(take (domain $source ($head) $k)) (make (* (@apply $k $head)))")
-     ("domain.indexed" "(take (domain $source $source $k)) (absent (domain $source ($head) $k)) (make (* (@apply $k $source)))")
-   )) $tail))
-(= (observed:observe $name $op (PortTelescope $names $codes) $in $out $mode $layer $exchange)
+; Use the same tag on both sides of every step and at the path's
+; final comparison. Only nullary carriers with an object code keep
+; the singleton wrapper. A variable must never choose a carrier.
+(= (observed:aliases LNil $fallback $tail)
+   (LCons ("domain.atom" (gslt:format "(take (domain $source ($head) $k)){} (make (* (@apply $k $head)))" $fallback)) $tail))
+(= (observed:aliases (LCons $tag $rest) $fallback $tail)
+   (LCons ((gslt:format "domain.code.{}" (gslt:length $rest))
+           (gslt:format "(take (domain $source ($head) $k)) (check (= $head {})) (make (* (@apply $k $source)))" $tag))
+     (observed:aliases $rest (gslt:format "{} (check (/= $head {}))" $fallback $tag) $tail)))
+(= (observed:domain-rules $prefix $codes $tail)
+   (gslt:step-lines $prefix (observed:aliases $codes ""
+      (LCons ("domain.indexed" "(take (domain $source $source $k)) (absent (domain $source ($head) $k)) (make (* (@apply $k $source)))") LNil))
+     $tail))
+(= (observed:observe $tags $name $op (PortTelescope $names $codes) $in $out $mode $layer $exchange)
    (let* (($n (- (gslt:length $in) 1))
           ($params (observed:parameters 0 (gslt:take $n $names)))
           (($extra (LCons $source (LCons $result LNil))) (gslt:cut $n (gslt:port-types (PortTelescope $names $codes))))
-          ($s (observed:type $params $source))
-          ($t (observed:type $params $result))
+          ($s (focus:tag $tags (observed:type $params $source)))
+          ($t (focus:tag $tags (observed:type $params $result)))
           ($at (if (== $s $t) $s (gslt:format "(sorts {} {})" $s $t)))
           ($call (gslt:format "(under (e. ({}{} (@apply $t e) (@apply $out e))) $k)" $op (gslt:generic-arguments 0 $extra)))
           ($ask (if (== $layer none) $call (gslt:format "(try {} $observer $skip {})" (repr $name) $call)))
@@ -686,17 +698,17 @@
            (case $mode (("~>*" (obligation:add path $base))
                         ("~>" (obligation:add step $base))
                         ("=" $base)))))))
-(= (gslt:step-ports $prefix $layer $exchange LNil) LNil)
-(= (gslt:step-ports $prefix $layer $exchange
+(= (gslt:step-ports $tags $prefix $layer $exchange LNil) LNil)
+(= (gslt:step-ports $tags $prefix $layer $exchange
        (LCons (JudgmentPorts $name $types $inputs $outputs $observation) $rest))
    (case $observation
-     ((ordinary (gslt:step-ports $prefix $layer $exchange $rest))
-      ((First $limits) (gslt:step-ports $prefix $layer $exchange $rest))
+     ((ordinary (gslt:step-ports $tags $prefix $layer $exchange $rest))
+      ((First $limits) (gslt:step-ports $tags $prefix $layer $exchange $rest))
       ($mode
        (let* (((form (LCons (token $op) LNil)) (gslt:step-call
                  (gslt:premise-call (form (LCons (token $name) LNil)))))
-              ($body (observed:observe (gslt:format "{}step.{}" $prefix $name) $op $types $inputs $outputs $mode $layer $exchange))
-              ($tail (gslt:step-ports $prefix $layer $exchange $rest)))
+              ($body (observed:observe $tags (gslt:format "{}step.{}" $prefix $name) $op $types $inputs $outputs $mode $layer $exchange))
+              ($tail (gslt:step-ports $tags $prefix $layer $exchange $rest)))
          (gslt:step-lines $prefix (LCons ((str:concat "step." $name) $body) LNil) $tail))))))
 
 ; Closed claims use the same typed requests as premises. Compatibility
@@ -706,11 +718,14 @@
 (= (claim:focus compatible) "compatible-focus")
 (= (claim:walk ordinary) "walk")
 (= (claim:walk compatible) "compatible-walk")
-(= (gslt:check-endpoint $mode $op $from $to $a $b)
+(= (gslt:check-endpoint $mode $lang $declared $op $from $to $a $b)
    (let $request (case $op
          (("=" (gslt:format "convert {}" (gslt:transform-type $from)))
           ("~>" (gslt:format "{} {}" (claim:focus $mode) (gslt:transform-endpoint-sorts LNil $from $to)))
-          ("~>*" (gslt:format "{} {} {}" (claim:walk $mode) (gslt:transform-type $from) (gslt:transform-type $to)))))
+          ("~>*" (let $codes (inhabitant:codes (gslt:language-terms $lang) $declared)
+                   (gslt:format "{} {} {}" (claim:walk $mode)
+                     (focus:tag $codes (gslt:transform-type $from))
+                     (focus:tag $codes (gslt:transform-type $to)))))))
      (gslt:format "({} (e. {}) (r. (@ (await (check (= (@apply r unit) {})) (make (answer {}))))))"
        $request $a $b $b)))
 
@@ -1109,7 +1124,7 @@
                           (not (== (reading:conversion (obligation:reading $layer)) none)))
                       (obligation:outside $scope $issuers $uses)))
           ($returns (or $rows (or (not (== $domains LNil)) (or (gslt:member step $uses) (gslt:member path $uses)))))
-          ($ports (if (gslt:member indexed-port $uses) (observed:domain-rules $prefix $extra) $extra))
+          ($ports (if (gslt:member indexed-port $uses) (observed:domain-rules $prefix $codes $extra) $extra))
           ($lines (if (and $returns (== $scope none))
                     (gslt:step-lines $prefix (LCons ("Return" "(take (return-values $a $b $k)) (tell (= $a $b)) (make (* $k))") LNil) $ports)
                     $ports))
@@ -1233,6 +1248,8 @@
 
 (= (gslt:step-program $lang $ports $raw $items $ordinary)
    (let* (($known (if (== $ordinary LNil) LNil (inhabitant:known (gslt:language-terms $lang) $items)))
+          ($public (gslt:items-of-kind entry-contract $items))
+          ($checked (not (== $public LNil)))
           ($source (gslt:declaration-bodies $ordinary))
           ($replies (inhabitant:goals $known $ports $source $raw))
           ($carrier (gslt:has-collection-operation (gslt:language-terms $lang)))
@@ -1245,7 +1262,7 @@
           ((language $_ $_1 $terms $equations $rules) $lang)
           ($layer (gslt:search-layer $items $source $roots $ports $rules $equations $carrier $goals))
           ($normalize (and (not (== $equations LNil)) (not (== $ports LNil))))
-          ($scope (if (or (or $normalize (and (not (== $ports LNil))
+          ($scope (if (or (or (or $checked $normalize) (and (not (== $ports LNil))
                           (or (not (== $rules LNil)) (not (== (gslt:computed-edges $ports) LNil)))))
                           (or (not (== $layer none)) (or (gslt:opens-in $goals) (gslt:evidence-context $items))))
                       (some (gslt:str-map-build (gslt:input-arities $ports))) none))
@@ -1253,28 +1270,35 @@
           ($joiners (if $normalize (join:plan $lang $terms $items $equations $layer $carrier $source) LNil))
           ($joining (not (== $joiners LNil)))
           ($primary (gslt:emit-goals $first (Resolution $normalize $mode $joining (gslt:items-of-kind guard-context $items)) $layer $scope $goals))
-          ($clauses (if $joining (gslt:append $primary $joiners) $primary)))
+          ($ordinary-clauses (if $joining (gslt:append $primary $joiners) $primary))
+          ($clauses (if $checked
+                       (let (LCons (Public $names) LNil) $public
+                         (gslt:append (admit:entries (gslt:local-prefix "admit." (gslt:transform-rule-names $items))
+                                                     $layer $first (admit:public $names $ports))
+                                      $ordinary-clauses))
+                       $ordinary-clauses)))
      (case (gslt:bad-in $clauses)
        (((some (gslt:bad $reason $detail)) (gslt:invalid $reason $detail))
         (none (let $body (case $layer
                 ((none $clauses)
-                 ((Search $prefix $_a $_b $_flow $_indices) (gslt:append (gslt:search-driver $prefix $layer $first $goals $replies $ports $items) $clauses))))
-                (gslt:assemble-program $lang $ports $body $items $ordinary $scope $layer $first
+                 ((Search $prefix $_a $_b $_flow $_indices) (gslt:append (gslt:search-driver $checked $prefix $layer $first $goals $replies $ports $items) $clauses))))
+                (gslt:assemble-program $checked $lang $ports $body $items $ordinary $scope $layer $first
                   (claim:needs $items (observed:needs $ports (obligation:needs $goals LNil))))))))))
 
-(= (gslt:assemble-program (language $name $types $terms $equations $rules) $ports $clauses $items $ordinary $scope $layer $first $uses)
+(= (gslt:assemble-program $checked (language $name $types $terms $equations $rules) $ports $clauses $items $ordinary $scope $layer $first $uses)
    (let* (($prefix (gslt:local-prefix "reading." (gslt:transform-rule-names $items)))
           ($convert (not (== $equations LNil)))
           ($policy (Requests (obligation:policy $items $equations) (if (== $layer none) none (Calls $first))))
-          ($computed (gslt:step-ports $prefix $layer $convert $ports)))
+          ($codes (inhabitant:constant-sorts $terms $items))
+          ($computed (gslt:step-ports $codes $prefix $layer $convert $ports)))
      (case (gslt:bad-in $computed)
        (((some (gslt:bad $reason $detail)) (gslt:invalid $reason $detail))
         (none
            (let $guard (gslt:needs-step-guard (gslt:declaration-bodies $ordinary) $scope)
-               (let* (($helpers (if (== $layer none) (str:concat (gslt:scope-steps $scope $items) (gslt:step-guard $guard $items)) ""))
-                      ($body (str:concat $helpers (gslt:inference-text (gslt:append $computed $clauses))))
+               (let* (($helpers (if (== $layer none) (str:concat (gslt:scope-steps $scope $items $checked) (gslt:step-guard $guard $items)) ""))
+                      ($code (str:concat $helpers (gslt:inference-text (gslt:append $computed $clauses))))
+                      ($body (if $checked (str:concat (admit:header (language $name $types $terms $equations $rules) $items) $code) $code))
                       ($issuers (gslt:items-of-kind issue $items))
-                      ($codes (inhabitant:constant-sorts $terms $items))
                       ($locals (gslt:items-of-kind local-context $items))
                       ($lang (gslt:open-prepared-language (language $name $types $terms $equations $rules))))
                  (gslt:finish-prepared-language $lang
@@ -1287,5 +1311,5 @@
                                  (if (== $layer none) none (some (allowance:used $ports)))
                                  (+ (gslt:length $computed) (gslt:length $clauses))
                                  (gslt:inference-text $lines) $codes)
-                           (+ (gslt:length $lines) (if (== $layer none) (+ (if $guard 1 0) (if (== $scope none) 0 2)) 0)) 0 (gslt:dedup (gslt:append $uses $calls))))
+                           (+ (gslt:length $lines) (if (== $layer none) (+ (if $guard 1 0) (if (== $scope none) 0 (if $checked 1 2))) 0)) 0 (gslt:dedup (gslt:append $uses $calls))))
                         ($bad $bad))))))))))))

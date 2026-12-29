@@ -5,6 +5,7 @@
 
 #include "tcalc_parallel.h"
 #include "tcalc_memory.h"
+#include "tcalc_syntax.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -128,7 +129,7 @@ typedef struct {
     size_t              program_len;
     const char         *profile;
     const TcText       *commands;
-    size_t              ncommands;
+    const TcalcQueryFile *file;
     bool                stop_on_error;
     bool                atomic_wave;
     FILE               *out;
@@ -136,7 +137,7 @@ typedef struct {
 
     TcalcSession       *master;
     CettaMamPrefixEpoch epoch;
-    TcText             *barriers;
+    size_t             *barriers;
     size_t              barrier_count;
     size_t              barrier_cap;
 
@@ -145,8 +146,7 @@ typedef struct {
     TcalcByteBuf        wave_err;
     int                 worst_status;
     int                 tx_saved_worst;
-    size_t              first_refusal_index;
-    size_t              tx_saved_refusal_index;
+    bool                write_failed;
 } TcalcBatchPrefix;
 
 static void tcalc_extract_first_line(const char *text, size_t len, char *dst, size_t cap) {
@@ -177,8 +177,9 @@ static bool tcalc_batch_worker_init(uint32_t worker_id, void *shared_ctx, void *
     if (!w->sink) { free(w); return false; }
     int open_status = 0;
     uint64_t mem_ep = tc_memory_short_epoch();
-    w->session = tcalc_session_open(p->program, p->program_len, p->profile,
-                                    w->sink, w->sink, &open_status);
+    w->session = p->file ? tcalc_open_query_replica(p->file, w->sink, &open_status)
+                         : tcalc_session_open(p->program, p->program_len, p->profile,
+                                              w->sink, w->sink, &open_status);
     if (!w->session || open_status == 1 || tc_memory_short() ||
         tc_memory_short_epoch() != mem_ep) {
         if (w->session) tcalc_session_close(w->session);
@@ -201,6 +202,22 @@ static void tcalc_batch_worker_fini(uint32_t worker_id, void *shared_ctx, void *
     free(w);
 }
 
+/* Every command is addressed by occurrence. Textual batches interpret
+ * a command against the current session. A file already has a typed
+ * query table in each replica. */
+static bool batch_readonly(const TcalcBatchPrefix *p, size_t index) {
+    return p->file ? !tc_judgments_query_is_command(p->file->parsed, index)
+                   : tcalc_command_is_readonly(p->commands[index]);
+}
+
+static int batch_execute(const TcalcBatchPrefix *p, TcalcSession *session, size_t index,
+                         FILE *out, FILE *err) {
+    if (p->file)
+        return tc_judgment_session_run_query(tcalc_session_judgments(session), index, out, err);
+    TcText cmd = p->commands[index];
+    return tcalc_session_command(session, cmd.bytes, cmd.length, out, err);
+}
+
 static CettaMamPrefixStatus tcalc_batch_worker_sync(TcalcBatchWorker *w, const TcalcBatchPrefix *p) {
     if (w->broken || !w->session) return CETTA_MAM_PREFIX_FAULT;
     if (!w->owns_session) {
@@ -208,9 +225,9 @@ static CettaMamPrefixStatus tcalc_batch_worker_sync(TcalcBatchWorker *w, const T
         return CETTA_MAM_PREFIX_OK;
     }
     while (w->synced_barriers < p->barrier_count) {
-        TcText b = p->barriers[w->synced_barriers];
+        size_t b = p->barriers[w->synced_barriers];
         uint64_t mem_ep = tc_memory_short_epoch();
-        int st = tcalc_session_command(w->session, b.bytes, b.length, w->sink, w->sink);
+        int st = batch_execute(p, w->session, b, w->sink, w->sink);
         if (st == 1 || tc_memory_short() || tc_memory_short_epoch() != mem_ep) {
             w->broken = true;
             return CETTA_MAM_PREFIX_NO_MEMORY;
@@ -234,10 +251,40 @@ static bool tcalc_batch_classify(const void *vprefix, size_t item_idx,
     (void)out_err;
     const TcalcBatchPrefix *p = (const TcalcBatchPrefix *)vprefix;
     memset(out_desc, 0, sizeof(*out_desc));
-    out_desc->kind = tcalc_command_is_readonly(p->commands[item_idx])
+    out_desc->kind = batch_readonly(p, item_idx)
         ? CETTA_MAM_ITEM_INDEPENDENT
         : CETTA_MAM_ITEM_BARRIER;
     return true;
+}
+
+/* Keep the text of the decision together with its status. A refusal
+ * can be reported in order without asking the same question again. */
+static CettaMamPrefixReport batch_capture(const TcalcBatchPrefix *p, TcalcSession *session,
+                                         size_t index, TcalcStagedResult *res) {
+    uint64_t mem_ep = tc_memory_short_epoch();
+    FILE *out = tc_text_open(&res->out_text, &res->out_len);
+    FILE *err = out ? tc_text_open(&res->err_text, &res->err_len) : NULL;
+    if (!out || !err) {
+        if (out) (void)tc_text_close(out);
+        return cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, index, 1u,
+                                            0u, (uint64_t)index + 1u, "output stream allocation");
+    }
+    res->cmd_status = batch_execute(p, session, index, out, err);
+    bool wrote = tc_text_close(out);
+    bool diagnosed = tc_text_close(err);
+    if (res->cmd_status == 1 || !wrote || !diagnosed || tc_memory_short() ||
+        tc_memory_short_epoch() != mem_ep)
+        return cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, index, 1u,
+                                            0u, (uint64_t)index + 1u, "out of memory");
+    if (res->cmd_status != 0 && p->stop_on_error) {
+        char msg[128];
+        tcalc_extract_first_line(res->err_text, res->err_len, msg, sizeof msg);
+        return cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_REFUSED, index, (uint32_t)res->cmd_status,
+                                            0u, (uint64_t)index + 1u, msg[0] ? msg : "command refused");
+    }
+    CettaMamPrefixReport report = cetta_mam_prefix_report_ok();
+    report.item_index = index;
+    return report;
 }
 
 static void tcalc_batch_check(void *worker_ctx, const void *ro_prefix, size_t item_idx,
@@ -275,53 +322,8 @@ static void tcalc_batch_check(void *worker_ctx, const void *ro_prefix, size_t it
         return;
     }
 
-    FILE *out_f = tc_text_open(&res->out_text, &res->out_len);
-    FILE *err_f = out_f ? tc_text_open(&res->err_text, &res->err_len) : NULL;
-    if (!out_f || !err_f) {
-        if (out_f) (void)tc_text_close(out_f);
-        if (err_f) (void)tc_text_close(err_f);
-        free(res->out_text);
-        free(res->err_text);
-        free(res);
-        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, item_idx,
-                                                   1u, 0u, (uint64_t)item_idx + 1u,
-                                                   "worker stream allocation");
-        return;
-    }
-
-    TcText cmd = p->commands[item_idx];
-    uint64_t mem_ep = tc_memory_short_epoch();
-    int st = tcalc_session_command(w->session, cmd.bytes, cmd.length, out_f, err_f);
-    bool out_ok = tc_text_close(out_f);
-    bool err_ok = tc_text_close(err_f);
-
-    if (st == 1 || !out_ok || !err_ok || tc_memory_short() ||
-        tc_memory_short_epoch() != mem_ep) {
-        free(res->out_text);
-        free(res->err_text);
-        free(res);
-        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, item_idx,
-                                                   1u, 0u, (uint64_t)item_idx + 1u,
-                                                   "out of memory");
-        return;
-    }
-
-    res->cmd_status = st;
-    if (st != 0 && p->stop_on_error) {
-        char msg[128];
-        tcalc_extract_first_line(res->err_text, res->err_len, msg, sizeof(msg));
-        free(res->out_text);
-        free(res->err_text);
-        free(res);
-        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_REFUSED, item_idx,
-                                                   (uint32_t)st, 0u, (uint64_t)item_idx + 1u,
-                                                   msg[0] ? msg : "command refused");
-        return;
-    }
-
     *staged_out = res;
-    *report_out = cetta_mam_prefix_report_ok();
-    report_out->item_index = item_idx;
+    *report_out = batch_capture(p, w->session, item_idx, res);
 }
 
 static bool tcalc_batch_begin_tx(void *vprefix, uint64_t *out_snapshot) {
@@ -334,7 +336,6 @@ static bool tcalc_batch_begin_tx(void *vprefix, uint64_t *out_snapshot) {
     p->wave_out.len = 0u;
     p->wave_err.len = 0u;
     p->tx_saved_worst = p->worst_status;
-    p->tx_saved_refusal_index = p->first_refusal_index;
     *out_snapshot = 1u;
     return true;
 }
@@ -369,7 +370,6 @@ static void tcalc_batch_rollback_tx(void *vprefix, uint64_t snapshot) {
     p->wave_out.len = 0u;
     p->wave_err.len = 0u;
     p->worst_status = p->tx_saved_worst;
-    p->first_refusal_index = p->tx_saved_refusal_index;
 }
 
 static void tcalc_batch_publish(void *vprefix, size_t item_idx, void **staged_inout,
@@ -399,10 +399,7 @@ static void tcalc_batch_publish(void *vprefix, size_t item_idx, void **staged_in
         return;
     }
 
-    if (res->cmd_status > p->worst_status) {
-        p->worst_status = res->cmd_status;
-        if (p->first_refusal_index == SIZE_MAX) p->first_refusal_index = item_idx;
-    }
+    if (res->cmd_status > p->worst_status) p->worst_status = res->cmd_status;
     ++p->epoch.content;
     *report_out = cetta_mam_prefix_report_ok();
     report_out->item_index = item_idx;
@@ -418,21 +415,20 @@ static void tcalc_batch_discard(void *vprefix, size_t item_idx, void *staged) {
     free(res);
 }
 
-static bool tcalc_batch_record_barrier(TcalcBatchPrefix *p, TcText cmd) {
+static bool tcalc_batch_record_barrier(TcalcBatchPrefix *p, size_t index) {
     if (p->barrier_count == p->barrier_cap) {
         size_t ncap = p->barrier_cap ? (p->barrier_cap <= SIZE_MAX / 2u ? p->barrier_cap * 2u : 0u) : 16u;
-        if (!ncap || ncap > SIZE_MAX / sizeof(TcText)) return false;
-        TcText *nb = (TcText *)realloc(p->barriers, ncap * sizeof(TcText));
+        if (!ncap || ncap > SIZE_MAX / sizeof *p->barriers) return false;
+        size_t *nb = realloc(p->barriers, ncap * sizeof *nb);
         if (!nb) return false;
         p->barriers = nb;
         p->barrier_cap = ncap;
     }
-    p->barriers[p->barrier_count++] = cmd;
+    p->barriers[p->barrier_count++] = index;
     return true;
 }
 
 static void tcalc_batch_bump_barrier_epoch(TcalcBatchPrefix *p, TcText cmd) {
-    ++p->epoch.content;
     const char *tok = NULL;
     size_t len = 0u;
     if (!tcalc_head_token(cmd, &tok, &len)) return;
@@ -444,92 +440,76 @@ static void tcalc_batch_bump_barrier_epoch(TcalcBatchPrefix *p, TcText cmd) {
     }
 }
 
-static void tcalc_batch_serial(void *vprefix, size_t item_idx, CettaMamPrefixReport *report_out) {
-    TcalcBatchPrefix *p = (TcalcBatchPrefix *)vprefix;
-    TcText cmd = p->commands[item_idx];
-    bool is_ro = tcalc_command_is_readonly(cmd);
+/* File diagnostics include the failing query. The batch API returns
+ * the diagnostic in the report and keeps its output prefix unchanged. */
+static void batch_refusal(void *ctx, size_t index, const void *staged) {
+    (void)index;
+    TcalcBatchPrefix *p = ctx;
+    const TcalcStagedResult *row = staged;
+    if (!tcalc_write_all(p->out, row->out_text, row->out_len) ||
+        !tcalc_write_all(p->err, row->err_text, row->err_len)) p->write_failed = true;
+}
 
-    char *out_text = NULL;
-    size_t out_len = 0u;
-    char *err_text = NULL;
-    size_t err_len = 0u;
-    FILE *out_f = tc_text_open(&out_text, &out_len);
-    FILE *err_f = out_f ? tc_text_open(&err_text, &err_len) : NULL;
-    if (!out_f || !err_f) {
-        if (out_f) (void)tc_text_close(out_f);
-        if (err_f) (void)tc_text_close(err_f);
-        free(out_text);
-        free(err_text);
-        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, item_idx,
-                                                   1u, 0u, (uint64_t)item_idx + 1u,
-                                                   "serial stream allocation");
-        return;
+static void tcalc_batch_serial(void *ctx, size_t index, CettaMamPrefixReport *report) {
+    TcalcBatchPrefix *p = ctx;
+    TcalcStagedResult row = {0};
+    *report = batch_capture(p, p->master, index, &row);
+    if (report->status == CETTA_MAM_PREFIX_REFUSED && p->file) batch_refusal(p, index, &row);
+    if (report->status == CETTA_MAM_PREFIX_OK && !row.cmd_status && !batch_readonly(p, index)) {
+        if (!tcalc_batch_record_barrier(p, index)) {
+            *report = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, index, 1u,
+                                                   0u, (uint64_t)index + 1u, "barrier log allocation");
+        } else if (p->file) ++p->epoch.equations;
+        else tcalc_batch_bump_barrier_epoch(p, p->commands[index]);
     }
-
-    uint64_t mem_ep = tc_memory_short_epoch();
-    int st = tcalc_session_command(p->master, cmd.bytes, cmd.length, out_f, err_f);
-    bool out_ok = tc_text_close(out_f);
-    bool err_ok = tc_text_close(err_f);
-
-    if (st == 1 || !out_ok || !err_ok || tc_memory_short() ||
-        tc_memory_short_epoch() != mem_ep) {
-        free(out_text);
-        free(err_text);
-        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, item_idx,
-                                                   1u, 0u, (uint64_t)item_idx + 1u,
-                                                   "out of memory");
-        return;
+    if (report->status == CETTA_MAM_PREFIX_OK) {
+        void *staged = &row;
+        tcalc_batch_publish(p, index, &staged, report);
     }
+    free(row.out_text);
+    free(row.err_text);
+}
 
-    if (st != 0 && p->stop_on_error) {
-        char msg[128];
-        tcalc_extract_first_line(err_text, err_len, msg, sizeof(msg));
-        free(out_text);
-        free(err_text);
-        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_REFUSED, item_idx,
-                                                   (uint32_t)st, 0u, (uint64_t)item_idx + 1u,
-                                                   msg[0] ? msg : "command refused");
-        return;
-    }
+static CettaMamPrefixReport run_batch(TcalcBatchPrefix *p, size_t count, TcalcBatchOptions o,
+                                      CettaMamPrefixStats *stats) {
+    p->atomic_wave = o.commit_mode == CETTA_MAM_COMMIT_ATOMIC_WAVE;
+    p->stop_on_error = o.stop_on_error;
+    CettaMamPrefixConfig cfg = {
+        .num_threads = o.threads ? o.threads : tcalc_parallel_default_threads(),
+        .max_wave = o.max_wave ? o.max_wave : 64u, .worker_stack_bytes = o.worker_stack_bytes,
+        .commit_mode = o.commit_mode, .allow_serial_fallback = o.allow_serial_fallback,
+        .interrupt_fn = o.interrupt_fn, .interrupt_ctx = o.interrupt_ctx
+    };
+    CettaMamPrefixOps ops = {
+        .worker_init = tcalc_batch_worker_init,
+        .worker_fini = tcalc_batch_worker_fini,
+        .epoch_fn = tcalc_batch_epoch,
+        .classify_fn = tcalc_batch_classify,
+        .check_fn = tcalc_batch_check,
+        .begin_tx_fn = p->atomic_wave ? tcalc_batch_begin_tx : NULL,
+        .commit_tx_fn = p->atomic_wave ? tcalc_batch_commit_tx : NULL,
+        .rollback_tx_fn = p->atomic_wave ? tcalc_batch_rollback_tx : NULL,
+        .publish_fn = tcalc_batch_publish,
+        .discard_staged_fn = tcalc_batch_discard,
+        .serial_fn = tcalc_batch_serial,
+        .observe_refusal_fn = p->file ? batch_refusal : NULL
+    };
+    CettaMamPrefixReport rep = cetta_mam_prefix_run(p, count, &ops, &cfg, stats);
+    tcalc_buf_free(&p->wave_out);
+    tcalc_buf_free(&p->wave_err);
+    free(p->barriers);
+    if (p->write_failed)
+        return cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_FAULT, rep.item_index, 1u, 0u, 0u,
+                                            "writing query diagnostic");
+    return rep;
+}
 
-    if (!is_ro && st == 0) {
-        if (!tcalc_batch_record_barrier(p, cmd)) {
-            free(out_text);
-            free(err_text);
-            *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, item_idx,
-                                                       1u, 0u, (uint64_t)item_idx + 1u,
-                                                       "barrier log allocation");
-            return;
-        }
-        tcalc_batch_bump_barrier_epoch(p, cmd);
-    } else {
-        ++p->epoch.content;
-    }
-
-    bool write_ok = true;
-    if (p->in_wave_tx) {
-        write_ok = tcalc_buf_append(&p->wave_out, out_text, out_len) &&
-                   tcalc_buf_append(&p->wave_err, err_text, err_len);
-    } else {
-        write_ok = tcalc_write_all(p->out, out_text, out_len) &&
-                   tcalc_write_all(p->err, err_text, err_len);
-    }
-    free(out_text);
-    free(err_text);
-
-    if (!write_ok) {
-        *report_out = cetta_mam_prefix_report_make(CETTA_MAM_PREFIX_NO_MEMORY, item_idx,
-                                                   1u, 0u, (uint64_t)item_idx + 1u,
-                                                   "serial stream write failed");
-        return;
-    }
-
-    if (st > p->worst_status) {
-        p->worst_status = st;
-        if (p->first_refusal_index == SIZE_MAX) p->first_refusal_index = item_idx;
-    }
-    *report_out = cetta_mam_prefix_report_ok();
-    report_out->item_index = item_idx;
+CettaMamPrefixReport tcalc_run_query_batch(const TcalcQueryFile *file, TcalcSession *coordinator,
+                                           TcalcBatchOptions options, FILE *out, FILE *err) {
+    size_t count = tc_judgments_query_count(file->parsed);
+    if (options.threads > count) options.threads = (uint32_t)count;
+    TcalcBatchPrefix prefix = {.file = file, .out = out, .err = err, .master = coordinator};
+    return run_batch(&prefix, count, options, NULL);
 }
 
 int tcalc_session_run_batch(const char *program, size_t program_len, const char *profile,
@@ -572,60 +552,13 @@ int tcalc_session_run_batch(const char *program, size_t program_len, const char 
         return TCALC_BATCH_OK;
     }
 
-    TcalcBatchOptions o;
-    if (opts) {
-        o = *opts;
-    } else {
-        memset(&o, 0, sizeof(o));
-        o.allow_serial_fallback = true;
-    }
-    uint32_t threads = o.threads ? o.threads : tcalc_parallel_default_threads();
-
-    TcalcBatchPrefix prefix;
-    memset(&prefix, 0, sizeof(prefix));
-    prefix.program = program;
-    prefix.program_len = program_len;
-    prefix.profile = profile;
-    prefix.commands = commands;
-    prefix.ncommands = ncommands;
-    prefix.stop_on_error = o.stop_on_error;
-    prefix.atomic_wave = (o.commit_mode == CETTA_MAM_COMMIT_ATOMIC_WAVE);
-    prefix.out = out;
-    prefix.err = err;
-    prefix.master = master;
-    prefix.first_refusal_index = SIZE_MAX;
-    prefix.tx_saved_refusal_index = SIZE_MAX;
-
-    CettaMamPrefixConfig cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.num_threads = threads;
-    cfg.max_wave = o.max_wave ? o.max_wave : 64u;
-    cfg.worker_stack_bytes = o.worker_stack_bytes;
-    cfg.commit_mode = o.commit_mode;
-    cfg.allow_serial_fallback = o.allow_serial_fallback;
-    cfg.interrupt_fn = o.interrupt_fn;
-    cfg.interrupt_ctx = o.interrupt_ctx;
-
-    CettaMamPrefixOps ops;
-    memset(&ops, 0, sizeof(ops));
-    ops.worker_init = tcalc_batch_worker_init;
-    ops.worker_fini = tcalc_batch_worker_fini;
-    ops.epoch_fn = tcalc_batch_epoch;
-    ops.classify_fn = tcalc_batch_classify;
-    ops.check_fn = tcalc_batch_check;
-    ops.begin_tx_fn = prefix.atomic_wave ? tcalc_batch_begin_tx : NULL;
-    ops.commit_tx_fn = prefix.atomic_wave ? tcalc_batch_commit_tx : NULL;
-    ops.rollback_tx_fn = prefix.atomic_wave ? tcalc_batch_rollback_tx : NULL;
-    ops.publish_fn = tcalc_batch_publish;
-    ops.discard_staged_fn = tcalc_batch_discard;
-    ops.serial_fn = tcalc_batch_serial;
-
-    rep = cetta_mam_prefix_run(&prefix, ncommands, &ops, &cfg, &stats);
-
+    TcalcBatchPrefix prefix = {
+        .program = program, .program_len = program_len, .profile = profile, .commands = commands,
+        .out = out, .err = err, .master = master
+    };
+    TcalcBatchOptions o = opts ? *opts : (TcalcBatchOptions){.allow_serial_fallback = true};
+    rep = run_batch(&prefix, ncommands, o, &stats);
     int worst = prefix.worst_status;
-    tcalc_buf_free(&prefix.wave_out);
-    tcalc_buf_free(&prefix.wave_err);
-    free(prefix.barriers);
     tcalc_session_close(master);
 
     if (out_report) *out_report = rep;

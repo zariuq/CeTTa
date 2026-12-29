@@ -65,7 +65,13 @@ class ResponseTests(unittest.TestCase):
 class SelectionTests(unittest.TestCase):
     def test_control_pages_are_real_and_distinct(self):
         controls = coverage.negative_fixtures()
-        self.assertEqual(len(controls), 127)
+        additional = {(f"tests/tcalc/{file}.module", "named", name)
+                      for file, names in (
+                          ("short_forms", ("BinderInCall", "BinderInBoth")),
+                          ("purse_layers", ("JudgmentPaths", "PolymorphicPaths", "QuantifiedPurse", "RemoteEquation")))
+                      for name in names}
+        self.assertTrue(additional <= controls.keys())
+        self.assertEqual(len(controls.keys() - additional), 127)
         for source, kind, selector in controls:
             path = coverage.ROOT / source
             self.assertTrue(path.is_file(), source)

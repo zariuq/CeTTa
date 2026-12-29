@@ -288,7 +288,7 @@
                 (((some $bad3) $bad3)
                  (none (gslt:apply-rules (gvalue $i $e $o $b $d) (gslt:rewrite-items $inst (gslt:value-nullaries $i) $settled2)))))))
            ((note:btext $label $owner $n $rows)
-            (case (written:read-block (gvalue $i $e $o $b $d) $label $owner $n $rows)
+            (case (written:read-block (gvalue $i $e $o $b $d) $label $owner $n $rows none)
               (((Ok $read) (gslt:apply-block $inst (gvalue $i $e $o $b $d) $read))
                ($bad $bad))))
            ((bjudgments $judgments $notations)

@@ -293,6 +293,23 @@ static const char *relay_page_current(TmMachine *parent, RelayWork *w) {
     return NULL;
 }
 
+/* A change only reschedules the suspended instruction. Its caller
+ * still has to re-read the source under the current authority. */
+static void relay_changed_sources(TmMachine *m) {
+    TmBranch **at = &m->suspended;
+    while (*at) {
+        TmBranch *b = *at;
+        if (!cetta_work_source_changed(b->delay)) {
+            at = &b->next;
+            continue;
+        }
+        *at = b->next;
+        cetta_delay_service_free(b->delay);
+        b->delay = NULL;
+        schedule(m, b);
+    }
+}
+
 static void relay_enter_page(RelayPull *pull, TmMachine *parent, RelayWork *w,
                              RelayPull *outer) {
     RelayVisit *v = &pull->visit;
@@ -311,11 +328,13 @@ static void relay_enter_page(RelayPull *pull, TmMachine *parent, RelayWork *w,
          * one denial stops both. Never equate two issues of one rule. */
         RelayWatch *enclosing = parent->watches;
         RelayProposal *ticket = cetta_native_handle_get_owned(parent->context, relay_proposal_kind, w->watch_ticket);
-        if (enclosing && parent->space == enclosing->caller->space && ticket == enclosing->ticket)
-            return;
-        v->halt = relay_watch_pair(parent, w->watch_grant, ticket, &v->watch);
-        if (!v->halt) child->watches = &v->watch;
+        if (!enclosing || parent->space != enclosing->caller->space || ticket != enclosing->ticket) {
+            v->halt = relay_watch_pair(parent, w->watch_grant, ticket, &v->watch);
+            if (!v->halt) child->watches = &v->watch;
+        }
     }
+    if (!v->halt && !child->read_only && pull->dispatches && pull->count && child->suspended)
+        relay_changed_sources(child);
 }
 
 static bool relay_can_advance(RelayPull *pull) {
@@ -1082,6 +1101,41 @@ static bool relay_work_call(TmMachine *parent, TmBranch *branch, Atom *call, boo
     CettaExprLen n = call->expr.len;
     *handled = false;
     if (n < 2 || xs[0]->kind != ATOM_SYMBOL) return true;
+    bool epoch = n == 2 && atom_symbol_current_id(xs[0]) == g_builtin_syms.work_source_epoch;
+    bool after = n == 3 && tm_named(xs[0], "work:after-change");
+    if (epoch || after || (n == 3 && atom_symbol_current_id(xs[0]) == g_builtin_syms.work_source_status)) {
+        *handled = true;
+        if (parent->transaction || (after && (parent->read_only || branch->collector->caller))) {
+            raise_error(parent, call, "ReadOnlyCollection");
+            return true;
+        }
+        if (atom_has_vars(call)) return suspend_read(parent, branch, call);
+        RelayWorld *world = relay_world(parent, xs[1]);
+        if (world && (parent->read_only || branch->collector->caller)) {
+            raise_error(parent, call, "ReadOnlyCollection");
+            return true;
+        }
+        Space *source = world ? world->space : knowledge_space(parent, xs[1]);
+        if (!source) {
+            raise_error(parent, call, "ExpectedKnowledgeSpace");
+            return true;
+        }
+        SpaceReadToken version = space_read_token(source);
+        Atom *observed = cetta_work_observe_source(&parent->arena, version, epoch ? NULL : xs[2],
+                                                   xs[1], after ? &branch->delay : NULL);
+        if (!observed) return false;
+        if (branch->delay) {
+            suspend(parent, branch);
+            return true;
+        }
+        TmCaptureSet none = {0};
+        TmRead *reads = NULL;
+        if (!prepare_read(parent, branch->collector, source, version, &none, NULL, &reads)) return false;
+        publish_read(reads);
+        branch->code = NULL;
+        branch->value = observed;
+        return true;
+    }
     bool live = n == 2 && tm_named(xs[0], "work:live");
     bool watch = n == 4 && tm_named(xs[0], "work:watch");
     bool freeze = n == 2 && tm_named(xs[0], "work:freeze");

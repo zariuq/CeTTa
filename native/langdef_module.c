@@ -19,6 +19,9 @@
 #include "native/language_def_parser_pack_v1.h"
 #include "native/parser_token_runtime_v1.h"
 #include "native/parser_token_ast_v1.h"
+#include "native/gslt/cetta_parser.h"
+/* Hosts without the optional module reader use the authored parser. */
+#pragma weak cetta_gslt_project
 #include "native/parser_baked_v1.h"
 #include "native/language_def_pattern_atom_v1.h"
 #include "native/language_def_pattern_admission_v1.h"
@@ -1223,15 +1226,16 @@ failed:
 /* The digest slot is excluded from its own content identity. Trusted loading
  * consumes the stored identity; only freeze and checked load hash the bytes. */
 static bool authored_parser_artifact_digest(const uint8_t *bytes, size_t length, char out[65]) {
-    static const uint8_t zero_digest[64] =
+    static const uint8_t zero_digest[] =
         "0000000000000000000000000000000000000000000000000000000000000000";
+    _Static_assert(sizeof(zero_digest) - 1u == 64u, "parser artifact digest width");
     static const uint8_t domain[] = "cetta-general-parser-artifact-v1";
     if (!bytes || length < 136u) return false;
     CettaNativeSha256 sha;
     cetta_native_sha256_init(&sha);
     cetta_native_sha256_update(&sha, domain, sizeof(domain) - 1u);
     cetta_native_sha256_update(&sha, bytes, 72u);
-    cetta_native_sha256_update(&sha, zero_digest, sizeof(zero_digest));
+    cetta_native_sha256_update(&sha, zero_digest, sizeof(zero_digest) - 1u);
     cetta_native_sha256_update(&sha, bytes + 136u, length - 136u);
     cetta_native_sha256_finish_hex(&sha, out);
     return true;
@@ -4417,7 +4421,7 @@ static Atom *authored_parser_parse_bytes(
     const CettaAuthoredParserV1 *resource,
     const uint8_t *bytes, size_t len,
     bool include_forest, uint32_t forest_item_limit,
-    Arena *arena, Atom *source) {
+    Arena *arena, Atom *source, const Atom *module_grammar, CettaGsltProjection *view) {
     PPNativeV1Result parsed;
     PPNativeV1Result checked;
     CettaParserTokenScanV1 token_scan = {0};
@@ -4452,6 +4456,22 @@ static Atom *authored_parser_parse_bytes(
             };
             result = langdef_expr(arena, "LangDef:AuthoredLexicalRefusedV1", args, 5u);
             goto done;
+        }
+        /* Evidence requests keep their full forest and independent replay.
+         * A declined projection leaves this same scan available to GLL. */
+        if (module_grammar && view && !include_forest && cetta_gslt_project) {
+            Atom *tree = cetta_gslt_project(arena, &resource->language, &resource->profile,
+                &resource->compiled, &token_scan, bytes, len, module_grammar,
+                LANGDEF_DEFAULT_REPLAY_DEPTH, authored_parser_work_limit(len),view);
+            if (tree) {
+                view->used=true;
+                if (view->compiled) { result=tree; goto done; }
+                Atom *args[] = {atom_symbol(arena, resource->name),
+                    atom_string(arena, resource->compiled.binding_sha256),
+                    atom_string(arena, input_sha256), atom_expr(arena, &tree, 1u)};
+                result = langdef_expr(arena, "LangDef:AuthoredParseAccepted", args, 4u);
+                goto done;
+            }
         }
     }
     /* Only the evidence shows the forest, and the answer to a cyclic one names it. */
@@ -8106,6 +8126,27 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         return langdef_expr(arena, "ParserInfoV1", args, 6u);
     }
 
+    if (atom_is_symbol(head, "__cetta_lib_authored_parser_parse_module")) {
+        uint64_t id;
+        CettaAuthoredParserV1 *resource;
+        if (nargs != 4u || !cetta_native_handle_arg(args[0], AUTHORED_PARSER_HANDLE_KIND, &id) ||
+            !(resource = authored_parser_resource_get(ctx, id)) ||
+            !args[2] || args[2]->kind != ATOM_GROUNDED || args[2]->ground.gkind != GV_STRING)
+            return langdef_error(arena, head, "module reading needs a live parser and source text");
+        CettaGsltProjection view={0};
+        if (!atom_is_symbol(args[3],"syntax")) {
+            if (!args[3] || args[3]->kind!=ATOM_GROUNDED || args[3]->ground.gkind!=GV_STRING ||
+                memchr(args[3]->ground.sval,0,args[3]->ground.slen))
+                return langdef_error(arena,head,"expected syntax or a module entry");
+            view.entry=args[3]->ground.sval;
+        }
+        Atom *parsed = authored_parser_parse_bytes(resource, (const uint8_t *)args[2]->ground.sval,
+            args[2]->ground.slen, false, 0u, arena, head, args[1], &view);
+        if (!parsed || atom_is_error(parsed)) return parsed;
+        Atom *fields[] = {atom_symbol(arena,view.compiled?"declared":view.used?"cesta":"authored"),parsed};
+        return cetta_langdef_return(arena, langdef_expr(arena, "gslt:module-read", fields, 2u));
+    }
+
     if (atom_is_symbol(head, "__cetta_lib_authored_parser_parse_text")) {
         uint64_t id;
         CettaAuthoredParserV1 *resource;
@@ -8123,7 +8164,7 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         }
         parsed = authored_parser_parse_bytes(
             resource, (const uint8_t *)source_text,
-            strlen(source_text), false, 0u, arena, head);
+            strlen(source_text), false, 0u, arena, head, NULL, NULL);
         return parsed && !atom_is_error(parsed)
             ? cetta_langdef_return(arena, parsed)
             : parsed;
@@ -8153,7 +8194,7 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
                 error[0] ? error : "cannot read authored parser source");
         }
         parsed = authored_parser_parse_bytes(
-            resource, bytes, len, false, 0u, arena, head);
+            resource, bytes, len, false, 0u, arena, head, NULL, NULL);
         free(bytes);
         return parsed && !atom_is_error(parsed)
             ? cetta_langdef_return(arena, parsed)
@@ -8188,7 +8229,7 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         parsed = authored_parser_parse_bytes(
             resource, (const uint8_t *)source_text,
             strlen(source_text), true, (uint32_t)item_limit,
-            arena, head);
+            arena, head, NULL, NULL);
         return parsed && !atom_is_error(parsed)
             ? cetta_langdef_return(arena, parsed)
             : parsed;
@@ -8229,7 +8270,7 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         }
         parsed = authored_parser_parse_bytes(
             resource, bytes, len, true, (uint32_t)item_limit,
-            arena, head);
+            arena, head, NULL, NULL);
         free(bytes);
         return parsed && !atom_is_error(parsed)
             ? cetta_langdef_return(arena, parsed)

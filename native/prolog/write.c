@@ -275,7 +275,7 @@ static void spelling(Writer *w, Name name) {
 /* Pending output is a stack of tokens and terms. List spines, arbitrary
  * arity and canonical notation use the same stack. Only a back edge of a
  * rational term may be elided. Repeated finite subterms are printed fully. */
-typedef enum { TERM, TOKEN, COLON, PREFIX, INFIX, POSTFIX, TAIL, POP } PrintOp;
+typedef enum { TERM, TOKEN, COLON, PREFIX, INFIX, POSTFIX, BEFORE_BLOCK, TAIL, POP } PrintOp;
 typedef struct {
     PrintOp op;
     Term *term;
@@ -372,9 +372,17 @@ static bool leaf(Writer *w, Term *x) {
 }
 static const Operator *writer_op(Writer *w, Term *x) {
     unsigned arity = pl_arity(x);
-    if (w->style->ignore_ops || !arity || arity > 2)
+    if (w->style->ignore_ops || !arity || arity > 3)
         return NULL;
     Name module = w->style->module, name = pl_name(x);
+    if (pl_swi(w->p) && !strcmp(name, "{}") && arity >= 2 && has(arg(x, 0), "{}", 1)) {
+        if (arity == 3)
+            return pl_operator(w->p, module, name, PL_INFIX);
+        const Operator *post = pl_operator(w->p, module, name, PL_POSTFIX);
+        return post ? post : pl_operator(w->p, module, name, PL_PREFIX);
+    }
+    if (arity > 2)
+        return NULL;
     /* ISO writing used the first visible unary entry in the operator
      * list. Its per-name chain preserves that order. SWI prefers prefix. */
     if (arity == 1 && !pl_swi(w->p)) {
@@ -509,6 +517,11 @@ static bool write_value(Writer *w, Term *root, int max) {
             }
             continue;
         case POSTFIX: spelling(w, item.text); continue;
+        case BEFORE_BLOCK:
+            /* A brace touching a tag would start a dictionary. */
+            put_char(w, ' ');
+            w->last = 0;
+            continue;
         case TERM:
         case TAIL: break;
         }
@@ -608,15 +621,24 @@ static bool write_value(Writer *w, Term *root, int max) {
                 delimiter(w, '(');
                 TOKEN_PUSH(")");
             }
-            bool left = op->spec[0] != 'f', right = op->spec[pl_arity(x)] != 'f';
+            bool block = pl_swi(w->p) && !strcmp(name, "{}") && pl_arity(x) >= 2 &&
+                         has(arg(x, 0), "{}", 1);
+            unsigned arity = pl_arity(x) - block;
+            bool left = op->spec[0] != 'f', right = op->spec[arity] != 'f';
             if (right) {
                 Term *operand = arg(x, pl_arity(x) - 1);
-                TERM_PUSH(operand, operand_priority(w, operand, op, pl_arity(x)), item.depth + 1);
+                TERM_PUSH(operand, operand_priority(w, operand, op, arity), item.depth + 1);
             }
-            PUSH_TEMP(todo, n, cap,
-                      ((Print){.op = !left ? PREFIX : right ? INFIX : POSTFIX, .text = op->name}));
+            if (block)
+                TERM_PUSH(arg(x, 0), 1200, item.depth + 1);
+            else
+                PUSH_TEMP(todo, n, cap,
+                          ((Print){.op = !left ? PREFIX : right ? INFIX : POSTFIX, .text = op->name}));
             if (left) {
-                Term *operand = arg(x, 0);
+                Term *operand = arg(x, block ? 1 : 0);
+                if (pl_swi(w->p) && !strcmp(name, "{}") &&
+                    (is_atom(operand) || pl_tag(operand) == VARIABLE))
+                    PUSH_TEMP(todo, n, cap, ((Print){.op = BEFORE_BLOCK}));
                 TERM_PUSH(operand, operand_priority(w, operand, op, 0), item.depth + 1);
             }
             continue;

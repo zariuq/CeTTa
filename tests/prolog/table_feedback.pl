@@ -134,4 +134,94 @@ law(late_path(_),x,raises(type_error(list,no_list))).
 law(side(_),x,raises(permission_error(aggregate,conditional_answers,side/1))).
 law((\+seen(_),\+current_table(side(_),_)),ok,[ok]).
 
+% Computed keys can use earlier keys. The losing row is absent only
+% in the resolutions that admit the winning row.
+:- table direct(lattice(near/3)), scored(lattice(near_keys/3)),
+         reversed(lattice(near_keys/3)), tied(lattice(tie_last/3)),
+         triple(lattice(distance/3)), expanded(lattice(distance/3)),
+         big_key(lattice(near_keys/3)), path_key(lattice(path_score/3)).
+near(A,B,C) :- (abs(A-5) =< abs(B-5) -> C=A ; C=B).
+near_keys(A,B,C) :- X is abs(A-5), Y is abs(B-5), (X =< Y -> C=A ; C=B).
+tie_last(A,B,C) :- (abs(A-5) < abs(B-5) -> C=A ; C=B).
+distance(A,B,C) :- X is B-A, D is abs(X), C is A + 2*D.
+path_score(A,B,C) :- length(A,X), length(B,Y), D is X-Y, (D > 0 -> C=B ; C=A).
+direct(1).
+direct(7) :- condition.
+scored(1).
+scored(7) :- condition.
+scored(X) :- scored(X).
+reversed(7) :- condition.
+reversed(1).
+tied(3).
+tied(7) :- condition.
+triple(2).
+triple(5) :- condition.
+triple(4).
+expanded(2).
+expanded(5) :- condition.
+big_key(-9999999999999999999999999999).
+big_key(9) :- condition.
+path_key([a,b]).
+path_key([c]) :- condition.
+
+law(choices(direct(_),L),L,[[direct(1)-tnot(condition),direct(7)-condition]]).
+law(choices(scored(_),L),L,[[scored(1)-tnot(condition),scored(7)-condition]]).
+law(choices(reversed(_),L),L,[[reversed(7)-condition,reversed(1)-tnot(condition)]]).
+law(choices(tied(_),L),L,[[tied(3)-tnot(condition),tied(7)-condition]]).
+law(choices(expanded(_),L),L,[[expanded(2)-tnot(condition),expanded(8)-condition]]).
+law(choices(triple(_),L),L,[[triple(6)-tnot(condition),triple(16)-condition]]).
+law(choices(big_key(_),L),L,
+    [[big_key(-9999999999999999999999999999)-tnot(condition),big_key(9)-condition]]).
+law(choices(path_key(_),L),L,[[path_key([a,b])-tnot(condition),path_key([c])-condition]]).
+law((abolish_all_tables,garbage_collect,choices(scored(_),L)),L,
+    [[scored(1)-tnot(condition),scored(7)-condition]]).
+
+% Do not evaluate a term with unknown, overwritten or result slots,
+% or a call that can observe effects. No speculative state escapes.
+:- table forward_key(lattice(forward/3)), self_key(lattice(self/3)),
+         changed_key(lattice(overwrite/3)), output_key(lattice(read_result/3)),
+         late_effect(lattice(observed/3)), early_effect(lattice(poll/3)),
+         bad_key(lattice(undefined_test/3)), cyclic_sum(lattice(distance/3)),
+         wrong_domain(lattice(near_keys/3)).
+forward(A,B,C) :- X is A+Y, Y is B, C is X.
+self(A,B,C) :- X is A+X, C is X+B.
+overwrite(A,B,C) :- X is A, X is B, C is X.
+read_result(A,B,C) :- X is A+C, C is X+B.
+observed(A,B,C) :- X is A+B, assertz(seen(X)), C is X.
+poll(A,B,C) :- (A =< B+random(10) -> C=A ; C=B).
+undefined_test(A,B,C) :- (A < B div 0 -> C=A ; C=B).
+forward_key(1).
+forward_key(2) :- condition.
+self_key(1).
+self_key(2) :- condition.
+changed_key(1).
+changed_key(2) :- condition.
+output_key(1).
+output_key(2) :- condition.
+late_effect(1).
+late_effect(2) :- condition.
+early_effect(1).
+early_effect(2) :- condition.
+bad_key(1).
+bad_key(2) :- condition.
+cyclic_sum(1).
+cyclic_sum(2) :- condition.
+cyclic_sum(X) :- cyclic_sum(X).
+wrong_domain(a).
+wrong_domain(2) :- condition.
+
+law(forward_key(_),x,raises(permission_error(aggregate,conditional_answers,forward_key/1))).
+law(self_key(_),x,raises(permission_error(aggregate,conditional_answers,self_key/1))).
+law(changed_key(_),x,raises(permission_error(aggregate,conditional_answers,changed_key/1))).
+law(output_key(_),x,raises(permission_error(aggregate,conditional_answers,output_key/1))).
+law(late_effect(_),x,raises(permission_error(aggregate,conditional_answers,late_effect/1))).
+law(early_effect(_),x,raises(permission_error(aggregate,conditional_answers,early_effect/1))).
+law(bad_key(_),x,raises(permission_error(aggregate,conditional_answers,bad_key/1))).
+law(cyclic_sum(_),x,raises(permission_error(aggregate,conditional_answers,cyclic_sum/1))).
+law(wrong_domain(_),x,raises(permission_error(aggregate,conditional_answers,wrong_domain/1))).
+law((\+seen(_),\+current_table(late_effect(_),_),\+current_table(bad_key(_),_)),ok,[ok]).
+law((abolish_all_tables,set_random(seed(37)),random_property(state(S)),
+     catch(early_effect(_),error(permission_error(aggregate,conditional_answers,_),_),R=blocked),
+     random_property(state(T)),S==T,\+current_table(early_effect(_),_)),R,[blocked]).
+
 :- initialization((check_laws(table_feedback),halt)).

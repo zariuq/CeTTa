@@ -42,6 +42,13 @@ law(read_at("X = `ab`.", _, P), P, [term_position(0, 8, 2, 3, [0-1, string_posit
 law((term_to_atom(T, 'f(X, Y, X)'), T = f(A, B, C)), A-B-C, [A-_-A]).
 law((read_term_from_atom('f(X, Y)', T, [])), T, [f(_, _)]).
 law((term_string(T, "p(X, Y, X)"), term_variables(T, L), length(L, N)), N, [2]).
+law(( T = p(X,Y,Z,X), X = pair(A,B), Y = B, Z = pair(C,A),
+      term_variables(T,L), L == [A,B,C] ),ok,[ok]).
+law(( T = p(X,Y), ( X = pair(Y,A), term_variables(T,L), L == [Y,A], K=inside
+                  ; term_variables(T,M), M == [X,Y], K=outside ) ),K,[inside,outside]).
+law(( T = f(X,Z), X = g(T,Y), term_variables(T,Us), term_variables(X,Vs),
+      Us == [Y,Z], Vs == [Z,Y] ),ok,[ok]).
+law(( T = pair(X,Y), X = pair(Y,3), term_variables(T,[]) ),ok,[]).
 
 user:goal_expansion(old(X), new(X)) :- expanding.
 user:goal_expansion(twice(G), (G, G)) :- expanding.
@@ -71,10 +78,22 @@ law(with_expansion(expand_term((a --> b, "c"), T)), T,
 law(with_expansion(expand_term(_, _)), x, [x]).
 law(expand_goal(old(1), G), G, [old(1)]).
 
+% Comparing a pair of aliases must use the oldest member. A later
+% comparison after retry sees three different classes again.
+law(( functor(V,vars,3), V = vars(A,B,C), A @< B, B @< C,
+      ( C=A, msort([f(B),f(C),f(A)],L), L == [f(A),f(A),f(B)], K=joined
+      ; sort([C,A,B],S), S == [A,B,C], A @< B, B @< C, K=apart ) ), K,
+    [joined,apart]).
+law(( keysort([b-X,a-Y,b-Z],Rows), Rows == [a-Y,b-X,b-Z] ),ok,[ok]).
+
 law(sort(0, @>=, [1, 3, 2, 3], L), L, [[3, 3, 2, 1]]).
 law(sort(0, @=<, [1, 3, 2, 3], L), L, [[1, 2, 3, 3]]).
 law(sort(0, @<, [1, 3, 2, 3], L), L, [[1, 2, 3]]).
 law(sort(0, @>, [1, 3, 2, 3], L), L, [[3, 2, 1]]).
+law((member(Order, [@<, @=<, @>, @>=]),
+     call_cleanup(sort(0,Order,[1,2,2,3],List),D=done)), Order-List-D,
+    [(@<)-[1,2,3]-done, (@=<)-[1,2,2,3]-done,
+     (@>)-[3,2,1]-done, (@>=)-[3,2,2,1]-done]).
 law(sort(1, @<, [f(2, a), f(1, b), f(2, c)], L), L, [[f(1, b), f(2, a)]]).
 law(sort(1, @=<, [f(2, a), f(1, b), f(2, c)], L), L, [[f(1, b), f(2, a), f(2, c)]]).
 law(sort(2, @>=, [f(2, a), f(1, b), f(2, c)], L), L, [[f(2, c), f(1, b), f(2, a)]]).

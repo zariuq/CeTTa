@@ -193,65 +193,52 @@ classify_run() {
     fi
 }
 
-run_swi_file() {
-    body="$1"
-    tmp="$WORKDIR/run.metta"
-    printf '%s\n' "$body" > "$tmp" || return 2
-    (cd "$REPO_ROOT" && run_proof_engine sh "$PETTA_DIR/run.sh" --silent "$tmp")
+run_reader() (
+    cd "$REPO_ROOT" || exit 2
+    case "$1" in
+        swi)
+            tmp="$WORKDIR/run.metta"
+            printf '%s\n' "!(import! &self \"$REPO_ESC/lib/petta/swi_stdlib_shim.metta\")
+!(swi:foreground-gc)
+!(swi:set-entry-dir \"$REPO_ESC\")" "$2" > "$tmp" || exit 2
+            run_proof_engine sh "$PETTA_DIR/run.sh" --silent "$tmp"
+            ;;
+        cetta)
+            run_proof_engine "$CETTA_BIN" --lang petta --no-results -e "$2"
+            ;;
+        *) exit 2 ;;
+    esac
+)
+
+run_search() {
+    run_reader "$1" "!(import! &self \"lib/lean_search.metta\")
+!(search:main-with \"$POLICY\" \"$EXPORT_ESC\" $BUDGET $2)"
 }
 
-run_swi_search() {
-    aloud="$1"
-    run_swi_file "!(import! &self \"$REPO_ESC/lib/petta/swi_stdlib_shim.metta\")
-!(swi:foreground-gc)
-!(swi:set-entry-dir \"$REPO_ESC\")
-!(import! &self \"lib/lean_search.metta\")
-!(search:main-with \"$POLICY\" \"$EXPORT_ESC\" $BUDGET $aloud)"
-}
-
-run_swi_replay() {
-    wfile="$1"
-    wfile_esc=$(metta_escape "$wfile") || return 2
-    run_swi_file "!(import! &self \"$REPO_ESC/lib/petta/swi_stdlib_shim.metta\")
-!(swi:foreground-gc)
-!(swi:set-entry-dir \"$REPO_ESC\")
-!(import! &self \"lib/lean_check.metta\")
+# An external file can include a final diagnosis or a verdict. The general
+# replay source also reports filesystem errors and invalid UTF-8 by line.
+run_saved() {
+    wfile_esc=$(metta_escape "$WITNESS_ABS") || return 2
+    run_reader "$1" "!(import! &self \"lib/lean_check.metta\")
 !(check:main-with \"$POLICY\" \"$EXPORT_ESC\" \"$wfile_esc\")"
 }
 
-run_cetta_search() {
-    aloud="$1"
-    (cd "$REPO_ROOT" && run_proof_engine "$CETTA_BIN" --lang petta --no-results -e \
-        "!(import! &self \"lib/lean_search.metta\") !(search:main-with \"$POLICY\" \"$EXPORT_ESC\" $BUDGET $aloud)")
-}
-
-run_cetta_replay() {
-    wfile="$1"
-    wfile_esc=$(metta_escape "$wfile") || return 2
-    (cd "$REPO_ROOT" && run_proof_engine "$CETTA_BIN" --lang petta --no-results -e \
-        "!(import! &self \"lib/lean_check.metta\") !(check:main-with \"$POLICY\" \"$EXPORT_ESC\" \"$wfile_esc\")")
+# A completed search has exactly one final verdict. The files below contain
+# just the preceding messages, consumed in order by the receiving checker.
+run_transcript() {
+    run_reader "$1" "!(import! &self \"lib/lean_replay.metta\")
+!(stream-check:main-with \"$POLICY\" \"$EXPORT_ESC\")" < "$2"
 }
 
 run_single() {
     engine="$1"
     out="$WORKDIR/$engine.out"
-    if [ "$engine" = swi ]; then
-        if [ -n "$WITNESS_ABS" ]; then
-            run_swi_replay "$WITNESS_ABS" > "$out"
-            rc=$?
-        else
-            run_swi_search false > "$out"
-            rc=$?
-        fi
+    if [ -n "$WITNESS_ABS" ]; then
+        run_saved "$engine" > "$out"
     else
-        if [ -n "$WITNESS_ABS" ]; then
-            run_cetta_replay "$WITNESS_ABS" > "$out"
-            rc=$?
-        else
-            run_cetta_search false > "$out"
-            rc=$?
-        fi
+        run_search "$engine" false > "$out"
     fi
+    rc=$?
     cat "$out" || exit 2
     verdict=$(last_nonempty_line "$out") || exit 2
     nlines=$(nonempty_line_count "$out") || exit 2
@@ -269,9 +256,9 @@ case "$RUNTIME" in
         if [ -n "$WITNESS_ABS" ]; then
             out_swi="$WORKDIR/swi.replay.out"
             out_cet="$WORKDIR/cet.replay.out"
-            run_swi_replay "$WITNESS_ABS" > "$out_swi"
+            run_saved swi > "$out_swi"
             rc_swi=$?
-            run_cetta_replay "$WITNESS_ABS" > "$out_cet"
+            run_saved cetta > "$out_cet"
             rc_cet=$?
             v_swi=$(last_nonempty_line "$out_swi") || exit 2
             v_cet=$(last_nonempty_line "$out_cet") || exit 2
@@ -295,9 +282,9 @@ case "$RUNTIME" in
         rep_c="$WORKDIR/replay_cetta.out"
         rep_s="$WORKDIR/replay_swi.out"
 
-        run_swi_search true > "$out_swi"
+        run_search swi true > "$out_swi"
         rc_swi=$?
-        run_cetta_search true > "$out_cet"
+        run_search cetta true > "$out_cet"
         rc_cet=$?
 
         v_swi=$(last_nonempty_line "$out_swi") || exit 2
@@ -331,9 +318,9 @@ case "$RUNTIME" in
             else
                 echo "Witness stream: differs in wording (replaying across runtimes)" || exit 2
             fi
-            run_cetta_replay "$w_swi" > "$rep_c"
+            run_transcript cetta "$w_swi" > "$rep_c"
             rc_rc=$?
-            run_swi_replay "$w_cet" > "$rep_s"
+            run_transcript swi "$w_cet" > "$rep_s"
             rc_rs=$?
             v_rc=$(last_nonempty_line "$rep_c") || exit 2
             v_rs=$(last_nonempty_line "$rep_s") || exit 2

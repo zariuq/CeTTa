@@ -57,6 +57,26 @@ def main():
             raise SystemExit(f"{profile} {goal!r} gave {r.returncode}, {r.stdout!r}, {r.stderr!r}")
         probes += 1
 
+    # One outer key and a wildcard admit all three rows. Structural
+    # postings use more space without changing the outer estimate.
+    check(r"\+predicate_property(row(_,_),indexed(_)),findall(X,row(k(1),X),[a,c]),"
+          r"predicate_property(row(_,_),indexed([A])),get_dict(arguments,A,[1]),"
+          r"get_dict(speedup,A,S),S=:=1,findall(Y,row(Y,b),[k(2)]),"
+          r"predicate_property(row(_,_),indexed([A,B])),get_dict(arguments,B,[2])",
+          "row(k(1),a). row(k(2),b). row(_,c).")
+
+    # The first delivery has room for a consumer of the same size.
+    # Repeated deliveries still collect. A request or a limit takes priority.
+    texts = ('double_text(0,S,S) :- !. '
+             'double_text(N,S,T) :- M is N-1,string_concat(S,S,U),double_text(M,U,T). '
+             'codes(S) :- string_codes(S,L),length(L,65536),L=[955,233|_]. '
+             'collections(N) :- statistics(garbage_collection,[N|_]).')
+    check('double_text(15,"λé",S),garbage_collect,collections(A),'
+          'codes(S),collections(A),codes(S),collections(A),codes(S),collections(B),B>A,'
+          'garbage_collect,collections(C),C>B', texts)
+    check('double_text(15,"λé",S),set_prolog_flag(stack_limit,2000000),'
+          'catch((codes(S),fail),error(resource_error(stack),_),true)', texts)
+
     # A short scan can publish both results. Refusal must leave the
     # original grammar free to read, generate or wake a suspended call.
     check(r"""'$code_prefix'("β",T,[945,946,947],R),T==[945],R==[946,947]""")

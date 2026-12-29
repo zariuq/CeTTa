@@ -15,6 +15,40 @@ $(PROLOG_SESSION_TEST): tests/prolog/session.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(
 
 SUITE_CORRECTNESS_GATES += test-prolog
 
+# Cesta checks the declaration and emits the same operations for the
+# native signature table, the compiler's permissions and MeTTa queries.
+PROLOG_TERM_TESTS = native/prolog/term_tests.module
+PROLOG_TERM_TEST_ROWS = native/prolog/term_tests.generated.h
+.PHONY: check-prolog-term-tests generate-prolog-term-tests prolog-term-test-effects
+check-cesta: check-prolog-term-tests
+ifeq ($(CESTA_BUILD),1)
+test-prolog: check-prolog-term-tests
+endif
+
+prolog-term-test-effects: $(CESTA_CHECKER) $(PROLOG_TERM_TESTS)
+	@"$(CESTA_CHECKER)" operations metta "$(PROLOG_TERM_TESTS)" Operations
+
+generate-prolog-term-tests check-prolog-term-tests: $(CESTA_CHECKER) $(PROLOG_TERM_TESTS)
+	@set -eu; \
+	dir=$$(mktemp -d runtime/prolog-operations.XXXXXXXX); \
+	trap 'rm -f -- "$$dir/rows" "$$dir/terms.h" "$$dir/guards.h" "$$dir/check.metta"; rmdir "$$dir"' EXIT; \
+	tool="$(CESTA_CHECKER)"; unit="$(PROLOG_TERM_TESTS)"; \
+	"$$tool" operations check "$$unit" Operations > "$$dir/check.metta"; \
+	"$$tool" operations header "$$unit" Operations -o "$$dir/guards.h"; \
+	"$$tool" operations tables "$$unit" Operations > "$$dir/rows"; \
+	"$$tool" tables header "$$dir/rows" -o "$$dir/terms.h"; \
+	cat "$$dir/guards.h" >> "$$dir/terms.h"; \
+	if test "$@" = generate-prolog-term-tests; then \
+		cp "$$dir/terms.h" "$(PROLOG_TERM_TEST_ROWS)"; \
+	else \
+		cmp "$(PROLOG_TERM_TEST_ROWS)" "$$dir/terms.h"; \
+		"$$tool" operations metta "$$unit" Operations >> "$$dir/check.metta"; \
+		cat tests/prolog/term_test_contract.metta >> "$$dir/check.metta"; \
+		report=$$($(CETTA_BIN_INVOKE) --lang he --profile extended --no-results "$$dir/check.metta"); \
+		printf '%s\n' "$$report" | grep -Fx 'PASS: 11 unary term tests, nine tag guards, two structural checks'; \
+	fi
+check-prolog-term-tests: $(BIN) tests/prolog/term_test_contract.metta
+
 .PHONY: test-prolog-entry
 test-prolog: test-prolog-entry
 test-prolog-entry: $(BIN)
@@ -40,14 +74,17 @@ test-prolog-terms: $(BIN)
 
 # What goals answer in SWI-Prolog, too. Some of them make errors on purpose,
 # whose messages are not shown.
-PROLOG_LAWS := determinism goals modules records terms loading grammars messages dicts \
+PROLOG_LAWS := determinism tail_determinism goals modules records terms loading brace_operators \
+	grammars grammar_scans grammar_words \
+	grammar_groups messages dicts \
 	tries table_views numbers dates text files pipes libraries programs occurs_check listing questions breakpoints \
 	rule_choice signals operators program_operators inherited promised unknown_names \
-	clauses inspection abolished assoc attribute_goals basics calls caught closed_calls guarded_prefixes colours command_line \
-	counters debug_topics directed_graphs flags folds found_predicates functions \
+	clauses clause_slots inspection abolished assoc attribute_goals basics calls caught closed_calls guarded_prefixes colours command_line \
+	builtin_links class_answers counters debug_topics directed_graphs flags folds found_predicates functions \
+	demand_columns ground_paths private_equations private_lengths private_prefixes retained_lists \
 	generated_atoms goals_in_formats graphs history in_use interrupts lambdas \
 	lazy_iterators library_helpers library_index library_places library_support licenses \
-	listeners marks matching_rules module_programs names old_names ordered_sets packs \
+	listeners transaction_events marks matching_rules module_programs names old_names ordered_sets packs \
 	phrases predicate_options prompt prompt_text quotation_text quotation_json quotation_strings \
 	random_choices random_clauses \
 	random_functions reading resources sandboxed_goals source_terms sources streams styles syntax \
@@ -61,7 +98,7 @@ PROLOG_LAWS := determinism goals modules records terms loading grammars messages
 	current_tables table_statistics table_events well_founded guarded_totals table_feedback directives \
 	continuations continuations_changing random_effects \
 	persistent_facts macro_terms code_walks halting undo limits increval integer_sets integer_domains \
-	reading_words program_checks changed_files cross_references source_colours source_sites live_frames
+	reading_words program_checks changed_files cross_references source_colours source_sites live_frames choice_frames
 ifeq ($(ENABLE_CPYTHON),1)
 PROLOG_LAWS += python
 endif
@@ -114,7 +151,7 @@ test-prolog-refusal: $(PROLOG_REFUSAL_TEST)
 	@$(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) tests/prolog/refused.pl .
 	@CETTA_PREPARED_PURE_NATIVE=eager $(call cetta_exec,./$(PROLOG_REFUSAL_TEST)) \
 		tests/prolog/refused.pl . "case(called_numbers)." "case(called_lists)." "case(called_shared)." \
-		"case(called_pair)."
+		"case(called_pair)." "case(called_grammar)."
 $(PROLOG_REFUSAL_TEST): tests/prolog/refusal.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) \
 		$(LDFLAGS) -rdynamic -Wl,--wrap=arena_try_reserve,--wrap=malloc,--wrap=calloc,--wrap=realloc
@@ -227,7 +264,54 @@ test-prolog-petta-compare: $(CONFIG_BIN)
 endif
 endif
 
-.PHONY: bench-prolog-list-memory bench-prolog-list-layouts
+.PHONY: bench-prolog-grammar-scans
+bench-prolog-grammar-scans: $(BIN) benchmarks/prolog/grammar_scans.metta
+	@$(CETTA_BIN_INVOKE) --lang he --profile extended --no-results benchmarks/prolog/grammar_scans.metta \
+		"$$(realpath $(BIN))"
+
+.PHONY: bench-prolog-ordered-import bench-prolog-import-growth
+PROLOG_PROVER_PETTA ?= $(PETTA_CORPUS_ROOT)
+PROLOG_IMPORT_PARTS ?= 0
+bench-prolog-import-growth: PROLOG_IMPORT_PARTS = 0 1 2 3 4 5 6 7
+bench-prolog-import-growth: bench-prolog-ordered-import
+bench-prolog-ordered-import: $(BIN) benchmarks/prolog/ordered_import.metta \
+		benchmarks/prolog/import_count.metta benchmarks/prolog/import_rows.metta
+	@set -eu; \
+	test -f "$(PROLOG_PETTA_BC)/lib_0.metta" && test -f "$(PROLOG_PROVER_PETTA)/src/main.pl" || \
+		{ echo 'set PROLOG_PETTA_BC and PROLOG_PROVER_PETTA to the prover and PeTTa directories'; exit 1; }; \
+	dir=$$(mktemp -d runtime/prolog-import.XXXXXXXX); \
+	trap 'rm -f -- "$$dir/input.metta" "$$dir/count.metta" "$$dir/rows.metta"; rmdir "$$dir"' EXIT; \
+	cp benchmarks/prolog/import_count.metta "$$dir/count.metta"; \
+	cp benchmarks/prolog/import_rows.metta "$$dir/rows.metta"; \
+	test -n "$(strip $(PROLOG_IMPORT_PARTS))"; \
+	for part in $(PROLOG_IMPORT_PARTS); do \
+		cp "$(PROLOG_PETTA_BC)/lib_$$part.metta" "$$dir/input.metta"; \
+		$(CETTA_BIN_INVOKE) --lang he --profile extended --no-results benchmarks/prolog/ordered_import.metta \
+			"$$(realpath $(BIN))" "$$(realpath "$(PROLOG_PROVER_PETTA)")" "$$(realpath "$$dir")"; \
+	done
+
+.PHONY: bench-prolog-retained-lists bench-prolog-retained-collections bench-prolog-list-memory bench-prolog-list-layouts
+PROLOG_LIST_SIZE ?= 100000
+PROLOG_LIST_KINDS ?= answers bytes symbols range stored
+PROLOG_COLLECTIONS ?= 32
+.PHONY: bench-prolog-variable-reads
+bench-prolog-variable-reads: $(BIN) benchmarks/prolog/variable_reads.metta
+	@echo "sample kind size variables cpu_s_for_32_reads"
+	@for kind in open alias closed; do \
+		$(CETTA_BIN_INVOKE) --lang he --profile he --no-results \
+			benchmarks/prolog/variable_reads.metta "$(PROLOG_LIST_SIZE)" "$$kind" || exit 1; done
+
+bench-prolog-retained-collections: $(BIN) benchmarks/prolog/retained_collections.metta
+	@echo "held size collections before_bytes after_bytes released_bytes collect_cpu_s"
+	@$(CETTA_BIN_INVOKE) --lang he --profile he --no-results \
+		benchmarks/prolog/retained_collections.metta "$(PROLOG_LIST_SIZE)" "$(PROLOG_COLLECTIONS)"
+
+bench-prolog-retained-lists: $(BIN) benchmarks/prolog/retained_lists.metta
+	@echo "sample kind count start_bytes retained_bytes built_bytes kept_bytes build_cpu_s read_cpu_s"
+	@for kind in $(PROLOG_LIST_KINDS); do \
+		$(CETTA_BIN_INVOKE) --lang he --profile he --no-results \
+			benchmarks/prolog/retained_lists.metta "$(PROLOG_LIST_SIZE)" "$$kind" || exit 1; done
+
 PROLOG_LIST_RESULTS ?= runtime/prolog-list-memory.json
 bench-prolog-list-memory: $(BIN)
 	@python3 -B benchmarks/prolog/list_memory.py --native "$(BIN)" --out "$(PROLOG_LIST_RESULTS)" $(PROLOG_LIST_ARGS)

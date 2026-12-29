@@ -16,6 +16,7 @@ CHANGES = {
     "control/refused_sort_mismatch": [('c:Ctx |- "g"', 'c:Prop |- "g"')],
     "gslt/AllOk": [('|- #0 ~>', '|- "Succ"("Zero"()) ~>')],
     "gslt/Chains": [('"App" . g:Term,', '"App" . g:Term -> Term,'),
+                    ('ObjectApp(g:Term,', 'ObjectApp(g:Term -> Term,'),
                     ('"Invoke" . g:Term,', '"Invoke" . g:Term -> Term,'),
                     ('"Opaque" . g:Term,', '"Opaque" . g:Term -> Term,')],
     "gslt/refused_collection_equation": [('"store" xs : D;', '"store" xs : D ![wrapped];')],
@@ -39,6 +40,8 @@ CHANGES = {
 # Each shorthand negative is a named theory in a file with positive
 # controls. Keep the same selector and change just its offending row.
 SHORT = {
+    "BinderInCall": ("value((Var w))", "value((Var (N)))"),
+    "BinderInBoth": ("value((Var w))", "value((Var (N)))"),
     "RestBelow": ("R:", "R(r:HashBag(Term)):"),
     "AskedOutside": ("R:", "R(t:Term):"),
     "StepOutside": ("R:", "R(t:Term):"),

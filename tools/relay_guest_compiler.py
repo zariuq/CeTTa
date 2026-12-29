@@ -17,14 +17,15 @@ OUT = LIB / "relay" / "gslt_source.metta"
 ROOTS = ("builder:imports", "builder:catalog", "builder:select",
          "gslt:decode-document", "gslt:theories-of", "gslt:entry-in",
          "gslt:program-presentation", "article:table", "article:proof-interface",
-         "gslt:compile-declarations", "gslt:transform-with-proofs", "places:projection",
+         "gslt:compile-declarations", "gslt:checked-declarations", "undeclared:marks-in",
+         "gslt:transform-with-proofs", "places:projection",
          "stage:target", "history:compile", "history:discover", "history:verify",
          "gslt:module-syntax", "gslt:grammar-entry", "written:with-rows", "written:read-block",
          "concrete:alternatives", "concrete:named-rules", "concrete:answer",
          "concrete:read-row", "concrete:ways-in", "concrete:names-in-ways")
 BOUNDARY = {
     "builder:dependency",
-    "gslt:import-path", "gslt:parse-module-file", "gslt:category-reader", "written:position",
+    "gslt:import-path", "gslt:parse-module-file", "gslt:category-reader",
     "gslt:grammar-document", "gslt:grammar-cached", "lbnf:read-text", "lbnf:lower-document",
     "concrete:rules", "concrete:trees-from", "concrete:row-readings", "concrete:part-ways",
     "concrete:part-names",
@@ -39,6 +40,35 @@ def symbols(f):
     elif isinstance(f, list):
         for x in f:
             yield from symbols(x)
+
+
+def head_pattern(head):
+    """Identify a clause head up to renaming, retaining repeated variables."""
+    slots = {}
+
+    def shape(term):
+        if isinstance(term, Symbol) and term.startswith("$"):
+            return slots.setdefault(term, len(slots))
+        if isinstance(term, list):
+            return tuple(map(shape, term))
+        return term
+
+    return shape(head)
+
+
+def check_heads(entries):
+    # Preserve alternatives from an overloaded definition. An identical
+    # equation or two files defining the very same pattern can multiply
+    # every recursive use, including local binder traversal.
+    owners, definitions = {}, set()
+    for path, form in entries:
+        previous = owners.setdefault(head_pattern(form[1]), path)
+        if previous != path:
+            raise ValueError(f"{path}: {show(form[1])} also defined in {previous}")
+        text = show(form)
+        if text in definitions:
+            raise ValueError(f"{path}: repeated equation for {show(form[1])}")
+        definitions.add(text)
 
 
 def equations():
@@ -76,7 +106,9 @@ def equations():
         keep.add(op)
         for _, f in heads[op]:
             todo.extend(x for x in symbols(f[2]) if x in heads)
-    return [(path, f) for op, group in heads.items() if op in keep for path, f in group]
+    entries = [(path, f) for op, group in heads.items() if op in keep for path, f in group]
+    check_heads(entries)
+    return entries
 
 
 def relay(expr):

@@ -45,6 +45,135 @@ def declared_records(doc, *, small=None, no_eta=None):
     return encode(rows)
 
 
+def observed_positions():
+    """A selector over element types, a near miss, and one checked byte image."""
+    b, c, call = blocks, blocks.const, blocks.call
+    doc = b.Library().need('Nat', 'True', 'List', 'Eq')
+    seq = c('List', b.ZERO)
+    xs_of = lambda a: call(seq, a)
+
+    def selector(name, changed, other=False):
+        seq_type = (lambda a: call(c('Chain'), a)) if other else xs_of
+
+        def read(a, xs):
+            action = b.arrow(b.NAT, a, a)
+            nil = b.fun(b.NAT, a, body=lambda _i, fallback: fallback)
+
+            def at(x, _xs, earlier, i, fallback):
+                step = b.fun(b.NAT, a, body=lambda j, _ih: call(earlier, j, x if changed else fallback))
+                return call(c('Nat.rec', b.ONE), b.fun(b.NAT, body=lambda _j: a), x, step, i)
+
+            fields = a, seq_type(a), action, b.NAT, a
+            step = b.fun(*fields, body=at)
+            arms = [nil, step]
+            if other:
+                arms.append(b.fun(*fields, body=lambda _x, _xs, _k, _i, d: d))
+            rec = c('Chain.rec', b.ONE) if other else c('List.rec', b.ONE, b.ZERO)
+            return call(rec, a, b.fun(seq_type(a), body=lambda _t: action), *arms, xs)
+
+        doc.define(name, b.every(b.TYPE, seq_type, b.NAT, lambda a, *_: a, body=lambda a, *_: a),
+                   b.fun(b.TYPE, seq_type, body=read))
+
+    selector('entry', False)
+    selector('shiftFallback', True)
+    cell = [lambda a: a, lambda a, _: call(c('Chain'), a)]
+    doc.family('Chain', b.TYPE, [('end', []), ('cell', cell), ('other', cell)], [b.TYPE])
+    selector('pick', False, other=True)
+
+    # A fixed parameter before the spine and a distinct default after
+    # the index. On empty input the function returns the parameter.
+    def with_prefix(name, changed):
+        def read(a, fixed, xs):
+            action = b.arrow(a, b.NAT, a, a)
+            nil = b.fun(a, b.NAT, a, body=lambda q, _i, _d: q)
+
+            def at(x, _tail, earlier, q, i, d):
+                step = b.fun(b.NAT, a, body=lambda j, _ih: call(earlier, x if changed else q, j, d))
+                return call(c('Nat.rec', b.ONE), b.fun(b.NAT, body=lambda _j: a), x, step, i)
+
+            step = b.fun(a, xs_of(a), action, a, b.NAT, a, body=at)
+            return call(c('List.rec', b.ONE, b.ZERO), a, b.fun(xs_of(a), body=lambda _t: action),
+                        nil, step, xs, fixed)
+
+        args = b.TYPE, lambda a: a, lambda a, _: xs_of(a)
+        doc.define(name, b.every(*args, b.NAT, lambda a, *_: a, body=lambda a, *_: a),
+                   b.fun(*args, body=read))
+
+    with_prefix('carry', False)
+    with_prefix('shiftPrefix', True)
+    a, byte, box, text, char = c('Array', b.ZERO), c('UInt8'), c('ByteArray'), c('String'), c('Char')
+    for typename in ('Char', 'UInt8'):
+        doc.define(typename, b.TYPE, b.NAT)
+        doc.define(typename + '.ofNat', b.arrow(b.NAT, c(typename)), b.fun(b.NAT, body=lambda x: x))
+    doc.family('Array', b.sort(b.up(b.U)), [('mk', [lambda t: call(c('List', b.U), t)])],
+               [b.sort(b.up(b.U))], levels=['u'])
+    doc.family('ByteArray', b.TYPE, [('mk', [call(a, byte)])])
+    doc.define('ByteArray.IsValidUTF8', b.arrow(box, b.PROP), b.fun(box, body=lambda _: c('True')))
+    valid = lambda x: call(c('ByteArray.IsValidUTF8'), x)
+    doc.family('String', b.TYPE, [('ofByteArray', [box, valid])])
+    word = '\x00é😀'
+    items = call(c('List.nil', b.ZERO), byte)
+    for n in reversed(word.encode()):
+        items = call(c('List.cons', b.ZERO), byte, call(c('UInt8.ofNat'), b.numeral(n)), items)
+    data = call(c('ByteArray.mk'), call(c('Array.mk', b.ZERO), byte, items))
+    value = call(c('String.ofByteArray'), data, c('True.intro'))
+    doc.define('String.ofList', b.arrow(xs_of(char), text), b.fun(xs_of(char), body=lambda _: value))
+
+    def item(s, i):
+        xs = b.project('Array', 0, b.project('ByteArray', 0, b.project('String', 0, s)))
+        return call(c('entry'), byte, xs, i, call(c('UInt8.ofNat'), b.numeral(17)))
+
+    doc.define('byteAt', b.arrow(text, b.NAT, b.NAT), b.fun(text, b.NAT, body=item))
+    return doc
+
+
+def position_cases():
+    b, c, call = blocks, blocks.const, blocks.call
+    doc = observed_positions()
+    word = '\x00é😀'
+    text = ('str', word)
+    eq, refl = c('Eq', b.ONE), c('Eq.refl', b.ONE)
+
+    def sample(i, result, reverse=False):
+        read = call(c('byteAt'), text, b.numeral(i))
+        a, z = (result, read) if reverse else (read, result)
+        doc.theorem('observe' + str(i), call(eq, b.NAT, a, z), call(refl, b.NAT, result))
+
+    for i, n in enumerate(word.encode()):
+        sample(i, b.numeral(n), i % 2)
+    sample(7, b.numeral(17))
+    base = declared_records(doc)
+    yield 'positions through an embedded zero', base, 'accepted', 28
+    for family in ('String', 'ByteArray'):
+        yield 'positions without eta for ' + family, declared_records(doc, no_eta=family), 'accepted', 28
+    for name in ('ofByteArray', 'IsValidUTF8'):
+        old = b'"str":"' + name.encode() + b'"'
+        assert base.count(old) == 1
+        yield 'positions with a renamed ' + name, base.replace(old, b'"str":"alternative"'), 'accepted', 28
+    for family in ('String', 'ByteArray', 'Array'):
+        rows = [json.loads(row) for row in base.splitlines()]
+        block, = [f for row in rows for f in row.get('inductive', {}).get('types', [])
+                  if f['name'] == doc.name(family)]
+        block.update(hasEta=False, hasProjections=False)
+        yield 'positions without projections for ' + family, encode(rows), 'rejected', 19
+    for opaque in (False, True):
+        rows = [json.loads(row) for row in base.splitlines()]
+        definition, = [r for r in rows if r.get('def', {}).get('name') == doc.name('String.ofList')]
+        decl = definition.pop('def')
+        if opaque:
+            definition['opaque'] = {key: decl[key] for key in ('all','name','levelParams','type','value')}
+            definition['opaque']['isUnsafe'] = False
+        else:
+            rows.remove(definition)
+        yield 'opaque encoding' if opaque else 'missing encoding', encode(rows), 'declined', 20 if opaque else 19
+    rows = [json.loads(row) for row in base.splitlines()]
+    literal, = [row for row in rows if 'strVal' in row]
+    literal['strVal'] = '\x00é😁'
+    yield 'changed last UTF-8 byte despite matching first', encode(rows), 'declined', 20
+    sample(8, b.numeral(0))
+    yield 'wrong out-of-range default', declared_records(doc), 'rejected', 28
+
+
 def dependent_units():
     """The type of map compares projections of the records under extra binders."""
     point, fiber, record = map(blocks.const, ('Point', 'Fiber', 'Record'))
@@ -113,7 +242,7 @@ def nested_permissions():
         yield 'nested equation', declared_records(doc, small=small), large
 
 
-def byte_fields(*, eliminators=False):
+def byte_fields(*, eliminators=False, literal_on_right=None):
     """A literal exposes its payload. Constructor equality additionally needs eta."""
     doc = blocks.Library().need('Nat', 'Eq', 'List')
     const, call = blocks.const, blocks.call
@@ -136,8 +265,19 @@ def byte_fields(*, eliminators=False):
         return doc._expr(('data', term), {'proj': {'idx': 0, 'struct': term, 'typeName': doc.name(family)}})
 
     equal('read', call(array, byte), data_field('ByteArray', literal), doc.term(empty))
-    if not eliminators:
+    if not eliminators and literal_on_right is None:
         yield 'byte data without eta', declared_records(doc, no_eta='ByteArray'), True
+
+    if literal_on_right is not None:
+        # Projection exposes the payload in both editions of the structure.
+        # Equating the entire literal with its constructor requires eta.
+        made = doc.term(call(const('ByteArray.mk'), empty))
+        x, y = (made, literal) if literal_on_right else (literal, made)
+        equal('whole', data, x, y)
+        side = 'right' if literal_on_right else 'left'
+        yield 'byte literal ' + side + ' with eta', declared_records(doc), True
+        yield 'byte literal ' + side + ' without eta', declared_records(doc, no_eta='ByteArray'), False
+        return
 
     char, text = const('Char'), const('String')
     doc.define('Char', blocks.TYPE, blocks.NAT)
@@ -763,6 +903,8 @@ def version_cases(*, derivable=False):
         yield 'byte literal encoding', encode([*rows, dict(ie=doc.next_e, byteArrayVal=value)]), valid
 
     yield from byte_fields(eliminators=True)
+    for side in (False, True):
+        yield from byte_fields(literal_on_right=side)
     yield from repeated_bindings()
     yield from recursor_prefixes()
     yield from iterated_addition()
@@ -2622,6 +2764,7 @@ def main():
             if not same:
                 raise AssertionError((label, 'the compact form says something else', p, q))
         count += 1
+        return p.returncode
 
     for label, data, good in metadata_indices():
         check(label + ' pipe', data, good, verdict='accepted' if good else 'rejected')
@@ -2640,6 +2783,12 @@ def main():
         result = check(label, data, good, profile='sealed', verdict='accepted' if good else 'rejected')
         if not good and result['reason'] != 'conversion: local type family and inductive family':
             raise AssertionError((label, result))
+    for label, data, expected, checked in position_cases():
+        good = expected == 'accepted'
+        row = check(label, data, good, verdict=expected)
+        if row['checked'] != checked or check_verdict(label, data, good) != (
+                'accepted', 'rejected', 'declined').index(expected):
+            raise AssertionError((label, row))
     for label, data, good in (*version_cases(derivable=True), *indexed_fields()):
         check(label, data, good, verdict='accepted' if good else 'rejected')
     for label, document, good in conversion_cases():
@@ -2860,7 +3009,10 @@ def main():
                     exchanges.append(path)
             if len(exchanges) != 4 * 14:
                 raise AssertionError('missing release contrasts')
-            subprocess.run([args.controls, *exchanges, '--instances', *instances, '--steps', *steps,
+            positions = Path(work) / 'positions.ndjson'
+            positions.write_bytes(declared_records(observed_positions()))
+            subprocess.run([args.controls, *exchanges, '--positions', positions,
+                            '--instances', *instances, '--steps', *steps,
                             '--exports', *files], check=True)
     for label, data, good in comparison_cases(4):
         for hint, altered in advice(data):

@@ -62,6 +62,50 @@ def occurrences(cmd, folder):
     print(f"{len(rows)} occurrence, duplicate-target and partial inverse questions passed")
 
 
+def premises(cmd, folder):
+    """Follow the actual premise witnesses, including duplicate derivations."""
+    source = folder / "Nested.module"
+    source.write_text(PLAIN.replace("Types { State; }", "Types { State; Coin; Side; }")
+                      .replace("Terms {", """Terms {
+      "Toss" . |- : Coin; "Heads" . |- : Side; "Tails" . |- : Side;
+      "First" . |- : State; "Second" . |- : State; "Third" . |- : State;""")
+                      .replace("Rewrites {", """Rewrites {
+      HeadsUp : "Toss" ~> "Heads";
+      TailsUp : "Toss" ~> "Tails";
+      FirstRule : if "B" ~> "C" then "First" ~> "A";
+      SecondRule : if "First" ~> "A", "Toss" ~> "Heads" then "Second" ~> "D";
+      ThirdRule : if {"A","B"} ~> {"A","C"} then "Third" ~> "D";"""))
+    questions = []
+    for rule in ("Fire", "Again", "Other"):
+        positive = rule != "Other"
+        nested = f"(under SecondRule (under FirstRule (rule {rule})))"
+        deep = f"(under ThirdRule (under Lift (rule {rule})))"
+        for op, body, expected in [("dia", "top", positive), ("box", "bot", not positive)]:
+            questions.append((f"({op} {nested} {body})", "Second", expected))
+            questions.append((f"({op} {deep} {body})", "Third", expected))
+    questions += [
+        ("(dia (under SecondRule (rule HeadsUp)) top)", "Second", True),
+        ("(dia (under SecondRule (rule TailsUp)) top)", "Second", False),
+        ("(dia (under SecondRule (rule Fire)) top)", "Second", False),
+        ("(atLeast 2 (under SecondRule (rule FirstRule)) top)", "Second", False),
+    ]
+    outputs = batch(cmd, source, questions, "threads=2")
+    assert len(outputs[0]["observations"][0]["edges"]) == 2
+
+    regex = "tests/tcalc/modules/oslf/RegexCore.module#RegexDerivatives"
+    subject = "(rx:nullable (rx:union (rx:concat rx:epsilon rx:zero) rx:epsilon))"
+    rows = [
+        ("(under NULL-UNION (rule NULL-EPSILON))", True),
+        ("(under NULL-UNION (rule NULL-ZERO))", False),
+        ("(under NULL-UNION (under NULL-CONCAT (rule NULL-ZERO)))", True),
+        ("(under NULL-UNION (under NULL-CONCAT (rule AND-TF)))", True),
+        ("(under NULL-UNION (under NULL-CONCAT (rule AND-FT)))", False),
+        ("(under NULL-UNION (rule OR-FT))", True),
+    ]
+    batch(cmd, regex, [(f"(dia {label} (is rx:true))", subject, yes) for label, yes in rows])
+    print(f"{len(questions)+len(rows)} paths through nested, repeated and cross-sort premises passed")
+
+
 def homogeneous(cmd):
     step = bag(get(PUBLIC), send(PUBLIC))
     rows = [
@@ -72,6 +116,9 @@ def homogeneous(cmd):
         ("(atLeast 2 (rule ParCong) top)", step, False),
         ("(dia:ParCong top:Proc)", send(PUBLIC), False),
         ("(dia:Comm top:Proc)", step, True),
+        ("(dia (under Comm any) top)", step, False),
+        ("(dia (under ParCong (under Comm any)) top)", step, False),
+        ("(box (under ParCong (under Comm any)) bot)", step, True),
         (f"(before (rule Comm) (is {step}))", "PZero", True),
         ("(before (rule Comm) (is PZero))", "PZero", False),
     ]
@@ -79,6 +126,10 @@ def homogeneous(cmd):
     for result in results[:4]:
         assert result["unit_lifts"] == [{"context": "ParCong", "operator": "PPar", "unit": "PZero"}]
     assert "unit_lifts" not in results[6]
+    assert all(not answer["observations"] for answer in results[7:10])
+    rules = {r["name"]: r["step_premise"] for r in json.loads(run(cmd, "--ntt", BASE))["rules"]
+             if r["kind"] != "equation"}
+    assert rules == {"Comm": False, "ParCong": True}
     print("A parallel unit supplies the empty remainder for direct and nested labels")
 
 
@@ -189,7 +240,7 @@ Module Selected {
         module.write_text(text.replace("issue: FreshAtom", f"issue: {bad}"))
         assert "issue" in run(cmd, "--ntt", module, ok=False)
     module.write_text(text.replace('"FreshAtom"(w,n)', '"FreshAtom"(n,w)'))
-    assert "no matching interpretation" in run(cmd, "--ntt", module, ok=False)
+    assert "allocation needs a supply and a separate unused output" in run(cmd, "--ntt", module, ok=False)
     print("Selected, qualified and renamed issuers preserve private names and reject malformed supplies")
 
 
@@ -249,6 +300,7 @@ def main():
     with tempfile.TemporaryDirectory(dir="runtime") as directory:
         folder = Path(directory)
         occurrences(cmd, folder)
+        premises(cmd, folder)
         homogeneous(cmd)
         projected(cmd, folder)
         incoming(cmd, folder)

@@ -21,6 +21,14 @@ int cetta_oslf_transform_run(const char *text, size_t length, const char *proof,
  * mode. A declined parallel attempt publishes no answers. */
 int cetta_oslf_transform_run_threads(const char *text, size_t length, const char *proof,
                                     size_t bytes, uint32_t workers, FILE *out, FILE *err);
+/* Ask for an order after Transform has elaborated the program and profile.
+ * The ordinary runner handles any request the planner cannot settle.
+ * No caller-supplied proof or second source parse is required. */
+int cetta_oslf_transform_auto(const char *text, size_t length, const char *profile,
+                             uint32_t workers, FILE *out, FILE *err);
+/* A borrowed, immutable callback table for clients of tcalc_cli.h. */
+struct TcalcPlanner;
+const struct TcalcPlanner *cetta_oslf_transform_planner(void);
 
 /* A finite two-sorted relation in a .module. Each source denotes a quorum.
  * The JSON image lists its overlap witnesses. The optional Relay output

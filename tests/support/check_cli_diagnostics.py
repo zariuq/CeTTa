@@ -11,6 +11,38 @@ import sys
 import tempfile
 
 
+def check_help_flags(root, run):
+    """Compare each command's help with the options parsed by that command."""
+    def options(*paths):
+        source = "\n".join((root / p).read_text() for p in paths)
+        return set(re.findall(r'(?:strcmp|same)\(argv\[(?:i|1)\],\s*"(--[^"= ]+)"\)', source))
+
+    def flags(text):
+        return set(re.findall(r"--[A-Za-z0-9-]+", text))
+
+    def compare(command, accepted, shown):
+        if accepted != shown:
+            raise AssertionError(f"{command} missing {sorted(accepted - shown)}, "
+                                 f"unknown {sorted(shown - accepted)}")
+
+    top = run("--help")
+    nested = run("--oslf", "--help")
+    top.check_returncode()
+    nested.check_returncode()
+    oslf = options("native/oslf/cli.c", "native/oslf/evidence.c")
+    compare("oslf", oslf, flags(nested.stdout + nested.stderr) | {"--help"})
+    shown = set()
+    for line in (top.stdout + top.stderr).splitlines():
+        parts = re.split(r"(?<=\s)--oslf(?=\s|$)", line, maxsplit=1)
+        shown.update(flags(parts[0]))
+        if len(parts) == 1:
+            continue
+        shown.add("--oslf")
+        if not flags(parts[1]) <= oslf:
+            raise AssertionError(f"unknown OSLF option in {line}")
+    compare("cetta", options("src/main.c"), shown)
+
+
 def main():
     binary = Path(sys.argv[1]).resolve()
     root = Path(__file__).resolve().parents[2]
@@ -27,6 +59,8 @@ def main():
                                   env=environment, text=True, capture_output=True,
                                   timeout=30)
 
+        check_help_flags(root, run)
+        checks += 1
         for option in ("--not-a-cetta-option", "--lang=he", "-Z"):
             result = run(option)
             assert result.returncode == 2 and "unknown option" in result.stderr, result

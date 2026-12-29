@@ -2809,7 +2809,74 @@ static void check_binder_laws(void) {
     tc_terms_free(terms);
 }
 
+/* F = (x. x) solves both premises. A direct capture on the first
+ * port can instead produce (x. (y. (@apply x y))). That value fails
+ * at the second arity. It cannot certify exhaustion of the search. */
+static void check_shorter_capture(void) {
+    const char *source =
+        "(native-binder lam) "
+        "(transform law (take (first (lam (lam (@apply $f ^1 ^0)))) "
+        "                     (second (lam (lam (@apply ^1 (@apply $f ^0)))))) "
+        "               (make (witness $f))) "
+        "(first (lam (lam (@apply ^1 ^0)))) (second (lam (lam (@apply ^1 ^0))))";
+    TcTerms *terms = tc_terms_new();
+    TcDeclarations declarations;
+    TcSyntaxError error = {0};
+    TcProgram *program = tc_read_program(terms, source, strlen(source), &declarations, &error);
+    assert(program);
+    size_t count = 0;
+    const TcTerm *atoms = tc_program_atoms(program, &count);
+    assert(count == 2);
+    TcInterpretation step = {.step = TC_STEP_ONE, .budget = FUEL};
+    TcOutcomes *moves = tc_successors(program, &step, atoms, count);
+    assert(moves && tc_outcomes_complete_memory(moves));
+    assert(!tc_outcomes_finished(moves) || tc_outcomes_count(moves));
+    tc_outcomes_free(moves);
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
+/* A continuation has a Transform frame, not an object-language
+ * domain. A typed constructor in its arguments still requires every
+ * operand to be well formed even when the body discards that value. */
+static void check_code_envelopes(void) {
+    TcTerms *terms = tc_terms_new();
+    TcProgram *program = read_theory(terms,
+        "(native-binder lam) (object-signature) "
+        "(result-sort \"Z\" \"Index\") (result-sort \"Nil\" \"Args\") "
+        "(result-sort \"ObjectOf\" \"Object\") (congruence \"ObjectOf\" 0 \"Index\") "
+        "(congruence \"ObjectOf\" 1 \"Args\") "
+        "(transform turn (take (exchange (scope. (@apply $x scope)) $resume)) "
+        "                (make (* (@apply $resume (scope. (@apply $x scope))))))");
+    TcTerm call = read_term(terms,
+        "(exchange (e. (\"ObjectOf\" (\"Z\") (\"Nil\"))) (r. (@ (answer (@apply r unit)))))");
+    TcTerm expected = read_term(terms, "(answer (\"ObjectOf\" (\"Z\") (\"Nil\")))");
+    TcInterpretation step = {.step = TC_STEP_ONE, .budget = FUEL};
+    TcOutcomes *moves = tc_successors(program, &step, &call, 1);
+    assert(moves && tc_outcomes_finished(moves) && tc_outcomes_count(moves) == 1);
+    size_t n;
+    const TcTerm *answer = tc_outcome_atoms(moves, 0, &n);
+    assert(n == 1 && answer[0] == expected);
+    tc_outcomes_free(moves);
+    ProgramView view = tc_program_view(program);
+    const char *tests[] = {
+        "(@apply (x. (@ (ok))) (\"ObjectOf\" (\"Z\") (\"Nil\")))",
+        "(@apply (x. (@ (ok))) (\"ObjectOf\" (\"Nil\") (\"Z\")))",
+        "(@apply (x. (\"Z\")) (\"ObjectOf\" (\"Nil\") (\"Z\")))"
+    };
+    for (unsigned i = 0; i < 3; ++i) {
+        uint64_t remaining = FUEL;
+        TcTerm term = read_term(terms, tests[i]);
+        TcDecision status = tc_check_applications(terms, &view, &step, term, &remaining);
+        assert(status == (i ? TC_DECIDED_DECLINED : TC_DECIDED_ADMITTED));
+    }
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
 static void check_scoped_laws(void) {
+    check_code_envelopes();
+    check_shorter_capture();
     check_known_equations();
     check_shared_terms();
     check_many_binders();

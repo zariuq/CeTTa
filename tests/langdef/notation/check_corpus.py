@@ -6,8 +6,8 @@ Usage: check_corpus.py CETTA_BINARY WORK [--pages DIR] [--library DIR] [--only R
 Every .module page of the tree and of the folders given with --pages is read.
 corpus/round_trip.metta prints random terms and the rules of each theory that a
 page offers and reads them again: all of them have to come back. What is
-refused is a fault, unless corpus/refused.tsv names it with this reason, and
-what is named there has to be refused. A page of the tree that imports a page
+refused is a fault, unless corpus/refused.tsv or the paired short-form
+cases require this refusal with this reason. A page of the tree that imports a page
 from outside is read when a --library folder has it.
 """
 import argparse
@@ -69,7 +69,19 @@ def refusals():
     """What has to be refused: for a page, a theory and one of its rules, or no rule for the theory itself, the reason."""
     lines = (HERE / "corpus/refused.tsv").read_text(encoding="utf-8").splitlines()
     rows = [line.split("\t") for line in lines if line and not line.startswith("#")]
-    return {(page, theory, rule): reason for page, theory, rule, reason in rows}
+    expected = {(page, theory, rule): reason for page, theory, rule, reason in rows}
+    # Keep one set of reasons for the negative theories on these mixed pages.
+    cases = ROOT / "tests/tcalc/short_forms.metta"
+    reasons = {name: plain(reason) for tag, name, reason, *detail in
+               (r for r in atoms(cases.with_suffix(".expected").read_bytes()) if isinstance(r, list) and r and r[0] == "Word:invalid")}
+    for form in atoms(cases.read_bytes()):
+        if isinstance(form, list) and form and form[0] == "Word:short:invalid":
+            _, page, names = form
+            for name in names:
+                expected[plain(page), plain(name), ""] = reasons.pop(name)
+    if reasons:
+        raise ValueError(f"short forms without a page: {list(reasons)}")
+    return expected
 
 
 def ask(options, name, page):

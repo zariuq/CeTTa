@@ -2,6 +2,7 @@
 #include "relational_cursor.h"
 #include "relational_plan_internal.h"
 #include "dense_relation.h"
+#include "native_query.h"
 #include "parser.h"
 #include "symbol.h"
 
@@ -97,6 +98,16 @@ static uint64_t check(Space *space, Arena *arena, Atom **patterns, size_t count,
     CettaRelationalWork work;
     assert(cetta_relational_plan_count(plan, space, &actual, &work));
     assert(actual == reference(space, arena, patterns, count, seed));
+    for (uint64_t cap = 1u; cap < 6u; ++cap) {
+        uint64_t clipped = UINT64_MAX;
+        CettaRelationalWork tested;
+        assert(cetta_relational_plan_probe(plan, space, cap, NULL, NULL, &clipped, &tested));
+        assert(clipped == (actual < cap ? actual : cap));
+        assert(tested.leaf_assignments <= cap && tested.leaf_assignments <= work.leaf_assignments);
+        assert(tested.candidate_prefixes <= work.candidate_prefixes);
+        if (actual < cap)
+            same_work(work, tested);
+    }
     assert(work.peak_bytes >= info->retained_bytes);
     assert(info->preparation_peak_bytes >= info->retained_bytes);
     uint64_t comparison_bound = 0u;
@@ -388,6 +399,119 @@ static bool add_weights(void *context, const AtomId *values, uint64_t weight) {
     return true;
 }
 
+static bool stop_after_first(void *ctx, const AtomId *values, uint64_t weight) {
+    (void)values;
+    (void)weight;
+    return ++*(unsigned *)ctx == 1;
+}
+
+typedef struct { Space *space; Arena *arena; uint64_t weights; } VisitAndExtend;
+
+static bool extend_after_first(void *ctx, const AtomId *values, uint64_t weight) {
+    (void)values;
+    VisitAndExtend *v = ctx;
+    if (!v->weights) add(v->space, v->arena, "(s b fresh)");
+    v->weights += weight;
+    return true;
+}
+
+/* The ground factor can finish before the wildcard part runs. Neither
+ * a refused allocation nor a visitor stop publishes a partial count. */
+static void part_publication(TermUniverse *u, Arena *a) {
+    Space s;
+    space_init_with_universe(&s, u);
+    s.kind = SPACE_KIND_STACK;
+    add(&s, a, "(r a b)");
+    add(&s, a, "(r $u b)");
+    add(&s, a, "(s b a)");
+    add(&s, a, "(s b c)");
+    Atom *family = parse(a, "(, (r $x b) (s b $x))");
+    Atom **legs = family->expr.elems + 1;
+    assert(reference(&s, a, legs, 2, NULL) == 3);
+    CettaRelationalPlan *plan = NULL;
+    assert(cetta_relational_plan_prepare(&s, a, legs, 2, NULL,
+        CETTA_RELATIONAL_ADMIT_FULL_QUERY, &plan));
+    assert(plan->open_part_count == 1 && plan->open_parts[0].plan);
+    uint64_t count = 99;
+    CettaRelationalWork work = {.key_seeks = 23, .peak_bytes = 41};
+    assert(!cetta_relational_plan_probe(plan, &s, 0, NULL, NULL, &count, &work));
+    assert(!cetta_relational_plan_probe(plan, &s, 2, add_weights, &count, &count, &work));
+    assert(count == 99 && work.key_seeks == 23 && work.peak_bytes == 41);
+    for (uint64_t cap = 1; cap <= 4; ++cap) {
+        uint64_t observed = 0;
+        assert(cetta_relational_plan_probe(plan, &s, cap, NULL, NULL, &observed, NULL));
+        assert(observed == (cap < 3 ? cap : 3));
+    }
+#ifdef CETTA_RELATIONAL_FAULT_CONTROLS
+    /* The ground occurrence already refutes absence. A uniqueness
+     * request still needs storage for the wildcard branch. */
+    allocation_budget = 1;
+    uint64_t observed = 0;
+    bool stopped = cetta_relational_plan_probe(plan, &s, 1, NULL, NULL, &observed, NULL);
+    allocation_budget = 1;
+    bool partial = cetta_relational_plan_probe(plan, &s, 2, NULL, NULL, &count, &work);
+    allocation_budget = SIZE_MAX;
+    assert(stopped && observed == 1 && !partial && count == 99 &&
+           work.key_seeks == 23 && work.peak_bytes == 41);
+    allocation_budget = 1;
+    bool ok = cetta_relational_plan_count(plan, &s, &count, &work);
+    allocation_budget = SIZE_MAX;
+    assert(!ok && count == 99 && work.key_seeks == 23 && work.peak_bytes == 41);
+#endif
+    unsigned attempts = 0;
+    assert(!cetta_relational_plan_enumerate(plan, &s, stop_after_first, &attempts, &count, &work));
+    assert(!attempts && count == 99 && work.key_seeks == 23);
+    assert(cetta_relational_plan_count(plan, &s, &count, &work) && count == 3);
+    assert(plan->info.retained_bytes > plan->open_parts[0].plan->info.retained_bytes);
+    assert(plan->info.preparation_peak_bytes >= plan->info.retained_bytes);
+    assert(work.peak_bytes > plan->info.retained_bytes);
+    cetta_relational_plan_free(plan);
+    plan = NULL;
+    assert(cetta_relational_plan_prepare(&s, a, legs, 2, NULL,
+        CETTA_RELATIONAL_ADMIT_ENUMERATION, &plan));
+    count = 99;
+    work = (CettaRelationalWork){.key_seeks = 23, .peak_bytes = 41};
+    unsigned visited = 0;
+    assert(!cetta_relational_plan_enumerate(plan, &s, stop_after_first, &visited, &count, &work));
+    assert(visited == 2 && count == 99 && work.key_seeks == 23 && work.peak_bytes == 41);
+    visited = 0;
+    assert(!cetta_relational_plan_probe(plan, &s, 2, stop_after_first, &visited, &count, &work));
+    assert(visited == 2 && count == 99 && work.key_seeks == 23 && work.peak_bytes == 41);
+    for (uint64_t cap = 1; cap <= 4; ++cap) {
+        uint64_t weight = 0;
+        assert(cetta_relational_plan_probe(plan, &s, cap, add_weights, &weight, &count, &work));
+        assert(count == (cap < 3 ? cap : 3) && count == weight && work.leaf_assignments <= cap);
+    }
+    uint64_t weights = 0;
+    assert(cetta_relational_plan_enumerate(plan, &s, add_weights, &weights, &count, &work));
+    assert(weights == 3 && count == 3 && work.peak_bytes > plan->info.retained_bytes);
+#ifdef CETTA_RELATIONAL_FAULT_CONTROLS
+    bool completed = false;
+    for (size_t budget = 0; budget < 32; ++budget) {
+        count = 97;
+        work = (CettaRelationalWork){.key_seeks = 23, .peak_bytes = 41};
+        weights = 0;
+        allocation_budget = budget;
+        bool all = cetta_relational_plan_enumerate(plan, &s, add_weights, &weights, &count, &work);
+        allocation_budget = SIZE_MAX;
+        if (all) {
+            assert(count == 3 && weights == count);
+            completed = true;
+            break;
+        }
+        assert(count == 97 && work.key_seeks == 23 && work.peak_bytes == 41);
+    }
+    assert(completed);
+#endif
+    VisitAndExtend extension = {&s,a,0};
+    assert(cetta_relational_plan_enumerate(plan, &s, extend_after_first, &extension, &count, NULL));
+    assert(extension.weights == 3 && count == 3);
+    assert(!cetta_relational_plan_valid_for(plan, &s));
+    assert(reference(&s, a, legs, 2, NULL) == 4);
+    cetta_relational_plan_free(plan);
+    space_free(&s);
+}
+
 /* A plan over atoms holding stored variables counts as nested loops do; its
  * enumeration answers the same weights, or declines when a solution would
  * keep a stored variable unbound. */
@@ -559,6 +683,11 @@ static void private_projection(TermUniverse *universe, Arena *arena) {
         NULL, CETTA_RELATIONAL_ADMIT_FACTORIZED_COUNT, &plan));
     info = cetta_relational_plan_info(plan);
     assert(info->source_variable_count == 4u && info->variable_count == 0u);
+    for (size_t f = 0; f < info->factor_count; ++f) {
+        const RelationalFactor *factor = &plan->factors[f];
+        assert(!factor->width && !factor->capacity && !factor->tuples && !factor->variables);
+        assert(factor->length == (f ? 4u : 2u));
+    }
     assert(cetta_relational_plan_count(plan, &space, &count, &work));
     assert(count == 8u && work.leaf_assignments == 1u);
     assert(count == reference(&space, arena, query->expr.elems + 1u, 2u, NULL));
@@ -645,6 +774,61 @@ static void allocation_faults(TermUniverse *universe, Arena *arena) {
 }
 #endif
 
+static void bounded_questions(TermUniverse *u, Arena *a) {
+    Space rows;
+    space_init_with_universe(&rows, u);
+    rows.kind = SPACE_KIND_STACK;
+    add(&rows, a, "(pair k left left)");
+    add(&rows, a, "(pair k z wrong)");
+    add(&rows, a, "(tag r other)");
+    Atom *joint = parse(a, "(, (pair $key $x $x) (tag $key $y))");
+    Atom **legs = joint->expr.elems + 1;
+    CettaNativeQueryProbe reply = {99, joint};
+    assert(cetta_native_query_probe(&rows, a, legs, 2, 0, NULL, &reply)
+           == CETTA_NATIVE_QUERY_DECLINED);
+    assert(cetta_native_query_probe(&rows, a, legs, 2, 1, joint, &reply)
+           == CETTA_NATIVE_QUERY_DECLINED);
+    assert(reply.observed == 99 && reply.only == joint);
+    assert(cetta_native_query_probe(&rows, a, legs, 2, 1, NULL, &reply)
+           == CETTA_NATIVE_QUERY_DONE);
+    assert(!reply.observed && !reply.only);
+    add(&rows, a, "(tag k right)");
+    assert(cetta_native_query_probe(&rows, a, legs, 2, 2, joint, &reply)
+           == CETTA_NATIVE_QUERY_DONE);
+    assert(reply.observed == 1 && reply.only &&
+           atom_eq(reply.only, parse(a, "(, (pair k left left) (tag k right))")));
+    Atom *only = reply.only;
+    assert(cetta_native_query_probe(&rows, a, legs, 2, 2, parse(a, "($unbound)"), &reply)
+           == CETTA_NATIVE_QUERY_DECLINED);
+    assert(reply.observed == 1 && reply.only == only);
+    /* Two equal rows are two witnesses. They refute uniqueness even
+     * though their printed instances would coincide. */
+    add(&rows, a, "(tag k right)");
+    assert(cetta_native_query_probe(&rows, a, legs, 2, 2, joint, &reply)
+           == CETTA_NATIVE_QUERY_DONE);
+    assert(reply.observed == 2 && !reply.only);
+    assert(cetta_native_query_probe(&rows, a, legs, 2, 1, NULL, &reply)
+           == CETTA_NATIVE_QUERY_DONE);
+    assert(reply.observed == 1 && !reply.only);
+    CettaRelationalPlan *plan = NULL;
+    assert(cetta_relational_plan_prepare(&rows, a, legs, 2, NULL,
+        CETTA_RELATIONAL_ADMIT_ENUMERATION, &plan));
+    assert(cetta_relational_plan_ground_rows(plan));
+    uint64_t clipped = 0u, total = 0u;
+    assert(cetta_relational_plan_probe(plan, &rows, 1, add_weights, &total, &clipped, NULL));
+    assert(total == 1 && clipped == 1);
+    add(&rows, a, "(tag $q right)");
+    CettaRelationalWork work = {.key_seeks = 41u};
+    assert(!cetta_relational_plan_probe(plan, &rows, 2, add_weights, &total, &clipped, &work));
+    assert(total == 1 && clipped == 1 && work.key_seeks == 41u);
+    cetta_relational_plan_free(plan);
+    assert(cetta_native_query_probe(&rows, a, legs, 2, 2, joint, &reply)
+           == CETTA_NATIVE_QUERY_DECLINED);
+    assert(reply.observed == 1 && !reply.only);
+    space_free(&rows);
+    puts("PASS: bounded tuple probes preserve equality, stored occurrences, output limits and freshness");
+}
+
 static void overflow(TermUniverse *universe, Arena *arena) {
     Space space;
     space_init_with_universe(&space, universe);
@@ -670,6 +854,12 @@ static void overflow(TermUniverse *universe, Arena *arena) {
     CettaRelationalCountCursor *cursor = NULL;
     assert(cetta_relational_count_cursor_open(plan, &space, &cursor));
     assert(cetta_relational_count_cursor_advance(cursor, &space, 1u, NULL) == CETTA_RELATIONAL_COUNT_OVERFLOW);
+    uint64_t capCount;
+    CettaRelationalWork probe;
+    assert(cetta_relational_plan_probe(plan, &space, 2, NULL, NULL, &capCount, &probe));
+    assert(capCount == 2 && probe.leaf_assignments == 1);
+    assert(cetta_relational_plan_probe(plan, &space, UINT64_MAX, NULL, NULL, &capCount, &probe));
+    assert(capCount == UINT64_MAX && probe.leaf_assignments == 1);
     assert(!cetta_relational_count_cursor_result(cursor, &space, &count, NULL) && count == 99u);
     assert(cetta_relational_count_cursor_advance(cursor, &space, 100u, NULL) == CETTA_RELATIONAL_COUNT_OVERFLOW);
     cetta_relational_count_cursor_free(cursor);
@@ -686,6 +876,10 @@ static void overflow(TermUniverse *universe, Arena *arena) {
     count = 99u;
     assert(!cetta_relational_plan_count(plan, &space, &count, NULL) && count == 99u);
     assert(cetta_relational_count_cursor_open(plan, &space, &cursor));
+    assert(cetta_relational_plan_probe(plan, &space, 1, NULL, NULL, &capCount, &probe));
+    assert(capCount == 1 && probe.leaf_assignments == 1);
+    assert(cetta_relational_plan_probe(plan, &space, UINT64_MAX, NULL, NULL, &capCount, &probe));
+    assert(capCount == UINT64_MAX && probe.leaf_assignments == 2);
     CettaRelationalWork unpublished = {.key_seeks = 99u};
     size_t steps = 0u;
     CettaRelationalCountStatus status;
@@ -703,7 +897,7 @@ static void overflow(TermUniverse *universe, Arena *arena) {
     cetta_relational_count_cursor_free(cursor);
     cetta_relational_plan_free(plan);
     space_free(&space);
-    puts("PASS: product and accumulated-count overflow refuse publication across every slice");
+    puts("PASS: exact product and sum overflow refuse publication, bounded probes clip every leaf");
 }
 
 static uint32_t random_word(uint32_t *state) {
@@ -1035,7 +1229,9 @@ int main(void) {
     randomized(&universe, &arena);
     sparse_trail_retention(&universe, &arena);
     overflow(&universe, &arena);
+    bounded_questions(&universe, &arena);
     stored_variables(&universe, &arena);
+    part_publication(&universe, &arena);
     dense_counts(&universe, &arena);
     dense_conditional_domains(&universe, &arena);
     dense_sparse_order(&universe, &arena);

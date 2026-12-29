@@ -156,8 +156,13 @@ class ProcessBoundary(unittest.TestCase):
 class ExportVerdicts(unittest.TestCase):
     def run_case(self, search, *, replay=None, good=False, diagnostics=(b'', b'')):
         # Feed the exact two process boundaries, including the on-disk witness stream.
-        def execute(command, *, cwd, timeout, stdout, stderr):
+        def execute(command, *, cwd, timeout, stdout, stderr, stdin=None):
             if stdout == subprocess.PIPE:
+                self.assertIn('stream-check:main-with', command[-1])
+                expected = search[1].splitlines(keepends=True)[:-1]
+                if expected and expected[-1].startswith(b'(Stopped '):
+                    expected.pop()
+                self.assertEqual(stdin.read(), b''.join(expected))
                 status, line = replay if replay is not None else (search[0], search[1].splitlines()[-1])
                 return subprocess.CompletedProcess(command, status, stdout=line + b'\n', stderr=diagnostics[1])
             if search is None:
@@ -193,6 +198,14 @@ class ExportVerdicts(unittest.TestCase):
                 with patch.object(paths, 'check', side_effect=[rejection(first), rejection(second)]):
                     with self.assertRaises(ValueError):
                         paths.authored('checker', source, 1, folder, 10)
+
+    def test_only_messages_reach_the_second_process(self):
+        for body in (b'(Step (Sort Zero Zero))\n(Proof 0 () ())\n',
+                     b'(Step (Sort Zero Zero))\r\n(Proof 0 () ())\r\n'):
+            self.assertTrue(self.run_case((0, body + b'(Verified 3)'), good=True)[0])
+            self.assertTrue(self.run_case((1, body + b'(Invalid 3 End)'))[0])
+            self.assertFalse(self.run_case(
+                (2, body + b'(Stopped "value")\n(Unproved 3 "def" ("x"))'))[0])
 
     def test_correct_label_required(self):
         for result, good in [((0, b'(Verified 8)'), True), ((1, b'(Invalid 0 End)'), False),

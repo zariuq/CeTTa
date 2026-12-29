@@ -144,6 +144,13 @@ static bool preserved_columns(const System *s, const Partition *p) {
     return true;
 }
 
+/* Group numbers follow first occurrence, independent of the order
+ * of the hash buckets. The array itself owns the term handles. */
+static CettaMamRowKey seed_key(const void *store, uint32_t number) {
+    const TcTerm *keys = store;
+    return (CettaMamRowKey){0, keys[number-1], 0};
+}
+
 static bool group_seed(const System *s, Partition *p) {
     if (!preserved_columns(s, p)) return false;
     p->keys = calloc(s->count, sizeof(*p->keys));
@@ -154,17 +161,31 @@ static bool group_seed(const System *s, Partition *p) {
         p->allocation_failed = true;
         return false;
     }
+    CettaMamRowIndex groups = {0};
+    CettaMamRowView view = {p->keys, seed_key};
     for (size_t i = 0; i < s->count; ++i) {
         TcTerm atom = s->seed[i];
         size_t c = column_of(p, s->terms, atom);
         if (c == SIZE_MAX) { p->owner[i] = SIZE_MAX; continue; }
         TcTerm value = tc_item(s->terms, atom, p->columns[c].field);
-        if (tc_has_binding(s->terms, value)) return false;
-        size_t j = 0;
-        while (j < p->groups && p->keys[j] != value) ++j;
-        if (j == p->groups) p->keys[p->groups++] = value;
-        p->owner[i] = j;
+        if (tc_has_binding(s->terms, value)) {
+            cetta_mam_row_release(&groups);
+            return false;
+        }
+        CettaMamRowKey key = {0, value, 0};
+        uint32_t group = cetta_mam_row_get(&groups, view, key);
+        if (!group) {
+            p->keys[p->groups++] = value;
+            group = (uint32_t)p->groups;
+            if (!cetta_mam_row_insert(&groups, view, key, group, NULL)) {
+                cetta_mam_row_release(&groups);
+                p->allocation_failed = true;
+                return false;
+            }
+        }
+        p->owner[i] = group - 1u;
     }
+    cetta_mam_row_release(&groups);
     return p->groups >= 2;
 }
 
@@ -180,10 +201,14 @@ static System selected_system(const System *s, Partition *p, bool *mask) {
     return sub;
 }
 
-static bool complete_order(const System *s, Order *o) {
-    if (order_prepare(s, o) || !discover_order(o)) return false;
-    for (size_t i = 0; i < s->view.rules; ++i) if (!o->drivers[i].level) return false;
+static bool discover_complete(Order *o) {
+    if (!discover_order(o)) return false;
+    for (size_t i = 0; i < o->system->view.rules; ++i) if (!o->drivers[i].level) return false;
     return true;
+}
+
+static bool complete_order(const System *s, Order *o) {
+    return !order_prepare(s, o) && discover_complete(o);
 }
 
 static void group_header(const System *s, const Partition *p, FILE *out) {
@@ -201,27 +226,37 @@ static void group_header(const System *s, const Partition *p, FILE *out) {
     fputs("],\"selected\":[", out);
 }
 
+static bool discover_keys(const System *s, Partition *p) {
+    if (!operands(s, p) || !discover_columns(s, p) || !group_seed(s, p)) return false;
+    size_t count = 0;
+    bool *safe = calloc(p->groups, sizeof(*safe));
+    if (!safe) return false;
+    for (size_t j = 0; j < p->groups; ++j) {
+        Order one = {0};
+        p->chosen[j] = true;
+        System sub = selected_system(s, p, NULL);
+        if (order_prepare(&sub, &one)) {
+            order_free(&one);
+            free(safe);
+            return false;
+        }
+        safe[j] = discover_complete(&one);
+        count += safe[j];
+        p->chosen[j] = false;
+        order_free(&one);
+    }
+    memcpy(p->chosen, safe, p->groups * sizeof(*safe));
+    free(safe);
+    return count && count < p->groups;
+}
+
 static bool keyed_image(const System *s, FILE *out) {
     Partition p = {0};
     Order o = {0};
-    bool ok = operands(s, &p) && discover_columns(s, &p) && group_seed(s, &p);
+    bool ok = discover_keys(s, &p);
     if (!ok) goto done;
-    size_t count = 0;
-    bool *safe = calloc(p.groups, sizeof(*safe));
-    if (!safe) { ok = false; goto done; }
-    for (size_t j = 0; j < p.groups; ++j) {
-        Order one = {0};
-        p.chosen[j] = true;
-        System sub = selected_system(s, &p, NULL);
-        safe[j] = complete_order(&sub, &one);
-        count += safe[j];
-        p.chosen[j] = false;
-        order_free(&one);
-    }
-    memcpy(p.chosen, safe, p.groups * sizeof(*safe));
-    free(safe);
     System sub = selected_system(s, &p, NULL);
-    ok = count && count < p.groups && complete_order(&sub, &o);
+    ok = complete_order(&sub, &o);
     if (!ok) goto done;
     fputs(keyed_law, out);
     for (size_t j = 0; j < p.width; ++j)
@@ -274,6 +309,49 @@ static bool read_partition(const System *s, OslfEvidence *source, Partition *p, 
            evidence_prefix(source, substore, sizeof(substore)-1);
 }
 
+static void select_columns(Partition *p, Schedule *plan) {
+    plan->columns = p->columns;
+    plan->width = p->width;
+    p->columns = NULL;
+}
+
+/* Trust neither the producer's seed assignment nor its claims about
+ * overlaps. Reconstruct the entire cut from fields and key indices. */
+static bool replay_keys(const System *s, const Partition *choices, const Driver *drivers,
+                        Schedule *plan) {
+    Partition p = {0};
+    bool ok = operands(s, &p) && p.width == choices->width;
+    for (size_t i = 0; ok && i < p.width; ++i) p.columns[i].field = choices->columns[i].field;
+    ok = ok && group_seed(s, &p) && p.groups == choices->groups;
+    if (ok) {
+        plan->total_keys = p.groups;
+        for (size_t i = 0; i < p.groups; ++i) {
+            p.chosen[i] = choices->chosen[i];
+            plan->chosen_keys += p.chosen[i];
+        }
+        plan->initial = calloc(s->count, sizeof(*plan->initial));
+        System sub = selected_system(s, &p, plan->initial);
+        ok = plan->initial && plan->chosen_keys && plan->chosen_keys < p.groups &&
+             replay_drivers(&sub, drivers, plan) && plan->selected == s->view.rules;
+        if (ok) select_columns(&p, plan);
+    }
+    partition_free(&p);
+    return ok;
+}
+
+static bool automatic_keys(const System *s, Schedule *plan) {
+    Partition p = {0};
+    Order o = {0};
+    bool ok = discover_keys(s, &p);
+    if (ok) {
+        System sub = selected_system(s, &p, NULL);
+        ok = complete_order(&sub, &o) && replay_keys(s, &p, o.drivers, plan);
+    }
+    order_free(&o);
+    partition_free(&p);
+    return ok;
+}
+
 static bool read_keyed(const System *s, OslfEvidence *source, Schedule *plan) {
     Partition p = {0};
     Order o = {0};
@@ -284,11 +362,7 @@ static bool read_keyed(const System *s, OslfEvidence *source, Schedule *plan) {
         ok = plan->initial && !order_prepare(&sub, &o) && match_keys(source, &o) &&
              read_order(&o, source, plan) && plan->selected == s->view.rules &&
              evidence_char(source, '}') && evidence_char(source, '}');
-        if (ok) {
-            plan->columns = p.columns;
-            plan->width = p.width;
-            p.columns = NULL;
-        }
+        if (ok) select_columns(&p, plan);
     }
     order_free(&o);
     partition_free(&p);

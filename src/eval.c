@@ -15,6 +15,7 @@
 #include "var_index.h"
 #include "eval.h"
 #include "registry_spaces.h"
+#include "ordered_space.h"
 #include "library_fs.h"
 #include "ai_failure.h"
 #include "fallible_alloc.h"
@@ -21689,6 +21690,15 @@ static bool direct_outcome_walk_prepare(
         current = materialize_runtime_token(s, a, current);
         if (atom_is_legacy_empty_sentinel(current) || atom_is_error(current) ||
             atom_eval_is_immediate_value(current, fuel)) {
+            /* The direct visitor publishes this atom in an empty
+             * environment. A lexical operand still needs its caller.
+             * Decline before visiting any branch, so an effect in an
+             * earlier alternative cannot run twice. */
+            if (atom_has_vars(current) && eval_current_language_id() == CETTA_LANGUAGE_HE &&
+                he_canonical_has_active_places()) {
+                direct_walk_stack_free(&stack);
+                return false;
+            }
             continue;
         }
         CettaMorkSpaceHandle *mork_bridge = NULL;
@@ -29876,16 +29886,28 @@ static void held_space_register(Space *space, bool published_as_copy) {
         hold->pinned = true;
 }
 
-Atom *eval_new_managed_space(Space *source, Arena *arena) {
+static void configure_space_kind(Space *space, SpaceKind kind, SpaceMapPolicy policy, bool strict) {
+    space->kind = kind;
+    if (space_kind_plans[kind].keyed)
+        space_set_map_policy(space, policy);
+    space_set_strict(space, strict);
+}
+
+static Atom *new_managed_space(Space *source, Arena *arena, SpaceKind kind, bool strict) {
     Space *space = calloc(1, sizeof *space);
     if (!space) return NULL;
     if (!space_try_init_with_universe(space, source ? source->native.universe : eval_new_space_universe())) {
         free(space);
         return NULL;
     }
+    configure_space_kind(space, kind, SPACE_MAP_REFUSE, strict);
     held_space_register(space, false);
     eval_note_act();
     return atom_space(arena, space);
+}
+
+Atom *eval_new_managed_space(Space *source, Arena *arena) {
+    return new_managed_space(source, arena, SPACE_KIND_ATOM, false);
 }
 
 /* `bind!` publishes a copy of a snapshot or an inventory. */
@@ -30319,10 +30341,29 @@ static const char *string_like_atom(Atom *atom) {
     return NULL;
 }
 
-typedef enum {
-    ORDERED_SPACE_NONE, ORDERED_SPACE_PEEK, ORDERED_SPACE_POP,
-    ORDERED_SPACE_GET, ORDERED_SPACE_TRUNCATE,
-} OrderedSpaceOperation;
+static bool new_space_profile(SpaceKind kind, Atom *profile, bool *strict) {
+    *strict = space_kind_plans[kind].strict;
+    if (!profile) return true;
+    const char *name = string_like_atom(profile);
+    if (!name) return false;
+    if (strcmp(name, "strict") == 0) *strict = true;
+    else if (strcmp(name, "full") == 0) *strict = false;
+    else return false;
+    return true;
+}
+
+Atom *eval_new_managed_ordered_space(Space *source, Arena *a, Atom *call) {
+    if (call->expr.len < 2 || call->expr.len > 3)
+        return atom_error(a, call, atom_symbol(a, "IncorrectNumberOfArguments"));
+    SpaceKind kind;
+    bool strict;
+    if (!space_kind_from_name(string_like_atom(expr_arg(call, 0)), &kind) ||
+        space_kind_plans[kind].sequence == SPACE_SEQUENCE_NONE)
+        return atom_error(a, call, atom_symbol(a, "UnknownSpaceKind"));
+    if (!new_space_profile(kind, call->expr.len == 3 ? expr_arg(call, 1) : NULL, &strict))
+        return atom_error(a, call, atom_symbol(a, "UnknownSpaceProfile"));
+    return new_managed_space(source, a, kind, strict);
+}
 
 /* A sequence's own operations, by kind: space:KIND:OP. */
 #define ORDERED_SPACE_OPERATIONS(X)                                        \
@@ -30339,10 +30380,10 @@ typedef enum {
     X(space_priority_get, SPACE_KIND_PRIORITY, ORDERED_SPACE_GET)          \
     X(space_priority_truncate, SPACE_KIND_PRIORITY, ORDERED_SPACE_TRUNCATE)
 
-static OrderedSpaceOperation ordered_space_operation(SymbolId head, SpaceKind *kind) {
+OrderedSpaceOperation eval_ordered_space_operation(SymbolId head, SpaceKind *kind) {
 #define ORDERED_SPACE_OPERATION(field, k, op)                              \
     if (head == g_builtin_syms.field) {                                    \
-        *kind = k;                                                         \
+        if (kind) *kind = k;                                               \
         return op;                                                         \
     }
     ORDERED_SPACE_OPERATIONS(ORDERED_SPACE_OPERATION)
@@ -30364,6 +30405,75 @@ static Atom *space_backend_or_symbol_error(Arena *a, Atom *call,
     if (space_error)
         return space_error;
     return atom_error(a, call, atom_symbol(a, fallback_symbol));
+}
+
+static bool eval_space_next_passes(CettaGuardSection *moment, Space *s, Arena *a);
+
+/* The caller resolves the Space and evaluates the index according to
+ * its language. Hold one guard while selecting and opening the row.
+ * The view callback may freshen variables but cannot edit the Space. */
+static Atom *ordered_space_apply(Arena *a, Atom *call, Space *target, SpaceKind kind,
+                              OrderedSpaceOperation op, Atom *index,
+                              OrderedSpaceView view, void *context, bool *denied) {
+    __attribute__((cleanup(cetta_guard_section_close))) CettaGuardSection access;
+    space_guard_section_open(&access, target,
+        ordered_space_writes(op) ? CETTA_GUARD_WRITE : space_observation_mode(target));
+    if (target->kind != kind) {
+        Atom *expected = atom_expr2(a, atom_symbol(a, "Space"), atom_symbol(a, space_kind_name(kind)));
+        Atom *actual = atom_expr2(a, atom_symbol(a, "Space"), atom_symbol(a, space_kind_name(target->kind)));
+        return atom_error(a, call, atom_expr3(a, atom_symbol(a, "BadType"), expected, actual));
+    }
+    Atom *stored;
+    if (ordered_space_indexed(op)) {
+        if (!index || index->kind != ATOM_GROUNDED || index->ground.gkind != GV_INT ||
+            index->ground.ival < 0)
+            return atom_error(a, call, atom_symbol(a, "ExpectedNonNegativeIndex"));
+        CettaIndex idx = (CettaIndex)index->ground.ival;
+        if (op == ORDERED_SPACE_TRUNCATE) {
+            if (!space_change_section(&access, target, NULL, NULL, true))
+                return NULL;
+            Atom *fault = eval_ordered_take_refusal(target, a, call, false, idx);
+            if (fault) {
+                if (denied) *denied = true;
+                return fault;
+            }
+            Atom *unit = atom_unit(a);
+            if (!unit) return NULL;
+            return space_truncate64(target, idx) ? unit :
+                space_backend_or_symbol_error(a, call, "IndexOutOfBounds");
+        }
+        prime_native_observe_space_read(target);
+        stored = space_is_priority(target)
+            ? space_priority_get_at64(target, idx) : space_get_at64(target, idx);
+        if (!stored) return atom_error(a, call, atom_symbol(a, "IndexOutOfBounds"));
+    } else {
+        if (op == ORDERED_SPACE_POP) {
+            if (!eval_space_next_passes(&access, target, a)) return NULL;
+            Atom *fault = eval_ordered_take_refusal(target, a, call, true, 0u);
+            if (fault) {
+                if (denied) *denied = true;
+                return fault;
+            }
+        }
+        stored = space_peek(target);
+        if (!stored || op == ORDERED_SPACE_PEEK)
+            prime_native_observe_space_read(target);
+        if (!stored) return space_backend_or_symbol_error(a, call, space_plan(target)->empty);
+    }
+    Atom *value = view ? view(context, stored) : payload_rebind_resources(a, stored);
+    if (!value) return NULL;
+    if (op == ORDERED_SPACE_POP) {
+        if (!space_pop(target, NULL))
+            return space_backend_or_symbol_error(a, call, space_plan(target)->empty);
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_POP);
+    }
+    return value;
+}
+
+Atom *eval_ordered_space_apply(Arena *a, Atom *call, Space *target, SpaceKind kind,
+                              OrderedSpaceOperation op, Atom *index,
+                              OrderedSpaceView view, void *context) {
+    return ordered_space_apply(a, call, target, kind, op, index, view, context, NULL);
 }
 
 static Atom *space_term_universe_or_symbol_error(Arena *a, Atom *call,
@@ -30780,7 +30890,7 @@ static void petta_space_atom_snapshot_choose(
         eval_reads_choose(listed->asked, listed->ids[index]);
 }
 
-static CettaCount petta_space_length_observe(Space *space) {
+CettaCount eval_space_length_observe(Space *space) {
     CETTA_SCOPED_SPACE_READ(transition, space);
     prime_native_observe_space_read(space);
     CettaCount logical_len = space_length64(space);
@@ -56117,8 +56227,21 @@ static MatchPresence match_observe_presence(
         env, a, resolve_registry_refs(a, match->expr.elems[2]));
     Atom *templ = bindings_apply_if_vars(
         env, a, resolve_registry_refs(a, match->expr.elems[3]));
-    if (!pattern || !templ || match_pattern_is_connective(pattern) ||
-        !match_template_is_data_at_every_atom(s, a, ms, pattern, templ, fuel))
+    if (!pattern || !templ) return MATCH_PRESENCE_DECLINED;
+    if (match_pattern_is_connective(pattern)) {
+        /* Only the emptiness of this collapse is observed. A fixed
+         * data template has the same value at every matching tuple,
+         * so even a first value needs no row or order information. */
+        bool present;
+        if (atom_has_vars(templ) || !atom_is_single_result_data(s, templ, fuel) ||
+            !cetta_eval_episode_allows_unmetered(g_eval_completion_tracker, fuel) ||
+            !cetta_native_query_present(ms, a, pattern, &present))
+            return MATCH_PRESENCE_DECLINED;
+        if (!present) return MATCH_PRESENCE_ABSENT;
+        if (first_out) *first_out = templ;
+        return MATCH_PRESENCE_PRESENT;
+    }
+    if (!match_template_is_data_at_every_atom(s, a, ms, pattern, templ, fuel))
         return MATCH_PRESENCE_DECLINED;
     SpaceMatchScan scan;
     MatchScanReader reader;
@@ -56874,6 +56997,18 @@ static inline __attribute__((always_inline)) EvalCollectionCardinalityResult eva
         ? producer : bindings_apply_if_vars(environment, a, producer);
     if (!closed)
         return EVAL_COLLECTION_CARDINALITY_DECLINED;
+    /* A surrounding HE let may keep its values in lexical places.
+     * Counting observes the producer before the ordinary evaluator
+     * would open those places. Resolve just this source, leaving the
+     * inner binder and its body in their own scope. */
+    if (atom_has_vars(closed) && eval_current_language_id() == CETTA_LANGUAGE_HE &&
+        he_canonical_has_active_places()) {
+        if (!expr_head_is_id(closed, g_builtin_syms.collapse))
+            return EVAL_COLLECTION_CARDINALITY_DECLINED;
+        closed = he_canonical_materialize_active(a, closed);
+        if (!closed || cetta_observation_atom_contains_var(closed, binder->var_id))
+            return EVAL_COLLECTION_CARDINALITY_DECLINED;
+    }
     uint64_t count = 0u;
     if (eval_try_count_collapsed_match_source(
             s, a, &closed, fuel, &count)) {
@@ -112422,7 +112557,7 @@ static bool petta_eval_open_application_waits(
     Atom *name = atom_symbol_id(&scratch, head);
     if (name)
         known = petta_named_arity_join(
-            known, petta_semantics_named_arity(space, &scratch, name, arity));
+            known, petta_semantics_named_arity(space, &scratch, name, arity, eval_admitted_rule_forms()));
     arena_free(&scratch);
     return name && petta_named_arity_waits(known);
 }
@@ -114710,19 +114845,12 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
         /* A stack, a queue or a priority space keeps only its order unless
          * made full; the other kinds keep the general indexes unless made
          * strict. */
-        bool strict = space_kind_plans[kind].strict;
-        if (nargs == profile_arg + 1u) {
-            const char *profile = string_like_atom(expr_arg((*call), profile_arg));
-            if (profile && kind_named && strcmp(profile, "strict") == 0) {
-                strict = true;
-            } else if (profile && kind_named && strcmp(profile, "full") == 0) {
-                strict = false;
-            } else {
-                ai_publish_error(a, os,
-                    atom_error(a, (*call), atom_symbol(a, "UnknownSpaceProfile")),
-                    empty);
-                return METTA_DISPATCH_HANDLED;
-            }
+        bool strict;
+        Atom *profile = nargs == profile_arg + 1u ? expr_arg((*call), profile_arg) : NULL;
+        if ((profile && !kind_named) || !new_space_profile(kind, profile, &strict)) {
+            ai_publish_error(a, os,
+                atom_error(a, (*call), atom_symbol(a, "UnknownSpaceProfile")), empty);
+            return METTA_DISPATCH_HANDLED;
         }
         if (pathmap_absent) {
             outcome_set_add(os, (*call), empty);
@@ -114737,10 +114865,7 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
             return METTA_DISPATCH_HANDLED;
         }
         space_init_with_universe(ns, eval_new_space_universe());
-        ns->kind = kind;
-        if (space_kind_plans[kind].keyed)
-            space_set_map_policy(ns, map_policy);
-        space_set_strict(ns, strict);
+        configure_space_kind(ns, kind, map_policy, strict);
         if (language_id == CETTA_LANGUAGE_PETTA)
             ns->generated_name = cetta_generated_name_retain(petta_generated_space_name());
         if (!space_match_backend_try_set(ns, backend_kind)) {
@@ -115488,7 +115613,7 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
             return METTA_DISPATCH_HANDLED;
         }
         outcome_set_add(
-            os, atom_int(a, (int64_t)petta_space_length_observe(target)),
+            os, atom_int(a, (int64_t)eval_space_length_observe(target)),
             empty);
         return METTA_DISPATCH_HANDLED;
     }
@@ -116097,7 +116222,7 @@ static __attribute__((noinline)) MettaDispatchResult metta_storage_dispatch(
             return METTA_DISPATCH_HANDLED;
         }
         outcome_set_add(
-            os, atom_int(a, (int64_t)petta_space_length_observe(target)),
+            os, atom_int(a, (int64_t)eval_space_length_observe(target)),
             empty);
         return METTA_DISPATCH_HANDLED;
     }
@@ -125714,13 +125839,13 @@ petta_lowered_to_shared_form:
     }
 
     SpaceKind ordered_kind = SPACE_KIND_ATOM;
-    OrderedSpaceOperation ordered_op = ordered_space_operation(head_id, &ordered_kind);
+    OrderedSpaceOperation ordered_op = eval_ordered_space_operation(head_id, &ordered_kind);
     if (ordered_op != ORDERED_SPACE_NONE) {
         if (!active_builtin_allowed(symbol_bytes(g_symbols, head_id))) {
             goto generic_dispatch;
         }
         const bool is_get = ordered_op == ORDERED_SPACE_GET;
-        const bool indexed = is_get || ordered_op == ORDERED_SPACE_TRUNCATE;
+        const bool indexed = ordered_space_indexed(ordered_op);
         if (nargs != (indexed ? 2u : 1u) || !g_registry) {
             outcome_set_add(os,
                 atom_error(a, atom, atom_symbol(a, "IncorrectNumberOfArguments")),
@@ -125735,108 +125860,24 @@ petta_lowered_to_shared_form:
                 "Operation expects its declared kind of space"), &_empty);
             return;
         }
-        if (target->kind != ordered_kind) {
-            if (language_id == CETTA_LANGUAGE_PETTA)
-                goto generic_dispatch;
-            Atom *expected = atom_expr2(a, atom_symbol(a, "Space"),
-                atom_symbol(a, space_kind_name(ordered_kind)));
-            Atom *actual = atom_expr2(a, atom_symbol(a, "Space"),
-                atom_symbol(a, space_kind_name(target->kind)));
-            Atom *reason = atom_expr3(a, atom_symbol(a, "BadType"), expected, actual);
-            outcome_set_add(os, atom_error(a, atom, reason), &_empty);
-            return;
-        }
-        if (!indexed) {
-            /* Until the value is copied out. */
-            __attribute__((cleanup(cetta_guard_section_close)))
-            CettaGuardSection moment;
-            space_guard_section_open(&moment, target,
-                ordered_op == ORDERED_SPACE_PEEK
-                    ? space_observation_mode(target) : CETTA_GUARD_WRITE);
-            Atom *taken = NULL;
-            if (ordered_op != ORDERED_SPACE_PEEK && !eval_space_next_passes(&moment, target, a))
-                return;
-            Atom *refusal = ordered_op == ORDERED_SPACE_PEEK ? NULL
-                : eval_ordered_take_refusal(target, a, atom, true, 0u);
-            if (refusal) {
-                ai_publish_error(a, os, refusal, &_empty);
-                return;
-            }
-            bool found = ordered_op == ORDERED_SPACE_PEEK
-                ? (taken = space_peek(target)) != NULL
-                : space_pop(target, &taken);
-            /* What is popped is gone from the space, and nothing rests on it. */
-            if (!found || ordered_op == ORDERED_SPACE_PEEK)
-                prime_native_observe_space_read(target);
-            if (!found) {
-                Atom *space_error = space_backend_error_if_set(a, atom);
-                if (space_error) {
-                    outcome_set_add(os, space_error, &_empty);
-                    return;
-                }
-                outcome_set_add(os,
-                    atom_error(a, atom, atom_symbol(a, space_plan(target)->empty)),
-                    &_empty);
-                return;
-            }
-            if (ordered_op == ORDERED_SPACE_POP)
-                cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_POP);
-            outcome_set_add(os, payload_rebind_resources(a, taken), &_empty);
-            return;
-        }
+        if (target->kind != ordered_kind && language_id == CETTA_LANGUAGE_PETTA)
+            goto generic_dispatch;
         ResultSet idx_rs;
         result_set_init(&idx_rs);
-        metta_eval(s, a, NULL, expr_arg(atom, 1), fuel, &idx_rs);
-        Atom *idx_atom = (idx_rs.len > 0) ? idx_rs.items[0] : expr_arg(atom, 1);
-        bool bad_index = idx_atom->kind != ATOM_GROUNDED ||
-                         idx_atom->ground.gkind != GV_INT ||
-                         idx_atom->ground.ival < 0;
-        if (bad_index) {
-            result_set_free(&idx_rs);
-            outcome_set_add(os,
-                atom_error(a, atom, atom_symbol(a, "ExpectedNonNegativeIndex")),
-                &_empty);
-            return;
+        Atom *idx = NULL;
+        if (indexed && target->kind == ordered_kind) {
+            metta_eval(s, a, NULL, expr_arg(atom, 1), fuel, &idx_rs);
+            idx = idx_rs.len > 0 ? idx_rs.items[0] : expr_arg(atom, 1);
         }
-        CettaIndex idx = (CettaIndex)idx_atom->ground.ival;
+        bool denied = false;
+        Atom *result = ordered_space_apply(a, atom, target, ordered_kind, ordered_op,
+                                           idx, NULL, NULL, &denied);
         result_set_free(&idx_rs);
-        __attribute__((cleanup(cetta_guard_section_close)))
-        CettaGuardSection moment;
-        space_guard_section_open(&moment, target,
-            is_get ? space_observation_mode(target) : CETTA_GUARD_WRITE);
-        if (is_get) {
-            prime_native_observe_space_read(target);
-            Atom *item = space_is_priority(target)
-                ? space_priority_get_at64(target, idx)
-                : space_get_at64(target, idx);
-            if (!item) {
-                outcome_set_add(os,
-                    atom_error(a, atom, atom_symbol(a, "IndexOutOfBounds")),
-                    &_empty);
-                return;
-            }
-            outcome_set_add(os, payload_rebind_resources(a, item), &_empty);
-        } else {
-            if (!space_change_section(&moment, target, NULL, NULL, true))
-                return;
-            Atom *refusal = eval_ordered_take_refusal(target, a, atom, false, idx);
-            if (refusal) {
-                ai_publish_error(a, os, refusal, &_empty);
-                return;
-            }
-            if (!space_truncate64(target, idx)) {
-                Atom *space_error = space_backend_error_if_set(a, atom);
-                if (space_error) {
-                    outcome_set_add(os, space_error, &_empty);
-                    return;
-                }
-                outcome_set_add(os,
-                    atom_error(a, atom, atom_symbol(a, "IndexOutOfBounds")),
-                    &_empty);
-                return;
-            }
-            outcome_set_add(os, atom_unit(a), &_empty);
-        }
+        if (!result) return;
+        if (denied)
+            ai_publish_error(a, os, result, &_empty);
+        else
+            outcome_set_add(os, result, &_empty);
         return;
     }
 

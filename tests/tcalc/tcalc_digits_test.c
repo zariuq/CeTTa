@@ -505,7 +505,37 @@ static void check_digit_index(bool compact, bool occupied, bool known) {
     tc_terms_free(t);
 }
 
+/* Decimal spellings precede the choice of a small term or a big one.
+ * An out-of-range prefix does not excuse a malformed suffix. */
+static void decimal_kind(void) {
+    static const struct { const char *text; TcKind kind; int64_t value; } cases[] = {
+        {"", TC_SYMBOL, 0}, {"-", TC_SYMBOL, 0}, {"+3", TC_SYMBOL, 0},
+        {"-0000000000000000000000000", TC_INTEGER, 0},
+        {"0000000000000000000000001", TC_INTEGER, 1},
+        {"123456781234567890", TC_INTEGER, INT64_C(123456781234567890)},
+        {"9223372036854775807", TC_INTEGER, INT64_MAX},
+        {"00009223372036854775807", TC_INTEGER, INT64_MAX},
+        {"-00009223372036854775808", TC_INTEGER, INT64_MIN},
+        {"-9223372036854775808", TC_INTEGER, INT64_MIN},
+        {"9223372036854775808", TC_BIG_INTEGER, 0},
+        {"-9223372036854775809", TC_BIG_INTEGER, 0},
+        {"9999999999999999999", TC_BIG_INTEGER, 0},
+        {"00010000000000000000000", TC_BIG_INTEGER, 0},
+        {"-1844674407370955161612345", TC_BIG_INTEGER, 0},
+        {"-1844674407370955161612345.", TC_SYMBOL, 0},
+        {"12345678\3770000000000", TC_SYMBOL, 0},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        int64_t out = 165;
+        REQUIRE(tc_number_kind(cases[i].text, strlen(cases[i].text), &out) == cases[i].kind);
+        REQUIRE(out == (cases[i].kind == TC_INTEGER ? cases[i].value : 165));
+    }
+    int64_t out;
+    REQUIRE(tc_number_kind("1234567890123456789\0", 20, &out) == TC_SYMBOL);
+}
+
 int main(void) {
+    decimal_kind();
     for (unsigned i = 0; i < 8; ++i)
         check_digit_index(i & 1, i & 2, i & 4);
     for (uint32_t names = 0; names < KINDS_OF_NAMES; ++names) {

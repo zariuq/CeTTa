@@ -239,6 +239,14 @@ void ppn_heap_open(PpnHeap *heap, uint64_t loan, uint64_t expression);
  * then the run declines.  CONTEXT is that of the run's poll. */
 typedef bool PpnOpen(void *context, PpnHeap *heap, uint64_t number, uint64_t *word_out);
 
+/* At collection, a private result has one missing field. The host can
+ * retain the path from FIRST up to that field in a separate buffer.
+ * The position is a word index in HEAP. Returning false leaves the
+ * records in charge. A retained prefix belongs to this run alone and
+ * must be discarded on failure, interruption or decline. */
+typedef bool PpnCapturePrefix(void *context, const PpnHeap *heap,
+                              uint64_t first, size_t field);
+
 typedef struct {
     PpnCode *code;
     size_t code_len;
@@ -274,6 +282,7 @@ typedef struct {
      * the final call returns. Both modes observe most_bytes. */
     size_t piece_bytes;
     uint32_t piece_results; /* independently extensible components of the answer */
+    PpnCapturePrefix *capture_prefix; /* one private result, with no piece delivery */
 } PpnView;
 
 typedef struct PpnImage PpnImage;

@@ -217,8 +217,27 @@ int main(void) {
         assert(v == LEAN_FAULT && reason && strcmp(reason, "rewind export") == 0);
     }
 
+    /* Slot 2 and its replacement at 3 both contain hp. The first
+     * pass has no later demand for 2. A new demand in the second
+     * pass must fail at the retired coordinate, even when reading
+     * slot 3 instead would give a well-typed result. */
+    {
+        char changed[sizeof(VALID_310_A)];
+        memcpy(changed, VALID_310_A, sizeof(changed));
+        char *use = strstr(changed, "\"value\":3");
+        assert(use);
+        use[strlen("\"value\":")] = '2';
+        MutatingStream ms = {
+            .pass1 = VALID_310_A, .pass1_len = sizeof(VALID_310_A) - 1,
+            .pass2 = changed, .pass2_len = sizeof(changed) - 1,
+            .pass1_max_read = 49, .pass2_max_read = 103,
+        };
+        LeanVerdict v = run_stream(&ms, &reason, &checked);
+        assert(v == LEAN_FAULT && reason && strcmp(reason, "released expression") == 0);
+    }
+
     g_symbols = NULL;
     symbol_table_free(&symbols);
-    puts("PASS: 5 deterministic changing-seekable-input and rewind-failure controls");
+    puts("PASS: 6 changing-input, retirement and rewind controls");
     return 0;
 }

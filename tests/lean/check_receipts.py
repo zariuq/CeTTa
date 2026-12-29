@@ -126,6 +126,39 @@ def closed_result(valid):
     return b.encode()
 
 
+def dependent_projection(valid):
+    """The second projection of p must inhabit the family at p's first field."""
+    import inductive_blocks as b
+
+    d = b.Document()
+    params = (b.TYPE, lambda a: b.arrow(a, b.TYPE))
+    fields = [lambda a, _: a, lambda _, f, x: b.call(f, x)]
+    d.family('Pack', b.TYPE, [('mk', fields)], params)
+    scope = (*params, lambda a, f: b.call(b.const('Pack'), a, f))
+    d.define('select', b.every(*scope, body=lambda _, f, p: b.call(f, b.project('Pack', 0, p))),
+             b.fun(*scope, body=lambda _a, _f, p: b.project('Pack', 1 if valid else 0, p)))
+    return d.encode()
+
+
+def check_projection_motive(text):
+    """Check the public equation independently of the producer and consumer."""
+    def apply(head, *args):
+        for arg in args:
+            head = f'(app {head} {arg})'
+        return head
+
+    # x0 is the first parameter, x1 is a family over it and x2 is the
+    # original pair. Inside the second motive the receiver is now x3.
+    pack = name_term(('Pack',))
+    rec = name_term(('Pack', 'rec'))
+    carrier = apply(f'(constant {pack} nil)', 'x0', 'x1')
+    first = apply(f'(constant {rec} (cons (succ base) nil))', 'x0', 'x1',
+                  f'(lam x4 {carrier} x0)', '(lam x4 x0 (lam x5 (app x1 x4) x4))', 'x3')
+    second = f'(lam x3 {carrier} (app x1 {first}))'
+    if ' '.join(text.split()).count(second) != 1:
+        raise AssertionError('the dependent motive lost its receiver or captured a parameter')
+
+
 def erased_annotation(valid):
     """Alias occurs only in a let type. Its own obligation must still check."""
     b = NDJSONBuilder()
@@ -306,6 +339,8 @@ def main():
         roundtrip(root, 'lambda prefix', returning_a_function(True, inline=True),
                   returning_a_function(False, inline=True))
         roundtrip(root, 'closed', closed_result(True), closed_result(False))
+        roundtrip(root, 'dependent', dependent_projection(True), dependent_projection(False))
+        check_projection_motive((root / 'dependent.mm0').read_text())
         roundtrip(root, 'annotation', erased_annotation(True), erased_annotation(False))
         text = (root / 'annotation.mm0').read_text()
         if text.count('\ntheorem ') != 4 or text.count('__let0 ') != 1:

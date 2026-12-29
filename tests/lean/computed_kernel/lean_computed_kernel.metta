@@ -5,7 +5,7 @@
 ; In files are conversion.ndjson, axioms.ndjson, programs.ndjson, functions.ndjson, universes.ndjson,
 ; recursors.ndjson, casts.ndjson, disproofs.ndjson and hidden.ndjson, which are what Lean 4.38 exports of
 ; Conversion.lean, Axioms.lean, Programs.lean, Functions.lean, Universes.lean, Recursors.lean, Casts.lean,
-; Disproofs.lean and Hidden.lean, and
+; Disproofs.lean and Hidden.lean. SingleField.lean supplies single-field.ndjson, and
 ; recursors-older.ndjson, which is what Lean 4.37 exports of Recursors.lean, in the format 3.1.
 ; files/fibers.ndjson is the export of Fibers.lean for same, reduced, ignored, proofs and other.
 ; files/arithmetic.ndjson and files/matrix.ndjson are exports of Arithmetic.lean and Matrix.lean in which
@@ -714,6 +714,58 @@
 !(test (let $lines (lines "files/disproofs") (said $lines)) (Stated 117))
 !(test (let* (($lines (lines "files/disproofs")) ($table (falsehoods))) (tally (collapse (each-program $lines $table))))
        (12 ()))
+; The first theorem now has two binders. The second refers to the first.
+; A one-step comparison allowance forces a retry. The checked successor
+; must see exactly the published predecessor. A wrong proof must not
+; leave its own line in the same session.
+(= (trial-statements $proof)
+   (let* (($base (lines "files/theorems"))
+          ($prefix (without (without $base 12) 12))
+          ($extra
+            ("{\"ie\":7,\"forallE\":{\"binderInfo\":\"default\",\"body\":5,\"name\":0,\"type\":1}}"
+             "{\"ie\":8,\"lam\":{\"binderInfo\":\"default\",\"body\":6,\"name\":0,\"type\":1}}"
+             "{\"thm\":{\"all\":[2],\"levelParams\":[],\"name\":2,\"type\":7,\"value\":8}}"
+             "{\"thm\":{\"all\":[3],\"levelParams\":[],\"name\":3,\"type\":7,\"value\":2}}")))
+     (changed (append $prefix $extra) ((16 "thm" "value" $proof)))))
+(= (trial-line $n)
+   (case (tcalc:line (get-state &checker:session) (publication (of in $n)))
+     (((line $_label (sequent (context) (issued $_name $_scheme))) issued)
+      ((line $_label none) none)
+      ($other $other))))
+(= (trial-publication $budget $again $proof)
+   (let* (($program (definition)) ($lines (trial-statements $proof))
+          ($usual (get-state &checker:budget)) ($retry (get-state &checker:second-budget))
+          ($_budget (change-state! &checker:budget $budget))
+          ($_again (change-state! &checker:second-budget $again))
+          ((Checked $verdict (asked $count) $_computed $_axioms $_aside)
+            (lean-session:check-by Session $program (Lines $lines)))
+          ($_reset (change-state! &checker:budget $usual))
+          ($_retry (change-state! &checker:second-budget $retry)))
+      (Trial (in-short $verdict) $count (trial-line 2) (trial-line 3))))
+!(test (trial-publication 400000 0 2) (Trial (Stated 3) 4 issued issued))
+!(test (trial-publication 400000 1 2) (Trial (Stated 3) 6 issued issued))
+; The submitted value is alternatively a type or an unbound variable.
+!(test (trial-publication 400000 1 1) (Trial (Undecided 16) 8 issued none))
+!(test (trial-publication 400000 1 4) (Trial (Invalid 16 open) 6 issued none))
+; A shorter abstraction leaves a further conversion question. Running
+; out of work must leave the preceding line intact and the next absent.
+!(test (trial-publication 32000 1 2) (Trial (Stated 3) 6 issued issued))
+!(test (trial-publication 32000 1 6) (Trial (Limit 16 budget) 6 issued none))
+!(test (trial-publication 2500 1 2) (Trial (Limit 15 budget) 5 none none))
+
+; A relation over a one-field record. Projection exposes the mismatch
+; without constructing a proof of an elimination into every proposition.
+; Removing that observation leaves the independent disproof route.
+; Without either witness, the order decision has no authority of its own.
+(= (single-field-change $program)
+   (let* (($lines (lines "files/single-field"))
+          ($other (changed $lines ((141 "thm" "type" 82)))))
+     (said-by Session $program $other)))
+!(test (let $lines (lines "files/single-field") (said $lines)) (Stated 8))
+!(test (single-field-change (definition)) (Invalid 141 mismatch))
+!(test (single-field-change (without-inferences (definition) ("Projected"))) (Invalid 141 false))
+!(test (single-field-change (without-inferences (definition) ("Projected" "DisproofOfEquation")))
+       (Undecided 141))
 ; A proposition without a constructor is false too. Here it is the statement of a theorem that proves that it
 ; would follow if one were zero, from one = one.
 !(test (let $lines (lines "files/disproofs")

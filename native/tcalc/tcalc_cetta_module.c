@@ -4854,6 +4854,7 @@ typedef enum {
     OP_OUTCOMES,
     OP_PACK,
     OP_UNPACK,
+    OP_PLANNED_OUTCOMES,
     OP_STEP,
     OP_QUERY,
     OP_COLLECTION_ORDER,
@@ -5266,6 +5267,11 @@ static Atom *session_answer(Arena *a, SessionOperation op, TcalcSession *image, 
         err = tc_text_open(&refused, &refused_length);
         if (out && err)
             ok = (op == SESSION_FACTS ? tc_session_facts(session, out, err) :
+                  op == SESSION_COMMAND && tables && args[1]->kind == ATOM_EXPR &&
+                      args[1]->expr.len && args[1]->expr.elems[0]->kind == ATOM_SYMBOL &&
+                      atom_symbol_length(args[1]->expr.elems[0]) == 3 &&
+                      !memcmp(atom_symbol_bytes(args[1]->expr.elems[0]), "ask", 3)
+                      ? tc_session_command(tables, text[1], out, err, &fault) :
                   op == SESSION_COMMAND ? tcalc_session_command(image, text[1].bytes, text[1].length, out, err) :
                   tables ? tc_transform_ask(tables, text[1], text[2], out, &fault) :
                   tc_session_ask(session, text[1], text[2], op == SESSION_ASK ? TC_ASK_ANSWERS :
@@ -5462,6 +5468,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     else if (strcmp(name, "outcomes") == 0) op = OP_OUTCOMES, arity = 2;
     else if (strcmp(name, "pack") == 0) op = OP_PACK, arity = 1;
     else if (strcmp(name, "unpack") == 0) op = OP_UNPACK, arity = 2;
+    else if (strcmp(name, "planned_outcomes") == 0) op = OP_PLANNED_OUTCOMES, arity = 3;
     else if (strcmp(name, "step") == 0) op = OP_STEP, arity = 3;
     else if (strcmp(name, "query") == 0) op = OP_QUERY, arity = 3;
     else if (strcmp(name, "collection_order") == 0) op = OP_COLLECTION_ORDER, arity = 2;
@@ -5666,6 +5673,12 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
         *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
         return true;
     }
+    if (op == OP_PLANNED_OUTCOMES && (!args[2] || args[2]->kind != ATOM_GROUNDED ||
+        args[2]->ground.gkind != GV_INT || args[2]->ground.ival < 1 || args[2]->ground.ival > UINT32_MAX)) {
+        *out = cetta_call_completed_value(refusal(a, head, args, nargs,
+            "tcalc:planned-outcomes expects a positive 32-bit worker count"));
+        return true;
+    }
     if (op == OP_STEP && args[2]->kind != ATOM_EXPR) {
         snprintf(message, sizeof message, "tcalc:step takes a state, an expression of atoms");
         *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
@@ -5683,9 +5696,17 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     FILE *result = tc_text_open(&result_text, &result_length);
     FILE *error = tc_text_open(&error_text, &error_length);
     int status = 1;
-    if (program && result && error && (op == OP_OUTCOMES || third)) {
-        if (op == OP_OUTCOMES)
-            status = tcalc_run_text(program, program_length, "tcalc", profile, result, error);
+    if (program && result && error && (op == OP_OUTCOMES || op == OP_PLANNED_OUTCOMES || third)) {
+        if (op == OP_OUTCOMES || op == OP_PLANNED_OUTCOMES) {
+            bool ask = op == OP_PLANNED_OUTCOMES;
+            TcalcRunOptions options = {
+                .planner = ask && cetta_tcalc_host_planner ? cetta_tcalc_host_planner() : NULL,
+                .workers = ask ? (uint32_t)args[2]->ground.ival : 1,
+                .interrupted = eval_native_interrupted
+            };
+            status = tcalc_run_text_options(program, program_length, "tcalc", profile,
+                                            &options, result, error);
+        }
         else if (op == OP_STEP) {
             /* Take the slot, not the cache lock. Overlapping callers have
              * independent term pools and never wait for another search. */

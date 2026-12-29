@@ -384,14 +384,13 @@ static bool typed_replies(TcJudgmentSession *session, Reader *r, const Form *tab
 }
 
 static bool typed_answer(TcJudgmentSession *session, Reader *r, const Form *table, const Form *form,
-                         JudgmentLemma *asked, const SessionNames *names, FILE *out) {
+                         JudgmentLemma *asked, const SessionNames *names, uint64_t remaining, FILE *out) {
     TcJudgments *program = &session->view;
     tr_ctx *context = program->context;
     JudgmentConclusion claim = asked->conclusion;
     if (claim.mode >= program->nmodes || program->nproof_ports)
         return fail(r, form->line, form->column, "expected a query port");
     const JudgmentMode *port = &program->modes[claim.mode];
-    uint64_t remaining = session->how.budget;
     TcTerm input = typed_fields(context, claim.input, port->inputs);
     TcTerm expected = claim.output ? typed_fields(context, claim.output, port->outputs) : 0;
     TcTerm answer = tc_symbol(r->terms, "answer", 6);
@@ -459,29 +458,27 @@ static bool typed_answer(TcJudgmentSession *session, Reader *r, const Form *tabl
     return ok;
 }
 
-int tc_transform_ask(TcJudgmentSession *tables, TcText name, TcText question, FILE *out, TcSyntaxError *error) {
-    Reader reader;
-    session_reader(tables, &reader, error);
-    uint32_t t, q;
-    bool ok = session_form(&reader, name, &t) && session_form(&reader, question, &q);
+static bool typed_ask_form(TcJudgmentSession *tables, Reader *r, const Form *name, const Form *form,
+                           uint64_t budget, FILE *out) {
     JudgmentLemma asked = {0};
     SessionNames names = {0};
-    if (ok) {
-        JudgmentQuery unknown = {0};
-        const Form *form = form_at(&reader, q);
-        bool open = session_open_statement(tables, &reader, form);
-        ok = session_statement(tables, &reader, open ? item_of(&reader, form, 1) : NULL,
-                               open ? item_of(&reader, form, 2) : form, &unknown, &asked);
-        asked.parameter = open;
-        if (ok && unknown.unknowns)
-            ok = fail(&reader, form->line, form->column, "the table stores closed answers");
-        for (size_t i = 0; ok && i < asked.ncontext; ++i)
-            if (asked.context[i].family != JUDGMENT_BINDING && asked.context[i].judgment >= tables->program->nmodes)
-                ok = fail(&reader, form->line, form->column, "a local fact must have a declared judgment");
-        if (ok) ok = session_small_names(tables, &asked, &names) || no_memory(&reader);
-        if (ok) ok = typed_answer(tables, &reader, form_at(&reader, t), form, &asked, &names, out);
-    }
+    JudgmentQuery unknown = {0};
+    bool open = session_open_statement(tables, r, form);
+    bool ok = session_statement(tables, r, open ? item_of(r, form, 1) : NULL,
+                           open ? item_of(r, form, 2) : form, &unknown, &asked);
+    asked.parameter = open;
+    if (ok && unknown.unknowns)
+        ok = fail(r, form->line, form->column, "the table stores closed answers");
+    for (size_t i = 0; ok && i < asked.ncontext; ++i)
+        if (asked.context[i].family != JUDGMENT_BINDING && asked.context[i].judgment >= tables->program->nmodes)
+            ok = fail(r, form->line, form->column, "a local fact must have a declared judgment");
+    if (ok) ok = session_small_names(tables, &asked, &names) || no_memory(r);
+    if (ok) ok = typed_answer(tables, r, name, form, &asked, &names, budget, out);
     session_free_names(&names);
     free((void *)asked.context);
-    return session_read(tables, &reader, ok) ? 0 : error->line ? 2 : 1;
+    return ok;
+}
+
+int tc_transform_ask(TcJudgmentSession *tables, TcText name, TcText question, FILE *out, TcSyntaxError *error) {
+    return tc_session_ask(tables, name, question, TC_ASK_ANSWERS, out, NULL, error);
 }

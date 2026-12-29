@@ -342,7 +342,7 @@ static bool ask_with_unknowns(run *r, frame *f, uint32_t judgment, tr_term input
   if (nadded) PUSH(r->result.contexts, r->result.ncontexts, r->context_cap, added);
   else free(added);
   f->waiting_scope = (tc_call_scope_use){.parent = f->nparents, .declarations = nadded ? added : NULL, .ndecls = nadded};
-  uint32_t known = tc_triple_get(&r->known, judgment_key(judgment, child.by_inferences), child.goal, child.context->number);
+  uint32_t known = question_number(r, judgment_key(judgment, child.by_inferences), child.goal, child.context->number);
   return await(r, f, known ? known_request(r, known - 1, r->snapshot) : open_new_request(r, r->snapshot, child, 0));
 }
 
@@ -717,7 +717,7 @@ static bool write_assumptions(run *r, const open_step *s, const tc_assumption **
 /* The question of a step without unknowns. It is not opened for that: who asks it goes on from its answers. */
 static size_t question_at(run *r, const request *open, tr_term input, const tc_context *context) {
   request q = {.judgment = open->judgment, .input = input, .context = context, .by_inferences = open->by_inferences};
-  uint32_t known = tc_triple_get(&r->known, judgment_key(q.judgment, q.by_inferences), input, context->number);
+  uint32_t known = question_number(r, judgment_key(q.judgment, q.by_inferences), input, context->number);
   if (known & BY_STACK) {
     const stack_question *there = &r->stack->questions[(known & ~BY_STACK) - 1];
     if (there->ended && !there->given_back) return bring_to_queue(r, known & ~BY_STACK);

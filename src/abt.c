@@ -1,4 +1,5 @@
 #include "abt.h"
+#include "abt_places.h"
 #include "atom_blob.h"
 
 #include <assert.h>
@@ -659,11 +660,13 @@ bool abt_signature_add_set(AbtSignature *signature, Atom *set) {
 
 /* The expressions a traversal has entered. Meeting an active one again is a
  * cycle. One that was left is done for the depth it was entered at, so a
- * shared subterm need not be walked once for each path to it. */
+ * shared subterm need not be walked once for each path to it. A slot
+ * with a term but no result is active. Readers that only need the
+ * visit mark leave the term itself as the result. */
 typedef struct {
     Atom *term;
     uint64_t depth;
-    bool active;
+    Atom *result;
 } AbtActiveSlot;
 
 typedef struct {
@@ -721,23 +724,23 @@ static bool abt_active_enter(AbtActiveSet *set, Atom *term, uint64_t depth) {
     if ((set->used + 1u) * 4u >= set->cap * 3u && !abt_active_grow(set))
         return false;
     AbtActiveSlot *slot = abt_active_slot(set, term);
-    if (slot->active) return false;
+    if (slot->term && !slot->result) return false;
     if (!slot->term) set->used++;
-    *slot = (AbtActiveSlot){term, depth, true};
+    *slot = (AbtActiveSlot){term, depth, NULL};
     return true;
 }
 
 static void abt_active_leave(AbtActiveSet *set, Atom *term) {
     AbtActiveSlot *slot = abt_active_slot(set, term);
-    assert(slot->active);
-    slot->active = false;
+    assert(slot->term == term && !slot->result);
+    slot->result = term;
 }
 
 /* Whether term was left at this depth or a smaller one. */
 static bool abt_active_done(const AbtActiveSet *set, Atom *term,
                             uint64_t depth) {
     const AbtActiveSlot *slot = abt_active_slot(set, term);
-    return slot->term && !slot->active && slot->depth <= depth;
+    return slot->result && slot->depth <= depth;
 }
 
 typedef struct {
@@ -840,6 +843,33 @@ static bool abt_transform_memo_store(AbtTransformMemo *memo, Atom *term,
     }
 }
 
+/* Keep the result at the most recently visited depth in the traversal's
+ * cycle table. Only a subterm shared across different binder depths needs
+ * the second table. An active occurrence is a cycle at any depth. */
+static AbtActiveSlot *abt_edit_slot(AbtActiveSet *active, AbtTransformMemo *other,
+                                    Atom *term, uint64_t depth, Atom **found) {
+    AbtActiveSlot *slot = abt_active_slot(active, term);
+    if (slot->term) {
+        if (!slot->result) return NULL;
+        if (slot->depth == depth || CETTA_ABT_MUTATION == 18) {
+            *found = slot->result;
+            return slot;
+        }
+        if (!other->slots) abt_transform_memo_init(other);
+        else if ((*found = abt_transform_memo_lookup(other, term, depth))) return slot;
+        if (!abt_transform_memo_store(other, term, slot->depth, slot->result)) return NULL;
+    } else {
+        if ((active->used + 1u) * 4u >= active->cap * 3u) {
+            if (!abt_active_grow(active)) return NULL;
+            slot = abt_active_slot(active, term);
+        }
+        active->used++;
+    }
+    *slot = (AbtActiveSlot){term, depth, NULL};
+    *found = NULL;
+    return slot;
+}
+
 typedef enum {
     ABT_TRANSFORM_SHIFT,
     ABT_TRANSFORM_SUBST,
@@ -847,7 +877,7 @@ typedef enum {
     ABT_TRANSFORM_OPEN,
     ABT_TRANSFORM_BIND,
     ABT_TRANSFORM_ABSTRACT,
-    ABT_TRANSFORM_SUBST_VARS,
+    ABT_TRANSFORM_PREFIX,
 } AbtTransformKind;
 
 typedef struct {
@@ -865,11 +895,12 @@ typedef struct {
        it.  Set by abt_subst_sealed. */
     bool seal_quotations;
     Atom *const *parameters;
+    const CettaMamPlace *slots;
     CettaExprLen parameter_count;
     AbtDemand *demand;
 } AbtTransform;
 
-typedef enum { ABT_TASK_VISIT, ABT_TASK_BUILD } AbtTaskKind;
+typedef enum { ABT_TASK_VISIT, ABT_TASK_BUILD, ABT_TASK_WRAP_REFERENCE } AbtTaskKind;
 
 typedef struct {
     AbtTaskKind kind;
@@ -1033,11 +1064,17 @@ static Atom *abt_transform_var(const AbtSignature *signature, Arena *arena,
                                uint64_t variable) {
     uint64_t target = 0;
     switch (transform->kind) {
-    case ABT_TRANSFORM_SUBST_VARS: {
+    case ABT_TRANSFORM_PREFIX: {
         if (CETTA_ABT_MUTATION == 33) depth = 0u;
         if (variable < depth) return original;
         uint64_t offset = variable - depth;
         if (offset < transform->parameter_count) {
+            if (transform->slots) {
+                Atom *value = (Atom *)(uintptr_t)transform->slots[offset].syntax;
+                if (!depth) return value;
+                if (depth > INT64_MAX) return NULL;
+                return abt_shift(signature, arena, (int64_t)depth, 0u, value);
+            }
             CettaExprIndex position = CETTA_ABT_MUTATION == 32
                 ? offset : transform->parameter_count - 1u - offset;
             return transform->parameters[position];
@@ -1153,14 +1190,14 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
     AbtTransformMemo memo;
     abt_tasks_init(&stack);
     abt_active_init(&active);
-    abt_transform_memo_init(&memo);
+    memo.slots = NULL;
     if (!abt_task_push(&stack, (AbtTask){
             ABT_TASK_VISIT, term, 0u, &result, NULL}))
         goto fail;
 
     while (stack.len > 0) {
         AbtTask task = stack.tasks[--stack.len];
-        if (task.kind == ABT_TASK_BUILD) {
+        if (task.kind == ABT_TASK_BUILD || task.kind == ABT_TASK_WRAP_REFERENCE) {
             bool unchanged = true;
             for (CettaExprIndex i = 0; i < task.term->expr.len; i++)
                 if (task.elems[i] != task.term->expr.elems[i]) {
@@ -1170,11 +1207,12 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
             Atom *built = unchanged
                 ? task.term
                 : atom_expr(arena, task.elems, task.term->expr.len);
+            if (!built) goto fail;
             *task.destination = built;
-            if (!abt_transform_memo_store(
-                    &memo, task.term, task.depth, built))
-                goto fail;
-            abt_active_leave(&active, task.term);
+            /* A quoted reference inside a drop is only a wrapper.
+             * The very same node elsewhere is closed data. */
+            if (task.kind == ABT_TASK_BUILD)
+                abt_active_slot(&active, task.term)->result = built;
             continue;
         }
 
@@ -1183,8 +1221,9 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
             *task.destination = current;
             continue;
         }
-        Atom *memoized = abt_transform_memo_lookup(
-            &memo, current, task.depth);
+        Atom *memoized;
+        AbtActiveSlot *slot = abt_edit_slot(&active, &memo, current, task.depth, &memoized);
+        if (!slot) goto fail;
         if (memoized) {
             *task.destination = memoized;
             continue;
@@ -1198,9 +1237,8 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
         }
         if (name && atom_eq(current, name)) {
             *task.destination = abt_make_idx(arena, task.depth);
-            if (!*task.destination || !abt_transform_memo_store(
-                    &memo, current, task.depth, *task.destination))
-                goto fail;
+            if (!*task.destination) goto fail;
+            slot->result = *task.destination;
             continue;
         }
 
@@ -1211,17 +1249,14 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
             Atom *quoted = current->expr.elems[1];
             Atom **outer = arena_alloc(arena, sizeof(*outer) * 2u);
             Atom **inner = arena_alloc(arena, sizeof(*inner) * 2u);
-            if (!outer || !inner ||
-                !abt_active_enter(&active, current, task.depth) ||
-                !abt_active_enter(&active, quoted, task.depth))
-                goto fail;
+            if (!outer || !inner) goto fail;
             outer[0] = current->expr.elems[0];
             inner[0] = quoted->expr.elems[0];
             if (!abt_task_push(&stack, (AbtTask){
                     ABT_TASK_BUILD, current, task.depth, task.destination,
                     outer}) ||
                 !abt_task_push(&stack, (AbtTask){
-                    ABT_TASK_BUILD, quoted, task.depth, &outer[1], inner}) ||
+                    ABT_TASK_WRAP_REFERENCE, quoted, task.depth, &outer[1], inner}) ||
                 !abt_task_push(&stack, (AbtTask){
                     ABT_TASK_VISIT, quoted->expr.elems[1], task.depth,
                     &inner[1], NULL}))
@@ -1232,10 +1267,7 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
         /* A sealed quotation is closed code: it holds no reference to a
            binder and receives no substitution (abt_subst_sealed). */
         if (transform->seal_quotations && atom_is_quotation(current)) {
-            *task.destination = current;
-            if (!abt_transform_memo_store(
-                    &memo, current, task.depth, current))
-                goto fail;
+            *task.destination = slot->result = current;
             continue;
         }
 
@@ -1249,19 +1281,15 @@ static Atom *abt_transform_term(const AbtSignature *signature, Arena *arena,
         if (var_status > 0) {
             *task.destination = abt_transform_var(
                 signature, arena, transform, current, task.depth, variable);
-            if (!*task.destination || !abt_transform_memo_store(
-                    &memo, current, task.depth, *task.destination))
-                goto fail;
+            if (!*task.destination) goto fail;
+            slot->result = *task.destination;
             continue;
         }
         if (current->kind != ATOM_EXPR) {
-            /* Unchanged leaves are their own shared result. Only a
-             * selected name above needs a depth-indexed replacement. */
-            *task.destination = current;
+            *task.destination = slot->result = current;
             continue;
         }
-        if (!abt_active_enter(&active, current, task.depth) ||
-            !cetta_expr_len_mul_fits_size(current->expr.len, sizeof(Atom *)))
+        if (!cetta_expr_len_mul_fits_size(current->expr.len, sizeof(Atom *)))
             goto fail;
         Atom **elems = current->expr.len
             ? arena_alloc(arena, sizeof(*elems) * (size_t)current->expr.len)
@@ -1361,8 +1389,24 @@ Atom *abt_subst_vars(const AbtSignature *signature, Arena *arena,
     if (count == 1u)
         return abt_subst(signature, arena, 0u, parameters[0], term);
     AbtTransform transform = {
-        .kind = ABT_TRANSFORM_SUBST_VARS,
+        .kind = ABT_TRANSFORM_PREFIX,
         .parameters = parameters,
+        .parameter_count = count,
+    };
+    return abt_transform_term(signature, arena, &transform, term);
+}
+
+Atom *abt_instantiate_places(const AbtSignature *signature, Arena *arena,
+                             const CettaMamPlace *slots, unsigned count, Atom *term) {
+    if (!count) return term;
+    if (!slots || !term) return NULL;
+    for (unsigned i = 0; i < count; ++i)
+        if (slots[i].context || !slots[i].syntax) return NULL;
+    if (count == 1)
+        return abt_subst(signature, arena, 0, (Atom *)(uintptr_t)slots->syntax, term);
+    AbtTransform transform = {
+        .kind = ABT_TRANSFORM_PREFIX,
+        .slots = slots,
         .parameter_count = count,
     };
     return abt_transform_term(signature, arena, &transform, term);

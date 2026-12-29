@@ -955,14 +955,7 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
         (profile && (profile->id == CETTA_PROFILE_PETTA_EXTENDED ||
                      profile->id == CETTA_PROFILE_HE_EXTENDED));
     ctx->petta_program = needs_occurrence_program
-        ? petta_program_new_with_rules_and_host_intrinsics(
-            CETTA_RULE_SYNTAX_ORDINARY |
-            ((profile && (profile->id == CETTA_PROFILE_PETTA_EXTENDED ||
-                          profile->id == CETTA_PROFILE_HE_EXTENDED))
-                ? (CETTA_RULE_SYNTAX_DIRECTIONAL |
-                   CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) : 0u) |
-            (cetta_language_rules_need_named_head(language_id)
-                ? CETTA_RULE_SYNTAX_NAMED_HEAD : 0u),
+        ? petta_program_new_with_rules_and_host_intrinsics(cetta_rule_forms(language_id, profile),
             language_id == CETTA_LANGUAGE_RELAY ? CETTA_EQUATIONS_NEWEST_FIRST
                                                : CETTA_EQUATIONS_OLDEST_FIRST,
             language_id == CETTA_LANGUAGE_PRIME
@@ -1448,8 +1441,10 @@ static bool petta_rule_site(PettaRuleContext *ctx, Atom *equation,
                 *has_rule = true;
                 CettaExprLen lo, hi;
                 bool exact;
-                if (space_equation_head_arity_bounds(ctx->space, atom_symbol_current_id(head),
-                        &lo, &hi, &exact, width - 1) && exact) {
+                unsigned forms = cetta_rule_forms(ctx->ctx->session.language_id,
+                                                   ctx->ctx->session.profile);
+                if (space_rule_head_arity_bounds(ctx->space, atom_symbol_current_id(head),
+                        &lo, &hi, &exact, width - 1, forms) && exact) {
                     *out = site;
                     break;
                 }
