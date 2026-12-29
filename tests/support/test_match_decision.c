@@ -1,4 +1,6 @@
 #include "match_decision.h"
+#include "equation_choice.h"
+#include "prepared_pure_native.h"
 #include "match.h"
 #include "binding/term_cursor.h"
 #include "parser.h"
@@ -584,7 +586,73 @@ static bool reject_source_ref(
     return source_ref != *(const uint32_t *)context;
 }
 
+/* The independent reference counts hits in an ordered list. Passing
+ * the same pointer twice is two occurrences. An unseen argument can
+ * still turn an otherwise unique hit into the second one. */
+static void test_equation_choice(void) {
+    const unsigned payloads[] = {7, 7};
+    for (unsigned n = 0; n < 46656; ++n) {
+        unsigned word = n, hits = 0, demand = UINT32_MAX;
+        const unsigned *sole = NULL;
+        CettaEquationChoice choice = {0};
+        for (unsigned i = 0; i < 6; ++i, word /= 6) {
+            unsigned action = word % 6;
+            if (action == 0)
+                continue;
+            if (action == 5) {
+                assert(!cetta_equation_decline(&choice));
+                assert(choice.state == CETTA_EQUATION_DECLINED);
+                break;
+            }
+            if (action <= 2) {
+                unsigned argument = action == 1 ? 9 : 2;
+                if (demand > argument)
+                    demand = argument;
+                assert(cetta_equation_need(&choice, argument));
+            } else {
+                sole = payloads + (action - 3);
+                ++hits;
+                assert(cetta_equation_hit(&choice, sole) == (hits == 1));
+                if (hits == 2) {
+                    assert(choice.state == CETTA_EQUATION_MANY);
+                    break;
+                }
+            }
+        }
+        if (cetta_equation_stopped(&choice)) {
+            CettaEquationState end = choice.state;
+            assert(!cetta_equation_need(&choice, 0));
+            assert(!cetta_equation_hit(&choice, payloads));
+            assert(!cetta_equation_decline(&choice));
+            assert(choice.state == end && !cetta_equation_selected(&choice));
+        } else if (demand != UINT32_MAX) {
+            assert(choice.state == CETTA_EQUATION_NEEDS_ARGUMENT);
+            assert(choice.demanded_argument == demand && !cetta_equation_selected(&choice));
+        } else {
+            assert(choice.state == (hits ? CETTA_EQUATION_ONE : CETTA_EQUATION_EMPTY));
+            assert(cetta_equation_selected(&choice) == sole);
+        }
+    }
+
+    static const int64_t values[] = {INT64_MIN, PPN_INT_WORD_MIN, -1, 0, 1,
+                                     PPN_INT_WORD_MAX, INT64_MAX};
+    static const uint8_t ops[] = {PPN_EQ, PPN_LT, PPN_LE, PPN_GT, PPN_GE};
+    for (size_t i = 0; i < sizeof(values) / sizeof(*values); ++i) {
+        for (size_t j = 0; j < sizeof(values) / sizeof(*values); ++j) {
+            int64_t a = values[i], b = values[j];
+            bool expected[] = {a == b, a < b, a <= b, a > b, a >= b};
+            for (size_t k = 0; k < sizeof(ops) / sizeof(*ops); ++k) {
+                assert(ppn_compare_integers(ppn_comparison(ops[k], true), a, b) == expected[k]);
+                assert(ppn_compare_integers(ppn_comparison(ops[k], false), a, b) != expected[k]);
+            }
+        }
+    }
+    assert(!ppn_comparison(PPN_ADD, false).order);
+    puts("PASS: 46656 ordered probe sequences and 490 signed comparisons");
+}
+
 int main(void) {
+    test_equation_choice();
     Arena persistent;
     TermUniverse universe;
     Space space;

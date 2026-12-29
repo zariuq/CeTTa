@@ -1,11 +1,11 @@
 #define _POSIX_C_SOURCE 200809L
 #include "streams.h"
+#include "host_terminal.h"
+#include "utf8.h"
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <poll.h>
-#include <sys/ioctl.h>
-#include <termios.h>
 
 /* What a program says to whoever is at the terminal, and waits for. */
 
@@ -19,18 +19,95 @@ static bool singly(const Pl *p) {
 
 /* Ask on every call so a resize takes effect on the next line. */
 static bool tty_size(Pl *p, const PlCall *call) {
-#ifdef TIOCGWINSZ
-    struct winsize size;
-    if (ioctl(pl_descriptor(p->usual[PL_USER_INPUT]), TIOCGWINSZ, &size) == 0)
-        return meet(p, call->args[0], pl_integer_atom(p, size.ws_row)) &&
-               meet(p, call->args[1], pl_integer_atom(p, size.ws_col));
+    unsigned rows, columns;
+    if (cetta_terminal_dimensions(pl_descriptor(p->usual[PL_USER_INPUT]), &rows, &columns))
+        return meet(p, call->args[0], pl_integer_atom(p, rows)) &&
+               meet(p, call->args[1], pl_integer_atom(p, columns));
     int why = errno;
-#else
-    (void)call;
-    int why = ENOTSUP;
-#endif
     pl_error(p, "system_error", NULL, NULL);
     return pl_because(p, strerror(why));
+}
+
+static bool terminal_status(Pl *p, CettaTerminalStatus status, Name terminal) {
+    switch (status) {
+    case CETTA_TERMINAL_OK: return true;
+    case CETTA_TERMINAL_ABSENT: return false;
+    case CETTA_TERMINAL_MEMORY: pl_exhausted();
+    case CETTA_TERMINAL_UNSUPPORTED:
+        return pl_atom_existence(p, "library", pl_symbol_atom(p, "termcap"));
+    case CETTA_TERMINAL_UNKNOWN:
+        return terminal ? pl_atom_existence(p, "terminal", pl_symbol_atom(p, terminal))
+                        : pl_atom_existence(p, "environment", pl_symbol_atom(p, "TERM"));
+    default: return pl_error(p, "system_error", NULL, NULL);
+    }
+}
+
+static bool tty_capability(Pl *p, const PlCall *call) {
+    Name name = pl_word(p, pl_value(p, call->args[0]));
+    Name type = name ? pl_word(p, pl_value(p, call->args[1])) : NULL;
+    if (!type)
+        return false;
+    CettaTerminalKind kind;
+    if (!strcmp(type, "number"))
+        kind = CETTA_CAP_NUMBER;
+    else if (!strcmp(type, "bool"))
+        kind = CETTA_CAP_BOOL;
+    else if (!strcmp(type, "string"))
+        kind = CETTA_CAP_STRING;
+    else
+        return pl_atom_domain(p, "termcap_type", call->args[1]);
+    Name terminal = getenv("TERM");
+    CettaTerminalValue value;
+    CettaTerminalStatus status = cetta_terminal_capability(&p->scratch, terminal, name, kind, &value);
+    if (!terminal_status(p, status, terminal))
+        return false;
+    Atom *answer;
+    if (kind == CETTA_CAP_NUMBER)
+        answer = pl_integer_atom(p, value.number);
+    else if (kind == CETTA_CAP_BOOL)
+        answer = pl_symbol_atom(p, value.number ? "on" : "off");
+    else {
+        if (value.length > (SIZE_MAX - 1) / 2)
+            pl_exhausted();
+        uint8_t *text = pl_raw(&p->scratch, 2 * value.length + 1);
+        size_t used = 0;
+        for (size_t i = 0; i < value.length; ++i)
+            used += cetta_utf8_encode(value.bytes[i], text + used);
+        answer = pl_text_atom(p, false, (const char *)text, used);
+    }
+    return meet(p, call->args[2], answer);
+}
+
+/* Terminal controls go to user_output even inside with_output_to/2.
+ * The host expands padding before the stream sees any bytes. */
+static bool tty_control(Pl *p, const PlCall *call) {
+    Name terminal = getenv("TERM");
+    CettaTerminalStatus status;
+    CettaTerminalValue value;
+    int64_t x, y;
+    if (call->signature->variant) {
+        if (!pl_int_argument(p, call->args[0], &x) || !pl_int_argument(p, call->args[1], &y))
+            return false;
+        status = cetta_terminal_cursor(&p->scratch, terminal, (int)x, (int)y, &value);
+        if (status == CETTA_TERMINAL_ABSENT)
+            return pl_atom_existence(p, "terminal_capability", pl_symbol_atom(p, "cm"));
+    } else {
+        CettaText text;
+        const uint8_t *bytes;
+        size_t length;
+        if (!pl_argument_text(p, call->args[0], PL_TEXT_NUMBER | PL_TEXT_LIST, "string", &text) ||
+            !pl_text_octets(p, text, &bytes, &length))
+            return false;
+        if (memchr(bytes, 0, length))
+            return pl_unrepresentable(p, "nul_terminated_string", call->args[0]);
+        if (!pl_int_argument(p, call->args[1], &x))
+            return false;
+        status = cetta_terminal_expand(&p->scratch, terminal, (const char *)bytes, (int)x, &value);
+    }
+    if (!terminal_status(p, status, terminal))
+        return false;
+    return !value.length ||
+           pl_put_raw(p, pl_placed(p->user[PL_USER_OUTPUT]), value.bytes, value.length);
 }
 
 void pl_ask(Pl *p, Input *in) {
@@ -89,19 +166,13 @@ static bool keys_singly(Pl *p, const PlCall *call) {
         int fd = pl_descriptor(p->usual[PL_USER_INPUT]);
         if (!p->keys)
             p->keys = pl_alloc(&p->db, sizeof(*p->keys));
-        if (tcgetattr(fd, &p->keys->usual))
-            return true;
-        struct termios now = p->keys->usual;
-        now.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
-        now.c_cc[VMIN] = 1;
-        now.c_cc[VTIME] = 0;
-        p->keys->singly = !tcsetattr(fd, TCSANOW, &now);
+        p->keys->singly = cetta_terminal_single_key(fd, &p->keys->usual);
     }
     return true;
 }
 void pl_lay_keys_aside(Pl *p) {
     if (singly(p))
-        tcsetattr(pl_descriptor(p->usual[PL_USER_INPUT]), TCSANOW, &p->keys->usual);
+        cetta_terminal_restore(pl_descriptor(p->usual[PL_USER_INPUT]), &p->keys->usual);
     if (p->keys)
         p->keys->singly = false;
 }
@@ -247,6 +318,9 @@ bool pl_input_step(Pl *p, Goal *g) {
 
 const PlSignature pl_terminal_operations[] = {
     {"tty_size", 2, PL_COMMAND, .holds = tty_size},
+    {"tty_get_capability", 3, PL_COMMAND, .holds = tty_capability},
+    {"tty_goto", 2, PL_COMMAND, .holds = tty_control, .variant = 1},
+    {"tty_put", 2, PL_COMMAND, .holds = tty_control},
     {"prompt", 2, PL_COMMAND, .holds = prompt},
     {"prompt1", 1, PL_COMMAND, .holds = next_prompt},
     {"$keys_singly", 2, PL_COMMAND, .holds = keys_singly},

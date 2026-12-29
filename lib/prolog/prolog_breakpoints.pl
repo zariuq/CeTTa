@@ -125,13 +125,24 @@ at_site(Ref,Position,Parent) :-
 '$breakpoint_event'(Ref,Position,Frame,Parent,Choice,Action) :-
     ( inspecting -> Action = leap
     ; setup_call_cleanup(asserta(inspecting,Mark),
-          ( Position = step(Port) -> ask(Port,Frame,Choice,Action)
+          ( Position = step(Port) ->
+              ( displayed(Port,Frame) -> ask(Port,Frame,Choice,Action)
+              ; Action = continue )
           ; Position == spy -> ask(call,Frame,Choice,Action)
           ; at_site(Ref,Position,Parent) ->
               ( Position == exit -> Port = exit ; Port = call ),
               ask(Port,Frame,Choice,Action)
           ; Action = leap
           ), erase(Mark))
+    ).
+
+displayed(Port,Frame) :-
+    functor(Port,Name,_),
+    visible(?(Name)),
+    prolog_skip_level(Skip,Skip),
+    ( Skip == very_deep -> true
+    ; Skip == redo_in_skip -> true
+    ; prolog_frame_attribute(Frame,level,Level), Level =< Skip
     ).
 
 ask(Port,Frame,Choice,Action) :-
@@ -142,20 +153,47 @@ ask(Port,Frame,Choice,Action) :-
     ( Reply == abort -> abort
     ; Reply == halt -> halt
     ; Reply == nodebug -> set_prolog_flag(debug,false), Action = leap
-    ; memberchk(Reply,[leap,continue,skip,retry,ignore,fail]) -> Action = Reply
+    ; memberchk(Reply,[leap,continue,skip,retry,ignore,fail,up]) -> Action = Reply
+    ; ( Reply = retry(_) ; Reply = skip(_) ) -> Action = Reply
     ; domain_error(trace_action,Reply)
     ).
 
 prompt_action(Port,Frame,Reply) :-
     prolog_frame_attribute(Frame,goal,Goal),
     prolog_frame_attribute(Frame,level,Level),
-    ( Port == exit -> Label = 'Exit' ; Port == fail -> Label = 'Fail' ; Label = 'Call' ),
-    format(user_error,'   ~w: (~d) ~q ? ',[Label,Level,Goal]), flush_output(user_error),
+    functor(Port,Name,_),
+    ( label(Name,Word) -> Label = Word ; Label = Port ),
+    format(user_error,'   ~w: (~d) ~q',[Label,Level,Goal]),
+    ( leash(?(Name)) ->
+        format(user_error,' ? ',[]), flush_output(user_error),
+        prompt_key(Port,Frame,Reply)
+    ; nl(user_error),flush_output(user_error), Reply = continue
+    ).
+
+label(call,'Call').
+label(exit,'Exit').
+label(fail,'Fail').
+label(redo,'Redo').
+label(unify,'Unify').
+
+prompt_key(Port,Frame,Reply) :-
     get_single_char(Key),
-    ( key(Key,Reply) -> true
-    ; format(user_error,'~n~w~n',['c creep, l leap, n nodebug, s skip, i ignore, f fail, r retry, a abort']),
+    ( key(Key,Action) -> confirm(Action,Port,Frame,Reply)
+    ; format(user_error,'~n~w~n',['c creep, l leap, n nodebug, s skip, u up, i ignore, f fail, r retry, a abort']),
       prompt_action(Port,Frame,Reply)
     ).
+
+confirm(retry,call,_,continue) :- !,
+    format(user_error,"Can't retry at this port~n",[]).
+confirm(retry,_,Frame,retry) :- !,
+    prolog_frame_attribute(Frame,predicate_indicator,PI),
+    prolog_frame_attribute(Frame,level,Level),
+    format(user_error,'retry~nretry ~q at level ~d~n',[PI,Level]).
+confirm(Action,_,_,Action) :-
+    ( Action == continue -> Word = creep
+    ; Action == nodebug -> Word = 'no debug'
+    ; Word = Action ),
+    format(user_error,'~w~n',[Word]).
 
 key(0'l,leap).
 key(0'n,nodebug).
@@ -164,6 +202,7 @@ key(10,continue).
 key(13,continue).
 key(32,continue).
 key(0's,skip).
+key(0'u,up).
 key(0'i,ignore).
 key(0'f,fail).
 key(0'r,retry).

@@ -10,3 +10,6 @@ cetta_image_answers([R]) :- between(1,3,_), cetta_image_ref(R).
 cetta_image_data([X,X]).
 cetta_image_constrained([X,X]) :- dif(X, blocked).
 cetta_image_distinct_data(Input, [result_datum]) :- Input=[input_datum].
+cetta_image_private(ok) :- put_attr(_,sample,chosen), garbage_collect.
+cetta_image_mixed(ok) :- put_attr(_,sample,chosen), undefined.
+cetta_image_resolved(ok) :- put_attr(X,sample,chosen), del_attrs(X).

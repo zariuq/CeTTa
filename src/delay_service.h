@@ -42,6 +42,9 @@ typedef struct {
     uint32_t var_len;
     /* Suspended, and not yet woken. */
     bool suspended;
+    /* A child starts with the parent's active occurrences. A new
+     * suspension or a replacement in the child belongs to its proof. */
+    bool inherited;
 } CettaDelayGoal;
 
 typedef struct CettaDelayService CettaDelayService;
@@ -230,6 +233,12 @@ bool cetta_delay_visit_live(const CettaDelayService *service,
 bool cetta_delay_reach(const CettaDelayService *service, const VarId *vars,
                        uint32_t var_len, const CettaDelayGoal ***goals,
                        uint32_t *count);
+/* An answer carries the same closure, with one additional root for
+ * each local obligation. A constant projection can still be open.
+ * The ownership and ordering are the same as for cetta_delay_reach. */
+bool cetta_delay_answer_goals(const CettaDelayService *service, const VarId *vars,
+                              uint32_t var_len, const CettaDelayGoal ***goals,
+                              uint32_t *count);
 
 /* The live goals suspended on `var`, for a client that must carry them into
  * a foreign call; returns the total count, writing up to capacity entries.

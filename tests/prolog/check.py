@@ -1036,12 +1036,39 @@ for options in (("--root", "test"), ("--check-mmb", "absent.mmb"), ("--emit-mmb"
 
 def iso_alternatives():
     """Distinguish both profiles' choices independently of the Ciao harness."""
+    run("--profile", "swi", "--query",
+        "assertz(((:-a):-true)),call((:-a)),asserta(((a:-b):-true)),call((a:-b)),halt.",
+        output="")
     for mode in ("iso", "iso-strict"):
         def verify(body, stdin="", output=""):
             result = run("--profile", mode, "--query", body + ",halt.",
                          stdin=stdin, output=output)
             if result.stderr:
                 raise AssertionError((mode, body, result.stderr))
+
+        # WG17 A1. A rule or directive cannot be a head. The syntax
+        # defines no predicate, even after an unsuccessful modification.
+        for arity, head in [(1, "(:-a)"), (2, "(a:-b)")]:
+            pi = f"(:-)/{arity}"
+            modify = f"permission_error(modify,static_procedure,{pi})"
+            for attempt in [f"asserta(({head}:-true))", f"assertz(({head}:-true))",
+                            f"retract(({head}:-true))", f"retractall({head})", f"abolish({pi})"]:
+                verify(f"catch(({attempt},fail),error({modify},_),true),"
+                       f"\\+ current_predicate({pi})")
+            verify(f"catch((clause({head},_),fail),"
+                   f"error(permission_error(access,private_procedure,{pi}),_),true)")
+            verify(f"catch((call({head}),fail),error(existence_error(procedure,{pi}),_),true)")
+            for source in [f"{head} :- true.", f":- dynamic({pi})."]:
+                rejected = run("--profile", mode, "-e", source, expected=2)
+                assert f"permission_error(modify,static_procedure,/(:-,{arity}))" in rejected.stderr
+        verify("catch((asserta((:-a)),fail),"
+               "error(permission_error(modify,static_procedure,(:-)/1),_),true)")
+        verify("assertz((r:-true)),r,assertz(':-'(a,b,c)),call(':-'(a,b,c))")
+        verify("N = - 42,N== -42,M= -(42),compound(M),arg(1,M,42)")
+        # 8.14.4.1 keeps a current_op enumeration stable. A new
+        # inspection can see the added postfix operator.
+        verify("op(555,fx,o),findall(S,(current_op(_,S,o),op(555,xf,o)),[fx]),"
+               "current_op(555,xf,o),current_op(555,fx,o),write(o(2))", output="2 o")
 
         # 7.8.10. A test runner surrounding the whole program with a
         # handler changes the observation of a throw outside catch/3.
@@ -1090,13 +1117,14 @@ def shared_spaces():
     # A true atom in a clause is data. Dialect booleans occur only at the
     # library boundary. Keep duplicates and observable output order exact.
     for language, machine in [("he", None), ("petta", "1"), ("petta", "0")]:
-        env = dict(os.environ, PATH="")
+        env = dict(os.environ, PATH="", TERM="dumb")
         if machine is not None:
             env["CETTA_PETTA_SEARCH_MACHINE"] = machine
         yes, no = ("True", "False") if language == "he" else ("true", "false")
         raised = "(prolog:raised (error (evaluation_error zero_divisor) (/ is 2)))"
         conditional = "(prolog:conditional ok () (: system undefined))"
         var = "$_" if language == "he" else "$V0"
+        other = "$_" if language == "he" else "$V1"
         expected = [
             "()" if language == "he" else yes,
             f"(observed (a b a) prolog:pending (prolog:answer a) {yes} {yes} {no} "
@@ -1114,7 +1142,11 @@ def shared_spaces():
             f"(prolog:conditional-answers ((prolog:answer ok) {conditional} (prolog:answer ok))) "
             f"({conditional} {conditional}) prolog:pending {conditional} prolog:done)",
             f"(constraints ((prolog:conditional (pair {var} {var}) ([|] (dif {var} ban) ([])) true)))",
+            f"(hidden ((prolog:answer ok) (prolog:conditional ok ([|] (freeze {var} (: user true)) "
+            f"([])) true) (prolog:answer ok)) prolog:pending "
+            f"(prolog:conditional ok ([|] (freeze {other} (: user fail)) ([])) true) {yes} (ok))",
             "(ordinary ((prolog:answer (prolog:conditional ok test undecided))))",
+            "(margins (on) () (on))",
             "(prolog:error profile)",
         ]
         if language == "he":

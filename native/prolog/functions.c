@@ -179,13 +179,9 @@ static PpnOperand in(uint32_t reg) {
     return (PpnOperand){.reg = reg};
 }
 static bool holds(PpnOp op, int64_t a, int64_t b) {
-    switch (op) {
-    case PPN_LT: return a < b;
-    case PPN_GT: return a > b;
-    case PPN_LE: return a <= b;
-    case PPN_GE: return a >= b;
-    default: return a == b;
-    }
+    if (op == PPN_SAME || op == PPN_SAME_TYPED)
+        return a == b;
+    return ppn_compare_integers(ppn_comparison(op, true), a, b);
 }
 /* The run goes on at NO unless A OP B. */
 static void test(Lowering *l, PpnOp op, PpnOperand a, PpnOperand b, Label *no) {
@@ -487,11 +483,38 @@ static bool number(Lowering *l, Known *w, Term *e, PpnOperand *out, unsigned *pa
     }
     return false;
 }
-static void arithmetic(Lowering *l, Known *w, Term *t, Label *no) {
+/* The same source comparison guards entry before and after compilation.
+ * The caller supplies operand positions from the clause or its registers. */
+static bool comparison(Term *t, PpnGuard *guard) {
     static const struct {
         const char *name;
         PpnOp op;
-    } order[] = {{"<", PPN_LT}, {">", PPN_GT}, {"=<", PPN_LE}, {">=", PPN_GE}, {"=:=", PPN_EQ}};
+    } order[] = {{"<", PPN_LT}, {">", PPN_GT}, {"=<", PPN_LE}, {">=", PPN_GE},
+                 {"=:=", PPN_EQ}, {"=\\=", PPN_EQ}};
+    for (size_t i = 0; i < sizeof(order) / sizeof(*order); ++i)
+        if (has(t, order[i].name, 2)) {
+            guard->op = order[i].op;
+            guard->truth = !has(t, "=\\=", 2);
+            return true;
+        }
+    return false;
+}
+/* The clause has checked that a variable refers to an immutable input.
+ * This interpreter reads a full integer directly, with no tag conversion. */
+const PpnGuard *pl_compile_entry_guard(Arena *pool, Term *t) {
+    PpnGuard guard = {0};
+    if (!comparison(t, &guard))
+        return NULL;
+    PpnOperand *args[] = {&guard.a, &guard.b};
+    for (unsigned i = 0; i < 2; ++i) {
+        Term *a = raw_arg(t, i);
+        *args[i] = pl_tag(a) == INTEGER ? whole(pl_i64(a)) : in(pl_variable_id(a));
+    }
+    PpnGuard *result = pl_raw(pool, sizeof(*result));
+    *result = guard;
+    return result;
+}
+static void arithmetic(Lowering *l, Known *w, Term *t, Label *no) {
     unsigned parts = MOST_PARTS;
     PpnOperand a, b;
     if (has(t, "is", 2)) {
@@ -516,16 +539,13 @@ static void arithmetic(Lowering *l, Known *w, Term *t, Label *no) {
         decline(l);
         return;
     }
-    if (has(t, "=\\=", 2)) {
-        differ(l, PPN_EQ, a, b, no);
-        return;
-    }
-    for (size_t i = 0; i < sizeof(order) / sizeof(*order); ++i)
-        if (has(t, order[i].name, 2)) {
-            test(l, order[i].op, a, b, no);
-            return;
-        }
-    decline(l);
+    PpnGuard guard = {.a = a, .b = b};
+    if (!comparison(t, &guard))
+        decline(l);
+    else if (guard.truth)
+        test(l, guard.op, guard.a, guard.b, no);
+    else
+        differ(l, guard.op, guard.a, guard.b, no);
 }
 
 /* A test of what a term is, var/1, atom/1 and the like. */
@@ -565,7 +585,7 @@ static void type_test(Lowering *l, Known *w, const Code *code, Label *no) {
 /* A predicate whose calls depend on nothing but its clauses. Those of a dynamic one can
  * change, but not while a run goes on. */
 static bool fits(const Pred *pred) {
-    return pred->defined && !pred->enclosed && !pred->tabled &&
+    return pred->defined && !pred->enclosed && !pred->tabled && !pred->outputs &&
            !pred->wrapping && !pred->matches && !pred->meta_arguments && !(pred->marks & PL_DET) &&
            pred->arity <= PPN_MAX_ARITY && pred->all.count && pred->all.count <= MOST_CLAUSES;
 }
@@ -2185,10 +2205,13 @@ static int refused(Pred *pred) {
     pred->refusals += pred->refusals < LONGEST;
     return -1;
 }
-/* Does anybody see whether the calls that are made now leave alternatives? A cleanup
- * whose goal runs does, a check of determinism, and the prompt. But a scope that takes
- * only the first proof cuts them. */
-bool pl_alternatives_show(const Pl *p) {
+/* A continuation can ask deterministic/1, even through a variable
+ * goal in the same body. A collection, rejection or commit observes
+ * the answers alone. The cleanup and prompt have their own rules. */
+bool pl_alternatives_show(const Pl *p, const Goal *rest) {
+    if (pl_swi(p) && rest && rest->op != SAVE_SOLUTION && rest->op != COMMIT &&
+        rest->op != REJECT && rest->op != FAIL)
+        return true;
     const Goal *m = p->run.cleanup;
     while (m && m->op != SCOPE_FAIL && m->cleanup.returned)
         m = m->cleanup.outer;
@@ -2329,13 +2352,14 @@ static int class_answer(Pl *p, Pred *pred, const struct PlFunction *f, Atom *inp
 /* A finished call returns 1 for success or 0 for failure. PL_TRY_LAST
  * resumes at the entry's final clause. On -1 the search runs the
  * remaining self-call, or the original if nothing was built. */
-int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
+int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining, const Goal *rest) {
     uint32_t arity = pred->arity, results = 0, inputs = 0, outputs = 0;
     if (pred->pause) {
         --pred->pause;
         return -1;
     }
-    if (!fits(pred) || p->debug || p->run.counted || p->budget >= 0 || ppn_auto_mode() == PPN_AUTO_OFF)
+    if (!fits(pred) || p->debug || p->run.counted || p->run.lender ||
+        p->budget >= 0 || ppn_auto_mode() == PPN_AUTO_OFF)
         return refused(pred);
     Atom *given[PPN_MAX_ARITY], *open[PPN_MAX_ARITY];
     for (uint32_t i = 0; i < arity; ++i) {
@@ -2351,7 +2375,7 @@ int pl_run_function(Pl *p, Pred *pred, Atom *const *args, Atom ***remaining) {
         } else
             given[inputs++] = a;
     }
-    bool seen = pl_alternatives_show(p);
+    bool seen = pl_alternatives_show(p, rest);
     /* A delayed argument excludes this occurrence only. It says
      * nothing about the next call, which may have a closed input
      * again. No compiled work was attempted to charge against it. */

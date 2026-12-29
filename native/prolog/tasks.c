@@ -1,5 +1,12 @@
+#define _GNU_SOURCE
 #include "activation.h"
 #include "petta_runtime.h"
+#include <errno.h>
+#include <pthread.h>
+#ifdef __linux__
+#include <sched.h>
+#include <unistd.h>
+#endif
 
 /* SWI calls a retained query an engine. The handle owns a suspension of
  * the ordinary search and a single delivery slot. It does not own another
@@ -100,6 +107,148 @@ static bool is_thread(Pl *p, const PlCall *call) {
     Atom *id = pl_value(p, call->args[0]);
     return main_thread(id) || pl_thread(p, id, false);
 }
+
+static bool concurrency(Pl *p, const PlCall *call) {
+    int current = 0;
+#ifdef __linux__
+    current = pthread_getconcurrency();
+#endif
+    int64_t next;
+    if (!meet(p, call->args[0], pl_integer_atom(p, current)) ||
+        !pl_int_argument(p, call->args[1], &next))
+        return false;
+#ifdef __linux__
+    if (current != next) {
+        int error = pthread_setconcurrency((int)next);
+        if (error)
+            return pl_because(p, strerror(error));
+    }
+#endif
+    return true;
+}
+
+#ifdef __linux__
+/* An engine borrows its caller's processor set. A thread keeps its own
+ * across suspensions, even when two turns use the same OS worker. */
+typedef struct PlCpuThread {
+    PlTask task;
+    struct PlCpuThread *outer;
+    cpu_set_t allowed, outside;
+} CpuThread;
+
+size_t pl_task_size(bool thread) {
+    return thread ? sizeof(CpuThread) : sizeof(PlTask);
+}
+
+bool pl_enter_cpu(Pl *p, PlTask *task) {
+    CpuThread *t = (CpuThread *)task;
+    if (sched_getaffinity(0, sizeof(t->outside), &t->outside) ||
+        (!CPU_EQUAL(&t->outside, &t->allowed) &&
+         sched_setaffinity(0, sizeof(t->allowed), &t->allowed)))
+        return false;
+    t->outer = p->cpu_thread;
+    p->cpu_thread = t;
+    return true;
+}
+
+bool pl_leave_cpu(Pl *p) {
+    CpuThread *t = p->cpu_thread;
+    p->cpu_thread = t->outer;
+    t->outer = NULL;
+    const cpu_set_t *previous = p->cpu_thread ? &p->cpu_thread->allowed : &t->outside;
+    return CPU_EQUAL(previous, &t->allowed) || !sched_setaffinity(0, sizeof(*previous), previous);
+}
+
+static bool cpu_set(Pl *p, Atom *arg, cpu_set_t *set) {
+    CPU_ZERO(set);
+    PlListWalk walk = pl_walk_list(arg);
+    PlListPart part;
+    Atom *item;
+    long count = sysconf(_SC_NPROCESSORS_CONF);
+    while ((part = pl_next_item(p, &walk, &item)) == PL_ITEM) {
+        size_t cpu;
+        if (!pl_size_argument(p, item, &cpu))
+            return false;
+        if (cpu >= CPU_SETSIZE || (count > 0 && cpu >= (size_t)count))
+            return pl_atom_existence(p, "cpu", item);
+        CPU_SET(cpu, set);
+    }
+    if (part != PL_LIST_END)
+        return part == PL_LIST_OPEN ? pl_instantiation(p) : pl_atom_type(p, "list", walk.rest);
+    return walk.count || pl_atom_domain(p, "cpu_affinity", arg);
+}
+
+/* The kernel may further restrict a request to the CPUs available
+ * in this process. Validate a suspended thread's mask while the host
+ * lends us a turn, restoring its actual mask before any Prolog call. */
+static bool effective_set(Pl *p, cpu_set_t *set) {
+    cpu_set_t before;
+    if (sched_getaffinity(0, sizeof(before), &before))
+        return pl_because(p, strerror(errno));
+    if (CPU_EQUAL(&before, set))
+        return true;
+    if (sched_setaffinity(0, sizeof(*set), set))
+        return pl_because(p, strerror(errno));
+    int error = sched_getaffinity(0, sizeof(*set), set) ? errno : 0;
+    if (sched_setaffinity(0, sizeof(before), &before))
+        error = errno;
+    return !error || pl_because(p, strerror(error));
+}
+
+static bool affinity(Pl *p, const PlCall *call) {
+    Atom *id = pl_value(p, call->args[0]);
+    PlTask *task = main_thread(id) ? NULL : pl_thread(p, id, true);
+    if (p->error)
+        return false;
+    if (task && (!task->thread || task->status != PL_PENDING))
+        return pl_because(p, strerror(EPERM));
+    cpu_set_t old, next, *stored = NULL;
+    pid_t executor = 0;
+    if (task)
+        stored = &((CpuThread *)task)->allowed;
+    else {
+        /* During a nested turn the coordinator itself can be lending
+         * its CPU. A change to main takes effect on its return. */
+        executor = (pid_t)pl_coordinator_id(p);
+        if (p->cpu_thread && executor == pl_system_thread_id()) {
+            CpuThread *outer = p->cpu_thread;
+            while (outer->outer)
+                outer = outer->outer;
+            stored = &outer->outside;
+        }
+    }
+    if (stored)
+        old = *stored;
+    else if (sched_getaffinity(executor, sizeof(old), &old))
+        return pl_because(p, strerror(errno));
+    Atom *before = pl_value(p, call->args[1]);
+    PlListWalk list = pl_walk_list(before);
+    if (pl_list_end(p, &list) == PL_NO_LIST)
+        return pl_atom_type(p, "list", list.rest);
+    Atom *items[CPU_SETSIZE];
+    size_t n = 0;
+    for (unsigned i = 0; i < CPU_SETSIZE; ++i)
+        if (CPU_ISSET(i, &old))
+            items[n++] = pl_integer_atom(p, i);
+    if (!meet(p, before, pl_atom_list(p, items, n, NULL)) ||
+        !cpu_set(p, call->args[2], &next))
+        return false;
+    if (CPU_EQUAL(&old, &next))
+        return true;
+    if (stored && !effective_set(p, &next))
+        return false;
+    if ((!stored || (task && (CpuThread *)task == p->cpu_thread)) &&
+        sched_setaffinity(executor, sizeof(next), &next))
+        return pl_because(p, strerror(errno));
+    if (stored)
+        *stored = next;
+    return true;
+}
+#else
+size_t pl_task_size(bool thread) { (void)thread; return sizeof(PlTask); }
+bool pl_enter_cpu(Pl *p, PlTask *t) { (void)p; (void)t; return true; }
+bool pl_leave_cpu(Pl *p) { (void)p; return true; }
+#endif
 
 /* A spy point names the procedure, including future clauses. A restricted
  * point uses the lifetime of a task, independent of changes of alias. */
@@ -300,6 +449,14 @@ static bool set_thread(Pl *p, const PlCall *call) {
     return true;
 }
 
+static bool reset_debug(Pl *p, const PlCall *call) {
+    (void)call;
+    /* A class change resets the current debug mode. Debug eligibility
+     * is a distinct property of the thread and stays in force. */
+    pl_set_task_debug(p, p->run.self, false);
+    return true;
+}
+
 static bool statistics_of(Pl *p, const PlCall *call) {
     Atom *id = pl_value(p, call->args[0]);
     PlTask *t = main_thread(id) ? NULL : pl_thread(p, id, true);
@@ -395,7 +552,7 @@ void pl_destroy_task(Pl *p, PlTask *t) {
     *t->previous = t->next;
     if (t->next)
         t->next->previous = t->previous;
-    p->parked -= sizeof(*t);
+    p->parked -= pl_task_size(t->thread);
     free(t);
 }
 void pl_free_tasks(Pl *p) {
@@ -412,6 +569,11 @@ static bool create(Pl *p, const PlCall *call) {
     Name thread_class = "user";
     PlTask *from = p->run.self;
     bool detached = false, debug = true;
+#ifdef __linux__
+    cpu_set_t allowed;
+    if (thread && sched_getaffinity(0, sizeof(allowed), &allowed))
+        return pl_because(p, strerror(errno));
+#endif
     size_t limit = SIZE_MAX;
     if (thread && p->threading != PL_THREAD_ENABLED) {
         Atom *goal = pl_value(p, call->args[0]);
@@ -451,6 +613,11 @@ static bool create(Pl *p, const PlCall *call) {
             } else if (thread && !strcmp(key, "debug")) {
                 if (!pl_switch(p, x, &debug))
                     return false;
+#ifdef __linux__
+            } else if (thread && !strcmp(key, "affinity")) {
+                if (!cpu_set(p, x, &allowed) || !effective_set(p, &allowed))
+                    return false;
+#endif
             } else if (thread && !strcmp(key, "inherit_from")) {
                 from = main_thread(x) ? NULL : pl_thread(p, x, true);
                 if (p->error)
@@ -502,13 +669,17 @@ static bool create(Pl *p, const PlCall *call) {
             goal = pl_term(p, "$run_thread", body, at_exit);
     }
     PlMessage request = pl_message(p, pl_term(p, "-", goal, template));
-    PlTask *t = calloc(1, sizeof(*t));
+    PlTask *t = calloc(1, pl_task_size(thread));
     if (!t) {
         pl_release_message(&request);
         pl_exhausted();
     }
     t->request = request;
     t->thread = thread;
+#ifdef __linux__
+    if (thread)
+        ((CpuThread *)t)->allowed = allowed;
+#endif
     t->thread_class = thread_class;
     if (!cetta_wall_time(&t->started))
         t->started = p->statistics.started;
@@ -516,7 +687,8 @@ static bool create(Pl *p, const PlCall *call) {
     t->detached = detached;
     t->no_debug = !debug;
     t->options = thread ? pl_inherit_options(p, from) : pl_options(p, true);
-    p->parked += sizeof(*t);
+    t->options.trace.skip = PL_SKIP_NONE;
+    p->parked += pl_task_size(thread);
     t->id = id;
     if (limit != SIZE_MAX)
         t->options.requested_stack = limit;
@@ -540,47 +712,174 @@ static bool create(Pl *p, const PlCall *call) {
         pl_destroy_task(p, t);
         pl_exhausted();
     }
+    if (thread && (p->runtime_topics & PL_LOG_THREADS))
+        fprintf(p->err, "%% msg_thread: created thread %" PRIu64 "\n", (uint64_t)id);
     return true;
 }
 
 /* Posted goals belong to the receiving execution. Delivery opens a
  * fresh graph after any atomic callback returns. The oldest request
  * runs first and a failure of its goal does not fail the receiver. */
-static void discard_post(Pl *p, PlSignalQueue *q) {
-    PlPosted *post = q->first;
-    q->first = post->next;
-    if (!q->first)
-        q->last = NULL;
+static PlSignalQueue *own_signals(Pl *p) {
+    return p->run.self ? &p->run.self->signals : &p->main_signals;
+}
+
+static PlPosted *new_post(Pl *p, Atom *goal, bool interruptible) {
+    PlMessage message = pl_message(p, goal);
+    PlPosted *post = malloc(sizeof(*post));
+    if (!post) {
+        pl_release_message(&message);
+        pl_exhausted();
+    }
+    *post = (PlPosted){.message = message, .interruptible = interruptible};
+    return post;
+}
+
+static void drop_post(PlPosted *post) {
     pl_release_message(&post->message);
     free(post);
+}
+
+/* Retain the order of the remaining occurrences, including masked
+ * ones before the message being delivered. */
+static void discard_post(Pl *p, PlSignalQueue *q, PlPosted *before, PlPosted *post) {
+    if (before)
+        before->next = post->next;
+    else
+        q->first = post->next;
+    if (q->last == post)
+        q->last = before;
+    drop_post(post);
     --p->posted;
 }
 
 void pl_drop_posted(Pl *p, PlSignalQueue *q) {
     while (q->first)
-        discard_post(p, q);
+        discard_post(p, q, NULL, q->first);
+    while (q->blocked) {
+        PlPosted *old = q->blocked;
+        q->blocked = old->next;
+        drop_post(old);
+    }
 }
 
 bool pl_pending_post(const Pl *p) {
     const PlTask *t = p->run.self;
     /* A thread enters the extent of its exit hooks before accepting
      * an interrupt. A nested producer has its own continuation. */
-    return t ? t->signals.first && (!t->thread || p->run.cleanup)
-             : !p->caller && p->main_signals.first;
+    if (t ? t->thread && !p->run.cleanup : p->caller != NULL)
+        return false;
+    for (PlPosted *post = t ? t->signals.first : p->main_signals.first; post; post = post->next)
+        if (!post->masked)
+            return true;
+    return false;
+}
+
+/* Qualifiers are part of the address. Matching a message may bind
+ * neither the sender's variables nor those of the inspecting goal. */
+static Atom *signal_goal(Pl *p, Name module, Atom *term) {
+    Atom *plain = pl_unqualified(p, term, "atom", &module);
+    return plain ? pl_term(p, ":", pl_module_atom(p, module), plain) : NULL;
+}
+
+static bool signal_matches(Pl *p, Atom *pattern, Atom *goal) {
+    PlEquation *eqs;
+    size_t n;
+    bool matched = pl_unifier(p, pattern, goal, CETTA_CYCLE_CLOSE, &eqs, &n);
+    pl_drop(eqs);
+    return matched;
+}
+
+static bool signal_list(Pl *p, const PlCall *call) {
+    PlSignalQueue *q = own_signals(p);
+    bool remove = call->signature->arity == 2;
+    Atom *pattern = remove ? signal_goal(p, call->module, call->args[0]) : NULL;
+    if (remove && !pattern)
+        return false;
+    Atom *tail = call->args[remove];
+    PlMade made = {0};
+    PlPosted *before = NULL;
+    for (PlPosted *post = q->first, *next; post; post = next) {
+        next = post->next;
+        Atom *goal = pl_restore_term(p, &post->message.value);
+        if (remove && !signal_matches(p, pattern, goal)) {
+            if (p->error)
+                return false;
+            before = post;
+            continue;
+        }
+        Atom *shown = pl_has(pl_part(p, goal, 0), call->module ? call->module : "user", 0)
+                          ? pl_part(p, goal, 1) : goal;
+        Atom *rest = pl_new_variable(p, &p->run.scan->terms, &made);
+        if (!meet(p, tail, pl_atom_list(p, &shown, 1, rest)))
+            return false;
+        /* Acceptance of this element precedes removal. A later
+         * mismatching element stays queued along with its suffix. */
+        if (remove)
+            discard_post(p, q, before, post);
+        else
+            before = post;
+        tail = rest;
+    }
+    return meet(p, tail, pl_atom_list(p, NULL, 0, NULL));
+}
+
+static bool signal_mask(Pl *p, const PlCall *call) {
+    PlSignalQueue *q = own_signals(p);
+    Atom *pattern = signal_goal(p, call->module, call->args[0]);
+    if (!pattern)
+        return false;
+    if (!call->signature->variant) {
+        PlPosted *block = new_post(p, pattern, false);
+        block->next = q->blocked;
+        q->blocked = block;
+        return true;
+    }
+    PlPosted **at = &q->blocked;
+    while (*at) {
+        PlPosted *block = *at;
+        Atom *stored = pl_restore_term(p, &block->message.value);
+        if (pl_subsumes(p, pattern, stored)) {
+            *at = block->next;
+            drop_post(block);
+            for (PlPosted *post = q->first; post; post = post->next)
+                post->masked = false;
+        } else
+            at = &block->next;
+    }
+    return true;
 }
 
 Goal *pl_deliver_post(Pl *p, Goal *g) {
-    PlSignalQueue *q = p->run.self ? &p->run.self->signals : &p->main_signals;
+    PlSignalQueue *q = own_signals(p);
     p->run.step_handler = g->handler;
-    Atom *goal = pl_restore_term(p, &q->first->message.value);
-    Atom *once = pl_term(p, "ignore", goal);
-    /* A signal runs with delivery masked. A synchronous request can
-     * call back into the sender and can itself be interrupted. */
-    if (!q->first->interruptible)
-        once = pl_term(p, "sig_atomic", once);
-    Goal *first = pl_syntax_goal(p, once, g, p->run.depth);
-    discard_post(p, q);
-    return p->run.todo = first;
+    PlPosted *before = NULL;
+    for (PlPosted *post = q->first; post; before = post, post = post->next) {
+        if (post->masked)
+            continue;
+        Atom *goal = pl_restore_term(p, &post->message.value);
+        for (PlPosted *block = q->blocked; block; block = block->next) {
+            Atom *pattern = pl_restore_term(p, &block->message.value);
+            if (signal_matches(p, pattern, goal)) {
+                post->masked = true;
+                break;
+            }
+        }
+        if (post->masked)
+            continue;
+        Atom *once = pl_term(p, "ignore", goal);
+        /* A signal runs with delivery masked. A synchronous request can
+         * call back into the sender and can itself be interrupted. */
+        Goal *resume = g;
+        if (!post->interruptible) {
+            once = pl_term(p, "sig_atomic", once);
+            resume = pl_goal(p, LEAVE_POST, g, g->handler, g->cut);
+        }
+        Goal *first = pl_syntax_goal(p, once, resume, p->run.depth);
+        discard_post(p, q, before, post);
+        return p->run.todo = first;
+    }
+    return g;
 }
 
 static bool signal_thread(Pl *p, const PlCall *call) {
@@ -599,13 +898,10 @@ static bool signal_thread(Pl *p, const PlCall *call) {
     if (call->signature->variant && !pl_expect_reply(p, t, call->args[2]))
         return false;
     PlSignalQueue *q = t ? &t->signals : &p->main_signals;
-    PlMessage message = pl_message(p, pl_term(p, ":", pl_module_atom(p, call->module), goal));
-    PlPosted *post = malloc(sizeof(*post));
-    if (!post) {
-        pl_release_message(&message);
-        pl_exhausted();
-    }
-    *post = (PlPosted){.message = message, .interruptible = call->signature->variant};
+    Atom *qualified = signal_goal(p, call->module, goal);
+    if (!qualified)
+        return false;
+    PlPosted *post = new_post(p, qualified, call->signature->variant);
     if (q->last)
         q->last->next = post;
     else
@@ -732,12 +1028,21 @@ const PlSignature pl_task_operations[] = {
     {"thread_join", 1, PL_PAUSES, .holds = join_worker},
     {"thread_join", 2, PL_PAUSES, .holds = join_worker},
     {"thread_signal", 2, PL_COMMAND, .holds = signal_thread, .caller = true, .named = 2},
+    {"sig_pending", 1, PL_COMMAND, .holds = signal_list, .caller = true},
+    {"sig_remove", 2, PL_COMMAND, .holds = signal_list, .caller = true},
+    {"sig_block", 1, PL_COMMAND, .holds = signal_mask, .named = 1},
+    {"sig_unblock", 1, PL_COMMAND, .holds = signal_mask, .named = 1, .variant = 1},
     {"$thread_interrupt", 3, PL_COMMAND, .holds = signal_thread, .caller = true, .named = 2, .variant = 1},
     {"thread_detach", 1, PL_COMMAND, .holds = detach_worker},
     {"thread_self", 1, PL_COMMAND, .holds = self, .variant = 1},
+    {"thread_setconcurrency", 2, PL_COMMAND, .holds = concurrency},
+#ifdef __linux__
+    {"thread_affinity", 3, PL_COMMAND, .holds = affinity},
+#endif
     {"is_thread", 1, PL_COMMAND, .holds = is_thread},
     {"thread_property", 2, PL_ANSWERS, .holds = current},
     {"set_thread", 2, PL_COMMAND, .holds = set_thread},
+    {"debug_reset_from_class", 0, PL_COMMAND, .holds = reset_debug},
     {"$spy_point", 2, PL_COMMAND, .holds = spy_point},
     {"$clear_spies", 0, PL_COMMAND, .holds = spy_point},
     {"thread_statistics", 3, PL_COMMAND, .holds = statistics_of},

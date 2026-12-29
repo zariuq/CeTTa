@@ -27,6 +27,78 @@ arc(c,d).
 path(S,T,[S,T]) :- arc(S,T).
 path(S,T,[S|Xs]) :- arc(S,M), path(M,T,Xs).
 
+% A successful test in the first clause still has the second clause
+% to try. The recursion also needs a return to the depth observer
+% between a computed result and the arithmetic that uses it.
+up(N,V) :- N =< 0, V = N.
+up(N,V) :- N > 0, M is N-1, up(M,X), V is 1+X.
+down(N,V) :- N > 0, M is N-1, down(M,X), V is 1+X.
+down(N,V) :- N =< 0, V = N.
+offset(N,R) :- A is N+2147483647, R=A.
+larger(N,R) :- A is N+2147483648, R=A.
+outward(N,R) :- R is N+1.
+new_local(N,R) :- integer(N), A is 1+N, B is A-1, R=B.
+existing(N,R) :- A is N+1, A is N+1, R=A.
+composed(N,R) :- N > 1, N < 5, R is N+1.
+copy_arg(N,R) :- copy_term(N,R).
+differ(N) :- N \= 5.
+with_check(N,R) :- unify_with_occurs_check(N,R).
+local_var(X) :- var(X).
+called_var(X) :- call(var(X)).
+text_arg(X) :- string(X).
+fraction(X) :- rational(X).
+failed_guard(N) :- N > 0.
+failed_guard(_).
+failed_arm(N) :- (N > 0 ; true).
+failed_inline(N) :- (N = 3 ; true).
+failed_after(N) :- (N =:= 0, fail ; true).
+failed_subcall(N) :- (no_proof(N) ; true).
+no_proof(_) :- fail.
+tried_again(N) :- N = 0.
+tried_again(N) :- N =:= 0.
+two_guards(N) :- (N < 0 ; N > 0 ; true).
+indirect_check(N) :- (call(N = 3) ; true).
+retry_after_copy(N) :- (garbage_collect, N < 0 ; true).
+after_cut(N) :- (N =:= 0 -> ! ; false).
+
+law(call_with_depth_limit(up(1,V),30,D), V-D, [1-3]).
+law(call_with_depth_limit(up(2,V),3,D), V-D, [_-depth_limit_exceeded]).
+law(call_with_depth_limit(up(300,V),400,D), V-D, [300-302]).
+law(call_with_depth_limit(down(1,V),30,D), V-D, [1-3]).
+law(call_with_inference_limit(up(0,V),100,R), V-R, [0-true]).
+law(call_with_inference_limit(down(0,V),100,R), V-R, [0-!]).
+law(call_with_inference_limit(up(1,V),100,R), V-R, [1-true]).
+law(call_with_depth_limit(offset(4,X),1,D), X-D, [2147483651-1]).
+law(call_with_depth_limit(larger(4,X),1,D), X-D, [_-depth_limit_exceeded]).
+law(call_with_depth_limit(outward(4,X),1,D), X-D, [_-depth_limit_exceeded]).
+law(call_with_depth_limit(new_local(4,X),1,D), X-D, [4-1]).
+law(call_with_depth_limit(existing(4,X),1,D), X-D, [_-depth_limit_exceeded]).
+law(call_with_inference_limit(composed(4,X),3,D), X-D, [_-inference_limit_exceeded]).
+law(call_with_inference_limit(composed(4,X),4,D), X-D, [5-!]).
+law(call_with_depth_limit(copy_arg(4,X),1,D), X-D, [_-depth_limit_exceeded]).
+law(call_with_depth_limit(with_check(4,X),1,D), X-D, [_-depth_limit_exceeded]).
+law(call_with_depth_limit(differ(4),1,D), D, [depth_limit_exceeded]).
+law(call_with_depth_limit(local_var(_),1,D), D, [1]).
+law(call_with_depth_limit(called_var(_),1,D), D, [depth_limit_exceeded]).
+law(call_with_depth_limit(text_arg("x"),1,D), D, [1]).
+law(call_with_depth_limit(fraction(1r3),1,D), D, [1]).
+
+% Returning from a failed subcall to another arm resumes a predicate.
+% Local failure in the same arm and trying its next clause are internal.
+law(call_with_inference_limit(failed_guard(0),2,D),D,[!]).
+law(call_with_inference_limit(failed_arm(0),2,D),D,[inference_limit_exceeded]).
+law(call_with_inference_limit(failed_arm(0),3,D),D,[!]).
+law(call_with_inference_limit(failed_inline(0),1,D),D,[!]).
+law(call_with_inference_limit(failed_after(0),2,D),D,[!]).
+law(call_with_inference_limit(failed_subcall(0),2,D),D,[inference_limit_exceeded]).
+law(call_with_inference_limit(failed_subcall(0),3,D),D,[!]).
+law(call_with_inference_limit(tried_again(0),1,D),D,[true,!]).
+law(call_with_inference_limit(two_guards(0),4,D),D,[inference_limit_exceeded]).
+law(call_with_inference_limit(two_guards(0),5,D),D,[!]).
+law(call_with_inference_limit(indirect_check(0),2,D),D,[inference_limit_exceeded]).
+law(call_with_inference_limit(after_cut(0),2,D),D,[!]).
+law(call_with_inference_limit(retry_after_copy(0),50,D),D,[!]).
+
 law(call_with_inference_limit(true, 1, R), R, [!]).
 law(call_with_inference_limit(fail, 1, R), R, []).
 law(call_with_inference_limit(true, 0, R), R, [inference_limit_exceeded]).

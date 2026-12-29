@@ -77,6 +77,27 @@ bool pl_count_argument(Pl *p, Atom *x, size_t *n) {
            pl_unrepresentable(p, "size_t", x);
 }
 
+/* A host setting must retain the exact size. A list bound may use
+ * the same sentinel for every count too large to reach. */
+bool pl_size_argument(Pl *p, Atom *x, size_t *n) {
+    Atom *v = pl_value(p, x);
+    if (v->kind == ATOM_VAR)
+        return pl_instantiation(p);
+    if (!pl_count_argument(p, v, n))
+        return false;
+    if (pl_is_bigint(v))
+        *n = strtoull(pl_exact_text(p, v, &p->scratch), NULL, 10);
+    return true;
+}
+
+Atom *pl_size_atom(Pl *p, size_t n) {
+    if (n <= INT64_MAX)
+        return pl_integer_atom(p, (int64_t)n);
+    char digits[3 * sizeof(size_t) + 1];
+    snprintf(digits, sizeof(digits), "%zu", n);
+    return pl_require_atom(atom_bigint(&p->run.scan->terms, digits));
+}
+
 /* How a number is written. */
 static bool number_text(Pl *p, Atom *v, Text *out) {
     if (v->kind != ATOM_GROUNDED)
@@ -178,6 +199,23 @@ bool pl_argument_text(Pl *p, Atom *x, unsigned allow, Name type, Text *out) {
         return list_text(p, x, allow, type, out);
     return (allow & PL_TEXT_NUMBER && number_text(p, v, out)) || (type && pl_atom_type(p, type, x));
 }
+/* One byte per character. The trailing zero is outside the returned
+ * span. A client of a C string API must also reject interior zeroes. */
+bool pl_text_octets(Pl *p, CettaText text, const uint8_t **bytes, size_t *len) {
+    uint8_t *out = pl_raw(&p->scratch, text.len + 1);
+    size_t n = 0;
+    uint32_t c, width;
+    for (size_t at = 0; at < text.len; at += width) {
+        if (!cetta_utf8_decode_one((const uint8_t *)text.bytes, text.len, at, &c, &width) ||
+            c > UINT8_MAX)
+            return pl_error(p, "representation_error", "encoding", NULL);
+        out[n++] = (uint8_t)c;
+    }
+    out[n] = 0;
+    *bytes = out;
+    *len = n;
+    return true;
+}
 Name pl_system_text(Pl *p, Atom *x, unsigned allow, Name type) {
     Text t;
     if (!pl_argument_text(p, x, allow, type, &t))
@@ -211,7 +249,16 @@ Atom *pl_text_atom(Pl *p, bool string, const char *bytes, size_t n) {
                       ? &p->characters[(unsigned char)*bytes] : NULL;
     if (kept && *kept)
         return *kept;
+    /* A program can manufacture names without keeping their text.
+     * Repeated reads and symbols from other clients do not contribute
+     * to this session's collection request. */
+    bool count = !string && !kept && p->agc_margin && p->owns_domain && !p->names.swept;
+    SymbolId before = count ? atomic_load_explicit(&p->symbols->entry_len, memory_order_acquire) : 0;
     SymbolId id = string ? 0 : symbol_try_intern_bytes(p->symbols, (const uint8_t *)bytes, n);
+    if (count && id >= before && ++p->names.candidates >= p->agc_margin) {
+        p->names.swept = atomic_load_explicit(&p->symbols->entry_len, memory_order_acquire);
+        pl_ask_collection(p);
+    }
     Atom *a = string ? atom_string_n(pool, bytes, n)
               : !id  ? NULL
               : kept ? (*kept = atom_symbol_canonical(id))
@@ -523,7 +570,7 @@ bool pl_text_case(Pl *p, const PlCall *call) {
 bool pl_text_concat(Pl *p, const PlCall *call) {
     Atom *const *args = call->args;
     bool string = call->signature->variant & PL_STRINGS, known[3];
-    Text part[3];
+    Text part[3] = {0};
     for (unsigned i = 0; i < 3; ++i) {
         known[i] = !pl_is_open(p, args[i]);
         if (known[i] && !atomic_text(p, args[i], pl_swi(p) ? "string" : "atom", &part[i]))
@@ -549,6 +596,13 @@ bool pl_text_concat(Pl *p, const PlCall *call) {
     if (known[1])
         return right.len <= all.len && !memcmp(all.bytes + at, right.bytes, right.len) &&
                gives_text(p, args[0], string, span(all.bytes, at));
+    /* A shared variable permits only the midpoint. Equal byte halves
+     * of valid text necessarily meet at a character boundary. */
+    if (pl_identical(p, args[0], args[1])) {
+        size_t half = all.len / 2;
+        return !(all.len & 1) && !memcmp(all.bytes, all.bytes + half, half) &&
+               gives_text(p, args[0], string, span(all.bytes, half));
+    }
     if (at < all.len)
         pl_further(p, call, following(all, at));
     return gives_text(p, args[0], string, span(all.bytes, at)) &&

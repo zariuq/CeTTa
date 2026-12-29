@@ -517,21 +517,24 @@ static bool query(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet 
         }
         if (state == PL_PENDING)
             continue;
-        /* A delay-aware caller can carry variable restrictions. It
-         * cannot turn an unsettled table premise into a certain proof,
-         * even when the requested projection is already ground. */
-        if (p->run.conditioned || (!r->delay && p->run.delays.service)) {
-            PlAnswerParts parts;
-            PlProjectionStatus status = cetta_prolog_answer_parts(p, a, &parts);
-            if (status == PL_PROJECTION_FAILED) {
+        /* Transfer connected restrictions. A private wait has no
+         * wakeup in the caller, so return it as data along with any
+         * unsettled table premise, even for a ground projection. */
+        Atom *residual = NULL, *delayed = NULL;
+        bool detached = false;
+        Atom **images = r->delay && !p->run.conditioned
+            ? pl_petta_images(p, a, &args, &residual, &detached) : NULL;
+        if (p->run.conditioned || detached || (!r->delay && p->run.delays.service)) {
+            Atom *goals, *condition;
+            if (!pl_petta_conditions(p, a, &args, &goals, &condition)) {
                 ok = false;
                 break;
             }
-            if (status == PL_PROJECTION_OPEN) {
+            if (condition || goals) {
                 Atom *label = atom_symbol(a, "undecided");
-                Atom *why = !label ? NULL : parts.condition && parts.goals
-                    ? atom_expr3(a, label, parts.condition, parts.goals)
-                    : atom_expr2(a, label, parts.condition ? parts.condition : parts.goals);
+                Atom *why = !label ? NULL : condition && goals
+                    ? atom_expr3(a, label, condition, goals)
+                    : atom_expr2(a, label, condition ? condition : goals);
                 Atom *error = why ? atom_error(a, body, why) : NULL;
                 if (end && error)
                     *end = cetta_call_raised(error);
@@ -540,8 +543,8 @@ static bool query(Provider *r, Arena *a, Atom *body, PeTTaForm form, OutcomeSet 
                 break;
             }
         }
-        Atom *residual = NULL, *delayed = NULL;
-        Atom **images = pl_petta_images(p, a, &args, r->delay ? &residual : NULL);
+        if (!r->delay)
+            images = pl_petta_images(p, a, &args, NULL, NULL);
         if (!images || (r->delay && !petta_libpl_delay_packet(r->delay, a, residual, &delayed))) {
             ok = false;
             break;

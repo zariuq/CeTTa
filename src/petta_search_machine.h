@@ -1072,8 +1072,8 @@ bool petta_machine_last_answer_raised(const PettaMachine *machine);
  * a copy of them, as a child machine does. */
 bool petta_machine_inherit_delayed_goals(PettaMachine *machine,
                                          const CettaDelayService *service);
-/* The goals the machine delays on an answer's variables (those of the
- * answer, of the values its environment gives, and the visible variables it
+/* Local obligations and goals on an answer's variables (those of the
+ * answer, the values its environment gives, and the visible variables it
  * leaves unbound), as a conditional answer's payload (carried components):
  * the caller withdraws what it delays on those variables and suspends these
  * in their place.  NULL when there is none. */

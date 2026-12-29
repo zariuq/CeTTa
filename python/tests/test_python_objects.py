@@ -240,6 +240,35 @@ class PythonObjectsTests(unittest.TestCase):
                         e.pyobject(contextlib.nullcontext()), e.symbol('metta-failure')))
                     self.assertEqual(str(e.eval(source).one().children[1]), str(original))
 
+    def test_context_retains_each_answers_obligations(self):
+        events = []
+
+        class Limit:
+            def __enter__(self):
+                events.append("enter")
+                return 3
+
+            def __exit__(self, kind, error, trace):
+                events.append(kind)
+
+        with Engine(language="petta") as e:
+            py = e.library("py")
+            e.run("(= (limited $n) (let $_ (#< $x $n) (row $x $x)))")
+            manager, body = e.pyobject(Limit()), e.symbol("limited")
+            complete = py["with"](manager, body).one()
+            self.assertEqual(events, ["enter", None])
+            with py["with"].query(manager, body) as query:
+                first = next(query)
+                self.assertEqual(events, ["enter", None, "enter"])
+            self.assertEqual(events, ["enter", None, "enter", GeneratorExit])
+        for answer in (complete, first):
+            self.assertTrue(answer.conditional)
+            row = answer.to_python()
+            self.assertEqual(row.value[1], row.value[2])
+            self.assertEqual(row.value[1], row.delayed.children[0].children[0])
+            with self.assertRaises(TypeError):
+                bool(row)
+
     def test_protocols_bindings_and_effects(self):
         for language in ('petta', 'he'):
             with self.subTest(language=language), Engine(language=language) as e:

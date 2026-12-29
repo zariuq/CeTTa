@@ -365,10 +365,55 @@ void pl_wake(Pl *p) {
         pl_free_delays(p);
 }
 
+typedef struct {
+    Pl *p;
+    CettaVarMap *seen;
+} WaitScope;
+
+/* A fresh atom witnesses any finite family of exclusions X \= ground
+ * on a private variable. Only omit it as an extra root. If X occurs
+ * in a projection, premise or other restriction the closure still
+ * carries all its exclusions. Do not apply this to an inherited or
+ * stored restriction, or assume anything about arbitrary attributes. */
+static bool private_exclusions(Pl *p, const CettaDelayGoal *item) {
+    if (item->var_len != 1 || !named(held(p, item), "dif", 2))
+        return false;
+    Attributes on;
+    attributes(p, item->vars[0], &on);
+    for (uint32_t i = 0; i < on.count; ++i) {
+        const CettaDelayGoal *other = on.items[i];
+        Atom *goal = held(p, other);
+        size_t slot = other->goal->ground.ival;
+        if (other->var_len != 1 || slot < p->run.scan->start.wake.count ||
+            p->run.delays.waits[slot].vars || !named(goal, "dif", 2))
+            return false;
+        Atom *v = pl_scan_resolve(p, field(goal, 0));
+        if (v->kind != ATOM_VAR || !var_id_eq(v->var_id, item->vars[0]) ||
+            atom_has_vars(pl_scan_resolve(p, field(goal, 1))))
+            return false;
+    }
+    return on.count != 0;
+}
+
+/* A delay-aware caller can resume a component only through a variable
+ * connected to its arguments or result. Older unrelated globals and
+ * the markers of call_residue_vars/2 are outside this proof. */
+static bool carried_wait(void *context, const CettaDelayGoal *item) {
+    WaitScope *scope = context;
+    Pl *p = scope->p;
+    if (item->goal->ground.ival < p->run.scan->start.wake.count ||
+        named(held(p, item), "$residue", 1))
+        return true;
+    for (uint32_t i = 0; i < item->var_len; ++i)
+        if (cetta_var_map_lookup(scope->seen, item->vars[i]))
+            return true;
+    return private_exclusions(p, item);
+}
+
 /* The variables of TERM that something waits for, left to right and depth
  * first, each followed by those of what waits for it. SEEN are left out, and
  * so is the part KNOWN. */
-static Atom **waiting(Pl *p, Atom *term, Atom *known, size_t *count) {
+static Atom **waiting(Pl *p, Atom *term, Atom *known, size_t *count, bool *detached) {
     Scan *s = p->run.scan;
     CettaVarMap seen = {0};
     PlVarScope scope;
@@ -405,6 +450,9 @@ static Atom **waiting(Pl *p, Atom *term, Atom *known, size_t *count) {
         }
     }
     pl_drop(todo);
+    if (detached)
+        *detached = !cetta_delay_visit_live(p->run.delays.service, carried_wait,
+                                           &(WaitScope){p, &seen});
     pl_close_vars(&scope);
     *count = used;
     return vars;
@@ -561,7 +609,7 @@ static Atom *waiting_for(Pl *p, Atom *term, Atom *known, Atom *rest) {
     Scan *s = p->run.scan;
     ArenaMark before = arena_mark(&p->scratch);
     size_t n, count = 0;
-    Atom **vars = waiting(p, term, known, &n);
+    Atom **vars = waiting(p, term, known, &n, NULL);
     const CettaDelayGoal **items = suspensions(p, vars, n, &count);
     Atom **values = pl_raw(&p->scratch, count * sizeof(*values));
     for (size_t i = 0; i < count; ++i)
@@ -803,7 +851,7 @@ void pl_keep_waiting(Pl *p, Atom *term) {
     ArenaMark before = arena_mark(&p->scratch);
     size_t n, found = 0, room = 0;
     Lasting *all = NULL;
-    Atom **vars = waiting(p, term, NULL, &n);
+    Atom **vars = waiting(p, term, NULL, &n, NULL);
     for (size_t i = 0; i < n; ++i) {
         Attributes on;
         attributes(p, vars[i]->var_id, &on);
@@ -955,7 +1003,7 @@ static size_t differences(Pl *p, Atom *const *vars, size_t n, const CettaDelayGo
  * or their conjunction in standard order. DESCRIBED tells that a module has
  * its own description of an attribute, in which case it is a list. */
 static Atom *residual_goals(Pl *p, Atom *term, bool conjunction, bool *described,
-                             Name attach) {
+                             Name attach, bool *detached) {
     Scan *s = p->run.scan;
     Atom *none = conjunction ? make(p, "true", NULL, NULL, NULL)
                              : pl_require_atom(cetta_term_nil(&s->terms, s->constructors));
@@ -963,7 +1011,12 @@ static Atom *residual_goals(Pl *p, Atom *term, bool conjunction, bool *described
         return none;
     ArenaMark before = arena_mark(&p->scratch);
     size_t n, count, used = 0, room = 0;
-    Atom **vars = waiting(p, term, NULL, &n), **goals = NULL;
+    Atom **vars = waiting(p, term, NULL, &n, detached), **goals = NULL;
+    if (detached && *detached) {
+        pl_drop(vars);
+        arena_reset(&p->scratch, before);
+        return NULL;
+    }
     pl_sort_active(p, vars, n, sizeof(*vars), false, false);
     const CettaDelayGoal **items = suspensions(p, vars, n, &count);
     Difference *left = pl_raw(&p->scratch, count * sizeof(*left));
@@ -1025,16 +1078,16 @@ static Atom *residual_goals(Pl *p, Atom *term, bool conjunction, bool *described
     arena_reset(&p->scratch, before);
     return out;
 }
-Atom *pl_residual_goals(Pl *p, Atom *term) {
+Atom *pl_residual_goals(Pl *p, Atom *term, bool *detached) {
     /* The receiver can bind the argument before requesting replay.
      * Its provider must then wake the attribute on that binding. */
-    return residual_goals(p, term, false, NULL, "$restore_attribute");
+    return residual_goals(p, term, false, NULL, "$restore_attribute", detached);
 }
 
 /* Describe the reachable restrictions as data. Observing an answer
  * cannot run user attribute hooks. */
 Atom *pl_answer_goals(Pl *p, Atom *term) {
-    return residual_goals(p, term, false, NULL, "put_attr");
+    return residual_goals(p, term, false, NULL, "put_attr", NULL);
 }
 
 /* Two terms stay undecided until a variable is bound that a unification of
@@ -1254,6 +1307,7 @@ static bool observes_change(void *context, const CettaDelayGoal *item) {
 typedef struct {
     Pl *p;
     int64_t since;
+    bool projecting;
     Atom **vars;
     size_t count, room;
 } Residue;
@@ -1261,7 +1315,8 @@ static bool note_residue(void *context, const CettaDelayGoal *item) {
     Residue *r = context;
     Pl *p = r->p;
     Atom *t = held(p, item);
-    if (item->goal->ground.ival < r->since || named(t, "$residue", 1))
+    if (item->goal->ground.ival < r->since || named(t, "$residue", 1) ||
+        (r->projecting && private_exclusions(p, item)))
         return true;
     if (attribution(t)) {
         PUSH_TEMP(r->vars, r->count, r->room, pl_scan_resolve(p, field(t, 0)));
@@ -1275,6 +1330,29 @@ static bool note_residue(void *context, const CettaDelayGoal *item) {
     }
     return true;
 }
+static Atom *residue_variables(Pl *p, int64_t since, bool projecting) {
+    Residue r = {.p = p, .since = since, .projecting = projecting};
+    if (!cetta_delay_visit_live(p->run.delays.service, note_residue, &r))
+        pl_exhausted();
+    r.count = pl_sort_active(p, r.vars, r.count, sizeof(*r.vars), false, true);
+    Atom *list = pl_atom_list(p, r.vars, r.count, NULL);
+    pl_drop(r.vars);
+    return list;
+}
+
+/* Restrict the added roots to this query. An earlier global may have
+ * its own attributes. They matter only if the answer reaches them.
+ * The ordinary closure walk visits each actual suspension just once. */
+Atom *pl_proof_root(Pl *p, Atom *visible) {
+    Scan *s = p->run.scan;
+    uint32_t first = s->start.wake.count;
+    if (!s->observe_residue || first >= p->run.delays.mark.count ||
+        !cetta_delay_watching(p->run.delays.service))
+        return visible;
+    Atom *vars = residue_variables(p, first, true);
+    return cetta_term_is_nil(vars, s->constructors) ? visible : pl_term(p, "-", visible, vars);
+}
+
 static bool attribute_operation(Pl *p, Name name, Atom *const *args) {
     Scan *s = p->run.scan;
     Atom *v = (Atom *)pl_scan_resolve(p, args[0]);
@@ -1288,7 +1366,7 @@ static bool attribute_operation(Pl *p, Name name, Atom *const *args) {
     }
     if (!strcmp(name, "term_attvars")) {
         size_t n;
-        Atom **vars = waiting(p, args[0], NULL, &n);
+        Atom **vars = waiting(p, args[0], NULL, &n, NULL);
         Atom *list = pl_atom_list(p, vars, n, NULL);
         pl_drop(vars);
         return meet(p, args[1], list);
@@ -1309,14 +1387,10 @@ static bool attribute_operation(Pl *p, Name name, Atom *const *args) {
         if (v->kind != ATOM_VAR || cetta_delay_goals_on(d->service, v->var_id, &mark, 1) != 1)
             return false;
         /* If the goal has another answer, the mark comes back. */
-        Residue r = {.p = p, .since = mark->goal->ground.ival};
-        if (!cetta_delay_revise(d->service, event(d), v->var_id, mark, NULL) ||
-            !cetta_delay_visit_live(d->service, note_residue, &r))
+        int64_t since = mark->goal->ground.ival;
+        if (!cetta_delay_revise(d->service, event(d), v->var_id, mark, NULL))
             pl_exhausted();
-        r.count = pl_sort_active(p, r.vars, r.count, sizeof(*r.vars), false, true);
-        Atom *list = pl_atom_list(p, r.vars, r.count, NULL);
-        pl_drop(r.vars);
-        return meet(p, args[1], list);
+        return meet(p, args[1], residue_variables(p, since, false));
     }
     if (!strcmp(name, "$suspend")) {
         PlFrame *vars = pl_variable_frame(s, pl_ordered_image(p, args[1]));
@@ -1420,7 +1494,7 @@ Goal *pl_suspension_goal(Pl *p, Goal *g, Atom *call) {
         Scan *s = p->run.scan;
         bool described = false, copied = *name == 'c';
         Atom *const *args = call->expr.elems + 1;
-        Atom *goals = residual_goals(p, args[0], !copied, &described, "put_attr");
+        Atom *goals = residual_goals(p, args[0], !copied, &described, "put_attr", NULL);
         if (copied)
             goals = make(p, "-", args[0], goals, NULL);
         if (described)

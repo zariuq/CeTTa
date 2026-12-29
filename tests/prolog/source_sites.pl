@@ -19,6 +19,15 @@ pattern(X), X=foo(N), atom(N) => consume(N).
 matching(X) => X=a-b, consume(X).
 ok(_).
 final(_).
+:- style_check(-no_effect).
+folded :- ok(a), _ = hello, ok(b).
+reflexive :- ok(a), X = X.
+branch :- ok(a), (_ = hello ; ok(b)).
+retained(X) :- ok(a), X = hello, ok(b).
+data :- ok(a), consume(_ = hello).
+:- style_check(+no_effect).
+
+info(H,B,P) :- clause(H,_,R),clause_info(R,_,P,_,[body(B)]).
 
 locations(H, Parts) :-
     clause(H,_,Ref), clause_info(Ref,File,Layout,_),
@@ -37,6 +46,13 @@ called(i_callm(_,PI), PI).
 called(i_departm(_,PI), PI).
 
 law(locations(leaf(_),L), L, [[]]).
+law((info(folded,(ok(a), true, ok(b)),P),
+     P=term_position(_,_,_,_,[_,term_position(_,_,_,_,[_,term_position(_,_,_,_,[I-J,_])])]),
+     N is J-I),N,[9]).
+law(info(reflexive,B,_),B,[(ok(a),true)]).
+law(info(branch,B,_),B,[(ok(a),(true;ok(b)))]).
+law(info(retained(_),B,_),B,[(ok(a),_=hello,ok(b))]).
+law(info(data,B,_),B,[(ok(a),consume(_=hello))]).
 law(locations(report(_),L), L, [["report(X)","integer(X)","!","consume(X)","."]]).
 law(locations(whole(_),L), L, [["whole(X)","writeln(X)","."]]).
 law(locations(nested(_),L), L, [["nested(bar(X))","X = foo(_)","writeln(X)","."]]).

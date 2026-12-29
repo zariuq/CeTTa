@@ -6807,28 +6807,29 @@ static Atom *petta_machine_delay_component(Arena *arena,
     return ok ? atom_expr(arena, elems, count) : NULL;
 }
 
-/* The goals delayed in `machine` on the variables of `answer`, directly or
- * through one another (cetta_delay_reach), as (component...) in `arena`:
- * what a copy of the answer takes along.  NULL when there is none. */
-static bool petta_machine_delay_reached(PettaMachineImpl *machine,
-                                        Atom *answer, Arena *arena,
-                                        Atom **reached) {
+/* A term copy takes the restrictions of its variables. Returning a
+ * proof also carries the local obligations hidden by its projection. */
+static bool petta_machine_delay_components(PettaMachineImpl *machine,
+                                           Atom *answer, Arena *arena, bool proof,
+                                           Atom **reached) {
     *reached = NULL;
     if (!petta_machine_delay_holds(machine) || !answer ||
-        !atom_has_vars(answer))
+        (!proof && !atom_has_vars(answer)))
         return true;
     VarId *ids = NULL;
     uint32_t len = 0u, cap = 0u;
     const CettaDelayGoal **goals = NULL;
     uint32_t count = 0u;
     bool ok = petta_machine_var_ids(answer, &ids, &len, &cap) &&
-              cetta_delay_reach(machine->delay, ids, len, &goals, &count);
+              (proof ? cetta_delay_answer_goals(machine->delay, ids, len, &goals, &count)
+                     : cetta_delay_reach(machine->delay, ids, len, &goals, &count));
     free(ids);
     if (!ok || count == 0u) {
         free(goals);
         return ok;
     }
     Atom **components = arena_alloc(arena, sizeof(*components) * count);
+    ok = components != NULL;
     for (uint32_t index = 0u; ok && index < count; index++) {
         components[index] = petta_machine_delay_component(arena, goals[index]);
         ok = components[index] != NULL;
@@ -6837,6 +6838,11 @@ static bool petta_machine_delay_reached(PettaMachineImpl *machine,
     if (ok)
         *reached = atom_expr(arena, components, count);
     return ok && *reached;
+}
+
+static bool petta_machine_delay_reached(PettaMachineImpl *machine, Atom *answer,
+                                        Arena *arena, Atom **reached) {
+    return petta_machine_delay_components(machine, answer, arena, false, reached);
 }
 
 /*
@@ -50100,7 +50106,7 @@ bool petta_machine_answer_delayed(PettaMachine *machine, Atom *answer,
         ? atom_expr(arena, roots, (CettaExprLen)root_len) : NULL;
     free(roots);
     Atom *components = NULL;
-    if (!all || !petta_machine_delay_reached(impl, all, arena, &components))
+    if (!all || !petta_machine_delay_components(impl, all, arena, true, &components))
         return false;
     if (!components)
         return true;

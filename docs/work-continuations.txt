@@ -50,6 +50,15 @@ releases both sides. A lost authority can yield (failed WorkInvalidated).
 A pending constraint that cannot cross this interface is reported as
 WorkPendingObligations. A producer without a retained driver is refused.
 
+For example, in PeTTa, taking three answers of
+(superpose (safe (#< $x 3) last)) returns
+(taken (safe) (failed WorkPendingObligations)). A count over the same
+source reports one known occurrence and the failure. An existence
+check that reaches an open proof first reports unknown and the failure.
+These observers stop at the same occurrence even when the producer
+has already evaluated the whole source. A query that needs the
+restrictions can use the typed answer interface in python_embedding.txt.
+
 Observations and scheduling
 ---------------------------
 

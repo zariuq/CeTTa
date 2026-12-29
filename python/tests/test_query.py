@@ -10,6 +10,35 @@ from cetta import CettaError, ConditionalAnswer, Engine, EvaluationError, Symbol
 
 
 class QueryTests(unittest.TestCase):
+    def test_private_conditions_are_scoped_to_their_occurrence(self):
+        import contextlib
+        with Engine() as engine:
+            py = engine.library("py")
+            manager = engine.pyobject(contextlib.nullcontext(3))
+            engine.run("""
+                (= (guarded $n) (let* (($_ (#< $x $n)) ($_ (#> $x 5))) ok))
+                (= (settled $n) (let* (($_ (#< $x $n)) ($x 2)) ok))
+                (= (mixed $n) (superpose ((guarded $n) (settled $n) (guarded $n))))
+            """)
+            name = engine.symbol("mixed")
+            direct = engine.eval("(mixed 3)")
+            with engine.query("(mixed 3)") as stream:
+                streamed = list(stream)
+            wrapped = py["with"](manager, name)
+            with py["with"].query(manager, name) as stream:
+                nested = list(stream)
+        for rows in (direct, streamed, wrapped, nested):
+            self.assertEqual([row.conditional for row in rows], [True, False, True])
+            self.assertEqual(rows[1].to_python(), Symbol("ok"))
+            for answer in (rows[0], rows[2]):
+                row = answer.to_python()
+                self.assertEqual(row.value, Symbol("ok"))
+                variables, checks = row.delayed.children
+                self.assertEqual(len(variables.children), 1)
+                self.assertEqual(len(checks.children), 2)
+                for check in checks.children:
+                    self.assertEqual(check.children[1], variables.children[0])
+
     def test_open_answer_keeps_the_caller_across_every_readout(self):
         with Engine() as engine:
             x = engine.variable("x")

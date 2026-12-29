@@ -2,6 +2,7 @@
 #define CETTA_EVAL_QUERY_H
 #include "eval.h"
 #include "call_outcome.h"
+#include "owned_execution.h"
 
 typedef struct CettaEvalQuery CettaEvalQuery;
 typedef struct {
@@ -11,6 +12,32 @@ typedef struct {
     Atom *delayed;
     CettaCallOutcomeKind kind;
 } CettaEvalQueryAnswer;
+
+/* Pass one query answer to another execution. The caller owns an
+ * empty environment, released before reusing the answer's arena.
+ * The value, bindings and delayed work belong to the same return. */
+static inline bool eval_query_lend_answer(const CettaEvalQueryAnswer *packet,
+        const EvalOutcome *outcome, Bindings *environment, CettaOwnedReturn *returned) {
+    if (outcome->results.len != 1u || !outcome->results.items[0])
+        return false;
+    Atom *value = outcome->results.items[0];
+    if (outcome->petta_raised_error || packet->kind == CETTA_CALL_RAISED) {
+        *returned = (CettaOwnedReturn){.outcome = cetta_call_raised(value)};
+        return true;
+    }
+    if ((packet->kind != CETTA_CALL_VALUE && packet->kind != CETTA_CALL_SUSPENDED) ||
+        (packet->kind == CETTA_CALL_SUSPENDED && !packet->delayed) ||
+        !packet->bindings || !bindings_restore_captured_value(packet->bindings, environment))
+        return false;
+    *returned = (CettaOwnedReturn){
+        .environment = bindings_logically_empty(environment) && !bindings_prime_present(environment)
+            ? NULL : environment,
+        .outcome = packet->delayed ? cetta_call_suspended(value, packet->delayed)
+                                   : cetta_call_completed_value(value),
+    };
+    return true;
+}
+
 typedef enum {
     CETTA_QUERY_ANSWER,
     CETTA_QUERY_PAUSED,

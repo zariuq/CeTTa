@@ -2,6 +2,8 @@
 % operations that wait while one comes.
 :- use_module(laws).
 :- use_module(library(process)).
+:- use_module(library(unix), [kill/2]).
+:- discontiguous law/3.
 
 send(Signal) :- current_prolog_flag(pid, Me), process_kill(Me, Signal).
 note(X) :- nb_getval(notes, L), append(L, [X], More), nb_setval(notes, More).
@@ -22,6 +24,28 @@ noted(Handler, Goal, Notes) :-
     nb_setval(notes, []),
     all(Handler, ( catch(Goal, Ball, note(Ball)) -> true ; note(failed) )),
     nb_getval(notes, Notes).
+
+% An interrupt addressed to this execution obeys the current reaction.
+% A protected sequence retains its delivery until its last operation.
+interrupts(Handler,Goal,L) :-
+    nb_setval(notes,[]), with(int,Handler,Goal), nb_getval(notes,L).
+law(interrupts(note,(prolog_interrupt,note(next)),L),L,[[int,next]]).
+law(interrupts(note,(sig_atomic((prolog_interrupt,note(inside))),note(outside)),L),
+    L,[[inside,int,outside]]).
+law(interrupts(ignore,(prolog_interrupt,note(next)),L),L,[[next]]).
+law(interrupts(throw,catch((prolog_interrupt,note(late)),error(E,_),note(E)),L),
+    L,[[signal(int,2)]]).
+% A normal call in a worker targets that worker. The end of its
+% protected region precedes delivery. The parent never gets the signal.
+received(S) :- thread_self(Me), thread_send_message(main, received(Me,S)).
+worker_interrupt :-
+    sig_atomic((prolog_interrupt, thread_send_message(main, protected))),
+    thread_send_message(main, resumed).
+law(with(int, received,
+        ( thread_create(worker_interrupt,T,[]), thread_join(T,true),
+          thread_get_message(main,A,[timeout(3)]), thread_get_message(main,B,[timeout(3)]),
+          thread_get_message(main,C,[timeout(3)]), B == received(T,int) )),
+    A-C,[protected-resumed]).
 
 % A signal that comes while the goal waits.
 meanwhile(Goal) :-
@@ -109,5 +133,11 @@ law(current_signal(nosuch, _, _), x, []).
 law(( with(usr2, note, current_signal(usr2, _, X)) ), X, [note]).
 law(( prolog_alert_signal(Old, hup), prolog_alert_signal(X, Old) ), X, [hup]).
 law(prolog_alert_signal(_, foo), x, raises(domain_error(signal, foo))).
+law(kill(_,0), x, raises(instantiation_error)).
+law(kill(bad,0), x, raises(type_error(pid,bad))).
+law((current_prolog_flag(pid,P),kill(P,_)), x, raises(instantiation_error)).
+law((current_prolog_flag(pid,P),kill(P,0)), x, raises(domain_error(signal,0))).
+law((current_prolog_flag(pid,P),kill(P,unknown_signal)), x,
+    raises(domain_error(signal,unknown_signal))).
 
 :- initialization(( check_laws(signals), halt ), main).

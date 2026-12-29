@@ -19,6 +19,10 @@ law((with([a-1], T), trie_delete(T, a, 2)), x, []).
 law((with([a-1], T), trie_lookup(T, b, _)), x, []).
 law((trie_new(T), trie_insert(T, a), trie_gen(T, K)), K, [a]).
 law((trie_new(T), trie_insert(T, a), \+ trie_insert(T, a)), x, [x]).
+law((trie_new(T), put_attr(X,k,t), trie_insert(T,f(X)), trie_destroy(T)), x, [x]).
+law((trie_new(T), freeze(X,true), trie_insert(T,f(X),v),
+     \+ trie_lookup(T,f(_),_), once(trie_gen(T,f(Y),v)), frozen(Y,G),
+     G == freeze(Y,user:true), X \== Y, trie_destroy(T)), x, [x]).
 
 % A key counts up to its variables, and its variables are new in every answer.
 law((with([f(X, _, X)-1], T), trie_lookup(T, f(_, _, _), _)), x, []).

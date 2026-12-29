@@ -38,3 +38,11 @@
     (quote (, (prolog:compound (member $s (true undefined true)))
               (prolog:compound (call $s))))
     (quote ok))
+; The payload does not contain the variable on which the proof waits.
+!(prolog:query (quote (put_attr $x sample chosen)) (quote ok))
+!(prolog:query (quote (, (prolog:compound (put_attr $x sample chosen))
+                          (prolog:compound (call undefined)))) (quote ok))
+!(prolog:query (quote (, (prolog:compound (put_attr $x sample chosen))
+                          (prolog:compound (del_attrs $x)))) (quote ok))
+!(prolog:query (quote (findall ok (prolog:compound (put_attr $x sample chosen)) $out))
+               (quote $out))

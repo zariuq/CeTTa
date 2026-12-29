@@ -14,6 +14,7 @@ import argparse
 import fcntl
 import os
 import pty
+import re
 import select
 import struct
 import sys
@@ -32,6 +33,37 @@ class AfterResize(str):
         line = super().__new__(cls, text)
         line.size = rows, columns
         return line
+
+
+# A terminal type is chosen for the child process only. Neither a real
+# terminal nor a termcap call in the parent supplies the expected bytes.
+CAPABILITIES = {
+    "terminal numbers and flags": (
+        "xterm", "tty_get_capability(co,number,C),tty_get_capability(li,number,L),"
+        "tty_get_capability(am,bool,A),writeln([C,L,A])", ["[80,24,on]\n"]),
+    "terminal cursor": (
+        "xterm", "tty_get_capability(cm,string,CM),atom(CM),tty_goto(3,4),tty_put(ab,1)",
+        ["\x1b[5;4Hab"]),
+    "terminal padding": (
+        "xterm", "with_output_to(string(S),(tty_put('a$<0>b',1),tty_put([99],1))),"
+        "S==\"\",write(done)", ["abcdone"]),
+    "terminal absent capability": (
+        "dumb", r"\+ tty_get_capability(cm,string,_),"
+        "catch(tty_goto(1,1),error(existence_error(terminal_capability,cm),_),write(no_cursor))",
+        ["no_cursor"]),
+    "terminal absent description": (
+        "absent-terminal-test", "catch(tty_get_capability(co,number,_),"
+        "error(existence_error(terminal,'absent-terminal-test'),_),write(absent))", ["absent"]),
+    "terminal absent environment": (
+        None, "catch(tty_get_capability(co,number,_),error(existence_error(environment,'TERM'),_),"
+        "write(missing))", ["missing"]),
+    "terminal type errors": (
+        "xterm", "catch(tty_get_capability(co,bad,_),error(domain_error(termcap_type,bad),_),write(a)),"
+        "catch(tty_goto(a,1),error(type_error(integer,a),_),write(b)),"
+        "catch(tty_put(x,_),error(instantiation_error,_),write(c)),"
+        "catch(tty_put([0,97],1),error(representation_error(nul_terminated_string([0,97])),_),write(d)),"
+        "catch(tty_put([382],1),error(representation_error(encoding),_),write(e))", ["abcde"]),
+}
 
 
 # name: (goal, what is shown and typed in turn)
@@ -253,6 +285,36 @@ SESSIONS = {
 }
 
 
+TRACE = "assertz((q(X):-p(X))),assertz(p(a)),trace,q(a),notrace,nodebug"
+TRACES = {
+    "skip a call": (TRACE, [
+        "   Call: (1) q(a) ? ", Key("s"), "skip\n   Exit: (1) q(a) ? ", Key("l"), "leap\n"]),
+    "finish the parent": (TRACE, [
+        "   Call: (1) q(a) ? ", Key("c"), "creep\n   Call: (2) p(a) ? ", Key("u"),
+        "up\n   Exit: (1) q(a) ? ", Key("l"), "leap\n"]),
+    "retry the current frame": (TRACE, [
+        "   Call: (1) q(a) ? ", Key("s"), "skip\n   Exit: (1) q(a) ? ", Key("r"),
+        "retry\nretry q/1 at level 1\n   Call: (1) q(a) ? ", Key("n"), "no debug\n"]),
+    "ignore the call": (TRACE, [
+        "   Call: (1) q(a) ? ", Key("i"), "ignore\n   Exit: (1) q(a) ? ", Key("l"), "leap\n"]),
+    "trace without stopping": ("leash(-all)," + TRACE, [
+        "   Call: (1) q(a)\n   Call: (2) p(a)\n   Exit: (2) p(a)\n   Exit: (1) q(a)\n"]),
+    "show only calls": ("visible(-exit),leash(-all)," + TRACE, [
+        "   Call: (1) q(a)\n   Call: (2) p(a)\n"]),
+}
+
+
+def relative_levels(text):
+    """Keep every level difference inside the traced program. The
+    driver that called q/1 can have a different number of frames."""
+    first = re.match(r"   Call: \(([0-9]+)\)", text)
+    if not first:
+        return text
+    offset = int(first[1]) - 1
+    return re.sub(r"(?<=: \()[0-9]+(?=\))|(?<=at level )[0-9]+",
+                  lambda m: str(int(m[0]) - offset), text)
+
+
 def shown(steps):
     """All that the terminal shows if every step goes well."""
     return "".join("" if isinstance(step, Key) else step for step in steps)
@@ -263,13 +325,18 @@ def echoes(terminal):
     return bool(termios.tcgetattr(terminal)[3] & termios.ECHO)
 
 
-def run(command, steps, limit=20):
+def run(command, steps, limit=20, *, trace=False, term="dumb"):
     """What command shows at a new terminal, and its exit status."""
     pid, terminal = pty.fork()
     if pid == 0:
         # A query may read its dimensions before the parent runs again.
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-        os.environ["TERM"] = "dumb"
+        if term is None:
+            os.environ.pop("TERM", None)
+        else:
+            os.environ["TERM"] = term
+        os.environ.pop("COLUMNS", None)
+        os.environ.pop("LINES", None)
         os.execvp(command[0], command)
     output, want, end = "", "", time.monotonic() + limit
 
@@ -288,7 +355,7 @@ def run(command, steps, limit=20):
     for number, step in enumerate(steps):
         if number % 2 == 0:
             want += step
-            while going and len(output) < len(want):
+            while going and len(relative_levels(output) if trace else output) < len(want):
                 going = more()
         elif going:
             if isinstance(step, AfterResize):
@@ -306,7 +373,7 @@ def run(command, steps, limit=20):
         os.kill(pid, 9)
     _, status = os.waitpid(pid, 0)
     os.close(terminal)
-    return output, os.waitstatus_to_exitcode(status)
+    return (relative_levels(output) if trace else output), os.waitstatus_to_exitcode(status)
 
 
 def main():
@@ -318,10 +385,14 @@ def main():
     swi = [args.swipl, "-q"]
     ours = [args.cetta, "--lang", "prolog", "--profile", "swi"]
     wrong = count = 0
-    for name, case in [*GOALS.items(), *SESSIONS.items()]:
+    for name, case in [*GOALS.items(), *SESSIONS.items(), *TRACES.items(), *CAPABILITIES.items()]:
         if args.name and name not in args.name:
             continue
         count += 1
+        term = "dumb"
+        if name in CAPABILITIES:
+            term, *parts = case
+            case = tuple(parts)
         if isinstance(case, tuple):
             goal, steps = case
             command = [*swi, "-g", f"({goal}), halt", "-t", "halt(7)"] if args.swipl else \
@@ -329,7 +400,7 @@ def main():
         else:
             steps = case
             command = [*swi, "-Dreadline=false"] if args.swipl else [*ours, "--repl"]
-        output, status = run(command, steps)
+        output, status = run(command, steps, trace=name in TRACES, term=term)
         if (output, status) != (shown(steps), 0):
             wrong += 1
             print(f"FAIL: {name}: expected {shown(steps)!r}, got {output!r}, exit {status}")

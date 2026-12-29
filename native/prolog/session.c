@@ -42,6 +42,8 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     p->domain = domain;
     p->symbols = cetta_term_domain_symbols(domain);
     p->last_task = 1; /* the main thread */
+    /* call, exit, fail, redo, cut_call and exception */
+    p->trace.visible = p->trace.leash = 1 | 2 | 4 | 8 | 64 | 256;
     p->clauses = malloc(sizeof(*p->clauses));
     if (!p->clauses) {
         cetta_term_domain_release(p->domain);
@@ -108,6 +110,7 @@ Pl *cetta_prolog_new_in_domain(CettaTermDomain *domain, FILE *in, FILE *out, FIL
     cetta_wall_time(&p->statistics.started);
     p->autoloads = PL_DECLARED_FILES | PL_USER_LIBRARIES | PL_LIBRARIES;
     p->style = 22;
+    p->agc_margin = pl_swi(p) ? 10000 : 0;
     p->prompt = profile == CETTA_PROFILE_PROLOG_SWI ? intern(p, "|: ") : NULL;
     pl_operators(p);
     if (!pl_space_new(p))
@@ -133,6 +136,8 @@ void pl_free_execution(Pl *p) {
     free(p->journal.items);
     p->journal = (PlJournal){0};
     pl_unlock_all(p);
+    pl_leave_tables(p);
+    pl_finish_views(p, 0, false);
     pl_release_local_rows(p);
     pl_drop_flags(&p->local_flags);
     pl_free_delays(p);
@@ -147,7 +152,6 @@ void pl_free_execution(Pl *p) {
     free(p->run.trail);
     free(p->run.conditions);
     pl_free_collections(p);
-    pl_tables_free(p);
     pl_close_scan(p);
     pl_free_index(p);
     arena_free(p->saved);
@@ -164,6 +168,7 @@ void cetta_prolog_free(Pl *p) {
     }
     pl_drop_spies(p, NULL, 0);
     pl_free_execution(p);
+    pl_sweep_views(p, true);
     pl_workers_free(p);
     pl_free_mailboxes(p);
     pl_free_mutexes(p);
@@ -241,6 +246,8 @@ void cetta_prolog_close(Pl *p) {
     arena_reset(p->heap, (ArenaMark){0});
     arena_reset(&p->scratch, pl_scratch_floor(p));
     p->borrowed_epoch = 0;
+    if (p->views)
+        pl_sweep_views(p, false);
     pl_release_older(p, 0);
     if (pl_reclaim_due(p)) {
         PlGuard guard;
@@ -284,11 +291,14 @@ void pl_diagnostic(Pl *p, Input *in) {
     fputc('\n', p->err);
 }
 /* An error of a text that is being loaded. */
-static void report(Pl *p, Input *at) {
+static void report_diagnostic(Pl *p, Input *at) {
     pl_diagnostic(p, at);
     p->error = NULL;
-    p->load_status = 2;
     p->statistics.errors++;
+}
+static void report(Pl *p, Input *at) {
+    report_diagnostic(p, at);
+    p->load_status = 2;
 }
 static bool display_answer(Pl *p) {
     PlGuard guard;
@@ -416,7 +426,7 @@ static const struct Declaration {
                     {"volatile", 0, PL_VOLATILE},
                     {"noprofile", 0, PL_NOPROFILE},
                     {"det", 0, PL_DET},
-                                    {"module_transparent", 0, PL_TRANSPARENT},
+                    {"module_transparent", 0, PL_TRANSPARENT},
                     {"$hide", 0, PL_HIDDEN},
                     {"$clausable", CLAUSABLE, 0},
                     {"$notransact", 0, PL_NOT_UNDONE}};
@@ -452,21 +462,21 @@ PlDeclared *pl_declared(Pl *p, Atom *x, Name module) {
 /* Opens comma terms and lists until the first of OPEN is neither. In
  * SWI-Prolog a list is a comma term that can end in []. False at the end, and
  * with an error. */
-bool pl_next_declared(Pl *p, PlDeclared **open) {
+static bool next_declaration(Pl *p, PlDeclared **open, bool modes) {
     for (PlDeclared *d; (d = *open);) {
         d->part = pl_value(p, d->part);
         if (d->listed && !pl_swi(p) && !pl_has(d->part, "/", 2))
             return pl_atom_type(p, "predicate_indicator", d->part);
-        if (pl_swi(p) && !(d->part = pl_unqualified(p, d->part, "atom", &d->module)))
+        if (pl_swi(p) && !(d->part = pl_unqualified(p, d->part, modes ? "mode" : "atom", &d->module)))
             return false;
         Atom *x = d->part, *item;
-        if (pl_has(x, ",", 2) || (pl_swi(p) && pl_has(x, "[|]", 2))) {
+        if (pl_has(x, ",", 2) || (!modes && pl_swi(p) && pl_has(x, "[|]", 2))) {
             d->part = pl_part(p, x, 0);
             d->next = declared(p, pl_part(p, x, 1), d, false, d->next);
             continue;
         }
         if (pl_swi(p)) {
-            if (!cetta_term_is_nil(x, p->lists))
+            if (modes || !cetta_term_is_nil(x, p->lists))
                 return true;
             *open = d->next;
             continue;
@@ -486,8 +496,10 @@ bool pl_next_declared(Pl *p, PlDeclared **open) {
     }
     return false;
 }
-/* Of options that exclude each other the last one counts. An option with an argument has
- * no effect on the answers. */
+bool pl_next_declared(Pl *p, PlDeclared **open) {
+    return next_declaration(p, open, false);
+}
+/* Of options that exclude each other the last one counts. */
 static bool declared_option(Pl *p, PlDeclared *d, Atom *x, bool table) {
     enum { TABLES = 1, OTHERS = 2, BOTH_KINDS = 3 };
     static const struct {
@@ -522,11 +534,24 @@ static bool declared_option(Pl *p, PlDeclared *d, Atom *x, bool table) {
             d->also |= 1u << (declares_predicates(p, others[i].stands_for) - declarations);
             return true;
         }
-    if (pl_has(x, table ? "subgoal_abstract" : "abstract", 1)) {
+    if (table && (pl_has(x, "subgoal_abstract", 1) || pl_has(x, "answer_abstract", 1) ||
+                  pl_has(x, "max_answers", 1))) {
         Atom *n = pl_part(p, x, 0);
-        if (!(pl_is_int64(n) && n->ground.ival >= 0) && !(table && pl_has(n, "false", 0)))
+        bool disabled = pl_has(n, "false", 0);
+        if (n->kind == ATOM_VAR)
+            return pl_instantiation(p);
+        if (!disabled && !(pl_is_int64(n) && n->ground.ival >= 0))
             return pl_atom_domain(p, "nonneg_or_false", n);
-        d->kept |= table ? 0 : PL_ABSTRACT;
+        uint64_t *field = pl_has(x, "subgoal_abstract", 1) ? &d->limits.subgoal
+                          : pl_has(x, "answer_abstract", 1) ? &d->limits.answer : &d->limits.count;
+        *field = disabled ? 0 : (uint64_t)n->ground.ival + 1;
+        return true;
+    }
+    if (!table && pl_has(x, "abstract", 1)) {
+        Atom *n = pl_part(p, x, 0);
+        if (!(pl_is_int64(n) && n->ground.ival >= 0))
+            return pl_atom_domain(p, "nonneg_or_false", n);
+        d->kept |= PL_ABSTRACT;
         return true;
     }
     return pl_atom_domain(p, table ? "table_option" : "predicate_option", x);
@@ -545,6 +570,29 @@ bool pl_declared_options(Pl *p, PlDeclared *d, bool table) {
     }
     return true;
 }
+/* Keep the author of each declaration. A fresh reading can drop
+ * one file's contributions even when the clause bodies are unchanged.
+ * A declaration made by a query has no file. Dynamic storage and
+ * thread ownership survive a reload until the predicate is abolished. */
+typedef struct PlDefinitionNote {
+    struct PlDefinitionNote *next;
+    Name file, uses, modes;
+    uint64_t use_order, mode_order;
+    uint32_t outputs;
+    unsigned char marks;
+    bool discontiguous, clausable;
+} DefinitionNote;
+
+static DefinitionNote *note_for(Pl *p, Pred *pred) {
+    for (DefinitionNote *d = pred->declarations; d; d = d->next)
+        if (d->file == p->source_origin)
+            return d;
+    DefinitionNote *d = pl_alloc(&p->db, sizeof(*d));
+    d->file = p->source_origin;
+    d->next = pred->declarations;
+    return pred->declarations = d;
+}
+
 /* U is NULL for a goal that runs while no text is loaded. */
 static bool declare_predicate(Pl *p, Unit *u, const PlDeclared *open, const Declaration *what) {
     unsigned kind = what->kind;
@@ -557,13 +605,22 @@ static bool declare_predicate(Pl *p, Unit *u, const PlDeclared *open, const Decl
     if (p->protect_static_code && (kind == CLAUSABLE || kind == DYNAMIC) &&
         pred->defined && !pred->dynamic && pred->all.first)
         return pl_atom_permission(p, "modify", "static_procedure", x);
-    if (kind == CLAUSABLE)
+    if (kind == CLAUSABLE) {
+        note_for(p, pred)->clausable = true;
         return pred->clausable = true;
+    }
     if ((what->marks & PL_THREAD_LOCAL) && !(pred->marks & PL_THREAD_LOCAL)) {
+        /* An existing definition has a public storage class even
+         * before the next edition has read its first clause. */
+        for (const Link *l = p->reload ? pred->all.first : NULL; l; l = l->next)
+            if (pl_committed(l->clause))
+                return pl_permission(p, "modify", "static_procedure", pl_owner_indicator(p, pred));
         Cursor cur = pl_open_rows(p, pred);
         if (pl_take(p, &cur))
-            return pl_atom_permission(p, "modify", "static_procedure", x);
+            return pl_permission(p, "modify", "static_procedure", pl_owner_indicator(p, pred));
     }
+    if (what->marks && !(what->marks & PL_THREAD_LOCAL))
+        note_for(p, pred)->marks |= what->marks;
     pred->marks |= what->marks;
     if (open->kept)
         pred->kept = (pred->kept & (open->kept & PL_UNFOLLOWED ? ~PL_CURRENT : ~PL_UNFOLLOWED)) | open->kept;
@@ -588,10 +645,15 @@ static bool declare_predicate(Pl *p, Unit *u, const PlDeclared *open, const Decl
         pl_dynamic(p, pred);
     }
     pl_enclose(pred);
-    if (pl_swi(p) && kind == MULTIFILE)
+    /* An empty declaration is observable too. A later text cannot
+     * supply a missing declaration for an earlier strict definition. */
+    if (kind == MULTIFILE && (!p->strict || !pred->sourced))
         pred->multifile = true;
-    if (kind == DISCONTIGUOUS)
+    if (kind == DISCONTIGUOUS) {
+        if (pl_swi(p))
+            note_for(p, pred)->discontiguous = true;
         pred->discontiguous = true;
+    }
     return true;
 }
 static bool declaration(Pl *p, Unit *u, Name module, Atom *x, const Declaration *what) {
@@ -642,7 +704,7 @@ static void replace_others(Pl *p, Unit *u, Pred *pred) {
         fprintf(p->err, "%s:", pred->module);
     fprintf(p->err, "%s/%u\n", pred->name, pred->arity);
 }
-static bool source_clause(Pl *p, Unit *u, Term *term) {
+static bool source_clause(Pl *p, Unit *u, Term *term, Term **warning) {
     bool grammar = pl_swi(p) && (has(term, "-->", 2) || has(term, "==>", 2));
     if (grammar && !(term = pl_expand_dcg(p, term)))
         return false;
@@ -659,6 +721,10 @@ static bool source_clause(Pl *p, Unit *u, Term *term) {
                                          last->arity == pl_arity(head) && last->module == module)) {
             Pred *pred = pl_pred_in(p, module, pl_name(head), pl_arity(head), true);
             if (!pred->protected) {
+                if (warning && last && (p->style & 4) && !pred->discontiguous &&
+                    (*local_flags(u, pred) & HAS_CLAUSES))
+                    *warning = binary(p, "discontiguous", pl_owner_indicator(p, pred),
+                                     pl_owner_indicator(p, last));
                 u->previous = pred;
                 replace_others(p, u, pred);
                 pred->nonterminal |= grammar;
@@ -730,6 +796,8 @@ static int source_goal(Pl *p, Term *goal, bool query) {
 static void note_uses(Pred *pred, Name uses) {
     pred->uses = uses;
     pred->meta_arguments = 0;
+    if (!uses)
+        return;
     for (unsigned i = 0; i < pred->arity && i < 64; ++i)
         if (strchr("0123456789:^/", uses[i]))
             pred->meta_arguments |= UINT64_C(1) << i;
@@ -757,7 +825,10 @@ static bool declare_uses(Pl *p, Name module, Atom *d) {
     Pred *pred = pl_pred_in(p, module, name, arity, true);
     if ((pred->imported || pred->promised) && !(pred = pl_definition(p, module, name, arity)))
         return false;
-    note_uses(pred, intern(p, uses));
+    DefinitionNote *note = note_for(p, pred);
+    note->uses = intern(p, uses);
+    note->use_order = ++p->serial;
+    note_uses(pred, note->uses);
     return true;
 }
 static bool meta_declaration(Pl *p, Name module, Atom *x) {
@@ -828,7 +899,16 @@ bool pl_import_predicate(Pl *p, Name into, Name module, Pred *pred, Name name, b
 static void import_exported(Pl *p, Name into, Name module, Pred *pred, Name name, bool selected,
                             bool again, Input *at) {
     if (!pl_import_predicate(p, into, module, pred, name, selected)) {
-        report(p, at);
+        /* A weak import collision leaves the earlier definition in
+         * force. The standalone command reports the clash and runs
+         * the program with the rest of the exports. Keep any earlier
+         * load failure, and the embedding API's load status. */
+        if (!selected && p->exclusive_writer && pl_swi(p) && p->error &&
+            has(p->error, "error", 2) && has(arg(p->error, 0), "permission_error", 3) &&
+            has(arg(arg(p->error, 0), 0), "import_into", 1))
+            report_diagnostic(p, at);
+        else
+            report(p, at);
         return;
     }
     Pred *alias = again ? pl_pred_in(p, into, name, pred->arity, true) : NULL;
@@ -1181,7 +1261,7 @@ static void leave_text(Pl *p, Load *l) {
     if (!l->inside)
         return;
     l->inside = false;
-    pl_release_reload(p->reload);
+    pl_release_reload(p);
     p->reload = l->before.reload;
     p->source_directory = l->before.directory;
     p->source_origin = l->before.origin;
@@ -1347,6 +1427,7 @@ static const char places[] =
     "file_search_path(pack, D) :- '$search_path'(pack, D).\n"
     "prolog_file_type(pl, prolog).\n"
     "prolog_file_type(prolog, prolog).\n"
+    "prolog_file_type(qlf, prolog).\n"
     "prolog_file_type(pl, source).\n"
     "prolog_file_type(prolog, source).\n"
     "prolog_file_type(qlf, qlf).\n"
@@ -1361,6 +1442,14 @@ static const Clause *first_clause(const Pred *pred) {
 /* What the system asks a program is defined from the start, and every file can
  * add its clauses. */
 static void declare_hooks(Pl *p) {
+    pl_pred_in(p, p->system, intern(p, "$db_snapshot_goal"), 2, true)->marks |= PL_HIDDEN;
+    /* The debugger's virtual predicate is an initially empty dynamic
+     * procedure. An explicit call must not execute its argument. */
+    Pred *meta = pl_pred_in(p, p->system, intern(p, "<meta-call>"), 1, true);
+    pl_define(p, meta);
+    pl_dynamic(p, meta);
+    meta->system_definition = true;
+    meta->marks |= PL_HIDDEN;
     static const struct {
         Name name;
         unsigned arity;
@@ -1769,8 +1858,49 @@ static const Autoload *explicit_declaration(Pl *p, Name module, Name name, unsig
         a = a->next;
     return a;
 }
+static void forget_notes(Pl *p, Pred *pred, Name file) {
+    DefinitionNote *old = NULL, *meta = NULL, *mode = NULL;
+    unsigned marks = 0;
+    bool discontiguous = false, clausable = false;
+    for (DefinitionNote *d = pred->declarations; d; d = d->next) {
+        if (d->file == file) {
+            old = d;
+            continue;
+        }
+        marks |= d->marks;
+        discontiguous |= d->discontiguous;
+        clausable |= d->clausable;
+        if (d->uses && (!meta || d->use_order > meta->use_order))
+            meta = d;
+        if (d->modes && (!mode || d->mode_order > mode->mode_order))
+            mode = d;
+    }
+    if (!old)
+        return;
+    if (pred->marks & PL_THREAD_LOCAL)
+        marks |= PL_VOLATILE;
+    pred->marks &= ~(old->marks & ~marks);
+    if (old->discontiguous)
+        pred->discontiguous = discontiguous;
+    if (old->clausable)
+        pred->clausable = clausable;
+    if (old->uses)
+        note_uses(pred, meta ? meta->uses : NULL);
+    if (old->modes) {
+        pred->modes = mode ? mode->modes : NULL;
+        pred->outputs = mode ? mode->outputs : 0;
+        pred->columns_classified = false;
+    }
+    pl_enclose(pred);
+    pred->revision = ++p->generation;
+    *old = (DefinitionNote){.next = old->next, .file = file};
+}
+
 /* The text FILE is read again, or it is gone, and so is what it has declared. */
 void pl_forget_declared(Pl *p, Name file) {
+    for (Pred *pred = p->predicates.first; pred; pred = pred->later)
+        if (pred->declarations)
+            forget_notes(p, pred, file);
     for (Autoload **at = &p->autoload, *a; (a = *at);) {
         if (a->origin != file) {
             at = &a->next;
@@ -2240,9 +2370,14 @@ static Step statement(Pl *p, Load *l, Term *t, const Vars *vars) {
     }
     if (directs || query)
         return directive(p, l, arg(t, 0), query, vars);
-    if (!source_clause(p, u, t))
+    Term *warning = NULL;
+    if (!source_clause(p, u, t, p->library_root ? &warning : NULL))
         return pl_tag(t) == VARIABLE ? IN_TEXT : IN_SENTENCE;
     Term *notice = p->added && p->added->owner->watched ? pl_notice_of_addition(p) : NULL;
+    if (warning) {
+        Term *say = binary(p, "print_message", atom(p, "warning"), warning);
+        notice = notice ? binary(p, ",", say, notice) : say;
+    }
     if (notice)
         await(p, l, A_NOTICE, notice);
     return GOES_ON;
@@ -2446,6 +2581,19 @@ static Load *go_on(Pl *p, const Load *base) {
         ArenaMark scratch = arena_mark(&p->scratch), terms = arena_mark(&p->run.scan->terms);
         Input *at = l->reads ? l->in : asking_text(l->outer);
         Step step = l->reads ? read_text(p, l) : next_file(p, l);
+        /* A program can handle a declaration error while reading.
+         * Run its hooks on the same continuation as the directive. */
+        if (step == IN_SENTENCE && l->reads && pl_swi(p) && p->library_root &&
+            p->error && has(p->error, "error", 2) && p->error != p->memory_error) {
+            Pred *local = pl_pred(p, intern(p, "thread_message_hook"), 3, false);
+            Pred *user = pl_pred(p, intern(p, "message_hook"), 3, false);
+            if ((local && first_clause(local)) || (user && first_clause(user))) {
+                Term *message = p->error;
+                p->error = NULL;
+                await(p, l, A_NOTICE, binary(p, "print_message", atom(p, "error"), message));
+                return l;
+            }
+        }
         if (step != GOES_ON)
             fail_load(p, base, step, at);
         if (p->loading != base && p->loading->awaited)
@@ -2595,6 +2743,46 @@ bool pl_declare(Pl *p, const PlCall *call) {
 bool pl_declare_meta(Pl *p, const PlCall *call) {
     return meta_declaration(p, NULL, call->args[0]);
 }
+/* Validate one entire signature before replacing an earlier one.
+ * The declaration can precede the definition and confers no answers. */
+bool pl_declare_mode(Pl *p, const PlCall *call) {
+    PlDeclared *open = pl_declared(p, call->args[0], call->module);
+    for (; next_declaration(p, &open, true); open = open->next) {
+        Atom *head = open->part;
+        if (cetta_term_is_nil(head, p->lists))
+            return false;
+        unsigned arity = 0;
+        Name name = pl_called(p, head, &arity);
+        if (!name)
+            return pl_atom_type(p, "callable", head);
+        char *modes = pl_raw(&p->scratch, arity + 1);
+        uint32_t outputs = 0;
+        for (unsigned i = 0; i < arity; ++i) {
+            Atom *field = pl_value(p, pl_part(p, head, i));
+            if (pl_has(field, "+", 0))
+                modes[i] = '+';
+            else if (pl_has(field, "?", 0))
+                modes[i] = '?';
+            else if (pl_has(field, "-", 0)) {
+                modes[i] = '-';
+                outputs |= pl_column(i);
+            } else if (field->kind == ATOM_SYMBOL || cetta_term_is_nil(field, p->lists))
+                return pl_atom_domain(p, "mode", field);
+            else
+                return pl_atom_type(p, "mode", field);
+        }
+        modes[arity] = 0;
+        Pred *pred = pl_definition(p, open->module, name, arity);
+        if (!pred)
+            return false;
+        DefinitionNote *note = note_for(p, pred);
+        note->mode_order = ++p->serial;
+        pred->modes = note->modes = intern(p, modes);
+        pred->outputs = note->outputs = outputs;
+        pred->columns_classified = false;
+    }
+    return !p->error;
+}
 /* initialization/1, and '$initialization'/2 for any time but now. */
 bool pl_initialization(Pl *p, Goal *g, Term *t) {
     (void)g;
@@ -2631,7 +2819,7 @@ bool pl_load_clauses(Pl *p, Term *clauses) {
         return false;
     bool ok = true;
     for (size_t i = 0; ok && i < n; i++)
-        ok = source_clause(p, l->unit, items[i]);
+        ok = source_clause(p, l->unit, items[i], NULL);
     return ok;
 }
 /* '$load_defines'(+Module, +Name, +Arity): the text has clauses for it. */
@@ -3252,6 +3440,8 @@ int cetta_prolog_query(Pl *p, const char *text) {
     if (p->symbols != g_symbols && !cetta_term_domain_enter(p->domain, &scope))
         return 2;
     int status = read_query(p, &in, true);
+    if (!status && p->run.scan)
+        p->run.scan->observe_residue = true;
     cetta_term_domain_leave(&scope);
     return status;
 }
@@ -3392,8 +3582,10 @@ int cetta_prolog_cli(int argc, char *const *argv, int first, const char *file, c
     /* Nobody else reads the input of this process. */
     p->user[PL_USER_INPUT]->input.direct = true;
     p->exclusive_writer = true;
-    if (pl_swi(p) && !cetta_parallel_worker_active())
+    if (pl_swi(p) && !cetta_parallel_worker_active()) {
         p->threading = PL_THREAD_ENABLED;
+        p->gc_thread = true;
+    }
     pl_set_buffering(p->user[PL_USER_OUTPUT]);
     p->argc = argc;
     p->argv = argv;

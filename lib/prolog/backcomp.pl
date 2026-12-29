@@ -8,8 +8,8 @@
     hash_term/2, index/1, merge/3, merge_set/3, proper_list/1, read_clause/1, read_clause/2,
     read_history/6, read_pending_input/3, read_variables/2, read_variables/3, set_base_module/1,
     set_feature/2, setup_and_call_cleanup/3, setup_and_call_cleanup/4, sformat/2, sformat/3, string_to_atom/2,
-    string_to_list/2, sublist/3, substring/4, trie_insert_new/3, write_length/3, write_ln/1]).
-:- reexport(library(lists), [sumlist/2]).
+    string_to_list/2, sublist/3, substring/4, sumlist/2, trie_insert_new/3, write_length/3, write_ln/1]).
+:- autoload(library(lists), [sum_list/2]).
 :- autoload(library(apply), [maplist/2]).
 :- autoload(library(ordsets), [ord_union/3]).
 :- autoload(library(error), [must_be/2]).
@@ -18,6 +18,8 @@
     '$sig_atomic'(0), at_initialization(0), call_cleanup(0, ?, 0),
     checklist(1, +), hash(:), index(:), set_base_module(:), setup_and_call_cleanup(0, 0, 0),
     setup_and_call_cleanup(0, 0, ?, 0), sublist(1, +, ?).
+
+sumlist(Xs, Sum) :- sum_list(Xs, Sum).
 
 /* What the program runs on. */
 '$arch'(Architecture, unknown) :- current_prolog_flag(arch, Architecture).

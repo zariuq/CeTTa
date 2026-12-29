@@ -26,6 +26,8 @@ Stream *pl_output_stream(Pl *, Atom *x);
 /* WHY is an errno. */
 bool pl_io_error(Pl *, Atom *source, Name operation, int why);
 bool pl_stream_error(Pl *, Stream *, Name operation, int why);
+/* Route a SWI operation on a qualified name through the program's hook. */
+bool pl_route_iri(Pl *, const PlCall *, Name path);
 
 /* A read begins. If it does not TAKE what it finds, it only looks at it. */
 bool pl_begin_reading(Pl *, Stream *, Atom *x, bool takes);

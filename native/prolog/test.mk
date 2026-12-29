@@ -74,28 +74,31 @@ test-prolog-terms: $(BIN)
 
 # What goals answer in SWI-Prolog, too. Some of them make errors on purpose,
 # whose messages are not shown.
-PROLOG_LAWS := determinism tail_determinism goals modules records terms loading brace_operators \
-	grammars grammar_scans grammar_words \
+PROLOG_LAWS := determinism tail_determinism choice_entry modes goals modules records terms loading brace_operators \
+	grammars grammar_scans grammar_words expanded_choices sicstus_lists \
 	grammar_groups messages dicts \
 	tries table_views numbers dates text files pipes libraries programs occurs_check listing questions breakpoints \
-	rule_choice signals operators program_operators inherited promised unknown_names \
+	trace_settings trace_ports trace_frames collector_turns saved_views \
+	rule_choice signals posted_signals operators program_operators inherited promised unknown_names \
 	clauses clause_slots inspection abolished assoc attribute_goals basics calls caught closed_calls guarded_prefixes colours command_line \
 	builtin_links class_answers counters debug_topics directed_graphs flags folds found_predicates functions \
-	demand_columns ground_paths private_equations private_lengths private_prefixes retained_lists \
-	generated_atoms goals_in_formats graphs history in_use interrupts lambdas \
+	demand_columns ground_paths guarded_results private_equations private_lengths private_prefixes retained_lists \
+	generated_atoms goals_in_formats graphs history in_use interrupts iris lambdas \
 	lazy_iterators library_helpers library_index library_places library_support licenses \
-	listeners transaction_events marks matching_rules module_programs names old_names ordered_sets packs \
+	listeners transaction_events replacing_source marks matching_rules module_programs names old_names ordered_sets packs \
 	phrases predicate_options prompt prompt_text quotation_text quotation_json quotation_strings \
 	random_choices random_clauses \
 	random_functions reading resources sandboxed_goals source_terms sources streams styles syntax \
 	term_graphs terminal themes trees unit_tests uris whole_programs woken wrapped writing pretty_terms \
 	json_texts settings broadcasts code_terms named_fields base64_texts addresses \
 	former_names character_kinds code_lists shell_commands option_tables csv_tables \
-	quintus_names concurrent_goals mailboxes engines threads thread_tools capacity dialects often_called often_called_changing \
+	quintus_names concurrent_goals mailboxes engines threads thread_tools thread_settings module_waits worker_stacks \
+	capacity dialects often_called often_called_changing stack_parameters \
 	measurements numbered_terms old_formats printed_text unique_identifiers xsb \
 	first_unifications older_sets pushed_operators base32_texts temporary_modules \
 	arithmetic_functions coinductive_goals read_sentences exception_kinds identifier_parts \
-	current_tables table_statistics table_events well_founded guarded_totals table_feedback directives \
+	current_tables table_statistics table_events table_wrappers table_limits table_sizes \
+	well_founded guarded_totals quantified_joins selected_rows table_feedback subsumptive_calls shared_tables directives \
 	continuations continuations_changing random_effects \
 	persistent_facts macro_terms code_walks halting undo limits increval integer_sets integer_domains \
 	reading_words program_checks changed_files cross_references source_colours source_sites live_frames choice_frames
@@ -165,9 +168,25 @@ test-replaced-bindings: $(REPLACED_BINDINGS_TEST)
 $(REPLACED_BINDINGS_TEST): tests/test_replaced_bindings.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(LDFLAGS)
 
+# Raw comparisons against a trusted Logtalk checkout. Report both
+# profiles even when the first has differences.
+PROLOG_LOGTALK_TESTS ?=
+PROLOG_LOGTALK_OBSERVER := runtime/test_prolog_logtalk-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
+$(PROLOG_LOGTALK_OBSERVER): tests/prolog/logtalk_observer.c $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS) $(LDFLAGS)
+.PHONY: test-prolog-logtalk
+test-prolog-logtalk: $(BIN) $(PROLOG_LOGTALK_OBSERVER)
+	@test -n "$(PROLOG_LOGTALK_TESTS)" || \
+		{ echo 'set PROLOG_LOGTALK_TESTS to the tests/prolog directory of Logtalk'; exit 1; }
+	@rc=0; for profile in iso iso-strict; do \
+		python3 tests/prolog/logtalk.py ./$(BIN) "$(PROLOG_LOGTALK_TESTS)" \
+			--observer ./$(PROLOG_LOGTALK_OBSERVER) --profile "$$profile" || rc=1; \
+	done; exit $$rc
+
 # SWI-Prolog's own tests, and random programs, against an installed swipl.
 PROLOG_UPSTREAM_TESTS ?=
 PROLOG_SWI_TESTS ?=
+PROLOG_SWI_FIXED_TESTS ?=
 .PHONY: test-prolog-upstream test-prolog-suites test-prolog-random
 test-prolog-upstream: $(BIN)
 	@test -n "$(PROLOG_UPSTREAM_TESTS)" || \
@@ -176,7 +195,8 @@ test-prolog-upstream: $(BIN)
 test-prolog-suites: $(BIN)
 	@test -n "$(PROLOG_SWI_TESTS)" || \
 		{ echo 'set PROLOG_SWI_TESTS to the tests directory of swipl-devel'; exit 1; }
-	@python3 tests/prolog/suites.py ./$(BIN) "$(PROLOG_SWI_TESTS)"
+	@python3 tests/prolog/suites.py ./$(BIN) "$(PROLOG_SWI_TESTS)" \
+		$(if $(PROLOG_SWI_FIXED_TESTS),--fixed-tests "$(PROLOG_SWI_FIXED_TESTS)")
 test-prolog-random: $(BIN)
 	@python3 tests/prolog/random_assignment.py ./$(BIN) --hidden
 	@python3 tests/prolog/random_occurs.py ./$(BIN)

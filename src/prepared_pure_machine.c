@@ -1,6 +1,7 @@
 #include "fixpoint.h"
 #include "prepared_pure_machine.h"
 #include "prepared_pure_native.h"
+#include "equation_choice.h"
 #ifdef CETTA_PREPARED_RULEC
 #include "prepared_pure_rulec.h"
 #endif
@@ -11168,32 +11169,13 @@ static PreparedPureDecisionState prepared_pure_decision_candidates(
     return PREPARED_PURE_DECISION_READY;
 }
 
-typedef enum {
-    PREPARED_PURE_SELECT_ERROR = -1,
-    PREPARED_PURE_SELECT_NO_MATCH = 0,
-    PREPARED_PURE_SELECT_SELECTED = 1,
-    PREPARED_PURE_SELECT_NEEDS_ARGUMENT = 2,
-    PREPARED_PURE_SELECT_AMBIGUOUS = 3,
-} PreparedPureSelectState;
-
-typedef struct {
-    PreparedPureSelectState state;
-    const PreparedPureEquation *equation;
-    uint32_t demanded_argument;
-} PreparedPureSelection;
-
-static PreparedPureSelectState PREPARED_PURE_HOT
-prepared_pure_consider_equation(
+static bool PREPARED_PURE_HOT prepared_pure_consider_equation(
     CettaPreparedPureProgram *program,
     const PreparedPureEquation *equation,
     Atom *const *arguments, uint32_t arity,
-    uint64_t ready_arguments,
-    const PreparedPureEquation **selected,
-    bool *needs_argument,
-    uint32_t *first_demanded_argument) {
-    if (!program || !equation || !arguments || !selected ||
-        !needs_argument || !first_demanded_argument)
-        return PREPARED_PURE_SELECT_ERROR;
+    uint64_t ready_arguments, CettaEquationChoice *choice) {
+    if (!arguments)
+        return cetta_equation_decline(choice);
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_PREPARED_PURE_DECISION_FULL_MATCH);
     uint32_t demanded_argument = 0u;
@@ -11201,127 +11183,83 @@ prepared_pure_consider_equation(
         program, equation, arguments, arity,
         ready_arguments, &demanded_argument);
     if (matched == PREPARED_PURE_MATCH_ERROR)
-        return PREPARED_PURE_SELECT_ERROR;
-    if (matched == PREPARED_PURE_MATCH_NEEDS_ARGUMENT) {
-        if (!*needs_argument ||
-            demanded_argument < *first_demanded_argument)
-            *first_demanded_argument = demanded_argument;
-        *needs_argument = true;
-        return PREPARED_PURE_SELECT_NO_MATCH;
-    }
+        return cetta_equation_decline(choice);
+    if (matched == PREPARED_PURE_MATCH_NEEDS_ARGUMENT)
+        return cetta_equation_need(choice, demanded_argument);
     if (matched != PREPARED_PURE_MATCH_MATCHED)
-        return PREPARED_PURE_SELECT_NO_MATCH;
+        return true;
     PreparedPureGuardState guard =
         prepared_pure_evaluate_scalar_guard(
             program, equation, program->match_values);
     if (guard == PREPARED_PURE_GUARD_DECLINED)
-        return PREPARED_PURE_SELECT_ERROR;
+        return cetta_equation_decline(choice);
     if (guard == PREPARED_PURE_GUARD_REFUTED)
-        return PREPARED_PURE_SELECT_NO_MATCH;
-    if (*selected)
-        return PREPARED_PURE_SELECT_AMBIGUOUS;
+        return true;
+    if (!cetta_equation_hit(choice, equation))
+        return false;
     if (!prepared_pure_reserve(
             (void **)&program->selected_values,
             sizeof(*program->selected_values),
             &program->selected_cap, equation->body.local_count))
-        return PREPARED_PURE_SELECT_ERROR;
+        return cetta_equation_decline(choice);
     if (equation->body.local_count > 0u)
         memcpy(program->selected_values, program->match_values,
                sizeof(*program->selected_values) * equation->body.local_count);
-    *selected = equation;
-    return PREPARED_PURE_SELECT_NO_MATCH;
+    return true;
 }
 
-static PreparedPureSelection prepared_pure_select_equation(
+static CettaEquationChoice prepared_pure_select_equation(
     CettaPreparedPureProgram *program, uint32_t head_index,
     Atom *const *arguments, uint32_t arity,
     uint64_t ready_arguments) {
-    PreparedPureSelection result = {
-        .state = PREPARED_PURE_SELECT_NO_MATCH,
-    };
+    CettaEquationChoice result = {0};
+    const CettaEquationChoice declined = {.state = CETTA_EQUATION_DECLINED};
     if (!program || head_index >= program->head_len)
-        return (PreparedPureSelection){
-            .state = PREPARED_PURE_SELECT_ERROR,
-        };
+        return declined;
     const PreparedPureHead *head = &program->heads[head_index];
     if (head->checks_arguments) {
         uint64_t all_arguments = arity >= 64u
             ? UINT64_MAX : (UINT64_C(1) << arity) - UINT64_C(1);
         for (uint32_t i = 0u; i < arity; i++) {
+            if (i >= 64u)
+                return declined;
             if ((ready_arguments & (UINT64_C(1) << i)) == 0u)
-                return (PreparedPureSelection){
-                    .state = PREPARED_PURE_SELECT_NEEDS_ARGUMENT,
+                return (CettaEquationChoice){
+                    .state = CETTA_EQUATION_NEEDS_ARGUMENT,
                     .demanded_argument = i,
                 };
         }
         if ((ready_arguments & all_arguments) != all_arguments ||
             !prepared_pure_typed_arguments_accepted(
                 program, head_index, arguments, arity))
-            return (PreparedPureSelection){
-                .state = PREPARED_PURE_SELECT_ERROR,
-            };
+            return declined;
     }
-    const PreparedPureEquation *selected = NULL;
-    bool needs_argument = false;
-    uint32_t first_demanded_argument = 0u;
-    const uint32_t *decision_candidate_refs = NULL;
-    size_t decision_candidate_count = 0u;
-    uint32_t decision_demanded_argument = 0u;
-    PreparedPureDecisionState decision_state =
+    const uint32_t *refs = NULL;
+    size_t count = 0;
+    uint32_t demand = 0;
+    PreparedPureDecisionState decision =
         prepared_pure_decision_candidates(
-            program, head, arguments, arity, ready_arguments,
-            &decision_candidate_refs, &decision_candidate_count,
-            &decision_demanded_argument);
-    if (decision_state == PREPARED_PURE_DECISION_NEEDS_ARGUMENT)
-        return (PreparedPureSelection){
-            .state = PREPARED_PURE_SELECT_NEEDS_ARGUMENT,
-            .demanded_argument = decision_demanded_argument,
+            program, head, arguments, arity, ready_arguments, &refs, &count, &demand);
+    if (decision == PREPARED_PURE_DECISION_NEEDS_ARGUMENT)
+        return (CettaEquationChoice){
+            .state = CETTA_EQUATION_NEEDS_ARGUMENT,
+            .demanded_argument = demand,
         };
-    if (decision_state == PREPARED_PURE_DECISION_ERROR)
-        return (PreparedPureSelection){
-            .state = PREPARED_PURE_SELECT_ERROR,
-        };
-    if (decision_state == PREPARED_PURE_DECISION_READY) {
-        for (size_t i = 0u; i < decision_candidate_count; i++) {
-            uint32_t equation_index = decision_candidate_refs[i];
-            if (equation_index >= program->equation_len)
-                return (PreparedPureSelection){
-                    .state = PREPARED_PURE_SELECT_ERROR,
-                };
-            PreparedPureSelectState state =
-                prepared_pure_consider_equation(
-                    program, &program->equations[equation_index],
-                    arguments, arity, ready_arguments,
-                    &selected, &needs_argument,
-                    &first_demanded_argument);
-            if (state == PREPARED_PURE_SELECT_ERROR ||
-                state == PREPARED_PURE_SELECT_AMBIGUOUS)
-                return (PreparedPureSelection){.state = state};
-        }
-    } else {
-        for (uint32_t i = 0u; i < head->equation_count; i++) {
-            const PreparedPureEquation *equation =
-                &program->equations[head->first_equation + i];
-            if (equation->arity != arity)
-                continue;
-            PreparedPureSelectState state =
-                prepared_pure_consider_equation(
-                    program, equation, arguments, arity,
-                    ready_arguments, &selected, &needs_argument,
-                    &first_demanded_argument);
-            if (state == PREPARED_PURE_SELECT_ERROR ||
-                state == PREPARED_PURE_SELECT_AMBIGUOUS)
-                return (PreparedPureSelection){.state = state};
-        }
-    }
-    if (needs_argument) {
-        result.state = PREPARED_PURE_SELECT_NEEDS_ARGUMENT;
-        result.demanded_argument = first_demanded_argument;
-        return result;
-    }
-    if (selected) {
-        result.state = PREPARED_PURE_SELECT_SELECTED;
-        result.equation = selected;
+    if (decision == PREPARED_PURE_DECISION_ERROR)
+        return declined;
+    bool indexed = decision == PREPARED_PURE_DECISION_READY;
+    if (!indexed)
+        count = head->equation_count;
+    for (size_t i = 0; i < count; ++i) {
+        size_t ordinal = indexed ? refs[i] : head->first_equation + i;
+        if (ordinal >= program->equation_len)
+            return declined;
+        const PreparedPureEquation *equation = &program->equations[ordinal];
+        if (!indexed && equation->arity != arity)
+            continue;
+        if (!prepared_pure_consider_equation(
+                program, equation, arguments, arity, ready_arguments, &result))
+            break;
     }
     return result;
 }
@@ -13021,11 +12959,11 @@ continue_call:
     if (direct == PREPARED_PURE_DIRECT_FAILED)
         return false;
     if (direct == PREPARED_PURE_DIRECT_NOT_APPLICABLE) {
-        PreparedPureSelection selection = prepared_pure_select_equation(
+        CettaEquationChoice selection = prepared_pure_select_equation(
             program, head_index,
             &program->values[frame->value_base], arity,
             frame->ready_arguments);
-        if (selection.state == PREPARED_PURE_SELECT_NEEDS_ARGUMENT) {
+        if (selection.state == CETTA_EQUATION_NEEDS_ARGUMENT) {
             uint32_t argument = selection.demanded_argument;
             if (!program->closed_program || argument >= 64u ||
                 argument >= arity)
@@ -13035,8 +12973,8 @@ continue_call:
             return prepared_pure_push_runtime_frame(
                 program, program->values[frame->value_base + argument]);
         }
-        equation = selection.equation;
-        if (selection.state != PREPARED_PURE_SELECT_SELECTED || !equation ||
+        equation = cetta_equation_selected(&selection);
+        if (!equation ||
             program->slot_len > UINT32_MAX - equation->body.local_count ||
             !prepared_pure_reserve(
                 (void **)&program->slots,
@@ -22525,13 +22463,12 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                     goto call_refused;
                 }
                 if (direct == PREPARED_PURE_DIRECT_NOT_APPLICABLE) {
-                    PreparedPureSelection selection =
+                    CettaEquationChoice selection =
                         prepared_pure_select_equation(
                             program, code->auxiliary, arguments, arity,
                             ready);
-                    equation = selection.equation;
-                    if (selection.state != PREPARED_PURE_SELECT_SELECTED ||
-                        !equation ||
+                    equation = cetta_equation_selected(&selection);
+                    if (!equation ||
                         !prepared_pure_reserve(
                             (void **)&program->slots,
                             sizeof(*program->slots), &program->slot_cap,
@@ -23327,9 +23264,9 @@ static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
                 &program->scalar_guards[equation->scalar_guard];
             if (!guard->head || guard->head->kind != ATOM_SYMBOL ||
                 guard->argument_count != 2u ||
-                !prepared_pure_native_guard_op(guard->head->sym_id, &out->guard_op))
+                !prepared_pure_native_guard_op(guard->head->sym_id, &out->guard.op))
                 PPN_REFUSE("a scalar guard");
-            PpnOperand *operands[2] = {&out->guard_a, &out->guard_b};
+            PpnOperand *operands[2] = {&out->guard.a, &out->guard.b};
             for (uint32_t i = 0u; i < 2u; i++) {
                 const PreparedPureScalarGuardArgument *argument =
                     &program->scalar_guard_arguments[guard->first_argument + i];
@@ -23341,7 +23278,7 @@ static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
                     PPN_REFUSE("a scalar guard");
             }
             out->guarded = true;
-            out->guard_truth = guard->expected_truth;
+            out->guard.truth = guard->expected_truth;
             guards->heads[guards->length++] = guard->head;
         }
     }

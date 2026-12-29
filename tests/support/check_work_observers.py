@@ -30,16 +30,17 @@ def main():
                 raise AssertionError((language, machine, run.returncode,
                                       difference, run.stderr))
             observations += len(expected.splitlines())
-    expected = (fixtures / 'he/work_observers/errors.expected').read_text()
-    for machine in ('0', '1'):
-        run = subprocess.run([str(binary), '--lang', 'he', '--profile', 'extended',
-                              str(fixtures / 'he/work_observers/errors.metta')],
-                             env=dict(os.environ, CETTA_PETTA_SEARCH_MACHINE=machine),
-                             capture_output=True, text=True, timeout=60)
-        if (run.returncode, run.stdout, run.stderr) != (0, expected, ''):
-            raise AssertionError(('he errors', machine, run.returncode,
-                                  run.stdout, expected, run.stderr))
-        observations += len(expected.splitlines())
+    for language, name in [('he', 'he/work_observers/errors'), ('petta', 'petta/work_obligations')]:
+        expected = (fixtures / (name + '.expected')).read_text()
+        for machine in ('0', '1'):
+            run = subprocess.run([str(binary), '--lang', language, '--profile', 'extended',
+                                  str(fixtures / (name + '.metta'))],
+                                 env=dict(os.environ, CETTA_PETTA_SEARCH_MACHINE=machine),
+                                 capture_output=True, text=True, timeout=60)
+            if (run.returncode, run.stdout, run.stderr) != (0, expected, ''):
+                raise AssertionError((name, machine, run.returncode,
+                                      run.stdout, expected, run.stderr))
+            observations += len(expected.splitlines())
     print(f'PASS: {observations} work observations preserve multiplicity, effects, '
           'pending ownership, budgeted residuals and validated factor counts')
 

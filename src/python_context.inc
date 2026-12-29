@@ -23,6 +23,7 @@ typedef struct {
     CettaForeignRuntime *runtime;
     PythonIterator scope;
     Arena captured, returned;
+    Bindings environment;
     Space *space;
     void *space_hold;
     Registry *registry;
@@ -54,6 +55,7 @@ static void python_context_release(void *pointer) {
     if (atomic_fetch_sub_explicit(&context->references, 1u, memory_order_acq_rel) != 1u) return;
     python_context_close(context);
     foreign_record_release(context->scope.iterator);
+    bindings_free(&context->environment);
     arena_free(&context->returned);
     arena_free(&context->captured);
     python_space_hold_release(&context->space_hold);
@@ -110,6 +112,8 @@ static CettaOwnedExecutionStep python_context_next(void *pointer, CettaOwnedRetu
     cetta_host_foreign_enter(&host);
     PythonContext *context = pointer;
     if (context->scope.closed) return CETTA_OWNED_EXECUTION_COMPLETE;
+    bindings_free(&context->environment);
+    bindings_init(&context->environment);
     arena_free(&context->returned);
     arena_init_detached(&context->returned);
     if (!context->query) {
@@ -145,11 +149,17 @@ static CettaOwnedExecutionStep python_context_next(void *pointer, CettaOwnedRetu
     CettaEvalCompletion cause = outcome.completion;
     bool raised = packet.kind == CETTA_CALL_RAISED || outcome.petta_raised_error ||
         cetta_foreign_python_he_exception(value) != NULL;
-    eval_outcome_free(&outcome);
     if (step == CETTA_QUERY_ANSWER && value && !raised) {
-        *returned = (CettaOwnedReturn){.outcome = cetta_call_completed_value(value)};
-        return CETTA_OWNED_EXECUTION_RETURN;
+        bool ok = cause == CETTA_EVAL_COMPLETE &&
+            eval_query_lend_answer(&packet, &outcome, &context->environment, returned);
+        eval_outcome_free(&outcome);
+        if (ok)
+            return CETTA_OWNED_EXECUTION_RETURN;
+        *completion = cause != CETTA_EVAL_COMPLETE ? cause : CETTA_EVAL_INCOMPLETE_HOST_FAILURE;
+        python_context_close(context);
+        return CETTA_OWNED_EXECUTION_INTERRUPTED;
     }
+    eval_outcome_free(&outcome);
     if (raised || step == CETTA_QUERY_EXHAUSTED) {
         Atom *error = python_context_finish(context, raised ? value : NULL);
         if (!error) return CETTA_OWNED_EXECUTION_COMPLETE;
@@ -182,6 +192,7 @@ static Atom *python_context_expression(CettaForeignRuntime *runtime, Space *spac
     PythonContext *context = calloc(1, sizeof(*context));
     if (!context) { Py_DECREF(generator); PyErr_NoMemory(); return NULL; }
     atomic_init(&context->references, 1u);
+    bindings_init(&context->environment);
     context->runtime = runtime;
     context->scope.iterator = foreign_new_python_value(runtime, generator, false, true);
     if (!context->scope.iterator) { Py_DECREF(generator); free(context); return NULL; }

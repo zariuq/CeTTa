@@ -3,7 +3,7 @@
                   select/3, selectchk/3, select/4, selectchk/4, delete/3, subseq/3, permutation/2,
                   nth0/3, nth0/4, nth1/3, nth1/4, numlist/3,
                   is_set/1, list_to_set/2, subset/2, union/3, intersection/3, subtract/3,
-                  sum_list/2, sumlist/2, min_list/2, max_list/2,
+                  sum_list/2, min_list/2, max_list/2,
                   min_member/2, min_member/3, max_member/2, max_member/3]).
 :- autoload(library(error)).
 :- meta_predicate min_member(2,-,+), max_member(2,-,+).
@@ -172,7 +172,6 @@ values([], []).
 values([_-V|Ps], [V|Vs]) :- values(Ps, Vs).
 
 sum_list(Xs, Sum) :- total(Xs, 0, Sum).
-sumlist(Xs, Sum) :- sum_list(Xs, Sum).
 total([], S, S).
 total([X|Xs], S, Sum) :- A is S+X, total(Xs, A, Sum).
 
