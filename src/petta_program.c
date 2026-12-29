@@ -1956,9 +1956,15 @@ static PeTTaNamedArity source_arities(
             if (!applicable) {
                 CettaExprLen minimum, maximum;
                 bool exact;
-                applicable = !space_rule_head_arity_bounds(
-                    space, head, &minimum, &maximum, &exact, arity,
-                    petta_program_rule_forms(program)) || exact;
+                if (!space_rule_head_arity_bounds(
+                        space, head, &minimum, &maximum, &exact, arity,
+                        petta_program_rule_forms(program))) {
+                    if (!petta_program_space_pending(entry, head))
+                        return (PeTTaNamedArity){0};
+                    applicable = true;
+                } else {
+                    applicable = exact;
+                }
             }
             result.exact |= arity == supplied;
             result.larger |= arity > supplied;
