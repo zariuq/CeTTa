@@ -200,6 +200,18 @@ def focus_results(command, file, program, sort, value, depth=1):
             for node in atoms if node[0] == "answer"]
 
 
+def scoped_operands(binary, command, work):
+    """A missing operand can be the surrounding variable at its own sort."""
+    page = ROOT / "tests/tcalc/argument_search.module"
+    program = compile_module(binary, work, page, "Bare")
+    for op in ("Argument", "Choose", "Later"):
+        for arg, ok in [('a', True), ('b', True), ('("Wrap" a)', True), ('("Yes")', False)]:
+            source = f'("Under" (a. ("Under" (b. ("{op}" {arg})))))'
+            got = focus_results(command, work / "operand.tcalc", program, "Prop", source)
+            expected = trees('("Under" (u. ("Under" (v. ("Yes")))))') if ok else []
+            assert list(map(alpha, got)) == list(map(alpha, expected)), (source, got)
+
+
 def allocation(binary, command, work):
     page = ROOT / "tests/tcalc/modules/gslt/RhoWithNew.module"
     program = compile_module(binary, work, page, "", destination=work / "allocation.tcalc")
@@ -619,6 +631,7 @@ def main():
     compiled_claims(binary, command, work)
     arithmetic_annotations(binary, command, work)
     allocation(binary, command, work)
+    scoped_operands(binary, command, work)
     free_names(binary, command, work)
     for check, page, entry, count in [
         (scopes, "tests/tcalc/judgment_scopes.module", "JudgmentScopes", 34),
