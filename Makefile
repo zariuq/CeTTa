@@ -60,6 +60,12 @@ BUILD ?= core
 ENABLE_PIC ?= 1
 ENABLE_LIB_PROLOG ?= 0
 endif
+# The proof kernels on their own use no Prolog, so nothing looks for one.
+ifneq ($(filter cetta-lean cetta-proofs,$(MAKECMDGOALS)),)
+ifeq ($(filter-out cetta-lean cetta-proofs,$(MAKECMDGOALS)),)
+ENABLE_LIB_PROLOG ?= 0
+endif
+endif
 PREFIX ?= /usr/local
 CABI_LIBDIR ?= $(PREFIX)/lib
 CABI_INCLUDEDIR ?= $(PREFIX)/include
@@ -2568,7 +2574,8 @@ LANGDEF_GSLT_TCALC_DIRECT_V1_OBJ = runtime/bootstrap/langdef_gslt_tcalc_direct_v
 LANGDEF_ARTIFACT_V1_OBJ = runtime/bootstrap/langdef_artifact_v1.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 LANGDEF_PARSER_V1_OBJ = runtime/bootstrap/langdef_parser_v1.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 # Parser clients link both atom and term-ID paths independently of optimizer pruning.
-PARSER_TERM_SUPPORT_V1_SRC = src/term_universe.c src/term_canon.c src/match.c
+PARSER_TERM_SUPPORT_V1_SRC = src/term_universe.c src/term_canon.c src/match.c \
+	src/shared_transition.c src/native_memory.c src/petta_numeric.c src/u64_index.c
 PARSER_TERM_SUPPORT_V1_OBJ = $(patsubst %.c,runtime/bootstrap/parser_support/%.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o,$(PARSER_TERM_SUPPORT_V1_SRC))
 LANGDEF_STATS_V1_OBJ = $(RUNTIME_STATS_SECTIONED_OBJ)
 LANGDEF_COMPILER_V1_LINK_OBJ = \

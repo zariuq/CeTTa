@@ -32,6 +32,10 @@ Module LeanReduction {
       sameSpineAt(Expr, Expr);
       differentParts(Expr, Expr);
       separates(Scheme);
+      differentEndpoint(Expr, Expr, Expr, Expr);
+      productOutside(Expr, Expr, Expr);
+      firstFactor(Head, Expr) -> (Digits);
+      betaFactor(Head, Expr) -> (Digits);
       pausedInput(Expr);
       pausedHead(Expr);
       pausedCase(Expr);
@@ -75,6 +79,48 @@ Module LeanReduction {
         [Expr] x /= y, maker(f, d), type(f, "lean:pi"((Const (Member h (First))), ^x.?B[x])),
         numerals(h, N, Z, S), reduceNumber(h, x, p), reduceNumber(h, y, q), [Digits] p /= q
         |- differentParts("lean:app"(f, x), "lean:app"(f, y));
+      -- Expose a product by one authorized recursor equation and beta
+      -- steps. Check both operands at the declared natural number type.
+      -- The operation hint selects a candidate. Its equations and the
+      -- equations of addition must hold before it can provide a factor.
+      FirstFactor . h:Head, c:Name, f:Expr, x:Expr, y:Expr, m:Digits,
+          N:Expr, Z:Expr, S:Expr, F:Expr, X:Expr, Y:Expr |
+        reduceHead(f, "lean:app"((Const (Declared c)), x)),
+        suggested(c, h, (Mul)), numerals(h, N, Z, S), computes(h, (Mul), (Const (Declared c))),
+        type((Const (Declared c)), F), agree(F, "lean:pi"(N, ^p."lean:pi"(N, ^q.N))),
+        type(x, X), agree(X, N), type(y, Y), agree(Y, N), reduceNumber(h, x, m)
+        |- betaFactor(h, "lean:app"(f, y), m);
+      UnderBeta . h:Head, f:Expr, a:Expr, A:Expr, b:Expr -> Expr, m:Digits |
+        reduceHead(f, "lean:lam"(A, ^x.?b[x])), betaFactor(h, ?b[a], m)
+        |- betaFactor(h, "lean:app"(f, a), m);
+      FactorBefore . h:Head, g:Expr, a:Expr, F:Expr, b:Expr, D:Expr, P:Expr -> Expr,
+          j:Expr -> Expr, v:Expr, L:Expr, C:Expr, R:Expr, m:Digits |
+        turn(g, "lean:app"(F, b), "lean:pi"(D, ^t."lean:app"(?P[t], ?j[t]))),
+        reduceMajor(a, v), reduceFields(v, "lean:app"(F, b), "lean:app"(L, C), R, (First)),
+        sameSpineAt(L, g), betaFactor(h, R, m)
+        |- firstFactor(h, "lean:app"(g, a), m);
+      -- A multiple of m is zero or at least m. Both strict bounds
+      -- matter. The second operand can remain unevaluated.
+      ProductAway . h:Head, y:Expr, a:Expr, N:Expr, Z:Expr, S:Expr, n:Digits, m:Digits |
+        closed(a), firstFactor(h, a, m), closed(y), numerals(h, N, Z, S),
+        reduceNumber(h, y, n), positive(n), smaller(n, m)
+        |- productOutside((Const (Member h (First))), y, a);
+      -- In F x y with a submitted witness of F a a, either x or a
+      -- can expose a factor that rules out the requested endpoint y.
+      WitnessProduct . A:Expr, x:Expr, y:Expr, a:Expr |
+        productOutside(A, y, a) |- differentEndpoint(A, x, y, a);
+      StatementProduct . A:Expr, x:Expr, y:Expr, a:Expr, X:Expr |
+        productOutside(A, y, x), type(x, X), agree(X, A) |- differentEndpoint(A, x, y, a);
+      ObservedArgument . A:Expr, x:Expr, y:Expr, a:Expr |
+        comparedAt(A, y, a) |- differentEndpoint(A, x, y, a);
+      SeparatedEndpoint . F:Expr, x:Expr, y:Expr, t:Expr, a:Expr, A:Expr, u:Level,
+          c:Name, k:Place, B:Expr, C:Expr |
+        typeConstant(F, c, k), type(t, "lean:app"("lean:app"(F, a), a)),
+        type(F, "lean:pi"(A, ^x."lean:pi"(A, ^y."lean:sort"(u)))),
+        [Expr] x /= a, [Expr] y /= a, bareData(A),
+        type(y, B), agree(B, A), type(a, C), agree(C, A), differentEndpoint(A, x, y, a)
+        |- separates((Says "lean:app"("lean:app"(F, x), y) (Proved t)));
+
       -- A focused observation for a witness of a diagonal. Look only
       -- at the data field of a one-field record. Reaching no difference
       -- here leaves the full admission question open.

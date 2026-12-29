@@ -1003,6 +1003,27 @@ def diagnosis_cases():
     d.axiom('OtherType', blocks.TYPE)
     d.define('mismatch', blocks.const('OtherType'), blocks.numeral(5))
     yield 'numeral cannot inhabit an unrelated rigid type', d.encode(), 'rejected', 'numeral at a different declared type'
+    d = blocks.Library()
+    d.axiom('OtherType', blocks.TYPE)
+    d.define('mismatch', blocks.const('OtherType'), ('str', 'a'))
+    yield 'string literal cannot inhabit an unrelated rigid type', d.encode(), 'rejected', 'literal at a different declared type'
+    d = blocks.Library()
+    d.axiom('String', blocks.TYPE)
+    d.axiom('OtherType', blocks.TYPE)
+    d.define('mismatch', blocks.const('OtherType'), ('str', 'a'))
+    yield 'string literal with axiom String cannot inhabit an unrelated rigid type', d.encode(), 'rejected', 'literal at a different declared type'
+    d = blocks.Library().need('Nat', 'List')
+    d.define('mismatch', blocks.call(blocks.const('List', blocks.ZERO), blocks.NAT), ('str', 'a'))
+    yield 'string literal cannot inhabit an applied unrelated family', d.encode(), 'rejected', 'literal at a different declared type'
+    d = blocks.Library()
+    d.axiom('String', blocks.TYPE)
+    d.define('Alias', blocks.TYPE, blocks.const('String'))
+    d.define('maybe', blocks.const('Alias'), ('str', 'a'))
+    yield 'string literal at transparent alias of axiom String stays declined', d.encode(), 'declined', 'value typing'
+    d = blocks.Library()
+    d.axiom('OtherType', blocks.TYPE)
+    d.add_def('mismatch', d.term(blocks.const('OtherType')), d._expr(('bytes', '00'), {'byteArrayVal': '00'}))
+    yield 'byte array literal cannot inhabit an unrelated rigid type', declared_records(d), 'rejected', 'literal at a different declared type'
     b = workloads.NDJSONBuilder()
     b.add_def('P', b.sort(b.lsucc(0)), b.sort(0))
     for flag in ('unsafe', 'partial'):
@@ -2947,7 +2968,7 @@ def main():
     for label, data, good in constant_cases():
         check(label, data, good, verdict='accepted' if good else 'rejected')
     for label, data, good in (*name_cases(), *anonymous_cases()):
-        check(label, data, good)
+        check(label, data, good, verdict='accepted' if good else 'rejected')
         check_verdict(label + ', turned', turned(data), good)
     for label, data, good in component_cases():
         check(label, data, good, verdict='accepted' if good else 'rejected')

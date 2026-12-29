@@ -249,19 +249,28 @@
 (= (lean-session:send $sentence $command)
    (let* (($size (get-state &statement:new-terms)) ($retry (get-state &checker:second-budget))
           ($full (get-state &checker:budget)))
-     (if (and (> $size 2000) (and (> $retry 0) (< $retry $full)))
-         (lean-session:ordered $sentence $command (min (* 512 (min $size $retry)) $full))
+     (if (and (> $retry 0) (< $retry $full))
+         (let* (($early (if (> $size 2000) (min (* 512 (min $size $retry)) $full) 0))
+                ($fair (min (* 128 $retry) $full))
+                ($ordered (min (* 2 $fair) $full))
+                ($later (if (and (< $fair $full) (> $ordered $early)) ((budget $ordered in-order)) ()))
+                ($turns (if (< $fair $full) (cons (budget $fair) $later) $later))
+                ($plan (if (> $early 0) (cons (budget $early in-order) $turns) $turns)))
+           (lean-session:attempt $sentence $command $plan))
          (lean-session:ordinary $sentence $command))))
-; A large proof can ask many comparisons that each exceed a local
-; allowance. Give its leading inferences a bounded uninterrupted turn
-; proportional to the new expressions. If that runs out, no declaration
-; has been installed. The fair schedule can still find a different proof.
-(= (lean-session:ordered $sentence $command $cap)
+; The size of a proof is a poor bound on the conversions in it. A short
+; source-order pass helps large blocks. A bounded fair pass lets the
+; solver discard misleading remembered answers. Then a longer turn in
+; source order can finish a comparison that lost its place in the queue.
+; Only these two nonpublishing outcomes may advance to another schedule.
+(= (lean-session:attempt $sentence $command ())
+   (lean-session:ordinary $sentence $command))
+(= (lean-session:attempt $sentence $command (cons $profile $rest))
    (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
-          ($answer (tcalc:command $s (ask-command said $command (budget $cap in-order)))))
+          ($answer (tcalc:command $s (ask-command said $command $profile))))
      (case $answer
-       ((((cons fired (cons incomplete $_tail))) (lean-session:ordinary $sentence $command))
-        (((cons fired (cons undecided $_rest))) (lean-session:ordinary $sentence $command))
+       ((((cons fired (cons incomplete $_tail))) (lean-session:attempt $sentence $command $rest))
+        (((cons fired (cons undecided $_tail))) (lean-session:attempt $sentence $command $rest))
         (($one) (lean-session:asked $sentence $one))
         ($error (lean-session:asked $sentence $error))))))
 (= (lean-session:ordinary $sentence $command)

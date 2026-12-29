@@ -118,6 +118,16 @@ Module LeanDiagnostics {
       ProductOutput . A:Expr, B:Expr -> Expr, u:Level |
         sorted(A, u), fresh x:Expr with declared(x, A) in { badSubterm(?B[x]) }
         |- badSubterm("lean:pi"(A, ^x.?B[x]));
+      -- Zeta reduction can erase a bad assignment. Inspect its type
+      -- and value first. Only a checked definition enters the body.
+      LetInput . v:Expr, A:Expr, b:Expr -> Expr |
+        badSubterm(A) |- badSubterm("lean:let"(v, A, ^x.?b[x]));
+      LetValue . v:Expr, A:Expr, b:Expr -> Expr, u:Level |
+        sorted(A, u), clashes(A, v) |- badSubterm("lean:let"(v, A, ^x.?b[x]));
+      LetOutput . v:Expr, A:Expr, b:Expr -> Expr, C:Expr, u:Level |
+        sorted(A, u), type(v, C), agree(C, A),
+        fresh x:Expr with valued(x, v, A) in { badSubterm(?b[x]) }
+        |- badSubterm("lean:let"(v, A, ^x.?b[x]));
       ProductApart . A:Expr, B:Expr -> Expr, T:Expr |
         dataHead(T) |- distinctTypes("lean:pi"(A, ^x.?B[x]), T);
       ApartProduct . A:Expr, B:Expr -> Expr, T:Expr |

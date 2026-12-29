@@ -31,6 +31,7 @@
 !(import! &self "dk_source.metta")
 !(bind! &dk-session:parser (new-state none))
 !(bind! &dk-session:folders (new-state ()))
+!(bind! &dk-session:explicit-import (new-state none))
 ; Optional syntactic restrictions on a rewrite pattern. The default admits
 ; partial applications and repeated variables, with their ordinary checks.
 !(bind! &dk-session:strict-arity (new-state none))
@@ -45,7 +46,8 @@
 !(bind! &dk-session:rules (new-state 0))
 !(bind! &dk-session:sums (new-state ()))    ; the symbols that are associative and commutative, see dk_sums
 ; (Constant MODULE NAME public) or (Constant MODULE NAME private), and the modules, (Module NAME read) or
-; (Module NAME begun).
+; (Module NAME begun). With explicit imports, (Visible HERE MODULE) records
+; the dependencies introduced by successful require entries in HERE.
 !(bind! &dk-session:constants (new-space))
 !(bind! &dk-session:modules (new-space))
 
@@ -58,6 +60,7 @@
           ($_guards (change-state! &dk-session:has-guards false))
           ($_constants (checker:empty &dk-session:constants (Constant $_m $_c $_k)))
           ($_modules (checker:empty &dk-session:modules (Module $_n $_state)))
+          ($_imports (checker:empty &dk-session:modules (Visible $_from $_to)))
           ($open (checker:open $definition (dk-session:assumed)))
           ($verdict (if (== $open true) (dk-session:source $source) $open)))
      (checker:checked $verdict ())))
@@ -112,7 +115,7 @@
        (let* (($_right (checker:begin-entry)) ($said (dk-session:line $module $folder $line)) ($wrong (checker:wrong)))
          (case ($wrong $said)
            (((none true) (dk-session:lines $module $folder $more (+ $i 1)))
-            ((none (Ended $verdict)) $verdict)
+            (($_reason (Ended $verdict)) $verdict)
             ((none $why) (checker:verdict ($module $i) $why))
             (((Unread $other) $_said)
              (case (dk-session:need $module $folder $other)
@@ -152,8 +155,10 @@
              (case (checker:ask-about "the right side" (type $v))
                (((Yes ($b $_u)) (dk-session:comparison $word $u $v $a $b)) ($stop $stop))))
             ($stop $stop)))))
-      ((DkLineRequire $_word $id) (dk-session:need $m $folder (dk-session:unquoted (dk:id $id))))
-      ((DkLineName $_n) true) ((DkLinePrint $_t) true) ((DkLineGdt $_n) true))))
+      ((DkLineRequire $_word $id) (dk-session:require $m $folder (dk-session:unquoted (dk:id $id))))
+      ((DkLineName $_n) true) ((DkLinePrint $_t) true)
+      ((DkLineGdt (DkNameId $id)) (dk-session:inspect $m $m (dk:id $id)))
+      ((DkLineGdt (DkNameQid $q)) (dk-session:qualified $m $q dk-session:inspect)))))
 (= (dk-session:typed $m $t)
    (let* (($u (dk-session:term $m $t () 0)) ($answer (checker:ask-about "a term" (type $u))))
      (case $answer (((Yes $_parts) true) ($stop $stop)))))
@@ -235,6 +240,19 @@
         (((DkCheck) (NotAdmitted $_what)) true) (((DkCheck) (NoProof $_what $_end)) true)
         (((DkCheckNot) (NotAdmitted $_what)) true) (((DkCheckNot) (NoProof $_what $_end)) true)
         ($_ $answer))))
+; A require opens the module and its dependencies in the importing file.
+; A module read by an unrelated file stays outside this scope.
+(= (dk-session:visible $here $module)
+   (not (== (collapse (match &dk-session:modules (Visible $here $module) true)) ())))
+(= (dk-session:require $here $folder $module)
+   (let $result (dk-session:need $here $folder $module)
+     (if (and (== $result true) (== (get-state &dk-session:explicit-import) true))
+         (let* (($imports (collapse (match &dk-session:modules (Visible $module $dep) $dep)))
+                ($_opened (map-atom (cons $module $imports) $name
+                           (if (dk-session:visible $here $name) true
+                               (add-atom &dk-session:modules (Visible $here $name))))))
+           true)
+         $result)))
 ; A module is read once. One that is begun waits for the module HERE, so HERE cannot wait for it.
 (= (dk-session:need $here $folder $module)
    (case (dk-session:state $module)
@@ -297,8 +315,10 @@
 (= (dk-session:claims $c $says)
    (case $says ((() ()) ((cons $j $more) (let $rest (dk-session:claims $c $more) (cons ($j ($c)) $rest))))))
 (= (dk-session:full $m $name) (str:join "." ($m $name)))
+(= (dk-session:access $m $x)
+   (collapse (match &dk-session:constants (Constant $m $x $k) $k)))
 (= (dk-session:unless-new $m $name)
-   (if (== () (collapse (match &dk-session:constants (Constant $m $name $k) $k))) true
+   (if (== () (dk-session:access $m $name)) true
        (checker:is-wrong (DeclaredTwice $name))))
 
 ; ---- Terms, with a name for each binder that says how many stand outside it. SCOPE has the pairs of
@@ -313,7 +333,7 @@
       ((DkApp $f $args) (let $g (dk-session:term $m $f $scope $d) (dk-session:applied $m $g $args $scope $d)))
       ((DkSType) ("Sort" ("Type")))
       ((DkSId $id) (dk-session:named $m (dk:id $id) $scope))
-      ((DkSQid $q) (dk-session:qualified $m $q))
+      ((DkSQid $q) (dk-session:qualified $m $q dk-session:known))
       ((DkLam $x $b) (let $body (dk-session:below $m $x $b $scope $d) ("Fun" $body)))
       ((DkLamTyped $x $a $b) (dk-session:bound $m "Lam" (dk:id $x) $a $b $scope $d))
       ((DkPiNamed $x $a $b) (dk-session:bound $m "Pi" (dk:id $x) $a $b $scope $d))
@@ -350,19 +370,26 @@
 (= (dk-session:named $m $x $scope)
    (case (dk-session:look $x $scope)
      ((none (dk-session:known $m $m $x)) ((NotHere $why) (checker:is-wrong $why)) ($here $here))))
+; #GDT can inspect even a private symbol. Using that symbol in a term
+; or pattern still requires access to its type.
+(= (dk-session:inspect $_here $m $x)
+   (if (== () (dk-session:access $m $x)) (checker:is-wrong (Unknown $x)) true))
 (= (dk-session:known $here $m $x)
-   (case (collapse (match &dk-session:constants (Constant $m $x $k) $k))
+   (case (dk-session:access $m $x)
      (((public) (let $c (dk-session:full $m $x) ($c)))
       ((private) (if (== $here $m) (let $c (dk-session:full $m $x) ($c)) (checker:is-wrong (Private $x))))
       ($_ (checker:is-wrong (Unknown $x))))))
-(= (dk-session:qualified $here $q)
+(= (dk-session:qualified $here $q $lookup)
    (let* (($text (case $q (((DkQualPlain $t) $t) ((DkQualSid $t) $t) ((DkQualSidQ $t) $t) ((DkQualSidQSid $t) $t))))
           ($separator (if (str:starts-with $text "{|") "|}." ".")) ($at (str:find $text $separator))
           ($end (if (str:starts-with $text "{|") (+ $at 2) $at)) ($n (str:byte-length $text))
           ($module (dk-session:unquoted (str:byte-slice $text 0 $end))) ($name (str:byte-slice $text (+ $end 1) $n)))
-     (case (if (== $here $module) read (dk-session:state $module))
-       ((read (dk-session:known $here $module $name)) (begun (checker:is-wrong (Circle $module)))
-        ($_ (checker:is-wrong (Unread $module)))))))
+     (if (and (== (get-state &dk-session:explicit-import) true)
+              (not (or (== $here $module) (dk-session:visible $here $module))))
+         (checker:is-wrong (NotRequired $module))
+         (case (if (== $here $module) read (dk-session:state $module))
+           ((read ($lookup $here $module $name)) (begun (checker:is-wrong (Circle $module)))
+            ($_ (checker:is-wrong (Unread $module))))))))
 (= (dk-session:unquoted $name)
    (if (str:starts-with $name "{|") (str:byte-slice $name 2 (- (str:byte-length $name) 2)) $name))
 
@@ -547,7 +574,7 @@
        (let* (($i (size-atom (get-state &dk-session:places)))
               ($_kept (dk-session:append! &dk-session:places (Place $t $scope))))
          (dk-session:local "z" $i)))
-      ((global $q) (dk-session:qualified $m $q))
+      ((global $q) (dk-session:qualified $m $q dk-session:known))
       ((named "_")
        (let* (($i (get-state &dk-session:unnamed)) ($_next (change-state! &dk-session:unnamed (+ $i 1)))
               ($x (dk-session:unnamed-name $i))

@@ -695,6 +695,117 @@ def reconstruction_cases():
     return cases
 
 
+def let_assignment_controls():
+    """A definition can be ill typed even when its value is erased by reduction."""
+    zero, one = b.number(0), b.number(1)
+    identity = b.fun(b.NAT, body=lambda k: k)
+    proof = eq_refl(b.ONE, b.NAT, zero)
+
+    def assignment(k, result):
+        ty = eq_type(b.ONE, b.NAT, k, zero)
+        return b.let(ty, proof, lambda _: result)
+
+    for correct, index in ((True, zero), (False, one)):
+        for position, term in (
+            ('value', b.call(identity, assignment(index, zero))),
+            ('annotation', b.let(assignment(index, b.NAT), zero, lambda x: x)),
+            ('body', b.let(b.NAT, index, lambda x: assignment(x, zero))),
+        ):
+            for in_statement in (True, False):
+                doc = b.Library().need('Nat', 'Eq')
+                goal = eq_type(b.ONE, b.NAT, term if in_statement else zero, zero)
+                witness = proof if in_statement else eq_refl(b.ONE, b.NAT, term)
+                doc.theorem('nested', goal, witness)
+                source = 'statement' if in_statement else 'witness'
+                yield f'let in {source}, {position}, valid={correct}', make_310(doc, '4.37.1'), int(not correct), None
+
+
+def nested_proposition_controls():
+    """An older small recursor may copy And's constructors, without gaining K or large elimination."""
+    for container in ('And', 'Or'):
+        for sides in ((True, False), (False, True), (True, True)):
+            for leaf in (False, True):
+                doc = b.Library().need(container, 'True')
+                field = b.call(b.const(container), *(b.const('T') if rec else b.TRUE for rec in sides))
+                constructors = [('leaf', [])] if leaf else []
+                doc.family('T', b.PROP, constructors + [('node', [field])])
+                data = doc.encode()
+                label = f'nested {container} {sides} with leaf {leaf}'
+                yield label, data, 0, None
+                if (container, sides, leaf) != ('And', (True, False), False):
+                    continue
+                for fault in ('K', 'minor count', 'equation', 'recursor type'):
+                    rows = list(map(json.loads, data.splitlines()))
+                    block = rows[-1]['inductive']
+                    main, auxiliary = block['recs']
+                    if fault == 'K':
+                        main['k'] = True
+                    elif fault == 'minor count':
+                        auxiliary['numMinors'] += 1
+                    elif fault == 'equation':
+                        auxiliary['rules'][0]['rhs'] = block['ctors'][0]['type']
+                    else:
+                        auxiliary['type'] = block['types'][0]['type']
+                    yield f'{label}, altered {fault}', encode(rows), 1, None
+
+
+def product_endpoint_controls():
+    """Issue a false witness for a true equation, then change the statement alone.
+
+    A natural product can be zero or equal its first factor. A declaration
+    named Nat.mul may also have an entirely different definition. Each case
+    is asked directly so that ordinary admission cannot hide a false alarm.
+    """
+    def iterate(initial, step, n):
+        return b.call(b.const('Nat.rec', b.ONE), b.fun(b.NAT, body=lambda _: b.NAT),
+                      initial, b.fun(b.NAT, b.NAT, body=step), n)
+
+    def multiply(x, y):
+        return iterate(b.const('Nat.zero'), lambda _, p: b.call(b.const('Nat.add'), p, x), y)
+
+    for name, initial, a, n, result, changed_mul, valid in (
+            ('base', 1, 0, 1, 1, False, True),
+            ('zero-product', 0, 2, 7, 0, False, True),
+            ('positive-factor', 1, 3, 7, 6, False, False),
+            ('theorem', 1, 6, 6, 720, False, True),
+            ('equal-bound', 1, 2, 2, 2, False, True),
+            ('other-product', 1, 1, 7, 1, True, True),
+            ('large-factor', 1, 6, 2**64 + 6, 720, False, False),
+            ('large-statement', 1, 2**64 + 6, 6, 720, False, False),
+    ):
+        d = b.Library().need('Nat', 'Eq')
+        binary = b.arrow(b.NAT, b.NAT, b.NAT)
+        d.define('Nat.add', binary, b.fun(b.NAT, b.NAT, body=lambda x, y: iterate(
+            x, lambda _, z: b.call(b.const('Nat.succ'), z), y)))
+        d.define('Nat.mul', binary, b.fun(b.NAT, b.NAT, body=(lambda _, y: y) if changed_mul else multiply))
+
+        def f(k):
+            return iterate(b.numeral(initial), lambda i, p: b.call(
+                b.const('Nat.mul'), b.call(b.const('Nat.succ'), i), p), b.numeral(k))
+
+        d.theorem('example', b.call(b.const('Eq', b.ONE), b.NAT, f(a), b.numeral(result)),
+                  b.call(b.const('Eq.refl', b.ONE), b.NAT, f(n)))
+        yield name, d.encode(), valid
+
+
+def check_product_endpoints(cetta, program):
+    root = ROOT / 'tests/lean/computed_kernel'
+    controls = list(product_endpoint_controls())
+    with tempfile.TemporaryDirectory() as temp:
+        for label, data, valid in controls:
+            path = Path(temp) / (label + '.ndjson')
+            path.write_bytes(data)
+            probe = subprocess.run(
+                [cetta, '--no-results', '--lang', 'petta', 'check_diagnosis.metta',
+                 program, cetta, path, 'endpoints'],
+                cwd=root, capture_output=True, timeout=60, text=True, check=True)
+            goal = '(Stated 5)' if valid else f'(Refused 4 {len(data.splitlines())} WitnessMismatch)'
+            if probe.stdout.strip() != f'(Probed 5 (deferred 0) {goal})':
+                raise AssertionError((label, goal, probe.stdout, probe.stderr))
+            check_transform(cetta, program, label, data, int(not valid))
+    print(f'PASS: {len(controls)} direct and ordinary product comparisons')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -703,7 +814,11 @@ def main():
     parser.add_argument("--reconstruct", type=Path, metavar="PROGRAM")
     args = parser.parse_args()
     cetta = args.cetta.resolve()
+    if args.gslt:
+        check_product_endpoints(cetta, args.gslt.resolve())
     cases = build_neutral_controls() + build_prop_args_controls() + build_recursive_prop_and_feature_controls()
+    cases.extend(nested_proposition_controls())
+    cases.extend(let_assignment_controls())
     projected = reconstruction_cases()
     cases.extend((label, data, 1, "recursor blocked") for label, data, _ in projected)
     if len({data for _, data, _, _ in cases}) != len(cases):

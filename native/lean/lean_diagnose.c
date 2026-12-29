@@ -358,13 +358,21 @@ static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTer
     switch (tag(k, term)) {
     case L_NAT: case L_STRING: case L_BYTES: {
         LeanTag kind = tag(k, term);
-        const LeanDecl *type = lean_find(k, kind == L_NAT ? k->nat : kind == L_STRING ? k->string : k->byte_array);
-        if (type) return foreign_literal_type(k, kind, type) ? "literal type declared otherwise than in Lean" : NULL;
-        if (k->skipped_literals & (1u << kind)) return "literal type outside the safe prefix";
-        if (kind == L_NAT && expected && tag(k, expected) == L_CONST) {
-            const LeanDecl *wanted = lean_find(k, first(k, expected));
-            if (rigid_constant(k, wanted) || (wanted && wanted->kind == LD_FAMILY))
-                return "numeral at a different declared type";
+        LeanTerm lit_type = kind == L_NAT ? k->nat : kind == L_STRING ? k->string : k->byte_array;
+        const LeanDecl *type = lean_find(k, lit_type);
+        if (type && foreign_literal_type(k, kind, type))
+            return "literal type declared otherwise than in Lean";
+        if (!type && (k->skipped_literals & (1u << kind)))
+            return "literal type outside the safe prefix";
+        if (expected) {
+            uint32_t argc = 0;
+            LeanTerm head = lean_spine(k, expected, &argc);
+            if (tag(k, head) == L_CONST && (argc > 0 || first(k, head) != lit_type)) {
+                const LeanDecl *wanted = lean_find(k, first(k, head));
+                if (rigid_constant(k, wanted) || (wanted && wanted->kind == LD_FAMILY))
+                    return kind == L_NAT ? "numeral at a different declared type"
+                                         : "literal at a different declared type";
+            }
         }
         return NULL;
     }

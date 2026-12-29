@@ -56,6 +56,12 @@
 (infer CompareIndexed (($F "Expr") ($p "Expr") ($q "Expr") ($v "Expr"))
   (indexedCall $p)
   --- (compareFirst ("Says" ("lean:app" ("lean:app" $F $p) $q) ("Proved" $v))))
+; Calls of the same function at different inputs can have a short
+; comparison. Only the compiled definition can establish a mismatch.
+(infer CompareInputs (($F "Expr") ($g "Expr") ($x "Expr") ($y "Expr") ($h "Expr") ($a "Expr"))
+  (check (apart $x $a))
+  --- (compareFirst ("Says" ("lean:app" ("lean:app" $F ("lean:app" $g $x)) $y)
+                   ("Proved" ("lean:app" $h ("lean:app" $g $a))))))
 ; A previously checked declaration may suggest a counterexample at a
 ; named type. It only supplies a candidate to the ordinary admission test.
 (infer NamedSample (($c "Name") ($d "Name") ($v "Value"))

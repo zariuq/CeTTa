@@ -1381,9 +1381,9 @@
       ($_ (case (collapse (statement:compare-first $t $v))
             (((cons true ()) (let $_closed (statement:grounded $m) (statement:say (compare-body (of made $m)))))
              ($_ true)))))))
-; Two uses of an argument can expose a mismatch at a small part of
-; the judgment. The reader only suggests an order. The session checks
-; whether the relation and the witness actually permit that comparison.
+; Two arguments can expose a mismatch at a small part of the judgment.
+; The witness may refer to a third expression. Only its inferred type
+; tells the session whether this comparison is justified.
 (= (statement:compare-first $t $v)
    (case (statement:term-at $v)
      (((Lambda $_x $_i $_a $inner)
@@ -1398,10 +1398,10 @@
       ($_ (statement:diagonal $t $v)))))
 (= (statement:diagonal $t $v)
    (case (statement:term-at $v)
-     (((App $_proof $a)
+     (((App $_proof $_value)
        (let* (((App $left $y) (statement:term-at $t))
               ((App $_relation $x) (statement:term-at $left)))
-         (and (not (== $x $y)) (or (== $x $a) (== $y $a)))))
+         (not (== $x $y))))
       ($_ false))))
 (= (statement:power-equation $t)
    (let* (((App $left $z) (statement:term-at $t)) ((Number 0) (statement:term-at $z))
@@ -1832,7 +1832,7 @@
           ((NewType $_c $_t $_ps $_u $_all $_cs $flags $_structure $_counts) $first)
           (($_k $impredicative $_large $_recursive) $flags)
           ($marks ($k $impredicative $large $recursive))
-          ($says (statement:declaration-link $level $marks))
+          ($says (statement:declaration-link $level $marks (not (== $others ()))))
           ($last (cons $says (statement:level-links $ps ())))
           ($links (union-atom $body (cons ("Where" ()) (union-atom $front $last))))
           ($m (statement:chain (app "@tuple" "Done") $links)))
@@ -1857,10 +1857,17 @@
 
 ; The new types lie in the universe at the end of the first one. The recursors go into every
 ; universe, or only into Prop, and with K they compute on every proof.
-(= (statement:declaration-link $level ($k $impredicative $large $recursive))
+; Before explicit features, a nested proposition with a small recursor
+; may copy a structure such as And. EarlierField checks its fields in
+; Prop and EarlierInto keeps the motive in Prop. Its own structure
+; markers were fixed by with-structure above. Explicit impredicativity
+; still forbids projections even in a copied group.
+(= (statement:declaration-link $level ($k $impredicative $large $recursive) $nested)
    (let* ((true (statement:hold (not (and $impredicative $large)) ImpredicativeAndLarge))
-          ($into (if $impredicative "Unbounded" (if $large "Large" "Small")))
-          ($mode (if (== (get-state &statement:release) Lean438) (app "@tuple" $into)
+          ($explicit (== (get-state &statement:release) Lean438))
+          ($unbounded (and $impredicative (or $explicit (not $nested))))
+          ($into (if $unbounded "Unbounded" (if $large "Large" "Small")))
+          ($mode (if $explicit (app "@tuple" $into)
                      (app "@tuple" "Inferred" (app "@tuple" $into))))
           ($permits (if $k (app "@tuple" "WithK" $mode) $mode))
           ($recurses (if $recursive "Recursive" "NonRecursive"))

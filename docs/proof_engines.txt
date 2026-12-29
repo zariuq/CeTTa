@@ -1,9 +1,13 @@
 Proof checkers in CeTTa
 =======================
 
+docs/proofs/README.md is a short guide with examples to try.
+
 CeTTa has a checker written in C for each of four logics. The readers
 --lang lean, mm0, hol and mg run it on a document. The MeTTa libraries
-lib_lean, mm0kernel, holkernel and megalodon call the same code.
+lib_lean, mm0kernel, holkernel and megalodon call the same code. So do
+two programs without MeTTa, which make cetta-lean and make cetta-proofs
+build. They take the same options.
 
 For Lean there is a second checker, the MeTTa program
 lib/lean_kernel.metta. The PeTTa evaluator runs it on the terms of an
@@ -494,9 +498,9 @@ Arena entry
   ./cetta --no-results --lang petta tools/lean_arena/prepare.metta ARENA \
     --ref BRANCH --rev COMMIT > entry.patch
 
-The default entry, cetta, uses eight native workers. Add --with-transform
-before ARENA for a second entry, cetta-transform, from the same revision.
-Both use the same lightweight core build. In the second entry, CeTTa's
+The default entry, cetta, is the program cetta-lean with eight workers.
+Add --with-transform before ARENA for a second entry, cetta-transform,
+from the same revision. It uses the core build of cetta. There, CeTTa's
 JSON library reads each record, the compact reader tracks row uses,
 MeTTa constructs the questions and the
 generic Transform runtime applies the compiled Lean rules. To exercise
@@ -594,7 +598,26 @@ label when present. A first declaration carrying explicit features
 selects the transitional 4.38 profile. Format 3.2.0 uses the explicit
 permissions throughout. The options --hostile, --conversions and
 --versions compare additional controls. An undecided case contributes
-no decision. Repeat --bin to check fresh exports across releases.
+no decision.
+
+  python3 tests/lean/qualify_gslt.py ./cetta METTAPEDIA \
+    --structure --output structures.jsonl
+
+The structural suite uses the signed fixtures for names, indexed
+families, literals and conversion. It includes pairs where two calls
+differ at one input. An arbitrary function can observe a different
+number there. Replacing a proof by another proof of the same proposition
+or changing an argument ignored by a constant function preserves equality.
+The expected judgments come from the fixtures. A native policy decline
+does not supply an expected judgment.
+
+The default reader uses the Transform grammar. Use --reader json
+--compact-input for the Arena reader, or --reader parser for the
+generated parser. Each row records the reader, input policy, program
+and executable. Only the two generated readers have a grammar digest.
+Use --portable-core separately to check the restricted fragment
+under unknown version labels. Keep these observations separate from
+the default reader policy. See docs/lean_export_check.txt.
 
   python3 tests/lean/check_release_exports.py --gslt ./cetta --bin LEAN_BIN
 

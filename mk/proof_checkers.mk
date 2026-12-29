@@ -1,3 +1,32 @@
+# The kernels written in C as programs of their own, without the MeTTa languages. They take the options of
+# cetta --lang lean, mm0, hol-light and megalodon and give the same answers and exit status.
+#
+#   make cetta-lean               Lean's kernel, with its proofs for Metamath Zero
+#   make cetta-proofs             the kernels of Lean, MM0, HOL Light and Megalodon
+#   make test-proof-programs      the same answers as cetta on right and wrong files
+#
+# If a kernel comes to need another file, the link fails until the file stands here.
+LEAN_PROGRAM_SRC = native/proof_main.c $(filter-out native/lean/lean_cetta_module.c,$(filter native/lean/%,$(SRC))) \
+	$(patsubst %,native/mm0/mm0_%.c,base holes mmb spec writer) \
+	$(patsubst %,native/tcalc/tcalc_%.c,actions binder collection context core.export derivation digits enumeration \
+		formation memory numbers pool prove scoped) \
+	native/decimal_value_v1.c native/json_direct_v1.c native/rule_module/rc_hole_ledger.c \
+	$(patsubst %,src/%.c,atom binding/frame_identity deep_call native_sha256 scalar_trie string_ops symbol u64_index)
+PROOF_PROGRAM_SRC = $(LEAN_PROGRAM_SRC) native/mm0/mm0_cetta_module.c native/mm0/mm0_semantic.c src/seal.c \
+	$(patsubst %,native/hol_light/hol_%.c,api cli core env export gc print qdag stream) \
+	$(patsubst %,native/megalodon/mg_%.c,aby aby_instance cli conv elab front hash library ops pfg profiles proof \
+		reader_instance rules run session sexpr store theory type_megaauto upstream)
+proof_program_objects = $(patsubst %.c,%.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o,$(1))
+cetta-lean: $(call proof_program_objects,$(LEAN_PROGRAM_SRC))
+cetta-proofs: $(call proof_program_objects,$(PROOF_PROGRAM_SRC))
+cetta-lean cetta-proofs: $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES)
+	$(CC) $(CFLAGS) -o $@ $(filter-out %.a,$^) $(TCALC_ARCHIVE) -lm -pthread $(GMP_LDFLAGS)
+-include $(patsubst %.o,%.d,$(call proof_program_objects,native/proof_main.c))
+.PHONY: test-proof-programs
+test-all: test-proof-programs
+test-proof-programs: cetta-lean cetta-proofs $(BIN)
+	@sh tests/proof_checkers/programs.sh "$(abspath $(BIN))" "$(abspath cetta-lean)" "$(abspath cetta-proofs)"
+
 # The programs that check proofs, compiled from the modules that define five logics (langdef). A program is the text
 # of a module, compiled to the Transform calculus. Questions are appended to it, or a session loads it.
 #

@@ -147,6 +147,27 @@ def exercise(binary, programs, directory):
           'Refused', strict, incompatible)
     check(patterns, aliases + '[x,y] visit x y (mk y) (mk x) --> x.', 'Accepted', strict)
 
+    # The same cycle a = f b d, b = f a c arises with and without
+    # dependent arguments. Even without --type-lhs the result needs a type.
+    for domain in ('A', 'B a'):
+        mutual = ('A : Type. B : A -> Type. '
+                  f'f : a:A -> {domain} -> A. cons : a:A -> b:{domain} -> B (f a b). '
+                  'def calc : a:A -> b:A -> B a -> B b -> Type. '
+                  '[a,b,c,d] calc a b (cons b d) (cons a c) --> ')
+        check(patterns, mutual + 'A.', 'Accepted')
+        check(patterns, mutual + 'f.', 'Refused', message='a rewrite rule')
+        check(patterns, mutual + 'A.', 'Refused', strict, incompatible)
+
+    # The constraints give X = g Y, f X = g Z and f (f X) = g U.
+    # Each use of f (g x) --> x exposes the next substitution.
+    nested = ('A : Type. def f : A -> A. def g : A -> A. [x] f (g x) --> x. '
+              'T : A -> Type. t : x:A -> T x. '
+              'def test : X:A -> T X -> T (f (f X)) -> T (f X) -> T X. '
+              '[X,Y,Z,U] test X (t (g Y)) (t (g U)) (t (g Z)) --> t ')
+    for program in (patterns, eta):
+        check(program, nested + '(g (g (g U))).', 'Accepted')
+        check(program, nested + '(g (g U)).', 'Refused', message='a rewrite rule')
+
     # A missing profile or interrupted search gives no logical verdict.
     check(patterns, cycle, 'Limit', [*strict, '--budget', '1'], readers=('parser',))
     check(base, pattern, 'Error', strict, '(NoProgram ', readers=('parser',))
@@ -223,6 +244,39 @@ def exercise(binary, programs, directory):
     check(base, uses, 'Accepted')
     module.write_text('U : Type. T : U.')
     check(base, uses, 'Refused')
+    # An explicit require makes the imported names visible from that
+    # entry onward. Dependencies of the imported module are visible too.
+    explicit = ['--explicit-import', 'true']
+    unavailable = '(NotRequired "Inputs")'
+    module.write_text('T : Type.')
+    check(patterns, uses, 'Accepted', ['--explicit-import', 'false'])
+    check(patterns, uses, 'Refused', explicit, unavailable)
+    check(patterns, uses + ' require Inputs.', 'Refused', explicit, unavailable)
+    check(patterns, 'require {|Inputs|}. ' + uses, 'Accepted', explicit)
+    check(patterns, '#REQUIRE Inputs. require Inputs. ' + uses, 'Accepted', explicit)
+    check(patterns, 'T : Type. a : Scope.T.', 'Accepted', explicit)
+    check(patterns, 'require Missing.', 'NotRead', explicit, '(NoFile "Missing")')
+    check(patterns, '#ASSERTNOT Missing.T : Type.', 'NotRead', message='(NoFile "Missing")')
+    check(patterns, '#ASSERTNOT Inputs.T : Type.', 'Refused', explicit, unavailable)
+    check(patterns, 'require Inputs. x : Inputs.Wrong.', 'Refused', explicit, '(Unknown "Wrong")')
+    check(base, '#GDT Unknown.', 'Refused', message='(Unknown "Unknown")')
+    check(base, 'T : Type. #GDT T.', 'Accepted')
+    check(base, '#GDT Inputs.T.', 'Accepted')
+    check(base, '#GDT Inputs.T.', 'Refused', explicit, unavailable)
+    check(base, '#GDT Missing.T.', 'NotRead', message='(NoFile "Missing")')
+    (directory / 'Hidden.dk').write_text('private T : Type.')
+    check(base, 'require Hidden. #GDT Hidden.T.', 'Accepted', explicit)
+    check(base, 'require Hidden. #GDT Hidden.T. a : Hidden.T.', 'Refused', explicit, '(Private "T")')
+    (directory / 'More.dk').write_text('require Inputs. b : Inputs.T.')
+    check(eta, 'require More. ' + uses, 'Accepted', explicit)
+    (directory / 'Other.dk').write_text('b : Inputs.T.')
+    check(patterns, 'require Inputs. require Other.', 'Refused', explicit,
+          '(Refused "Other" 0 (NotRequired "Inputs"))')
+    module.write_text('T : Type. a : Unknown.')
+    check(base, 'require Inputs.', 'Refused', message='(Refused "Inputs" 1 (Unknown "Unknown"))')
+    check(base, uses, 'Refused', explicit, unavailable)
+    check(base, uses, 'Error', explicit + explicit, readers=('parser',))
+    check(base, uses, 'Error', ['--explicit-import', 'other'], readers=('parser',))
     return count
 
 

@@ -350,7 +350,9 @@
 ; A module that is not found says nothing about the file.
 !(test (let* (($some (some-types)) ($entries ("c : other.A."))) (tally (collapse (each-unread $some $entries)))) (1 ()))
 ; ---- What stands in a comment or in a pragma is not read, and everything else is.
-(= (hidden) (let $some (some-types) (
+(= (hidden) (let* (($some (some-types))
+                   ($multiline (after $some "#PRINT \"text.\n(; # ignored.\"."))
+                   ($escaped (after $some "#PRINT \"a\\q\\\"|b\"."))) (
    ("a comment in a comment" $some "(; c : a. (; ;) ;) c : A." "(; c : A. (; ;) ;) c : a.")
    ("a pragma ends before a tab" $some "#PRAGMA one.\tc : A. #PRAGMA two." "#PRAGMA one.\tc : a. #PRAGMA two.")
    ("a pragma ends before the end of a line" $some
@@ -359,10 +361,12 @@
     "#PRAGMA (; one. def c : A (; -> A ;) := a. #PRAGMA ;) two."
     "#PRAGMA (; one. def c : A (; -> A ;) := x => x. #PRAGMA ;) two.")
    ("no comment begins in a quoted name" $some "def {|(;|} : A := a (; ;)." "def {|(;|} : A := b (; ;).")
+   ("a print message crosses a line" $multiline "c : A." "c : a.")
+   ("a backslash protects any following character in a print message" $escaped "c : A." "c : a.")
    ("no string begins in a comment" $some "(; \" ;) c : A. (; \" ;)" "(; \" ;) c : a. (; \" ;)")
    ("a pragma of two lines" $some "#PRAGMA one\ntwo. c : A." "#PRAGMA one\ntwo. c : a.")
    ("a module is read when it is mentioned" $some "c : first.A." "c : first.a."))))
-!(test (let $table (hidden) (tally (collapse (each $table)))) (8 ()))
+!(test (let $table (hidden) (tally (collapse (each $table)))) (10 ()))
 ; ---- Where a text is none of Dedukti's, and why.
 (= (no-texts) (
    ("A : Type.\nx : ." (NoParse 2 5 (expected Name "(" "Type")))

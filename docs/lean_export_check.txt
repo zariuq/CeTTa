@@ -20,11 +20,15 @@ small limit. Unless that query finds a mismatch, publication can still
 use the full budget. If the full check needs a diagnostic, an unfinished
 probe can be retried. The progress counter includes these questions.
 
-For large blocks the first attempt can give the inferences their
-turns in source order. The work bound is proportional to the new
-expressions. An incomplete attempt publishes nothing. Ordinary search
-remains available with its own allowances. A first answer kept under
-one schedule cannot determine the other's result.
+For large blocks a short first attempt runs in source order with
+an allowance proportional to the number of new expressions. Even a
+small proof can require a large conversion. If the full budget allows,
+a fair attempt gets 128 times the retry allowance and a longer pass
+in source order can use twice that. Neither exceeds the full budget
+for one question. Only an incomplete or undecided search can advance
+to another schedule. Neither publishes anything. Ordinary search with
+the full budget is the final attempt. A zero retry budget skips the
+preliminary attempts.
 
 make proof-checkers builds ./cetta, the compiled logic in
 runtime/checkers/lean.tcalc, and its stored line readers beside it.
@@ -55,6 +59,14 @@ The 4.36 strategy can inspect a proof before a recursor step. The 4.37
 strategy delays that inspection. Both use the older quotient universe
 and infer elimination permissions from the family. The 4.38 profile
 uses the revised quotient universe and explicit permissions.
+
+An older proposition with a small recursor may have a constructor
+argument such as And T True, where T is the new proposition. Checking
+the copied constructors of And uses Inferred Small. The original rows
+of T still have no projections and no eta, and its motive stays in
+Prop. With explicit features, marking that block impredicative forbids
+the copied structure. ReleaseNested.lean exercises both versions and
+the release test also tries the proof of another proposition.
 
 PROGRAM is runtime/checkers/lean.tcalc. The compiler starts with
 langdef/lean/LeanReduction.module. LeanComputation.module provides the
@@ -114,10 +126,22 @@ original declaration available for checking.
 A proof of a different true proposition can have the wrong type.
 For example, the reflexivity proof for 1 = 1 cannot establish 3 = 3.
 The comparison checks the domain of an index and observes the two data
-values. It also checks applications inside a supplied witness. A defined
-family may ignore an argument, and distinct proofs of one proposition
+values. If the witness has type F a a and the statement is F x y, a
+checked mismatch of a and y can suffice even when x is an expensive
+recursive call. This requires a rigid family, a shared data domain
+and a typed comparison. Convertible presentations of a remain valid.
+
+The checker also inspects applications and local definitions inside
+statements and witnesses. An unused let still needs a well-typed
+assignment. The body is inspected with the actual local definition.
+A defined family may ignore an argument, and distinct proofs of one proposition
 may be interchangeable. Neither a syntactic difference alone nor an
 unsuccessful search suffices to report a mismatch.
+For example, one recursor equation may expose a product m * k. A
+positive numeral strictly smaller than m cannot be this product, even
+when evaluating k would require many recursive calls. This check needs
+the equations for natural numbers, addition and multiplication. A name
+alone confers no arithmetic meaning.
 In particular, an elimination waiting for a variable and a projection
 of a neutral receiver can be distinguished at a data type without eta.
 The program must exhibit each obstruction. A comparison involving a
@@ -219,8 +243,11 @@ Each statement is put to the program as a question. A declaration is published
 for the later ones when its question is answered, never before. So a theorem
 that cites itself, or two that cite each other, are refused.
 
-A theorem is asked with its proof, and an opaque constant with its value. Only
-the statement is kept, or the type, and no later question looks at the rest.
+The checker asks about a theorem together with its proof, or an opaque
+constant together with its value. It publishes only the statement or
+type. In the 4.36 and 4.37 profiles it can also retain an earlier proof
+as a suggestion for elimination. The proposed constructor must check at
+the requested proposition.
 
 With --progress a line (Asking N LINE) stands before each question, with its
 number and the line of the file. The verdict comes after them.
@@ -233,9 +260,9 @@ printable is written as its escape. The exit status says the same in short:
 
   0  (Checked (Stated N) (asked M) (computed K) (axioms (...)) (aside (...)))
 
-     All N declarations of the file are admitted (Stated here corresponds to
-     Accepted in the other checkers). M questions were asked for them, and K
-     times a type was computed before its declaration could be read.
+     The reader processed N declarations, including any set aside below.
+     The checker admitted the logical declarations. It asked M questions
+     and computed K types while reading declarations.
 
      axioms  the admitted assumptions, in order. With the open policy,
              additional assumptions need only be well-formed types.
@@ -244,7 +271,7 @@ printable is written as its escape. The exit status says the same in short:
 
   1  (Checked (Refused N LINE WHY) ...)
 
-     N declarations are admitted, and the one at this line is not:
+     The reader processed N declarations before the error on this line.
 
      (NotAdmitted QUESTION)       the admission procedure refused this
                                   declaration, including its supplied body
@@ -314,11 +341,10 @@ printable is written as its escape. The exit status says the same in short:
      wrong arguments              prints the usage line to stderr, with no
                                   verdict line
 
-A run that was ended from outside, by a time limit or for want of memory,
-prints no verdict and has an exit status above 100. Only 0 says that the file
-is right, and 2 and more say nothing about it. Status 1 is a refusal if its
-line is there: cetta ends with 1, too, when it cannot write its output or
-cannot read the command.
+Read the verdict line together with the exit status. An interrupted run
+gives no verdict. In particular, status 1 means refusal only with a
+Refused line. CeTTa can also exit with 1 if it cannot read the command
+or write its output.
 
 Programs in a proof
 -------------------
@@ -331,8 +357,8 @@ A program has no code if it looks at an element of a quotient, or of a family
 with an index, such as a vector of a given length. The equality test that Lean
 derives for a type has one, except if a constructor has two fields of the type
 itself, as in a tree. A program without a code is compared like any other term,
-by opening one definition after the other. This takes much longer for each step,
-so a long one can end undecided. It cannot make the verdict wrong.
+by opening one definition after the other. This takes much longer for
+each step, so a long computation can leave the question undecided.
 
 What a verdict does not say
 ---------------------------
@@ -433,8 +459,10 @@ MeTTapedia's checked_of_accepts in Mettapedia/Logic/TierZero/Adequacy/
 LeanComputationSource/Files.lean concerns the inferences assembled in
 Text.lean. Under uniqueness of names and references to earlier declarations,
 successive admissions there give a derivation of the file in Lean's logic.
-This result concerns positive admission. Its scope depends on the exact
-text for which the inference proofs were checked.
+That text requires numerical evidence at BoundPower and BoundShift. Both
+sites need a result of the operation and a difference from the bound.
+The theorem concerns positive admission under those premises. It gives
+no conclusion from an unsuccessful search.
 
 With METTAPEDIA_LEAN_ROOT set to the Lean project of MeTTapedia,
 make test-proof-checker-modules compares the two copies of each module.
