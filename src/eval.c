@@ -31430,9 +31430,7 @@ petta_generated_space_name_not_in_use(CettaGeneratedName name) {
         if (!cetta_generated_name_spell(CETTA_NAME_KIND_SPACE, name, text,
                                         sizeof(text)))
             return name;
-        SymbolId named = g_symbols ? symbol_lookup_cstr(g_symbols, text)
-                                   : SYMBOL_ID_NONE;
-        if (named == SYMBOL_ID_NONE || !registry_lookup_id(g_registry, named))
+        if (!registry_lookup(g_registry, text))
             return name;
         name = cetta_name_fresh(CETTA_NAME_KIND_SPACE);
     }
