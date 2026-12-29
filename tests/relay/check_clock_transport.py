@@ -1,8 +1,11 @@
 """Positive and negative verification of Material.module judgment transport and the tick/tock clock."""
 import argparse
+import json
 from itertools import product
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 
 from conformance import Relay
 
@@ -337,11 +340,77 @@ def check_negative_controls(r):
 """, "()", "(Picture 0 (()))", "(Outside foundation cyclic)")
 
 
+def check_clock_language(r):
+    """Compare the checked finite observation to the host's temporal reading."""
+    root = ROOT / "examples/relay/clock_region"
+
+    def project(suffix, call, *args):
+        source = root.with_suffix(suffix).read_text() + "\n" + call
+        p = r.execute(source, "--quiet", "--no-results", *args)
+        assert p.returncode == 0 and not p.stderr, (p.returncode, p.stderr)
+        return p.stdout
+
+    text = project(".metta", "!(println! (clock-module &turn))")
+    assert text == project(".indent.metta", "println!(clock-module(&turn))", "--syntax", "indent")
+    wrong = "!(println! (clock-module (method:prepare (transition (reading &time)))))"
+    assert project(".metta", wrong).strip() == "(Refused transition)"
+
+    def invoke(*args):
+        return subprocess.check_output([r.binary, *args], text=True, timeout=20)
+
+    some = "(nu X (mu Y (or (and (is tock) (dia X)) (dia Y))))"
+    # Require progress at every reachable state to exclude deadlock.
+    every = "(nu X (and (and (dia top) (box X)) (mu Y (or (is tock) (and (dia top) (box Y))))))"
+    edge = 'FromTock : "tock" ~> "tick";'
+    assert text.count(edge) == 1
+    with tempfile.TemporaryDirectory() as work:
+        page = Path(work) / "Pulse.module"
+        script = Path(work) / "Steps.tcalc"
+        page.write_text(text)
+        image = json.loads(invoke("--oslf", "--ntt", page))
+        assert image["sorts"] == ["Clock"]
+        assert {rule["name"] for rule in image["rules"]} == {"FromTick", "FromTock"}
+        logic = Path(work) / "Predicates.module"
+        logic.write_text(invoke("--oslf", "--ntt-module", page))
+        constructors = json.loads(invoke("--oslf", "--ntt", logic))["constructors"]
+        sorts = {entry["head"]: entry for entry in constructors}
+        assert sorts["nu:Clock"]["arguments"][0]["binds"] == "PredClock"
+        assert sorts["dia:FromTick"]["result"] == "PredClock"
+        for variant, expected in (
+            (text, ("established", "established")),
+            (text.replace(edge, edge + ' Idle : "tick" ~> "tick";'), ("established", "refuted")),
+            (text.replace(edge, ""), ("refuted", "refuted")),
+        ):
+            page.write_text(variant)
+            for formula, want in zip((some, every), expected, strict=True):
+                result = invoke("--oslf", page, formula, "tick", "0", "1", "4")
+                short, partial, last = map(json.loads, result.splitlines())
+                assert short["answer"] == "suspended" and last["answer"] == want, result
+                if variant != text:
+                    continue
+                assert partial["answer"] == "suspended"
+                observations = last["observations"]
+                assert len(observations) == 2 and all(row["complete"] for row in observations)
+                assert {row["term"]: row["targets"] for row in observations} == {
+                    '("tick")': ['("tock")'], '("tock")': ['("tick")']}
+                for row in observations:
+                    [step] = row["edges"]
+                    assert step.startswith("(edge (prove ") and step.endswith(")")
+                    proof = step[6:-1]
+                    changed = proof.replace("FromTick", "FromTock") if "FromTick" in proof else (
+                        proof.replace("FromTock", "FromTick"))
+                    for claim, verdict in ((proof, "checked"), (changed, "invalid-witness")):
+                        script.write_text(image["transform"] + f"(check-proof {claim})\n")
+                        assert invoke("--lang", "tcalc", script).startswith(f"(proof {verdict} ")
+    print("PASS: clock projection in both syntaxes, native predicates, recurrence and altered evidence")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
     r = Relay(parser.parse_args().binary)
     check_lattice(r)
+    check_clock_language(r)
     check_example(r)
     check_crossings(r)
     check_negative_controls(r)

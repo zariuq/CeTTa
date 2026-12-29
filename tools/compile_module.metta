@@ -1,8 +1,11 @@
 ; Compiles a theory of a module to a program of the Transform calculus:
 ;
-;   cetta --no-results --lang petta tools/compile_module.metta PROGRAM MODULE THEORY [STRATEGY]
+;   cetta --no-results --lang petta tools/compile_module.metta PROGRAM MODULE THEORY [STRATEGY|--inferences|--proofs]
 ;
-; PROGRAM is the file that is written. With a STRATEGY, the name of a block of the theory, the judgments
+; The default target consumes goals and their quoted continuations. Use
+; --inferences for the declarations read by the judgment and proof services.
+; --proofs makes a firing program that reconstructs statements from proof terms.
+; With a STRATEGY, the name of a block of the theory, the judgments
 ; are asked as this block says, and a premise is answered by what the module computes for it. An inference
 ; with a premise that nothing computes is then left out, and named.
 ; The exit status is 0 if PROGRAM is written, 1 if the module is refused, 2 if PROGRAM cannot be written,
@@ -15,12 +18,18 @@
    (case $arguments
      (((cons $program (cons $module (cons $theory ())))
        (compile-module:write (compile-module:text $program)
+         (gslt:compile-firings (compile-module:text $module) (compile-module:text $theory) LNil)))
+      ((cons $program (cons $module (cons $theory (cons --proofs ()))))
+       (compile-module:write (compile-module:text $program)
+         (gslt:compile-with-proofs (compile-module:text $module) (compile-module:text $theory) LNil Firings)))
+      ((cons $program (cons $module (cons $theory (cons --inferences ()))))
+       (compile-module:write (compile-module:text $program)
          (gslt:compile-transform (compile-module:text $module) (compile-module:text $theory) LNil)))
       ((cons $program (cons $module (cons $theory (cons $strategy ()))))
        (compile-module:write (compile-module:text $program)
          (gslt:compile-computing (compile-module:text $module) (compile-module:text $theory) LNil
            (compile-module:text $strategy))))
-      ($_ (let $_said (println! "arguments: PROGRAM MODULE THEORY [STRATEGY]") 3)))))
+      ($_ (let $_said (println! "arguments: PROGRAM MODULE THEORY [STRATEGY|--inferences|--proofs]") 3)))))
 (= (compile-module:write $program $compiled)
    (case $compiled
      (((Compiled $_rules $_frames $text) (compile-module:written $program (fs:write $program $text)))

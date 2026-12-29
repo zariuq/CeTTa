@@ -1,4 +1,4 @@
-{- A Python-style presentation of MeTTa atoms, version 1.2. Indentation
+{- Indented syntax for MeTTa atoms, version 1.3. Indentation
    delimits blocks.  1.1 reads every text of 1.0 and adds the data look
    f{a, b} and the loop over a list's items, for x of [a, b].
 
@@ -51,9 +51,11 @@
      let p = e in b   let* p = e, q = f in b
      (a, b)  @e  *e  or and == < > <= >= + - * / %  A -> B
    In 1.2 $`x-1` names a variable while $x-1 still subtracts one.
+   In 1.3 a named block stores (Block name (row ...)). Each line is
+   a row of atoms. The receiving program interprets the rows.
    Words: $x is a variable; `any symbol` is a symbol; # starts a comment;
    keywords are soft (a name wherever the grammar cannot take the keyword). -}
-Module MeTTaPythonStylePresentation {
+Module MeTTaIndentPresentation {
   Theory Lexical() {
     Empty Terms {
       comment "#" ;
@@ -73,6 +75,12 @@ Module MeTTaPythonStylePresentation {
       separator Stmt ";" ;
       SFact . Stmt ::= "atom" Exp ;
       SDef  . Stmt ::= "def" Exp7 ":" "{" Seq "}" ;
+      SBlock . Stmt ::= Exp7 ":" "{" [Row] "}" ;
+      separator nonempty Row ";" ;
+      OneRow . Row ::= [Part] ;
+      separator nonempty Part "" ;
+      PartEq . Part ::= "=" ;
+      PartAtom . Part ::= Exp8 ;
       SEq   . Stmt ::= Exp "=" Exp ;
       SType . Stmt ::= Exp "::" Exp ;
       SRun  . Stmt ::= Exp ;
@@ -150,6 +158,6 @@ Module MeTTaPythonStylePresentation {
       separator Exp "," ;
     }
   }
-  Theory PythonStyle() { Statements(Lexical()) }
-  theory PythonStyle()
+  Theory Indent() { Statements(Lexical()) }
+  theory Indent()
 }

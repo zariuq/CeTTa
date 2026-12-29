@@ -81,13 +81,7 @@ static bool available(Typing *c, Atom *name) {
 /* The result of applying the declaration's type to exactly its spine. */
 static Atom *apply_spine(Typing *c, const Local *ctx, Atom *type, Atom *x, unsigned arity) {
     if (inputs(x) != arity) return reject(c, "arity");
-    for (unsigned i = 1; i <= arity; ++i) {
-        if (!form(type, "Pi", 2)) return reject(c, "telescope");
-        if (!check(c, ctx, arg(x, i), arg(type, 1))) return NULL;
-        type = open_body(c, arg(type, 2), arg(x, i));
-        if (!type) return NULL;
-    }
-    return type;
+    return declared_spine(c, ctx, type, x, NULL, arity);
 }
 
 static Family *instance_at(Typing *, const Local *, Family *, Atom *);
@@ -163,13 +157,8 @@ static unsigned binders(Atom *type) {
     return count;
 }
 
-static bool check_constructor(Typing *c, Family *f, Constructor *k, Atom *decl) {
-    if (inputs(decl) != 1 || !available(c, arg(decl, 0))) {
-        reject(c, "constructor-name");
-        return false;
-    }
-    k->name = arg(decl, 0);
-    Atom *tail = k->type = arg(decl, 1);
+static bool check_constructor(Typing *c, Family *f, Constructor *k, Atom *type) {
+    Atom *tail = k->type = type;
     k->arity = binders(tail);
     if (k->arity == UINT32_MAX || k->arity < f->parameters) {
         reject(c, "constructor-parameters");
@@ -221,10 +210,32 @@ static bool check_constructor(Typing *c, Family *f, Constructor *k, Atom *decl) 
     return level(c, ctx, tail) >= 0;
 }
 
+/* Only retry a failed reading. Discard its level demands, but charge
+ * the original check and the search. No temporary slot can enter a
+ * family, and the proposed type still has to pass the entire check. */
+static Atom *reread_domain(Typing *c, Atom *written, Requirements before) {
+    if (!c->result.reason || c->episode->completion != CETTA_EVAL_COMPLETE) return NULL;
+    Typing trial = *c;
+    trial.result = (RelayJudgment){.steps = c->result.steps};
+    trial.memo = NULL;
+    trial.obligations = NULL;
+    Atom *type = fill(&trial, NULL, written, NULL);
+    c->result.steps = trial.result.steps;
+    if (c->episode->completion != CETTA_EVAL_COMPLETE) {
+        c->result = trial.result;
+        return stop(c, CETTA_NIK_OUTCOME_INCOMPLETE, "bounded");
+    }
+    if (!type || trial.result.reason || trial.obligations || atom_has_vars(type) ||
+        atom_eq(type, written)) return NULL;
+    c->result = trial.result;
+    c->needs = before;
+    return c->retained == c->arena ? type : atom_deep_copy(c->retained, type);
+}
+
 /* Admit the kind before the constructors. In the constructor pass only
  * the family itself is visible; no constructor may manufacture the type
  * that would authorize its own declaration. */
-static bool admit(Typing *c, const RelayDeclaration *d) {
+static bool admit(Typing *c, const RelayDeclaration *d, bool read) {
     Atom *spec = d->spec;
     if (!available(c, d->name) || !form(spec, "Inductive", 3) || atom_has_vars(spec)) {
         reject(c, "family-declaration");
@@ -248,7 +259,15 @@ static bool admit(Typing *c, const RelayDeclaration *d) {
      * later question uses only a different constructor of the family. */
     c->needs = (Requirements){0};
     if (arity) require_extension(c, "inductive-family");
-    if (level(c, NULL, kind) < 0) return false;
+    Requirements before = c->needs;
+    if (level(c, NULL, kind) < 0) {
+        if (!read || !(kind = reread_domain(c, kind, before))) return false;
+        if (!free_of(kind, d->name)) {
+            reject(c, "family-kind");
+            return false;
+        }
+        if (level(c, NULL, kind) < 0) return false;
+    }
     Family *f = arena_alloc(c->retained, sizeof *f);
     if (!f) return false;
     *f = (Family){.name = d->name, .type = kind, .parameters = (unsigned)p,
@@ -262,7 +281,18 @@ static bool admit(Typing *c, const RelayDeclaration *d) {
     c->families = f;
     for (unsigned i = 0; i < size; ++i) {
         Constructor *k = &f->constructors[i];
-        if (!check_constructor(c, f, k, arg(specs, i + 1))) return false;
+        Atom *decl = arg(specs, i + 1);
+        if (inputs(decl) != 1 || !available(c, arg(decl, 0))) {
+            reject(c, "constructor-name");
+            return false;
+        }
+        k->name = arg(decl, 0);
+        before = c->needs;
+        Atom *type = arg(decl, 1);
+        if (!check_constructor(c, f, k, type)) {
+            if (!read || !(type = reread_domain(c, type, before)) ||
+                !check_constructor(c, f, k, type)) return false;
+        }
         for (unsigned j = 0; j < i; ++j) {
             if (atom_eq(k->name, f->constructors[j].name)) {
                 reject(c, "duplicate-constructor");
@@ -342,7 +372,7 @@ static Family *instance_at(Typing *c, const Local *ctx, Family *f, Atom *args) {
     trial.families = f->base->older;
     trial.constants = f->base->prior_constants;
     trial.retained = c->arena;
-    bool admitted = admit(&trial, &(RelayDeclaration){.name = f->name, .spec = spec});
+    bool admitted = admit(&trial, &(RelayDeclaration){.name = f->name, .spec = spec}, false);
     c->result = trial.result;
     return admitted ? trial.families : NULL;
 }
@@ -530,7 +560,7 @@ static Atom *elimination(Typing *c, const Local *ctx, Atom *e, bool reading) {
         if (!body) return reject(c, "coverage");
         Atom *expected = method_type(c, f, k, params, motive);
         if (reading) {
-            Atom *type = normal(c, expected);
+            Atom *type = type_shape(c, expected);
             Atom *proposal = type ? fill(c, ctx, body, type) : NULL;
             arms[slot] = two(c, "Case", k->name, proposal);
             if (!arms[slot]) return NULL;

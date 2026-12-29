@@ -6183,7 +6183,8 @@ test-mam-occurrences: $(MAM_OCCURRENCES_TEST)
 	@$(MAM_OCCURRENCES_TEST)
 
 MAM_PLACE_ENV_TEST := runtime/test_mam_place_env.$(BUILD_OBJ_TAG)
-$(MAM_PLACE_ENV_TEST): tests/lean/test_place_env.c native/mam/cetta_mam_place.h native/mam/cetta_mam_place_env.h native/mam/cetta_mam_place_head.h $(BUILD_CONFIG_HEADER)
+$(MAM_PLACE_ENV_TEST): tests/lean/test_place_env.c native/mam/cetta_mam_place.h native/mam/cetta_mam_place_env.h \
+                      native/mam/cetta_mam_place_head.h native/mam/cetta_mam_read_memo.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDFLAGS)
 
@@ -6987,7 +6988,7 @@ test-comprehensive: test-abt-mutations
 test-abt: $(ABT_TEST_BIN) test-abt-mm2-boundary test-rhocalc-abt-substitution test-abt-default-signatures test-lib-parse-abt-bridge test-abt-integration-ledger
 	@result=$$(./$(ABT_TEST_BIN) 2>&1); \
 	printf '%s\n' "$$result"; \
-	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 283 283 0)')" -ne 1 ] || \
+	if [ "$$(printf '%s\n' "$$result" | grep -Fxc '(ABTCoreSummary 298 298 0)')" -ne 1 ] || \
 	   [ "$$(printf '%s\n' "$$result" | grep -Fxc 'PASS: iterative capture-avoiding ABT core')" -ne 1 ]; then \
 		echo "FAIL: ABT core exact summary absent or duplicated"; \
 		exit 1; \
@@ -8068,7 +8069,7 @@ PRESENTATION_COMPILER = runtime/gslt_presentation_compile_v1
 # printer derives which of their positions hold data and which run.
 PRESENTATION_POSITION_ROLES = lib/presentation/position_roles.metta
 PRESENTATIONS = cstyle:MeTTaCStylePresentation:CStyle:Prog \
-	pystyle:MeTTaPythonStylePresentation:PythonStyle:Prog \
+	indent:MeTTaIndentPresentation:Indent:Prog \
 	rhostyle:MeTTaRhoStylePresentation:RhoStyle:Prog \
 	sexpr:MeTTaSExpressionPresentation:SExpression:SProg \
 	spoken:MeTTaSpokenPresentation:Spoken:Story \
@@ -51085,7 +51086,7 @@ $(TMETTA_RUNTIME_TEST): tests/tmetta/test_runtime.c $(EMBED_RUNTIME_OBJ) $(BRIDG
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS) \
 		-Wl,--wrap=cetta_native_handle_alloc -Wl,--wrap=match_atoms -Wl,--wrap=match_atoms_builder \
 		-Wl,--wrap=space_match_scan_bind -Wl,--wrap=match_atoms_atom_id_epoch -Wl,--wrap=space_match_stream_take \
-		-Wl,--wrap=space_match_join_bind \
+		-Wl,--wrap=space_match_join_bind -Wl,--wrap=abt_instantiate_places \
 		-Wl,--wrap=atom_deep_copy_session_new -Wl,--wrap=atom_deep_copy_session_copy
 .PHONY: test-relay test-relay-clauses test-relay-workloads test-relay-watch test-relay-cubical
 .PHONY: test-relay-ambient-hotg relay-theories test-relay-theories test-relay-views
@@ -51234,6 +51235,7 @@ test-relay-observation-live: all
 .PHONY: test-relay-modules
 test-relay-modules: $(BIN)
 	@python3 -B tests/relay/check_modules.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_lists.py --binary ./$(BIN) --check-only
 
 .PHONY: test-relay-mixed test-relay-mixed-kernel test-relay-mixed-stamp
 test-relay-mixed: $(BIN)
@@ -51279,6 +51281,7 @@ test-relay-open: $(BIN)
 	@python3 -B tests/relay/check_domains.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_first_pattern_index.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_transform_legs.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_ordered_spaces.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_funded.py --binary ./$(BIN)
 
 test-relay-lean: $(BIN)
@@ -51297,6 +51300,7 @@ test-relay: all test-relay-open test-relay-modules test-relay-proof-ports test-r
 	@python3 -B tests/relay/check_firing_observations.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_automatic.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_developments.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_spine_conversion.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_receipt_origins.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_lean_mm0.py --binary ./$(BIN)
 	@python3 -B tests/relay/compare_revision.py --binary ./$(BIN)

@@ -28,6 +28,8 @@ def check_example(r):
         "(BagSwapRegion Region (Normal (Lam Par2 (idx 0))) Checked (Outside different-forms))",
         "(CarriedSends Checked (fire-first red val-y val-y env-main) "
         "(fire-second red val-y val-y env-main) Checked (Rejected endpoints))",
+        "(Communicated (Send (@ (Send (@ Nil) Nil)) (Send (@ Nil) Nil)))",
+        "Quiet",
     ]
     r.check(EXAMPLE.read_text(), *want)
 
@@ -223,6 +225,22 @@ def check_finite_communication(r, preamble):
     r.check("\n".join(lines), *want, args=("--quiet",))
 
 
+def check_quoted_names(r, preamble):
+    # Three processes in two alpha-equivalence classes. In the nested
+    # continuation the first payload must survive a second input.
+    channels = ["(@ (Get (@ Nil) (x. (Send (@ x) Nil))))",
+                "(@ (Get (@ Nil) (u. (Send (@ u) Nil))))",
+                "(@ (Get (@ Nil) (u. (Send (@ Nil) u))))"]
+    lines, want = [preamble], []
+    for i, j, payload in product(range(3), range(3), ["Nil", "(Send (@ Nil) Nil)"]):
+        body = "(y. (Get (@ Nil) (z. (Send (@ y) z))))"
+        lines.append(f"!(rho:pair-step (quote {channels[i]}) (quote {channels[j]}) "
+                     f"(quote {payload}) (quote {body}))")
+        want.append(f"(Communicated (Get (@ Nil) (z. (Send (@ {payload}) z))))"
+                    if (i == 2) == (j == 2) else "Quiet")
+    r.check("\n".join(lines), *want, args=("--quiet",))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
@@ -233,6 +251,7 @@ def main():
     check_alpha_capture_and_controls(r, preamble)
     check_dependent_and_region(r, preamble)
     check_finite_communication(r, preamble)
+    check_quoted_names(r, preamble)
     print(f"PASS: {r.count} rho parallel-bag, native-binder, dependent and region checks")
 
 

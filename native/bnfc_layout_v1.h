@@ -31,7 +31,7 @@ typedef struct {
     uint32_t start, end; /* byte span; an inserted token has start == end */
     int32_t term;
     uint32_t line, col;  /* from 1; columns count code points */
-    bool virt;
+    bool virt, starts_line;
     int32_t extra;       /* carried for the caller; -1 on inserted tokens */
 } CettaBnfcLayoutTokenV1;
 
@@ -63,16 +63,19 @@ static inline bool cetta_bnfc_layout_v1_push(CettaBnfcLayoutTokensV1 *t, CettaBn
    them: a tab advances to the next multiple of 8. TOKS are in order. */
 static inline void cetta_bnfc_layout_v1_positions(const uint8_t *bytes, size_t len,
                                                   CettaBnfcLayoutTokenV1 *toks, size_t n) {
-    size_t at = 0;
+    size_t at = 0, line_start = 0;
     uint32_t line = 1, col = 1;
     for (size_t i = 0; i < n; i++) {
         for (; at < toks[i].start && at < len; at++) {
-            if (bytes[at] == '\n') { line++; col = 1; }
+            if (bytes[at] == '\n') { line++; col = 1; line_start = at + 1; }
             else if (bytes[at] == '\t') col = ((col - 1) / 8 + 1) * 8 + 1;
             else if ((bytes[at] & 0xC0) != 0x80) col++;
         }
         toks[i].line = line;
         toks[i].col = col;
+        /* Only a line break between tokens can open a new statement.
+         * A multiline token can end just before a comma or parenthesis. */
+        toks[i].starts_line = i == 0 || line_start > toks[i - 1].end;
     }
 }
 
@@ -96,7 +99,6 @@ static inline bool cetta_bnfc_layout_v1_resolve(const CettaBnfcLayoutRulesV1 *ru
         } \
         stack[sp++] = (c); \
     } while (0)
-#define BL_NEWLINE(t) (out->n == 0 || out->v[out->n - 1].line != (t).line)
 #define BL_VIRTUAL(term_) do { CettaBnfcLayoutTokenV1 v_; memset(&v_, 0, sizeof v_); v_.term = (term_); \
         v_.virt = true; v_.extra = -1; \
         if (out->n) { v_.start = v_.end = out->v[out->n - 1].end; v_.line = out->v[out->n - 1].line; \
@@ -131,7 +133,7 @@ static inline bool cetta_bnfc_layout_v1_resolve(const CettaBnfcLayoutRulesV1 *ru
                     i++;
                     continue;
                 }
-                if (BL_NEWLINE(t0) && t0.col < (uint32_t)top) {
+                if (t0.starts_line && t0.col < (uint32_t)top) {
                     BL_VIRTUAL(rules->close);
                     sp--;
                     if (sp == 0) {
@@ -151,7 +153,7 @@ static inline bool cetta_bnfc_layout_v1_resolve(const CettaBnfcLayoutRulesV1 *ru
                 int indentation = top > 0 ? top : 0;
                 int col = i + 1 < n ? (int)in[i + 1].col : (int)t0.col;
                 if (col < indentation + 1) col = indentation + 1;
-                if (top > 0 && BL_NEWLINE(t0) && t0.col == (uint32_t)top && out->n &&
+                if (top > 0 && t0.starts_line && t0.col == (uint32_t)top && out->n &&
                     out->v[out->n - 1].term != rules->sep && out->v[out->n - 1].term != rules->open)
                     BL_VIRTUAL(rules->sep);
                 BL_EMIT(t0);
@@ -182,7 +184,7 @@ static inline bool cetta_bnfc_layout_v1_resolve(const CettaBnfcLayoutRulesV1 *ru
                 i++;
                 continue;
             }
-            if (top > 0 && BL_NEWLINE(t0) && t0.col == (uint32_t)top) {
+            if (top > 0 && t0.starts_line && t0.col == (uint32_t)top) {
                 if (out->n && out->v[out->n - 1].term != rules->sep && out->v[out->n - 1].term != rules->open)
                     BL_VIRTUAL(rules->sep);
                 BL_EMIT(t0);
@@ -211,7 +213,6 @@ static inline bool cetta_bnfc_layout_v1_resolve(const CettaBnfcLayoutRulesV1 *ru
     ok = true;
 bl_done:
 #undef BL_PUSH
-#undef BL_NEWLINE
 #undef BL_VIRTUAL
 #undef BL_EMIT
     if (!ok && err && errsz && !err[0]) snprintf(err, errsz, "layout resolution failed");

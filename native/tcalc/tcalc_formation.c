@@ -799,6 +799,7 @@ typedef struct {
     TcTerm parameters, name, tails;
     bool literal, schematic_name, closed;
     bool *reduces, *tail_seen;
+    TcTermMemo *unknowns; /* on a proposed output, the sort at each open position */
 } Absent;
 
 /* Pairs of two words by number, the first one with the number one. */
@@ -1294,12 +1295,40 @@ static __attribute__((noinline)) TcTerm number_sort(const TcTerms *terms, const 
 static TcDecision operand_domain(TcTerms *terms, const ProgramView *program, TcBinder *binder,
                                  TcTerm spine, TcTerm target, TcTerm *domain, uint64_t *remaining);
 
+/* An open function applied to bound variables gets the domains from
+ * their binding sites. It still has to agree with every other use.
+ * The ordinary application case checks the spine at that type. */
+static TcTerm proposed_function(FormationCheck *check, const Formation *frame, uint64_t *remaining) {
+    TcTerms *terms = check->terms;
+    TcTerm function = tc_item(terms, frame->value, 1);
+    TcTerm known = tc_memo_get(check->absent->unknowns, function);
+    if (known) return known;
+    TcTerm type = frame->sort;
+    if (!type || !tc_indices_within(terms, type, 0)) return 0;
+    for (uint32_t j = frame->length; j > 2;) {
+        if (!*remaining) return 0;
+        --*remaining;
+        TcTerm operand = tc_item(terms, frame->value, --j);
+        if (tc_binder_tag(terms, operand) != TC_BINDER_INDEX) return 0;
+        uint64_t rank = (uint64_t)tc_value(terms, tc_item(terms, operand, 1));
+        uint32_t binder = frame->around;
+        for (uint64_t i = 0; binder && i < rank; ++i) binder = check->notes->binders.pair[binder].first;
+        if (!binder) return 0;
+        TcTerm domain = check->notes->binders.pair[binder].second;
+        if (!tc_indices_within(terms, domain, 0)) return 0;
+        TcTerm fields[] = {tc_symbol(terms, "Arrow", 5), domain, type};
+        type = fields[0] ? tc_expression(terms, fields, 3) : 0;
+        if (!type) return 0;
+    }
+    return type;
+}
+
 static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, TcTerm value,
                                     TcTerm sort, TcOpenScope scope, TcInferredScope *infer,
                                     Absent absent, uint64_t *remaining) {
     /* At an applied lambda the state has no declared result head yet.
      * Its body synthesizes the sort after checking the first argument. */
-    if (!value || !tc_ground(terms, value)) return TC_DECIDED_INTERRUPTED;
+    if (!value || (!absent.unknowns && !tc_ground(terms, value))) return TC_DECIDED_INTERRUPTED;
     if (!sort && !(absent.reduces && tc_binder_tag(terms, value) == TC_BINDER_APPLY))
         return TC_DECIDED_INTERRUPTED;
     TcTerm *shared = program->atoms && program->atoms->question == program ? program->atoms->atoms : NULL;
@@ -1317,7 +1346,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
     /* Whether a free atom or a splice occurs is more than the formation of
      * a term. */
     FormationCheck check = {.terms = terms, .program = program, .scope = scope, .infer = infer, .absent = &absent,
-                            .notes = notes, .remembers = program->declarations && !absent.atom && !absent.tails &&
+                            .notes = notes, .remembers = !absent.unknowns && program->declarations && !absent.atom && !absent.tails &&
                                 !hides_declaration(terms, program, scope)};
     const bool keeps = check.remembers;
     FormationUnits units = {0};
@@ -1331,6 +1360,22 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
         if (!frame->next) {
             if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
             --*remaining;
+            /* An open result field constrains the variable. It does not
+             * discharge the other fields or enter the closed-value cache. */
+            if (absent.unknowns && tc_kind(terms, frame->value) == TC_UNKNOWN) {
+                if (!frame->sort) { status = TC_DECIDED_INTERRUPTED; break; }
+                TcTerm prior = tc_memo_get(absent.unknowns, frame->value);
+                if (prior && !tc_same_sort(terms, prior, frame->sort)) {
+                    status = TC_DECIDED_DECLINED;
+                    break;
+                }
+                if (!prior && !tc_memo_put(absent.unknowns, frame->value, frame->sort)) {
+                    status = TC_DECIDED_NO_MEMORY;
+                    break;
+                }
+                result = finish_field(&check, stack, &depth, 0);
+                continue;
+            }
             /* A name or an index costs no more than the look for its row. */
             TcBinderTag binding = tc_binder_tag(terms, frame->value);
             if (binding != TC_BINDER_NAME && binding != TC_BINDER_INDEX && formed_before(&check, frame, constants)) {
@@ -1608,7 +1653,8 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
             if (scalar && !child_sort)
                 child_sort = literal_at_sort(terms, program, child, 0, false);
         } else if (frame->application) {
-            if (item == 1) child_sort = 0;
+            if (item == 1) child_sort = absent.unknowns && tc_kind(terms, child) == TC_UNKNOWN ?
+                proposed_function(&check, frame, remaining) : 0;
             else status = function_domain(terms, frame->element, &child_sort);
             if (status != TC_DECIDED_ADMITTED) break;
         } else if (frame->delayed) {
@@ -1632,7 +1678,8 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                     TC_DECIDED_DECLINED : TC_DECIDED_INTERRUPTED;
                 break;
             }
-            if (field->body && tc_binder_tag(terms, child) != TC_BINDER_APPLY &&
+            if (field->body && !(absent.unknowns && tc_kind(terms, child) == TC_UNKNOWN) &&
+                tc_binder_tag(terms, child) != TC_BINDER_APPLY &&
                 (tc_variadic_arrow(terms, field->sort)
                                 ? !tc_form_head(terms, child, "@bind")
                                 : tc_binder_tag(terms, child) != TC_BINDER_LAMBDA)) {
@@ -1740,6 +1787,36 @@ TcDecision tc_fresh_in(TcTerms *terms, const ProgramView *program, TcTerm name, 
 TcDecision tc_formed_at(TcTerms *terms, const ProgramView *program, TcTerm value,
                         TcTerm sort, uint64_t *remaining) {
     return tc_formed_in(terms, program, value, sort, (TcOpenScope){0}, remaining);
+}
+
+static TcTerm call_operand(TcTerms *terms, TcTerm call, uint32_t position, uint32_t binders) {
+    TcTerm field = tc_item(terms, call, position);
+    while (field && binders--) field = tc_binding_form(terms, TC_BINDER_LAMBDA, &field, 1);
+    return field;
+}
+
+TcDecision tc_call_compatible(TcTerms *terms, const ProgramView *program, TcTerm call,
+                              TcTerm inputs, TcTerm outputs, uint32_t binders, uint64_t *remaining) {
+    uint32_t in = arity(terms, inputs), out = arity(terms, outputs);
+    if (!in || !out || arity(terms, call) != (uint64_t)in + out - 1) return TC_DECIDED_DECLINED;
+    for (uint32_t j = 1; j < in; ++j) {
+        TcTerm value = call_operand(terms, call, j, binders);
+        if (!value) return TC_DECIDED_NO_MEMORY;
+        if (!tc_ground(terms, value)) return TC_DECIDED_DECLINED;
+        TcDecision status = tc_formed_at(terms, program, value, tc_item(terms, inputs, j), remaining);
+        if (status != TC_DECIDED_ADMITTED) return status;
+    }
+    TcTermMemo unknowns = {0};
+    TcDecision status = TC_DECIDED_ADMITTED;
+    for (uint32_t j = 1; j < out && status == TC_DECIDED_ADMITTED; ++j) {
+        TcTerm value = call_operand(terms, call, in + j - 1, binders), sort = tc_item(terms, outputs, j);
+        if (!value) { status = TC_DECIDED_NO_MEMORY; break; }
+        status = tc_ground(terms, value) ? tc_formed_at(terms, program, value, sort, remaining) :
+            inspect_formation(terms, program, value, sort, (TcOpenScope){0}, NULL,
+                              (Absent){.unknowns = &unknowns}, remaining);
+    }
+    free(unknowns.slots);
+    return status;
 }
 
 static TcDecision telescope_prefix(TcTerms *terms, const ProgramView *program, TcTerm type,

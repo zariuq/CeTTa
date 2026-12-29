@@ -75,7 +75,7 @@ $(TCALC_ARCHIVE): $(TCALC_LINK) native/tcalc/build.mk
 LDFLAGS += $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES)
 BRIDGE_DEPS += $(TCALC_ARCHIVE)
 
-TCALC_CORE_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_memory.c tcalc_digits.c tcalc_natural.c tcalc_binder.c tcalc_scoped.c tcalc_collection.c tcalc_formation.c tcalc_enumeration.c tcalc_context.c tcalc_derivation.c tcalc_numbers.c tcalc_names.c tcalc_closed.c tcalc_conclusions.c tcalc_construct.c tcalc_proofs.c tcalc_prove.c tcalc_functional.c tcalc_pool.c)
+TCALC_CORE_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_memory.c tcalc_digits.c tcalc_natural.c tcalc_binder.c tcalc_actions.c tcalc_scoped.c tcalc_collection.c tcalc_formation.c tcalc_enumeration.c tcalc_context.c tcalc_derivation.c tcalc_numbers.c tcalc_names.c tcalc_closed.c tcalc_conclusions.c tcalc_construct.c tcalc_proofs.c tcalc_prove.c tcalc_functional.c tcalc_pool.c)
 TCALC_SRC = $(TCALC_CORE_SRC) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_notation.c tcalc_cli.c tcalc_parallel.c tcalc_x86.c tcalc_compiled.c tcalc_binary.c)
 TCALC_REF_CLIENTS := $(addprefix native/tcalc/,tcalc_scoped tcalc_syntax tcalc_proofs)
 $(foreach tag,.o .stage0.o .runtime-stats.o,$(addsuffix .$(BUILD_OBJ_TAG)$(tag),$(TCALC_REF_CLIENTS))): $(TCALC_VENDOR_LOCK)
@@ -93,7 +93,7 @@ ifeq ($(ENABLE_JSON_GSLT),0)
 SRC += native/json_direct_v1.c
 endif
 
-TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_functional.h tcalc_core.h tcalc_find.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_notation.h \
+TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_functional.h tcalc_core.h tcalc_find.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_notation.h tcalc_actions.h \
 	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_digits.h tcalc_natural.h tcalc_binder.h tcalc_spelling.inc tcalc_term_memo.h tcalc_memory.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_numbers.h tcalc_names.h tcalc_conclusions.h tcalc_construct.h tcalc_frontier.h tcalc_judgments.inc tcalc_computed.inc tcalc_sessions.inc tcalc_judgment_names.inc tcalc_relation_calls.inc tcalc_presentations.inc tcalc_pool.h tcalc_cursor.h tcalc_binary.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \

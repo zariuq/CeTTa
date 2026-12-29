@@ -197,9 +197,9 @@ def notations(r):
 !(== (image:scoped (module:install &raw)) (image:scoped (module:install &other)))
 !(== (image:pack &raw) (image:pack &other))
 !(bind! &named (image:named (source:read metta "!(hold (fn x (pair x $a)) $b $a)")))
-!(map-atom (metta pystyle spoken atoms) $s (watch:roundtrip &named $s))
+!(map-atom (metta indent spoken atoms) $s (watch:roundtrip &named $s))
 !(image:named garbled)
-!(map-atom (metta pystyle spoken atoms) $s
+!(map-atom (metta indent spoken atoms) $s
     (module:query (module:install (source:read $s (source:write $s &other))) (quote (sequence 6))))
 """, "True", '(Unreadable "loss of source identity")', "True", "False",
             "(True True True True)", '(Unreadable "expected source document")',

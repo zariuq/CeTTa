@@ -90,3 +90,13 @@ App(&turn, 0)
 App(&turn, 1)
 App(&turn, 2)
 method:stats(&turn)
+
+# Project the verified transition table to a module for temporal questions.
+def clock-module($move):
+    let $one = transition(@fn(c, Clock, Ref(next, c))) in
+        case method:check($one, method:plan($move)):
+            matches => let* $labels = ["tick", "tock"],
+                            $a = index-atom($labels, App($move, 0)),
+                            $b = index-atom($labels, App($move, 1)) in
+                           format-args("Module Pulse {\n  Theory Pulse() {\n    Types { Clock; }\n    Terms { \"tick\" . |- : Clock; \"tock\" . |- : Clock; }\n    Rewrites {\n      FromTick : \"tick\" ~> \"{}\";\n      FromTock : \"tock\" ~> \"{}\";\n    }\n  }\n  theory Pulse()\n}", [$a, $b])
+            $other => Refused(transition)

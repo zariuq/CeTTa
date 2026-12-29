@@ -1,0 +1,80 @@
+; The learner has two live explanations after a withdrawal. The chosen
+; input is sent to a receiver that installs a one-shot answer handler.
+!(include "learned_map.metta")
+!(bind! &permits (new-space))
+
+(= (probe-step $store)
+   (case (transform:step (quote ((step one))) "" $store)
+     ((($info (stepped (successors 0) (finished true))) Quiet)
+      (($info $next (stepped (successors 1) (finished true))) $next)
+      ($other (Undecided $other)))))
+
+(= (listen $id $x)
+   (let $store (quote
+     ((await (i. (u. (k. (clauses
+       (take (ask i u k))
+       (make (await (v. (clauses (take (sample i u v)) (read (permit i))
+                                 (make (@apply k v)))))))))))
+      (ask $id $x (answer. (record $id $x answer)))))
+     (probe-step $store)))
+
+; Permission is read again on delivery. The receiver comes from the
+; previous firing. No sample participates in its installation.
+(= (arrive (successor $handler) $events)
+   (let $now (answers (quote (get-atoms &permits)))
+     (probe-step (cons-atom $handler (union-atom $now $events)))))
+
+(= (collect-probe $id $x $result)
+   (case $result
+     (((successor (record $j $arg $out) (permit $i))
+       (collect-probe $id $x (successor (permit $i) (record $j $arg $out))))
+      ((successor (permit $i) (record $j $arg $out))
+       (if (and (== $id $i) (and (== $i $j) (== $arg $x)))
+           (ev:assert &obs $j (Obs $arg $out)) WrongReading))
+      (Quiet Quiet)
+      ($other Unconfirmed))))
+
+(= (prediction)
+   (predict (consistent-candidates &obs &typed-checked) (0 3 4)))
+
+(= (experiment $x $y $one $two)
+   (let* (($open1 (add-atom &permits (permit first)))
+          ($missing (arrive $one ()))
+          ($different (arrive $one (quote ((sample first (1) $y)))))
+          ($other-id (arrive $one (quote ((sample second $x $y)))))
+          ($late (quote ((sample first $x $y))))
+          ($off (remove-atom &permits (permit first)))
+          ($revoked (arrive $one $late))
+          ($before (prediction))
+          ($on (add-atom &permits (permit first)))
+          ($seen (arrive $one $late))
+          ($first (collect-probe first $x $seen))
+          ($replay (collect-probe first $x $seen))
+          ($spent (probe-step (union-atom (cdr-atom $seen) $late)))
+          ($closed (remove-atom &permits (permit first)))
+          ($open2 (add-atom &permits (permit second)))
+          ($fresh (arrive $two (quote ((sample second $x $y)))))
+          ($next (collect-probe second $x $fresh))
+          ($both (prediction))
+          ($proof (case (consistent-candidates &obs &typed-checked)
+                    ((($program) (certify-fusion Nat Nat $program)) ($other NoProgram))))
+          ($w1 (ev:withdraw &obs first))
+          ($left (prediction))
+          ($w2 (ev:withdraw &obs second))
+          ($again (collect-probe first $x $seen))
+          ($end (prediction)))
+     (Probe $x (Waiting $missing $different $other-id $revoked) (Before $before)
+        (First $first Replay $replay Spent $spent) (Second $next)
+        (Both $both $proof) (Withdraw $w1 $left) (Withdraw $w2 Replay $again $end))))
+
+(= (probe-lesson $sample)
+   (let* (($choices (consistent-candidates &obs &typed-checked))
+          ($input (probe-input (choose-probe &obs $choices &probe-pool)))
+          ($one (listen first $input))
+          ($two (listen second $input)))
+     (case ($one $two)
+       ((((successor $a) (successor $b)) (experiment $input $sample $one $two))
+        ((Quiet Quiet) (NoFiring $input (prediction)))
+        ($other (Undecided $other))))))
+
+!(probe-lesson (5))

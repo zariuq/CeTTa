@@ -49,6 +49,42 @@ static inline bool cetta_mam_place_head_arg(const CettaMamPlaceHead *h, unsigned
     return true;
 }
 
+/* Compare calls in one fixed context. Node keys are borrowed from one
+ * view. Peel outer applications first, stopping at a shared function,
+ * a non-application or the requested depth. A client can retain the
+ * edges for proof construction, or just read the size of the suffix
+ * starting at the first differing argument in application order.
+ * This only records the shape of the question. The host still needs
+ * a reason to compare the heads and to admit each argument. */
+typedef struct { uint64_t function, argument; } CettaMamApplication;
+typedef struct {
+    uint64_t left, right;
+    unsigned count, different, suffix;
+} CettaMamCallSpan;
+typedef bool (*CettaMamReadApplication)(void *, uint64_t, CettaMamApplication *);
+typedef bool (*CettaMamSameArgument)(uint64_t, uint64_t);
+typedef void (*CettaMamSaveEdge)(void *, unsigned, uint64_t, uint64_t, bool);
+
+static inline CettaMamCallSpan cetta_mam_align_calls(void *view, uint64_t left, uint64_t right,
+        unsigned limit, CettaMamReadApplication read, CettaMamSameArgument same,
+        void *edges, CettaMamSaveEdge save) {
+    CettaMamCallSpan span = {.left = left, .right = right};
+    while (span.left != span.right && span.count < limit) {
+        CettaMamApplication a, b;
+        if (!read(view, span.left, &a) || !read(view, span.right, &b)) break;
+        bool differs = a.argument != b.argument && (!same || !same(a.argument, b.argument));
+        if (save) save(edges, span.count, span.left, span.right, differs);
+        ++span.count;
+        if (differs) {
+            ++span.different;
+            span.suffix = span.count;
+        }
+        span.left = a.function;
+        span.right = b.function;
+    }
+    return span;
+}
+
 /* A host may recognize a body that immediately calls another function.
  * The body supplies each operand from a fixed node, the current lexical
  * scope, or one of the arguments it just received. Slot zero is the

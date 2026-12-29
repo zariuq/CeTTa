@@ -101,6 +101,19 @@ static bool end_attempt(LeanKernel *k, Attempt t) {
 
 static LeanProof structural(LeanKernel *, LeanTerm, LeanTerm, LeanTerm);
 
+/* same_call supplies a known common application depth. Lean's term
+ * identifiers are exact within this pinned graph. */
+static bool compared_call(void *view, uint64_t key, CettaMamApplication *app) {
+    LeanKernel *k = view;
+    LeanTerm term = (LeanTerm)key;
+    *app = (CettaMamApplication){first(k, term), second(k, term)};
+    return true;
+}
+
+static void compared_edge(void *edges, unsigned i, uint64_t a, uint64_t b, bool different) {
+    ((LeanComparedEdge *)edges)[i] = (LeanComparedEdge){(LeanTerm)a, (LeanTerm)b, 0, different};
+}
+
 /* Congruence of two calls with n arguments each, given a proof that
  * the functions agree. Never compare partial calls by themselves:
  * unfolding them could force branches that the full call discards. If
@@ -113,12 +126,11 @@ static LeanProof same_call(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b, ui
     typedef LeanComparedEdge Pair;
     Pair local[16], *spine = n <= 16 ? local : malloc(n * sizeof(*spine));
     if (!spine) { lean_fail(k, LEAN_RESOURCE, "congruence spine"); return 0; }
-    uint32_t m = 0, open = 0;
-    for (; a != b && m < n; a = first(k, a), b = first(k, b)) {
-        bool differ = second(k, a) != second(k, b);
-        spine[m++] = (Pair){a, b, 0, differ};
-        open += differ;
-    }
+    CettaMamCallSpan match = cetta_mam_align_calls(k, a, b, n, compared_call, NULL,
+                                                  spine, compared_edge);
+    uint32_t m = match.count, open = match.different;
+    a = (LeanTerm)match.left;
+    b = (LeanTerm)match.right;
     LeanSpineScope scope = lean_spine_scope(k);
     bool grouped = m && m <= LEAN_SPINE && lean_compact_search(k);
     if (a == b) p = grouped ? 0 : lean_refl(k, g, a);

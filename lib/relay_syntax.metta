@@ -3,6 +3,7 @@
 !(import! &self theory)
 !(import! &self article)
 !(import! &self relay (reverse))
+!(import-as! &self family-equations ind)
 !(import! &self family-equations (tel:fresh))
 
 (= (syntax:member $x $xs)
@@ -17,7 +18,8 @@
 (= (syntax:field $cuts $row)
    (let* (($head (index-atom $row 1)) ($position (index-atom $row 2))
           ($ty (index-atom $row 3)) ((Body $locals $sort) (syntax:spine $ty))
-          ($base (if (syntax:member (quote ($head $position)) $cuts) Reset Inherit)))
+          ($base (if (== $cuts ()) Inherit
+                     (if (syntax:member (quote ($head $position)) $cuts) Reset Inherit))))
      (Port $position $base $locals $sort $ty)))
 
 (= (syntax:position $names $x)
@@ -32,25 +34,50 @@
      (foldl-atom $locals (syntax:member $sort $sorts) $ok $s
         (and $ok (syntax:member $s $sorts)))))
 
-(= (syntax:valid-field $sorts $row)
+(= (syntax:valid-field $row)
    (case $row
-     (((congruence $op $i $ty) (syntax:valid-type $sorts $ty))
-      ((congruence $op $i (Arrow $a $b) (body $a))
-        (syntax:valid-type $sorts (Arrow $a $b)))
+     (((congruence $op $i $ty) True)
+      ((congruence $op $i (Arrow $a $b) (body $a)) True)
       ($other False))))
 
-(= (syntax:valid $sorts $ops $args)
-   (let* (($names (map-atom $ops (result-sort $op $s) $op))
-          ($unique (== (size-atom $names) (size-atom (unique-atom $names))))
-          ($dense (foldl-atom $names $unique $ok $op
-                    (let $group (filter-atom $args $r (== (index-atom $r 1) $op))
-                      (and $ok (== (map-atom $group $r (index-atom $r 2))
-                                   (range-atom 0 (size-atom $group))))))))
-     (and (and $dense (not (== $sorts ())))
-       (and (not (syntax:member "FieldStage" $sorts))
-         (foldl-atom $args True $ok $r
-            (and $ok (and (syntax:member (index-atom $r 1) $names)
-                          (syntax:valid-field $sorts $r))))))))
+(= (syntax:valid $sorts $ops)
+   (let $names (map-atom $ops (result-sort $op $s) $op)
+     (and (== (size-atom $names) (size-atom (unique-atom $names)))
+       (and (not (== $sorts ())) (not (syntax:member "FieldStage" $sorts))))))
+
+; Sort fields ahead of their declaration, preserving source order within
+; each group. Sorting by the supplied ordinal would hide swapped fields.
+(= (syntax:tagged $rows $kind)
+   (map-atom (range-atom 0 (size-atom $rows)) $i
+     (let* (($row (index-atom $rows $i)) ($key (index-atom $row 1)))
+       (quote ($key $kind $i)))))
+
+(= (syntax:collect $values $state ($key $kind $i))
+   (case $state
+     (((Fields $last $args $groups)
+       (if (or (== $args ()) (== $key $last))
+         (if (== $kind 0)
+           (let $row (index-atom $values $i)
+             (if (and (== (index-atom $row 2) (size-atom $args)) (syntax:valid-field $row))
+                (Fields $key (union-atom $args (quote ($row))) $groups) Invalid))
+           (Fields () () (cons-atom (quote ($i $args)) $groups)))
+         Invalid))
+      ($bad Invalid))))
+
+(= (syntax:groups $ops $args)
+   (let $items (union-atom (syntax:tagged $ops 1) (syntax:tagged $args 0))
+     (foldl-atom (ind:sort $items) (Fields () () ()) $st $row
+       (syntax:collect $args $st $row))))
+
+; Carry only keys and positions into the sort. Term size plays no
+; part in constructor order. Restore that order by declaration rank.
+(= (syntax:ordered $ops $groups $resets)
+   (let $order (map-atom (range-atom 0 (size-atom $groups)) $j
+                   (let ($i $rows) (index-atom $groups $j) (quote ($i $j))))
+     (map-atom (ind:sort $order) ($i $j)
+        (let* (((result-sort $op $type) (index-atom $ops $i))
+               ($rows (index-atom (index-atom $groups $j) 1)))
+          (Constructor $op $type (map-atom $rows $r (syntax:field $resets $r)))))))
 
 ; A supplied vocabulary is data, never an executable rule block.
 ; Accept just result and field declarations. All names will be printed
@@ -102,8 +129,8 @@
 (= (syntax:layers $name $resets $forms)
    (let* (($ops (filter-atom $forms $r (== (car-atom $r) result-sort)))
           ($args (filter-atom $forms $r (== (car-atom $r) congruence)))
-          ($keys (map-atom $args $r
-             (let* (($op (index-atom $r 1)) ($i (index-atom $r 2))) (quote ($op $i)))))
+          ($keys (if (== $resets ()) () (map-atom $args $r
+             (let* (($op (index-atom $r 1)) ($i (index-atom $r 2))) (quote ($op $i))))))
           ($results (map-atom $ops (result-sort $op $s) $s))
           ($sorts (unique-atom (foldl-atom $args $results $seen $row
              (let (Body $locals $sort) (syntax:spine (index-atom $row 3))
@@ -111,15 +138,17 @@
           ($known (syntax:known-keys $keys $resets)))
      (if (not $known)
          (Outside resets)
-       (let* (($header (filter-atom $forms $r
-                      (syntax:member (car-atom $r)
+       (if (and (foldl-atom $sorts True $ok $s (and $ok (syntax:text? $s)))
+                (syntax:valid $sorts $ops))
+         (case (syntax:groups $ops $args)
+           (((Fields () () $groups)
+             (let* (($header (filter-atom $forms $r
+                       (syntax:member (car-atom $r)
                          (quote (step native-binder result-sort congruence object-signature)))))
-              ($layers (map-atom $ops (result-sort $op $sort)
-                (let $group (filter-atom $args $r (== (index-atom $r 1) $op))
-                  (Constructor $op $sort (map-atom $group $r (syntax:field $resets $r)))))))
-         (if (and (foldl-atom $sorts True $ok $s (and $ok (syntax:text? $s)))
-                  (syntax:valid $sorts $ops $args)) (Signature $name $sorts $layers $header)
-             (Outside signature))))))
+                    ($layers (syntax:ordered $ops $groups $resets)))
+               (Signature $name $sorts $layers $header)))
+            ($bad (Outside signature))))
+         (Outside signature)))))
 
 ; Only generated names are formatted into rules. Object sorts and
 ; constructor labels pass through the same writer as the header.
@@ -283,7 +312,7 @@
 (= (syntax:boundary (Scheme $n $sorts $labels $program) $ty)
    (case $ty
      (((Arrow $a $b)
-       (if (syntax:valid-field $sorts (quote (congruence "port" 0 $ty (body $a))))
+       (if (syntax:valid-type $sorts $ty)
          (let* (((Body $locals $sort) (syntax:spine $ty))
                 ((Part $formal $premise $arg)
                   (syntax:port $sorts (Port 0 Reset $locals $sort $ty)))

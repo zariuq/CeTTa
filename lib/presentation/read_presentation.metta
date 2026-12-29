@@ -11,11 +11,11 @@
 !(import! &self fs)
 !(import! &self "./presentation.metta")
 !(import! &self "MeTTaCStylePresentation.forms.metta")
-!(import! &self "MeTTaPythonStylePresentation.forms.metta")
+!(import! &self "MeTTaIndentPresentation.forms.metta")
 
 (presentation-module cstyle "MeTTaCStylePresentation.module" "CStyle" "Prog")
-; Python style: CeTTa's run-time token route resolves the module's layout.
-(presentation-module pystyle "MeTTaPythonStylePresentation.module" "PythonStyle" "Prog")
+; The run-time reader resolves indentation from the module layout.
+(presentation-module indent "MeTTaIndentPresentation.module" "Indent" "Prog")
 
 (= (read-presentation $dir $name $file)
    (match &self (presentation-module $name $module $theory $entry)

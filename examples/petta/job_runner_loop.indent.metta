@@ -1,9 +1,9 @@
-# The job runner of job_runner_loop.cm in the Python-style presentation (1.1),
+# The job runner of job_runner_loop.cm in the indented syntax (1.1),
 # printed from the C-style text through its atoms, comments kept.  The file is
 # read in order: each line runs and its answers print, `atom` puts an atom in
 # the program's space, `def` defines; indentation delimits blocks.  Calls are
 # written f(a) where they run, data f{a} where it is held.
-# Run: cetta --lang petta --profile extended --syntax pystyle job_runner_loop.pystyle
+# Run: cetta --lang petta --profile extended --syntax indent job_runner_loop.indent.metta
 import!(&self, library{lib_transform})
 import!(&self, library{lib_flow})
 bind!(&jobs, new-space())

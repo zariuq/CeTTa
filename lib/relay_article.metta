@@ -188,6 +188,31 @@
                   ($bad $bad)))))
             ($bad $bad)))))))
 
+; A single elaboration may still name helpers in a definition's body.
+; Keep the first reading and its type. Expand transparent references in
+; the same Space until another pass leaves the syntax unchanged. Bound
+; this work independently of the subsequent proof search.
+(= (article:expand $sp $type $first $term $left)
+   (if (<= $left 0) (Pending expansion)
+     (case (in $sp (type:elaborate $term))
+       (((Elaborated $T $next)
+         (if (== $type $T)
+           (if (== $term $next)
+             (case (in $sp (type:equal $type $first $next))
+               (((Equal $ok) (quote (has $next $type)))
+                ($other $other)))
+             (article:expand $sp $type $first $next (- $left 1)))
+           (Outside changed-type)))
+        ($other $other)))))
+
+; This constructs a question. Only the chosen page can certify it.
+(= (article:question $sp $source $passes)
+   (if (<= $passes 0) (Pending expansion)
+     (case (in $sp (type:elaborate $source))
+       (((Elaborated $type $term)
+         (article:expand $sp $type $term $term (- $passes 1)))
+        ($other $other)))))
+
 (= (article:certify $name $claim $budget)
    (article:publish $name $claim Explain $budget))
 (= (article:export $name $claim $proof $budget)

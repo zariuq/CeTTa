@@ -29,6 +29,13 @@ TcScopedVerdict tc_scoped_request(TcTerms *terms, TcScopedRequest request,
  * A value stands for a term outside every binder above the unknown. Behind a
  * text marker it is copied as it stands. */
 TcTerm tc_scoped_instance(TcTerms *terms, TcTerm term, const TcTerm *values, uint32_t unknowns);
+/* Raise each local of a rule under the surrounding binders. An existing
+ * binder in the rule moves the new arguments outward by its own depth. */
+TcTerm tc_scoped_raise(TcTerms *terms, TcTerm term, uint32_t count);
+/* Split a linear pattern for a quoted continuation from the call.
+ * The caller must still check that the slot has no other occurrence. */
+typedef struct { TcTerm slot, closure, pattern, subject; } TcScopeCapture;
+TcScopeCapture tc_scoped_continuation(TcTerms *terms, TcTerm pattern, TcTerm subject);
 /* The term with the text of each value copied where it is written. An unknown of the value is text
  * itself then, but for one below `closed`, which stands for a closed term. 0 where no term says
  * that, as below a binder of the value, and when memory ran out. */

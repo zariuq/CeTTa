@@ -10,7 +10,7 @@
 #                                     needs METTAPEDIA_LEAN_ROOT
 #
 # The table names a program, its module and theory, and the Strategy block by which the module computes its judgments.
-# Without a strategy the program holds the inferences as they are written, and derivations are given to it.
+# Proof readers with supplied derivations request the inference declarations directly.
 PROOF_CHECKER_DIR ?= runtime/checkers
 PROOF_CHECKERS := lean megalodon dedukti hol_light mm0
 PROOF_CHECKER_lean := langdef/lean/LeanComputation.module Kernel Answers
@@ -21,8 +21,8 @@ PROOF_CHECKER_dedukti := langdef/dedukti/DeduktiComputation.module Kernel Answer
 DEDUKTI_PROFILES := dedukti-patterns dedukti-eta
 PROOF_CHECKER_dedukti-patterns := langdef/dedukti/DeduktiProfiles.module Patterns CheckPatterns
 PROOF_CHECKER_dedukti-eta := langdef/dedukti/DeduktiProfiles.module Extensional CheckExtensional
-PROOF_CHECKER_hol_light := langdef/hol_light/HOLLogic.module HOL
-PROOF_CHECKER_mm0 := langdef/mm0/MM0Logic.module MM0
+PROOF_CHECKER_hol_light := langdef/hol_light/HOLLogic.module HOL --inferences
+PROOF_CHECKER_mm0 := langdef/mm0/MM0Logic.module MM0 --inferences
 
 PROOF_CHECKER_PROGRAMS := $(PROOF_CHECKERS:%=$(PROOF_CHECKER_DIR)/%.tcalc)
 DEDUKTI_PROFILE_PROGRAMS := $(DEDUKTI_PROFILES:%=$(PROOF_CHECKER_DIR)/%.tcalc)

@@ -51,7 +51,7 @@
 !(Learned (skill:evidence &learned)
     (module:query (image:lookup &archive &hash) (quote (sequence 6)))
     (watch:price &alt 6))
-!(map-atom (metta pystyle spoken atoms) $view (watch:roundtrip &named $view))
+!(map-atom (metta indent spoken atoms) $view (watch:roundtrip &named $view))
 
 !(bind! &proposals (watch:offers &revised &fast &menu))
 

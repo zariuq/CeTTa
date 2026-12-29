@@ -1207,12 +1207,20 @@
       ($plain (Selected $plain ())))))
 
 (= (gslt:compile-selected $path $theory $library $observations $notation)
+   (gslt:compile-selected-as Inferences $path $theory $library $observations $notation))
+
+(= (gslt:compile-firings $path $theory $library)
+   (gslt:compile-transform $path $theory $library Firings))
+(= (gslt:compile-transform $path $theory $library Firings)
+   (gslt:compile-selected-as Firings $path $theory $library () ()))
+
+(= (gslt:compile-selected-as $target $path $theory $library $observations $notation)
    (case (gslt:read-theory-in $path $theory $library)
      (((gslt:theory-document $name $value $blocks)
        (case (gslt:transform-presentation $name $value $notation)
          (((Presentation $language $named)
            (if (== (get-metatype $observations) Expression)
-               (gslt:transform-theory-observing $language $named (gslt:tuple-list $observations))
+               (gslt:compile-judgment-theory $target $language $named (gslt:tuple-list $observations) LNil)
                (gslt:refused "expected a list of judgment observations" $observations)))
           ($bad $bad))))
       ($refused $refused))))

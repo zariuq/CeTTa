@@ -19689,7 +19689,10 @@ bool space_publish_native_replacements(Space *const *destinations,
             !space_read_token_matches_live_space(versions[i], dst) ||
             dst->native.universe != src->native.universe ||
             dst->kind != src->kind ||
-            !space_plan_plain_bag(dst) ||
+            /* A stack or queue carries its entire sequence in native storage.
+             * Maps and priority Spaces have additional state outside it. */
+            (!space_plan_plain_bag(dst) &&
+             (space_plan(dst)->sequence != SPACE_SEQUENCE_INSERTION || dst->strict != src->strict)) ||
             dst->match_backend.kind != SPACE_ENGINE_NATIVE || src->match_backend.kind != SPACE_ENGINE_NATIVE ||
             dst->overlay_base || src->overlay_base || dst->module_own_view || src->module_own_view ||
             dst->journal || src->journal || dst->order || src->order ||

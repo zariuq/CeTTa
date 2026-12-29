@@ -209,12 +209,14 @@
 (= (gslt:proof-inputs LNil) LNil)
 (= (gslt:proof-inputs (LCons $name $names)) (LCons ($name (0)) (gslt:proof-inputs $names)))
 (= (gslt:transform-page $name $value $inputs)
-   (case (gslt:transform-presentation $name $value ())
+   (gslt:write-page Inferences $name $value $inputs))
+(= (gslt:write-page $target $name $value $inputs)
+   (case (gslt:read-presentation $name $value)
      (((Presentation $language (gvalue $items $exports $origins $collections $bare))
-       (gslt:transform-theory-observing $language (gvalue $items $exports $origins $collections $bare)
+       (gslt:compile-judgment-theory $target $language (gvalue $items $exports $origins $collections $bare)
          (if (== $inputs proofs)
              (gslt:proof-inputs (gslt:judgment-names (gslt:items-of-kind judgment $items)))
-             LNil)))
+             LNil) LNil))
       ($refused $refused))))
 
 (= (gslt:transform-with-proofs $name $value)
@@ -240,3 +242,5 @@
 
 (= (gslt:compile-with-proofs $path $theory $library)
    (gslt:compile-checker Ok $path $theory $library))
+(= (gslt:compile-with-proofs $path $theory $library Firings)
+   (gslt:compile-selected-as ProofFirings $path $theory $library () ()))

@@ -1,16 +1,17 @@
 Presentations of MeTTa atoms
 ============================
 
-A presentation is a syntax for MeTTa programs: one more way to write the same
-atoms. CeTTa compiles these MeTTa presentations at build time from GSLT modules:
+MeTTa has several ways to write the same atoms. The default uses
+S-expressions. Both S-expressions and indented syntax use .metta files.
+CeTTa compiles these presentations from GSLT modules at build time.
 
   cstyle    2.0  C-style statements and calls          (--syntax cstyle, file.cm)
-  pystyle   1.2  Python-style, indentation for blocks  (--syntax py or --syntax pystyle)
+  indent    1.2  indented syntax                      (--syntax indent)
   rhostyle  2.0  Rholang / f1r3lang style              (--syntax rhostyle)
   sexpr     1.0  the standard parenthesized text       (--syntax sexpr)
   spoken    1.0  explicitly delimited spoken text     (--syntax spoken)
 
-and keeps the earlier versions cstyle 1.0 and rhostyle 1.0 compiled, frozen
+CeTTa also keeps the earlier versions cstyle 1.0 and rhostyle 1.0 compiled, frozen
 (see Versions).
 
   cetta --lang petta --profile extended --syntax cstyle prog.cm
@@ -84,17 +85,21 @@ the earlier one stays compiled, frozen (its module and forms unchanged, its
 tables generated under the key NAME_MAJOR_MINOR), so that its texts stay
 readable: --syntax cstyle@1.0. The checked-in 1.0 texts
 (tests/petta/*.cstyle-1.0.expected, *.rhostyle-1.0.expected) are printed and
-read by the frozen versions in the gate, and Python style 1.2 reads its 1.0
-texts (*.pystyle-1.0.expected) as the same atoms.
+read by the frozen versions in the gate, and indent 1.3 reads its 1.0
+texts (*.indent-1.0.expected) as the same atoms.
 
   cstyle 2.0    data is written f{a, b}; if takes its condition in
                 parentheses, if (c) { .. }; the subject of case, match and
                 transform is a primary; for (x of [a, b]).  Major: a 1.0 text
                 writing f[a] or if c { .. } no longer reads.
-  pystyle 1.1   data f{a, b} (1.0's f[a, b] still reads); for x of [a, b].
-  pystyle 1.2   Write $`x-1` for one variable. The expression $x-1
+  indent  1.1   data f{a, b} (1.0's f[a, b] still reads); for x of [a, b].
+  indent  1.2   Write $`x-1` for one variable. The expression $x-1
                 subtracts one. Inside a quoted name, \` and \\ stand
                 for a backtick and a backslash respectively.
+  indent  1.3   A named block stores the rows in order. A line such as
+                new p = 0 gives the four atoms (new p = 0). The whole
+                block is data, (Block name (row ...)). Its meaning
+                comes from whichever program reads it.
   rhostyle 2.0  the absence clause attaches to the receipt before it;
                 foreach (x of [a, b]).  Major: in 1.0,
                 p <<- s where count(x) == 0 was a guard calling count.
@@ -103,10 +108,10 @@ texts (*.pystyle-1.0.expected) as the same atoms.
 Statements
 ----------
 
-A file is read in order. In the C and Python styles a statement runs; nothing
-marks it.
+A file is read in order. In C-style and indented syntax, a statement
+runs without a leading !.
 
-  C style            Python style        atoms
+  C style            Indented syntax     atoms
   e;                 e                   !e (e runs; its answers print)
   f(x) = e;          def f(x): e         (= (f x) e)
   lhs = rhs;         lhs = rhs           (= lhs rhs)
@@ -156,9 +161,9 @@ The subject s of match, transform and case is a primary: a name, a variable,
 a literal or a parenthesized expression (match (spaces()) { .. }), so that the
 "{" after it never continues it as data.
 
-The Python style writes a transform as an indented block of sources after
-"transform s into d:" and its outputs after "yield"; all:, once:, unique:
-and "collect $l:" open nested blocks of sources; [t for p in s] is match.
+In indented syntax the sources follow "transform s into d:" and the
+outputs follow "yield". Use all:, once:, unique: or "collect $l:" for
+a nested block of sources. The form [t for p in s] is match.
 Without "into", the outputs are evaluated as match evaluates its template.
 
 The printer wraps a long binding list at separators and keeps the
@@ -167,8 +172,8 @@ such a binding introduces its own indentation. Its yield closes just
 that block. The 96-column target leaves an indivisible expression
 intact where the grammar offers no suitable break.
 
-See examples/relay/observations/joined_readings.pystyle for the same
-three-leg query as a comprehension and as a transform. Its .metta
+See examples/relay/observations/joined_readings.indent.metta for the same
+three-leg query as a comprehension and as a transform. Its S-expression
 counterpart reads as the same document, including the named binders.
 
 
@@ -238,7 +243,7 @@ reader of the text.
 Loops and sequences (lib/petta/lib_flow.metta)
 ---------------------------------------------
 
-  C style                     Python style        Rholang style
+  C style                     Indented syntax     Rholang style
   do { s1; s2; e }            do: s1 / s2 / e     let _ <- s1 ; _ <- s2 in { e }
   for (x of [a, b]) { b }     for x of [a, b]: b  foreach (x of [a, b]) { b }
   for (x in e) { b }          for x in e: b       foreach (x <- e) { b }
@@ -312,7 +317,7 @@ What has no faithful Rholang form, precisely:
 The run-time route
 ------------------
 
---syntax cstyle-gll and pystyle-gll read the same modules at run time with
+--syntax cstyle-gll and indent-gll read the same modules at run time with
 CeTTa's GLL machinery (lib/presentation/read_presentation.metta), the route a
 program's own notation takes. A parser made by langdef:compile-parser reserves
 its keywords. langdef:words-as-names gives a syntax whose keywords are soft:

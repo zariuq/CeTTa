@@ -24,6 +24,39 @@
       (((Tick $value $rest) (amb $value (stream:run $A $rest)))
        ($other $other))))
 
+; The final row of a private queue is the producer. Each firing replaces
+; it by one numbered sample and the next cursor. Earlier samples stay put.
+(= (stream:buffer $A $s)
+   (case (type:normal (Ann (Stream $A) $s))
+     (((Normal $type $state)
+       (let* (($q (new-space queue))
+              ($_ (add-atom $q (Cursor 1 $A $state))))
+         $q))
+      ($other (Unresolved $other)))))
+
+(= (stream:emit $q)
+   (if (== (get-type $q) (Typed (Space queue)))
+     (let (Cursor $i $A $s) (match $q (Cursor $j $T $t) (Cursor $j $T $t))
+       (case (stream:tick $A $s)
+         (((Tick $x $rest)
+           (let* (($next (+ 1 $i))
+                  (2 (count (transform:commit-one $q (take (Cursor $i $A $s))
+                              (, (Sample $i $x) (Cursor $next $A $rest))))))
+             (Queued $i)))
+          ($other $other))))
+     InvalidBuffer))
+
+; Select a single occurrence even with fair scheduling. If another reader
+; removes it before the firing, this call cannot take its successor.
+(= (stream:deliver $q $to)
+   (if (or (== $q $to) (not (== (get-type $to) (Typed (Space queue)))))
+     InvalidReceiver
+     (case (space:queue:peek $q)
+       (((Cursor $i $T $s) Idle)
+        ((Sample $i $x)
+         (let 1 (count (transform:commit-one $q (take (Sample $i $x)) (Sample $i $x) $to))
+           (Delivered $i)))))))
+
 ; Compare at most budget pairs of heads. Equality needs a repeat of
 ; the entire pair of states in one fixed theory. Seeing the same head
 ; twice does not suffice.

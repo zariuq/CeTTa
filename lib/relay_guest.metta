@@ -233,7 +233,7 @@
 
 (= (guest:space? $s)
    (if (== (get-metatype $s) Grounded)
-     (case (get-type $s)
+     (case (type:infer $s)
        (((Residual opaque-value $x) True)
         ($other False)))
      False))
@@ -633,9 +633,15 @@
        (let* (($open (map-atom (range-atom 0 $gn) $i Free))
               ($site (eqs:site $w)))
          (if (== $form Column)
-           (let* (((Children ($slot $body)) (scope:view $scope))
-                  ((Bound $i) (scope:view $slot)))
-             (guest:expr $site (guest:env-set $open $i 0) $names $body))
+           (let (Children ($slot $body)) (scope:view $scope)
+             (case (guest:parse-pat $slot ())
+               (((PatOk (PatVar $i) $used)
+                 (guest:expr $site (guest:env-set $open $i 0) $names $body))
+                ((PatOk $pat $used)
+                 (let $arm (guest:compile-tasks $site $open $names
+                              (cons-atom (Task 0 $pat) ()) $body)
+                   (guest:node $site Dispatch ($arm (eqs:symbol $site Fail)))))
+                ($bad Unsupported))))
            (guest:expr $site $open $names $scope))))
       ($bad Unsupported))))
 
@@ -712,18 +718,26 @@
               None))))
       ($other None))))
 
-(= (guest:match-equations $space)
+; Inspect the head before opening any scope. Keep every selected
+; occurrence, including an opaque sibling that invalidates a definition.
+(= (guest:wanted All $h) True)
+(= (guest:wanted (Only $names) (Some $name)) (guest:list-has $names $name))
+(= (guest:wanted (Only $names) None) False)
+(= (guest:match-equations $space $selection)
    (match $space (= $lhs $rhs)
-     (SpaceRow (guest:raw-lhs-head $lhs)
-       (if (guest:source-term? (quote (= $lhs $rhs)))
-         (scope:generalize (quote (= $lhs $rhs)))
-         Unsupported))))
-(= (guest:space-rows $space)
-   (answers:values (reify (guest:match-equations $space))))
+     (let $h (guest:raw-lhs-head $lhs)
+       (if (guest:wanted $selection $h)
+         (SpaceRow $h
+           (if (guest:source-term? (quote (= $lhs $rhs)))
+             (scope:generalize (quote (= $lhs $rhs)))
+             Unsupported))
+         (empty)))))
+(= (guest:space-rows $space $selection)
+   (answers:values (reify (guest:match-equations $space $selection))))
 (= (guest:from-space $space $goal $mode)
    (if (not (guest:space? $space))
      (quote (Untranslated (Space $space) $goal))
-     (let $sites (map-atom (guest:space-rows $space) $row
+     (let $sites (map-atom (guest:space-rows $space All) $row
                    (case $row (((SpaceRow $h $site) $site) ($bad Unsupported))))
        (guest:compile-eq-rows $sites True $goal $mode))))
 
@@ -734,11 +748,7 @@
        (quote (Untranslated $wanted $goal))
        (if (not (== (size-atom (unique-atom $wanted)) (size-atom $wanted)))
          (quote (Untranslated $wanted $goal))
-         (let* (($all (guest:space-rows $space))
-                ($picked (filter-atom $all $row
-                           (case $row
-                             (((SpaceRow (Some $nm) $site) (guest:list-has $wanted $nm))
-                              ($other False)))))
+         (let* (($picked (if (== $wanted ()) () (guest:space-rows $space (Only $wanted))))
                 ($found (map-atom $picked $row
                           (case $row
                             (((SpaceRow (Some $nm) $site) $nm)
@@ -753,12 +763,24 @@
                (guest:compile-eq-rows $sites True $goal $mode)
                (quote (Untranslated $wanted $goal))))))))
 
-; Compile the reading of a keyed natural column. A Space supplies
+; Compile a reading of keyed columns. A Space supplies
 ; equations and occurrences, including equal copies. Only the shared
 ; machine opens the function body at a selected value.
 (= (guest:tuple? $t $n)
    (if (== (get-metatype $t) Expression) (== (size-atom $t) $n) False))
+(= (guest:port $op $pat)
+   (if (and (== $op transform) (guest:tuple? $pat 2))
+     (let ($mode $inner) $pat
+       (if (or (== $mode read) (== $mode take))
+         (quote (Port $mode $inner)) (quote (Port read $pat))))
+     (quote (Port read $pat))))
+
+; Keep one read set across the source rows, their join, and the named
+; equations. A live caller may pause between any two of these reads.
+; The collector refuses a changed revision before releasing the job.
 (= (guest:project $source $query $limit)
+   (reflect (reify (guest:prepare-projection $source $query $limit))))
+(= (guest:prepare-projection $source $query $limit)
    (if (not (nat:integer? $limit)) (Outside budget)
     (if (not (guest:tuple? $source 3)) (Outside source)
      (if (not (and (guest:tuple? $query 4) (guest:source-term? $query))) (Outside query)
@@ -766,11 +788,12 @@
               (($operation $ref $pat $body) $query))
          (if (not (and (== $kind Space) (guest:space? $space))) (Outside source)
            (if (and (== $ref (quote &self)) (or (== $operation transform) (== $operation match)))
-             (let $taking (if (guest:tuple? $pat 2)
-                            (and (== $operation transform) (== (car-atom $pat) take)) False)
-               (if $taking
-                 (guest:column $space $names (index-atom $pat 1) $body take $limit)
-                 (guest:column $space $names $pat $body read $limit)))
+             (if (if (guest:tuple? $pat 3) (== (car-atom $pat) ,) False)
+               (guest:joined $space $names
+                 (guest:port $operation (index-atom $pat 1))
+                 (guest:port $operation (index-atom $pat 2)) $body $limit)
+               (let (Port $use $one) (guest:port $operation $pat)
+                 (guest:column $space $names $one $body $use $limit)))
              (Outside query))))))))
 
 ; Generalize the value and body together. The same slot reader used
@@ -791,53 +814,242 @@
        (((Contextual 0 $row) $row)
         ($other Open)))))
 
+; Validate the whole payload before expanding a single numeral. Count
+; the copies in the transmitted document, including the saved selection.
+(= (guest:row-cost $a $b)
+   (if (or (< $a 0) (< $b 0)) -1 (+ $a $b)))
+(= (guest:payload-cost $x)
+   (if (nat:integer? $x) $x
+     (case $x
+       ((True 0) (False 0)
+        ((Pair $a $b) (guest:row-cost (guest:payload-cost $a) (guest:payload-cost $b)))
+        ($bad -1)))))
+(= (guest:payload $x)
+   (case $x
+     ((True True) (False False)
+      ((Pair $a $b) (Pair (guest:payload $a) (guest:payload $b)))
+      ($n (nat:term $n)))))
+(= (guest:cost-rows $rows)
+   (foldl-atom $rows 0 $sum $row
+     (case $row
+       (((Cell $key $v) (if (== (get-metatype $key) Symbol)
+                          (guest:row-cost $sum (guest:payload-cost $v)) -1))
+        ($bad -1)))))
+(= (guest:items $rows)
+   (map-atom $rows (Cell $key $v)
+     (item (str:symbol->string $key) (theory:lower (guest:payload $v)))))
+(= (guest:samples $name $rows)
+   (map-atom (guest:items $rows) $item (quote (Record (sample $name $item)))))
+
 (= (guest:project-column $space $names $tag $use $worker $limit)
-   (let* (($rows (answers:values (reify (guest:column-row $space $tag))))
-          ($cost (foldl-atom $rows 0 $total $row
-                   (case $row
-                     (((Cell $key $n)
-                       (if (and (== (get-metatype $key) Symbol) (nat:integer? $n))
-                           (if (< $total 0) $total (+ $total $n)) -1))
-                      ($bad -1))))))
+   (let $rows (answers:values (reify (guest:column-row $space $tag)))
+     (guest:projection $space $names $worker $limit (guest:cost-rows $rows)
+                       (Single (str:symbol->string $tag) $use $rows))))
+
+; Only a shared key and two distinct payload slots denote this join.
+; Keep the same binder identities in the input pattern and its body.
+(= (guest:joined $space $names (Port $first $a) (Port $second $b) $body $limit)
+   (if (not (and (guest:tuple? $a 3) (guest:tuple? $b 3))) (Outside pattern)
+     (let* ((($l $p $x) $a) (($r $q $y) $b))
+       (if (and (and (== (get-metatype $l) Symbol) (== (get-metatype $r) Symbol))
+                (and (foldl-atom (quote ($p $q $x $y)) True $ok $v
+                       (and $ok (== (get-metatype $v) Variable)))
+                  (and (== $p $q)
+                       (== (index-atom (scope:generalize (quote ($p $x $y))) 1) 3))))
+         (guest:project-join $space $names $l $r $first $second (quote ((Pair $x $y) $body)) $limit)
+         (Outside pattern)))))
+
+; Use the ordinary Space join once at entry. Self-joins share the live
+; rows, even though each pair of matching occurrences has its own body.
+(= (guest:joined-row $space $l $r)
+   (match $space (, ($l $p $x) ($r $p $y)) (quote (Cell $p (Pair $x $y)))))
+(= (guest:project-join $space $names $l $r $first $second $worker $limit)
+   (let* (($xs (answers:values (reify (guest:column-row $space $l))))
+          ($ys (if (== $l $r) () (answers:values (reify (guest:column-row $space $r)))))
+          ($left (str:symbol->string $l))
+          ($right (str:symbol->string $r))
+          ($cost (guest:row-cost (guest:cost-rows $xs) (guest:cost-rows $ys))))
      (if (< $cost 0) (Outside column)
-       (if (> $cost $limit) (NeedsExpansion $cost $limit)
-         (case (guest:from-space-names $space $names $worker (Column (- $limit $cost)))
-           (((Mapper $p)
-             (let* (($name (str:symbol->string $tag))
-                    ($facts (map-atom $rows (Cell $key $n)
-                      (let* (($label (str:symbol->string $key))
-                             ($value (theory:lower (nat:term $n))))
-                        (quote (Record (sample $name (item $label $value))))))))
-               (guest:script $name $use $facts $p)))
-            ((NeedsExpansion $n $rest) (NeedsExpansion (+ $cost $n) $limit))
-            ((Untranslated $s $q) (Outside program))
-            ($bad $bad)))))))
+       (if (or (== $first take) (== $second take))
+         (guest:projection $space $names $worker $limit (* 2 $cost)
+           (Consuming $left $right $first $second $xs $ys))
+         (let $rows (answers:values (reify (guest:joined-row $space $l $r)))
+           (guest:projection $space $names $worker $limit
+             (guest:row-cost $cost (guest:cost-rows $rows))
+             (Joined $left $right $xs $ys $rows)))))))
+
+(= (guest:projection $space $names $worker $limit $cost $selection)
+   (if (< $cost 0) (Outside column)
+     (if (> $cost $limit) (NeedsExpansion $cost $limit)
+       (case (guest:from-space-names $space $names $worker (Column (- $limit $cost)))
+         (((Mapper $fn) (guest:transfer $selection $fn))
+          ((NeedsExpansion $n $rest) (NeedsExpansion (+ $cost $n) $limit))
+          ((Untranslated $s $q) (Outside program))
+          ($bad $bad))))))
+
+(= (guest:transfer (Single $name $use $xs) $fn)
+   (guest:script $name (guest:samples $name $xs) $fn
+     (quote (collect (x. (sample $name x)) rows))
+     (quote (whenever (k. (p. (v. (rest. (result. (clauses
+       (take (post p v result rest k))
+       ($use (sample $name (item p v)))
+       (make (seen p result) (pending rest k))))))))))))
+
+; Recheck both legs, spend any takes and publish in the same firing.
+; The state after a post depends on whether we have a saved bag of
+; readings or must choose the next pair of available occurrences.
+(= (guest:join-post $l $r $first $second $next)
+   (quote (whenever (k. (p. (a. (b. (rest. (result. (clauses
+     (take (post p ("Pair" a b) result rest k))
+     ($first (sample $l (item p a)))
+     ($second (sample $r (item p b)))
+     (make (seen p result) $next)))))))))))
+
+(= (guest:transfer (Joined $l $r $xs $ys $rows) $fn)
+   (let* (($name (columns $l $r))
+          ($samples (union-atom (guest:samples $l $xs) (guest:samples $r $ys)))
+          ($bag (cons-atom bag (guest:items $rows)))
+          ($facts (cons-atom (quote (Record (selected $name $bag))) $samples)))
+     (guest:script $name $facts $fn (quote (take (selected $name rows)))
+       (guest:join-post $l $r read read (quote (pending rest k))))))
+
+; Keep one private offer per source occurrence. The Transform matcher
+; chooses distinct occurrences for a take and its partner. Only the
+; successful continuation can spend the corresponding live samples.
+(= (guest:offers $name $rows)
+   (let $items (guest:items $rows)
+     (union-atom (map-atom $items $v (quote (Record (sample $name $v))))
+                 (map-atom $items $v (quote (Record (offer $name $v)))))))
+
+; The primary port consumes one occurrence per pair. Its only possible
+; partner on a singleton self-join is itself, so it has none. A count
+; observes the entry store, including the offer being retired.
+(= (guest:transfer (Consuming $l $r $first $second $xs $ys) $fn)
+   (let* (($primary (if (== $first take) $l $r))
+          ($partner (if (== $first take) $r $l))
+          ($alone (if (== $l $r) 1 0))
+          ($samples (union-atom (guest:offers $l $xs) (guest:offers $r $ys)))
+          ($f (theory:lower $fn))
+          ($post (guest:join-post $l $r $first $second (quote (choosing k))))
+          ($steps (quote (
+            (Record (request (columns $l $r) $f))
+            (Record (await (k. (clauses
+              (take (request (columns $l $r) k)) (make (choosing k))))))
+            (Record (whenever (k. (p. (a. (b. (result. (clauses
+              (take (choosing k))
+              ($first (offer $l (item p a)))
+              ($second (offer $r (item p b)))
+              (make (goal (run ("EmptyTable") ("Start") (@apply k ("Pair" a b)) result)
+                          (@ (post p ("Pair" a b) result (bag) k))))))))))))
+            (Record $post)
+            (Record (whenever (k. (p. (v. (clauses
+              (take (choosing k))
+              (take (offer $primary (item p v)))
+              (count $alone (w. (offer $partner (item p w))))
+              (make (choosing k))))))))
+            (Record (await (k. (clauses
+              (take (choosing k)) (count 0 (x. (offer $primary x))) (make (done))))))
+            (Record (whenever (x. (clauses
+              (read (done)) (take (offer $partner x))))))))))
+     (guest:job $fn $samples $steps)))
 
 ; The one-shot receiver records every occurrence before any publication.
 ; Each remaining bag travels in the success continuation of the current
 ; goal. A blocked premise cannot manufacture a completion marker.
-(= (guest:script $name $use $facts $fn)
+(= (guest:script $name $facts $fn $select $publish)
    (let* (($f (theory:lower $fn))
           ($steps (quote (
             (Record (request $name $f))
             (Record (await (k. (rows. (clauses
               (take (request $name k))
-              (collect (x. (sample $name x)) rows)
+              $select
               (make (pending rows k)))))))
             (Record (whenever (k. (p. (v. (rest. (result. (clauses
               (take (pending (bag (item p v) (@rest rest)) k))
               (make (goal (run ("EmptyTable") ("Start") (@apply k v) result)
                           (@ (post p v result (bag (@rest rest)) k))))))))))))
-            (Record (whenever (k. (p. (v. (rest. (result. (clauses
-              (take (post p v result rest k))
-              ($use (sample $name (item p v)))
-              (make (seen p result) (pending rest k))))))))))
+            (Record $publish)
             (Record (whenever (k. (clauses
-              (take (pending (bag) k)) (make (done)))))))))
-          ($source (cons-atom Source (union-atom $facts $steps)))
+              (take (pending (bag) k)) (make (done))))))))))
+     (guest:job $fn $facts $steps)))
+
+(= (guest:job $fn $facts $steps)
+   (let* (($source (cons-atom Source (union-atom $facts $steps)))
           ($text (source:write metta $source)))
      (if (== (source:read metta $text) $source)
        (quote (Projection (Return (Fn $fn)) $text)) (Outside command))))
+
+; Only a terminal with the completion marker publishes a whole column.
+(= (guest:has-row $state $kind)
+   (not (== (filter-atom $state $entry (== (car-atom $entry) $kind)) ())))
+
+(= (guest:reading-status $state)
+   (if (guest:has-row $state goal) Unproved
+     (if (guest:has-row $state post) Withheld
+       (if (guest:has-row $state done) Delivered Waiting))))
+
+(= (guest:published $state $view)
+   (let $seen (filter-atom $state $x (== (car-atom $x) seen))
+     (if (== $view Store)
+       (Delivered $seen (Remaining (filter-atom $state $x (== (car-atom $x) sample))))
+       (Delivered $seen))))
+
+; A conclusion occupies the whole terminal state. Neither a goal waiting
+; under a binder nor a reply beside unfinished work supplies an answer.
+(= (guest:goal-state $state)
+   (case $state
+     ((((accepted)) (quote (accepted)))
+      (($item)
+        (case (car-atom $item)
+          ((answer $item) (goal Unproved) (@scope Unproved) (@exit Unproved)
+           ($other Waiting))))
+      ($other Waiting))))
+(= (guest:publication $state $view)
+   (if (== $view Goals) (guest:goal-state $state)
+     (case (guest:reading-status $state)
+       ((Delivered (guest:published $state $view))
+        ($other $other)))))
+
+(= (guest:reading-report $trace $view)
+   (let* (($end (index-atom $trace (- (size-atom $trace) 1)))
+          ($outcomes (filter-atom $trace $entry (== (car-atom $entry) outcome))))
+     (case $end
+       (((explored (states $n) (work $w) (finished true) (cycle false))
+         (let* (($groups (map-atom $outcomes $out
+                    (guest:publication (cdr-atom $out) $view)))
+                ($columns (filter-atom $groups $item (== (get-metatype $item) Expression))))
+           (Report $columns
+             (Unproved (size-atom (filter-atom $groups $g (== $g Unproved))))
+             (Withheld (size-atom (filter-atom $groups $g (== $g Withheld))))
+             (Waiting (size-atom (filter-atom $groups $g (== $g Waiting)))))))
+        ((explored (states $n) (work $w) (finished $done) (cycle $cycle))
+          (Pending $n $w $cycle))
+        ($other (Outside observation))))))
+
+; Both arguments are Transform documents. Only call this entry with
+; the image and the job the recipient intends to execute together.
+(= (guest:readings $image $job $budget)
+   (guest:readings $image $job $budget Answers))
+(= (guest:readings $image $job $budget $view)
+   (if (or (== $view Answers) (== $view Store))
+     (guest:receive $image $job $budget $view) (Outside observation)))
+; Use the goal prepared by syntax:goals with its own theory's image.
+; The returned fields are candidates for the original closed judgment.
+(= (guest:replies $image $packet $budget)
+   (case $packet
+     (((Goal $page $text) (guest:receive $image $text $budget Goals))
+      ($other $other))))
+(= (guest:receive $image $job $budget $view)
+   (if (not (theory:budget $budget)) (Outside budget)
+     (if (== $budget 0) (Pending budget)
+       (if (and (compiler:is "string" $image) (compiler:is "string" $job))
+         (let* (($profile (if (== $view Goals) "budget={},binders=indices" "budget={}"))
+                ($trace (transform:outcomes (str:concat $image $job)
+                                            (format-args $profile ($budget)))))
+           (case $trace
+             (((Error $what $why) $trace)
+              ($ok (guest:reading-report $ok $view)))))
+         (Outside document)))))
 
 (= (compiler:type $x)
    (case (get-type $x) (((Typed $ty) $ty) ($other Unknown))))
@@ -925,6 +1137,8 @@
    (if (not (theory:closed $job)) (Outside open)
      (case $job
        (((Compile $entry) (guest:build $env $scope $module $entry))
+        ((Firings $entry) (guest:build $env $scope $module $entry Firings))
+        ((Firings $entry Proofs) (guest:build $env $scope $module $entry ProofFirings))
         ((Route $name $entry $links)
          (guest:route (fn key (guest:build $env $scope $module key)) $name $entry $links))
         ((Prepare $entry) (guest:service (guest:build $env $scope $module $entry) Prepare))
@@ -1067,17 +1281,27 @@
       ($bad $bad))))
 
 (= (guest:build $env $scope $module $entry)
+   (guest:build $env $scope $module $entry Inferences))
+(= (guest:build $env $scope $module $entry $target)
    (guest:result
      (case (gslt:entry-in $env $scope $module $entry)
        (((gslt:theory-value $name $value)
          (case (gslt:read-presentation $name $value)
-           (((Presentation $lang $named) (gslt:transform-theory $lang $named))
+           (((Presentation $lang $named) (gslt:compile-judgment-theory $target $lang $named LNil LNil))
             ($bad $bad))))
         ($bad $bad)))))
 
 (= (guest:compile $input $entry)
    (case (guest:book $input)
      (((Book $select) ($select (quote (Compile $entry))))
+      ($bad $bad))))
+(= (guest:firings $input $entry)
+   (case (guest:book $input)
+     (((Book $select) ($select (quote (Firings $entry))))
+      ($bad $bad))))
+(= (guest:firings $input $entry Proofs)
+   (case (guest:book $input)
+     (((Book $select) ($select (quote (Firings $entry Proofs))))
       ($bad $bad))))
 (= (guest:open $input $entry)
    (case (guest:book $input)

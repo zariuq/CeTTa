@@ -1924,14 +1924,14 @@ static void print_usage(FILE *out) {
     fputs("       cetta --repl [--lang petta --profile extended] # multiline source; :cancel / :quit\n", out);
     fputs("       cetta --translate --lang A [--syntax S] --lang B [--syntax T] <file>\n", out);
     fputs("       cetta --oslf [--ntt] LANGUAGE.module[#Theory] [FORMULA TERM [BUDGET ...]]\n", out);
-    fputs("       cetta --lang relay [--syntax metta|py|pystyle|spoken|sexpr|atoms] [--print-syntax T] <file>\n", out);
+    fputs("       cetta --lang relay [--syntax sexpr|indent|spoken|atoms|metta] [--print-syntax T] <file>\n", out);
     fputs("       cetta --lang relay [--relay-vault DIR | --relay-vault-ro DIR] <file> # bind &vault\n", out);
     fputs("       cetta --lang relay [--relay-input NAME FILE]... <file> # bind &NAME to a document\n", out);
     fputs("                          [--relay-text NAME FILE]...        # also grant UTF-8 text access\n", out);
     fputs("                          [--relay-fs NAME FILE]...          # grant live reads of one file\n", out);
-    fputs("       cetta --lang petta --profile extended --syntax <cstyle|pystyle|rhostyle|sexpr> <file> # read by a GSLT presentation compiled at build time\n", out);
-    fputs("       cetta --lang petta --syntax <cstyle-gll|pystyle-gll> <file>   # the same presentation by run-time GLL in lib/presentation\n", out);
-    fputs("       cetta --lang petta [--syntax S] --print-syntax T <file> # print the document's atoms in presentation T (metta, cstyle, pystyle, rhostyle, sexpr)\n", out);
+    fputs("       cetta --lang petta --profile extended --syntax <cstyle|indent|rhostyle|sexpr> <file> # read by a GSLT presentation compiled at build time\n", out);
+    fputs("       cetta --lang petta --syntax <cstyle-gll|indent-gll> <file>   # the same presentation by run-time GLL in lib/presentation\n", out);
+    fputs("       cetta --lang petta [--syntax S] --print-syntax T <file> # print the document's atoms in presentation T (metta, cstyle, indent, rhostyle, sexpr)\n", out);
     fputs("       cetta --lang petta --syntax S --print-tokens <file> # every token of the file as presentation S lexes it (JSON, one a line)\n", out);
     fputs("       cetta --lang petta --print-syntax T --print-hard-keywords <file> # backquote every keyword-spelled symbol, as the run-time route reads it\n", out);
     fputs("       cetta --presentations                           # the compiled presentations: name, version, source digest, certificate\n", out);
@@ -3027,15 +3027,14 @@ static char *main_metta_document(TermUniverse *universe, const AtomId *ids, size
  * NULL when NAME is no compiled presentation; *refused when it is one at a
  * version that does not read the texts asked for. */
 static const GSLTPresentationTablesV1 *main_presentation_select(const char *spec, bool *refused) {
-    char spelling[64];
+    char name[64];
     const char *at = strchr(spec, '@');
     size_t n = at ? (size_t)(at - spec) : strlen(spec);
     *refused = false;
-    if (n == 0 || n >= sizeof spelling)
+    if (n == 0 || n >= sizeof name)
         return NULL;
-    memcpy(spelling, spec, n);
-    spelling[n] = '\0';
-    const char *name = strcmp(spelling, "py") == 0 ? "pystyle" : spelling;
+    memcpy(name, spec, n);
+    name[n] = '\0';
     /* the current version is registered first; earlier ones follow, frozen */
     const GSLTPresentationTablesV1 *t = gslt_presentation_v1_find(name);
     if (!t || !at)
@@ -3766,8 +3765,8 @@ static int cetta_main(int argc, char **argv) {
                 presentation_gll = false;
                 continue;
             }
-            if (strcmp(argv[i + 1], "cstyle-gll") == 0 || strcmp(argv[i + 1], "pystyle-gll") == 0) {
-                presentation_syntax = argv[i + 1][0] == 'c' ? "cstyle" : "pystyle";
+            if (strcmp(argv[i + 1], "cstyle-gll") == 0 || strcmp(argv[i + 1], "indent-gll") == 0) {
+                presentation_syntax = argv[i + 1][0] == 'c' ? "cstyle" : "indent";
                 presentation_gll = true;
                 i++;
                 continue;

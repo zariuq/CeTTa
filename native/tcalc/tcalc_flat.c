@@ -120,6 +120,10 @@ static bool flat_plan(const TcTerms *t, const ProgramView *view,
 }
 
 bool tc_program_flat(const TcProgram *p, char *why, size_t why_size) {
+    if (tc_program_needs_general_matching(p)) {
+        snprintf(why, why_size, "collection patterns and typed inputs require the general matcher");
+        return false;
+    }
     if (tc_program_has_contexts(p)) {
         snprintf(why, why_size, "contextual rewrites need the scoped interpreter");
         return false;

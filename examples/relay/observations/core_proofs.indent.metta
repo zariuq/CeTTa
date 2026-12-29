@@ -43,3 +43,17 @@ let* Certified($page, has($proof, $term, $type)) = &answer,
      Goal($checked, $text) = $send(@For(has($proof, $term, $type), 60000)),
      $bad = @widens(proof:AtHomeInclusion(proof:SameShape(Here, Unknown)), Unknown, Unknown) in
     Prepared($target, $target == $checked, $send(@For($bad, 60000)))
+
+# Both equations give eight. The earlier proof still identifies its own program.
+warmer :: Nat -> Nat
+def warmer($n):
+    $n + 1
+bind!(&before, prove(@warmer(7)))
+remove-atom(&self, `=`{warmer{$n}, $n + 1})
+add-atom(&self, `=`{warmer{$n}, 1 + $n})
+let* Certified($checker, has($proof, $old, $a)) = &before,
+     Certified($page, has($next, $new, $b)) = prove(@warmer(7)),
+     Inferred($name, has($p, $term, $type)) = theory:infer($checker, @has($proof), 60000) in
+    Revised(warmer(7), $term == $old, $term == $new,
+            type:equal(Nat, $old, $new),
+            theory:check($page, @has($proof, $new, $b), 60000))

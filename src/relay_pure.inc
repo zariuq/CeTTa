@@ -294,6 +294,8 @@ static bool relay_pure_whitelisted_op(SymbolId head, CettaExprLen arity) {
 }
 
 static bool relay_pure_special_symbol(const Atom *sym) {
+    if (sym && sym->kind == ATOM_SYMBOL && (sym->sym_id == g_builtin_syms.space_len ||
+        eval_ordered_space_operation(sym->sym_id, NULL) != ORDERED_SPACE_NONE)) return true;
     return tm_named(sym, "if") || tm_named(sym, "let") || tm_named(sym, "let*") ||
            tm_named(sym, "==") || tm_named(sym, "quote") || tm_named(sym, "hold") ||
            tm_named(sym, "copy_term") || tm_named(sym, "run") || tm_named(sym, "eval") ||

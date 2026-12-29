@@ -12,6 +12,7 @@
 #include "state_cell.h"
 #include "var_index.h"
 #include "eval.h"
+#include "ordered_space.h"
 #include "library_fs.h"
 #include "library_work.h"
 #include "tmetta.h"
@@ -23093,15 +23094,27 @@ static void held_space_register(Space *space, bool published_as_copy) {
         hold->pinned = true;
 }
 
-Atom *eval_new_managed_space(Space *source, Arena *arena) {
+static void configure_space_kind(Space *space, SpaceKind kind, SpaceMapPolicy policy, bool strict) {
+    space->kind = kind;
+    if (space_kind_plans[kind].keyed)
+        space_set_map_policy(space, policy);
+    space_set_strict(space, strict);
+}
+
+static Atom *new_managed_space(Space *source, Arena *arena, SpaceKind kind, bool strict) {
     Space *space = calloc(1, sizeof *space);
     if (!space) return NULL;
     if (!space_try_init_with_universe(space, source ? source->native.universe : eval_current_term_universe())) {
         free(space);
         return NULL;
     }
+    configure_space_kind(space, kind, SPACE_MAP_REFUSE, strict);
     held_space_register(space, false);
     return atom_space(arena, space);
+}
+
+Atom *eval_new_managed_space(Space *source, Arena *arena) {
+    return new_managed_space(source, arena, SPACE_KIND_ATOM, false);
 }
 
 /* `bind!` publishes a copy of a snapshot or an inventory. */
@@ -23474,10 +23487,29 @@ static const char *string_like_atom(Atom *atom) {
     return NULL;
 }
 
-typedef enum {
-    ORDERED_SPACE_NONE, ORDERED_SPACE_PEEK, ORDERED_SPACE_POP,
-    ORDERED_SPACE_GET, ORDERED_SPACE_TRUNCATE,
-} OrderedSpaceOperation;
+static bool new_space_profile(SpaceKind kind, Atom *profile, bool *strict) {
+    *strict = space_kind_plans[kind].strict;
+    if (!profile) return true;
+    const char *name = string_like_atom(profile);
+    if (!name) return false;
+    if (strcmp(name, "strict") == 0) *strict = true;
+    else if (strcmp(name, "full") == 0) *strict = false;
+    else return false;
+    return true;
+}
+
+Atom *eval_new_managed_ordered_space(Space *source, Arena *a, Atom *call) {
+    if (call->expr.len < 2 || call->expr.len > 3)
+        return atom_error(a, call, atom_symbol(a, "IncorrectNumberOfArguments"));
+    SpaceKind kind;
+    bool strict;
+    if (!space_kind_from_name(string_like_atom(expr_arg(call, 0)), &kind) ||
+        space_kind_plans[kind].sequence == SPACE_SEQUENCE_NONE)
+        return atom_error(a, call, atom_symbol(a, "UnknownSpaceKind"));
+    if (!new_space_profile(kind, call->expr.len == 3 ? expr_arg(call, 1) : NULL, &strict))
+        return atom_error(a, call, atom_symbol(a, "UnknownSpaceProfile"));
+    return new_managed_space(source, a, kind, strict);
+}
 
 /* A sequence's own operations, by kind: space:KIND:OP. */
 #define ORDERED_SPACE_OPERATIONS(X)                                        \
@@ -23494,10 +23526,10 @@ typedef enum {
     X(space_priority_get, SPACE_KIND_PRIORITY, ORDERED_SPACE_GET)          \
     X(space_priority_truncate, SPACE_KIND_PRIORITY, ORDERED_SPACE_TRUNCATE)
 
-static OrderedSpaceOperation ordered_space_operation(SymbolId head, SpaceKind *kind) {
+OrderedSpaceOperation eval_ordered_space_operation(SymbolId head, SpaceKind *kind) {
 #define ORDERED_SPACE_OPERATION(field, k, op)                              \
     if (head == g_builtin_syms.field) {                                    \
-        *kind = k;                                                         \
+        if (kind) *kind = k;                                               \
         return op;                                                         \
     }
     ORDERED_SPACE_OPERATIONS(ORDERED_SPACE_OPERATION)
@@ -23519,6 +23551,49 @@ static Atom *space_backend_or_symbol_error(Arena *a, Atom *call,
     if (space_error)
         return space_error;
     return atom_error(a, call, atom_symbol(a, fallback_symbol));
+}
+
+/* The caller resolves the Space and evaluates the index according to
+ * its language. Hold one guard while selecting and opening the row.
+ * The view callback may freshen variables but cannot edit the Space. */
+Atom *eval_ordered_space_apply(Arena *a, Atom *call, Space *target, SpaceKind kind,
+                              OrderedSpaceOperation op, Atom *index,
+                              OrderedSpaceView view, void *context) {
+    __attribute__((cleanup(cetta_guard_section_close))) CettaGuardSection access;
+    space_guard_section_open(&access, target,
+        ordered_space_writes(op) ? CETTA_GUARD_WRITE : space_observation_mode(target));
+    if (target->kind != kind) {
+        Atom *expected = atom_expr2(a, atom_symbol(a, "Space"), atom_symbol(a, space_kind_name(kind)));
+        Atom *actual = atom_expr2(a, atom_symbol(a, "Space"), atom_symbol(a, space_kind_name(target->kind)));
+        return atom_error(a, call, atom_expr3(a, atom_symbol(a, "BadType"), expected, actual));
+    }
+    Atom *stored;
+    if (ordered_space_indexed(op)) {
+        if (!index || index->kind != ATOM_GROUNDED || index->ground.gkind != GV_INT ||
+            index->ground.ival < 0)
+            return atom_error(a, call, atom_symbol(a, "ExpectedNonNegativeIndex"));
+        CettaIndex idx = (CettaIndex)index->ground.ival;
+        if (op == ORDERED_SPACE_TRUNCATE) {
+            Atom *unit = atom_unit(a);
+            if (!unit) return NULL;
+            return space_truncate64(target, idx) ? unit :
+                space_backend_or_symbol_error(a, call, "IndexOutOfBounds");
+        }
+        stored = space_is_priority(target)
+            ? space_priority_get_at64(target, idx) : space_get_at64(target, idx);
+        if (!stored) return atom_error(a, call, atom_symbol(a, "IndexOutOfBounds"));
+    } else {
+        stored = space_peek(target);
+        if (!stored) return space_backend_or_symbol_error(a, call, space_plan(target)->empty);
+    }
+    Atom *value = view ? view(context, stored) : payload_rebind_resources(a, stored);
+    if (!value) return NULL;
+    if (op == ORDERED_SPACE_POP) {
+        if (!space_pop(target, NULL))
+            return space_backend_or_symbol_error(a, call, space_plan(target)->empty);
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_POP);
+    }
+    return value;
 }
 
 static Atom *space_term_universe_or_symbol_error(Arena *a, Atom *call,
@@ -23798,7 +23873,7 @@ static PettaSpaceAtomSnapshotStatus petta_space_atom_snapshot_capture(
     return PETTA_SPACE_ATOM_SNAPSHOT_OK;
 }
 
-static CettaCount petta_space_length_observe(Space *space) {
+CettaCount eval_space_length_observe(Space *space) {
     CETTA_SCOPED_SPACE_READ(transition, space);
     CettaCount logical_len = space_length64(space);
     CettaIndex imported = space_imported_length(space);
@@ -74101,19 +74176,11 @@ petta_lowered_to_shared_form:
         /* A stack, a queue or a priority space keeps only its order unless
          * made full; the other kinds keep the general indexes unless made
          * strict. */
-        bool strict = space_kind_plans[kind].strict;
-        if (nargs == profile_arg + 1u) {
-            const char *profile = string_like_atom(expr_arg(atom, profile_arg));
-            if (profile && kind_named && strcmp(profile, "strict") == 0) {
-                strict = true;
-            } else if (profile && kind_named && strcmp(profile, "full") == 0) {
-                strict = false;
-            } else {
-                outcome_set_add(os,
-                    atom_error(a, atom, atom_symbol(a, "UnknownSpaceProfile")),
-                    &_empty);
-                return;
-            }
+        bool strict;
+        Atom *profile = nargs == profile_arg + 1u ? expr_arg(atom, profile_arg) : NULL;
+        if ((profile && !kind_named) || !new_space_profile(kind, profile, &strict)) {
+            outcome_set_add(os, atom_error(a, atom, atom_symbol(a, "UnknownSpaceProfile")), &_empty);
+            return;
         }
         Arena *pa = eval_storage_arena(a);
         Space *ns = cetta_malloc(sizeof(Space));
@@ -74124,10 +74191,7 @@ petta_lowered_to_shared_form:
             return;
         }
         space_init_with_universe(ns, eval_current_term_universe());
-        ns->kind = kind;
-        if (space_kind_plans[kind].keyed)
-            space_set_map_policy(ns, map_policy);
-        space_set_strict(ns, strict);
+        configure_space_kind(ns, kind, map_policy, strict);
         /* The space keeps its name, and the name's block, until it is
            freed. */
         if (language_id == CETTA_LANGUAGE_PETTA)
@@ -74621,7 +74685,7 @@ petta_lowered_to_shared_form:
             return;
         }
         outcome_set_add(
-            os, atom_int(a, (int64_t)petta_space_length_observe(target)),
+            os, atom_int(a, (int64_t)eval_space_length_observe(target)),
             &_empty);
         return;
     }
@@ -74739,13 +74803,13 @@ petta_lowered_to_shared_form:
     }
 
     SpaceKind ordered_kind = SPACE_KIND_ATOM;
-    OrderedSpaceOperation ordered_op = ordered_space_operation(head_id, &ordered_kind);
+    OrderedSpaceOperation ordered_op = eval_ordered_space_operation(head_id, &ordered_kind);
     if (ordered_op != ORDERED_SPACE_NONE) {
         if (!active_builtin_allowed(symbol_bytes(g_symbols, head_id))) {
             goto generic_dispatch;
         }
         const bool is_get = ordered_op == ORDERED_SPACE_GET;
-        const bool indexed = is_get || ordered_op == ORDERED_SPACE_TRUNCATE;
+        const bool indexed = ordered_space_indexed(ordered_op);
         if (nargs != (indexed ? 2u : 1u) || !g_registry) {
             outcome_set_add(os,
                 atom_error(a, atom, atom_symbol(a, "IncorrectNumberOfArguments")),
@@ -74760,79 +74824,19 @@ petta_lowered_to_shared_form:
                 "Operation expects its declared kind of space"), &_empty);
             return;
         }
-        if (target->kind != ordered_kind) {
-            if (language_id == CETTA_LANGUAGE_PETTA)
-                goto generic_dispatch;
-            Atom *expected = atom_expr2(a, atom_symbol(a, "Space"),
-                atom_symbol(a, space_kind_name(ordered_kind)));
-            Atom *actual = atom_expr2(a, atom_symbol(a, "Space"),
-                atom_symbol(a, space_kind_name(target->kind)));
-            Atom *reason = atom_expr3(a, atom_symbol(a, "BadType"), expected, actual);
-            outcome_set_add(os, atom_error(a, atom, reason), &_empty);
-            return;
-        }
-        if (!indexed) {
-            Atom *taken = NULL;
-            bool found = ordered_op == ORDERED_SPACE_PEEK
-                ? (taken = space_peek(target)) != NULL
-                : space_pop(target, &taken);
-            if (!found) {
-                Atom *space_error = space_backend_error_if_set(a, atom);
-                if (space_error) {
-                    outcome_set_add(os, space_error, &_empty);
-                    return;
-                }
-                outcome_set_add(os,
-                    atom_error(a, atom, atom_symbol(a, space_plan(target)->empty)),
-                    &_empty);
-                return;
-            }
-            if (ordered_op == ORDERED_SPACE_POP)
-                cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_POP);
-            outcome_set_add(os, payload_rebind_resources(a, taken), &_empty);
-            return;
-        }
+        if (target->kind != ordered_kind && language_id == CETTA_LANGUAGE_PETTA)
+            goto generic_dispatch;
         ResultSet idx_rs;
         result_set_init(&idx_rs);
-        metta_eval(s, a, NULL, expr_arg(atom, 1), fuel, &idx_rs);
-        Atom *idx_atom = (idx_rs.len > 0) ? idx_rs.items[0] : expr_arg(atom, 1);
-        bool bad_index = idx_atom->kind != ATOM_GROUNDED ||
-                         idx_atom->ground.gkind != GV_INT ||
-                         idx_atom->ground.ival < 0;
-        if (bad_index) {
-            result_set_free(&idx_rs);
-            outcome_set_add(os,
-                atom_error(a, atom, atom_symbol(a, "ExpectedNonNegativeIndex")),
-                &_empty);
-            return;
+        Atom *idx = NULL;
+        if (indexed && target->kind == ordered_kind) {
+            metta_eval(s, a, NULL, expr_arg(atom, 1), fuel, &idx_rs);
+            idx = idx_rs.len > 0 ? idx_rs.items[0] : expr_arg(atom, 1);
         }
-        CettaIndex idx = (CettaIndex)idx_atom->ground.ival;
+        Atom *result = eval_ordered_space_apply(a, atom, target, ordered_kind, ordered_op,
+                                                idx, NULL, NULL);
         result_set_free(&idx_rs);
-        if (is_get) {
-            Atom *item = space_is_priority(target)
-                ? space_priority_get_at64(target, idx)
-                : space_get_at64(target, idx);
-            if (!item) {
-                outcome_set_add(os,
-                    atom_error(a, atom, atom_symbol(a, "IndexOutOfBounds")),
-                    &_empty);
-                return;
-            }
-            outcome_set_add(os, payload_rebind_resources(a, item), &_empty);
-        } else {
-            if (!space_truncate64(target, idx)) {
-                Atom *space_error = space_backend_error_if_set(a, atom);
-                if (space_error) {
-                    outcome_set_add(os, space_error, &_empty);
-                    return;
-                }
-                outcome_set_add(os,
-                    atom_error(a, atom, atom_symbol(a, "IndexOutOfBounds")),
-                    &_empty);
-                return;
-            }
-            outcome_set_add(os, atom_unit(a), &_empty);
-        }
+        outcome_set_add(os, result, &_empty);
         return;
     }
 
@@ -75080,7 +75084,7 @@ petta_lowered_to_shared_form:
             return;
         }
         outcome_set_add(
-            os, atom_int(a, (int64_t)petta_space_length_observe(target)),
+            os, atom_int(a, (int64_t)eval_space_length_observe(target)),
             &_empty);
         return;
     }

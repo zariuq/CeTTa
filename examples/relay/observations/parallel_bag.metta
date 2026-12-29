@@ -335,3 +335,32 @@
      (index-atom (type:normal $right) 2)
      (car-atom (type:check (Ref distinct-send-proofs) (Pi h (Id $target $left $right) Void)))
      (rho:status (type:check (Refl $left) (Id $target $left $right)))))
+
+; 5. Install the input before offering an output. A single step
+; consumes both. Compare it with the direct COMM rule on the same pair.
+; The process inside the quote contains a binder. Changing its spelling
+; preserves the channel. Moving the bound variable changes the channel.
+(= (rho:pair-step $channel $destination $payload $reply)
+   (let* (($get (quote (Get $channel $reply)))
+          ($send (quote (Send $destination $payload)))
+          ($activate (quote (await (name. (k. (clauses (take (Get name k))
+                       (make (await (p. (clauses (take (Send name p)) (make (@apply k p))))))))))))
+          (($how (successor $waiting) $done)
+           (transform:step (quote ((step one))) "" (quote ($activate $get))))
+          ($one (rho:step (quote (Par (bag $get $send idle)))))
+          ($two (transform:step (quote ((step one))) "" (quote ($waiting $send idle)))))
+     (case ($one $two)
+       ((((Stepped 1 ((Par (bag idle $direct))))
+          ($info (successor $delivered idle) (stepped (successors 1) (finished true))))
+         (if (rho:alpha-tie $direct $delivered 0) (Communicated $direct) (Disagree $direct $delivered)))
+        (((Stepped 0 ()) ($info (stepped (successors 0) (finished true)))) Quiet)
+        ($other (Undecided $other))))))
+
+!(rho:pair-step (quote (@ (Get (@ Nil) (x. (Send (@ x) Nil)))))
+                (quote (@ (Get (@ Nil) (z. (Send (@ z) Nil)))))
+                (quote (Send (@ Nil) Nil))
+                (quote (y. (Send (@ y) y))))
+!(rho:pair-step (quote (@ (Get (@ Nil) (x. (Send (@ x) Nil)))))
+                (quote (@ (Get (@ Nil) (z. (Send (@ Nil) z)))))
+                (quote (Send (@ Nil) Nil))
+                (quote (y. (Send (@ y) y))))

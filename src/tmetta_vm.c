@@ -9,8 +9,10 @@
 #include "call_outcome.h"
 #include "foreign_provider.h"
 #include "delay_service.h"
+#include "library_work.h"
 #include "shared_transition.h"
 #include "space_match_reader.h"
+#include "ordered_space.h"
 #include "term_canon.h"
 #include "petta_semantics.h"
 #include <stdlib.h>
@@ -2311,7 +2313,8 @@ static bool relay_judgment_head(Atom *head, uint32_t arity) {
             tm_named(head, "type:induction") || tm_named(head, "type:specialize") ||
             tm_named(head, "type:elaborate"))) ||
         (arity == 2 && (tm_named(head, "type:check") || tm_named(head, "type:uses") ||
-            tm_named(head, "type:spine") || tm_named(head, "type:levels"))) ||
+            tm_named(head, "type:induction") || tm_named(head, "type:spine") ||
+            tm_named(head, "type:levels"))) ||
         (arity == 3 && (tm_named(head, "type:equal") || tm_named(head, "type:uses") ||
             tm_named(head, "type:check"))) ||
         (arity == 4 && tm_named(head, "type:equal"));
@@ -3438,6 +3441,8 @@ static bool effect(TmMachine *machine, TmBranch *branch, Atom *call) {
     Atom *answer = NULL;
     if (tm_named(args[0], "new-space") && n == 1) {
         answer = eval_new_managed_space(machine->space, &machine->arena);
+    } else if (machine->query.relay && tm_named(args[0], "new-space")) {
+        answer = eval_new_managed_ordered_space(machine->space, &machine->arena, call);
     } else if (tm_named(args[0], "bind!") && n == 3) {
         if (args[1]->kind != ATOM_SYMBOL) { raise_error(machine, call, "ExpectedRegistryName"); return true; }
         const Space *owner = machine->query.relay ?
@@ -3698,7 +3703,8 @@ static bool relay_judgment(TmMachine *m, TmBranch *b, Atom *call) {
         levels ? RELAY_LEVELS : expand ? RELAY_ELABORATE : spine ? RELAY_SPINE : specialize ? RELAY_SPECIALIZE :
         normalize ? RELAY_NORMALIZE : equal ? RELAY_SYNTHESIZE : RELAY_SOURCE;
     RelayJudgment j = relay_judge(m->program, a, &m->episode,
-        equal ? xs[2] : xs[1], equal ? xs[1] : (checking || uses || levels) ? xs[2] : NULL,
+        equal ? xs[2] : xs[1],
+        equal ? xs[1] : (checking || uses || levels || (describe && call->expr.len == 3)) ? xs[2] : NULL,
         spine ? xs[2] : equal || (uses && call->expr.len == 4) ? xs[3] : NULL, request, limit);
     if (m->episode.completion != CETTA_EVAL_COMPLETE) return true;
     Atom *answer;
@@ -3747,8 +3753,25 @@ static bool inspect_type(TmMachine *machine, TmBranch *branch, Atom *call) {
         branch->value = get_meta_type(&machine->arena, subject);
         return branch->value != NULL;
     }
+    if (machine->query.relay) {
+        /* get-type can inspect a live Space. The mathematical judgments
+         * still treat host handles as opaque. Never resolve a quoted name
+         * passed through a lexical slot as a second registry lookup. */
+        Atom *arg = branch->code->children[0]->source;
+        if (arg->kind == ATOM_SYMBOL && subject == arg &&
+            (tm_named(arg, "&self") || registry_lookup_ref(machine->registry, arg))) {
+            subject = value(machine, branch, arg);
+            if (!subject) return false;
+        }
+        if (subject->kind != ATOM_GROUNDED || subject->ground.gkind != GV_SPACE)
+            return relay_judgment(machine, branch, call);
+        Atom *type = get_grounded_type(&machine->arena, subject);
+        if (!type) return false;
+        branch->code = NULL;
+        branch->value = atom_expr2(&machine->arena, atom_symbol(&machine->arena, "Typed"), type);
+        return branch->value != NULL;
+    }
     Atom **types = NULL;
-    if (machine->query.relay) return relay_judgment(machine, branch, call);
     uint32_t count = get_atom_types(machine->space, &machine->arena, subject, &types);
     bool ok = !tm_capacity_failed();
     for (uint32_t i = count; ok && i; --i) {
@@ -3943,6 +3966,90 @@ static void relay_release_tail(TmMachine *m, TmBranch *b, Atom *call) {
     bindings_init(&b->bindings);
 }
 
+/* The Space owns ordering and mutation. Relay opens each stored row
+ * in a fresh frame, retaining dependencies on any captured variables. */
+typedef struct {
+    TmMachine *machine;
+    TmBranch *branch;
+    TmCaptureSet captures;
+} RelayOrderedView;
+
+static Atom *relay_ordered_view(void *context, Atom *stored) {
+    RelayOrderedView *view = context;
+    TmMachine *m = view->machine;
+    TmCaptureSet *captures = m->transaction ? &m->transaction->common : &view->captures;
+    if (!capture_dependency(m, captures, stored, true)) return NULL;
+    return open_stored_atom(m, &view->branch->bindings, stored, false);
+}
+
+static bool relay_ordered_call(TmMachine *m, TmBranch *b, Atom *call, bool *handled) {
+    Atom **xs = call->expr.elems;
+    if (!call->expr.len || xs[0]->kind != ATOM_SYMBOL) return true;
+    SpaceKind kind = SPACE_KIND_ATOM;
+    bool length = xs[0]->sym_id == g_builtin_syms.space_len;
+    OrderedSpaceOperation op = eval_ordered_space_operation(xs[0]->sym_id, &kind);
+    if (!length && op == ORDERED_SPACE_NONE) return true;
+    if (call->expr.len != (ordered_space_indexed(op) ? 3u : 2u)) return true;
+    *handled = true;
+    bool writing = ordered_space_writes(op);
+    if (writing && (m->transaction || m->read_only || b->collector->caller)) {
+        raise_error(m, call, "ReadOnlyCollection");
+        return true;
+    }
+    if (atom_has_vars(xs[1])) return suspend_read(m, b, xs[1]);
+    Space *space = knowledge_space(m, xs[1]);
+    if (!space) {
+        raise_error(m, call, "ExpectedKnowledgeSpace");
+        return true;
+    }
+    Atom *index = ordered_space_indexed(op) ? xs[2] : NULL;
+    if (index && atom_has_vars(index)) return suspend_read(m, b, index);
+    RelayOrderedView view = {.machine = m, .branch = b};
+    SpaceReadToken version = space_read_token(space);
+    Atom *result = length
+        ? atom_int(&m->arena, (int64_t)eval_space_length_observe(space))
+        : eval_ordered_space_apply(&m->arena, call, space, kind, op, index, relay_ordered_view, &view);
+    TmRead *reads = NULL;
+    bool ok = result && (writing || m->transaction ||
+        prepare_read(m, b->collector, space, version, &view.captures, NULL, &reads));
+    capture_set_free(&view.captures);
+    if (!ok) return false;
+    publish_read(reads);
+    b->code = NULL;
+    b->value = result;
+    return true;
+}
+
+/* Only the argument and clock observations of the imported system
+ * library are available here. The shared library owns their semantics.
+ * The returned argument list is a value, even if its first word names
+ * an equation in the caller's space. */
+static bool relay_session_input(TmMachine *machine, TmBranch *branch, Atom *call,
+                                bool *handled) {
+    if (call->expr.len != 2u || call->expr.elems[0]->kind != ATOM_SYMBOL) return true;
+    Atom **xs = call->expr.elems;
+    SymbolId id = xs[0]->sym_id;
+    bool clock = id == g_builtin_syms.lib_system_monotonic_ns;
+    if (!clock && id != g_builtin_syms.lib_system_args &&
+        id != g_builtin_syms.lib_system_arg && id != g_builtin_syms.lib_system_arg_count &&
+        id != g_builtin_syms.lib_system_has_args && id != g_builtin_syms.lib_system_is_flag_arg)
+        return true;
+    if (!cetta_relay_file_loaded(machine->context, "system")) return true;
+    *handled = true;
+    if (clock && (machine->transaction || machine->read_only || branch->collector->caller)) {
+        raise_error(machine, call, "ReadOnlyEffect");
+        return true;
+    }
+    if (atom_has_vars(xs[1])) return suspend_read(machine, branch, xs[1]);
+    CettaCallOutcome result;
+    if (!cetta_library_call_native(machine->context, machine->space, &machine->arena,
+            xs[0], xs + 1, 1u, &result) || result.kind != CETTA_CALL_VALUE || !result.term)
+        return false;
+    branch->code = NULL;
+    branch->value = result.term;
+    return true;
+}
+
 /* These are the data-to-data ports of the existing calculus. In particular
  * not its file loader or space-eval (which has a dialect fallback). */
 static const char *relay_transform_port(Atom *head, CettaExprLen count) {
@@ -4127,6 +4234,10 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
         if (!relay_cut_call(machine, branch, call, &handled)) return false;
         if (handled) return true;
         if (!relay_scalar_call(machine, branch, call, &handled)) return false;
+        if (handled) return true;
+        if (!relay_ordered_call(machine, branch, call, &handled)) return false;
+        if (handled) return true;
+        if (!relay_session_input(machine, branch, call, &handled)) return false;
         if (handled) return true;
         if (!relay_inference_call(machine, branch, call, &handled)) return false;
         if (handled) return true;
@@ -5168,6 +5279,22 @@ static bool expose_selections(TmMachine *m) {
     return true;
 }
 
+/* The Space cursor visits a sequence in its declared order. The dispatcher
+ * pushes final answers at the front. Reverse just this scan's contribution
+ * to compensate, including prefixes that will be pushed by a later leg. */
+static void order_selection(TmBranch **first, TmBranch **last, TmBranch *after) {
+    TmBranch *it = *first, *prev = after;
+    if (it == after) return;
+    if (!after) *last = it;
+    while (it != after) {
+        TmBranch *next = it->next;
+        it->next = prev;
+        prev = it;
+        it = next;
+    }
+    *first = prev;
+}
+
 static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *frame,
                          TmQuerySpace *source, Atom *pattern, TmCaptureSet *captures, TmMatches *matches) {
     Space *space = source->space;
@@ -5184,7 +5311,13 @@ static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *f
     if (source->watch && !watch_key(machine, source, rigid_pattern ? key : pattern)) return false;
     bool eligible = space_index_eligible(space) && !machine->program->mixed.in_term_binders;
     int cert = -1;
-    if (space_plan_is_bag(space) && !space_dense_facts(space) && !space->overlay_base &&
+    bool ordered = space_is_ordered(space) && space_match_scan_admits(space);
+    if (ordered) {
+        Atom *any = atom_var_with_id(&machine->arena, "stored", fresh_var_id());
+        if (!any || space_match_scan_open(&scan, space, &machine->arena, any,
+                SPACE_MATCH_SCAN_INDEX_ORDER, NULL) != SPACE_MATCH_CURSOR_READY) return false;
+        borrowed = true;
+    } else if (space_plan_is_bag(space) && !space_dense_facts(space) && !space->overlay_base &&
         (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
          space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
         if (plain_branch && rigid_pattern && rigid_key(machine, key) &&
@@ -5232,6 +5365,8 @@ static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *f
             !machine->program->mixed.in_term_binders && relay_pure_enabled() ? key : NULL,
     };
     if (borrowed) {
+        TmBranch *after = machine->pending;
+        TmBranch *prefix = matches ? matches->last : NULL;
         /* One dispatch exposes every selected continuation to work:choices.
          * The reader only creates an ordinary child after a successful bind. */
         while (ok) {
@@ -5242,6 +5377,12 @@ static bool scan_matches(TmMachine *machine, TmBranch *branch, TmContinuation *f
                 machine->episode.completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
             ok = next == SPACE_MATCH_SCAN_END;
             break;
+        }
+        if (ok && ordered) {
+            if (matches)
+                order_selection(prefix ? &prefix->next : &matches->first, &matches->last, NULL);
+            else
+                order_selection(&machine->pending, &machine->pending_tail, after);
         }
     } else {
         CettaCount length = space_view_length64(space);

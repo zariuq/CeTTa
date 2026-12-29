@@ -6,13 +6,13 @@
 !(image:store &archive &image)
 !(bind! &one (image:lookup &archive &key))
 !(module:query &one (quote (square 7)))
-!(source:write pystyle (module:inspect &one))
+!(source:write indent (module:inspect &one))
 !(image:lookup &archive missing)
 !(count (reify (get-atoms &archive)))
 !(image:read (RelayImage 1 &key "different"))
 
 ; The new definition lives beside the old one.
-!(bind! &change (source:read pystyle "def square($x):\n    $x + $x\n"))
+!(bind! &change (source:read indent "def square($x):\n    $x + $x\n"))
 !(bind! &key2 (image:store &archive (image:pack &change)))
 !(bind! &two (image:lookup &archive &key2))
 !(module:query &two (quote (square 7)))

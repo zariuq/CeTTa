@@ -365,7 +365,11 @@ typedef struct {
     TcDirection direction;
     TcTerm sort, target_sort;
     bool open_sort;       /* the left side can leave a variable of the sort open */
+    uint8_t receiver;     /* 1 takes its own occurrence, 2 reads it, 0 is an ordinary rule */
+    bool matches_collection, makes_collection;
+    TcTerm argument_sorts;        /* closed path and required argument sorts before matching */
     uint32_t products;    /* display labels indexed by make position */
+    uint32_t surrounding; /* number of outer binders retained from the occurrence */
 } TcStoredRule;
 
 /* A borrowed view of the declarations, separate from the term table they

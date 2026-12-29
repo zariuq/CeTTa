@@ -477,7 +477,7 @@ static uint8_t compile_work_match(const TcTerms *t, TcTerm term, uint32_t locals
 }
 
 static bool compile_ground(TcCompiled *s, const TcRule *rule, GroundPlan *plan) {
-    if (rule->tells) return true;
+    if (rule->tells || rule->argument_sorts) return true;
     size_t ports = (size_t)rule->takes + rule->reads;
     size_t slots = (size_t)rule->locals + 1;
     void *bindings = grow(s->bindings, &s->binding_capacity, slots, sizeof *s->bindings);
