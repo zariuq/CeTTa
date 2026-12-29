@@ -339,8 +339,8 @@ static void check_engine_pulls(void) {
 /* A value, its delayed goals and its proof premises share a renaming.
  * The embedding must be able to inspect them after advancing the cursor. */
 static void check_exported_cycle(Arena *pool, PlAnswerParts parts, bool open) {
-    CettaTermConstructors lists = {atom_symbol(pool, "[]")->sym_id,
-                                    atom_symbol(pool, "[|]")->sym_id, true};
+    CettaTermConstructors lists = {atom_symbol_register_id(atom_symbol(pool, "[]")),
+                                    atom_symbol_register_id(atom_symbol(pool, "[|]")), true};
     assert(parts.value && !!parts.goals == open && !!parts.condition == open);
     Atom *ring = term_graph_open_compound(pool, parts.value, lists);
     assert(ring && ring->kind == ATOM_EXPR && ring->expr.len == 3);
