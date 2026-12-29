@@ -4,6 +4,11 @@
 !(import! &self theory)
 !(import! &self guest)
 
+; An application in a claim is part of the statement. Reducing it before
+; submission would ask the proof to justify a different term.
+(: checker:arguments (AbtSignature checker:receive (Fields page request) Bind0))
+(: (Strategy checker:receive) (seq page))
+
 (= (checker:image $name)
    (if (not (theory:closed $name)) (Outside open)
      (if (foldl-atom (checker:names) False $ok $page (or $ok (== $page $name)))
@@ -62,11 +67,11 @@
       ((Infer $inputs $limit) (checker:recover $page $image $prepare $inputs $limit))
       ($other (Outside request)))))
 
-(= (checker:ask $name $request)
+(= (checker:receive $name $request)
    (case (checker:open $name)
      (((Ready $send) ($send $request))
       ($bad $bad))))
 (= (checker:check $name $claim $limit)
-   (checker:ask $name (quote (For $claim $limit))))
+   (checker:receive $name (quote (For $claim $limit))))
 (= (checker:infer $name $inputs $limit)
-   (checker:ask $name (quote (Infer $inputs $limit))))
+   (checker:receive $name (quote (Infer $inputs $limit))))

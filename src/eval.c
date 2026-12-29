@@ -5037,6 +5037,10 @@ static bool grounded_dispatch_accepts_data_arg(Atom *head, uint32_t arg_index) {
     if (name && arg_index != 1u && name[0] == '_' &&
         strcmp(name, "__cetta_lib_transform_admit") == 0)
         return true;
+    /* A receiver gets a topic and a message as data, even if a constructor
+     * has the name of a function in the caller's language. */
+    if (name && name[0] == '_' && strcmp(name, "__cetta_lib_receive") == 0)
+        return true;
     /* The module part's operands are atoms and paths, read as data; a space
      * operand is resolved by the operation. */
     if (name && arg_index >= 1u && name[0] == '_' &&
@@ -69301,12 +69305,9 @@ static __attribute__((noinline, cold)) EvalImportStep eval_import_form(
             return EVAL_IMPORT_CONTINUE;
         }
         const char *spec = string_like_atom(import_spec);
-        bool structured_library = language_id != CETTA_LANGUAGE_PETTA &&
-            import_spec->kind == ATOM_EXPR && import_spec->expr.len == 2u &&
-            atom_is_symbol_id(import_spec->expr.elems[0],
-                              atom_symbol_literal_id("library"));
-        if (structured_library)
-            spec = string_like_atom(import_spec->expr.elems[1]);
+        Atom *member = language_id != CETTA_LANGUAGE_PETTA ? cetta_library_member(import_spec) : NULL;
+        bool structured_library = member != NULL;
+        if (member) spec = string_like_atom(member);
         /* (library NAME) names CeTTa's library NAME in every lane: a
          * registered library, or else CeTTa's library file of that name,
          * imported as a module by its path.  The path lives in the arena:

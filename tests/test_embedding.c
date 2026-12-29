@@ -323,6 +323,44 @@ static void relay_delivery(void) {
     cetta_embed_atom_release(value);
 }
 
+/* A receiver borrows the active thread. Its return belongs to the caller
+ * even after another call and the closure of both sessions. */
+static void received_judgment(const char *language) {
+    cetta_engine_config_t config = {sizeof(config), CETTA_EMBED_ABI_VERSION, language, "extended", NULL};
+    cetta_engine_t *engine = NULL;
+    assert(cetta_embed_engine_new(&config, &engine) == CETTA_OK);
+    cetta_result_t *result = run(engine,
+        "!(import! &self (library article)) "
+        "!(article:derive Dependent zero 3 5000)");
+    size_t count = cetta_embed_result_count(result);
+    cetta_atom_t *answer = NULL;
+    assert(count && cetta_embed_result_get(result, count - 1, &answer) == CETTA_OK);
+    cetta_embed_result_release(result);
+    result = run(engine, "!(import! &self (library receiver)) "
+        "!(receiver:ask (petta combinatorics) pairs (1 1 4)) "
+        "!(receiver:ask (he division) divmod (-23 5))");
+    count = cetta_embed_result_count(result);
+    cetta_atom_t *pairs = NULL, *division = NULL;
+    assert(count >= 2 && cetta_embed_result_get(result, count - 2, &pairs) == CETTA_OK);
+    assert(cetta_embed_result_get(result, count - 1, &division) == CETTA_OK);
+    cetta_embed_result_release(result);
+    result = run(engine, "!(article:certify Dependent (has zero Bool) 5000) !(+ 40 2)");
+    assert(cetta_embed_result_count(result) == 2);
+    cetta_atom_t *number = NULL;
+    assert(cetta_embed_result_get(result, 1, &number) == CETTA_OK);
+    cetta_embed_result_release(result);
+    cetta_embed_engine_close(engine);
+    cetta_embed_engine_release(engine);
+    formatted(answer, "(Certified DependentProofs (has (proof:AtHome (proof:Initial Here)) zero Nat))");
+    formatted(pairs, "((1 1) (1 4) (1 4))");
+    formatted(division, "(DivMod -5 2)");
+    cetta_embed_atom_release(pairs);
+    cetta_embed_atom_release(division);
+    formatted(number, "42");
+    cetta_embed_atom_release(answer);
+    cetta_embed_atom_release(number);
+}
+
 static void he_profile_delivery(void) {
     const char *profiles[] = {NULL, "he", "he-dtt", "extended", "he-compat"};
     const char *quotients[] = {"2", "2", "2", "2.5", "2"};
@@ -451,6 +489,8 @@ int main(void) {
     /* Exercise first-use initialization concurrently, before a warm engine. */
     concurrent_engines();
     relay_delivery();
+    received_judgment("he");
+    received_judgment("petta");
     he_profile_delivery();
     ready_calls();
     document_contracts();

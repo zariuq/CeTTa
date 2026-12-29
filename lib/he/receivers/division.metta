@@ -1,0 +1,20 @@
+; The HE math library publishes dotted names inside this receiver.
+!(import! &self (library math))
+
+(: receive (-> Atom Atom %Undefined%))
+(= (receive $op $args)
+   (if (== $op divmod)
+       (case $args
+         ((($x $d)
+           (if (and (== (get-metatype $x) Grounded) (== (get-metatype $d) Grounded))
+               (if (and (== (get-type $x) Number) (== (get-type $d) Number))
+                   (if (== $d 0) (Outside divisor)
+                       (let* (($q (math.floor-div $x $d))
+                              ($r (math.floor-mod $x $d)))
+                         (if (and (== (get-metatype $q) Grounded) (== (get-metatype $r) Grounded))
+                             (Delivered (DivMod $q $r))
+                             (Outside response))))
+                   (Outside data))
+               (Outside data)))
+          ($bad (Outside data))))
+       (Outside operation)))

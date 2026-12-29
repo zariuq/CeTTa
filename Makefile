@@ -1265,11 +1265,12 @@ CONFIG_BIN_OBJ = $(if $(COMPILED_LANGUAGES_TAG),$(filter-out \
 	$(patsubst %.c,%.$(BUILD_OBJ_TAG)$(COMPILED_LANGUAGES_OBJ_SUFFIX),$(COMPILED_LANGUAGES_REGISTRY_SRC)),$(OBJ)) \
 	$(COMPILED_LANGUAGES_OBJ),$(OBJ))
 RUNTIME_STATS_SECTIONED_OBJ = $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),runtime/bootstrap/runtime_stats_sectioned.$(BUILD_OBJ_TAG).runtime-stats.o,)
-COMPILED_READER_RUNTIME_OBJ = $(patsubst %.c,%.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o,$(COMPILED_READER_RUNTIME_SRC))
+# Runtime sessions can open a dialect library in both embedded and standalone tests.
+EMBED_RUNTIME_OBJ = $(filter-out src/main.%,$(OBJ))
 FALLBACK_EVAL_TEST_SRC = tests/support/test_fallback_eval_session.c
 PREPARED_PURE_ANSWER_TEST_OBJ = runtime/bootstrap/test_prepared_pure_answer_producer.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 PREPARED_PURE_ANSWER_TEST_BIN = runtime/test_prepared_pure_answer_producer-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
-FALLBACK_EVAL_TEST_LINK_OBJ = $(filter-out src/main.$(BUILD_OBJ_TAG).runtime-stats.o src/main.$(BUILD_OBJ_TAG).o $(COMPILED_READER_RUNTIME_OBJ),$(OBJ))
+FALLBACK_EVAL_TEST_LINK_OBJ = $(EMBED_RUNTIME_OBJ)
 PRIME_CAPABILITY_OPEN_TEST_BIN = runtime/test_prime_capability_opening-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
 STABLE_OCCURRENCE_TRANSPORT_TEST_SRC = tests/test_stable_occurrence_transport.c
 STABLE_OCCURRENCE_TRANSPORT_TEST_OBJ = runtime/bootstrap/test_stable_occurrence_transport.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
@@ -1336,7 +1337,7 @@ RHOCALC_THREADED_REGIONS_TEST_LINK_OBJ = $(FALLBACK_EVAL_TEST_LINK_OBJ)
 HE_COMPILED_READER_TEST_SRC = tests/support/test_he_compiled_reader_v1.c
 HE_COMPILED_READER_TEST_OBJ = runtime/bootstrap/test_he_compiled_reader_v1.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 HE_COMPILED_READER_TEST_BIN = runtime/test_he_compiled_reader_v1-$(BUILD_CANON)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
-HE_COMPILED_READER_TEST_LINK_OBJ = $(FALLBACK_EVAL_TEST_LINK_OBJ) $(COMPILED_READER_RUNTIME_OBJ)
+HE_COMPILED_READER_TEST_LINK_OBJ = $(FALLBACK_EVAL_TEST_LINK_OBJ)
 PARSER_WORD_GROUNDING_TEST_SRC = tests/support/test_parser_word_grounding_v1.c
 PARSER_WORD_GROUNDING_TEST_OBJ = runtime/bootstrap/test_parser_word_grounding_v1.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 PARSER_WORD_GROUNDING_TEST_BIN = runtime/test_parser_word_grounding_v1-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
@@ -1352,7 +1353,7 @@ HE_TYPE_DEMAND_DISCRIMINATOR_TEST_BIN = runtime/test_he_type_demand_discriminato
 PETTA_COMPILED_READER_TEST_SRC = tests/support/test_petta_compiled_reader_v1.c
 PETTA_COMPILED_READER_TEST_OBJ = runtime/bootstrap/test_petta_compiled_reader_v1.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 PETTA_COMPILED_READER_TEST_BIN = runtime/test_petta_compiled_reader_v1-$(BUILD_CANON)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
-PETTA_COMPILED_READER_TEST_LINK_OBJ = $(FALLBACK_EVAL_TEST_LINK_OBJ) $(COMPILED_READER_RUNTIME_OBJ)
+PETTA_COMPILED_READER_TEST_LINK_OBJ = $(FALLBACK_EVAL_TEST_LINK_OBJ)
 PETTA_SEARCH_MACHINE_TEST_SRC = tests/support/test_petta_search_machine.c
 PETTA_SEARCH_MACHINE_TEST_OBJ = runtime/bootstrap/test_petta_search_machine.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 PETTA_SEARCH_MACHINE_TEST_BIN = runtime/test_petta_search_machine-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
@@ -1384,7 +1385,7 @@ PETTA_SPECIALIZER_PREPARE_TEST_LINK_OBJ = $(FALLBACK_EVAL_TEST_LINK_OBJ)
 PRIME_COMPILED_READER_TEST_SRC = tests/support/test_prime_compiled_reader_v1.c
 PRIME_COMPILED_READER_TEST_OBJ = runtime/bootstrap/test_prime_compiled_reader_v1.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o
 PRIME_COMPILED_READER_TEST_BIN = runtime/test_prime_compiled_reader_v1-$(BUILD_CANON)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),-runtime-stats,)
-PRIME_COMPILED_READER_TEST_LINK_OBJ = $(FALLBACK_EVAL_TEST_LINK_OBJ) $(COMPILED_READER_RUNTIME_OBJ)
+PRIME_COMPILED_READER_TEST_LINK_OBJ = $(FALLBACK_EVAL_TEST_LINK_OBJ)
 HE_COMPILED_READER_BENCH_SRC = tests/bench_he_compiled_reader_v1.c
 HE_COMPILED_READER_BENCH_OBJ = runtime/bootstrap/bench_he_compiled_reader_v1.$(BUILD_OBJ_TAG).o
 HE_COMPILED_READER_BENCH_BIN = runtime/bench_he_compiled_reader_v1-$(BUILD_OBJ_TAG)
@@ -10021,9 +10022,9 @@ $(GSLT_LANGUAGE_SOURCE_CODEC_TEST_V1_BIN): $(GSLT_LANGUAGE_SOURCE_CODEC_TEST_V1_
 	$(CC) $(CFLAGS) -Wl,--gc-sections -o $@ $^ $(LDFLAGS)
 
 $(GSLT_LANGUAGE_EMBED_LOAD_TEST_V1_BIN): tests/support/test_gslt_language_embed_load_v1.c \
-		$(FALLBACK_EVAL_TEST_LINK_OBJ) $(COMPILED_READER_RUNTIME_OBJ) $(BRIDGE_DEPS)
+		$(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/support/test_gslt_language_embed_load_v1.c \
-		$(FALLBACK_EVAL_TEST_LINK_OBJ) $(COMPILED_READER_RUNTIME_OBJ) $(LDFLAGS)
+		$(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
 
 .PHONY: test-gslt-language-embed-load-v1
 test-gslt-language-embed-load-v1: $(GSLT_LANGUAGE_EMBED_LOAD_TEST_V1_BIN)
@@ -41214,7 +41215,6 @@ $(GSLT_LANGUAGE_RUNTIME_TEST_BIN): \
 		$(SUBZERO_FREE_BAG_CORE_V1) \
 		$(SUBZERO_PUBLIC_RESULT_BAG_V1) \
 		$(FALLBACK_EVAL_TEST_LINK_OBJ) \
-		$(COMPILED_READER_RUNTIME_OBJ) \
 		$(BRIDGE_DEPS)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ \
@@ -41222,8 +41222,7 @@ $(GSLT_LANGUAGE_RUNTIME_TEST_BIN): \
 		$(GSLT_COMPILED_CANARY_V1_GENERATED_C) \
 		$(GSLT_PIPELINE_CANARY_V1_GENERATED_C) \
 		$(METTAZERO_GROUND_LIBRARY_CANARY_V1_GENERATED_C) \
-		$(FALLBACK_EVAL_TEST_LINK_OBJ) \
-		$(COMPILED_READER_RUNTIME_OBJ) $(LDFLAGS)
+		$(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
 
 test-gslt-language-runtime: \
 		test-gslt-dense-bitset-v1 $(GSLT_LANGUAGE_RUNTIME_TEST_BIN)
@@ -41233,13 +41232,11 @@ $(GSLT_COMPILED_PACKET_CHECK_BIN): \
 		tests/support/check_gslt_compiled_packet_v1.c \
 		src/gslt_compiled_runtime.h \
 		$(FALLBACK_EVAL_TEST_LINK_OBJ) \
-		$(COMPILED_READER_RUNTIME_OBJ) \
 		$(BRIDGE_DEPS)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ \
 		tests/support/check_gslt_compiled_packet_v1.c \
-		$(FALLBACK_EVAL_TEST_LINK_OBJ) \
-		$(COMPILED_READER_RUNTIME_OBJ) $(LDFLAGS)
+		$(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
 
 .PHONY: check-gslt-compiled-packet-v1
 check-gslt-compiled-packet-v1: $(GSLT_COMPILED_PACKET_CHECK_BIN)
@@ -41290,7 +41287,6 @@ $(NIK_RUNTIME_TEST_BIN): \
 		$(PRIME_NIK_SIDE_CONDITION_PROVIDER_CATALOG_GENERATED_H) \
 		$(PRIME_NIK_SIDE_CONDITION_PROVIDER_CATALOG_GENERATED_C) \
 		$(FALLBACK_EVAL_TEST_LINK_OBJ) \
-		$(COMPILED_READER_RUNTIME_OBJ) \
 		$(BRIDGE_DEPS)
 	@mkdir -p runtime
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ \
@@ -41298,8 +41294,7 @@ $(NIK_RUNTIME_TEST_BIN): \
 		src/nik_runtime_differential_v1.c \
 		$(PRIME_NIK_RUNTIME_GENERATED_C) \
 		$(PRIME_NIK_SIDE_CONDITION_PROVIDER_CATALOG_GENERATED_C) \
-		$(FALLBACK_EVAL_TEST_LINK_OBJ) \
-		$(COMPILED_READER_RUNTIME_OBJ) $(LDFLAGS)
+		$(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS)
 
 .PHONY: test-nik-runtime-v1
 test-nik-runtime-v1: $(NIK_RUNTIME_TEST_BIN)
@@ -48230,7 +48225,7 @@ PETTA_REFERENCE_VOCABULARY_V1 = tests/support/petta_reference_vocabulary_v1.txt
 LIBRARY_PETTA_PORTABLE_SOURCES_V1 = langdef lib_bnf lib_lbnf lib_module lib_tptp json str float integer part
 # Generated spellings: every file whose head says that the tool wrote it. The HE texts of lang and
 # langdef follow HE's function rule, so their PeTTa texts are authored sources instead.
-LIBRARY_PETTA_SPELLING_SOURCES_V1 = $(filter-out langdef,$(LIBRARY_PETTA_PORTABLE_SOURCES_V1)) list mork system fs io re postings postings_descriptors tensor tensor_descriptors embedding holkernel mm0kernel tcalc
+LIBRARY_PETTA_SPELLING_SOURCES_V1 = $(filter-out langdef,$(LIBRARY_PETTA_PORTABLE_SOURCES_V1)) list mork system fs io re postings postings_descriptors tensor tensor_descriptors embedding holkernel mm0kernel tcalc receiver article checker let-laws
 LIBRARY_PRIME_SPELLING_SOURCES_V1 = json re holkernel mm0kernel
 .PHONY: test-library-spellings-v1 test-list-prefix-search test-tensor-support
 test-prime-suite: test-list-prefix-search
@@ -51137,7 +51132,6 @@ test-petta-libpl-concurrent-arity: $(BIN)
 # Embedding uses the same configured native objects as the command-line host.
 EMBED_TAG = $(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,)
 EMBED_OBJ = runtime/bootstrap/embedding.$(EMBED_TAG).o
-EMBED_RUNTIME_OBJ = $(filter-out src/main.%,$(OBJ))
 
 TMETTA_RUNTIME_TEST := runtime/test-tmetta-$(EMBED_TAG)
 $(TMETTA_RUNTIME_TEST): tests/tmetta/test_runtime.c $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
@@ -51290,7 +51284,13 @@ test-relay-observation-live: all
 	@test -n "$(VAMPIRE)" || { echo "Set VAMPIRE to the prover executable."; exit 2; }
 	@$(RELAY_OBS_RUN) $(RELAY_OBS)/check_handoff.py --vampire "$(VAMPIRE)"
 
-.PHONY: test-relay-modules
+.PHONY: test-relay-modules test-relay-dialects
+test-relay-dialects: $(BIN)
+	@python3 -B tests/relay/check_dialects.py --binary ./$(BIN)
+	@python3 -B tests/relay/check_receivers.py --binary ./$(BIN)
+
+test-relay: test-relay-dialects
+
 test-relay-modules: $(BIN)
 	@python3 -B tests/relay/check_modules.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_lists.py --binary ./$(BIN) --check-only

@@ -3,6 +3,8 @@
 ;   (module NAME FILES... OPTIONS...)
 ;     (prefix P)          what the files write before the module's names; NAME
 ;     (exports NAMES...)  what an importer gets; all of the module's names
+;       Explicitly listing receive also lets extended profiles send two
+;       closed data operands to that entry and obtain one closed answer.
 ;     (open NAMES...)     what a program may give further equations; none
 ;   (own FILE WORDS...)   words of FILE that it uses without defining them
 ;
@@ -16,6 +18,8 @@
 (module system system)
 (module fs fs)
 (module json json)
+(module code-index code-index (exports read))
+(module receiver receiver (exports ask))
 
 ; Families and functions that the checker knows
 (module identity relay_identity)
@@ -149,8 +153,11 @@
                            layer replay-layer carry-layer prepare-layer retain-layer method-body model align))
 (module cuts relay_exclusions (exports begin via gap revise))
 (module reasons relay_reasons (exports search carry value-claim retain))
-(module article relay_article)
-(module checker relay_proof_programs relay_checker (exports open image check infer))
+(module article relay_article
+                (exports rules body rows context walk labelled fold read use-step usage excluding
+                         index columns locals field names record write-at premises expand question
+                         certify export publish derive receive))
+(module checker relay_proof_programs relay_checker (exports open image check infer receive))
 (module compact relay_descriptions)
 (module stock relay_stocks)
 (module hotg relay_hotg)
@@ -207,6 +214,8 @@
 (module lib_lean lib_lean relay_lean_evidence (prefix lean))
 (module megalodon megalodon (prefix mg))
 (module holkernel holkernel (prefix hol))
+(module hol-beta relay_hol_beta (prefix beta) (exports step check))
+(module let-laws relay_let_laws (prefix law) (exports meaning prove check receive))
 (module mm0kernel mm0kernel (prefix mm0))
 
 ; Equality between the terms of a clause.

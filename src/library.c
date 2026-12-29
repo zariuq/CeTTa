@@ -11,6 +11,12 @@
 #include "library_transform.h"
 #include "nik_runtime.h"
 #include "tmetta.h"
+#include "eval_invocation.h"
+#include "runtime_session.h"
+#include "runtime_prelude.h"
+#include "he_type_policy.h"
+#include "petta_semantics.h"
+#include "shared_transition.h"
 #include "parser.h"
 #include "petta_search_machine.h"
 #include "petta_runtime.h"
@@ -699,11 +705,15 @@ bool cetta_library_context_try_init_for_language_profile(CettaLibraryContext *ct
 static void import_as_views_free(CettaLibraryContext *ctx,
                                  CettaLoadedModule *module);
 
+static void library_receivers_free(struct CettaLibraryReceiver *receivers);
+
 void cetta_library_context_free(CettaLibraryContext *ctx) {
     if (!ctx) return;
     /* Retained computations and parser handles borrow session resources.
      * Retire them before releasing spaces, programs and matching caches. */
     cetta_native_handle_cleanup_all(ctx);
+    library_receivers_free(ctx->receivers);
+    ctx->receivers = NULL;
     cetta_tmetta_runtime_free(ctx->tmetta_runtime);
     ctx->tmetta_runtime = NULL;
     cetta_relay_modules_free(ctx);
@@ -10562,6 +10572,7 @@ static bool load_module_file(CettaLibraryContext *ctx, const char *path,
 static bool library_link_he_module(Space *importer, Space *module,
                                    Arena *eval_arena, Atom **error_out);
 #include "relay_modules.inc"
+#include "library_receiver.inc"
 
 static bool load_module_file(CettaLibraryContext *ctx, const char *path,
                              Space *logical_space, Space *work_space,
@@ -13987,11 +13998,13 @@ static bool library_import_module(CettaLibraryContext *ctx, const char *spec,
         snprintf(prefix, sizeof(prefix), "%s", ctx->import_as_prefix);
         Atom *names = ctx->import_names;
         bool line = ctx->import_line;
+        bool standard = ctx->import_standard;
         ctx->import_as_prefix[0] = '\0';
         ctx->import_names = NULL;
         ctx->import_line = false;
+        ctx->import_standard = false;
         bool handled = false;
-        bool ok = relay_import(ctx, spec, space, line, prefix[0] ? prefix : NULL, names,
+        bool ok = relay_import(ctx, spec, space, line, standard, prefix[0] ? prefix : NULL, names,
                                eval_arena, persistent_arena, registry, fuel, &handled, error_out);
         if (handled)
             return ok;
@@ -14419,14 +14432,18 @@ const char *cetta_library_file_spec(const CettaLibraryContext *ctx, Arena *a,
     return kept;
 }
 
-bool cetta_library_file_path(const CettaLibraryContext *ctx, const char *name,
-                             char *out, size_t size) {
-    if (!ctx || !ctx->root_dir[0] || !name || !name[0] || !out)
-        return false;
+static bool library_plain_member(const char *name) {
+    if (!name || !name[0]) return false;
     for (const char *c = name; *c; c++)
         if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
               (*c >= '0' && *c <= '9') || *c == '_' || *c == '-'))
             return false;
+    return true;
+}
+
+bool cetta_library_file_path(const CettaLibraryContext *ctx, const char *name,
+                             char *out, size_t size) {
+    if (!ctx || !ctx->root_dir[0] || !out || !library_plain_member(name)) return false;
     int n = snprintf(out, size, "%s/lib/%s.metta", ctx->root_dir, name);
     return n > 0 && (size_t)n < size && access(out, R_OK) == 0;
 }
@@ -14782,6 +14799,11 @@ static bool library_call_native(CettaLibraryContext *ctx, Space *space,
                                 Arena *a, Atom *head, Atom **args,
                                 uint32_t nargs, CettaCallOutcome *out) {
     if (ctx && cetta_group_sum_call(a, head, args, nargs, out)) return true;
+    if (ctx && nargs == 3 && atom_is_symbol(head, "__cetta_lib_receive") &&
+        library_receiver_enabled(ctx)) {
+        *out = library_receive(ctx, a, args[0], args[1], args[2]);
+        return true;
+    }
     if (ctx && cetta_key_factorize_call(space, a, head, args, nargs, out)) return true;
     if (ctx && (ctx->active_mask & CETTA_LIBRARY_TENSOR) &&
         cetta_tensor_call(ctx, space, a, head, args, nargs, out)) return true;

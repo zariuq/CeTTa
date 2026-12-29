@@ -51,13 +51,17 @@ bool relay_record_needs_scope(const Atom *term) {
     return uses_notation(term, true, &complete) || !complete;
 }
 
+static bool indexed_syntax(const Atom *term) {
+    return !relay_record_needs_scope(term);
+}
+
 static Atom *scope_term(const AbtSignature *signature, Arena *arena, Atom *term,
                         Atom **error, bool record) {
     bool complete = false;
     bool named = uses_notation(term, record, &complete);
     if (!complete) return NULL;
     if (record && !named) return term;
-    Atom *result = named ? abt_parse_notation(signature, arena, term, expand, NULL) :
+    Atom *result = named ? abt_parse_notation(signature, arena, term, expand, NULL, indexed_syntax) :
         abt_scope_check(signature, 0, term) ? term : NULL;
     if (!result && error) *error = atom_error(arena, term, atom_symbol(arena, "IllScopedTerm"));
     return result;
