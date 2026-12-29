@@ -5238,6 +5238,12 @@ guest:compile, guest:declarations and guest:open take TEXT and ENTRY
 directly. The global list of installed theories stays unchanged. A selection starts a fresh instantiation. The
 parser is closed before the selector is returned.
 
+For rewrite proofs alone, use (guest:paths TEXT ENTRY) or select
+(Paths ENTRY) from a book. Its Guest has no public judgment ports.
+It checks the same declaration marks, endpoints and paths as Open.
+Judgment premises still run in the compiled program. A positional
+page can omit both programs for separate judgment proof requests.
+
 ExperimentPlans has two entries. StrictLab and LenientLab differ only
 on the reply to a measurement at one. Both type both branches of a
 decision, but execute only the selected branch. Measure binds the reply;

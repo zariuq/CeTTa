@@ -150,10 +150,15 @@ def rewrites(binary):
     } }"""
     check(binary, PRELUDE + """
 !(let* (((Guest $id $_ $ask) (guest:open SOURCE "Rules"))
-        ((Proved $key $w) ($ask (quote (Proof Find "T" Begin ~> End 60000)))))
+        ((Guest $other $_1 $paths) (guest:paths SOURCE "Rules"))
+        ($request (quote (Proof Find "T" Begin ~> End 60000)))
+        ((Proved $key $w) ($ask $request)))
    (Result (== ($ask (quote (Proof (Replay $w) "T" Begin ~> End 60000))) (Checked $id))
-           ($ask (quote (Proof (Replay $w) "T" End ~> Begin 60000)))))
-""".replace("SOURCE", json.dumps(mixed)), "(Result True (Rejected witness))")
+           ($ask (quote (Proof (Replay $w) "T" End ~> Begin 60000)))
+           (== ($paths $request) (Proved $key $w))
+           (== ($paths (quote (Proof (Replay $w) "T" Begin ~> End 60000))) (Checked $id))
+           ($paths (quote (Query Check (ready Begin) 60000)))))
+""".replace("SOURCE", json.dumps(mixed)), "(Result True (Rejected witness) True True (Outside judgment))")
     check(binary, BETA.split("!(let*", 1)[0] + """
 !(let* (((Guest $stamp $syntax $ask) (guest:open &language "Core"))
         ($from &src) ($to &result) ($other &capture)
@@ -368,7 +373,7 @@ def documents(binary):
    (PairRule $n (== (guest:compile &explicit "Syntax") (guest:compile {json.dumps(base)} "Syntax"))
                 (== (guest:compile &implicit "Syntax") (guest:compile &explicit "Syntax"))))
 !(let (Book $ask) (guest:book &implicit)
-   (map-atom (quote ((Open "Syntax") (Scoped "Syntax" ()) (Prepare "Syntax")
+   (map-atom (quote ((Open "Syntax") (Paths "Syntax") (Scoped "Syntax" ()) (Prepare "Syntax")
                      (Study "Syntax" "Expr" One ~> One))) $job
      (case ($ask $job)
        (((Rejected (ImplicitParameters $_waiting $_names)) Protected)
@@ -378,7 +383,7 @@ def documents(binary):
         ($claim (quote (same One ("Lam" (fn x x))))))
    (== ($ask (quote (Query Check $claim 6000))) (Checked $name)))
 !(guest:open (guest:compile &implicit "Syntax") "Syntax")
-''', "(PairRule 1 False True)", "(Protected Protected Protected Protected)", "Rejected", "True",
+''', "(PairRule 1 False True)", "(Protected Protected Protected Protected Protected)", "Rejected", "True",
           "(Outside documents)")
     check(binary, PRELUDE + f"""
 (= (first-two $r) (Tags (car-atom $r) (index-atom $r 1)))

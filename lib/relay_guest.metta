@@ -1156,6 +1156,7 @@
          (guest:service (guest:build $env $scope $module $entry)
             (quote (Study $sort $from $rel $to))))
         ((Open $entry) (guest:service (guest:build $env $scope $module $entry) Open))
+        ((Paths $entry) (guest:service (guest:projection $env $scope $module $entry Paths) Paths))
         ((Scoped $entry $resets)
          (guest:service (guest:build $env $scope $module $entry) (Scoped $resets)))
         ($bad (Outside request))))))
@@ -1314,14 +1315,17 @@
        (case $row
          (((ports $j $in $out (telescope $fields)) True)
           ($other (== (car-atom $row) telescope)))))))
-(= (guest:receivers $name $value $lang $named $decls $plain)
+(= (guest:receivers $role $name $value $lang $named $decls $plain)
    (let $forms (theory:records $decls)
      (if (guest:indexed-page $forms)
          (let* (((gvalue $items $_ $_1 $_2 $_3) $named)
                 ($typing (places:inspection $lang $items $plain
                           (gslt:language-terms $lang) (stage:with-laws $plain))))
            (guest:typed-images $name $value $decls $plain $typing (theory:tokens $forms)))
-         (guest:proof-images $name $value $decls $plain))))
+         ; Paths replay the actual firings, including any judgment premises.
+         ; Only a separate judgment port needs a proof producer and checker.
+         (if (== $role Paths) (Images $decls $plain NoJudgments)
+             (guest:proof-images $name $value $decls $plain)))))
 
 (= (guest:well $typing $sort $term $budget)
    (let $request (quote (kind (e. empty) (e. $sort)
@@ -1351,15 +1355,15 @@
         ((Image $sort $term $budget) (guest:indexed-term $typing $resets $sort $term $budget))
         ($other (Outside request))))))
 
-(= (guest:views $name $value $lang $named $table)
+(= (guest:views $role $name $value $lang $named $table)
    (case $table
      (((RouteTable $declarations $keys)
-       (case (guest:views $name $value $lang $named $declarations)
+       (case (guest:views $role $name $value $lang $named $declarations)
          (((Images $decls $plain $evidence) (Compared (Images $decls $plain $evidence) $keys))
           ($bad $bad))))
       ((Declarations $_n $_m $decls)
        (case (gslt:compile-declarations $lang $named LNil)
-         (((Compiled $_r $_f $plain) (guest:receivers $name $value $lang $named $decls $plain))
+         (((Compiled $_r $_f $plain) (guest:receivers $role $name $value $lang $named $decls $plain))
           ($bad $bad))))
       ($bad $bad))))
 
@@ -1388,7 +1392,7 @@
                 (Places (places:projection $lang $named))
                 ($view
                  (case (guest:grant $value)
-                   ((Ok (guest:views $name $value $lang $named (article:table $lang $named (== $view Station))))
+                   ((Ok (guest:views $view $name $value $lang $named (article:table $lang $named (== $view Station))))
                     ($issue $issue)))))))
             ($bad $bad))))
         ($bad $bad)))))
@@ -1403,6 +1407,8 @@
    (guest:direct $input (quote (CompileProofs $entry)) (quote (guest:compile-proofs $input $entry))))
 (= (guest:open $input $entry)
    (guest:direct $input (quote (Open $entry)) (quote (guest:open $input $entry))))
+(= (guest:paths $input $entry)
+   (guest:direct $input (quote (Paths $entry)) (quote (guest:paths $input $entry))))
 (= (guest:scoped $input $entry $resets)
    (guest:direct $input (quote (Scoped $entry $resets)) (quote (guest:scoped $input $entry $resets))))
 
@@ -1464,7 +1470,8 @@
 (= (guest:select $id $program $ports $vocab $job)
    (if (not (theory:closed $job)) (Outside open)
      (case $job
-       ((Open (let $verify (case $program
+       ((Paths (guest:select $id $program () $vocab Open))
+        (Open (let $verify (case $program
                     (((Images $decls $plain (IndexedChecks $typing $evidence)) (guest:indexed-checker $typing ()))
                      ($ordinary Plain)))
                 (guest:attach $id $program $ports $vocab $verify)))
