@@ -143,8 +143,8 @@ static void block_presentations(void) {
     Atom *empty = atom_symbol(&source, "[]");
     Atom *cons = atom_symbol(&source, "[|]");
     Atom *dot = atom_symbol(&source, ".");
-    CettaTermConstructors one = {empty->sym_id, cons->sym_id, true};
-    CettaTermConstructors two = {empty->sym_id, dot->sym_id, false};
+    CettaTermConstructors one = {atom_symbol_current_id(empty), atom_symbol_current_id(cons), true};
+    CettaTermConstructors two = {one.nil, atom_symbol_current_id(dot), false};
     Atom *xs = cetta_term_nil(&source, one);
     for (size_t i = 4097; i; --i) {
         Atom *head = i % 2 ? atom_int(&source, (int64_t)i) : atom_symbol(&source, "same");
@@ -194,7 +194,7 @@ static void block_presentations(void) {
                                          cetta_mam_block_drop(moved->first, 503), NULL);
     for (size_t i = 504; i <= 4097; ++i) {
         assert(suffix && suffix->kind == ATOM_EXPR && suffix->expr.len == 3);
-        assert(suffix->expr.elems[0]->sym_id == two.cell);
+        assert(atom_symbol_current_id(suffix->expr.elems[0]) == two.cell);
         Atom *value = suffix->expr.elems[1];
         assert(i % 2 ? atom_is_plain_integer(value) && value->ground.ival == (int64_t)i
                      : atom_is_symbol(value, "same"));
@@ -210,8 +210,8 @@ static void repeated_integers(void) {
     arena_init_detached(&source);
     arena_init_detached(&copy);
     arena_init_detached(&scratch);
-    CettaTermConstructors lists = {atom_symbol(&source, "[]")->sym_id,
-                                    atom_symbol(&source, "[|]")->sym_id, true};
+    CettaTermConstructors lists = {atom_symbol_current_id(atom_symbol(&source, "[]")),
+                                   atom_symbol_current_id(atom_symbol(&source, "[|]")), true};
     CettaMamBlockBuilder writer = {0};
     /* Each of the last three numbers has the same low byte. */
     const int64_t keys[] = {17, 0, -1, 255, PPN_INT_WORD_MAX};

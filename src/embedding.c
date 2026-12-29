@@ -1221,7 +1221,7 @@ static cetta_status_t after_call(cetta_engine_t *engine, cetta_result_t *result,
     if (!turns) return CETTA_OUT_OF_MEMORY;
     turns->status = status;
     eval_waiting_turns(&engine->session.space, &engine->session.registry,
-        &turns->owner->arena, &engine->persistent, observe_turn, turns);
+        &turns->owner->arena, engine->persistent, observe_turn, turns);
     status = turns->status;
     if (!result) cetta_embed_result_release(turns);
     return status;
