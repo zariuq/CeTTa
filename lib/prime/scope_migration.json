@@ -195,7 +195,7 @@
     {
       "source": "io.metta",
       "output": "io.metta",
-      "source_sha256": "91fe54e72e1e02ec5510c0d9a927a6d63917d03e3dfe1d42637fb919fa338b97",
+      "source_sha256": "de6d19ae6ec14db19b1fb0f9ffdd98fb5d0168e30b0668c87348f3962ffa5e3d",
       "output_sha256": "1ed42c0d54ca01487e4b0ae7f4fc30c8f800f60ae1dd76131b27f8652f40e14b",
       "authored": true
     },
@@ -326,7 +326,7 @@
     {
       "source": "lib_prolog.metta",
       "output": "lib_prolog.metta",
-      "source_sha256": "de21f48340af232efa88cae5467c5be3abda46b95aeb90278f67d5aa0c1833b4",
+      "source_sha256": "5f44c0c7762c9df66859bb39fd973101133efc39e6e1b1ebc01d3c99e4d090fe",
       "output_sha256": "061a92827fac81bfc0a4e1785cb655d1e246225aa1b41323ee950b19298b50c9",
       "authored": true
     },
@@ -392,8 +392,8 @@
     {
       "source": "llm.metta",
       "output": "llm.metta",
-      "source_sha256": "780a866ed8dc78743f8a08a195b05b79eac10f930bfdc93bde9406b74e489b9d",
-      "output_sha256": "0a616fab634e4020146265baaa6d8d9980e2d1ea8f79f6ad5f475ab7072b954a",
+      "source_sha256": "ff089518f24fcd6624c71204a210c098646248f50fa2eacf67fc61dcb31e93c9",
+      "output_sha256": "225b93afbf396edfa7084a8938f20b05e92b41ffc84d9a33f04f5d5a4d736cb0",
       "authored": true
     },
     {
@@ -800,6 +800,11 @@
       "output_sha256": "b9108990eb3214f9ddd48152d6a2b46918ea2d0fdfe4a6bd1d288097fde7689a"
     },
     {
+      "source": "oslf.metta",
+      "generator": "library_spelling.py",
+      "output_sha256": "a1f69442d0dfc0493cf5435e55751eece89c9fa323e8b025012da4f312a95ded"
+    },
+    {
       "source": "outcome_compile.metta",
       "generator": "library_spelling.py",
       "output_sha256": "a418129b9763ac0120b638f274656e5e3584aa550296dc52507aaf316f31bf40"
@@ -827,7 +832,7 @@
     {
       "source": "tcalc.metta",
       "generator": "library_spelling.py",
-      "output_sha256": "3542e3ba53c65f07ceaf16d8672f7cae7eb0125732d40abda6c086cce281d3cd"
+      "output_sha256": "7d89fe921e5223469a8a33b4ad3d0f91cae420651d0b8dc7b4fb0875125b56ba"
     },
     {
       "source": "toml.metta",
