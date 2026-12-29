@@ -31220,10 +31220,22 @@ test-petta-search-machine: $(PETTA_SEARCH_MACHINE_TEST_BIN) $(BIN) test-search-c
 			exit 1; \
 		fi; \
 	done; \
-	dialects='he petta'; $(PRIME_ONLY) dialects='he prime petta'; \
+	dialects='he petta'; \
+	$(PRIME_ONLY) { \
+		mkdir -p "$(BOOTSTRAP_TMPDIR)"; \
+		for fixture in cardinality_observer_shared cardinality_observer_size_extended; do \
+			python3 tools/prime_scope_migration.py "tests/$$fixture.metta" \
+				--binary "$(BIN)" --output "$(BOOTSTRAP_TMPDIR)/prime-$$fixture.metta"; \
+		done; \
+		dialects='he prime petta'; \
+	}; \
 	for dialect in $$dialects; do \
+		fixture=tests/cardinality_observer_shared.metta; \
+		if [ "$$dialect" = prime ]; then \
+			fixture="$(BOOTSTRAP_TMPDIR)/prime-cardinality_observer_shared.metta"; \
+		fi; \
 		result=$$(CETTA_PETTA_SEARCH_MACHINE=1 ./$(BIN) \
-			--lang "$$dialect" tests/cardinality_observer_shared.metta 2>&1); \
+			--lang "$$dialect" "$$fixture" 2>&1); \
 		expected=$$(cat \
 			tests/cardinality_observer_shared.$$dialect.expected); \
 		if [ "$$(printf '%s\n' "$$result" | sort)" != \
