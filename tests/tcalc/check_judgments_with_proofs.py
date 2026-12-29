@@ -26,12 +26,11 @@ CALLS = {"searched": "gslt:compile-with-proofs", "recorded": "gslt:compile-with-
 COMPILED = [
     ("Typing", "searched", 4), ("Typing", "recorded", 13),
     ("Lists", "searched", 6), ("Lists", "recorded", 16),
-    ("Conditional", "searched", "a condition has no place for the proof of a judgment"),
+    ("Conditional", "searched", 5),
     ("Conditional", "recorded", 15),
     ("Steps", "searched", 5),
     ("Steps", "recorded", "a rewrite is read up to the equations"),
-    ("Formed", "searched", "a formation judgment restricts the equations"),
-    ("Formed", "recorded", "a formation judgment restricts the equations"),
+    ("Formed", "searched", 5), ("Formed", "recorded", 14),
     ("Computed", "searched", "a computed judgment has no inferences to prove it"),
     ("Misplaced", "searched", "a judgment argument has the wrong sort"),
     ("Misplaced", "recorded", "a judgment argument has the wrong sort"),
@@ -345,6 +344,14 @@ def check_others(binary, work):
     proofs = [form("proof:Conversion", shorter, function(kind, "x", "h", "h")) for kind in (BASE, arrow(BASE, BASE))]
     [answer, refused] = ask(binary, work, "Conditional-recorded", "typed", proofs, 2)
     assert answer and nameless(answer) == nameless((fun("x", "x"), BASE)) and refused is None, (answer, refused)
+    # The condition has its own proof. It can only supply Base.
+    small = form("proof:Small")
+    assert ask(binary, work, "Conditional-searched", "small", [small], 1) == [(BASE,)]
+    # A formation-restricted equation requires evidence for both endpoints.
+    # Neither a bare claim nor evidence at a different judgment suffices.
+    for mode in CALLS:
+        assert ask(binary, work, f"Formed-{mode}", "same",
+                   [form("proof:unit"), form("proof:unit", small, small)], 3) == [None, None]
 
 
 def check_logics(binary, library, work, modules):
@@ -363,7 +370,7 @@ def conversions(binary, work):
     # The outer binder represents a surrounding scope. Eta may discard
     # a binder only when its function is independent of the bound name.
     def compare(lhs, rhs):
-        return f"(compare-normal (e. {lhs}) (e. {rhs}) (@ (answer yes)))"
+        return f'(join-at (e. "Expr") (e. {lhs}) (e. {rhs}) (@ (answer yes)))'
 
     ty, kind = '("Sort" ("Type"))', '("Sort" ("Kind"))'
     identity = f'("Lam" {ty} (x. x))'
@@ -372,8 +379,15 @@ def conversions(binary, work):
                    [compare(nested, ty), compare(nested, kind)]) == [("yes",), None]
     prop = '("Prop")'
     eta = f'("Lam" {prop} {prop} (x. ("Ap" {prop} {prop} e x)))'
-    assert answers(binary, work, "MegalodonLogic-searched",
-                   [compare(eta, "e"), compare(eta.replace(" e x", " x x"), "e")]) == [("yes",), None]
+    # This theory has a symmetric exchange relation. Check the directed
+    # eta contraction by its actual firing, without exploring expansions.
+    program = (work / "MegalodonLogic-searched-petta.tcalc").read_text()
+    request = (f'(exchange (e. ("Fun" {prop} {prop})) (e. {eta}) '
+               '(f. (@ (await (check (= f (e. e))) (make (answer yes))))))')
+    probe = Probe(binary, work / "eta", 10000, 20, None, "Eta")
+    proof = probe.witness("contract", program, request)
+    assert any(label.endswith(".Eta") for label in proof.used), proof.steps
+    probe.invalid("capture", program, request.replace(" e x", " x x"), proof.steps)
 
 
 def check_absence(binary, library, work, dialect):
@@ -420,10 +434,17 @@ def main():
             else:
                 program = (work / f"{key}-{dialect}.tcalc").read_text()
                 assert answers[key] == sum(row[0] == "transform" for row in forms(program))
-                # Steps also declares one directed contraction. Count it
-                # at its focus and keep the proof fields separate.
-                contractions = [t[1] for t in forms(program) if t[0] == "transform"
-                                and t[2][1][0] == "redex"]
+                # Count contractions separately from sort conversions. A
+                # conversion forwards the entire subject and continuation.
+                contractions = []
+                for t in forms(program):
+                    if t[0] != "transform" or t[2][1][0] != "redex":
+                        continue
+                    if isinstance(t[2][1][2], tuple):
+                        contractions.append(t[1])
+                    else:
+                        assert t[-1][0] == "make" and t[-1][1][0] == "redex", t
+                        assert t[-1][1][2:] == t[2][1][2:], t
                 assert contractions == (['"beta"'] if theory == "Steps" else []), contractions
                 assert len(recorded_fields(program)) + len(contractions) == expected, (
                     dialect, key, expected, recorded_fields(program))
