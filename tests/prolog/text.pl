@@ -220,6 +220,14 @@ law((sub_atom(abc, a, b, _, S)), S, raises(type_error(integer, a))).
 law((atom_concat(X, Y, 'éa')), X-Y, [''-'éa', é-a, 'éa'-'']).
 law((atom_concat(X, a, 'éa')), X, [é]).
 law((atom_concat(X, b, 'éa')), X, []).
+law((call_cleanup(atom_concat(X,X,abab),D=true),D==true),X,[ab]).
+law((X=Y,call_cleanup(atom_concat(X,Y,'αβαβ'),D=true),D==true),X,[αβ]).
+law((call_cleanup(string_concat(X,X,"γγ"),D=true),D==true),X,["γ"]).
+law((call_cleanup(atom_concat(X,X,''),D=true),D==true),X,['']).
+law((freeze(X,Y=woke),atom_concat(X,X,abab)),X-Y,[ab-woke]).
+law(atom_concat(X,X,abac),X,[]).
+law(atom_concat(X,X,'πa'),X,[]).
+law((call_cleanup(atom_concat(X,Y,aa),D=true),var(D)),X-Y,[''-aa,a-a]).
 law((string_concat(X, Y, "日a")), X-Y, [""-"日a", "日"-"a", "日a"-""]).
 law((string_code(I, "aba", C)), I-C, [1-97, 2-98, 3-97]).
 law((string_code(I, "aéa", a)), I, [1, 3]).

@@ -3,6 +3,17 @@
 :- use_module(laws).
 :- discontiguous law/3.
 
+% A different presentation of the same regular tree has the same key.
+% Sharing of variables is significant, even across a cycle.
+law((A = a(A), B = a(a(B)), variant_sha1(A,H), variant_sha1(B,H),
+     variant_sha1(x(A),J), variant_sha1(x(B),J), atom_length(H,40), H \== J), x, [x]).
+law((V = f(X,V,X), W = f(Y,f(Y,W,Y),Y), U = f(_,U,_),
+     variant_sha1(V,H), variant_sha1(W,H), variant_sha1(U,J), H \== J,
+     var(X), var(Y), X \== Y), x, [x]).
+law((variant_sha1(X,H), variant_sha1('$variable'(0),J), var(X), H \== J), x, [x]).
+law((dif(X,ban), catch(variant_sha1(x(X),_), error(type_error(free_of_attvar,T),_), true),
+     nonvar(T), T = x(Y), var(Y), attvar(X)), x, [x]).
+
 % An automaton gives the term that it describes.
 law(term_automaton(T, automaton(f(2,3), g(4), g(4), a)), T, [f(g(a),g(a))]).
 law(term_automaton(T, [f(2)|x]), T, [f(x)]).

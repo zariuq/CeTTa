@@ -77,8 +77,8 @@ static bool closed_prefix(Graph *g, Prefix p, Prefix *ports, bool *overlap) {
         --g->remaining;
         if (r->context) continue;
         memset(ports,0,(t->ports+1)*sizeof(*ports));
-        overlap[i]=rule_starts(t,r,p.node->sort) && overlaps_input(g,p,r->input,ports);
-        if (overlap[i] && !preserves_prefix(g,p,r->output,ports)) return false;
+        overlap[i]=rule_starts(t,r,p.node->sort) && overlaps_input(g,p,rule_input_at(r,p.node->sort),ports);
+        if (overlap[i] && !preserves_prefix(g,p,rule_output_at(r,p.node->sort),ports)) return false;
     }
     return g->remaining>0;
 }

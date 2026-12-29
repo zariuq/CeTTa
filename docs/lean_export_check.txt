@@ -3,21 +3,28 @@ Checking a Lean export by the definition of Lean's logic
 
   make proof-checkers
   ./cetta --no-results --lang petta tools/check_lean_export.metta \
-        [--progress] [--budget N] [--retry-budget N] [--reader NAME]
-        [--policy NAME] PROGRAM FILE [NAME...]
+        [--progress] [--compact-input] [--budget N] [--retry-budget N] [--reader NAME]
+        [--portable-core] [--policy NAME] PROGRAM FILE [NAME...]
 
 The default budget is 1,000,000,000,000 units per question. If the first
 search leaves the question open, the second search may use up to 100,000
 units from the remaining budget. Set --retry-budget N to change this
 limit or use zero to disable the retry. Exhaustion leaves a question open.
 
-For some proposed witnesses the diagnostic comparison can force an
-entire structure. If the retry limit is positive and below the normal
-budget, the reader first tries publication with the smaller limit.
-Success publishes once. An incomplete attempt allows a separate
-question about incompatibility. If that yields no proof of mismatch,
-publication can still use the full budget. The progress counter includes
-these separate questions.
+For some proposed witnesses a diagnostic comparison can inspect an
+entire structure or unfold a large number. When the retry limit is
+positive and smaller than the normal budget, the reader first tries
+publication with the smaller limit. Success publishes once. An incomplete
+attempt allows a separate question about incompatibility with the same
+small limit. Unless that query finds a mismatch, publication can still
+use the full budget. If the full check needs a diagnostic, an unfinished
+probe can be retried. The progress counter includes these questions.
+
+For large blocks the first attempt can give the inferences their
+turns in source order. The work bound is proportional to the new
+expressions. An incomplete attempt publishes nothing. Ordinary search
+remains available with its own allowances. A first answer kept under
+one schedule cannot determine the other's result.
 
 make proof-checkers builds ./cetta, the compiled logic in
 runtime/checkers/lean.tcalc, and its stored line readers beside it.
@@ -29,19 +36,117 @@ Format 3.2.0 uses the features declared by the exporter. For 3.1.0 the
 reader uses the Lean build metadata to distinguish the 4.36, 4.37 and
 4.38 profiles. With no build label it starts in 4.36 mode. A transitional
 3.1.0 export may introduce explicit features in its first declaration.
-Subsequent declarations must use the same profile. A checker that cannot
-interpret the format reports Undecided with reason ExportVersion.
+Subsequent declarations must use the same profile. A malformed format
+version is a reader error. A well-formed version outside these formats
+gives Undecided with reason ExportVersion by default.
+
+The optional --portable-core input language also takes a nonempty
+file of pure dependent functions under an unrecognized format label.
+It admits names and universe levels, variables, sorts, applications,
+lambdas, products, safe definitions and theorems. All types and values
+must check. A name cannot refer to an assumption, a constant or a
+primitive. A literal, projection, let, quotient or inductive block
+leaves this fragment. This option assigns the indicated syntax to
+the records. It makes no claim about the semantics of another edition.
+Recognized formats use their ordinary rules. The Arena entries use
+the default format policy.
 
 The 4.36 strategy can inspect a proof before a recursor step. The 4.37
 strategy delays that inspection. Both use the older quotient universe
 and infer elimination permissions from the family. The 4.38 profile
 uses the revised quotient universe and explicit permissions.
 
-PROGRAM is the definition of Lean's logic, compiled to a program of Transform:
-runtime/checkers/lean.tcalc. The definition is a list of inferences,
-langdef/lean/LeanComputation.module with the files that it imports. Every step
-of a proof is checked by this program. The machine that runs it has no rule of
-Lean, so another definition gives another checker.
+PROGRAM is runtime/checkers/lean.tcalc. The compiler starts with
+langdef/lean/LeanReduction.module. LeanComputation.module provides the
+kernel, its interpretation and the Answers strategy. LeanDiagnostics.module
+adds refusal diagnostics. The generic Transform machine executes the
+compiled inferences.
+
+On a closed application compared with a nullary constructor the program
+can also compute just the head. It checks both endpoint types first.
+The computation uses equations of the declared recursors, the field
+permissions of the edition, and only the permitted quotient rule.
+A transport requires the actual indices to agree. If computation gets
+stuck, the general comparison is still available.
+
+For an older indexed proposition a neutral hypothesis does not give
+ordinary conversion a constructor to inspect. In particular, assuming
+accessibility of n for the relation y = n + 1 gives no terminating
+recipe for the next step. A checked earlier theorem at every index can
+supply a constructor proposal at a closed index. A repeated projection
+then requires a strictly smaller numeric index. The proposal and the
+original proof must typecheck at the same proposition, including its
+parameters and indices. The check on the numbers controls search only.
+
+The optional program lean-reconstruct.tcalc can also try a constructor
+proposal on a local proof or postulate. This can give a derivation by
+proof irrelevance where the release procedure leaves a recursor stuck.
+It is a separate experiment, outside the Arena entry. Run
+make test-lean-projected-controls to compare the procedures and test
+that a wrong branch, family or index cannot use that derivation.
+
+With --compact-input the reader scans an immutable regular file for
+later occurrences of row numbers. It retains source forms in numbered
+pages and can release expression entries between declarations. Occurrences
+in strings can keep extra entries. The reader also retains type and
+constructor metadata and the entries they reach. Sparse labels disable
+further cuts. Neither indexing nor release establishes any judgment.
+All declarations still reach the same checking program.
+A failed storage operation returns Unread. External entries keep their
+references, and a form too large to inspect can keep its entire batch.
+
+Long sequences of local definitions
+-----------------------------------
+
+For a long leading sequence of lets in a monomorphic definition,
+lib/lean_assignments.metta supplies a table of values in binding order.
+The type and value of assignment i may refer to the first i slots.
+The generic Transform operation (instantiate TABLE FIRST COUNT BODY)
+performs simultaneous capture-avoiding substitution under binders.
+It reads only the referenced slots. The latest one supplies index zero.
+
+LeanReduction.module checks the types of all assignments in order,
+including bindings absent from the result. A mismatch requires evidence
+at a checked prefix. Ordinary admission checks the final body at the
+requested type. A proposal that cannot close its scope leaves the
+original declaration available for checking.
+
+A proof of a different true proposition can have the wrong type.
+For example, the reflexivity proof for 1 = 1 cannot establish 3 = 3.
+The comparison checks the domain of an index and observes the two data
+values. It also checks applications inside a supplied witness. A defined
+family may ignore an argument, and distinct proofs of one proposition
+may be interchangeable. Neither a syntactic difference alone nor an
+unsuccessful search suffices to report a mismatch.
+In particular, an elimination waiting for a variable and a projection
+of a neutral receiver can be distinguished at a data type without eta.
+The program must exhibit each obstruction. A comparison involving a
+local definition can share its value through the evaluator.
+
+Isolating a library declaration
+------------------------------
+
+  make lean-closure
+  runtime/lean/lean-closure --table library.ndjson \
+      thm:fresh largest.ndjson binders deep.ndjson group mutual.ndjson \
+      > declarations.tsv
+  ./cetta --no-results --lang petta tools/check_lean_export.metta \
+      --reader json --compact-input runtime/checkers/lean.tcalc largest.ndjson
+
+These are diagnostic selections. Supply a physical declaration line
+in place of a metric to replay a particular question from --progress.
+The table includes one row per declaration block. Two metrics can
+select the same block. Each new file contains original records in
+source order, including the header, whole inductive blocks, implicit
+literal support and the proofs of earlier theorems. No earlier theorem
+is converted to an axiom. The selector uses the native syntax reader.
+It cannot extract forms outside that reader's input language.
+
+For a negative control change only the final theorem's proof. Require
+the original to check, and check that the changed file fails at that
+theorem. The line number in a selection counts retained records. A
+selection tests neither omitted declarations nor the working set of
+the complete export.
 
 Axiom policy
 ------------
@@ -141,8 +246,8 @@ printable is written as its escape. The exit status says the same in short:
 
      N declarations are admitted, and the one at this line is not:
 
-     (NotAdmitted QUESTION)       the question is refused: by the definition
-                                  there is no proof of it
+     (NotAdmitted QUESTION)       the admission procedure refused this
+                                  declaration, including its supplied body
      (NotClosed QUESTION)         a variable or a level has nothing that binds
                                   it
      (TypeMismatch QUESTION)      a checked comparison finds incompatible
@@ -324,19 +429,20 @@ statements on. The reader also gives hints, for instance which of two constants
 is opened first. They claim nothing: a wrong hint can cost an answer, and it
 cannot make a wrong declaration admitted.
 
-MeTTapedia has a theorem about the definition, which Lean has checked:
-checked_of_accepts, in Mettapedia/Logic/TierZero/Adequacy/
-LeanComputationSource/Files.lean. If the definition accepts the declarations of
-a file one after the other, then Lean's logic, as the files before
-LeanComputation.module state it, derives that the file is right. The theorem
-asks that each name is declared once, and that a declaration mentions only names
-that are declared before it. The reader refuses any other file.
+MeTTapedia's checked_of_accepts in Mettapedia/Logic/TierZero/Adequacy/
+LeanComputationSource/Files.lean concerns the inferences assembled in
+Text.lean. Under uniqueness of names and references to earlier declarations,
+successive admissions there give a derivation of the file in Lean's logic.
+This result concerns positive admission. Its scope depends on the exact
+text for which the inference proofs were checked.
 
-The theorem is about the text of the definition. With METTAPEDIA_LEAN_ROOT set
-to the Lean project of MeTTapedia, make test-proof-checker-modules tells whether
-the files here have the same text. Two things are tested and not proved: that
-the machine and the compilation do what the definition says, and that the logic
-which these files state is the one of Lean's own checker.
+With METTAPEDIA_LEAN_ROOT set to the Lean project of MeTTapedia,
+make test-proof-checker-modules compares the two copies of each module.
+Text agreement alone does not establish that the proofs cover new rules.
+The extended computation and observation rules, the compilation and
+the runtime require separate justification. The diagnosis tests also
+ask for incompatibility before admitting valid declarations, since a
+successful admission ordinarily skips that question.
 
 make test-lean-statements tests the reader, and make test-lean-computed-kernel
 the whole.

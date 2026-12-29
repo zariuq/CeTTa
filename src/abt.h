@@ -284,10 +284,13 @@ Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax);
  * the original node when it is ordinary syntax. This keeps shadowing and
  * signature validation in the same iterative reader for every notation.
  * The expansion depends on the node and the context alone: a node that is
- * shared within one scope is expanded once. */
+ * shared within one scope is expanded once. At depth zero a notation
+ * may also recognize an already indexed binder with no written binders
+ * inside. The final scope check still checks every index. */
 typedef Atom *(*AbtNotation)(Arena *, Atom *, void *);
+typedef bool (*AbtIndexedSyntax)(const Atom *);
 Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *syntax,
-                         AbtNotation expand, void *context);
+                         AbtNotation expand, void *context, AbtIndexedSyntax indexed);
 
 bool abt_scope_check(const AbtSignature *signature, uint64_t initial_depth,
                      Atom *term);

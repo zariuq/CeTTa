@@ -33,6 +33,8 @@
 (= (tcalc:space-cache-stats $space $head) (__cetta_lib_tcalc_space_cache_stats $space $head))
 (: tcalc:open (-> Atom %Undefined% %Undefined%))
 (= (tcalc:open $program $profile) (__cetta_lib_tcalc_open $program $profile))
+(: tcalc:input (-> %Undefined% Atom %Undefined%))
+(= (tcalc:input $session $operation) (__cetta_lib_tcalc_input $session $operation))
 (: tcalc:terms (-> %Undefined% Atom Atom Atom %Undefined%))
 (= (tcalc:terms $session $table $first $entries) (__cetta_lib_tcalc_terms $session $table $first $entries))
 (: tcalc:release (-> %Undefined% Atom Atom %Undefined%))

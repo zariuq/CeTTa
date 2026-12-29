@@ -12,12 +12,15 @@
  * actual seed and recheck the complete selected subsystem with the
  * ordinary order checker. In particular a racing key may not lose even
  * one of its occurrences by being split across two subproblems. */
+#include "../mam/cetta_mam_postings.h"
+
 static const char keyed_law[] = ",\"order_proof\":{\"law\":\"preserved-key/1\",\"columns\":[";
 static const char substore[] = ",\"substore\":{\"scope\":\"selected-keys\"";
 
 typedef struct { size_t carrier; TcTerm atom; } Operand;
 typedef struct {
     Key *columns;
+    CettaMamRowIndex carriers;
     size_t width;
     Operand *operands;
     size_t *offset;
@@ -28,6 +31,7 @@ typedef struct {
 } Partition;
 
 static void partition_free(Partition *p) {
+    cetta_mam_row_release(&p->carriers);
     free(p->columns);
     free(p->operands);
     free(p->offset);
@@ -37,20 +41,49 @@ static void partition_free(Partition *p) {
     free(p->chosen);
 }
 
-static size_t column_of(const Partition *p, const TcTerms *terms, TcTerm atom) {
-    for (size_t j = 0; j < p->width; ++j)
-        if (relation(terms, p->columns[j], atom)) return j;
-    return SIZE_MAX;
+/* Field assignments can change as a proposal is refined. Head and
+ * width are immutable. Rebuild the index in a receiving term pool. */
+static CettaMamRowKey shape_at(const void *table, uint32_t id) {
+    Key row = ((const Key *)table)[id-1];
+    return (CettaMamRowKey){0, row.head, row.width};
+}
+
+static size_t shape_find(Planning *planning, const CettaMamRowIndex *index,
+                         const Key *table, CettaMamRowKey key) {
+    if (!charge_planning(planning, 1)) return SIZE_MAX;
+    uint32_t id = cetta_mam_row_get(index, (CettaMamRowView){table, shape_at}, key);
+    return id ? id-1u : SIZE_MAX;
+}
+
+static bool shape_insert(CettaMamRowIndex *index, const Key *table, size_t i) {
+    if (i >= UINT32_MAX) return false;
+    uint32_t id = (uint32_t)i + 1;
+    return cetta_mam_row_insert(index, (CettaMamRowView){table, shape_at},
+                                shape_at(table, id), id, NULL);
+}
+
+static size_t column_of(const System *s, const Partition *p, TcTerm atom) {
+    return shape_find(s->planning, &p->carriers, p->columns, carrier_key(s->terms, atom));
 }
 
 /* Index actual declarations. A mutable carrier without a field cannot be
  * partitioned. A dynamic test could inspect any mutable carrier. */
 static bool operands(const System *s, Partition *p) {
     const TcTerms *t = s->terms;
-    if (s->count < 2 || s->view.terms > SIZE_MAX - s->view.checks) return false;
-    p->columns = calloc(s->view.terms, sizeof(*p->columns));
+    if (s->count < 2 || !inspections(s, s->view.rules)) return false;
+    /* A projected system keeps the source's term offsets. Size its
+     * scratch tables by the ports in this projection alone. */
+    size_t ports = 0;
+    for (size_t i = 0; i < s->view.rules; ++i) {
+        const TcStoredRule *r = s->view.rule + i;
+        uint64_t n = (uint64_t)r->takes + r->reads + r->makes + r->check_count;
+        if (n > SIZE_MAX-ports) return false;
+        ports += (size_t)n;
+    }
+    if (!inspections(s, ports)) return false;
+    p->columns = calloc(ports, sizeof(*p->columns));
     p->offset = calloc(s->view.rules + 1, sizeof(*p->offset));
-    p->operands = calloc(s->view.terms + s->view.checks, sizeof(*p->operands));
+    p->operands = calloc(ports, sizeof(*p->operands));
     if (!p->columns || !p->offset || !p->operands) {
         p->allocation_failed = true;
         return false;
@@ -61,8 +94,14 @@ static bool operands(const System *s, Partition *p) {
             TcTerm atom = j < r->takes ? takes(s, r)[j] : makes(s, r)[j-r->takes];
             uint32_t width = tc_length(t, atom);
             if (width < 2 || !rigid_atom(t, atom)) return false;
-            if (column_of(p, t, atom) == SIZE_MAX)
-                p->columns[p->width++] = (Key){tc_item(t, atom, 0), width, 0};
+            if (column_of(s, p, atom) != SIZE_MAX) continue;
+            if (stopped(s)) return false;
+            p->columns[p->width] = (Key){tc_item(t, atom, 0), width, 0};
+            if (!shape_insert(&p->carriers, p->columns, p->width)) {
+                p->allocation_failed = true;
+                return false;
+            }
+            ++p->width;
         }
     }
     size_t n = 0;
@@ -76,10 +115,11 @@ static bool operands(const System *s, Partition *p) {
             else {
                 TcCheck c = check_at(s, r, j-used);
                 if (!store_test(c)) continue;
-                atom = c.left;
+                atom = tested_port(t, c);
                 if (!rigid_atom(t, atom)) return false;
             }
-            size_t k = column_of(p, t, atom);
+            size_t k = column_of(s, p, atom);
+            if (stopped(s)) return false;
             if (k != SIZE_MAX) p->operands[n++] = (Operand){k, atom};
         }
         if (n == p->offset[i]) return false;
@@ -92,6 +132,7 @@ static bool operands(const System *s, Partition *p) {
  * columns. It accepts any assignment that satisfies the equations below. */
 static bool discover_columns(const System *s, Partition *p) {
     const TcTerms *t = s->terms;
+    if (!inspections(s, p->width)) return false;
     uint32_t *trial = calloc(p->width, sizeof(*trial));
     if (!trial) { p->allocation_failed = true; return false; }
     for (size_t i = 0; i < s->view.rules; ++i) {
@@ -100,15 +141,24 @@ static bool discover_columns(const System *s, Partition *p) {
         bool assigned = false;
         for (int pass = 0; pass < 2 && !assigned; ++pass) {
             for (uint32_t j = 1; j < tc_length(t, anchor) && !assigned; ++j) {
+                if (!inspection(s)) goto failed;
                 TcTerm key = tc_item(t, anchor, j);
                 if (tc_has_binding(t, key) || ((tc_kind(t, key) == TC_LOCAL) != (pass == 0))) continue;
-                for (size_t c = 0; c < p->width; ++c) trial[c] = p->columns[c].field;
+                /* Reset and publish only columns mentioned by this
+                 * declaration. A rejected trial cannot change another. */
+                if (!inspections(s, end-start)) goto failed;
+                for (size_t k = start; k < end; ++k) {
+                    size_t c = p->operands[k].carrier;
+                    trial[c] = p->columns[c].field;
+                }
                 bool common = true;
                 for (size_t k = start; k < end && common; ++k) {
+                    if (!inspection(s)) goto failed;
                     Operand op = p->operands[k];
                     uint32_t field = trial[op.carrier];
                     if (!field) {
                         for (uint32_t a = 1; a < tc_length(t, op.atom); ++a) {
+                            if (!inspection(s)) goto failed;
                             if (key == tc_item(t, op.atom, a)) { field = a; break; }
                         }
                     }
@@ -116,20 +166,28 @@ static bool discover_columns(const System *s, Partition *p) {
                     trial[op.carrier] = field;
                 }
                 if (common) {
-                    for (size_t c = 0; c < p->width; ++c) p->columns[c].field = trial[c];
+                    if (!inspections(s, end-start)) goto failed;
+                    for (size_t k = start; k < end; ++k) {
+                        size_t c = p->operands[k].carrier;
+                        p->columns[c].field = trial[c];
+                    }
                     assigned = true;
                 }
             }
         }
-        if (!assigned) { free(trial); return false; }
+        if (!assigned) goto failed;
     }
     free(trial);
     return true;
+failed:
+    free(trial);
+    return false;
 }
 
 /* The key-preservation obligation. In particular, applying a received
  * function to the input key is not a copy of that key. */
 static bool preserved_columns(const System *s, const Partition *p) {
+    if (!inspections(s, p->width) || !inspections(s, p->offset[s->view.rules])) return false;
     for (size_t j = 0; j < p->width; ++j)
         if (!p->columns[j].field || p->columns[j].field >= p->columns[j].width) return false;
     for (size_t i = 0; i < s->view.rules; ++i) {
@@ -152,7 +210,7 @@ static CettaMamRowKey seed_key(const void *store, uint32_t number) {
 }
 
 static bool group_seed(const System *s, Partition *p) {
-    if (!preserved_columns(s, p)) return false;
+    if (!preserved_columns(s, p) || !inspections(s, s->count)) return false;
     p->keys = calloc(s->count, sizeof(*p->keys));
     p->owner = calloc(s->count, sizeof(*p->owner));
     p->chosen = calloc(s->count, sizeof(*p->chosen));
@@ -165,7 +223,8 @@ static bool group_seed(const System *s, Partition *p) {
     CettaMamRowView view = {p->keys, seed_key};
     for (size_t i = 0; i < s->count; ++i) {
         TcTerm atom = s->seed[i];
-        size_t c = column_of(p, s->terms, atom);
+        size_t c = column_of(s, p, atom);
+        if (stopped(s)) { cetta_mam_row_release(&groups); return false; }
         if (c == SIZE_MAX) { p->owner[i] = SIZE_MAX; continue; }
         TcTerm value = tc_item(s->terms, atom, p->columns[c].field);
         if (tc_has_binding(s->terms, value)) {
@@ -191,8 +250,10 @@ static bool group_seed(const System *s, Partition *p) {
 
 static System selected_system(const System *s, Partition *p, bool *mask) {
     System sub = *s;
+    sub.projected = true;
     sub.seed = p->seed;
     sub.count = 0;
+    if (!inspections(s, s->count)) return sub;
     for (size_t i = 0; i < s->count; ++i) {
         bool include = p->owner[i] == SIZE_MAX || p->chosen[p->owner[i]];
         if (include) p->seed[sub.count++] = s->seed[i];
@@ -202,7 +263,7 @@ static System selected_system(const System *s, Partition *p, bool *mask) {
 }
 
 static bool discover_complete(Order *o) {
-    if (!discover_order(o)) return false;
+    if (!discover_order(o) || !inspections(o->system, o->system->view.rules)) return false;
     for (size_t i = 0; i < o->system->view.rules; ++i) if (!o->drivers[i].level) return false;
     return true;
 }
@@ -228,26 +289,37 @@ static void group_header(const System *s, const Partition *p, FILE *out) {
 
 static bool discover_keys(const System *s, Partition *p) {
     if (!operands(s, p) || !discover_columns(s, p) || !group_seed(s, p)) return false;
+    /* Each trial needs all shared occurrences plus exactly one complete
+     * key. Merge their source positions without rescanning the other
+     * keys. The final replay still reconstructs the whole selected seed. */
+    if (!inspections(s, p->groups) || !inspections(s, s->count)) return false;
+    CettaMamPostings positions = {0};
+    bool *shared = calloc(s->count, sizeof(*shared));
+    if (!shared) return false;
+    for (size_t i = 0; i < s->count; ++i) shared[i] = p->owner[i] == SIZE_MAX;
+    bool ok = cetta_mam_postings_build(&positions, p->groups, p->owner, shared, s->count);
+    free(shared);
     size_t count = 0;
-    bool *safe = calloc(p->groups, sizeof(*safe));
-    if (!safe) return false;
-    for (size_t j = 0; j < p->groups; ++j) {
+    for (size_t j = 0; ok && j < p->groups; ++j) {
         Order one = {0};
-        p->chosen[j] = true;
-        System sub = selected_system(s, p, NULL);
-        if (order_prepare(&sub, &one)) {
-            order_free(&one);
-            free(safe);
-            return false;
+        System sub = *s;
+        sub.projected = true;
+        sub.seed = p->seed;
+        sub.count = 0;
+        CettaMamPostingCursor cursor = cetta_mam_postings_open(&positions, j);
+        size_t k;
+        while ((k = cetta_mam_postings_next(&cursor)) != SIZE_MAX) {
+            if (!inspection(s)) { ok = false; break; }
+            p->seed[sub.count++] = s->seed[k];
         }
-        safe[j] = discover_complete(&one);
-        count += safe[j];
-        p->chosen[j] = false;
+        ok = ok && !order_prepare(&sub, &one);
+        p->chosen[j] = ok && discover_complete(&one);
+        count += p->chosen[j];
+        ok = ok && !stopped(s);
         order_free(&one);
     }
-    memcpy(p->chosen, safe, p->groups * sizeof(*safe));
-    free(safe);
-    return count && count < p->groups;
+    cetta_mam_postings_free(&positions);
+    return ok && count && count < p->groups;
 }
 
 static bool keyed_image(const System *s, FILE *out) {
@@ -320,9 +392,10 @@ static void select_columns(Partition *p, Schedule *plan) {
 static bool replay_keys(const System *s, const Partition *choices, const Driver *drivers,
                         Schedule *plan) {
     Partition p = {0};
-    bool ok = operands(s, &p) && p.width == choices->width;
+    bool ok = operands(s, &p) && p.width == choices->width && inspections(s, p.width);
     for (size_t i = 0; ok && i < p.width; ++i) p.columns[i].field = choices->columns[i].field;
-    ok = ok && group_seed(s, &p) && p.groups == choices->groups;
+    ok = ok && group_seed(s, &p) && p.groups == choices->groups &&
+         inspections(s, p.groups) && inspections(s, s->count);
     if (ok) {
         plan->total_keys = p.groups;
         for (size_t i = 0; i < p.groups; ++i) {

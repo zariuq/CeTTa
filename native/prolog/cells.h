@@ -12,7 +12,10 @@ enum { PL_TEMPLATE_NEW, PL_TEMPLATE_OPEN, PL_TEMPLATE_SHARED, PL_TEMPLATE_USES =
 struct PlTerm {
     uint8_t tag;
     bool watched; /* something waits for the variable that this one stands for */
-    uint16_t slot_limit;
+    union {
+        uint16_t slot_limit; /* upper bound for a constructor */
+        uint16_t occurrences; /* template variable, saturated at two */
+    };
     uint32_t arity;
     uint64_t id; /* the age of a variable, or how a clause uses a constructor */
     union {

@@ -8,4 +8,5 @@ SRC += native/prolog/session.c native/prolog/reader.c native/prolog/term.c \
        native/prolog/grammar_words.c native/prolog/grammar_delimiters.c native/prolog/globals.c \
        native/prolog/scope.c native/prolog/delay.c native/prolog/path.c native/prolog/tabling.c \
        native/prolog/python.c native/prolog/host.c native/prolog/dates.c native/prolog/atoms.c native/prolog/library.c \
-       native/prolog/record.c native/prolog/sources.c native/prolog/mailbox.c native/prolog/tasks.c
+       native/prolog/record.c native/prolog/sources.c native/prolog/mailbox.c native/prolog/tasks.c \
+       native/prolog/module_wait.c native/prolog/snapshot.c

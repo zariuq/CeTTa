@@ -50,6 +50,20 @@ law(exists_file('mem://ball'), x, throws(oops)).
 law((asks(exists_file('mem://text'), A), asks(exists_directory('mem://text'), B), asks(access_file('mem://text', append), C)), A+B+C,
     [[access(file)-"mem://text"]+[access(directory)-"mem://text"]+[access(write)-"mem://text"]]).
 law(asks(access_file('mem://text', none), L), L, [[]]).
+law(asks(access_file('mem://text', search), L), L, [[access(execute)-"mem://text"]]).
+law(asks(absolute_file_name('mem://text', _, [access(read),file_type(txt),file_errors(fail)]), L),
+    L, [[access(read)-"mem://text",access(directory)-"mem://text"]]).
+law(asks(absolute_file_name('mem://none', _, [access(read),file_errors(fail)]), L),
+    L, [[access(read)-"mem://none"]]).
+law(asks(absolute_file_name('mem://none', _, [access(read),file_type(prolog),file_errors(fail)]), L), L,
+    [[access(read)-"mem://none.pl",access(read)-"mem://none.prolog",
+      access(read)-"mem://none.qlf",access(read)-"mem://none"]]).
+law(asks(absolute_file_name('mem://none', _, [access(read),file_type(source),file_errors(fail)]), L), L,
+    [[access(read)-"mem://none.pl",access(read)-"mem://none.prolog",access(read)-"mem://none"]]).
+law((string_codes("mem://text",C),open(C,read,S),
+     stream_property(S,file_name(F)),close(S)),F,['mem://text']).
+law((open('mem://text',read,handle,[alias(handle)]),read_string(handle,_,S),close(handle)),S,["hello\n"]).
+law((\+ open('mem://text',read,other,[alias(handle)]),is_stream(handle),close(handle)),ok,[ok]).
 law(access_file('mem://text', foo), x, raises(domain_error(io_mode, foo))).
 law(time_file('mem://text', T), T, [12.0]).
 law(time_file('mem://other', _), x, []).
@@ -67,5 +81,20 @@ law(open('zzz://x', read, _), x, raises(existence_error(iri_scheme, zzz))).
 law((member(F, ['m://x', 'Mem://x', 'mem:/x', '/mem://x', 'm1m://x', ' mem://x']), exists_file(F)), F, []).
 
 law(register_iri_scheme(xx, hook, []), x, raises(context_error(nodirective, register_iri_scheme(xx, user:hook)))).
+
+% An atom naming an already loaded stream identifies the source itself.
+% A new file lookup still requires a handler, even with the same spelling.
+load_text(Id) :-
+    setup_call_cleanup(open_string("from_text(7).\n", S),
+                       load_files(Id, [stream(S)]), close(S)).
+law((load_text('unknown://typed'),
+     source_file_property('unknown://typed', source(file)), from_text(7),
+     catch(unload_file("unknown://typed"), error(E,_), true), from_text(7),
+     unload_file('unknown://typed'), \+ current_predicate(from_text/1)),
+    E,[existence_error(iri_scheme,unknown)]).
+law((load_text('mem://typed'),
+     asks((source_file_property('mem://typed', source(file)),
+           unload_file('mem://typed')), Events), \+ current_predicate(from_text/1)),
+    Events,[[]]).
 
 :- initialization(( check_laws(iris), halt )).

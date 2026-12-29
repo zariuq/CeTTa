@@ -63,6 +63,10 @@ static void template_term(Graph *g, FILE *out, Node *p, size_t depth) {
     if (p->bound) {
         if (p->index<depth) fprintf(out,"x%zu",depth-1-p->index);
         else fprintf(out,"$a%zu",p->index-depth);
+    } else if (p->group) {
+        fprintf(out,"(@bind %zu ",p->index);
+        template_term(g,out,p->parts[0],depth);
+        fputc(')',out);
     } else if (p->lambda) {
         fprintf(out,"(x%zu. ",depth);
         template_term(g,out,p->parts[0],depth+1);

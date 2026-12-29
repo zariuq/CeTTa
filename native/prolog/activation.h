@@ -24,7 +24,7 @@ void pl_release_message(PlMessage *);
 typedef struct PlPosted {
     struct PlPosted *next;
     PlMessage message;
-    bool interruptible;
+    bool interruptible, masked;
 } PlPosted;
 void pl_drop_posted(Pl *, PlSignalQueue *);
 bool pl_pending_post(const Pl *);
@@ -106,6 +106,9 @@ typedef struct PlScan {
     /* ORDERED: something asked for the ages of variables since the latest
      * collection. */
     bool printed, ordered;
+    /* A client can ask for all restrictions of the proof even if
+     * the projection does not reach the variables they watch. */
+    bool observe_residue;
     /* The frame of new slots. The store opens it below the first mark that
      * can see it, so that a retry leaves it open. */
     CettaFrameIdentity locals;
@@ -340,10 +343,10 @@ static inline bool pl_run_direct(Pl *p, const Code *code, PlFrame *f) {
  * searched, without deciding that clause. Other unfinished calls
  * return -1. Zero and one are completed failure and success. */
 enum { PL_TRY_LAST = -2 };
-int pl_run_function(Pl *, Pred *, Atom *const *args, Atom ***remaining);
+int pl_run_function(Pl *, Pred *, Atom *const *args, Atom ***remaining, const Goal *rest);
 int64_t pl_unpaid_function_cost(const Pl *);
 bool pl_result_call_due(Pl *, Pred *);
-bool pl_alternatives_show(const Pl *);
+bool pl_alternatives_show(const Pl *, const Goal *rest);
 enum { PL_GROUND_LOOK = 32 };
 enum { PL_CODE_PREFIX_MAX = 128 };
 bool pl_known_ground(Pl *, Atom *, unsigned *left);
@@ -370,6 +373,7 @@ typedef struct {
 /* The bindings that make two terms equal, the latest first; FALSE when none
  * do. The caller drops them. A cyclic term's VALUE does not outlive the call. */
 bool pl_unifier(Pl *, Atom *, Atom *, CettaCyclePolicy, PlEquation **, size_t *);
+bool pl_subsumes(Pl *, Atom *, Atom *);
 /* The items in front of REST, or of the empty list. Without ITEMS they are
  * new variables. */
 Atom *pl_atom_list(Pl *, Atom *const *items, size_t, Atom *rest);
@@ -381,7 +385,8 @@ bool pl_is_awaited(const Pl *, const Atom *v);
 bool pl_replace_call(Pl *, const PlCall *, Atom *goal);
 extern _Atomic uint64_t pl_arrived;
 static inline uint64_t pl_waiting_signals(const Pl *p) {
-    return atomic_load_explicit(&pl_arrived, memory_order_relaxed) & p->heeded & ~p->run.postponed;
+    return (atomic_load_explicit(&pl_arrived, memory_order_relaxed) | p->run.injected) &
+           p->heeded & ~p->run.postponed;
 }
 bool pl_atomic_context(Pl *, const Goal *);
 Goal *pl_look_at_signals(Pl *, Goal *);
@@ -434,8 +439,9 @@ Atom *pl_copy_waiting(Pl *, Atom *, bool duplicate);
 Atom *pl_with_waiting(Pl *, Atom *term, Atom *known);
 
 Atom *pl_without_waiting(Pl *, Atom *pair, Atom **list);
-Atom *pl_residual_goals(Pl *, Atom *);
+Atom *pl_residual_goals(Pl *, Atom *, bool *detached);
 Atom *pl_answer_goals(Pl *, Atom *);
+Atom *pl_proof_root(Pl *, Atom *);
 Atom *pl_answer_support(Pl *, bool printing);
 bool pl_distinct_domains(Pl *, const PlCall *);
 /* Its answer can depend on the hooks that a unification calls. */
@@ -518,6 +524,7 @@ typedef struct PlDeclared {
     bool listed;
     unsigned char kept; /* of the options that it has been given */
     unsigned short also; /* the declarations that these stand for */
+    PlTableLimits limits;
 } PlDeclared;
 /* Reads the options of `Part as Options`, and leaves Part to be declared. */
 bool pl_declared_options(Pl *, PlDeclared *, bool table);
@@ -581,7 +588,8 @@ bool pl_host_ready(Pl *, PlHostRequest *);
  * same fields move with the branch at each change of execution. */
 #define PL_FLAG_OPTIONS(X)                                                                        \
     X(local_flags) X(private_settings) X(type_check) X(unicode_atoms) X(text_flags)              \
-    X(debug) X(iso) X(cycles) X(conversion) X(autoloads) X(max_integer_size) X(prefer_rationals)  \
+    X(debug) X(trace) X(iso) X(cycles) X(conversion) X(autoloads) X(gc_thread)                      \
+    X(max_integer_size) X(prefer_rationals) X(agc_margin)                                         \
     X(rounding) X(special_floats) X(short_escapes) X(normalize_hook) X(no_quasi_quotations)
 #define PL_QUERY_OPTIONS(X)                                                                       \
     PL_FLAG_OPTIONS(X)                                                                            \
@@ -639,6 +647,9 @@ void pl_end_replies(PlTask *);
 Atom *pl_task_name(Pl *, PlTask *);
 bool pl_schedule_worker(Pl *, PlTask *);
 void pl_remove_worker(Pl *, PlTask *);
+size_t pl_task_size(bool thread);
+bool pl_enter_cpu(Pl *, PlTask *);
+bool pl_leave_cpu(Pl *);
 PlOptions pl_inherit_options(const Pl *, const PlTask *);
 PlTask *pl_task(Pl *, Atom *, bool report);
 PlTask *pl_thread(Pl *, Atom *, bool report);
@@ -673,8 +684,13 @@ int pl_opaque_order(const void *, const void *);
 uint64_t pl_opaque_hash(const void *);
 /* The atom of a new one. The record has this SIZE, and zeros after its head. */
 Atom *pl_opaque_atom(Pl *, Arena *, const CettaStructuralClass *, size_t size, uint64_t id);
+extern const CettaStructuralClass pl_snapshot_type;
+static inline bool pl_is_snapshot(const Atom *a) {
+    return atom_is_structural(a) && cetta_structural_class(a->ground.ptr) == &pl_snapshot_type;
+}
 static inline bool pl_is_opaque(const Atom *a) {
-    return pl_is_reference(a) || pl_is_stream(a) || pl_is_mailbox(a) || pl_is_task(a) || pl_is_mutex(a);
+    return pl_is_reference(a) || pl_is_stream(a) || pl_is_mailbox(a) || pl_is_task(a) ||
+           pl_is_mutex(a) || pl_is_table_handle(a) || pl_is_snapshot(a);
 }
 static inline bool pl_is_int64(const Atom *v) {
     return v->kind == ATOM_GROUNDED && v->ground.gkind == GV_INT;
@@ -707,6 +723,7 @@ bool pl_switch(Pl *, Atom *x, bool *on);
 bool pl_is_compound(Scan *, const Atom *);
 bool pl_is_cyclic(Atom *);
 Atom *pl_integer_atom(Pl *, int64_t);
+Atom *pl_size_atom(Pl *, size_t);
 Atom *pl_float_atom(Pl *, double);
 /* An atom, or a string. */
 Atom *pl_text_atom(Pl *, bool string, const char *, size_t);
@@ -731,10 +748,12 @@ bool pl_gives_count(Pl *, Atom *x, size_t);
 #define PL_ANY_COUNT SIZE_MAX
 bool pl_natural(Pl *, Atom *x, size_t *);
 bool pl_count_argument(Pl *, Atom *x, size_t *);
+bool pl_size_argument(Pl *, Atom *x, size_t *);
 /* The integer X. SWI has a C int for these arguments. */
 bool pl_int_argument(Pl *, Atom *x, int64_t *);
 /* The text of an argument. Without a TYPE it is no error to have none. */
 bool pl_argument_text(Pl *, Atom *, unsigned allow, Name type, CettaText *);
+bool pl_text_octets(Pl *, CettaText, const uint8_t **bytes, size_t *len);
 /* The system refuses an operation on this file, for the reason in errno. */
 bool pl_refused(Pl *, Name operation, Name type, Atom *file);
 /* The same as the system takes it, in the scratch space with a zero at its end.

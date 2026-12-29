@@ -57,11 +57,24 @@
            (gslt:import-theories $parser $library $env2 $key $rest (gslt:append $scope (gslt:qualify $qualifier $theirs)) $fuel))
           ($bad $bad))))
       (none (gslt:bad "an import of a module file that is not available" $file)))))
+; Canonical file keys start at the filesystem root. Inside a closed
+; catalog the same component sequence is relative to the catalog root.
+(= (gslt:logical-key $path)
+   (if (== $path "/") "." (str:byte-slice $path 1 (str:byte-length $path))))
+(= (gslt:logical-library LNil) ())
+(= (gslt:logical-library (LCons $dir $dirs))
+   (let $tail (gslt:logical-library $dirs)
+     (case (gslt:canonical-file $dir)
+       (((some $key) (cons-atom (gslt:logical-key $key) $tail))
+        (none $tail)))))
+(= (gslt:env-lookup (gslt:collect $env $files) $key) (gslt:env-lookup $env $key))
+(= (gslt:env-add (gslt:collect $env $files) $key $scope)
+   (gslt:collect (gslt:env-add $env $key $scope) $files))
 (= (gslt:module-scope $parser $library $env $path $fuel)
    (case (gslt:env-lookup $env $path)
      (((some $theirs) (Scoped $env $theirs))
-      (none (case (gslt:parse-module-file $parser $path)
-              (((gslt:parsed $module) (gslt:theories-of $parser $library $env $path $module $fuel))
+      (none (case (gslt:parse-module-file $parser $path $env)
+              (((gslt:parsed $module $next) (gslt:theories-of $parser $library $next $path $module $fuel))
                ($bad $bad)))))))
 
 ; ---- the language of a value (ModuleSource.flatten) ----

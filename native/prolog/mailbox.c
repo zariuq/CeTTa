@@ -128,6 +128,32 @@ void pl_free_mailboxes(Pl *p) {
         discard(q);
     }
 }
+/* A pending packet holds its value and all restrictions together.
+ * The backing slot can be reused as soon as the packet is consumed. */
+void pl_visit_packets(Pl *p, void (*visit)(void *, Atom *), void *context) {
+    for (Mailbox *q = p->mailboxes; q; q = q->next)
+        for (size_t i = 0; i < q->count; ++i) {
+            PlMessage *m = &q->messages[i].packet;
+            if (m->storage)
+                visit(context, m->value.term);
+        }
+    for (PlTask *t = p->tasks; t; t = t->next) {
+        if (t->request.storage)
+            visit(context, t->request.value.term);
+        if (t->delivery.storage)
+            visit(context, t->delivery.value.term);
+        if (t->exception.storage && t->exception.value.term)
+            visit(context, t->exception.value.term);
+        for (PlPosted *post = t->signals.first; post; post = post->next)
+            visit(context, post->message.value.term);
+        for (PlPosted *block = t->signals.blocked; block; block = block->next)
+            visit(context, block->message.value.term);
+    }
+    for (PlPosted *post = p->main_signals.first; post; post = post->next)
+        visit(context, post->message.value.term);
+    for (PlPosted *block = p->main_signals.blocked; block; block = block->next)
+        visit(context, block->message.value.term);
+}
 /* Registration contributes one hold. Subtract other holds only when the
  * source is an exclusively owned arena that we can actually enumerate.
  * Every unclassified hold is therefore a root. The same edges are used
@@ -179,6 +205,8 @@ static void task_edges(Census *c, const PlTask *t) {
     message_edges(c, &t->exception);
     for (PlPosted *post = t->signals.first; post; post = post->next)
         message_edges(c, &post->message);
+    for (PlPosted *block = t->signals.blocked; block; block = block->next)
+        message_edges(c, &block->message);
     queue_edges(c, t->mailbox);
     /* While running, the saved state in the slot is the caller's. */
     if (!t->busy && t->job)

@@ -13,7 +13,7 @@
 ; The options are
 ;   --folder DIR   where the modules are that a file requires, beside its own folder
 ;   --budget N     a question may take as much work as N says
-;   --retry-budget N  cap a second search for all answers, within the question budget (0 disables it)
+;   --retry-budget N  cap a second search within the question budget (default 32000000, 0 disables it)
 ;   --arity MODE   strict requires at least the pattern arity on the right, functional permits fewer
 ;   --roots MODE   first selects the earliest equation at a bare constant, all permits every one
 ;   --guards MODE  checked inspects bracket dependencies and requested matches, conditional only tests firing
@@ -42,5 +42,8 @@
 (= (checker:option "--guards" $value)
    (dk-session:set-option &dk-session:checked-guards $value "checked" "conditional"))
 !(checker:use-reader "transform")
+; Comparing large beta normal forms can require a long exhaustive
+; search to establish a refusal. Command options can lower either cap.
+!(change-state! &checker:second-budget 32000000)
 !(checker:options)
 !(checker:run "arguments: [--folder DIR] [--budget N] [--retry-budget N] [--reader NAME] [--arity MODE] [--left-linear BOOL] [--type-lhs BOOL] [--guards MODE] [--roots MODE] PROGRAM FILE..." dk-session:check)

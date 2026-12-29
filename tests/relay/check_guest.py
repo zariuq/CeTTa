@@ -34,6 +34,18 @@ def compare(binary, full):
     images = verify_compile_and_signatures(binary)
     verify_execution_capture_and_replay(binary, images)
     verify_negatives_and_distinct_control(binary, images)
+    positions = ROOT / "tests/gslt/Positions.module"
+    names = ("ThreeSlots", "Renamed", "Nameless", "RetainedSpelling")
+    captures = compile_sources(binary, [(n, positions, n) for n in names])
+    assert set(captures) == set(names)
+    for selected, code in captures.items():
+        query(binary, positions, PRELUDE + f"""
+!(let (Compiled $n $f $code) (guest:compile (document:text &source) "{selected}")
+   (== $code {json.dumps(code)}))""", ["[True]"])
+    for selected in ("Outside", "UnderMore", "WrongSort", "MissingCapture", "ConstantBody"):
+        query(binary, positions, PRELUDE + f"""
+!(case (guest:compile (document:text &source) "{selected}")
+    (((Refused formation $_reason $_detail) refused) ($_ wrong)))""", ["[refused]"])
     for name, image in images.items():
         compare_guest(binary, GUEST, name, image)
     entries = [("Sealed", "Syntax", "relay/Sealed"), ("RequestReplay", "RequestReplay", "definitions/Relay")]
@@ -46,7 +58,7 @@ def compare(binary, full):
 !(let* (((Compiled $n $f $code) (guest:compile (document:text &source) "{entry}"))
         ((Declarations $_n $_f $meta) (guest:declarations (document:text &source) "{entry}")))
    (and (== $code (theory:program {profile} plain)) (== $meta (theory:text {profile}))))""", ["[True]"])
-    return len(images) + len(entries)
+    return len(images) + len(captures) + len(entries)
 
 
 def compare_guest(binary, document, name, image):
@@ -352,6 +364,22 @@ def fields(binary):
 
 
 def documents(binary):
+    interfaces = ROOT / "tests/gslt/Interfaces.module"
+    accepted = {"Matched", "SameLaw", "Unaffected", "FullLaws", "SameFact"}
+    rejected = {"WrongDomain", "DifferentLaw", "Shadowed", "GroundOnly", "MissingUnit", "OtherFact"}
+    entries = sorted(accepted | rejected)
+    jobs = "\n".join(f'''!(let (Book $pick) (guest:book (document:text &source))
+    (Seen (car-atom ($pick (quote (Presentation "{name}"))))
+          (car-atom ($pick (quote (Compile "{name}"))))))''' for name in entries)
+    query(binary, interfaces, PRELUDE + jobs,
+          ["[(Seen Presented Compiled)]" if name in accepted else "[(Seen Refused Refused)]"
+           for name in entries])
+    query(binary, ROOT / "examples/oslf/Lamp.module", PRELUDE + """
+!(let* (((Book $pick) (guest:book (document:text &source)))
+        ((Presented $name (language $label $sorts $_symbols $_laws $_rules) $_named)
+         ($pick (quote (Presentation "Lamp")))))
+   (Sorts (== $name $label) $sorts))""",
+          ['[(Sorts True (LCons "Button" (LCons "Color" (LCons "Empty" LNil))))]'])
     check(binary, """!(import! &self langdef)
 !(import! &self reader)
 !(let* (($p (langdef:load-baked-parser "joined-parser"))

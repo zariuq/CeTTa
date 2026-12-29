@@ -1,4 +1,5 @@
 #include "activation.h"
+#include <strings.h>
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -19,13 +20,80 @@ static bool count_message(Pl *, const PlCall *);
 static bool collect(Pl *, const PlCall *);
 static bool trim_heap(Pl *, const PlCall *);
 static bool collect_clauses(Pl *, const PlCall *);
+static bool stop_collector(Pl *p, const PlCall *call) {
+    (void)call;
+    pl_stop_collector(p);
+    return true;
+}
 static bool nth_clause(Pl *, const PlCall *);
 static bool observe_clause(Pl *, const PlCall *);
 static bool trace_mode(Pl *p, const PlCall *call) {
-    return meet(p, call->args[0], pl_symbol_atom(p, p->run.tracing ? "true" : "false")) &&
-           pl_switch(p, pl_value(p, call->args[1]), &p->run.tracing);
+    bool previous = p->run.tracing;
+    if (!meet(p, call->args[0], pl_symbol_atom(p, previous ? "true" : "false")) ||
+        !pl_switch(p, pl_value(p, call->args[1]), &p->run.tracing))
+        return false;
+    if ((p->runtime_topics & PL_LOG_TRACE) && previous != p->run.tracing)
+        fprintf(p->err, "%% msg_trace: tracing %s\n", p->run.tracing ? "on" : "off");
+    return true;
+}
+/* The language debugger and library(debug) have their own settings.
+ * These names describe checks and messages of this runtime. */
+static bool runtime_topic(Pl *p, const PlCall *call) {
+    static const struct { Name name; unsigned bit; } topics[] = {
+        {"chk_secure", PL_CHECK_CONTROL}, {"msg_agc", PL_LOG_ATOMS},
+        {"msg_thread", PL_LOG_THREADS}, {"msg_trace", PL_LOG_TRACE}
+    };
+    Name topic = pl_system_text(p, call->args[0], 0, "string");
+    if (!topic)
+        return false;
+    size_t n = strlen(topic);
+    bool prefix = n && topic[n-1] == '*';
+    unsigned bits = 0;
+    for (size_t i = 0; i < sizeof(topics) / sizeof(*topics); ++i)
+        if (prefix ? !strncasecmp(topic, topics[i].name, n-1) : !strcasecmp(topic, topics[i].name))
+            bits |= topics[i].bit;
+    if (!bits)
+        return pl_atom_domain(p, "debug_topic", call->args[0]);
+    if (call->signature->variant) {
+        if ((bits & PL_CHECK_CONTROL) && !pl_check_control(p))
+            return false;
+        p->runtime_topics |= bits;
+    } else
+        p->runtime_topics &= ~bits;
+    return true;
+}
+static bool trace_mask(Pl *p, const PlCall *call) {
+    int *mask = call->signature->variant ? &p->trace.leash : &p->trace.visible;
+    int64_t bits;
+    if (!meet(p, call->args[0], pl_integer_atom(p, *mask)) ||
+        !pl_int_argument(p, call->args[1], &bits))
+        return false;
+    *mask = (int)bits;
+    return true;
+}
+static bool skip_level(Pl *p, const PlCall *call) {
+    PlTraceSettings *t = &p->trace;
+    Atom *old = t->skip == PL_SKIP_NONE ? pl_symbol_atom(p, "very_deep")
+                : t->skip == PL_SKIP_REDO ? pl_symbol_atom(p, "redo_in_skip")
+                                         : pl_size_atom(p, t->level);
+    if (!meet(p, call->args[0], old))
+        return false;
+    Atom *next = pl_value(p, call->args[1]);
+    if (pl_has(next, "very_deep", 0))
+        t->skip = PL_SKIP_NONE;
+    else if (pl_has(next, "redo_in_skip", 0))
+        t->skip = PL_SKIP_REDO;
+    else {
+        size_t n;
+        if (!pl_size_argument(p, next, &n))
+            return false;
+        t->level = n;
+        t->skip = PL_SKIP_BELOW;
+    }
+    return true;
 }
 static bool redefine(Pl *, const PlCall *);
+static bool predicate_attribute(Pl *, const PlCall *);
 static bool source_files(Pl *, const PlCall *);
 static bool goal_arguments(Pl *, const PlCall *);
 static bool nonterminal(Pl *, const PlCall *);
@@ -106,6 +174,7 @@ static const PlSignature extra[] = {
     {"frozen", 2, PL_ATTRIBUTES},
     {"garbage_collect", 0, PL_PAUSES, .holds = collect, .variant = TERMS},
     {"garbage_collect_atoms", 0, PL_PAUSES, .holds = collect, .variant = NAMES},
+    {"$stop_collector", 0, PL_COMMAND, .holds = stop_collector},
     {"trim_stacks", 0, PL_PAUSES, .holds = collect, .variant = SYSTEM_MEMORY},
     {"$count_message", 1, PL_COMMAND, .holds = count_message},
     {"$hold_names", 0, PL_PAUSES, .holds = collect, .variant = HELD_NAMES},
@@ -125,6 +194,7 @@ static const PlSignature extra[] = {
     {"shift", 1, PL_SUSPENDS},
     {"shift_for_copy", 1, PL_SUSPENDS},
     {"$commit", 2, PL_SUSPENDS},
+    {"deterministic", 1, PL_PAUSES, .holds = pl_frame_operation},
     {"prolog_current_frame", 1, PL_PAUSES, .holds = pl_frame_operation},
     {"$frame_chain", 4, PL_PAUSES, .holds = pl_frame_operation},
     {"prolog_frame_attribute", 3, PL_PAUSES, .holds = pl_frame_operation},
@@ -147,6 +217,10 @@ static const PlSignature extra[] = {
     {"$table_counts", 2, PL_COMMAND, .holds = pl_table_details, .variant = 1},
     {"$invalidate_table", 1, PL_COMMAND, .holds = pl_table_invalidate},
     {"$table_variant", 3, PL_COMMAND, .holds = pl_table_variant},
+    {"$table_descriptor", 3, PL_COMMAND, .holds = pl_table_descriptor},
+    {"$table_handle", 1, PL_COMMAND, .holds = pl_table_handle},
+    {"$table_entry", 3, PL_PAUSES, .holds = pl_table_entry},
+    {"$table_clauses", 2, PL_PAUSES, .holds = pl_table_entry},
     {"$abolish_table", 1, PL_COMMAND, .holds = pl_table_abolish},
     {"$dif", 2, PL_SUSPENDS},
     {"$clpfd", 1, PL_SUSPENDS},
@@ -197,6 +271,7 @@ static const PlSignature extra[] = {
     {"$clausable", 1, PL_COMMAND, .holds = pl_declare, .named = 1},
     {"$notransact", 1, PL_COMMAND, .holds = pl_declare, .named = 1},
     {"meta_predicate", 1, PL_COMMAND, .holds = pl_declare_meta, .named = 1},
+    {"mode", 1, PL_COMMAND, .holds = pl_declare_mode, .caller = true},
     {"initialization", 1, PL_COMMAND, pl_initialization, .named = 1},
     {"$initialization", 2, PL_COMMAND, pl_initialization, .named = 1},
     {"current_module", 1, PL_ANSWERS, .holds = pl_current_module},
@@ -229,15 +304,28 @@ static const PlSignature extra[] = {
     {"$clause_neck", 2, PL_COMMAND, .holds = pl_clause_neck},
     {"$observe_clause", 2, PL_COMMAND, .holds = observe_clause},
     {"$trace_mode", 2, PL_COMMAND, .holds = trace_mode},
+    {"prolog_debug", 1, PL_COMMAND, .holds = runtime_topic, .variant = 1},
+    {"prolog_nodebug", 1, PL_COMMAND, .holds = runtime_topic},
+    {"$leash", 2, PL_COMMAND, .holds = trace_mask, .variant = 1},
+    {"$visible", 2, PL_COMMAND, .holds = trace_mask},
+    {"prolog_skip_level", 2, PL_COMMAND, .holds = skip_level},
     {"asserta", 2},
     {"assertz", 2},
     {"erase", 1},
     {"predicate_property", 2, PL_ANSWERS, .holds = predicate_property, .named = 1},
+    {"db_snapshot", 1, PL_COMMAND, .holds = pl_open_view},
+    {"db_snapshot_close", 1, PL_COMMAND, .holds = pl_close_view},
+    {"$snapshot_handle", 1, PL_COMMAND, .holds = pl_view_handle},
+    {"$snapshot_handles", 1, PL_ANSWERS, .holds = pl_view_handles},
+    {"$db_snapshot_scope", 1, PL_COMMAND, .holds = pl_unscoped_view},
+    {"$db_snapshot_goal", 2, PL_PAUSES, .holds = pl_prepare_view},
+    {"$set_predicate_attribute", 3, PL_COMMAND, .holds = predicate_attribute, .named = 1},
     {"db_snapshot_scope", 2},
-    {"db_snapshot_call", 2},
-    {"db_snapshot_clause", 3},
+    {"db_snapshot_call", 2, .named = 2},
+    {"db_snapshot_clause", 3, .named = 2},
     {"is_list", 1},
     {"string", 1},
+    {"rational", 1},
     {"string_codes", 2, PL_COMMAND, .holds = pl_text_items, .variant = PL_STRINGS | PL_CODES},
     {"string_chars", 2, PL_COMMAND, .holds = pl_text_items, .variant = PL_STRINGS},
     {"atom_string", 2, PL_COMMAND, .holds = pl_same_text},
@@ -355,7 +443,8 @@ static const PlSignature *const tables[] = {extra, builtin_globals, pl_file_oper
                                             pl_text_stream_operations, pl_reading_operations,
                                             pl_terminal_operations,
                                             pl_signal_operations, pl_queue_operations,
-                                            pl_task_operations, pl_mutex_operations, iso_flagged};
+                                            pl_task_operations, pl_mutex_operations,
+                                            pl_watch_operations, iso_flagged};
 enum { TABLES = sizeof(tables) / sizeof(*tables) - 1, PLACES = 1 << 16 };
 const PlSignature *pl_swi_signature(uint32_t number) {
     return &tables[number / PLACES - 1][number % PLACES - 1];
@@ -582,7 +671,8 @@ static const struct {
     {"redefine_system_predicate", ":"},
     {"reexport", ":"}, {"reexport", ":+"}, {"reset", "0?-"}, {"retract", ":"},
     {"retractall", ":"}, {"setof", "?^-"}, {"setup_call_catcher_cleanup", "00?0"},
-    {"setup_call_cleanup", "000"}, {"sig_atomic", "0"}, {"snapshot", "0"}, {"source_file", ":?"},
+    {"setup_call_cleanup", "000"}, {"sig_atomic", "0"}, {"sig_block", ":"},
+    {"sig_unblock", ":"}, {"snapshot", "0"}, {"source_file", ":?"},
     {"table", ":"}, {"thread_create", "0-"}, {"thread_create", "0?+"}, {"thread_idle", "0+"},
     {"thread_local", ":"}, {"thread_signal", "+0"}, {"thread_update", "0:"},
     {"thread_wait", "0:"}, {"tnot", "0"}, {"transaction", "0"}, {"transaction", "00+"},
@@ -625,7 +715,9 @@ static bool goal_arguments(Pl *p, const PlCall *call) {
     Name name;
     unsigned arity;
     const Pred *pred = seen_from(p, call, &name, &arity);
-    Name uses = pl_argument_uses(p, pred, name, arity);
+    /* A forward declaration already guides expansion, although
+     * reflection must wait for the first clause. */
+    Name uses = pred && pred->uses ? pred->uses : pl_argument_uses(p, pred, name, arity);
     if (!uses || !strpbrk(uses, "0123456789^"))
         return false;
     Atom **items = pl_raw(&p->scratch, arity * sizeof(*items));
@@ -776,6 +868,49 @@ static bool nth_clause(Pl *p, const PlCall *call) {
     }
     return pl_answers(p, call, &answers);
 }
+static bool predicate_attribute(Pl *p, const PlCall *call) {
+    Name module = NULL;
+    Atom *head = pl_unqualified(p, call->args[0], "module", &module);
+    unsigned arity = 0;
+    Name name = head ? pl_called(p, head, &arity) : NULL;
+    if (!name)
+        return head && pl_atom_type(p, "callable", head);
+    Atom *key = pl_value(p, call->args[1]);
+    if (key->kind != ATOM_SYMBOL)
+        return pl_atom_type(p, "atom", key);
+    bool value;
+    if (!pl_switch(p, pl_value(p, call->args[2]), &value))
+        return false;
+    unsigned char mark = 0;
+    if (pl_has(key, "trace", 0)) {
+        mark = PL_HIDDEN;
+        value = !value;
+    } else if (pl_has(key, "public", 0))
+        mark = PL_PUBLIC;
+    else if (pl_has(key, "transparent", 0))
+        mark = PL_TRANSPARENT;
+    else if (pl_has(key, "volatile", 0))
+        mark = PL_VOLATILE;
+    else if (pl_has(key, "noprofile", 0))
+        mark = PL_NOPROFILE;
+    else if (pl_has(key, "det", 0))
+        mark = PL_DET;
+    else
+        return pl_atom_domain(p, "predicate_property", key);
+    Pred *pred = pl_lookup_procedure(p, module, name, arity);
+    if (!pred || !pred->defined) {
+        if (pl_reserved(p, name, arity))
+            module = p->system;
+        pred = pl_pred_in(p, module, name, arity, true);
+    }
+    if (value)
+        pred->marks |= mark;
+    else
+        pred->marks &= ~mark;
+    pl_enclose(pred);
+    return true;
+}
+
 /* The program can define the predicate from now on, although it is one of the
  * system's. */
 static bool redefine(Pl *p, const PlCall *call) {
@@ -818,6 +953,8 @@ static bool trim_heap(Pl *p, const PlCall *call) {
     return true;
 }
 static bool collect(Pl *p, const PlCall *call) {
+    if ((p->runtime_topics & PL_CHECK_CONTROL) && !pl_check_control(p))
+        return false;
     if (call->signature->variant == NAMES)
         p->names.swept = atomic_load_explicit(&p->symbols->entry_len, memory_order_acquire);
     if (call->signature->variant == HELD_NAMES)
@@ -832,6 +969,8 @@ static bool collect_clauses(Pl *p, const PlCall *call) {
 }
 static Atom *meta_declaration(Pl *p, Name name, Name uses) {
     unsigned arity = (unsigned)strlen(uses);
+    if (!arity)
+        return pl_symbol_atom(p, name);
     Atom **args = pl_raw(&p->scratch, arity * sizeof(*args));
     for (unsigned i = 0; i < arity; i++)
         args[i] = use(p, uses[i]);
@@ -847,7 +986,7 @@ typedef struct {
 } Subject;
 static Subject subject(Pl *p, Name module, Name name, unsigned arity) {
     const Pred *pred = pl_lookup_procedure(p, module, name, arity);
-    if (pred && !pred->defined)
+    if (!pl_defined_in(p, pred))
         pred = NULL;
     /* A user definition of a built-in's name replaces the built-in. */
     return (Subject){module, name, arity, pred, !pred && pl_reserved(p, name, arity)};
@@ -857,9 +996,10 @@ static Subject subject(Pl *p, Name module, Name name, unsigned arity) {
 enum {
     INTERPRETED, VISIBLE, BUILT_IN, EXPORTED, FOREIGN, STATIC_PREDICATE, DYNAMIC_PREDICATE,
     VOLATILE, THREAD_LOCAL, IMPORTED_FROM, MULTIFILE_PREDICATE, DISCONTIGUOUS_PREDICATE,
-    TRANSPARENT, META_PREDICATE, PUBLIC, NOPROFILE, NOTRACE, DETERMINISTIC,
-    SOURCE_FILE, SOURCE_LINE, INDEXED, CLAUSE_COUNT, RULE_COUNT, GENERATION, ISO_BUILTIN, DEFINED, TABLED,
-    TABLED_HOW, TABLED_SHARED, TABLED_INCREMENTAL, TABLED_MONOTONIC, INCREMENTAL, MONOTONIC,
+    TRANSPARENT, META_PREDICATE, ARGUMENT_MODES, PUBLIC, NOPROFILE, NOTRACE, DETERMINISTIC,
+    SOURCE_FILE, SOURCE_LINE, INDEXED, PRIMARY_INDEX, CLAUSE_COUNT, RULE_COUNT, GENERATION, ISO_BUILTIN, DEFINED, TABLED,
+    TABLED_HOW, TABLED_SHARED, TABLED_INCREMENTAL, TABLED_MONOTONIC,
+    TABLED_SUBGOAL, TABLED_ANSWER, TABLED_COUNT, INCREMENTAL, MONOTONIC,
     OPAQUE, LAZY, ABSTRACT, NON_TERMINAL, QUOTATION_SYNTAX, SINGLE_SIDED, SIZE, WRAPPED, ENUMERATED,
     AUTOLOADED = ENUMERATED, UNDEFINED, IMPLEMENTATION, PROPERTIES
 };
@@ -870,14 +1010,17 @@ static const PlSignature property_names[PROPERTIES] = {
     [THREAD_LOCAL] = {"thread_local", 0}, [IMPORTED_FROM] = {"imported_from", 1},
     [MULTIFILE_PREDICATE] = {"multifile", 0}, [DISCONTIGUOUS_PREDICATE] = {"discontiguous", 0},
     [TRANSPARENT] = {"transparent", 0}, [META_PREDICATE] = {"meta_predicate", 1},
+    [ARGUMENT_MODES] = {"mode", 1},
     [PUBLIC] = {"public", 0}, [NOPROFILE] = {"noprofile", 0},
     [NOTRACE] = {"notrace", 0}, [DETERMINISTIC] = {"det", 0},
     [SOURCE_FILE] = {"file", 1}, [SOURCE_LINE] = {"line_count", 1},
     [INDEXED] = {"indexed", 1},
+    [PRIMARY_INDEX] = {"primary_index", 1},
     [CLAUSE_COUNT] = {"number_of_clauses", 1}, [RULE_COUNT] = {"number_of_rules", 1},
     [GENERATION] = {"last_modified_generation", 1}, [ISO_BUILTIN] = {"iso", 0},
     [DEFINED] = {"defined", 0}, [TABLED] = {"tabled", 0}, [TABLED_HOW] = {"tabled", 1},
     [TABLED_SHARED] = {"tabled", 1}, [TABLED_INCREMENTAL] = {"tabled", 1},
+    [TABLED_SUBGOAL] = {"tabled", 1}, [TABLED_ANSWER] = {"tabled", 1}, [TABLED_COUNT] = {"tabled", 1},
     [TABLED_MONOTONIC] = {"tabled", 1}, [INCREMENTAL] = {"incremental", 0},
     [MONOTONIC] = {"monotonic", 0}, [OPAQUE] = {"opaque", 0}, [LAZY] = {"lazy", 0},
     [ABSTRACT] = {"abstract", 1}, [NON_TERMINAL] = {"non_terminal", 0}, [SINGLE_SIDED] = {"ssu", 0}, [SIZE] = {"size", 1},
@@ -921,6 +1064,34 @@ static Atom *hash_property(Pl *p, const Postings *index, Atom *arguments, Atom *
         pl_symbol_atom(p, "true"), pl_symbol_atom(p, "realised"),
         pl_integer_atom(p, bytes), pl_symbol_atom(p, "size"),
         pl_float_atom(p, speedup), pl_symbol_atom(p, "speedup"));
+}
+
+/* The primary key describes the first distinguishing argument of
+ * the visible static clauses. A live dynamic table starts at one. */
+static unsigned primary_index(Pl *p, const Pred *pred) {
+    if (!pred->arity || pred->dynamic)
+        return pred->arity != 0;
+    if (pred->all.count < 2)
+        return 0;
+    bool nested = false;
+    for (unsigned j = 0; j < pred->arity; ++j) {
+        if (pred->modes && pred->modes[j] == '-')
+            continue;
+        uint32_t first = 0;
+        bool seen = false;
+        for (const Link *l = pred->all.first; l; l = l->next) {
+            const Clause *c = l->clause;
+            if (!pl_present(p, c))
+                continue;
+            uint32_t key = !j && c->body_key ? pl_first_key(c) : pl_edit_key(c, j + 1);
+            if (seen && first != key)
+                return j + 1;
+            nested |= seen && (c->parts & pl_column(j));
+            first = key;
+            seen = true;
+        }
+    }
+    return nested ? 1 : 0;
 }
 
 static Atom *indexes(Pl *p, const Pred *pred) {
@@ -971,7 +1142,8 @@ static Atom *property(Pl *p, const Subject *s, unsigned i) {
     const Pred *pred = s->pred;
     bool defined = pred || s->builtin;
     /* Some of the built-ins are written in Prolog. */
-    bool ours = s->builtin || (pred && pred->module && pl_system_module(p, pred->module));
+    bool ours = s->builtin || (pred && (pred->system_definition ||
+                                       (pred->module && pl_system_module(p, pred->module))));
     Name uses = defined ? pl_argument_uses(p, pred, s->name, s->arity) : NULL;
     Name home = pred && !(ours && pl_library_builtin(p, s->name, s->arity))
                     ? pred->module ? pred->module : "user" : "system";
@@ -995,7 +1167,11 @@ static Atom *property(Pl *p, const Subject *s, unsigned i) {
     case THREAD_LOCAL: holds = pred && pred->marks & PL_THREAD_LOCAL; break;
     case PUBLIC: holds = pred && pred->marks & PL_PUBLIC; break;
     case NOPROFILE: holds = pred && pred->marks & PL_NOPROFILE; break;
-    case NOTRACE: holds = pred && pred->marks & PL_HIDDEN; break;
+    case NOTRACE: {
+        const Pred *marked = s->builtin ? pl_own_pred(p, p->system, s->name, s->arity) : pred;
+        holds = marked && (marked->marks & PL_HIDDEN);
+        break;
+    }
     case DETERMINISTIC: holds = pred && pred->marks & PL_DET; break;
     case FOREIGN: holds = s->builtin; break;
     case STATIC_PREDICATE: holds = defined && !(pred && pred->dynamic); break;
@@ -1009,7 +1185,14 @@ static Atom *property(Pl *p, const Subject *s, unsigned i) {
     case MULTIFILE_PREDICATE: holds = pred && pred->multifile; break;
     case DISCONTIGUOUS_PREDICATE: holds = pred && pred->discontiguous; break;
     case TRANSPARENT:
-        holds = (uses && strpbrk(uses, "0123456789:^/")) || (pred && pred->marks & PL_TRANSPARENT);
+        holds = (uses && strpbrk(uses, "0123456789:^/")) || (pred && pred->marks & PL_TRANSPARENT) ||
+                (s->builtin && ((s->arity == 1 && (!strcmp(s->name, "mode") ||
+                                                     !strcmp(s->name, "sig_pending"))) ||
+                                (s->arity == 2 && !strcmp(s->name, "sig_remove"))));
+        break;
+    case ARGUMENT_MODES:
+        if (pred && pred->modes)
+            value = meta_declaration(p, s->name, pred->modes);
         break;
     case META_PREDICATE:
         if (uses && *uses)
@@ -1023,9 +1206,17 @@ static Atom *property(Pl *p, const Subject *s, unsigned i) {
                                          : pl_integer_atom(p, l->clause->source->line);
         break;
     case INDEXED: value = indexes(p, pred); break;
+    case PRIMARY_INDEX: {
+        unsigned column = pred ? primary_index(p, pred) :
+                          s->builtin && s->arity && pl_signature(p, s->name, s->arity) ? 1 : 0;
+        if (column)
+            value = pl_integer_atom(p, column);
+        break;
+    }
     case CLAUSE_COUNT:
     case RULE_COUNT:
-        if (pred && (pred->dynamic || pred->all.count))
+        if (pred && (pred->dynamic || (pred->all.count &&
+                                     (!p->reload || count_clauses(p, pred, false)))))
             value = pl_integer_atom(p, count_clauses(p, pred, i == RULE_COUNT));
         break;
     case GENERATION:
@@ -1038,6 +1229,18 @@ static Atom *property(Pl *p, const Subject *s, unsigned i) {
     case TABLED_HOW:
         if (pred && pred->tabled)
             value = pl_symbol_atom(p, pred->kept & PL_SUBSUMPTIVE ? "subsumptive" : "variant");
+        break;
+    case TABLED_SUBGOAL:
+    case TABLED_ANSWER:
+    case TABLED_COUNT:
+        if (pred && pred->tabled && pred->limits) {
+            uint64_t bound = i == TABLED_SUBGOAL ? pred->limits->subgoal
+                             : i == TABLED_ANSWER ? pred->limits->answer : pred->limits->count;
+            Name label = i == TABLED_SUBGOAL ? "subgoal_abstract"
+                         : i == TABLED_ANSWER ? "answer_abstract" : "max_answers";
+            if (bound)
+                value = pl_term(p, label, pl_integer_atom(p, (int64_t)(bound - 1)));
+        }
         break;
     case TABLED_SHARED:
         if (pred && pred->tabled && pred->kept & PL_SHARED)
@@ -1078,7 +1281,18 @@ static Atom *property(Pl *p, const Subject *s, unsigned i) {
         break;
     }
     case WRAPPED:
-        if (pred && pred->wrapping)
+        if (pred && pred->tabled) {
+            Atom **names = NULL, *name;
+            size_t count = 0, room = 0;
+            if (pred->wrapping) {
+                PlListWalk walk = pl_walk_list(pred->wrapping->names);
+                while (pl_next_item(p, &walk, &name) == PL_ITEM)
+                    PUSH_TEMP(names, count, room, name);
+            }
+            PUSH_TEMP(names, count, room, pl_symbol_atom(p, "table"));
+            value = pl_atom_list(p, names, count, NULL);
+            pl_drop(names);
+        } else if (pred && pred->wrapping)
             value = pl_own_image(p, pred->wrapping->names);
         break;
     case UNDEFINED:
@@ -1109,7 +1323,7 @@ typedef struct {
 } Asked;
 static void add_properties(Pl *p, Asked *a, const Subject *s) {
     Atom *subject = NULL;
-    unsigned end = a->one == TABLED_HOW   ? TABLED_MONOTONIC + 1
+    unsigned end = a->one == TABLED_HOW   ? TABLED_COUNT + 1
                    : a->one < PROPERTIES ? a->one + 1 : ENUMERATED;
     for (unsigned i = a->one < PROPERTIES ? a->one : 0; i < end; i++) {
         Atom *found = property(p, s, i);
@@ -1198,7 +1412,7 @@ static bool predicate_property(Pl *p, const PlCall *call) {
         Subject s = {entry->module, entry->name, entry->arity, pl_effective_pred(entry), false};
         if (i == UNDEFINED)
             s = subject(p, entry->module, entry->name, entry->arity);
-        else if (!s.pred->defined)
+        else if (!pl_defined_in(p, s.pred))
             continue;
         add_properties(p, &a, &s);
     }
@@ -1214,69 +1428,6 @@ static bool predicate_property(Pl *p, const PlCall *call) {
             add_library_builtin(&a, name, arity);
     }
     return pl_answers(p, &a.call, &a.answers);
-}
-
-/* Pin one entry link per nonempty dynamic predicate. No terms are
- * copied. On an unchanged predicate the normal postings are still
- * usable. After a write the old link and generation suffice, even
- * across an index rebuild or an assertion at the front. */
-Snapshot *pl_take_snapshot(Pl *p) {
-    if (p->next_snapshot == INT64_MAX) {
-        pl_error(p, "resource_error", "db_snapshot", NULL);
-        return NULL;
-    }
-    size_t count = 0;
-    for (Pred *pred = p->predicates.first; pred; pred = pred->later)
-        count += pred->dynamic && pred->all.first;
-    Snapshot *s = pl_raw(p->heap, sizeof(*s) + count * sizeof(*s->roots));
-    s->generation = p->generation;
-    s->scope = p->owned.scope;
-    s->outer = p->run.snapshot;
-    s->id = ++p->next_snapshot;
-    s->count = 0;
-    for (Pred *pred = p->predicates.first; pred; pred = pred->later)
-        if (pred->dynamic && pred->all.first) {
-            s->roots[s->count].pred = pred;
-            s->roots[s->count++].first = pred->all.first;
-        }
-    return s;
-}
-void pl_enter_snapshot(Pl *p, Snapshot *s) {
-    p->borrowed_epoch = p->clauses->epoch;
-    p->run.snapshot = s;
-    s->boundary = mark(p);
-}
-
-/* The snapshot numbered ID, when it can show a predicate's rows. CLAUSES
- * tells that they are inspected, not called. */
-Snapshot *pl_snapshot(Pl *p, Term *id, Pred *pred, Name name, unsigned arity, bool clauses) {
-    bool defined = pred && pred->defined;
-    if (defined ? !pred->dynamic : pl_reserved(p, name, arity)) {
-        pl_permission(p, "access", "private_procedure", pl_indicator(p, name, arity));
-        return NULL;
-    }
-    if (clauses && !defined)
-        return NULL;
-    if (pl_tag(id) != INTEGER) {
-        pl_type(p, "db_snapshot", id);
-        return NULL;
-    }
-    Snapshot *s = p->run.snapshot;
-    while (s && s->id != pl_i64(id))
-        s = s->outer;
-    if (!s)
-        pl_error(p, "existence_error", "db_snapshot", id);
-    return defined ? s : NULL;
-}
-/* The rows of a predicate that has changed since the snapshot. */
-Cursor pl_snapshot_cursor(const Snapshot *s, const Pred *pred) {
-    Cursor cursor = {.generation = s->generation, .scope = s->scope};
-    for (size_t i = 0; i < s->count; ++i)
-        if (s->roots[i].pred == pred) {
-            cursor.exact = s->roots[i].first;
-            break;
-        }
-    return cursor;
 }
 
 bool pl_swi_builtin(Pl *p, Goal *g, bool *found) {

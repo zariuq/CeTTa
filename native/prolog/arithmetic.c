@@ -1573,16 +1573,6 @@ static bool relation(bool swi, Name name, Number x, Number y) {
     default: abort();
     }
 }
-/* The clause compiler has checked the two operand positions. */
-bool pl_integer_guard(Term *t, Atom *const *args) {
-    Number values[2];
-    for (unsigned i = 0; i < 2; i++) {
-        Term *a = raw_arg(t, i);
-        whole(values + i, pl_tag(a) == INTEGER ? pl_i64(a)
-                                                : args[pl_variable_id(a)]->ground.ival);
-    }
-    return relation(false, pl_name(t), values[0], values[1]);
-}
 /* Observe only scalar operands here. Expressions carried by a slot
  * need the general evaluator and its graph identity map. */
 static bool number_operand(Pl *p, Term *t, PlFrame *frame, Number *out) {

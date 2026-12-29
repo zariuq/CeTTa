@@ -104,14 +104,9 @@ unmarked([Name=_|Once], Names) :-
  * keeps the checks that are on as the sum of their numbers and puts them back
  * at the end of a file that is loaded. */
 style_check(Spec) :-
-    (   var(Spec) -> throw(error(instantiation_error, _))
-    ;   Spec == [] -> true
-    ;   Spec = [First|Rest] -> style_check(First), style_check(Rest)
-    ;   Spec = +(Style) -> checked(Style, N), '$style'(On, On), On1 is On \/ N, '$style'(_, On1)
-    ;   Spec = -(Style) -> checked(Style, N), '$style'(On, On), On1 is On /\ \ N, '$style'(_, On1)
-    ;   Spec = ?(Style) -> '$style'(On, On), style(Style, N), On /\ N =\= 0
-    ;   throw(error(type_error('+|-|?(Flag)', Spec), _))
-    ).
+    '$style'(On,On),
+    '$flag_mask'(style_bit,Spec,On,After),
+    '$style'(_,After).
 
 style(atom, 1).
 style(singleton, 2).
@@ -120,7 +115,8 @@ style(charset, 8).
 style(no_effect, 16).
 style(var_branches, 32).
 
-checked(Style, N) :-
+style_bit(test,Style,N) :- !, style(Style,N).
+style_bit(_,Style,N) :-
     (   style(Style, N0) -> N = N0 ; throw(error(domain_error(style_name, Style), _))   ),
     (   Style == atom -> print_message(warning, decl_no_effect(style_check(atom))) ; true   ).
 

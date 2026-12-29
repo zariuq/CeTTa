@@ -535,16 +535,21 @@ Goal *pl_collect_shared(Pl *p, Goal *g, Name name, unsigned arity, Atom *const *
         if (!(pattern = atom_expr3(&s->terms, dot, c->key, pattern)))
             pl_exhausted();
     }
-    if (!c->key && over_facts(p, c, generator, pattern)) {
+    if (!p->debug && !c->key && over_facts(p, c, generator, pattern)) {
         if (p->error)
             return pl_goal(p, FAIL, NULL, g->handler, g->cut);
         Goal *done = pl_goal(p, FINISH_BAG, g->next, g->handler, g->cut);
         done->collector = c;
         return done;
     }
+    uint64_t entered = p->choices_made;
     Goal *save = save_point(p, g, c);
     save->capture = pattern;
     Goal *next = pl_syntax_goal(p, generator, save, p->run.depth);
+    /* A direct generator call runs inside the collecting clause.
+     * A compound goal has its own entry after the finishing alternative. */
+    if (next->op == ENTER_ATOMS)
+        next->compiled.entered = entered;
     next->fixed = pl_swi(p);
     return pl_goal(p, SUCCEED, next, g->handler, g->cut);
 }

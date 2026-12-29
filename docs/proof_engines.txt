@@ -494,11 +494,14 @@ Arena entry
   ./cetta --no-results --lang petta tools/lean_arena/prepare.metta ARENA \
     --ref BRANCH --rev COMMIT > entry.patch
 
-Add --with-transform before ARENA to generate a second entry,
-cetta-transform, from the same revision. It uses the generated grammar
-and Lean 4.38 checker, both executed by Transform. The two entries
-share the same core build configuration. The native entry alone is
-the default.
+The default entry, cetta, uses eight native workers. Add --with-transform
+before ARENA for a second entry, cetta-transform, from the same revision.
+Both use the same lightweight core build. In the second entry, CeTTa's
+JSON library reads each record, the compact reader tracks row uses,
+MeTTa constructs the questions and the
+generic Transform runtime applies the compiled Lean rules. To exercise
+the generated grammar as well, use --reader transform with
+tools/check_lean_export.metta. See docs/lean_export_check.txt.
 
 ARENA is a checkout of leanprover/lean-kernel-arena. For a local trial
 place the CeTTa sources in its checkers/cetta-source directory. For an
@@ -509,6 +512,27 @@ from the Arena root, validate the YAML and use Arena's build-checker
 and run commands. The entry reads the path in $IN and uses open
 policy. Exit codes 0, 1 and 2 mean acceptance, rejection and decline.
 Other failures remain visible to the runner.
+
+  ./cetta --no-results --lang petta tools/lean_arena/report.metta \
+    results.json ARENA/_results cetta-transform
+
+Use the public manifest for the selected Arena revision and a fresh
+results directory for each build. Repeat with cetta for the native
+entry. The report compares identifiers, exit status, complete output
+and recorded correctness. It separates acceptances, refusals, either
+cases, wrong decisions, timeouts, missing results, declines and errors.
+For generated refusals it also checks the kind of evidence. A failed
+comparison of two metadata fields must give different values. A
+witness mismatch needs a site in the submitted declaration. An unknown
+reason or an exhausted search cannot count as a reader rejection.
+These checks qualify the record. They do not prove the mathematical
+validity of the refusal.
+It returns 0 for complete agreement, 1 for wrong decisions, 2 for
+unresolved cases, and 3 for inconsistent records or execution errors.
+Keep the binary and input digests independently of Arena cache keys.
+
+An Arena timeout leaves the mathematical question open. A separate
+run with more time can answer it. Keep the two records distinct.
 
   ./cetta --no-results --lang petta tools/qualify_proof_checker.metta \
     TESTS/good TESTS/bad --jobs 4 -- \
@@ -554,8 +578,9 @@ qualification. tests/check_proof_documents.py --json FILE writes the
 judgment on every document, and --same-as FILE requires the same
 judgments of another build.
 
-The generated checker uses LeanComputation.module and the Transform
-reader described in docs/lean_export_check.txt. Each input starts with
+The generated checker uses LeanReduction.module with LeanDiagnostics.module
+and LeanComputation.module. The following comparison also exercises the
+Transform reader. Each input starts with
 an empty history. The report records digests of the executable, program,
 reader and inputs. Only explicit decisions count, even for an input that
 permits either outcome. Label each extracted suite directory separately.

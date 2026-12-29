@@ -1951,11 +1951,11 @@ static bool abt_parse_binders(Atom *names, uint32_t count) {
 }
 
 Atom *abt_parse(const AbtSignature *signature, Arena *arena, Atom *syntax) {
-    return abt_parse_notation(signature, arena, syntax, NULL, NULL);
+    return abt_parse_notation(signature, arena, syntax, NULL, NULL, NULL);
 }
 
 Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *syntax,
-                         AbtNotation expand, void *context) {
+                         AbtNotation expand, void *context, AbtIndexedSyntax indexed) {
     if (!signature || !arena || !syntax || signature->in_term_binders > 0u)
         return NULL;
     Atom *result = NULL;
@@ -2094,7 +2094,15 @@ Atom *abt_parse_notation(const AbtSignature *signature, Arena *arena, Atom *synt
             const AbtSignatureEntry *entry = abt_signature_lookup(
                 signature, atom_symbol_current_id(current->expr.elems[0]),
                 (uint32_t)(current->expr.len - 1u));
-            if (abt_entry_max_depth(entry) > 0u) goto fail;
+            if (abt_entry_max_depth(entry) > 0u) {
+                /* A value and its newly written neighbour have disjoint
+                 * scopes. Never let a raw index refer to a written name. */
+                if (env.depth || !indexed || !indexed(current) ||
+                    !abt_transform_memo_store(&memo, current, 0u, current))
+                    goto fail;
+                *task.destination = current;
+                continue;
+            }
         }
         if (!abt_active_enter(&active, current, 0u) ||
             !cetta_expr_len_mul_fits_size(current->expr.len, sizeof(Atom *)))

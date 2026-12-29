@@ -219,13 +219,17 @@
 
 ; A counterexample at a closed input can be much smaller than a
 ; comparison of two open programs. Try zero, false and a predicate
-; that tests the last natural argument for positivity. These are
-; proposals. Every argument and both observations need proof lines.
+; that tests the last natural argument for positivity. For a single
+; constructor, try its fields at the given indices. Every proposed
+; argument and both observations need proof lines.
 (= (search:sample $domain)
    (case (lean:force $domain)
      (((Global ("Nat") () $_a $_b) (NatValue 0))
       ((Global ("Bool") () $_c $_d) (lean:constant ("Bool" "false") ()))
-      ((Pi $_e $_f) (lean:statement () (search:predicate $domain))))))
+      ((Pi $_e $_f) (lean:statement () (search:predicate $domain)))
+      ((App $_g $_x)
+       (let (Spine $_head (Global $_family $_us $_type (FamilyOf ($ctor))) $_args) (lean:spine $domain ())
+         (lean:index-constructor (lean:indexed-fields $ctor) $domain))))))
 
 (= (search:predicate $type)
    (let* (($_work (lean:charge 1)) ((Pi $a $body) (lean:force $type))
@@ -252,16 +256,28 @@
                 ((Typed $_t $i) (lean:check $x $domain)))
            (search:at-inputs ($body $x) (cons-atom (By $i) $args) $more $budget)))
         ($_ (let* (((Spine $_eq (Global ("Eq") $_ls $_ty $_r) ($e $l $r)) (lean:spine $t ()))
-                   ($bool (lean:constant ("Bool") ())) (true (lean:identical $e $bool))
-                   ((Reduced $v $a $p) (lean:ask (Whnf $l)))
-                   ((Global ("Bool" $head) () $_u $_w) (lean:force $v))
-                   ($other (case $head (("false" "true") ("true" "false"))))
-                   ((Typed $_s $j) (lean:fit (Typed $a $p) $bool))
-                   ($_next (lean:allow $budget "no-evidence"))
-                   ($w (lean:constant ("Bool" $other) ()))
-                   ((Typed $_b $k) (lean:fit (lean:compare $r $w) $bool))
+                   ((Observed $j $k) (search:at-results $e $l $r $budget))
                    ($inputs (reverse $args)))
               (search:say (Apart (AtInputs $inputs (By $j)) (AtInputs $inputs (By $k))) Finished $budget)))))))
+
+(= (search:at-results $e $l $r $budget)
+   (case (lean:force $e)
+     (((Global ("Nat") () $_t $_role)
+       (let* (((Result $m $i) (search:numeric-result $l))
+              ($_next (lean:allow $budget "no-evidence"))
+              ((Result $n $j) (search:numeric-result $r))
+              (false (== $m $n)))
+         (Observed $i $j)))
+      ((Global ("Bool") () $_t $_role)
+       (let* (($bool (lean:constant ("Bool") ()))
+              ((Reduced $v $a $p) (lean:ask (Whnf $l)))
+              ((Global ("Bool" $head) () $_u $_w) (lean:force $v))
+              ($other (case $head (("false" "true") ("true" "false"))))
+              ((Typed $_s $i) (lean:fit (Typed $a $p) $bool))
+              ($_next (lean:allow $budget "no-evidence"))
+              ($w (lean:constant ("Bool" $other) ()))
+              ((Typed $_b $j) (lean:fit (lean:compare $r $w) $bool)))
+         (Observed $i $j))))))
 
 ; Follow a failing application. If both operands have types we may
 ; be able to show different inductive heads at the required and actual
@@ -370,8 +386,20 @@
                                    ($_next (lean:allow $budget $phase)) ($right (search:measure $y)))
                               (Apart $left $right)))))
            (search:say $apart Finished $budget)))
+        (("Bool") (search:bool-target $x $y $budget))
         (("ByteArray") (search:view-pair ByteArray s $x $y $budget))
         (("String") (search:view-pair String (quote (proj String 0 s)) $x $y $budget)))))
+
+; A closed observation still needs both typed equations. Only the
+; receiver may decide whether their endpoints separate.
+(= (search:bool-target $x $y $work)
+   (let* (($type (lean:constant ("Bool") ()))
+          ((Reduced $u $a $p) (search:head-equation $x))
+          ((Typed $_s $j) (lean:fit (Typed $a $p) $type))
+          ($_next (lean:allow $work "no-evidence"))
+          ((Reduced $v $b $q) (search:head-equation $y))
+          ((Typed $_t $k) (lean:fit (Typed $b $q) $type)))
+     (search:say (Apart (AtInputs () (By $j)) (AtInputs () (By $k))) Finished $work)))
 
 ; If normalization exhausted its allowance, try exposing just the
 ; additions and evaluating their second arguments. A common prefix
@@ -430,8 +458,15 @@
                                   (fun ih ((at List (0)) UInt8) tl))) $list))))
            (search:view-list $carrier $tail $x $y $i $j))
          (Apart (View (By $p) (By $i) (By $u)) (View (By $p) (By $j) (By $v))))))
+; A declaration can use an arithmetic name with a different body.
+; When evaluation has no result, try one ordinary typed contraction.
+; A depleted allowance supplies neither a result nor a second attempt.
+(= (search:literal-equation $e)
+   (case (lean:try (Evaluate $e))
+     (((Some $answer) $answer) (None (lean:evaluate-next $e)))))
+
 (= (search:numeric-result $e)
-   (let* (((Reduced (NatValue $n) $t $p) (lean:ask (Evaluate $e)))
+   (let* (((Reduced (NatValue $n) $t $p) (search:literal-equation $e))
           ((Typed $_u $q) (lean:fit (Typed $t $p) (lean:constant ("Nat") ()))))
      (Result $n $q)))
 ; Recognize an application only by exhibiting the base and step
@@ -469,7 +504,7 @@
             ((($bound) $bound)
              (() (case (collapse (search:iteration $e))
                    (((cons (Reduced $_v $_a $q) ()) (Exact (By $q)))
-                    ($_ (let (Reduced (NatValue $_n) $_t $p) (lean:ask (Evaluate $e)) (Exact (By $p)))))))))))))
+                    ($_ (let (Result $_n $p) (search:numeric-result $e) (Exact (By $p)))))))))))))
 
 ; A large power may have no materialized value. Reuse the already
 ; established equations of its operands and the proof of its laws.

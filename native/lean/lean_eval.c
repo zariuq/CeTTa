@@ -3,6 +3,7 @@
  * The evaluator can choose how to find a conversion. lean_issue checks
  * the resulting evidence before a parent can use it. */
 #include "lean_operations.h"
+#include "native/mam/cetta_mam_context_strengthen.h"
 
 #define PROVE(why,g,a,b,...) lean_issue(k,(LeanStep){why,0,g,a,b,{__VA_ARGS__}})
 
@@ -775,15 +776,63 @@ LeanProof lean_compare(LeanKernel *k, LeanTerm g, LeanTerm a, LeanTerm b) {
             }
         }
     }
-    if (k->graph.blocked.used && tc_triple_get(&k->graph.blocked, g, a, b)) return 0;
-    uint64_t spent = k->graph.unfinished.used ? tc_triple_get(&k->graph.unfinished, g, a, b) : 0;
+    /* A failure holds for the pair, whichever side is named first. */
+    if (k->graph.blocked.used && (tc_triple_get(&k->graph.blocked, g, a, b) ||
+                                  tc_triple_get(&k->graph.blocked, g, b, a))) return 0;
+    uint64_t spent = 0;
+    if (k->graph.unfinished.used) {
+        uint64_t s1 = tc_triple_get(&k->graph.unfinished, g, a, b);
+        uint64_t s2 = tc_triple_get(&k->graph.unfinished, g, b, a);
+        spent = s1 > s2 ? s1 : s2;
+    }
     uint64_t start = k->work;
     if (k->attempts && 2 * spent > k->remaining) {
         lean_give_up(k, LEAN_SPENT, "work");
         return 0;
     }
+    if (g != k->nil && lean_can_strengthen(k)) {
+        uint64_t decl_work = k->work - k->graph.history->work_before;
+        CettaMamStrengthenMode smode = cetta_mam_strengthen_mode(
+            (CettaMamStrengthenPolicy){2048, 32768}, decl_work);
+        if (smode != CETTA_MAM_STRENGTHEN_SKIP) {
+            uint32_t d = lean_unused_prefix_2(k, a, b);
+            if (d) {
+                LeanTerm g0 = lean_ancestor_ctx(k, g, d);
+                if (g0) {
+                    LeanTerm a0 = 0, b0 = 0;
+                    if (smode == CETTA_MAM_STRENGTHEN_FULL_UNSHIFT) {
+                        a0 = lean_unshift(k, a, d);
+                        b0 = a0 ? lean_unshift(k, b, d) : 0;
+                    } else {
+                        bool va = false, vb = false;
+                        LeanTerm ha = lean_unshift_hint(k, a, d, &va);
+                        LeanTerm hb = ha ? lean_unshift_hint(k, b, d, &vb) : 0;
+                        if (hb && (va || lift(k, ha, d) == a) && (vb || lift(k, hb, d) == b)) {
+                            a0 = ha;
+                            b0 = hb;
+                        }
+                    }
+                    if (b0) {
+                        LeanProof eq0 = lean_compare(k, g0, a0, b0);
+                        if (eq0) {
+                            LeanProof eq = lean_weaken_conv_n(k, g, a, b, eq0, d);
+                            if (eq) {
+                                lean_triple_put(k, &k->graph.compared, g, a, b, eq);
+                                return eq;
+                            }
+                        } else if (!k->status) {
+                            lean_triple_put_raw(k, &k->graph.blocked, g, a, b, LEAN_TUPLE(k, a, b));
+                            return 0;
+                        } else {
+                            return 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
     LeanTerm residual = 0;
-    LeanProof eq;
+    LeanProof eq = 0;
     if (g != k->nil && !fuse && tc_locally_closed(k->terms, a) == TC_DECIDED_ADMITTED &&
         tc_locally_closed(k->terms, b) == TC_DECIDED_ADMITTED) {
         LeanProof root = lean_compare(k, k->nil, a, b);

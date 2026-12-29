@@ -1,0 +1,6 @@
+import "lean_session.module" as session
+import "../langdef/lean/LeanReduction.module" as reduction
+
+Module LeanReconstruction {
+  theory session.Library(reduction.Reconstruct())
+}

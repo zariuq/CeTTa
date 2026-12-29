@@ -3,8 +3,11 @@
 ; value handoff spelled as a forcing case.
 
 (= (oslf:decide $source $theory $goal $subject $rounds $options) (function (case (__cetta_lib_oslf_decide $source $theory $goal $subject $rounds $options) (($result (return $result))))))
+(= (oslf:ask $source $theory $goal $rounds $options) (function (case (__cetta_lib_oslf_decide $source $theory $goal "" $rounds $options) (($result (return $result))))))
 (= (oslf:decide-many $source $theory $questions $workers $options) (function (case (__cetta_lib_oslf_decide_many $source $theory $questions $workers $options) (($result (return $result))))))
+(= (oslf:refine $goal $subject $stages) (function (case (__cetta_lib_oslf_refine $goal $subject $stages) (($result (return $result))))))
 (= (oslf:evidence $source $theory $goal $subject $rounds $options) (function (case (__cetta_lib_oslf_evidence $source $theory $goal $subject $rounds $options) (($result (return $result))))))
+(= (oslf:replay $source $theory $goal $subject $evidence $options) (function (case (__cetta_lib_oslf_replay $source $theory $goal $subject $evidence $options) (($result (return $result))))))
 (= (oslf:image $source $theory $options) (function (case (__cetta_lib_oslf_image $source $theory $options) (($result (return $result))))))
 (= (oslf:program $source $theory $options) (function (case (__cetta_lib_oslf_program $source $theory $options) (($result (return $result))))))
 (= (oslf:predicates $source $theory $options) (function (case (__cetta_lib_oslf_predicates $source $theory $options) (($result (return $result))))))

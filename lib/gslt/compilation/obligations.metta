@@ -3,6 +3,7 @@
 ; facts, if used, is an additional closed argument. It is never a fact
 ; in the surrounding space.
 (= (obligation:stack none) LNil)
+(= (obligation:stack (Bindings $g)) (LCons $g LNil))
 (= (obligation:stack (Facts $p $live $stack))
    (if (gslt:member "~>" $live) (LCons $stack LNil) LNil))
 (= (obligation:close $e $names LNil) LNil)
@@ -14,14 +15,25 @@
    (WithFacts $name $prefix $live))
 (= (obligation:address $entry $tokens)
    (case $entry
-     (((WithFacts $name $prefix $live)
+     ((TypedFocus
+       (let $g (gslt:unused-binder-name "$locals" $tokens)
+         (Site (str:concat "focus " $g) (Bindings (token $g)))))
+      ((WithFacts $name $prefix $live)
        (let $arg (gslt:unused-binder-name "$facts" $tokens)
          (Site (gslt:format "{} {}" $name $arg) (Facts $prefix $live (token $arg)))))
       ($name (Site $name none)))))
 (= (obligation:child $entry $opening $mode)
    (let $name (case $mode ((presentation "redex") ((Views $_x $_y) "view-step") ($other "focus")))
      (case $entry
-       (((WithFacts $_ $_1 $_2)
+       ((TypedFocus
+         (case $opening
+           ((none "focus $locals")
+            ((some $domain)
+             (let* (($outer (frame:parent "p"))
+                    ($sort (gslt:transform-text (gslt:focus-term "e" (gslt:type-tree LNil $domain)))))
+               (gslt:format "focus (p. (variable (@apply (e. {}) {}) {} (@apply $locals {})))"
+                 $sort $outer (frame:variable "p") $outer))))))
+        ((WithFacts $_ $_1 $_2)
          (if (== $opening none) (str:concat $name " $facts")
              (gslt:format "{} (pair. (@apply $facts {}))" $name (frame:parent "pair"))))
         ($plain $name)))))
@@ -29,7 +41,9 @@
    (let $name (str:concat $prefix "Empty") (repr $name)))
 (= (obligation:public $entry $more)
    (case $entry
-     (((WithFacts $name $prefix $_)
+     ((TypedFocus
+       (LCons ("outside" "(take (focus $s $p $k)) (make (focus (e. empty) $s $p $k))") $more))
+      ((WithFacts $name $prefix $_)
        (LCons ("outside" (gslt:format "(take (focus $s $p $k)) (make (focus (e. ({})) $s $p $k))"
                          (obligation:empty-name $prefix))) $more))
       ($_ $more))))
@@ -206,7 +220,7 @@
        ((str:concat $tag "cross") (gslt:format "(take ({} {}$a $b $p $visited $k)) (make ({} {}(sorts $a $c) $p (r. {})))" $path $ambient $op $ambient $next))
      )) $more)))
 (= (obligation:walks $observed $entry $mode $more)
-   (let* (($g (case $entry (((WithFacts $_ $prefix $_2) "$facts ") ($plain ""))))
+   (let* (($g (case $entry ((TypedFocus "$locals ") ((WithFacts $_ $prefix $_2) "$facts ") ($plain ""))))
           ($stay "(* (@apply $k $p))")
           ($finish (case (inhabitant:exchange $entry)
                      ((none $stay) ((some $_) (gslt:format "(convert {}$a $p $k)" $g)))))
@@ -216,7 +230,9 @@
                     ((Views $_ $_2) (obligation:walk $observed "listed." $g "view-step" "walk-raw" $stay $paths))
                     ($other $paths)))))
      (case $entry
-       (((WithFacts $_a $origin $_b)
+       ((TypedFocus
+         (LCons ("walk.public" "(take (walk $a $b $p $k)) (make (walk (e. empty) $a $b $p $k))") $both))
+        ((WithFacts $_a $origin $_b)
          (LCons ("walk.public" (gslt:format "(take (walk $a $b $p $k)) (make (walk (e. ({})) $a $b $p $k))"
                (obligation:empty-name $origin))) $both))
         ($_c $both)))))
@@ -371,7 +387,8 @@
         ((form (LCons (token "relation") (LCons (token $label) (LCons $sorts $args))))
          (let $j (parse $label)
            (if (gslt:member $j $issuers) $next
-               (gslt:focus-judgment $scope $layer $ambient $e $names $slot $j $sorts $args $next))))
+               (gslt:focus-judgment $scope $layer (case $ambient (((Bindings $_) none) ($facts $facts)))
+                 $e $names $slot $j $sorts $args $next))))
         ((form (LCons (token "fresh") (LCons $_ (LCons $name (LCons $term LNil)))))
          (support:scoped $e $names $name $term $next))
         ((form (LCons (token "each") (LCons $_ (LCons $value (LCons $body LNil)))))
@@ -389,7 +406,7 @@
          (obligation:transition (obligation:operation (obligation:reading $layer) "~>*") (obligation:stack $ambient) $e $slot $names $sort $from $to $next))
         ((form (LCons (token "form-input") (LCons $sort (LCons $value LNil))))
          (gslt:unary-form "@" (obligation:call "well" LNil
-            (LCons (token "(e. empty)")
+            (LCons (case $ambient (((Bindings $g) $g) ($_ (token "(e. empty)"))))
               (LCons (gslt:binder-form $e (gslt:focus-term $e $sort))
                 (LCons (gslt:binder-form $e (gslt:focus-term $e $value)) (LCons $next LNil)))))))
         ((form (LCons (token "inhabited") (LCons $sort $result)))

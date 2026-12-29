@@ -2028,7 +2028,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang lean <--emit-mmb|--check-mmb> <receipt.mmb> <export.ndjson> # write the check's evidence as an MM0 proof, or check the export against one\n", out);
     fputs("       cetta --lang tcalc [--profile 'step=one;ask=after-tells;space=multiset;matches=symmetric;budget=N'] <file.tcalc>\n", out);
     fputs("       cetta --lang tcalc [--syntax <tcalc|rho|chr>] <file.tcalc|file.rho|file.chr> # tcalc's own, f1r3lang or CHR notation\n", out);
-    fputs("       cetta --lang tcalc --oslf-schedule [--num-threads N] <file.tcalc> # check a schedule for step one final outcomes, else explore as usual\n", out);
+    fputs("       cetta --lang tcalc [--oslf-schedule | --no-oslf-schedule] [--num-threads N] <file.tcalc> # report automatic scheduling or use reference search\n", out);
     fputs("       cetta --lang tcalc --space-engine native <file> # the states' atoms in a native CeTTa space where it holds the run (step one, multiset store), else tcalc's own store\n", out);
     fputs("       cetta --translate --lang tcalc [--syntax S] --lang tcalc --syntax <tcalc|rho|chr> <file> # the program in another notation\n", out);
     fputs("       note: tcalc is a moving target, a family of transform steps that differ in a few choices; a run prints\n"
@@ -3254,7 +3254,9 @@ typedef struct { const char *name, *path; bool text, live, facts; } NamedInput;
 static void free_named_inputs(NamedInput **inputs) { free(*inputs); }
 
 const TcalcPlanner *cetta_tcalc_host_planner(void) {
-    return cetta_oslf_transform_planner();
+    if (cetta_runtime_stats_is_enabled() || (cetta_kernel_stats_enabled && cetta_kernel_stats_enabled()))
+        return NULL;
+    return cetta_oslf_transform_default();
 }
 
 static int cetta_main(int argc, char **argv) {
@@ -3367,7 +3369,7 @@ static int cetta_main(int argc, char **argv) {
     uint32_t num_threads = 1u;
     bool num_threads_requested = false;
     size_t value_bytes = 0;
-    bool oslf_schedule = false;
+    bool oslf_schedule = false, oslf_reference = false;
     uint32_t rho_reduction_limit = CETTA_RHOCALC_DEFAULT_REDUCTION_LIMIT;
     bool rho_reduction_limit_requested = false;
     RunSchedule rho_scheduler = RUN_SCHEDULE_CANONICAL;
@@ -3820,8 +3822,14 @@ static int cetta_main(int argc, char **argv) {
             hol_max_depth = (uint32_t)parsed;
             continue;
         }
-        if (strcmp(argv[i], "--oslf-schedule") == 0) {
-            oslf_schedule = true;
+        if (strcmp(argv[i], "--oslf-schedule") == 0 || strcmp(argv[i], "--no-oslf-schedule") == 0) {
+            if (strcmp(argv[i], "--oslf-schedule") == 0) oslf_schedule = true;
+            else oslf_reference = true;
+            if (oslf_schedule && oslf_reference) {
+                fputs("error: conflicting Transform schedule choices\n", stderr);
+                free(inline_buf);
+                return 2;
+            }
             continue;
         }
         if (strcmp(argv[i], "--num-threads") == 0 || strcmp(argv[i], "-j") == 0) {
@@ -4159,8 +4167,9 @@ static int cetta_main(int argc, char **argv) {
         return 2;
     }
     const CettaLanguageSpec *lang = source_endpoint.lang;
-    if (oslf_schedule && (!lang || lang->id != CETTA_LANGUAGE_TCALC)) {
-        fputs("error: --oslf-schedule requires --lang tcalc\n", stderr);
+    if ((oslf_schedule || oslf_reference) && (!lang || lang->id != CETTA_LANGUAGE_TCALC)) {
+        fprintf(stderr, "error: %s requires --lang tcalc\n",
+                oslf_schedule ? "--oslf-schedule" : "--no-oslf-schedule");
         free(inline_buf);
         return 2;
     }
@@ -4456,8 +4465,8 @@ static int cetta_main(int argc, char **argv) {
             : cetta_tcalc_default_run_file_planned(filename, source_endpoint.profile_name,
                     cetta_syntax_name(syntax),
                     num_threads_requested ? num_threads : 1, eval_native_interrupted,
-                    oslf_schedule && !emit_runtime_stats && !kernel_stats_requested
-                        ? cetta_tcalc_host_planner() : NULL);
+                    oslf_reference || emit_runtime_stats || kernel_stats_requested ? NULL :
+                        oslf_schedule ? cetta_oslf_transform_planner() : cetta_tcalc_host_planner());
         if (emit_runtime_stats) {
             CettaRuntimeStats stats;
             cetta_runtime_stats_snapshot(&stats);

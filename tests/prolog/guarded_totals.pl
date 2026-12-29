@@ -3,6 +3,7 @@
 :- use_module(laws).
 :- use_module(library(wfs)).
 :- use_module(library(lists)).
+:- discontiguous law/3.
 :- dynamic entered/1.
 :- table high/1, total(_,lattice(plus/3)).
 

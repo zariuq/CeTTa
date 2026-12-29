@@ -34,10 +34,12 @@
 !(import! &self str)
 !(import! &self integer)
 !(import! &self "checker_session.metta")
+!(import! &self "lean_input_rows.metta")
 
 ; Edition of one export. Format 3.2 has explicit permissions. A 3.1 file
 ; can use those records too, but cannot change logic after a declaration.
 !(bind! &statement:release (new-state Unset))
+!(bind! &statement:portable-core (new-state false))
 (= (statement:metadata $key $pairs)
    (case $pairs
      ((() ())
@@ -45,13 +47,47 @@
        (let $rest (statement:metadata $key $more) (if (== $k $key) (cons $x $rest) $rest))))))
 (= (statement:header $pairs)
    (let* (((cons (JsonObject $format) ()) (statement:metadata "format" $pairs))
-          ((cons $version $_more) (statement:metadata "version" $format))
+          ; Like lean4export's reader, use the first format version.
+          ((cons $version $_later) (statement:metadata "version" $format))
           ($release (case $version
                       (("3.2.0" Lean438)
                        ("3.1.0" (statement:builds (statement:metadata "lean" $pairs) Unset))
-                       ($_ (statement:stop ExportVersion)))))
+                       ($_ (if (statement:version $version)
+                               (if (get-state &statement:portable-core) PortableCore (statement:stop ExportVersion))
+                               (statement:stop MalformedVersion))))))
           ($_release (change-state! &statement:release $release)))
      true))
+; Distinguish an unknown format from a broken envelope. Check the
+; spelling without converting the version to machine integers. Numeric
+; identifiers in the optional build suffix permit leading zeroes.
+(= (statement:version $v)
+   (if (statement:string $v)
+       (case (str:split "+" $v)
+         ((($core) (statement:release-version $core))
+          (($core $build) (and (statement:release-version $core)
+                               (statement:identifiers (str:split "." $build) true)))
+          ($_ false)))
+       false))
+(= (statement:release-version $s)
+   (case (str:split "-" $s)
+     ((($core) (statement:triplet $core))
+      ((cons $core $suffix)
+       (and (statement:triplet $core)
+            (statement:identifiers (str:split "." (str:join "-" $suffix)) false))))))
+(= (statement:triplet $s)
+   (case (str:split "." $s)
+     ((($a $b $c) (and (statement:component $a) (and (statement:component $b) (statement:component $c))))
+      ($_ false))))
+(= (statement:component $s)
+   (and (statement:decimal $s) (or (== $s "0") (not (str:starts-with $s "0")))))
+(= (statement:identifiers $parts $build)
+   (case $parts
+     ((() true)
+      ((cons $s $more)
+       (and (not (== $s ""))
+            (and (== (str:trim-chars "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-" "both" $s) "")
+                 (and (or $build (or (not (statement:decimal $s)) (statement:component $s)))
+                      (statement:identifiers $more $build))))))))
 (= (statement:builds $builds $edition)
    (case $builds
      ((() (if (== $edition Unset) Lean436 $edition))
@@ -615,7 +651,7 @@
      (case $verdict
        (((Invalid $_n $_line (Before $_c)) (statement:second-verdict $source $to))
         ((Invalid $_n $_line NoNumbers) (statement:second-verdict $source $to))
-        ((Invalid 0 1 ExportVersion) (statement:unknown-format $source $verdict))
+        ((Invalid $_n $_line ExportVersion) (statement:unknown-format $source $verdict))
         ($_ $verdict)))))
 ; An unknown version leaves the contents undecided. The envelope still has
 ; exactly one header. A later one cannot restart the file in another edition.
@@ -635,18 +671,26 @@
    (case (statement:foresee $source)
      (((Unread $path $why) (Unread $path $why)) ($_ (statement:verdict $source $to)))))
 (= (statement:verdict $source $to)
-   (case (collapse (catch (statement:whole $source $to)))
+   (let $finished (collapse (catch (statement:whole $source $to)))
+     (case ($source (get-state &statement:row-error))
+       ((((File $path) (InputRows $line)) (Unread $path (InputRows $line)))
+        ($_ (statement:outcome $finished))))))
+(= (statement:outcome $finished)
+   (case $finished
      (((cons (Stated $n) ()) (Stated $n))
       ((cons (Unread $path $why) ()) (Unread $path $why))
       ($_ (let* (($n (get-state &statement:stated)) ($line (get-state &statement:line))
                  ($why (get-state &statement:why)))
             (Invalid $n $line $why))))))
 (= (statement:whole $source $to)
-   (let* (($_start (statement:start $to)) ($end (statement:each $source statement:line)))
+   (let* (($_start (statement:start $to)) ($_rows (statement:prepare-rows $source $to))
+          ($end (statement:each $source statement:line)))
      (if (== $end done) (statement:rest) $end)))
 ; What stands after the last declaration.
 (= (statement:rest)
    (let* ((true (statement:hold (< 0 (get-state &statement:line)) Header))
+          (true (statement:hold (or (!= (get-state &statement:release) PortableCore)
+                                    (< 0 (get-state &statement:stated))) ExportVersion))
           (true (statement:hold (== (get-state &statement:pending-classes) ()) MissingQuotient))
           ($_closing (change-state! &statement:closing true))
           (($names $levels $terms) (get-state &statement:read))
@@ -727,7 +771,26 @@
           ($record (statement:record $text $names $levels $terms)))
      (if (== $line 1)
          (case $record (((Header $fields) (statement:header $fields)) ($_ (statement:stop Header))))
-         (statement:take-in $record $names $levels $terms))))
+         (if (== (get-state &statement:release) PortableCore)
+             (let true (statement:hold (statement:core-record $record) ExportVersion)
+               (statement:take-in $record $names $levels $terms))
+             (statement:take-in $record $names $levels $terms)))))
+; Explicit portable input language. Only the syntax of pure dependent
+; functions is shared here. No name can grant access to a primitive,
+; a previous assumption or the eliminator permissions of an edition.
+; Every definition and proof still goes to ordinary admission.
+(= (statement:core-record $record)
+   (case $record
+     (((Name $_n $_p $_x) true)
+      ((Level $_l $_u) true)
+      ((Term $_i (Bound $_x)) true)
+      ((Term $_i (Sort $_u)) true)
+      ((Term $_i (Lambda $_x $_kind $_t $_b)) true)
+      ((Term $_i (Product $_x $_kind $_t $_b)) true)
+      ((Term $_i (App $_f $_a)) true)
+      ((Value $kind $_c $_params $_t $_v $_height true)
+       (or (== $kind "Proved") (== $kind "Defined")))
+      ($_ false))))
 (= (statement:take-in $record $names $levels $terms)
    (case $record
      (((Term $terms $e)
@@ -746,6 +809,7 @@
       ($declaration
        (let* (($_format (statement:select-edition $declaration))
               ($_said (statement:group $declaration $names $levels $terms))
+              ($_drop (statement:cut-rows $terms))
               ($n (+ (get-state &statement:stated) 1)) ($_n (change-state! &statement:stated $n)))
          true)))))
 
@@ -753,9 +817,9 @@
 (= (statement:keep-term $n $e)
    (case $e
      (((Marked $m)
-       (let $marked (statement:term-at $m) (add-atom &statement:terms (Term $n $marked))))
-      ($_ (add-atom &statement:terms (Term $n $e))))))
-(= (statement:term-at $n) (match &statement:terms (Term $n $e) $e))
+       (let $marked (statement:term-at $m) (statement:store-row $n $marked)))
+      ($_ (statement:store-row $n $e)))))
+(= (statement:term-at $n) (statement:read-row $n))
 (= (statement:level-at $n) (match &statement:terms (Level $n $l) $l))
 
 (= (statement:keep-name $n $pre $x)
@@ -885,8 +949,10 @@
 ; A name has parts that are names, and a level has levels. So of the records of a group first
 ; the names are told, then the levels, and then the terms. So many of each there are now, and
 ; those that are told already are counted in &statement:entered.
+!(bind! &statement:new-terms (new-state 0))
 (= (statement:enter $names $levels $terms)
    (let* ((($n $l $e) (get-state &statement:entered)) ($_names (statement:go-on in $n $names))
+          ($_count (change-state! &statement:new-terms (- $terms $e)))
           ($_levels (statement:go-on il $l $levels)) ($_terms (statement:go-on ie $e $terms)))
      (change-state! &statement:entered ($names $levels $terms))))
 ; At most 256 entries are told at once: a long list would have to be moved in memory often.
@@ -1208,7 +1274,12 @@
            (let* (($_closed (statement:grounded $m))
                   ($proposed (collapse (statement:iterate $outer $a $step $n $body $t))))
              (case $proposed (((cons $result ()) $result) ($_ $m)))))
-          ($_ $m)))
+          ; A later declaration can reuse an entire telescope without
+          ; adding a single expression. Inspect the value itself.
+          ($_ (case (collapse (assignment:propose $t $v $m))
+                (((cons WrongAssignment ()) (statement:stop (TypeMismatch (Assignment $v))))
+                 ((cons $result ()) (if (== (get-type $result) Number) $result $m))
+                 ($_ $m))))))
        $m))
 (= (statement:let-plan $e $outer)
    (let (Let $_x $_d $a $v $b) (statement:term-at $e)
@@ -1300,9 +1371,10 @@
                        (let $_closed (statement:grounded $chosen)
                          (statement:say (assumes (of in $c) (of made $chosen) $ps (of ie $t))))
                        (statement:publish $c $chosen))))
-       (if (and (== $kind "Proved") (not (== (get-state &statement:release) Lean438)))
-           (statement:hint (earlierProof (app "@tuple" "Declared" (of in $c)) (of made $m)))
-           true))))
+       (let $_hint (if (and (== $kind "Proved") (not (== (get-state &statement:release) Lean438)))
+                       (statement:hint (earlierProof (app "@tuple" "Declared" (of in $c)) (of made $m)))
+                       true)
+         (statement:forget-body $kind $m $ps)))))
 ; A direct power can take far more space than an induction on its
 ; exponent. This hint changes only which proof is requested first.
 (= (statement:try-first $t $v $m)
@@ -1317,10 +1389,18 @@
 (= (statement:compare-first $t $v)
    (case (statement:term-at $v)
      (((Lambda $_x $_i $_a $inner)
-       (let* (((Lambda $_y $_j $_b $body) (statement:term-at $inner))
-              ((Bound 0) (statement:term-at $body)))
-         true))
-      ((App $_proof $a)
+       (let (Lambda $_y $_j $_b $body) (statement:term-at $inner)
+         (case (statement:term-at $body)
+           (((Bound 0) true)
+            ((App $_f $_arg)
+             (let* (((Product $_p $_k $_d $next) (statement:term-at $t))
+                    ((Product $_q $_l $_e $goal) (statement:term-at $next)))
+               (statement:diagonal $goal $body)))
+            ($_ false)))))
+      ($_ (statement:diagonal $t $v)))))
+(= (statement:diagonal $t $v)
+   (case (statement:term-at $v)
+     (((App $_proof $a)
        (let* (((App $left $y) (statement:term-at $t))
               ((App $_relation $x) (statement:term-at $left)))
          (and (not (== $x $y)) (or (== $x $a) (== $y $a)))))
@@ -1795,6 +1875,7 @@
       ((cons ((NewType $c $t $_ps $_u $_all $cs $_flags $_structure ($np $ni $_nn)) $own) $more)
        (let* (($head (statement:member $d $ps $k parameters)) ($nc (size-atom $own))
               ($_said (statement:has-type $ps $head $t))
+              ($_root (statement:retain-row $t))
               ($_kept (add-atom &statement:constants (Type $d $k $c $np $ni $nc $t)))
               ($_own (statement:constructor-claims $d $ps $k $head 0 $own))
               ($_numbers (statement:type-of-numbers $c $cs)) ($next (+ $k 1)))
@@ -1805,6 +1886,7 @@
       ((cons (NewConstructor $c $t $_ps $_u $_of ($_np $_place $nf)) $more)
        (let* (($head (statement:constructor-head $member $i))
               ($_said (statement:has-type $ps $head $t))
+              ($_root (statement:retain-row $t))
               ($_kept (add-atom &statement:constants (Constructor $d $k $i $c $t $nf)))
               ($next (+ $i 1)))
          (statement:constructor-claims $d $ps $k $member $next $more))))))

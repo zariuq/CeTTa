@@ -1019,6 +1019,12 @@ static bool sp_closed_input(TcProgram *program) {
     const TcTerm *initial = tc_program_atoms(program, &n);
     for (size_t i = 0; i < n; i++)
         if (!tc_ground(tc_program_terms(program), initial[i])) return false;
+    /* Reject a static fresh unknown before spending visits on a run
+     * that the native ground store cannot complete. Active occurrences
+     * can still add rules, so retain the dynamic check at publication. */
+    ProgramView view = tc_program_view(program);
+    for (size_t i = 0; i < view.rules; ++i)
+        if (!tc_products_from_inputs(tc_program_terms(program), &view, view.rule + i)) return false;
     return true;
 }
 
@@ -1090,6 +1096,8 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
     RunGraph graph = {.keep_steps = true};
     bool finished = false;
     ok = initial != UINT32_MAX && run_breadth_first(&graph, initial, sp_expand, r, &finished);
+    report->states = graph.len;
+    report->work = r->budget.spent;
     if (!ok && r->declined) {
         *declined = true;
         run_graph_free(&graph);
@@ -1097,8 +1105,6 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
         free(r);
         return false;
     }
-    report->states = graph.len;
-    report->work = r->budget.spent;
     ok = ok && run_cyclic(&graph, &report->cyclic);
     report->finished = ok && finished && !r->outstanding;
     report->memory_ok = ok;
@@ -1127,7 +1133,9 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
     sp_release(r);
     free(r);
     if (!listed) {
+        uint64_t spent = report->work;
         sp_report_free(env, report);
+        report->work = spent;
         return false;
     }
     return true;

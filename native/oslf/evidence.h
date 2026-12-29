@@ -26,15 +26,15 @@ int cetta_oslf_transform_run_threads(const char *text, size_t length, const char
  * No caller-supplied proof or second source parse is required. */
 int cetta_oslf_transform_auto(const char *text, size_t length, const char *profile,
                              uint32_t workers, FILE *out, FILE *err);
-/* A borrowed, immutable callback table for clients of tcalc_cli.h. */
+/* Maximum inspections for automatic discovery, checking and preparation
+ * across all attempts. This leaves the execution allowance unchanged. */
+uint64_t cetta_oslf_transform_planning_limit(uint64_t execution_budget);
+/* Borrowed immutable callback tables for clients of tcalc_cli.h.
+ * The default planner leaves diagnostics to the caller. The explicit
+ * planner reports its decision and the execution and planning counters. */
 struct TcalcPlanner;
+const struct TcalcPlanner *cetta_oslf_transform_default(void);
 const struct TcalcPlanner *cetta_oslf_transform_planner(void);
-
-/* A finite two-sorted relation in a .module. Each source denotes a quorum.
- * The JSON image lists its overlap witnesses. The optional Relay output
- * checks the witness matrix against the declaration, including diagonals. */
-int cetta_oslf_quorum(const char *file, size_t faults, bool relay,
-                      const char *proof, size_t bytes, FILE *out, FILE *err);
 
 #ifdef __cplusplus
 }

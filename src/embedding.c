@@ -23,8 +23,6 @@
 #include "runtime_prelude.h"
 #include "runtime_session.h"
 #include "he_type_policy.h"
-#include "petta_compiled_reader.h"
-#include "he_compiled_reader.h"
 #include "stats.h"
 #include "tensor.h"
 #include "text_source.h"
@@ -66,8 +64,7 @@ struct cetta_engine {
     const CettaProfile *profile;
     CettaHeTypeTables *he_types;
     CettaRuntimeStatsOwner *stats;
-    PeTTaCompiledReaderV1 *petta_reader;
-    HECompiledReaderV1 *he_reader;
+    CettaRuntimeReader reader;
     cetta_host_hooks_t host;
     CettaNativeMemory *memory;
     cetta_diagnostic_t diagnostic;
@@ -122,15 +119,10 @@ typedef struct {
     CettaNameContext names;
     CettaNameSupply *name_supply;
     HashConsTable *hashcons;
-    CettaLibraryContext *libraries;
+    CettaRuntimeScope runtime;
     CettaHeTypeTables *he_types;
-    CettaEvalResources *resources;
-    CettaEvalGc *collector;
     CettaRuntimeStatsOwner *stats;
-    bool rationals, universal, lists, namespaces, petta_scalars;
-    bool he_fixed_numbers, he_numbers, he_exponents;
     CettaSurvivorAllocationScope allocation_role;
-    ParserDocumentBackendScope reader;
     CettaEvalCancellationScope cancellation;
     cetta_engine_t *parent_cleanup;
     bool host_entry;
@@ -264,56 +256,6 @@ static void engine_cleanup(cetta_engine_t *engine, EmbeddingCleanup *cleanup) {
     cetta_embed_engine_release(engine);
 }
 
-static int reader_text(void *context, const char *text, TermUniverse *universe,
-                       AtomId **ids, char *error, size_t capacity) {
-    cetta_engine_t *engine = context;
-    return engine->petta_reader ? petta_compiled_reader_v1_parse_text_ids(
-        engine->petta_reader, text, universe, ids, NULL, error, capacity)
-        : he_compiled_reader_v1_parse_text_ids(engine->he_reader, text, universe, ids, NULL, error, capacity);
-}
-static int reader_file(void *context, const char *path, TermUniverse *universe,
-                       AtomId **ids, char *error, size_t capacity) {
-    cetta_engine_t *engine = context;
-    return engine->petta_reader ? petta_compiled_reader_v1_parse_file_ids(
-        engine->petta_reader, path, universe, ids, NULL, error, capacity)
-        : he_compiled_reader_v1_parse_file_ids(engine->he_reader, path, universe, ids, NULL, error, capacity);
-}
-static int reader_term(void *context, const uint8_t *bytes, size_t length,
-                       TermUniverse *universe, AtomId *id, char *error, size_t capacity) {
-    cetta_engine_t *engine = context;
-    return petta_compiled_reader_v1_parse_term_bytes_id(engine->petta_reader,
-        bytes, length, universe, id, error, capacity);
-}
-
-static int reader_bytes_prefix(void *context, const uint8_t *bytes, size_t length,
-        TermUniverse *universe, AtomId **ids, int *complete,
-        char *error, size_t capacity) {
-    cetta_engine_t *engine = context;
-    if (!engine->petta_reader)
-        return he_compiled_reader_v1_parse_bytes_prefix_ids(engine->he_reader,
-            bytes, length, universe, ids, complete, error, capacity);
-    /* Embedded documents also admit directives on bare values (! 42).
-     * Keep that grammar while using the PeTTa reader's literal names. */
-    bool previous = parser_set_namespace_sugar_enabled(false);
-    int count = parse_metta_bytes_prefix_ids(bytes, length, universe,
-        ids, complete, error, capacity);
-    parser_set_namespace_sugar_enabled(previous);
-    return count;
-}
-
-static int reader_file_prefix(void *context, const char *path,
-        TermUniverse *universe, AtomId **ids, int *complete,
-        char *error, size_t capacity) {
-    cetta_engine_t *engine = context;
-    if (!engine->petta_reader)
-        return he_compiled_reader_v1_parse_file_prefix_ids(engine->he_reader,
-            path, universe, ids, complete, error, capacity);
-    bool previous = parser_set_namespace_sugar_enabled(false);
-    int count = parse_metta_file_prefix_ids(path, universe, ids, complete, error, capacity);
-    parser_set_namespace_sugar_enabled(previous);
-    return count;
-}
-
 static void scope_enter(cetta_engine_t *engine, EmbeddingScope *scope) {
     scope->engine = engine;
     scope->parent_cleanup = g_embedding_deferred_cleanup;
@@ -334,31 +276,10 @@ static void scope_enter(cetta_engine_t *engine, EmbeddingScope *scope) {
     scope->stats = cetta_runtime_stats_owner_exchange(engine->stats);
     scope->allocation_role = cetta_survivor_allocation_scope_enter(CETTA_SURVIVOR_ALLOC_ROLE_OTHER);
     scope->he_types = he_type_tables_exchange(engine->he_types);
-    scope->resources = eval_resources_exchange(engine->session.resources);
-    scope->collector = eval_collector_exchange(eval_resources_collector(engine->session.resources));
+    cetta_runtime_session_enter(&engine->session, &scope->runtime, &engine->reader.backend);
     eval_cancellation_enter(&scope->cancellation, &engine->closed);
-    scope->libraries = eval_exchange_library_context(&engine->session.libraries);
     scope->imports = (CettaImportFailureScope){.context = engine, .observe = import_failure};
     cetta_library_import_observe_begin(&engine->session.libraries, &scope->imports);
-    scope->rationals = parser_set_rational_literals_enabled(
-        cetta_language_reads_rational_literals(engine->language, engine->profile));
-    scope->he_numbers = parser_set_he_number_grammar(
-        cetta_language_uses_rust_he_compat_semantics(engine->language, engine->profile));
-    scope->he_exponents = parser_set_he_exponent_floats(
-        engine->language == CETTA_LANGUAGE_HE);
-    scope->he_fixed_numbers = parser_set_he_fixed_numbers(
-        engine->language == CETTA_LANGUAGE_HE && engine->profile == cetta_profile_he_dtt());
-    scope->universal = parser_set_universal_name_syntax_enabled(false);
-    scope->lists = parser_set_list_syntax_enabled(
-        cetta_language_reads_lists(engine->language, engine->profile));
-    scope->namespaces = parser_set_namespace_sugar_enabled(engine->language != CETTA_LANGUAGE_HE &&
-                                                           engine->language != CETTA_LANGUAGE_RELAY);
-    scope->petta_scalars = parser_set_petta_scalar_policy(engine->language == CETTA_LANGUAGE_PETTA);
-    ParserDocumentIdsBackend reader = {.context = engine, .parse_text_ids = reader_text,
-        .parse_file_ids = reader_file, .parse_bytes_prefix_ids = reader_bytes_prefix,
-        .parse_file_prefix_ids = reader_file_prefix,
-        .parse_term_bytes_id = engine->petta_reader ? reader_term : NULL};
-    parser_document_backend_enter(&scope->reader, &reader);
 }
 
 static void scope_leave(EmbeddingScope *scope) {
@@ -366,20 +287,9 @@ static void scope_leave(EmbeddingScope *scope) {
     engine->active_entries--;
     if (!engine->active_entries && atomic_load_explicit(&engine->closed, memory_order_acquire))
         engine_close_native_work(engine);
-    eval_cancellation_leave(&scope->cancellation);
-    parser_document_backend_leave(&scope->reader);
-    parser_set_petta_scalar_policy(scope->petta_scalars);
-    parser_set_namespace_sugar_enabled(scope->namespaces);
-    parser_set_list_syntax_enabled(scope->lists);
-    parser_set_universal_name_syntax_enabled(scope->universal);
-    parser_set_he_fixed_numbers(scope->he_fixed_numbers);
-    parser_set_he_number_grammar(scope->he_numbers);
-    parser_set_he_exponent_floats(scope->he_exponents);
-    parser_set_rational_literals_enabled(scope->rationals);
     cetta_library_import_observe_end(&engine->session.libraries, &scope->imports);
-    eval_exchange_library_context(scope->libraries);
-    eval_resources_exchange(scope->resources);
-    eval_collector_exchange(scope->collector);
+    eval_cancellation_leave(&scope->cancellation);
+    cetta_runtime_session_leave(&scope->runtime);
     he_type_tables_exchange(scope->he_types);
     g_hashcons = scope->hashcons;
     cetta_name_supply_install(scope->name_supply);
@@ -538,12 +448,7 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
     engine->persistent = cetta_term_domain_persistent(engine->domain);
     engine->he_types = he_type_tables_new();
     if (!engine->he_types) goto early_failure;
-    bool lists = cetta_language_reads_lists(language->id, profile);
-    if (language->id == CETTA_LANGUAGE_PETTA)
-        engine->petta_reader = lists ? petta_compiled_reader_v1_new_with_lists() : petta_compiled_reader_v1_new();
-    else
-        engine->he_reader = lists ? he_compiled_reader_v1_new_with_lists() : he_compiled_reader_v1_new();
-    if (!engine->petta_reader && !engine->he_reader) goto early_failure;
+    if (!cetta_runtime_reader_init(&engine->reader, language->id, profile)) goto early_failure;
     /* Native databases and imported predicates retain this same domain.
      * An engine keeps its own reference until its last host handle dies. */
     CettaTermDomainScope initial = {0};
@@ -567,11 +472,8 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
     if (started && !rooted) startup_error = errno;
     EmbeddingScope scope;
     scope_enter(engine, &scope);
-    char error_buffer[512];
     if (rooted) errno = 0;
-    bool loaded = rooted && (engine->petta_reader
-        ? petta_compiled_reader_v1_prepare(engine->petta_reader, error_buffer, sizeof(error_buffer))
-        : engine->he_reader && he_compiled_reader_v1_prepare(engine->he_reader, error_buffer, sizeof(error_buffer)))
+    bool loaded = rooted && cetta_runtime_reader_prepare(&engine->reader)
         && cetta_runtime_load_prelude(&engine->session.space, engine->persistent, language->id, profile);
     if (rooted && !loaded) startup_error = errno;
     scope_leave(&scope);
@@ -585,8 +487,7 @@ static cetta_status_t engine_new_native(const cetta_engine_config_t *config, cet
     *output = engine;
     return CETTA_OK;
 early_failure:
-    petta_compiled_reader_v1_free(engine->petta_reader);
-    he_compiled_reader_v1_free(engine->he_reader);
+    cetta_runtime_reader_free(&engine->reader);
     he_type_tables_free(engine->he_types);
     cetta_term_domain_release(engine->domain);
     cetta_runtime_stats_owner_exchange(previous_stats);
@@ -655,8 +556,7 @@ void cetta_embed_engine_release(cetta_engine_t *engine) {
     scope_enter(engine, &scope);
     engine_close_native_work(engine);
     cetta_runtime_session_dispose(&engine->session);
-    petta_compiled_reader_v1_free(engine->petta_reader);
-    he_compiled_reader_v1_free(engine->he_reader);
+    cetta_runtime_reader_free(&engine->reader);
     cetta_term_domain_release(engine->domain);
     he_type_tables_exchange(NULL);
     he_type_tables_free(engine->he_types);
@@ -1221,7 +1121,7 @@ static cetta_status_t after_call(cetta_engine_t *engine, cetta_result_t *result,
     if (!turns) return CETTA_OUT_OF_MEMORY;
     turns->status = status;
     eval_waiting_turns(&engine->session.space, &engine->session.registry,
-        &turns->owner->arena, &engine->persistent, observe_turn, turns);
+        &turns->owner->arena, engine->persistent, observe_turn, turns);
     status = turns->status;
     if (!result) cetta_embed_result_release(turns);
     return status;

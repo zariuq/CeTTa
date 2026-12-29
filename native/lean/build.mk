@@ -16,7 +16,7 @@ SRC += native/lean/lean_cetta_module.c \
        native/lean/lean_expr.c native/lean/lean_level.c native/lean/lean_ndjson.c native/lean/lean_qdag.c \
        native/lean/lean_input.c native/lean/lean_parallel.c native/lean/lean_history.c \
        native/lean/lean_admit.c native/lean/lean_diagnose.c native/lean/lean_inductive.c native/lean/lean_literal.c \
-       native/lean/lean_eval.c native/lean/lean_reduce.c native/lean/lean_evidence.c \
+       native/lean/lean_eval.c native/lean/lean_place.c native/lean/lean_reduce.c native/lean/lean_evidence.c \
        native/lean/lean_observe.c native/lean/lean_search.c
 
 # The comparison implementation is available only to differential tests.
@@ -60,6 +60,20 @@ test-lean-changing-input: $(BIN) tests/lean/test_ndjson_changing_input.c | $(LEA
 			$(filter-out src/main.%,$(CONFIG_BIN_OBJ)) $(LDFLAGS) -o $(LEAN_CHANGE_TEST); \
 		$(LEAN_CHANGE_TEST); \
 	else echo 'SKIP changing-input stream fixture requires fopencookie and off64_t'; fi
+
+# Diagnostic only. Read export syntax and copy complete dependency closures.
+LEAN_CLOSURE = $(LEAN_BUILD_DIR)/lean-closure
+LEAN_CLOSURE_PROGRAM ?= $(or $(PROOF_CHECKER_DIR),runtime/checkers)/lean.tcalc
+.PHONY: lean-closure test-lean-closure
+lean-closure: $(BIN) tools/lean_arena/closure.c | $(LEAN_BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) tools/lean_arena/closure.c \
+		$(filter-out src/main.%,$(CONFIG_BIN_OBJ)) $(LDFLAGS) -o $(LEAN_CLOSURE)
+
+test-lean-closure: lean-closure $(LEAN_CLOSURE_PROGRAM)
+	@set -eu; tmp=$$(mktemp -d "$(abspath $(LEAN_BUILD_DIR))/closure.XXXXXX"); \
+	trap 'rm -f "$$tmp"/*.ndjson; rmdir "$$tmp"' EXIT; \
+	"$(abspath $(BIN))" --no-results --lang petta tests/lean/closure/check.metta \
+		"$(abspath $(LEAN_CLOSURE))" "$(abspath $(LEAN_CLOSURE_PROGRAM))" "$(abspath $(BIN))" "$$tmp"
 
 # Independent test readers. Neither adapter is linked into the CLI.
 .PHONY: test-lean-readers

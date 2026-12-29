@@ -60,7 +60,7 @@ static bool column_stop(Format *f, int64_t n, bool relative) {
     PlPosition at = here(f);
     if (at.line != f->line)
         f->stop = 0;
-    uint64_t target = n < 0 ? (relative ? 8 : 0) : (uint64_t)n;
+    uint64_t target = n < 0 ? (relative ? 8 : at.column) : (uint64_t)n;
     if ((relative && __builtin_add_overflow(target, f->stop, &target)) || target > FORMAT_MAX)
         return pl_error(f->p, "format", "column too large", NULL);
     if (target > at.column) {
@@ -92,12 +92,15 @@ static bool column_stop(Format *f, int64_t n, bool relative) {
             fill_codes(out->bytes + to, bytes, width, count);
             from = gap.place;
         }
-        f->at.column = target;
         f->at.characters += missing;
         f->seen = out->len;
     }
+    /* A field wider than its stop keeps all its bytes. The next
+     * field starts counting at the requested stop even in that case.
+     * Stream emission counts the physical columns independently. */
+    f->at.column = target;
     f->line = f->at.line;
-    f->stop = f->at.column;
+    f->stop = target;
     f->n_gaps = 0;
     return true;
 }

@@ -25,10 +25,9 @@ The Levels query suspends twice and then reaches High. Toss has both an H
 and a T successor. The universal claim about H fails. An invalid subject
 such as (Show Z) fails admission before the query is asked.
 
-For the evidence a compiler can use, the criteria for skipping execution
-orders and the conditional quorum theorem checked in Relay, see
-docs/oslf-evidence.txt. The scheduling and quorum clients consume
-different evidence.
+See docs/oslf-evidence.txt for the criteria for skipping execution
+orders, the evaluator's bound on answer occurrences and the conditional
+agreement theorem checked in Relay.
 
 C library
 ---------
@@ -68,6 +67,12 @@ of (name text) pairs. oslf:decide returns a verdict. oslf:evidence
 returns the whole record, oslf:program the Transform program,
 oslf:predicates the generated .module and oslf:image the JSON language
 description. The predicate module is itself an input to oslf:decide.
+With declared equations a verdict includes its premises, for example
+(oslf:assuming (("Lights" "Alias")) established). Each pair names the
+declaring theory and equation. The same form is returned by oslf:replay
+and for each member of an oslf:decide-many reply. A presentation without
+equations returns the verdict symbol alone.
+
 For example, in PeTTa
 
     !(import! &self oslf)
@@ -94,17 +99,37 @@ Input and output
 ----------------
 
 FILE.module selects the entry. FILE.module#Theory selects a named theory.
+An explicit application works in the same position. For example
+
+    runtime/oslf --ask 'examples/oslf/Consensus.module#Tests(Q.Family(Q.Membership()))' \
+        '(holds (Pair East North) (atLeast 2 top))'
+
+The same selection in the MeTTa compiler is
+("Tests" ("Q.Family" ("Q.Membership"))).
 Imports resolve relative to the declaring file. Applications evaluate
 arguments in the caller's scope and the body in its declaration scope.
+Repeat library=DIRECTORY to search additional directories in order.
+The first file found must be valid. A malformed local file cannot be
+silently replaced by another of the same name elsewhere.
+
+    runtime/oslf --ask 'tests/tcalc/carrier_growth.module#PiEquations' \
+        '(equal Before After)' library=tests/tcalc/modules/gslt library=tests/tcalc/modules/oslf
+
+For a catalog of named texts in MeTTa, ((library ("first" "second")))
+searches those logical directories inside the supplied catalog. The
+reader never consults files on the machine to fill in a missing text.
+
 Multiple parameters, extensions, let bindings and joins compose. A shared
 let binding contributes its declarations once to a join. Two independent
 applications introduce fresh declarations and can clash.
 
 An argument can inherit the interface or supply its declarations directly.
 In the latter case the reader looks for each required row in the argument,
-including the binder domains, collection laws, guards and rules. This
-conservative check compares parsed rows, including their spelling. A
-parameterized interface is instantiated at its generic parameters first.
+including the binder domains, collection laws, guards and rules. Clauses
+with the same spelling must also have the same reading in their two
+declaration scopes. For example, F(x) = x can be universal in one scope
+and apply to just the constant x in another. See tests/gslt/Interfaces.module.
+A parameterized interface is instantiated at its generic parameters first.
 The arguments in --ntt record how each application was admitted.
 
     runtime/oslf examples/oslf/Voting.module \
@@ -135,14 +160,29 @@ relation takes the sort of the other end. A shared variable always
 has one sort throughout the rule, including the premises.
 
 A rule with several readings has a targets array in the image. Each
-entry supplies the target sort and a typed label. When the source sort
-also varies, each entry states its source. The unqualified name selects
-all the readings. The labels of a rule with one source sort have the
-form Rule:Target. With several source sorts they have the form
-Rule:Source:Target. Use the spelling in the image in case of collisions.
+entry supplies the target sort and a typed label. It also states the
+source sort if it differs from the primary one. A label listed here
+selects its own pair. For example, when a literal also denotes a raw
+collection, Offer is the named operation's reading and Offer:Item is
+the raw collection's reading. When none of the labels is the original
+name, that name selects all readings. Use the labels in the image to
+distinguish the pairs and to avoid collisions.
 
     runtime/oslf tests/gslt/Outcomes.module '(atLeast 2 top)' Observe 4
     runtime/oslf tests/gslt/Outcomes.module '(atLeast 2 top)' Outcome 4
+
+A step may start at a function whose result type mentions its argument.
+The query can use different binder names from the declaration. A variable
+block can use an outer name, but a member of the block cannot appear in
+its result type. For example
+
+    p=tests/tcalc/modules/ordered/IndexedTransitions.module
+    runtime/oslf "$p" '(dia:Read top:Nat)' '(lam m (Tag m))'
+    runtime/oslf "$p" '(dia:ReadGroup top:Nat)' \
+        '(lam m (@bind 2 (lam x (lam y (Keep m x)))))'
+
+Both hold. Replacing x by y in the final Keep changes the selected
+member and refutes the second formula.
     runtime/oslf tests/gslt/Outcomes.module '(dia:Either:Side top:Side)' Outcome 4
 
 The first answer is negative. Front and Back both witness a step to
@@ -253,8 +293,33 @@ edge and the entry at the same index in targets describe a derivation
 and its projected target. The image gives the forward program in transform
 and the backward program in inverse_transform. Replay the raw claim using
 the program for that direction and the observation's provider, if present.
-A split can carry a witness or a counterexample.
-Full formula proof replay would require additional evidence.
+A split can carry a witness or a counterexample. A settled answer also
+contains a proof of the whole formula. Use --replay with an independently
+selected language, question and subject. See docs/oslf-replay.txt for
+the proof format and the components shared with the producer.
+
+Equational assumptions
+----------------------
+
+The assuming field lists the equational context of the selected theory.
+It includes ground equations, quantified laws and the equations used to
+choose representatives. It gives the entire context, which may contain
+more premises than a particular proof uses. Look up a law by its unique
+label in the rules of the --ntt image to read its declaration. In C,
+cetta_oslf_assumptions returns the count and a borrowed array, including
+when the caller requests a verdict without serializing evidence.
+
+    p=tests/oslf/Selectors.module
+    runtime/oslf --ask "$p#Conditional" '(equal (Has Right Ben) Yes)'
+    runtime/oslf --ntt "$p#ValidUse"
+    runtime/oslf --ask "$p" '(law Compliance valid)'
+
+Conditional takes LeftLaw and RightLaw as premises from Stated. The
+equations force the selected voter into both groups even if one of
+the ground membership equations is removed. ValidUse discharges the
+two obligations using the equations of Total. Only those supplied
+equations appear as premises. The last query checks a separate finite
+table. Removing the selected voter's membership there refutes the law.
 
 Parameter values and open searches
 ----------------------------------
@@ -297,9 +362,19 @@ The original coverage flag remains unchanged. In the Closed theory
 the condition x # p removes this dependency. The same bounded search
 then suspends. A failed search alone cannot certify nonexistence.
 
-On suspension, limits lists the bounds encountered in unresolved
-branches. More rounds can help a rounds limit. Predecessor coverage
-and missing relation interpretations can require other evidence.
+On suspension the reply retains the input, round and work limits.
+The limits array names the causes. The obligations array describes
+the unresolved subquestions. For example
+
+    runtime/oslf --ask 'tests/oslf/Registers.module#WithNames' '(countOf 4 p Person top)'
+
+The sort Person has three confirmed witnesses. Its ambient names are
+open, so the list cannot rule out a fourth. The obligation names the
+sort and count. A missing table row can instead give a relation and its
+actual arguments. The entries are alternative places to resume work.
+An alternative settled during the search sheds its open obligations.
+More rounds can help a rounds limit. Predecessor coverage and missing
+relation interpretations can require other evidence.
 When a forward step witnesses a predecessor, predecessor_witnesses
 identifies the source, target and zero-based edge in that source's
 forward listing. A candidate from an input pattern, a definition or
@@ -363,6 +438,32 @@ a constructor absence invariant, totality by unconditional constructor
 coverage, recurrence below reactive slots, and finite enumeration of
 acyclic constructor signatures. In particular a step from p to C[p]
 provides an infinite computation if every slot on that path is reactive.
+
+A structural question on a free constructor sort can have finitely many
+cases even when the sort has infinitely many values.
+
+    p=examples/oslf/Trees.module
+    runtime/oslf --ask "$p" '(law Shape painted)'
+    runtime/oslf --ask "$p" '(law Shape pairs)'
+    runtime/oslf --ask "$p" '(law Shape cycle)'
+
+Every finite tree in Forest has only red and blue leaves. There are four
+ordered pairs of leaves, including pairs of the same colour. Cycle has
+no finite tree, since its only constructor requires another Cycle.
+Changing to the MoreColours theory gives a counterexample to the first
+claim. One can ask it directly in either theory.
+
+    runtime/oslf --ask "$p#MoreColours" \
+        '(everyOf Tree (mu X (or (built Leaf (or (is Red) (is Blue))) (built Fork X X))))'
+
+The method covers Boolean combinations of sort, constructor and closed
+literal tests, along with fixed points recurring under a constructor.
+A return to the original quantified subject can create a cycle.
+The field tests distinguish every assignment to those returns. Nested
+fixed points with returns need separate evidence. The method also
+declines equations, indexed signatures, open names and fields involving
+collections or binders. Other search methods can still find witnesses.
+See docs/oslf-replay.txt for the closure check.
 
 An outer (mu X (or P (dia X))) searches for a reachable P. Its dual
 (nu X (and P (box X))) searches for a counterexample. Either order of
@@ -547,8 +648,10 @@ The reader lowers ordinary prefix judgments with fixed input and output
 ports, scoped function arguments, fresh parameters and local hypotheses
 to Transform. An inference contributes to its declared judgment. It
 does not add an object-language reduction. --ntt lists the port sorts,
-input count, local assumptions and inference heads. --transform gives
-the program including the modes and inference rules.
+input count, local assumptions and inference heads. Each authored
+inference retains its declaration and its Transform reading. The
+formation field identifies equations used as formation rules.
+--transform gives the program including the modes and inference rules.
 
 The generated predicate module also has a Judgment sort. A declaration
 J gives a constructor judges:J with the same argument types. The form
@@ -683,7 +786,7 @@ freshness against the occupied world recursively.
     mkdir -p runtime/oslf-pool
     cp tests/tcalc/modules/gslt/Rho.module tests/tcalc/modules/gslt/RhoWithNew.module \
         tests/tcalc/fresh_pool.module runtime/oslf-pool/
-    printf '%s\n' '(PoolName (fvar a))' '(PoolName (fvar b))' > runtime/oslf-pool/choices
+    printf '%s\n' 'closed PoolName' '(PoolName (fvar a))' '(PoolName (fvar b))' > runtime/oslf-pool/choices
     runtime/oslf runtime/oslf-pool/fresh_pool.module \
         '(atLeast 2 top)' '(Config World0 (PNew (lam PZero)))' 2 \
         via=FreshAtom:FreshAt tables=runtime/oslf-pool/choices
@@ -709,11 +812,13 @@ above a local binder refers to the corresponding formal. The generated
 rule uses the actuals in the scope of the call, including calls under a
 restriction. --transform accepts the same definitions file.
 
-tables=FILE reads one closed (Relation argument ...) per line, ignoring
+tables=FILE reads one ground (Relation argument ...) per line, ignoring
 blank lines and lines beginning with #. The argument sorts come from
 the guest's queries, or from the first row for a separate observation.
-A supplied list is the interpretation of that relation. A missing
-provider leaves a matching request open. The line closed R Complement
+Each supplied row is positive evidence. An absent row leaves the
+request open until a line of the form closed R declares the list
+exhaustive, including the case of zero rows for a declared relation.
+The line closed R Complement
 also supplies the complement of R. A rule using that complement needs
 a finite enumerable argument domain. A unary test of the current
 subject can use membership directly, even on an infinite sort.
@@ -791,6 +896,7 @@ Checks
 
     make BUILD=core test-oslf
     make BUILD=core test-oslf-compiler
+    make BUILD=core test-oslf-vocabulary
     make BUILD=core test-oslf-sanitized
     make BUILD=core test-oslf-corpus METTAPEDIA_LEAN_ROOT="$LEAN_PROJECT"
     make BUILD=core test-oslf-host METTAPEDIA_LEAN_ROOT="$LEAN_PROJECT"
@@ -804,7 +910,15 @@ and check extra decisions on open rows using independent small models.
 Any suspension on these tables fails the test. The tests for insufficient
 information and insufficient budgets separately require suspension.
 They also compare serial and parallel evidence, rename all six process
-presentations and reopen the emitted predicate modules. The last target
-runs Relay on the generated quorum proofs and replays selected step
-witnesses with deliberately changed controls.
+presentations and reopen the emitted predicate modules. The hosted
+checks run Relay on the agreement proofs. Both executables replay the
+complete formula records. Separate controls change proof nodes, coverage,
+premises, provider inputs and transitions.
+test-oslf-vocabulary compares the declaration programs with the authored
+compiler and reopens every generated predicate module that it accepts.
+The first inventory, test-oslf-applications, covers imports and applied
+theories. It uses the repository's module directories and the GSLT
+source library at TCALC_GSLT_SOURCE when present. The second counts
+ordinary named selections on self-contained pages. Unresolved imports
+and refusals after resolution have separate counts.
 Use tests/oslf/corpus.py with --show-open to list remaining suspensions.

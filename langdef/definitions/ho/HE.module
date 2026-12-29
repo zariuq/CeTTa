@@ -10,61 +10,8 @@ import "MeTTa.module" as metta
 --
 -- What is not here is written in HE, with the operations that HE's own library uses: HE.prelude.metta.
 Module HE {
-  Theory Operations() {
-    metta.Primitives()
-    Terms {
-      Name ::= "if-equal" | "sealed" | "evalc" | "unify" | ">" | "<=" | ">=" | "bind!";
-      Name ::= "eval" | "chain" | "function" | "cons-atom" | "decons-atom" | "metta" | "context-space" | "size-atom";
-      -- Instructions evaluate an operation once. Its answer can itself
-      -- be code, which is held until an enclosing function requests it.
-      OneStep . a:Operand |- "one-step" a : Action;
-      ContinueWith . a:Operand, v:Operand, b:Operand |- "continue-with" a v b : Action;
-      HandleReturn . a:Operand |- "handle-return" a : Action;
-      AtType . a:Operand, t:Operand, s:Operand |- "at-type" a t s : Action;
-      CurrentSpace . |- "current-space" : Action;
-      MakeCons . a:Operand, b:Operand |- "make-cons" a b : Action;
-      SplitCons . a:Operand |- "split-cons" a : Action;
-      CountItems . a:Operand |- "count-items" a : Action;
-      Numeric ::= "greater-op" | "at-most-op" | "at-least-op";
-      CompareVariants . a:Operand, b:Operand, c:Operand, d:Operand |- "compare-variants" a b c d : Action;
-      TryMatch . a:Operand, b:Operand, c:Operand, d:Operand |- "try-match" a b c d : Action;
-      Quoted . a:Operand |- "quoted" a : Action;
-      SealExcept . vs:Operand, a:Operand |- "seal-except" vs a : Action;
-      InSpace . s:Operand, a:Operand |- "in-space" s a : Action;
-      SetToken . w:Operand, a:Operand |- "set-token" w a : Action;
-    }
-    Inferences {
-      KindCall . |- primitive(get-metatype, syntax-of a. kind-of a);
-      TypeCall . |- primitive(get-type, syntax-of a. type-of a);
-      AlphaCall . |- primitive(=alpha, syntax-of a. syntax-of b. same-binders a b);
-      GreaterOp . |- numericOp(>, greater-op);
-      AtMostOp . |- numericOp(<=, at-most-op);
-      AtLeastOp . |- numericOp(>=, at-least-op);
-      ReduceCall . |- primitive(eval, syntax-of a. one-step a);
-      ChainCall . |- primitive(chain, perform a. syntax-of v. syntax-of b. continue-with a v b);
-      FunctionCall . |- primitive(function, perform a. handle-return a);
-      EvaluateCall . |- primitive(metta, syntax-of a. syntax-of t. value-of s. at-type a t s);
-      ContextCall . |- primitive(context-space, current-space);
-      ConsCall . |- primitive(cons-atom, syntax-of a. syntax-of b. make-cons a b);
-      DeconsCall . |- primitive(decons-atom, syntax-of a. split-cons a);
-      SizeCall . |- primitive(size-atom, syntax-of a. count-items a);
-      DirectedCalls . |- evaluation(directed);
-      TokenCall . |- primitive(bind!, syntax-of w. value-of a. set-token w a);
-      PrintCall . |- primitive(println!, value-of a. print-value a);
-      VariantCall . |- primitive(if-equal, syntax-of a. syntax-of b. delay c. delay d. compare-variants a b c d);
-      UnifyCall . |- primitive(unify, syntax-of a. syntax-of b. delay c. delay d. try-match a b c d);
-      QuoteCall . |- primitive(quote, syntax-of a. quoted a);
-      SealCall . |- primitive(sealed, syntax-of vs. syntax-of a. seal-except vs a);
-      EvalInCall . |- primitive(evalc, syntax-of a. value-of s. in-space s a);
-      RemoveCall . |- primitive(remove-atom, value-of s. syntax-of a. erase-one s a);
-      SuperposeCall . |- primitive(superpose, syntax-of a. enumerate a);
-    }
-  }
-
-  Theory Instructions() { metta.InstructionsOf(Operations()) }
-
   Theory Language() {
-    metta.ProcessesWith(Operations())
+    metta.Processes()
     Types { PairsSeen; }
     Terms {
       -- An atom evaluated for a type; one that is not taken as it is written; a call whose inputs are evaluated; what the
@@ -102,6 +49,7 @@ Module HE {
       Fit . as:Atom, ts:Atom, i:Z, a:Atom, t:Atom, u:Atom, p:Process |- as "fit" ts "from" i "in" a "for" t "giving" u "." p : Process;
       -- What goes on instead of all that its process does besides; what is not stated, which has no step; the rest of a
       -- program, unless there is an error among the answers.
+      Only . p:Process |- "only" p : Process;
       Next . es:Entries, fs:Forms |- "after" es "do" fs : Process;
       Library . i:Z |- "library" i : Entries;
       Token . s:Place, w:Name |- "token" s w : Place;
@@ -133,10 +81,13 @@ Module HE {
       -- The words that have a meaning here: truth and errors, operations, functions, and lists of words in the prelude.
       Name ::= "True" | "False" | "Error" | "NotReducible" | "BadType" | "BadArgType" | "IncorrectNumberOfArguments" |
         "DivisionByZero" | "IntegerOverflow" | "NoReturn" | "SpaceType";
-      Name ::= "return";
-      Name ::= "switch-minimal" | "&spaces" | "_assert-results-are-equal";
+      Name ::= "eval" | "evalc" | "chain" | "unify" | "function" | "return" | "cons-atom" | "decons-atom" | "metta" |
+        "context-space";
+      Name ::= "match" | "superpose" | "collapse" | "case" | "switch-minimal" | "if-equal" | "sealed" | "add-atom" |
+        "get-atoms" | "new-space" | "&spaces" | "println!" | "get-type" | "=alpha" | "_assert-results-are-equal" |
+        ">" | "<=" | ">=";
       Name ::= "operations!" | "grounded!" | "untyped!";
-      Name ::= "xor";
+      Name ::= "size-atom" | "bind!" | "xor";
       Name ::= "new-state" | "get-state" | "change-state!" | "StateMonad";
       Name ::= "import!";
       Name ::= "pragma!" | "type-check" | "auto" | "off";
@@ -146,7 +97,7 @@ Module HE {
       Name ::= "format-args" | "get-type-space";
       "superpose expects single expression as an argument" . |- "expectedChoices" : Name;
       "sort-strings expects expression with strings as a first argument" . |- "expectedStrings" : Name;
-      priorities right Or > Eval, Typed, Called, Becomes, Left, EvalEnds, Inputs, Items, Found, Good, Does, With, Body, Returns, Has, Types, Known, Finds, Knowns, Heads, Agree, Describes, Fit;
+      priorities right Or > Eval, Typed, Called, Becomes, Left, EvalEnds, Inputs, Items, Found, Good, Does, With, Body, Returns, Has, Types, Known, Finds, Knowns, Heads, Agree, Describes, Fit, Only;
     }
     Judgments {
       form(World, Process) -> (Process);              -- a form of the language
@@ -260,6 +211,11 @@ Module HE {
       WrongAny . | fresh x:Atom in { wrong(?E[x]) } |- wrong(all x. ?E[x]);
       WrongOne . | error(a) |- wrong(<a>);
       IsError . |- error(Error :: as);
+
+      -- What goes on instead of all else.
+      Onlys . | W ⊢ p ⇒ only q |- W ⊢ p ⇓ W ⊢ only q or fail;
+      AllOnly . | W ⊢ p ⇓ V ⊢ only q or o |- W ⊢ r <- all M of {p} error e. ?h[r] ⟹ V ⊢ q;
+      NewOnly . |- W ⊢ new x. only ?P[x] → only new x. ?P[x];
 
       -- Evaluation.  What passes for the type is taken as it is written.
       Passes . | passes(W, a, t) |- W ⊢ a for t gives c. p → c = a. p;
@@ -568,9 +524,9 @@ Module HE {
       -- What the machine computes besides, and the kinds of words.
       TruthYes . |- truth((tt), True);
       TruthNo . |- truth((ff), False);
-      OverflowFloat . | floating(w, as, (infinity s)) |- calculate(W, w, as, ~ (infinity s));
+      OverflowFloat . | floating(w, as, (infinity s)) |- host(W, w, as, ~ (infinity s));
       DivideFloatZero . | binary64(fmt), floatOperands(fmt, as, (dyadic m e), (zero t)),
-          mantissa(m, s, n), signProduct(s, t, u) |- calculate(W, quot-op, as, ~ (infinity u));
+          mantissa(m, s, n), signProduct(s, t, u) |- host(W, /, as, ~ (infinity u));
       -- Integer division truncates toward zero. The remainder has the
       -- sign of the dividend, including when the divisor is negative.
       Positive . | mkPos(n, i) |- signed((Off), n, i);
@@ -580,19 +536,19 @@ Module HE {
           signProduct(s, t, u), signed(u, q, a), signed(s, r, b) |- quotient(i, j, a, b);
       OverflowDiv . | zShiftL((zNeg (Odd (Zero))), (zPos (Odd (Odd (Odd (Odd (Odd (Odd (Zero)))))))), (zSome i))
         |- overflowDiv(i, (zNeg (Odd (Zero))));
-      Quotient . | not overflowDiv(i, j), quotient(i, j, q, r) |- calculate(W, quot-op, #i :: #j :: (), #q);
-      Remainder . | not overflowDiv(i, j), quotient(i, j, q, r) |- calculate(W, mod-op, #i :: #j :: (), #r);
-      QuotientOverflow . | overflowDiv(i, j) |- calculate(W, quot-op, #i :: #j :: (), Error :: (/ :: #i :: #j :: ()) :: IntegerOverflow :: ());
-      RemainderOverflow . | overflowDiv(i, j) |- calculate(W, mod-op, #i :: #j :: (), Error :: (% :: #i :: #j :: ()) :: IntegerOverflow :: ());
+      Quotient . | not overflowDiv(i, j), quotient(i, j, q, r) |- host(W, /, #i :: #j :: (), #q);
+      Remainder . | not overflowDiv(i, j), quotient(i, j, q, r) |- host(W, %, #i :: #j :: (), #r);
+      QuotientOverflow . | overflowDiv(i, j) |- host(W, /, #i :: #j :: (), Error :: (/ :: #i :: #j :: ()) :: IntegerOverflow :: ());
+      RemainderOverflow . | overflowDiv(i, j) |- host(W, %, #i :: #j :: (), Error :: (% :: #i :: #j :: ()) :: IntegerOverflow :: ());
       -- For comparison, bring the operands to the same exact grid.
       Whole . | integral(x, j) |- alignedInteger(i, x, i, j);
       Fraction . | zShiftL(i, (zPos n), (zSome k)) |- alignedInteger(i, (dyadic m (zNeg n)), k, m);
       SmallerInteger . | alignedInteger(i, x, a, b), zLess(a, b, v) |- smaller(#i, ~ x, v);
       SmallerFloat . | alignedInteger(i, x, a, b), zLess(b, a, v) |- smaller(~ x, #i, v);
-      Greater . | smaller(b, a, v), truth(v, d) |- calculate(W, greater-op, a :: b :: (), d);
-      AtMost . | smaller(b, a, (ff)) |- calculate(W, at-most-op, a :: b :: (), True);
-      NotAtMost . | smaller(b, a, (tt)) |- calculate(W, at-most-op, a :: b :: (), False);
-      AtLeast . | host(W, <=, b :: a :: (), v) |- calculate(W, at-least-op, a :: b :: (), v);
+      Greater . | smaller(b, a, v), truth(v, d) |- host(W, >, a :: b :: (), d);
+      AtMost . | smaller(b, a, (ff)) |- host(W, <=, a :: b :: (), True);
+      NotAtMost . | smaller(b, a, (tt)) |- host(W, <=, a :: b :: (), False);
+      AtLeast . | host(W, <=, b :: a :: (), v) |- host(W, >=, a :: b :: (), v);
       KindWord . w:Name | not grounded(W, w) |- kind(W, w, Symbol);
       KindGrounded . w:Name | grounded(W, w) |- kind(W, w, Grounded);
       KindSpace . |- kind(W, & i, Grounded);

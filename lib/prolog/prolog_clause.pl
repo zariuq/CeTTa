@@ -74,12 +74,37 @@ expanded(Read, Place, Module, Clause, Place1) :-
  * with the places of its parts. The head takes over what the first goals unify with the variables
  * that stand in it and nowhere else. These variables are then bound in Text, too. */
 '$stored_form'((Head :- Body0), Place, (Head :- Body), Places) :-
-    current_prolog_flag(optimise_unify, true),
     ( parts(Place, [HeadPlace, BodyPlace0], [HeadPlace, BodyPlace], Places) -> true ; true ),
-    left(Body0, BodyPlace0, Head-Body0, Left, LeftPlace, Moved, [], first, _),
-    Left-Moved \== Body0-[],
-    ( Left == moved -> Body = true, BodyPlace = BodyPlace0 ; Body = Left, BodyPlace = LeftPlace ),
-    maplist(call, Moved).
+    term_singletons(Head-Body0, Singletons),
+    equations(Body0, Singletons, Simplified),
+    (   Simplified \== Body0, Body = Simplified, BodyPlace = BodyPlace0
+    ;   current_prolog_flag(optimise_unify, true),
+        left(Simplified, BodyPlace0, Head-Simplified, Left, LeftPlace, Moved, [], first, _),
+        Moved \== [],
+        ( Left == moved -> Body = true, BodyPlace = BodyPlace0 ; Body = Left, BodyPlace = LeftPlace ),
+        maplist(call, Moved)
+    ).
+
+% Private equations turn into true in every compiled goal position,
+% even past a call or inside a branch. Determine singleton status
+% once, before eliminating anything. Data and meta arguments are opaque.
+equations(Goal, _, Goal) :- var(Goal), !.
+equations(X=Y, Singletons, Goal) :- !,
+    (   ( var(X), X == Y ; same_member(X, Singletons) ; same_member(Y, Singletons) )
+    ->  Goal = true
+    ;   Goal = (X=Y)
+    ).
+equations(M:G, Vars, M:R) :- !, equations(G, Vars, R).
+equations($(G), Vars, $(R)) :- !, equations(G, Vars, R).
+equations(Goal, Vars, Out) :-
+    compound(Goal), arg(1, Goal, _), functor(Goal, Name, Arity), functor(Out, Name, Arity),
+    control(Goal, Goals, Out, Results), !,
+    equations_list(Goals, Vars, Results).
+equations(Goal, _, Goal).
+
+equations_list([], _, []).
+equations_list([G|Gs], Vars, [R|Rs]) :-
+    equations(G, Vars, R), equations_list(Gs, Vars, Rs).
 
 /* What is left of a goal, and MOVED if nothing is. After a goal of another kind the later ones are
  * no longer the first ones of the body. */
@@ -100,8 +125,7 @@ left((A0, B0), Place, Clause, Left, LeftPlace, Moved0, Moved, State0, State) :- 
 left(true, Place, _, true, Place, Moved, Moved, State, State) :- !.
 left(X = Y, Place, Clause, Left, Place, Moved0, Moved, State, State) :- !,
     (   ( moves(X, Y, Clause) ; moves(Y, X, Clause) ) -> Left = moved, Moved0 = [X = Y|Moved]
-    ;   Moved = Moved0,
-        ( ( X == Y ; comes(X, Clause, 1) ; comes(Y, Clause, 1) ) -> Left = true ; Left = (X = Y) )
+    ;   Moved = Moved0, Left = (X = Y)
     ).
 left(Goal, Place, _, Goal, Place, Moved, Moved, _, later).
 
@@ -172,6 +196,8 @@ body_layout(Goal, Body, _, Place, Layout) :-
 body_layout(Goal, Body, Module, Place, Layout) :-
     inside(Place, Inner, Layout, InnerLayout),
     body_layout(Goal, Body, Module, Inner, InnerLayout).
+body_layout(true, true, _, Place, From-To) :-
+    nonvar(Place), Place = term_position(From, To, _, _, [_,_]).
 body_layout(Goal, Body, Module, Place, Layout) :-
     control(Goal, Goals, Body, Bodies),
     parts(Place, Places, Layouts, Layout),

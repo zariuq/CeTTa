@@ -17,9 +17,10 @@ bool cetta_prolog_query_atoms(PlSession *, const Atom *goal, const Atom *project
  * first-occurrence order. Anonymous variables are omitted.
  *
  * A conditional projection preserves variable sharing between all
- * three parts. Goals is a list of residual constraints and condition
- * is the conjunction of outstanding table premises. A null field
- * means no constraint or premise of that kind. These are data. */
+ * three parts. Goals includes live constraints posted during the
+ * proof even on variables outside the projection. Condition is the
+ * conjunction of outstanding table premises. A null field means no
+ * constraint or premise of that kind. These are data. */
 typedef struct {
     Atom *value, *goals, *condition;
 } PlAnswerParts;

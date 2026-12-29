@@ -13,11 +13,16 @@
    One production for each form that Megalodon's printer has (tp_to_sexpr,
    tm_to_sexpr and pf_to_sexpr in its syntax.ml, the records in megalodon.ml).
    Variables and hypotheses are counted outwards from where they stand, each of
-   the two on its own. Every form stands in brackets, and the word behind the
-   opening one says which form it is, so the grammar is LL(1). -}
+   the two on its own. A logical record begins with an opening bracket and
+   its keyword. Opacity warnings and successful tactic messages occur on
+   separate lines. They do not contain proofs. -}
 Module MgSyntax {
   Theory Records() {
     Empty Terms {
+      token MgSalt '?' ('t' ':')? (digit | ["abcdefABCDEF"])* '?' ;
+      MgAdvice . MgRecord ::= "Line" Integer "Char" Integer ":" "Use" MgSalt ;
+      MgOpaqueWarning . MgRecord ::= "WARNING:" Ident "was" "not" "transparent," "so" "not" "made" "opaque." ;
+      MgTransparentWarning . MgRecord ::= "WARNING:" Ident "was" "not" "opaque," "so" "not" "made" "transparent." ;
       _ . MgRecord ::= "(" MgRecord1 ")" ;
       MgPrimitive  . MgRecord1 ::= "PRIM" Integer String String MgType Integer ;
       MgParameter  . MgRecord1 ::= "PARAM" String String Integer MgType Integer ;

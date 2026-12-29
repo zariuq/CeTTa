@@ -70,6 +70,54 @@ def exercise(binary, programs, directory):
     check(eta, functions + '#ASSERT h == x:A => x:A => h x x.', 'Invalid')
     check(eta, functions + '#ASSERTNOT f == x:A => f x.', 'Invalid')
     check(eta, functions + 'def k := x:A => f x. #ASSERT f == k.', 'Accepted')
+    alias = functions + 'def k := y:A => x:A => f x. '
+    check(eta, alias + '#ASSERT k a == f.', 'Accepted')
+    check(eta, alias + '#ASSERT f == k a.', 'Accepted')
+    check(eta, alias + '#ASSERT k a == g.', 'Invalid')
+    check(eta, functions + '#ASSERT f == (u:A => v:A => x:A => f x) a a.', 'Accepted')
+    check(eta, functions + 'def k := u:A => v:A => v. #ASSERT f == x:A => k a (f x).', 'Accepted')
+    check(eta, functions + 'def k := u:A => v:A => v. #ASSERT g == x:A => k a (f x).', 'Invalid')
+
+    # The inferred equation X x = Y x supplies a solution for X with
+    # one argument. Applying it to bare X would change the verdict.
+    dependent = ('N : Type. A : Type. T : A -> Type. P : (N -> A) -> Type. '
+                 'p : f : (N -> A) -> P f. '
+                 'g : (x : N) -> f : (N -> A) -> T (f x). '
+                 'def h : f : (N -> A) -> (x : N -> T (f x)) -> P f. ')
+    expanded = dependent + '[X,Y] h (y => Y y) (x => g x X) --> p '
+    plain = dependent + '[X,Y] h Y (x => g x X) --> p '
+    for program in (base, patterns, eta):
+        check(program, expanded + 'X.', 'Invalid', message='a rewrite rule')
+    check(eta, expanded + 'Y.', 'Accepted')
+    check(eta, expanded + '(x:N => X x).', 'Accepted')
+    check(eta, plain + '(x:N => X x).', 'Accepted')
+    check(eta, plain + 'X.', 'Invalid', message='a rewrite rule')
+
+    # 1,024 iterations versus 1,025. A small exhaustive search leaves
+    # this open. The ordinary command must reach a logical decision.
+    numeral = 'f'
+    for _ in range(10):
+        numeral = f'(twice {numeral})'
+    powers = ('A : Type. a : A. f : A -> A. '
+              'def twice := g:(A -> A) => x:A => g (g x). '
+              f'def p := {numeral}. ')
+    wrong = powers + '#ASSERT p a == f (p a).'
+    for program in (base, patterns):
+        check(program, powers + '#ASSERT p (f a) == f (p a).', 'Accepted')
+        check(program, wrong, 'Undecided', ['--retry-budget', '100000'])
+        check(program, wrong, 'Invalid', message='an assertion')
+
+    # Congruence checks the small argument without expanding the shared
+    # function. If that path does not succeed, the function may erase it.
+    bounded = ['--budget', '30000']
+    lifted = powers + 'def id := x:A => x. '
+    erase = ('A : Type. a : A. b : A. s : A -> A. def erase := x:A => a. '
+             'def loop : A -> A. [x] loop x --> loop (s x). ')
+    for program in (base, eta):
+        check(program, lifted + '#ASSERT p (id a) == p a.', 'Accepted', bounded)
+        check(program, lifted + '#ASSERTNOT p (id a) == p a.', 'Invalid', bounded)
+        check(program, erase + '#ASSERT erase (loop a) == erase b.', 'Accepted', bounded)
+        check(program, erase + '#ASSERTNOT erase a == erase b.', 'Invalid', bounded)
 
     incompatible = 'incompatible pattern constraints'
     pattern = types + 'def take : A -> B. [] take b --> b.'
@@ -104,6 +152,8 @@ def exercise(binary, programs, directory):
     check(base, pattern, 'Error', strict, '(NoProgram ', readers=('parser',))
     check(compile_variant(binary, directory, 'Extensional', 'Contract'),
           short, 'Invalid', readers=('parser',))
+    check(compile_variant(binary, directory, 'Extensional', 'EtaAssigned'),
+          plain + '(x:N => X x).', 'Invalid', readers=('parser',))
     check(compile_variant(binary, directory, 'Patterns', 'CyclicCondition'),
           cycle, 'Accepted', strict, readers=('parser',))
     # Bracket tests are separate from the optional check of the pattern's type.
@@ -164,6 +214,15 @@ def exercise(binary, programs, directory):
           '#ASSERT flip a == a1. #ASSERT flip a1 == a.', 'Accepted', roots)
     check(patterns, one, 'Error', roots + roots, readers=('parser',))
     check(patterns, one, 'Error', ['--roots', 'latest'], readers=('parser',))
+    # A missing dependency cannot discharge the request. Supplying the
+    # module lets both readers check the statement against its contents.
+    module = directory / 'Inputs.dk'
+    uses = 'a : Inputs.T.'
+    check(base, uses, 'NotRead', message='(NoFile "Inputs")')
+    module.write_text('T : Type.')
+    check(base, uses, 'Accepted')
+    module.write_text('U : Type. T : U.')
+    check(base, uses, 'Invalid')
     return count
 
 

@@ -1,0 +1,41 @@
+; Read one search or links page of the shared code index.
+; A page may be truncated. Keep the outside-index part separate.
+; IDs belong to the snapshot that produced this page.
+!(import! &self (library json))
+
+(= (code-index:field $object $key)
+   (case (json:get-all $object $key)
+     (((JsonMatchesV1 ($one)) $one)
+      ((JsonMatchesV1 ()) JsonNull)
+      ($other Ambiguous))))
+
+(= (code-index:entry $row)
+   (let* (($id (code-index:field $row "id"))
+          ($kind (code-index:field $row "kind"))
+          ($name (code-index:field $row "name"))
+          ($via (code-index:field $row "via")))
+     (if (or (== $id JsonNull) (or (== $name JsonNull)
+             (or (== $id Ambiguous) (== $name Ambiguous))))
+         (Outside entry)
+         (Entry $id $kind $name $via))))
+
+(= (code-index:read $text)
+   (let* (($page (json:parse $text))
+          ($items (code-index:field $page "items")))
+     (case $items
+       (((JsonArray $rows)
+         (let* (($data (map-atom $rows $x (code-index:entry $x)))
+                ($id (code-index:field $page "id"))
+                ($rel (code-index:field $page "relation"))
+                ($query (code-index:field $page "query")))
+           (case ($id $rel $query)
+             (((Ambiguous $b $c) (Outside page))
+              (($a Ambiguous $c) (Outside page))
+              (($a $b Ambiguous) (Outside page))
+              ((JsonNull JsonNull JsonNull) (Outside page))
+              ((JsonNull JsonNull $q) (Search $q $data (code-index:field $page "more")))
+              ((JsonNull $r $q) (Outside page))
+              (($s JsonNull $q) (Outside page))
+              (($s $r JsonNull) (Links $s $r $data (code-index:field $page "outside_index")))
+              ($bad (Outside page))))))
+        ($bad (Outside items))))))

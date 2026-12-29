@@ -239,6 +239,10 @@ Module DeduktiProfiles {
     }
     Judgments {
       neutral(Expr);
+      etaStep(Expr) -> (Expr);
+      etaHead(Expr) -> (Expr);
+      etaSource(Expr, Expr) -> (Expr);
+      etaSelected(Expr);
       contract(Expr) -> (Expr);
     }
     Inferences {
@@ -254,12 +258,53 @@ Module DeduktiProfiles {
         fresh x:Expr with declared(x, A) in { contract(?s[x], ?t[x]) },
         contract((Lam A ^x.?t[x]), f)
         |- contract((Lam A ^x.?s[x]), f);
-      MeetsEtaLeft . A:Expr, s:Expr -> Expr, f:Expr, g:Expr |
-        neutral(f), contract((Lam A ^x.?s[x]), g), same(g, f)
-        |- meets((Lam A ^x.?s[x]), f);
-      MeetsEtaRight . A:Expr, s:Expr -> Expr, f:Expr, g:Expr |
-        neutral(f), contract((Lam A ^x.?s[x]), g), same(f, g)
-        |- meets(f, (Lam A ^x.?s[x]));
+
+      -- Only a neutral head may unfold by a rewrite rule here.
+      -- A pending equation between bodies lifted to two abstractions
+      -- can compare those abstractions but cannot expose an eta redex.
+      EtaUnfold . e:Expr, u:Expr | neutral(e), fires(e, u) |- etaHead(e, u);
+      EtaBeta . A:Expr, t:Expr -> Expr, a:Expr
+        |- etaHead((App (Lam A ^x.?t[x]) a), ?t[a]);
+      -- At an application, a lambda takes its argument before any
+      -- reductions inside its body. A separate step goes under a
+      -- binder when the abstraction itself is being compared.
+      EtaAt . f:Expr, g:Expr, a:Expr | etaHead(f, g) |- etaHead((App f a), (App g a));
+      EtaAtHead . f:Expr, g:Expr | etaHead(f, g) |- etaStep(f, g);
+      ContractStep . e:Expr, u:Expr, f:Expr |
+        etaStep(e, u), contract(u, f) |- contract(e, f);
+
+      -- A solution of X x = Y x can be used where X has its
+      -- argument. Project from the inferred type towards the required
+      -- type, retaining the chosen head through the ordinary splits.
+      -- The actual substitution still requires gives at that arity.
+      EtaSource . f:Expr, w:Expr | variable(f) |- etaSource(f, w, f);
+      EtaSpine . f:Expr, g:Expr, x:Expr, y:Expr, v:Expr |
+        bound(x), etaSource(f, g, v) |- etaSource((App f x), (App g y), v);
+      EtaProjection . f:Expr, g:Expr, a:Expr, b:Expr, u:Expr, w:Expr, v:Expr |
+        parallel(f, g), head(a, u), head(b, w), etaSource(u, w, v)
+        |- etaSource((App f a), (App g b), v);
+      EtaPrefix . f:Expr, g:Expr, a:Expr, b:Expr, v:Expr |
+        parallel(f, g), etaSource(f, g, v) |- etaSource((App f a), (App g b), v);
+      EtaScope . A:Expr, B:Expr, p:Expr -> Expr, q:Expr -> Expr, v:Expr |
+        fresh x:Expr with bound(x) in { etaSource(?p[x], ?q[x], v) }
+        |- etaSource((Lam A ^x.?p[x]), (Lam B ^x.?q[x]), v);
+      UnderEta . A:Expr, B:Expr, a:Expr -> Expr, b:Expr -> Expr, v:Expr,
+                 F:Fact, S:Fact, L:Fact, g:Goal, q:Expr |
+        fresh x:Expr with bound(x) in { etaSource(?a[x], ?b[x], v) },
+        splits((Lam A ^x.?a[x]), (Lam B ^x.?b[x]), F),
+        with etaSelected(v) in { under(F, S, L, g, q) }
+        |- under((Are (Lam A ^x.?a[x]) (Lam B ^x.?b[x])), S, L, g, q);
+      EtaSelectedApp . f:Expr, a:Expr | etaSelected(f) |- etaSelected((App f a));
+      EtaAssigned . f:Expr, a:Expr, w:Expr |
+        etaSelected(f), gives((Here), (App f a), w) |- etaHead((App f a), w);
+      EtaInside . A:Expr, p:Expr -> Expr, q:Expr -> Expr |
+        fresh x:Expr with declared(x, A) in { etaStep(?p[x], ?q[x]) }
+        |- etaStep((Lam A ^x.?p[x]), (Lam A ^x.?q[x]));
+
+      SameEtaLeft . a:Expr, b:Expr, f:Expr, g:Expr |
+        contract(a, g), head(b, f), neutral(f), same(g, f) |- same(a, b);
+      SameEtaRight . a:Expr, b:Expr, f:Expr, g:Expr |
+        contract(b, g), head(a, f), neutral(f), same(f, g) |- same(a, b);
     }
   }
 

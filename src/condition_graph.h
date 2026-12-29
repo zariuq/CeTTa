@@ -41,6 +41,39 @@ static inline CettaCondition cetta_condition_or(CettaConditionGraph *g,
                                                     cetta_condition_not(b)));
 }
 
+/* A witness entails existence. A family can also have a witness
+ * outside all the instances seen so far. The first question about
+ * the whole family joins that possibility with the earlier instances.
+ * Each later instance is restricted to that answer. Already issued
+ * conditions never change. An instance must be registered just once. */
+typedef struct {
+    CettaCondition support;
+    bool asked;
+} CettaConditionFamily;
+
+static inline CettaCondition cetta_condition_family(CettaConditionGraph *g,
+                                                    CettaConditionFamily *family,
+                                                    CettaCondition other) {
+    if (family->asked)
+        return family->support;
+    CettaCondition all = cetta_condition_or(g, family->support, other);
+    if (all != CETTA_CONDITION_FAILED)
+        *family = (CettaConditionFamily){all, true};
+    return all;
+}
+
+static inline CettaCondition cetta_condition_instance(CettaConditionGraph *g,
+                                                      CettaConditionFamily *family,
+                                                      CettaCondition value) {
+    if (family->asked)
+        return cetta_condition_and(g, family->support, value);
+    CettaCondition more = cetta_condition_or(g, family->support, value);
+    if (more == CETTA_CONDITION_FAILED)
+        return more;
+    family->support = more;
+    return value;
+}
+
 /* Given a nonconstant edge, return its two cofactors. Children precede
  * their parent in the node array. The low bit complements an edge. */
 static inline CettaDecision cetta_condition_read(const CettaConditionGraph *g, CettaCondition x) {

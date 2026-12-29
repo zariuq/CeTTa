@@ -418,20 +418,15 @@ bool cetta_proof_image_matches_universe(const CettaProofImage *image,
 }
 size_t cetta_proof_image_retained_bytes(const CettaProofImage *image) {
     if (!image) return 0u;
-    size_t states, edges, roots, branches, bytes;
+    size_t states, edges, roots, idx_bytes, bytes;
     if (__builtin_mul_overflow(image->state_capacity, sizeof(*image->states), &states) ||
         __builtin_mul_overflow(image->edge_capacity, sizeof(*image->edges), &edges) ||
         __builtin_add_overflow(sizeof(*image), states, &bytes) ||
         __builtin_add_overflow(bytes, edges, &bytes) ||
         __builtin_mul_overflow(image->root_capacity, sizeof(*image->root_ids), &roots) ||
-        __builtin_mul_overflow((size_t)image->root_index.capacity,
-                               sizeof(*image->root_index.branches), &branches) ||
-        __builtin_add_overflow(bytes, roots, &bytes) ||
-        __builtin_add_overflow(bytes, branches, &bytes) ||
-        __builtin_add_overflow(bytes,
-            cetta_gslt_u32_index_bytes_v1(&image->root_index.prefixes), &bytes)) return SIZE_MAX;
-    for (uint32_t i = 0u; i < image->root_index.length; i++)
-        if (__builtin_add_overflow(bytes,
-            cetta_gslt_u32_index_bytes_v1(&image->root_index.branches[i]), &bytes)) return SIZE_MAX;
+        __builtin_add_overflow(bytes, roots, &bytes)) return SIZE_MAX;
+    idx_bytes = cetta_u64_index_bytes(&image->root_index);
+    if (idx_bytes == SIZE_MAX || __builtin_add_overflow(bytes, idx_bytes, &bytes))
+        return SIZE_MAX;
     return bytes;
 }

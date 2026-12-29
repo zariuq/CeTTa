@@ -204,6 +204,10 @@ TcJudgmentSession *tc_judgment_session_open(TcJudgments *judgments, TcProgram *p
  * at least LEAST. With 0 that is before each operation. A term that an operation has told, as the label of a submission, is
  * known until the next one. Without this call nothing is dropped. */
 void tc_session_drops_terms(TcJudgmentSession *session, size_t least);
+/* Include the selected derivation when writing a closed answer. The
+ * choice and search policy of a query are unchanged. Only sessions
+ * independent of a host store can export these self-contained proofs. */
+bool tc_session_show_selected(TcJudgmentSession *session, bool enabled);
 void tc_judgment_session_close(TcJudgmentSession *session);
 /* Typed term and line tables for a Transform program. The separate
  * signature can declare constructors, ports and proof layouts only. */
@@ -235,6 +239,10 @@ bool tc_session_lemma(TcJudgmentSession *session, TcText label, TcText derivatio
                       TcSyntaxError *error);
 bool tc_session_prove(TcJudgmentSession *session, TcText judgment, TcText derivation, TcVerdict *verdict,
                       TcSyntaxError *error);
+/* Verify a supplied closed derivation and render its checked answer and
+ * citations to out. Only TC_CHECKED can produce an answer report. */
+bool tc_session_prove_report(TcJudgmentSession *session, TcText judgment, TcText derivation, TcVerdict *verdict,
+                             FILE *out, TcSyntaxError *error);
 /* What somebody else has written: entries for this table, a lemma, or a proof
  * of this judgment, () where none is expected. */
 bool tc_session_submit(TcJudgmentSession *session, TcText table, TcText judgment, TcText text,

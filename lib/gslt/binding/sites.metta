@@ -125,10 +125,31 @@
 (= (gslt:argument-before $i none) none)
 (= (gslt:argument-before $i (some $args)) (some (LCons (bvar $i) $args)))
 
+; An explicit index consumes a place in the capture, innermost first.
+; Resolve the surviving dependencies with the ordinary rules, then
+; lift them under the new binder and put its argument at that place.
+(= (place:remove-slot $i (LCons $d $ds))
+   (if (== $i 0) $ds (LCons $d (place:remove-slot (- $i 1) $ds))))
+(= (place:insert-bound $i LNil)
+   (if (== $i 0) (LCons (bvar 0) LNil) LNil))
+(= (place:insert-bound $i (LCons (bvar $j) $args))
+   (let $shifted (LCons (bvar (+ 1 $j)) (place:insert-bound (- $i 1) $args))
+     (if (== $i 0) (LCons (bvar 0) $shifted) $shifted)))
+(= (gslt:arguments-at $mask $x $deps $names)
+   (case $names
+     (((LCons (some (place:selected $i)) $outer)
+       ; A use of [v/#i]k cannot itself declare the capture of k.
+       (if (case $deps (((LCons (some (place:selected $_)) $_rest) False)
+                        ($_other (< $i (gslt:length $deps)))))
+           (case (gslt:arguments-at $mask $x (place:remove-slot $i $deps) $outer)
+             (((some $args) (some (place:insert-bound $i $args))) (none none)))
+           none))
+      ($_ (gslt:arguments-here $mask $x $deps $names)))))
+
 ; The arguments below these binders. The label value marks a binder that
 ; stands for the value of another variable. After an exclusion only names
 ; say which binder is which.
-(= (gslt:arguments-at $mask $x $deps $names)
+(= (gslt:arguments-here $mask $x $deps $names)
    (if (== $deps LNil) (some LNil)
      (let $excluded (place:constrained $x $mask)
        (if (or $excluded (gslt:member value $names))
@@ -483,7 +504,11 @@
 (= (place:mark-values $p) (ast:fold-extended place:mark-application ast:const-push place:same () $p))
 (= (place:mark-application $_ $node)
    (case $node
-     (((apply $role (LCons $function $operands))
+     ; Resolution may turn a bare spelling into a nullary constructor.
+     ; Such a term has no captured outer dependency to select.
+     (((lambda (some (place:selected $i)) (apply $head LNil))
+       (if (== $i 0) $node (gslt:bad "a nonzero substitution index requires a captured body" $i)))
+      ((apply $role (LCons $function $operands))
        (if (or (== $role invoke) (== $role open-body))
            (apply $role (LCons (place:mark-binders (gslt:length $operands) $function) $operands))
            $node))

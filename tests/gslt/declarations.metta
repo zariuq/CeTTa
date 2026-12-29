@@ -4,7 +4,9 @@
 !(import! &self "../../lib/tcalc_gslt_transform.metta")
 
 (= (observed:from-value $path $entry)
-   (case (gslt:read-theory-in $path $entry LNil)
+   (observed:from-value $path $entry LNil))
+(= (observed:from-value $path $entry $library)
+   (case (gslt:read-theory-in $path $entry $library)
      (((gslt:theory-document $name $value $_blocks)
        (case (gslt:transform-presentation $name $value ())
          (((Presentation $lang $named) (gslt:transform-theory $lang $named))
@@ -27,10 +29,12 @@
      (and (== (observed:count $program) (0 0 (+ $n $k)))
           (== (+ (observed:rows "mode" $all) (observed:rows "equation" $all)) 0))))
 
-(= (observed:agreement $path $entry (Declared $rules $frames $source))
-   (case (observed:from-value $path $entry)
+(= (observed:agreement $path $entry $source)
+   (observed:compare $path $entry LNil $source (observed:from-value $path $entry)))
+(= (observed:compare $path $entry $library (Declared $rules $frames $source) $reference)
+   (case $reference
      (((Compiled $n $k $program)
        (and (== (observed:count $source) ($rules $frames 0))
             (and (observed:program $n $k $program)
-                 (== (Compiled $n $k $program) (gslt:compile-transform $path $entry LNil)))))
+                 (== (Compiled $n $k $program) (gslt:compile-transform $path $entry $library)))))
       ($_ False))))

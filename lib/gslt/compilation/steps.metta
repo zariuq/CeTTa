@@ -518,7 +518,8 @@
                        (Choices $index)))
               ((LCons $labels LNil) (Registered $timed $index (gslt:str-map-build $labels))))))
           ($sites (gslt:branch-sites $checked $layer $first $options $ports)))
-     (if $timed (allowance:steps $prefix $sites)
+     (if $timed (allowance:steps $prefix $sites
+         (case $options (((Registered $_time $_index $_rows) True) ($_ordinary False))))
        (let* (($simple (and (== $first none)
                          (and (== (gslt:items-of-kind rewrite $items) LNil)
                               (== (gslt:items-of-kind equation $items) LNil))))
@@ -758,7 +759,7 @@
      (gslt:append $entry (gslt:append $scoped (gslt:append $paths $positions)))))
 
 (= (claim:lines $prefix $terms $entry $uses)
-   (let* (($head (case $entry (((WithFacts $op $_ $_1) $op) ($plain $plain))))
+   (let* (($head (case $entry ((TypedFocus "focus") ((WithFacts $op $_ $_1) $op) ($plain $plain))))
           ($more (if (gslt:member compatible $uses) (claim:contexts $terms $uses) LNil))
           ($lines (if (and (== $head "focus") (gslt:member equality $uses))
                     (LCons ("structural" "(take (convert $s $p $k)) (make (* (@apply $k $p)))") $more)
@@ -948,9 +949,9 @@
 ; the function that feeds its two components to a chosen projection.
 ; Rebuilding the constructor closes the same name around the result.
 (= (gslt:focus-port none $type)
-   (Port $type "(@apply $part e)" "$part" "(@apply result e)"))
+   (Port $type none "(@apply $part e)" "$part" "(@apply result e)"))
 (= (gslt:focus-port (some $domain) (tarrow $input $type))
-   (Port $type "(v. (@apply $part e v))"
+   (Port $type (some $input) "(v. (@apply $part e v))"
      (gslt:format "(pair. (@apply $part {} {}))" (frame:parent "pair") (frame:variable "pair"))
      (gslt:format "(v. (@apply result {}))" (frame:pair "e" "v"))))
 (= (gslt:focus-port (some $domain) (tpi $name $input $body))
@@ -1010,11 +1011,11 @@
               ((some $param) (gslt:nth (gslt:occurrence-params $rule $args) $i))
               ((some $type) (gslt:parameter-type $param)))
          (case (gslt:focus-port $opening $type)
-           (((Port $sort $pattern $child $returned)
+           (((Port $sort $domain $pattern $child $returned)
              (gslt:format "(transform {} (take ({} {} {} $resume)) {}(make ({} {} {} (result. (@ (* (@apply $resume {})))))))\n"
                (repr $name) (let (Site $op $_) (obligation:address $entry LNil) $op)
                (gslt:transform-text $typeForm) (gslt:focus-shell $head $params $i $pattern)
-               (gslt:inference-text $extra) (obligation:child $entry $opening $mode)
+               (gslt:inference-text $extra) (obligation:child $entry $domain $mode)
                (focus:field-sort $opening $sort)
                $child (gslt:focus-shell $head $params $i $returned)))
             ($other (gslt:bad "the focused field needs its dependent sort" $name))))))
@@ -1101,15 +1102,6 @@
         ($text (case (gslt:focus-cases $codes $services $lang $name (+ $n 1) $rest)
                  (((gslt:bad $why $where) (gslt:bad $why $where))
                   ($tail (str:concat $text $tail)))))))))
-(= (gslt:focus-declaration $services $lang $rule $readings)
-   (focus:declaration (inhabitant:constant-sorts (gslt:language-terms $lang) LNil) $services $lang $rule $readings))
-(= (focus:declaration $codes $services $lang (rewrite $name $types $ps $l $r $binding) (Readings $frames $cases))
-   (if (== ($frames $cases) (LNil LNil))
-       (gslt:missing-formation (rewrite $name $types $ps $l $r $binding))
-       (case (gslt:bad-in ($frames $cases))
-         (((some (gslt:bad $why $where)) (gslt:bad $why ($name $where)))
-          (none (gslt:focus-cases $codes $services $lang $name 0 (gslt:append $frames $cases)))))))
-
 (= (gslt:focus-rules (Services $scope $layer $issuers $prefix $entry) $lang LNil
         (Code $start $driver $count $body $codes) $roots $frames $uses)
    (let* (($support (if (gslt:member support $uses) (support:rules $prefix (gslt:language-terms $lang)) LNil))
@@ -1135,17 +1127,34 @@
          (if (== $commands "") (Compiled $count $frames $start)
              (let (Commands $n $text) (service:compile $prefix $timed $commands)
                (Compiled (+ $count (- $n $frames)) $frames (str:concat $start $text)))))))))
-(= (gslt:focus-rules $services $lang (LCons (rewrite $name $types $ps $l $r $binding) $rest)
+; A premise can infer an operand from a step, then check it at its
+; declared type. Under a binder this check needs the same variable as
+; the term being reduced. Only carry its context when both operations
+; occur. Inspect the checked readings once before emitting the calls.
+(= (focus:opens LNil) False)
+(= (focus:opens (LCons (ContextPort $_ $_1 $opening) $ports))
+   (or (not (== $opening none)) (focus:opens $ports)))
+(= (focus:prepare (Services $scope $layer $issuers $prefix $entry) $lang LNil $code $roots $frames $uses $opens $rows)
+   (let $site (if (and (== $entry "focus") (and $opens (gslt:member form-input $uses))) TypedFocus $entry)
+     (gslt:focus-rules (Services $scope $layer $issuers $prefix $site) $lang (gslt:reverse $rows)
+       $code $roots $frames $uses)))
+(= (focus:prepare $services $lang (LCons $rule $rest) $code $roots $frames $uses $opens $rows)
+   (let* (((rewrite $name $_1 $_2 $_3 $_4 $_5) $rule)
+          ((Readings $ports $cases) (focus:scoped-readings $lang (gslt:rewrite-readings $lang $rule))))
+     (if (== ($ports $cases) (LNil LNil))
+         (gslt:diagnostic (gslt:missing-formation $rule))
+         (case (gslt:bad-in ($ports $cases))
+           (((some (gslt:bad $why $where)) (gslt:invalid $why ($name $where)))
+            (none (focus:prepare $services $lang $rest $code
+                    (+ $roots (gslt:length $cases)) (+ $frames (gslt:length $ports))
+                    (obligation:needs $cases $uses) (or $opens (focus:opens $ports))
+                    (LCons ($name (gslt:append $ports $cases)) $rows))))))))
+(= (gslt:focus-rules $services $lang (LCons ($name $cases) $rest)
         (Code $start $driver $count $body $codes) $roots $frames $uses)
-   (let* (($rule (rewrite $name $types $ps $l $r $binding))
-          ($reading (focus:scoped-readings $lang (gslt:rewrite-readings $lang $rule)))
-          ($line (focus:declaration $codes $services $lang $rule $reading)))
-     (case $line
-       (((gslt:bad $why $where) (gslt:invalid $why $where))
-        ($text (let (Readings $ports $cases) $reading
-                 (gslt:focus-rules $services $lang $rest (Code $start $driver $count (str:concat $body $text) $codes)
-                   (+ $roots (gslt:length $cases)) (+ $frames (gslt:length $ports))
-                   (obligation:needs $cases $uses))))))))
+   (case (gslt:focus-cases $codes $services $lang $name 0 $cases)
+     (((gslt:bad $why $where) (gslt:invalid $why $where))
+      ($text (gslt:focus-rules $services $lang $rest (Code $start $driver $count (str:concat $body $text) $codes)
+               $roots $frames $uses)))))
 
 ; A cancellation C(D(x)) = x is a directed construction law. Use
 ; the same disjoint-sort retraction check as the space presentation.
@@ -1310,11 +1319,11 @@
                    (collapse
                      (case (gslt:present-equations $prefix $lang $terms $codes $equations $rules $scope $policy $issuers $locals $ports $items)
                        (((ProgramEntry $carriers $entry $lines $calls)
-                         (gslt:focus-rules (Services $scope $policy $issuers $prefix
+                         (focus:prepare (Services $scope $policy $issuers $prefix
                            (obligation:entry $entry $locals)) $lang $rules
                            (Code (gslt:format "(step one)\n(native-binder lam)\n{}{}" $carriers $body)
                                  (if (or (== $layer none) $separate) none (some (allowance:used $ports)))
                                  (+ (gslt:length $computed) (+ (gslt:length $entries) (if $separate 1 0)))
                                  (gslt:inference-text $lines) $codes)
-                           (+ (gslt:length $lines) (if (== $layer none) (+ (if $guard 1 0) (if (== $scope none) 0 (if $checked 1 2))) 0)) 0 (gslt:dedup (gslt:append $uses $calls))))
+                           (+ (gslt:length $lines) (if (== $layer none) (+ (if $guard 1 0) (if (== $scope none) 0 (if $checked 1 2))) 0)) 0 (gslt:dedup (gslt:append $uses $calls)) False LNil))
                         ($bad $bad))))))))))))

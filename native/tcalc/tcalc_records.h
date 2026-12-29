@@ -170,6 +170,17 @@ typedef struct {
     void (*observe)(void *context, const TcTerms *terms, TcTerm product, uint32_t spelling);
 } TcProductObserver;
 
+/* A proposed single-valued column on one fixed carrier. The exploration
+ * checks the actual view before substituting a direct lookup for a scan. */
+typedef struct { TcTerm head; uint32_t width, field; } TcSlotKey;
+
+/* One word per writer marks readers that need another probe. Group
+ * adjacent declarations for a large program. Sharing a bit can only
+ * request extra probes. */
+static inline uint32_t tc_reconsider_span(uint32_t rules) {
+    return 1u + (rules ? (rules - 1u) / 64u : 0);
+}
+
 struct TcTerms {
     TcNode *node;
     size_t nodes;
@@ -254,6 +265,12 @@ struct TcTerms {
     bool last_collect_preserved_prefix; /* last collection preserved prior prefix liveness and item offsets */
     bool last_collect_has_prefix;       /* last collection committed all survivors into an active prefix */
     const TcProductObserver *product_observer;
+    const TcSlotKey *slot_keys;   /* borrowed during one private exploration */
+    uint32_t slot_columns;
+    uint64_t slot_probes;
+    const uint64_t *reconsider;
+    uint32_t reconsider_rules;
+    uint64_t skipped_probes;
 };
 
 /* Programs and the full higher-order solver both index a single node array
@@ -509,6 +526,23 @@ typedef struct {
     const void *program;             /* the view of the question that asks last */
 } TcRuleIndex;
 
+/* Discriminate a small store against the fixed part of a program.
+ * Only rigid constructor paths participate. A hash collision keeps
+ * extra candidates. An unseen path or a flexible part imposes no test.
+ * The plan still checks each candidate in its original order. */
+enum { TC_HEAD_PATHS = 36, TC_HEAD_BUCKETS = 64 };
+typedef struct {
+    uint32_t path[TC_HEAD_PATHS];
+    uint32_t paths, size, words;
+    uint64_t *bits;
+    size_t length;
+    bool prepared;
+} HeadPaths;
+
+/* An exclusive reader may lend the same index to repeated explorations
+ * of one fixed rule prefix and interpretation. Only the atoms change. */
+TcOutcomes *tc_explore_indexed(TcProgram *, const TcInterpretation *, HeadPaths *);
+
 struct TcProgram {
     TcTerms *terms;
     TcSpelling spellings;
@@ -650,6 +684,9 @@ static inline uint32_t tc_last_constructor(const ProgramView *program, TcTerm he
 }
 
 ProgramView tc_program_view(const TcProgram *program);
+/* Every variable in the products occurs in a positive input. */
+bool tc_products_from_inputs(const TcTerms *terms, const ProgramView *program,
+                             const TcStoredRule *rule);
 bool tc_program_declare_objects(TcProgram *program, TcTerm signature);
 
 /* Closed outcome searches share this comparison in both stores. The

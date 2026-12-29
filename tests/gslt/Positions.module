@@ -1,0 +1,56 @@
+Module Positions {
+  Theory Syntax {
+    Types { T; N; }
+    Terms {
+      T ::= "Z" | "W";
+      Pair . a:T, b:T |- : T;
+      One . ^body:[T -> T] |- : T;
+      Two . ^body:[T -> T -> T] |- : T;
+      Three . ^body:[T -> T -> T -> T] |- : T;
+      Mixed . ^body:[N -> T -> T] |- : T;
+    }
+  }
+  Theory ThreeSlots {
+    Syntax
+    Rewrites {
+      Near . k:T |- "Three"(^a.^b.^c.k) ~> "Two"(^a.^b.["W"/#0]k);
+      Middle . k:T |- "Three"(^a.^b.^c.k) ~> "Two"(^a.^c.["W"/#1]k);
+      Far . k:T |- "Three"(^a.^b.^c.k) ~> "Two"(^b.^c.["W"/#2]k);
+      Swap . k:T |- "Three"(^a.^b.^c.k) ~> "Two"(^c.^a.["W"/#1]k);
+      Reuse . k:T |- "Three"(^a.^b.^c.k) ~> "Two"(^a.^c.[c/#1]k);
+    }
+  }
+  Theory Renamed {
+    Syntax
+    Rewrites { Middle . k:T |- "Three"(^a.^b.^c.k) ~> "Two"(^x.^y.["W"/#1]k); }
+  }
+  Theory Nameless {
+    Syntax
+    Rewrites { Middle . k:T |- "Three"(^.^.^.k) ~> "Two"(^.^.["W"/#1]k); }
+  }
+  Theory RetainedSpelling {
+    Syntax
+    Rewrites { Nearest . k:T |- "Two"(^p.^q.k) ~> "One"(^q.["W"/#0]k); }
+  }
+  Theory Outside {
+    Syntax
+    Rewrites { Bad . k:T |- "Three"(^a.^b.^c.k) ~> "Two"(^a.^c.["W"/#3]k); }
+  }
+  Theory UnderMore {
+    Syntax
+    Rewrites { Bad . k:T |- "Two"(^a.^b.k) ~> "Three"(^u.^v.^w.["W"/#2]k); }
+  }
+  Theory WrongSort {
+    Syntax
+    Rewrites { Bad . k:T |- "Mixed"(^a.^b.k) ~> "One"(^b.["W"/#1]k); }
+  }
+  Theory MissingCapture {
+    Syntax
+    Rewrites { Bad . k:T |- "Three"(^a.^b.^c.k) ~> "Two"(^a.^c.["W"/#1]j); }
+  }
+  Theory ConstantBody {
+    Syntax
+    Rewrites { Bad . k:T |- "Three"(^a.^b.^c.k) ~> "Two"(^a.^c.["W"/#1]Z); }
+  }
+  theory ThreeSlots
+}

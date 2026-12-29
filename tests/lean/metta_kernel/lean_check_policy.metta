@@ -62,4 +62,36 @@
   (collapse (let (Constant $_n $_ps $_ty) (kernel:constant (kernel:name ("Nonempty"))) true)))
 !(answers "the standard library declarations have their required types"
   (read-under "standard" "axioms") (Verified 13))
+!(answers "declaration-only arithmetic still lists extra axioms"
+   (decide-file (OpaqueByDeclaration "open") "P" (valid)) (Verified 1 (Assuming (("P")))))
+!(answers "the same request cannot admit a forbidden axiom"
+   (decide-file (OpaqueByDeclaration "standard") "P" (valid)) (Declined 0 (AxiomPolicy ("P"))))
+!(answers "an unknown inner policy is not open"
+   (collapse (check:with-policy (OpaqueByDeclaration "other") ((metadata)) (Script ()))) (Failed UnknownPolicy))
+!(answers "nesting policy selectors cannot change the active policy"
+   (collapse (check:with-policy (OpaqueByDeclaration (OpaqueByDeclaration "open"))
+              ((metadata)) (Script ()))) (Failed UnknownPolicy))
+!(answers "a witness cannot request declaration-only checking"
+   (decide-file "open" "P" ((OpaqueByDeclaration "open") (Step (Sort Zero Zero)) (Proof 0 () ())))
+   (Unproved 0 "axiom" ("P")))
+!(answers "declaration-only arithmetic still excludes choice under sealed"
+   (read-under (OpaqueByDeclaration "sealed") "choice") (Declined 1 (AxiomPolicy ("Classical" "choice"))))
+!(answers "a release policy still lists every assumption"
+   (decide-file (ByRelease "open") "P" (valid)) (Verified 1 (Assuming (("P")))))
+!(answers "a release policy cannot override a sealed theory"
+   (decide-file (ByRelease "sealed") "P" (valid)) (Declined 0 (AxiomPolicy ("P"))))
+!(answers "conversion and declaration choices preserve the axiom policy"
+   (decide-file (ByRelease (OpaqueByDeclaration "standard")) "P" (valid))
+   (Declined 0 (AxiomPolicy ("P"))))
+!(answers "nested release selectors are invalid"
+   (collapse (check:with-policy (ByRelease (ByRelease "open")) ((metadata)) (Script ()))) (Failed UnknownPolicy))
+!(answers "the witness cannot alter conversion"
+   (decide-file "open" "P" ((ByRelease "open") (Step (Sort Zero Zero)) (Proof 0 () ())))
+   (Unproved 0 "axiom" ("P")))
+!(answers "the witness cannot invent a policy decline"
+   (decide-file (ByRelease "open") "P" ((Restricted ProofMajor)))
+   (Unproved 0 "axiom" ("P")))
+!(refused "two line numbers do not select one" (collapse (kernel:only (0 1))))
+!(refused "a policy stop cannot hide a line" (collapse (kernel:only ((Restricted PowerCount) 0))))
+!(refused "a line cannot hide a policy stop" (collapse (kernel:only (0 (Restricted PowerCount)))))
 !(summary policy)

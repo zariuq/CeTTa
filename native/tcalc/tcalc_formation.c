@@ -600,13 +600,13 @@ bool tc_parse_double(const char *text, size_t length, double *result) {
 
 /* Use one round-trippable spelling for a finite binary64 value. Keep
  * the sign of zero and the distinction from a whole-number token. */
-TcTerm tc_double_literal(TcTerms *terms, double value) {
-    char text[48];
+size_t tc_format_double(char *text, size_t capacity, double value) {
+    if (!text || capacity<4 || !isfinite(value)) return 0;
     locale_t previous = enter_decimal_locale();
     if (!previous) return 0;
-    int written = snprintf(text, sizeof text, "%.17g", value);
+    int written = snprintf(text, capacity, "%.17g", value);
     uselocale(previous);
-    if (written <= 0 || (size_t)written > sizeof text - 3) return 0;
+    if (written <= 0 || (size_t)written > capacity - 3) return 0;
     if (!strchr(text, '.')) {
         char *exponent = strchr(text, 'e');
         size_t point = exponent ? (size_t)(exponent - text) : (size_t)written;
@@ -615,7 +615,13 @@ TcTerm tc_double_literal(TcTerms *terms, double value) {
         text[point + 1] = '0';
         written += 2;
     }
-    return tc_symbol(terms, text, (size_t)written);
+    return (size_t)written;
+}
+
+TcTerm tc_double_literal(TcTerms *terms, double value) {
+    char text[48];
+    size_t written = tc_format_double(text, sizeof text, value);
+    return written ? tc_symbol(terms, text, written) : 0;
 }
 
 /* Signed decimal tokens with a decimal point or exponent. Integers

@@ -34,6 +34,7 @@ typedef enum {
 bool tc_decimal_token(const char *text, size_t length);
 /* The decimal token is NUL-terminated at length. */
 bool tc_parse_double(const char *text, size_t length, double *result);
+size_t tc_format_double(char *text, size_t capacity, double value);
 TcTerm tc_double_literal(TcTerms *terms, double value);
 bool tc_token_table(const TcTerms *terms, TcTerm dfa);
 TcLiteralKind tc_literal_class(const TcTerms *terms, TcTerm value);

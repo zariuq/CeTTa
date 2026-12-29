@@ -549,8 +549,24 @@
 ; labels in the rule.
 (= (gslt:transform-premises $env $schema $k LNil) LNil)
 (= (gslt:transform-premises $env $schema $k (LCons $call $calls))
-   (LCons (gslt:transform-premise $env $schema $k (gslt:below LNil LNil LNil) $call)
-     (gslt:transform-premises $env $schema (+ $k 1) $calls)))
+   (let* (($p (gslt:transform-premise $env $schema $k (gslt:below LNil LNil LNil) $call))
+          ($rest (gslt:transform-premises $env $schema (+ $k 1) $calls)))
+     (case $p
+       (((form (LCons (token "form-input") (LCons $_ (LCons (token $x) LNil))))
+         (gslt:check-input-after-steps $x $p $rest))
+        ($other (LCons $other $rest))))))
+
+; A step may constrain only the outer constructor of an operand.
+; Let consecutive steps on the same input determine its missing fields
+; before checking its sort. Keep every check and the authored step order.
+(= (gslt:check-input-after-steps $x $check LNil) (LCons $check LNil))
+(= (gslt:check-input-after-steps $x $check (LCons $next $rest))
+   (let $uses (case $next
+                (((form (LCons (token "step") (LCons $_ (LCons $from $_1))))
+                  (gslt:member $x (gslt:step-tokens $from LNil)))
+                 ($other False)))
+     (if $uses (LCons $next (gslt:check-input-after-steps $x $check $rest))
+               (LCons $check (LCons $next $rest)))))
 (= (gslt:transform-premise $env $schema $k $below $premise)
    (case $premise
      (((step $s $t) (gslt:render-transition $env $schema "step" $k $below LNil $s $t))

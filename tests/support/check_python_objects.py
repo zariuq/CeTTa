@@ -83,6 +83,21 @@ def main():
             assert 'Error' in run.stdout and 'ValueError' in run.stdout and 'py:call' in run.stdout, run.stdout
             if label == 'collapse': assert '[((Error ' in run.stdout, run.stdout
     print('PASS: HE Python errors are visible directly, under collapse, and to case')
+    source = '''!(import! &self (library py))
+!(bind! &manager (py:call (py:get (py:import "contextlib") "nullcontext") 3))
+(= (limited $n) (let $_ (#< $x $n) (row $x $x)))
+!(collapse (let (row $x $y) (limited 3) (let $x (superpose (2 5)) $y)))
+!(collapse (let (row $x $y) (py:with &manager limited) (let $x (superpose (2 5)) $y)))
+!(collapse (let (row $x $y) (py:with &manager limited) (let $x 5 $y)))
+!(collapse (let (row $x $y) (py:with &manager limited) (let $x 2 $y)))
+'''
+    for machine in ('0', '1'):
+        run = subprocess.run([str(args.binary.resolve()), '--lang', 'petta', '-e', source],
+                             env=dict(env, CETTA_PETTA_SEARCH_MACHINE=machine),
+                             text=True, capture_output=True, timeout=30)
+        assert (run.returncode, run.stdout, run.stderr) == (
+            0, 'true\ntrue\n(2)\n(2)\n()\n(2)\n', ''), (machine, run)
+    print('PASS: a context body keeps variable aliases and restrictions on both PeTTa routes')
     # PeTTa's once cuts an active producer. HE cancellation is exercised by
     # the retained query API; once is ordinary uninterpreted syntax in HE.
     source = fixture.read_text() + '''

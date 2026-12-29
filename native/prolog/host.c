@@ -9,6 +9,7 @@
 #include "src/library.h"
 #include "library_fs.h"
 #include "proc_child.h"
+#include "gc_budget.h"
 #include <errno.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -62,21 +63,6 @@ static size_t hash_bytes(Name method, const uint8_t *bytes, size_t len, uint8_t 
 #endif
     return n;
 }
-/* The text as bytes, each of which is one of its characters. */
-static bool octets(Pl *p, CettaText text, const uint8_t **bytes, size_t *len) {
-    uint8_t *out = pl_raw(&p->scratch, text.len + 1);
-    size_t n = 0;
-    uint32_t c, width;
-    for (size_t at = 0; at < text.len; at += width) {
-        if (!cetta_utf8_decode_one((const uint8_t *)text.bytes, text.len, at, &c, &width) ||
-            c > UINT8_MAX)
-            return pl_error(p, "representation_error", "encoding", NULL);
-        out[n++] = (uint8_t)c;
-    }
-    *bytes = out;
-    *len = n;
-    return true;
-}
 /* '$sha_hash'(+Text, -Hash, +Options): the hash is a list of bytes. */
 static bool sha_hash(Pl *p, const PlCall *call) {
     static const char *const methods[] = {"sha1", "sha224", "sha256", "sha384", "sha512"};
@@ -108,7 +94,7 @@ static bool sha_hash(Pl *p, const PlCall *call) {
         return false;
     const uint8_t *bytes = text.len ? (const uint8_t *)text.bytes : (const uint8_t *)"";
     size_t len = text.len;
-    if (of_octets && !octets(p, text, &bytes, &len))
+    if (of_octets && !pl_text_octets(p, text, &bytes, &len))
         return false;
     uint8_t hash[64];
     size_t n = hash_bytes(methods[method], bytes, len, hash);
@@ -861,6 +847,109 @@ static uint64_t number_of(Pl *p, const PlTask *task, int what) {
     default: return 0;
     }
 }
+/* Public SWI parameters are in cells. A fresh worker has its own
+ * settings. The default allocator already reserves space for unwind;
+ * an explicitly increased spare is withheld from the ordinary grant. */
+static const PlStackParameters initial_stack[PL_STACK_AREAS] = {
+    [PL_STACK_LOCAL] = {.spare = 1553, .min_free = 1041},
+    [PL_STACK_GLOBAL] = {.spare = 512, .min_free = 256, .low = 32768, .factor = 3},
+    [PL_STACK_TRAIL] = {.spare = 256, .min_free = 256, .low = 32768, .factor = 3}
+};
+static const unsigned stack_use[PL_STACK_AREAS] = {GOALS_USED, TERMS_USED, TRAIL_USED};
+static const unsigned stack_space[PL_STACK_AREAS] = {GOALS, TERMS, TRAIL};
+
+static size_t cell_bytes(size_t cells) {
+    return cetta_gc_budget_product(cells, sizeof(uintptr_t));
+}
+static size_t used_cells(size_t bytes) {
+    return bytes / sizeof(uintptr_t) + (bytes % sizeof(uintptr_t) != 0);
+}
+size_t pl_stack_grant(const Pl *p, size_t requested) {
+    size_t extra = 0;
+    for (unsigned i = 0; i < PL_STACK_AREAS; ++i) {
+        size_t spare = p->stacks.settings[i].spare;
+        if ((p->stacks.active & (1u << i)) && spare > initial_stack[i].spare)
+            extra = cetta_gc_budget_add(extra, spare - initial_stack[i].spare);
+    }
+    /* A setting cannot consume the workspace needed to change it back. */
+    size_t minimum = 1u << 14, reserve = cell_bytes(extra);
+    if (requested <= minimum)
+        return requested;
+    return requested - minimum > reserve ? requested - reserve : minimum;
+}
+
+void pl_note_stack_use(Pl *p) {
+    for (unsigned i = 0; i < PL_STACK_AREAS; ++i)
+        if (p->stacks.active & (1u << i))
+            p->stacks.retained[i] = used_cells(number_of(p, p->run.self, stack_use[i]));
+}
+bool pl_stack_pressure(Pl *p) {
+    for (unsigned i = 0; i < PL_STACK_AREAS; ++i) {
+        if (!(p->stacks.active & (1u << i)))
+            continue;
+        const PlStackParameters *s = &p->stacks.settings[i];
+        size_t used = used_cells(number_of(p, p->run.self, stack_use[i]));
+        size_t capacity = number_of(p, p->run.self, stack_space[i]) / sizeof(uintptr_t);
+        size_t minimum = cetta_gc_budget_add(s->min_free, s->spare);
+        if (used > p->stacks.retained[i] &&
+            cetta_gc_stack_pressure(used, capacity, p->stacks.retained[i],
+                                    minimum, s->low, s->factor))
+            return true;
+    }
+    return false;
+}
+
+/* The public relation supplies the order of its keys. Read the active
+ * execution on each retry. Validate a write before changing any area. */
+static bool stack_parameter(Pl *p, const PlCall *call) {
+    Atom *area = pl_value(p, call->args[0]), *key = pl_value(p, call->args[1]);
+    unsigned i;
+    if (pl_has(area, "local", 0))
+        i = PL_STACK_LOCAL;
+    else if (pl_has(area, "global", 0))
+        i = PL_STACK_GLOBAL;
+    else if (pl_has(area, "trail", 0))
+        i = PL_STACK_TRAIL;
+    else
+        return pl_atom_existence(p, "stack", area);
+    unsigned bit = 1u << i;
+    PlStackParameters s = p->stacks.active & bit ? p->stacks.settings[i] : initial_stack[i];
+    bool limit = pl_has(key, "limit", 0), factor = pl_has(key, "factor", 0);
+    size_t *field = pl_has(key, "spare", 0) ? &s.spare :
+                    pl_has(key, "min_free", 0) ? &s.min_free :
+                    pl_has(key, "low", 0) ? &s.low : NULL;
+    if (!field && !limit && !factor)
+        return pl_atom_domain(p, "stack_parameter", key);
+    if (!call->signature->variant)
+        return meet(p, call->args[2], factor ? pl_integer_atom(p, s.factor)
+                                              : pl_size_atom(p, limit ? p->requested_stack : *field));
+    if (limit) {
+        size_t value;
+        if (!pl_size_argument(p, call->args[2], &value))
+            return false;
+        if (value < (1u << 14))
+            return pl_atom_permission(p, "limit", "stacks", call->args[2]);
+        pl_set_stack_limit(p, value);
+    } else {
+        if (factor) {
+            int64_t value;
+            if (!pl_int_argument(p, call->args[2], &value))
+                return false;
+            s.factor = (int)value;
+        } else if (!pl_size_argument(p, call->args[2], field))
+            return false;
+        const PlStackParameters *d = &initial_stack[i];
+        if (s.spare == d->spare && s.min_free == d->min_free &&
+            s.low == d->low && s.factor == d->factor)
+            p->stacks.active &= ~bit;
+        else
+            p->stacks.active |= bit;
+        p->stacks.settings[i] = s;
+        pl_set_stack_limit(p, p->requested_stack);
+    }
+    return pl_ask_collection(p);
+}
+
 /* Those with a time in seconds. */
 static double task_cpu(const Pl *p, const PlTask *task) {
     if (!task)
@@ -1156,6 +1245,8 @@ const PlSignature pl_host_operations[] = {
     {"$unicode_version", 1, PL_COMMAND, .holds = unicode_service},
     {"$unicode_map", 3, PL_COMMAND, .holds = unicode_map},
     {"statistics", 2, PL_COMMAND, .holds = statistics},
+    {"$stack_parameter", 3, PL_COMMAND, .holds = stack_parameter},
+    {"$set_stack_parameter", 3, PL_PAUSES, .holds = stack_parameter, .variant = 1},
     {"$sha_hash", 3, PL_COMMAND, .holds = sha_hash},
     {"$process_create", 3, PL_PAUSES, .holds = process_create},
     {"$process_wait", 3, PL_PAUSES, .holds = process_wait},

@@ -17,8 +17,14 @@ the Transform solver or OSLF.
     fputs(cetta_gslt_program(g), stdout);
     cetta_gslt_close(g);
 
-Use an empty or null selection for the file's entry. The source loader
+Use an empty or null selection for the file's entry. A selection can
+name a theory or apply one, as in Tests(Q.Family(Q.Membership())).
+The loader uses the module grammar for the complete application. It
+resolves actual arguments where they occur and each body where its
+theory was declared. The source loader
 resolves relative imports against the file declaring the import.
+Pass a CettaGsltLibrary in the reading to supply further directories
+in lookup order. Directory names are borrowed during loading only.
 Alternatively, cetta_gslt_open_sources takes a nonempty array of
 CettaGsltSource values. Give each a logical name, bytes and byte count.
 The first source selects the root. All imports must resolve inside
@@ -30,8 +36,12 @@ cetta_gslt_constructor returns the label, result sort and arity at a
 zero-based index. cetta_gslt_port gives the field's name, body sort,
 binder count, domain sorts and optional binder names. Read domains
 from the outermost to the innermost. The name of an anonymous binder
-can be null. The program and descriptors are borrowed. Keep the handle
-alive through their last use. See tests/gslt/client.c.
+can be null. For an indexed declaration cetta_gslt_telescope returns
+the Transform telescope and the number of leading sort parameters.
+cetta_gslt_variadic distinguishes a block of variable width at the
+first domain from a single binder. The program and descriptors are
+borrowed. Keep the handle alive through their last use. See
+tests/gslt/client.c.
 
 A C client that already has a unique tree can use parse.h and
 lowering.h directly. Call cetta_gslt_declared_program with the grammar,
@@ -39,6 +49,11 @@ an arena, the tree and the entry name. The program and its separate
 rule and frame counts are available on success. A false result leaves
 the tree available to another reader. The client in tests/gslt/parse.c
 exercises this path using only libgslt.a.
+For an imported page, cetta_gslt_declared_sources takes the same tree
+and a closed catalog. The caller supplies the original root text first.
+The host resolves imports in MeTTa and passes the compiler those same
+texts. When a native projection declines, the authored compiler can
+continue with the lexical scope already built from that snapshot.
 
 An observer can acquire a reference with cetta_oslf_from_gslt.
 Allocation and reflective delivery are selected when the presentation
@@ -58,6 +73,11 @@ lib/gslt/compilation/judgments.metta to quote conflicting judgment
 names. The standalone reader checks the UTF-8 input and
 asks for a unique tree. It runs no MeTTa code.
 
+For a list with an empty base and an empty terminator, the chart grows
+a prefix of the list. This avoids completing every suffix at every
+boundary. Extraction retains the same order. For the host, the projection
+also reconstructs the original right-associated cells and source spans.
+
 In the host, cetta_parser.c accepts tokens from the current authored
 scanner. It checks the grammar source and productions before using
 the same Cesta parser. The host can project the unique tree with the
@@ -65,7 +85,8 @@ original spelling, locations and token values. A different grammar
 or ambiguous parse stays with the general recognizer. An input in a
 page's own notation uses the authored notation reader on that snapshot.
 
-A named projection of a self-contained file can deliver
+A projection by name or structured application can use the resolved
+catalog of imports and deliver
 (gslt:module-read declared (Declared RULES FRAMES TEXT)).
 The observer reads that declaration program, including source rule names.
 The ordinary gslt:compile-transform entry point lowers source rules and
@@ -90,8 +111,6 @@ can therefore differ from the program with all declared formations.
 A conversion condition cannot justify unconditional simplification.
 The observer needs a reading of the equations that covers the relevant
 representatives, and open relations need data to settle their queries.
-Some formation choices and substitutions outside the nearest binder
-still need the general compiler.
 A declined projection supplies the very same tree to the general compiler.
 A decline confers no authority to erase a declaration.
 
@@ -101,15 +120,46 @@ exports, rules, judgments, scopes and selected structural laws. A
 family declaration can precede the ordinary entry. Its own queries
 remain separate. Formation associates a sort with an indexed judgment
 whose first two arguments have that sort. It introduces no unconditional
-equation. Prefix and signed judgment calls agree within the inference
-block declaring a sign.
+equation. An equation at a sort with formation becomes an inference
+with its original guards and the two diagonal judgments at a shared
+index tuple. Prefix and signed calls agree within the inference block
+declaring a sign. Optional judgment ports carry a shared input through
+the premises. A premise can supply the corresponding output when the
+conclusion also returns it. A later request that reads such a port
+must disambiguate its state explicitly.
+
+Inferred names preserve the dependencies given by their positions in
+the conclusion and the answers to premises. A premise opens the names
+its input arguments require. A shallower occurrence can remove a
+dependency, so elaboration revisits affected premises before emitting
+the corresponding applications.
+
+An indexed constructor or judgment has an ordered telescope. A later
+field can depend on earlier terms and on the locals of its own section.
+Sort parameters become leading arguments of the same telescope. Their
+values can be written at a call or inferred from the constraints of the
+clause. Each call gets fresh parameters. The declaration, its per-use
+arguments and the original source positions are available to observers.
+The native projection preserves the complete result type at every
+application. See tests/gslt/IndexedFibre.module and docs/oslf-indexed.txt.
 
 At a field of type A -> B -> C the forms ^[x,y].p and ^x.^y.p open
 the same ordered domains. An anonymous group ^[2].p opens both without
 naming them. The nearest local is #0. A variable that needs two distinct
 arguments under shadowing can use ?f[#1,#0]. A repeated named argument
-does not identify the outer position. Variadic blocks require their own
-formation and are outside this fixed-arity reading.
+does not identify the outer position.
+
+In [v/#i]k the index selects a dependency of the captured body k,
+numbered from its innermost binder. The other arguments retain their
+names or positions. For a body captured below ^a.^b.^c, [v/#1]k
+replaces b. The value v is read in the surrounding scope. An index
+outside the capture and a value of the wrong sort are both refused.
+See tests/gslt/Positions.module for independent applications of the
+same three-slot body, including a permutation and an anonymous pair.
+
+At A* -> B, ^[x,y].p instead denotes a block of width two. The emitted
+term (@bind 2 (x. (y. p))) retains that boundary. In particular ^[].p
+has width zero and additional abstractions may belong to B itself.
 
 A binder can range over a whole structural collection. For example,
 HashBag(Vec(Person)) -> HashBag(Vec(Person)) binds one bag of ordered
@@ -142,10 +192,11 @@ uses the name as written. A typed placeholder used to test support
 cannot bind an index in the source.
 
 The authored compiler still handles richer presentations, including
-guest token automata and elaboration of families of indexed declarations.
-The shared reader recognizes the issuer of the selected theory in an
-attached strategy. It can also recognize syntax outside its interpretation.
-See docs/oslf.txt for
+guest token automata, additional notation, some higher-order endpoints
+and families of indexed declarations. The shared reader recognizes
+the issuer of the selected theory in an attached strategy. The standalone
+command uses only the native compiler and reports an error for syntax
+outside its interpretation. See docs/oslf.txt for
 the native observer's additional interpretations and search limits.
 
 The comparison in tests/gslt/observations.metta checks the native
@@ -156,12 +207,22 @@ scope, judgment replies and distinct targets.
 
     make BUILD=core test-gslt-agreement
 
-This wider comparison discovers ordinary, self-contained files in the
+This comparison discovers ordinary, self-contained files in the
 checkout and asks for each theory without parameters. The reported
 shared count requires a native declaration projection with matching
 source counts and equal Transform programs from both compiler entries.
 Selections left to the general compiler are counted separately. Pages
 that require their own notation stay outside this comparison.
+
+    make BUILD=core test-oslf-applications
+
+The second comparison covers ordinary imported pages, entries with
+arguments, explicit nested applications and wrong-arity controls.
+It includes the two-caller protocol with its generated import. The
+compiler and observer use the same search directories. Unresolved
+imports are reported separately from other source refusals.
+Every shared program must agree with the independent elaboration, and
+its generated predicate language must reopen as a closed text.
 
     ./cetta --no-results --lang petta benchmarks/gslt/compile.metta
 

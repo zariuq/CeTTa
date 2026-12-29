@@ -1,6 +1,7 @@
 ; First-class language packages (PeTTa dialect entrypoint).
-; Imports PeTTa standard libraries, provides the 6 PeTTa lang-dialect:* hooks,
+; Imports PeTTa standard libraries, provides the 5 PeTTa lang-dialect:* hooks,
 ; and loads the shared implementation in lib/lang_core.metta.
+; Keep execution with the selected language's own compiler and runtime.
 !(import! &self lib_he)
 !(import! &self (library lib_module))
 !(import! &self (library langdef))
@@ -17,9 +18,6 @@
 
 (= (lang-dialect:compile-native $language $source)
    (__cetta_lib_module_compile_language_v1 $language $source))
-
-(= (lang-dialect:try-import-mil)
-   (catch (import! &self (library metta_il))))
 
 (= (lang-dialect:try-parse $source)
    (catch (parse $source)))

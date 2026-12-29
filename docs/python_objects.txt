@@ -99,7 +99,10 @@ Resources and streaming
 py:iter owns its iterator, pulls on demand, and calls close(), when provided,
 on exhaustion, failure or abandonment. py:with calls a one-argument MeTTa or
 Python callable with the result of __enter__. The context stays open across
-the body's answers. __exit__ runs once; Python handles suppression and
+the body's answers. Each answer carries its bindings and pending goals.
+For example, if the body returns (row $x $x) subject to (#< $x 3),
+binding either field to 2 also binds the other one to 2. Binding either
+field to 5 fails. __exit__ runs once. Python handles suppression and
 exception chaining. Early cancellation unwinds with GeneratorExit, as closing
 a Python generator does.
 MeTTa failures are presented to __exit__ as RuntimeError; an unsuppressed

@@ -4939,10 +4939,13 @@ done:
  * text of somebody else, which can bring terms and derivations, and no
  * statement that is taken as given. */
 
+#include "tcalc_input_rows.inc"
+
 typedef struct {
     atomic_size_t references;
     pthread_mutex_t lock;
     TcalcSession *program;
+    InputRows rows;
 } SessionHandle;
 
 static CettaSealBrandCell session_brand = CETTA_SEAL_BRAND_CELL_INIT("tcalc-session");
@@ -4957,6 +4960,7 @@ static void session_release(void *p) {
     SessionHandle *handle = p;
     if (atomic_fetch_sub(&handle->references, 1) != 1) return;
     tcalc_session_close(handle->program);
+    input_rows_free(&handle->rows);
     pthread_mutex_destroy(&handle->lock);
     free(handle);
 }
@@ -4992,8 +4996,9 @@ static SessionHandle *session_of(const Atom *a) {
 
 typedef enum { SESSION_OPEN, SESSION_TERMS, SESSION_RELEASE, SESSION_GIVEN, SESSION_EXTEND, SESSION_LEMMA, SESSION_PROVE,
                SESSION_SUBMIT, SESSION_LINE, SESSION_ASK, SESSION_REFUSALS, SESSION_FIRE, SESSION_COMMAND, SESSION_FACTS,
-               SESSION_OPERATIONS } SessionOperation;
+               SESSION_INPUT, SESSION_OPERATIONS } SessionOperation;
 static const struct { const char *name; uint32_t arity; } session_operations[SESSION_OPERATIONS] = {
+    [SESSION_INPUT] = {"input", 2},
     [SESSION_OPEN] = {"open", 2}, [SESSION_TERMS] = {"terms", 4}, [SESSION_RELEASE] = {"release", 3}, [SESSION_GIVEN] = {"given", 3},
     [SESSION_EXTEND] = {"extend", 3}, [SESSION_LEMMA] = {"lemma", 3}, [SESSION_PROVE] = {"prove", 3}, [SESSION_SUBMIT] = {"submit", 4},
     [SESSION_LINE] = {"line", 2}, [SESSION_ASK] = {"ask", 3}, [SESSION_REFUSALS] = {"refusals", 3}, [SESSION_FIRE] = {"fire", 3},
@@ -5300,6 +5305,12 @@ static Atom *session_call(Arena *a, SessionOperation op, Atom **args, char *erro
     if (!handle) {
         snprintf(error, capacity, "tcalc:%s takes the session that tcalc:open answered", session_operations[op].name);
         return NULL;
+    }
+    if (op == SESSION_INPUT) {
+        pthread_mutex_lock(&handle->lock);
+        Atom *answer = input_operation(a, &handle->rows, args[1], error, capacity);
+        pthread_mutex_unlock(&handle->lock);
+        return answer;
     }
     uint32_t count = session_operations[op].arity;
     char *printed[4] = {0};
@@ -5705,7 +5716,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
         if (op == OP_OUTCOMES || op == OP_PLANNED_OUTCOMES) {
             bool ask = op == OP_PLANNED_OUTCOMES;
             TcalcRunOptions options = {
-                .planner = ask && cetta_tcalc_host_planner ? cetta_tcalc_host_planner() : NULL,
+                .planner = cetta_tcalc_host_planner ? cetta_tcalc_host_planner() : NULL,
                 .workers = ask ? (uint32_t)args[2]->ground.ival : 1,
                 .interrupted = eval_native_interrupted
             };

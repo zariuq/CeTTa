@@ -417,6 +417,75 @@ static void check_cycle_readouts(PlSession *p, Atom *goal, Atom *projection, boo
            open ? "conditional" : "plain", failures);
 }
 
+/* A value need not reach all the variables of the proof. Supplying
+ * the whole proof must not execute a suspended action. */
+static void check_private_goals(PlSession *p, Arena *a) {
+    assert(!cetta_prolog_load(p, NULL,
+        ":- dynamic touched/0. "
+        "waiting :- freeze(_,assertz(touched)),garbage_collect,true. "
+        "pending :- waiting,undefined. "
+        "again :- freeze(X,true),(X=ready;true),garbage_collect,true. "
+        "again. "));
+    Atom *ok = atom_symbol(a, "ok"), *value = ok;
+    PlAnswerParts parts;
+    assert(cetta_prolog_query_atoms(p, atom_symbol(a, "pending"), ok));
+    assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+    assert(cetta_prolog_answer_plain(p, a, &value) == PL_PROJECTION_OPEN && !value);
+    assert(cetta_prolog_answer_parts(p, a, &parts) == PL_PROJECTION_OPEN);
+    assert(parts.condition && parts.goals && atom_is_symbol(parts.value, "ok"));
+    cetta_prolog_close(p);
+    Atom *freeze = parts.goals->expr.elems[1];
+    assert(atom_is_symbol(freeze->expr.elems[0], "freeze"));
+    assert(freeze->expr.elems[1]->kind == ATOM_VAR);
+    one_answer(p, "\\+ touched.");
+
+    for (int64_t fuel = 1; fuel <= 9; ++fuel) {
+        assert(cetta_prolog_query_atoms(p, atom_symbol(a, "again"), ok));
+        unsigned rows = 0;
+        for (;;) {
+            PlStatus next = cetta_prolog_next(p, fuel);
+            if (next == PL_PENDING)
+                continue;
+            if (next == PL_DONE)
+                break;
+            assert(next == PL_ANSWER && rows < 3);
+            bool open = rows++ == 1;
+            PlProjectionStatus expected = open ? PL_PROJECTION_OPEN : PL_PROJECTION_PLAIN;
+            assert(cetta_prolog_answer_plain(p, a, &value) == expected);
+            assert(open ? !value : atom_is_symbol(value, "ok"));
+            assert(cetta_prolog_answer_parts(p, a, &parts) == expected);
+            assert(!parts.condition && !!parts.goals == open);
+        }
+        assert(rows == 3);
+        cetta_prolog_close(p);
+    }
+
+    /* A previous query's global, a failed alternative and the inside
+     * of an ordinary SWI collection are outside this proof. */
+    one_answer(p, "dif(Y,ban),nb_setval(saved_condition,Y).");
+    const char *closed[] = {"true.", "garbage_collect,true.", "(waiting,fail;true).",
+                            "findall(ok,waiting,[ok]),garbage_collect,true.",
+                            "freeze(X,true),X=ready,garbage_collect,true."};
+    for (size_t i = 0; i < sizeof(closed) / sizeof(*closed); ++i) {
+        assert(!cetta_prolog_query(p, closed[i]));
+        assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+        assert(cetta_prolog_answer_plain(p, a, &value) == PL_PROJECTION_PLAIN && value);
+        cetta_prolog_close(p);
+    }
+    const char *open[] = {"waiting.", "when(nonvar(_),fail),garbage_collect,true.",
+                          "nb_getval(saved_condition,Y),garbage_collect,true."};
+    for (size_t i = 0; i < sizeof(open) / sizeof(*open); ++i) {
+        assert(!cetta_prolog_query(p, open[i]));
+        assert(cetta_prolog_next(p, -1) == PL_ANSWER);
+        assert(cetta_prolog_answer_plain(p, a, &value) == PL_PROJECTION_OPEN && !value);
+        assert(cetta_prolog_answer_parts(p, a, &parts) == PL_PROJECTION_OPEN);
+        assert(!parts.condition && parts.goals);
+        cetta_prolog_close(p);
+    }
+    one_answer(p, "nb_delete(saved_condition),\\+ touched.");
+    puts("PASS: private proof obligations survive collection and retry in nine budgets");
+}
+
 static void check_answer_parts(void) {
     CettaTermDomain *d = cetta_term_domain_new_default(false);
     CettaTermDomainScope scope = {0};
@@ -467,6 +536,7 @@ static void check_answer_parts(void) {
     assert(cetta_prolog_answer_plain(p, &a, &value) == PL_PROJECTION_OPEN && !value);
     assert(!cetta_prolog_answer_atom(p, &a));
     cetta_prolog_close(p);
+    check_private_goals(p, &a);
     /* The named text form uses the same variable in the equation and goal. */
     assert(!cetta_prolog_query(p, "dif(X,ban)."));
     assert(cetta_prolog_next(p, -1) == PL_ANSWER);
@@ -2503,8 +2573,10 @@ static void check_transactions(void) {
     Arena tmp;
     arena_init_detached(&tmp);
     Atom *pred = atom_symbol(&tmp, "p");
+    FILE *statistics = tmpfile();
+    assert(statistics);
     PlSession *other =
-        cetta_prolog_new_in_domain(d, stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
+        cetta_prolog_new_in_domain(d, stdin, statistics, stderr, CETTA_PROFILE_PROLOG_SWI);
     assert(other);
     const char *ends[] = {"true", "fail", "throw(error_from_body)", "true", "true", "true"};
     for (unsigned mode = 0; mode < sizeof(ends) / sizeof(*ends); ++mode) {
@@ -2587,11 +2659,24 @@ static void check_transactions(void) {
         cetta_prolog_clauses_free(edited);
         fclose(out);
     }
+    /* Each round takes one uncontested lock and one that suspends
+     * twice before succeeding. A suspended retry is still one wait. */
+    one_answer(other, "mutex_statistics.");
+    rewind(statistics);
+    unsigned locked = 0, collisions = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), statistics))
+        if (sscanf(line, "L_UMUTEX %u %u", &locked, &collisions) == 2)
+            break;
+    assert(locked == 12 && collisions == 6);
+    assert(fseek(statistics, 0, SEEK_END) == 0);
     puts("PASS: committed Space isolation, intervening edits, recursive mutex, resume and discard");
+    puts("PASS: 12 acquisitions and 6 collisions across repeated suspension");
     check_transaction_cancellation(d, other);
     check_transaction_recovery(d, other);
     check_unindexed_retirement(d);
     cetta_prolog_free(other);
+    fclose(statistics);
     arena_free(&tmp);
     cetta_term_domain_leave(&scope);
     cetta_term_domain_release(d);

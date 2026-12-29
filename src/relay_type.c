@@ -7,6 +7,8 @@
 #include "native/dependent/checked_term.h"
 #include "native/mam/cetta_mam_place_head.h"
 #include "native/mam/cetta_mam_read_memo.h"
+#include "native/mam/cetta_mam_sym_relation.h"
+#include "native/mam/cetta_mam_context_strengthen.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,12 +39,124 @@ typedef struct Defined {
 
 typedef enum { READ_NORMAL, READ_ELABORATE, READ_INFER, READ_CHECK, READ_SHAPE, READ_COUNT } ReadOp;
 
+enum { CONV_INTERN_MAX = 8192u };
+
+typedef struct {
+    Atom **atoms;
+    uint32_t *hashes;
+    uint32_t *buckets; /* 1-based IDs into atoms/hashes, power-of-two cap */
+    size_t cap, count;
+} ConvIntern;
+
 typedef struct {
     CettaMamReadMemo ops[READ_COUNT];
     CettaMamReadClock dependencies;
     CettaMamReadClock names;  /* Even a discarded trial can allocate a name. */
     CettaMamReadFrame *fields;
+    CettaMamSymMemo conv_sym;
+    ConvIntern conv_atoms;
+    uint64_t *conv_debits;
+    size_t conv_debit_cap, conv_debit_len;
 } ReadMemo;
+
+static void conv_intern_clear(ConvIntern *t) {
+    if (!t || !t->buckets || !t->count) return;
+    memset(t->buckets, 0, t->cap * sizeof(*t->buckets));
+    t->count = 0;
+}
+
+static void read_memo_clear_conv(ReadMemo *m) {
+    if (!m) return;
+    cetta_mam_sym_clear(&m->conv_sym);
+    conv_intern_clear(&m->conv_atoms);
+    m->conv_debit_len = 0;
+}
+
+static void read_memo_free(ReadMemo *m) {
+    if (!m) return;
+    cetta_mam_sym_free(&m->conv_sym);
+    free(m->conv_atoms.atoms);
+    free(m->conv_atoms.hashes);
+    free(m->conv_atoms.buckets);
+    free(m->conv_debits);
+    m->conv_atoms = (ConvIntern){0};
+    m->conv_debits = NULL;
+    m->conv_debit_cap = 0;
+    m->conv_debit_len = 0;
+}
+
+static uint32_t conv_intern_find(const ConvIntern *t, Atom *x) {
+    if (!t || !t->cap || !t->count || !x) return 0;
+    uint32_t h = atom_hash(x);
+    size_t mask = t->cap - 1u;
+    for (size_t i = (size_t)h & mask; t->buckets[i]; i = (i + 1u) & mask) {
+        uint32_t id = t->buckets[i];
+        if (t->hashes[id - 1u] == h &&
+            (t->atoms[id - 1u] == x || atom_eq(t->atoms[id - 1u], x)))
+            return id;
+    }
+    return 0;
+}
+
+static uint32_t conv_intern_put(ConvIntern *t, Atom *x) {
+    if (!t || !x) return 0;
+    uint32_t existing = conv_intern_find(t, x);
+    if (existing) return existing;
+    if (t->count >= CONV_INTERN_MAX) return 0;
+    if (!t->cap || (t->count + 1u) * 2u >= t->cap) {
+        size_t next_cap = t->cap ? t->cap * 2u : 64u;
+        Atom **na = (Atom **)malloc(next_cap * sizeof(*na));
+        uint32_t *nh = (uint32_t *)malloc(next_cap * sizeof(*nh));
+        uint32_t *nb = (uint32_t *)calloc(next_cap, sizeof(*nb));
+        if (!na || !nh || !nb) {
+            free(na); free(nh); free(nb);
+            return 0;
+        }
+        if (t->count) {
+            memcpy(na, t->atoms, t->count * sizeof(*na));
+            memcpy(nh, t->hashes, t->count * sizeof(*nh));
+        }
+        size_t mask = next_cap - 1u;
+        for (size_t k = 0; k < t->count; ++k) {
+            size_t i = (size_t)nh[k] & mask;
+            while (nb[i]) i = (i + 1u) & mask;
+            nb[i] = (uint32_t)(k + 1u);
+        }
+        free(t->atoms); free(t->hashes); free(t->buckets);
+        t->atoms = na; t->hashes = nh; t->buckets = nb;
+        t->cap = next_cap;
+    }
+    uint32_t h = atom_hash(x);
+    uint32_t id = (uint32_t)(t->count + 1u);
+    t->atoms[t->count] = x;
+    t->hashes[t->count] = h;
+    ++t->count;
+    size_t mask = t->cap - 1u;
+    size_t i = (size_t)h & mask;
+    while (t->buckets[i]) i = (i + 1u) & mask;
+    t->buckets[i] = id;
+    return id;
+}
+
+static void conv_sym_record(ReadMemo *m, Atom *type, Atom *a, Atom *b, uint64_t cost) {
+    if (!m || m->conv_debit_len >= CONV_INTERN_MAX) return;
+    uint32_t id_a = conv_intern_put(&m->conv_atoms, a);
+    uint32_t id_b = id_a ? conv_intern_put(&m->conv_atoms, b) : 0u;
+    uint32_t id_t = (id_b && type) ? conv_intern_put(&m->conv_atoms, type) : 0u;
+    if (!id_a || !id_b || (type && !id_t)) return;
+    if (cetta_mam_sym_get(&m->conv_sym, id_t, id_a, id_b).value) return;
+    if (m->conv_debit_len == m->conv_debit_cap) {
+        size_t ncap = m->conv_debit_cap ? m->conv_debit_cap * 2u : 64u;
+        uint64_t *nd = (uint64_t *)realloc(m->conv_debits, ncap * sizeof(*nd));
+        if (!nd) return;
+        m->conv_debits = nd;
+        m->conv_debit_cap = ncap;
+    }
+    uint32_t slot = (uint32_t)(m->conv_debit_len + 1u);
+    m->conv_debits[m->conv_debit_len] = cost;
+    if (cetta_mam_sym_put(&m->conv_sym, id_t, id_a, id_b, slot))
+        ++m->conv_debit_len;
+}
 
 typedef struct EquationReading {
     const TmEquation *rule;
@@ -813,6 +927,7 @@ static Atom *infer_application(Typing *c, const Local *ctx, Atom *term,
 static void discard_reads(Typing *c, ArenaMark mark, uint64_t serial) {
     if (c->arena->head == mark.head) return;
     memset(c->memo->ops, 0, sizeof c->memo->ops);
+    read_memo_clear_conv(c->memo);
     if (c->memo->fields) cetta_mam_probe_rewind(c->memo->fields, serial);
     arena_reset(c->arena, mark);
 }
@@ -2535,6 +2650,7 @@ static Atom *check_definition(Typing *c, Atom *spec, const Checked *saved) {
     fixed.retained = NULL;
     fixed.memo = &reads;
     bool ok = read_terms(&fixed, &body, &type, NULL) != NULL;
+    read_memo_free(&reads);
     c->result = fixed.result;
     c->needs = fixed.needs;
     if (!ok) return NULL;
@@ -3059,6 +3175,7 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
             cetta_eval_completion_record(&episode->completion, CETTA_EVAL_INCOMPLETE_CAPACITY);
             stop(&c, CETTA_NIK_OUTCOME_INCOMPLETE, "capacity");
         }
+        read_memo_free(&memo);
         return c.result;
     }
     if (!term || (expected && !(expected = elaborate(&c, expected))) ||
@@ -3067,6 +3184,7 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
             cetta_eval_completion_record(&episode->completion, CETTA_EVAL_INCOMPLETE_CAPACITY);
             stop(&c, CETTA_NIK_OUTCOME_INCOMPLETE, "capacity");
         }
+        read_memo_free(&memo);
         return c.result;
     }
     c.limit = limit;
@@ -3081,6 +3199,7 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
     if (hit && !type) {
         cetta_eval_completion_record(&episode->completion, CETTA_EVAL_INCOMPLETE_CAPACITY);
         stop(&c, CETTA_NIK_OUTCOME_INCOMPLETE, "capacity");
+        read_memo_free(&memo);
         return c.result;
     }
     bool submitted = prefix && !hit && type && !memo.names.reads && !c.obligations &&
@@ -3137,5 +3256,6 @@ RelayJudgment relay_judge(TmProgram *program, Arena *arena,
         !c.result.residual && !c.result.retry && !c.result.solutions && !c.result.witness &&
         !arena_at_mark(arena, mark))
         arena_reset(arena, mark);
+    read_memo_free(&memo);
     return c.result;
 }

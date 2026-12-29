@@ -134,15 +134,81 @@ static inline bool lean_json_entry(Atom *a) {
         lean_json_fields(a, "ie bvar sort const app lam forallE letE natVal strVal proj byteArrayVal mdata") > 0;
 }
 
+/* Strict SemVer 2.0.0 syntax check: M.m.p[-pre][+build] without leading
+ * zeroes on numeric core or prerelease identifiers. Distinguishes malformed
+ * version strings from syntactically valid unsupported editions. */
+static inline bool lean_semver_num(const char **pp) {
+    const char *p = *pp;
+    if (*p < '0' || *p > '9') return false;
+    if (*p == '0') {
+        ++p;
+        if (*p >= '0' && *p <= '9') return false;
+    } else {
+        while (*p >= '0' && *p <= '9') ++p;
+    }
+    *pp = p;
+    return true;
+}
+
+static inline bool lean_semver_ident(const char **pp, bool allow_leading_zero) {
+    const char *p = *pp, *start = p;
+    bool all_digits = true;
+    while ((*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'Z') ||
+           (*p >= 'a' && *p <= 'z') || *p == '-') {
+        if (*p < '0' || *p > '9') all_digits = false;
+        ++p;
+    }
+    if (p == start) return false;
+    if (!allow_leading_zero && all_digits && (p - start) > 1 && *start == '0') return false;
+    *pp = p;
+    return true;
+}
+
+static inline bool lean_valid_semver(const char *s) {
+    if (!s) return false;
+    const char *p = s;
+    if (!lean_semver_num(&p) || *p++ != '.' ||
+        !lean_semver_num(&p) || *p++ != '.' ||
+        !lean_semver_num(&p)) return false;
+    if (*p == '-') {
+        ++p;
+        for (;;) {
+            if (!lean_semver_ident(&p, false)) return false;
+            if (*p != '.') break;
+            ++p;
+        }
+    }
+    if (*p == '+') {
+        ++p;
+        for (;;) {
+            if (!lean_semver_ident(&p, true)) return false;
+            if (*p != '.') break;
+            ++p;
+        }
+    }
+    return *p == '\0';
+}
+
 /* Leave auxiliary metadata opaque. Two compiler labels may not select
  * different interpretations of the same stream. A missing label uses
  * the original rules of its format. So the format and the first label
- * determine the version. */
-static inline const LeanVersion *header_version(Atom *meta, const char **label) {
-    const char *format = string(field(field(meta, "format"), "version"));
-    const LeanVersion *selected = NULL;
+ * determine the version. Structural/syntactic malformation sets *malformed
+ * so malformed headers are refused rather than declined as unknown editions. */
+static inline const LeanVersion *header_version_checked(Atom *meta, const char **label,
+                                                        bool *malformed) {
+    if (malformed) *malformed = false;
     Atom *fields = body(meta, "JsonObject");
-    if (!format || !fields) return NULL;
+    Atom *fmt = fields ? field(meta, "format") : NULL;
+    if (!fields || !body(fmt, "JsonObject")) {
+        if (malformed) *malformed = true;
+        return NULL;
+    }
+    const char *format = string(field(fmt, "version"));
+    if (!format || !lean_valid_semver(format)) {
+        if (malformed) *malformed = true;
+        return NULL;
+    }
+    const LeanVersion *selected = NULL;
     for (size_t j = 0; j < fields->expr.len; ++j) {
         Atom **entry = fields->expr.elems[j]->expr.elems;
         if (!is(entry[1], "lean")) continue;
@@ -161,6 +227,10 @@ static inline const LeanVersion *header_version(Atom *meta, const char **label) 
         }
     }
     return selected ? selected : lean_version(format);
+}
+
+static inline const LeanVersion *header_version(Atom *meta, const char **label) {
+    return header_version_checked(meta, label, NULL);
 }
 
 #endif

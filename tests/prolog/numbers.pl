@@ -3,6 +3,10 @@
 :- use_module(laws).
 :- discontiguous law/3.
 
+law((member(X,[a,"b",_,1,0.5,-1r2,18446744073709551616]),rational(X)),X,
+    [1,-1r2,18446744073709551616]).
+law(predicate_property(rational(_),foreign),ok,[ok]).
+
 % The locale of the machine must not matter.
 :- locale_create(L, "C", []), set_locale(L).
 euro(L) :- locale_create(L, "C", [decimal_point(","), thousands_sep("."), grouping([repeat(3)])]).

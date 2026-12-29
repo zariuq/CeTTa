@@ -339,6 +339,109 @@
 !(holds "distinct arguments at the same head" (collapse (arguments "F" true)))
 !(answers "the same arguments at the same head" (collapse (arguments "F" false)) false)
 !(answers "a different head needs a separate decision" (collapse (arguments "G" true)) false)
+; The final domain is read from the exact prefix. The postulated
+; carrier A has a positive sort and no elimination or eta rule.
+(= (index-assumption $n $t) (assume ($n) 0 $t))
+!(answers "first index" (collapse (index-assumption "leftIndex" (c "A"))) Accepted)
+!(answers "second index" (collapse (index-assumption "rightIndex" (c "A"))) Accepted)
+!(answers "family at A" (collapse (index-assumption "indexFamily" (Pi (c "A") (type)))) Accepted)
+!(answers "family at a proof" (collapse (index-assumption "proofFamily" (Pi (c "P") (type)))) Accepted)
+!(answers "an ordinary function" (collapse (index-assumption "notFamily" (Pi (c "A") (c "A")))) Accepted)
+!(answers "a family with a dependent index domain"
+   (collapse (index-assumption "vary" (Pi (type) (Pi 0 (type))))) Accepted)
+!(answers "a defined family that ignores its index"
+   (collapse (give "def" ("ignore") 0 (Pi (c "A") (type)) (Lam (c "A") (c "A")))) Accepted)
+!(answers "a hidden value is not a postulate"
+   (collapse (give "opaque" ("hiddenIndex") 0 (c "A") (c "leftIndex"))) Accepted)
+(= (two-indices $f $x $y)
+   (kernel:distinct-indices (known (App $f (c $x))) (known (App $f (c $y)))))
+!(holds "two assumed indices at the same family"
+   (collapse (two-indices (c "indexFamily") "leftIndex" "rightIndex")))
+!(holds "the earlier argument instantiates the domain"
+   (collapse (two-indices (App (c "vary") (c "A")) "leftIndex" "rightIndex")))
+!(holds "a family in the local context"
+   (collapse (let $f (kernel:node (Local 0 (known (Pi (c "A") (type)))))
+               (kernel:distinct-indices (kernel:node (App $f (known (c "leftIndex"))))
+                                         (kernel:node (App $f (known (c "rightIndex"))))))))
+!(answers "a repeated index cannot separate"
+   (collapse (two-indices (c "indexFamily") "leftIndex" "leftIndex")) false)
+!(answers "the index is observed before comparison"
+   (collapse (kernel:distinct-indices
+     (known (App (c "indexFamily") (App (Lam (c "A") 0) (c "leftIndex"))))
+     (known (App (c "indexFamily") (c "leftIndex"))))) false)
+!(unsettled "the prefix cannot disregard an earlier argument"
+   (collapse (kernel:distinct-indices
+     (known (App (App (c "vary") (c "Alias")) (c "leftIndex")))
+     (known (App (App (c "vary") (c "A")) (c "rightIndex"))))))
+!(unsettled "a proof as the index cannot distinguish two types"
+   (collapse (two-indices (c "proofFamily") "p" "q")))
+!(unsettled "a function returning data is not a type family"
+   (collapse (two-indices (c "notFamily") "leftIndex" "rightIndex")))
+!(unsettled "a definition can ignore the difference"
+   (collapse (two-indices (c "ignore") "leftIndex" "rightIndex")))
+!(unsettled "an opaque term needs a separate argument"
+   (collapse (two-indices (c "indexFamily") "leftIndex" "hiddenIndex")))
+!(unsettled "a declared term still needs the actual domain"
+   (collapse (two-indices (c "indexFamily") "leftIndex" "p")))
+!(answers "a family over an opaque type"
+   (collapse (index-assumption "opaqueFamily" (Pi (c "Hidden") (type)))) Accepted)
+!(answers "a variable at an opaque type" (collapse (index-assumption "opaqueOne" (c "Hidden"))) Accepted)
+!(answers "another at the same type" (collapse (index-assumption "opaqueTwo" (c "Hidden"))) Accepted)
+!(unsettled "the carrier needs its own postulate"
+   (collapse (two-indices (c "opaqueFamily") "opaqueOne" "opaqueTwo")))
+!(answers "an assumed index can have a type alias"
+   (collapse (index-assumption "namedIndex" (c "Alias"))) Accepted)
+!(unsettled "the exposed index is still checked at its written type"
+   (collapse (two-indices (c "indexFamily") "namedIndex" "rightIndex")))
+!(answers "a second type alias" (collapse (give "def" ("AliasAgain") 0 (type) (c "Alias"))) Accepted)
+!(answers "an index with a conversion at its declaration"
+   (collapse (let* (($p (typed () (c "leftIndex")))
+                    ($i (step (Equation (name ("Alias")) 0 ())))
+                    ($j (step (Equation (name ("AliasAgain")) 0 ())))
+                    ($q (step (Conv (step (Symm (step (Trans $j $i)))) $p))))
+               (claim ("convertedIndex") 0 (c "AliasAgain") (c "leftIndex") $q))) Accepted)
+!(unsettled "the original index type must also reach the domain"
+   (collapse (two-indices (c "indexFamily") "convertedIndex" "rightIndex")))
+!(answers "a level-polymorphic carrier"
+   (collapse (assume ("carrier") 1 (Sort (Succ (Param 0))))) Accepted)
+(= (carrier $l) (Const ("carrier") ($l)))
+!(answers "its instance in the family"
+   (collapse (index-assumption "atLevel" (Pi (carrier Zero) (type)))) Accepted)
+!(answers "a parameterized first index"
+   (collapse (assume ("paramFirst") 1 (carrier (Param 0)))) Accepted)
+!(answers "a parameterized second index"
+   (collapse (assume ("paramSecond") 1 (carrier (Param 0)))) Accepted)
+(= (instantiated $l)
+   (kernel:distinct-indices
+     (known (App (c "atLevel") (Const ("paramFirst") (Zero))))
+     (known (App (c "atLevel") (Const ("paramSecond") ($l))))))
+!(holds "both actual universe instances agree" (collapse (instantiated Zero)))
+!(unsettled "one actual universe differs" (collapse (instantiated (Succ Zero))))
+
+; The two types are compared under f, g, G and x. Under y the
+; fresh binders are y, x, G, g, f in order of increasing index.
+(= (eta-claim $i)
+   (let* (($t (Pi (type) (type))) ($family (Pi $t (type))) ($input (App 0 2))
+          ($expanded (Lam (type) (App $i 0))))
+     (conflict "def" (Pi $t (Pi $t (Pi $family (Pi $input (App 1 $expanded)))))
+                     (Lam $t (Lam $t (Lam $family (Lam $input 0)))))))
+!(holds "G f cannot supply G (fun y => g y) at different local functions" (collapse (eta-claim 3)))
+!(unsettled "G f can supply G (fun y => f y)" (collapse (eta-claim 4)))
+(= (function-arguments $domain $left $right)
+   (let* (($g (kernel:node (Local 2 (known (Pi $domain (type))))))
+          ($x (kernel:node (Local 0 (known $left)))) ($y (kernel:node (Local 1 (known $right)))))
+     (kernel:distinct-indices (kernel:node (App $g $x)) (kernel:node (App $g $y)))))
+(= (function-type $body) (Pi (type) $body))
+(= (with-result $t) (function-arguments (function-type $t) (function-type $t) (function-type $t)))
+!(holds "two sort-valued functions" (collapse (with-result (type))))
+!(holds "two predicate variables" (collapse (with-result (prop))))
+!(unsettled "a function returning a proof" (collapse (with-result (c "P"))))
+!(unsettled "a function returning a record with eta" (collapse (with-result (c "One"))))
+!(unsettled "the result must expose a sort" (collapse (with-result (c "Other"))))
+!(unsettled "the first function uses a different domain"
+   (collapse (function-arguments (function-type (type)) (Pi (prop) (type)) (function-type (type)))))
+!(unsettled "the second function uses a different domain"
+   (collapse (function-arguments (function-type (type)) (function-type (type)) (Pi (prop) (type)))))
 
 ; Raw constructor records must preserve the owner and the common
 ; parameters, including their positions below the field binders.

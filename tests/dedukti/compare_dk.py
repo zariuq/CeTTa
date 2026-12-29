@@ -5,6 +5,10 @@ The default mode provides local imports to both programs. --isolated
 runs each file without object files or extra search paths. --reference-suite
 instead uses the ordered dk check invocations in tests/main.ml, recording
 the options and independently checking the expected dk error codes.
+An expected code 900 checks the two missing-module diagnostics as an
+I/O control. It never counts as a logical refusal.
+--reference-profile applies one profile to every source and its imports,
+including examples and calls outside the registered tests.
 The registered pattern restrictions and function eta select explicit
 programs. A missing profile is an incomplete comparison. The report
 is JSON Lines, followed by a summary on stderr. A difference returns
@@ -36,17 +40,17 @@ def paths(name):
     return [name.parent]
 
 
-def dk_command(dk, name, folders):
-    return [dk, 'check', '--no-color', *(x for d in folders for x in ('-I', d)), name]
+def dk_command(dk, name, folders, options=()):
+    return [dk, 'check', '--no-color', *options, *(x for d in folders for x in ('-I', d)), name]
 
 
-def compile_imports(dk, root, names, timeout):
+def compile_imports(dk, root, names, timeout, options=()):
     """Make source dependencies available until a pass creates no new object."""
     pending = [f for f in names if 'KO' not in f.parts]
     while pending:
         again = []
         for f in pending:
-            command = dk_command(dk, f, paths(f))
+            command = dk_command(dk, f, paths(f), options)
             result = subprocess.run([*command[:-1], '-e', f], cwd=root,
                                     capture_output=True, timeout=timeout)
             if result.returncode == 255:
@@ -86,17 +90,19 @@ def derived_status(name, output, status):
     return 'Error'
 
 
+def missing_import(diagnostic):
+    codes = re.findall(r'^\[ERROR CODE:([0-9]+)\]', diagnostic, re.M)
+    missing = re.findall(r'^No file for module (.+) in path\.$', diagnostic, re.M)
+    return missing[0] if codes == ['900'] and len(missing) == 1 else None
+
+
 def same_missing_import(name, output, code, diagnostic):
     """Match two precise absence diagnostics, without turning either into a proof decision."""
     if derived_status(name, output, code) != 'NotRead':
         return None
-    codes = re.findall(r'^\[ERROR CODE:([0-9]+)\]', diagnostic, re.M)
-    missing = re.findall(r'^No file for module (.+) in path\.$', diagnostic, re.M)
-    if codes != ['900'] or len(missing) != 1:
-        return None
     forms = parse_sexprs(output)
     match forms[0][1][1]:
-        case (Symbol('NotRead'), _, _, (Symbol('NoFile'), StringLiteral(module))) if module == missing[0]:
+        case (Symbol('NotRead'), _, _, (Symbol('NoFile'), StringLiteral(module))) if module == missing_import(diagnostic):
             return module
     return None
 
@@ -154,7 +160,16 @@ def reference_verdict(status, diagnostic, registration=None):
     if status == 0 and success and not codes:
         return 'Accepted' if registration is None or registration[2] is None else 'Error'
     if status == 255 and not success and len(codes) == 1:
-        return 'Invalid' if registration is None or int(codes[0]) == registration[2] else 'Error'
+        if registration is not None and int(codes[0]) != registration[2]:
+            return 'Error'
+        if codes[0] == '900':
+            return 'MissingImport' if missing_import(diagnostic) else 'Error'
+        if codes[0] == '902':
+            return ('MissingObject' if re.search(r'^No object file \(\.dko\) found for module .+ located at .+$',
+                                                 diagnostic, re.M) else 'Error')
+        if codes[0] == '207':
+            return ('Unsupported' if re.search(r'^Feature not implemented\.$', diagnostic, re.M) else 'Error')
+        return 'Invalid'
     return 'Error'
 
 
@@ -174,8 +189,11 @@ def compare(args, root, name, registration=None):
     record = {}
     if registration is None:
         paths_for_case = [] if args.isolated else paths(name)
-        command = dk_command(args.dk, name, paths_for_case)
+        argv = args.reference_options
+        command = dk_command(args.dk, name, paths_for_case, argv)
         folders = paths_for_case[1:]
+        if args.reference_profile:
+            record.update(reference_options=argv)
     else:
         argv, folders, expected_error = registration
         command = [args.dk, 'check', '--no-color', *argv, name]
@@ -188,7 +206,7 @@ def compare(args, root, name, registration=None):
     reference = reference_verdict(stock.returncode, diagnostic, registration)
     program = args.program
     options = [x for d in folders for x in ('--folder', root / d)]
-    if registration is not None:
+    if registration is not None or args.reference_profile:
         record['pattern_options'] = pattern_options(argv, args.guards, args.roots)
         options += record['pattern_options']
         selected = profile(argv)
@@ -206,10 +224,12 @@ def compare(args, root, name, registration=None):
     if checksum != hashlib.sha256(source.read_bytes()).hexdigest():
         raise RuntimeError(f'input changed while checking {name}')
     output = result.stdout.decode('utf-8')
-    if reference == 'Invalid':
+    if reference == 'MissingImport':
         missing = same_missing_import(source, output, result.returncode, diagnostic)
         if missing is not None:
             record['same_missing_import'] = missing
+            if registration is not None and expected_error == 900:
+                record['file_control'] = 'missing_import'
     return dict(name=str(name), sha256=checksum, reference=reference,
                 derived=derived_status(source, output, result.returncode),
                 message=output.replace(str(root) + '/', '').strip(),
@@ -228,14 +248,16 @@ def main():
                         help='program for --eta (defaults to dedukti-eta.tcalc beside --program)')
     parser.add_argument('--reader', choices=('transform', 'parser'), default='transform')
     parser.add_argument('--guards', choices=('checked', 'conditional'),
-                        help='bracket policy for --reference-suite (default checked)')
+                        help='bracket policy for a reference profile or suite (default checked)')
     parser.add_argument('--roots', choices=('first', 'all'),
-                        help='bare constant policy for --reference-suite (default first)')
+                        help='bare constant policy for a reference profile or suite (default first)')
     parser.add_argument('--retry-budget', type=int)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--isolated', action='store_true')
     modes.add_argument('--reference-suite', action='store_true',
                        help='compare the ordered dk check tests with their registered options')
+    modes.add_argument('--reference-profile', choices=('default', 'eta'),
+                       help='use the matching checker for dk check or dk check --eta on every file')
     parser.add_argument('--timeout', type=float, help='optional seconds per invocation')
     args = parser.parse_args()
     exe = shutil.which(args.dk)
@@ -244,13 +266,14 @@ def main():
     args.dk = Path(exe).resolve()
     args.cetta = args.cetta.resolve(strict=True)
     args.program = args.program.resolve(strict=True)
-    if args.reference_suite:
+    args.reference_options = ['--eta'] if args.reference_profile == 'eta' else []
+    if args.reference_suite or args.reference_profile:
         args.guards = args.guards or 'checked'
         args.roots = args.roots or 'first'
         args.eta_program = (args.eta_program or args.program.with_name('dedukti-eta.tcalc')).resolve()
         args.pattern_program = (args.pattern_program or args.program.with_name('dedukti-patterns.tcalc')).resolve()
     elif args.eta_program or args.pattern_program or args.guards or args.roots:
-        parser.error('the additional programs and policies are used by --reference-suite')
+        parser.error('the additional programs and policies require --reference-suite or --reference-profile')
     source = args.repository.resolve(strict=True)
     names = sorted(f.relative_to(source) for tree in ('tests', 'examples')
                    for f in (source / tree).rglob('*.dk')
@@ -259,6 +282,7 @@ def main():
         parser.error('expected Dedukti tests and examples')
     counts = Counter()
     same_missing = Counter()
+    controls = Counter()
     try:
         cases = ([(name, options) for name, *options in reference_suite(source, names)]
                  if args.reference_suite else [(name, None) for name in names])
@@ -268,11 +292,14 @@ def main():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source / name, root / name)
             if not args.isolated and not args.reference_suite:
-                compile_imports(args.dk, root, names, args.timeout)
+                compile_imports(args.dk, root, names, args.timeout, args.reference_options)
             for name, registration in cases:
                 row = compare(args, root, name, registration)
-                counts[row['reference'], row['derived']] += 1
-                if 'same_missing_import' in row:
+                if row.get('file_control') == 'missing_import':
+                    controls[row['same_missing_import']] += 1
+                else:
+                    counts[row['reference'], row['derived']] += 1
+                if 'same_missing_import' in row and 'file_control' not in row:
                     same_missing[row['same_missing_import']] += 1
                 print(json.dumps(row, ensure_ascii=False), flush=True)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as err:
@@ -280,9 +307,11 @@ def main():
         return 2
     for (stock, derived), count in sorted(counts.items()):
         print(f'dk {stock}, derived {derived}, {count} files', file=sys.stderr)
+    for name, count in sorted(controls.items()):
+        print(f'PASS: {count} registered file controls for missing import {name} (no decision)', file=sys.stderr)
     for name, count in sorted(same_missing.items()):
         print(f'Both report missing import {name} in {count} cases (no decision)', file=sys.stderr)
-    if any(a == 'Error' or b not in ('Accepted', 'Invalid') for a, b in counts):
+    if any(a not in ('Accepted', 'Invalid') or b not in ('Accepted', 'Invalid') for a, b in counts):
         return 2
     return int(any(a != b for a, b in counts))
 

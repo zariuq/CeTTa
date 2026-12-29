@@ -3498,7 +3498,8 @@ static bool effect(TmMachine *machine, TmBranch *branch, Atom *call) {
         CettaLibraryContext *context = machine->context;
         Space *space = knowledge_space(machine, args[1]);
         if (!space) { raise_error(machine, call, "ExpectedKnowledgeSpace"); return true; }
-        const char *path = file_named(args[2]);
+        Atom *member = machine->query.relay ? cetta_library_member(args[2]) : NULL;
+        const char *path = file_named(member ? member : args[2]);
         if (!path) { raise_error(machine, call, "ExpectedModuleName"); return true; }
         /* The module's own definitions under the given prefix, or those the
          * line lists; what the module imports for itself stays with its one
@@ -3514,12 +3515,14 @@ static bool effect(TmMachine *machine, TmBranch *branch, Atom *call) {
         }
         Atom *error = NULL;
         context->import_line = machine->line;
+        context->import_standard = member != NULL;
         bool imported = cetta_library_import_module(context, path, space, false, &machine->arena,
             cetta_library_context_universe(context)->persistent_arena, machine->registry, -1, NULL, &error);
         context->import_as_prefix[0] = '\0';
         context->import_as_destination = NULL;
         context->import_names = NULL;
         context->import_line = false;
+        context->import_standard = false;
         if (!imported) {
             /* In Relay a failed import is an error, so a library whose own
              * import fails is not loaded: its document stops at the error. */
@@ -4248,6 +4251,17 @@ static bool dispatch_call(TmMachine *machine, TmBranch *branch, Atom *call, TmAr
         if (handled) return true;
         if (!relay_ordered_call(machine, branch, call, &handled)) return false;
         if (handled) return true;
+        if (call->expr.len == 4u && tm_named(head, "__cetta_lib_receive") &&
+            cetta_relay_file_loaded(machine->context, "receiver")) {
+            if (!relay_guest_allowed(machine)) return true;
+            CettaCallOutcome result;
+            if (!cetta_library_call_native(machine->context, machine->space, &machine->arena,
+                    head, call->expr.elems + 1, 3u, &result) ||
+                result.kind != CETTA_CALL_VALUE || !result.term) return false;
+            branch->code = NULL;
+            branch->value = result.term;
+            return true;
+        }
         if (!relay_session_input(machine, branch, call, &handled)) return false;
         if (handled) return true;
         if (!relay_inference_call(machine, branch, call, &handled)) return false;

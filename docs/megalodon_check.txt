@@ -2,9 +2,9 @@ Checking documents of Megalodon by the definition of Megalodon's logic
 ======================================================================
 
   make proof-checkers
-  megalodon -sexprinfo [OPTIONS...] document.mg > FILE
+  megalodon -sexprinfo [OPTIONS...] document.mg > FILE &&
   ./cetta --no-results --lang petta tools/check_megalodon.metta \
-        [--budget N] [--retry-budget N] [--reader NAME] PROGRAM FILE...
+        [--budget N] [--retry-budget N] [--parameters MODE] [--reader NAME] PROGRAM FILE...
 
 The default budget is 1,000,000,000 units per question. If the first
 search leaves the question open, the second search may use up to 100,000
@@ -14,9 +14,9 @@ limit or use zero to disable the retry. Exhaustion leaves a question open.
 make proof-checkers builds ./cetta, the compiled logic in
 runtime/checkers/megalodon.tcalc, and its stored readers beside it.
 
-FILE is what Megalodon prints about a document with -sexprinfo: one record on
-each line, with every definition, every axiom, and every theorem with its proof
-as a term. Megalodon is needed only to print it, and nothing that it has checked
+FILE is what Megalodon prints about a document with -sexprinfo. Each logical
+record occupies one line. These include definitions, axioms, and theorems
+with proofs as terms. Megalodon is needed only to print them, and nothing that it has checked
 is taken over. Put -sexprinfo before -I options, or what is read with -I is not
 printed. If Megalodon does not end with status 0, FILE is only the beginning of
 a document, and the verdict speaks of this beginning.
@@ -67,6 +67,25 @@ A constant that was declared without a value can get one later. But a value that
 mentions the constant, directly or through another definition, is no new one: it
 is asked whether it is the same as the constant.
 
+Parameters in a Mathdata stream
+------------------------------
+
+The default `--parameters monomorphic` requires zero type variables in
+a PARAM record. Use `--parameters polymorphic` only for documents that
+declare parameters at type schemes. Their types may refer to the
+declared variables, at most six, and every use must instantiate the
+scheme at the declared number of types. Primitives retain their ordinary
+rules. Every checked result in this mode includes an extra final field
+`(parameters ((NAME LABEL COUNT TYPE) ...))`. It lists the first
+declaration of each new parameter label, including its type as read
+by the grammar. A later definition leaves that declaration visible.
+
+For example, the Mathdata producer builds
+tests/megalodon/computed_kernel/mathdata_choice.sexpr from the matching
+.mg file. Its single theorem uses the parameter niChoose and the axiom
+chooseLaw. Removing the axiom or specializing its proof at the wrong
+type makes the proof fail.
+
 What is not looked at
 ---------------------
 
@@ -110,8 +129,8 @@ the worst line:
                                value
      (NamedTwice NAME)         another record has this name
      (TypeVariables N)         a type mentions a type variable that is not among
-                               the N of the record, or a constant without a value
-                               has type variables, or something has more than six
+                               the N of the record, a parameter exceeds the
+                               selected policy, or something has more than six
      (WithoutProof NAME)       another record stands where the proof of the
                                theorem has to stand
      (WithoutQed NAME)         no (QED) stands behind the proof
@@ -153,18 +172,79 @@ When a term is computed, the program takes the first result that it finds. If
 this gives no proof, it asks once more and looks at every result. The second
 search has a bound, and a record that it does not decide is Undecided.
 
-Where Megalodon says something else
------------------------------------
+Producer messages and tuples
+----------------------------
 
-tests/megalodon/corpus_verdicts.tsv lists 74 example documents of Megalodon. It
-accepts 68 of them, and these 68 are accepted here. Two kinds of documents that
-it accepts are refused here:
+The reader recognizes two forms of message in the producer's output.
+Opacity warnings may occur between declarations. While a proof is open,
+the tactic can report a successful search in the form
+`Line 54 Char 12: Use ?t:?` or `Line 120 Char 10: Use ??`. Neither counts
+as a record. The original line numbers remain in refusal messages.
+The proof still needs its own record and closing QED. Failed searches
+and arbitrary diagnostic text remain errors in the file.
 
-  Messages       Megalodon prints a warning, or the answer to a tactic ?t:?,
-                 between the records. That line is refused, because it is no
-                 record. All records begin with (.
-  Tuples         A tuple [a, b] in a term is printed with a wrong type at one of
-                 its binders, so it is no term of the logic.
+For a tuple [a,b] of sets, the selector in the body has type
+set -> set -> set. The Megalodon 1.13 producer can print the type of the
+entire tuple at that binder. This changes both the term and its label.
+The checker refuses this record. MeTTapedia's private producer build
+corrects the binder before generating terms and labels. From MeTTapedia,
+choose a new output directory and run
+
+  python3 megalodon/tools/build_source_candidate.py --proof-stream-only --output DIR
+  python3 megalodon/tools/test_tuple_export.py --compiler DIR/megalodon
+
+Use DIR/megalodon to regenerate FILE from the original source. The option
+keeps the release's Proofgold metadata checks. For the separate Mathdata
+producer, omit --proof-stream-only when building in a new directory.
+Of the 70 inputs in tests/megalodon/elab, only the output of
+meta_tuple_ok.mg changes.
+The 13 successful exports pass both readers and the 57 failed exports
+give no complete document.
+
+The separate Mathdata document API
+----------------------------------
+
+The upstream OCaml Mathdata.check_doc interface admits a type abstraction
+inside a term. In Megalodon 1.13 its term substitution can leave a variable
+behind that binder. This can both reject a valid proof and admit a proof
+of False without axioms. The private MeTTapedia build repairs substitution
+and free-variable traversal in its copy of mathdata.ml. Run DIR/check_mathdata
+to repeat the six document checks and nine scope checks.
+
+The -sexprinfo producer checks proofs with syntax.ml. Its calls into
+Mathdata compute identifiers. The generated checker reads type parameters
+on declarations, and TPAP instantiates a named constant or primitive.
+There is no term constructor for the nested type abstraction. The native
+MeTTa interface also declines proofs containing it as outside its protected
+fragment. The document API and these two checks cover different syntax.
+
+Checking the example sources
+----------------------------
+
+Six mml21 files depend on the definition of False and the notation for
+equality. From the examples directory, supply an axiom-free signature
+before the document. For example, with megalodon on PATH, run
+
+  megalodon -sexprinfo -I pfgbounties/RamseyPreamble.mgs mml21/t3_xregular_manual1.mg
+
+The separate t3_xregular.mg declares its own preamble, including Eps_i_ax,
+and admits the statement proved in t3_xregular_manual1.mg. The four
+single manual proofs also occur in t3t4t5t6_xregular_manual1.mg. Together these
+give eight proof checks for four statements. The last source,
+t48_ordinal3.mg, ends with Admitted. The 74 entries in
+tests/megalodon/corpus_verdicts.tsv therefore have 73 acceptances and
+one conditional result. From the project root, test all six fragments
+with and without the signature, the standalone source and a swapped proof
+with both readers using
+
+  python3 -B tests/megalodon/check_mml21.py MEGALODON_ROOT
+
+The 1.13 examples also include 1,548 Proofgold translations with the
+proofs omitted. Use -owned ownedSep132023 in pfghotgdocsSep142023,
+as its README specifies. These documents have no checked theorems.
+All 1,661 example inputs produced complete exports with the signatures
+and passed the parser route. The 9,233 proof checks across the exports
+count repeated theorems each time they appear in different documents.
 
 What a verdict rests on
 -----------------------

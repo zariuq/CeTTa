@@ -741,6 +741,112 @@ def main():
           r'findall(Y,distinct(member(Y,[b,a,a,b])),[b,a]),'
           r'findall(Y,offset(1,between(1,3,Y)),[2,3]),call_nth(member(A,[a,b,c]),2),A==b',
           ":- use_module(library(solution_sequences)).")
+    check("set_prolog_flag(agc_margin,0),statistics(agc,A),"
+          "forall(between(1,40,I),atom_concat(zero_margin,I,_)),statistics(agc,A),"
+          "garbage_collect_atoms,statistics(agc,B),B>A,"
+          "set_prolog_flag(agc_margin,10),"
+          "forall(between(1,40,_),atom_concat(repeated_name,1,_)),statistics(agc,B),"
+          "forall(between(1,40,K),atom_concat(fresh_name,K,_)),statistics(agc,C),C>B")
+    # A collection turn borrows an executor. Stopping it leaves a later
+    # request free to acquire a new one. Check the actual host workers.
+    if sys.platform.startswith("linux") and Path("/proc/self/task").is_dir():
+        check("workers(N),set_prolog_gc_thread(false),garbage_collect_atoms,workers(N),"
+              "set_prolog_gc_thread(true),garbage_collect_atoms,workers(M),M=:=N+1,"
+              "set_prolog_gc_thread(stop),returned(N),"
+              "assertz(row(a)),retractall(row(_)),garbage_collect_clauses,workers(M),"
+              "set_prolog_gc_thread(false),returned(N)",
+              ":- dynamic row/1.\n"
+              "workers(N) :- directory_files('/proc/self/task',Names),length(Names,N).\n"
+              "returned(N) :- between(1,100,_),(workers(N)->!;sleep(0.001),fail).")
+    # A rejected match or conversion must leave the process setting alone.
+    check(r"thread_setconcurrency(Old,Old),\+thread_setconcurrency(other,3),"
+          r"catch(thread_setconcurrency(_,bad),error(type_error(integer,bad),_),A=type),A==type,"
+          r"catch(thread_setconcurrency(_,_),error(instantiation_error,_),B=missing),B==missing,"
+          r"thread_setconcurrency(Old,Old)")
+    if sys.platform.startswith("linux"):
+        check("setup_call_cleanup(thread_setconcurrency(Old,3),"
+              "thread_setconcurrency(3,3),thread_setconcurrency(_,Old))")
+        if Path("/proc/thread-self/status").is_file() and hasattr(os, "sched_getaffinity"):
+            # Read back the kernel's mask while each worker is running.
+            # Two logical workers can alternate on the same host thread.
+            processors = sorted(os.sched_getaffinity(0))
+            check(f"launch({processors[0]},Left),launch({processors[-1]},Right),"
+                  "thread_join(Left,true),thread_join(Right,true),"
+                  f"thread_affinity(main,{processors},{processors})",
+                  r""":- use_module(library(readutil)).
+                  launch(N,T) :- thread_create((pinned(N),sleep(0.01),pinned(N)),T,[affinity([N])]).
+                  pinned(N) :-
+                      setup_call_cleanup(open('/proc/thread-self/status',read,S),
+                                         observed(S,N),close(S)).
+                  observed(S,N) :-
+                      repeat,read_line_to_string(S,Line),
+                      ( Line == end_of_file -> !,fail
+                      ; sub_string(Line,0,_,_,"Cpus_allowed_list:"),!,
+                        split_string(Line,"\t ","\t ",[_,Only]),number_string(N,Only) ).
+                  """)
+    # A list of debugger or reader settings has no further answers.
+    # A failing test or an invalid request cannot publish a prefix.
+    check(r"findall(ok,visible([+unify]),[ok]),visible(?(unify)),"
+          r"\+visible([-call,?(call)]),visible(?(call)),"
+          r"findall(ok,leash([-exit]),[ok]),\+leash(?(exit)),"
+          r"findall(ok,style_check([+singleton]),[ok]),"
+          r"catch(style_check([-singleton,invalid]),error(type_error(_,invalid),_),true),"
+          r"style_check(?(singleton))")
+    check("forall(between(18446744073709551613,18446744073709551615,N),"
+          "(prolog_skip_level(_,N),prolog_skip_level(N,N)))")
+    # The redo action names the parent. Its prefix must run again.
+    check("trace,findall(X,b(X),[1,1,2]),notrace,nodebug,findall(x,entered,[x,x])",
+          ":- dynamic entered/0, tried/0.\n"
+          ":- multifile user:prolog_trace_interception/4.\n"
+          "user:prolog_trace_interception(Port,F,_,Act) :- "
+          r"(Port=redo(_),prolog_frame_attribute(F,goal,c(_)),\+tried,"
+          "prolog_frame_attribute(F,parent,P),prolog_frame_attribute(P,goal,b(_)) -> "
+          "assertz(tried),Act=retry(P);Act=continue).\n"
+          "b(X) :- assertz(entered),c(X). c(1). c(2).")
+    # Compiling a previously seen conjunction cannot bring the outer
+    # collector's alternative inside that conjunction.
+    check("forall(between(1,5,_),findall(D,(true,deterministic(D)),[true])),"
+          "forall(between(1,5,_),findall(X-D,inside(X,D),[a-true,b-true]))",
+          ":- use_module(library(lists)).\n"
+          "inside(X,D) :- member(X,[a,b]),call((true,deterministic(D))).")
+    # Each restraint reports its own declaration. The order of output
+    # variables cannot silently turn a proof into an open answer.
+    bounded = (":- use_module(library(wfs)).\n"
+               ":- table a/2 as answer_abstract(1), b/2 as answer_abstract(1).\n"
+               ":- table count_only/1 as max_answers(2), inp/1 as subgoal_abstract(1).\n"
+               "a(f(g(x)),f(y)). b(f(y),f(g(x))). count_only(x). inp(f(g(a))).")
+    check("findall(P,predicate_property(a(_,_),tabled(P)),[variant,answer_abstract(1)]),"
+          "findall(P,predicate_property(count_only(_),tabled(P)),[variant,max_answers(2)]),"
+          "findall(P,predicate_property(inp(_),tabled(P)),[variant,subgoal_abstract(1)])", bounded)
+    check("set_prolog_flag(max_table_answer_size_action,bounded_rationality),"
+          "call_delays(a(X,Y),true),X==f(g(x)),Y==f(y),"
+          "call_delays(b(A,B),true),A==Y,B==X", bounded)
+    check(r"set_prolog_flag(max_table_subgoal_size_action,abstract),"
+          r"tnot(inp(f(g(b)))),\+tnot(inp(f(g(a))))", bounded)
+    # Start both producers before releasing either of them. A reader
+    # waiting for the opposite producer would complete a wait cycle.
+    # A subsequent read of the completed tables does not wait.
+    cycle = (":- use_module(library(tableutil)).\n"
+             ":- dynamic started/1. :- table p/1 as shared. :- table q/1 as shared.\n"
+             "gate(K) :- (started(K) -> true ; assertz(started(K)),"
+             "thread_send_message(main,ready(K)),thread_get_message(go)).\n"
+             "p(X) :- gate(p), q(Y), Y<2, X is Y+1. p(0).\n"
+             "q(X) :- gate(q), p(Y), Y<2, X is Y+1. q(0).\n"
+             "answers(K) :- findall(X,call(K,X),L),msort(L,[0,1,2]).\n"
+             "one(K,I) :- thread_create(answers(K),I,[]),"
+             "thread_get_message(main,ready(K),[timeout(4)]).")
+    check("one(p,A),one(q,B),thread_send_message(A,go),thread_send_message(B,go),"
+          "thread_join(A,true),thread_join(B,true),"
+          "table_statistics(deadlock,D),D>0,table_statistics(wait,W),W>0,"
+          "table_statistics(p(_),deadlock,P),table_statistics(q(_),deadlock,Q),D=:=P+Q,"
+          "answers(p),answers(q),table_statistics(deadlock,D),table_statistics(wait,W)", cycle)
+    # A reported weak import conflict cannot clear a syntax error in
+    # either part of the same load. The usable exports still arrive.
+    imports = (":- use_module(library(dialect/sicstus4/lists)).\n"
+               ":- use_module(library(lists)).\n")
+    for program in ("bad(.\n" + imports, imports + "bad(.\n"):
+        check("numlist(2,3,[2,3])", program, error="syntax_error",
+              output="true ;\nfalse.\n", show=True)
     # A worker has no source of its own until it starts a load. Its
     # caller is still in the same directive when the worker returns.
     loading = (":- use_module(library(thread)).\n"
@@ -804,6 +910,15 @@ def main():
           r'sum_list([1,2,3],6),max_list([1,3,2],3),min_list([3,1,2],1)')
     check(r'random_between(7,7,7),random(R),R>=0,R<1,process_id(P),integer(P),P>0',
           ":- use_module(library(random)). :- use_module(library(process)).")
+    # A recursive wait must not deadlock on the module it already
+    # owns. A malformed list must raise before any trial effects.
+    for outer in ("thread_wait", "thread_update"):
+        check(f"catch(({outer}(thread_wait(true,[]),[]),fail),"
+              "error(permission_error(thread,wait,true),_),true),thread_wait(true,[])")
+    for keys, error in (("bad", "type_error(list,bad)"), ("[p/1|bad]", "type_error(list,bad)"),
+                        ("[p/1|_]", "instantiation_error")):
+        check(f"catch((thread_wait(assertz(started),[wait_preds({keys})]),fail),"
+              f"error({error},_),true)," r"\+ started", ":- dynamic started/0.")
     # An explicit release followed by a fresh acquisition gives a new
     # obligation. A finalizer cannot release its replacement, even if
     # name, owner and depth are the same.
@@ -950,8 +1065,9 @@ def main():
           r"findall(N,price(two,N),[5]),findall(N,price(three,N),[5,7]),"
           r"answer_residual(price(three,7),(unknown(blue),tnot(unknown(red)))),"
           r"abolish_table_subgoals(unknown(_)),\+current_table(adjusted(_),_)", closed_late)
-    check(r"catch(price(open,_),error(permission_error(aggregate,conditional_answers,price/2),_),"
-          r"R=blocked),R==blocked,\+current_table(price(open,_),_)", closed_late)
+    check(r"findall(N,price(open,N),[4,2]),\+tnot(price(open,_)),"
+          r"answer_residual(price(open,2),unknown(X)),var(X),"
+          r"answer_residual(price(open,4),tnot(unknown(Y))),var(Y)", closed_late)
     check(r"findall(N-D,call_delays(price(N),D),[4-true]),"
           r"abolish_all_tables,findall(N-D,call_delays(rev(N),D),[4-true])",
           ":- use_module(library(wfs)). :- table price(lattice(low/3)),rev(lattice(low/3)). "

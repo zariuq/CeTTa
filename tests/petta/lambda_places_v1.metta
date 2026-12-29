@@ -98,6 +98,17 @@
                (+ $t ($self $self (- $n 1))))))
    ($f $f 3))
 
+; Each caller reads its local only after its child returns. A collection
+; must keep those bindings both with and without a pending alternative.
+(= (lp-later $n)
+   (let $sum (|-> ($self $i)
+               (if (== $i 0) 0
+                 (let $term (+ 100 $i)
+                   (let $tail ($self $self (- $i 1)) (+ $tail $term)))))
+     ($sum $sum $n)))
+!(lp-later 40)
+!(collapse (lp-later (superpose (40 41))))
+
 ; 7. GC / backtracking slot reuse loop.
 (= (lp-mk4 $a) (|-> ($b) (|-> ($c) (|-> ($d) (+ $a (+ $b (+ $c $d)))))))
 (= (lp-loop $n $f $acc)

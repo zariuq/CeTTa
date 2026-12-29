@@ -15,7 +15,10 @@
        (if (observed:agreement $path $entry $program)
            (system:write stdout (format-args "shared {} {}\n" ($path $entry)))
            (agreement:failed $path $entry)))
-      ((gslt:module-read cesta $_tree) (system:write stdout (format-args "general {} {}\n" ($path $entry))))
+      ((gslt:module-read cesta $_tree)
+       (case (observed:from-value $path $entry)
+         (((Compiled $_n $_k $_code) (system:write stdout (format-args "general {} {}\n" ($path $entry))))
+          ($_declined (system:write stdout (format-args "declined {} {}\n" ($path $entry)))))))
       ($_ (agreement:failed $path $entry)))))
 
 (= (agreement:entries $parser $path $source LNil) done)

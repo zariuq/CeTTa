@@ -9,6 +9,9 @@ true
 true
 true
 true
+true
+true
+true
 1
 true
 separate
@@ -22,3 +25,6 @@ true
 ((a (a a)) (b (b b)))
 (allowed other)
 ((input_datum) (result_datum))
+(Error (cetta_image_private) (undecided ((put_attrs $V0 (att sample chosen ())))))
+(Error (cetta_image_mixed) (undecided (: system undefined) ((put_attrs $V0 (att sample chosen ())))))
+ok

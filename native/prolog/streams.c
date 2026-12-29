@@ -952,6 +952,8 @@ bool pl_open_file(Pl *p, const PlCall *call) {
     Name file = swi ? swi_arguments(p, call, &o) : iso_arguments(p, call, &o);
     if (!file)
         return false;
+    if (!o.command && pl_route_iri(p, call, file))
+        return true;
     if (!swi && o.alias && pl_find_stream(p, o.named, NULL))
         return pl_atom_permission(p, "open", "source_sink", o.alias);
     o.stream.path = o.command ? NULL : intern(p, file);

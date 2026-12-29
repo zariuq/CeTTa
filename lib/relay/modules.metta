@@ -3,6 +3,8 @@
 ;   (module NAME FILES... OPTIONS...)
 ;     (prefix P)          what the files write before the module's names; NAME
 ;     (exports NAMES...)  what an importer gets; all of the module's names
+;       Explicitly listing receive also lets extended profiles send two
+;       closed data operands to that entry and obtain one closed answer.
 ;     (open NAMES...)     what a program may give further equations; none
 ;   (own FILE WORDS...)   words of FILE that it uses without defining them
 ;
@@ -16,6 +18,8 @@
 (module system system)
 (module fs fs)
 (module json json)
+(module code-index code-index (exports read))
+(module receiver receiver (exports ask))
 
 ; Families and functions that the checker knows
 (module identity relay_identity)
@@ -131,6 +135,7 @@
 (module modal relay_modal
               (exports frontier targets articles for-target some every build uniform
                        closed? diamond box forward-box image check))
+(module oslf-evidence relay_oslf_evidence (exports propose check replay))
 (module syntax relay_formation relay_syntax
                (exports identity describe scheme prove replay fold folder checker ports goals watch bodies revision))
 (module derive relay_displayed
@@ -149,8 +154,9 @@
                            layer replay-layer carry-layer prepare-layer retain-layer method-body model align))
 (module cuts relay_exclusions (exports begin via gap revise))
 (module reasons relay_reasons (exports search carry value-claim retain))
-(module article relay_article)
-(module checker relay_checker (exports open image check infer))
+(module article relay_article
+                (exports rules read usage excluding size expand question certify export publish derive receive))
+(module checker relay_checker (exports open image check infer receive))
 (module compact relay_descriptions)
 (module stock relay_stocks)
 (module hotg relay_hotg)
@@ -208,6 +214,8 @@
 (module lib_lean lib_lean relay_lean_evidence (prefix lean))
 (module megalodon megalodon (prefix mg))
 (module holkernel holkernel (prefix hol))
+(module hol-beta relay_hol_beta (prefix beta) (exports step check))
+(module let-laws relay_let_laws (prefix law) (exports meaning prove check receive))
 (module mm0kernel mm0kernel (prefix mm0))
 
 ; Equality between the terms of a clause.

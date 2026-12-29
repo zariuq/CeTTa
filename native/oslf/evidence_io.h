@@ -2,8 +2,8 @@
 #define CETTA_OSLF_EVIDENCE_IO_H
 
 /* Replay compares the descriptive part of an image with the actual input.
- * The untrusted choices are arrays of natural numbers. The witness language
- * has no names to resolve, declarations to install or expressions to run. */
+ * The numerical choices in this reader introduce no declarations. The
+ * formula checker separately checks any closed judgment derivations. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

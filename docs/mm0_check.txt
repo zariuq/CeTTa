@@ -71,6 +71,8 @@ agree on such a library.
 This command does not compare the declarations with a specification file
 (.mm0), so whoever wants to trust a library has to read its axioms and
 statements. tools/check_mm0_spec.metta does it: docs/mm0_spec_check.txt.
+That command can also check input and output strings. Their expressions
+and the bytes of the input are available only with the specification.
 
 The program decides the steps of a proof by what its statements say, and it is
 less strict than MM0's own verifier in three places. Two bound variables of a

@@ -11,3 +11,4 @@ true
 true
 true
 (translatePredicate (unknown-predicate a $V0))
+(Error (existence_error procedure (/ unknown-predicate 2)) (context (: system (/ <meta-call> 1)) $V0))

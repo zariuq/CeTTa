@@ -1,6 +1,7 @@
 ; First-class language packages (HE dialect entrypoint).
-; Imports HE standard libraries, provides the 6 HE lang-dialect:* hooks,
+; Imports HE standard libraries, provides the 5 HE lang-dialect:* hooks,
 ; and loads the shared implementation in lib/lang_core.metta.
+; Keep execution with the selected language's own compiler and runtime.
 !(import! &self lib_module)
 !(import! &self langdef)
 !(import! &self system)
@@ -8,7 +9,6 @@
 !(import! &self str)
 !(import! &self json)
 !(import! &self tcalc_gslt_transform)
-!(import! &self metta_il)
 
 (: __cetta_lib_module_compile_language_v1 (-> Atom Atom Atom))
 
@@ -22,9 +22,6 @@
 (= (lang-dialect:compile-native $language $source)
    (function (chain (eval (__cetta_lib_module_compile_language_v1 $language $source))
      $result (return $result))))
-
-(= (lang-dialect:try-import-mil)
-   ())
 
 (= (lang-dialect:try-parse $source)
    (parse $source))

@@ -77,8 +77,8 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"current_op", 3, PL_ANSWERS, .holds = pl_current_operators},
                                          {"char_conversion", 2, PL_COMMAND, .holds = pl_convert_character},
                                          {"current_char_conversion", 2, PL_ANSWERS, .holds = pl_current_conversions},
-                                         {"open", 3, PL_COMMAND, .holds = pl_open_file},
-                                         {"open", 4, PL_COMMAND, .holds = pl_open_file},
+                                         {"open", 3, PL_PAUSES, .holds = pl_open_file},
+                                         {"open", 4, PL_PAUSES, .holds = pl_open_file},
                                          {"close", 1, PL_PAUSES, .holds = pl_close_file},
                                          {"close", 2, PL_PAUSES, .holds = pl_close_file},
                                          {"stream_property", 2, PL_ANSWERS, .holds = pl_stream_property},
@@ -167,6 +167,10 @@ static const PlSignature predicates[] = {{"subsumes_term", 2},
                                          {"nl", 0, PL_COMMAND, .holds = pl_new_line},
                                          {"op", 3, PL_COMMAND, .holds = declare_operators}};
 enum { ISO_PREDICATES = sizeof(predicates) / sizeof(*predicates) };
+/* WG17 resolution A1 (2024). These introduce directives and rules.
+ * A program cannot define them, but neither is a callable built-in. */
+static const PlSignature syntax[] = {{":-", 1}, {":-", 2}};
+enum { ISO_NAMES = ISO_PREDICATES + sizeof(syntax) / sizeof(*syntax) };
 
 /* Character, code, number and atom relations require no program lookup
  * or access to streams. Use the same signatures for recognition before a
@@ -187,7 +191,9 @@ bool pl_iso_text_relation(const char *name, size_t arity) {
 enum { FLAGGED = 1 << 30, NO_BUILTIN = 1 << 29 };
 static const PlSignature *numbered(uint32_t kind) {
     uint32_t number = kind & (NO_BUILTIN - 1);
-    return number <= ISO_PREDICATES ? &predicates[number - 1] : pl_swi_signature(number);
+    if (number <= ISO_PREDICATES)
+        return &predicates[number - 1];
+    return number <= ISO_NAMES ? &syntax[number - ISO_PREDICATES - 1] : pl_swi_signature(number);
 }
 /* Where the kind of a name stands, or a free place with 0. */
 static uint32_t *place(Pl *p, Name name, unsigned arity) {
@@ -211,6 +217,8 @@ void pl_enter_builtins(Pl *p) {
     const PlSignature *s;
     for (uint32_t i = 0; i < ISO_PREDICATES; ++i)
         enter(p, &predicates[i], i + 1, swi ? 0 : FLAGGED);
+    for (uint32_t i = ISO_PREDICATES + 1; !swi && i <= ISO_NAMES; ++i)
+        enter(p, numbered(i), i | NO_BUILTIN, FLAGGED);
     for (uint32_t i = 0; swi && (s = pl_swi_next(&i));)
         enter(p, s, i, 0);
     for (uint32_t i = 0; swi && (s = pl_swi_flagged(&i));)
@@ -392,11 +400,12 @@ Pred *pl_clause_access(Pl *p, Name module, Name name, unsigned arity, bool retra
      * A removal only touches the module's own predicate. */
     Pred *pred = retract ? pl_pred_in(p, module, name, arity, false)
                          : pl_lookup_procedure(p, module, name, arity);
-    /* With no definition the name may be a built-in. Its clauses are
-     * private. Only a protected one is a static procedure to retract from. */
-    bool builtin = !(pred && pred->defined) &&
-                   (retract ? pl_protected(p, name, arity) : pl_reserved(p, name, arity));
-    if (builtin || (pred && (pred->protected || pred->system_link)) ||
+    /* ISO protects the syntax names even before any attempt to define
+     * them. SWI allows a local definition of some private built-ins. */
+    bool restricted = !(pred && pred->defined) &&
+                      (retract || !pl_swi(p) ? pl_protected(p, name, arity)
+                                              : pl_reserved(p, name, arity));
+    if (restricted || (pred && (pred->protected || pred->system_link)) ||
         (pred && pred->defined && !pred->dynamic &&
          (retract || !pl_swi(p) || (p->protect_static_code && !pred->clausable)))) {
         pl_permission(p, retract ? "modify" : "access",

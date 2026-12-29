@@ -1,0 +1,134 @@
+-- A law presented once and realized by two ground conversions.
+Module Interpretations {
+  Theory Required {
+    Types { Key; Reply; }
+    Terms {
+      Lookup . k:Key |- : Reply;
+      Ok . |- : Reply;
+    }
+    Equations { Total . k:Key |- "Lookup"(k) = "Ok"(); }
+  }
+  Theory Actual {
+    Types { Key; Reply; }
+    Terms {
+      Lookup . k:Key |- : Reply;
+      Ok . |- : Reply;
+      Key ::= "First" | "Second";
+    }
+    Equations {
+      Hit1: (Lookup First) = Ok;
+      Hit2: (Lookup Second) = Ok;
+    }
+  }
+  Theory Using(arg:Required) {
+    arg
+    Types { Call; }
+    Terms { Request . k:Key |- : Call; }
+    Rewrites { Read: (Request k) ~> (Lookup k); }
+  }
+  Theory Extended {
+    Using(Actual)
+    Terms { Missing . |- : Key; }
+  }
+
+  -- A second reading uses functions presented by their typed graphs.
+  Theory SelfInverse {
+    Types { X; }
+    Terms { Switch . x:X |- : X; }
+    Equations { Twice . x:X |- "Switch"("Switch"(x)) = x; }
+  }
+  Theory Bits {
+    Types { Digit; }
+    Terms { Digit ::= "Zero" | "One"; }
+    Judgments { turn(Digit,Digit); }
+    Inferences { Set: turn(Zero,One); Reset: turn(One,Zero); }
+  }
+  Theory Alternative { Bits Inferences { Stay: turn(Zero,Zero); } }
+  Theory Partial {
+    Types { Digit; }
+    Terms { Digit ::= "Zero" | "One"; }
+    Judgments { turn(Digit,Digit); }
+    Inferences { Set: turn(Zero,One); }
+  }
+  Theory Constant { Partial Inferences { Keep: turn(One,One); } }
+
+  Theory Guarded {
+    Types { X; }
+    Terms { Project . x:X |- : X; }
+    Judgments { selected(X); blocked(X) -> (X); }
+    Equations {
+      Identity . x:X | selected(x), not blocked(x) |- "Project"(x) = x;
+    }
+  }
+  Theory Directed {
+    Types { X; }
+    Terms { Project . x:X |- : X; Done . |- : X; }
+    Equations { Selected . x:X | x ~> "Done" |- "Project"(x) = x; }
+  }
+  Theory Along {
+    Types { X; }
+    Terms { Project . x:X |- : X; Done . |- : X; }
+    Equations { Selected . x:X | x ~>* "Done" |- "Project"(x) = x; }
+  }
+  Theory Digits {
+    Types { Digit; Void; }
+    Terms { Digit ::= "Zero" | "One"; }
+    Judgments { project(Digit,Digit); choose(Digit); reason(Digit) -> (Digit); }
+    Inferences {
+      First: project(Zero,Zero); Second: project(One,Zero);
+      Take: choose(Zero); Also: choose(One);
+    }
+    Rewrites { Advance: Zero ~> One; }
+  }
+  Theory Limited {
+    Digits
+    Inferences { Deny: reason(One,Zero); }
+  }
+  Theory Filed {
+    Digits
+    Terms { Record . x:Digit,y:Digit |- : Packet; }
+    Rewrites { Check . x:Digit,y:Digit | "Waiver"(x,y) |- "Record"(x,y) ~> x; }
+  }
+  Theory Loop {
+    Digits
+    Rewrites { Again: One ~> One; }
+  }
+
+  Theory PairOfNames {
+    Types { N; Body; }
+    Terms {
+      F . ^[a,b].v:[N -> N -> N] |- : Body;
+      G . ^[a,b].v:[N -> N -> N] |- : Body;
+    }
+  }
+  Theory SamePlace {
+    PairOfNames
+    Equations { Rename: (F ^a.^b.a) = (G ^x.^y.x); }
+  }
+  Theory OtherPlace {
+    PairOfNames
+    Equations { Capture: (F ^a.^b.a) = (G ^x.^y.y); }
+  }
+  Theory HasNoInput {
+    Types { X; Impossible; }
+    Terms { X ::= "L" | "R"; }
+    Equations { Any . missing:Impossible |- "L" = "R"; }
+  }
+  Theory Abstractions {
+    Types { Name; Term; }
+    Terms { Scope . ^[x,y].v:[Name -> Name -> Name] |- : Term; }
+  }
+
+  Family Reading {
+    selection = law(models("SelfInverse",sorts(["X","Digit"]),operators(["Switch",graph("turn")])));
+    ask valid = stage("Bits"), selection;
+    ask many = stage("Alternative"), selection;
+    ask missing = stage("Partial"), selection;
+    ask wrong = stage("Constant"), selection;
+    bound = law(models("Guarded",sorts(["X","Digit"]),operators(["Project",graph("project")]),
+                       judgments(["selected","choose"],["blocked","reason"])));
+    ask restricted = stage("Limited"), bound;
+    ask unrestricted = stage("Digits"), bound;
+  }
+  theory Using(Actual)
+}

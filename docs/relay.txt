@@ -4348,6 +4348,173 @@ comparison. The benchmark asks 23 questions, counts 30 proofs,
 recovers each statement and checks rejection after a changed input.
 Two proofs of the same successor comparison contribute two counts.
 
+Sharing proofs between MeTTa dialects
+-------------------------------------
+
+Run the same file in any of these modes.
+
+    ./cetta --quiet --lang relay examples/relay/observations/across_dialects.metta
+    ./cetta --quiet --lang petta --profile extended examples/relay/observations/across_dialects.metta
+    ./cetta --quiet --lang he --profile extended examples/relay/observations/across_dialects.metta
+
+    !(import! &self (library article))
+    !(import! &self (library checker))
+    !(let (Certified $page (has $proof $term $type))
+          (article:derive Dependent (fn x Nat (succ x)) 3 60000)
+       (checker:infer $page (has $proof) 250000))
+
+The author supplies a term. The receiver gets only its proof and
+recovers both the term and its type. Here the type is (Pi Nat Nat).
+The example also changes a bound variable and tries a smaller budget.
+NotDerived says a completed search failed to derive that claim.
+Pending means the caller can try again with more work.
+
+    article:derive  PAGE TERM PASSES BUDGET
+    article:certify PAGE CLAIM BUDGET
+    checker:infer   PROOF-PAGE INPUTS BUDGET
+    checker:check   PROOF-PAGE CLAIM-WITH-PROOF BUDGET
+
+Use Dependent with DependentProofs or ExplicitPaths with ExplicitPathsProofs.
+PASSES bounds elaboration to a stable term. BUDGET applies to each
+field check and search. Derive preserves an application as written.
+Certify takes an explicit judgment such as (has zero Nat). Check
+accepts (has PROOF zero Nat) only when that proof establishes it.
+A closed indexed proof can sit beside a named claim. An index cannot
+reach into a neighbouring binder.
+
+For a literal application inside a judgment, use a message to hold
+the whole request in all three modes.
+
+    !(article:receive Dependent (Certify (has (App (fn x Nat (succ x)) zero) Nat) 60000))
+    !(checker:receive DependentProofs (Infer (has (proof:AtHome (proof:Initial Here))) 5000))
+
+In ordinary Relay, article:certify, checker:infer and checker:check
+evaluate their operands as usual. A stored claim such as &claim works
+directly. Quote a literal claim to prevent reduction inside it. In the
+extended profiles these libraries take data. Use let to pass a computed
+claim. The receive forms also accept (Derive TERM PASSES BUDGET) for
+article and (For CLAIM-WITH-PROOF BUDGET) for checker.
+
+In Relay, (library NAME) selects the installed module even beside a
+local module named NAME. A bare name still prefers the local module.
+In PeTTa and HE extended the two libraries send data to ordinary
+Relay in the same process. Each caller has its own receiving session.
+Its Space and definitions are separate from the caller's. Supply closed
+terms using expressions, symbols, Booleans, signed 64-bit integers and
+strings. PeTTa writes the Boolean results as true and false.
+
+Relay modules must explicitly export receive to accept messages from
+another language. Exactly one unconditional completed value may return.
+Free variables and live handles stay with their owner. Outside data,
+Outside receiver and Outside response describe failures at this boundary.
+
+Calling a library in its own dialect
+-------------------------------------
+
+    !(import! &self (library receiver))
+    !(receiver:ask (petta combinatorics) pairs (1 1 4))
+    !(receiver:ask (he division) divmod (-23 5))
+
+These calls give ((1 1) (1 4) (1 4)) and (DivMod -5 2). The first uses
+PeTTa's choose2l. The second uses HE's dotted math names. Each target
+keeps its own imports. An equation for choose2l in the caller stays local.
+See examples/relay/observations/library_calls.metta in ordinary Relay,
+PeTTa extended and HE extended.
+
+    !(receiver:ask (he division) divmod ((+ 3 4) 4))
+    !(let $n (+ 3 4) (receiver:ask (he division) divmod ($n 4)))
+
+The first request gives (Outside data). The second supplies two integers
+and gives (DivMod 1 3). The receiver defines the data it accepts. For a
+proof library a binding tree can be data. The arithmetic callers need
+actual integers. A bare target such as checker selects the Relay library.
+
+PeTTa and HE use an installed adapter in lib/DIALECT/receivers/NAME.metta.
+Each adapter defines (receive TOPIC MESSAGE) and explicitly returns
+(Delivered VALUE) or (Outside REASON). The caller sees VALUE or the
+refusal. A residual call or multiple separate returns give (Outside
+response). Adapters can deliver a sequence as one value. A receiving
+session cannot make another receiver call.
+
+One rewrite of a module
+-----------------------
+
+    file=tests/tcalc/modules/gslt/FullLambda.module
+    ./cetta --quiet --lang he --profile extended tools/module_steps.metta \
+      "$(cat "$file")" FullLambda Term '"App"("Lam"(^x.x),"Ok")' 1000
+
+The same command works with --lang petta --profile extended and --lang
+relay. The PeTTa receiver uses the scoped GSLT compiler and Transform's
+outgoing observation. It returns an edge to Ok with a Beta witness.
+The arguments are data. The module supplies no permission to read imports.
+
+    (receiver:ask (petta module) THEORY SOURCE-TEXT)
+    (receiver:ask (petta module) THEORY
+       (Outgoing SOURCE-TEXT SORT SUBJECT-TEXT WORK))
+
+The first request gives Presented with the selected language. The second
+reads a closed subject at a named base sort. The work limit applies to
+edge enumeration after reading, elaboration and compilation. Complete
+with no edges means the search finished without finding a step. Pending
+keeps any edges already found and requires a new request to try again.
+Unadmitted reports a refusal such as an unknown theory or an unformed
+subject. Malformed reports invalid syntax. Reaching a state in several
+steps is a separate question.
+
+Regrouping let
+--------------
+
+    ./cetta --quiet --lang relay examples/relay/observations/let_association.metta
+
+The same file runs in HE extended and PeTTa extended. Each grouping
+returns the same six answers in the same order within its own dialect.
+This example has repeated answers. The order can differ across dialects.
+
+The second half states the law for an arbitrary ordered source and
+two bodies. Source names a producer. ApplyValue passes a bound value
+to a body. LetValue supplies the next consumer under a lexical binder.
+The interpretation sends each occurrence to the consumer in turn.
+
+    !(import! &self (library let-laws))
+    !(let-laws:meaning (LetValue (Source "items") (fn x (ApplyValue "expand" x))))
+
+let-laws:prove proposes one beta contraction of this continuation
+representation, returning Normal when none is available. The nested
+example needs BETA, INST and ABS. let-laws:check takes the original
+program, the proposed result and the proof. A fresh sealed HOL kernel
+checks the graph. The library requires the requested equality with
+no assumptions and no axioms. Changing which binder supplies the final
+argument gives (Refused conclusion). The law covers completed ordered
+answers. It grants no permission to reorder effects or suspended work.
+
+Even a body that ignores its bound name may run zero times or twice.
+For pure completed delivery, removing the binding is valid for every
+consumer of a given view exactly when it produces one state with the
+same visible value as the incoming state. Equality of possible values
+alone loses multiplicity and order.
+
+Reading a code index page
+-------------------------
+
+    !(import! &self (library code-index))
+    !(code-index:read "{\"query\":\"f\",\"items\":[],\"more\":true}")
+
+Pass one JSON result from the code-index command as data. For example,
+with code-index on the shell path, select only theorem entries.
+
+    page=$(code-index search CommonCall.result_iff --lang lean -k 10)
+    ./cetta --quiet --lang relay tools/code_index.metta "$page" theorem
+
+Search returns the query, ordered entries and the more flag. Links
+returns the source ID, relation, ordered entries and any outside-index
+records. IDs are local to the supplying snapshot. An empty selection
+in a page says nothing about unseen pages. The optional kind filter
+in tools/code_index.metta is ordinary MeTTa. This interface reads
+supplied pages and performs no filesystem search.
+
+Run make test-relay-dialects to check both examples, send proofs
+between fresh sessions and exercise the index reader.
+
 Local hypotheses in Transform
 -----------------------------
 
@@ -5227,8 +5394,11 @@ service requires the source document, even after compilation.
 
 With the workshop grant, the result is (Reply zero True).
 guest:book resolves the supplied modules once and returns a procedure
-for selecting theories. (Compile ENTRY) returns the executable
-Transform program, (Declarations ENTRY) returns a declaration table
+for selecting theories. (Presentation ENTRY) returns (Presented NAME
+LANGUAGE DECLARATIONS), including sorts without constructors. (Compile
+ENTRY) and (Firings ENTRY) return the executable
+Transform program. (Firings ENTRY Proofs) builds a proof checker.
+(Declarations ENTRY) returns a declaration table
 for inspection, and (Open ENTRY) creates the local service. A ports row
 gives numeric input and output positions. A rule-site row identifies
 the source declaration by its label, formal parameters, judgment and

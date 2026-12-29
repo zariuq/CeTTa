@@ -494,7 +494,19 @@
      (((gslt:theory-document $name $value $blocks)
        (gslt:computation-reading $name $value $blocks $theory $strategy none))
       ($other $other))))
+; A theory extension borrows just the question strategy. The selected
+; theory still supplies the rules, ports and arithmetic checks.
+(= (gslt:compile-using $path $theory $library $base $owner $strategy)
+   (gslt:compile-computing $path $theory $library (StrategyFrom $base $owner $library $strategy)))
 (= (gslt:computation-reading $name $value $blocks $theory $strategy $owner)
+   (case $strategy
+     (((StrategyFrom $path $source $library $key)
+       (case (gslt:read-theory-file $path $source $library)
+         (((gslt:theory-document $_name $_base $base-blocks)
+           (gslt:apply-strategy $name $value $base-blocks $source $key $owner))
+          ($other $other))))
+      ($local (gslt:apply-strategy $name $value $blocks $theory $local $owner)))))
+(= (gslt:apply-strategy $name $value $blocks $theory $strategy $owner)
    (case (gslt:question-strategies $theory $strategy $blocks)
      (((LCons (Questions $given $words $numbers) LNil)
        (case (scheme:elaborate $value)

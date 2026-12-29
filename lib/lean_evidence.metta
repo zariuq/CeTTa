@@ -1109,17 +1109,27 @@
              (() (lean:other-proof $rec $ctor $np $front $x))))))))
 
 (= (lean:from-indices $ctor $x)
-   (let* (((Declared $_keys $_type (ConstructorOf $family $np $nf)) (lean:get &lean:constants $ctor))
-          (true (> $nf 0))
+   (let* (($layout (lean:indexed-fields $ctor))
           ((Typed $at $_p) (lean:exposed (lean:infer $x)))
-          ((Spine $_f (Global $family $us $_t $_role) $args) (lean:spine $at ()))
+          ($form (lean:index-constructor $layout $at))
+          ((Typed $s $q) (lean:irrelevant $x $form)))
+     (Reduced $form $s $q)))
+
+; Propose a constructor using only fields supplied by actual indices.
+; Both the proof replacement and a closed counterexample still need
+; typing evidence at the original domain.
+(= (lean:indexed-fields $ctor)
+   (let* (((Declared $_keys $_type (ConstructorOf $family $np $nf)) (lean:get &lean:constants $ctor))
+          (true (> $nf 0)))
+     (Indexed $ctor $family $np $nf)))
+
+(= (lean:index-constructor (Indexed $ctor $family $np $nf) $at)
+   (let* (((Spine $_f (Global $family $us $_t $_role) $args) (lean:spine $at ()))
           ((Split $params $indices) (lean:split $np $args))
           (true (>= (size-atom $indices) $nf))
           ($type (lean:at (lean:declared-type $ctor $us) $params))
-          ($fields (lean:index-inputs $type $indices 0 $nf))
-          ($form (lean:apps (lean:constant $ctor $us) (append $params $fields)))
-          ((Typed $s $q) (lean:irrelevant $x $form)))
-     (Reduced $form $s $q)))
+          ($fields (lean:index-inputs $type $indices 0 $nf)))
+     (lean:apps (lean:constant $ctor $us) (append $params $fields))))
 
 (= (lean:index-inputs $type $indices $j $nf)
    (if (== $j $nf) ()

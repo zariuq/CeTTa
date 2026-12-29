@@ -1,0 +1,111 @@
+-- A two-letter alphabet gives exactly 2^n words of length n. A stamp
+-- fixes the alphabet, length and the particular word. The diagonal
+-- has a constructor only when its two indices agree.
+Module IndexedFibre {
+  Theory Data {
+    Inductives {
+      Bit parameters () indices () : Type {
+        Off () : Bit;
+        On () : Bit;
+      }
+      Nat parameters () indices () : Type {
+        Zero () : Nat;
+        Succ (previous : Nat) : Nat;
+      }
+      Word parameters (A : Type) indices (length : Nat) : Type {
+        Empty () : Word A Zero;
+        Push (n : Nat, symbol : A, rest : Word A n) : Word A (Succ n);
+      }
+      Stamp parameters (A : Type) indices (n : Nat, text : Word A n) : Type {
+        Signed (n : Nat, text : Word A n) : Stamp A n text;
+      }
+      Diagonal parameters () indices (a : Bit, b : Bit) : Type {
+        Same (x : Bit) : Diagonal x x;
+      }
+    }
+  }
+  -- Sort codes and terms have distinct namespaces. One product family
+  -- has four inhabitants at (Shade, Gate), with the coordinates fixed
+  -- independently at every occurrence of Pair.
+  Theory Products {
+    Types { Shade; Gate; Pair(A,B); }
+    Terms {
+      Sun . |- "sun" : Shade;
+      Moon . |- "moon" : Shade;
+      Shut . |- "shut" : Gate;
+      Open . |- "open" : Gate;
+      Pair[A,B]. left:A, right:B |- "pair" left right : Pair(A,B);
+    }
+    Judgments { agrees[A](A,A); maps[A,B](A -> B,A); }
+    Inferences {
+      Same[A](x:A): agrees(x,x);
+      Keep[A]. x:A |- maps(^y.y,x);
+    }
+  }
+  Theory Exchange {
+    Products
+    Terms {
+      Turn[X,Y]. p:Pair(X,Y) |- "turn" p : Pair(Y,X);
+      Both[X]. p:Pair(X,X) |- "both" p : Gate;
+    }
+    Rewrites {
+      Flip[X,Y]. x:X, y:Y |- (Turn (Pair x y)) ~> (Pair y x);
+      Admit[X]. x:X, y:X | agrees(x,y) |- (Both (Pair x y)) ~> Open;
+    }
+  }
+
+  -- The width of a block belongs to the term. The ordinary fixed
+  -- telescope has one argument for each explicitly declared binder.
+  Theory Blocks {
+    Types { Key; Expr; }
+    Terms {
+      End . |- "end" : Expr;
+      Link . a:Key, b:Key |- "link" a b : Expr;
+      Bind . ^[inputs].p:[Key* -> Expr] |- "bind" p : Expr;
+      Pairing . ^[x,y].p:[Key -> Key -> Expr] |- "pairing" p : Expr;
+    }
+    Rewrites {
+      Release . |- (Bind ^[].End) ~> End;
+      Close . |- (Bind ^[x,y].(Link x y)) ~> (Pairing ^[p,q].(Link p q));
+      Reverse . b:Expr |- (Bind ^[x,y].b) ~> (Bind ^[y,x].b);
+    }
+  }
+  Theory BoundNames {
+    Types { T; Box(X); }
+    Terms {
+      Seed . |- "seed" : T;
+      Pack[A]. A:A |- "pack" A : Box(A);
+      Any[T]. x:T |- "any" x : Box(T);
+      Fixed[A]. x:T |- "fixed" x : Box(A);
+      Unpack[A]. b:Box(A) |- "unpack" b : A;
+    }
+    Rewrites { Read[A]. A:A |- (Unpack (Pack A)) ~> A; }
+    Exports { T => A; }
+  }
+  Theory IndexAndBinder {
+    Inductives {
+      Num parameters () indices () : Type {
+        Z () : Num;
+        S (n : Num) : Num;
+      }
+    }
+    Exports { Num => n; }
+  }
+  Theory NewSort {
+    Types { E; Box(X); }
+    Terms { Seed . |- "s" : E; Pack[A]. x:E |- "pack" x : Box(A); }
+    Rewrites { Move[A]. y:E |- y ~> "Pack"[A](y); }
+  }
+  Theory ContextSteps {
+    Types { S; }
+    Terms {
+      Start . S ::= "start";
+      Done . S ::= "done";
+      Pair . S ::= S S ![context];
+      Left . S ::= S S ![context 1];
+      Frame . S ::= ^x:S.S ![context];
+    }
+    Rewrites { Fire: Start ~> Done; }
+  }
+  theory Data
+}

@@ -17,7 +17,8 @@
 ;
 ; The answer is (Checked VERDICT (asked N) (theorems T) (axioms NAMES) (admitted NAMES)). T theorems have a
 ; proof that was checked. NAMES are the axioms of the document, and the theorems that it states without a
-; proof, unless the label was there before. The verdict is
+; proof, unless the label was there before. The optional polymorphic mode also lists the parameters
+; introduced by the document as (parameters ((NAME LABEL COUNT TYPE) ...)). The verdict is
 ;   (Accepted N)           all N records are right
 ;   (Invalid LINE WHY)     the record on this line is wrong. WHY is (NotAdmitted (ProofOf NAME)), where the
 ;                          proof does not show the theorem, or (NotAdmitted (DeclaredTwice LABEL)), where this
@@ -35,6 +36,7 @@
 !(import! &self "checker_session.metta")
 !(import! &self "mg_source.metta")
 !(bind! &mg-session:parser (new-state none))
+!(bind! &mg-session:parameter-mode (new-state none))
 !(bind! &mg-session:line (new-state 0))
 !(bind! &mg-session:records (new-state 0))
 !(bind! &mg-session:theorems (new-state 0))
@@ -53,14 +55,20 @@
 (= (mg-session:check-by $definition $source)
    (let* (($_begun (mg-session:begin)) ($open (checker:open $definition ()))
           ($verdict (if (== $open true) (mg-session:document $source) $open)) ($t (get-state &mg-session:theorems))
-          ($axioms (collapse (match &mg-session:said (Axiom $x) $x))) ($admitted (collapse (match &mg-session:said (Admitted $y) $y))))
-     (checker:checked $verdict ((theorems $t) (axioms $axioms) (admitted $admitted)))))
+          ($axioms (collapse (match &mg-session:said (Axiom $x) $x))) ($admitted (collapse (match &mg-session:said (Admitted $y) $y)))
+          ($facts ((theorems $t) (axioms $axioms) (admitted $admitted))))
+     (checker:checked $verdict
+       (if (== (get-state &mg-session:parameter-mode) "polymorphic")
+           (let $parameters (collapse (match &mg-session:said (Parameter $p) $p))
+             (append $facts ((parameters $parameters))))
+           $facts))))
 (= (mg-session:begin)
    (let* (($_begun (checker:begin)) ($_line (change-state! &mg-session:line 0)) ($_records (change-state! &mg-session:records 0))
           ($_theorems (change-state! &mg-session:theorems 0)) ($_open (change-state! &mg-session:open none))
           ($_next (change-state! &mg-session:next 1)) ($_primitives (checker:empty &mg:primitives (Primitive $_n $_label)))
           ($_names (checker:empty &mg-session:said (Name $_name)))
           ($_constants (checker:empty &mg-session:said (Constant $_c $_i $_a)))
+          ($_parameters (checker:empty &mg-session:said (Parameter $_p)))
           ($_values (checker:empty &mg-session:said (Value $_v $_t))) ($_heights (checker:empty &mg-session:said (Height $_d $_h)))
           ($_propositions (checker:empty &mg-session:said (Proposition $_p $_j))) ($_seen (checker:empty &mg-session:said (Seen $_s)))
           ($_axioms (checker:empty &mg-session:said (Axiom $_x))) ($_admitted (checker:empty &mg-session:said (Admitted $_y))))
@@ -96,7 +104,8 @@
                 ($said (case (mg:record $parser $text $line) (((Tree $record) (mg-session:record $record)) ($why $why))))
                 ($wrong (checker:wrong)) ($n (+ (get-state &mg-session:records) 1)))
            (if (== $wrong none)
-               (if (== $said true) (let $_n (change-state! &mg-session:records $n) true) (Stopped $said))
+               (case $said ((true (let $_n (change-state! &mg-session:records $n) true))
+                            (Notice true) ($why (Stopped $why))))
                (Stopped $wrong))))))
 
 ; ---- The records. Which definitions were opened for a proof (MgOpened) and which theorems it cites (MgCited)
@@ -112,16 +121,24 @@
    (case $record
      (((MgProof $name $proof) (mg-session:proof (Theorem $name $label $count $formula $before) $proof))
       ((MgOpened $_opened) true) ((MgCited $_cited) true)
+      ; A successful search prints a salt of up to 64 hexadecimal digits.
+      ; It leaves the proof obligation open, including at the end of a file.
+      ((MgAdvice $line $column $salt)
+       (if (and (and (> $line 0) (>= $column 0))
+                (<= (str:byte-length $salt) (if (str:starts-with $salt "?t:") 68 66)))
+           Notice (checker:is-wrong (WithoutProof $name))))
       ((MgAdmitted) (mg-session:admitted $name $label $count $formula $before))
       ((MgIncomplete) (mg-session:admitted $name $label $count $formula $before))
       ($_ (checker:is-wrong (WithoutProof $name))))))
 (= (mg-session:statement $record)
    (case $record
-     (((MgPrimitive $n $name $label $type $_line)
+     (((MgOpaqueWarning $_name) Notice)
+      ((MgTransparentWarning $_name) Notice)
+      ((MgPrimitive $n $name $label $type $_line)
        (if (== (mg-session:heading $name 0 0 $type) true)
            (let $_primitive (mg:primitive $n $label) (mg-session:constant $label 0 $type none)) wrong))
       ((MgParameter $name $label $count $type $_line)
-       (if (== (mg-session:heading $name $count 0 $type) true) (mg-session:constant $label $count $type none) wrong))
+       (mg-session:parameter $name $label $count $type))
       ((MgDefinition $name $label $count $type $value $_line)
        (if (== (mg-session:heading $name $count 6 $type) true) (mg-session:constant $label $count $type (value $value)) wrong))
       ((MgAxiom $name $label $count $formula $_line)
@@ -135,8 +152,20 @@
                  (let $_open (change-state! &mg-session:open (Theorem $name $label $count $formula $before)) true) $before)) wrong))
       ((MgOpened $_opened) true) ((MgCited $_cited) true)
       ($_ (checker:is-wrong WithoutTheorem)))))
-; What a record says of itself. Its name is new. It has MOST type variables or fewer, and its type mentions no
-; others: a constant without a value has none, and nothing has more than six.
+; In the usual mode a parameter has no type variables. Mathdata can also
+; supply a parameter at a type scheme. Use the same telescope as for
+; definitions and report the first declaration of each parameter label.
+(= (mg-session:parameter $name $label $count $type)
+   (let* (($poly (== (get-state &mg-session:parameter-mode) "polymorphic"))
+          ($heading (mg-session:heading $name $count (if $poly 6 0) $type)))
+     (if (== $heading true)
+         (let* (($new (if $poly (not (mg-session:is-said (Constant $label $_i $_t))) false))
+                ($told (mg-session:constant $label $count $type none)))
+           (if (and $new (== $told true))
+               (let $_kept (add-atom &mg-session:said (Parameter ($name $label $count $type))) true)
+               $told))
+         wrong)))
+; A name is new, the record declares at most MOST type variables, and its type mentions no others.
 (= (mg-session:heading $name $count $most $type)
    (if (or (> $count $most) (> (mg-session:variables $type) $count)) (checker:is-wrong (TypeVariables $count))
        (if (mg-session:is-said (Name $name)) (checker:is-wrong (NamedTwice $name))

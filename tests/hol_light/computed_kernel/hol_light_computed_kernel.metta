@@ -67,6 +67,8 @@
 (= (wrong-changes) (
    ("a malformed opening record stops before any valid record" (Invalid 1 NoLine)
     "b|1||\"bool\"" "?|1||\"bool\"")
+   ("TRUTH keeps its proof but claims the defining body of T" (Invalid 13 (NotAdmitted (ProofOf 2)))
+    "p|2||||12||" "p|2||||9||")
    ("TRANS of equations whose middle terms differ" (Invalid 33 (NotAdmitted (ProofOf 8)))
     "B,1,26 33 30|V,3 4" "B,1,26 33 30|V,3 2")
    ("TRANS in a theorem that is false: it does not say a hypothesis" (Invalid 20 (NotAdmitted (ProofOf 4)))

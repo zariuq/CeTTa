@@ -11116,23 +11116,60 @@ static bool space_dense_column(const TermUniverse *universe, AtomId id) {
             hdr->subtag == GV_STRING);
 }
 
-/* Whether the stored atom ID holds a partial application anywhere in it. */
+/* Walk the stored graph, not its expansion. Small columns fit in the
+ * worklist itself. If we cannot finish, keep the ordinary occurrence so
+ * that a partial application's type evidence is still available. */
 static bool space_dense_holds_partial(const TermUniverse *universe, AtomId id) {
-    for (;;) {
-        const CettaTermHdr *hdr = tu_hdr(universe, id);
-        const uint32_t len = hdr && hdr->tag == ATOM_EXPR
-            ? hdr->aux32 & CETTA_TERM_HDR_DATA_MASK : 0u;
-        if (len == 0u)
-            return false;
+    const CettaTermHdr *root = tu_hdr(universe, id);
+    if (!root || root->tag != ATOM_EXPR) return false;
+    AtomId local[16], *ids = local;
+    size_t count = 1u, capacity = sizeof(local) / sizeof(*local);
+    ids[0] = id;
+    CettaU64Index seen = {0};
+    bool partial = true;
+    for (size_t next = 0u; next < count; ++next) {
+        const CettaTermHdr *hdr = tu_hdr(universe, ids[next]);
+        const uint32_t len = hdr->aux32 & CETTA_TERM_HDR_DATA_MASK;
         if (len == 3u && hdr->sym_or_head == SYMBOL_ID_NONE &&
             tu_internal_tag(universe, tu_child_from_header(universe, hdr, 0u)) ==
                 CETTA_INTERNAL_TAG_PETTA_PARTIAL)
-            return true;
-        for (uint32_t i = 0u; i + 1u < len; i++)
-            if (space_dense_holds_partial(universe, tu_child_from_header(universe, hdr, i)))
-                return true;
-        id = tu_child_from_header(universe, hdr, len - 1u);
+            goto done;
+        for (uint32_t i = 0u; i < len; ++i) {
+            AtomId child = tu_child_from_header(universe, hdr, i);
+            const CettaTermHdr *part = tu_hdr(universe, child);
+            if (!part || part->tag != ATOM_EXPR) continue;
+            if (ids == local) {
+                size_t j = 0u;
+                while (j < count && ids[j] != child) ++j;
+                if (j < count) continue;
+                if (count < capacity) {
+                    ids[count++] = child;
+                    continue;
+                }
+                for (j = 0u; j < count; ++j)
+                    if (cetta_u64_index_insert(&seen, ids[j], 1u) !=
+                        CETTA_GSLT_U32_INDEX_INSERTED_V1) goto done;
+            }
+            CettaGsltU32IndexInsertResultV1 status = cetta_u64_index_insert(&seen, child, 1u);
+            if (status == CETTA_GSLT_U32_INDEX_DUPLICATE_V1) continue;
+            if (status != CETTA_GSLT_U32_INDEX_INSERTED_V1) goto done;
+            if (count == capacity) {
+                if (capacity > SIZE_MAX / 2u / sizeof(*ids)) goto done;
+                capacity *= 2u;
+                bool first = ids == local;
+                AtomId *more = cetta_fallible_realloc(first ? NULL : ids, capacity * sizeof(*ids));
+                if (!more) goto done;
+                if (first) memcpy(more, local, sizeof(local));
+                ids = more;
+            }
+            ids[count++] = child;
+        }
     }
+    partial = false;
+done:
+    if (ids != local) free(ids);
+    cetta_u64_index_free(&seen);
+    return partial;
 }
 
 /* Whether an expression of LEN elements has the columns of a fact some

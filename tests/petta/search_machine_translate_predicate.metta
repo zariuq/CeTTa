@@ -31,7 +31,8 @@
     (collapse (translatePredicate (+ 2 40 41)))
     ())
 
-; A goal Prolog does not define raises its existence error, as the
-; reference's compiled call does.
+; In a native-only build the goal is inert until the import. With
+; the SWI adapter a predicate call is already available.
+!(catch (translatePredicate (unknown-predicate a $x)))
 !(progn (import! &self (library lib_import))
     (catch (translatePredicate (unknown-predicate a $x))))

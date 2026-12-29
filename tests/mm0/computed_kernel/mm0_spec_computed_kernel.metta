@@ -407,3 +407,58 @@
    ("there are ways to two provable sorts" (NotRead (specification 21) (TwoProvable "wff"))
     "coercion z: nat > int;" "coercion z: nat > int; provable sort bool; term y (p: wff): bool; coercion y: wff > bool;")))
 !(test (let $table (not-read-notations) (tally (collapse (each-change notations $table)))) (29 ()))
+
+; Input and output have markers in the proof file and expressions in the
+; specification. Include the full byte alphabet and exercise argument scope.
+(= (hex-name $i) (str:concat "x" (str:byte-slice "0123456789abcdef" $i (+ $i 1))))
+(= (hex-digits) (0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15))
+(= (string-spec $extra)
+   (let $hex (map-atom (hex-digits) $i (str:join "" ("term " (hex-name $i) ": hex;")))
+     (str:join "\n" ("strict free sort hex;" (str:join "\n" $hex)
+                     "strict free sort char; term ch: hex > hex > char;"
+                     "strict free sort string; term s0: string; term s1: char > string;"
+                     "term sadd: string > string > string;" $extra))))
+(= (string-proof $extra)
+   (let $hex (map-atom (hex-digits) $i (str:join "" ("(term " (hex-name $i) " () (hex ()))")))
+     (str:join "\n" ("(sort hex strict free)" (str:join "\n" $hex) "(sort char strict free)"
+                     "(term ch ((_ hex ()) (_ hex ())) (char ()))" "(sort string strict free)"
+                     "(term s0 () (string ()))" "(term s1 ((_ char ())) (string ()))"
+                     "(term sadd ((_ string ()) (_ string ())) (string ()))" $extra))))
+(= (two-outputs) (string-spec "def data: string; output string: data; output string: $ sadd data data $;"))
+(= (output-defs $markers)
+   (string-proof
+     (str:join "\n" ("(local def byte ((x hex ())) (string ()) () (s1 (ch x x)))"
+                     "(local def both ((x hex ())) (string ()) () (sadd (byte (x0)) (byte x)))"
+                     "(def data () (string ()) () (both (xf)))" $markers))))
+(= (output-result $markers)
+   (checked (Lines (str:split "\n" (two-outputs))) (Lines (str:split "\n" (output-defs $markers)))))
+!(test (output-result "(output string)\n(output string)")
+       (Checked (Accepted 28) (asked 0) (specified 26) (theorems 0) (axioms 0) (defs 3)
+                (output-bytes ((0 255) (0 255 0 255)))))
+; A failed second marker publishes neither result.
+!(test (output-result "(output string)\n(input string)")
+       (Checked (Invalid 28 (Expected Io output (specification 21))) (asked 0)
+                (specified 26) (theorems 0) (axioms 0) (defs 3)))
+!(test (said (string-spec "output string: $ s0 $;") (string-proof "(output string)")) (Accepted 24))
+!(test (said (string-spec "term other: string; output string: other;")
+             (string-proof "(term other () (string ()))\n(output string)"))
+       (Invalid 25 (NotStringTerm "other")))
+!(test (said (string-spec "output string: x0;") (string-proof "(output string)"))
+       (Invalid (specification 21) ExpectedString))
+
+; A balanced term denotes these literal bytes, independently of how the
+; checker expands definitions. An extra final newline changes the input.
+(= (whole-quotient $n $d) (/ (- $n (% $n $d)) $d))
+(= (literal-bytes $bytes $i $end)
+   (if (== (+ $i 1) $end)
+       (let $n (index-atom $bytes $i)
+         (str:join "" ("(s1 (ch (" (hex-name (whole-quotient $n 16)) ") (" (hex-name (% $n 16)) ")))")))
+       (let* (($mid (whole-quotient (+ $i $end) 2)) ($a (literal-bytes $bytes $i $mid)) ($b (literal-bytes $bytes $mid $end)))
+         (str:join "" ("(sadd " $a " " $b ")")))))
+!(test (let* (($text (string-spec "def data: string; input string: data;"))
+              ($n (str:byte-length $text)) ($m (+ $n 1)) ($body (literal-bytes (str:byte-values $text) 0 $n))
+              ($proofs (string-proof (str:join "" ("(def data () (string ()) () " $body ")\n(input string)"))))
+              ($ok (said $text $proofs)) ($changed (said (str:concat $text "\n") $proofs)))
+         ($ok (== $changed (Invalid 25 (InputMismatch $n (source-bytes $m) (witness-bytes $n))))))
+       ((Accepted 25) true))
+!(test (mm0-string:difference "aéz" "aèz" 0 4) 2)

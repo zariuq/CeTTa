@@ -1,0 +1,3 @@
+(THM "all_pairs" "ce193c7110551b1d8863926a74199234cd0d298e086f88df0db72dfa012d254a" "c4cf0bd3337779ce5ae3ffaf2dc3d7a0220561a51ebf30c46ac28c9382c323d5" 0 (ALL (AR (AR (AR (SET) (AR (SET) (SET))) (SET)) (PROP)) (IMP (ALL (AR (AR (SET) (AR (SET) (SET))) (SET)) (AP (DB 1) (DB 0))) (ALL (SET) (ALL (SET) (AP (DB 2) (AP (AP (LAM (SET) (LAM (SET) (LAM (AR (SET) (AR (SET) (SET))) (AP (AP (DB 0) (DB 2)) (DB 1))))) (DB 1)) (DB 0))))))) 2)
+(PROOF "all_pairs" (TLAM (AR (AR (AR (SET) (AR (SET) (SET))) (SET)) (PROP)) (PLAM (ALL (AR (AR (SET) (AR (SET) (SET))) (SET)) (AP (DB 1) (DB 0))) (TLAM (SET) (TLAM (SET) (PTMAP (HYP 0) (AP (AP (LAM (SET) (LAM (SET) (LAM (AR (SET) (AR (SET) (SET))) (AP (AP (DB 0) (DB 2)) (DB 1))))) (DB 1)) (DB 0))))))))
+(QED)

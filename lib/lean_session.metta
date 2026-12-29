@@ -51,6 +51,7 @@
 !(import! &self "checker_session.metta")
 !(import! &self "json_source.metta")
 !(import! &self "lean_statements.metta")
+!(import! &self "lean_assignments.metta")
 !(change-state! &checker:budget 1000000000000)
 !(bind! &lean-session:program (new-state none))
 !(bind! &lean-session:computed (new-state 0))
@@ -214,6 +215,7 @@
 (= (lean-session:begin)
    (let* (($_next (change-state! &lean-session:next 0)) ($definition (get-state &lean-session:program))
           ($_schedule (change-state! &lean-session:remaining none))
+          ($_images (assignment:begin))
           ($_axioms (change-state! &lean-session:axioms ()))
           ($_aside (change-state! &lean-session:aside ())))
      (case (checker:open $definition ())
@@ -240,6 +242,24 @@
          (lean-session:try-publish $sentence $command $m)
          (lean-session:send $sentence $command))))
 (= (lean-session:send $sentence $command)
+   (let* (($size (get-state &statement:new-terms)) ($retry (get-state &checker:second-budget))
+          ($full (get-state &checker:budget)))
+     (if (and (> $size 2000) (and (> $retry 0) (< $retry $full)))
+         (lean-session:ordered $sentence $command (min (* 512 (min $size $retry)) $full))
+         (lean-session:ordinary $sentence $command))))
+; A large proof can ask many comparisons that each exceed a local
+; allowance. Give its leading inferences a bounded uninterrupted turn
+; proportional to the new expressions. If that runs out, no declaration
+; has been installed. The fair schedule can still find a different proof.
+(= (lean-session:ordered $sentence $command $cap)
+   (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
+          ($answer (tcalc:command $s (ask said $command (budget $cap in-order)))))
+     (case $answer
+       ((((cons asked (cons incomplete $_tail))) (lean-session:ordinary $sentence $command))
+        (((cons asked (cons undecided $_rest))) (lean-session:ordinary $sentence $command))
+        (($one) (lean-session:publication $sentence $command $one))
+        ($error (lean-session:asked $sentence $error))))))
+(= (lean-session:ordinary $sentence $command)
    (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
           ($answer (tcalc:ask $s said $command)))
      (lean-session:publication $sentence $command $answer)))
@@ -262,13 +282,36 @@
          (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
                 ($answer (tcalc:command $s (ask said $command (budget $cap)))))
            (case $answer
-             ((((cons asked (cons incomplete $_tail))) (lean-session:after-cut $sentence $command $m))
+             ((((cons asked (cons incomplete $_tail))) (lean-session:after-cut $sentence $command $m $cap))
               (($one) (lean-session:publication $sentence $command $one))
               ($error (lean-session:asked $sentence $error)))))
          (lean-session:send $sentence $command))))
-(= (lean-session:after-cut $sentence $command $m)
-   (if (lean-session:query-answered incompatible $m) (statement:stop (TypeMismatch $sentence))
-       (let $_scheduled (lean-session:later $m (disprove)) (lean-session:send $sentence $command))))
+; A diagnostic can force both sides of an equation whose proof only
+; unfolds a single step. Bound this early question too. An unfinished
+; probe can run at full budget only if ordinary admission needs it.
+(= (lean-session:probe-witness $m $cap)
+   (let* (($_number (lean-session:number)) ($s (get-state &checker:session)))
+     (case (tcalc:command $s (ask said (incompatible $m) (budget $cap)))
+       ((((cons asked (cons $end $_terms))) $end)
+        ($other $other)))))
+(= (lean-session:after-cut $sentence $command $m $cap)
+   (case (lean-session:probe-witness $m $cap)
+     ((answered (statement:stop (TypeMismatch $sentence)))
+      (incomplete
+       (if (lean-session:separates $m)
+           (statement:stop (TypeMismatch $sentence))
+           (let $_scheduled (lean-session:later $m (checkWitness disprove))
+             (lean-session:send $sentence $command))))
+      ($_ (let $_scheduled (lean-session:later $m (disprove))
+            (lean-session:send $sentence $command))))))
+; A head computation can include a long chain of recursor steps. Finish
+; the first alternative before opening unrelated expansions. Only a
+; positive mismatch can settle this question. The budget still applies.
+(= (lean-session:separates $m)
+   (let* (($_number (lean-session:number)) ($s (get-state &checker:session))
+          ($full (get-state &checker:budget)))
+     (case (tcalc:command $s (ask said (separates $m) (budget $full in-order)))
+       ((((cons asked (cons answered $_terms))) true) ($_ false)))))
 ; Ask the definition without extending the theory. Even an excluded axiom has to be a type
 ; before the result may be a policy decline.
 (= (lean-session:require $sentence $policy $m)

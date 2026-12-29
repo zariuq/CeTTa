@@ -46,6 +46,7 @@ typedef struct DelayEdit {
         Atom *payload;
         struct { uint32_t watch, count; };
     };
+    bool inherited;
     uint32_t positions[];
 } DelayEdit;
 
@@ -370,7 +371,7 @@ bool cetta_delay_suspend(CettaDelayService *service, uint32_t trail_mark,
         return false;
     }
     service->goals[service->goal_len++] = (DelayGoalRecord){
-        .goal = {client, owned, owned_vars, var_len, !bound_now},
+        .goal = {client, owned, owned_vars, var_len, !bound_now, false},
         .storage = storage,
         .first_watch = service->watch_len,
         .watch_count = 0u,
@@ -497,9 +498,11 @@ static bool revise_one(CettaDelayService *s, uint32_t mark, uint32_t index, Atom
         return false;
     }
     DelayEdit *edit = arena_alloc(&s->arena, sizeof(*edit));
-    *edit = (DelayEdit){.previous = s->edits, .storage = before, .payload = g->goal};
+    *edit = (DelayEdit){.previous = s->edits, .storage = before, .payload = g->goal,
+                        .inherited = g->inherited};
     s->edits = edit;
     g->goal = owned;
+    g->inherited = false;
     return true;
 }
 
@@ -553,8 +556,10 @@ static bool unwatch_one(CettaDelayService *s, uint32_t mark, uint32_t index, Var
     if (!arena_try_reserve(&s->arena, bytes) || !delay_log(s, DELAY_UNDO_UNWATCH, mark, index))
         return false;
     DelayEdit *edit = arena_alloc(&s->arena, bytes);
-    *edit = (DelayEdit){.previous = s->edits, .storage = before, .watch = at, .count = 0};
+    *edit = (DelayEdit){.previous = s->edits, .storage = before, .watch = at, .count = 0,
+                        .inherited = g->inherited};
     s->edits = edit;
+    g->inherited = false;
     uint32_t kept = 0;
     for (uint32_t j = 0; j < g->var_len; ++j) {
         if (var_id_eq(g->vars[j], var))
@@ -653,6 +658,7 @@ void cetta_delay_rollback(CettaDelayService *service, uint32_t trail_mark) {
             DelayEdit *edit = service->edits;
             service->edits = edit->previous;
             record->goal.goal = edit->payload;
+            record->goal.inherited = edit->inherited;
             arena_reset(&service->arena, edit->storage);
             break;
         }
@@ -661,6 +667,7 @@ void cetta_delay_rollback(CettaDelayService *service, uint32_t trail_mark) {
             service->edits = edit->previous;
             service->watches[edit->watch].goal = undo.goal;
             watch_again(service, edit, &record->goal);
+            record->goal.inherited = edit->inherited;
             delay_relink(service, edit->watch);
             service->linked++;
             arena_reset(&service->arena, edit->storage);
@@ -776,6 +783,7 @@ static bool versions_read(const CettaDelayService *s, const uint32_t *marks, uin
         case DELAY_UNDO_REVISE:
             ok = version_seen(v, o, state);
             o->goal.goal = edit->payload;
+            o->goal.inherited = edit->inherited;
             edit = edit->previous;
             break;
         case DELAY_UNDO_UNWATCH: {
@@ -787,6 +795,7 @@ static bool versions_read(const CettaDelayService *s, const uint32_t *marks, uin
             memcpy(longer, o->goal.vars, o->goal.var_len * sizeof(VarId));
             o->goal.vars = longer;
             watch_again(s, edit, &o->goal);
+            o->goal.inherited = edit->inherited;
             edit = edit->previous;
             break;
         }
@@ -895,6 +904,8 @@ CettaDelayService *cetta_delay_service_project(const CettaDelayService *service,
             moved[version->index] = out->goal_len;
             ok = cetta_delay_suspend(out, steps[i].state, g->client, g->goal, g->vars, g->var_len,
                                      false);
+            if (ok)
+                out->goals[moved[version->index]].goal.inherited = g->inherited;
         }
     }
     free(steps);
@@ -956,19 +967,42 @@ bool cetta_delay_materialize(CettaDelayService *service, uint32_t mark) {
         const CettaDelayGoal *goal = owned.items[at];
         ok = cetta_delay_suspend(service, mark, goal->client, goal->goal,
                                   goal->vars, goal->var_len, false);
+        if (ok)
+            service->goals[service->goal_len - 1u].goal.inherited = goal->inherited;
     }
     free(owned.items);
     return ok && service->owner_ops.reset(service->owner, mark);
 }
 
-bool cetta_delay_reach(const CettaDelayService *service, const VarId *vars,
-                       uint32_t var_len, const CettaDelayGoal ***goals,
-                       uint32_t *count) {
+typedef struct {
+    VarId *pending;
+    uint32_t len, cap, found;
+} DelayClosure;
+
+/* A goal is selected by occurrence. Multiple paths to its variables
+ * contribute no additional copies or wakeups. */
+static bool reach_goal(DelayClosure *c, const CettaDelayGoal *goal, bool *seen) {
+    if (*seen || !goal->suspended)
+        return true;
+    if (c->found == UINT32_MAX || goal->var_len > UINT32_MAX - c->len ||
+        !delay_grow((void **)&c->pending, &c->cap, c->len + goal->var_len, sizeof(*c->pending)))
+        return false;
+    *seen = true;
+    c->found++;
+    if (goal->var_len)
+        memcpy(c->pending + c->len, goal->vars, (size_t)goal->var_len * sizeof(*c->pending));
+    c->len += goal->var_len;
+    return true;
+}
+
+static bool delay_closure(const CettaDelayService *service, const VarId *vars,
+                          uint32_t var_len, bool proof, const CettaDelayGoal ***goals,
+                          uint32_t *count) {
     *goals = NULL;
     *count = 0u;
-    if (!service || var_len == 0u)
+    if (!service || (!proof && var_len == 0u))
         return true;
-    if (!vars)
+    if (var_len && !vars)
         return false;
     DelayReachGoals owned = {0};
     bool ok = !service->owner || service->owner_ops.goals(
@@ -1000,11 +1034,10 @@ bool cetta_delay_reach(const CettaDelayService *service, const VarId *vars,
     bool *reached = service->goal_len
         ? calloc(service->goal_len, sizeof(*reached)) : NULL;
     bool *owned_reached = owned.len ? calloc(owned.len, sizeof(*owned_reached)) : NULL;
-    VarId *pending = NULL;
-    uint32_t pending_len = 0u, pending_cap = 0u;
+    DelayClosure c = {0};
     ok = ok && (!watch_len || (buckets && watches)) &&
          (!service->goal_len || reached) && (!owned.len || owned_reached) &&
-         delay_grow((void **)&pending, &pending_cap, var_len, sizeof(*pending));
+         delay_grow((void **)&c.pending, &c.cap, var_len, sizeof(*c.pending));
     uint32_t used = 0u;
     for (uint32_t at = 0; ok && at < owned.len; at++) {
         for (uint32_t v = 0; v < owned.items[at]->var_len; v++) {
@@ -1014,13 +1047,22 @@ bool cetta_delay_reach(const CettaDelayService *service, const VarId *vars,
             buckets[bucket] = ++used;
         }
     }
-    if (ok) {
-        memcpy(pending, vars, (size_t)var_len * sizeof(*pending));
-        pending_len = var_len;
+    if (ok && var_len) {
+        memcpy(c.pending, vars, (size_t)var_len * sizeof(*c.pending));
+        c.len = var_len;
     }
-    uint32_t found = 0u;
-    while (ok && pending_len) {
-        VarId var = pending[--pending_len];
+    if (proof) {
+        for (uint32_t i = 0; ok && i < service->goal_len; ++i) {
+            const CettaDelayGoal *goal = &service->goals[i].goal;
+            if (!goal->inherited)
+                ok = reach_goal(&c, goal, &reached[i]);
+        }
+        for (uint32_t i = 0; ok && i < owned.len; ++i)
+            if (!owned.items[i]->inherited)
+                ok = reach_goal(&c, owned.items[i], &owned_reached[i]);
+    }
+    while (ok && c.len) {
+        VarId var = c.pending[--c.len];
         for (unsigned family = 0; ok && family < 2; family++) {
             const DelayWatch *index = family ? watches : service->watches;
             uint32_t cursor = family
@@ -1031,27 +1073,14 @@ bool cetta_delay_reach(const CettaDelayService *service, const VarId *vars,
                 bool *seen = family ? owned_reached : reached;
                 const CettaDelayGoal *goal = family ? owned.items[watch->goal]
                     : &service->goals[watch->goal].goal;
-                if (!var_id_eq(watch->var, var) || seen[watch->goal] ||
-                    (!family && !goal->suspended))
-                    continue;
-                if (found == UINT32_MAX || goal->var_len > UINT32_MAX - pending_len ||
-                    !delay_grow((void **)&pending, &pending_cap,
-                                pending_len + goal->var_len, sizeof(*pending))) {
-                    ok = false;
-                    break;
-                }
-                seen[watch->goal] = true;
-                found++;
-                if (goal->var_len)
-                    memcpy(pending + pending_len, goal->vars,
-                           (size_t)goal->var_len * sizeof(*pending));
-                pending_len += goal->var_len;
+                if (var_id_eq(watch->var, var))
+                    ok = reach_goal(&c, goal, &seen[watch->goal]);
             }
         }
     }
-    const CettaDelayGoal **out = ok && found
-        ? cetta_malloc((size_t)found * sizeof(*out)) : NULL;
-    ok = ok && (!found || out);
+    const CettaDelayGoal **out = ok && c.found
+        ? cetta_malloc((size_t)c.found * sizeof(*out)) : NULL;
+    ok = ok && (!c.found || out);
     for (uint32_t at = 0; ok && at < service->goal_len; at++) {
         if (reached[at])
             out[(*count)++] = &service->goals[at].goal;
@@ -1060,7 +1089,7 @@ bool cetta_delay_reach(const CettaDelayService *service, const VarId *vars,
         if (owned_reached[at])
             out[(*count)++] = owned.items[at];
     }
-    free(pending);
+    free(c.pending);
     free(reached);
     free(owned_reached);
     free(watches);
@@ -1073,6 +1102,16 @@ bool cetta_delay_reach(const CettaDelayService *service, const VarId *vars,
     }
     *goals = out;
     return true;
+}
+
+bool cetta_delay_reach(const CettaDelayService *service, const VarId *vars,
+                       uint32_t var_len, const CettaDelayGoal ***goals, uint32_t *count) {
+    return delay_closure(service, vars, var_len, false, goals, count);
+}
+
+bool cetta_delay_answer_goals(const CettaDelayService *service, const VarId *vars,
+                              uint32_t var_len, const CettaDelayGoal ***goals, uint32_t *count) {
+    return delay_closure(service, vars, var_len, true, goals, count);
 }
 
 uint32_t cetta_delay_goals_on(const CettaDelayService *service, VarId var,
@@ -1153,5 +1192,7 @@ CettaDelayService *cetta_delay_service_clone(const CettaDelayService *service) {
     }
     /* A fresh history: nothing in the copy is undone past its creation. */
     copy->log_len = 0u;
+    for (uint32_t i = 0; i < copy->goal_len; ++i)
+        copy->goals[i].goal.inherited = true;
     return copy;
 }

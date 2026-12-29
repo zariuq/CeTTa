@@ -26,7 +26,7 @@
 typedef struct {
     bool has_step, all_steps, has_ask, has_store, has_matches, has_backend, has_observe,
         has_schedule, has_budget, has_again, has_region, has_internal, has_binders;
-    bool indexed;
+    bool indexed, has_oslf, reference;
     TcInternalPolicy internal;
     TcStep step;
     TcAsk ask;
@@ -130,6 +130,11 @@ static bool parse_profile(const char *text, Profile *p, FILE *err) {
             } else if (klen == 8 && memcmp(at, "schedule", 8) == 0) {
                 twice = p->has_schedule;
                 ok = p->has_schedule = run_schedule_from_name(v, vlen, &p->schedule);
+            } else if (klen == 4 && memcmp(at, "oslf", 4) == 0) {
+                twice = p->has_oslf;
+                p->has_oslf = true;
+                p->reference = vlen == 9 && memcmp(v, "reference", 9) == 0;
+                ok = p->reference || (vlen == 4 && memcmp(v, "auto", 4) == 0);
             } else {
                 fprintf(err, "error: no profile axis is called %.*s\n", (int)klen, at);
                 return false;
@@ -519,12 +524,62 @@ static bool visible_outcome(const TcTerms *terms, const TcTerm *atoms, size_t co
     return false;
 }
 
-/* Runs one interpretation and prints it. Returns false when memory ran out. */
+typedef struct {
+    TcalcWork charges;
+    uint64_t states;
+} Allowance;
+
+/* Preserve the original interpretation for display. All stores receive
+ * the same policy with only its remaining execution allowance. */
+static TcInterpretation remaining(const TcInterpretation *how, const Allowance *paid) {
+    TcInterpretation h = *how;
+    uint64_t spent = tcalc_work_spent(paid->charges);
+    h.budget = spent < h.budget ? h.budget - spent : 0;
+    return h;
+}
+
+/* Clients without a breakdown charge work as ordinary exploration. The
+ * phase counts of a staged plan survive rejection of its result fields. */
+static bool debit(Allowance *paid, const TcalcReport *r, uint64_t available) {
+    TcalcWork c = r->charges;
+    if (!tcalc_work_spent(c)) c.ordinary = r->work;
+    uint64_t spent = 0;
+    const uint64_t phases[] = {c.parallel, c.prefix, c.residual, c.ordinary};
+    bool fits = true;
+    for (size_t i = 0; i < sizeof(phases)/sizeof(*phases); ++i) {
+        if (phases[i] > available - spent) { fits = false; break; }
+        spent += phases[i];
+    }
+    bool ok = fits && spent == r->work && c.discarded <= spent;
+    if (!fits) {
+        c = (TcalcWork){.ordinary = available, .planning = c.planning};
+    }
+    TcalcWork *w = &paid->charges;
+    w->planning = tcalc_work_add(w->planning, c.planning);
+    w->indexed = tcalc_work_add(w->indexed, c.indexed);
+    w->skipped = tcalc_work_add(w->skipped, c.skipped);
+    w->parallel = tcalc_work_add(w->parallel, c.parallel);
+    w->prefix = tcalc_work_add(w->prefix, c.prefix);
+    w->residual = tcalc_work_add(w->residual, c.residual);
+    w->ordinary = tcalc_work_add(w->ordinary, c.ordinary);
+    w->discarded = tcalc_work_add(w->discarded, c.discarded);
+    paid->states = tcalc_work_add(paid->states, r->states);
+    return ok;
+}
+
+/* Runs one interpretation and prints it.  Returns false when memory ran out. */
 static bool run_one(TcProgram *program, const TcInterpretation *how, Rendering rendering,
-                    const char *head, FILE *out, FILE *err) {
+                    const char *head, Allowance *paid, FILE *out, FILE *err, HeadPaths *index) {
     print_interpretation(program, how, NULL, head, out);
-    TcOutcomes *o = tc_explore(program, how);
+    TcInterpretation next = remaining(how, paid);
+    if (!next.budget) {
+        fprintf(out, "(explored (states %" PRIu64 ") (work %" PRIu64 ") (finished false) (cycle false))\n",
+                paid->states, tcalc_work_spent(paid->charges));
+        return !ferror(out);
+    }
+    TcOutcomes *o = index ? tc_explore_indexed(program, &next, index) : tc_explore(program, &next);
     if (!o) return no_memory(err);
+    paid->charges.ordinary = tcalc_work_add(paid->charges.ordinary, tc_outcomes_work(o));
     if (cetta_tcalc_note_stored_atoms) cetta_tcalc_note_stored_atoms(tc_outcomes_atoms_stored(o));
     const TcTerms *terms = tc_program_terms(program);
     size_t n = tc_outcomes_count(o);
@@ -561,7 +616,7 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, Rendering r
             free(t);
         }
         fprintf(out, "(explored (states %" PRIu64 ") (work %" PRIu64 ") (finished %s) (cycle %s)%s%s%s",
-                tc_outcomes_states(o), tc_outcomes_work(o),
+                tc_outcomes_states(o), tcalc_work_spent(paid->charges),
                 tc_outcomes_finished(o) ? "true" : "false",
                 tc_outcomes_cyclic(o) ? "true" : "false",
                 tc_outcomes_complete_memory(o) ? "" : " (memory exhausted)",
@@ -611,14 +666,23 @@ static bool print_report(TcProgram *program, const TcInterpretation *how, Render
  * nothing there, and run_one explores the interpretation on tcalc's own
  * store.  Returns false when memory ran out. */
 static bool run_one_with(const TcalcExplorer *explorer, TcProgram *program,
-                         const TcInterpretation *how, Rendering rendering, const char *head, FILE *out, FILE *err) {
+                         const TcInterpretation *how, Rendering rendering, const char *head, Allowance *paid,
+                         FILE *out, FILE *err, HeadPaths *index) {
+    TcInterpretation next = remaining(how, paid);
+    if (!next.budget || !explorer->runs(explorer->env, program, &next))
+        return run_one(program, how, rendering, head, paid, out, err, index);
     TcalcReport r = {0};
     bool declined = false;
-    if (!explorer->explore(explorer->env, program, how, &r, &declined)) {
+    bool held = explorer->explore(explorer->env, program, &next, &r, &declined);
+    if (!debit(paid, &r, next.budget)) { held = false; declined = true; }
+    if (!held) {
+        paid->charges.discarded = tcalc_work_spent(paid->charges);
         if (explorer->report_free) explorer->report_free(explorer->env, &r);
-        return declined ? run_one(program, how, rendering, head, out, err) : no_memory(err);
+        return declined ? run_one(program, how, rendering, head, paid, out, err, index) : no_memory(err);
     }
-    bool ok = print_report(program, how, rendering, r, head, out);
+    TcalcReport total = r;
+    total.work = tcalc_work_spent(paid->charges);
+    bool ok = print_report(program, how, rendering, total, head, out);
     bool complete = r.memory_ok;
     if (explorer->report_free) explorer->report_free(explorer->env, &r);
     return ok ? complete : no_memory(err);
@@ -668,6 +732,9 @@ typedef struct {
     char *outcome_head;
     TcInterpretation how;
     TcConditions conditions;
+    Allowance paid;
+    bool reference;
+    HeadPaths *index;
     bool commands;
     bool replay_commands;
     bool rigid_free_collections;
@@ -713,6 +780,7 @@ static int read_run(bool outcomes, bool session, Run *run, const char *text, siz
         return 2;
     }
     run->output.indexed = profile.indexed;
+    run->reference = profile.reference;
     if (!(run->terms = tc_terms_new())) {
         fputs("error: out of memory\n", err);
         return 1;
@@ -881,7 +949,8 @@ static int each_step(Run *run, bool (*action)(Run *, void *, FILE *), void *env,
 }
 
 static bool outcomes_action(Run *run, void *err, FILE *out) {
-    return run_one(run->program, &run->how, run->output, run->outcome_head, out, err);
+    if (run->every_step) run->paid = (Allowance){0};
+    return run_one(run->program, &run->how, run->output, run->outcome_head, &run->paid, out, err, run->index);
 }
 
 static ProgramView proof_program(Run *run) {
@@ -907,7 +976,7 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
     uint64_t remaining = run->how.budget;
     TcGoal goal = run->d.goal;
     bool listing = tc_goal_listing(goal);
-    bool canonical = !goal.step && !goal.target && !run->d.proof_claim;
+    bool canonical = !listing && !goal.step && !goal.target && !run->d.proof_claim;
     bool checking = goal.witness || run->d.proof_claim;
     ProgramView program = proof_program(run);
     size_t count;
@@ -1000,6 +1069,53 @@ static TcalcStreamState stream_state(TcDecision status) {
     case TC_DECIDED_INTERRUPTED: return TC_STREAM_INCOMPLETE;
     default: return TC_STREAM_FAILED;
     }
+}
+
+int tcalc_checked_listing(const char *text, size_t length, uint64_t budget, uint64_t check_allowance,
+                           FILE *out, FILE *err) {
+    int status;
+    TcalcProofStream *reader = tcalc_stream_open(text, length, budget, err, &status);
+    if (!reader) return status;
+    Run *run = &reader->source->run;
+    /* Listings observe the same rigid public atoms as an ordinary OSLF request. */
+    run->rigid_free_collections = true;
+    TcGoal goal = run->d.goal;
+    ProgramView program = proof_program(run);
+    if (!tc_goal_listing(goal) || !tc_lists_claims(goal)) {
+        fputs("expected a listing of proof claims\n", err);
+        status = 2;
+    }
+    TcalcStreamView view = tcalc_stream_view(reader);
+    while (!status && view.state == TC_STREAM_ACTIVE) {
+        TcTerm claim;
+        if (!tcalc_stream_next(reader, &claim)) {
+            status = 1;
+            break;
+        }
+        view = tcalc_stream_view(reader);
+        if (claim) {
+            uint64_t left = check_allowance;
+            TcDecision checked = tc_check_proof_claim(run->terms, &program, &run->how, claim, &left, NULL, false);
+            if (checked != TC_DECIDED_ADMITTED) {
+                fputs(checked == TC_DECIDED_INTERRUPTED ? "claim check ran out of work\n" :
+                      "could not recheck a listed claim\n", err);
+                status = 1;
+                break;
+            }
+            fputs(goal.path ? "(reached " : "(edge ", out);
+            tc_print(run->terms, claim, out);
+            fputs(")\n", out);
+        } else if (!view.remaining && view.state == TC_STREAM_ACTIVE) {
+            view.state = TC_STREAM_INCOMPLETE;
+        }
+    }
+    if (!status) {
+        tc_print_goal_status(out, goal, false, false,
+                             view.state == TC_STREAM_DONE ? "complete" : "unfinished", view.spent);
+        status = ferror(out) ? 1 : 0;
+    }
+    tcalc_stream_close(reader);
+    return status;
 }
 
 TcalcProofStream *tcalc_stream_open(const char *text, size_t length, uint64_t budget, FILE *err, int *status) {
@@ -1329,7 +1445,7 @@ int tcalc_inspect_text(const char *text, size_t length, TcalcInspect visit,
 static bool planned_outcomes(Run *run, const TcalcPlanner *planner, uint32_t workers,
                              FILE *out, FILE *err, int *status) {
     const TcInterpretation *how = &run->how;
-    if (!planner || !planner->try_run || !planner->release || run->every_step ||
+    if (run->reference || !planner || !planner->try_run || !planner->release || run->every_step ||
         how->first || how->record_steps || how->replay_steps || tc_program_has_normals(run->program) ||
         tc_dynamic_program(run->program, run->program->atom, run->program->atoms) ||
         run->output.notation != TC_NOTATION_TCALC || how->step != TC_STEP_ONE ||
@@ -1340,7 +1456,8 @@ static bool planned_outcomes(Run *run, const TcalcPlanner *planner, uint32_t wor
         return false;
     TcalcPlan plan = {0};
     const TcalcReport *r = &plan.report;
-    bool use = planner->try_run(run->program, how, workers, &plan, err) &&
+    bool proposed = planner->try_run(run->program, how, workers, &plan, err);
+    bool use = debit(&run->paid, r, how->budget) && proposed &&
         r->finished && r->memory_ok && r->states && r->work <= how->budget &&
         r->outcomes <= UINT32_MAX && r->outcomes <= r->states && (r->outcomes || r->cyclic) &&
         (!r->outcomes || (r->outcome && r->atom_count));
@@ -1348,6 +1465,7 @@ static bool planned_outcomes(Run *run, const TcalcPlanner *planner, uint32_t wor
         if (r->atom_count[i] && !r->outcome[i]) use = false;
     if (use) use = print_report(run->program, how, run->output, *r, run->outcome_head, out);
     if (use) *status = ferror(out) ? 1 : 0;
+    else run->paid.charges.discarded = tcalc_work_spent(run->paid.charges);
     planner->release(&plan);
     return use;
 }
@@ -1363,9 +1481,8 @@ static int ordinary_outcomes(Run *run, const TcalcExplorer *explorer, FILE *out,
     int last = run->every_step ? TC_STEP_COUNT - 1 : (int)run->how.step;
     for (int s = first; s <= last; s++) {
         run->how.step = (TcStep)s;
-        bool done = explorer->runs(explorer->env, run->program, &run->how)
-            ? run_one_with(explorer, run->program, &run->how, run->output, run->outcome_head, out, err)
-            : run_one(run->program, &run->how, run->output, run->outcome_head, out, err);
+        if (run->every_step) run->paid = (Allowance){0};
+        bool done = run_one_with(explorer, run->program, &run->how, run->output, run->outcome_head, &run->paid, out, err, run->index);
         if (!done) return 1;
     }
     return 0;
@@ -1375,6 +1492,7 @@ int tcalc_run_text_options(const char *text, size_t length, const char *syntax,
                            const char *profile,
                            const TcalcRunOptions *options, FILE *out, FILE *err) {
     const TcalcExplorer *fallback = options ? options->fallback : NULL;
+    if (options && options->receipt) *options->receipt = (TcalcWork){0};
     uint32_t workers = options && options->workers ? options->workers : 1;
     TcalcSession session = {0};
     Run *run = &session.run;
@@ -1393,6 +1511,9 @@ int tcalc_run_text_options(const char *text, size_t length, const char *syntax,
     } else if (!planned_outcomes(run, options ? options->planner : NULL, workers, out, err, &status)) {
         status = ordinary_outcomes(run, fallback, out, err);
     }
+    if (options && options->receipt && !run->every_step) *options->receipt = run->paid.charges;
+    if (run->paid.charges.planning && options && options->planner && options->planner->account)
+        options->planner->account(run->paid.charges, err);
     run_close(run);
     return status;
 }
@@ -1470,6 +1591,9 @@ static bool project_action(Run *run, void *env, FILE *out);
 /* Borrow the command atoms for just one exploration. The prepared program
  * keeps its initial facts. Equal terms can carry distinct binder spellings. */
 static int explore_state(Run *run, const TcProgram *state, TcTerm project, FILE *out, FILE *err) {
+    /* Each request buys a new exploration. Only the rule index and
+     * declarations are shared by a prepared program. */
+    run->paid = (Allowance){0};
     TcProgram *base = run->program;
     size_t initial = base->atoms;
     TcSpelling spellings = base->spellings;
@@ -1523,6 +1647,7 @@ int tcalc_step_text(const char *program, size_t length, const char *state, size_
  * answers. Keep Run in place: its interpretation points into its conditions. */
 struct TcalcStepProgram {
     Run run;
+    HeadPaths heads;
     bool explore;
     size_t length;
     char key[]; /* the exact source followed by the profile */
@@ -1531,6 +1656,7 @@ struct TcalcStepProgram {
 void tcalc_step_free(TcalcStepProgram *step) {
     if (!step) return;
     run_close(&step->run);
+    free(step->heads.bits);
     free(step);
 }
 
@@ -1631,6 +1757,10 @@ static int run_prepared(TcalcStepProgram **slot, const char *program, size_t len
         memcpy(step->key + length, profile, extra);
         int status = run_open_for(explore, &step->run, step->key, length, "tcalc", step->key + length, err);
         if (status) { free(step); return status; }
+        /* read_state admits only atoms, so the fixed rule prefix and
+         * its constructor paths stay valid for this exact source. */
+        step->heads = (HeadPaths){0};
+        if (explore) step->run.index = &step->heads;
         *slot = step;
     }
     Run *run = &step->run;
@@ -1640,10 +1770,12 @@ static int run_prepared(TcalcStepProgram **slot, const char *program, size_t len
     bool pristine = !terms->formed;
     bool binding = terms->has_binding, inverse = terms->inverse_patterns, clauses = terms->clause_patterns;
     int status = run_state(run, state, state_length, explore, out, err);
+    HeadPaths *heads = &step->heads;
+    size_t masks = heads->length * sizeof *heads->bits;
     if (status || !pristine || run->every_step || run->how.step != TC_STEP_ONE || run->how.backend != TC_BACKEND_C ||
         !(tc_program_has_contexts(run->program) || tc_program_has_binding(run->program)) ||
         terms->issued || terms->digits || tc_memory_short() ||
-        tc_terms_size(terms) > room || terms->labels_len > room / sizeof *terms->labels ||
+        masks > room || tc_terms_size(terms) > room - masks || terms->labels_len > room / sizeof *terms->labels ||
         mark.recycled || !tc_terms_collect_new(terms, &mark, no_step_roots, NULL)) {
         tcalc_step_free(step);
         *slot = NULL;

@@ -73,6 +73,9 @@ int main(void) {
     CettaU64Index copy;
     uint32_t value;
     assert(cetta_u64_index_copy(&copy, &index));
+    assert(copy.slots != index.slots && copy.length == index.length);
+    assert(cetta_u64_index_copy(&copy, &copy));
+    assert(cetta_u64_index_find(&copy, UINT64_MAX, &value) && value == 1u);
     assert(cetta_u64_index_insert(&copy, UINT64_C(0x500000005), 7) == CETTA_GSLT_U32_INDEX_INSERTED_V1);
     assert(cetta_u64_index_insert(&copy, UINT64_C(0xa00000007), 8) == CETTA_GSLT_U32_INDEX_INSERTED_V1);
     assert(!cetta_u64_index_find(&index, UINT64_C(0x500000005), &value));

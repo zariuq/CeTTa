@@ -111,6 +111,32 @@
         ($other $other)))))
 
 (= (article:certify $name $claim $budget)
+   (article:publish $name $claim Explain $budget))
+
+; The sender supplies a term. The receiving page decides which proof,
+; if any, certifies its elaborated judgment.
+(: article:arguments (AbtSignatures
+   (AbtSignature article:derive (Fields page term passes budget) Bind0)
+   (AbtSignature article:receive (Fields page request) Bind0)))
+(: (Strategy article:derive) (seq page passes budget))
+(: (Strategy article:receive) (seq page))
+(= (article:derive $name $term $passes $budget)
+   (case (article:question &self $term $passes)
+     (((has $body $type) (article:certify $name (quote (has $body $type)) $budget))
+      ($other $other))))
+
+(= (article:receive $name $request)
+   (case $request
+     (((Derive $term $passes $budget) (article:derive $name $term $passes $budget))
+      ((Certify $claim $budget) (article:certify $name $claim $budget))
+      ($other (Outside request)))))
+
+(= (article:export $name $claim $proof $budget)
+   (article:publish $name $claim (quote (Instances $proof)) $budget))
+
+; A proposed term has no authority until the generated checker accepts
+; it at the original conclusion, including all of the caller's inputs.
+(= (article:publish $name $claim Explain $budget)
    (case (article:published $name)
      (((ProofLayout $target $layout)
        (case (theory:derive $name $claim $budget)
@@ -120,7 +146,7 @@
       ($other (Outside proof-layout)))))
 
 ; Export the witness that passed replay at the submitted endpoint.
-(= (article:export $name $claim $proof $budget)
+(= (article:publish $name $claim (Instances $proof) $budget)
    (case (article:published $name)
      (((ProofLayout $target $layout)
        (case (theory:evidence $name $claim $proof $budget)
