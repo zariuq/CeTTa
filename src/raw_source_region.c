@@ -11,8 +11,15 @@ bool cetta_raw_source_named_seen(void) {
     return atomic_load_explicit(&region_named_seen, memory_order_relaxed);
 }
 
-static bool region_name_byte(uint8_t c) {
-    return c > ' ' && c != 0x7fu && !strchr("#\"$;()[]{}", c);
+/* Every name that is read passes through here, one byte at a time. */
+static inline bool region_name_byte(uint8_t c) {
+    switch (c) {
+    case '#': case '"': case '$': case ';': case '(': case ')':
+    case '[': case ']': case '{': case '}': case 0x7fu:
+        return false;
+    default:
+        return c > ' ';
+    }
 }
 
 /* Where the region with this body stops in a source that ends at its first
