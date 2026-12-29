@@ -24165,6 +24165,7 @@ bool space_native_bag_append_reserve(SpaceNativeBagAppend *append) {
         if (s->native.len) memcpy(append->growth, s->native.atom_ids, (size_t)s->native.len * width);
         append->capacity = capacity;
     }
+    if (!space_births_reserve(&s->native.births, append->capacity)) return false;
     append->source_ids = s->native.atom_ids;
     append->source_len = s->native.len;
     append->source_capacity = s->native.cap;
@@ -24193,6 +24194,7 @@ bool space_native_bag_append_publish(SpaceNativeBagAppend *append) {
         (void)space_atom_id_storage_store_at(s->native.atom_ids, append->width, start + i, append->ids[i]);
         space_dense_note_occurrence(s, append->ids[i]);
     }
+    space_births_publish(&s->native.births, start, append->count, 0);
     s->native.len += append->count;
     append->held = 0u; /* destination rows now own the already acquired holds */
     append->published = true;
@@ -40912,6 +40914,12 @@ bool space_checkpoint_native_copy(const Space *source, Space *image,
     budget->copied_bytes += source->len * width;
     image->atom_id_width_bits = source->atom_id_width_bits;
     image->start = source->start;
+    /* The image is another space: its occurrences get numbers of their own. */
+    image->native.births.slots = space_checkpoint_array_copy(NULL,
+        0u, source->cap, sizeof(*image->native.births.slots), budget);
+    if (budget->refusal) return false;
+    image->native.births.capacity = source->cap;
+    space_births_publish(&image->native.births, 0, source->start + source->len, 0);
     image->id_present_bits = source->id_present_bits;
     if (source->id_present) {
         image->id_present = space_checkpoint_array_copy(source->id_present,
